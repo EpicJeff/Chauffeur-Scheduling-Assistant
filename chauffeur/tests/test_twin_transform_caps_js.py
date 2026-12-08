@@ -54,6 +54,47 @@ assert.equal(transformCaps(plan, { kind: 'planting', id: 'missing' }), null);
 console.log('PASS transform caps for placed things');
 """
 
+LEGACY_YAW = COMMON + r"""
+const {applyLocal} = await import(file('static/twin/editor/local_ops.js'));
+for (const [kind, piece] of [
+ ['item',{id:'legacy',host:{floor:'r',u:.5,v:.5},pitch:10,rotation:15,roll:-5}],
+ ['anchor',{id:'legacy',kind:'switch',host:{floor:'r',u:.5,v:.5},pitch:10,rotation:15}],
+ ['item',{id:'legacy',device:'camera.linked',position:[1,2,0],pitch:10,rotation:15}],
+ ['anchor',{id:'legacy',kind:'switch',device:'sensor.linked',position:[1,2,0],pitch:10,rotation:15}]
+]) {
+ const p=structuredClone(plan);p.buildings[0][kind==='item'?'items':'anchors'].push(piece);
+ const op=transformOperation(p,{kind,id:'legacy',building:'b'},{rotate:{axis:'z',deg:30}});
+ assert.deepEqual(op,{op:'set_object',building:'b',id:'legacy',properties:{rotation:45}});
+ const next=applyLocal(p,op).plan.buildings[0][kind==='item'?'items':'anchors'].find(q=>q.id==='legacy');
+ assert.equal(next.rotation,45);assert.equal(next.pitch,10);assert.equal(next.roll,piece.roll);
+}
+console.log('PASS legacy hosted/linked yaw emits only rotation and previews');
+"""
+
+FREE_LEVEL = COMMON + r"""
+const {applyLocal} = await import(file('static/twin/editor/local_ops.js'));
+const b=plan.buildings[0];b.levels.push({id:'L2',elevation:10,ceiling:9});
+for(const kind of ['item','anchor']) {
+ b[kind==='item'?'items':'anchors'].push({id:'upper',level:'L2',position:[4,5],rotation:10});
+ const result=applyLocal(plan,{op:'set_object',building:'b',id:'upper',properties:{rotation:30}});
+ assert.equal(result.level,'L2','free '+kind+' preview targets upper level');
+ assert.equal(result.building,'b');
+ assert.deepEqual(result.touched,{[kind==='item'?'items':'anchors']:['upper']});
+ assert.equal(b[kind==='item'?'items':'anchors'].at(-1).rotation,10,'input unchanged');
+ b[kind==='item'?'items':'anchors'].pop();
+}
+console.log('PASS free upper-level item/anchor preview level');
+"""
+
+PARKING_CAPS = COMMON + r"""
+plan.buildings[0].anchors.push({id:'parking',kind:'parking',level:'L',position:[1,2,0]});
+const ref={kind:'anchor',id:'parking',building:'b'};
+assert.deepEqual(transformCaps(plan,ref).rotate,{x:false,y:false,z:true});
+for(const axis of ['x','y'])assert.throws(()=>transformOperation(plan,ref,{rotate:{axis,deg:20}}),/supported/);
+assert.deepEqual(transformOperation(plan,ref,{rotate:{axis:'z',deg:20}}).properties,{rotation:20});
+console.log('PASS free parking anchors stay yaw-only');
+"""
+
 TILT = COMMON + r"""
 const T = await import('three');
 const {applyLocal} = await import(file('static/twin/editor/local_ops.js'));
@@ -264,7 +305,8 @@ console.log('PASS structure transform caps and origins');
 
 if __name__ == '__main__':
     only = sys.argv[1] if len(sys.argv) > 1 else None
-    for name, driver in (('caps', CAPS), ('ops', OPS), ('structure', STRUCTURE), ('tilt', TILT)):
+    for name, driver in (('caps', CAPS), ('ops', OPS), ('structure', STRUCTURE), ('tilt', TILT),
+                         ('legacy_yaw', LEGACY_YAW), ('parking', PARKING_CAPS), ('free_level', FREE_LEVEL)):
         if only and only != name:
             continue
         code, output = run_node(PRELUDE + driver, {'root': ROOT.as_posix()})

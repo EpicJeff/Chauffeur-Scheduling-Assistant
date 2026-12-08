@@ -10,6 +10,42 @@ from twin_editor_dom import PRELUDE, run_node
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+FREE_OBJECTS = r"""
+const THREE=await import('three');
+const {groupTransform,transformOperations,previewTransforms}=await import(file('static/twin/editor/group_transform.js'));
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} near ${b}`);
+const plan={buildings:[{id:'b',position:[10,20],rotation:90,base:2,
+ levels:[{id:'L1',elevation:0},{id:'L2',elevation:10}],walls:[],roofs:[],
+ rooms:[{id:'r',level:'L1',polygon:[[0,0],[20,0],[20,20],[0,20]]}],
+ items:[{id:'free',level:'L2',position:[2,3],rotation:10,pitch:25,roll:-18},
+ {id:'hosted',host:{floor:'r',u:.3,v:.15},rotation:20}],anchors:[]}],site:{}};
+const refs=['free','hosted'].map(pieceId=>({kind:'item',buildingId:'b',pieceId}));
+const before=structuredClone(plan), ft=.3048;
+for(const [tool,delta,hostedAt] of [['move',{by:[1,2]},[8,2]],['rotate',{angle:90},[4,5]],['scale',{factor:2},[8,3]]]) {
+ const group=groupTransform(plan,refs,tool);
+ const ops=transformOperations(group,delta);
+ // No existing server op persists a free building object's position. Leave
+ // its horizontal position fixed while moving hosted members and turning/scaling it.
+ assert.equal(ops.some(op=>op.op==='move_hosted' && op.id==='free'),false);
+ const next=applyLocal(plan,{op:'batch',ops}).plan;
+ const [free,hosted]=next.buildings[0].items;
+ assert.deepEqual(free.position,[2,3]);assert.equal('host' in free,false);
+ assert.equal(free.pitch,25);assert.equal(free.roll,-18);
+ assert.equal(free.rotation,tool==='rotate'?100:10);
+ assert.equal(free.scale,tool==='scale'?2:undefined);
+ near(hosted.host.u*20,hostedAt[0]);near(hosted.host.v*20,hostedAt[1]);
+ assert.equal(hosted.rotation,tool==='rotate'?110:20);
+ const specs=previewTransforms(group,delta,next);
+ assert.equal(specs.length,2);
+ const origin=new THREE.Vector3(7*ft,12*ft,-22*ft);
+ const actual=origin.clone().applyMatrix4(specs[0].matrix);
+ near(actual.x,origin.x);near(actual.y,origin.y);near(actual.z,origin.z);
+ assert.deepEqual(plan,before,'group transform is pure');
+}
+console.log('PASS mixed free/hosted group move, rotate, scale and preview');
+"""
+
 DRIVER = r"""
 const THREE = await import('three');
 const {groupTransform, transformOperations, previewTransforms, deleteOperations, groupRecord, canTransform} = await import(file('static/twin/editor/group_transform.js'));
@@ -250,6 +286,10 @@ def check_editor_batch_path():
     return run(driver, {'stubs': STUBS, 'ids': ids}, timeout=60)
 
 if __name__ == '__main__':
+    code, output = run_node(PRELUDE + FREE_OBJECTS, {'root': ROOT.as_posix()})
+    print(output)
+    if code or len(sys.argv) > 1 and sys.argv[1] == 'free':
+        sys.exit(code or 0)
     from services.twin_model_bridge import assemble, flatten
     fixture = json.loads((ROOT / 'tests/fixtures/twin_model/household-2026-11-09.json').read_text(encoding='utf8'))
     flat = flatten(assemble(fixture)[0])

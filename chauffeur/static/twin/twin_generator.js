@@ -3550,13 +3550,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       let point;
       try { point = !anchor.host ? freeObjectPoint(b, anchor) : anchor.kind==='parking'?parkingPoint(b,anchor,plan,(anchor.offset || 0)+.04,groundAt):hostPoint(b, anchor.host, (anchor.offset || 0) + 0.04); }
       catch { continue; } // Missing hosts remain represented by model flags.
+      const anchorLevel = !anchor.host && levels[anchor.level] || hostLevel(anchor.host);
       use(anchor, 'anchor', anchor.id);
       if(anchor.kind==='parking'){
         activePiece.editorOverlay = true;
         const width=anchor.width || 9,depth=anchor.depth || 18,angle=(anchor.rotation || 0)*Math.PI/180;
         const material=plain('parking_outline','#d7dbe0');
         const segment=(x,y,w,d)=>{const g=boxRect(x-w/2,y-d/2,x+w/2,y+d/2,point[2],point[2]+.025);
-          g.rotateY(angle);g.translate(point[0],0,-point[1]);markEditorOverlay(mesh(local[hostLevel(anchor.host).id],g,material));};
+          g.rotateY(angle);g.translate(point[0],0,-point[1]);markEditorOverlay(mesh(local[anchorLevel.id],g,material));};
         for(let x=-width/2;x<width/2;x+=1.5)for(const y of [-depth/2,depth/2])segment(Math.min(x+.5,width/2),y,Math.min(1,width/2-x),.12);
         for(let y=-depth/2;y<depth/2;y+=1.5)for(const x of [-width/2,width/2])segment(x,Math.min(y+.5,depth/2),.12,Math.min(1,depth/2-y));
         if(!parkingIcon){
@@ -3570,7 +3571,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           parkingIcon=plain('parking_icon','#ffffff',{map:texture,transparent:true,alphaTest:.05,depthWrite:false,side:THREE.DoubleSide});
         }
         const glyph=new THREE.PlaneGeometry(4,4).rotateX(-Math.PI/2).rotateY(angle).translate(point[0],point[2]+.04,-point[1]);
-        markEditorOverlay(mesh(local[hostLevel(anchor.host).id],glyph,parkingIcon));
+        markEditorOverlay(mesh(local[anchorLevel.id],glyph,parkingIcon));
         continue;
       }
       const geometry = equipment ? new THREE.BoxGeometry(1.2,.4,anchor.kind==='meter'?1.5:2) : new THREE.CylinderGeometry(0.22, 0.22, 0.06, 16);
@@ -3588,7 +3589,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       geometry.translate(point[0], point[2] + (anchor.elevation || 0), -point[1]);
       if (!equipment) activePiece.editorOverlay = true;
-      const marker = mesh(local[hostLevel(anchor.host).id], geometry, anchorMaterial);
+      const marker = mesh(local[anchorLevel.id], geometry, anchorMaterial);
       if (!equipment) markEditorOverlay(marker);
       if(anchor.kind==='meter' && wall){
         const dial=new THREE.CylinderGeometry(.4,.4,.07,24);
@@ -3596,7 +3597,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const normal=new THREE.Vector3(-dy*direction,0,-dx*direction).normalize();
         dial.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),normal));
         dial.translate(point[0]+normal.x*.25,point[2],-point[1]+normal.z*.25);
-        mesh(local[hostLevel(anchor.host).id],dial,plain('meter_dial','#e7e9e5'));
+        mesh(local[anchorLevel.id],dial,plain('meter_dial','#e7e9e5'));
       }
     }
     }

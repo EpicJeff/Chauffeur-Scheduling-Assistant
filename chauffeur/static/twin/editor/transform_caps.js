@@ -67,7 +67,8 @@ const caps = (move, rotate = '', scale = '') => {
 };
 
 // Free items/anchors and rendered yard models (including preset plants) hold
-// full tilt. Hosts and linked devices stay yaw-only. Keep the design in step.
+// full tilt. Hosts, linked devices and parking outlines stay yaw-only.
+// Keep the design in step.
 function capsFor(r) {
   const p = r.piece;
   if (r.kind === 'building') return caps('xyz', 'z');
@@ -83,7 +84,7 @@ function capsFor(r) {
   }
   if (r.kind === 'effect_fixture') return caps('xyz', p.path ? 'z' : '');
   if (r.kind === 'device') return caps('xyz', 'z');
-  if (['item', 'anchor'].includes(r.kind)) return p.device ? caps('xyz', 'z') : caps('xyz', p.host ? 'z' : 'xyz', 'uniform,x,y,z');
+  if (['item', 'anchor'].includes(r.kind)) return p.device ? caps('xyz', 'z') : caps('xyz', p.host || r.kind === 'anchor' && p.kind === 'parking' ? 'z' : 'xyz', 'uniform,x,y,z');
   if (['planting', 'furniture'].includes(r.kind)) return caps('xyz',
     r.kind === 'furniture' || p.asset?.startsWith('import-') || p.preset && p.height > 0 ? 'xyz' : 'z', 'uniform,x,y,z');
   if (r.shape) return caps('xyz', 'z', 'x,y');
@@ -184,7 +185,7 @@ export function transformOperation(plan, ref, delta) {
       aboutUnit = [about[0] / len, about[1] / len, about[2] / len];
     }
     if (wrap(deg) === 0) return null;
-    if (!r.fixture && !r.shape && !device && (axis !== 'z' || p.pitch || p.roll)) {
+    if (!r.fixture && !r.shape && !device && !p.device && (axis !== 'z' || c.rotate.x && (p.pitch || p.roll))) {
       const properties = rotateObject(p, deg, axis === 'z' ? [0, 0, 1] : aboutUnit || (axis === 'x' ? [1, 0, 0] : [0, 1, 0]));
       return properties ? objectOp(r, properties) : null;
     }
