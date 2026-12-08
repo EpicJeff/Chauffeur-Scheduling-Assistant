@@ -293,7 +293,7 @@ def _button(raw):
 def validate_proposal(body):
     """Return a checked proposal's label, action type, summary and payload."""
     raw = _only(body, ('label', 'action_type', 'summary', 'payload'), 'a proposal')
-    label = _text(raw.get('label', 'Propose'), 'a button label', 'button')
+    label = _text('Propose' if raw.get('label') is None else raw['label'], 'a button label', 'button')
     from services import chat_actions
     action_type = raw.get('action_type')
     if not isinstance(action_type, str) or action_type not in chat_actions.ADMIN_ACTIONS:
