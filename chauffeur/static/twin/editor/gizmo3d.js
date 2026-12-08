@@ -315,8 +315,17 @@ export function createGizmo3d({
     ensureMeshes();
     if (!warmGroup || !view?.compileModelMaterials) return null;
     // Compile against the screen target (null) with no scene lights (targetScene: null)
-    // to match the final GIZMO_LAYER screen pass verbatim (0 programs added on first draw).
-    const ready = view.compileModelMaterials(warmGroup, { renderTarget: null, targetScene: null });
+    // and GIZMO_LAYER active on the camera for the compile call only, matching the
+    // final GIZMO_LAYER screen pass verbatim (0 programs added on first draw).
+    const cam = view.camera;
+    const savedMask = cam?.layers?.mask;
+    if (cam?.layers) cam.layers.set(GIZMO_LAYER);
+    let ready;
+    try {
+      ready = view.compileModelMaterials(warmGroup, { renderTarget: null, targetScene: null });
+    } finally {
+      if (cam?.layers && savedMask !== undefined) cam.layers.mask = savedMask;
+    }
     if (ready && typeof ready.catch === 'function') ready.catch(() => {});
     return ready;
   }
@@ -504,6 +513,22 @@ export function createGizmo3d({
     };
   }
 
+  function fullFrame(yawRad, pitchRad, rollRad) {
+    const quaternion = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(pitchRad, yawRad, rollRad, 'YXZ')
+    );
+    return {
+      axes: {
+        x: AXIS_LOCAL.x.clone().applyQuaternion(quaternion),
+        y: AXIS_LOCAL.y.clone().applyQuaternion(quaternion),
+        z: AXIS_LOCAL.z.clone().applyQuaternion(quaternion),
+      },
+      quaternion,
+      rotSignZ: 1,
+      tilted: true,
+    };
+  }
+
   function isAreaLight(r) {
     return !!r && !r.group && r.kind === 'light_fixture' && r.piece?.shape === 'area';
   }
@@ -521,7 +546,13 @@ export function createGizmo3d({
     // Scale axes in transform_caps are always piece-local; constrained 1-axis
     // horizontal pieces (wall across normal, opening along wall) also stay local.
     const intrinsicLocal = tool === 'scale' || (!!r.caps.move.x !== !!r.caps.move.y);
-    return yawFrame((currentSpace() === 'local' || intrinsicLocal) ? localYawRad : 0);
+    const useLocal = currentSpace() === 'local' || intrinsicLocal;
+    const pitchDeg = r.caps.frame.pitch || 0;
+    const rollDeg = r.caps.frame.roll || 0;
+    if (useLocal && (pitchDeg || rollDeg)) {
+      return fullFrame(localYawRad, pitchDeg * Math.PI / 180, rollDeg * Math.PI / 180);
+    }
+    return yawFrame(useLocal ? localYawRad : 0);
   }
 
   function orthoOutAxis(axes) {
@@ -1096,7 +1127,7 @@ export function createGizmo3d({
       live = deg;
       valueKind = 'angle';
       delta = g.axis === 'z'
-        ? { rotate: { axis: 'z', deg: rotDeg } }
+        ? { rotate: { axis: 'z', deg: rotDeg, ...(g.frame.tilted ? { about: worldDirToPlanDir(r.building, g.rotNormal) } : {}) } }
         : { rotate: { axis: g.axis, deg, about: worldDirToPlanDir(r.building, g.rotNormal) } };
       groupTransformArg = { angle: deg };
       updateArc(g.axis, g.startAngle, deg);

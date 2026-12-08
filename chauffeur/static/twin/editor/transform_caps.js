@@ -120,7 +120,8 @@ export function transformRecord(plan, ref) {
 export function transformCaps(plan, ref) {
   const r = transformRecord(plan, ref); if (!r) return null;
   const c = capsFor(r); if (!c) return null;
-  return { kind: r.kind, frame: { origin: transformOrigin(plan, r), yaw: transformYaw(r), building: r.building?.id ?? null }, ...c };
+  const tilt = !r.fixture && c.rotate.x ? { pitch: r.piece.pitch || 0, roll: r.piece.roll || 0 } : {};
+  return { kind: r.kind, frame: { origin: transformOrigin(plan, r), yaw: transformYaw(r), ...tilt, building: r.building?.id ?? null }, ...c };
 }
 
 // Returns a single plan operation, a
@@ -185,8 +186,8 @@ export function transformOperation(plan, ref, delta) {
       aboutUnit = [about[0] / len, about[1] / len, about[2] / len];
     }
     if (wrap(deg) === 0) return null;
-    if (!r.fixture && !r.shape && !device && !p.device && (axis !== 'z' || c.rotate.x && (p.pitch || p.roll))) {
-      const properties = rotateObject(p, deg, axis === 'z' ? [0, 0, 1] : aboutUnit || (axis === 'x' ? [1, 0, 0] : [0, 1, 0]));
+    if (!r.fixture && !r.shape && !device && !p.device && (axis !== 'z' || c.rotate.x && (aboutUnit || p.pitch || p.roll))) {
+      const properties = rotateObject(p, deg, aboutUnit || (axis === 'z' ? [0, 0, 1] : axis === 'x' ? [1, 0, 0] : [0, 1, 0]));
       return properties ? objectOp(r, properties) : null;
     }
     if (axis !== 'z') {

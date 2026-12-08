@@ -71,6 +71,12 @@ GIZMO_STILLS = (
     'twin-gizmo-item-scale',
     'twin-gizmo-top-move',
     'twin-gizmo-game',
+    'twin-gizmo-yard-tilt-rotate',
+    'twin-gizmo-yard-tilted',
+    'twin-gizmo-yard-tilted-scale',
+    'twin-gizmo-plant-tilted',
+    'twin-gizmo-hosted-rotate',
+    'twin-gizmo-tilt-overview',
 )
 sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 READY_TIMEOUT = 12000
@@ -136,10 +142,12 @@ ROOM_FOCUS_CAMERA = dict(position=[-6.5, 11.2, 13.0], target=[7.2, 1.0, -2.5])
 POST_CARD_CAMERA = dict(position=[-0.6, 2.4, 5.2], target=[2.15, 1.15, 2.286])
 # Garden-side framing of the front porch and its stair at (14, -8) plan feet.
 PORCH_STAIRS_CAMERA = dict(position=[1.2, 3.8, 7.5], target=[4.2672, 0.15, 2.4384])
-# Close-up camera poses for the 3D gizmo opt-in stills (scene metres, L1 cutaway).
+# Close-up camera poses for the 3D gizmo opt-in stills (scene metres, L1 cutaway and front yard).
 GIZMO_LAMP_CAMERA = dict(position=[5.4, 2.35, -4.1], target=[3.9624, 1.7069, -6.6294])
 GIZMO_AREA_CAMERA = dict(position=[7.4, 4.2, -1.3], target=[5.4864, 2.9870, -3.6576])
 GIZMO_ITEM_CAMERA = dict(position=[6.0, 2.1, -3.1], target=[3.9624, 0.45, -5.5474])
+GIZMO_YARD_BENCH_CAMERA = dict(position=[5.1, 1.85, 7.25], target=[6.7056, 0.45, 4.2672])
+GIZMO_PLANT_CAMERA = dict(position=[15.0, 2.4, 5.2], target=[9.4488, 1.35, 3.6576])
 
 # Evaluated both in Chromium and in the no-browser DOM regression. A ready
 # scene alone says nothing about an authentication overlay covering its canvas.
@@ -264,6 +272,29 @@ SURFACE_STATE = r"""({shot, final = false}) => {
         ready = ready && primary?.pieceId === 'synth-house' && pressed('rail-move')
           && view.gameView() === true && ((view.camera.layers.mask & (1 << 29)) === 0)
           && !!document.querySelector('.editor-shell')?.classList.contains('editor-game-view');
+      } else if (shot === 'twin-gizmo-yard-tilt-rotate') {
+        ready = ready && primary?.pieceId === 'demo-yard-bench' && pressed('rail-rotate') && pressed('rail-space')
+          && !!gizmoRoot && !view.gameView() && !view.orthoName();
+      } else if (shot === 'twin-gizmo-yard-tilted') {
+        const bench = (view.plan?.site?.furniture || []).find(f => f.id === 'demo-yard-bench');
+        ready = ready && primary?.pieceId === 'demo-yard-bench' && pressed('rail-rotate') && pressed('rail-space')
+          && !!gizmoRoot && !view.gameView() && !view.orthoName()
+          && Math.abs((bench?.pitch || 0) - 20) < 0.1 && Math.abs((bench?.roll || 0) + 12) < 0.1;
+      } else if (shot === 'twin-gizmo-yard-tilted-scale') {
+        const bench = (view.plan?.site?.furniture || []).find(f => f.id === 'demo-yard-bench');
+        ready = ready && primary?.pieceId === 'demo-yard-bench' && pressed('rail-scale')
+          && !!gizmoRoot && !view.gameView() && !view.orthoName()
+          && Math.abs((bench?.pitch || 0) - 20) < 0.1 && Math.abs((bench?.roll || 0) + 12) < 0.1;
+      } else if (shot === 'twin-gizmo-plant-tilted') {
+        const plant = (view.plan?.site?.planting || []).find(p => p.id === 'demo-yard-oak');
+        ready = ready && primary?.pieceId === 'demo-yard-oak' && pressed('rail-rotate') && !pressed('rail-space')
+          && !!gizmoRoot && !view.gameView() && !view.orthoName()
+          && Math.abs((plant?.pitch || 0) - 15) < 0.1;
+      } else if (shot === 'twin-gizmo-hosted-rotate') {
+        ready = ready && primary?.pieceId === 'demo-sofa' && pressed('rail-rotate')
+          && !!gizmoRoot && !view.gameView() && !view.orthoName();
+      } else if (shot === 'twin-gizmo-tilt-overview') {
+        ready = ready && !window.__editor.selected() && !primary && !gizmoRoot && !view.gameView() && !view.orthoName();
       }
     }
   }
@@ -1430,6 +1461,10 @@ def _capture_pages(served, data, token, out, shots):
                             }""", baseline)
                             save(editor, 'twin-gizmo-overview', True)
                             base_pose = baseline.get('camera') if isinstance(baseline, dict) else None
+                            import math
+                            bench_yaw_rad = math.radians(25.0)
+                            bench_local_x = [math.cos(bench_yaw_rad), math.sin(bench_yaw_rad), 0.0]
+                            bench_local_y = [-math.sin(bench_yaw_rad), math.cos(bench_yaw_rad), 0.0]
                             gizmo_stages = (
                                 ('twin-gizmo-building-move', dict(
                                     view='ext', ortho=None, game=False, tool='move', space='world',
@@ -1463,18 +1498,70 @@ def _capture_pages(served, data, token, out, shots):
                                     pose=base_pose,
                                     ref=dict(kind='building', pieceId='synth-house', buildingId='synth-house'),
                                 )),
+                                ('twin-gizmo-yard-tilt-rotate', dict(
+                                    view='ext', ortho=None, game=False, tool='rotate', space='local',
+                                    pose=GIZMO_YARD_BENCH_CAMERA,
+                                    ref=dict(kind='furniture', pieceId='demo-yard-bench', buildingId=None),
+                                )),
+                                ('twin-gizmo-yard-tilted', dict(
+                                    view='ext', ortho=None, game=False, tool='rotate', space='local',
+                                    pose=GIZMO_YARD_BENCH_CAMERA,
+                                    ref=dict(kind='furniture', pieceId='demo-yard-bench', buildingId=None),
+                                    tilts=[
+                                        dict(rotate=dict(axis='y', deg=12.0, about=bench_local_y)),
+                                        dict(rotate=dict(axis='x', deg=20.0, about=bench_local_x)),
+                                    ],
+                                )),
+                                ('twin-gizmo-yard-tilted-scale', dict(
+                                    view='ext', ortho=None, game=False, tool='scale', space='world',
+                                    pose=GIZMO_YARD_BENCH_CAMERA,
+                                    ref=dict(kind='furniture', pieceId='demo-yard-bench', buildingId=None),
+                                )),
+                                ('twin-gizmo-plant-tilted', dict(
+                                    view='ext', ortho=None, game=False, tool='rotate', space='world',
+                                    pose=GIZMO_PLANT_CAMERA,
+                                    ref=dict(kind='planting', pieceId='demo-yard-oak', buildingId=None),
+                                    tilts=[
+                                        dict(rotate=dict(axis='x', deg=15.0, about=[1.0, 0.0, 0.0])),
+                                    ],
+                                )),
+                                ('twin-gizmo-hosted-rotate', dict(
+                                    view='synth-house:L1', ortho=None, game=False, tool='rotate', space='world',
+                                    pose=GIZMO_ITEM_CAMERA,
+                                    ref=dict(kind='item', pieceId='demo-sofa', buildingId='synth-house', level='L1'),
+                                )),
+                                ('twin-gizmo-tilt-overview', dict(
+                                    view='ext', ortho=None, game=False, tool='select', space='world',
+                                    pose=base_pose,
+                                    ref=None,
+                                )),
                             )
                             for name, cfg in gizmo_stages:
                                 with _shot_stage(name, SURFACE_LABELS[name], timeout=READY_TIMEOUT):
                                     editor.evaluate("""async (cfg) => {
                                       const v = window.__twin;
+                                      if (v.gameView() && !cfg.game) document.querySelector('[data-editor-game-view]')?.click();
                                       const spaceBtn = document.getElementById('rail-space');
                                       const wantLocal = cfg.space === 'local';
                                       if (spaceBtn && (spaceBtn.getAttribute('aria-pressed') === 'true') !== wantLocal) spaceBtn.click();
                                       document.getElementById('rail-' + cfg.tool)?.click();
                                       v.setView(cfg.view);
-                                      window.__twinEditor.selectionStore.set([cfg.ref]);
+                                      if (cfg.ref) window.__twinEditor.selectionStore.set([cfg.ref]);
+                                      else window.__twinEditor.selectionStore.clear();
                                       if (v.selectionReady) await Promise.resolve(v.selectionReady);
+                                      if (cfg.tilts?.length) {
+                                        const { transformOperation } = await import(new URL(
+                                          (window.chfBase || '') + 'static/twin/editor/transform_caps.js', location.href).href);
+                                        for (const delta of cfg.tilts) {
+                                          const op = transformOperation(v.plan, cfg.ref, delta);
+                                          if (op) await window.__twinEditor.op(op, { drag: true });
+                                          while (window.__editor?.editRefreshIdle && !window.__editor.editRefreshIdle()) {
+                                            await new Promise(r => requestAnimationFrame(r));
+                                          }
+                                        }
+                                        if (cfg.ref) window.__twinEditor.selectionStore.set([cfg.ref]);
+                                        if (v.selectionReady) await Promise.resolve(v.selectionReady);
+                                      }
                                       if (cfg.ortho) v.setOrtho(cfg.ortho);
                                       else {
                                         v.setPerspective();

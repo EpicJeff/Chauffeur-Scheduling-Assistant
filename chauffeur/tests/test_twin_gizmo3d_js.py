@@ -48,7 +48,15 @@ const view = {
   orthoName: () => activeCamera.isOrthographicCamera && cameraState.startsWith('ortho-') ? cameraState.slice(6) : null,
   gameView: () => gameViewOn,
   rebuildLevel: (b, l, p, touched, opts) => previews.push({ b, l, p, touched, opts }),
-  compileModelMaterials: (group, options) => { warmedGroups.push({ group, options }); return Promise.resolve(group); },
+  compileModelMaterials: (group, options) => {
+    warmedGroups.push({
+      group,
+      options,
+      cameraLayerMask: activeCamera.layers.mask,
+      cameraIncludesGizmoLayer: activeCamera.layers.isEnabled(GIZMO_LAYER),
+    });
+    return Promise.resolve(group);
+  },
   groups: { levels: {} },
 };
 
@@ -136,6 +144,10 @@ const gizmo = createGizmo3d({
 assert.equal(warmedGroups.length, 1, 'gizmo warms materials at startup before first draw');
 assert.equal(warmedGroups[0].options?.renderTarget, null, 'gizmo warm-up compiles against screen output (renderTarget: null)');
 assert.equal(warmedGroups[0].options?.targetScene, null, 'gizmo warm-up compiles without scene lights (targetScene: null)');
+assert.equal(warmedGroups[0].cameraIncludesGizmoLayer, true, 'gizmo warm-up enables GIZMO_LAYER on camera during compile');
+assert.equal(warmedGroups[0].cameraLayerMask, 1 << GIZMO_LAYER, 'gizmo warm-up compiles with camera set to GIZMO_LAYER only');
+assert.equal(persp.layers.isEnabled(GIZMO_LAYER), false, 'gizmo warm-up restores camera layer mask immediately after compile');
+assert.equal(persp.layers.isEnabled(EDITOR_LAYER), true, 'gizmo warm-up preserves EDITOR_LAYER on camera after restore');
 assert.equal(scene.children.length, 0, 'warm-up keeps gizmo root detached from scene');
 assert.equal(gizmo.root, null, 'gizmo.root stays null while nothing is selected');
 const warmedMaterialIds = new Set();
@@ -506,6 +518,137 @@ for(const selection of [{kind:'furniture',id:'tilt-chair'},{kind:'item',id:'tilt
 selected={kind:'item',id:'chair',building:'b'};tool='rotate';gizmo.draw();
 assert.deepEqual(gizmo.handles().map(h=>h.kind),['gizmo_turn'],'hosted item keeps yaw only');
 plan.site.furniture=[];plan.buildings[0].items.pop();
+
+// Full local frame for tilted pieces (pitch 20, rotation 25, roll -12):
+// Scale (World & Local) and Local Move/Rotate align with Ry(yaw + buildingRot)*Rx(pitch)*Rz(roll);
+// World Move/Rotate stay world-aligned; Local Z turns about local up; Local X move updates x/y/elevation.
+{
+  const deg2rad = Math.PI / 180;
+  const quatClose = (a, b, label) => {
+    const dot = Math.abs(a.dot(b));
+    assert.ok(dot > 1 - 1e-6, `${label}: |dot|=${dot}`);
+  };
+  const bench = { id: 'tilted-bench', asset: 'bench', at: [10, 10], rotation: 25, pitch: 20, roll: -12, elevation: 0 };
+  const flatBench = { id: 'flat-bench', asset: 'bench', at: [12, 10], rotation: 25, elevation: 0 };
+  const freeTilted = { id: 'free-tilted', asset: 'chair', position: [6, 6, 0], rotation: 25, pitch: 20, roll: -12 };
+  plan.site.furniture.push(bench, flatBench);
+  plan.buildings[0].items.push(freeTilted);
+  const qBenchWorld = new THREE.Quaternion().setFromEuler(new THREE.Euler(20 * deg2rad, 25 * deg2rad, -12 * deg2rad, 'YXZ'));
+  const qIdentity = new THREE.Quaternion();
+
+  selected = { kind: 'furniture', id: 'tilted-bench' };
+  setPerspective([18, -4, 10], [10, 10, 0]);
+  for (const [space, t, wantQ, label] of [
+    ['local', 'rotate', qBenchWorld, 'tilted bench Local rotate matches model world quaternion'],
+    ['local', 'move', qBenchWorld, 'tilted bench Local move matches model world quaternion'],
+    ['local', 'scale', qBenchWorld, 'tilted bench Local scale matches model world quaternion'],
+    ['world', 'scale', qBenchWorld, 'tilted bench World scale matches model world quaternion'],
+    ['world', 'rotate', qIdentity, 'tilted bench World rotate stays yaw 0 / identity'],
+    ['world', 'move', qIdentity, 'tilted bench World move stays yaw 0 / identity'],
+  ]) {
+    gizmo.setSpace(space); tool = t; gizmo.draw();
+    quatClose(gizmo.root.quaternion, wantQ, label);
+  }
+
+  // Tilted free item inside a 30 deg rotated building: Ry(25 + 30)*Rx(20)*Rz(-12).
+  plan.buildings[0].rotation = 30;
+  const qFreeWorld = new THREE.Quaternion().setFromEuler(new THREE.Euler(20 * deg2rad, 55 * deg2rad, -12 * deg2rad, 'YXZ'));
+  selected = { kind: 'item', id: 'free-tilted', building: 'b' };
+  gizmo.setSpace('local'); tool = 'rotate'; gizmo.draw();
+  quatClose(gizmo.root.quaternion, qFreeWorld, 'tilted free item in rotated building Local rotate');
+  gizmo.setSpace('world'); tool = 'scale'; gizmo.draw();
+  quatClose(gizmo.root.quaternion, qFreeWorld, 'tilted free item in rotated building World scale');
+  gizmo.setSpace('world'); tool = 'rotate'; gizmo.draw();
+  quatClose(gizmo.root.quaternion, qIdentity, 'tilted free item in rotated building World rotate stays identity');
+  plan.buildings[0].rotation = 0;
+
+  // Local Z drag on tilted bench turns it about its local up (pitch/roll change, model up unchanged, arc matches sign).
+  selected = { kind: 'furniture', id: 'tilted-bench' };
+  setPerspective([18, -4, 14], [10, 10, 0]);
+  gizmo.setSpace('local'); tool = 'rotate'; gizmo.draw();
+  const hZ = handle('gizmo_turn');
+  const localUp = new THREE.Vector3(0, 1, 0).applyQuaternion(qBenchWorld).normalize();
+  const localXBefore = new THREE.Vector3(1, 0, 0).applyQuaternion(qBenchWorld).normalize();
+  const cW = planToWorld(hZ.centre), sW = planToWorld(hZ.at);
+  const tW = cW.clone().add(sW.clone().sub(cW).applyAxisAngle(localUp, 35 * deg2rad));
+  const targetPlan = [tW.x / FT, -tW.z / FT, tW.y / FT];
+  assert.ok(gizmo.begin(projectEvent(hZ.at), hZ), 'begin tilted bench Local Z rotate');
+  gizmo.update(projectEvent(targetPlan), { free: true });
+  // Verify swept arc sign matches +35 deg about localUp.
+  {
+    gizmo.root.updateMatrixWorld(true);
+    let arcM = null;
+    gizmo.root.traverse(o => { if (o.userData?.gizmoArc) arcM = o; });
+    assert.ok(arcM && arcM.visible && arcM.geometry.drawRange.count > 0, 'tilted Local Z swept arc visible');
+    const pos = arcM.geometry.attributes.position, cnt = arcM.geometry.drawRange.count, m = arcM.matrixWorld;
+    const v0 = new THREE.Vector3(), v1 = new THREE.Vector3(), v2 = new THREE.Vector3();
+    let rad = 0;
+    for (let i = 0; i < cnt; i += 3) {
+      v0.fromBufferAttribute(pos, i).applyMatrix4(m);
+      v1.fromBufferAttribute(pos, i + 1).applyMatrix4(m).sub(v0);
+      v2.fromBufferAttribute(pos, i + 2).applyMatrix4(m).sub(v0);
+      rad += Math.atan2(v1.clone().cross(v2).dot(localUp), v1.dot(v2));
+    }
+    assert.ok(Math.abs(rad / deg2rad - 35) < 1e-2, `tilted Local Z arc sweep ${rad / deg2rad} near 35`);
+  }
+  await gizmo.pointerUp(projectEvent(targetPlan), false);
+  const localZOp = ops.at(-1).operation;
+  assert.equal(localZOp.op, 'set_object');
+  assert.deepEqual(Object.keys(localZOp.properties).sort(), ['pitch', 'roll', 'rotation']);
+  assert.ok(Math.abs(localZOp.properties.pitch - bench.pitch) > 1, 'Local Z drag changes stored pitch');
+  assert.ok(Math.abs(localZOp.properties.roll - bench.roll) > 1, 'Local Z drag changes stored roll');
+  const qAfterLocalZ = new THREE.Quaternion().setFromEuler(new THREE.Euler(
+    localZOp.properties.pitch * deg2rad, localZOp.properties.rotation * deg2rad, localZOp.properties.roll * deg2rad, 'YXZ'));
+  const upAfter = new THREE.Vector3(0, 1, 0).applyQuaternion(qAfterLocalZ).normalize();
+  assert.ok(upAfter.distanceTo(localUp) < 1e-5, 'Local Z drag keeps model up axis unchanged');
+  const localXAfter = new THREE.Vector3(1, 0, 0).applyQuaternion(qAfterLocalZ).normalize();
+  const turnedDeg = Math.atan2(localXBefore.clone().cross(localXAfter).dot(localUp), localXBefore.dot(localXAfter)) / deg2rad;
+  assert.ok(Math.abs(turnedDeg - 35) < 1e-2, `Local Z drag turns model +35 deg about local up (got ${turnedDeg})`);
+
+  // World Z drag on the same tilted bench stays about world up.
+  gizmo.setSpace('world'); tool = 'rotate'; gizmo.draw();
+  const hZW = handle('gizmo_turn');
+  assert.ok(gizmo.begin(projectEvent(hZW.at), hZW), 'begin tilted bench World Z rotate');
+  await gizmo.commit(35);
+  const worldZOp = ops.at(-1).operation;
+  near(worldZOp.properties.pitch, 20, 'World Z keeps pitch');
+  near(worldZOp.properties.roll, -12, 'World Z keeps roll');
+  near(worldZOp.properties.rotation, 60, 'World Z adds 35 to yaw');
+
+  // Local Move X on tilted bench changes plan x/y and elevation consistently along local X.
+  gizmo.setSpace('local'); tool = 'move'; gizmo.draw();
+  const moveOp = await drag('gizmo_move_x', h => h.at, true, 2);
+  assert.equal(moveOp.op, 'batch', 'tilted Local Move X emits batch of move_site_item + elevation set_object');
+  const moveSite = moveOp.ops.find(o => o.op === 'move_site_item');
+  const moveElev = moveOp.ops.find(o => o.op === 'set_object');
+  assert.ok(moveSite && moveElev, 'tilted Local Move X changes both plan xy and elevation');
+  const expectDx = localXBefore.x * 2, expectDy = -localXBefore.z * 2, expectDz = localXBefore.y * 2;
+  near(moveSite.at[0] - bench.at[0], expectDx, 'tilted Local Move X plan dx');
+  near(moveSite.at[1] - bench.at[1], expectDy, 'tilted Local Move X plan dy');
+  near(moveElev.properties.elevation, expectDz, 'tilted Local Move X elevation dz');
+  assert.ok(Math.abs(expectDz) > 0.1, 'tilted bench local X has non-trivial elevation component');
+
+  // Untilted bench and hosted item (even with legacy pitch/roll) remain unchanged.
+  selected = { kind: 'furniture', id: 'flat-bench' };
+  gizmo.setSpace('local'); tool = 'rotate'; gizmo.draw();
+  quatClose(gizmo.root.quaternion, new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 25 * deg2rad), 'untilted bench Local rotate yaw-only');
+  const flatZOp = await drag('gizmo_turn', h => h.at, true, 15);
+  assert.deepEqual(flatZOp.properties, { rotation: 40 }, 'untilted bench Local Z emits rotation only');
+
+  const chair = plan.buildings[0].items.find(q => q.id === 'chair');
+  chair.pitch = 15; chair.roll = -10;
+  selected = { kind: 'item', id: 'chair', building: 'b', level: 'L' };
+  const qChairYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 10 * deg2rad);
+  gizmo.setSpace('local'); tool = 'rotate'; gizmo.draw();
+  quatClose(gizmo.root.quaternion, qChairYaw, 'hosted item ignores legacy pitch/roll in Local rotate');
+  tool = 'scale'; gizmo.draw();
+  quatClose(gizmo.root.quaternion, qChairYaw, 'hosted item ignores legacy pitch/roll in Scale');
+  delete chair.pitch; delete chair.roll;
+
+  gizmo.setSpace('world');
+  plan.site.furniture = [];
+  plan.buildings[0].items.pop();
+}
 
 // Model lamp tilt drag (X and Y rings), swept arc visibility, and uniform scale.
 selected = { kind: 'light_fixture', id: F(3), entity_id: 'light.a' };
