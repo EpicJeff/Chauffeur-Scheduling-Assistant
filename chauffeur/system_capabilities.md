@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1064 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1065 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1065 (2026-12-08, browser-checked in Chromium on demo data at 390 and 360, light and dark, NOT device-verified): Argyle home on the phone. An adult can make Argyle the phone app's front screen: a greeting card, an ask field, and the app's own cards brought up by asking.**
+
+Design `docs/design/argyle-home.md` (piece 1 of 3; plan `docs/design/argyle-home-plan.md`).
+
+- **Opt-in per adult.** Profile has an **Argyle home** switch (`POST /api/me/argyle_home {on}`, stored on the member as `argyle_home`). Off by default; kids keep today's app. More lists an **Argyle home** row at the top (where the orb is allowed) that turns the switch on and opens it. With the switch off the app is unchanged.
+- **The screen.** Date and avatar, the orb, a greeting card, a chips row (My day, Who's driving, Dinner, Chores, Lists), the ask field with mic, and an **App** button. There is no tab bar. **App** or a swipe up opens the full app; Back from the full app's top level returns to Argyle home.
+- **Greeting.** Facts pick the card, in order: a drive underway, things waiting on you, a drive within the leave window, the next thing today, then the whole day. Candidates sit in a swipeable carousel with the next one peeking. The line is My Day's brief sentence; a short "Why:" line names the reason.
+- **Cards are the app's own surfaces.** The ten catalog cards (`services/app_cards.py`, `static/pwa_cards.js`: next_thing, needs_you, day, plan_day, drive, chores, lists, tasks, projects, rewards) are the phone app's live sections, moved into the card host and handed back on dismiss, never copied (`static/pwa_card_mounts.js`). next_thing and needs_you only adopt today's brief; the day card follows a picked date. A drive card that arrives or closes stops its GPS, wake lock and resume record; Dismiss and opening Maps keep a running drive live. A card whose surface is empty shows a fallback link rather than a blank host.
+- **Asking.** Chips and simple asks ("my day") show their card at once with no model call. Other asks go to Argyle's DM; the reply shows as a bubble, and Argyle can answer with a card through the `show_card` tool (validated on the server, stored on the DM message, shown with **Show** in Messages). Speakers and missions never get `show_card`. All existing chat cards (proposals, asks, missions, projects, courses, boards, study eves) render in the phone look. A recent strip keeps the last four cards.
+- **Cost.** Open-to-greeting 383 ms median vs My Day 404 ms (7 cold loads each, local server, Chromium). No new tab usage events from cards.
 
 **v2.499.1064 (2026-12-07, browser-checked in Chromium on demo data, NOT device-verified; no rebake): the gizmo tilts free building items, anchors and yard models. Pitch and roll by hand, on top of yaw, move and scale.**
 
