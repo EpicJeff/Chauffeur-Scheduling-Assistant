@@ -9031,7 +9031,7 @@
                         event_id: routeContext.eventId,
                         action: actionStr,
                         details: routeContext.legTitle,
-                        leg_id: routeContext.legId
+                        leg_id: legId
                     })
                 });
 
@@ -9040,7 +9040,7 @@
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        leg_id: routeContext.legId,
+                        leg_id: legId,
                         status: 'completed'
                     })
                 });
