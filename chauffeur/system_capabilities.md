@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1063 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1064 (2026-12-07).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1064 (2026-12-07, browser-checked in Chromium on demo data, NOT device-verified; no rebake): the gizmo tilts free building items, anchors and yard models. Pitch and roll by hand, on top of yaw, move and scale.**
+
+Design `docs/design/gizmos-on-everything.md` (piece 3 of 3).
+
+- **Tilt rings.** Free building items, free anchors (not parking) and yard models get X and Y rings beside the yaw ring. A drag turns the piece about the ring's axis (`about` unit vector); `transform_caps.js` composes it as a quaternion in `applyObject`'s YXZ order and stores the existing `pitch`, `rotation`, `roll` fields through `set_object`. No new field or route. Yaw on a tilted piece turns about world up (single and group). Hosted items and devices stay yaw-only; a legacy-tilted hosted piece's yaw ring sends yaw only. Parking anchors stay yaw-only.
+- **Frame.** A tilted piece shows its full YXZ frame (building yaw as parent) for Scale always and for Rotate and Move in Local; Local Z ring turns about the piece's own up. World mode keeps world axes.
+- **Rules.** Rehosting a tilted item is refused ("Clear pitch and roll before choosing a host surface."). Free building items and anchors cannot move sideways (the server holds no position op for them): a sideways or tilted Local Z move says "Choose a host surface before moving this piece sideways."; lifting works. Move to Site and group transforms take free building items (group transforms keep their position). Free building items now render and bake (they were skipped).
+- **Cost.** Tilt rotate +4 draws and +2,304 triangles while shown; 0 texture units; 0 new shader programs on first Move, Rotate or Scale (the gizmo warm-up compiles on its own layer).
+- **Tests:** `test_twin_transform_caps_js.py`, `test_twin_transform_operations_js.py`, `test_twin_gizmo3d_js.py`, `test_twin_bake_model_keys_js.py`, `test_twin_object_shelf_js.py`, `test_twin_hosted_lamp_js.py`, `test_twin_transform_fields.py`, `test_twin_yard_reuse_js.py`, `test_demo_capture.py` (`twin-gizmo` set adds 6 tilt stills). Pre-existing failures unchanged: `test_twin_group_transform_js.py` (line 144), `test_twin_local_ops_js.py` first assertion, `test_twin_objects.py` history mock, `test_twin_selection_card_js.py` boot helper, `test_twin_editor_shell_js.py` runtime set.
 
 **v2.499.1063 (2026-12-07, browser-checked in Chromium on demo data, NOT device-verified): the house editor stops a slideshow. Under 10 frames a second for 3 s, it pauses drawing and names the biggest costs, with a one-click way out.**
 
@@ -24,7 +34,7 @@ Design `docs/design/grass-camera-lod.md` (piece 1 of 2; piece 2, the editor slow
 
 **v2.499.1061 (2026-12-07, browser-checked in Chromium on demo data, NOT device-verified; no rebake): one 3D gizmo moves, lifts, turns and scales placed things and structure in the editor viewport.**
 
-Design `docs/design/gizmos-on-everything.md` (pieces 1 and 2; piece 3, pitch and roll for items and yard models, is still to come).
+Design `docs/design/gizmos-on-everything.md` (pieces 1 and 2; piece 3, pitch and roll for items and yard models, shipped in v2.499.1064).
 
 - **The gizmo.** Unreal-style, drawn at a constant screen size: X red, Y green, Z (up) blue; hover turns a handle yellow. Move: three arrows, three plane squares, a centre ball for free ground moves. Rotate: a yaw ring, plus tilt rings only where the piece holds a tilt (model lamps). Scale: cube-tipped axes on the piece's own axes and a centre cube for uniform scale. A World/Local rail button (`#rail-space`) switches move and rotate axes; scale is always piece-local. Axes a piece cannot take are hidden. Snapping, Shift to free, typed values while dragging, Escape and undo work as before. Top/Front/Side views show the in-plane axes (area lights use their projected edges and an edge-on ring drags along the screen); Game view hides it.
 - **Coverage.** Placed things: point, spot, line and area lights, model lamps (tilt and scale too), effects, devices, building items and anchors, yard planting, furniture and shapes. Structure: buildings (move, lift via base, turn), rooms and porches (floor offset), walls, openings (slide, sill), roofs (plate), porch posts and stairs. `editor/transform_caps.js` says which axes each piece takes (`transformCaps`) and builds the existing plan operation for a drag (`transformOperation`, `transformOrigin`; tilt sends an `about` unit vector). Releases use the existing operations, single pieces through `group_transform.js`; no new route. Area lights scale along their rendered edges and turn about their normal; a single area-light turn keeps `facing`. Roof `set plate` sets the plate directly.
