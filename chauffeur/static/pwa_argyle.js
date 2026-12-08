@@ -37,6 +37,9 @@ function pwaArgyleNewestReply(messages, afterId, argyleId) {
         q('wave').hidden = name !== 'listening';
         q('mic').setAttribute('aria-label', name === 'listening' ? 'Send now' : 'Talk to Argyle');
         q('mic').disabled = ['starting', 'thinking', 'speaking'].includes(name);
+        const orbState = name === 'starting' ? 'listening'
+            : (name === 'listening' || name === 'thinking' || name === 'speaking') ? name : 'idle';
+        window.ArgyleOrb?.setState?.(q('send'), orbState);
     }
     function build() {
         if (overlay) return;
@@ -58,6 +61,7 @@ function pwaArgyleNewestReply(messages, afterId, argyleId) {
             + (typeof ArgyleOrb !== 'undefined' ? ArgyleOrb.glyph() : '') + '</button></form>'
             + '<div class="pwa-argyle-hint">Swipe down to dismiss · <button type="button" class="pwa-argyle-to-messages">full conversation in Messages</button></div></div>';
         document.body.appendChild(overlay);
+        window.ArgyleOrb?.attach?.(q('send'));
         q('dismiss').addEventListener('click', () => close('dismiss'));
         q('dim').addEventListener('click', () => {
             if (performance.now() - openedAt >= 400) close('dim');
@@ -261,6 +265,10 @@ function pwaArgyleNewestReply(messages, afterId, argyleId) {
                 q('reply-body').textContent = text;
                 q('reply').hidden = false;
                 pull({voiceReply: true});
+            },
+            level(lvl) {
+                if (!currentVoice()) return;
+                if (state === 'listening') window.ArgyleOrb?.setState?.(q('send'), 'listening', lvl);
             },
             channelId: () => channel,
             isOpen: currentVoice

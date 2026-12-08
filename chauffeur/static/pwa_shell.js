@@ -268,7 +268,8 @@ function pwaSyncShell() {
     });
     const orb = document.getElementById('tab-argyle');
     orb.hidden = !pwaOrbAllowed();
-    if (!orb.firstElementChild && window.ArgyleOrb) orb.innerHTML = ArgyleOrb.glyph();
+    if (!orb.querySelector('svg') && window.ArgyleOrb) orb.innerHTML = ArgyleOrb.glyph();
+    if (window.ArgyleOrb && window.ArgyleOrb.attach) ArgyleOrb.attach(orb);
     pwaArgyleBindOrb();
     // Keep keyboard/reading order aligned with the visual tab order.
     if (adult) pwaOrderTabs(['myday','drives','family','chores','messages','map','music','more']);
@@ -410,6 +411,7 @@ function pwaFeatureButton(item) {
     const copy = document.createElement('div'); copy.append(title, detail);
     const glyph = document.createElement('span'); glyph.className = 'pwa-feature-icon' + (item.orbIcon ? ' ah-more-orb-tile' : '');
     glyph.innerHTML = item.orbIcon && window.ArgyleOrb ? ArgyleOrb.glyph() : pwaIcon(item.id);
+    if (item.orbIcon && window.ArgyleOrb && window.ArgyleOrb.attach) ArgyleOrb.attach(glyph);
     button.append(glyph, copy);
     if (item.chevron !== false) {
         const chevron = document.createElement('span'); chevron.className = 'pwa-feature-chevron';

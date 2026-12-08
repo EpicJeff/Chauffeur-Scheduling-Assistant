@@ -902,11 +902,28 @@ html[data-audience="adult"] [data-pwa-skin][x-data="petGuidePanel()"] .bg-blue-9
 /* Argyle home */
 html[data-audience="adult"][data-pwa-home="1"] #pwa-tab-bar { display: none !important; }
 html[data-audience="adult"] .pwa-feature-icon.ah-more-orb-tile {
-  background: radial-gradient(120% 120% at 30% 25%, #a78bfa 0%, #6366f1 45%, #2563eb 100%);
+  position: relative;
+  border-radius: 999px;
+  background-color: transparent;
+  background-image: url('argyle_orb_still.png');
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 170% 170%;
   color: #fff;
-  box-shadow: 0 4px 14px rgb(79 70 229 / .35);
+  box-shadow: 0 4px 14px rgb(156 128 232 / .34), 0 0 0 3px rgb(172 146 242 / .12);
 }
-html[data-audience="adult"] .pwa-feature-icon.ah-more-orb-tile svg { width: 22px; height: 22px; }
+html[data-audience="adult"] .pwa-feature-icon.ah-more-orb-tile.argyle-orb-live {
+  background-image: none;
+  box-shadow: 0 4px 12px rgb(156 128 232 / .20);
+}
+html[data-audience="adult"] .pwa-feature-icon.ah-more-orb-tile svg {
+  position: relative;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  opacity: 0.6;
+  filter: drop-shadow(0 1px 3px rgb(30 20 80 / .45));
+}
 html[data-audience="adult"] .ah-new-pill {
   display: inline-block;
   margin-left: 6px;
@@ -1572,7 +1589,10 @@ html[data-audience="adult"] #pwa-home .ah-orb-listening {
   --argyle-orb-size: 96px;
   position: relative;
   z-index: 2;
-  box-shadow: 0 10px 30px rgb(79 70 229 / .55), 0 0 0 10px rgb(99 102 241 / .18);
+  box-shadow: 0 8px 28px rgb(156 128 232 / .40), 0 0 0 8px rgb(172 146 242 / .14);
+}
+html[data-audience="adult"] #pwa-home .ah-orb-listening.argyle-orb-live {
+  box-shadow: 0 6px 22px rgb(156 128 232 / .22);
 }
 html[data-audience="adult"] #pwa-home .ah-orb-listening svg { width: 38px; height: 38px; }
 html[data-audience="adult"] #pwa-home .ah-wave {
