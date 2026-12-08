@@ -6,8 +6,8 @@
 
 Design `docs/design/argyle-acts-and-orb.md` (piece 1 of 3; plan `docs/design/argyle-acts-and-orb-plan.md`).
 
-- **Cause.** iOS Safari zooms the page when a text field under 16px takes focus. The Argyle home ask field was 15px (14.5px with the asked line above it); the directory and conversation search fields were 15px.
-- **Fix.** Those fields are 16px, and an iOS-only guard (`@supports (-webkit-touch-callout: none)`) keeps every other PWA text field at `max(16px, 1em)`. No viewport lock: pinch zoom still works.
+- **Cause.** iOS Safari zooms the page when a text field under 16px takes focus. The Argyle home ask field was 15px (14.5px with the asked line above it); the directory and conversation search fields were 15px; several editors used small utility text (`text-xs`/`text-sm`).
+- **Fix.** Those fields are 16px. Explicit 16px rules also cover emoji search, Argyle card forms (home card host and chat sheet), choice asks in threads and the Argyle overlay, Library, Projects (Sprout projects included) and program setup selects and textareas, the music player select, situation drafts, and small-text editors inside the adult skin. An iOS-only guard (`@supports (-webkit-touch-callout: none)`) keeps other text fields at `max(16px, 1em)` with zero-specificity type exclusions, so larger fields (the PIN box, critter names) keep their size, and lifts small utility classes on text fields to 16px. Checkboxes, radios, ranges, colour, file and button inputs are untouched. No viewport lock: pinch zoom still works.
 - **Tests:** `test_pwa_input_zoom.py` (no PWA text-field rule under 16px, guard present), `test_pwa_argyle_home_live.py` (ask field computes to 16px).
 
 **v2.499.1068 (2026-12-08, browser-checked in Chromium on demo data at 390 and 360, light and dark, NOT device-verified): Argyle and one thing. Argyle home rests on the orb, Argyle's line, at most one card or suggestion, and the ask field; everything else comes up while typing or speaking.**

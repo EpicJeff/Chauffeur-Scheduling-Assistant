@@ -88,15 +88,16 @@
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet [data-study-standards] [data-study-standard-remove],
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet [data-study-standards] [data-study-standard-remove]:not(:disabled):hover { margin-left: 0; color: rgb(var(--c-gray-400)); }
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet :is(input, textarea) { min-height: 46px; border: 1px solid rgb(var(--c-gray-800)); border-radius: 8px; background: rgb(var(--c-gray-950)); color: rgb(var(--c-gray-100)); }
-/* These editors use small utility text. The iOS guard's bare textarea/select
-   selectors cannot override those classes; keep their own phone rules at 16px.
+/* These editors use small utility text; keep their phone rules at 16px
+   across browsers, alongside the iOS utility guard below.
    The emoji picker's later injected ID rule also needs a more specific rule. */
 body #emoji-picker-search,
-:is(#library-container, #projects-container) :is(textarea, select),
+:is(#library-container, #projects-container, #pwa-sprout-projects) :is(textarea, select),
 [data-setup-sheet] :is(textarea, select),
 #mw-player,
 .sit-draft,
-#thread-messages select[data-q] { font-size: 16px; }
+#thread-messages select[data-q],
+#pwa-argyle-overlay select[data-q] { font-size: 16px; }
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet-head { align-items: center; justify-content: space-between; margin-bottom: 5px; }
 :is([data-audience="adult"], [data-child-stage]) :is(.pwa-sheet-head > span, .pwa-sheet-eyebrow) { font-size: 11px; letter-spacing: .09em; text-transform: uppercase; color: rgb(var(--c-gray-400)); }
 :is([data-audience="adult"], [data-child-stage]) .pwa-sheet .pwa-sheet-close,
@@ -725,6 +726,9 @@ html[data-audience="adult"] [data-pwa-skin] :is(.border-b, .border-t):where(:not
 html[data-audience="adult"] [data-pwa-skin] :is(input:not([type="checkbox"], [type="radio"], [type="range"]), textarea, select):where(:not(#family-map, #family-map *)) {
   min-width: 0; max-width: 100%; min-height: 44px; border: 0; border-radius: 12px; background: var(--pwa-msg-soft); color: var(--pwa-ink);
 }
+/* Small text utilities on editors must outrank the skin's label/chip sizes,
+   while larger editor text (such as the critter name) keeps its own size. */
+html[data-audience="adult"] [data-pwa-skin] :is(input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"], [type="image"])), textarea, select):is(.text-xs, .text-sm, .text-\[11px\], .text-\[13px\], .text-\[15px\]):where(:not(#family-map, #family-map *)) { font-size: 16px; }
 html[data-audience="adult"] [data-pwa-skin] :is(input, textarea):where(:not(#family-map, #family-map *))::placeholder { color: var(--pwa-msg-muted); opacity: 1; }
 html[data-audience="adult"] [data-pwa-skin] button:is(.bg-gray-900, .bg-gray-800, .bg-gray-700):where(:not(#family-map, #family-map *)) {
   background: var(--pwa-skin-muted-fill); color: var(--pwa-ink); border: 0; border-radius: 14px; min-height: 44px;
@@ -2491,5 +2495,8 @@ html[data-audience="adult"] #pwa-home.ah-kb-open .ah-summary-host {
 /* iOS zooms the page when a text field under 16px takes focus. Text fields stay
    at 16px or more on iOS; pinch zoom is untouched. */
 @supports (-webkit-touch-callout: none) {
-  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), textarea, select { font-size: max(16px, 1em); }
+  input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"], [type="image"])),
+  textarea,
+  select { font-size: max(16px, 1em); }
+  :is(input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"], [type="image"])), textarea, select):is(.text-xs, .text-sm, .text-\[11px\], .text-\[13px\], .text-\[15px\]) { font-size: 16px; }
 }
