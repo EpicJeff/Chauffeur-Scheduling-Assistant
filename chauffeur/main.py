@@ -11,7 +11,7 @@ from fastapi import FastAPI, BackgroundTasks, Response, HTTPException, WebSocket
 # every WebSocket handshake in the app raised TypeError before reaching it.
 from starlette.requests import HTTPConnection
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Dict, Any, Optional, List
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse, HTMLResponse, FileResponse, JSONResponse
@@ -5817,6 +5817,7 @@ def _public_member(m: dict) -> dict:
     out = {k: v for k, v in m.items() if k not in secret}
     out['has_pin'] = bool(m.get('pin_hash'))
     out['has_password'] = bool(m.get('password_hash'))
+    out['argyle_home'] = bool(m.get('argyle_home', False))
     # Family-network S13: the resolved scope rides every member row, so the
     # shell shapes itself from what the server actually enforces instead of
     # a client-side guess. Visibility config, not a secret — and never a
@@ -12795,6 +12796,21 @@ def _acting_id(request, claimed: Optional[str]) -> Optional[str]:
     if _auth.impersonation_refused(acting):
         raise HTTPException(status_code=403, detail="Signed in as somebody else")
     return acting.get('id') or claimed
+
+
+class ArgyleHomeRequest(BaseModel):
+    model_config = {'extra': 'forbid'}
+    on: bool = Field(..., strict=True)
+
+
+@app.post('/api/me/argyle_home')
+def set_argyle_home(body: ArgyleHomeRequest, request: Request):
+    member_id = _acting_id(request, None)
+    if not member_id:
+        raise HTTPException(status_code=401, detail='Sign in to choose your Argyle home.')
+    if not storage.update_member(member_id, {'argyle_home': body.on}):
+        raise HTTPException(status_code=401, detail='Sign in to choose your Argyle home.')
+    return {'argyle_home': body.on}
 
 
 def require_parent_token(token: Optional[str]):

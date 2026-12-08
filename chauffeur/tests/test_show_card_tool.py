@@ -1,0 +1,164 @@
+"""Catalog cards reach family/DM replies without a concluding model call.
+
+Run from chauffeur/: python tests/test_show_card_tool.py
+"""
+import unittest
+from unittest.mock import patch
+
+from harness import check  # noqa: F401 (isolates storage under TEMP)
+
+import main
+from services import agent_router, agent_tools_v2, app_cards, missions, storage, voice_tools
+from services.voice_identity import VoiceContext
+
+
+LINE = "Here is your day tomorrow."
+ARGS = {'card': 'day', 'params': {'date': 'tomorrow'}, 'line': LINE}
+
+
+class ShowCardTests(unittest.TestCase):
+    def setUp(self):
+        storage.members_table.truncate()
+        storage.add_member({'id': 'card-adult', 'name': 'Test adult', 'role': 'adult'})
+        self.member = storage.get_member('card-adult')
+
+    def test_handler_accepts_and_trims_the_line(self):
+        result = agent_tools_v2.handle_show_card({**ARGS, 'line': f'  {LINE}  '})
+        self.assertEqual(result, {'status': 'success', 'message': LINE,
+                                 'card': app_cards.message_card('day', {'date': 'tomorrow'})})
+        self.assertEqual(agent_tools_v2.handle_show_card({'card': 'day', 'line': LINE})['card'],
+                         app_cards.message_card('day'))
+
+    def test_handler_refuses_unknown_card_and_missing_line(self):
+        result = agent_tools_v2.handle_show_card({**ARGS, 'card': 'unknown'})
+        self.assertEqual(result['status'], 'error')
+        self.assertEqual(result['message'], 'There is no unknown card. Cards: '
+                         + ', '.join(app_cards.CARD_IDS) + '.')
+        for line in (None, '', '   '):
+            args = {k: v for k, v in ARGS.items() if k != 'line'}
+            if line is not None:
+                args['line'] = line
+            self.assertEqual(agent_tools_v2.handle_show_card(args), {
+                'status': 'error', 'message': 'show_card needs a line to say with the card.'})
+        result = agent_tools_v2.handle_show_card({**ARGS, 'params': {'date': 'next week'}})
+        self.assertEqual(result['status'], 'error')
+        self.assertIn('today, tomorrow or YYYY-MM-DD', result['message'])
+
+    def test_handler_refuses_non_dict_args(self):
+        self.assertEqual(agent_tools_v2.handle_show_card(None), {
+            'status': 'error', 'message': 'show_card needs a line to say with the card.'})
+
+    def test_schema_and_family_toolset(self):
+        tool = next(t for t in agent_tools_v2.get_available_tools() if t['name'] == 'show_card')
+        schema = tool['parameters']
+        self.assertEqual(schema['properties']['card']['enum'], app_cards.CARD_IDS)
+        self.assertEqual(schema['properties']['params']['type'], 'object')
+        self.assertEqual(set(schema['required']), {'card', 'line'})
+        self.assertEqual(tool['description'],
+                         "Show one of the phone app's cards with a short line. Use a card "
+                         "whenever one fits the question; answer in words alone when none does. Cards:\n"
+                         + app_cards.tool_description())
+        self.assertEqual(agent_tools_v2.REGISTRY_EXCEPTIONS['show_card'],
+                         "Cards are drawn on a person's phone; missions never show cards.")
+        self.assertIn('show_card', agent_tools_v2.TOOL_SCHEMAS)
+        self.assertEqual(agent_tools_v2._flat_tool('show_card'), tool)
+        self.assertNotIn('show_card', agent_tools_v2.TOOL_HANDLERS)
+        self.assertNotIn('show_card', missions.proposable_tools())
+        self.assertIn('show_card', voice_tools.SPEAKABLE)
+        self.assertNotIn('show_card', voice_tools.TOOLS)
+
+    def model(self, prompt, tools, system_prompt):
+        self.assertIn('show_card', [t['name'] for t in tools])
+        return {'message': 'Working on it.', 'tool_calls': [{'name': 'show_card', 'arguments': ARGS}]}
+
+    def test_router_family_card_is_terminal_for_family_and_personal_turns(self):
+        for source in ('family', 'pwa', 'admin'):
+            with self.subTest(source=source), patch.object(
+                    agent_router, 'call_gemma_with_fallback', side_effect=self.model) as model:
+                result = agent_router.process_agent_request('show tomorrow', source=source,
+                                                            acting_member=self.member)
+                self.assertEqual(result['card'], app_cards.message_card('day', {'date': 'tomorrow'}))
+                self.assertEqual(result['message'], LINE)
+                self.assertEqual(model.call_count, 1)
+
+    def test_shared_speaker_toolset_has_no_show_card(self):
+        context = VoiceContext('ha', 'assist_satellite.test', 'request', 'run')
+        for actor in (None, self.member):
+            with self.subTest(recognised=bool(actor)), \
+                    patch.object(VoiceContext, 'actor', return_value=actor), \
+                    patch.object(agent_router, 'call_gemma_with_fallback',
+                                 return_value={'message': 'Here is the answer.'}) as model:
+                result = agent_router.process_agent_request('show tomorrow', source='voice',
+                                                            voice_context=context)
+                self.assertEqual(result['status'], 'success')
+                model.assert_called_once()
+                self.assertNotIn('show_card', [t['name'] for t in model.call_args.args[1]])
+
+    def test_child_toolset_has_no_show_card(self):
+        child = {'id': 'card-child', 'name': 'Test child', 'role': 'child'}
+        with patch.object(agent_router, 'call_gemma_with_fallback',
+                          return_value={'message': 'Your answer.'}) as model:
+            result = agent_router.process_agent_request('show tomorrow', source='family',
+                                                        acting_member=child)
+        self.assertEqual(result['status'], 'success')
+        model.assert_called_once()
+        self.assertNotIn('show_card', [t['name'] for t in model.call_args.args[1]])
+
+    def test_child_refuses_an_invented_show_card_call(self):
+        child = {'id': 'card-child', 'name': 'Test child', 'role': 'child'}
+        replies = [{'tool_calls': [{'name': 'show_card', 'arguments': ARGS}]},
+                   {'message': 'I can answer in words instead.'}]
+        with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=replies) as model, \
+                patch.object(agent_tools_v2, 'handle_show_card', return_value={
+                    'status': 'success', 'message': LINE,
+                    'card': app_cards.message_card('day', {'date': 'tomorrow'})}) as handler:
+            result = agent_router.process_agent_request('show tomorrow', source='family',
+                                                        acting_member=child)
+        handler.assert_not_called()
+        self.assertEqual(model.call_count, 2)
+        self.assertIsNone(result['card'])
+        self.assertEqual(result['message'], 'I can answer in words instead.')
+
+    def test_failed_router_card_allows_a_second_model_round(self):
+        replies = [{'tool_calls': [{'name': 'show_card', 'arguments': {**ARGS, 'card': 'unknown'}}]},
+                   {'message': 'I can answer in words instead.'}]
+        with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=replies) as model:
+            result = agent_router.process_agent_request('show tomorrow', source='family',
+                                                        acting_member=self.member)
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(result['status'], 'success')
+        self.assertIsNone(result['card'])
+        self.assertEqual(result['message'], 'I can answer in words instead.')
+
+    def test_shared_speaker_refuses_an_invented_show_card_call(self):
+        context = VoiceContext('ha', 'assist_satellite.test', 'request', 'run')
+        for actor in (None, self.member):
+            replies = [{'tool_calls': [{'name': 'show_card', 'arguments': ARGS}]},
+                       {'message': 'I can answer in words instead.'}]
+            with self.subTest(recognised=bool(actor)), \
+                    patch.object(VoiceContext, 'actor', return_value=actor), \
+                    patch.object(agent_router, 'call_gemma_with_fallback', side_effect=replies) as model, \
+                    patch.object(agent_tools_v2, 'handle_show_card') as handler:
+                result = agent_router.process_agent_request('show tomorrow', source='voice',
+                                                            voice_context=context)
+            handler.assert_not_called()
+            self.assertEqual(model.call_count, 2)
+            self.assertIsNone(result['card'])
+            self.assertEqual(result['message'], 'I can answer in words instead.')
+
+    def test_dm_posts_the_router_card_without_updating_a_proposal(self):
+        channel = {'id': 'card-dm', 'kind': 'dm', 'member_ids': [self.member['id'], 'argyle']}
+        with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=self.model) as model, \
+                patch.object(storage, 'get_channel_messages', return_value=[]), \
+                patch.object(agent_tools_v2, '_post_chat_message') as post, \
+                patch.object(storage, 'update_action_proposal') as proposal:
+            main._run_argyle_mention(channel, self.member, 'show tomorrow')
+        self.assertEqual(model.call_count, 1)
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args[2], LINE)
+        self.assertEqual(post.call_args.kwargs['card'], app_cards.message_card('day', {'date': 'tomorrow'}))
+        proposal.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

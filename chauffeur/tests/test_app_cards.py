@@ -1,0 +1,102 @@
+"""Argyle home's card catalog (services/app_cards.py), the contract every
+`show_card` call passes through (docs/design/argyle-home.md).
+
+Pinned:
+  * the catalog ids, in order, and that static/pwa_cards.js PWA_CARD_IDS
+    lists exactly the same ids (the phone can draw every card the server
+    allows, and nothing else);
+  * validate(): unknown card, unknown parameter, bad date, bad enum, bad id
+    and a missing required id each raise ValueError with a plain sentence;
+    dates default to 'today', enums to their first value, optional ids drop
+    out; 'Tomorrow' is lowered;
+  * message_card(): {'kind': 'app_card', 'card', 'params', 'title'};
+  * tool_description() names every card.
+
+Run from chauffeur/:  python tests/test_app_cards.py
+"""
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+
+from services import app_cards  # noqa: E402
+
+EXPECTED = ['next_thing', 'needs_you', 'day', 'plan_day', 'drive',
+            'chores', 'lists', 'tasks', 'projects', 'rewards']
+
+
+def refused(card, params, needle):
+    try:
+        app_cards.validate(card, params)
+    except ValueError as e:
+        assert needle in str(e), f'{card} {params}: {e!r} lacks {needle!r}'
+        return
+    raise AssertionError(f'{card} {params} was accepted')
+
+
+def test_ids_match_the_phone():
+    assert app_cards.CARD_IDS == EXPECTED, app_cards.CARD_IDS
+    with open(os.path.join(ROOT, 'static', 'pwa_cards.js'), encoding='utf-8') as f:
+        src = f.read()
+    m = re.search(r'const PWA_CARD_IDS = \[(.*?)\];', src, re.S)
+    assert m, 'PWA_CARD_IDS missing from pwa_cards.js'
+    phone = re.findall(r"'([a-z_]+)'", m.group(1))
+    assert phone == EXPECTED, phone
+
+
+def test_validate_defaults():
+    assert app_cards.validate('day') == ('day', {'date': 'today'})
+    assert app_cards.validate('plan_day', {'date': 'Tomorrow'}) == ('plan_day', {'date': 'tomorrow'})
+    assert app_cards.validate('day', {'date': '2026-12-09'}) == ('day', {'date': '2026-12-09'})
+    assert app_cards.validate('chores') == ('chores', {'segment': 'mine'})
+    assert app_cards.validate('chores', {'segment': 'CHECK'}) == ('chores', {'segment': 'check'})
+    assert app_cards.validate('lists') == ('lists', {})
+    assert app_cards.validate('lists', {'list_id': 'abc123'}) == ('lists', {'list_id': 'abc123'})
+    assert app_cards.validate(' needs_you ', None) == ('needs_you', {})
+    assert app_cards.validate('drive', {'event_id': 'ev_1:pickup'}) == ('drive', {'event_id': 'ev_1:pickup'})
+
+
+def test_validate_refusals():
+    refused('weather', {}, 'There is no weather card')
+    refused('', {}, 'There is no unnamed card')
+    refused('day', {'when': 'today'}, 'takes no when')
+    refused('day', {'date': 'next week'}, 'today, tomorrow or YYYY-MM-DD')
+    refused('chores', {'segment': 'all'}, 'mine, available, check')
+    refused('drive', {}, 'needs its event_id')
+    refused('lists', {'list_id': '<script>'}, 'not a valid id')
+    refused('day', ['today'], 'must be an object')
+
+
+def test_message_card():
+    assert app_cards.message_card('plan_day', {'date': 'today'}) == {
+        'kind': 'app_card', 'card': 'plan_day', 'params': {'date': 'today'}, 'title': 'Plan'}
+    try:
+        app_cards.message_card('nope')
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('message_card accepted an unknown card')
+
+
+def test_tool_description():
+    text = app_cards.tool_description()
+    for cid in EXPECTED:
+        assert f'{cid}:' in text, cid
+    assert 'segment (enum: mine|available|check)' in text
+    assert 'event_id (id, required)' in text
+
+
+if __name__ == '__main__':
+    failed = 0
+    for name, fn in list(globals().items()):
+        if name.startswith('test_') and callable(fn):
+            try:
+                fn()
+                print(f'  ok    {name}')
+            except Exception as e:  # noqa: BLE001
+                failed += 1
+                print(f'  FAIL  {name}: {e}')
+    sys.exit(1 if failed else 0)

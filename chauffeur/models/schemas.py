@@ -182,6 +182,7 @@ class FamilyMember(BaseModel):
     avatar: Optional[str] = None  # emoji or static path; None -> initials
     image: Optional[str] = None   # small data-URL photo (~128px); wins over avatar where surfaces have room
     bio: Optional[str] = ""
+    argyle_home: bool = False
     can_drive: bool = False
     is_child: bool = False  # legacy display flag, kept in sync with role
     # parent: admin powers (verify chores, reset PINs). adult: full family

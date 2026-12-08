@@ -1,0 +1,1541 @@
+"""Argyle home screen (static/pwa_home.js), checked by RUNNING it under jsdom.
+
+Fresh window per case, runScripts 'outside-only', url http://localhost/app.
+Page globals match app.html: `apiBase` (const), `selectedMemberId`, `currentView`,
+`membersData` (let) are script-level lexical globals, not window properties, so a
+module that reads `window.apiBase` fails here as it would on the phone.
+
+Pinned (docs/design/argyle-home.md, docs/design/argyle-home-plan.md Task 3):
+  * builds ONE `#pwa-home` lazily on open; no tab bar while shown; posts
+    `api/usage` `{type:'app_tab', category:'argyle_home'}` via apiBase (never
+    root-relative);
+  * suggestion chips are My day, Who's driving, Dinner, Chores, Lists;
+    catalog chips route through `pwaCardMatch` (instant card, no DM POST);
+    "Dinner" sends "What's for dinner?" to the Argyle DM; unmatched typed text
+    posts to the Argyle DM;
+  * reply with `app_card` mounts through `PwaCards.mount(card, host, params)`
+    and restores the previous mount on swap/dismiss/close; unregistered or null
+    mount shows the card's title with "Open in the app"; plain text reply shows
+    a bubble with "Open in the app";
+  * greeting uses `pwaGreetingCandidates` with Argyle's line, "Why this card",
+    and horizontal swipe to the runner-up;
+  * recent cards strip keeps newest-first order (capped at 4) via
+    `pwaRecentPush`, and dismissing a card lets you pull/swipe it back;
+  * "App" button and upward swipe open the full app (tab bar back, `setView`),
+    and Back (`history.back()`) from the full app's top level returns to Argyle
+    home;
+  * offline / Argyle unreachable shows "I can't reach Argyle right now. The
+    chips still work." while chips and instant cards keep working;
+  * orb tap focuses the input (typed asks stay silent); orb hold starts voice
+    through `ChauffeurPhoneVoice.start({host})` and release calls `done()`;
+  * switch off (`argyle_home: false`) or child role leaves today's app
+    unchanged (never opens `#pwa-home`).
+
+Run from chauffeur/ with HA_BASE_URL unset:  python tests/test_pwa_home.py
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pwa_pure import STATIC, check  # noqa: E402
+
+MODULE = os.path.join(STATIC, 'pwa_home.js')
+CARDS_MOD = os.path.join(STATIC, 'pwa_cards.js')
+SHELL_MOD = os.path.join(STATIC, 'pwa_shell.js')
+NAV_MOD = os.path.join(STATIC, 'pwa_nav.js')
+HOUSE_MOD = os.path.join(STATIC, 'pwa_household.js')
+SCRATCH = tempfile.mkdtemp(prefix='chauffeur_pwa_home_run_')
+
+HARNESS = r"""
+const fs = require('fs');
+const vm = require('vm');
+const { JSDOM, VirtualConsole } = require('jsdom');
+const [,, homePath, cardsPath, shellPath, navPath, housePath, casesPath] = process.argv;
+const cases = JSON.parse(fs.readFileSync(casesPath, 'utf8'));
+const homeSrc = fs.existsSync(homePath) ? fs.readFileSync(homePath, 'utf8') : null;
+const cardsSrc = fs.readFileSync(cardsPath, 'utf8');
+const shellSrc = fs.readFileSync(shellPath, 'utf8');
+const navSrc = fs.readFileSync(navPath, 'utf8');
+const houseSrc = fs.readFileSync(housePath, 'utf8');
+
+const HTML = '<!doctype html><html data-audience="adult" data-theme="light"><body>'
+  + '<header><span id="pwa-header-date"></span><button id="pwa-identity"></button></header>'
+  + '<div id="pwa-covered">'
+  + '<div id="myday-container"><div id="myday-content"><div class="pwa-brief-day"></div></div></div>'
+  + '<div id="chores-container"><div id="house-cards"></div><div id="house-anchors"></div><div id="chores-content"></div></div>'
+  + '<section id="pwa-more-container" hidden><h2 id="pwa-more-title">More</h2>'
+  + '<input id="pwa-feature-search"><div id="pwa-feature-list"></div><p id="pwa-search-empty" hidden></p></section>'
+  + '</div>'
+  + '<div id="pwa-stack" hidden></div>'
+  + '<dialog id="pwa-profile"><h2 id="pwa-profile-title"></h2><div id="pwa-profile-actions"></div></dialog>'
+  + '<nav id="pwa-tab-bar">'
+  + '<button id="tab-myday"><span>My Day</span></button>'
+  + '<button id="tab-drives"><span>Today</span></button>'
+  + '<button id="tab-family"><span>Plan</span></button>'
+  + '<button id="tab-chores"><span>Household</span></button>'
+  + '<button id="tab-messages"><span>Messages</span></button>'
+  + '<button id="tab-more"><span>More</span></button>'
+  + '<button id="tab-argyle" class="argyle-orb"></button>'
+  + '</nav>'
+  + '<button id="btn-push" class="hidden"></button>'
+  + '</body></html>';
+
+let current = null;
+const windows = [];
+process.on('unhandledRejection', e => {
+  if (current) current.errors.push('unhandledRejection: ' + String(e && e.stack || e));
+});
+
+function makeFetch(ctx) {
+  return async function fetch(url, opts) {
+    opts = opts || {};
+    const method = String(opts.method || 'GET').toUpperCase();
+    let body = null;
+    if (opts.body != null) { try { body = JSON.parse(opts.body); } catch (e) { body = String(opts.body); } }
+    const call = { url: String(url), method, body };
+    ctx.calls.push(call);
+    if (ctx.offline && /channels/.test(call.url)) {
+      throw new TypeError('Failed to fetch');
+    }
+    const res = (status, data) => ({
+      ok: status >= 200 && status < 300, status, statusText: String(status),
+      headers: { get: () => 'application/json' },
+      json: async () => JSON.parse(JSON.stringify(data)),
+      text: async () => JSON.stringify(data),
+    });
+    if (method === 'POST' && call.url === 'ingress/api/usage') {
+      return res(204, {});
+    }
+    if (method === 'POST' && call.url === 'ingress/api/me/argyle_home') {
+      return res(200, { argyle_home: !!(body && body.on) });
+    }
+    if (method === 'POST' && call.url === 'ingress/api/channels/dm') {
+      if (ctx.deferDm) {
+        await new Promise(resolve => { ctx.dmWaiters.push(resolve); });
+      }
+      if (ctx.dmStatus === 500) return res(500, { detail: 'server down' });
+      return res(200, { id: 'dm_argyle', kind: 'dm', member_ids: ['parent', 'argyle'] });
+    }
+    if (method === 'POST' && call.url === 'ingress/api/channels/dm_argyle/messages') {
+      ctx.msgSeq += 1;
+      const seq = ctx.msgSeq;
+      if (ctx.deferPost) {
+        await new Promise(resolve => { ctx.postWaiters.push({ seq, body: body && body.body, resolve }); });
+      }
+      if (ctx.postStatus === 503) return res(503, { detail: 'down' });
+      return res(200, { id: 'u' + seq, sender_member_id: body && body.sender_member_id, body: body && body.body });
+    }
+    if (method === 'GET' && call.url === 'ingress/api/channels/dm_argyle/messages?limit=20') {
+      return res(200, ctx.messages);
+    }
+    return res(404, { detail: 'unscripted ' + method + ' ' + call.url });
+  };
+}
+
+function fresh(opts = {}) {
+  const ctx = {
+    errors: [], calls: [], views: [], openHouses: [], argyleOpens: 0, alerts: [],
+    mounts: [], restores: [], starts: [], stops: [], dones: 0, host: null,
+    offline: false, dmStatus: 200, postStatus: 200, messages: [], msgSeq: 0,
+    refreshes: 0, renderCards: [],
+    deferDm: false, dmWaiters: [], deferPost: false, postWaiters: [],
+  };
+  current = ctx;
+  const vc = new VirtualConsole();
+  vc.on('jsdomError', e => ctx.errors.push(String(e && e.message || e)));
+  const dom = new JSDOM(HTML, { url: 'http://localhost/app', runScripts: 'outside-only', virtualConsole: vc });
+  const w = dom.window;
+  windows.push(w);
+  const role = opts.role || 'parent';
+  const argyleHome = opts.argyleHome !== undefined ? !!opts.argyleHome : true;
+  w.ArgyleOrb = { glyph: () => '<svg class="orb-svg"></svg>' };
+  w.renderCard = (card) => { ctx.renderCards.push(card); return '<div class="chat-card-stub"><button>Approve</button></div>'; };
+  w.showGlobalAlert = (m) => ctx.alerts.push(String(m));
+  w.setView = (v) => { ctx.views.push(v); vmc_set_view(v); };
+  w.pwaOpenHouseScreen = (screen, seg) => { ctx.openHouses.push({ screen, seg }); return true; };
+  w.pwaOpenProfile = () => { ctx.profileOpened = (ctx.profileOpened || 0) + 1; };
+  w.pwaOpenArgyle = () => { ctx.argyleOpens += 1; };
+  w.refreshTodaySurfaces = () => { ctx.refreshes += 1; };
+  w.currentMemberRole = () => role;
+  w.scopeOf = () => (opts.agentScope || 'all');
+  w.ChauffeurPhoneVoice = {
+    state: 'idle',
+    unlockAudio() {},
+    releaseAudioContext() {},
+    start(o) { ctx.starts.push(!!o); ctx.host = (o && o.host) || null; this.state = 'listening'; return Promise.resolve(); },
+    stop(s) { ctx.stops.push(s); this.state = 'idle'; },
+    done() { ctx.dones += 1; return Promise.resolve(); },
+  };
+  w.pwaRowsFromDom = () => opts.rows || [];
+  w.pwaNeedsYouInputs = () => ({});
+  w.pwaNeedsYou = () => opts.needs || [];
+  w.pwaBriefFacts = ({rows, needs}) => ({
+    drives: (rows || []).filter(r => r.kind === 'drive').length,
+    rides: 0,
+    unusual: (needs || []).length ? [{ text: (needs[0].title || '') + ' needs you.', rank: 1 }] : [],
+  });
+  w.pwaBriefSentence = (facts) => facts.drives
+    ? `${facts.drives} drive today.`
+    : (facts.unusual && facts.unusual[0] ? facts.unusual[0].text : 'Nothing on the road today.');
+  w.fetch = makeFetch(ctx);
+  const vmc = dom.getInternalVMContext();
+  const vmc_set_view = (v) => new vm.Script(`currentView = ${JSON.stringify(v)};`).runInContext(vmc);
+  const memberList = [
+    { id: 'parent', name: 'Avery Morgan', role, color_code: '#287a72', argyle_home: argyleHome },
+    { id: 'kid', name: 'Pip Morgan', role: 'child', color_code: '#8b6ac8', argyle_home: true },
+  ];
+  new vm.Script(
+    `const apiBase = 'ingress/';
+     let selectedMemberId = ${JSON.stringify(opts.memberId || 'parent')};
+     let selectedDriverId = 'd0';
+     let currentView = 'myday';
+     let membersData = ${JSON.stringify(memberList)};
+     let use24h = false;`,
+    { filename: 'app-globals.js' }
+  ).runInContext(vmc);
+
+  new vm.Script(cardsSrc, { filename: 'pwa_cards.js' }).runInContext(vmc);
+  new vm.Script(shellSrc, { filename: 'pwa_shell.js' }).runInContext(vmc);
+  if (opts.realHousehold) {
+    w.pwaAllowed = () => true;
+    w.chfFeatureOn = () => true;
+    w.todayStr = () => '2026-12-08';
+    w.upcomingWindows = () => [];
+    w.pwaClock = () => '3:00 PM';
+    w.mfEscape = s => String(s || '');
+    w.presenceCircle = () => '<span></span>';
+    const chores = opts.chores || [];
+    w.choresMine = () => chores.filter(c => c.state === 'claimed' && c.claimed_by === (opts.memberId || 'parent'));
+    w.choresAvailable = () => chores.filter(c => c.state === 'open');
+    w.choresToCheck = () => chores.filter(c => c.state === 'done');
+    new vm.Script(
+      `pwaChoresOwner = ${JSON.stringify(opts.memberId || 'parent')};
+       let choresData = ${JSON.stringify(chores)};
+       let rewardsData = [];
+       let redemptionsData = [];
+       let householdTasksData = [];
+       let houseLists = [];
+       let houseActiveListId = null;
+       let houseRevealListsOnly = false;
+       let practiceWindows = [];`,
+      { filename: 'household-globals.js' }
+    ).runInContext(vmc);
+    new vm.Script(navSrc, { filename: 'pwa_nav.js' }).runInContext(vmc);
+    new vm.Script(houseSrc, { filename: 'pwa_household.js' }).runInContext(vmc);
+  }
+  if (homeSrc === null) throw new Error('static/pwa_home.js is missing, window.PwaHome undefined');
+  try { new vm.Script(homeSrc, { filename: 'pwa_home.js' }).runInContext(vmc); }
+  catch (e) { throw new Error('static/pwa_home.js threw on load: ' + String(e && e.stack || e)); }
+  if (!w.PwaHome) throw new Error('static/pwa_home.js loaded but window.PwaHome is undefined');
+  return { w, ctx, vmc };
+}
+
+const flush = (ms) => new Promise(r => setTimeout(r, ms || 25));
+
+function nextPop(w) {
+  return new Promise(resolve => {
+    let done = false;
+    const finish = how => { if (!done) { done = true; resolve(how); } };
+    w.addEventListener('popstate', () => setTimeout(() => finish('popstate'), 0), { once: true });
+    setTimeout(() => finish('timeout'), 200);
+  });
+}
+
+function touch(w, el, type, x, y) {
+  const e = new w.Event(type, { bubbles: true, cancelable: true });
+  const pt = [{ identifier: 0, target: el, clientX: x, pageX: x, screenX: x, clientY: y, pageY: y, screenY: y }];
+  const list = type === 'touchend' ? [] : pt.slice();
+  const withItem = a => Object.assign(a, { item: i => a[i] || null });
+  Object.defineProperty(e, 'touches', { value: withItem(list) });
+  Object.defineProperty(e, 'targetTouches', { value: withItem(list.slice()) });
+  Object.defineProperty(e, 'changedTouches', { value: withItem(pt) });
+  el.dispatchEvent(e);
+}
+
+const RUN = {
+  async child_card_routes_keep_own_projects_and_day() {
+    const {w,ctx}=fresh({role:'child',memberId:'kid'});
+    let dates=0;w.PwaCardMounts={selectDate(){dates++;}};
+    w.PwaHome.openCardInApp('projects',{});
+    const projects=ctx.views.at(-1),houses=ctx.openHouses.length;
+    w.PwaHome.openCardInApp('day',{date:'tomorrow'});
+    return {projects,houses,dates,day:ctx.views.at(-1),errors:ctx.errors};
+  },
+  async greeting_ignores_dated_brief_until_today_paints() {
+    const {w,ctx}=fresh();
+    const source=w.document.getElementById('myday-content');
+    w.todayStr=()=> '2026-12-08';
+    source.innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-09"><div class="pwa-brief-day" data-label="Tomorrow"></div></section>';
+    w.pwaRowsFromDom=node=>[{kind:'event',title:node?.dataset.label||'Wrong fallback'}];
+    w.pwaNeedsYouInputs=node=>({label:node?.dataset.label||'Wrong needs fallback'});
+    w.pwaNeedsYou=inputs=>[{title:inputs.label}];
+    w.pwaBriefFacts=({rows,needs})=>({text:rows.map(r=>r.title).concat(needs.map(n=>n.title)).join('|')});
+    w.pwaBriefSentence=facts=>facts.text||'Waiting for today';
+    w.pwaGreetingCandidates=()=>[{card:'day',params:{date:'today'},why:'Today'}];
+    // The previous card viewed tomorrow; return to greeting before today's read completes.
+    w.PwaHome.showCard('day',{date:'tomorrow'});w.PwaHome.open();
+    const waiting=w.document.querySelector('.ah-greeting-line').textContent;
+    source.innerHTML+='<section class="pwa-brief-schedule" data-date="2026-12-08"><div class="pwa-brief-day" data-label="Today"></div></section>';
+    w.PwaHome.onBriefUpdated();
+    const today=w.document.querySelector('.ah-greeting-line').textContent;
+    return {waiting,today,errors:ctx.errors};
+  },
+  async stale_tomorrow_needs_falls_back_after_today_paints() {
+    const {w,ctx,vmc}=fresh({realHousehold:true});
+    const source=w.document.getElementById('myday-content');
+    source.innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-09"></section><section class="pwa-brief-needs">Tomorrow needs</section>';
+    w.pwaRenderBrief=()=>{};w.pwaBriefSelectDate=async()=>{};
+    new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js','pwa_card_mounts.js'),'utf8')).runInContext(vmc);
+    w.PwaHome.showCard('needs_you',{});await flush();
+    const staleShown=!!w.document.querySelector('.ah-card-host .pwa-brief-needs');
+    w.PwaCardMounts.render('brief',()=>{source.innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-08"></section>';});
+    await flush();
+    return {staleShown,fallback:!!w.document.querySelector('.ah-card-host .ah-fallback-card .ah-bubble-link'),errors:ctx.errors};
+  },
+  async show_from_argyle_overlay_at_root() {
+    const {w,ctx,vmc}=fresh({realHousehold:true});
+    new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js','pwa_argyle.js'),'utf8')).runInContext(vmc);
+    w.PwaHome.open();w.PwaHome.openFullApp('myday');
+    await w.PwaArgyle.open();
+    const before={depth:w.PwaNav.depth(),state:{...w.history.state}};
+    const stamps=[];
+    const replace=w.history.replaceState.bind(w.history);
+    w.history.replaceState=(state,...args)=>{stamps.push({...state});return replace(state,...args);};
+    w.PwaHome.showCard('day',{});
+    const immediateStamps=stamps.length;
+    await flush(80);
+    const landed={...w.history.state};
+    const forward=nextPop(w);w.history.forward();await forward;
+    const overlayEntry={...w.history.state};
+    return {before,immediateStamps,stamps,landed,overlayEntry,errors:ctx.errors};
+  },
+  async adopted_day_and_pushed_show() {
+    const {w,ctx} = fresh({realHousehold:true});
+    const brief = w.document.querySelector('.pwa-brief-day');
+    const now=Date.now();
+    w.pwaRowsFromDom = node => node === brief ? [{kind:'event',title:'Real day',start:new Date(now+3600000).toISOString(),end:new Date(now+7200000).toISOString()}] : [];
+    w.pwaBriefFacts = ({rows}) => ({count:rows.length});
+    w.pwaBriefSentence = facts => facts.count ? 'The real brief sentence.' : 'Missing rows.';
+    w.PwaCards.register('day',{mount(host){
+      const parent=brief.parentNode;host.append(brief);return()=>parent.append(brief);
+    }});
+    w.PwaHome.open();
+    const carousel=w.document.querySelector('.ah-carousel');
+    for(let i=0;i<2;i++) {touch(w,carousel,'touchstart',300,350);touch(w,carousel,'touchend',160,352);}
+    const swipeDots=w.document.querySelectorAll('.ah-dots i').length;
+    const swipeWhy=w.document.querySelector('.ah-why-text').textContent;
+    w.PwaHome.showCard('day',{});w.PwaHome.ask('my day');await flush();
+    const copy=w.document.querySelector('.ah-answer-beat')?.textContent || w.document.querySelector('.ah-view-answer')?.textContent;
+    w.PwaHome.close('test');
+    w.PwaNav.push({id:'messages',title:'Messages',render(){}});
+    let clearedBeforeMount=false;
+    w.PwaCards.register('drive',{mount(){clearedBeforeMount=w.PwaNav.depth()===0;return null;}});
+    w.PwaHome.showCard('drive',{event_id:'missing'});await flush(80);
+    const result={copy,swipeDots,swipeWhy,clearedBeforeMount,depth:w.PwaNav.depth(),hidden:w.document.getElementById('pwa-stack').hidden,
+      homeHistory:!!w.history.state?.pwaHome, fallback:!!w.document.querySelector('.ah-card-host .ah-fallback-card'),errors:ctx.errors};
+    return result;
+  },
+  async empty_async_mount_falls_back_and_stale_read_stays_retired() {
+    const {w,ctx,vmc}=fresh({realHousehold:true});
+    new vm.Script(`let scheduleData={},currentDates=['2026-12-08'];`).runInContext(vmc);
+    w.pwaRenderBrief=()=>{};w.pwaRefreshPlan=()=>{};w.isKeepingUpAdult=()=>false;
+    const pending=[];
+    w.pwaBriefSelectDate=()=>new Promise(resolve=>pending.push(resolve));
+    new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js','pwa_card_mounts.js'),'utf8')).runInContext(vmc);
+    w.PwaHome.showCard('plan_day',{date:'tomorrow'});
+    const waiting=!w.document.querySelector('.ah-card-host .ah-fallback-card');
+    pending.splice(0).forEach(resolve=>resolve());await flush();
+    const fallback=!!w.document.querySelector('.ah-card-host .ah-fallback-card .ah-bubble-link');
+    w.PwaHome.showCard('plan_day',{date:'tomorrow'});
+    w.PwaHome.showCard('tasks',{});
+    const before=w.document.querySelector('.ah-card-host').innerHTML;
+    pending.splice(0).forEach(resolve=>resolve());await flush();
+    return {waiting,fallback,staleSafe:before===w.document.querySelector('.ah-card-host').innerHTML,errors:ctx.errors};
+  },
+  async show_card_api_restores_before_app_navigation() {
+    const {w, ctx} = fresh();
+    const parent = w.document.getElementById('myday-content');
+    const owned = w.document.createElement('article'); owned.id = 'owned-day'; parent.append(owned);
+    w.PwaCards.register('day', {mount(host, params) {
+      const next = owned.nextSibling;
+      host.append(owned); ctx.mounts.push(params);
+      let restored = false;
+      return () => { if (!restored) { restored = true; parent.insertBefore(owned,next); ctx.restores.push('day'); } };
+    }});
+    w.PwaHome.showCard('day', {date:'tomorrow'});
+    const shown = w.PwaHome.isOpen() && w.document.querySelector('#pwa-home .ah-card-host').contains(owned);
+    const view = w.setView;
+    let restoredBeforeView = false;
+    w.setView = v => { restoredBeforeView = owned.parentNode === parent; view(v); };
+    w.PwaHome.openCardInApp('chores', {segment:'available'});
+    const result = {shown, params:ctx.mounts.at(-1), restoredBeforeView,
+      restored:owned.parentNode === parent, openHouse:ctx.openHouses.at(-1), errors:ctx.errors};
+    w.PwaHome.close('test');
+    return result;
+  },
+  async builds_once_no_tab_bar_and_usage() {
+    const { w, ctx } = fresh();
+    w.PwaHome.open();
+    await flush();
+    const first = {
+      count: w.document.querySelectorAll('#pwa-home').length,
+      isOpen: w.PwaHome.isOpen(),
+      flag: w.document.documentElement.dataset.pwaHome || '',
+      tabBarHidden: w.document.getElementById('pwa-tab-bar').hidden,
+      chips: Array.from(w.document.querySelectorAll('#pwa-home .ah-chip')).map(b => b.textContent.trim()),
+      usageCalls: ctx.calls.filter(c => c.url.endsWith('api/usage')),
+      rootRelativeCalls: ctx.calls.filter(c => c.url.startsWith('/')),
+    };
+    w.PwaHome.close('test');
+    const closed = {
+      isOpen: w.PwaHome.isOpen(),
+      flag: 'pwaHome' in w.document.documentElement.dataset,
+      tabBarHidden: w.document.getElementById('pwa-tab-bar').hidden,
+    };
+    w.PwaHome.open();
+    await flush();
+    const reopenedCount = w.document.querySelectorAll('#pwa-home').length;
+    return { first, closed, reopenedCount, errors: ctx.errors };
+  },
+
+  async chips_and_unmatched_text_routing() {
+    const { w, ctx } = fresh();
+    w.PwaCards.register('day', {
+      mount(el, params) {
+        ctx.mounts.push({ card: 'day', params });
+        const node = w.document.createElement('div');
+        node.className = 'stub-day-card';
+        node.textContent = 'Mounted day ' + (params.date || '');
+        el.append(node);
+        return () => { ctx.restores.push('day'); node.remove(); };
+      }
+    });
+    w.PwaCards.register('plan_day', {
+      mount(el, params) {
+        ctx.mounts.push({ card: 'plan_day', params });
+        const node = w.document.createElement('div');
+        node.textContent = 'Mounted plan ' + (params.date || '');
+        el.append(node);
+        return () => { ctx.restores.push('plan_day'); node.remove(); };
+      }
+    });
+    w.PwaHome.open();
+    await flush();
+    ctx.mounts.length = 0;
+    ctx.restores.length = 0;
+    const chip = name => Array.from(w.document.querySelectorAll('#pwa-home .ah-chip'))
+      .find(b => b.textContent.trim() === name);
+
+    // "My day" -> instant match via pwaCardMatch, zero DM POST
+    chip('My day').click();
+    await flush();
+    const afterMyDay = {
+      dmPosts: ctx.calls.filter(c => /channels/.test(c.url)).length,
+      mounts: ctx.mounts.slice(),
+      cardText: w.document.querySelector('#pwa-home .ah-card-host')?.textContent?.trim() || '',
+    };
+
+    // "Who's driving" -> instant plan_day, restores previous day mount
+    ctx.restores.length = 0;
+    chip("Who's driving").click();
+    await flush();
+    const afterDriving = {
+      dmPosts: ctx.calls.filter(c => /channels/.test(c.url)).length,
+      mounts: ctx.mounts.slice(),
+      restores: ctx.restores.slice(),
+    };
+
+    // "Dinner" -> no catalog card -> posts "What's for dinner?" to Argyle DM
+    chip('Dinner').click();
+    await flush();
+    const dinnerPosts = ctx.calls.filter(c => c.method === 'POST' && /\/messages$/.test(c.url));
+
+    // Unmatched typed text -> posts to Argyle DM, stays silent (no voice start)
+    const input = w.document.querySelector('#pwa-home .ah-input');
+    const form = w.document.querySelector('#pwa-home .ah-composer');
+    input.value = 'Did Pip bring cleats home?';
+    form.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+    await flush();
+    const allPosts = ctx.calls.filter(c => c.method === 'POST' && /\/messages$/.test(c.url));
+    return { afterMyDay, afterDriving, dinnerPosts, allPosts, voiceStarts: ctx.starts.length, errors: ctx.errors };
+  },
+
+  async reply_app_card_mount_and_fallback_and_plain_bubble() {
+    const { w, ctx } = fresh();
+    w.PwaCards.register('lists', {
+      mount(el, params) {
+        ctx.mounts.push({ card: 'lists', params });
+        const d = w.document.createElement('div');
+        d.className = 'stub-lists';
+        d.textContent = 'Groceries list';
+        el.append(d);
+        return () => { ctx.restores.push('lists'); d.remove(); };
+      }
+    });
+    w.PwaHome.open();
+    await flush();
+
+    // 1. Reply with registered app_card -> mounts via PwaCards
+    const ask = async (q) => {
+      const input = w.document.querySelector('#pwa-home .ah-input');
+      input.value = q;
+      w.document.querySelector('#pwa-home .ah-composer').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+      await flush();
+    };
+    await ask('What do we need from the store?');
+    ctx.messages = [
+      { id: 'u1', sender_member_id: 'parent', body: 'What do we need from the store?' },
+      { id: 'a1', sender_member_id: 'argyle', body: 'Here is the shopping list.',
+        card: { kind: 'app_card', card: 'lists', params: {}, title: 'Lists' } },
+    ];
+    w.PwaHome.onStream('dm_argyle');
+    await flush();
+    const mounted = {
+      beat: w.document.querySelector('#pwa-home .ah-beat-text')?.textContent?.trim() || '',
+      cardHtml: w.document.querySelector('#pwa-home .ah-card-host')?.textContent?.trim() || '',
+      mounts: ctx.mounts.slice(),
+    };
+
+    // 2. Reply with unregistered app_card -> fallback title + "Open in the app"
+    await ask('Show rewards please');
+    ctx.messages = ctx.messages.concat([
+      { id: 'u2', sender_member_id: 'parent', body: 'Show rewards please' },
+      { id: 'a2', sender_member_id: 'argyle', body: 'Here are the family rewards.',
+        card: { kind: 'app_card', card: 'rewards', params: {}, title: 'Rewards' } },
+    ]);
+    w.PwaHome.onStream('dm_argyle');
+    await flush();
+    const fallback = {
+      restores: ctx.restores.slice(),
+      hostText: w.document.querySelector('#pwa-home .ah-card-host')?.textContent?.trim() || '',
+      openBtn: w.document.querySelector('#pwa-home .ah-card-host .ah-bubble-link')?.textContent?.trim() || '',
+    };
+
+    // 3. Reply with null mount (registered but returns null) -> fallback title + "Open in the app"
+    w.PwaCards.register('projects', { mount() { return null; } });
+    await ask('What projects are active?');
+    ctx.messages = ctx.messages.concat([
+      { id: 'u3', sender_member_id: 'parent', body: 'What projects are active?' },
+      { id: 'a3', sender_member_id: 'argyle', body: 'Two active projects.',
+        card: { kind: 'app_card', card: 'projects', params: {}, title: 'Projects' } },
+    ]);
+    w.PwaHome.onStream('dm_argyle');
+    await flush();
+    const nullMount = {
+      hostText: w.document.querySelector('#pwa-home .ah-card-host')?.textContent?.trim() || '',
+      openBtn: w.document.querySelector('#pwa-home .ah-card-host .ah-bubble-link')?.textContent?.trim() || '',
+    };
+
+    // 4. Plain text reply (no card) -> bubble with body and "Open in the app"
+    await ask('Did Pip bring cleats home?');
+    ctx.messages = ctx.messages.concat([
+      { id: 'u4', sender_member_id: 'parent', body: 'Did Pip bring cleats home?' },
+      { id: 'a4', sender_member_id: 'argyle', body: 'Yes, they are in the mudroom.' },
+    ]);
+    w.PwaHome.onStream('dm_argyle');
+    await flush();
+    const bubble = {
+      body: w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+      openBtn: w.document.querySelector('#pwa-home .ah-bubble .ah-bubble-link')?.textContent?.trim() || '',
+    };
+    return { mounted, fallback, nullMount, bubble, errors: ctx.errors };
+  },
+
+  async greeting_why_and_swipe_runner_up() {
+    const now = new Date();
+    const soonStart = new Date(now.getTime() + 35 * 60000).toISOString();
+    const soonEnd = new Date(now.getTime() + 65 * 60000).toISOString();
+    const { w, ctx } = fresh({
+      needs: [{ kind: 'review', title: 'Pip finished Dishes' }],
+      rows: [{ kind: 'drive', start: soonStart, end: soonEnd, title: 'Moonkite practice', eventId: 'ev1', state: '', allDay: false }],
+    });
+    w.PwaHome.open();
+    await flush();
+    const initial = {
+      line: w.document.querySelector('#pwa-home .ah-greeting-line')?.textContent?.trim() || '',
+      why: w.document.querySelector('#pwa-home .ah-why-text')?.textContent?.trim() || '',
+      runner: w.document.querySelector('#pwa-home .ah-runner-hint')?.textContent?.trim() || '',
+      dots: w.document.querySelectorAll('#pwa-home .ah-dots i').length,
+    };
+    // Swipe left on the carousel to show the runner-up
+    const carousel = w.document.querySelector('#pwa-home .ah-carousel');
+    touch(w, carousel, 'touchstart', 300, 350);
+    touch(w, carousel, 'touchend', 160, 352);
+    await flush();
+    const swiped = {
+      why: w.document.querySelector('#pwa-home .ah-why-text')?.textContent?.trim() || '',
+      activeDot: Array.from(w.document.querySelectorAll('#pwa-home .ah-dots i')).findIndex(el => el.classList.contains('on')),
+    };
+    return { initial, swiped, errors: ctx.errors };
+  },
+
+  async recent_strip_order_cap_and_dismiss() {
+    const { w, ctx } = fresh();
+    w.PwaHome.open();
+    await flush();
+    const chip = name => Array.from(w.document.querySelectorAll('#pwa-home .ah-chip'))
+      .find(b => b.textContent.trim() === name);
+    chip('My day').click(); await flush();
+    chip("Who's driving").click(); await flush();
+    chip('Chores').click(); await flush();
+    chip('Lists').click(); await flush();
+    // Ask for a 5th card (tasks) -> should cap at 4, dropping oldest ('day')
+    const input = w.document.querySelector('#pwa-home .ah-input');
+    input.value = 'household tasks';
+    w.document.querySelector('#pwa-home .ah-composer').dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
+    await flush();
+    // Re-open Chores -> moves to front
+    chip('Chores').click(); await flush();
+
+    const tilesBeforeDismiss = Array.from(w.document.querySelectorAll('#pwa-home .ah-recent-tile'))
+      .map(b => b.dataset.card);
+    // Dismiss current card via swipe -> enters recent view, swipe back restores it
+    const dismissBtn = w.document.querySelector('#pwa-home .ah-card-dismiss');
+    if (dismissBtn) dismissBtn.click();
+    await flush();
+    const afterDismiss = {
+      mode: w.document.getElementById('pwa-home').dataset.mode,
+      tiles: Array.from(w.document.querySelectorAll('#pwa-home .ah-recent-tile')).map(b => b.dataset.card),
+    };
+    const stage = w.document.querySelector('#pwa-home .ah-swipe-stage');
+    if (stage) {
+      touch(w, stage, 'touchstart', 260, 420);
+      touch(w, stage, 'touchend', 140, 422);
+      await flush();
+    }
+    const afterSwipeBack = {
+      mode: w.document.getElementById('pwa-home').dataset.mode,
+      activeCard: w.document.getElementById('pwa-home').dataset.activeCard || '',
+    };
+    return { tilesBeforeDismiss, afterDismiss, afterSwipeBack, errors: ctx.errors };
+  },
+
+  async app_button_swipe_up_and_back_returns() {
+    const { w, ctx } = fresh();
+    w.PwaHome.open();
+    await flush();
+    const appBtn = w.document.querySelector('#pwa-home .ah-fullapp-btn');
+    appBtn.click();
+    await flush();
+    const inFullApp = {
+      isOpen: w.PwaHome.isOpen(),
+      tabBarHidden: w.document.getElementById('pwa-tab-bar').hidden,
+      historyState: w.history.state,
+    };
+    const p = nextPop(w);
+    w.history.back();
+    await p;
+    await flush();
+    const backInHome = {
+      isOpen: w.PwaHome.isOpen(),
+      tabBarHidden: w.document.getElementById('pwa-tab-bar').hidden,
+    };
+    // Swipe up on bottom dock also opens full app
+    const bottom = w.document.querySelector('#pwa-home .ah-bottom');
+    touch(w, bottom, 'touchstart', 200, 760);
+    touch(w, bottom, 'touchend', 200, 650);
+    await flush();
+    const afterSwipeUp = {
+      isOpen: w.PwaHome.isOpen(),
+      tabBarHidden: w.document.getElementById('pwa-tab-bar').hidden,
+    };
+    return { inFullApp, backInHome, afterSwipeUp, errors: ctx.errors };
+  },
+
+  async offline_bubble_and_chips_still_work() {
+    const { w, ctx } = fresh();
+    ctx.offline = true;
+    w.PwaHome.open();
+    await flush();
+    const chip = name => Array.from(w.document.querySelectorAll('#pwa-home .ah-chip'))
+      .find(b => b.textContent.trim() === name);
+    // "Dinner" goes to Argyle -> offline bubble
+    chip('Dinner').click();
+    await flush();
+    const offlineBubble = w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '';
+    // Instant chip "My day" still works offline
+    let mountedDay = false;
+    w.PwaCards.register('day', {
+      mount(el) { mountedDay = true; el.textContent = 'Offline day ok'; return () => {}; }
+    });
+    chip('My day').click();
+    await flush();
+    const afterChip = {
+      mountedDay,
+      cardText: w.document.querySelector('#pwa-home .ah-card-host')?.textContent?.trim() || '',
+    };
+    return { offlineBubble, afterChip, errors: ctx.errors };
+  },
+
+  async orb_tap_types_and_hold_talks() {
+    const { w, ctx } = fresh();
+    w.PwaHome.open();
+    await flush();
+    const orb = w.document.querySelector('#pwa-home .ah-orb-hero');
+    const input = w.document.querySelector('#pwa-home .ah-input');
+    const pointer = name => {
+      const e = new w.Event(name, { bubbles: true });
+      Object.assign(e, { pointerId: 3, isPrimary: true, button: 0 });
+      orb.dispatchEvent(e);
+    };
+    // Quick tap -> focuses input, no voice start
+    pointer('pointerdown');
+    await flush(50);
+    pointer('pointerup');
+    await flush();
+    const afterTap = {
+      focused: w.document.activeElement === input,
+      starts: ctx.starts.length,
+    };
+    // Hold >= 350ms -> starts voice turn, enters listening mode; release calls done()
+    pointer('pointerdown');
+    await flush(420);
+    const duringHold = {
+      starts: ctx.starts.length,
+      mode: w.document.getElementById('pwa-home').dataset.mode,
+    };
+    pointer('pointerup');
+    await flush();
+    const afterRelease = { dones: ctx.dones };
+    return { afterTap, duringHold, afterRelease, errors: ctx.errors };
+  },
+
+  async switch_off_and_kid_keep_todays_app() {
+    const off = fresh({ argyleHome: false, role: 'parent' });
+    off.w.PwaHome.sync();
+    await flush();
+    const offRes = {
+      isOpen: off.w.PwaHome.isOpen(),
+      homeEls: off.w.document.querySelectorAll('#pwa-home').length,
+      tabBarHidden: off.w.document.getElementById('pwa-tab-bar').hidden,
+    };
+
+    const kid = fresh({ argyleHome: true, role: 'child', memberId: 'kid' });
+    kid.w.PwaHome.sync();
+    await flush();
+    const kidRes = {
+      isOpen: kid.w.PwaHome.isOpen(),
+      homeEls: kid.w.document.querySelectorAll('#pwa-home').length,
+      tabBarHidden: kid.w.document.getElementById('pwa-tab-bar').hidden,
+    };
+    return { offRes, kidRes, errors: off.ctx.errors.concat(kid.ctx.errors) };
+  },
+
+  async instant_or_recent_card_during_pending_send() {
+    // 1A: Instant chip while DM is being established
+    const a = fresh();
+    a.ctx.deferDm = true;
+    a.w.PwaHome.open();
+    await flush();
+    const chipA = name => Array.from(a.w.document.querySelectorAll('#pwa-home .ah-chip'))
+      .find(b => b.textContent.trim() === name);
+    a.w.PwaHome.ask('Will it rain today?');
+    await flush();
+    const dmWaitersBeforeChip = a.ctx.dmWaiters.length;
+    chipA('My day').click();
+    await flush();
+    // Release old DM promise
+    a.ctx.deferDm = false;
+    while (a.ctx.dmWaiters.length) a.ctx.dmWaiters.shift()();
+    await flush();
+    // Subsequent unmatched ask must post; old ask must NOT have posted
+    a.w.PwaHome.ask('Did Pip bring cleats?');
+    await flush();
+    const postsA = a.ctx.calls.filter(c => c.method === 'POST' && /\/messages$/.test(c.url))
+      .map(c => c.body && c.body.body);
+    // Voice start must not be refused afterwards
+    a.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    const voiceStartsA = a.ctx.starts.length;
+
+    // 1B: Instant chip while message POST is pending (including overlapping new ask before old POST settles)
+    const b = fresh();
+    b.w.PwaHome.open();
+    await flush();
+    const chipB = name => Array.from(b.w.document.querySelectorAll('#pwa-home .ah-chip'))
+      .find(el => el.textContent.trim() === name);
+    b.ctx.deferPost = true;
+    b.w.PwaHome.ask('First question');
+    await flush();
+    const pendingBeforeChip = b.ctx.postWaiters.length;
+    chipB('My day').click();
+    await flush();
+    // Start a second unmatched ask BEFORE the first POST settles (tests request-owned cleanup)
+    b.w.PwaHome.ask('Second question');
+    await flush();
+    const pendingAfterSecond = b.ctx.postWaiters.length;
+    // Resolve the OLD first POST while the second is still pending
+    if (b.ctx.postWaiters.length) b.ctx.postWaiters.shift().resolve();
+    await flush();
+    // While second POST is still pending, a third ask should still be blocked until second finishes
+    b.w.PwaHome.ask('Should wait');
+    await flush();
+    const pendingWhileSecondActive = b.ctx.postWaiters.length;
+    // Now resolve the second POST; a third ask should succeed
+    b.ctx.deferPost = false;
+    while (b.ctx.postWaiters.length) b.ctx.postWaiters.shift().resolve();
+    await flush();
+    b.w.PwaHome.ask('Third question');
+    await flush();
+    const postsB = b.ctx.calls.filter(c => c.method === 'POST' && /\/messages$/.test(c.url))
+      .map(c => c.body && c.body.body);
+    b.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    const voiceStartsB = b.ctx.starts.length;
+
+    // 1C: Recent card tile clicked while message POST is pending
+    const c = fresh();
+    c.w.PwaHome.open();
+    await flush();
+    const chipC = name => Array.from(c.w.document.querySelectorAll('#pwa-home .ah-chip'))
+      .find(el => el.textContent.trim() === name);
+    chipC('Lists').click();
+    await flush();
+    c.ctx.deferPost = true;
+    c.w.PwaHome.ask('Where is the umbrella?');
+    await flush();
+    const recentTile = c.w.document.querySelector('#pwa-home .ah-recent-tile[data-card="lists"]');
+    if (recentTile) recentTile.click();
+    await flush();
+    c.ctx.deferPost = false;
+    while (c.ctx.postWaiters.length) c.ctx.postWaiters.shift().resolve();
+    await flush();
+    c.w.PwaHome.ask('What is for dinner?');
+    await flush();
+    const postsC = c.ctx.calls.filter(x => x.method === 'POST' && /\/messages$/.test(x.url))
+      .map(x => x.body && x.body.body);
+    c.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    const voiceStartsC = c.ctx.starts.length;
+
+    return {
+      caseA: { dmWaitersBeforeChip, posts: postsA, voiceStarts: voiceStartsA },
+      caseB: { pendingBeforeChip, pendingAfterSecond, pendingWhileSecondActive, posts: postsB, voiceStarts: voiceStartsB },
+      caseC: { posts: postsC, voiceStarts: voiceStartsC },
+      errors: a.ctx.errors.concat(b.ctx.errors, c.ctx.errors),
+    };
+  },
+
+  async late_reply_does_not_overwrite_instant_or_recent_card() {
+    const { w, ctx } = fresh();
+    w.PwaCards.register('lists', {
+      mount(el) {
+        const d = w.document.createElement('div');
+        d.className = 'stub-lists-card';
+        d.textContent = 'Household shopping lists';
+        el.append(d);
+        return () => { d.remove(); };
+      },
+    });
+    w.PwaHome.open();
+    await flush();
+    const chip = name => Array.from(w.document.querySelectorAll('#pwa-home .ah-chip'))
+      .find(el => el.textContent.trim() === name);
+
+    // 1. Post a question, then pick instant Lists chip, then deliver old reply via onStream
+    w.PwaHome.ask('Where are the keys?');
+    await flush();
+    chip('Lists').click();
+    await flush();
+    ctx.messages = [
+      { id: 'u1', sender_member_id: 'parent', body: 'Where are the keys?' },
+      { id: 'a1', sender_member_id: 'argyle', body: 'On the table.' },
+    ];
+    w.PwaHome.onStream('dm_argyle');
+    await flush();
+    const afterInstant = {
+      activeCard: w.document.getElementById('pwa-home').dataset.activeCard || '',
+      hostText: w.document.querySelector('#pwa-home .ah-card-host')?.textContent?.trim() || '',
+      hostHidden: w.document.querySelector('#pwa-home .ah-card-host').hidden,
+      bubbleHidden: w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      bubbleBody: w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+    };
+
+    // 2. Post another question, pick Lists from recent strip, then deliver old reply via onStream
+    w.PwaHome.ask('Where is my jacket?');
+    await flush();
+    w.document.querySelector('#pwa-home .ah-recent-tile[data-card="lists"]').click();
+    await flush();
+    ctx.messages = ctx.messages.concat([
+      { id: 'u2', sender_member_id: 'parent', body: 'Where is my jacket?' },
+      { id: 'a2', sender_member_id: 'argyle', body: 'In the hall closet.' },
+    ]);
+    w.PwaHome.onStream('dm_argyle');
+    await flush();
+    const afterRecent = {
+      activeCard: w.document.getElementById('pwa-home').dataset.activeCard || '',
+      hostText: w.document.querySelector('#pwa-home .ah-card-host')?.textContent?.trim() || '',
+      hostHidden: w.document.querySelector('#pwa-home .ah-card-host').hidden,
+      bubbleHidden: w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      bubbleBody: w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+    };
+    return { afterInstant, afterRecent, errors: ctx.errors };
+  },
+
+  async voice_speech_failure_preserves_answer_and_card() {
+    // 3A: Speech-fetch failure after a plain-text reply
+    const a = fresh();
+    a.w.PwaHome.open();
+    await flush();
+    a.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    a.ctx.host.transcript('Where are the keys?');
+    a.ctx.host.reply('The keys are on the table.');
+    await flush();
+    a.ctx.host.status('Reply ready. Preparing speech…', 'thinking');
+    a.ctx.host.status('Your answer is on screen. Speech is unavailable.', 'error');
+    await flush();
+    const fetchFail = {
+      bubbleHidden: a.w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      bubbleBody: a.w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+      speechHidden: a.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true,
+      speechText: a.w.document.querySelector('#pwa-home .ah-speech-status')?.textContent?.trim() || '',
+    };
+
+    // 3B: Audio playback failure after a mounted app_card reply
+    const b = fresh();
+    b.w.PwaCards.register('lists', {
+      mount(el) {
+        b.ctx.mounts.push('lists');
+        const d = b.w.document.createElement('div');
+        d.textContent = 'Mounted groceries';
+        el.append(d);
+        return () => { b.ctx.restores.push('lists'); d.remove(); };
+      },
+    });
+    b.w.PwaHome.open();
+    await flush();
+    b.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    b.ctx.host.transcript('Show groceries');
+    b.ctx.messages = [
+      { id: 'u1', sender_member_id: 'parent', body: 'Show groceries' },
+      { id: 'a1', sender_member_id: 'argyle', body: 'Here is your shopping list.',
+        card: { kind: 'app_card', card: 'lists', params: {}, title: 'Lists' } },
+    ];
+    b.ctx.host.reply('Here is your shopping list.');
+    await flush();
+    b.ctx.host.status('Speaking…', 'speaking');
+    b.ctx.host.status('Audio playback failed. Your answer is on screen.', 'error');
+    await flush();
+    const playFail = {
+      hostHidden: b.w.document.querySelector('#pwa-home .ah-card-host').hidden,
+      hostText: b.w.document.querySelector('#pwa-home .ah-card-host')?.textContent?.trim() || '',
+      beatText: b.w.document.querySelector('#pwa-home .ah-beat-text')?.textContent?.trim() || '',
+      restores: b.ctx.restores.slice(),
+      bubbleHidden: b.w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      speechHidden: b.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true,
+      speechText: b.w.document.querySelector('#pwa-home .ah-speech-status')?.textContent?.trim() || '',
+    };
+
+    // 3C: Error before any answer arrived -> replacement bubble, no speech status line
+    const c = fresh();
+    c.w.PwaHome.open();
+    await flush();
+    c.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    c.ctx.host.status('Microphone unavailable.', 'error');
+    await flush();
+    const noAnswerFail = {
+      bubbleHidden: c.w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      bubbleBody: c.w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+      speechHidden: c.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true,
+    };
+
+    // 3D: Hosted continuation fails before its own answer -> shows error bubble, hides speech status
+    const d = fresh();
+    d.w.PwaHome.open();
+    await flush();
+    d.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    d.ctx.host.transcript('Add to groceries');
+    d.ctx.messages = [
+      { id: 'u1', sender_member_id: 'parent', body: 'Add to groceries' },
+      { id: 'a1', sender_member_id: 'argyle', body: 'What should I add?' },
+    ];
+    d.ctx.host.reply('What should I add?');
+    await flush();
+    d.ctx.host.status('', 'idle');
+    d.ctx.host.status('Starting microphone…', 'starting');
+    const speechHiddenOnStart = d.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true;
+    d.ctx.host.status('Listening…', 'listening');
+    d.ctx.host.status('Microphone unavailable.', 'error');
+    await flush();
+    const continuationFail = {
+      speechHiddenOnStart,
+      bubbleHidden: d.w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      bubbleBody: d.w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+      youHidden: d.w.document.querySelector('#pwa-home .ah-you-row').hidden,
+      speechHidden: d.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true,
+      speechText: d.w.document.querySelector('#pwa-home .ah-speech-status')?.textContent?.trim() || '',
+    };
+
+    // 3E: Hosted continuation gets a reply, then speech fails -> keeps continuation answer + speech status
+    const e = fresh();
+    e.w.PwaHome.open();
+    await flush();
+    e.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    e.ctx.host.transcript('Add to groceries');
+    e.ctx.messages = [
+      { id: 'u1', sender_member_id: 'parent', body: 'Add to groceries' },
+      { id: 'a1', sender_member_id: 'argyle', body: 'What should I add?' },
+    ];
+    e.ctx.host.reply('What should I add?');
+    await flush();
+    e.ctx.host.status('', 'idle');
+    e.ctx.host.status('Starting microphone…', 'starting');
+    e.ctx.host.status('Listening…', 'listening');
+    e.ctx.host.transcript('Milk');
+    e.ctx.messages = e.ctx.messages.concat([
+      { id: 'u2', sender_member_id: 'parent', body: 'Milk' },
+      { id: 'a2', sender_member_id: 'argyle', body: 'Added milk to your shopping list.' },
+    ]);
+    e.ctx.host.reply('Added milk to your shopping list.');
+    await flush();
+    e.ctx.host.status('Reply ready. Preparing speech…', 'thinking');
+    e.ctx.host.status('Your answer is on screen. Speech is unavailable.', 'error');
+    await flush();
+    const continuationReplySpeechFail = {
+      bubbleHidden: e.w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      bubbleBody: e.w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+      speechHidden: e.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true,
+      speechText: e.w.document.querySelector('#pwa-home .ah-speech-status')?.textContent?.trim() || '',
+    };
+    // Next continuation starting clears the prior speech status line
+    e.ctx.host.status('', 'idle');
+    e.ctx.host.status('Starting microphone…', 'starting');
+    continuationReplySpeechFail.clearedOnNextStart =
+      (e.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? false)
+      && (e.w.document.querySelector('#pwa-home .ah-speech-status')?.textContent?.trim() || '') === '';
+
+    // 3F: Continuation starting immediately after reply (before pull resolves) does not leak prior reply
+    const f = fresh();
+    f.w.PwaHome.open();
+    await flush();
+    f.w.document.querySelector('#pwa-home .ah-mic-btn').click();
+    await flush();
+    f.ctx.messages = [
+      { id: 'u1', sender_member_id: 'parent', body: 'Add to groceries' },
+      { id: 'a1', sender_member_id: 'argyle', body: 'What should I add?' },
+    ];
+    f.ctx.host.reply('What should I add?');
+    f.ctx.host.status('', 'idle');
+    f.ctx.host.status('Starting microphone…', 'starting');
+    f.ctx.host.status('Listening…', 'listening');
+    await flush();
+    const modeWhileListening = f.w.document.getElementById('pwa-home').dataset.mode;
+    f.ctx.host.status('Microphone unavailable.', 'error');
+    await flush();
+    const continuationRaceFail = {
+      modeWhileListening,
+      bubbleHidden: f.w.document.querySelector('#pwa-home .ah-bubble').hidden,
+      bubbleBody: f.w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+      speechHidden: f.w.document.querySelector('#pwa-home .ah-speech-status')?.hidden ?? true,
+    };
+    // A late channel event after the unanswered error must not bring the previous reply back.
+    f.w.PwaHome.onStream('dm_argyle');
+    await flush();
+    continuationRaceFail.bodyAfterStream =
+      f.w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '';
+
+    return {
+      fetchFail, playFail, noAnswerFail,
+      continuationFail, continuationReplySpeechFail, continuationRaceFail,
+      errors: a.ctx.errors.concat(b.ctx.errors, c.ctx.errors, d.ctx.errors, e.ctx.errors, f.ctx.errors),
+    };
+  },
+
+  async available_chores_opens_household_open_segment() {
+    const chores = [
+      { id: 'c1', title: 'Dishes', state: 'claimed', claimed_by: 'parent', claimed_by_name: 'Avery' },
+      { id: 'c2', title: 'Take out trash', state: 'open' },
+      { id: 'c3', title: 'Sweep porch', state: 'done', claimed_by: 'kid', claimed_by_name: 'Pip' },
+    ];
+    const { w, ctx } = fresh({ realHousehold: true, chores });
+    w.PwaHome.open();
+    await flush();
+    w.PwaHome.ask('available chores');
+    await flush();
+    const openBtn = w.document.querySelector('#pwa-home .ah-card-host .ah-bubble-link');
+    openBtn.click();
+    await flush();
+    const activeBody = w.document.querySelector('#pwa-stack .pwa-screen-body');
+    const openSegBtn = activeBody?.querySelector('.pwa-seg-item[data-segment="open"]');
+    const mineSegBtn = activeBody?.querySelector('.pwa-seg-item[data-segment="mine"]');
+    const availableRes = {
+      screen: activeBody?.dataset.houseScreen || '',
+      segment: activeBody?.dataset.houseSegment || '',
+      openActive: !!(openSegBtn && openSegBtn.classList.contains('on') && openSegBtn.getAttribute('aria-pressed') === 'true'),
+      mineActive: !!(mineSegBtn && mineSegBtn.classList.contains('on')),
+    };
+
+    // Verify "chores" still opens "mine" and "chores to check" opens "check"
+    w.PwaHome.open();
+    await flush();
+    w.PwaHome.ask('chores');
+    await flush();
+    w.document.querySelector('#pwa-home .ah-card-host .ah-bubble-link').click();
+    await flush();
+    const mineSegment = w.document.querySelector('#pwa-stack .pwa-screen-body')?.dataset.houseSegment || '';
+
+    w.PwaHome.open();
+    await flush();
+    w.PwaHome.ask('chores to check');
+    await flush();
+    w.document.querySelector('#pwa-home .ah-card-host .ah-bubble-link').click();
+    await flush();
+    const checkSegment = w.document.querySelector('#pwa-stack .pwa-screen-body')?.dataset.houseSegment || '';
+
+    return { availableRes, mineSegment, checkSegment, errors: ctx.errors };
+  },
+
+  async greeting_why_rules() {
+    const now = new Date();
+    const rel = mins => new Date(now.getTime() + mins * 60000).toISOString();
+    const runWhy = async (opts) => {
+      const { w, ctx } = fresh(opts);
+      w.PwaHome.open();
+      await flush();
+      return {
+        why: w.document.querySelector('#pwa-home .ah-why-text')?.textContent?.trim() || '',
+        errors: ctx.errors,
+      };
+    };
+    const underway = await runWhy({
+      rows: [{ kind: 'drive', start: rel(-10), end: rel(20), title: 'Soccer drop-off', eventId: 'ev1', state: '', allDay: false }],
+    });
+    const waiting = await runWhy({
+      needs: [{ kind: 'review', title: 'Pip finished Dishes' }],
+    });
+    const soon = await runWhy({
+      rows: [{ kind: 'drive', start: rel(26), end: rel(56), title: 'Moonkite practice', eventId: 'ev2', state: '', allDay: false }],
+    });
+    const soonNoId = await runWhy({
+      rows: [{ kind: 'drive', start: rel(26), end: rel(56), title: 'Swim meet', eventId: '', state: '', allDay: false }],
+    });
+    const nextEvent = await runWhy({
+      rows: [{ kind: 'event', start: rel(40), end: rel(80), title: 'Dentist appointment', state: '', allDay: false }],
+    });
+    const dayFallback = await runWhy({});
+    return {
+      underway: underway.why,
+      waiting: waiting.why,
+      soon: soon.why,
+      soonNoId: soonNoId.why,
+      nextEvent: nextEvent.why,
+      dayFallback: dayFallback.why,
+      errors: underway.errors.concat(waiting.errors, soon.errors, soonNoId.errors, nextEvent.errors, dayFallback.errors),
+    };
+  },
+};
+
+(async () => {
+  const out = {};
+  for (const name of cases) {
+    try { out[name] = await RUN[name](); }
+    catch (e) { out[name] = { error: String(e && e.stack || e) }; }
+  }
+  current = null;
+  for (const w of windows) { try { w.close(); } catch (e) {} }
+  process.stdout.write(JSON.stringify(out) + '\n', () => process.exit(0));
+})();
+"""
+
+CASES = [
+    'child_card_routes_keep_own_projects_and_day',
+    'greeting_ignores_dated_brief_until_today_paints',
+    'stale_tomorrow_needs_falls_back_after_today_paints',
+    'show_from_argyle_overlay_at_root',
+    'adopted_day_and_pushed_show',
+    'empty_async_mount_falls_back_and_stale_read_stays_retired',
+    'show_card_api_restores_before_app_navigation',
+    'builds_once_no_tab_bar_and_usage',
+    'chips_and_unmatched_text_routing',
+    'reply_app_card_mount_and_fallback_and_plain_bubble',
+    'greeting_why_and_swipe_runner_up',
+    'recent_strip_order_cap_and_dismiss',
+    'app_button_swipe_up_and_back_returns',
+    'offline_bubble_and_chips_still_work',
+    'orb_tap_types_and_hold_talks',
+    'switch_off_and_kid_keep_todays_app',
+    'instant_or_recent_card_during_pending_send',
+    'late_reply_does_not_overwrite_instant_or_recent_card',
+    'voice_speech_failure_preserves_answer_and_card',
+    'available_chores_opens_household_open_segment',
+    'greeting_why_rules',
+]
+
+_RESULT = {}
+
+
+def _run():
+    if 'error' in _RESULT:
+        raise _RESULT['error']
+    if _RESULT:
+        return _RESULT.get('data')
+    try:
+        return _run_once()
+    except Exception as e:
+        _RESULT['error'] = e
+        raise
+
+
+def _run_once():
+    _RESULT['data'] = None
+    node = shutil.which('node')
+    if not node:
+        _RESULT['skip'] = 'node is not installed'
+        return None
+    have = subprocess.run([node, '-e', "require.resolve('jsdom')"], capture_output=True, text=True, cwd=SCRATCH)
+    if have.returncode != 0:
+        _RESULT['skip'] = 'jsdom not resolvable'
+        return None
+    harness = os.path.join(SCRATCH, 'harness.js')
+    with open(harness, 'w', encoding='utf-8') as f:
+        f.write(HARNESS)
+    cases = os.path.join(SCRATCH, 'cases.json')
+    with open(cases, 'w', encoding='utf-8') as f:
+        json.dump(CASES, f)
+    proc = subprocess.run(
+        [node, harness, MODULE, CARDS_MOD, SHELL_MOD, NAV_MOD, HOUSE_MOD, cases],
+        capture_output=True, text=True, encoding='utf-8', errors='replace',
+        cwd=SCRATCH, timeout=120,
+    )
+    check(proc.returncode == 0, f"the harness threw:\n{proc.stderr[-2000:]}")
+    _RESULT['data'] = json.loads(proc.stdout.strip().splitlines()[-1])
+    return _RESULT['data']
+
+
+def _case(name):
+    got = _run()
+    if got is None:
+        print(f"  skip  {name}: {_RESULT.get('skip')}")
+        return None
+    r = got[name]
+    check('error' not in r, f"{name}: {r.get('error')}")
+    check(not r.get('errors'), f"{name}: page errors: {r.get('errors')}")
+    return r
+
+
+def scenario_builds_once_no_tab_bar_and_usage():
+    r = _case('builds_once_no_tab_bar_and_usage')
+    if r is None:
+        return
+    f = r['first']
+    check(f['count'] == 1, f"expected 1 #pwa-home, got {f['count']}")
+    check(f['isOpen'] is True and f['flag'] == '1', f"home did not mark open: {f}")
+    check(f['tabBarHidden'] is True, f"tab bar visible while Argyle home is open: {f}")
+    check(f['chips'] == ['My day', "Who's driving", 'Dinner', 'Chores', 'Lists'],
+          f"wrong chips: {f['chips']}")
+    check(len(f['usageCalls']) == 1 and f['usageCalls'][0]['url'] == 'ingress/api/usage'
+          and f['usageCalls'][0]['body'] == {'type': 'app_tab', 'category': 'argyle_home'},
+          f"usage call wrong: {f['usageCalls']}")
+    check(f['rootRelativeCalls'] == [], f"root-relative calls found: {f['rootRelativeCalls']}")
+    check(r['closed'] == {'isOpen': False, 'flag': False, 'tabBarHidden': False}, f"close state wrong: {r['closed']}")
+    check(r['reopenedCount'] == 1, f"reopen created duplicate #pwa-home: {r['reopenedCount']}")
+
+
+def scenario_chips_and_unmatched_text_routing():
+    r = _case('chips_and_unmatched_text_routing')
+    if r is None:
+        return
+    check(r['afterMyDay']['dmPosts'] == 0, f"My day hit the DM: {r['afterMyDay']}")
+    check(r['afterMyDay']['mounts'] == [{'card': 'day', 'params': {'date': 'today'}}],
+          f"My day did not mount day: {r['afterMyDay']}")
+    check(r['afterDriving']['dmPosts'] == 0, f"Who's driving hit the DM: {r['afterDriving']}")
+    check(r['afterDriving']['restores'] == ['day'], f"previous mount was not restored: {r['afterDriving']}")
+    check(len(r['dinnerPosts']) == 1 and r['dinnerPosts'][0]['body']['body'] == "What's for dinner?",
+          f"Dinner did not post What's for dinner?: {r['dinnerPosts']}")
+    check(len(r['allPosts']) == 2 and r['allPosts'][1]['body']['body'] == 'Did Pip bring cleats home?',
+          f"unmatched text did not post to DM: {r['allPosts']}")
+    check(r['voiceStarts'] == 0, f"typed ask triggered voice: {r['voiceStarts']}")
+
+
+def scenario_reply_app_card_mount_and_fallback_and_plain_bubble():
+    r = _case('reply_app_card_mount_and_fallback_and_plain_bubble')
+    if r is None:
+        return
+    check(r['mounted']['beat'] == 'Here is the shopping list.', f"beat text wrong: {r['mounted']}")
+    check('Groceries list' in r['mounted']['cardHtml'], f"app_card not mounted via PwaCards: {r['mounted']}")
+    check(r['fallback']['restores'] == ['lists'], f"lists mount not restored: {r['fallback']}")
+    check('Rewards' in r['fallback']['hostText'] and 'Open in the app' in r['fallback']['openBtn'],
+          f"unregistered card fallback wrong: {r['fallback']}")
+    check('Projects' in r['nullMount']['hostText'] and 'Open in the app' in r['nullMount']['openBtn'],
+          f"null mount fallback wrong: {r['nullMount']}")
+    check(r['bubble']['body'] == 'Yes, they are in the mudroom.' and 'Open in the app' in r['bubble']['openBtn'],
+          f"plain bubble wrong: {r['bubble']}")
+
+
+def scenario_greeting_why_and_swipe_runner_up():
+    r = _case('greeting_why_and_swipe_runner_up')
+    if r is None:
+        return
+    check(r['initial']['line'] != '', f"missing greeting line: {r['initial']}")
+    check(r['initial']['why'] == 'Why: waiting on your yes',
+          f"wrong initial why: {r['initial']}")
+    check('Pip finished Dishes' not in r['initial']['why'],
+          f"why repeated card text: {r['initial']}")
+    check(r['initial']['dots'] >= 2 and r['initial']['runner'] != '', f"missing runner-up hint: {r['initial']}")
+    check(r['swiped']['activeDot'] == 1
+          and r['swiped']['why'].startswith('Why: drive in ')
+          and 'Moonkite practice' not in r['swiped']['why'],
+          f"swipe did not advance to runner-up with short why: {r['swiped']}")
+
+
+def scenario_recent_strip_order_cap_and_dismiss():
+    r = _case('recent_strip_order_cap_and_dismiss')
+    if r is None:
+        return
+    check(r['tilesBeforeDismiss'] == ['chores', 'tasks', 'lists', 'plan_day'],
+          f"recent strip order/cap wrong: {r['tilesBeforeDismiss']}")
+    check(r['afterDismiss']['mode'] == 'recent' and r['afterDismiss']['tiles'] == ['chores', 'tasks', 'lists', 'plan_day'],
+          f"dismiss did not show recent view: {r['afterDismiss']}")
+    check(r['afterSwipeBack']['mode'] == 'answer' and r['afterSwipeBack']['activeCard'] == 'chores',
+          f"swipe back did not restore dismissed card: {r['afterSwipeBack']}")
+
+
+def scenario_app_button_swipe_up_and_back_returns():
+    r = _case('app_button_swipe_up_and_back_returns')
+    if r is None:
+        return
+    check(r['inFullApp']['isOpen'] is False and r['inFullApp']['tabBarHidden'] is False,
+          f"App button did not open full app: {r['inFullApp']}")
+    check(r['backInHome']['isOpen'] is True and r['backInHome']['tabBarHidden'] is True,
+          f"Back did not return to Argyle home: {r['backInHome']}")
+    check(r['afterSwipeUp']['isOpen'] is False and r['afterSwipeUp']['tabBarHidden'] is False,
+          f"Swipe up did not open full app: {r['afterSwipeUp']}")
+
+
+def scenario_offline_bubble_and_chips_still_work():
+    r = _case('offline_bubble_and_chips_still_work')
+    if r is None:
+        return
+    check(r['offlineBubble'] == "I can't reach Argyle right now. The chips still work.",
+          f"wrong offline bubble: {r['offlineBubble']!r}")
+    check(r['afterChip']['mountedDay'] is True and 'Offline day ok' in r['afterChip']['cardText'],
+          f"instant chip failed offline: {r['afterChip']}")
+
+
+def scenario_orb_tap_types_and_hold_talks():
+    r = _case('orb_tap_types_and_hold_talks')
+    if r is None:
+        return
+    check(r['afterTap']['focused'] is True and r['afterTap']['starts'] == 0,
+          f"orb tap should focus input without starting voice: {r['afterTap']}")
+    check(r['duringHold']['starts'] == 1 and r['duringHold']['mode'] == 'listening',
+          f"orb hold did not start voice: {r['duringHold']}")
+    check(r['afterRelease']['dones'] == 1, f"release did not call done(): {r['afterRelease']}")
+
+
+def scenario_switch_off_and_kid_keep_todays_app():
+    r = _case('switch_off_and_kid_keep_todays_app')
+    if r is None:
+        return
+    check(r['offRes'] == {'isOpen': False, 'homeEls': 0, 'tabBarHidden': False},
+          f"switch off still mounted Argyle home: {r['offRes']}")
+    check(r['kidRes'] == {'isOpen': False, 'homeEls': 0, 'tabBarHidden': False},
+          f"kid role mounted Argyle home: {r['kidRes']}")
+
+
+def scenario_instant_or_recent_card_during_pending_send():
+    r = _case('instant_or_recent_card_during_pending_send')
+    if r is None:
+        return
+    a = r['caseA']
+    check(a['dmWaitersBeforeChip'] == 1, f"DM was not deferred: {a}")
+    check(a['posts'] == ['Did Pip bring cleats?'],
+          f"instant chip during DM establish blocked or leaked send: {a}")
+    check(a['voiceStarts'] == 1, f"voice start refused after instant chip during DM establish: {a}")
+
+    b = r['caseB']
+    check(b['pendingBeforeChip'] == 1 and b['pendingAfterSecond'] == 2,
+          f"instant chip during POST did not retire send for new ask: {b}")
+    check(b['pendingWhileSecondActive'] == 1,
+          f"old POST completion cleared newer request sending state: {b}")
+    check(b['posts'] == ['First question', 'Second question', 'Third question'],
+          f"instant chip during POST broke subsequent sends: {b}")
+    check(b['voiceStarts'] == 1, f"voice start refused after instant chip during POST: {b}")
+
+    c = r['caseC']
+    check(c['posts'] == ['Where is the umbrella?', 'What is for dinner?'],
+          f"recent card during POST blocked subsequent ask: {c}")
+    check(c['voiceStarts'] == 1, f"voice start refused after recent card during POST: {c}")
+
+
+def scenario_late_reply_does_not_overwrite_instant_or_recent_card():
+    r = _case('late_reply_does_not_overwrite_instant_or_recent_card')
+    if r is None:
+        return
+    ai = r['afterInstant']
+    check(ai['activeCard'] == 'lists' and 'Household shopping lists' in ai['hostText']
+          and ai['hostHidden'] is False and ai['bubbleHidden'] is True
+          and 'On the table.' not in ai['bubbleBody'],
+          f"late reply overwrote instant Lists card: {ai}")
+    ar = r['afterRecent']
+    check(ar['activeCard'] == 'lists' and 'Household shopping lists' in ar['hostText']
+          and ar['hostHidden'] is False and ar['bubbleHidden'] is True
+          and 'In the hall closet.' not in ar['bubbleBody'],
+          f"late reply overwrote recent Lists card: {ar}")
+
+
+def scenario_voice_speech_failure_preserves_answer_and_card():
+    r = _case('voice_speech_failure_preserves_answer_and_card')
+    if r is None:
+        return
+    ff = r['fetchFail']
+    check(ff['bubbleHidden'] is False and ff['bubbleBody'] == 'The keys are on the table.',
+          f"speech-fetch failure erased delivered bubble answer: {ff}")
+    check(ff['speechHidden'] is False and ff['speechText'] == 'Speech is unavailable.',
+          f"speech-fetch failure did not show separate status line: {ff}")
+
+    pf = r['playFail']
+    check(pf['hostHidden'] is False and 'Mounted groceries' in pf['hostText']
+          and pf['beatText'] == 'Here is your shopping list.' and pf['restores'] == []
+          and pf['bubbleHidden'] is True,
+          f"playback failure erased delivered card answer: {pf}")
+    check(pf['speechHidden'] is False and pf['speechText'] == 'Speech is unavailable.',
+          f"playback failure did not show separate status line: {pf}")
+
+    nf = r['noAnswerFail']
+    check(nf['bubbleHidden'] is False and nf['bubbleBody'] == 'Microphone unavailable.'
+          and nf['speechHidden'] is True,
+          f"error before answer should use replacement bubble: {nf}")
+
+    cf = r['continuationFail']
+    check(cf['speechHiddenOnStart'] is True
+          and cf['bubbleHidden'] is False and cf['bubbleBody'] == 'Microphone unavailable.'
+          and cf['youHidden'] is True
+          and cf['speechHidden'] is True and cf['speechText'] == '',
+          f"continuation failure should show error bubble with speech status hidden: {cf}")
+
+    cr = r['continuationReplySpeechFail']
+    check(cr['bubbleHidden'] is False and cr['bubbleBody'] == 'Added milk to your shopping list.'
+          and cr['speechHidden'] is False and cr['speechText'] == 'Speech is unavailable.'
+          and cr['clearedOnNextStart'] is True,
+          f"continuation speech failure should preserve continuation answer and clear on next start: {cr}")
+
+    rf = r['continuationRaceFail']
+    check(rf['modeWhileListening'] == 'listening'
+          and rf['bubbleHidden'] is False and rf['bubbleBody'] == 'Microphone unavailable.'
+          and rf['speechHidden'] is True
+          and rf['bodyAfterStream'] == 'Microphone unavailable.',
+          f"in-flight pull from prior reply leaked into continuation: {rf}")
+
+
+def scenario_available_chores_opens_household_open_segment():
+    r = _case('available_chores_opens_household_open_segment')
+    if r is None:
+        return
+    av = r['availableRes']
+    check(av['screen'] == 'chores' and av['segment'] == 'open'
+          and av['openActive'] is True and av['mineActive'] is False,
+          f"available chores did not open household 'open' segment: {av}")
+    check(r['mineSegment'] == 'mine', f"chores did not open 'mine': {r['mineSegment']}")
+    check(r['checkSegment'] == 'check', f"chores to check did not open 'check': {r['checkSegment']}")
+
+
+def scenario_greeting_why_rules():
+    r = _case('greeting_why_rules')
+    if r is None:
+        return
+    check(r['underway'] == 'Why: drive underway' and 'Soccer drop-off' not in r['underway'],
+          f"wrong underway why: {r['underway']!r}")
+    check(r['waiting'] == 'Why: waiting on your yes' and 'Pip finished Dishes' not in r['waiting'],
+          f"wrong waiting why: {r['waiting']!r}")
+    check(r['soon'].startswith('Why: drive in ') and '26 min' in r['soon']
+          and 'Moonkite practice' not in r['soon'] and 'Leave in' not in r['soon'],
+          f"wrong soon drive why: {r['soon']!r}")
+    check(r['soonNoId'].startswith('Why: drive in ') and '26 min' in r['soonNoId']
+          and 'Swim meet' not in r['soonNoId'],
+          f"wrong no-id soon drive why: {r['soonNoId']!r}")
+    check(r['nextEvent'] == 'Why: next up today' and 'Dentist appointment' not in r['nextEvent'],
+          f"wrong next event why: {r['nextEvent']!r}")
+    check(r['dayFallback'] == 'Why: your day',
+          f"wrong day fallback why: {r['dayFallback']!r}")
+
+
+def scenario_child_card_routes_keep_own_projects_and_day():
+    r = _case('child_card_routes_keep_own_projects_and_day')
+    if r is None:
+        return
+    check(r['projects'] == 'projects' and r['houses'] == 0, f'child projects misrouted: {r}')
+    check(r['dates'] == 0 and r['day'] == 'myday', f'child date offset changed: {r}')
+
+
+def scenario_greeting_ignores_dated_brief_until_today_paints():
+    r = _case('greeting_ignores_dated_brief_until_today_paints')
+    if r is None:
+        return
+    check(r['waiting'] == 'Waiting for today', f'dated brief leaked into greeting: {r}')
+    check(r['today'] == 'Today|Today', f'greeting did not select today: {r}')
+
+
+def main():
+    scenarios = [v for k, v in sorted(globals().items()) if k.startswith('scenario_')]
+    failed = 0
+    for fn in scenarios:
+        try:
+            fn()
+            print(f"  ok    {fn.__name__}")
+        except AssertionError as e:
+            print(f"  FAIL  {fn.__name__}: {e}")
+            failed += 1
+        except Exception as e:
+            print(f"  FAIL  {fn.__name__}: {type(e).__name__}: {e}")
+            failed += 1
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+    return 1 if failed else 0
+
+
+def scenario_adopted_day_and_pushed_show():
+    r = _case('adopted_day_and_pushed_show')
+    if r is None:
+        return
+    check('The real brief sentence.' in (r['copy'] or ''), f'adopted day lost brief copy: {r}')
+    check(r['swipeDots'] == 2 and r['swipeWhy'] == 'Why: next up today', f'adopted day shrank carousel: {r}')
+    check(r['clearedBeforeMount'] and r['depth'] == 0 and r['hidden'], f'Show left pushed thread over home: {r}')
+    check(r['homeHistory'] and r['fallback'], f'Show lost home history or fallback: {r}')
+
+
+def scenario_show_from_argyle_overlay_at_root():
+    r = _case('show_from_argyle_overlay_at_root')
+    if r is None:
+        return
+    check(r['before']['depth'] == 0 and r['before']['state'].get('pwaOverlay') == 'argyle', f'wrong setup: {r}')
+    check(r['immediateStamps'] == 0, f'home stamped before the overlay walk settled: {r}')
+    check(r['landed'].get('pwaHome') and r['landed'].get('pwaFullApp'), f'root entry was not stamped: {r}')
+    check(not r['landed'].get('pwaOverlay'), f'overlay marker leaked into landed root: {r}')
+    check(r['overlayEntry'].get('pwaOverlay') == 'argyle' and not r['overlayEntry'].get('pwaHome'), f'forward overlay entry was stamped: {r}')
+
+
+def scenario_stale_tomorrow_needs_falls_back_after_today_paints():
+    r = _case('stale_tomorrow_needs_falls_back_after_today_paints')
+    if r is None:
+        return
+    check(not r['staleShown'], f'tomorrow needs was adopted: {r}')
+    check(r['fallback'], f'empty today left a blank card host: {r}')
+
+
+def scenario_empty_async_mount_falls_back_and_stale_read_stays_retired():
+    r = _case('empty_async_mount_falls_back_and_stale_read_stays_retired')
+    if r is None:
+        return
+    check(r['waiting'] and r['fallback'] and r['staleSafe'], f'async card fallback failed: {r}')
+
+
+def scenario_show_card_api_restores_before_app_navigation():
+    r = _case('show_card_api_restores_before_app_navigation')
+    if r is None:
+        return
+    check(r['shown'] and r['params'] == {'date':'tomorrow'}, f'wrong Show card: {r}')
+    check(r['restoredBeforeView'] and r['restored'], f'app opened before restore: {r}')
+    check(r['openHouse'] == {'screen':'chores', 'seg':'open'}, f'wrong full-app route: {r}')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

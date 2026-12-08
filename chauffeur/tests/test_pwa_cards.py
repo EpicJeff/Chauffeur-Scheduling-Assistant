@@ -1,0 +1,141 @@
+"""Argyle home's pure card logic (static/pwa_cards.js), checked by RUNNING it
+under node with no document and no window (tests/pwa_pure.py).
+
+Pinned (docs/design/argyle-home.md):
+  * pwaCardMatch(text): instant questions map to catalog cards with no model
+    call; fillers ("show me", "my", "what's", "please") and punctuation drop;
+    a trailing today/tomorrow sets the date of day/plan_day; chores default
+    to segment mine; anything else (and "chores tomorrow") is null, so it
+    goes to Argyle;
+  * pwaGreetingCandidates({needs, rows}, now): best first, never empty, no
+    duplicates: a drive underway; waiting-on-you needs (one -> its title,
+    several -> "N things are waiting on you"); a drive within three hours
+    ("Leave in 40 min for ..."); the next timed thing today; the day. A drive
+    row without an event id falls back to next_thing. Packing and household
+    task needs do not count as waiting on you;
+  * pwaRecentPush: newest first, de-duplicated by card+params (or key), at
+    most max.
+
+now = 2026-12-07T15:00 local.  Missing node prints `  skip`.
+Run from chauffeur/:  python tests/test_pwa_cards.py
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pwa_pure import pure_source, run_node  # noqa: E402
+
+WANTED = ['pwaCardMatch', 'pwaGreetingCandidates', 'pwaRecentPush', 'pwaCardKey']
+
+PROBE = r"""
+const NOW = new Date('2026-12-07T15:00:00');
+const at = (h, m) => new Date(2026, 11, 7, h, m, 0).toISOString();
+const out = {doc: typeof document !== 'undefined', win: typeof window !== 'undefined'};
+out.match = {};
+for (const q of ['My day', 'show me my day please', "What's on today?", 'tomorrow', 'my schedule tomorrow',
+                 "who's driving", "Who's driving tomorrow?", "what's next", 'whats next', 'Chores',
+                 'chores to check', 'chores tomorrow', 'the shopping list', 'groceries', 'what needs me',
+                 'projects', 'rewards', 'household tasks', 'plan dinner for friday', "what's for dinner",
+                 '', 'move that to 4']) out.match[q] = pwaCardMatch(q);
+const drive = (h, m, h2, m2, id, title) => ({kind: 'drive', start: at(h, m), end: at(h2, m2), title,
+    eventId: id, state: '', allDay: false});
+const event = (h, m, h2, m2, title) => ({kind: 'event', start: at(h, m), end: at(h2, m2), title, state: '',
+    allDay: false});
+out.g = {
+  empty: pwaGreetingCandidates({}, NOW),
+  live: pwaGreetingCandidates({rows: [drive(14, 40, 15, 20, 'ev1', 'Practice')],
+      needs: [{kind: 'review', title: 'Sam finished Recycling'}]}, NOW),
+  waiting_one: pwaGreetingCandidates({needs: [{kind: 'review', title: 'Sam finished Recycling'},
+      {kind: 'packing', title: 'Pack for Swim'}], rows: [drive(15, 40, 16, 0, 'ev2', 'Swim')]}, NOW),
+  waiting_many: pwaGreetingCandidates({needs: [{kind: 'request', title: 'a'}, {kind: 'needs_driver', title: 'b'}]}, NOW),
+  only_packing: pwaGreetingCandidates({needs: [{kind: 'packing', title: 'Pack'}, {kind: 'household_task', title: 'Bins'}]}, NOW),
+  soon_long: pwaGreetingCandidates({rows: [drive(17, 10, 17, 30, 'ev3', 'Piano')]}, NOW),
+  far_drive: pwaGreetingCandidates({rows: [drive(19, 0, 19, 30, 'ev4', 'Late')]}, NOW),
+  no_id: pwaGreetingCandidates({rows: [drive(15, 30, 16, 0, '', 'Swim')]}, NOW),
+  event_next: pwaGreetingCandidates({rows: [event(9, 0, 10, 0, 'Done already'), event(16, 0, 17, 0, 'Dentist'),
+      {kind: 'event', start: at(0, 0), end: at(23, 59), title: 'Birthday', allDay: true, state: ''}]}, NOW),
+  tomorrow_only: pwaGreetingCandidates({rows: [{kind: 'event', start: new Date(2026, 11, 8, 9).toISOString(),
+      end: new Date(2026, 11, 8, 10).toISOString(), title: 'Tomorrow', state: '', allDay: false}]}, NOW),
+};
+let r = [];
+r = pwaRecentPush(r, {card: 'day', params: {date: 'today'}});
+r = pwaRecentPush(r, {card: 'chores', params: {segment: 'mine'}});
+r = pwaRecentPush(r, {card: 'day', params: {date: 'today'}});
+r = pwaRecentPush(r, {key: 'msg:1', kind: 'chat'});
+out.recent = r.map(e => e.key || pwaCardKey(e.card, e.params));
+let cap = [];
+for (let i = 0; i < 9; i++) cap = pwaRecentPush(cap, {key: 'k' + i}, 6);
+out.cap = cap.map(e => e.key);
+console.log(JSON.stringify(out));
+"""
+
+FAILS = []
+
+
+def eq(label, got, want):
+    if got != want:
+        FAILS.append(f'{label}: got {json.dumps(got)} want {json.dumps(want)}')
+
+
+def main():
+    src = pure_source('pwa_cards.js', WANTED)
+    out = run_node(src + PROBE)
+    if out is None:
+        print('  skip  node not installed')
+        return 0
+    eq('no document', out['doc'], False)
+    eq('no window', out['win'], False)
+    m = out['match']
+    day = lambda d: {'card': 'day', 'params': {'date': d}}  # noqa: E731
+    plan = lambda d: {'card': 'plan_day', 'params': {'date': d}}  # noqa: E731
+    eq('My day', m['My day'], day('today'))
+    eq('show me my day please', m['show me my day please'], day('today'))
+    eq("What's on today?", m["What's on today?"], day('today'))
+    eq('tomorrow', m['tomorrow'], day('tomorrow'))
+    eq('my schedule tomorrow', m['my schedule tomorrow'], day('tomorrow'))
+    eq("who's driving", m["who's driving"], plan('today'))
+    eq("Who's driving tomorrow?", m["Who's driving tomorrow?"], plan('tomorrow'))
+    eq("what's next", m["what's next"], {'card': 'next_thing', 'params': {}})
+    eq('whats next', m['whats next'], {'card': 'next_thing', 'params': {}})
+    eq('Chores', m['Chores'], {'card': 'chores', 'params': {'segment': 'mine'}})
+    eq('chores to check', m['chores to check'], {'card': 'chores', 'params': {'segment': 'check'}})
+    eq('chores tomorrow', m['chores tomorrow'], None)
+    eq('the shopping list', m['the shopping list'], {'card': 'lists', 'params': {}})
+    eq('groceries', m['groceries'], {'card': 'lists', 'params': {}})
+    eq('what needs me', m['what needs me'], {'card': 'needs_you', 'params': {}})
+    eq('projects', m['projects'], {'card': 'projects', 'params': {}})
+    eq('rewards', m['rewards'], {'card': 'rewards', 'params': {}})
+    eq('household tasks', m['household tasks'], {'card': 'tasks', 'params': {}})
+    for q in ['plan dinner for friday', "what's for dinner", '', 'move that to 4']:
+        eq(repr(q), m[q], None)
+
+    g = out['g']
+    cards = lambda k: [[c['card'], c['params']] for c in g[k]]  # noqa: E731
+    eq('empty', g['empty'], [{'card': 'day', 'params': {'date': 'today'}, 'why': 'Your day'}])
+    eq('live', cards('live')[:2], [['drive', {'event_id': 'ev1'}], ['needs_you', {}]])
+    eq('live why', g['live'][0]['why'], "You're on the road to Practice")
+    eq('waiting_one', cards('waiting_one')[:3],
+       [['needs_you', {}], ['drive', {'event_id': 'ev2'}], ['day', {'date': 'today'}]])
+    eq('waiting_one why', g['waiting_one'][0]['why'], 'Sam finished Recycling')
+    eq('waiting_one drive why', g['waiting_one'][1]['why'], 'Leave in 40 min for Swim')
+    eq('waiting_many why', g['waiting_many'][0]['why'], '2 things are waiting on you')
+    eq('only_packing', cards('only_packing'), [['day', {'date': 'today'}]])
+    eq('soon_long why', g['soon_long'][0]['why'], 'Leave in 2 h 10 min for Piano')
+    eq('far_drive', cards('far_drive'), [['next_thing', {}], ['day', {'date': 'today'}]])
+    eq('no_id', cards('no_id'), [['next_thing', {}], ['day', {'date': 'today'}]])
+    eq('event_next', g['event_next'][0], {'card': 'next_thing', 'params': {}, 'why': 'Next: Dentist'})
+    eq('tomorrow_only', cards('tomorrow_only'), [['day', {'date': 'today'}]])
+
+    eq('recent', out['recent'], ['msg:1', 'day|date=today', 'chores|segment=mine'])
+    eq('cap', out['cap'], ['k8', 'k7', 'k6', 'k5', 'k4', 'k3'])
+
+    for f in FAILS:
+        print('  FAIL ', f)
+    if not FAILS:
+        print('  ok    pwa_cards pure contract')
+    return 1 if FAILS else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

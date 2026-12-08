@@ -1,0 +1,1306 @@
+/* Argyle home: ask, and it shows you a card (docs/design/argyle-home.md). */
+(() => {
+    'use strict';
+
+    const ARGYLE_ID = 'argyle';
+    const RECENT_MAX = 4;
+    const OFFLINE_TEXT = "I can't reach Argyle right now. The chips still work.";
+
+    const CARD_META = {
+        next_thing: { title: 'Next thing', icon: '⚡', view: 'myday' },
+        needs_you: { title: 'Needs you', icon: '🔔', view: 'myday' },
+        day: { title: 'Your day', icon: '📅', view: 'myday' },
+        plan_day: { title: 'Plan', icon: '🚗', view: 'family' },
+        drive: { title: 'Drive', icon: '🚗', view: 'myday' },
+        chores: { title: 'Chores', icon: '🧹', view: 'chores', screen: 'chores' },
+        lists: { title: 'Lists', icon: '🛒', view: 'chores', screen: 'lists' },
+        tasks: { title: 'Household tasks', icon: '☑️', view: 'chores', screen: 'tasks' },
+        projects: { title: 'Projects', icon: '📋', view: 'chores', screen: 'projects' },
+        rewards: { title: 'Rewards', icon: '🎁', view: 'chores', screen: 'rewards' },
+    };
+
+    const CHIPS = [
+        { label: 'My day', ask: 'My day' },
+        { label: "Who's driving", ask: "Who's driving" },
+        { label: 'Dinner', ask: "What's for dinner?" },
+        { label: 'Chores', ask: 'Chores' },
+        { label: 'Lists', ask: 'Lists' },
+    ];
+
+    const channels = new Map();
+    const refreshedReplies = new Set();
+
+    let root = null;
+    let opened = false;
+    let mode = 'greeting';
+    let member = null;
+    let channelId = null;
+    let epoch = 0;
+    let turn = 0;
+    let afterId = null;
+    let replyId = null;
+    let replyCardJson = null;
+    let recordingReplySeen = false;
+    let voiceRec = 0;
+    let timer = null;
+    let activeSendTurn = null;
+    let dmTurn = null;
+    let streamPending = false;
+    let speechNote = '';
+    let voiceLive = false;
+    let talkPending = false;
+    let voiceState = 'idle';
+    let activeRestore = null;
+    let activeCard = null;
+    let lastDismissed = null;
+    let greetingCandidates = [];
+    let greetingIdx = 0;
+    let recent = [];
+    let popBound = false;
+
+    const base = () => (typeof apiBase === 'string' ? apiBase : '');
+    const currentId = () => (typeof selectedMemberId !== 'undefined' ? selectedMemberId : null);
+    const currentMember = () => (typeof membersData !== 'undefined' && Array.isArray(membersData)
+        ? membersData.find(m => m.id === currentId()) || null : null);
+    const live = gen => opened && gen === epoch && member === currentId();
+    const q = sel => (root ? root.querySelector(sel) : null);
+
+    function isAdultAllowed() {
+        if (!currentId()) return false;
+        if (typeof pwaIsAdult === 'function' && !pwaIsAdult()) return false;
+        if (typeof currentMemberRole === 'function' && currentMemberRole() === 'child') return false;
+        if (typeof pwaOrbAllowed === 'function' && !pwaOrbAllowed()) return false;
+        return true;
+    }
+
+    function isEnabled() {
+        if (!isAdultAllowed()) return false;
+        const me = currentMember();
+        return !!(me && me.argyle_home);
+    }
+
+    function newestReply(messages, anchorId) {
+        if (typeof pwaArgyleNewestReply === 'function') {
+            return pwaArgyleNewestReply(messages, anchorId, ARGYLE_ID);
+        }
+        const after = anchorId == null ? -1 : messages.findIndex(m => m.id === anchorId);
+        if (anchorId != null && after < 0) return null;
+        for (let i = messages.length - 1; i > after; i--) {
+            if (messages[i].sender_member_id === ARGYLE_ID && messages[i].id !== anchorId) return messages[i];
+        }
+        return null;
+    }
+
+    function cardMeta(card) {
+        return CARD_META[card] || { title: String(card || 'Card'), icon: '✨', view: 'myday' };
+    }
+
+    function cardLabel(card, params) {
+        const p = params || {};
+        if (card === 'day' || card === 'plan_day') {
+            if (p.date === 'tomorrow') return 'Tomorrow';
+            if (p.date && p.date !== 'today') return p.date;
+            return 'Today';
+        }
+        if (card === 'chores' && p.segment === 'check') return 'Chores to check';
+        if (card === 'chores' && p.segment === 'available') return 'Available chores';
+        return cardMeta(card).title;
+    }
+
+    function cardTileTitle(card, params) {
+        const p = params || {};
+        if ((card === 'day' || card === 'plan_day') && p.date === 'tomorrow') return 'Tomorrow';
+        return cardMeta(card).title;
+    }
+
+    function cardTileMeta(entry) {
+        if (entry.meta) return entry.meta;
+        const p = entry.params || {};
+        if (entry.card === 'day' || entry.card === 'plan_day') return p.date === 'tomorrow' ? 'Schedule' : 'Today';
+        if (entry.card === 'chores') return p.segment === 'check' ? 'To check' : p.segment === 'available' ? 'Available' : 'Mine';
+        return 'Card';
+    }
+
+    function collectBriefInputs() {
+        const today = typeof todayStr === 'function' ? todayStr() : new Date().toLocaleDateString('en-CA');
+        const briefDay = Array.from(document.querySelectorAll('#myday-content .pwa-brief-day, #pwa-home .pwa-brief-day'))
+            .find(day => {
+                const date = day.closest('.pwa-brief-schedule')?.dataset.date;
+                return !date || date === today;
+            });
+        const rows = briefDay && typeof pwaRowsFromDom === 'function' ? pwaRowsFromDom(briefDay) : [];
+        const clockOpts = { use24h: typeof use24h !== 'undefined' && !!use24h };
+        let needs = [];
+        if (briefDay && typeof pwaNeedsYou === 'function' && typeof pwaNeedsYouInputs === 'function') {
+            try { needs = pwaNeedsYou(pwaNeedsYouInputs(briefDay), new Date(), clockOpts); } catch (_) { needs = []; }
+        } else if (briefDay && Array.isArray(window.pwaNeedCards)) {
+            needs = window.pwaNeedCards;
+        }
+        return { rows, needs, clockOpts };
+    }
+
+    function briefLine(rows, needs, clockOpts) {
+        if (typeof pwaBriefSentence === 'function' && typeof pwaBriefFacts === 'function') {
+            try {
+                const role = typeof currentMemberRole === 'function' ? currentMemberRole() : 'adult';
+                const isDriver = typeof selectedDriverId !== 'undefined' && !!selectedDriverId;
+                return pwaBriefSentence(pwaBriefFacts({ rows, needs, role, isDriver }, clockOpts), clockOpts);
+            } catch (_) { /* fall through */ }
+        }
+        return '';
+    }
+
+    function instantBeatText(card, params) {
+        const { rows, needs, clockOpts } = collectBriefInputs();
+        const p = params || {};
+        if (card === 'day' && (!p.date || p.date === 'today')) {
+            return briefLine(rows, needs, clockOpts) || "Here's your day.";
+        }
+        if (card === 'next_thing' || card === 'needs_you') {
+            return briefLine(rows, needs, clockOpts) || `Here's ${cardMeta(card).title.toLowerCase()}.`;
+        }
+        if (card === 'plan_day') {
+            return p.date === 'tomorrow' ? "Here's who's driving tomorrow." : "Here's who's driving today.";
+        }
+        if (card === 'day' && p.date === 'tomorrow') return "Here's tomorrow's schedule.";
+        if (card === 'chores') return p.segment === 'check' ? 'Chores waiting for your check.' : 'Here are your chores.';
+        if (card === 'lists') return 'Here are your household lists.';
+        if (card === 'tasks') return 'Here are your household tasks.';
+        if (card === 'projects') return 'Here are your active projects.';
+        if (card === 'rewards') return 'Here are the family rewards.';
+        return `Here's ${cardMeta(card).title.toLowerCase()}.`;
+    }
+
+    function unmountCard() {
+        const fn = activeRestore;
+        activeRestore = null;
+        if (typeof fn === 'function') {
+            try { fn(); } catch (e) { console.error('PwaHome restore failed', e); }
+        }
+        if (root) {
+            q('.ah-greeting-card-host').replaceChildren();
+            q('.ah-card-host').replaceChildren();
+        }
+    }
+
+    function renderFallbackCard(host, card, params, explicitTitle, note) {
+        const meta = cardMeta(card);
+        const title = explicitTitle || cardLabel(card, params);
+        const wrap = document.createElement('article');
+        wrap.className = 'ah-fallback-card';
+        if (meta.title.toLowerCase() !== title.toLowerCase()) {
+            const kicker = document.createElement('p');
+            kicker.className = 'ah-bubble-kicker';
+            kicker.textContent = meta.title;
+            wrap.append(kicker);
+        }
+        const heading = document.createElement('h2');
+        heading.className = 'ah-fallback-title';
+        heading.textContent = title;
+        wrap.append(heading);
+        if (note) {
+            const sub = document.createElement('p');
+            sub.className = 'ah-fallback-sub';
+            sub.textContent = note;
+            wrap.append(sub);
+        }
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ah-bubble-link';
+        btn.innerHTML = '<span>Open in the app</span><span aria-hidden="true">›</span>';
+        btn.addEventListener('click', () => openCardInApp(card, params));
+        wrap.append(btn);
+        host.replaceChildren(wrap);
+    }
+
+    function mountCatalogCard(host, card, params, explicitTitle, note) {
+        unmountCard();
+        const empty = () => {
+            unmountCard();
+            renderFallbackCard(host, card, params, explicitTitle, note);
+        };
+        host.addEventListener('pwa-card-empty', empty);
+        let restore = null;
+        if (window.PwaCards && typeof window.PwaCards.mount === 'function') {
+            try { restore = window.PwaCards.mount(card, host, params || {}); }
+            catch (e) { console.error('PwaHome mount failed', e); restore = null; }
+        }
+        if (typeof restore === 'function') {
+            activeRestore = () => {
+                host.removeEventListener('pwa-card-empty', empty);
+                restore();
+            };
+            return true;
+        }
+        host.removeEventListener('pwa-card-empty', empty);
+        renderFallbackCard(host, card, params, explicitTitle, note);
+        return false;
+    }
+
+    function houseSegmentFor(card, params) {
+        const seg = params && params.segment;
+        if (card === 'chores' && seg === 'available') return 'open';
+        return seg;
+    }
+
+    function openCardInApp(card, params) {
+        const meta = cardMeta(card);
+        const adult = typeof pwaIsAdult === 'function' ? pwaIsAdult() : currentMemberRole() !== 'child';
+        openFullApp(!adult && card === 'projects' ? 'projects' : meta.view);
+        if (adult && (card === 'day' || card === 'plan_day') && window.PwaCardMounts) {
+            window.PwaCardMounts.selectDate(params && params.date);
+        }
+        if (card === 'drive') window.PwaCardMounts?.openDrive(params);
+        if (card === 'lists' && params && params.list_id && typeof window.houseSelectList === 'function') {
+            window.houseSelectList(params.list_id);
+        }
+        if (adult && meta.screen && typeof window.pwaOpenHouseScreen === 'function') {
+            window.pwaOpenHouseScreen(meta.screen, houseSegmentFor(card, params));
+        }
+    }
+
+    function showCard(card, params) {
+        if (!isEnabled()) return openCardInApp(card, params);
+        if ((!opened || window.PwaNav?.depth() > 0) && !open()) return;
+        selectCatalogCard({card, params:params || {}});
+    }
+
+    function syncHeader() {
+        if (!root) return;
+        const dateEl = q('.ah-date');
+        if (dateEl) {
+            dateEl.textContent = new Date().toLocaleDateString('en-US',
+                { weekday: 'long', month: 'long', day: 'numeric' });
+        }
+        const me = currentMember();
+        const name = (me && me.name) || 'Your';
+        const btn = q('.ah-avatar-btn');
+        if (btn) btn.setAttribute('aria-label', me && me.name ? `${me.name}'s profile` : 'Your profile');
+        const av = q('.ah-avatar');
+        if (av) {
+            if (me && me.image) {
+                av.classList.add('has-img');
+                av.replaceChildren();
+                const img = document.createElement('img');
+                img.src = me.image;
+                img.alt = '';
+                img.className = 'ah-avatar-img';
+                av.append(img);
+            } else {
+                av.classList.remove('has-img');
+                av.textContent = (me && me.avatar) || name.charAt(0).toUpperCase();
+            }
+        }
+    }
+
+    function renderRecentStrips() {
+        if (!root) return;
+        const answerWrap = q('.ah-answer-recent');
+        const answerStrip = q('.ah-view-answer .ah-recent-strip');
+        const recentStrip = q('.ah-view-recent .ah-recent-strip');
+        const counts = root.querySelectorAll('.ah-recent-count');
+        counts.forEach(el => { el.textContent = recent.length ? String(recent.length) : ''; });
+        answerStrip.replaceChildren();
+        recentStrip.replaceChildren();
+        const target = mode === 'recent' ? recentStrip : mode === 'answer' ? answerStrip : null;
+        if (answerWrap) answerWrap.hidden = !(mode === 'answer' && recent.length > 0);
+        if (!target || !recent.length) return;
+        for (const entry of recent) {
+            const meta = cardMeta(entry.card);
+            const tile = document.createElement('button');
+            tile.type = 'button';
+            tile.className = 'ah-recent-tile';
+            tile.setAttribute('role', 'listitem');
+            tile.dataset.card = entry.card;
+            if (lastDismissed && mode === 'recent' && lastDismissed.key === entry.key) {
+                tile.classList.add('is-pulling');
+                tile.setAttribute('aria-pressed', 'true');
+            }
+            const ic = document.createElement('span');
+            ic.className = 'ah-recent-ic';
+            ic.setAttribute('aria-hidden', 'true');
+            ic.textContent = meta.icon;
+            const copy = document.createElement('span');
+            const name = document.createElement('span');
+            name.className = 'ah-recent-name';
+            name.textContent = entry.tileTitle || cardTileTitle(entry.card, entry.params);
+            const sub = document.createElement('span');
+            sub.className = 'ah-recent-meta';
+            sub.textContent = cardTileMeta(entry);
+            copy.append(name, sub);
+            tile.append(ic, copy);
+            tile.addEventListener('click', () => selectCatalogCard({
+                card: entry.card,
+                params: entry.params,
+                title: entry.title,
+                prompt: '',
+                beatText: entry.beatText || instantBeatText(entry.card, entry.params),
+            }));
+            target.append(tile);
+        }
+        const stage = q('.ah-swipe-stage');
+        if (stage) {
+            const showStage = mode === 'recent' && !!lastDismissed;
+            stage.hidden = !showStage;
+            if (showStage) {
+                const meta = cardMeta(lastDismissed.card);
+                q('.ah-swipe-cue-title').textContent = `← Bring ${cardTileTitle(lastDismissed.card, lastDismissed.params)} back`;
+                q('.ah-swiping-icon').textContent = meta.icon;
+                q('.ah-swiping-title').textContent = lastDismissed.title || cardLabel(lastDismissed.card, lastDismissed.params);
+                q('.ah-swiping-meta').textContent = cardTileMeta(lastDismissed);
+            }
+        }
+    }
+
+    function setMode(next) {
+        if (!root) return;
+        mode = next;
+        root.dataset.mode = next;
+        q('.ah-listen-glow').hidden = next !== 'listening';
+        q('.ah-orb-compact-wrap').hidden = !(next === 'answer' || next === 'recent');
+        q('.ah-orb-sub').hidden = next !== 'recent';
+        q('.ah-view-greeting').hidden = next !== 'greeting';
+        q('.ah-view-answer').hidden = next !== 'answer';
+        q('.ah-view-recent').hidden = next !== 'recent';
+        q('.ah-view-listening').hidden = next !== 'listening';
+        q('.ah-listen-actions').hidden = next !== 'listening';
+        q('.ah-chips').hidden = next === 'listening';
+        q('.ah-dock').hidden = next === 'listening';
+        renderRecentStrips();
+    }
+
+    function greetingWhyReason(candidate) {
+        if (!candidate) return 'your day';
+        const why = String(candidate.why || '');
+        if (why.startsWith("You're on the road to ")) return 'drive underway';
+        const soonMatch = /^Leave in (.+?) for /.exec(why);
+        if (soonMatch) return `drive in ${soonMatch[1]}`;
+        if (candidate.card === 'needs_you') return 'waiting on your yes';
+        if (candidate.card === 'drive') return 'drive coming up';
+        if (candidate.card === 'next_thing') return 'next up today';
+        if (candidate.card === 'day') return 'your day';
+        return cardMeta(candidate.card).title.toLowerCase();
+    }
+
+    function renderGreeting() {
+        if (!root) return;
+        const { rows, needs, clockOpts } = collectBriefInputs();
+        const now = new Date();
+        greetingCandidates = typeof pwaGreetingCandidates === 'function'
+            ? pwaGreetingCandidates({ rows, needs }, now)
+            : [{ card: 'day', params: { date: 'today' }, why: 'Your day' }];
+        if (!greetingCandidates.length) {
+            greetingCandidates = [{ card: 'day', params: { date: 'today' }, why: 'Your day' }];
+        }
+        if (greetingIdx >= greetingCandidates.length) greetingIdx = 0;
+        const active = greetingCandidates[greetingIdx];
+        const nextIdx = greetingCandidates.length > 1 ? (greetingIdx + 1) % greetingCandidates.length : -1;
+        const runner = nextIdx >= 0 ? greetingCandidates[nextIdx] : null;
+
+        const summary = greetingIdx === 0 ? briefLine(rows, needs, clockOpts) : '';
+        const me = currentMember();
+        const greet = typeof pwaGreeting === 'function'
+            ? pwaGreeting(now.getHours(), me && me.name)
+            : { word: 'Hello', first: (me && me.name ? me.name.split(/\s+/)[0] : 'there') };
+        q('.ah-greeting-line').textContent = summary || active.why || `${greet.word}, ${greet.first}.`;
+        q('.ah-why-text').textContent = `Why: ${greetingWhyReason(active)}`;
+
+        const hint = q('.ah-runner-hint');
+        const peek = q('.ah-carousel-peek');
+        const carousel = q('.ah-carousel');
+        carousel.classList.toggle('has-peek', !!runner);
+        if (runner) {
+            const rMeta = cardMeta(runner.card);
+            hint.hidden = false;
+            hint.textContent = `${rMeta.title} ›`;
+            peek.hidden = false;
+            q('.ah-peek-icon').textContent = rMeta.icon;
+            q('.ah-peek-kicker').textContent = rMeta.title;
+            q('.ah-peek-title').textContent = runner.why;
+        } else {
+            hint.hidden = true;
+            peek.hidden = true;
+        }
+
+        const dots = q('.ah-dots');
+        dots.replaceChildren();
+        greetingCandidates.forEach((_, idx) => {
+            const dot = document.createElement('i');
+            if (idx === greetingIdx) dot.className = 'on';
+            dots.append(dot);
+        });
+        dots.hidden = greetingCandidates.length < 2;
+
+        const greetingHost = q('.ah-greeting-card-host');
+        const key = entry => typeof pwaCardKey === 'function'
+            ? pwaCardKey(entry.card, entry.params)
+            : `${entry.card}|${JSON.stringify(entry.params || {})}`;
+        if (!activeRestore || !greetingHost.hasChildNodes() || !activeCard || key(activeCard) !== key(active)) {
+            mountCatalogCard(greetingHost, active.card, active.params, cardLabel(active.card, active.params), active.why);
+        }
+        activeCard = {
+            card: active.card,
+            params: active.params,
+            title: cardLabel(active.card, active.params),
+            why: active.why,
+        };
+        root.dataset.activeCard = active.card;
+    }
+
+    function pushRecent(entry) {
+        const key = typeof pwaCardKey === 'function'
+            ? pwaCardKey(entry.card, entry.params)
+            : `${entry.card}|${JSON.stringify(entry.params || {})}`;
+        const item = Object.assign({ key }, entry);
+        if (typeof pwaRecentPush === 'function') {
+            recent = pwaRecentPush(recent, item, RECENT_MAX);
+        } else {
+            recent = [item, ...recent.filter(e => e.key !== key)].slice(0, RECENT_MAX);
+        }
+    }
+
+    function retireDmTurn() {
+        clearTimeout(timer);
+        timer = null;
+        activeSendTurn = null;
+        dmTurn = null;
+        streamPending = false;
+        replyId = null;
+        replyCardJson = null;
+        recordingReplySeen = false;
+    }
+
+    function syncSpeechStatus() {
+        const el = q('.ah-speech-status');
+        if (!el) return;
+        el.textContent = speechNote;
+        el.hidden = !speechNote;
+    }
+
+    function clearSpeechStatus() {
+        speechNote = '';
+        syncSpeechStatus();
+    }
+
+    function clearAnswerArea() {
+        unmountCard();
+        q('.ah-you-row').hidden = true;
+        q('.ah-you').textContent = '';
+        q('.ah-beat').hidden = true;
+        q('.ah-beat-label').textContent = '';
+        q('.ah-beat-text').textContent = '';
+        q('.ah-card-dismiss').hidden = true;
+        q('.ah-card-host').hidden = true;
+        q('.ah-bubble').hidden = true;
+        q('.ah-bubble-kicker').textContent = '';
+        q('.ah-bubble-body').textContent = '';
+        q('.ah-bubble-link').hidden = true;
+        syncSpeechStatus();
+    }
+
+    function selectCatalogCard(opts) {
+        retireDmTurn();
+        turn++;
+        clearSpeechStatus();
+        if (voiceLive && window.ChauffeurPhoneVoice) window.ChauffeurPhoneVoice.stop(false);
+        voiceLive = false;
+        talkPending = false;
+        showCatalogAnswer(opts);
+    }
+
+    function showCatalogAnswer({ card, params, title, prompt, beatText }) {
+        clearAnswerArea();
+        setMode('answer');
+        if (prompt) {
+            q('.ah-you').textContent = prompt;
+            q('.ah-you-row').hidden = false;
+        }
+        q('.ah-beat').hidden = false;
+        q('.ah-beat-label').textContent = cardLabel(card, params);
+        q('.ah-beat-text').textContent = beatText || instantBeatText(card, params);
+        q('.ah-card-dismiss').hidden = false;
+        const host = q('.ah-card-host');
+        host.hidden = false;
+        mountCatalogCard(host, card, params, title || cardLabel(card, params));
+        const key = typeof pwaCardKey === 'function' ? pwaCardKey(card, params) : card;
+        activeCard = { key, card, params: params || {}, title: title || cardLabel(card, params), beatText };
+        root.dataset.activeCard = card;
+        pushRecent(activeCard);
+        renderRecentStrips();
+    }
+
+    function showChatCardAnswer({ prompt, body, card }) {
+        clearAnswerArea();
+        setMode('answer');
+        if (prompt) {
+            q('.ah-you').textContent = prompt;
+            q('.ah-you-row').hidden = false;
+        }
+        q('.ah-beat').hidden = false;
+        q('.ah-beat-label').textContent = 'Argyle';
+        q('.ah-beat-text').textContent = body || '';
+        q('.ah-card-dismiss').hidden = false;
+        const host = q('.ah-card-host');
+        host.hidden = false;
+        host.innerHTML = typeof window.renderCard === 'function' ? window.renderCard(card) : '';
+        activeCard = null;
+        delete root.dataset.activeCard;
+        renderRecentStrips();
+    }
+
+    function showBubbleAnswer({ prompt, kicker, body, showOpenLink = true, openHandler = null }) {
+        clearAnswerArea();
+        setMode('answer');
+        if (prompt) {
+            q('.ah-you').textContent = prompt;
+            q('.ah-you-row').hidden = false;
+        }
+        const bubble = q('.ah-bubble');
+        bubble.hidden = false;
+        q('.ah-bubble-kicker').textContent = kicker || 'Argyle';
+        q('.ah-bubble-body').textContent = body || '';
+        const link = q('.ah-bubble-link');
+        link.hidden = !showOpenLink;
+        link.onclick = openHandler || (() => {
+            openFullApp('messages');
+            if (typeof window.pwaOpenArgyle === 'function') window.pwaOpenArgyle();
+        });
+        activeCard = null;
+        delete root.dataset.activeCard;
+        renderRecentStrips();
+    }
+
+    function dismissCurrentCard() {
+        if (activeCard) lastDismissed = activeCard;
+        retireDmTurn();
+        turn++;
+        clearSpeechStatus();
+        unmountCard();
+        activeCard = null;
+        delete root.dataset.activeCard;
+        if (recent.length) {
+            setMode('recent');
+        } else {
+            setMode('greeting');
+            renderGreeting();
+        }
+    }
+
+    function setVoiceUi(name, label, { preserveAnswer = false } = {}) {
+        if (!root) return;
+        voiceState = name;
+        root.dataset.voice = name;
+        const defaults = {
+            idle: '',
+            starting: 'Starting microphone…',
+            listening: 'Listening…',
+            thinking: 'Thinking…',
+            speaking: 'Speaking…',
+            error: OFFLINE_TEXT,
+        };
+        const text = label !== undefined && name === 'error' ? label : (defaults[name] || '');
+        if (name === 'starting' || name === 'listening') {
+            setMode('listening');
+            q('.ah-wave').hidden = name !== 'listening';
+            q('.ah-listen-status').textContent = text;
+            q('.ah-listen-send').disabled = name !== 'listening';
+        } else if (name === 'thinking') {
+            if (mode === 'listening') {
+                q('.ah-wave').hidden = true;
+                q('.ah-listen-status').textContent = text;
+                q('.ah-listen-send').disabled = true;
+            }
+        } else if (name === 'speaking') {
+            if (mode === 'listening') setMode('answer');
+        } else if (name === 'error') {
+            if (preserveAnswer) {
+                if (mode === 'listening') setMode('answer');
+                speechNote = 'Speech is unavailable.';
+                syncSpeechStatus();
+            } else {
+                clearSpeechStatus();
+                showBubbleAnswer({ prompt: q('.ah-caption').textContent || '', kicker: 'Argyle', body: text || OFFLINE_TEXT, showOpenLink: false });
+            }
+        } else if (name === 'idle' && mode === 'listening') {
+            if (recent.length) setMode('recent');
+            else { setMode('greeting'); renderGreeting(); }
+        }
+    }
+
+    async function ensureDm(owner = currentId()) {
+        if (window.PwaArgyle && typeof window.PwaArgyle.ensureDm === 'function') {
+            return window.PwaArgyle.ensureDm(owner);
+        }
+        if (!channels.has(owner)) {
+            const req = (async () => {
+                const res = await fetch(base() + 'api/channels/dm', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ member_id: owner, other_member_id: ARGYLE_ID }),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.id) {
+                    const err = new Error(data.detail || "Argyle isn't available for this account.");
+                    err.refused = res.status >= 400 && res.status < 500;
+                    throw err;
+                }
+                return data;
+            })();
+            channels.set(owner, req);
+            req.catch(() => { if (channels.get(owner) === req) channels.delete(owner); });
+        }
+        return channels.get(owner);
+    }
+
+    async function ensureChannel(reqTurn = null) {
+        const owner = currentId(), gen = epoch;
+        try {
+            const ch = await ensureDm(owner);
+            if (live(gen)) channelId = ch.id;
+            return ch.id;
+        } catch (err) {
+            if (live(gen) && (reqTurn === null || reqTurn === turn)) {
+                const text = err && err.refused ? err.message : OFFLINE_TEXT;
+                showBubbleAnswer({ prompt: q('.ah-you').textContent, kicker: 'Argyle', body: text, showOpenLink: false });
+            }
+            return null;
+        }
+    }
+
+    async function sendToArgyle(text) {
+        const body = String(text || '').trim();
+        if (!opened || !body || activeSendTurn !== null) return;
+        const gen = epoch, reqTurn = ++turn;
+        if (voiceLive && window.ChauffeurPhoneVoice) window.ChauffeurPhoneVoice.stop(false);
+        voiceLive = false;
+        talkPending = false;
+        clearSpeechStatus();
+        clearAnswerArea();
+        setMode('answer');
+        q('.ah-you').textContent = body;
+        q('.ah-you-row').hidden = false;
+        q('.ah-beat').hidden = false;
+        q('.ah-beat-label').textContent = 'Argyle';
+        q('.ah-beat-text').textContent = 'Thinking…';
+        clearTimeout(timer);
+        timer = null;
+        activeSendTurn = reqTurn;
+        dmTurn = reqTurn;
+        streamPending = false;
+        replyId = null;
+        replyCardJson = null;
+        recordingReplySeen = false;
+        const ch = channelId || await ensureChannel(reqTurn);
+        if (!ch || !live(gen) || reqTurn !== turn) {
+            if (activeSendTurn === reqTurn) activeSendTurn = null;
+            if (dmTurn === reqTurn) dmTurn = null;
+            return;
+        }
+        try {
+            const res = await fetch(base() + 'api/channels/' + ch + '/messages', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sender_member_id: member, body }),
+            });
+            if (!res.ok) {
+                const data = await res.json().catch(() => ({}));
+                const err = new Error('send failed');
+                err.detail = res.status >= 400 && res.status < 500 ? data.detail : null;
+                throw err;
+            }
+            const msg = await res.json();
+            if (!live(gen) || reqTurn !== turn) return;
+            afterId = msg.id;
+            timer = setTimeout(() => {
+                if (live(gen) && reqTurn === turn && dmTurn === reqTurn && activeSendTurn === null && replyId === null) {
+                    showBubbleAnswer({
+                        prompt: body,
+                        kicker: 'Argyle',
+                        body: 'Still thinking — the reply will land in Messages.',
+                        showOpenLink: true,
+                    });
+                }
+            }, 45000);
+        } catch (err) {
+            if (live(gen) && reqTurn === turn) {
+                streamPending = false;
+                if (dmTurn === reqTurn) dmTurn = null;
+                showBubbleAnswer({
+                    prompt: body,
+                    kicker: 'Argyle',
+                    body: (err && err.detail) || OFFLINE_TEXT,
+                    showOpenLink: false,
+                });
+            }
+        } finally {
+            if (activeSendTurn === reqTurn) activeSendTurn = null;
+            if (live(gen) && reqTurn === turn) {
+                if (streamPending) { streamPending = false; pull(); }
+            }
+        }
+    }
+
+    async function pull({ voiceReply = false } = {}) {
+        if (!opened || !channelId || dmTurn === null || dmTurn !== turn) return;
+        const voicePending = () => !voiceReply && voiceLive && ['starting', 'listening', 'thinking'].includes(voiceState);
+        if (voicePending()) return;
+        if (activeSendTurn !== null) { streamPending = true; return; }
+        const gen = epoch, reqTurn = turn, ch = channelId, reqRec = voiceRec;
+        try {
+            const res = await fetch(base() + 'api/channels/' + ch + '/messages?limit=20');
+            if (!res.ok) throw new Error('read failed');
+            const messages = await res.json();
+            if (!live(gen) || reqTurn !== turn || dmTurn !== reqTurn || voiceRec !== reqRec || voicePending()) return;
+            const msg = newestReply(messages, afterId);
+            if (!msg) return;
+            const cardJson = JSON.stringify(msg.card || null);
+            if (msg.id === replyId && cardJson === replyCardJson) return;
+            replyId = msg.id;
+            replyCardJson = cardJson;
+            recordingReplySeen = true;
+            clearTimeout(timer);
+            timer = null;
+            const prompt = q('.ah-you').textContent || '';
+            if (msg.card && msg.card.kind === 'app_card' && msg.card.card) {
+                showCatalogAnswer({
+                    card: msg.card.card,
+                    params: msg.card.params || {},
+                    title: msg.card.title || cardLabel(msg.card.card, msg.card.params),
+                    prompt,
+                    beatText: msg.body || instantBeatText(msg.card.card, msg.card.params),
+                });
+            } else if (msg.card) {
+                showChatCardAnswer({ prompt, body: msg.body || '', card: msg.card });
+            } else {
+                showBubbleAnswer({ prompt, kicker: 'Argyle', body: msg.body || '', showOpenLink: true });
+            }
+            const refreshKey = msg.id + '|' + cardJson;
+            if (!refreshedReplies.has(refreshKey)) {
+                refreshedReplies.add(refreshKey);
+                window.refreshTodaySurfaces?.(true);
+            }
+        } catch (_) {
+            if (live(gen) && reqTurn === turn && dmTurn === reqTurn && voiceRec === reqRec) {
+                showBubbleAnswer({ prompt: q('.ah-you').textContent || '', kicker: 'Argyle', body: OFFLINE_TEXT, showOpenLink: false });
+            }
+        }
+    }
+
+    async function ask(text) {
+        const clean = String(text || '').trim();
+        if (!opened || !clean) return;
+        if (root) q('.ah-input').value = '';
+        const match = typeof pwaCardMatch === 'function' ? pwaCardMatch(clean) : null;
+        if (match && match.card) {
+            selectCatalogCard({
+                card: match.card,
+                params: match.params || {},
+                title: cardLabel(match.card, match.params),
+                prompt: clean,
+                beatText: instantBeatText(match.card, match.params),
+            });
+            return;
+        }
+        await sendToArgyle(clean);
+    }
+
+    async function startTalk() {
+        if (!opened || activeSendTurn !== null || !window.ChauffeurPhoneVoice) return;
+        q('.ah-input').blur();
+        retireDmTurn();
+        voiceRec++;
+        clearSpeechStatus();
+        talkPending = true;
+        q('.ah-caption').hidden = true;
+        q('.ah-caption').textContent = '';
+        setVoiceUi('starting');
+        const gen = epoch, reqTurn = ++turn;
+        dmTurn = reqTurn;
+        let answered = false;
+        const currentVoice = () => live(gen) && reqTurn === turn;
+        const ch = channelId || await ensureChannel(reqTurn);
+        if (!ch || !currentVoice() || !talkPending) {
+            if (dmTurn === reqTurn) dmTurn = null;
+            if (currentVoice()) {
+                talkPending = false;
+                window.ChauffeurPhoneVoice?.releaseAudioContext?.();
+            }
+            return;
+        }
+        voiceLive = true;
+        async function anchorVoice(text) {
+            try {
+                const res = await fetch(base() + 'api/channels/' + ch + '/messages?limit=20');
+                if (!res.ok) return;
+                const messages = await res.json();
+                if (!currentVoice()) return;
+                const after = messages.findIndex(m => m.id === afterId);
+                const newest = text === undefined ? messages[messages.length - 1]
+                    : messages.slice(after + 1).reverse().find(m => m.sender_member_id === member && m.body === text);
+                if (newest) afterId = newest.id;
+            } catch (_) { /* continue voice turn */ }
+        }
+        await anchorVoice();
+        if (!currentVoice() || !talkPending) {
+            voiceLive = false;
+            if (dmTurn === reqTurn) dmTurn = null;
+            return;
+        }
+        talkPending = false;
+        const host = {
+            status(label, name) {
+                if (!currentVoice()) return;
+                if (name === 'idle') {
+                    voiceLive = false;
+                    setVoiceUi('idle');
+                } else if (name === 'error') {
+                    voiceLive = false;
+                    const heard = answered || recordingReplySeen;
+                    // No answer in this recording: retire the DM turn so a late stream cannot bring back an older reply.
+                    if (!heard && dmTurn === reqTurn) dmTurn = null;
+                    setVoiceUi('error', label, { preserveAnswer: heard });
+                } else {
+                    if (name === 'starting') {
+                        voiceRec++;
+                        answered = false;
+                        recordingReplySeen = false;
+                        clearSpeechStatus();
+                        q('.ah-caption').hidden = true;
+                        q('.ah-caption').textContent = '';
+                    }
+                    voiceLive = true;
+                    setVoiceUi(name, label);
+                }
+            },
+            transcript(text) {
+                if (!currentVoice()) return;
+                q('.ah-caption').textContent = text;
+                q('.ah-caption').hidden = !text;
+                q('.ah-you').textContent = text;
+                anchorVoice(text);
+            },
+            reply(text) {
+                if (!currentVoice()) return;
+                answered = true;
+                showBubbleAnswer({ prompt: q('.ah-caption').textContent || '', kicker: 'Argyle', body: text, showOpenLink: true });
+                pull({ voiceReply: true });
+            },
+            channelId: () => ch,
+            isOpen: currentVoice,
+        };
+        await window.ChauffeurPhoneVoice.start({ host });
+        if (window.ChauffeurPhoneVoice.state === 'idle') voiceLive = false;
+    }
+
+    function finishTalk() {
+        if (!opened) return;
+        if (talkPending) {
+            talkPending = false;
+            if (dmTurn === turn) dmTurn = null;
+            setVoiceUi('idle');
+            return;
+        }
+        window.ChauffeurPhoneVoice?.done?.();
+    }
+
+    function cancelTalk() {
+        if (!opened) return;
+        talkPending = false;
+        voiceLive = false;
+        retireDmTurn();
+        turn++;
+        clearSpeechStatus();
+        window.ChauffeurPhoneVoice?.stop?.(false);
+        setVoiceUi('idle');
+    }
+
+    function focusInput() {
+        if (!opened || !root) return;
+        if (mode === 'listening') cancelTalk();
+        q('.ah-input').focus();
+    }
+
+    function bindOrb(el) {
+        if (!el) return;
+        el.innerHTML = typeof ArgyleOrb !== 'undefined' ? ArgyleOrb.glyph() : '';
+        if (typeof pwaArgyleBindOrb === 'function') {
+            pwaArgyleBindOrb(el, {
+                holdMs: 350,
+                onTap: focusInput,
+                onHoldStart: startTalk,
+                onHoldEnd: finishTalk,
+            });
+        } else {
+            el.addEventListener('click', focusInput);
+        }
+    }
+
+    function build() {
+        if (root) return;
+        root = document.createElement('section');
+        root.id = 'pwa-home';
+        root.className = 'ah-shell';
+        root.setAttribute('aria-label', 'Argyle home');
+        root.hidden = true;
+        const chipsHtml = CHIPS.map(c =>
+            `<button type="button" class="ah-chip" data-ask="${c.ask.replace(/"/g, '&quot;')}">${c.label}</button>`
+        ).join('');
+        root.innerHTML = '<div class="ah-listen-glow" hidden aria-hidden="true"></div>'
+            + '<div class="ah-topbar">'
+            + '<span class="ah-date"></span>'
+            + '<button type="button" class="ah-avatar-btn" aria-label="Your profile"><span class="ah-avatar"></span></button>'
+            + '</div>'
+            + '<div class="ah-orb-compact-wrap" hidden>'
+            + '<button type="button" class="argyle-orb ah-orb-compact" aria-label="Hold to talk to Argyle, tap to type"></button>'
+            + '<p class="ah-orb-sub" hidden>Ask anything, or pull a recent card back.</p>'
+            + '</div>'
+            + '<main class="ah-main ah-view-greeting">'
+            + '<div class="ah-orb-stage">'
+            + '<button type="button" class="argyle-orb ah-orb-hero" aria-label="Hold to talk to Argyle, tap to type"></button>'
+            + '<p class="ah-greeting-line"></p>'
+            + '</div>'
+            + '<div class="ah-carousel" aria-label="Greeting card">'
+            + '<div class="ah-carousel-active"><div class="ah-greeting-card-host"></div></div>'
+            + '<button type="button" class="ah-carousel-peek" aria-hidden="true" tabindex="-1" hidden>'
+            + '<span class="ah-peek-icon" aria-hidden="true"></span>'
+            + '<span class="ah-peek-copy"><span class="ah-peek-kicker"></span><span class="ah-peek-title"></span></span>'
+            + '</button>'
+            + '</div>'
+            + '<div class="ah-why-row"><p class="ah-why-text"></p><button type="button" class="ah-runner-hint" hidden></button></div>'
+            + '<div class="ah-dots" aria-hidden="true"></div>'
+            + '</main>'
+            + '<main class="ah-scroll ah-view-answer" hidden>'
+            + '<div class="ah-you-row" hidden><span class="ah-you"></span></div>'
+            + '<section class="ah-beat" aria-label="Argyle answer" hidden>'
+            + '<div class="ah-beat-head"><p class="ah-beat-label"></p>'
+            + '<button type="button" class="ah-card-dismiss" aria-label="Dismiss card" hidden>Dismiss</button></div>'
+            + '<p class="ah-beat-text" role="status"></p>'
+            + '</section>'
+            + '<div class="ah-card-host" hidden></div>'
+            + '<article class="ah-bubble" aria-label="Argyle reply" hidden>'
+            + '<p class="ah-bubble-kicker"></p>'
+            + '<p class="ah-bubble-body" role="status"></p>'
+            + '<button type="button" class="ah-bubble-link" hidden><span>Open in the app</span><span aria-hidden="true">›</span></button>'
+            + '</article>'
+            + '<p class="ah-speech-status" role="status" hidden></p>'
+            + '<div class="ah-answer-recent" hidden>'
+            + '<p class="ah-section-kicker"><span>Recent cards</span><span class="ah-recent-count"></span></p>'
+            + '<div class="ah-recent-strip" role="list" aria-label="Recent cards"></div>'
+            + '</div>'
+            + '</main>'
+            + '<main class="ah-main ah-view-recent" hidden>'
+            + '<p class="ah-section-kicker"><span>Recent cards</span><span class="ah-recent-count"></span></p>'
+            + '<div class="ah-recent-strip" role="list" aria-label="Recent cards"></div>'
+            + '<section class="ah-swipe-stage" aria-label="Bring dismissed card back" hidden>'
+            + '<div class="ah-swipe-cue"><span class="ah-swipe-cue-title"></span><span>Swipe or tap to bring back</span></div>'
+            + '<button type="button" class="ah-slot-frame">'
+            + '<span class="ah-slot-ghost" aria-hidden="true"><span class="ah-slot-arrow">←</span></span>'
+            + '<span class="ah-swiping-card"><span class="ah-swiping-icon" aria-hidden="true"></span>'
+            + '<span class="ah-swiping-copy"><span class="ah-swiping-title"></span><span class="ah-swiping-meta"></span></span></span>'
+            + '</button>'
+            + '</section>'
+            + '</main>'
+            + '<main class="ah-listen-stage ah-view-listening" aria-live="polite" hidden>'
+            + '<div class="ah-orb-rings"><div class="ah-ring ah-ring-2" aria-hidden="true"></div>'
+            + '<div class="ah-ring ah-ring-1" aria-hidden="true"></div>'
+            + '<button type="button" class="argyle-orb ah-orb-listening" aria-label="Listening, release to send"></button></div>'
+            + '<div class="ah-wave" hidden aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>'
+            + '<p class="ah-listen-status" role="status">Starting microphone…</p>'
+            + '<p class="ah-caption" hidden></p>'
+            + '<p class="ah-listen-hint">Release to send · or tap below to cancel</p>'
+            + '</main>'
+            + '<footer class="ah-bottom">'
+            + '<div class="ah-listen-actions" hidden>'
+            + '<button type="button" class="ah-listen-btn ah-listen-cancel">Cancel</button>'
+            + '<button type="button" class="ah-listen-btn ah-listen-send">Send now</button>'
+            + '</div>'
+            + `<div class="ah-chips" role="group" aria-label="Suggestions">${chipsHtml}</div>`
+            + '<div class="ah-dock">'
+            + '<form class="ah-composer">'
+            + '<input type="text" class="ah-input" placeholder="Ask Argyle…" aria-label="Ask Argyle" autocomplete="off">'
+            + '<button type="button" class="ah-mic-btn" aria-label="Talk to Argyle">'
+            + '<svg width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">'
+            + '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/>'
+            + '</svg></button>'
+            + '</form>'
+            + '<button type="button" class="ah-fullapp-btn" aria-label="Open full app">'
+            + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+            + '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>'
+            + '<rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>'
+            + '</svg><span>App</span></button>'
+            + '</div>'
+            + '<div class="ah-grabber" aria-hidden="true"></div>'
+            + '</footer>';
+        document.body.appendChild(root);
+
+        bindOrb(q('.ah-orb-hero'));
+        bindOrb(q('.ah-orb-compact'));
+        q('.ah-orb-listening').innerHTML = typeof ArgyleOrb !== 'undefined' ? ArgyleOrb.glyph() : '';
+        q('.ah-orb-listening').addEventListener('click', finishTalk);
+
+        q('.ah-avatar-btn').addEventListener('click', () => {
+            if (typeof window.pwaOpenProfile === 'function') window.pwaOpenProfile();
+        });
+
+        q('.ah-composer').addEventListener('submit', event => {
+            event.preventDefault();
+            ask(q('.ah-input').value);
+        });
+
+        q('.ah-mic-btn').addEventListener('click', () => {
+            if (voiceState === 'listening') finishTalk();
+            else {
+                window.ChauffeurPhoneVoice?.unlockAudio?.();
+                startTalk();
+            }
+        });
+
+        q('.ah-listen-cancel').addEventListener('click', cancelTalk);
+        q('.ah-listen-send').addEventListener('click', finishTalk);
+        q('.ah-fullapp-btn').addEventListener('click', () => openFullApp());
+        q('.ah-card-dismiss').addEventListener('click', dismissCurrentCard);
+
+        q('.ah-chips').addEventListener('click', event => {
+            const chip = event.target.closest('.ah-chip');
+            if (!chip) return;
+            ask(chip.dataset.ask || chip.textContent);
+        });
+
+        q('.ah-card-host').addEventListener('click', event => {
+            if (activeCard || !event.target.closest('button')) return;
+            const gen = epoch, reqTurn = turn;
+            setTimeout(() => { if (live(gen) && reqTurn === turn) pull(); }, 400);
+        });
+
+        const advanceGreeting = step => {
+            if (greetingCandidates.length < 2) return;
+            greetingIdx = (greetingIdx + step + greetingCandidates.length) % greetingCandidates.length;
+            renderGreeting();
+        };
+        q('.ah-runner-hint').addEventListener('click', () => advanceGreeting(1));
+        q('.ah-carousel-peek').addEventListener('click', () => advanceGreeting(1));
+
+        // Horizontal swipe on greeting carousel -> runner-up
+        let carTouch = null;
+        q('.ah-carousel').addEventListener('touchstart', e => {
+            carTouch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+        }, { passive: true });
+        q('.ah-carousel').addEventListener('touchend', e => {
+            const s = carTouch, end = e.changedTouches[0];
+            carTouch = null;
+            if (!s || !end) return;
+            const dx = end.clientX - s.x, dy = end.clientY - s.y;
+            if (Math.abs(dx) >= 45 && Math.abs(dx) > 1.5 * Math.abs(dy)) {
+                advanceGreeting(dx < 0 ? 1 : -1);
+            }
+        }, { passive: true });
+
+        // Horizontal swipe on active card -> dismiss to recent
+        let cardTouch = null;
+        q('.ah-card-host').addEventListener('touchstart', e => {
+            cardTouch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+        }, { passive: true });
+        q('.ah-card-host').addEventListener('touchend', e => {
+            const s = cardTouch, end = e.changedTouches[0];
+            cardTouch = null;
+            if (!s || !end || mode !== 'answer') return;
+            const dx = end.clientX - s.x, dy = end.clientY - s.y;
+            if (Math.abs(dx) >= 65 && Math.abs(dx) > 2 * Math.abs(dy)) dismissCurrentCard();
+        }, { passive: true });
+
+        // Swipe or tap on dismissed card stage -> restore dismissed card
+        const bringBack = () => {
+            if (!lastDismissed) return;
+            const item = lastDismissed;
+            lastDismissed = null;
+            selectCatalogCard({
+                card: item.card,
+                params: item.params,
+                title: item.title,
+                prompt: '',
+                beatText: item.beatText || instantBeatText(item.card, item.params),
+            });
+        };
+        q('.ah-slot-frame').addEventListener('click', bringBack);
+        let stageTouch = null;
+        q('.ah-swipe-stage').addEventListener('touchstart', e => {
+            stageTouch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+        }, { passive: true });
+        q('.ah-swipe-stage').addEventListener('touchend', e => {
+            const s = stageTouch, end = e.changedTouches[0];
+            stageTouch = null;
+            if (!s || !end || mode !== 'recent') return;
+            const dx = end.clientX - s.x, dy = end.clientY - s.y;
+            if (Math.abs(dx) >= 45 && Math.abs(dx) > 1.5 * Math.abs(dy)) bringBack();
+        }, { passive: true });
+
+        // Swipe up on bottom dock -> open full app
+        let dockTouch = null;
+        q('.ah-bottom').addEventListener('touchstart', e => {
+            dockTouch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+        }, { passive: true });
+        q('.ah-bottom').addEventListener('touchend', e => {
+            const s = dockTouch, end = e.changedTouches[0];
+            dockTouch = null;
+            if (!s || !end || mode === 'listening') return;
+            const dx = end.clientX - s.x, dy = end.clientY - s.y;
+            if (dy <= -55 && Math.abs(dy) > 1.5 * Math.abs(dx)) openFullApp();
+        }, { passive: true });
+    }
+
+    function bindPopstate() {
+        if (popBound) return;
+        popBound = true;
+        window.addEventListener('popstate', event => {
+            if (!opened && event.state && event.state.pwaHome && isEnabled()) {
+                open({ fromBack: true });
+            }
+        });
+    }
+
+    function postUsage() {
+        try {
+            fetch(base() + 'api/usage', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ type: 'app_tab', category: 'argyle_home' }),
+                keepalive: true,
+            }).catch(() => {});
+        } catch (_) { /* ignore */ }
+    }
+
+    function open({ fromBack = false } = {}) {
+        if (!isAdultAllowed()) return false;
+        unmountCard();
+        const clearOverlay = !!(window.PwaArgyle?.isOpen() && window.PwaNav
+            && (window.PwaNav.depth() > 0 || history.state?.pwaOverlay === 'argyle'));
+        window.PwaArgyle?.close?.('view', {keepHistory:clearOverlay});
+        if (typeof pwaHouseActive !== 'undefined' && pwaHouseActive) pwaHouseActive.clearing = true;
+        if (typeof pwaDriveOpen === 'function') pwaDriveOpen.clearing = true;
+        let cleared;
+        try {
+            cleared = window.PwaNav?.clear({extra:clearOverlay ? 1 : 0, restoreFocus:false});
+        } finally {
+            if (typeof pwaDriveOpen === 'function') pwaDriveOpen.clearing = false;
+        }
+        build();
+        bindPopstate();
+        const owner = currentId();
+        const memberChanged = member !== owner;
+        if (memberChanged) {
+            recent = [];
+            lastDismissed = null;
+            channelId = null;
+            afterId = null;
+            replyId = null;
+            replyCardJson = null;
+        }
+        member = owner;
+        opened = true;
+        epoch++;
+        turn++;
+        greetingIdx = 0;
+        retireDmTurn();
+        clearSpeechStatus();
+        voiceLive = false;
+        talkPending = false;
+        voiceState = 'idle';
+
+        document.documentElement.dataset.pwaHome = '1';
+        const bar = document.getElementById('pwa-tab-bar');
+        if (bar) bar.hidden = true;
+        root.hidden = false;
+        syncHeader();
+        setMode('greeting');
+        renderGreeting();
+        if (!fromBack) {
+            const openedEpoch = epoch;
+            const stamp = () => {
+                if (!opened || epoch !== openedEpoch) return;
+                try {
+                    history.replaceState(Object.assign({}, history.state || {}, { pwaHome: true }), '');
+                } catch (_) { /* ignore */ }
+            };
+            // PwaNav removes screens now, but its history walk settles later.
+            // Stamp the root entry rather than the thread being walked past.
+            if (cleared?.then) cleared.then(stamp);
+            else stamp();
+        }
+        postUsage();
+        return true;
+    }
+
+    function close(reason) {
+        if (!opened) return;
+        opened = false;
+        epoch++;
+        turn++;
+        retireDmTurn();
+        clearSpeechStatus();
+        talkPending = false;
+        if (voiceLive) window.ChauffeurPhoneVoice?.stop?.(false);
+        voiceLive = false;
+        voiceState = 'idle';
+        unmountCard();
+        delete document.documentElement.dataset.pwaHome;
+        const bar = document.getElementById('pwa-tab-bar');
+        if (bar) bar.hidden = false;
+        if (root) root.hidden = true;
+        if (reason === 'signout') {
+            member = null;
+            channelId = null;
+            recent = [];
+            lastDismissed = null;
+        }
+    }
+
+    function openFullApp(view) {
+        unmountCard();
+        if (!opened) {
+            if (view && typeof window.setView === 'function') window.setView(view);
+            return;
+        }
+        try {
+            if (!history.state || !history.state.pwaHome) {
+                history.replaceState(Object.assign({}, history.state || {}, { pwaHome: true }), '');
+            }
+            history.pushState({ pwaFullApp: true, pwaDepth: 0 }, '');
+        } catch (_) { /* ignore */ }
+        close('fullapp');
+        const targetView = view || (typeof currentView === 'string' && currentView) || 'myday';
+        if (typeof window.setView === 'function') window.setView(targetView);
+    }
+
+    function sync() {
+        bindPopstate();
+        if (isEnabled()) {
+            if (!opened || member !== currentId()) open();
+            else syncHeader();
+        } else if (opened) {
+            close('sync');
+        }
+    }
+
+    function onBriefUpdated() {
+        if (!opened || mode !== 'greeting') return;
+        renderGreeting();
+    }
+
+    window.PwaHome = {
+        open,
+        close,
+        sync,
+        ask,
+        openFullApp,
+        openCardInApp,
+        showCard,
+        dismissCard: dismissCurrentCard,
+        syncHeader,
+        onBriefUpdated,
+        isOpen: () => opened,
+        isEnabled,
+        recent: () => recent.slice(),
+        pull,
+        onStream(ch) { if (opened && ch === channelId && dmTurn !== null && dmTurn === turn) return pull(); },
+    };
+})();

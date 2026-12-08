@@ -203,6 +203,11 @@ function pwaPlanSync() {
 }
 
 function pwaRefreshPlan() {
+    const paint = pwaRefreshPlanContent;
+    return window.PwaCardMounts ? window.PwaCardMounts.render('plan', paint) : paint();
+}
+
+function pwaRefreshPlanContent() {
     if (!pwaIsAdult() || currentView !== 'family') return;
     document.querySelectorAll('#days-container > [id^="pane-"]').forEach(pwaRenderPlanDay);
     pwaRenderPlan();
@@ -309,6 +314,11 @@ function pwaRenderPlan() {
 }
 
 function pwaRenderPlanDay(pane) {
+    const paint = () => pwaRenderPlanDayContent(pane);
+    return window.PwaCardMounts ? window.PwaCardMounts.render('plan', paint) : paint();
+}
+
+function pwaRenderPlanDayContent(pane) {
     if (!pwaIsAdult() || currentView !== 'family' || !pane
         || pane.parentElement !== document.getElementById('days-container') || !/^pane-\d+$/.test(pane.id)) return;
     const events = pane.querySelector('#pane-events');

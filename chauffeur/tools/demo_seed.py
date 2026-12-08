@@ -203,6 +203,9 @@ def household(today=None):
     return dict(members=members, drivers=drivers, passengers=passengers, cars=cars,
                 calendars=calendars, schedule=schedule, devices=devices, errands=errands,
                 shopping=shopping, items=items, chores=chores, routines=routines,
+                argyle_home_cards={
+                    'argyle-home-day': {'card':'day', 'params':{'date':'today'}},
+                    'argyle-home-chores': {'card':'chores', 'params':{'segment':'available'}}},
                 areas=[dict(area_id='demo-living', name='Cloud room', floor_id='demo-ground')],
                 floors=[dict(floor_id='demo-ground', name='Demo ground', level=0)], panel_name=PANEL_NAME)
 

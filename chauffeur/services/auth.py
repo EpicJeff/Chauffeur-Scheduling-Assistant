@@ -66,6 +66,7 @@ RULES = [
     # This route checks its own bearer token.
     ('GET', '/api/usage/records', ANYONE, None),
     ('POST', '/api/usage', WALL, None),
+    ('POST', '/api/me/argyle_home', SIGNED_IN, None),
     # --- public: the things that must answer before anyone can sign in ------
     (ANY, '/health', ANYONE, None),
     (ANY, '/manifest.json', ANYONE, None),

@@ -94,6 +94,39 @@ class PhoneTests(unittest.TestCase):
         self.assertEqual(result['speech'], 'Soccer is at four.')
         self.assertEqual(storage.get_channel_messages(row.channel['id'])[0]['sender_member_id'], 'parent')
 
+    def test_show_card_speaks_its_line(self):
+        row = self.turn('Show my day tomorrow')
+        line = 'Here is your day tomorrow.'
+        with patch.object(agent_router, 'call_gemma_with_fallback', return_value={
+                'tool_calls': [{'name': 'show_card', 'arguments': {
+                    'card': 'day', 'params': {'date': 'tomorrow'}, 'line': line}}]}) as model:
+            result = main.phone_voice_run(row.id, self.request())
+        model.assert_called_once()
+        self.assertEqual(row.tools, ['show_card'])
+        self.assertTrue(result['speech_safe'])
+        self.assertEqual(result['reply'], line)
+        self.assertEqual(result['speech'], line)
+        stored = storage.get_channel_messages(row.channel['id'])
+        self.assertEqual(stored[-1]['card'], {
+            'kind': 'app_card', 'card': 'day', 'params': {'date': 'tomorrow'}, 'title': 'Your day'})
+
+    def test_show_card_keeps_an_earlier_private_tool_display_only(self):
+        row = self.turn('Check my points and show my day')
+        line = 'Here is your day tomorrow.'
+        replies = [{'tool_calls': [{'name': 'get_point_balances', 'arguments': {}}]},
+                   {'tool_calls': [{'name': 'show_card', 'arguments': {
+                       'card': 'day', 'params': {'date': 'tomorrow'}, 'line': line}}]}]
+        with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=replies) as model, \
+                patch('services.agent_tools_v2.get_point_balances',
+                      return_value={'status': 'success', 'balances': []}) as tool:
+            result = main.phone_voice_run(row.id, self.request())
+        tool.assert_called_once()
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(row.tools, ['get_point_balances', 'show_card'])
+        self.assertFalse(result['speech_safe'])
+        self.assertEqual(result['reply'], line)
+        self.assertEqual(result['speech'], voice.DISPLAY_ONLY)
+
     def test_typed_dm_followup_keeps_question_and_excludes_later_messages(self):
         from services.agent_tools_v2 import _post_chat_message
         row = self.turn()

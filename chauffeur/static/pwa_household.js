@@ -294,10 +294,60 @@ function pwaAdoptHouseNode(id, host, returns) {
         return node;
     }
     const home = document.createComment('household adoption');
+    const hidden = node.hidden;
     node.before(home);
     host.append(node);
-    returns.push(() => { home.replaceWith(node); });
+    node.hidden = false;
+    returns.push(() => { home.replaceWith(node); node.hidden = hidden; });
     return node;
+}
+
+// The pushed screen and Argyle home use the same builder and segment state.
+function pwaMountHouseScreen(id, segment, body) {
+    const titles = {chores:'Chores', rewards:'Rewards', tasks:'Tasks', lists:'Lists', projects:'Projects'};
+    const returns = [];
+    pwaHouseActive = {id, body, returns};
+    body.dataset.houseScreen = id;
+    body.innerHTML = '<p class="pwa-house-lead"></p>';
+    const segments = pwaHouseSegments(id);
+    if (segments.length) {
+        const seg = document.createElement('div');
+        seg.className = 'pwa-seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', titles[id] + ' sections');
+        for (const [value, label] of segments) {
+            const button = document.createElement('button');
+            button.type = 'button'; button.className = 'pwa-seg-item'; button.dataset.segment = value;
+            button.textContent = label; button.onclick = () => pwaHouseSegment(id, value); seg.append(button);
+        }
+        body.append(seg);
+    }
+    if (id === 'chores' || id === 'rewards') {
+        const node = pwaAdoptHouseNode('chores-content', body, returns);
+        node.dataset.houseScreen = id;
+        returns.push(() => { delete node.dataset.houseScreen; });
+    } else if (id === 'lists') pwaAdoptHouseNode('house-lists', body, returns);
+    else if (id === 'tasks') {
+        const host = pwaAdoptHouseNode('house-tasks', body, returns);
+        renderHouseholdTasks(host);
+    } else if (id === 'projects') {
+        pwaAdoptHouseNode('projects-container', body, returns);
+        window.dispatchEvent(new CustomEvent('chf-projects-open'));
+    }
+    if (id === 'chores' && !segments.some(s => s[0] === segment)) {
+        segment = choresMine().length ? 'mine'
+            : choresAvailable().length ? 'open'
+            : currentMemberRole() === 'parent' ? 'check' : 'mine';
+    }
+    pwaHouseSegment(id, segment || id);
+    pwaRefreshHouseScreen(pwaHouseholdCards(pwaHouseholdInputs()));
+    const state = pwaHouseActive;
+    let restored = false;
+    return () => {
+        if (restored) return;
+        restored = true;
+        if (pwaHouseActive === state) pwaHouseActive = null;
+        returns.forEach(restore => restore());
+        document.getElementById('chores-container').dataset.section = 'cards';
+    };
 }
 
 function pwaOpenHouseScreen(id, segment) {
@@ -317,39 +367,9 @@ function pwaOpenHouseScreen(id, segment) {
     const openerCard = document.activeElement?.dataset.card;
     let screenState;
     PwaNav.push({id:'house-' + id, title:titles[id], render(body) {
-        pwaHouseActive = screenState = {id, body, returns};
-        body.dataset.houseScreen = id;
-        body.innerHTML = '<p class="pwa-house-lead"></p>';
-        const segments = pwaHouseSegments(id);
-        if (segments.length) {
-            const seg = document.createElement('div');
-            seg.className = 'pwa-seg'; seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', titles[id] + ' sections');
-            for (const [value, label] of segments) {
-                const button = document.createElement('button');
-                button.type = 'button'; button.className = 'pwa-seg-item'; button.dataset.segment = value;
-                button.textContent = label; button.onclick = () => pwaHouseSegment(id, value); seg.append(button);
-            }
-            body.append(seg);
-        }
-        if (id === 'chores' || id === 'rewards') {
-            const node = pwaAdoptHouseNode('chores-content', body, returns);
-            node.dataset.houseScreen = id;
-            returns.push(() => { delete node.dataset.houseScreen; });
-        } else if (id === 'lists') pwaAdoptHouseNode('house-lists', body, returns);
-        else if (id === 'tasks') {
-            const host = document.createElement('div'); body.append(host); renderHouseholdTasks(host);
-            returns.push(() => { if (householdTasksHost === host) householdTasksHost = null; });
-        } else if (id === 'projects') {
-            pwaAdoptHouseNode('projects-container', body, returns);
-            window.dispatchEvent(new CustomEvent('chf-projects-open'));
-        }
-        if (id === 'chores' && !segments.some(s => s[0] === segment)) {
-            segment = choresMine().length ? 'mine'
-                : choresAvailable().length ? 'open'
-                : currentMemberRole() === 'parent' ? 'check' : 'mine';
-        }
-        pwaHouseSegment(id, segment || id);
-        pwaRefreshHouseScreen(pwaHouseholdCards(pwaHouseholdInputs()));
+        const restore = pwaMountHouseScreen(id, segment, body);
+        screenState = pwaHouseActive;
+        returns.push(restore);
     }, onPop() {
         pwaHouseActive = null;
         returns.forEach(restore => {
