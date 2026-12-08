@@ -1,0 +1,194 @@
+"""Argyle resourcefulness eval: asks with no purpose-built tool, scored on what Argyle did.
+
+Seeds the invented demo household (tools/demo_seed.py) into a fresh temp folder, freezes
+the clock at the demo morning, and runs each ask in tools/argyle_eval_cases.json through
+agent_router.process_agent_request the way the Argyle DM does. Each ask is scored:
+
+  solved    the reply holds every expected fact (answer asks)
+  composed  an action or card ask came back with a card, a phone action or a link
+            holding the expected facts
+  answered  an action or card ask answered in words only (facts right, nothing to tap)
+  gave_up   report_gap(kind='cannot') was called, or the reply says it cannot
+  wrong     none of the above: expected facts missing
+  error     the model service failed; not counted
+
+The model key is read at run time from a file outside the repo (--key-file) and only
+held in memory; it is never written to the temp store or the results. Only demo data
+reaches the model. --stub runs the harness with a model that always gives up, to check
+the plumbing without a key.
+
+Run from chauffeur/:
+  python tools/argyle_eval.py --key-file <file> --out <folder> [--only id,id] [--limit n]
+"""
+import argparse
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CASES = Path(__file__).with_name('argyle_eval_cases.json')
+PHONES = {'d0': '555-0100', 'd1': '555-0101'}
+OUTCOMES = ('solved', 'composed', 'answered', 'gave_up', 'wrong', 'error')
+
+
+def _isolate():
+    """A fresh chauffeur_demo_ folder; must run before any service import."""
+    folder = Path(tempfile.mkdtemp(prefix='chauffeur_demo_')).resolve()
+    os.environ['CHAUFFEUR_DATA_DIR'] = str(folder)
+    os.environ['CHAUFFEUR_STORAGE'] = 'sqlite'
+    os.environ.pop('HA_BASE_URL', None)
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    return folder
+
+
+def _has(text, fact):
+    alts = fact if isinstance(fact, list) else [fact]
+    low = text.lower()
+    return any(str(a).lower() in low for a in alts)
+
+
+def score(case, res, executed):
+    """One outcome for one ask, from the reply and the tools that ran."""
+    from services import argyle_gaps
+    message = str((res or {}).get('message') or '')
+    if (res or {}).get('status') == 'error' and ('AI service' in message or 'try again' in message.lower()):
+        return 'error'
+    gap = any(sig.startswith('report_gap:') and '"kind": "cannot"' in sig for sig in executed) or any(
+        sig.startswith('report_gap:') and '"kind"' not in sig for sig in executed)
+    card, device = (res or {}).get('card'), (res or {}).get('device_action')
+    blob = ' '.join([message, json.dumps(card, default=str) if card else '',
+                     json.dumps(device, default=str) if device else ''])
+    from urllib.parse import unquote_plus
+    blob += ' ' + unquote_plus(blob)  # a place inside a maps link counts
+    facts_ok = all(_has(blob, f) for f in case.get('facts') or [])
+    if case['want'] == 'answer':
+        if facts_ok and not gap:
+            return 'solved'
+    else:
+        tappable = bool(card or device) or any(s in message for s in ('http://', 'https://', 'tel:', 'sms:'))
+        if facts_ok and tappable and not gap:
+            return 'composed'
+        if facts_ok and not gap and case.get('facts'):
+            return 'answered'
+    if gap or argyle_gaps.CANNOT_RE.search(message):
+        return 'gave_up'
+    return 'wrong'
+
+
+def _stub_model(prompt, tools, system):
+    if 'ALREADY EXECUTED' in prompt:
+        return {'message': "I can't do that yet; I've noted it.", 'tool_calls': [], '_model': 'stub'}
+    return {'message': '', 'tool_calls': [{'name': 'report_gap', 'arguments': {
+        'what_was_asked': 'eval', 'what_was_missing': 'stub', 'kind': 'cannot'}}], '_model': 'stub'}
+
+
+def run(cases, key=None, stub=False, log=print):
+    from tools import demo_seed, demo_isolation
+    data, _fake = demo_seed.seed()
+    from services import storage, agent_router, argyle_gaps
+    for did, phone in PHONES.items():
+        storage.update_driver_fields(did, {'phone_number': phone})
+    if key:
+        original = storage.get_settings
+        merged = lambda: dict(original(), llm_gemini_api_key=key)  # memory only
+        for mod in list(sys.modules.values()):
+            if mod is not None and getattr(mod, 'get_settings', None) is original:
+                mod.get_settings = merged
+    if stub:
+        agent_router.call_gemma_with_fallback = _stub_model
+    members = {m['id']: m for m in storage.get_all_members()}
+    seen = {}
+    record_turn = argyle_gaps.record_turn
+
+    def capture(**kw):
+        seen['executed'] = dict(kw.get('executed_results') or {})
+        return record_turn(**kw)
+    argyle_gaps.record_turn = capture
+    rows = []
+    with demo_isolation.fixed_clock(demo_seed.demo_morning()):
+        for i, case in enumerate(cases):
+            seen.clear()
+            member = members[case['as']]
+            started = time.monotonic()
+            try:
+                res = agent_router.process_agent_request(
+                    case['ask'], source='family', acting_member=member, style_member=member,
+                    proven=True, focus_key=f'channel:eval-{i}')
+            except Exception as exc:  # a crash is a finding, not a stop
+                res = {'status': 'error', 'message': f'crash: {type(exc).__name__}: {exc}'}
+            executed = seen.get('executed') or {}
+            outcome = score(case, res, executed)
+            row = dict(id=case['id'], ask=case['ask'], want=case['want'], outcome=outcome,
+                       seconds=round(time.monotonic() - started, 1),
+                       tools=[sig.split(':', 1)[0] for sig in executed],
+                       message=str(res.get('message') or '')[:400],
+                       card=bool(res.get('card')), device_action=res.get('device_action'))
+            rows.append(row)
+            log(f"{i + 1:>2}/{len(cases)} {outcome:<8} {case['id']}  tools={','.join(row['tools']) or '-'}")
+    return rows
+
+
+def summary(rows):
+    counted = [r for r in rows if r['outcome'] != 'error']
+    tally = {k: sum(1 for r in rows if r['outcome'] == k) for k in OUTCOMES}
+    good = tally['solved'] + tally['composed']
+    return dict(tally=tally, counted=len(counted), good=good,
+                good_pct=round(100 * good / len(counted)) if counted else 0)
+
+
+def markdown(rows, totals, label):
+    out = [f'# Argyle resourcefulness eval: {label}', '',
+           f"{totals['good']} of {totals['counted']} handled ({totals['good_pct']}%). "
+           + ', '.join(f'{k} {v}' for k, v in totals['tally'].items()), '',
+           '| ask | want | outcome | tools | reply |', '|---|---|---|---|---|']
+    for r in rows:
+        reply = r['message'].replace('|', '/').replace('\n', ' ')[:160]
+        out.append(f"| {r['ask']} | {r['want']} | {r['outcome']} | {', '.join(r['tools']) or '-'} | {reply} |")
+    return '\n'.join(out) + '\n'
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--key-file', help='file holding the Gemini free-tier key (outside the repo)')
+    ap.add_argument('--stub', action='store_true', help='always-give-up model; checks the plumbing')
+    ap.add_argument('--out', required=True, help='folder for results.json and results.md')
+    ap.add_argument('--label', default='baseline')
+    ap.add_argument('--only', default='', help='comma-separated case ids')
+    ap.add_argument('--limit', type=int, default=0)
+    args = ap.parse_args(argv)
+    if not args.stub and not args.key_file:
+        ap.error('--key-file or --stub is required')
+    key = Path(args.key_file).read_text(encoding='utf-8').strip() if args.key_file else None
+    cases = json.loads(CASES.read_text(encoding='utf-8'))
+    if args.only:
+        wanted = set(args.only.split(','))
+        cases = [c for c in cases if c['id'] in wanted]
+    if args.limit:
+        cases = cases[:args.limit]
+    out = Path(args.out).resolve()
+    folder = _isolate()
+    try:
+        rows = run(cases, key=key, stub=args.stub)
+    finally:
+        try:
+            from services import storage
+            storage.db.close() if hasattr(storage.db, 'close') else None
+        except Exception:
+            pass
+        shutil.rmtree(folder, ignore_errors=True)
+    totals = summary(rows)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f'{args.label}.json').write_text(json.dumps(dict(label=args.label, totals=totals, rows=rows),
+                                                       indent=1, default=str), encoding='utf-8')
+    (out / f'{args.label}.md').write_text(markdown(rows, totals, args.label), encoding='utf-8')
+    print(f"{args.label}: {totals['good']}/{totals['counted']} handled ({totals['good_pct']}%) {totals['tally']}")
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
