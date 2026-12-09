@@ -6,7 +6,7 @@
     const voice = {
         generation: 0, turn: null, stream: null, recorder: null, recognition: null,
         audio: null, audioUrl: null, timer: null, watcher: null, controller: null,
-        state: 'idle', token: '', response: null, submitRecording: false,
+        state: 'idle', token: '', response: null, submitRecording: false, continuing: false,
         timings: [], started: 0, ended: 0, anchor: '', host: null,
         PAUSE_MS: 1200, NO_SPEECH_MS: 8000, SPEECH_RMS: 0.02,
         audioContext: null, analyser: null, source: null, silenceTimer: null,
@@ -30,11 +30,13 @@
         },
         status(label, state = 'idle') {
             this.state = state;
+            const continuing = this.continuing;
             if (state === 'idle') {
+                this.continuing = false;
                 clearInterval(this.watcher); this.watcher = null;
                 this.releaseAudioContext();
             }
-            if (this.host) { this.host.status(label, state); return; }
+            if (this.host) { this.host.status(label, state, {continuing}); return; }
             el('panel')?.classList.remove('hidden');
             if (el('status')) el('status').textContent = label;
             el('done')?.classList.toggle('hidden', state !== 'listening');
@@ -46,13 +48,14 @@
                 el('mic').setAttribute('aria-label', state === 'listening' ? 'Recording; press Done to send' : 'Talk to Argyle');
             }
         },
-        fail(label, host = this.host) {
+        fail(label, host = this.host, continuing = this.continuing) {
             this.releaseAudioContext();
+            this.continuing = false;
             if (host) {
                 this.generation++;
                 this.state = 'idle';
                 clearInterval(this.watcher); this.watcher = null;
-                host.status(label, 'error');
+                host.status(label, 'error', {continuing: !!continuing});
                 this.host = null;
             } else this.status(label);
         },
@@ -99,6 +102,8 @@
         },
         stop(show = true, {continuing = false} = {}) {
             const active = this.state !== 'idle' || this.stream || this.audio;
+            const wasContinuing = this.continuing;
+            this.continuing = false;
             this.generation++;
             clearInterval(this.watcher); this.watcher = null;
             this.submitRecording = false;
@@ -109,7 +114,7 @@
             this.turn = null; this.response = null;
             if (this.host) {
                 this.state = 'idle';
-                this.host.status('', 'idle');
+                this.host.status('', 'idle', {continuing: wasContinuing});
                 this.host = null;
                 return;
             }
@@ -117,23 +122,25 @@
             else if (!show) { this.state = 'idle'; el('panel')?.classList.add('hidden'); }
         },
         async start(opts = {}) {
-            const response = opts.continuing ? this.response : null;
+            const continuing = !!opts.continuing;
+            const response = continuing ? this.response : null;
             // Turn cleanup must keep the context the gesture just unlocked,
             // including when the next turn has no user gesture of its own.
             this.stop(false, {continuing: true});
             this.response = response;
             if (!memberToken()) {
                 this.releaseAudioContext();
-                opts.host?.status('', 'idle');
+                opts.host?.status('', 'idle', {continuing});
                 showGlobalAlert('Sign in on your personal device to talk to Argyle.'); return;
             }
             if (!window.isSecureContext || window.self !== window.top) {
                 this.releaseAudioContext();
-                opts.host?.status('', 'idle');
+                opts.host?.status('', 'idle', {continuing});
                 showGlobalAlert('Open the secure Chauffeur app outside Home Assistant ingress for voice.'); return;
             }
-            if (!opts.continuing && (!this.audioContext || this.audioContext.state === 'closed')) this.unlockAudio();
+            if (!continuing && (!this.audioContext || this.audioContext.state === 'closed')) this.unlockAudio();
             this.host = opts.host || null;
+            this.continuing = continuing;
             this.token = memberToken();
             const generation = this.generation;
             const credential = this.token;
@@ -184,8 +191,8 @@
             this.stream = stream;
             stream.getTracks().forEach(t => t.addEventListener('ended', () => {
                 if (this.stream === stream) {
-                    const host = this.host;
-                    this.stop(); this.fail('Microphone interrupted. Tap to resume.', host);
+                    const host = this.host, continuing = this.continuing;
+                    this.stop(); this.fail('Microphone interrupted. Tap to resume.', host, continuing);
                 }
             }));
             const format = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus']
@@ -199,15 +206,15 @@
                 if (!this.valid(generation) || this.recorder !== recorder) return;
                 size += event.data.size;
                 if (size > 5000000) {
-                    const host = this.host;
-                    this.stop(); this.fail('Recording exceeded its limit. Try a shorter request.', host);
+                    const host = this.host, continuing = this.continuing;
+                    this.stop(); this.fail('Recording exceeded its limit. Try a shorter request.', host, continuing);
                 }
                 else if (event.data.size) chunks.push(event.data);
             };
             recorder.onerror = () => {
                 if (!this.valid(generation) || this.recorder !== recorder) return;
-                const host = this.host;
-                this.stop(); this.fail('Recording failed. Tap to try again or use text.', host);
+                const host = this.host, continuing = this.continuing;
+                this.stop(); this.fail('Recording failed. Tap to try again or use text.', host, continuing);
             };
             recorder.onstop = () => {
                 if (this.recorder !== recorder) { chunks.length = 0; return; }
@@ -296,9 +303,9 @@
         },
         done() {
             if (this.state === 'starting') {
-                const host = this.host;
+                const host = this.host, continuing = this.continuing;
                 this.stop(false);
-                this.fail('Microphone was still starting. Tap the microphone to try again, or type.', host);
+                this.fail('Microphone was still starting. Tap the microphone to try again, or type.', host, continuing);
                 return;
             }
             if (this.state !== 'listening') return;

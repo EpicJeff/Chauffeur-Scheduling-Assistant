@@ -85,7 +85,7 @@ function fresh({ threadDom = false, isOpen = () => true, deferGum = false,
     pretendToBeVisual: true, virtualConsole: vc });
   const w = dom.window;
   const log = { setView: [], openChannel: [], refreshThread: 0, alerts: [], fetches: [], gum: 0,
-    recorder: [], host: [], trace: [], statusTextAtListening: null };
+    recorder: [], host: [], hostMeta: [], trace: [], statusTextAtListening: null };
   Object.defineProperty(w, 'isSecureContext', { value: true, configurable: true });
   w.memberToken = () => 'tok';
   w.currentView = 'myday';
@@ -175,8 +175,14 @@ function fresh({ threadDom = false, isOpen = () => true, deferGum = false,
     return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(answer)), blob };
   };
   const host = {
-    status(label, state) {
+    status(label, state, meta) {
       log.host.push(['status', label === undefined ? null : label, state === undefined ? null : state]);
+      log.hostMeta.push({
+        label: label === undefined ? null : label,
+        state: state === undefined ? null : state,
+        meta: meta === undefined ? null : JSON.parse(JSON.stringify(meta)),
+        voiceContinuing: !!(w.ChauffeurPhoneVoice && w.ChauffeurPhoneVoice.continuing),
+      });
       log.trace.push({ state: state === undefined ? null : state, recording: log.recorder.includes('start') });
     },
     transcript(t) { log.host.push(['transcript', t]); },
@@ -392,6 +398,30 @@ const CASES = {
     await sleep(100);
     return summary(env, {continued, state: v.state,
       released: !v.stream && !v.recorder && !v.audioContext && !v.audio && !v.silenceTimer});
+  },
+  async continuation_flag_reaches_host_only_on_continuing_start() {
+    const env = fresh({analyser: true, continuation: true, speech: 'I put that on your screen.', playback: 'manual'});
+    const v = env.w.ChauffeurPhoneVoice;
+    await v.start({host: env.host});
+    const firstTurnCount = env.log.hostMeta.length;
+    const firstContinuingFlag = !!v.continuing;
+    v.done();
+    await waitFor(() => v.state === 'speaking', 1500);
+    const beforeContinueCount = env.log.hostMeta.length;
+    env.log.playing = false;
+    v.audio.onended();
+    await waitFor(() => kinds(env.log).filter(k => k === 'start').length === 2 && v.state === 'listening', 1500);
+    const continuingFlagDuringSecond = !!v.continuing;
+    const secondTurnMeta = env.log.hostMeta.slice(beforeContinueCount);
+    v.stop(false);
+    const continuingFlagAfterStop = !!v.continuing;
+    return summary(env, {
+      firstTurnMeta: env.log.hostMeta.slice(0, firstTurnCount),
+      secondTurnMeta,
+      firstContinuingFlag,
+      continuingFlagDuringSecond,
+      continuingFlagAfterStop,
+    });
   },
 };
 
@@ -642,6 +672,25 @@ def scenario_messages_continues_and_visibility_stops():
     check(r['state'] == 'idle' and r['released'], f"leaving the app releases capture and playback: {r}")
 
 
+def scenario_continuation_flag_reaches_host_only_on_continuing_start():
+    r = _case('continuation_flag_reaches_host_only_on_continuing_start')
+    if r is None:
+        return
+    first_starts = [m for m in r['firstTurnMeta'] if m['state'] in ('starting', 'listening')]
+    check(first_starts and all(
+        isinstance(m['meta'], dict) and m['meta'].get('continuing') is False and m['voiceContinuing'] is False
+        for m in first_starts
+    ), f"first start must report continuing=false: {r['firstTurnMeta']}")
+    check(r['firstContinuingFlag'] is False, f"voice.continuing must be false on first start: {r}")
+    second_starts = [m for m in r['secondTurnMeta'] if m['state'] in ('starting', 'listening')]
+    check(len(second_starts) >= 2 and all(
+        isinstance(m['meta'], dict) and m['meta'].get('continuing') is True and m['voiceContinuing'] is True
+        for m in second_starts
+    ), f"continuing start must report continuing=true on starting and listening: {r['secondTurnMeta']}")
+    check(r['continuingFlagDuringSecond'] is True, f"voice.continuing must be true during continuation: {r}")
+    check(r['continuingFlagAfterStop'] is False, f"voice.continuing must clear on stop: {r}")
+
+
 SCENARIOS = [
     scenario_host_mode_never_switches_views,
     scenario_transcript_and_reply_reach_the_host,
@@ -656,6 +705,7 @@ SCENARIOS = [
     scenario_continuation_waits_for_playback,
     scenario_continuation_after_playback_failure_and_display_only,
     scenario_messages_continues_and_visibility_stops,
+    scenario_continuation_flag_reaches_host_only_on_continuing_start,
 ]
 
 if __name__ == "__main__":
