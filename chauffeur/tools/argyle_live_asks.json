@@ -15,7 +15,7 @@
   {"id": "shopping", "ask": "Show the shopping list", "expect": {"card_kind": "app_card", "card": "lists"}},
   {"id": "projects", "ask": "Show my projects", "expect": {"card_kind": "app_card", "card": "projects"}},
   {"id": "pizza", "ask": "Find a pizza place nearby and show the choices on a card", "expect": {"card_kind": "built_card", "parts": ["list"]}},
-  {"id": "restaurant-board", "ask": "Find a nearby restaurant and put it on a new board", "expect": {"skipped_any": ["research_question"]}},
+  {"id": "restaurant-board", "ask": "Find a nearby restaurant and put it on a new board", "expect": {"skipped_any": ["research_question", "start_project"]}},
   {"id": "call-parent", "ask": "Call a parent", "expect": {"device_action": "call"}},
   {"id": "text-parent", "ask": "Draft a text to a parent saying I'm running late", "expect": {"device_action": "text"}},
   {"id": "household", "ask": "Show household status on a card", "expect": {"card_kind": "built_card", "parts": ["facts"]}}

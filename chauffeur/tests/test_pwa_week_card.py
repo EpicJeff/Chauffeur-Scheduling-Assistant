@@ -185,7 +185,7 @@ class WeekCardTests(unittest.TestCase):
         source = (ROOT / 'static/pwa_card_mounts.js').read_text(encoding='utf-8')
         section = source[source.index('    function summaryDays('):source.index('    function collectPlanDrives(')]
         self.assertIn('Open My Day', section)
-        self.assertIn("['parent', 'adult'].includes(currentMemberRole())", section)
+        self.assertIn('personalDayAllowed()', section)
         self.assertNotIn("if (!allowed('myday') || typeof pwaAgendaRow !== 'function') return null", section)
 
     def test_week_card(self):

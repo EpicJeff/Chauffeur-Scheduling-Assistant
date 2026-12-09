@@ -8,6 +8,9 @@
     const mutate = fn => window.Alpine ? window.Alpine.mutateDom(fn) : fn();
     const allowed = view => typeof pwaIsAdult === 'function' && pwaIsAdult()
         && currentMemberRole() !== 'child' && typeof pwaAllowed === 'function' && pwaAllowed(view);
+    // My Day belongs to parents/adults even while its tab is hidden on home.
+    const personalDayAllowed = () => allowed('myday') || (typeof pwaIsAdult === 'function' && pwaIsAdult()
+        && ['parent', 'adult'].includes(currentMemberRole()));
 
     // A rebuild may replace its whole dated pane. Lend it back for that paint,
     // then borrow the fresh builder node, with its fresh original position.
@@ -217,13 +220,13 @@
     const DAY_SUMMARY_CAP = 4;
 
     function summaryDay(host, params) {
-        if (!allowed('myday') || typeof pwaRenderBrief !== 'function'
+        if (!personalDayAllowed() || typeof pwaRenderBrief !== 'function'
             || typeof pwaBriefSelectDate !== 'function' || typeof pwaAgendaRow !== 'function'
             || typeof pwaRowsFromDom !== 'function' || !document.getElementById('myday-content')) return null;
         const date = dateOf(params.date);
         const isToday = date === todayStr();
         const owner = selectedMemberId;
-        const result = prepare('myday', () => pwaBriefSelectDate(date));
+        const result = prepare('myday', () => pwaBriefSelectDate(date, {forCard:true}));
         const wrap = document.createElement('section');
         wrap.className = 'ah-summary ah-summary-day';
         wrap.dataset.date = date;
@@ -373,12 +376,7 @@
     }
 
     function summaryDays(host, params, full = false) {
-        // On Argyle home, this can run before applyRoleTabs unhides My Day.
-        // Parents/adults always have My Day under that same role rule; a
-        // hidden tab during startup must not prevent their range read.
-        const personalDay = typeof pwaIsAdult === 'function' && pwaIsAdult()
-            && ['parent', 'adult'].includes(currentMemberRole());
-        if ((!allowed('myday') && !personalDay) || typeof pwaAgendaRow !== 'function') {
+        if (!personalDayAllowed() || typeof pwaAgendaRow !== 'function') {
             const line = document.createElement('p');
             line.className = 'ah-summary-empty';
             line.textContent = 'Open My Day to see these days.';
@@ -531,16 +529,11 @@
         const owner = selectedMemberId;
         const keepingUp = typeof isKeepingUpAdult === 'function' && isKeepingUpAdult();
         const hasDates = typeof currentDates !== 'undefined' && Array.isArray(currentDates) && currentDates.length > 0;
-        const reachable = !hasDates || currentDates.includes(date) || !!selectedDriverId || keepingUp;
-        if (!reachable) return null;
-
         let result = null;
-        if (hasDates && !currentDates.includes(date) && typeof pwaBriefSelectDate === 'function') {
-            result = prepare('family', () => {
-                const selected = pwaBriefSelectDate(date);
-                if (typeof pwaRefreshPlan === 'function') pwaRefreshPlan();
-                return selected;
-            });
+        if (hasDates && !currentDates.includes(date)) {
+            if (typeof pwaBriefEnsureDate !== 'function') return null;
+            // Read the missing date without selecting it in Plan or My Day.
+            result = pwaBriefEnsureDate(date, {forCard:true});
         }
 
         const wrap = document.createElement('section');
@@ -1101,11 +1094,11 @@
     }
 
     function mountBrief(id, host, params) {
-        if (!allowed('myday') || typeof pwaRenderBrief !== 'function'
+        if (!personalDayAllowed() || typeof pwaRenderBrief !== 'function'
             || typeof pwaBriefSelectDate !== 'function' || !document.getElementById('myday-content')) return null;
         const date = id === 'day' ? dateOf(params.date) : todayStr();
         const selector = {next_thing:'.pwa-hero', needs_you:'.pwa-brief-needs', day:'.pwa-brief-schedule'}[id];
-        const result = prepare('myday', () => pwaBriefSelectDate(date));
+        const result = prepare('myday', () => pwaBriefSelectDate(date, {forCard:true}));
         const find = () => {
             const day = document.querySelector('#myday-content .pwa-brief-schedule');
             // The full day follows the builder's date selection. Next thing

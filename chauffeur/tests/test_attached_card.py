@@ -56,12 +56,12 @@ class AttachedCardTests(unittest.TestCase):
     def test_built_reads_through_router(self):
         expected = {
             'get_weather': ('Weather', {'type': 'facts', 'rows': [
-                {'label': 'Conditions', 'value': 'sunny'}, {'label': 'High', 'value': '70'},
-                {'label': 'Low', 'value': '0'}, {'label': 'Rain chance', 'value': '0%'}]}),
+                {'label': 'Conditions', 'value': 'Sunny'}, {'label': 'High', 'value': '70°'},
+                {'label': 'Low', 'value': '0°'}, {'label': 'Rain chance', 'value': '0%'}]}),
             'get_week_dinners': ("This week's dinners", {'type': 'times', 'rows': [
-                {'time': 'Thursday', 'title': 'Soup, Bread'}]}),
+                {'time': 'Thu 10 Dec', 'title': 'Soup, Bread'}]}),
             'search_places': ('Places', {'type': 'list', 'items': [
-                {'text': 'Invented Pizza (1250 m)'}, {'text': 'Invented Cafe'}]}),
+                {'text': 'Invented Pizza (0.8 mi)'}, {'text': 'Invented Cafe'}]}),
             'get_household_status': ('Household', {'type': 'facts', 'rows': [
                 {'label': 'Quiet day (Test adult)', 'value': 'Give space. Rest this afternoon'}]}),
         }
@@ -117,9 +117,67 @@ class AttachedCardTests(unittest.TestCase):
     def test_weather_omits_missing_values_and_does_not_call_forecast_now(self):
         today = datetime.date.today().isoformat()
         card = self.run_read({'days': [{'date': today, 'high': 0}]}, name='get_weather', args={})['card']
-        self.assertEqual(card['parts'][0]['rows'], [{'label': 'High', 'value': '0'}])
+        self.assertEqual(card['parts'][0]['rows'], [{'label': 'High', 'value': '0°'}])
         for day in ({'date': today}, {'date': '2099-01-01', 'high': 70}):
             self.assertIsNone(self.run_read({'days': [day]}, name='get_weather', args={})['card'])
+
+    def test_place_distance_is_measured_positive_miles_only(self):
+        for distance, suffix in [(None, ''), (0, ''), (-1, ''), (True, ''), (False, ''),
+                                 ('1234', ''), ({}, ''), (float('nan'), ''), (float('inf'), ''),
+                                 (100, ' (<0.1 mi)'), (1234.5678, ' (0.8 mi)'),
+                                 (3.4 * 1609.344, ' (3.4 mi)'), (12 * 1609.344, ' (12 mi)')]:
+            with self.subTest(distance=distance):
+                card = self.run_read({'results': [{'name': 'Demo place', 'distance_meters': distance}]},
+                                     name='search_places', args={})['card']
+                self.assertEqual(card['parts'][0]['items'], [{'text': 'Demo place' + suffix}])
+
+    def test_weather_condition_words_shared_with_text(self):
+        from services import ha_api
+        today = datetime.date.today().isoformat()
+        for code, words in [('partlycloudy', 'partly cloudy'), ('clear-night', 'clear'),
+                            ('new-code', 'new code')]:
+            with self.subTest(code=code), patch.object(ha_api, 'get_weather_forecast', return_value=[{
+                    'datetime': today, 'condition': code, 'temperature': 70, 'templow': 0,
+                    'precipitation_probability': 25}]):
+                result = tools.get_weather()
+                self.assertEqual(result['message'], f'Today: {words} (25%), 70/0.')
+                card = self.run_read(result, name='get_weather', args={})['card']
+                self.assertEqual(card['parts'][0]['rows'][0]['value'], words[0].upper() + words[1:])
+
+    def test_long_dinner_windows_have_distinct_dates_and_honest_title(self):
+        start = datetime.date(2026, 12, 10)
+        days = [{'date': (start + datetime.timedelta(days=i)).isoformat(),
+                 'weekday': (start + datetime.timedelta(days=i)).strftime('%A'),
+                 'dishes': [{'name': 'Soup'}]} for i in range(14)]
+        card = self.run_read({'days': days[:10]}, name='get_week_dinners', args={})['card']
+        labels = [r['time'] for r in card['parts'][0]['rows']]
+        self.assertEqual((labels[0], labels[7]), ('Thu 10 Dec', 'Thu 17 Dec'))
+        card = self.run_read({'days': days}, name='get_week_dinners', args={})['card']
+        self.assertEqual(card['header']['title'], 'Next 12 dinners')
+        self.assertEqual(len(card['parts'][0]['rows']), 12)
+        for date in (None, 'invalid'):
+            card = self.run_read({'days': [{'date': date, 'weekday': 'Thursday',
+                'dishes': [{'name': 'Soup'}]}]}, name='get_week_dinners', args={})['card']
+            self.assertEqual(card['parts'][0]['rows'][0]['time'], 'Thursday')
+
+    def test_household_label_preserves_member_suffix(self):
+        from services import built_cards
+        card = self.run_read({'statuses': [{'name': 'N' * 100, 'member_name': 'Demo adult',
+            'need_label': 'Rest'}]}, name='get_household_status', args={})['card']
+        label = card['parts'][0]['rows'][0]['label']
+        self.assertEqual(len(label), built_cards.LIMITS['label'])
+        self.assertTrue(label.endswith(' (Demo adult)'))
+
+    def test_ordinary_built_refusals_log_at_debug(self):
+        from services import attached_cards
+        for results in ({'get_weather:{}': {'status': 'error'}},
+                        {'get_weather:{}': self.built_reads()['get_weather'], 'list_chores:{}': {}},
+                        {'list_chores:{}': {}, 'get_weather:{}': self.built_reads()['get_weather']}):
+            with self.assertLogs(attached_cards.__name__, level='DEBUG') as logs:
+                self.assertIsNone(attached_cards.from_results(results, self.actor))
+            self.assertTrue(all(record.levelname == 'DEBUG' for record in logs.records))
+        with self.assertLogs(attached_cards.__name__, level='WARNING'):
+            self.assertIsNone(attached_cards.from_results({'get_weather:{}': {'days': []}}, self.actor))
 
     def test_built_read_last_call_and_earlier_empty_refusal(self):
         from services import attached_cards

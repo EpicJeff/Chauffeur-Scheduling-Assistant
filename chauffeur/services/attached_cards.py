@@ -1,6 +1,7 @@
 """Conservative answer cards from one successful kind of read."""
 import json
 import logging
+import math
 from datetime import date
 from services import app_cards, built_cards, rich_parts
 
@@ -137,6 +138,7 @@ def _built(title, part, viewer):
 
 
 def _weather(args, result, viewer):
+    from services.agent_tools_v2 import weather_condition_words
     # The read returns daily forecasts, not a current temperature or units.
     today = next((day for day in _rows(result, 'days') if day.get('date') == date.today().isoformat()), {})
     rows = []
@@ -144,7 +146,12 @@ def _weather(args, result, viewer):
                          ('precipitation', 'Rain chance')):
         value = _trim(today.get(field), 'value')
         if value:
-            if field == 'precipitation':
+            if field == 'condition':
+                value = weather_condition_words(value)
+                value = _trim(value[:1].upper() + value[1:], 'value')
+            elif field in ('high', 'low'):
+                value = _trim(value + '°', 'value')
+            elif field == 'precipitation':
                 value = _trim(value + '%', 'value')
             rows.append({'label': _trim(label, 'label'), 'value': value})
     return _built('Weather', {'type': 'facts', 'rows': rows}, viewer)
@@ -155,10 +162,17 @@ def _week_dinners(args, result, viewer):
     for day in _rows(result, 'days'):
         names = [_trim(d.get('short_name') or d.get('name'), 'text') for d in _rows(day, 'dishes')]
         title = _trim(', '.join(n for n in names if n), 'text')
-        label = _trim(day.get('weekday') or day.get('date'), 'time')
+        try:
+            dinner_date = date.fromisoformat(day.get('date') or '')
+            label = f"{dinner_date:%a} {dinner_date.day} {dinner_date:%b}"
+        except (ValueError, TypeError):
+            label = day.get('weekday')
+        label = _trim(label, 'time')
         if title and label:
             rows.append({'time': label, 'title': title})
-    return _built("This week's dinners", {'type': 'times', 'rows': rows[:built_cards.MAX_ROWS]}, viewer)
+    shown = rows[:built_cards.MAX_ROWS]
+    title = f'Next {len(shown)} dinners' if len(rows) > len(shown) else "This week's dinners"
+    return _built(title, {'type': 'times', 'rows': shown}, viewer)
 
 
 def _places(args, result, viewer):
@@ -167,9 +181,12 @@ def _places(args, result, viewer):
         text = _trim(place.get('name'), 'text')
         if not text:
             continue
-        distance = _trim(place.get('distance_meters'), 'text')
-        if distance:
-            text = _trim(f'{text} ({distance} m)', 'text')
+        distance = place.get('distance_meters')
+        if (isinstance(distance, (int, float)) and not isinstance(distance, bool)
+                and math.isfinite(distance) and distance > 0):
+            miles = distance / 1609.344
+            distance = '<0.1 mi' if miles < 0.1 else f'{miles:.1f} mi' if miles < 10 else f'{miles:.0f} mi'
+            text = _trim(f'{text} ({distance})', 'text')
         items.append({'text': text})
         if len(items) == 5:
             break
@@ -182,7 +199,9 @@ def _household(args, result, viewer):
         label = _trim(status.get('name'), 'label')
         member = _trim(status.get('member_name'), 'label')
         if member:
-            label = _trim(f'{label} ({member})', 'label')
+            member = member[:built_cards.LIMITS['label'] - 3]
+            suffix = f' ({member})'
+            label = label[:built_cards.LIMITS['label'] - len(suffix)] + suffix
         value = _trim('. '.join(v for v in (
             _trim(status.get('need_label'), 'value'), _trim(status.get('note'), 'value')) if v), 'value')
         if label and value:
@@ -212,8 +231,10 @@ def from_results(results, viewer):
         if (tool not in APP_CARD_READS and tool not in BUILT_READS or name not in (None, tool)
                 or not isinstance(result, dict) or result.get('error')
                 or result.get('status', 'success') != 'success'):
-            if tool in BUILT_READS:
-                _log.warning('Attached built card refused (tool=%s)', tool)
+            built_tool = next((sig.partition(':')[0] for sig in results
+                               if sig.partition(':')[0] in BUILT_READS), None)
+            if built_tool:
+                _log.debug('Attached built card refused (tool=%s)', built_tool)
             return None
         name = tool
         last = arguments, result

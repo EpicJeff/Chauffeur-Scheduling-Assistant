@@ -11357,7 +11357,7 @@
             return target;
         }
 
-        async function fetchMoreDays(direction) {
+        async function fetchMoreDays(direction, {forCard = false} = {}) {
             const btnPrev = document.getElementById('btn-prev-day');
             const btnNext = document.getElementById('btn-next-day');
             btnPrev.disabled = true;
@@ -11413,7 +11413,10 @@
                     mergeScheduleInto(scheduleData, data, true);
                     pagedSchedule = mergeScheduleInto(pagedSchedule || {}, data, true);
 
-                    buildTimeline();
+                    // A card may read Plan from home/Messages with no driver.
+                    // Only the synchronous builder needs Plan's view context.
+                    if (forCard) pwaBriefPaintContext(true, () => buildTimeline(), 'family');
+                    else buildTimeline();
 
                     // Restore scroll position
                     const container = document.getElementById('days-container');

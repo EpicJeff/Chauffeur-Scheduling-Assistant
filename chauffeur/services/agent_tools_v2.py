@@ -90,6 +90,15 @@ def get_travel_time(origin: str = '', destination: str = '') -> Dict[str, Any]:
             "travel_mins": mins,
             "message": f"About {mins} min from {'home' if from_home else origin} to {destination}, without traffic."}
 
+def weather_condition_words(condition):
+    """Use the same HA condition wording in spoken answers and cards."""
+    return {'partlycloudy': 'partly cloudy', 'clear-night': 'clear',
+            'rainy': 'rain likely', 'pouring': 'heavy rain',
+            'snowy': 'snow', 'snowy-rainy': 'snow and rain',
+            'lightning-rainy': 'thunderstorms', 'windy-variant': 'windy and cloudy',
+            'exceptional': 'unusual weather'}.get(condition, (condition or '').replace('-', ' '))
+
+
 def get_weather(days: int = 7) -> Dict[str, Any]:
     """Read HA's daily forecast; an unavailable or malformed feed stays harmless."""
     unavailable = {"status": "error", "message": "I can't see a weather forecast right now."}
@@ -121,11 +130,7 @@ def get_weather(days: int = 7) -> Dict[str, Any]:
         lines = []
         for day in upcoming:
             label = 'Today' if day['date'] == today.isoformat() else day['weekday']
-            condition = {'partlycloudy': 'partly cloudy', 'clear-night': 'clear',
-                         'rainy': 'rain likely', 'pouring': 'heavy rain',
-                         'snowy': 'snow', 'snowy-rainy': 'snow and rain',
-                         'lightning-rainy': 'thunderstorms', 'windy-variant': 'windy and cloudy',
-                         'exceptional': 'unusual weather'}.get(day['condition'], day['condition'])
+            condition = weather_condition_words(day['condition'])
             condition = condition or 'condition unavailable'
             if day['precipitation'] is not None and day['precipitation'] != 0:
                 condition += f" ({day['precipitation']}%)"

@@ -257,11 +257,12 @@ console.log('projects card regressions passed');
     def test_compact_review_regressions(self):
         template = (ROOT / 'templates/app.html').read_text(encoding='utf-8')
         routine = function_body(template, 'renderRoutineSection')
+        pager = function_body(template, 'fetchMoreDays')
         prefix = SUMMARY_HARNESS[:SUMMARY_HARNESS.index('  // All 4 cards')]
         for name, body in SUMMARY_REVIEW_CASES.items():
             with self.subTest(finding=name), tempfile.TemporaryDirectory(prefix='summary_review_') as scratch:
                 script = Path(scratch, 'probe.js')
-                script.write_text(prefix + '\nw.eval(' + json.dumps(routine) + ');\n' + body
+                script.write_text(prefix + '\nw.eval(' + json.dumps(routine + '\n' + pager) + ');\n' + body
                                   + '\ndom.window.close();\n}\nrun().catch(e=>{console.error(e);process.exit(1);});', encoding='utf-8')
                 result = subprocess.run(['node', str(script), str(ROOT / 'static')],
                                         cwd=scratch, capture_output=True, text=True, encoding='utf-8', timeout=30)
@@ -1301,6 +1302,93 @@ run().catch(err => { console.error(err); process.exitCode = 1; });
 
 
 SUMMARY_REVIEW_CASES = {
+    'hidden_myday_parent_card_surfaces': r"""
+const tab = d.createElement('button'); tab.id='tab-myday'; tab.style.display='none'; d.body.append(tab);
+w.pwaAllowed = view => view !== 'myday';
+w.currentView='messages'; w.setView=()=>{};
+w.pwaBriefSelectDate=async()=>{};
+d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-08"><div class="pwa-brief-day"><div data-kind="event" data-title="Today appointment" data-start="2026-12-08T15:00:00" data-end="2026-12-08T16:00:00"></div></div></section><article class="pwa-hero">Next appointment</article><section class="pwa-brief-needs">Needs attention</section>';
+for (const adultRole of ['parent','adult']) {
+  role=adultRole;
+  let undo=w.PwaCards.summary('day',host,{date:'today'});
+  assert.equal(typeof undo,'function','hidden tab must not refuse adult day summary');
+  await settle(); assert(host.textContent.includes('Today appointment')); undo();
+  for (const [id,selector] of [['day','.pwa-brief-schedule'],['next_thing','.pwa-hero'],['needs_you','.pwa-brief-needs']]) {
+    undo=w.PwaCards.mount(id,host,{date:'today'});
+    assert.equal(typeof undo,'function',id); await settle();
+    assert(host.querySelector(selector),id+' must mount with hidden My Day tab');undo();
+  }
+}
+role='child';
+assert.equal(w.PwaCards.summary('day',host,{date:'today'}),null);
+for (const id of ['day','next_thing','needs_you']) assert.equal(w.PwaCards.mount(id,host,{}),null,id);
+assert.equal(tab.style.display,'none','card reads must not unhide the tab');
+""",
+    'dated_day_reads_and_paints_off_myday': r"""
+w.pwaAllowed = view => view !== 'myday'; w.currentView='messages'; w.setView=()=>{};
+w.selectedDriverId=null; w.isKeepingUpAdult=()=>false;
+w._mydayLocalDate=offset=>'2026-12-'+String(8+offset).padStart(2,'0');
+w.eval('var datedTimelineDays = new Map(), mydaySlideDir = 0;');
+const container=d.createElement('div'); container.id='myday-container'; d.body.append(container);
+container.append(d.getElementById('myday-content'));
+w.updateMyDayLabel=()=>{};w.buildTimeline=()=>{};w.timelineInitialized=false;
+w.buildDatedPracticeParts=async()=>({list:[],commitmentsById:{}});
+w.pwaBriefWeather=async()=>null;
+for (const name of ['fetchRequests','fetchChores','fetchProposals','fetchMind','fetchHouseThreads']) w[name]=async()=>{};
+w.householdTasksAllowed=()=>false; w.scheduleData={};
+w.fetch=async url=>{fetchedUrls.push(url); return {ok:true,json:async()=>({title:'Requested date appointment'})};};
+// Keep the real dated reader, brief painter and summary; stub unrelated chrome.
+w.pwaBriefHeader=()=>'';w.myDayProgramItems=()=>({timed:[],rest:''});
+for (const name of ['renderRoutineSection','renderDueSoonSection','renderStatusBanner','pwaBriefSentence']) w[name]=()=>'';
+w.pwaNeedsYouInputs=w.pwaBriefFacts=()=>({});w.pwaNeedsYou=()=>[];
+w.pwaRefreshBriefSheet=()=>{};w.kidCan=()=>false;w.myRequests={mine:[]};
+w.myDayTimelineHtml=data=>`<div data-kind="event" data-title="${data.title}" data-start="2026-12-10T15:00:00" data-end="2026-12-10T16:00:00"></div>`;
+const undo=w.PwaCards.summary('day',host,{date:'2026-12-10'});
+assert.equal(typeof undo,'function'); await settle(); await settle();
+assert(fetchedUrls.includes('ingress/api/members/avery/day?date=2026-12-10'),fetchedUrls);
+assert(host.textContent.includes('Requested date appointment'),host.textContent);
+assert.equal(host.querySelector('[role=status]'),null);
+assert.equal(w.currentView,'messages'); undo();
+""",
+    'plan_date_card_read_without_driver_preserves_selection': r"""
+w.selectedDriverId=null;w.isKeepingUpAdult=()=>false;w.currentView='messages';
+w.currentDates=['2026-12-08'];w.activeDateIndex=0;
+w.mydayOffset=0;w.globalStartDate=new Date('2026-12-08T00:00:00');
+w.globalDaysToShow=1;w.pagedSchedule=null;
+d.getElementById('days-container').scrollTo=()=>{};
+for (const id of ['btn-prev-day','btn-next-day','current-day-label']) {const el=d.createElement('button');el.id=id;d.body.append(el);}
+w.updateHeaderDate=()=>{};
+const anchor=w.globalStartDate;
+w.scheduleData={drivers:[{id:'driver',name:'Demo Driver'}],passengers:[],events:[],assignments:{},initial_edges:{}};
+let reads=0;
+w.mergeScheduleInto=(target,source)=>Object.assign(target,source);
+w.buildTimeline=()=>{
+  // Match buildTimelineContent's guard: no driver needs the family view.
+  assert.equal(w.currentView,'family','the real pager must rebuild in Plan mode');
+  w.currentDates=Array.from({length:w.globalDaysToShow},(_,i)=>'2026-12-'+String(8+i).padStart(2,'0'));
+};
+w.fetch=async url=>{
+  reads++;assert(String(url).includes('api/schedule?start_date='));
+  const data=reads===2?{
+    events:[{id:'future',title:'Future class',start:'2026-12-10T15:00:00',end:'2026-12-10T16:00:00',location:'Demo studio'}],
+    assignments:{future:'driver'},
+    initial_edges:{driver:{future:{legs:[{depart:'2026-12-10T14:45:00',mins:15,from:'home',to:'event'}]}}}
+  }:{};
+  return {ok:reads<=2,json:async()=>data}; // A later page cannot be reached.
+};
+let empty=0;host.addEventListener('pwa-card-empty',()=>empty++);
+let undo=w.PwaCards.summary('plan_day',host,{date:'2026-12-10'});
+assert.equal(typeof undo,'function','parent without a driver may read future Plan');
+await settle();await settle();
+assert.equal(reads,2);assert.equal(empty,0);assert(host.querySelector('.ah-drive-row'),host.textContent);
+assert(host.textContent.includes('Demo studio'),host.textContent);
+assert.equal(w.currentDates[w.activeDateIndex],'2026-12-08');assert.equal(w.globalStartDate,anchor);
+assert.equal(w.mydayOffset,0);assert.equal(w.currentView,'messages');undo();
+undo=w.PwaCards.summary('plan_day',host,{date:'2026-12-20'});
+assert.equal(typeof undo,'function');await settle();await settle();
+assert.equal(empty,1,'exhausted fetch must request fallback');
+assert.equal(w.currentDates[w.activeDateIndex],'2026-12-08');undo();
+""",
     'dated_routines': r"""
 let toggles = 0;
 w.toggleRoutine = () => { toggles++; };

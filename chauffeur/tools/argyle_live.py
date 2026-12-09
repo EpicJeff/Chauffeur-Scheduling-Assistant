@@ -240,6 +240,7 @@ ANSWER_READY = '''s => {
 
 
 def capture(base, identity, row, payload, out, browser):
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
     from tools import demo_capture as demo
 
     # prepare() freezes a demo household clock and installs demo credentials;
@@ -288,6 +289,18 @@ def capture(base, identity, row, payload, out, browser):
                     && [...document.querySelectorAll('#pwa-home img')].every(i => i.complete);
             }''')
             demo._settle(page)
+            stage = 'wait-card'
+            try:
+                page.wait_for_function('''() => !document.querySelector(
+                    '#pwa-home .ah-card-host [role=status]')''', timeout=15000)
+            except PlaywrightTimeoutError:
+                row['warnings'].append('card still loading')
+            if (payload['reply'].get('card') or {}).get('kind') == 'app_card':
+                fallback = page.locator('#pwa-home .ah-card-host .ah-fallback-card').count() > 0
+                row['got']['fallback'] = fallback
+                if fallback:
+                    row['result'] = 'fail'
+                    row['reason'] = '\n'.join(filter(None, [row['reason'], 'card fell back to Open in the app']))
             filename = row['id'] + '.png'
             stage = 'screenshot'
             page.screenshot(path=str(out / filename), full_page=False, animations='disabled')
