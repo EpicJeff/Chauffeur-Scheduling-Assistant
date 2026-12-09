@@ -254,12 +254,12 @@ def run():
             assert page.locator('#pwa-home .ah-asked-faint').is_visible(), 'asked faint text missing'
             assert page.locator('#pwa-home .ah-asked-faint').inner_text().strip() == 'my day'
             assert page.locator('#pwa-home .ah-card-host').is_visible()
-            page.wait_for_selector('#pwa-home .ah-card-host .pwa-brief-schedule', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-card-host .ah-summary-day', timeout=10000)
             assert not page.locator('#pwa-home .ah-card-host .ah-fallback-card').count()
-            assert not page.locator('#myday-content .pwa-brief-schedule').count()
-            # A real refresh repaints the adopted day and keeps just one copy.
+            assert page.locator('#myday-content .pwa-brief-schedule').count() == 1
+            # A real refresh updates the day summary and keeps just one schedule copy.
             page.evaluate('pwaRenderBrief(true)')
-            page.wait_for_selector('#pwa-home .ah-card-host .pwa-brief-day', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-card-host .ah-summary-day .pwa-agenda-row', timeout=10000)
             assert page.locator('.pwa-brief-schedule').count() == 1
             assert_skin(page, '#pwa-home', 'argyle-home-myday-light')
             shot(output, 'argyle-home-myday-light.png', page)
@@ -270,31 +270,31 @@ def run():
             page.evaluate("applyTheme('light')")
             page.wait_for_timeout(120)
 
-            # Summary clip: real labelled expand button (>=44px) opens sheet via keyboard Enter/Space,
-            # returns focus on Escape/x, and live brief refreshes land in the open sheet.
-            page.wait_for_function("document.querySelector('#pwa-home .ah-card-host')?.classList.contains('is-clipped')", timeout=5000)
+            # Summary card is never clipped; Show all button (>=44px) mounts full surface in sheet via Enter/Space,
+            # returns focus and summary on Escape/x, and live brief refreshes land in the open sheet.
+            assert not page.evaluate("document.querySelector('#pwa-home .ah-card-host')?.classList.contains('is-clipped')"), 'summary host should not be clipped'
             a_expand = page.locator('#pwa-home .ah-answer-card-frame .ah-card-expand')
-            assert a_expand.is_visible(), 'clipped answer card expand button not visible'
+            assert a_expand.is_visible(), 'summary Show all button not visible'
             assert a_expand.get_attribute('aria-label') == 'Show all of Your day', a_expand.get_attribute('aria-label')
             a_expand_box = a_expand.bounding_box()
             assert a_expand_box and round(a_expand_box['width']) >= 44 and round(a_expand_box['height']) >= 44, a_expand_box
             for theme in ('light', 'dark'):
                 page.evaluate('applyTheme(' + json.dumps(theme) + ')')
                 page.wait_for_timeout(100)
-                assert_skin(page, '#pwa-home', 'argyle-home-clipped-expand-' + theme)
-                shot(output, f'argyle-home-clipped-expand-{theme}.png', page)
+                assert_skin(page, '#pwa-home', 'argyle-home-summary-expand-' + theme)
+                shot(output, f'argyle-home-summary-expand-{theme}.png', page)
             page.evaluate("applyTheme('light')")
             page.wait_for_timeout(100)
 
-            page.evaluate("window.__t15DayNode = document.querySelector('#pwa-home .ah-card-host .pwa-brief-schedule')")
             a_expand.focus()
             page.keyboard.press('Enter')
             page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='visible', timeout=5000)
-            assert page.evaluate("document.querySelector('#pwa-home .ah-sheet-body .pwa-brief-schedule') === window.__t15DayNode"), 'keyboard Enter sheet did not move the same mounted node'
+            page.wait_for_selector('#pwa-home .ah-sheet-body .pwa-brief-schedule', timeout=5000)
             assert not page.locator('#pwa-home .ah-sheet-why').is_visible(), 'answer sheet should not show greeting why line'
             page.keyboard.press('Escape')
             page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='hidden', timeout=5000)
-            assert page.evaluate("document.querySelector('#pwa-home .ah-card-host .pwa-brief-schedule') === window.__t15DayNode"), 'Escape did not return the same node'
+            assert page.locator('#pwa-home .ah-card-host .ah-summary-day').is_visible(), 'Escape did not restore day summary'
+            assert page.locator('#myday-content .pwa-brief-schedule').count() == 1, 'Escape did not return full day to My Day'
             assert page.evaluate("document.activeElement === document.querySelector('#pwa-home .ah-answer-card-frame .ah-card-expand')"), 'Escape did not return focus to answer expand button'
 
             # Space opens sheet too; live pwaRenderBrief(true) refreshes inside the open sheet
@@ -314,14 +314,13 @@ def run():
             page.wait_for_timeout(100)
             page.locator('#pwa-home .ah-sheet-close').click()
             page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='hidden', timeout=5000)
-            assert page.locator('#pwa-home .ah-card-host .pwa-brief-schedule .pwa-brief-day').is_visible(), 'refreshed day did not return to summary host on close'
+            assert page.locator('#pwa-home .ah-card-host .ah-summary-day').is_visible(), 'refreshed day summary did not return on close'
             assert page.evaluate("document.activeElement === document.querySelector('#pwa-home .ah-answer-card-frame .ah-card-expand')"), 'Close button did not return focus to answer expand button'
 
-            # Tap-anywhere on non-interactive heading still opens bottom sheet holding the SAME node; x returns it
-            page.evaluate("window.__t15DayNode = document.querySelector('#pwa-home .ah-card-host .pwa-brief-schedule')")
-            page.locator('#pwa-home .ah-card-host .pwa-brief-schedule h3').click()
+            # Tap-anywhere on non-interactive summary heading opens bottom sheet with full day; x returns summary
+            page.locator('#pwa-home .ah-card-host .ah-summary-day .ah-summary-head').click()
             page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='visible', timeout=5000)
-            assert page.evaluate("document.querySelector('#pwa-home .ah-sheet-body .pwa-brief-schedule') === window.__t15DayNode"), 'sheet did not move the same mounted node'
+            page.wait_for_selector('#pwa-home .ah-sheet-body .pwa-brief-schedule', timeout=5000)
             # Day sheet repeats "Your day": title stays for screen readers (focused, sr-only) and x stays visible
             day_sheet_title = page.evaluate("""() => {
                 const t = document.querySelector('#pwa-home .ah-sheet-title');
@@ -345,7 +344,7 @@ def run():
             page.wait_for_timeout(100)
             page.locator('#pwa-home .ah-sheet-close').click()
             page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='hidden', timeout=5000)
-            assert page.evaluate("document.querySelector('#pwa-home .ah-card-host .pwa-brief-schedule') === window.__t15DayNode"), 'sheet close did not return the same node'
+            assert page.locator('#pwa-home .ah-card-host .ah-summary-day').is_visible(), 'sheet close did not restore day summary'
 
             # 4. Full app via App icon button and Back returns to Argyle home
             page.locator('#pwa-home .ah-fullapp-btn').click()
@@ -405,10 +404,10 @@ def run():
             page.evaluate("applyTheme('light')")
             page.wait_for_timeout(100)
             page.locator('#pwa-home .ah-chip[data-ask="Chores"]').click()
-            page.wait_for_selector('#pwa-home #chores-content', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-summary-chores', timeout=10000)
             page.wait_for_selector('#pwa-home .ah-tray', state='hidden', timeout=5000)
             assert page.locator('#chores-content').count() == 1
-            assert page.locator('#pwa-home #chores-content [data-chore-group]').count() > 0
+            assert page.locator('#pwa-home .ah-summary-chores .pwa-seg').count() == 0, 'chores summary should have no tabs'
             assert not page.locator('#pwa-home .ah-card-host .ah-fallback-card').count()
             assert_skin(page, '#pwa-home', 'argyle-home-chores-light')
             shot(output, 'argyle-home-chores-light.png', page)
@@ -640,7 +639,7 @@ def run():
             page.locator('#pwa-home .ah-input').focus()
             page.wait_for_selector('#pwa-home .ah-chip[data-ask="Chores"]', state='visible', timeout=5000)
             page.locator('#pwa-home .ah-chip[data-ask="Chores"]').click()
-            page.wait_for_selector('#pwa-home #chores-content', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-summary-chores', timeout=10000)
             assert not page.locator('#pwa-home .ah-about').is_visible(), 'legacy About bar should stay hidden'
             assert page.locator('#pwa-home .ah-input').get_attribute('placeholder') == 'Ask about chores…'
             clear_btn = page.locator('#pwa-home .ah-about-clear')
@@ -741,7 +740,7 @@ def run():
             # 8. Notification landing: /app?card=day&card_date=<today> with Argyle home on -> card up, URL stripped
             page.goto(served.url(f'app?card=day&card_date={DAY}&keep=1#notif'), wait_until='domcontentloaded')
             page.wait_for_selector('#pwa-home[data-mode="answer"]', state='visible', timeout=10000)
-            page.wait_for_selector('#pwa-home .ah-card-host .pwa-brief-schedule', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-card-host .ah-summary-day', timeout=10000)
             assert (page.locator('#pwa-home .ah-beat-label').text_content() or '').strip() == 'From a notification'
             assert not page.locator('#pwa-home .ah-beat-label').is_visible()
             assert page.locator('#pwa-home .ah-about-clear').is_visible()
@@ -780,7 +779,7 @@ def run():
                     };
                     return {
                         card: rect('#pwa-home .ah-view-answer .ah-card-host'),
-                        chores: rect('#pwa-home .ah-card-host #chores-content'),
+                        chores: rect('#pwa-home .ah-card-host .ah-summary-chores'),
                         beat: rect('#pwa-home .ah-beat-text'),
                         asked: rect('#pwa-home .ah-asked-faint'),
                     };
@@ -833,7 +832,7 @@ def run():
 
             # Wait for the card reply BEFORE the automatic conversation-mode follow-up listen starts
             page.wait_for_selector('#pwa-home[data-mode="answer"]', state='visible', timeout=10000)
-            page.wait_for_selector('#pwa-home .ah-card-host #chores-content', state='visible', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-card-host .ah-summary-chores', state='visible', timeout=10000)
             page.wait_for_function(
                 "() => (document.querySelector('#pwa-home .ah-beat-text')?.textContent || '').trim() === 'Here are your chores.'"
                 " && (document.querySelector('#pwa-home .ah-asked-faint')?.textContent || '').trim() === 'Show my chores'",
@@ -869,7 +868,7 @@ def run():
             assert voice_log['starts'] == 2 and voice_log['speeches'] == 1, voice_log
             assert page.evaluate("document.getElementById('pwa-home').dataset.mode") == 'answer'
             assert not page.locator('#pwa-home .ah-view-listening').is_visible()
-            assert page.locator('#pwa-home .ah-card-host #chores-content').is_visible()
+            assert page.locator('#pwa-home .ah-card-host .ah-summary-chores').is_visible()
             assert page.locator('#pwa-home .ah-inline-listen-status').inner_text().strip() == 'Listening…'
             assert page.locator('#pwa-home .ah-asked-faint').inner_text().strip() == 'Show my chores'
             for sel in ('#pwa-home .ah-inline-listen-cancel', '#pwa-home .ah-inline-listen-send'):
@@ -886,7 +885,7 @@ def run():
                 page.set_viewport_size(vp)
                 page.evaluate('applyTheme(' + json.dumps(theme) + ')')
                 page.wait_for_timeout(120)
-                assert page.locator('#pwa-home .ah-card-host #chores-content').is_visible()
+                assert page.locator('#pwa-home .ah-card-host .ah-summary-chores').is_visible()
                 assert page.locator('#pwa-home .ah-inline-listen').is_visible()
                 during_rects[(vp['width'], theme)] = _measure_answer_layout()
                 assert_skin(page, '#pwa-home', f'card-stays-listening-{vp["width"]}-{theme}')
@@ -899,7 +898,7 @@ def run():
             page.locator('#pwa-home .ah-inline-listen-cancel').click()
             page.wait_for_selector('#pwa-home .ah-inline-listen', state='hidden', timeout=5000)
             assert page.evaluate("document.getElementById('pwa-home').dataset.mode") == 'answer'
-            assert page.locator('#pwa-home .ah-card-host #chores-content').is_visible()
+            assert page.locator('#pwa-home .ah-card-host .ah-summary-chores').is_visible()
             assert page.locator('#pwa-home .ah-asked-faint').inner_text().strip() == 'Show my chores'
             assert voice_log['cancels'] >= 1, voice_log
 
@@ -912,7 +911,7 @@ def run():
                 page.set_viewport_size(vp)
                 page.evaluate('applyTheme(' + json.dumps(theme) + ')')
                 page.wait_for_timeout(120)
-                assert page.locator('#pwa-home .ah-card-host #chores-content').is_visible()
+                assert page.locator('#pwa-home .ah-card-host .ah-summary-chores').is_visible()
                 assert not page.locator('#pwa-home .ah-inline-listen').is_visible()
                 after_rects[(vp['width'], theme)] = _measure_answer_layout()
                 assert_skin(page, '#pwa-home', f'card-stays-after-cancel-{vp["width"]}-{theme}')

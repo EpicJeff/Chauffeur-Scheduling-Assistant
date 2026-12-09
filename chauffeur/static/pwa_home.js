@@ -18,6 +18,7 @@
         tasks: { title: 'Household tasks', icon: '☑️', view: 'chores', screen: 'tasks' },
         projects: { title: 'Projects', icon: '📋', view: 'chores', screen: 'projects' },
         rewards: { title: 'Rewards', icon: '🎁', view: 'chores', screen: 'rewards' },
+        meal: { title: 'Dinner', icon: '🍽️', view: 'meals' },
     };
 
     const CHIPS = [
@@ -56,6 +57,8 @@
     let inlineListening = false;
     let inlineHeardTranscript = false;
     let activeRestore = null;
+    let activeIsSummary = false;
+    let activeMountMeta = null;
     let activeCard = null;
     let contextCleared = false;
     let queryLanded = false;
@@ -130,6 +133,10 @@
             if (p.date && p.date !== 'today') return p.date;
             return 'Today';
         }
+        if (card === 'meal') {
+            if (p.date === 'tomorrow') return 'Dinner tomorrow';
+            return 'Dinner';
+        }
         if (card === 'chores' && p.segment === 'check') return 'Chores to check';
         if (card === 'chores' && p.segment === 'available') return 'Available chores';
         return cardMeta(card).title;
@@ -199,9 +206,23 @@
             return briefLine(rows, needs, clockOpts) || `Here's ${cardMeta(card).title.toLowerCase()}.`;
         }
         if (card === 'plan_day') {
-            return p.date === 'tomorrow' ? "Here's who's driving tomorrow." : "Here's who's driving today.";
+            if (p.date === 'tomorrow') return "Here's who's driving tomorrow.";
+            if (p.date && p.date !== 'today' && /^\d{4}-\d{2}-\d{2}$/.test(p.date) && typeof pwaWeekday === 'function') {
+                return `Here's who's driving ${pwaWeekday(p.date)}.`;
+            }
+            return "Here's who's driving today.";
         }
         if (card === 'day' && p.date === 'tomorrow') return "Here's tomorrow's schedule.";
+        if (card === 'day' && p.date && p.date !== 'today' && /^\d{4}-\d{2}-\d{2}$/.test(p.date) && typeof pwaWeekday === 'function') {
+            return `Here's ${pwaWeekday(p.date)}'s schedule.`;
+        }
+        if (card === 'meal') {
+            if (p.date === 'tomorrow') return "Here's tomorrow's dinner.";
+            if (p.date && p.date !== 'today' && /^\d{4}-\d{2}-\d{2}$/.test(p.date) && typeof pwaWeekday === 'function') {
+                return `Here's dinner for ${pwaWeekday(p.date)}.`;
+            }
+            return "Here's tonight's dinner.";
+        }
         if (card === 'chores') return p.segment === 'check' ? 'Chores waiting for your check.' : 'Here are your chores.';
         if (card === 'lists') return 'Here are your household lists.';
         if (card === 'tasks') return 'Here are your household tasks.';
@@ -211,9 +232,11 @@
     }
 
     function unmountCard() {
-        closeCardSheet({ skipHistory: false, restoreFocus: false });
+        closeCardSheet({ skipHistory: false, restoreFocus: false, remountSummary: false });
         const fn = activeRestore;
         activeRestore = null;
+        activeIsSummary = false;
+        activeMountMeta = null;
         if (typeof fn === 'function') {
             try { fn(); } catch (e) { console.error('PwaHome restore failed', e); }
         }
@@ -222,13 +245,13 @@
             const aHost = q('.ah-card-host');
             if (gHost) {
                 gHost.replaceChildren();
-                gHost.classList.remove('is-clipped', 'ah-host-framed');
-                syncCardExpandButton(gHost, false);
+                gHost.classList.remove('ah-host-framed');
+                syncCardExpandButton(gHost);
             }
             if (aHost) {
                 aHost.replaceChildren();
-                aHost.classList.remove('is-clipped', 'ah-host-framed');
-                syncCardExpandButton(aHost, false);
+                aHost.classList.remove('ah-host-framed');
+                syncCardExpandButton(aHost);
             }
         }
     }
@@ -263,21 +286,31 @@
         host.replaceChildren(wrap);
     }
 
-    function mountCatalogCard(host, card, params, explicitTitle, note) {
-        unmountCard();
+    function attachCatalogInto(host, card, params, explicitTitle, note, { preferSummary = true } = {}) {
         const empty = () => {
             unmountCard();
             renderFallbackCard(host, card, params, explicitTitle, note);
         };
         host.addEventListener('pwa-card-empty', empty);
         let restore = null;
-        if (window.PwaCards && typeof window.PwaCards.mount === 'function') {
+        let usedSummary = false;
+        if (preferSummary && window.PwaCards && typeof window.PwaCards.summary === 'function') {
+            try { restore = window.PwaCards.summary(card, host, params || {}); }
+            catch (e) { console.error('PwaHome summary failed', e); restore = null; }
+            if (typeof restore === 'function') usedSummary = true;
+        }
+        if (typeof restore !== 'function' && window.PwaCards && typeof window.PwaCards.mount === 'function') {
             try { restore = window.PwaCards.mount(card, host, params || {}); }
             catch (e) { console.error('PwaHome mount failed', e); restore = null; }
+            usedSummary = false;
         }
         if (typeof restore === 'function') {
+            activeIsSummary = usedSummary;
+            activeMountMeta = { host, card, params: params || {}, explicitTitle, note };
             activeRestore = () => {
                 host.removeEventListener('pwa-card-empty', empty);
+                activeIsSummary = false;
+                activeMountMeta = null;
                 restore();
             };
             return true;
@@ -287,6 +320,11 @@
         return false;
     }
 
+    function mountCatalogCard(host, card, params, explicitTitle, note) {
+        unmountCard();
+        return attachCatalogInto(host, card, params, explicitTitle, note, { preferSummary: true });
+    }
+
     function houseSegmentFor(card, params) {
         const seg = params && params.segment;
         if (card === 'chores' && seg === 'available') return 'open';
@@ -294,6 +332,10 @@
     }
 
     function openCardInApp(card, params) {
+        if (card === 'meal') {
+            window.location.assign(base() + 'meals?tab=meals');
+            return;
+        }
         const meta = cardMeta(card);
         const adult = typeof pwaIsAdult === 'function' ? pwaIsAdult() : currentMemberRole() !== 'child';
         openFullApp(!adult && card === 'projects' ? 'projects' : meta.view);
@@ -385,7 +427,7 @@
         root.style.setProperty('--ah-kb', nextVal);
         root.classList.toggle('ah-kb-open', kb > 0);
         scheduleScrollFades();
-        scheduleCardClip();
+        scheduleCardFrame();
     }
 
     function onVisualViewportChange() {
@@ -466,7 +508,7 @@
         const first = host && host.firstElementChild;
         if (!first) return false;
         if (first.id === 'action-sheet-content') return true;
-        return !first.matches('.ah-built-card, .pwa-hero, .ah-fallback-card, .ah-built-proposal-slot, .bg-gray-900, [data-study-eve]');
+        return !first.matches('.ah-built-card, .ah-summary-meal, .pwa-hero, .ah-fallback-card, .ah-built-proposal-slot, .bg-gray-900, [data-study-eve]');
     }
 
     function expandButtonFor(host) {
@@ -486,66 +528,68 @@
         return activeCard && activeCard.whyReason ? String(activeCard.whyReason).trim() : '';
     }
 
-    function syncCardExpandButton(host, clipped) {
+    function isSummaryHost(host) {
+        return !!(activeIsSummary && activeMountMeta && activeMountMeta.host === host);
+    }
+
+    function syncCardExpandButton(host) {
         const btn = expandButtonFor(host);
         if (!btn) return;
         const sheetOpenHere = !!(sheetState && sheetState.sourceHost === host);
         const hasContent = !!(host && !host.hidden && host.hasChildNodes());
         if (sheetOpenHere || !hasContent) {
             btn.hidden = true;
-            btn.classList.remove('is-at-fade');
+            btn.classList.remove('is-show-all');
             return;
         }
         const whyReason = greetingCardWhyReason(host);
-        if (clipped) {
+        if (isSummaryHost(host)) {
             const title = cardExpandTitle(host);
             btn.hidden = false;
-            btn.classList.add('is-at-fade');
+            btn.classList.add('is-show-all');
             btn.textContent = 'Show all ›';
             btn.setAttribute('aria-label', `Show all of ${title}`);
         } else if (whyReason) {
             const title = cardExpandTitle(host);
             btn.hidden = false;
-            btn.classList.remove('is-at-fade');
+            btn.classList.remove('is-show-all');
             btn.textContent = 'Why this card ›';
             btn.setAttribute('aria-label', `Why this card — ${title}`);
         } else {
             btn.hidden = true;
-            btn.classList.remove('is-at-fade');
+            btn.classList.remove('is-show-all');
         }
     }
 
-    function syncCardClip(host) {
+    function syncCardFrame(host) {
         if (!host) return false;
         if (sheetState && sheetState.sourceHost === host) {
-            syncCardExpandButton(host, false);
+            syncCardExpandButton(host);
             return false;
         }
         if (host.hidden || !host.hasChildNodes()) {
-            host.classList.remove('is-clipped', 'ah-host-framed');
-            syncCardExpandButton(host, false);
+            host.classList.remove('ah-host-framed');
+            syncCardExpandButton(host);
             return false;
         }
         host.classList.toggle('ah-host-framed', needsCardFrame(host));
-        const clipped = host.clientHeight > 0 && host.scrollHeight > host.clientHeight + 4;
-        host.classList.toggle('is-clipped', clipped);
-        syncCardExpandButton(host, clipped);
-        return clipped;
+        syncCardExpandButton(host);
+        return isSummaryHost(host);
     }
 
-    function syncAllCardClips() {
+    function syncAllCardFrames() {
         if (!root) return;
-        syncCardClip(q('.ah-greeting-card-host'));
-        syncCardClip(q('.ah-card-host'));
+        syncCardFrame(q('.ah-greeting-card-host'));
+        syncCardFrame(q('.ah-card-host'));
     }
 
-    let clipRaf = null;
-    function scheduleCardClip() {
-        syncAllCardClips();
-        if (clipRaf !== null || typeof requestAnimationFrame !== 'function') return;
-        clipRaf = requestAnimationFrame(() => {
-            clipRaf = null;
-            syncAllCardClips();
+    let frameRaf = null;
+    function scheduleCardFrame() {
+        syncAllCardFrames();
+        if (frameRaf !== null || typeof requestAnimationFrame !== 'function') return;
+        frameRaf = requestAnimationFrame(() => {
+            frameRaf = null;
+            syncAllCardFrames();
         });
     }
 
@@ -595,17 +639,56 @@
         const fallbackTitle = sourceHost.querySelector('h1, h2, h3, .font-bold')?.textContent?.trim() || 'Details';
         const sheetTitle = activeCardTitle() || fallbackTitle;
         if (titleEl) titleEl.textContent = sheetTitle;
-        const framed = needsCardFrame(sourceHost);
+        const opener = openerEl || document.activeElement;
+        const fromSummary = isSummaryHost(sourceHost);
+        let summaryMeta = null;
+        let sheetRestore = null;
+
+        if (fromSummary) {
+            summaryMeta = Object.assign({}, activeMountMeta);
+            const prevRestore = activeRestore;
+            activeRestore = null;
+            activeIsSummary = false;
+            activeMountMeta = null;
+            if (typeof prevRestore === 'function') {
+                try { prevRestore(); } catch (e) { console.error('PwaHome summary restore failed', e); }
+            }
+            sourceHost.replaceChildren();
+            sourceHost.classList.remove('ah-host-framed');
+            sheetBody.replaceChildren();
+            const onEmpty = () => {
+                if (sheetState && sheetState.sourceHost === sourceHost) {
+                    renderFallbackCard(sheetBody, summaryMeta.card, summaryMeta.params, summaryMeta.explicitTitle, summaryMeta.note);
+                }
+            };
+            sheetBody.addEventListener('pwa-card-empty', onEmpty);
+            let fullRestore = null;
+            if (window.PwaCards && typeof window.PwaCards.mount === 'function') {
+                try { fullRestore = window.PwaCards.mount(summaryMeta.card, sheetBody, summaryMeta.params || {}); }
+                catch (e) { console.error('PwaHome full mount failed', e); fullRestore = null; }
+            }
+            if (typeof fullRestore === 'function') {
+                sheetRestore = () => {
+                    sheetBody.removeEventListener('pwa-card-empty', onEmpty);
+                    fullRestore();
+                };
+            } else {
+                sheetBody.removeEventListener('pwa-card-empty', onEmpty);
+                renderFallbackCard(sheetBody, summaryMeta.card, summaryMeta.params, summaryMeta.explicitTitle, summaryMeta.note);
+            }
+        } else {
+            mutate(() => {
+                sheetBody.replaceChildren(...nodes);
+            });
+            window.PwaCardMounts?.retarget?.(sourceHost, sheetBody);
+        }
+
+        const framed = needsCardFrame(sheetBody);
         sheetBody.classList.toggle('ah-sheet-framed', framed);
         sheetBody.classList.toggle('ah-sheet-chat', !activeCard);
-        const opener = openerEl || document.activeElement;
-        mutate(() => {
-            sheetBody.replaceChildren(...nodes);
-        });
-        window.PwaCardMounts?.retarget?.(sourceHost, sheetBody);
-        const st = { sourceHost, pushedHistory: false, opener };
+        const st = { sourceHost, pushedHistory: false, opener, summaryMeta, sheetRestore };
         sheetState = st;
-        syncCardExpandButton(sourceHost, false);
+        syncCardExpandButton(sourceHost);
         syncSheetWhy(sourceHost);
         overlay.hidden = false;
         root.classList.add('has-sheet');
@@ -625,7 +708,7 @@
         return true;
     }
 
-    function closeCardSheet({ fromPop = false, skipHistory = false, restoreFocus = true } = {}) {
+    function closeCardSheet({ fromPop = false, skipHistory = false, restoreFocus = true, remountSummary = true } = {}) {
         if (!sheetState || !root) return;
         const st = sheetState;
         sheetState = null;
@@ -634,11 +717,22 @@
         const sheetBody = q('.ah-sheet-body');
         const titleEl = q('.ah-sheet-title');
         const whyEl = q('.ah-sheet-why');
-        window.PwaCardMounts?.retarget?.(sheetBody, st.sourceHost);
-        if (sheetBody && sheetBody.hasChildNodes() && st.sourceHost) {
-            mutate(() => {
-                st.sourceHost.append(...Array.from(sheetBody.childNodes));
-            });
+        if (st.summaryMeta) {
+            if (typeof st.sheetRestore === 'function') {
+                try { st.sheetRestore(); } catch (e) { console.error('PwaHome full restore failed', e); }
+            }
+            if (sheetBody) sheetBody.replaceChildren();
+            if (remountSummary && st.sourceHost && opened) {
+                attachCatalogInto(st.sourceHost, st.summaryMeta.card, st.summaryMeta.params,
+                    st.summaryMeta.explicitTitle, st.summaryMeta.note, { preferSummary: true });
+            }
+        } else {
+            window.PwaCardMounts?.retarget?.(sheetBody, st.sourceHost);
+            if (sheetBody && sheetBody.hasChildNodes() && st.sourceHost) {
+                mutate(() => {
+                    st.sourceHost.append(...Array.from(sheetBody.childNodes));
+                });
+            }
         }
         if (sheetBody) {
             sheetBody.scrollTop = 0;
@@ -652,7 +746,7 @@
         }
         if (overlay) overlay.hidden = true;
         root.classList.remove('has-sheet');
-        scheduleCardClip();
+        scheduleCardFrame();
         if (restoreFocus && st.opener && st.opener !== document.body && st.opener.isConnected
             && !st.opener.hidden && !st.opener.closest('[hidden]') && typeof st.opener.focus === 'function') {
             try { st.opener.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
@@ -681,7 +775,7 @@
                 if (seeLink) seeLink.hidden = true;
                 if (hasCard) {
                     host.hidden = false;
-                    scheduleCardClip();
+                    scheduleCardFrame();
                 }
             }
         }
@@ -702,7 +796,7 @@
                 if (seeLink) seeLink.hidden = true;
                 if (hasCard && !greetingBare) {
                     carousel.hidden = false;
-                    scheduleCardClip();
+                    scheduleCardFrame();
                 }
             }
         }
@@ -1094,7 +1188,7 @@
             : null;
         if (!host) return;
         host.replaceChildren(pwaBuiltCardEl(activeCard.builtCard, builtCardOpts(activeCard.builtCard, activeCard.keptId, activeCard)));
-        scheduleCardClip();
+        scheduleCardFrame();
     }
 
     async function keepBuiltCard(card, entry) {
@@ -1337,7 +1431,7 @@
             if (sendBtn) sendBtn.disabled = voiceState !== 'listening';
         }
         scheduleScrollFades();
-        scheduleCardClip();
+        scheduleCardFrame();
     }
 
     function setMode(next) {
@@ -1373,7 +1467,7 @@
         syncAboutLine();
         renderRecentStrips();
         syncOfferSuggestionLayout();
-        scheduleCardClip();
+        scheduleCardFrame();
     }
 
     function greetingWhyReason(candidate) {
@@ -1498,7 +1592,8 @@
         const sheetOpenForGreeting = !!(sheetState && sheetState.sourceHost === greetingHost);
         const liveHost = sheetOpenForGreeting ? q('.ah-sheet-body') : greetingHost;
         const hostHasLiveMount = !!(liveHost && (liveHost.hasChildNodes() || window.PwaCardMounts?.owns?.(liveHost)));
-        const sameMounted = !!(activeRestore && activeCard && prevKey === nextKey && hostHasLiveMount);
+        const sameMounted = !!((activeRestore || (sheetOpenForGreeting && sheetState.sheetRestore))
+            && activeCard && prevKey === nextKey && hostHasLiveMount);
         if (active.card === 'built_card' && active.builtCard) {
             if (!sameMounted) {
                 unmountCard();
@@ -1559,7 +1654,7 @@
         }
         syncOfferSuggestionLayout();
         syncAboutLine();
-        scheduleCardClip();
+        scheduleCardFrame();
     }
 
     function pushRecent(entry) {
@@ -1668,7 +1763,7 @@
         renderBeatOffer(offer, messageId);
         syncAboutLine();
         renderRecentStrips();
-        scheduleCardClip();
+        scheduleCardFrame();
     }
 
     function showBuiltCardAnswer({
@@ -1715,7 +1810,7 @@
         renderBeatOffer(card && card.offer, messageId);
         syncAboutLine();
         renderRecentStrips();
-        scheduleCardClip();
+        scheduleCardFrame();
     }
 
     function selectBuiltCard(card, opts = {}) {
@@ -1781,7 +1876,7 @@
             }
             renderChips();
             renderRecentStrips();
-            scheduleCardClip();
+            scheduleCardFrame();
         } catch (_) { /* offline keeps the stored card */ }
     }
 
@@ -1803,7 +1898,7 @@
         activeCard = null;
         delete root.dataset.activeCard;
         renderRecentStrips();
-        scheduleCardClip();
+        scheduleCardFrame();
     }
 
     function showBubbleAnswer({ prompt, kicker, body, showOpenLink = true, openHandler = null }) {
@@ -2553,12 +2648,12 @@
             ask(chip.dataset.ask || chip.textContent);
         });
 
-        // Summary card tap -> open sheet with same mounted node (non-interactive parts of clipped cards only)
+        // Summary card tap -> open full sheet (non-interactive parts of summary cards only)
         const onCardHostClick = (host, event) => {
             if (sheetState) return;
             if (event.target && event.target.closest && event.target.closest(INTERACTIVE_SEL)) return;
             if (Date.now() - lastCardSwipeAt < 350) return;
-            if (!syncCardClip(host)) return;
+            if (!isSummaryHost(host)) return;
             openCardSheet(host);
         };
         q('.ah-greeting-card-host').addEventListener('click', event => onCardHostClick(q('.ah-greeting-card-host'), event));
@@ -2693,7 +2788,7 @@
         if (typeof ResizeObserver === 'function') {
             const ro = new ResizeObserver(() => {
                 scheduleScrollFades();
-                scheduleCardClip();
+                scheduleCardFrame();
             });
             for (const sel of ['.ah-view-answer', '.ah-view-greeting', '.ah-card-host', '.ah-greeting-card-host', '.ah-bottom']) {
                 const el = q(sel);
@@ -2701,7 +2796,7 @@
             }
         }
         if (typeof MutationObserver === 'function') {
-            const mo = new MutationObserver(scheduleCardClip);
+            const mo = new MutationObserver(scheduleCardFrame);
             for (const sel of ['.ah-card-host', '.ah-greeting-card-host']) {
                 const el = q(sel);
                 if (el) mo.observe(el, { childList: true, subtree: true });
@@ -2709,7 +2804,7 @@
         }
         window.addEventListener('resize', () => {
             scheduleScrollFades();
-            scheduleCardClip();
+            scheduleCardFrame();
         });
     }
 
@@ -2843,7 +2938,7 @@
         // becomes the full app's root entry instead (as openFullApp does).
         if (sheetState) {
             const hadSheetHistory = !!sheetState.pushedHistory;
-            closeCardSheet({ fromPop: true, skipHistory: true, restoreFocus: false });
+            closeCardSheet({ fromPop: true, skipHistory: true, restoreFocus: false, remountSummary: false });
             try {
                 if (hadSheetHistory && history.state && history.state.pwaHomeSheet) {
                     history.replaceState({ pwaFullApp: true, pwaDepth: 0 }, '');
@@ -2872,7 +2967,7 @@
 
     function openFullApp(view) {
         const hadSheetHistory = !!(sheetState && sheetState.pushedHistory);
-        if (sheetState) closeCardSheet({ fromPop: true, skipHistory: true, restoreFocus: false });
+        if (sheetState) closeCardSheet({ fromPop: true, skipHistory: true, restoreFocus: false, remountSummary: false });
         unmountCard();
         if (!opened) {
             if (view && typeof window.setView === 'function') window.setView(view);

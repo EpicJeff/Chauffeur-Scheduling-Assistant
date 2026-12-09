@@ -103,13 +103,869 @@
             return paint();
         } finally { preparing--; }
     }
+    const nowDate = () => (typeof pwaNow === 'function' ? pwaNow() : new Date());
+    const apiPrefix = () => (typeof apiBase === 'string' ? apiBase : '');
+    const esc = value => (typeof mfEscape === 'function'
+        ? mfEscape(value)
+        : String(value == null ? '' : value)
+            .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+            .replaceAll('"', '&quot;').replaceAll("'", '&#39;'));
+
     function dateOf(value) {
         if (!value || value === 'today') return todayStr();
-        if (value !== 'tomorrow') return value;
-        const date = new Date(todayStr() + 'T12:00:00'); date.setDate(date.getDate() + 1);
-        return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0')
-            + '-' + String(date.getDate()).padStart(2, '0');
+        if (value === 'tomorrow') {
+            const date = new Date(todayStr() + 'T12:00:00'); date.setDate(date.getDate() + 1);
+            return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0')
+                + '-' + String(date.getDate()).padStart(2, '0');
+        }
+        if (typeof pwaCardWeekday === 'function') {
+            const wd = pwaCardWeekday(value, new Date(todayStr() + 'T12:00:00'));
+            if (wd) return wd;
+        }
+        return value;
     }
+
+    function formatClockTime(value) {
+        if (!value) return '';
+        const clockOpts = { use24h: typeof use24h !== 'undefined' && !!use24h };
+        if (typeof pwaClockSuffix === 'function') return pwaClockSuffix(value, clockOpts);
+        if (typeof formatTime === 'function') return formatTime(value);
+        return '';
+    }
+
+    function formatHeadingDate(dateStr) {
+        const d = new Date(dateStr + 'T12:00:00');
+        if (!Number.isFinite(d.getTime())) return String(dateStr || '');
+        return d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
+    }
+
+    function formatHandsOn(mins) {
+        const n = Number(mins);
+        if (!Number.isFinite(n) || n <= 0) return '';
+        const whole = Math.round(n);
+        if (whole < 60) return `${whole} min hands-on`;
+        const h = Math.floor(whole / 60), m = whole % 60;
+        return m ? `${h} hr ${m} min hands-on` : `${h} hr hands-on`;
+    }
+
+    function safeHttpUrl(value) {
+        if (typeof value !== 'string') return '';
+        const trimmed = value.trim();
+        return /^https?:\/\/\S+$/i.test(trimmed) ? trimmed : '';
+    }
+
+    function safeImageUrl(value) {
+        if (typeof value !== 'string') return '';
+        const trimmed = value.trim();
+        if (!trimmed || /^\s*(javascript|vbscript):/i.test(trimmed)) return '';
+        if (/^(https?:\/\/|data:image\/)/i.test(trimmed)) return trimmed;
+        if (trimmed.startsWith('/') || trimmed.startsWith('\\') || trimmed.includes('\\') || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return '';
+        return apiPrefix() + trimmed;
+    }
+
+    function splitDayRows(rows, isToday, clock) {
+        const list = Array.isArray(rows) ? rows : [];
+        if (!isToday) return { earlier: [], upcoming: list.slice() };
+        const earlier = [], upcoming = [];
+        for (const row of list) {
+            const endMs = new Date(row.end || row.start).getTime();
+            const isPast = !row.allDay
+                && row.state !== 'active'
+                && (['past', 'completed', 'done'].includes(row.state)
+                    || (Number.isFinite(endMs) && endMs < clock));
+            if (isPast) earlier.push(row);
+            else upcoming.push(row);
+        }
+        return { earlier, upcoming };
+    }
+
+    function renderDaySummaryRow(row, clock) {
+        const endMs = new Date(row.end || row.start).getTime();
+        const isPast = !row.allDay && row.state !== 'active'
+            && (['past', 'completed', 'done'].includes(row.state) || (Number.isFinite(endMs) && endMs < clock));
+        const timeLabelMatch = row.kind === 'drive' && /^(?:Leave at|Arrive by)\s+(.+)$/i.exec(row.timeLabel || '');
+        const time = row.allDay ? 'All day' : (timeLabelMatch ? timeLabelMatch[1] : formatClockTime(row.start));
+        const placeShort = row.place ? row.place.split(',')[0].trim() : '';
+        const metaParts = [];
+        if (placeShort && !(row.meta || '').includes(placeShort)) metaParts.push(esc(placeShort));
+        if (row.meta) metaParts.push(esc(row.meta));
+        let state = '';
+        if (row.kind === 'drive') {
+            if (row.state === 'completed') state = 'Completed';
+            else if (row.state === 'active') state = 'Driving';
+            else if (isPast) state = 'Past';
+            else state = /^arrive/i.test(row.timeLabel || '') ? 'Arrive' : 'Leave';
+        } else if (row.state === 'done') {
+            state = 'Done';
+        } else if (isPast) {
+            state = 'Past';
+        }
+        const extras = row.late > 0 ? `<p class="pwa-warning">Arriving ${Number(row.late)}m late</p>` : '';
+        const attrs = `data-kind="${esc(row.kind)}" data-start="${esc(row.start || '')}" data-end="${esc(row.end || '')}" data-state="${esc(row.state || (isPast ? 'past' : 'upcoming'))}"`;
+        return pwaAgendaRow({
+            time,
+            title: row.title,
+            meta: metaParts.join(' · '),
+            extras,
+            action: row.primary || '',
+            state,
+            attrs,
+            cls: row.kind === 'drive' ? 'pwa-leg-row' : 'pwa-event-row',
+        });
+    }
+
+    function summaryDay(host, params) {
+        if (!allowed('myday') || typeof pwaRenderBrief !== 'function'
+            || typeof pwaBriefSelectDate !== 'function' || typeof pwaAgendaRow !== 'function'
+            || typeof pwaRowsFromDom !== 'function' || !document.getElementById('myday-content')) return null;
+        const date = dateOf(params.date);
+        const isToday = date === todayStr();
+        const owner = selectedMemberId;
+        const result = prepare('myday', () => pwaBriefSelectDate(date));
+        const wrap = document.createElement('section');
+        wrap.className = 'ah-summary ah-summary-day';
+        wrap.dataset.date = date;
+        host.append(wrap);
+
+        let restored = false;
+        let earlierOpen = false;
+        let observer = null;
+
+        function readRowsWithLabels(container) {
+            const elements = Array.from(container.querySelectorAll('[data-kind]'))
+                .filter(el => typeof PWA_DAY_KIND_ORDER === 'undefined' || PWA_DAY_KIND_ORDER.includes(el.dataset.kind));
+            return pwaRowsFromDom(container).map((row, idx) => ({
+                ...row,
+                timeLabel: elements[idx]?.dataset?.timeLabel || '',
+            }));
+        }
+
+        function paint() {
+            if (restored || owner !== selectedMemberId) return;
+            const src = document.getElementById('myday-content');
+            if (!src) return;
+            const schedule = src.querySelector('.pwa-brief-schedule');
+            if (!schedule || (schedule.dataset.date && schedule.dataset.date !== date)) {
+                const errEl = src.querySelector('.pwa-brief-error');
+                wrap.replaceChildren();
+                const status = document.createElement('p');
+                status.className = 'ah-summary-empty';
+                status.setAttribute('role', 'status');
+                status.textContent = errEl ? 'Could not load your day.' : 'Loading your day…';
+                wrap.append(status);
+                return;
+            }
+            const dayEl = schedule.querySelector('.pwa-brief-day');
+            const rows = dayEl ? readRowsWithLabels(dayEl) : [];
+            const clock = nowDate().getTime();
+            const { earlier, upcoming } = splitDayRows(rows, isToday, clock);
+
+            wrap.replaceChildren();
+            const heading = document.createElement('h3');
+            heading.className = 'ah-summary-head';
+            const dayTitle = isToday ? 'Your day' : (date === dateOf('tomorrow') ? 'Tomorrow' : formatHeadingDate(date));
+            heading.textContent = upcoming.length
+                ? `${dayTitle} · ${upcoming.length} ${upcoming.length === 1 ? 'thing' : 'things'}${earlier.length ? ' left' : ''}`
+                : dayTitle;
+            wrap.append(heading);
+
+            if (earlier.length > 0) {
+                const toggle = document.createElement('button');
+                toggle.type = 'button';
+                toggle.className = 'ah-day-earlier';
+                toggle.setAttribute('aria-expanded', String(earlierOpen));
+                const lbl = document.createElement('span');
+                lbl.textContent = `${earlier.length} earlier`;
+                const chev = document.createElement('span');
+                chev.className = 'ah-day-earlier-chev';
+                chev.setAttribute('aria-hidden', 'true');
+                chev.textContent = earlierOpen ? '⌃' : '⌄';
+                toggle.append(lbl, chev);
+
+                const earlierList = document.createElement('div');
+                earlierList.className = 'ah-day-earlier-list';
+                earlierList.hidden = !earlierOpen;
+                earlierList.innerHTML = earlier.map(r => renderDaySummaryRow(r, clock)).join('');
+
+                toggle.addEventListener('click', () => {
+                    earlierOpen = !earlierOpen;
+                    toggle.setAttribute('aria-expanded', String(earlierOpen));
+                    chev.textContent = earlierOpen ? '⌃' : '⌄';
+                    earlierList.hidden = !earlierOpen;
+                });
+                wrap.append(toggle, earlierList);
+            }
+
+            const upList = document.createElement('div');
+            upList.className = 'ah-day-upcoming';
+            if (upcoming.length > 0) {
+                upList.innerHTML = upcoming.map(r => renderDaySummaryRow(r, clock)).join('');
+                wrap.append(upList);
+            } else {
+                wrap.append(upList);
+                const empty = document.createElement('p');
+                empty.className = 'ah-summary-empty';
+                empty.textContent = earlier.length ? 'Nothing else scheduled today.' : 'Nothing scheduled.';
+                wrap.append(empty);
+            }
+        }
+
+        paint();
+        if (typeof MutationObserver === 'function') {
+            observer = new MutationObserver(paint);
+            const src = document.getElementById('myday-content');
+            if (src) observer.observe(src, { childList: true, subtree: true });
+        }
+        if (result?.then) result.then(paint).catch(paint);
+
+        return () => {
+            if (restored) return;
+            restored = true;
+            observer?.disconnect();
+            observer = null;
+            wrap.remove();
+        };
+    }
+
+    function collectPlanDrives(sched, dateStr, opts = {}) {
+        if (!sched || opts.keepingUp) return { drives: [], earlierCount: 0 };
+        const drivers = sched.drivers || (typeof driversData !== 'undefined' && Array.isArray(driversData) ? driversData : []);
+        const passengers = sched.passengers || [];
+        const assignments = sched.assignments || {};
+        const events = [
+            ...(Array.isArray(sched.events) ? sched.events : []),
+            ...(Array.isArray(sched.scheduled_errands) ? sched.scheduled_errands : []),
+        ];
+        const margin = typeof leaveMarginMins === 'function' ? leaveMarginMins() : 0;
+        const firstName = name => String(name || '').trim().split(/\s+/)[0] || '';
+        const localDay = typeof pwaLocalDay === 'function'
+            ? pwaLocalDay
+            : (v => {
+                const d = new Date(v);
+                if (!Number.isFinite(d.getTime())) return '';
+                return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')
+                    + '-' + String(d.getDate()).padStart(2, '0');
+            });
+
+        const drives = [];
+        let earlierCount = 0;
+        const clock = opts.now ? new Date(opts.now).getTime() : nowDate().getTime();
+
+        for (const ev of events) {
+            if (!ev || ev.all_day || ev.is_all_day || ev.canceled || ev.cancelled || ev.suppressed) continue;
+            if (['canceled', 'cancelled'].includes(ev.status)) continue;
+            const startRaw = ev.start || ev.start_time;
+            const endRaw = ev.end || ev.end_time || startRaw;
+            if (!startRaw || localDay(startRaw) !== dateStr) continue;
+            const driverId = assignments[ev.id] || (ev.driver && ev.driver.id) || '';
+            if (!driverId || String(driverId).startsWith('ghost_')) continue;
+
+            const startMs = new Date(startRaw).getTime();
+            const endMs = new Date(endRaw).getTime();
+            if (!Number.isFinite(startMs)) continue;
+            if (opts.isToday && Number.isFinite(endMs) && endMs < clock) {
+                earlierCount++;
+                continue;
+            }
+
+            const driver = drivers.find(d => d.id === driverId) || ev.driver || {};
+            const riderNames = [];
+            const seenRiders = new Set();
+            for (const p of passengers) {
+                const byId = Array.isArray(ev.passengers) && ev.passengers.includes(p.id);
+                const byCal = Array.isArray(p.calendar_ids) && Array.isArray(ev.calendar_ids)
+                    && p.calendar_ids.some(cid => ev.calendar_ids.includes(cid));
+                if (byId || byCal) {
+                    const nm = firstName(p.name);
+                    if (nm && !seenRiders.has(nm.toLowerCase())) {
+                        seenRiders.add(nm.toLowerCase());
+                        riderNames.push(nm);
+                    }
+                }
+            }
+
+            let leaveAt = null;
+            const initEdge = sched.initial_edges?.[driverId]?.[ev.id];
+            if (initEdge) {
+                if (Array.isArray(initEdge.legs) && initEdge.legs[0]?.depart) {
+                    leaveAt = initEdge.legs[0].depart;
+                } else if (Number(initEdge.travel_mins) > 0) {
+                    leaveAt = new Date(startMs - (Number(initEdge.travel_mins) + margin + Number(initEdge.buffer_before_mins || 0)) * 60000);
+                }
+            }
+            if (!leaveAt && sched.route_edges?.[driverId]) {
+                const incoming = Object.values(sched.route_edges[driverId]).find(e => e && e.to_event === ev.id);
+                if (incoming) {
+                    if (Array.isArray(incoming.legs) && incoming.legs.length) {
+                        const outLeg = incoming.legs.find(l => l && l.depart && l.from !== 'pickup') || incoming.legs[0];
+                        if (outLeg?.depart) leaveAt = outLeg.depart;
+                    } else if (Number(incoming.travel_mins) > 0) {
+                        leaveAt = new Date(startMs - (Number(incoming.travel_mins) + margin) * 60000);
+                    }
+                }
+            }
+
+            const place = String(ev.place_name || ev.location || '').split(',')[0].trim();
+            drives.push({
+                eventId: ev.id,
+                start: startRaw,
+                startMs,
+                time: formatClockTime(startRaw),
+                driverId,
+                driverName: firstName(driver.name) || 'Driver',
+                driverColor: driver.color_code || 'var(--pwa-accent)',
+                riders: riderNames.length === 2 ? riderNames.join(' & ') : riderNames.join(', '),
+                place,
+                title: String(ev.title || '').trim(),
+                leaveAt,
+                leaveBy: leaveAt ? formatClockTime(leaveAt) : '',
+            });
+        }
+
+        drives.sort((a, b) => a.startMs - b.startMs);
+        return { drives, earlierCount };
+    }
+
+    function summaryPlanDay(host, params) {
+        if (!allowed('family') || typeof scheduleData === 'undefined' || !scheduleData) return null;
+        const date = dateOf(params.date);
+        const isToday = date === todayStr();
+        const owner = selectedMemberId;
+        const keepingUp = typeof isKeepingUpAdult === 'function' && isKeepingUpAdult();
+        const hasDates = typeof currentDates !== 'undefined' && Array.isArray(currentDates) && currentDates.length > 0;
+        const reachable = !hasDates || currentDates.includes(date) || !!selectedDriverId || keepingUp;
+        if (!reachable) return null;
+
+        let result = null;
+        if (hasDates && !currentDates.includes(date) && typeof pwaBriefSelectDate === 'function') {
+            result = prepare('family', () => {
+                const selected = pwaBriefSelectDate(date);
+                if (typeof pwaRefreshPlan === 'function') pwaRefreshPlan();
+                return selected;
+            });
+        }
+
+        const wrap = document.createElement('section');
+        wrap.className = 'ah-summary ah-summary-plan';
+        wrap.dataset.date = date;
+        host.append(wrap);
+
+        let restored = false;
+        function findEventPrimary(eventId) {
+            if (!eventId || typeof currentDates === 'undefined') return '';
+            const idx = currentDates.indexOf(date);
+            if (idx < 0) return '';
+            const row = document.querySelector(`#pane-${idx} .pwa-plan-rows [data-event-id="${CSS.escape ? CSS.escape(String(eventId)) : String(eventId)}"]`);
+            return row?.dataset?.primary || '';
+        }
+
+        function paint() {
+            if (restored || owner !== selectedMemberId) return;
+            const { drives, earlierCount } = collectPlanDrives(scheduleData, date, {
+                isToday,
+                now: nowDate(),
+                keepingUp,
+            });
+            wrap.replaceChildren();
+            const heading = document.createElement('h3');
+            heading.className = 'ah-summary-head';
+            const dayTitle = isToday ? 'Drives today' : (date === dateOf('tomorrow') ? 'Drives tomorrow' : `Drives · ${formatHeadingDate(date)}`);
+            heading.textContent = drives.length
+                ? `${dayTitle} · ${drives.length}`
+                : dayTitle;
+            wrap.append(heading);
+
+            if (!drives.length) {
+                const empty = document.createElement('p');
+                empty.className = 'ah-summary-empty';
+                empty.textContent = earlierCount ? 'No more drives today.' : 'No drives scheduled.';
+                wrap.append(empty);
+                return;
+            }
+
+            const list = document.createElement('div');
+            list.className = 'ah-drive-list';
+            for (const drive of drives) {
+                const primary = findEventPrimary(drive.eventId);
+                const row = document.createElement(primary ? 'button' : 'div');
+                if (primary) {
+                    row.type = 'button';
+                    row.addEventListener('click', () => {
+                        try { new Function(primary)(); } catch (_) { /* ignore */ }
+                    });
+                }
+                row.className = 'ah-drive-row';
+
+                const timeCol = document.createElement('time');
+                timeCol.className = 'ah-drive-time';
+                const tMain = document.createElement('span');
+                tMain.textContent = drive.time;
+                timeCol.append(tMain);
+                if (drive.leaveBy) {
+                    const tLeave = document.createElement('small');
+                    tLeave.className = 'ah-drive-leave';
+                    tLeave.textContent = `Leave ${drive.leaveBy}`;
+                    timeCol.append(tLeave);
+                }
+
+                const copy = document.createElement('div');
+                copy.className = 'ah-drive-copy';
+                const head = document.createElement('div');
+                head.className = 'ah-drive-head';
+                const driverSpan = document.createElement('span');
+                driverSpan.className = 'ah-drive-driver';
+                const dot = document.createElement('i');
+                dot.className = 'ah-drive-dot';
+                dot.setAttribute('aria-hidden', 'true');
+                dot.style.background = drive.driverColor;
+                driverSpan.append(dot, document.createTextNode(drive.driverName));
+                head.append(driverSpan);
+                if (drive.riders) {
+                    const riders = document.createElement('span');
+                    riders.className = 'ah-drive-riders';
+                    riders.textContent = `→ ${drive.riders}`;
+                    head.append(riders);
+                }
+                copy.append(head);
+
+                const detailParts = [];
+                if (drive.place) detailParts.push(drive.place);
+                if (drive.title && drive.title.toLowerCase() !== drive.place.toLowerCase()) detailParts.push(drive.title);
+                if (detailParts.length) {
+                    const meta = document.createElement('div');
+                    meta.className = 'ah-drive-meta';
+                    meta.textContent = detailParts.join(' · ');
+                    copy.append(meta);
+                }
+
+                row.append(timeCol, copy);
+                list.append(row);
+            }
+            wrap.append(list);
+        }
+
+        if (result?.then) {
+            const loading = document.createElement('p');
+            loading.className = 'ah-summary-empty';
+            loading.setAttribute('role', 'status');
+            loading.textContent = 'Loading drives…';
+            wrap.append(loading);
+            const finish = () => {
+                if (restored || owner !== selectedMemberId) return;
+                if (hasDates && !currentDates.includes(date)) {
+                    host.dispatchEvent(new CustomEvent('pwa-card-empty'));
+                    return;
+                }
+                paint();
+            };
+            result.then(finish).catch(finish);
+        } else {
+            paint();
+        }
+
+        return () => {
+            if (restored) return;
+            restored = true;
+            wrap.remove();
+        };
+    }
+
+    function summaryChores(host, params) {
+        if (!allowed('chores') || !pwaIsAdult() || currentMemberRole() === 'child') return null;
+        if (params.segment === 'check' && currentMemberRole() !== 'parent') return null;
+        if (typeof pwaHouseholdCards === 'function' && typeof pwaHouseholdInputs === 'function'
+            && !pwaHouseholdCards(pwaHouseholdInputs()).some(c => c.id === 'chores')) return null;
+
+        const owner = selectedMemberId;
+        const wrap = document.createElement('section');
+        wrap.className = 'ah-summary ah-summary-chores';
+        host.append(wrap);
+
+        let restored = false;
+        let observer = null;
+
+        function collectItems() {
+            const isParent = currentMemberRole() === 'parent';
+            const buckets = [];
+            if (isParent && typeof choresToCheck === 'function') {
+                for (const c of choresToCheck() || []) buckets.push({ bucket: 'check', chore: c });
+            }
+            if (typeof choresMine === 'function') {
+                for (const c of choresMine() || []) buckets.push({ bucket: 'mine', chore: c });
+            }
+            if (typeof choresAvailable === 'function') {
+                for (const c of choresAvailable() || []) buckets.push({ bucket: 'open', chore: c });
+            }
+            const seen = new Set();
+            const out = [];
+            for (const item of buckets) {
+                const id = item.chore && item.chore.id;
+                if (id != null && seen.has(id)) continue;
+                if (id != null) seen.add(id);
+                out.push(item);
+            }
+            return out;
+        }
+
+        function paint() {
+            if (restored || owner !== selectedMemberId) return;
+            const items = collectItems();
+            const visible = items.slice(0, 5);
+            const more = Math.max(0, items.length - visible.length);
+
+            wrap.replaceChildren();
+            const heading = document.createElement('h3');
+            heading.className = 'ah-summary-head';
+            heading.textContent = 'Chores';
+            wrap.append(heading);
+
+            if (!visible.length) {
+                const empty = document.createElement('p');
+                empty.className = 'ah-summary-empty';
+                empty.textContent = 'All caught up on chores.';
+                wrap.append(empty);
+                return;
+            }
+
+            const list = document.createElement('div');
+            list.className = 'ah-chore-list';
+            for (const { bucket, chore } of visible) {
+                const row = document.createElement('div');
+                row.className = 'ah-chore-row';
+                row.dataset.bucket = bucket;
+
+                const copy = document.createElement('div');
+                copy.className = 'ah-chore-copy';
+                const title = document.createElement('div');
+                title.className = 'ah-chore-title';
+                title.textContent = chore.title || 'Chore';
+                const meta = document.createElement('div');
+                meta.className = 'ah-chore-meta';
+                const pts = Number(chore.points) > 0 ? `+${chore.points} pts` : '';
+                if (bucket === 'check') {
+                    const who = chore.claimed_by_name ? `Done by ${chore.claimed_by_name}` : 'Waiting on your OK';
+                    meta.textContent = [who, pts].filter(Boolean).join(' · ');
+                } else if (bucket === 'mine') {
+                    meta.textContent = chore.state === 'done'
+                        ? 'Waiting for OK'
+                        : ['Yours', pts].filter(Boolean).join(' · ');
+                } else {
+                    meta.textContent = ['Open', pts].filter(Boolean).join(' · ');
+                }
+                copy.append(title, meta);
+                row.append(copy);
+
+                if (bucket === 'check' && typeof verifyChore === 'function') {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'ah-chore-btn ah-chore-verify';
+                    btn.textContent = 'Verify';
+                    btn.addEventListener('click', () => verifyChore(chore.id));
+                    row.append(btn);
+                } else if (bucket === 'mine' && chore.state === 'claimed' && typeof choreDone === 'function') {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'ah-chore-btn ah-chore-action';
+                    btn.textContent = 'Done';
+                    btn.addEventListener('click', () => choreDone(chore.id));
+                    row.append(btn);
+                } else if (bucket === 'open' && typeof claimChore === 'function'
+                    && (typeof choreEligibleForMe !== 'function' || choreEligibleForMe(chore))) {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'ah-chore-btn ah-chore-action';
+                    btn.textContent = 'Claim';
+                    btn.addEventListener('click', () => claimChore(chore.id));
+                    row.append(btn);
+                }
+
+                list.append(row);
+            }
+            wrap.append(list);
+
+            if (more > 0) {
+                const moreEl = document.createElement('p');
+                moreEl.className = 'ah-summary-more';
+                moreEl.textContent = `${more} more`;
+                wrap.append(moreEl);
+            }
+        }
+
+        paint();
+        if (typeof pwaChoresOwner !== 'undefined' && pwaChoresOwner !== selectedMemberId && typeof fetchChores === 'function') {
+            Promise.resolve(fetchChores()).then(paint).catch(() => {});
+        }
+        if (typeof MutationObserver === 'function') {
+            const src = document.getElementById('chores-content');
+            if (src) {
+                observer = new MutationObserver(paint);
+                observer.observe(src, { childList: true, subtree: true });
+            }
+        }
+
+        return () => {
+            if (restored) return;
+            restored = true;
+            observer?.disconnect();
+            observer = null;
+            wrap.remove();
+        };
+    }
+
+    let mealCache = null;
+
+    function makeMealPlaceholder(compact = false) {
+        const box = document.createElement('div');
+        box.className = compact ? 'ah-meal-placeholder is-compact' : 'ah-meal-placeholder';
+        box.setAttribute('aria-hidden', 'true');
+        box.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+            + '<path d="M3 2v7c0 1.66 1.34 3 3 3h1v10"/><path d="M7 2v7"/><path d="M11 2v7c0 1.66-1.34 3-3 3"/>'
+            + '<path d="M16 2v20"/><path d="M16 2c2.76 0 5 2.69 5 6s-2.24 6-5 6"/></svg>';
+        return box;
+    }
+
+    function normalizeMeal(payload) {
+        const rawDishes = Array.isArray(payload?.dishes) ? payload.dishes : [];
+        const dishes = rawDishes.filter(d => d && typeof d === 'object' && d.name).map(d => ({
+            id: String(d.id || ''),
+            role: d.role === 'entree' ? 'entree' : 'side',
+            name: String(d.name || '').trim(),
+            image_url: safeImageUrl(d.image_url),
+            hands_on_mins: Number.isFinite(Number(d.hands_on_mins)) && Number(d.hands_on_mins) > 0 ? Number(d.hands_on_mins) : null,
+            sides: Array.isArray(d.sides) ? d.sides.map(s => String(s || '').trim()).filter(Boolean) : [],
+            recipe_url: safeHttpUrl(d.recipe_url),
+        }));
+        const planned = !!(payload && payload.planned && dishes.length);
+        const entree = dishes.find(d => d.role === 'entree') || dishes[0] || null;
+        const sideNames = [];
+        const seen = new Set();
+        const addSide = name => {
+            const clean = String(name || '').trim();
+            if (!clean) return;
+            const key = clean.toLowerCase();
+            if (seen.has(key) || (entree && key === entree.name.toLowerCase())) return;
+            seen.add(key);
+            sideNames.push(clean);
+        };
+        for (const d of dishes) {
+            if (d !== entree) addSide(d.name);
+        }
+        if (entree) {
+            for (const s of entree.sides) addSide(s);
+        }
+        const totalMins = Number.isFinite(Number(payload?.hands_on_mins)) && Number(payload.hands_on_mins) > 0
+            ? Number(payload.hands_on_mins)
+            : (entree?.hands_on_mins || null);
+        const recipeUrl = (entree && entree.recipe_url) || (dishes.find(d => d.recipe_url)?.recipe_url) || '';
+        return {
+            planned,
+            dishes,
+            entree,
+            sideNames,
+            handsOnText: formatHandsOn(totalMins),
+            recipeUrl,
+            photoUrl: entree ? entree.image_url : '',
+        };
+    }
+
+    function mealDateKicker(date) {
+        if (date === todayStr()) return 'Dinner tonight';
+        if (date === dateOf('tomorrow')) return 'Dinner tomorrow';
+        return `Dinner · ${formatHeadingDate(date)}`;
+    }
+
+    function renderMealUnplanned(container, date) {
+        const box = document.createElement('div');
+        box.className = 'ah-meal-empty';
+        const kicker = document.createElement('p');
+        kicker.className = 'ah-meal-kicker';
+        kicker.textContent = mealDateKicker(date);
+        const line = document.createElement('p');
+        line.className = 'ah-meal-empty-line';
+        line.textContent = 'Nothing planned for dinner yet.';
+        const btn = document.createElement('a');
+        btn.className = 'ah-meal-plan-btn';
+        btn.href = apiPrefix() + 'meals?tab=meals';
+        btn.textContent = 'Plan dinner';
+        box.append(kicker, line, btn);
+        container.replaceChildren(box);
+    }
+
+    function buildMealSurface(host, params, mode) {
+        if (!pwaIsAdult() || currentMemberRole() === 'child') return null;
+        const date = dateOf(params.date);
+        const owner = selectedMemberId;
+        const wrap = document.createElement('section');
+        wrap.className = mode === 'summary' ? 'ah-summary ah-summary-meal' : 'ah-meal-full';
+        wrap.dataset.date = date;
+        host.append(wrap);
+
+        let restored = false;
+
+        function paint(payload) {
+            if (restored || owner !== selectedMemberId) return;
+            const model = normalizeMeal(payload);
+            if (!model.planned) {
+                renderMealUnplanned(wrap, date);
+                return;
+            }
+            if (mode === 'summary') {
+                wrap.replaceChildren();
+                const media = document.createElement('div');
+                media.className = 'ah-meal-media';
+                if (model.photoUrl) {
+                    const img = document.createElement('img');
+                    img.className = 'ah-meal-photo';
+                    img.src = model.photoUrl;
+                    img.alt = '';
+                    img.addEventListener('error', () => {
+                        if (img.parentNode === media) media.replaceChildren(makeMealPlaceholder(false));
+                    });
+                    media.append(img);
+                } else {
+                    media.append(makeMealPlaceholder(false));
+                }
+
+                const body = document.createElement('div');
+                body.className = 'ah-meal-body';
+                const kicker = document.createElement('p');
+                kicker.className = 'ah-meal-kicker';
+                kicker.textContent = mealDateKicker(date);
+                const title = document.createElement('h3');
+                title.className = 'ah-meal-title';
+                title.textContent = model.entree.name;
+                body.append(kicker, title);
+
+                if (model.handsOnText) {
+                    const timeEl = document.createElement('p');
+                    timeEl.className = 'ah-meal-time';
+                    timeEl.textContent = model.handsOnText;
+                    body.append(timeEl);
+                }
+                if (model.sideNames.length) {
+                    const sides = document.createElement('p');
+                    sides.className = 'ah-meal-sides';
+                    sides.textContent = `With ${model.sideNames.join(', ')}`;
+                    body.append(sides);
+                }
+                if (model.recipeUrl) {
+                    const link = document.createElement('a');
+                    link.className = 'ah-meal-recipe';
+                    link.href = model.recipeUrl;
+                    link.target = '_blank';
+                    link.rel = 'noopener noreferrer';
+                    link.textContent = 'Recipe ↗';
+                    body.append(link);
+                }
+                wrap.append(media, body);
+                return;
+            }
+
+            // Full view: every dish
+            wrap.replaceChildren();
+            const head = document.createElement('p');
+            head.className = 'ah-meal-kicker';
+            head.textContent = [mealDateKicker(date), model.handsOnText].filter(Boolean).join(' · ');
+            wrap.append(head);
+
+            const list = document.createElement('div');
+            list.className = 'ah-meal-dish-list';
+            for (const d of model.dishes) {
+                const item = document.createElement('article');
+                item.className = 'ah-meal-dish-item';
+
+                const thumb = document.createElement('div');
+                thumb.className = 'ah-meal-dish-thumb';
+                if (d.image_url) {
+                    const img = document.createElement('img');
+                    img.className = 'ah-meal-dish-photo';
+                    img.src = d.image_url;
+                    img.alt = '';
+                    img.addEventListener('error', () => {
+                        if (img.parentNode === thumb) thumb.replaceChildren(makeMealPlaceholder(true));
+                    });
+                    thumb.append(img);
+                } else {
+                    thumb.append(makeMealPlaceholder(true));
+                }
+
+                const copy = document.createElement('div');
+                copy.className = 'ah-meal-dish-copy';
+                const roleTag = document.createElement('span');
+                roleTag.className = 'ah-meal-role';
+                roleTag.textContent = d.role === 'entree' ? 'Main' : 'Side';
+                const nameEl = document.createElement('h4');
+                nameEl.className = 'ah-meal-dish-name';
+                nameEl.textContent = d.name;
+                copy.append(roleTag, nameEl);
+
+                const minsText = formatHandsOn(d.hands_on_mins);
+                const metaBits = [];
+                if (minsText) metaBits.push(minsText);
+                if (d.sides.length) metaBits.push(`With ${d.sides.join(', ')}`);
+                if (metaBits.length) {
+                    const meta = document.createElement('p');
+                    meta.className = 'ah-meal-dish-meta';
+                    meta.textContent = metaBits.join(' · ');
+                    copy.append(meta);
+                }
+                if (d.recipe_url) {
+                    const link = document.createElement('a');
+                    link.className = 'ah-meal-recipe';
+                    link.href = d.recipe_url;
+                    link.target = '_blank';
+                    link.rel = 'noopener noreferrer';
+                    link.textContent = 'Recipe ↗';
+                    copy.append(link);
+                }
+                item.append(thumb, copy);
+                list.append(item);
+            }
+            wrap.append(list);
+
+            const planner = document.createElement('a');
+            planner.className = 'ah-meal-planner-link';
+            planner.href = apiPrefix() + 'meals?tab=meals';
+            planner.textContent = 'Open meal planner ›';
+            wrap.append(planner);
+        }
+
+        const cached = mode === 'full' && mealCache && mealCache.owner === owner && mealCache.date === date;
+        if (cached) {
+            paint(mealCache.data);
+        } else {
+            const loading = document.createElement('p');
+            loading.className = 'ah-summary-empty';
+            loading.setAttribute('role', 'status');
+            loading.textContent = 'Loading dinner…';
+            wrap.append(loading);
+            if (typeof fetch === 'function') {
+                fetch(`${apiPrefix()}api/argyle/meal?date=${encodeURIComponent(date)}`)
+                    .then(r => (r.ok ? r.json() : null))
+                    .then(data => {
+                        if (restored || owner !== selectedMemberId) return;
+                        if (!data) {
+                            renderMealUnplanned(wrap, date);
+                            return;
+                        }
+                        mealCache = { owner, date, data };
+                        paint(data);
+                    })
+                    .catch(() => {
+                        if (!restored && owner === selectedMemberId) {
+                            renderMealUnplanned(wrap, date);
+                        }
+                    });
+            }
+        }
+
+        return () => {
+            if (restored) return;
+            restored = true;
+            wrap.remove();
+        };
+    }
+
     function mountBrief(id, host, params) {
         if (!allowed('myday') || typeof pwaRenderBrief !== 'function'
             || typeof pwaBriefSelectDate !== 'function' || !document.getElementById('myday-content')) return null;
@@ -133,32 +989,40 @@
             || !!document.querySelector('#myday-content .pwa-brief-error'));
         return restore;
     }
-    for (const id of ['next_thing', 'needs_you', 'day']) {
-        PwaCards.register(id, {mount:(host, params) => mountBrief(id, host, params)});
-    }
-    PwaCards.register('plan_day', {mount(host, params) {
-        if (!allowed('family') || typeof pwaRefreshPlan !== 'function'
-            || typeof pwaBriefSelectDate !== 'function' || typeof scheduleData === 'undefined'
-            || !scheduleData || typeof currentDates === 'undefined' || !currentDates.length) return null;
-        const date = dateOf(params.date);
-        const reachable = currentDates.includes(date) || !!selectedDriverId
-            || (typeof isKeepingUpAdult === 'function' && isKeepingUpAdult());
-        if (!reachable) return null;
-        const result = prepare('family', () => {
-            const selected = pwaBriefSelectDate(date);
-            pwaRefreshPlan();
-            return selected;
-        });
-        const find = () => {
-            const index = currentDates.indexOf(date);
-            return index < 0 ? null : document.querySelector(`#pane-${index} #pane-events`);
-        };
-        const restore = borrow('plan', host, find, !!result?.then);
-        if (restore) finishBorrow(host, result, () => pwaRefreshPlan());
-        return restore;
-    }});
+    PwaCards.register('next_thing', {mount:(host, params) => mountBrief('next_thing', host, params)});
+    PwaCards.register('needs_you', {mount:(host, params) => mountBrief('needs_you', host, params)});
+    PwaCards.register('day', {
+        mount:(host, params) => mountBrief('day', host, params),
+        summary:(host, params) => summaryDay(host, params),
+    });
+    PwaCards.register('plan_day', {
+        mount(host, params) {
+            if (!allowed('family') || typeof pwaRefreshPlan !== 'function'
+                || typeof pwaBriefSelectDate !== 'function' || typeof scheduleData === 'undefined'
+                || !scheduleData || typeof currentDates === 'undefined' || !currentDates.length) return null;
+            const date = dateOf(params.date);
+            const reachable = currentDates.includes(date) || !!selectedDriverId
+                || (typeof isKeepingUpAdult === 'function' && isKeepingUpAdult());
+            if (!reachable) return null;
+            const result = prepare('family', () => {
+                const selected = pwaBriefSelectDate(date);
+                pwaRefreshPlan();
+                return selected;
+            });
+            const find = () => {
+                const index = currentDates.indexOf(date);
+                return index < 0 ? null : document.querySelector(`#pane-${index} #pane-events`);
+            };
+            const restore = borrow('plan', host, find, !!result?.then);
+            if (restore) finishBorrow(host, result, () => pwaRefreshPlan());
+            return restore;
+        },
+        summary(host, params) {
+            return summaryPlanDay(host, params);
+        },
+    });
     for (const id of ['chores', 'lists', 'tasks', 'projects', 'rewards']) {
-        PwaCards.register(id, {mount: function mountHouse(host, params) {
+        const entry = {mount: function mountHouse(host, params) {
             // A specific list cannot be judged from the empty cold-boot cache.
             // Keep this attempt cancellable, just like an async dated pane.
             if (id === 'lists' && (params.list_id || !allowed('chores')) && typeof fetchHouseLists === 'function'
@@ -206,8 +1070,14 @@
                 if (restored) return;
                 restored = true; restore(); body.remove();
             };
-        }});
+        }};
+        if (id === 'chores') entry.summary = (host, params) => summaryChores(host, params);
+        PwaCards.register(id, entry);
     }
+    PwaCards.register('meal', {
+        mount:(host, params) => buildMealSurface(host, params, 'full'),
+        summary:(host, params) => buildMealSurface(host, params, 'summary'),
+    });
     function driveRow(params) {
         if (!allowed('myday') || !params?.event_id || typeof pwaRowsFromDom !== 'function') return null;
         const find = () => pwaRowsFromDom(document).find(r => r.kind === 'drive' && r.eventId === params.event_id

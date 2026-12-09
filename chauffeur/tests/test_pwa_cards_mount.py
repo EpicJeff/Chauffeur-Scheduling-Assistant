@@ -64,6 +64,15 @@ class MountTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('catalog mounts and Messages Show passed', result.stdout)
 
+    def test_compact_summaries(self):
+        with tempfile.TemporaryDirectory(prefix='chauffeur_card_summaries_') as scratch:
+            script = Path(scratch, 'summaries.js')
+            script.write_text(SUMMARY_HARNESS, encoding='utf-8')
+            result = subprocess.run(['node', str(script), str(ROOT / 'static')],
+                                    cwd=scratch, capture_output=True, text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('compact summaries passed', result.stdout)
+
 
 HARNESS = r"""
 const fs = require('fs'), assert = require('assert');
@@ -698,6 +707,336 @@ assert(host.querySelector('#house-lists'),'real list must mount after fetch');un
 assert.equal(w.PwaCards.mount('lists',host,{list_id:'unknown'}),null,'fetched unknown list must fall back');
 """,
 }
+
+
+SUMMARY_HARNESS = r"""
+const fs = require('fs'), assert = require('assert');
+const { JSDOM } = require('jsdom');
+const staticDir = process.argv[2];
+
+async function run() {
+  const dom = new JSDOM('<!doctype html><html data-audience="adult"><body>'
+    + '<div id="myday-content"></div>'
+    + '<div id="days-container"><div id="pane-0"><div id="pane-events"><div class="pwa-plan-rows" hidden></div></div></div></div>'
+    + '<div id="chores-container"><div id="chores-content"></div></div>'
+    + '<div id="pwa-home"><div id="host"></div></div>'
+    + '</body></html>', { url: 'http://localhost/app', runScripts: 'dangerously' });
+  const w = dom.window, d = w.document, host = d.getElementById('host');
+  const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+
+  let role = 'parent', keepingUp = false, nowIso = '2026-12-08T09:00:00';
+  let agendaCalls = 0, verifyCalls = [], doneCalls = [], claimCalls = [], fetchedUrls = [];
+  w.eval(`
+    var apiBase = 'ingress/';
+    var selectedMemberId = 'avery';
+    var selectedDriverId = 'd0';
+    var currentView = 'myday';
+    var use24h = false;
+    var currentDates = ['2026-12-08', '2026-12-09', '2026-12-10'];
+    var activeDateIndex = 0;
+    var pwaChoresOwner = 'avery';
+    var choresData = [];
+    var scheduleData = null;
+    var driversData = [];
+    var houseRevealListsOnly = false;
+  `);
+  w.currentMemberRole = () => role;
+  w.pwaIsAdult = () => role !== 'child';
+  w.pwaAllowed = () => true;
+  w.isKeepingUpAdult = () => keepingUp;
+  w.todayStr = () => '2026-12-08';
+  w.setView = v => { w.currentView = v; };
+  w.pwaRenderBrief = () => {};
+  w.pwaBriefSelectDate = () => {};
+  w.pwaRefreshPlan = () => {};
+  w.pwaHouseholdCards = () => ['chores', 'lists', 'tasks', 'projects', 'rewards'].map(id => ({ id }));
+  w.pwaHouseholdInputs = () => ({});
+  w.mfEscape = s => String(s == null ? '' : s)
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+  w.formatTime = v => w.pwaClockSuffix(v, { use24h: w.use24h });
+  w.verifyChore = id => verifyCalls.push(id);
+  w.choreDone = id => doneCalls.push(id);
+  w.claimChore = id => claimCalls.push(id);
+  w.choreEligibleForMe = () => true;
+  w.fetchChores = async () => {};
+  w.pwaNow = () => new Date(nowIso);
+
+  w.eval(fs.readFileSync(staticDir + '/pwa_clock.js', 'utf8'));
+  w.eval(fs.readFileSync(staticDir + '/pwa_myday.js', 'utf8') + '\nwindow.PWA_DAY_KIND_ORDER = PWA_DAY_KIND_ORDER;');
+  w.eval(fs.readFileSync(staticDir + '/pwa_cards.js', 'utf8'));
+  // Real My Day row builder (wrapped to assert reuse)
+  const shellSrc = fs.readFileSync(staticDir + '/pwa_shell.js', 'utf8');
+  const mRow = shellSrc.match(/function pwaAgendaRow\([\s\S]*?\n\}/);
+  assert(mRow, 'pwaAgendaRow not found in pwa_shell.js');
+  w.eval(mRow[0]);
+  const realAgendaRow = w.pwaAgendaRow;
+  w.pwaAgendaRow = function (opts) { agendaCalls++; return realAgendaRow(opts); };
+
+  w.eval(fs.readFileSync(staticDir + '/pwa_card_mounts.js', 'utf8'));
+
+  // All 4 cards advertise hasSummary; non-summary cards do not
+  for (const id of ['day', 'plan_day', 'chores', 'meal']) {
+    assert.equal(w.PwaCards.hasSummary(id), true, id + ' should have summary');
+  }
+  for (const id of ['lists', 'tasks', 'projects', 'rewards', 'drive', 'next_thing', 'needs_you']) {
+    assert.equal(w.PwaCards.hasSummary(id), false, id + ' should not have summary');
+  }
+
+  // --- 1. day summary: today 9 AM, today 8 PM (folding + empty remaining), Thursday (from top) ---
+  function seedDay(dateStr, rowsHtml) {
+    d.getElementById('myday-content').innerHTML =
+      `<section class="pwa-brief-schedule" data-date="${dateStr}"><h3>Your day</h3><div class="pwa-brief-day">${rowsHtml}</div></section>`;
+  }
+  const makeRow = (kind, start, end, title, place, state) =>
+    `<div class="pwa-agenda-row" data-kind="${kind}" data-start="${start}" data-end="${end}" data-title="${title}" data-place="${place}" data-meta="${place}" data-state="${state}" data-primary="void(0)">${title}</div>`;
+
+  // 1a. Today at 9:00 AM -> all 3 rows upcoming, no "earlier" fold, uses pwaAgendaRow
+  nowIso = '2026-12-08T08:30:00';
+  seedDay('2026-12-08',
+    makeRow('drive', '2026-12-08T08:43:00', '2026-12-08T09:00:00', 'Moonkite practice', 'Pretend Meadow', 'upcoming')
+    + makeRow('event', '2026-12-08T14:00:00', '2026-12-08T15:00:00', 'Cloud orchestra', 'Music loft', 'upcoming')
+    + makeRow('event', '2026-12-08T17:00:00', '2026-12-08T18:00:00', 'Comet workshop', 'Craft studio', 'upcoming'));
+  agendaCalls = 0;
+  let undo = w.PwaCards.summary('day', host, { date: 'today' });
+  assert.equal(typeof undo, 'function');
+  assert(agendaCalls >= 3, 'day summary must reuse pwaAgendaRow');
+  assert.equal(host.querySelector('.ah-day-earlier'), null, 'no earlier fold at 8:30 AM');
+  assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length, 3);
+  assert.equal(d.querySelectorAll('#myday-content .pwa-brief-schedule').length, 1, 'must leave My Day intact');
+  undo();
+  assert.equal(host.childElementCount, 0);
+
+  // 1b. Today at 4:30 PM -> 2 earlier folded into "2 earlier", 1 upcoming shown; clicking toggles earlier
+  nowIso = '2026-12-08T16:30:00';
+  seedDay('2026-12-08',
+    makeRow('drive', '2026-12-08T08:43:00', '2026-12-08T09:00:00', 'Moonkite practice', 'Pretend Meadow', 'past')
+    + makeRow('event', '2026-12-08T14:00:00', '2026-12-08T15:00:00', 'Cloud orchestra', 'Music loft', 'past')
+    + makeRow('event', '2026-12-08T17:00:00', '2026-12-08T18:00:00', 'Comet workshop', 'Craft studio', 'upcoming'));
+  undo = w.PwaCards.summary('day', host, { date: 'today' });
+  const earlierBtn = host.querySelector('.ah-day-earlier');
+  assert(earlierBtn, 'missing N earlier button');
+  assert(earlierBtn.textContent.includes('2 earlier'), 'wrong earlier label: ' + earlierBtn.textContent);
+  assert.equal(earlierBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(host.querySelector('.ah-day-earlier-list').hidden, true);
+  assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length, 1);
+  assert(host.querySelector('.ah-day-upcoming').textContent.includes('Comet workshop'));
+  earlierBtn.click();
+  assert.equal(earlierBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(host.querySelector('.ah-day-earlier-list').hidden, false);
+  assert.equal(host.querySelectorAll('.ah-day-earlier-list .pwa-agenda-row').length, 2);
+  undo();
+
+  // 1c. Today at 8:00 PM -> all 3 earlier folded + calm empty remaining line
+  nowIso = '2026-12-08T20:00:00';
+  undo = w.PwaCards.summary('day', host, { date: 'today' });
+  assert(host.querySelector('.ah-day-earlier').textContent.includes('3 earlier'));
+  assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length, 0);
+  assert(host.querySelector('.ah-summary-empty'), '8 PM with 0 remaining needs a calm status line');
+  undo();
+
+  // 1d. Thursday (non-today) -> from the top, NEVER folded into "N earlier"
+  seedDay('2026-12-10',
+    makeRow('event', '2026-12-10T09:00:00', '2026-12-10T10:00:00', 'Thursday swim', 'Pool', 'upcoming')
+    + makeRow('event', '2026-12-10T15:00:00', '2026-12-10T16:00:00', 'Piano lesson', 'Studio', 'upcoming'));
+  undo = w.PwaCards.summary('day', host, { date: '2026-12-10' });
+  assert.equal(host.querySelector('.ah-day-earlier'), null, 'non-today must show from top');
+  assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length, 2);
+  assert(host.textContent.includes('Thursday swim'));
+  undo();
+
+  // --- 2. plan_day summary: drive rows (time, driver, riders, place, leave by), today from now ---
+  w.scheduleData = {
+    drivers: [
+      { id: 'd0', name: 'Avery Morgan', color_code: '#287a72' },
+      { id: 'd1', name: 'Jordan Morgan', color_code: '#cf7c44' },
+    ],
+    passengers: [
+      { id: 'p2', name: 'Pip Morgan', calendar_ids: ['cal-pip'] },
+      { id: 'p3', name: 'Milo Morgan', calendar_ids: ['cal-milo'] },
+    ],
+    events: [
+      { id: 'e1', title: 'Moonkite practice', start: '2026-12-08T09:00:00', end: '2026-12-08T10:00:00',
+        location: 'Pretend Meadow, 123 Lane', calendar_ids: ['cal-pip'], passengers: ['p2'] },
+      { id: 'e2', title: 'Cloud orchestra', start: '2026-12-08T14:00:00', end: '2026-12-08T15:00:00',
+        location: 'Imaginary music loft', calendar_ids: ['cal-milo'], passengers: ['p3'] },
+      { id: 'e3', title: 'Comet workshop', start: '2026-12-08T17:00:00', end: '2026-12-08T18:00:00',
+        location: 'Craft studio', calendar_ids: ['cal-pip', 'cal-milo'], passengers: ['p2', 'p3'] },
+      { id: 'e4', title: 'Thursday swim', start: '2026-12-10T09:00:00', end: '2026-12-10T10:00:00',
+        location: 'River pool', calendar_ids: ['cal-pip'], passengers: ['p2'] },
+    ],
+    assignments: { e1: 'd0', e2: 'd1', e3: 'd0', e4: 'd1' },
+    initial_edges: {
+      d0: {
+        e1: { travel_mins: 12, buffer_before_mins: 5, legs: [{ from: 'home', to: 'event', depart: '2026-12-08T08:43:00', mins: 12 }] },
+        e3: { travel_mins: 15, buffer_before_mins: 5 },
+      },
+      d1: {
+        e2: { travel_mins: 10, buffer_before_mins: 5, legs: [{ from: 'home', to: 'event', depart: '2026-12-08T13:45:00', mins: 10 }] },
+        e4: { travel_mins: 12, buffer_before_mins: 5 },
+      },
+    },
+    route_edges: {}, final_edges: {}, scheduled_errands: [],
+  };
+  // 2a. Today at 11:00 AM -> skips 9:00 AM drive, shows 2:00 PM & 5:00 PM drives with all 5 fields
+  nowIso = '2026-12-08T11:00:00';
+  undo = w.PwaCards.summary('plan_day', host, { date: 'today' });
+  assert.equal(typeof undo, 'function');
+  const driveRows = host.querySelectorAll('.ah-drive-row');
+  assert.equal(driveRows.length, 2, 'today at 11 AM should show only remaining drives');
+  const r0 = driveRows[0].textContent;
+  assert(r0.includes('2:00 PM'), 'missing time: ' + r0);
+  assert(r0.includes('Jordan'), 'missing driver: ' + r0);
+  assert(r0.includes('Milo'), 'missing riders: ' + r0);
+  assert(r0.includes('Imaginary music loft'), 'missing place: ' + r0);
+  assert(r0.includes('1:45'), 'missing leave by: ' + r0);
+  const r1 = driveRows[1].textContent;
+  assert(r1.includes('Avery') && r1.includes('Pip') && r1.includes('Milo') && r1.includes('Craft studio') && r1.includes('Leave'), 'row 2 incomplete: ' + r1);
+  undo();
+
+  // 2b. Thursday -> from top
+  undo = w.PwaCards.summary('plan_day', host, { date: '2026-12-10' });
+  assert.equal(host.querySelectorAll('.ah-drive-row').length, 1);
+  assert(host.textContent.includes('Jordan') && host.textContent.includes('River pool'));
+  undo();
+
+  // 2c. Keeping-up adult gets no driver rows
+  keepingUp = true;
+  undo = w.PwaCards.summary('plan_day', host, { date: '2026-12-10' });
+  assert.equal(host.querySelectorAll('.ah-drive-row').length, 0);
+  undo();
+  keepingUp = false;
+
+  // --- 3. chores summary: Verify first, then mine, then open; no tabs; 5 rows + "N more" ---
+  w.choresData = [
+    { id: 'c-open-1', title: 'Open 1', state: 'open', points: 5 },
+    { id: 'c-open-2', title: 'Open 2', state: 'open', points: 5 },
+    { id: 'c-open-3', title: 'Open 3', state: 'open', points: 5 },
+    { id: 'c-mine-1', title: 'Mine 1', state: 'claimed', claimed_by: 'avery', points: 10 },
+    { id: 'c-mine-2', title: 'Mine 2', state: 'claimed', claimed_by: 'avery', points: 10 },
+    { id: 'c-chk-1', title: 'Verify 1', state: 'done', claimed_by: 'pip', claimed_by_name: 'Pip', points: 15 },
+    { id: 'c-chk-2', title: 'Verify 2', state: 'done', claimed_by: 'milo', claimed_by_name: 'Milo', points: 10 },
+  ];
+  w.choresToCheck = () => w.choresData.filter(c => c.state === 'done');
+  w.choresMine = () => w.choresData.filter(c => c.state === 'claimed' && c.claimed_by === w.selectedMemberId);
+  w.choresAvailable = () => w.choresData.filter(c => c.state === 'open');
+  undo = w.PwaCards.summary('chores', host, {});
+  assert.equal(typeof undo, 'function');
+  assert.equal(host.querySelectorAll('.pwa-seg').length, 0, 'chores summary must have no tabs');
+  const choreRows = [...host.querySelectorAll('.ah-chore-row')];
+  assert.equal(choreRows.length, 5, 'chores summary must cap at 5 rows');
+  const titles = choreRows.map(r => r.querySelector('.ah-chore-title').textContent.trim());
+  assert.deepEqual(titles, ['Verify 1', 'Verify 2', 'Mine 1', 'Mine 2', 'Open 1']);
+  const verifyBtn = choreRows[0].querySelector('.ah-chore-verify');
+  assert(verifyBtn && verifyBtn.textContent.includes('Verify'), 'missing Verify button on check row');
+  verifyBtn.click();
+  assert.deepEqual(verifyCalls, ['c-chk-1']);
+  choreRows[2].querySelector('.ah-chore-action').click();
+  assert.deepEqual(doneCalls, ['c-mine-1']);
+  choreRows[4].querySelector('.ah-chore-action').click();
+  assert.deepEqual(claimCalls, ['c-open-1']);
+  const moreEl = host.querySelector('.ah-summary-more');
+  assert(moreEl && moreEl.textContent.includes('2 more'), 'missing 2 more line: ' + (moreEl && moreEl.textContent));
+  undo();
+
+  // Non-parent sees no Verify rows
+  role = 'adult';
+  undo = w.PwaCards.summary('chores', host, {});
+  const adultTitles = [...host.querySelectorAll('.ah-chore-row .ah-chore-title')].map(el => el.textContent.trim());
+  assert.deepEqual(adultTitles, ['Mine 1', 'Mine 2', 'Open 1', 'Open 2', 'Open 3']);
+  assert.equal(host.querySelector('.ah-summary-more'), null, 'exact 5 rows should not show N more');
+  undo();
+  role = 'parent';
+
+  // --- 4. meal summary & mount: planned w/ photo, planned w/o photo, broken photo, unplanned, full mount ---
+  let mealPayload = null;
+  w.fetch = async url => {
+    fetchedUrls.push(String(url));
+    return { ok: true, status: 200, json: async () => mealPayload };
+  };
+
+  // 4a. Planned with photo + sides + recipe + hands-on time
+  mealPayload = {
+    date: '2026-12-08',
+    planned: true,
+    hands_on_mins: 25,
+    dishes: [
+      { id: 'd1', role: 'entree', name: 'Lemon Herb Chicken', image_url: 'static/demo/chicken.jpg',
+        hands_on_mins: 20, sides: ['Garlic bread'], recipe_url: 'https://example.com/chicken' },
+      { id: 'd2', role: 'side', name: 'Roasted Broccoli', image_url: null, hands_on_mins: 10, sides: [], recipe_url: null },
+    ],
+  };
+  undo = w.PwaCards.summary('meal', host, { date: 'today' });
+  await settle();
+  assert(fetchedUrls[fetchedUrls.length - 1] === 'ingress/api/argyle/meal?date=2026-12-08',
+    'meal URL wrong: ' + fetchedUrls[fetchedUrls.length - 1]);
+  const img = host.querySelector('.ah-meal-photo');
+  assert(img && img.getAttribute('src') === 'ingress/static/demo/chicken.jpg', 'leading photo wrong');
+  assert.equal(host.querySelector('.ah-meal-title').textContent.trim(), 'Lemon Herb Chicken');
+  assert(host.querySelector('.ah-meal-time').textContent.includes('25 min'), 'missing hands-on time');
+  const sidesText = host.querySelector('.ah-meal-sides').textContent.trim();
+  assert(sidesText.includes('Roasted Broccoli') && sidesText.includes('Garlic bread'), 'sides wrong: ' + sidesText);
+  const recipeLink = host.querySelector('.ah-meal-recipe');
+  assert(recipeLink && recipeLink.getAttribute('href') === 'https://example.com/chicken', 'recipe link wrong');
+  // Broken photo swaps to placeholder without leaving broken img
+  img.dispatchEvent(new w.Event('error'));
+  assert.equal(host.querySelector('.ah-meal-photo'), null, 'broken img not removed on error');
+  assert(host.querySelector('.ah-meal-placeholder'), 'placeholder missing after img error');
+  undo();
+
+  // 4b. Planned without photo -> calm placeholder, NO img element
+  mealPayload = {
+    date: '2026-12-09',
+    planned: true,
+    hands_on_mins: 30,
+    dishes: [
+      { id: 'd3', role: 'entree', name: '<img src=x onerror=bad()> Pasta', image_url: null,
+        hands_on_mins: 30, sides: [], recipe_url: 'javascript:alert(1)' },
+    ],
+  };
+  undo = w.PwaCards.summary('meal', host, { date: 'tomorrow' });
+  await settle();
+  assert.equal(host.querySelectorAll('img').length, 0, 'no-photo dish must render zero img elements');
+  assert(host.querySelector('.ah-meal-placeholder'), 'no-photo dish must render calm placeholder');
+  assert.equal(host.querySelector('.ah-meal-title').textContent.trim(), '<img src=x onerror=bad()> Pasta');
+  assert.equal(host.querySelector('.ah-meal-recipe'), null, 'javascript: recipe URL must be rejected');
+  undo();
+
+  // 4c. Nothing planned -> calm line + Plan dinner button pointing to existing meals flow
+  mealPayload = { date: '2026-12-10', planned: false, dishes: [], hands_on_mins: null };
+  undo = w.PwaCards.summary('meal', host, { date: '2026-12-10' });
+  await settle();
+  const planBtn = host.querySelector('.ah-meal-plan-btn');
+  assert(planBtn && planBtn.textContent.includes('Plan dinner'), 'missing Plan dinner button');
+  assert.equal(planBtn.getAttribute('href'), 'ingress/meals?tab=meals');
+  undo();
+
+  // 4d. Full mount shows EVERY dish (entree + sides)
+  mealPayload = {
+    date: '2026-12-08',
+    planned: true,
+    hands_on_mins: 35,
+    dishes: [
+      { id: 'd1', role: 'entree', name: 'Lemon Herb Chicken', image_url: 'https://example.com/c.jpg',
+        hands_on_mins: 20, sides: [], recipe_url: 'https://example.com/chicken' },
+      { id: 'd2', role: 'side', name: 'Roasted Broccoli', image_url: null, hands_on_mins: 10, sides: [], recipe_url: null },
+      { id: 'd3', role: 'side', name: 'Garlic Bread', image_url: null, hands_on_mins: 5, sides: [], recipe_url: null },
+    ],
+  };
+  undo = w.PwaCards.mount('meal', host, { date: 'today' });
+  await settle();
+  const fullDishes = [...host.querySelectorAll('.ah-meal-dish-item')];
+  assert.equal(fullDishes.length, 3, 'full meal mount must show every dish');
+  assert(host.textContent.includes('Lemon Herb Chicken')
+    && host.textContent.includes('Roasted Broccoli')
+    && host.textContent.includes('Garlic Bread'));
+  undo();
+
+  dom.window.close();
+  console.log('compact summaries passed');
+}
+run().catch(err => { console.error(err); process.exitCode = 1; });
+"""
 
 
 if __name__ == '__main__':
