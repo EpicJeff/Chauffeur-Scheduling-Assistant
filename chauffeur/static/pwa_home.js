@@ -2689,8 +2689,18 @@
             }
             onCardHostClick(q('.ah-card-host'), event);
         });
-        for (const host of [q('.ah-greeting-card-host'), q('.ah-card-host')]) {
+        for (const host of [q('.ah-greeting-card-host'), q('.ah-card-host'), q('.ah-sheet-body')]) {
             if (!host) continue;
+            host.addEventListener('pwa-card-open', event => {
+                const match = event.detail;
+                if (!opened || match?.card !== 'day' || !match.params?.date) return;
+                selectCatalogCard({
+                    card:match.card, params:match.params,
+                    title:cardLabel(match.card, match.params),
+                    beatText:instantBeatText(match.card, match.params),
+                });
+            });
+            if (host.matches('.ah-sheet-body')) continue;
             host.addEventListener('pwa-card-show-all', () => {
                 if (sheetState || !isSummaryExpandable(host)) return;
                 openCardSheet(host, expandButtonFor(host));

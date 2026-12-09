@@ -86,6 +86,21 @@ function pwaCardWeekday(name, now) {
 function pwaCardMatch(text, now) {
     let s = pwaCardNormalise(text);
     if (!s) return null;
+    if (['week', 'this week', 'week ahead', 'next week', 'weekend', 'this weekend'].includes(s)) {
+        const start = new Date(now == null ? new Date() : now);
+        start.setHours(12, 0, 0, 0);
+        let length = 7;
+        if (s === 'next week') start.setDate(start.getDate() + ((8 - start.getDay()) % 7 || 7));
+        else if (s.includes('weekend')) {
+            const weekday = start.getDay();
+            start.setDate(start.getDate() + (weekday === 0 ? 0 : (6 - weekday + 7) % 7));
+            length = weekday === 0 ? 1 : 2;
+        }
+        const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')
+            + '-' + String(d.getDate()).padStart(2, '0');
+        const end = new Date(start); end.setDate(end.getDate() + length - 1);
+        return {card: 'day', params: {date: iso(start), ...(length > 1 ? {through: iso(end)} : {})}};
+    }
     let date = null;
     if (PWA_WEEKDAYS.includes(s)) {
         date = s;
@@ -174,7 +189,7 @@ function pwaGreetingCandidates(inputs, now) {
 
 // Each card's parameter names. Pinned equal to services/app_cards.py CATALOG.
 const PWA_CARD_PARAMS = {
-    next_thing: [], needs_you: [], day: ['date'], plan_day: ['date'],
+    next_thing: [], needs_you: [], day: ['date', 'through'], plan_day: ['date'],
     drive: ['event_id', 'leg_id'], chores: ['segment'], lists: ['list_id'],
     tasks: [], projects: ['project_id', 'board_id'], rewards: [], meal: ['date'],
 };

@@ -44,6 +44,14 @@ for (const q of ['My day', 'show me my day please', "What's on today?", 'tomorro
                  'drives on monday', 'dinner', 'dinner tomorrow', 'dinner thursday', 'menu',
                  'chores thursday', 'monday please']) out.match[q] = pwaCardMatch(q, NOW);
 out.wd = ['monday', 'Thursday', 'sunday', 'nope'].map(n => pwaCardWeekday(n, NOW));
+out.weeks = {};
+for (const q of ['week', 'this week', 'week ahead', 'the week ahead', 'my week', 'the week',
+                 'show me my week', 'show me the week ahead please', 'next week', 'weekend', 'this weekend']) {
+  out.weeks[q] = pwaCardMatch(q, new Date('2026-12-09T15:00:00'));
+}
+out.saturday = pwaCardMatch('weekend', new Date('2026-12-12T15:00:00'));
+out.sunday = pwaCardMatch('this weekend', new Date('2026-12-13T15:00:00'));
+out.mondayNext = pwaCardMatch('next week', NOW);
 const drive = (h, m, h2, m2, id, title) => ({kind: 'drive', start: at(h, m), end: at(h2, m2), title,
     eventId: id, state: '', allDay: false});
 const event = (h, m, h2, m2, title) => ({kind: 'event', start: at(h, m), end: at(h2, m2), title, state: '',
@@ -102,6 +110,15 @@ def main():
         return 0
     eq('no document', out['doc'], False)
     eq('no window', out['win'], False)
+    for q, hit in out['weeks'].items():
+        start, end = ('2026-12-14', '2026-12-20') if q == 'next week' else (
+            ('2026-12-12', '2026-12-13') if 'weekend' in q else ('2026-12-09', '2026-12-15'))
+        eq(q, hit, {'card': 'day', 'params': {'date': start, 'through': end}})
+    eq('Saturday weekend', out['saturday'],
+       {'card': 'day', 'params': {'date': '2026-12-12', 'through': '2026-12-13'}})
+    eq('Sunday weekend', out['sunday'], {'card': 'day', 'params': {'date': '2026-12-13'}})
+    eq('Monday next week', out['mondayNext'],
+       {'card': 'day', 'params': {'date': '2026-12-14', 'through': '2026-12-20'}})
     eq('projects ids', out['q']['?card=projects&card_project_id=p1&card_board_id=b1'],
        {'card': 'projects', 'params': {'project_id': 'p1', 'board_id': 'b1'}})
     m = out['match']

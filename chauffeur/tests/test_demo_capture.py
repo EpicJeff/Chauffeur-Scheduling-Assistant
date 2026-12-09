@@ -255,6 +255,22 @@ print('waiting shots seeded')
             self.assertIn(name, demo_capture.SURFACE_LABELS)
             self.assertEqual(demo_capture._still_names([name]), [name])
 
+    def test_week_card_demo_has_populated_days_and_a_quiet_run(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        import datetime as dt
+        from tools import demo_capture, demo_seed
+        today = dt.date(2026, 12, 9)
+        data = demo_seed.household(today)
+        self.assertEqual(data['argyle_home_cards']['argyle-home-week'],
+                         {'card': 'day', 'params': {'date': 'today', 'through': '2026-12-15'}})
+        occupied = {event['start'][:10] for event in data['schedule']['events']}
+        self.assertGreaterEqual(len(occupied), 3)
+        self.assertNotIn(str(today + dt.timedelta(days=3)), occupied)
+        self.assertNotIn(str(today + dt.timedelta(days=4)), occupied)
+        self.assertIn('argyle-home-week', demo_capture.OPT_IN_SHOTS)
+        self.assertIn('argyle-home-week', demo_capture.SURFACE_LABELS)
+        self.assertIn('.ah-summary-days .ah-days-block', demo_capture.SURFACE_STATE)
+
     def test_argyle_home_built_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture as demo, demo_seed
@@ -1895,7 +1911,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
         inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
-        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
+        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])
@@ -2279,7 +2295,7 @@ def probe(served, data, token, out, shots):
     for path in ['app', 'home?panel=true&kiosk=true', 'house/twin?test=1', 'house/editor?test=1']:
         assert b'<html' in get(path), path
     schedule = json.loads(get('api/schedule'))
-    assert len(schedule['events']) == 21, schedule
+    assert len(schedule['events']) == 15, schedule  # five populated days and a two-day quiet run
     assert len(schedule['drivers']) == 2, schedule
     board = json.loads(get('api/home_board'))
     types = {tile['type'] for tile in board['tiles']}
