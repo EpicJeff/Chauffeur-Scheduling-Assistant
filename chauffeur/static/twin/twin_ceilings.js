@@ -353,6 +353,49 @@ export function prepareCeilingCaps(positions) {
   return caps;
 }
 
+// Vertical plan-foot triangles projected onto their own (run,height) plane.
+// Shared by closing-face ownership and roof shell subtraction, without offsets.
+export function verticalFaces(positions) {
+  const faces = [];
+  for (let i = 0; i < positions.length; i += 9) {
+    const tri = [0, 3, 6].map(k => positions.slice(i + k, i + k + 3));
+    const [a, b, c] = tri, u = b.map((v, k) => v - a[k]), v = c.map((v, k) => v - a[k]);
+    const nx = u[1]*v[2]-u[2]*v[1], ny = u[2]*v[0]-u[0]*v[2], nz = u[0]*v[1]-u[1]*v[0];
+    const length = Math.hypot(nx, ny);
+    if (length < 1e-8 || Math.abs(nz) > length * 1e-8) continue;
+    const dx = ny / length, dy = -nx / length, offset = dx*a[1]-dy*a[0];
+    const poly = tri.map(p => [dx*p[0]+dy*p[1], p[2]]);
+    faces.push({ tri, dx, dy, offset, poly });
+  }
+  return faces;
+}
+
+// A room's complete ceiling step takes priority over coincident roof stitching.
+// Keep any shell area outside that step (notably its exterior ends) exactly.
+export function withoutCeilingFaces(positions, faces) {
+  if (!faces.length) return positions;
+  const result = [];
+  for (const face of verticalFaces(positions)) {
+    const { dx, dy, offset, poly } = face;
+    const cutters = [];
+    for (const other of faces) {
+      if (Math.abs(dx*other.dy-dy*other.dx) > 1e-8
+        || Math.abs(dx*other.tri[0][1]-dy*other.tri[0][0]-offset) > 1e-6) continue;
+      const cut = other.tri.map(p => [dx*p[0]+dy*p[1], p[2]]);
+      let overlap = poly;
+      for (let i = 0; i < cut.length && overlap.length; i++)
+        overlap = clipHalf(overlap, cut[i], cut[(i + 1) % cut.length], Math.sign(signedArea(cut)));
+      if (polyArea(overlap) > DEGEN_AREA) cutters.push(cut);
+    }
+    if (!cutters.length) { result.push(...face.tri.flat()); continue; }
+    for (const part of cutPolygons(poly, cutters)) for (const tri of triangulate2D(part)) {
+      if (Math.sign(signedArea(tri)) !== Math.sign(signedArea(poly))) tri.reverse();
+      for (const [t, z] of tri) result.push(dx*t-dy*offset, dy*t+dx*offset, z);
+    }
+  }
+  return result;
+}
+
 // Flat ceiling over room.polygon minus cuts, limited by support undersides.
 // Support order owns domains; roof caps also limit slab-owned parts. Parts
 // below floorZ are clipped; requireSupport drops uncovered parts on roofed

@@ -136,7 +136,8 @@ const disposeTwin = twin => {
 // meshes (26 + 64 + 22 + 12 + 2 fewer triangles): 69784 -> 69658.
 // Porch sides (build 4dbccf) frame the fixture's legacy screened porch: plate,
 // mid rail, top rail and mullions replace the flat sheet: 69658 -> 70070.
-const EXPECTED_HOUSEHOLD_TRIS = 70070;
+// Dormer clipping, retained lower roofs and sheltered fascia (-40), then ceiling-owned stitching (+29).
+const EXPECTED_HOUSEHOLD_TRIS = 70059;
 // Task 4 moves the supported slab/brackets into their own level batches. The
 // traversal order changes; the owner geometry proof retains every vertex exactly.
 // Previous traversal hash: ba229fe1cb8a11951a92d25779ecd88c46e6506826af93d3ceacb577de75d94f.
@@ -146,7 +147,7 @@ const EXPECTED_HOUSEHOLD_TRIS = 70070;
 // Before porch beams/aprons: d0ef724f00a4e0e7bbd037e2c7852b7f343f365925714c87b98fae54822c5402.
 // Before universal geometric clip order: 47ad5ea2e1bc8900aaec7d84b1cfb6903083cb1fa6f2c2521c3ccf14de5b6da9.
 // Before porch sides: 204c01b9ca2b353460c500be4ed71d0e5d5a064296241e3dacdc134dcf34e547.
-const EXPECTED_HOUSEHOLD_HASH = '4b49b00c94fa42a93991912911a775596b8ebec454f65f1ff854e52722a3ddbf';
+const EXPECTED_HOUSEHOLD_HASH = 'b5419a8fe66cf3bfc4bf10923d28201d3b85c0db6e47e027b5983528fa4fe957';
 const EXPECTED_STREAM_COUNT = 1088;
 // Porch sides: excluded from room cover; porches with sides use real rendered
 // surfaces only (no flat proxy box at post/frame height). All 53 streams over

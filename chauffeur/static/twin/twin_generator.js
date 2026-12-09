@@ -33,7 +33,7 @@ import { PORCH_SLAB_FT, POST_SLAB_FT, porchFoundation, porchOnGrade, porchSuppor
 import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
 import { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
-import { ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, stairOpening, stairHoleEdges, stairwellSoffit } from './twin_ceilings.js';
+import { ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { buildFixtureModels } from './fixture_models.js';
@@ -42,10 +42,44 @@ import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
 import { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
-import { clipTrianglesOutsideSlabs } from './twin_roof.js';
+import { clipTrianglesOutsideSlabs, lowestRoofAbove } from './twin_roof.js';
 export { FT } from './twin_light_math.js';
 export { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
 export const PICK_LAYER = 31;
+
+// Split a flush perimeter edge where a sloped cover clears the fascia band.
+// Clear runs keep their original tessellation and use the later slab clip.
+export function fasciaEdgeRuns(section, a, c, axis, sign, covers) {
+  const outsidePoint = p => {
+    const q = section.roof_frame ? roofPoint(section, p, true) : p.slice();
+    q[axis] += sign * 1e-4;
+    return section.roof_frame ? roofPoint(section, q) : q;
+  };
+  const flushAt = p => covers.some(other => {
+    const z = heightAt([other], ...outsidePoint(p));
+    return z !== null && z >= p[2] - 1e-3 && z <= p[2] + FASCIA.depthFt + 1e-3;
+  });
+  const at = u => a.map((v, k) => v + u * (c[k] - v));
+  if (!flushAt(at(.5))) return [[a, c]];
+  // Roof partitions already split at surface intersections, but not at the
+  // board's clearance height. Never let a midpoint skip erase the clear end.
+  const cuts = [0, 1], pa = outsidePoint(a), pc = outsidePoint(c);
+  for (const other of covers) for (const plane of planes(other)) {
+    const da = plane[0]*pa[0]+plane[1]*pa[1]+plane[2]-a[2];
+    const dc = plane[0]*pc[0]+plane[1]*pc[1]+plane[2]-c[2];
+    for (const limit of [-1e-3, FASCIA.depthFt + 1e-3]) {
+      const u = (limit - da) / (dc - da);
+      if (u > 1e-6 && u < 1 - 1e-6) cuts.push(u);
+    }
+  }
+  cuts.sort((p, q) => p - q);
+  const runs = [];
+  for (let k = 0; k + 1 < cuts.length; k++) {
+    if (cuts[k + 1] - cuts[k] >= 1e-6 && !flushAt(at((cuts[k] + cuts[k + 1]) / 2)))
+      runs.push([at(cuts[k]), at(cuts[k + 1])]);
+  }
+  return runs;
+}
 
 // Selection sees the slab and one bounded box per support, never the model's
 // triangle soup. At count 40 this adds at most 480 triangles to EdgesGeometry.
@@ -1676,6 +1710,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       geometry.computeVertexNormals(); return geometry;
     };
     let porches = [], porchRoom = () => null, supportCap = () => Infinity;
+    const pendingStitching = [], ceilingFaces = [];
     if (!childrenOnly) {
     if ((!openingWalls || patch?.foundation) && foundation.polygon.length >= 3 && foundation.top > foundation.bottom) {
       use({id: 'foundation'}, 'foundation', 'foundation');
@@ -2679,7 +2714,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // These outward-facing shell edges are the visible covering thickness.
       for (const finish of finishes.values()) if (!boxed && finish.stitching.length) {
         const stitching = dormerParents ? clipTrianglesAboveSections(finish.stitching, dormerParents) : finish.stitching;
-        if (stitching.length) mesh(roofGroup, roofGeometry(stitching), finish.material, null, null, finish.ref, planePart(finish.edge));
+        if (stitching.length) {
+          // Reserve traversal order while the later ceilings determine overlap.
+          const slot = new THREE.Object3D(); roofGroup.add(slot);
+          pendingStitching.push({ group: roofGroup, slot, positions: stitching,
+            material: finish.material, ref: finish.ref, part: planePart(finish.edge), surface: activeSurface, piece: activePiece });
+        }
       }
       // Only exposed section perimeters receive fascia / rake boards. Face
       // intersections and triangulation edges never grow decorative trim.
@@ -2733,17 +2773,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               if (supported) {
                 const outside = heightAt(joined ? assemblyCutters : sections, ...sample);
                 if (outside !== null && outside >= midZ - 1e-3) continue;
-              } else if (trimCovers.some(other => {
-                const z = heightAt([other], ...sample);
-                return z !== null && z >= midZ - 1e-3 && z <= midZ + FASCIA.depthFt + 1e-3;
-              })) continue;
+              }
               // Keep the finish just proud of the solid shell's edge so the
               // roof and trim materials never occupy the same vertical plane.
               const proud = p => section.roof_frame
                 ? roofPoint(section,roofPoint(section,p,true).map((v,i)=>i===axis?v+sign*FASCIA.proudFt:v))
                 : p.map((v, i) => i === axis ? v + sign * FASCIA.proudFt : v);
               if (supported) band(proud(a), proud(c), trim, FASCIA.depthFt);
-              else trimRuns.push([proud(a), proud(c)]);
+              else for (const [p, q] of fasciaEdgeRuns(section, a, c, axis, sign, trimCovers))
+                trimRuns.push([proud(p), proud(q)]);
             }
           }
         }
@@ -3202,7 +3240,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
     };
     const porchFlatCeilings = new Map();
-    const drawFlatCeiling = (piece, pieceKind, fallbackId, level, floorZ, isPorch) => {
+    const drawFlatCeiling = (piece, pieceKind, fallbackId, level, floorZ, isPorch, captureOnly = false) => {
       const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > floorZ)
         .sort((a, c) => a.elevation - c.elevation);
       const levelLine = level.elevation + level.ceiling;
@@ -3242,6 +3280,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         // rule. Rooms also close against supported roofs at contact edges.
         preparedCaps: ceilingCaps.get(capPositions),
       })) {
+        if (!['ghost', 'proposal'].includes(piece.state)) ceilingFaces.push(...verticalFaces(patch));
+        if (captureOnly) continue;
         if (isPorch && patch.length) porchFlatCeilings.set(piece.id || fallbackId, flatZ);
         rememberRoomCeiling(level, patch, piece);
         const ceiling = mesh(group, roofGeometry(patch, true), ceilingMat, null, null, ceilingRef, 'ceiling');
@@ -3381,10 +3421,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     }
     for (const room of b.rooms || []) {
       yield 'room-ceiling';
-      if (patch && !patch.rooms.has(room.id)) continue;
+      // A roof-only patch still needs the same ceiling occluders as a cold
+      // build. Calculate them without emitting or registering the room again.
+      const captureOnly = patch && !patch.rooms.has(room.id);
+      if (captureOnly && !pendingStitching.length) continue;
       const level = levels[room.level];
       if (!level || !(room.polygon?.length >= 3)) continue;
       if (!flatCeilingOn(room)) {
+        if (captureOnly) continue;
         const slot = vaultedCeilingSlot(plan, b, level, room);
         if (!slot) continue;
         const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > roomFloor(level, room))
@@ -3401,7 +3445,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const isPorch = room.kind === 'porch';
       const porch = isPorch && porches.find(po => po.polygon && porchRoom(po) === room);
       const floorZ = porch ? (porch.floor ?? level.elevation) + (room.floor_offset_ft || 0) : roomFloor(level, room);
-      drawFlatCeiling(room, 'room', room.id, level, floorZ, isPorch);
+      drawFlatCeiling(room, 'room', room.id, level, floorZ, isPorch, captureOnly);
     }
     // Stairwell ceilings begin
     for (const [index, stair] of (b.stairs || []).entries()) {
@@ -3496,13 +3540,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (geometry.skirt) mesh(local[first.id], geometry.skirt, slot('skirt', 'lattice'), null, null,
           surfaceRef('lattice', null, foundation.materials.skirt), 'foundation-skirt');
       }
-      const topAt = (x, y) => {
-        const roof = heightAt(sections, x, y);
+      const topAt = (x, y, tuck = 0.05) => {
+        const roof = lowestRoofAbove(sections, x, y, floor);
         // Tuck into the roof shell, allowing for the triangulated surface's
         // small difference from the analytic height at overlapping sections.
-        const height = roof !== null && roof !== undefined ? roof - ROOF_THICKNESS + 0.05
-          : first.elevation + first.ceiling;
-        return supportCap(x, y, floor, height);
+        const height = roof !== null && roof !== undefined ? roof - ROOF_THICKNESS + tuck : Infinity;
+        const capped = supportCap(x, y, floor, height);
+        return Number.isFinite(capped) ? capped : first.elevation + first.ceiling;
       };
       const columnGeometry = c => {
         const top=topAt(...c.at);
@@ -3632,7 +3676,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const getRoofEdges2D = () => {
           if (roofEdges2D) return roofEdges2D;
           roofEdges2D = [];
-          for (const pos of [envelope.positions, ...supportedRoofUndersides.map(s => s.positions)]) {
+          for (const pos of [roofLayers?.positions || envelope.positions, ...supportedRoofUndersides.map(s => s.positions)]) {
             if (!pos) continue;
             for (let i = 0; i < pos.length; i += 9) {
               for (let j = 0; j < 3; j++) {
@@ -3660,7 +3704,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const dedup = [];
           for (const u of cuts) if (!dedup.length || u - dedup[dedup.length - 1] > 1e-5) dedup.push(u);
           if (dedup.length && dedup[dedup.length - 1] < u1 - 1e-6) dedup.push(u1);
-          const raw = dedup.map(u => [u, topAt(...sidePoint(side, u))]);
+          const raw = dedup.map(u => {
+            // A supported cover is cut exactly at the house wall. Evaluate
+            // endpoint heights just inside the bay, retaining its coordinates.
+            const sampleU = Math.max(u0 + 1e-4, Math.min(u1 - 1e-4, u));
+            const p = sidePoint(side, sampleU);
+            // Both faces of the frame must fit below the covering roof.
+            const z = Math.min(...[-depth / 2, 0, depth / 2].map(d =>
+              topAt(p[0] + d * side.out[0], p[1] + d * side.out[1], 0)));
+            return [u, z];
+          });
           const capped = [];
           for (let i = 0; i < raw.length; i++) {
             const [u, z] = raw[i];
@@ -4118,6 +4171,18 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         mesh(local[anchorLevel.id],dial,plain('meter_dial','#e7e9e5'));
       }
     }
+    }
+    // Ceiling closing faces own interior steps. Subtract their actual overlap
+    // from the shell band, leaving its uncovered/exterior area intact. No bias
+    // or extra surface is needed, and both ceilings and roofs keep their owner.
+    for (const row of pendingStitching) {
+      const positions = withoutCeilingFaces(row.positions, ceilingFaces);
+      const order = row.group.children.indexOf(row.slot);
+      row.group.remove(row.slot);
+      if (!positions.length) continue;
+      activeSurface = row.surface; activePiece = row.piece;
+      mesh(row.group, roofGeometry(positions), row.material, null, null, row.ref, row.part);
+      row.group.children.splice(order, 0, row.group.children.pop());
     }
     yield 'records';
     drawAnchors();

@@ -12,7 +12,7 @@ from test_twin_untouched_house_js import COMMON  # noqa: E402
 from twin_editor_dom import run_node  # noqa: E402
 
 DRIVER = COMMON + r"""
-const { flatCeilingOn, ceilingPatches, flatCeilingPatches, lowestSupportHeight } = await import(file('static/twin/twin_ceilings.js'));
+const { flatCeilingOn, ceilingPatches, flatCeilingPatches, lowestSupportHeight, verticalFaces, withoutCeilingFaces } = await import(file('static/twin/twin_ceilings.js'));
 
 const near = (a, b, tol = 1e-4, msg = '') => assert.ok(Math.abs(a - b) <= tol, `${msg ? msg + ': ' : ''}${a} != ${b}`);
 
@@ -1647,6 +1647,18 @@ await test('concave_room_closes_slab_step_into_lower_wing_under_upper_eave',asyn
  assert.ok(rows.some(r=>r.domain==='a:roof'),'lower wing owns the other part');
  assert.ok(rows.reduce((s,r)=>s+r.bulkheads,0)>0,'the interior opening has a closing face');
 });
+await test('ceiling_steps_remove_only_the_coincident_shell_area',()=>{
+ const band=[0,0,5, 0,10,5, 0,10,6, 0,0,5, 0,10,6, 0,0,6];
+ const step=[0,2,5.5, 0,8,5.5, 0,8,8, 0,2,5.5, 0,8,8, 0,2,8];
+ const remaining=posTris2D(withoutCeilingFaces(band,verticalFaces(step)));
+ near(remaining.reduce((s,t)=>s+triangleArea3D(t),0),7,1e-6,'uncovered shell area stays');
+ for(const t of remaining) {
+  assert.ok(t.pts.every(p=>Math.abs(p[0])<1e-8),'no offset from the shell plane');
+  const [a,b,c]=t.pts;
+  assert.ok(new THREE.Vector3(...b).sub(new THREE.Vector3(...a)).cross(new THREE.Vector3(...c).sub(new THREE.Vector3(...a))).x>0,'outward winding stays');
+ }
+ assert.deepEqual(withoutCeilingFaces(band,verticalFaces(step.map((v,i)=>i%3===0?v+.001:v))),band,'nearby distinct planes stay');
+});
 for(const pitch of [10,2,1]) await test('invented_floor_contact_returns_close_retained_cross_roofs_pitch_'+pitch,async()=>{
  // Three-storey cape, a retained lower wing under its eave, and a cross
  // gable. The attic room extends beyond the smaller slab/bearing outline.
@@ -1665,7 +1677,30 @@ for(const pitch of [10,2,1]) await test('invented_floor_contact_returns_close_re
  const rows=await ceilingProbe(p);
  assertUnderSlopeNormalRoofs(rows);assertBulkheads(rows);
  assert.ok(rows.reduce((s,r)=>s+r.bulkheads,0)>0,'floor contacts have real closing faces');
- const tris=ceilingMeshes(await build(p,kit(),probeGenerator)).flatMap(meshTris2D);
+  const contactOut=await build(p,kit(),probeGenerator);
+  const tris=ceilingMeshes(contactOut).flatMap(meshTris2D);
+  const roofFaces=rendered(contactOut).filter(m=>m.material.name==='roof').flatMap(meshTris2D).filter(isBulkhead);
+  assert.ok(roofFaces.length,'real roof shell bands are present');
+  if(pitch===10) {
+   const roofs=new Set(p.buildings[0].roof.sections.map(s=>s.id));
+   const patchOut=probeGenerator.buildTwin(p,kit(),'low',{patch:{roofs,owners:roofs,
+    rooms:new Set(),walls:new Set(),floors:new Set(),porches:new Set()}});
+   await patchOut.ready;
+   const roofSignature=out=>rendered(out).filter(m=>m.material.name==='roof').flatMap(meshTris2D)
+    .map(t=>JSON.stringify(t.pts)).sort();
+   assert.deepEqual(roofSignature(patchOut),roofSignature(contactOut),'roof-only patch subtracts the same ceiling steps as a cold build');
+  }
+  for(const ceiling of tris.filter(isBulkhead)) {
+   const [a,b,c]=ceiling.pts, normal=new THREE.Vector3(...b).sub(new THREE.Vector3(...a))
+    .cross(new THREE.Vector3(...c).sub(new THREE.Vector3(...a))).normalize();
+   const dx=normal.y,dy=-normal.x,offset=dx*a[1]-dy*a[0];
+   const projected=ceiling.pts.map(p=>[dx*p[0]+dy*p[1],p[2]]);
+   for(const roof of roofFaces) {
+    if(!roof.pts.every(p=>Math.abs(dx*p[1]-dy*p[0]-offset)<1e-5))continue;
+    assert.ok(clipTriToTri2D(projected,roof.pts.map(p=>[dx*p[0]+dy*p[1],p[2]]))<1e-6,
+     'ceiling closing face and roof shell must not overlap on the same plane');
+   }
+  }
  for (const sample of [[7.5,10.0025],[32.5,10.0025],[7.5,21.9975],[32.5,21.9975]]) {
   const hits=tris.filter(t=>t.area>1e-8&&coversSample(sample,t.pts));
   assert.ok(hits.length,'the clearance gap has a real ceiling surface');

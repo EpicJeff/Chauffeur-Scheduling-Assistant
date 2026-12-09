@@ -528,6 +528,38 @@ const D = PORCH_SIDES.frameDepthFt;
 }
 
 // ---------------------------------------------------------------------------
+// Vaulted screened porches use the retained covering roof, including wall cuts.
+{
+  for (const [label, supported, upperLevel, upperPlate, porchPitch] of [
+    ['walled under L2 eave', false, 'L2', 18.5, 3],
+    ['supported under L2 eave', true, 'L2', 18.5, 3],
+    ['same-level upper eave', false, 'L1', 10.5, 2],
+    ['retained gable ridge under L2 eave', false, 'L2', 18.5, 3],
+  ]) {
+    const plan = makePlan({ floor: 0, porchRect: [4,-8,16,0], columns: [],
+      flatCeiling: false, porchBeam: false, roofKind: label.startsWith('retained') ? 'gable' : 'shed',
+      roofPitch: porchPitch, roofPlate: 8.5, sides: { type: 'screened', rail_in: 36, lower: 'pickets' } });
+    const b = plan.buildings[0];
+    b.levels[0].outline = square(0,0,20,20);
+    b.levels[0].ceiling = 8.5;
+    if (upperLevel === 'L2') b.levels.push({ id: 'L2', elevation: 9.5, ceiling: 9, outline: square(0,0,20,20) });
+    const porchRoof = b.roof.sections[0];
+    if (supported) Object.assign(porchRoof, { support: { kind: 'post', count: 2 },
+      thickness_ft: 0.25, area: square(4,-8,16,0), underside: { kind: 'sloped' } });
+    b.roof.sections.push({ id: 'house-roof', roof: 'house-roof', kind: 'gable', rect: [0,0,20,20],
+      plate: upperPlate, pitch: 8, overhang: 2, ridge: 'y', level: upperLevel });
+    const out = await build(plan, { editableLevel: 'b:L1' });
+    const { sectionHeight } = await import(file('static/twin/twin_roof.js'));
+    const parts = sidePartObjects(out);
+    assert.ok(parts.length, label + ': side meshes exist');
+    for (const obj of parts) for (const [x,y,z] of vertsOf(obj.geometry)) {
+      const underside = sectionHeight(porchRoof,x,y) - 0.25;
+      assert.ok(z <= underside + 1e-4, `${label}: side vertex ${z} exceeds porch underside ${underside}`);
+    }
+  }
+  console.log('PASS vaulted screened sides stay below retained walled, supported and same-level porch roofs');
+}
+
 // 9. Patch scope (structure_patch.js), screenKey, and buildingKey invalidation
 // ---------------------------------------------------------------------------
 {

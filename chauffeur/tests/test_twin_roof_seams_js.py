@@ -316,6 +316,31 @@ await test('abutting gables suppress shared fascia without a positive-area join'
   roof('right',[10,0,20,12],{ridge:'x',plate:10,pitch:6,overhang:0})]);
  assert.equal(assertTrimClear(await build(b),b,'abutting'),16,'same exposed fascia as e451ee74');
 });
+await test('sloped cover retains fascia after clearing the board band',async()=>{
+ if(input.noCarry)return;
+ const b=house([roof('lower',[0,10,10,20],{kind:'shed',low_side:'y0',plate:10,pitch:4,overhang:0}),
+  roof('upper',[0,8,4,16],{kind:'shed',low_side:'x0',plate:10,pitch:2.04,overhang:0})]);
+ // No occupied storey below this crossing: retain the sheltered lower eave.
+ b.levels[0].outline=rect(100,100,120,120);
+ b.levels[0].ceiling=7;
+ // Exercise the exact crossing before solid/tuck triangulation can subdivide
+ // it differently: the old midpoint skip drops this whole x=0..4 run.
+ const runs=G.fasciaEdgeRuns(b.roof.sections[0],[0,10,10],[4,10,10],1,-1,[b.roof.sections[1]]);
+ assert.ok(runs.some(([a,c])=>a[0]<3&&c[0]>3),'flush crossing preserves the clear end at x=3');
+ assert.ok(runs.every(([a])=>a[0]>2.05),'flush part of the crossing is skipped');
+ const out=await build(b);
+ assertTrimClear(out,b,'sloped cover');
+ const atX3=out.fasciaGeometry.some(({id,positions})=>{
+  if(id!=='lower')return false;
+  for(let i=0;i<positions.length;i+=9){
+   const tri=[0,3,6].map(k=>positions.slice(i+k,i+k+3));
+   if(!tri.every(p=>Math.abs(p[1]-9.99)<1e-4))continue;
+   if(triCovers2D(tri.map(p=>[p[0],p[2]]),3,9.8))return true;
+  }
+  return false;
+ });
+ assert.ok(atX3,'lower y=10 eave has fascia at x=3 after the sloped cover clears it');
+});
 await test('shed against a taller wall is closed',async()=>{
  const b=house([roof('shed',[0,0,8,12],{kind:'shed',low_side:'x1',pitch:3,plate:8,overhang:0,
   support:{kind:'bracket',count:0}})]);
