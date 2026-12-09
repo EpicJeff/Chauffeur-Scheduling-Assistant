@@ -10,8 +10,9 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { applyPartMaterials, modelMaterialKit, modelMaterialInputs, kitMaterial, materialSlot, materialKey, loadModel, disposeObject, cacheModelMaterials, currentMaterial, manifest, modelAssetKey, offsetSurfaceUvs, offsetSurfaceUvParts, alphaModeOf, copyMaterialParams } from './twin_library.js';
 import { postRef } from './porch_posts.js';
 import { porchRoofEdges, porchRoofFrame, rakeSides, alignedEndWall, BEAM_WIDTH, BEAM_DEPTH } from './porch_beams.js';
-import { porchStairFrame, stairRef } from './porch_stairs.js';
-import { PORCH_SIDES, porchSides, sideRuns } from './porch_sides.js';
+import { porchStairFrame, roomSide, stairRef } from './porch_stairs.js';
+import { PORCH_SIDES, porchSides, sideRuns, skipEdge } from './porch_sides.js';
+import { PORCH_DOOR, doorRef, porchDoor, porchDoorFrame } from './porch_doors.js';
 import { buildRailing } from './fence_geometry.js';
 import { stairFlight } from './pad_edge_geometry.js';
 import { resolveSurfaceMaterial } from './surface_material.js';
@@ -107,7 +108,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       bakeMatrix(g, new THREE.Matrix4().multiplyMatrices(inverse, o.matrixWorld));
       // Models can use stand-ins/LODs: never fold their render-only geometry
       // into the same receiver as a house surface with a shared material.
-      const owner = o.userData.kind === 'porch_post' || o.userData.kind === 'porch_stair' ? o.userData.parentPieceId : o.userData.pieceId;
+      const owner = o.userData.kind === 'porch_post' || o.userData.kind === 'porch_stair' || o.userData.kind === 'porch_door' ? o.userData.parentPieceId : o.userData.pieceId;
       // Ceilings keep their own bucket and viewing domain even when a wall or
       // slab shares their finish. Tagged source parts retain exact room picks;
       // snapRanges handle per-room hiding, including on the editable floor.
@@ -570,9 +571,20 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   }
   for (const p of porches) {
     const s = porchSides(p);
-    if (s.type === 'open') continue;
-    for (const [slot, role] of [['frame', 'trim'], ['screen', 'screen'], ['lower', 'black_metal'], ['knee', 'siding']])
-      if (s.materials[slot]) finishes.push(['porch-sides', p.id, slot, resolved(role, s.materials[slot])]);
+    if (s.type !== 'open') {
+      for (const [slot, role] of [['frame', 'trim'], ['screen', 'screen'], ['lower', 'black_metal'], ['knee', 'siding']])
+        if (s.materials[slot]) finishes.push(['porch-sides', p.id, slot, resolved(role, s.materials[slot])]);
+    }
+    for (const [di, door] of (p.doors || []).entries()) {
+      const d = porchDoor(door);
+      if (d.materials.frame) finishes.push(['porch-door', p.id, doorRef(p, di), 'frame', resolved('trim', d.materials.frame)]);
+      if (d.materials.screen) finishes.push(['porch-door', p.id, doorRef(p, di), 'screen', resolved('screen', d.materials.screen)]);
+      if (door.model) {
+        const id = door.model.replace(/^polyhaven:/, '');
+        const inputs = id && modelMaterialInputs(id, door.model_materials, kit);
+        if (inputs?.length) finishes.push(['model-parts', doorRef(p, di), inputs]);
+      }
+    }
   }
   // Existing kit roles already participate above. Append only authored new
   // kinds, including level defaults, to preserve every legacy key when unset.
@@ -618,11 +630,14 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     Math.max(...p.polygon.map(q => q[i])) + (p.blend ?? 6) >= rect[i][0] &&
     Math.min(...p.polygon.map(q => q[i])) - (p.blend ?? 6) <= rect[i][1])))
     .map(p => [p.polygon, p.height, p.blend, p.edges?.map(e => e.edge)]);
+  const porchDoorsList = porches.flatMap(p => p.doors || []);
   const models = [...(b.items || []).filter(i => i.asset).map(i => i.asset.replace(/^polyhaven:/, '')),
-    ...(b.openings || []).filter(o => o.model).map(o => o.model)].map(id => [id, modelAssetKey(id, kit)]);
+    ...(b.openings || []).filter(o => o.model).map(o => o.model),
+    ...porchDoorsList.filter(d => d.model).map(d => d.model)].map(id => [id, modelAssetKey(id, kit)]);
   const editorObjects = !!(b.items?.length || b.fixtures?.length)
     || [...(b.lights || []), ...(b.anchors || [])].some(o => !o.device)
-    || (b.openings || []).some(o => o.model);
+    || (b.openings || []).some(o => o.model)
+    || porchDoorsList.some(d => d.model);
   const fixedParts = [b, finishes, grade, tier, viewing, showAnchors,
     editableLevel?.startsWith(b.id + ':') ? editableLevel : null, editorObjects && !!editableLevel];
   if (buildingHasGutters(b, b.roof?.sections || [])) {
@@ -1558,7 +1573,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if ((!retained || ref?.uv) && !data.ghost && activePiece && !geometry.userData.modelPartOverride) {
         const uv = (ref || surfaceRef(material.name, levels[activeSurface?.level])).uv;
         if (uv) uvParts.push({geometry, material, seed: seed || key, offset: uv,
-          key: JSON.stringify([part.startsWith('roof-plane:') ? b.id : ['porch_post','porch_stair'].includes(data.kind) ? seed : key, part || material.name, uv])});
+          key: JSON.stringify([part.startsWith('roof-plane:') ? b.id : ['porch_post','porch_stair','porch_door'].includes(data.kind) ? seed : key, part || material.name, uv])});
         else offsetSurfaceUvs(geometry, material, seed || key);
       }
       const object = retained || addMesh(group, geometry, data.ghost ? ghost : material);
@@ -3429,7 +3444,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           }
         }
         setProxyCover(proxy, cover, slab);
-      }, screenKey: next => JSON.stringify([porchSides(next), sideBays(next).map(({ edge, from, to, bays }) => [edge, from, to, bays])]) });
+      }, screenKey: next => JSON.stringify([porchSides(next), next.doors || [], sideBays(next).map(({ edge, from, to, bays }) => [edge, from, to, bays])]) });
       for (const [columnIndex, c] of (po.columns || []).entries()) {
         const geometry=columnGeometry(c);
         if (!geometry) continue;
@@ -3475,8 +3490,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         activePiece = porchPiece;
       }
       const sides = porchSides(po);
-      if (sides.type !== 'open') {
-        const face = PORCH_SIDES.frameFaceFt, depth = PORCH_SIDES.frameDepthFt;
+      const sideRoom = sideRoomFor(po);
+      const doorFrames = (po.doors || []).map((door, doorIndex) => ({
+        doorIndex, door, parsed: porchDoor(door), frame: porchDoorFrame(b, sideRoom, door),
+      })).filter(entry => entry.frame);
+      if (sides.type !== 'open' || doorFrames.length) {
+        const face = PORCH_SIDES.frameFaceFt, depth = PORCH_SIDES.frameDepthFt, jamb = PORCH_DOOR.jambFt;
         const beams = porchBeams.get(po.id || porchId) || [];
         const sidePoint = (side, u) => [side.a[0] + side.axis[0] * u, side.a[1] + side.axis[1] * u];
         const bayBeamBottom = (side, u0, u1) => {
@@ -3579,18 +3598,18 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           }
           return out;
         };
-        const frameParts = [], lowerParts = [], kneeParts = [], screenParts = [];
-        const addBox = (bucket, side, u0, u1, z0, z1, d = depth) => {
+        const addBox = (bucket, side, u0, u1, z0, z1, d = depth, outOffset = 0) => {
           const w = u1 - u0, h = z1 - z0;
           if (w <= 1e-5 || h <= 1e-5) return;
           const mid = (u0 + u1) / 2, p = sidePoint(side, mid);
-          bucket.push(boxGeometry(w, h, d).rotateY(Math.atan2(side.axis[1], side.axis[0])).translate(p[0], (z0 + z1) / 2, -p[1]));
+          const px = p[0] + side.out[0] * outOffset, py = p[1] + side.out[1] * outOffset;
+          bucket.push(boxGeometry(w, h, d).rotateY(Math.atan2(side.axis[1], side.axis[0])).translate(px, (z0 + z1) / 2, -py));
         };
-        const addScreen = (side, u0, u1, z0, z1) => {
+        const addScreen = (bucket, side, u0, u1, z0, z1) => {
           if (u1 - u0 <= 1e-5 || z1 - z0 <= 1e-5) return;
           const shape = new THREE.Shape();
           shape.moveTo(u0, z0); shape.lineTo(u1, z0); shape.lineTo(u1, z1); shape.lineTo(u0, z1); shape.closePath();
-          screenParts.push(new THREE.ShapeGeometry(shape).applyMatrix4(wallBasis(side.a, side.b, 0).matrix));
+          bucket.push(new THREE.ShapeGeometry(shape).applyMatrix4(wallBasis(side.a, side.b, 0).matrix));
         };
         const addVerticalProfile = (bucket, side, u0, u1, zBot, topPts, d = depth) => {
           if (u1 - u0 <= 1e-5) return;
@@ -3609,26 +3628,26 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           }
           if (poly.length >= 3) bucket.push(panelPrism(poly, side.a, side.axis, d));
         };
-        const addTopRailProfile = (side, pts) => {
-          const botPts = offsetProfile(pts, -face, plateTop);
+        const addTopRailProfile = (bucket, side, pts, minZ) => {
+          const botPts = offsetProfile(pts, -face, minZ);
           const us = [...new Set([...pts.map(p => p[0]), ...botPts.map(p => p[0])])].sort((a, b) => a - b);
           for (let i = 0; i + 1 < us.length; i++) {
             const u0 = us[i], u1 = us[i + 1];
             if (u1 - u0 <= 1e-5) continue;
-            const t0 = Math.max(plateTop, evalProfile(pts, u0)), t1 = Math.max(plateTop, evalProfile(pts, u1));
-            const b0 = Math.max(plateTop, t0 - face), b1 = Math.max(plateTop, t1 - face);
+            const t0 = Math.max(minZ, evalProfile(pts, u0)), t1 = Math.max(minZ, evalProfile(pts, u1));
+            const b0 = Math.max(minZ, t0 - face), b1 = Math.max(minZ, t1 - face);
             if (t0 - b0 <= 1e-5 && t1 - b1 <= 1e-5) continue;
             if (Math.abs(t1 - t0) <= 1e-5 && Math.abs(b1 - b0) <= 1e-5) {
-              addBox(frameParts, side, u0, u1, b0, t0);
+              addBox(bucket, side, u0, u1, b0, t0);
             } else {
               const poly = [[u0, b0], [u1, b1]];
               if (t1 - b1 > 1e-6) poly.push([u1, t1]);
               if (t0 - b0 > 1e-6) poly.push([u0, t0]);
-              if (poly.length >= 3) frameParts.push(panelPrism(poly, side.a, side.axis, depth));
+              if (poly.length >= 3) bucket.push(panelPrism(poly, side.a, side.axis, depth));
             }
           }
         };
-        const addScreenProfile = (side, zBot, topPts) => {
+        const addScreenProfile = (bucket, side, zBot, topPts) => {
           const clipped = offsetProfile(topPts, 0, zBot);
           let run = [];
           const flush = () => {
@@ -3643,7 +3662,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                   shape.lineTo(run[i][0], run[i][1]);
                 }
                 shape.closePath();
-                screenParts.push(new THREE.ShapeGeometry(shape).applyMatrix4(wallBasis(side.a, side.b, 0).matrix));
+                bucket.push(new THREE.ShapeGeometry(shape).applyMatrix4(wallBasis(side.a, side.b, 0).matrix));
               }
             }
             run = [];
@@ -3659,148 +3678,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           }
           flush();
         };
-        const midTop = floor + sides.rail_in / 12, midBot = midTop - face, plateTop = floor + face;
-        for (const { side, bays } of sideBays(po)) {
-          for (const bay of bays) {
-            if (bay.hi - bay.lo <= 1e-4) continue;
-            const isScreened = sides.type === 'screened';
-            const beamBottom = isScreened ? bayBeamBottom(side, bay.lo, bay.hi) : Infinity;
-            const followProfile = isScreened && !Number.isFinite(beamBottom);
-            if (followProfile) {
-              const bayPts = sampleProfile(side, bay.lo, bay.hi);
-              if (Math.max(...bayPts.map(p => p[1])) <= floor + 1e-4) continue;
-              let clearLo = bay.lo, clearHi = bay.hi;
-              if (!bay.startPost && !bay.endPost && bay.hi - bay.lo <= 2 * face + 1e-5) {
-                addVerticalProfile(frameParts, side, bay.lo, bay.hi, floor, bayPts);
-                continue;
-              }
-              if (!bay.startPost) {
-                addVerticalProfile(frameParts, side, bay.lo, Math.min(bay.hi, bay.lo + face), floor, bayPts);
-                clearLo = bay.lo + face;
-              }
-              if (!bay.endPost) {
-                addVerticalProfile(frameParts, side, Math.max(clearLo, bay.hi - face), bay.hi, floor, bayPts);
-                clearHi = bay.hi - face;
-              }
-              const clearWidth = clearHi - clearLo;
-              if (clearWidth <= 1e-4) continue;
-              const clearPts = sliceProfile(bayPts, clearLo, clearHi);
-              const platePts = clearPts.map(([u, z]) => [u, Math.min(plateTop, z)]);
-              addVerticalProfile(frameParts, side, clearLo, clearHi, floor, platePts);
-              addTopRailProfile(side, clearPts);
-              const topBotPts = offsetProfile(clearPts, -face, plateTop);
-              const subCount = clearWidth > PORCH_SIDES.mullionMaxFt + 1e-6
-                ? Math.max(1, Math.ceil((clearWidth - 1e-6) / PORCH_SIDES.mullionMaxFt)) : 1;
-              const subW = (clearWidth - (subCount - 1) * face) / subCount;
-              const subBays = [];
-              for (let k = 0; k < subCount; k++) {
-                const sLo = clearLo + k * (subW + face), sHi = sLo + subW;
-                if (sHi - sLo > 1e-4) subBays.push([sLo, sHi]);
-                if (k + 1 < subCount) addVerticalProfile(frameParts, side, sHi, sHi + face, plateTop, topBotPts);
-              }
-              for (const [sLo, sHi] of subBays) {
-                const subBotPts = sliceProfile(topBotPts, sLo, sHi);
-                const minSubBot = Math.min(...subBotPts.map(p => p[1]));
-                const maxSubBot = Math.max(...subBotPts.map(p => p[1]));
-                const hasMid = midTop <= minSubBot + 1e-4 && midBot >= plateTop - 1e-4;
-                if (hasMid) {
-                  addBox(frameParts, side, sLo, sHi, midBot, midTop);
-                  if (maxSubBot > midTop + 1e-4) addScreenProfile(side, midTop, subBotPts);
-                  if (midBot > plateTop + 1e-4) {
-                    if (sides.lower === 'screen') {
-                      addScreen(side, sLo, sHi, plateTop, midBot);
-                    } else if (sides.lower === 'knee_wall') {
-                      kneeParts.push(panelPrism([[sLo, plateTop], [sHi, plateTop], [sHi, midBot], [sLo, midBot]],
-                        side.a, side.axis, PORCH_SIDES.kneeDepthFt));
-                    } else {
-                      const p0 = sidePoint(side, sLo), p1 = sidePoint(side, sHi);
-                      buildRailing([p0[0], p0[1], plateTop], [p1[0], p1[1], plateTop],
-                        { style: sides.lower, height_in: (midBot - plateTop) * 12 },
-                        g => lowerParts.push(g), 0, true, true);
-                    }
-                  }
-                } else if (maxSubBot > plateTop + 1e-4) {
-                  if (sides.lower === 'screen') {
-                    addScreenProfile(side, plateTop, subBotPts);
-                  } else if (sides.lower === 'knee_wall') {
-                    addVerticalProfile(kneeParts, side, sLo, sHi, plateTop, subBotPts, PORCH_SIDES.kneeDepthFt);
-                  } else {
-                    if (minSubBot > plateTop + 1e-4) {
-                      const p0 = sidePoint(side, sLo), p1 = sidePoint(side, sHi);
-                      buildRailing([p0[0], p0[1], plateTop], [p1[0], p1[1], plateTop],
-                        { style: sides.lower, height_in: (minSubBot - plateTop) * 12 },
-                        g => lowerParts.push(g), 0, true, true);
-                    }
-                    if (maxSubBot > Math.max(plateTop, minSubBot) + 1e-4) {
-                      addScreenProfile(side, Math.max(plateTop, minSubBot), subBotPts);
-                    }
-                  }
-                }
-              }
-              continue;
-            }
-            const topZ = isScreened ? beamBottom : midTop;
-            if (topZ <= floor + 1e-4) continue;
-            let clearLo = bay.lo, clearHi = bay.hi;
-            if (!bay.startPost && !bay.endPost && bay.hi - bay.lo <= 2 * face + 1e-5) {
-              addBox(frameParts, side, bay.lo, bay.hi, floor, topZ);
-              continue;
-            }
-            if (!bay.startPost) {
-              addBox(frameParts, side, bay.lo, Math.min(bay.hi, bay.lo + face), floor, topZ);
-              clearLo = bay.lo + face;
-            }
-            if (!bay.endPost) {
-              addBox(frameParts, side, Math.max(clearLo, bay.hi - face), bay.hi, floor, topZ);
-              clearHi = bay.hi - face;
-            }
-            const clearWidth = clearHi - clearLo;
-            if (clearWidth <= 1e-4) continue;
-            if (isScreened) {
-              const topBot = Math.max(plateTop, topZ - face);
-              addBox(frameParts, side, clearLo, clearHi, floor, Math.min(plateTop, topZ));
-              if (topZ > plateTop + 1e-4) addBox(frameParts, side, clearLo, clearHi, topBot, topZ);
-              const subCount = clearWidth > PORCH_SIDES.mullionMaxFt + 1e-6
-                ? Math.max(1, Math.ceil((clearWidth - 1e-6) / PORCH_SIDES.mullionMaxFt)) : 1;
-              const subW = (clearWidth - (subCount - 1) * face) / subCount;
-              const subBays = [];
-              for (let k = 0; k < subCount; k++) {
-                const sLo = clearLo + k * (subW + face), sHi = sLo + subW;
-                if (sHi - sLo > 1e-4) subBays.push([sLo, sHi]);
-                if (k + 1 < subCount && topBot > plateTop + 1e-4) {
-                  addBox(frameParts, side, sHi, sHi + face, plateTop, topBot);
-                }
-              }
-              const hasMid = midTop <= topBot + 1e-4 && midBot >= plateTop - 1e-4;
-              for (const [sLo, sHi] of subBays) {
-                if (hasMid) addBox(frameParts, side, sLo, sHi, midBot, midTop);
-                if (topBot > midTop + 1e-4) addScreen(side, sLo, sHi, hasMid ? midTop : plateTop, topBot);
-                const lowerTop = hasMid ? midBot : topBot;
-                if (lowerTop > plateTop + 1e-4) {
-                  if (sides.lower === 'screen') {
-                    addScreen(side, sLo, sHi, plateTop, lowerTop);
-                  } else if (sides.lower === 'knee_wall') {
-                    kneeParts.push(panelPrism([[sLo, plateTop], [sHi, plateTop], [sHi, lowerTop], [sLo, lowerTop]],
-                      side.a, side.axis, PORCH_SIDES.kneeDepthFt));
-                  } else {
-                    const p0 = sidePoint(side, sLo), p1 = sidePoint(side, sHi);
-                    buildRailing([p0[0], p0[1], plateTop], [p1[0], p1[1], plateTop],
-                      { style: sides.lower, height_in: (lowerTop - plateTop) * 12 },
-                      g => lowerParts.push(g), 0, true, true);
-                  }
-                }
-              }
-            } else {
-              addBox(frameParts, side, clearLo, clearHi, midBot, midTop);
-              if (midBot > floor + 1e-4) {
-                const p0 = sidePoint(side, clearLo), p1 = sidePoint(side, clearHi);
-                buildRailing([p0[0], p0[1], floor], [p1[0], p1[1], floor],
-                  { style: sides.lower, height_in: (midBot - floor) * 12 },
-                  g => lowerParts.push(g), 0, true, true);
-              }
-            }
-          }
-        }
         const mergeParts = parts => {
           if (!parts.length) return null;
           const plain = parts.map(g => g.index ? g.toNonIndexed() : g);
@@ -3808,32 +3685,379 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           for (const g of new Set([...parts, ...plain])) g.dispose();
           return result;
         };
-        const emitSides = (parts, finish, ref, bakePart) => {
-          const geometry = mergeParts(parts);
-          if (!geometry) return;
-          tagPart(mesh(local[first.id], geometry, finish, null, null, ref, bakePart), 'porch_sides');
-        };
-        if (frameParts.length) {
-          const frameMat = sides.materials.frame
-            ? material(() => materialSlot(sides.materials.frame, 'trim', materialKit, tier, materials, mat))
-            : kindMat('column', po);
-          const frameRef = sides.materials.frame ? surfaceRef('trim', null, sides.materials.frame) : kindRef('column', po);
-          emitSides(frameParts, frameMat, frameRef, 'porch-sides-frame');
+        const midTop = floor + sides.rail_in / 12, midBot = midTop - face, plateTop = floor + face;
+        if (sides.type !== 'open') {
+          const frameParts = [], lowerParts = [], kneeParts = [], screenParts = [];
+          for (const { edge, side, bays } of sideBays(po)) {
+            const edgeDoors = doorFrames.filter(d => d.frame.edge === edge);
+            for (const bay of bays) {
+              if (bay.hi - bay.lo <= 1e-4) continue;
+              const isScreened = sides.type === 'screened';
+              const doorAtStart = !bay.startPost && edgeDoors.some(d => Math.abs((d.frame.start + d.frame.length) - bay.lo) < 1e-4);
+              const doorAtEnd = !bay.endPost && edgeDoors.some(d => Math.abs(d.frame.start - bay.hi) < 1e-4);
+              const beamBottom = isScreened ? bayBeamBottom(side, bay.lo, bay.hi) : Infinity;
+              const followProfile = isScreened && !Number.isFinite(beamBottom);
+              if (followProfile) {
+                const bayPts = sampleProfile(side, bay.lo, bay.hi);
+                if (Math.max(...bayPts.map(p => p[1])) <= floor + 1e-4) continue;
+                let clearLo = bay.lo, clearHi = bay.hi;
+                if (!bay.startPost && !bay.endPost && bay.hi - bay.lo <= 2 * face + 1e-5) {
+                  const fillLo = doorAtStart ? bay.lo + face : bay.lo;
+                  const fillHi = doorAtEnd ? bay.hi - face : bay.hi;
+                  if (fillHi - fillLo > 1e-4) addVerticalProfile(frameParts, side, fillLo, fillHi, floor, bayPts);
+                  continue;
+                }
+                if (!bay.startPost) {
+                  if (!doorAtStart) addVerticalProfile(frameParts, side, bay.lo, Math.min(bay.hi, bay.lo + face), floor, bayPts);
+                  clearLo = bay.lo + face;
+                }
+                if (!bay.endPost) {
+                  if (!doorAtEnd) addVerticalProfile(frameParts, side, Math.max(clearLo, bay.hi - face), bay.hi, floor, bayPts);
+                  clearHi = bay.hi - face;
+                }
+                const clearWidth = clearHi - clearLo;
+                if (clearWidth <= 1e-4) continue;
+                const clearPts = sliceProfile(bayPts, clearLo, clearHi);
+                const platePts = clearPts.map(([u, z]) => [u, Math.min(plateTop, z)]);
+                addVerticalProfile(frameParts, side, clearLo, clearHi, floor, platePts);
+                addTopRailProfile(frameParts, side, clearPts, plateTop);
+                const topBotPts = offsetProfile(clearPts, -face, plateTop);
+                const subCount = clearWidth > PORCH_SIDES.mullionMaxFt + 1e-6
+                  ? Math.max(1, Math.ceil((clearWidth - 1e-6) / PORCH_SIDES.mullionMaxFt)) : 1;
+                const subW = (clearWidth - (subCount - 1) * face) / subCount;
+                const subBays = [];
+                for (let k = 0; k < subCount; k++) {
+                  const sLo = clearLo + k * (subW + face), sHi = sLo + subW;
+                  if (sHi - sLo > 1e-4) subBays.push([sLo, sHi]);
+                  if (k + 1 < subCount) addVerticalProfile(frameParts, side, sHi, sHi + face, plateTop, topBotPts);
+                }
+                for (const [sLo, sHi] of subBays) {
+                  const subBotPts = sliceProfile(topBotPts, sLo, sHi);
+                  const minSubBot = Math.min(...subBotPts.map(p => p[1]));
+                  const maxSubBot = Math.max(...subBotPts.map(p => p[1]));
+                  const hasMid = midTop <= minSubBot + 1e-4 && midBot >= plateTop - 1e-4;
+                  if (hasMid) {
+                    addBox(frameParts, side, sLo, sHi, midBot, midTop);
+                    if (maxSubBot > midTop + 1e-4) addScreenProfile(screenParts, side, midTop, subBotPts);
+                    if (midBot > plateTop + 1e-4) {
+                      if (sides.lower === 'screen') {
+                        addScreen(screenParts, side, sLo, sHi, plateTop, midBot);
+                      } else if (sides.lower === 'knee_wall') {
+                        kneeParts.push(panelPrism([[sLo, plateTop], [sHi, plateTop], [sHi, midBot], [sLo, midBot]],
+                          side.a, side.axis, PORCH_SIDES.kneeDepthFt));
+                      } else {
+                        const p0 = sidePoint(side, sLo), p1 = sidePoint(side, sHi);
+                        buildRailing([p0[0], p0[1], plateTop], [p1[0], p1[1], plateTop],
+                          { style: sides.lower, height_in: (midBot - plateTop) * 12 },
+                          g => lowerParts.push(g), 0, true, true);
+                      }
+                    }
+                  } else if (maxSubBot > plateTop + 1e-4) {
+                    if (sides.lower === 'screen') {
+                      addScreenProfile(screenParts, side, plateTop, subBotPts);
+                    } else if (sides.lower === 'knee_wall') {
+                      addVerticalProfile(kneeParts, side, sLo, sHi, plateTop, subBotPts, PORCH_SIDES.kneeDepthFt);
+                    } else {
+                      if (minSubBot > plateTop + 1e-4) {
+                        const p0 = sidePoint(side, sLo), p1 = sidePoint(side, sHi);
+                        buildRailing([p0[0], p0[1], plateTop], [p1[0], p1[1], plateTop],
+                          { style: sides.lower, height_in: (minSubBot - plateTop) * 12 },
+                          g => lowerParts.push(g), 0, true, true);
+                      }
+                      if (maxSubBot > Math.max(plateTop, minSubBot) + 1e-4) {
+                        addScreenProfile(screenParts, side, Math.max(plateTop, minSubBot), subBotPts);
+                      }
+                    }
+                  }
+                }
+                continue;
+              }
+              const topZ = isScreened ? beamBottom : midTop;
+              if (topZ <= floor + 1e-4) continue;
+              let clearLo = bay.lo, clearHi = bay.hi;
+              if (!bay.startPost && !bay.endPost && bay.hi - bay.lo <= 2 * face + 1e-5) {
+                const fillLo = doorAtStart ? bay.lo + face : bay.lo;
+                const fillHi = doorAtEnd ? bay.hi - face : bay.hi;
+                if (fillHi - fillLo > 1e-4) addBox(frameParts, side, fillLo, fillHi, floor, topZ);
+                continue;
+              }
+              if (!bay.startPost) {
+                if (!doorAtStart) addBox(frameParts, side, bay.lo, Math.min(bay.hi, bay.lo + face), floor, topZ);
+                clearLo = bay.lo + face;
+              }
+              if (!bay.endPost) {
+                if (!doorAtEnd) addBox(frameParts, side, Math.max(clearLo, bay.hi - face), bay.hi, floor, topZ);
+                clearHi = bay.hi - face;
+              }
+              const clearWidth = clearHi - clearLo;
+              if (clearWidth <= 1e-4) continue;
+              if (isScreened) {
+                const topBot = Math.max(plateTop, topZ - face);
+                addBox(frameParts, side, clearLo, clearHi, floor, Math.min(plateTop, topZ));
+                if (topZ > plateTop + 1e-4) addBox(frameParts, side, clearLo, clearHi, topBot, topZ);
+                const subCount = clearWidth > PORCH_SIDES.mullionMaxFt + 1e-6
+                  ? Math.max(1, Math.ceil((clearWidth - 1e-6) / PORCH_SIDES.mullionMaxFt)) : 1;
+                const subW = (clearWidth - (subCount - 1) * face) / subCount;
+                const subBays = [];
+                for (let k = 0; k < subCount; k++) {
+                  const sLo = clearLo + k * (subW + face), sHi = sLo + subW;
+                  if (sHi - sLo > 1e-4) subBays.push([sLo, sHi]);
+                  if (k + 1 < subCount && topBot > plateTop + 1e-4) {
+                    addBox(frameParts, side, sHi, sHi + face, plateTop, topBot);
+                  }
+                }
+                const hasMid = midTop <= topBot + 1e-4 && midBot >= plateTop - 1e-4;
+                for (const [sLo, sHi] of subBays) {
+                  if (hasMid) addBox(frameParts, side, sLo, sHi, midBot, midTop);
+                  if (topBot > midTop + 1e-4) addScreen(screenParts, side, sLo, sHi, hasMid ? midTop : plateTop, topBot);
+                  const lowerTop = hasMid ? midBot : topBot;
+                  if (lowerTop > plateTop + 1e-4) {
+                    if (sides.lower === 'screen') {
+                      addScreen(screenParts, side, sLo, sHi, plateTop, lowerTop);
+                    } else if (sides.lower === 'knee_wall') {
+                      kneeParts.push(panelPrism([[sLo, plateTop], [sHi, plateTop], [sHi, lowerTop], [sLo, lowerTop]],
+                        side.a, side.axis, PORCH_SIDES.kneeDepthFt));
+                    } else {
+                      const p0 = sidePoint(side, sLo), p1 = sidePoint(side, sHi);
+                      buildRailing([p0[0], p0[1], plateTop], [p1[0], p1[1], plateTop],
+                        { style: sides.lower, height_in: (lowerTop - plateTop) * 12 },
+                        g => lowerParts.push(g), 0, true, true);
+                    }
+                  }
+                }
+              } else {
+                addBox(frameParts, side, clearLo, clearHi, midBot, midTop);
+                if (midBot > floor + 1e-4) {
+                  const p0 = sidePoint(side, clearLo), p1 = sidePoint(side, clearHi);
+                  buildRailing([p0[0], p0[1], floor], [p1[0], p1[1], floor],
+                    { style: sides.lower, height_in: (midBot - floor) * 12 },
+                    g => lowerParts.push(g), 0, true, true);
+                }
+              }
+            }
+          }
+          const emitSides = (parts, finish, ref, bakePart) => {
+            const geometry = mergeParts(parts);
+            if (!geometry) return;
+            tagPart(mesh(local[first.id], geometry, finish, null, null, ref, bakePart), 'porch_sides');
+          };
+          if (frameParts.length) {
+            const frameMat = sides.materials.frame
+              ? material(() => materialSlot(sides.materials.frame, 'trim', materialKit, tier, materials, mat))
+              : kindMat('column', po);
+            const frameRef = sides.materials.frame ? surfaceRef('trim', null, sides.materials.frame) : kindRef('column', po);
+            emitSides(frameParts, frameMat, frameRef, 'porch-sides-frame');
+          }
+          if (lowerParts.length) {
+            const lowerMat = material(() => materialSlot(sides.materials.lower, 'black_metal', materialKit, tier, materials, mat));
+            emitSides(lowerParts, lowerMat, surfaceRef('black_metal', null, sides.materials.lower), 'porch-sides-lower');
+          }
+          if (kneeParts.length) {
+            const kneeMat = material(() => materialSlot(sides.materials.knee, 'siding', materialKit, tier, materials, mat));
+            emitSides(kneeParts, kneeMat, surfaceRef('siding', null, sides.materials.knee), 'porch-sides-knee');
+          }
+          if (screenParts.length) {
+            const screenMat = sides.materials.screen
+              ? material(() => materialSlot(sides.materials.screen, 'screen', materialKit, tier, materials, mat))
+              : kindMat('screen', po);
+            const screenRef = sides.materials.screen ? surfaceRef('screen', null, sides.materials.screen) : kindRef('screen', po);
+            emitSides(screenParts, screenMat, screenRef, 'porch-sides-screen');
+          }
         }
-        if (lowerParts.length) {
-          const lowerMat = material(() => materialSlot(sides.materials.lower, 'black_metal', materialKit, tier, materials, mat));
-          emitSides(lowerParts, lowerMat, surfaceRef('black_metal', null, sides.materials.lower), 'porch-sides-lower');
-        }
-        if (kneeParts.length) {
-          const kneeMat = material(() => materialSlot(sides.materials.knee, 'siding', materialKit, tier, materials, mat));
-          emitSides(kneeParts, kneeMat, surfaceRef('siding', null, sides.materials.knee), 'porch-sides-knee');
-        }
-        if (screenParts.length) {
-          const screenMat = sides.materials.screen
-            ? material(() => materialSlot(sides.materials.screen, 'screen', materialKit, tier, materials, mat))
-            : kindMat('screen', po);
-          const screenRef = sides.materials.screen ? surfaceRef('screen', null, sides.materials.screen) : kindRef('screen', po);
-          emitSides(screenParts, screenMat, screenRef, 'porch-sides-screen');
+        if (doorFrames.length) {
+          const skippedEdges = new Set(sides.skip.map(p => skipEdge(b, sideRoom, p)).filter(e => e !== null));
+          const porchPiece = activePiece, doorSeed = `${b.id}:${porchPiece.pieceId}`;
+          const leafDepth = 1 / 12, doubleGap = 0.25 / 12;
+          for (const { doorIndex, door, parsed, frame } of doorFrames) {
+            const side = roomSide(sideRoom, frame.edge);
+            if (!side) continue;
+            activePiece = { ...porchPiece, kind: 'porch_door', pieceId: doorRef(po, doorIndex), parentPieceId: porchPiece.pieceId, part: 'door' };
+            const sideType = skippedEdges.has(frame.edge) ? 'open' : sides.type;
+            const u0 = frame.start, u1 = frame.start + frame.length;
+            const doorFrameSlot = parsed.materials.frame || sides.materials.frame;
+            const doorFrameMat = doorFrameSlot
+              ? material(() => materialSlot(doorFrameSlot, 'trim', materialKit, tier, materials, mat))
+              : kindMat('column', po);
+            const doorFrameRef = doorFrameSlot ? surfaceRef('trim', null, doorFrameSlot) : kindRef('column', po);
+            const doorScreenSlot = parsed.materials.screen || sides.materials.screen;
+            const doorScreenMat = doorScreenSlot
+              ? material(() => materialSlot(doorScreenSlot, 'screen', materialKit, tier, materials, mat))
+              : kindMat('screen', po);
+            const doorScreenRef = doorScreenSlot ? surfaceRef('screen', null, doorScreenSlot) : kindRef('screen', po);
+            const doorFrameParts = [], doorScreenParts = [], doorLowerParts = [];
+            const addDoorHardware = (l0, l1, zBot, zTop, hingeLeft, isGate) => {
+              const spanH = zTop - zBot;
+              if (spanH < 0.8 || l1 - l0 <= face) return;
+              const knuckleW = 0.75 / 12, knuckleH = 3.5 / 12, knuckleD = 0.75 / 12;
+              const knuckleLo = hingeLeft ? l0 : l1 - knuckleW;
+              const knuckleOut = depth / 2 + knuckleD / 2 - 0.1 / 12;
+              const zs = isGate
+                ? [zBot + spanH * 0.25, zBot + spanH * 0.75]
+                : [zBot + 1, (zBot + zTop) / 2, zTop - 1].filter(z => z - knuckleH / 2 >= zBot + 0.05 && z + knuckleH / 2 <= zTop - 0.05);
+              for (const hz of zs) {
+                addBox(doorFrameParts, side, knuckleLo, knuckleLo + knuckleW, hz - knuckleH / 2, hz + knuckleH / 2, knuckleD, knuckleOut);
+              }
+              const latchU = hingeLeft ? l1 - face / 2 : l0 + face / 2;
+              const pullW = 0.6 / 12, pullH = isGate ? 4.5 / 12 : 7 / 12, pullStand = 0.9 / 12, pullBar = 0.6 / 12;
+              const pullZ = isGate
+                ? Math.max(zBot + face + pullH / 2, zTop - face - pullH / 2)
+                : Math.min(zTop - face - pullH / 2 - 0.1, Math.max(zBot + face + pullH / 2 + 0.1, midTop + 0.35));
+              for (const sign of [1, -1]) {
+                addBox(doorFrameParts, side, latchU - pullW / 2, latchU + pullW / 2, pullZ - pullH / 2, pullZ + pullH / 2, pullBar, sign * (leafDepth / 2 + pullStand));
+                for (const dz of [pullH / 2 - pullW / 2, -(pullH / 2 - pullW / 2)]) {
+                  addBox(doorFrameParts, side, latchU - pullW / 2, latchU + pullW / 2, pullZ + dz - pullW / 2, pullZ + dz + pullW / 2, pullStand, sign * (leafDepth / 2 + pullStand / 2));
+                }
+              }
+            };
+            const leafSpans = frame.double
+              ? [[u0, (u0 + u1) / 2 - doubleGap / 2, true], [(u0 + u1) / 2 + doubleGap / 2, u1, false]]
+              : [[u0, u1, frame.hinge === 'left']];
+            let holeHeight = 0;
+            if (sideType === 'railing') {
+              const gateTop = midTop;
+              holeHeight = Math.max(0, gateTop - floor);
+              addBox(doorFrameParts, side, u0 - jamb, u0, floor, gateTop, depth);
+              addBox(doorFrameParts, side, u1, u1 + jamb, floor, gateTop, depth);
+              if (!door.model && holeHeight > 1e-4) {
+                for (const [l0, l1, hingeLeft] of leafSpans) {
+                  if (l1 - l0 <= 1e-4) continue;
+                  addBox(doorFrameParts, side, l0, Math.min(l1, l0 + face), floor, gateTop, leafDepth);
+                  addBox(doorFrameParts, side, Math.max(l0 + face, l1 - face), l1, floor, gateTop, leafDepth);
+                  const inLo = l0 + face, inHi = l1 - face;
+                  if (inHi - inLo > 1e-4) {
+                    const botTop = Math.min(gateTop, floor + face);
+                    const topBot = Math.max(botTop, gateTop - face);
+                    addBox(doorFrameParts, side, inLo, inHi, floor, botTop, leafDepth);
+                    if (gateTop > botTop + 1e-4) addBox(doorFrameParts, side, inLo, inHi, topBot, gateTop, leafDepth);
+                    if (topBot > botTop + 1e-4) {
+                      const p0 = sidePoint(side, inLo), p1 = sidePoint(side, inHi);
+                      buildRailing([p0[0], p0[1], botTop], [p1[0], p1[1], botTop],
+                        { style: sides.lower, height_in: (topBot - botTop) * 12 },
+                        g => doorLowerParts.push(g), 0, true, true);
+                    }
+                  }
+                  addDoorHardware(l0, l1, floor, gateTop, hingeLeft, true);
+                }
+              }
+            } else {
+              const isScreened = sideType === 'screened';
+              const beamBottom = bayBeamBottom(side, u0, u1);
+              const followProfile = !Number.isFinite(beamBottom);
+              const topPts = followProfile ? sampleProfile(side, u0, u1) : null;
+              const topBotPts = isScreened && followProfile ? offsetProfile(topPts, -face, floor) : null;
+              const limitZ = isScreened
+                ? (followProfile ? Math.min(...topBotPts.map(p => p[1])) : beamBottom - face)
+                : (followProfile ? Math.min(...topPts.map(p => p[1])) : beamBottom);
+              const doorHeight = Math.min(frame.height_ft, Math.max(0, limitZ - jamb - floor));
+              const doorTop = floor + doorHeight, headTop = doorTop + jamb;
+              holeHeight = doorHeight;
+              if (isScreened) {
+                if (followProfile) {
+                  const leftSample = u0 > 1e-5 ? sampleProfile(side, Math.max(0, u0 - jamb), u0) : [[u0, topPts[0][1]]];
+                  const leftJambPts = u0 - jamb < leftSample[0][0] - 1e-5 ? [[u0 - jamb, leftSample[0][1]], ...leftSample] : leftSample;
+                  const rightSample = u1 < side.length - 1e-5 ? sampleProfile(side, u1, Math.min(side.length, u1 + jamb)) : [[u1, topPts.at(-1)[1]]];
+                  const rightJambPts = u1 + jamb > rightSample.at(-1)[0] + 1e-5 ? [...rightSample, [u1 + jamb, rightSample.at(-1)[1]]] : rightSample;
+                  addVerticalProfile(doorFrameParts, side, u0 - jamb, u0, floor, leftJambPts, depth);
+                  addVerticalProfile(doorFrameParts, side, u1, u1 + jamb, floor, rightJambPts, depth);
+                  addTopRailProfile(doorFrameParts, side, topPts, floor);
+                  addBox(doorFrameParts, side, u0, u1, doorTop, headTop, depth);
+                  addScreenProfile(doorScreenParts, side, headTop, topBotPts);
+                } else {
+                  const topBot = Math.max(floor, beamBottom - face);
+                  addBox(doorFrameParts, side, u0 - jamb, u0, floor, beamBottom, depth);
+                  addBox(doorFrameParts, side, u1, u1 + jamb, floor, beamBottom, depth);
+                  addBox(doorFrameParts, side, u0, u1, topBot, beamBottom, depth);
+                  addBox(doorFrameParts, side, u0, u1, doorTop, headTop, depth);
+                  if (topBot > headTop + 1e-4) addScreen(doorScreenParts, side, u0, u1, headTop, topBot);
+                }
+              } else {
+                addBox(doorFrameParts, side, u0 - jamb, u0, floor, headTop, depth);
+                addBox(doorFrameParts, side, u1, u1 + jamb, floor, headTop, depth);
+                addBox(doorFrameParts, side, u0, u1, doorTop, headTop, depth);
+              }
+              if (!door.model && doorHeight > 1e-4) {
+                for (const [l0, l1, hingeLeft] of leafSpans) {
+                  if (l1 - l0 <= 1e-4) continue;
+                  addBox(doorFrameParts, side, l0, Math.min(l1, l0 + face), floor, doorTop, leafDepth);
+                  addBox(doorFrameParts, side, Math.max(l0 + face, l1 - face), l1, floor, doorTop, leafDepth);
+                  const inLo = l0 + face, inHi = l1 - face;
+                  if (inHi - inLo > 1e-4) {
+                    const botTop = Math.min(doorTop, floor + face);
+                    const topBot = Math.max(botTop, doorTop - face);
+                    addBox(doorFrameParts, side, inLo, inHi, floor, botTop, leafDepth);
+                    if (doorTop > botTop + 1e-4) addBox(doorFrameParts, side, inLo, inHi, topBot, doorTop, leafDepth);
+                    const hasMid = midTop <= topBot + 1e-4 && midBot >= botTop - 1e-4;
+                    if (hasMid) {
+                      addBox(doorFrameParts, side, inLo, inHi, midBot, midTop, leafDepth);
+                      if (topBot > midTop + 1e-4) addScreen(doorScreenParts, side, inLo, inHi, midTop, topBot);
+                      if (midBot > botTop + 1e-4) addScreen(doorScreenParts, side, inLo, inHi, botTop, midBot);
+                    } else if (topBot > botTop + 1e-4) {
+                      addScreen(doorScreenParts, side, inLo, inHi, botTop, topBot);
+                    }
+                  }
+                  addDoorHardware(l0, l1, floor, doorTop, hingeLeft, false);
+                }
+              }
+            }
+            const emitDoor = (parts, finish, ref, bakePart) => {
+              const geometry = mergeParts(parts);
+              if (!geometry) return;
+              tagPart(mesh(local[first.id], geometry, finish, null, doorSeed, ref, bakePart), 'door');
+            };
+            if (doorFrameParts.length) emitDoor(doorFrameParts, doorFrameMat, doorFrameRef, 'porch-door-frame');
+            if (doorLowerParts.length) {
+              const lowerMat = material(() => materialSlot(sides.materials.lower, 'black_metal', materialKit, tier, materials, mat));
+              emitDoor(doorLowerParts, lowerMat, surfaceRef('black_metal', null, sides.materials.lower), 'porch-door-lower');
+            }
+            if (doorScreenParts.length) emitDoor(doorScreenParts, doorScreenMat, doorScreenRef, 'porch-door-screen');
+            if (door.model && holeHeight > 1e-4) {
+              const doorGroup = local[first.id], holeW = frame.length;
+              const pMid = sidePoint(side, (u0 + u1) / 2);
+              const phGeo = boxGeometry(holeW, holeHeight, Math.min(depth, 0.08))
+                .rotateY(Math.atan2(side.axis[1], side.axis[0]))
+                .translate(pMid[0], floor + holeHeight / 2, -pMid[1]);
+              const placeholder = mesh(doorGroup, phGeo, doorFrameMat, null, doorSeed, doorFrameRef, 'porch-door-model');
+              if (placeholder) placeholder.userData.pendingImport = true;
+              const doorData = activePiece;
+              const doorEnd = sidePoint(side, u1);
+              const doorBasis = wallBasis(frame.a, doorEnd, floor);
+              const outDot = doorBasis.z.x * frame.out[0] - doorBasis.z.z * frame.out[1];
+              pendingModels.push(loadModel(door.model, modelKit, undefined, { tier: modelTier, editor: !viewing, onFailure: onAssetFailure }).then(source => {
+                if (!source) return;
+                if (root.userData.disposed) { disposeObject(source); return; }
+                const key = `${b.id}:${doorData.pieceId}`;
+                const objects = pieces.get(key);
+                const livePlaceholder = objects?.find(o => o === placeholder);
+                if (livePlaceholder?.parent) {
+                  livePlaceholder.removeFromParent(); livePlaceholder.geometry.dispose();
+                  objects.splice(objects.indexOf(livePlaceholder), 1);
+                }
+                applyPartMaterials(source, source.userData.modelRecord, door.model_materials || {}, modelKit);
+                const fitted = fitOpening(source, holeW, holeHeight, depth);
+                fitted.position.set(holeW / 2, 0, 0);
+                if (frame.hinge === 'right') fitted.scale.x *= -1;
+                if ((frame.swing === 'out') !== (outDot < 0)) fitted.scale.z *= -1;
+                fitted.updateMatrixWorld(true);
+                const saved = activePiece; activePiece = doorData;
+                if (source.isLOD) {
+                  const transform = new THREE.Group(); transform.applyMatrix4(doorBasis.matrix); transform.add(fitted);
+                  retainLod(doorGroup, transform); activePiece = saved; registerRecords(); return;
+                }
+                fitted.traverse(object => {
+                  if (object.isMesh) {
+                    const geometry = bakeMatrix(object.geometry.clone(), doorBasis.matrix.clone().multiply(object.matrixWorld));
+                    geometry.userData.partKey = object.userData.partKey;
+                    tagPart(mesh(doorGroup, geometry, object.material, null, doorSeed), 'door');
+                  }
+                });
+                activePiece = saved;
+                const geometries = new Set(); fitted.traverse(o => { if (o.geometry) geometries.add(o.geometry); }); geometries.forEach(g => g.dispose());
+                registerRecords();
+                batch(doorGroup, { perPiece: !!editableLevel });
+              }));
+            }
+            activePiece = porchPiece;
+          }
         }
       }
     }
