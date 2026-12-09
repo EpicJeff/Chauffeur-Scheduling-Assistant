@@ -128,6 +128,11 @@ function pwaBuiltCardEl(card, opts) {
         return /^api\//.test(clean) ? authUrl(prefix + clean) : clean;
     }
 
+    function avatarSource(url) {
+        return typeof url === 'string' && /^data:image\/(png|jpeg|gif|webp|svg\+xml)[;,]/i.test(url)
+            ? url : apiImage(url);
+    }
+
     function webUrl(url) {
         const clean = safeImageUrl(url);
         return /^https?:\/\//i.test(clean) ? clean : '';
@@ -180,8 +185,7 @@ function pwaBuiltCardEl(card, opts) {
         av.setAttribute('aria-hidden', 'true');
         const col = safeColor(data.color);
         if (col) av.style.setProperty('--bc-person-color', col);
-        const src = typeof data.avatar_url === 'string' && /^data:image\/(png|jpeg|gif|webp|svg\+xml)[;,]/i.test(data.avatar_url)
-            ? data.avatar_url : apiImage(data.avatar_url);
+        const src = avatarSource(data.avatar_url);
         if (src) {
             const img = el('img', 'ah-bc-person-img'); img.alt = ''; img.src = src;
             img.addEventListener('error', () => { av.textContent = (data.name || '?').charAt(0).toUpperCase(); });
@@ -399,8 +403,9 @@ function pwaBuiltCardEl(card, opts) {
                     ? safeImageUrl(authUrl(prefix + data.map_url)) : '';
                 lead = media(map, 'map'); sec.append(lead);
                 const placeName = data.place_name || data.title;
-                if (headerData.title && placeName) sec.append(el('p', 'ah-bc-rich-place', placeName));
-                else title(placeName);
+                if (headerData.title) {
+                    if (placeName && headerData.title !== placeName) sec.append(el('p', 'ah-bc-rich-place', placeName));
+                } else title(placeName);
                 line(data.address);
                 const drive = typeof data.drive_mins === 'number' && data.drive_mins >= 0 ? data.drive_mins + ' min drive' : '';
                 const leave = data.leave_label || (data.leave_by
@@ -582,7 +587,7 @@ function pwaBuiltCardEl(card, opts) {
                     av.style.background = col;
                     av.style.color = contrastInk(col);
                 }
-                const imgUrl = m ? safeImageUrl(m.image) : '';
+                const imgUrl = m ? avatarSource(m.image) : '';
                 if (imgUrl) {
                     const img = doc.createElement('img');
                     img.src = imgUrl;
@@ -615,7 +620,7 @@ function pwaBuiltCardEl(card, opts) {
                     av.style.background = col;
                     av.style.color = contrastInk(col);
                 }
-                const imgUrl = safeImageUrl(m.image);
+                const imgUrl = avatarSource(m.image);
                 if (imgUrl) {
                     const img = doc.createElement('img');
                     img.src = imgUrl;

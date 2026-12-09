@@ -61,6 +61,9 @@ class DemoCaptureTests(unittest.TestCase):
                     argyle_home_meal=demo_seed.household()['argyle_home_meal'], argyle_rich_parts=samples)
         desktop, base_page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
         pages = {name: Mock() for name in samples}
+        base_page.context = context
+        for rich_page in pages.values():
+            rich_page.context = context
         context.new_page.side_effect = [base_page, *pages.values()]
         desktop.context.browser.new_context.return_value = nullcontext(context)
         served.browser.return_value = nullcontext(desktop)
@@ -68,6 +71,8 @@ class DemoCaptureTests(unittest.TestCase):
             demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), list(samples))
         self.assertEqual([call.args[1] for call in save.call_args_list], list(samples))
         self.assertEqual(context.new_page.call_count, 1 + len(samples))
+        self.assertEqual(context.route.call_count, 1, 'shared phone restriction installed once')
+        self.assertEqual(context.route_web_socket.call_count, 1)
         self.assertEqual([call.args[0] for call in save.call_args_list], list(pages.values()))
         for name in samples:
             self.assertIn(name, demo.ALL_SHOTS)
@@ -133,6 +138,9 @@ class DemoCaptureTests(unittest.TestCase):
         request.fulfill.assert_called_once_with(json=[sample['user'], sample['reply']])
         self.assertIn('(s) => PwaHome.ask(s.prompt)', [call.args[0] for call in page.evaluate.call_args_list])
         self.assertIn('PwaHome.pull()', [call.args[0] for call in page.evaluate.call_args_list])
+        self.assertEqual(page.unroute.call_count, 4, 'phone-action routes removed after its shot')
+        self.assertEqual([c.args[0] for c in page.unroute.call_args_list],
+                         [c.args[0] for c in page.route.call_args_list if c.args[0] != '**/api/argyle/meal?*'])
         save.assert_called_once()
 
     def test_rich_part_static_preview_matches_demo_sources(self):

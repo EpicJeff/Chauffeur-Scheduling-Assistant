@@ -391,6 +391,8 @@ const RUN = {
     const placeName = place.querySelector('p.ah-bc-rich-place');
     assert.equal(placeName?.textContent,'Meadow');
     assert.equal(placeName.nextElementSibling.textContent,'12 Pretend Lane');
+    const samePlace = w.pwaBuiltCardEl(sampleCard({header:{title:'Meadow'},parts:[parts[1]],buttons:[]}));
+    assert.equal(samePlace.querySelectorAll('.ah-bc-rich-place').length,0,'same place name is not repeated');
     const untitledPlace = w.pwaBuiltCardEl(sampleCard({header:{},parts:[parts[1]],buttons:[]}));
     assert.equal(untitledPlace.querySelector('h3.ah-bc-rich-title')?.textContent,'Meadow');
     dish.querySelector('.ah-bc-media img').dispatchEvent(new w.Event('error'));
@@ -459,10 +461,23 @@ const RUN = {
       [dataAvatar,'panel/ingress/api/members/demo-photo/image?demo_auth=1',
        dataAvatar,'panel/ingress/api/members/demo-photo/image?demo_auth=1']);
     assert.equal(calls.length,4,'only relative API images receive prefix/auth');
+    const legacy = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[
+      {type:'people',members:['demo-face','demo-photo']},
+      {type:'image',source:'avatar',id:'demo-face'},
+      {type:'image',source:'avatar',id:'demo-photo'},
+    ]}),options);
+    assert.deepEqual(Array.from(legacy.querySelectorAll('img'),n=>n.getAttribute('src')),
+      [dataAvatar,'panel/ingress/api/members/demo-photo/image?demo_auth=1',
+       dataAvatar,'panel/ingress/api/members/demo-photo/image?demo_auth=1']);
+    assert.equal(calls.length,6);
     assert.equal(node.querySelectorAll('a, .ah-bc-dish img').length,0,'data URLs stay avatar-only');
     for (const url of ['data:text/html,bad','data:image/bmp;base64,AA==','javascript:bad()']) {
       const rejected = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[{type:'person',data:{name:'Demo',avatar_url:url}}]}));
       assert.equal(rejected.querySelectorAll('img').length,0,url);
+      const rejectedLegacy = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[
+        {type:'people',members:['pip']},{type:'image',source:'avatar',id:'pip'}
+      ]}),{members:[{id:'pip',name:'Pip',image:url}]});
+      assert.equal(rejectedLegacy.querySelectorAll('img').length,0,url);
     }
     assert.deepEqual(ctx.errors,[]);
     return {ok:true};
