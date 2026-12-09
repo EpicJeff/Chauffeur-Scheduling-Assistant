@@ -4022,9 +4022,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               const doorEnd = sidePoint(side, u1);
               const doorBasis = wallBasis(frame.a, doorEnd, floor);
               const outDot = doorBasis.z.x * frame.out[0] - doorBasis.z.z * frame.out[1];
-              pendingModels.push(loadModel(door.model, modelKit, undefined, { tier: modelTier, editor: !viewing, onFailure: onAssetFailure }).then(source => {
+              let installed = false;
+              const install = (source, late = false) => {
                 if (!source) return;
-                if (root.userData.disposed) { disposeObject(source); return; }
+                if (installed || root.userData.disposed || placeholder?.userData.disposed) { disposeObject(source); return; }
+                installed = true;
                 const key = `${b.id}:${doorData.pieceId}`;
                 const objects = pieces.get(key);
                 const livePlaceholder = objects?.find(o => o === placeholder);
@@ -4041,7 +4043,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 const saved = activePiece; activePiece = doorData;
                 if (source.isLOD) {
                   const transform = new THREE.Group(); transform.applyMatrix4(doorBasis.matrix); transform.add(fitted);
-                  retainLod(doorGroup, transform); activePiece = saved; registerRecords(); return;
+                  retainLod(doorGroup, transform); activePiece = saved; registerRecords();
+                  if (late) writeWeatherOpen(transform, createSkyCover(plan, roofSurfaces));
+                  return;
                 }
                 fitted.traverse(object => {
                   if (object.isMesh) {
@@ -4053,8 +4057,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 activePiece = saved;
                 const geometries = new Set(); fitted.traverse(o => { if (o.geometry) geometries.add(o.geometry); }); geometries.forEach(g => g.dispose());
                 registerRecords();
-                batch(doorGroup, { perPiece: !!editableLevel });
-              }));
+                batch(doorGroup, { perPiece: !!editableLevel && doorGroup.userData.levelKey === editableLevel });
+                if (late) writeWeatherOpen(doorGroup, createSkyCover(plan, roofSurfaces));
+              };
+              pendingModels.push(loadModel(door.model, modelKit, source => install(source, true), { tier: modelTier, editor: !viewing, onFailure: onAssetFailure }).then(source => install(source)));
             }
             activePiece = porchPiece;
           }

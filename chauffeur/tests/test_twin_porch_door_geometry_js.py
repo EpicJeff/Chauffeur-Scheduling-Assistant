@@ -17,6 +17,7 @@ from twin_live_node_rig import run
 
 DRIVER = r"""
 const { buildTwin, buildingKey } = await import(file('static/twin/twin_generator.js'));
+const { disposeObject } = await import(file('static/twin/twin_library.js'));
 const { PORCH_SIDES } = await import(file('static/twin/porch_sides.js'));
 const { PORCH_DOOR } = await import(file('static/twin/porch_doors.js'));
 const { structurePatch } = await import(file('static/twin/structure_patch.js'));
@@ -67,9 +68,17 @@ globalThis.ProgressEvent ||= class ProgressEvent extends Event {
   constructor(type, init = {}) { super(type, init); Object.assign(this, init); }
 };
 const doorGltfText = JSON.stringify(makeAsymmetricDoorGltf());
+const deferredDoorFetches = new Map();
 const origFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   const s = typeof url === 'string' ? url : url?.url || String(url);
+  for (const [name, gate] of deferredDoorFetches) {
+    if (s.includes(name)) {
+      gate.started?.();
+      await gate.promise;
+      return new Response(doorGltfText, { status: 200, headers: { 'content-type': 'model/gltf+json' } });
+    }
+  }
   if (s.includes('door-model-1.gltf')) {
     return new Response(doorGltfText, { status: 200, headers: { 'content-type': 'model/gltf+json' } });
   }
@@ -650,6 +659,112 @@ function nearOk(a, b, tol = 1e-4) {
   }), { editableLevel: 'b:L1' });
   assert.equal(lostOut.pickObjects.has('b:pdoor:p1:0'), false, 'lost door creates no pick proxy');
   console.log('PASS structure_patch scope, screenKey, buildingKey, and lost door');
+}
+
+// ---------------------------------------------------------------------------
+// 11. Late model door load: delivers after readiness deadline once, and
+//     installs nothing if the scene was disposed before arrival.
+// ---------------------------------------------------------------------------
+{
+  const savedBase = window.chfBase;
+  const nativeSetTimeout = globalThis.setTimeout;
+  const wait = ms => new Promise(r => nativeSetTimeout(r, ms));
+  const deferAsset = filename => {
+    let release, markStarted;
+    const promise = new Promise(r => { release = r; });
+    const startedPromise = new Promise(r => { markStarted = r; });
+    deferredDoorFetches.set(filename, { promise, started: markStarted });
+    return { release, startedPromise };
+  };
+  const pendingPlaceholders = out => renderMeshes(out).filter(o => o.userData.pendingImport);
+  const meshTris = m => (m.geometry.index?.count ?? m.geometry.attributes.position?.count ?? 0) / 3;
+
+  window.chfBase = 'http://localhost/';
+  globalThis.setTimeout = (fn, ms, ...args) => nativeSetTimeout(fn, ms === 15000 ? 15 : ms, ...args);
+  try {
+    // 11a. Slow response past readiness deadline: placeholder shows first, then
+    //      late arrival removes the placeholder and installs the model leaf once.
+    const lateGate = deferAsset('door-model-late.gltf');
+    kit.manifest = { 'door-model-late': { kind: 'model', files: { 'door-model-late.gltf': {} } } };
+    const latePlan = makePlan({
+      floor: 3,
+      sides: { type: 'screened', rail_in: 36, lower: 'screen' },
+      doors: [{ at: [8, -8], width_ft: 3, height_in: 80, hinge: 'left', swing: 'in', model: 'door-model-late' }],
+    });
+    const out = await build(latePlan, { editableLevel: 'b:L1' });
+    await lateGate.startedPromise;
+
+    // Before the slow response finishes: placeholder is live, no model leaf yet.
+    assert.equal(pendingPlaceholders(out).length, 1, 'timed-out model door keeps its placeholder before late arrival');
+    assert.equal(doorPartObjects(out).filter(o => o.material.name === 'model-door-slab').length, 0, 'no slab before late arrival');
+
+    // Release the held fetch and let GLTFLoader + onLate settle.
+    lateGate.release();
+    for (let i = 0; i < 40; i++) {
+      if (doorPartObjects(out).some(o => o.material.name === 'model-door-slab')) break;
+      await wait(15);
+    }
+    // Wait a little longer to ensure nothing triggers a second install.
+    await wait(50);
+
+    assert.equal(pendingPlaceholders(out).length, 0, 'late arrival removes the placeholder from the scene');
+    const doorPieces = out.pieces.get('b:pdoor:p1:0') || [];
+    assert.equal(doorPieces.filter(o => o.userData.pendingImport).length, 0, 'late arrival removes placeholder from pieces registry');
+
+    const slabs = doorPartObjects(out).filter(o => o.material.name === 'model-door-slab');
+    const knobs = doorPartObjects(out).filter(o => o.material.name === 'model-door-knob');
+    assert.equal(slabs.length, 1, `late model door installs slab exactly once, got ${slabs.length}`);
+    assert.equal(knobs.length, 1, `late model door installs knob exactly once, got ${knobs.length}`);
+
+    const renderedSlabs = renderMeshes(out).filter(o => o.material.name === 'model-door-slab');
+    const renderedKnobs = renderMeshes(out).filter(o => o.material.name === 'model-door-knob');
+    assert.equal(renderedSlabs.length, 1, 'late slab is present in rendered scene once');
+    assert.equal(renderedKnobs.length, 1, 'late knob is present in rendered scene once');
+    assert.equal(meshTris(renderedSlabs[0]), 12, 'late slab geometry is not duplicated (12 tris)');
+    assert.equal(meshTris(renderedKnobs[0]), 12, 'late knob geometry is not duplicated (12 tris)');
+
+    const sv = vertsOf(slabs[0].geometry);
+    near(Math.min(...sv.map(v => v[0])), 6.5, 1e-3, 'late model leaf fits hole left x=6.5');
+    near(Math.max(...sv.map(v => v[0])), 9.5, 1e-3, 'late model leaf fits hole right x=9.5');
+    near(Math.min(...sv.map(v => v[2])), 3, 1e-3, 'late model leaf sits on floor');
+    near(Math.max(...sv.map(v => v[2])), 3 + 80 / 12, 1e-3, 'late model leaf fits door height_ft');
+
+    // 11b. Late success after dispose installs nothing.
+    const dispGate = deferAsset('door-model-late-disposed.gltf');
+    kit.manifest = { 'door-model-late-disposed': { kind: 'model', files: { 'door-model-late-disposed.gltf': {} } } };
+    const dispPlan = makePlan({
+      floor: 3,
+      sides: { type: 'screened', rail_in: 36, lower: 'screen' },
+      doors: [{ at: [8, -8], width_ft: 3, height_in: 80, hinge: 'left', swing: 'in', model: 'door-model-late-disposed' }],
+    });
+    const disposedOut = await build(dispPlan, { editableLevel: 'b:L1' });
+    await dispGate.startedPromise;
+    assert.equal(pendingPlaceholders(disposedOut).length, 1, 'disposed-test scene starts with placeholder');
+
+    disposeObject(disposedOut.root);
+    assert.equal(disposedOut.root.userData.disposed, true, 'root is marked disposed');
+    const partsBefore = doorPartObjects(disposedOut).length;
+    const meshesBefore = renderMeshes(disposedOut).length;
+
+    dispGate.release();
+    await wait(120);
+
+    assert.equal(doorPartObjects(disposedOut).length, partsBefore, 'late arrival after dispose adds no door partObjects');
+    assert.equal(renderMeshes(disposedOut).length, meshesBefore, 'late arrival after dispose adds no meshes to scene');
+    assert.equal(renderMeshes(disposedOut).filter(o => o.material.name === 'model-door-slab').length, 0, 'late arrival after dispose installs no slab');
+    assert.equal(renderMeshes(disposedOut).filter(o => o.material.name === 'model-door-knob').length, 0, 'late arrival after dispose installs no knob');
+
+    // Subsequent build using the now-cached asset still succeeds cleanly.
+    const cachedOut = await build(dispPlan, { editableLevel: 'b:L1' });
+    assert.equal(doorPartObjects(cachedOut).filter(o => o.material.name === 'model-door-slab').length, 1, 'disposing late clone did not corrupt cached model');
+
+    console.log('PASS late model door load: removes placeholder, installs once, ignores arrival after dispose');
+  } finally {
+    globalThis.setTimeout = nativeSetTimeout;
+    deferredDoorFetches.clear();
+    kit.manifest = {};
+    window.chfBase = savedBase;
+  }
 }
 """
 
