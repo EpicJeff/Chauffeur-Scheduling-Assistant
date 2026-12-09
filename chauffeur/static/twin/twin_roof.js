@@ -629,6 +629,46 @@ export function roofSolids(sections, { cutters = sections, interior = () => [], 
   return roofMesh(sections, { ...options, join: candidates.size ? { candidates, interior, thickness, sameRoof } : null });
 }
 
+/** Positive spans where an approach crosses a finite exterior bearing wall.
+ * Occupied cutters are triangulated cells: only their union's inside/open
+ * transition is a wall, never a shared diagonal or an opposite-side floor. */
+function wallApproachSpans(approach, a, b, line, occupied) {
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (length <= EPS) return [];
+  const tx = (b[0] - a[0]) / length, ty = (b[1] - a[1]) / length;
+  const scale = Math.hypot(line[0], line[1]), nx = line[0] / scale, ny = line[1] / scale;
+  const along = p => (p[0] - a[0]) * tx + (p[1] - a[1]) * ty;
+  const crossings = polygon => polygon.flatMap((p, i) => {
+    const q = polygon[(i + 1) % polygon.length], dp = valueAt(line, ...p), dq = valueAt(line, ...q);
+    const hits = Math.abs(dp) / scale <= EPS ? [along(p)] : [];
+    if ((dp < 0) !== (dq < 0)) {
+      const t = dp / (dp - dq);
+      hits.push(along(p.map((v, k) => v + t * (q[k] - v))));
+    }
+    return hits;
+  });
+  const hits = crossings(approach);
+  if (!hits.length) return [];
+  const lo = Math.max(0, Math.min(...hits)), hi = Math.min(length, Math.max(...hits));
+  const probe = 1e-4;
+  if (hi - lo <= probe) return [];
+  const cuts = [lo, ...occupied.flatMap(crossings).filter(t => t > lo && t < hi), hi].sort((a,b) => a-b);
+  const spans = [];
+  for (let i = 1; i < cuts.length; i++) {
+    const start = cuts[i-1], end = cuts[i];
+    if (end - start <= probe) continue;
+    const mid = (start + end) / 2, x = a[0] + tx * mid, y = a[1] + ty * mid;
+    if (!occupied.some(poly => insidePolygon(poly, x + probe * nx, y + probe * ny))
+        || occupied.some(poly => insidePolygon(poly, x - probe * nx, y - probe * ny))) continue;
+    if (spans.length && Math.abs(spans.at(-1)[1] - start) <= EPS) spans.at(-1)[1] = end;
+    else spans.push([start, end]);
+  }
+  return spans.map(([start, end]) => [
+    [tx, ty, -tx * a[0] - ty * a[1] - start],
+    [-tx, -ty, tx * a[0] + ty * a[1] + end],
+  ]);
+}
+
 function solidPieces(face, section, pieces, faces, { interior, thickness, sameRoof }, removed) {
   const rect = polygonBounds(face.polygon);
   for (const other of faces) {
@@ -654,11 +694,27 @@ function solidPieces(face, section, pieces, faces, { interior, thickness, sameRo
       // A same-storey cover stops the whole lower shell, including the end
       // overhang bands missed by the authored tuck. A carried gable closes at
       // its wall, so keep the approaching roof beneath that rake until then.
-      let stop = below;
+      let stops = [below];
       const authored = roofSource(section);
       const approach = rectangle(authored.rect).map(p => roofPoint(authored, p));
       const bearing = rectangle(cutterSection.rect).map(p => roofPoint(cutterSection, p));
       const bearingEdges = insideEdges(bearing);
+      const occupied = interior(cutterSection);
+      const keepWallStrip = i => {
+        const line = bearingEdges[i];
+        // Legacy sheds without occupied floor data keep their mounting rule.
+        if (!occupied.length && section.kind === 'shed') {
+          stops = stops.map(stop => clip(stop, line)).filter(p => p.length);
+          return;
+        }
+        for (const span of wallApproachSpans(approach, bearing[i], bearing[(i+1)%bearing.length], line, occupied)) {
+          // Exempt only the outside strip over this actual wall span. The
+          // rest of the cover still stops the lower skin, shell and trim.
+          let strip = clip(below, opposite(line));
+          for (const edge of span) strip = clip(strip, edge);
+          if (strip.length) stops = stops.flatMap(stop => subtract(stop, strip));
+        }
+      };
       if (section.kind === 'shed') {
         // A wall-connected shed approaches uphill beneath the house eave;
         // keep only the strip at the wall crossed from high to low. A shed
@@ -670,23 +726,16 @@ function solidPieces(face, section, pieces, faces, { interior, thickness, sameRo
         low[highAxis] = authored.rect[highAxis + lowEnd];
         const highPoint = roofPoint(authored, high), lowPoint = roofPoint(authored, low);
         if (insidePolygon(bearing, ...highPoint))
-          for (const line of bearingEdges)
+          for (const [i, line] of bearingEdges.entries())
             if (valueAt(line, ...lowPoint) < -EPS && valueAt(line, ...highPoint) >= -EPS)
-              stop = clip(stop, line);
+              keepWallStrip(i);
       } else {
         // Hip/gable bays also reach their supporting wall under an upper
-        // eave. Require an occupied outline edge on that bearing line: a
-        // patio cover inside a larger storey is not a wall to approach.
-        for (const line of bearingEdges) {
+        // eave, only along exterior occupied/open spans of that wall.
+        for (const [i, line] of bearingEdges.entries()) {
           const distances = approach.map(p => valueAt(line, ...p));
           if (!distances.some(d => d < -EPS) || !distances.some(d => d >= -EPS)) continue;
-          const scale = Math.hypot(line[0], line[1]);
-          const wall = interior(cutterSection).some(outline => outline.some((p, i) => {
-            const q = outline[(i + 1) % outline.length];
-            return [p, q].every(v => Math.abs(valueAt(line, ...v)) / scale < EPS)
-              && nearRoofEdge([p, q], approach, 0);
-          }));
-          if (wall) stop = clip(stop, line);
+          keepWallStrip(i);
         }
       }
       const axis = cutterSection.ridge === 'y' ? 1 : 0;
@@ -698,10 +747,10 @@ function solidPieces(face, section, pieces, faces, { interior, thickness, sameRo
         line[axis] = sign; line[2] = -sign * wallLine;
         if (cutterSection.roof_frame) {
           const rotated = rotatePlane(cutterSection, line);
-          stop = clip(stop, rotated);
-        } else stop = clip(stop, line);
+          stops = stops.map(stop => clip(stop, rotated)).filter(p => p.length);
+        } else stops = stops.map(stop => clip(stop, line)).filter(p => p.length);
       }
-      pieces = pieces.flatMap(piece => subtract(piece, stop, removed));
+      for (const stop of stops) pieces = pieces.flatMap(piece => subtract(piece, stop, removed));
       if (!pieces.length) break;
     }
     const depth = isSupported(cutterSection) ? cutterSection.thickness_ft ?? thickness : thickness;

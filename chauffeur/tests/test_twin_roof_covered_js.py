@@ -150,12 +150,64 @@ for(const kind of ['shed','hip'])await test(`fully covered shed with high edge $
 await test('outward shed keeps only the crossed wall strip, not covered side overhangs',async()=>{
  const b=house([roof('upper',[0,0,20,16],{kind:'shed',low_side:'x1',plate:15,pitch:4}),
   roof('low',[19,0,26,16],{kind:'shed',low_side:'x1',plate:9,pitch:3})]);
- b.levels[0].ceiling=15;
+ b.levels[0].ceiling=15;b.levels[0].outline=rect(0,0,20,16);
  const out=await build(b),ss=out.roofSurfaces.get(b.id).sections,high=ss.find(s=>s.id==='upper'),low=ss.find(s=>s.id==='low');
  const groups=measure(out,b,'low',[-1,-1,20,17],null,R.planes(high),R.planes(low));
  if(input.noStop)assert.ok(Object.keys(groups).length,'negative control restores covered side bands');
  else assert.deepEqual(groups,{},'side bands beneath cover stop at the crossed wall too');
  assert.ok(pieceTriangles(out,b.id,'low','roof','roof').some(t=>t.some(p=>Math.abs(p[0]-20)<1e-4)),'mounting strip reaches the crossed wall');
+});
+await test('opposite-side occupied floor does not support a patio cover wall strip',async()=>{
+ const b=house([roof('main',[0,0,20,20],{kind:'hip',plate:10,pitch:4}),
+  roof('patio',[20,0,30,20],{kind:'hip',plate:13,pitch:4,overhang:2})]);
+ b.levels[0].ceiling=13;b.levels[0].outline=rect(0,0,20,20);
+ await check(b,'main','patio','opposite-side wall');
+});
+await test('T-shaped occupied floor internal diagonal is not a bearing wall',async()=>{
+ const b=house([roof('upper',[10,0,30,30],{kind:'hip',plate:15,overhang:2}),
+  roof('lower',[0,11,15,19],{kind:'hip',plate:9,pitch:4})]);
+ b.levels[0].ceiling=15;
+ b.levels[0].outline=[[0,10],[10,10],[10,0],[30,0],[30,30],[10,30],[10,20],[0,20]];
+ await check(b,'lower','upper','internal diagonal');
+});
+await test('rotating a T-shaped outline start vertex cannot create a bearing wall',async()=>{
+ const outline=[[0,0],[20,0],[20,10],[35,10],[35,20],[20,20],[20,30],[0,30]];
+ for(const start of [0,1]){
+  const b=house([roof('upper',[0,0,20,30],{kind:'hip',plate:15,overhang:2}),
+   roof('lower',[15,11,35,19],{kind:'hip',plate:9,pitch:4})]);
+  b.levels[0].ceiling=15;b.levels[0].outline=[...outline.slice(start),...outline.slice(0,start)];
+  await check(b,'lower','upper',`rotated start ${start}`);
+ }
+});
+await test('L-shaped floor corner contact cannot keep an open bearing span',async()=>{
+ const b=house([roof('upper',[0,0,20,20],{kind:'hip',plate:15,overhang:2}),
+  roof('lower',[15,0,30,10],{kind:'hip',plate:9,pitch:4})]);
+ b.levels[0].ceiling=15;b.levels[0].outline=[[0,0],[30,0],[30,10],[20,10],[20,20],[0,20]];
+ await check(b,'lower','upper','corner-only wall contact');
+});
+await test('outward shed inside occupied floor stops without a bearing wall',async()=>{
+ const b=house([roof('upper',[0,0,20,20],{kind:'hip',plate:15,overhang:2}),
+  roof('lower',[15,2,25,18],{kind:'shed',low_side:'x1',plate:9,pitch:3})]);
+ b.levels[0].ceiling=15;b.levels[0].outline=rect(0,0,40,20);
+ await check(b,'lower','upper','shed without wall');
+});
+await test('partly open bearing edge keeps only its exterior wall sub-span',async()=>{
+ for(const kind of ['hip','shed'])for(const angle of [0,.63]){
+  const b=house([roof('upper',[0,0,20,20],{kind:'hip',plate:15,overhang:2}),
+   roof('lower',[15,5,30,15],{kind,low_side:'x1',plate:9,pitch:3})]);
+  b.levels[0].ceiling=15;
+  for(const s of b.roof.sections)s.roof_frame={origin:[10,10],angle};
+  b.levels[0].outline=[[0,0],[30,0],[30,10],[20,10],[20,20],[0,20]]
+   .map(p=>roofPoint(b.roof.sections[0],p));
+  const out=await build(b),low=out.roofSurfaces.get(b.id).sections.find(s=>s.id==='lower');
+  const tris=pieceTriangles(out,b.id,'lower','roof','roof');
+  for(const y of [7,13])for(const x of [20.5,21.5]){
+   const p=roofPoint(low,[x,y]),z=Math.min(...R.planes(low).map(q=>q[0]*p[0]+q[1]*p[1]+q[2]));
+   const ray=new THREE.Ray(new THREE.Vector3(...p,z+1),new THREE.Vector3(0,0,-1));
+   const hit=tris.some(t=>{const hit=ray.intersectTriangle(...t.map(p=>new THREE.Vector3(...p)),false,new THREE.Vector3());return hit&&Math.abs(hit.z-z)<1e-3;});
+   assert.equal(hit,input.noStop||y>10,`${kind} wall strip at ${x},${y}, frame ${angle}`);
+  }
+ }
 });
 for(const kind of ['hip','gable'])await test(`walled bay ${kind} reaches the wall beneath the full two-foot upper eave`,async()=>{
  for(const start of [19,20])for(const angle of [0,.63]){
