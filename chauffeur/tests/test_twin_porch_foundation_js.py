@@ -20,13 +20,53 @@ registerHooks({load(url,ctx,next){
 const {createHash}=await import('node:crypto');
 const {buildTwin}=await import(file('static/twin/twin_generator.js'));
 const {groundAt,buildingBase}=await import(file('static/twin/twin_ground.js'));
-const {insetPorch,porchPlinthGeometry,porchFoundationRole,PORCH_SLAB_FT,POST_SLAB_FT,PORCH_BEAM_FT,porchFoundation,porchOnGrade,porchSupportGeometry}=await import(file('static/twin/twin_porch_foundation.js'));
+const {insetPorch,porchPlinthGeometry,porchFoundationRole,PORCH_SLAB_FT,POST_SLAB_FT,PORCH_BEAM_FT,porchFoundation,porchOnGrade,porchSupportGeometry,worldFeetUVs}=await import(file('static/twin/twin_porch_foundation.js'));
 const {porchFoundationShelf}=await import(file('static/twin/editor/porch_foundation_shelf.js'));
 const {atlasJob,covered}=await import(file('static/twin/bake/atlas_transport.js'));
 const {buildAtlas}=await import(file('static/twin/bake/atlas.js'));
 const {disposeObject}=await import(file('static/twin/twin_library.js'));
 const near=(a,b,why='')=>assert.ok(Math.abs(a-b)<2e-5,`${why}: ${a} != ${b}`);
 const square=(x0,y0,x1,y1)=>[[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
+const checkFeetUVs=(g,round=false)=>{
+ const p=g.attributes.position,uv=g.attributes.uv,n=g.attributes.normal;
+ for(let i=0;i<p.count;i+=3){
+  if(Math.abs(n.getY(i))>.99){
+   for(let j=i;j<i+3;j++){near(uv.getX(j),p.getX(j),'cap u is plan x');near(uv.getY(j),p.getZ(j),'cap v is plan z');}
+  }else{
+   for(let j=i;j<i+3;j++)near(uv.getY(j),p.getY(j),'side courses align to building height');
+   for(let j=i;j<i+3;j++){
+    const k=i+(j-i+1)%3;if(Math.abs(p.getY(j)-p.getY(k))>1e-6)continue;
+    const chord=Math.hypot(p.getX(j)-p.getX(k),p.getZ(j)-p.getZ(k));
+    const feet=round ? .5*Math.asin(Math.min(1,chord/.5)):chord;
+    near(Math.abs(uv.getX(j)-uv.getX(k)),feet,'horizontal UV distance follows face length');
+   }
+  }
+ }
+};
+const rotated=worldFeetUVs(new THREE.BoxGeometry(20,5,.5).rotateY(.63).translate(7,-3,11));
+checkFeetUVs(rotated);rotated.dispose();
+// Split supports retain physical dimensions, with one UV unit per foot.
+for(const type of ['posts','enclosed'])for(const post_shape of ['square','round']){
+ const g=porchSupportGeometry({site:{terraces:[]}}, {}, {polygon:square(0,-8,20,0),
+  foundation:{type,post_shape,spacing_ft:8}},6,0);
+ assert.ok(g.posts?.isBufferGeometry&&g.beams?.isBufferGeometry,'separate post and beam geometry');
+ checkFeetUVs(g.posts,post_shape==='round');checkFeetUVs(g.beams);
+ g.beams.computeBoundingBox();g.posts.computeBoundingBox();
+ near(g.beams.boundingBox.min.y,g.beamBottom);near(g.beams.boundingBox.max.y,g.slabBottom);
+ const top=type==='enclosed'?g.beamBottom:g.slabBottom;
+ near(g.posts.boundingBox.max.y,top);
+ const p=g.beams.attributes.position,uv=g.beams.attributes.uv,n=g.beams.attributes.normal;
+ const side=[];for(let i=0;i<p.count;i++)if(n.getZ(i)>.99&&p.getZ(i)>7)side.push(i);
+ const span=(attr,ids,axis)=>Math.max(...ids.map(i=>attr.getComponent(i,axis)))-Math.min(...ids.map(i=>attr.getComponent(i,axis)));
+ assert.ok(side.length);const length=span(p,side,0);assert.ok(length>=16);
+ assert.ok(Math.abs(span(uv,side,0)/length-1)<.05,'long beam side tiles in feet');
+ const pp=g.posts.attributes.position,pn=g.posts.attributes.normal,puv=g.posts.attributes.uv;
+ const at=g.postLayout[0].at,postSide=[];
+ for(let i=0;i<pp.count;i++)if(Math.abs(pn.getY(i))<.01&&Math.hypot(pp.getX(i)-at[0],pp.getZ(i)+at[1])<.36)postSide.push(i);
+ assert.ok(postSide.length);near(span(puv,postSide,1),top,'tall post v is height in feet');
+ if(post_shape==='round')assert.ok(Math.abs(span(puv,postSide,0)/(Math.PI*.5)-1)<.05,'round post u is circumference');
+ g.posts.dispose();g.beams.dispose();g.skirt?.dispose();
+}
 // Test actual triangle winding: lighting normals alone cannot prove FrontSide visibility.
 for(const [label,polygon] of [
  ['CCW rectangle',square(0,-6,10,0)],['CW rectangle',square(0,-6,10,0).reverse()],
@@ -55,12 +95,29 @@ const geometryDigest=out=>{const hash=createHash('sha256');out.root.traverse(o=>
  if(o.geometry.index)hash.update(Buffer.from(o.geometry.index.array.buffer));
  });return hash.digest('hex');};
 const before=build();await before.ready;
+// The real generator and static batcher preserve both source parts. Matching
+// trim shares one draw; a posts override never becomes the beam's fallback.
+for(const beams of [undefined,null,{id:'siding',color:'#123456'}]){
+ const p=structuredClone(plan),foundation={type:'posts',materials:{posts:{id:'base',color:'#abcdef'}}};
+ if(beams!==undefined)foundation.materials.beams=beams;
+ p.buildings[0].porches[0].foundation=foundation;
+ const scene=build(p);await scene.ready;
+ const parts=part=>scene.pieces.get('b:porch').filter(o=>o.isMesh&&!o.layers.isEnabled(31))
+  .flatMap(o=>(o.userData.snapRanges||[o.userData]).filter(r=>r.bakePart===part).map(r=>({mesh:o,range:r})));
+ const posts=parts('foundation-posts'),beam=parts('foundation-beams');
+ assert.equal(posts.length,1);assert.equal(beam.length,1);
+ assert.notEqual(posts[0].mesh.material,beam[0].mesh.material,'beam does not inherit post override');
+ assert.equal(beam[0].mesh.material.name,beams?'siding':'trim');
+ if(beams)assert.equal(beam[0].mesh.material.color.getHexString(),'123456');
+}
+const defaultParts=before.pieces.get('b:porch').filter(o=>o.isMesh&&!o.layers.isEnabled(31));
+const batchFor=part=>defaultParts.find(o=>o.userData.snapRanges?.some(r=>r.bakePart===part));
+assert.ok(batchFor('foundation-posts'));assert.equal(batchFor('foundation-posts'),batchFor('foundation-beams'),'same trim merges back into one draw');
 const baselineDigest=geometryDigest(before);
 console.log('Posts fixture digest:',baselineDigest);
-// Rule 4: beams move to the authored post line and butt at corners; +2 boxed
-// soffit triangles. Foundation/slab source buffers are unchanged; the new beam
-// footprint only splits their weather mask (supports 120->164, slab 12->64).
-assert.equal(baselineDigest,'fbff60d000fe880b5f76f918444634c993d6974b1e37519608a55de806f75d95','posts fixture framing baseline');
+// The split foundation uses world-feet UVs and a new mesh order; preserve a
+// complete scene digest alongside physical layout, normals and UV checks.
+assert.equal(baselineDigest,'06a72ed6f06ebdb9f8829d8b935f80873235b17f2ab8fbe53c5a334ca219d4f0','posts fixture framing baseline');
 // Missing foundations now build real piers, just like explicit default posts.
 po.foundation={type:'posts'};
 const posts=build();await posts.ready;assert.equal(geometryDigest(posts),baselineDigest);
@@ -162,24 +219,24 @@ const testPlan=structuredClone(plan),tb=testPlan.buildings[0],tp=tb.porches[0];
 tb.rooms=[];tb.foundation={mode:'fixed'};tb.base=0;tb.position=[0,0];tb.rotation=0;testPlan.site.terraces=[];
 tp.foundation={type:'posts',post_in:6,post_shape:'square',spacing_ft:4,lip_in:1};
 const support=porchSupportGeometry(testPlan,tb,tp,tp.floor,0);
-assert.equal(support.posts.length,10,'3 intervals on long edges, 2 on short edges, corners once');
-assert.equal(new Set(support.posts.map(p=>p.at.join(','))).size,10);
-for(const corner of support.outline)assert.ok(support.posts.some(p=>Math.hypot(p.at[0]-corner[0],p.at[1]-corner[1])<1e-6));
-for(let i=0;i<support.posts.length;i++){
- const p=support.posts[i],q=support.posts[(i+1)%support.posts.length];
+assert.equal(support.postLayout.length,10,'3 intervals on long edges, 2 on short edges, corners once');
+assert.equal(new Set(support.postLayout.map(p=>p.at.join(','))).size,10);
+for(const corner of support.outline)assert.ok(support.postLayout.some(p=>Math.hypot(p.at[0]-corner[0],p.at[1]-corner[1])<1e-6));
+for(let i=0;i<support.postLayout.length;i++){
+ const p=support.postLayout[i],q=support.postLayout[(i+1)%support.postLayout.length];
  assert.ok(Math.hypot(p.at[0]-q.at[0],p.at[1]-q.at[1])<=4+1e-6);
  near(p.bottom,0);near(p.top,tp.floor-4/12);
 }
 near(support.slabBottom-support.beamBottom,8/12);
 // Check actual vertices and FrontSide bottom contact, not just layout metadata.
-const sm=new THREE.Mesh(support.supports,new THREE.MeshBasicMaterial({side:THREE.FrontSide}));
-for(const p of support.posts){
+const sm=new THREE.Mesh(support.posts,new THREE.MeshBasicMaterial({side:THREE.FrontSide}));
+for(const p of support.postLayout){
  const hit=new THREE.Raycaster(new THREE.Vector3(p.at[0],-10,-p.at[1]),new THREE.Vector3(0,1,0)).intersectObject(sm)[0];
  assert.ok(hit);near(hit.point.y,p.bottom);assert.ok(hit.face.normal.y<0);
 }
-for(const {vertices,normal,centre} of trianglesOf(support.supports)){
+for(const {vertices,normal,centre} of trianglesOf(support.posts)){
  if(Math.abs(normal.y)<1e-6&&vertices.every(v=>v.y<support.beamBottom-1e-5)){
-  const p=support.posts.reduce((best,p)=>Math.hypot(centre.x-p.at[0],-centre.z-p.at[1])<Math.hypot(centre.x-best.at[0],-centre.z-best.at[1])?p:best);
+  const p=support.postLayout.reduce((best,p)=>Math.hypot(centre.x-p.at[0],-centre.z-p.at[1])<Math.hypot(centre.x-best.at[0],-centre.z-best.at[1])?p:best);
   assert.ok(normal.dot(new THREE.Vector3(centre.x-p.at[0],0,centre.z+p.at[1]))>0,'post side faces outward');
  }
 }
@@ -187,7 +244,7 @@ const open=build(testPlan);await open.ready;
 const deck=open.pieces.get('b:porch').find(o=>o.material?.name==='patio_concrete');deck.geometry.computeBoundingBox();
 near(deck.geometry.boundingBox.min.y,tp.floor-4/12);near(deck.geometry.boundingBox.max.y,tp.floor);
 checkBoundaryNormals(deck.geometry,tp.polygon,{top:tp.floor,bottom:tp.floor-4/12,label:'supported porch slab'});
-for(const {vertices,normal}of trianglesOf(support.supports)){
+for(const {vertices,normal}of [support.posts,support.beams].flatMap(trianglesOf)){
  if(vertices.every(v=>Math.abs(v.y-support.slabBottom)<1e-5))assert.ok(normal.y>0,'post/beam top faces up');
  if(vertices.every(v=>Math.abs(v.y-support.beamBottom)<1e-5))assert.ok(normal.y<0,'rim underside faces down');
 }
@@ -196,24 +253,24 @@ const centreRay=new THREE.Raycaster(new THREE.Vector3(5,-1,3),new THREE.Vector3(
 assert.equal(centreRay.intersectObject(sm).length,0,'interior below porch is air');
 for(const polygon of [square(0,-6,10,0).reverse(),[[0,0],[10,0],[10,4],[4,4],[4,10],[0,10]]]){
  const porch={polygon,foundation:{type:'posts',spacing_ft:4}},g=porchSupportGeometry(testPlan,tb,porch,2,0);
- for(const corner of g.outline)assert.ok(g.posts.some(p=>Math.hypot(p.at[0]-corner[0],p.at[1]-corner[1])<1e-6),'every inset corner has a pier');
- for(let i=0;i<g.posts.length;i++)assert.ok(Math.hypot(...g.posts[i].at.map((v,k)=>v-g.posts[(i+1)%g.posts.length].at[k]))<=4+1e-6);
- g.supports.dispose();
+ for(const corner of g.outline)assert.ok(g.postLayout.some(p=>Math.hypot(p.at[0]-corner[0],p.at[1]-corner[1])<1e-6),'every inset corner has a pier');
+ for(let i=0;i<g.postLayout.length;i++)assert.ok(Math.hypot(...g.postLayout[i].at.map((v,k)=>v-g.postLayout[(i+1)%g.postLayout.length].at[k]))<=4+1e-6);
+ g.posts.dispose();g.beams.dispose();
 }
 // Sloped and layered pads, with building rotation and base applied per pier.
 testPlan.site.terraces=[{polygon:square(-20,-20,2,20),height:-3,blend:12},{polygon:square(5,-8,7,8),height:-1,blend:0}];
 tb.position=[1,-1];tb.rotation=18;tb.base=2;
 for(const shape of ['square','round']){
  tp.foundation.post_shape=shape;
- const g=porchSupportGeometry(testPlan,tb,tp,tp.floor,tb.base),mesh=new THREE.Mesh(g.supports,sm.material);
+ const g=porchSupportGeometry(testPlan,tb,tp,tp.floor,tb.base),mesh=new THREE.Mesh(g.posts,sm.material);
  const a=tb.rotation*Math.PI/180;
- for(const p of g.posts){
+ for(const p of g.postLayout){
   const wx=tb.position[0]+Math.cos(a)*p.at[0]-Math.sin(a)*p.at[1],wy=tb.position[1]+Math.sin(a)*p.at[0]+Math.cos(a)*p.at[1];
   near(p.bottom,groundAt(testPlan,wx,wy)-tb.base);
   const hit=new THREE.Raycaster(new THREE.Vector3(p.at[0],-20,-p.at[1]),new THREE.Vector3(0,1,0)).intersectObject(mesh)[0];
   assert.ok(hit);near(hit.point.y,p.bottom);
  }
- g.supports.dispose();
+ g.posts.dispose();g.beams.dispose();
 }
 // Enclosures stay at the perimeter, split exactly at pad boundaries, one merged skirt.
 tb.position=[0,0];tb.rotation=0;tb.base=0;
@@ -223,7 +280,7 @@ const stats={};
 for(const skirt of ['panel','lattice']){
  tp.foundation.skirt=skirt;
  const g=porchSupportGeometry(testPlan,tb,tp,tp.floor,0),mesh=new THREE.Mesh(g.skirt,sm.material);
- assert.equal(g.spans.length,g.posts.length,'one skirt span between every pair of neighbouring posts');
+ assert.equal(g.spans.length,g.postLayout.length,'one skirt span between every pair of neighbouring posts');
  assert.ok(g.skirt&&!g.skirt.groups.length,'all opening slabs merged for one draw call');
  assert.ok(g.skirt.attributes.position.count<=36*(g.spans.length+4),'36 vertices per slab, plus four pad cuts');
  near(Math.max(...Array.from(g.skirt.attributes.position.array).filter((_,i)=>i%3===1)),g.beamBottom);
@@ -250,41 +307,41 @@ for(const skirt of ['panel','lattice']){
   assert.equal(found,false,'cutout excluded from baked shadow casting');
  }else assert.ok(surfaces.every(o=>covered(scene.root).includes(o)),'opaque siding still bakes');
  assert.ok(new Set(scene.pieces.get('b:porch').filter(o=>o.isMesh&&!o.layers.isEnabled(31))).size<=5,'bounded porch draw calls');
- stats[skirt]=g;g.supports.dispose();
+ stats[skirt]=g;g.posts.dispose();g.beams.dispose();
 }
 assert.deepEqual(stats.panel.skirt.attributes.position.array,stats.lattice.skirt.attributes.position.array,'legacy modes use identical simple surfaces');
 assert.deepEqual(porchFoundation({skirt:'panel'}).materials.skirt,{id:'siding'});
 assert.deepEqual(porchFoundation({skirt:'lattice',materials:{skirt:null}}).materials.skirt,{id:'lattice'});
 assert.deepEqual(porchFoundation({skirt:'panel',materials:{skirt:{id:'lattice',color:'#123456'}}}).materials.skirt,{id:'lattice',color:'#123456'});
 assert.ok(!Object.hasOwn(porchFoundation({skirt:'panel'}),'skirt'));
-// Non-enclosed posts/piers support geometry stays byte-identical (square and round).
-const geomDigest=g=>{const h=createHash('sha256');for(const k of Object.keys(g.attributes).sort())h.update(Buffer.from(g.attributes[k].array.buffer));if(g.index)h.update(Buffer.from(g.index.array.buffer));return h.digest('hex');};
+// Pin the split post/beam geometry and world-feet UVs (square and round).
+const geomDigest=(...geometries)=>{const h=createHash('sha256');for(const g of geometries){for(const k of Object.keys(g.attributes).sort())h.update(Buffer.from(g.attributes[k].array.buffer));if(g.index)h.update(Buffer.from(g.index.array.buffer));}return h.digest('hex');};
 {
  const pPlan={units:'ft',materials:{},buildings:[],site:{terraces:[]}},pb={id:'b',position:[0,0],rotation:0,base:0};
- for(const [post_shape,expected] of [['square','e6ddbc486a64c06f67c1923ac1ba3b9ff8ef3df5cf2bf797b6d4fce106b8ae7d'],
-  ['round','e69bb945050e885941b416fd22c782258aeda7df1e8d27d64fd4fea8ef602fe0']]){
+ for(const [post_shape,expected] of [['square','d877a4c1ddc7a4d4ce172692c9d671e60c94b62a52ac585088d317e8e8b3658e'],
+  ['round','d5aa32d3dbc95b6bcbf8d058f5125ce861e3998c2a97e1a11d05e8b76e8a5338']]){
   const g=porchSupportGeometry(pPlan,pb,{id:'p',polygon:square(0,-6,10,0),floor:2,foundation:{type:'posts',lip_in:1,post_in:6,post_shape,spacing_ft:4}},2,0);
-  assert.equal(geomDigest(g.supports),expected,`non-enclosed ${post_shape} posts digest unchanged`);
-  assert.equal(g.skirt,null);g.supports.dispose();
+  assert.equal(geomDigest(g.posts,g.beams),expected,`non-enclosed ${post_shape} split foundation digest`);
+  assert.equal(g.skirt,null);g.posts.dispose();g.beams.dispose();
  }
 }
-// Axis-aligned enclosed supports, panels and layout stay byte-identical too.
+// Pin axis-aligned enclosed split geometry, UVs, panels and unchanged layout too.
 for(const [inset,expected] of [
- [0,'fd5f2943d8d1e1f0013b62d4c6c9eae96ca47258082f3d6fd71142cf4bdb8679'],
- [2.75,'be5547c0fbecf9baa86d2f510c921aea82d4a0d670ef7e9b0a963e7d14c21100'],
- [5.5,'d237cde6689aeac0170ad35bfbf6da2ce9c3150ba400db6522c7635a3565c900'],
+ [0,'addbd9498e6e6935c470676db827dc3f2c47b020cc078db3c03db733fd6e7b5e'],
+ [2.75,'1c3c67e475c3470e9e41f1f9ba5e6a46f77df8427fcb68c2c4e996b65db11a4f'],
+ [5.5,'7a75d7df5ad8c2061e6c943d1053c4e226bf27d6f3da9e6ef365b029e4dcd2ea'],
 ])for(const reverse of [false,true]){
  const polygon=square(0,0,12,8);if(reverse)polygon.reverse();
  const g=porchSupportGeometry({site:{terraces:[]}}, {}, {polygon,
   foundation:{type:'enclosed',post_in:6,lip_in:1,post_shape:'square',spacing_ft:4,skirt_inset_in:inset}},3,0);
  const h=createHash('sha256');
- for(const geo of [g.supports,g.skirt]){
+ for(const geo of [g.posts,g.beams,g.skirt]){
   for(const k of Object.keys(geo.attributes).sort())h.update(Buffer.from(geo.attributes[k].array.buffer));
   if(geo.index)h.update(Buffer.from(geo.index.array.buffer));
  }
- h.update(JSON.stringify({posts:g.posts,spans:g.spans,outline:g.outline}));
- assert.equal(h.digest('hex'),expected,'axis-aligned enclosed buffers and layout unchanged');
- g.supports.dispose();g.skirt.dispose();
+ h.update(JSON.stringify({posts:g.postLayout,spans:g.spans,outline:g.outline}));
+ assert.equal(h.digest('hex'),expected,'axis-aligned enclosed split buffers and layout');
+ g.posts.dispose();g.beams.dispose();g.skirt.dispose();
 }
 // Helper verifying skirt panels between full-size posts, flush with outer post face (or inset by skirt_inset_in).
 const checkBetweenPostsSkirt=(g,polygon,foundation,label)=>{
@@ -350,7 +407,7 @@ const checkBetweenPostsSkirt=(g,polygon,foundation,label)=>{
  // No skirt vertex enters the interior of any post footprint (evaluated in each post's edge frame).
  for(let i=0;i<pos.count;i++){
   const qx=pos.getX(i),qy=-pos.getZ(i);
-  for(const p of g.posts){
+  for(const p of g.postLayout){
    const e=edges[p.edge];
    const dx=qx-p.at[0],dy=qy-p.at[1];
    const u=dx*e.ux+dy*e.uy,v=dx*e.inX+dy*e.inY;
@@ -360,8 +417,8 @@ const checkBetweenPostsSkirt=(g,polygon,foundation,label)=>{
  }
  // Posts keep full post_in width below the beam, and square posts' outer face sits flush at lip_in/12
  // with no vertex proud of the skirt outer plane (or the adjacent skirt plane at corners).
- const sp=g.supports.attributes.position;
- for(const p of g.posts){
+ const sp=g.posts.attributes.position;
+ for(const p of g.postLayout){
   const e=edges[p.edge],isCorner=Math.hypot(p.at[0]-e.oa[0],p.at[1]-e.oa[1])<1e-6;
   const verts=[];
   for(let i=0;i<sp.count;i++){
@@ -422,13 +479,13 @@ for(let si=0;si<flat.spans.length;si++){
 for(const {vertices,normal,centre}of trianglesOf(flat.skirt)){
  if(Math.abs(normal.y)>.99)assert.ok(normal.y*(centre.y-flat.beamBottom/2)>0,'slab top/bottom outward');
 }
-flat.supports.dispose();flat.skirt.dispose();
+flat.posts.dispose();flat.beams.dispose();flat.skirt.dispose();
 // Round posts on enclosed foundation keep full post_in diameter and skirt spans sit flush between them.
 {
  const roundPorch={id:'rporch',polygon:tp.polygon,floor:2,foundation:{type:'enclosed',lip_in:1,post_in:6,post_shape:'round',spacing_ft:4}};
  const rg=porchSupportGeometry(testPlan,tb,roundPorch,2,0);
  checkBetweenPostsSkirt(rg,tp.polygon,roundPorch.foundation,'rectangular enclosed porch (round)');
- rg.supports.dispose();rg.skirt.dispose();
+ rg.posts.dispose();rg.beams.dispose();rg.skirt.dispose();
 }
 // L-shaped (concave) enclosed porch: flush and between-posts on every edge (both windings).
 for(const [label,lPoly] of [['CCW L-shaped',[[0,-6],[10,-6],[10,-2],[4,-2],[4,0],[0,0]]],
@@ -437,7 +494,7 @@ for(const [label,lPoly] of [['CCW L-shaped',[[0,-6],[10,-6],[10,-2],[4,-2],[4,0]
  const lg=porchSupportGeometry(testPlan,tb,lPorch,2,0);
  assert.equal(lg.skirt.attributes.position.count,36*lg.spans.length,'one 12-triangle slab per L-porch span');
  checkBetweenPostsSkirt(lg,lPoly,lPorch.foundation,label);
- lg.supports.dispose();lg.skirt.dispose();
+ lg.posts.dispose();lg.beams.dispose();lg.skirt.dispose();
 }
 // 45-degree rotated enclosed rectangle (12 x 8, floor 3, post_in 6, lip 1, spacing 4):
 // every post's outer face sits on the skirt's outer plane within 1e-6 ft, no post vertex
@@ -450,7 +507,7 @@ for(const [label,lPoly] of [['CCW L-shaped',[[0,-6],[10,-6],[10,-2],[4,-2],[4,0]
   const g45=porchSupportGeometry(testPlan,tb,p45,3,0);
   checkBetweenPostsSkirt(g45,poly45,p45.foundation,`45-deg enclosed rectangle (inset ${insetVal})`);
   // Convex check: NO support vertex below beam (any post) extends past ANY of the 4 outer skirt planes.
-  const ring45=insetPorch(poly45,0),sp45=g45.supports.attributes.position;
+  const ring45=insetPorch(poly45,0),sp45=g45.posts.attributes.position;
   for(let i=0;i<sp45.count;i++){
    if(sp45.getY(i)>=g45.beamBottom-1e-5)continue;
    const x=sp45.getX(i),py=-sp45.getZ(i);
@@ -461,13 +518,13 @@ for(const [label,lPoly] of [['CCW L-shaped',[[0,-6],[10,-6],[10,-2],[4,-2],[4,0]
     assert.ok(dIn>=1/12-1e-6,`45-deg post vertex (${x.toFixed(5)},${py.toFixed(5)}) past edge ${ei} outer skirt plane (dIn=${dIn})`);
    }
   }
-  g45.supports.dispose();g45.skirt.dispose();
+  g45.posts.dispose();g45.beams.dispose();g45.skirt.dispose();
  }
  // Non-90-degree chamfered corner (135-deg interior angle) also keeps all post vertices behind every skirt plane.
  const bayPoly=[[0,0],[10,0],[12,2],[12,8],[0,8]];
  const pBay={id:'pbay',polygon:bayPoly,floor:3,foundation:{type:'enclosed',lip_in:1,post_in:6,post_shape:'square',spacing_ft:4}};
  const gBay=porchSupportGeometry(testPlan,tb,pBay,3,0);
- const bayRing=insetPorch(bayPoly,0),spBay=gBay.supports.attributes.position;
+ const bayRing=insetPorch(bayPoly,0),spBay=gBay.posts.attributes.position;
  for(let i=0;i<spBay.count;i++){
   if(spBay.getY(i)>=gBay.beamBottom-1e-5)continue;
   const x=spBay.getX(i),py=-spBay.getZ(i);
@@ -480,7 +537,7 @@ for(const [label,lPoly] of [['CCW L-shaped',[[0,-6],[10,-6],[10,-2],[4,-2],[4,0]
  }
  // Verify chamfered skirt panels sit flush on every edge's outer/inner plane and never enter interior of corner miter posts.
  assert.equal(gBay.skirt.attributes.position.count,36*gBay.spans.length,'one 12-triangle slab per chamfered bay span');
- gBay.supports.dispose();gBay.skirt.dispose();
+ gBay.posts.dispose();gBay.beams.dispose();gBay.skirt.dispose();
 }
 // Short chamfers must not fold the mitre contour back across itself. Exercise
 // actual per-post solids, including the old bay, acute and concave neighbours.
@@ -567,13 +624,13 @@ for(const [label,lPoly] of [['CCW L-shaped',[[0,-6],[10,-6],[10,-2],[4,-2],[4,0]
   try{g=porchSupportGeometry({site:{terraces:[]}}, {}, {polygon:reverse?[...polygon].reverse():polygon,
    foundation:{type:'enclosed',post_shape:'square',post_in:6,lip_in:1,spacing_ft:4,skirt_inset_in:inset}},3,0);}
   finally{delete globalThis.captureFoundationParts;}
-  assert.equal(captured.length,2,'captured both real support and panel merges');
+  assert.equal(captured.length,3,'captured real post, beam and panel merges');
   const solids=captured[0].filter(s=>{s.computeBoundingBox();return s.boundingBox.max.y<=g.beamBottom+1e-6&&s.boundingBox.min.y<g.beamBottom-1e-6;});
-  assert.equal(solids.length,g.posts.length,'every emitted post checked individually');
-  const polys=solids.map((s,i)=>checkSolid(s,`${label} post ${i}`));
-  const panels=captured[1].map(footprint),ring=insetPorch(polygon,0);
+  assert.equal(solids.length,g.postLayout.length,'every emitted post checked individually');
+  const polys=solids.map((s,i)=>{checkFeetUVs(s);return checkSolid(s,`${label} post ${i}`);});
+  const panels=captured[2].map(footprint),ring=insetPorch(polygon,0);
   for(let i=0;i<polys.length;i++){
-   const post=g.posts[i],poly=polys[i],isCorner=Math.hypot(...post.at.map((v,k)=>v-g.outline[post.edge][k]))<1e-6;
+   const post=g.postLayout[i],poly=polys[i],isCorner=Math.hypot(...post.at.map((v,k)=>v-g.outline[post.edge][k]))<1e-6;
    const touched=isCorner?[(post.edge+ring.length-1)%ring.length,post.edge]:[post.edge];
    for(const ei of touched){
     const a=ring[ei],b=ring[(ei+1)%ring.length],len=Math.hypot(b[0]-a[0],b[1]-a[1]);
@@ -604,7 +661,7 @@ for(const [label,lPoly] of [['CCW L-shaped',[[0,-6],[10,-6],[10,-2],[4,-2],[4,0]
    const shortEdge=g.outline.findIndex((a,i)=>Math.hypot(...a.map((v,k)=>v-g.outline[(i+1)%g.outline.length][k]))<.2);
    assert.ok(shortEdge>=0);assert.ok(!g.spans.some(s=>s.edge===shortEdge),`${label}: no panel where the corner posts meet`);
   }
-  for(const s of captured.flat())s.dispose();g.supports.dispose();g.skirt.dispose();
+  for(const s of captured.flat())s.dispose();g.posts.dispose();g.beams.dispose();g.skirt.dispose();
  }
  console.log('Passed: per-post manifold edges, outward winding, positive volume, simple footprints, flush faces and no overlaps (24 corner fixtures)');
 }
@@ -631,7 +688,7 @@ for(const [label,lPoly] of [['CCW L-shaped',[[0,-6],[10,-6],[10,-2],[4,-2],[4,0]
    for(let i=0;i<ip.count;i++)if(ip.getX(i)>1&&ip.getX(i)<9&&-ip.getZ(i)<-5)southVerts.push(-ip.getZ(i));
    near(Math.max(...southVerts),-6+1/12+6/12,'clamped inset inner face aligns with post inner face');
   }
-  ig.supports.dispose();ig.skirt.dispose();
+  ig.posts.dispose();ig.beams.dispose();ig.skirt.dispose();
  }
 }
 // Porch foundation card: Skirt inset row shows only for enclosed foundations, saves and validates.
@@ -698,7 +755,7 @@ for(const {vertices,normal} of trianglesOf(slope.skirt)){
 }
 assert.ok(bottomHeights.size>4,'slope retains multiple terrain heights');
 assert.ok(diffFromPostLine>1e-3,'ground is sampled on the skirt line rather than the recessed post line');
-slope.supports.dispose();slope.skirt.dispose();
+slope.posts.dispose();slope.beams.dispose();slope.skirt.dispose();
 tb.position=[0,0];tb.rotation=0;tb.base=0;
 // Ground rule: all corners must be within nine inches (world-space, all types).
 for(const type of ['posts','enclosed','solid']){
@@ -726,7 +783,7 @@ for(const [field,value] of Object.entries({type:'posts',lip_in:2,post_in:8,post_
  else assert.notEqual(atlasJob(low.root,p,options).cacheKey,baseKey,field);
  assert.equal(buildAtlas(low.root,p,options).key,buildAtlas(hi.root,p,options).key,`${field}: tiers identical`);
 }
-for(const slot of ['posts','skirt','solid'])for(const ref of [{id:'base'},{id:'base',color:'#abcdef'}]){
+for(const slot of ['posts','beams','skirt','solid'])for(const ref of [{id:'base'},{id:'base',color:'#abcdef'}]){
  const p=structuredClone(testPlan);p.buildings[0].porches[0].foundation.materials[slot]=ref;
  const scene=build(p);await scene.ready;
  // The enclosed skirt defaults to cutout lattice; an opaque base enters the bake set.

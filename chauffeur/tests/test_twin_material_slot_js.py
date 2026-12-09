@@ -83,7 +83,7 @@ await test('dynamic_readonly_blocks_use_clear_tint_and_drop',async()=>{
 await test('every_porch_foundation_part_preserves_apply_tint_clear_payloads',async()=>{
  const {porchFoundationShelf}=await import(file('static/twin/editor/porch_foundation_shelf.js'));
  const {porchFoundation}=await import(file('static/twin/twin_porch_foundation.js'));
- for(const [part,label,type]of [['posts','Posts and beam','posts'],['skirt','Skirt','enclosed'],['solid','Solid base','solid']]){
+ for(const [part,label,type]of [['posts','Posts','posts'],['beams','Beam','posts'],['skirt','Skirt','enclosed'],['solid','Solid base','solid']]){
   const room={id:'porch',level:'L',polygon:[[0,0],[8,0],[8,8],[0,8]],foundation:{type}},building={id:'b',levels:[{id:'L',elevation:2}],rooms:[room]};
   const plan={buildings:[building],site:{terraces:[]}},host=document.createElement('div'),sent=[],owned=[];
   porchFoundationShelf(host,room,building,{library,ownSlot:row=>owned.push(row),getPlan:()=>plan,canEdit:()=>true,queue:work=>work(),
@@ -98,6 +98,25 @@ await test('every_porch_foundation_part_preserves_apply_tint_clear_payloads',asy
    assert.equal(sent.length,n+1);assert.deepEqual(sent.at(-1),{op:'set_porch_foundation',building:'b',id:'porch',foundation},part+' old payload');
   }
   for(const row of owned)row.dispose();
+ }
+});
+await test('porch_beam_selection_and_library_hit_target_its_own_slot',async()=>{
+ const {pieceMaterialSlots}=await import(file('static/twin/editor/selection_materials.js'));
+ const {contextSurfaceForHit}=await import(file('static/twin/editor/library.js'));
+ const room={id:'p',kind:'porch',level:'L',polygon:[[0,0],[20,0],[20,8],[0,8]],foundation:{type:'posts'}};
+ const building={id:'b',levels:[{id:'L',elevation:6}],rooms:[room]},plan={buildings:[building],site:{}};
+ for(const type of ['posts','enclosed','solid']){
+  room.foundation.type=type;
+  const rows=pieceMaterialSlots(plan,{kind:'room',pieceId:'p',buildingId:'b'},input.kit).filter(r=>r.key.startsWith('foundation:'));
+  assert.deepEqual(rows.map(r=>r.label),type==='solid'?['Solid base']:type==='enclosed'?['Posts','Beam','Skirt']:['Posts','Beam']);
+  if(type==='solid')continue;
+  const op=rows.find(r=>r.key==='foundation:beams').operation({id:'trim',color:'#123456'});
+  assert.equal(op.op,'set_porch_foundation');assert.deepEqual(op.foundation.materials.beams,{id:'trim',color:'#123456'});
+  assert.equal(op.foundation.materials.posts,null);
+ }
+ for(const part of ['posts','beams']){
+  const object={userData:{snapRanges:[{start:0,count:36,kind:'porch',buildingId:'b',pieceId:'p',bakePart:`foundation-${part}`}]}};
+  assert.equal(contextSurfaceForHit(plan,{object,faceIndex:1}).slot,`foundation:${part}`);
  }
 });
 await test('every_pad_edge_slot_preserves_payload_and_disposes_on_replace_close_abort',async()=>{
@@ -255,13 +274,13 @@ const field=label=>host.querySelectorAll('input,select').find(n=>n.getAttribute(
 const slot=label=>host.querySelector(`[data-material-slot="${label}"]`);
 assert.ok(shown(field('Post width (in)'))&&shown(field('Post shape'))&&shown(field('Post spacing (ft)')));
 assert.equal(field('Skirt'),undefined,'no Lattice/Panel selector');
-assert.ok(!shown(slot('Skirt'))&&!shown(slot('Solid base'))&&shown(slot('Posts and beam')));
+assert.ok(!shown(slot('Skirt'))&&!shown(slot('Solid base'))&&shown(slot('Posts'))&&shown(slot('Beam')));
 for(const [label,value,key]of [['Post width (in)','10','post_in'],['Post shape','round','post_shape'],['Post spacing (ft)','5','spacing_ft']]){
  const before=ops.length;field(label).value=value;await fire(field(label),'change');await cards.queue(async()=>{});
  assert.equal(ops.length,before+1);assert.equal(room.foundation[key],key==='post_shape'?value:Number(value));
 }
 field('Foundation').value='enclosed';await fire(field('Foundation'),'change');await cards.queue(async()=>{});
-assert.ok(shown(slot('Skirt'))&&shown(slot('Posts and beam'))&&!shown(slot('Solid base')));
+assert.ok(shown(slot('Skirt'))&&shown(slot('Posts'))&&shown(slot('Beam'))&&!shown(slot('Solid base')));
 assert.equal(field('Skirt'),undefined);
 assert.ok(textOf(slot('Skirt')).includes('House default: Lattice'));
 let before=ops.length;await useMaterial(slot('Skirt'),'wood_planks');await cards.queue(async()=>{});
@@ -275,7 +294,7 @@ assert.deepEqual(room.foundation.materials.skirt,{id:'lattice'});assert.equal(op
 assert.ok(!Object.hasOwn(ops.at(-1).foundation,'skirt'));
 field('Foundation').value='solid';await fire(field('Foundation'),'change');await cards.queue(async()=>{});
 assert.ok(!shown(field('Post width (in)'))&&!shown(field('Post shape'))&&!shown(field('Post spacing (ft)')));
-assert.ok(shown(slot('Solid base'))&&!shown(slot('Skirt'))&&!shown(slot('Posts and beam')));
+assert.ok(shown(slot('Solid base'))&&!shown(slot('Skirt'))&&!shown(slot('Posts'))&&!shown(slot('Beam')));
 field('Floor overhang (in)').value='2.5';await fire(field('Floor overhang (in)'),'change');await cards.queue(async()=>{});assert.equal(room.foundation.lip_in,2.5);
 before=ops.length;
 for(const [label,value]of [['Floor overhang (in)','5'],['Post width (in)','3'],['Post spacing (ft)','13']]){
@@ -286,7 +305,7 @@ room.foundation=porchFoundation();cards.draw();assert.equal(field('Foundation').
 assert.ok(!textOf(host).includes('Slab on grade'));
 building.base=.5;cards.draw();assert.ok(textOf(host).includes('Slab on grade'));
 building.foundation={mode:'auto',offset_ft:2};cards.draw();assert.ok(!textOf(host).includes('Slab on grade'));
-writable=false;cards.draw();assert.ok(field('Foundation').disabled);assert.equal(slot('Posts and beam').querySelectorAll('button,input').length,0);
+writable=false;cards.draw();assert.ok(field('Foundation').disabled);assert.equal(slot('Posts').querySelectorAll('button,input').length,0);assert.equal(slot('Beam').querySelectorAll('button,input').length,0);
 field('Foundation').value='solid';await fire(field('Foundation'),'change');await cards.queue(async()=>{});assert.equal(ops.length,before);
 console.log('Passed: real card fields by type, post properties, default skirt role, slots/one op, ranges, undo, grade note and read-only');
 """

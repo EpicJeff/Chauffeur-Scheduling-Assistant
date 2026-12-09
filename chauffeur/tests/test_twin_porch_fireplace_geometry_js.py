@@ -20,7 +20,7 @@ DRIVER = r"""
 const { buildTwin, buildingKey, buildStructurePatch, ROOF_THICKNESS, FASCIA } = await import(file('static/twin/twin_generator.js'));
 const { installOpeningPatch } = await import(file('static/twin/opening_patch.js'));
 const { disposeObject, rememberImport, forgetImport, cachedModelRecord } = await import(file('static/twin/twin_library.js'));
-const { PORCH_FIREPLACE, BUMP_OUT_TOO_DEEP_ERROR } = await import(file('static/twin/porch_fireplaces.js'));
+const { PORCH_FIREPLACE, BUMP_OUT_TOO_DEEP_ERROR, porchFireplaceFrame } = await import(file('static/twin/porch_fireplaces.js'));
 const { PORCH_SLAB_FT, POST_SLAB_FT, PORCH_BEAM_FT } = await import(file('static/twin/twin_porch_foundation.js'));
 const { structurePatch, installPatchCover } = await import(file('static/twin/structure_patch.js'));
 const { buildEffects, effectsKey } = await import(file('static/twin/effects/index.js'));
@@ -206,6 +206,88 @@ function snapParts(out, partName) {
   return rows;
 }
 
+// Outside routes in the fireplace frame, on both flat boxes and roof-cell prisms.
+// Hidden caps and the firebox recess deliberately retain their original bucket.
+for (const placement of ['inset', 'bump_out']) for (const flatCeiling of [true, false])
+for (const at of [[8, -8], [16, -4]]) for (const surround_ft of [4.5, 10]) {
+  const fp = {at, placement, depth_ft: 3, surround_ft};
+  const plan = makePlan({flatCeiling, roofPlate: 11, foundation:{type:'posts'}, fireplaces: [fp]});
+  const out = await build(plan, {editableLevel: 'b:L1'});
+  const parts = fireplacePartObjects(out);
+  const frame = porchFireplaceFrame(plan.buildings[0], plan.buildings[0].rooms[0], fp);
+  const z = new THREE.Vector3(frame.inward[0], 0, -frame.inward[1]);
+  const x = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), z);
+  const origin = new THREE.Vector3(frame.face[0], 0, -frame.face[1]);
+  const outside = parts.find(o => o.userData.bakePart === 'porch-fireplace-outside');
+  const upper = parts.find(o => o.userData.bakePart === 'porch-fireplace-upper');
+  assert.ok(outside, `${placement} has an Outside mesh`);
+  if (upper) assert.equal(outside.material, upper.material, 'Outside defaults to the same house siding as Upper');
+  const seen = new Set();
+  let recessJambs = 0;
+  for (const o of parts.filter(o => ['porch-fireplace-surround','porch-fireplace-upper','porch-fireplace-outside'].includes(o.userData.bakePart))) {
+    const g = o.geometry, p = g.attributes.position;
+    for (let i = 0; i < (g.index?.count ?? p.count); i += 3) {
+      const vs = [0,1,2].map(j => new THREE.Vector3().fromBufferAttribute(p, g.index ? g.index.getX(i+j) : i+j));
+      const n = new THREE.Vector3().subVectors(vs[1],vs[0]).cross(new THREE.Vector3().subVectors(vs[2],vs[0])).normalize();
+      const mid = vs[0].clone().add(vs[1]).add(vs[2]).multiplyScalar(1/3).sub(origin);
+      const nx = n.dot(x), nz = n.dot(z), lx = mid.dot(x), lz = mid.dot(z);
+      if (Math.abs(nx) > .99 && nearOk(Math.abs(lx),frame.firebox.width_ft/2) && mid.y > 3 && mid.y < 5.5) {
+        assert.equal(o.userData.bakePart,'porch-fireplace-surround','recess jambs keep Surround');
+        recessJambs++;
+      }
+      let face = null;
+      if (nz > .99 && nearOk(lz,0)) face = 'front';
+      if (nz < -.99 && nearOk(lz,-3)) face = 'back';
+      if (Math.abs(nx) > .99 && nearOk(Math.abs(lx),frame.length/2)) face = nx > 0 ? 'right' : 'left';
+      if (placement === 'bump_out' && n.y < -.99 && nearOk(mid.y,3-POST_SLAB_FT-PORCH_BEAM_FT)) face = 'underside';
+      if (!face) continue;
+      seen.add(face);
+      const isOutside = face === 'back' || (placement === 'bump_out' && face !== 'front');
+      assert.equal(o.userData.bakePart === 'porch-fireplace-outside', isOutside,
+        `${placement}, flat=${flatCeiling}, at=${at}, surround=${surround_ft}: ${face} routed correctly`);
+      if (!isOutside) assert.equal(o.userData.bakePart,
+        mid.y < 3 + surround_ft ? 'porch-fireplace-surround' : 'porch-fireplace-upper',
+        'porch-facing body keeps the surround/upper height split');
+    }
+  }
+  assert.deepEqual([...seen].sort(), (placement === 'bump_out' ? ['back','front','left','right','underside'] : ['back','front','left','right']).sort());
+  assert.ok(recessJambs > 0,'recess jamb check exercises real faces');
+}
+{
+  const fp = {at:[8,-8], materials:{outside:{id:'porch_brick',color:'#aabbcc',uv:{u:.25,v:.5,rot:90}}}};
+  const plan = makePlan({fireplaces:[fp]});
+  const out = await build(plan, {editableLevel:'b:L1'});
+  const parts = fireplacePartObjects(out);
+  const outside = parts.find(o=>o.userData.bakePart==='porch-fireplace-outside');
+  const upper = parts.find(o=>o.userData.bakePart==='porch-fireplace-upper');
+  assert.ok(outside && upper);
+  assert.notEqual(outside.material,upper.material,'Outside override is independent of Upper');
+  // Same role/ref on Upper resolves to precisely the same material.
+  fp.materials.upper = structuredClone(fp.materials.outside);
+  const both = fireplacePartObjects(await build(plan,{editableLevel:'b:L1'}));
+  const otherUpper = both.find(o=>o.userData.bakePart==='porch-fireplace-upper');
+  const otherOutside = both.find(o=>o.userData.bakePart==='porch-fireplace-outside');
+  assert.equal(otherOutside.material,otherUpper.material);
+  assert.equal(otherOutside.material.color.getHexString(),'aabbcc','Outside uses the supplied tint');
+  const changed = structuredClone(plan);
+  changed.buildings[0].porches[0].fireplaces[0].materials.outside.color = '#bbccdd';
+  assert.notEqual(buildingKey(plan,plan.buildings[0],kit,'low'),buildingKey(changed,changed.buildings[0],kit,'low'),
+    'Outside finish changes invalidate the building cache');
+  delete changed.buildings[0].porches[0].fireplaces[0].materials.outside;
+  const independent = fireplacePartObjects(await build(changed,{editableLevel:'b:L1'}));
+  assert.equal(independent.find(o=>o.userData.bakePart==='porch-fireplace-outside').material.name,upper.material.name,
+    'unset Outside follows house siding independently of an authored Upper');
+  assert.notEqual(independent.find(o=>o.userData.bakePart==='porch-fireplace-outside').material,
+    independent.find(o=>o.userData.bakePart==='porch-fireplace-upper').material);
+  delete changed.buildings[0].porches[0].fireplaces[0].materials.upper;
+  changed.buildings[0].materials.siding = {id:'porch_brick',color:'#ccbbaa'};
+  const inherited = fireplacePartObjects(await build(changed,{editableLevel:'b:L1'}));
+  const inheritedOutside = inherited.find(o=>o.userData.bakePart==='porch-fireplace-outside');
+  assert.equal(inheritedOutside.material,inherited.find(o=>o.userData.bakePart==='porch-fireplace-upper').material);
+  assert.equal(inheritedOutside.material.color.getHexString(),'ccbbaa','Outside inherits the house siding override');
+}
+console.log('PASS Outside face routing for inset/bump-out, both side frames, boxes/prisms, siding fallback and override');
+
 // ---------------------------------------------------------------------------
 // 1. Inset fireplace on a screened porch: footprint inside the porch, top at
 //    beam/ceiling bottom, side run gap filled by body, surround/upper split,
@@ -319,7 +401,7 @@ function snapParts(out, partName) {
 
 // ---------------------------------------------------------------------------
 // 3. Bump-out fireplace: cantilevered at porch floor framing bottom, soffit
-//    closed in upper material, own shed roof where uncovered, no flat cap
+//    closed in Outside material, own shed roof where uncovered, no flat cap
 // ---------------------------------------------------------------------------
 {
   // Shed porch roof sloping down to south eave y=-8 (plate 11, pitch 4, overhang 1 -> roof reaches y=-9, top 10.6667, fascia bottom 10.3167).
@@ -340,6 +422,7 @@ function snapParts(out, partName) {
   const surroundObj = fpParts.find(o => o.userData.bakePart === 'porch-fireplace-surround');
   const upperObj = fpParts.find(o => o.userData.bakePart === 'porch-fireplace-upper');
   const roofObj = fpParts.find(o => o.userData.bakePart === 'porch-fireplace-roof');
+  const outsideObj = fpParts.find(o => o.userData.bakePart === 'porch-fireplace-outside');
   const fasciaObj = fpParts.find(o => o.userData.bakePart === 'porch-fireplace-roof-fascia');
   const roofSoffitObj = fpParts.find(o => o.userData.bakePart === 'porch-fireplace-roof-soffit');
   assert.ok(surroundObj && upperObj, 'bump-out has surround and upper');
@@ -366,14 +449,16 @@ function snapParts(out, partName) {
   }
   assert.equal(flatTopTris, 0, `bump-out upper must have no upward-facing flat cap, got ${flatTopTris} tris`);
 
-  // Underside is closed with a downward-facing soffit face in the upper material.
+  // Underside is closed with a downward-facing soffit face in Outside.
+  assert.ok(outsideObj, 'bump-out has Outside');
+  const outsidePos = outsideObj.geometry.attributes.position, outsideNorm = outsideObj.geometry.attributes.normal;
   const FT = 0.3048;
   const raycaster = new THREE.Raycaster();
   for (const x of [5.5, 8.0, 10.5]) {
     for (const y of [-10.5, -9.5, -8.5]) {
-      // Upward ray from below hits FrontSide soffit in upperObj at framingBot.
+      // Upward ray from below hits FrontSide soffit in outsideObj at framingBot.
       raycaster.set(new THREE.Vector3(x * FT, (framingBot - 1) * FT, -y * FT), new THREE.Vector3(0, 1, 0));
-      const upHits = raycaster.intersectObject(upperObj, false);
+      const upHits = raycaster.intersectObject(outsideObj, false);
       assert.ok(upHits.length > 0, `upward ray at (${x}, ${y}) hits cantilevered soffit`);
       near(upHits[0].point.y / FT, framingBot, 1e-3, 'soffit hit height equals framingBottom');
       assert.ok(upHits[0].face.normal.y < -0.99, 'soffit normal faces downward');
@@ -381,11 +466,11 @@ function snapParts(out, partName) {
       const downRay = new THREE.Ray(new THREE.Vector3(x, 3, -y), new THREE.Vector3(0, -1, 0));
       const hitPt = new THREE.Vector3();
       let hitDown = false;
-      for (let i = 0; i < uPos.count; i += 3) {
-        if (uNorm.getY(i) >= -0.99) continue;
-        const a = new THREE.Vector3(uPos.getX(i), uPos.getY(i), uPos.getZ(i));
-        const b = new THREE.Vector3(uPos.getX(i + 1), uPos.getY(i + 1), uPos.getZ(i + 1));
-        const c = new THREE.Vector3(uPos.getX(i + 2), uPos.getY(i + 2), uPos.getZ(i + 2));
+      for (let i = 0; i < outsidePos.count; i += 3) {
+        if (outsideNorm.getY(i) >= -0.99) continue;
+        const a = new THREE.Vector3(outsidePos.getX(i), outsidePos.getY(i), outsidePos.getZ(i));
+        const b = new THREE.Vector3(outsidePos.getX(i + 1), outsidePos.getY(i + 1), outsidePos.getZ(i + 1));
+        const c = new THREE.Vector3(outsidePos.getX(i + 2), outsidePos.getY(i + 2), outsidePos.getZ(i + 2));
         if (downRay.intersectTriangle(a, b, c, false, hitPt) && nearOk(hitPt.y, framingBot, 1e-3)) {
           hitDown = true; break;
         }
@@ -404,7 +489,7 @@ function snapParts(out, partName) {
   // Never pokes above the porch roof (no chimney).
   const ub = boundsOf(vertsOf(upperObj.geometry));
   assert.ok(ub.maxZ <= 11 - 0.25 + 1e-3, `bump-out stays under roof underside (${ub.maxZ})`);
-  console.log('PASS bump-out fireplace: cantilevered at framing bottom, closed soffit in upper mat, shed roof, no flat cap');
+  console.log('PASS bump-out fireplace: cantilevered at framing bottom, closed soffit in Outside, shed roof, no flat cap');
 }
 
 // ---------------------------------------------------------------------------
@@ -1140,6 +1225,24 @@ function snapParts(out, partName) {
     }
     return hash.digest('hex');
   };
+  // Captured from the pre-Outside generator. Ignore receiving material/bucket
+  // and triangle order so this independently proves the framing and body shape
+  // stay unchanged while the finish-sensitive digest below pins the new UVs.
+  const shapeDigest = out => {
+    const rows = [];
+    for (const o of renderMeshes(out)) {
+      const g = o.geometry, p = g.attributes.position, n = g.attributes.normal;
+      for (let i = 0; i < (g.index?.count ?? p.count); i += 3) {
+        const row = [];
+        for (let j = 0; j < 3; j++) {
+          const k = g.index ? g.index.getX(i + j) : i + j;
+          row.push(p.getX(k), p.getY(k), p.getZ(k), n.getX(k), n.getY(k), n.getZ(k));
+        }
+        rows.push(JSON.stringify(row));
+      }
+    }
+    return createHash('sha256').update(rows.sort().join('\n')).digest('hex');
+  };
 
   // 13a. Bump-out past a gable porch eave (ridge='x', pitch 6:12, plate 11, overhang 1, depth 2.5):
   //      shed roof slopes outward at 6:12, high edge strictly below porch fascia bottom,
@@ -1319,8 +1422,8 @@ function snapParts(out, partName) {
 
   // 13f. Rule 4 baseline: beams follow the inset post line and butt at corners,
   // with their fireplace-occupied bay removed; +4 boxed soffit triangles.
-  // Per-part comparison with main's framing restored in memory proves every
-  // fireplace, skirt and other source part retains its geometry and bounds.
+  // Shape digests retain the pre-Outside baseline; full digests include the
+  // intentional bucket/material/UV changes from splitting off the back.
   const insetPlan = makePlan({
     floor: 3, foundation: { type: 'solid' },
     sides: { type: 'screened', rail_in: 36, lower: 'pickets' },
@@ -1329,8 +1432,14 @@ function snapParts(out, partName) {
   });
   const insetEdit = await build(insetPlan, { editableLevel: 'b:L1' });
   const insetMerged = await build(insetPlan);
-  assert.equal(geometryDigest(insetEdit), 'a4ac791ad20efd7328b571611e273a1ff4fae52916af82f0c84b686389bc3e65', 'inset editable framing baseline');
-  assert.equal(geometryDigest(insetMerged), 'af1c6eb16fa0e85404b1ea2004b8a83fbb19a92e5973d5798b45d73821fd169b', 'inset merged framing baseline');
+  for (const out of [insetEdit, insetMerged]) assert.equal(shapeDigest(out),
+    'c19909bef1ab906be96d0100a837074c14053202cc180fa4eecba28382e39d02', 'pre-Outside inset shape and framing preserved');
+  const bumpShapePlan = structuredClone(insetPlan);
+  bumpShapePlan.buildings[0].porches[0].fireplaces[0].placement = 'bump_out';
+  for (const opts of [{editableLevel:'b:L1'}, {}]) assert.equal(shapeDigest(await build(bumpShapePlan, opts)),
+    '8f82a33976260ed3f15c544b291c8e26abd3f54cf836343539636419fcb1661e', 'pre-Outside bump-out shape and framing preserved');
+  assert.equal(geometryDigest(insetEdit), 'eaa5b77b99d40ceda5a13198b8cb1eb6dd0516e022fd721b495d91a39e712031', 'inset editable Outside finish baseline');
+  assert.equal(geometryDigest(insetMerged), '79ead8f6cd2f3b24ef6169ac03e039075ef57d722a4beca5a42331d1d0a6d025', 'inset merged Outside finish baseline');
 
   // 13g. Draw/triangle budget for bump-out: <= +1 draw over base roof+fireplace (expect +0 in merged mode).
   const baseNoFp = await build(noFpPlan);
@@ -1338,7 +1447,7 @@ function snapParts(out, partName) {
   const baseMergedDraws = renderMeshes(baseNoFp).length;
   const bumpMergedTris = triangleCount(rainOut);
   const baseMergedTris = triangleCount(baseNoFp);
-  console.log(`PASS Cantilever + shed roof: gable eave, flat 4:12, deep eave, rain (${shedLowStreams.length} shed low streams, ${porchToShedStreams.length} porch->shed), patch parity, inset digest unchanged; merged draws ${baseMergedDraws}->${bumpMergedDraws} (+${bumpMergedDraws - baseMergedDraws}), tris ${baseMergedTris}->${bumpMergedTris}`);
+  console.log(`PASS Cantilever + shed roof: gable eave, flat 4:12, deep eave, rain (${shedLowStreams.length} shed low streams, ${porchToShedStreams.length} porch->shed), patch parity, pre-Outside inset/bump-out shapes unchanged; merged draws ${baseMergedDraws}->${bumpMergedDraws} (+${bumpMergedDraws - baseMergedDraws}), tris ${baseMergedTris}->${bumpMergedTris}`);
 }
 
 // ---------------------------------------------------------------------------

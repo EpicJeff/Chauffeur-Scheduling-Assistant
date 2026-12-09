@@ -17,7 +17,7 @@ export const PORCH_FIREPLACE = Object.freeze({
     thick_in: { min: 4, max: 12, fallback: 8 } },
   hearth: { depth_in: { min: 12, max: 36, fallback: 18 }, raise_in: { min: 0, max: 18, fallback: 0 } },
   placements: ['inset', 'bump_out'],
-  slots: ['surround', 'upper', 'mantel', 'hearth'],
+  slots: ['surround', 'upper', 'outside', 'mantel', 'hearth'],
   // The firebox recess and its sides: the opening keeps this much surround each side and above.
   fireboxDepthFt: 16 / 12,
   fireboxMarginFt: 4 / 12,
@@ -68,7 +68,7 @@ export function porchFireplace(fp) {
     hearth: fp?.hearth && typeof fp.hearth === 'object' ? pick(fp.hearth, P.hearth) : null,
     model: typeof fp?.model === 'string' && fp.model ? fp.model : null,
     fire: { switch: typeof fp?.fire?.switch === 'string' && fp.fire.switch ? fp.fire.switch : null, on: fp?.fire?.on === true },
-    materials: { surround: null, upper: null, mantel: null, hearth: null, ...(fp?.materials || {}) } };
+    materials: { surround: null, upper: null, outside: null, mantel: null, hearth: null, ...(fp?.materials || {}) } };
 }
 
 /**

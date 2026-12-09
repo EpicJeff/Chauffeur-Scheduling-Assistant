@@ -16,6 +16,14 @@ def canonical_foundation(value):
 
 
 def run():
+    assert twin_porches.DEFAULT['materials']['beams'] is None
+    for ref in (None, {'id': 'trim'}, {'id': 'wood_planks', 'color': '#123abc'}):
+        value = canonical_foundation({'type': 'posts', 'materials': {'beams': ref}})
+        assert value['materials']['beams'] == ref
+        porch_value = {'foundation': copy.deepcopy(value)}
+        twin_porches.normalize_foundation(porch_value, [])
+        assert porch_value['foundation'] == value
+    assert twin_porches.foundation_error({'type': 'posts', 'materials': {'unknown': None}})
     flat = bridge.flatten(_house())
     room = _b(flat)['rooms'][1]
     room['kind'] = 'porch'
@@ -32,6 +40,14 @@ def run():
     change = {'op': 'set_porch_foundation', 'building': bid, 'id': rid}
     valid = dict(copy.deepcopy(twin_porches.DEFAULT), type='solid')
     canonical = canonical_foundation
+    for ref in (None, {'id': 'trim'}, {'id': 'wood_planks', 'color': '#123abc'}):
+        expected = canonical({'type': 'posts', 'materials': {'beams': ref}})
+        changed = ops.apply(model, dict(change, foundation=expected))[0]
+        assert porch(changed)['foundation'] == expected
+        assert porch(bridge.assemble(bridge.flatten(changed))[0])['foundation'] == expected
+        raw = copy.deepcopy(model)
+        porch(raw)['foundation'] = expected
+        assert porch(twin_model.normalize(raw)[0])['foundation'] == expected
     for kind in ('posts', 'enclosed', 'solid'):
         for material in ('stone', 'brick', 'concrete'):
             for lip in (0, .25, 1, 4):
@@ -108,7 +124,7 @@ def run():
                         'spacing_ft': (3.9, 12.1, True, None, float('inf')),
                         'skirt_inset_in': (-0.01, 24.01, True, '1', None, [], float('nan'), float('inf')),
                         'post_shape': ('triangle', None, []), 'skirt': ('screen', None, [], {}),
-                        'materials': ([], None, {'other': None}, {'posts': {'id': 'unknown'}})}.items():
+                        'materials': ([], None, {'other': None}, {'posts': {'id': 'unknown'}}, {'beams': {'id': 'unknown'}})}.items():
         for value in values:
             try:
                 ops.apply(model, dict(change, foundation=dict(valid, **{key: value})))
@@ -144,7 +160,7 @@ def run():
         enclosed = canonical(dict(valid, type='enclosed', skirt_inset_in=inset))
         changed = ops.apply(model, dict(change, foundation=enclosed))[0]
         assert porch(changed)['foundation']['skirt_inset_in'] == inset
-    legacy = dict(valid, type='enclosed', post_in=10, post_shape='round', spacing_ft=5, skirt='panel', materials={'posts': {'id': 'trim'}, 'skirt': None})
+    legacy = dict(valid, type='enclosed', post_in=10, post_shape='round', spacing_ft=5, skirt='panel', materials={'posts': {'id': 'trim'}, 'beams': {'id': 'wood_planks'}, 'skirt': None})
     valid = canonical(legacy)
     base = twin_store.push_round(normalized, 'build')
     with _enforced():

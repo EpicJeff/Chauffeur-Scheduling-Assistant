@@ -306,8 +306,8 @@ for(const f of input.fixtures) {
 const layouts=input.plans.map(plan=>{
  const b=plan.buildings[0],p=b.porches[0];
  const g=porchSupportGeometry(plan,b,p,3,0);
- const corners=g.outline.map((at,edge)=>g.posts.some(p=>p.edge===edge&&Math.hypot(p.at[0]-at[0],p.at[1]-at[1])<1e-8));
- assert.ok(corners.every(Boolean));g.supports?.dispose();g.skirt?.dispose();return g.outline;
+ const corners=g.outline.map((at,edge)=>g.postLayout.some(p=>p.edge===edge&&Math.hypot(p.at[0]-at[0],p.at[1]-at[1])<1e-8));
+ assert.ok(corners.every(Boolean));g.posts?.dispose();g.beams?.dispose();g.skirt?.dispose();return g.outline;
 });
 assert.equal(layouts[1].length,5);assert.equal(layouts[2].length,4);
 assert.ok(layouts[1].some(p=>p[1]<-3));assert.ok(layouts[2].every(p=>p[1]>=0));

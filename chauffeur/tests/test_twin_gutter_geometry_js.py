@@ -175,7 +175,9 @@ const EXPECTED_HOUSEHOLD_TRIS = 69368;
 // Before exterior-wall spans: 31f4fda13cdaf99c356d16a180273ff682a2eec8e6dc7bc84c45285cfd77f89a.
 // Before porch framing: bee469685c12dad4e28298e6e48e794115a34ed13adade4216105605850c627a.
 // Before the N1 corner ownership fix: 1a07528d5538a28a68a8c3ad2dffadc544a0ca2647727f0e50115d5b238a1f95.
-const EXPECTED_HOUSEHOLD_HASH = '5b7a682191f7ae831d9d126c1acf5b7b92ee4da25a051645d4089805008a9df2';
+// Foundation posts and beams now merge in separate source order; positions and
+// triangle count are unchanged, but their traversal hash changes.
+const EXPECTED_HOUSEHOLD_HASH = '0fa4c3f5d4c283af0f7905f30eb17771df8454718af0b5c05cb5efd9888edd38';
 const EXPECTED_STREAM_COUNT = 1088;
 // Porch sides: excluded from room cover; porches with sides use real rendered
 // surfaces only (no flat proxy box at post/frame height). All 53 streams over
@@ -677,39 +679,45 @@ await test('test_generator_version_bumped', async () => {
   assert.equal(keyInputs({plan:house()}).generator,BAKE_GENERATOR_VERSION);
   const stamp = building => keyInputs({plan:{buildings:[building]}}).generator;
   assert.equal(stamp({stairs:[{}]}),BAKE_GENERATOR_VERSION);
-  assert.equal(stamp({porches:[{sides:{type:'screened'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
-  assert.equal(stamp({porches:[{sides:{type:'railing'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
-  assert.equal(stamp({porch:{screened:true}}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
-  assert.equal(stamp({porches:[{foundation:{type:'enclosed'}}]}),BAKE_GENERATOR_VERSION+'+porch-skirt-2');
-  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-2');
-  assert.equal(stamp({porches:[{foundation:{type:'posts'}}]}),BAKE_GENERATOR_VERSION);
-  assert.equal(stamp({porches_detail:[{sides:{type:'railing'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
-  assert.equal(stamp({porches:[{screened:true,sides:{type:'open'}}]}),BAKE_GENERATOR_VERSION);
-  assert.equal(stamp({porches:[{screened:false}]}),BAKE_GENERATOR_VERSION);
-  assert.equal(stamp({porches:[{sides:{type:'open',rail_in:40}}]}),BAKE_GENERATOR_VERSION);
-  assert.equal(stamp({porches:[{doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-doors-1');
-  assert.equal(stamp({porches_detail:[{sides:{type:'screened'},doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-doors-1');
-  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'},doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-2+porch-doors-1');
-  assert.equal(stamp({porches:[{doors:[]}]}),BAKE_GENERATOR_VERSION);
-  assert.equal(stamp({porches:[{fireplaces:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-fireplaces-2');
-  assert.equal(stamp({porches_detail:[{sides:{type:'screened'},fireplaces:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-fireplaces-2');
-  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'},doors:[{at:[8,-6]}],fireplaces:[{at:[4,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-2+porch-doors-1+porch-fireplaces-2');
-  assert.equal(stamp({porches:[{fireplaces:[]}]}),BAKE_GENERATOR_VERSION);
+  assert.equal(stamp({porches:[{foundation:{type:'solid'}}]}),BAKE_GENERATOR_VERSION);
+  assert.equal(stamp({porches:[{sides:{type:'screened'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-posts-1');
+  assert.equal(stamp({porches:[{sides:{type:'railing'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-posts-1');
+  assert.equal(stamp({porch:{screened:true}}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-posts-1');
+  assert.equal(stamp({porches:[{foundation:{type:'enclosed'}}]}),BAKE_GENERATOR_VERSION+'+porch-skirt-2+porch-posts-1');
+  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-2+porch-posts-1');
+  assert.equal(stamp({porches:[{foundation:{type:'posts'}}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1');
+  assert.equal(stamp({porches_detail:[{sides:{type:'railing'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-posts-1');
+  assert.equal(stamp({porches:[{screened:true,sides:{type:'open'}}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1');
+  assert.equal(stamp({porches:[{screened:false}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1');
+  assert.equal(stamp({porches:[{sides:{type:'open',rail_in:40}}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1');
+  assert.equal(stamp({porches:[{doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1+porch-doors-1');
+  assert.equal(stamp({porches_detail:[{sides:{type:'screened'},doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-posts-1+porch-doors-1');
+  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'},doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-2+porch-posts-1+porch-doors-1');
+  assert.equal(stamp({porches:[{doors:[]}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1');
+  assert.equal(stamp({porches:[{fireplaces:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1+porch-fireplaces-3');
+  assert.equal(stamp({porches_detail:[{sides:{type:'screened'},fireplaces:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-posts-1+porch-fireplaces-3');
+  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'},doors:[{at:[8,-6]}],fireplaces:[{at:[4,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-2+porch-posts-1+porch-doors-1+porch-fireplaces-3');
+  assert.equal(stamp({porches:[{fireplaces:[]}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1');
 
+  assert.equal(stamp({porches:[{state:'ghost',foundation:{type:'posts'}}]}),BAKE_GENERATOR_VERSION);
+  assert.equal(stamp({porches:[{state:'proposal',foundation:{type:'posts'}}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1');
   for (const state of ['ghost','proposal']) {
+    // A proposal porch still bakes its posts; only its doors and fireplaces stay out.
+    const posts = state === 'proposal' ? '+porch-posts-1' : '';
     assert.equal(stamp({stairs:[{state}]}),BAKE_GENERATOR_VERSION);
-    assert.equal(stamp({porches:[{state}]}),BAKE_GENERATOR_VERSION);
-    assert.equal(stamp({porches:[{state,doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION);
-    assert.equal(stamp({porches:[{state,fireplaces:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION);
+    assert.equal(stamp({porches:[{state}]}),BAKE_GENERATOR_VERSION+posts);
+    assert.equal(stamp({porches:[{state,doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+posts);
+    assert.equal(stamp({porches:[{state,fireplaces:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+posts);
     assert.equal(stamp({rooms:[{kind:'porch',state}]}),BAKE_GENERATOR_VERSION);
   }
   for (const building of [{porch:{}}, {porches:[{}]}, {porches_detail:[{}]},
     {rooms:[{kind:'porch'}]}, {roof:{sections:[{gable_ends:{x0:'closed'}}]}}]) {
-    assert.equal(stamp(building),'porch-framing-1');
-    assert.equal(stamp({...building,stairs:[{}]}),'porch-framing-1');
+    const posts = building.roof || building.rooms ? '' : '+porch-posts-1';
+    assert.equal(stamp(building),'porch-framing-1'+posts);
+    assert.equal(stamp({...building,stairs:[{}]}),'porch-framing-1'+posts);
   }
   assert.equal(stamp({roof:{sections:[{gable_ends:{}}]}}),BAKE_GENERATOR_VERSION);
-  assert.equal(keyInputs({plan:input.plan}).generator,'porch-framing-1+porch-sides-1');
+  assert.equal(keyInputs({plan:input.plan}).generator,'porch-framing-1+porch-sides-1+porch-posts-1');
 });
 
 await test('test_two_building_garage_under_eave_pipe_and_pour_agree', async () => {
