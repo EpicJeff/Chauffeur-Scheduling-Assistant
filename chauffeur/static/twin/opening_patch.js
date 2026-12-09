@@ -243,5 +243,12 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
       if (owners.has(key) && !gableOnly?.has(key)) model.fireplaceErrors.set(key, err);
     }
   }
+  if (model.fireplaceShedChecks || patch.fireplaceShedChecks?.size) {
+    model.fireplaceShedChecks ||= new Map();
+    for (const key of owners) if (!gableOnly?.has(key)) model.fireplaceShedChecks.delete(key);
+    for (const [key, check] of patch.fireplaceShedChecks || []) {
+      if (owners.has(key) && !gableOnly?.has(key)) model.fireplaceShedChecks.set(key, check);
+    }
+  }
   return patched;
 }

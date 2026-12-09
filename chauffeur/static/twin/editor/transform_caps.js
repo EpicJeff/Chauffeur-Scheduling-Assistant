@@ -450,7 +450,8 @@ function structureOperation(plan, r, c, delta) {
       const collection={porch_fireplace:'fireplaces',porch_door:'doors',porch_stair:'stairs'}[r.kind];
       const next={...r.porch,[collection]:r.porch[collection].map((p,i)=>i===r.index?{...p,at:member.at}:p)};
       const reason=porchFireplaceOverlapError(b,outline,next);
-      if(!stairSide(b,outline,{...p,at:member.at})||reason)throw new Error(reason||'Keep the fireplace on an open porch side.');
+      if(reason)throw new Error(reason);
+      if(r.kind==='porch_fireplace'&&!stairSide(b,outline,{...p,at:member.at}))throw new Error('Keep the fireplace on an open porch side.');
     }
     if (r.kind === 'porch_door') {
       const outline = b.rooms?.find(q => q.id === r.porchId) || { ...r.porch, kind: 'porch' };

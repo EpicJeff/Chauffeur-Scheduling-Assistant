@@ -280,7 +280,8 @@ def mint_fireplaces(detail):
     if len(used) != len(detail.get('fireplaces', [])):
         _fail('That fireplace id is already in use.')
     for i, fireplace in enumerate(detail.get('fireplaces', [])):
-        fireplace.setdefault('id', fireplace_ref(detail, i))
+        if not fireplace.get('id'):
+            fireplace['id'] = fireplace_ref(detail, i)
 
 
 def next_id(detail, building):

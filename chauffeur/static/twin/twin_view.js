@@ -2906,9 +2906,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const keys = new Set([...scope.owners].map(owner => `${id}:${owner}`));
           const objects = installOpeningPatch(entry.model, patch, keys, {domains: entry.domains, onFireplaceModelLoaded});
           installPatchCover(twin.roofSurfaces.get(id), patch.roofSurfaces.get(id), keys);
-          const shedChecks=(entry.model.fireplaceShedChecks ||= new Map());
-          for (const key of keys)shedChecks.delete(key);
-          for (const [key,value] of patch.fireplaceShedChecks || [])shedChecks.set(key,value);
           if (patch.openingRoofContexts?.has(id)) {
             (entry.model.openingRoofContexts ||= new Map()).set(id, patch.openingRoofContexts.get(id));
           }

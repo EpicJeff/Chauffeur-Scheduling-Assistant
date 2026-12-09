@@ -18,6 +18,13 @@ def command(kind, **kw):
 
 
 class Fireplaces(unittest.TestCase):
+    def test_mint_replaces_missing_and_empty_ids_and_preserves_explicit_ids(self):
+        porch = dict(id='patio', fireplaces=[dict(at=[3, 0]), dict(id=None, at=[6, 0]),
+                     dict(id='', at=[9, 0]), dict(id='pfire:kept', at=[12, 0])])
+        fires.mint_fireplaces(porch)
+        self.assertEqual([fp['id'] for fp in porch['fireplaces']],
+                         ['pfire:patio:0', 'pfire:patio:1', 'pfire:patio:2', 'pfire:kept'])
+
     def test_defaults_snap_edge_and_longest_gap(self):
         cases = []
         for fields, expected in [({}, [8, 0]), ({'edge': 1}, [16, 4]), ({'at': [6, -.5]}, [6, 0])]:

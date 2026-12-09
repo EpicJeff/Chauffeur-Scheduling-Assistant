@@ -10,6 +10,48 @@ DRIVER = POSTS_DRIVER.split('// ------------------------------------------------
 const {fireplaceHandleChange}=await import(file('static/twin/porch_fireplaces.js'));
 const {roomSide}=await import(file('static/twin/porch_stairs.js'));
 const {porchSidesLine}=await import(file('static/twin/editor/library.js'));
+await test('gizmo off-side refusals name the selected porch piece',async()=>{
+ const {transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
+ for(const [kind,collection,prefix,message] of [
+  ['porch_door','doors','pdoor','Keep the door on a clear open porch side.'],
+  ['porch_stair','stairs','pstair','Keep the stairs on a clear open porch side.'],
+  ['porch_fireplace','fireplaces','pfire','Keep the fireplace on an open porch side.']
+ ]){
+  const p=makePatioPlan(),b=p.buildings[0],id=`${prefix}:patio:0`;
+  b.porches[0][collection]=[{id,at:[8,0]}];
+  const before=structuredClone(p),ref={kind,id,building:b.id};
+  assert.throws(()=>transformOperation(p,ref,{move:[0,-3,0]}),{message});
+  assert.deepEqual(p,before,'a refused gizmo move leaves the plan alone');
+ }
+});
+await test('fireplace Width maximum follows a gizmo move to another side',async()=>{
+ const {transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
+ const p=makePatioPlan(),b=p.buildings[0],id='pfire:patio:0';b.porches[0].fireplaces=[{id,at:[8,0]}];
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:id,buildingId:b.id});
+  const width=()=>document.getElementById('piece-card').querySelector('[aria-label="Width (ft)"]');
+  assert.equal(Number(width().max),12);
+  for(const [move,max] of [[[8,4,0],8],[[-8,-4,0],12]]){
+   const operation=transformOperation(h.getPlan(),{kind:'porch_fireplace',id,building:b.id},{move});
+   const result=applyLocal(h.getPlan(),operation);assert.ok(result);
+   h.setPlanOnly(result.plan);await h.view.settle(h.getPlan());h.tools.refresh();
+   assert.equal(Number(width().max),max);
+  }
+ }finally{h.dispose();}
+});
+await test('shed check patches replace owned checks and retain gable-only and unrelated checks',async()=>{
+ const {installOpeningPatch}=await import(file('static/twin/opening_patch.js'));
+ const map=()=>new Map(),pieces=Object.assign(map(),{touch(){}});
+ const old={flattened:false},fresh={flattened:true};
+ const model={materials:map(),pieces,pieceBounds:map(),pickObjects:map(),
+  fireplaceShedChecks:new Map([['b:edited',old],['b:removed',old],['b:gable',old],['b:other',old]])};
+ const patch={materials:map(),pieceBounds:map(),pickObjects:map(),
+  fireplaceShedChecks:new Map([['b:edited',fresh],['b:gable',fresh],['b:other',fresh],['b:outside',fresh]])};
+ installOpeningPatch(model,patch,new Set(['b:edited','b:removed','b:gable']),{gableOnly:new Set(['b:gable'])});
+ assert.deepEqual([...model.fireplaceShedChecks],[['b:gable',old],['b:other',old],['b:edited',fresh]]);
+ installOpeningPatch(model,{...patch,fireplaceShedChecks:map()},new Set(['b:edited']));
+ assert.ok(!model.fireplaceShedChecks.has('b:edited'),'a cleared warning is removed');
+});
 await test('side add, fireplace controls, materials, Scene and delete',async()=>{
  const p=makePatioPlan(),b=p.buildings[0],h=await mountRealEditor(p);
  try{
