@@ -3323,8 +3323,12 @@ def get_household_status(target_date: str = "today",
     day = _parse_fuzzy_date(target_date or "today")
     when = day.strftime('%A, %b') + f" {day.day}"
     statuses = status_protocols.active_statuses(day.isoformat())
+    # The same fields already said below, for a server-built answer card.
+    rows = [{key: s.get(key) for key in ('name', 'member_name', 'emoji', 'need_label', 'note')}
+            for s in statuses]
     if not statuses:
-        return {"status": "success", "message": f"No family status is set for {when} — a normal day."}
+        return {"status": "success", "statuses": rows,
+                "message": f"No family status is set for {when} — a normal day."}
     parts = [f"Family status for {when}:"]
     for s in statuses:
         line = f"{s['emoji']} {s['name']}"
@@ -3334,7 +3338,7 @@ def get_household_status(target_date: str = "today",
         if s.get('note'):
             line += f". {s['note']}"
         parts.append(line)
-    return {"status": "success", "message": "\n".join(parts)}
+    return {"status": "success", "statuses": rows, "message": "\n".join(parts)}
 
 
 def get_days(start_date: str, end_date: str, member_name: str = '',

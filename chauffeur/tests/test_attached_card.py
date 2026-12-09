@@ -1,5 +1,6 @@
 """Run the real router with a stubbed model and invented read results."""
 import unittest
+import datetime
 from unittest.mock import patch
 from contextlib import ExitStack
 from harness import check  # noqa: F401
@@ -24,15 +25,145 @@ class AttachedCardTests(unittest.TestCase):
         replies = [{'tool_calls': calls or [{'name': name, 'arguments': args if args is not None else {
             'start_date': '2026-12-10', 'end_date': '2026-12-10'}}]}, {'message': message}]
         handlers = ('get_calendar_events', 'get_drive_digest', 'get_tonights_plate', 'suggest_dinner',
-                    'board_view', 'get_days', 'list_chores', 'get_shopping_list_items', 'list_open_findings')
+                    'board_view', 'get_days', 'list_chores', 'get_shopping_list_items', 'list_open_findings',
+                    'get_weather', 'get_week_dinners', 'get_household_status')
         with ExitStack() as stack:
             stack.enter_context(patch.object(router, 'call_gemma_with_fallback', side_effect=replies))
+            # Keep the real execute_tool -> handle_search_places envelope.
+            stack.enter_context(patch('services.maps.search_places',
+                                      return_value=(results or {}).get('search_places', result).get('results', [])))
             for handler in handlers:
                 value = (results or {}).get(handler, result)
                 stack.enter_context(patch.object(tools, handler, return_value=value))
                 stack.enter_context(patch.object(router, handler, return_value=value, create=True))
             return router.process_agent_request('Tell me about this.', source=source,
                 acting_member=actor or self.actor, at_panel=at_panel)
+
+    def built_reads(self):
+        return {
+            'get_weather': {'days': [{'date': datetime.date.today().isoformat(), 'weekday': 'Wednesday',
+                'condition': 'sunny', 'high': 70, 'low': 0, 'precipitation': 0}]},
+            'get_week_dinners': {'days': [
+                {'date': '2026-12-10', 'weekday': 'Thursday', 'dishes': [
+                    {'name': 'Vegetable soup', 'short_name': 'Soup'}, {'name': 'Bread'}]},
+                {'date': '2026-12-11', 'weekday': 'Friday', 'dishes': []}]},
+            'search_places': {'results': [{'name': 'Invented Pizza', 'distance_meters': 1250},
+                                          {'name': 'Invented Cafe'}]},
+            'get_household_status': {'statuses': [{'name': 'Quiet day', 'member_name': 'Test adult',
+                'need_label': 'Give space', 'note': 'Rest this afternoon'}]},
+        }
+
+    def test_built_reads_through_router(self):
+        expected = {
+            'get_weather': ('Weather', {'type': 'facts', 'rows': [
+                {'label': 'Conditions', 'value': 'sunny'}, {'label': 'High', 'value': '70'},
+                {'label': 'Low', 'value': '0'}, {'label': 'Rain chance', 'value': '0%'}]}),
+            'get_week_dinners': ("This week's dinners", {'type': 'times', 'rows': [
+                {'time': 'Thursday', 'title': 'Soup, Bread'}]}),
+            'search_places': ('Places', {'type': 'list', 'items': [
+                {'text': 'Invented Pizza (1250 m)'}, {'text': 'Invented Cafe'}]}),
+            'get_household_status': ('Household', {'type': 'facts', 'rows': [
+                {'label': 'Quiet day (Test adult)', 'value': 'Give space. Rest this afternoon'}]}),
+        }
+        for role in ('parent', 'adult'):
+            for name, result in self.built_reads().items():
+                with self.subTest(role=role, tool=name):
+                    card = self.run_read(result, name=name, args={}, actor={**self.actor, 'role': role})['card']
+                    self.assertEqual(card['kind'], 'built_card')
+                    self.assertEqual(card['header']['title'], expected[name][0])
+                    self.assertEqual(card['parts'], [expected[name][1]])
+
+    def test_built_reads_role_and_surface_gates(self):
+        for name, result in self.built_reads().items():
+            for role in ('helper', 'guest', 'child'):
+                with self.subTest(tool=name, role=role):
+                    self.assertIsNone(self.run_read(result, name=name, args={},
+                        actor={**self.actor, 'role': role})['card'])
+            self.assertIsNone(self.run_read(result, name=name, args={}, at_panel=True)['card'])
+
+    def test_built_reads_empty_error_and_mixed_refusals(self):
+        for name, data in self.built_reads().items():
+            empty = {key: [] for key in data}
+            for result in ({}, empty, {'status': 'error', **data}, {'error': 'Unavailable', **data}):
+                with self.subTest(tool=name, result=result):
+                    # Errors for places are exercised through the real bridge handler.
+                    context = (patch.dict(tools.TOOL_HANDLERS, {'search_places': lambda args: result})
+                               if name == 'search_places' else ExitStack())
+                    with context:
+                        self.assertIsNone(self.run_read(result, name=name, args={})['card'])
+            calls = [{'name': name, 'arguments': {}}, {'name': 'list_chores', 'arguments': {}}]
+            self.assertIsNone(self.run_read(data, calls=calls, results={
+                name: data, 'list_chores': {'chores': [{'id': 'c'}]}})['card'])
+        calls = [{'name': name, 'arguments': {}} for name in ('get_weather', 'get_week_dinners')]
+        self.assertIsNone(self.run_read({}, calls=calls, results=self.built_reads())['card'])
+
+    def test_built_text_limits_and_place_count(self):
+        from services import built_cards
+        result = {'results': [{'name': 'P' * 400, 'distance_meters': 1250}] * 7}
+        card = self.run_read(result, name='search_places', args={})['card']
+        self.assertEqual(len(card['parts'][0]['items']), 5)
+        self.assertEqual(len(card['parts'][0]['items'][0]['text']), built_cards.LIMITS['text'])
+        built_cards.message_card({k: v for k, v in card.items() if k not in ('kind', 'as_of')},
+                                 member_ids={self.actor['id']})
+        result = {'statuses': [{'name': 'N' * 100, 'need_label': 'V' * 200}]}
+        row = self.run_read(result, name='get_household_status', args={})['card']['parts'][0]['rows'][0]
+        self.assertEqual(len(row['label']), built_cards.LIMITS['label'])
+        self.assertEqual(len(row['value']), built_cards.LIMITS['value'])
+        result = {'days': [{'weekday': 'D' * 50, 'dishes': [{'name': 'N' * 300}]}]}
+        row = self.run_read(result, name='get_week_dinners', args={})['card']['parts'][0]['rows'][0]
+        self.assertEqual(len(row['time']), built_cards.LIMITS['time'])
+        self.assertEqual(len(row['title']), built_cards.LIMITS['text'])
+
+    def test_weather_omits_missing_values_and_does_not_call_forecast_now(self):
+        today = datetime.date.today().isoformat()
+        card = self.run_read({'days': [{'date': today, 'high': 0}]}, name='get_weather', args={})['card']
+        self.assertEqual(card['parts'][0]['rows'], [{'label': 'High', 'value': '0'}])
+        for day in ({'date': today}, {'date': '2099-01-01', 'high': 70}):
+            self.assertIsNone(self.run_read({'days': [day]}, name='get_weather', args={})['card'])
+
+    def test_built_read_last_call_and_earlier_empty_refusal(self):
+        from services import attached_cards
+        calls = [{'name': 'get_weather', 'arguments': {'days': n}} for n in (1, 2)]
+        self.assertEqual(self.run_read(self.built_reads()['get_weather'], calls=calls)['card']['kind'], 'built_card')
+        for empty in ({}, {'days': []}, {'status': 'error'}):
+            self.assertIsNone(attached_cards.from_results({
+                'get_weather:{"days":1}': empty,
+                'get_weather:{"days":2}': self.built_reads()['get_weather']}, self.actor))
+        card = attached_cards.from_results({
+            'search_places:{"query":"first"}': {'results': [{'name': 'First'}]},
+            'search_places:{"query":"last"}': {'results': [{'name': 'Last'}]}}, self.actor)
+        self.assertEqual(card['parts'][0]['items'], [{'text': 'Last'}])
+
+    def test_built_validation_refusals_log_only_tool_name(self):
+        from services import attached_cards, built_cards
+        for error in (ValueError('Private invented value'), TypeError('Private invented value')):
+            with patch.object(built_cards, 'message_card', side_effect=error), \
+                    self.assertLogs(attached_cards.__name__, level='WARNING') as logs:
+                self.assertIsNone(self.run_read(self.built_reads()['get_weather'], name='get_weather', args={})['card'])
+            self.assertIn('get_weather', ' '.join(logs.output))
+            self.assertNotIn('Private invented value', ' '.join(logs.output))
+
+    def test_model_compose_card_wins_over_built_read(self):
+        for name, result in self.built_reads().items():
+            calls = [{'name': name, 'arguments': {}}, {'name': 'compose_card', 'arguments': {
+                'line': 'A custom answer.', 'card': {'header': {'title': 'Custom answer'},
+                    'parts': [{'type': 'note', 'text': 'Invented content'}]}}}]
+            with self.subTest(tool=name):
+                card = self.run_read(result, calls=calls)['card']
+                self.assertEqual(card['header']['title'], 'Custom answer')
+                self.assertEqual(card['parts'][0]['type'], 'note')
+
+    def test_household_tool_exposes_only_status_fields_used_in_answer(self):
+        from services import status_protocols
+        row = {'name': 'Quiet day', 'member_name': 'Test adult', 'emoji': 'Q',
+               'need_label': 'Give space', 'note': 'Rest', 'adult_message': 'Unused content'}
+        with patch.object(status_protocols, 'active_statuses', return_value=[row]):
+            result = tools.get_household_status('2026-12-10', acting_member=self.actor)
+        self.assertEqual(result['statuses'], [{k: row[k] for k in (
+            'name', 'member_name', 'emoji', 'need_label', 'note')}])
+        self.assertIn('Quiet day', result['message'])
+        with patch.object(status_protocols, 'active_statuses', return_value=[]):
+            self.assertEqual(tools.get_household_status('2026-12-10')['statuses'], [])
 
     def test_app_read_map_through_router(self):
         cases = [
