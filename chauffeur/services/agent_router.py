@@ -776,17 +776,19 @@ sending or claiming, and never pass from_member/member_name for them.
         refused_tools = []
         house_design_summary = []
         agent_message = DEFAULT_AGENT_MESSAGE
-        from services.claim_check import claims_work, did_work
+        from services.claim_check import needs_retry
         claim_retry_pending = False
 
         def _retry_claim():
             nonlocal claim_check_fired, claim_retry_pending, agent_scratchpad, system_prompt
-            if propose_only or claim_check_fired or not claims_work(agent_message) or did_work(executed_results):
+            if propose_only or claim_check_fired or not needs_retry(agent_message, executed_results):
                 return False
             claim_check_fired = True
             claim_retry_pending = True
             agent_scratchpad += f"\nAssistant Message: {agent_message}\n"
-            system_prompt += ("\nYour reply says work is done or under way, but no project or board tool ran. "
+            system_prompt += ("\nYour reply says work is done or under way, but this turn lacks the successful "
+                              "project or board tool needed to back it. New work needs a successful write; "
+                              "a description of existing state needs a successful read or write. "
                               "Do it now with the tools, or reword the reply to say what you will do and ask.")
             logger.info('[claim-check] retrying unbacked work claim')
             return True
@@ -1848,8 +1850,8 @@ sending or claiming, and never pass from_member/member_name for them.
                     continue
                 break
 
-        if not propose_only and claims_work(agent_message) and not did_work(executed_results):
-            logger.warning('[claim-check] reply still claims work without a successful project or board tool')
+        if not propose_only and needs_retry(agent_message, executed_results):
+            logger.warning('[claim-check] reply still claims work without the required successful project or board tool')
         logger.info(f"[agent-timing] process_agent_request total {_time.time() - request_start:.1f}s "
                     f"({llm_calls} LLM call(s))")
         if propose_only and card is None and refused_tools \

@@ -4,10 +4,19 @@ from unittest.mock import patch
 
 from harness import check  # noqa: F401
 from services import agent_router, agent_tools_v2, ha_api, storage
-from services.claim_check import claims_work, did_work
+from services.claim_check import (
+    PROJECT_TOOLS, WORK_TOOLS, claims_new_work, claims_state, claims_work,
+    did_work, needs_retry, touched_projects,
+)
 
 ACTOR = {'id': 'claim-adult', 'name': 'Demo adult', 'role': 'adult'}
 CLAIM = "I'll find restaurant options and put them on a board."
+TOOL_SETS = ({}, None, {'show_card:{}': {'status': 'success'}},
+             {'board_find_more:{}': {'status': 'started', 'mission_id': 'demo'}},
+             *({name + ':{}': result} for name in PROJECT_TOOLS for result in (
+                 {'status': 'success'}, {'status': 'error'}, {'status': 'refused'},
+                 {'status': 'asked'}, {'error': 'failed'},
+                 {'status': 'success', 'error': 'failed'}, None)))
 
 
 class ClaimTests(unittest.TestCase):
@@ -54,10 +63,67 @@ class ClaimTests(unittest.TestCase):
                      'Added the trip to the board.',
                      "I'll never start a board.", 'The options are not ready.',
                      'The project is no longer under way.',
+                     'I will put the project on hold.', 'Let me look at your options.',
+                     'Your project is ready to start.',
                      "I've started the timer. Your project needs a title.", '', None):
             with self.subTest(text=text):
                 self.assertFalse(claims_work(text))
+                self.assertFalse(claims_new_work(text))
+                self.assertFalse(claims_state(text))
+                for results in TOOL_SETS:
+                    with self.subTest(results=results):
+                        self.assertFalse(needs_retry(text, results))
         self.assertTrue(claims_work('The board is ready. Want to see it?'))
+
+    def test_state_claims_accept_reads(self):
+        for text in ('Here are the options on the board.', 'Your board is ready.',
+                     'They are on the board.',
+                     'The restaurant board is ready for you to look at.',
+                     'The project is started.', 'The options are READY!'):
+            with self.subTest(text=text):
+                self.assertTrue(claims_work(text))
+                self.assertTrue(claims_state(text))
+                self.assertFalse(claims_new_work(text))
+                self.assertTrue(needs_retry(text, {}))
+                for name in PROJECT_TOOLS:
+                    with self.subTest(name=name):
+                        self.assertFalse(needs_retry(text, {name + ':{}': {'status': 'success'}}))
+                self.assertTrue(needs_retry(text, {'board_view:{}': {'status': 'error'}}))
+                self.assertTrue(needs_retry(text, {'show_card:{}': {'status': 'success'}}))
+
+    def test_new_work_claims_require_writes(self):
+        for text in ("I'll find some options and put them on a board.",
+                     'Restaurant options coming right up!',
+                     'Restaurant options are coming.', 'Ideas on the way.',
+                     'Options are under way.', 'Options underway.',
+                     "I'll gather some ideas.", "I'm searching for options.",
+                     'Let me create a restaurant board.', "I'll launch a project.",
+                     "I'll set up a restaurant board.",
+                     "I've put it all on a board.", 'Adding a few options to your project.'):
+            with self.subTest(text=text):
+                self.assertTrue(claims_new_work(text))
+                self.assertTrue(needs_retry(text, {}))
+                for name in PROJECT_TOOLS - WORK_TOOLS:
+                    with self.subTest(name=name):
+                        self.assertTrue(needs_retry(text, {name + ':{}': {'status': 'success'}}))
+                for name in WORK_TOOLS:
+                    with self.subTest(name=name):
+                        self.assertFalse(needs_retry(text, {name + ':{}': {'status': 'success'}}))
+                self.assertFalse(needs_retry(text, {
+                    'board_find_more:{}': {'status': 'started', 'mission_id': 'demo'}}))
+                self.assertTrue(needs_retry(text, {'start_project:{}': {'status': 'error'}}))
+
+    def test_touched_projects(self):
+        for name in PROJECT_TOOLS:
+            self.assertTrue(touched_projects({name + ':{}': {'status': 'success'}}), name)
+            for result in ({'status': 'error'}, {'status': 'refused'}, {'status': 'asked'},
+                           {'error': 'failed'}, {'status': 'success', 'error': 'failed'}, None):
+                self.assertFalse(touched_projects({name + ':{}': result}), (name, result))
+        self.assertFalse(touched_projects({'show_card:{}': {'status': 'success'}}))
+        self.assertFalse(touched_projects({}))
+        self.assertFalse(touched_projects(None))
+        self.assertTrue(touched_projects({'board_find_more:{}': {'status': 'started'}}))
+        self.assertFalse(touched_projects({'get_project:{}': {'status': 'started'}}))
 
     def test_did_work(self):
         for name in ('start_project', 'add_to_project', 'add_project_step', 'set_project_state',
@@ -93,6 +159,18 @@ class ClaimTests(unittest.TestCase):
         start.assert_called_once()
         self.assertEqual(model.call_count, 1)
         self.assertEqual(reply['message'], CLAIM)
+
+    def test_successful_board_read_state_does_not_retry(self):
+        line = 'Here are the options on the board.'
+        with patch.object(agent_tools_v2, 'board_view', return_value={
+                'status': 'success', 'message': 'Raw board details.'}) as read:
+            with self.assertNoLogs(agent_router.logger, level='WARNING'):
+                reply, model = self.route([{'tool_calls': [
+                    {'name': 'board_view', 'arguments': {'board_id': 'demo'}}]},
+                    {'message': line}])
+        read.assert_called_once()
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(reply['message'], line)
 
     def test_retry_can_do_the_work(self):
         with patch.object(agent_tools_v2, 'start_project', return_value={
