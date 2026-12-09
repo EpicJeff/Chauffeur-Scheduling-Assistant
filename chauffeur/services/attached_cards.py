@@ -8,6 +8,9 @@ READS = {'get_calendar_events': ('events', 'event'), 'get_drive_digest': ('event
 
 
 def from_results(results, viewer):
+    from services.agent_router import _is_admin_member, _may_show_card
+    if len(results) != 1 or not _may_show_card(viewer):
+        return None
     reads = [(sig.split(':', 1)[0], sig.split(':', 1)[1], result) for sig, result in results.items()
              if sig.split(':', 1)[0] in READS]
     if len(reads) != 1:
@@ -30,6 +33,8 @@ def from_results(results, viewer):
                 on_plate = any(d.get('id') == record['id'] for d in meals.showing_plate(day).get('dishes') or [])
             if on_plate and rich_parts.dish({'id': str(record['id'])}, viewer) is not None:
                 return app_cards.message_card('meal', {'date': day})
+        if not _is_admin_member(viewer):
+            return None
         card = built_cards.message_card({'header': {'title': rich_parts.text(
             record.get('title') or record.get('name') or result.get('title') or 'Your answer')[:built_cards.LIMITS['title']]},
             'parts': [{'type': kind, 'id': str(record['id'])}]})

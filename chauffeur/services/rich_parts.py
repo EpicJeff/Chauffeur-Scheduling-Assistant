@@ -56,6 +56,8 @@ def event(part, viewer):
     from services import drive_sheet
     _, driver = _driver(ev, sched)
     people = drive_sheet.ride_members_for_event(ev, ev['id'], sched)
+    allowed = scope.sees_people(viewer, storage.get_all_members())
+    people = [m for m in people if allowed is None or m['id'] in allowed]
     return {'title': text(ev.get('title')), 'start': text(ev.get('start')), 'end': text(ev.get('end')),
             'all_day': bool(ev.get('all_day') or ev.get('is_all_day')),
             'place_name': text(ev.get('place_name') or ev.get('location')),
@@ -107,7 +109,7 @@ def route_context(event_id, leg_id, viewer):
                     if waypoint:
                         stops.append(waypoint.get('driver_home_location') or home)
                     pickup = edge.get('pickup_waypoint') or {}
-                    if pickup and (not waypoint or waypoint.get('from_home_mins') != 0):
+                    if pickup and (not waypoint or leave_by._i(waypoint.get('from_home_mins')) > 0):
                         stops.append(pickup.get('pickup_location') or home)
                     stops.append(target_ev.get('location'))
                     legs = leave_by.route_legs(edge, leave_by._parse(source_ev.get('end')),
@@ -212,16 +214,21 @@ def meal_date(value):
 def meal_data(date, viewer):
     from services import meals
     day = meal_date(date)
+    if (not viewer or access.is_house(viewer) or viewer.get('role') == 'child'
+            or scope.reach(viewer, 'meals.plan') == scope.NONE):
+        return {'date': day, 'planned': False, 'dishes': [], 'hands_on_mins': None}
     plate = meals.showing_plate(day)
     records = meals.plate_display_order(plate.get('dishes') or [])
     main_ids = {c['id'] for c in storage.get_dish_categories() if c.get('is_main')}
     dishes = []
+    visible_records = []
     for record in records:
         data = dish({'id': record['id']}, viewer)
         if data is not None:
+            visible_records.append(record)
             role = 'entree' if record.get('type') == 'meal' or main_ids.intersection(record.get('category_ids') or []) else 'side'
             dishes.append({**data, 'id': record['id'], 'role': role})
-    totals = meals.plate_totals(records, day) if records else None
+    totals = meals.plate_totals(visible_records, day) if visible_records else None
     return {'date': day, 'planned': bool(dishes), 'dishes': dishes,
             'hands_on_mins': (int(totals.get('prep_ahead_mins') or 0) + int(totals.get('finish_mins') or 0)) if totals else None}
 

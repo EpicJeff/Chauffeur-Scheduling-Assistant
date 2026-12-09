@@ -119,7 +119,7 @@ def check_usage_limits_and_spikes(endpoint: str, increment: int = 1, check_only:
     # 2. Get limit setting
     if endpoint == 'searchbox':
         default_limit = 500
-    elif endpoint == 'category':
+    elif endpoint in ('category', 'static_image'):
         default_limit = 45000
     else:
         default_limit = 90000

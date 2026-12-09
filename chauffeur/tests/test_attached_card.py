@@ -15,9 +15,10 @@ class AttachedCardTests(unittest.TestCase):
         p = patch.object(storage, 'get_cached_schedule', return_value={'events': [self.event]})
         p.start(); self.addCleanup(p.stop)
 
-    def run_read(self, result, *, name='get_calendar_events', source='family', at_panel=False, actor=None, calls=None):
+    def run_read(self, result, *, name='get_calendar_events', source='family', at_panel=False, actor=None, calls=None,
+                 message='Here is the answer.'):
         replies = [{'tool_calls': calls or [{'name': name, 'arguments': {'start_date': '2026-12-10', 'end_date': '2026-12-10'}}]},
-                   {'message': 'Here is the answer.'}]
+                   {'message': message}]
         handler = {'get_calendar_events': 'get_calendar_events', 'get_drive_digest': 'get_drive_digest',
                    'get_tonights_plate': 'get_tonights_plate', 'suggest_dinner': 'suggest_dinner', 'board_view': 'board_view'}[name]
         with patch.object(router, 'call_gemma_with_fallback', side_effect=replies), \
@@ -37,6 +38,94 @@ class AttachedCardTests(unittest.TestCase):
         calls = [{'name': 'get_calendar_events', 'arguments': {'start_date': d, 'end_date': d}}
                  for d in ('2026-12-10', '2026-12-11')]
         self.assertIsNone(self.run_read({'status': 'success', 'events': [self.event]}, calls=calls)['card'])
+
+    def test_other_tool_even_failed_prevents_fallback(self):
+        from services import attached_cards
+        read = {'get_calendar_events:{}': {'status': 'success', 'events': [self.event]}}
+        for name, result in [('list_chores', {'status': 'success', 'chores': []}),
+                             ('delete_event', {'status': 'success'}),
+                             ('list_chores', {'error': 'failed'}), ('report_gap', {'status': 'success'})]:
+            with self.subTest(name=name, result=result):
+                self.assertIsNone(attached_cards.from_results({**read, name + ':{}': result}, self.actor))
+
+    def test_router_read_plus_other_tool_does_not_attach(self):
+        calls = [{'name': 'get_calendar_events', 'arguments': {}}, {'name': 'list_chores', 'arguments': {}}]
+        for result in ({'status': 'success', 'chores': []}, {'status': 'error', 'message': 'Unavailable'}):
+            with patch.object(tools, 'list_chores', return_value=result):
+                self.assertIsNone(self.run_read({'status': 'success', 'events': [self.event]}, calls=calls)['card'])
+
+    def test_read_then_gap_escalates_without_attaching_card(self):
+        calls = [{'name': 'get_calendar_events', 'arguments': {}},
+                 {'name': 'report_gap', 'arguments': {'kind': 'cannot', 'summary': 'No coaching data'}}]
+        replies = [{'tool_calls': calls}, {'message': 'I cannot find the coach.'},
+                   {'message': 'The coach is listed on the pool website.'}]
+        with patch.object(router, 'call_gemma_with_fallback', side_effect=replies) as model, \
+                patch.object(tools, 'get_calendar_events', return_value={'status': 'success', 'events': [self.event]}), \
+                patch.object(router, 'get_calendar_events', return_value={'status': 'success', 'events': [self.event]}):
+            answer = router.process_agent_request('Who coaches swimming?', source='family', acting_member=self.actor)
+        self.assertIsNone(answer['card'])
+        self.assertEqual(model.call_count, 3)
+        self.assertEqual(model.call_args.kwargs.get('tier'), 'heavy')
+
+    def test_default_reply_has_no_card_and_still_escalates(self):
+        replies = [{'tool_calls': [{'name': 'get_calendar_events', 'arguments': {}}]},
+                   {'message': router.DEFAULT_AGENT_MESSAGE}, {'message': 'The event is Swimming.'}]
+        with patch.object(router, 'call_gemma_with_fallback', side_effect=replies) as model, \
+                patch.object(tools, 'get_calendar_events', return_value={'status': 'success', 'events': [self.event]}), \
+                patch.object(router, 'get_calendar_events', return_value={'status': 'success', 'events': [self.event]}):
+            answer = router.process_agent_request('Tell me about swimming.', source='family', acting_member=self.actor)
+        self.assertIsNone(answer['card'])
+        self.assertEqual(model.call_count, 3)
+        self.assertEqual(model.call_args.kwargs.get('tier'), 'heavy')
+
+    def test_dirty_and_held_turns_do_not_attach(self):
+        result = {'status': 'success', 'events': [self.event], 'control_held': True}
+        self.assertIsNone(self.run_read(result)['card'])
+        calls = [{'name': 'get_calendar_events', 'arguments': {}},
+                 {'name': 'assign_driver_to_event_fuzzy', 'arguments': {}}]
+        with patch.object(tools, 'assign_driver_to_event_fuzzy', return_value={'status': 'success'}):
+            answer = self.run_read({'status': 'success', 'events': [self.event]}, calls=calls)
+        self.assertTrue(answer['schedule_dirty'])
+        self.assertIsNone(answer['card'])
+
+    def test_model_error_after_read_does_not_attach(self):
+        replies = [{'tool_calls': [{'name': 'get_calendar_events', 'arguments': {}}]}, {'error': 'Unavailable'}]
+        with patch.object(router, 'call_gemma_with_fallback', side_effect=replies), \
+                patch.object(router, 'get_calendar_events', return_value={'status': 'success', 'events': [self.event]}):
+            answer = router.process_agent_request('Swimming?', source='family', acting_member=self.actor)
+        self.assertEqual(answer['status'], 'error')
+        self.assertIsNone(answer.get('card'))
+
+    def test_helpers_and_guests_get_actions_and_meal_but_no_built_card(self):
+        from services import attached_cards, meals
+        for role in ('helper', 'guest'):
+            actor = {'id': role, 'role': role, 'scope': {'sees_people': 'everyone',
+                     'overrides': {'meals.plan': 'all', 'calendar.events': 'all'}}}
+            with self.subTest(role=role):
+                result = {'status': 'success', 'events': [self.event]}
+                self.assertIsNone(self.run_read(result, actor=actor)['card'])
+                action = tools.handle_open_on_phone({'kind': 'route', 'target': 'event-one'}, actor=actor)
+                self.assertIn('device_action', action)
+                self.assertNotIn('card', action)
+                storage.dishes_table.truncate()
+                storage.dishes_table.insert({'id': 'soup', 'name': 'Soup'})
+                plate = {'status': 'success', 'date': '2026-12-10', 'dishes': [{'id': 'soup', 'name': 'Soup'}]}
+                self.assertEqual(self.run_read(plate, name='get_tonights_plate', actor=actor)['card']['card'], 'meal')
+                with patch.object(meals, 'showing_plate', return_value={'dishes': []}):
+                    self.assertIsNone(attached_cards.from_results({'suggest_dinner:{}': plate}, actor))
+
+    def test_route_header_converts_utc_and_omits_all_day_clock(self):
+        from services import tz
+        with patch.object(tz, 'zone_name', return_value='America/New_York'):
+            self.event['start'] = '2026-12-11T00:30:00Z'
+            result = tools.handle_open_on_phone({'kind': 'route', 'target': 'event-one'}, actor=self.actor)
+            self.assertEqual(result['card']['header']['line'], 'Thursday 7:30 PM')
+            self.event['start'] = '2026-12-10T00:00:00'
+            for flag in ('all_day', 'is_all_day'):
+                self.event[flag] = True
+                result = tools.handle_open_on_phone({'kind': 'route', 'target': 'event-one'}, actor=self.actor)
+                self.assertEqual(result['card']['header']['line'], 'Thursday')
+                del self.event[flag]
 
     def test_hidden_event_voice_panel_child_and_failure_do_not_attach(self):
         result = {'status': 'success', 'events': [self.event]}

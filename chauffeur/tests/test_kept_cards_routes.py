@@ -1,5 +1,9 @@
 """Self-only kept cards refresh from reads, with no model."""
 import unittest
+import os
+import subprocess
+import sys
+import tempfile
 from unittest.mock import patch
 
 from harness import check  # noqa: F401
@@ -66,6 +70,56 @@ class KeptCardsTests(unittest.TestCase):
                 r = self.client.post('/api/me/kept_cards/' + kept['id'] + '/refresh', headers=self.headers['keeper'])
             self.assertEqual(r.status_code, 200, r.text)
             self.assertEqual(r.json()['card']['parts'][1]['data']['title'], 'After')
+
+    def test_non_list_parts_is_bad_request(self):
+        for parts in (123, 'event', {'type': 'event'}, None):
+            r = self.client.post('/api/me/kept_cards', json={'card': {
+                'kind': 'built_card', 'header': {'title': 'Invalid'}, 'parts': parts}},
+                headers=self.headers['keeper'])
+            self.assertEqual(r.status_code, 400, r.text)
+
+    def test_list_rechecks_rich_data_without_refreshing_or_rewriting(self):
+        value = card()
+        value['parts'].append({'type': 'event', 'id': 'demo-event'})
+        with patch.dict(built_cards.RICH_RESOLVERS, event=lambda part, viewer: {'title': 'Before'}):
+            kept = self.keep(value)
+        for data in ({'title': 'After'}, None):
+            with patch.dict(built_cards.RICH_RESOLVERS, event=lambda part, viewer: data):
+                r = self.client.get('/api/me/kept_cards', headers=self.headers['keeper'])
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json()['cards'][0]['card']['parts'][1]['data'], data)
+        self.assertEqual(storage.get_kept_card(kept['id'])['card']['parts'][1]['data']['title'], 'Before')
+
+    def test_keep_rich_card_in_fresh_process(self):
+        script = '''
+import sys
+sys.path.insert(0, 'tests')
+import harness
+import main
+from services import built_cards, storage
+from fastapi.testclient import TestClient
+from unittest.mock import patch
+assert 'services.agent_tools_v2' not in sys.modules
+assert 'services.rich_parts' not in sys.modules
+storage.add_member({'id': 'fresh', 'name': 'Fresh adult', 'role': 'adult'})
+token = storage.create_member_token('fresh', proof='password', minted_on='personal')
+raw = {'kind': 'built_card', 'header': {'title': 'Event'},
+       'parts': [{'type': 'number', 'value': '1', 'bind': '0:count'},
+                 {'type': 'event', 'id': 'fresh-event', 'data': {'title': 'Untrusted'}}],
+       'sources': [{'tool': 'get_household_tasks', 'args': {}}]}
+with patch.object(storage, 'get_settings', return_value={'auth_enforce': True}), \\
+     patch.object(storage, 'get_cached_schedule', return_value={'events': [
+         {'id': 'fresh-event', 'title': 'Fresh event', 'start': '2026-12-10T17:00:00'}]}):
+    client = TestClient(main.app, headers={'x-ingress-path': '/api/hassio_ingress/test',
+                                         'x-forwarded-for': '192.0.2.10'})
+    response = client.post('/api/me/kept_cards', json={'card': raw}, headers={'X-Member-Token': token})
+    assert response.status_code == 200, response.text
+    assert response.json()['card']['parts'][1]['data']['title'] == 'Fresh event', response.text
+'''
+        with tempfile.TemporaryDirectory() as scratch:
+            env = {**os.environ, 'CHAUFFEUR_DATA_DIR': scratch, 'PYTHONDONTWRITEBYTECODE': '1'}
+            run = subprocess.run([sys.executable, '-c', script], env=env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_keep_compose_card_with_offer_stores_only_refreshable_card(self):
         result = tools.handle_compose_card({'card': card(), 'line': 'Your tasks.', 'offer': {

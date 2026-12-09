@@ -10227,6 +10227,7 @@ def _attach_card_offer(card, args, actor):
 def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
     import re
     from services import phone_actions
+    from services.agent_router import _is_admin_member
     args = args if isinstance(args, dict) else {}
     action = phone_actions.build(args.get('kind'), args.get('target'), actor,
                                  '' if args.get('body') is None else args['body'],
@@ -10234,7 +10235,7 @@ def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
     if action.get('status') == 'error':
         return action
     result = {'status': 'success', 'message': action['label'] + ' is ready.', 'device_action': action}
-    if args.get('kind') == 'route':
+    if args.get('kind') == 'route' and _is_admin_member(actor):
         # Use the same matching and occurrence ordering as the phone handoff.
         from services import scope
         viewer = schedule_viewer if schedule_viewer is not None else actor
@@ -10249,7 +10250,14 @@ def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
         if event is not None:
             try:
                 start = datetime.datetime.fromisoformat(event['start'].replace('Z', '+00:00'))
-                line = start.strftime('%A ') + start.strftime('%I:%M %p').lstrip('0')
+                if start.tzinfo is not None:
+                    from services import tz
+                    from zoneinfo import ZoneInfo
+                    zone = tz.zone_name()
+                    start = start.astimezone(ZoneInfo(zone)) if zone else start.astimezone()
+                line = start.strftime('%A')
+                if not (event.get('all_day') or event.get('is_all_day')):
+                    line += ' ' + start.strftime('%I:%M %p').lstrip('0')
                 card = built_cards.message_card({'header': {'title': rich_parts.text(event.get('title'))[:built_cards.LIMITS['title']], 'line': line},
                     'parts': [{'type': 'place', 'event_id': str(event['id'])}]})
                 card = built_cards.resolve_rich(card, actor)

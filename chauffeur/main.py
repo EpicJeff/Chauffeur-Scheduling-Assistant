@@ -12891,23 +12891,29 @@ def _built_card_actor(request: Request):
 
 @app.get('/api/me/kept_cards')
 def list_kept_cards(request: Request):
+    from services import built_cards, rich_parts  # noqa: F401 - registers resolvers
     actor = _built_card_actor(request)
-    return {'cards': [{key: row[key] for key in ('id', 'card', 'open_count', 'last_opened_at')}
-                      for row in storage.list_kept_cards(actor['id'])]}
+    rows = [{key: row[key] for key in ('id', 'card', 'open_count', 'last_opened_at')}
+            for row in storage.list_kept_cards(actor['id'])]
+    for row in rows:
+        if any(p.get('type') in built_cards.RICH_PARTS for p in row['card'].get('parts') or []):
+            row['card'] = built_cards.resolve_rich(row['card'], actor)
+    return {'cards': rows}
 
 
 @app.post('/api/me/kept_cards')
 def keep_card(body: dict, request: Request):
-    from services import built_cards
+    from services import built_cards, rich_parts  # noqa: F401 - registers resolvers
     actor = _built_card_actor(request)
     raw = body.get('card')
     # A reply's card has server-owned metadata. Revalidate its content without
     # changing the strict model-input contract in built_cards.validate.
     if isinstance(raw, dict) and raw.get('kind') == 'built_card':
         raw = {k: v for k, v in raw.items() if k not in ('kind', 'as_of', 'offer')}
-        raw['parts'] = [{k: v for k, v in part.items() if k != 'data'}
-                        if isinstance(part, dict) and part.get('type') in built_cards.RICH_PARTS else part
-                        for part in raw.get('parts') or []]
+        if isinstance(raw.get('parts'), list):
+            raw['parts'] = [{k: v for k, v in part.items() if k != 'data'}
+                            if isinstance(part, dict) and part.get('type') in built_cards.RICH_PARTS else part
+                            for part in raw['parts']]
     try:
         card = built_cards.validate(raw, member_ids={m['id'] for m in storage.get_all_members()})
         if not built_cards.keepable(card):

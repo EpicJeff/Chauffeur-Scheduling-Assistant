@@ -17,10 +17,57 @@ class RichPartsTests(unittest.TestCase):
             p = patch.object(storage, name, return_value=value)
             p.start(); self.addCleanup(p.stop)
 
-    def resolve(self, kind, viewer=None, **ids):
+    def resolve(self, kind, viewer='default', **ids):
         from services import rich_parts  # registration is part of the production import
         card = built_cards.validate({'header': {'title': 'Answer'}, 'parts': [{'type': kind, **ids}]})
-        return built_cards.resolve_rich(card, viewer or self.adult)['parts'][0]['data']
+        return built_cards.resolve_rich(card, self.adult if viewer == 'default' else viewer)['parts'][0]['data']
+
+    def test_house_and_unresolved_viewers_cannot_resolve_any_part(self):
+        from services import boards
+        with patch.object(boards, 'get', return_value={'id': 'board'}):
+            for viewer in (access.HOUSE, None):
+                for kind, ids in [('event', {'id': 'event'}), ('place', {'event_id': 'event'}),
+                                  ('dish', {'id': 'dish'}), ('person', {'id': 'adult'}), ('board', {'id': 'board'})]:
+                    with self.subTest(viewer=viewer, kind=kind):
+                        self.assertIsNone(self.resolve(kind, viewer, **ids))
+
+    def test_children_only_viewer_hides_adult_riders_and_assignments(self):
+        from services import drive_sheet, scope
+        viewer = {'id': 'reader', 'role': 'adult', 'scope': {'preset': 'keeping_up'}}
+        members = [self.adult, self.child, viewer]
+        with patch.object(storage, 'get_all_members', return_value=members), \
+                patch.object(scope, 'calendar_event_subjects', return_value={'adult', 'kid'}), \
+                patch.object(drive_sheet, 'ride_members_for_event', return_value=[self.adult, {**self.child, 'name': 'Test kid'}]), \
+                patch.object(storage, 'get_member', side_effect=lambda i: next((m for m in members if m['id'] == i), None)):
+            self.assertEqual(scope.reach(viewer, 'schedule.assignment'), scope.NONE)
+            event = self.resolve('event', viewer, id='event')
+            self.assertEqual(event['who'], [{'member_id': 'kid', 'name': 'Test kid'}])
+            self.assertIsNone(event['driver'])
+            self.assertIsNone(self.resolve('person', viewer, id='adult'))
+            self.assertIsNotNone(self.resolve('person', viewer, id='kid'))
+            with patch.object(scope, 'calendar_event_subjects', return_value={'adult'}):
+                self.assertIsNone(self.resolve('event', viewer, id='event'))
+
+    def test_meal_refused_viewers_have_no_hidden_totals(self):
+        from services import meals, rich_parts
+        refused = {'id': 'refused', 'role': 'adult', 'scope': {'overrides': {'meals.plan': 'none'}}}
+        with patch.object(meals, 'showing_plate') as plate, patch.object(meals, 'plate_totals') as totals:
+            for viewer in (None, access.HOUSE, self.child, refused):
+                data = rich_parts.meal_data('2026-12-10', viewer)
+                self.assertEqual(data, {'date': '2026-12-10', 'planned': False, 'dishes': [], 'hands_on_mins': None})
+            plate.assert_not_called()
+            totals.assert_not_called()
+
+    def test_meal_totals_only_include_visible_dishes(self):
+        from services import meals, rich_parts
+        visible, hidden = {'id': 'visible', 'name': 'Soup'}, {'id': 'hidden', 'name': 'Hidden'}
+        with patch.object(meals, 'showing_plate', return_value={'dishes': [visible, hidden]}), \
+                patch.object(meals, 'plate_display_order', side_effect=lambda rows: rows), \
+                patch.object(storage, 'get_dish_categories', return_value=[]), \
+                patch.object(rich_parts, 'dish', side_effect=lambda part, viewer: {'name': 'Soup'} if part['id'] == 'visible' else None), \
+                patch.object(meals, 'plate_totals', return_value={'finish_mins': 10}) as totals:
+            self.assertEqual(rich_parts.meal_data('2026-12-10', self.adult)['hands_on_mins'], 10)
+            totals.assert_called_once_with([visible], '2026-12-10')
 
     def test_event_and_place_visible_hidden_missing_and_child(self):
         from services import leave_by
@@ -101,6 +148,24 @@ class RichPartsTests(unittest.TestCase):
             data = self.resolve('place', event_id='event')
         self.assertIsNone(data['leave_by']); self.assertIsNone(data['leave_label']); self.assertIsNone(data['drive_mins'])
 
+    def test_home_waypoint_without_from_home_matches_leave_by_legs(self):
+        from services import maps, leave_by, rich_parts
+        self.schedule['events'].append({'id': 'next', 'title': 'Next', 'location': 'Next place',
+                                       'start': '2026-12-10T19:00:00'})
+        for missing in (True, False):
+            home = {'driver_home_location': 'Driver home', 'to_home_mins': 10}
+            if not missing:
+                home['from_home_mins'] = None
+            edge = {'to_event': 'next', 'home_waypoint': home,
+                    'pickup_waypoint': {'pickup_location': 'Pickup', 'from_pickup_mins': 15}}
+            self.schedule['route_edges'] = {'driver': {'event': edge}}
+            with patch.object(maps, 'get_home_location', return_value='Home'), patch.object(leave_by, 'margin_mins', return_value=0):
+                context = rich_parts.route_context('next', 'route_event_2', self.adult)
+                self.assertEqual(context[2:], ('Driver home', 'Next place'))
+                self.assertEqual(context[0]['travel_mins'], 15)
+                self.assertEqual(context[0]['leave_at'], '2026-12-10T18:45:00')
+                self.assertIsNone(rich_parts.route_context('next', 'route_event_3', self.adult))
+
     def test_stored_reply_rechecks_the_current_reader(self):
         from services import rich_parts  # noqa: F401
         card = built_cards.resolve_rich(built_cards.message_card({'header': {'title': 'Event'},
@@ -109,6 +174,20 @@ class RichPartsTests(unittest.TestCase):
         with patch.object(access, 'cached_schedule', return_value={'events': []}):
             shown = built_cards.message_for_viewer(message, self.adult)
         self.assertIsNone(shown['card']['parts'][0]['data'])
+        self.assertEqual(message['card']['parts'][0]['data']['title'], 'Swimming')
+
+    def test_adult_a_reply_is_resolved_for_distinct_adult_b(self):
+        from services import rich_parts  # noqa: F401
+        other = {'id': 'adult-b', 'role': 'adult'}
+        card = built_cards.resolve_rich(built_cards.message_card({'header': {'title': 'Event'},
+            'parts': [{'type': 'event', 'id': 'event'}]}), self.adult)
+        message = {'card': card}
+        def schedule_for(viewer=None, *, blob=None):
+            return blob if blob is not None else self.schedule if viewer['id'] == 'adult' else {'events': []}
+        with patch.object(access, 'cached_schedule', side_effect=schedule_for) as schedules:
+            self.assertIsNone(built_cards.message_for_viewer(message, other)['card']['parts'][0]['data'])
+            self.assertEqual(built_cards.message_for_viewer(message, self.adult)['card']['parts'][0]['data']['title'], 'Swimming')
+            self.assertIn(unittest.mock.call(other), schedules.call_args_list)
         self.assertEqual(message['card']['parts'][0]['data']['title'], 'Swimming')
 
 

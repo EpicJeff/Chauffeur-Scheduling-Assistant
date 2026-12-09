@@ -1778,7 +1778,7 @@ sending or claiming, and never pass from_member/member_name for them.
                 tool_status = res.get("status", "ok") if isinstance(res, dict) else "?"
                 if isinstance(res, dict) and res.get('device_action'):
                     device_action = res['device_action']
-                    if func_name == 'open_on_phone' and res.get('card'):
+                    if func_name == 'open_on_phone' and res.get('card') and _is_admin_member(acting_member):
                         card = res['card']
                 if voice_actor and isinstance(res, dict) and res.get('card'):
                     card = res['card']
@@ -1819,7 +1819,8 @@ sending or claiming, and never pass from_member/member_name for them.
                              "so I did nothing. It needs a person, or a differently "
                              "worded step.")
         if (card is None and not ui_action and not device_action and source != 'voice'
-                and not at_panel and _may_show_card(acting_member)):
+                and not at_panel and _may_show_card(acting_member)
+                and agent_message != DEFAULT_AGENT_MESSAGE and not schedule_dirty and not control_held):
             from services import attached_cards
             card = attached_cards.from_results(executed_results, acting_member)
         return _finish({
