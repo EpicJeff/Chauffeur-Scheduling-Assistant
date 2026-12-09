@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import sys
@@ -63,12 +64,23 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(len(reason.splitlines()), 2)
 
     def test_refuses_repo_paths_before_any_io(self):
-        for flag in ('--out', '--token-file'):
-            args = ['--token-file', str(self.root / 'token.json'), '--no-shots']
-            args += [flag, str(live.REPO / 'forbidden-output')]
-            with patch.object(live, 'request_json', side_effect=AssertionError('network')), \
-                    contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(live.main(args), 2)
+        paths = [str(live.REPO / 'forbidden-output'),
+                 (live.REPO / 'forbidden-output').as_posix(),
+                 os.path.join('..', Path.cwd().name,
+                              os.path.relpath(live.REPO / 'forbidden-output', Path.cwd()))]
+        if os.name == 'nt':
+            paths.append(str(live.REPO).upper() + '/forbidden-output')
+        for path in paths:
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                live.outside_repo(path)
+            for flag in ('--out', '--token-file'):
+                args = ['--token-file', str(self.root / 'token.json'), '--no-shots', flag, path]
+                with self.subTest(flag=flag, path=path), \
+                        patch.object(live, 'request_json', side_effect=AssertionError('network')), \
+                        patch.object(Path, 'read_text', side_effect=AssertionError('read')), \
+                        patch.object(Path, 'write_text', side_effect=AssertionError('write')), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(live.main(args), 2)
 
     def fake_server(self):
         seen = []
@@ -113,6 +125,7 @@ class LiveTests(unittest.TestCase):
         self.assertTrue(all(r[0] == '/api/argyle/check' for r in seen))
         rows = json.loads((out / 'index.json').read_text())
         self.assertEqual([r['result'] for r in rows], ['pass', 'pass', 'error'])
+        self.assertTrue(all(not r['warnings'] for r in rows))
         for filename in ('index.json', 'index.md', 'index.html', 'today.json', 'echo.json', 'error.json'):
             data = (out / filename).read_text()
             self.assertNotIn('test-secret', data)
@@ -134,7 +147,7 @@ class LiveTests(unittest.TestCase):
 
     def test_capture_gate_blocks_writes_and_moves_auth_out_of_query(self):
         blocked = []
-        gate = live.CaptureGate('http://example.invalid/', 'test-secret',
+        gate = live.CaptureGate('HTTP://EXAMPLE.invalid:80/', 'test-secret',
             {'user': {'id': 'user'}, 'reply': {'id': 'reply'}}, blocked)
         class Request:
             def __init__(self, url, method='GET'):
@@ -150,10 +163,25 @@ class LiveTests(unittest.TestCase):
             route = Route('http://example.invalid/' + path, 'POST')
             gate(route)
             self.assertEqual(route.action[0], 'fulfill')
+        self.assertEqual(live.clean_base('HTTPS://EXAMPLE.invalid:443/app/'),
+                         'https://example.invalid/app/')
+        self.assertEqual(live.normalized_origin('http://EXAMPLE.invalid:8000/path'),
+                         'http://example.invalid:8000')
+        self.assertEqual(live.normalized_origin('https://[::1]:443/'), 'https://[::1]')
         route = Route('http://example.invalid/api/chores?member_token=test-secret', 'PATCH')
         gate(route)
         self.assertEqual(route.action[0], 'abort')
         self.assertEqual(blocked, [{'method': 'PATCH', 'path': '/api/chores'}])
+        for method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+            route = Route('https://other.invalid/api/channels/dm?private=query', method)
+            gate(route)
+            self.assertEqual(route.action[0], 'abort')
+            self.assertEqual(blocked[-1], {'method': method, 'path': '/api/channels/dm'})
+        for method in ('GET', 'HEAD', 'OPTIONS'):
+            route = Route('https://other.invalid/image', method)
+            gate(route)
+            self.assertEqual(route.action[0], 'continue')
+            self.assertNotIn('X-Member-Token', route.action[1]['headers'])
         for path in ('route_map?event_id=x', 'meal?date=today'):
             route = Route('http://example.invalid/api/argyle/' + path + '&member_token=test-secret')
             gate(route)
@@ -164,21 +192,38 @@ class LiveTests(unittest.TestCase):
         gate(route)
         self.assertEqual(route.action[0], 'abort')
 
-    def test_capture_orchestration_without_launching_browser(self):
+    @contextlib.contextmanager
+    def fake_browser(self):
         playwright = ModuleType('playwright.sync_api')
         playwright.sync_playwright = MagicMock()
         pw = playwright.sync_playwright.return_value.__enter__.return_value
         browser = pw.chromium.launch.return_value
-        context = browser.new_context.return_value.__enter__.return_value
-        page = context.new_page.return_value
-        demo = SimpleNamespace(navigate=MagicMock(), pull_argyle_reply=MagicMock(), _settle=MagicMock())
-        payload = {'reply': {'id': 'check-reply', 'body': 'Answer', 'card': None}}
-        row = {'id': 'plain', 'ask': 'A question', 'blocked_writes': []}
+        demo = SimpleNamespace(READY_TIMEOUT=12000, _wait_surface=MagicMock(),
+                               pull_argyle_reply=MagicMock(), _settle=MagicMock())
         with patch.dict(sys.modules, {'playwright.sync_api': playwright, 'tools.demo_capture': demo}), \
                 patch('tools.demo_capture', demo, create=True):
-            self.assertEqual(live.capture('http://example.invalid/',
-                {'member_id': 'test-parent', 'token': 'test-secret'}, row, payload, self.root), 'plain.png')
+            yield pw, browser, demo
+
+    def test_capture_orchestration_without_launching_browser(self):
+        payload = {'reply': {'id': 'check-reply', 'body': 'Answer', 'card': None}}
+        asks = [{'id': identifier, 'ask': 'A question', 'expect': {'no_card': True}}
+                for identifier in ('plain', 'second')]
+        with self.fake_browser() as (pw, browser, demo):
+            contexts = [MagicMock(), MagicMock()]
+            browser.new_context.side_effect = contexts
+            context, second = [c.__enter__.return_value for c in contexts]
+            page = context.new_page.return_value
+            page.locator.return_value.is_visible.return_value = False
+            second.new_page.return_value.locator.return_value.is_visible.return_value = True
+            with patch.object(live, 'request_json', return_value=payload), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                rows = live.run_checks('HTTP://EXAMPLE.invalid:80/',
+                    {'member_id': 'test-parent', 'token': 'test-secret'}, asks, self.root)
+        self.assertEqual([r['picture'] for r in rows], ['plain.png', 'second.png'])
         pw.chromium.launch.assert_called_once_with(channel='chrome')
+        self.assertEqual(browser.new_context.call_count, 2)
+        for c in contexts:
+            c.__exit__.assert_called_once()
         options = browser.new_context.call_args.kwargs
         self.assertEqual(options['viewport'], {'width': 390, 'height': 844})
         self.assertEqual(options['device_scale_factor'], 2)
@@ -192,13 +237,115 @@ class LiveTests(unittest.TestCase):
         for key in ('chauffeur_member_id', 'chauffeur_member_token', 'chauffeur_member_token_for',
                     'chauffeur_view', 'chauffeur_theme'):
             self.assertIn(key, script)
-        demo.navigate.assert_called_once()
-        self.assertEqual(demo.navigate.call_args.args[2:], ('argyle-home', 'app'))
-        demo.pull_argyle_reply.assert_called_once_with(page, gate.sample, force_reply=True)
-        self.assertEqual(page.wait_for_function.call_count, 2)
+        self.assertIn('http://example.invalid', script)
+        page.goto.assert_called_once_with('http://EXAMPLE.invalid:80/app',
+                                         wait_until='domcontentloaded', timeout=12000)
+        page.evaluate.assert_called_once_with('() => window.PwaHome && window.PwaHome.open()')
+        second.new_page.return_value.evaluate.assert_not_called()
+        self.assertEqual(demo._wait_surface.call_count, 2)
+        demo._wait_surface.assert_any_call(page, 'argyle-home')
+        demo.pull_argyle_reply.assert_any_call(page, gate.sample, force_reply=True)
+        self.assertEqual(page.wait_for_function.call_count, 3)
+        self.assertEqual(page.wait_for_function.call_args_list[1].args, (live.ANSWER_READY,))
+        self.assertEqual(page.wait_for_function.call_args_list[1].kwargs, {'arg': payload['reply']})
         page.screenshot.assert_called_once_with(path=str(self.root / 'plain.png'), full_page=False,
                                                 animations='disabled')
         browser.close.assert_called_once()
+
+    def test_browser_launch_failure_is_not_retried_per_ask(self):
+        asks = [{'id': identifier, 'ask': 'A question', 'expect': {}}
+                for identifier in ('first', 'second')]
+        with self.fake_browser() as (pw, browser, _):
+            pw.chromium.launch.side_effect = RuntimeError('unsafe-launch-detail')
+            with patch.object(live, 'request_json', return_value={'reply': {'body': 'Answer'}}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                rows = live.run_checks('http://example.invalid/',
+                    {'member_id': 'test-parent', 'token': 'test-secret'}, asks, self.root)
+        pw.chromium.launch.assert_called_once_with(channel='chrome')
+        browser.new_context.assert_not_called()
+        self.assertEqual([r['capture_stage'] for r in rows], ['navigate', 'navigate'])
+        self.assertTrue(all(r['result'] == 'error' and 'unsafe-launch-detail' not in r['reason']
+                            for r in rows))
+
+    def test_capture_failures_record_only_fixed_stages(self):
+        stages = ('navigate', 'open-home', 'ask', 'wait-answer', 'wait-images', 'screenshot')
+        for stage in stages:
+            with self.subTest(stage=stage), self.fake_browser() as (_, browser, demo):
+                page = browser.new_context.return_value.__enter__.return_value.new_page.return_value
+                failure = RuntimeError('unsafe-url?token=test-secret&private=detail')
+                if stage == 'navigate':
+                    page.goto.side_effect = failure
+                elif stage == 'open-home':
+                    demo._wait_surface.side_effect = failure
+                elif stage == 'ask':
+                    demo.pull_argyle_reply.side_effect = failure
+                elif stage in ('wait-answer', 'wait-images'):
+                    page.wait_for_function.side_effect = ([None, failure] if stage == 'wait-answer'
+                                                          else [None, None, failure])
+                else:
+                    page.screenshot.side_effect = failure
+                out = self.root / stage
+                with patch.object(live, 'request_json', return_value={'reply': {'body': 'Answer'}}), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    rows = live.run_checks('http://example.invalid/',
+                        {'member_id': 'test-parent', 'token': 'test-secret'},
+                        [{'id': 'plain', 'ask': 'A question', 'expect': {}}], out)
+                self.assertEqual(rows[0]['result'], 'error')
+                self.assertEqual(rows[0]['capture_stage'], stage)
+                self.assertIsNone(rows[0]['picture'])
+                self.assertEqual(rows[0]['reason'], str(live.CaptureError(stage)))
+                if stage == 'open-home':
+                    self.assertEqual(rows[0]['reason'], 'Argyle home did not open for this member')
+                for filename in ('index.json', 'index.md', 'index.html'):
+                    data = (out / filename).read_text()
+                    self.assertNotIn('unsafe-url', data)
+                    self.assertNotIn('test-secret', data)
+                    self.assertNotIn('private=detail', data)
+                browser.close.assert_called_once()
+
+    def test_blocked_writes_are_in_both_notes_columns(self):
+        row = {'id': 'plain', 'ask': 'A question', 'expect': {}, 'got': {}, 'result': 'pass',
+               'reason': '', 'picture': None, 'warnings': [], 'blocked_writes': [
+                   {'method': 'POST', 'path': '/api/usage'},
+                   {'method': 'PATCH', 'path': '/api/chores?private=query'}]}
+        live.write_indexes(self.root, [row])
+        for filename in ('index.md', 'index.html'):
+            data = (self.root / filename).read_text()
+            self.assertIn('Notes', data)
+            self.assertIn('Blocked write: POST /api/usage', data)
+            self.assertIn('Blocked write: PATCH /api/chores', data)
+            self.assertNotIn('private=query', data)
+
+    @unittest.skipUnless(os.environ.get('ARGYLE_LIVE_BROWSER_TEST') == '1',
+                         'Set ARGYLE_LIVE_BROWSER_TEST=1 for local DOM browser checks.')
+    def test_answer_wait_matches_visible_reply_in_local_browser(self):
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw, contextlib.ExitStack() as cleanup:
+            browser = pw.chromium.launch(channel='chrome')
+            cleanup.callback(browser.close)
+            page = browser.new_page()
+            page.set_content('''<div id="pwa-home" data-mode="answer">
+                <p class="ah-beat-text">Thinking…</p>
+                <div class="ah-bubble-body" hidden>Answer</div></div>''')
+            reply = {'body': 'Answer'}
+            self.assertFalse(page.evaluate(live.ANSWER_READY, reply))
+            page.locator('.ah-beat-text').evaluate(
+                '''el => el.textContent = "I can't reach Argyle right now. The chips still work."''')
+            self.assertFalse(page.evaluate(live.ANSWER_READY, reply))
+            for body in ('Thinking…', "I can't reach Argyle right now. The chips still work."):
+                page.locator('.ah-beat-text').evaluate('(el, text) => el.textContent = text', body)
+                self.assertFalse(page.evaluate(live.ANSWER_READY, {'body': body}))
+            page.locator('.ah-beat-text').evaluate('(el) => el.textContent = "Unrelated text"')
+            self.assertFalse(page.evaluate(live.ANSWER_READY, reply))
+            page.locator('.ah-bubble-body').evaluate('(el) => el.hidden = false')
+            self.assertTrue(page.evaluate(live.ANSWER_READY, reply))
+            long_body = 'This is a longer reply whose first forty characters identify the answer.'
+            page.locator('.ah-bubble-body').evaluate('(el, text) => el.textContent = text',
+                                                     long_body[:40] + ' (shown)')
+            self.assertTrue(page.evaluate(live.ANSWER_READY, {'body': long_body}))
+            self.assertFalse(page.evaluate(live.ANSWER_READY, {'body': ''}))
+            page.locator('#pwa-home').evaluate('(el) => el.dataset.mode = "greeting"')
+            self.assertFalse(page.evaluate(live.ANSWER_READY, {'body': long_body}))
 
     def test_compare_only_no_token_read_or_network(self):
         before, after = self.root / 'before', self.root / 'after'

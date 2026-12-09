@@ -6,6 +6,7 @@ otherwise the asks run first, followed by comparison. Exit 1 means a failed ask
 or capture, 2 means invalid arguments/setup. No live service is started here.
 """
 import argparse
+from contextlib import contextmanager, ExitStack
 from datetime import datetime
 import getpass
 import html
@@ -38,7 +39,18 @@ def clean_base(value):
     if (parts.scheme not in ('http', 'https') or not parts.netloc or
             parts.username or parts.password or parts.query or parts.fragment):
         raise ValueError('Base must be an HTTP(S) app URL without credentials, query or fragment.')
-    return value.rstrip('/') + '/'
+    origin = urlsplit(normalized_origin(value))
+    return urlunsplit((origin.scheme, origin.netloc, parts.path.rstrip('/') + '/', '', ''))
+
+
+def normalized_origin(value):
+    parts = urlsplit(value)
+    scheme, host, port = parts.scheme.lower(), parts.hostname.lower(), parts.port
+    if ':' in host:  # IPv6 hosts need brackets in an origin.
+        host = '[' + host + ']'
+    if port is not None and (scheme, port) not in (('http', 80), ('https', 443)):
+        host += ':' + str(port)
+    return scheme + '://' + host
 
 
 def validate_asks(rows):
@@ -162,20 +174,20 @@ class CaptureGate:
     """
     def __init__(self, base, token, sample, blocked):
         self.base, self.token, self.sample, self.blocked = base, token, sample, blocked
-        self.origin = urlsplit(base)[:2]
+        self.origin = normalized_origin(base)
         self.dm_path = urlsplit(urljoin(base, 'api/channels/dm')).path
         self.messages_path = urlsplit(urljoin(base, 'api/channels/live-check-dm/messages')).path
 
     def __call__(self, route):
         request = route.request
         parts = urlsplit(request.url)
-        live = parts[:2] == self.origin
+        live = normalized_origin(request.url) == self.origin
         if live and parts.path == self.dm_path:
             return route.fulfill(json={'id': 'live-check-dm'})
         if live and parts.path == self.messages_path:
             return route.fulfill(json=[self.sample['user'], self.sample['reply']]
                                  if request.method == 'GET' else self.sample['user'])
-        if live and request.method not in ('GET', 'HEAD', 'OPTIONS'):
+        if request.method not in ('GET', 'HEAD', 'OPTIONS'):
             self.blocked.append({'method': request.method, 'path': redact(parts.path, self.token)})
             return route.abort()
         original_query = parse_qsl(parts.query, keep_blank_values=True)
@@ -192,8 +204,42 @@ class CaptureGate:
         return route.continue_(url=url, headers=headers)
 
 
-def capture(base, identity, row, payload, out):
+class CaptureError(Exception):
+    def __init__(self, stage):
+        self.stage = stage
+        super().__init__('Argyle home did not open for this member' if stage == 'open-home'
+                         else f'Capture failed at {stage}; browser verification required.')
+
+
+@contextmanager
+def capture_browser():
     from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome')
+        try:
+            yield browser
+        finally:
+            browser.close()
+
+
+ANSWER_READY = '''s => {
+    const root = document.querySelector('#pwa-home');
+    if (!root || root.dataset.mode !== 'answer') return false;
+    if (s.card?.kind === 'app_card') return root.dataset.activeCard === s.card.card;
+    if (s.card?.kind === 'built_card') return root.dataset.activeCard === 'built_card';
+    if (s.device_action) return !!root.querySelector('.pwa-phone-action');
+    const body = String(s.body || '').trim();
+    return !!body && [...root.querySelectorAll('.ah-beat-text, .ah-bubble-body')].some(el => {
+        const text = el.textContent.trim();
+        return el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden'
+            && text !== 'Thinking…'
+            && text !== "I can't reach Argyle right now. The chips still work."
+            && (text === body || text.includes(body.slice(0, 40)));
+    });
+}'''
+
+
+def capture(base, identity, row, payload, out, browser):
     from tools import demo_capture as demo
 
     # prepare() freezes a demo household clock and installs demo credentials;
@@ -206,44 +252,49 @@ def capture(base, identity, row, payload, out):
               'user': {'id': 'live-check-user', 'sender_member_id': identity['member_id'], 'body': row['ask']},
               'reply': dict(payload['reply'], sender_member_id='argyle')}
     blocked = row['blocked_writes']
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chrome')
-        try:
-            with browser.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2,
-                    is_mobile=True, has_touch=True, color_scheme='light', service_workers='block') as context:
-                # Install before navigation/injection; fake DM writes never hit the network.
-                context.route('**/*', CaptureGate(base, identity['token'], sample, blocked))
-                origin = urlunsplit((*urlsplit(base)[:2], '', '', ''))
-                context.add_init_script('''if (location.origin === ''' + json.dumps(origin) + ''') {
-                    const settings = ''' + json.dumps(settings) + ''';
-                    for (const [k, v] of Object.entries(settings)) localStorage.setItem(k, v);
-                }''')
-                page = context.new_page()
-                page.set_default_timeout(30000)
-                page.set_default_navigation_timeout(30000)
-                class Served:
-                    def url(self, path):
-                        return urljoin(base, path)
-                demo.navigate(page, Served(), 'argyle-home', 'app')
-                demo.pull_argyle_reply(page, sample, force_reply=True)
-                page.wait_for_function('''s => {
-                    const root = document.querySelector('#pwa-home');
-                    if (!root || root.dataset.mode !== 'answer') return false;
-                    if (s.card?.kind === 'app_card') return root.dataset.activeCard === s.card.card;
-                    if (s.card?.kind === 'built_card') return root.dataset.activeCard === 'built_card';
-                    return s.device_action ? !!root.querySelector('.pwa-phone-action') : true;
-                }''', arg=payload['reply'])
-                page.wait_for_function('''() => {
-                    const host = document.querySelector('#pwa-home .ah-card-host');
-                    return (!host || host.hidden || host.children.length > 0)
-                        && [...document.querySelectorAll('#pwa-home img')].every(i => i.complete);
-                }''')
-                demo._settle(page)
-                filename = row['id'] + '.png'
-                page.screenshot(path=str(out / filename), full_page=False, animations='disabled')
-                return filename
-        finally:
-            browser.close()
+    stage = 'navigate'
+    try:
+        with browser.new_context(viewport={'width': 390, 'height': 844}, device_scale_factor=2,
+                is_mobile=True, has_touch=True, color_scheme='light', service_workers='block') as context:
+            # Install before navigation/injection; fake DM writes never hit the network.
+            context.route('**/*', CaptureGate(base, identity['token'], sample, blocked))
+            origin = normalized_origin(base)
+            context.add_init_script('''if (location.origin === ''' + json.dumps(origin) + ''') {
+                const settings = ''' + json.dumps(settings) + ''';
+                for (const [k, v] of Object.entries(settings)) localStorage.setItem(k, v);
+            }''')
+            page = context.new_page()
+            page.set_default_timeout(30000)
+            page.set_default_navigation_timeout(30000)
+            page.goto(urljoin(base, 'app'), wait_until='domcontentloaded', timeout=demo.READY_TIMEOUT)
+            stage = 'open-home'
+            # /app loads its member data asynchronously. Wait for that identity
+            # before opening home without changing the member's preference.
+            page.wait_for_function('''() => window.PwaHome
+                && typeof selectedMemberId !== 'undefined' && selectedMemberId
+                && typeof membersData !== 'undefined'
+                && membersData.some(m => m.id === selectedMemberId)''')
+            if not page.locator('#pwa-home').is_visible():
+                page.evaluate('() => window.PwaHome && window.PwaHome.open()')
+            demo._wait_surface(page, 'argyle-home')
+            stage = 'ask'
+            demo.pull_argyle_reply(page, sample, force_reply=True)
+            stage = 'wait-answer'
+            page.wait_for_function(ANSWER_READY, arg=payload['reply'])
+            stage = 'wait-images'
+            page.wait_for_function('''() => {
+                const host = document.querySelector('#pwa-home .ah-card-host');
+                return (!host || host.hidden || host.children.length > 0)
+                    && [...document.querySelectorAll('#pwa-home img')].every(i => i.complete);
+            }''')
+            demo._settle(page)
+            filename = row['id'] + '.png'
+            stage = 'screenshot'
+            page.screenshot(path=str(out / filename), full_page=False, animations='disabled')
+            return filename
+    except Exception:
+        # Never propagate browser exception text: it can contain URLs or tokens.
+        raise CaptureError(stage) from None
 
 
 def write_indexes(out, rows):
@@ -252,17 +303,19 @@ def write_indexes(out, rows):
         return json.dumps(value, ensure_ascii=False)
     def md(value):
         return str(value).replace('|', '\\|').replace('\n', '<br>')
-    lines = ['# Argyle live check', '', '| id / ask | expected | got | result / reason | picture |',
-             '| --- | --- | --- | --- | --- |']
+    lines = ['# Argyle live check', '', '| id / ask | expected | got | result / reason | Notes | picture |',
+             '| --- | --- | --- | --- | --- | --- |']
     body = []
     for row in rows:
         picture = row['picture']
         label = row['id'] + ': ' + row['ask']
         status = row['result'] + ('\n' + row['reason'] if row['reason'] else '')
+        notes = '\n'.join(row.get('warnings', []) + [
+            'Blocked write: ' + write['method'] + ' ' + urlsplit(write['path']).path
+            for write in row.get('blocked_writes', [])])
         lines.append('| ' + ' | '.join(md(v) for v in (label, packed(row['expect']), packed(row['got']),
-            status, f'![{row["id"]}]({picture})' if picture else '—')) + ' |')
-        fields = [label, packed(row['expect']), packed(row['got']), status,
-                  '\n'.join(row.get('warnings', []))]
+            status, notes, f'![{row["id"]}]({picture})' if picture else '—')) + ' |')
+        fields = [label, packed(row['expect']), packed(row['got']), status, notes]
         cells = ''.join('<td>' + html.escape(v) + '</td>' for v in fields)
         image = f'<img width="390" src="{html.escape(picture, quote=True)}" alt="{html.escape(row["id"])}">' if picture else '—'
         body.append('<tr>' + cells + '<td>' + image + '</td></tr>')
@@ -285,27 +338,35 @@ def html_page(title, body):
 def run_checks(base, identity, asks, out, no_shots=False):
     out.mkdir(parents=True, exist_ok=True)
     rows = []
-    for ask in asks:
-        payload = redact(request_json(base, 'api/argyle/check', {'ask': ask['ask']}, identity['token']), identity['token'])
-        write_json(out / (ask['id'] + '.json'), payload)
-        result, reason = score(payload, ask['expect'])
-        try:
-            got = summarize(payload)
-        except (TypeError, AttributeError):
-            got = summarize({})
-        row = dict(ask, got=got, result=result, reason=reason, picture=None, blocked_writes=[], warnings=[])
-        if payload.get('focus_key') is None:
-            row['warnings'].append('DM focus not reported; DM focus parity is unverified (not a scoring failure).')
-        if not no_shots and isinstance(payload.get('reply'), dict):
+    browser, browser_failed = None, False
+    with ExitStack() as stack:
+        for ask in asks:
+            payload = redact(request_json(base, 'api/argyle/check', {'ask': ask['ask']}, identity['token']), identity['token'])
+            write_json(out / (ask['id'] + '.json'), payload)
+            result, reason = score(payload, ask['expect'])
             try:
-                row['picture'] = capture(base, identity, row, payload, out)
-            except Exception:
-                # Playwright exceptions include request URLs and evaluated script arguments.
-                row['result'] = 'error'
-                row['reason'] = '\n'.join(filter(None, [reason, 'Capture failed; browser verification required.']))
-        row = redact(row, identity['token'])
-        rows.append(row)
-        print(f'{row["id"]}: {row["result"]}')
+                got = summarize(payload)
+            except (TypeError, AttributeError):
+                got = summarize({})
+            row = dict(ask, got=got, result=result, reason=reason, picture=None, blocked_writes=[], warnings=[])
+            if not no_shots and isinstance(payload.get('reply'), dict):
+                try:
+                    if browser is None:
+                        if browser_failed:
+                            raise CaptureError('navigate')
+                        # One attempt per run, even if Chrome cannot launch.
+                        browser_failed = True
+                        browser = stack.enter_context(capture_browser())
+                    row['picture'] = capture(base, identity, row, payload, out, browser)
+                except Exception as error:
+                    # Only our fixed stage labels may reach an output artifact.
+                    safe = error if isinstance(error, CaptureError) else CaptureError('navigate')
+                    row['result'] = 'error'
+                    row['capture_stage'] = safe.stage
+                    row['reason'] = '\n'.join(filter(None, [reason, str(safe)]))
+            row = redact(row, identity['token'])
+            rows.append(row)
+            print(f'{row["id"]}: {row["result"]}')
     write_indexes(out, rows)
     return rows
 
