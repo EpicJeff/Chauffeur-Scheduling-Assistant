@@ -1639,6 +1639,7 @@ html[data-audience="adult"] #pwa-home .ah-listen-hint {
   color: var(--pwa-msg-muted);
 }
 html[data-audience="adult"] #pwa-home .ah-bottom {
+  position: relative;
   flex-shrink: 0;
   width: 100%;
   max-width: 440px;
@@ -1679,11 +1680,16 @@ html[data-audience="adult"] #pwa-home .ah-inline-listen-send {
 html[data-audience="adult"] #pwa-home .ah-listen-send:disabled,
 html[data-audience="adult"] #pwa-home .ah-inline-listen-send:disabled { opacity: .45; cursor: default; }
 html[data-audience="adult"] #pwa-home .ah-inline-listen {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: calc(100% + 4px);
+  z-index: 15;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin: 0 16px 8px;
+  margin: 0;
   padding: 2px 6px 2px 16px;
   min-height: 48px;
   border-radius: var(--pwa-radius);
@@ -2519,6 +2525,10 @@ html[data-audience="adult"] #pwa-home .ah-sheet-body .ah-built-card {
   }
   html[data-audience="adult"] #pwa-home .ah-dock {
     padding: 0 14px;
+  }
+  html[data-audience="adult"] #pwa-home .ah-inline-listen {
+    left: 14px;
+    right: 14px;
   }
   html[data-audience="adult"] #pwa-home .ah-bottom {
     padding: 4px 0 calc(12px + env(safe-area-inset-bottom, 0px));

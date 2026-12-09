@@ -768,6 +768,23 @@ def run():
             voice_log = {'starts': 0, 'cancels': 0, 'runs': 0, 'speeches': 0}
             voice_wav = _silent_wav(120)
             replies[:] = []
+            held_speech = []
+
+            def _measure_answer_layout():
+                return page.evaluate("""() => {
+                    const rect = sel => {
+                        const el = document.querySelector(sel);
+                        if (!el) return null;
+                        const r = el.getBoundingClientRect();
+                        return {top: r.top, height: r.height};
+                    };
+                    return {
+                        card: rect('#pwa-home .ah-view-answer .ah-card-host'),
+                        chores: rect('#pwa-home .ah-card-host #chores-content'),
+                        beat: rect('#pwa-home .ah-beat-text'),
+                        asked: rect('#pwa-home .ah-asked-faint'),
+                    };
+                }""")
 
             def stub_voice(route):
                 url = route.request.url
@@ -798,7 +815,7 @@ def run():
                     })
                 elif url.endswith('/speech'):
                     voice_log['speeches'] += 1
-                    route.fulfill(status=200, content_type='audio/wav', body=voice_wav)
+                    held_speech.append(route)
                 elif url.endswith('/cancel'):
                     voice_log['cancels'] += 1
                     route.fulfill(json={'status': 'stopped'})
@@ -814,9 +831,35 @@ def run():
             )
             page.locator('#pwa-home .ah-listen-send').click()
 
-            # Wait for the card reply AND the automatic conversation-mode follow-up listen
+            # Wait for the card reply BEFORE the automatic conversation-mode follow-up listen starts
             page.wait_for_selector('#pwa-home[data-mode="answer"]', state='visible', timeout=10000)
             page.wait_for_selector('#pwa-home .ah-card-host #chores-content', state='visible', timeout=10000)
+            page.wait_for_function(
+                "() => (document.querySelector('#pwa-home .ah-beat-text')?.textContent || '').trim() === 'Here are your chores.'"
+                " && (document.querySelector('#pwa-home .ah-asked-faint')?.textContent || '').trim() === 'Show my chores'",
+                timeout=10000,
+            )
+            assert not page.locator('#pwa-home .ah-inline-listen').is_visible(), 'inline strip visible before continuation'
+
+            view_matrix = (
+                ({'width': 390, 'height': 844}, 'light'),
+                ({'width': 390, 'height': 844}, 'dark'),
+                ({'width': 360, 'height': 780}, 'light'),
+            )
+            before_rects = {}
+            for vp, theme in view_matrix:
+                page.set_viewport_size(vp)
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(120)
+                before_rects[(vp['width'], theme)] = _measure_answer_layout()
+
+            page.set_viewport_size({'width': 390, 'height': 844})
+            page.evaluate("applyTheme('light')")
+            page.wait_for_timeout(80)
+            assert held_speech, 'expected /speech request before continuation'
+            held_speech.pop(0).fulfill(status=200, content_type='audio/wav', body=voice_wav)
+
+            # Now wait for the automatic conversation-mode follow-up listen
             page.wait_for_function(
                 "window.ChauffeurPhoneVoice && window.ChauffeurPhoneVoice.state === 'listening'"
                 " && window.ChauffeurPhoneVoice.continuing === true",
@@ -833,7 +876,8 @@ def run():
                 b = page.locator(sel).bounding_box()
                 assert b and round(b['height']) >= 44 and round(b['width']) >= 44, (sel, b)
 
-            # Check contrast, overflow & stills across 390 light/dark and 360 light while listening
+            # Check contrast, overflow, positions & stills across 390 light/dark and 360 light while listening
+            during_rects = {}
             for vp, theme, sname in (
                 ({'width': 390, 'height': 844}, 'light', 'card-listening-390-light.png'),
                 ({'width': 390, 'height': 844}, 'dark', 'card-listening-390-dark.png'),
@@ -844,6 +888,7 @@ def run():
                 page.wait_for_timeout(120)
                 assert page.locator('#pwa-home .ah-card-host #chores-content').is_visible()
                 assert page.locator('#pwa-home .ah-inline-listen').is_visible()
+                during_rects[(vp['width'], theme)] = _measure_answer_layout()
                 assert_skin(page, '#pwa-home', f'card-stays-listening-{vp["width"]}-{theme}')
                 shot(card_stays_out, sname, page)
 
@@ -858,6 +903,7 @@ def run():
             assert page.locator('#pwa-home .ah-asked-faint').inner_text().strip() == 'Show my chores'
             assert voice_log['cancels'] >= 1, voice_log
 
+            after_rects = {}
             for vp, theme, sname in (
                 ({'width': 390, 'height': 844}, 'light', 'card-after-cancel-390-light.png'),
                 ({'width': 390, 'height': 844}, 'dark', 'card-after-cancel-390-dark.png'),
@@ -868,8 +914,33 @@ def run():
                 page.wait_for_timeout(120)
                 assert page.locator('#pwa-home .ah-card-host #chores-content').is_visible()
                 assert not page.locator('#pwa-home .ah-inline-listen').is_visible()
+                after_rects[(vp['width'], theme)] = _measure_answer_layout()
                 assert_skin(page, '#pwa-home', f'card-stays-after-cancel-{vp["width"]}-{theme}')
                 shot(card_stays_out, sname, page)
+
+            if card_stays_out:
+                print('  card-stays rects:', json.dumps({
+                    f'{w}-{t}': {
+                        'before': before_rects[(w, t)],
+                        'during': during_rects[(w, t)],
+                        'after': after_rects[(w, t)],
+                    }
+                    for vp, t in view_matrix for w in (vp['width'],)
+                }))
+
+            for vp, theme in view_matrix:
+                key = (vp['width'], theme)
+                for part in ('card', 'chores', 'beat', 'asked'):
+                    b_rect = before_rects[key][part]
+                    d_rect = during_rects[key][part]
+                    a_rect = after_rects[key][part]
+                    assert b_rect and d_rect and a_rect, (key, part, b_rect, d_rect, a_rect)
+                    for metric in ('top', 'height'):
+                        vals = (b_rect[metric], d_rect[metric], a_rect[metric])
+                        assert max(vals) - min(vals) <= 1.0, (
+                            f'{key} {part}.{metric} shifted across before/during/after: '
+                            f'before={vals[0]:.2f}, during={vals[1]:.2f}, after={vals[2]:.2f}'
+                        )
 
             # Hold-to-talk on the compact orb still opens the full listening view unchanged
             page.set_viewport_size({'width': 390, 'height': 844})
