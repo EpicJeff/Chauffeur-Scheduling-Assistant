@@ -107,6 +107,8 @@ def test_weekday_dates():
 
 
 def test_message_card():
+    assert app_cards.message_card('day', {'date': '2026-12-10', 'through': '2026-12-16'})['title'] == 'Your week'
+    assert app_cards.message_card('day', {'date': '2026-12-10', 'through': '2026-12-10'})['title'] == 'Your day'
     assert app_cards.message_card('plan_day', {'date': 'today'}) == {
         'kind': 'app_card', 'card': 'plan_day', 'params': {'date': 'today'}, 'title': 'Plan'}
     try:

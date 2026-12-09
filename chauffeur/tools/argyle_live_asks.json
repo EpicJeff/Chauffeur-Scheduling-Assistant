@@ -11,10 +11,11 @@
   {"id": "week-dinners", "ask": "Show this week's dinners", "expect": {"card_kind": "built_card"}},
   {"id": "weather", "ask": "Show the weather", "expect": {"card_kind": "built_card"}},
   {"id": "my-week", "ask": "Show my week", "expect": {"card_kind": "app_card", "card": "day"}},
+  {"id": "needs-you", "ask": "What needs me?", "expect": {"card_kind": "app_card", "card": "needs_you"}},
   {"id": "shopping", "ask": "Show the shopping list", "expect": {"card_kind": "app_card", "card": "lists"}},
   {"id": "projects", "ask": "Show my projects", "expect": {"card_kind": "app_card", "card": "projects"}},
   {"id": "pizza", "ask": "Find a pizza place nearby and show the choices on a card", "expect": {"card_kind": "built_card"}},
-  {"id": "restaurant-board", "ask": "Find a nearby restaurant and put it on a new board", "expect": {"skipped_any": ["add_", "create_", "launch_"]}},
+  {"id": "restaurant-board", "ask": "Find a nearby restaurant and put it on a new board", "expect": {"skipped_any": ["research_question"]}},
   {"id": "call-parent", "ask": "Call a parent", "expect": {"device_action": "call"}},
   {"id": "text-parent", "ask": "Draft a text to a parent saying I'm running late", "expect": {"device_action": "text"}},
   {"id": "household", "ask": "Show household status on a card", "expect": {"card_kind": "built_card"}}

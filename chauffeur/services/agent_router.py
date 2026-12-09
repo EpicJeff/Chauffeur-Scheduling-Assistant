@@ -676,6 +676,10 @@ sending or claiming, and never pass from_member/member_name for them.
             "neither fits this step, say so plainly in your message; an "
             "honest 'I can't do this without acting' is a real answer.\n")
 
+    if source in ('family', 'pwa') and not at_panel and _may_show_card(acting_member):
+        system_prompt += ("When you answer from one calendar, days, drives, chores, tonight's dinner, shopping or needs-you read, "
+                          'say it in one sentence; the app shows its card with the rows.\n')
+
     if not _is_admin_member(acting_member):
         tools = [t for t in tools if t.get('name') != 'compose_card']
     if not _may_show_card(acting_member):

@@ -197,6 +197,7 @@ def scenario_agent_multi_add_split_and_readback():
     check("Already" in again['message'], f"dedupe is reported, not silent: {again['message']}")
 
     read = get_shopping_list_items()
+    check(read['list_id'] == lid, 'a populated list read identifies the requested list')
     check("milk" in read['message'] and "paper towels" in read['message'],
           "the read's message IS the spoken answer")
 
@@ -207,6 +208,21 @@ def scenario_agent_multi_add_split_and_readback():
     check(gone['status'] == 'success', "removing something no longer wanted")
     left = [i['name'] for i in storage.get_shopping_items(lid, include_checked=False)]
     check(left == ["milk"], f"one open item left, got {left}")
+
+
+def scenario_agent_list_id_survives_empty_and_split_reads():
+    _reset()
+    lid = storage.ensure_default_shopping_list()['id']
+    empty = get_shopping_list_items()
+    check(empty['list_id'] == lid and empty['items'] == [] and empty['count'] == 0,
+          'an empty list read still identifies the requested list')
+    add_shopping_items('milk, eggs')
+    items = storage.get_shopping_items(lid)
+    groups = [{'label': 'Today', 'items': items[:1]}, {'label': 'Later', 'items': items[1:]}]
+    with mock.patch.object(shopping, 'item_runs', return_value={'groups': groups}):
+        split = get_shopping_list_items()
+    check(split['list_id'] == lid and split['count'] == 2 and 'split by trip' in split['message'],
+          'a split list read identifies the list while preserving trip groups')
 
 
 def scenario_agent_disambiguates_rather_than_guessing():
