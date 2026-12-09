@@ -197,6 +197,12 @@ def _places(args, result, viewer):
 
 def _household(args, result, viewer):
     rows = []
+    if result.get('statuses') == []:
+        day = date.fromisoformat(result.get('date') or '')
+        weekday = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[day.weekday()]
+        month = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')[day.month - 1]
+        label = 'Today' if day == date.today() else f'{weekday} {day.day} {month}'
+        rows.append({'label': _trim(label, 'label'), 'value': _trim('Normal day', 'value')})
     for status in _rows(result, 'statuses'):
         label = _trim(status.get('name'), 'label')
         member = _trim(status.get('member_name'), 'label')

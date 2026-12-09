@@ -1324,6 +1324,84 @@ w.currentDates=['2026-12-08','2026-12-09','2026-12-10'];
 """
 
 SUMMARY_REVIEW_CASES = {
+    'plan_empty_dates_reads_through_card_path': r"""
+w.selectedDriverId=null;w.isKeepingUpAdult=()=>false;w.currentView='messages';
+w.mydayOffset=0;w.activeDateIndex=0;w.pagedSchedule=null;
+d.getElementById('days-container').scrollTo=()=>{};
+for (const id of ['btn-prev-day','btn-next-day','current-day-label']) {const el=d.createElement('button');el.id=id;d.body.append(el);}
+w.updateHeaderDate=()=>{};w.mergeScheduleInto=(target,source)=>Object.assign(target,source);
+let reads=[], cardReads=0, empty=0;
+host.addEventListener('pwa-card-empty',()=>empty++);
+const ensure=w.pwaBriefEnsureDate;
+w.pwaBriefEnsureDate=(date,opts)=>{
+  assert.equal(opts.forCard,true);assert.equal(opts.cardHost,host);cardReads++;
+  return ensure(date,opts);
+};
+w.pwaBriefSelectDate=()=>{throw Error('card must not select Plan or My Day date');};
+w.buildTimeline=()=>{
+  assert.equal(w.currentView,'family');
+  w.currentDates=Array.from({length:w.globalDaysToShow},(_,i)=>{
+    const date=new Date(w.globalStartDate);date.setDate(date.getDate()+i);
+    return w.pwaLocalDay(date);
+  });
+};
+w.fetch=async url=>{
+  reads.push(String(url));await Promise.resolve();
+  const date=new URL(url,'http://localhost/').searchParams.get('start_date');
+  return {ok:true,json:async()=>({events:[{id:'drive',title:'Class',start:date+'T15:00:00',end:date+'T16:00:00',location:'Invented studio'}],
+    assignments:{drive:'driver'},initial_edges:{driver:{drive:{legs:[{depart:date+'T14:45:00',mins:15,from:'home',to:'event'}]}}}})};
+};
+for (const kind of ['summary','mount']) {
+  for (const date of ['2026-12-08','2026-12-09','2026-12-10','2026-12-22']) {
+    w.currentDates=[];delete w.globalStartDate;delete w.globalDaysToShow;
+    w.scheduleData={drivers:[{id:'driver',name:'Demo Driver'}],events:[],assignments:{},initial_edges:{}};
+    const before=reads.length, cardsBefore=cardReads;
+    const undo=w.PwaCards[kind]('plan_day',host,{date});
+    assert.equal(typeof undo,'function',kind+' with no dates must read');
+    assert(host.querySelector('[role="status"]'),'loading is visible during the read');
+    await settle();await settle();
+    assert.equal(reads.length,before+1,'cold card reads requested date, including today');
+    assert(reads[before].includes('start_date='+date));assert.equal(cardReads,cardsBefore+1);
+    assert(host.querySelector('.ah-drive-row'),host.textContent);assert.equal(empty,0);
+    assert.equal(w.mydayOffset,0);assert.equal(w.activeDateIndex,0);assert.equal(w.currentView,'messages');
+    undo();
+  }
+}
+// A successful empty read is a normal summary; a failed read falls back.
+w.currentDates=['2026-12-08'];w.globalStartDate=new Date('2026-12-08T00:00:00');w.globalDaysToShow=1;
+const anchor=w.globalStartDate;
+let missingUndo=w.PwaCards.mount('plan_day',host,{date:'2026-12-10'});await settle();await settle();
+assert(host.querySelector('.ah-drive-row'));assert.equal(w.currentDates[w.activeDateIndex],'2026-12-08');
+assert.equal(w.globalStartDate,anchor);assert.equal(w.mydayOffset,0);missingUndo();
+w.currentDates=[];w.fetch=async()=>({ok:true,json:async()=>({})});
+w.scheduleData={events:[]};
+let undo=w.PwaCards.summary('plan_day',host,{date:'today'});await settle();
+assert(host.textContent.includes('No drives scheduled.'));undo();
+w.currentDates=[];w.fetch=async()=>({ok:false});
+undo=w.PwaCards.summary('plan_day',host,{date:'today'});await settle();
+assert.equal(empty,1);undo();
+// The cap applies before any cold schedule read.
+w.currentDates=[];const before=reads.length;
+undo=w.PwaCards.mount('plan_day',host,{date:'2026-12-23'});await settle();
+assert.equal(empty,2);assert.equal(reads.length,before);undo();
+// An in-flight cold read cannot populate the schedule after its card ceases to be current.
+for (const cancel of ['owner','view','closed','detached']) {
+  w.currentDates=[];w.scheduleData={events:[]};w.currentView='messages';w.selectedMemberId='avery';
+  delete w.globalStartDate;delete w.globalDaysToShow;
+  let finish;w.fetch=()=>new Promise(resolve=>{finish=()=>resolve({ok:true,json:async()=>({events:[]})});});
+  undo=w.PwaCards.summary('plan_day',host,{date:'today'});await settle();
+  assert.equal(typeof finish,'function');
+  if (cancel==='owner') w.selectedMemberId='other';
+  if (cancel==='view') w.currentView='family';
+  if (cancel==='closed') undo();
+  if (cancel==='detached') host.remove();
+  finish();await settle();
+  assert.deepEqual([...w.currentDates],[]);assert.equal(w.globalStartDate,undefined);
+  assert.equal(w.globalDaysToShow,undefined);assert.equal(w.pwaBriefIsBuilding(),false);
+  assert.equal(empty,2,'cancelled cards must not request fallback');undo();
+  d.getElementById('pwa-home').append(host);
+}
+""",
     'hidden_myday_parent_card_surfaces': r"""
 const tab = d.createElement('button'); tab.id='tab-myday'; tab.style.display='none'; d.body.append(tab);
 w.pwaAllowed = view => view !== 'myday';

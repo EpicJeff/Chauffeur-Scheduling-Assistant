@@ -230,8 +230,25 @@ class AttachedCardTests(unittest.TestCase):
         self.assertEqual(result['statuses'], [{k: row[k] for k in (
             'name', 'member_name', 'emoji', 'need_label', 'note')}])
         self.assertIn('Quiet day', result['message'])
+        self.assertEqual(result['date'], '2026-12-10')
         with patch.object(status_protocols, 'active_statuses', return_value=[]):
-            self.assertEqual(tools.get_household_status('2026-12-10')['statuses'], [])
+            result = tools.get_household_status('2026-12-10')
+            self.assertEqual(result['statuses'], [])
+            self.assertEqual(result['date'], '2026-12-10')
+
+    def test_household_normal_day_card_uses_read_date(self):
+        from services import status_protocols
+        for day, label in ((datetime.date.today().isoformat(), 'Today'), ('2026-12-10', 'Thu 10 Dec')):
+            with self.subTest(day=day), patch.object(status_protocols, 'active_statuses', return_value=[]):
+                result = tools.get_household_status(day)
+                card = self.run_read(result, name='get_household_status', args={'target_date': 'tomorrow'})['card']
+                self.assertIsNotNone(card)
+                self.assertEqual(card['header']['title'], 'Household')
+                self.assertEqual(card['parts'], [{'type': 'facts', 'rows': [
+                    {'label': label, 'value': 'Normal day'}]}])
+        for result in ({'date': 'invalid', 'statuses': []}, {'date': '2026-12-10'},
+                       {'date': '2026-12-10', 'statuses': [{'name': 'Quiet day'}]}):
+            self.assertIsNone(self.run_read(result, name='get_household_status', args={})['card'])
 
     def test_app_read_map_through_router(self):
         cases = [
@@ -302,6 +319,10 @@ class AttachedCardTests(unittest.TestCase):
                 self.assertTrue(model.called)
                 for call in model.call_args_list:
                     self.assertEqual(sentence in call.args[2], expected)
+                    for nudge in (
+                            'Navigate / directions / take me to / drive to a place or event always ends with open_on_phone (target = matching event id, else address).',
+                            "Who's driving today? Use get_drive_digest and plan_day; drives and drivers belong on the Plan card."):
+                        self.assertEqual(nudge in call.args[2], expected)
                     self.assertNotIn('For list answers, say it in one sentence and let the card carry the rows.', call.args[2])
 
     def test_day_member_name_resolves_to_viewer_id(self):

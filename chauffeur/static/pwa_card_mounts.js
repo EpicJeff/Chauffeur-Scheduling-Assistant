@@ -536,12 +536,14 @@
         const isToday = date === todayStr();
         const owner = selectedMemberId, startView = currentView;
         const keepingUp = typeof isKeepingUpAdult === 'function' && isKeepingUpAdult();
-        const hasDates = typeof currentDates !== 'undefined' && Array.isArray(currentDates) && currentDates.length > 0;
+        const hasDates = typeof currentDates !== 'undefined' && Array.isArray(currentDates);
+        if (!hasDates) return null;
+        let restored = false;
         let result = null;
-        if (hasDates && !currentDates.includes(date)) {
+        if (!currentDates.includes(date)) {
             if (typeof pwaBriefEnsureDate !== 'function') return null;
             // Read the missing date without selecting it in Plan or My Day.
-            result = pwaBriefEnsureDate(date, {forCard:true, cardHost:host});
+            result = pwaBriefEnsureDate(date, {forCard:true, cardHost:host, isCurrent:() => !restored});
         }
 
         const wrap = document.createElement('section');
@@ -549,7 +551,6 @@
         wrap.dataset.date = date;
         host.append(wrap);
 
-        let restored = false;
         function findEventPrimary(eventId) {
             if (!eventId || typeof currentDates === 'undefined') return '';
             const idx = currentDates.indexOf(date);
@@ -651,7 +652,7 @@
             wrap.append(loading);
             const finish = () => {
                 if (restored || owner !== selectedMemberId || currentView !== startView || !host.isConnected) return;
-                if (hasDates && !currentDates.includes(date)) {
+                if (!currentDates.includes(date)) {
                     host.dispatchEvent(new CustomEvent('pwa-card-empty'));
                     return;
                 }
@@ -1144,8 +1145,11 @@
         mount(host, params) {
             if (!allowed('family') || typeof pwaRefreshPlan !== 'function'
                 || typeof pwaBriefSelectDate !== 'function' || typeof scheduleData === 'undefined'
-                || !scheduleData || typeof currentDates === 'undefined' || !currentDates.length) return null;
+                || !scheduleData || typeof currentDates === 'undefined') return null;
             const date = dateOf(params.date);
+            // A cold Plan card reads its date without selecting a day or view.
+            if (!currentDates.includes(date) && (!currentDates.length || (!selectedDriverId
+                && !(typeof isKeepingUpAdult === 'function' && isKeepingUpAdult())))) return summaryPlanDay(host, params);
             const reachable = currentDates.includes(date) || !!selectedDriverId
                 || (typeof isKeepingUpAdult === 'function' && isKeepingUpAdult());
             if (!reachable) return null;
