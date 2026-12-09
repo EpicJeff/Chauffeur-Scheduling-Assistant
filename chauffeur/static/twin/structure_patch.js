@@ -637,7 +637,9 @@ export function installPatchCover(surface, fresh, owners) {
     if (fresh.eaveAttachmentParts?.has(key)) surface.eaveAttachmentParts.set(key, fresh.eaveAttachmentParts.get(key));
     else surface.eaveAttachmentParts.delete(key);
   }
-  surface.eaveAttachments = [...surface.eaveAttachmentParts.values()].sort((a,b) => a.section - b.section);
+  surface.eaveAttachments = [...surface.eaveAttachmentParts.entries()]
+    .sort(([ka, a], [kb, b]) => a.section - b.section || (ka < kb ? -1 : ka > kb ? 1 : 0))
+    .map(([, v]) => v);
   // Envelope arrays are complete read context even in a scoped generation.
   for (const name of ['sections', 'positions', 'section', 'side', 'edge']) surface[name] = fresh[name];
 }

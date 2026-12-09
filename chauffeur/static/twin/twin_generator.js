@@ -31,7 +31,7 @@ import { allPorches } from './gutter_presence.js';
 export { allPorches } from './gutter_presence.js';
 import { solarZones, solarPoint, solarRect } from './twin_solar.js';
 import { groundAt, buildingBase, foundationShape } from './twin_ground.js';
-import { PORCH_SLAB_FT, POST_SLAB_FT, porchFoundation, porchOnGrade, porchSupportGeometry, porchPlinthGeometry, panelPrism } from './twin_porch_foundation.js';
+import { PORCH_SLAB_FT, POST_SLAB_FT, PORCH_BEAM_FT, porchFoundation, porchOnGrade, porchSupportGeometry, porchPlinthGeometry, panelPrism } from './twin_porch_foundation.js';
 import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
 import { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
@@ -45,7 +45,7 @@ import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
 import { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
-import { clipTrianglesOutsideSlabs, lowestRoofAbove } from './twin_roof.js';
+import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight } from './twin_roof.js';
 export { FT } from './twin_light_math.js';
 export { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
 export const PICK_LAYER = 31;
@@ -679,19 +679,6 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     }
   }
   const porchFireplacesList = porches.flatMap(p => p.fireplaces || []);
-  if (porchFireplacesList.some(f => f?.placement === 'bump_out')) {
-    const lotPoint = ([x, y]) => [pos[0] + x * Math.cos(angle) - y * Math.sin(angle), pos[1] + x * Math.sin(angle) + y * Math.cos(angle)];
-    for (const porch of porches) {
-      const room = b.rooms?.find(r => r.id === porch.id) || { ...porch, kind: 'porch' };
-      for (const rawFp of porch.fireplaces || []) {
-        if (rawFp?.placement !== 'bump_out') continue;
-        const frame = porchFireplaceFrame(b, room, rawFp);
-        if (!frame) continue;
-        const lot = frame.footprint.map(lotPoint);
-        flightBounds.push([0, 1].map(i => [Math.min(...lot.map(p => p[i])), Math.max(...lot.map(p => p[i]))]));
-      }
-    }
-  }
   const grade = terraces.filter(p => [bounds,...flightBounds].some(rect => [0, 1].every(i =>
     Math.max(...p.polygon.map(q => q[i])) + (p.blend ?? 6) >= rect[i][0] &&
     Math.min(...p.polygon.map(q => q[i])) - (p.blend ?? 6) <= rect[i][1])))
@@ -3593,6 +3580,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const room = porchRoom(po), foundation = porchFoundation(po.foundation), solid = foundation.type === 'solid';
       const floor = po.floor + (room?.floor_offset_ft || 0);
       const slabBottom = floor - (solid ? PORCH_SLAB_FT : POST_SLAB_FT);
+      const onGrade = porchOnGrade(plan, b, po, floor, base);
+      const framingBottom = solid || onGrade ? slabBottom : slabBottom - PORCH_BEAM_FT;
       const slot = (name, role) => material(() => materialSlot(foundation.materials[name], role, materialKit, tier, materials, mat));
       if (!room) {
         mesh(local[first.id], polygon(po.polygon, slabBottom, floor), mat('patio_concrete'));
@@ -3601,7 +3590,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           drawFlatCeiling(po, 'porch', porchId, porchLevel, po.floor ?? porchLevel.elevation, true);
         }
       }
-      if (solid || porchOnGrade(plan, b, po, floor, base)) {
+      if (solid || onGrade) {
         mesh(local[first.id], porchPlinthGeometry(plan, b, po, slabBottom, base),
           solid ? slot('solid', 'base') : mat('patio_concrete'), null, null,
           solid ? surfaceRef('base', null, foundation.materials.solid) : null, 'foundation');
@@ -4430,16 +4419,35 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               frame.face[0] + xVec.x * lx + zVec.x * lz,
               frame.face[1] - xVec.z * lx - zVec.z * lz,
             ];
-            const addFpBox = (bucket, x0, x1, y0, y1, z0, z1) => {
+            const addFpBox = (bucket, x0, x1, y0, y1, z0, z1, { skipBottom = false } = {}) => {
               const bw = x1 - x0, bh = y1 - y0, bd = z1 - z0;
               if (bw <= 1e-5 || bh <= 1e-5 || bd <= 1e-5) return;
-              const g = boxGeometry(bw, bh, bd).translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+              let g = boxGeometry(bw, bh, bd).translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
               const uv = g.attributes.uv, normal = g.attributes.normal;
               for (let i = 0; i < uv.count; i++) {
                 const nx = Math.abs(normal.getX(i)), ny = Math.abs(normal.getY(i));
                 if (nx > 0.5) uv.setXY(i, uv.getX(i) + z0, uv.getY(i) + y0);
                 else if (ny > 0.5) uv.setXY(i, uv.getX(i) + x0, uv.getY(i) + z0);
                 else uv.setXY(i, uv.getX(i) + x0, uv.getY(i) + y0);
+              }
+              if (skipBottom) {
+                const ni = g.index ? g.toNonIndexed() : g;
+                const p = ni.attributes.position, n = ni.attributes.normal, u = ni.attributes.uv;
+                const keepPos = [], keepNorm = [], keepUv = [];
+                for (let i = 0; i < p.count; i += 3) {
+                  if (n.getY(i) < -0.5) continue;
+                  for (let j = i; j < i + 3; j++) {
+                    keepPos.push(p.getX(j), p.getY(j), p.getZ(j));
+                    keepNorm.push(n.getX(j), n.getY(j), n.getZ(j));
+                    keepUv.push(u.getX(j), u.getY(j));
+                  }
+                }
+                if (ni !== g) ni.dispose();
+                g.dispose();
+                g = new THREE.BufferGeometry();
+                g.setAttribute('position', new THREE.Float32BufferAttribute(keepPos, 3));
+                g.setAttribute('normal', new THREE.Float32BufferAttribute(keepNorm, 3));
+                g.setAttribute('uv', new THREE.Float32BufferAttribute(keepUv, 2));
               }
               g.applyMatrix4(fpMatrix);
               bucket.push(g);
@@ -4513,17 +4521,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               return [dx * xVec.x - dy * xVec.z, dx * zVec.x - dy * zVec.z];
             };
 
-            // Bottom height: porch floor for inset, down to grade for bump-out.
-            let zBot = floor;
-            if (frame.placement === 'bump_out') {
-              const pts = [...frame.footprint];
-              for (let k = 0; k < 4; k++) {
-                const a = frame.footprint[k], c = frame.footprint[(k + 1) % 4];
-                pts.push([(a[0] + c[0]) / 2, (a[1] + c[1]) / 2]);
-              }
-              const grounds = pts.map(p => groundAt(plan, ...toWorldPlan(p)) - base);
-              zBot = Math.min(floor, ...grounds);
-            }
+            // Bottom height: porch floor for inset; cantilevered at porch floor framing bottom for bump-out.
+            const isBumpOut = frame.placement === 'bump_out';
+            const zBot = isBumpOut ? framingBottom : floor;
 
             // Partition the fireplace footprint at roof-plane/ridge/eave intersections
             // so ridges, valleys, slope breaks and eave edges are followed exactly
@@ -4633,28 +4633,67 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               const plane = fitCellPlane(poly);
               return { poly, plane, covered: !!plane };
             });
+            let shedRoofSpec = null;
             if (frame.placement === 'inset') {
               const fallbackZ = Number.isFinite(beamBottom) ? beamBottom : first.elevation + first.ceiling;
               cellItems = cellItems.map(item => item.covered ? item : { ...item, plane: { a: 0, b: 0, c: fallbackZ } });
               if (flatCeilingZ !== undefined) cellItems = capCellsAtZ(cellItems, flatCeilingZ);
             } else {
-              let minCoveredUnder = Infinity;
-              for (const item of cellItems) if (item.covered) {
-                for (const p of item.poly) minCoveredUnder = Math.min(minCoveredUnder, evalPlane(item.plane, p));
+              const hasUncovered = cellItems.some(item => !item.covered);
+              if (hasUncovered) {
+                const SHED_OVERHANG_FT = 0.5;
+                const SHED_TUCK_FT = 0.08;
+                const SHED_CLEAR_FT = 0.02;
+                const SHED_THICK_FT = FASCIA.depthFt;
+                let roofSec = null, bestSecZ = Infinity;
+                for (const lzProbe of [0.5, 0.05, -0.05]) {
+                  for (const lxProbe of [0, -halfW * 0.5, halfW * 0.5]) {
+                    const [px, py] = planPt(lxProbe, lzProbe);
+                    for (const s of allSections) {
+                      const z = sectionHeight(s, px, py);
+                      if (z !== null && z > floor + 1e-4 && z < bestSecZ) { bestSecZ = z; roofSec = s; }
+                    }
+                  }
+                  if (roofSec) break;
+                }
+                if (!roofSec) {
+                  roofSec = porchEdges.find(r => r.porch === po)?.section
+                    || allSections.find(s => s.rect && contains(po.polygon, [(s.rect[0] + s.rect[2]) / 2, (s.rect[1] + s.rect[3]) / 2]))
+                    || null;
+                }
+                const roofSecIndex = roofSec ? allSections.indexOf(roofSec) : -1;
+                const shedPitch = (roofSec && roofSec.kind !== 'flat' && (roofSec.pitch || 0) > 1e-4) ? roofSec.pitch : 4;
+                const shedSlope = shedPitch / 12;
+                const lxMin = -halfW - SHED_OVERHANG_FT, lxMax = halfW + SHED_OVERHANG_FT;
+                const lzLow = -D - SHED_OVERHANG_FT;
+                let lzEave = -D;
+                for (const item of cellItems) if (!item.covered) {
+                  for (const p of item.poly) if (p[1] > lzEave) lzEave = p[1];
+                }
+                lzEave = Math.min(0, lzEave);
+                const lzHigh = Math.min(0, lzEave + SHED_TUCK_FT);
+                let minFasciaBot = Infinity;
+                const lxSamples = [-halfW, 0, halfW];
+                for (let k = 0; k <= 16; k++) lxSamples.push(lxMin + (lxMax - lxMin) * (k / 16));
+                const lzSamples = [lzEave + 1e-3, lzHigh];
+                for (const lzS of lzSamples) {
+                  for (const lxS of lxSamples) {
+                    const [px, py] = planPt(lxS, lzS);
+                    const r = lowestRoofAbove(allSections, px, py, floor);
+                    if (r !== null && r !== undefined) {
+                      minFasciaBot = Math.min(minFasciaBot, r - FASCIA.depthFt);
+                    }
+                  }
+                }
+                if (!Number.isFinite(minFasciaBot)) {
+                  minFasciaBot = Number.isFinite(beamBottom) ? beamBottom : first.elevation + first.ceiling;
+                }
+                const zHighTop = minFasciaBot - SHED_CLEAR_FT;
+                const zLowTop = zHighTop - shedSlope * (lzHigh - lzLow);
+                const shedUnderPlane = { a: 0, b: shedSlope, c: (zHighTop - SHED_THICK_FT) - shedSlope * lzHigh };
+                cellItems = cellItems.map(item => item.covered ? item : { ...item, plane: shedUnderPlane });
+                shedRoofSpec = { roofSec, roofSecIndex, lxMin, lxMax, lzLow, lzHigh, zHighTop, zLowTop, thick: SHED_THICK_FT };
               }
-              let eaveZ;
-              if (Number.isFinite(minCoveredUnder)) {
-                eaveZ = flatCeilingZ !== undefined ? Math.min(flatCeilingZ, minCoveredUnder) : minCoveredUnder;
-              } else {
-                const wallUnders = [-halfW, 0, halfW].map(lx => roofUnderAt(lx, 1e-3)).filter(u => u != null);
-                const minWall = wallUnders.length ? Math.min(...wallUnders) : Infinity;
-                if (flatCeilingZ !== undefined) eaveZ = Math.min(flatCeilingZ, minWall);
-                else if (Number.isFinite(minWall)) eaveZ = minWall;
-                else if (Number.isFinite(beamBottom)) eaveZ = beamBottom;
-                else eaveZ = first.elevation + first.ceiling;
-              }
-              cellItems = cellItems.map(item => item.covered ? item : { ...item, plane: { a: 0, b: 0, c: eaveZ } });
-              if (flatCeilingZ !== undefined) cellItems = capCellsAtZ(cellItems, flatCeilingZ);
             }
 
             let minTop = Infinity, maxTop = -Infinity;
@@ -4676,16 +4715,18 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
 
             const surroundParts = [], upperParts = [], fireboxParts = [], mantelParts = [], hearthParts = [];
             if (!hasFirebox) {
-              addFpBox(surroundParts, -halfW, halfW, zBot, surroundTop, -D, 0);
+              addFpBox(surroundParts, -halfW, halfW, zBot, surroundTop, -D, 0, { skipBottom: isBumpOut });
             } else {
-              if (fbBot > zBot + 1e-4) addFpBox(surroundParts, -halfW, halfW, zBot, fbBot, -D, 0);
-              addFpBox(surroundParts, -halfW, -fbW / 2, fbBot, fbTop, -D, 0);
-              addFpBox(surroundParts, fbW / 2, halfW, fbBot, fbTop, -D, 0);
+              const hasBaseBand = fbBot > zBot + 1e-4;
+              if (hasBaseBand) addFpBox(surroundParts, -halfW, halfW, zBot, fbBot, -D, 0, { skipBottom: isBumpOut });
+              const skipAtFbBot = isBumpOut && !hasBaseBand;
+              addFpBox(surroundParts, -halfW, -fbW / 2, fbBot, fbTop, -D, 0, { skipBottom: skipAtFbBot });
+              addFpBox(surroundParts, fbW / 2, halfW, fbBot, fbTop, -D, 0, { skipBottom: skipAtFbBot });
               if (parsed.model) {
-                addFpBox(surroundParts, -fbW / 2, fbW / 2, fbBot, fbTop, -D, -fbD);
+                addFpBox(surroundParts, -fbW / 2, fbW / 2, fbBot, fbTop, -D, -fbD, { skipBottom: skipAtFbBot });
               } else {
                 const backFront = Math.max(-D + 0.01, -fbD - 0.01);
-                addFpBox(surroundParts, -fbW / 2, fbW / 2, fbBot, fbTop, -D, backFront);
+                addFpBox(surroundParts, -fbW / 2, fbW / 2, fbBot, fbTop, -D, backFront, { skipBottom: skipAtFbBot });
                 // Plain near-black firebox back (+Z facing into porch) and floor (+Y facing up).
                 addFpQuad(
                   fireboxParts,
@@ -4702,6 +4743,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 );
               }
               if (surroundTop > fbTop + 1e-4) addFpBox(surroundParts, -halfW, halfW, fbTop, surroundTop, -D, 0);
+            }
+            if (isBumpOut) {
+              // Close the cantilevered underside at framingBottom with a downward-facing soffit in upper material.
+              addFpQuad(
+                upperParts,
+                [-halfW, zBot, -D], [halfW, zBot, -D],
+                [halfW, zBot, 0], [-halfW, zBot, 0],
+                [0, 0], [W, 0], [W, D], [0, D],
+              );
             }
 
             // Upper wall (and any sloped surround extension) above surroundTop up to partitioned roof cells.
@@ -4782,6 +4832,39 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             if (fireboxParts.length) emitFp(fireboxParts, fireboxMat, null, 'porch-fireplace-firebox');
             if (mantelParts.length) emitFp(mantelParts, mantelMat, mantelRef, 'porch-fireplace-mantel');
             if (hearthParts.length) emitFp(hearthParts, hearthMat, hearthRef, 'porch-fireplace-hearth');
+
+            if (shedRoofSpec) {
+              const { roofSec: rs, roofSecIndex, lxMin, lxMax, lzLow, lzHigh, zHighTop, zLowTop, thick } = shedRoofSpec;
+              const pLL = planPt(lxMin, lzLow), pRL = planPt(lxMax, lzLow);
+              const pRH = planPt(lxMax, lzHigh), pLH = planPt(lxMin, lzHigh);
+              const tLL = [...pLL, zLowTop], tRL = [...pRL, zLowTop], tRH = [...pRH, zHighTop], tLH = [...pLH, zHighTop];
+              const bLL = [...pLL, zLowTop - thick], bRL = [...pRL, zLowTop - thick], bRH = [...pRH, zHighTop - thick], bLH = [...pLH, zHighTop - thick];
+              const topPos = [], soffitPos = [], fasciaPos = [];
+              quad(topPos, tLL, tLH, tRH, tRL);
+              quad(soffitPos, bLL, bRL, bRH, bLH);
+              quad(fasciaPos, bLL, tLL, tRL, bRL);
+              quad(fasciaPos, bLH, tLH, tLL, bLL);
+              quad(fasciaPos, bRL, tRL, tRH, bRH);
+              quad(fasciaPos, bRH, tRH, tLH, bLH);
+              const rRef = rs ? roofRef(rs) : surfaceRef('roof', first);
+              const rMat = rs ? mat('roof', roofLevel(rs), rRef) : mat('roof', first);
+              const fRef = rs ? kindRef('fascia', rs) : kindRef('fascia', po);
+              const fMat = rs ? kindMat('fascia', rs) : kindMat('fascia', po);
+              const sRef = rs ? kindRef('soffit', rs) : kindRef('soffit', po);
+              const sMat = rs ? kindMat('soffit', rs) : kindMat('soffit', po);
+              const shedTop = tagPart(mesh(local.roof, roofGeometry(topPos), rMat, null, null, rRef, 'porch-fireplace-roof'), 'fireplace');
+              if (shedTop) {
+                shedTop.userData.bakePart = 'porch-fireplace-roof';
+                if (roofSecIndex >= 0) {
+                  shedTop.userData.eaveAttachment = roofSecIndex;
+                  shedTop.userData.eaveAttachmentKey = `${b.id}:${ref}`;
+                }
+              }
+              const shedSoffit = tagPart(mesh(local.roof, roofGeometry(soffitPos), sMat, null, null, sRef, 'porch-fireplace-roof-soffit'), 'fireplace');
+              if (shedSoffit) shedSoffit.userData.bakePart = 'porch-fireplace-roof-soffit';
+              const shedFascia = tagPart(mesh(local.roof, roofGeometry(fasciaPos, true), fMat, null, null, fRef, 'porch-fireplace-roof-fascia'), 'fireplace');
+              if (shedFascia) shedFascia.userData.bakePart = 'porch-fireplace-roof-fascia';
+            }
 
             if (parsed.model && hasFirebox) {
               const fpGroup = local[first.id];
@@ -5292,7 +5375,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if (!o.isMesh || o.userData.ghost || o.userData.surfaceKind === 'gutter' || !o.geometry?.attributes.position) return;
       // A standalone porch's first piece can now be a roof-domain beam, which
       // places its generic pick box here too. Only its actual surfaces cover.
-      if (o.layers.isEnabled(PICK_LAYER) && o.userData.kind === 'porch') return;
+      if (o.layers.isEnabled(PICK_LAYER) && (o.userData.kind === 'porch' || o.userData.kind === 'porch_fireplace')) return;
       const p = o.userData.coverPositions ? new THREE.BufferAttribute(o.userData.coverPositions, 3) : o.geometry.attributes.position;
       const index = o.userData.coverPositions ? null : o.geometry.index;
       // Stay in building-local feet. Updating parent world matrices here
@@ -5322,8 +5405,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       capture(o, positions);
       if(Number.isInteger(o.userData.eaveAttachment)){
         const section=o.userData.eaveAttachment;
-        if(!attachments.has(section))attachments.set(section,[]);
-        capture(o, attachments.get(section));
+        const secObj=roofSurfaces.get(b.id)?.sections?.[section];
+        const attKey=o.userData.eaveAttachmentKey || (secObj ? `${b.id}:${secObj.id}` : `${b.id}:${o.userData.pieceId}`);
+        if(!attachments.has(attKey))attachments.set(attKey,{section,positions:[]});
+        capture(o, attachments.get(attKey).positions);
       }
     });
     for (const group of Object.values(groups.levels)) if (group.userData.buildingId === b.id)
@@ -5358,8 +5443,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (next) surface.slabPositions=next;
         return true;
       },
-      eaveAttachmentParts:new Map([...attachments].map(([section,positions])=>[`${b.id}:${roofSurfaces.get(b.id).sections[section].id}`,{section,positions}])),
-      eaveAttachments:[...attachments].map(([section,positions])=>({section,positions}))});
+      eaveAttachmentParts:new Map([...attachments].map(([k,v])=>[k,v])),
+      eaveAttachments:[...attachments.entries()].sort(([ka,a],[kb,b])=>a.section-b.section||(ka<kb?-1:ka>kb?1:0)).map(([,v])=>v)});
   }
   for (const g of mergeGroups) {
     yield 'batch';

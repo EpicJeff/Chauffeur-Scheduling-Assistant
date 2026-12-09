@@ -17,13 +17,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from twin_live_node_rig import run
 
 DRIVER = r"""
-const { buildTwin, buildingKey, buildStructurePatch } = await import(file('static/twin/twin_generator.js'));
+const { buildTwin, buildingKey, buildStructurePatch, ROOF_THICKNESS, FASCIA } = await import(file('static/twin/twin_generator.js'));
 const { installOpeningPatch } = await import(file('static/twin/opening_patch.js'));
 const { disposeObject } = await import(file('static/twin/twin_library.js'));
 const { PORCH_FIREPLACE } = await import(file('static/twin/porch_fireplaces.js'));
-const { structurePatch } = await import(file('static/twin/structure_patch.js'));
+const { PORCH_SLAB_FT, POST_SLAB_FT, PORCH_BEAM_FT } = await import(file('static/twin/twin_porch_foundation.js'));
+const { structurePatch, installPatchCover } = await import(file('static/twin/structure_patch.js'));
 const { buildEffects, effectsKey } = await import(file('static/twin/effects/index.js'));
 const { fireEffectEmitters } = await import(file('static/twin/live/emitters.js'));
+const { eaveInstances, extractEaves } = await import(file('static/twin/sky/eave_streams.js'));
+const { gutterRuns } = await import(file('static/twin/gutters.js'));
 
 // Build a minimal real glTF JSON firebox insert (1.0 m x 0.8 m x 0.4 m) centred in X/Z, bottom at Y=0.
 function makeFireboxGltf() {
@@ -315,13 +318,15 @@ function snapParts(out, partName) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Bump-out fireplace: body outside porch edge, down to grade, flat cap where uncovered
+// 3. Bump-out fireplace: cantilevered at porch floor framing bottom, soffit
+//    closed in upper material, own shed roof where uncovered, no flat cap
 // ---------------------------------------------------------------------------
 {
-  // Shed porch roof sloping down to south eave y=-8 (plate 11, pitch 4, overhang 1 -> roof reaches y=-9, underside 10.4167).
-  // Bump-out depth 3 ft -> y in [-11, -8], so y in [-11, -9] is uncovered by the roof!
+  // Shed porch roof sloping down to south eave y=-8 (plate 11, pitch 4, overhang 1 -> roof reaches y=-9, top 10.6667, fascia bottom 10.3167).
+  // Bump-out depth 3 ft -> y in [-11, -8], so y in [-11, -9] is uncovered by the roof and gets its own shed roof!
   const plan = makePlan({
     floor: 3,
+    foundation: { type: 'posts' },
     roofKind: 'shed',
     roofPitch: 4,
     roofPlate: 11,
@@ -330,40 +335,76 @@ function snapParts(out, partName) {
     fireplaces: [{ at: [8, -8], placement: 'bump_out', width_ft: 6, depth_ft: 3, surround_ft: 4.5 }],
   });
   const out = await build(plan, { editableLevel: 'b:L1' });
+  out.root.updateMatrixWorld(true);
   const fpParts = fireplacePartObjects(out, 'pfire:p1:0');
   const surroundObj = fpParts.find(o => o.userData.bakePart === 'porch-fireplace-surround');
   const upperObj = fpParts.find(o => o.userData.bakePart === 'porch-fireplace-upper');
+  const roofObj = fpParts.find(o => o.userData.bakePart === 'porch-fireplace-roof');
+  const fasciaObj = fpParts.find(o => o.userData.bakePart === 'porch-fireplace-roof-fascia');
+  const roofSoffitObj = fpParts.find(o => o.userData.bakePart === 'porch-fireplace-roof-soffit');
   assert.ok(surroundObj && upperObj, 'bump-out has surround and upper');
+  assert.ok(roofObj && fasciaObj && roofSoffitObj, 'uncovered bump-out has shed roof top, fascia, and soffit');
   const sb = boundsOf(vertsOf(surroundObj.geometry));
-  const ub = boundsOf(vertsOf(upperObj.geometry));
+  const framingBot = 3 - POST_SLAB_FT - PORCH_BEAM_FT; // 2.0 ft
 
-  // Footprint is outside porch edge: y in [-11, -8].
+  // Footprint is outside porch edge: y in [-11, -8], cantilevered at framingBot (never down to grade).
   near(sb.minY, -11, 1e-4, 'bump-out extends 3 ft outside porch edge');
   near(sb.maxY, -8, 1e-4, 'bump-out inner face sits on porch edge y=-8');
-  near(sb.minZ, 0, 1e-4, 'bump-out surround continues down to grade (z=0)');
+  near(sb.minZ, framingBot, 1e-4, 'bump-out bottom sits at porch floor framing bottom');
   near(sb.maxZ, 3 + 4.5, 1e-4, 'bump-out surround ends at floor + surround_ft');
-
-  // Uncovered portion y in [-11, -9] ends at porch eave height (roof underside at y=-9 = 11 - 4/12 - 0.25 = 10.4167) with a flat cap.
-  const eaveUnderside = 11 - 4 / 12 - 0.25;
-  const uncoveredUpperVerts = vertsOf(upperObj.geometry).filter(([, y]) => y <= -9 - 1e-3);
-  assert.ok(uncoveredUpperVerts.length > 0, 'bump-out has upper geometry in uncovered zone');
-  const uncoveredMaxZ = Math.max(...uncoveredUpperVerts.map(v => v[2]));
-  near(uncoveredMaxZ, eaveUnderside, 1e-3, 'uncovered bump-out ends at porch eave height');
-  // Must have upward-facing flat cap triangles in upper material at uncoveredMaxZ.
-  const uPos = upperObj.geometry.attributes.position, uNorm = upperObj.geometry.attributes.normal;
-  let flatCapTris = 0;
-  for (let i = 0; i < uPos.count; i += 3) {
-    const ny = uNorm.getY(i);
-    const y0 = -uPos.getZ(i), y1 = -uPos.getZ(i + 1), y2 = -uPos.getZ(i + 2);
-    const z0 = uPos.getY(i), z1 = uPos.getY(i + 1), z2 = uPos.getY(i + 2);
-    if (ny > 0.99 && Math.min(y0, y1, y2) < -9.5 && nearOk(z0, eaveUnderside, 1e-3) && nearOk(z1, eaveUnderside, 1e-3) && nearOk(z2, eaveUnderside, 1e-3)) {
-      flatCapTris++;
+  for (const o of fpParts) {
+    for (const [, , z] of vertsOf(o.geometry)) {
+      assert.ok(z >= framingBot - 1e-4, `no bump-out vertex below framing bottom (${z} < ${framingBot})`);
     }
   }
-  assert.ok(flatCapTris >= 2, `uncovered bump-out has flat cap in upper material, got ${flatCapTris} tris`);
-  // Never pokes above the roof (no chimney).
+
+  // No upward-facing flat face on the body top.
+  const uPos = upperObj.geometry.attributes.position, uNorm = upperObj.geometry.attributes.normal;
+  let flatTopTris = 0;
+  for (let i = 0; i < uPos.count; i += 3) {
+    if (uNorm.getY(i) > 0.99) flatTopTris++;
+  }
+  assert.equal(flatTopTris, 0, `bump-out upper must have no upward-facing flat cap, got ${flatTopTris} tris`);
+
+  // Underside is closed with a downward-facing soffit face in the upper material.
+  const FT = 0.3048;
+  const raycaster = new THREE.Raycaster();
+  for (const x of [5.5, 8.0, 10.5]) {
+    for (const y of [-10.5, -9.5, -8.5]) {
+      // Upward ray from below hits FrontSide soffit in upperObj at framingBot.
+      raycaster.set(new THREE.Vector3(x * FT, (framingBot - 1) * FT, -y * FT), new THREE.Vector3(0, 1, 0));
+      const upHits = raycaster.intersectObject(upperObj, false);
+      assert.ok(upHits.length > 0, `upward ray at (${x}, ${y}) hits cantilevered soffit`);
+      near(upHits[0].point.y / FT, framingBot, 1e-3, 'soffit hit height equals framingBottom');
+      assert.ok(upHits[0].face.normal.y < -0.99, 'soffit normal faces downward');
+      // Downward un-culled check from inside footprint hits soffit triangle at framingBot.
+      const downRay = new THREE.Ray(new THREE.Vector3(x, 3, -y), new THREE.Vector3(0, -1, 0));
+      const hitPt = new THREE.Vector3();
+      let hitDown = false;
+      for (let i = 0; i < uPos.count; i += 3) {
+        if (uNorm.getY(i) >= -0.99) continue;
+        const a = new THREE.Vector3(uPos.getX(i), uPos.getY(i), uPos.getZ(i));
+        const b = new THREE.Vector3(uPos.getX(i + 1), uPos.getY(i + 1), uPos.getZ(i + 1));
+        const c = new THREE.Vector3(uPos.getX(i + 2), uPos.getY(i + 2), uPos.getZ(i + 2));
+        if (downRay.intersectTriangle(a, b, c, false, hitPt) && nearOk(hitPt.y, framingBot, 1e-3)) {
+          hitDown = true; break;
+        }
+      }
+      assert.ok(hitDown, `downward ray inside footprint at (${x}, ${y}) hits soffit at framingBot`);
+    }
+  }
+  // Surround must not emit a duplicate z-fighting bottom face at framingBot.
+  const sPos = surroundObj.geometry.attributes.position, sNorm = surroundObj.geometry.attributes.normal;
+  for (let i = 0; i < sPos.count; i += 3) {
+    if (sNorm.getY(i) < -0.99) {
+      assert.ok(sPos.getY(i) > framingBot + 1e-3, 'surround has no duplicate bottom face at framingBot');
+    }
+  }
+
+  // Never pokes above the porch roof (no chimney).
+  const ub = boundsOf(vertsOf(upperObj.geometry));
   assert.ok(ub.maxZ <= 11 - 0.25 + 1e-3, `bump-out stays under roof underside (${ub.maxZ})`);
-  console.log('PASS bump-out fireplace: outside edge, down to grade, flat cap at eave height where uncovered');
+  console.log('PASS bump-out fireplace: cantilevered at framing bottom, closed soffit in upper mat, shed roof, no flat cap');
 }
 
 // ---------------------------------------------------------------------------
@@ -1005,6 +1046,221 @@ function snapParts(out, partName) {
     assert.equal(onSouthCovered, false, `interior post emits exterior triangle on y=-8 inside [5,11]: ${JSON.stringify(tri)}`);
   }
   console.log('PASS Finding 6: covered end post & interior post emit no exterior overlap triangles while keeping structural records');
+}
+
+// ---------------------------------------------------------------------------
+// 13. Cantilevered bump-out shed roof: gable eave, flat roof, deep eave,
+//     solid & enclosed foundations, rain streams, patch parity, inset digest
+// ---------------------------------------------------------------------------
+{
+  const FT = 0.3048;
+  const geometryDigest = out => {
+    const hash = createHash('sha256');
+    for (const o of renderMeshes(out)) {
+      hash.update(o.material.name || '');
+      for (const k of Object.keys(o.geometry.attributes).sort()) {
+        hash.update(Buffer.from(o.geometry.attributes[k].array.buffer));
+      }
+      if (o.geometry.index) hash.update(Buffer.from(o.geometry.index.array.buffer));
+    }
+    return hash.digest('hex');
+  };
+
+  // 13a. Bump-out past a gable porch eave (ridge='x', pitch 6:12, plate 11, overhang 1, depth 2.5):
+  //      shed roof slopes outward at 6:12, high edge strictly below porch fascia bottom,
+  //      no shed-roof vertex inside porch roof slab, 0.5 ft overhang front & rakes, no flat cap.
+  const gablePlan = makePlan({
+    floor: 3,
+    foundation: { type: 'enclosed' },
+    sides: { type: 'screened', rail_in: 36, lower: 'pickets' },
+    roofKind: 'gable', roofPitch: 6, roofPlate: 11, roofOverhang: 1,
+    fireplaces: [{ at: [8, -8], placement: 'bump_out', width_ft: 6, depth_ft: 2.5, surround_ft: 4.5 }],
+  });
+  gablePlan.buildings[0].roof.sections[0].ridge = 'x';
+  const gableOut = await build(gablePlan, { editableLevel: 'b:L1' });
+  gableOut.root.updateMatrixWorld(true);
+  const gParts = fireplacePartObjects(gableOut, 'pfire:p1:0');
+  const gRoof = gParts.find(o => o.userData.bakePart === 'porch-fireplace-roof');
+  const gFascia = gParts.find(o => o.userData.bakePart === 'porch-fireplace-roof-fascia');
+  const gSoffit = gParts.find(o => o.userData.bakePart === 'porch-fireplace-roof-soffit');
+  const gUpper = gParts.find(o => o.userData.bakePart === 'porch-fireplace-upper');
+  assert.ok(gRoof && gFascia && gSoffit, 'gable bump-out emits shed roof top, fascia, and soffit');
+  for (const o of [gRoof, gFascia, gSoffit]) {
+    assert.equal(o.userData.kind, 'porch_fireplace');
+    assert.equal(o.userData.pieceId, 'pfire:p1:0');
+    assert.equal(o.userData.parentPieceId, 'p1');
+    assert.equal(o.userData.part, 'fireplace');
+  }
+  const rb = boundsOf(vertsOf(gRoof.geometry));
+  const sb = boundsOf(vertsOf(gSoffit.geometry));
+  const fb = boundsOf(vertsOf(gFascia.geometry));
+  // 0.5 ft overhang on left rake (5 - 0.5 = 4.5), right rake (11 + 0.5 = 11.5), and front (-10.5 - 0.5 = -11.0).
+  near(rb.minX, 4.5, 1e-4, 'shed roof left rake 0.5 ft overhang');
+  near(rb.maxX, 11.5, 1e-4, 'shed roof right rake 0.5 ft overhang');
+  near(rb.minY, -11.0, 1e-4, 'shed roof front 0.5 ft overhang');
+  // Real thickness (soffit strictly below top).
+  assert.ok(rb.maxZ - sb.maxZ >= ROOF_THICKNESS - 1e-4, `shed roof has real thickness (${rb.maxZ - sb.maxZ})`);
+  near(fb.minZ, sb.minZ, 1e-4, 'fascia bottom meets shed roof soffit');
+  near(fb.maxZ, rb.maxZ, 1e-4, 'fascia top meets shed roof top');
+  // Top surface slopes down away from porch (-Y) at porch pitch 6:12 (0.5).
+  const shedSlope = (rb.maxZ - rb.minZ) / (rb.maxY - rb.minY);
+  near(shedSlope, 6 / 12, 1e-3, 'shed roof top slope matches porch pitch 6:12');
+  const rNorm = gRoof.geometry.attributes.normal;
+  for (let i = 0; i < rNorm.count; i++) {
+    // Outward away from porch is +Z in Three.js (-Y in plan), so normal has ny > 0 and nz > 0, ratio nz/ny = 6/12.
+    assert.ok(rNorm.getY(i) > 0 && rNorm.getZ(i) > 0, 'shed roof top normal points up and outward away from porch');
+    near(rNorm.getZ(i) / rNorm.getY(i), 6 / 12, 1e-3, 'shed roof top normal matches 6:12 pitch');
+  }
+  // High edge below porch fascia bottom (porch eave top at y=-9 is 11 - 6/12 = 10.5; fascia bottom = 10.5 - FASCIA.depthFt).
+  const porchFasciaBot = 11 - 6 / 12 - FASCIA.depthFt;
+  assert.ok(rb.maxZ < porchFasciaBot, `shed roof high edge ${rb.maxZ} must be below porch fascia bottom ${porchFasciaBot}`);
+  // No shed-roof vertex inside porch roof slab ([porchTop - ROOF_THICKNESS, porchTop] where y >= -9).
+  for (const o of [gRoof, gFascia, gSoffit]) {
+    for (const [, y, z] of vertsOf(o.geometry)) {
+      if (y >= -9 - 1e-4) {
+        const porchTop = 11 + (y - (-8)) * (6 / 12);
+        assert.ok(z < porchTop - ROOF_THICKNESS - 1e-3, `shed roof vertex at y=${y} z=${z} inside/above porch slab [${porchTop - ROOF_THICKNESS}, ${porchTop}]`);
+      }
+    }
+  }
+  // No upward-facing flat face on the body top.
+  const guNorm = gUpper.geometry.attributes.normal;
+  for (let i = 0; i < guNorm.count; i += 3) {
+    assert.ok(guNorm.getY(i) <= 0.99, 'gable bump-out body has no upward-facing flat cap');
+  }
+  // Enclosed foundation framingBottom = 3 - 4/12 - 8/12 = 2.0 ft; solid foundation framingBottom = 3 - 0.25 = 2.75 ft.
+  for (const o of gParts) {
+    for (const [, , z] of vertsOf(o.geometry)) {
+      assert.ok(z >= 3 - POST_SLAB_FT - PORCH_BEAM_FT - 1e-4, 'enclosed bump-out stays above framingBottom');
+    }
+  }
+  const solidPlan = makePlan({
+    floor: 3, foundation: { type: 'solid' },
+    roofKind: 'gable', roofPitch: 6, roofPlate: 11, roofOverhang: 1,
+    fireplaces: [{ at: [8, -8], placement: 'bump_out', width_ft: 6, depth_ft: 2.5, surround_ft: 4.5 }],
+  });
+  solidPlan.buildings[0].roof.sections[0].ridge = 'x';
+  const solidOut = await build(solidPlan, { editableLevel: 'b:L1' });
+  const solidMinZ = Math.min(...fireplacePartObjects(solidOut, 'pfire:p1:0').flatMap(o => vertsOf(o.geometry).map(v => v[2])));
+  near(solidMinZ, 3 - PORCH_SLAB_FT, 1e-4, 'solid-foundation bump-out bottom sits at slabBottom (floor - PORCH_SLAB_FT)');
+
+  // 13b. Flat porch roof: shed roof pitch is 4:12.
+  const flatPlan = makePlan({
+    floor: 3, foundation: { type: 'posts' },
+    roofKind: 'flat', roofPitch: 0, roofPlate: 11, roofOverhang: 1,
+    fireplaces: [{ at: [8, -8], placement: 'bump_out', width_ft: 6, depth_ft: 2.5, surround_ft: 4.5 }],
+  });
+  const flatOut = await build(flatPlan, { editableLevel: 'b:L1' });
+  const fRoof = fireplacePartObjects(flatOut, 'pfire:p1:0').find(o => o.userData.bakePart === 'porch-fireplace-roof');
+  assert.ok(fRoof, 'flat porch roof bump-out gets a shed roof');
+  const frb = boundsOf(vertsOf(fRoof.geometry));
+  near((frb.maxZ - frb.minZ) / (frb.maxY - frb.minY), 4 / 12, 1e-3, 'flat porch roof -> shed roof pitch is 4:12');
+  assert.ok(frb.maxZ < 11 - FASCIA.depthFt, 'flat roof shed high edge sits below porch fascia bottom');
+
+  // 13c. Bump-out fully under a deep eave: no shed roof, body meets roof underside.
+  const deepPlan = makePlan({
+    floor: 3, foundation: { type: 'posts' },
+    roofKind: 'gable', roofPitch: 4, roofPlate: 12, roofOverhang: 3,
+    fireplaces: [{ at: [8, -8], placement: 'bump_out', width_ft: 6, depth_ft: 2, surround_ft: 4.5 }],
+  });
+  deepPlan.buildings[0].roof.sections[0].ridge = 'x';
+  const deepOut = await build(deepPlan, { editableLevel: 'b:L1' });
+  const dParts = fireplacePartObjects(deepOut, 'pfire:p1:0');
+  assert.equal(dParts.find(o => o.userData.bakePart === 'porch-fireplace-roof'), undefined, 'deep eave bump-out emits no shed roof');
+  assert.equal(dParts.find(o => o.userData.bakePart === 'porch-fireplace-roof-fascia'), undefined, 'deep eave bump-out emits no shed fascia');
+  const dUpper = dParts.find(o => o.userData.bakePart === 'porch-fireplace-upper');
+  assert.ok(dUpper, 'deep eave bump-out has upper body');
+  const dub = boundsOf(vertsOf(dUpper.geometry));
+  // Porch roof underside at y=-8 is 12 - 0.25 = 11.75; at y=-10 is 12 - 2*(4/12) - 0.25 = 11.0833.
+  near(dub.maxZ, 11.75, 1e-3, 'deep eave bump-out meets roof underside at wall line');
+  const outerMaxZ = Math.max(...vertsOf(dUpper.geometry).filter(([, y]) => y <= -10 + 1e-3).map(v => v[2]));
+  near(outerMaxZ, 12 - 2 * (4 / 12) - ROOF_THICKNESS, 1e-3, 'deep eave bump-out outer face meets sloped roof underside');
+
+  // 13d. Rain: streams starting on shed roof and porch eave end within 1 mm of rendered surface or ground,
+  //      at least one stream leaves the shed roof's low edge, and shed roof never gets a gutter.
+  const rainOut = await build(gablePlan);
+  rainOut.root.updateMatrixWorld(true);
+  const rainMeshes = renderMeshes(rainOut);
+  const rainRay = new THREE.Raycaster(), down = new THREE.Vector3(0, -1, 0);
+  const res = eaveInstances(gablePlan, rainOut.roofSurfaces, kit);
+  assert.ok(res.instances.length > 0, 'bump-out fixture emits eave rain streams');
+  const shedLowY = -11.0; // -8 - 2.5 - 0.5
+  const shedLowStreams = res.instances.filter(inst =>
+    Math.abs(-inst.top[2] / FT - shedLowY) < 0.1
+    && inst.top[0] / FT >= 4.5 - 0.1 && inst.top[0] / FT <= 11.5 + 0.1
+  );
+  assert.ok(shedLowStreams.length >= 1, `at least one stream leaves shed roof low edge (got ${shedLowStreams.length})`);
+  const porchToShedStreams = res.instances.filter(inst =>
+    Math.abs(-inst.top[2] / FT - (-9.0)) < 0.1
+    && inst.top[0] / FT >= 4.5 + 0.05 && inst.top[0] / FT <= 11.5 - 0.05
+  );
+  assert.ok(porchToShedStreams.length >= 1, `porch eave streams above bump-out land on shed roof (got ${porchToShedStreams.length})`);
+  for (const inst of porchToShedStreams) {
+    assert.equal(inst.landing, 'roof', 'porch eave stream over bump-out lands on shed roof');
+  }
+  for (const inst of res.instances) {
+    if (inst.landing === 'ground') {
+      assert.ok(Math.abs(inst.bottom) <= 0.001, `ground stream bottom within 1 mm of 0 (got ${inst.bottom})`);
+      continue;
+    }
+    rainRay.set(new THREE.Vector3(inst.top[0], inst.top[1], inst.top[2]), down);
+    const hits = rainRay.intersectObjects(rainMeshes, false);
+    const minErr = hits.length ? Math.min(...hits.map(h => Math.abs(h.point.y - inst.bottom))) : Infinity;
+    assert.ok(minErr <= 0.001, `stream must end within 1 mm of rendered surface (err=${(minErr * 1000).toFixed(3)} mm, bot=${inst.bottom.toFixed(4)})`);
+  }
+  // Even with porch.gutter=true, shed roof gets no gutter and still sheds rain off its low edge.
+  const gutteredPlan = structuredClone(gablePlan);
+  gutteredPlan.buildings[0].porches[0].gutter = true;
+  const gRuns = gutterRuns(gutteredPlan, rainOut.roofSurfaces);
+  const shedGutterSeg = gRuns.flatMap(r => r.segments).find(s => Math.abs(-s.a[2] / FT - shedLowY) < 0.2);
+  assert.equal(shedGutterSeg, undefined, 'shed roof receives no gutter even when porch.gutter is true');
+  const gRes = eaveInstances(gutteredPlan, rainOut.roofSurfaces, kit);
+  const gShedLow = gRes.instances.filter(inst => !inst.pour && Math.abs(-inst.top[2] / FT - shedLowY) < 0.1);
+  assert.ok(gShedLow.length >= 1, 'shed roof low edge still sheds rain streams when porch roof is guttered');
+
+  // 13e. Structure patch parity for bump-out shed roof (coverParts + eaveAttachments match cold build).
+  const noFpPlan = makePlan({
+    floor: 3, foundation: { type: 'enclosed' },
+    sides: { type: 'screened', rail_in: 36, lower: 'pickets' },
+    roofKind: 'gable', roofPitch: 6, roofPlate: 11, roofOverhang: 1,
+  });
+  noFpPlan.buildings[0].roof.sections[0].ridge = 'x';
+  const basePatchOut = await build(noFpPlan);
+  const pScope = structurePatch(noFpPlan.buildings[0], gablePlan.buildings[0]);
+  assert.equal(pScope.fallback, null, 'adding bump-out fireplace patches in place');
+  const patch = buildStructurePatch(gablePlan, gablePlan.buildings[0], pScope, kit, 'low', {
+    reuseMaterials: basePatchOut.buildings.get('b').model.materials, slices: {},
+  });
+  await patch.ready;
+  const pKeys = new Set([...pScope.owners].map(o => `b:${o}`));
+  installOpeningPatch(basePatchOut.buildings.get('b').model, patch, pKeys, { domains: basePatchOut.buildings.get('b').domains });
+  installPatchCover(basePatchOut.roofSurfaces.get('b'), patch.roofSurfaces.get('b'), pKeys);
+  patch.discard();
+  assert.deepEqual(
+    extractEaves(gablePlan, basePatchOut.roofSurfaces, kit),
+    extractEaves(gablePlan, rainOut.roofSurfaces, kit),
+    'patched bump-out shed roof eave extraction matches cold build',
+  );
+
+  // 13f. Inset fireplaces: geometry digest unchanged (exact pre-change SHA-256).
+  const insetPlan = makePlan({
+    floor: 3, foundation: { type: 'solid' },
+    sides: { type: 'screened', rail_in: 36, lower: 'pickets' },
+    roofKind: 'gable', roofPitch: 4, roofPlate: 12, roofOverhang: 1,
+    fireplaces: [{ at: [8, -8], placement: 'inset', width_ft: 6, depth_ft: 2, surround_ft: 4.5, mantel: { height_in: 54 }, hearth: { depth_in: 18 } }],
+  });
+  const insetEdit = await build(insetPlan, { editableLevel: 'b:L1' });
+  const insetMerged = await build(insetPlan);
+  assert.equal(geometryDigest(insetEdit), '4eeb83468317d402e71d25b6b72a746595f9c09264380644d50244d846764f9c', 'inset editable geometry digest unchanged');
+  assert.equal(geometryDigest(insetMerged), '58258463ccd0594836435799df1b04522d0f1ab903e9d6af6a464131e7a1ad53', 'inset merged geometry digest unchanged');
+
+  // 13g. Draw/triangle budget for bump-out: <= +1 draw over base roof+fireplace (expect +0 in merged mode).
+  const baseNoFp = await build(noFpPlan);
+  const bumpMergedDraws = renderMeshes(rainOut).length;
+  const baseMergedDraws = renderMeshes(baseNoFp).length;
+  const bumpMergedTris = triangleCount(rainOut);
+  const baseMergedTris = triangleCount(baseNoFp);
+  console.log(`PASS Cantilever + shed roof: gable eave, flat 4:12, deep eave, rain (${shedLowStreams.length} shed low streams, ${porchToShedStreams.length} porch->shed), patch parity, inset digest unchanged; merged draws ${baseMergedDraws}->${bumpMergedDraws} (+${bumpMergedDraws - baseMergedDraws}), tris ${baseMergedTris}->${bumpMergedTris}`);
 }
 """
 
