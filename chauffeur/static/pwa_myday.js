@@ -401,6 +401,25 @@ function myDayTimelineHtml(data, programItems) {
 
 let pwaWeather = null, pwaWeatherAt = 0, pwaWeatherLoad = null;
 let pwaBriefRequest = 0, pwaBriefBuilding = false, pwaBriefLoadingDate = '';
+let pwaBriefBuildDepth = 0;
+function pwaBriefBeginBuild() { pwaBriefBuilding = ++pwaBriefBuildDepth > 0; }
+function pwaBriefEndBuild() { pwaBriefBuilding = --pwaBriefBuildDepth > 0; }
+
+function pwaBriefCardDateAllowed(dateStr) {
+    const offset = Math.round((new Date(dateStr + 'T12:00:00') - new Date(todayStr() + 'T12:00:00')) / 86400000);
+    return Number.isFinite(offset) && offset >= -1 && offset <= 14;
+}
+
+function pwaBriefRestoreSelection(dateStr, scrollTop) {
+    if (!currentDates.includes(dateStr)) return;
+    activeDateIndex = currentDates.indexOf(dateStr);
+    const scroller = document.getElementById('days-container');
+    if (scroller) {
+        scroller.scrollLeft = activeDateIndex * scroller.clientWidth;
+        scroller.scrollTop = scrollTop;
+    }
+    if (typeof updateHeaderDate === 'function') updateHeaderDate();
+}
 let pwaBriefScheduleLoad = null;
 let pwaBriefCache = null, pwaBriefLoadingMember = '';
 
@@ -456,30 +475,69 @@ function pwaBriefTimelineBuilt(scrollTop) {
     if (!pwaBriefLoadingDate) void pwaRenderBrief();
 }
 
-async function pwaBriefSelectDate(dateStr) {
-    if (!dateStr) return;
-    mydayOffset = Math.round((new Date(dateStr + 'T12:00:00') - new Date(todayStr() + 'T12:00:00')) / 86400000);
-    let index = currentDates.indexOf(dateStr);
-    if (index < 0 && currentDates.length && (selectedDriverId || isKeepingUpAdult())) {
-        // Extend at the same edges as the drives pane. Paging a brief must
-        // never replace Plan's anchor with the newly selected date.
-        pwaBriefBuilding = true;
+async function pwaBriefEnsureDate(dateStr, {forCard = false, cardHost = null, isCurrent = () => true} = {}) {
+    const owner = selectedMemberId, startView = currentView;
+    const current = () => owner === selectedMemberId && isCurrent()
+        && (!forCard || (currentView === startView && (!cardHost || cardHost.isConnected)));
+    if (!current() || (forCard && !currentDates.includes(dateStr) && !pwaBriefCardDateAllowed(dateStr))) return;
+    const cardAdult = forCard && pwaIsAdult() && ['parent', 'adult'].includes(currentMemberRole());
+    if (!currentDates.includes(dateStr) && currentDates.length && (selectedDriverId || isKeepingUpAdult() || cardAdult)) {
+        // Extend at the drives pane's edges, preserving Plan's selection.
+        const selectedDate = currentDates[activeDateIndex];
+        const scrollTop = document.getElementById('days-container')?.scrollTop;
+        pwaBriefBeginBuild();
         try {
-            while (!currentDates.includes(dateStr)) {
+            while (current() && !currentDates.includes(dateStr)) {
                 const count = currentDates.length;
-                await fetchMoreDays(dateStr < currentDates[0] ? 'prev' : 'next');
+                await fetchMoreDays(dateStr < currentDates[0] ? 'prev' : 'next',
+                    {forCard, targetDate:dateStr, isCurrent:current});
                 if (currentDates.length === count) break;
             }
-        } finally { pwaBriefBuilding = false; }
-        index = currentDates.indexOf(dateStr);
+        } finally {
+            pwaBriefEndBuild();
+            if (forCard && current()) {
+                try {
+                    // Plan's rebuild replaced the adopted pane. Repair My Day
+                    // from its current cache after the last extension settles.
+                    if (!pwaBriefBuilding && currentView === 'myday'
+                        && pwaBriefCache?.member === selectedMemberId
+                        && pwaBriefCache.dateStr === _mydayLocalDate(mydayOffset)) pwaPaintBrief(pwaBriefCache);
+                } finally { pwaBriefRestoreSelection(selectedDate, scrollTop); }
+            }
+        }
     }
-    if (index >= 0) return pwaSelectDay(index);
-    updateMyDayLabel();
-    return pwaRenderBrief();
 }
 
-async function pwaRenderBrief(force = false) {
-    if (currentView !== 'myday' || !pwaIsAdult()) return;
+async function pwaBriefSelectDate(dateStr, {forCard = false, cardHost = null, planDate = null} = {}) {
+    if (!dateStr) return;
+    const owner = selectedMemberId, startView = currentView;
+    const selectedDate = planDate || currentDates[activeDateIndex];
+    const scrollTop = document.getElementById('days-container')?.scrollTop;
+    const current = () => owner === selectedMemberId
+        && (!forCard || (currentView === startView && (!cardHost || cardHost.isConnected)));
+    // Only a brief drawn from Plan's pane needs the date loaded; a member-day brief reads its own day.
+    const needsPane = forCard && (!!selectedDriverId || isKeepingUpAdult());
+    try {
+        if (needsPane && !currentDates.includes(dateStr) && !pwaBriefCardDateAllowed(dateStr)) return false;
+        mydayOffset = Math.round((new Date(dateStr + 'T12:00:00') - new Date(todayStr() + 'T12:00:00')) / 86400000);
+        if (!currentDates.includes(dateStr) && currentDates.length && (!forCard || needsPane))
+            await pwaBriefEnsureDate(dateStr, {forCard, cardHost, isCurrent:current});
+        if (!current()) return;
+        if (needsPane && currentDates.length && !currentDates.includes(dateStr)) return false;
+        const index = currentDates.indexOf(dateStr);
+        if (index >= 0 && !forCard) return pwaSelectDay(index);
+        updateMyDayLabel();
+        return await pwaRenderBrief(false, {forCard, cardHost, isCurrent:current});
+    } finally {
+        if (forCard && current()) pwaBriefRestoreSelection(selectedDate, scrollTop);
+    }
+}
+
+async function pwaRenderBrief(force = false, {forCard = false, cardHost = null, isCurrent = () => true} = {}) {
+    const startView = currentView;
+    const canRender = () => pwaIsAdult() && currentView === 'myday'
+        && (!forCard || (currentView === startView && isCurrent() && (!cardHost || cardHost.isConnected)));
+    if (!canRender()) return;
     const wrap = document.getElementById('myday-content');
     if (!wrap || !selectedMemberId) return;
     const member = selectedMemberId, offset = mydayOffset, dateStr = _mydayLocalDate(offset);
@@ -491,7 +549,7 @@ async function pwaRenderBrief(force = false) {
     if (pwaBriefCache?.member === member && pwaBriefCache.dateStr === dateStr
         && document.querySelector('#myday-content .pwa-brief-schedule, #pwa-home .pwa-brief-schedule')) {
         // Repair an adopted pane removed by Plan before the quiet reads start.
-        pwaPaintBrief(pwaBriefCache);
+        pwaPaintBrief(pwaBriefCache, false, undefined, false);
         if (!force) return;
     }
     if (!force && pwaBriefLoadingDate === dateStr && pwaBriefLoadingMember === member) return;
@@ -499,7 +557,7 @@ async function pwaRenderBrief(force = false) {
     pwaBriefLoadingDate = dateStr;
     pwaBriefLoadingMember = member;
     const current = () => request === pwaBriefRequest && member === selectedMemberId
-        && offset === mydayOffset && currentView === 'myday' && pwaIsAdult();
+        && offset === mydayOffset && canRender();
     // Refresh in the background while this member's existing brief stays
     // usable. A new identity must never inherit the previous member's day.
     if (pwaBriefCache?.member !== member || !document.querySelector('#myday-content .pwa-brief-schedule, #pwa-home .pwa-brief-schedule')) {
@@ -534,12 +592,12 @@ async function pwaRenderBrief(force = false) {
         // Rebuild the original panes for the selected date before moving any
         // nodes. The dated wrapper and rail IDs travel with the active list.
         const scrollTop = document.getElementById('myday-container').scrollTop;
-        pwaBriefBuilding = true;
+        pwaBriefBeginBuild();
         try {
             if (currentDates.includes(dateStr)) activeDateIndex = currentDates.indexOf(dateStr);
             timelineInitialized = true;
             buildTimeline();
-        } finally { pwaBriefBuilding = false; }
+        } finally { pwaBriefEndBuild(); }
         if (!current()) return;
         updateMyDayLabel();
         pwaBriefCache = {member, dateStr, data, routineData, programParts,
@@ -589,12 +647,12 @@ function pwaPaintBriefContent(cache, full = false, savedScrollTop, timelineBuilt
     // callers that just built the timeline already have the right rows.
     if (!timelineBuilt && (selectedDriverId || isKeepingUpAdult())
         && (activeDateIndex !== index || pane?.dataset.pwaBriefPane !== dateStr || !brief.contains(pane))) {
-        pwaBriefBuilding = true;
+        pwaBriefBeginBuild();
         try {
             if (index >= 0) activeDateIndex = index;
             timelineInitialized = true;
             buildTimeline();
-        } finally { pwaBriefBuilding = false; }
+        } finally { pwaBriefEndBuild(); }
         updateMyDayLabel();
     }
     const section = pwaBriefDaySection(data, routineData, myDayProgramItems(programParts, dateStr), dateStr);

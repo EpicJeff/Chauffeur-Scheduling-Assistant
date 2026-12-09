@@ -183,6 +183,9 @@ def scenario_tomorrow_digest_builder_and_tool():
             check("Today for Dad (1)" in res_today["message"] and "Dentist" in res_today["message"],
                   f"default day is TODAY: {res_today}")
             res_all = get_drive_digest(target_date="tomorrow")
+            for blank in ('', '   ', '\t\n'):
+                check(get_drive_digest(target_date="tomorrow", member_name=blank) == res_all,
+                      "blank member name behaves exactly like no name filter")
             check("Dad (3)" in res_all["message"] and "Drives tomorrow" in res_all["message"],
                   "no-member form summarizes every driver")
             res_own = get_drive_digest(target_date="tomorrow", driver_id="d1")
