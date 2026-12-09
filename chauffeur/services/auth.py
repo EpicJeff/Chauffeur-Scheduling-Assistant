@@ -689,6 +689,7 @@ RULES = [
     (ANY, '/api/family/*', SIGNED_IN, 'presence.location'),
     (ANY, '/api/unsplash/*', SIGNED_IN, None),
     (ANY, '/api/push_subscribe/*', SIGNED_IN, None),
+    ('GET', '/api/members/{member_id}/days', SIGNED_IN, None),  # member/adult ownership in handler
     (ANY, '/api/members/*', SIGNED_IN, None),   # reads; the writes are gated above
     (ANY, '/api/sendspin/*', SIGNED_IN, 'music'),
 ]

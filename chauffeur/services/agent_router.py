@@ -168,7 +168,7 @@ PROPOSE_ONLY_READS = {
     "get_study_units", "get_study_aids", "study_test_eve",
     "get_family_messages", "get_requests",
     "get_assist_coverage", "get_routine_status",
-    "get_drive_digest", "get_run_sheet",
+    "get_drive_digest", "get_days", "get_run_sheet",
     "get_point_balances", "get_family_goals",
     "get_occasion_insights", "get_occasion_gaps",
     "suggest_dinner",
@@ -1493,6 +1493,14 @@ sending or claiming, and never pass from_member/member_name for them.
                             actor = _st.get_member_by_driver_id(driver_id)
                         res = post_weekly_digest_now(acting_member=actor)
                         if res.get("message"): agent_message = res["message"]
+                    elif func_name == "get_days":
+                        from services.agent_tools_v2 import get_days
+                        actor = acting_member
+                        if actor is None and driver:
+                            from services import storage as _st
+                            actor = _st.get_member_by_driver_id(driver_id)
+                        res = get_days(args.get('start_date') or '', args.get('end_date') or '',
+                                       member_name=args.get('member_name') or '', acting_member=actor)
                     elif func_name == "get_drive_digest":
                         from services.agent_tools_v2 import get_drive_digest
                         # Driver context with no named member = their own digest;

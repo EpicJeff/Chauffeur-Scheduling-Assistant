@@ -46,7 +46,7 @@ SPEAKABLE = frozenset({
     'answer_occasion_question', 'stamp_occasion_template', 'add_occasion_dishes',
     'set_occasion_menu',
     'adjust_points', 'research_question', 'list_projects', 'get_project',
-    'list_chores', 'get_routine_status', 'get_drive_digest', 'get_household_status',
+    'list_chores', 'get_routine_status', 'get_drive_digest', 'get_days', 'get_household_status',
     'get_household_load', 'get_household_tasks', 'get_kid_tasks',
     'get_family_goals', 'get_point_balances', 'get_errands', 'get_errand_habits',
     'get_errand_preferences', 'get_eating_plan', 'get_meal_rules', 'get_tonights_plate',
@@ -118,6 +118,15 @@ def row_checks_after(name, result, *, check_drive_digest=True):
             source = sources.get(row.get('id'))
             if not source or not speech_safe(source):
                 return False
+    elif name == 'get_days' and isinstance(result, dict):
+        schedule = access.cached_schedule()
+        sources = {r.get('id'): r for r in schedule.get('events', []) if r.get('id')}
+        sources.update({r.get('id'): r for r in schedule.get('scheduled_errands', []) if r.get('id')})
+        for day in result.get('days', []):
+            for row in day.get('rows', []):
+                source = sources.get(row.get('leg_id') or row.get('event_id'))
+                if not source or not speech_safe(source):
+                    return False
     elif name == 'get_drive_digest' and check_drive_digest and isinstance(result, dict):
         schedule = access.cached_schedule()
         sources = {r.get('id'): r for r in schedule.get('events', []) if r.get('id')}

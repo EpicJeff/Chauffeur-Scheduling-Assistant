@@ -3334,6 +3334,37 @@ def get_household_status(target_date: str = "today",
     return {"status": "success", "message": "\n".join(parts)}
 
 
+def get_days(start_date: str, end_date: str, member_name: str = '',
+             acting_member: dict = None) -> Dict[str, Any]:
+    """Read the card's exact rows before describing a member's range of days."""
+    from services import storage
+    from services.day_range import member_days
+    target = acting_member
+    if (member_name or '').strip():
+        low = member_name.strip().lower()
+        members = [m for m in storage.get_all_members() if not m.get('system')]
+        exact = [m for m in members if low == (m.get('name') or '').lower()]
+        matches = exact or [m for m in members if low in (m.get('name') or '').lower()]
+        if len(matches) != 1:
+            return {'status': 'error', 'message': 'Please name one family member.'}
+        target = matches[0]
+    if not target or access.is_house(target) or not target.get('id'):
+        return {'status': 'error', 'message': 'Whose days would you like to read?'}
+    if acting_member and not access.is_house(acting_member) \
+            and target['id'] != acting_member.get('id') \
+            and acting_member.get('role') not in ('parent', 'adult'):
+        return {'status': 'error', 'message': 'You can read your own days. Ask an adult to read another member’s.'}
+    try:
+        _, params = app_cards.validate('day', {'date': start_date, 'through': end_date})
+        today = datetime.datetime.now().astimezone().date()
+        start = app_cards._day(params['date'], today)
+        end = app_cards._day(params.get('through', params['date']), today)
+        result = member_days(target['id'], start, end, viewer=_calendar_viewer.get())
+        return {'status': 'success', 'days': [{**day, 'count': len(day['rows'])} for day in result['days']]}
+    except (ValueError, LookupError) as exc:
+        return {'status': 'error', 'message': str(exc)}
+
+
 def get_drive_digest(target_date: str = "today", member_name: str = "",
                      driver_id: str = None) -> Dict[str, Any]:
     """READ-ONLY answer showing the drive digest for ANY day ('today' default,
@@ -6184,6 +6215,19 @@ def get_available_tools() -> List[Dict]:
             }
         },
         {
+            "name": "get_days",
+            "description": "Read a member's events and drives for a range before showing a day range card. Empty days are included, with rows and a count for each day. Defaults to the acting member; at most 14 days.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "start_date": {"type": "string", "description": "today, tomorrow, a weekday name or YYYY-MM-DD."},
+                    "end_date": {"type": "string", "description": "Inclusive end; a weekday counts forward from start_date."},
+                    "member_name": {"type": "string", "description": "Omit for the acting member."}
+                },
+                "required": ["start_date", "end_date"]
+            }
+        },
+        {
             "name": "adjust_points",
             "description": "Adds, subtracts, or sets a child's chore points (a parent-level manual adjustment, recorded in the points history). Use delta for relative changes ('give Bob 20 points' -> delta 20, 'take away 5' -> delta -5) or set_to for absolute ('set Bob to 100'). Never both.",
             "parameters": {
@@ -8150,6 +8194,10 @@ class ShowCardTool(BaseModel):
     __doc__ = ("Show one of the phone app's cards with a short line. Use a card "
                "whenever one fits the question. Schedule or agenda for any day -> day "
                '(pass weekday names as said, e.g. {date: "thursday"}); '
+               "the week ahead / this week / the weekend / next few days -> day with date and through "
+               "(e.g. {date: 'today', through: 'sunday'}); before showing a range, read get_days "
+               "for the same range so your line names the busy days from those rows. "
+               "Keep the line to one or two spoken-style sentences. "
                "who's driving / drives -> plan_day; chores -> chores; dinner / meals / "
                "what's for dinner -> meal; shopping / groceries -> lists; household tasks -> tasks; "
                "projects -> projects (pass the project_id/board_id you just started or read; "
@@ -8176,6 +8224,13 @@ class GetTravelTimeTool(BaseModel):
     """
     origin: str = Field('', description="Starting place; omit to use home.")
     destination: str = Field('', description="Destination place or address.")
+
+
+class GetDaysTool(BaseModel):
+    """Read a member's day range with events, drives and per-day counts before showing its card. Defaults to the acting member; at most 14 days."""
+    start_date: str = Field(..., description="today, tomorrow, a weekday name or YYYY-MM-DD.")
+    end_date: str = Field(..., description="Inclusive end; a weekday counts forward from start_date.")
+    member_name: Optional[str] = Field(None, description="Omit for the acting member.")
 
 
 class GetDriveDigestTool(BaseModel):
@@ -8426,6 +8481,7 @@ TOOL_SCHEMAS = {
     "get_routine_status": GetRoutineStatusTool.model_json_schema(),
     "post_weekly_digest": PostWeeklyDigestTool.model_json_schema(),
     "get_drive_digest": GetDriveDigestTool.model_json_schema(),
+    "get_days": GetDaysTool.model_json_schema(),
     "decide_optional_event": DecideOptionalEventTool.model_json_schema(),
     "set_event_optional": SetEventOptionalTool.model_json_schema(),
     "cancel_event": CancelEventTool.model_json_schema(),
@@ -10129,6 +10185,10 @@ def handle_get_drive_digest(args: dict) -> dict:
     return get_drive_digest(target_date=args.get("target_date") or "today",
                             member_name=args.get("member_name") or "")
 
+def handle_get_days(args: dict, actor=None) -> dict:
+    return get_days(args.get('start_date') or '', args.get('end_date') or '',
+                    member_name=args.get('member_name') or '', acting_member=actor)
+
 def handle_post_weekly_digest(args: dict) -> dict:
     # v1 loop runs only in admin contexts, so no acting-member gate needed.
     return post_weekly_digest_now()
@@ -10899,6 +10959,7 @@ TOOL_HANDLERS = {
     "get_routine_status": handle_get_routine_status,
     "post_weekly_digest": handle_post_weekly_digest,
     "get_drive_digest": handle_get_drive_digest,
+    "get_days": handle_get_days,
     "decide_optional_event": handle_decide_optional_event,
     "set_event_optional": handle_set_event_optional,
     "cancel_event": handle_cancel_event,

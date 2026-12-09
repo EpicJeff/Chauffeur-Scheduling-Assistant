@@ -16771,6 +16771,32 @@ async def sendspin_relay(websocket: WebSocket):
 
 # --- Passenger day view API ---
 
+@app.get("/api/members/{member_id}/days")
+def member_days_api(member_id: str, start: Optional[str] = None, end: Optional[str] = None,
+                    request: Request = None):
+    """The same member lens as My Day, over one bounded schedule read."""
+    from services.day_range import member_days
+    import datetime as _dt
+    if not storage.get_member(member_id):
+        raise HTTPException(status_code=404, detail="Member not found")
+    viewer_id = _acting_id(request, None)
+    if viewer_id and viewer_id != member_id:
+        viewer = storage.get_member(viewer_id)
+        if viewer and viewer.get('role') not in ('parent', 'adult'):
+            raise HTTPException(status_code=403, detail="Not your day to read")
+    try:
+        # fromisoformat also accepts compact/week dates; the API contract does not.
+        if not start or not end or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', start) \
+                or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', end):
+            raise ValueError('Start and end dates are required as YYYY-MM-DD.')
+        return member_days(member_id, _dt.date.fromisoformat(start), _dt.date.fromisoformat(end),
+                           viewer=_piece_viewer(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
 @app.get("/api/members/{member_id}/day")
 def member_day(member_id: str, date: Optional[str] = None, request: Request = None):
     """A passenger-lens day: the member's events from the combined schedule

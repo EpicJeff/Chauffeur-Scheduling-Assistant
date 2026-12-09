@@ -89,7 +89,7 @@ READ_TOOLS = frozenset({
     'get_occasion_insights', 'get_occasion_gaps', 'get_run_sheet',
     'get_prep_ahead', 'search_places', 'suggest_gift_ideas',
     'search_mail', 'read_mail', 'find_in_chauffeur',
-    'get_calendar_events', 'get_household_tasks', 'get_household_load',
+    'get_calendar_events', 'get_days', 'get_household_tasks', 'get_household_load',
     'get_requests', 'get_assist_coverage', 'list_threads', 'program_progress',
 })
 
