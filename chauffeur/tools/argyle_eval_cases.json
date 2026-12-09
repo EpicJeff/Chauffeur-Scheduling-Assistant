@@ -1,9 +1,11 @@
 [
   {"id": "look-today", "as": "avery", "want": "card", "ask": "What's on today?", "card": {"kind": "app_card", "card": "day", "params": {"date": "today"}}},
+  {"id": "look-today-evening", "as": "avery", "want": "card", "ask": "What's on today?", "capture_hour": 20, "card": {"kind": "app_card", "card": "day", "params": {"date": "today"}}},
   {"id": "look-thursday", "as": "avery", "want": "card", "ask": "What's happening Thursday?", "card": {"kind": "app_card", "card": "day", "params": {"date": "weekday:thu"}}},
   {"id": "look-drives", "as": "avery", "want": "card", "ask": "Who's driving today?", "card": {"kind": "app_card", "card": "plan_day", "params": {"date": "today"}}},
   {"id": "look-chores", "as": "avery", "want": "card", "ask": "What chores are left?", "card": {"kind": "app_card", "card": "chores", "params": {}}},
   {"id": "look-dinner", "as": "avery", "want": "card", "ask": "What's for dinner?", "card": {"kind": "app_card", "card": "meal", "params": {"date": "today"}}},
+  {"id": "look-dinner-photo", "as": "avery", "want": "card", "ask": "What's for dinner?", "card": {"kind": "app_card", "card": "meal", "params": {"date": "today"}}},
   {"id": "look-go-there", "as": "avery", "want": "card", "ask": "Navigate to Pip's team practice", "card": {"kind": "built_card", "parts": ["place"]}, "device_action": {"kind": "route"}},
   {"id": "look-projects", "as": "avery", "want": "card", "ask": "Show my projects", "card": {"kind": "app_card", "card": "projects", "params": {}}},
   {"id": "look-board", "as": "avery", "want": "card", "ask": "Show the Demo concert outfit board", "card": {"kind": "built_card", "parts": ["board"]}},

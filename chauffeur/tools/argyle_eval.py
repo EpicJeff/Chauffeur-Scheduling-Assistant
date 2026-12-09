@@ -12,6 +12,9 @@ agent_router.process_agent_request the way the Argyle DM does. Each ask is score
   wrong     none of the above: expected facts missing
   error     the model service failed; not counted
 
+Cases may specify a card expectation (kind, catalog id and params subset, or built
+part types). Each such row includes card_ok alongside the resourcefulness outcome.
+
 The model key is read at run time from a file outside the repo (--key-file) and only
 held in memory; it is never written to the temp store or the results. Only demo data
 reaches the model. --stub runs the harness with a model that always gives up, to check
@@ -27,7 +30,7 @@ import shutil
 import sys
 import tempfile
 import time
-from datetime import date, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,14 +57,17 @@ def _has(text, fact):
 
 
 def _date_value(value, today):
+    from services.app_cards import weekday_date, WEEKDAYS
+    if isinstance(value, str):
+        value = value.strip().lower()
     if value in (None, '', 'today'):
         return today.isoformat()
     if value == 'tomorrow':
         return (today + timedelta(days=1)).isoformat()
-    if isinstance(value, str) and value.startswith('weekday:'):
-        weekday = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun').index(value[8:])
-        return (today + timedelta(days=(weekday - today.weekday()) % 7)).isoformat()
-    return value
+    name = value[8:] if isinstance(value, str) and value.startswith('weekday:') else value
+    if isinstance(name, str) and len(name) == 3:
+        name = next((day for day in WEEKDAYS if day.startswith(name)), name)
+    return weekday_date(name, today) or value
 
 
 def _subset(expected, actual):
@@ -70,9 +76,8 @@ def _subset(expected, actual):
     return expected == actual
 
 
-def card_matches(case, res, today=None):
+def card_matches(case, res, today):
     """Match the expected card independently of resourcefulness outcomes."""
-    today = today or date.today()
     expected, actual = case.get('card'), (res or {}).get('card')
     if not isinstance(expected, dict) or not isinstance(actual, dict):
         return False
@@ -145,9 +150,9 @@ def run(cases, key=None, stub=False, log=print, pace=6, retries=2, wait=125, par
     from tools import demo_seed, demo_isolation
     now = demo_seed.demo_morning()
     data, _fake = demo_seed.seed(now.date())
+    demo_seed.seed_chore_to_verify()
     # Projects and boards must exist in the same invented store as the asks.
-    if any(c['id'] in ('look-projects', 'look-board') for c in cases):
-        demo_seed.seed_board()
+    demo_seed.seed_board()
     from services import storage, agent_router, argyle_gaps
     for did, phone in PHONES.items():
         storage.update_driver_fields(did, {'phone_number': phone})
@@ -171,8 +176,9 @@ def run(cases, key=None, stub=False, log=print, pace=6, retries=2, wait=125, par
     # the frozen clock's datetime stand-ins crashes natively. Load it first.
     import main  # noqa: F401
     rows = []
-    with demo_isolation.fixed_clock(now):
-        for i, case in enumerate(cases):
+    for i, case in enumerate(cases):
+        capture_time = now.replace(hour=case.get('capture_hour', now.hour))
+        with demo_isolation.fixed_clock(capture_time):
             member = members[case['as']]
             started = time.monotonic()
             for attempt in range(retries + 1):
@@ -199,7 +205,7 @@ def run(cases, key=None, stub=False, log=print, pace=6, retries=2, wait=125, par
                        card=bool(res.get('card')), device_action=res.get('device_action'),
                        reply=dict(body=str(res.get('message') or ''), card=res.get('card'),
                                   device_action=res.get('device_action')),
-                       capture_time=now.isoformat(), member_id=case['as'])
+                       capture_time=capture_time.isoformat(), member_id=case['as'])
             if case.get('card'):
                 row['card_ok'] = card_matches(case, res, now.date())
             rows.append(row)

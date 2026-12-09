@@ -404,7 +404,7 @@ function pwaBuiltCardEl(card, opts) {
                 lead = media(map, 'map'); sec.append(lead);
                 const placeName = data.place_name || data.title;
                 if (headerData.title) {
-                    if (placeName && headerData.title !== placeName) sec.append(el('p', 'ah-bc-rich-place', placeName));
+                    if (placeName && String(headerData.title).trim().toLowerCase() !== String(placeName).trim().toLowerCase()) sec.append(el('p', 'ah-bc-rich-place', placeName));
                 } else title(placeName);
                 line(data.address);
                 const drive = typeof data.drive_mins === 'number' && data.drive_mins >= 0 ? data.drive_mins + ' min drive' : '';
@@ -588,14 +588,15 @@ function pwaBuiltCardEl(card, opts) {
                     av.style.color = contrastInk(col);
                 }
                 const imgUrl = m ? avatarSource(m.image) : '';
+                const display = (m && (m.avatar || (m.name || '').charAt(0).toUpperCase())) || String(mid).charAt(0).toUpperCase();
                 if (imgUrl) {
                     const img = doc.createElement('img');
                     img.src = imgUrl;
                     img.alt = '';
                     img.className = 'ah-bc-person-img';
+                    img.addEventListener('error', () => { av.textContent = display; });
                     av.append(img);
                 } else {
-                    const display = (m && (m.avatar || (m.name || '').charAt(0).toUpperCase())) || String(mid).charAt(0).toUpperCase();
                     av.textContent = display;
                 }
                 const nameEl = el('span', 'ah-bc-person-name', (m && m.name) || String(mid));
@@ -621,14 +622,16 @@ function pwaBuiltCardEl(card, opts) {
                     av.style.color = contrastInk(col);
                 }
                 const imgUrl = avatarSource(m.image);
+                const display = m.avatar || (m.name || '?').charAt(0).toUpperCase();
                 if (imgUrl) {
                     const img = doc.createElement('img');
                     img.src = imgUrl;
                     img.alt = '';
                     img.className = 'ah-bc-person-img';
+                    img.addEventListener('error', () => { av.textContent = display; });
                     av.append(img);
                 } else {
-                    av.textContent = m.avatar || (m.name || '?').charAt(0).toUpperCase();
+                    av.textContent = display;
                 }
                 sec.append(av, el('span', 'ah-bc-image-name', m.name || m.id || ''));
             } else {

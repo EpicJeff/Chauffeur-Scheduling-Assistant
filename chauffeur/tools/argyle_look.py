@@ -8,6 +8,7 @@ worker environment, arguments, screenshots or reports.
 """
 import argparse
 import base64
+import copy
 from datetime import datetime
 import json
 import os
@@ -19,6 +20,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from urllib.error import HTTPError, URLError
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -107,6 +109,46 @@ def vision_scores(screenshot, key, model, *, no_map=False):
     return parse_scores(raw)
 
 
+def _short_error(exc, key=None):
+    message = ' '.join(str(exc).split())
+    if key:
+        message = message.replace(key, '[redacted]')
+    return f'{type(exc).__name__}: {message[:200]}'
+
+
+def score_shot(screenshot, key, model, *, no_map=False):
+    """Retry transient transport failures, or once for an invalid JSON answer."""
+    invalid = 0
+    for attempt in range(3):
+        if attempt:
+            time.sleep(125)
+        try:
+            result = vision_scores(screenshot, key, model, no_map=no_map)
+            if not result.get('error'):
+                return result, False
+            invalid += 1
+            if invalid > 1:
+                break
+        except HTTPError as exc:  # HTTPError is also a URLError; classify it first.
+            result = {'error': f'vision request failed: HTTP {exc.code}; {_short_error(exc, key)}'}
+            exc.close()
+            if exc.code in (400, 401, 403, 404):
+                return result, True
+            if exc.code != 429 and not 500 <= exc.code <= 599:
+                break
+        except (URLError, TimeoutError) as exc:
+            result = {'error': f'vision request failed: {_short_error(exc, key)}'}
+        except json.JSONDecodeError as exc:
+            result = {'error': f'invalid vision response: {_short_error(exc, key)}'}
+            invalid += 1
+            if invalid > 1:
+                break
+        except Exception as exc:
+            result = {'error': f'vision request failed: {_short_error(exc, key)}'}
+            break
+    return result, False
+
+
 def summary(rows):
     scored = [r['overall'] for r in rows if not r.get('error') and 'overall' in r]
     return dict(scored=len(scored), min_overall=min(scored) if scored else None,
@@ -117,7 +159,7 @@ def markdown(rows, map_mode):
     totals = summary(rows)
     def cell(value):
         return str(value).replace('|', '/').replace('\n', ' ').replace('\r', ' ')
-    ordered = sorted(rows, key=lambda r: (0 if r.get('overall', 5) < 4 else 1,
+    ordered = sorted(rows, key=lambda r: (0 if r.get('error') or r.get('overall', 5) < 4 else 1,
                                           r.get('overall', 6)))
     out = ['# Argyle compact card look', '', f'Map mode: {map_mode}.', '',
            f"{totals['scored']} shots scored; minimum {totals['min_overall']}; "
@@ -132,13 +174,25 @@ def markdown(rows, map_mode):
     return '\n'.join(out) + '\n'
 
 
+class _IsolationFailure(RuntimeError):
+    pass
+
+
+def _save_render_rows(out, rows):
+    pending = out / 'render.partial.json'
+    pending.write_text(json.dumps(rows, indent=2), encoding='utf8')
+    pending.replace(out / 'render.json')
+
+
 def _capture_look_pages(served, data, token, out, plan, no_map):
     """Each viewport/theme gets a fresh context, page and image cache."""
     from tools import demo_capture as demo
     from tools.demo_seed import DEMO_TIMEZONE
     from tools.demo_rich_art import rich_part_art
     import house_editor_model_harness as H
-    results = []
+    # Checkpoint after every shot, including across capture-time groups.
+    checkpoint = out / 'render.json'
+    results = json.loads(checkpoint.read_text(encoding='utf8')) if checkpoint.exists() else []
     with demo._open_browser(served, launch_args=H.GPU_ARGS, service_workers='block') as desktop:
         for shot in plan:
             result = {k: shot[k] for k in ('id', 'width', 'height', 'theme', 'screenshot')}
@@ -151,9 +205,13 @@ def _capture_look_pages(served, data, token, out, plan, no_map):
                     page = phone.new_page()
                     try:
                         member_id = shot['member_id']
-                        demo.prepare(page, served, data, token, member_id=member_id,
+                        shot_data = dict(data, capture_time=shot['capture_time'])
+                        demo.prepare(page, served, shot_data, token, member_id=member_id,
                                      member_token=data['look_tokens'][member_id], theme=shot['theme'])
-                        page.route('**/api/argyle/meal?*', lambda r: r.fulfill(json=data['argyle_home_meal']))
+                        meal = copy.deepcopy(data['argyle_home_meal'])
+                        if shot['id'] == 'look-dinner-photo':
+                            meal['dishes'][0]['image_url'] = 'https://demo.invalid/rich/dish.svg'
+                        page.route('**/api/argyle/meal?*', lambda r: r.fulfill(json=meal))
                         if data.get('look_board'):
                             board = data['look_board']
                             # seed_board allocates fresh IDs; its invented image IDs are stable.
@@ -186,35 +244,63 @@ def _capture_look_pages(served, data, token, out, plan, no_map):
                                   && [...document.querySelectorAll('#pwa-home img')].every(i => i.complete);
                             }''')
                             demo._settle(page)
-                            demo._assert_household(shot['id'], data)
+                            try:
+                                demo._assert_household(shot['id'], data)
+                            except RuntimeError as exc:
+                                raise _IsolationFailure(str(exc)) from exc
                             page.screenshot(path=str(out / shot['screenshot']), full_page=False, animations='disabled')
                     finally:
                         page.close()
+            except _IsolationFailure:
+                raise
             except Exception as exc:
-                result['error'] = f'render failed: {type(exc).__name__}'
+                result['error'] = f'render failed: {_short_error(exc)}'
             results.append(result)
+            _save_render_rows(out, results)
     return results
 
 
 def _render_worker(plan, out, no_map):
+    try:
+        _render_isolated(plan, out, no_map)
+    except Exception as exc:
+        (out / 'render-error.txt').write_text(_short_error(exc), encoding='utf8')
+        raise
+
+
+def _render_isolated(plan, out, no_map):
     from tools import demo_capture as demo, demo_seed
     from tools.demo_isolation import fresh_data_folder, worker_isolation, fixed_clock
     directory = fresh_data_folder()
     with worker_isolation(directory, out, permanent=True) as guard:
         now = datetime.fromisoformat(plan[0]['capture_time'])
         data, _ = demo_seed.seed(now.date())
+        demo_seed.seed_chore_to_verify()
         # The same invented project and board are available to live card builders.
-        if any(s['id'] in ('look-board', 'look-projects') for s in plan):
-            data['look_board'] = demo_seed.seed_board()
+        data['look_board'] = demo_seed.seed_board()
         from services import storage
         for member in data['members']:
             storage.update_member(member['id'], {'argyle_home': True})
         data['look_tokens'] = {m['id']: storage.create_member_token(m['id']) for m in data['members']}
         data.update(capture_time=now.isoformat(), _isolation=guard)
-        with demo.serve_demo(data, now) as (served, token):
-            with fixed_clock(now):
-                rows = _capture_look_pages(served, data, token, out, plan, no_map)
-        (out / 'render.json').write_text(json.dumps(rows, indent=2), encoding='utf8')
+        groups = {}
+        for shot in plan:
+            groups.setdefault(shot['capture_time'], []).append(shot)
+        from services import home_board
+        original_board_build = home_board.build
+        # One demo server per process: a second start never binds, so only the clocks move per group.
+        try:
+            with demo.serve_demo(data, now) as (served, token):
+                for capture_time, group in groups.items():
+                    now = datetime.fromisoformat(capture_time)
+                    data['capture_time'] = capture_time
+                    home_board.build = lambda *a, _now=now, **kw: original_board_build(
+                        *a, **dict(kw, now=_now.replace(tzinfo=None)))
+                    with fixed_clock(now):
+                        rows = _capture_look_pages(served, data, token, out, group, no_map)
+                    _save_render_rows(out, rows)
+        finally:
+            home_board.build = original_board_build
 
 
 def render_shots(plan, out, no_map=False):
@@ -254,10 +340,18 @@ def render_shots(plan, out, no_map=False):
                 elif process.poll() is None:
                     process.kill()
                 process.wait(timeout=5)
-        if code or not (stage / 'render.json').exists():
-            return [{k: s[k] for k in ('id', 'width', 'height', 'theme', 'screenshot')} |
-                    {'error': 'isolated render worker failed or timed out'} for s in plan]
-        rows = json.loads((stage / 'render.json').read_text(encoding='utf8'))
+        checkpoint = stage / 'render.json'
+        rows = json.loads(checkpoint.read_text(encoding='utf8')) if checkpoint.exists() else []
+        failure = stage / 'render-error.txt'
+        reason = (' '.join(failure.read_text(encoding='utf8').split()) if failure.exists()
+                  else 'isolated render worker failed or timed out')
+        # A dead worker may have finished only part of the plan. Keep that proof.
+        completed = {r['screenshot']: r for r in rows}
+        rows = [completed.get(s['screenshot']) or
+                ({k: s[k] for k in ('id', 'width', 'height', 'theme', 'screenshot')} |
+                 {'error': reason}) for s in plan]
+        if code and rows and all(r['screenshot'] in completed for r in rows):
+            rows[-1]['error'] = reason
         import shutil
         (out / 'shots').mkdir(exist_ok=True)
         for file in (stage / 'shots').glob('*.png'):
@@ -280,7 +374,10 @@ def main(argv=None):
     out = Path(args.out).resolve()
     if args.render_plan:
         plan = json.loads(Path(args.render_plan).read_text(encoding='utf8'))
-        _render_worker(plan, out, args.no_map)
+        try:
+            _render_worker(plan, out, args.no_map)
+        except Exception:
+            return 1  # worker-level diagnostic is in the key-free stage folder
         return 0
     if not args.eval or (not args.stub and not args.key_file):
         ap.error('--eval and either --key-file or --stub are required')
@@ -292,23 +389,23 @@ def main(argv=None):
     plan = shot_plan(source['rows'] if isinstance(source, dict) else source, args.only)
     out.mkdir(parents=True, exist_ok=True)
     rows = render_shots(plan, out, no_map=args.no_map)
+    aborted = None
     for row in rows:
         if row.get('error'):
+            continue
+        if aborted:
+            row['error'] = 'vision run aborted: ' + aborted
             continue
         if args.stub:
             row.update(dict.fromkeys(SCORE_KEYS, 4), note='Stub scores; no vision model called.')
             continue
-        for attempt in range(3):
-            if attempt:
-                time.sleep(125)  # same free-tier retry interval as argyle_eval.py
-            try:
-                result = vision_scores(out / row['screenshot'], key, args.model, no_map=args.no_map)
-            except Exception as exc:
-                result = {'error': f'vision request failed: {type(exc).__name__}'}
-            if not result.get('error'):
-                break
+        result, fatal = score_shot(out / row['screenshot'], key, args.model, no_map=args.no_map)
         row.update(result)
-        time.sleep(args.pace)
+        if fatal:
+            aborted = result['error']
+            print(aborted, file=sys.stderr)
+        else:
+            time.sleep(args.pace)
     # Serialize only scores and rendering metadata, never eval replies or a key.
     if key:
         def redact(value):
@@ -326,7 +423,7 @@ def main(argv=None):
                                                   totals=totals, rows=rows), indent=2), encoding='utf8')
     (out / 'look.md').write_text(markdown(rows, mode), encoding='utf8')
     print(f"{totals['scored']} rows scored; min overall {totals['min_overall']}; {totals['under_4']} under 4; {totals['errors']} errors")
-    return 0
+    return 1 if aborted else 0
 
 
 if __name__ == '__main__':

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import subprocess
 import unittest
+import urllib.error
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +39,7 @@ class LookTests(unittest.TestCase):
         self.assertEqual(look.summary(rows), {'scored': 2, 'min_overall': 2, 'under_4': 1, 'errors': 1})
         report = look.markdown(rows, 'no-map')
         self.assertLess(report.index('look-low'), report.index('look-good'))
+        self.assertLess(report.index('look-error'), report.index('look-good'))
         self.assertIn('Demo card is clear.', report)
         self.assertIn('no-map', report)
 
@@ -79,7 +81,7 @@ class LookTests(unittest.TestCase):
                  patch.object(look, 'vision_scores', side_effect=RuntimeError(secret)) as model, \
                  patch.object(look.time, 'sleep'):
                 look.main(['--eval',str(source),'--out',str(folder/'out'),'--key-file',str(keyfile)])
-                self.assertEqual(model.call_count, 12)
+                self.assertEqual(model.call_count, 4, 'unexpected exceptions are not retried')
             for path in (folder/'out').iterdir():
                 if path.is_file():
                     self.assertNotIn(secret, path.read_text(encoding='utf8'))
@@ -104,6 +106,70 @@ class LookTests(unittest.TestCase):
         expressions = [c.args[0] for c in page.evaluate.call_args_list]
         self.assertIn('(s) => PwaHome.ask(s.prompt)', expressions)
         self.assertIn('PwaHome.pull()', expressions)
+
+    def test_retry_policy_and_key_free_diagnostics(self):
+        secret = 'SYNTHETIC_KEY_FOR_TEST'
+        for status in (400, 401, 403, 404, 429, 500, 503):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as scratch:
+                folder = Path(scratch)
+                source, keyfile = folder/'eval.json', folder/'key.txt'
+                source.write_text(json.dumps([{'id':'look-today','reply':{'card':{'kind':'app_card'}}}]))
+                keyfile.write_text(secret)
+                error = urllib.error.HTTPError('https://demo.invalid', status, 'Demo error ' + secret, {}, None)
+                self.addCleanup(error.close)
+                with patch.object(look, 'render_shots', side_effect=lambda plan, *a, **kw: plan), \
+                     patch.object(look, 'vision_scores', side_effect=error) as model, \
+                     patch.object(look.time, 'sleep'):
+                    code = look.main(['--eval',str(source),'--out',str(folder/'out'),'--key-file',str(keyfile)])
+                fatal = status in (400, 401, 403, 404)
+                self.assertEqual(code, 1 if fatal else 0)
+                self.assertEqual(model.call_count, 1 if fatal else 12)
+                report = (folder/'out'/'look.json').read_text()
+                self.assertNotIn(secret, report)
+                self.assertIn(str(status), json.loads(report)['rows'][0]['error'])
+        for error, calls in ((urllib.error.URLError('demo offline'), 3), (TimeoutError('demo timeout'), 3),
+                             (json.JSONDecodeError('demo invalid response', '', 0), 2),
+                             (RuntimeError('demo failure\n next line'), 1)):
+            with patch.object(look, 'vision_scores', side_effect=error) as model, patch.object(look.time, 'sleep'):
+                result, fatal = look.score_shot('demo.png', secret, look.DEFAULT_MODEL)
+            self.assertFalse(fatal)
+            self.assertEqual(model.call_count, calls)
+            self.assertIn(' '.join(str(error).split()), result['error'])
+        with patch.object(look, 'vision_scores', return_value={'error':'invalid vision scores'}) as model, \
+             patch.object(look.time, 'sleep'):
+            look.score_shot('demo.png', secret, look.DEFAULT_MODEL)
+        self.assertEqual(model.call_count, 2, 'invalid JSON is retried once')
+
+    def test_partial_worker_failure_preserves_shots_and_reason(self):
+        from tools import demo_capture as demo
+        plan = look.shot_plan([{'id':'look-today','reply':{'card':{'kind':'app_card'}}}])
+        process = Mock()
+        process.wait.return_value = process.poll.return_value = 1
+        def start(cmd, **kwargs):
+            stage = Path(cmd[cmd.index('--out') + 1])
+            first = {k:plan[0][k] for k in ('id','width','height','theme','screenshot')}
+            (stage/first['screenshot']).write_bytes(b'demo-png')
+            (stage/'render.json').write_text(json.dumps([first]))
+            (stage/'render-error.txt').write_text('RuntimeError: demo worker stopped')
+            return process
+        with tempfile.TemporaryDirectory() as scratch, \
+             patch.object(demo, 'process_tree', return_value=nullcontext(None)), \
+             patch.object(demo, '_resume_worker'), patch.object(look.os, 'killpg', create=True), \
+             patch.object(look.subprocess, 'Popen', side_effect=start):
+            rows = look.render_shots(plan, Path(scratch))
+            self.assertEqual(len(rows), 4)
+            self.assertNotIn('error', rows[0])
+            self.assertEqual(len(list((Path(scratch)/'shots').glob('*.png'))), 1)
+            self.assertTrue(all('demo worker stopped' in r['error'] for r in rows[1:]))
+
+    def test_worker_entrypoint_writes_diagnostic(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch)
+            plan = out/'plan.json'
+            plan.write_text('[]')
+            with patch.object(look, '_render_isolated', side_effect=RuntimeError('demo worker\n stopped')):
+                self.assertEqual(look.main(['--render-plan',str(plan),'--out',str(out)]), 1)
+            self.assertEqual((out/'render-error.txt').read_text(), 'RuntimeError: demo worker stopped')
 
     def test_real_capture_layer_uses_fresh_pages_and_shared_helpers(self):
         from tools import demo_capture as demo, demo_seed
@@ -142,6 +208,47 @@ class LookTests(unittest.TestCase):
             request = Mock()
             map_handler(request)
             request.fulfill.assert_called_once_with(status=204, body='')
+
+        with tempfile.TemporaryDirectory() as scratch, \
+             patch.object(demo, '_open_browser', return_value=nullcontext(desktop)), \
+             patch.object(demo, 'navigate'), patch.object(demo, '_settle'), \
+             patch.object(demo, '_assert_household', side_effect=RuntimeError('demo isolation failed')):
+            context.new_page.side_effect = None
+            context.new_page.return_value = Mock()
+            with self.assertRaisesRegex(RuntimeError, 'demo isolation failed'):
+                look._capture_look_pages(served, data, 'DEMO', Path(scratch), plan, True)
+            context.new_page.return_value.screenshot.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as scratch, \
+             patch.object(demo, '_open_browser', return_value=nullcontext(desktop)), \
+             patch.object(demo, 'prepare', side_effect=TimeoutError('demo page\n not ready')):
+            rows = look._capture_look_pages(served, data, 'DEMO', Path(scratch), plan, True)
+            self.assertTrue(all('TimeoutError: demo page not ready' in r['error'] for r in rows))
+            self.assertEqual(json.loads((Path(scratch)/'render.json').read_text()), rows)
+
+    def test_photo_route_and_evening_page_clock(self):
+        from tools import demo_capture as demo, demo_seed
+        sys.path.insert(0, str(ROOT / 'tests'))
+        desktop, context, served = Mock(), Mock(), Mock()
+        page = context.new_page.return_value
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        now = demo_seed.demo_morning()
+        plan = look.shot_plan([{'id':'look-dinner-photo','capture_time':now.replace(hour=20).isoformat(),
+                               'reply':{'card':{'kind':'app_card','card':'meal'}}}])[:1]
+        data = dict(capture_time=now.isoformat(), panel_token='DEMO', _isolation=Mock(),
+                    argyle_home_meal=demo_seed.household()['argyle_home_meal'], look_tokens={'avery':'DEMO'})
+        with tempfile.TemporaryDirectory() as scratch, \
+             patch.object(demo, '_open_browser', return_value=nullcontext(desktop)), \
+             patch.object(demo, 'navigate'), patch.object(demo, '_settle'), patch.object(demo, '_assert_household'):
+            rows = look._capture_look_pages(served, data, 'DEMO', Path(scratch), plan, False)
+        self.assertNotIn('error', rows[0])
+        self.assertEqual(page.clock.set_fixed_time.call_args.args[0].hour, 20)
+        handler = next(c.args[1] for c in page.route.call_args_list if c.args[0] == '**/api/argyle/meal?*')
+        route = Mock()
+        handler(route)
+        self.assertEqual(route.fulfill.call_args.kwargs['json']['dishes'][0]['image_url'],
+                         'https://demo.invalid/rich/dish.svg')
+        self.assertIsNone(data['argyle_home_meal']['dishes'][0]['image_url'])
 
     def test_vision_request_style_and_parse_with_mock_transport(self):
         import base64
@@ -197,22 +304,34 @@ from unittest.mock import patch
 sys.path.insert(0, sys.argv[1])
 from tools import argyle_look as look, demo_capture as demo
 from tools.demo_seed import demo_morning
+moments = []
+starts = []
 @contextmanager
 def server(data, now):
     import main  # load datetime C API users before freezing, as serve_demo does
+    starts.append(now)  # a second demo server in one process never binds
     yield None, 'DEMO_TOKEN'
 def browser(served, data, token, out, plan, no_map):
+    from datetime import datetime
     from services import storage
+    moments.append(datetime.now().hour)
+    assert data['capture_time'] == plan[0]['capture_time']
     assert data['_isolation'].active
     assert {m['id'] for m in storage.get_all_members()} == {'avery','jordan','pip','milo'}
     assert data['look_board']['board_id']
     assert all(m['argyle_home'] for m in storage.get_all_members())
+    assert [c['id'] for c in storage.get_all_chores() if c['state'] == 'done'] == ['demo-chore-0']
     assert len(plan) == 4 and no_map
-    return [{k:s[k] for k in ('id','width','height','theme','screenshot')} for s in plan]
+    previous = __import__('json').loads((out/'render.json').read_text()) if (out/'render.json').exists() else []
+    return previous + [{k:s[k] for k in ('id','width','height','theme','screenshot')} for s in plan]
 plan = look.shot_plan([{'id':'look-board','capture_time':demo_morning().isoformat(),
-    'reply':{'card':{'kind':'built_card','parts':[{'type':'board'}]}}}])
+    'reply':{'card':{'kind':'built_card','parts':[{'type':'board'}]}}},
+    {'id':'look-today-evening','capture_time':demo_morning().replace(hour=20).isoformat(),
+     'reply':{'card':{'kind':'app_card','card':'day'}}}])
 with patch.object(demo, 'serve_demo', server), patch.object(look, '_capture_look_pages', browser):
     look._render_worker(plan, Path(sys.argv[2]), True)
+assert moments == [demo_morning().hour, 20], moments
+assert len(starts) == 1, starts
 '''
         with tempfile.TemporaryDirectory() as scratch:
             data, out = Path(scratch)/'chauffeur_demo_look_test', Path(scratch)/'out'
@@ -222,7 +341,7 @@ with patch.object(demo, 'serve_demo', server), patch.object(look, '_capture_look
                                     cwd=ROOT, env=worker_environment(data), text=True,
                                     capture_output=True, timeout=45)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(len(json.loads((out/'render.json').read_text(encoding='utf8'))), 4)
+            self.assertEqual(len(json.loads((out/'render.json').read_text(encoding='utf8'))), 8)
 
 
 if __name__ == '__main__':

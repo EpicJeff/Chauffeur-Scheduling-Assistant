@@ -273,6 +273,14 @@ def porch_corners_demo_model():
                                           wall=wall['id'], at=at, to=[10, -12]))[0]
 
 
+def seed_chore_to_verify():
+    """Eval/critic-only Verify row; keep the standard capture household unchanged."""
+    _require_demo_storage('demo verify chore seed')
+    from services import storage
+    if not storage.update_chore('demo-chore-0', {'state': 'done'}):
+        raise RuntimeError('demo verify chore seed needs the demo household')
+
+
 def seed_ortho_views():
     """Use the invented cottage and hip wing for the orthographic Camera menu."""
     _require_demo_storage('demo orthographic views seed')

@@ -391,7 +391,7 @@ const RUN = {
     const placeName = place.querySelector('p.ah-bc-rich-place');
     assert.equal(placeName?.textContent,'Meadow');
     assert.equal(placeName.nextElementSibling.textContent,'12 Pretend Lane');
-    const samePlace = w.pwaBuiltCardEl(sampleCard({header:{title:'Meadow'},parts:[parts[1]],buttons:[]}));
+    const samePlace = w.pwaBuiltCardEl(sampleCard({header:{title:'  mEaDoW '},parts:[parts[1]],buttons:[]}));
     assert.equal(samePlace.querySelectorAll('.ah-bc-rich-place').length,0,'same place name is not repeated');
     const untitledPlace = w.pwaBuiltCardEl(sampleCard({header:{},parts:[parts[1]],buttons:[]}));
     assert.equal(untitledPlace.querySelector('h3.ah-bc-rich-title')?.textContent,'Meadow');
@@ -442,7 +442,7 @@ const RUN = {
     const dataAvatar = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=';
     const calls = [];
     const options = {apiBase:'panel/ingress/', authUrl:u=>{calls.push(u); return u+'?demo_auth=1';},
-      members:[{id:'demo-face',image:dataAvatar},{id:'demo-photo',image:'api/members/demo-photo/image'}]};
+      members:[{id:'demo-face',name:'Demo face',image:dataAvatar},{id:'demo-photo',name:'Demo photo',image:'api/members/demo-photo/image'}]};
     const node = w.pwaBuiltCardEl(sampleCard({header:{title:'Demo'},buttons:[],parts:[
       {type:'board',data:{title:'Ideas',cover_url:'api/projects/demo/cover',picks:[
         {title:'Pick',image_url:'api/projects/demo/pick'},
@@ -470,6 +470,10 @@ const RUN = {
       [dataAvatar,'panel/ingress/api/members/demo-photo/image?demo_auth=1',
        dataAvatar,'panel/ingress/api/members/demo-photo/image?demo_auth=1']);
     assert.equal(calls.length,6);
+    for (const img of legacy.querySelectorAll('img')) img.dispatchEvent(new w.Event('error'));
+    assert.equal(legacy.querySelectorAll('img').length,0,'broken legacy avatars fall back');
+    assert.deepEqual(Array.from(legacy.querySelectorAll('.ah-bc-person-av, .ah-bc-image-av'),n=>n.textContent),
+      ['D','D','D','D']);
     assert.equal(node.querySelectorAll('a, .ah-bc-dish img').length,0,'data URLs stay avatar-only');
     for (const url of ['data:text/html,bad','data:image/bmp;base64,AA==','javascript:bad()']) {
       const rejected = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[{type:'person',data:{name:'Demo',avatar_url:url}}]}));
