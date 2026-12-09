@@ -36,27 +36,37 @@ function pieceTriangles(out,bid,id,domain=null,materialName=null){
 }
 const pool=()=>house([roof('main',[0,0,31,22],{pitch:11,plate:10,gutters:{x1:true}}),
  roof('patio',[29.5,0,38,22],{kind:'shed',low_side:'x1',pitch:3,plate:10,edges:[{setting:'gable'},{setting:'sloped',gutter:true},{setting:'gable'},{setting:'gable'}]})]);
-function intrusion(tri,rect){
+function intrusion(tri,rect,topPlanes=[],planPlanes=[]){
  // Clip in barycentric space, so vertical shell/trim triangles count too.
  let poly=[[0,0],[1,0],[0,1]];
  const at=([u,v],k)=>tri[0][k]+u*(tri[1][k]-tri[0][k])+v*(tri[2][k]-tri[0][k]);
- for(const [axis,sign,end] of [[0,1,rect[0]+.001],[0,-1,rect[2]-.001],[1,1,rect[1]+.001],[1,-1,rect[3]-.001]]){
-  let out=[],a=poly.at(-1),da=a?sign*(at(a,axis)-end):0;
-  for(const b of poly){const db=sign*(at(b,axis)-end);
+ const distances=[[0,1,rect[0]+.001],[0,-1,rect[2]-.001],[1,1,rect[1]+.001],[1,-1,rect[3]-.001]]
+  .map(([axis,sign,end])=>p=>sign*(at(p,axis)-end));
+ for(const q of topPlanes)distances.push(p=>q[0]*at(p,0)+q[1]*at(p,1)+q[2]-at(p,2)-.001);
+ for(const q of planPlanes)distances.push(p=>q[0]*at(p,0)+q[1]*at(p,1)+q[2]);
+ for(const distance of distances){
+  let out=[],a=poly.at(-1),da=a?distance(a):0;
+  for(const b of poly){const db=distance(b);
    if((da<0)!==(db<0)){const t=da/(da-db);out.push(a.map((v,k)=>v+t*(b[k]-v)));}
    if(db>=0)out.push(b);a=b;da=db;
   }poly=out;
  }
  return poly.length?poly.map(p=>[0,1,2].map(k=>at(p,k))):[];
 }
-function measure(out,b,id,cover,frame=null){
+function measure(out,b,id,cover,frame=null,topPlanes=[],lowPlanes=[]){
  const groups={};
  for(const o of out.pieces.get(`${b.id}:${id}`)||[]){
   if(!o.isMesh||o.layers.isEnabled(31))continue;
   const p=o.geometry.attributes.position,ii=o.geometry.index?.array||Array.from({length:p.count},(_,i)=>i);
   const ranges=o.userData.snapRanges?.filter(r=>r.pieceId===id)||[{start:0,count:ii.length}];
   for(const r of ranges)for(let t=r.start;t<r.start+r.count;t+=3){
-   const tri=Array.from(ii.slice(t,t+3),i=>[p.getX(i),-p.getZ(i),p.getY(i)]).map(p=>frame?roofPoint(frame,p,true):p),points=intrusion(tri,cover);
+   const tri=Array.from(ii.slice(t,t+3),i=>[p.getX(i),-p.getZ(i),p.getY(i)]).map(p=>frame?roofPoint(frame,p,true):p);
+   // At a crossing, the winning lower skin still has a slab below the other
+   // top. Only demand a stop where the lower roof's own top is covered too.
+   const points=lowPlanes.flatMap(low=>intrusion(tri,cover,topPlanes,[
+    ...lowPlanes.map(q=>q.map((v,k)=>v-low[k])),
+    ...topPlanes.map(q=>q.map((v,k)=>v-low[k]-(k===2?.001:0)))
+   ]));
    if(!points.length)continue;
    const key=o.parent.name.split(':').at(-1)+'/'+o.material.name;
    const g=groups[key]||={triangles:0,min:[Infinity,Infinity,Infinity],max:[-Infinity,-Infinity,-Infinity]};g.triangles++;
@@ -80,7 +90,8 @@ function stepRayGaps(out,b,low,high){
  const meshes=[],saved=new Map(),gaps=[],ray=new THREE.Raycaster();out.root.updateMatrixWorld(true);
  out.root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;for(let p=o;p;p=p.parent)if(!p.visible)return;
   meshes.push(o);for(const m of Array.isArray(o.material)?o.material:[o.material])if(!saved.has(m)){saved.set(m,m.side);m.side=THREE.DoubleSide;}});
- try{for(const y of [2,11,20]){
+ try{for(const f of [.1,.5,.9]){
+  const y=high.rect[1]+f*(high.rect[3]-high.rect[1]);
   const z=height(low,[edge,y])+.05;if(z>=height(high,[edge,y])-.25)continue;
   ray.set(world([edge-.01,y,z]),world([edge+.01,y,z]).sub(world([edge-.01,y,z])).normalize());ray.near=1e-7;ray.far=.02*.3048;
   if(!ray.intersectObjects(meshes,false).length)gaps.push([edge,y,z]);
@@ -90,7 +101,12 @@ function stepRayGaps(out,b,low,high){
 async function check(b,lowId,highId,label){
  const out=await build(b),ss=out.roofSurfaces.get(b.id).sections;
  const high=ss.find(s=>s.id===highId),cover=R.roofBounds({...high,roof_frame:null});
- const groups=measure(out,b,lowId,cover,high.roof_frame?high:null);
+ const inFrame=q=>{
+  const at=p=>{const w=roofPoint(high,p);return q[0]*w[0]+q[1]*w[1]+q[2];},z=at([0,0]);
+  return [at([1,0])-z,at([0,1])-z,z];
+ };
+ const low=ss.find(s=>s.id===lowId);
+ const groups=measure(out,b,lowId,cover,high.roof_frame?high:null,R.planes(high).map(inFrame),R.planes(low).map(inFrame));
  console.log('COVERED '+JSON.stringify({label,cover,groups,cost:cost(out)}));
  const gaps=seamGaps(out,b).filter(g=>g.roof===lowId&&g.against===highId);
  console.log('STEP '+JSON.stringify({label,misses:gaps.length,sample:gaps.slice(0,3)}));
@@ -115,6 +131,51 @@ async function check(b,lowId,highId,label){
 }
 await test('covered gable eave including both patio gable-end overhangs',async()=>{
  await check(pool(),'main','patio','fixture');
+});
+for(const kind of ['gable','hip'])await test(`${kind} cover stops a parallel lower gable across rake overhangs`,async()=>{
+ for(const angle of [0,.63]){
+  const b=pool();Object.assign(b.roof.sections[1],{kind,plate:12,edges:undefined});
+  if(angle)for(const s of b.roof.sections)s.roof_frame={origin:[10,10],angle};
+  await check(b,'main','patio',`${kind} cover, frame ${angle}`);
+ }
+});
+for(const kind of ['shed','hip'])await test(`fully covered shed with high edge ${kind==='shed'?'inside':'on'} bearing`,async()=>{
+ const b=house([roof('low_shed',kind==='shed'?[10,0,20,16]:[0,0,20,16],
+  {kind:'shed',low_side:'x1',pitch:3,plate:9}),
+  roof('upper_cover',kind==='shed'?[8,0,20,16]:[0,0,20,16],
+  {kind,low_side:'x1',pitch:4,plate:12})]);
+ b.levels[0].ceiling=12;
+ await check(b,'low_shed','upper_cover',`${kind} over covered shed`);
+});
+await test('outward shed keeps only the crossed wall strip, not covered side overhangs',async()=>{
+ const b=house([roof('upper',[0,0,20,16],{kind:'shed',low_side:'x1',plate:15,pitch:4}),
+  roof('low',[19,0,26,16],{kind:'shed',low_side:'x1',plate:9,pitch:3})]);
+ b.levels[0].ceiling=15;
+ const out=await build(b),ss=out.roofSurfaces.get(b.id).sections,high=ss.find(s=>s.id==='upper'),low=ss.find(s=>s.id==='low');
+ const groups=measure(out,b,'low',[-1,-1,20,17],null,R.planes(high),R.planes(low));
+ if(input.noStop)assert.ok(Object.keys(groups).length,'negative control restores covered side bands');
+ else assert.deepEqual(groups,{},'side bands beneath cover stop at the crossed wall too');
+ assert.ok(pieceTriangles(out,b.id,'low','roof','roof').some(t=>t.some(p=>Math.abs(p[0]-20)<1e-4)),'mounting strip reaches the crossed wall');
+});
+for(const kind of ['hip','gable'])await test(`walled bay ${kind} reaches the wall beneath the full two-foot upper eave`,async()=>{
+ for(const start of [19,20])for(const angle of [0,.63]){
+ const b=house([roof('upper',[0,0,20,20],{plate:15,pitch:6,overhang:2}),
+  roof('bay',[start,5,25,15],{kind,plate:9,pitch:4})]);
+ b.levels[0].ceiling=15;b.levels[0].outline=rect(0,0,20,20);
+ const frame={origin:[10,10],angle};
+ for(const s of b.roof.sections)s.roof_frame=frame;
+ b.levels[0].outline=b.levels[0].outline.map(p=>roofPoint(b.roof.sections[0],p));
+ b.walls=b.levels[0].outline.map((from,i,a)=>({id:'w'+i,from,to:a[(i+1)%a.length],level:'L1',height:15,thickness:.5,exterior:true}));
+ const out=await build(b),ss=out.roofSurfaces.get(b.id).sections,low=ss.find(s=>s.id==='bay');
+ const tris=pieceTriangles(out,b.id,'bay','roof','roof');
+ // A downward ray tests the entire mounting strip, including the old cut at
+ // x=22 which the 1.5-ft horizontal seam probe cannot reach from the wall.
+ for(const y of [6,10,14])for(const x of [20.01,20.5,21,21.5,21.99]){
+  const p=roofPoint(low,[x,y]),z=Math.min(...R.planes(low).map(q=>q[0]*p[0]+q[1]*p[1]+q[2]));
+  const ray=new THREE.Ray(new THREE.Vector3(...p,z+1),new THREE.Vector3(0,0,-1));
+  assert.ok(tris.some(t=>{const hit=ray.intersectTriangle(...t.map(p=>new THREE.Vector3(...p)),false,new THREE.Vector3());return hit&&Math.abs(hit.z-z)<1e-3;}),`bay roof reaches wall under eave at ${x},${y}, start ${start}, frame ${angle}`);
+ }
+ }
 });
 await test('covered stop follows roof frames and unequal end overhangs',async()=>{
  for(const angle of [0,.63])for(const overhang of [0,1]){

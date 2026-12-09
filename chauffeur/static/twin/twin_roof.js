@@ -655,20 +655,47 @@ function solidPieces(face, section, pieces, faces, { interior, thickness, sameRo
       // overhang bands missed by the authored tuck. A carried gable closes at
       // its wall, so keep the approaching roof beneath that rake until then.
       let stop = below;
+      const authored = roofSource(section);
+      const approach = rectangle(authored.rect).map(p => roofPoint(authored, p));
+      const bearing = rectangle(cutterSection.rect).map(p => roofPoint(cutterSection, p));
+      const bearingEdges = insideEdges(bearing);
       if (section.kind === 'shed') {
         // A wall-connected shed approaches uphill beneath the house eave;
-        // retain that mounting strip until the bearing wall, as for awnings.
+        // keep only the strip at the wall crossed from high to low. A shed
+        // ending inside/on that wall is covered, including all its overhangs.
         const highAxis = section.low_side[0] === 'x' ? 0 : 1;
-        const high = [(section.rect[0] + section.rect[2]) / 2, (section.rect[1] + section.rect[3]) / 2];
-        high[highAxis] = section.rect[highAxis + (section.low_side[1] === '0' ? 2 : 0)];
-        const bearing = rectangle(cutterSection.rect).map(p => roofPoint(cutterSection, p));
-        if (insidePolygon(bearing, ...roofPoint(section, high)))
-          for (const line of insideEdges(bearing)) stop = clip(stop, line);
+        const high = [(authored.rect[0] + authored.rect[2]) / 2, (authored.rect[1] + authored.rect[3]) / 2];
+        const low = [...high], lowEnd = section.low_side[1] === '0' ? 0 : 2;
+        high[highAxis] = authored.rect[highAxis + 2 - lowEnd];
+        low[highAxis] = authored.rect[highAxis + lowEnd];
+        const highPoint = roofPoint(authored, high), lowPoint = roofPoint(authored, low);
+        if (insidePolygon(bearing, ...highPoint))
+          for (const line of bearingEdges)
+            if (valueAt(line, ...lowPoint) < -EPS && valueAt(line, ...highPoint) >= -EPS)
+              stop = clip(stop, line);
+      } else {
+        // Hip/gable bays also reach their supporting wall under an upper
+        // eave. Require an occupied outline edge on that bearing line: a
+        // patio cover inside a larger storey is not a wall to approach.
+        for (const line of bearingEdges) {
+          const distances = approach.map(p => valueAt(line, ...p));
+          if (!distances.some(d => d < -EPS) || !distances.some(d => d >= -EPS)) continue;
+          const scale = Math.hypot(line[0], line[1]);
+          const wall = interior(cutterSection).some(outline => outline.some((p, i) => {
+            const q = outline[(i + 1) % outline.length];
+            return [p, q].every(v => Math.abs(valueAt(line, ...v)) / scale < EPS)
+              && nearRoofEdge([p, q], approach, 0);
+          }));
+          if (wall) stop = clip(stop, line);
+        }
       }
       const axis = cutterSection.ridge === 'y' ? 1 : 0;
+      const localApproach = approach.map(p => roofPoint(cutterSection, p, true));
       for (const end of [0, 1]) if (['gable', 'clip'].includes(endKind(cutterSection, `${'xy'[axis]}${end}`))) {
         const line = [0, 0, 0], sign = end ? -1 : 1;
-        line[axis] = sign; line[2] = -sign * cutterSection.rect[axis + end * 2];
+        const wallLine = cutterSection.rect[axis + end * 2];
+        if (!localApproach.some(p => sign * (p[axis] - wallLine) < -EPS)) continue;
+        line[axis] = sign; line[2] = -sign * wallLine;
         if (cutterSection.roof_frame) {
           const rotated = rotatePlane(cutterSection, line);
           stop = clip(stop, rotated);

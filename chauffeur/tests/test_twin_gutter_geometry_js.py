@@ -139,7 +139,11 @@ const disposeTwin = twin => {
 // Dormer clipping, retained lower roofs and sheltered fascia (-40), then ceiling-owned stitching (+29).
 // Covered roof stop (build 0a6258 task 3) removes the lower roof shell under a
 // higher cover; with the stop removed in memory the old 70059/hash returns: 70059 -> 69521.
-const EXPECTED_HOUSEHOLD_TRIS = 69521;
+// Review fixes restore wall-approach strips and remove covered rake/shed bands:
+// 69521 -> 69715 (+194): roof +131, soffit -16, ceilings +24, trim +55.
+// Existing roof-dependent beam/fascia clipping follows the restored strips;
+// no framing code changed. Full per-piece deltas are in the task 3 fix report.
+const EXPECTED_HOUSEHOLD_TRIS = 69715;
 // Task 4 moves the supported slab/brackets into their own level batches. The
 // traversal order changes; the owner geometry proof retains every vertex exactly.
 // Previous traversal hash: ba229fe1cb8a11951a92d25779ecd88c46e6506826af93d3ceacb577de75d94f.
@@ -150,7 +154,7 @@ const EXPECTED_HOUSEHOLD_TRIS = 69521;
 // Before universal geometric clip order: 47ad5ea2e1bc8900aaec7d84b1cfb6903083cb1fa6f2c2521c3ccf14de5b6da9.
 // Before porch sides: 204c01b9ca2b353460c500be4ed71d0e5d5a064296241e3dacdc134dcf34e547.
 // Before the covered roof stop: b5419a8fe66cf3bfc4bf10923d28201d3b85c0db6e47e027b5983528fa4fe957.
-const EXPECTED_HOUSEHOLD_HASH = '155a0c452b1caf85f05a6310cc27265cf6d8ef0ef71719754e395341de4ebd88';
+const EXPECTED_HOUSEHOLD_HASH = '31f4fda13cdaf99c356d16a180273ff682a2eec8e6dc7bc84c45285cfd77f89a';
 const EXPECTED_STREAM_COUNT = 1088;
 // Porch sides: excluded from room cover; porches with sides use real rendered
 // surfaces only (no flat proxy box at post/frame height). All 53 streams over
