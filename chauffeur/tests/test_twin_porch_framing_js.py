@@ -199,7 +199,7 @@ function probeBoxedSoffit(out, b, section, axis, sign, faceLine, fasciaLine, uLo
         assert.ok(Math.abs(hitZ - zExpected) <= 0.02,
           `${label}: boxed soffit height ${hitZ.toFixed(4)} != expected ${zExpected.toFixed(4)} at u=${u.toFixed(2)}, line=${line.toFixed(2)}`);
       }
-      // Horizontal ray in the gap between fascia bottom and roof underside must hit geometry before crossing the face.
+      // Rake-only step ray; eave boxing is checked by the upward rays above.
       const zMidGap = zExpected + 0.05;
       const roofUnder = roofZAt(...pt2(u, faceLine)) - ROOF_THICKNESS;
       if (zMidGap < roofUnder - 0.02 && isRake) {
@@ -516,6 +516,82 @@ await test('slightly skewed authored post lines keep every post centred', async 
   assertPostCentres(front, 1, cols.map(c => c.at), 'skew front');
 });
 
+for (const [label, points] of [
+  ['paired corner posts', [[2.33, -7.67], [3, -7.59]]],
+  ['paired corner posts with far post', [[2.33, -7.67], [2.9, -7.58], [13.67, -7.2]]],
+]) await test(`short-baseline row stays on its mean line: ${label}`, async () => {
+  const b = makeGablePorch();
+  b.porches[0].columns = points.map(at => ({ at, size: .67 }));
+  const out = await build(b);
+  const front = snapParts(out, 'porch-beam', 'p1').find(r => r.box[0][1] - r.box[0][0] > 10);
+  assert.ok(front, 'front beam spans the porch');
+  const mean = (points[0][1] + points[1][1]) / 2;
+  for (const p of front.v) assert.ok(Math.abs(p[1] - mean) <= .1 + PB.BEAM_WIDTH / 2 + TOL,
+    `front beam drifts from mean post line: ${p[1]} vs ${mean}`);
+});
+
+await test('far post still supports the beam beside a short-baseline cluster', async () => {
+  const b = makeGablePorch();
+  b.porches[0].columns = [[2.33, -7.67], [2.9, -7.58], [13.67, -7.2]].map(at => ({ at, size: .67 }));
+  const out = await build(b);
+  const front = snapParts(out, 'porch-beam', 'p1').find(r => r.box[0][1] - r.box[0][0] > 10);
+  const far = b.porches[0].columns.at(-1);
+  assert.ok(front, 'front beam exists');
+  // The far post is off the selected row; its authored footprint must still bear the beam.
+  const xs = front.v.filter(p => Math.abs(p[0] - far.at[0]) < .7).map(p => p[1]);
+  assert.ok(xs.length, 'front beam reaches the far post');
+  assert.ok(Math.min(...xs) < far.at[1] + far.size / 2 && Math.max(...xs) > far.at[1] - far.size / 2,
+    'far post footprint intersects the front beam');
+});
+
+await test('post slope uses the absolute four-foot floor and clamps drift in either direction', async () => {
+  for (const [spread, offset, slope] of [[3.99, .08, 0], [4, .02, .005], [4, .08, .1 / 12], [4, -.08, -.1 / 12]]) {
+    const b = makeGablePorch();
+    b.porches[0].columns = [[2.33, -7.67], [2.33 + spread, -7.67 + offset]].map(at => ({ at, size: .67 }));
+    const authored = structuredClone(b);
+    const out = await build(b);
+    const rows = PB.porchRoofEdges(b, out.roofSurfaces.get(b.id).sections);
+    const front = rows.find(r => r.axis === 1 && r.edgeLine === -8);
+    assert.ok(front, 'front framing row exists');
+    near(front.slope, slope, 1e-8, `spread ${spread}, offset ${offset}`);
+    assert.ok(Math.abs(front.slope) * (front.high - front.low) <= .1 + 1e-8, 'full-span drift is bounded');
+    assert.deepEqual(b, authored, 'authored values stay unchanged');
+  }
+});
+
+await test('roof split one foot from porch corner does not overlap beam segments', async () => {
+  const b = makeGablePorch(), roof = b.roof.sections.pop();
+  b.porches[0].columns = [];
+  b.roof.sections.push({ ...roof, id: 'corner-roof', roof: 'corner-roof', rect: [2, -8, 3, 0] },
+    { ...roof, id: 'remaining-roof', roof: 'remaining-roof', rect: [3, -8, 14, 0] });
+  const out = await build(b);
+  const front = snapParts(out, 'porch-beam', 'p1').filter(r => r.box[1][1] < -7).sort((a, b) => a.box[0][0] - b.box[0][0]);
+  assert.equal(front.length, 2, 'front edge has two roof-owned segments');
+  assert.ok(front[0].box[0][1] <= front[1].box[0][0] + TOL, 'split segments never overlap');
+  near(front[0].box[0][1], front[1].box[0][0], TOL, 'split segments meet');
+});
+
+await test('open fascia pipe stays inside its corner with an axis-aligned kick-out', async () => {
+  const b = makeShedPatio();
+  b.roof.sections = [b.roof.sections[1]];
+  b.roof.sections[0].downspouts = { x1: [{ at: 0 }, { at: 1 }] };
+  b.porches[0].columns = [];
+  b.walls = [];
+  const out = await build(b);
+  const sp = out.gutters.spouts.find(s => s.mount === 'free' && -s.top[2] / FT < 2);
+  assert.ok(sp, 'free outlet at the open fascia start');
+  const line = -sp.top[2] / FT, topZ = sp.top[1] / FT;
+  near(line, -1, TOL, 'authored endpoint placement stays unchanged');
+  for (const p of sp.path) near(-p[2] / FT, line, TOL, 'placement kick-out stays perpendicular to fascia');
+  const drawnLine = line + Math.hypot(U.GUTTER.spoutIn[1] / 24, U.GUTTER.spoutIn[0] / 24) + .005;
+  const vertices = snapParts(out, 'gutter', 'patio_r').flatMap(r => r.v)
+    .filter(p => p[2] < topZ - .02 && p[1] < 2);
+  assert.ok(vertices.length > 30, 'drawn pipe below gutter isolated');
+  for (const p of vertices) assert.ok(Math.abs(p[1] - drawnLine) <= U.GUTTER.spoutIn[1] / 24 + TOL,
+    `drawn kick-out bends along fascia: ${p[1]} vs ${drawnLine}`);
+  assertGuttersOnFascia(out, b, ['patio_r'], 'open fascia pipe');
+});
+
 await test('turned roofs transform authored posts and framing together', async () => {
   const b = makeShedPatio(), expected = await build(b), s = b.roof.sections[1];
   s.roof_frame = { origin: [31, 0], angle: 0.43 };
@@ -546,6 +622,33 @@ await test('separate anonymous porches never join one another across a gap', asy
   assert.ok(left.length && right.length);
   assert.ok(left.every(r => r.box[0][1] <= 8.25 + TOL), 'left porch stops at its own corner');
   assert.ok(right.every(r => r.box[0][0] >= 8.55 - TOL), 'right porch stops at its own corner');
+});
+
+await test('screen keys replace only their own anonymous porch and share rows across an edit', async () => {
+  const b = makeGablePorch(), roof = b.roof.sections.pop();
+  b.roof.sections.push({ ...roof, id: 'left-roof', roof: 'left-roof', rect: [2, -8, 8, 0] },
+    { ...roof, id: 'right-roof', roof: 'right-roof', rect: [8.8, -8, 14, 0] });
+  b.porches = [
+    { level: 'L1', floor: 0, polygon: rect(2, -8, 8, 0), columns: [{ at: [4, -7.67], size: .67 }] },
+    { level: 'L1', floor: 0, polygon: rect(8.8, -8, 14, 0), columns: [{ at: [12, -7.67], size: .67 }] },
+  ];
+  const out = await build(b), geometry = out.buildings.get(b.id).model.postGeometry;
+  const model = geometry.get(undefined), left = b.porches[0], right = b.porches[1];
+  const next = structuredClone(right); next.columns[0].at[1] = -7.5;
+  const compute = geometry.screenRows, calls = [];
+  geometry.screenRows = porches => { calls.push(porches); return compute(porches); };
+  const key = model.screenKey(next);
+  assert.equal(calls[0][0], left, 'anonymous neighbour retains its identity');
+  assert.equal(calls[0][1], next, 'only the edited porch is replaced');
+  calls.length = 0;
+  const oldRows = geometry.screenRows(b.porches), nextRows = geometry.screenRows([left, next]);
+  assert.ok(oldRows.has(left) && oldRows.has(right) && nextRows.has(left) && nextRows.has(next));
+  assert.notEqual(model.screenKey(right, oldRows), key, 'post movement invalidates framing');
+  assert.equal(model.screenKey(next, nextRows), key, 'shared-row key equals standalone key');
+  for (let i = 0; i < 4; i++) {
+    model.screenKey(right, oldRows); model.screenKey(next, nextRows);
+  }
+  assert.equal(calls.length, 2, 'one row calculation per old/new edit state, independent of key count');
 });
 
 await test('scoped patches match cold builds on porch post move, sides update and porch_beam toggle', async () => {
@@ -673,9 +776,19 @@ if __name__ == '__main__':
         ('gutter-inset', 'static/twin/twin_generator.js', gen_src,
          'const endInset = Math.hypot(halfW, halfD) + 0.005;',
          'const endInset = 0;'),
+        ('gutter-upper-approach', 'static/twin/twin_generator.js', gen_src,
+         'i < shiftEnd; i++', 'i < Math.min(2, shiftEnd); i++'),
         ('fill-face', 'static/twin/twin_generator.js', gen_src,
          'const outerFace = line + sign * BEAM_WIDTH / 2,',
          'const outerFace = line + sign * BEAM_WIDTH,'),
+        ('screen-identity', 'static/twin/twin_generator.js', gen_src,
+         'p === po ? next : p', 'p.id === po.id ? next : p'),
+        ('screen-shared-rows', 'static/twin/twin_generator.js', gen_src,
+         'edgeRows || postGeometry.screenRows', 'null || postGeometry.screenRows'),
+        ('short-baseline-floor', 'static/twin/porch_beams.js', beams_src,
+         'spread >= 4 && variance > EPS', 'variance > EPS'),
+        ('slope-clamp', 'static/twin/porch_beams.js', beams_src,
+         'Math.max(-.1 / span, Math.min(.1 / span, fitted))', 'fitted'),
     ]
     for label, mod_path, src, needle, repl in neg_cases:
         assert needle in src, f'Missing negative-control anchor for {label}: {needle}'

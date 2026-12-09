@@ -156,7 +156,12 @@ const disposeTwin = twin => {
 // two formerly false open-edge beams on porch 0afda4 (-24); shorter apron on
 // roof 16659f -4; boxed soffits on 0cb2f1 +2, 16659f +6, 522b18 +4 and
 // pool-house 828b78 +2. Net -22 triangles; draw/material counts unchanged.
-const EXPECTED_HOUSEHOLD_TRIS = 69362;
+// Task 4 review N1: only polygon endpoints own corners; roof split endpoints
+// no longer borrow an adjacent beam's corner. Beam porch 2d8254: 160 -> 162
+// (+2); apron roof 16659f: 4 -> 8 (+4). Net +6, with no new batches/materials.
+// Position-only changes: beam 0afda4 (48), apron 0cb2f1 (5), soffits 16659f
+// (6) and 522b18 (4). M1-only replay retains the previous count/hash exactly.
+const EXPECTED_HOUSEHOLD_TRIS = 69368;
 // Task 4 moves the supported slab/brackets into their own level batches. The
 // traversal order changes; the owner geometry proof retains every vertex exactly.
 // Previous traversal hash: ba229fe1cb8a11951a92d25779ecd88c46e6506826af93d3ceacb577de75d94f.
@@ -169,7 +174,8 @@ const EXPECTED_HOUSEHOLD_TRIS = 69362;
 // Before the covered roof stop: b5419a8fe66cf3bfc4bf10923d28201d3b85c0db6e47e027b5983528fa4fe957.
 // Before exterior-wall spans: 31f4fda13cdaf99c356d16a180273ff682a2eec8e6dc7bc84c45285cfd77f89a.
 // Before porch framing: bee469685c12dad4e28298e6e48e794115a34ed13adade4216105605850c627a.
-const EXPECTED_HOUSEHOLD_HASH = '1a07528d5538a28a68a8c3ad2dffadc544a0ca2647727f0e50115d5b238a1f95';
+// Before the N1 corner ownership fix: 1a07528d5538a28a68a8c3ad2dffadc544a0ca2647727f0e50115d5b238a1f95.
+const EXPECTED_HOUSEHOLD_HASH = '5b7a682191f7ae831d9d126c1acf5b7b92ee4da25a051645d4089805008a9df2';
 const EXPECTED_STREAM_COUNT = 1088;
 // Porch sides: excluded from room cover; porches with sides use real rendered
 // surfaces only (no flat proxy box at post/frame height). All 53 streams over

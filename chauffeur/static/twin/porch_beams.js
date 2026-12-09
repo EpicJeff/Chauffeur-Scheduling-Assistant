@@ -68,6 +68,7 @@ function edgePostLine(porch, buildingWalls, axis, other, edgeLine, lo, hi, sign)
   const cols = (porch.columns || []).filter(c => {
     if (!Array.isArray(c?.at) || c.at.length < 2 || !c.at.every(Number.isFinite)) return false;
     const size = Number.isFinite(c.size) ? c.size : .5;
+    // sign only bounds the inward/outward distance window, not the fitted line.
     const outDist = sign * (c.at[axis] - edgeLine);
     const inDist = -outDist;
     if (outDist > size / 2 + .5 + EPS) return false;
@@ -96,7 +97,12 @@ function edgePostLine(porch, buildingWalls, axis, other, edgeLine, lo, hi, sign)
   const variance = best.reduce((s, v) => s + (v.at[other] - along) ** 2, 0);
   // Preserve the small skew of authored post rows instead of snapping their
   // beam to an averaged axis line (the owner rear porch is slightly skewed).
-  const slope = variance > EPS ? best.reduce((s, v) => s + (v.at[other] - along) * (v.at[axis] - line), 0) / variance : 0;
+  const spread = Math.max(...best.map(v => v.at[other])) - Math.min(...best.map(v => v.at[other]));
+  const span = hi - lo;
+  const fitted = spread >= 4 && variance > EPS
+    ? best.reduce((s, v) => s + (v.at[other] - along) * (v.at[axis] - line), 0) / variance : 0;
+  // A short baseline cannot define the whole beam; even a long fit stays within the cluster tolerance.
+  const slope = Math.max(-.1 / span, Math.min(.1 / span, fitted));
   return { line, along, slope };
 }
 export const framingLineAt = (row, u) => row.line + (row.slope || 0) * (u - (row.along || 0));
@@ -138,6 +144,8 @@ function resolvePorchCorners(rows, buildingWalls) {
         const db0 = endDist(b.low, a), db1 = endDist(b.high, a);
         const endB = db0 <= db1 ? 0 : 1, minB = Math.min(db0, db1);
         if (minA > 1.5 + EPS || minB > 1.5 + EPS) continue;
+        if (Math.abs((endA ? a.high : a.low) - (endA ? a.edgeHigh : a.edgeLow)) > EPS
+          || Math.abs((endB ? b.high : b.low) - (endB ? b.edgeHigh : b.edgeLow)) > EPS) continue;
         // Closed-end beam runs through so siding sits over the full corner;
         // otherwise axis 1 (front/rear) runs through and axis 0 butts into it.
         const aThrough = a.closed !== b.closed ? a.closed : a.axis === 1;
@@ -162,7 +170,7 @@ function resolvePorchCorners(rows, buildingWalls) {
         if (!Array.isArray(c?.at) || c.at.length < 2 || !c.at.every(Number.isFinite)) return false;
         return Math.abs(c.at[r.axis] - framingLineAt(r, c.at[r.other])) <= .25 + EPS;
       });
-      if (!r.cornerLow) {
+      if (!r.cornerLow && Math.abs(r.low - r.edgeLow) <= EPS) {
         for (const c of cols) {
           if (Math.abs(c.at[r.other] - r.low) <= 1.25 + EPS && !buildingWalls.some(w => pointOnWall(c.at, w))) {
             const reach = c.at[r.other] - half;
@@ -170,7 +178,7 @@ function resolvePorchCorners(rows, buildingWalls) {
           }
         }
       }
-      if (!r.cornerHigh) {
+      if (!r.cornerHigh && Math.abs(r.high - r.edgeHigh) <= EPS) {
         for (const c of cols) {
           if (Math.abs(c.at[r.other] - r.high) <= 1.25 + EPS && !buildingWalls.some(w => pointOnWall(c.at, w))) {
             const reach = c.at[r.other] + half;
@@ -237,7 +245,7 @@ export function porchRoofEdges(building, sections) {
           const {section,side}=choice,closed=section.gable_ends?.[side] && rakeSides(section).includes(side);
           const wall=closed?alignedEndWall(building,level,axis,line,segLow,segHigh):null;
           const frameLine = postLine?.line ?? line;
-          rows.push({porch,owner,level,axis,other,side,section,edgeIndex:i,low:segLow,high:segHigh,edgeLine:line,
+          rows.push({porch,owner,level,axis,other,side,section,edgeIndex:i,low:segLow,high:segHigh,edgeLow:low,edgeHigh:high,edgeLine:line,
             postLine:postLine?.line ?? null,line:frameLine,along:postLine?.along ?? 0,slope:postLine?.slope ?? 0,wall});
         }
       }

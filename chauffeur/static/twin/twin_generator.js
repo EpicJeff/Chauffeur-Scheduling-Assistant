@@ -1088,9 +1088,16 @@ function buildGutterGeometry(b, base, runs, spouts, resolveFinish) {
         const tc = Math.max(minT, Math.min(maxT, t));
         if (Math.abs(tc - t) > 1e-6) {
           const shiftX = (tc - t) * tx, shiftZ = (tc - t) * tz;
-          const underAligned = Math.hypot(pts[1][0] - pts[0][0], pts[1][2] - pts[0][2]) < 1e-4;
-          pts[0] = [pts[0][0] + shiftX, pts[0][1], pts[0][2] + shiftZ];
-          if (underAligned) pts[1] = [pts[1][0] + shiftX, pts[1][1], pts[1][2] + shiftZ];
+          // Move the entire free pipe, or the upper approach before its first support contact.
+          // Placement/corner claims and the supported wall drop keep their authored positions.
+          let shiftEnd = pts.length;
+          if (spout.mount === 'wall' || spout.mount === 'post') {
+            for (let i = 1; i + 1 < pts.length; i++) {
+              if (Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][2] - pts[i][2]) < 1e-4
+                && pts[i][1] - pts[i + 1][1] > 1e-4) { shiftEnd = i; break; }
+            }
+          }
+          for (let i = 0; i < shiftEnd; i++) pts[i] = [pts[i][0] + shiftX, pts[i][1], pts[i][2] + shiftZ];
         }
       }
     }
@@ -2553,6 +2560,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     }
     porches = allPorches(b);
     const porchEdges = porchRoofEdges(b, allSections);
+    postGeometry.screenRows = nextPorches => {
+      const grouped = new Map();
+      for (const r of porchRoofEdges({ ...b, porches: nextPorches }, allSections)) {
+        if (!grouped.has(r.porch)) grouped.set(r.porch, []);
+        grouped.get(r.porch).push([r.section.id, r.side, r.line, r.along, r.slope, r.beamLow, r.beamHigh, r.fillLow, r.fillHigh]);
+      }
+      return grouped;
+    };
     porchRoom = po => (b.rooms || []).find(r => r.kind === 'porch' && r.polygon?.length >= 3
       && (r.level === (po.level || first.id)) && (r.id === po.id
         || r.polygon.every(p => contains(po.polygon, p)) && po.polygon.every(p => contains(r.polygon, p))));
@@ -3778,10 +3793,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           }
         }
         setProxyCover(proxy, cover, slab);
-      }, screenKey: next => {
-        const nextPorches = porches.map(p => p.id === po.id ? next : p);
-        const rows = porchRoofEdges({ ...b, porches: nextPorches }, allSections).filter(r => r.porch === next)
-          .map(r => [r.section.id, r.side, r.line, r.along, r.slope, r.beamLow, r.beamHigh, r.fillLow, r.fillHigh]);
+      }, screenKey: (next, edgeRows = null) => {
+        const rows = (edgeRows || postGeometry.screenRows(porches.map(p => p === po ? next : p))).get(next) || [];
         return JSON.stringify([porchSides(next), next.doors || [], sideBays(next).map(({ edge, from, to, bays }) => [edge, from, to, bays]), rows]);
       } });
       for (const [columnIndex, c] of (po.columns || []).entries()) {
