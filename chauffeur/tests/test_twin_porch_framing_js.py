@@ -805,7 +805,7 @@ await test('fireplace and post edits retain screen keys and scoped geometry pari
     await warm.ready;
     const cold = await build(after);
     writeWeatherOpen(warm.root, createSkyCover(plan(after), cold.roofSurfaces));
-    for (const part of ['porch-beam', 'porch-soffit', 'porch-fireplace-upper', 'porch-fireplace-roof'])
+    for (const part of ['porch-beam', 'porch-soffit', 'porch-fireplace-upper', 'porch-fireplace-outside', 'porch-fireplace-roof'])
       assert.deepEqual(snapParts(warm, part).map(r => r.v), snapParts(cold, part).map(r => r.v), `${label}: ${part} patch equals cold`);
   }
 });

@@ -4974,7 +4974,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const hasFirebox = fbW > 1e-4 && fbH > 1e-4 && fbD > 1e-4;
 
             const surroundParts = [], upperParts = [], outsideParts = [], fireboxParts = [], mantelParts = [], hearthParts = [];
-            // Caps tucked under the roof/floor and interior seams stay as before.
+            // Hidden caps keep their bucket; every -Z face, seam or not, goes to Outside.
             // Recess jambs (inside +/-halfW) keep Surround even on a bump-out.
             const bodyRouter = (nx, ny, nz, lx) => {
               if (Math.abs(ny) > 1e-4) return null;
