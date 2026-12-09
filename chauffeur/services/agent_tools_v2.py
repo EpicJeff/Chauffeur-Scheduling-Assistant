@@ -3395,7 +3395,7 @@ def get_drive_digest(target_date: str = "today", member_name: str = "",
         # The digest counts scheduled drives; it does not measure distance.
         return {'drivers': rows, 'totals': {'legs': sum(r['legs'] for r in rows), 'miles': None}}
 
-    if member_name and not driver_id:
+    if (member_name or '').strip() and not driver_id:
         low = member_name.strip().lower()
         target = next((m for m in storage.get_all_members()
                        if not m.get("system")
