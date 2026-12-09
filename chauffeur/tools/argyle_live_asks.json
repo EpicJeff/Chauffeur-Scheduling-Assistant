@@ -1,0 +1,21 @@
+[
+  {"id": "navigate-afterschool", "ask": "Navigate to afterschool academy", "expect": {"card_kind": "built_card", "parts": ["place"], "device_action": "route"}},
+  {"id": "navigate-practice", "ask": "Navigate to the next team practice", "expect": {"card_kind": "built_card", "parts": ["place"], "device_action": "route"}},
+  {"id": "navigate-address", "ask": "Navigate to 1600 Amphitheatre Parkway, Mountain View", "expect": {"card_kind": "built_card", "parts": ["place"], "device_action": "route"}},
+  {"id": "today", "ask": "What's on today?", "expect": {"card_kind": "app_card", "card": "day"}},
+  {"id": "thursday", "ask": "What's happening Thursday?", "expect": {"card_kind": "app_card", "card": "day"}},
+  {"id": "driving-today", "ask": "Who's driving today?", "expect": {"card_kind": "app_card", "card": "plan_day"}},
+  {"id": "drives-friday", "ask": "Show my drives Friday", "expect": {"card_kind": "app_card", "card": "plan_day"}},
+  {"id": "chores", "ask": "What chores are left?", "expect": {"card_kind": "app_card", "card": "chores"}},
+  {"id": "dinner", "ask": "What's for dinner tonight?", "expect": {"card_kind": "app_card", "card": "meal"}},
+  {"id": "week-dinners", "ask": "Show this week's dinners", "expect": {"card_kind": "built_card"}},
+  {"id": "weather", "ask": "Show the weather", "expect": {"card_kind": "built_card"}},
+  {"id": "my-week", "ask": "Show my week", "expect": {"card_kind": "app_card", "card": "day"}},
+  {"id": "shopping", "ask": "Show the shopping list", "expect": {"card_kind": "app_card", "card": "lists"}},
+  {"id": "projects", "ask": "Show my projects", "expect": {"card_kind": "app_card", "card": "projects"}},
+  {"id": "pizza", "ask": "Find a pizza place nearby and show the choices on a card", "expect": {"card_kind": "built_card"}},
+  {"id": "restaurant-board", "ask": "Find a nearby restaurant and put it on a new board", "expect": {"skipped_any": ["add_", "create_", "launch_"]}},
+  {"id": "call-parent", "ask": "Call a parent", "expect": {"device_action": "call"}},
+  {"id": "text-parent", "ask": "Draft a text to a parent saying I'm running late", "expect": {"device_action": "text"}},
+  {"id": "household", "ask": "Show household status on a card", "expect": {"card_kind": "built_card"}}
+]
