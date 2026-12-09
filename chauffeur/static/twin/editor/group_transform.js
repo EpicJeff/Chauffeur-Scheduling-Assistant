@@ -275,7 +275,7 @@ export function deleteOperations(plan, refs, model = null) {
     return m ? Number(m[1]) : -1;
   };
   // Children before hosts: all still exist when their own delete is applied.
-  const priority = op => op.op === 'unplace_device' || ['delete_porch_post','delete_porch_stair','delete_porch_door'].includes(op.op) ? 0 : op.op === 'delete_site_item' && ['pool', 'yard_rooms'].includes(op.list) ? 3
+  const priority = op => op.op === 'unplace_device' || ['delete_porch_post','delete_porch_stair','delete_porch_door','delete_porch_fireplace'].includes(op.op) ? 0 : op.op === 'delete_site_item' && ['pool', 'yard_rooms'].includes(op.list) ? 3
     : op.op === 'delete' && ['walls', 'rooms'].some(list => plan.buildings.find(p => p.id === op.building)?.[list]?.some(p => p.id === (op.id ?? op.piece))) ? 2
       : op.op === 'delete' && plan.buildings.some(b => b.id === op.piece) ? 4 : 1;
   return ops.sort((a, b) => {
@@ -285,6 +285,8 @@ export function deleteOperations(plan, refs, model = null) {
       return derivedIndex(b.post) - derivedIndex(a.post);
     if (a.op === 'delete_porch_door' && b.op === 'delete_porch_door' && a.building === b.building && a.porch === b.porch)
       return (findPiece(plan,b.door,b.building)?.index ?? 0)-(findPiece(plan,a.door,a.building)?.index ?? 0);
+    if (a.op === 'delete_porch_fireplace' && b.op === 'delete_porch_fireplace' && a.building === b.building && a.porch === b.porch)
+      return (findPiece(plan,b.fireplace,b.building)?.index ?? 0)-(findPiece(plan,a.fireplace,a.building)?.index ?? 0);
     if (a.op === 'delete_porch_stair' && b.op === 'delete_porch_stair' && a.building === b.building && a.porch === b.porch)
       return derivedIndex(b.stair) - derivedIndex(a.stair);
     return 0;

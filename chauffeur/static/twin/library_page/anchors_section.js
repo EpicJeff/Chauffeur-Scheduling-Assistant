@@ -19,7 +19,7 @@ const DIRECTION_PRESETS = Object.freeze([
   ['back', 'Back', new THREE.Vector3(...DIRECTIONS.back)],
 ]);
 
-const KIND_LABELS = Object.freeze({ light: 'Light', mount: 'Mount' });
+const KIND_LABELS = Object.freeze({ light: 'Light', mount: 'Mount', effect: 'Fire' });
 
 export function snapMountNormal(normal) {
   const unit = normal ? normal.clone() : new THREE.Vector3(...DIRECTIONS.down);
@@ -67,7 +67,8 @@ export function mountAnchorsSection(host, {
   const addMountBtn = button('Add mount point', 'add-mount-anchor', () => {
     setPlacing(getPlacing() === 'mount' ? null : 'mount');
   }, signal);
-  actionBar.append(addLightBtn, addMountBtn);
+  const addFireBtn=button('Add fire point','add-fire-anchor',()=>setPlacing(getPlacing()==='fire'?null:'fire'),signal);
+  actionBar.append(addLightBtn, addMountBtn, addFireBtn);
   section.append(actionBar);
 
   const placingBar = node('div', null, 'library-anchor-placing');
@@ -287,6 +288,27 @@ export function mountAnchorsSection(host, {
 
     el.append(head, coordsRow, dirRow);
 
+    let lineInput=null,lineCoords=null,toInputs=[];
+    if(kind==='effect' && initialAnchor.effect==='fire') {
+      dirRow.hidden=true;
+      const lineLabel=node('label','Line');lineInput=node('input');lineInput.type='checkbox';lineInput.setAttribute('aria-label','Line');lineLabel.prepend(lineInput);el.append(lineLabel);
+      const patchFire=make=>{const targetId=getRecord()?.id;if(!targetId)return;return patchModel(latest=>{
+        if(latest.id!==targetId)return null;
+        const a=latest.anchors?.find(a=>a.id===anchorId);if(!a)return null;
+        return {anchors:movedAnchor(latest.anchors,anchorId,make(a))};
+      },{targetId});};
+      lineInput.addEventListener('change',()=>patchFire(a=>({to:lineInput.checked?a.at.map((v,i)=>v+(i===0?.3048:0)):null})),{signal:rs});
+      lineCoords=node('div',null,'library-anchor-coords');el.append(lineCoords);
+      toInputs=['X','Y','Z'].map((axis,i)=>{
+        const label=node('label',`To ${axis} (in)`),input=node('input');input.type='number';input.step='0.1';input.setAttribute('aria-label',`To ${axis} position in inches`);
+        input.addEventListener('change',()=>{
+          const v=input.value.trim()?roundMetres(Number(input.value)):NaN;
+          if(!Number.isFinite(v)||Math.abs(v)>MAX_COORD_M){report(new Error('Enter a valid position in inches.'));sync();return;}
+          patchFire(a=>{const to=[...(a.to||a.at)];to[i]=v;return {to};});
+        },{signal:rs});label.append(input);lineCoords.append(label);return input;
+      });
+    }
+
     // Light-specific controls: Spot toggle, Cone angle (10-160), Share (> 0), inside warning.
     let spotInput = null, coneWrap = null, coneInput = null, shareInput = null, warningEl = null;
     if (kind === 'light') {
@@ -392,6 +414,7 @@ export function mountAnchorsSection(host, {
       for (const [, vec, btn] of dirButtons) {
         btn.setAttribute('aria-pressed', String(currentCopyDir.dot(vec) > 0.999));
       }
+      if(lineInput){lineInput.checked=!!anchor.to;lineCoords.hidden=!anchor.to;toInputs.forEach((input,i)=>{if(document.activeElement!==input)input.value=formatInches((anchor.to||anchor.at)[i]);});}
       if (kind === 'light') {
         const isSpot = anchor.cone_deg != null;
         spotInput.checked = isSpot;
@@ -421,6 +444,7 @@ export function mountAnchorsSection(host, {
       ? 'Wait for the model to load'
       : atLimit ? `At most ${MAX_ANCHORS} anchors per model` : '';
     addLightBtn.setAttribute('aria-pressed', String(placing === 'light'));
+    addFireBtn.disabled=!modelReady||atLimit;addFireBtn.title=addLightBtn.title;addFireBtn.setAttribute('aria-pressed',String(placing==='fire'));
 
     addMountBtn.disabled = !modelReady || (atLimit && !hasMount);
     addMountBtn.title = !modelReady
@@ -434,7 +458,7 @@ export function mountAnchorsSection(host, {
     if (placing) {
       placingText.textContent = placing === 'mount'
         ? 'Click the model to place the mount point'
-        : 'Click the model to place the light point';
+        : placing==='fire'?'Click the model to place the fire point':'Click the model to place the light point';
     }
 
     computeSuggestions(record, model, frame);

@@ -146,7 +146,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
     }
     const baseRadius = Math.min(0.08, Math.max(0.015, 0.03 * span));
     for (const a of list) {
-      if (!a || (a.kind !== 'light' && a.kind !== 'mount')) continue;
+      if (!a || (a.kind !== 'light' && a.kind !== 'mount' && !(a.kind==='effect'&&a.effect==='fire'))) continue;
       if (!Array.isArray(a.at) || a.at.length !== 3 || !Array.isArray(a.dir) || a.dir.length !== 3) continue;
       const pos = copyPoint(frame, a.at);
       const dir = copyDir(frame, a.dir);
@@ -160,7 +160,11 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
       const marker = new THREE.Group();
       marker.userData = { helper: true, anchorId: a.id, anchorKind: a.kind, dimmed: !!dimmed, selected };
 
-      if (a.kind === 'light') {
+      if(a.kind==='effect'&&a.effect==='fire'){
+        const mat=new THREE.MeshBasicMaterial({color:selected?0xffee88:0xff7b24,depthTest:false,depthWrite:false,transparent,opacity,toneMapped:false});
+        const point=new THREE.Mesh(new THREE.SphereGeometry(r,16,12),mat);point.position.copy(pos);point.renderOrder=order;point.userData.helper=true;marker.add(point);
+        if(a.to){const to=copyPoint(frame,a.to),line=new THREE.Line(new THREE.BufferGeometry().setFromPoints([pos,to]),new THREE.LineBasicMaterial({color:0xff7b24,depthTest:false,depthWrite:false,toneMapped:false}));line.userData.helper=true;line.renderOrder=order;marker.add(line);}
+      } else if (a.kind === 'light') {
         const bulbColor = selected ? 0xfff59d : dimmed ? 0xfde68a : 0xfbbf24;
         const arrowColor = selected ? 0xffffff : dimmed ? 0xfde68a : 0xf59e0b;
         const bulb = new THREE.Mesh(

@@ -1,10 +1,11 @@
+import { porchFireplaces, findPorchFireplace } from '../porch_fireplaces.js';
 import { porchDoors, findPorchDoor } from '../porch_doors.js';
 import { visibilityKind } from '../twin_visibility.js';
 import { porchPosts, findPost } from '../porch_posts.js';
 import { porchStairs, findPorchStair } from '../porch_stairs.js';
 
-export const existingPostIds = plan => (plan?.buildings || []).flatMap(b => [...porchPosts(b), ...porchStairs(b), ...porchDoors(b)].map(p => p.id));
-export const postParentId = (building, id) => (building && (findPost(building, id) || findPorchStair(building, id) || findPorchDoor(building,id))?.porchId) || null;
+export const existingPostIds = plan => (plan?.buildings || []).flatMap(b => [...porchPosts(b), ...porchStairs(b), ...porchDoors(b), ...porchFireplaces(b)].map(p => p.id));
+export const postParentId = (building, id) => (building && (findPost(building, id) || findPorchStair(building, id) || findPorchDoor(building,id) || findPorchFireplace(building,id))?.porchId) || null;
 
 const fields = ['hidden', 'locked', 'hiddenKinds', 'lockedKinds'];
 export function createVisibility({ houseId = 'current', storage } = {}) {

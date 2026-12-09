@@ -728,10 +728,10 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), levels: {} };
   for (const [name, group] of Object.entries(groups)) if (group.isGroup) { group.name = name; root.add(group); }
   groups.gableCut.visible = false;
-  const fireplaceModelFrames = new Map(), fireplaceErrors = new Map();
+  const fireplaceModelFrames = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map();
   const effects = buildEffects(plan, {tier, editor: !opts.viewing, kit, modelFrames: fireplaceModelFrames});
   if (effects) root.add(effects.group);
-  const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects, effectsKey: effectsKey(plan, { kit, modelFrames: fireplaceModelFrames }), fireplaceModelFrames, fireplaceErrors };
+  const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects, effectsKey: effectsKey(plan, { kit, modelFrames: fireplaceModelFrames }), fireplaceModelFrames, fireplaceErrors, fireplaceShedChecks };
   const refreshEffects = () => {
     if (root.userData.disposed) return;
     const key = effectsKey(plan, { kit, modelFrames: next.fireplaceModelFrames });
@@ -760,6 +760,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
       if (name === 'roofSurfaces' ? key === entry.id : key.startsWith(entry.id + ':')) next[name].set(key, value);
     for (const [key, value] of entry.model.fireplaceModelFrames || []) next.fireplaceModelFrames.set(key, value);
     for (const [key, value] of entry.model.fireplaceErrors || []) next.fireplaceErrors.set(key, value);
+    for (const [key, value] of entry.model.fireplaceShedChecks || []) next.fireplaceShedChecks.set(key, value);
     for (const [key, value] of entry.model.materials) {
       // Preserve the public single-building role cache (reuseMaterials callers
       // feed it back verbatim); namespace only genuinely different instances.
@@ -1348,7 +1349,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   };
   const root = new THREE.Group(); root.scale.setScalar(FT);
   const pieces = new BuildingRegistry(), pieceBounds = new BuildingRegistry(), pickObjects = new BuildingRegistry(), roofSurfaces = new BuildingRegistry(), mergeGroups = [], ghostBatches = [];
-  const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), fireplaceModelFrames = new Map(), pendingFireplaceModels = new Map(), fireplaceErrors = new Map(), porchesWithSides = new Set();
+  const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), fireplaceModelFrames = new Map(), pendingFireplaceModels = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map(), porchesWithSides = new Set();
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), levels: {} };
   for (const [id, group] of Object.entries(groups)) if (group.isGroup) { group.name = id; root.add(group); }
   const materialKitFor = refs => materialKitWithRefs(kit, refs);
@@ -1367,7 +1368,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   const pickMaterial = material(() => materials.get('pick') || new THREE.MeshBasicMaterial({ fog: false, side: THREE.DoubleSide }));
   const roomLights = [], levelElevations = {}, notes = [], pendingModels = [];
   // First checkpoint exposes the owned resources before generation can yield.
-  const partial = {root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, fireplaceErrors};
+  const partial = {root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, fireplaceErrors, fireplaceShedChecks};
   Object.defineProperty(partial, 'discard', {value() {
     if (root.userData.disposed) return;
     for (const entry of [...pendingFireplaceModels.values()]) entry.cancel?.();
@@ -4692,6 +4693,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 const zHighTop = minFasciaBot - SHED_CLEAR_FT;
                 const shedRun = lzHigh - lzLow;
                 const shedCheck = bumpOutShedPitch(zHighTop, SHED_THICK_FT, framingBottom, shedRun, shedPitch);
+                fireplaceShedChecks.set(`${b.id}:${ref}`, shedCheck);
                 const effShedSlope = shedCheck.slope;
                 const zLowTop = zHighTop - effShedSlope * shedRun;
                 if (shedCheck.error) {
@@ -5544,6 +5546,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   // These two shared materials may have no objects in a settled-only plan.
   materials.set('ghostEdges', ghostEdges); materials.set('pick', pickMaterial);
   if (timing) detail.generate += Math.max(0, performance.now() - generationStart - (detail.materials - materialBefore) - (detail.batch - batchBefore));
-  return { root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, ready, updateGhosts, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, fireplaceErrors,
+  return { root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, ready, updateGhosts, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, fireplaceErrors, fireplaceShedChecks,
     stale: false, get degraded() { return failedModel || [...materials.values()].some(m => m.userData.assetFailed); } };
 }

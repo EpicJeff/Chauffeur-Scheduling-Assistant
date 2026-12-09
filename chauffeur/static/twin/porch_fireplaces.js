@@ -4,7 +4,7 @@
 // (docs/design/porch-options.md, piece 3). Pure plan geometry in
 // building-local feet; no THREE, no DOM.
 import { allPorches } from './gutter_presence.js';
-import { stairSide, porchStairFrame } from './porch_stairs.js';
+import { stairSide, porchStairFrame, sideHandleEdges, roomSide, openSpans, stairHandleChange } from './porch_stairs.js';
 import { porchDoorFrame } from './porch_doors.js';
 
 export const PORCH_FIREPLACE = Object.freeze({
@@ -178,4 +178,33 @@ export function builtInFireRow(frame, fp) {
   const c = [frame.face[0] + frame.inward[0] * -back, frame.face[1] + frame.inward[1] * -back];
   return { from: [c[0] - frame.axis[0] * half, c[1] - frame.axis[1] * half, z],
     to: [c[0] + frame.axis[0] * half, c[1] + frame.axis[1] * half, z] };
+}
+
+
+/** Centre of the longest free open gap, shared with server default_at. */
+export function defaultFireplaceAt(building, room, porch, width=6, edge=null) {
+  const open=sideHandleEdges(building,room), sides=edge==null?open:[edge];
+  if(sides.some(e=>!Number.isInteger(e)||!open.includes(e))) return null;
+  const frames=[...(porch.fireplaces||[]).map(x=>porchFireplaceFrame(building,room,x)),
+    ...(porch.doors||[]).map(x=>porchDoorFrame(building,room,x)),
+    ...(porch.stairs||[]).map(x=>porchStairFrame(building,room,x))].filter(Boolean);
+  let best=null;
+  for(const e of sides) {
+    const side=roomSide(room,e), intervals=frames.filter(f=>f.edge===e).map(f=>[f.start,f.start+f.length]).sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+    for(const [lo,hi] of openSpans(building,room,e)) {
+      let cursor=lo;
+      for(const [start,end] of [...intervals,[hi,hi]]) {
+        const gap=Math.min(start,hi)-cursor;
+        if(gap>=3-EPS && (!best||gap>best.gap)) best={gap,side,along:(cursor+Math.min(start,hi))/2};
+        cursor=Math.max(cursor,end);
+      }
+    }
+  }
+  return best?{at:best.side.a.map((v,i)=>v+best.side.axis[i]*best.along),width_ft:Math.max(3,Math.min(width,best.gap))}:null;
+}
+
+export function fireplaceHandleChange(side, fireplace, kind, delta, free=false, end=1, exact=null) {
+  const change=stairHandleChange(side,{...fireplace,width_ft:porchFireplace(fireplace).width_ft},kind.replace('porch_fireplace_','porch_stair_'),delta,free,end,exact);
+  if('width_ft' in change)change.width_ft=Math.max(3,Math.min(12,change.width_ft));
+  return change;
 }

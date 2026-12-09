@@ -224,7 +224,7 @@ def follow_posts(before, after):
         vectors = [[q[i]-p[i] for i in (0,1)] for p,q in zip(a,targets)]
         translation = all(math.dist(v,vectors[0]) <= 1e-8 for v in vectors)
         moved = False
-        for column in [*detail.get('columns', []), *detail.get('stairs', []), *detail.get('doors', [])]:
+        for column in [*detail.get('columns', []), *detail.get('stairs', []), *detail.get('doors', []), *detail.get('fireplaces', [])]:
             point = column['at']
             if translation:
                 by = vectors[0]

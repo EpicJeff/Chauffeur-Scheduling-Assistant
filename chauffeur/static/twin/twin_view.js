@@ -2042,6 +2042,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return pendingPostCover.size > 0 || pendingItemPlans.size > 0
         || !!pendingHouseExposure || !!pendingYardExposure && !view.yardSettling || payable;
     },
+    fireplaceShedCheck(building,id) { return twin?.buildings.get(building)?.model.fireplaceShedChecks?.get(`${building}:${id}`) || null; },
     rebuildLevel(buildingId, levelId, flat, touched = null, { keep = false, postPreview = false } = {}) {
       const key = `${buildingId}:${levelId}`, group = twin?.groups.levels[key];
       const before = plan.buildings.find(b => b.id === buildingId), after = flat.buildings.find(b => b.id === buildingId);
@@ -2430,6 +2431,22 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           return [stair.piece.at[0]+along*b.axis[0]+out*b.out[0], stair.piece.at[1]+along*b.axis[1]+out*b.out[1],z];
         });
       }
+      const oldFireplaces = new Map(porchFireplaces(before).map(s => [s.id,s]));
+      for (const stair of porchFireplaces(after)) {
+        if (touched && !touched.porch_fireplaces?.includes(stair.id) && !touched.rooms?.includes(stair.porchId)) continue;
+        const old = oldFireplaces.get(stair.id);
+        if (!old || same(old.piece,stair.piece)) continue;
+        const oldRoom = before.rooms?.find(r => r.id === old.porchId) || old.porch;
+        const room = after.rooms?.find(r => r.id === stair.porchId) || stair.porch;
+        const a = stairSide(before,oldRoom,old.piece), b = stairSide(after,room,stair.piece);
+        if (!a || !b) continue;
+        const scale = (stair.piece.width_ft ?? 6)/(old.piece.width_ft ?? 6);
+        update(stair.id,(x,y,z) => {
+          const dx=x-old.piece.at[0],dy=y-old.piece.at[1];
+          const along=(dx*a.axis[0]+dy*a.axis[1])*scale, out=dx*a.out[0]+dy*a.out[1];
+          return [stair.piece.at[0]+along*b.axis[0]+out*b.out[0], stair.piece.at[1]+along*b.axis[1]+out*b.out[1],z];
+        });
+      }
       const oldStairs = new Map(porchStairs(before).map(s => [s.id,s]));
       for (const stair of porchStairs(after)) {
         if (touched && !touched.porch_stairs?.includes(stair.id) && !touched.rooms?.includes(stair.porchId)) continue;
@@ -2492,7 +2509,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       plan = flat; view.plan = flat;
       const postsChanged = [...changedPieces].some(key => twin.pieceBounds.get(key)?.data.kind === 'porch_post');
       const postsOnly = postsChanged && [...changedPieces].every(key => twin.pieceBounds.get(key)?.data.kind === 'porch_post');
-      const stairsOnly = changedPieces.size && [...changedPieces].every(key => ['porch_stair','porch_door'].includes(twin.pieceBounds.get(key)?.data.kind));
+      const stairsOnly = changedPieces.size && [...changedPieces].every(key => ['porch_stair','porch_door','porch_fireplace'].includes(twin.pieceBounds.get(key)?.data.kind));
       const slabShape = b => (b.rooms || []).map(r => [r.id, r.level, r.polygon, r.floor_offset_ft, r.flat_ceiling, r.kind, r.state]);
       const openingOnly = (openingWalls.size || gableSections.size) && !postsChanged && !pendingPostCover.has(buildingId)
         && same(slabShape(before), slabShape(after)) && after.walls.length === before.walls.length
@@ -2889,6 +2906,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const keys = new Set([...scope.owners].map(owner => `${id}:${owner}`));
           const objects = installOpeningPatch(entry.model, patch, keys, {domains: entry.domains, onFireplaceModelLoaded});
           installPatchCover(twin.roofSurfaces.get(id), patch.roofSurfaces.get(id), keys);
+          const shedChecks=(entry.model.fireplaceShedChecks ||= new Map());
+          for (const key of keys)shedChecks.delete(key);
+          for (const [key,value] of patch.fireplaceShedChecks || [])shedChecks.set(key,value);
           if (patch.openingRoofContexts?.has(id)) {
             (entry.model.openingRoofContexts ||= new Map()).set(id, patch.openingRoofContexts.get(id));
           }
