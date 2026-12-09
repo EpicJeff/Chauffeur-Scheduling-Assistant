@@ -1,10 +1,10 @@
 import * as THREE from '../../vendor/three-r187/three.module.js';
 import { FT, CANDELA } from '../twin_light_math.js';
-import { fixturePoint, fixtureRotation, linePieces } from '../live/fixture_geometry.js';
+import { fixturePoint, fixtureRotation, linePieces, MAX_LINE_PIECES } from '../live/fixture_geometry.js';
 import { lightSource } from './reach.js';
 import { TIERS } from '../twin_tiers.js';
 
-export const kindOf = emitters => emitters.length > 1 ? 3 : emitters[0].shape === 'spot' ? 1
+export const kindOf = emitters => emitters.length > 1 || (emitters[0].shape === 'line' && linePieces(emitters[0]).length > MAX_LINE_PIECES) ? 3 : emitters[0].shape === 'spot' ? 1
   : ['line', 'area'].includes(emitters[0].shape) ? 2 : 0;
 export const reachWindow = (d, reach) => reach > 0 ? Math.max(0, 1 - (d / reach) ** 4) ** 2 * (d < reach ? 1 : 0) : 0;
 export function coneWindow(cosine, outer, inner) {

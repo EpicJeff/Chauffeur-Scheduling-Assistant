@@ -11,9 +11,12 @@ export function lightSource(plan, light) {
     return {source: new THREE.Vector3(...light.emitters[0].position), range: light.emitters[0].range * FT};
   if (light.emitters) {
     const samples = emitterSamples(light.emitters), source = new THREE.Vector3();
-    // Per-piece stratum counts round unevenly; centre the reach by fixture area.
-    const weight = samples.reduce((sum, s) => sum + (s.visibilityWeight ?? s.weight), 0);
-    for (const s of samples) source.addScaledVector(s.source, (s.visibilityWeight ?? s.weight) / weight);
+    // Correct rounding within each emitter, retaining main's per-emitter sample-count share.
+    const counts = new Array(light.emitters.length).fill(0);
+    for (const s of samples) counts[s.emitter]++;
+    const sampleWeight = s => (s.visibilityWeight ?? s.weight) * counts[s.emitter];
+    const weight = samples.reduce((sum, s) => sum + sampleWeight(s), 0);
+    for (const s of samples) source.addScaledVector(s.source, sampleWeight(s) / weight);
     return {source, range: Math.max(...samples.map(s => s.source.distanceTo(source) + s.range))};
   }
   // Object lamps (fire pits, lamp furniture) carry their world position: modes.js range.

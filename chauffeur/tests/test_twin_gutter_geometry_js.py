@@ -677,6 +677,9 @@ await test('test_line_corner_generator_stamp_is_selective', async () => {
   const line = path => ({shape:'line',path});
   assert.equal(stamp([]),BAKE_GENERATOR_VERSION);
   assert.equal(stamp([line([[0,0,4],[3,0,4]])]),BAKE_GENERATOR_VERSION);
+  assert.equal(stamp([line([[0,0,4],[3,0,4],[24,0,4]])]),BAKE_GENERATOR_VERSION);
+  assert.equal(stamp([line([[0,0,4],[0,0,4],[60,0,4]])]),BAKE_GENERATOR_VERSION);
+  assert.equal(stamp([line([[0,0,4],[3,0,4],[0,0,4]])]),BAKE_GENERATOR_VERSION+'+line-corners-1','reversing direction starts a new run');
   assert.equal(stamp([{shape:'area',path:[[0,0,4],[3,0,4],[3,11,4]]}]),BAKE_GENERATOR_VERSION);
   assert.equal(stamp([line([[0,0,4],[3,0,4],[3,11,4]])]),BAKE_GENERATOR_VERSION+'+line-corners-1');
   const plan={light_fixtures:{'light.a':[line([[0,0,4],[3,0,4]])],'light.b':[line([[0,0,4],[3,0,4],[3,11,4]])]}};

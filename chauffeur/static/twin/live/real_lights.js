@@ -96,11 +96,12 @@ export function createRealLights(view, { tier = view.tier || 'low', fixtures = t
         if (baked.has(e && !e.legacy ? e.entity_id : row.device)) continue;
         const type = !e || e.legacy ? 'point' : e.shape === 'line' ? 'area' : e.shape;
         const pieces = e?.shape === 'line' ? linePieces(e) : [null];
+        const lineWidth = e?.shape === 'line' ? pieces.reduce((sum, piece) => sum + piece.width, 0) : 0;
         pieces.forEach((piece, i) => expanded[type].push({...row, piece,
           device: `${row.device}:${i}`, owner: row.device,
           rgb: piece && (row.palette || e.palette) ? paletteColour(row.palette || e.palette, piece.t) : row.rgb,
           at: piece ? [piece.position.x / FT, -piece.position.z / FT, piece.position.y / FT] : row.at,
-          output: !e || e.legacy ? row.intensity * CANDELA * 4 * Math.PI : e.output_lm_share / pieces.length,
+          output: !e || e.legacy ? row.intensity * CANDELA * 4 * Math.PI : e.output_lm_share * (piece ? piece.width / lineWidth : 1),
           intensity: !e || e.legacy ? row.intensity : e.shape === 'point' || e.shape === 'spot' ? e.cd : e.luminance}));
       }
       const nearest = pickReal([...expanded.point, ...expanded.spot], target, 1)[0];
