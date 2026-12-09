@@ -287,13 +287,14 @@ export function tuckedSections(sections, levels, authored = sections) {
         delta[2] -= EPS;
         let polygon = clip(face.polygon, delta);
         for (const line of [...insideEdges(upper.polygon), ...(outline ? insideEdges(outline) : [])]) polygon = clip(polygon, line);
-        if (polygon.length) cuts.push(polygon);
+        if (polygon.length) cuts.push({polygon, bounds: polygonBounds(polygon),
+          cover: dormerClip ? null : roofSource(other)});
       }
     });
     if (cuts.length) {
       if (result === sections) result = [...sections];
       result[i] = roofCopy(section);
-      registerCuts(result[i], section, cuts.map(polygon => ({polygon, bounds: polygonBounds(polygon)})));
+      registerCuts(result[i], section, cuts);
     }
   });
   return shareMitrePlan(sections, result);
@@ -648,6 +649,33 @@ function solidPieces(face, section, pieces, faces, { interior, thickness, sameRo
       pieces = pieces.flatMap(piece => subtract(piece, below, removed));
       if (!pieces.length) break;
       continue;
+    }
+    if (tuckCuts.get(section)?.rows.some(row => row.cover === roofSource(cutterSection))) {
+      // A same-storey cover stops the whole lower shell, including the end
+      // overhang bands missed by the authored tuck. A carried gable closes at
+      // its wall, so keep the approaching roof beneath that rake until then.
+      let stop = below;
+      if (section.kind === 'shed') {
+        // A wall-connected shed approaches uphill beneath the house eave;
+        // retain that mounting strip until the bearing wall, as for awnings.
+        const highAxis = section.low_side[0] === 'x' ? 0 : 1;
+        const high = [(section.rect[0] + section.rect[2]) / 2, (section.rect[1] + section.rect[3]) / 2];
+        high[highAxis] = section.rect[highAxis + (section.low_side[1] === '0' ? 2 : 0)];
+        const bearing = rectangle(cutterSection.rect).map(p => roofPoint(cutterSection, p));
+        if (insidePolygon(bearing, ...roofPoint(section, high)))
+          for (const line of insideEdges(bearing)) stop = clip(stop, line);
+      }
+      const axis = cutterSection.ridge === 'y' ? 1 : 0;
+      for (const end of [0, 1]) if (['gable', 'clip'].includes(endKind(cutterSection, `${'xy'[axis]}${end}`))) {
+        const line = [0, 0, 0], sign = end ? -1 : 1;
+        line[axis] = sign; line[2] = -sign * cutterSection.rect[axis + end * 2];
+        if (cutterSection.roof_frame) {
+          const rotated = rotatePlane(cutterSection, line);
+          stop = clip(stop, rotated);
+        } else stop = clip(stop, line);
+      }
+      pieces = pieces.flatMap(piece => subtract(piece, stop, removed));
+      if (!pieces.length) break;
     }
     const depth = isSupported(cutterSection) ? cutterSection.thickness_ft ?? thickness : thickness;
     const slabLine = [-delta[0], -delta[1], depth - delta[2]];

@@ -6,7 +6,7 @@ import { fingerprint } from './geometry_key.js';
 // generated receiving geometry changes (including changes outside atlas.js).
 export const ATLAS_VERSION = 'reach-atlas-13';
 export const ATLAS_WORKER_VERSION = 'atlas-worker-reach-13';
-export const BAKE_GENERATOR_VERSION = 'gable-skin-contact-1';
+export const BAKE_GENERATOR_VERSION = 'covered-roof-stop-1';
 
 // The freshness fast path can reuse a persisted bake before hashing geometry.
 // Keep the current stamp for open porches; only screened/railed houses
