@@ -55,6 +55,9 @@ OPT_IN_SHOTS = (
     'twin-porch-screened', 'twin-porch-door', 'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard', 'argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer',
 )
 OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinner')
+RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
+                   'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
+OPT_IN_SHOTS += RICH_PART_SHOTS
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -120,6 +123,7 @@ SURFACE_LABELS['argyle-home-dinner'] = 'Dinner in Argyle home'
 SURFACE_LABELS['argyle_home_built'] = 'Built card in Argyle home'
 SURFACE_LABELS['argyle_home_offer'] = 'Reply card with offer in Argyle home'
 SURFACE_LABELS['argyle-phone-action'] = 'Directions from Argyle'
+SURFACE_LABELS.update({name: name.removeprefix('argyle-rich-') + ' rich card' for name in RICH_PART_SHOTS})
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -183,6 +187,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'argyle-home-dinner') ready = seen('#pwa-home .ah-card-host .ah-meal-title');
   if (shot === 'argyle-home-chores') ready = seen('#pwa-home .ah-card-host .ah-summary-chores');
   if (shot === 'argyle-phone-action') ready = seen('#pwa-home .pwa-phone-action');
+  if (shot.startsWith('argyle-rich-')) ready = seen('#pwa-home .ah-card-host .ah-built-card');
   if (shot === 'argyle_home_built') ready = seen('#pwa-home .ah-card-host .ah-built-card');
   if (shot === 'argyle_home_offer') ready = seen('#pwa-home .ah-beat-offer .ah-offer-btn')
     && seen('#pwa-home .ah-see-card-link') && seen('#pwa-home .ah-about-clear');
@@ -1257,7 +1262,7 @@ def _capture_pages(served, data, token, out, shots):
                 prepare(page)
                 navigate(page, 'my-day', 'app')
                 save(page, 'my-day')
-        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action') if name in shots]
+        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action', *RICH_PART_SHOTS) if name in shots]
         if home_shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,
@@ -1271,7 +1276,24 @@ def _capture_pages(served, data, token, out, shots):
                 _wait_surface(page, 'argyle-home')
                 page.route('**/api/argyle/meal?*', lambda route: route.fulfill(json=data['argyle_home_meal']))
                 for home_shot in home_shots:
-                    if home_shot == 'argyle-phone-action':
+                    if home_shot in RICH_PART_SHOTS:
+                        sample = data['argyle_rich_parts'][home_shot]
+                        from tools.demo_rich_art import rich_part_art
+                        def rich_asset(route):
+                            name = route.request.url.rsplit('/', 1)[-1]
+                            if name not in ('dish.svg', 'board.svg', 'avatar.svg'):
+                                return route.abort()
+                            route.fulfill(body=rich_part_art(name), content_type='image/svg+xml')
+                        page.route('https://demo.invalid/rich/*', rich_asset)
+                        if sample.get('map_status') == 204:
+                            page.route('**/api/argyle/route_map?*', lambda r: r.fulfill(status=204, body=''))
+                        else:
+                            page.route('**/api/argyle/route_map?*', lambda r: r.fulfill(
+                                body=rich_part_art('map.svg'), content_type='image/svg+xml'))
+                        page.evaluate('(s) => PwaHome.showBuiltCard(s.card, {prompt:s.prompt, beatText:s.beat})', sample)
+                        _wait_surface(page, home_shot)
+                        page.wait_for_function("Array.from(document.querySelectorAll('#pwa-home .ah-bc-media img')).every(img => img.complete)")
+                    elif home_shot == 'argyle-phone-action':
                         sample = data['argyle-phone-action']
                         page.route('**/api/channels/dm', lambda r: r.fulfill(json={'id': 'demo-phone-dm'}))
                         page.route('**/api/channels/demo-phone-dm/messages?*',
@@ -2398,6 +2420,9 @@ def _run_worker(out, shots, now, guard):
         if 'argyle-phone-action' in shots:
             from tools.demo_seed import argyle_phone_action_demo
             data['argyle-phone-action'] = argyle_phone_action_demo(now.date())
+        if any(shot in RICH_PART_SHOTS for shot in shots):
+            from tools.demo_seed import argyle_rich_parts_demo
+            data['argyle_rich_parts'] = argyle_rich_parts_demo()
         data['capture_time'] = now.isoformat()
         data['_isolation'] = guard
         data['_fake'] = fake

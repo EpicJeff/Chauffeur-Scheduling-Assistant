@@ -360,7 +360,16 @@ function pwaArgyleNewestReply(messages, afterId, argyleId) {
             if (message.id === replyId && card === replyCard) return;
             q('reply-body').textContent = message.body || '';
             q('reply-card').innerHTML = message.card && typeof renderCard === 'function' ? renderCard(message.card, message.id) : '';
-            if (message.device_action) q('reply-card').innerHTML += pwaDeviceActionHtml(message.device_action);
+            const routeCard = (typeof builtMessageCardAllowed !== 'function' || builtMessageCardAllowed())
+                && typeof pwaBuiltRouteCard === 'function' ? pwaBuiltRouteCard(message.card, message.device_action) : null;
+            if (routeCard && typeof pwaBuiltCardEl === 'function') {
+                const inline = pwaBuiltCardEl(routeCard, {
+                    onReply: text => { void send(text); },
+                    onProposalCard: proposal => inline.after(pwaBuiltProposalSlot(proposal)),
+                });
+                q('reply-card').replaceChildren(inline);
+            } else if (message.device_action) q('reply-card').innerHTML += pwaDeviceActionHtml(message.device_action);
+            if (typeof pwaBuiltHydrateRouteCards === 'function') pwaBuiltHydrateRouteCards(q('reply-card'));
             q('reply').hidden = false;
             replyId = message.id;
             replyCard = card;

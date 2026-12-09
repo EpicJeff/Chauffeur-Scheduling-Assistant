@@ -781,11 +781,18 @@ const RUN = {
     const initial = {count:w.document.querySelectorAll('#pwa-home .pwa-phone-action').length,
       href:first?.getAttribute('href'),target:first?.getAttribute('target'),text:first?.textContent,
       otherLinkHidden:w.document.querySelector('.ah-bubble-link').hidden};
+    ctx.messages[1].card = {kind:'built_card',header:{title:'Practice'},parts:[{type:'place',data:{
+      place_name:'Pretend Meadow',address:'12 Pretend Lane',directions:ctx.messages[1].device_action}}]};
+    await w.PwaHome.onStream('dm_argyle'); await flush();
+    const withCard = {count:w.document.querySelectorAll('#pwa-home .pwa-phone-action').length,
+      inCard:!!w.document.querySelector('#pwa-home .ah-built-card .ah-bc-directions'),
+      bubble:w.document.querySelector('.ah-device-action').textContent};
+    delete ctx.messages[1].card;
     ctx.messages[1].device_action = {kind:'call',label:'Call Demo Coach',url:'tel:5550103333'};
     await w.PwaHome.onStream('dm_argyle'); await flush();
     const updated = w.document.querySelector('#pwa-home .pwa-phone-action')?.getAttribute('href');
     w.PwaHome.showCard('day',{}); await flush();
-    return {initial,updated,cleared:w.document.querySelectorAll('#pwa-home .pwa-phone-action').length,errors:ctx.errors};
+    return {initial,withCard,updated,cleared:w.document.querySelectorAll('#pwa-home .pwa-phone-action').length,errors:ctx.errors};
   },
   async reply_app_card_mount_and_fallback_and_plain_bubble() {
     const { w, ctx } = fresh();
@@ -3640,6 +3647,7 @@ def scenario_phone_action_reply_and_replacement():
     check(r['initial']['count'] == 1 and r['initial']['target'] is None, str(r))
     check(r['initial']['href'] == 'https://waze.com/ul?q=Pretend%20Meadow&navigate=yes', str(r))
     check('Directions to Pretend Meadow' in r['initial']['text'] and r['initial']['otherLinkHidden'], str(r))
+    check(r['withCard'] == {'count': 1, 'inCard': True, 'bubble': ''}, str(r))
     check(r['updated'] == 'tel:5550103333' and r['cleared'] == 0, str(r))
 
 

@@ -2619,6 +2619,109 @@ html[data-audience="adult"] .ah-bc-photo {
   border-radius: 16px;
   background: var(--pwa-msg-soft);
 }
+/* Rich records share the Dinner media/body hierarchy and built-card tokens. */
+html[data-audience="adult"] :is(.ah-built-route-card, [data-built-route-snapshot]) { width: 340px; max-width: 100%; }
+html[data-audience="adult"] .ah-bc-rich {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+html[data-audience="adult"] .ah-bc-rich-title {
+  margin: 0;
+  color: var(--pwa-ink);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+html[data-audience="adult"] .ah-bc-rich-line {
+  margin: 0;
+  color: var(--pwa-msg-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+html[data-audience="adult"] .ah-bc-media {
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--pwa-msg-soft);
+}
+html[data-audience="adult"] .ah-bc-map { aspect-ratio: 2 / 1; }
+html[data-audience="adult"] .ah-built-card > .ah-bc-media {
+  margin: -18px -18px 16px;
+  border-radius: var(--pwa-radius) var(--pwa-radius) 0 0;
+}
+html[data-audience="adult"] .ah-bc-media > .ah-bc-photo {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  border-radius: 0;
+}
+html[data-audience="adult"] .ah-bc-media > img[hidden] { display: none; }
+html[data-audience="adult"] .ah-bc-placeholder {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--pwa-msg-muted);
+  background: var(--pwa-msg-soft);
+}
+html[data-audience="adult"] .ah-bc-placeholder svg { width: 56px; height: 56px; }
+html[data-audience="adult"] .ah-bc-placeholder.is-map svg { width: 65%; height: 70%; }
+html[data-audience="adult"] .ah-bc-rich .ah-bc-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 52px;
+  box-sizing: border-box;
+  text-decoration: none;
+  margin-top: 4px;
+}
+html[data-audience="adult"] .ah-bc-person {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+}
+html[data-audience="adult"] .ah-bc-person:empty { display: none; }
+html[data-audience="adult"] .ah-bc-header:has(> .ah-bc-rich-avatar) { align-items: center; margin-bottom: 0; }
+html[data-audience="adult"] .ah-bc-rich-avatar {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 48px;
+  height: 48px;
+  padding: 3px;
+  border: 2px solid var(--bc-person-color, var(--pwa-accent));
+  border-radius: 50%;
+  background: var(--pwa-msg-soft);
+  color: var(--pwa-ink);
+  font-size: 18px;
+  font-weight: 700;
+}
+html[data-audience="adult"] .ah-bc-rich-avatar .ah-bc-person-img { border-radius: 50%; }
+html[data-audience="adult"] .ah-bc-rich-avatar.is-small {
+  width: 24px;
+  height: 24px;
+  padding: 1px;
+  font-size: 12px;
+}
+html[data-audience="adult"] .ah-bc-picks { display: flex; gap: 8px; }
+html[data-audience="adult"] .ah-bc-pick {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 10px;
+  background: var(--pwa-msg-soft);
+}
+html[data-audience="adult"] .ah-bc-more { min-width: 0; }
+html[data-audience="adult"] .ah-bc-more summary {
+  padding: 12px 0;
+  color: var(--pwa-msg-muted);
+  font-size: 13px;
+  cursor: pointer;
+  min-height: 44px;
+  box-sizing: border-box;
+}
+html[data-audience="adult"] .ah-bc-more[open] { display: grid; gap: 8px; }
 html[data-audience="adult"] .ah-bc-note-text {
   margin: 0;
   font-size: 14px;

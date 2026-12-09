@@ -2194,6 +2194,7 @@
             clearTimeout(timer);
             timer = null;
             const prompt = q('.ah-you').textContent || '';
+            const routeCard = typeof pwaBuiltRouteCard === 'function' ? pwaBuiltRouteCard(msg.card, msg.device_action) : null;
             if (msg.card && msg.card.kind === 'app_card' && msg.card.card) {
                 showCatalogAnswer({
                     card: msg.card.card,
@@ -2207,7 +2208,7 @@
                 });
             } else if (msg.card && msg.card.kind === 'built_card') {
                 showBuiltCardAnswer({
-                    card: msg.card,
+                    card: routeCard || msg.card,
                     prompt,
                     beatText: msg.body || (msg.card.header && msg.card.header.line) || '',
                     messageId: msg.id,
@@ -2218,7 +2219,7 @@
             } else {
                 showBubbleAnswer({ prompt, kicker: 'Argyle', body: msg.body || '', showOpenLink: !msg.device_action });
             }
-            q('.ah-device-action').innerHTML = msg.device_action ? pwaDeviceActionHtml(msg.device_action) : '';
+            q('.ah-device-action').innerHTML = msg.device_action && !routeCard ? pwaDeviceActionHtml(msg.device_action) : '';
             const refreshKey = msg.id + '|' + cardJson;
             if (!refreshedReplies.has(refreshKey)) {
                 refreshedReplies.add(refreshKey);

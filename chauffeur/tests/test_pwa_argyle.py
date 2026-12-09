@@ -422,8 +422,16 @@ const RUN = {
     await w.PwaArgyle.onStream('dm_argyle'); await flush();
     const second = {count:w.document.querySelectorAll('.pwa-phone-action').length,
       href:q(w,'.pwa-phone-action')?.getAttribute('href'),target:q(w,'.pwa-phone-action')?.getAttribute('target')};
+    ctx.messages[1].device_action = {kind:'route',label:'Directions to Meadow',url:'https://maps.example.org/?q=Meadow'};
+    ctx.messages[1].card = {kind:'built_card',header:{title:'Practice'},parts:[{type:'place',data:{
+      place_name:'Meadow',map_url:'api/argyle/route_map?event_id=ev1',address:'12 Pretend Lane'}}]};
+    await w.PwaArgyle.onStream('dm_argyle'); await flush();
+    const withCard = {count:w.document.querySelectorAll('.pwa-phone-action').length,
+      inCard:!!q(w,'.ah-built-card .ah-bc-directions')};
+    q(w,'.ah-bc-map img').dispatchEvent(new w.Event('error'));
+    withCard.fallback = !!q(w,'.ah-bc-map .ah-bc-placeholder');
     typeAndSubmit(w,'Next question'); await flush();
-    return {first,second,cleared:w.document.querySelectorAll('.pwa-phone-action').length,errors:ctx.errors};
+    return {first,second,withCard,cleared:w.document.querySelectorAll('.pwa-phone-action').length,errors:ctx.errors};
   },
   async pull_draws_the_reply_and_card() {
     const { w, ctx } = fresh();
@@ -776,7 +784,7 @@ def _run_once():
     harness = os.path.join(SCRATCH, 'harness.js')
     with open(harness, 'w', encoding='utf-8') as f:
         f.write(HARNESS % {'ask': json.dumps(ASK_TEXT), 'reply': json.dumps(REPLY_TEXT),
-                           'device_helper': json.dumps(pure_source('pwa_shell.js', ['pwaDeviceActionHtml']))})
+                           'device_helper': json.dumps(pure_source('pwa_shell.js', ['pwaDeviceActionHtml']) + '\n' + open(os.path.join(STATIC, 'pwa_built_card.js'), encoding='utf-8').read())})
     cases = os.path.join(SCRATCH, 'cases.json')
     with open(cases, 'w', encoding='utf-8') as f:
         json.dump(CASES, f)
@@ -879,6 +887,7 @@ console.log(JSON.stringify({ok:true}));
     check(r['first']['count'] == 1 and r['first']['href'] == 'tel:5550103333', str(r))
     check(r['first']['target'] is None and 'Call <Coach>' in r['first']['label'] and not r['first']['nested'], str(r))
     check(r['second'] == {'count': 1, 'href': 'https://example.org/?a=1&b=2', 'target': '_blank'}, str(r))
+    check(r['withCard'] == {'count': 1, 'inCard': True, 'fallback': True}, str(r))
     check(r['cleared'] == 0, str(r))
 
 
