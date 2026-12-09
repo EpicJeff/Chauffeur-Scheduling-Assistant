@@ -30,6 +30,8 @@ from services import built_cards  # noqa: E402
 
 NOW = datetime(2026, 12, 8, 16, 12)
 FAMILY = {'m_robin', 'm_sam'}
+LONG_EVENT_ID = ('0123456789abcdef' * 4
+                 + '@group.calendar.google.com::abcdefghij0123456789klmnop_20261209T220000Z')
 
 
 def full_card():
@@ -270,6 +272,24 @@ def test_resolve_item_ref_requires_string_or_integer_not_bool():
             assert item['ref'] == {'kind': 'chore', 'id': str(rid)}, rid
         else:
             assert 'ref' not in item, rid
+
+
+def test_calendar_ids_in_rich_parts_and_bound_refs():
+    leg_id = f'route_{LONG_EVENT_ID}_{LONG_EVENT_ID}_1'
+    head = {'header': {'title': 'Calendar'}}
+    for event_id in (LONG_EVENT_ID, 'e' * 400):
+        parts = [{'type': 'event', 'id': event_id, 'leg_id': leg_id},
+                 {'type': 'place', 'event_id': event_id, 'leg_id': leg_id}]
+        assert built_cards.message_card({**head, 'parts': parts})['parts'] == parts
+    for bad in ('bad/id', 'bad id', 'bad?id', '<bad>', 'bad#id', 'bad&id', 'bad=id', 'e' * 401):
+        for part in ({'type': 'event', 'id': bad}, {'type': 'place', 'event_id': bad},
+                     {'type': 'event', 'id': LONG_EVENT_ID, 'leg_id': bad}):
+            refused({**head, 'parts': [part]}, 'not a valid id')
+    card = built_cards.validate(full_card(), now=NOW)
+    fresh = built_cards.resolve(card, [{'drivers': [{'name': 'Adult', 'legs': 1, 'member_id': LONG_EVENT_ID}]},
+                                       {'chores': [{'title': 'Task', 'id': LONG_EVENT_ID}]}])
+    assert fresh['parts'][1]['rows'][0]['member'] == LONG_EVENT_ID
+    assert fresh['parts'][2]['items'][0]['ref']['id'] == LONG_EVENT_ID
 
 
 def test_rich_parts():

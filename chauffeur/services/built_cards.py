@@ -146,7 +146,7 @@ LIMITS = {'label': 40, 'title': 80, 'line': 160, 'value': 80, 'text': 160,
           'summary': 200}
 MISSING = '—'
 
-_ID = re.compile(r'^[A-Za-z0-9_.:\-]{1,120}$')
+_ID = re.compile(r'^[A-Za-z0-9_.:@\-]{1,400}$')
 _FIELD = re.compile(r'^[A-Za-z0-9_]{1,40}$')
 _PATH = re.compile(r'^(\d):([A-Za-z0-9_]{1,40}(?:\.[A-Za-z0-9_]{1,40}){0,5})$')
 _MARKUP = re.compile(r'<\s*[A-Za-z/!?]|https?:|www\.|javascript:|data:', re.I)

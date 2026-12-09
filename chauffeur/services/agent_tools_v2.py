@@ -1,5 +1,6 @@
 from services import access, app_cards, built_cards, rich_parts
 import json
+import logging
 import uuid
 import datetime
 import time
@@ -9,6 +10,8 @@ from pydantic import BaseModel, Field
 from services import access
 from contextvars import ContextVar
 from contextlib import contextmanager
+
+_log = logging.getLogger(__name__)
 
 _mission_context = ContextVar('tool_mission', default=None)
 _calendar_viewer = ContextVar('tool_calendar_viewer', default=access.HOUSE)
@@ -10335,8 +10338,12 @@ def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
                 card = built_cards.resolve_rich(card, actor)
                 if card['parts'][0].get('data') is not None:
                     result['card'] = card
-            except (ValueError, KeyError, TypeError):
-                pass
+                else:
+                    _log.warning('Phone event place card refused: record unavailable (id_length=%d)',
+                                 len(str(event.get('id') or '')))
+            except (ValueError, KeyError, TypeError) as exc:
+                _log.warning('Phone event place card refused: %s (id_length=%d)',
+                             type(exc).__name__, len(str(event.get('id') or '')))
         else:
             try:
                 place_id = argyle_places.register(target, actor['id'])
@@ -10346,8 +10353,10 @@ def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
                 card = built_cards.resolve_rich(card, actor)
                 if card['parts'][0].get('data') is not None:
                     result['card'] = card
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
+                else:
+                    _log.warning('Phone place card refused: record unavailable')
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                _log.warning('Phone place card refused: %s', type(exc).__name__)
     return result
 
 

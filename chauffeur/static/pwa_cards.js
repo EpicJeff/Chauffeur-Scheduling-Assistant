@@ -204,7 +204,7 @@ function pwaCardFromQuery(search) {
     const params = {};
     for (const name of PWA_CARD_PARAMS[card]) {
         const value = q.get('card_' + name);
-        if (value && /^[A-Za-z0-9_.:\-]{1,120}$/.test(value)) params[name] = value;
+        if (value && /^[A-Za-z0-9_.:@\-]{1,400}$/.test(value)) params[name] = value;
     }
     return {card, params};
 }

@@ -4,6 +4,9 @@ from unittest.mock import patch
 from harness import check  # noqa: F401
 from services import agent_router as router, agent_tools_v2 as tools, storage
 
+LONG_EVENT_ID = ('0123456789abcdef' * 4
+                 + '@group.calendar.google.com::abcdefghij0123456789klmnop_20261209T220000Z')
+
 
 class AttachedCardTests(unittest.TestCase):
     def setUp(self):
@@ -26,6 +29,53 @@ class AttachedCardTests(unittest.TestCase):
                 patch.object(router, handler, return_value=result, create=True):
             return router.process_agent_request('Tell me about this.', source=source,
                 acting_member=actor or self.actor, at_panel=at_panel)
+
+    def test_long_calendar_id_attaches_for_title_route_and_single_read(self):
+        from services import attached_cards
+        self.event['id'] = LONG_EVENT_ID
+        route = tools.handle_open_on_phone({'kind': 'route', 'target': 'Swimming'}, actor=self.actor)
+        self.assertEqual(route['card']['parts'][0]['event_id'], LONG_EVENT_ID)
+        self.assertEqual(route['card']['parts'][0]['data']['title'], 'Swimming')
+        card = attached_cards.from_results(
+            {'get_calendar_events:{}': {'status': 'success', 'events': [self.event]}}, self.actor)
+        self.assertEqual(card['parts'][0]['id'], LONG_EVENT_ID)
+        self.assertEqual(card['parts'][0]['data']['title'], 'Swimming')
+
+    def test_card_refusals_warn_without_record_or_exception_data(self):
+        from services import attached_cards, built_cards
+        self.event['id'] = LONG_EVENT_ID
+        secret = 'Swimming Pool ' + LONG_EVENT_ID
+        with patch.object(built_cards, 'message_card', side_effect=ValueError(secret)):
+            with self.assertLogs(tools.__name__, level='WARNING') as logs:
+                route = tools.handle_open_on_phone({'kind': 'route', 'target': 'Swimming'}, actor=self.actor)
+            self.assertNotIn('card', route)
+            self.assertIn('ValueError', ' '.join(logs.output))
+            self.assertIn(str(len(LONG_EVENT_ID)), ' '.join(logs.output))
+            with self.assertLogs(attached_cards.__name__, level='WARNING') as attached_logs:
+                self.assertIsNone(attached_cards.from_results(
+                    {'get_calendar_events:{}': {'status': 'success', 'events': [self.event]}}, self.actor))
+            with self.assertLogs(tools.__name__, level='WARNING') as place_logs:
+                place = tools.handle_open_on_phone({'kind': 'route', 'target': 'Invented Plaza'}, actor=self.actor)
+            self.assertNotIn('card', place)
+        for output in (logs.output, attached_logs.output, place_logs.output):
+            text = ' '.join(output)
+            self.assertIn('ValueError', text)
+            for private in ('Swimming', 'Pool', LONG_EVENT_ID, 'Invented Plaza'):
+                self.assertNotIn(private, text)
+
+    def test_unresolved_cards_warn_without_record_data(self):
+        from services import attached_cards, built_cards
+        with patch.object(built_cards, 'resolve_rich', side_effect=lambda card, viewer: {
+                **card, 'parts': [{**card['parts'][0], 'data': None}]}):
+            with self.assertLogs(tools.__name__, level='WARNING') as logs:
+                self.assertNotIn('card', tools.handle_open_on_phone(
+                    {'kind': 'route', 'target': 'Swimming'}, actor=self.actor))
+            with self.assertLogs(attached_cards.__name__, level='WARNING') as attached_logs:
+                self.assertIsNone(attached_cards.from_results(
+                    {'get_calendar_events:{}': {'events': [self.event]}}, self.actor))
+        for output in (logs.output, attached_logs.output):
+            self.assertIn('unavailable', ' '.join(output))
+            self.assertNotIn('Swimming', ' '.join(output))
 
     def test_single_event_attaches_multiple_or_none_do_not(self):
         for name in ('get_calendar_events', 'get_drive_digest'):

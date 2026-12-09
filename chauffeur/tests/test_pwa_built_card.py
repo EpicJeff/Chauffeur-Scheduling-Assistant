@@ -326,6 +326,30 @@ function fresh(opts = {}) {
 }
 
 const RUN = {
+  async long_calendar_ids_and_encoded_links() {
+    const assert = require('assert/strict');
+    const {w} = fresh();
+    const id = '0123456789abcdef'.repeat(4) + '@group.calendar.google.com::abcdefghij0123456789klmnop_20261209T220000Z';
+    const leg = `route_${id}_${id}_1`;
+    const query = '?card=drive&card_event_id=' + encodeURIComponent(id) + '&card_leg_id=' + encodeURIComponent(leg);
+    assert.equal(JSON.stringify(w.pwaCardFromQuery(query)), JSON.stringify({card:'drive',params:{event_id:id,leg_id:leg}}));
+    for (const bad of ['bad/id','bad id','bad?id','<bad>','bad#id','bad&id','bad=id','e'.repeat(401)]) {
+      assert.equal(JSON.stringify(w.pwaCardFromQuery('?card=drive&card_event_id=' + encodeURIComponent(bad)).params), '{}');
+    }
+    const map = 'api/argyle/route_map?event_id=' + encodeURIComponent(id) + '&leg_id=' + encodeURIComponent(leg);
+    const node = w.pwaBuiltCardEl(sampleCard({parts:[
+      {type:'event',id,data:{title:'Practice',start:'2026-12-10T17:00:00'}},
+      {type:'place',event_id:id,leg_id:leg,data:{address:'Demo Pool',map_url:map}},
+      {type:'image',source:'moment',id},
+    ],buttons:[]}));
+    assert.match(node.textContent, /Practice/);
+    assert.match(node.textContent, /Demo Pool/);
+    assert.equal(new URL(node.querySelector('.ah-bc-map img').src).searchParams.get('event_id'), id);
+    const moment = Array.from(node.querySelectorAll('img')).find(n => n.getAttribute('src').includes('/moments/'));
+    assert.ok(moment, 'server-valid image ids also pass the phone validator');
+    assert.ok(moment.getAttribute('src').includes(encodeURIComponent(id)));
+    return {ok:true};
+  },
   async rich_parts_and_route_messages() {
     const assert = require('assert/strict');
     const {w, ctx} = fresh({realRenderCard:true});
@@ -1279,6 +1303,7 @@ def run_cases(names):
 def main():
     try:
         names = [
+            'long_calendar_ids_and_encoded_links',
             'rich_parts_and_route_messages',
             'rich_image_urls_and_avatar_data',
             'every_part_renders',
@@ -1294,6 +1319,8 @@ def main():
             'standalone_proposal_act_approve_dismiss_error_and_detached',
         ]
         res = run_cases(names)
+        assert res['long_calendar_ids_and_encoded_links'] == {'ok': True}
+        print('  ok    long_calendar_ids_and_encoded_links')
         assert res['rich_parts_and_route_messages'] == {'ok': True}, res['rich_parts_and_route_messages']
         print('  ok    rich_parts_and_route_messages')
         assert res['rich_image_urls_and_avatar_data'] == {'ok': True}, res['rich_image_urls_and_avatar_data']

@@ -2,7 +2,8 @@
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
+import json
 
 from harness import check  # noqa: F401 (isolates storage under TEMP)
 from pwa_pure import pure_source, run_node
@@ -32,6 +33,19 @@ class PhoneActionsTests(unittest.TestCase):
             p = patch.object(mod, name, return_value=value)
             p.start()
             self.addCleanup(p.stop)
+
+    def test_navigation_push_encodes_long_leg_id(self):
+        event_id = ('0123456789abcdef' * 4
+                    + '@group.calendar.google.com::abcdefghij0123456789klmnop_20261209T220000Z')
+        leg_id = f'route_{event_id}_{event_id}_1'
+        with patch('pywebpush.webpush') as push:
+            main.send_push('phone-driver', [{'driver_id': 'phone-driver', 'subscription': {}}],
+                           'Demo & practice', 'Directions', leg_id, location='Demo / Pool')
+        url = json.loads(push.call_args.kwargs['data'])['data']['navigate_url']
+        self.assertIn('navigate_leg=route_', url)
+        self.assertIn('%40group.calendar.google.com%3A%3A', url)
+        self.assertEqual(parse_qs(urlsplit(url).query), {
+            'navigate_dest': ['Demo / Pool'], 'navigate_title': ['Demo & practice'], 'navigate_leg': [leg_id]})
 
     def test_nav_app_precedence(self):
         self.assertEqual(phone_actions.nav_app(None), 'google')

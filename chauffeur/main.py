@@ -869,7 +869,8 @@ def send_push(d_id, subs, title, body, leg_id, location=None, actions=None):
     if actions is None:
         actions = [{"action": "complete", "title": "Mark Completed"}]
         if location:
-            navigate_url = f"/app?navigate_dest={urllib.parse.quote(location)}&navigate_title={urllib.parse.quote(title)}&navigate_leg={leg_id}"
+            navigate_url = '/app?' + urllib.parse.urlencode({
+                'navigate_dest': location, 'navigate_title': title, 'navigate_leg': leg_id})
             actions.insert(0, {"action": "navigate", "title": "Navigate"})
 
     matched = 0
