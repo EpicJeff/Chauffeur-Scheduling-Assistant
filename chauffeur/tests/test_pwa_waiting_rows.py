@@ -49,6 +49,7 @@ assert.deepEqual(JSON.parse(JSON.stringify(w.pwaGreetingCandidates({readyBoards:
   {card:'projects',params:{project_id:'p1',board_id:'b1'},why:'Your Demo restaurants options are ready'});
 assert.equal(w.pwaGreetingCandidates({readyBoards:[{...board,title:'Demo restaurant options'}]},now)[0].why,
   'Your Demo restaurant options are ready');
+assert.equal(w.pwaGreetingCandidates({readyBoards:[{...board,title:'Options'}]},now)[0].why,'Your board options are ready');
 assert.equal(w.pwaNeedsYou({role:'parent',missionAsks:[{...situation,mission_ask:{...situation.mission_ask,goal:null}}]},now)[0].title,
   'Approve the plan');
 assert.equal(w.pwaGreetingCandidates({},now)[0].card,'day');

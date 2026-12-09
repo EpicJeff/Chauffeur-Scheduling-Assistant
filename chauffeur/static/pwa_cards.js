@@ -146,7 +146,7 @@ function pwaGreetingCandidates(inputs, now) {
     const missionAsk = waiting.find(n => n.kind === 'mission_ask');
     if (missionAsk) add('needs_you', {}, missionAsk.title);
     for (const board of (Array.isArray(inputs?.readyBoards) ? inputs.readyBoards : [])) {
-        add('projects', {project_id:board.project_id, board_id:board.board_id}, `Your ${String(board.title || 'board').replace(/\s+options$/i, '')} options are ready`);
+        add('projects', {project_id:board.project_id, board_id:board.board_id}, `Your ${(String(board.title || '').replace(/(^|\s+)options$/i, '') || 'board')} options are ready`);
     }
     if (waiting.length) {
         add('needs_you', {}, waiting.length === 1 ? waiting[0].title
