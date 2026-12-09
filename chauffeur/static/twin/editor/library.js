@@ -34,7 +34,8 @@ export const libraryModelHref = id => (window.chfBase ?? '../') + 'house/library
 
 export function porchSidesLine(porch) {
   const {type, lower, rail_in} = porchSides(porch);
-  return type === 'open' ? 'Open' : `${type === 'screened' ? 'Screened' : 'Railing'}, ${lower.replace('_', ' ')} ${type === 'screened' ? 'below' : 'at'} ${rail_in} in`;
+  const count=porch?.doors?.length || 0, doors=count?`, ${count} door${count===1?'':'s'}`:'';
+  return (type === 'open' ? 'Open' : `${type === 'screened' ? 'Screened' : 'Railing'}, ${lower.replace('_', ' ')} ${type === 'screened' ? 'below' : 'at'} ${rail_in} in`)+doors;
 }
 
 export function contextPoint(plan, building, point) {

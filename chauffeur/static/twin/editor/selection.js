@@ -1,3 +1,4 @@
+import { porchDoors, doorRef } from '../porch_doors.js';
 import { allPorches } from '../gutter_presence.js';
 
 // Selection store (Ruling 1): ordered list of piece references (last-added = primary()),
@@ -208,10 +209,11 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
       const ids = new Set([pick.id, ...(view?.levelFocusMembers?.(b.id, pick.id) || [])]);
       for (const list of ['walls', 'rooms', 'joints', 'fixtures', 'lights', 'stairs', 'awnings', 'porches', 'solar_zones'])
         for (const p of b[list] || []) if (p.level === pick.id) ids.add(p.id);
-      for (const post of [...porchPosts(b), ...porchStairs(b)]) if ((b.rooms?.find(r=>r.id===post.porchId)?.level || post.porch.level || b.levels[0]?.id) === pick.id) ids.add(post.id);
+      for (const post of [...porchPosts(b), ...porchStairs(b), ...porchDoors(b)]) if ((b.rooms?.find(r=>r.id===post.porchId)?.level || post.porch.level || b.levels[0]?.id) === pick.id) ids.add(post.id);
       for (const detail of b.porches_detail || []) if ((b.rooms?.find(r=>r.id===detail.id)?.level || detail.level || b.levels[0]?.id) === pick.id)
         { for (let i=0;i<(detail.columns || []).length;i++) ids.add(postRef(detail,i));
-          for (let i=0;i<(detail.stairs || []).length;i++) ids.add(stairRef(detail,i)); }
+          for (let i=0;i<(detail.stairs || []).length;i++) ids.add(stairRef(detail,i));
+          for (let i=0;i<(detail.doors || []).length;i++) ids.add(doorRef(detail,i)); }
       for (const list of ['openings', 'anchors', 'items']) for (const p of b[list] || [])
         if (p.level === pick.id || ids.has(p.wall || p.host?.wall || p.host?.floor || p.host?.ceiling)) ids.add(p.id);
       return { kind: 'level', id: pick.id, building: b.id, level: pick.id, walls: [], allowed: [...ids] };
@@ -228,11 +230,12 @@ export function createRoomSelection({ view, getModel, getPlan, onChange, onSync,
     }
     const sources = [getModel?.()?.buildings?.find(x => x.id === pick.building), getPlan?.()?.buildings?.find(x => x.id === pick.building)].filter(Boolean);
     for (const src of sources) {
-      for (const post of [...porchPosts(src), ...porchStairs(src)]) if (post.porchId === r.id) ids.add(post.id);
+      for (const post of [...porchPosts(src), ...porchStairs(src), ...porchDoors(src)]) if (post.porchId === r.id) ids.add(post.id);
       for (const detail of src.porches_detail || []) {
         if (detail?.id === r.id) {
           for (let i = 0; i < (detail.columns || []).length; i++) ids.add(postRef(detail, i));
           for (let i = 0; i < (detail.stairs || []).length; i++) ids.add(stairRef(detail, i));
+          for (let i=0;i<(detail.doors || []).length;i++) ids.add(doorRef(detail,i));
         }
       }
     }

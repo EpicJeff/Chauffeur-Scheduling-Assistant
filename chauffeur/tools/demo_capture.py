@@ -52,7 +52,7 @@ OPT_IN_SHOTS = (
     'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance',
     'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
     'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
-    'twin-porch-screened', 'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard', 'argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer',
+    'twin-porch-screened', 'twin-porch-door', 'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard', 'argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer',
 )
 OPT_IN_SHOTS += ('argyle-phone-action',)
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
@@ -103,6 +103,7 @@ SURFACE_LABELS.update({'study-test-eve': 'test check briefing', 'study-test-eve-
 SURFACE_LABELS.update({'study-standards': 'class standards card', 'study-standards-unit': 'unit standards and source tag'})
 SURFACE_LABELS['usage-privacy'] = 'local usage privacy toggle'
 SURFACE_LABELS['twin-porch-screened'] = 'screened porch sides card'
+SURFACE_LABELS['twin-porch-door'] = 'porch door card'
 SURFACE_LABELS['twin-ortho-views'] = 'orthographic Camera menu'
 SURFACE_LABELS.update({name: 'Camera ' + name.rsplit('-', 1)[-1] for name in ORTHO_VIEW_STILLS[1:]})
 SURFACE_LABELS['twin-scene-search'] = 'Scene search matches and context'
@@ -334,6 +335,13 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && window.__editor.selected()?.pieceId === 'front-porch'
       && document.querySelector('#piece-card [aria-label="Screened"]')?.getAttribute('aria-pressed') === 'true'
       && document.querySelector('#piece-card [aria-label="Lower"]')?.value === 'pickets';
+  }
+  if (shot === 'twin-porch-door') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final) ready = ready && seen('#piece-card [aria-label="Width (ft)"]')
+      && window.__editor.selected()?.kind === 'porch_door'
+      && window.__editor.selected()?.pieceId === 'pdoor:front-porch:0'
+      && seen('.editor-handle-porch_door_middle') && seen('.editor-handle-porch_door_end');
   }
   if (shot === 'twin-porch-stairs') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -822,7 +830,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -1376,7 +1384,7 @@ def _capture_pages(served, data, token, out, shots):
                         delete window.__demoOrigPerfNow;
                       }
                     }""")
-        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
+        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
             # editor's adult session separate while reusing the same browser
@@ -1474,6 +1482,13 @@ def _capture_pages(served, data, token, out, shots):
                             ceiling.wait_for(state='visible', timeout=READY_TIMEOUT)
                             ceiling.scroll_into_view_if_needed()
                             assert ceiling.input_value() == 'sloped', 'Demo stair has a sloped ceiling'
+                        elif shot == 'twin-porch-door':
+                            editor.evaluate("""() => {
+                              const v=window.__twin;v.setView('ext');
+                              window.__editor.clickPiece('pdoor:front-porch:0','synth-house');
+                              v.setCameraState({position:[11,6,9],target:[4.3,2.2,1]});v.render();
+                            }""")
+                            editor.get_by_label('Height (in)', exact=True).wait_for(state='visible', timeout=READY_TIMEOUT)
                         elif shot == 'twin-porch-screened':
                             editor.evaluate("""() => {
                               const v = window.__twin;
@@ -2330,6 +2345,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-porch-corners' in shots:
             from tools.demo_seed import seed_porch_corners
             seed_porch_corners()
+        if 'twin-porch-door' in shots:
+            from tools.demo_seed import seed_porch_door
+            seed_porch_door()
         if 'twin-porch-screened' in shots:
             from tools.demo_seed import seed_porch_screened
             seed_porch_screened()

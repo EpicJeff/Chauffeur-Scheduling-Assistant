@@ -159,14 +159,48 @@ const along = (side, at) => (at[0] - side.a[0]) * side.axis[0] + (at[1] - side.a
 const point = (side, distance) => side.a.map((v, i) => v + side.axis[i] * distance);
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
+/** First opposite piece's frame centre; door widths mirror porchDoor(). */
+export function firstCentreOnEdge(building, room, porch, edge, others) {
+  for (let item of porch?.[others] || []) {
+    if (others === 'doors') item = {...item, width_ft: Number.isFinite(item.width_ft) ? clamp(item.width_ft, 2, 6) : 3};
+    const frame = porchStairFrame(building, room, item);
+    if (frame && frame.edge === edge) return frame.a.map((v,i) => v + frame.axis[i] * frame.length / 2);
+  }
+  return null;
+}
+
+/** Fit symmetrically in the free gap at centre, or retain the caller's fallback. */
+export function centredPlacement(building, room, edge, centre, width, intervals) {
+  if (!centre) return null;
+  const side = roomSide(room, edge), distance = along(side, centre);
+  for (let [lo,hi] of openSpans(building, room, edge)) {
+    if (distance < lo || distance > hi) continue;
+    for (const [start,end] of intervals) {
+      if (start <= distance && distance <= end) return null;
+      if (end < distance) lo = Math.max(lo, end);
+      if (start > distance) hi = Math.min(hi, start);
+    }
+    const gap = 2 * Math.min(distance - lo, hi - distance);
+    if (gap >= 2 - EPS) {
+      const fitted = Math.max(2, Math.min(width, gap));
+      if (!intervals.some(([start,end]) => distance + fitted/2 > start + 1e-9 && distance - fitted/2 < end - 1e-9))
+        return {at:centre, width_ft:fitted};
+    }
+  }
+  return null;
+}
+
 // Prefer this side's middle, otherwise use the server default_at gap sweep,
 // restricted to this side (ties retain outline order).
 export function defaultSideStair(building, porch, room, edge) {
   const side = roomSide(room, edge);
   if (!side || !sideHandleEdges(building, room).includes(edge)) throw new Error('Choose an open porch side.');
+  const centre = firstCentreOnEdge(building,room,porch,edge,'doors');
   const intervals = (porch.stairs || []).map(s => porchStairFrame(building, room, s))
     .filter(f => f?.edge === edge).map(f => [f.start, f.start + f.length]).sort((a,b) => a[0]-b[0]);
   const width = Math.max(2, Math.min(PORCH_STAIR.width_ft.fallback, side.length));
+  const centred = centredPlacement(building,room,edge,centre,width,intervals);
+  if (centred) return centred;
   if (side.length < 2 - EPS) throw new Error('Choose a porch side at least 2 ft long.');
   const middle = side.length / 2;
   const spans = openSpans(building, room, edge);

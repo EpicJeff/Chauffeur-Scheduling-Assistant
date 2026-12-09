@@ -285,6 +285,44 @@ def next_id(detail, building):
     return f"pstair:{detail['id']}:{n}"
 
 
+def first_centre_on_edge(building, room, porch, edge, others):
+    """First opposite piece's frame centre; door widths mirror porch_door()."""
+    for item in (porch or {}).get(others, []):
+        if others == 'doors':
+            width = item.get('width_ft')
+            width = min(6, max(2, width)) if type(width) in (int, float) and math.isfinite(width) else 3
+            item = dict(item, width_ft=width)
+        frame = porch_stair_frame(building, room, item)
+        if frame and frame['edge'] == edge:
+            return [frame['a'][i] + frame['axis'][i] * frame['length'] / 2 for i in (0, 1)]
+    return None
+
+
+def centred_placement(building, room, edge, centre, width, intervals):
+    """Fit symmetrically in the free gap at centre, or retain the caller's fallback."""
+    if centre is None:
+        return None
+    side = room_side(room, edge)
+    along = sum((centre[i] - side['a'][i]) * side['axis'][i] for i in (0, 1))
+    for lo, hi in open_spans(building, room, edge):
+        if not lo <= along <= hi:
+            continue
+        for start, end in intervals:
+            if start <= along <= end:
+                return None
+            if end < along:
+                lo = max(lo, end)
+            if start > along:
+                hi = min(hi, start)
+        gap = 2 * min(along - lo, hi - along)
+        if gap >= 2 - EPS:
+            fitted = max(2, min(width, gap))
+            if not any(along + fitted/2 > start + 1e-9 and along - fitted/2 < end - 1e-9
+                       for start, end in intervals):
+                return centre, fitted
+    return None
+
+
 def default_at(building, room, records, width):
     """Centre on the longest gap left by the existing stairs' frames."""
     sides = [room_side(room, edge) for edge in side_handle_edges(building, room)]
@@ -357,6 +395,14 @@ def apply_op(model, op, actor='person'):
             _fail('That stair id is already in use.')
         if defaulting:
             record['at'], record['width_ft'] = default_at(building, room, records, record['width_ft'])
+            chosen = stair_side(building, room, record)
+            if chosen:
+                centre = first_centre_on_edge(building, room, candidate, chosen['edge'], 'doors')
+                frames = [f for s in records if (f := porch_stair_frame(building, room, s)) and f['edge'] == chosen['edge']]
+                placement = centred_placement(building, room, chosen['edge'], centre, record['width_ft'],
+                                              [(f['start'], f['start'] + f['length']) for f in frames])
+                if placement:
+                    record['at'], record['width_ft'] = placement
         side = stair_side(building, room, record)
         if side is None:
             _fail(OPEN)
