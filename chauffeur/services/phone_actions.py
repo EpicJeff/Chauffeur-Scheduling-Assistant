@@ -79,6 +79,46 @@ def _title_matches(event, target):
         or re.search(r'\b' + re.escape(target) + r'\b', title))
 
 
+def normalise_place(value):
+    """Case, punctuation and spacing do not distinguish a destination."""
+    return ' '.join(''.join(c for c in value.casefold() if c.isalnum() or c.isspace()).split())
+
+
+def _location_matches(target, location):
+    left, right = normalise_place(target), normalise_place(location)
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    # Only a comma-delimited leading address part may be omitted, never a
+    # fragment of a street name or number.
+    return any(normalise_place(','.join(longer.split(',')[:i])) == shorter
+               for longer, shorter in ((target, right), (location, left))
+               for i in range(1, len(longer.split(','))))
+
+
+def match_event(target, events):
+    """Resolve an id, title, then address from already viewer-scoped events."""
+    if not isinstance(target, str) or not target.strip():
+        return None
+    target = target.strip()
+    event = next((e for e in events if str(e.get('id')) == target), None)
+    if event is not None:
+        return event
+    if not (re.match(r'\s*\d', target) or ',' in target):
+        located = [e for e in events if _title_matches(e, target.casefold())
+                   and (e.get('location') or '').strip()]
+        locations = {(e.get('location') or '').strip() for e in located}
+        if len(locations) > 1:
+            return None
+        if len(locations) == 1:
+            return min(located, key=lambda e: _event_order(e, datetime.now(timezone.utc).timestamp()))
+    located = [e for e in events if _location_matches(target, e.get('location') or '')]
+    if len({normalise_place(e['location']) for e in located}) == 1:
+        return min(located, key=lambda e: _event_order(e, datetime.now(timezone.utc).timestamp()))
+    return None
+
+
 def build(kind: str, target: str, member: dict | None, body: str = '', *, schedule_viewer=None) -> dict:
     if not isinstance(target, str) or not target.strip():
         return _error('Please name a destination, person, number or link.')
@@ -91,13 +131,14 @@ def build(kind: str, target: str, member: dict | None, body: str = '', *, schedu
         schedule = scope.redact_schedule_blob(access.cached_schedule(viewer, blob=blob), viewer)
         no_events = not access.is_house(viewer) and scope.reach(viewer, 'calendar.events') == scope.NONE
         events = [] if no_events else schedule.get('events', [])
-        event = next((e for e in events if str(e.get('id')) == target), None)
+        if (any(str(e.get('id')) == target for e in blob.get('events', []))
+                and not any(str(e.get('id')) == target for e in events)):
+            return _error('That event is not available for directions.')
+        event = match_event(target, events)
         if event is not None:
             place = (event.get('location') or '').strip()
             if not place:
                 return _error('That event has no location for directions.')
-        elif any(str(e.get('id')) == target for e in blob.get('events', [])):
-            return _error('That event is not available for directions.')
         else:
             title_target = target.casefold()
             address = bool(re.match(r'\s*\d', target) or ',' in target)
@@ -106,17 +147,13 @@ def build(kind: str, target: str, member: dict | None, body: str = '', *, schedu
             matches = [] if address else [e for e in events if _title_matches(e, title_target)]
             located = [e for e in matches if (e.get('location') or '').strip()]
             locations = {(e.get('location') or '').strip() for e in located}
-            if len(locations) == 1:
-                event = min(located, key=lambda e: _event_order(e, datetime.now(timezone.utc).timestamp()))
-                place = event['location'].strip()
-            else:
-                words = set(re.findall(r'\b\w+\b', re.sub(r"['\u2019]s\b", '', title_target)))
-                first_names = {m['name'].split()[0].casefold() for m in storage.get_all_members()
-                               if (m.get('name') or '').strip()}
-                # Digits anywhere still exempt a place from the first-name guard.
-                if len(locations) > 1 or (not address and not re.search(r'\d', target) and words & first_names):
-                    return _error('Look the event up with get_calendar_events and pass its id as the target.')
-                place = target
+            words = set(re.findall(r'\b\w+\b', re.sub(r"['\u2019]s\b", '', title_target)))
+            first_names = {m['name'].split()[0].casefold() for m in storage.get_all_members()
+                           if (m.get('name') or '').strip()}
+            # Digits anywhere still exempt a place from the first-name guard.
+            if len(locations) > 1 or (not address and not re.search(r'\d', target) and words & first_names):
+                return _error('Look the event up with get_calendar_events and pass its id as the target.')
+            place = target
         return {'kind': kind, 'label': f'Directions to {place}', 'url': route_url(place, nav_app(member))}
     if kind in ('call', 'text'):
         name, digits = _person_number(target, member)

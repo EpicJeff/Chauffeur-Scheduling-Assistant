@@ -10301,7 +10301,6 @@ def _attach_card_offer(card, args, actor):
 
 
 def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
-    import re
     from services import phone_actions
     from services.agent_router import _is_admin_member
     args = args if isinstance(args, dict) else {}
@@ -10313,16 +10312,12 @@ def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
     result = {'status': 'success', 'message': action['label'] + ' is ready.', 'device_action': action}
     if args.get('kind') == 'route' and _is_admin_member(actor):
         # Use the same matching and occurrence ordering as the phone handoff.
-        from services import scope
+        from services import argyle_places, scope
         viewer = schedule_viewer if schedule_viewer is not None else actor
         schedule = scope.redact_schedule_blob(access.cached_schedule(viewer), viewer)
         target = str(args.get('target') or '').strip()
-        events = schedule.get('events') or []
-        event = next((e for e in events if str(e.get('id')) == target), None)
-        if event is None and not (re.match(r'\s*\d', target) or ',' in target):
-            matches = [e for e in events if phone_actions._title_matches(e, target.casefold()) and e.get('location')]
-            if len({e['location'].strip() for e in matches}) == 1:
-                event = min(matches, key=lambda e: phone_actions._event_order(e, time.time()))
+        events = [] if scope.reach(viewer, 'calendar.events') == scope.NONE else schedule.get('events') or []
+        event = phone_actions.match_event(target, events)
         if event is not None:
             try:
                 start = datetime.datetime.fromisoformat(event['start'].replace('Z', '+00:00'))
@@ -10341,6 +10336,17 @@ def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
                 if card['parts'][0].get('data') is not None:
                     result['card'] = card
             except (ValueError, KeyError, TypeError):
+                pass
+        else:
+            try:
+                place_id = argyle_places.register(target, actor['id'])
+                card = built_cards.message_card({
+                    'header': {'title': rich_parts.text(target)[:built_cards.LIMITS['title']]},
+                    'parts': [{'type': 'place', 'place_id': place_id}]})
+                card = built_cards.resolve_rich(card, actor)
+                if card['parts'][0].get('data') is not None:
+                    result['card'] = card
+            except (OSError, ValueError, KeyError, TypeError):
                 pass
     return result
 

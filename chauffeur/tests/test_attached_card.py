@@ -193,12 +193,25 @@ class AttachedCardTests(unittest.TestCase):
             main._run_argyle_mention(channel, self.actor, 'When is swimming?')
         self.assertEqual(post.call_args.kwargs['card']['parts'][0]['data']['title'], 'Swimming')
 
-    def test_route_has_resolved_card_free_text_does_not(self):
+    def test_route_has_resolved_event_or_free_text_place_card(self):
         result = tools.handle_open_on_phone({'kind': 'route', 'target': 'event-one'}, actor=self.actor)
         self.assertEqual(result['card']['parts'][0]['type'], 'place')
         self.assertEqual(result['card']['parts'][0]['data']['address'], 'Pool')
         self.assertEqual(result['card']['header']['line'], 'Thursday 5:00 PM')
-        self.assertNotIn('card', tools.handle_open_on_phone({'kind': 'route', 'target': '10 Main Street'}, actor=self.actor))
+        with patch.object(tools, 'get_travel_time', return_value={'status': 'success', 'travel_mins': 12}):
+            result = tools.handle_open_on_phone({'kind': 'route', 'target': ' 10 Main Street '}, actor=self.actor)
+        part = result['card']['parts'][0]
+        self.assertIn('place_id', part)
+        self.assertEqual(result['card']['header'], {'title': '10 Main Street'})
+        self.assertEqual(part['data']['directions'], result['device_action'])
+        self.assertEqual(part['data']['drive_mins'], 12)
+        self.event['location'] = '12 Oak St, Springfield'
+        result = tools.handle_open_on_phone({'kind': 'route', 'target': '12 Oak St'}, actor=self.actor)
+        self.assertEqual(result['card']['parts'][0]['event_id'], self.event['id'])
+        self.assertEqual(result['card']['parts'][0]['data']['directions'], result['device_action'])
+        self.assertNotIn('card', tools.handle_open_on_phone({'kind': 'route', 'target': ''}, actor=self.actor))
+        self.assertNotIn('card', tools.handle_open_on_phone({'kind': 'route', 'target': '10 Main Street'},
+                                                         actor={'id': 'kid', 'role': 'child'}))
         replies = [{'tool_calls': [{'name': 'open_on_phone', 'arguments': {'kind': 'route', 'target': 'event-one'}}]}]
         with patch.object(router, 'call_gemma_with_fallback', side_effect=replies):
             answer = router.process_agent_request('Directions please.', source='family', acting_member=self.actor)

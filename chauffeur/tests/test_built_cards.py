@@ -290,7 +290,13 @@ def test_rich_parts():
     head = {'header': {'title': 'T'}}
     refused({**head, 'parts': [{'type': 'event', 'id': 'ev1', 'data': {'title': 'x'}}]}, 'takes no data')
     refused({**head, 'parts': [{'type': 'dish', 'id': 'd1', 'image_url': 'https://x'}]}, 'takes no image_url')
-    refused({**head, 'parts': [{'type': 'place'}]}, "a place part's event_id is not a valid id")
+    refused({**head, 'parts': [{'type': 'place'}]}, 'exactly one')
+    place = {'type': 'place', 'place_id': '0123456789abcdef'}
+    assert built_cards.validate({**head, 'parts': [place]})['parts'] == [place]
+    refused({**head, 'parts': [{**place, 'event_id': 'ev1'}]}, 'exactly one')
+    refused({**head, 'parts': [{**place, 'leg_id': 'leg1'}]}, 'leg_id')
+    refused({**head, 'parts': [{**place, 'place_id': '../bad'}]}, 'not a valid id')
+    assert 'place_id' not in built_cards.tool_description()
     refused({**head, 'parts': [{'type': 'event', 'id': '<b>'}]}, 'not a valid id')
     refused({**head, 'parts': [{'type': 'person', 'id': 'm_stranger'}]}, 'not a family member',
             member_ids=FAMILY)

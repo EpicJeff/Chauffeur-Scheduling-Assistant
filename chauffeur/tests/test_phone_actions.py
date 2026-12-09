@@ -100,6 +100,40 @@ class PhoneActionsTests(unittest.TestCase):
             'kind': 'route', 'label': 'Directions to 123 Example Road',
             'url': 'https://maps.apple.com/?daddr=123%20Example%20Road'})
 
+    def test_match_event_titles_addresses_and_occurrence_order(self):
+        events = [
+            {'id': 'later', 'title': 'Oak Workshop', 'location': '12 Oak St., Springfield, IL 62701',
+             'start': '2100-01-02T12:00:00Z'},
+            {'id': 'next', 'title': 'Oak Workshop', 'location': '12 Oak St., Springfield, IL 62701',
+             'start': '2100-01-01T12:00:00Z'}]
+        for target in ('next', 'oak workshop', '12 Oak St., Springfield, IL 62701',
+                       '12 OAK ST', ' 12   oak st. ', '12 Oak St, Springfield'):
+            with self.subTest(target=target):
+                self.assertEqual(phone_actions.match_event(target, events)['id'], 'next')
+        short = [{'id': 'short', 'title': 'Workshop', 'location': '12 Oak St.'}]
+        self.assertEqual(phone_actions.match_event('12 Oak St, Springfield, IL 62701', short), short[0])
+        self.assertIsNone(phone_actions.match_event('12 Oak', short))
+        named = [{'id': 'named', 'location': 'Oak Studio, Springfield'}]
+        self.assertEqual(phone_actions.match_event('oak studio', named), named[0])
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
+            self.assertEqual(phone_actions.build('route', '12 Oak St', PARENT)['label'],
+                             'Directions to 12 Oak St., Springfield, IL 62701')
+
+    def test_match_event_ambiguous_locations_and_hidden_events(self):
+        events = [{'id': 'one', 'location': '12 Oak St, North'},
+                  {'id': 'two', 'location': '12 Oak St, South'}]
+        self.assertIsNone(phone_actions.match_event('12 Oak St', events))
+        self.assertIsNone(phone_actions.match_event('12 Oak St', []))
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}), \
+                patch.object(scope, 'redact_schedule_blob', return_value={'events': []}):
+            self.assertEqual(phone_actions.build('route', '12 Oak St', PARENT)['label'], 'Directions to 12 Oak St')
+        visible = [{'id': 'visible', 'title': 'private-id', 'location': 'private-id'}]
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': [
+                {'id': 'private-id', 'location': 'Hidden'}, *visible]}), \
+                patch.object(scope, 'redact_schedule_blob', return_value={'events': visible}):
+            self.assertEqual(phone_actions.build('route', 'private-id', PARENT), {
+                'status': 'error', 'message': 'That event is not available for directions.'})
+
     def test_phone_resolution_and_text_encoding(self):
         for target, digits in [('Demo Driver', '15550101234'), ('Demo Parent', '15550101234'),
                                ('Demo Friend', '5550102222'), ('Demo Coach', '5550103333'),

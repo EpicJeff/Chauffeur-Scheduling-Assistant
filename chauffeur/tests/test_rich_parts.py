@@ -1,5 +1,11 @@
 """Viewer-scoped rich parts use stored records, never model display fields."""
 import unittest
+import hashlib
+import json
+import os
+import tempfile
+import time
+from pathlib import Path
 from unittest.mock import patch
 from harness import check  # noqa: F401
 from services import access, built_cards, storage
@@ -21,6 +27,50 @@ class RichPartsTests(unittest.TestCase):
         from services import rich_parts  # registration is part of the production import
         card = built_cards.validate({'header': {'title': 'Answer'}, 'parts': [{'type': kind, **ids}]})
         return built_cards.resolve_rich(card, self.adult if viewer == 'default' else viewer)['parts'][0]['data']
+
+    def test_registered_place_is_persistent_scoped_and_budgeted(self):
+        from services import agent_tools_v2, argyle_places, phone_actions
+        with tempfile.TemporaryDirectory() as temp, patch.object(storage, 'DB_PATH', str(Path(temp) / 'db.json')), \
+                patch.object(agent_tools_v2, 'get_travel_time', return_value={'status': 'success', 'travel_mins': 17}) as travel, \
+                patch.object(storage, 'set_app_state', side_effect=AssertionError('household write')):
+            place_id = argyle_places.register('12 Oak St.', self.adult['id'])
+            self.assertEqual(place_id, hashlib.sha256(b'adult|12 oak st').hexdigest()[:16])
+            self.assertEqual(argyle_places.register('12 OAK ST', self.adult['id']), place_id)
+            data = self.resolve('place', place_id=place_id)
+            self.assertEqual(data['title'], '12 OAK ST')
+            self.assertEqual(data['place_name'], data['address'])
+            self.assertEqual(data['map_url'], 'api/argyle/route_map?place_id=' + place_id)
+            self.assertEqual(data['drive_mins'], 17)
+            self.assertIsNone(data['leave_by']); self.assertIsNone(data['leave_label'])
+            self.assertEqual(data['directions'], phone_actions.build('route', data['address'], self.adult))
+            travel.assert_called_once_with(destination='12 OAK ST')
+            travel.reset_mock()
+            for viewer in ({'id': 'other', 'role': 'adult'}, None, access.HOUSE):
+                self.assertIsNone(self.resolve('place', viewer, place_id=place_id))
+            for bad_id in ('0000000000000000', 'malformed'):
+                self.assertIsNone(self.resolve('place', place_id=bad_id))
+            travel.assert_not_called()
+            for result in ({'status': 'error'}, {'status': 'success', 'travel_mins': None}):
+                travel.return_value = result
+                self.assertIsNone(self.resolve('place', place_id=place_id)['drive_mins'])
+            travel.side_effect = RuntimeError('unavailable')
+            self.assertIsNone(self.resolve('place', place_id=place_id)['drive_mins'])
+
+    def test_place_cache_prunes_old_files_and_tolerates_bad_files(self):
+        from services import argyle_places
+        with tempfile.TemporaryDirectory() as temp, patch.object(storage, 'DB_PATH', str(Path(temp) / 'db.json')):
+            place_id = argyle_places.register('Place', 'adult')
+            path = Path(temp) / 'cache' / 'argyle_places' / (place_id + '.json')
+            self.assertEqual(json.loads(path.read_text())['member_id'], 'adult')
+            self.assertEqual(argyle_places.lookup(place_id, self.adult), 'Place')
+            for bad_id in ('../db', 'A' * 16, '', None):
+                self.assertIsNone(argyle_places.lookup(bad_id, self.adult))
+            old = time.time() - 31 * 86400
+            os.utime(path, (old, old))
+            argyle_places.register('Other place', 'adult')
+            self.assertFalse(path.exists())
+            path.write_text('not json')
+            self.assertIsNone(argyle_places.lookup(place_id, self.adult))
 
     def test_house_and_unresolved_viewers_cannot_resolve_any_part(self):
         from services import boards

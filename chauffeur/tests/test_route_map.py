@@ -42,6 +42,22 @@ class RouteMapTests(unittest.TestCase):
             params['leg_id'] = leg_id
         return self.client.get('/api/argyle/route_map', params=params, headers=self.headers)
 
+    def test_place_map_uses_registered_owner_and_server_endpoints(self):
+        from services import argyle_places
+        place_id = argyle_places.register('12 Oak St', 'map-adult')
+        with patch.object(route_maps, 'image', return_value=b'png') as image:
+            response = self.client.get('/api/argyle/route_map', params={'place_id': place_id}, headers=self.headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            image.assert_called_once_with('place:' + place_id, None, 'Home', '12 Oak St')
+        storage.add_member({'id': 'other-map-adult', 'role': 'adult'})
+        other = {'X-Member-Token': storage.create_member_token('other-map-adult', proof='password', minted_on='personal')}
+        with patch.object(route_maps, 'image') as image:
+            for headers, pid in ((other, place_id), (self.headers, '0000000000000000'), (self.headers, '../bad')):
+                response = self.client.get('/api/argyle/route_map', params={'place_id': pid}, headers=headers)
+                self.assertEqual(response.status_code, 404)
+            self.assertEqual(self.client.get('/api/argyle/route_map', headers=self.headers).status_code, 400)
+            image.assert_not_called()
+
     def test_long_route_is_sampled_and_full_url_is_bounded_before_metering(self):
         coords = [[-75 + i / 10000, 40 + i / 20000] for i in range(2000)]
         encode = maps._encode_polyline

@@ -357,6 +357,11 @@ const RUN = {
     assert.equal(w.pwaBuiltRouteCard(card,{kind:'route',label:'Directions',url:'https://'}),null);
     const map = node.querySelector('.ah-bc-map img');
     assert.match(map.getAttribute('src'),/^ingress\/api\/argyle\/route_map\?event_id=ev1/);
+    const placeNode = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[{type:'place',place_id:'0123456789abcdef',
+      data:{...parts[1].data,map_url:'api/argyle/route_map?place_id=0123456789abcdef'}}]}));
+    assert.match(placeNode.querySelector('.ah-bc-map img').getAttribute('src'),
+      /^ingress\/api\/argyle\/route_map\?place_id=0123456789abcdef/);
+    assert.equal(placeNode.querySelector('.ah-bc-directions').getAttribute('href'),route.url);
     map.dispatchEvent(new w.Event('load'));
     assert.equal(node.querySelectorAll('.ah-bc-map img').length,1);
     // A no-body 204 is an image decode failure in the browser, just like a network error.
