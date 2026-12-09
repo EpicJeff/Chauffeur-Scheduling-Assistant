@@ -112,6 +112,11 @@ def test_record_error():
           'firebox': {'width_in': 36, 'height_in': 30}, 'mantel': None, 'model': None,
           'fire': {'switch': None, 'on': False}, 'materials': {'surround': None}}
     assert fires.record_error(ok) is None and ok == {'at': [8, -6]}, ok
+    outside = {'at': [8, -6], 'materials': {'outside': {'id': 'siding', 'color': '#aabbcc'}}}
+    assert fires.record_error(outside) is None, outside
+    assert fires.porch_fireplace(outside)['materials']['outside'] == outside['materials']['outside']
+    assert fires.porch_fireplace({'at': [8, -6]})['materials']['outside'] is None
+    assert fires.record_error({'at': [8, -6], 'materials': {'outside': {'id': 42}}})
     kept = {'id': 'pfire:porch1:0', 'at': [8, -6], 'placement': 'bump_out', 'width_ft': 8,
             'firebox': {'width_in': 42, 'height_in': 30}, 'mantel': {'height_in': 54}, 'hearth': {'depth_in': 24},
             'model': 'import-abc', 'fire': {'switch': 'input_boolean.porch_fire', 'on': True}}
@@ -188,6 +193,9 @@ assert.equal(m.porchFireplaces(b).length, 2);
 assert.equal(m.findPorchFireplace(b, 'pfire:porch1:1').index, 1);
 assert.equal(m.findPorchFireplace(b, 'pfire:porch1:9'), null);
 const d = m.porchFireplace({ at: [0, 0] });
+assert.ok(m.PORCH_FIREPLACE.slots.includes('outside'));
+assert.equal(d.materials.outside, null);
+assert.deepEqual(m.porchFireplace({at:[0,0],materials:{outside:{id:'siding',color:'#aabbcc'}}}).materials.outside,{id:'siding',color:'#aabbcc'});
 assert.deepEqual([d.placement, d.mantel, d.hearth, d.model, d.fire], ['inset', null, null, null, { switch: null, on: false }]);
 assert.deepEqual(m.porchFireplace({ at: [0, 0], mantel: {} }).mantel, { height_in: 54, depth_in: 8, thick_in: 8 });
 const linked = { at: [0, 0], fire: { switch: 'switch.porch_fire', on: true } };

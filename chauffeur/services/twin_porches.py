@@ -4,7 +4,7 @@ import math
 from services.twin_library import normalize_material_slot
 
 DEFAULT = {'type': 'posts', 'lip_in': 1, 'post_in': 6, 'post_shape': 'square',
-           'spacing_ft': 8, 'skirt_inset_in': 0, 'materials': {'posts': None, 'skirt': None, 'solid': None}}
+           'spacing_ft': 8, 'skirt_inset_in': 0, 'materials': {'posts': None, 'beams': None, 'skirt': None, 'solid': None}}
 LEGACY_ROLES = {'stone': 'base', 'brick': 'porch_brick', 'concrete': 'patio_concrete'}
 
 
@@ -38,9 +38,9 @@ def foundation_error(value):
     if value['post_shape'] not in ('square', 'round'):
         return 'Choose Square or Round for the foundation posts.'
     materials = value['materials']
-    if not isinstance(materials, dict) or set(materials) - {'posts', 'skirt', 'solid'}:
-        return 'Choose porch foundation posts, skirt and solid material slots.'
-    for key in ('posts', 'skirt', 'solid'):
+    if not isinstance(materials, dict) or set(materials) - {'posts', 'beams', 'skirt', 'solid'}:
+        return 'Choose porch foundation posts, beams, skirt and solid material slots.'
+    for key in ('posts', 'beams', 'skirt', 'solid'):
         materials.setdefault(key, None)
         try:
             materials[key] = normalize_material_slot(materials[key])

@@ -115,7 +115,7 @@ export function contextSurfaceForHit(plan, hit) {
         slot = plane?.edge != null ? `plane:${plane.edge}` : 'roof';
       } else slot = 'roof';
     }
-  } else if (kind === 'porch') slot = ({ foundation: 'foundation:solid', 'foundation-posts': 'foundation:posts', 'foundation-skirt': 'foundation:skirt' })[slot] || slot;
+  } else if (kind === 'porch') slot = ({ foundation: 'foundation:solid', 'foundation-posts': 'foundation:posts', 'foundation-beams': 'foundation:beams', 'foundation-skirt': 'foundation:skirt' })[slot] || slot;
   // Some authored models retain only material identity, not named subparts.
   // That identity still names the exact drawn look; the inventory/resolver
   // remains responsible for selecting owning pieces and matched editable slots.

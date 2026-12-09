@@ -91,7 +91,7 @@ export function pieceMaterialSlots(plan, owner, kit = {}, lookup = (id, bid) => 
   if ((kind === 'room' || kind === 'porch') && piece.kind === 'porch') {
     const value = porchFoundation(piece.foundation);
     const parts = value.type === 'solid' ? [['solid', 'Solid base', 'base']]
-      : [['posts', 'Posts and beam', 'trim'], ...(value.type === 'enclosed' ? [['skirt', 'Skirt', 'lattice']] : [])];
+      : [['posts', 'Posts', 'trim'], ['beams', 'Beam', 'trim'], ...(value.type === 'enclosed' ? [['skirt', 'Skirt', 'lattice']] : [])];
     for (const [part, label, role] of parts) {
       const local = value.materials[part];
       slots.push(descriptor(`foundation:${part}`, label, local,

@@ -18,6 +18,31 @@ def command(kind, **kw):
 
 
 class Fireplaces(unittest.TestCase):
+    def test_outside_material_round_trip_and_preview(self):
+        model = house(); cases = []
+        ref = {'id': 'siding', 'color': '#aabbcc', 'uv': {'u': .25, 'v': .5, 'rot': 90}}
+        for operation in [command('add', materials={'outside': ref}),
+                          command('update', fireplace='pfire:patio:0', materials={'outside': {'id': 'porch_brick'}}),
+                          command('update', fireplace='pfire:patio:0', materials={'outside': None})]:
+            after, _ = ops.apply(model, operation)
+            expected = detail(after)['fireplaces']
+            self.assertEqual(expected[0].get('materials', {}).get('outside'), operation['materials']['outside'])
+            normalized, _ = twin_model.normalize(after)
+            self.assertEqual(detail(normalized)['fireplaces'], expected)
+            cases.append(dict(plan=bridge.flatten(model), op=operation, expected=expected))
+            model = after
+        for kind in ('add', 'update'):
+            with self.assertRaises(ops.Refused):
+                ops.apply(model, command(kind, **({'fireplace': 'pfire:patio:0'} if kind == 'update' else {}),
+                                         materials={'unknown': ref}))
+        self.assertEqual(run(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+for(const c of config.cases){const r=applyLocal(c.plan,c.op);assert.ok(r);for(const list of ['porches','porches_detail'])assert.deepEqual(r.plan.buildings[0][list][0].fireplaces,c.expected);}
+const plan=config.cases[1].plan,saved=structuredClone(plan);
+assert.equal(applyLocal(plan,{...config.cases[1].op,materials:{unknown:{id:'siding'}}}),null);
+assert.deepEqual(plan,saved,'unknown slots remain refused without mutating the preview plan');
+""", dict(cases=cases)), 0)
+
     def test_mint_replaces_missing_and_empty_ids_and_preserves_explicit_ids(self):
         porch = dict(id='patio', fireplaces=[dict(at=[3, 0]), dict(id=None, at=[6, 0]),
                      dict(id='', at=[9, 0]), dict(id='pfire:kept', at=[12, 0])])
