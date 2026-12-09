@@ -1337,6 +1337,39 @@ html[data-audience="adult"] #pwa-home .ah-summary-more-btn:focus-visible {
   outline: 2px solid var(--pwa-accent);
   outline-offset: -2px;
 }
+html[data-audience="adult"] #pwa-home .ah-summary-days,
+html[data-audience="adult"] #pwa-home .ah-days-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+html[data-audience="adult"] #pwa-home .ah-summary-days {
+  gap: 10px;
+}
+html[data-audience="adult"] #pwa-home .ah-days-head {
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 4px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--pwa-ink);
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.28;
+  text-align: left;
+  cursor: pointer;
+}
+html[data-audience="adult"] #pwa-home .ah-days-head:focus-visible {
+  outline: 2px solid var(--pwa-accent);
+  outline-offset: -2px;
+}
+html[data-audience="adult"] #pwa-home .ah-days-empty {
+  margin: 4px 0 0;
+  font-size: 14px;
+  line-height: 1.42;
+  color: var(--pwa-msg-muted);
+}
 html[data-audience="adult"] #pwa-home .ah-day-earlier {
   width: 100%;
   min-height: 44px;
@@ -1367,7 +1400,7 @@ html[data-audience="adult"] #pwa-home .ah-day-upcoming {
 html[data-audience="adult"] #pwa-home .ah-day-earlier-list {
   margin-bottom: 6px;
 }
-html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-agenda-row {
+html[data-audience="adult"] #pwa-home :is(.ah-summary-day, .ah-summary-days) .pwa-agenda-row {
   position: relative;
   margin: 0;
   padding: 9px 12px;
@@ -1378,7 +1411,7 @@ html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-agenda-row {
   border-radius: 16px;
   background: var(--pwa-msg-soft);
 }
-html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-agenda-row > time {
+html[data-audience="adult"] #pwa-home :is(.ah-summary-day, .ah-summary-days) .pwa-agenda-row > time {
   width: 68px;
   flex: 0 0 68px;
   padding-top: 0;
@@ -1388,7 +1421,7 @@ html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-agenda-row > time {
   color: var(--pwa-ink);
   white-space: nowrap;
 }
-html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-agenda-row > time small {
+html[data-audience="adult"] #pwa-home :is(.ah-summary-day, .ah-summary-days) .pwa-agenda-row > time small {
   display: block;
   margin-top: 2px;
   font-size: 11px;
@@ -1397,15 +1430,15 @@ html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-agenda-row > time sma
   color: var(--pwa-msg-muted);
   white-space: nowrap;
 }
-html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-row-copy {
+html[data-audience="adult"] #pwa-home :is(.ah-summary-day, .ah-summary-days) .pwa-row-copy {
   min-width: 0;
   flex: 1;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
-html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-row-copy h3,
-html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-row-main {
+html[data-audience="adult"] #pwa-home :is(.ah-summary-day, .ah-summary-days) .pwa-row-copy h3,
+html[data-audience="adult"] #pwa-home :is(.ah-summary-day, .ah-summary-days) .pwa-row-main {
   display: block;
   width: 100%;
   min-width: 0;
@@ -1423,18 +1456,18 @@ html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-row-main {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-row-main::after {
+html[data-audience="adult"] #pwa-home :is(.ah-summary-day, .ah-summary-days) .pwa-row-main::after {
   content: '';
   position: absolute;
   inset: 0;
 }
-html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-row-main > span {
+html[data-audience="adult"] #pwa-home :is(.ah-summary-day, .ah-summary-days) .pwa-row-main > span {
   display: block;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-row-meta {
+html[data-audience="adult"] #pwa-home :is(.ah-summary-day, .ah-summary-days) .pwa-row-meta {
   display: block;
   margin-top: 0;
   font-size: 12px;
@@ -1444,7 +1477,7 @@ html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-row-meta {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-warning {
+html[data-audience="adult"] #pwa-home :is(.ah-summary-day, .ah-summary-days) .pwa-warning {
   margin: 1px 0 0;
   font-size: 11px;
   line-height: 1.25;

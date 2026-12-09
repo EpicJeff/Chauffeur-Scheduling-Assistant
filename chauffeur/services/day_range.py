@@ -113,18 +113,19 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
         own_drives = [ev for ev in sources if driver_id and assignments.get(ev.get('id')) == driver_id]
         for ev in own_drives:
             add(ev, driver_id)
-        # A member acting on these drives already has the actionable leg rows,
-        # including when that member is also bound as a passenger.
-        if own_drives:
+        variants = sorted((ev for ev in sources if ev.get('id') != parent_id),
+                          key=lambda ev: ev.get('start') or '')
+        other_legs = [ev for ev in variants if not driver_id or assignments.get(ev.get('id')) != driver_id]
+        if own_drives and (not passenger_id or not other_legs):
             continue
-        matched = [ev for ev in sources if belongs(ev)]
+        matched = [ev for ev in sources if belongs(ev) and ev not in own_drives]
         base = next((ev for ev in matched if ev.get('id') == parent_id), None)
         if base is None:
             for ev in matched:
                 add(ev, assignments.get(ev.get('id')))
         else:
-            variants = [ev for ev in sources if ev.get('id') != parent_id]
-            add(base, assignments.get(parent_id), ride_sources=[*variants, base] if variants else None)
+            ride_legs = other_legs if own_drives else variants
+            add(base, assignments.get(parent_id), ride_sources=[*ride_legs, base] if ride_legs else None)
     # Errands live outside events, just as they do in build_drive_digests.
     for errand in schedule.get('scheduled_errands') or []:
         assigned = (errand.get('driver') or {}).get('id')

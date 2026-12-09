@@ -165,6 +165,8 @@ def household(today=None):
     initial, final = {'d0': {}, 'd1': {}}, {'d0': {}, 'd1': {}}
     routes = {'d0': {}}
     for offset in range(7):
+        if offset in (3, 4):
+            continue  # A quiet run in the week card, between populated days.
         day = (today + timedelta(days=offset)).isoformat()
         for i, (title, place, hour) in enumerate([
                 ('Moonkite team practice', 'Pretend Meadow', 9),
@@ -222,6 +224,8 @@ def household(today=None):
                 shopping=shopping, items=items, chores=chores, routines=routines,
                 argyle_home_cards={
                     'argyle-home-day': {'card':'day', 'params':{'date':'today'}},
+                    'argyle-home-week': {'card':'day', 'params':{'date':'today',
+                        'through': (today + timedelta(days=6)).isoformat()}},
                     'argyle-home-chores': {'card':'chores', 'params':{'segment':'available'}},
                     'argyle-home-drives': {'card':'plan_day', 'params':{'date':'today'}},
                     'argyle-home-dinner': {'card':'meal', 'params':{'date':'today'}}},

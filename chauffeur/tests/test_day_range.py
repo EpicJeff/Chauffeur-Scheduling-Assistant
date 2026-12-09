@@ -189,6 +189,25 @@ class DayRangeTests(unittest.TestCase):
                 self.assertEqual([r['kind'] for r in rows], ['drive', 'drive'])
                 self.assertEqual([r['leg_id'] for r in rows], ['lesson_dropoff', 'lesson_pickup'])
 
+    def test_split_driver_also_rides_other_leg(self):
+        storage.set_cached_schedule(self.split_schedule())
+        rows = self.read()['days'][0]['rows']
+        self.assertEqual([r['kind'] for r in rows], ['drive', 'ride'])
+        self.assertEqual(rows[0]['leg_id'], 'lesson_dropoff')
+        self.assertEqual((rows[1]['event_id'], rows[1]['leg_id'], rows[1]['meta']),
+                         ('lesson', None, 'Riding with Other driver'))
+        # Membership in the parent activity is required for a passenger row.
+        storage.update_member('adult', {'passenger_id': None})
+        self.assertEqual([r['kind'] for r in self.read()['days'][0]['rows']], ['drive'])
+
+    def test_split_ride_labels_follow_leg_start_order(self):
+        from services.day_range import member_days
+        schedule = self.split_schedule()
+        schedule['events'].reverse()  # pickup, dropoff, parent
+        storage.set_cached_schedule(schedule)
+        row = member_days('child', DAY, DAY)['days'][0]['rows'][0]
+        self.assertEqual(row['meta'], 'Riding with Test driver / Other driver')
+
     def test_split_missing_parent_keeps_legs(self):
         from services.day_range import member_days
         schedule = self.split_schedule()

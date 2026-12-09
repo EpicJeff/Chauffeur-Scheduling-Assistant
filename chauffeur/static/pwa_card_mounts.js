@@ -344,6 +344,130 @@
         };
     }
 
+    function rangeDayLabel(date, relative = true) {
+        if (relative && date === todayStr()) return 'Today';
+        if (relative && date === dateOf('tomorrow')) return 'Tomorrow';
+        const d = new Date(date + 'T12:00:00');
+        return `${d.toLocaleDateString('en-US', {weekday:'short'})} ${d.getDate()}`;
+    }
+
+    function rangeHeading(date, through) {
+        const start = new Date(date + 'T12:00:00'), end = new Date(through + 'T12:00:00');
+        const span = Math.round((end - start) / 86400000) + 1;
+        if (date === todayStr() && span === 7) return 'This week';
+        if (start.getDay() === 6 && end.getDay() === 0 && span === 2) return 'This weekend';
+        return `${rangeDayLabel(date, false)} – ${rangeDayLabel(through, false)}`;
+    }
+
+    function rangeDayRow(row) {
+        const mapped = {...row, allDay:row.all_day, eventId:row.event_id,
+            legId:row.leg_id, timeLabel:row.time_label, primary:''};
+        // Reuse actions already built by the phone without selecting or borrowing
+        // a different My Day. An unbuilt drive has no safe routing arguments.
+        const existing = typeof pwaRowsFromDom === 'function' ? pwaRowsFromDom(document).find(r =>
+            r.kind === row.kind && (r.eventId === row.event_id || (row.leg_id && r.eventId === row.leg_id))
+            && r.legId === (row.leg_id || '')) : null;
+        if (existing) {
+            mapped.primary = existing.primary;
+            mapped.state = existing.state;
+        } else if (row.event_id && row.kind === 'ride' && typeof openEventThread === 'function') {
+            mapped.primary = `openEventThread(${JSON.stringify(String(row.event_id))}, ${JSON.stringify(row.title || '')}, ${JSON.stringify(row.end || '')})`;
+        } else if (row.kind === 'event' && typeof pwaEventRow === 'function' && typeof pwaRowsFromDom === 'function') {
+            const temp = document.createElement('div');
+            temp.innerHTML = pwaEventRow({id:row.event_id, title:row.title, start:row.start, end:row.end,
+                location:row.place, all_day:row.all_day,
+                timeStr:row.all_day ? 'All Day' : formatClockTime(row.start)}, new Date(row.start), false, '', '');
+            mapped.primary = pwaRowsFromDom(temp)[0]?.primary || '';
+        }
+        return mapped;
+    }
+
+    function summaryDays(host, params, full = false) {
+        if (!allowed('myday') || typeof pwaAgendaRow !== 'function') return null;
+        const date = dateOf(params.date), through = dateOf(params.through);
+        const owner = selectedMemberId;
+        const wrap = document.createElement('section');
+        wrap.className = 'ah-summary ah-summary-days';
+        wrap.dataset.date = date;
+        wrap.dataset.through = through;
+        host.append(wrap);
+        let restored = false;
+        const current = () => {
+            if (restored || owner !== selectedMemberId) { wrap.remove(); return false; }
+            return true;
+        };
+        const status = text => {
+            wrap.replaceChildren();
+            const p = document.createElement('p');
+            p.className = 'ah-summary-empty';
+            p.setAttribute('role', 'status');
+            p.textContent = text;
+            wrap.append(p);
+        };
+        status('Loading your week…');
+
+        function paint(days) {
+            wrap.replaceChildren();
+            const heading = document.createElement('h3');
+            heading.className = 'ah-summary-head';
+            heading.textContent = rangeHeading(date, through);
+            wrap.append(heading);
+            const clock = nowDate().getTime();
+            let empty = [];
+            function flushEmpty() {
+                if (!empty.length) return;
+                const weekday = value => new Date(value + 'T12:00:00').toLocaleDateString('en-US', {weekday:'short'});
+                const labels = empty.map(weekday);
+                const p = document.createElement('p');
+                p.className = 'ah-days-empty';
+                p.textContent = `${labels.length < 3 ? labels.join(', ') : labels[0] + '–' + labels[labels.length - 1]}: nothing on`;
+                wrap.append(p);
+                empty = [];
+            }
+            for (const day of days) {
+                const rows = splitDayRows(day.rows.map(rangeDayRow), day.date === todayStr(), clock).upcoming;
+                if (!rows.length) { empty.push(day.date); continue; }
+                flushEmpty();
+                const block = document.createElement('div');
+                block.className = 'ah-days-block';
+                block.dataset.date = day.date;
+                const head = document.createElement('button');
+                head.type = 'button';
+                head.className = 'ah-days-head';
+                head.textContent = `${rangeDayLabel(day.date)} · ${rows.length} ${rows.length === 1 ? 'thing' : 'things'}`;
+                head.addEventListener('click', () => head.dispatchEvent(new CustomEvent('pwa-card-open', {
+                    bubbles:true, detail:{card:'day', params:{date:day.date}},
+                })));
+                const list = document.createElement('div');
+                list.className = 'ah-day-upcoming';
+                const visible = full ? rows : rows.slice(0, 3);
+                list.innerHTML = visible.map(row => renderDaySummaryRow(row, clock)).join('');
+                block.append(head, list);
+                if (rows.length > visible.length) {
+                    const more = document.createElement('button');
+                    more.type = 'button';
+                    more.className = 'ah-summary-more ah-summary-more-btn';
+                    more.textContent = `+${rows.length - visible.length} more`;
+                    more.addEventListener('click', () => host.dispatchEvent(new CustomEvent('pwa-card-show-all', {bubbles:true})));
+                    block.append(more);
+                }
+                wrap.append(block);
+            }
+            flushEmpty();
+        }
+        (async () => {
+            try {
+                const response = await fetch(`${apiPrefix()}api/members/${encodeURIComponent(owner)}/days?start=${encodeURIComponent(date)}&end=${encodeURIComponent(through)}`);
+                if (!response.ok) throw new Error('days read failed');
+                const data = await response.json();
+                if (current()) paint(data.days);
+            } catch (_) {
+                if (current()) status('Could not load these days.');
+            }
+        })();
+        return () => { restored = true; wrap.remove(); };
+    }
+
     function collectPlanDrives(sched, dateStr, opts = {}) {
         if (!sched || opts.keepingUp) return { drives: [], earlierCount: 0 };
         const drivers = sched.drivers || (typeof driversData !== 'undefined' ? driversData : []);
@@ -988,8 +1112,8 @@
     PwaCards.register('next_thing', {mount:(host, params) => mountBrief('next_thing', host, params)});
     PwaCards.register('needs_you', {mount:(host, params) => mountBrief('needs_you', host, params)});
     PwaCards.register('day', {
-        mount:(host, params) => mountBrief('day', host, params),
-        summary:(host, params) => summaryDay(host, params),
+        mount:(host, params) => params.through ? summaryDays(host, params, true) : mountBrief('day', host, params),
+        summary:(host, params) => params.through ? summaryDays(host, params) : summaryDay(host, params),
     });
     PwaCards.register('plan_day', {
         mount(host, params) {

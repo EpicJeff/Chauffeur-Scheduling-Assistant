@@ -662,6 +662,25 @@ const RUN = {
     w.PwaHome.close('test');
     return result;
   },
+  async day_header_opens_instant_card() {
+    const { w, ctx } = fresh();
+    w.PwaHome.open(); await flush();
+    const seen = [];
+    w.PwaCards.register('day', {summary(host, params) {
+      seen.push(JSON.parse(JSON.stringify(params)));
+      host.textContent = 'Selected ' + params.date;
+      return () => host.replaceChildren();
+    }, mount(host, params) { host.textContent = params.date; return () => host.replaceChildren(); }});
+    for (const selector of ['.ah-greeting-card-host', '.ah-card-host', '.ah-sheet-body']) {
+      const host = w.document.querySelector(selector);
+      host.dispatchEvent(new w.CustomEvent('pwa-card-open', {bubbles:true,
+        detail:{card:'day',params:{date:'2026-12-10'}}}));
+      await flush();
+      if (seen.length !== ['.ah-greeting-card-host', '.ah-card-host', '.ah-sheet-body'].indexOf(selector) + 1) throw new Error('header did not mount day');
+      if (!w.document.querySelector('.ah-card-host').textContent.includes('Selected 2026-12-10')) throw new Error('wrong card host');
+    }
+    return {seen, posts:ctx.calls.filter(c=>c.method === 'POST' && /\/messages$/.test(c.url)).length, errors:ctx.errors};
+  },
   async builds_once_no_tab_bar_and_usage() {
     const { w, ctx } = fresh();
     w.PwaHome.open();
@@ -3306,6 +3325,7 @@ const RUN = {
 """
 
 CASES = [
+    'day_header_opens_instant_card',
     'waiting_return_greetings',
     'phone_action_reply_and_replacement',
     'remote_offer_outcomes_survive_recent_reopen',
@@ -3407,6 +3427,14 @@ def _case(name):
     check('error' not in r, f"{name}: {r.get('error')}")
     check(not r.get('errors'), f"{name}: page errors: {r.get('errors')}")
     return r
+
+
+def scenario_day_header_opens_instant_card():
+    r = _case('day_header_opens_instant_card')
+    if r is None:
+        return
+    check(r['seen'] == [{'date': '2026-12-10'}] * 3, str(r))
+    check(r['posts'] == 0, str(r))
 
 
 def scenario_builds_once_no_tab_bar_and_usage():

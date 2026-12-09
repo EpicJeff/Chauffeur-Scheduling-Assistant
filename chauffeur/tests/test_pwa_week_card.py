@@ -1,0 +1,141 @@
+"""Run the range card against Contract payloads under node/jsdom; scratch in TEMP."""
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+HARNESS = r"""
+const fs = require('fs'), assert = require('assert');
+const {JSDOM} = require('jsdom');
+const staticDir = process.argv[2];
+const dom = new JSDOM('<!doctype html><html data-audience="adult"><div id="myday-content"></div><div id="pwa-home"><div id="host"></div></div></html>',
+  {url:'http://localhost/app',runScripts:'dangerously'});
+const w = dom.window, d = w.document, host = d.getElementById('host');
+const style = d.createElement('style'); style.textContent = fs.readFileSync(`${staticDir}/pwa_shell.css`,'utf8'); d.head.append(style);
+w.eval(`var apiBase='ingress/'; var selectedMemberId='member'; var currentView='myday'; var use24h=false;`);
+w.pwaIsAdult = () => true; w.currentMemberRole = () => 'parent'; w.pwaAllowed = () => true;
+w.todayStr = () => '2026-12-09'; w.pwaNow = () => new Date('2026-12-09T12:00:00');
+w.mfEscape = s => String(s ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;')
+  .replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+w.openEventThread = (...args) => { w.rideAction = args; };
+w.openEventModal = key => { w.eventAction = JSON.parse(decodeURIComponent(key)); };
+w.driveAction = () => { w.drove = true; };
+for (const file of ['pwa_clock.js','pwa_myday.js','pwa_cards.js']) w.eval(fs.readFileSync(`${staticDir}/${file}`,'utf8'));
+w.formatTime = v => w.pwaClockSuffix(v, {use24h:false});
+const shell = fs.readFileSync(`${staticDir}/pwa_shell.js`,'utf8');
+for (const name of ['pwaAgendaRow','pwaEventRow']) {
+  w.eval(shell.match(new RegExp('function '+name+'\\([\\s\\S]*?\\n\\}'))[0]);
+}
+w.eval(fs.readFileSync(`${staticDir}/pwa_card_mounts.js`,'utf8'));
+const tick = () => new Promise(r => setTimeout(r,0));
+const date = n => `2026-12-${String(n).padStart(2,'0')}`;
+const row = (n, title, extra={}) => ({kind:'event',start:date(n)+'T15:00:00',end:date(n)+'T16:00:00',
+  all_day:false,title,place:'Pretend Meadow',meta:'',event_id:title,leg_id:null,time_label:'',...extra});
+const days = Array.from({length:11}, (_,i) => ({date:date(9+i),rows:[]}));
+days[0].rows = [row(9,'All-day',{all_day:true,start:date(9)+'T00:00:00',end:date(9)+'T00:00:00'}),
+  row(9,'Past',{start:date(9)+'T08:00:00',end:date(9)+'T09:00:00'}),
+  row(9,'Drive',{kind:'drive',leg_id:'drive-leg',time_label:'Leave at 2:40 PM'}),
+  row(9,'Ride',{kind:'ride',meta:'Riding with Nova'}), row(9,'Fourth'),row(9,'Fifth')];
+for (const n of [10,12,15,19]) days[n-9].rows = [row(n,'Activity '+n)];
+days[3].rows = [row(12,'Unbuilt drive',{kind:'drive',leg_id:'unbuilt-leg',time_label:'Arrive by 3:00 PM'})];
+const payload = {member_id:'member',name:'Demo adult',start:date(9),end:date(19),days};
+const params = {date:date(9),through:date(19)};
+let urls = [];
+w.fetch = async url => {urls.push(url);return {ok:true,json:async()=>payload};};
+// The real drive row starts at departure; the Contract preserves the event start.
+d.getElementById('myday-content').innerHTML = '<div data-kind="drive" data-start="2026-12-09T14:40:00" data-event-id="Drive" data-leg-id="drive-leg" data-primary="driveAction()"></div>';
+async function run() {
+  assert(w.PwaCards.hasSummary('day'));
+  let undo = w.PwaCards.summary('day',host,params);
+  assert.equal(typeof undo,'function');
+  assert.equal(host.querySelector('[role=status]').textContent,'Loading your week…');
+  await tick();
+  assert.deepEqual(urls,['ingress/api/members/member/days?start=2026-12-09&end=2026-12-19']);
+  assert.equal(host.querySelector('section').dataset.through,date(19));
+  assert.equal(host.querySelector('.ah-summary-head').textContent,'Wed 9 – Sat 19');
+  assert.equal(host.querySelectorAll('.ah-days-block').length,5);
+  assert.equal(host.querySelector('[data-date="2026-12-12"] .pwa-row-main'),null,'unbuilt drive must stay non-interactive');
+  const block = host.querySelector('.ah-days-block');
+  assert.equal(block.dataset.date,date(9));
+  assert.equal(block.querySelector('.ah-days-head').textContent,'Today · 5 things');
+  assert.equal(w.getComputedStyle(block.querySelector('.ah-days-head')).minHeight,'44px');
+  assert.equal(w.getComputedStyle(block.querySelector('.ah-days-head')).textAlign,'left');
+  assert.equal(host.querySelectorAll('.ah-days-head')[1].textContent,'Tomorrow · 1 thing');
+  assert.equal(block.querySelectorAll('.pwa-agenda-row').length,3);
+  assert(!host.textContent.includes('Past'));
+  assert(block.textContent.includes('All day'));
+  assert(block.textContent.includes('2:40 PM'));
+  assert.equal(block.querySelector('.ah-summary-more-btn').textContent,'+2 more');
+  assert.deepEqual(Array.from(host.querySelectorAll('.ah-days-empty'),el=>el.textContent),
+    ['Fri: nothing on','Sun, Mon: nothing on','Wed–Fri: nothing on']);
+  let opened, shows=0;
+  host.addEventListener('pwa-card-open',e=>opened=e.detail);
+  host.addEventListener('pwa-card-show-all',()=>shows++);
+  block.querySelector('.ah-days-head').click();
+  assert.equal(JSON.stringify(opened),JSON.stringify({card:'day',params:{date:date(9)}}));
+  block.querySelector('.ah-summary-more-btn').click(); assert.equal(shows,1);
+  block.querySelectorAll('.pwa-row-main')[1].click(); assert(w.drove);
+  block.querySelectorAll('.pwa-row-main')[2].click(); assert.equal(w.rideAction[0],'Ride');
+  host.querySelectorAll('.ah-days-block')[1].querySelector('.pwa-row-main').click();
+  assert.equal(w.eventAction.id,'Activity 10');
+  assert.equal(w.eventAction.timeStr,'3:00 PM');
+  undo(); undo(); assert.equal(host.children.length,0);
+
+  undo = w.PwaCards.mount('day',host,params); await tick();
+  assert.equal(host.querySelector('.ah-days-block').querySelectorAll('.pwa-agenda-row').length,5);
+  assert.equal(host.querySelectorAll('.ah-summary-more-btn').length,0);
+  undo();
+  undo = w.PwaCards.summary('day',host,{date:'today',through:date(15)}); await tick();
+  assert.equal(host.querySelector('.ah-summary-head').textContent,'This week'); undo();
+  undo = w.PwaCards.summary('day',host,{date:date(12),through:date(13)}); await tick();
+  assert.equal(host.querySelector('.ah-summary-head').textContent,'This weekend'); undo();
+
+  let resolve;
+  w.fetch = () => new Promise(r=>resolve=r);
+  undo = w.PwaCards.summary('day',host,params);
+  w.selectedMemberId='other'; resolve({ok:true,json:async()=>payload}); await tick();
+  assert.equal(host.children.length,0,'stale member must leave no range node'); undo();
+  w.selectedMemberId='member';
+  undo = w.PwaCards.summary('day',host,params); undo();
+  resolve({ok:true,json:async()=>payload}); await tick(); assert.equal(host.children.length,0);
+  w.fetch = async()=>({ok:false});
+  undo = w.PwaCards.summary('day',host,params); await tick();
+  assert.equal(host.querySelector('[role=status]').textContent,'Could not load these days.'); undo();
+  w.fetch = async()=>{throw new Error('offline')};
+  undo = w.PwaCards.summary('day',host,params); await tick();
+  assert.equal(host.querySelector('[role=status]').textContent,'Could not load these days.'); undo();
+
+  let selected=0, prepared=0;
+  w.setView = () => prepared++;
+  w.pwaRenderBrief = () => {};
+  w.pwaBriefSelectDate = date => { selected++;
+    d.getElementById('myday-content').innerHTML = `<section class="pwa-brief-schedule" data-date="${date}"><div class="pwa-brief-day"></div></section>`; };
+  undo = w.PwaCards.summary('day',host,{date:'today'});
+  assert.equal(selected,1); assert.equal(prepared,1);
+  assert(host.querySelector('.ah-summary-day')); assert(!host.querySelector('.ah-summary-days')); undo();
+  undo = w.PwaCards.mount('day',host,{date:'today'});
+  assert.equal(selected,2); assert.equal(prepared,2);
+  assert(host.querySelector('.pwa-brief-schedule')); undo();
+  assert.equal(host.children.length,0);
+  console.log('week card Contract, actions, lifecycle, full mount and single-day regression passed');
+  w.close();
+}
+run().catch(e=>{console.error(e);w.close();process.exitCode=1;});
+"""
+
+
+class WeekCardTests(unittest.TestCase):
+    def test_week_card(self):
+        with tempfile.TemporaryDirectory(prefix='chauffeur_week_') as scratch:
+            script = Path(scratch, 'week.js')
+            script.write_text(HARNESS, encoding='utf-8')
+            result = subprocess.run(['node', str(script), str(ROOT / 'static')], cwd=scratch,
+                                    capture_output=True, text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('regression passed', result.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()
