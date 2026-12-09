@@ -20,8 +20,11 @@ Response 200:
            "sender_member_id": "argyle", "id": "check-<uuid>"},
  "tools": [{"name": "open_on_phone", "args": {...}, "ran": true, "status": "success"}],
  "skipped": [{"name": "add_to_board", "args": {...}}],
- "elapsed_ms": 1234}
+ "elapsed_ms": 1234,
+ "error": "<short reason, only when the agent failed>"}
 ```
+Notes for the runner: `skipped` can repeat a tool the model called twice (count distinct). `ran` is true only when a handler actually ran. With no Argyle DM yet, `focus_key` is `None` (not parity; the runner flags it). Map caches (geocode, travel time, traffic, route geometry) are written as in the DM: they hold public map data, not household state.
+
 `reply` is exactly the message `_run_argyle_mention` would have posted for a personal Argyle DM with no prior history (same `process_agent_request` arguments: `source="family"`, `style_member=actor`, `focus_key="channel:<actor's Argyle DM id>"`, card offer kept). Nothing is posted, no history is written, no background refresh fires.
 
 ## Task 1 (Codex): check endpoint and check mode
