@@ -226,7 +226,11 @@
         const date = dateOf(params.date);
         const isToday = date === todayStr();
         const owner = selectedMemberId;
-        const result = prepare('myday', () => pwaBriefSelectDate(date, {forCard:true}));
+        // Entering My Day can synchronously repaint its cached day. Capture
+        // Plan's selection before that normal view path runs.
+        const planDate = typeof currentDates !== 'undefined' ? currentDates[activeDateIndex] : null;
+        const result = prepare('myday', () => pwaBriefSelectDate(date, {forCard:true, cardHost:host, planDate}));
+        const startView = currentView;
         const wrap = document.createElement('section');
         wrap.className = 'ah-summary ah-summary-day';
         wrap.dataset.date = date;
@@ -249,7 +253,7 @@
         }
 
         function paint() {
-            if (restored || owner !== selectedMemberId) return;
+            if (restored || owner !== selectedMemberId || currentView !== startView || !host.isConnected) return;
             const src = document.getElementById('myday-content');
             if (!src) return;
             const schedule = src.querySelector('.pwa-brief-schedule');
@@ -336,7 +340,11 @@
             const src = document.getElementById('myday-content');
             if (src) observer.observe(src, { childList: true, subtree: true });
         }
-        if (result?.then) result.then(paint).catch(paint);
+        if (result?.then) result.then(loaded => {
+            if (loaded === false && !restored && owner === selectedMemberId && currentView === startView && host.isConnected)
+                host.dispatchEvent(new CustomEvent('pwa-card-empty'));
+            else paint();
+        }).catch(paint);
 
         return () => {
             if (restored) return;
@@ -526,14 +534,14 @@
             || typeof scheduleData === 'undefined' || !scheduleData) return null;
         const date = dateOf(params.date);
         const isToday = date === todayStr();
-        const owner = selectedMemberId;
+        const owner = selectedMemberId, startView = currentView;
         const keepingUp = typeof isKeepingUpAdult === 'function' && isKeepingUpAdult();
         const hasDates = typeof currentDates !== 'undefined' && Array.isArray(currentDates) && currentDates.length > 0;
         let result = null;
         if (hasDates && !currentDates.includes(date)) {
             if (typeof pwaBriefEnsureDate !== 'function') return null;
             // Read the missing date without selecting it in Plan or My Day.
-            result = pwaBriefEnsureDate(date, {forCard:true});
+            result = pwaBriefEnsureDate(date, {forCard:true, cardHost:host});
         }
 
         const wrap = document.createElement('section');
@@ -551,7 +559,7 @@
         }
 
         function paint() {
-            if (restored || owner !== selectedMemberId) return;
+            if (restored || owner !== selectedMemberId || currentView !== startView || !host.isConnected) return;
             const { drives, earlierCount } = collectPlanDrives(scheduleData, date, {
                 isToday,
                 now: nowDate(),
@@ -642,7 +650,7 @@
             loading.textContent = 'Loading drives…';
             wrap.append(loading);
             const finish = () => {
-                if (restored || owner !== selectedMemberId) return;
+                if (restored || owner !== selectedMemberId || currentView !== startView || !host.isConnected) return;
                 if (hasDates && !currentDates.includes(date)) {
                     host.dispatchEvent(new CustomEvent('pwa-card-empty'));
                     return;
@@ -1098,8 +1106,12 @@
             || typeof pwaBriefSelectDate !== 'function' || !document.getElementById('myday-content')) return null;
         const date = id === 'day' ? dateOf(params.date) : todayStr();
         const selector = {next_thing:'.pwa-hero', needs_you:'.pwa-brief-needs', day:'.pwa-brief-schedule'}[id];
-        const result = prepare('myday', () => pwaBriefSelectDate(date, {forCard:true}));
+        const planDate = typeof currentDates !== 'undefined' ? currentDates[activeDateIndex] : null;
+        const result = prepare('myday', () => pwaBriefSelectDate(date, {forCard:true, cardHost:host, planDate}));
+        const owner = selectedMemberId, startView = currentView;
+        const current = () => owner === selectedMemberId && currentView === startView && host.isConnected;
         const find = () => {
+            if (!current()) return null;
             const day = document.querySelector('#myday-content .pwa-brief-schedule');
             // The full day follows the builder's date selection. Next thing
             // and Needs you only borrow the requested day's painted brief.
@@ -1109,6 +1121,12 @@
             return id === 'day' && result?.then ? document.getElementById('myday-content') : null;
         };
         const restore = borrow('brief', host, find, !!result?.then);
+        if (restore && id === 'day' && result?.then) result.then(loaded => {
+            if (loaded === false && current()) {
+                restore();
+                host.dispatchEvent(new CustomEvent('pwa-card-empty'));
+            }
+        }).catch(() => {});
         // A dated read can complete after dismiss or a member switch. `take`
         // checks both ownership and mount identity before touching the host.
         if (restore) finishBorrow(host, result, null, () => id === 'day'

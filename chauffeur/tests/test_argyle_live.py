@@ -80,7 +80,7 @@ class LiveTests(unittest.TestCase):
         payload = {'reply': {'body': 'Your day', 'card': {'kind': 'app_card', 'card': 'day'}}}
         asks = [{'id': 'day', 'ask': 'My day', 'expect': {'card_kind': 'app_card', 'card': 'day'}}]
         for loading, fallback in ((False, False), (False, True), (True, False), (True, True)):
-            with self.subTest(loading=loading, fallback=fallback), self.fake_browser() as (_, browser, _):
+            with self.subTest(loading=loading, fallback=fallback), self.fake_browser() as (_, browser, demo):
                 page = browser.new_context.return_value.__enter__.return_value.new_page.return_value
                 order = []
                 def wait(script, **kwargs):
@@ -91,13 +91,14 @@ class LiveTests(unittest.TestCase):
                         if loading:
                             raise TimeoutError('unsafe timeout detail')
                 page.wait_for_function.side_effect = wait
+                demo._settle.side_effect = lambda *_: order.append('settle')
                 page.locator.return_value.count.return_value = int(fallback)
                 page.screenshot.side_effect = lambda **kw: order.append('screenshot')
                 with patch.object(live, 'request_json', return_value=payload), \
                         contextlib.redirect_stdout(io.StringIO()):
                     row = live.run_checks('http://example.invalid/',
                         {'member_id': 'test-parent', 'token': 'test-secret'}, asks, self.root)[0]
-                self.assertEqual(order, ['wait-card', 'screenshot'])
+                self.assertEqual(order, ['wait-card', 'settle', 'screenshot'])
                 self.assertEqual(row['warnings'], ['card still loading'] if loading else [])
                 self.assertEqual(row['got']['fallback'], fallback)
                 self.assertEqual(row['result'], 'fail' if fallback else 'pass')

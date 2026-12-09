@@ -168,6 +168,16 @@ class AttachedCardTests(unittest.TestCase):
         self.assertEqual(len(label), built_cards.LIMITS['label'])
         self.assertTrue(label.endswith(' (Demo adult)'))
 
+    def test_household_label_strips_empty_and_truncated_names(self):
+        from services import built_cards
+        suffix = ' (Demo adult)'
+        room = built_cards.LIMITS['label'] - len(suffix)
+        for name, expected in (('', '(Demo adult)'),
+                               ('Q' * (room - 1) + ' more', 'Q' * (room - 1) + suffix)):
+            card = self.run_read({'statuses': [{'name': name, 'member_name': 'Demo adult',
+                'need_label': 'Rest'}]}, name='get_household_status', args={})['card']
+            self.assertEqual(card['parts'][0]['rows'][0]['label'], expected)
+
     def test_ordinary_built_refusals_log_at_debug(self):
         from services import attached_cards
         for results in ({'get_weather:{}': {'status': 'error'}},

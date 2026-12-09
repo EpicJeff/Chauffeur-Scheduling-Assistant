@@ -288,13 +288,13 @@ def capture(base, identity, row, payload, out, browser):
                 return (!host || host.hidden || host.children.length > 0)
                     && [...document.querySelectorAll('#pwa-home img')].every(i => i.complete);
             }''')
-            demo._settle(page)
             stage = 'wait-card'
             try:
                 page.wait_for_function('''() => !document.querySelector(
                     '#pwa-home .ah-card-host [role=status]')''', timeout=15000)
             except PlaywrightTimeoutError:
                 row['warnings'].append('card still loading')
+            demo._settle(page)
             if (payload['reply'].get('card') or {}).get('kind') == 'app_card':
                 fallback = page.locator('#pwa-home .ah-card-host .ah-fallback-card').count() > 0
                 row['got']['fallback'] = fallback

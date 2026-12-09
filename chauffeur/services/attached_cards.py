@@ -164,7 +164,9 @@ def _week_dinners(args, result, viewer):
         title = _trim(', '.join(n for n in names if n), 'text')
         try:
             dinner_date = date.fromisoformat(day.get('date') or '')
-            label = f"{dinner_date:%a} {dinner_date.day} {dinner_date:%b}"
+            weekday = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[dinner_date.weekday()]
+            month = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')[dinner_date.month - 1]
+            label = f'{weekday} {dinner_date.day} {month}'
         except (ValueError, TypeError):
             label = day.get('weekday')
         label = _trim(label, 'time')
@@ -201,7 +203,7 @@ def _household(args, result, viewer):
         if member:
             member = member[:built_cards.LIMITS['label'] - 3]
             suffix = f' ({member})'
-            label = label[:built_cards.LIMITS['label'] - len(suffix)] + suffix
+            label = (label[:built_cards.LIMITS['label'] - len(suffix)].rstrip() + suffix).strip()
         value = _trim('. '.join(v for v in (
             _trim(status.get('need_label'), 'value'), _trim(status.get('note'), 'value')) if v), 'value')
         if label and value:
