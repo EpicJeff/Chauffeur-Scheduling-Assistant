@@ -3866,13 +3866,19 @@
         // by the one card builder (static/situations.js). A wall or a child
         // gets the same filtered list; only parents/adults get buttons.
         let mindSituations = [];
+        let mindMissionAsks = [];
 
         async function fetchMind() {
+            const member = selectedMemberId;
+            let situations = [];
             try {
                 const res = await fetch(`${apiBase}api/situations?kinds=finding,insight,mission`);
                 const data = res.ok ? await res.json() : { situations: [] };
-                mindSituations = data.situations || [];
-            } catch (e) { mindSituations = []; }
+                situations = Array.isArray(data.situations) ? data.situations : [];
+            } catch (e) {}
+            if (member !== selectedMemberId) return;
+            mindSituations = situations.filter(s => ['finding', 'insight'].includes(s.kind));
+            mindMissionAsks = situations.filter(s => s.kind === 'mission' && s.mission_ask);
             renderMind();
             applyViewVisibility();
             // Repaint a borrowed Needs-you card from the same cached brief;
@@ -6424,7 +6430,10 @@
                         throw new Error(data.message || data.detail || "Couldn't send those answers.");
                     if (button.closest('[data-piece-sheet]')) await refreshPieceSheet(false);
                     else await refreshThread();
-                    if (typeof pwaRefreshMissionNeeds === 'function') await pwaRefreshMissionNeeds();
+                    // Sending succeeded even if the Needs-you read is offline.
+                    if (typeof pwaRefreshMissionNeeds === 'function') {
+                        try { await pwaRefreshMissionNeeds(); } catch (_) {}
+                    }
                 } else {
                     const draft = button.closest('[data-mission-draft]');
                     if (!draft) return;

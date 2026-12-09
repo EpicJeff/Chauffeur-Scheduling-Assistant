@@ -2020,7 +2020,7 @@ def _apply_planner_action(mission, res, settings, action, stage_id):
                 if plan: plan['state'] = 'done'
                 _close(mid, 'done', finish_delivery=True, summary=(res.get('summary') or '').strip(), **({'plan': plan} if plan else {}))
                 return _finish_tail(mission, res)
-            board = existing or boards.create(fields)
+            board = existing or boards.create(fields, search_finished=True)
             summary_board = {**board, 'options': board['options'] + fields['options']} if existing else board
             res = {**res, 'summary': boards.drop_wrong_counts((res.get('summary') or '').strip(), summary_board,
                 allowed={len(fields['options'])} if existing else None)}

@@ -49,8 +49,14 @@ class WaitingTests(unittest.TestCase):
         self.assertNotIn('mission_ask', s)
 
     def test_board_presentation_stamps_each_completed_round(self):
-        from test_boards import build, seed, MISSION
-        b = build()
+        from test_boards import seed, MISSION
+        from test_mission_subject import _mission, _plan, _step
+        action = seed()
+        mid = _mission(project_id=MISSION['project_id'])
+        storage.lookups_table.update({'mission_id': mid}, lambda row: True)
+        _plan({'action': 'present', **action})
+        _step(mid)
+        b = boards.get(storage.get_mission(mid)['board_id'])
         self.assertGreater(b['search_finished_at'], 0)
         fields, error = boards.build_from_present(seed(), MISSION, b)
         self.assertIsNone(error)
@@ -58,6 +64,22 @@ class WaitingTests(unittest.TestCase):
         with patch.object(boards.time, 'time', return_value=b['search_finished_at']+1):
             updated = boards.append_round(b['id'], fields, MISSION)
         self.assertGreater(updated['search_finished_at'], b['search_finished_at'])
+
+    def test_private_copy_preserves_completion_without_announcing(self):
+        from services import argyle_waiting
+        from test_boards import build, MISSION
+        for stamp in (120, None):
+            with self.subTest(stamp=stamp):
+                b = build()
+                storage.projects_table.truncate()
+                storage.projects_table.insert({'id': MISSION['project_id'], 'title': 'Demo options',
+                    'owner_member_id': MOM['id'], 'audience': 'household', 'state': 'active'})
+                b = boards.update(b['id'], b['version'], lambda row: row.update(search_finished_at=stamp))
+                storage.set_app_state('argyle_home:mom', {'last_opened_at': 130, 'announced': {}})
+                with patch.object(boards.time, 'time', return_value=140):
+                    copied = boards.copy_to_private(b, dict(MOM))
+                self.assertEqual(argyle_waiting.home_open(dict(MOM), now=150), [])
+                self.assertEqual(copied.get('search_finished_at'), stamp)
 
     def board(self, bid='board', audience='household', **fields):
         storage.projects_table.insert({'id': bid+'-project', 'title': 'Demo dinner',
