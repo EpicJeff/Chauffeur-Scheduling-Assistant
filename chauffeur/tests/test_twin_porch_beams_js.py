@@ -24,7 +24,9 @@ DRIVER = PRELUDE + SETUP + r"""
 await test('open edges only, dimensions and flat ceiling height',async()=>{
  const b=fixture(),out=await build(b),beams=parts(out,'porch-beam');
  assert.equal(beams.length,3);for(const row of beams){const z=bounds([row])[2];near(z[0],7.25);near(z[1],8);}
- const front=beams.find(row=>bounds([row])[1][1]<-5);assert.ok(front);assert.deepEqual(bounds([front]).slice(0,2),[[0,12],[-6.25,-5.75]]);
+ // Front beam runs through the corner post; side beams butt into its inner face.
+ const front=beams.find(row=>bounds([row])[1][1]<-5);assert.ok(front);assert.deepEqual(bounds([front]).slice(0,2),[[-.25,12.25],[-6.25,-5.75]]);
+ for(const side of beams.filter(row=>row!==front))near(bounds([side])[1][0],-5.75);
  assert.equal(parts(out,'porch-fascia-extension').length>0,true,'fascia meets beam');
  const connections=parts(out,'porch-fascia-extension');near(bounds(connections)[2][0],8);
  const {FASCIA}=await import(file('static/twin/trim_dims.js'));

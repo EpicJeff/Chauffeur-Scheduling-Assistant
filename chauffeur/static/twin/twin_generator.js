@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { applyPartMaterials, modelMaterialKit, modelMaterialInputs, kitMaterial, materialSlot, materialKey, loadModel, disposeObject, cacheModelMaterials, currentMaterial, manifest, modelAssetKey, offsetSurfaceUvs, offsetSurfaceUvParts, alphaModeOf, copyMaterialParams } from './twin_library.js';
 import { postRef } from './porch_posts.js';
-import { porchRoofEdges, porchRoofFrame, rakeSides, alignedEndWall, BEAM_WIDTH, BEAM_DEPTH } from './porch_beams.js';
+import { porchRoofEdges, porchRoofFrame, rakeSides, alignedEndWall, framingLineAt, framingCornerAt, BEAM_WIDTH, BEAM_DEPTH } from './porch_beams.js';
 import { porchStairFrame, roomSide, stairRef } from './porch_stairs.js';
 import { PORCH_SIDES, porchSides, sideRuns, skipEdge } from './porch_sides.js';
 import { PORCH_DOOR, doorRef, porchDoor, porchDoorFrame } from './porch_doors.js';
@@ -905,7 +905,7 @@ function buildGutterGeometry(b, base, runs, spouts, resolveFinish) {
   };
   const ringPoint = (pt, mitre, p) => [pt[0] + mitre[0] * p[0], pt[1] + p[1], pt[2] + mitre[2] * p[0]];
 
-  const runMap = new Map();
+  const runMap = new Map(), runSegs = new Map();
   for (const run of runs) {
     if (run.building !== b.id || !run.segments?.length) continue;
     runMap.set(run.id, run);
@@ -934,6 +934,7 @@ function buildGutterGeometry(b, base, runs, spouts, resolveFinish) {
     };
     for (let i = 0; i + 1 < segs.length; i++) joinPair(segs[i], segs[i + 1]);
     if (segs.length >= 3) joinPair(segs[segs.length - 1], segs[0]);
+    runSegs.set(run.id, segs);
 
     let runU = 0;
     for (let i = 0; i < segs.length; i++) {
@@ -1070,6 +1071,29 @@ function buildGutterGeometry(b, base, runs, spouts, resolveFinish) {
       if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1], p[2] - prev[2]) > 1e-4) pts.push(p);
     }
     if (pts.length < 2) continue;
+
+    // Keep downspout tops tucked inside open gutter end caps so nothing hangs
+    // past the fascia corner (Rule 4); mitred corners stay centred on the joint.
+    const segList = runSegs.get(spout.run) || [];
+    const segInfo = segList.find(s => s.raw === owningSeg) || segList[0];
+    if (segInfo) {
+      const sdx = segInfo.endPt[0] - segInfo.startPt[0], sdz = segInfo.endPt[2] - segInfo.startPt[2];
+      const sLen = Math.hypot(sdx, sdz);
+      if (sLen > 1e-4) {
+        const tx = sdx / sLen, tz = sdz / sLen;
+        const t = (pts[0][0] - segInfo.startPt[0]) * tx + (pts[0][2] - segInfo.startPt[2]) * tz;
+        const endInset = Math.hypot(halfW, halfD) + 0.005;
+        const minT = segInfo.hasStart ? -Infinity : Math.min(endInset, sLen / 2);
+        const maxT = segInfo.hasEnd ? Infinity : Math.max(sLen - endInset, sLen / 2);
+        const tc = Math.max(minT, Math.min(maxT, t));
+        if (Math.abs(tc - t) > 1e-6) {
+          const shiftX = (tc - t) * tx, shiftZ = (tc - t) * tz;
+          const underAligned = Math.hypot(pts[1][0] - pts[0][0], pts[1][2] - pts[0][2]) < 1e-4;
+          pts[0] = [pts[0][0] + shiftX, pts[0][1], pts[0][2] + shiftZ];
+          if (underAligned) pts[1] = [pts[1][0] + shiftX, pts[1][1], pts[1][2] + shiftZ];
+        }
+      }
+    }
 
     // Pick wall-outward direction: prefer the kick-out start vector leaving the
     // LAST vertical segment (the wall/post drop, not the top 1 in vertical outlet drop).
@@ -2406,8 +2430,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         // Walls own gable fill wherever a top-level wall already follows it.
         const other = 1 - axis;
         let released = [[section.rect[other], section.rect[other + 2]]];
-        for (const row of porchEdges.filter(r => r.section === section && r.side === `${axis ? 'y' : 'x'}${end === section.rect[axis] ? 0 : 1}` && section.gable_ends?.[r.side]))
-          released = released.flatMap(([a,c]) => [[a, Math.min(c,row.low)], [Math.max(a,row.high),c]].filter(([a,c]) => c > a + 1e-8));
+        for (const row of porchEdges.filter(r => r.section === section && r.side === `${axis ? 'y' : 'x'}${end === section.rect[axis] ? 0 : 1}` && section.gable_ends?.[r.side])) {
+          const rLo = Math.min(row.low, row.fillLow ?? row.low), rHi = Math.max(row.high, row.fillHigh ?? row.high);
+          released = released.flatMap(([a,c]) => [[a, Math.min(c,rLo)], [Math.max(a,rHi),c]].filter(([a,c]) => c > a + 1e-8));
+        }
         for (const w of b.walls) {
           const spans = ownsGable(w, section, end);
           if (spans === null) continue;
@@ -3333,56 +3359,180 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       return porchLines.get(row.porch);
     };
     const porchBeams = new Map();
+    const pushDownQuad = (out, a, c, d, e) => {
+      const area2 = (c[0] - a[0]) * (d[1] - a[1]) - (c[1] - a[1]) * (d[0] - a[0]);
+      if (area2 < 0) quad(out, a, c, d, e);
+      else quad(out, a, e, d, c);
+    };
+    const pushOutwardTri = (out, a, c, d, axis, sign) => {
+      const nx = (c[1] - a[1]) * (d[2] - a[2]) - (c[2] - a[2]) * (d[1] - a[1]);
+      const ny = (c[2] - a[2]) * (d[0] - a[0]) - (c[0] - a[0]) * (d[2] - a[2]);
+      const dot = (axis === 0 ? nx : ny) * sign;
+      if (dot >= 0) out.push(...a, ...c, ...d);
+      else out.push(...a, ...d, ...c);
+    };
     for (const row of porchEdges) {
       yield 'porch-edge';
-      const {porch,owner,section,axis,low,high,line,wall:aligned} = row, level=levels[row.level] || first, z=beamLine(row);
+      const {porch,owner,section,axis,other,low,high,line,wall:aligned} = row, level=levels[row.level] || first, z=beamLine(row);
       const plainSection=section.roof_frame?{...section,roof_frame:null}:section;
+      const bLo = row.beamLow ?? low, bHi = row.beamHigh ?? high;
+      const fLo = row.fillLow ?? bLo, fHi = row.fillHigh ?? bHi;
+      const sign = row.side[1] === '0' ? -1 : 1;
+      const isRake = rakeSides(plainSection).includes(row.side);
+      const isClosed = !!(section.gable_ends?.[row.side] && isRake);
+      const framePoint = (u, face, height, fill = false) => {
+        const offset = face - line;
+        if (fill) {
+          const corner = Math.abs(u - fLo) < 1e-8 ? row.cornerLow : Math.abs(u - fHi) < 1e-8 ? row.cornerHigh : null;
+          if (corner) u = framingCornerAt(row, corner, offset, true);
+        }
+        return edgePoint(row, u, framingLineAt(row, u) + offset, height);
+      };
       const porchIndex=porches.indexOf(porch),porchId=porch.id || (porch===b.porch?'porch':`porch:${porchIndex}`);
       // Legacy room-only porches are selectable as rooms, as in findPiece.
       use(porch,porchIndex<0?'room':'porch',porchId);
       if (owner.porch_beam !== false) {
         if (!porchBeams.has(porchId)) porchBeams.set(porchId, []);
-        porchBeams.get(porchId).push({ line, axis, low, high, bottom: z - BEAM_DEPTH, section });
+        porchBeams.get(porchId).push({ line, along: row.along, slope: row.slope, edgeLine: row.edgeLine, axis, low: bLo, high: bHi, bottom: z - BEAM_DEPTH, section });
       }
       if (owner.porch_beam !== false && (!patch || patch.owners.has(porchId))) {
-        mesh(local.roof,roofFrameGeometry(section,axis ? boxRect(low,line-BEAM_WIDTH/2,high,line+BEAM_WIDTH/2,z-BEAM_DEPTH,z)
-          : boxRect(line-BEAM_WIDTH/2,low,line+BEAM_WIDTH/2,high,z-BEAM_DEPTH,z)),kindMat('trim',porch),null,null,kindRef('trim',porch),'porch-beam');
+        const geometry = axis ? boxRect(bLo,line-BEAM_WIDTH/2,bHi,line+BEAM_WIDTH/2,z-BEAM_DEPTH,z)
+          : boxRect(line-BEAM_WIDTH/2,bLo,line+BEAM_WIDTH/2,bHi,z-BEAM_DEPTH,z);
+        const p = geometry.attributes.position;
+        for (let i = 0; i < p.count; i++) {
+          let u = axis ? p.getX(i) : -p.getZ(i);
+          const offset = (axis ? -p.getZ(i) : p.getX(i)) - line;
+          const corner = Math.abs(u - bLo) < 1e-4 ? row.cornerLow : Math.abs(u - bHi) < 1e-4 ? row.cornerHigh : null;
+          if (corner) u = framingCornerAt(row, corner, offset);
+          const face = framingLineAt(row, u) + offset;
+          p.setXYZ(i, axis ? u : face, p.getY(i), axis ? -face : -u);
+        }
+        geometry.computeVertexNormals();
+        mesh(local.roof,roofFrameGeometry(section,geometry),kindMat('trim',porch),null,null,kindRef('trim',porch),'porch-beam');
       }
       if (patch && !patch.roofs?.has(section.id)) continue;
       use(section,'roof',section.id);
+      const bounds = roofBounds(plainSection), ps = planes(plainSection);
+      const planeZAt = (u, face) => {
+        const [x, y] = edgePoint(row, u, face, 0);
+        return ps.length ? Math.min(...ps.map(p => p[0] * x + p[1] * y + p[2])) : section.plate;
+      };
       if (owner.porch_beam !== false) {
-        const bounds=roofBounds(plainSection),sign=row.side[1]==='0'?-1:1,fasciaLine=bounds[axis+(sign>0?2:0)]+sign*FASCIA.proudFt;
-        const apron=[],p=u=>edgePoint(row,u,fasciaLine-sign*FASCIA.proudFt,0);
-        const top=u=>Math.max(z,Math.min(section.plate,heightAt([plainSection],...p(u).slice(0,2)) ?? section.plate)-FASCIA.depthFt);
-        // Include the ridge so an apron never crosses a pitched roof shell.
-        const cuts=[low,high,(low+high)/2].sort((a,c)=>a-c);
-        for(let i=0;i+1<cuts.length;i++){
-          const a=cuts[i],c=cuts[i+1],ta=top(a),tc=top(c);
-          if(Math.max(ta,tc)>z+1e-5)quad(apron,edgePoint(row,a,fasciaLine,z),edgePoint(row,c,fasciaLine,z),edgePoint(row,c,fasciaLine,tc),edgePoint(row,a,fasciaLine,ta));
+        const fasciaEdge = bounds[axis + (sign > 0 ? 2 : 0)];
+        const fasciaLine = fasciaEdge + sign * FASCIA.proudFt;
+        const faceLine = line + sign * BEAM_WIDTH / 2;
+        const overhangDepth = sign * (fasciaEdge - faceLine);
+        const sLo = isRake && isClosed
+          ? (row.cornerLow ? Math.min(fLo, bounds[other]) : fLo)
+          : (row.cornerLow ? (row.cornerLow.otherClosed || !row.cornerLow.through ? row.cornerLow.farFace : Math.min(bLo, bounds[other])) : bLo);
+        const sHi = isRake && isClosed
+          ? (row.cornerHigh ? Math.max(fHi, bounds[other + 2]) : fHi)
+          : (row.cornerHigh ? (row.cornerHigh.otherClosed || !row.cornerHigh.through ? row.cornerHigh.farFace : Math.max(bHi, bounds[other + 2])) : bHi);
+        let apronEmitted = false;
+        if (!isClosed) {
+          const apron=[],p=u=>edgePoint(row,u,fasciaEdge,0);
+          const top=u=>Math.max(z,Math.min(section.plate,heightAt([plainSection],...p(u).slice(0,2)) ?? section.plate)-FASCIA.depthFt);
+          // Include the ridge so an apron never crosses a pitched roof shell.
+          const cuts=[sLo,sHi,(sLo+sHi)/2].sort((a,c)=>a-c);
+          for(let i=0;i+1<cuts.length;i++){
+            const a=cuts[i],c=cuts[i+1],ta=top(a),tc=top(c);
+            if(Math.max(ta,tc)>z+1e-5)quad(apron,edgePoint(row,a,fasciaLine,z),edgePoint(row,c,fasciaLine,z),edgePoint(row,c,fasciaLine,tc),edgePoint(row,a,fasciaLine,ta));
+          }
+          if(axis===0&&sign<0 || axis===1&&sign>0)for(let i=0;i<apron.length;i+=9){const c=apron.slice(i+3,i+6);apron.splice(i+3,3,...apron.slice(i+6,i+9));apron.splice(i+6,3,...c);}
+          if(apron.length){
+            apronEmitted = true;
+            tagPart(mesh(local.roof,roofGeometry(roofFramePositions(section,apron)),kindMat('fascia',section),null,null,kindRef('fascia',section),'porch-fascia-extension'),'porch-fascia-extension');
+          }
         }
-        if(axis===0&&sign<0 || axis===1&&sign>0)for(let i=0;i<apron.length;i+=9){const c=apron.slice(i+3,i+6);apron.splice(i+3,3,...apron.slice(i+6,i+9));apron.splice(i+6,3,...c);}
-        if(apron.length)tagPart(mesh(local.roof,roofGeometry(roofFramePositions(section,apron)),kindMat('fascia',section),null,null,kindRef('fascia',section),'porch-fascia-extension'),'porch-fascia-extension');
+        // Boxed soffit from fascia back to beam/closed-end outer face (Rule 4).
+        // Joins the existing soffit batch with zero extra draws or materials.
+        // Supported roofs already own their finished underside, including its
+        // overhang and ceiling material. Do not add a second layer below it.
+        if (!isSupported(section) && overhangDepth > 1e-4 && (section.kind === 'shed' || section.gable_ends?.[row.side] !== 'pent') && sHi - sLo > 1e-5) {
+          const soffit = [];
+          if (isRake && isClosed) {
+            const cuts = [sLo, sHi];
+            for (const u of [fLo, fHi]) if (u > sLo + 1e-5 && u < sHi - 1e-5) cuts.push(u);
+            for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) {
+              const pa = ps[i], pc = ps[j], den = pa[other] - pc[other];
+              if (Math.abs(den) < 1e-8) continue;
+              const u = -((pa[axis] - pc[axis]) * fasciaEdge + pa[2] - pc[2]) / den;
+              if (u > sLo + 1e-5 && u < sHi - 1e-5) cuts.push(u);
+            }
+            cuts.sort((a, c) => a - c);
+            const zRake = u => planeZAt(u, fasciaEdge) - FASCIA.depthFt;
+            for (let i = 0; i + 1 < cuts.length; i++) {
+              const a = cuts[i], c = cuts[i + 1];
+              if (c - a <= 1e-5) continue;
+              const za = zRake(a), zc = zRake(c);
+              pushDownQuad(soffit,
+                framePoint(a, faceLine, za), framePoint(c, faceLine, zc),
+                edgePoint(row, c, fasciaEdge, zc), edgePoint(row, a, fasciaEdge, za));
+            }
+            // Close the vertical corner wedge at faceLine between the sloped rake
+            // soffit and the horizontal eave soffit across the eave overhang band.
+            if (row.cornerLow && fLo - sLo > 1e-4) {
+              const zOuter = zRake(sLo), zInner = zRake(fLo), zEave = Math.min(z, zOuter);
+              if (zInner > zEave + 1e-4) {
+                pushOutwardTri(soffit,
+                  framePoint(sLo, faceLine, zEave), framePoint(fLo, faceLine, zEave),
+                  framePoint(fLo, faceLine, zInner), axis, sign);
+                if (zOuter > zEave + 1e-4) {
+                  pushOutwardTri(soffit,
+                    framePoint(sLo, faceLine, zEave), framePoint(fLo, faceLine, zInner),
+                    framePoint(sLo, faceLine, zOuter), axis, sign);
+                }
+              }
+            }
+            if (row.cornerHigh && sHi - fHi > 1e-4) {
+              const zOuter = zRake(sHi), zInner = zRake(fHi), zEave = Math.min(z, zOuter);
+              if (zInner > zEave + 1e-4) {
+                pushOutwardTri(soffit,
+                  framePoint(fHi, faceLine, zEave), framePoint(sHi, faceLine, zEave),
+                  framePoint(fHi, faceLine, zInner), axis, sign);
+                if (zOuter > zEave + 1e-4) {
+                  pushOutwardTri(soffit,
+                    framePoint(sHi, faceLine, zEave), framePoint(sHi, faceLine, zOuter),
+                    framePoint(fHi, faceLine, zInner), axis, sign);
+                }
+              }
+            }
+          } else if (!isRake || apronEmitted) {
+            const zFasciaBot = planeZAt((sLo + sHi) / 2, fasciaEdge) - FASCIA.depthFt;
+            const zOuter = Math.min(z, zFasciaBot);
+            const zInner = Math.max(z - BEAM_DEPTH, zOuter);
+            pushDownQuad(soffit,
+              framePoint(sLo, faceLine, zInner), framePoint(sHi, faceLine, zInner),
+              edgePoint(row, sHi, fasciaEdge, zOuter), edgePoint(row, sLo, fasciaEdge, zOuter));
+          }
+          if (soffit.length) {
+            tagPart(mesh(local.roof, roofGeometry(roofFramePositions(section, soffit)), kindMat('soffit', section), null, null, kindRef('soffit', section), 'porch-soffit'), 'porch-soffit');
+          }
+        }
       }
-      if (!section.gable_ends?.[row.side] || !rakeSides(section).includes(row.side)) continue;
-      const thickness=aligned?.thickness || .5, positions=[], ps=planes(plainSection);
+      if (!isClosed) continue;
+      const thickness=aligned?.thickness || BEAM_WIDTH, positions=[];
+      const outerFace = line + sign * BEAM_WIDTH / 2, innerFace = outerFace - sign * thickness;
+      const left = Math.min(outerFace, innerFace), right = Math.max(outerFace, innerFace);
       const roofTop=(u,face)=>{
-        const [x,y]=edgePoint(row,u,face,0);
+        const [x,y]=framePoint(u,face,0,true);
         return Math.max(z,Math.min(...ps.map(p=>p[0]*x+p[1]*y+p[2]-ROOF_THICKNESS*Math.hypot(p[0],p[1],1))));
       };
       // Split at every roof-plane intersection, including asymmetric ridges
       // and clipped gables; both faces stop square to the roof underside.
-      const cuts=[low,high];
-      for(const face of [line-thickness/2,line+thickness/2])for(let i=0;i<ps.length;i++)for(let j=i+1;j<ps.length;j++){
-        const a=ps[i],c=ps[j],along=1-axis,den=a[along]-c[along];
+      const cuts=[fLo,fHi];
+      for(const face of [left,right])for(let i=0;i<ps.length;i++)for(let j=i+1;j<ps.length;j++){
+        const a=ps[i],c=ps[j],along=1-axis,den=a[along]-c[along]+(a[axis]-c[axis])*(row.slope || 0);
         if(Math.abs(den)<1e-8)continue;
-        const u=-((a[axis]-c[axis])*face+a[2]-c[2])/den;if(u>low&&u<high)cuts.push(u);
+        const intercept=face-(row.slope || 0)*(row.along || 0);
+        const u=-((a[axis]-c[axis])*intercept+a[2]-c[2])/den;if(u>fLo&&u<fHi)cuts.push(u);
       }
       cuts.sort((a,c)=>a-c);
       for(let i=0;i+1<cuts.length;i++){
-        const a=cuts[i],c=cuts[i+1],left=line-thickness/2,right=line+thickness/2;
-        const al=edgePoint(row,a,left,z),cl=edgePoint(row,c,left,z),ar=edgePoint(row,a,right,z),cr=edgePoint(row,c,right,z);
-        const atl=edgePoint(row,a,left,roofTop(a,left)),ctl=edgePoint(row,c,left,roofTop(c,left));
-        const atr=edgePoint(row,a,right,roofTop(a,right)),ctr=edgePoint(row,c,right,roofTop(c,right));
+        const a=cuts[i],c=cuts[i+1];
+        const al=framePoint(a,left,z,true),cl=framePoint(c,left,z,true),ar=framePoint(a,right,z,true),cr=framePoint(c,right,z,true);
+        const atl=framePoint(a,left,roofTop(a,left),true),ctl=framePoint(c,left,roofTop(c,left),true);
+        const atr=framePoint(a,right,roofTop(a,right),true),ctr=framePoint(c,right,roofTop(c,right),true);
         quad(positions,al,cl,ctl,atl);quad(positions,cr,ar,atr,ctr);quad(positions,atl,ctl,ctr,atr);
         if(i===0)quad(positions,ar,al,atl,atr);
         if(i===cuts.length-2)quad(positions,cl,cr,ctr,ctl);
@@ -3399,7 +3549,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const axis=side[0]==='x'?0:1,other=1-axis,sign=side[1]==='0'?-1:1,bounds=roofBounds(plainSection);
       const rows=porchEdges.filter(r=>r.section===section&&r.side===side),edge=section.rect[axis+(sign>0?2:0)];
       const aligned=alignedEndWall(framed,(roofLevel(section)||first).id,axis,edge,section.rect[other],section.rect[other+2]);
-      const line=rows.find(r=>r.wall)?.line ?? aligned?.from[axis] ?? rows[0]?.line ?? edge,outer=bounds[axis+(sign>0?2:0)];
+      const line=rows.find(r=>r.wall)?.wall.from[axis] ?? aligned?.from[axis] ?? rows[0]?.line ?? edge,outer=bounds[axis+(sign>0?2:0)];
       if(sign*(outer-line)<=1e-5)continue;
       const row={axis},low=bounds[other],high=bounds[other+2],slope=(section.pitch || 0)/12;
       const eave=axis ? [bounds[0],(section.rect[1]+section.rect[3])/2] : [(section.rect[0]+section.rect[2])/2,bounds[1]];
@@ -3628,7 +3778,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           }
         }
         setProxyCover(proxy, cover, slab);
-      }, screenKey: next => JSON.stringify([porchSides(next), next.doors || [], sideBays(next).map(({ edge, from, to, bays }) => [edge, from, to, bays])]) });
+      }, screenKey: next => {
+        const nextPorches = porches.map(p => p.id === po.id ? next : p);
+        const rows = porchRoofEdges({ ...b, porches: nextPorches }, allSections).filter(r => r.porch === next)
+          .map(r => [r.section.id, r.side, r.line, r.along, r.slope, r.beamLow, r.beamHigh, r.fillLow, r.fillHigh]);
+        return JSON.stringify([porchSides(next), next.doors || [], sideBays(next).map(({ edge, from, to, bays }) => [edge, from, to, bays]), rows]);
+      } });
       for (const [columnIndex, c] of (po.columns || []).entries()) {
         const geometry=columnGeometry(c);
         if (!geometry) continue;
@@ -3688,7 +3843,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           for (const beam of beams) {
             const q0 = beam.section.roof_frame ? roofPoint(beam.section, p0, true) : p0;
             const q1 = beam.section.roof_frame ? roofPoint(beam.section, p1, true) : p1;
-            if (Math.abs(q0[beam.axis] - beam.line) > 1 + 1e-5 || Math.abs(q1[beam.axis] - beam.line) > 1 + 1e-5) continue;
+            const tol = Math.max(1, Math.abs(beam.line - (beam.edgeLine ?? beam.line)) + 0.1) + 1e-5;
+            if (Math.abs(q0[beam.axis] - framingLineAt(beam, q0[1-beam.axis])) > tol || Math.abs(q1[beam.axis] - framingLineAt(beam, q1[1-beam.axis])) > tol) continue;
             const other = 1 - beam.axis;
             const lo = Math.min(q0[other], q1[other]), hi = Math.max(q0[other], q1[other]);
             if (Math.min(hi, beam.high) - Math.max(lo, beam.low) > 1e-5) best = Math.min(best, beam.bottom);

@@ -47,11 +47,11 @@ await test('shed rakes exclude pent and old pent values still draw closed walls'
   }
  }
 });
-await test('closed wall follows aligned wall plane, thickness and roof underside',async()=>{
+await test('closed wall keeps aligned wall thickness and roof underside with outer face flush to beam',async()=>{
  const b=fixture('shed'),s=b.roof.sections[0];s.rect=[-4,-6.6,12,0];s.gable_ends={y0:'closed'};
  b.walls.push({id:'aligned',level:'L1',from:[-4,-6],to:[0,-6],height:8,thickness:.8,exterior:true});
  const out=await build(b),rows=parts(out,'gable-end-wall');assert.ok(rows.length);
- const box=bounds(rows);near(box[0][0],0);near(box[0][1],12);near(box[1][0],-6.4);near(box[1][1],-5.6);near(box[2][0],8);
+ const box=bounds(rows);near(box[0][0],0);near(box[0][1],12.25);near(box[1][0],-6.25);near(box[1][1],-5.45);near(box[2][0],8);
  assert.ok(box[2][1]>9,'wall reaches shed underside');
  const beam=parts(out,'porch-beam').find(r=>bounds([r])[1][1]<-5);near(bounds([beam])[1][0],-6.25);
 });
