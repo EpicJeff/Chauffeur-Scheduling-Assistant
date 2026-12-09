@@ -2770,7 +2770,7 @@ def seed_argyle_waiting(shot):
         'commit': 'none'}, storage.get_mission(mid))
     if error:
         raise RuntimeError(error)
-    board = boards.create(fields)
+    board = boards.create(fields, search_finished=True)
     storage.update_mission(mid, {'board_id': board['id']})
     storage.set_app_state('argyle_home:avery', {'last_opened_at': time.time()-60, 'announced': {}})
     return {'situations': [], 'ready_boards': [{'project_id': project['id'],

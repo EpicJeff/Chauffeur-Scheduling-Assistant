@@ -35,6 +35,9 @@ const situation = {id:'m1',kind:'mission',title:'Demo dinner out',group:'now',st
 const needs = w.pwaNeedsYou({role:'parent',missionAsks:[situation]},now);
 assert.equal(needs.length,1); assert.equal(needs[0].kind,'mission_ask'); assert.equal(needs[0].rank,1);
 assert.equal(needs[0].title,'Approve the plan for Demo dinner out');
+assert.equal(needs[0].why,'Ready to start');
+assert.equal(w.pwaNeedsYou({role:'parent',missionAsks:[{...situation,mission_ask:{...situation.mission_ask,
+  stages:[{id:'a'},{id:'b'}]}}]},now)[0].why,'2 stages, ready to start');
 assert.deepEqual(Array.from(w.pwaNeedsYou({role:'parent',missionAsks:[situation],
   statusDays:[{id:'s1',status_name:'Z status'}],requests:[{id:'r1',from_name:'Demo',body:'Please review'}]},now),n=>n.kind),
   ['mission_ask','status','request']);

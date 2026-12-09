@@ -212,9 +212,12 @@ function pwaNeedsYou(inputs, now, opts = {}) {
         const ask = situation.state === 'waiting_user'
             && ['parent', 'adult'].includes(inputs.role) && situation.mission_ask;
         if (ask && list(ask.options).length) {
+            // A plan's title already names the goal; say its size instead.
+            const stages = ask.ask === 'plan' ? list(ask.stages).length : 0;
             add(`mission_ask:${situation.id}:${ask.ask_id}`, 'mission_ask', '🎯',
                 ask.ask === 'plan' ? `Approve the plan for ${ask.goal}` : ask.question || 'Argyle has a question',
-                String(ask.goal || '').slice(0, 120), situation.due_at, 1,
+                ask.ask === 'plan' ? (stages ? `${stages} ${stages === 1 ? 'stage' : 'stages'}, ready to start` : 'Ready to start')
+                    : String(ask.goal || '').slice(0, 120), situation.due_at, 1,
                 {fn:'phoneOpenRecord', args:['mission', situation.id]});
             cards[cards.length - 1].missionAsk = ask;
         }
