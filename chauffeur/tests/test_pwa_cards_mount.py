@@ -636,6 +636,20 @@ const settle=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
 
 
 REVIEW_CASES = {
+    'family day opens Plan on its date': LIVE_SETUP + r"""
+let views=[], dates=[];
+w.setView=view=>{views.push(view);w.currentView=view;};
+w.PwaCardMounts.selectDate=date=>dates.push(date);
+w.pwaAllowed=()=>true;
+w.PwaHome.openCardInApp('day',{date:'2026-12-10',scope:'family'});
+assert.equal(views.pop(),'family');assert.equal(dates.pop(),'2026-12-10');
+w.pwaAllowed=view=>view!=='family';
+w.PwaHome.openCardInApp('day',{date:'tomorrow',scope:'family'});
+assert.equal(views.pop(),'myday');assert.equal(dates.pop(),'tomorrow');
+w.pwaAllowed=()=>true;
+w.PwaHome.openCardInApp('day',{date:'today'});
+assert.equal(views.pop(),'myday');assert.equal(dates.pop(),'today');
+""",
     'final 1a Start Drive survives greeting brief repaint': LIVE_SETUP + r"""
 w.PwaHome.open();await settle();
 const context=w.routeContext;
@@ -1324,6 +1338,68 @@ w.currentDates=['2026-12-08','2026-12-09','2026-12-10'];
 """
 
 SUMMARY_REVIEW_CASES = {
+    'family_day_loaded_and_permissions': r"""
+w.scheduleData={passengers:[{id:'p1',name:'Demo One',calendar_ids:['cal1']},
+  {id:'p2',name:'Sample Two',calendar_ids:['cal2']}],drivers:[{id:'d1',name:'Alex Adult',calendar_ids:['adult-cal']}],events:[
+  {id:'early',title:'Earlier class',start:'2026-12-08T07:00:00',end:'2026-12-08T08:00:00',passengers:['p1']},
+  {id:'one',title:'Swimming <class>',start:'2026-12-08T15:00:00',end:'2026-12-08T16:00:00',passengers:['p1']},
+  {id:'two',title:'Music lesson',start:'2026-12-08T17:00:00',end:'2026-12-08T18:00:00',calendar_ids:['cal2','adult-cal']},
+  ...['cancelled','canceled','suppressed','trip_suppressed','ignored'].map((flag,i)=>({id:flag,title:'Hidden '+flag,
+    start:'2026-12-08T15:00:00',end:'2026-12-08T16:00:00',[flag]:true})),
+  {id:'status',title:'Hidden status',start:'2026-12-08T15:00:00',status:'cancelled'},
+  {id:'tomorrow',title:'Tomorrow only',start:'2026-12-09T15:00:00',end:'2026-12-09T16:00:00'}]};
+for (const mode of ['summary','mount']) {
+  const undo=w.PwaCards[mode]('day',host,{date:'today',scope:'family'});
+  assert.equal(typeof undo,'function');await settle();
+  assert(host.querySelector('h3').textContent.includes('Today · 2 things left'),host.textContent);
+  assert(host.textContent.includes('Demo'));assert(host.textContent.includes('Sample'));assert(host.textContent.includes('Alex'));
+  assert(host.textContent.includes('Swimming <class>'));assert.equal(host.querySelector('class'),null);
+  assert(!host.textContent.includes('Hidden'));assert(!host.textContent.includes('Tomorrow only'));
+  const earlier=host.querySelector('.ah-day-earlier-list');assert(earlier.hidden);
+  host.querySelector('.ah-day-earlier').click();assert(!earlier.hidden);assert(host.textContent.includes('1 earlier'));
+  undo();
+}
+d.getElementById('myday-content').replaceChildren();
+w.scheduleData.events.push(...Array.from({length:3},(_,i)=>({id:'extra'+i,title:'Extra '+i,
+  start:'2026-12-08T19:00:00',end:'2026-12-08T20:00:00'})));
+let full=w.PwaCards.summary('day',host,{date:'today',scope:'family'});await settle();
+assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length,4);assert(host.textContent.includes('1 more'));full();
+full=w.PwaCards.mount('day',host,{date:'today',scope:'family'});await settle();
+assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length,5);full();
+d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-08"><div class="pwa-brief-day"><div data-kind="event" data-title="Own appointment" data-start="2026-12-08T15:00:00" data-end="2026-12-08T16:00:00"></div></div></section>';
+for (const scope of [undefined,'family']) {
+  w.pwaAllowed=view=>view!=='family';
+  const undo=w.PwaCards.summary('day',host,{date:'today',scope});await settle();
+  assert(host.textContent.includes('Own appointment'));assert(!host.textContent.includes('Music lesson'));undo();
+}
+""",
+    'family_day_cold_card_path_and_guards': r"""
+w.currentView='messages';w.selectedDriverId=null;w.currentDates=[];w.scheduleData={events:[]};
+let resolve, calls=0, empty=0;
+host.addEventListener('pwa-card-empty',()=>empty++);
+w.pwaBriefSelectDate=()=>{throw Error('family card must not select My Day');};
+w.pwaBriefEnsureDate=(date,opts)=>{
+  calls++;assert.equal(date,'2026-12-10');assert.equal(opts.forCard,true);assert.equal(opts.cardHost,host);
+  return new Promise(r=>resolve=()=>{if(opts.isCurrent()) {
+    w.currentDates=[date];w.scheduleData={passengers:[{id:'p',name:'Demo Person'}],events:[
+      {id:'new',title:'Loaded family event',start:date+'T15:00:00',end:date+'T16:00:00',passengers:['p']}]};
+  }r(true);});
+};
+for (const cancel of ['none','owner','view','closed','detached']) {
+  w.currentDates=[];w.currentView='messages';w.selectedMemberId='avery';
+  const undo=w.PwaCards.summary('day',host,{date:'2026-12-10',scope:'family'});
+  assert(host.querySelector('[role="status"]').textContent.includes('Loading'));
+  if(cancel==='owner')w.selectedMemberId='other';
+  if(cancel==='view')w.currentView='family';
+  if(cancel==='closed')undo();
+  if(cancel==='detached')host.remove();
+  resolve();await settle();
+  if(cancel==='none'){assert(host.textContent.includes('Loaded family event'));assert(host.textContent.includes('Demo'));}
+  else assert.deepEqual([...w.currentDates],[]);
+  undo();d.getElementById('pwa-home').append(host);
+}
+assert.equal(calls,5);assert.equal(empty,0);
+""",
     'plan_empty_dates_reads_through_card_path': r"""
 w.selectedDriverId=null;w.isKeepingUpAdult=()=>false;w.currentView='messages';
 w.mydayOffset=0;w.activeDateIndex=0;w.pagedSchedule=null;
@@ -1351,18 +1427,18 @@ w.fetch=async url=>{
   return {ok:true,json:async()=>({events:[{id:'drive',title:'Class',start:date+'T15:00:00',end:date+'T16:00:00',location:'Invented studio'}],
     assignments:{drive:'driver'},initial_edges:{driver:{drive:{legs:[{depart:date+'T14:45:00',mins:15,from:'home',to:'event'}]}}}})};
 };
-for (const kind of ['summary','mount']) {
+for (const card of ['plan_day','day']) for (const kind of ['summary','mount']) {
   for (const date of ['2026-12-08','2026-12-09','2026-12-10','2026-12-22']) {
     w.currentDates=[];delete w.globalStartDate;delete w.globalDaysToShow;
     w.scheduleData={drivers:[{id:'driver',name:'Demo Driver'}],events:[],assignments:{},initial_edges:{}};
     const before=reads.length, cardsBefore=cardReads;
-    const undo=w.PwaCards[kind]('plan_day',host,{date});
+    const undo=w.PwaCards[kind](card,host,{date,...(card==='day'?{scope:'family'}:{})});
     assert.equal(typeof undo,'function',kind+' with no dates must read');
     assert(host.querySelector('[role="status"]'),'loading is visible during the read');
     await settle();await settle();
     assert.equal(reads.length,before+1,'cold card reads requested date, including today');
     assert(reads[before].includes('start_date='+date));assert.equal(cardReads,cardsBefore+1);
-    assert(host.querySelector('.ah-drive-row'),host.textContent);assert.equal(empty,0);
+    assert(host.querySelector(card==='day'?'.pwa-agenda-row':'.ah-drive-row'),host.textContent);assert.equal(empty,0);
     assert.equal(w.mydayOffset,0);assert.equal(w.activeDateIndex,0);assert.equal(w.currentView,'messages');
     undo();
   }

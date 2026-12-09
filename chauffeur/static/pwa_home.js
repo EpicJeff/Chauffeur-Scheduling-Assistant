@@ -145,6 +145,7 @@
 
     function cardTileTitle(card, params) {
         const p = params || {};
+        if (card === 'day' && p.scope === 'family' && !p.through) return cardLabel(card, p);
         if ((card === 'day' || card === 'plan_day') && p.date === 'tomorrow') return 'Tomorrow';
         return cardMeta(card).title;
     }
@@ -339,7 +340,9 @@
         }
         const meta = cardMeta(card);
         const adult = typeof pwaIsAdult === 'function' ? pwaIsAdult() : currentMemberRole() !== 'child';
-        openFullApp(!adult && card === 'projects' ? 'projects' : meta.view);
+        const familyDay = card === 'day' && params?.scope === 'family' && !params.through
+            && adult && typeof pwaAllowed === 'function' && pwaAllowed('family');
+        openFullApp(familyDay ? 'family' : !adult && card === 'projects' ? 'projects' : meta.view);
         if (adult && (card === 'day' || card === 'plan_day') && window.PwaCardMounts) {
             window.PwaCardMounts.selectDate(params && params.date);
         }

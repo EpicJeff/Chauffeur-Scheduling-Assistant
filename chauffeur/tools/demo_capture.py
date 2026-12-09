@@ -56,7 +56,7 @@ OPT_IN_SHOTS = (
 )
 OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board')
 OPT_IN_SHOTS += ('argyle-home-mission-ask', 'argyle-home-board-ready')
-OPT_IN_SHOTS += ('argyle-home-week',)
+OPT_IN_SHOTS += ('argyle-home-week', 'argyle-home-family-day')
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
@@ -120,6 +120,7 @@ SURFACE_LABELS['twin-gizmo'] = '3D transform gizmo'
 SURFACE_LABELS.update({name: 'gizmo ' + name.removeprefix('twin-gizmo-').replace('-', ' ') for name in GIZMO_STILLS})
 SURFACE_LABELS['argyle-home'] = 'Argyle home'
 SURFACE_LABELS['argyle-home-day'] = 'Your day in Argyle home'
+SURFACE_LABELS['argyle-home-family-day'] = 'Family day in Argyle home'
 SURFACE_LABELS['argyle-home-week'] = 'Your week in Argyle home'
 SURFACE_LABELS['argyle-home-chores'] = 'Chores in Argyle home'
 SURFACE_LABELS['argyle-home-drives'] = 'Drives in Argyle home'
@@ -190,6 +191,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'argyle-home') ready = path.endsWith('/app') && seen('#pwa-home')
     && seen('#pwa-home .ah-greeting-line') && !seen('#pwa-tab-bar');
   if (shot === 'argyle-home-day') ready = seen('#pwa-home .ah-card-host .ah-summary-day .pwa-agenda-row');
+  if (shot === 'argyle-home-family-day') ready = seen('#pwa-home .ah-card-host .ah-summary-day .pwa-agenda-row');
   if (shot === 'argyle-home-week') ready = seen('#pwa-home .ah-card-host .ah-summary-days .ah-days-block');
   if (shot === 'argyle-home-drives') ready = seen('#pwa-home .ah-card-host .ah-drive-row');
   if (shot === 'argyle-home-dinner') ready = seen('#pwa-home .ah-card-host .ah-meal-title');
@@ -1333,7 +1335,7 @@ def _capture_pages(served, data, token, out, shots):
                 setup_page(page)
                 goto_surface(page, 'my-day', 'app')
                 save(page, 'my-day')
-        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action', 'argyle-home-mission-ask', 'argyle-home-board-ready', *RICH_PART_SHOTS) if name in shots]
+        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action', 'argyle-home-mission-ask', 'argyle-home-board-ready', *RICH_PART_SHOTS) if name in shots]
         if home_shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,

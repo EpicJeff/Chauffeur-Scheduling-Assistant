@@ -49,6 +49,9 @@ def test_ids_match_the_phone():
 
 def test_validate_defaults():
     assert app_cards.validate('day') == ('day', {'date': 'today'})
+    assert app_cards.validate('day', {'scope': 'family'}) == ('day', {'date': 'today', 'scope': 'family'})
+    for scope in ('mine', 'all', 'other', '', ' ', False):
+        refused('day', {'scope': scope}, 'scope')
     assert app_cards.validate('plan_day', {'date': 'Tomorrow'}) == ('plan_day', {'date': 'tomorrow'})
     assert app_cards.validate('day', {'date': '2026-12-09'}) == ('day', {'date': '2026-12-09'})
     assert app_cards.validate('chores') == ('chores', {'segment': 'mine'})

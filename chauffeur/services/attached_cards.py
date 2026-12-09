@@ -70,6 +70,8 @@ def _day(args, result, viewer):
     if viewer.get('role') in ('helper', 'guest') or not _own_day(args, viewer):
         return None
     params = {'date': args.get('start_date') or 'today'}
+    if not str(args.get('member_name') or '').strip() and not args.get('driver_id') and viewer.get('role') != 'child':
+        params['scope'] = 'family'
     end = args.get('end_date')
     # The validator resolves relative dates and drops a one-day range.
     if end:
