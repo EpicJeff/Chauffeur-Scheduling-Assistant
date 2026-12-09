@@ -12912,7 +12912,8 @@ def keep_card(body: dict, request: Request):
         raw = {k: v for k, v in raw.items() if k not in ('kind', 'as_of', 'offer')}
         if isinstance(raw.get('parts'), list):
             raw['parts'] = [{k: v for k, v in part.items() if k != 'data'}
-                            if isinstance(part, dict) and part.get('type') in built_cards.RICH_PARTS else part
+                            if isinstance(part, dict) and isinstance(part.get('type'), str)
+                            and part['type'] in built_cards.RICH_PARTS else part
                             for part in raw['parts']]
     try:
         card = built_cards.validate(raw, member_ids={m['id'] for m in storage.get_all_members()})

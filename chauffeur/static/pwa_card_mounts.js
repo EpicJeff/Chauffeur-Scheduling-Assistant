@@ -379,7 +379,7 @@
                 place: strip.destination === 'home' ? 'Home'
                     : String(event.place_name || event.location || '').split(',')[0].trim(),
                 title: String(event.title || '').trim(),
-                leaveBy: formatClockTime(strip.start),
+                arriveBy: formatClockTime(strip.end),
             });
         }
         return { drives, earlierCount };
@@ -461,10 +461,10 @@
                 const tMain = document.createElement('span');
                 tMain.textContent = drive.time;
                 timeCol.append(tMain);
-                if (drive.leaveBy) {
+                if (drive.arriveBy) {
                     const tLeave = document.createElement('small');
                     tLeave.className = 'ah-drive-leave';
-                    tLeave.textContent = `Leave ${drive.leaveBy}`;
+                    tLeave.textContent = `Arrive ${drive.arriveBy}`;
                     timeCol.append(tLeave);
                 }
 
@@ -924,12 +924,18 @@
         function load() {
             if (loading || restored || owner !== selectedMemberId) return;
             loading = true;
-            wrap.replaceChildren();
-            const status = document.createElement('p');
-            status.className = 'ah-summary-empty';
-            status.setAttribute('role', 'status');
-            status.textContent = 'Loading dinner\u2026';
-            wrap.append(status);
+            if (matchingCache() && normalizeMeal(mealCache.data).planned) {
+                if (!wrap.childElementCount) paint(mealCache.data);
+                const retry = wrap.querySelector('button');
+                if (retry) retry.disabled = true;
+            } else {
+                wrap.replaceChildren();
+                const status = document.createElement('p');
+                status.className = 'ah-summary-empty';
+                status.setAttribute('role', 'status');
+                status.textContent = 'Loading dinner\u2026';
+                wrap.append(status);
+            }
             Promise.resolve().then(() => fetch(`${apiPrefix()}api/argyle/meal?date=${encodeURIComponent(date)}`))
                 .then(r => {
                     if (!r.ok) throw new Error('Dinner unavailable');

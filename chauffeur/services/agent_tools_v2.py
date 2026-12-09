@@ -10250,13 +10250,14 @@ def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
         if event is not None:
             try:
                 start = datetime.datetime.fromisoformat(event['start'].replace('Z', '+00:00'))
-                if start.tzinfo is not None:
+                all_day = bool(event.get('all_day') or event.get('is_all_day'))
+                if not all_day and start.tzinfo is not None:
                     from services import tz
                     from zoneinfo import ZoneInfo
                     zone = tz.zone_name()
                     start = start.astimezone(ZoneInfo(zone)) if zone else start.astimezone()
                 line = start.strftime('%A')
-                if not (event.get('all_day') or event.get('is_all_day')):
+                if not all_day:
                     line += ' ' + start.strftime('%I:%M %p').lstrip('0')
                 card = built_cards.message_card({'header': {'title': rich_parts.text(event.get('title'))[:built_cards.LIMITS['title']], 'line': line},
                     'parts': [{'type': 'place', 'event_id': str(event['id'])}]})

@@ -58,6 +58,42 @@ class RichPartsTests(unittest.TestCase):
             plate.assert_not_called()
             totals.assert_not_called()
 
+    def test_schedule_driven_people_are_visible_in_event_and_person_parts(self):
+        from services import drive_sheet, presence, scope
+        viewer = {'id': 'helper', 'role': 'helper', 'driver_id': 'driver'}
+        rider = {**self.child, 'name': 'Test rider'}
+        hidden = {'id': 'other', 'role': 'child', 'name': 'Other rider'}
+        members = [viewer, rider, hidden]
+        with patch.object(storage, 'get_cached_schedule', return_value={}), \
+                patch.object(access, 'cached_schedule', return_value=self.schedule), \
+                patch.object(storage, 'get_all_members', return_value=members), \
+                patch.object(storage, 'get_member', side_effect=lambda id: next((m for m in members if m['id'] == id), None)), \
+                patch.object(presence, 'members_at_event', return_value=[viewer, rider]), \
+                patch.object(drive_sheet, 'ride_members_for_event', return_value=[rider, hidden]):
+            self.assertEqual(scope.sees_people(viewer, members), {'helper'})
+            self.assertEqual(scope.sees_people(viewer, members, self.schedule), {'helper', 'kid'})
+            data = self.resolve('event', viewer, id='event')
+            self.assertEqual(data['who'], [{'member_id': 'kid', 'name': 'Test rider'}])
+            self.assertEqual(self.resolve('person', viewer, id='kid')['name'], 'Test rider')
+            self.assertIsNone(self.resolve('person', viewer, id='other'))
+
+    def test_keep_card_rejects_non_string_part_types_without_server_error(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        import main
+        app = FastAPI()
+        app.post('/api/me/kept_cards')(main.keep_card)
+        client = TestClient(app, raise_server_exceptions=False)
+        with patch.object(main, '_built_card_actor', return_value=self.adult), \
+                patch.object(storage, 'add_kept_card') as add:
+            for kind in ([], {}, ['event'], {'event': True}, None, 1):
+                with self.subTest(kind=kind):
+                    response = client.post('/api/me/kept_cards', json={'card': {
+                        'kind': 'built_card', 'header': {'title': 'Invalid'},
+                        'parts': [{'type': kind}]}})
+                    self.assertEqual(response.status_code, 400, response.text)
+            add.assert_not_called()
+
     def test_meal_totals_only_include_visible_dishes(self):
         from services import meals, rich_parts
         visible, hidden = {'id': 'visible', 'name': 'Soup'}, {'id': 'hidden', 'name': 'Hidden'}
@@ -147,6 +183,23 @@ class RichPartsTests(unittest.TestCase):
         with patch.object(leave_by, 'stamp_departure', side_effect=lambda row, *args: row):
             data = self.resolve('place', event_id='event')
         self.assertIsNone(data['leave_by']); self.assertIsNone(data['leave_label']); self.assertIsNone(data['drive_mins'])
+
+    def test_dropoff_final_id_resolves_second_leg(self):
+        from services import maps, rich_parts
+        self.schedule['final_edges'] = {'driver': {'event': {
+            'driver_home_location': 'Driver home',
+            'dropoff_waypoint': {'dropoff_location': 'Dropoff',
+                                 'to_global_home_mins': 5, 'to_driver_home_mins': 15}}}}
+        with patch.object(maps, 'get_home_location', return_value='Home'):
+            first = rich_parts.route_context('event', 'final_event_1', self.adult)
+            self.assertEqual(first[2:], ('10 Pool Road', 'Dropoff'))
+            second = rich_parts.route_context('event', 'final_event', self.adult)
+            self.assertIsNotNone(second)
+            self.assertEqual(second[2:], ('Dropoff', 'Driver home'))
+            data = self.resolve('place', event_id='event', leg_id='final_event')
+            self.assertEqual(data['leave_by'], '2026-12-10T18:05:00')
+            self.assertEqual(data['drive_mins'], 15)
+            self.assertIn('Driver%20home', data['directions']['url'])
 
     def test_home_waypoint_without_from_home_matches_leave_by_legs(self):
         from services import maps, leave_by, rich_parts

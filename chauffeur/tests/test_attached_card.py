@@ -120,12 +120,15 @@ class AttachedCardTests(unittest.TestCase):
             self.event['start'] = '2026-12-11T00:30:00Z'
             result = tools.handle_open_on_phone({'kind': 'route', 'target': 'event-one'}, actor=self.actor)
             self.assertEqual(result['card']['header']['line'], 'Thursday 7:30 PM')
-            self.event['start'] = '2026-12-10T00:00:00'
-            for flag in ('all_day', 'is_all_day'):
-                self.event[flag] = True
-                result = tools.handle_open_on_phone({'kind': 'route', 'target': 'event-one'}, actor=self.actor)
-                self.assertEqual(result['card']['header']['line'], 'Thursday')
-                del self.event[flag]
+            for start in ('2026-12-10', '2026-12-10T00:00:00', '2026-12-10T00:00:00Z',
+                          '2026-12-10T00:00:00+09:00'):
+                self.event['start'] = start
+                for flag in ('all_day', 'is_all_day'):
+                    with self.subTest(start=start, flag=flag):
+                        self.event[flag] = True
+                        result = tools.handle_open_on_phone({'kind': 'route', 'target': 'event-one'}, actor=self.actor)
+                        self.assertEqual(result['card']['header']['line'], 'Thursday')
+                        del self.event[flag]
 
     def test_hidden_event_voice_panel_child_and_failure_do_not_attach(self):
         result = {'status': 'success', 'events': [self.event]}

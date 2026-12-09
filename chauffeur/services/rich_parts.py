@@ -56,7 +56,7 @@ def event(part, viewer):
     from services import drive_sheet
     _, driver = _driver(ev, sched)
     people = drive_sheet.ride_members_for_event(ev, ev['id'], sched)
-    allowed = scope.sees_people(viewer, storage.get_all_members())
+    allowed = scope.sees_people(viewer, storage.get_all_members(), sched)
     people = [m for m in people if allowed is None or m['id'] in allowed]
     return {'title': text(ev.get('title')), 'start': text(ev.get('start')), 'end': text(ev.get('end')),
             'all_day': bool(ev.get('all_day') or ev.get('is_all_day')),
@@ -98,7 +98,7 @@ def route_context(event_id, leg_id, viewer):
                     dropoff = (edge.get('dropoff_waypoint') or {}).get('dropoff_location') or home
                     legs = leave_by.final_legs(edge, leave_by._parse(ev.get('end')))
                     stops = [dropoff, origin_home] if len(legs) == 2 else [origin_home]
-                    ids = [f'final_{source}_{i+1}' for i in range(len(stops))] if len(legs) == 2 else [f'final_{source}']
+                    ids = [f'final_{source}_1', f'final_{source}'] if len(legs) == 2 else [f'final_{source}']
                 else:
                     target = str(edge.get('to_event') or '')
                     target_ev = events.get(target)
@@ -175,7 +175,7 @@ def person(part, viewer):
     if not viewer or access.is_house(viewer):
         return None
     member = storage.get_member(part['id'])
-    allowed = scope.sees_people(viewer, storage.get_all_members())
+    allowed = scope.sees_people(viewer, storage.get_all_members(), access.cached_schedule(viewer))
     if not member or member.get('system') or (allowed is not None and member['id'] not in allowed):
         return None
     from services import avatar_render

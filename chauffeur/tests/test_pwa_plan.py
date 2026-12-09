@@ -193,6 +193,34 @@ const titles = (rows) => rows.map(r => r.title);
 const filt = (chip) => titles(pwaPlanFilter(ROWS.concat([BARE]), chip));
 
 const CASES = {
+  strip_leg_shapes: () => {
+    const at = (time, from, to) => leg(DAY+'T'+time, 10, from, to);
+    const shapes = [
+      ['initial', 'initial_edges', {}, [at('08:00:00','home','event')], ['init_X']],
+      ['initial_pickup', 'initial_edges', {pickup_waypoint:{}},
+        [at('08:00:00','home','pickup'),at('08:10:00','pickup','event')], ['init_X_1','init_X_2']],
+      ['direct', 'route_edges', {to_event:'Y'}, [at('08:00:00','event','event')], ['route_X_Y']],
+      ['pickup', 'route_edges', {to_event:'Y',pickup_waypoint:{}},
+        [at('08:00:00','event','pickup'),at('08:10:00','pickup','event')], ['route_X_1','route_X_2']],
+      ['home', 'route_edges', {to_event:'Y',home_waypoint:{}},
+        [at('08:00:00','event','home'),at('09:00:00','home','event')], ['route_X_1','route_X_2']],
+      ['home_pickup', 'route_edges', {to_event:'Y',home_waypoint:{from_home_mins:10},pickup_waypoint:{}},
+        [at('08:00:00','event','home'),at('09:00:00','home','pickup'),at('09:10:00','pickup','event')],
+        ['route_X_1','route_X_2','route_X_3']],
+      ['home_pickup_zero', 'route_edges', {to_event:'Y',home_waypoint:{from_home_mins:0},pickup_waypoint:{}},
+        [at('08:00:00','event','home'),at('09:00:00','home','event')], ['route_X_1','route_X_2']],
+      ['final', 'final_edges', {}, [at('08:00:00','event','home')], ['final_X']],
+      ['dropoff', 'final_edges', {dropoff_waypoint:{}},
+        [at('08:00:00','event','dropoff'),at('08:10:00','dropoff','home')], ['final_X_1','final_X']],
+    ];
+    return Object.fromEntries(shapes.map(([name, map, edge, legs, ids]) => {
+      const schedule = {drivers:DRIVERS, events:[{id:'X'},{id:'Y'}], [map]:{'d-jeff':{X:{...edge,legs}}}};
+      const read = over => rawStrips({...schedule,...over},DAY).map(s=>[s.legId,s.state]);
+      return [name, {idle:read({}),
+        completed:ids.map(id=>read({completed_drives:[id]})),
+        active:ids.map(id=>read({in_progress_drives:[id]}))}];
+    }));
+  },
   geo_day: () => geo(ROWS),
   geo_six_am: () => geo(ROWS.concat([row('event', '2026-11-03T06:00:00', '2026-11-03T06:30:00', 'Swim practice')])),
   geo_clamped: () => geo([row('event', '2026-11-03T00:30:00', '2026-11-03T01:00:00', 'Red-eye'),
@@ -430,6 +458,33 @@ def scenario_past_blocks_dim():
         check(not b[title]['dim'], f"{title} is still ahead: not dim")
     monday = _blocks(_case('geo_viewed_from_monday'))
     check(not any(x['dim'] for x in monday.values()), f"from Monday nothing on Tuesday is past: {monday!r}")
+
+
+def scenario_leave_strip_leg_shapes():
+    got = _case('strip_leg_shapes')
+    if got is None:
+        return
+    # Each group is one folded trip; only its final segment completes it,
+    # while any segment can make that trip active.
+    shapes = {
+        'initial': [['init_X']],
+        'initial_pickup': [['init_X_1', 'init_X_2']],
+        'direct': [['route_X_Y']],
+        'pickup': [['route_X_1', 'route_X_2']],
+        'home': [['route_X_1'], ['route_X_2']],
+        'home_pickup': [['route_X_1'], ['route_X_2', 'route_X_3']],
+        'home_pickup_zero': [['route_X_1'], ['route_X_2']],
+        'final': [['final_X']],
+        'dropoff': [['final_X_1', 'final_X']],
+    }
+    for name, groups in shapes.items():
+        check(got[name]['idle'] == [[g[-1], 'upcoming'] for g in groups], f'{name}: {got[name]}')
+        ids = [id for group in groups for id in group]
+        for i, id in enumerate(ids):
+            completed = [[g[-1], 'completed' if id == g[-1] else 'upcoming'] for g in groups]
+            active = [[g[-1], 'active' if id in g else 'upcoming'] for g in groups]
+            check(got[name]['completed'][i] == completed, f'{name} completed {id}: {got[name]}')
+            check(got[name]['active'][i] == active, f'{name} active {id}: {got[name]}')
 
 
 def scenario_leave_strips_from_edges():

@@ -907,7 +907,7 @@ async function run() {
   assert.equal(host.querySelector('.ah-summary-more'), null, 'exact 4 rows should not show N more');
   undo();
 
-  // --- 2. plan_day summary: drive rows (time, driver, riders, place, leave by), today from now ---
+  // --- 2. plan_day summary: drive rows (departure, driver, riders, place, arrival), today from now ---
   w.scheduleData = {
     drivers: [
       { id: 'd0', name: 'Avery Morgan', color_code: '#287a72' },
@@ -951,9 +951,13 @@ async function run() {
   assert(r0.includes('Jordan'), 'missing driver: ' + r0);
   assert(r0.includes('Milo'), 'missing riders: ' + r0);
   assert(r0.includes('Imaginary music loft'), 'missing place: ' + r0);
-  assert(r0.includes('1:45'), 'missing leave by: ' + r0);
+  const departure = driveRows[0].querySelector('.ah-drive-time > span').textContent;
+  const arrival = driveRows[0].querySelector('.ah-drive-leave').textContent;
+  assert.equal(departure, '1:45 PM');
+  assert.equal(arrival, 'Arrive 1:55 PM');
+  assert.notEqual(departure, arrival.replace('Arrive ', ''));
   const r1 = driveRows[1].textContent;
-  assert(r1.includes('Avery') && r1.includes('Pip') && r1.includes('Milo') && r1.includes('Craft studio') && r1.includes('Leave'), 'row 2 incomplete: ' + r1);
+  assert(r1.includes('Avery') && r1.includes('Pip') && r1.includes('Milo') && r1.includes('Craft studio') && r1.includes('Arrive 4:55 PM'), 'row 2 incomplete: ' + r1);
   undo();
 
   // 2b. Thursday -> from top
@@ -1146,10 +1150,11 @@ function checkAt(time, expected) {
   const text = host.textContent;
   restore(); restore(); return text;
 }
-assert(checkAt('08:30:00',2).includes('Leave 8:45 AM'));
-assert(!checkAt('09:30:00',1).includes('Leave 8:45 AM'), 'outbound already arrived');
+const outbound = checkAt('08:30:00',2);
+assert(outbound.includes('8:45 AM') && outbound.includes('Arrive 9:00 AM'),outbound);
+assert(!checkAt('09:30:00',1).includes('8:45 AM'), 'outbound already arrived');
 const back = checkAt('10:01:00',1);
-assert(back.includes('Leave 10:05 AM') && back.includes('Home') && back.includes('Demo'),back);
+assert(back.includes('10:05 AM') && back.includes('Arrive 10:20 AM') && back.includes('Home') && back.includes('Demo'),back);
 w.scheduleData.completed_drives = ['final_class_pickup'];
 checkAt('10:01:00',0);
 w.scheduleData.completed_drives = [];
@@ -1169,8 +1174,8 @@ w.scheduleData.initial_edges = {d0:{class:{legs:[leg('08:45:00',15,'home','event
 w.scheduleData.final_edges = {d0:{class:{legs:[leg('10:05:00',15,'event','home')]}}};
 w.scheduleData.completed_drives = [];
 checkAt('08:30:00',2);
-assert(!checkAt('09:30:00',1).includes('Leave 8:45 AM'));
-assert(checkAt('10:01:00',1).includes('Leave 10:05 AM'));
+assert(!checkAt('09:30:00',1).includes('8:45 AM'));
+assert(checkAt('10:01:00',1).includes('10:05 AM'));
 w.scheduleData.completed_drives = ['final_class'];
 checkAt('10:01:00',0);
 w.scheduleData.completed_drives = [];
@@ -1189,7 +1194,12 @@ nowIso = '2026-12-08T09:00:00';
 let restore = w.PwaCards.summary('plan_day',host,{date:'today'});
 assert.equal(host.querySelectorAll('.ah-drive-row').length,2);
 const row = [...host.querySelectorAll('.ah-drive-row')].find(r=>r.textContent.includes('Next event'));
-assert(row && row.querySelector('.ah-drive-leave').textContent === 'Leave 12:45 PM',host.textContent);
+assert(row,host.textContent);
+const departure = row.querySelector('.ah-drive-time > span').textContent;
+const arrival = row.querySelector('.ah-drive-leave').textContent;
+assert.equal(departure, '12:45 PM');
+assert.equal(arrival, 'Arrive 1:00 PM');
+assert.notEqual(departure, arrival.replace('Arrive ', ''));
 assert(!row.textContent.includes('10:00 AM'));
 restore();
 w.scheduleData.completed_drives = ['route_a_1'];
@@ -1217,9 +1227,36 @@ let restore = w.PwaCards.summary('meal',host,{date:'today'}); await settle(); re
 w.fetch = async()=>({ok:false,status:500});
 restore = w.PwaCards.summary('meal',host,{date:'today'}); await settle();
 assert(host.textContent.includes('Demo dinner') && host.textContent.includes("Couldn't load dinner"),host.textContent);
+for (const succeeds of [false, true]) {
+  const cachedTitle = host.querySelector('.ah-meal-title');
+  const retry = [...host.querySelectorAll('button')].find(b=>b.textContent === 'Try again');
+  let finishFetch;
+  let fetchCount = 0;
+  w.fetch = () => { fetchCount++; return new Promise(resolve=>{finishFetch=resolve;}); };
+  retry.click(); await settle();
+  assert.equal(retry.disabled,true,'retry stays disabled during fetch');
+  assert.equal(host.querySelector('.ah-meal-title'),cachedTitle,'keep the cached plan mounted');
+  assert(host.textContent.includes('Demo dinner'));
+  assert(!host.textContent.includes('Loading dinner'));
+  retry.click(); await settle();
+  assert.equal(fetchCount,1,'retry cannot start another pending fetch');
+  finishFetch(succeeds
+    ? {ok:true,json:async()=>({planned:true,dishes:[{id:'main',name:'Recovered dinner',role:'entree'}]})}
+    : {ok:false,status:500});
+  await settle();
+  if (succeeds) {
+    assert(host.textContent.includes('Recovered dinner'));
+    assert(!host.textContent.includes("Couldn't load dinner"));
+  } else {
+    assert(host.textContent.includes('Demo dinner') && host.textContent.includes("Couldn't load dinner"));
+    assert.equal([...host.querySelectorAll('button')].find(b=>b.textContent === 'Try again').disabled,false);
+  }
+}
 restore();
+w.fetch = async()=>({ok:false,status:500});
 restore = w.PwaCards.summary('meal',host,{date:'tomorrow'}); await settle();
 assert(!host.textContent.includes('Demo dinner'), 'never keep another date\'s cached dinner');
+assert(!host.textContent.includes('Recovered dinner'), 'never keep another date\'s recovered dinner');
 restore();
 """,
 }
