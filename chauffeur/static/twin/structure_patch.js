@@ -5,6 +5,7 @@ import { allPorches } from './gutter_presence.js';
 import { postRef } from './porch_posts.js';
 import { stairRef } from './porch_stairs.js';
 import { doorRef } from './porch_doors.js';
+import { fireplaceRef } from './porch_fireplaces.js';
 import { roofInStorey, joinedSections } from './twin_roof.js';
 import { porchGutterSections } from './twin_generator.js';
 
@@ -140,7 +141,8 @@ function changedPorches(before, after, roomChanges) {
   const rows = b => endPorches(b).map(p => ({...p, id: porchId(b, p),
     ...(p.columns ? {columns: p.columns.map((c, i) => ({...c, id: postRef(p, i)}))} : {}),
     ...(p.stairs ? {stairs: p.stairs.map((s, i) => ({...s, id: stairRef(p, i)}))} : {}),
-    ...(p.doors ? {doors: p.doors.map((d, i) => ({...d, id: doorRef(p, i)}))} : {})}));
+    ...(p.doors ? {doors: p.doors.map((d, i) => ({...d, id: doorRef(p, i)}))} : {}),
+    ...(p.fireplaces ? {fireplaces: p.fireplaces.map((f, i) => ({...f, id: fireplaceRef(p, i)}))} : {})}));
   const ids = changedIds(rows(before), rows(after));
   for (const id of roomChanges)
     if ([before, after].some(b => b.rooms?.some(r => r.id === id && r.kind === 'porch'))) ids.add(id);
@@ -456,6 +458,7 @@ export function structurePatch(before, after, stretched = null) {
       for (const [i] of (po.columns || []).entries()) owners.add(postRef(po, i));
       for (const [i] of (po.stairs || []).entries()) owners.add(stairRef(po, i));
       for (const [i] of (po.doors || []).entries()) owners.add(doorRef(po, i));
+      for (const [i] of (po.fireplaces || []).entries()) owners.add(fireplaceRef(po, i));
       // The porch may share its owner with a room, or acquire/lose a legacy
       // polygon match. Emit those rooms too, not just the porch assembly.
       for (const r of b.rooms || []) if (r.kind === 'porch' && (r.id === po.id || overlaps(bounds(r.polygon), box, .6))) {
@@ -487,7 +490,7 @@ export function structurePatch(before, after, stretched = null) {
   for (const list of ['items', 'anchors', 'fixtures'])
     if ([...changedIds(before[list] || [], after[list] || [])].some(id => !children.has(id))) fallback = 'unscoped hosted changes';
   if ([before, after].some(b => [...b.walls || [], ...b.rooms || [], ...b.openings || [], ...b.items || [], ...b.anchors || [],
-      ...b.roof?.sections || [], ...endPorches(b).flatMap(p => [p, ...p.columns || [], ...p.stairs || [], ...p.doors || []]),
+      ...b.roof?.sections || [], ...endPorches(b).flatMap(p => [p, ...p.columns || [], ...p.stairs || [], ...p.doors || [], ...p.fireplaces || []]),
       ...(b.roofs || []).filter(r => b.roof?.sections?.some(s => roofs.has(s.id) && (s.roof || s.id) === r.id))]
       .some(p => (owners.has(p.id) || b.roof?.sections?.some(s => roofs.has(s.id) && s.roof === p.id)) && p.state === 'ghost'))) fallback = 'ghost geometry';
   // Legacy fixtures/lights infer their host from space rather than a model
@@ -561,7 +564,7 @@ export function structureRoofsCovered(before, after, scope) {
 // still belong to the explicit porch editing paths.
 export function structurePorchesCovered(before, after, scope) {
   const shape = p => p && Object.fromEntries(Object.entries(p).filter(([k]) =>
-    !['columns', 'stairs', 'doors', 'screened', 'sides', 'porch_beam', ...(scope.allowFollow !== false ? ['polygon', 'read_geometry'] : [])].includes(k)));
+    !['columns', 'stairs', 'doors', 'fireplaces', 'screened', 'sides', 'porch_beam', ...(scope.allowFollow !== false ? ['polygon', 'read_geometry'] : [])].includes(k)));
   for (const name of ['porch', 'porches', 'porches_detail']) {
     const list = b => name === 'porch' ? b[name] ? [b[name]] : [] : b[name] || [];
     const old = list(before), fresh = list(after);

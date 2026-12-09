@@ -9,6 +9,7 @@ import { firePitOptions, firePitLayout, gasTableLayout } from '../fire_pits.js';
 import { lightIntensity } from './real_lights.js';
 import { resolveLightColour } from './light_colours.js';
 import { effectTarget, EFFECT_TYPES } from '../effects/driver.js';
+import { allEffectFixtures } from '../effects/fireplace_fixtures.js';
 import { modelLightSources } from '../model_anchors.js';
 
 export const DEFAULT_OUTPUT_LM = 503;
@@ -278,7 +279,16 @@ export function resolveEmitters(layout, states = {}, plan = {}, {firePits = true
 // sensors and eased levels. Transport stays fixed at the full flame envelope.
 export const effectLightLevel = pose => pose.active ? pose.opacity * (1 + 2 * pose.t) / 3 : 0;
 export function fireEffectEmitters(plan, states = {}, stale = false, effectRows) {
-  return (plan.effect_fixtures || []).filter(f => f.type === 'fire' && !f.orphaned).flatMap(f => {
+  const seen = new Set();
+  const list = [];
+  for (const f of allEffectFixtures(plan)) {
+    if (f.type === 'fire' && !f.orphaned && !seen.has(f.id)) { seen.add(f.id); list.push(f); }
+  }
+  for (const r of effectRows || []) {
+    const f = r?.fixture;
+    if (f && f.type === 'fire' && !f.orphaned && !seen.has(f.id)) { seen.add(f.id); list.push(f); }
+  }
+  return list.flatMap(f => {
     const row = effectRows?.find(r => r.fixture.id === f.id);
     const pose = row || {...effectTarget(f, states, stale), opacity: 1};
     const placement = resolveFixture(f, plan), path = placement.path;
