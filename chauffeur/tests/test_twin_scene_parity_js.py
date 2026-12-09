@@ -104,6 +104,31 @@ await test('porch_sides_screened_railing_skip_and_open_match_cold_builds',async(
   }
  } finally {v.dispose();}
 });
+await test('porch_door_add_update_delete_match_cold_builds',async()=>{
+ const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+ const p=fixture(),b=p.buildings[0];
+ b.porches=[{id:'porch',level:'L1',polygon:[[0,-6],[12,-6],[12,0],[0,0]],floor:0,
+  columns:[{at:[0,-6],size:.5},{at:[12,-6],size:.5}],sides:{type:'screened'}}];
+ b.roof.sections.push({id:'porch-roof',kind:'shed',rect:[0,-6,12,0],plate:8,pitch:2,low_side:'y0',overhang:.5});
+ const v=await mount(p);
+ try {
+  for(const operation of [
+   {op:'add_porch_door',at:[6,-6]},
+   {op:'update_porch_door',door:'pdoor:porch:0',width_ft:5},
+   {op:'update_porch_door',door:'pdoor:porch:0',hinge:'right'},
+   {op:'update_porch_door',door:'pdoor:porch:0',model:null},
+   {op:'delete_porch_door',door:'pdoor:porch:0'}]) {
+   if(operation.model===null){const withModel=structuredClone(v.plan);withModel.buildings[0].porches[0].doors[0].model='retired-demo-door';await v.rebuild(withModel);}
+   Object.assign(operation,{building:'a',porch:'porch'});
+   const local=applyLocal(v.plan,operation);assert.ok(local);
+   const level=v.groups.levels['a:L1'],neighbor=v.groups.levels['b:L1'];
+   const result=await v.settle(local.plan);assert.equal(result.path,'patch',JSON.stringify(operation));
+   assert.equal(v.groups.levels['a:L1'],level);assert.equal(v.groups.levels['b:L1'],neighbor);
+   while(v.yardSettling || v.houseSettling)await new Promise(r=>setTimeout(r,5));
+   const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity));
+  }
+ }finally{v.dispose();}
+});
 await test('fresh_rebuild_and_settle_observation',async()=>{
  const v=await mount();try{
   assert.deepEqual(await v.verifyParity().then(r=>({ok:r.ok,diffs:r.diffs})),{ok:true,diffs:[]});

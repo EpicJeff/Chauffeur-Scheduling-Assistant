@@ -659,10 +659,15 @@ await test('test_generator_version_bumped', async () => {
   assert.equal(stamp({porches:[{screened:true,sides:{type:'open'}}]}),BAKE_GENERATOR_VERSION);
   assert.equal(stamp({porches:[{screened:false}]}),BAKE_GENERATOR_VERSION);
   assert.equal(stamp({porches:[{sides:{type:'open',rail_in:40}}]}),BAKE_GENERATOR_VERSION);
+  assert.equal(stamp({porches:[{doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-doors-1');
+  assert.equal(stamp({porches_detail:[{sides:{type:'screened'},doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-doors-1');
+  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'},doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-1+porch-doors-1');
+  assert.equal(stamp({porches:[{doors:[]}]}),BAKE_GENERATOR_VERSION);
 
   for (const state of ['ghost','proposal']) {
     assert.equal(stamp({stairs:[{state}]}),BAKE_GENERATOR_VERSION);
     assert.equal(stamp({porches:[{state}]}),BAKE_GENERATOR_VERSION);
+    assert.equal(stamp({porches:[{state,doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION);
     assert.equal(stamp({rooms:[{kind:'porch',state}]}),BAKE_GENERATOR_VERSION);
   }
   for (const building of [{porch:{}}, {porches:[{}]}, {porches_detail:[{}]},

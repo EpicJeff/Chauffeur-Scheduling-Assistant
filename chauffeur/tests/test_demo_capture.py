@@ -358,6 +358,25 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
 """, {'root': ROOT.as_posix(), 'check': demo_capture.SURFACE_STATE})
         self.assertEqual(code, 0, output)
 
+    def test_porch_door_seed_and_capture_contract(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_seed, demo_capture as demo
+        from services.twin_porch_doors import porch_door_frame, first_centre_on_edge
+        model = demo_seed.porch_door_demo_model()
+        building = model['buildings'][0]
+        porch = next(p for p in building['porches_detail'] if p['id'] == 'front-porch')
+        room = next(r for r in building['rooms'] if r['id'] == porch['id'])
+        self.assertEqual(porch['sides'], {'type':'screened'})
+        self.assertEqual(len(porch['doors']), 1)
+        frame = porch_door_frame(building, room, porch['doors'][0])
+        self.assertEqual(frame['edge'], 0)
+        self.assertEqual(porch['doors'][0]['at'], first_centre_on_edge(building, room, porch, 0, 'stairs'))
+        self.assertIn('twin-porch-door', demo.OPT_IN_SHOTS)
+        self.assertEqual(demo._still_names(['twin-porch-door']), ['twin-porch-door'])
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-porch-door'])
+            self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], ['twin-porch-door']])
+
     def test_porch_screened_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture as demo
@@ -1659,7 +1678,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory = list(NAMES)
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')

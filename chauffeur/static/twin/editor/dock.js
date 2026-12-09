@@ -160,10 +160,10 @@ export function propertyPath(record, state = {}, select = () => {}) {
   const pick = id => () => select(id ? { pieceId: id, buildingId: building?.id ?? null } : null);
   if (!building) return { crumbs: ['Yard', ...(record.poolId ? ['Pool'] : []), piece.name || kind.replaceAll('_', ' ')], back: pick(record.poolId || piece.feature?.feature || null) };
   if (kind === 'building') return { crumbs: [building.name || building.id], back: pick(null) };
-  if (['porch_post','porch_stair','porch_side'].includes(kind)) {
+  if (['porch_post','porch_stair','porch_door','porch_side'].includes(kind)) {
     const room = building.rooms?.find(r => r.id === record.porchId);
     const name = room?.name || record.porch?.name || 'Porch';
-    return { crumbs: [name, kind === 'porch_side' ? 'Porch side' : kind === 'porch_stair' ? `Stairs ${record.index + 1}` : `Post ${record.index + 1}`], back: pick(record.porchId) };
+    return { crumbs: [name, kind === 'porch_door' ? (piece.width_ft>4?'Double door':'Door') : kind === 'porch_side' ? 'Porch side' : kind === 'porch_stair' ? `Stairs ${record.index + 1}` : `Post ${record.index + 1}`], back: pick(record.porchId) };
   }
   const wall = kind === 'wall' ? piece : building.walls?.find(w => w.id === (piece.wall || piece.host?.wall));
   const room = building.rooms?.find(r => r.id === (kind === 'room' ? piece.id : state.room || piece.host?.floor || piece.host?.ceiling

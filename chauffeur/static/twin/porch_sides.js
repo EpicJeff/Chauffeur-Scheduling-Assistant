@@ -2,6 +2,7 @@
 // porch card and services/twin_porch_sides.py (docs/design/porch-options.md).
 // Pure plan geometry in building-local feet; no THREE, no DOM.
 import { roomSide, openSpans, sideHandleEdges, porchStairFrame } from './porch_stairs.js';
+import { doorGaps } from './porch_doors.js';
 
 export const PORCH_SIDES = Object.freeze({
   types: ['open', 'railing', 'screened'],
@@ -64,16 +65,20 @@ export function skipPoint(room, edge) {
 
 /**
  * Intervals [start, end] (feet from side.a) cut out of each side, by edge:
- * stairs now; doors and fireplaces join this list in later pieces.
+ * stairs and doors; fireplaces join this list in piece 3. Stairs under a door
+ * cut nothing: the side runs up to the door's jambs, over the stairs' edges.
  */
 export function sideGaps(building, room, porch) {
-  const gaps = new Map();
+  const doors = doorGaps(building, room, porch), gaps = new Map();
   for (const stair of porch?.stairs || []) {
     const frame = porchStairFrame(building, room, stair);
     if (!frame) continue;
+    const span = [frame.start, frame.start + frame.length];
+    if ((doors.get(frame.edge) || []).some(([lo, hi]) => Math.min(hi, span[1]) > Math.max(lo, span[0]) + 1e-9)) continue;
     if (!gaps.has(frame.edge)) gaps.set(frame.edge, []);
-    gaps.get(frame.edge).push([frame.start, frame.start + frame.length]);
+    gaps.get(frame.edge).push(span);
   }
+  for (const [edge, list] of doors) gaps.set(edge, [...(gaps.get(edge) || []), ...list]);
   return gaps;
 }
 

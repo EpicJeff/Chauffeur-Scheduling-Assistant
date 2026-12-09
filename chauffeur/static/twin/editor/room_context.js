@@ -1,3 +1,4 @@
+import { findPorchDoor } from '../porch_doors.js';
 import { findPost } from '../porch_posts.js';
 import { findPorchStair } from '../porch_stairs.js';
 import { contains } from '../twin_generator.js';
@@ -10,7 +11,7 @@ export function roomInQuestion(plan, selected = {}, host = null, { host: include
   const buildingId = selected.building ?? selected.buildingId;
   const building = plan?.buildings?.find(b => b.id === buildingId) || host?.building;
   const post = building && (selected.kind === 'porch_post' ? findPost(building,selected.id ?? selected.pieceId)
-    : selected.kind === 'porch_stair' ? findPorchStair(building,selected.id ?? selected.pieceId) : null);
+    : selected.kind === 'porch_door' ? findPorchDoor(building,selected.id ?? selected.pieceId) : selected.kind === 'porch_stair' ? findPorchStair(building,selected.id ?? selected.pieceId) : null);
   const id = post?.porchId ?? (['room', 'porch', 'porch_side'].includes(selected.kind) ? selected.id ?? selected.pieceId : null);
   const rooms = [...(building?.rooms || []), ...allPorches(building || {})];
   for (const candidate of [id, selected.focusKind !== 'level' ? selected.room : null]) {
