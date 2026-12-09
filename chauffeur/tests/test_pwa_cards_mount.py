@@ -1340,7 +1340,7 @@ w.currentDates=['2026-12-08','2026-12-09','2026-12-10'];
 SUMMARY_REVIEW_CASES = {
     'family_day_loaded_and_permissions': r"""
 w.scheduleData={passengers:[{id:'p1',name:'Demo One',calendar_ids:['cal1']},
-  {id:'p2',name:'Sample Two',calendar_ids:['cal2']}],drivers:[{id:'d1',name:'Alex Adult',calendar_ids:['adult-cal']}],events:[
+  {id:'p2',name:'Sample Two',calendar_ids:['cal2']}],drivers:[{id:'d1',name:'Quill Adult',calendar_ids:['adult-cal']}],events:[
   {id:'early',title:'Earlier class',start:'2026-12-08T07:00:00',end:'2026-12-08T08:00:00',passengers:['p1']},
   {id:'one',title:'Swimming <class>',start:'2026-12-08T15:00:00',end:'2026-12-08T16:00:00',passengers:['p1']},
   {id:'two',title:'Music lesson',start:'2026-12-08T17:00:00',end:'2026-12-08T18:00:00',calendar_ids:['cal2','adult-cal']},
@@ -1352,7 +1352,7 @@ for (const mode of ['summary','mount']) {
   const undo=w.PwaCards[mode]('day',host,{date:'today',scope:'family'});
   assert.equal(typeof undo,'function');await settle();
   assert(host.querySelector('h3').textContent.includes('Today · 2 things left'),host.textContent);
-  assert(host.textContent.includes('Demo'));assert(host.textContent.includes('Sample'));assert(host.textContent.includes('Alex'));
+  assert(host.textContent.includes('Demo'));assert(host.textContent.includes('Sample'));assert(host.textContent.includes('Quill'));
   assert(host.textContent.includes('Swimming <class>'));assert.equal(host.querySelector('class'),null);
   assert(!host.textContent.includes('Hidden'));assert(!host.textContent.includes('Tomorrow only'));
   const earlier=host.querySelector('.ah-day-earlier-list');assert(earlier.hidden);
