@@ -44,6 +44,7 @@ _NEW_WORK_CLAIMS = tuple(re.compile(pattern, re.I) for pattern in (
     r"\b(?P<verb>started|created|launched) (?:a |the |your )?(?:new )?(?:board|project)\b",
     r"\b(?P<verb>added) to (?:your|the|a) (?:project|board)\b",
 ))
+assert len(_NEW_WORK_CLAIMS) == 9  # keep _NEW_WORK_MODES in step
 _STATE_CLAIMS = tuple(re.compile(pattern, re.I) for pattern in (
     rf"\b(?:options|ideas|board|project|them|they|it all)\b{_CLAUSE}{{0,60}}?"
     r"\b(?P<verb>on|onto|to) (?:a|the|your) (?:board|project)\b",
@@ -52,46 +53,53 @@ _STATE_CLAIMS = tuple(re.compile(pattern, re.I) for pattern in (
 _NEGATED = re.compile(
     r"\b(?:not|no|never|no longer|\w+n't)\b(?:\s+[\w']+){0,3}\s*$", re.I)
 _CONDITIONAL = re.compile(r"\b(?:if|once|when|whenever|say the word)\b", re.I)
-# A condition right after the claim's object ("start a project once you confirm").
-_CONDITION_AFTER = re.compile(r"^(?:\s+[\w']+){0,2}?\s+(?:if|once|when|whenever)\b", re.I)
-_PAST = frozenset({'started', 'created', 'launched', 'set up', 'added'})
+# A condition shortly after the claim, within its clause ("start a project for
+# your trip once you confirm"); a conjunction starts a new clause.
+_CONDITION_AFTER = re.compile(
+    r"^(?:\s+(?!(?:and|but|so|then)\b)[\w']+){0,4}?\s+(?:if|once|when|whenever)\b", re.I)
+# After a result shape ("options are coming", "on the board"), only a condition
+# on the listener makes it an offer; "when the search finishes" is still a claim.
+_CONDITION_ON_LISTENER = re.compile(
+    r"^(?:\s+(?!(?:and|but|so|then)\b)[\w']+){0,4}?\s+(?:if|once|when|whenever)"
+    r"\s+(?:you|you're|you'd|you've|that)\b", re.I)
 _MODAL = re.compile(r"\b(?:could|would|can|might)\b", re.I)
+# How a condition is read per pattern: past-tense reports are never offers.
+_NEW_WORK_MODES = ('past', None, None, None, None, 'put', 'listener', 'past', 'past')
+_STATE_MODES = ('listener', 'listener')
 
 
-def _conditional(sentence, match) -> bool:
-    """An offer waits on a condition before the verb or just after the object.
-
-    Past-tense reports are never conditional, whatever follows them.
-    """
-    if match.group('verb').lower() in _PAST:
+def _conditional(sentence, match, mode) -> bool:
+    """An offer waits on a condition before the verb or just after the claim."""
+    if mode == 'past' or (mode == 'put' and match.group('verb').lower() == 'added'):
         return False
+    after = _CONDITION_ON_LISTENER if mode == 'listener' else _CONDITION_AFTER
     return bool(_CONDITIONAL.search(sentence[:match.start('verb')])
-                or _CONDITION_AFTER.search(sentence[match.end():]))
+                or after.search(sentence[match.end():]))
 
 
-def _claims(text, patterns) -> bool:
+def _claims(text, patterns, modes) -> bool:
     """Match affirmative claims; invitations and questions do not assert work."""
     text = str(text or '').replace('\u2019', "'")
     for sentence in re.split(r'(?<=[.!?])\s+|[\r\n]+', text):
         if sentence.rstrip().endswith('?'):
             continue
-        for pattern in patterns:
+        for pattern, mode in zip(patterns, modes):
             for match in pattern.finditer(sentence):
                 before_verb = re.split(r'[.!?;,\r\n]', sentence[:match.start('verb')])[-1]
                 if (not _NEGATED.search(before_verb) and not _MODAL.search(before_verb)
-                        and not _conditional(sentence, match)):
+                        and not _conditional(sentence, match, mode)):
                     return True
     return False
 
 
 def claims_new_work(text) -> bool:
     """Promises of new options or project work require a successful write."""
-    return _claims(text, _NEW_WORK_CLAIMS)
+    return _claims(text, _NEW_WORK_CLAIMS, _NEW_WORK_MODES)
 
 
 def claims_state(text) -> bool:
     """Descriptions of existing work may be backed by a project or board read."""
-    return _claims(text, _STATE_CLAIMS)
+    return _claims(text, _STATE_CLAIMS, _STATE_MODES)
 
 
 def claims_work(text) -> bool:

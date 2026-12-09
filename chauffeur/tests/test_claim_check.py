@@ -48,7 +48,13 @@ class ClaimTests(unittest.TestCase):
                      "I'll start a board and let you know when options come in.",
                      "I've started a restaurant board, and I'll ping you when it's ready.",
                      "I've started a board for restaurants and I'll let you know once it fills in.",
-                     "I'm starting a board now and options will show up when the search finishes."):
+                     "I'm starting a board now and options will show up when the search finishes.",
+                     'Restaurant options are coming when the search finishes.',
+                     'Options are on the way once the search wraps up.',
+                     'Your board will be ready when the search finishes.',
+                     "They'll be on the board when the search is done.",
+                     'Ideas coming up once I finish searching.',
+                     "I'll put them on a board when I'm done searching."):
             with self.subTest(text=text):
                 self.assertTrue(claims_work(text))
                 self.assertTrue(needs_retry(text, {}))
@@ -92,6 +98,17 @@ class ClaimTests(unittest.TestCase):
                      "When you're ready, I'll start a board.",
                      "I'll start a project whenever you're ready.",
                      'I would add them to a board.',
+                     "If you want, I'll set up a board.",
+                     "If you'd like, I'll set up a restaurant project.",
+                     "I'll set up a board once you confirm.",
+                     "I'll set up a project whenever you're ready.",
+                     "Say the word and I'll set up a board.",
+                     "When you're ready, we'll set up a project.",
+                     'The project will be started once you confirm.',
+                     "I'll start a board for the restaurants when you're ready.",
+                     "I'll start a project for your trip once you confirm.",
+                     "I'll create a board for date night if you'd like.",
+                     "I'll put them on a board if you'd like.",
                      'I can put them on a board.',
                      'I might put them on a board.',
                      "I've started the timer. Your project needs a title.", '', None):
