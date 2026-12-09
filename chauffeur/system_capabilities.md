@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1072 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1073 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1073 (2026-12-08, browser-checked in Chromium on demo data, NOT device-verified): Argyle's card stays on screen through a follow-up listen, and a spoken reply you already saw sends no push.**
+
+Design `docs/design/argyle-card-stays.md`; plan `docs/design/argyle-card-stays-plan.md` Tasks 1-3.
+
+- **Card stays.** `app_voice.js` passes `{continuing}` as a third argument to `host.status(label, state, meta)` (and exposes `ChauffeurPhoneVoice.continuing`); it is true only for a conversation-mode follow-up listen, cleared on stop, fail and idle. On Argyle home (`pwa_home.js`) a continuing listen that starts in answer mode keeps `data-mode="answer"`: card, beat line and asked prompt stay put, and a slim strip (Listening… / Thinking…, **Cancel**, **Send**) floats above the ask field, absolutely positioned so the answer view never reflows. The compact orb shows the mic level and thinking. Cancel, no speech or an error before a transcript drop the strip and keep the card; a new transcript replaces the answer without flashing the listening view. Focusing the ask field quietly cancels the listen; swiping the card down cancels it and dismisses as before. Hold-to-talk keeps the full listening view.
+- **No push for a reply seen live.** A live voice turn's Argyle DM reply carries `shown_live_to` (the asker); the fan-out (`main._fanout_message_notifications`) sends that member no push and no HA notify and marks the reply read at post time, before the SSE event. `storage.set_last_read(..., forward_only=True)` never moves a read cursor backwards. Stopped turns, typed replies and other members are unchanged.
+- **Not covered.** Typed asks from Argyle home still push (the server cannot tell the screen is open).
+- **Tests:** `test_voice_reply_quiet.py` (12), `test_app_voice_host.py` (14), `test_pwa_home.py` (45), `test_pwa_argyle_home_live.py` (section 9: real spoken turn in Chromium, card/beat/asked positions held within 1 px at 390x844 light/dark and 360x780 light), `test_pwa_argyle.py`.
 
 **v2.499.1072 (2026-12-08, browser-checked in Chromium on demo data, NOT device-verified; one rebake per house with a railed or screened porch or an enclosed porch foundation): porch sides. A porch can be Open, Railing or Screened, with single sides left open, and an enclosed porch's skirt sits flush with its outer edges.**
 

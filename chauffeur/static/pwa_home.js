@@ -44,6 +44,7 @@
     let replyDeviceActionJson = null;
     let recordingReplySeen = false;
     let voiceRec = 0;
+    let voiceSession = 0;
     let timer = null;
     let activeSendTurn = null;
     let dmTurn = null;
@@ -52,6 +53,8 @@
     let voiceLive = false;
     let talkPending = false;
     let voiceState = 'idle';
+    let inlineListening = false;
+    let inlineHeardTranscript = false;
     let activeRestore = null;
     let activeCard = null;
     let contextCleared = false;
@@ -1192,7 +1195,7 @@
     }
 
     function cancelTalkIfListening() {
-        if (mode === 'listening' || voiceLive || talkPending) {
+        if (mode === 'listening' || inlineListening || voiceLive || talkPending) {
             cancelTalk({ quiet: true });
         }
     }
@@ -1319,11 +1322,33 @@
         }
     }
 
+    function syncInlineListen(text = null) {
+        if (!root) return;
+        const strip = q('.ah-inline-listen');
+        if (!strip) return;
+        const show = inlineListening && mode === 'answer';
+        strip.hidden = !show;
+        if (show) root.dataset.inlineListen = '1';
+        else delete root.dataset.inlineListen;
+        if (show) {
+            const statusEl = q('.ah-inline-listen-status');
+            const sendBtn = q('.ah-inline-listen-send');
+            if (statusEl && text !== null) statusEl.textContent = text;
+            if (sendBtn) sendBtn.disabled = voiceState !== 'listening';
+        }
+        scheduleScrollFades();
+        scheduleCardClip();
+    }
+
     function setMode(next) {
         if (!root) return;
         const normalized = next === 'recent' ? 'greeting' : next;
         mode = normalized;
         root.dataset.mode = normalized;
+        if (normalized !== 'answer') {
+            inlineListening = false;
+            inlineHeardTranscript = false;
+        }
         q('.ah-listen-glow').hidden = normalized !== 'listening';
         const compactWrap = q('.ah-orb-compact-wrap');
         if (compactWrap) compactWrap.hidden = normalized !== 'answer';
@@ -1337,11 +1362,14 @@
         if (normalized === 'listening') {
             syncOrbs(voiceState === 'thinking' ? 'thinking' : 'listening');
         } else if (normalized === 'answer') {
-            syncOrbs(voiceState === 'speaking' ? 'speaking'
-                : (dmTurn !== null && replyId === null ? 'thinking' : 'idle'));
+            syncOrbs(inlineListening
+                ? (voiceState === 'thinking' ? 'thinking' : 'listening')
+                : (voiceState === 'speaking' ? 'speaking'
+                    : (dmTurn === turn && replyId === null ? 'thinking' : 'idle')));
         } else {
             syncOrbs('idle');
         }
+        syncInlineListen();
         syncAboutLine();
         renderRecentStrips();
         syncOfferSuggestionLayout();
@@ -1594,6 +1622,10 @@
     function selectCatalogCard(opts) {
         retireDmTurn();
         turn++;
+        voiceSession++;
+        inlineListening = false;
+        inlineHeardTranscript = false;
+        syncInlineListen();
         clearSpeechStatus();
         if (voiceLive && window.ChauffeurPhoneVoice) window.ChauffeurPhoneVoice.stop(false);
         voiceLive = false;
@@ -1689,6 +1721,10 @@
     function selectBuiltCard(card, opts = {}) {
         retireDmTurn();
         turn++;
+        voiceSession++;
+        inlineListening = false;
+        inlineHeardTranscript = false;
+        syncInlineListen();
         clearSpeechStatus();
         if (voiceLive && window.ChauffeurPhoneVoice) window.ChauffeurPhoneVoice.stop(false);
         voiceLive = false;
@@ -1792,6 +1828,7 @@
 
     function dismissCurrentCard() {
         if (!root) return;
+        cancelTalkIfListening();
         const wasGreeting = mode === 'greeting';
         const dismissed = activeCard;
         if (dismissed) {
@@ -1819,7 +1856,7 @@
         renderRecentStrips();
     }
 
-    function setVoiceUi(name, label, { preserveAnswer = false } = {}) {
+    function setVoiceUi(name, label, { preserveAnswer = false, inline = false, silentInline = false } = {}) {
         if (!root) return;
         voiceState = name;
         root.dataset.voice = name;
@@ -1833,6 +1870,15 @@
         };
         const text = label !== undefined && name === 'error' ? label : (defaults[name] || '');
         if (name === 'starting' || name === 'listening') {
+            if (inline && mode === 'answer') {
+                inlineListening = true;
+                syncInlineListen(text);
+                syncOrbs('listening');
+                return;
+            }
+            inlineListening = false;
+            inlineHeardTranscript = false;
+            syncInlineListen();
             if (mode !== 'listening') preListenMode = mode;
             setMode('listening');
             q('.ah-wave').hidden = name !== 'listening';
@@ -1843,13 +1889,24 @@
                 q('.ah-wave').hidden = true;
                 q('.ah-listen-status').textContent = text;
                 q('.ah-listen-send').disabled = true;
+            } else if (inlineListening) {
+                syncInlineListen(text);
             }
             syncOrbs('thinking');
         } else if (name === 'speaking') {
+            inlineListening = false;
+            inlineHeardTranscript = false;
+            syncInlineListen();
             if (mode === 'listening') setMode('answer');
             syncOrbs('speaking');
         } else if (name === 'error') {
-            if (preserveAnswer) {
+            const dropInlineQuietly = silentInline || (inlineListening && !inlineHeardTranscript);
+            inlineListening = false;
+            inlineHeardTranscript = false;
+            syncInlineListen();
+            if (dropInlineQuietly) {
+                // Error during a follow-up listen before anything was heard: keep the card and drop the strip.
+            } else if (preserveAnswer) {
                 if (mode === 'listening') setMode('answer');
                 speechNote = 'Speech is unavailable.';
                 syncSpeechStatus();
@@ -1859,6 +1916,9 @@
             }
             syncOrbs('idle');
         } else if (name === 'idle' && mode === 'listening') {
+            inlineListening = false;
+            inlineHeardTranscript = false;
+            syncInlineListen();
             if (preListenMode === 'answer' && (activeCard || !q('.ah-bubble').hidden)) {
                 setMode('answer');
             } else {
@@ -1867,6 +1927,9 @@
             }
             syncOrbs('idle');
         } else if (name === 'idle') {
+            inlineListening = false;
+            inlineHeardTranscript = false;
+            syncInlineListen();
             syncOrbs('idle');
         }
     }
@@ -1916,6 +1979,10 @@
         if (!opened || !body || activeSendTurn !== null) return;
         const context = currentAskContext();
         const gen = epoch, reqTurn = ++turn;
+        voiceSession++;
+        inlineListening = false;
+        inlineHeardTranscript = false;
+        syncInlineListen();
         if (voiceLive && window.ChauffeurPhoneVoice) window.ChauffeurPhoneVoice.stop(false);
         voiceLive = false;
         talkPending = false;
@@ -2082,6 +2149,10 @@
         closeTray();
         retireDmTurn();
         voiceRec++;
+        const reqSession = ++voiceSession;
+        inlineListening = false;
+        inlineHeardTranscript = false;
+        syncInlineListen();
         clearSpeechStatus();
         talkPending = true;
         q('.ah-caption').hidden = true;
@@ -2090,7 +2161,9 @@
         const gen = epoch, reqTurn = ++turn;
         dmTurn = reqTurn;
         let answered = false;
-        const currentVoice = () => live(gen) && reqTurn === turn;
+        let recordingInline = false;
+        let recordingTranscript = false;
+        const currentVoice = () => live(gen) && reqTurn === turn && reqSession === voiceSession;
         const ch = channelId || await ensureChannel(reqTurn);
         if (!ch || !currentVoice() || !talkPending) {
             if (dmTurn === reqTurn) dmTurn = null;
@@ -2121,32 +2194,56 @@
         }
         talkPending = false;
         const host = {
-            status(label, name) {
+            status(label, name, meta) {
                 if (!currentVoice()) return;
+                const isContinuing = !!(meta?.continuing || window.ChauffeurPhoneVoice?.continuing);
                 if (name === 'idle') {
                     voiceLive = false;
                     setVoiceUi('idle');
                 } else if (name === 'error') {
                     voiceLive = false;
+                    const silentInline = (inlineListening || (recordingInline && isContinuing))
+                        && !recordingTranscript && mode === 'answer';
                     const heard = answered || recordingReplySeen;
                     // No answer in this recording: retire the DM turn so a late stream cannot bring back an older reply.
-                    if (!heard && dmTurn === reqTurn) dmTurn = null;
-                    setVoiceUi('error', label, { preserveAnswer: heard });
+                    if (!heard && !silentInline && dmTurn === reqTurn) dmTurn = null;
+                    setVoiceUi('error', label, { preserveAnswer: heard, silentInline });
                 } else {
                     if (name === 'starting') {
-                        voiceRec++;
+                        const stayInline = isContinuing && mode === 'answer';
+                        recordingInline = stayInline;
+                        recordingTranscript = false;
+                        inlineHeardTranscript = false;
+                        if (!stayInline) voiceRec++;
                         answered = false;
                         recordingReplySeen = false;
                         clearSpeechStatus();
                         q('.ah-caption').hidden = true;
                         q('.ah-caption').textContent = '';
+                        voiceLive = true;
+                        setVoiceUi(name, label, { inline: stayInline });
+                        return;
                     }
                     voiceLive = true;
-                    setVoiceUi(name, label);
+                    setVoiceUi(name, label, { inline: recordingInline && !recordingTranscript });
                 }
             },
             transcript(text) {
                 if (!currentVoice()) return;
+                const wasInline = inlineListening || recordingInline;
+                recordingTranscript = true;
+                if (wasInline) {
+                    inlineHeardTranscript = true;
+                    voiceRec++;
+                    answered = false;
+                    recordingReplySeen = false;
+                    clearAnswerArea();
+                    setMode('answer');
+                    q('.ah-beat').hidden = false;
+                    q('.ah-beat-label').textContent = 'Argyle';
+                    q('.ah-beat-text').textContent = 'Thinking…';
+                    syncOrbs('thinking');
+                }
                 q('.ah-caption').textContent = text;
                 q('.ah-caption').hidden = !text;
                 setAskedPrompt(text);
@@ -2155,6 +2252,10 @@
             reply(text) {
                 if (!currentVoice()) return;
                 answered = true;
+                recordingInline = false;
+                inlineListening = false;
+                inlineHeardTranscript = false;
+                syncInlineListen();
                 showBubbleAnswer({ prompt: q('.ah-caption').textContent || '', kicker: 'Argyle', body: text, showOpenLink: true });
                 pull({ voiceReply: true });
             },
@@ -2183,15 +2284,24 @@
 
     function cancelTalk({ quiet = false } = {}) {
         if (!opened) return;
+        const wasInline = inlineListening;
+        const heard = inlineHeardTranscript;
+        inlineListening = false;
+        inlineHeardTranscript = false;
+        syncInlineListen();
         talkPending = false;
         voiceLive = false;
-        retireDmTurn();
-        turn++;
+        voiceSession++;
+        if (!wasInline || heard) {
+            retireDmTurn();
+            turn++;
+        }
         clearSpeechStatus();
         window.ChauffeurPhoneVoice?.stop?.(false);
         if (quiet) {
             voiceState = 'idle';
             if (root) root.dataset.voice = 'idle';
+            syncOrbs('idle');
             return;
         }
         setVoiceUi('idle');
@@ -2199,7 +2309,7 @@
 
     function focusInput() {
         if (!opened || !root) return;
-        if (mode === 'listening') cancelTalk();
+        if (mode === 'listening' || inlineListening) cancelTalk();
         q('.ah-input').focus();
     }
 
@@ -2297,6 +2407,13 @@
             + '<button type="button" class="ah-listen-btn ah-listen-cancel">Cancel</button>'
             + '<button type="button" class="ah-listen-btn ah-listen-send">Send now</button>'
             + '</div>'
+            + '<div class="ah-inline-listen" role="region" aria-label="Listening" hidden>'
+            + '<span class="ah-inline-listen-status" role="status" aria-live="polite">Listening…</span>'
+            + '<div class="ah-inline-listen-btns">'
+            + '<button type="button" class="ah-listen-btn ah-inline-listen-cancel">Cancel</button>'
+            + '<button type="button" class="ah-listen-btn ah-inline-listen-send">Send</button>'
+            + '</div>'
+            + '</div>'
             + '<div class="ah-about" hidden><span class="ah-about-text"></span></div>'
             + '<div class="ah-dock">'
             + '<form class="ah-composer">'
@@ -2352,6 +2469,7 @@
         const trayEl = q('.ah-tray');
         inputEl.addEventListener('focus', () => {
             if (blurTimer !== null) { clearTimeout(blurTimer); blurTimer = null; }
+            if (inlineListening) cancelTalk({ quiet: true });
             inputFocused = true;
             bindVisualViewport();
             syncTray();
@@ -2412,7 +2530,7 @@
 
         q('.ah-mic-btn').addEventListener('click', () => {
             if (voiceState === 'listening') finishTalk();
-            else {
+            else if (!inlineListening) {
                 window.ChauffeurPhoneVoice?.unlockAudio?.();
                 startTalk();
             }
@@ -2420,6 +2538,8 @@
 
         q('.ah-listen-cancel').addEventListener('click', () => cancelTalk());
         q('.ah-listen-send').addEventListener('click', finishTalk);
+        q('.ah-inline-listen-cancel').addEventListener('click', () => cancelTalk());
+        q('.ah-inline-listen-send').addEventListener('click', finishTalk);
         q('.ah-fullapp-btn').addEventListener('click', () => openFullApp());
         q('.ah-card-dismiss').addEventListener('click', dismissCurrentCard);
         q('.ah-about-clear').addEventListener('click', () => {
@@ -2667,6 +2787,10 @@
         voiceLive = false;
         talkPending = false;
         voiceState = 'idle';
+        voiceSession++;
+        inlineListening = false;
+        inlineHeardTranscript = false;
+        syncInlineListen();
 
         document.documentElement.dataset.pwaHome = '1';
         const bar = document.getElementById('pwa-tab-bar');
@@ -2706,6 +2830,10 @@
         closeTray();
         setAskedPrompt('');
         talkPending = false;
+        voiceSession++;
+        inlineListening = false;
+        inlineHeardTranscript = false;
+        syncInlineListen();
         if (voiceLive) window.ChauffeurPhoneVoice?.stop?.(false);
         voiceLive = false;
         voiceState = 'idle';

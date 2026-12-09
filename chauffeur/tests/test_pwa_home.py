@@ -2929,6 +2929,198 @@ const RUN = {
     const secondBack = snap();
     return { sheetOpened, afterDiscuss, firstBack, secondBack, errors: ctx.errors };
   },
+  async continuation_keeps_card_on_screen() {
+    const setupCardReply = async () => {
+      const env = fresh();
+      const { w, ctx } = env;
+      const orbStates = [];
+      w.ArgyleOrb = {
+        glyph: () => '<svg class="orb-svg"></svg>',
+        attach() {},
+        setState(el, state, level) {
+          if (el && el.classList && el.classList.contains('ah-orb-compact')) {
+            orbStates.push({ state, level: level === undefined ? null : level });
+          }
+        },
+      };
+      w.PwaCards.register('lists', {
+        mount(el) {
+          ctx.mounts.push('lists');
+          const d = w.document.createElement('div');
+          d.className = 'stub-lists-card';
+          d.textContent = 'Groceries list';
+          el.append(d);
+          return () => { ctx.restores.push('lists'); d.remove(); };
+        },
+      });
+      w.PwaHome.open();
+      await flush();
+      w.document.querySelector('#pwa-home .ah-mic-btn').click();
+      await flush();
+      ctx.host.transcript('Show groceries');
+      ctx.messages = [
+        { id: 'u1', sender_member_id: 'parent', body: 'Show groceries' },
+        { id: 'a1', sender_member_id: 'argyle', body: 'Here is your shopping list.',
+          card: { kind: 'app_card', card: 'lists', params: {}, title: 'Lists' } },
+      ];
+      ctx.host.reply('Here is your shopping list.');
+      await flush();
+      ctx.host.status('Speaking…', 'speaking', { continuing: false });
+      await flush();
+      return { w, ctx, orbStates };
+    };
+
+    const snap = w => {
+      const home = w.document.getElementById('pwa-home');
+      const strip = w.document.querySelector('#pwa-home .ah-inline-listen');
+      const status = w.document.querySelector('#pwa-home .ah-inline-listen-status');
+      const send = w.document.querySelector('#pwa-home .ah-inline-listen-send');
+      const cancel = w.document.querySelector('#pwa-home .ah-inline-listen-cancel');
+      return {
+        mode: home.dataset.mode,
+        answerHidden: w.document.querySelector('#pwa-home .ah-view-answer').hidden,
+        listenHidden: w.document.querySelector('#pwa-home .ah-view-listening').hidden,
+        hostHidden: w.document.querySelector('#pwa-home .ah-card-host').hidden,
+        hostText: w.document.querySelector('#pwa-home .ah-card-host')?.textContent?.trim() || '',
+        beatText: w.document.querySelector('#pwa-home .ah-beat-text')?.textContent?.trim() || '',
+        askedText: w.document.querySelector('#pwa-home .ah-asked-faint')?.textContent?.trim() || '',
+        askedHidden: w.document.querySelector('#pwa-home .ah-asked-faint').hidden,
+        bubbleHidden: w.document.querySelector('#pwa-home .ah-bubble').hidden,
+        bubbleBody: w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '',
+        speechHidden: w.document.querySelector('#pwa-home .ah-speech-status').hidden,
+        stripPresent: !!strip,
+        stripHidden: strip ? strip.hidden : true,
+        stripStatus: status ? status.textContent.trim() : '',
+        sendDisabled: send ? !!send.disabled : null,
+        sendHasBtnClass: send ? send.classList.contains('ah-listen-btn') : false,
+        cancelHasBtnClass: cancel ? cancel.classList.contains('ah-listen-btn') : false,
+      };
+    };
+
+    // 1. Continuation keeps card + strip + orb level + Send -> Thinking + Cancel keeps card
+    const a = await setupCardReply();
+    a.ctx.host.status('', 'idle', { continuing: false });
+    a.ctx.host.status('Starting microphone…', 'starting', { continuing: true });
+    const onStarting = snap(a.w);
+    a.ctx.host.status('Listening — press Done when you finish.', 'listening', { continuing: true });
+    a.ctx.host.level(0.62);
+    const onListening = snap(a.w);
+    const listeningOrb = a.orbStates.slice(-1)[0] || null;
+    a.w.document.querySelector('#pwa-home .ah-inline-listen-send')?.click();
+    a.ctx.host.status('Recognizing speech…', 'thinking', { continuing: true });
+    const onThinking = snap(a.w);
+    const thinkingOrb = a.orbStates.slice(-1)[0] || null;
+    const donesAfterSend = a.ctx.dones;
+    a.w.document.querySelector('#pwa-home .ah-inline-listen-cancel')?.click();
+    await flush();
+    const afterCancel = snap(a.w);
+    const cancelOrb = a.orbStates.slice(-1)[0] || null;
+    const stopsAfterCancel = a.ctx.stops.length;
+    await a.w.PwaHome.onStream('dm_argyle');
+    await flush();
+    const afterCancelStream = snap(a.w);
+
+    // 2. No-speech idle keeps card and hides strip
+    const b = await setupCardReply();
+    b.ctx.host.status('', 'idle', { continuing: false });
+    b.ctx.host.status('Starting microphone…', 'starting', { continuing: true });
+    b.ctx.host.status('Listening…', 'listening', { continuing: true });
+    b.ctx.host.status('', 'idle', { continuing: true });
+    await flush();
+    const afterNoSpeech = snap(b.w);
+    const noSpeechOrb = b.orbStates.slice(-1)[0] || null;
+
+    // 3. Error before anything was heard hides strip and keeps card (no error bubble / speech note)
+    const c = await setupCardReply();
+    c.ctx.host.status('', 'idle', { continuing: false });
+    c.ctx.host.status('Starting microphone…', 'starting', { continuing: true });
+    c.ctx.host.status('Listening…', 'listening', { continuing: true });
+    c.ctx.host.status('Microphone unavailable.', 'error', { continuing: true });
+    await flush();
+    const afterSilentError = snap(c.w);
+    const errorOrb = c.orbStates.slice(-1)[0] || null;
+
+    // 4. New transcript replaces the answer without flashing full listening view
+    const d = await setupCardReply();
+    const modesSeen = [];
+    const mo = new d.w.MutationObserver(() => {
+      modesSeen.push(d.w.document.getElementById('pwa-home').dataset.mode);
+    });
+    mo.observe(d.w.document.getElementById('pwa-home'), { attributes: true, attributeFilter: ['data-mode'] });
+    d.ctx.host.status('', 'idle', { continuing: false });
+    d.ctx.host.status('Starting microphone…', 'starting', { continuing: true });
+    d.ctx.host.status('Listening…', 'listening', { continuing: true });
+    d.ctx.host.status('Recognizing speech…', 'thinking', { continuing: true });
+    d.ctx.host.transcript('What is for dinner?');
+    d.ctx.host.status('Thinking…', 'thinking', { continuing: true });
+    const afterTranscript = snap(d.w);
+    d.ctx.messages = d.ctx.messages.concat([
+      { id: 'u2', sender_member_id: 'parent', body: 'What is for dinner?' },
+      { id: 'a2', sender_member_id: 'argyle', body: 'Tacos are on the menu tonight.' },
+    ]);
+    d.ctx.host.reply('Tacos are on the menu tonight.');
+    await flush();
+    const afterSecondReply = snap(d.w);
+    mo.disconnect();
+
+    // 5. Hold start on compact orb still sets data-mode="listening" (full listening view)
+    const e = await setupCardReply();
+    e.ctx.host.status('', 'idle', { continuing: false });
+    const compactOrb = e.w.document.querySelector('#pwa-home .ah-orb-compact');
+    const pd = new e.w.Event('pointerdown', { bubbles: true });
+    Object.assign(pd, { pointerId: 9, isPrimary: true, button: 0 });
+    compactOrb.dispatchEvent(pd);
+    await flush(420);
+    const duringHold = snap(e.w);
+    const pu = new e.w.Event('pointerup', { bubbles: true });
+    Object.assign(pu, { pointerId: 9, isPrimary: true, button: 0 });
+    compactOrb.dispatchEvent(pu);
+
+    // 6. Swipe-down dismiss while inline strip shows cancels the talk, hides strip, returns to bare greeting
+    const f = await setupCardReply();
+    f.ctx.host.status('', 'idle', { continuing: false });
+    f.ctx.host.status('Starting microphone…', 'starting', { continuing: true });
+    f.ctx.host.status('Listening…', 'listening', { continuing: true });
+    const hostEl = f.w.document.querySelector('#pwa-home .ah-card-host');
+    const mkTouch = (type, x, y) => {
+      const ev = new f.w.Event(type, { bubbles: true, cancelable: true });
+      const pt = [{ identifier: 0, target: hostEl, clientX: x, clientY: y }];
+      const list = type === 'touchend' ? [] : pt.slice();
+      Object.defineProperty(ev, 'touches', { value: list });
+      Object.defineProperty(ev, 'changedTouches', { value: pt });
+      hostEl.dispatchEvent(ev);
+    };
+    mkTouch('touchstart', 180, 260);
+    mkTouch('touchend', 182, 380);
+    await flush();
+    const afterSwipeDismiss = {
+      mode: f.w.document.getElementById('pwa-home').dataset.mode,
+      stripHidden: f.w.document.querySelector('#pwa-home .ah-inline-listen').hidden,
+      stops: f.ctx.stops.length,
+      greetingLine: f.w.document.querySelector('#pwa-home .ah-greeting-line').textContent.trim(),
+    };
+
+    // 7. stop() then fail() race during continuation still keeps the card
+    const g = await setupCardReply();
+    g.ctx.host.status('', 'idle', { continuing: false });
+    g.ctx.host.status('Starting microphone…', 'starting', { continuing: true });
+    g.ctx.host.status('', 'idle', { continuing: true });
+    g.ctx.host.status('Microphone interrupted. Tap to resume.', 'error', { continuing: true });
+    await flush();
+    const afterStopThenFail = snap(g.w);
+
+    return {
+      onStarting, onListening, listeningOrb, onThinking, thinkingOrb, donesAfterSend,
+      afterCancel, cancelOrb, stopsAfterCancel, afterCancelStream, restoresA: a.ctx.restores.slice(),
+      afterNoSpeech, noSpeechOrb, restoresB: b.ctx.restores.slice(),
+      afterSilentError, errorOrb, restoresC: c.ctx.restores.slice(),
+      afterTranscript, afterSecondReply, modesSeen,
+      duringHold,
+      afterSwipeDismiss,
+      afterStopThenFail,
+      errors: [].concat(a.ctx.errors, b.ctx.errors, c.ctx.errors, d.ctx.errors, e.ctx.errors, f.ctx.errors, g.ctx.errors),
+    };
+  },
 };
 
 (async () => {
@@ -2988,6 +3180,7 @@ CASES = [
     'clipped_card_keyboard_expand_button_and_focus_return',
     'greeting_why_reachable_in_sheet_even_when_unclipped',
     'sheet_then_destination_back_matches_surface',
+    'continuation_keeps_card_on_screen',
 ]
 
 _RESULT = {}
@@ -3823,6 +4016,69 @@ def scenario_sheet_then_destination_back_matches_surface():
     check(r['secondBack']['homeOpen'] is True and r['secondBack']['home'] is True
           and r['secondBack']['sheetMarker'] is False and r['secondBack']['sheetOpen'] is False,
           f"second Back did not return to Argyle home: {r['secondBack']}")
+
+
+def scenario_continuation_keeps_card_on_screen():
+    r = _case('continuation_keeps_card_on_screen')
+    if r is None:
+        return
+    st = r['onStarting']
+    check(st['mode'] == 'answer' and st['answerHidden'] is False and st['listenHidden'] is True
+          and st['hostHidden'] is False and 'Groceries list' in st['hostText']
+          and st['stripPresent'] is True and st['stripHidden'] is False and st['sendDisabled'] is True,
+          f"continuation starting broke answer/strip state: {st}")
+    ls = r['onListening']
+    check(ls['mode'] == 'answer' and ls['answerHidden'] is False and ls['listenHidden'] is True
+          and ls['hostHidden'] is False and 'Groceries list' in ls['hostText']
+          and ls['beatText'] == 'Here is your shopping list.' and ls['askedText'] == 'Show groceries'
+          and ls['stripHidden'] is False and ls['stripStatus'] == 'Listening…'
+          and ls['sendDisabled'] is False and ls['sendHasBtnClass'] and ls['cancelHasBtnClass'],
+          f"continuation listening did not keep card + strip: {ls}")
+    check(r['listeningOrb'] == {'state': 'listening', 'level': 0.62},
+          f"compact orb did not receive listening level: {r['listeningOrb']}")
+    th = r['onThinking']
+    check(th['mode'] == 'answer' and th['hostHidden'] is False and 'Groceries list' in th['hostText']
+          and th['stripHidden'] is False and th['stripStatus'] == 'Thinking…' and th['sendDisabled'] is True
+          and r['donesAfterSend'] == 1 and r['thinkingOrb']['state'] == 'thinking',
+          f"inline Send/Thinking state wrong: {th}, dones={r['donesAfterSend']}, orb={r['thinkingOrb']}")
+    ac = r['afterCancel']
+    check(ac['mode'] == 'answer' and ac['hostHidden'] is False and 'Groceries list' in ac['hostText']
+          and ac['beatText'] == 'Here is your shopping list.' and ac['askedText'] == 'Show groceries'
+          and ac['stripHidden'] is True and r['stopsAfterCancel'] >= 1
+          and r['cancelOrb']['state'] == 'idle' and r['restoresA'] == [],
+          f"Cancel did not keep card and hide strip: {ac}, orb={r['cancelOrb']}, restores={r['restoresA']}")
+    acs = r['afterCancelStream']
+    check(acs['mode'] == 'answer' and acs['hostHidden'] is False and 'Groceries list' in acs['hostText'],
+          f"stream after Cancel blanked the card: {acs}")
+    ns = r['afterNoSpeech']
+    check(ns['mode'] == 'answer' and ns['hostHidden'] is False and 'Groceries list' in ns['hostText']
+          and ns['stripHidden'] is True and r['noSpeechOrb']['state'] == 'idle' and r['restoresB'] == [],
+          f"no-speech idle did not keep card: {ns}, orb={r['noSpeechOrb']}, restores={r['restoresB']}")
+    se = r['afterSilentError']
+    check(se['mode'] == 'answer' and se['hostHidden'] is False and 'Groceries list' in se['hostText']
+          and se['stripHidden'] is True and se['bubbleHidden'] is True and se['speechHidden'] is True
+          and r['errorOrb']['state'] == 'idle' and r['restoresC'] == [],
+          f"silent continuation error did not keep card: {se}, orb={r['errorOrb']}, restores={r['restoresC']}")
+    tr = r['afterTranscript']
+    check(tr['mode'] == 'answer' and tr['askedText'] == 'What is for dinner?'
+          and tr['beatText'] == 'Thinking…' and 'listening' not in r['modesSeen'],
+          f"new transcript flashed listening or did not enter Thinking: {tr}, modes={r['modesSeen']}")
+    sr = r['afterSecondReply']
+    check(sr['mode'] == 'answer' and sr['stripHidden'] is True
+          and sr['bubbleHidden'] is False and sr['bubbleBody'] == 'Tacos are on the menu tonight.'
+          and sr['askedText'] == 'What is for dinner?',
+          f"second reply did not replace card cleanly: {sr}")
+    dh = r['duringHold']
+    check(dh['mode'] == 'listening' and dh['listenHidden'] is False and dh['stripHidden'] is True,
+          f"hold-to-talk did not keep full listening view: {dh}")
+    sd = r['afterSwipeDismiss']
+    check(sd['mode'] == 'greeting' and sd['stripHidden'] is True and sd['stops'] >= 1
+          and sd['greetingLine'] == 'Ask anything.',
+          f"swipe-down dismiss during inline strip failed: {sd}")
+    sf = r['afterStopThenFail']
+    check(sf['mode'] == 'answer' and sf['hostHidden'] is False and 'Groceries list' in sf['hostText']
+          and sf['stripHidden'] is True and sf['bubbleHidden'] is True and sf['speechHidden'] is True,
+          f"stop-then-fail continuation error did not keep card: {sf}")
 
 
 if __name__ == '__main__':
