@@ -14,7 +14,8 @@ sys.path.insert(0, os.path.join(CHAUFFEUR, 'tools'))
 import house_capture as C  # noqa: E402
 
 ALL = ['overview', 'pool-house', 'patio-join-outside', 'patio-join-under',
-       'front-porch-roofs', 'garage-valley', 'office-wall']
+       'front-porch-roofs', 'garage-valley', 'office-wall', 'front-bay', 'dormer-outside',
+       'upper-ceiling-east', 'upper-ceiling-north', 'upper-ceiling-hall']
 
 
 def check(cond, msg):
