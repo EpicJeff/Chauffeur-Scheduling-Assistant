@@ -8583,7 +8583,21 @@ def handle_get_current_state(args: dict) -> dict:
         date_str = datetime.datetime.now().strftime('%Y-%m-%d')
         
     import main
-    res = main.refresh_schedule_logic(date_str, date_str, force_refresh=False)
+    from services.argyle_check import active
+    # get_current_state is mission-read classified, but its normal handler
+    # solves/refreshes a missing date. Checks must use the existing snapshot.
+    if active.get() is not None:
+        res = storage.get_cached_schedule()
+        if not any(e.get('start_date') == date_str for e in res.get('events', [])):
+            # Daily rows also prove coverage for days with no events. Do not
+            # infer coverage from neighbouring dates in the combined snapshot.
+            daily = storage.get_cached_daily_schedule(date_str)
+            if not daily or 'schedule' not in daily:
+                return {'status': 'error', 'message':
+                        f'Not run in check mode: get_current_state for {date_str} needs a solve.'}
+            res = daily['schedule']
+    else:
+        res = main.refresh_schedule_logic(date_str, date_str, force_refresh=False)
     
     clean_events = []
     if "events" in res:
@@ -11031,6 +11045,24 @@ for _tool in get_available_tools():
 
 
 def execute_tool(name: str, args: dict, actor=None, focus_key=None, mission_id=None) -> dict:
+    from services.argyle_check import active, CHECK_TOOLS
+    recorder = active.get()
+    if recorder is not None:
+        if name not in CHECK_TOOLS:
+            return recorder.skip(name, args)
+        from copy import deepcopy
+        recorded_args = deepcopy(args)
+        try:
+            result = _execute_tool(name, args, actor=actor, focus_key=focus_key, mission_id=mission_id)
+        except BaseException:
+            recorder.record(name, recorded_args, True, {'status': 'error'})
+            raise
+        recorder.record(name, recorded_args, True, result)
+        return result
+    return _execute_tool(name, args, actor=actor, focus_key=focus_key, mission_id=mission_id)
+
+
+def _execute_tool(name: str, args: dict, actor=None, focus_key=None, mission_id=None) -> dict:
     from services import budget_guard, deletion, twin_cost
     handler = TOOL_HANDLERS.get(name)
     if not handler:

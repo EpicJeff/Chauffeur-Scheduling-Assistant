@@ -20951,6 +20951,51 @@ def _mentions_argyle(body: str) -> bool:
     return bool(body) and bool(_ARGYLE_MENTION.search(body))
 
 
+def _argyle_dm_arguments(channel, sender, *, personal_dm, history=None, screen_context=None,
+                         proven=False, device_id=None, at_panel=False):
+    """Shared argument construction for a DM worker and a no-history check."""
+    return dict(source='family', acting_member=sender,
+                style_member=sender if personal_dm else None,
+                proven=proven, device_id=device_id, at_panel=at_panel,
+                **({'history': history} if history is not None else {}),
+                **({'screen_context': screen_context} if screen_context is not None else {}),
+                focus_key=f"channel:{channel['id']}" if (channel or {}).get('id') else None)
+
+
+def _argyle_reply(result, *, personal_dm, failed=False):
+    if failed:
+        return "Sorry — I hit an error handling that.", None
+    body = (result or {}).get('message') or "Sorry — I couldn't work that out."
+    card = (result or {}).get('card')
+    if card and not personal_dm and 'offer' in card:
+        card = {key: value for key, value in card.items() if key != 'offer'}
+    return body, card
+
+
+def _argyle_query(body):
+    return (_ARGYLE_MENTION.sub('', body).strip() or
+            "The user mentioned you in the family chat without asking anything. "
+            "Greet them briefly by name and ask how you can help.")
+
+
+@app.post('/api/argyle/check')
+async def argyle_check(request: Request):
+    from services import auth
+    from services.argyle_check import run_check
+    from starlette.concurrency import run_in_threadpool
+    actor = auth.acting_member(request.headers, request.query_params).get('member')
+    if not actor or actor.get('role') != 'parent':
+        raise HTTPException(status_code=403, detail='A parent sign-in is required')
+    try:
+        payload = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail='Ask must be a non-empty string up to 2000 characters')
+    ask = payload.get('ask') if isinstance(payload, dict) else None
+    if not isinstance(ask, str) or not ask.strip() or len(ask) > 2000:
+        raise HTTPException(status_code=400, detail='Ask must be a non-empty string up to 2000 characters')
+    return await run_in_threadpool(run_check, ask, actor)
+
+
 def _run_argyle_mention(channel: dict, sender: dict, body: str, message_id: str = None,
                         proven: bool = False, device_id: str = None, at_panel: bool = False):
     """Background worker: a chat message @mentioned Argyle (or landed in an
@@ -20964,10 +21009,7 @@ def _run_argyle_mention(channel: dict, sender: dict, body: str, message_id: str 
     phone_turn = app_voice.current.get()
     if phone_turn is not None:
         message_id = phone_turn.message_id
-    query = _ARGYLE_MENTION.sub('', body).strip()
-    if not query:
-        query = ("The user mentioned you in the family chat without asking anything. "
-                 "Greet them briefly by name and ask how you can help.")
+    query = _argyle_query(body)
     card = None
     res = {}
     try:
@@ -21004,16 +21046,10 @@ def _run_argyle_mention(channel: dict, sender: dict, body: str, message_id: str 
         screen_context = (stored or {}).get('context')
         if not isinstance(screen_context, dict) or screen_context.get('kind') not in ('card', 'built_card'):
             screen_context = None
-        res = process_agent_request(query, source="family", acting_member=sender,
-                                    style_member=sender if personal_dm else None,
-                                    proven=proven, device_id=device_id, at_panel=at_panel,
-                                    **({'history': history} if history is not None else {}),
-                                    **({'screen_context': screen_context} if screen_context is not None else {}),
-                                    focus_key=f"channel:{channel.get('id')}" if channel.get('id') else None)
-        reply = (res or {}).get("message") or "Sorry — I couldn't work that out."
-        card = res.get("card")
-        if card and not personal_dm and 'offer' in card:
-            card = {key: value for key, value in card.items() if key != 'offer'}
+        res = process_agent_request(query, **_argyle_dm_arguments(
+            channel, sender, personal_dm=personal_dm, proven=proven,
+            device_id=device_id, at_panel=at_panel, history=history, screen_context=screen_context))
+        reply, card = _argyle_reply(res, personal_dm=personal_dm)
         if res.get("schedule_dirty"):
             trigger_background_refresh()
     except app_voice.Stopped as e:
@@ -21021,7 +21057,7 @@ def _run_argyle_mention(channel: dict, sender: dict, body: str, message_id: str 
         res = {'status': 'stopped', 'message': reply}
     except Exception as e:
         logger.error(f"Argyle mention handling failed: {e}")
-        reply = "Sorry — I hit an error handling that."
+        reply, _ = _argyle_reply({}, personal_dm=True, failed=True)
         res = {'status': 'error', 'message': reply}
     # Bind any proposed action to this channel so its Approve/Dismiss follow-up
     # posts back here.

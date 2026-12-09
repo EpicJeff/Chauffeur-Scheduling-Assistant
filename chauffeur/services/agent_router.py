@@ -261,6 +261,8 @@ def process_agent_request(user_prompt: str, context: Optional[Dict] = None, hist
     them at dispatch and never shown to the model as a parameter.
     """
     from services import access, argyle_style, usage_log
+    from services.argyle_check import active as check_active, CHECK_TOOLS
+    check_recorder = check_active.get()
     if not propose_only:
         channel = ('voice' if source == 'voice' else 'panel' if at_panel else
                    'dm' if source == 'family' else 'chat' if source in ('pwa', 'admin') else
@@ -926,6 +928,11 @@ sending or claiming, and never pass from_member/member_name for them.
                     and not executed_results[sig].get('error')
                     and executed_results[sig].get('status', 'success') == 'success'
                     for call in tool_calls):
+                if check_recorder is not None:
+                    for call in tool_calls:
+                        args = call.get('arguments', {})
+                        sig = f"{call.get('name')}:{json.dumps(args, sort_keys=True, default=str)}"
+                        check_recorder.record(call.get('name'), args, False, executed_results[sig])
                 agent_message = llm_response['message']
                 agent_spoken = llm_response.get('spoken')
                 spoken_for = agent_message
@@ -953,6 +960,9 @@ sending or claiming, and never pass from_member/member_name for them.
             for tool_call in tool_calls:
                 func_name = tool_call.get("name")
                 args = tool_call.get("arguments", {})
+                if check_recorder is not None:
+                    from copy import deepcopy
+                    check_args = deepcopy(args)
                 phone_turn = phone_voice.get()
                 from services.voice_private import current as satellite_voice
                 satellite_turn = satellite_voice.get() if voice_actor else None
@@ -973,6 +983,13 @@ sending or claiming, and never pass from_member/member_name for them.
                     # The model repeated an identical call instead of concluding —
                     # reuse the result rather than executing (and mutating) twice.
                     res = executed_results[sig]
+                    if check_recorder is not None:
+                        # Trace repeated model calls even when the DM reuses
+                        # their result without running a second handler.
+                        if func_name not in CHECK_TOOLS:
+                            check_recorder.skip(func_name, check_args)
+                        else:
+                            check_recorder.record(func_name, check_args, False, res)
                     logger.info(f"[agent-timing] tool {func_name} repeated verbatim — reused previous result")
                     agent_scratchpad += f"\nTool Result (already executed, NOT re-run — do not call again): {json.dumps(res)}\n"
                     if not _is_terminal_success(func_name, res):
@@ -1001,11 +1018,12 @@ sending or claiming, and never pass from_member/member_name for them.
                     from services import argyle_gaps as _gaps
                     args = {**{k: v for k, v in (args or {}).items() if k not in ('asked', 'prior', 'source')},
                             'asked': asked, 'prior': _gaps.prior_tail(history), 'source': source}
-                res = {"error": f"Unknown tool: {func_name}"}
+                not_dispatched = res = {"error": f"Unknown tool: {func_name}"}
                 tool_start = _time.time()
                 from services.agent_tools_v2 import _calendar_viewer, calendar_viewer
                 calendar_token = _calendar_viewer.set(calendar_viewer(
                     acting_member, focus_key, spoken=source == 'voice' or phone_turn is not None))
+                recorded_before = len(check_recorder.tools) if check_recorder is not None else 0
 
                 try:
                     if source == 'voice':
@@ -1016,7 +1034,11 @@ sending or claiming, and never pass from_member/member_name for them.
                             args = scope_to_speaker(func_name, args, asked, _lens.get('name'),
                                                     [m.get('name') for m in _st.get_all_members()
                                                      if not m.get('system') and m.get('id') != _lens.get('id')])
-                    if source == 'voice' and (voice_actor is None or func_name in MUTATIONS
+                    if check_recorder is not None and func_name not in CHECK_TOOLS:
+                        # Most DM tools dispatch directly below, not through the
+                        # registry. Deny before any of those handlers can run.
+                        res = check_recorder.skip(func_name, check_args)
+                    elif source == 'voice' and (voice_actor is None or func_name in MUTATIONS
                             or func_name in ('send_family_message', 'send_direct_message', 'prepare_voice_approval')):
                         res = dispatch(func_name, args, voice_context, focus_key)
                         if res.get('schedule_dirty'): schedule_dirty = True
@@ -1816,7 +1838,7 @@ sending or claiming, and never pass from_member/member_name for them.
                         if res.get("message"): agent_message = res["message"]
                     elif func_name == 'open_on_phone':
                         if source == 'voice' or at_panel or not _may_show_card(acting_member):
-                            res = {'status': 'error', 'message': 'Ask me from your phone to open it.'}
+                            not_dispatched = res = {'status': 'error', 'message': 'Ask me from your phone to open it.'}
                         else:
                             from services.agent_tools_v2 import handle_open_on_phone
                             res = handle_open_on_phone(args, actor=acting_member,
@@ -1867,6 +1889,8 @@ sending or claiming, and never pass from_member/member_name for them.
                     res = {"error": str(e)}
                 finally:
                     _calendar_viewer.reset(calendar_token)
+                    if check_recorder is not None and len(check_recorder.tools) == recorded_before:
+                        check_recorder.record(func_name, check_args, res is not not_dispatched, res)
 
                 tool_status = res.get("status", "ok") if isinstance(res, dict) else "?"
                 if isinstance(res, dict) and res.get('device_action'):
@@ -1996,7 +2020,7 @@ sending or claiming, and never pass from_member/member_name for them.
             outcome = 'error'
         logger.info('[agent-escalate] outcome=%s', outcome)
 
-    if held_gaps:
+    if held_gaps and check_recorder is None:
         from services import argyle_gaps as _gaps
         reports = held_gaps
         if escalated and any(_gap_kind(gap.get('kind')) == 'cannot' for gap in held_gaps):
@@ -2005,7 +2029,7 @@ sending or claiming, and never pass from_member/member_name for them.
                              if _gap_kind(gap.get('kind')) == 'cannot'), held_gaps[-1])]
         for gap in reports:
             _gaps.report(**gap)
-    if completed:
+    if completed and check_recorder is None:
         # WHERE ARGYLE FELL SHORT. 2026-10-29: a tool error vanished into the reply, an unknown
         # tool was a dict nobody stored, a turn with no answer left no trace. The router's own
         # view of the turn is recorded (services/argyle_gaps.py); it never changes the reply.

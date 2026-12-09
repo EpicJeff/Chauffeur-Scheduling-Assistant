@@ -1,0 +1,78 @@
+"""A personal Argyle DM turn with household actions disabled, and no post."""
+from contextvars import ContextVar
+from copy import deepcopy
+from dataclasses import dataclass, field
+import time
+import uuid
+
+active = ContextVar('argyle_check', default=None)
+
+from services import agent_tools_v2, missions
+
+
+# These three deliberately have no mission registry entry (REGISTRY_EXCEPTIONS).
+# Keep that invariant: they run through the DM's existing chat dispatch instead.
+CHAT_TOOLS = frozenset({'open_on_phone', 'show_card', 'compose_card'})
+CHECK_TOOLS = (missions.READ_TOOLS | CHAT_TOOLS | {
+    'get_weather', 'get_drive_digest', 'get_eating_plan', 'get_week_dinners',
+    'get_household_status', 'get_tonights_plate',
+}) & (agent_tools_v2.TOOL_HANDLERS.keys() | CHAT_TOOLS)
+
+
+@dataclass
+class Recorder:
+    tools: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)
+    app_state: dict = field(default_factory=dict)
+    default_list: dict | None = None
+
+    def record(self, name, args, ran, result):
+        status = (result.get('status') or ('error' if result.get('error') else 'ok')) \
+            if isinstance(result, dict) else 'error'
+        self.tools.append({'name': name, 'args': deepcopy(args), 'ran': ran, 'status': status})
+
+    def skip(self, name, args):
+        self.skipped.append({'name': name, 'args': deepcopy(args)})
+        result = {'status': 'error',
+                  'message': f'Not run in check mode: {name} would change the house.'}
+        self.record(name, args, False, result)
+        return result
+
+
+def run_check(ask: str, actor: dict) -> dict:
+    from services import storage
+    from services.agent_router import process_agent_request
+    from main import _argyle_dm_arguments, _argyle_query, _argyle_reply
+
+    started = time.monotonic()
+    recorder = Recorder()
+    token = active.set(recorder)
+    error = None
+    try:
+        # Match get_or_create_dm's key without ensuring Argyle, creating a DM,
+        # or listing channels (that read archives old event threads).
+        key = ':'.join(sorted([actor['id'], storage.ARGYLE_MEMBER_ID]))
+        with storage.db_lock:
+            rows = storage.chat_channels_table.search(storage.Query().dm_key == key)
+        channel = dict(rows[0]) if rows else None
+        # proven is False in checks; it only feeds house/music, which checks skip.
+        result = process_agent_request(_argyle_query(ask), **_argyle_dm_arguments(
+            channel, actor, personal_dm=True, history=[])) or {}
+        if result.get('status') == 'error' or result.get('error'):
+            error = 'Agent could not complete this request.'
+        body, card = _argyle_reply(result, personal_dm=True)
+    except Exception:
+        # The same exception fallback as the DM worker. Do not expose internal
+        # exception text, which can contain household data or provider details.
+        body, card = _argyle_reply({}, personal_dm=True, failed=True)
+        result = {}
+        error = 'Agent request failed.'
+    finally:
+        active.reset(token)
+    return {
+        'reply': {'body': body, 'card': card, 'device_action': result.get('device_action'),
+                  'sender_member_id': 'argyle', 'id': 'check-' + str(uuid.uuid4())},
+        'tools': recorder.tools, 'skipped': recorder.skipped,
+        'elapsed_ms': max(0, int((time.monotonic() - started) * 1000)),
+        **({'error': error} if error else {}),
+    }

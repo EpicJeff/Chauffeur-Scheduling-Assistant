@@ -18,6 +18,9 @@ def notify_parents(text):
     parent's matter. Same path a mission's asks take (missions._dm_person).
     Never raises: a failed notice must not fail the chat turn that found
     the throttle."""
+    from services.argyle_check import active
+    if active.get() is not None:
+        return
     logger.info('[paid-fallback] %s', text)
     try:
         from services.agent_tools_v2 import _post_chat_message
@@ -104,6 +107,11 @@ def deactivate():
 
 
 def note_throttle(settings, now=None):
+    from services.argyle_check import active
+    if active.get() is not None:
+        # A check must neither ask by DM nor activate a new spending session.
+        # Calls on an already active session still use normal cost accounting.
+        return None
     now = time.time() if now is None else now
     with _lock:
         st = status(settings, now)
