@@ -386,6 +386,13 @@ const RUN = {
     assert.ok(dish.firstElementChild.matches('.ah-bc-media'));
     assert.equal(dish.querySelectorAll('h2,h3').length,1);
     assert.equal(dish.querySelector('.ah-bc-title').textContent,'Moon noodles');
+    const place = w.pwaBuiltCardEl(sampleCard({header:{title:'Practice'},parts:[parts[1]],buttons:[]}));
+    assert.equal(place.querySelectorAll('h2,h3').length,1,'Go-there has one headline');
+    const placeName = place.querySelector('p.ah-bc-rich-place');
+    assert.equal(placeName?.textContent,'Meadow');
+    assert.equal(placeName.nextElementSibling.textContent,'12 Pretend Lane');
+    const untitledPlace = w.pwaBuiltCardEl(sampleCard({header:{},parts:[parts[1]],buttons:[]}));
+    assert.equal(untitledPlace.querySelector('h3.ah-bc-rich-title')?.textContent,'Meadow');
     dish.querySelector('.ah-bc-media img').dispatchEvent(new w.Event('error'));
     assert.ok(dish.querySelector('.ah-bc-placeholder.is-dish'));
     assert.equal(node.querySelector('.ah-bc-rich-avatar').style.getPropertyValue('--bc-person-color'),'#287a72');
@@ -424,6 +431,39 @@ const RUN = {
       card:sampleCard({parts:[{type:'place',data:null}],buttons:[]}),device_action:route}]);
     assert.equal(thread.querySelectorAll('.pwa-phone-action').length,1);
     assert.equal(thread.querySelectorAll('.ah-bc-place').length,0);
+    assert.deepEqual(ctx.errors,[]);
+    return {ok:true};
+  },
+  async rich_image_urls_and_avatar_data() {
+    const assert = require('assert/strict');
+    const {w, ctx} = fresh();
+    const dataAvatar = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=';
+    const calls = [];
+    const options = {apiBase:'panel/ingress/', authUrl:u=>{calls.push(u); return u+'?demo_auth=1';},
+      members:[{id:'demo-face',image:dataAvatar},{id:'demo-photo',image:'api/members/demo-photo/image'}]};
+    const node = w.pwaBuiltCardEl(sampleCard({header:{title:'Demo'},buttons:[],parts:[
+      {type:'board',data:{title:'Ideas',cover_url:'api/projects/demo/cover',picks:[
+        {title:'Pick',image_url:'api/projects/demo/pick'},
+        {title:'Web pick',image_url:'https://example.org/pick.jpg'}]}},
+      {type:'person',data:{name:'Demo face',avatar_url:dataAvatar}},
+      {type:'person',data:{name:'Demo photo',avatar_url:'api/members/demo-photo/image'}},
+      {type:'event',data:{title:'Demo event',who:[{member_id:'demo-face',name:'Demo face'},
+        {member_id:'demo-photo',name:'Demo photo'}]}},
+      {type:'place',data:{place_name:'Meadow',directions:{kind:'route',url:dataAvatar}}},
+      {type:'dish',data:{name:'Dinner',image_url:dataAvatar,recipe_url:dataAvatar}},
+    ]}),options);
+    assert.equal(node.querySelector('.ah-bc-media img').getAttribute('src'),'panel/ingress/api/projects/demo/cover?demo_auth=1');
+    assert.deepEqual(Array.from(node.querySelectorAll('.ah-bc-pick'),n=>n.getAttribute('src')),
+      ['panel/ingress/api/projects/demo/pick?demo_auth=1','https://example.org/pick.jpg']);
+    assert.deepEqual(Array.from(node.querySelectorAll('.ah-bc-person-img'),n=>n.getAttribute('src')),
+      [dataAvatar,'panel/ingress/api/members/demo-photo/image?demo_auth=1',
+       dataAvatar,'panel/ingress/api/members/demo-photo/image?demo_auth=1']);
+    assert.equal(calls.length,4,'only relative API images receive prefix/auth');
+    assert.equal(node.querySelectorAll('a, .ah-bc-dish img').length,0,'data URLs stay avatar-only');
+    for (const url of ['data:text/html,bad','data:image/bmp;base64,AA==','javascript:bad()']) {
+      const rejected = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[{type:'person',data:{name:'Demo',avatar_url:url}}]}));
+      assert.equal(rejected.querySelectorAll('img').length,0,url);
+    }
     assert.deepEqual(ctx.errors,[]);
     return {ok:true};
   },
@@ -1195,6 +1235,7 @@ def main():
     try:
         names = [
             'rich_parts_and_route_messages',
+            'rich_image_urls_and_avatar_data',
             'every_part_renders',
             'xss_strings_stay_text_no_img',
             'tick_box_ref_only_and_existing_paths',
@@ -1208,8 +1249,10 @@ def main():
             'standalone_proposal_act_approve_dismiss_error_and_detached',
         ]
         res = run_cases(names)
-        assert res['rich_parts_and_route_messages'] == {'ok': True}
+        assert res['rich_parts_and_route_messages'] == {'ok': True}, res['rich_parts_and_route_messages']
         print('  ok    rich_parts_and_route_messages')
+        assert res['rich_image_urls_and_avatar_data'] == {'ok': True}, res['rich_image_urls_and_avatar_data']
+        print('  ok    rich_image_urls_and_avatar_data')
 
         def run_check(label, fn):
             fn()

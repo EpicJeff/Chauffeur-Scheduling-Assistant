@@ -53,30 +53,37 @@ class DemoCaptureTests(unittest.TestCase):
         self.assertTrue(demo_seed.visible_strings(samples) <= demo_seed.INVENTED_TEXT)
         self.assertEqual(set(samples), set(demo.RICH_PART_SHOTS))
         self.assertEqual(samples['argyle-rich-map-204']['map_status'], 204)
+        self.assertNotEqual(samples['argyle-rich-map']['card']['parts'][0]['data']['map_url'],
+                            samples['argyle-rich-map-204']['card']['parts'][0]['data']['map_url'])
         self.assertIsNone(samples['argyle-rich-dish-empty']['card']['parts'][0]['data']['image_url'])
         data = dict(capture_time=demo_seed.demo_morning().isoformat(),
                     panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock(),
                     argyle_home_meal=demo_seed.household()['argyle_home_meal'], argyle_rich_parts=samples)
-        desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
-        context.new_page.return_value = page
+        desktop, base_page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+        pages = {name: Mock() for name in samples}
+        context.new_page.side_effect = [base_page, *pages.values()]
         desktop.context.browser.new_context.return_value = nullcontext(context)
         served.browser.return_value = nullcontext(desktop)
         with patch.object(demo, '_wait_surface'), patch.object(demo, '_save_still') as save:
             demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), list(samples))
         self.assertEqual([call.args[1] for call in save.call_args_list], list(samples))
+        self.assertEqual(context.new_page.call_count, 1 + len(samples))
+        self.assertEqual([call.args[0] for call in save.call_args_list], list(pages.values()))
         for name in samples:
             self.assertIn(name, demo.ALL_SHOTS)
             self.assertIn(name, demo.SURFACE_LABELS)
-        handlers = [call.args[1] for call in page.route.call_args_list
-                    if call.args[0] == '**/api/argyle/route_map?*']
-        empty = Mock()
-        handlers[1](empty)
-        empty.fulfill.assert_called_once_with(status=204, body='')
-        success = Mock()
-        handlers[0](success)
-        success.fulfill.assert_called_once_with(
-            body=rich_part_art('map.svg'), content_type='image/svg+xml')
-        asset_handler = next(call.args[1] for call in page.route.call_args_list
+            pages[name].close.assert_called_once_with()
+            map_handlers = [call.args[1] for call in pages[name].route.call_args_list
+                            if call.args[0] == '**/api/argyle/route_map?*']
+            self.assertEqual(len(map_handlers), 1)
+            request = Mock()
+            map_handlers[0](request)
+            if samples[name].get('map_status') == 204:
+                request.fulfill.assert_called_once_with(status=204, body='')
+            else:
+                request.fulfill.assert_called_once_with(
+                    body=rich_part_art('map.svg'), content_type='image/svg+xml')
+        asset_handler = next(call.args[1] for call in pages['argyle-rich-dish'].route.call_args_list
                              if call.args[0] == 'https://demo.invalid/rich/*')
         for name in ('dish.svg', 'board.svg', 'avatar.svg'):
             route = Mock()
@@ -89,6 +96,44 @@ class DemoCaptureTests(unittest.TestCase):
         asset_handler(unknown)
         unknown.abort.assert_called_once_with()
         unknown.fulfill.assert_not_called()
+        # A failed still must release its page and all page-owned handlers too.
+        failed_page = Mock()
+        context.new_page.side_effect = [Mock(), failed_page]
+        with patch.object(demo, '_wait_surface'), \
+             patch.object(demo, '_save_still', side_effect=RuntimeError('demo capture failed')):
+            with self.assertRaisesRegex(RuntimeError, 'demo capture failed'):
+                demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['argyle-rich-map'])
+        failed_page.close.assert_called_once_with()
+
+    def test_phone_action_demo_uses_live_route_card_path(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        sample = demo_seed.argyle_phone_action_demo()
+        self.assertTrue(demo_seed.visible_strings(sample) <= demo_seed.INVENTED_TEXT)
+        self.assertEqual(sample['reply']['device_action']['kind'], 'route')
+        card = sample['reply']['card']
+        self.assertEqual(card['kind'], 'built_card')
+        self.assertEqual(card['parts'][0]['type'], 'place')
+        self.assertTrue(card['parts'][0]['data']['place_name'])
+        self.assertFalse(card['parts'][0]['data'].get('directions'), 'Directions must come from device_action')
+        data = dict(capture_time=demo_seed.demo_morning().isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock(),
+                    argyle_home_meal=demo_seed.household()['argyle_home_meal'],
+                    **{'argyle-phone-action': sample})
+        desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+        context.new_page.return_value = page
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served.browser.return_value = nullcontext(desktop)
+        with patch.object(demo, '_wait_surface'), patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['argyle-phone-action'])
+        handler = next(call.args[1] for call in page.route.call_args_list
+                       if call.args[0] == '**/api/channels/demo-phone-dm/messages?*')
+        request = Mock()
+        handler(request)
+        request.fulfill.assert_called_once_with(json=[sample['user'], sample['reply']])
+        self.assertIn('(s) => PwaHome.ask(s.prompt)', [call.args[0] for call in page.evaluate.call_args_list])
+        self.assertIn('PwaHome.pull()', [call.args[0] for call in page.evaluate.call_args_list])
+        save.assert_called_once()
 
     def test_rich_part_static_preview_matches_demo_sources(self):
         sys.path.insert(0, str(ROOT))

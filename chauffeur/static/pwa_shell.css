@@ -1478,7 +1478,7 @@ html[data-audience="adult"] #pwa-home .ah-drive-time {
   color: var(--pwa-ink);
   white-space: nowrap;
 }
-html[data-audience="adult"] #pwa-home .ah-drive-leave {
+html[data-audience="adult"] #pwa-home .ah-drive-arrive {
   font-size: 11px;
   font-weight: 600;
   color: var(--pwa-msg-muted);
@@ -2633,6 +2633,13 @@ html[data-audience="adult"] .ah-bc-rich-title {
   font-size: 18px;
   font-weight: 700;
   line-height: 1.25;
+}
+html[data-audience="adult"] .ah-bc-rich-place {
+  margin: 0;
+  color: var(--pwa-ink);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.45;
 }
 html[data-audience="adult"] .ah-bc-rich-line {
   margin: 0;

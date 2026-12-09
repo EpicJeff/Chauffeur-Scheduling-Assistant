@@ -1292,17 +1292,30 @@ def _capture_pages(served, data, token, out, shots):
                             if name not in ('dish.svg', 'board.svg', 'avatar.svg'):
                                 return route.abort()
                             route.fulfill(body=rich_part_art(name), content_type='image/svg+xml')
-                        page.route('https://demo.invalid/rich/*', rich_asset)
-                        if sample.get('map_status') == 204:
-                            page.route('**/api/argyle/route_map?*', lambda r: r.fulfill(status=204, body=''))
-                        else:
-                            page.route('**/api/argyle/route_map?*', lambda r: r.fulfill(
-                                body=rich_part_art('map.svg'), content_type='image/svg+xml'))
-                        page.evaluate('(s) => PwaHome.showBuiltCard(s.card, {prompt:s.prompt, beatText:s.beat})', sample)
-                        _wait_surface(page, home_shot)
-                        page.wait_for_function("Array.from(document.querySelectorAll('#pwa-home .ah-bc-media img')).every(img => img.complete)")
+                        # Each document owns its routes and image memory cache.
+                        rich_page = phone.new_page()
+                        try:
+                            prepare(rich_page)
+                            rich_page.route('**/api/argyle/meal?*', lambda route: route.fulfill(json=data['argyle_home_meal']))
+                            rich_page.route('https://demo.invalid/rich/*', rich_asset)
+                            if sample.get('map_status') == 204:
+                                rich_page.route('**/api/argyle/route_map?*', lambda r: r.fulfill(status=204, body=''))
+                            else:
+                                rich_page.route('**/api/argyle/route_map?*', lambda r: r.fulfill(
+                                    body=rich_part_art('map.svg'), content_type='image/svg+xml'))
+                            navigate(rich_page, 'argyle-home', 'app')
+                            rich_page.evaluate('(s) => PwaHome.showBuiltCard(s.card, {prompt:s.prompt, beatText:s.beat})', sample)
+                            _wait_surface(rich_page, home_shot)
+                            rich_page.wait_for_function("Array.from(document.querySelectorAll('#pwa-home .ah-bc-media img')).every(img => img.complete)")
+                            save(rich_page, home_shot)
+                        finally:
+                            rich_page.close()
+                        continue
                     elif home_shot == 'argyle-phone-action':
                         sample = data['argyle-phone-action']
+                        from tools.demo_rich_art import rich_part_art
+                        page.route('**/api/argyle/route_map?*', lambda r: r.fulfill(
+                            body=rich_part_art('map.svg'), content_type='image/svg+xml'))
                         page.route('**/api/channels/dm', lambda r: r.fulfill(json={'id': 'demo-phone-dm'}))
                         page.route('**/api/channels/demo-phone-dm/messages?*',
                                    lambda r: r.fulfill(json=[sample['user'], sample['reply']]))

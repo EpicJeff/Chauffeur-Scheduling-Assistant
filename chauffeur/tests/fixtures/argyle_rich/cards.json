@@ -46,7 +46,7 @@
             "start": "2026-12-10T17:00:00",
             "place_name": "Pretend Meadow",
             "address": "12 Pretend Lane",
-            "map_url": "api/argyle/route_map?event_id=demo-rich",
+            "map_url": "api/argyle/route_map?event_id=demo-rich-empty",
             "drive_mins": 12,
             "leave_label": "4:38 PM",
             "directions": {

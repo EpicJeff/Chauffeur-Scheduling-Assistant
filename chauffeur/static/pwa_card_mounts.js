@@ -462,10 +462,10 @@
                 tMain.textContent = drive.time;
                 timeCol.append(tMain);
                 if (drive.arriveBy) {
-                    const tLeave = document.createElement('small');
-                    tLeave.className = 'ah-drive-leave';
-                    tLeave.textContent = `Arrive ${drive.arriveBy}`;
-                    timeCol.append(tLeave);
+                    const tArrive = document.createElement('small');
+                    tArrive.className = 'ah-drive-arrive';
+                    tArrive.textContent = `Arrive ${drive.arriveBy}`;
+                    timeCol.append(tArrive);
                 }
 
                 const copy = document.createElement('div');
@@ -902,6 +902,7 @@
         }
 
         let loading = false;
+        let retryButton = null;
         const matchingCache = () => mealCache && mealCache.owner === owner && mealCache.date === date;
         function paintError() {
             if (restored || owner !== selectedMemberId) return;
@@ -919,6 +920,7 @@
             retry.className = 'ah-summary-more ah-summary-more-btn';
             retry.textContent = 'Try again';
             retry.addEventListener('click', load);
+            retryButton = retry;
             wrap.append(status, retry);
         }
         function load() {
@@ -926,8 +928,7 @@
             loading = true;
             if (matchingCache() && normalizeMeal(mealCache.data).planned) {
                 if (!wrap.childElementCount) paint(mealCache.data);
-                const retry = wrap.querySelector('button');
-                if (retry) retry.disabled = true;
+                if (retryButton) retryButton.disabled = true;
             } else {
                 wrap.replaceChildren();
                 const status = document.createElement('p');

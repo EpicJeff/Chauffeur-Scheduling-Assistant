@@ -361,14 +361,18 @@ function pwaArgyleNewestReply(messages, afterId, argyleId) {
             q('reply-body').textContent = message.body || '';
             q('reply-card').innerHTML = message.card && typeof renderCard === 'function' ? renderCard(message.card, message.id) : '';
             const routeCard = (typeof builtMessageCardAllowed !== 'function' || builtMessageCardAllowed())
-                && typeof pwaBuiltRouteCard === 'function' ? pwaBuiltRouteCard(message.card, message.device_action) : null;
-            if (routeCard && typeof pwaBuiltCardEl === 'function') {
+                && typeof pwaBuiltRouteCard === 'function' ? pwaBuiltRouteCard(message.card,
+                    message.device_action?.kind === 'route' ? message.device_action : null) : null;
+            const inlineRoute = routeCard && typeof pwaBuiltCardEl === 'function';
+            if (inlineRoute) {
                 const inline = pwaBuiltCardEl(routeCard, {
                     onReply: text => { void send(text); },
                     onProposalCard: proposal => inline.after(pwaBuiltProposalSlot(proposal)),
                 });
                 q('reply-card').replaceChildren(inline);
-            } else if (message.device_action) q('reply-card').innerHTML += pwaDeviceActionHtml(message.device_action);
+            }
+            if (message.device_action && !(inlineRoute && message.device_action.kind === 'route'))
+                q('reply-card').insertAdjacentHTML('beforeend', pwaDeviceActionHtml(message.device_action));
             if (typeof pwaBuiltHydrateRouteCards === 'function') pwaBuiltHydrateRouteCards(q('reply-card'));
             q('reply').hidden = false;
             replyId = message.id;

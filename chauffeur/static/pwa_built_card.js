@@ -123,6 +123,11 @@ function pwaBuiltCardEl(card, opts) {
         return trimmed;
     }
 
+    function apiImage(url) {
+        const clean = safeImageUrl(url);
+        return /^api\//.test(clean) ? authUrl(prefix + clean) : clean;
+    }
+
     function webUrl(url) {
         const clean = safeImageUrl(url);
         return /^https?:\/\//i.test(clean) ? clean : '';
@@ -175,7 +180,8 @@ function pwaBuiltCardEl(card, opts) {
         av.setAttribute('aria-hidden', 'true');
         const col = safeColor(data.color);
         if (col) av.style.setProperty('--bc-person-color', col);
-        const src = safeImageUrl(data.avatar_url);
+        const src = typeof data.avatar_url === 'string' && /^data:image\/(png|jpeg|gif|webp|svg\+xml)[;,]/i.test(data.avatar_url)
+            ? data.avatar_url : apiImage(data.avatar_url);
         if (src) {
             const img = el('img', 'ah-bc-person-img'); img.alt = ''; img.src = src;
             img.addEventListener('error', () => { av.textContent = (data.name || '?').charAt(0).toUpperCase(); });
@@ -392,7 +398,10 @@ function pwaBuiltCardEl(card, opts) {
                 const map = typeof data.map_url === 'string' && /^api\/argyle\/route_map\?/.test(data.map_url)
                     ? safeImageUrl(authUrl(prefix + data.map_url)) : '';
                 lead = media(map, 'map'); sec.append(lead);
-                title(data.place_name || data.title); line(data.address);
+                const placeName = data.place_name || data.title;
+                if (headerData.title && placeName) sec.append(el('p', 'ah-bc-rich-place', placeName));
+                else title(placeName);
+                line(data.address);
                 const drive = typeof data.drive_mins === 'number' && data.drive_mins >= 0 ? data.drive_mins + ' min drive' : '';
                 const leave = data.leave_label || (data.leave_by
                     ? (typeof pwaClockSuffix === 'function' ? pwaClockSuffix(data.leave_by, {use24h:clock24h})
@@ -440,11 +449,12 @@ function pwaBuiltCardEl(card, opts) {
                 if (singleRecord === part) head.insertBefore(avatar(data, false), headCopy);
                 else { sec.append(avatar(data, false)); title(data.name); }
             } else {
-                if (safeImageUrl(data.cover_url)) { lead = media(data.cover_url, 'board'); sec.append(lead); }
+                const cover = apiImage(data.cover_url);
+                if (cover) { lead = media(cover, 'board'); sec.append(lead); }
                 title(data.title);
                 const picks = el('div', 'ah-bc-picks');
                 for (const pick of (Array.isArray(data.picks) ? data.picks : []).filter(p=>p && typeof p === 'object').slice(0,3)) {
-                    const url = safeImageUrl(pick.image_url);
+                    const url = apiImage(pick.image_url);
                     if (!url) continue;
                     const img = el('img', 'ah-bc-pick'); img.src = url; img.alt = pick.title || '';
                     img.addEventListener('error', () => img.remove()); picks.append(img);

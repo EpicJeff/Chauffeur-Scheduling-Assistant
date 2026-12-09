@@ -2695,10 +2695,13 @@ def argyle_phone_action_demo(today=None):
     """Invented phone handoff built by the production URL builder."""
     from services import phone_actions
     action = phone_actions.build('route', 'Pretend Meadow', {'nav_app': 'waze'})
+    card = argyle_rich_parts_demo()['argyle-rich-map']['card']
+    # The live reply path merges Directions from the device action into the card.
+    card['parts'][0]['data'].pop('directions', None)
     prompt = 'Navigate to Moonkite team practice'
     sample = {'prompt': prompt, 'user': {'id': 'demo-phone-user', 'sender_member_id': 'avery', 'body': prompt},
               'reply': {'id': 'demo-phone-reply', 'sender_member_id': 'argyle',
-                        'body': action['label'] + ' is ready.', 'device_action': action}}
+                        'body': action['label'] + ' is ready.', 'device_action': action, 'card': card}}
     if not visible_strings(sample) <= INVENTED_TEXT:
         raise RuntimeError('phone action demo text is outside the invented vocabulary')
     return sample
@@ -2738,7 +2741,7 @@ def argyle_rich_parts_demo():
                                                           'start': '2026-12-10T17:00:00',
                                                           'place_name': 'Pretend Meadow',
                                                           'address': '12 Pretend Lane',
-                                                          'map_url': 'api/argyle/route_map?event_id=demo-rich',
+                                                          'map_url': 'api/argyle/route_map?event_id=demo-rich-empty',
                                                           'drive_mins': 12,
                                                           'leave_label': '4:38 PM',
                                                           'directions': {'kind': 'route',
