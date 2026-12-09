@@ -3,7 +3,7 @@
 // services/twin_porch_doors.py (docs/design/porch-options.md, piece 2).
 // Pure plan geometry in building-local feet; no THREE, no DOM.
 import { allPorches } from './gutter_presence.js';
-import { stairSide, porchStairFrame } from './porch_stairs.js';
+import { stairSide, porchStairFrame, stairHandleChange, sideHandleEdges, roomSide, openSpans } from './porch_stairs.js';
 
 export const PORCH_DOOR = Object.freeze({
   width_ft: { min: 2, max: 6, fallback: 3 },
@@ -95,4 +95,38 @@ export function firstCentreOnEdge(building, room, porch, edge, others) {
     if (f && f.edge === edge) return f.a.map((v, i) => v + f.axis[i] * f.length / 2);
   }
   return null;
+}
+
+
+/** Server default_at: longest free door gap, then the first stairs on that side. */
+export function defaultDoorAt(building, room, porch, width = 3, edge = null) {
+  const sides = edge == null ? sideHandleEdges(building, room) : [edge];
+  if (sides.some(e => !Number.isInteger(e) || !sideHandleEdges(building, room).includes(e))) return null;
+  const gaps = doorGaps(building, room, porch); let best = null;
+  for (const e of sides) {
+    const side = roomSide(room, e);
+    for (const [lo,hi] of openSpans(building, room, e)) {
+      let cursor = lo;
+      for (const [start,end] of [...(gaps.get(e) || []).sort((a,b)=>a[0]-b[0]||a[1]-b[1]),[hi,hi]]) {
+        const gap = Math.min(start,hi)-cursor;
+        if (gap >= 2-EPS && (!best || gap > best.gap)) best={gap,side,along:(cursor+Math.min(start,hi))/2};
+        cursor=Math.max(cursor,end);
+      }
+    }
+  }
+  if (!best) return null;
+  const spans=openSpans(building,room,best.side.edge), middle=best.side.length/2, fitted=Math.min(width,best.side.length);
+  if((spans.length!==1 || spans[0][0]!==0 || spans[0][1]!==best.side.length)
+    && spans.some(([lo,hi])=>middle-fitted/2>=lo && middle+fitted/2<=hi)
+    && !(gaps.get(best.side.edge)||[]).some(([lo,hi])=>middle+fitted/2>lo+1e-9 && middle-fitted/2<hi-1e-9))best.along=middle;
+  let at=best.side.a.map((v,i)=>v+best.side.axis[i]*best.along), gap=best.gap;
+  const centre=firstCentreOnEdge(building,room,porch,best.side.edge,'stairs');
+  if (centre) {at=centre;const side=stairSide(building,room,{at});gap=side.span[1]-side.span[0];}
+  return {at,width_ft:Math.max(2,Math.min(width,gap))};
+}
+
+export function doorHandleChange(side, door, kind, delta, free=false, end=1, exact=null) {
+  const change=stairHandleChange(side,{...door,width_ft:porchDoor(door).width_ft},kind.replace('porch_door_','porch_stair_'),delta,free,end,exact);
+  if ('width_ft' in change) change.width_ft=Math.min(6,change.width_ft);
+  return change;
 }

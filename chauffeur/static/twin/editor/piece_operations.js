@@ -1,3 +1,4 @@
+import { findPorchDoor } from '../porch_doors.js';
 import { allPorches } from '../twin_generator.js';
 import { siteRecord, siteRecords } from '../objects.js';
 import { findPost } from '../porch_posts.js';
@@ -36,6 +37,8 @@ export function findPiece(plan, pieceId, buildingId) {
   if (post) return { piece: { ...post.piece, id: post.id }, column: post.piece, building, kind: 'porch_post', porch: post.porch, porchId: post.porchId, index: post.index };
   const stair = findPorchStair(building, pieceId);
   if (stair) return { ...stair, piece: { ...stair.piece, id: stair.id }, stair: stair.piece, room: building.rooms?.find(r => r.id === stair.porchId) || stair.porch, building };
+  const door = findPorchDoor(building, pieceId);
+  if (door) return { ...door, piece: { ...door.piece, id: door.id }, room: building.rooms?.find(r => r.id === door.porchId) || door.porch, building };
   const section = building.roof?.sections?.find(p => p.id === pieceId);
   const dormer = building.dormers?.find(p => p.id === pieceId);
   if (dormer) return { piece: section || dormer, building, kind: 'dormer' };
@@ -65,6 +68,7 @@ export function deleteOperation(plan, ref, model = null) {
   if (!record && !bid) return { op: 'delete_site_item', list: ref.kind, id };
   if (!record) throw new Error(`Missing ${ref.kind}: ${id}`);
   const { kind, piece, building } = record;
+  if (kind === 'porch_door') return { op: 'delete_porch_door', building: building.id, porch: record.porchId, door: piece.id };
   if (kind === 'porch_stair') return { op: 'delete_porch_stair', building: building.id, porch: record.porchId, stair: piece.id };
   if (kind === 'porch_post') return { op: 'delete_porch_post', building: building.id, porch: record.porchId, post: piece.id };
   if (record.poolId) return { op: 'delete_pool_feature', id };

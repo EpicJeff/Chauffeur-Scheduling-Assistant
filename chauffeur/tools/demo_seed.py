@@ -311,6 +311,27 @@ def seed_porch_screened():
     twin_store.update_model(lambda before: porch_screened_demo_model(), 'edit', note='demo screened porch sides')
 
 
+def porch_door_demo_model():
+    """Invented screened porch and a door centred on its stairs."""
+    from services import twin_model_ops
+    model = porch_screened_demo_model()
+    model = twin_model_ops.apply(model, dict(op='update_porch_sides', building='synth-house',
+                                             porch='front-porch', skip=[]))[0]
+    # The demo porch's front edge is y=-8; add the stairs first so the door aligns.
+    porch = next(p for p in model['buildings'][0]['porches_detail'] if p['id'] == 'front-porch')
+    porch['stairs'] = []
+    model = twin_model_ops.apply(model, dict(op='add_porch_stair', building='synth-house',
+                                             porch='front-porch', at=[14, -8]))[0]
+    return twin_model_ops.apply(model, dict(op='add_porch_door', building='synth-house',
+                                            porch='front-porch', edge=0))[0]
+
+
+def seed_porch_door():
+    _require_demo_storage('demo porch door seed')
+    from services import twin_store
+    twin_store.update_model(lambda before: porch_door_demo_model(), 'edit', note='demo porch door')
+
+
 def porch_ends_demo_model():
     """Invented porch gable with a pent, for the Ends and automatic beam shot."""
     from services import twin_model_bridge, twin_model_roofs

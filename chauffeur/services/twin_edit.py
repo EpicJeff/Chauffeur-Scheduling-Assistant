@@ -90,7 +90,7 @@ def _mark(piece):
 
 
 FIELD_LABELS = {
-    'sides': 'Porch sides',
+    'sides': 'Porch sides', 'doors': 'Porch door',
     'ha_area': 'Home Assistant area', 'low_side': 'Low side', 'at': 'Distance along the wall',
     'sill': 'Height above floor', 'head': 'Top of opening', 'plate': 'Wall height under the roof',
     'base': 'Height above ground', 'elevation': 'Height above ground', 'flat_ceiling': 'Flat ceiling', 'porch_beam': 'Beam', 'gable_ends': 'Ends',

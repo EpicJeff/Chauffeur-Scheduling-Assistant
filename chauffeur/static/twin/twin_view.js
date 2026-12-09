@@ -2412,6 +2412,22 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
         generate.refreshCover(porch);
       }
+      const oldDoors = new Map(porchDoors(before).map(s => [s.id,s]));
+      for (const stair of porchDoors(after)) {
+        if (touched && !touched.porch_doors?.includes(stair.id) && !touched.rooms?.includes(stair.porchId)) continue;
+        const old = oldDoors.get(stair.id);
+        if (!old || same(old.piece,stair.piece)) continue;
+        const oldRoom = before.rooms?.find(r => r.id === old.porchId) || old.porch;
+        const room = after.rooms?.find(r => r.id === stair.porchId) || stair.porch;
+        const a = stairSide(before,oldRoom,old.piece), b = stairSide(after,room,stair.piece);
+        if (!a || !b) continue;
+        const scale = (stair.piece.width_ft ?? 3)/(old.piece.width_ft ?? 3);
+        update(stair.id,(x,y,z) => {
+          const dx=x-old.piece.at[0],dy=y-old.piece.at[1];
+          const along=(dx*a.axis[0]+dy*a.axis[1])*scale, out=dx*a.out[0]+dy*a.out[1];
+          return [stair.piece.at[0]+along*b.axis[0]+out*b.out[0], stair.piece.at[1]+along*b.axis[1]+out*b.out[1],z];
+        });
+      }
       const oldStairs = new Map(porchStairs(before).map(s => [s.id,s]));
       for (const stair of porchStairs(after)) {
         if (touched && !touched.porch_stairs?.includes(stair.id) && !touched.rooms?.includes(stair.porchId)) continue;

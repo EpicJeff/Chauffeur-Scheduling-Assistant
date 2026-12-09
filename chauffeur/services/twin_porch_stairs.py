@@ -357,6 +357,10 @@ def apply_op(model, op, actor='person'):
             _fail('That stair id is already in use.')
         if defaulting:
             record['at'], record['width_ft'] = default_at(building, room, records, record['width_ft'])
+            from services.twin_porch_doors import first_centre_on_edge
+            chosen = stair_side(building, room, record)
+            if chosen:
+                record['at'] = first_centre_on_edge(building, room, candidate, chosen['edge'], 'doors') or record['at']
         side = stair_side(building, room, record)
         if side is None:
             _fail(OPEN)

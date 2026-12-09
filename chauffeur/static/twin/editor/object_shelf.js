@@ -165,13 +165,13 @@ function drawGarageLink(host, record, { canEdit, queue, op, report, devices, get
 // Single and set Properties share the same Library acceptance/reveal path.
 // The set card supplies one assignment that batches all of its per-piece ops.
 export function drawOpeningModelSlot(host, record, { canEdit, queue, op, report,
-  library = idleLibrary, ownSlot = () => {}, records = [record], assign, getRecord = () => record, getKit = () => ({}) }) {
+  library = idleLibrary, ownSlot = () => {}, records = [record], assign, showParts = true, generatedLabel = 'Generated', getRecord = () => record, getKit = () => ({}) }) {
   const expected = record.piece.kind === 'window' ? 'window' : 'door';
   let entries = [], currentId = record.piece.model || null, disposed = false;
   let mixed = records.some(row => (row.piece.model || null) !== currentId);
   const current = () => {
     if (mixed) return { name: 'Mixed' };
-    if (!currentId) return { name: 'Generated' };
+    if (!currentId) return { name: generatedLabel };
     const entry = entries.find(entry => entry.id === currentId) || window.twinManifest?.[currentId];
     return { id: currentId, kind: expected, name: entry?.name || currentId,
       thumb: entry?.thumb || entry?.thumbnail_url || (entry?.thumbnail ? libUrl(currentId, entry.thumbnail) : null) };
@@ -196,7 +196,7 @@ export function drawOpeningModelSlot(host, record, { canEdit, queue, op, report,
     if (disposed) return;
     entries = [...imports.filter(entry => !entry.archived && !entries.some(row => row.id === entry.id)), ...entries]; row.refresh();
   }).catch(report);
-  if (records.length === 1) drawModelParts(host, record, { canEdit, queue, op, report, getRecord, getKit, library, ownSlot });
+  if (showParts && records.length === 1) drawModelParts(host, record, { canEdit, queue, op, report, getRecord, getKit, library, ownSlot });
   return row;
 }
 

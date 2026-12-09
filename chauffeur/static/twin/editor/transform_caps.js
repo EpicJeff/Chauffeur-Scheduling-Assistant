@@ -1,3 +1,4 @@
+import { findPorchDoor, porchDoorFrame } from '../porch_doors.js';
 import { groupRecord, hosted, resolvedHost, transformOperations } from './group_transform.js';
 import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
@@ -75,7 +76,7 @@ function capsFor(r) {
   if (r.kind === 'room' || r.kind === 'roof') return caps('xyz');
   if (r.kind === 'wall') return caps('y');
   if (r.kind === 'opening') return caps('xz', '', 'x');
-  if (r.kind === 'porch_post' || r.kind === 'porch_stair') return caps('xy');
+  if (['porch_post','porch_stair','porch_door'].includes(r.kind)) return caps('xy');
   if (r.kind === 'stair') return caps('xy', 'z');
   if (r.kind === 'light_fixture') {
     if (p.shape === 'model') return caps('xyz', 'xyz', 'uniform');
@@ -98,10 +99,10 @@ export function transformRecord(plan, ref) {
   if (ref.kind === 'building') {
     const piece = plan.buildings?.find(b => b.id === id);
     r = piece && { kind: 'building', piece, ref };
-  } else if (['room', 'porch', 'roof', 'stair', 'porch_stair'].includes(ref.kind)) {
+  } else if (['room', 'porch', 'roof', 'stair', 'porch_stair', 'porch_door'].includes(ref.kind)) {
     const building = plan.buildings?.find(b => b.id === bid);
-    if (building && ref.kind === 'porch_stair') {
-      const stair = findPorchStair(building, id);
+    if (building && ['porch_stair','porch_door'].includes(ref.kind)) {
+      const stair = (ref.kind==='porch_door'?findPorchDoor:findPorchStair)(building, id);
       r = stair && { ...stair, piece: { ...stair.piece, id: stair.id }, building, ref };
     } else {
       const kind = ref.kind === 'porch' ? 'room' : ref.kind, list = { room: 'rooms', roof: 'roofs', stair: 'stairs' }[kind];
@@ -132,7 +133,7 @@ export function transformOperation(plan, ref, delta) {
   const r = transformRecord(plan, ref), c = r && capsFor(r);
   if (!c) throw new Error('Choose a piece to transform.');
   if (!delta || Object.keys(delta).length !== 1) throw new Error('Choose one transform at a time.');
-  if (['building', 'room', 'wall', 'opening', 'roof', 'porch_post', 'porch_stair', 'stair'].includes(r.kind))
+  if (['building', 'room', 'wall', 'opening', 'roof', 'porch_post', 'porch_stair', 'porch_door', 'stair'].includes(r.kind))
     return structureOperation(plan, r, c, delta);
   const p = r.piece, origin = transformOrigin(plan, r);
   const angle = (r.building?.rotation || 0) * Math.PI / 180;
@@ -278,7 +279,7 @@ export function transformOrigin(plan, r) {
       (w.gable ? w.plate : (r.building.levels.find(l => l.id === w.level)?.elevation || 0) + openingFloor(r.building, w, at).offset) + (p.sill + p.head) / 2];
   }
   if (r.kind === 'roof') return [...roofPoint(p, meanPoint(p.area)), roofPlate(r.building, p)];
-  if (r.kind === 'porch_post' || r.kind === 'porch_stair') {
+  if (['porch_post','porch_stair','porch_door'].includes(r.kind)) {
     const room = r.building.rooms?.find(q => q.id === r.porchId), l = r.building.levels?.find(l => l.id === (room?.level || r.porch.level));
     return [...p.at, (r.porch.floor ?? l?.elevation ?? 0) + (room?.floor_offset_ft || 0)];
   }
@@ -387,6 +388,7 @@ function structureOperation(plan, r, c, delta) {
       if (r.kind === 'room') ops.push({ op: 'move_room', building: b.id, room: p.id, by: xy });
       if (r.kind === 'roof') ops.push({ op: 'move_roof', ...target, by: xy });
       if (r.kind === 'porch_post') ops.push({ op: 'update_porch_post', building: b.id, porch: r.porchId, post: p.id, at: p.at.map((v, i) => v + xy[i]) });
+      if (r.kind === 'porch_door') ops.push({ op:'update_porch_door',building:b.id,porch:r.porchId,door:p.id,at:p.at.map((v,i)=>v+xy[i]) });
       if (r.kind === 'porch_stair') ops.push({ op: 'update_porch_stair', building: b.id, porch: r.porchId, stair: p.id, at: p.at.map((v, i) => v + xy[i]) });
       if (r.kind === 'stair') ops.push({ op: 'update_stair', ...target, from: p.from.map((v, i) => v + xy[i]), to: p.to.map((v, i) => v + xy[i]) });
     }
@@ -441,6 +443,15 @@ function structureOperation(plan, r, c, delta) {
       const reason = stairProblem(b, { ...p, ...member }, b);
       if (reason) throw new Error(reason);
     }
+    if (r.kind === 'porch_door') {
+      const outline = b.rooms?.find(q => q.id === r.porchId) || { ...r.porch, kind: 'porch' };
+      const moved = { ...p, at: member.at }, frame = porchDoorFrame(b, outline, moved);
+      if (!stairSide(b, outline, moved) || !frame || (r.porch.doors || []).some((s, i) => {
+        if (i === r.index) return false;
+        const other = porchDoorFrame(b, outline, s);
+        return other && other.edge === frame.edge && Math.min(frame.start + frame.length, other.start + other.length) > Math.max(frame.start, other.start) + 1e-9;
+      })) throw new Error('Keep the door on a clear open porch side.');
+    }
     if (r.kind === 'porch_stair') {
       const outline = b.rooms?.find(q => q.id === r.porchId) || { ...r.porch, kind: 'porch' };
       const moved = { ...p, at: member.at }, frame = porchStairFrame(b, outline, moved);
@@ -458,7 +469,7 @@ function structureOperation(plan, r, c, delta) {
   }
   const preview = applyLocal(plan, operation);
   if (!preview) return operation;
-  if (['porch_post', 'porch_stair'].includes(r.kind) && same(transformRecord(preview.plan, r.ref)?.piece.at, p.at)) return null;
+  if (['porch_post', 'porch_stair', 'porch_door'].includes(r.kind) && same(transformRecord(preview.plan, r.ref)?.piece.at, p.at)) return null;
   if (r.kind === 'room' || r.kind === 'wall') {
     const reason = moveProblem(plan, preview.plan, b.id); if (reason) throw new Error(reason);
   }

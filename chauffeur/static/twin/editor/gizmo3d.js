@@ -1005,8 +1005,8 @@ export function createGizmo3d({
       setOutlinePoints(box.map(p => projectToScreen(r.building, [...p, g.centre[2]], nextPlan)).filter(Boolean));
       return;
     }
-    if (r.kind === 'porch_stair' && r.building && r.level) {
-      view.rebuildLevel?.(r.building.id, r.level, nextPlan, { porch_stairs: [r.piece.id] });
+    if (['porch_stair','porch_door'].includes(r.kind) && r.building && r.level) {
+      view.rebuildLevel?.(r.building.id, r.level, nextPlan, r.kind==='porch_door'?{rooms:[r.porchId]}:{ porch_stairs: [r.piece.id] });
       return;
     }
     if (r.kind === 'opening' && r.building && r.level) {
@@ -1224,7 +1224,7 @@ export function createGizmo3d({
         if (g.operation.op === 'batch') {
           await applyBatch(g.operation.ops, { drag: true, local: applyLocal(getPlan(), g.operation)?.plan });
         } else {
-          const useLocal = ['move_site_item', 'update_porch_stair', 'move_hosted', 'resize_opening'].includes(g.operation.op);
+          const useLocal = ['move_site_item', 'update_porch_stair', 'update_porch_door', 'move_hosted', 'resize_opening'].includes(g.operation.op);
           const local = useLocal ? applyLocal(getPlan(), g.operation)?.plan : undefined;
           await op(g.operation, { drag: true, ...(local ? { local } : {}) });
         }
@@ -1238,8 +1238,8 @@ export function createGizmo3d({
         } else {
           view.rebuildLevel?.(r.building.id, r.level, getPlan(), { openings: [r.piece.id] });
         }
-      } else if (r.kind === 'porch_stair' && r.building && r.level) {
-        if (cancel || !committed) view.rebuildLevel?.(r.building.id, r.level, getPlan(), { porch_stairs: [r.piece.id] });
+      } else if (['porch_stair','porch_door'].includes(r.kind) && r.building && r.level) {
+        if (cancel || !committed) view.rebuildLevel?.(r.building.id, r.level, getPlan(), r.kind==='porch_door'?{rooms:[r.porchId]}:{ porch_stairs: [r.piece.id] });
       } else if (r.kind === 'porch_post' && r.building && r.level) {
         if (cancel || !committed) view.rebuildLevel?.(r.building.id, r.level, getPlan(), { columns: [r.piece.id] });
       } else if (['item', 'anchor'].includes(r.kind) && r.building && r.list && r.level) {

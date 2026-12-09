@@ -1,3 +1,4 @@
+import { firstCentreOnEdge } from './porch_doors.js';
 // Room sides and porch stairs. Contract shared by the generator, the editor
 // handles and the porch stair card (docs/design/room-sides-and-porch-stairs.md).
 // Pure plan geometry in building-local feet; no THREE, no DOM.
@@ -164,6 +165,8 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 export function defaultSideStair(building, porch, room, edge) {
   const side = roomSide(room, edge);
   if (!side || !sideHandleEdges(building, room).includes(edge)) throw new Error('Choose an open porch side.');
+  const centre = firstCentreOnEdge(building,room,porch,edge,'doors');
+  if (centre) {const span=stairSide(building,room,{at:centre}).span;return {at:centre,width_ft:Math.min(4,span[1]-span[0])};}
   const intervals = (porch.stairs || []).map(s => porchStairFrame(building, room, s))
     .filter(f => f?.edge === edge).map(f => [f.start, f.start + f.length]).sort((a,b) => a[0]-b[0]);
   const width = Math.max(2, Math.min(PORCH_STAIR.width_ft.fallback, side.length));

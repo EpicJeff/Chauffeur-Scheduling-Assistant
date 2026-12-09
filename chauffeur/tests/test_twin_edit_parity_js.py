@@ -143,6 +143,11 @@ function corpusFixture(){
   if(input.case.includes('_railing_legacy')){delete b.porches[0].sides;b.porches[0].screened=true;}
   if(input.case.includes('_railing_knee'))b.porches[0].sides={type:'screened',lower:'knee_wall'};
  }
+ if(input.case?.includes('_porch_door')){
+  b.porches[0].sides={type:'screened'};b.porches[0].doors=[{id:'pdoor:porch:0',at:[3,-5]}];
+  if(input.case.includes('_model_none'))b.porches[0].doors[0].model='retired-demo-door';
+  b.roof.sections.push({id:'porch-roof',kind:'shed',rect:[0,-5,12,0],plate:8,pitch:2,low_side:'y0',overhang:.5});
+ }
  if(input.case?.includes('_porch_stair')){
   b.porches[0].floor=2;
   b.porches[0].stairs=[{id:'pstair:porch:0',at:[3,-5],width_ft:3,riser_in:7,tread_in:11,treads:true}];
@@ -257,6 +262,11 @@ const cases={
  update_porch_sides_skip:{op:'update_porch_sides',building:'a',porch:'porch',skip:[[6,-5]]},
  update_porch_sides_skip_duplicate:{op:'update_porch_sides',building:'a',porch:'porch',skip:[[6,-5],[6.5,-5],[999,999]]},
  update_porch_sides_open:{op:'update_porch_sides',building:'a',porch:'porch',type:'open'},
+ add_porch_door:{op:'add_porch_door',building:'a',porch:'porch',at:[9,-5],id:'pdoor:porch:1'},
+ update_porch_door_width:{op:'update_porch_door',building:'a',porch:'porch',door:'pdoor:porch:0',width_ft:5},
+ update_porch_door_hinge:{op:'update_porch_door',building:'a',porch:'porch',door:'pdoor:porch:0',hinge:'right'},
+ update_porch_door_model_none:{op:'update_porch_door',building:'a',porch:'porch',door:'pdoor:porch:0',model:null},
+ delete_porch_door:{op:'delete_porch_door',building:'a',porch:'porch',door:'pdoor:porch:0'},
  add_porch_stair:{op:'add_porch_stair',building:'a',porch:'porch',id:'pstair:porch:1',at:[9,-5],width_ft:3,riser_in:7,tread_in:11,treads:true},
  update_porch_stair:{op:'update_porch_stair',building:'a',porch:'porch',stair:'pstair:porch:0',at:[4,-5]},
  delete_porch_stair:{op:'delete_porch_stair',building:'a',porch:'porch',stair:'pstair:porch:0'},
@@ -298,6 +308,8 @@ const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','ut
 for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
+  "update_porch_door_width_kept":true, "update_porch_door_hinge_kept":true, "update_porch_door_model_none_kept":true,
+  "add_porch_door":true, "update_porch_door_width":true, "update_porch_door_hinge":true, "update_porch_door_model_none":true, "delete_porch_door":true,
   "update_porch_sides_screened": true,
   "update_porch_sides_railing": true,
   "update_porch_sides_railing_legacy": true,
@@ -425,7 +437,7 @@ const expected={
   "move_site_item": true,
   "batch": true
 };
-const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resize_opening','update_porch_post','update_porch_stair','set_object']);
+const keptOps=new Set(['move_wall','move_joint','move_room','move_hosted','resize_opening','update_porch_post','update_porch_stair','update_porch_door','set_object']);
 for(const name of structureCases){expected[name]=true;expected[name+'_kept']=true;}
 // These kept previews install only one level and leave other scene domains
 // stale. The editor must keep its full refresh for their operation keys.
@@ -682,7 +694,7 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    if(id.includes('_site_planting')){assert.deepEqual(dirty,['plants']);assert.ok(['patch','installed'].includes(settled.path));assert.equal(v.hasPendingPreview(),false);}
    if(id.includes('_under_building')){assert.equal(settled.path,'patch');assert.equal(local.plan.site.terraces.find(p=>p.id==='under-b').height,2);}
   }
-  const porchScope=['add_porch_post','delete_porch_post','update_porch_post','add_porch_stair','update_porch_stair','delete_porch_stair','update_porch_sides','set_room_kind','batch'].includes(operation.op)
+  const porchScope=['add_porch_post','delete_porch_post','update_porch_post','add_porch_stair','update_porch_stair','delete_porch_stair','add_porch_door','update_porch_door','delete_porch_door','update_porch_sides','set_room_kind','batch'].includes(operation.op)
    || ['set_porch_beam','set_porch_beam_room','set_gable_ends','set_porch_beam_edge_band','set_gable_ends_edge_band'].includes(id);
   if(porchScope){
    assert.equal(settled.path,'patch',id+' uses the porch scope');
@@ -797,7 +809,7 @@ def run_case(case):
     started = time.perf_counter()
     payload = {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}
     structure_case = case.removesuffix('_kept') in {'move_building', 'rotate_building', 'move_roof', 'move_roof_with_dormer', 'update_stair', 'set_building_base', 'set_room_floor_offset', 'place_device', 'set_foundation'}
-    if structure_case or '_porch_sides' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
+    if structure_case or '_porch_sides' in case or '_porch_door' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
         if code:
             return case, code, out, time.perf_counter() - started
