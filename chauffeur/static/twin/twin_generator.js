@@ -3540,12 +3540,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (geometry.skirt) mesh(local[first.id], geometry.skirt, slot('skirt', 'lattice'), null, null,
           surfaceRef('lattice', null, foundation.materials.skirt), 'foundation-skirt');
       }
-      const topAt = (x, y, tuck = 0.05) => {
+      // Infinity where no roof covers the point.
+      const roofCapAt = (x, y, tuck = 0.05) => {
         const roof = lowestRoofAbove(sections, x, y, floor);
         // Tuck into the roof shell, allowing for the triangulated surface's
         // small difference from the analytic height at overlapping sections.
         const height = roof !== null && roof !== undefined ? roof - ROOF_THICKNESS + tuck : Infinity;
-        const capped = supportCap(x, y, floor, height);
+        return supportCap(x, y, floor, height);
+      };
+      const topAt = (x, y, tuck = 0.05) => {
+        const capped = roofCapAt(x, y, tuck);
         return Number.isFinite(capped) ? capped : first.elevation + first.ceiling;
       };
       const columnGeometry = c => {
@@ -3709,10 +3713,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             // endpoint heights just inside the bay, retaining its coordinates.
             const sampleU = Math.max(u0 + 1e-4, Math.min(u1 - 1e-4, u));
             const p = sidePoint(side, sampleU);
-            // Both faces of the frame must fit below the covering roof.
+            // Both faces of the frame must fit below the covering roof. A face
+            // past a flush roof edge is uncovered and must not cap the other.
             const z = Math.min(...[-depth / 2, 0, depth / 2].map(d =>
-              topAt(p[0] + d * side.out[0], p[1] + d * side.out[1], 0)));
-            return [u, z];
+              roofCapAt(p[0] + d * side.out[0], p[1] + d * side.out[1], 0)));
+            return [u, Number.isFinite(z) ? z : first.elevation + first.ceiling];
           });
           const capped = [];
           for (let i = 0; i < raw.length; i++) {

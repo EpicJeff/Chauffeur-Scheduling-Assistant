@@ -416,6 +416,20 @@ const D = PORCH_SIDES.frameDepthFt;
       assert.ok(hits.length > 0, `gable no-beam hole at x=${x.toFixed(2)}, z=${z.toFixed(3)} (under=${under.toFixed(3)})`);
     }
   }
+  // Flush roof edge (overhang 0): the frame's outer face is past the roof, but
+  // the vaulted profile still follows the underside rather than the plate.
+  for (const roofKind of ['gable', 'shed']) {
+    const flushPlan = makePlan({
+      floor: 3, porchRect: [0, -8, 10, 0], columns: gablePlan.buildings[0].porches[0].columns,
+      porchBeam: false, flatCeiling: false, roofKind, roofPitch: 6, roofPlate: 11, roofLowSide: 'y0',
+      sides: { type: 'screened', lower: 'screen' },
+    });
+    flushPlan.buildings[0].roof.sections[0].overhang = 0;
+    const flushFrame = sidePartObjects(await build(flushPlan, { editableLevel: 'b:L1' }))
+      .find(o => o.userData.bakePart === 'porch-sides-frame');
+    const flushMax = Math.max(...vertsOf(flushFrame.geometry).map(v => v[2]));
+    assert.ok(flushMax > 12.5, `flush-edge ${roofKind} sides rise above the 12 ft plate fallback, got ${flushMax}`);
+  }
   console.log(`PASS no-beam sloped roof (shed uphill ${rayCount} rays + gable ridge) follows roof underside with zero gap`);
 }
 
