@@ -88,7 +88,7 @@ class AttachedCardTests(unittest.TestCase):
 
     def test_app_card_prompt_sentence_and_gate(self):
         from services.voice_identity import VoiceContext
-        sentence = ('When you answer from one calendar, days, drives, chores, dinner, shopping or needs-you read, '
+        sentence = ("When you answer from one calendar, days, drives, chores, tonight's dinner, shopping or needs-you read, "
                     'say it in one sentence; the app shows its card with the rows.')
         context = VoiceContext('ha', 'assist_satellite.test', 'request', 'run')
         cases = [('family', False, self.actor, True), ('pwa', False, self.actor, True),
@@ -114,6 +114,19 @@ class AttachedCardTests(unittest.TestCase):
                 with self.subTest(tool=name, member_name=member_name):
                     card = self.run_read(data, name=name, args={'member_name': member_name})['card']
                     self.assertEqual(card is not None, expected)
+
+    def test_day_member_name_matching_two_members_is_refused(self):
+        # The calendar tool takes the first member whose name contains the
+        # query, so an exact match on the viewer alone is not enough.
+        storage.members_table.truncate()
+        storage.add_member({'id': 'longer', 'name': 'Annabel', 'role': 'adult'})
+        storage.add_member({'id': 'card-reader', 'name': 'Ann', 'role': 'adult'})
+        self.actor = storage.get_member('card-reader')
+        for name, data in [('get_calendar_events', {'events': [{}, {}]}),
+                           ('get_days', {'days': [{}]}), ('get_drive_digest', {'events': [{}, {}]})]:
+            for member_name in ('Ann', 'an'):
+                with self.subTest(tool=name, member_name=member_name):
+                    self.assertIsNone(self.run_read(data, name=name, args={'member_name': member_name})['card'])
 
     def test_open_findings_count_includes_only_visible_rows(self):
         from services import findings, access

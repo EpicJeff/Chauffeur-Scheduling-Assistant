@@ -55,8 +55,9 @@ def _own_day(args, viewer):
     if name:
         from services import storage
         members = [m for m in storage.get_all_members() if not m.get('system')]
-        exact = [m for m in members if name == (m.get('name') or '').lower()]
-        matches = exact or [m for m in members if name in (m.get('name') or '').lower()]
+        # The reads resolve names differently (first contains-match, or exact
+        # first), so only a name that can mean nobody but the viewer counts.
+        matches = [m for m in members if name in (m.get('name') or '').lower()]
         if len(matches) != 1 or matches[0].get('id') != viewer.get('id'):
             return False
     driver = args.get('driver_id')
