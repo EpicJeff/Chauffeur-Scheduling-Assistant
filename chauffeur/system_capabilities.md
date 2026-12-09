@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1081 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1082 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1082 (2026-12-09, offline tests only, NOT device-verified): Argyle talks back on the phone. Every reply to a spoken ask is spoken as a short line; typed replies stay silent.**
+
+- **Policy.** Phone voice turns follow the house speakers' rules: a tool is speakable when it is in `voice_tools.SPEAKABLE` and passes `row_checks_before`/`row_checks_after` (drive digest source rows included). A `PRIVATE` or unclassified tool, `prepare_voice_approval`, or a failed row check marks the turn private. `open_on_phone` is SPEAKABLE.
+- **What he says** (`app_voice.spoken_line`): private -> "That one's private, so it's on your screen."; a failed final answer -> "That didn't go through. The details are on your screen." (never the failure text); a good final answer after an intermediate failure -> "That's on your screen."; a directions handoff -> "Directions are ready on your phone." (the place is never spoken, and that reply is stored not speech-safe so it never feeds later spoken context). Otherwise: the model's optional `spoken` field, else a card/board line, else a short reply (2 sentences, 240 chars) as is, else the first two sentences. Markdown, list markers (each item gets a pause), links and URLs are stripped; capped at 300 characters. The credential PIN line is unchanged.
+- **Same call.** Phone turns add a PHONE VOICE prompt block (lead with the takeaway, no lists, one or two times) and ask for `spoken` beside `message` only when the screen reply is longer than two sentences. `spoken` is bound to its message, carried to `app_voice.run()` and never stored or shown. Phone answers are parsed by `llm.extract_llm_json(answer_only=True)` (fenced or embedded JSON; plain prose is the answer; a started but broken JSON answer rotates to the next model).
+- **No-tool replies** speak only when the DM history the model saw is clean: an ask's `phone_speech_safe` must be true, Argyle's replies inherit their ask (an explicit false vetoes), and any typed or private row in the last five vetoes a context-only answer. A fresh conversation is clean.
+- **Week card.** On a Sunday, the Sat-Sun six days out is titled "Next weekend".
+- **Tests:** `test_app_voice_spoken.py`, `test_app_voice.py`, `test_voice_private_answers.py`, `test_llm_providers.py`, `test_agent_llm_errors.py`, `test_day_range.py`, `test_pwa_week_card.py`.
 
 **v2.499.1081 (2026-12-09, browser-checked in Chromium on demo data at 390 wide, NOT device-verified): Argyle shows your week. The `day` card takes a range, and Argyle home shows it as one block per day.**
 
