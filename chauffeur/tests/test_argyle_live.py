@@ -30,6 +30,11 @@ class LiveTests(unittest.TestCase):
             'ask': 'Navigate to afterschool academy', 'expect': {
                 'card_kind': 'built_card', 'parts': ['place'], 'device_action': 'route'}})
         self.assertEqual(len({r['id'] for r in asks}), len(asks))
+        by_id = {r['id']: r for r in asks}
+        self.assertEqual(by_id['restaurant-board']['expect'], {'skipped_any': ['research_question']})
+        self.assertEqual(by_id['needs-you'], {'id': 'needs-you', 'ask': 'What needs me?',
+            'expect': {'card_kind': 'app_card', 'card': 'needs_you'}})
+        self.assertEqual(by_id['pizza']['expect'], {'card_kind': 'built_card'})
         for row in asks:
             self.assertLessEqual(set(row['expect']), live.EXPECT_KEYS)
         with self.assertRaises(ValueError):

@@ -373,7 +373,18 @@
     }
 
     function summaryDays(host, params, full = false) {
-        if (!allowed('myday') || typeof pwaAgendaRow !== 'function') return null;
+        // On Argyle home, this can run before applyRoleTabs unhides My Day.
+        // Parents/adults always have My Day under that same role rule; a
+        // hidden tab during startup must not prevent their range read.
+        const personalDay = typeof pwaIsAdult === 'function' && pwaIsAdult()
+            && ['parent', 'adult'].includes(currentMemberRole());
+        if ((!allowed('myday') && !personalDay) || typeof pwaAgendaRow !== 'function') {
+            const line = document.createElement('p');
+            line.className = 'ah-summary-empty';
+            line.textContent = 'Open My Day to see these days.';
+            host.append(line);
+            return () => line.remove();
+        }
         const date = dateOf(params.date), through = dateOf(params.through);
         const owner = selectedMemberId;
         const wrap = document.createElement('section');
@@ -456,6 +467,7 @@
                 wrap.append(block);
             }
             flushEmpty();
+            if (!days.length) status('Open My Day to see these days.');
         }
         (async () => {
             try {
