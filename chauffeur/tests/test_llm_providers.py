@@ -144,6 +144,42 @@ def scenario_call_model_dispatch_and_text():
     check(res == {'a': 1}, 'openai dispatch')
 
 
+def scenario_tolerant_json_extraction():
+    answer = {'message': 'Hello.', 'tool_calls': []}
+    encoded = json.dumps(answer)
+    wrappers = (encoded, 'Sure.\n```json\n' + encoded + '\n```',
+                'Let me check.\n' + encoded,
+                '```json\n' + encoded + '\n```\nHope that helps.',
+                '{"draft":true}\n' + encoded)
+    for text in wrappers:
+        response = (200, {'content': [{'type': 'text', 'text': text}], 'stop_reason': 'end_turn'})
+        with mock.patch.object(llm_budget, 'urlopen', _fake_urlopen([response])):
+            result = llm._call_llm_json('anthropic', '', 'K', 'claude-haiku-5-5', 's', 'u')
+        check(result == answer, f'typed tolerant parsing: {text!r} -> {result}')
+        check(llm.extract_llm_json(text, answer_only=True) == answer, 'phone uses the shared extraction')
+    # Preserve the typed parser's first fence and last value rules, including arrays.
+    for text, expected in (('```json\n{"a":1}\n```\n{"b":2}', {'a': 1}),
+                           ('Draft {"a":1} final {"b":2}', {'b': 2}),
+                           ('Values: [1, 2]', [1, 2])):
+        check(llm.extract_llm_json(text) == expected, 'typed extraction unchanged')
+    for text in ('Hello there.', 'Use {braces} here.', '{"example":123}',
+                 '```json\n{"example":123}\n```'):
+        check(llm.extract_llm_json(text, answer_only=True) is None, 'non-answer JSON remains prose')
+    check(llm.extract_llm_json(encoded + '\n{"example":123}', answer_only=True) == answer,
+          'last unrelated JSON does not discard a phone answer')
+    for text in ('{"message":"Unfinished', 'Sure.\n```json\n{"tool_calls":[',
+                 'Let me check.\n{"tool_calls":[{"name":"get_days"}]',
+                 '```json\n{"message":"Unfinished\n```'):
+        for phone in (False, True):
+            try:
+                llm.extract_llm_json(text, answer_only=phone)
+            except RuntimeError as e:
+                check('Failed to parse LLM JSON' in str(e), 'same transient parse error')
+            else:
+                # The typed scanner historically accepts a complete nested object.
+                check(not phone and 'get_days' in text, 'truncated answers must raise')
+
+
 def scenario_connection_tests_cost_no_tokens():
     SENT.clear()
     listing = (200, {'data': [{'id': 'claude-haiku-5-5'}, {'id': 'claude-sonnet-5-5'}]})
@@ -190,6 +226,7 @@ if __name__ == '__main__':
     scenario_openai_request_shape()
     scenario_openai_json_object_and_incomplete()
     scenario_call_model_dispatch_and_text()
+    scenario_tolerant_json_extraction()
     scenario_connection_tests_cost_no_tokens()
     scenario_voice_guard_reads_the_lite_pool()
     print('test_llm_providers OK')

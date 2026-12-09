@@ -29,13 +29,27 @@ def spoken_line(reply, *, spoken=None, card=False) -> str:
     Card/board replies are already their tool's line; their payload is never
     passed here. A model's optional spoken version takes priority over it.
     """
-    text = spoken if isinstance(spoken, str) and spoken.strip() else reply
-    text = text if isinstance(text, str) else ''
-    text = re.sub(r'!?\[([^\]]*)\]\([^)]*\)', r'\1', text)
-    text = re.sub(r'https?://\S+|www\.\S+', '', text, flags=re.I)
-    text = re.sub(r'^\s*(?:[-+*]\s+|\d+[.)]\s+)', '', text, flags=re.M)
-    text = re.sub(r'[*_#`]', '', text)
-    text = re.sub(r'\s+', ' ', text).strip()
+    def plain(text):
+        if not isinstance(text, str):
+            return ''
+        text = re.sub(r'!?\[([^\]]*)\]\([^)]*\)', r'\1', text)
+        text = re.sub(r'https?://\S+|www\.\S+', '', text, flags=re.I)
+        text = re.sub(r'^\s*#+\s+', '', text, flags=re.M)
+        text = text.replace('`', '')
+        for _ in range(3):
+            text = re.sub(r'(?<!\w)(\*\*|__|\*|_)(.*?)\1(?!\w)', r'\2', text)
+        lines = []
+        for line in text.splitlines():
+            item = re.match(r'^\s*(?:[-+*]\s+|\d+[.)]\s+)(.*)', line)
+            if item:
+                line = item.group(1).strip()
+                if line and line[-1] not in '.!?':
+                    line += '.'
+            lines.append(line)
+        text = re.sub(r'\s+', ' ', ' '.join(lines)).strip()
+        return text if text.strip('*_`# ') else ''
+
+    text = plain(spoken) or plain(reply)
     sentences = re.split(r'(?<=[.!?])\s+', text)
     if len(sentences) > 2 or (not card and len(text) > 240):
         text = ' '.join(sentences[:2])
@@ -113,7 +127,7 @@ class Turn:
         self.check()  # immediately before dispatch; not only before the model call
         from services.voice_tools import SPEAKABLE, PRIVATE, row_checks_before
         self.tools.append(name)
-        if name in ('show_card', 'compose_card'):
+        if name in ('show_card', 'compose_card', 'open_on_phone'):
             return  # Echoes the line; an earlier unsafe tool still keeps speech off.
         if name in PRIVATE or name not in SPEAKABLE or name == 'prepare_voice_approval' \
                 or not row_checks_before(name, args, self.member):
@@ -124,8 +138,8 @@ class Turn:
         if not isinstance(result, dict) or result.get('error') or result.get('status') not in ('success', 'ok'):
             self.speech_safe = False
         from services.voice_tools import row_checks_after
-        # Digest row gating is satellite-only; retain the phone's existing policy.
-        if self.tools and not row_checks_after(self.tools[-1], result, check_drive_digest=False):
+        # Phone and house speech both check the digest's source rows.
+        if self.tools and not row_checks_after(self.tools[-1], result):
             self.speech_safe = False
             self.private = True
 
@@ -255,12 +269,14 @@ def run(turn, worker):
     if eligible:
         speech = spoken_line(reply, spoken=result.get('spoken'),
                              card=bool(result.get('card')) or any(
-                                 name in ('show_card', 'compose_card') or name.startswith('board_')
+                                 name in ('show_card', 'compose_card', 'open_on_phone') or name.startswith('board_')
                                  for name in turn.tools))
     elif turn.private:
         speech = PRIVATE_LINE
-    else:
+    elif result.get('error') or result.get('status') != 'success':
         speech = FAILED_LINE
+    else:
+        speech = "That's on your screen."
     if turn.credential:
         speech = 'Use the PIN control on your screen.'
     conversation_mode = storage.get_settings().get('voice_conversation_mode', True) is not False

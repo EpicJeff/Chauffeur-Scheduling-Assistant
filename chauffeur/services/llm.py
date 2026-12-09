@@ -534,32 +534,65 @@ def _call_llm_json(provider: str, url: str, api_key: str, model: str, system_pro
             return obj
         if strict_json:
             return json.loads(raw_response.strip())
-        import re
+        return extract_llm_json(raw_response)
+    except json.JSONDecodeError as e:
+        import traceback
+        raise RuntimeError(f"Failed to parse LLM JSON: {str(e)}\nRaw: {raw_response}")
+
+
+def extract_llm_json(raw_response, *, answer_only=False):
+    """Extract fenced JSON or the last object in prose, as typed turns do.
+
+    Phone answers may be prose: return None when no answer object is present,
+    but preserve the parse error for a clearly started, malformed JSON answer.
+    The default retains the typed parser's ordering and accepted value types.
+    """
+    import re
+
+    def is_answer(obj):
+        return isinstance(obj, dict) and any(key in obj for key in ('message', 'tool_calls', 'error'))
+
+    def started_answer(text):
+        return bool(re.search(r'\{\s*"(?:message|tool_calls|spoken|error)"\s*:', text))
+
+    try:
         match = re.search(r'```+(?:json)?\s*\n?([\s\S]*?)\n?\s*```+', raw_response)
         if match:
-            return json.loads(match.group(1).strip())
-            
+            fenced = match.group(1).strip()
+            try:
+                obj = json.loads(fenced)
+            except json.JSONDecodeError:
+                if not answer_only or started_answer(fenced):
+                    raise
+            else:
+                if not answer_only or is_answer(obj):
+                    return obj
+
         decoder = json.JSONDecoder()
         valid_objs = []
+        found_json = False
         i = 0
         while i < len(raw_response):
             if raw_response[i] in ('{', '['):
                 try:
                     obj, length = decoder.raw_decode(raw_response[i:])
-                    valid_objs.append(obj)
+                    found_json = True
+                    if not answer_only or is_answer(obj):
+                        valid_objs.append(obj)
                     i += length
                     continue
                 except json.JSONDecodeError:
                     pass
             i += 1
-                    
         if valid_objs:
             return valid_objs[-1]
-            
+        if answer_only:
+            if started_answer(raw_response) or (not found_json and raw_response.lstrip().startswith(('{', '```json'))):
+                raise json.JSONDecodeError('Incomplete JSON answer', raw_response, 0)
+            return None
         return json.loads(raw_response.strip())
     except json.JSONDecodeError as e:
-        import traceback
-        raise RuntimeError(f"Failed to parse LLM JSON: {str(e)}\nRaw: {raw_response}")
+        raise RuntimeError(f"Failed to parse LLM JSON: {str(e)}\nRaw: {raw_response}") from e
 
 def identify_override_patterns(provider: str, url: str, api_key: str, model: str, overrides: list) -> list:
     system_prompt = """You are the backend AI assistant for 'Chauffeur', a family driving scheduler.

@@ -1,6 +1,5 @@
 """Phone speech policy and short answers through the actual DM entry point."""
 import json
-import time
 import unittest
 import uuid
 from unittest.mock import patch
@@ -8,7 +7,7 @@ from unittest.mock import patch
 from harness import check  # noqa: F401 -- TEMP storage, before importing main
 import main
 from services import app_voice as voice, agent_router, storage
-from services import model_pools
+from services import model_pools, agent_tools_v2
 from services.agent_tools_v2 import _post_chat_message
 
 
@@ -27,8 +26,16 @@ class SpokenLineTests(unittest.TestCase):
 
     def test_markdown_lists_links_and_urls(self):
         reply = '# **Your _week_**\n- `Tuesday` is busy\n2. [Friday](https://example.test/a) is quiet https://example.test/b'
-        self.assertEqual(voice.spoken_line(reply), 'Your week Tuesday is busy Friday is quiet')
+        self.assertEqual(voice.spoken_line(reply), 'Your week Tuesday is busy. Friday is quiet.')
         self.assertEqual(voice.spoken_line('+ A quiet day.'), 'A quiet day.')
+        self.assertEqual(voice.spoken_line('- First\n- Second\n- Third'), 'First. Second.')
+
+    def test_emphasis_preserves_identifiers_and_empty_spoken_falls_back(self):
+        self.assertEqual(voice.spoken_line('Use code ABC_123 for #2.'), 'Use code ABC_123 for #2.')
+        self.assertEqual(voice.spoken_line('**Bold** __bold__ *italic* _italic_.'),
+                         'Bold bold italic italic.')
+        for spoken in ('**', '__', '`https://example.test`', '  '):
+            self.assertEqual(voice.spoken_line('The reply.', spoken=spoken), 'The reply.')
 
     def test_cap_at_word_or_sentence_and_never_empty(self):
         self.assertEqual(voice.spoken_line('A short sentence. ' + 'word ' * 100), 'A short sentence.')
@@ -69,12 +76,13 @@ class PhoneSpokenTests(unittest.TestCase):
         self.assertTrue(model.called, 'the DM entry point must reach the model')
         return turn, result, model
 
-    def tool(self, name, result, reply='The screen has detailed information.', spoken=None):
+    def tool(self, name, result, reply='The screen has detailed information.', spoken=None,
+             final_status='success'):
         turn = self.turn()
         def worker(*args):
             turn.before_tool(name, {})
             turn.tool_result(result)
-            return {'status': 'success', 'message': reply, 'spoken': spoken}
+            return {'status': final_status, 'message': reply, 'spoken': spoken}
         return voice.run(turn, worker)
 
     def test_private_tool_and_unknown_tool(self):
@@ -98,14 +106,47 @@ class PhoneSpokenTests(unittest.TestCase):
         with patch('services.voice_tools.row_checks_before', return_value=False):
             self.assertEqual(self.tool('get_week_dinners', {'status': 'success'})['speech'], voice.PRIVATE_LINE)
 
+    def test_drive_digest_source_rows(self):
+        for private in (True, False):
+            storage.set_cached_schedule({'events': [{'id': 'drive', 'private': private}]})
+            result = self.tool('get_drive_digest', {'status': 'success', 'events': [{'id': 'drive'}]},
+                               reply='One drive today.')
+            self.assertEqual(result['speech'], voice.PRIVATE_LINE if private else 'One drive today.')
+            self.assertEqual(result['speech_safe'], not private)
+
+    def test_open_on_phone_card_line_and_prior_private_veto(self):
+        result = self.tool('open_on_phone', {'status': 'success'}, reply='Directions to Test Park is ready.')
+        self.assertTrue(result['speech_safe'])
+        self.assertEqual(result['speech'], 'Directions to Test Park is ready.')
+        turn = self.turn()
+        def worker(*args):
+            turn.before_tool('read_mail', {})
+            turn.tool_result({'status': 'success'})
+            turn.before_tool('open_on_phone', {})
+            turn.tool_result({'status': 'success'})
+            return {'status': 'success', 'message': 'Directions are ready.'}
+        self.assertEqual(voice.run(turn, worker)['speech'], voice.PRIVATE_LINE)
+
     def test_failure_never_reads_message(self):
         for failure in ({'status': 'error'}, {'status': 'refused'}, {'error': 'secret'}, None):
-            result = self.tool('get_week_dinners', failure, reply='Secret failure details.')
+            result = self.tool('get_week_dinners', failure, reply='Secret failure details.', final_status='error')
             self.assertFalse(result['speech_safe'])
             self.assertEqual(result['speech'], voice.FAILED_LINE)
         storage.chat_messages_table.truncate()
         _, result, _ = self.ask({'error': 'secret'})
         self.assertEqual(result['speech'], voice.FAILED_LINE)
+
+    def test_intermediate_ambiguity_does_not_say_final_answer_failed(self):
+        turn = self.turn()
+        replies = [{'tool_calls': [{'name': 'get_weather', 'arguments': {}}]},
+                   {'message': 'Which Tuesday?'}]
+        with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=replies), \
+                patch.object(agent_tools_v2, 'get_weather', return_value={
+                    'status': 'ambiguous', 'message': 'Unusable tool details.'}):
+            result = voice.run(turn, main._run_argyle_mention)
+        self.assertEqual(result['reply'], 'Which Tuesday?')
+        self.assertEqual(result['speech'], "That's on your screen.")
+        self.assertNotEqual(result['speech'], voice.FAILED_LINE)
 
     def test_fresh_and_safe_no_tool_history(self):
         turn, result, _ = self.ask({'message': 'Hello there.'})
@@ -176,12 +217,35 @@ class PhoneSpokenTests(unittest.TestCase):
     def test_text_and_json_model_answers(self):
         answer = {'message': 'Screen answer.', 'spoken': 'Spoken answer.'}
         for response in (json.dumps(answer), {'text': json.dumps(answer)},
-                         {'message': '```json\n' + json.dumps(answer) + '\n```'}):
+                         {'message': '```json\n' + json.dumps(answer) + '\n```'},
+                         '```json\n' + json.dumps(answer) + '\n```\nHope that helps.'):
             _, result, _ = self.ask(response)
             self.assertEqual(result['reply'], answer['message'])
             self.assertEqual(result['speech'], answer['spoken'])
         _, result, _ = self.ask('Hello there.')
         self.assertEqual(result['speech'], 'Hello there.')
+        call = {'tool_calls': [{'name': 'show_card', 'arguments': {
+            'card': 'day', 'params': {'date': 'tomorrow'}, 'line': 'Here is tomorrow.'}}]}
+        for response in ('Sure.\n```json\n' + json.dumps(call) + '\n```',
+                         'Let me check.\n' + json.dumps(call)):
+            _, result, model = self.ask(response)
+            self.assertEqual(result['reply'], 'Here is tomorrow.')
+            self.assertEqual(model.call_count, 1)
+        with self.assertRaisesRegex(RuntimeError, 'Failed to parse LLM JSON'):
+            agent_router._phone_answer('{"message":"Unfinished')
+
+    def test_stale_spoken_does_not_survive_claim_retry_tool_message(self):
+        turn = self.turn()
+        replies = [{'message': "I'll find restaurant options and put them on a board.",
+                    'spoken': 'Old work claim.'},
+                   {'tool_calls': [{'name': 'get_weather', 'arguments': {}}]}, {}]
+        with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=replies) as model, \
+                patch.object(agent_tools_v2, 'get_weather', return_value={
+                    'status': 'success', 'message': 'It is sunny.'}):
+            result = voice.run(turn, main._run_argyle_mention)
+        self.assertEqual(model.call_count, 3)
+        self.assertEqual(result['reply'], 'It is sunny.')
+        self.assertEqual(result['speech'], 'It is sunny.')
 
     def test_card_line_ignores_screen_rows(self):
         turn = self.turn()
@@ -193,29 +257,45 @@ class PhoneSpokenTests(unittest.TestCase):
 
     def test_real_model_wrapper_accepts_json_and_plain_text_once(self):
         settings = {'llm_gemini_api_key': 'fake', 'model_pool_lite': 'gemini-test-flash-lite'}
-        answers = ('Hello there.', json.dumps({'message': 'Full screen.', 'spoken': 'A short line.'}),
-                   json.dumps({'tool_calls': [{'name': 'get_days', 'arguments': {}}]}))
-        for answer in answers:
+        # The screen answer itself is JSON-shaped: normalizing twice unwraps it.
+        nested = json.dumps({'message': 'Keep this screen text.'})
+        card_call = {'tool_calls': [{'name': 'show_card', 'arguments': {
+            'card': 'day', 'params': {}, 'line': 'Here is today.'}}]}
+        answers = (('Hello there.', 'Hello there.', 'Hello there.'),
+                   (json.dumps({'message': 'Full screen.', 'spoken': 'A short line.'}),
+                    'Full screen.', 'A short line.'),
+                   (json.dumps({'message': nested, 'spoken': 'A short line.'}), nested, 'A short line.'),
+                   ('Sure.\n```json\n' + json.dumps(card_call) + '\n```', 'Here is today.', 'Here is today.'))
+        for answer, screen, speech in answers:
             turn = self.turn()
-            turn.deadline = time.monotonic() + 30
-            marker = voice.current.set(turn)
             try:
                 model_pools.reset_cooldowns()
                 with patch.object(storage, 'get_settings', return_value=settings), \
                         patch.object(agent_router, 'call_model', return_value={'text': answer}) as provider:
-                    result = agent_router.call_gemma_with_fallback('Hello', [], 'System')
+                    result = voice.run(turn, main._run_argyle_mention)
                 provider.assert_called_once()
                 self.assertTrue(provider.call_args.kwargs['text'])
                 self.assertIn('"spoken"', provider.call_args.args[2])
-                if answer.startswith('{'):
-                    expected = json.loads(answer)
-                    for key, value in expected.items():
-                        self.assertEqual(result[key], value)
-                else:
-                    self.assertEqual(result['message'], answer)
+                self.assertEqual(result['reply'], screen)
+                self.assertEqual(result['speech'], speech)
             finally:
-                voice.current.reset(marker)
                 model_pools.reset_cooldowns()
+
+    def test_truncated_json_rotates_to_sibling_before_normalizing(self):
+        settings = {'llm_gemini_api_key': 'fake',
+                    'model_pool_lite': 'gemini-a-flash-lite,gemini-b-flash-lite'}
+        turn = self.turn()
+        model_pools.reset_cooldowns()
+        self.addCleanup(model_pools.reset_cooldowns)
+        with patch.object(storage, 'get_settings', return_value=settings), \
+                patch.object(agent_router, 'call_model', side_effect=[
+                    {'text': '{"message":"Unfinished'},
+                    {'text': 'Let me check.\n{"message":"Recovered.","spoken":"All set."}'}]) as provider:
+            result = voice.run(turn, main._run_argyle_mention)
+        self.assertEqual([call.args[0] for call in provider.call_args_list],
+                         ['gemini-a-flash-lite', 'gemini-b-flash-lite'])
+        self.assertEqual(result['reply'], 'Recovered.')
+        self.assertEqual(result['speech'], 'All set.')
 
     def test_credential_keeps_pin_line(self):
         turn = self.turn('My PIN is 1234')

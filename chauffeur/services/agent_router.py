@@ -16,7 +16,7 @@ from services.agent_tools_v2 import (
     clear_trip_itinerary,
     auto_schedule_trip_itinerary
 )
-from services.llm import call_model
+from services.llm import call_model, extract_llm_json
 from services import llm_budget
 from services.twin_cost import CheckpointReached
 
@@ -86,8 +86,7 @@ def call_gemma_with_fallback(prompt: str, tools: list, system_prompt: str, *, ti
                     options['use_system_instruction'] = not model_pools.is_gemma(model)
                 if phone_turn is not None:
                     timeout_s = min(MODEL_ATTEMPT_TIMEOUT, phone_turn.remaining())
-                    # Parse the phone answer here so both JSON (including
-                    # spoken) and a plain text answer use this same call.
+                    # Phone answers may be JSON or plain prose.
                     options['text'] = True
                 else:
                     remaining = deadline - time.monotonic()
@@ -100,8 +99,10 @@ def call_gemma_with_fallback(prompt: str, tools: list, system_prompt: str, *, ti
                     if not paid_fallback.count_call(settings):
                         return {"error": "Paid fallback inactive or daily cap reached", "transient": True}
                 res = call_model(model, api_key, system_prompt, prompt, tools=None, timeout_s=timeout_s, **options)
-                if phone_turn is not None:
-                    res = _phone_answer(res)
+                if phone_turn is not None and isinstance(res.get('text'), str):
+                    # Validate inside the pool so malformed JSON tries a sibling.
+                    # Normalize only in process_agent_request, including mocks.
+                    extract_llm_json(res['text'], answer_only=True)
             except (Stopped, CheckpointReached):
                 raise
             except llm_budget.Deferred as e:
@@ -162,14 +163,8 @@ def _phone_answer(response):
     text = response if isinstance(response, str) else envelope.get('message') or envelope.get('text')
     if not isinstance(text, str):
         return envelope
-    raw = text.strip()
-    if raw.startswith('```'):
-        raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw, flags=re.I)
-    try:
-        parsed = json.loads(raw)
-    except (ValueError, TypeError):
-        parsed = None
-    if isinstance(parsed, dict) and ('message' in parsed or 'tool_calls' in parsed or 'error' in parsed):
+    parsed = extract_llm_json(text, answer_only=True)
+    if parsed is not None:
         return {**envelope, **parsed}
     return {**envelope, 'message': text}
 
@@ -813,6 +808,7 @@ sending or claiming, and never pass from_member/member_name for them.
         house_design_summary = []
         agent_message = DEFAULT_AGENT_MESSAGE
         agent_spoken = None
+        spoken_for = None
         from services.claim_check import needs_retry
         claim_retry_pending = False
 
@@ -930,6 +926,7 @@ sending or claiming, and never pass from_member/member_name for them.
                     for call in tool_calls):
                 agent_message = llm_response['message']
                 agent_spoken = llm_response.get('spoken')
+                spoken_for = agent_message
                 logger.info('[agent-timing] completed answer reused known tool results')
                 if _retry_claim():
                     continue
@@ -940,6 +937,7 @@ sending or claiming, and never pass from_member/member_name for them.
                 if llm_response.get("message"):
                     agent_message = llm_response["message"]
                     agent_spoken = llm_response.get('spoken')
+                    spoken_for = agent_message
                 if _retry_claim():
                     continue
                 break
@@ -1942,6 +1940,7 @@ sending or claiming, and never pass from_member/member_name for them.
             "card": card,
             "device_action": device_action,
             **({'spoken': agent_spoken} if phone_voice.get() is not None
+               and agent_message == spoken_for
                and isinstance(agent_spoken, str) and agent_spoken.strip() else {}),
             **({'control_held': control_held} if control_held else {}),
             **({'house_design_summary': house_design_summary} if source == 'house_editor' else {})

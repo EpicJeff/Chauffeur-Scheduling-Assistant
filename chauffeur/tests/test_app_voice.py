@@ -299,7 +299,8 @@ class PhoneTests(unittest.TestCase):
                 patch.object(agent_router, 'execute_tool') as assign:
             result = main.phone_voice_run(row.id, self.request(self.kid_token))
         assign.assert_not_called()
-        self.assertEqual(result['speech'], voice.FAILED_LINE)
+        # The refusal is intermediate; the final answer succeeded, so the line is neutral.
+        self.assertEqual(result['speech'], "That's on your screen.")
 
     def test_credentials_never_reach_worker_or_message_history(self):
         for text in ('My PIN is 1234', 'one two three four', 'My password is secret'):

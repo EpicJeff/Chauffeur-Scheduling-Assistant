@@ -14,7 +14,7 @@ MUTATIONS = frozenset({'assign_driver_to_event_fuzzy', 'remove_override_for_even
 # Privacy follows the data: shared household reads and changes are speakable,
 # as are confirmations that only repeat the speaker's request. Sensitive stores
 # remain private, including errors that may name records. Calendar/list/driver
-# rows still pass the checks below; satellite drive digests check their source
+# rows still pass the checks below; drive digests check their source
 # rows too. Reads with unchecked calendar/program titles stay private, and
 # house locate is checked per action.
 SPEAKABLE = frozenset({
@@ -28,7 +28,7 @@ SPEAKABLE = frozenset({
     'send_family_message', 'send_direct_message', 'announce_to_room',
     'create_list', 'create_trip', 'start_project', 'add_project_step', 'add_to_project',
     'set_project_state', 'set_step_state', 'make_request',
-    'propose_family_action', 'show_card', 'compose_card', 'dismiss_insight',
+    'propose_family_action', 'show_card', 'compose_card', 'open_on_phone', 'dismiss_insight',
     'add_errand', 'update_errand', 'delete_errand', 'add_errand_rule', 'delete_errand_rule',
     'set_errand_habits', 'forget_errand_preference', 'update_memory',
     'add_routing_rule', 'delete_routing_rule', 'add_priority_rule', 'delete_priority_rule',
