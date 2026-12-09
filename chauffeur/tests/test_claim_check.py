@@ -24,7 +24,18 @@ class ClaimTests(unittest.TestCase):
                      'Your board is ready.', 'Added to your project.', 'They are on the board.',
                      "I'll find restaurants and add them to your project.",
                      'Restaurant options are coming.', "I've put them on a board.",
-                     'I am starting a restaurant board.'):
+                     'I am starting a restaurant board.',
+                     'Let me find some options and add them to a board.',
+                     "I'll start a project for this.",
+                     "I'm going to start a board with restaurant options.",
+                     "Sure, I'll search for restaurants and add them to a project.",
+                     "I'll pull together some restaurant options for you.",
+                     'Restaurant options coming right up!',
+                     "I'll find some options and put them on a board.",
+                     "No problem, I've started a board for you.",
+                     "We've set up a restaurant project.",
+                     "We're putting together restaurant options.",
+                     "I haven't started the timer, but I've created a board."):
             with self.subTest(text=text):
                 self.assertTrue(claims_work(text))
 
@@ -32,7 +43,18 @@ class ClaimTests(unittest.TestCase):
         for text in ('Want me to start a board?', 'Should I put them on a board?',
                      'Are the options ready?', 'The meeting is on Thursday.',
                      'I can find restaurants. Want me to start a project?',
-                     "I haven't started a board.", 'No options are ready yet.', '', None):
+                     "I haven't started a board.", "I haven't started a board yet.",
+                     'No options are ready yet.',
+                     "I've added the dentist appointment to your calendar for Thursday.",
+                     "I've created a reminder for 8 PM.", "I've started the timer.",
+                     "I'll find a time and add it to the calendar.",
+                     "I'll find the receipt and put it in your email.",
+                     'Your chore is on the board for Saturday.',
+                     "Noted — and I've added tacos to the repertoire while I'm at it.",
+                     'Added the trip to the board.',
+                     "I'll never start a board.", 'The options are not ready.',
+                     'The project is no longer under way.',
+                     "I've started the timer. Your project needs a title.", '', None):
             with self.subTest(text=text):
                 self.assertFalse(claims_work(text))
         self.assertTrue(claims_work('The board is ready. Want to see it?'))
@@ -60,6 +82,7 @@ class ClaimTests(unittest.TestCase):
         self.assertEqual(model.call_count, 2)
         self.assertIn('Your reply says work is done or under way', model.call_args.args[2])
         self.assertIn(CLAIM, model.call_args.args[0])
+        self.assertNotIn('Return the answer in message and an empty tool_calls list', model.call_args.args[0])
         self.assertEqual(reply['message'], 'Want me to start a board?')
 
     def test_successful_project_does_not_retry(self):
@@ -79,6 +102,41 @@ class ClaimTests(unittest.TestCase):
         self.assertEqual(model.call_count, 2)
         start.assert_called_once()
         self.assertEqual(reply['message'], 'Project started.')
+
+    def test_terminal_meal_confirmation_does_not_retry(self):
+        line = "Noted — and I've added tacos to the repertoire while I'm at it."
+        with patch.object(agent_tools_v2, 'mark_meal_served', return_value={
+                'status': 'success', 'message': line}) as served:
+            reply, model = self.route([{'tool_calls': [
+                {'name': 'mark_meal_served', 'arguments': {'meal_name': 'tacos'}}]}])
+        served.assert_called_once()
+        self.assertEqual(model.call_count, 1)
+        self.assertEqual(reply['message'], line)
+
+    def test_in_budget_retry_read_gets_concluding_answer(self):
+        with patch.object(agent_tools_v2, 'get_project', return_value={
+                'status': 'success', 'message': 'Raw project details.'}) as read:
+            reply, model = self.route([{'message': CLAIM}, {'tool_calls': [
+                {'name': 'get_project', 'arguments': {'project_id': 'demo'}}]},
+                {'message': 'Want me to find restaurant options for this project?'}])
+        read.assert_called_once()
+        self.assertEqual(model.call_count, 3)
+        self.assertEqual(reply['message'], 'Want me to find restaurant options for this project?')
+
+    def test_failed_retry_keeps_message_and_card(self):
+        initial = {'tool_calls': [{'name': 'show_card', 'arguments': {
+            'card': 'projects', 'line': CLAIM}}]}
+        for failure in ({'error': '429 overloaded', 'transient': True},
+                        {'error': '503 unavailable'}, RuntimeError('service unavailable')):
+            with self.subTest(failure=failure):
+                with self.assertLogs(agent_router.logger, level='WARNING') as logs:
+                    reply, model = self.route([initial, failure])
+                self.assertEqual(model.call_count, 2)
+                self.assertEqual(reply['status'], 'success')
+                self.assertEqual(reply['message'], CLAIM)
+                self.assertEqual(reply['card'], {
+                    'kind': 'app_card', 'card': 'projects', 'params': {}, 'title': 'Projects'})
+                self.assertIn('[claim-check] retry failed, kept original reply', '\n'.join(logs.output))
 
     def test_still_claims_logs_and_stops(self):
         with self.assertLogs(agent_router.logger, level='WARNING') as logs:

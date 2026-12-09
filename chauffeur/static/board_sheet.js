@@ -1242,7 +1242,7 @@ function boardSearchFootersHtml(view) {
         + '</div>';
 }
 
-function boardSheetHtml(view) {
+function boardSheetHtml(view, embedded = false) {
     if (!view || typeof view !== 'object') {
         return '<div class="chf-board-empty">This board is no longer available.</div>';
     }
@@ -1259,7 +1259,7 @@ function boardSheetHtml(view) {
     const summary = view.summary_line || '';
     const copiedHtml = boardCopiedFromHtml(view);
     const menuHtml = boardHeaderMenuHtml(view);
-    const closeBtnHtml = '<button type="button" class="chf-board-close" data-board-close="1" aria-label="Close board" title="Close">&#10005;</button>';
+    const closeBtnHtml = embedded ? '' : '<button type="button" class="chf-board-close" data-board-close="1" aria-label="Close board" title="Close">&#10005;</button>';
     const actionsHtml = menuHtml
         ? '<div class="chf-board-header-actions">' + menuHtml + closeBtnHtml + '</div>'
         : closeBtnHtml;
@@ -1526,7 +1526,7 @@ function boardRenderView(view, opts) {
     const prevOptionId = activeScreen ? activeScreen.getAttribute('data-option-id') : null;
     const prevDroppedOpen = !!(overlay.querySelector('[data-board-dropped-fold]') && overlay.querySelector('[data-board-dropped-fold]').open);
     _boardCurrentView = view;
-    panel.innerHTML = boardSheetHtml(view);
+    panel.innerHTML = boardSheetHtml(view, overlay.hasAttribute('data-board-embedded'));
     if (prevDroppedOpen && prevView && prevView.id === view.id) {
         const fold = overlay.querySelector('[data-board-dropped-fold]');
         if (fold) fold.open = true;
@@ -1770,13 +1770,13 @@ function closeBoardSheet(reason) {
     overlay.dispatchEvent(new CustomEvent('chf-board-closed'));
 }
 
-function boardStateShellHtml(title, message, isLoading) {
+function boardStateShellHtml(title, message, isLoading, embedded = false) {
     return '<div class="chf-board-chrome">'
         + '<div class="chf-board-header">'
         + '<div class="chf-board-header-copy">'
         + '<h2 class="chf-board-title">' + boardEscape(title) + '</h2>'
         + '</div>'
-        + '<button type="button" class="chf-board-close" data-board-close="1" aria-label="Close board" title="Close">&#10005;</button>'
+        + (embedded ? '' : '<button type="button" class="chf-board-close" data-board-close="1" aria-label="Close board" title="Close">&#10005;</button>')
         + '</div>'
         + '<div class="chf-board-body chf-board-state" role="status">'
         + (isLoading ? '<div class="chf-board-spinner" aria-hidden="true"></div>' : '')
@@ -1790,13 +1790,14 @@ async function openBoardSheet(projectId, boardId, opts) {
     const overlay = boardSheetOverlay();
     if (!overlay || !projectId || !boardId) return;
     const panel = overlay.querySelector('[data-board-panel]') || overlay;
+    const embedded = overlay.hasAttribute('data-board-embedded') || !!opts?.embedded;
     const wasClosed = overlay.hidden;
     const seq = ++_boardSheetReqSeq;
 
     const fromHashChange = !!(opts && opts.fromHashChange) || _boardHashChangeActive;
     _boardHashChangeActive = false;
 
-    if (wasClosed && !opts?.embedded) {
+    if (wasClosed && !embedded) {
         _boardSheetOpener = (typeof document !== 'undefined' && document.activeElement
             && document.activeElement !== document.body && !overlay.contains(document.activeElement))
             ? document.activeElement : null;
@@ -1826,8 +1827,8 @@ async function openBoardSheet(projectId, boardId, opts) {
     overlay.hidden = false;
     overlay.setAttribute('data-open', 'true');
     overlay.setAttribute('data-active-index', '0');
-    panel.innerHTML = boardStateShellHtml('Board', 'Loading board\u2026', true);
-    if (!opts?.embedded && typeof panel.focus === 'function') panel.focus();
+    panel.innerHTML = boardStateShellHtml('Board', 'Loading board\u2026', true, embedded);
+    if (!embedded && typeof panel.focus === 'function') panel.focus();
 
     const pid = encodeURIComponent(String(projectId));
     const bid = encodeURIComponent(String(boardId));
@@ -1836,7 +1837,7 @@ async function openBoardSheet(projectId, boardId, opts) {
         const res = await fetch(url);
         if (seq !== _boardSheetReqSeq || overlay.hidden) return;
         if (res.status === 404) {
-            panel.innerHTML = boardStateShellHtml('Board', 'This board is no longer available.', false);
+            panel.innerHTML = boardStateShellHtml('Board', 'This board is no longer available.', false, embedded);
             return false;
         }
         if (!res.ok) {
@@ -1846,17 +1847,17 @@ async function openBoardSheet(projectId, boardId, opts) {
                 if (err && err.detail) detail = String(err.detail);
             } catch (e) { /* non-JSON error */ }
             if (seq !== _boardSheetReqSeq || overlay.hidden) return;
-            panel.innerHTML = boardStateShellHtml('Board', detail, false);
+            panel.innerHTML = boardStateShellHtml('Board', detail, false, embedded);
             return false;
         }
         const view = await res.json();
         if (seq !== _boardSheetReqSeq || overlay.hidden) return;
         boardRenderView(view);
-        if (!opts?.embedded && typeof panel.focus === 'function') panel.focus();
+        if (!embedded && typeof panel.focus === 'function') panel.focus();
         return true;
     } catch (e) {
         if (seq !== _boardSheetReqSeq || overlay.hidden) return;
-        panel.innerHTML = boardStateShellHtml('Board', 'Could not load this board.', false);
+        panel.innerHTML = boardStateShellHtml('Board', 'Could not load this board.', false, embedded);
         return false;
     }
 }
@@ -1865,6 +1866,7 @@ async function openBoardSheet(projectId, boardId, opts) {
 function mountBoardCard(host, projectId, boardId, onEmpty) {
     const overlay = boardSheetOverlay();
     if (!overlay) { onEmpty?.(); return null; }
+    if (!overlay.hidden && !overlay.hasAttribute('data-board-embedded')) closeBoardSheet();
     const panel = overlay.querySelector('[data-board-panel]') || overlay;
     const home = document.createComment('board home');
     const savedStyle = overlay.getAttribute('style'), panelStyle = panel.getAttribute('style');
@@ -2151,7 +2153,7 @@ function boardSheetBindEvents() {
         if (!overlay || overlay.hidden) return;
         // Inline cards share the page's tab order; only their photo viewer is modal.
         if (overlay.hasAttribute('data-board-embedded') && !_boardViewerState
-            && (ev.key === 'Tab' || !overlay.contains(ev.target))) return;
+            && (ev.key === 'Tab' || ev.key === 'Escape' || !overlay.contains(ev.target))) return;
         if (ev.key === 'Escape') {
             if (typeof window.chfPromptOpen === 'function' && window.chfPromptOpen()) return;
             if (document.querySelector('.pwa-prompt-overlay')) return;

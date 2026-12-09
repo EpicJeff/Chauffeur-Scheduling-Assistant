@@ -1031,9 +1031,10 @@
         const current = () => !cancelled && owner === selectedMemberId;
         const body = document.createElement('div');
         body.className = 'ah-house-surface'; host.append(body);
-        // Start with an empty list, never the previously opened project's board.
-        page.back(); page.creating = false;
         const restore = prepare('chores', () => pwaAdoptProjectsNode(body));
+        if (typeof restore !== 'function') { body.remove(); return null; }
+        // Reset the shared builder only once this mount has a usable surface.
+        page.back(); page.creating = false;
         // Keep stale content out while the owning builder verifies and opens the id.
         body.hidden = true;
         const empty = () => {
