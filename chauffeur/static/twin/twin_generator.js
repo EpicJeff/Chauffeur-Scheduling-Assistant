@@ -1549,7 +1549,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         let positions = storeyPositions.get(l.id);
         if (!positions) {
           yield 'storey-roof';
-          positions = new Float32Array([...roofEnvelope(own).walled.positions, ...envelope.positions]);
+          interior ||= roofInteriors(ordered, floorCutters ||= roofFloorCutters(b));
+          positions = new Float32Array([...roofEnvelope(own, { interior }).walled.positions, ...envelope.positions]);
           storeyPositions.set(l.id, positions);
         }
         storeyRoofs.set(l.id, { sections: own,
@@ -1625,7 +1626,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const own = sections.filter(s => roofInStorey(s, l));
       storeyRoofs.set(l.id, { sections: own,
         ceilingSections: sections.filter(s => s.plate > l.elevation + .5),
-        positions: new Float32Array([...roofEnvelope(own).walled.positions, ...envelope.positions]),
+        positions: new Float32Array([...roofEnvelope(own, { interior }).walled.positions, ...envelope.positions]),
         sectionPositions: new Map() });
     }
     openingRoofContexts.set(b.id, { key: roofContextKey(), envelope, roofLayers,
@@ -3208,7 +3209,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if (!roofUndersides.has(key)) {
         if (!flat) {
           // Preserve the authored vaulted-ceiling path.
-          const roof = roofEnvelope(sections.filter(s => s.plate > level.elevation + .5)).walled;
+          const roof = roofEnvelope(sections.filter(s => s.plate > level.elevation + .5), { interior }).walled;
           roofUndersides.set(key, Array.from(roof.positions, (v, i) => i % 3 === 2 ? v - ROOF_THICKNESS : v));
         } else {
           const positions = [];

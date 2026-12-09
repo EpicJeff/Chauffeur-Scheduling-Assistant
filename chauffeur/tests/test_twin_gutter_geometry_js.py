@@ -147,6 +147,10 @@ const disposeTwin = twin => {
 // strips: 69715 -> 69384 (-331): roof -229, soffit -1, ceilings -24, trim -77.
 // Trim includes -52 beam triangles as the screened porch ceiling returns to
 // 9.677 ft; framing code is unchanged. Net from the first stop is -137 tris.
+// Wall-strip overhang fix (task 3 review 3): finite exterior-wall spans now
+// include a bay's side overhangs, merge probe-sized gaps and require occupied
+// floor data for sheds. Household geometry is unchanged: 69384 -> 69384,
+// with the same position/stream hashes; no baseline values need renumbering.
 const EXPECTED_HOUSEHOLD_TRIS = 69384;
 // Task 4 moves the supported slab/brackets into their own level batches. The
 // traversal order changes; the owner geometry proof retains every vertex exactly.

@@ -201,7 +201,7 @@ await test('partly open bearing edge keeps only its exterior wall sub-span',asyn
    .map(p=>roofPoint(b.roof.sections[0],p));
   const out=await build(b),low=out.roofSurfaces.get(b.id).sections.find(s=>s.id==='lower');
   const tris=pieceTriangles(out,b.id,'lower','roof','roof');
-  for(const y of [7,13])for(const x of [20.5,21.5]){
+  for(const y of [4.5,7,13,15.5])for(const x of [20.5,21.5]){
    const p=roofPoint(low,[x,y]),z=Math.min(...R.planes(low).map(q=>q[0]*p[0]+q[1]*p[1]+q[2]));
    const ray=new THREE.Ray(new THREE.Vector3(...p,z+1),new THREE.Vector3(0,0,-1));
    const hit=tris.some(t=>{const hit=ray.intersectTriangle(...t.map(p=>new THREE.Vector3(...p)),false,new THREE.Vector3());return hit&&Math.abs(hit.z-z)<1e-3;});
@@ -209,11 +209,13 @@ await test('partly open bearing edge keeps only its exterior wall sub-span',asyn
   }
  }
 });
-for(const kind of ['hip','gable'])await test(`walled bay ${kind} reaches the wall beneath the full two-foot upper eave`,async()=>{
- for(const start of [19,20])for(const angle of [0,.63]){
- const b=house([roof('upper',[0,0,20,20],{plate:15,pitch:6,overhang:2}),
-  roof('bay',[start,5,25,15],{kind,plate:9,pitch:4})]);
- b.levels[0].ceiling=15;b.levels[0].outline=rect(0,0,20,20);
+for(const midWall of [false,true])for(const kind of midWall?['hip','gable','shed']:['hip','gable'])
+for(const start of [19,20])for(const angle of [0,.63])
+await test(`walled ${midWall?'mid-wall ':''}bay ${kind}, start ${start}, frame ${angle} keeps side overhangs and fascia`,async()=>{
+ const [y0,y1,end]=midWall?[10,20,30]:[5,15,20];
+ const b=house([roof('upper',[0,0,20,end],{kind:midWall?'hip':'gable',plate:15,pitch:6,overhang:2}),
+  roof('bay',[start,y0,25,y1],{kind,low_side:'x1',plate:9,pitch:4})]);
+ b.levels[0].ceiling=15;b.levels[0].outline=rect(0,0,20,end);
  const frame={origin:[10,10],angle};
  for(const s of b.roof.sections)s.roof_frame=frame;
  b.levels[0].outline=b.levels[0].outline.map(p=>roofPoint(b.roof.sections[0],p));
@@ -222,11 +224,40 @@ for(const kind of ['hip','gable'])await test(`walled bay ${kind} reaches the wal
  const tris=pieceTriangles(out,b.id,'bay','roof','roof');
  // A downward ray tests the entire mounting strip, including the old cut at
  // x=22 which the 1.5-ft horizontal seam probe cannot reach from the wall.
- for(const y of [6,10,14])for(const x of [20.01,20.5,21,21.5,21.99]){
+ for(const y of [y0-.5,y0+1,(y0+y1)/2,y1-1,y1+.5])for(const x of [20.01,20.5,21,21.5,21.99]){
   const p=roofPoint(low,[x,y]),z=Math.min(...R.planes(low).map(q=>q[0]*p[0]+q[1]*p[1]+q[2]));
   const ray=new THREE.Ray(new THREE.Vector3(...p,z+1),new THREE.Vector3(0,0,-1));
   assert.ok(tris.some(t=>{const hit=ray.intersectTriangle(...t.map(p=>new THREE.Vector3(...p)),false,new THREE.Vector3());return hit&&Math.abs(hit.z-z)<1e-3;}),`bay roof reaches wall under eave at ${x},${y}, start ${start}, frame ${angle}`);
  }
+ for(const y of [y0-1,y1+1]){
+  const fascia=pieceTriangles(out,b.id,'bay','roof','trim').map(t=>t.map(p=>roofPoint(low,p,true)))
+   .filter(t=>t.every(p=>Math.abs(p[1]-y)<.2));
+  assert.ok(fascia.length,'bay side fascia exists');
+  assert.ok(Math.min(...fascia.flat().map(p=>p[0]))<=20.001,`side fascia reaches wall at y=${y}`);
+ }
+});
+await test('micro-gap between occupied triangles cannot crack the wall strip',()=>{
+ const b=house([roof('upper',[0,0,20,20],{kind:'hip',plate:15,overhang:2}),
+  roof('bay',[19,5,25,15],{kind:'hip',plate:9,pitch:4})]);
+ b.levels[0].ceiling=15;
+ const sections=R.tuckedSections(b.roof.sections,b.levels);
+ const occupied=[[[0,0],[20,0],[20,10]],[[0,20],[20,10.00005],[20,20]]];
+ const mesh=R.roofSolids(sections,{retainLower:true,interior:()=>occupied});
+ const tris=[];
+ for(let i=0;i<mesh.section.length;i++)if(mesh.section[i]===1)
+  tris.push([0,3,6].map(k=>Array.from(mesh.positions.slice(i*9+k,i*9+k+3))));
+ const ray=new THREE.Ray(new THREE.Vector3(21,10.000025,20),new THREE.Vector3(0,0,-1));
+ assert.ok(tris.some(t=>ray.intersectTriangle(...t.map(p=>new THREE.Vector3(...p)),false,new THREE.Vector3())),'no hairline ray miss');
+ assert.equal(tris.length,input.noStop?10:8,'micro-gap adds no roof triangles');
+});
+await test('open-sided shed without walls or occupied floor keeps no mounting strip',async()=>{
+ const b=house([roof('upper',[0,0,20,20],{kind:'hip',plate:15,overhang:2}),
+  roof('lower',[19,-2,26,22],{kind:'shed',low_side:'x1',plate:9,pitch:3})]);
+ b.levels[0].ceiling=15;b.levels[0].outline=[];b.walls=[];
+ const out=await build(b),tris=pieceTriangles(out,b.id,'lower','roof','roof');
+ for(const x of [20.5,21.5])for(const y of [-.5,10,20.5]){
+  const ray=new THREE.Ray(new THREE.Vector3(x,y,20),new THREE.Vector3(0,0,-1));
+  assert.equal(tris.some(t=>ray.intersectTriangle(...t.map(p=>new THREE.Vector3(...p)),false,new THREE.Vector3())),!!input.noStop,`open mounting strip ${x},${y}`);
  }
 });
 await test('covered stop follows roof frames and unequal end overhangs',async()=>{
