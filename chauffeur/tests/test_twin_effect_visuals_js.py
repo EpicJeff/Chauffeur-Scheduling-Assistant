@@ -10,6 +10,7 @@ from test_twin_untouched_house_js import COMMON
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = COMMON + r"""
 const {buildEffects}=await import(file('static/twin/effects/index.js'));
+const {transparentSort}=await import(file('static/twin/viewing.js'));
 const {occluders}=await import(file('static/twin/bake/bake_pass.js'));
 const {mountTwin}=await import(file('static/twin/twin_view.js'));
 const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-5,`${a} != ${b}`);
@@ -156,6 +157,26 @@ await test('mounted_view_frame_hook_advances_effect_time',async()=>{
   const effects=view.scene.getObjectByName('effect-fixtures');assert.ok(effects);const u=uniforms(effects)[0];const before=u.time.value;
   assert.equal(typeof view.renderer3.loop,'function');view.renderer3.loop();assert.ok(u.time.value>before);
  }finally{view?.dispose();Renderer.prototype.setAnimationLoop=old;location.search=oldSearch;}
+});
+await test('fire_keeps_render_order_zero_and_sorts_by_distance_with_glass_and_water',async()=>{
+ const out=buildEffects(planWith(basic('fire')),{editor:true}),rows=effectMeshes(out.group);
+ assert.equal(rows.length,2);
+ for(const mesh of rows)assert.equal(mesh.renderOrder,0,'effect fire keeps renderOrder 0');
+ const fireItem={id:1,groupOrder:0,renderOrder:rows[0].renderOrder,z:12,material:rows[0].material};
+ const glassItem={id:2,groupOrder:0,renderOrder:0,z:8,material:{transparent:true,depthWrite:false,userData:{}}};
+ const waterItem={id:3,groupOrder:0,renderOrder:0,z:6,material:{transparent:true,depthWrite:false,userData:{}}};
+ const fireboxOpaque={id:4,groupOrder:0,renderOrder:0,z:5,material:{transparent:true,depthWrite:true,userData:{viewingOpaque:true}}};
+ const fadingFloor={id:5,groupOrder:0,renderOrder:0,z:10,material:{transparent:true,depthWrite:false,userData:{viewingOpaque:true}}};
+ // Fire behind glass & water draws before them (so glass/water attenuate it).
+ assert.ok(transparentSort(fireItem,glassItem)<0,'fire behind glass sorts before glass');
+ assert.ok(transparentSort(fireItem,waterItem)<0,'fire behind water sorts before water');
+ // Fire in front of glass draws after glass.
+ assert.ok(transparentSort({...fireItem,z:4},glassItem)>0,'fire in front of glass sorts after glass');
+ // Fully opaque viewingOpaque geometry draws before ordinary transparent items even when closer.
+ assert.ok(transparentSort(fireboxOpaque,fireItem)<0,'fully opaque viewingOpaque firebox sorts before fire');
+ assert.ok(transparentSort(fireboxOpaque,glassItem)<0,'fully opaque viewingOpaque geometry sorts before glass');
+ // Fading viewingOpaque floor (depthWrite=false) falls back to normal distance sorting.
+ assert.ok(transparentSort(fireItem,fadingFloor)<0,'fire behind fading floor sorts before fading floor');
 });
 finish();
 """

@@ -6,6 +6,20 @@ import { sourceMaterialOf } from './objects.js';
 
 const smooth = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
 export { cutHeight };
+
+// Viewing mode marks solid surfaces transparent (viewingOpaque) for floor fades.
+// While fully opaque (depthWrite still on), sort them before ordinary renderOrder 0
+// transparent geometry (glass, screens, water, effect flames) so they never overwrite
+// flames or panes while keeping normal back-to-front distance sorting among true
+// transparent surfaces.
+const transparentOrder = item => (item.renderOrder === 0 && item.material?.userData?.viewingOpaque && item.material.depthWrite) ? -1 : item.renderOrder;
+export function transparentSort(a, b) {
+  if (a.groupOrder !== b.groupOrder) return a.groupOrder - b.groupOrder;
+  const ao = transparentOrder(a), bo = transparentOrder(b);
+  if (ao !== bo) return ao - bo;
+  if (a.z !== b.z) return b.z - a.z;
+  return a.id - b.id;
+}
 export const fadeAlpha = (distance, near, far) => smooth((distance - near) / (far - near));
 export function bandActive(distance, threshold, active, margin) {
   return active ? distance < threshold + margin : distance < threshold - margin;

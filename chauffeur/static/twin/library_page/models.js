@@ -456,7 +456,7 @@ export function mountModels(root, {
   }
 
   function setPlacingAnchor(kind) {
-    const next = kind === 'light' || kind === 'mount' ? kind : null;
+    const next = ['light','mount','fire'].includes(kind) ? kind : null;
     if (next && !currentDisplayedFrame()) {
       status.textContent = 'Wait for the model to load';
       if (placingAnchorKind !== null) {
@@ -517,12 +517,13 @@ export function mountModels(root, {
       if (existing.length >= 32 && !(kind === 'mount' && hasMount)) return null;
       const id = kind === 'mount'
         ? newAnchorId('mount', existing.filter(a => a.kind !== 'mount'))
-        : newAnchorId('light', existing);
+        : newAnchorId(kind, existing);
       placedId = id;
       const anchor = {
         id,
-        kind,
-        name: kind === 'mount' ? 'Mount' : nextLightName(existing),
+        kind: kind==='fire'?'effect':kind,
+        ...(kind==='fire'?{effect:'fire'}:{}),
+        name: kind === 'mount' ? 'Mount' : kind==='fire'?'Fire':nextLightName(existing),
         at,
         dir,
         ...(kind === 'light' ? { share: 1 } : {}),

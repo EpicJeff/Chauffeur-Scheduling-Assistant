@@ -106,6 +106,7 @@ def run():
                     assert porch(changed)['foundation'] == foundation
     for key, values in {'post_in': (3.9, 16.1, True, '6', None, float('nan')),
                         'spacing_ft': (3.9, 12.1, True, None, float('inf')),
+                        'skirt_inset_in': (-0.01, 24.01, True, '1', None, [], float('nan'), float('inf')),
                         'post_shape': ('triangle', None, []), 'skirt': ('screen', None, [], {}),
                         'materials': ([], None, {'other': None}, {'posts': {'id': 'unknown'}})}.items():
         for value in values:
@@ -139,6 +140,10 @@ def run():
         pass
     else:
         raise AssertionError('A normal room acquired a porch foundation')
+    for inset in (0, 2.75, 5.5, 24):
+        enclosed = canonical(dict(valid, type='enclosed', skirt_inset_in=inset))
+        changed = ops.apply(model, dict(change, foundation=enclosed))[0]
+        assert porch(changed)['foundation']['skirt_inset_in'] == inset
     legacy = dict(valid, type='enclosed', post_in=10, post_shape='round', spacing_ft=5, skirt='panel', materials={'posts': {'id': 'trim'}, 'skirt': None})
     valid = canonical(legacy)
     base = twin_store.push_round(normalized, 'build')

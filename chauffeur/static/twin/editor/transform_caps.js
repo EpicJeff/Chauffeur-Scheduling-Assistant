@@ -1,3 +1,4 @@
+import { findPorchFireplace, porchFireplaceOverlapError } from '../porch_fireplaces.js';
 import { findPorchDoor, porchDoorFrame } from '../porch_doors.js';
 import { groupRecord, hosted, resolvedHost, transformOperations } from './group_transform.js';
 import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
@@ -76,7 +77,7 @@ function capsFor(r) {
   if (r.kind === 'room' || r.kind === 'roof') return caps('xyz');
   if (r.kind === 'wall') return caps('y');
   if (r.kind === 'opening') return caps('xz', '', 'x');
-  if (['porch_post','porch_stair','porch_door'].includes(r.kind)) return caps('xy');
+  if (['porch_post','porch_stair','porch_door','porch_fireplace'].includes(r.kind)) return caps('xy');
   if (r.kind === 'stair') return caps('xy', 'z');
   if (r.kind === 'light_fixture') {
     if (p.shape === 'model') return caps('xyz', 'xyz', 'uniform');
@@ -99,10 +100,10 @@ export function transformRecord(plan, ref) {
   if (ref.kind === 'building') {
     const piece = plan.buildings?.find(b => b.id === id);
     r = piece && { kind: 'building', piece, ref };
-  } else if (['room', 'porch', 'roof', 'stair', 'porch_stair', 'porch_door'].includes(ref.kind)) {
+  } else if (['room', 'porch', 'roof', 'stair', 'porch_stair', 'porch_door','porch_fireplace'].includes(ref.kind)) {
     const building = plan.buildings?.find(b => b.id === bid);
-    if (building && ['porch_stair','porch_door'].includes(ref.kind)) {
-      const stair = (ref.kind==='porch_door'?findPorchDoor:findPorchStair)(building, id);
+    if (building && ['porch_stair','porch_door','porch_fireplace'].includes(ref.kind)) {
+      const stair = (ref.kind==='porch_fireplace'?findPorchFireplace:ref.kind==='porch_door'?findPorchDoor:findPorchStair)(building, id);
       r = stair && { ...stair, piece: { ...stair.piece, id: stair.id }, building, ref };
     } else {
       const kind = ref.kind === 'porch' ? 'room' : ref.kind, list = { room: 'rooms', roof: 'roofs', stair: 'stairs' }[kind];
@@ -133,7 +134,7 @@ export function transformOperation(plan, ref, delta) {
   const r = transformRecord(plan, ref), c = r && capsFor(r);
   if (!c) throw new Error('Choose a piece to transform.');
   if (!delta || Object.keys(delta).length !== 1) throw new Error('Choose one transform at a time.');
-  if (['building', 'room', 'wall', 'opening', 'roof', 'porch_post', 'porch_stair', 'porch_door', 'stair'].includes(r.kind))
+  if (['building', 'room', 'wall', 'opening', 'roof', 'porch_post', 'porch_stair', 'porch_door','porch_fireplace', 'stair'].includes(r.kind))
     return structureOperation(plan, r, c, delta);
   const p = r.piece, origin = transformOrigin(plan, r);
   const angle = (r.building?.rotation || 0) * Math.PI / 180;
@@ -279,7 +280,7 @@ export function transformOrigin(plan, r) {
       (w.gable ? w.plate : (r.building.levels.find(l => l.id === w.level)?.elevation || 0) + openingFloor(r.building, w, at).offset) + (p.sill + p.head) / 2];
   }
   if (r.kind === 'roof') return [...roofPoint(p, meanPoint(p.area)), roofPlate(r.building, p)];
-  if (['porch_post','porch_stair','porch_door'].includes(r.kind)) {
+  if (['porch_post','porch_stair','porch_door','porch_fireplace'].includes(r.kind)) {
     const room = r.building.rooms?.find(q => q.id === r.porchId), l = r.building.levels?.find(l => l.id === (room?.level || r.porch.level));
     return [...p.at, (r.porch.floor ?? l?.elevation ?? 0) + (room?.floor_offset_ft || 0)];
   }
@@ -389,6 +390,7 @@ function structureOperation(plan, r, c, delta) {
       if (r.kind === 'roof') ops.push({ op: 'move_roof', ...target, by: xy });
       if (r.kind === 'porch_post') ops.push({ op: 'update_porch_post', building: b.id, porch: r.porchId, post: p.id, at: p.at.map((v, i) => v + xy[i]) });
       if (r.kind === 'porch_door') ops.push({ op:'update_porch_door',building:b.id,porch:r.porchId,door:p.id,at:p.at.map((v,i)=>v+xy[i]) });
+      if (r.kind === 'porch_fireplace') ops.push({ op:'update_porch_fireplace',building:b.id,porch:r.porchId,fireplace:p.id,at:p.at.map((v,i)=>v+xy[i]) });
       if (r.kind === 'porch_stair') ops.push({ op: 'update_porch_stair', building: b.id, porch: r.porchId, stair: p.id, at: p.at.map((v, i) => v + xy[i]) });
       if (r.kind === 'stair') ops.push({ op: 'update_stair', ...target, from: p.from.map((v, i) => v + xy[i]), to: p.to.map((v, i) => v + xy[i]) });
     }
@@ -443,6 +445,14 @@ function structureOperation(plan, r, c, delta) {
       const reason = stairProblem(b, { ...p, ...member }, b);
       if (reason) throw new Error(reason);
     }
+    if (['porch_fireplace','porch_door','porch_stair'].includes(r.kind)) {
+      const outline=b.rooms?.find(q=>q.id===r.porchId)||{...r.porch,kind:'porch'};
+      const collection={porch_fireplace:'fireplaces',porch_door:'doors',porch_stair:'stairs'}[r.kind];
+      const next={...r.porch,[collection]:r.porch[collection].map((p,i)=>i===r.index?{...p,at:member.at}:p)};
+      const reason=porchFireplaceOverlapError(b,outline,next);
+      if(reason)throw new Error(reason);
+      if(r.kind==='porch_fireplace'&&!stairSide(b,outline,{...p,at:member.at}))throw new Error('Keep the fireplace on an open porch side.');
+    }
     if (r.kind === 'porch_door') {
       const outline = b.rooms?.find(q => q.id === r.porchId) || { ...r.porch, kind: 'porch' };
       const moved = { ...p, at: member.at }, frame = porchDoorFrame(b, outline, moved);
@@ -469,7 +479,7 @@ function structureOperation(plan, r, c, delta) {
   }
   const preview = applyLocal(plan, operation);
   if (!preview) return operation;
-  if (['porch_post', 'porch_stair', 'porch_door'].includes(r.kind) && same(transformRecord(preview.plan, r.ref)?.piece.at, p.at)) return null;
+  if (['porch_post', 'porch_stair', 'porch_door','porch_fireplace'].includes(r.kind) && same(transformRecord(preview.plan, r.ref)?.piece.at, p.at)) return null;
   if (r.kind === 'room' || r.kind === 'wall') {
     const reason = moveProblem(plan, preview.plan, b.id); if (reason) throw new Error(reason);
   }

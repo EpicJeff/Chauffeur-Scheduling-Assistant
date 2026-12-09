@@ -5,7 +5,7 @@ import { restoreWeatherBase, retainWeatherRanges } from './sky/sky_cover.js';
 // Replace generated owners inside retained material batches. Base attributes in
 // neighbouring ranges survive byte-for-byte; the new ranges get cold-build UVs
 // and bake ownership, never stretched trim or an old lightmap allocation.
-export function installOpeningPatch(model, patch, owners, {domains = null, gableOnly = null} = {}) {
+export function installOpeningPatch(model, patch, owners, {domains = null, gableOnly = null, onFireplaceModelLoaded = undefined} = {}) {
   const keepMaterials = new Set([...model.materials.values(), ...patch.materials.values()]);
   const patched = new Set();
   const gableDomains = gableOnly?.size && domains ? new Set([...(domains.gableFull || []), ...(domains.gableCut || [])]) : null;
@@ -219,6 +219,36 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
     if (!owners.has(`${generator.group.userData.buildingId}:${id}`)) continue;
     generator.adopt(targetGroup(generator.group), model.pieceBounds, model.pickObjects);
     model.postGeometry.set(id, generator);
+  }
+  if (model.pendingFireplaceModels) {
+    for (const key of owners) {
+      if (gableOnly?.has(key)) continue;
+      const existing = model.pendingFireplaceModels.get(key);
+      if (existing) {
+        existing.cancel?.();
+        if (model.pendingFireplaceModels.get(key) === existing) model.pendingFireplaceModels.delete(key);
+      }
+    }
+  }
+  for (const [key, pending] of [...(patch.pendingFireplaceModels || [])]) {
+    if (!owners.has(key) || gableOnly?.has(key)) continue;
+    const dest = targetGroup(pending.group);
+    if (dest) pending.adopt(model, dest, onFireplaceModelLoaded);
+    else pending.cancel?.();
+  }
+  if (model.fireplaceErrors || patch.fireplaceErrors?.size) {
+    model.fireplaceErrors ||= new Map();
+    for (const key of owners) if (!gableOnly?.has(key)) model.fireplaceErrors.delete(key);
+    for (const [key, err] of patch.fireplaceErrors || []) {
+      if (owners.has(key) && !gableOnly?.has(key)) model.fireplaceErrors.set(key, err);
+    }
+  }
+  if (model.fireplaceShedChecks || patch.fireplaceShedChecks?.size) {
+    model.fireplaceShedChecks ||= new Map();
+    for (const key of owners) if (!gableOnly?.has(key)) model.fireplaceShedChecks.delete(key);
+    for (const [key, check] of patch.fireplaceShedChecks || []) {
+      if (owners.has(key) && !gableOnly?.has(key)) model.fireplaceShedChecks.set(key, check);
+    }
   }
   return patched;
 }

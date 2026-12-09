@@ -1,4 +1,5 @@
 import { waterDrives } from '../effects/water_drive.js';
+import { allEffectFixtures } from '../effects/fireplace_fixtures.js';
 import { roomFloor } from '../twin_floors.js';
 import * as THREE from 'three';
 import { base } from '../twin_library.js';
@@ -128,7 +129,9 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   layout ||= await readLayout(api, requests.signal);
   if (!view.ready) return null;
   if (!layout?.available) {
-    if (!view.plan.effect_fixtures?.some(f => f.type === 'fire' && !f.orphaned)) return null;
+    const hasFire = allEffectFixtures(view.plan).some(f => f.type === 'fire' && !f.orphaned)
+      || !!view.effects?.fixtures?.some(r => r.fixture?.type === 'fire' && !r.fixture?.orphaned);
+    if (!hasFire) return null;
     // Reuse the pit's mode/lamp/bake rig even without HA. No poll or stream is
     // needed for an always-on fire; keepLive retries the normal layout later.
     const empty = {available: false, markers: [], devices: [], rooms: []};

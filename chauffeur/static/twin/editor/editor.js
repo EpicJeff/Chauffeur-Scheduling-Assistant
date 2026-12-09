@@ -181,7 +181,7 @@ export async function boot() {
     const building = candidate?.building ?? candidate?.buildingId;
     const owner = shownPlan()?.buildings?.find(b => b.id === building);
     const piece = [...(owner?.anchors || []), ...(owner?.items || []), ...(shownPlan()?.site?.furniture || []), ...(shownPlan()?.site?.planting || [])].find(p => p.id === id);
-    const postParent = ['porch_post','porch_stair','porch_door'].includes(candidate?.kind) && !candidate.parentPieceId && !candidate.porchId ? postParentId(owner, id) : null;
+    const postParent = ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(candidate?.kind) && !candidate.parentPieceId && !candidate.porchId ? postParentId(owner, id) : null;
     const enriched = postParent ? { ...candidate, parentPieceId: postParent } : candidate;
     return visibility.isPickable(piece?.device ? { ...enriched, visibilityKind: 'device' }
       : piece?.object_kind === 'lamp' ? { ...enriched, visibilityKind: 'fixture' } : enriched);
