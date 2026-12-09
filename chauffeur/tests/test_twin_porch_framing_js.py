@@ -16,6 +16,7 @@ const { FASCIA, ROOF_THICKNESS } = await import(file('static/twin/trim_dims.js')
 const { roofPoint } = await import(file('static/twin/roof_supports.js'));
 const { seamGaps } = await import(file('tests/twin_seam_probe.mjs'));
 const { structurePatch } = await import(file('static/twin/structure_patch.js'));
+const { installOpeningPatch } = await import(file('static/twin/opening_patch.js'));
 const { createSkyCover, writeWeatherOpen } = await import(file('static/twin/sky/sky_cover.js'));
 const { porchSupportGeometry, porchFoundation } = await import(file('static/twin/twin_porch_foundation.js'));
 
@@ -658,6 +659,38 @@ await test('screen keys replace only their own anonymous porch and share rows ac
   assert.equal(model.screenKey(left, oldRows), model.screenKey(left, fireRows), 'fireplace edit leaves neighbour key unchanged');
 });
 
+await test('installed roof patch refreshes screen rows for later post edits', async () => {
+  const before = makeGablePorch();
+  before.roof.sections[1].rect = [4, -6, 12, 0];
+  const base = await build(before), model = base.buildings.get(before.id).model;
+  const after = structuredClone(before);
+  // A wall release can carry a resized attached roof; standalone footprint
+  // edits intentionally fall back to a full rebuild.
+  after.walls[0].from[1] = after.walls[0].to[1] = -2;
+  after.roof.sections[1].rect = [2, -8, 14, 0];
+  const scope = structurePatch(before, after, { roofs: new Set(['porch_r']) });
+  assert.ok(scope && scope.fallback === null, `roof resize uses a scoped structure patch (${scope?.fallback})`);
+  assert.ok(scope.porches.has('p1'), 'roof patch includes the affected porch');
+  const cold = await build(after), fresh = cold.buildings.get(after.id).model.postGeometry;
+  const oldRows = model.postGeometry.screenRows(after.porches);
+  const expected = fresh.screenRows(after.porches);
+  assert.notDeepEqual(oldRows, expected, 'roof resize changes the porch edge row set');
+  assert.ok((expected.get(after.porches[0]) || []).some(row => row[1] === 'y0'),
+    'expanded roof adds framing on the front edge');
+  const patch = G.buildStructurePatch(plan(after), after, scope, { materials: {} }, 'low', { viewing: true });
+  await patch.ready;
+  installOpeningPatch(model, patch, new Set([...scope.owners].map(id => `${after.id}:${id}`)));
+  assert.deepEqual(model.postGeometry.screenRows(after.porches), expected,
+    'installed patch rows equal a fresh cold build');
+  const posts = structuredClone(after.porches);
+  posts[0].columns.forEach(c => { c.at[1] = -7.5; });
+  const nextRows = model.postGeometry.screenRows(posts);
+  assert.deepEqual(nextRows, fresh.screenRows(posts), 'later post edit uses the edited roof context');
+  const generator = model.postGeometry.get('p1');
+  assert.notEqual(generator.screenKey(after.porches[0], expected), generator.screenKey(posts[0], nextRows),
+    'moving posts on the newly covered edge invalidates framing');
+});
+
 await test('scoped patches match cold builds on porch post move, sides update and porch_beam toggle', async () => {
   const before = makeShedPatio();
   for (const [label, mutate] of [
@@ -867,6 +900,7 @@ if __name__ == '__main__':
     # Negative controls: revert each Rule 4 mechanism in memory and verify assertions catch it.
     beams_src = (ROOT / 'static/twin/porch_beams.js').read_text(encoding='utf-8')
     gen_src = (ROOT / 'static/twin/twin_generator.js').read_text(encoding='utf-8')
+    patch_src = (ROOT / 'static/twin/opening_patch.js').read_text(encoding='utf-8')
     neg_cases = [
         ('post-line', 'static/twin/porch_beams.js', beams_src,
          'const postLine = edgePostLine(', 'const postLine = null; const _unusedPostLine = edgePostLine('),
@@ -888,6 +922,9 @@ if __name__ == '__main__':
          'p === po ? next : p', 'p.id === po.id ? next : p'),
         ('screen-shared-rows', 'static/twin/twin_generator.js', gen_src,
          'edgeRows || postGeometry.screenRows', 'null || postGeometry.screenRows'),
+        ('screen-patch-context', 'static/twin/opening_patch.js', patch_src,
+         'if (patch.postGeometry?.screenRows) model.postGeometry.screenRows = patch.postGeometry.screenRows;',
+         '/* screen row context adoption disabled */'),
         ('fireplace-framing-contact', 'static/twin/twin_generator.js', gen_src,
          'for (const object of porchFraming.get(po) || [])', 'for (const object of [])'),
         ('short-baseline-floor', 'static/twin/porch_beams.js', beams_src,
