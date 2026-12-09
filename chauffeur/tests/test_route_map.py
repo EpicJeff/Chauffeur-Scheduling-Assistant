@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from harness import check  # noqa: F401
 from fastapi.testclient import TestClient
 import main
-from services import auth, maps, storage
+from services import auth, maps, route_maps, storage
 
 
 class RouteMapTests(unittest.TestCase):
@@ -122,6 +122,34 @@ class RouteMapTests(unittest.TestCase):
         self.assertIn('/streets-v12/static/', address)
         self.assertIn('/640x320@2x', address)
         self.assertIn('path-', address)
+
+    def test_changed_endpoints_fetch_again_for_same_event_and_leg(self):
+        self.assertEqual(self.get().status_code, 200)
+        schedule = {'events': [{'id': 'swim', 'title': 'Swim',
+                               'start': '2026-12-10T17:00:00', 'location': 'New pool'}]}
+        with patch.object(storage, 'get_cached_schedule', return_value=schedule), \
+                patch.object(maps, 'get_route_geometry', return_value={
+                    'geometry': {'coordinates': [[-75, 40], [-73, 42]]}}) as geometry:
+            self.assertEqual(self.get().status_code, 200)
+            self.assertEqual(self.network.call_count, 2)
+            geometry.assert_called_once_with('Home', 'New pool')
+            with patch.object(maps, 'get_home_location', return_value='New home'):
+                self.assertEqual(self.get().status_code, 200)
+                self.assertEqual(self.network.call_count, 3)
+                geometry.assert_called_with('New home', 'New pool')
+                self.assertEqual(self.get().status_code, 200)
+                self.assertEqual(self.network.call_count, 3)
+
+    def test_missing_endpoints_refused_before_cache_read(self):
+        with patch.object(Path, 'exists', return_value=True) as exists, \
+                patch.object(Path, 'read_bytes', return_value=b'cached') as read:
+            for origin, destination in [('', 'Pool'), ('Home', ''), (None, 'Pool'), ('Home', None)]:
+                with self.subTest(origin=origin, destination=destination):
+                    self.assertIsNone(route_maps.image('swim', None, origin, destination))
+            exists.assert_not_called()
+            read.assert_not_called()
+        self.network.assert_not_called()
+        self.usage.assert_not_called()
 
     def test_refusal_no_key_disabled_missing_geometry_and_failure(self):
         for target, value in [('check_usage_limits_and_spikes', False), ('get_mapbox_api_key', None),

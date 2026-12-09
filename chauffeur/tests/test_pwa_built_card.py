@@ -474,7 +474,28 @@ const RUN = {
     assert.equal(legacy.querySelectorAll('img').length,0,'broken legacy avatars fall back');
     assert.deepEqual(Array.from(legacy.querySelectorAll('.ah-bc-person-av, .ah-bc-image-av'),n=>n.textContent),
       ['D','D','D','D']);
-    assert.equal(node.querySelectorAll('a, .ah-bc-dish img').length,0,'data URLs stay avatar-only');
+    assert.equal(node.querySelectorAll('a, .ah-bc-dish img').length,0,'SVG data URLs stay avatar-only');
+    for (const format of ['png','jpeg','gif','webp']) {
+      const photo = 'data:image/' + format + ';base64,AA==';
+      const dinner = w.pwaBuiltCardEl(sampleCard({header:{title:'Dinner'},buttons:[],parts:[
+        {type:'dish',data:{name:'Dinner',image_url:photo,recipe_url:photo}}
+      ]}),options);
+      const lead = dinner.firstElementChild;
+      assert.ok(lead.matches('.ah-bc-media'),'dish photo leads the card');
+      const img = lead.querySelector('img');
+      assert.equal(img && img.getAttribute('src'),photo);
+      img.dispatchEvent(new w.Event('load'));
+      assert.equal(img.hidden,false);
+      assert.equal(lead.querySelector('.ah-bc-placeholder'),null);
+      assert.equal(dinner.querySelectorAll('a[href^="data:"]').length,0,'data URLs never become links');
+    }
+    for (const url of ['data:text/html,bad','data:image/bmp;base64,AA==',dataAvatar]) {
+      const rejectedDish = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[
+        {type:'dish',data:{name:'Dinner',image_url:url,recipe_url:url}}
+      ]}),options);
+      assert.equal(rejectedDish.querySelectorAll('img, a').length,0,url);
+    }
+    assert.equal(calls.length,6,'dish data URLs bypass API prefix/auth');
     for (const url of ['data:text/html,bad','data:image/bmp;base64,AA==','javascript:bad()']) {
       const rejected = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[{type:'person',data:{name:'Demo',avatar_url:url}}]}));
       assert.equal(rejected.querySelectorAll('img').length,0,url);

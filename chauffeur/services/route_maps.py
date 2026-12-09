@@ -13,7 +13,9 @@ _PNG = b'\x89PNG\r\n\x1a\n'
 
 def image(event_id, leg_id, origin, destination):
     """Return PNG bytes or None. Call only after checking event visibility."""
-    key = hashlib.sha256(f'{event_id}|{leg_id or ""}|{datetime.now().astimezone().date()}'.encode()).hexdigest()
+    if not origin or not destination:
+        return None
+    key = hashlib.sha256(f'{event_id}|{leg_id or ""}|{origin}|{destination}|{datetime.now().astimezone().date()}'.encode()).hexdigest()
     path = Path(storage.DB_PATH).parent / 'cache' / 'route_maps' / (key + '.png')
     try:
         with _lock:
@@ -22,7 +24,7 @@ def image(event_id, leg_id, origin, destination):
             if maps.get_map_option('disable_mapbox', False):
                 return None
             token = maps.get_mapbox_api_key()
-            if not token or not origin or not destination:
+            if not token:
                 return None
             # Refuse before any geometry/geocode request can spend money.
             if not maps.check_usage_limits_and_spikes('static_image', check_only=True):

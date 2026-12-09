@@ -165,7 +165,8 @@ function pwaBuiltCardEl(card, opts) {
         const box = el('div', 'ah-bc-media' + (kind === 'map' ? ' ah-bc-map' : ''));
         const fallback = () => box.replaceChildren(placeholder(kind));
         fallback();
-        const clean = safeImageUrl(url);
+        const clean = kind === 'dish' && typeof url === 'string' && /^data:image\/(png|jpeg|gif|webp)[;,]/i.test(url)
+            ? url : safeImageUrl(url);
         if (clean) {
             const img = el('img', 'ah-bc-photo');
             img.alt = ''; img.decoding = 'async';
