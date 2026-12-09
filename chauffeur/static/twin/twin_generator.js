@@ -13,7 +13,7 @@ import { porchRoofEdges, porchRoofFrame, rakeSides, alignedEndWall, BEAM_WIDTH, 
 import { porchStairFrame, roomSide, stairRef } from './porch_stairs.js';
 import { PORCH_SIDES, porchSides, sideRuns, skipEdge } from './porch_sides.js';
 import { PORCH_DOOR, doorRef, porchDoor, porchDoorFrame } from './porch_doors.js';
-import { PORCH_FIREPLACE, fireplaceRef, porchFireplace, porchFireplaceFrame } from './porch_fireplaces.js';
+import { PORCH_FIREPLACE, fireplaceRef, porchFireplace, porchFireplaceFrame, bumpOutShedPitch } from './porch_fireplaces.js';
 import { buildRailing } from './fence_geometry.js';
 import { stairFlight } from './pad_edge_geometry.js';
 import { resolveSurfaceMaterial } from './surface_material.js';
@@ -728,10 +728,10 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), levels: {} };
   for (const [name, group] of Object.entries(groups)) if (group.isGroup) { group.name = name; root.add(group); }
   groups.gableCut.visible = false;
-  const fireplaceModelFrames = new Map();
+  const fireplaceModelFrames = new Map(), fireplaceErrors = new Map();
   const effects = buildEffects(plan, {tier, editor: !opts.viewing, kit, modelFrames: fireplaceModelFrames});
   if (effects) root.add(effects.group);
-  const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects, effectsKey: effectsKey(plan, { kit, modelFrames: fireplaceModelFrames }), fireplaceModelFrames };
+  const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects, effectsKey: effectsKey(plan, { kit, modelFrames: fireplaceModelFrames }), fireplaceModelFrames, fireplaceErrors };
   const refreshEffects = () => {
     if (root.userData.disposed) return;
     const key = effectsKey(plan, { kit, modelFrames: next.fireplaceModelFrames });
@@ -759,6 +759,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     for (const name of registries) for (const [key, value] of source[name])
       if (name === 'roofSurfaces' ? key === entry.id : key.startsWith(entry.id + ':')) next[name].set(key, value);
     for (const [key, value] of entry.model.fireplaceModelFrames || []) next.fireplaceModelFrames.set(key, value);
+    for (const [key, value] of entry.model.fireplaceErrors || []) next.fireplaceErrors.set(key, value);
     for (const [key, value] of entry.model.materials) {
       // Preserve the public single-building role cache (reuseMaterials callers
       // feed it back verbatim); namespace only genuinely different instances.
@@ -1347,7 +1348,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   };
   const root = new THREE.Group(); root.scale.setScalar(FT);
   const pieces = new BuildingRegistry(), pieceBounds = new BuildingRegistry(), pickObjects = new BuildingRegistry(), roofSurfaces = new BuildingRegistry(), mergeGroups = [], ghostBatches = [];
-  const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), fireplaceModelFrames = new Map(), pendingFireplaceModels = new Map(), porchesWithSides = new Set();
+  const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), fireplaceModelFrames = new Map(), pendingFireplaceModels = new Map(), fireplaceErrors = new Map(), porchesWithSides = new Set();
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), levels: {} };
   for (const [id, group] of Object.entries(groups)) if (group.isGroup) { group.name = id; root.add(group); }
   const materialKitFor = refs => materialKitWithRefs(kit, refs);
@@ -1366,9 +1367,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   const pickMaterial = material(() => materials.get('pick') || new THREE.MeshBasicMaterial({ fog: false, side: THREE.DoubleSide }));
   const roomLights = [], levelElevations = {}, notes = [], pendingModels = [];
   // First checkpoint exposes the owned resources before generation can yield.
-  const partial = {root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels};
+  const partial = {root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, fireplaceErrors};
   Object.defineProperty(partial, 'discard', {value() {
     if (root.userData.disposed) return;
+    for (const entry of [...pendingFireplaceModels.values()]) entry.cancel?.();
     const keep = expandKeepMaterials(reuseMaterials?.values() || []), attached = new Set();
     root.traverse(o => { for (const m of [].concat(o.material || [])) attached.add(m); });
     disposeObject(root, {keepMaterials: keep});
@@ -4663,7 +4665,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 }
                 const roofSecIndex = roofSec ? allSections.indexOf(roofSec) : -1;
                 const shedPitch = (roofSec && roofSec.kind !== 'flat' && (roofSec.pitch || 0) > 1e-4) ? roofSec.pitch : 4;
-                const shedSlope = shedPitch / 12;
                 const lxMin = -halfW - SHED_OVERHANG_FT, lxMax = halfW + SHED_OVERHANG_FT;
                 const lzLow = -D - SHED_OVERHANG_FT;
                 let lzEave = -D;
@@ -4689,10 +4690,18 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                   minFasciaBot = Number.isFinite(beamBottom) ? beamBottom : first.elevation + first.ceiling;
                 }
                 const zHighTop = minFasciaBot - SHED_CLEAR_FT;
-                const zLowTop = zHighTop - shedSlope * (lzHigh - lzLow);
-                const shedUnderPlane = { a: 0, b: shedSlope, c: (zHighTop - SHED_THICK_FT) - shedSlope * lzHigh };
+                const shedRun = lzHigh - lzLow;
+                const shedCheck = bumpOutShedPitch(zHighTop, SHED_THICK_FT, framingBottom, shedRun, shedPitch);
+                const effShedSlope = shedCheck.slope;
+                const zLowTop = zHighTop - effShedSlope * shedRun;
+                if (shedCheck.error) {
+                  notes.push(shedCheck.error);
+                  fireplaceErrors.set(`${b.id}:${ref}`, shedCheck.error);
+                }
+                const shedUnderPlane = { a: 0, b: effShedSlope, c: (zHighTop - SHED_THICK_FT) - effShedSlope * lzHigh };
                 cellItems = cellItems.map(item => item.covered ? item : { ...item, plane: shedUnderPlane });
-                shedRoofSpec = { roofSec, roofSecIndex, lxMin, lxMax, lzLow, lzHigh, zHighTop, zLowTop, thick: SHED_THICK_FT };
+                const clipMinZ = zLowTop - SHED_THICK_FT < framingBottom - 1e-9 ? framingBottom : null;
+                shedRoofSpec = { roofSec, roofSecIndex, lxMin, lxMax, lzLow, lzHigh, zHighTop, zLowTop, thick: SHED_THICK_FT, clipMinZ };
               }
             }
 
@@ -4834,36 +4843,83 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             if (hearthParts.length) emitFp(hearthParts, hearthMat, hearthRef, 'porch-fireplace-hearth');
 
             if (shedRoofSpec) {
-              const { roofSec: rs, roofSecIndex, lxMin, lxMax, lzLow, lzHigh, zHighTop, zLowTop, thick } = shedRoofSpec;
-              const pLL = planPt(lxMin, lzLow), pRL = planPt(lxMax, lzLow);
-              const pRH = planPt(lxMax, lzHigh), pLH = planPt(lxMin, lzHigh);
-              const tLL = [...pLL, zLowTop], tRL = [...pRL, zLowTop], tRH = [...pRH, zHighTop], tLH = [...pLH, zHighTop];
-              const bLL = [...pLL, zLowTop - thick], bRL = [...pRL, zLowTop - thick], bRH = [...pRH, zHighTop - thick], bLH = [...pLH, zHighTop - thick];
+              const { roofSec: rs, roofSecIndex, lxMin, lxMax, lzLow, lzHigh, zHighTop, zLowTop, thick, clipMinZ } = shedRoofSpec;
               const topPos = [], soffitPos = [], fasciaPos = [];
-              quad(topPos, tLL, tLH, tRH, tRL);
-              quad(soffitPos, bLL, bRL, bRH, bLH);
-              quad(fasciaPos, bLL, tLL, tRL, bRL);
-              quad(fasciaPos, bLH, tLH, tLL, bLL);
-              quad(fasciaPos, bRL, tRL, tRH, bRH);
-              quad(fasciaPos, bRH, tRH, tLH, bLH);
+              if (clipMinZ == null) {
+                const pLL = planPt(lxMin, lzLow), pRL = planPt(lxMax, lzLow);
+                const pRH = planPt(lxMax, lzHigh), pLH = planPt(lxMin, lzHigh);
+                const tLL = [...pLL, zLowTop], tRL = [...pRL, zLowTop], tRH = [...pRH, zHighTop], tLH = [...pLH, zHighTop];
+                const bLL = [...pLL, zLowTop - thick], bRL = [...pRL, zLowTop - thick], bRH = [...pRH, zHighTop - thick], bLH = [...pLH, zHighTop - thick];
+                quad(topPos, tLL, tLH, tRH, tRL);
+                quad(soffitPos, bLL, bRL, bRH, bLH);
+                quad(fasciaPos, bLL, tLL, tRL, bRL);
+                quad(fasciaPos, bLH, tLH, tLL, bLL);
+                quad(fasciaPos, bRL, tRL, tRH, bRH);
+                quad(fasciaPos, bRH, tRH, tLH, bLH);
+              } else {
+                // Clip the (lz, z) profile against z >= clipMinZ so no vertex drops below framingBottom
+                // while keeping the 1:12 top pitch intact.
+                const rawProfile = [
+                  [lzLow, zLowTop - thick],
+                  [lzLow, zLowTop],
+                  [lzHigh, zHighTop],
+                  [lzHigh, zHighTop - thick],
+                ];
+                const clipped = [];
+                for (let i = 0; i < rawProfile.length; i++) {
+                  const a = rawProfile[i], c = rawProfile[(i + 1) % rawProfile.length];
+                  const aIn = a[1] >= clipMinZ - 1e-9, cIn = c[1] >= clipMinZ - 1e-9;
+                  if (aIn && cIn) clipped.push([c[0], Math.max(clipMinZ, c[1])]);
+                  else if (aIn && !cIn) {
+                    const t = (clipMinZ - a[1]) / (c[1] - a[1]);
+                    clipped.push([a[0] + (c[0] - a[0]) * t, clipMinZ]);
+                  } else if (!aIn && cIn) {
+                    const t = (clipMinZ - a[1]) / (c[1] - a[1]);
+                    clipped.push([a[0] + (c[0] - a[0]) * t, clipMinZ], [c[0], Math.max(clipMinZ, c[1])]);
+                  }
+                }
+                const profile = clipped.filter((p, i) => {
+                  const q = clipped[(i + clipped.length - 1) % clipped.length];
+                  return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-7;
+                });
+                if (profile.length >= 3) {
+                  const pt = (lx, [lz, z]) => [...planPt(lx, lz), Math.max(clipMinZ, z)];
+                  for (let i = 0; i < profile.length; i++) {
+                    const p0 = profile[i], p1 = profile[(i + 1) % profile.length];
+                    const dz = p1[0] - p0[0];
+                    const bucket = dz > 1e-6 ? topPos : dz < -1e-6 ? soffitPos : fasciaPos;
+                    quad(bucket, pt(lxMin, p0), pt(lxMin, p1), pt(lxMax, p1), pt(lxMax, p0));
+                  }
+                  for (let i = 1; i + 1 < profile.length; i++) {
+                    fasciaPos.push(...pt(lxMin, profile[0]), ...pt(lxMin, profile[i + 1]), ...pt(lxMin, profile[i]));
+                    fasciaPos.push(...pt(lxMax, profile[0]), ...pt(lxMax, profile[i]), ...pt(lxMax, profile[i + 1]));
+                  }
+                }
+              }
               const rRef = rs ? roofRef(rs) : surfaceRef('roof', first);
               const rMat = rs ? mat('roof', roofLevel(rs), rRef) : mat('roof', first);
               const fRef = rs ? kindRef('fascia', rs) : kindRef('fascia', po);
               const fMat = rs ? kindMat('fascia', rs) : kindMat('fascia', po);
               const sRef = rs ? kindRef('soffit', rs) : kindRef('soffit', po);
               const sMat = rs ? kindMat('soffit', rs) : kindMat('soffit', po);
-              const shedTop = tagPart(mesh(local.roof, roofGeometry(topPos), rMat, null, null, rRef, 'porch-fireplace-roof'), 'fireplace');
-              if (shedTop) {
-                shedTop.userData.bakePart = 'porch-fireplace-roof';
-                if (roofSecIndex >= 0) {
-                  shedTop.userData.eaveAttachment = roofSecIndex;
-                  shedTop.userData.eaveAttachmentKey = `${b.id}:${ref}`;
+              if (topPos.length) {
+                const shedTop = tagPart(mesh(local.roof, roofGeometry(topPos), rMat, null, null, rRef, 'porch-fireplace-roof'), 'fireplace');
+                if (shedTop) {
+                  shedTop.userData.bakePart = 'porch-fireplace-roof';
+                  if (roofSecIndex >= 0) {
+                    shedTop.userData.eaveAttachment = roofSecIndex;
+                    shedTop.userData.eaveAttachmentKey = `${b.id}:${ref}`;
+                  }
                 }
               }
-              const shedSoffit = tagPart(mesh(local.roof, roofGeometry(soffitPos), sMat, null, null, sRef, 'porch-fireplace-roof-soffit'), 'fireplace');
-              if (shedSoffit) shedSoffit.userData.bakePart = 'porch-fireplace-roof-soffit';
-              const shedFascia = tagPart(mesh(local.roof, roofGeometry(fasciaPos, true), fMat, null, null, fRef, 'porch-fireplace-roof-fascia'), 'fireplace');
-              if (shedFascia) shedFascia.userData.bakePart = 'porch-fireplace-roof-fascia';
+              if (soffitPos.length) {
+                const shedSoffit = tagPart(mesh(local.roof, roofGeometry(soffitPos), sMat, null, null, sRef, 'porch-fireplace-roof-soffit'), 'fireplace');
+                if (shedSoffit) shedSoffit.userData.bakePart = 'porch-fireplace-roof-soffit';
+              }
+              if (fasciaPos.length) {
+                const shedFascia = tagPart(mesh(local.roof, roofGeometry(fasciaPos, true), fMat, null, null, fRef, 'porch-fireplace-roof-fascia'), 'fireplace');
+                if (shedFascia) shedFascia.userData.bakePart = 'porch-fireplace-roof-fascia';
+              }
             }
 
             if (parsed.model && hasFirebox) {
@@ -4879,12 +4935,18 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 root, fpGroup, pieces, pieceBounds, pickObjects, roofSurfaces, fireplaceModelFrames,
                 onLoaded: onFireplaceModelLoaded, adopted: false,
               };
+              let ownerMap = pendingFireplaceModels;
               let installed = false;
+              let cancelled = false;
+              const clearPending = () => {
+                if (ownerMap?.get(fpKey) === pendingEntry) ownerMap.delete(fpKey);
+              };
               const pendingEntry = {
                 key: fpKey,
                 group: fpGroup,
                 adopt(liveModel, liveGroup, liveOnLoaded) {
-                  if (installed) return;
+                  if (installed || cancelled) return;
+                  clearPending();
                   target.root = liveModel.root;
                   target.fpGroup = liveGroup;
                   target.pieces = liveModel.pieces;
@@ -4895,16 +4957,33 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                   if (liveOnLoaded !== undefined) target.onLoaded = liveOnLoaded;
                   target.adopted = true;
                   liveModel.pendingFireplaceModels ||= new Map();
-                  liveModel.pendingFireplaceModels.set(fpKey, pendingEntry);
+                  const prev = liveModel.pendingFireplaceModels.get(fpKey);
+                  if (prev && prev !== pendingEntry) prev.cancel?.();
+                  ownerMap = liveModel.pendingFireplaceModels;
+                  ownerMap.set(fpKey, pendingEntry);
+                },
+                cancel() {
+                  cancelled = true;
+                  clearPending();
                 },
                 setOnLoaded(fn) { target.onLoaded = fn; },
               };
-              pendingFireplaceModels.set(fpKey, pendingEntry);
+              ownerMap.set(fpKey, pendingEntry);
               const install = (source, late = false) => {
-                if (!source) return;
-                if (installed || target.root.userData.disposed || placeholder?.userData.disposed) { disposeObject(source); return; }
+                if (!source) {
+                  if (late || cancelled || target.root.userData.disposed || placeholder?.userData.disposed
+                      || !modelAssetKey(parsed.model, modelKit)?.model) {
+                    clearPending();
+                  }
+                  return;
+                }
+                if (installed || cancelled || target.root.userData.disposed || placeholder?.userData.disposed) {
+                  clearPending();
+                  disposeObject(source);
+                  return;
+                }
                 installed = true;
-                pendingFireplaceModels.delete(fpKey);
+                clearPending();
                 const objects = target.pieces.get(fpKey);
                 const livePlaceholder = objects?.find(o => o === placeholder);
                 if (livePlaceholder?.parent) {
@@ -4992,7 +5071,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 }
                 if (placed && late) target.onLoaded?.(fpKey, { frame: modelFrame, transform: placed.world });
               };
-              pendingModels.push(loadModel(parsed.model, modelKit, source => install(source, true), { tier: modelTier, editor: !viewing, onFailure: onAssetFailure }).then(source => install(source)));
+              const onModelFailure = () => {
+                clearPending();
+                onAssetFailure();
+              };
+              pendingModels.push(loadModel(parsed.model, modelKit, source => install(source, true), {
+                tier: modelTier, editor: !viewing, onFailure: onModelFailure,
+              }).then(source => install(source), () => { clearPending(); }));
             }
             activePiece = porchPiece;
           }
@@ -5459,6 +5544,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   // These two shared materials may have no objects in a settled-only plan.
   materials.set('ghostEdges', ghostEdges); materials.set('pick', pickMaterial);
   if (timing) detail.generate += Math.max(0, performance.now() - generationStart - (detail.materials - materialBefore) - (detail.batch - batchBefore));
-  return { root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, ready, updateGhosts, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels,
+  return { root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, ready, updateGhosts, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, fireplaceErrors,
     stale: false, get degraded() { return failedModel || [...materials.values()].some(m => m.userData.assetFailed); } };
 }

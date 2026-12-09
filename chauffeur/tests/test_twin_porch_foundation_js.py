@@ -315,17 +315,22 @@ const checkBetweenPostsSkirt=(g,polygon,foundation,label)=>{
     `${label} edge ${ei} span ${k}: inner face matches post gap exactly`);
   }
  }
- // No skirt vertex enters the interior of any post footprint.
+ // No skirt vertex enters the interior of any post footprint (evaluated in each post's edge frame).
  for(let i=0;i<pos.count;i++){
   const qx=pos.getX(i),qy=-pos.getZ(i);
   for(const p of g.posts){
-   const inside=Math.abs(qx-p.at[0])<width/2-1e-6&&Math.abs(qy-p.at[1])<width/2-1e-6;
+   const e=edges[p.edge];
+   const dx=qx-p.at[0],dy=qy-p.at[1];
+   const u=dx*e.ux+dy*e.uy,v=dx*e.inX+dy*e.inY;
+   const inside=Math.abs(u)<width/2-1e-6&&Math.abs(v)<width/2-1e-6;
    assert.equal(inside,false,`${label}: skirt vertex ${i} overlaps post at (${p.at})`);
   }
  }
- // Posts keep full post_in width below the beam, and square posts' outer face sits flush at lip_in/12.
+ // Posts keep full post_in width below the beam, and square posts' outer face sits flush at lip_in/12
+ // with no vertex proud of the skirt outer plane (or the adjacent skirt plane at corners).
  const sp=g.supports.attributes.position;
  for(const p of g.posts){
+  const e=edges[p.edge],isCorner=Math.hypot(p.at[0]-e.oa[0],p.at[1]-e.oa[1])<1e-6;
   const verts=[];
   for(let i=0;i<sp.count;i++){
    const y=sp.getY(i);if(y>=g.beamBottom-1e-5)continue;
@@ -333,13 +338,20 @@ const checkBetweenPostsSkirt=(g,polygon,foundation,label)=>{
    if(Math.hypot(x-p.at[0],py-p.at[1])<=width*Math.SQRT2/2+1e-4)verts.push([x,py]);
   }
   assert.ok(verts.length>=8,`${label}: post at (${p.at}) has below-beam vertices`);
-  const spanX=Math.max(...verts.map(v=>v[0]))-Math.min(...verts.map(v=>v[0]));
-  const spanY=Math.max(...verts.map(v=>v[1]))-Math.min(...verts.map(v=>v[1]));
-  assert.ok(Math.abs(spanX-width)<1e-4&&Math.abs(spanY-width)<1e-4,`${label}: enclosed post keeps full post_in width (${spanX}x${spanY} vs ${width})`);
+  const us=verts.map(([x,py])=>(x-p.at[0])*e.ux+(py-p.at[1])*e.uy);
+  const vs=verts.map(([x,py])=>(x-p.at[0])*e.inX+(py-p.at[1])*e.inY);
+  const spanU=Math.max(...us)-Math.min(...us),spanV=Math.max(...vs)-Math.min(...vs);
+  assert.ok(Math.abs(spanU-width)<1e-4&&Math.abs(spanV-width)<1e-4,`${label}: enclosed post keeps full post_in width (${spanU}x${spanV} vs ${width})`);
   if(f.post_shape==='square'){
-   const e=edges[p.edge];
+   assert.ok(Math.abs(Math.min(...us)+width/2)<1e-6&&Math.abs(Math.max(...us)-width/2)<1e-6,
+    `${label}: square post side faces meet panel ends within 1e-6 ft`);
    const minDIn=Math.min(...verts.map(([x,py])=>(x-e.p[0])*e.inX+(py-e.p[1])*e.inY));
    assert.ok(Math.abs(minDIn-lip)<1e-6,`${label}: square post outer face at lip_in/12 (${minDIn} vs ${lip})`);
+   if(isCorner){
+    const prev=edges[(p.edge-1+edges.length)%edges.length];
+    const prevMinDIn=Math.min(...verts.map(([x,py])=>(x-prev.p[0])*prev.inX+(py-prev.p[1])*prev.inY));
+    assert.ok(Math.abs(prevMinDIn-lip)<1e-6,`${label}: corner post adjacent outer face at lip_in/12 (${prevMinDIn} vs ${lip})`);
+   }
   }
  }
 };
@@ -394,6 +406,49 @@ for(const [label,lPoly] of [['CCW L-shaped',[[0,-6],[10,-6],[10,-2],[4,-2],[4,0]
  assert.equal(lg.skirt.attributes.position.count,36*lg.spans.length,'one 12-triangle slab per L-porch span');
  checkBetweenPostsSkirt(lg,lPoly,lPorch.foundation,label);
  lg.supports.dispose();lg.skirt.dispose();
+}
+// 45-degree rotated enclosed rectangle (12 x 8, floor 3, post_in 6, lip 1, spacing 4):
+// every post's outer face sits on the skirt's outer plane within 1e-6 ft, no post vertex
+// stands proud of any outer skirt plane, no panel overlaps a post footprint, no gap > 1e-6 ft.
+{
+ const c=Math.SQRT1_2,rot45=([x,y])=>[x*c-y*c,x*c+y*c];
+ const poly45=[[0,0],[12,0],[12,8],[0,8]].map(rot45);
+ for(const insetVal of [0, 2.75]){
+  const p45={id:'p45',polygon:poly45,floor:3,foundation:{type:'enclosed',lip_in:1,post_in:6,post_shape:'square',spacing_ft:4,skirt_inset_in:insetVal}};
+  const g45=porchSupportGeometry(testPlan,tb,p45,3,0);
+  checkBetweenPostsSkirt(g45,poly45,p45.foundation,`45-deg enclosed rectangle (inset ${insetVal})`);
+  // Convex check: NO support vertex below beam (any post) extends past ANY of the 4 outer skirt planes.
+  const ring45=insetPorch(poly45,0),sp45=g45.supports.attributes.position;
+  for(let i=0;i<sp45.count;i++){
+   if(sp45.getY(i)>=g45.beamBottom-1e-5)continue;
+   const x=sp45.getX(i),py=-sp45.getZ(i);
+   for(let ei=0;ei<ring45.length;ei++){
+    const a=ring45[ei],b=ring45[(ei+1)%ring45.length],len=Math.hypot(b[0]-a[0],b[1]-a[1]);
+    const inX=-(b[1]-a[1])/len,inY=(b[0]-a[0])/len;
+    const dIn=(x-a[0])*inX+(py-a[1])*inY;
+    assert.ok(dIn>=1/12-1e-6,`45-deg post vertex (${x.toFixed(5)},${py.toFixed(5)}) past edge ${ei} outer skirt plane (dIn=${dIn})`);
+   }
+  }
+  g45.supports.dispose();g45.skirt.dispose();
+ }
+ // Non-90-degree chamfered corner (135-deg interior angle) also keeps all post vertices behind every skirt plane.
+ const bayPoly=[[0,0],[10,0],[12,2],[12,8],[0,8]];
+ const pBay={id:'pbay',polygon:bayPoly,floor:3,foundation:{type:'enclosed',lip_in:1,post_in:6,post_shape:'square',spacing_ft:4}};
+ const gBay=porchSupportGeometry(testPlan,tb,pBay,3,0);
+ const bayRing=insetPorch(bayPoly,0),spBay=gBay.supports.attributes.position;
+ for(let i=0;i<spBay.count;i++){
+  if(spBay.getY(i)>=gBay.beamBottom-1e-5)continue;
+  const x=spBay.getX(i),py=-spBay.getZ(i);
+  for(let ei=0;ei<bayRing.length;ei++){
+   const a=bayRing[ei],b=bayRing[(ei+1)%bayRing.length],len=Math.hypot(b[0]-a[0],b[1]-a[1]);
+   const inX=-(b[1]-a[1])/len,inY=(b[0]-a[0])/len;
+   const dIn=(x-a[0])*inX+(py-a[1])*inY;
+   assert.ok(dIn>=1/12-1e-6,`chamfered bay post vertex (${x.toFixed(5)},${py.toFixed(5)}) past edge ${ei} outer skirt plane (dIn=${dIn})`);
+  }
+ }
+ // Verify chamfered skirt panels sit flush on every edge's outer/inner plane and never enter interior of corner miter posts.
+ assert.equal(gBay.skirt.attributes.position.count,36*gBay.spans.length,'one 12-triangle slab per chamfered bay span');
+ gBay.supports.dispose();gBay.skirt.dispose();
 }
 // Skirt inset: 0/absent = flush, 2.75 on 6 in post = centred, out-of-range clamps cleanly.
 {

@@ -19,8 +19,8 @@ from twin_live_node_rig import run
 DRIVER = r"""
 const { buildTwin, buildingKey, buildStructurePatch, ROOF_THICKNESS, FASCIA } = await import(file('static/twin/twin_generator.js'));
 const { installOpeningPatch } = await import(file('static/twin/opening_patch.js'));
-const { disposeObject } = await import(file('static/twin/twin_library.js'));
-const { PORCH_FIREPLACE } = await import(file('static/twin/porch_fireplaces.js'));
+const { disposeObject, rememberImport, forgetImport, cachedModelRecord } = await import(file('static/twin/twin_library.js'));
+const { PORCH_FIREPLACE, BUMP_OUT_TOO_DEEP_ERROR } = await import(file('static/twin/porch_fireplaces.js'));
 const { PORCH_SLAB_FT, POST_SLAB_FT, PORCH_BEAM_FT } = await import(file('static/twin/twin_porch_foundation.js'));
 const { structurePatch, installPatchCover } = await import(file('static/twin/structure_patch.js'));
 const { buildEffects, effectsKey } = await import(file('static/twin/effects/index.js'));
@@ -859,8 +859,10 @@ function snapParts(out, partName) {
     near(reused.effects.fixtures[0].position[2], 4.2874, 2e-3, 'reused effects keep fitted anchor Z');
 
     // Finding 5: fireEffectEmitters prefers real effectRows by id even when model metadata is cached.
-    const { registerModelRecord } = await import(file('static/twin/twin_library.js')).catch(() => ({}));
-    // loadModel already cached the record during build() above; call fireEffectEmitters directly.
+    rememberImport({ id: 'firebox-model-clipped', ...kit.manifest['firebox-model-clipped'] });
+    const cachedRec = cachedModelRecord('firebox-model-clipped');
+    assert.ok(cachedRec && Array.isArray(cachedRec.anchors) && cachedRec.anchors.length === 1,
+      'cached model record with fire anchor must exist before calling fireEffectEmitters');
     const emitters = fireEffectEmitters(clipPlan, {}, false, clipOut.effects.fixtures);
     assert.equal(emitters.length, 1, 'one light emitter per fire fixture id');
     near(emitters[0].at[0], 8, 1e-3, 'emitter light X');
@@ -868,6 +870,7 @@ function snapParts(out, partName) {
     near(emitters[0].at[2], 6.0374, 2e-3, 'emitter light Z matches fitted row (6.0374, not 6.6250)');
     console.log('PASS Findings 3 & 5: fireplaceModelFrames returned/reused, clipped anchor & emitter light exact');
   } finally {
+    forgetImport('firebox-model-clipped');
     kit.manifest = {};
     window.chfBase = savedBase;
   }
@@ -923,8 +926,11 @@ function snapParts(out, partName) {
     const keys = new Set([...scope.owners].map(owner => `b:${owner}`));
     installOpeningPatch(entry.model, patch, keys, { domains: entry.domains, onFireplaceModelLoaded });
     for (const [name, m] of patch.materials) { entry.model.materials.set(name, m); baseOut.materials.set(name, m); }
+    assert.equal(patch.pendingFireplaceModels.size, 0, 'patch pending map cleared on adoption');
+    assert.equal(entry.model.pendingFireplaceModels.size, 1, 'live model tracks adopted pending entry');
     patch.discard();
     assert.equal(patch.root.userData.disposed, true, 'temporary patch root disposed after adoption');
+    assert.equal(entry.model.pendingFireplaceModels.size, 1, 'discarding temporary patch keeps adopted pending entry alive');
     assert.equal(fireplacePartObjects(baseOut, 'pfire:p1:0').find(o => o.material.name === 'model-firebox-body'), undefined,
       'no real model mesh before delayed asset resolves');
     gateA.release();
@@ -932,6 +938,7 @@ function snapParts(out, partName) {
     const installedMesh = fireplacePartObjects(baseOut, 'pfire:p1:0').find(o => o.material.name === 'model-firebox-body');
     assert.ok(installedMesh, 'late model after patch adoption installs real model mesh');
     assert.equal(loadedCalls, 1, 'onFireplaceModelLoaded fires once after late install');
+    assert.equal(entry.model.pendingFireplaceModels.size, 0, 'live pending count returns to 0 after successful late load');
     assert.ok(entry.model.fireplaceModelFrames.has('b:pfire:p1:0'), 'adopted building model records fitted frame');
     assert.ok(baseOut.effects && baseOut.effects.fixtures.length === 1, 'late patch install produces 1 fire effect');
 
@@ -965,7 +972,75 @@ function snapParts(out, partName) {
     assert.equal(fireplacePartObjects(baseOutB, 'pfire:p1:0').length, partsBeforeDispose,
       'late patch model after view disposal installs nothing');
     assert.equal(loadedCallsB, 0, 'onFireplaceModelLoaded does not fire after view disposal');
-    console.log('PASS Finding 4: late model after patch adoption installs once & fires 1 effect; disposed view installs nothing');
+    assert.equal(entryB.model.pendingFireplaceModels.size, 0, 'pending count returns to 0 after late arrival on disposed view');
+
+    // 11c. Delete-before-load: installOpeningPatch cancels & removes pending entry; late completion installs nothing.
+    const gateC = deferAsset('firebox-model-patch-deleted.gltf');
+    kit.manifest['firebox-model-patch-deleted'] = {
+      kind: 'model',
+      files: { 'firebox-model-patch-deleted.gltf': {} },
+      size: [1.0, 0.8, 0.4],
+      anchors: [{ id: 'logs', kind: 'effect', effect: 'fire', at: [-0.25, 0.15, 0], to: [0.25, 0.15, 0], dir: [0, 1, 0] }],
+    };
+    const nextPlanC = makePlan({
+      floor: 3, sides: { type: 'screened', rail_in: 36, lower: 'pickets' },
+      fireplaces: [{ at: [8, -8], model: 'firebox-model-patch-deleted', fire: { on: true } }],
+    });
+    const baseOutC = await build(basePlan, { editableLevel: 'b:L1' });
+    const entryC = baseOutC.buildings.get('b');
+    let loadedCallsC = 0;
+    const onLoadedC = () => { loadedCallsC++; };
+    const patchC = buildStructurePatch(nextPlanC, nextPlanC.buildings[0], scope, kit, 'low', {
+      editableLevel: 'b:L1', reuseMaterials: entryC.model.materials, slices: {}, onFireplaceModelLoaded: onLoadedC,
+    });
+    await patchC.ready;
+    await gateC.startedPromise;
+    installOpeningPatch(entryC.model, patchC, keys, { domains: entryC.domains, onFireplaceModelLoaded: onLoadedC });
+    patchC.discard();
+    assert.equal(entryC.model.pendingFireplaceModels.size, 1, 'pending count is 1 before delete');
+    const delScope = structurePatch(nextPlanC.buildings[0], basePlan.buildings[0]);
+    const delKeys = new Set([...delScope.owners].map(owner => `b:${owner}`));
+    const delPatch = buildStructurePatch(basePlan, basePlan.buildings[0], delScope, kit, 'low', {
+      editableLevel: 'b:L1', reuseMaterials: entryC.model.materials, slices: {},
+    });
+    await delPatch.ready;
+    installOpeningPatch(entryC.model, delPatch, delKeys, { domains: entryC.domains });
+    delPatch.discard();
+    assert.equal(entryC.model.pendingFireplaceModels.size, 0, 'live pending count returns to 0 immediately after delete-before-load');
+    gateC.release();
+    await wait(80);
+    assert.equal(loadedCallsC, 0, 'cancelled delete-before-load does not fire onFireplaceModelLoaded');
+    assert.equal(entryC.model.pendingFireplaceModels.size, 0, 'live pending count stays 0 after cancelled load settles');
+
+    // 11d. Replace-before-load: older completion never deletes its replacement entry.
+    const gateD1 = deferAsset('firebox-model-patch-old.gltf');
+    const gateD2 = deferAsset('firebox-model-patch-new.gltf');
+    kit.manifest['firebox-model-patch-old'] = { kind: 'model', files: { 'firebox-model-patch-old.gltf': {} }, size: [1.0, 0.8, 0.4], anchors: [] };
+    kit.manifest['firebox-model-patch-new'] = { kind: 'model', files: { 'firebox-model-patch-new.gltf': {} }, size: [1.0, 0.8, 0.4], anchors: [] };
+    const planD1 = makePlan({ floor: 3, sides: { type: 'screened', rail_in: 36, lower: 'pickets' }, fireplaces: [{ at: [8, -8], model: 'firebox-model-patch-old' }] });
+    const planD2 = makePlan({ floor: 3, sides: { type: 'screened', rail_in: 36, lower: 'pickets' }, fireplaces: [{ at: [8, -8], model: 'firebox-model-patch-new' }] });
+    const baseOutD = await build(basePlan, { editableLevel: 'b:L1' });
+    const entryD = baseOutD.buildings.get('b');
+    const patchD1 = buildStructurePatch(planD1, planD1.buildings[0], scope, kit, 'low', { editableLevel: 'b:L1', reuseMaterials: entryD.model.materials, slices: {} });
+    await patchD1.ready;
+    await gateD1.startedPromise;
+    installOpeningPatch(entryD.model, patchD1, keys, { domains: entryD.domains });
+    patchD1.discard();
+    const repScope = structurePatch(planD1.buildings[0], planD2.buildings[0]);
+    const repKeys = new Set([...repScope.owners].map(owner => `b:${owner}`));
+    const patchD2 = buildStructurePatch(planD2, planD2.buildings[0], repScope, kit, 'low', { editableLevel: 'b:L1', reuseMaterials: entryD.model.materials, slices: {} });
+    await patchD2.ready;
+    await gateD2.startedPromise;
+    installOpeningPatch(entryD.model, patchD2, repKeys, { domains: entryD.domains });
+    patchD2.discard();
+    assert.equal(entryD.model.pendingFireplaceModels.size, 1, 'replacement pending entry tracked');
+    gateD1.release();
+    await wait(80);
+    assert.equal(entryD.model.pendingFireplaceModels.size, 1, 'older cancelled completion never deletes replacement pending entry');
+    gateD2.release();
+    await wait(80);
+    assert.equal(entryD.model.pendingFireplaceModels.size, 0, 'replacement completion clears pending entry to 0');
+    console.log('PASS Finding 4 & pending cleanup: late load, disposed view, delete-before-load, and replace-before-load all return pending count to 0');
   } finally {
     globalThis.setTimeout = nativeSetTimeout;
     deferredFetches.clear();
@@ -1261,6 +1336,83 @@ function snapParts(out, partName) {
   const bumpMergedTris = triangleCount(rainOut);
   const baseMergedTris = triangleCount(baseNoFp);
   console.log(`PASS Cantilever + shed roof: gable eave, flat 4:12, deep eave, rain (${shedLowStreams.length} shed low streams, ${porchToShedStreams.length} porch->shed), patch parity, inset digest unchanged; merged draws ${baseMergedDraws}->${bumpMergedDraws} (+${bumpMergedDraws - baseMergedDraws}), tris ${baseMergedTris}->${bumpMergedTris}`);
+}
+
+// ---------------------------------------------------------------------------
+// 14. Shed roof framing-bottom clearance: steep/deep review fixture,
+//     just-clears boundary, flattened case, and impossible case with error
+// ---------------------------------------------------------------------------
+{
+  const minFpZ = out => Math.min(...fireplacePartObjects(out, 'pfire:p1:0').flatMap(o => vertsOf(o.geometry).map(v => v[2])));
+  const shedRoofSlope = out => {
+    const roof = fireplacePartObjects(out, 'pfire:p1:0').find(o => o.userData.bakePart === 'porch-fireplace-roof');
+    assert.ok(roof, 'shed roof mesh exists');
+    const b = boundsOf(vertsOf(roof.geometry));
+    return (b.maxZ - b.minZ) / (b.maxY - b.minY);
+  };
+
+  // 14a. Review fixture (roofPlate 6, pitch 12, depth 4, floor 3, enclosed -> framingBottom 2.0):
+  //      flattens below 12:12 so min fireplace z >= 2.0 ft, no error.
+  const reviewPlan = makePlan({
+    floor: 3, foundation: { type: 'enclosed' },
+    roofKind: 'gable', roofPitch: 12, roofPlate: 6, roofOverhang: 1,
+    fireplaces: [{ at: [8, -8], placement: 'bump_out', width_ft: 6, depth_ft: 4, surround_ft: 4.5 }],
+  });
+  reviewPlan.buildings[0].roof.sections[0].ridge = 'x';
+  const reviewOut = await build(reviewPlan, { editableLevel: 'b:L1' });
+  const reviewMinZ = minFpZ(reviewOut);
+  assert.ok(reviewMinZ >= 2.0 - 1e-4, `review fixture min fireplace z (${reviewMinZ}) >= framingBottom 2.0`);
+  near(reviewMinZ, 2.0, 1e-4, 'review fixture low-edge underside sits on framingBottom 2.0');
+  const reviewSlope = shedRoofSlope(reviewOut);
+  assert.ok(reviewSlope < 12 / 12 - 0.05 && reviewSlope >= 1 / 12 - 1e-4, `review fixture flattened slope (${reviewSlope})`);
+  assert.equal(reviewOut.notes.length, 0, 'review fixture clears after flattening with no error');
+  assert.equal(reviewOut.fireplaceErrors.size, 0, 'review fixture records no fireplaceErrors');
+
+  // 14b. Just-clears boundary case: roofPitch 6, overhang 1, depth 4 (run = 3.58), framingBottom 2.0:
+  //      zHighTop = 2.0 + 0.35 + (6/12)*3.58 = 4.14 -> roofPlate = 4.14 + 0.02 + 0.35 + 0.5 = 5.01.
+  //      Keeps exact porch pitch 6:12, tuck, and overhangs.
+  const boundaryPlan = makePlan({
+    floor: 3, foundation: { type: 'enclosed' },
+    roofKind: 'gable', roofPitch: 6, roofPlate: 5.01, roofOverhang: 1,
+    fireplaces: [{ at: [8, -8], placement: 'bump_out', width_ft: 6, depth_ft: 4, surround_ft: 4.5 }],
+  });
+  boundaryPlan.buildings[0].roof.sections[0].ridge = 'x';
+  const boundaryOut = await build(boundaryPlan, { editableLevel: 'b:L1' });
+  near(shedRoofSlope(boundaryOut), 6 / 12, 1e-3, 'just-clears boundary keeps exact porch pitch 6:12');
+  near(minFpZ(boundaryOut), 2.0, 1e-4, 'just-clears boundary low-edge underside sits at framingBottom 2.0');
+  assert.equal(boundaryOut.notes.length, 0, 'just-clears boundary records no error');
+
+  // 14c. Flattened case: roofPlate 4.6 (0.41 ft below boundary), pitch 6:12 -> flattens to (1.38/3.58), clears 2.0.
+  const flatCasePlan = makePlan({
+    floor: 3, foundation: { type: 'enclosed' },
+    roofKind: 'gable', roofPitch: 6, roofPlate: 4.6, roofOverhang: 1,
+    fireplaces: [{ at: [8, -8], placement: 'bump_out', width_ft: 6, depth_ft: 4, surround_ft: 4.5 }],
+  });
+  flatCasePlan.buildings[0].roof.sections[0].ridge = 'x';
+  const flatCaseOut = await build(flatCasePlan, { editableLevel: 'b:L1' });
+  const expectedFlatSlope = (4.6 - 0.5 - FASCIA.depthFt - 0.02 - FASCIA.depthFt - 2.0) / 3.58;
+  near(shedRoofSlope(flatCaseOut), expectedFlatSlope, 1e-3, 'flattened case uses steepest pitch clearing framingBottom');
+  near(minFpZ(flatCaseOut), 2.0, 1e-4, 'flattened case clears framingBottom 2.0');
+  assert.equal(flatCaseOut.notes.length, 0, 'flattened case records no error');
+
+  // 14d. Impossible case: solid foundation (framingBottom = 2.75), roofPlate 4.2, pitch 6, overhang 1, depth 4:
+  //      zHighTop = 3.33, zHighBot = 2.98, availDrop = 0.23 < (1/12)*3.58 = 0.2983.
+  //      Keeps 1:12 top slope, clips nothing below 2.75, and records the plain-language error.
+  const impossiblePlan = makePlan({
+    floor: 3, foundation: { type: 'solid' },
+    roofKind: 'gable', roofPitch: 6, roofPlate: 4.2, roofOverhang: 1,
+    fireplaces: [{ at: [8, -8], placement: 'bump_out', width_ft: 6, depth_ft: 4, surround_ft: 4.5 }],
+  });
+  impossiblePlan.buildings[0].roof.sections[0].ridge = 'x';
+  const impossibleOut = await build(impossiblePlan, { editableLevel: 'b:L1' });
+  near(shedRoofSlope(impossibleOut), 1 / 12, 1e-3, 'impossible case keeps 1:12 top slope');
+  const impMinZ = minFpZ(impossibleOut);
+  assert.ok(impMinZ >= 2.75 - 1e-6, `impossible case has no vertex below framingBottom 2.75 (got ${impMinZ})`);
+  assert.ok(impossibleOut.notes.includes(BUMP_OUT_TOO_DEEP_ERROR),
+    `impossible case records plain error in notes: ${JSON.stringify(impossibleOut.notes)}`);
+  assert.equal(impossibleOut.fireplaceErrors.get('b:pfire:p1:0'), BUMP_OUT_TOO_DEEP_ERROR,
+    'impossible case records error in fireplaceErrors by owner key');
+  console.log('PASS Shed roof framing-bottom clearance: review fixture, boundary 6:12, flattened, and impossible 1:12 + error');
 }
 """
 

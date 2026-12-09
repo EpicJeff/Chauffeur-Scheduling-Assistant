@@ -130,6 +130,24 @@ def test_record_error():
     print('  ok record_error')
 
 
+def test_bump_out_shed_pitch():
+    err_msg = 'The bump-out is too deep for the porch eave height; make it shallower.'
+    assert fires.BUMP_OUT_TOO_DEEP_ERROR == err_msg
+    # Accepted case: plenty of height -> keeps exact porch pitch.
+    ok = fires.bump_out_shed_pitch(9.0, 0.35, 2.0, 3.58, 6)
+    assert near(ok['slope'], 6 / 12) and ok['flattened'] is False and ok['error'] is None, ok
+    # Just-clears boundary: zHighTop - thick - (6/12)*3.58 == 2.0 -> keeps exact porch pitch.
+    exact = fires.bump_out_shed_pitch(2.0 + 0.35 + (6 / 12) * 3.58, 0.35, 2.0, 3.58, 6)
+    assert near(exact['slope'], 6 / 12) and exact['flattened'] is False and exact['error'] is None, exact
+    # Flattened case (review fixture: plate 6, pitch 12, depth 4 -> zHighTop 4.63, thick 0.35, bottom 2.0, run 3.58).
+    flat = fires.bump_out_shed_pitch(4.63, 0.35, 2.0, 3.58, 12)
+    assert near(flat['slope'], (4.63 - 0.35 - 2.0) / 3.58) and flat['flattened'] is True and flat['error'] is None, flat
+    # Impossible case: even 1:12 cannot clear framingBottom -> keeps 1:12 and returns error.
+    bad = fires.bump_out_shed_pitch(3.33, 0.35, 2.75, 3.58, 6)
+    assert near(bad['slope'], 1 / 12) and bad['flattened'] is True and bad['error'] == err_msg, bad
+    print('  ok python bump_out_shed_pitch')
+
+
 def test_fire_anchor():
     out = anchors.validate_anchors([{'id': 'logs', 'kind': 'effect', 'effect': 'fire', 'name': 'Logs',
                                      'at': [-.3, .1, 0], 'to': [.3, .1, 0], 'dir': [0, 1, 0]},
@@ -190,6 +208,17 @@ assert.equal(pts.length, 1);
 assert.ok(near(pts[0].from.toArray(), [0, 1.2, .6]) && near(pts[0].to.toArray(), [0, 1.2, -.6]), JSON.stringify(pts));
 assert.deepEqual(a.modelFirePoints({ anchors: [] }, { position: new THREE.Vector3(), quaternion: q }), []);
 console.log('  ok JS model fire points');
+const shedCases = [
+  [9.0, 0.35, 2.0, 3.58, 6],
+  [2.0 + 0.35 + (6 / 12) * 3.58, 0.35, 2.0, 3.58, 6],
+  [4.63, 0.35, 2.0, 3.58, 12],
+  [3.33, 0.35, 2.75, 3.58, 6],
+];
+assert.equal(m.BUMP_OUT_TOO_DEEP_ERROR, config.shedError);
+for (let i = 0; i < shedCases.length; i++) {
+  assert.ok(near(m.bumpOutShedPitch(...shedCases[i]), config.shedResults[i]), `bumpOutShedPitch case ${i}`);
+}
+console.log('  ok JS bumpOutShedPitch matches Python');
 """
 
 
@@ -197,8 +226,16 @@ if __name__ == '__main__':
     test_python()
     test_lit()
     test_record_error()
+    test_bump_out_shed_pitch()
     test_fire_anchor()
     cases = {name: {k: v[k] for k in ('frames', 'gaps', 'overlap', 'runs', 'rows', 'building', 'room', 'detail')}
              for name, v in py_results().items()}
     cases = json.loads(json.dumps(cases))
-    sys.exit(run(DRIVER, {'cases': cases}, timeout=45))
+    shed_cases = [
+        (9.0, 0.35, 2.0, 3.58, 6),
+        (2.0 + 0.35 + (6 / 12) * 3.58, 0.35, 2.0, 3.58, 6),
+        (4.63, 0.35, 2.0, 3.58, 12),
+        (3.33, 0.35, 2.75, 3.58, 6),
+    ]
+    shed_results = [fires.bump_out_shed_pitch(*args) for args in shed_cases]
+    sys.exit(run(DRIVER, {'cases': cases, 'shedError': fires.BUMP_OUT_TOO_DEEP_ERROR, 'shedResults': shed_results}, timeout=45))

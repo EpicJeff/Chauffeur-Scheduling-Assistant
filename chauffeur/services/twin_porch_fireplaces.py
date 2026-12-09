@@ -27,6 +27,22 @@ LOG_LINE_FT = 4 / 12
 EPS = 1e-6
 ID = re.compile(r'pfire:[\s\S]{0,114}\Z')
 ENTITY = re.compile(r'[a-z_]+\.[a-z0-9_]{1,200}\Z')
+BUMP_OUT_TOO_DEEP_ERROR = 'The bump-out is too deep for the porch eave height; make it shallower.'
+
+
+def bump_out_shed_pitch(z_high_top, thick, framing_bottom, run, porch_pitch):
+    """Resolve a bump-out shed roof slope; mirrors bumpOutShedPitch() in JS."""
+    min_slope = 1 / 12
+    raw_slope = porch_pitch / 12
+    avail_drop = (z_high_top - thick) - framing_bottom
+    if not (run > 1e-6):
+        return {'slope': raw_slope, 'flattened': False,
+                'error': None if avail_drop >= -1e-9 else BUMP_OUT_TOO_DEEP_ERROR}
+    if avail_drop >= raw_slope * run - 1e-9:
+        return {'slope': raw_slope, 'flattened': False, 'error': None}
+    if avail_drop >= min_slope * run - 1e-9:
+        return {'slope': max(min_slope, avail_drop / run), 'flattened': True, 'error': None}
+    return {'slope': min_slope, 'flattened': True, 'error': BUMP_OUT_TOO_DEEP_ERROR}
 
 
 def _number(v):

@@ -123,24 +123,79 @@ export function porchSupportGeometry(plan, building, porch, floor, base = buildi
   const rawInset = Number.isFinite(f.skirt_inset_in) ? f.skirt_inset_in : 0;
   const skirtInset = Math.max(0, Math.min(Math.max(0, f.post_in - .5), rawInset)) / 12;
   const skirtOutShift = width / 2 - skirtInset - skirtDepth / 2;
-  outline.forEach((a, edge) => {
+  const orientSquare = enclosed && f.post_shape === 'square';
+  const edges = outline.map((a, edge) => {
     const b = outline[(edge + 1) % outline.length], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    if (length < 1e-8) return;
-    const unit = b.map((v, i) => (v - a[i]) / length), count = Math.max(1, Math.ceil(length / f.spacing_ft));
-    const out = [unit[1], -unit[0]];
+    if (length < 1e-8) return null;
+    const unit = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+    return { a, b, length, unit, out: [unit[1], -unit[0]] };
+  });
+  const cornerInfo = outline.map((_, edge) => {
+    const curr = edges[edge];
+    if (!orientSquare || !curr) return { setback: width / 2, miter: null };
+    let prev = null;
+    for (let step = 1; step < outline.length; step++) {
+      prev = edges[(edge - step + outline.length) % outline.length];
+      if (prev) break;
+    }
+    if (!prev) return { setback: width / 2, miter: null };
+    const dot = prev.unit[0] * curr.unit[0] + prev.unit[1] * curr.unit[1];
+    const cross = prev.unit[0] * curr.unit[1] - prev.unit[1] * curr.unit[0];
+    // 90-degree (and collinear) corners keep a standard edge-aligned square box:
+    // both outer faces sit flush on the two adjacent skirt planes and meet both panels.
+    if (Math.abs(dot) < 1e-6 || Math.abs(cross) < 1e-6) return { setback: width / 2, miter: null };
+    const half = width / 2;
+    const cOut = [(half * curr.out[1] - prev.out[1] * half) / cross, (prev.out[0] * half - half * curr.out[0]) / cross];
+    const cIn = [-cOut[0], -cOut[1]];
+    const proj = Math.abs(cOut[0] * curr.unit[0] + cOut[1] * curr.unit[1]);
+    const setback = Math.min(Math.min(prev.length, curr.length) / 2, Math.max(half, proj));
+    const rawPts = [
+      [-prev.unit[0] * setback + prev.out[0] * half, -prev.unit[1] * setback + prev.out[1] * half],
+      cOut,
+      [curr.unit[0] * setback + curr.out[0] * half, curr.unit[1] * setback + curr.out[1] * half],
+      [curr.unit[0] * setback - curr.out[0] * half, curr.unit[1] * setback - curr.out[1] * half],
+      cIn,
+      [-prev.unit[0] * setback - prev.out[0] * half, -prev.unit[1] * setback - prev.out[1] * half],
+    ];
+    const poly = rawPts.filter((p, i) => {
+      const q = rawPts[(i + rawPts.length - 1) % rawPts.length];
+      return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-7;
+    });
+    return { setback, miter: poly.length >= 3 ? poly : null };
+  });
+  outline.forEach((a, edge) => {
+    const info = edges[edge];
+    if (!info) return;
+    const { length, unit, out } = info;
+    const count = Math.max(1, Math.ceil(length / f.spacing_ft));
     const along = t => a.map((v, i) => v + unit[i] * t);
+    const edgeAngle = Math.atan2(unit[1], unit[0]);
+    const startSetback = cornerInfo[edge].setback;
+    const endSetback = cornerInfo[(edge + 1) % outline.length].setback;
     const beam = new THREE.BoxGeometry(length + width, PORCH_BEAM_FT, width);
-    beam.rotateY(Math.atan2(unit[1], unit[0])).translate((a[0] + b[0]) / 2, (slabBottom + beamBottom) / 2, -(a[1] + b[1]) / 2);
+    beam.rotateY(edgeAngle).translate((a[0] + info.b[0]) / 2, (slabBottom + beamBottom) / 2, -(a[1] + info.b[1]) / 2);
     supports.push(beam);
     for (let j = 0; j < count; j++) {
       const at = along(length * j / count), bottom = Math.min(slabBottom, ground(at));
       posts.push({ at, bottom, top: slabBottom, edge });
       if (bottom < postTop - 1e-8) {
-        const g = f.post_shape === 'round' ? new THREE.CylinderGeometry(width / 2, width / 2, postTop - bottom, 16)
-          : new THREE.BoxGeometry(width, postTop - bottom, width);
-        supports.push(g.translate(at[0], (bottom + postTop) / 2, -at[1]));
+        let g;
+        if (f.post_shape === 'round') {
+          g = new THREE.CylinderGeometry(width / 2, width / 2, postTop - bottom, 16)
+            .translate(at[0], (bottom + postTop) / 2, -at[1]);
+        } else if (orientSquare && j === 0 && cornerInfo[edge].miter) {
+          const shape = new THREE.Shape(cornerInfo[edge].miter.map(p => new THREE.Vector2(...p)));
+          g = new THREE.ExtrudeGeometry(shape, { depth: postTop - bottom, bevelEnabled: false, steps: 1 })
+            .rotateX(-Math.PI / 2).translate(at[0], bottom, -at[1]);
+        } else {
+          g = new THREE.BoxGeometry(width, postTop - bottom, width);
+          if (orientSquare) g.rotateY(edgeAngle);
+          g.translate(at[0], (bottom + postTop) / 2, -at[1]);
+        }
+        supports.push(g);
       }
-      const lo = length * j / count + width / 2, hi = length * (j + 1) / count - width / 2;
+      const lo = orientSquare && j === 0 ? startSetback : length * j / count + width / 2;
+      const hi = orientSquare && j === count - 1 ? length - endSetback : length * (j + 1) / count - width / 2;
       if (hi <= lo) continue;
       spans.push({ edge, from: along(lo), to: along(hi), top: beamBottom });
       if (!enclosed) continue;

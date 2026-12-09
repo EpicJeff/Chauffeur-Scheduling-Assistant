@@ -142,6 +142,30 @@ export function fireplaceLit(fp, states = {}, stale = false) {
   return row.state === 'on';
 }
 
+export const BUMP_OUT_TOO_DEEP_ERROR = 'The bump-out is too deep for the porch eave height; make it shallower.';
+
+/**
+ * Resolve a bump-out shed roof's slope so its low-edge underside stays at or
+ * above `framingBottom`. Keeps `porchPitch` when it clears; otherwise uses the
+ * steepest pitch down to 1:12 that clears. If even 1:12 cannot clear, keeps
+ * 1:12 and returns BUMP_OUT_TOO_DEEP_ERROR.
+ */
+export function bumpOutShedPitch(zHighTop, thick, framingBottom, run, porchPitch) {
+  const minSlope = 1 / 12;
+  const rawSlope = porchPitch / 12;
+  const availDrop = (zHighTop - thick) - framingBottom;
+  if (!(run > 1e-6)) {
+    return { slope: rawSlope, flattened: false, error: availDrop >= -1e-9 ? null : BUMP_OUT_TOO_DEEP_ERROR };
+  }
+  if (availDrop >= rawSlope * run - 1e-9) {
+    return { slope: rawSlope, flattened: false, error: null };
+  }
+  if (availDrop >= minSlope * run - 1e-9) {
+    return { slope: Math.max(minSlope, availDrop / run), flattened: true, error: null };
+  }
+  return { slope: minSlope, flattened: true, error: BUMP_OUT_TOO_DEEP_ERROR };
+}
+
 /**
  * The built-in firebox's fire row in building-local feet, z above the porch
  * floor: { from, to } on the log line, centred in the firebox, the row
