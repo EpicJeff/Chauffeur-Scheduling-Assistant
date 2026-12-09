@@ -59,7 +59,7 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
                 for key in {eid, parent, parent.split('_unrolled_')[0]}
                 for r in (matched_rules.get(key) or []) if isinstance(r, dict)))
 
-    def add(ev, assigned=None, *, errand=False):
+    def add(ev, assigned=None, *, errand=False, ride_sources=None):
         try:
             stamp = datetime.fromisoformat(ev.get('start') or '')
         except (ValueError, TypeError):
@@ -73,7 +73,10 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
             return
         contact_id = assist_assignments.get(eid)
         real_driver = bool(assigned and not str(assigned).startswith('ghost_'))
-        kind = 'drive' if own_drive else ('ride' if real_driver or contact_id else 'event')
+        sources = ride_sources if ride_sources is not None else [ev]
+        covered = any((assignments.get(source.get('id')) and not str(assignments[source['id']]).startswith('ghost_'))
+                      or assist_assignments.get(source.get('id')) for source in sources)
+        kind = 'drive' if own_drive else ('ride' if covered else 'event')
         if kind == 'drive' and not can_assign:
             kind = 'ride'
         meta, time_label = '', ''
@@ -84,21 +87,44 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
                           else f'Arrive by {arrival}')
             meta = 'Driving'
         elif kind == 'ride':
-            meta = f'Riding with {names[assigned]}' if names.get(assigned) else 'Riding'
-        contact = contacts.get(contact_id)
-        if contact:
-            meta = f"Riding with {contact.get('relation_label') or contact.get('name') or ''}".rstrip()
+            labels = []
+            for source in sources:
+                source_id = source.get('id')
+                contact = contacts.get(assist_assignments.get(source_id))
+                label = ((contact.get('relation_label') or contact.get('name') or '') if contact
+                         else names.get(assignments.get(source_id)))
+                if label and label not in labels:
+                    labels.append(label)
+            meta = f"Riding with {' / '.join(labels)}" if labels else 'Riding'
         days[day].append({'kind': kind, 'start': ev.get('start'), 'end': ev.get('end'),
                           'all_day': bool(ev.get('all_day')), 'title': ev.get('title') or ('Errand' if errand else 'Event'),
                           'place': ev.get('location') or '', 'meta': meta,
                           'event_id': _parent_id(eid),
-                          'leg_id': eid if real_driver or contact_id or _parent_id(eid) != eid else None,
+                          'leg_id': None if ride_sources is not None else (
+                              eid if real_driver or contact_id or _parent_id(eid) != eid else None),
                           'time_label': time_label})
 
+    groups = {}
     for ev in schedule.get('events') or []:
-        if ev.get('ignored') or ev.get('trip_suppressed') or ev.get('event_type') == 'errand':
+        if ev.get('ignored') or ev.get('trip_suppressed') or ev.get('event_type') in ('errand', 'practice'):
             continue
-        add(ev, assignments.get(ev.get('id')))
+        groups.setdefault(_parent_id(str(ev.get('id') or '')), []).append(ev)
+    for parent_id, sources in groups.items():
+        own_drives = [ev for ev in sources if driver_id and assignments.get(ev.get('id')) == driver_id]
+        for ev in own_drives:
+            add(ev, driver_id)
+        # A member acting on these drives already has the actionable leg rows,
+        # including when that member is also bound as a passenger.
+        if own_drives:
+            continue
+        matched = [ev for ev in sources if belongs(ev)]
+        base = next((ev for ev in matched if ev.get('id') == parent_id), None)
+        if base is None:
+            for ev in matched:
+                add(ev, assignments.get(ev.get('id')))
+        else:
+            variants = [ev for ev in sources if ev.get('id') != parent_id]
+            add(base, assignments.get(parent_id), ride_sources=[*variants, base] if variants else None)
     # Errands live outside events, just as they do in build_drive_digests.
     for errand in schedule.get('scheduled_errands') or []:
         assigned = (errand.get('driver') or {}).get('id')

@@ -136,11 +136,111 @@ class DayRangeTests(unittest.TestCase):
                         practice={'program_id': program_id, 'member_id': 'adult'})
         storage.set_cached_schedule({**self.schedule, 'events': [private]})
         own = self.read(viewer=self.adult)['days'][0]['rows']
-        self.assertEqual(own[0]['title'], 'Test private session')
+        self.assertEqual(own, [])
         rows = self.read(viewer=self.child)['days'][0]['rows']
-        self.assertEqual(len(rows), 1)
-        self.assertTrue(all(r['title'] == 'Busy' for r in rows))
+        self.assertEqual(rows, [])
+        self.assertTrue(all(r['title'] not in ('Test private session', 'Busy') for r in rows))
         self.assertTrue(all(r['event_id'] != 'private-session' for r in rows))
+
+    def split_schedule(self):
+        return {'events': [event('lesson', 10, title='Lesson'),
+                           event('lesson_dropoff', 9, title='Dropoff: Lesson'),
+                           event('lesson_pickup', 12, title='Pickup: Lesson')],
+                'assignments': {'lesson_dropoff': 'driver', 'lesson_pickup': 'other'}}
+
+    def test_split_passenger_is_one_activity_and_tool_count(self):
+        from services.day_range import member_days
+        schedule = self.split_schedule()
+        storage.set_cached_schedule(schedule)
+        rows = member_days('child', DAY, DAY)['days'][0]['rows']
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(set(row), ROW_KEYS)
+        self.assertEqual((row['kind'], row['event_id'], row['leg_id'], row['title']),
+                         ('ride', 'lesson', None, 'Lesson'))
+        self.assertEqual((row['start'], row['end']),
+                         (schedule['events'][0]['start'], schedule['events'][0]['end']))
+        self.assertIn('Test driver', row['meta'])
+        self.assertIn('Other driver', row['meta'])
+        result = tools.execute_tool('get_days', {'start_date': str(DAY), 'end_date': str(DAY)}, actor=self.child)
+        self.assertEqual(result['status'], 'success', result)
+        self.assertEqual(result['days'][0]['count'], 1)
+        self.assertEqual(result['days'][0]['rows'], rows)
+        self.assertTrue(voice_tools.row_checks_after('get_days', result))
+        for source in schedule['events']:
+            for marker in ({'private': True}, {'sensitivity': 'sensitive'}, {'visibility': 'private'}):
+                with self.subTest(source=source['id'], marker=marker):
+                    storage.set_cached_schedule({**schedule, 'events': [
+                        {**ev, **marker} if ev['id'] == source['id'] else ev
+                        for ev in schedule['events']]})
+                    self.assertFalse(voice_tools.row_checks_after('get_days', result))
+            storage.set_cached_schedule({**schedule, 'events': [
+                ev for ev in schedule['events'] if ev['id'] != source['id']]})
+            self.assertFalse(voice_tools.row_checks_after('get_days', result))
+
+    def test_split_own_drives_do_not_duplicate_parent(self):
+        schedule = self.split_schedule()
+        schedule['assignments']['lesson_pickup'] = 'driver'
+        storage.set_cached_schedule(schedule)
+        for passenger_id in ('pax', None):
+            with self.subTest(passenger_id=passenger_id):
+                storage.update_member('adult', {'passenger_id': passenger_id})
+                rows = self.read()['days'][0]['rows']
+                self.assertEqual([r['kind'] for r in rows], ['drive', 'drive'])
+                self.assertEqual([r['leg_id'] for r in rows], ['lesson_dropoff', 'lesson_pickup'])
+
+    def test_split_missing_parent_keeps_legs(self):
+        from services.day_range import member_days
+        schedule = self.split_schedule()
+        schedule['events'] = schedule['events'][1:]
+        storage.set_cached_schedule(schedule)
+        rows = member_days('child', DAY, DAY)['days'][0]['rows']
+        self.assertEqual([r['kind'] for r in rows], ['ride', 'ride'])
+        self.assertEqual([r['leg_id'] for r in rows], ['lesson_dropoff', 'lesson_pickup'])
+
+    def test_split_facets_and_parent_or_assist_coverage(self):
+        from services.day_range import member_days
+        schedule = self.split_schedule()
+        schedule['assist_assignments'] = {'lesson_pickup': 'contact'}
+        schedule['assist_contacts'] = [{'id': 'contact', 'relation_label': 'Test helper'}]
+        schedule['assignments'] = {'lesson_dropoff': 'driver'}
+        storage.set_cached_schedule(schedule)
+        def read():
+            return member_days('child', DAY, DAY, viewer=self.adult)['days'][0]['rows'][0]
+        self.assertIn('Test helper', read()['meta'])
+        with patch.object(scope, 'reach', side_effect=lambda viewer, facet: scope.NONE if facet == 'schedule.assignment' else scope.ALL):
+            row = read()
+            self.assertEqual(row['kind'], 'ride')
+            self.assertNotIn('Test driver', row['meta'])
+            self.assertIn('Test helper', row['meta'])
+        with patch.object(scope, 'reach', side_effect=lambda viewer, facet: scope.NONE if facet == 'schedule.carpool_contacts' else scope.ALL):
+            row = read()
+            self.assertIn('Test driver', row['meta'])
+            self.assertNotIn('Test helper', row['meta'])
+        schedule['assist_assignments'] = {}
+        for assignments, kind in (({'lesson': 'other'}, 'ride'), ({}, 'event')):
+            storage.set_cached_schedule({**schedule, 'assignments': assignments})
+            self.assertEqual(read()['kind'], kind)
+
+    def test_drive_assist_does_not_override_driving_meta(self):
+        self.schedule['assist_assignments'] = {'drive': 'contact'}
+        self.schedule['assist_contacts'] = [{'id': 'contact', 'relation_label': 'Test helper'}]
+        storage.set_cached_schedule(self.schedule)
+        row = next(r for r in self.read()['days'][0]['rows'] if r['event_id'] == 'drive')
+        self.assertEqual(row['meta'], 'Driving')
+
+    def test_passenger_practice_and_errand_events_are_absent(self):
+        storage.set_cached_schedule({'events': [event('practice', event_type='practice'),
+                                               event('errand', event_type='errand')]})
+        self.assertEqual(self.read()['days'][0]['rows'], [])
+
+    def test_tool_resolves_today_once_for_validation_and_dates(self):
+        with patch.object(app_cards, 'validate', wraps=app_cards.validate) as validate, \
+                patch.object(app_cards, '_day', wraps=app_cards._day) as resolve:
+            result = tools.get_days('today', 'tomorrow', acting_member=self.adult)
+        self.assertEqual(result['status'], 'success', result)
+        today = validate.call_args.kwargs['today']
+        self.assertTrue(all(call.args[1] == today for call in resolve.call_args_list))
 
     def test_driver_without_passenger_link_and_split_source(self):
         storage.update_member('adult', {'passenger_id': None})

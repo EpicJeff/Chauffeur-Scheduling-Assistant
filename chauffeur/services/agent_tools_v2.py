@@ -3355,8 +3355,8 @@ def get_days(start_date: str, end_date: str, member_name: str = '',
             and acting_member.get('role') not in ('parent', 'adult'):
         return {'status': 'error', 'message': 'You can read your own days. Ask an adult to read another member’s.'}
     try:
-        _, params = app_cards.validate('day', {'date': start_date, 'through': end_date})
         today = datetime.datetime.now().astimezone().date()
+        _, params = app_cards.validate('day', {'date': start_date, 'through': end_date}, today=today)
         start = app_cards._day(params['date'], today)
         end = app_cards._day(params.get('through', params['date']), today)
         result = member_days(target['id'], start, end, viewer=_calendar_viewer.get())

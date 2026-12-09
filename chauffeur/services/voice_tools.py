@@ -122,11 +122,21 @@ def row_checks_after(name, result, *, check_drive_digest=True):
         schedule = access.cached_schedule()
         sources = {r.get('id'): r for r in schedule.get('events', []) if r.get('id')}
         sources.update({r.get('id'): r for r in schedule.get('scheduled_errands', []) if r.get('id')})
+        # Assignments also retain source ids when the HOUSE projection omits
+        # a leg. Such a missing source must silence the collapsed activity.
+        source_ids = sources.keys() | (schedule.get('assignments') or {}).keys() \
+            | (schedule.get('assist_assignments') or {}).keys()
         for day in result.get('days', []):
             for row in day.get('rows', []):
-                source = sources.get(row.get('leg_id') or row.get('event_id'))
-                if not source or not speech_safe(source):
-                    return False
+                event_id = row.get('event_id')
+                ids = [row.get('leg_id') or event_id]
+                if not row.get('leg_id') and event_id:
+                    ids.extend(leg for leg in (f'{event_id}_dropoff', f'{event_id}_pickup')
+                               if leg in source_ids)
+                for source_id in ids:
+                    source = sources.get(source_id)
+                    if not source or not speech_safe(source):
+                        return False
     elif name == 'get_drive_digest' and check_drive_digest and isinstance(result, dict):
         schedule = access.cached_schedule()
         sources = {r.get('id'): r for r in schedule.get('events', []) if r.get('id')}
