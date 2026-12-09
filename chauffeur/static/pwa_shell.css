@@ -1639,6 +1639,7 @@ html[data-audience="adult"] #pwa-home .ah-listen-hint {
   color: var(--pwa-msg-muted);
 }
 html[data-audience="adult"] #pwa-home .ah-bottom {
+  position: relative;
   flex-shrink: 0;
   width: 100%;
   max-width: 440px;
@@ -1668,13 +1669,56 @@ html[data-audience="adult"] #pwa-home .ah-listen-btn {
   font-weight: 600;
   cursor: pointer;
 }
-html[data-audience="adult"] #pwa-home .ah-listen-cancel {
+html[data-audience="adult"] #pwa-home .ah-listen-cancel,
+html[data-audience="adult"] #pwa-home .ah-inline-listen-cancel {
   color: var(--pwa-msg-muted);
 }
-html[data-audience="adult"] #pwa-home .ah-listen-send {
+html[data-audience="adult"] #pwa-home .ah-listen-send,
+html[data-audience="adult"] #pwa-home .ah-inline-listen-send {
   color: var(--pwa-accent);
 }
-html[data-audience="adult"] #pwa-home .ah-listen-send:disabled { opacity: .45; cursor: default; }
+html[data-audience="adult"] #pwa-home .ah-listen-send:disabled,
+html[data-audience="adult"] #pwa-home .ah-inline-listen-send:disabled { opacity: .45; cursor: default; }
+html[data-audience="adult"] #pwa-home .ah-inline-listen {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: calc(100% + 4px);
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  padding: 2px 6px 2px 16px;
+  min-height: 48px;
+  border-radius: var(--pwa-radius);
+  background: var(--pwa-card-raised);
+  box-shadow: 0 6px 22px rgba(31, 29, 43, .09);
+}
+html[data-audience="adult"][data-theme="dark"] #pwa-home .ah-inline-listen {
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .34);
+}
+html[data-audience="adult"] #pwa-home .ah-inline-listen-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--pwa-accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-audience="adult"] #pwa-home .ah-inline-listen-btns {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+html[data-audience="adult"] #pwa-home .ah-inline-listen .ah-listen-btn {
+  min-width: 44px;
+  padding: 0 12px;
+}
 html[data-audience="adult"] #pwa-home .ah-chips {
   display: flex;
   align-items: center;
@@ -2481,6 +2525,10 @@ html[data-audience="adult"] #pwa-home .ah-sheet-body .ah-built-card {
   }
   html[data-audience="adult"] #pwa-home .ah-dock {
     padding: 0 14px;
+  }
+  html[data-audience="adult"] #pwa-home .ah-inline-listen {
+    left: 14px;
+    right: 14px;
   }
   html[data-audience="adult"] #pwa-home .ah-bottom {
     padding: 4px 0 calc(12px + env(safe-area-inset-bottom, 0px));

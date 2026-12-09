@@ -13869,8 +13869,16 @@ def _fanout_message_notifications(channel, message):
                 ha_api.fire_event('chauffeur_moment', {})
             except Exception as fe:
                 print(f"Moment HA event failed: {fe}")
+        shown_live_to = message.get('shown_live_to')
         for m in recipients:
             if m['id'] == message['sender_member_id']:
+                continue
+            if shown_live_to and m['id'] == shown_live_to:
+                try:
+                    storage.set_last_read(message['channel_id'], m['id'], message['ts'],
+                                          forward_only=True)
+                except Exception as e:
+                    print(f"Live reply read mark failed: {e}")
                 continue
             # Quiet hours on the identity (load arc A6): the message still
             # lands in the thread — only the PING is skipped. Skip, never
@@ -20948,6 +20956,12 @@ def _run_argyle_mention(channel: dict, sender: dict, body: str, message_id: str 
         metadata = {'argyle_pending_question': bool(res.get('needs_clarification'))}
         if phone_turn is not None:
             metadata['phone_speech_safe'] = phone_turn.audible(res)
+            try:
+                phone_turn.check()
+            except Exception:
+                pass  # A stopped or unavailable turn needs its normal notification.
+            else:
+                metadata['shown_live_to'] = sender['id']
         _post_chat_message(channel, argyle, reply, card=card,
                            device_action=res.get('device_action'), **metadata)
         # K3 (kid-as-sensor): a child's proposal card created in a private DM

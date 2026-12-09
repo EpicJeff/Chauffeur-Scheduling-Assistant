@@ -7534,9 +7534,13 @@ def get_channel_messages(channel_id: str, after_ts: float = None,
     msgs.sort(key=lambda m: m.get('ts', 0))
     return msgs[-limit:] if limit else msgs
 
-def set_last_read(channel_id: str, member_id: str, ts: float):
+def set_last_read(channel_id: str, member_id: str, ts: float, *, forward_only: bool = False):
     with db_lock:
         deletion.check()
+        if forward_only:
+            row = channel_reads_table.get((Query().channel_id == channel_id) & (Query().member_id == member_id))
+            if row and row.get('last_read_ts', 0) >= ts:
+                return
         channel_reads_table.upsert(
             {'channel_id': channel_id, 'member_id': member_id, 'last_read_ts': ts},
             (Query().channel_id == channel_id) & (Query().member_id == member_id))
