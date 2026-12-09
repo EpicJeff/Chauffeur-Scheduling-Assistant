@@ -1,0 +1,51 @@
+"""Metered static route images; failures intentionally leave the card's placeholder."""
+import hashlib
+import threading
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import quote
+
+from services import maps, storage
+
+_lock = threading.Lock()
+_PNG = b'\x89PNG\r\n\x1a\n'
+
+
+def image(event_id, leg_id, origin, destination):
+    """Return PNG bytes or None. Call only after checking event visibility."""
+    key = hashlib.sha256(f'{event_id}|{leg_id or ""}|{datetime.now().astimezone().date()}'.encode()).hexdigest()
+    path = Path(storage.DB_PATH).parent / 'cache' / 'route_maps' / (key + '.png')
+    try:
+        with _lock:
+            if path.exists():
+                return path.read_bytes()
+            if maps.get_map_option('disable_mapbox', False):
+                return None
+            token = maps.get_mapbox_api_key()
+            if not token or not origin or not destination:
+                return None
+            # Refuse before any geometry/geocode request can spend money.
+            if not maps.check_usage_limits_and_spikes('static_image', check_only=True):
+                return None
+            route = maps.get_route_geometry(origin, destination)
+            coords = ((route or {}).get('geometry') or {}).get('coordinates') or []
+            if len(coords) < 2:
+                return None
+            line = quote(maps._encode_polyline(coords), safe='')
+            start, end = coords[0], coords[-1]
+            overlay = (f'path-4+4264fb-0.8({line}),pin-s-a+4264fb({start[0]},{start[1]}),'
+                       f'pin-s-b+e15b64({end[0]},{end[1]})')
+            address = f'https://api.mapbox.com/styles/v1/mapbox/streets-v12/static/{overlay}/auto/640x320@2x'
+            if not maps.check_usage_limits_and_spikes('static_image'):
+                return None
+            response = maps.requests.get(address, params={'access_token': token, 'padding': 40}, timeout=10)
+            if response.status_code != 200 or not response.content.startswith(_PNG):
+                return None
+            path.parent.mkdir(parents=True, exist_ok=True)
+            pending = path.with_suffix('.tmp')
+            pending.write_bytes(response.content)
+            pending.replace(path)
+            return response.content
+    except Exception:
+        # Exceptions may contain the provider URL and key. Never log them.
+        return None

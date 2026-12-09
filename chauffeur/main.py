@@ -12844,6 +12844,41 @@ def event_directions(event_id: str, request: Request):
     return action
 
 
+def _argyle_card_viewer(request: Request):
+    member_id = _acting_id(request, None)
+    member = storage.get_member(member_id) if member_id else None
+    if not member or member.get('system') or not storage.member_has_access(member):
+        raise HTTPException(status_code=401, detail='Sign in to use your cards.')
+    return member
+
+
+@app.get('/api/argyle/route_map')
+def argyle_route_map(event_id: str, request: Request, leg_id: Optional[str] = None):
+    from services import rich_parts, route_maps
+    viewer = _argyle_card_viewer(request)
+    try:
+        context = rich_parts.route_context(event_id, leg_id, viewer)
+    except Exception:
+        return Response(status_code=204)
+    if not context:
+        raise HTTPException(status_code=404, detail='Event not found.')
+    _, _, origin, destination = context
+    image = route_maps.image(event_id, leg_id, origin, destination)
+    return Response(content=image, media_type='image/png') if image else Response(status_code=204)
+
+
+@app.get('/api/argyle/meal')
+def argyle_meal(request: Request, date: str = 'today'):
+    from services import rich_parts
+    viewer = _argyle_card_viewer(request)
+    if viewer.get('role') == 'child':
+        raise HTTPException(status_code=403, detail='Dinner cards are for adults.')
+    try:
+        return rich_parts.meal_data(date, viewer)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail='Use today, tomorrow or YYYY-MM-DD.') from exc
+
+
 def _built_card_actor(request: Request):
     member_id = _acting_id(request, None)
     member = storage.get_member(member_id) if member_id else None
@@ -12870,10 +12905,14 @@ def keep_card(body: dict, request: Request):
     # changing the strict model-input contract in built_cards.validate.
     if isinstance(raw, dict) and raw.get('kind') == 'built_card':
         raw = {k: v for k, v in raw.items() if k not in ('kind', 'as_of', 'offer')}
+        raw['parts'] = [{k: v for k, v in part.items() if k != 'data'}
+                        if isinstance(part, dict) and part.get('type') in built_cards.RICH_PARTS else part
+                        for part in raw.get('parts') or []]
     try:
         card = built_cards.validate(raw, member_ids={m['id'] for m in storage.get_all_members()})
         if not built_cards.keepable(card):
             raise ValueError('Only cards with sources and bound values can be kept fresh.')
+        card = built_cards.resolve_rich(card, actor)
         card_id = storage.add_kept_card(actor['id'], card)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -12928,6 +12967,7 @@ def refresh_kept_card(card_id: str, request: Request):
     finally:
         tools._calendar_viewer.reset(calendar_token)
     card = built_cards.resolve(row['card'], results)
+    card = built_cards.resolve_rich(card, actor)
     if not storage.touch_kept_card(card_id, actor['id'], card):
         raise HTTPException(status_code=404, detail='Card not found.')
     return {'card': card}

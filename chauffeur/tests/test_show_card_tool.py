@@ -54,10 +54,12 @@ class ShowCardTests(unittest.TestCase):
         self.assertEqual(schema['properties']['card']['enum'], app_cards.CARD_IDS)
         self.assertEqual(schema['properties']['params']['type'], 'object')
         self.assertEqual(set(schema['required']), {'card', 'line'})
-        self.assertEqual(tool['description'],
-                         "Show one of the phone app's cards with a short line. Use a card "
-                         "whenever one fits the question; answer in words alone when none does. Cards:\n"
-                         + app_cards.tool_description())
+        for phrase in ('Schedule or agenda for any day -> day', 'weekday names as said',
+                       'drives -> plan_day', 'chores -> chores', "what's for dinner -> meal",
+                       'groceries -> lists', 'household tasks -> tasks', 'projects -> projects',
+                       'Use a text answer only when no card fits.'):
+            self.assertIn(phrase, tool['description'])
+        self.assertTrue(tool['description'].endswith(app_cards.tool_description()))
         self.assertEqual(agent_tools_v2.REGISTRY_EXCEPTIONS['show_card'],
                          "Cards are drawn on a person's phone; missions never show cards.")
         self.assertIn('show_card', agent_tools_v2.TOOL_SCHEMAS)
@@ -70,6 +72,12 @@ class ShowCardTests(unittest.TestCase):
     def model(self, prompt, tools, system_prompt):
         self.assertIn('show_card', [t['name'] for t in tools])
         return {'message': 'Working on it.', 'tool_calls': [{'name': 'show_card', 'arguments': ARGS}]}
+
+    def test_meal_and_weekday(self):
+        for card, date in [('meal', 'tomorrow'), ('day', 'thursday')]:
+            with self.subTest(card=card):
+                result = agent_tools_v2.handle_show_card({'card': card, 'params': {'date': date}, 'line': LINE})
+                self.assertEqual(result['card'], app_cards.message_card(card, {'date': date}))
 
     def test_router_family_card_is_terminal_for_family_and_personal_turns(self):
         for source in ('family', 'pwa', 'admin'):

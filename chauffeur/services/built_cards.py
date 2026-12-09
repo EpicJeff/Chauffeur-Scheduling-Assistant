@@ -108,6 +108,12 @@ def message_for_viewer(message, viewer):
     if (message and (message.get('card') or {}).get('kind') == 'built_card'
             and not _is_admin_member(viewer)):
         return {**message, 'card': None}
+    if ((message or {}).get('card') or {}).get('kind') == 'built_card' and any(
+            p.get('type') in RICH_PARTS for p in message['card'].get('parts') or []):
+        # A stored reply may be read by a different adult, or after its record
+        # becomes private. Never forward the original viewer's hydrated data.
+        from services import rich_parts  # noqa: F401 - installs the record resolvers
+        message = {**message, 'card': resolve_rich(message['card'], viewer)}
     card = (message or {}).get('card') or {}
     if card.get('kind') in ('app_card', 'built_card') and 'offer' in card:
         from services import storage

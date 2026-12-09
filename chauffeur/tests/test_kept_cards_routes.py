@@ -53,6 +53,20 @@ class KeptCardsTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIsNone(storage.get_kept_card(first['id']))
 
+    def test_rich_parts_are_refreshed_and_server_data_can_be_kept(self):
+        value = card()
+        value['parts'].append({'type': 'event', 'id': 'demo-event'})
+        with patch('services.rich_parts.event', return_value={'title': 'unused'}):
+            # Dispatch table owns the actual resolver, so patch that boundary.
+            with patch.dict(built_cards.RICH_RESOLVERS, event=lambda part, viewer: {'title': 'Before'}):
+                composed = tools.handle_compose_card({'card': value, 'line': 'Your event.'}, actor=storage.get_member('keeper'))
+                kept = self.keep(composed['card'])
+            with patch.dict(built_cards.RICH_RESOLVERS, event=lambda part, viewer: {'title': 'After'}), \
+                    patch.dict(tools.TOOL_HANDLERS, get_household_tasks=lambda args: {'count': 4}):
+                r = self.client.post('/api/me/kept_cards/' + kept['id'] + '/refresh', headers=self.headers['keeper'])
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json()['card']['parts'][1]['data']['title'], 'After')
+
     def test_keep_compose_card_with_offer_stores_only_refreshable_card(self):
         result = tools.handle_compose_card({'card': card(), 'line': 'Your tasks.', 'offer': {
             'label': 'Make the change?', 'action_type': 'ask_deal',

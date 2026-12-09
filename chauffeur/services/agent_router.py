@@ -1778,6 +1778,8 @@ sending or claiming, and never pass from_member/member_name for them.
                 tool_status = res.get("status", "ok") if isinstance(res, dict) else "?"
                 if isinstance(res, dict) and res.get('device_action'):
                     device_action = res['device_action']
+                    if func_name == 'open_on_phone' and res.get('card'):
+                        card = res['card']
                 if voice_actor and isinstance(res, dict) and res.get('card'):
                     card = res['card']
                 if isinstance(res, dict) and res.get('control_held'):
@@ -1816,6 +1818,10 @@ sending or claiming, and never pass from_member/member_name for them.
             agent_message = ("I couldn't line this step up without doing it myself, "
                              "so I did nothing. It needs a person, or a differently "
                              "worded step.")
+        if (card is None and not ui_action and not device_action and source != 'voice'
+                and not at_panel and _may_show_card(acting_member)):
+            from services import attached_cards
+            card = attached_cards.from_results(executed_results, acting_member)
         return _finish({
             "status": "error" if agent_message == DEFAULT_AGENT_MESSAGE else "success",
             "message": ("I couldn't finish an answer to that request. Please try again."

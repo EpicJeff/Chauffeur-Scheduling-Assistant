@@ -307,8 +307,9 @@ def get_route_geometry(origin: str, destination: str, profile: str = "driving",
                 }
                 storage.set_cached_route_geometry(cache_origin, cache_dest, profile, result)
                 return result
-    except Exception as e:
-        print(f"Error fetching route geometry: {e}")
+    except Exception:
+        # Request exceptions can include the provider URL with its access token.
+        print("Error fetching route geometry")
         
     return None
 
@@ -984,7 +985,7 @@ def _geocode_address_api_lookup(address: str) -> Optional[tuple[float, float, st
             elif resp.status_code != 422:
                 print(f"Mapbox Geocoding API failed: {resp.status_code}")
         except Exception as ex:
-            print(f"Mapbox Geocoding API exception: {ex}")
+            print("Mapbox Geocoding API exception")
             
     # Fallback to Nominatim
     with api_rate_lock:

@@ -1,4 +1,4 @@
-from services import access, app_cards, built_cards
+from services import access, app_cards, built_cards, rich_parts
 import json
 import uuid
 import datetime
@@ -4068,7 +4068,9 @@ def suggest_dinner(target_date: str = "today", acting_member: dict = None) -> Di
         if m.get('needs_ahead') not in (None, '', 'none'):
             bits.append(f"needs a {m['needs_ahead'].replace('_', ' ')} head start")
         lines.append(f"• {m['name']} — {', '.join(bits)}")
-    return {"status": "success", "message": f"{head}. These fit:\n" + "\n".join(lines)}
+    return {"status": "success", "dishes": [d for meal in fits for d in meal.get('dishes') or []],
+            "date": day.isoformat(),
+            "message": f"{head}. These fit:\n" + "\n".join(lines)}
 
 
 def add_meal_to_repertoire(name: str, acting_member: dict = None) -> Dict[str, Any]:
@@ -8146,7 +8148,11 @@ class OpenOnPhoneTool(BaseModel):
 
 class ShowCardTool(BaseModel):
     __doc__ = ("Show one of the phone app's cards with a short line. Use a card "
-               "whenever one fits the question; answer in words alone when none does. Cards:\n"
+               "whenever one fits the question. Schedule or agenda for any day -> day "
+               '(pass weekday names as said, e.g. {date: "thursday"}); '
+               "who's driving / drives -> plan_day; chores -> chores; dinner / meals / "
+               "what's for dinner -> meal; shopping / groceries -> lists; household tasks -> tasks; "
+               "projects -> projects. Use a text answer only when no card fits. Cards:\n"
                + app_cards.tool_description())
     card: str = Field(..., json_schema_extra={'enum': app_cards.CARD_IDS})
     params: dict = Field(default_factory=dict)
@@ -10219,6 +10225,7 @@ def _attach_card_offer(card, args, actor):
 
 
 def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
+    import re
     from services import phone_actions
     args = args if isinstance(args, dict) else {}
     action = phone_actions.build(args.get('kind'), args.get('target'), actor,
@@ -10226,7 +10233,31 @@ def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
                                  schedule_viewer=schedule_viewer)
     if action.get('status') == 'error':
         return action
-    return {'status': 'success', 'message': action['label'] + ' is ready.', 'device_action': action}
+    result = {'status': 'success', 'message': action['label'] + ' is ready.', 'device_action': action}
+    if args.get('kind') == 'route':
+        # Use the same matching and occurrence ordering as the phone handoff.
+        from services import scope
+        viewer = schedule_viewer if schedule_viewer is not None else actor
+        schedule = scope.redact_schedule_blob(access.cached_schedule(viewer), viewer)
+        target = str(args.get('target') or '').strip()
+        events = schedule.get('events') or []
+        event = next((e for e in events if str(e.get('id')) == target), None)
+        if event is None and not (re.match(r'\s*\d', target) or ',' in target):
+            matches = [e for e in events if phone_actions._title_matches(e, target.casefold()) and e.get('location')]
+            if len({e['location'].strip() for e in matches}) == 1:
+                event = min(matches, key=lambda e: phone_actions._event_order(e, time.time()))
+        if event is not None:
+            try:
+                start = datetime.datetime.fromisoformat(event['start'].replace('Z', '+00:00'))
+                line = start.strftime('%A ') + start.strftime('%I:%M %p').lstrip('0')
+                card = built_cards.message_card({'header': {'title': rich_parts.text(event.get('title'))[:built_cards.LIMITS['title']], 'line': line},
+                    'parts': [{'type': 'place', 'event_id': str(event['id'])}]})
+                card = built_cards.resolve_rich(card, actor)
+                if card['parts'][0].get('data') is not None:
+                    result['card'] = card
+            except (ValueError, KeyError, TypeError):
+                pass
+    return result
 
 
 def handle_show_card(args: dict, actor=None) -> dict:
@@ -10251,6 +10282,7 @@ def handle_compose_card(args: dict, actor=None) -> dict:
     try:
         card = built_cards.message_card(args.get('card'),
                                         member_ids={m['id'] for m in storage.get_all_members()})
+        card = built_cards.resolve_rich(card, actor)
         _attach_card_offer(card, args, actor)
     except ValueError as exc:
         return {'status': 'error', 'message': str(exc)}
