@@ -73,9 +73,9 @@ def test_python():
     f = r['east door']['frames'][0]
     assert f['edge'] == 1 and near(f['length'], 2.5)
     assert r['lost door']['frames'] == [None] and r['house side door']['frames'] == [None]
-    # A door over stairs: both cut the same gap; the south side keeps its 2 ft runs.
+    # A 3 ft door over 4 ft stairs: only the door cuts; the side runs to its jambs.
     south = [x for x in r['door over stairs']['runs'] if x['edge'] == 2]
-    assert [(x['from'], x['to']) for x in south] == [(0, 2), (6, 8)], south
+    assert [(x['from'], x['to']) for x in south] == [(0, 2.5), (5.5, 8)], south
     assert r['door over stairs']['stair_centre'] == [8, -6] and r['door over stairs']['door_centre'] == [8, -6]
     south = [x for x in r['door beside stairs']['runs'] if x['edge'] == 2]
     # Door 0.5-3.5 ft and stairs 4-8 ft: two 0.5 ft runs remain, at the corner and between them.

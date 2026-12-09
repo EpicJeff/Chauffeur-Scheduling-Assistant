@@ -115,14 +115,21 @@ def skip_point(room, edge):
 
 
 def side_gaps(building, room, porch):
-    """{edge: [[start, end], ...]} cut out of each side: stairs and doors (fireplaces in piece 3)."""
+    """{edge: [[start, end], ...]} cut out of each side: stairs and doors (fireplaces in piece 3).
+
+    Stairs under a door cut nothing: the side runs up to the door's jambs.
+    """
     from services.twin_porch_doors import door_gaps
-    gaps = {}
+    doors, gaps = door_gaps(building, room, porch), {}
     for stair in (porch or {}).get('stairs', []):
         frame = porch_stair_frame(building, room, stair)
-        if frame is not None:
-            gaps.setdefault(frame['edge'], []).append([frame['start'], frame['start'] + frame['length']])
-    for edge, spans in door_gaps(building, room, porch).items():
+        if frame is None:
+            continue
+        span = [frame['start'], frame['start'] + frame['length']]
+        if any(min(hi, span[1]) > max(lo, span[0]) + 1e-9 for lo, hi in doors.get(frame['edge'], [])):
+            continue
+        gaps.setdefault(frame['edge'], []).append(span)
+    for edge, spans in doors.items():
         gaps.setdefault(edge, []).extend(spans)
     return gaps
 

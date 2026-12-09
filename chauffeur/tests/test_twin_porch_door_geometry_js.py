@@ -501,11 +501,16 @@ function nearOk(a, b, tol = 1e-4) {
   const out = await build(plan, { editableLevel: 'b:L1' });
   assert.ok(stairPartObjects(out, 'pstair:p1:0').length > 0, 'stairs draw when overlapped by door');
   assert.ok(doorPartObjects(out, 'pdoor:p1:0').length >= 2, 'door draws when overlapping stairs');
+  // Only the door cuts the side: nothing in its hole [6.5, 9.5], and the side
+  // runs on over the stairs' 6 in edges up to the jambs (no gap beside them).
+  let beside = 0;
   for (const obj of sidePartObjects(out)) {
-    const inside = vertsOf(obj.geometry).filter(([x, y]) => y < -7.5 && x > 6 + 1e-4 && x < 10 - 1e-4);
-    assert.equal(inside.length, 0, 'no side run in the combined stair+door hole [6, 10]');
+    const verts = vertsOf(obj.geometry).filter(([, y]) => y < -7.5);
+    assert.equal(verts.filter(([x]) => x > 6.5 + 1e-4 && x < 9.5 - 1e-4).length, 0, 'no side run in the door hole [6.5, 9.5]');
+    beside += verts.filter(([x]) => (x > 6 + 1e-4 && x < 6.5 - 1e-4) || (x > 9.5 + 1e-4 && x < 10 - 1e-4)).length;
   }
-  console.log('PASS door overlapping stairs: both stairs and door draw, no side run in hole');
+  assert.ok(beside > 0, 'the side reaches the door jambs over the stair edges');
+  console.log('PASS door overlapping stairs: both stairs and door draw, side runs to the jambs');
 }
 
 // ---------------------------------------------------------------------------
