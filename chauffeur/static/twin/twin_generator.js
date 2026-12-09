@@ -3420,7 +3420,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       return porchLines.get(row.porch);
     };
-    const porchBeams = new Map();
+    const porchBeams = new Map(), porchFraming = new Map();
+    const rememberFraming = (porch, object) => {
+      if (!porchFraming.has(porch)) porchFraming.set(porch, []);
+      porchFraming.get(porch).push(object);
+      return object;
+    };
     const pushDownQuad = (out, a, c, d, e) => {
       const area2 = (c[0] - a[0]) * (d[1] - a[1]) - (c[1] - a[1]) * (d[0] - a[0]);
       if (area2 < 0) quad(out, a, c, d, e);
@@ -3470,7 +3475,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           p.setXYZ(i, axis ? u : face, p.getY(i), axis ? -face : -u);
         }
         geometry.computeVertexNormals();
-        mesh(local.roof,roofFrameGeometry(section,geometry),kindMat('trim',porch),null,null,kindRef('trim',porch),'porch-beam');
+        rememberFraming(porch, mesh(local.roof,roofFrameGeometry(section,geometry),kindMat('trim',porch),null,null,kindRef('trim',porch),'porch-beam'));
       }
       if (patch && !patch.roofs?.has(section.id)) continue;
       use(section,'roof',section.id);
@@ -3503,7 +3508,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           if(axis===0&&sign<0 || axis===1&&sign>0)for(let i=0;i<apron.length;i+=9){const c=apron.slice(i+3,i+6);apron.splice(i+3,3,...apron.slice(i+6,i+9));apron.splice(i+6,3,...c);}
           if(apron.length){
             apronEmitted = true;
-            tagPart(mesh(local.roof,roofGeometry(roofFramePositions(section,apron)),kindMat('fascia',section),null,null,kindRef('fascia',section),'porch-fascia-extension'),'porch-fascia-extension');
+            rememberFraming(porch, tagPart(mesh(local.roof,roofGeometry(roofFramePositions(section,apron)),kindMat('fascia',section),null,null,kindRef('fascia',section),'porch-fascia-extension'),'porch-fascia-extension'));
           }
         }
         // Boxed soffit from fascia back to beam/closed-end outer face (Rule 4).
@@ -3568,7 +3573,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               edgePoint(row, sHi, fasciaEdge, zOuter), edgePoint(row, sLo, fasciaEdge, zOuter));
           }
           if (soffit.length) {
-            tagPart(mesh(local.roof, roofGeometry(roofFramePositions(section, soffit)), kindMat('soffit', section), null, null, kindRef('soffit', section), 'porch-soffit'), 'porch-soffit');
+            rememberFraming(porch, tagPart(mesh(local.roof, roofGeometry(roofFramePositions(section, soffit)), kindMat('soffit', section), null, null, kindRef('soffit', section), 'porch-soffit'), 'porch-soffit'));
           }
         }
       }
@@ -3602,7 +3607,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if(axis===0)for(let i=0;i<positions.length;i+=9){const c=positions.slice(i+3,i+6);positions.splice(i+3,3,...positions.slice(i+6,i+9));positions.splice(i+6,3,...c);}
       use(section,'roof',section.id);
       const siding=aligned?.faces?.[wallNormal(row.sourceWall || aligned).sign>0?'right':'left'] || aligned?.materials?.siding;
-      tagPart(mesh(local.roof,roofGeometry(roofFramePositions(section,positions),true),mat('siding',level,siding),null,null,surfaceRef('siding',level,siding),'gable-end-wall'),'gable-end-wall');
+      rememberFraming(porch, tagPart(mesh(local.roof,roofGeometry(roofFramePositions(section,positions),true),mat('siding',level,siding),null,null,surfaceRef('siding',level,siding),'gable-end-wall'),'gable-end-wall'));
     }
     for(const section of allSections)for(const side of rakeSides(section)) {
       if (patch && !patch.roofs?.has(section.id)) continue;
@@ -4886,6 +4891,48 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             if (!cellItems.length || maxTop <= zBot + 1e-4) {
               activePiece = porchPiece;
               continue;
+            }
+            // The fireplace owns its full-height body. Cut framing at those
+            // exact roof/ceiling cells, including coplanar tops: inset beams
+            // and deep-eave boxing must not run through it. Keep the same
+            // geometry objects/attributes for picks, UV offsets and batching.
+            for (const object of porchFraming.get(po) || []) {
+              const geometry = object.geometry, p = geometry.attributes.position;
+              const attrs = Object.entries(geometry.attributes), output = Object.fromEntries(attrs.map(([name]) => [name, []]));
+              const idx = geometry.index?.array;
+              let changed = false;
+              for (let i = 0; i < (idx?.length ?? p.count); i += 3) {
+                const ids = [0, 1, 2].map(j => idx ? idx[i + j] : i + j);
+                const tri = ids.map(j => [...localPt(p.getX(j), -p.getZ(j)), p.getY(j)]);
+                const cutters = [];
+                for (const item of cellItems) {
+                  let overlap = [[0, 0], [1, 0], [0, 1]];
+                  const cut = distances => {
+                    overlap = clipPolyHalfPlane(overlap, distances[1] - distances[0], distances[2] - distances[0], -distances[0]);
+                  };
+                  for (let j = 0; j < item.poly.length && overlap.length; j++) {
+                    const a = item.poly[j], c = item.poly[(j + 1) % item.poly.length];
+                    cut(tri.map(q => (c[1] - a[1]) * (q[0] - a[0]) - (c[0] - a[0]) * (q[1] - a[1])));
+                  }
+                  if (!overlap.length) continue;
+                  cut(tri.map(q => q[2] - evalPlane(item.plane, q) - 1e-5));
+                  if (!overlap.length) continue;
+                  cut(tri.map(q => zBot - q[2]));
+                  if (overlap.length >= 3 && polyArea2D(overlap) > 1e-10) cutters.push(overlap);
+                }
+                const pieces = cutters.length ? roofTrianglePieces([[0, 0], [1, 0], [0, 1]], cutters) : [[[0, 0], [1, 0], [0, 1]]];
+                changed ||= cutters.length > 0;
+                for (const piece of pieces) for (let j = 1; j + 1 < piece.length; j++)
+                  for (const [u, v] of [piece[0], piece[j], piece[j + 1]]) for (const [name, attr] of attrs)
+                    for (let k = 0; k < attr.itemSize; k++) output[name].push(
+                      (1 - u - v) * attr.array[ids[0] * attr.itemSize + k]
+                      + u * attr.array[ids[1] * attr.itemSize + k] + v * attr.array[ids[2] * attr.itemSize + k]);
+              }
+              if (changed) {
+                geometry.setIndex(null);
+                for (const [name, attr] of attrs) geometry.setAttribute(name, new THREE.Float32BufferAttribute(output[name], attr.itemSize));
+                geometry.computeBoundingBox(); geometry.computeBoundingSphere();
+              }
             }
             const surroundLevel = floor + parsed.surround_ft;
             const surroundTop = Math.max(zBot, Math.min(minTop, surroundLevel));

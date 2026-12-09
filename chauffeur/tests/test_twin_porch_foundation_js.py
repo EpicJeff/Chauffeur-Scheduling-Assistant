@@ -57,14 +57,19 @@ const geometryDigest=out=>{const hash=createHash('sha256');out.root.traverse(o=>
 const before=build();await before.ready;
 const baselineDigest=geometryDigest(before);
 console.log('Posts fixture digest:',baselineDigest);
-assert.equal(baselineDigest,'07cab2fca4687314239f5a0c8d421d1082fc3c0982dc9008e5deff076dbf0e08','posts fixture unchanged');
+// Rule 4: beams move to the authored post line and butt at corners; +2 boxed
+// soffit triangles. Foundation/slab source buffers are unchanged; the new beam
+// footprint only splits their weather mask (supports 120->164, slab 12->64).
+assert.equal(baselineDigest,'fbff60d000fe880b5f76f918444634c993d6974b1e37519608a55de806f75d95','posts fixture framing baseline');
 // Missing foundations now build real piers, just like explicit default posts.
 po.foundation={type:'posts'};
 const posts=build();await posts.ready;assert.equal(geometryDigest(posts),baselineDigest);
 po.foundation={type:'solid',material:'stone',lip_in:1};
 const goldenSolid=build();await goldenSolid.ready;
-assert.equal(geometryDigest(goldenSolid),'d55686ddfa1e814f09dea3fda9d8305bad8d304bb4e5941a802cf1485233f361',
- 'solid fixture is byte-identical to the shipped generator');
+// Same framing delta as posts; weather splitting changes plinth 223->249
+// triangles and slab 12->64, with identical source geometry and bounds.
+assert.equal(geometryDigest(goldenSolid),'b80a66f538080c0e16a035a57f6dafa31cfe03e5ed56384eeb771ceeb152c640',
+ 'solid fixture framing baseline');
 const goldenPlinth=porchPlinthGeometry({site:{terraces:[]}}, {}, {polygon:square(0,-6,10,0),foundation:{lip_in:1}},1.75,0);
 const gh=createHash('sha256');for(const key of Object.keys(goldenPlinth.attributes).sort())gh.update(Buffer.from(goldenPlinth.attributes[key].array.buffer));
 assert.equal(gh.digest('hex'),'4c4738591318f9c31de569b73e85261ad9944953bc6e661dfa9b8206cdf48067');

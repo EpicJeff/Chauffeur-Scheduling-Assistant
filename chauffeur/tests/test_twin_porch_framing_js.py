@@ -16,6 +16,8 @@ const { FASCIA, ROOF_THICKNESS } = await import(file('static/twin/trim_dims.js')
 const { roofPoint } = await import(file('static/twin/roof_supports.js'));
 const { seamGaps } = await import(file('tests/twin_seam_probe.mjs'));
 const { structurePatch } = await import(file('static/twin/structure_patch.js'));
+const { createSkyCover, writeWeatherOpen } = await import(file('static/twin/sky/sky_cover.js'));
+const { porchSupportGeometry, porchFoundation } = await import(file('static/twin/twin_porch_foundation.js'));
 
 const FT = 0.3048;
 const TOL = 1e-3;
@@ -136,7 +138,7 @@ function snapParts(out, partName, pieceId = null) {
     if (!o.isMesh || o.layers.isEnabled(31)) return;
     const p = o.geometry.attributes.position, idx = o.geometry.index?.array;
     for (const r of o.userData.snapRanges || []) {
-      if ((r.part || r.bakePart) !== partName) continue;
+      if (r.part !== partName && r.bakePart !== partName) continue;
       if (pieceId && r.pieceId !== pieceId) continue;
       const v = [];
       for (let i = r.start; i < r.start + r.count; i++) {
@@ -649,6 +651,11 @@ await test('screen keys replace only their own anonymous porch and share rows ac
     model.screenKey(right, oldRows); model.screenKey(next, nextRows);
   }
   assert.equal(calls.length, 2, 'one row calculation per old/new edit state, independent of key count');
+  const fireOff = { ...right, fireplaces: [{ at: [11, -8], fire: { on: false } }] };
+  const fireOn = structuredClone(fireOff); fireOn.fireplaces[0].fire.on = true;
+  const fireRows = geometry.screenRows([left, fireOn]);
+  assert.notEqual(model.screenKey(fireOff), model.screenKey(fireOn), 'fire-only edit retains fireplaces in the merged screen key');
+  assert.equal(model.screenKey(left, oldRows), model.screenKey(left, fireRows), 'fireplace edit leaves neighbour key unchanged');
 });
 
 await test('scoped patches match cold builds on porch post move, sides update and porch_beam toggle', async () => {
@@ -671,6 +678,102 @@ await test('scoped patches match cold builds on porch post move, sides update an
       assert.deepEqual(snapParts(warm, part).map(r => r.v), snapParts(cold, part).map(r => r.v),
         `${label}: scoped ${part} matches cold`);
     }
+  }
+});
+
+// Same porch dimensions, columns and fireplace defaults as the fireplace geometry gate.
+function makeFireplacePorch(placement, overhang = 1, ridge = 'x') {
+  const b = makeGablePorch();
+  b.id = 'fireplace';
+  b.levels = [{ id: 'L1', elevation: 3, ceiling: 9, outline: rect(0, 0, 20, 12) }];
+  b.walls = [{ id: 'w0', level: 'L1', from: [0, 0], to: [20, 0], height: 9, thickness: .5, exterior: true }];
+  b.rooms = [{ id: 'p1', kind: 'porch', level: 'L1', polygon: rect(0, -8, 16, 0), flat_ceiling: true }];
+  b.porches = [{ id: 'p1', level: 'L1', floor: 3, polygon: rect(0, -8, 16, 0), flat_ceiling: true,
+    columns: [[.25, -7.75], [15.75, -7.75], [.25, -.25], [15.75, -.25]].map(at => ({ at, size: .5 })),
+    foundation: { type: 'enclosed' }, sides: { type: 'screened', lower: 'pickets' },
+    fireplaces: [{ at: [8, -8], placement, width_ft: 6, depth_ft: 2, surround_ft: 4.5 }] }];
+  b.roof.sections = [{ id: 'porch-roof', roof: 'porch-roof', level: 'L1', kind: 'gable',
+    rect: [0, -8, 16, 0], plate: 12, pitch: 4, ridge, overhang }];
+  return b;
+}
+
+function framingHeights(out, x, y) {
+  const heights = [], ray = new THREE.Ray(new THREE.Vector3(x, 30, -y), new THREE.Vector3(0, -1, 0));
+  for (const part of ['porch-beam', 'porch-soffit', 'porch-fascia-extension', 'gable-end-wall']) {
+    for (const row of snapParts(out, part)) for (let i = 0; i < row.v.length; i += 3) {
+      const pts = row.v.slice(i, i + 3).map(([x, y, z]) => new THREE.Vector3(x, z, -y));
+      const hit = ray.intersectTriangle(...pts, false, new THREE.Vector3());
+      if (hit) heights.push({ part, z: hit.y });
+    }
+  }
+  return heights;
+}
+
+await test('enclosed skirt and butt-joined beams meet the same corner supports in plan', async () => {
+  const b = makeFireplacePorch('inset'); b.porches[0].fireplaces = [];
+  const po = b.porches[0], out = await build(b), beams = snapParts(out, 'porch-beam');
+  const support = porchSupportGeometry(plan(b), b, po, 3, 0);
+  const half = porchFoundation(po.foundation).post_in / 24;
+  assert.ok(support.skirt && snapParts(out, 'foundation-skirt').length);
+  for (const span of support.spans) for (const end of [span.from, span.to])
+    near(Math.min(...support.posts.map(p => Math.hypot(end[0] - p.at[0], end[1] - p.at[1]))), half, TOL,
+      'skirt ends exactly at a full-size support face');
+  for (const at of [[.25, -7.75], [15.75, -7.75]]) {
+    const post = support.posts.find(p => Math.abs(p.at[0] - at[0]) < half && Math.abs(p.at[1] - at[1]) < half);
+    assert.ok(post, 'authored beam corner is carried by the skirt corner support');
+    assertButtCorner(beams, at, r => r.box[1][1] < -7,
+      r => r.box[1][1] > -1 && r.box[0][0] < at[0] + TOL && r.box[0][1] > at[0] - TOL,
+      `enclosed corner ${at}`);
+  }
+  support.supports.dispose(); support.skirt.dispose();
+});
+
+await test('fireplace bodies and shed roofs do not share volume or coplanar faces with porch framing', async () => {
+  for (const [placement, overhang, ridge] of [['inset', 1, 'y'], ['bump_out', 1, 'x'], ['bump_out', 3, 'x']]) {
+    const b = makeFireplacePorch(placement, overhang, ridge), out = await build(b);
+    const ceiling = snapParts(out, 'porch-beam')[0].box[2][1];
+    for (const x of [5.1, 6.5, 8, 9.5, 10.9]) for (const depth of [.1, .25, .75, 1.5, 1.9]) {
+      const y = -8 + (placement === 'inset' ? depth : -depth);
+      // Inset body meets the flat ceiling. The covered bump-out body meets
+      // the sloped roof underside; the shed stays strictly below its fascia.
+      const covered = depth < overhang;
+      const bodyTop = placement === 'inset' ? ceiling : 12 - depth / 3 - ROOF_THICKNESS;
+      if (placement === 'inset' || covered) {
+        for (const hit of framingHeights(out, x, y)) assert.ok(hit.z > bodyTop + TOL || hit.z < 2 - TOL,
+          `${placement}/${overhang}: ${hit.part} at ${x},${y},${hit.z} intersects fireplace body up to ${bodyTop}`);
+      }
+    }
+    // Boxing remains beside the fireplace, so clipping cannot erase the whole run.
+    const beside = placement === 'inset' ? [-.5, -4] : [3, -8.5];
+    assert.ok(framingHeights(out, ...beside).some(h => h.part === 'porch-soffit'), `${placement}/${overhang}: boxing survives beside body`);
+    const shed = snapParts(out, 'porch-fireplace-roof');
+    if (overhang === 1 && placement === 'bump_out') {
+      assert.ok(shed.length, 'exposed bump-out retains its shed roof');
+      for (const row of shed) for (const [x, y, z] of row.v) for (const h of framingHeights(out, x, y))
+        assert.ok(h.z > z + .01 || h.z < z - FASCIA.depthFt - .01, 'shed slab clears framing');
+    }
+  }
+});
+
+await test('fireplace and post edits retain screen keys and scoped geometry parity', async () => {
+  const before = makeFireplacePorch('inset');
+  const base = await build(before), model = base.buildings.get(before.id).model.postGeometry.get('p1');
+  for (const [label, mutate] of [
+    ['fireplace-width', p => { p.fireplaces[0].width_ft = 8; }],
+    ['fireplace-placement', p => { p.fireplaces[0].placement = 'bump_out'; }],
+    ['fireplace-delete', p => { p.fireplaces = []; }],
+    ['post-move', p => { p.columns[0].at = [.4, -7.6]; }],
+  ]) {
+    const after = structuredClone(before); mutate(after.porches[0]);
+    assert.notEqual(model.screenKey(before.porches[0]), model.screenKey(after.porches[0]), `${label}: key invalidates`);
+    const scope = structurePatch(before, after);
+    assert.equal(scope.fallback, null);
+    const warm = G.buildStructurePatch(plan(after), after, scope, { materials: {} }, 'low', { viewing: true });
+    await warm.ready;
+    const cold = await build(after);
+    writeWeatherOpen(warm.root, createSkyCover(plan(after), cold.roofSurfaces));
+    for (const part of ['porch-beam', 'porch-soffit', 'porch-fireplace-upper', 'porch-fireplace-roof'])
+      assert.deepEqual(snapParts(warm, part).map(r => r.v), snapParts(cold, part).map(r => r.v), `${label}: ${part} patch equals cold`);
   }
 });
 
@@ -785,6 +888,8 @@ if __name__ == '__main__':
          'p === po ? next : p', 'p.id === po.id ? next : p'),
         ('screen-shared-rows', 'static/twin/twin_generator.js', gen_src,
          'edgeRows || postGeometry.screenRows', 'null || postGeometry.screenRows'),
+        ('fireplace-framing-contact', 'static/twin/twin_generator.js', gen_src,
+         'for (const object of porchFraming.get(po) || [])', 'for (const object of [])'),
         ('short-baseline-floor', 'static/twin/porch_beams.js', beams_src,
          'spread >= 4 && variance > EPS', 'variance > EPS'),
         ('slope-clamp', 'static/twin/porch_beams.js', beams_src,
