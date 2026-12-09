@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1083 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1084 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1084 (2026-12-09, offline tests only; not yet checked against the live app): Navigate place card. Asking Argyle for directions now shows a card for where you are going, not just a Directions button, and cards work with real calendar event ids.**
+
+Design `docs/design/argyle-live-check.md` (piece 2: "Navigate place card"); plan `docs/design/argyle-live-check-plan.md` Task 4. Nothing a person could do before was removed.
+
+- **Event match.** `phone_actions.match_event` finds the event a route target names: by id, by title, or by location (case, punctuation and spacing ignored; punctuation splits words, apostrophes do not). An address prefix matches only when it looks like an address: a longer target may extend an event location only when the location's first comma part has a number, and a shorter target needs a number or two or more words. `phone_actions.route_events` is the one viewer scope used by both the Directions button and its card (hidden events refused, the HOUSE viewer exempt).
+- **Place card.** When `open_on_phone` (kind `route`) matches an event, the reply carries that event's place card; otherwise it registers the destination in `services/argyle_places.py` and attaches a `place` part with a `place_id`. Place ids are per member (a hash of member and normalised address), stored as files under the data folder, at most 500 characters per address. Lookups refuse another member's id and records older than 30 days, so place cards in chat history stop resolving after 30 days. Old records and stray temporary files are pruned on each new registration. A place card's Directions button and route map (`place_id` on the route map endpoint) use the stored address directly, with the member's navigation app. The button is labelled "Directions".
+- **Real calendar ids.** Card ids accept `@` and up to 400 characters (`built_cards`, `app_cards` and the phone JS), so live Google Calendar event ids (around 150 characters, with `@`) now attach. Before this, every live event card was refused silently; a refused card is now logged, without household data. Push `navigate` links are URL-encoded.
+- **Tests:** `test_phone_actions.py`, `test_rich_parts.py`, `test_attached_card.py`, `test_route_map.py`, `test_built_cards.py`.
 
 **v2.499.1083 (2026-12-09, offline tests only; the runner's browser capture has not yet run against the live app): Argyle live check. A parent can run real asks through the live Argyle DM pipeline without changing the house, and a PC runner pictures each answer at phone width with pass/fail.**
 
