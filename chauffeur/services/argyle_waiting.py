@@ -17,6 +17,8 @@ def home_open(viewer, *, now=None):
         all_boards = storage.boards_table.all()
         for board in all_boards:
             finished = board.get('search_finished_at') or 0
+            if board.get('copied_from') and finished < (board.get('created_at') or 0):
+                continue  # a copy carries its source's search; only its own rounds announce
             # The announced check guards against clock skew between opens.
             if (since is None or not since < finished <= now
                     or announced.get(board['id'], 0) >= finished

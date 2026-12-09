@@ -115,8 +115,9 @@ function pwaGreetingMinutes(mins) {
 
 // The greeting's ranked cards: [{card, params, why}], best first, never empty.
 // inputs: {needs: pwaNeedsYou(...) output, rows: pwaRowsFromDom(...) rows}.
-// Order: a drive underway; anything waiting on you; a drive within three
-// hours; the next timed thing today; the day. Duplicates drop out, so [1] is
+// Order: a drive underway; a mission ask; a board finished since the last
+// open; anything else waiting on you; a drive within three hours; the next
+// timed thing today; the day. Duplicates drop out, so [1] is
 // the runner-up a swipe shows.
 function pwaGreetingCandidates(inputs, now) {
     const clock = new Date(now).getTime();
@@ -145,7 +146,7 @@ function pwaGreetingCandidates(inputs, now) {
     const missionAsk = waiting.find(n => n.kind === 'mission_ask');
     if (missionAsk) add('needs_you', {}, missionAsk.title);
     for (const board of (Array.isArray(inputs?.readyBoards) ? inputs.readyBoards : [])) {
-        add('projects', {project_id:board.project_id, board_id:board.board_id}, `Your ${board.title} options are ready`);
+        add('projects', {project_id:board.project_id, board_id:board.board_id}, `Your ${String(board.title || 'board').replace(/\s+options$/i, '')} options are ready`);
     }
     if (waiting.length) {
         add('needs_you', {}, waiting.length === 1 ? waiting[0].title

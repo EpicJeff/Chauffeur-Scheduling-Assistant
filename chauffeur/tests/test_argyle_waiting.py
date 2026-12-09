@@ -68,7 +68,7 @@ class WaitingTests(unittest.TestCase):
     def test_private_copy_preserves_completion_without_announcing(self):
         from services import argyle_waiting
         from test_boards import build, MISSION
-        for stamp in (120, None):
+        for stamp in (120, None, 135):
             with self.subTest(stamp=stamp):
                 b = build()
                 storage.projects_table.truncate()
@@ -78,7 +78,9 @@ class WaitingTests(unittest.TestCase):
                 storage.set_app_state('argyle_home:mom', {'last_opened_at': 130, 'announced': {}})
                 with patch.object(boards.time, 'time', return_value=140):
                     copied = boards.copy_to_private(b, dict(MOM))
-                self.assertEqual(argyle_waiting.home_open(dict(MOM), now=150), [])
+                # A source finished since the last open is announced; its copy never is.
+                ids = [r['board_id'] for r in argyle_waiting.home_open(dict(MOM), now=150)]
+                self.assertEqual(ids, [b['id']] if stamp == 135 else [])
                 self.assertEqual(copied.get('search_finished_at'), stamp)
 
     def board(self, bid='board', audience='household', **fields):

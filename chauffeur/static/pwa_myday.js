@@ -215,7 +215,7 @@ function pwaNeedsYou(inputs, now, opts = {}) {
             // A plan's title already names the goal; say its size instead.
             const stages = ask.ask === 'plan' ? list(ask.stages).length : 0;
             add(`mission_ask:${situation.id}:${ask.ask_id}`, 'mission_ask', '🎯',
-                ask.ask === 'plan' ? `Approve the plan for ${ask.goal}` : ask.question || 'Argyle has a question',
+                ask.ask === 'plan' ? (ask.goal ? `Approve the plan for ${ask.goal}` : 'Approve the plan') : ask.question || 'Argyle has a question',
                 ask.ask === 'plan' ? (stages ? `${stages} ${stages === 1 ? 'stage' : 'stages'}, ready to start` : 'Ready to start')
                     : String(ask.goal || '').slice(0, 120), situation.due_at, 1,
                 {fn:'phoneOpenRecord', args:['mission', situation.id]});
