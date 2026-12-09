@@ -19,12 +19,17 @@ export function createFixtureGlow(scene, emitter, gain = 1) {
     const radius = emitter.width_in / 24 * FT, parts = [];
     let offset = 0, previousDirection;
     for (const piece of linePieces(emitter)) {
-      const [start, end] = piece.path, direction = end.clone().sub(start).normalize();
-      parts.push(new THREE.TubeGeometry(new THREE.LineCurve3(start, end), 1, radius, 8, false));
-      // The joint belongs to the piece starting there, including its palette colour.
-      if (previousDirection && previousDirection.distanceToSquared(direction) > 1e-12)
-        parts.push(new THREE.SphereGeometry(radius, 8, 4).translate(start.x, start.y, start.z));
-      previousDirection = direction;
+      const points = piece.path;
+      points.slice(1).forEach((end, i) => {
+        const start = points[i];
+        if (end.equals(start)) return;
+        const direction = end.clone().sub(start).normalize();
+        parts.push(new THREE.TubeGeometry(new THREE.LineCurve3(start, end), 1, radius, 8, false));
+        // The joint belongs to the segment starting there, including its piece's palette colour.
+        if (previousDirection && previousDirection.distanceToSquared(direction) > 1e-12)
+          parts.push(new THREE.SphereGeometry(radius, 8, 4).translate(start.x, start.y, start.z));
+        previousDirection = direction;
+      });
       const vertexEnd = parts.reduce((sum, part) => sum + part.attributes.position.count, 0);
       sections.push({start: offset, end: vertexEnd, t: piece.t}); offset = vertexEnd;
     }

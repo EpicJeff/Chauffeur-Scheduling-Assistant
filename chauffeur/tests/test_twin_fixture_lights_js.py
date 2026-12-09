@@ -329,6 +329,24 @@ check('glow_strip_follows_path_and_state',async()=>{
   hot.stop();
   glow.stop();second.stop();panel.stop();assert.equal(scene.children.length,0);
 });
+check('line_turn_tolerance_is_pinned',async()=>{
+  const {hasMultipleLineRuns}=await import(file('static/twin/live/fixture_geometry.js'));
+  const bent=deg=>({shape:'line',path:[[0,0,4],[6,6*Math.tan(deg*Math.PI/180),4],[12,0,4]]});
+  assert.equal(hasMultipleLineRuns(bent(.001)),false,'a 0.001 degree wobble stays one straight run');
+  assert.equal(hasMultipleLineRuns(bent(.1)),true,'a 0.1 degree bend is a turn');
+});
+check('glow_strip_draws_every_segment_of_straight_lines',async()=>{
+  const {createFixtureGlow}=await import(file('static/twin/live/fixture_glow.js'));
+  // Tube (1 x 8 segments) = 18 vertices; no joint spheres on a straight line.
+  for(const [path,tubes] of [[[[0,0,4],[6,0,4],[12,0,4]],4],[[[0,0,4],[0,0,4],[12,0,4]],3]]){
+    const scene=new THREE.Scene(),row=emitted([f('strip','line',{path,width_in:1})])[0];
+    const glow=createFixtureGlow(scene,row);const mesh=scene.children[0];
+    assert.equal(mesh.geometry.attributes.position.count,tubes*18,JSON.stringify(path));
+    mesh.geometry.computeBoundingBox();const box=mesh.geometry.boundingBox;
+    assert.ok(Math.abs(box.min.x)<1e-6&&Math.abs(box.max.x-12*FT)<1e-6,'the tube spans the whole line');
+    glow.stop();
+  }
+});
 check('mounted_shapes_state_overflow_and_cleanup',async()=>{
   layout.light_fixtures={'light.a1':[f('rope','line',{path:[[0,0,6],[60,0,6]],facing:'down',width_in:.5}),f('beam','spot',{aim:[4,4,0],cone_deg:50,softness:.2}),f('beam2','spot',{at:[10,2,3],aim:[12,4,0]})]};
   const {view,live}=await mounted('low');
