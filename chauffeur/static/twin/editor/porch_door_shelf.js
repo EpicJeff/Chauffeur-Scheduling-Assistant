@@ -13,10 +13,9 @@ export function drawPorchDoorShelf(host, record, { getPlan, getKit, canEdit, que
     const building = getPlan().buildings.find(b => b.id === buildingId);
     const porch = building && allPorches(building).find(p => p.id === porchId);
     const room = building?.rooms?.find(r => r.id === porchId) || porch;
-    return { building, porch, room };
+    return { building, porch: porch || {}, room };
   };
-  let section=record.kind==='porch_side' && host.querySelector('section[aria-label="Stairs"]');
-  if(!section) {section=document.createElement('section');section.setAttribute('aria-label','Doors');host.append(section);}
+  const section=document.createElement('section');section.setAttribute('aria-label','Doors');host.append(section);
   const error = document.createElement('small'); error.setAttribute('role','status'); section.append(error);
   const fail = err => { error.textContent = err.message; report(Object.assign(err,{shown:true})); };
   const run = work => Promise.resolve(queue(async () => {
@@ -31,7 +30,8 @@ export function drawPorchDoorShelf(host, record, { getPlan, getKit, canEdit, que
     b.addEventListener('click',fn); section.append(b); return b;
   };
   if (record.kind === 'porch_side') {
-    (record.porch.doors || []).forEach((door,index) => {
+    const title=document.createElement('h4');title.textContent='Doors';section.append(title);
+    (record.porch?.doors || []).forEach((door,index) => {
       if (stairSide(record.building,record.room,door)?.edge !== record.edge) return;
       button(`Door ${index+1}`,()=>select({pieceId:doorRef(record.porch,index),buildingId}));
     });
@@ -82,7 +82,8 @@ export function drawPorchDoorShelf(host, record, { getPlan, getKit, canEdit, que
   }
   const number=(text,value,min,max,save)=>{const input=field(text,value,save);input.min=String(min);input.max=String(max);input.step='any';return input;};
   const door=porchDoor(record.piece);
-  number('Width (ft)',door.width_ft,2,6,width_ft=>change({width_ft}));
+  const side=stairSide(record.building,record.room,record.piece);
+  number('Width (ft)',door.width_ft,2,Math.min(6,Math.max(2,side?.span ? side.span[1]-side.span[0] : (side?.length ?? 6))),width_ft=>change({width_ft}));
   number('Height (in)',door.height_in,72,96,height_in=>change({height_in}));
   field('Hinge',door.hinge,hinge=>change({hinge}),[['left','Left'],['right','Right']]);
   field('Swing',door.swing,swing=>change({swing}),[['out','Out'],['in','In']]);

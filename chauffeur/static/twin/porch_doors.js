@@ -3,7 +3,8 @@
 // services/twin_porch_doors.py (docs/design/porch-options.md, piece 2).
 // Pure plan geometry in building-local feet; no THREE, no DOM.
 import { allPorches } from './gutter_presence.js';
-import { stairSide, porchStairFrame, stairHandleChange, sideHandleEdges, roomSide, openSpans } from './porch_stairs.js';
+import { stairSide, stairHandleChange, sideHandleEdges, roomSide, openSpans, firstCentreOnEdge, centredPlacement } from './porch_stairs.js';
+export { firstCentreOnEdge } from './porch_stairs.js';
 
 export const PORCH_DOOR = Object.freeze({
   width_ft: { min: 2, max: 6, fallback: 3 },
@@ -82,22 +83,6 @@ export function porchDoorOverlapError(building, room, porch) {
     ? 'Those doors overlap another door on this porch.' : null;
 }
 
-/**
- * Lining up: the centre of the first item of `others` (stairs or doors) on
- * `edge`, as a plan point, or null when that side has none. Adding a door
- * centres it on the side's first stairs; adding stairs centres them on the
- * side's first door. Moving one never drags the other.
- */
-export function firstCentreOnEdge(building, room, porch, edge, others) {
-  const frameOf = others === 'stairs' ? porchStairFrame : porchDoorFrame;
-  for (const item of porch?.[others] || []) {
-    const f = frameOf(building, room, item);
-    if (f && f.edge === edge) return f.a.map((v, i) => v + f.axis[i] * f.length / 2);
-  }
-  return null;
-}
-
-
 /** Server default_at: longest free door gap, then the first stairs on that side. */
 export function defaultDoorAt(building, room, porch, width = 3, edge = null) {
   const sides = edge == null ? sideHandleEdges(building, room) : [edge];
@@ -119,9 +104,10 @@ export function defaultDoorAt(building, room, porch, width = 3, edge = null) {
   if((spans.length!==1 || spans[0][0]!==0 || spans[0][1]!==best.side.length)
     && spans.some(([lo,hi])=>middle-fitted/2>=lo && middle+fitted/2<=hi)
     && !(gaps.get(best.side.edge)||[]).some(([lo,hi])=>middle+fitted/2>lo+1e-9 && middle-fitted/2<hi-1e-9))best.along=middle;
-  let at=best.side.a.map((v,i)=>v+best.side.axis[i]*best.along), gap=best.gap;
+  const at=best.side.a.map((v,i)=>v+best.side.axis[i]*best.along), gap=best.gap;
   const centre=firstCentreOnEdge(building,room,porch,best.side.edge,'stairs');
-  if (centre) {at=centre;const side=stairSide(building,room,{at});gap=side.span[1]-side.span[0];}
+  const centred=centredPlacement(building,room,best.side.edge,centre,width,gaps.get(best.side.edge)||[]);
+  if (centred) return centred;
   return {at,width_ft:Math.max(2,Math.min(width,gap))};
 }
 

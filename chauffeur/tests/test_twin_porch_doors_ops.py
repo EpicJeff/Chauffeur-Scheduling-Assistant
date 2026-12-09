@@ -15,6 +15,91 @@ def command(kind, **kw):
     return dict(op=kind+'_porch_door', building='pool-cottage', porch='patio', **kw)
 
 class Doors(unittest.TestCase):
+    def test_centred_defaults_keep_free_gaps_and_clamp_with_preview_parity(self):
+        cases = []
+        for collection, operation, opposite, position, expected in (
+                ('doors', command('add', edge=0), 'stairs', 5, [11.25, 0]),
+                ('stairs', stair_command('add'), 'doors', 6, [12, 0])):
+            model = house()
+            detail(model)[opposite] = [dict(at=[position, 0])]
+            detail(model)[collection] = [dict(at=[position, 0])]
+            model, _ = twin_model.normalize(model)
+            after, _ = ops.apply(model, operation)
+            self.assertEqual(detail(after)[collection][-1]['at'], expected)
+            cases.append(dict(plan=bridge.flatten(model), op=operation, collection=collection,
+                              expected=detail(after)[collection]))
+        # Longest gap is on edge 0, but the first opposite piece is in its
+        # narrower open span. The centred width must fit that span exactly.
+        for collection, operation, opposite in (
+                ('doors', command('add', edge=0, width_ft=6), 'stairs'),
+                ('stairs', stair_command('add'), 'doors')):
+            model = partial_house(0)
+            b = model['buildings'][0]
+            b['walls'][2]['kind'] = 'solid'
+            b['joints'] += [dict(id='cover-start', level='L1', at=[10, 0]),
+                            dict(id='cover-end', level='L1', at=[13.5, 0])]
+            b['walls'][-1]['joints'] = ['cover-start', 'cover-end']
+            detail(model)[opposite] = [dict(at=[14.75, 0])]
+            model, _ = twin_model.normalize(model)
+            after, _ = ops.apply(model, operation)
+            self.assertEqual(detail(after)[collection][-1]['at'], [14.75, 0])
+            self.assertEqual(detail(after)[collection][-1]['width_ft'], 2.5)
+            cases.append(dict(plan=bridge.flatten(model), op=operation, collection=collection,
+                              expected=detail(after)[collection]))
+        # Nearby pieces leave enough room to centre only after reducing width.
+        for collection, operation, opposite, expected_width in (
+                ('doors', command('add',edge=0,width_ft=6), 'stairs', 3),
+                ('stairs', stair_command('add'), 'doors', 2)):
+            model = house()
+            detail(model)[opposite] = [dict(at=[8, 0])]
+            detail(model)[collection] = [dict(at=[5, 0])]
+            model, _ = twin_model.normalize(model)
+            after, _ = ops.apply(model, operation)
+            self.assertEqual(detail(after)[collection][-1]['at'], [8, 0])
+            self.assertEqual(detail(after)[collection][-1].get('width_ft',3), expected_width)
+            cases.append(dict(plan=bridge.flatten(model),op=operation,collection=collection,
+                              expected=detail(after)[collection]))
+        self.assertEqual(run(r"""
+const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+const {defaultSideStair}=await import(file('static/twin/porch_stairs.js'));
+for(const c of config.cases){
+ const result=applyLocal(c.plan,c.op);assert.ok(result);
+ for(const list of ['porches','porches_detail'])assert.deepEqual(result.plan.buildings[0][list][0][c.collection],c.expected);
+ if(c.collection==='stairs'){
+  const b=c.plan.buildings[0], p=b.porches[0], placement=defaultSideStair(b,p,b.rooms[0],0);
+  assert.deepEqual(placement.at,c.expected.at(-1).at);
+  assert.equal(placement.width_ft,c.expected.at(-1).width_ft);
+ }
+}
+""",dict(cases=cases)),0)
+
+    def test_reshape_refuses_overlapping_doors_in_server_and_preview(self):
+        model = house()
+        detail(model)['doors'] = [dict(at=[3, 0],width_ft=6), dict(at=[9, 0],width_ft=6)]
+        operation = dict(op='move_joints', building='pool-cottage', joints=[
+            dict(joint='j1', to=[10, 0]), dict(joint='j2', to=[10, 8])])
+        with self.assertRaisesRegex(ops.Refused, 'Those doors overlap another door on this porch'):
+            ops.apply(model, operation)
+        self.assertEqual(run(r"""
+const {applyLocal,moveProblem}=await import(file('static/twin/editor/local_ops.js'));
+assert.equal(applyLocal(config.plan,config.op),null);
+const after=structuredClone(config.plan), b=after.buildings[0];
+for(const j of b.joints)if(j.id==='j1'||j.id==='j2')j.at[0]=10;
+b.rooms[0].polygon=[[0,0],[10,0],[10,8],[0,8]];
+assert.equal(moveProblem(config.plan,after,b.id),'Those doors overlap another door on this porch.');
+""",dict(plan=bridge.flatten(model),op=operation)),0)
+
+    def test_stale_model_allows_slide_and_builtin_chair_is_refused(self):
+        model = house()
+        detail(model)['doors'] = [dict(at=[8, 0], model='retired-demo-door')]
+        with patch('services.twin_model_records.get',side_effect=KeyError('retired')) as get:
+            after, _ = ops.apply(model, command('update',door='pdoor:patio:0',at=[10, 0]))
+            get.assert_not_called()
+        self.assertEqual(detail(after)['doors'][0]['model'],'retired-demo-door')
+        with patch('services.twin_model_records.get',return_value={'kind':'model'}):
+            with self.assertRaisesRegex(ops.Refused, '^Choose a door model[.]$'):
+                ops.apply(house(), command('add',model='mid_century_lounge_chair'))
+
     def test_add_update_delete_and_defaults(self):
         model=house(); saved=copy.deepcopy(model)
         added, words=ops.apply(model, command('add'))

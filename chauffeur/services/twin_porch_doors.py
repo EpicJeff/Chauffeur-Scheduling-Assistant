@@ -6,7 +6,8 @@ from copy import deepcopy
 import math
 import re
 
-from services.twin_porch_stairs import porch_stair_frame, stair_side, _fail, room_side, side_handle_edges, open_spans
+from services.twin_porch_stairs import stair_side, _fail, room_side, side_handle_edges, open_spans
+from services.twin_porch_stairs import first_centre_on_edge, centred_placement
 
 OPS = ('add_porch_door', 'update_porch_door', 'delete_porch_door')
 FIELDS = ('at', 'width_ft', 'height_in', 'hinge', 'swing', 'model', 'materials')
@@ -69,16 +70,6 @@ def porch_door_overlap_error(building, room, porch):
         for o in frames[:i]:
             if o['edge'] == f['edge'] and min(f['start'] + f['length'], o['start'] + o['length']) > max(f['start'], o['start']) + 1e-9:
                 return 'Those doors overlap another door on this porch.'
-    return None
-
-
-def first_centre_on_edge(building, room, porch, edge, others):
-    """Centre of the first stairs or door ('stairs' | 'doors') on `edge`, or None."""
-    frame_of = porch_stair_frame if others == 'stairs' else porch_door_frame
-    for item in (porch or {}).get(others, []):
-        f = frame_of(building, room, item)
-        if f and f['edge'] == edge:
-            return [f['a'][i] + f['axis'][i] * f['length'] / 2 for i in (0, 1)]
     return None
 
 
@@ -178,11 +169,11 @@ def _used_ids(building):
 
 
 def model_error(value):
-    from services import twin_model_records, twin_imports
+    from services import twin_model_records
     try:
-        twin_model_records.get(value)
-        asset_id = twin_model_records.canonical_asset_id(value)
-        if asset_id.startswith('import-') and twin_imports.get(asset_id)['kind'] != 'door':
+        record = twin_model_records.get(value)
+        if not (record.get('kind') == 'door' or record.get('kind') == 'furniture'
+                and (record.get('object_kind') == 'door' or record.get('category') == 'door')):
             return 'Choose a door model.'
     except (KeyError, ValueError):
         return 'Choose a Library door model.'
@@ -221,10 +212,9 @@ def default_at(building, room, porch, width, edge=None):
         along = middle
     at = [side['a'][i] + side['axis'][i]*along for i in (0, 1)]
     centre = first_centre_on_edge(building, room, porch, side['edge'], 'stairs')
-    if centre is not None:
-        at = centre
-        attached = stair_side(building, room, {'at': at})
-        gap = attached['span'][1] - attached['span'][0]
+    placement = centred_placement(building, room, side['edge'], centre, width, frames.get(side['edge'], []))
+    if placement:
+        return placement
     return at, max(2, min(width, gap))
 
 
@@ -258,7 +248,7 @@ def apply_op(model, op, actor='person'):
         error = record_error(record)
         if error:
             _fail(error)
-        if record.get('model'):
+        if (adding or 'model' in op) and record.get('model'):
             error = model_error(record['model'])
             if error:
                 _fail(error)

@@ -173,7 +173,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       ? record.piece.polygon.some((_, edge) => porchInsertWall(record.building, record.piece, edge))
       : record.kind === 'porch_side' && !!porchInsertWall(record.building, record.room, record.edge));
     const porchLayout = isPorch
-      ? JSON.stringify([record.piece.foundation, record.building.porches?.find(p => p.id === record.piece.id)?.sides, record.building.porches?.find(p => p.id === record.piece.id)?.screened, record.kind === 'room' ? porchShelfOnGrade(getPlan(), record.building, record.piece) : null, canEdit()])
+      ? JSON.stringify([record.piece.foundation, record.building.porches?.find(p => p.id === record.piece.id)?.sides, record.building.porches?.find(p => p.id === record.piece.id)?.screened, record.building.porches?.find(p => p.id === record.piece.id)?.doors, record.kind === 'room' ? porchShelfOnGrade(getPlan(), record.building, record.piece) : null, canEdit()])
       : '';
     const cornerLayout = JSON.stringify(!!cornerHint);
     const garageLayout = record?.kind === 'opening' && record.piece.kind === 'garage'

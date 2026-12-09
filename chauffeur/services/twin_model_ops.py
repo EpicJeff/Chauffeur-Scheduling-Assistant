@@ -3154,6 +3154,8 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             detail = next((p for p in building.get('porches_detail', []) if p.get('id') == room['id']), {})
             if reason := twin_porch_stairs.porch_stair_overlap_error(building, room, detail, model=model):
                 raise Refused(reason)
+            if reason := twin_porch_doors.porch_door_overlap_error(building, room, detail):
+                raise Refused(reason)
     if kind == 'add_porch':
         room = _find(building, 'rooms', porch_id)
         if not twin_model._same_outline(room['polygon'], polygon):

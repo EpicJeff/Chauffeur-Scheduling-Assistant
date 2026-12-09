@@ -2490,7 +2490,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       plan = flat; view.plan = flat;
       const postsChanged = [...changedPieces].some(key => twin.pieceBounds.get(key)?.data.kind === 'porch_post');
       const postsOnly = postsChanged && [...changedPieces].every(key => twin.pieceBounds.get(key)?.data.kind === 'porch_post');
-      const stairsOnly = changedPieces.size && [...changedPieces].every(key => twin.pieceBounds.get(key)?.data.kind === 'porch_stair');
+      const stairsOnly = changedPieces.size && [...changedPieces].every(key => ['porch_stair','porch_door'].includes(twin.pieceBounds.get(key)?.data.kind));
       const slabShape = b => (b.rooms || []).map(r => [r.id, r.level, r.polygon, r.floor_offset_ft, r.flat_ceiling, r.kind, r.state]);
       const openingOnly = (openingWalls.size || gableSections.size) && !postsChanged && !pendingPostCover.has(buildingId)
         && same(slabShape(before), slabShape(after)) && after.walls.length === before.walls.length

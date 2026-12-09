@@ -10,7 +10,7 @@ from twin_editor_dom import run_node
 from test_twin_porch_posts_editor_js import DRIVER as POSTS_DRIVER
 DRIVER=POSTS_DRIVER.split('// ---------------------------------------------------------------------------\n// 1.')[0]+r"""
 const {doorHandleChange}=await import(file('static/twin/porch_doors.js'));
-const {roomSide}=await import(file('static/twin/porch_stairs.js'));
+const {roomSide,defaultSideStair}=await import(file('static/twin/porch_stairs.js'));
 const doorPlan=()=>{const p=makePatioPlan(),b=p.buildings[0];b.rooms[0].floor_offset_ft=3;b.porches[0].floor=3;b.porches[0].doors=[{at:[8,0]}];return p;};
 const {porchSidesLine}=await import(file('static/twin/editor/library.js'));
 await test('side add, door controls, slots, tree and delete',async()=>{
@@ -18,8 +18,16 @@ await test('side add, door controls, slots, tree and delete',async()=>{
  try {
   h.tools.select({kind:'porch_side',pieceId:'patio',buildingId:b.id,edge:0});
   const card=document.getElementById('piece-card');
+  const stairs=card.querySelector('section[aria-label="Stairs"]'),doors=card.querySelector('section[aria-label="Doors"]');
+  assert.ok(stairs);assert.ok(doors);assert.equal(doors.querySelector('h4').textContent,'Doors');
+  assert.ok([...stairs.parentElement.children].indexOf(stairs)<[...doors.parentElement.children].indexOf(doors));
+  assert.equal(doors.querySelectorAll('[role="status"]').length,1);
+  stairs.querySelector('[role="status"]').textContent='Stair status';
+  doors.querySelector('[role="status"]').textContent='Previous door error';
   const add=[...card.querySelectorAll('button')].find(b=>b.textContent==='Add door');assert.ok(add);fire(add,'click');await flush();
   assert.equal(h.ops[0].op,'add_porch_door');assert.equal(h.ops[0].edge,0);
+  assert.equal(doors.querySelector('[role="status"]').textContent,'');
+  assert.equal(stairs.querySelector('[role="status"]').textContent,'Stair status');
   const id=h.tools.selected().pieceId;assert.equal(h.tools.selected().kind,'porch_door');
   for(const [label,value,key,expected] of [['Width (ft)',5,'width_ft',5],['Height (in)',90,'height_in',90],['Hinge','right','hinge','right'],['Swing','in','swing','in']]) {
    const input=card.querySelector(`[aria-label="${label}"]`);assert.ok(input,label);input.value=String(value);fire(input,'change');await flush();
@@ -40,6 +48,9 @@ await test('door handles clamp and library mentions doors',()=>{
  assert.deepEqual(doorHandleChange(side,d,'porch_door_end',-100),{width_ft:2});
  assert.deepEqual(doorHandleChange(side,d,'porch_door_middle',100),{at:[14.5,0]});
  assert.ok(porchSidesLine({doors:[d]}).includes('1 door'));
+ const width=2-5e-7,room={...b.rooms[0],polygon:[[0,0],[width,0],[width,8],[0,8]]};
+ const placement=defaultSideStair({...b,walls:[]},{doors:[{at:[1,0]}]},room,0);
+ assert.equal(placement.width_ft,2,'an open span within EPS of 2 ft still stores the minimum width');
 });
 await test('typed values, cancel and live drawn door range',async()=>{
   const p=doorPlan(),b=p.buildings[0],id='pdoor:patio:0',h=await mountRealEditor(p);
@@ -86,6 +97,43 @@ await test('multi door delete, undo selection, hide/lock and no duplicate',async
     h.tools.select(null);assert.equal(h.tools.selection().kind,null);
     assert.equal(document.getElementById('editor-drag-outline').getAttribute('points'),'');
   }finally{h.dispose();}
+});
+await test('room converted to porch without detail can add a door',async()=>{
+ const p=makePatioPlan(),b=p.buildings[0];
+ b.rooms[0].kind='room';b.porches=[];b.porches_detail=[];
+ const converted=applyLocal(p,{op:'set_room_kind',building:b.id,room:'patio',kind:'porch'});
+ assert.ok(converted);
+ converted.plan.buildings[0].porches=[];converted.plan.buildings[0].porches_detail=[];
+ const h=await mountRealEditor(converted.plan);try{
+  h.tools.select({kind:'porch_side',pieceId:'patio',buildingId:b.id,edge:0});
+  const add=[...document.getElementById('piece-card').querySelectorAll('button')].find(b=>b.textContent==='Add door');
+  assert.ok(add);fire(add,'click');await flush();
+  assert.equal(h.ops.at(-1).op,'add_porch_door');
+  assert.equal(h.getPlan().buildings[0].porches[0].doors.length,1);
+  assert.equal(h.tools.selected().kind,'porch_door');
+ }finally{h.dispose();}
+});
+await test('door width maximum follows the open span',async()=>{
+ const p=doorPlan(),b=p.buildings[0];
+ b.walls.push({id:'partial-side',level:'L1',kind:'solid',from:[0,0],to:[12.5,0],height:9,thickness:.5,state:'settled'});
+ b.porches[0].doors=[{at:[14.25,0]}];
+ const h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'pdoor:patio:0',buildingId:b.id});
+  const width=document.getElementById('piece-card').querySelector('[aria-label="Width (ft)"]');
+  assert.equal(Number(width.max),3.5);width.value='5';fire(width,'change');await flush();
+  assert.equal(h.ops.length,0);assert.equal(width.getAttribute('aria-invalid'),'true');
+  width.value='3.5';fire(width,'change');await flush();assert.equal(h.ops.at(-1).width_ft,3.5);
+ }finally{h.dispose();}
+});
+await test('porch summary refreshes after external door add and undo',async()=>{
+ const p=makePatioPlan(),b=p.buildings[0],h=await mountRealEditor(p);try{
+  h.tools.select({pieceId:'patio',buildingId:b.id});
+  const summary=()=>document.getElementById('piece-card').querySelector('section[aria-label="Sides"]').textContent;
+  assert.ok(!summary().includes('1 door'));
+  const added=applyLocal(h.getPlan(),{op:'add_porch_door',building:b.id,porch:'patio',edge:0});assert.ok(added);
+  h.setPlanOnly(added.plan);h.tools.refresh();assert.ok(summary().includes('1 door'));
+  h.setPlanOnly(p);h.tools.refresh();assert.ok(!summary().includes('1 door'));
+ }finally{h.dispose();}
 });
 await test('closed house side has no add door',async()=>{
  const p=makePatioPlan(),b=p.buildings[0];

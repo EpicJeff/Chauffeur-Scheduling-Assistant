@@ -1006,7 +1006,7 @@ export function createGizmo3d({
       return;
     }
     if (['porch_stair','porch_door'].includes(r.kind) && r.building && r.level) {
-      view.rebuildLevel?.(r.building.id, r.level, nextPlan, r.kind==='porch_door'?{rooms:[r.porchId]}:{ porch_stairs: [r.piece.id] });
+      view.rebuildLevel?.(r.building.id, r.level, nextPlan, r.kind==='porch_door'?{porch_doors:[r.piece.id]}:{ porch_stairs: [r.piece.id] });
       return;
     }
     if (r.kind === 'opening' && r.building && r.level) {
@@ -1239,7 +1239,7 @@ export function createGizmo3d({
           view.rebuildLevel?.(r.building.id, r.level, getPlan(), { openings: [r.piece.id] });
         }
       } else if (['porch_stair','porch_door'].includes(r.kind) && r.building && r.level) {
-        if (cancel || !committed) view.rebuildLevel?.(r.building.id, r.level, getPlan(), r.kind==='porch_door'?{rooms:[r.porchId]}:{ porch_stairs: [r.piece.id] });
+        if (cancel || !committed) view.rebuildLevel?.(r.building.id, r.level, getPlan(), r.kind==='porch_door'?{porch_doors:[r.piece.id]}:{ porch_stairs: [r.piece.id] });
       } else if (r.kind === 'porch_post' && r.building && r.level) {
         if (cancel || !committed) view.rebuildLevel?.(r.building.id, r.level, getPlan(), { columns: [r.piece.id] });
       } else if (['item', 'anchor'].includes(r.kind) && r.building && r.list && r.level) {

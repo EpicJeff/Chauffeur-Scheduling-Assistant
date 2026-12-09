@@ -1,4 +1,5 @@
-import { doorRef, porchDoorFrame, defaultDoorAt, firstCentreOnEdge } from '../porch_doors.js';
+import { doorRef, porchDoorFrame, defaultDoorAt, porchDoorOverlapError } from '../porch_doors.js';
+import { firstCentreOnEdge, centredPlacement } from '../porch_stairs.js';
 import { porchFoundation } from '../twin_porch_foundation.js';
 import { PORCH_SIDES, porchSides, skipEdge } from '../porch_sides.js';
 import { hostPoint, sameHostSurface } from '../twin_hosts.js';
@@ -456,7 +457,7 @@ function porchOverlapProblem(plan, buildingId, before) {
     const prior = old?.rooms.find(r => r.id === room.id), a = prior?.polygon, c = room.polygon;
     if (a?.length === c.length && [[a, c], [c, a]].every(([p, q]) => p.every(v => q.some(w => Math.hypot(...delta(v, w)) <= .01)))) continue;
     const porch = allPorches(b).find(p => p.id === room.id);
-    const error = porch && porchStairOverlapError(b, room, porch, plan);
+    const error = porch && (porchStairOverlapError(b, room, porch, plan) || porchDoorOverlapError(b, room, porch));
     if (error) return error;
   }
   return null;
@@ -885,7 +886,13 @@ function applyOne(plan, operation, mutable = false) {
         if (!placement) return null;
         Object.assign(record,placement);
         const chosen=stairSide(building,outline,record);
-        if(chosen) record.at=firstCentreOnEdge(building,outline,detail,chosen.edge,'doors') || record.at;
+        if(chosen) {
+          const centre=firstCentreOnEdge(building,outline,detail,chosen.edge,'doors');
+          const intervals=records.map(s=>porchStairFrame(building,outline,s)).filter(f=>f?.edge===chosen.edge)
+            .map(f=>[f.start,f.start+f.length]);
+          const centred=centredPlacement(building,outline,chosen.edge,centre,record.width_ft,intervals);
+          if(centred) Object.assign(record,centred);
+        }
       }
       const side = stairSide(building,outline,record);
       if (!side) return null;
