@@ -1,0 +1,122 @@
+"""Waiting cards use viewer authority and announce completed board rounds once."""
+import unittest
+from unittest.mock import patch
+
+from harness import check  # noqa: F401
+from fastapi.testclient import TestClient
+import main
+from services import storage, situations, boards
+from test_planned_missions import _fresh, _planned_mission, _interviewed
+from test_subjects import MOM, AUNT, KID
+
+
+class WaitingTests(unittest.TestCase):
+    def setUp(self):
+        _fresh()
+        storage.boards_table.truncate()
+        storage.projects_table.truncate()
+        storage.app_state_table.truncate()
+
+    def test_waiting_plan_reuses_options_and_checks_authority(self):
+        mid = _planned_mission()
+        s = situations.view('mission', mid, dict(MOM))
+        ask = s['mission_ask']
+        self.assertEqual(ask['ask'], 'plan')
+        self.assertEqual(ask['options'], [o for o in s['options'] if o['verb'] in
+                         ('answer', 'release', 'submit', 'verify', 'approve_plan', 'run_stage')])
+        self.assertEqual(ask['mission_id'], mid)
+        from services import access
+        self.assertNotIn('mission_ask', situations.view('mission', mid, access.HOUSE) or {})
+        self.assertIn('mission_ask', situations.view('mission', mid, dict(AUNT)) or {})
+        # Link to a parents-only subject: the same adult now cannot read it.
+        storage.update_mission(mid, {'subject_kind': 'occasion', 'subject_id': 'o1'})
+        self.assertNotIn('mission_ask', situations.view('mission', mid, dict(AUNT)) or {})
+        self.assertNotIn('mission_ask', situations.view('mission', mid, dict(KID)) or {})
+        storage.update_mission(mid, {'status': 'running'})
+        self.assertNotIn('mission_ask', situations.view('mission', mid, dict(MOM)))
+
+    def test_interview_has_existing_answer_form_data(self):
+        mid = _interviewed(template=None)
+        ask = situations.view('mission', mid, dict(MOM))['mission_ask']
+        self.assertEqual(ask['ask'], 'interview')
+        self.assertTrue(ask['questions'])
+
+    def test_keeper_gets_no_ask_words(self):
+        mid = _planned_mission()
+        storage.update_mission(mid, {'created_by': 'aunt', 'subject_kind': 'occasion', 'subject_id': 'o1'})
+        s = situations.view('mission', mid, dict(AUNT))
+        self.assertIsNotNone(s)
+        self.assertNotIn('mission_ask', s)
+
+    def test_board_presentation_stamps_each_completed_round(self):
+        from test_boards import build, seed, MISSION
+        b = build()
+        self.assertGreater(b['search_finished_at'], 0)
+        fields, error = boards.build_from_present(seed(), MISSION, b)
+        self.assertIsNone(error)
+        storage.boards_table.insert(b)  # seed() clears its fixture tables
+        with patch.object(boards.time, 'time', return_value=b['search_finished_at']+1):
+            updated = boards.append_round(b['id'], fields, MISSION)
+        self.assertGreater(updated['search_finished_at'], b['search_finished_at'])
+
+    def board(self, bid='board', audience='household', **fields):
+        storage.projects_table.insert({'id': bid+'-project', 'title': 'Demo dinner',
+            'owner_member_id': 'mom', 'audience': audience, 'state': 'active'})
+        b = {'id': bid, 'title': 'Demo dinner', 'project_id': bid+'-project',
+             'rounds': [], **fields}
+        storage.boards_table.insert(b)
+        return b
+
+    def test_finished_since_per_member_and_announced_once(self):
+        from services import argyle_waiting
+        b = self.board(search_finished_at=120)
+        storage.set_app_state('argyle_home:mom', {'last_opened_at': 100, 'announced': {}})
+        first = argyle_waiting.home_open(dict(MOM), now=130)
+        self.assertEqual(first, [{'project_id': b['project_id'], 'board_id': b['id'], 'title': b['title']}])
+        storage.set_app_state('argyle_home:aunt', {'last_opened_at': 100, 'announced': {}})
+        self.assertEqual(argyle_waiting.home_open(dict(AUNT), now=135), first)
+        self.assertEqual(argyle_waiting.home_open(dict(MOM), now=140), [])
+        self.assertEqual(storage.get_app_state('argyle_home:mom')['last_opened_at'], 140)
+        # A later round on the same board is a new completion.
+        storage.boards_table.update({'search_finished_at': 150}, lambda r: r['id'] == b['id'])
+        self.assertEqual(len(argyle_waiting.home_open(dict(MOM), now=160)), 1)
+
+    def test_only_background_completions_and_visible_boards(self):
+        from services import argyle_waiting
+        self.board('old', search_finished_at=90)
+        self.board('future', search_finished_at=200)
+        self.board('private', audience='private', shared_with=['mom'], search_finished_at=120)
+        storage.set_app_state('argyle_home:aunt', {'last_opened_at': 100, 'announced': {}})
+        self.assertEqual(argyle_waiting.home_open(dict(AUNT), now=130), [])
+        self.assertEqual(argyle_waiting.home_open(dict(KID), now=130), [])
+        # First ever visit establishes a baseline instead of announcing old boards.
+        self.assertEqual(argyle_waiting.home_open(dict(MOM), now=130), [])
+
+    def test_board_source_mission_visibility_is_respected(self):
+        from services import argyle_waiting
+        mid = _planned_mission()
+        storage.update_mission(mid, {'subject_kind': 'occasion', 'subject_id': 'o1'})
+        self.board('private-source', mission_id=mid, search_finished_at=120)
+        storage.set_app_state('argyle_home:aunt', {'last_opened_at':100, 'announced':{}})
+        self.assertEqual(argyle_waiting.home_open(dict(AUNT), now=130), [])
+
+    def test_open_route_uses_token_and_preserves_kept_cards(self):
+        self.board(search_finished_at=120)
+        storage.set_app_state('argyle_home:mom', {'last_opened_at': 100, 'announced': {}})
+        headers = {m['id']: {'X-Member-Token': storage.create_member_token(
+            m['id'], proof='password', minted_on='personal')} for m in (MOM, AUNT, KID)}
+        client = TestClient(main.app, headers={'x-ingress-path': '/api/hassio_ingress/test',
+                                               'x-forwarded-for': '192.0.2.10'})
+        with patch.object(storage, 'get_settings', return_value={'auth_enforce': True}), \
+                patch('services.argyle_waiting.time.time', return_value=130):
+            r = client.post('/api/me/argyle_home/open?member_id=aunt', headers=headers['mom'])
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(len(r.json()['ready_boards']), 1)
+            self.assertIn('cards', r.json())
+            self.assertEqual(client.post('/api/me/argyle_home/open', headers=headers['mom']).json()['ready_boards'], [])
+            self.assertEqual(client.post('/api/me/argyle_home/open', headers=headers['kid']).status_code, 403)
+            self.assertEqual(client.post('/api/me/argyle_home/open').status_code, 401)
+
+
+if __name__ == '__main__':
+    unittest.main()

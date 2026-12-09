@@ -861,7 +861,8 @@ def create(fields):
     board.pop('left_off', None)
     board.update(id=uuid4().hex, version=1, keeps={}, shortlist=[], reactions={}, copied_from=None,
                  rounds=[dict(mission_id=fields['mission_id'], started_by=fields.get('started_by'),
-                              started_at=now, note=None, kept_at_start={})], created_at=now, updated_at=now)
+                              started_at=now, note=None, kept_at_start={})], created_at=now, updated_at=now,
+                 search_finished_at=now)
     with storage.db_lock: storage.boards_table.insert(board)
     return board
 
@@ -901,6 +902,7 @@ def append_round(board_id, fields, mission):
             row['rounds'].append(dict(mission_id=mission['id'], started_by=mission.get('created_by'),
                 started_at=time.time(), note=mission.get('board_note'),
                 kept_at_start=kept))
+            row['search_finished_at'] = time.time()
         try:
             result = update(board_id, board['version'], change)
             refresh_cards(result)

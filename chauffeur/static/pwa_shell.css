@@ -335,6 +335,13 @@ html[data-audience="adult"] .pwa-profile > form[method="dialog"]::before { color
 [data-audience="adult"] .pwa-need-title { display: block; font-size: 15px; font-weight: 600; }
 [data-audience="adult"] .pwa-need-why { display: block; font-size: 13px; color: rgb(var(--c-gray-400)); margin-top: 2px; }
 [data-audience="adult"] .pwa-need-chevron { font-size: 18px; color: rgb(var(--c-gray-500)); }
+[data-audience="adult"] .pwa-need-mission { flex-wrap: wrap; gap: 10px; }
+[data-audience="adult"] .pwa-need-open { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 140px; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; }
+[data-audience="adult"] .pwa-need-actions { display: flex; flex-direction: column; gap: 2px; }
+[data-audience="adult"] .pwa-need-action { min-height: 44px; min-width: 68px; padding: 0 14px; border-radius: 999px; border: 0; font-size: 13px; font-weight: 700; background: #1f7a5c; color: #fff; cursor: pointer; }
+[data-audience="adult"] .pwa-need-action:disabled { opacity: .55; cursor: default; }
+[data-audience="adult"] .pwa-need-change { min-height: 44px; border: 0; background: transparent; color: inherit; font-size: 13px; text-decoration: underline; cursor: pointer; }
+[data-audience="adult"] .pwa-need-error { flex-basis: 100%; font-size: 13px; }
 [data-audience="adult"] .pwa-brief-day { position: relative; min-width: 0; }
 [data-audience="adult"] .pwa-brief-day.is-collapsed { max-height: 150px; overflow: hidden; }
 [data-audience="adult"] .pwa-brief-fade.is-collapsed::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 70px; pointer-events: none; background: linear-gradient(to bottom, transparent, var(--pwa-sky-bottom)); }

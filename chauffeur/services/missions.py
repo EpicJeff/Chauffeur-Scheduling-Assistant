@@ -430,10 +430,11 @@ def _post(dm, argyle, body, card=None):
     return _post_chat_message(dm, argyle, body, card=card, refs=refs)
 
 
-def ask_card(mission: dict) -> dict | None:
+def ask_card(mission: dict, *, row: dict | None = None) -> dict | None:
     """Draw the current ask with the mission's own situation options."""
     from services import situations
-    row = situations.load('mission', mission['id'])
+    # A viewer projection can supply the exact snapshot it authorised.
+    row = row if row is not None else situations.load('mission', mission['id'])
     if not row or not (row.get('status') in ATTENTION or verify_open(row)):
         return None
     opts = [o for o in situations._options_mission(row)

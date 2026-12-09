@@ -55,6 +55,7 @@ OPT_IN_SHOTS = (
     'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard', 'argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer',
 )
 OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board')
+OPT_IN_SHOTS += ('argyle-home-mission-ask', 'argyle-home-board-ready')
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
@@ -125,6 +126,8 @@ SURFACE_LABELS['argyle-home-project-board'] = 'Selected project board in Argyle 
 SURFACE_LABELS['argyle_home_built'] = 'Built card in Argyle home'
 SURFACE_LABELS['argyle_home_offer'] = 'Reply card with offer in Argyle home'
 SURFACE_LABELS['argyle-phone-action'] = 'Directions from Argyle'
+SURFACE_LABELS['argyle-home-mission-ask'] = 'Plan approval waiting in Argyle home'
+SURFACE_LABELS['argyle-home-board-ready'] = 'Finished board greeting in Argyle home'
 SURFACE_LABELS.update({name: name.removeprefix('argyle-rich-') + ' rich card' for name in RICH_PART_SHOTS})
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
@@ -188,6 +191,10 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'argyle-home-drives') ready = seen('#pwa-home .ah-card-host .ah-drive-row');
   if (shot === 'argyle-home-dinner') ready = seen('#pwa-home .ah-card-host .ah-meal-title');
   if (shot === 'argyle-home-project-board') ready = seen('#pwa-home .ah-card-host [data-board-sheet][data-open="true"] [data-board-body]');
+  if (shot === 'argyle-home-mission-ask') ready = seen('#pwa-home .ah-greeting-card-host [data-mission-primary]')
+    && document.querySelector('#pwa-home .ah-greeting-line')?.textContent === 'Approve the plan for Demo dinner out';
+  if (shot === 'argyle-home-board-ready') ready = seen('#pwa-home .ah-greeting-card-host [data-board-sheet][data-open="true"] [data-board-body]')
+    && document.querySelector('#pwa-home .ah-greeting-line')?.textContent === 'Your Demo dinner out options are ready';
   if (shot === 'argyle-home-chores') ready = seen('#pwa-home .ah-card-host .ah-summary-chores');
   if (shot === 'argyle-phone-action') ready = seen('#pwa-home .pwa-phone-action');
   if (shot.startsWith('argyle-rich-')) ready = seen('#pwa-home .ah-card-host .ah-built-card');
@@ -1323,7 +1330,7 @@ def _capture_pages(served, data, token, out, shots):
                 setup_page(page)
                 goto_surface(page, 'my-day', 'app')
                 save(page, 'my-day')
-        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action', *RICH_PART_SHOTS) if name in shots]
+        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action', 'argyle-home-mission-ask', 'argyle-home-board-ready', *RICH_PART_SHOTS) if name in shots]
         if home_shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,
@@ -1337,6 +1344,20 @@ def _capture_pages(served, data, token, out, shots):
                 _wait_surface(page, 'argyle-home')
                 page.route('**/api/argyle/meal?*', lambda route: route.fulfill(json=data['argyle_home_meal']))
                 for home_shot in home_shots:
+                    if home_shot in ('argyle-home-mission-ask', 'argyle-home-board-ready'):
+                        sample = data['argyle_waiting'][home_shot]
+                        waiting_page = phone.new_page()
+                        try:
+                            setup_page(waiting_page, restrict=False)
+                            waiting_page.route('**/api/situations?*', lambda r: r.fulfill(json={'situations': sample['situations']}))
+                            waiting_page.route('**/api/me/argyle_home/open', lambda r: r.fulfill(json={
+                                'cards': [], 'ready_boards': sample['ready_boards']}))
+                            goto_surface(waiting_page, 'argyle-home', 'app')
+                            _wait_surface(waiting_page, home_shot)
+                            save(waiting_page, home_shot)
+                        finally:
+                            waiting_page.close()
+                        continue
                     if home_shot in RICH_PART_SHOTS:
                         sample = data['argyle_rich_parts'][home_shot]
                         from tools.demo_rich_art import rich_part_art
@@ -2526,6 +2547,10 @@ def _run_worker(out, shots, now, guard):
         if 'argyle-home-project-board' in shots:
             from tools.demo_seed import seed_argyle_project_card
             data['argyle_project_card'] = seed_argyle_project_card()
+        if any(s in shots for s in ('argyle-home-mission-ask', 'argyle-home-board-ready')):
+            from tools.demo_seed import seed_argyle_waiting
+            data['argyle_waiting'] = {s: seed_argyle_waiting(s) for s in
+                ('argyle-home-mission-ask', 'argyle-home-board-ready') if s in shots}
         if 'argyle_home_offer' in shots:
             from tools.demo_seed import seed_argyle_home_offer
             data['argyle_home_offer'] = seed_argyle_home_offer(now.date())

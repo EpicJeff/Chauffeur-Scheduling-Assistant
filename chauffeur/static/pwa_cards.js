@@ -12,7 +12,7 @@ const PWA_DATED_CARDS = ['day', 'plan_day', 'meal'];
 const PWA_WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 
 // Need kinds that mean "waiting on you" for the greeting.
-const PWA_GREETING_YES_KINDS = ['request', 'review', 'proposal', 'needs_driver', 'status'];
+const PWA_GREETING_YES_KINDS = ['request', 'review', 'proposal', 'needs_driver', 'status', 'mission_ask'];
 
 // A drive starting within this many minutes is the greeting.
 const PWA_GREETING_DRIVE_MINUTES = 180;
@@ -142,6 +142,11 @@ function pwaGreetingCandidates(inputs, now) {
         add(c, p, `You're on the road to ${live[0].title}`);
     }
     const waiting = needs.filter(n => PWA_GREETING_YES_KINDS.includes(n.kind));
+    const missionAsk = waiting.find(n => n.kind === 'mission_ask');
+    if (missionAsk) add('needs_you', {}, missionAsk.title);
+    for (const board of (Array.isArray(inputs?.readyBoards) ? inputs.readyBoards : [])) {
+        add('projects', {project_id:board.project_id, board_id:board.board_id}, `Your ${board.title} options are ready`);
+    }
     if (waiting.length) {
         add('needs_you', {}, waiting.length === 1 ? waiting[0].title
             : `${waiting.length} things are waiting on you`);

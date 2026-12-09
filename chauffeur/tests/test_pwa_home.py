@@ -165,6 +165,10 @@ function makeFetch(ctx) {
     if (method === 'GET' && call.url === 'ingress/api/me/kept_cards') {
       return res(200, { cards: ctx.keptCards || [] });
     }
+    if (method === 'POST' && call.url === 'ingress/api/me/argyle_home/open') {
+      const ready = ctx.readyBoards || []; ctx.readyBoards = [];
+      return res(200, { cards: ctx.keptCards || [], ready_boards: ready });
+    }
     if (method === 'POST' && /^ingress\/api\/me\/kept_cards\/[^/]+\/refresh$/.test(call.url)) {
       const id = decodeURIComponent(call.url.split('/').slice(-2)[0]);
       const hit = (ctx.keptCards || []).find(k => k.id === id);
@@ -209,6 +213,7 @@ function fresh(opts = {}) {
     deferDm: false, dmWaiters: [], deferPost: false, postWaiters: [],
     deferOffer: false, offerWaiters: [], offerMode: 'done', offerCard: null, offerResponder: null,
     keptCards: opts.keptCards || [],
+    readyBoards: opts.readyBoards || [],
   };
   current = ctx;
   const vc = new VirtualConsole();
@@ -1429,6 +1434,30 @@ const RUN = {
     const checkSegment = w.document.querySelector('#pwa-stack .pwa-screen-body')?.dataset.houseSegment || '';
 
     return { availableRes, mineSegment, checkSegment, errors: ctx.errors };
+  },
+
+  async waiting_return_greetings() {
+    const mission = fresh({needs:[{kind:'mission_ask', title:'Approve the plan for Demo dinner out'},
+      {kind:'review',title:'Review something'}]});
+    mission.w.PwaHome.open(); await flush();
+    const line = w => w.document.querySelector('#pwa-home .ah-greeting-line').textContent;
+    const missionLine = line(mission.w);
+    const board = fresh({readyBoards:[{project_id:'dinner',board_id:'restaurants',title:'Demo dinner out'}]});
+    board.w.PwaCards.register('projects', {mount(host,params) {
+      board.ctx.mounts.push({card:'projects',params});
+      const el=board.w.document.createElement('div'); el.textContent='Demo dinner out'; host.append(el);
+      return ()=>el.remove();
+    }});
+    board.w.PwaHome.open(); await flush();
+    const boardLine = line(board.w);
+    const params = board.ctx.mounts.findLast(m=>m.card==='projects')?.params;
+    board.w.PwaHome.onBriefUpdated(); await flush();
+    const afterRefresh = line(board.w);
+    board.w.PwaHome.close(); board.w.PwaHome.open(); await flush();
+    return {missionLine, boardLine, afterRefresh, params, secondOpen:line(board.w),
+      opens:board.ctx.calls.filter(c=>c.url==='ingress/api/me/argyle_home/open').length,
+      extraReads:board.ctx.calls.filter(c=>c.url==='ingress/api/me/kept_cards').length,
+      errors:mission.ctx.errors.concat(board.ctx.errors)};
   },
 
   async greeting_why_rules() {
@@ -3277,6 +3306,7 @@ const RUN = {
 """
 
 CASES = [
+    'waiting_return_greetings',
     'phone_action_reply_and_replacement',
     'remote_offer_outcomes_survive_recent_reopen',
     'offer_pulls_are_bounded_and_only_when_needed',
@@ -3602,6 +3632,16 @@ def scenario_available_chores_opens_household_open_segment():
           f"available chores did not open household 'open' segment: {av}")
     check(r['mineSegment'] == 'mine', f"chores did not open 'mine': {r['mineSegment']}")
     check(r['checkSegment'] == 'check', f"chores to check did not open 'check': {r['checkSegment']}")
+
+
+def scenario_waiting_return_greetings():
+    r = _case('waiting_return_greetings')
+    if r is None:
+        return
+    check(r['missionLine'] == 'Approve the plan for Demo dinner out', f"mission greeting: {r}")
+    check(r['boardLine'] == r['afterRefresh'] == 'Your Demo dinner out options are ready', f"board greeting: {r}")
+    check(r['params'] == {'project_id':'dinner', 'board_id':'restaurants'}, f"board target: {r}")
+    check(r['secondOpen'] != r['boardLine'] and r['opens'] == 2 and r['extraReads'] == 0, f"once per return, no extra read: {r}")
 
 
 def scenario_greeting_why_rules():
