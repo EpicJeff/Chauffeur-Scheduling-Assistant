@@ -629,6 +629,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
       const ref = fireplaceRef(p, fi);
       if (fp.materials.surround) finishes.push(['porch-fireplace', p.id, ref, 'surround', resolved(fpSurroundRole, fp.materials.surround)]);
       if (fp.materials.upper) finishes.push(['porch-fireplace', p.id, ref, 'upper', resolved('siding', fp.materials.upper)]);
+      if (fp.materials.outside) finishes.push(['porch-fireplace', p.id, ref, 'outside', resolved('siding', fp.materials.outside)]);
       if (fp.materials.mantel) finishes.push(['porch-fireplace', p.id, ref, 'mantel', resolved(fpMantelRole, fp.materials.mantel)]);
       if (fp.materials.hearth) finishes.push(['porch-fireplace', p.id, ref, 'hearth', resolved(fpSurroundRole, fp.materials.hearth)]);
       if (fp.model) {
@@ -4597,7 +4598,40 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               frame.face[0] + xVec.x * lx + zVec.x * lz,
               frame.face[1] - xVec.z * lx - zVec.z * lz,
             ];
-            const addFpBox = (bucket, x0, x1, y0, y1, z0, z1, { skipBottom = false } = {}) => {
+            // Route before transforming: normals and coordinates are still in the
+            // fireplace frame. Keep every triangle's winding, UVs and flat normal.
+            const routeFpGeometry = (g, bucket, router) => {
+              if (!router) {
+                g.applyMatrix4(fpMatrix);
+                bucket.push(g);
+                return;
+              }
+              const ni = g.index ? g.toNonIndexed() : g;
+              const p = ni.attributes.position, n = ni.attributes.normal, u = ni.attributes.uv;
+              const groups = new Map();
+              for (let i = 0; i < p.count; i += 3) {
+                const target = router(n.getX(i), n.getY(i), n.getZ(i),
+                  p.getX(i), p.getY(i), p.getZ(i)) || bucket;
+                if (!groups.has(target)) groups.set(target, { pos: [], norm: [], uv: [] });
+                const row = groups.get(target);
+                for (let j = i; j < i + 3; j++) {
+                  row.pos.push(p.getX(j), p.getY(j), p.getZ(j));
+                  row.norm.push(n.getX(j), n.getY(j), n.getZ(j));
+                  row.uv.push(u.getX(j), u.getY(j));
+                }
+              }
+              if (ni !== g) ni.dispose();
+              g.dispose();
+              for (const [target, row] of groups) {
+                const part = new THREE.BufferGeometry();
+                part.setAttribute('position', new THREE.Float32BufferAttribute(row.pos, 3));
+                part.setAttribute('normal', new THREE.Float32BufferAttribute(row.norm, 3));
+                part.setAttribute('uv', new THREE.Float32BufferAttribute(row.uv, 2));
+                part.applyMatrix4(fpMatrix);
+                target.push(part);
+              }
+            };
+            const addFpBox = (bucket, x0, x1, y0, y1, z0, z1, { skipBottom = false, router = null } = {}) => {
               const bw = x1 - x0, bh = y1 - y0, bd = z1 - z0;
               if (bw <= 1e-5 || bh <= 1e-5 || bd <= 1e-5) return;
               let g = boxGeometry(bw, bh, bd).translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
@@ -4627,8 +4661,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 g.setAttribute('normal', new THREE.Float32BufferAttribute(keepNorm, 3));
                 g.setAttribute('uv', new THREE.Float32BufferAttribute(keepUv, 2));
               }
-              g.applyMatrix4(fpMatrix);
-              bucket.push(g);
+              routeFpGeometry(g, bucket, router);
             };
             const addFpQuad = (bucket, p0, p1, p2, p3, u0, u1, u2, u3) => {
               const g = new THREE.BufferGeometry();
@@ -4641,7 +4674,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               bucket.push(g);
             };
             // Convex vertical prism in local fireplace (lx, lz) coordinates from yBot up to topYs[i].
-            const addFpPrism = (bucket, poly, yBot, topYs) => {
+            const addFpPrism = (bucket, poly, yBot, topYs, router = null) => {
               if (poly.length < 3) return;
               const tops = topYs.map(y => Math.max(yBot, y));
               if (Math.max(...tops) <= yBot + 1e-5) return;
@@ -4691,8 +4724,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
               g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
               g.computeVertexNormals();
-              g.applyMatrix4(fpMatrix);
-              bucket.push(g);
+              routeFpGeometry(g, bucket, router);
             };
             const localPt = (px, py) => {
               const dx = px - frame.face[0], dy = py - frame.face[1];
@@ -4941,20 +4973,29 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const fbW = frame.firebox.width_ft, fbH = fbTop - fbBot, fbD = frame.firebox.depth_ft;
             const hasFirebox = fbW > 1e-4 && fbH > 1e-4 && fbD > 1e-4;
 
-            const surroundParts = [], upperParts = [], fireboxParts = [], mantelParts = [], hearthParts = [];
+            const surroundParts = [], upperParts = [], outsideParts = [], fireboxParts = [], mantelParts = [], hearthParts = [];
+            // Caps tucked under the roof/floor and interior seams stay as before.
+            // Recess jambs (inside +/-halfW) keep Surround even on a bump-out.
+            const bodyRouter = (nx, ny, nz, lx) => {
+              if (Math.abs(ny) > 1e-4) return null;
+              if (nz < -1e-4 || (isBumpOut && Math.abs(nx) > .5 && Math.abs(lx) >= halfW - 1e-4)) return outsideParts;
+              return null;
+            };
+            const bodyBox = (bucket, x0, x1, y0, y1, z0, z1, options = {}) =>
+              addFpBox(bucket, x0, x1, y0, y1, z0, z1, { ...options, router: bodyRouter });
             if (!hasFirebox) {
-              addFpBox(surroundParts, -halfW, halfW, zBot, surroundTop, -D, 0, { skipBottom: isBumpOut });
+              bodyBox(surroundParts, -halfW, halfW, zBot, surroundTop, -D, 0, { skipBottom: isBumpOut });
             } else {
               const hasBaseBand = fbBot > zBot + 1e-4;
-              if (hasBaseBand) addFpBox(surroundParts, -halfW, halfW, zBot, fbBot, -D, 0, { skipBottom: isBumpOut });
+              if (hasBaseBand) bodyBox(surroundParts, -halfW, halfW, zBot, fbBot, -D, 0, { skipBottom: isBumpOut });
               const skipAtFbBot = isBumpOut && !hasBaseBand;
-              addFpBox(surroundParts, -halfW, -fbW / 2, fbBot, fbTop, -D, 0, { skipBottom: skipAtFbBot });
-              addFpBox(surroundParts, fbW / 2, halfW, fbBot, fbTop, -D, 0, { skipBottom: skipAtFbBot });
+              bodyBox(surroundParts, -halfW, -fbW / 2, fbBot, fbTop, -D, 0, { skipBottom: skipAtFbBot });
+              bodyBox(surroundParts, fbW / 2, halfW, fbBot, fbTop, -D, 0, { skipBottom: skipAtFbBot });
               if (parsed.model) {
-                addFpBox(surroundParts, -fbW / 2, fbW / 2, fbBot, fbTop, -D, -fbD, { skipBottom: skipAtFbBot });
+                bodyBox(surroundParts, -fbW / 2, fbW / 2, fbBot, fbTop, -D, -fbD, { skipBottom: skipAtFbBot });
               } else {
                 const backFront = Math.max(-D + 0.01, -fbD - 0.01);
-                addFpBox(surroundParts, -fbW / 2, fbW / 2, fbBot, fbTop, -D, backFront, { skipBottom: skipAtFbBot });
+                bodyBox(surroundParts, -fbW / 2, fbW / 2, fbBot, fbTop, -D, backFront, { skipBottom: skipAtFbBot });
                 // Plain near-black firebox back (+Z facing into porch) and floor (+Y facing up).
                 addFpQuad(
                   fireboxParts,
@@ -4970,12 +5011,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                   [0, 0], [0, fbD], [fbW, fbD], [fbW, 0],
                 );
               }
-              if (surroundTop > fbTop + 1e-4) addFpBox(surroundParts, -halfW, halfW, fbTop, surroundTop, -D, 0);
+              if (surroundTop > fbTop + 1e-4) bodyBox(surroundParts, -halfW, halfW, fbTop, surroundTop, -D, 0);
             }
             if (isBumpOut) {
-              // Close the cantilevered underside at framingBottom with a downward-facing soffit in upper material.
+              // Close the cantilevered underside at framingBottom in Outside.
               addFpQuad(
-                upperParts,
+                outsideParts,
                 [-halfW, zBot, -D], [halfW, zBot, -D],
                 [halfW, zBot, 0], [-halfW, zBot, 0],
                 [0, 0], [W, 0], [W, D], [0, D],
@@ -4986,11 +5027,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             if (maxTop > surroundTop + 1e-4) {
               if (maxTop - minTop <= 1e-4) {
                 const targetBucket = surroundLevel >= maxTop - 1e-4 ? surroundParts : upperParts;
-                addFpBox(targetBucket, -halfW, halfW, surroundTop, maxTop, -D, 0);
+                bodyBox(targetBucket, -halfW, halfW, surroundTop, maxTop, -D, 0);
               } else if (surroundLevel > surroundTop + 1e-4) {
                 const surroundCells = capCellsAtZ(cellItems, surroundLevel);
                 for (const item of surroundCells) {
-                  addFpPrism(surroundParts, item.poly, surroundTop, item.poly.map(p => evalPlane(item.plane, p)));
+                  addFpPrism(surroundParts, item.poly, surroundTop, item.poly.map(p => evalPlane(item.plane, p)), bodyRouter);
                 }
                 if (maxTop > surroundLevel + 1e-4) {
                   for (const item of cellItems) {
@@ -5000,13 +5041,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                       ? item.poly
                       : clipPolyHalfPlane(item.poly, -item.plane.a, -item.plane.b, item.plane.c - surroundLevel);
                     if (abovePoly.length >= 3 && polyArea2D(abovePoly) > 1e-6) {
-                      addFpPrism(upperParts, abovePoly, surroundLevel, abovePoly.map(p => evalPlane(item.plane, p)));
+                      addFpPrism(upperParts, abovePoly, surroundLevel, abovePoly.map(p => evalPlane(item.plane, p)), bodyRouter);
                     }
                   }
                 }
               } else {
                 for (const item of cellItems) {
-                  addFpPrism(upperParts, item.poly, surroundTop, item.poly.map(p => evalPlane(item.plane, p)));
+                  addFpPrism(upperParts, item.poly, surroundTop, item.poly.map(p => evalPlane(item.plane, p)), bodyRouter);
                 }
               }
             }
@@ -5037,6 +5078,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const upperRef = parsed.materials.upper
               ? surfaceRef('siding', null, parsed.materials.upper)
               : surfaceRef('siding');
+            const outsideMat = parsed.materials.outside
+              ? material(() => materialSlot(parsed.materials.outside, 'siding', materialKit, tier, materials, mat))
+              : mat('siding');
+            const outsideRef = parsed.materials.outside
+              ? surfaceRef('siding', null, parsed.materials.outside)
+              : surfaceRef('siding');
             const mantelMat = parsed.materials.mantel
               ? material(() => materialSlot(parsed.materials.mantel, fpMantelRole, materialKit, tier, materials, mat))
               : mat(fpMantelRole);
@@ -5057,6 +5104,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             };
             if (surroundParts.length) emitFp(surroundParts, surroundMat, surroundRef, 'porch-fireplace-surround');
             if (upperParts.length) emitFp(upperParts, upperMat, upperRef, 'porch-fireplace-upper');
+            if (outsideParts.length) emitFp(outsideParts, outsideMat, outsideRef, 'porch-fireplace-outside');
             if (fireboxParts.length) emitFp(fireboxParts, fireboxMat, null, 'porch-fireplace-firebox');
             if (mantelParts.length) emitFp(mantelParts, mantelMat, mantelRef, 'porch-fireplace-mantel');
             if (hearthParts.length) emitFp(hearthParts, hearthMat, hearthRef, 'porch-fireplace-hearth');

@@ -123,11 +123,11 @@ export function drawPorchFireplaceShelf(host, record, { getPlan, getKit, canEdit
       const saved=await change({model});
       if(saved===false) throw Object.assign(new Error(error.textContent),{shown:true});
     }});
-  for(const [key,label,role,fallback] of [['surround','Surround','siding','Surround'],['upper','Upper','siding','From the house'],['mantel','Mantel','trim','Mantel'],['hearth','Hearth','concrete','Hearth']]) {
+  for(const [key,label,role,fallback] of [['surround','Surround','siding','Surround'],['upper','Upper','siding','From the house'],['outside','Outside','siding','From the house'],['mantel','Mantel','trim','Mantel'],['hearth','Hearth','concrete','Hearth']]) {
     section.append(materialSlot({library,ownSlot,label,value:record.piece.materials?.[key] || null,
       defaultLabel:fallback,kit:getKit(),readOnly:()=>!canEdit(),report:fail,
       resolve:ref=>{const {building,porch}=current();return surfaceDescription(getPlan(),{ref,role,building,
-        parents:[porch.materials?.[key]],parentLabel:'From the porch'},getKit());},
+        parents:porch.materials?.[key]?[porch.materials[key]]:[],parentLabel:'From the porch'},getKit());},
       materialOperation:ref=>({op:'update_porch_fireplace',building:buildingId,porch:porchId,fireplace:fireplaceId,materials:{...latest()?.materials,[key]:ref}}),
       onChange:async ref=>{const saved=await change({materials:{...latest()?.materials,[key]:ref}});
         if(saved===false) throw Object.assign(new Error(error.textContent),{shown:true});}

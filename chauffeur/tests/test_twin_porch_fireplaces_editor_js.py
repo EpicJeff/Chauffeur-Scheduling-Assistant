@@ -72,7 +72,14 @@ await test('side add, fireplace controls, materials, Scene and delete',async()=>
    const input=card.querySelector(`[aria-label="${label}"]`);input.value=String(value);fire(input,'change');await flush();assert.equal(h.ops.at(-1)[key][field],value);
   }
   const on=card.querySelector('[aria-label="Fire on"]');assert.ok(on);on.checked=true;fire(on,'change');await flush();assert.equal(h.ops.at(-1).fire.on,true);
-  for(const label of ['Surround','Upper','Mantel','Hearth'])assert.ok(card.querySelector(`[data-material-slot="${label}"]`));
+  for(const label of ['Surround','Upper','Outside','Mantel','Hearth'])assert.ok(card.querySelector(`[data-material-slot="${label}"]`));
+  const outside=card.querySelector('[data-material-slot="Outside"]');
+  assert.ok(!outside.querySelector('[data-slot-name]').textContent.includes('From the porch'),'Outside must not invent a porch parent');
+  fire(outside,'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'porch_brick',kind:'material',name:'Brick'}}});await flush();
+  assert.deepEqual(h.ops.at(-1).materials.outside,{id:'porch_brick'});
+  assert.deepEqual(h.getPlan().buildings[0].porches[0].fireplaces[0].materials.outside,{id:'porch_brick'});
+  fire(card.querySelector('[data-material-slot="Outside"] [data-slot-clear]'),'click');await flush();
+  assert.equal(h.ops.at(-1).materials.outside,null);
   assert.ok(card.querySelector('[data-library-slot="Model"]'));assert.ok(card.querySelector('[aria-label="Fire switch"]'));
   fire(card.querySelector('[data-library-slot="Model"]'),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'demo-fire',kind:'model',anchors:[{kind:'effect',effect:'fire',at:[0,0,0]}]}}});await flush();assert.equal(h.ops.at(-1).model,'demo-fire');
   fire(card.querySelector('[data-library-slot="Model"] [data-slot-clear]'),'click');await flush();assert.equal(h.ops.at(-1).model,null);
