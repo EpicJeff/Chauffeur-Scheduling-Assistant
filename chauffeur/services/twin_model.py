@@ -460,12 +460,13 @@ def _pieces(building, notes):
                   *(e for e in building.get('extensions', []) if e.get('kind') == 'awning')]:
         if isinstance(piece, dict):
             twin_plan._gutter_flag(piece, notes)
-    from services import twin_porch_stairs
+    from services import twin_porch_stairs, twin_porch_sides
     for porch in building.get('porches_detail', []):
         if not isinstance(porch, dict) or not isinstance(porch.get('id'), str):
             continue
         room = next((r for r in building['rooms'] if r['id'] == porch['id'] and r.get('kind') == 'porch'), None)
         twin_porch_stairs.normalize(porch, room, building, notes)
+        twin_porch_sides.normalize(porch)
     walls = {w['id']: w for w in building['walls']}
     roof_ids = {r['id']: r for r in roofs}
     for opening in _list(building, 'openings', notes, 'opening'):

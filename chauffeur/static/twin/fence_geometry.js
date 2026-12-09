@@ -60,12 +60,15 @@ export function buildFence(fence, emit, { maxBay } = {}) {
 
 // Same metal/panel construction as fences, with vertical posts and infill
 // sheared onto a sloped flight. All coordinates and texture units are feet.
-export function buildRailing(a, b, rail, emit, embed = 0, skipStartPost = false) {
+export function buildRailing(a, b, rail, emit, embed = 0, skipStartPost = false, skipEndPost = false) {
   const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
   if (length < 1e-8) return;
+  const bays = Math.max(1, Math.ceil(length / 4));
   buildFence({ polyline: [[0, 0], [length, 0]], height: (rail.height_in ?? 36) / 12,
     type: { pickets: 'metal', cable: 'cable', panel: 'panel' }[rail.style] }, (geometry, part, segment, postIndex) => {
-    if (skipStartPost && part === 'posts' && postIndex === 0) { geometry.dispose(); return; }
+    if (part === 'posts' && ((skipStartPost && postIndex === 0) || (skipEndPost && postIndex === bays))) {
+      geometry.dispose(); return;
+    }
     const p = geometry.attributes.position;
     for (let i = 0; i < p.count; i++) p.setY(i, p.getY(i) - (part === 'posts' && p.getY(i) < 1e-6 ? embed : 0)
       + a[2] + (b[2] - a[2]) * Math.max(0, Math.min(1, p.getX(i) / length)));

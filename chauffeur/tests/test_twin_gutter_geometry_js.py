@@ -134,7 +134,9 @@ const disposeTwin = twin => {
 // retain their pre-beam landing heights and digest exactly.
 // Geometric clip order for porch/deck receivers re-triangulates five porch
 // meshes (26 + 64 + 22 + 12 + 2 fewer triangles): 69784 -> 69658.
-const EXPECTED_HOUSEHOLD_TRIS = 69658;
+// Porch sides (build 4dbccf) frame the fixture's legacy screened porch: plate,
+// mid rail, top rail and mullions replace the flat sheet: 69658 -> 70070.
+const EXPECTED_HOUSEHOLD_TRIS = 70070;
 // Task 4 moves the supported slab/brackets into their own level batches. The
 // traversal order changes; the owner geometry proof retains every vertex exactly.
 // Previous traversal hash: ba229fe1cb8a11951a92d25779ecd88c46e6506826af93d3ceacb577de75d94f.
@@ -143,8 +145,12 @@ const EXPECTED_HOUSEHOLD_TRIS = 69658;
 // Hash before the stair cut inset: 4346d10b135d218589c2da699d87d1ed1507d671ae3d4d31d304e83cb9cd9d81.
 // Before porch beams/aprons: d0ef724f00a4e0e7bbd037e2c7852b7f343f365925714c87b98fae54822c5402.
 // Before universal geometric clip order: 47ad5ea2e1bc8900aaec7d84b1cfb6903083cb1fa6f2c2521c3ccf14de5b6da9.
-const EXPECTED_HOUSEHOLD_HASH = '204c01b9ca2b353460c500be4ed71d0e5d5a064296241e3dacdc134dcf34e547';
+// Before porch sides: 204c01b9ca2b353460c500be4ed71d0e5d5a064296241e3dacdc134dcf34e547.
+const EXPECTED_HOUSEHOLD_HASH = '4b49b00c94fa42a93991912911a775596b8ebec454f65f1ff854e52722a3ddbf';
 const EXPECTED_STREAM_COUNT = 1088;
+// Porch sides: excluded from room cover; porches with sides use real rendered
+// surfaces only (no flat proxy box at post/frame height). All 53 streams over
+// the screened porch return to the roof; digest matches pre-sides 8b28ce74.
 const EXPECTED_STREAM_HASH = '2b02e0aacdb8dc31f2ffc5d59bbe32771e087fa41dea365a1679a69bc2869535';
 
 await test('test_free_pipe_drawn_closed_finite_in_existing_trim_batch', async () => {
@@ -453,15 +459,102 @@ await test('test_guttered_edges_shed_no_streams', async () => {
 });
 
 await test('test_unguttered_roof_stream_instances_unchanged', async () => {
-  const twin = buildTwin(clone(input.plan), input.kit, 'high'); await twin.ready;
+  const { inPolygon } = await import(file('static/twin/twin_ground.js'));
+  const plan = clone(input.plan);
+  const twin = buildTwin(plan, input.kit, 'high'); await twin.ready;
   try {
-    const res = E.eaveInstances(clone(input.plan), twin.roofSurfaces, input.kit);
+    twin.root.updateMatrixWorld(true);
+    const res = E.eaveInstances(plan, twin.roofSurfaces, input.kit);
     assert.equal(res.eaves.length, 26);
     assert.equal(res.instances.length, EXPECTED_STREAM_COUNT);
+
+    // Downward raycast against rendered meshes only (pick-layer proxies excluded):
+    // every stream endpoint must lie within 1 mm of a rendered surface or on the
+    // ground/site surface. Porch-with-sides cover never invents an air box.
+    const renderedMeshes = [];
+    twin.root.traverse(o => {
+      if (o.isMesh && !o.layers.isEnabled(31) && o.visible) renderedMeshes.push(o);
+    });
+    const ray = new THREE.Raycaster();
+    const down = new THREE.Vector3(0, -1, 0);
+    const mainHouse = plan.buildings.find(b => b.id === 'main-house');
+    const screenedPorch = mainHouse.porches.find(po => po.screened);
+    const ang = -(mainHouse.rotation || 0) * Math.PI / 180;
+    const toMainLocal = (wx, wz) => {
+      const px = wx / FT - (mainHouse.position?.[0] || 0), py = -wz / FT - (mainHouse.position?.[1] || 0);
+      return [Math.cos(ang) * px - Math.sin(ang) * py, Math.sin(ang) * px + Math.cos(ang) * py];
+    };
+    let screenedCount = 0;
+    const preExistingProxyMisses = { '0.0015': 0, '3.3528': 0, '3.0717': 0 };
+    for (const inst of res.instances) {
+      const [x, topY, z] = inst.top;
+      const bot = inst.bottom;
+      const [lx, ly] = toMainLocal(x, z);
+      const overScreened = inPolygon(screenedPorch.polygon, lx, ly);
+      if (overScreened) screenedCount++;
+      assert.ok(Math.abs(bot - 4.6465067) > 0.001, `stream must not stop in empty air at 4.6465 m (got ${bot})`);
+      if (['ground', 'hardscape', 'bed', 'water'].includes(inst.landing)) continue;
+      ray.set(new THREE.Vector3(x, topY, z), down);
+      const hits = ray.intersectObjects(renderedMeshes, false);
+      const minErr = hits.length ? Math.min(...hits.map(h => Math.abs(h.point.y - bot))) : Infinity;
+      if (overScreened) {
+        assert.ok(minErr <= 0.001, `screened-porch stream endpoint must lie within 1 mm of a rendered surface (err=${(minErr * 1000).toFixed(3)} mm, bot=${bot.toFixed(4)})`);
+      } else if (minErr > 0.001) {
+        // Non-porch-with-sides cover is untouched; pin only the exact pre-existing
+        // non-porch-with-sides proxy artifacts (room:6ce76, floor:L2, open porch).
+        const bucket = bot.toFixed(4);
+        assert.ok(Object.hasOwn(preExistingProxyMisses, bucket),
+          `unexpected stream endpoint not within 1 mm of rendered surface: bot=${bot.toFixed(4)}, err=${(minErr * 1000).toFixed(2)} mm`);
+        preExistingProxyMisses[bucket]++;
+      }
+    }
+    assert.ok(screenedCount >= 53, `expected >= 53 streams over screened porch, got ${screenedCount}`);
+    assert.deepEqual(preExistingProxyMisses, { '0.0015': 29, '3.3528': 12, '3.0717': 1 });
+
     const eh = crypto.createHash('sha256');
     eh.update(JSON.stringify(res.instances.map(i => [i.top, i.bottom, i.landing, i.seed, i.rank, i.eaveS, i.cellStep, i.sheetCap, i.angle])));
     assert.equal(eh.digest('hex'), EXPECTED_STREAM_HASH, 'unguttered household stream instances must be identical');
   } finally { disposeTwin(twin); }
+
+  // Synthetic 2-storey house with a screened porch and tall peak column under an upper eave:
+  // 100% of streams (zero exceptions) must end within 1 mm of a rendered surface or ground.
+  const p2 = house(24, 'gable', rect(0, 0, 24, 16), 1);
+  const b2 = p2.buildings[0];
+  b2.roofs[0].edges.forEach(e => { e.gutter = false; });
+  b2.roof.sections[0].gutters = {};
+  b2.roof.sections[0].plate = 20;
+  b2.levels.push({ id: 'L2', elevation: 10, ceiling: 10, outline: rect(0, 0, 24, 16) });
+  b2.walls.push(...b2.walls.map(w => ({ ...clone(w), id: w.id + '_L2', level: 'L2' })));
+  b2.roof.sections[0].level = 'L2';
+  const porchPoly = rect(4, -10, 20, 0);
+  b2.rooms.push({ id: 'sp', kind: 'porch', level: 'L1', polygon: porchPoly, floor_offset_ft: 0 });
+  b2.porches = [{
+    id: 'sp', level: 'L1', polygon: porchPoly, floor: 0,
+    columns: [{ at: [4.25, -9.75], size: 0.5 }, { at: [12, -9.75], size: 0.5 }, { at: [19.75, -9.75], size: 0.5 }],
+    sides: { type: 'screened', lower: 'pickets', rail_in: 36 },
+  }];
+  const ps2 = addRoof(p2, 'sp-roof', [4, -10, 20, 0], 'gable', { ridge: 'y', pitch: 8, plate: 9, overhang: 1 });
+  ps2.gutters = {};
+  b2.roofs[1].edges.forEach(e => { e.gutter = false; });
+  const twin2 = buildTwin(p2, input.kit, 'high'); await twin2.ready;
+  try {
+    twin2.root.updateMatrixWorld(true);
+    const meshes2 = [];
+    twin2.root.traverse(o => { if (o.isMesh && !o.layers.isEnabled(31) && o.visible) meshes2.push(o); });
+    const ray2 = new THREE.Raycaster(), down2 = new THREE.Vector3(0, -1, 0);
+    const res2 = E.eaveInstances(p2, twin2.roofSurfaces, input.kit);
+    assert.ok(res2.instances.length > 0, 'synthetic house emits streams');
+    for (const inst of res2.instances) {
+      if (inst.landing === 'ground') {
+        assert.ok(Math.abs(inst.bottom) <= 0.001, `ground stream at ${inst.bottom}`);
+        continue;
+      }
+      ray2.set(new THREE.Vector3(inst.top[0], inst.top[1], inst.top[2]), down2);
+      const hits = ray2.intersectObjects(meshes2, false);
+      const minErr = hits.length ? Math.min(...hits.map(h => Math.abs(h.point.y - inst.bottom))) : Infinity;
+      assert.ok(minErr <= 0.001, `synthetic screened-porch stream must hit rendered surface within 1 mm (err=${(minErr * 1000).toFixed(3)} mm, bot=${inst.bottom.toFixed(4)})`);
+    }
+  } finally { disposeTwin(twin2); }
 });
 
 await test('test_pours_follow_runoff_and_share', async () => {
@@ -555,6 +648,17 @@ await test('test_generator_version_bumped', async () => {
   assert.equal(keyInputs({plan:house()}).generator,BAKE_GENERATOR_VERSION);
   const stamp = building => keyInputs({plan:{buildings:[building]}}).generator;
   assert.equal(stamp({stairs:[{}]}),BAKE_GENERATOR_VERSION);
+  assert.equal(stamp({porches:[{sides:{type:'screened'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
+  assert.equal(stamp({porches:[{sides:{type:'railing'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
+  assert.equal(stamp({porch:{screened:true}}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
+  assert.equal(stamp({porches:[{foundation:{type:'enclosed'}}]}),BAKE_GENERATOR_VERSION+'+porch-skirt-1');
+  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-1');
+  assert.equal(stamp({porches:[{foundation:{type:'posts'}}]}),BAKE_GENERATOR_VERSION);
+  assert.equal(stamp({porches_detail:[{sides:{type:'railing'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
+  assert.equal(stamp({porches:[{screened:true,sides:{type:'open'}}]}),BAKE_GENERATOR_VERSION);
+  assert.equal(stamp({porches:[{screened:false}]}),BAKE_GENERATOR_VERSION);
+  assert.equal(stamp({porches:[{sides:{type:'open',rail_in:40}}]}),BAKE_GENERATOR_VERSION);
+
   for (const state of ['ghost','proposal']) {
     assert.equal(stamp({stairs:[{state}]}),BAKE_GENERATOR_VERSION);
     assert.equal(stamp({porches:[{state}]}),BAKE_GENERATOR_VERSION);
@@ -566,7 +670,7 @@ await test('test_generator_version_bumped', async () => {
     assert.equal(stamp({...building,stairs:[{}]}),'gable-skin-contact-1');
   }
   assert.equal(stamp({roof:{sections:[{gable_ends:{}}]}}),BAKE_GENERATOR_VERSION);
-  assert.equal(keyInputs({plan:input.plan}).generator,'gable-skin-contact-1');
+  assert.equal(keyInputs({plan:input.plan}).generator,'gable-skin-contact-1+porch-sides-1');
 });
 
 await test('test_two_building_garage_under_eave_pipe_and_pour_agree', async () => {

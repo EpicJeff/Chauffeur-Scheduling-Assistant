@@ -6,7 +6,7 @@ import math
 from services import twin_model, twin_model_graph as graph
 from services import twin_model_hosts as hosts, twin_model_roofs as roofs
 from services.twin_model_supports import carry_fields, edge_pairs, normalize_host, normalize_support, is_supported
-from services import twin_porch_posts, twin_porch_stairs
+from services import twin_porch_posts, twin_porch_stairs, twin_porch_sides
 from services.twin_terrain import intersects
 
 
@@ -102,6 +102,10 @@ def _batch_preflight(model, members):
                 raise Refused('Choose an operation.')
             if scope is not None and (not isinstance(scope, str) or scope not in buildings):
                 raise Refused('That building is missing.')
+            if kind in twin_porch_sides.OPS:
+                if (scope, member.get('porch')) not in porch_conversions:
+                    twin_porch_sides.validate_target(model, member)
+                continue
             if kind in (*twin_porch_posts.OPS, *twin_porch_stairs.OPS):
                 stair = kind in twin_porch_stairs.OPS
                 module = twin_porch_stairs if stair else twin_porch_posts
@@ -217,13 +221,16 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
         if isinstance(member, dict) and member.get('op') == 'move_posts_to_roof':
             from services.twin_model_posts import validate_move_posts
             validate_move_posts(model, member, states_only=True)
-        if isinstance(member, dict) and member.get('op') in twin_porch_stairs.OPS:
+        if isinstance(member, dict) and member.get('op') in (*twin_porch_stairs.OPS, *twin_porch_sides.OPS):
             # Check raw porch states before normalization can discard proposals.
             # A porch created earlier in this batch has no raw target yet.
             building = next((b for b in model['buildings'] if b['id'] == member.get('building')), {})
             if any(p['id'] == member.get('porch') for name in ('rooms', 'porches_detail') for p in building.get(name, [])):
                 try:
-                    twin_porch_stairs.validate_target(model, {**member, 'op':'add_porch_stair'})
+                    if member['op'] in twin_porch_sides.OPS:
+                        twin_porch_sides.validate_target(model, member)
+                    else:
+                        twin_porch_stairs.validate_target(model, {**member, 'op':'add_porch_stair'})
                 except ValueError as exc:
                     raise BatchRefused(index, member, exc) from exc
     original = (twin_model.normalize(model, preserve_room_polygons=normalization_preserves_room_polygons(op), building_ids=normalization_buildings(op, model))
@@ -966,7 +973,7 @@ def _mark_touched(building, previous, op):
                 _person(piece)
 
 
-MORE_OPS = twin_porch_posts.OPS + twin_porch_stairs.OPS + ('set_roof_support', 'move_roof', 'add_porch', 'set_room_kind', 'add_stair', 'update_stair', 'set_object', 'add_solar_zone', 'update_solar_zone', 'set_solar_source', 'add_equipment', 'add_opening', 'move_hosted', 'resize_opening', 'add_anchor', 'add_item',
+MORE_OPS = twin_porch_posts.OPS + twin_porch_stairs.OPS + twin_porch_sides.OPS + ('set_roof_support', 'move_roof', 'add_porch', 'set_room_kind', 'add_stair', 'update_stair', 'set_object', 'add_solar_zone', 'update_solar_zone', 'set_solar_source', 'add_equipment', 'add_opening', 'move_hosted', 'resize_opening', 'add_anchor', 'add_item',
             'draw_roof', 'roof_over', 'set_roof_edge', 'move_roof_edge', 'add_dormer',
             'move_dormer', 'add_level', 'move_building', 'rotate_building', 'set',
             'set_material', 'set_yard_look', 'move_posts_to_roof', 'accept_proposal', 'dismiss_proposal',
@@ -2602,7 +2609,7 @@ def preserves_room_geometry(op):
     """
     if isinstance(op, dict) and op.get('op') == 'batch':
         return bool(op.get('ops')) and isinstance(op['ops'], list) and all(preserves_room_geometry(member) for member in op['ops'])
-    return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_porch_posts.OPS, *twin_porch_stairs.OPS, 'move_posts_to_roof', 'set_yard_look', 'move_hosted', 'resize_opening') or op.get('op') == 'set' and op.get('field') == 'name')
+    return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_porch_posts.OPS, *twin_porch_stairs.OPS, *twin_porch_sides.OPS, 'move_posts_to_roof', 'set_yard_look', 'move_hosted', 'resize_opening') or op.get('op') == 'set' and op.get('field') == 'name')
 
 
 _ROOM_MOVES = frozenset(('move_joint', 'move_joints', 'move_wall', 'move_room'))
@@ -2622,7 +2629,7 @@ def normalization_preserves_room_polygons(op):
 _BUILDING_LOCAL_OPS = frozenset((
     'move_joint', 'move_joints', 'move_wall', 'move_room', 'split_wall',
     'add_wall', 'draw_room', 'split_room', 'move_hosted', 'resize_opening', 'add_opening',
-    'set_room_kind', 'add_porch', *twin_porch_posts.OPS, *twin_porch_stairs.OPS,
+    'set_room_kind', 'add_porch', *twin_porch_posts.OPS, *twin_porch_stairs.OPS, *twin_porch_sides.OPS,
     'move_posts_to_roof', 'set_porch_foundation', 'set_foundation',
     'add_stair', 'update_stair', 'add_solar_zone', 'update_solar_zone',
     'set_roof_support', 'move_roof', 'draw_roof', 'roof_over', 'set_roof_edge',
@@ -2764,6 +2771,8 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
     if kind == 'move_posts_to_roof':
         from services.twin_model_posts import validate_move_posts
         validate_move_posts(model, op)  # Refuse proposal state before normalization discards it.
+    if kind in twin_porch_sides.OPS:
+        twin_porch_sides.validate_target(model, op)
     if kind in twin_porch_stairs.OPS:
         twin_porch_stairs.validate_target(model, op)
     if kind in twin_porch_posts.OPS:
@@ -2774,6 +2783,8 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
         notes = []
     else:
         model, notes = twin_model.normalize(model, preserve_room_polygons=normalization_preserves_room_polygons(op), building_ids=normalization_buildings(op, model)) if _normalized is None else deepcopy(_normalized)
+    if kind in twin_porch_sides.OPS:
+        return model, twin_porch_sides.apply_op(model, op, actor)
     if kind in twin_porch_stairs.OPS:
         return model, twin_porch_stairs.apply_op(model, op, actor)
     if kind in twin_porch_posts.OPS:
