@@ -53,11 +53,12 @@ export function emitterSamples(emitters) {
     }
     const pieces = rectPieces(e), area = pieces.reduce((sum, p) => sum + p.width * p.height, 0);
     const extent = e.shape === 'line' ? pieces.reduce((s, p) => s + p.width, 0) / (1.5 * FT) : area / (1.5 * FT) ** 2;
-    const count = Math.min(48, Math.max(16, Math.ceil(extent)));
-    // Allocate a whole number of strata per piece. The last takes the remainder.
+    const count = Math.max(pieces.length, Math.min(48, Math.max(16, Math.ceil(extent))));
+    // Reserve one stratum per remaining piece, even for paths over the line budget.
     let used = 0;
     return pieces.flatMap((p, index) => {
-      const n = index === pieces.length - 1 ? count - used : Math.max(1, Math.round(count * p.width * p.height / area));used += n;
+      const n = index === pieces.length - 1 ? count - used
+        : Math.min(count - used - (pieces.length - index - 1), Math.max(1, Math.round(count * p.width * p.height / area)));used += n;
       const nx = Math.max(1, Math.min(n, Math.round(Math.sqrt(n * p.width / p.height)))), ny = Math.ceil(n / nx);
       return Array.from({length: n}, (_, i) => ({source: p.position.clone()
         .addScaledVector(p.u, 2 * ((i % nx + .5) / nx) - 1)

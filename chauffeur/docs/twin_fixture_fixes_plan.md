@@ -27,3 +27,9 @@ Design: `docs/twin_fixture_fixes_design.md` (approved 2026-12-09). Each piece la
 **Task 5 (Codex).** Light anchor `shape` point/spot/line/area (`size` metres for area, `to` for line), validated both sides, emitted through `modelLightSources`; Library panel controls.
 
 **Task 6 (Gemini).** Glow part: area light (anchor or placed fixture) names a model part; `fixture_glow.js` draws no quad then; the part's material gains emission = its base colour/map x light colour x brightness when on. Library and editor pickers. Captures off/on/dimmed/coloured, live and baked; draws, programs, texture units.
+
+## Piece 5: preview fixture light in the editor
+
+**Task 7 (Codex).** `static/twin/editor/light_preview.js`: `mountLightPreview(view, { getPlan })` returning `{ set(id, on), all(on), on(id), overflow() }`; resolves plan fixtures with `resolveEmitters` as if on (full output), drives `createRealLights` (created lazily on the first switch) plus `createFixtureGlow` and model lamp parts as `live/modes.js` draw does; re-resolves on plan change/undo/redo; warm at editor load; `stop()` on editor close. No HA, no plan writes, no bake key change. Tests first: switching sets pool lights from the fixture's values; edits re-resolve; overflow names fixtures past the tier quota; no pool before the first switch.
+
+**Task 8 (Codex).** Switches: "Preview light" on the fixture card (`editor/selection_fields.js` / `cards.js`) and "Preview all fixtures" in the lighting bar (`editor/lighting.js`, template beside Day/Night/Now/Live); glow-only note on the card from `overflow()`. Tailwind rebuild if classes change. Night capture with demo fixtures off/on; draws, programs, texture units, frame time Low and High.

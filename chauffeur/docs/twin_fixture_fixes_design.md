@@ -64,12 +64,27 @@ So the same tile reads blue in tree shade, brown under the pool house roof, and 
 
 **Check.** Demo TV model with a screen texture: off, on, dimmed and coloured, live and baked. Draws, programs and texture units before/after.
 
+## 6. Preview fixture light in the editor
+
+**Cause.** The editor never mounts the live light rig (`live/modes.js`, `createRealLights`, `createFixtureGlow`); it shows edit-time materials and fixture markers only, and it does not display the bake (`bake/runtime.js` keeps the editor's own materials). A fixture's light is only visible on the house page.
+
+**Fix.**
+- A "Preview light" switch on each light fixture's card, and "Preview all fixtures" beside Day / Night / Now / Live.
+- A small editor module drives the existing real-light pool and line/area glow (and model lamp parts) from the plan being edited, treating switched fixtures as on at full output. It re-resolves on every plan change, undo and redo, so edits show on the next frame.
+- Real-time only. The editor does not display lightmaps (a bake is stale the moment a fixture is edited), so the preview is direct light plus the tier's shadow caster, with no baked bounce; it reads slightly harder than a baked house page. Showing baked light for unchanged fixtures is out of scope.
+- Look-only: nothing goes to Home Assistant, nothing is saved, the bake and its key are unchanged; switches clear when the editor closes. Fire pits, effects and live HA state stay house-page only.
+- Tier quotas as on the house page; fixtures beyond the quota glow only and the card names them.
+- Cost: zero when no preview is on (pool created on first switch). On: the house page's Lights-mode cost for the tier, same programs, no new samplers or uniforms. Warmed at editor load to avoid a first-switch hitch.
+
+**Check.** Night scene with demo fixtures (point, spot, L line, area): previews off/on, edit colour and size live, undo. Draws, programs, texture units, frame time on Low and High.
+
 ## Pieces
 
 1. **Line lights follow their corners** (section 1). The owner can draw one line light around a corner and see it lit evenly.
 2. **Shade that matches** (section 2). Open, covered and wall shade read as one light.
 3. **Lights on models** (sections 3 and 4). Click a TV, lamp or any model to place any light on it; set anchor rotation freely with fields and gizmos.
 4. **The TV screen is the light** (section 5). Area (and line) anchors on models; an area light lights a model part with its own material.
+5. **Preview fixture light in the editor** (section 6). Switch any fixture's light on in the editor and tweak it while seeing its light.
 
 Pieces 1 and 2 need one rebake each when they land. None of this removes anything a person can do: the four direction presets stay as buttons.
 
@@ -79,3 +94,4 @@ Pieces 1 and 2 need one rebake each when they land. None of this removes anythin
 - Piece 2: Gemini (shader and look iteration with captures). Review: Codex.
 - Piece 3: Codex (editor pick, anchoring, server validation, gizmo wiring). Review: Gemini.
 - Piece 4: Codex for anchor shapes and data, Gemini for the glow-part material. Review crosses.
+- Piece 5: Codex (preview rig, then switches). Review: Gemini.

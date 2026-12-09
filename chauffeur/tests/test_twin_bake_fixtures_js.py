@@ -43,6 +43,40 @@ const group=rows=>RT.bakeLights(fixtureLayout(rows),null,plan)[0];
 const panel=()=>fixture('panel','area',{size_ft:[4,4],facing:'down'});
 const V=(x,y,z)=>new THREE.Vector3(x,y,z);
 const close=(a,b,e=1e-7)=>assert.ok(Math.abs(a-b)<=e,`${a} != ${b}`);
+check('line_samples_cover_every_short_run',()=>{
+  const path=[[0,0,4]];
+  for(let i=0;i<10;i++){const p=path.at(-1);path.push([p[0]+(i%2===0?1:0),p[1]+(i%2?1:0),4]);}
+  const light=group([fixture('zig','line',{path,width_in:1,facing:'down'})]);
+  const pieces=F.rectPieces(light.emitters[0]),samples=F.emitterSamples(light.emitters);
+  assert.equal(pieces.length,10);
+  for(const piece of pieces)assert.ok(samples.some(s=>s.piece.position.distanceTo(piece.position)<1e-8),'every piece has a bake stratum');
+  close(samples.reduce((sum,s)=>sum+s.visibilityWeight,0),1);
+  assert.equal(samples.length,16);
+});
+check('sample_visibility_and_piece_energy_per_fixture',()=>{
+  const light=group([fixture('unequal','line',{path:[[0,0,4],[3,0,4],[3,11,4]],width_in:1,facing:'down'}),
+    panel(),fixture('point','point'),fixture('spot','spot',{aim:[0,0,0]})]);
+  const samples=F.emitterSamples(light.emitters);
+  light.emitters.forEach((e,index)=>{
+    const own=samples.filter(s=>s.emitter===index);
+    close(own.reduce((sum,s)=>sum+(s.visibilityWeight??s.weight),0),1);
+    if(['line','area'].includes(e.shape)) {
+      const pieces=F.rectPieces(e);
+      close(own.reduce((sum,s)=>sum+s.cd*s.weight,0),pieces.reduce((sum,p)=>sum+p.luminance*p.width*p.height,0));
+      for(const p of pieces)close(own.filter(s=>s.piece.position.distanceTo(p.position)<1e-8)
+        .reduce((sum,s)=>sum+s.cd*s.weight,0),p.luminance*p.width*p.height);
+    }
+  });
+});
+check('line_reach_centre_ignores_sample_count_rounding',()=>{
+  const light=group([fixture('straight','line',{path:[[-12,0,4],[12,0,4]],width_in:1,facing:'down'})]);
+  const samples=F.emitterSamples(light.emitters),e=light.emitters[0];
+  assert.equal(F.rectPieces(e).length,6);
+  assert.equal(samples.length,16);
+  const {source,range}=awaitImportReach.lightSource(plan,light);
+  close(source.x,0);close(source.y,e.path[0][2]*FT);close(source.z,0);
+  for(const sample of samples)assert.ok(source.distanceTo(sample.source)+sample.range<=range+1e-7);
+});
 check('model_emitter_samples_keep_own_fixture_link',()=>{
   const rows=['a','b'].map((id,i)=>({id,shape:'model',model:'lamp',ref:'absolute',at:[i*6,0,4],model_frame:{anchors:[
    {id:'one',kind:'light',at:[0,.1,0]}, {id:'two',kind:'light',at:[.2,.1,0]}]}}));
