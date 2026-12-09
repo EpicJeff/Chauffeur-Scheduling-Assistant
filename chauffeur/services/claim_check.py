@@ -13,19 +13,30 @@ PROJECT_TOOLS = WORK_TOOLS | frozenset({
 # Bound every object to its clause, rather than borrowing one from a later sentence.
 _CLAUSE = r"[^.!?;,\r\n]"
 _OBJECT = r"\b(?:board|project|options|ideas)\b"
+# Direct objects can have up to three modifiers, but cannot cross a preposition.
+_MODIFIERS = r"(?:(?!(?:for|to|with|of|on|in|at|from|by|about|into|onto|over|under)\b)\w+ ){0,3}"
+_BOARD_OBJECT = rf"{_MODIFIERS}(?:board|project)\b"
+_NON_BOARD_NOUNS = ('route', 'parking', 'flight', 'dinner', 'meal', 'recipe',
+                    'shopping', 'travel', 'seat', 'payment', 'delivery', 'pickup')
+# Location-qualified options (e.g. cheaper options at a shop) are also ordinary lookups.
+_OPTIONS_OBJECT = (_MODIFIERS + ''.join(rf'(?<!{noun} )' for noun in _NON_BOARD_NOUNS)
+                   + r'(?:options|ideas)\b(?!\s+at\b)')
+_NEW_OBJECT = rf"(?:{_BOARD_OBJECT}|{_OPTIONS_OBJECT})"
 _NEW_WORK_CLAIMS = tuple(re.compile(pattern, re.I) for pattern in (
     rf"\b(?:i(?:'ve| have)|we(?:'ve| have)) (?:already )?"
-    rf"(?P<verb>started|created|launched|set up)\b{_CLAUSE}{{0,60}}?{_OBJECT}",
-    rf"\b(?:i(?:'ll| will)|we(?:'ll| will)|let me|i(?:'m| am) going to)\b"
-    rf"{_CLAUSE}{{0,40}}?\b(?P<verb>find|search|pull together|put together|gather)\b"
-    rf"{_CLAUSE}{{0,140}}?\b(?:options|ideas)\b",
-    rf"\b(?:i(?:'ll| will)|we(?:'ll| will)|let me|i(?:'m| am) going to)\b"
-    rf"{_CLAUSE}{{0,40}}?\b(?P<verb>start|create|launch|set up)\b"
-    rf"{_CLAUSE}{{0,140}}?{_OBJECT}",
+    rf"(?P<verb>started|created|launched|set up) {_NEW_OBJECT}",
+    rf"\b(?:i(?:'ll| will)|we(?:'ll| will)|let me|i(?:'m| am) going to) "
+    rf"(?P<verb>find|search|pull together|put together|gather) "
+    rf"(?!out (?:whether|if)\b)(?:for )?{_OPTIONS_OBJECT}",
+    rf"\b(?:i(?:'ll| will)|we(?:'ll| will)|let me|i(?:'m| am) going to) "
+    rf"(?P<verb>start|create|launch|set up|put together) {_NEW_OBJECT}",
     rf"\b(?:i(?:'m| am)|we(?:'re| are)) "
     rf"(?P<verb>starting|creating|launching|setting up|building|putting together|"
-    rf"finding|searching|gathering|pulling together)\b{_CLAUSE}{{0,60}}?{_OBJECT}",
-    rf"\b(?P<verb>put|add|added|adding|putting) (?:them|options|ideas|some|a few|it all)\b"
+    rf"gathering|pulling together) {_NEW_OBJECT}",
+    rf"\b(?:i(?:'m| am)|we(?:'re| are)) "
+    rf"(?P<verb>finding|searching) (?!out (?:whether|if)\b)(?:for )?{_OPTIONS_OBJECT}",
+    rf"\b(?P<verb>put|add|added|adding|putting) "
+    rf"(?:them|options|ideas|some|a few|it all|the best|the top(?: \w+)?)\b"
     rf"{_CLAUSE}{{0,60}}?\b(?:on|onto|to) (?:a|the|your) (?:board|project)\b",
     rf"{_OBJECT}{_CLAUSE}{{0,40}}?\b(?P<verb>coming(?: (?:right )?up)?|"
     r"on (?:the|its) way|under ?way)\b",
@@ -40,18 +51,20 @@ _STATE_CLAIMS = tuple(re.compile(pattern, re.I) for pattern in (
 ))
 _NEGATED = re.compile(
     r"\b(?:not|no|never|no longer|\w+n't)\b(?:\s+[\w']+){0,3}\s*$", re.I)
+_CONDITIONAL = re.compile(r"\b(?:if|once|when|whenever|say the word)\b", re.I)
+_MODAL = re.compile(r"\b(?:could|would|can|might)\b", re.I)
 
 
 def _claims(text, patterns) -> bool:
     """Match affirmative claims; invitations and questions do not assert work."""
     text = str(text or '').replace('\u2019', "'")
     for sentence in re.split(r'(?<=[.!?])\s+|[\r\n]+', text):
-        if sentence.rstrip().endswith('?'):
+        if sentence.rstrip().endswith('?') or _CONDITIONAL.search(sentence):
             continue
         for pattern in patterns:
             for match in pattern.finditer(sentence):
                 before_verb = re.split(r'[.!?;,\r\n]', sentence[:match.start('verb')])[-1]
-                if not _NEGATED.search(before_verb):
+                if not _NEGATED.search(before_verb) and not _MODAL.search(before_verb):
                     return True
     return False
 

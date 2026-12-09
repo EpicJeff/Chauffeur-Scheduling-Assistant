@@ -1876,7 +1876,9 @@ function mountBoardCard(host, projectId, boardId, onEmpty) {
     host.append(overlay);
     overlay.style.position = 'relative'; overlay.style.inset = 'auto'; overlay.style.zIndex = 'auto';
     overlay.style.background = 'transparent'; overlay.style.height = 'auto';
+    overlay.style.padding = '0';
     panel.style.height = 'auto'; panel.style.maxHeight = 'none'; panel.style.width = '100%';
+    panel.style.maxWidth = 'none';
     panel.setAttribute('role', 'region'); panel.removeAttribute('aria-modal');
     overlay.setAttribute('data-board-embedded', 'true');
     let cancelled = false;
@@ -1939,6 +1941,7 @@ function boardSheetBindEvents() {
         if (!overlay || overlay.hidden) return;
         if (ev.target === overlay) {
             if (_boardViewerState) { closeBoardPhotoViewer(); return; }
+            if (overlay.hasAttribute('data-board-embedded')) return;
             closeBoardSheet();
             return;
         }

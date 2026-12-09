@@ -65,6 +65,30 @@ class ClaimTests(unittest.TestCase):
                      'The project is no longer under way.',
                      'I will put the project on hold.', 'Let me look at your options.',
                      'Your project is ready to start.',
+                     "I've set up a reminder for your school project.",
+                     "I've started a timer for the project.",
+                     "I've set up a meeting with the project team for Thursday.",
+                     "I've created an event for the project kickoff on Monday.",
+                     "I'll remind you to start the project tomorrow.",
+                     'Let me find some dinner ideas.',
+                     "I'll put together a shopping list for those ideas.",
+                     "I'll find some parking options near the stadium.",
+                     'Let me search for flight options.',
+                     "I'm searching for parking options.",
+                     "I'm finding the fastest route options.",
+                     "I'll search for cheaper options at Costco.",
+                     "I'll find out whether the options are available.",
+                     "I'll find out if the options are available.",
+                     "If you want, I'll start a board.",
+                     "Once you confirm, I'll start a board.",
+                     "I'll start a project once you confirm.",
+                     "Say the word and I'll start a project.",
+                     'I could put them on a board.',
+                     "When you're ready, I'll start a board.",
+                     "I'll start a project whenever you're ready.",
+                     'I would add them to a board.',
+                     'I can put them on a board.',
+                     'I might put them on a board.',
                      "I've started the timer. Your project needs a title.", '', None):
             with self.subTest(text=text):
                 self.assertFalse(claims_work(text))
@@ -99,6 +123,12 @@ class ClaimTests(unittest.TestCase):
                      "I'll gather some ideas.", "I'm searching for options.",
                      'Let me create a restaurant board.', "I'll launch a project.",
                      "I'll set up a restaurant board.",
+                     "I'll start a project for this.",
+                     "We've set up a restaurant project.",
+                     "I'll put together a board of restaurants.",
+                     "I'll search for restaurants near you and put the best on a board.",
+                     "I'll add the top to a board.",
+                     "I'll put the top restaurants on your board.",
                      "I've put it all on a board.", 'Adding a few options to your project.'):
             with self.subTest(text=text):
                 self.assertTrue(claims_new_work(text))
@@ -112,6 +142,15 @@ class ClaimTests(unittest.TestCase):
                 self.assertFalse(needs_retry(text, {
                     'board_find_more:{}': {'status': 'started', 'mission_id': 'demo'}}))
                 self.assertTrue(needs_retry(text, {'start_project:{}': {'status': 'error'}}))
+
+    def test_non_board_options_do_not_claim_new_work(self):
+        for noun in ('route', 'parking', 'flight', 'dinner', 'meal', 'recipe',
+                     'shopping', 'travel', 'seat', 'payment', 'delivery', 'pickup'):
+            for phrase in ("I'll find some", "I'm searching for"):
+                with self.subTest(noun=noun, phrase=phrase):
+                    text = f'{phrase} {noun} options.'
+                    self.assertFalse(claims_new_work(text))
+                    self.assertFalse(needs_retry(text, {}))
 
     def test_touched_projects(self):
         for name in PROJECT_TOOLS:
@@ -215,6 +254,28 @@ class ClaimTests(unittest.TestCase):
                 self.assertEqual(reply['card'], {
                     'kind': 'app_card', 'card': 'projects', 'params': {}, 'title': 'Projects'})
                 self.assertIn('[claim-check] retry failed, kept original reply', '\n'.join(logs.output))
+
+    def test_out_of_budget_read_retry_keeps_message_and_card(self):
+        def read(n):
+            return {'name': 'get_project', 'arguments': {'project_id': str(n)}}
+
+        initial_card = {'name': 'show_card', 'arguments': {'card': 'projects', 'line': CLAIM}}
+        replacement = {'name': 'show_card', 'arguments': {'card': 'day', 'line': 'Here is today.'}}
+        for terminal in (False, True):
+            with self.subTest(terminal=terminal):
+                retry_calls = [read(4)] + ([replacement] if terminal else [])
+                with patch.object(agent_tools_v2, 'get_project', return_value={
+                        'status': 'success', 'message': 'Raw project details.'}) as lookup:
+                    reply, model = self.route([
+                        {'tool_calls': [read(1)]}, {'tool_calls': [read(2)]},
+                        {'tool_calls': [read(3), initial_card]}, {'tool_calls': retry_calls}])
+                self.assertEqual(model.call_count, 4)
+                self.assertEqual(lookup.call_count, 4)
+                self.assertEqual(reply['message'], 'Here is today.' if terminal else CLAIM)
+                self.assertEqual(reply['card'], {
+                    'kind': 'app_card', 'card': 'day' if terminal else 'projects',
+                    'params': {'date': 'today'} if terminal else {},
+                    'title': 'Your day' if terminal else 'Projects'})
 
     def test_still_claims_logs_and_stops(self):
         with self.assertLogs(agent_router.logger, level='WARNING') as logs:

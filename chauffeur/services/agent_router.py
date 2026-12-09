@@ -797,6 +797,7 @@ sending or claiming, and never pass from_member/member_name for them.
         while iteration < max_iterations or claim_retry_pending:
             claim_retry_round = claim_retry_pending
             claim_retry_pending = False
+            pre_retry_message, pre_retry_card = agent_message, card
             iteration += 1
             current_system_prompt = system_prompt
             turn_prompt = user_prompt
@@ -824,7 +825,7 @@ sending or claiming, and never pass from_member/member_name for them.
             except Exception:
                 if not claim_retry_round:
                     raise
-                logger.warning('[claim-check] retry failed, kept original reply')
+                logger.warning('[claim-check] retry failed, kept original reply', exc_info=True)
                 break
             llm_calls += 1
             logger.info(f"[agent-timing] LLM call {llm_calls} ({llm_response.get('_model', 'unknown-model')}) "
@@ -907,6 +908,7 @@ sending or claiming, and never pass from_member/member_name for them.
                 agent_scratchpad += f"\nAssistant Message: {llm_response['message']}\n"
 
             round_all_terminal = True
+            round_has_terminal = False
             for tool_call in tool_calls:
                 func_name = tool_call.get("name")
                 args = tool_call.get("arguments", {})
@@ -934,6 +936,8 @@ sending or claiming, and never pass from_member/member_name for them.
                     agent_scratchpad += f"\nTool Result (already executed, NOT re-run — do not call again): {json.dumps(res)}\n"
                     if not _is_terminal_success(func_name, res):
                         round_all_terminal = False
+                    else:
+                        round_has_terminal = True
                     continue
 
                 if propose_only and func_name not in PROPOSE_ONLY_TOOLS:
@@ -1836,11 +1840,18 @@ sending or claiming, and never pass from_member/member_name for them.
                 if not _is_terminal_success(func_name, res):
                     round_all_terminal = False
                 else:
+                    round_has_terminal = True
                     # A completed terminal tool supplies this round's answer,
                     # including when an earlier round already set a message.
                     agent_message = res['message']
 
-            if round_all_terminal or (claim_retry_round and iteration > max_iterations) or iteration >= max_iterations:
+            if (claim_retry_round and iteration > max_iterations and not round_has_terminal
+                    and not llm_response.get('message')):
+                # Read results are scratchpad data, not a replacement answer.
+                agent_message, card = pre_retry_message, pre_retry_card
+
+            # The while condition plus claim_check_fired bounds retries to one extra round.
+            if round_all_terminal or iteration >= max_iterations:
                 # Every tool call this round was a completed action with its own
                 # spoken confirmation — the request is done. Query tools (e.g.
                 # get_calendar_events) keep looping so the model can use the data.

@@ -76,6 +76,10 @@ w.pwaAdoptProjectsNode = adoptProjects;
 // Board uses the real sheet, borrowed inside the card, with its own controls.
 const overlay = d.createElement('div'); overlay.dataset.boardSheet='1'; overlay.hidden=true;
 overlay.innerHTML='<div data-board-panel tabindex="-1"></div>'; d.body.append(overlay);
+overlay.style.padding = '20px';
+const boardPanel = overlay.querySelector('[data-board-panel]');
+boardPanel.style.maxWidth = '820px';
+const originalOverlayStyle = overlay.getAttribute('style'), originalPanelStyle = boardPanel.getAttribute('style');
 w.eval(fs.readFileSync(process.argv[2] + '/board_sheet.js','utf8'));
 w.fetch = async url => ({ok:true,json:async()=>inputs.board});
 const boardUndo = w.PwaCards.mount('projects',host,{project_id:'dinner',board_id:'board-1'});
@@ -92,6 +96,9 @@ assert(!overlay.querySelector('[data-board-close]'),'inline board has no visible
 const tab = new w.KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true});
 d.body.dispatchEvent(tab); assert(!tab.defaultPrevented,'inline board must not trap the page keyboard');
 let closedCards = 0; host.addEventListener('pwa-card-empty',()=>closedCards++);
+assert.equal(overlay.style.padding,'0px','inline board removes modal backdrop padding');
+assert.equal(boardPanel.style.maxWidth,'none','inline board fills wide cards');
+overlay.click(); assert(host.contains(overlay)); assert(!overlay.hidden); assert.equal(closedCards,0);
 const escape = () => overlay.querySelector('[data-board-panel]').dispatchEvent(
   new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
 escape(); assert(host.contains(overlay)); assert(!overlay.hidden); assert.equal(closedCards,0);
@@ -101,8 +108,13 @@ assert(overlay.querySelector('[data-board-viewer]'),'photo viewer opened');
 escape(); assert(!overlay.querySelector('[data-board-viewer]'),'Escape closes only viewer');
 assert(host.contains(overlay)); assert(!overlay.hidden); assert.equal(closedCards,0);
 assert.equal(w.history.length,1,'inline photo viewer must not add history');
+photo.click(); assert(overlay.querySelector('[data-board-viewer]'));
+overlay.click(); assert(!overlay.querySelector('[data-board-viewer]'),'backdrop still closes only viewer');
+assert(host.contains(overlay)); assert(!overlay.hidden); assert.equal(closedCards,0);
 escape(); assert(!overlay.hidden); assert.equal(closedCards,0);
 boardUndo(); assert(!host.contains(overlay)); assert(overlay.hidden);
+assert.equal(overlay.getAttribute('style'),originalOverlayStyle,'restore modal padding');
+assert.equal(boardPanel.getAttribute('style'),originalPanelStyle,'restore modal max-width');
 // Borrowing an already open modal must close its history entry first.
 await w.openBoardSheet('dinner','board-1');
 assert(overlay.querySelector('[data-board-close]'),'modal keeps its close button');
