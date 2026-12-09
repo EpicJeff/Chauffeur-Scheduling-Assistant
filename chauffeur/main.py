@@ -21031,7 +21031,7 @@ def _run_argyle_mention(channel: dict, sender: dict, body: str, message_id: str 
         argyle = storage.ensure_argyle_member()
         metadata = {'argyle_pending_question': bool(res.get('needs_clarification'))}
         if phone_turn is not None:
-            metadata['phone_speech_safe'] = phone_turn.audible(res)
+            metadata['phone_speech_safe'] = phone_turn.audible(res) and not phone_turn.directions_ready
             try:
                 phone_turn.check()
             except Exception:

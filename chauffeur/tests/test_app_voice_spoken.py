@@ -137,7 +137,7 @@ class PhoneSpokenTests(unittest.TestCase):
         self.assertTrue(result['speech_safe'])
         self.assertEqual(result['speech'], 'Directions are ready on your phone.')
 
-    def test_open_on_phone_private_event_route_never_speaks_location(self):
+    def private_event_route(self):
         storage.set_cached_schedule({'events': [{
             'id': 'therapy', 'title': 'Therapy session', 'private': True,
             'sensitivity': 'sensitive', 'location': '12 Clinic Road',
@@ -145,10 +145,41 @@ class PhoneSpokenTests(unittest.TestCase):
         turn = self.turn('Directions to my therapy session')
         _, result, _ = self.ask({'tool_calls': [{'name': 'open_on_phone', 'arguments': {
             'kind': 'route', 'target': 'Therapy session'}}]}, turn)
+        return turn, result
+
+    def test_open_on_phone_private_event_route_never_speaks_location(self):
+        _, result = self.private_event_route()
         self.assertIn('12 Clinic Road', result['reply'])
         self.assertTrue(result['speech_safe'])
         self.assertEqual(result['speech'], 'Directions are ready on your phone.')
         self.assertNotIn('12 Clinic Road', result['speech'])
+
+    def test_private_route_reply_vetoes_context_only_followup_speech(self):
+        turn, _ = self.private_event_route()
+        messages = storage.get_channel_messages(turn.channel['id'])
+        _, result, model = self.ask({'message': 'It is at 12 Clinic Road.'},
+                                    self.turn('What was that address?'))
+        self.assertEqual(result['reply'], 'It is at 12 Clinic Road.')
+        self.assertEqual(result['speech'], voice.PRIVATE_LINE)
+        self.assertFalse(result['speech_safe'])
+        self.assertNotIn('12 Clinic Road', result['speech'])
+        self.assertNotIn('12 Clinic Road', model.call_args.args[0])
+        self.assertTrue(messages[-2]['phone_speech_safe'])
+        self.assertFalse(messages[-1]['phone_speech_safe'])
+
+    def test_private_route_does_not_block_independent_shared_tool_speech(self):
+        self.private_event_route()
+        turn = self.turn('What is the weather?')
+        replies = [{'tool_calls': [{'name': 'get_weather', 'arguments': {}}]},
+                   {'message': 'It is sunny.'}]
+        with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=replies) as model, \
+                patch.object(agent_tools_v2, 'get_weather', return_value={
+                    'status': 'success', 'message': 'It is sunny.'}) as weather:
+            result = voice.run(turn, main._run_argyle_mention)
+        weather.assert_called_once()
+        self.assertTrue(result['speech_safe'])
+        self.assertEqual(result['speech'], 'It is sunny.')
+        self.assertNotIn('12 Clinic Road', model.call_args.args[0])
 
     def test_open_on_phone_plain_address_route_uses_fixed_line(self):
         _, result, _ = self.ask({'tool_calls': [{'name': 'open_on_phone', 'arguments': {

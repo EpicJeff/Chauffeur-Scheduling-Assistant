@@ -553,7 +553,7 @@ def extract_llm_json(raw_response, *, answer_only=False):
         return isinstance(obj, dict) and any(key in obj for key in ('message', 'tool_calls', 'error'))
 
     def started_answer(text):
-        return bool(re.match(r'\s*(?:```(?:json)?\s*)?\{\s*"(?:message|tool_calls|spoken|error)"\s*:', text))
+        return bool(re.match(r'\s*\ufeff?\s*(?:```(?i:json)?\s*)?\{\s*"(?:message|tool_calls|spoken|error)"\s*:', text))
 
     try:
         match = re.search(r'```+(?:json)?\s*\n?([\s\S]*?)\n?\s*```+', raw_response)

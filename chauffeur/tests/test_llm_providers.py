@@ -171,7 +171,9 @@ def scenario_tolerant_json_extraction():
     for text in ('{"message":"Unfinished', 'Sure.\n```json\n{"tool_calls":[',
                  'Let me check.\n{"tool_calls":[{"name":"get_days"}]',
                  '```json\n{"message":"Unfinished\n```',
-                 ' \n```json\n{"tool_calls":[', ' {"spoken":', '{"error":'):
+                 ' \n```json\n{"tool_calls":[', ' {"spoken":', '{"error":',
+                 '```JSON\n{"message":', '\ufeff{"message":',
+                 '\ufeff```JSON\n{"message":'):
         for phone in (False, True):
             if phone and text.startswith(('Sure.', 'Let me check.')):
                 check(llm.extract_llm_json(text, answer_only=True) is None,
