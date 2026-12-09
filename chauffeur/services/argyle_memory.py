@@ -40,6 +40,16 @@ def _migrate():
 
 
 def list_memories():
+    from services.argyle_check import active
+    if active.get() is not None:
+        # A first read used to migrate the legacy blob into a row. Present the
+        # same prompt in a check without migrating data or marking settings.
+        rows = storage.get_argyle_memories()
+        settings = storage.get_settings()
+        blob = str(settings.get('ai_memory') or '').strip()
+        if blob and not settings.get('ai_memory_migrated'):
+            rows.append({'kind': 'preference', 'text': blob, 'ts': time.time()})
+        return sorted(rows, key=lambda r: r.get('ts') or 0)
     _migrate()
     rows = storage.get_argyle_memories()
     rows.sort(key=lambda r: r.get('ts') or 0)

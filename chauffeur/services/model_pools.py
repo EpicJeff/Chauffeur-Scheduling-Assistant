@@ -251,6 +251,9 @@ def _maybe_discover(tier: str, api_key: str, settings: dict, wait: bool = False)
     """Refresh the Gemma list when a Gemma-using call is about to run and the
     list is stale — on a background thread, so no call ever waits on it (this
     call uses the list as it stands). One look at a time."""
+    from services.argyle_check import active
+    if active.get() is not None:
+        return  # No context-free background writer may escape a check.
     if not api_key or 'gemma' not in TIER_CHAINS.get(tier, []):
         return
     if provider(settings) != 'gemini':

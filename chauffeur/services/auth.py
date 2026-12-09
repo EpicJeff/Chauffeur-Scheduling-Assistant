@@ -414,6 +414,7 @@ RULES = [
     (ANY, '/api/errands/preferences/*', PARENTS, None),
     (ANY, '/api/errands/habits/*', PARENTS, None),
     # What the family taught Argyle (services/argyle_memory.py): a parent's list.
+    ('POST', '/api/argyle/check', PARENTS, None),
     (ANY, '/api/argyle/memories', PARENTS, None),
     (ANY, '/api/argyle/memories/*', PARENTS, None),
     # First match wins: personal style must precede the parent wildcard.

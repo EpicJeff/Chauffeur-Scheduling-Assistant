@@ -10,6 +10,14 @@ from services import deletion
 db_lock = threading.RLock()
 
 
+def _argyle_check_recorder():
+    # Storage seeds app-state rows while the tool registry is still importing.
+    # Consult an already loaded context; never import the registry from storage.
+    import sys
+    module = sys.modules.get('services.argyle_check')
+    return module.active.get() if module is not None else None
+
+
 def _admit_child(kind, rid, visiting=frozenset()):
     """Called under db_lock. No writer may create an orphan child.
 
@@ -1029,6 +1037,8 @@ def set_cached_geocode(address: str, lat: float, lon: float, display_name: str =
     """precision: 'exact' (street-level, final) | 'city' (city/state fallback
     — reusable but RETRYABLE, never a permanent pin) | 'failed'. ts enables
     the daily retry of non-exact entries (maps._usable_cached)."""
+    if _argyle_check_recorder() is not None:
+        return
     import time
     try:
         lat = float(lat)
@@ -1123,6 +1133,8 @@ def get_cached_travel_time(origin: str, destination: str, max_age_mins: int = 10
         return None
 
 def set_cached_travel_time(origin: str, destination: str, duration_mins: int):
+    if _argyle_check_recorder() is not None:
+        return
     if not origin or not destination:
         return
     import time
@@ -1142,6 +1154,8 @@ def set_cached_travel_time(origin: str, destination: str, duration_mins: int):
         distance_cache_table.upsert(row, (QueryObj.origin == orig_clean) & (QueryObj.destination == dest_clean))
 
 def set_cached_travel_times_bulk(entries: List[dict]):
+    if _argyle_check_recorder() is not None:
+        return
     if not entries: return
     import time
     with db_lock:
@@ -1227,6 +1241,8 @@ def get_cached_day_of_traffic(origin: str, destination: str) -> Optional[dict]:
 
 def set_cached_day_of_traffic(origin: str, destination: str,
                               duration_mins: int, stage: str):
+    if _argyle_check_recorder() is not None:
+        return
     if not origin or not destination:
         return
     import time
@@ -1260,6 +1276,8 @@ def get_cached_route_geometry(origin: str, destination: str, profile: str, max_a
     return None
 
 def set_cached_route_geometry(origin: str, destination: str, profile: str, data: dict):
+    if _argyle_check_recorder() is not None:
+        return
     if not origin or not destination:
         return
     import time
@@ -4356,17 +4374,24 @@ def ensure_default_shopping_list() -> dict:
     """The list every capture path falls back to when no list is named.
     Created on first use so a fresh install never 404s a voice add."""
     from models.schemas import ShoppingList
+    recorder = _argyle_check_recorder()
     lists = get_shopping_lists()
     for l in lists:
         if l.get('is_default'):
             return l
     if lists:
-        update_shopping_list(lists[0]['id'], {'is_default': True})
+        if recorder is None:
+            update_shopping_list(lists[0]['id'], {'is_default': True})
         lists[0]['is_default'] = True
         return lists[0]
+    if recorder is not None and recorder.default_list is not None:
+        return recorder.default_list
     fresh = ShoppingList(name="Groceries", is_default=True,
                          errand_tag="groceries").model_dump()
-    add_shopping_list(fresh)
+    if recorder is None:
+        add_shopping_list(fresh)
+    else:
+        recorder.default_list = fresh
     return fresh
 
 def get_shopping_items(list_id: str = None, include_checked: bool = True) -> List[dict]:
@@ -8317,11 +8342,28 @@ def get_push_subscriptions_for_member(member_id: str):
 # --- Generic app state (small persistent key/value markers, e.g. the
 # "tomorrow digest already sent today" date so restarts don't re-send) ---
 def get_app_state(key: str, default=None):
+    recorder = _argyle_check_recorder()
+    if recorder is not None and key in recorder.app_state:
+        from copy import deepcopy
+        return deepcopy(recorder.app_state[key])
     with db_lock:
         rows = app_state_table.search(Query().key == key)
-        return rows[0].get('value') if rows else default
+        value = rows[0].get('value') if rows else default
+        if recorder is not None:
+            # TinyDB may hand back shared nested objects. A caller mutating
+            # its read must not change the real map before set_app_state.
+            from copy import deepcopy
+            return deepcopy(value)
+        return value
 
 def set_app_state(key: str, value):
+    recorder = _argyle_check_recorder()
+    if recorder is not None and key != 'llm_paid_fallback':
+        # Read helpers cache grocery suggestions and hold conversation focus.
+        # A check may reuse those values within its turn, never persist them.
+        from copy import deepcopy
+        recorder.app_state[key] = deepcopy(value)
+        return
     with db_lock:
         deletion.check()
         app_state_table.upsert({'key': key, 'value': value}, Query().key == key)
