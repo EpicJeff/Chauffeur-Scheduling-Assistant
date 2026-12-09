@@ -441,16 +441,37 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
     // below it. Where that clearance reaches a floor, return it to the floor
     // instead of deleting the strip between the two contact lines. Only an
     // overhead support can carry this return: an exposed cape eave keeps its
-    // floor-clipped silhouette. Stay a fraction of HEIGHT_EPS inside the roof
-    // so Float32 storage cannot move the return outside its physical support.
+    // floor-clipped silhouette. Bound the inset in plan as well as height so
+    // low pitches still pair with the upper ceiling's physical contact line.
     let contact = clipLinear(poly, p => height(p) - floorZ, false);
-    contact = clipLinear(contact, p => height(p) + .02 - floorZ - HEIGHT_EPS / 4, true);
+    const slope = Math.hypot(height([1, 0]) - height([0, 0]), height([0, 1]) - height([0, 0]));
+    const contactInset = Math.min(HEIGHT_EPS / 4, slope * 2e-6);
+    contact = clipLinear(contact, p => height(p) + .02 - floorZ - contactInset, true);
     if (!contact.length) return;
-    contactSupports ||= supports.flatMap(s => prepareCeilingCaps(s.positions));
+    if (!contactSupports) {
+      contactSupports = [];
+      for (const { positions } of supports) for (let i = 0; i < positions.length; i += 9) {
+        // Cull raw triangles before allocating planes or clipping eligibility.
+        if (Math.max(positions[i], positions[i + 3], positions[i + 6]) < roomBounds[0] - BOUNDS_EPS
+          || Math.min(positions[i], positions[i + 3], positions[i + 6]) > roomBounds[2] + BOUNDS_EPS
+          || Math.max(positions[i + 1], positions[i + 4], positions[i + 7]) < roomBounds[1] - BOUNDS_EPS
+          || Math.min(positions[i + 1], positions[i + 4], positions[i + 7]) > roomBounds[3] + BOUNDS_EPS) continue;
+        for (const support of prepareCeilingCaps(positions.slice(i, i + 9))) {
+          const eligible = clipLinear(support.tri, p => support.height(p) - floorZ - HEIGHT_EPS, true);
+          if (!eligible.length) continue;
+          const bounds = [0, 1].map(axis => Math.min(...eligible.map(p => p[axis])))
+            .concat([0, 1].map(axis => Math.max(...eligible.map(p => p[axis]))));
+          contactSupports.push({ ...support, tri: eligible, bounds });
+        }
+      }
+    }
+    const contactBounds = [0, 1].map(axis => Math.min(...contact.map(p => p[axis])))
+      .concat([0, 1].map(axis => Math.max(...contact.map(p => p[axis]))));
     let remaining = [contact];
     for (const support of contactSupports) {
-      const eligible = clipLinear(support.tri, p => support.height(p) - floorZ - HEIGHT_EPS, true);
-      if (!eligible.length) continue;
+      if ([0, 1].some(axis => support.bounds[axis] > contactBounds[axis + 2] + BOUNDS_EPS
+        || support.bounds[axis + 2] < contactBounds[axis] - BOUNDS_EPS)) continue;
+      const eligible = support.tri;
       const next = [];
       for (const part of remaining) {
         let inside = part;

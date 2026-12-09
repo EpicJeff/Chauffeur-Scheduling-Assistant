@@ -2667,10 +2667,18 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const highAxis = section.low_side?.[0] === 'x' ? 0 : 1;
       const highSign = section.low_side?.[1] === '0' ? 1 : -1;
       const highEnd = rect[highAxis + (highSign > 0 ? 2 : 0)];
+      const trimBounds = roofBounds(section);
+      const trimCovers = !supported && !bare ? sections.filter(other => {
+        if (other === section) return false;
+        const bounds = roofBounds(other);
+        return [0, 1].every(axis => bounds[axis] <= trimBounds[axis + 2] + FASCIA.proudFt
+          && bounds[axis + 2] >= trimBounds[axis] - FASCIA.proudFt);
+      }) : [];
       // Keep authored perimeter trim except the buried high edge. Add only the
       // new rake segments from the slab, without moving closed-end framing.
       // Gutters and rain keep the exposed envelope: upper eaves shelter this band.
       const trimSources = grownSupported ? [[assembly, false], [visibleRoof, true]] : [[supported ? visibleRoof : roofLayers, false]];
+      const trimRuns = [];
       for (const [trimRoof, strip] of trimSources) {
         for (let t = 0; !bare && t < trimRoof.section.length; t++) {
           if (trimRoof.section[t] !== index) continue;
@@ -2696,20 +2704,54 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               if (Math.abs(edgeA[axis] - end) > 1e-5 || Math.abs(edgeC[axis] - end) > 1e-5) continue;
               const mid = [(edgeA[0] + edgeC[0]) / 2, (edgeA[1] + edgeC[1]) / 2];
               mid[axis] += sign * 1e-4;
-              const outside = heightAt(supported && joined ? assemblyCutters : sections, ...(section.roof_frame ? roofPoint(section,mid) : mid));
-              if (supported && outside !== null && outside >= (a[2] + c[2]) / 2 - 1e-3) continue;
+              const sample = section.roof_frame ? roofPoint(section, mid) : mid;
+              const midZ = (a[2] + c[2]) / 2;
+              // A sheltered board may reach its bearing wall only when the
+              // covering roof clears the entire board. Flush intersections
+              // keep their shared-edge skip, including abutting roof slabs.
+              if (supported) {
+                const outside = heightAt(joined ? assemblyCutters : sections, ...sample);
+                if (outside !== null && outside >= midZ - 1e-3) continue;
+              } else if (trimCovers.some(other => {
+                const z = heightAt([other], ...sample);
+                return z !== null && z >= midZ - 1e-3 && z <= midZ + FASCIA.depthFt + 1e-3;
+              })) continue;
               // Keep the finish just proud of the solid shell's edge so the
               // roof and trim materials never occupy the same vertical plane.
               const proud = p => section.roof_frame
                 ? roofPoint(section,roofPoint(section,p,true).map((v,i)=>i===axis?v+sign*FASCIA.proudFt:v))
                 : p.map((v, i) => i === axis ? v + sign * FASCIA.proudFt : v);
-              band(proud(a), proud(c), trim, FASCIA.depthFt);
+              if (supported) band(proud(a), proud(c), trim, FASCIA.depthFt);
+              else trimRuns.push([proud(a), proud(c)]);
             }
           }
         }
       }
-      const clearTrim = !supported && joined ? clipTrianglesOutsideSlabs(trim,
-        sections.filter(other => other !== section), ROOF_THICKNESS) : trim;
+      // Retained slabs partition a straight perimeter at every covering face.
+      // Rejoin contiguous, equally sloped runs before triangulating the board;
+      // those roof partition seams are not decorative fascia seams.
+      for (let i = 0; i < trimRuns.length; i++) {
+        let [a, c] = trimRuns[i];
+        for (let j = i + 1; j < trimRuns.length; j++) {
+          const [p, q] = trimRuns[j];
+          const delta = c.map((v, k) => v - a[k]), length = Math.hypot(...delta);
+          if (length < 1e-6) continue;
+          const direction = delta.map(v => v / length);
+          const along = v => v.reduce((s, x, k) => s + (x - a[k]) * direction[k], 0);
+          const tp = along(p), tq = along(q);
+          if (tq <= tp || tp > length + 1e-5 || tq < -1e-5
+            || [p, q].some(v => Math.hypot(...v.map((x, k) => x - a[k] - along(v) * direction[k])) > 1e-5)) continue;
+          const start = a;
+          a = direction.map((v, k) => start[k] + v * Math.min(0, tp));
+          c = direction.map((v, k) => start[k] + v * Math.max(length, tq));
+          trimRuns.splice(j, 1);
+          // A merged run may now connect an earlier candidate.
+          j = i;
+        }
+        band(a, c, trim, FASCIA.depthFt);
+      }
+      const clearTrim = trim.length && trimCovers.length ? clipTrianglesOutsideSlabs(trim,
+        trimCovers, FASCIA.depthFt) : trim;
       const drawnTrim = dormerParents ? clipTrianglesAboveSections(clearTrim, dormerParents) : clearTrim;
       if (drawnTrim.length) mesh(roofGroup, roofGeometry(drawnTrim), kindMat('fascia', section), null, null, kindRef('fascia', section));
       const wallCover = (index, axis, sign, end) => supportingWalls.flatMap(({ w, l, outward, dx, dy, panels }) => {

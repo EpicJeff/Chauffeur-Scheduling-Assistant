@@ -20,7 +20,7 @@ const roof=(id,r,extra={})=>({id,roof:id,kind:'gable',rect:r,ridge:'y',plate:10.
 const house=ss=>({id:'b',base:0,position:[0,0],rotation:0,
  levels:[{id:'L1',elevation:0,ceiling:10,outline:rect(0,0,22,24)}],walls:[],rooms:[],openings:[],roofs:[],
  roof:{sections:ss,flags:[],extensions:[]},porches:[],stairs:[],fixtures:[],items:[],anchors:[],lights:[]});
-async function build(b){const out=G.buildTwin({buildings:[b],site:{},materials:{}},{materials:{}},'low',{viewing:true});await out.ready;return out;}
+async function build(b){globalThis.__fasciaGeometry=[];const out=G.buildTwin({buildings:[b],site:{},materials:{}},{materials:{}},'low',{viewing:true});await out.ready;out.fasciaGeometry=globalThis.__fasciaGeometry;return out;}
 function pieceTriangles(out,bid,id,domain=null,materialName=null){
  const result=[];
  for(const o of out.pieces.get(`${bid}:${id}`)||[]){
@@ -278,6 +278,44 @@ await test('shallow bay fascia and true L rake reach the wall without entering a
   }
  }
 });
+function assertTrimClear(out,b,label){
+ const sections=out.roofSurfaces.get(b.id).sections;
+ let count=0;
+ for(const {id,positions} of out.fasciaGeometry){
+  count+=positions.length/9;
+  for(let i=0;i<positions.length;i+=9){
+   // Match Float32 storage in the actual mesh, sampling inside each triangle
+   // so contact edges on a neighbour's top do not count as penetration.
+   const tri=[0,3,6].map(j=>positions.slice(i+j,i+j+3).map(Math.fround));
+   for(const weights of [[1/3,1/3,1/3],[.8,.1,.1],[.1,.8,.1],[.1,.1,.8]]){
+    const p=[0,1,2].map(k=>tri.reduce((s,v,j)=>s+v[k]*weights[j],0));
+    for(const other of sections){
+     if(other.id===id)continue;
+     const z=R.sectionHeight(other,p[0],p[1]),depth=z===null?null:z-p[2];
+     assert.ok(depth===null||depth<1e-4||depth>.35-1e-4,
+      `${label}: trim intersects a neighbour slab or leaves an under-soffit stub (depth ${depth})`);
+    }
+   }
+  }
+ }
+ return count;
+}
+await test('true L and crossing gables have no hanging fascia stubs',async()=>{
+ if(input.noCarry)return;
+ const crossing=house([roof('main',[0,0,20,24],{plate:10,pitch:8}),
+  roof('wing',[14,4,30,18],{plate:10,pitch:8})]);
+ for(const [label,b] of [['trueL',trueL()],['crossing',crossing]]){
+  const count=assertTrimClear(await build(b),b,label);
+  console.log('FASCIA '+label+' '+count);
+  assert.ok(count>0,'exposed fascia remains');
+ }
+});
+await test('abutting gables suppress shared fascia without a positive-area join',async()=>{
+ if(input.noCarry)return;
+ const b=house([roof('left',[0,0,10,12],{ridge:'x',plate:10,pitch:6,overhang:0}),
+  roof('right',[10,0,20,12],{ridge:'x',plate:10,pitch:6,overhang:0})]);
+ assert.equal(assertTrimClear(await build(b),b,'abutting'),16,'same exposed fascia as e451ee74');
+});
 await test('shed against a taller wall is closed',async()=>{
  const b=house([roof('shed',[0,0,8,12],{kind:'shed',low_side:'x1',pitch:3,plate:8,overhang:0,
   support:{kind:'bracket',count:0}})]);
@@ -436,6 +474,28 @@ await test('SKIPPED patio shed over gable eave: expected covered-roof gap task 3
 });
 const ownerBuilt=new Map();
 async function buildOwner(b){if(!ownerBuilt.has(b.id))ownerBuilt.set(b.id,await build(b));return ownerBuilt.get(b.id);}
+await test('owner fascia has no hanging stubs or slab penetration',async()=>{
+ if(!input.owner||input.noCarry)return;
+ let total=0;
+ for(const [index,b] of input.owner.buildings.entries()){
+  const out=await buildOwner(b),count=assertTrimClear(out,b,'owner '+index);
+  total+=count;
+  console.log('OWNER_FASCIA '+JSON.stringify({building:index,triangles:count}));
+  // e451ee74: 114 / 24 (the latter includes eight supported-roof triangles).
+  if(index===0){
+   const sections=out.roofSurfaces.get(b.id).sections;
+   assert.ok(out.fasciaGeometry.some(({id,positions})=>{
+    for(let i=0;i<positions.length;i+=3){
+     const p=positions.slice(i,i+3);
+     if(sections.some(s=>s.id!==id&&R.sectionHeight(s,p[0],p[1])>p[2]+.35
+       &&[0,1].some(axis=>[0,2].some(end=>Math.abs(p[axis]-s.rect[axis+end])<1e-4))))return true;
+    }
+    return false;
+   }),'owner sheltered trim still reaches a bearing wall');
+  }
+ }
+ assert.ok(total<=(114+24)*1.25,'wall-reaching sheltered trim stays within 25% of the original owner fascia budget');
+});
 await test('owner export front bay seam',async()=>{
  if(!input.owner){console.log('SKIP owner export absent; set TWIN_OWNER_EXPORT');return;}
  let checked=0;
@@ -497,6 +557,11 @@ if __name__ == '__main__':
         roof_src = roof_src.replace('export function roofEnvelope(sections, options) {',
             'export function roofEnvelope(sections, options) { globalThis.__roofEnvelopeCalls=(globalThis.__roofEnvelopeCalls||0)+1; if(options?.retainLower) globalThis.__roofLayerPasses=(globalThis.__roofLayerPasses||0)+1;')
         profiled, _ = instrument({'static/twin/twin_roof.js': roof_src})
+        generator_src = (ROOT / 'static/twin/twin_generator.js').read_text(encoding='utf-8')
+        trim_needle = "if (drawnTrim.length) mesh(roofGroup, roofGeometry(drawnTrim), kindMat('fascia', section)"
+        assert generator_src.count(trim_needle) == 1
+        profiled['static/twin/twin_generator.js'] = generator_src.replace(trim_needle,
+            'globalThis.__fasciaGeometry.push({id:section.id,positions:drawnTrim}); ' + trim_needle)
         payload.update(noCarry=no_carry, roofSources=profiled)
         print('NEGATIVE CONTROL (bearing restriction and carry removed in memory)' if no_carry else 'NORMAL BUILD')
         code, output = run_node(DRIVER, payload, timeout=180)
