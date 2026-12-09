@@ -36,8 +36,6 @@ def spoken_line(reply, *, spoken=None, card=False) -> str:
         text = re.sub(r'https?://\S+|www\.\S+', '', text, flags=re.I)
         text = re.sub(r'^\s*#+\s+', '', text, flags=re.M)
         text = text.replace('`', '')
-        for _ in range(3):
-            text = re.sub(r'(?<!\w)(\*\*|__|\*|_)(.*?)\1(?!\w)', r'\2', text)
         lines = []
         for line in text.splitlines():
             item = re.match(r'^\s*(?:[-+*]\s+|\d+[.)]\s+)(.*)', line)
@@ -46,7 +44,11 @@ def spoken_line(reply, *, spoken=None, card=False) -> str:
                 if line and line[-1] not in '.!?':
                     line += '.'
             lines.append(line)
-        text = re.sub(r'\s+', ' ', ' '.join(lines)).strip()
+        text = '\n'.join(lines)
+        for _ in range(3):
+            text = re.sub(r'(?<!\w)(\*\*|__|\*|_)(.*?)\1(?!\w)', r'\2', text)
+        text = text.replace('*', '')
+        text = re.sub(r'\s+', ' ', text).strip()
         return text if text.strip('*_`# ') else ''
 
     text = plain(spoken) or plain(reply)
@@ -100,6 +102,7 @@ class Turn:
     speech_safe: bool = True
     private: bool = False
     tools: list = field(default_factory=list)
+    directions_ready: bool = False
     response: dict | None = None
     deadline: float = 0
     had_safe_history: bool = True
@@ -128,7 +131,7 @@ class Turn:
         from services.voice_tools import SPEAKABLE, PRIVATE, row_checks_before
         self.tools.append(name)
         if name in ('show_card', 'compose_card', 'open_on_phone'):
-            return  # Echoes the line; an earlier unsafe tool still keeps speech off.
+            return  # Routes get a fixed line; earlier unsafe tools still veto speech.
         if name in PRIVATE or name not in SPEAKABLE or name == 'prepare_voice_approval' \
                 or not row_checks_before(name, args, self.member):
             self.speech_safe = False
@@ -137,6 +140,10 @@ class Turn:
     def tool_result(self, result):
         if not isinstance(result, dict) or result.get('error') or result.get('status') not in ('success', 'ok'):
             self.speech_safe = False
+        elif self.tools and self.tools[-1] == 'open_on_phone':
+            action = result.get('device_action')
+            if isinstance(action, dict) and action.get('kind') == 'route':
+                self.directions_ready = True
         from services.voice_tools import row_checks_after
         # Phone and house speech both check the digest's source rows.
         if self.tools and not row_checks_after(self.tools[-1], result):
@@ -267,10 +274,15 @@ def run(turn, worker):
     if not turn.credential:
         storage.update_phone_message_speech(turn.channel['id'], turn.id, eligible)
     if eligible:
-        speech = spoken_line(reply, spoken=result.get('spoken'),
-                             card=bool(result.get('card')) or any(
-                                 name in ('show_card', 'compose_card', 'open_on_phone') or name.startswith('board_')
-                                 for name in turn.tools))
+        # Route labels can contain a private event's place. Keep that on screen,
+        # even when the model supplies its own spoken version of the answer.
+        if turn.directions_ready:
+            speech = 'Directions are ready on your phone.'
+        else:
+            speech = spoken_line(reply, spoken=result.get('spoken'),
+                                 card=bool(result.get('card')) or any(
+                                     name in ('show_card', 'compose_card', 'open_on_phone') or name.startswith('board_')
+                                     for name in turn.tools))
     elif turn.private:
         speech = PRIVATE_LINE
     elif result.get('error') or result.get('status') != 'success':

@@ -553,7 +553,7 @@ def extract_llm_json(raw_response, *, answer_only=False):
         return isinstance(obj, dict) and any(key in obj for key in ('message', 'tool_calls', 'error'))
 
     def started_answer(text):
-        return bool(re.search(r'\{\s*"(?:message|tool_calls|spoken|error)"\s*:', text))
+        return bool(re.match(r'\s*(?:```(?:json)?\s*)?\{\s*"(?:message|tool_calls|spoken|error)"\s*:', text))
 
     try:
         match = re.search(r'```+(?:json)?\s*\n?([\s\S]*?)\n?\s*```+', raw_response)
@@ -570,13 +570,11 @@ def extract_llm_json(raw_response, *, answer_only=False):
 
         decoder = json.JSONDecoder()
         valid_objs = []
-        found_json = False
         i = 0
         while i < len(raw_response):
             if raw_response[i] in ('{', '['):
                 try:
                     obj, length = decoder.raw_decode(raw_response[i:])
-                    found_json = True
                     if not answer_only or is_answer(obj):
                         valid_objs.append(obj)
                     i += length
@@ -587,7 +585,7 @@ def extract_llm_json(raw_response, *, answer_only=False):
         if valid_objs:
             return valid_objs[-1]
         if answer_only:
-            if started_answer(raw_response) or (not found_json and raw_response.lstrip().startswith(('{', '```json'))):
+            if started_answer(raw_response):
                 raise json.JSONDecodeError('Incomplete JSON answer', raw_response, 0)
             return None
         return json.loads(raw_response.strip())

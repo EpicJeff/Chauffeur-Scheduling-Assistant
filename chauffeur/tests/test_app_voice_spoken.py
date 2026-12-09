@@ -29,6 +29,9 @@ class SpokenLineTests(unittest.TestCase):
         self.assertEqual(voice.spoken_line(reply), 'Your week Tuesday is busy. Friday is quiet.')
         self.assertEqual(voice.spoken_line('+ A quiet day.'), 'A quiet day.')
         self.assertEqual(voice.spoken_line('- First\n- Second\n- Third'), 'First. Second.')
+        self.assertEqual(voice.spoken_line('*   **Tuesday:** soccer at 4\n*   **Thursday:** piano at 5'),
+                         'Tuesday: soccer at 4. Thursday: piano at 5.')
+        self.assertEqual(voice.spoken_line('A stray **star and * mark.'), 'A stray star and mark.')
 
     def test_emphasis_preserves_identifiers_and_empty_spoken_falls_back(self):
         self.assertEqual(voice.spoken_line('Use code ABC_123 for #2.'), 'Use code ABC_123 for #2.')
@@ -115,17 +118,57 @@ class PhoneSpokenTests(unittest.TestCase):
             self.assertEqual(result['speech_safe'], not private)
 
     def test_open_on_phone_card_line_and_prior_private_veto(self):
-        result = self.tool('open_on_phone', {'status': 'success'}, reply='Directions to Test Park is ready.')
+        result = self.tool('open_on_phone', {'status': 'success', 'device_action': {'kind': 'call'}},
+                           reply='Call 5550100 is ready.')
         self.assertTrue(result['speech_safe'])
-        self.assertEqual(result['speech'], 'Directions to Test Park is ready.')
+        self.assertEqual(result['speech'], 'Call 5550100 is ready.')
         turn = self.turn()
         def worker(*args):
             turn.before_tool('read_mail', {})
             turn.tool_result({'status': 'success'})
-            turn.before_tool('open_on_phone', {})
-            turn.tool_result({'status': 'success'})
+            turn.before_tool('open_on_phone', {'kind': 'route', 'target': '34 Test Street'})
+            turn.tool_result({'status': 'success', 'device_action': {'kind': 'route'}})
             return {'status': 'success', 'message': 'Directions are ready.'}
         self.assertEqual(voice.run(turn, worker)['speech'], voice.PRIVATE_LINE)
+
+    def test_open_on_phone_route_does_not_use_model_spoken_location(self):
+        result = self.tool('open_on_phone', {'status': 'success', 'device_action': {'kind': 'route'}},
+                           reply='Directions to 12 Clinic Road is ready.', spoken='Go to 12 Clinic Road.')
+        self.assertTrue(result['speech_safe'])
+        self.assertEqual(result['speech'], 'Directions are ready on your phone.')
+
+    def test_open_on_phone_private_event_route_never_speaks_location(self):
+        storage.set_cached_schedule({'events': [{
+            'id': 'therapy', 'title': 'Therapy session', 'private': True,
+            'sensitivity': 'sensitive', 'location': '12 Clinic Road',
+            'member_ids': ['adult']}]})
+        turn = self.turn('Directions to my therapy session')
+        _, result, _ = self.ask({'tool_calls': [{'name': 'open_on_phone', 'arguments': {
+            'kind': 'route', 'target': 'Therapy session'}}]}, turn)
+        self.assertIn('12 Clinic Road', result['reply'])
+        self.assertTrue(result['speech_safe'])
+        self.assertEqual(result['speech'], 'Directions are ready on your phone.')
+        self.assertNotIn('12 Clinic Road', result['speech'])
+
+    def test_open_on_phone_plain_address_route_uses_fixed_line(self):
+        _, result, _ = self.ask({'tool_calls': [{'name': 'open_on_phone', 'arguments': {
+            'kind': 'route', 'target': '34 Test Street'}}]})
+        self.assertEqual(result['reply'], 'Directions to 34 Test Street is ready.')
+        self.assertTrue(result['speech_safe'])
+        self.assertEqual(result['speech'], 'Directions are ready on your phone.')
+
+    def test_open_on_phone_call_text_and_link_keep_their_lines(self):
+        for kind, target, expected in (
+                ('call', '5550100', 'Call 5550100 is ready.'),
+                ('text', '5550100', 'Text 5550100 is ready.'),
+                ('link', 'https://example.test', 'example.test is ready.')):
+            with self.subTest(kind=kind):
+                storage.chat_messages_table.truncate()
+                _, result, _ = self.ask({'tool_calls': [{'name': 'open_on_phone', 'arguments': {
+                    'kind': kind, 'target': target}}]})
+                self.assertTrue(result['speech_safe'])
+                self.assertEqual(result['reply'], expected)
+                self.assertEqual(result['speech'], expected)
 
     def test_failure_never_reads_message(self):
         for failure in ({'status': 'error'}, {'status': 'refused'}, {'error': 'secret'}, None):

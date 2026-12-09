@@ -163,14 +163,20 @@ def scenario_tolerant_json_extraction():
                            ('Values: [1, 2]', [1, 2])):
         check(llm.extract_llm_json(text) == expected, 'typed extraction unchanged')
     for text in ('Hello there.', 'Use {braces} here.', '{"example":123}',
-                 '```json\n{"example":123}\n```'):
+                 '```json\n{"example":123}\n```',
+                 'I used {"message": ...} format.', '{Kid} has practice'):
         check(llm.extract_llm_json(text, answer_only=True) is None, 'non-answer JSON remains prose')
     check(llm.extract_llm_json(encoded + '\n{"example":123}', answer_only=True) == answer,
           'last unrelated JSON does not discard a phone answer')
     for text in ('{"message":"Unfinished', 'Sure.\n```json\n{"tool_calls":[',
                  'Let me check.\n{"tool_calls":[{"name":"get_days"}]',
-                 '```json\n{"message":"Unfinished\n```'):
+                 '```json\n{"message":"Unfinished\n```',
+                 ' \n```json\n{"tool_calls":[', ' {"spoken":', '{"error":'):
         for phone in (False, True):
+            if phone and text.startswith(('Sure.', 'Let me check.')):
+                check(llm.extract_llm_json(text, answer_only=True) is None,
+                      'prose without a complete answer or leading answer object stays prose')
+                continue
             try:
                 llm.extract_llm_json(text, answer_only=phone)
             except RuntimeError as e:
