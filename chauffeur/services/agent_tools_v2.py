@@ -907,7 +907,8 @@ _message_refs = ContextVar('argyle_message_refs', default=())
 def _post_chat_message(channel: dict, sender: dict, body: str, card: dict = None,
                        context: dict = None, phone_request_id: str = None,
                        phone_speech_safe: bool = None, argyle_pending_question: bool = None,
-                       refs: list = None, device_action: dict = None) -> dict:
+                       refs: list = None, device_action: dict = None,
+                       shown_live_to: str = None) -> dict:
     """Store a chat message and fire the same SSE + push fan-out as the
     /api/channels POST endpoint. main is lazily imported (it is the running
     app module); in tests it is absent and fan-out is skipped silently.
@@ -921,6 +922,8 @@ def _post_chat_message(channel: dict, sender: dict, body: str, card: dict = None
         message['device_action'] = device_action
     if phone_request_id is not None:
         message['phone_request_id'] = phone_request_id
+    if shown_live_to is not None:
+        message['shown_live_to'] = shown_live_to
     if phone_speech_safe is not None:
         message['phone_speech_safe'] = phone_speech_safe
     if argyle_pending_question is not None:

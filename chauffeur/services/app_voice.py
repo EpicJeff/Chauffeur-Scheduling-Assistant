@@ -178,7 +178,8 @@ def run(turn, worker):
         turn.message_id = message['id'] if message else None
     if turn.credential:
         result = {'message': 'Use the PIN control on your screen. Your spoken credential was withheld.'}
-        _post_chat_message(turn.channel, storage.ensure_argyle_member(), result['message'])
+        _post_chat_message(turn.channel, storage.ensure_argyle_member(), result['message'],
+                           shown_live_to=turn.member['id'])
     else:
         token = current.set(turn)
         try:
