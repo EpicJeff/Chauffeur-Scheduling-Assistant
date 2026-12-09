@@ -272,6 +272,50 @@ def test_resolve_item_ref_requires_string_or_integer_not_bool():
             assert 'ref' not in item, rid
 
 
+def test_rich_parts():
+    """Rich parts name a record; the server fills `data` (docs/design/argyle-cards-fit.md)."""
+    card = built_cards.validate({
+        'header': {'title': 'Swim meet'},
+        'parts': [{'type': 'event', 'id': 'ev1', 'leg_id': 'leg-out'},
+                  {'type': 'place', 'event_id': 'ev1'},
+                  {'type': 'dish', 'id': 'dish_7'},
+                  {'type': 'person', 'id': 'm_sam'},
+                  {'type': 'board', 'id': 'b1'}],
+    }, member_ids=FAMILY, now=NOW)
+    assert card['parts'] == [{'type': 'event', 'id': 'ev1', 'leg_id': 'leg-out'},
+                             {'type': 'place', 'event_id': 'ev1'},
+                             {'type': 'dish', 'id': 'dish_7'},
+                             {'type': 'person', 'id': 'm_sam'},
+                             {'type': 'board', 'id': 'b1'}], card['parts']
+    head = {'header': {'title': 'T'}}
+    refused({**head, 'parts': [{'type': 'event', 'id': 'ev1', 'data': {'title': 'x'}}]}, 'takes no data')
+    refused({**head, 'parts': [{'type': 'dish', 'id': 'd1', 'image_url': 'https://x'}]}, 'takes no image_url')
+    refused({**head, 'parts': [{'type': 'place'}]}, "a place part's event_id is not a valid id")
+    refused({**head, 'parts': [{'type': 'event', 'id': '<b>'}]}, 'not a valid id')
+    refused({**head, 'parts': [{'type': 'person', 'id': 'm_stranger'}]}, 'not a family member',
+            member_ids=FAMILY)
+    assert not built_cards.keepable(card)
+
+    saved = dict(built_cards.RICH_RESOLVERS)
+    try:
+        seen = []
+        built_cards.RICH_RESOLVERS.clear()
+        built_cards.RICH_RESOLVERS['event'] = lambda part, viewer: (
+            seen.append((part, viewer)) or {'title': 'Swim meet', 'start': '2026-12-08T17:00'})
+        built_cards.RICH_RESOLVERS['dish'] = lambda part, viewer: 1 / 0
+        built_cards.RICH_RESOLVERS['board'] = lambda part, viewer: 'not a dict'
+        out = built_cards.resolve_rich(card, {'id': 'm_robin'})
+        assert seen == [({'type': 'event', 'id': 'ev1', 'leg_id': 'leg-out'}, {'id': 'm_robin'})], seen
+        assert out['parts'][0]['data'] == {'title': 'Swim meet', 'start': '2026-12-08T17:00'}
+        assert out['parts'][1]['data'] is None, 'no resolver -> None'
+        assert out['parts'][2]['data'] is None, 'a raising resolver -> None'
+        assert out['parts'][4]['data'] is None, 'a non-dict -> None'
+        assert 'data' not in card['parts'][0], 'resolve_rich must not touch its input'
+    finally:
+        built_cards.RICH_RESOLVERS.clear()
+        built_cards.RICH_RESOLVERS.update(saved)
+
+
 if __name__ == '__main__':
     failed = 0
     for name, fn in sorted(globals().items()):

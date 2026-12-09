@@ -42,7 +42,7 @@ class ShowCardTests(unittest.TestCase):
                 'status': 'error', 'message': 'show_card needs a line to say with the card.'})
         result = agent_tools_v2.handle_show_card({**ARGS, 'params': {'date': 'next week'}})
         self.assertEqual(result['status'], 'error')
-        self.assertIn('today, tomorrow or YYYY-MM-DD', result['message'])
+        self.assertIn('today, tomorrow, a weekday or YYYY-MM-DD', result['message'])
 
     def test_handler_refuses_non_dict_args(self):
         self.assertEqual(agent_tools_v2.handle_show_card(None), {

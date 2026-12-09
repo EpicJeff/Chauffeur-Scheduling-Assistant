@@ -25,7 +25,7 @@ sys.path.insert(0, ROOT)
 from services import app_cards  # noqa: E402
 
 EXPECTED = ['next_thing', 'needs_you', 'day', 'plan_day', 'drive',
-            'chores', 'lists', 'tasks', 'projects', 'rewards']
+            'chores', 'lists', 'tasks', 'projects', 'rewards', 'meal']
 
 
 def refused(card, params, needle):
@@ -65,12 +65,29 @@ def test_validate_refusals():
     refused('weather', {}, 'There is no weather card')
     refused('', {}, 'There is no unnamed card')
     refused('day', {'when': 'today'}, 'takes no when')
-    refused('day', {'date': 'next week'}, 'today, tomorrow or YYYY-MM-DD')
+    refused('day', {'date': 'next week'}, 'today, tomorrow, a weekday or YYYY-MM-DD')
+    refused('meal', {'date': 'thursdays'}, 'today, tomorrow, a weekday or YYYY-MM-DD')
     refused('chores', {'segment': 'all'}, 'mine, available, check')
     refused('drive', {}, 'needs its event_id')
     refused('drive', {'event_id': 'ev_1', 'leg_id': '<script>'}, 'not a valid id')
     refused('lists', {'list_id': '<script>'}, 'not a valid id')
     refused('day', ['today'], 'must be an object')
+
+
+def test_weekday_dates():
+    from datetime import date
+    tue = date(2026, 12, 8)  # a Tuesday
+    assert app_cards.weekday_date('Thursday', tue) == '2026-12-10'
+    assert app_cards.weekday_date('tuesday', tue) == '2026-12-08', 'today counts'
+    assert app_cards.weekday_date('monday', tue) == '2026-12-14'
+    assert app_cards.weekday_date('someday', tue) is None
+    assert app_cards.validate('day', {'date': 'Thursday'}, today=tue) == ('day', {'date': '2026-12-10'})
+    assert app_cards.validate('plan_day', {'date': 'friday'}, today=tue) == ('plan_day', {'date': '2026-12-11'})
+    assert app_cards.validate('meal', {}, today=tue) == ('meal', {'date': 'today'})
+    assert app_cards.validate('meal', {'date': 'sunday'}, today=tue) == ('meal', {'date': '2026-12-13'})
+    assert app_cards.message_card('meal', {'date': 'tomorrow'}) == {
+        'kind': 'app_card', 'card': 'meal', 'params': {'date': 'tomorrow'}, 'title': 'Dinner'}
+    assert 'meal: Dinner' in app_cards.tool_description()
 
 
 def test_message_card():

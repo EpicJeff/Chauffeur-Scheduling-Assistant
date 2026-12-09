@@ -14,14 +14,17 @@ moving the builder's own node in. The two id lists are pinned equal by
 tests/test_app_cards.py.
 
 Parameter types:
-  date  'today', 'tomorrow' or YYYY-MM-DD; stored as given (the phone resolves
-        the relative words against its own clock, which is the clock the person
-        is looking at). Defaults to 'today'.
+  date  'today', 'tomorrow', a weekday name or YYYY-MM-DD. today and tomorrow
+        are stored as words (the phone resolves them against its own clock,
+        which is the clock the person is looking at); a weekday name is the
+        next such day, today counting, resolved here to YYYY-MM-DD.
+        Defaults to 'today'.
   enum  one of `values`; defaults to the first.
   id    a short opaque id (letters, digits, '_', '-', ':', '.'), at most 120
         characters; optional unless `required`.
 """
 import re
+from datetime import datetime, timedelta
 
 CATALOG = {
     'next_thing': {'title': 'Next thing', 'params': {}},
@@ -36,15 +39,28 @@ CATALOG = {
     'tasks': {'title': 'Household tasks', 'params': {}},
     'projects': {'title': 'Projects', 'params': {}},
     'rewards': {'title': 'Rewards', 'params': {}},
+    'meal': {'title': 'Dinner', 'params': {'date': {'type': 'date'}}},
 }
 
 CARD_IDS = list(CATALOG)
 
 _DATE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 _ID = re.compile(r'^[A-Za-z0-9_.:\-]{1,120}$')
+WEEKDAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')
 
 
-def _clean_value(card_id, name, spec, raw):
+def weekday_date(name, today=None):
+    """The next date falling on weekday `name` (today counts), as YYYY-MM-DD,
+    or None when `name` is not a weekday. `today` defaults to the local date."""
+    name = str(name or '').strip().lower()
+    if name not in WEEKDAYS:
+        return None
+    today = today or datetime.now().astimezone().date()
+    ahead = (WEEKDAYS.index(name) - today.weekday()) % 7
+    return (today + timedelta(days=ahead)).isoformat()
+
+
+def _clean_value(card_id, name, spec, raw, today=None):
     kind = spec['type']
     if kind == 'date':
         if raw in (None, ''):
@@ -52,7 +68,11 @@ def _clean_value(card_id, name, spec, raw):
         value = str(raw).strip().lower()
         if value in ('today', 'tomorrow') or _DATE.match(value):
             return value
-        raise ValueError(f"The {card_id} card needs a date as today, tomorrow or YYYY-MM-DD, not {raw!r}.")
+        weekday = weekday_date(value, today)
+        if weekday:
+            return weekday
+        raise ValueError(f"The {card_id} card needs a date as today, tomorrow, a weekday or YYYY-MM-DD, "
+                         f"not {raw!r}.")
     if kind == 'enum':
         if raw in (None, ''):
             return spec['values'][0]
@@ -72,7 +92,7 @@ def _clean_value(card_id, name, spec, raw):
     raise ValueError(f"Unknown parameter type {kind!r}.")
 
 
-def validate(card_id, params=None):
+def validate(card_id, params=None, today=None):
     """Return `(card_id, clean_params)` or raise ValueError with a plain
     sentence the model can read and correct. Unknown parameters are refused
     rather than dropped, so a misspelt one is noticed."""
@@ -90,15 +110,15 @@ def validate(card_id, params=None):
         raise ValueError(f"The {card_id} card takes no {', '.join(extra)}; {accepted}.")
     clean = {}
     for name, spec in meta['params'].items():
-        value = _clean_value(card_id, name, spec, params.get(name))
+        value = _clean_value(card_id, name, spec, params.get(name), today)
         if value is not None:
             clean[name] = value
     return card_id, clean
 
 
-def message_card(card_id, params=None):
+def message_card(card_id, params=None, today=None):
     """The card payload for an Argyle reply message (validated)."""
-    card_id, clean = validate(card_id, params)
+    card_id, clean = validate(card_id, params, today)
     return {'kind': 'app_card', 'card': card_id, 'params': clean,
             'title': CATALOG[card_id]['title']}
 

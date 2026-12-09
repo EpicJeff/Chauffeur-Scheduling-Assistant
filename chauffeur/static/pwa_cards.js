@@ -5,7 +5,11 @@
 
 // The catalog ids. Pinned equal to services/app_cards.py CARD_IDS.
 const PWA_CARD_IDS = ['next_thing', 'needs_you', 'day', 'plan_day', 'drive',
-    'chores', 'lists', 'tasks', 'projects', 'rewards'];
+    'chores', 'lists', 'tasks', 'projects', 'rewards', 'meal'];
+
+// Cards whose `date` parameter an instant question may set.
+const PWA_DATED_CARDS = ['day', 'plan_day', 'meal'];
+const PWA_WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 
 // Need kinds that mean "waiting on you" for the greeting.
 const PWA_GREETING_YES_KINDS = ['request', 'review', 'proposal', 'needs_driver', 'status'];
@@ -31,6 +35,9 @@ const PWA_CARD_PHRASES = {
     'groceries': ['lists'], 'grocery list': ['lists'],
     'tasks': ['tasks'], 'household tasks': ['tasks'], 'to dos': ['tasks'], 'todos': ['tasks'],
     'projects': ['projects'], 'rewards': ['rewards'], 'points': ['rewards'],
+    'dinner': ['meal'], "what's for dinner": ['meal'], 'whats for dinner': ['meal'],
+    'for dinner': ['meal'], 'meal': ['meal'], 'dinner tonight': ['meal'],
+    'meals': ['meal'], 'menu': ['meal'],
 };
 
 const PWA_CARD_LEADING_FILLERS = ['show me ', 'show ', 'open ', 'can i see ', 'let me see ',
@@ -59,21 +66,42 @@ function pwaCardNormalise(text) {
     return s;
 }
 
+// The next date falling on weekday `name` (today counts) as YYYY-MM-DD on the
+// phone's clock, or null when `name` is not a weekday. Mirrors
+// services/app_cards.py weekday_date.
+function pwaCardWeekday(name, now) {
+    const index = PWA_WEEKDAYS.indexOf(String(name || '').toLowerCase());
+    if (index < 0) return null;
+    const d = new Date(now == null ? Date.now() : now);
+    d.setHours(12, 0, 0, 0);
+    d.setDate(d.getDate() + (index - d.getDay() + 7) % 7);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')
+        + '-' + String(d.getDate()).padStart(2, '0');
+}
+
 // -> {card, params} for an instant question, or null (ask Argyle).
-function pwaCardMatch(text) {
+// A trailing today, tomorrow or weekday ("schedule for thursday", "drives on
+// friday", "dinner tomorrow") dates a dated card; a weekday is resolved
+// against `now` (default: the phone's clock). A bare weekday is that day.
+function pwaCardMatch(text, now) {
     let s = pwaCardNormalise(text);
     if (!s) return null;
     let date = null;
-    const tail = / (today|tomorrow)$/.exec(s);
+    if (PWA_WEEKDAYS.includes(s)) {
+        date = s;
+        s = 'day';
+    }
+    const tail = new RegExp(' (today|tomorrow|' + PWA_WEEKDAYS.join('|') + ')$').exec(s);
     if (tail && !PWA_CARD_PHRASES[s]) {
         date = tail[1];
-        s = s.slice(0, -tail[0].length).trim();
+        s = s.slice(0, -tail[0].length).trim().replace(/ (on|for)$/, '');
     }
+    if (date && PWA_WEEKDAYS.includes(date)) date = pwaCardWeekday(date, now);
     const hit = PWA_CARD_PHRASES[s];
     if (!hit) return null;
     const [card, fixedDate, segment] = hit;
     const params = {};
-    if (card === 'day' || card === 'plan_day') params.date = date || fixedDate || 'today';
+    if (PWA_DATED_CARDS.includes(card)) params.date = date || fixedDate || 'today';
     else if (date && date !== 'today') return null;  // "chores tomorrow" is a question for Argyle
     if (card === 'chores') params.segment = segment || 'mine';
     return {card, params};
@@ -142,7 +170,7 @@ function pwaGreetingCandidates(inputs, now) {
 const PWA_CARD_PARAMS = {
     next_thing: [], needs_you: [], day: ['date'], plan_day: ['date'],
     drive: ['event_id', 'leg_id'], chores: ['segment'], lists: ['list_id'],
-    tasks: [], projects: [], rewards: [],
+    tasks: [], projects: [], rewards: [], meal: ['date'],
 };
 
 // A notification's card link (services/card_talk.py deep_link):
@@ -169,19 +197,31 @@ function pwaRecentPush(list, entry, max = 6) {
 }
 
 // --- page side -------------------------------------------------------------
-// PwaCards.register(id, {mount(el, params) -> restore()}) is filled in by the
-// Argyle home build (one entry per PWA_CARD_IDS id). mount moves the
-// builder's own node into `el` and returns the function that puts it back;
-// it returns null when the card has nothing to show (the caller then shows
-// a bubble). Never clone a builder's node.
+// PwaCards.register(id, {mount(el, params) -> restore(), summary?(el, params)
+// -> restore()}) is filled in by the Argyle home build (one entry per
+// PWA_CARD_IDS id). mount moves the builder's own node into `el` and returns
+// the function that puts it back; it returns null when the card has nothing
+// to show (the caller then shows a bubble). Never clone a builder's node.
+//
+// summary (docs/design/argyle-cards-fit.md) is the compact view Argyle home
+// shows in its card host: it BUILDS a small node of its own that leads with
+// the answer (from now, most urgent first, no tabs, actions visible), from the
+// same data and row builders as the full surface, and returns the function
+// that removes it; null means "no compact view", and the caller mounts the
+// full surface at natural height instead. "Show all" always uses mount.
 var PwaCards = (typeof window !== 'undefined') ? (window.PwaCards = window.PwaCards || (function () {
     const registry = {};
     return {
         register(id, entry) { registry[id] = entry; },
         has(id) { return !!registry[id]; },
+        hasSummary(id) { return !!(registry[id] && typeof registry[id].summary === 'function'); },
         mount(id, el, params) {
             const entry = registry[id];
             return entry ? entry.mount(el, params || {}) : null;
+        },
+        summary(id, el, params) {
+            const entry = registry[id];
+            return entry && typeof entry.summary === 'function' ? entry.summary(el, params || {}) : null;
         },
         ids() { return Object.keys(registry); },
     };
