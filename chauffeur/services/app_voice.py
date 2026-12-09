@@ -105,7 +105,7 @@ class Turn:
     directions_ready: bool = False
     response: dict | None = None
     deadline: float = 0
-    had_safe_history: bool = True
+    had_safe_history: bool = False
     message_id: str | None = None
 
     def check(self):
@@ -165,10 +165,9 @@ class Turn:
                 ask_safe = own_safe
                 safe.append(own_safe)
             else:
-                # Older replies may lack their own flag. The ask is the
-                # authority, while an explicit private reply still vetoes it.
-                safe.append(bool(ask_safe and row.get('phone_speech_safe') is not False
-                                 and not row.get('edited_ts')))
+                # Proactive Argyle posts do not inherit a preceding ask's
+                # safety: both the reply and its ask must be flagged safe.
+                safe.append(bool(ask_safe and own_safe))
         self.had_safe_history = all(safe[-5:])
         if pending:
             used = rows[-2:]
@@ -180,9 +179,6 @@ class Turn:
         return [row for row, shared in zip(rows, safe) if shared]
 
     def audible(self, result):
-        if not self.tools and not self.had_safe_history:
-            self.private = True
-            self.speech_safe = False
         return self.speech_safe and not self.private and (bool(self.tools) or self.had_safe_history) \
             and not result.get('error') and result.get('status') == 'success'
 
@@ -253,7 +249,6 @@ def run(turn, worker):
         # resume a pending DM clarification, withholding speech if its context
         # was typed or private. Independent shared queries remain audible.
         turn.speech_safe = not turn.credential and not triage.get_focus('channel:' + turn.channel['id'])
-        turn.private = not turn.speech_safe and not turn.credential
         message = None
         if not turn.credential:
             message = _post_chat_message(turn.channel, turn.member, turn.transcript, context=turn.context,
@@ -270,6 +265,9 @@ def run(turn, worker):
         finally:
             current.reset(token)
     reply = result.get('message') or 'I could not finish that request. Try again or use text.'
+    if not turn.tools and not turn.had_safe_history and not turn.credential:
+        turn.private = True
+        turn.speech_safe = False
     eligible = turn.audible(result)
     if not turn.credential:
         storage.update_phone_message_speech(turn.channel['id'], turn.id, eligible)

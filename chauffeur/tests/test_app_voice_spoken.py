@@ -7,7 +7,7 @@ from unittest.mock import patch
 from harness import check  # noqa: F401 -- TEMP storage, before importing main
 import main
 from services import app_voice as voice, agent_router, storage
-from services import model_pools, agent_tools_v2
+from services import model_pools, agent_tools_v2, voice_private
 from services.agent_tools_v2 import _post_chat_message
 
 
@@ -223,12 +223,39 @@ class PhoneSpokenTests(unittest.TestCase):
         self.assertNotEqual(result['speech'], voice.FAILED_LINE)
 
     def test_fresh_and_safe_no_tool_history(self):
-        turn, result, _ = self.ask({'message': 'Hello there.'})
+        turn = self.turn('Hello')
+        self.assertFalse(turn.had_safe_history)
+        with patch.object(turn, 'history', wraps=turn.history) as history:
+            _, result, _ = self.ask({'message': 'Hello there.'}, turn)
+        history.assert_called_once_with([], pending=False)
+        self.assertTrue(turn.had_safe_history)
         self.assertTrue(result['speech_safe'])
         self.assertEqual(result['speech'], 'Hello there.')
         _, result, model = self.ask({'message': 'A quiet week.'})
         self.assertEqual(result['speech'], 'A quiet week.')
         self.assertIn('Hello there.', model.call_args.args[0])
+
+    def test_no_tool_worker_without_history_fails_closed(self):
+        result = voice.run(self.turn(), lambda *args: {'status': 'success', 'message': 'Unchecked context.'})
+        self.assertEqual(result['speech'], voice.PRIVATE_LINE)
+        self.assertFalse(result['speech_safe'])
+
+    def test_audible_does_not_change_turn_policy(self):
+        turn = self.turn()
+        turn.had_safe_history = False
+        for _ in range(2):
+            self.assertFalse(turn.audible({'status': 'success'}))
+            self.assertTrue(turn.speech_safe)
+            self.assertFalse(turn.private)
+
+    def test_focus_only_uses_neutral_screen_line(self):
+        turn = self.turn('What is the weather?')
+        with patch('services.triage.get_focus', return_value={
+                'kind': 'project', 'id': 'project-test', 'title': 'A project'}):
+            _, result, _ = self.ask({'message': 'It is sunny.'}, turn)
+        self.assertEqual(result['speech'], "That's on your screen.")
+        self.assertFalse(result['speech_safe'])
+        self.assertFalse(turn.private)
 
     def test_typed_private_and_orphan_assistant_history(self):
         for sender, flags in ((self.member, {}), (self.member, {'phone_speech_safe': False}),
@@ -256,19 +283,31 @@ class PhoneSpokenTests(unittest.TestCase):
         self.assertIn('Private ask', model.call_args.args[0])
         self.assertEqual(result['speech'], voice.PRIVATE_LINE)
 
-    def test_safe_ask_carries_older_unflagged_assistant_reply(self):
+    def test_safe_ask_does_not_carry_unflagged_assistant_reply(self):
         turn = self.turn()
         _post_chat_message(turn.channel, self.member, 'An earlier spoken ask', phone_speech_safe=True)
         _post_chat_message(turn.channel, storage.ensure_argyle_member(), 'An older safe answer.')
         _, result, model = self.ask({'message': 'A quiet week.'}, turn)
-        self.assertEqual(result['speech'], 'A quiet week.')
-        self.assertIn('An older safe answer.', model.call_args.args[0])
+        self.assertEqual(result['speech'], voice.PRIVATE_LINE)
+        self.assertFalse(result['speech_safe'])
+        self.assertNotIn('An older safe answer.', model.call_args.args[0])
+
+    def test_private_satellite_post_vetoes_context_only_followup(self):
+        _, hello, _ = self.ask({'message': 'Hello there.'}, self.turn('Hello'))
+        self.assertTrue(hello['speech_safe'])
+        private_text = 'PRIVATE therapy at 12 Clinic Road'
+        self.assertTrue(voice_private.post_reply_to_chat('adult', private_text, None))
+        _, result, model = self.ask({'message': private_text}, self.turn('Read that again'))
+        self.assertEqual(result['speech'], voice.PRIVATE_LINE)
+        self.assertFalse(result['speech_safe'])
+        self.assertNotIn(private_text, model.call_args.args[0])
 
     def test_safe_pending_pair_does_not_use_older_typed_history(self):
         turn = self.turn()
         _post_chat_message(turn.channel, self.member, 'Older typed context')
         _post_chat_message(turn.channel, self.member, 'A spoken ask', phone_speech_safe=True)
-        _post_chat_message(turn.channel, storage.ensure_argyle_member(), 'Which day?', argyle_pending_question=True)
+        _post_chat_message(turn.channel, storage.ensure_argyle_member(), 'Which day?',
+                           argyle_pending_question=True, phone_speech_safe=True)
         _, result, model = self.ask({'message': 'A quiet Tuesday.'}, turn)
         self.assertEqual(result['speech'], 'A quiet Tuesday.')
         self.assertNotIn('Older typed context', model.call_args.args[0])

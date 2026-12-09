@@ -163,6 +163,8 @@ def _phone_answer(response):
     text = response if isinstance(response, str) else envelope.get('message') or envelope.get('text')
     if not isinstance(text, str):
         return envelope
+    # A started but broken JSON answer raised here, outside the pool's sibling
+    # rotation, becomes FAILED_LINE through _run_argyle_mention's error handler.
     parsed = extract_llm_json(text, answer_only=True)
     if parsed is not None:
         return {**envelope, **parsed}
