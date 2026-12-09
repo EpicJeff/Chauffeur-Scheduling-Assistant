@@ -207,8 +207,23 @@ function pwaNeedsYou(inputs, now, opts = {}) {
         add('proposal:all', 'proposal', '📥', `${proposals.length} proposed ${proposals.length === 1 ? 'event' : 'events'}`, source ? `from ${source}` : '',
             starts[0], 3, {view:'family', anchor:'proposals-container'});
     }
+    for (const situation of list(inputs.missionAsks)) {
+        if (situation.kind !== 'mission' || situation.group !== 'now') continue;
+        const ask = situation.state === 'waiting_user'
+            && ['parent', 'adult'].includes(inputs.role) && situation.mission_ask;
+        if (ask && list(ask.options).length) {
+            // A plan's title already names the goal; say its size instead.
+            const stages = ask.ask === 'plan' ? list(ask.stages).length : 0;
+            add(`mission_ask:${situation.id}:${ask.ask_id}`, 'mission_ask', '🎯',
+                ask.ask === 'plan' ? (ask.goal ? `Approve the plan for ${ask.goal}` : 'Approve the plan') : ask.question || 'Argyle has a question',
+                ask.ask === 'plan' ? (stages ? `${stages} ${stages === 1 ? 'stage' : 'stages'}, ready to start` : 'Ready to start')
+                    : String(ask.goal || '').slice(0, 120), situation.due_at, 1,
+                {fn:'phoneOpenRecord', args:['mission', situation.id]});
+            cards[cards.length - 1].missionAsk = ask;
+        }
+    }
     for (const situation of list(inputs.situations)) {
-        if (situation.group !== 'now') continue;
+        if (situation.kind === 'mission' || situation.group !== 'now') continue;
         add(`situation:${situation.kind}:${situation.id}`, 'situation', situation.icon || PWA_NEED_ICONS[situation.kind] || '✨',
             situation.title, situation.next_move || '', situation.due_at, 2, {view:'family', anchor:'mind-container'});
     }
@@ -225,6 +240,63 @@ function pwaNeedsYou(inputs, now, opts = {}) {
         if (a.deadline && b.deadline) return a.deadline - b.deadline || a.rank - b.rank || a.title.localeCompare(b.title);
         return Number(!!b.deadline) - Number(!!a.deadline) || a.rank - b.rank || a.title.localeCompare(b.title);
     });
+}
+
+// Both the brief and Argyle's compact/full Needs-you card borrow these rows.
+function pwaNeedRowHtml(card, i) {
+    const copy = `<span class="pwa-need-icon">${mfEscape(card.icon)}</span><span class="pwa-need-copy"><span class="pwa-need-title">${mfEscape(card.title)}</span>
+        <span class="pwa-need-why">${mfEscape(card.why)}</span></span>`;
+    if (card.kind !== 'mission_ask') return `<button type="button" class="pwa-need" onclick="pwaOpenNeed(window.pwaNeedCards[${i}])">
+        ${copy}<span class="pwa-need-chevron" aria-hidden="true">›</span></button>`;
+    const option = pwaMissionPrimary(card);
+    const label = !option || option.verb === 'answer' ? 'Answer' : option.label;
+    return `<div class="pwa-need pwa-need-mission"><button type="button" class="pwa-need-open" onclick="pwaOpenNeed(window.pwaNeedCards[${i}])">${copy}</button>
+        <div class="pwa-need-actions"><button type="button" class="pwa-need-action" data-mission-primary onclick="pwaMissionAskAct(window.pwaNeedCards[${i}], this)">${mfEscape(label)}</button>
+        <button type="button" class="pwa-need-change" onclick="pwaOpenNeed(window.pwaNeedCards[${i}])">Change</button></div>
+        <span class="pwa-need-error" role="status" hidden></span></div>`;
+}
+
+function pwaMissionPrimary(card) {
+    return (card.missionAsk?.options || []).find(o => o.verb === 'run_stage'
+        ? ['approve', 'resume'].includes(o.payload?.decision)
+        : ['approve_plan', 'release', 'submit', 'verify'].includes(o.verb) && o.payload?.decision === 'approve');
+}
+
+async function pwaMissionAskAct(card, button) {
+    if (!card || button.disabled) return;
+    const option = pwaMissionPrimary(card);
+    if (!option || option.verb === 'answer') { pwaOpenNeed(card); return; }
+    const owner = selectedMemberId;
+    const error = button.closest('.pwa-need').querySelector('[role="status"]');
+    button.disabled = true; error.hidden = true;
+    try {
+        const res = await fetch(`${apiBase}api/situations/mission/${encodeURIComponent(card.missionAsk.mission_id)}/act`, {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({verb:option.verb, option_id:option.id, payload:{}, member_id:owner})});
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.status !== 'success') throw new Error(data.message || data.detail || 'That did not work.');
+        if (owner !== selectedMemberId) return;
+        // The action succeeded; a stale feed can recover on the next brief load.
+        try { await pwaRefreshMissionNeeds(owner); } catch (_) {}
+    } catch (e) {
+        if (owner !== selectedMemberId) return;
+        error.textContent = e.message || 'Could not reach Argyle.'; error.hidden = false;
+    } finally { button.disabled = false; }
+}
+
+async function pwaRefreshMissionNeeds(owner = selectedMemberId) {
+    const res = await fetch(`${apiBase}api/situations?kinds=finding,insight,mission`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Could not refresh Needs you.');
+    if (owner !== selectedMemberId) return;
+    const situations = Array.isArray(data.situations) ? data.situations : [];
+    mindSituations = situations.filter(s => ['finding', 'insight'].includes(s.kind));
+    mindMissionAsks = situations.filter(s => s.kind === 'mission' && s.mission_ask);
+    renderMind();
+    applyViewVisibility();
+    if (typeof pwaBriefCache !== 'undefined' && pwaBriefCache?.member === selectedMemberId
+        && !pwaBriefLoadingDate && currentView === 'myday') pwaPaintBrief(pwaBriefCache);
+    window.PwaHome?.onBriefUpdated?.();
 }
 
 function pwaConflictOf(diagnosticsForEvent) {
@@ -244,6 +316,7 @@ function pwaNeedsYouInputs(brief = document.querySelector('#myday-content .pwa-b
     const redemptions = list(typeof redemptionsData !== 'undefined' ? redemptionsData : null);
     const rewards = list(typeof rewardsData !== 'undefined' ? rewardsData : null);
     const situations = list(typeof mindSituations !== 'undefined' ? mindSituations : null);
+    const missionAsks = list(typeof mindMissionAsks !== 'undefined' ? mindMissionAsks : null);
     const threads = list(typeof houseThreads !== 'undefined' ? houseThreads : null);
     const unassigned = list(schedule.true_unassigned || schedule.unassigned).map(event =>
         typeof event === 'object' ? event : list(schedule.events).find(e => e.id === event)).filter(Boolean);
@@ -288,6 +361,7 @@ function pwaNeedsYouInputs(brief = document.querySelector('#myday-content .pwa-b
         threads:threads.filter(s => s.kind === 'thread' && s.group === 'now').map(s => ({...s,
             next_move:s.next_move || (s.next_step && (s.next_step.title || s.next_step.label)) || s.status_note || '',
             due_at:s.due_at == null ? s.due : s.due_at})),
+        missionAsks:missionAsks.map(s => ({...s, due_at:s.due_at == null ? s.due : s.due_at})),
         situations:situations.filter(s => s.group === 'now').map(s => ({...s,
             next_move:s.next_move || (s.next_step && (s.next_step.title || s.next_step.label)) || s.status_note || '',
             due_at:s.due_at == null ? s.due : s.due_at})),
@@ -557,9 +631,7 @@ function pwaPaintBriefContent(cache, full = false, savedScrollTop, timelineBuilt
     }
     if (window.pwaNeedCards.length) {
         section.insertAdjacentHTML('beforebegin', `<section class="pwa-brief-needs"><h3>Needs you <span class="pwa-count">${window.pwaNeedCards.length}</span></h3>
-            ${window.pwaNeedCards.map((card, i) => `<button type="button" class="pwa-need" onclick="pwaOpenNeed(window.pwaNeedCards[${i}])">
-                <span class="pwa-need-icon">${mfEscape(card.icon)}</span><span class="pwa-need-copy"><span class="pwa-need-title">${mfEscape(card.title)}</span>
-                <span class="pwa-need-why">${mfEscape(card.why)}</span></span><span class="pwa-need-chevron" aria-hidden="true">›</span></button>`).join('')}
+            ${window.pwaNeedCards.map(pwaNeedRowHtml).join('')}
             ${kidCan('can_request') ? '<button type="button" class="pwa-brief-ask" onclick="askForSomething()">🙋 Ask for something…</button>' : ''}</section>`);
     }
     if (full) wrap.replaceChildren(brief);

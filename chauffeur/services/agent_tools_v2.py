@@ -8152,7 +8152,8 @@ class ShowCardTool(BaseModel):
                '(pass weekday names as said, e.g. {date: "thursday"}); '
                "who's driving / drives -> plan_day; chores -> chores; dinner / meals / "
                "what's for dinner -> meal; shopping / groceries -> lists; household tasks -> tasks; "
-               "projects -> projects. Use a text answer only when no card fits. Cards:\n"
+               "projects -> projects (pass the project_id/board_id you just started or read; "
+               "without ids this shows the projects list). Use a text answer only when no card fits. Cards:\n"
                + app_cards.tool_description())
     card: str = Field(..., json_schema_extra={'enum': app_cards.CARD_IDS})
     params: dict = Field(default_factory=dict)
@@ -10270,17 +10271,73 @@ def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
     return result
 
 
-def handle_show_card(args: dict, actor=None) -> dict:
+def handle_show_card(args: dict, actor=None, executed_results=None, focus_key=None) -> dict:
     args = args if isinstance(args, dict) else {}
     line = args.get('line')
     if not isinstance(line, str) or not line.strip():
         return {'status': 'error', 'message': 'show_card needs a line to say with the card.'}
     try:
         card = app_cards.message_card(args.get('card'), args.get('params'))
+        if card['card'] == 'projects':
+            _check_project_card(card['params'], actor, executed_results, focus_key)
         _attach_card_offer(card, args, actor)
     except ValueError as exc:
         return {'status': 'error', 'message': str(exc)}
     return {'status': 'success', 'message': line.strip(), 'card': card}
+
+
+def _check_project_card(params, actor, executed_results, focus_key):
+    """Accept only visible records supplied by this turn's project/board tools.
+
+    Read results (including project rows) are evidence, not tool arguments or
+    model-authored show/compose cards. Recheck current access before showing.
+    """
+    from services import boards, storage, subjects
+    from services.claim_check import WORK_TOOLS, succeeded
+    project_id, board_id = params.get('project_id'), params.get('board_id')
+    if not project_id and not board_id:
+        return
+    seen_projects, seen_boards = set(), set()
+
+    def collect(value):
+        if isinstance(value, list):
+            for item in value:
+                collect(item)
+        elif isinstance(value, dict):
+            if isinstance(value.get('project_id'), str):
+                seen_projects.add(value['project_id'])
+            if isinstance(value.get('board_id'), str):
+                seen_boards.add(value['board_id'])
+            if value.get('kind') == 'board' and isinstance(value.get('id'), str):
+                seen_boards.add(value['id'])
+            if value.get('kind') == 'project' and isinstance(value.get('id'), str):
+                seen_projects.add(value['id'])
+            for key, item in value.items():
+                if key == 'project' and isinstance(item, dict) and isinstance(item.get('id'), str):
+                    seen_projects.add(item['id'])
+                elif key == 'projects' and isinstance(item, list):
+                    seen_projects.update(p['id'] for p in item if isinstance(p, dict) and isinstance(p.get('id'), str))
+                collect(item)
+
+    for signature, result in (executed_results or {}).items():
+        name = signature.split(':', 1)[0]
+        if (name in WORK_TOOLS | {'get_project', 'list_projects', 'board_view', 'find_in_chauffeur'}
+                and succeeded(name, result)):
+            collect(result)
+    if (project_id and project_id not in seen_projects) or (board_id and board_id not in seen_boards):
+        raise ValueError('Read or start that project/board with a tool this turn before showing it.')
+    board = boards.get(board_id) if board_id else None
+    if board_id:
+        humans = subjects.channel_humans(focus_key)
+        if not boards.can_see(board, actor) or (humans is not None and not all(boards.can_see(board, m) for m in humans)):
+            raise ValueError('That board is not available to this viewer.')
+        if project_id and board['project_id'] != project_id:
+            raise ValueError('That board does not belong to that project.')
+        project_id = board['project_id']
+    if not _project_readable(storage.get_project(project_id), actor, focus_key):
+        raise ValueError('That project is not available to this viewer.')
+    # A board-only request still needs its project for the phone's scoped route.
+    params['project_id'] = project_id
 
 
 def handle_compose_card(args: dict, actor=None) -> dict:

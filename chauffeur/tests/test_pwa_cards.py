@@ -82,7 +82,7 @@ out.cap = cap.map(e => e.key);
 out.q = {};
 for (const s of ['?card=drive&card_event_id=ev1&card_leg_id=l%3A2', '?view=chores&card=chores&card_segment=check',
                  '?card=weather', '?view=family', '', '?card=lists&card_list_id=%3Cscript%3E&card_x=1',
-                 'card=day&card_date=tomorrow']) out.q[s] = pwaCardFromQuery(s);
+                 'card=day&card_date=tomorrow', '?card=projects&card_project_id=p1&card_board_id=b1']) out.q[s] = pwaCardFromQuery(s);
 console.log(JSON.stringify(out));
 """
 
@@ -102,6 +102,8 @@ def main():
         return 0
     eq('no document', out['doc'], False)
     eq('no window', out['win'], False)
+    eq('projects ids', out['q']['?card=projects&card_project_id=p1&card_board_id=b1'],
+       {'card': 'projects', 'params': {'project_id': 'p1', 'board_id': 'b1'}})
     m = out['match']
     day = lambda d: {'card': 'day', 'params': {'date': d}}  # noqa: E731
     plan = lambda d: {'card': 'plan_day', 'params': {'date': d}}  # noqa: E731

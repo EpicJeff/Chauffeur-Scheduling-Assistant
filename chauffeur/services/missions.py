@@ -430,10 +430,11 @@ def _post(dm, argyle, body, card=None):
     return _post_chat_message(dm, argyle, body, card=card, refs=refs)
 
 
-def ask_card(mission: dict) -> dict | None:
+def ask_card(mission: dict, *, row: dict | None = None) -> dict | None:
     """Draw the current ask with the mission's own situation options."""
     from services import situations
-    row = situations.load('mission', mission['id'])
+    # A viewer projection can supply the exact snapshot it authorised.
+    row = row if row is not None else situations.load('mission', mission['id'])
     if not row or not (row.get('status') in ATTENTION or verify_open(row)):
         return None
     opts = [o for o in situations._options_mission(row)
@@ -2019,7 +2020,7 @@ def _apply_planner_action(mission, res, settings, action, stage_id):
                 if plan: plan['state'] = 'done'
                 _close(mid, 'done', finish_delivery=True, summary=(res.get('summary') or '').strip(), **({'plan': plan} if plan else {}))
                 return _finish_tail(mission, res)
-            board = existing or boards.create(fields)
+            board = existing or boards.create(fields, search_finished=True)
             summary_board = {**board, 'options': board['options'] + fields['options']} if existing else board
             res = {**res, 'summary': boards.drop_wrong_counts((res.get('summary') or '').strip(), summary_board,
                 allowed={len(fields['options'])} if existing else None)}

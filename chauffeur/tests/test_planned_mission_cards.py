@@ -105,7 +105,7 @@ def scenario_p3_the_subject_page_shows_where_the_plan_is():
 
 def _chunk():
     src = open(os.path.join(ROOT, 'templates', 'app.html'), encoding='utf-8').read()
-    start = src.index('function renderCard(card)')
+    start = src.index('function renderCard(card')
     return src[start:src.index('async function answerAsk(', start)]
 
 

@@ -2720,6 +2720,63 @@ def argyle_phone_action_demo(today=None):
 
 
 
+def seed_argyle_project_card():
+    """The named project/board card uses the existing invented board seed."""
+    return {'card': 'projects', 'params': seed_board()}
+
+
+def seed_argyle_waiting(shot):
+    """Invented waiting/finished state, only in the isolated capture database."""
+    import os
+    import time
+    from pathlib import Path
+    from services import boards, projects, situations, storage
+    root = Path(os.environ.get('CHAUFFEUR_DATA_DIR', '')).resolve()
+    if (not root.name.startswith('chauffeur_demo_') or not root.is_dir()
+            or not Path(storage.DB_PATH).resolve().is_relative_to(root)):
+        raise RuntimeError('waiting-card seed requires isolated demo storage')
+    if shot not in ('argyle-home-mission-ask', 'argyle-home-board-ready'):
+        raise ValueError('Unknown waiting shot')
+    actor = storage.get_member('avery')
+    if not actor:
+        raise RuntimeError('waiting-card seed needs the demo household')
+    created = projects.create({'title': 'Demo dinner out', 'goal': 'Demo dinner out',
+        'done_when': 'Pick a demo restaurant', 'owner_member_id': actor['id'], 'audience': 'household'}, actor)
+    if created.get('status') != 'success':
+        raise RuntimeError('Could not seed the demo dinner project')
+    project = created['project']
+    waiting = shot == 'argyle-home-mission-ask'
+    mid = storage.add_mission({'goal': 'Demo dinner out', 'created_by': actor['id'],
+        'origin_kind': 'manual', 'project_id': project['id'], 'tier': 'mission',
+        'status': 'waiting_user' if waiting else 'done'})
+    if waiting:
+        storage.update_mission(mid, {'plan': {'state': 'proposed', 'rev': 1, 'questions': [],
+            'stages': [{'id': 'demo-restaurants', 'title': 'Find demo restaurants', 'kind': 'work',
+                        'goal': 'Demo dinner out', 'state': 'pending', 'makes': ['Demo restaurant options']}],
+            'steps': []}})
+        storage.add_mission_step(mid, {'kind': 'ask', 'name': 'plan',
+                                      'result_json': {'question': 'Does this plan look good?'}})
+        return {'situations': [situations.view('mission', mid, actor)], 'ready_boards': []}
+    options = []
+    for i, title in enumerate(('Demo Moonflower Cafe', 'Demo Starfruit Kitchen')):
+        lid = f'lk_d00d00000{i}'
+        storage.lookups_table.insert({'id': lid, 'mission_id': mid, 'origin': 'search',
+            'title': title, 'store': title, 'url': f'https://demo.invalid/dinner/{i}',
+            'final_url': None, 'image_url': None, 'price': None, 'currency': 'USD',
+            'available': None, 'facts': [], 'checked': 'search', 'requested': []})
+        options.append({'title': title, 'items': [{'slot': 0, 'lookup': lid, 'facts': []}]})
+    fields, error = boards.build_from_present({'title': 'Demo dinner out', 'layout': 'options',
+        'noun': 'restaurants', 'slots': [{'role': 'Restaurant'}], 'options': options,
+        'commit': 'none'}, storage.get_mission(mid))
+    if error:
+        raise RuntimeError(error)
+    board = boards.create(fields, search_finished=True)
+    storage.update_mission(mid, {'board_id': board['id']})
+    storage.set_app_state('argyle_home:avery', {'last_opened_at': time.time()-60, 'announced': {}})
+    return {'situations': [], 'ready_boards': [{'project_id': project['id'],
+        'board_id': board['id'], 'title': board['title']}]}
+
+
 def argyle_rich_parts_demo():
     """Invented viewer-resolved records; no services or household reads."""
     samples = {'argyle-rich-map': {'prompt': 'Moonkite team practice',

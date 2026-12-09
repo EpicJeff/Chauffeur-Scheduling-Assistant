@@ -70,6 +70,7 @@
     let preListenMode = 'greeting';
     let recent = [];
     let keptCards = [];
+    let readyBoards = [];
     let confirmOpen = false;
     let popBound = false;
     let inputFocused = false;
@@ -1179,15 +1180,20 @@
         }
     }
 
-    async function loadKeptCards() {
+    async function loadKeptCards(homeOpen = false) {
         if (!isAdultAllowed()) return [];
         const gen = epoch, owner = currentId();
         try {
-            const res = await fetch(base() + 'api/me/kept_cards');
+            const res = await fetch(base() + (homeOpen ? 'api/me/argyle_home/open' : 'api/me/kept_cards'),
+                homeOpen ? {method:'POST'} : undefined);
             if (!res.ok) return keptCards;
             const data = await res.json();
             if (!live(gen) || owner !== currentId()) return keptCards;
             keptCards = Array.isArray(data && data.cards) ? data.cards : [];
+            if (homeOpen) {
+                readyBoards = Array.isArray(data?.ready_boards) ? data.ready_boards : [];
+                if (readyBoards.length && mode === 'greeting') renderGreeting();
+            }
             renderChips();
             renderRecentStrips();
         } catch (_) { /* offline keeps existing list */ }
@@ -1545,7 +1551,7 @@
         const { rows, needs, clockOpts } = collectBriefInputs();
         const now = new Date();
         let allCandidates = typeof pwaGreetingCandidates === 'function'
-            ? pwaGreetingCandidates({ rows, needs }, now)
+            ? pwaGreetingCandidates({ rows, needs, readyBoards }, now)
             : [{ card: 'day', params: { date: 'today' }, why: 'Your day' }];
         if (!allCandidates.length) {
             allCandidates = [{ card: 'day', params: { date: 'today' }, why: 'Your day' }];
@@ -1564,7 +1570,9 @@
         const nextIdx = greetingCandidates.length > 1 ? (greetingIdx + 1) % greetingCandidates.length : -1;
         const runner = nextIdx >= 0 ? greetingCandidates[nextIdx] : null;
 
-        const summary = greetingIdx === 0 && dismissedGreetingKeys.size === 0 ? briefLine(rows, needs, clockOpts) : '';
+        const waitingLead = (active.card === 'needs_you' && needs.some(n => n.kind === 'mission_ask'))
+            || (active.card === 'projects' && readyBoards.some(b => b.board_id === active.params?.board_id));
+        const summary = !waitingLead && greetingIdx === 0 && dismissedGreetingKeys.size === 0 ? briefLine(rows, needs, clockOpts) : '';
         const me = currentMember();
         const greet = typeof pwaGreeting === 'function'
             ? pwaGreeting(now.getHours(), me && me.name)
@@ -2893,6 +2901,7 @@
         turn++;
         greetingIdx = 0;
         dismissedGreetingKeys.clear();
+        readyBoards = [];
         greetingBare = false;
         preListenMode = 'greeting';
         activeCard = null;
@@ -2919,7 +2928,7 @@
         renderChips();
         setMode('greeting');
         renderGreeting();
-        void loadKeptCards();
+        void loadKeptCards(true);
         if (!fromBack) {
             const openedEpoch = epoch;
             const stamp = () => {

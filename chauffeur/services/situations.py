@@ -703,6 +703,19 @@ def view(kind: str, sid: str, viewer: Optional[dict] = None, *, mission: Optiona
             and isinstance(row.get('card'), dict)
             and row['card'].get('kind') == 'built_card'):
         out['card'] = row['card']
+    if (kind == 'mission' and not keeper and row.get('status') == 'waiting_user'
+            and viewer is not None and viewer.get('id') and not access.is_house(viewer)):
+        from services import missions, planned
+        if planned.may_approve(access_row, viewer):
+            card = missions.ask_card(access_row, row=access_row)
+            if card:
+                card['goal'] = access_row.get('goal')
+                card['options'] = [o for o in opts
+                    if o['verb'] in ('answer', 'release', 'submit', 'verify', 'approve_plan', 'run_stage')
+                    and access.record_actable('mission', access_row, viewer,
+                                             option_action('mission', access_row, o['verb'], o['id']))]
+                if card['options']:
+                    out['mission_ask'] = card
     return out
 
 

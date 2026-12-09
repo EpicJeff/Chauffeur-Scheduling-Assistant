@@ -12,6 +12,147 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class MountTests(unittest.TestCase):
+    def test_projects_card_selection(self):
+        template = (ROOT / 'templates/components/projects_page.html').read_text(encoding='utf-8')
+        household = (ROOT / 'static/pwa_household.js').read_text(encoding='utf-8')
+        builders = '\n'.join(function_body(household, name) for name in (
+            'pwaMountHouseScreen', 'pwaAdoptHouseNode', 'pwaAdoptProjectsNode',
+            'pwaRestoreProjectsNode', 'pwaHouseSegments', 'pwaHouseSegment', 'pwaRefreshHouseScreen'))
+        prefix = HARNESS[:HARNESS.index('assert.deepEqual')]
+        body = r"""
+const section = d.createElement('section'); section.setAttribute('x-data','projectsPage()');
+d.getElementById('projects-container').append(section);
+w.eval(inputs.projects);
+const page = w.projectsPage('pwa');
+page.projects = [{id:'dinner',title:'Dinner'}, {id:'garden',title:'Garden'}];
+page.myId = 'member'; page.opened = 'garden';
+page.load = async () => {};
+page.loadPieces = async () => {};
+page.takeDetail = () => {};
+page.setAddress = () => {};
+const requests = [];
+page.request = async path => { requests.push(path); return {}; };
+w.Alpine = {$data:() => page, mutateDom:fn => fn()};
+const undo = w.PwaCards.mount('projects',host,{project_id:'dinner'});
+assert.equal(typeof undo,'function');
+await new Promise(r=>setTimeout(r,0));
+assert.equal(page.opened,'dinner');
+assert(host.contains(section));
+assert(requests.includes('api/projects/dinner'));
+undo(); host.replaceChildren();
+const list = w.PwaCards.mount('projects',host,{});
+assert.equal(page.opened,null,'no ids must show list even after opening another project');
+list(); host.replaceChildren();
+page.opened = 'garden';
+let missingEmpty = 0; host.addEventListener('pwa-card-empty',()=>missingEmpty++);
+const missing = w.PwaCards.mount('projects',host,{project_id:'missing'});
+await new Promise(r=>setTimeout(r,0));
+assert.equal(missingEmpty,1); missing();
+assert(!requests.includes('api/projects/garden'),'unknown must never open newest/previous');
+assert.equal(w.PwaCards.mount('projects',host,{board_id:'orphan'}),null);
+// A project created this turn may not yet be in the phone's cached directory.
+page.load = async () => { page.projects.push({id:'new-dinner',title:'New dinner'}); };
+const newlyStarted = w.PwaCards.mount('projects',host,{project_id:'new-dinner'});
+await new Promise(r=>setTimeout(r,0));
+assert.equal(page.opened,'new-dinner'); newlyStarted();
+// Cancelling a slow read must not switch the shared builder after the next card.
+let finishSlow;
+page.request = path => path === 'api/projects/dinner'
+  ? new Promise(resolve => { finishSlow = resolve; }) : Promise.resolve({});
+const slow = w.PwaCards.mount('projects',host,{project_id:'dinner'});
+slow();
+page.opened='garden'; finishSlow({});
+await new Promise(r=>setTimeout(r,0));
+assert.equal(page.opened,'garden');
+page.request = async()=>({});
+// A failed adoption must leave the Projects tab's existing state alone.
+const adoptProjects = w.pwaAdoptProjectsNode;
+w.pwaAdoptProjectsNode = () => null;
+page.opened = 'garden'; page.creating = true;
+assert.equal(w.PwaCards.mount('projects',host,{project_id:'dinner'}),null);
+assert.equal(page.opened,'garden'); assert.equal(page.creating,true);
+assert.equal(host.children.length,0);
+w.pwaAdoptProjectsNode = adoptProjects;
+// Board uses the real sheet, borrowed inside the card, with its own controls.
+const overlay = d.createElement('div'); overlay.dataset.boardSheet='1'; overlay.hidden=true;
+overlay.innerHTML='<div data-board-panel tabindex="-1"></div>'; d.body.append(overlay);
+overlay.style.padding = '20px';
+const boardPanel = overlay.querySelector('[data-board-panel]');
+boardPanel.style.maxWidth = '820px';
+const originalOverlayStyle = overlay.getAttribute('style'), originalPanelStyle = boardPanel.getAttribute('style');
+w.eval(fs.readFileSync(process.argv[2] + '/board_sheet.js','utf8'));
+w.fetch = async url => ({ok:true,json:async()=>inputs.board});
+const boardUndo = w.PwaCards.mount('projects',host,{project_id:'dinner',board_id:'board-1'});
+await Promise.resolve();
+assert(!overlay.querySelector('[data-board-close]'),'loading inline board has no close button');
+await new Promise(r=>setTimeout(r,0));
+assert(host.contains(overlay),'board must be inside card');
+assert.equal(overlay.dataset.open,'true');
+assert(overlay.querySelector('[data-board-body]'),'real board renderer ran');
+assert.equal(d.getElementById('projects-container').style.display,'none');
+assert.equal(overlay.querySelector('[data-board-panel]').getAttribute('role'),'region');
+assert.equal(w.history.length,1,'inline board must not add a modal history entry');
+assert(!overlay.querySelector('[data-board-close]'),'inline board has no visible close button');
+const tab = new w.KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true});
+d.body.dispatchEvent(tab); assert(!tab.defaultPrevented,'inline board must not trap the page keyboard');
+let closedCards = 0; host.addEventListener('pwa-card-empty',()=>closedCards++);
+assert.equal(overlay.style.padding,'0px','inline board removes modal backdrop padding');
+assert.equal(boardPanel.style.maxWidth,'none','inline board fills wide cards');
+overlay.click(); assert(host.contains(overlay)); assert(!overlay.hidden); assert.equal(closedCards,0);
+const escape = () => overlay.querySelector('[data-board-panel]').dispatchEvent(
+  new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+escape(); assert(host.contains(overlay)); assert(!overlay.hidden); assert.equal(closedCards,0);
+const photo = overlay.querySelector('[data-board-photo-open]');
+assert(photo,'fixture must exercise a real board photo'); photo.click();
+assert(overlay.querySelector('[data-board-viewer]'),'photo viewer opened');
+escape(); assert(!overlay.querySelector('[data-board-viewer]'),'Escape closes only viewer');
+assert(host.contains(overlay)); assert(!overlay.hidden); assert.equal(closedCards,0);
+assert.equal(w.history.length,1,'inline photo viewer must not add history');
+photo.click(); assert(overlay.querySelector('[data-board-viewer]'));
+overlay.click(); assert(!overlay.querySelector('[data-board-viewer]'),'backdrop still closes only viewer');
+assert(host.contains(overlay)); assert(!overlay.hidden); assert.equal(closedCards,0);
+escape(); assert(!overlay.hidden); assert.equal(closedCards,0);
+boardUndo(); assert(!host.contains(overlay)); assert(overlay.hidden);
+assert.equal(overlay.getAttribute('style'),originalOverlayStyle,'restore modal padding');
+assert.equal(boardPanel.getAttribute('style'),originalPanelStyle,'restore modal max-width');
+// Borrowing an already open modal must close its history entry first.
+await w.openBoardSheet('dinner','board-1');
+assert(overlay.querySelector('[data-board-close]'),'modal keeps its close button');
+assert.equal(w.history.state.pwaOverlay,'board');
+let historyBacks = 0;
+const historyBack = w.history.back.bind(w.history);
+w.history.back = () => { historyBacks++; historyBack(); };
+const wentBack = new Promise((resolve,reject) => {
+  const timer = setTimeout(()=>reject(new Error('modal history did not go back')),2000);
+  w.addEventListener('popstate',()=>{ clearTimeout(timer); resolve(); },{once:true});
+});
+const borrowed = w.PwaCards.mount('projects',host,{project_id:'dinner',board_id:'board-1'});
+await wentBack;
+await new Promise(r=>setTimeout(r,0));
+assert.equal(historyBacks,1,'borrowing must close the old modal');
+assert.equal(w.history.state,null,'old modal history entry was consumed: ' + JSON.stringify(w.history.state));
+assert(host.contains(overlay)); assert(!overlay.hidden); assert.equal(closedCards,0);
+borrowed(); assert(overlay.hidden); assert.equal(w.history.state,null);
+// A missing board must signal empty, never fall back to a project's other board.
+let empty = 0; host.addEventListener('pwa-card-empty',()=>empty++);
+w.fetch = async()=>({ok:false,status:404});
+const missingBoard = w.PwaCards.mount('projects',host,{project_id:'dinner',board_id:'missing'});
+await new Promise(r=>setTimeout(r,0));
+assert.equal(empty,1); missingBoard();
+console.log('projects card regressions passed');
+"""
+        with tempfile.TemporaryDirectory(prefix='projects_card_') as scratch:
+            script = Path(scratch, 'probe.js')
+            script.write_text(prefix + body + '\ndom.window.close();\n}\nrun().catch(e=>{console.error(e);process.exit(1);});', encoding='utf-8')
+            board = json.loads((ROOT / 'tests/fixtures/board_view_v1.json').read_text(encoding='utf-8'))['views']['options']
+            board.update(id='board-1', project_id='dinner')
+            inputs = Path(scratch, 'inputs.json')
+            inputs.write_text(json.dumps(dict(builders=builders, projects=function_body(template, 'projectsPage'), board=board)), encoding='utf-8')
+            result = subprocess.run(['node', str(script), str(ROOT / 'static'), str(inputs)],
+                                    cwd=scratch, capture_output=True, text=True, encoding='utf-8', timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('projects card regressions passed', result.stdout)
+
     def test_review_regressions(self):
         template = (ROOT / 'templates/app.html').read_text(encoding='utf-8')
         extra = '\n'.join(function_body(template, name) for name in (

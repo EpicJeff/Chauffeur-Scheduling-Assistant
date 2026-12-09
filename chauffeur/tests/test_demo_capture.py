@@ -24,6 +24,55 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_waiting_shots_seed_and_capture_contract(self):
+        code = r'''
+from tools.demo_capture import isolated_data
+from tools.demo_seed import seed, seed_argyle_waiting
+with isolated_data():
+    seed()
+    from services import boards, storage
+    waiting = seed_argyle_waiting('argyle-home-mission-ask')
+    ask = waiting['situations'][0]['mission_ask']
+    assert ask['goal'] == 'Demo dinner out' and ask['ask'] == 'plan'
+    assert ask['options'][0]['verb'] == 'approve_plan'
+    ready = seed_argyle_waiting('argyle-home-board-ready')
+    target = ready['ready_boards'][0]
+    board = boards.get(target['board_id'])
+    assert board['title'] == 'Demo dinner out'
+    assert boards.can_see(board, storage.get_member('avery'))
+    assert len(board['options']) == 2 and board['search_finished_at'] > 0
+print('waiting shots seeded')
+'''
+        r = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                           text=True, capture_output=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout+r.stderr)
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed
+        shots = ('argyle-home-mission-ask', 'argyle-home-board-ready')
+        for shot in shots:
+            self.assertIn(shot, demo.OPT_IN_SHOTS)
+            self.assertEqual(demo._still_names([shot]), [shot])
+        data = dict(capture_time=demo_seed.demo_morning().isoformat(),
+            panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock(),
+            argyle_home_meal=demo_seed.household()['argyle_home_meal'],
+            argyle_waiting={s: {'situations':[], 'ready_boards':[]} for s in shots})
+        desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+        context.new_page.return_value = page
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served.browser.return_value = nullcontext(desktop)
+        with patch.object(demo, '_wait_surface'), patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), list(shots))
+        self.assertEqual([call.args[1] for call in save.call_args_list], list(shots))
+
+    def test_project_board_card_shot_uses_explicit_seed_ids(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture, demo_seed
+        with patch.object(demo_seed, 'seed_board', return_value={'project_id': 'demo-project', 'board_id': 'demo-board'}):
+            self.assertEqual(demo_seed.seed_argyle_project_card(), {'card': 'projects', 'params': {
+                'project_id': 'demo-project', 'board_id': 'demo-board'}})
+        self.assertIn('argyle-home-project-board', demo_capture.ALL_SHOTS)
+        self.assertIn('argyle-home-project-board', demo_capture.SURFACE_LABELS)
+
     def test_rich_parts_seed_and_art_under_isolation(self):
         sys.path.insert(0, str(ROOT))
         from tools.demo_isolation import IsolationGuard
@@ -1846,7 +1895,8 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
         inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
-        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
+        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
+        inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)

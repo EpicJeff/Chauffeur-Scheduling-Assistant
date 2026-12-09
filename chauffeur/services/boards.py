@@ -400,7 +400,7 @@ def copy_to_private(board, viewer):
         fields.pop('purchased_options',None)
         fields.pop('purchased_sets',None)
         fields.pop('buy_asks',None)
-        copied = create(fields)
+        copied = create(fields, search_finished=False)
         def fill(new):
             for key in ('keeps','shortlist','reactions','rounds'): new[key] = copy.deepcopy(row[key])
             new['copied_from'] = dict(board_id=row['id'],project_id=row['project_id'],title=row['title'])
@@ -856,12 +856,14 @@ def build_from_present(action: dict, mission: dict, board: dict = None, *, last_
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         return None, str(exc) or 'Check the board structure and look up every item.'
 
-def create(fields):
+def create(fields, *, search_finished=False):
     now = time.time(); board = copy.deepcopy(dict(fields))
     board.pop('left_off', None)
     board.update(id=uuid4().hex, version=1, keeps={}, shortlist=[], reactions={}, copied_from=None,
                  rounds=[dict(mission_id=fields['mission_id'], started_by=fields.get('started_by'),
                               started_at=now, note=None, kept_at_start={})], created_at=now, updated_at=now)
+    if search_finished:
+        board['search_finished_at'] = now
     with storage.db_lock: storage.boards_table.insert(board)
     return board
 
@@ -901,6 +903,7 @@ def append_round(board_id, fields, mission):
             row['rounds'].append(dict(mission_id=mission['id'], started_by=mission.get('created_by'),
                 started_at=time.time(), note=mission.get('board_note'),
                 kept_at_start=kept))
+            row['search_finished_at'] = time.time()
         try:
             result = update(board_id, board['version'], change)
             refresh_cards(result)

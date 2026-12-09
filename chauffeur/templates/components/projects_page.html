@@ -638,9 +638,10 @@ function projectsPage(host = 'admin') {
             if (!await promptConfirm('Remove “' + s.title + '”?', 'It leaves the project.', 'Remove', 'Keep it')) return;
             if (await this.mutate('api/projects/' + encodeURIComponent(p.id) + '/steps/' + encodeURIComponent(s.id), undefined, 'DELETE')) this.stepSheet = null;
         },
-        async open(p) {
+        async open(p, current = () => true) {
             try {
                 const data = await this.request('api/projects/' + encodeURIComponent(p.id));
+                if (!current()) return null;
                 this.opened = p.id; this.hold = null; this.pieceForm = null; this.stepSheet = null; this.linkSheet = null; this.justDone = ''; this.logOpen = false;
                 this.takeDetail(p.id, data);
                 this.setAddress({id: p.id});
@@ -680,11 +681,13 @@ function projectsPage(host = 'admin') {
         async rebind(p, card) {
             if (await window.chfLibrary.rebind(card.id, this.myId, this.headers())) await this.load();
         },
-        async openById(id) {
-            if (!id) return;
+        async openById(id, current = () => true) {
+            if (!id || !current()) return null;
             if (!this.projects.some(p => p.id === id)) await this.load();
+            if (!current()) return null;
             const p = this.projects.find(p => p.id === id);
-            if (p) await this.open(p);
+            if (p) { await this.open(p, current); return current() && this.opened === id ? p : null; }
+            return null;
         },
         async pickExisting(p) {
             const q = await promptInput('Add something already in Chauffeur', 'A trip, an occasion, a list…', {okText: 'Find it'});

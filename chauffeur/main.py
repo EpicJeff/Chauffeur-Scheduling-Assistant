@@ -12901,6 +12901,14 @@ def list_kept_cards(request: Request):
     return {'cards': rows}
 
 
+@app.post('/api/me/argyle_home/open')
+def open_argyle_home(request: Request):
+    from services import argyle_waiting
+    actor = _built_card_actor(request)
+    # Replaces the home's existing kept-card read; opening adds no request.
+    return {**list_kept_cards(request), 'ready_boards': argyle_waiting.home_open(actor)}
+
+
 @app.post('/api/me/kept_cards')
 def keep_card(body: dict, request: Request):
     from services import built_cards, rich_parts  # noqa: F401 - registers resolvers

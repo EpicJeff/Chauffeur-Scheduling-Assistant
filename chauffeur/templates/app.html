@@ -2129,10 +2129,14 @@
             const s = await r.json();
             // bind() needs the fetched situation to resolve an action's option.
             ctx.lookup = () => s;
+            // Reuse Messages' preview/interview; the situation keeps its actions
+            // and the sheet keeps its existing Delete control.
+            const missionAsk = kind === 'mission' && s.mission_ask
+                ? renderMissionAskCard({...s.mission_ask, options: []}) : '';
             const canNote = ['parent', 'adult'].includes(currentMemberRole());
             const missions = kind === 'thread' ? await pieceSheetMissions(id) : '';
             const photos = kind === 'thread' ? await pieceSheetPhotos(id) : '';
-            return window.Situations.cardHtml(s, ctx) + (kind === 'thread' ? houseThreadExtras(s, canNote) : '')
+            return window.Situations.cardHtml(s, ctx) + missionAsk + (kind === 'thread' ? houseThreadExtras(s, canNote) : '')
                 + photos + missions + pieceSheetDeleteRow(kind, id, s.title || '');
         }
         async function pieceSheetPhotos(threadId) {
@@ -3862,15 +3866,25 @@
         // by the one card builder (static/situations.js). A wall or a child
         // gets the same filtered list; only parents/adults get buttons.
         let mindSituations = [];
+        let mindMissionAsks = [];
 
         async function fetchMind() {
+            const member = selectedMemberId;
+            let situations = [];
             try {
-                const res = await fetch(`${apiBase}api/situations?kinds=finding,insight`);
+                const res = await fetch(`${apiBase}api/situations?kinds=finding,insight,mission`);
                 const data = res.ok ? await res.json() : { situations: [] };
-                mindSituations = data.situations || [];
-            } catch (e) { mindSituations = []; }
+                situations = Array.isArray(data.situations) ? data.situations : [];
+            } catch (e) {}
+            if (member !== selectedMemberId) return;
+            mindSituations = situations.filter(s => ['finding', 'insight'].includes(s.kind));
+            mindMissionAsks = situations.filter(s => s.kind === 'mission' && s.mission_ask);
             renderMind();
             applyViewVisibility();
+            // Repaint a borrowed Needs-you card from the same cached brief;
+            // the card may already be mounted when a mission starts waiting.
+            if (typeof pwaBriefCache !== 'undefined' && pwaBriefCache?.member === selectedMemberId
+                && !pwaBriefLoadingDate && currentView === 'myday') pwaPaintBrief(pwaBriefCache);
             window.PwaHome?.onBriefUpdated?.();
         }
 
@@ -6412,8 +6426,14 @@
                     const res = await fetch(`${apiBase}api/missions/${encodeURIComponent(button.dataset.planAnswers)}/plan/answers`, {
                         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ answers }) });
                     const data = await res.json().catch(() => ({}));
-                    if (!res.ok) throw new Error(data.detail || "Couldn't send those answers.");
-                    await refreshThread();
+                    if (!res.ok || data.status === 'refused' || data.status === 'error')
+                        throw new Error(data.message || data.detail || "Couldn't send those answers.");
+                    if (button.closest('[data-piece-sheet]')) await refreshPieceSheet(false);
+                    else await refreshThread();
+                    // Sending succeeded even if the Needs-you read is offline.
+                    if (typeof pwaRefreshMissionNeeds === 'function') {
+                        try { await pwaRefreshMissionNeeds(); } catch (_) {}
+                    }
                 } else {
                     const draft = button.closest('[data-mission-draft]');
                     if (!draft) return;
