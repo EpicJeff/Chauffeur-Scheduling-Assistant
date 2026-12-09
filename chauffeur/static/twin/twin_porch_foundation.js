@@ -143,25 +143,50 @@ export function porchSupportGeometry(plan, building, porch, floor, base = buildi
     const cross = prev.unit[0] * curr.unit[1] - prev.unit[1] * curr.unit[0];
     // 90-degree (and collinear) corners keep a standard edge-aligned square box:
     // both outer faces sit flush on the two adjacent skirt planes and meet both panels.
-    if (Math.abs(dot) < 1e-6 || Math.abs(cross) < 1e-6) return { setback: width / 2, miter: null };
+    const standardSquare = Math.abs(dot) < 1e-6 || Math.abs(cross) < 1e-6;
     const half = width / 2;
-    const cOut = [(half * curr.out[1] - prev.out[1] * half) / cross, (prev.out[0] * half - half * curr.out[0]) / cross];
+    const cOut = standardSquare ? [0, 0] : [(half * curr.out[1] - prev.out[1] * half) / cross, (prev.out[0] * half - half * curr.out[0]) / cross];
     const cIn = [-cOut[0], -cOut[1]];
     const proj = Math.abs(cOut[0] * curr.unit[0] + cOut[1] * curr.unit[1]);
-    const setback = Math.min(Math.min(prev.length, curr.length) / 2, Math.max(half, proj));
-    const rawPts = [
+    const setback = Math.max(half, proj);
+    // Build the full, simple strip junction before limiting its extent. Moving
+    // only the strip ends inside cOut/cIn folds the contour on short edges.
+    const rawPts = standardSquare ? [
+      [-half, -half], [half, -half], [half, half], [-half, half],
+    ].map(([u, v]) => [curr.unit[0] * u + curr.out[0] * v, curr.unit[1] * u + curr.out[1] * v]) : [
       [-prev.unit[0] * setback + prev.out[0] * half, -prev.unit[1] * setback + prev.out[1] * half],
       cOut,
       [curr.unit[0] * setback + curr.out[0] * half, curr.unit[1] * setback + curr.out[1] * half],
       [curr.unit[0] * setback - curr.out[0] * half, curr.unit[1] * setback - curr.out[1] * half],
-      cIn,
+      // A convex corner can fill the inner strip notch while retaining both
+      // panel end planes. A concave corner must keep its inside mitre.
+      ...(cross < 0 ? [cIn] : []),
       [-prev.unit[0] * setback - prev.out[0] * half, -prev.unit[1] * setback - prev.out[1] * half],
     ];
-    const poly = rawPts.filter((p, i) => {
-      const q = rawPts[(i + rawPts.length - 1) % rawPts.length];
+    const clean = pts => pts.filter((p, i) => {
+      const q = pts[(i + pts.length - 1) % pts.length];
       return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-7;
     });
-    return { setback, miter: poly.length >= 3 ? poly : null };
+    let poly = clean(rawPts), clipped = false;
+    // Each end owns at most half of an adjacent segment. Clip the entire
+    // footprint to those planes, so two short-edge posts meet without overlap.
+    for (const [unit, limit] of [[curr.unit, curr.length / 2], [prev.unit.map(v => -v), prev.length / 2]]) {
+      const distance = p => p[0] * unit[0] + p[1] * unit[1] - limit;
+      if (poly.every(p => distance(p) <= 1e-9)) continue;
+      const next = [];
+      poly.forEach((p, i) => {
+        const q = poly[(i + 1) % poly.length], dp = distance(p), dq = distance(q);
+        if (dp <= 0) next.push(p);
+        if ((dp <= 0) !== (dq <= 0)) next.push(p.map((v, k) => v + (q[k] - v) * dp / (dp - dq)));
+      });
+      poly = clean(next); clipped = true;
+    }
+    // Panel cuts come from the final footprint, separately for the two edges.
+    return {
+      setback: Math.max(...poly.map(p => p[0] * curr.unit[0] + p[1] * curr.unit[1])),
+      incomingSetback: Math.max(...poly.map(p => -p[0] * prev.unit[0] - p[1] * prev.unit[1])),
+      miter: standardSquare && !clipped ? null : poly,
+    };
   });
   outline.forEach((a, edge) => {
     const info = edges[edge];
@@ -171,7 +196,8 @@ export function porchSupportGeometry(plan, building, porch, floor, base = buildi
     const along = t => a.map((v, i) => v + unit[i] * t);
     const edgeAngle = Math.atan2(unit[1], unit[0]);
     const startSetback = cornerInfo[edge].setback;
-    const endSetback = cornerInfo[(edge + 1) % outline.length].setback;
+    const endCorner = cornerInfo[(edge + 1) % outline.length];
+    const endSetback = endCorner.incomingSetback ?? endCorner.setback;
     const beam = new THREE.BoxGeometry(length + width, PORCH_BEAM_FT, width);
     beam.rotateY(edgeAngle).translate((a[0] + info.b[0]) / 2, (slabBottom + beamBottom) / 2, -(a[1] + info.b[1]) / 2);
     supports.push(beam);
@@ -196,7 +222,7 @@ export function porchSupportGeometry(plan, building, porch, floor, base = buildi
       }
       const lo = orientSquare && j === 0 ? startSetback : length * j / count + width / 2;
       const hi = orientSquare && j === count - 1 ? length - endSetback : length * (j + 1) / count - width / 2;
-      if (hi <= lo) continue;
+      if (hi <= lo || (orientSquare && hi - lo < 1e-8)) continue;
       spans.push({ edge, from: along(lo), to: along(hi), top: beamBottom });
       if (!enclosed) continue;
       const spanLen = hi - lo;

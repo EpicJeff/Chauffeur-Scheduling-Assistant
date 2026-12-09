@@ -8,6 +8,15 @@ from twin_solid_normals import NORMAL_CHECKS
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRELUDE + NORMAL_CHECKS + r"""
 const THREE=await import(three);
+// Observe the real individual solids immediately before the production merge.
+// Checking only the merged mesh can hide broken corner contours and edge pairs.
+registerHooks({load(url,ctx,next){
+ const loaded=next(url,ctx);
+ if(!url.endsWith('/BufferGeometryUtils.js'))return loaded;
+ return {...loaded,source:loaded.source.toString().replace(
+  'function mergeGeometries( geometries, useGroups = false ) {',
+  'function mergeGeometries( geometries, useGroups = false ) { globalThis.captureFoundationParts?.(geometries);')};
+}});
 const {createHash}=await import('node:crypto');
 const {buildTwin}=await import(file('static/twin/twin_generator.js'));
 const {groundAt,buildingBase}=await import(file('static/twin/twin_ground.js'));
@@ -254,6 +263,24 @@ const geomDigest=g=>{const h=createHash('sha256');for(const k of Object.keys(g.a
   assert.equal(g.skirt,null);g.supports.dispose();
  }
 }
+// Axis-aligned enclosed supports, panels and layout stay byte-identical too.
+for(const [inset,expected] of [
+ [0,'fd5f2943d8d1e1f0013b62d4c6c9eae96ca47258082f3d6fd71142cf4bdb8679'],
+ [2.75,'be5547c0fbecf9baa86d2f510c921aea82d4a0d670ef7e9b0a963e7d14c21100'],
+ [5.5,'d237cde6689aeac0170ad35bfbf6da2ce9c3150ba400db6522c7635a3565c900'],
+])for(const reverse of [false,true]){
+ const polygon=square(0,0,12,8);if(reverse)polygon.reverse();
+ const g=porchSupportGeometry({site:{terraces:[]}}, {}, {polygon,
+  foundation:{type:'enclosed',post_in:6,lip_in:1,post_shape:'square',spacing_ft:4,skirt_inset_in:inset}},3,0);
+ const h=createHash('sha256');
+ for(const geo of [g.supports,g.skirt]){
+  for(const k of Object.keys(geo.attributes).sort())h.update(Buffer.from(geo.attributes[k].array.buffer));
+  if(geo.index)h.update(Buffer.from(geo.index.array.buffer));
+ }
+ h.update(JSON.stringify({posts:g.posts,spans:g.spans,outline:g.outline}));
+ assert.equal(h.digest('hex'),expected,'axis-aligned enclosed buffers and layout unchanged');
+ g.supports.dispose();g.skirt.dispose();
+}
 // Helper verifying skirt panels between full-size posts, flush with outer post face (or inset by skirt_inset_in).
 const checkBetweenPostsSkirt=(g,polygon,foundation,label)=>{
  const f=porchFoundation(foundation),lip=f.lip_in/12,width=f.post_in/12,depth=.5/12;
@@ -449,6 +476,132 @@ for(const [label,lPoly] of [['CCW L-shaped',[[0,-6],[10,-6],[10,-2],[4,-2],[4,0]
  // Verify chamfered skirt panels sit flush on every edge's outer/inner plane and never enter interior of corner miter posts.
  assert.equal(gBay.skirt.attributes.position.count,36*gBay.spans.length,'one 12-triangle slab per chamfered bay span');
  gBay.supports.dispose();gBay.skirt.dispose();
+}
+// Short chamfers must not fold the mitre contour back across itself. Exercise
+// actual per-post solids, including the old bay, acute and concave neighbours.
+{
+ const cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+ const area=poly=>poly.reduce((s,p,i)=>{const q=poly[(i+1)%poly.length];return s+p[0]*q[1]-p[1]*q[0];},0)/2;
+ const key=p=>p.map(v=>v.toFixed(6)).join(',');
+ const footprint=geometry=>{
+  const neighbours=new Map(),points=new Map();
+  for(const {vertices,normal} of trianglesOf(geometry)){
+   if(Math.abs(normal.y)>1e-5)continue;
+   const ends=new Map(vertices.map(v=>{const p=[v.x,-v.z];return [key(p),p];}));
+   assert.equal(ends.size,2,'each post side triangle has one footprint edge');
+   const [a,b]=[...ends.keys()];for(const [u,v] of [[a,b],[b,a]]){
+    if(!neighbours.has(u))neighbours.set(u,new Set());neighbours.get(u).add(v);
+   }
+   for(const [k,p] of ends)points.set(k,p);
+  }
+  assert.ok(points.size>=3,'post has a footprint');
+  for(const ns of neighbours.values())assert.equal(ns.size,2,'footprint boundary is a loop');
+  const start=points.keys().next().value,ordered=[];let last=null,at=start;
+  do{
+   assert.ok(ordered.length<points.size,'footprint is one simple loop');ordered.push(points.get(at));
+   const next=[...neighbours.get(at)].find(k=>k!==last);last=at;at=next;
+  }while(at!==start);
+  assert.equal(ordered.length,points.size,'all footprint vertices in one loop');
+  if(area(ordered)<0)ordered.reverse();
+  for(let i=0;i<ordered.length;i++)for(let j=i+1;j<ordered.length;j++){
+   if(j===i+1||(i===0&&j===ordered.length-1))continue;
+   const a=ordered[i],b=ordered[(i+1)%ordered.length],c=ordered[j],d=ordered[(j+1)%ordered.length];
+   const ab=[cross(a,b,c),cross(a,b,d)],cd=[cross(c,d,a),cross(c,d,b)];
+   const crosses=ab[0]*ab[1]<-1e-14&&cd[0]*cd[1]<-1e-14;
+   const onSegment=(p,u,v)=>Math.abs(cross(u,v,p))<1e-8&&p.every((x,k)=>x>=Math.min(u[k],v[k])-1e-8&&x<=Math.max(u[k],v[k])+1e-8);
+   assert.ok(!crosses&&![onSegment(a,c,d),onSegment(b,c,d),onSegment(c,a,b),onSegment(d,a,b)].some(Boolean),'post footprint has no crossing or touching non-adjacent edges');
+  }
+  return ordered;
+ };
+ const checkSolid=(geometry,label)=>{
+  const p=geometry.attributes.position,ix=geometry.index,edges=new Map();let volume=0;
+  for(let i=0;i<(ix?.count??p.count);i+=3){
+   const vs=[0,1,2].map(j=>new THREE.Vector3().fromBufferAttribute(p,ix?ix.getX(i+j):i+j));
+   assert.ok(new THREE.Vector3().crossVectors(vs[1].clone().sub(vs[0]),vs[2].clone().sub(vs[0])).lengthSq()>1e-16,`${label}: no degenerate triangle`);
+   volume+=vs[0].dot(new THREE.Vector3().crossVectors(vs[1],vs[2]))/6;
+   const ks=vs.map(v=>key(v.toArray()));
+   for(let j=0;j<3;j++){
+    const a=ks[j],b=ks[(j+1)%3],k=[a,b].sort().join('|');
+    const entry=edges.get(k)||{count:0,direction:0};entry.count++;entry.direction+=a<b?1:-1;edges.set(k,entry);
+   }
+  }
+  for(const {count,direction} of edges.values()){
+   assert.equal(count,2,`${label}: every welded edge used exactly twice`);
+   assert.equal(direction,0,`${label}: welded edges run in opposite directions`);
+  }
+  assert.ok(volume>1e-8,`${label}: positive signed volume`);
+  const poly=footprint(geometry);geometry.computeBoundingBox();
+  checkBoundaryNormals(geometry,poly,{bottom:geometry.boundingBox.min.y,top:geometry.boundingBox.max.y,label});
+  return poly;
+ };
+ const triangulate=poly=>THREE.ShapeUtils.triangulateShape(poly.map(p=>new THREE.Vector2(...p)),[]).map(ids=>ids.map(i=>poly[i]));
+ const intersectionArea=(subject,clip)=>{
+  let result=subject;
+  for(let i=0;i<clip.length&&result.length;i++){
+   const a=clip[i],b=clip[(i+1)%clip.length],next=[];
+   result.forEach((p,j)=>{
+    const q=result[(j+1)%result.length],dp=cross(a,b,p),dq=cross(a,b,q);
+    if(dp>=0)next.push(p);
+    if((dp>=0)!==(dq>=0))next.push(p.map((v,k)=>v+(q[k]-v)*dp/(dp-dq)));
+   });result=next;
+  }
+  return Math.abs(area(result));
+ };
+ const overlap=(a,b)=>triangulate(a).reduce((sum,t)=>sum+triangulate(b).reduce((s,u)=>s+intersectionArea(t,u),0),0);
+ assert.ok(Math.abs(overlap(square(0,0,1,1),square(.5,.5,1.5,1.5))-.25)<1e-10,'overlap check detects positive intersection area');
+ const cases=[
+  ['short chamfer',[[0,0],[10,0],[10.3,.3],[10.3,8],[0,8]]],
+  ['bay',[[0,0],[10,0],[12,2],[12,8],[0,8]]],
+  ['acute',[[0,0],[12,0],[2,8]]],
+  ['concave',[[0,0],[12,0],[12,8],[7,5],[0,8]]],
+ ];
+ for(const [name,polygon] of cases)for(const reverse of [false,true])for(const inset of [0,2.75,5.5]){
+  const label=`${name} ${reverse?'CW':'CCW'} inset ${inset}`,captured=[];
+  globalThis.captureFoundationParts=parts=>captured.push(parts.map(g=>g.clone()));
+  let g;
+  try{g=porchSupportGeometry({site:{terraces:[]}}, {}, {polygon:reverse?[...polygon].reverse():polygon,
+   foundation:{type:'enclosed',post_shape:'square',post_in:6,lip_in:1,spacing_ft:4,skirt_inset_in:inset}},3,0);}
+  finally{delete globalThis.captureFoundationParts;}
+  assert.equal(captured.length,2,'captured both real support and panel merges');
+  const solids=captured[0].filter(s=>{s.computeBoundingBox();return s.boundingBox.max.y<=g.beamBottom+1e-6&&s.boundingBox.min.y<g.beamBottom-1e-6;});
+  assert.equal(solids.length,g.posts.length,'every emitted post checked individually');
+  const polys=solids.map((s,i)=>checkSolid(s,`${label} post ${i}`));
+  const panels=captured[1].map(footprint),ring=insetPorch(polygon,0);
+  for(let i=0;i<polys.length;i++){
+   const post=g.posts[i],poly=polys[i],isCorner=Math.hypot(...post.at.map((v,k)=>v-g.outline[post.edge][k]))<1e-6;
+   const touched=isCorner?[(post.edge+ring.length-1)%ring.length,post.edge]:[post.edge];
+   for(const ei of touched){
+    const a=ring[ei],b=ring[(ei+1)%ring.length],len=Math.hypot(b[0]-a[0],b[1]-a[1]);
+    const distance=p=>cross(a,b,p)/len-1/12;
+    assert.ok(poly.some((p,j)=>Math.abs(distance(p))<1e-6&&Math.abs(distance(poly[(j+1)%poly.length]))<1e-6),`${label}: post has an outer face flush with touched edge ${ei}`);
+   }
+   if(name!=='concave')for(const p of poly)for(let ei=0;ei<ring.length;ei++){
+    const a=ring[ei],b=ring[(ei+1)%ring.length];
+    assert.ok(cross(a,b,p)/Math.hypot(b[0]-a[0],b[1]-a[1])>=1/12-1e-6,`${label}: post stays behind every outer plane`);
+   }
+   if(name!=='concave')for(let j=0;j<poly.length;j++)assert.ok(cross(poly[j],poly[(j+1)%poly.length],poly[(j+2)%poly.length])>=-1e-6,`${label}: convex corner footprint`);
+   for(const panel of panels)assert.ok(overlap(poly,panel)<1e-6,`${label}: no positive-area panel/post overlap`);
+   for(let j=0;j<i;j++)assert.ok(overlap(poly,polys[j])<1e-6,`${label}: no positive-area post/post overlap`);
+  }
+  // Both outer and inner corners of each panel end contact the final post
+  // boundary, proving that trimming a post cannot leave an endpoint gap.
+  for(const span of g.spans){
+   const dx=span.to[0]-span.from[0],dy=span.to[1]-span.from[1],length=Math.hypot(dx,dy),out=[dy/length,-dx/length];
+   for(const end of [span.from,span.to])for(const shift of [.25-inset/12,.25-inset/12-.5/12]){
+    const p=end.map((v,k)=>v+out[k]*shift);
+    assert.ok(polys.some(poly=>poly.some((a,j)=>{
+     const b=poly[(j+1)%poly.length],len=Math.hypot(b[0]-a[0],b[1]-a[1]);
+     return Math.abs(cross(a,b,p))/len<1e-6&&p.every((v,k)=>v>=Math.min(a[k],b[k])-1e-6&&v<=Math.max(a[k],b[k])+1e-6);
+    })),`${label}: panel endpoint touches the final post footprint`);
+   }
+  }
+  if(name==='short chamfer'){
+   const shortEdge=g.outline.findIndex((a,i)=>Math.hypot(...a.map((v,k)=>v-g.outline[(i+1)%g.outline.length][k]))<.2);
+   assert.ok(shortEdge>=0);assert.ok(!g.spans.some(s=>s.edge===shortEdge),`${label}: no panel where the corner posts meet`);
+  }
+  for(const s of captured.flat())s.dispose();g.supports.dispose();g.skirt.dispose();
+ }
+ console.log('Passed: per-post manifold edges, outward winding, positive volume, simple footprints, flush faces and no overlaps (24 corner fixtures)');
 }
 // Skirt inset: 0/absent = flush, 2.75 on 6 in post = centred, out-of-range clamps cleanly.
 {
