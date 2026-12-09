@@ -359,6 +359,17 @@ await test('translated rotated bay rays use scene transforms and the derived bas
  const out=await build(b),gaps=seamGaps(out,b).filter(g=>g.roof==='bay'&&g.against==='front:gable:0');
  if(input.noCarry)assert.ok(gaps.length);else assert.deepEqual(gaps,[]);
 });
+await test('shared-record lower shed remains available to cap a wall',()=>{
+ const parent=roof('parent',[0,0,12,12],{plate:17,pitch:6,overhang:.5});
+ const lower=roof('lean',[10.5,0,16,12],{roof:'parent',kind:'shed',plate:13,pitch:3,low_side:'x1',overhang:.5});
+ assert.equal(R.isDormerOf(lower,parent),false,'sharing a roof record does not make a shed a dormer');
+ assert.equal(R.dormerParentsMap([parent,lower]),null,'ordinary lower shed has no dormer parent');
+ const sections=R.tuckedSections([parent,lower],[{id:'L2',elevation:9,ceiling:8}]);
+ assert.equal(R.roofClippedAt(sections[1],11.5,6),false,'lower roof covers the inside wall face');
+ assert.equal(R.sectionHeight(sections[1],11.5,6),14.125,'wall query can reach the lower roof');
+ assert.equal(R.isDormerOf({...lower,kind:'gable'},parent),true,'shared-record cross gable still clips as a dormer');
+ assert.equal(R.isDormerOf({...lower,dormer_of:parent.rect},parent),true,'explicit legacy dormer marker still wins');
+});
 await test('dormer clipped by parent roof; parent stays closed and seams stay clean',async()=>{
  const parent=roof('parent',[0,0,20,24],{ridge:'x',pitch:7,plate:16});
  const b=house([parent,roof('dormer',[6,0,14,12],{roof:'parent',plate:16,pitch:10})]);

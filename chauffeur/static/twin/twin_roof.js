@@ -309,7 +309,10 @@ export function isDormerOf(section, other) {
     return Array.isArray(section.dormer_of) && Array.isArray(other.rect)
       && section.dormer_of.every((v, i) => Math.abs(v - other.rect[i]) <= 1e-3);
   }
-  return !!(section.roof && section.roof !== section.id && other.id === section.roof
+  // Shared record ids also label ordinary roof partitions and lower sheds.
+  // The bridge's inferred dormer form is a cross gable; other forms need the
+  // explicit dormer_of marker before they may be clipped by a parent.
+  return !!(section.kind === 'gable' && section.roof && section.roof !== section.id && other.id === section.roof
     && !isSupported(section) && !isSupported(other));
 }
 /** Build a single per-building dormer -> parent[] lookup. Returns null when
@@ -321,7 +324,7 @@ export function dormerParentsMap(sections) {
     if (!section.dormer_of) {
       // Split partitions share a roof id no section carries; only a section
       // whose roof names another section can be a shared-record dormer.
-      if (!section.roof || section.roof === section.id || isSupported(section)) continue;
+      if (section.kind !== 'gable' || !section.roof || section.roof === section.id || isSupported(section)) continue;
       if (!ids) ids = new Set(sections.map(s => s.id));
       if (!ids.has(section.roof)) continue;
     }
