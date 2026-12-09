@@ -66,20 +66,20 @@ class PhoneTests(unittest.TestCase):
             voice.begin(storage.get_member('parent'), self.token, uuid.uuid4().hex, channel['id'])
 
     def test_private_request_runs_once_and_full_answer_stays_on_screen(self):
-        row = self.turn('What are my points?')
-        replies = [{'tool_calls': [{'name': 'get_point_balances', 'arguments': {}}]},
+        row = self.turn('Read my mail')
+        replies = [{'tool_calls': [{'name': 'read_mail', 'arguments': {}}]},
                    {'message': 'PRIVATE balance is 17.'}]
         with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=replies), \
-                patch('services.agent_tools_v2.get_point_balances', return_value={'status': 'success', 'message': 'PRIVATE balance is 17.'}) as tool:
+                patch('services.agent_tools_v2.read_mail', return_value={'status': 'success', 'message': 'PRIVATE balance is 17.'}) as tool:
             result = main.phone_voice_run(row.id, self.request())
         self.assertEqual(tool.call_count, 1)
         self.assertIn('PRIVATE', result['reply'])
-        self.assertEqual(result['speech'], voice.DISPLAY_ONLY)
+        self.assertEqual(result['speech'], voice.PRIVATE_LINE)
         stored = storage.get_channel_messages(row.channel['id'])
         self.assertIn('PRIVATE', stored[-1]['body'])
         with patch.object(audio, 'speak', return_value=(b'audio', 'audio/wav')) as synth:
             main.phone_voice_speech(row.id, self.request())
-        synth.assert_called_once_with(voice.DISPLAY_ONLY)
+        synth.assert_called_once_with(voice.PRIVATE_LINE)
         with self.assertRaises(HTTPException): main.phone_voice_run(row.id, self.request())
         with self.assertRaises(ValueError): voice.begin(row.member, self.token, row.id, row.channel['id'])
 
@@ -111,21 +111,21 @@ class PhoneTests(unittest.TestCase):
             'kind': 'app_card', 'card': 'day', 'params': {'date': 'tomorrow'}, 'title': 'Your day'})
 
     def test_show_card_keeps_an_earlier_private_tool_display_only(self):
-        row = self.turn('Check my points and show my day')
+        row = self.turn('Read my mail and show my day')
         line = 'Here is your day tomorrow.'
-        replies = [{'tool_calls': [{'name': 'get_point_balances', 'arguments': {}}]},
+        replies = [{'tool_calls': [{'name': 'read_mail', 'arguments': {}}]},
                    {'tool_calls': [{'name': 'show_card', 'arguments': {
                        'card': 'day', 'params': {'date': 'tomorrow'}, 'line': line}}]}]
         with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=replies) as model, \
-                patch('services.agent_tools_v2.get_point_balances',
+                patch('services.agent_tools_v2.read_mail',
                       return_value={'status': 'success', 'balances': []}) as tool:
             result = main.phone_voice_run(row.id, self.request())
         tool.assert_called_once()
         self.assertEqual(model.call_count, 2)
-        self.assertEqual(row.tools, ['get_point_balances', 'show_card'])
+        self.assertEqual(row.tools, ['read_mail', 'show_card'])
         self.assertFalse(result['speech_safe'])
         self.assertEqual(result['reply'], line)
-        self.assertEqual(result['speech'], voice.DISPLAY_ONLY)
+        self.assertEqual(result['speech'], voice.PRIVATE_LINE)
 
     def test_typed_dm_followup_keeps_question_and_excludes_later_messages(self):
         from services.agent_tools_v2 import _post_chat_message
@@ -163,7 +163,7 @@ class PhoneTests(unittest.TestCase):
             result = main.phone_voice_run(row.id, self.request())
         self.assertIn('PRIVATE prior request', seen[0])
         self.assertEqual(result['reply'], 'Soccer is at four. Anything else?')
-        self.assertEqual(result['speech'], voice.DISPLAY_ONLY)
+        self.assertEqual(result['speech'], voice.PRIVATE_LINE)
         row = self.turn('Calendar please')
         seen.clear()
         with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=model), \
@@ -251,7 +251,7 @@ class PhoneTests(unittest.TestCase):
                 {'tool_calls': [{'name': 'get_calendar_events', 'arguments': {}}]}, {'message': 'Secret appointment.'}]), \
                 patch.object(agent_router, 'get_calendar_events', return_value={'status': 'success', 'events': [{'title': 'Secret'}]}):
             result = main.phone_voice_run(row.id, self.request())
-        self.assertEqual(result['speech'], voice.DISPLAY_ONLY)
+        self.assertEqual(result['speech'], voice.PRIVATE_LINE)
 
     def test_private_history_and_no_tool_answer_cannot_become_audible(self):
         row = self.turn('Read that again')
@@ -259,7 +259,7 @@ class PhoneTests(unittest.TestCase):
         _post_chat_message(row.channel, row.member, 'Private earlier text')
         with patch.object(agent_router, 'call_gemma_with_fallback', return_value={'message': 'Private earlier text'}):
             result = main.phone_voice_run(row.id, self.request())
-        self.assertEqual(result['speech'], voice.DISPLAY_ONLY)
+        self.assertEqual(result['speech'], voice.PRIVATE_LINE)
 
     def test_shared_question_after_private_answer_can_speak_without_private_history(self):
         from services.agent_tools_v2 import _post_chat_message
@@ -283,7 +283,7 @@ class PhoneTests(unittest.TestCase):
         _post_chat_message(row.channel, row.member, 'Private typed text', context={'phone_speech_safe': True})
         with patch.object(agent_router, 'call_gemma_with_fallback', return_value={'message': 'Private typed text'}):
             result = main.phone_voice_run(row.id, self.request())
-        self.assertEqual(result['speech'], voice.DISPLAY_ONLY)
+        self.assertEqual(result['speech'], voice.PRIVATE_LINE)
 
     def test_replay_is_rejected_after_transient_turns_are_cleared(self):
         row = self.turn()
@@ -299,7 +299,7 @@ class PhoneTests(unittest.TestCase):
                 patch.object(agent_router, 'execute_tool') as assign:
             result = main.phone_voice_run(row.id, self.request(self.kid_token))
         assign.assert_not_called()
-        self.assertEqual(result['speech'], voice.DISPLAY_ONLY)
+        self.assertEqual(result['speech'], voice.FAILED_LINE)
 
     def test_credentials_never_reach_worker_or_message_history(self):
         for text in ('My PIN is 1234', 'one two three four', 'My password is secret'):

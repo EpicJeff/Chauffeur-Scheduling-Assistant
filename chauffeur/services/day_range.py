@@ -52,23 +52,12 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
                     or storage.get_assist_contacts(include_inactive=True))}
     days = {str(start + timedelta(days=i)): [] for i in range((end - start).days + 1)}
 
-    def belongs(ev):
+    def _bound(ev, cals, tags):
         eid = str(ev.get('id') or '')
         parent = _parent_id(eid)
         title = (ev.get('title') or '').lower()
-        return bool(calendars.intersection(str(c) for c in (ev.get('calendar_ids') or []))) \
+        return bool(cals.intersection(str(c) for c in (ev.get('calendar_ids') or []))) \
             or any(t in title for t in tags) \
-            or bool(passenger_id and any(
-                str(passenger_id) in {str(p) for p in (r.get('passenger_ids') or [])}
-                for key in {eid, parent, parent.split('_unrolled_')[0]}
-                for r in (matched_rules.get(key) or []) if isinstance(r, dict)))
-
-    def passenger_bound(ev):
-        eid = str(ev.get('id') or '')
-        parent = _parent_id(eid)
-        title = (ev.get('title') or '').lower()
-        return bool(passenger_calendars.intersection(str(c) for c in (ev.get('calendar_ids') or []))) \
-            or any(t in title for t in passenger_tags) \
             or bool(passenger_id and any(
                 str(passenger_id) in {str(p) for p in (r.get('passenger_ids') or [])}
                 for key in {eid, parent, parent.split('_unrolled_')[0]}
@@ -84,7 +73,7 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
             return
         eid = str(ev.get('id') or '')
         own_drive = bool(driver_id and assigned == driver_id)
-        if not own_drive and not belongs(ev):
+        if not own_drive and not _bound(ev, calendars, tags):
             return
         contact_id = assist_assignments.get(eid)
         real_driver = bool(assigned and not str(assigned).startswith('ghost_'))
@@ -133,8 +122,8 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
         other_legs = [ev for ev in variants if not driver_id or assignments.get(ev.get('id')) != driver_id]
         if own_drives and (not passenger_id or not other_legs):
             continue
-        binding = passenger_bound if own_drives else belongs
-        matched = [ev for ev in sources if binding(ev) and ev not in own_drives]
+        cals, bound_tags = (passenger_calendars, passenger_tags) if own_drives else (calendars, tags)
+        matched = [ev for ev in sources if _bound(ev, cals, bound_tags) and ev not in own_drives]
         base = next((ev for ev in matched if ev.get('id') == parent_id), None)
         if base is None:
             for ev in matched:

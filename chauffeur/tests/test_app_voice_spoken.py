@@ -1,0 +1,227 @@
+"""Phone speech policy and short answers through the actual DM entry point."""
+import json
+import time
+import unittest
+import uuid
+from unittest.mock import patch
+
+from harness import check  # noqa: F401 -- TEMP storage, before importing main
+import main
+from services import app_voice as voice, agent_router, storage
+from services import model_pools
+from services.agent_tools_v2 import _post_chat_message
+
+
+class SpokenLineTests(unittest.TestCase):
+    def test_card_line_and_short_reply(self):
+        self.assertEqual(voice.spoken_line('Here is your week.', card=True), 'Here is your week.')
+        self.assertEqual(voice.spoken_line('Tuesday is busy. Friday is quiet.'),
+                         'Tuesday is busy. Friday is quiet.')
+
+    def test_long_reply_and_model_version(self):
+        reply = 'Tuesday is busy. Friday is quiet. Here are all the details.'
+        self.assertEqual(voice.spoken_line(reply), 'Tuesday is busy. Friday is quiet.')
+        self.assertEqual(voice.spoken_line(reply, spoken='Your week looks manageable.'),
+                         'Your week looks manageable.')
+        self.assertEqual(voice.spoken_line(reply, card=True), 'Tuesday is busy. Friday is quiet.')
+
+    def test_markdown_lists_links_and_urls(self):
+        reply = '# **Your _week_**\n- `Tuesday` is busy\n2. [Friday](https://example.test/a) is quiet https://example.test/b'
+        self.assertEqual(voice.spoken_line(reply), 'Your week Tuesday is busy Friday is quiet')
+        self.assertEqual(voice.spoken_line('+ A quiet day.'), 'A quiet day.')
+
+    def test_cap_at_word_or_sentence_and_never_empty(self):
+        self.assertEqual(voice.spoken_line('A short sentence. ' + 'word ' * 100), 'A short sentence.')
+        text = voice.spoken_line('word ' * 100)
+        self.assertLessEqual(len(text), 300)
+        self.assertTrue(text.endswith('word'))
+        self.assertEqual(voice.spoken_line('x' * 400), "That's on your screen.")
+        for text in ('', '***', 'https://example.test'):
+            self.assertEqual(voice.spoken_line(text), "That's on your screen.")
+
+
+class PhoneSpokenTests(unittest.TestCase):
+    def setUp(self):
+        for table in (storage.members_table, storage.member_tokens_table, storage.chat_channels_table,
+                      storage.chat_messages_table, storage.app_state_table):
+            table.truncate()
+        voice._turns.clear()
+        self.addCleanup(voice._turns.clear)
+        settings = patch.object(storage, 'get_settings', return_value={
+            'auth_enforce': False, 'calendar_ids': [], 'missions_enabled': False, 'ha_base_url': ''})
+        settings.start(); self.addCleanup(settings.stop)
+        notify = patch.object(main, '_fanout_message_notifications', return_value=None)
+        notify.start(); self.addCleanup(notify.stop)
+        storage.add_member({'id': 'adult', 'name': 'Test adult', 'role': 'parent'})
+        self.member = storage.get_member('adult')
+        self.token = storage.create_member_token('adult')
+        storage.set_cached_schedule({'events': []})
+
+    def turn(self, text='Tell me about the week'):
+        turn = voice.begin(self.member, self.token, uuid.uuid4().hex)
+        turn.text(text)
+        return turn
+
+    def ask(self, response, turn=None):
+        turn = turn or self.turn()
+        with patch.object(agent_router, 'call_gemma_with_fallback', return_value=response) as model:
+            result = voice.run(turn, main._run_argyle_mention)
+        self.assertTrue(model.called, 'the DM entry point must reach the model')
+        return turn, result, model
+
+    def tool(self, name, result, reply='The screen has detailed information.', spoken=None):
+        turn = self.turn()
+        def worker(*args):
+            turn.before_tool(name, {})
+            turn.tool_result(result)
+            return {'status': 'success', 'message': reply, 'spoken': spoken}
+        return voice.run(turn, worker)
+
+    def test_private_tool_and_unknown_tool(self):
+        for name in ('read_mail', 'not_classified', 'prepare_voice_approval'):
+            result = self.tool(name, {'status': 'success'}, reply='Confidential details.')
+            self.assertEqual(result['speech'], voice.PRIVATE_LINE)
+            self.assertFalse(result['speech_safe'])
+            self.assertNotIn('Confidential', result['speech'])
+
+    def test_shared_policy_beyond_old_satellite_tools(self):
+        for name in ('get_days', 'get_week_dinners'):
+            result = self.tool(name, {'status': 'success', 'days': []}, reply='Your week looks quiet.')
+            self.assertTrue(result['speech_safe'])
+            self.assertEqual(result['speech'], 'Your week looks quiet.')
+
+    def test_private_day_row_and_before_check(self):
+        storage.set_cached_schedule({'events': [{'id': 'hidden', 'private': True}]})
+        result = self.tool('get_days', {'status': 'success', 'days': [
+            {'rows': [{'event_id': 'hidden', 'leg_id': None}]}]})
+        self.assertEqual(result['speech'], voice.PRIVATE_LINE)
+        with patch('services.voice_tools.row_checks_before', return_value=False):
+            self.assertEqual(self.tool('get_week_dinners', {'status': 'success'})['speech'], voice.PRIVATE_LINE)
+
+    def test_failure_never_reads_message(self):
+        for failure in ({'status': 'error'}, {'status': 'refused'}, {'error': 'secret'}, None):
+            result = self.tool('get_week_dinners', failure, reply='Secret failure details.')
+            self.assertFalse(result['speech_safe'])
+            self.assertEqual(result['speech'], voice.FAILED_LINE)
+        storage.chat_messages_table.truncate()
+        _, result, _ = self.ask({'error': 'secret'})
+        self.assertEqual(result['speech'], voice.FAILED_LINE)
+
+    def test_fresh_and_safe_no_tool_history(self):
+        turn, result, _ = self.ask({'message': 'Hello there.'})
+        self.assertTrue(result['speech_safe'])
+        self.assertEqual(result['speech'], 'Hello there.')
+        _, result, model = self.ask({'message': 'A quiet week.'})
+        self.assertEqual(result['speech'], 'A quiet week.')
+        self.assertIn('Hello there.', model.call_args.args[0])
+
+    def test_typed_private_and_orphan_assistant_history(self):
+        for sender, flags in ((self.member, {}), (self.member, {'phone_speech_safe': False}),
+                              (storage.ensure_argyle_member(), {'phone_speech_safe': True})):
+            storage.chat_messages_table.truncate()
+            turn = self.turn()
+            _post_chat_message(turn.channel, sender, 'Earlier private context', **flags)
+            _, result, _ = self.ask({'message': 'Earlier private context'}, turn)
+            self.assertEqual(result['speech'], voice.PRIVATE_LINE)
+            self.assertFalse(result['speech_safe'])
+
+    def test_assistant_follows_typed_ask_even_with_safe_flag(self):
+        turn = self.turn()
+        _post_chat_message(turn.channel, self.member, 'Typed private ask')
+        _post_chat_message(turn.channel, storage.ensure_argyle_member(), 'Private answer', phone_speech_safe=True)
+        _, result, model = self.ask({'message': 'A reply'}, turn)
+        self.assertEqual(result['speech'], voice.PRIVATE_LINE)
+        self.assertNotIn('Private answer', model.call_args.args[0])
+
+    def test_pending_typed_clarification_stays_private(self):
+        turn = self.turn()
+        _post_chat_message(turn.channel, self.member, 'Private ask')
+        _post_chat_message(turn.channel, storage.ensure_argyle_member(), 'Which one?', argyle_pending_question=True)
+        _, result, model = self.ask({'message': 'The first one.'}, turn)
+        self.assertIn('Private ask', model.call_args.args[0])
+        self.assertEqual(result['speech'], voice.PRIVATE_LINE)
+
+    def test_safe_ask_carries_older_unflagged_assistant_reply(self):
+        turn = self.turn()
+        _post_chat_message(turn.channel, self.member, 'An earlier spoken ask', phone_speech_safe=True)
+        _post_chat_message(turn.channel, storage.ensure_argyle_member(), 'An older safe answer.')
+        _, result, model = self.ask({'message': 'A quiet week.'}, turn)
+        self.assertEqual(result['speech'], 'A quiet week.')
+        self.assertIn('An older safe answer.', model.call_args.args[0])
+
+    def test_safe_pending_pair_does_not_use_older_typed_history(self):
+        turn = self.turn()
+        _post_chat_message(turn.channel, self.member, 'Older typed context')
+        _post_chat_message(turn.channel, self.member, 'A spoken ask', phone_speech_safe=True)
+        _post_chat_message(turn.channel, storage.ensure_argyle_member(), 'Which day?', argyle_pending_question=True)
+        _, result, model = self.ask({'message': 'A quiet Tuesday.'}, turn)
+        self.assertEqual(result['speech'], 'A quiet Tuesday.')
+        self.assertNotIn('Older typed context', model.call_args.args[0])
+
+    def test_prompt_and_spoken_transport_without_chat_storage(self):
+        screen = 'Here is your week. Tuesday is full. Friday is quiet.'
+        response = {'message': screen, 'spoken': 'Your week looks manageable.'}
+        turn, result, model = self.ask(response)
+        self.assertEqual(result['reply'], screen)
+        self.assertEqual(result['speech'], response['spoken'])
+        self.assertIn('PHONE VOICE', model.call_args.args[2])
+        self.assertIn('spoken', model.call_args.args[2])
+        messages = storage.get_channel_messages(turn.channel['id'])
+        self.assertEqual(messages[-1]['body'], screen)
+        self.assertTrue(all('spoken' not in msg and response['spoken'] not in msg['body'] for msg in messages))
+        with patch.object(agent_router, 'call_gemma_with_fallback', return_value={'message': 'Hello.'}) as typed:
+            agent_router.process_agent_request('Hello', acting_member=self.member, source='family')
+        self.assertNotIn('PHONE VOICE', typed.call_args.args[2])
+
+    def test_text_and_json_model_answers(self):
+        answer = {'message': 'Screen answer.', 'spoken': 'Spoken answer.'}
+        for response in (json.dumps(answer), {'text': json.dumps(answer)},
+                         {'message': '```json\n' + json.dumps(answer) + '\n```'}):
+            _, result, _ = self.ask(response)
+            self.assertEqual(result['reply'], answer['message'])
+            self.assertEqual(result['speech'], answer['spoken'])
+        _, result, _ = self.ask('Hello there.')
+        self.assertEqual(result['speech'], 'Hello there.')
+
+    def test_card_line_ignores_screen_rows(self):
+        turn = self.turn()
+        response = {'tool_calls': [{'name': 'show_card', 'arguments': {
+            'card': 'day', 'params': {'date': 'tomorrow'}, 'line': 'Here is tomorrow.'}}]}
+        _, result, model = self.ask(response, turn)
+        self.assertEqual(result['speech'], 'Here is tomorrow.')
+        self.assertEqual(model.call_count, 1)
+
+    def test_real_model_wrapper_accepts_json_and_plain_text_once(self):
+        settings = {'llm_gemini_api_key': 'fake', 'model_pool_lite': 'gemini-test-flash-lite'}
+        answers = ('Hello there.', json.dumps({'message': 'Full screen.', 'spoken': 'A short line.'}),
+                   json.dumps({'tool_calls': [{'name': 'get_days', 'arguments': {}}]}))
+        for answer in answers:
+            turn = self.turn()
+            turn.deadline = time.monotonic() + 30
+            marker = voice.current.set(turn)
+            try:
+                model_pools.reset_cooldowns()
+                with patch.object(storage, 'get_settings', return_value=settings), \
+                        patch.object(agent_router, 'call_model', return_value={'text': answer}) as provider:
+                    result = agent_router.call_gemma_with_fallback('Hello', [], 'System')
+                provider.assert_called_once()
+                self.assertTrue(provider.call_args.kwargs['text'])
+                self.assertIn('"spoken"', provider.call_args.args[2])
+                if answer.startswith('{'):
+                    expected = json.loads(answer)
+                    for key, value in expected.items():
+                        self.assertEqual(result[key], value)
+                else:
+                    self.assertEqual(result['message'], answer)
+            finally:
+                voice.current.reset(marker)
+                model_pools.reset_cooldowns()
+
+    def test_credential_keeps_pin_line(self):
+        turn = self.turn('My PIN is 1234')
+        result = voice.run(turn, lambda *args: self.fail('credential reached worker'))
+        self.assertEqual(result['speech'], 'Use the PIN control on your screen.')
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

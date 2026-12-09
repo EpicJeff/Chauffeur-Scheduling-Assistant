@@ -356,7 +356,8 @@
         const span = Math.round((end - start) / 86400000) + 1;
         const daysAhead = Math.round((start - new Date(todayStr() + 'T12:00:00')) / 86400000);
         if (date === todayStr() && span === 7) return 'This week';
-        if (start.getDay() === 6 && end.getDay() === 0 && span === 2 && daysAhead >= 0 && daysAhead <= 6) return 'This weekend';
+        if (start.getDay() === 6 && end.getDay() === 0 && span === 2 && daysAhead >= 0 && daysAhead <= 6)
+            return daysAhead === 6 ? 'Next weekend' : 'This weekend';
         return `${rangeDayLabel(date, false)} – ${rangeDayLabel(through, false)}`;
     }
 
