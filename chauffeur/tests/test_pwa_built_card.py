@@ -326,6 +326,17 @@ function fresh(opts = {}) {
 }
 
 const RUN = {
+  async place_drive_duration() {
+    const assert = require('assert/strict');
+    const {w} = fresh();
+    for (const [mins, expected] of [[2623, '43 hr 43 min drive'], [60, '1 hr drive'],
+        [75, '1 hr 15 min drive'], [12, '12 min drive'], [12.6, '13 min drive'],
+        [59.6, '1 hr drive'], [60.4, '1 hr drive']]) {
+      const node = w.pwaBuiltCardEl(sampleCard({parts:[{type:'place',data:{name:'Demo place',drive_mins:mins}}],buttons:[]}));
+      assert.ok(node.textContent.includes(expected), node.textContent);
+    }
+    return {ok:true};
+  },
   async long_calendar_ids_and_encoded_links() {
     const assert = require('assert/strict');
     const {w} = fresh();
@@ -1318,6 +1329,9 @@ def main():
             'remove_currently_shown_kept_card_redraws_unkept',
             'standalone_proposal_act_approve_dismiss_error_and_detached',
         ]
+        duration = run_cases(['place_drive_duration'])
+        assert duration['place_drive_duration'] == {'ok': True}
+        print('  ok    place_drive_duration', flush=True)
         res = run_cases(names)
         assert res['long_calendar_ids_and_encoded_links'] == {'ok': True}
         print('  ok    long_calendar_ids_and_encoded_links')

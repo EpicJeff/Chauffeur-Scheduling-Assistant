@@ -408,7 +408,10 @@ function pwaBuiltCardEl(card, opts) {
                     if (placeName && String(headerData.title).trim().toLowerCase() !== String(placeName).trim().toLowerCase()) sec.append(el('p', 'ah-bc-rich-place', placeName));
                 } else title(placeName);
                 line(data.address);
-                const drive = typeof data.drive_mins === 'number' && data.drive_mins >= 0 ? data.drive_mins + ' min drive' : '';
+                const mins = typeof data.drive_mins === 'number' && Number.isFinite(data.drive_mins) && data.drive_mins >= 0
+                    ? Math.round(data.drive_mins) : null;
+                const drive = mins == null ? '' : mins < 60 ? mins + ' min drive'
+                    : Math.floor(mins / 60) + ' hr' + (mins % 60 ? ' ' + (mins % 60) + ' min' : '') + ' drive';
                 const leave = data.leave_label || (data.leave_by
                     ? (typeof pwaClockSuffix === 'function' ? pwaClockSuffix(data.leave_by, {use24h:clock24h})
                         : new Date(data.leave_by).toLocaleTimeString('en-US', {hour:'numeric', minute:'2-digit', hour12:!clock24h}))

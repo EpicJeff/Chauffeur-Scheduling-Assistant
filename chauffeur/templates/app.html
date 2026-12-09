@@ -11357,12 +11357,18 @@
             return target;
         }
 
-        async function fetchMoreDays(direction) {
-            const btnPrev = document.getElementById('btn-prev-day');
-            const btnNext = document.getElementById('btn-next-day');
-            btnPrev.disabled = true;
-            btnNext.disabled = true;
-            document.getElementById('current-day-label').textContent = 'Loading...';
+        async function fetchMoreDays(direction, {forCard = false, targetDate = null, isCurrent = () => true, queued = false} = {}) {
+            if (forCard && !queued) {
+                // Recompute the edge when the preceding card page has settled.
+                const read = () => fetchMoreDays(direction, {forCard, targetDate, isCurrent, queued:true});
+                const result = (fetchMoreDays.cardQueue || Promise.resolve()).then(read);
+                fetchMoreDays.cardQueue = result.catch(() => {});
+                return result;
+            }
+            if (forCard) {
+                if (!isCurrent() || !pwaBriefCardDateAllowed(targetDate) || currentDates.includes(targetDate)) return;
+                direction = targetDate < currentDates[0] ? 'prev' : 'next';
+            }
 
             // A pager tap can beat the first schedule fetch — never let a
             // null blob turn into a crash mid-merge.
@@ -11385,14 +11391,23 @@
                 queryStart = new Date(window.globalStartDate);
                 queryStart.setDate(queryStart.getDate() + window.globalDaysToShow);
                 queryEnd = new Date(queryStart);
-                window.globalDaysToShow += 1;
             } else {
                 queryEnd = new Date(window.globalStartDate);
                 queryEnd.setDate(queryEnd.getDate() - 1);
                 queryStart = new Date(queryEnd);
-                window.globalStartDate = queryStart;
-                window.globalDaysToShow += 1;
             }
+
+            if (forCard && !pwaBriefCardDateAllowed(pwaLocalDay(queryStart))) return;
+            const extendWindow = () => {
+                if (direction === 'prev') window.globalStartDate = queryStart;
+                window.globalDaysToShow += 1;
+            };
+            if (!forCard) extendWindow();
+            const btnPrev = document.getElementById('btn-prev-day');
+            const btnNext = document.getElementById('btn-next-day');
+            btnPrev.disabled = true;
+            btnNext.disabled = true;
+            document.getElementById('current-day-label').textContent = 'Loading...';
 
             const startStr = queryStart.toISOString().split('T')[0];
             const endStr = queryEnd.toISOString().split('T')[0];
@@ -11403,6 +11418,12 @@
                 const res = await fetch(`${apiBase}api/schedule?start_date=${startStr}&end_date=${endStr}${viewerQs}`);
                 if (res.ok) {
                     const data = await res.json();
+                    // A cancelled card read must leave the visible timeline
+                    // and its paging anchors alone.
+                    if (forCard) {
+                        if (!isCurrent()) return;
+                        extendWindow();
+                    }
 
                     // Kept apart as well as merged in: every schedule refetch
                     // (the stream's "update", the wake-up and 5-minute
@@ -11413,7 +11434,13 @@
                     mergeScheduleInto(scheduleData, data, true);
                     pagedSchedule = mergeScheduleInto(pagedSchedule || {}, data, true);
 
-                    buildTimeline();
+                    // A card may read Plan from home/Messages with no driver.
+                    // Only the synchronous builder needs Plan's view context.
+                    if (forCard) {
+                        const view = currentView;
+                        try { currentView = 'family'; buildTimeline(); }
+                        finally { currentView = view; }
+                    } else buildTimeline();
 
                     // Restore scroll position
                     const container = document.getElementById('days-container');

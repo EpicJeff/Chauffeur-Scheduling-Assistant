@@ -31,10 +31,12 @@ class LiveTests(unittest.TestCase):
                 'card_kind': 'built_card', 'parts': ['place'], 'device_action': 'route'}})
         self.assertEqual(len({r['id'] for r in asks}), len(asks))
         by_id = {r['id']: r for r in asks}
-        self.assertEqual(by_id['restaurant-board']['expect'], {'skipped_any': ['research_question']})
+        self.assertEqual(by_id['restaurant-board']['expect'], {'skipped_any': ['research_question', 'start_project']})
         self.assertEqual(by_id['needs-you'], {'id': 'needs-you', 'ask': 'What needs me?',
             'expect': {'card_kind': 'app_card', 'card': 'needs_you'}})
-        self.assertEqual(by_id['pizza']['expect'], {'card_kind': 'built_card'})
+        for ask, part in (('weather', 'facts'), ('week-dinners', 'times'),
+                          ('pizza', 'list'), ('household', 'facts')):
+            self.assertEqual(by_id[ask]['expect'], {'card_kind': 'built_card', 'parts': [part]})
         for row in asks:
             self.assertLessEqual(set(row['expect']), live.EXPECT_KEYS)
         with self.assertRaises(ValueError):
@@ -67,6 +69,43 @@ class LiveTests(unittest.TestCase):
         result, reason = live.score(payload, {'parts': ['dish'], 'device_action': 'call'})
         self.assertEqual(result, 'fail')
         self.assertEqual(len(reason.splitlines()), 2)
+
+    def test_restaurant_board_accepts_either_skipped_tool(self):
+        expect = next(r['expect'] for r in live.load_asks() if r['id'] == 'restaurant-board')
+        for name in ('research_question', 'start_project'):
+            self.assertEqual(live.score({'reply': {}, 'skipped': [{'name': name}]}, expect), ('pass', ''))
+        self.assertEqual(live.score({'reply': {}, 'skipped': [{'name': 'unrelated'}]}, expect)[0], 'fail')
+
+    def test_card_loading_timeout_warns_and_fallback_fails_offline(self):
+        payload = {'reply': {'body': 'Your day', 'card': {'kind': 'app_card', 'card': 'day'}}}
+        asks = [{'id': 'day', 'ask': 'My day', 'expect': {'card_kind': 'app_card', 'card': 'day'}}]
+        for loading, fallback in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(loading=loading, fallback=fallback), self.fake_browser() as (_, browser, demo):
+                page = browser.new_context.return_value.__enter__.return_value.new_page.return_value
+                order = []
+                def wait(script, **kwargs):
+                    if '[role=status]' in script:
+                        self.assertIn('#pwa-home .ah-card-host', script)
+                        self.assertEqual(kwargs['timeout'], 15000)
+                        order.append('wait-card')
+                        if loading:
+                            raise TimeoutError('unsafe timeout detail')
+                page.wait_for_function.side_effect = wait
+                demo._settle.side_effect = lambda *_: order.append('settle')
+                page.locator.return_value.count.return_value = int(fallback)
+                page.screenshot.side_effect = lambda **kw: order.append('screenshot')
+                with patch.object(live, 'request_json', return_value=payload), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    row = live.run_checks('http://example.invalid/',
+                        {'member_id': 'test-parent', 'token': 'test-secret'}, asks, self.root)[0]
+                self.assertEqual(order, ['wait-card', 'settle', 'screenshot'])
+                self.assertEqual(row['warnings'], ['card still loading'] if loading else [])
+                self.assertEqual(row['got']['fallback'], fallback)
+                self.assertEqual(row['result'], 'fail' if fallback else 'pass')
+                self.assertEqual(row['reason'], 'card fell back to Open in the app' if fallback else '')
+                if fallback:
+                    page.locator.assert_any_call('#pwa-home .ah-card-host .ah-fallback-card')
+                self.assertEqual(row['picture'], 'day.png')
 
     def test_refuses_repo_paths_before_any_io(self):
         paths = [str(live.REPO / 'forbidden-output'),
@@ -200,6 +239,7 @@ class LiveTests(unittest.TestCase):
     @contextlib.contextmanager
     def fake_browser(self):
         playwright = ModuleType('playwright.sync_api')
+        playwright.TimeoutError = TimeoutError
         playwright.sync_playwright = MagicMock()
         pw = playwright.sync_playwright.return_value.__enter__.return_value
         browser = pw.chromium.launch.return_value
@@ -250,7 +290,7 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(demo._wait_surface.call_count, 2)
         demo._wait_surface.assert_any_call(page, 'argyle-home')
         demo.pull_argyle_reply.assert_any_call(page, gate.sample, force_reply=True)
-        self.assertEqual(page.wait_for_function.call_count, 3)
+        self.assertEqual(page.wait_for_function.call_count, 4)
         self.assertEqual(page.wait_for_function.call_args_list[1].args, (live.ANSWER_READY,))
         self.assertEqual(page.wait_for_function.call_args_list[1].kwargs, {'arg': payload['reply']})
         page.screenshot.assert_called_once_with(path=str(self.root / 'plain.png'), full_page=False,

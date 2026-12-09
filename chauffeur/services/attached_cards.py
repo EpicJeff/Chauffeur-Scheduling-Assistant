@@ -1,6 +1,8 @@
 """Conservative answer cards from one successful kind of read."""
 import json
 import logging
+import math
+from datetime import date
 from services import app_cards, built_cards, rich_parts
 
 _log = logging.getLogger(__name__)
@@ -112,8 +114,113 @@ _ROWS = {'get_calendar_events': 'events', 'get_days': 'days', 'get_drive_digest'
          'list_chores': 'chores', 'get_tonights_plate': 'dishes'}
 
 
+def _trim(value, limit):
+    if value is None:
+        return ''
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise TypeError('Expected card text')
+    return str(value).strip()[:built_cards.LIMITS[limit]]
+
+
+def _rows(result, field):
+    rows = result.get(field, [])
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise TypeError('Expected result rows')
+    return rows
+
+
+def _built(title, part, viewer):
+    from services import storage
+    if not (part.get('rows') or part.get('items')):
+        return None
+    return built_cards.message_card({'header': {'title': _trim(title, 'title')}, 'parts': [part]},
+                                    member_ids={m['id'] for m in storage.get_all_members()})
+
+
+def _weather(args, result, viewer):
+    from services.agent_tools_v2 import weather_condition_words
+    # The read returns daily forecasts, not a current temperature or units.
+    today = next((day for day in _rows(result, 'days') if day.get('date') == date.today().isoformat()), {})
+    rows = []
+    for field, label in (('condition', 'Conditions'), ('high', 'High'), ('low', 'Low'),
+                         ('precipitation', 'Rain chance')):
+        value = _trim(today.get(field), 'value')
+        if value:
+            if field == 'condition':
+                value = weather_condition_words(value)
+                value = _trim(value[:1].upper() + value[1:], 'value')
+            elif field in ('high', 'low'):
+                value = _trim(value + '°', 'value')
+            elif field == 'precipitation':
+                value = _trim(value + '%', 'value')
+            rows.append({'label': _trim(label, 'label'), 'value': value})
+    return _built('Weather', {'type': 'facts', 'rows': rows}, viewer)
+
+
+def _week_dinners(args, result, viewer):
+    rows = []
+    for day in _rows(result, 'days'):
+        names = [_trim(d.get('short_name') or d.get('name'), 'text') for d in _rows(day, 'dishes')]
+        title = _trim(', '.join(n for n in names if n), 'text')
+        try:
+            dinner_date = date.fromisoformat(day.get('date') or '')
+            weekday = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[dinner_date.weekday()]
+            month = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')[dinner_date.month - 1]
+            label = f'{weekday} {dinner_date.day} {month}'
+        except (ValueError, TypeError):
+            label = day.get('weekday')
+        label = _trim(label, 'time')
+        if title and label:
+            rows.append({'time': label, 'title': title})
+    shown = rows[:built_cards.MAX_ROWS]
+    title = f'Next {len(shown)} dinners' if len(rows) > len(shown) else "This week's dinners"
+    return _built(title, {'type': 'times', 'rows': shown}, viewer)
+
+
+def _places(args, result, viewer):
+    items = []
+    for place in _rows(result, 'results'):
+        text = _trim(place.get('name'), 'text')
+        if not text:
+            continue
+        distance = place.get('distance_meters')
+        if (isinstance(distance, (int, float)) and not isinstance(distance, bool)
+                and math.isfinite(distance) and distance > 0):
+            miles = distance / 1609.344
+            distance = '<0.1 mi' if miles < 0.1 else f'{miles:.1f} mi' if miles < 10 else f'{miles:.0f} mi'
+            text = _trim(f'{text} ({distance})', 'text')
+        items.append({'text': text})
+        if len(items) == 5:
+            break
+    return _built('Places', {'type': 'list', 'items': items}, viewer)
+
+
+def _household(args, result, viewer):
+    rows = []
+    for status in _rows(result, 'statuses'):
+        label = _trim(status.get('name'), 'label')
+        member = _trim(status.get('member_name'), 'label')
+        if member:
+            member = member[:built_cards.LIMITS['label'] - 3]
+            suffix = f' ({member})'
+            label = (label[:built_cards.LIMITS['label'] - len(suffix)].rstrip() + suffix).strip()
+        value = _trim('. '.join(v for v in (
+            _trim(status.get('need_label'), 'value'), _trim(status.get('note'), 'value')) if v), 'value')
+        if label and value:
+            rows.append({'label': label, 'value': value})
+    return _built('Household', {'type': 'facts', 'rows': rows[:built_cards.MAX_ROWS]}, viewer)
+
+
+BUILT_READS = {
+    'get_weather': _weather,
+    'get_week_dinners': _week_dinners,
+    'search_places': _places,
+    'get_household_status': _household,
+}
+
+
 def from_results(results, viewer):
-    from services.agent_router import _may_show_card
+    from services.agent_router import _is_admin_member, _may_show_card
     if not _may_show_card(viewer):
         return None
     card = _from_record(results, viewer)
@@ -123,14 +230,35 @@ def from_results(results, viewer):
     last = None
     for signature, result in results.items():
         tool, _, arguments = signature.partition(':')
-        if (tool not in APP_CARD_READS or name not in (None, tool)
+        if (tool not in APP_CARD_READS and tool not in BUILT_READS or name not in (None, tool)
                 or not isinstance(result, dict) or result.get('error')
                 or result.get('status', 'success') != 'success'):
+            built_tool = next((sig.partition(':')[0] for sig in results
+                               if sig.partition(':')[0] in BUILT_READS), None)
+            if built_tool:
+                _log.debug('Attached built card refused (tool=%s)', built_tool)
             return None
         name = tool
         last = arguments, result
     if last is None:
         return None
+    if name in BUILT_READS:
+        if not _is_admin_member(viewer):
+            return None
+        try:
+            # Every call must be usable, even when a later repeat succeeds.
+            for signature, result in results.items():
+                args = json.loads(signature.partition(':')[2])
+                if not isinstance(args, dict):
+                    raise TypeError('Expected tool arguments')
+                card = BUILT_READS[name](args, result, viewer)
+                if card is None:
+                    _log.warning('Attached built card refused (tool=%s)', name)
+                    return None
+            return card
+        except (ValueError, TypeError):
+            _log.warning('Attached built card refused (tool=%s)', name)
+            return None
     arguments, result = last
     field = _ROWS.get(name)
     if field:
@@ -147,6 +275,6 @@ def from_results(results, viewer):
         choice = APP_CARD_READS[name](args, result, viewer)
         if choice is not None:
             return app_cards.message_card(*choice)
-    except ValueError:
+    except (ValueError, TypeError):
         _log.warning('Attached app card refused: invalid parameters (tool=%s)', name)
     return None
