@@ -346,6 +346,124 @@ def run():
             page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='hidden', timeout=5000)
             assert page.locator('#pwa-home .ah-card-host .ah-summary-day').is_visible(), 'sheet close did not restore day summary'
 
+            # 3b. At 360x780 with 6 upcoming rows (+ 1 earlier): compact single-line rows (52-60px),
+            # capped at 4 + "2 more", card bottom and Show all sit fully above the ask field,
+            # and tall/keyboard-open content scrolls clear above the ask field.
+            page.set_viewport_size({'width': 360, 'height': 780})
+            page.evaluate("""(day) => {
+                window.pwaNow = () => new Date(day + 'T09:00:00');
+                const dayEl = document.querySelector('#myday-content .pwa-brief-day');
+                if (!dayEl) return;
+                const row = (kind, start, end, title, place, meta, state) =>
+                    `<div class="pwa-agenda-row" data-kind="${kind}" data-start="${day}T${start}" data-end="${day}T${end}" data-title="${title}" data-place="${place}" data-meta="${meta}" data-state="${state}" data-primary="void(0)">${title}</div>`;
+                dayEl.innerHTML =
+                    row('drive', '08:15:00', '08:30:00', 'Early dropoff', 'School', '15m drive', 'past')
+                    + row('event', '09:00:00', '10:00:00', 'Moonkite team practice', 'Pretend Meadow', 'Until 10:00 AM', 'upcoming')
+                    + row('drive', '10:12:00', '10:24:00', 'Drive home', 'Demo home', '12m drive', 'upcoming')
+                    + row('event', '12:30:00', '13:30:00', 'Midday library pickup', 'Town library', 'Until 1:30 PM', 'upcoming')
+                    + row('drive', '16:38:00', '16:50:00', 'Drive to Make-believe craft studio', 'Make-believe craft studio', '12m drive', 'upcoming')
+                    + row('event', '17:00:00', '18:00:00', 'Paper comet workshop', 'Make-believe craft studio', 'Until 6:00 PM', 'upcoming')
+                    + row('drive', '18:12:00', '18:24:00', 'Drive home', 'Demo home', '12m drive', 'upcoming');
+            }""", DAY)
+            page.wait_for_selector('#pwa-home .ah-summary-day .ah-summary-more-btn', state='visible', timeout=5000)
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(120)
+                day_fit = page.evaluate("""() => {
+                    const host = document.querySelector('#pwa-home .ah-card-host');
+                    const expand = document.querySelector('#pwa-home .ah-answer-card-frame .ah-card-expand');
+                    const dock = document.querySelector('#pwa-home .ah-dock');
+                    const bottom = document.querySelector('#pwa-home .ah-bottom');
+                    const scroller = document.querySelector('#pwa-home .ah-view-answer');
+                    const rows = [...document.querySelectorAll('#pwa-home .ah-summary-day .ah-day-upcoming .pwa-agenda-row')];
+                    const more = document.querySelector('#pwa-home .ah-summary-day .ah-summary-more-btn');
+                    const rowHeights = rows.map(r => Math.round(r.getBoundingClientRect().height));
+                    const titleStyle = rows[0] ? getComputedStyle(rows[0].querySelector('.pwa-row-main')) : null;
+                    const metaStyle = rows[0] ? getComputedStyle(rows[0].querySelector('.pwa-row-meta')) : null;
+                    return {
+                        rowCount: rows.length,
+                        rowHeights,
+                        moreText: more ? more.textContent.trim() : '',
+                        hostBottom: host.getBoundingClientRect().bottom,
+                        expandBottom: expand.getBoundingClientRect().bottom,
+                        expandVisible: !expand.hidden,
+                        dockTop: dock.getBoundingClientRect().top,
+                        bottomTop: bottom.getBoundingClientRect().top,
+                        hasScrollMore: scroller.classList.contains('has-scroll-more'),
+                        padBottom: parseFloat(getComputedStyle(scroller).paddingBottom),
+                        dockHeight: dock.getBoundingClientRect().height,
+                        titleNowrap: titleStyle ? (titleStyle.whiteSpace === 'nowrap' && titleStyle.textOverflow === 'ellipsis') : false,
+                        metaNowrap: metaStyle ? (metaStyle.whiteSpace === 'nowrap' && metaStyle.textOverflow === 'ellipsis') : false,
+                    };
+                }""")
+                assert day_fit['rowCount'] == 4, f'day cap failed ({theme}): {day_fit}'
+                assert day_fit['moreText'] == '2 more', f'day more button wrong ({theme}): {day_fit}'
+                assert all(48 <= h <= 64 for h in day_fit['rowHeights']), f'compact row height out of range ({theme}): {day_fit}'
+                assert day_fit['titleNowrap'] and day_fit['metaNowrap'], f'single-line ellipsis missing ({theme}): {day_fit}'
+                assert day_fit['expandVisible'] is True, f'Show all hidden ({theme}): {day_fit}'
+                assert day_fit['hostBottom'] <= day_fit['dockTop'] + 0.5, f'card host runs under ask field ({theme}): {day_fit}'
+                assert day_fit['expandBottom'] <= day_fit['dockTop'] + 0.5, f'Show all runs under ask field ({theme}): {day_fit}'
+                assert day_fit['expandBottom'] <= day_fit['bottomTop'] + 0.5, f'Show all runs under bottom bar ({theme}): {day_fit}'
+                assert day_fit['hasScrollMore'] is False, f'Show all faded by scroll mask at rest ({theme}): {day_fit}'
+                assert day_fit['padBottom'] >= day_fit['dockHeight'] + 14, f'scroll bottom padding too small ({theme}): {day_fit}'
+                assert_skin(page, '#pwa-home', f'argyle-home-day-6rows-360-{theme}')
+
+            # Clicking "2 more" opens the full Show all sheet
+            page.evaluate("applyTheme('light')")
+            page.locator('#pwa-home .ah-summary-day .ah-summary-more-btn').click()
+            page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='visible', timeout=5000)
+            page.wait_for_selector('#pwa-home .ah-sheet-body .pwa-brief-schedule', timeout=5000)
+            page.locator('#pwa-home .ah-sheet-close').click()
+            page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='hidden', timeout=5000)
+
+            # Keyboard-open (300px) on answer view: answer view scrolls and bottom padding clears Show all above ask/tray
+            kb_scroll = page.evaluate("""() => new Promise(resolve => {
+                const input = document.querySelector('#pwa-home .ah-input');
+                input.focus();
+                Object.defineProperty(window.visualViewport, 'height', { configurable: true, get: () => 480 });
+                Object.defineProperty(window.visualViewport, 'offsetTop', { configurable: true, get: () => 0 });
+                window.visualViewport.dispatchEvent(new Event('resize'));
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    const scroller = document.querySelector('#pwa-home .ah-view-answer');
+                    const bottom = document.querySelector('#pwa-home .ah-bottom');
+                    const dock = document.querySelector('#pwa-home .ah-dock');
+                    const expand = document.querySelector('#pwa-home .ah-answer-card-frame .ah-card-expand');
+                    scroller.scrollTop = scroller.scrollHeight;
+                    const out = {
+                        scrollable: scroller.scrollHeight > scroller.clientHeight,
+                        scrollerBottom: scroller.getBoundingClientRect().bottom,
+                        bottomTop: bottom.getBoundingClientRect().top,
+                        dockTop: dock.getBoundingClientRect().top,
+                        expandBottom: expand.getBoundingClientRect().bottom,
+                        padBottom: parseFloat(getComputedStyle(scroller).paddingBottom),
+                        dockHeight: dock.getBoundingClientRect().height,
+                    };
+                    delete window.visualViewport.height;
+                    delete window.visualViewport.offsetTop;
+                    window.visualViewport.dispatchEvent(new Event('resize'));
+                    input.blur();
+                    resolve(out);
+                }));
+            })""")
+            assert kb_scroll['scrollable'] is True, f'answer view did not scroll with keyboard open: {kb_scroll}'
+            assert kb_scroll['scrollerBottom'] <= kb_scroll['bottomTop'] + 0.5, f'scroller ran behind bottom bar: {kb_scroll}'
+            assert kb_scroll['expandBottom'] <= kb_scroll['bottomTop'] + 0.5, f'Show all stayed under tray/ask after scroll: {kb_scroll}'
+            assert kb_scroll['padBottom'] >= kb_scroll['dockHeight'] + 14, f'keyboard bottom padding too small: {kb_scroll}'
+            page.evaluate('delete window.pwaNow; pwaRenderBrief(true);')
+            page.set_viewport_size({'width': 390, 'height': 844})
+            page.wait_for_timeout(120)
+
+            # Unplanned Dinner hides Show all
+            def stub_unplanned_meal(route):
+                route.fulfill(json={'date': DAY, 'planned': False, 'dishes': [], 'hands_on_mins': None})
+            page.route('**/api/argyle/meal*', stub_unplanned_meal)
+            page.locator('#pwa-home .ah-input').fill("What's for dinner?")
+            page.locator('#pwa-home .ah-input').press('Enter')
+            page.wait_for_selector('#pwa-home .ah-meal-empty', state='visible', timeout=5000)
+            page.wait_for_timeout(100)
+            assert not page.locator('#pwa-home .ah-answer-card-frame .ah-card-expand').is_visible(), 'unplanned Dinner should hide Show all'
+            page.unroute('**/api/argyle/meal*', stub_unplanned_meal)
+
             # 4. Full app via App icon button and Back returns to Argyle home
             page.locator('#pwa-home .ah-fullapp-btn').click()
             page.wait_for_function("PwaHome.isOpen() === false", timeout=5000)

@@ -2866,8 +2866,47 @@ const RUN = {
     w.document.querySelector('#pwa-home .ah-sheet-close').click();
     await flush(50);
 
+    // "N more" row event opens full sheet and returns focus to Show all on close
+    host.dispatchEvent(new w.CustomEvent('pwa-card-show-all', { bubbles: true }));
+    await flush();
+    const afterMoreEvent = {
+      sheetOpen: !overlay.hidden,
+      fullInSheet: sheetBody.firstElementChild === fullEl,
+    };
+    w.document.querySelector('#pwa-home .ah-sheet-close').click();
+    await flush(50);
+    const afterMoreClose = {
+      sheetHidden: overlay.hidden,
+      focusReturned: w.document.activeElement === expandBtn,
+    };
+
+    // Unplanned summary (data-no-show-all="1") hides Show all and ignores card tap
+    w.PwaCards.register('meal', {
+      summary(h) {
+        const s = w.document.createElement('section');
+        s.className = 'ah-summary ah-summary-meal';
+        s.dataset.noShowAll = '1';
+        s.innerHTML = '<div class="ah-meal-empty"><p>Nothing planned for dinner yet.</p></div>';
+        h.append(s);
+        return () => s.remove();
+      },
+      mount(h) {
+        const f = w.document.createElement('div');
+        f.className = 'ah-meal-full';
+        h.append(f);
+        return () => f.remove();
+      },
+    });
+    w.PwaHome.showCard('meal', { date: 'today' });
+    await flush();
+    const unplannedMealBtnHidden = expandBtn ? expandBtn.hidden : true;
+    host.querySelector('.ah-meal-empty').click();
+    await flush();
+    const unplannedMealTapIgnored = overlay.hidden;
+
     return {
       unclippedState, summaryBtnState, afterEnter, afterEscape, afterSpace, afterCloseBtn, tapStillWorks,
+      afterMoreEvent, afterMoreClose, unplannedMealBtnHidden, unplannedMealTapIgnored,
       errors: ctx.errors,
     };
   },
@@ -4078,6 +4117,12 @@ def scenario_clipped_card_keyboard_expand_button_and_focus_return():
     check(r['afterCloseBtn'] == {'sheetHidden': True, 'summaryReturned': True, 'focusReturned': True},
           f"Close button did not return summary + focus: {r['afterCloseBtn']}")
     check(r['tapStillWorks'] is True, "tap-anywhere expansion on summary stopped working")
+    check(r['afterMoreEvent'] == {'sheetOpen': True, 'fullInSheet': True},
+          f"pwa-card-show-all did not open full sheet: {r['afterMoreEvent']}")
+    check(r['afterMoreClose'] == {'sheetHidden': True, 'focusReturned': True},
+          f"closing sheet from N more did not return focus: {r['afterMoreClose']}")
+    check(r['unplannedMealBtnHidden'] is True and r['unplannedMealTapIgnored'] is True,
+          f"unplanned meal did not hide Show all or block tap: {r}")
 
 
 def scenario_greeting_why_reachable_in_sheet_even_when_unclipped():

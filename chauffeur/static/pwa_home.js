@@ -403,6 +403,7 @@
         }
         const comp = q('.ah-composer');
         if (comp) comp.classList.toggle('has-asked', show);
+        syncAskPad();
     }
 
     function shouldShowTray() {
@@ -418,6 +419,13 @@
         return kb < 80 ? 0 : Math.round(kb);
     }
 
+    function syncAskPad() {
+        if (!root) return;
+        const dock = q('.ah-dock');
+        const h = dock && !dock.hidden ? Math.round(dock.getBoundingClientRect().height) : 0;
+        if (h > 0) root.style.setProperty('--ah-ask-h', `${h}px`);
+    }
+
     function applyKeyboardInset() {
         if (!root) return;
         const kb = computeKeyboardInset();
@@ -426,6 +434,7 @@
         lastKb = kb;
         root.style.setProperty('--ah-kb', nextVal);
         root.classList.toggle('ah-kb-open', kb > 0);
+        syncAskPad();
         scheduleScrollFades();
         scheduleCardFrame();
     }
@@ -532,6 +541,11 @@
         return !!(activeIsSummary && activeMountMeta && activeMountMeta.host === host);
     }
 
+    function isSummaryExpandable(host) {
+        if (!isSummaryHost(host)) return false;
+        return !host.querySelector('[data-no-show-all="1"]');
+    }
+
     function syncCardExpandButton(host) {
         const btn = expandButtonFor(host);
         if (!btn) return;
@@ -543,7 +557,7 @@
             return;
         }
         const whyReason = greetingCardWhyReason(host);
-        if (isSummaryHost(host)) {
+        if (isSummaryExpandable(host)) {
             const title = cardExpandTitle(host);
             btn.hidden = false;
             btn.classList.add('is-show-all');
@@ -574,11 +588,12 @@
         }
         host.classList.toggle('ah-host-framed', needsCardFrame(host));
         syncCardExpandButton(host);
-        return isSummaryHost(host);
+        return isSummaryExpandable(host);
     }
 
     function syncAllCardFrames() {
         if (!root) return;
+        syncAskPad();
         syncCardFrame(q('.ah-greeting-card-host'));
         syncCardFrame(q('.ah-card-host'));
     }
@@ -2653,7 +2668,7 @@
             if (sheetState) return;
             if (event.target && event.target.closest && event.target.closest(INTERACTIVE_SEL)) return;
             if (Date.now() - lastCardSwipeAt < 350) return;
-            if (!isSummaryHost(host)) return;
+            if (!isSummaryExpandable(host)) return;
             openCardSheet(host);
         };
         q('.ah-greeting-card-host').addEventListener('click', event => onCardHostClick(q('.ah-greeting-card-host'), event));
@@ -2665,6 +2680,13 @@
             }
             onCardHostClick(q('.ah-card-host'), event);
         });
+        for (const host of [q('.ah-greeting-card-host'), q('.ah-card-host')]) {
+            if (!host) continue;
+            host.addEventListener('pwa-card-show-all', () => {
+                if (sheetState || !isSummaryExpandable(host)) return;
+                openCardSheet(host, expandButtonFor(host));
+            });
+        }
 
         // Expand button (clipped cards & greeting cards with a reason): click, Enter, Space
         const bindExpandBtn = host => {

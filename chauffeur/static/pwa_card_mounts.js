@@ -214,6 +214,8 @@
         });
     }
 
+    const DAY_SUMMARY_CAP = 4;
+
     function summaryDay(host, params) {
         if (!allowed('myday') || typeof pwaRenderBrief !== 'function'
             || typeof pwaBriefSelectDate !== 'function' || typeof pwaAgendaRow !== 'function'
@@ -299,8 +301,20 @@
             const upList = document.createElement('div');
             upList.className = 'ah-day-upcoming';
             if (upcoming.length > 0) {
-                upList.innerHTML = upcoming.map(r => renderDaySummaryRow(r, clock)).join('');
+                const visible = upcoming.slice(0, DAY_SUMMARY_CAP);
+                const more = Math.max(0, upcoming.length - visible.length);
+                upList.innerHTML = visible.map(r => renderDaySummaryRow(r, clock)).join('');
                 wrap.append(upList);
+                if (more > 0) {
+                    const moreBtn = document.createElement('button');
+                    moreBtn.type = 'button';
+                    moreBtn.className = 'ah-summary-more ah-summary-more-btn';
+                    moreBtn.textContent = `${more} more`;
+                    moreBtn.addEventListener('click', () => {
+                        host.dispatchEvent(new CustomEvent('pwa-card-show-all', { bubbles: true }));
+                    });
+                    wrap.append(moreBtn);
+                }
             } else {
                 wrap.append(upList);
                 const empty = document.createElement('p');
@@ -684,10 +698,14 @@
             wrap.append(list);
 
             if (more > 0) {
-                const moreEl = document.createElement('p');
-                moreEl.className = 'ah-summary-more';
-                moreEl.textContent = `${more} more`;
-                wrap.append(moreEl);
+                const moreBtn = document.createElement('button');
+                moreBtn.type = 'button';
+                moreBtn.className = 'ah-summary-more ah-summary-more-btn';
+                moreBtn.textContent = `${more} more`;
+                moreBtn.addEventListener('click', () => {
+                    host.dispatchEvent(new CustomEvent('pwa-card-show-all', { bubbles: true }));
+                });
+                wrap.append(moreBtn);
             }
         }
 
@@ -775,6 +793,7 @@
     }
 
     function renderMealUnplanned(container, date) {
+        container.dataset.noShowAll = '1';
         const box = document.createElement('div');
         box.className = 'ah-meal-empty';
         const kicker = document.createElement('p');
@@ -798,6 +817,7 @@
         const wrap = document.createElement('section');
         wrap.className = mode === 'summary' ? 'ah-summary ah-summary-meal' : 'ah-meal-full';
         wrap.dataset.date = date;
+        if (mode === 'summary') wrap.dataset.noShowAll = '1';
         host.append(wrap);
 
         let restored = false;
@@ -809,6 +829,7 @@
                 renderMealUnplanned(wrap, date);
                 return;
             }
+            delete wrap.dataset.noShowAll;
             if (mode === 'summary') {
                 wrap.replaceChildren();
                 const media = document.createElement('div');

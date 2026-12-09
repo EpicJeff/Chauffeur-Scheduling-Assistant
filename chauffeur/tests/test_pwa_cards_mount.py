@@ -845,6 +845,54 @@ async function run() {
   assert(host.textContent.includes('Thursday swim'));
   undo();
 
+  // 1e. Day cap: 6 upcoming rows + 1 earlier -> caps at 4 rows + "2 more" button opening Show all; single-line CSS
+  const shellCss = fs.readFileSync(staticDir + '/pwa_shell.css', 'utf8');
+  const styleEl = d.createElement('style');
+  styleEl.textContent = shellCss;
+  d.head.append(styleEl);
+  nowIso = '2026-12-08T09:00:00';
+  seedDay('2026-12-08',
+    makeRow('drive', '2026-12-08T08:00:00', '2026-12-08T08:30:00', 'Early dropoff', 'School', 'past')
+    + makeRow('event', '2026-12-08T09:00:00', '2026-12-08T10:00:00', 'Moonkite team practice with extra long title', 'Pretend Meadow', 'upcoming')
+    + makeRow('drive', '2026-12-08T10:12:00', '2026-12-08T10:24:00', 'Drive home', 'Demo home', 'upcoming')
+    + makeRow('event', '2026-12-08T12:00:00', '2026-12-08T13:00:00', 'Lunch club', 'Cafe', 'upcoming')
+    + makeRow('drive', '2026-12-08T16:38:00', '2026-12-08T16:50:00', 'Drive to Make-believe craft studio', 'Make-believe craft studio', 'upcoming')
+    + makeRow('event', '2026-12-08T17:00:00', '2026-12-08T18:00:00', 'Paper comet workshop', 'Make-believe craft studio', 'upcoming')
+    + makeRow('drive', '2026-12-08T18:12:00', '2026-12-08T18:24:00', 'Drive home', 'Demo home', 'upcoming'));
+  let showAllEvents = 0;
+  const onShowAll = () => { showAllEvents++; };
+  host.addEventListener('pwa-card-show-all', onShowAll);
+  undo = w.PwaCards.summary('day', host, { date: 'today' });
+  assert(host.querySelector('.ah-summary-head').textContent.includes('6 things left'), 'heading should show total upcoming');
+  assert(host.querySelector('.ah-day-earlier').textContent.includes('1 earlier'), 'earlier fold must stay');
+  assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length, 4, 'day summary must cap at 4 upcoming rows');
+  const dayMoreBtn = host.querySelector('.ah-summary-more-btn');
+  assert(dayMoreBtn && dayMoreBtn.tagName === 'BUTTON' && dayMoreBtn.textContent.trim() === '2 more', 'missing 2 more button');
+  dayMoreBtn.click();
+  assert.equal(showAllEvents, 1, 'clicking 2 more must dispatch pwa-card-show-all');
+  const firstMain = host.querySelector('.ah-summary-day .pwa-row-main');
+  const firstSpan = host.querySelector('.ah-summary-day .pwa-row-main > span');
+  const firstMeta = host.querySelector('.ah-summary-day .pwa-row-meta');
+  for (const [label, el] of [['title button', firstMain], ['title span', firstSpan], ['meta line', firstMeta]]) {
+    const cs = w.getComputedStyle(el);
+    assert.equal(cs.whiteSpace, 'nowrap', label + ' must be single-line');
+    assert.equal(cs.overflow, 'hidden', label + ' must clip overflow');
+    assert.equal(cs.textOverflow, 'ellipsis', label + ' must use ellipsis');
+  }
+  undo();
+  host.removeEventListener('pwa-card-show-all', onShowAll);
+
+  // Exact 4 upcoming rows -> no "N more" button
+  seedDay('2026-12-10',
+    makeRow('event', '2026-12-10T09:00:00', '2026-12-10T10:00:00', 'Row 1', 'Place 1', 'upcoming')
+    + makeRow('event', '2026-12-10T11:00:00', '2026-12-10T12:00:00', 'Row 2', 'Place 2', 'upcoming')
+    + makeRow('event', '2026-12-10T13:00:00', '2026-12-10T14:00:00', 'Row 3', 'Place 3', 'upcoming')
+    + makeRow('event', '2026-12-10T15:00:00', '2026-12-10T16:00:00', 'Row 4', 'Place 4', 'upcoming'));
+  undo = w.PwaCards.summary('day', host, { date: '2026-12-10' });
+  assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length, 4);
+  assert.equal(host.querySelector('.ah-summary-more'), null, 'exact 4 rows should not show N more');
+  undo();
+
   // --- 2. plan_day summary: drive rows (time, driver, riders, place, leave by), today from now ---
   w.scheduleData = {
     drivers: [
@@ -978,6 +1026,7 @@ async function run() {
   assert(sidesText.includes('Roasted Broccoli') && sidesText.includes('Garlic bread'), 'sides wrong: ' + sidesText);
   const recipeLink = host.querySelector('.ah-meal-recipe');
   assert(recipeLink && recipeLink.getAttribute('href') === 'https://example.com/chicken', 'recipe link wrong');
+  assert.equal(host.querySelector('[data-no-show-all="1"]'), null, 'planned dinner must allow Show all');
   // Broken photo swaps to placeholder without leaving broken img
   img.dispatchEvent(new w.Event('error'));
   assert.equal(host.querySelector('.ah-meal-photo'), null, 'broken img not removed on error');
@@ -1002,13 +1051,14 @@ async function run() {
   assert.equal(host.querySelector('.ah-meal-recipe'), null, 'javascript: recipe URL must be rejected');
   undo();
 
-  // 4c. Nothing planned -> calm line + Plan dinner button pointing to existing meals flow
+  // 4c. Nothing planned -> calm line + Plan dinner button pointing to existing meals flow, hides Show all
   mealPayload = { date: '2026-12-10', planned: false, dishes: [], hands_on_mins: null };
   undo = w.PwaCards.summary('meal', host, { date: '2026-12-10' });
   await settle();
   const planBtn = host.querySelector('.ah-meal-plan-btn');
   assert(planBtn && planBtn.textContent.includes('Plan dinner'), 'missing Plan dinner button');
   assert.equal(planBtn.getAttribute('href'), 'ingress/meals?tab=meals');
+  assert(host.querySelector('[data-no-show-all="1"]'), 'unplanned dinner must mark data-no-show-all=1');
   undo();
 
   // 4d. Full mount shows EVERY dish (entree + sides)

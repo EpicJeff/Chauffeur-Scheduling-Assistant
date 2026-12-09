@@ -1043,7 +1043,7 @@ html[data-audience="adult"] #pwa-home .ah-view-answer {
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  padding: calc(56px + env(safe-area-inset-top, 0px)) 20px 20px;
+  padding: calc(20px + env(safe-area-inset-top, 0px)) 20px calc(var(--ah-ask-h, 56px) + 16px);
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: none;
@@ -1122,7 +1122,7 @@ html[data-audience="adult"] #pwa-home .ah-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 4px 20px 14px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 20px calc(var(--ah-ask-h, 56px) + 16px);
   scrollbar-width: none;
 }
 html[data-audience="adult"] #pwa-home .ah-scroll::-webkit-scrollbar { display: none; }
@@ -1235,7 +1235,7 @@ html[data-audience="adult"] #pwa-home .ah-card-frame {
   align-items: center;
 }
 html[data-audience="adult"] #pwa-home .ah-answer-card-frame {
-  margin-top: 24px;
+  margin-top: 16px;
 }
 html[data-audience="adult"] #pwa-home .ah-answer-card-frame:has(> .ah-card-host[hidden]) {
   display: none;
@@ -1260,7 +1260,7 @@ html[data-audience="adult"][data-theme="dark"] #pwa-home .ah-summary-host:not(:e
 html[data-audience="adult"] #pwa-home .ah-summary-host.ah-host-framed {
   background: var(--pwa-card-raised);
   color: var(--pwa-ink);
-  padding: 16px 18px;
+  padding: 14px 16px;
   box-shadow: 0 12px 32px color-mix(in srgb, var(--pwa-accent) 12%, transparent);
 }
 html[data-audience="adult"][data-theme="dark"] #pwa-home .ah-summary-host.ah-host-framed {
@@ -1310,11 +1310,31 @@ html[data-audience="adult"] #pwa-home .ah-summary-more {
   font-weight: 600;
   color: var(--pwa-msg-muted);
 }
+html[data-audience="adult"] #pwa-home .ah-summary-more-btn {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  margin: 4px 0 -6px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--pwa-msg-muted);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+html[data-audience="adult"] #pwa-home .ah-summary-more-btn:focus-visible {
+  outline: 2px solid var(--pwa-accent);
+  outline-offset: -2px;
+}
 html[data-audience="adult"] #pwa-home .ah-day-earlier {
   width: 100%;
   min-height: 44px;
-  margin: 0 0 8px;
-  padding: 8px 12px;
+  margin: 0 0 6px;
+  padding: 6px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1335,14 +1355,95 @@ html[data-audience="adult"] #pwa-home .ah-day-earlier-list,
 html[data-audience="adult"] #pwa-home .ah-day-upcoming {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 html[data-audience="adult"] #pwa-home .ah-day-earlier-list {
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-agenda-row {
+  position: relative;
   margin: 0;
-  padding: 12px 14px;
+  padding: 9px 12px;
+  gap: 10px;
+  align-items: center;
+  min-height: 52px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--pwa-msg-soft);
+}
+html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-agenda-row > time {
+  width: 68px;
+  flex: 0 0 68px;
+  padding-top: 0;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--pwa-ink);
+  white-space: nowrap;
+}
+html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-agenda-row > time small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--pwa-msg-muted);
+  white-space: nowrap;
+}
+html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-row-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-row-copy h3,
+html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-row-main {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--pwa-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-row-main::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-row-main > span {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-row-meta {
+  display: block;
+  margin-top: 0;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--pwa-msg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-audience="adult"] #pwa-home .ah-summary-day .pwa-warning {
+  margin: 1px 0 0;
+  font-size: 11px;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 html[data-audience="adult"] #pwa-home .ah-drive-list,
 html[data-audience="adult"] #pwa-home .ah-chore-list {
@@ -2829,7 +2930,7 @@ html[data-audience="adult"] #pwa-home .ah-sheet-body .ah-built-card {
 @media (max-height: 790px) {
   html[data-audience="adult"] #pwa-home .ah-view-greeting,
   html[data-audience="adult"] #pwa-home .ah-view-answer {
-    padding: calc(48px + env(safe-area-inset-top, 0px)) 16px 14px;
+    padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(var(--ah-ask-h, 56px) + 16px);
   }
   html[data-audience="adult"] #pwa-home .ah-greeting-line {
     font-size: 19px;
@@ -2837,7 +2938,7 @@ html[data-audience="adult"] #pwa-home .ah-sheet-body .ah-built-card {
   }
   html[data-audience="adult"] #pwa-home .ah-carousel,
   html[data-audience="adult"] #pwa-home .ah-answer-card-frame {
-    margin-top: 18px;
+    margin-top: 14px;
   }
   html[data-audience="adult"] #pwa-home .ah-dock {
     padding: 0 14px;
@@ -2855,7 +2956,7 @@ html[data-audience="adult"] #pwa-home.ah-kb-open .ah-bottom {
 }
 html[data-audience="adult"] #pwa-home.ah-kb-open .ah-view-greeting,
 html[data-audience="adult"] #pwa-home.ah-kb-open .ah-view-answer {
-  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px 8px;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 16px calc(var(--ah-ask-h, 56px) + 16px);
 }
 html[data-audience="adult"] #pwa-home.ah-kb-open .ah-orb-hero {
   --argyle-orb-size: 52px;
