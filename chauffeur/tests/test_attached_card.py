@@ -46,12 +46,13 @@ class AttachedCardTests(unittest.TestCase):
             ('list_chores', {'chores': [{'id': 'c', 'state': 'open'}]}, {}, 'chores', {'segment': 'available'}),
             ('get_tonights_plate', {'dishes': [{'id': 'soup'}, {'id': 'bread'}], 'date': '2026-12-10'},
              {}, 'meal', {'date': '2026-12-10'}),
-            ('suggest_dinner', {'dishes': [{'id': 'soup'}, {'id': 'bread'}]},
-             {'target_date': '2026-12-11'}, 'meal', {'date': '2026-12-11'}),
             ('get_shopping_list_items', {'items': [{'id': 'one', 'list': 'groceries'}]},
              {}, 'lists', {'list_id': 'groceries'}),
+            ('get_shopping_list_items', {'items': [], 'list_id': 'groceries'}, {}, 'lists', {'list_id': 'groceries'}),
+            ('get_shopping_list_items', {'items': [{'list': 'old'}], 'list_id': 'groceries'},
+             {}, 'lists', {'list_id': 'groceries'}),
             ('get_shopping_list_items', {'items': []}, {}, 'lists', {}),
-            ('list_open_findings', {'message': 'One decision needs you.'}, {}, 'needs_you', {}),
+            ('list_open_findings', {'message': 'One decision needs you.', 'count': 1}, {}, 'needs_you', {}),
         ]
         for name, data, args, card, params in cases:
             with self.subTest(name=name, data=data):
@@ -75,6 +76,58 @@ class AttachedCardTests(unittest.TestCase):
         self.assertIsNone(self.run_read({'events': [{}, {}]},
             args={'start_date': '2026-12-10', 'end_date': '2026-12-24'})['card'])
         self.assertIsNone(self.run_read({'chores': [{'id': 'c'}]}, name='list_chores', at_panel=True)['card'])
+        for role in ('helper', 'guest'):
+            for name, data in [('get_calendar_events', {'events': [{}, {}]}),
+                               ('get_days', {'days': [{}]}), ('get_drive_digest', {'events': [{}, {}]})]:
+                with self.subTest(role=role, name=name):
+                    self.assertIsNone(self.run_read(data, name=name, actor={**self.actor, 'role': role})['card'])
+        self.assertIsNone(self.run_read({'dishes': [{'id': 'soup'}, {'id': 'bread'}]}, name='suggest_dinner')['card'])
+        for data in ({'count': 0}, {}):
+            self.assertIsNone(self.run_read({'status': 'success', 'message': 'Nothing needs you right now.', **data},
+                                           name='list_open_findings')['card'])
+
+    def test_app_card_prompt_sentence_and_gate(self):
+        from services.voice_identity import VoiceContext
+        sentence = ('When you answer from one calendar, days, drives, chores, dinner, shopping or needs-you read, '
+                    'say it in one sentence; the app shows its card with the rows.')
+        context = VoiceContext('ha', 'assist_satellite.test', 'request', 'run')
+        cases = [('family', False, self.actor, True), ('pwa', False, self.actor, True),
+                 ('voice', False, self.actor, False), ('family', True, self.actor, False),
+                 ('family', False, {'id': 'kid', 'role': 'child'}, False)]
+        for source, panel, actor, expected in cases:
+            with self.subTest(source=source, panel=panel, actor=actor), \
+                    patch.object(VoiceContext, 'actor', return_value=actor), \
+                    patch.object(router, 'call_gemma_with_fallback', return_value={'message': 'Your answer.'}) as model:
+                router.process_agent_request('Tell me about this.', source=source, acting_member=actor,
+                                             at_panel=panel, voice_context=context if source == 'voice' else None)
+                self.assertTrue(model.called)
+                for call in model.call_args_list:
+                    self.assertEqual(sentence in call.args[2], expected)
+                    self.assertNotIn('For list answers, say it in one sentence and let the card carry the rows.', call.args[2])
+
+    def test_day_member_name_resolves_to_viewer_id(self):
+        storage.add_member({'id': 'another', 'name': 'Other adult', 'role': 'adult'})
+        storage.add_member({'id': 'system', 'name': 'Test system', 'role': 'adult', 'system': True})
+        for name, data in [('get_calendar_events', {'events': [{}, {}]}),
+                           ('get_days', {'days': [{}]}), ('get_drive_digest', {'events': [{}, {}]})]:
+            for member_name, expected in [('Test', True), ('TEST ADULT', True), ('Other', False), ('Nobody', False)]:
+                with self.subTest(tool=name, member_name=member_name):
+                    card = self.run_read(data, name=name, args={'member_name': member_name})['card']
+                    self.assertEqual(card is not None, expected)
+
+    def test_open_findings_count_includes_only_visible_rows(self):
+        from services import findings, access
+        rows = [{'id': str(i), 'severity': 'decide', 'line': 'A decision.'} for i in range(7)]
+        for visible in ([], rows):
+            with self.subTest(count=len(visible)), patch.object(findings, 'open_findings', return_value=rows), \
+                    patch.object(access, 'finding_view', side_effect=lambda row, *a, **kw: row if row in visible else None):
+                result = tools.list_open_findings(acting_member=self.actor)
+                self.assertEqual(result['status'], 'success')
+                self.assertEqual(result['count'], len(visible))
+                if visible:
+                    self.assertIn('3 more', result['message'])
+                else:
+                    self.assertEqual(result['message'], 'Nothing needs you right now.')
 
     def test_mixed_nonempty_reads_and_failed_earlier_repeat_get_no_card(self):
         calls = [{'name': 'get_days', 'arguments': {'start_date': '2026-12-10', 'end_date': '2026-12-10'}},
@@ -248,10 +301,7 @@ class AttachedCardTests(unittest.TestCase):
                      'overrides': {'meals.plan': 'all', 'calendar.events': 'all'}}}
             with self.subTest(role=role):
                 result = {'status': 'success', 'events': [self.event]}
-                fallback = self.run_read(result, actor=actor)['card']
-                self.assertEqual(fallback['kind'], 'app_card')
-                self.assertEqual(fallback['card'], 'day')
-                self.assertNotIn('parts', fallback)
+                self.assertIsNone(self.run_read(result, actor=actor)['card'])
                 action = tools.handle_open_on_phone({'kind': 'route', 'target': 'event-one'}, actor=actor)
                 self.assertIn('device_action', action)
                 self.assertNotIn('card', action)

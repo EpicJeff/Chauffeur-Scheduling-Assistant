@@ -1590,7 +1590,7 @@ def list_open_findings(acting_member=None, focus_key=None) -> Dict[str, Any]:
     rows = [v for r in rows if (v := access.finding_view(
         r, acting_member or access.HOUSE, focus_key=focus_key)) is not None]
     if not rows:
-        return {"status": "success", "message": "Nothing needs you right now."}
+        return {"status": "success", "message": "Nothing needs you right now.", "count": 0}
     decide = [r for r in rows if r.get('severity') == 'decide']
     approve = [r for r in rows if r.get('severity') == 'approve']
     other = [r for r in rows if r.get('severity') not in ('decide', 'approve')]
@@ -1604,7 +1604,7 @@ def list_open_findings(acting_member=None, focus_key=None) -> Dict[str, Any]:
     rest = len(rows) - len(decide[:4]) - len(approve[:4]) - len(other[:4])
     if rest > 0:
         parts.append(f"...and {rest} more on the list")
-    return {"status": "success", "message": " | ".join(parts)}
+    return {"status": "success", "message": " | ".join(parts), "count": len(rows)}
 
 
 def research_question(question: str) -> Dict[str, Any]:
@@ -3957,7 +3957,7 @@ def get_shopping_list_items(list_name: str = "",
     structured = [{"id": i["id"], "name": i.get("name"), "list": lst["id"],
                    "checked": bool(i.get("checked"))} for i in items]
     if not items:
-        return {"status": "success", "items": structured, "count": len(structured),
+        return {"status": "success", "items": structured, "count": len(structured), "list_id": lst["id"],
                 "message": f"{lst.get('name')} is empty — nothing needed."}
     # Split by shop RUN when there is more than one, because "what's on the
     # list" has two different answers when somebody is heading out mid-week for
@@ -3978,8 +3978,8 @@ def get_shopping_list_items(list_name: str = "",
         out = [f"{lst.get('name')} ({len(items)}), split by trip:"]
         for g in groups:
             out.append(f"\n{g['label']} ({len(g['items'])}):\n" + _lines(g['items']))
-        return {"status": "success", "items": structured, "count": len(structured), "message": "\n".join(out)}
-    return {"status": "success", "items": structured, "count": len(structured),
+        return {"status": "success", "items": structured, "count": len(structured), "list_id": lst["id"], "message": "\n".join(out)}
+    return {"status": "success", "items": structured, "count": len(structured), "list_id": lst["id"],
             "message": f"{lst.get('name')} ({len(items)}):\n" + _lines(items)}
 
 

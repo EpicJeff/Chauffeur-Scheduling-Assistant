@@ -34,8 +34,24 @@ eval(fs.readFileSync(process.argv[2],'utf8'));
  assert.equal(page.projects.length,1);
  assert.equal(page.loading,false,'list loaded while supplemental read is pending');
  finish({situations:[]}); await pending;
+  for (const failed of ['elsewhere','pieces','rows','address']) {
+   const extra=projectsPage('pwa');
+   extra.myId='member'; extra.opened='p';
+   extra.request=async path=>path==='api/projects' ? {projects:[{id:'p',title:'Garden'}]}
+     : path==='api/members' ? [{id:'member',role:'parent'}]
+     : failed==='elsewhere' ? Promise.reject(Error('supplemental offline')) : {situations:[]};
+   extra.defaultAudience=()=>{};
+   extra.loadPieces=async()=>{if(failed==='pieces') throw Error('supplemental offline');};
+   extra.loadRows=async()=>{if(failed==='rows') throw Error('supplemental offline');};
+   extra.fromAddress=async()=>{if(failed==='address') throw Error('supplemental offline');};
+   await extra.load();
+   assert.equal(extra.projects.length,1,failed+' failure must retain the directory');
+   assert.equal(extra.projects[0].title,'Garden');
+   assert.equal(extra.loading,false);
+  }
  page.request=async()=>{throw Error('offline');}; await page.load();
  assert.equal(page.loading,false); assert.equal(page.error,'offline');
+  assert.equal(page.projects.length,0,'failed directory read still clears the directory');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 """
         with tempfile.TemporaryDirectory(prefix='projects_loading_') as scratch:

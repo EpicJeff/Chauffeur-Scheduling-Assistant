@@ -51,15 +51,20 @@ def _from_record(results, viewer):
 
 
 def _own_day(args, viewer):
-    name = str(args.get('member_name') or '').strip().casefold()
-    if name and name != str(viewer.get('name') or '').strip().casefold():
-        return False
+    name = str(args.get('member_name') or '').strip().lower()
+    if name:
+        from services import storage
+        members = [m for m in storage.get_all_members() if not m.get('system')]
+        exact = [m for m in members if name == (m.get('name') or '').lower()]
+        matches = exact or [m for m in members if name in (m.get('name') or '').lower()]
+        if len(matches) != 1 or matches[0].get('id') != viewer.get('id'):
+            return False
     driver = args.get('driver_id')
     return not driver or driver == viewer.get('driver_id')
 
 
 def _day(args, result, viewer):
-    if not _own_day(args, viewer):
+    if viewer.get('role') in ('helper', 'guest') or not _own_day(args, viewer):
         return None
     params = {'date': args.get('start_date') or 'today'}
     end = args.get('end_date')
@@ -70,7 +75,7 @@ def _day(args, result, viewer):
 
 
 def _drives(args, result, viewer):
-    if _own_day(args, viewer):
+    if viewer.get('role') not in ('helper', 'guest') and _own_day(args, viewer):
         return 'plan_day', {'date': args.get('target_date') or 'today'}
 
 
@@ -88,7 +93,7 @@ def _meal(args, result, viewer):
 
 def _lists(args, result, viewer):
     rows = result.get('items') or []
-    list_id = rows[0].get('list') if rows else None
+    list_id = result.get('list_id') or (rows[0].get('list') if rows else None)
     return 'lists', {'list_id': list_id} if list_id else {}
 
 
@@ -98,13 +103,12 @@ APP_CARD_READS = {
     'get_drive_digest': _drives,
     'list_chores': _chores,
     'get_tonights_plate': _meal,
-    'suggest_dinner': _meal,
     'get_shopping_list_items': _lists,
-    'list_open_findings': lambda args, result, viewer: ('needs_you', {}),
+    'list_open_findings': lambda args, result, viewer: ('needs_you', {}) if result.get('count', 0) > 0 else None,
 }
 
 _ROWS = {'get_calendar_events': 'events', 'get_days': 'days', 'get_drive_digest': 'events',
-         'list_chores': 'chores', 'get_tonights_plate': 'dishes', 'suggest_dinner': 'dishes'}
+         'list_chores': 'chores', 'get_tonights_plate': 'dishes'}
 
 
 def from_results(results, viewer):

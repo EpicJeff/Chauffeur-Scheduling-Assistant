@@ -357,6 +357,7 @@ function projectsPage(host = 'admin') {
         },
         async load() {
             this.loading = true; this.error = '';
+            let directoryLoaded = false;
             const who = window.chfPersonId ? window.chfPersonId() : localStorage.getItem('chauffeur_member_id') || '';
             if (this.myId !== who) {
                 this.projects = []; this.members = []; this.opened = null; this.hold = null; this.pieces = {}; this.elsewhere = []; this.contacts = []; this.pieceForm = null; this._addressed = false;
@@ -369,12 +370,13 @@ function projectsPage(host = 'admin') {
                 const [data, members] = await Promise.all([this.request('api/projects'), this.request('api/members')]);
                 if (this.myId !== who) return;
                 this.projects = data.projects || []; this.members = members;
+                directoryLoaded = true;
                 this.loading = false;  // The directory is ready; supplemental reads may still be pending.
                 this.elsewhere = this.isChild() ? [] : ((await this.request('api/projects/elsewhere').catch(() => ({situations: []}))).situations || []);
                 if (!this.draft.owner_member_id || !this.creating) { this.draft.owner_member_id = who; this.defaultAudience(); }
                 if (this.opened && this.detail) { const p = this.detail; await Promise.all([this.loadPieces(p), this.loadRows(p)]); }
                 if (!this._addressed) { this._addressed = true; await this.fromAddress(); }
-            } catch (e) { this.projects = []; this.error = e.message; }
+            } catch (e) { if (!directoryLoaded) this.projects = []; this.error = e.message; }
             finally { this.loading = false; }
         },
         rememberClosed() { try { localStorage.setItem('chf_projects_show_closed', this.showClosed ? '1' : '0'); } catch (e) { /* private window */ } },
