@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1074 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1075 (2026-12-08).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1075 (2026-12-08, browser-checked in Chromium on invented houses and on the owner export, NOT device-verified; one rebake for every house): roofs meet cleanly. A lower roof under a gable end or eave closes against it with no see-through gap, and a dormer is trimmed by the roof it sits on so nothing of it shows in the attic or rooms.**
+
+Design `docs/design/roof-gaps-and-dormers.md` (piece 1 of 2: rules 1 and 2; the covered-roof stop for patios and the porch framing land in piece 2); plan `docs/design/roof-gaps-and-dormers-plan.md` Tasks 1-2.
+
+- **Watertight seams** (`twin_roof.js`, `twin_generator.js`). Occupied cuts in `solidPieces` are limited to the cutting section's bearing rectangle, so a lower roof keeps its skin under an upper eave or gable overhang up to the wall line, and `gableEnds` carries the gable siding down to it. Gutters, rain and the downspout feed stay clipped in the sheltered band.
+- **Trim.** Fascia skips edges flush under a neighbour's soffit, split where a cover crosses the edge, and is clipped by the full board depth; contiguous runs rejoin, abutting non-joined slabs get no fascia inside each other.
+- **Ceilings** (`twin_ceilings.js`). A flat ceiling's clearance strip returns to the floor under an overhead roof, the return inset is bounded by pitch (works below 3:12), and a ceiling step's closing face owns that step: coplanar roof stitching is cut out so the two never z-fight.
+- **Dormers.** A dormer (explicit `dormer_of`, or a cross gable whose `roof` names another section) is clipped by its parent: nothing, gutters included, is drawn below the parent's surface (`isDormerOf`, `dormerParentsMap`, `clipTrianglesAboveSections`). Other sections that share a roof record, such as a lower shed lean-to, stay ordinary roofs and still cap the walls behind them.
+- **Porch sides.** Porch posts, and a screened porch's top rail and screen when it has no beam, stop at the lowest roof above them (`lowestRoofAbove`), never the eave of a roof higher up; a flush roof edge (overhang 0) keeps the vaulted profile.
+- **Cost (owner export, high tier, settled):** draws 429 = 429, programs 193 = 193, beauty triangles +772 (+0.07%); no new samplers, passes or materials.
+- **Rebake.** Bake generator version `gable-skin-contact-1` (porch suffixes unchanged).
+- **Tests:** `test_twin_roof_seams_js.py` (seam probe: rays along every roof edge near a wall or roof; bay, true L, dormer, crossing gables, owner export when `TWIN_OWNER_EXPORT` is set, with negative controls), `test_twin_flat_ceilings_js.py`, `test_twin_roof_joins_js.py`, `test_twin_roof_tuck_js.py`, `test_twin_roof_patch_js.py`, `test_twin_opening_patch_js.py`, `test_twin_wall_tops_js.py`, `test_twin_gutters_js.py`, `test_twin_gutter_geometry_js.py` (household snapshot 70059), `test_twin_porch_sides_geometry_js.py`, `test_twin_porches_js.py`, `test_twin_scene_parity_js.py`, `test_twin_edit_parity_js.py` (165). Known: one owner-export L2 `twoSided` ceiling check fails on `main` too.
 
 **v2.499.1074 (2026-12-08, browser-checked in Chromium on demo data, NOT device-verified; one rebake per house with a porch door): porch doors. An open porch side takes a screen door, a railing gate, a double door or a Library door model, placed by hand or by Argyle.**
 

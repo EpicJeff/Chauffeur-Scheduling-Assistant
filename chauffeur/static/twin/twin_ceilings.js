@@ -353,6 +353,49 @@ export function prepareCeilingCaps(positions) {
   return caps;
 }
 
+// Vertical plan-foot triangles projected onto their own (run,height) plane.
+// Shared by closing-face ownership and roof shell subtraction, without offsets.
+export function verticalFaces(positions) {
+  const faces = [];
+  for (let i = 0; i < positions.length; i += 9) {
+    const tri = [0, 3, 6].map(k => positions.slice(i + k, i + k + 3));
+    const [a, b, c] = tri, u = b.map((v, k) => v - a[k]), v = c.map((v, k) => v - a[k]);
+    const nx = u[1]*v[2]-u[2]*v[1], ny = u[2]*v[0]-u[0]*v[2], nz = u[0]*v[1]-u[1]*v[0];
+    const length = Math.hypot(nx, ny);
+    if (length < 1e-8 || Math.abs(nz) > length * 1e-8) continue;
+    const dx = ny / length, dy = -nx / length, offset = dx*a[1]-dy*a[0];
+    const poly = tri.map(p => [dx*p[0]+dy*p[1], p[2]]);
+    faces.push({ tri, dx, dy, offset, poly });
+  }
+  return faces;
+}
+
+// A room's complete ceiling step takes priority over coincident roof stitching.
+// Keep any shell area outside that step (notably its exterior ends) exactly.
+export function withoutCeilingFaces(positions, faces) {
+  if (!faces.length) return positions;
+  const result = [];
+  for (const face of verticalFaces(positions)) {
+    const { dx, dy, offset, poly } = face;
+    const cutters = [];
+    for (const other of faces) {
+      if (Math.abs(dx*other.dy-dy*other.dx) > 1e-8
+        || Math.abs(dx*other.tri[0][1]-dy*other.tri[0][0]-offset) > 1e-6) continue;
+      const cut = other.tri.map(p => [dx*p[0]+dy*p[1], p[2]]);
+      let overlap = poly;
+      for (let i = 0; i < cut.length && overlap.length; i++)
+        overlap = clipHalf(overlap, cut[i], cut[(i + 1) % cut.length], Math.sign(signedArea(cut)));
+      if (polyArea(overlap) > DEGEN_AREA) cutters.push(cut);
+    }
+    if (!cutters.length) { result.push(...face.tri.flat()); continue; }
+    for (const part of cutPolygons(poly, cutters)) for (const tri of triangulate2D(part)) {
+      if (Math.sign(signedArea(tri)) !== Math.sign(signedArea(poly))) tri.reverse();
+      for (const [t, z] of tri) result.push(dx*t-dy*offset, dy*t+dx*offset, z);
+    }
+  }
+  return result;
+}
+
 // Flat ceiling over room.polygon minus cuts, limited by support undersides.
 // Support order owns domains; roof caps also limit slab-owned parts. Parts
 // below floorZ are clipped; requireSupport drops uncovered parts on roofed
@@ -394,8 +437,7 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
   };
   const nearBoundary = (a, b) => [a, b, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]]
     .every(p => boundaryDistance(p) < .05 + 1e-7);
-  const emitSurface = (output, poly, height) => {
-    const clipped = Number.isFinite(floorZ) ? clipLinear(poly, p => height(p) - floorZ, true) : poly;
+  const recordSurface = (output, clipped, height) => {
     if (!clipped.length) return;
     // Discard hairline surface strips at walls and holes before they can
     // contribute a floor-to-ceiling step in the wall plane.
@@ -422,13 +464,75 @@ export function flatCeilingPatches(room, supports, flatZ, { cuts = [], fallbackG
     for (let i = 0; i < clipped.length; i++) {
       const a = clipped[i], b = clipped[(i + 1) % clipped.length];
       const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (length < 1e-6 || !keepEdgeStrips && nearBoundary(a, b)) continue;
+      // A long boundary edge can cross an interior opening in a concave room.
+      // Filter the paired overlap below, where that opening is its own interval.
+      if (length < 1e-6) continue;
       const forward = (b[0] - a[0]) / length > 1e-5
         || (Math.abs(b[0] - a[0]) / length <= 1e-5 && b[1] > a[1]) ? 1 : -1;
       const dx = forward * (b[0] - a[0]) / length, dy = forward * (b[1] - a[1]) / length;
       const offset = dx * a[1] - dy * a[0];
       const ta = dx * a[0] + dy * a[1], tb = dx * b[0] + dy * b[1];
       edges.push({ output, height, dx, dy, offset, a, side: winding * forward, lo: Math.min(ta, tb), hi: Math.max(ta, tb) });
+    }
+  };
+  let contactSupports = null;
+  const emitSurface = (output, poly, height) => {
+    const clipped = Number.isFinite(floorZ) ? clipLinear(poly, p => height(p) - floorZ, true) : poly;
+    recordSurface(output, clipped, height);
+    if (!Number.isFinite(floorZ) || !poly.some(p => height(p) < floorZ - HEIGHT_EPS)) return;
+    // Eligibility uses the physical roof underside; the ceiling sits .02 ft
+    // below it. Where that clearance reaches a floor, return it to the floor
+    // instead of deleting the strip between the two contact lines. Only an
+    // overhead support can carry this return: an exposed cape eave keeps its
+    // floor-clipped silhouette. Bound the inset in plan as well as height so
+    // low pitches still pair with the upper ceiling's physical contact line.
+    let contact = clipLinear(poly, p => height(p) - floorZ, false);
+    const slope = Math.hypot(height([1, 0]) - height([0, 0]), height([0, 1]) - height([0, 0]));
+    const contactInset = Math.min(HEIGHT_EPS / 4, slope * 2e-6);
+    contact = clipLinear(contact, p => height(p) + .02 - floorZ - contactInset, true);
+    if (!contact.length) return;
+    if (!contactSupports) {
+      contactSupports = [];
+      for (const { positions } of supports) for (let i = 0; i < positions.length; i += 9) {
+        // Cull raw triangles before allocating planes or clipping eligibility.
+        if (Math.max(positions[i], positions[i + 3], positions[i + 6]) < roomBounds[0] - BOUNDS_EPS
+          || Math.min(positions[i], positions[i + 3], positions[i + 6]) > roomBounds[2] + BOUNDS_EPS
+          || Math.max(positions[i + 1], positions[i + 4], positions[i + 7]) < roomBounds[1] - BOUNDS_EPS
+          || Math.min(positions[i + 1], positions[i + 4], positions[i + 7]) > roomBounds[3] + BOUNDS_EPS) continue;
+        for (const support of prepareCeilingCaps(positions.slice(i, i + 9))) {
+          const eligible = clipLinear(support.tri, p => support.height(p) - floorZ - HEIGHT_EPS, true);
+          if (!eligible.length) continue;
+          const bounds = [0, 1].map(axis => Math.min(...eligible.map(p => p[axis])))
+            .concat([0, 1].map(axis => Math.max(...eligible.map(p => p[axis]))));
+          contactSupports.push({ ...support, tri: eligible, bounds });
+        }
+      }
+    }
+    const contactBounds = [0, 1].map(axis => Math.min(...contact.map(p => p[axis])))
+      .concat([0, 1].map(axis => Math.max(...contact.map(p => p[axis]))));
+    let remaining = [contact];
+    for (const support of contactSupports) {
+      if ([0, 1].some(axis => support.bounds[axis] > contactBounds[axis + 2] + BOUNDS_EPS
+        || support.bounds[axis + 2] < contactBounds[axis] - BOUNDS_EPS)) continue;
+      const eligible = support.tri;
+      const next = [];
+      for (const part of remaining) {
+        let inside = part;
+        const outside = [];
+        for (let j = 0; j < eligible.length && inside.length; j++) {
+          const a = eligible[j], b = eligible[(j + 1) % eligible.length];
+          const out = clipHalf(inside, a, b, -support.sign);
+          if (out.length && polyArea(out) > DEGEN_AREA) outside.push(out);
+          inside = clipHalf(inside, a, b, support.sign);
+        }
+        if (!inside.length || polyArea(inside) <= DEGEN_AREA) next.push(part);
+        else {
+          next.push(...outside);
+          recordSurface(output, inside, () => floorZ);
+        }
+      }
+      remaining = next;
+      if (!remaining.length) break;
     }
   };
   for (const cap of preparedCaps || prepareCeilingCaps(roofCaps)) {

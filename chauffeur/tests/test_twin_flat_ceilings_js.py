@@ -12,7 +12,7 @@ from test_twin_untouched_house_js import COMMON  # noqa: E402
 from twin_editor_dom import run_node  # noqa: E402
 
 DRIVER = COMMON + r"""
-const { flatCeilingOn, ceilingPatches, flatCeilingPatches, lowestSupportHeight } = await import(file('static/twin/twin_ceilings.js'));
+const { flatCeilingOn, ceilingPatches, flatCeilingPatches, lowestSupportHeight, verticalFaces, withoutCeilingFaces } = await import(file('static/twin/twin_ceilings.js'));
 
 const near = (a, b, tol = 1e-4, msg = '') => assert.ok(Math.abs(a - b) <= tol, `${msg ? msg + ': ' : ''}${a} != ${b}`);
 
@@ -1135,7 +1135,7 @@ registerHooks({resolve(spec,ctx,next){
  if(!url.endsWith('?ceiling-probe'))return next(url,ctx);
  const result=next(url.slice(0,-14),ctx);
  let source=result.source.replace('if (!o.isMesh ||', "if (!o.isMesh || o.userData.part === 'ceiling' ||");
- const anchor="    const allEnvelope = combinedRoof('visibleRoof'), allRoofLayers = combinedRoof('roofLayers');";
+ const anchor="    allEnvelope = combinedRoof('visibleRoof'); allRoofLayers = combinedRoof('roofLayers');";
  assert.ok(source.includes(anchor));
  source=source.replace(anchor,anchor+'\n    globalThis.__ceilingRoofProbe(b, allRoofLayers, allSections);');
  source=source.replace('      use(piece, pieceKind, fallbackId);', '      globalThis.__ceilingInputProbe?.(b, piece, level, supports, flatZ, floorZ, cuts);\n      use(piece, pieceKind, fallbackId);');
@@ -1629,6 +1629,144 @@ await test('household_slab_corner_contact_has_no_tilted_triangles',async()=>{
  for(const r of rows){
   assert.equal(r.tilted,0);assert.equal(r.twoSided,0);assert.equal(r.belowFloor,0);near(r.maxZ,20,1e-4);
  }
+});
+await test('concave_room_closes_slab_step_into_lower_wing_under_upper_eave',async()=>{
+ // A nearly collinear wall above the opening puts both ends and the midpoint
+ // of the slab's long edge near the outline, while y=4..6 is inside the room.
+ const polygon=[[0,0],[10,0],[10,4],[14,4],[14,20],[10,20],[10,16],[9.995,6],[4,6],[4,4],[0,4]];
+ const p=simplePlan({
+  levels:[{id:'L1',elevation:0,ceiling:10,outline:polygon},
+   {id:'L2',elevation:10.82,ceiling:8,outline:square(0,0,10,16)}],
+  rooms:[{id:'concave',level:'L1',polygon,state:'settled'}],
+  roofSections:[gable({rect:[0,0,10,16],plate:18.82,level:'L2',overhang:1}),
+   gable({id:'wing',roof:'wing',kind:'shed',low_side:'y0',pitch:3,rect:[10,4,14,20],plate:9.8,overhang:1})],
+ });
+ const rows=await ceilingProbe(p);
+ assertUnderSlopeNormalRoofs(rows);assertBulkheads(rows);
+ assert.ok(rows.some(r=>r.domain==='a:L2'),'slab owns part of the concave room');
+ assert.ok(rows.some(r=>r.domain==='a:roof'),'lower wing owns the other part');
+ assert.ok(rows.reduce((s,r)=>s+r.bulkheads,0)>0,'the interior opening has a closing face');
+});
+await test('ceiling_steps_remove_only_the_coincident_shell_area',()=>{
+ const band=[0,0,5, 0,10,5, 0,10,6, 0,0,5, 0,10,6, 0,0,6];
+ const step=[0,2,5.5, 0,8,5.5, 0,8,8, 0,2,5.5, 0,8,8, 0,2,8];
+ const remaining=posTris2D(withoutCeilingFaces(band,verticalFaces(step)));
+ near(remaining.reduce((s,t)=>s+triangleArea3D(t),0),7,1e-6,'uncovered shell area stays');
+ for(const t of remaining) {
+  assert.ok(t.pts.every(p=>Math.abs(p[0])<1e-8),'no offset from the shell plane');
+  const [a,b,c]=t.pts;
+  assert.ok(new THREE.Vector3(...b).sub(new THREE.Vector3(...a)).cross(new THREE.Vector3(...c).sub(new THREE.Vector3(...a))).x>0,'outward winding stays');
+ }
+ assert.deepEqual(withoutCeilingFaces(band,verticalFaces(step.map((v,i)=>i%3===0?v+.001:v))),band,'nearby distinct planes stay');
+});
+for(const pitch of [10,2,1]) await test('invented_floor_contact_returns_close_retained_cross_roofs_pitch_'+pitch,async()=>{
+ // Three-storey cape, a retained lower wing under its eave, and a cross
+ // gable. The attic room extends beyond the smaller slab/bearing outline.
+ // The wing's physical underside and its ceiling-clearance plane cross the
+ // attic floor at different lines; the return must connect them.
+ const outline=square(6,9,28,16);
+ const p=simplePlan({
+  levels:[{id:'L1',elevation:0,ceiling:9,outline:square(0,0,40,32)},
+   {id:'L2',elevation:9.5,ceiling:8,outline:square(0,0,40,32)},
+   {id:'L3',elevation:18.5,ceiling:8,outline:square(10,10,20,12)}],
+  rooms:[{id:'attic',level:'L3',polygon:outline,state:'settled'}],
+  roofSections:[gable({id:'upper',roof:'upper',rect:[8,8,32,24],plate:19.5,pitch:7,level:'L3',overhang:1}),
+   gable({id:'lower',roof:'lower',rect:[0,0,40,32],plate:pitch===10?10.5:18.5+.25*Math.hypot(1,pitch/12)-10*pitch/12,pitch,level:'L2',overhang:1}),
+   gable({id:'cross',roof:'cross',rect:[20,0,30,16],plate:19.5,pitch:9,ridge:'y',level:'L3',overhang:1})],
+ });
+ const rows=await ceilingProbe(p);
+ assertUnderSlopeNormalRoofs(rows);assertBulkheads(rows);
+ assert.ok(rows.reduce((s,r)=>s+r.bulkheads,0)>0,'floor contacts have real closing faces');
+  const contactOut=await build(p,kit(),probeGenerator);
+  const tris=ceilingMeshes(contactOut).flatMap(meshTris2D);
+  const roofFaces=rendered(contactOut).filter(m=>m.material.name==='roof').flatMap(meshTris2D).filter(isBulkhead);
+  assert.ok(roofFaces.length,'real roof shell bands are present');
+  if(pitch===10) {
+   const roofs=new Set(p.buildings[0].roof.sections.map(s=>s.id));
+   const patchOut=probeGenerator.buildTwin(p,kit(),'low',{patch:{roofs,owners:roofs,
+    rooms:new Set(),walls:new Set(),floors:new Set(),porches:new Set()}});
+   await patchOut.ready;
+   const roofSignature=out=>rendered(out).filter(m=>m.material.name==='roof').flatMap(meshTris2D)
+    .map(t=>JSON.stringify(t.pts)).sort();
+   assert.deepEqual(roofSignature(patchOut),roofSignature(contactOut),'roof-only patch subtracts the same ceiling steps as a cold build');
+  }
+  for(const ceiling of tris.filter(isBulkhead)) {
+   const [a,b,c]=ceiling.pts, normal=new THREE.Vector3(...b).sub(new THREE.Vector3(...a))
+    .cross(new THREE.Vector3(...c).sub(new THREE.Vector3(...a))).normalize();
+   const dx=normal.y,dy=-normal.x,offset=dx*a[1]-dy*a[0];
+   const projected=ceiling.pts.map(p=>[dx*p[0]+dy*p[1],p[2]]);
+   for(const roof of roofFaces) {
+    if(!roof.pts.every(p=>Math.abs(dx*p[1]-dy*p[0]-offset)<1e-5))continue;
+    assert.ok(clipTriToTri2D(projected,roof.pts.map(p=>[dx*p[0]+dy*p[1],p[2]]))<1e-6,
+     'ceiling closing face and roof shell must not overlap on the same plane');
+   }
+  }
+ for (const sample of [[7.5,10.0025],[32.5,10.0025],[7.5,21.9975],[32.5,21.9975]]) {
+  const hits=tris.filter(t=>t.area>1e-8&&coversSample(sample,t.pts));
+  assert.ok(hits.length,'the clearance gap has a real ceiling surface');
+  near(Math.min(...hits.map(t=>plane(t.pts,0).height(sample))),18.5,1e-4,'return meets the attic floor');
+ }
+ console.log('INVENTED_CONTACT '+JSON.stringify({pitch,openSteps:rows.reduce((s,r)=>s+r.openSteps,0)}));
+ const returns=tris.filter(t=>t.area>1e-8&&t.pts.every(p=>Math.abs(p[2]-18.5)<1e-4));
+ assert.ok(returns.length,'floor contact returns are emitted');
+ for(const a of returns)for(const b of tris)if(a!==b)
+  assert.ok(clipTriToTri2D(a.pts,b.pts)<1e-6,'contact returns do not double-cover the ceiling');
+ // The review still's speckled sloped seam must not hide a geometric crack
+ // or two coplanar faces competing for depth. Inspect actual Float32 meshes.
+ const surfaces=tris.filter(t=>!isBulkhead(t)&&t.area>1e-8);
+ let maxOverlapWidth=0;
+ for(let i=0;i<surfaces.length;i++)for(let j=i+1;j<surfaces.length;j++){
+  const height=plane(surfaces[j].pts,0).height;
+  if(surfaces[i].pts.every(p=>Math.abs(p[2]-height(p))<1e-5)){
+   const length=Math.max(...[surfaces[i],surfaces[j]].flatMap(t=>t.pts.map((p,k)=>Math.hypot(p[0]-t.pts[(k+1)%3][0],p[1]-t.pts[(k+1)%3][1]))));
+   // Float32 T vertices can straddle a long edge by one storage unit.
+   const width=clipTriToTri2D(surfaces[i].pts,surfaces[j].pts)/length;
+   maxOverlapWidth=Math.max(maxOverlapWidth,width);
+   assert.ok(width<1e-5,'no coplanar overlap beyond Float32 edge precision');
+  }
+ }
+ let seamEdges=0,maxGap=0;
+ for(const face of tris.filter(isBulkhead))for(let i=0;i<3;i++){
+  const a=face.pts[i],b=face.pts[(i+1)%3];
+  if(Math.hypot(a[0]-b[0],a[1]-b[1])<1e-4||Math.abs(a[2]-b[2])<1e-4)continue;
+  const adjacent=surfaces.filter(t=>{const h=plane(t.pts,0).height;return [a,b].every(p=>Math.abs(p[2]-h(p))<1e-5);});
+  if(!adjacent.length)continue; // A triangulation diagonal inside a closing face.
+  seamEdges++;
+  for(const f of [.25,.5,.75]){
+   const p=new THREE.Vector3(...a.map((v,k)=>v+(b[k]-v)*f));
+   const gap=Math.min(...adjacent.map(t=>new THREE.Triangle(...t.pts.map(p=>new THREE.Vector3(...p)))
+    .closestPointToPoint(p,new THREE.Vector3()).distanceTo(p)));
+   maxGap=Math.max(maxGap,gap);
+  }
+ }
+ assert.ok(seamEdges>0,'measured sloped ceiling / closing-face seams');
+ assert.ok(maxGap<1e-5,'Float32 sloped seams meet within 1e-5 ft: '+maxGap);
+ console.log('ATTIC_SEAM '+JSON.stringify({pitch,seamEdges,maxGap,maxOverlapWidth}));
+});
+await test('floor_contact_cost_ignores_distant_support_triangles',()=>{
+ const group={},room={polygon:square(0,0,20,20)};
+ const quad=(x,y,X,Y,z,Z=z)=>[x,y,z,X,y,z,X,Y,Z,x,y,z,X,Y,Z,x,Y,Z];
+ // Twenty contacting triangles; the overhead plane carries their floor returns.
+ const roof=[];for(let x=0;x<20;x+=2)roof.push(...quad(x,0,x+2,20,9.99,10.03));
+ const overhead=quad(0,0,20,20,15);
+ const run=n=>{
+  const distant=[];for(let i=0;i<n;i++)distant.push(100+i*2,100,15,101+i*2,100,15,100+i*2,101,15);
+  // Distant supports precede the local cover: the old contact path visited
+  // and re-clipped every one before it could find the carrying support.
+  const supports=[{group,positions:roof},{group,positions:[...distant,...overhead]}];
+  return ()=>flatCeilingPatches(room,supports,20,{floorZ:10,roofCaps:roof,requireSupport:true});
+ };
+ const small=run(20),large=run(600);
+ assert.deepEqual(large(),small(),'distant geometry changes neither contacts nor closing faces');
+ assert.ok([...small().values()].some(p=>posTris2D(p).some(t=>t.area>1e-8&&t.pts.every(p=>Math.abs(p[2]-10)<1e-7))),
+  'benchmark exercises floor returns');
+ for(let i=0;i<8;i++){small();large();}
+ const measure=fn=>{const start=performance.now();for(let i=0;i<10;i++)fn();return (performance.now()-start)/10;};
+ const a=[],b=[];for(let i=0;i<7;i++){if(i%2){b.push(measure(large));a.push(measure(small));}else{a.push(measure(small));b.push(measure(large));}}
+ const median=v=>v.sort((a,b)=>a-b)[Math.floor(v.length/2)];
+ const baseline=median(a),distant=median(b),ratio=distant/baseline;
+ console.log('CONTACT_COST '+JSON.stringify({smallMs:baseline,largeMs:distant,ratio}));
+ assert.ok(ratio<1.2,'600 distant triangles cost under 1.2x twenty: '+ratio);
 });
 await test('owner_export_ceilings_match_slope_normal_undersides',async()=>{
  if(!input.owner){console.log('SKIP owner export absent; set TWIN_OWNER_EXPORT');return;}

@@ -46,8 +46,17 @@ if(input.signatures){
   const b=house();b.roof.sections.push(supported([30,2,38,18]));globalThis.__roofProfile={};
   await build(b);
   assert.equal(globalThis.__roofProfile.joinedSections[1],1,'one extension pass per building');
-  for(const name of ['solidPieces','roofRemovedPolygons','trimRoofPart','splitRoofEdges','roofValleyEdge','visibleRoofAt'])
+  assert.equal(globalThis.__roofProfile.dormerParentsMap[1],1,'one dormer parent lookup per building');
+  for(const name of ['solidPieces','roofRemovedPolygons','trimRoofPart','splitRoofEdges','roofValleyEdge','visibleRoofAt','isDormerOf','clipTrianglesAboveSections','createSectionClipper'])
    assert.equal(globalThis.__roofProfile[name]?.[1]||0,0,name+' must stay cold');
+ });
+ await test('split roof partitions run no dormer relationship scans',async()=>{
+  // to_sections splits an L roof into ordinary~1, ordinary~2 sharing roof 'ordinary'.
+  const parts=[];for(let k=0;k<12;k++)for(const n of [1,2])
+   parts.push({...section('r'+k+'~'+n,[k*30,n*10,k*30+20,n*10+8]),roof:'r'+k});
+  globalThis.__roofProfile={};
+  assert.equal(R.dormerParentsMap(parts),null);
+  assert.equal(globalThis.__roofProfile.isDormerOf?.[1]||0,0,'no relationship checks without a dormer');
  });
  await test('box assembly uses recorded cuts once and keeps its outside ceiling',async()=>{
   const b=house();b.roof.sections.push(supported([18,2,28,18]));globalThis.__roofProfile={};
