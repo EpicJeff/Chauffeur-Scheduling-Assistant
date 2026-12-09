@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1082 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1083 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1083 (2026-12-09, offline tests only; the runner's browser capture has not yet run against the live app): Argyle live check. A parent can run real asks through the live Argyle DM pipeline without changing the house, and a PC runner pictures each answer at phone width with pass/fail.**
+
+Design `docs/design/argyle-live-check.md` (piece 1 of 2: "Argyle live check"); plan `docs/design/argyle-live-check-plan.md` Tasks 1-2. Nothing a person could do before was removed.
+
+- **Check endpoint.** `POST /api/argyle/check` (parents only, `services/auth.py`) with `{ask}` runs one turn through the same path as the phone's Argyle DM (source, actor, context, tools, card resolution) and returns the reply, card, phone action, a tool trace (`name`, `args`, `ran`, `status`) and skipped tools. It posts to no thread and writes no history. Check mode (`services/argyle_check.py`, a ContextVar recorder) fails closed: only `CHECK_TOOLS` (mission `READ_TOOLS`, `open_on_phone`/`show_card`/`compose_card`, and a few reads) run; any other tool is recorded with its arguments, answered "Not run in check mode", and its handler is never called. Map caches are written as in the DM; uncached schedule dates are reported.
+- **Runner** (`tools/argyle_live.py`, PC only). Sends each ask in `tools/argyle_live_asks.json` (19 generic asks, each with expected card kind, parts and phone action) to the live add-on with a parent token kept in a file outside the repo (`--sign-in` prompts once; token and output paths inside the repo are refused). It scores the structure, then injects the check reply into the live Argyle home with Playwright (390x844, one Chrome per run, a fresh context per ask; opens Argyle home if it is off for that member without changing the preference) and screenshots the compact card. During capture every non-GET/HEAD/OPTIONS request is aborted and listed in the row's Notes. Failures name a fixed stage (`navigate`, `open-home`, `ask`, `wait-answer`, `wait-images`, `screenshot`); no exception text or token reaches the output. Writes `index.json`/`.md`/`.html` plus pictures to a dated folder outside Git; `--compare <earlier run>` puts two runs side by side per ask.
+- **Known limit.** The phone's instant matcher (`pwaCardMatch`) answers "what's on today", chores, dinner, shopping and projects without the model; the check exercises the model path for those asks.
+- **Tests:** `test_argyle_check.py`, `test_argyle_live.py` (browser DOM test opt-in with `ARGYLE_LIVE_BROWSER_TEST=1`).
 
 **v2.499.1082 (2026-12-09, offline tests only, NOT device-verified): Argyle talks back on the phone. Every reply to a spoken ask is spoken as a short line; typed replies stay silent.**
 
