@@ -54,7 +54,7 @@ OPT_IN_SHOTS = (
     'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
     'twin-porch-screened', 'twin-porch-door', 'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard', 'argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer',
 )
-OPT_IN_SHOTS += ('argyle-phone-action',)
+OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinner')
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -115,6 +115,8 @@ SURFACE_LABELS.update({name: 'gizmo ' + name.removeprefix('twin-gizmo-').replace
 SURFACE_LABELS['argyle-home'] = 'Argyle home'
 SURFACE_LABELS['argyle-home-day'] = 'Your day in Argyle home'
 SURFACE_LABELS['argyle-home-chores'] = 'Chores in Argyle home'
+SURFACE_LABELS['argyle-home-drives'] = 'Drives in Argyle home'
+SURFACE_LABELS['argyle-home-dinner'] = 'Dinner in Argyle home'
 SURFACE_LABELS['argyle_home_built'] = 'Built card in Argyle home'
 SURFACE_LABELS['argyle_home_offer'] = 'Reply card with offer in Argyle home'
 SURFACE_LABELS['argyle-phone-action'] = 'Directions from Argyle'
@@ -176,8 +178,10 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     && seen('.pwa-brief-day [data-kind]');
   if (shot === 'argyle-home') ready = path.endsWith('/app') && seen('#pwa-home')
     && seen('#pwa-home .ah-greeting-line') && !seen('#pwa-tab-bar');
-  if (shot === 'argyle-home-day') ready = seen('#pwa-home .ah-card-host .pwa-brief-schedule');
-  if (shot === 'argyle-home-chores') ready = seen('#pwa-home .ah-card-host #chores-content');
+  if (shot === 'argyle-home-day') ready = seen('#pwa-home .ah-card-host .ah-summary-day .pwa-agenda-row');
+  if (shot === 'argyle-home-drives') ready = seen('#pwa-home .ah-card-host .ah-drive-row');
+  if (shot === 'argyle-home-dinner') ready = seen('#pwa-home .ah-card-host .ah-meal-title');
+  if (shot === 'argyle-home-chores') ready = seen('#pwa-home .ah-card-host .ah-summary-chores');
   if (shot === 'argyle-phone-action') ready = seen('#pwa-home .pwa-phone-action');
   if (shot === 'argyle_home_built') ready = seen('#pwa-home .ah-card-host .ah-built-card');
   if (shot === 'argyle_home_offer') ready = seen('#pwa-home .ah-beat-offer .ah-offer-btn')
@@ -1253,7 +1257,7 @@ def _capture_pages(served, data, token, out, shots):
                 prepare(page)
                 navigate(page, 'my-day', 'app')
                 save(page, 'my-day')
-        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action') if name in shots]
+        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action') if name in shots]
         if home_shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,
@@ -1265,6 +1269,7 @@ def _capture_pages(served, data, token, out, shots):
                 page.wait_for_selector('#pwa-profile [data-feature="argyle-home"]', state='visible', timeout=READY_TIMEOUT)
                 page.locator('#pwa-profile [data-feature="argyle-home"]').click()
                 _wait_surface(page, 'argyle-home')
+                page.route('**/api/argyle/meal?*', lambda route: route.fulfill(json=data['argyle_home_meal']))
                 for home_shot in home_shots:
                     if home_shot == 'argyle-phone-action':
                         sample = data['argyle-phone-action']

@@ -2256,7 +2256,7 @@ const RUN = {
     const openedSheet = {
       sheetHidden: overlay.hidden,
       fullInSheet: sheetBody.firstElementChild === fullEl,
-      summaryRestored: summaryRestores >= 1,
+      summaryRestored: summaryRestores === 1,
       hostEmpty: host.childElementCount === 0,
       sheetTitle: w.document.querySelector('#pwa-home .ah-sheet-title')?.textContent?.trim() || '',
     };
@@ -2266,7 +2266,7 @@ const RUN = {
     await flush(50);
     const closedByX = {
       sheetHidden: overlay.hidden,
-      summaryReturned: host.firstElementChild === summaryEl && fullRestores >= 1,
+      summaryReturned: host.firstElementChild === summaryEl && fullRestores === 1,
       sheetEmpty: sheetBody.childElementCount === 0,
     };
 
@@ -2279,7 +2279,7 @@ const RUN = {
     await flush(50);
     const closedBySwipe = {
       sheetHidden: overlay.hidden,
-      summaryReturned: host.firstElementChild === summaryEl,
+      summaryReturned: host.firstElementChild === summaryEl && summaryRestores === 2 && fullRestores === 2,
     };
 
     // 6. Reopen and close via hardware Back (history.back())
@@ -2292,7 +2292,7 @@ const RUN = {
     await flush();
     const closedByBack = {
       sheetHidden: overlay.hidden,
-      summaryReturned: host.firstElementChild === summaryEl,
+      summaryReturned: host.firstElementChild === summaryEl && summaryRestores === 3 && fullRestores === 3,
     };
 
     return {

@@ -163,6 +163,7 @@ def household(today=None):
                  for i, name in enumerate(NAMES)}
     events, assignments, car_assignments = [], {}, {}
     initial, final = {'d0': {}, 'd1': {}}, {'d0': {}, 'd1': {}}
+    routes = {'d0': {}}
     for offset in range(7):
         day = (today + timedelta(days=offset)).isoformat()
         for i, (title, place, hour) in enumerate([
@@ -176,12 +177,23 @@ def household(today=None):
                                all_day=False, passengers=['p' + str(2 + i % 2)]))
             assignments[eid] = did
             car_assignments[eid] = 'car' + str(i % 2)
-            initial[did][eid] = dict(travel_mins=12, buffer_before_mins=5)
-            final[did][eid] = dict(travel_mins=12)
+            initial[did][eid] = dict(travel_mins=12, buffer_before_mins=5,
+                                    legs=[{'from':'home', 'to':'event', 'depart':f'{day}T{hour - 1:02d}:43:00', 'mins':12}])
+            final[did][eid] = dict(travel_mins=12,
+                                  legs=[{'from':'event', 'to':'home', 'depart':f'{day}T{hour + 1:02d}:05:00', 'mins':12}])
+        # One home layover plus the evening return, using the scheduler's stamps.
+        # Remove the equivalent final/initial edges so every trip appears once.
+        routes['d0'][f'demo-{offset}-0'] = dict(to_event=f'demo-{offset}-2', travel_mins=24,
+            home_waypoint=dict(to_home_mins=12, from_home_mins=12, layover_mins=391,
+                               driver_home_location='Demo home'),
+            legs=[{'from':'event', 'to':'home', 'depart':f'{day}T10:00:00', 'mins':12},
+                  {'from':'home', 'to':'event', 'depart':f'{day}T16:43:00', 'mins':12}])
+        del final['d0'][f'demo-{offset}-0']
+        del initial['d0'][f'demo-{offset}-2']
     schedule = dict(events=events, assignments=assignments, car_assignments=car_assignments,
                     calendar_metadata=calendars, home_location='Demo home', drivers=drivers,
                     passengers=passengers, cars=cars, initial_edges=initial, final_edges=final,
-                    route_edges={}, unassigned=[], true_unassigned=[], conflicts=[],
+                    route_edges=routes, unassigned=[], true_unassigned=[], conflicts=[],
                     scheduled_errands=[], completed_drives=[], in_progress_drives=[],
                     passenger_calendar_ids=['demo-2', 'demo-3'])
     devices = [
@@ -210,7 +222,12 @@ def household(today=None):
                 shopping=shopping, items=items, chores=chores, routines=routines,
                 argyle_home_cards={
                     'argyle-home-day': {'card':'day', 'params':{'date':'today'}},
-                    'argyle-home-chores': {'card':'chores', 'params':{'segment':'available'}}},
+                    'argyle-home-chores': {'card':'chores', 'params':{'segment':'available'}},
+                    'argyle-home-drives': {'card':'plan_day', 'params':{'date':'today'}},
+                    'argyle-home-dinner': {'card':'meal', 'params':{'date':'today'}}},
+                argyle_home_meal=dict(date=today.isoformat(), planned=True, hands_on_mins=20,
+                    dishes=[dict(id='demo-dinner', role='entree', name='Rainbow pasta', image_url=None,
+                                 hands_on_mins=20, sides=['Starfruit'], recipe_url=None)]),
                 areas=[dict(area_id='demo-living', name='Cloud room', floor_id='demo-ground')],
                 floors=[dict(floor_id='demo-ground', name='Demo ground', level=0)], panel_name=PANEL_NAME)
 

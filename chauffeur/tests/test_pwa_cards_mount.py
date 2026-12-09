@@ -64,6 +64,19 @@ class MountTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('catalog mounts and Messages Show passed', result.stdout)
 
+    def test_compact_review_regressions(self):
+        template = (ROOT / 'templates/app.html').read_text(encoding='utf-8')
+        routine = function_body(template, 'renderRoutineSection')
+        prefix = SUMMARY_HARNESS[:SUMMARY_HARNESS.index('  // All 4 cards')]
+        for name, body in SUMMARY_REVIEW_CASES.items():
+            with self.subTest(finding=name), tempfile.TemporaryDirectory(prefix='summary_review_') as scratch:
+                script = Path(scratch, 'probe.js')
+                script.write_text(prefix + '\nw.eval(' + json.dumps(routine) + ');\n' + body
+                                  + '\ndom.window.close();\n}\nrun().catch(e=>{console.error(e);process.exit(1);});', encoding='utf-8')
+                result = subprocess.run(['node', str(script), str(ROOT / 'static')],
+                                        cwd=scratch, capture_output=True, text=True, encoding='utf-8', timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_compact_summaries(self):
         with tempfile.TemporaryDirectory(prefix='chauffeur_card_summaries_') as scratch:
             script = Path(scratch, 'summaries.js')
@@ -765,6 +778,7 @@ async function run() {
   w.eval(fs.readFileSync(staticDir + '/pwa_clock.js', 'utf8'));
   w.eval(fs.readFileSync(staticDir + '/pwa_myday.js', 'utf8') + '\nwindow.PWA_DAY_KIND_ORDER = PWA_DAY_KIND_ORDER;');
   w.eval(fs.readFileSync(staticDir + '/pwa_cards.js', 'utf8'));
+  w.eval(fs.readFileSync(staticDir + '/pwa_plan.js', 'utf8'));
   // Real My Day row builder (wrapped to assert reuse)
   const shellSrc = fs.readFileSync(staticDir + '/pwa_shell.js', 'utf8');
   const mRow = shellSrc.match(/function pwaAgendaRow\([\s\S]*?\n\}/);
@@ -917,11 +931,11 @@ async function run() {
     initial_edges: {
       d0: {
         e1: { travel_mins: 12, buffer_before_mins: 5, legs: [{ from: 'home', to: 'event', depart: '2026-12-08T08:43:00', mins: 12 }] },
-        e3: { travel_mins: 15, buffer_before_mins: 5 },
+        e3: { travel_mins: 15, buffer_before_mins: 5, legs: [{from:'home',to:'event',depart:'2026-12-08T16:40:00',mins:15}] },
       },
       d1: {
         e2: { travel_mins: 10, buffer_before_mins: 5, legs: [{ from: 'home', to: 'event', depart: '2026-12-08T13:45:00', mins: 10 }] },
-        e4: { travel_mins: 12, buffer_before_mins: 5 },
+        e4: { travel_mins: 12, buffer_before_mins: 5, legs: [{from:'home',to:'event',depart:'2026-12-10T08:43:00',mins:12}] },
       },
     },
     route_edges: {}, final_edges: {}, scheduled_errands: [],
@@ -933,7 +947,7 @@ async function run() {
   const driveRows = host.querySelectorAll('.ah-drive-row');
   assert.equal(driveRows.length, 2, 'today at 11 AM should show only remaining drives');
   const r0 = driveRows[0].textContent;
-  assert(r0.includes('2:00 PM'), 'missing time: ' + r0);
+  assert(r0.includes('1:45 PM'), 'missing time: ' + r0);
   assert(r0.includes('Jordan'), 'missing driver: ' + r0);
   assert(r0.includes('Milo'), 'missing riders: ' + r0);
   assert(r0.includes('Imaginary music loft'), 'missing place: ' + r0);
@@ -1088,6 +1102,127 @@ async function run() {
 run().catch(err => { console.error(err); process.exitCode = 1; });
 """
 
+
+
+
+
+SUMMARY_REVIEW_CASES = {
+    'dated_routines': r"""
+let toggles = 0;
+w.toggleRoutine = () => { toggles++; };
+w.kidGlyph = () => '';
+w.statusBadge = () => '';
+w.formatClock = v => v;
+for (const [date, offset] of [['2026-12-09', 1], ['2026-12-07', -1], ['2026-12-08', 0]]) {
+  const html = w.renderRoutineSection({items:[{id:'demo-routine',title:'Routine',time_of_day:'08:00',checked:false}]}, offset);
+  d.getElementById('myday-content').innerHTML = `<section class="pwa-brief-schedule" data-date="${date}"><div class="pwa-brief-day">${html}</div></section>`;
+  assert.equal(d.querySelector('#myday-content input').disabled, offset !== 0);
+  const restore = w.PwaCards.summary('day', host, {date});
+  for (const button of host.querySelectorAll('.pwa-agenda-row button')) button.click();
+  assert.equal(toggles, offset === 0 ? 1 : 0, 'dated routine must preserve disabled control');
+  restore(); restore();
+}
+// Other disabled source controls also stay non-interactive on today.
+d.querySelector('#myday-content input').disabled = true;
+const restore = w.PwaCards.summary('day', host, {date:'today'});
+for (const button of host.querySelectorAll('.pwa-agenda-row button')) button.click();
+assert.equal(toggles, 1);
+restore();
+""",
+    'real_drive_legs': r"""
+const leg = (depart, mins, from, to) => ({depart:'2026-12-08T'+depart,mins,from,to});
+w.scheduleData = {
+  drivers:[{id:'d0',name:'Demo Driver'}], passengers:[{id:'p0',name:'Demo Rider',calendar_ids:['c0']}],
+  events:[{id:'class_dropoff',title:'Class',start:'2026-12-08T09:00:00',end:'2026-12-08T10:00:00',calendar_ids:['c0'],location:'Studio'},
+          {id:'class_pickup',title:'Class pickup',start:'2026-12-08T10:00:00',end:'2026-12-08T10:00:00',calendar_ids:['c0'],location:'Studio'}],
+  assignments:{class_dropoff:'d0',class_pickup:'d0'},
+  initial_edges:{d0:{class_dropoff:{legs:[leg('08:45:00',15,'home','event')]}}},
+  final_edges:{d0:{class_pickup:{legs:[leg('10:05:00',15,'event','home')]}}}
+};
+function checkAt(time, expected) {
+  nowIso = '2026-12-08T'+time;
+  const restore = w.PwaCards.summary('plan_day',host,{date:'today'});
+  assert.equal(host.querySelectorAll('.ah-drive-row').length,expected);
+  const text = host.textContent;
+  restore(); restore(); return text;
+}
+assert(checkAt('08:30:00',2).includes('Leave 8:45 AM'));
+assert(!checkAt('09:30:00',1).includes('Leave 8:45 AM'), 'outbound already arrived');
+const back = checkAt('10:01:00',1);
+assert(back.includes('Leave 10:05 AM') && back.includes('Home') && back.includes('Demo'),back);
+w.scheduleData.completed_drives = ['final_class_pickup'];
+checkAt('10:01:00',0);
+w.scheduleData.completed_drives = [];
+checkAt('10:21:00',0);
+// Continuing pickup/dropoff waypoints remain one actual trip, completed by its last leg.
+w.scheduleData.final_edges.d0.class_pickup.dropoff_waypoint = {};
+w.scheduleData.final_edges.d0.class_pickup.legs = [leg('10:05:00',5,'event','dropoff'),leg('10:10:00',10,'dropoff','home')];
+checkAt('10:01:00',1);
+w.scheduleData.completed_drives = ['final_class_pickup_1'];
+checkAt('10:01:00',1);
+w.scheduleData.completed_drives.push('final_class_pickup');
+checkAt('10:01:00',0);
+// The ordinary unsplit class has the same outbound/return timing rule.
+w.scheduleData.events = [{id:'class',title:'Class',start:'2026-12-08T09:00:00',end:'2026-12-08T10:00:00',location:'Studio',calendar_ids:['c0']}];
+w.scheduleData.assignments = {class:'d0'};
+w.scheduleData.initial_edges = {d0:{class:{legs:[leg('08:45:00',15,'home','event')]}}};
+w.scheduleData.final_edges = {d0:{class:{legs:[leg('10:05:00',15,'event','home')]}}};
+w.scheduleData.completed_drives = [];
+checkAt('08:30:00',2);
+assert(!checkAt('09:30:00',1).includes('Leave 8:45 AM'));
+assert(checkAt('10:01:00',1).includes('Leave 10:05 AM'));
+w.scheduleData.completed_drives = ['final_class'];
+checkAt('10:01:00',0);
+w.scheduleData.completed_drives = [];
+w.scheduleData.events[0].canceled = true;
+checkAt('08:30:00',0);
+
+""",
+    'home_layover': r"""
+const leg = (depart, mins, from, to) => ({depart:'2026-12-08T'+depart,mins,from,to});
+w.scheduleData = {drivers:[{id:'d0',name:'Demo Driver'}],events:[
+  {id:'a',title:'Class',start:'2026-12-08T09:00:00',end:'2026-12-08T10:00:00',location:'Studio'},
+  {id:'b',title:'Next event',start:'2026-12-08T13:00:00',end:'2026-12-08T14:00:00',location:'Pool'}],
+  assignments:{a:'d0',b:'d0'}, route_edges:{d0:{a:{to_event:'b',home_waypoint:{},legs:[
+    leg('10:00:00',15,'event','home'),leg('12:45:00',15,'home','event')]}}}};
+nowIso = '2026-12-08T09:00:00';
+let restore = w.PwaCards.summary('plan_day',host,{date:'today'});
+assert.equal(host.querySelectorAll('.ah-drive-row').length,2);
+const row = [...host.querySelectorAll('.ah-drive-row')].find(r=>r.textContent.includes('Next event'));
+assert(row && row.querySelector('.ah-drive-leave').textContent === 'Leave 12:45 PM',host.textContent);
+assert(!row.textContent.includes('10:00 AM'));
+restore();
+w.scheduleData.completed_drives = ['route_a_1'];
+restore = w.PwaCards.summary('plan_day',host,{date:'today'});
+assert.equal(host.querySelectorAll('.ah-drive-row').length,1,'only first layover leg completed');
+restore();
+""",
+    'dinner_errors': r"""
+for (const fetchFailure of [async()=>({ok:false,status:500}), async()=>{throw Error('offline');}, async()=>({ok:true,json:async()=>({})})]) {
+  w.fetch = fetchFailure;
+  let restore = w.PwaCards.summary('meal',host,{date:'today'});
+  await settle();
+  assert(host.textContent.includes("Couldn't load dinner"),host.textContent);
+  assert(!host.textContent.includes('Nothing planned'));
+  assert.equal(host.querySelector('.ah-meal-plan-btn'),null);
+  const retry = [...host.querySelectorAll('button')].find(b=>b.textContent === 'Try again');
+  assert(retry, 'failed Dinner read must offer retry');
+  w.fetch = async()=>({ok:true,json:async()=>({date:'2026-12-08',planned:false,dishes:[]})});
+  retry.click(); await settle();
+  assert(host.textContent.includes('Nothing planned') && host.querySelector('.ah-meal-plan-btn'));
+  restore();
+}
+w.fetch = async()=>({ok:true,json:async()=>({date:'2026-12-08',planned:true,dishes:[{id:'main',name:'Demo dinner',role:'entree'}]})});
+let restore = w.PwaCards.summary('meal',host,{date:'today'}); await settle(); restore();
+w.fetch = async()=>({ok:false,status:500});
+restore = w.PwaCards.summary('meal',host,{date:'today'}); await settle();
+assert(host.textContent.includes('Demo dinner') && host.textContent.includes("Couldn't load dinner"),host.textContent);
+restore();
+restore = w.PwaCards.summary('meal',host,{date:'tomorrow'}); await settle();
+assert(!host.textContent.includes('Demo dinner'), 'never keep another date\'s cached dinner');
+restore();
+""",
+}
 
 if __name__ == '__main__':
     unittest.main()

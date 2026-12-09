@@ -24,12 +24,31 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_compact_drive_and_dinner_fixtures(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        import datetime as dt
+        from tools import demo_seed, demo_capture
+        data = demo_seed.household(dt.date(2026, 12, 8))
+        schedule = data['schedule']
+        layover = schedule['route_edges']['d0']['demo-0-0']
+        self.assertEqual([leg['from'] for leg in layover['legs']], ['event', 'home'])
+        self.assertEqual([leg['depart'] for leg in layover['legs']],
+                         ['2026-12-08T10:00:00', '2026-12-08T16:43:00'])
+        self.assertEqual(schedule['final_edges']['d0']['demo-0-2']['legs'][0]['from'], 'event')
+        self.assertEqual(schedule['final_edges']['d0']['demo-0-2']['legs'][0]['to'], 'home')
+        for shot, card in [('argyle-home-drives', 'plan_day'), ('argyle-home-dinner', 'meal')]:
+            self.assertEqual(data['argyle_home_cards'][shot], {'card':card, 'params':{'date':'today'}})
+            self.assertIn(shot, demo_capture.OPT_IN_SHOTS)
+        self.assertTrue(data['argyle_home_meal']['planned'])
+        self.assertTrue(demo_seed.visible_strings(data) <= demo_seed.INVENTED_TEXT)
+
     def test_argyle_home_multi_shot_uses_one_context_then_disables(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture as demo, demo_seed
         data = dict(capture_time=demo_seed.demo_morning().isoformat(),
                     panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock(),
-                    argyle_home_cards=demo_seed.household()['argyle_home_cards'])
+                    argyle_home_cards=demo_seed.household()['argyle_home_cards'],
+                    argyle_home_meal=demo_seed.household()['argyle_home_meal'])
         desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
         events, locators = [], {}
         page.locator.side_effect = lambda selector: locators.setdefault(selector, Mock())
@@ -38,14 +57,14 @@ class DemoCaptureTests(unittest.TestCase):
         context.new_page.return_value = page
         desktop.context.browser.new_context.return_value = nullcontext(context)
         served.browser.return_value = nullcontext(desktop)
-        shots = ['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'plan']
+        shots = ['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'plan']
         with patch.object(demo, '_wait_surface'), patch.object(demo, '_save_still') as save:
             save.side_effect = lambda page, name, *args, **kwargs: events.append(name)
             demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), shots)
         self.assertEqual(desktop.context.browser.new_context.call_count, 1)
         self.assertEqual([call.args[1] for call in save.call_args_list], shots)
         self.assertEqual(toggle.click.call_count, 2)
-        self.assertEqual(events, ['toggle', *shots[:3], 'toggle', 'plan'])
+        self.assertEqual(events, ['toggle', *shots[:-1], 'toggle', 'plan'])
 
     def test_argyle_home_catalog_shots_use_synthetic_card_params(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
@@ -1679,7 +1698,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
         inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
-        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
+        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['twin-post-card'], 'patio post card')

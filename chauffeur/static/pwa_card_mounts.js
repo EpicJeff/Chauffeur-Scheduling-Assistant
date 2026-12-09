@@ -207,7 +207,7 @@
             title: row.title,
             meta: metaParts.join(' · '),
             extras,
-            action: row.primary || '',
+            action: row.interactive === false ? '' : (row.primary || ''),
             state,
             attrs,
             cls: row.kind === 'drive' ? 'pwa-leg-row' : 'pwa-event-row',
@@ -239,6 +239,9 @@
             return pwaRowsFromDom(container).map((row, idx) => ({
                 ...row,
                 timeLabel: elements[idx]?.dataset?.timeLabel || '',
+                interactive: !(row.kind === 'routine' && !isToday)
+                    && !elements[idx]?.matches(':disabled, [aria-disabled="true"]')
+                    && !elements[idx]?.querySelector(':disabled, [aria-disabled="true"]'),
             }));
         }
 
@@ -343,105 +346,48 @@
 
     function collectPlanDrives(sched, dateStr, opts = {}) {
         if (!sched || opts.keepingUp) return { drives: [], earlierCount: 0 };
-        const drivers = sched.drivers || (typeof driversData !== 'undefined' && Array.isArray(driversData) ? driversData : []);
+        const drivers = sched.drivers || (typeof driversData !== 'undefined' ? driversData : []);
         const passengers = sched.passengers || [];
-        const assignments = sched.assignments || {};
-        const events = [
-            ...(Array.isArray(sched.events) ? sched.events : []),
-            ...(Array.isArray(sched.scheduled_errands) ? sched.scheduled_errands : []),
-        ];
-        const margin = typeof leaveMarginMins === 'function' ? leaveMarginMins() : 0;
+        const events = [...(sched.events || []), ...(sched.scheduled_errands || [])];
         const firstName = name => String(name || '').trim().split(/\s+/)[0] || '';
-        const localDay = typeof pwaLocalDay === 'function'
-            ? pwaLocalDay
-            : (v => {
-                const d = new Date(v);
-                if (!Number.isFinite(d.getTime())) return '';
-                return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')
-                    + '-' + String(d.getDate()).padStart(2, '0');
-            });
-
+        const baseId = id => String(id || '').replace(/_(dropoff|pickup)$/, '');
+        const clock = new Date(opts.now || nowDate()).getTime();
         const drives = [];
         let earlierCount = 0;
-        const clock = opts.now ? new Date(opts.now).getTime() : nowDate().getTime();
-
-        for (const ev of events) {
-            if (!ev || ev.all_day || ev.is_all_day || ev.canceled || ev.cancelled || ev.suppressed) continue;
-            if (['canceled', 'cancelled'].includes(ev.status)) continue;
-            const startRaw = ev.start || ev.start_time;
-            const endRaw = ev.end || ev.end_time || startRaw;
-            if (!startRaw || localDay(startRaw) !== dateStr) continue;
-            const driverId = assignments[ev.id] || (ev.driver && ev.driver.id) || '';
-            if (!driverId || String(driverId).startsWith('ghost_')) continue;
-
-            const startMs = new Date(startRaw).getTime();
-            const endMs = new Date(endRaw).getTime();
-            if (!Number.isFinite(startMs)) continue;
-            if (opts.isToday && Number.isFinite(endMs) && endMs < clock) {
+        // Plan owns departure times, waypoint folding, leg identities and state.
+        // Enrich its actual trips rather than deriving travel from events again.
+        for (const strip of pwaLeaveStrips(sched, dateStr, { ...opts, drivers, passengers })) {
+            if (opts.isToday && (strip.state === 'completed'
+                || (strip.state !== 'active' && strip.end <= clock))) {
                 earlierCount++;
                 continue;
             }
-
-            const driver = drivers.find(d => d.id === driverId) || ev.driver || {};
-            const riderNames = [];
-            const seenRiders = new Set();
-            for (const p of passengers) {
-                const byId = Array.isArray(ev.passengers) && ev.passengers.includes(p.id);
-                const byCal = Array.isArray(p.calendar_ids) && Array.isArray(ev.calendar_ids)
-                    && p.calendar_ids.some(cid => ev.calendar_ids.includes(cid));
-                if (byId || byCal) {
-                    const nm = firstName(p.name);
-                    if (nm && !seenRiders.has(nm.toLowerCase())) {
-                        seenRiders.add(nm.toLowerCase());
-                        riderNames.push(nm);
-                    }
-                }
-            }
-
-            let leaveAt = null;
-            const initEdge = sched.initial_edges?.[driverId]?.[ev.id];
-            if (initEdge) {
-                if (Array.isArray(initEdge.legs) && initEdge.legs[0]?.depart) {
-                    leaveAt = initEdge.legs[0].depart;
-                } else if (Number(initEdge.travel_mins) > 0) {
-                    leaveAt = new Date(startMs - (Number(initEdge.travel_mins) + margin + Number(initEdge.buffer_before_mins || 0)) * 60000);
-                }
-            }
-            if (!leaveAt && sched.route_edges?.[driverId]) {
-                const incoming = Object.values(sched.route_edges[driverId]).find(e => e && e.to_event === ev.id);
-                if (incoming) {
-                    if (Array.isArray(incoming.legs) && incoming.legs.length) {
-                        const outLeg = incoming.legs.find(l => l && l.depart && l.from !== 'pickup') || incoming.legs[0];
-                        if (outLeg?.depart) leaveAt = outLeg.depart;
-                    } else if (Number(incoming.travel_mins) > 0) {
-                        leaveAt = new Date(startMs - (Number(incoming.travel_mins) + margin) * 60000);
-                    }
-                }
-            }
-
-            const place = String(ev.place_name || ev.location || '').split(',')[0].trim();
+            const event = events.find(e => e.id === strip.eventId)
+                || events.find(e => baseId(e.id) === baseId(strip.eventId)) || {};
+            if (event.canceled || event.cancelled || event.suppressed
+                || ['canceled', 'cancelled'].includes(event.status)) continue;
+            const driver = drivers.find(d => d.id === strip.driverId) || {};
+            const riderNames = [...new Set(passengers.filter(p => (event.passengers || []).includes(p.id)
+                || (p.calendar_ids || []).some(id => (event.calendar_ids || []).includes(id)))
+                .map(p => firstName(p.name)).filter(Boolean))];
             drives.push({
-                eventId: ev.id,
-                start: startRaw,
-                startMs,
-                time: formatClockTime(startRaw),
-                driverId,
+                eventId: strip.eventId,
+                time: formatClockTime(strip.start),
                 driverName: firstName(driver.name) || 'Driver',
-                driverColor: driver.color_code || 'var(--pwa-accent)',
+                driverColor: strip.color || 'var(--pwa-accent)',
                 riders: riderNames.length === 2 ? riderNames.join(' & ') : riderNames.join(', '),
-                place,
-                title: String(ev.title || '').trim(),
-                leaveAt,
-                leaveBy: leaveAt ? formatClockTime(leaveAt) : '',
+                place: strip.destination === 'home' ? 'Home'
+                    : String(event.place_name || event.location || '').split(',')[0].trim(),
+                title: String(event.title || '').trim(),
+                leaveBy: formatClockTime(strip.start),
             });
         }
-
-        drives.sort((a, b) => a.startMs - b.startMs);
         return { drives, earlierCount };
     }
 
     function summaryPlanDay(host, params) {
-        if (!allowed('family') || typeof scheduleData === 'undefined' || !scheduleData) return null;
+        if (!allowed('family') || typeof pwaLeaveStrips !== 'function'
+            || typeof scheduleData === 'undefined' || !scheduleData) return null;
         const date = dateOf(params.date);
         const isToday = date === todayStr();
         const owner = selectedMemberId;
@@ -469,7 +415,7 @@
             if (!eventId || typeof currentDates === 'undefined') return '';
             const idx = currentDates.indexOf(date);
             if (idx < 0) return '';
-            const row = document.querySelector(`#pane-${idx} .pwa-plan-rows [data-event-id="${CSS.escape ? CSS.escape(String(eventId)) : String(eventId)}"]`);
+            const row = document.querySelector(`#pane-${idx} .pwa-plan-rows [data-kind="event"][data-event-id="${CSS.escape ? CSS.escape(String(eventId)) : String(eventId)}"]`);
             return row?.dataset?.primary || '';
         }
 
@@ -825,8 +771,12 @@
         function paint(payload) {
             if (restored || owner !== selectedMemberId) return;
             const model = normalizeMeal(payload);
-            if (!model.planned) {
+            if (payload?.planned === false) {
                 renderMealUnplanned(wrap, date);
+                return;
+            }
+            if (!model.planned) {
+                paintError();
                 return;
             }
             delete wrap.dataset.noShowAll;
@@ -951,34 +901,52 @@
             wrap.append(planner);
         }
 
-        const cached = mode === 'full' && mealCache && mealCache.owner === owner && mealCache.date === date;
-        if (cached) {
-            paint(mealCache.data);
-        } else {
-            const loading = document.createElement('p');
-            loading.className = 'ah-summary-empty';
-            loading.setAttribute('role', 'status');
-            loading.textContent = 'Loading dinner…';
-            wrap.append(loading);
-            if (typeof fetch === 'function') {
-                fetch(`${apiPrefix()}api/argyle/meal?date=${encodeURIComponent(date)}`)
-                    .then(r => (r.ok ? r.json() : null))
-                    .then(data => {
-                        if (restored || owner !== selectedMemberId) return;
-                        if (!data) {
-                            renderMealUnplanned(wrap, date);
-                            return;
-                        }
-                        mealCache = { owner, date, data };
-                        paint(data);
-                    })
-                    .catch(() => {
-                        if (!restored && owner === selectedMemberId) {
-                            renderMealUnplanned(wrap, date);
-                        }
-                    });
+        let loading = false;
+        const matchingCache = () => mealCache && mealCache.owner === owner && mealCache.date === date;
+        function paintError() {
+            if (restored || owner !== selectedMemberId) return;
+            if (matchingCache() && normalizeMeal(mealCache.data).planned) paint(mealCache.data);
+            else {
+                wrap.replaceChildren();
+                wrap.dataset.noShowAll = '1';
             }
+            const status = document.createElement('p');
+            status.className = 'ah-summary-empty';
+            status.setAttribute('role', 'status');
+            status.textContent = "Couldn't load dinner";
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.className = 'ah-summary-more ah-summary-more-btn';
+            retry.textContent = 'Try again';
+            retry.addEventListener('click', load);
+            wrap.append(status, retry);
         }
+        function load() {
+            if (loading || restored || owner !== selectedMemberId) return;
+            loading = true;
+            wrap.replaceChildren();
+            const status = document.createElement('p');
+            status.className = 'ah-summary-empty';
+            status.setAttribute('role', 'status');
+            status.textContent = 'Loading dinner\u2026';
+            wrap.append(status);
+            Promise.resolve().then(() => fetch(`${apiPrefix()}api/argyle/meal?date=${encodeURIComponent(date)}`))
+                .then(r => {
+                    if (!r.ok) throw new Error('Dinner unavailable');
+                    return r.json();
+                })
+                .then(data => {
+                    if (restored || owner !== selectedMemberId) return;
+                    if (data?.planned !== false && !normalizeMeal(data).planned)
+                        throw new Error('Dinner unavailable');
+                    mealCache = { owner, date, data };
+                    paint(data);
+                })
+                .catch(paintError)
+                .finally(() => { loading = false; });
+        }
+        if (mode === 'full' && matchingCache()) paint(mealCache.data);
+        else load();
 
         return () => {
             if (restored) return;
