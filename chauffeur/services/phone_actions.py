@@ -80,8 +80,9 @@ def _title_matches(event, target):
 
 
 def normalise_place(value):
-    """Case, punctuation and spacing do not distinguish a destination."""
-    return ' '.join(''.join(c for c in value.casefold() if c.isalnum() or c.isspace()).split())
+    """Keep token boundaries across punctuation, except within apostrophes."""
+    return ' '.join(''.join(c if c.isalnum() else ' ' for c in value.casefold()
+                            if c not in "'\u2019").split())
 
 
 def _location_matches(target, location):
@@ -90,10 +91,13 @@ def _location_matches(target, location):
         return False
     if left == right:
         return True
-    # Only a comma-delimited leading address part may be omitted, never a
-    # fragment of a street name or number.
+    # A longer target may expand a street address, never a vague venue/city.
+    # A shorter target must itself look like an address or a multiword place.
+    forward = bool(re.search(r'\d', left) or len(left.split()) >= 2)
+    reverse = bool(re.search(r'\d', location.split(',')[0]))
     return any(normalise_place(','.join(longer.split(',')[:i])) == shorter
-               for longer, shorter in ((target, right), (location, left))
+               for longer, shorter, allowed in ((target, right, reverse), (location, left, forward))
+               if allowed
                for i in range(1, len(longer.split(','))))
 
 
@@ -119,6 +123,16 @@ def match_event(target, events):
     return None
 
 
+def route_events(member, schedule_viewer=None, *, blob=None):
+    """Use the same viewer boundary for phone directions and their event card."""
+    viewer = (member if schedule_viewer is None else schedule_viewer) or access.HOUSE
+    blob = (storage.get_cached_schedule() or {}) if blob is None else blob
+    schedule = scope.redact_schedule_blob(access.cached_schedule(viewer, blob=blob), viewer)
+    if not access.is_house(viewer) and scope.reach(viewer, 'calendar.events') == scope.NONE:
+        return []
+    return schedule.get('events') or []
+
+
 def build(kind: str, target: str, member: dict | None, body: str = '', *, schedule_viewer=None) -> dict:
     if not isinstance(target, str) or not target.strip():
         return _error('Please name a destination, person, number or link.')
@@ -128,9 +142,8 @@ def build(kind: str, target: str, member: dict | None, body: str = '', *, schedu
     if kind == 'route':
         blob = storage.get_cached_schedule() or {}
         viewer = (member if schedule_viewer is None else schedule_viewer) or access.HOUSE
-        schedule = scope.redact_schedule_blob(access.cached_schedule(viewer, blob=blob), viewer)
         no_events = not access.is_house(viewer) and scope.reach(viewer, 'calendar.events') == scope.NONE
-        events = [] if no_events else schedule.get('events', [])
+        events = route_events(member, schedule_viewer, blob=blob)
         if (any(str(e.get('id')) == target for e in blob.get('events', []))
                 and not any(str(e.get('id')) == target for e in events)):
             return _error('That event is not available for directions.')

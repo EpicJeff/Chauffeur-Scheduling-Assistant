@@ -140,7 +140,8 @@ def place(part, viewer):
             address = argyle_places.lookup(part['place_id'], viewer)
             if not address:
                 return None
-            action = phone_actions.build('route', address, viewer)
+            action = {'kind': 'route', 'label': f'Directions to {address}',
+                      'url': phone_actions.route_url(address, phone_actions.nav_app(viewer))}
         except Exception:
             return None
         minutes = None

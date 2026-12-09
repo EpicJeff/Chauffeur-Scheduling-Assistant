@@ -255,18 +255,42 @@ class AttachedCardTests(unittest.TestCase):
         self.assertEqual(result['card']['header'], {'title': '10 Main Street'})
         self.assertEqual(part['data']['directions'], result['device_action'])
         self.assertEqual(part['data']['drive_mins'], 12)
+        self.event['id'] = LONG_EVENT_ID
         self.event['location'] = '12 Oak St, Springfield'
         result = tools.handle_open_on_phone({'kind': 'route', 'target': '12 Oak St'}, actor=self.actor)
-        self.assertEqual(result['card']['parts'][0]['event_id'], self.event['id'])
+        self.assertEqual(result['card']['parts'][0]['event_id'], LONG_EVENT_ID)
         self.assertEqual(result['card']['parts'][0]['data']['directions'], result['device_action'])
         self.assertNotIn('card', tools.handle_open_on_phone({'kind': 'route', 'target': ''}, actor=self.actor))
         self.assertNotIn('card', tools.handle_open_on_phone({'kind': 'route', 'target': '10 Main Street'},
                                                          actor={'id': 'kid', 'role': 'child'}))
-        replies = [{'tool_calls': [{'name': 'open_on_phone', 'arguments': {'kind': 'route', 'target': 'event-one'}}]}]
+        replies = [{'tool_calls': [{'name': 'open_on_phone', 'arguments': {'kind': 'route', 'target': LONG_EVENT_ID}}]}]
         with patch.object(router, 'call_gemma_with_fallback', side_effect=replies):
             answer = router.process_agent_request('Directions please.', source='family', acting_member=self.actor)
         self.assertEqual(answer['card']['parts'][0]['data']['title'], 'Swimming')
         self.assertEqual(answer['device_action']['kind'], 'route')
+
+    def test_vague_event_location_keeps_full_address_on_button_and_card(self):
+        from services import phone_actions
+        target = 'Starbucks, 100 Main St, Springfield'
+        self.event['location'] = 'Starbucks'
+        with patch.object(tools, 'get_travel_time', return_value={'status': 'error'}):
+            result = tools.handle_open_on_phone({'kind': 'route', 'target': target}, actor=self.actor)
+        part = result['card']['parts'][0]
+        self.assertIn('place_id', part)
+        self.assertEqual(part['data']['address'], target)
+        self.assertEqual(part['data']['directions'], result['device_action'])
+        self.assertEqual(result['device_action']['url'], phone_actions.route_url(target, 'google'))
+
+    def test_house_event_scope_exemption_matches_button_and_card(self):
+        from services import access, scope
+        # HOUSE remains allowed even if its configured reach ever becomes NONE.
+        real_reach = scope.reach
+        with patch.object(scope, 'reach', side_effect=lambda viewer, *a, **kw:
+                          scope.NONE if access.is_house(viewer) else real_reach(viewer, *a, **kw)):
+            result = tools.handle_open_on_phone({'kind': 'route', 'target': 'Swimming'},
+                                                actor=self.actor, schedule_viewer=access.HOUSE)
+        self.assertEqual(result['card']['parts'][0]['event_id'], self.event['id'])
+        self.assertEqual(result['card']['parts'][0]['data']['directions'], result['device_action'])
 
 
 if __name__ == '__main__':

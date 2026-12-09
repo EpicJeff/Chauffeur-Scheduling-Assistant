@@ -148,6 +148,29 @@ class PhoneActionsTests(unittest.TestCase):
             self.assertEqual(phone_actions.build('route', 'private-id', PARENT), {
                 'status': 'error', 'message': 'That event is not available for directions.'})
 
+    def test_location_prefixes_keep_specific_destinations_and_token_boundaries(self):
+        for target, location in (
+                ('Starbucks, 100 Main St, Springfield', 'Starbucks'),
+                ('Springfield, IL', 'Springfield'),
+                ('Springfield', '12 Oak St, Springfield, IL'),
+                ('USA', '12 Oak St, Springfield, IL, USA'),
+                ('12-14 Oak St', '1214 Oak St'),
+                ('home', 'Home, 1 Elm St')):
+            with self.subTest(target=target, location=location):
+                events = [{'id': 'place-event', 'location': location}]
+                self.assertIsNone(phone_actions.match_event(target, events))
+                with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
+                    self.assertEqual(phone_actions.build('route', target, PARENT), {
+                        'kind': 'route', 'label': 'Directions to ' + target,
+                        'url': phone_actions.route_url(target, 'apple')})
+        for target, location in (('Suite 200', 'Suite 200, 500 Main St'), ('home', 'Home')):
+            event = {'id': 'exact-or-prefix', 'location': location}
+            self.assertEqual(phone_actions.match_event(target, [event]), event)
+
+    def test_place_normalisation_separates_punctuation_but_drops_apostrophes(self):
+        self.assertEqual(phone_actions.normalise_place("St. John's/West-East"), 'st johns west east')
+        self.assertEqual(phone_actions.normalise_place('St. John\u2019s'), 'st johns')
+
     def test_phone_resolution_and_text_encoding(self):
         for target, digits in [('Demo Driver', '15550101234'), ('Demo Parent', '15550101234'),
                                ('Demo Friend', '5550102222'), ('Demo Coach', '5550103333'),

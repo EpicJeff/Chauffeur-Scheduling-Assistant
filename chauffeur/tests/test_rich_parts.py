@@ -72,6 +72,58 @@ class RichPartsTests(unittest.TestCase):
             path.write_text('not json')
             self.assertIsNone(argyle_places.lookup(place_id, self.adult))
 
+    def test_registered_directions_use_stored_address_without_event_matching(self):
+        from services import agent_tools_v2, argyle_places, phone_actions
+        address = '12 Oak St'
+        with tempfile.TemporaryDirectory() as temp, patch.object(storage, 'DB_PATH', str(Path(temp) / 'db.json')), \
+                patch.object(agent_tools_v2, 'get_travel_time', return_value={'status': 'error'}):
+            place_id = argyle_places.register(address, self.adult['id'])
+            self.event['location'] = '12 Oak St, Private Studio, Springfield'
+            with patch.object(storage, 'get_cached_schedule', side_effect=AssertionError('schedule read')):
+                data = self.resolve('place', place_id=place_id)
+            self.assertIsNotNone(data)
+            self.assertEqual(data['directions'], {
+                'kind': 'route', 'label': 'Directions to ' + address,
+                'url': phone_actions.route_url(address, phone_actions.nav_app(self.adult))})
+
+    def test_place_address_length_cap(self):
+        from services import argyle_places
+        with tempfile.TemporaryDirectory() as temp, patch.object(storage, 'DB_PATH', str(Path(temp) / 'db.json')):
+            address = 'A' * 500
+            place_id = argyle_places.register(address, self.adult['id'])
+            self.assertEqual(argyle_places.lookup(place_id, self.adult), address)
+            with self.assertRaises(ValueError):
+                argyle_places.register(address + 'B', self.adult['id'])
+
+    def test_place_lookup_expires_by_created_even_with_fresh_file(self):
+        from services import argyle_places
+        with tempfile.TemporaryDirectory() as temp, patch.object(storage, 'DB_PATH', str(Path(temp) / 'db.json')):
+            created = time.time()
+            with patch.object(argyle_places.time, 'time', return_value=created):
+                place_id = argyle_places.register('12 Oak St', self.adult['id'])
+            with patch.object(argyle_places.time, 'time', return_value=created + 30 * 86400 - 1):
+                self.assertEqual(argyle_places.lookup(place_id, self.adult), '12 Oak St')
+            with patch.object(argyle_places.time, 'time', return_value=created + 30 * 86400 + 1):
+                self.assertIsNone(argyle_places.lookup(place_id, self.adult))
+                self.assertIsNone(self.resolve('place', place_id=place_id))
+
+    def test_place_registration_prunes_only_old_orphaned_temporary_files(self):
+        from services import argyle_places
+        with tempfile.TemporaryDirectory() as temp, patch.object(storage, 'DB_PATH', str(Path(temp) / 'db.json')):
+            place_id = argyle_places.register('12 Oak St', self.adult['id'])
+            directory = Path(temp) / 'cache' / 'argyle_places'
+            old, fresh = directory / 'orphan.tmp', directory / 'active.tmp'
+            old.write_text('unfinished', encoding='utf-8')
+            fresh.write_text('in progress', encoding='utf-8')
+            now = time.time()
+            os.utime(old, (now - 3601, now - 3601))
+            os.utime(fresh, (now - 3599, now - 3599))
+            with patch.object(argyle_places.time, 'time', return_value=now):
+                argyle_places.register('Other place', self.adult['id'])
+            self.assertFalse(old.exists())
+            self.assertTrue(fresh.exists())
+            self.assertEqual(argyle_places.lookup(place_id, self.adult), '12 Oak St')
+
     def test_house_and_unresolved_viewers_cannot_resolve_any_part(self):
         from services import boards
         with patch.object(boards, 'get', return_value={'id': 'board'}):

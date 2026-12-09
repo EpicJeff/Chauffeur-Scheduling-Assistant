@@ -21,17 +21,20 @@ def register(address, member_id):
     address = address.strip()
     if not address or not member_id:
         raise ValueError('A route destination needs a member and an address.')
+    if len(address) > 500:
+        raise ValueError('A route destination address must be at most 500 characters.')
     place_id = hashlib.sha256(f'{member_id}|{normalise_place(address)}'.encode('utf-8')).hexdigest()[:16]
     directory = _directory()
     directory.mkdir(parents=True, exist_ok=True)
     now = time.time()
     try:
-        for path in directory.glob('*.json'):
-            try:
-                if path.stat().st_mtime < now - _MAX_AGE:
-                    path.unlink()
-            except OSError:
-                pass
+        for pattern, max_age in (('*.json', _MAX_AGE), ('*.tmp', 3600)):
+            for path in directory.glob(pattern):
+                try:
+                    if path.stat().st_mtime < now - max_age:
+                        path.unlink()
+                except OSError:
+                    pass
     except OSError:
         pass
     temporary = None
@@ -52,6 +55,8 @@ def lookup(place_id, member):
         return None
     try:
         record = json.loads((_directory() / (place_id + '.json')).read_text(encoding='utf-8'))
+        if record.get('created', 0) < time.time() - _MAX_AGE:
+            return None
         if record.get('member_id') == member['id'] and isinstance(record.get('address'), str):
             return record['address'] or None
     except (OSError, ValueError, TypeError, AttributeError):

@@ -10315,11 +10315,9 @@ def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
     result = {'status': 'success', 'message': action['label'] + ' is ready.', 'device_action': action}
     if args.get('kind') == 'route' and _is_admin_member(actor):
         # Use the same matching and occurrence ordering as the phone handoff.
-        from services import argyle_places, scope
-        viewer = schedule_viewer if schedule_viewer is not None else actor
-        schedule = scope.redact_schedule_blob(access.cached_schedule(viewer), viewer)
+        from services import argyle_places
         target = str(args.get('target') or '').strip()
-        events = [] if scope.reach(viewer, 'calendar.events') == scope.NONE else schedule.get('events') or []
+        events = phone_actions.route_events(actor, schedule_viewer)
         event = phone_actions.match_event(target, events)
         if event is not None:
             try:
