@@ -1,6 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1079 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1080 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1080 (2026-12-09, browser-checked in Chromium on demo data, NOT device-verified; one rebake for houses with a porch fireplace or porch posts): porch fireplaces get an Outside material for the faces outside the porch (default: the house siding), and porch foundation posts and beams are separate meshes with their own Posts and Beam materials and real-world UVs.** Design `docs/design/porch-fireplace-foundation-fixes.md`. The bump-out roof sides report did not reproduce and the owner now sees them; no change there. Nothing a person could do before was removed.
 
 **v2.499.1079 (2026-12-09, browser-checked in Chromium on demo data at 390 wide, NOT device-verified; real-model eval not run): waiting work greets you when you come back. A plan waiting on you leads Argyle home with Looks good on the row, a search that finished while you were away leads your next open once, and a reply that says a board is started or ready without the tool call that backs it is sent back once to do it or reword.**
 
