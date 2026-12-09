@@ -214,7 +214,7 @@ const CASES = {
         [at('08:00:00','event','dropoff'),at('08:10:00','dropoff','home')], ['final_X_1','final_X']],
     ];
     return Object.fromEntries(shapes.map(([name, map, edge, legs, ids]) => {
-      const schedule = {drivers:DRIVERS, events:[{id:'X'},{id:'Y'}], [map]:{'d-jeff':{X:{...edge,legs}}}};
+      const schedule = {drivers:DRIVERS, events:[{id:'X'},{id:'Y'}], [map]:{[DRIVERS[0].id]:{X:{...edge,legs}}}};
       const read = over => rawStrips({...schedule,...over},DAY).map(s=>[s.legId,s.state]);
       return [name, {idle:read({}),
         completed:ids.map(id=>read({completed_drives:[id]})),
