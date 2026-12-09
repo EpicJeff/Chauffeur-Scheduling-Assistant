@@ -1,3 +1,4 @@
+import { PORCH_FIREPLACE, fireplaceRef, porchFireplaceFrame, defaultFireplaceAt, porchFireplaceOverlapError } from '../porch_fireplaces.js';
 import { doorRef, porchDoorFrame, defaultDoorAt, porchDoorOverlapError } from '../porch_doors.js';
 import { firstCentreOnEdge, centredPlacement } from '../porch_stairs.js';
 import { porchFoundation } from '../twin_porch_foundation.js';
@@ -341,6 +342,10 @@ export function applyLocal(plan, operation) {
     const b = result.plan.buildings.find(b => b.id === member.building), porch = b && allPorches(b).find(p => p.id === member.porch);
     if (porch && !mintDoors(porch)) return null;
   }
+  for (const member of members) if (FIREPLACE_OPS.includes(member.op)) {
+    const b = result.plan.buildings.find(b => b.id === member.building), porch = b && allPorches(b).find(p => p.id === member.porch);
+    if (porch && !mintFireplaces(porch)) return null;
+  }
   for (const member of members) if (STAIR_OPS.includes(member.op)) {
     const b = result.plan.buildings.find(b => b.id === member.building), porch = b && allPorches(b).find(p => p.id === member.porch);
     if (porch && !mintStairs(porch)) return null;
@@ -457,13 +462,62 @@ function porchOverlapProblem(plan, buildingId, before) {
     const prior = old?.rooms.find(r => r.id === room.id), a = prior?.polygon, c = room.polygon;
     if (a?.length === c.length && [[a, c], [c, a]].every(([p, q]) => p.every(v => q.some(w => Math.hypot(...delta(v, w)) <= .01)))) continue;
     const porch = allPorches(b).find(p => p.id === room.id);
-    const error = porch && (porchStairOverlapError(b, room, porch, plan) || porchDoorOverlapError(b, room, porch));
+    const error = porch && (porchStairOverlapError(b, room, porch, plan) || porchDoorOverlapError(b, room, porch) || porchFireplaceOverlapError(b, room, porch));
     if (error) return error;
   }
   return null;
 }
+const FIREPLACE_OPS = ['add_porch_fireplace','update_porch_fireplace','delete_porch_fireplace'];
+const FIREPLACE_FIELDS = ['at','placement','width_ft','depth_ft','surround_ft','firebox','mantel','hearth','model','fire','materials'];
+function validFireplace(record) {
+  if(!Array.isArray(record.at)||record.at.length!==2||!record.at.every(Number.isFinite)
+    ||typeof record.id!=='string'||!record.id.startsWith('pfire:')||[...record.id].length>120) return false;
+  if('placement' in record && !PORCH_FIREPLACE.placements.includes(record.placement))return false;
+  if(record.placement==='inset')delete record.placement;
+  const numbers=(value,ranges)=>{
+    if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!ranges[k]))return false;
+    for(const [k,r] of Object.entries(ranges))if(k in value){
+      if(!Number.isFinite(value[k])||value[k]<r.min||value[k]>r.max)return false;
+      if(value[k]===r.fallback)delete value[k];
+    }
+    return true;
+  };
+  const top=Object.fromEntries(['width_ft','depth_ft','surround_ft'].map(k=>[k,PORCH_FIREPLACE[k]]));
+  const fields=Object.fromEntries(Object.keys(top).filter(k=>k in record).map(k=>[k,record[k]]));
+  if(!numbers(fields,top))return false;
+  for(const k of Object.keys(top)){delete record[k];if(k in fields)record[k]=fields[k];}
+  for(const k of ['firebox','mantel','hearth'])if(k in record){
+    if(record[k]===null&&k!=='firebox'){delete record[k];continue;}
+    if(!numbers(record[k],PORCH_FIREPLACE[k]))return false;
+    if(k==='firebox'&&!Object.keys(record[k]).length)delete record[k];
+  }
+  if(record.model===null)delete record.model;
+  if('model' in record&&(typeof record.model!=='string'||!record.model||record.model.length>200))return false;
+  if('fire' in record){
+    const f=record.fire;
+    if(!f||typeof f!=='object'||Array.isArray(f)||Object.keys(f).some(k=>!['on','switch'].includes(k)))return false;
+    if(f.switch!=null&&(typeof f.switch!=='string'||!/^([a-z_]+)\.[a-z0-9_]{1,200}$/.test(f.switch)||!PORCH_FIREPLACE.fireDomains.includes(f.switch.split('.')[0])))return false;
+    if('on' in f&&typeof f.on!=='boolean')return false;
+    if(f.switch==null)delete f.switch;
+    if(f.on===false)delete f.on;
+    if(!Object.keys(f).length)delete record.fire;
+  }
+  return stairMaterials(record,PORCH_FIREPLACE.slots);
+}
 const DOOR_OPS = ['add_porch_door','update_porch_door','delete_porch_door'];
 const DOOR_FIELDS = ['at','width_ft','height_in','hinge','swing','model','materials'];
+function mintFireplaces(porch) {
+  const refs = (porch.fireplaces || []).map((s,i) => fireplaceRef(porch,i));
+  if (new Set(refs).size !== refs.length) return false;
+  for (const [i,s] of (porch.fireplaces || []).entries()) s.id ||= refs[i];
+  return true;
+}
+function mintFireplaceId(building, porch) {
+  const refs = new Set(allPorches(building).flatMap(p => (p.fireplaces || []).map((s,i) => fireplaceRef(p,i))));
+  let n = (porch.fireplaces || []).length;
+  while (refs.has(`pfire:${porch.id}:${n}`)) ++n;
+  return `pfire:${porch.id}:${n}`;
+}
 function mintDoors(porch) {
   const refs = (porch.doors || []).map((s,i) => doorRef(porch,i));
   if (new Set(refs).size !== refs.length) return false;
@@ -614,7 +668,7 @@ function followLocalPosts(before, after) {
       const targets=a.map((p,i)=>{const joint=old.joints.find(j=>prior.joints?.includes(j.id)&&Math.hypot(...delta(p,j.at))<=.01);return joint&&positions.get(joint.id)||fallback[i];});
       const vectors=targets.map((p,i)=>delta(p,a[i])),translation=vectors.every(v=>Math.hypot(...delta(v,vectors[0]))<=1e-8);
       let moved=false;
-      for(const column of [...(detail.columns||[]), ...(detail.stairs||[]), ...(detail.doors||[])]) {
+      for(const column of [...(detail.columns||[]), ...(detail.stairs||[]), ...(detail.doors||[]), ...(detail.fireplaces||[])]) {
         const point=column.at;let by;
         if(translation)by=vectors[0];
         else {
@@ -634,7 +688,7 @@ function followLocalPosts(before, after) {
       detail.read_geometry ||= {polygon:structuredClone(detail.polygon||a)};
       detail.polygon=structuredClone(c);(detail.src||={}).person=true;
       const stored=b.porches_detail?.find(p=>p.id===detail.id);
-      if(stored)for(const key of ['columns','stairs','doors','polygon','read_geometry','src'])if(key in detail)stored[key]=structuredClone(detail[key]);
+      if(stored)for(const key of ['columns','stairs','doors','fireplaces','polygon','read_geometry','src'])if(key in detail)stored[key]=structuredClone(detail[key]);
     }
   }
 }
@@ -797,6 +851,57 @@ function applyOne(plan, operation, mutable = false) {
     }
     return {plan:preview, building:building.id, level:outline.level, touched:null};
   }
+  if (FIREPLACE_OPS.includes(operation.op)) {
+    const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
+    const porch = building && allPorches(building).find(p => p.id === operation.porch);
+    const room = building?.rooms?.find(r => r.id === operation.porch && r.kind === 'porch');
+    if (mutable && building && !porch && !room && operation.op === 'delete_porch_fireplace')
+      return {plan:preview,building:building.id,level:null,touched:null};
+    if (!building || !porch && !room) throw new LocalMissing('That porch is missing.');
+    if ([porch,room].some(p => ['ghost','proposal'].includes(p?.state))) return null;
+    const detail = porch || {id:room.id, polygon:structuredClone(room.polygon), level:room.level,
+      floor:building.levels.find(l => l.id === room.level).elevation, columns:[]};
+    // Python source of truth: services.twin_plan._polygon.
+    if (!room && (!Array.isArray(detail.polygon) || detail.polygon.length < 3
+      || !detail.polygon.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))))
+      throw new LocalMissing('That porch is missing.');
+    const outline = room || {...detail, kind:'porch'};
+    const records = detail.fireplaces || [], adding = operation.op === 'add_porch_fireplace';
+    const index = records.findIndex((s,i) => fireplaceRef(detail,i) === operation.fireplace);
+    if (!adding && index < 0) throw new LocalMissing('That fireplace is missing.');
+    if (operation.op === 'update_porch_fireplace' && !FIREPLACE_FIELDS.some(k => k in operation)) return null;
+    if (!mintFireplaces(detail)) return null;
+    if (operation.op === 'delete_porch_fireplace') records.splice(index,1);
+    else {
+      const record = adding ? {id:operation.id ?? mintFireplaceId(building,detail)} : structuredClone(records[index]);
+      for (const key of FIREPLACE_FIELDS) if (key in operation) record[key] = structuredClone(operation[key]);
+      if (adding && allPorches(building).some(p => (p.fireplaces || []).some((s,i) => fireplaceRef(p,i) === record.id))) return null;
+      const defaulting = adding && record.at == null;
+      if (defaulting) record.at = [0,0];
+      if (!validFireplace(record)) return null;
+      if (defaulting) {
+        const placement = defaultFireplaceAt(building,outline,detail,record.width_ft ?? 6,operation.edge);
+        if (!placement) return null;
+        Object.assign(record,placement); if(!validFireplace(record)) return null;
+      }
+      const side = stairSide(building,outline,record);
+      if (!side) return null;
+      record.at = shifted(side.a,side.axis.map(v => v*side.along));
+      if (adding) records.push(record); else records[index] = record;
+      if(porchFireplaceOverlapError(building,outline,{...detail,fireplaces:records}))return null;
+    }
+    detail.fireplaces = records; (detail.src ||= {}).person = true;
+    if (!porch) (building.porches ||= []).push(detail);
+    if (building.porches_detail) {
+      let stored = building.porches_detail.find(p => p.id === detail.id);
+      if (!stored) {
+        stored = {id:detail.id,level:detail.level,polygon:structuredClone(detail.polygon),floor:detail.floor,columns:[]};
+        building.porches_detail.push(stored);
+      }
+      stored.fireplaces = structuredClone(records); (stored.src ||= {}).person = true;
+    }
+    return {plan:preview,building:building.id,level:outline.level,touched:null};
+  }
   if (DOOR_OPS.includes(operation.op)) {
     const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
     const porch = building && allPorches(building).find(p => p.id === operation.porch);
@@ -841,6 +946,7 @@ function applyOne(plan, operation, mutable = false) {
       })) return null;
       if (adding) records.push(record); else records[index] = record;
     }
+    if(operation.op!=='delete_porch_door'&&porchFireplaceOverlapError(building,outline,{...detail,doors:records}))return null;
     detail.doors = records; (detail.src ||= {}).person = true;
     if (!porch) (building.porches ||= []).push(detail);
     if (building.porches_detail) {
@@ -905,6 +1011,7 @@ function applyOne(plan, operation, mutable = false) {
       })) return null;
       if (adding) records.push(record); else records[index] = record;
     }
+    if(operation.op!=='delete_porch_stair'&&porchFireplaceOverlapError(building,outline,{...detail,stairs:records}))return null;
     detail.stairs = records; (detail.src ||= {}).person = true;
     if (!porch) (building.porches ||= []).push(detail);
     if (building.porches_detail) {

@@ -210,6 +210,7 @@ export function pointInside(model, point, { skipParts } = {}) {
 function cloneAnchor(anchor) {
   const copy = { ...anchor };
   if (Array.isArray(anchor.at)) copy.at = [...anchor.at];
+  if (Array.isArray(anchor.to)) copy.to = [...anchor.to];
   if (Array.isArray(anchor.dir)) copy.dir = [...anchor.dir];
   return copy;
 }
@@ -238,6 +239,7 @@ export function movedAnchor(anchors, id, changes) {
     const next = { ...a, ...changes };
     if (Array.isArray(changes?.at)) next.at = [...changes.at];
     if (Array.isArray(changes?.dir)) next.dir = [...changes.dir];
+    if (changes && 'to' in changes) { if(changes.to==null)delete next.to;else next.to=[...changes.to]; }
     if (changes && 'cone_deg' in changes && changes.cone_deg == null) delete next.cone_deg;
     return next;
   });

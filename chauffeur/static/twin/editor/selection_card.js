@@ -22,6 +22,7 @@ const noun = {
   ledge: ['pool ledge', 'pool ledges'], spa: ['spa', 'spas'], device: ['device', 'devices'],
   porch_post: ['post', 'posts'],
   porch_stair: ['stairs', 'stairs'],
+  porch_fireplace: ['fireplace', 'fireplaces'],
   porch_door: ['door', 'doors'],
 };
 const kinds = refs => [...new Set(refs.map(ref => ref.kind || 'piece'))].sort().join('|');

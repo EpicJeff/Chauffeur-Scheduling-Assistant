@@ -11,14 +11,15 @@ import { buildSpaJet } from './spa_jet.js';
 import { buildDeckJet } from './deck_jet.js';
 import { buildSheer } from './sheer.js';
 import { buildVapour } from './vapour.js';
+import { allEffectFixtures } from './fireplace_fixtures.js';
 
 const world=p=>new THREE.Vector3(p[0],p[2],-p[1]);
 
 // Authored fixtures plus the placement/receiving-water inputs used below and
 // by resolveFixture (fixtureReference and hostNormal). Ignore unrelated house
 // edits, but retain terrain, floor lift and snapped host changes.
-export function effectsKey(plan) {
-  const fixtures = plan.effect_fixtures || [];
+export function effectsKey(plan, opts = {}) {
+  const fixtures = allEffectFixtures(plan, opts);
   if (!fixtures.length) return JSON.stringify([fixtures]);
   const pick = (row, keys) => keys.map(k => row?.[k]);
   const rows = value => Array.isArray(value) ? value : value ? [value] : [];
@@ -84,11 +85,12 @@ function lampGlow(entities, states, stale, target) {
   return target;
 }
 
-export function buildEffects(plan, {tier='high',editor=false}={}) {
-  if(!plan.effect_fixtures?.length)return null;
+export function buildEffects(plan, {tier='high',editor=false,kit=null,modelFrames=null}={}) {
+  const allFixtures = allEffectFixtures(plan, { kit, modelFrames });
+  if(!allFixtures.length)return null;
   const group=new THREE.Group(),fixtures=[];
   group.name='effect-fixtures';group.userData.noOcclusion=true;group.userData.effectFixtures=true;
-  for(const fixture of plan.effect_fixtures) {
+  for(const fixture of allFixtures) {
     if(fixture.orphaned)continue;
     const placement={...fixture};
     const resolved=resolveFixture(placement,plan),position=resolved.at||midpoint(resolved.path);

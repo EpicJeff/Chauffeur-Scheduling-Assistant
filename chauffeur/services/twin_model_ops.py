@@ -6,7 +6,7 @@ import math
 from services import twin_model, twin_model_graph as graph
 from services import twin_model_hosts as hosts, twin_model_roofs as roofs
 from services.twin_model_supports import carry_fields, edge_pairs, normalize_host, normalize_support, is_supported
-from services import twin_porch_posts, twin_porch_stairs, twin_porch_sides, twin_porch_doors
+from services import twin_porch_posts, twin_porch_stairs, twin_porch_sides, twin_porch_doors, twin_porch_fireplaces
 from services.twin_terrain import intersects
 
 
@@ -106,11 +106,12 @@ def _batch_preflight(model, members):
                 if (scope, member.get('porch')) not in porch_conversions:
                     twin_porch_sides.validate_target(model, member)
                 continue
-            if kind in (*twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_stairs.OPS):
+            if kind in (*twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_fireplaces.OPS, *twin_porch_stairs.OPS):
+                fireplace = kind in twin_porch_fireplaces.OPS
                 door = kind in twin_porch_doors.OPS
-                stair = kind in twin_porch_stairs.OPS or door
-                module = twin_porch_doors if door else twin_porch_stairs if stair else twin_porch_posts
-                field, collection = ('door', 'doors') if door else ('stair', 'stairs') if stair else ('post', 'columns')
+                stair = kind in twin_porch_stairs.OPS or door or fireplace
+                module = twin_porch_fireplaces if fireplace else twin_porch_doors if door else twin_porch_stairs if stair else twin_porch_posts
+                field, collection = ('fireplace', 'fireplaces') if fireplace else ('door', 'doors') if door else ('stair', 'stairs') if stair else ('post', 'columns')
                 add = module.OPS[0]
                 key = (scope, member.get('porch'), member.get(field))
                 created = isinstance(member.get(field), str) and isinstance(member.get('porch'), str) and key in added_posts
@@ -122,7 +123,7 @@ def _batch_preflight(model, members):
                         detail = next((p for p in buildings[scope].get('porches_detail', []) if p['id'] == member.get('porch')), None)
                         post_details[porch_key] = deepcopy(detail) if detail is not None else dict(id=member.get('porch'),columns=[])
                         if stair:
-                            (module.mint_doors if door else module.mint_stairs)(post_details[porch_key])
+                            (module.mint_fireplaces if fireplace else module.mint_doors if door else module.mint_stairs)(post_details[porch_key])
                         else:
                             module.mint_columns(buildings[scope],post_details[porch_key])
                     detail = post_details[porch_key]
@@ -222,7 +223,7 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
         if isinstance(member, dict) and member.get('op') == 'move_posts_to_roof':
             from services.twin_model_posts import validate_move_posts
             validate_move_posts(model, member, states_only=True)
-        if isinstance(member, dict) and member.get('op') in (*twin_porch_stairs.OPS, *twin_porch_doors.OPS, *twin_porch_sides.OPS):
+        if isinstance(member, dict) and member.get('op') in (*twin_porch_stairs.OPS, *twin_porch_doors.OPS, *twin_porch_fireplaces.OPS, *twin_porch_sides.OPS):
             # Check raw porch states before normalization can discard proposals.
             # A porch created earlier in this batch has no raw target yet.
             building = next((b for b in model['buildings'] if b['id'] == member.get('building')), {})
@@ -230,6 +231,8 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
                 try:
                     if member['op'] in twin_porch_sides.OPS:
                         twin_porch_sides.validate_target(model, member)
+                    elif member['op'] in twin_porch_fireplaces.OPS:
+                        twin_porch_fireplaces.validate_target(model, {**member, 'op':'add_porch_fireplace'})
                     elif member['op'] in twin_porch_doors.OPS:
                         twin_porch_doors.validate_target(model, {**member, 'op':'add_porch_door'})
                     else:
@@ -255,13 +258,15 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
 
     # Stable refs are minted before deletions can shift id-less indices.
     members = deepcopy(members)
-    prepared = deepcopy(original[0]) if any(m.get('op') in (*twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_stairs.OPS) for m in members) else original[0]
+    prepared = deepcopy(original[0]) if any(m.get('op') in (*twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_fireplaces.OPS, *twin_porch_stairs.OPS) for m in members) else original[0]
     for member in members:
-        if member.get('op') in (*twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_stairs.OPS):
+        if member.get('op') in (*twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_fireplaces.OPS, *twin_porch_stairs.OPS):
             target = next(b for b in prepared['buildings'] if b['id'] == member['building'])
             detail = next((p for p in target.get('porches_detail', []) if p['id'] == member['porch']), None)
             if detail is not None:
-                if member['op'] in twin_porch_doors.OPS:
+                if member['op'] in twin_porch_fireplaces.OPS:
+                    twin_porch_fireplaces.mint_fireplaces(detail)
+                elif member['op'] in twin_porch_doors.OPS:
                     twin_porch_doors.mint_doors(detail)
                 elif member['op'] in twin_porch_stairs.OPS:
                     twin_porch_stairs.mint_stairs(detail)
@@ -283,7 +288,7 @@ def apply_batch(model, op, actor='person', *, ha_catalogue=None, _normalized=Non
         column_changes.clear()
         deleted = False
         for index, member in enumerate(members):
-            if member.get('op') in ('delete_porch_post', 'delete_porch_stair', 'delete_porch_door'):
+            if member.get('op') in ('delete_porch_post', 'delete_porch_stair', 'delete_porch_door', 'delete_porch_fireplace'):
                 b = next(b for b in work['buildings'] if b['id'] == member['building'])
                 if not any(p['id'] == member['porch'] for p in b.get('porches_detail', [])):
                     continue  # An earlier porch delete fulfilled this post delete.
@@ -978,7 +983,7 @@ def _mark_touched(building, previous, op):
                 _person(piece)
 
 
-MORE_OPS = twin_porch_posts.OPS + twin_porch_doors.OPS + twin_porch_stairs.OPS + twin_porch_sides.OPS + ('set_roof_support', 'move_roof', 'add_porch', 'set_room_kind', 'add_stair', 'update_stair', 'set_object', 'add_solar_zone', 'update_solar_zone', 'set_solar_source', 'add_equipment', 'add_opening', 'move_hosted', 'resize_opening', 'add_anchor', 'add_item',
+MORE_OPS = twin_porch_posts.OPS + twin_porch_doors.OPS + twin_porch_fireplaces.OPS + twin_porch_stairs.OPS + twin_porch_sides.OPS + ('set_roof_support', 'move_roof', 'add_porch', 'set_room_kind', 'add_stair', 'update_stair', 'set_object', 'add_solar_zone', 'update_solar_zone', 'set_solar_source', 'add_equipment', 'add_opening', 'move_hosted', 'resize_opening', 'add_anchor', 'add_item',
             'draw_roof', 'roof_over', 'set_roof_edge', 'move_roof_edge', 'add_dormer',
             'move_dormer', 'add_level', 'move_building', 'rotate_building', 'set',
             'set_material', 'set_yard_look', 'move_posts_to_roof', 'accept_proposal', 'dismiss_proposal',
@@ -2614,7 +2619,7 @@ def preserves_room_geometry(op):
     """
     if isinstance(op, dict) and op.get('op') == 'batch':
         return bool(op.get('ops')) and isinstance(op['ops'], list) and all(preserves_room_geometry(member) for member in op['ops'])
-    return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_stairs.OPS, *twin_porch_sides.OPS, 'move_posts_to_roof', 'set_yard_look', 'move_hosted', 'resize_opening') or op.get('op') == 'set' and op.get('field') == 'name')
+    return material_only(op) or isinstance(op, dict) and (op.get('op') in (*twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_fireplaces.OPS, *twin_porch_stairs.OPS, *twin_porch_sides.OPS, 'move_posts_to_roof', 'set_yard_look', 'move_hosted', 'resize_opening') or op.get('op') == 'set' and op.get('field') == 'name')
 
 
 _ROOM_MOVES = frozenset(('move_joint', 'move_joints', 'move_wall', 'move_room'))
@@ -2634,7 +2639,7 @@ def normalization_preserves_room_polygons(op):
 _BUILDING_LOCAL_OPS = frozenset((
     'move_joint', 'move_joints', 'move_wall', 'move_room', 'split_wall',
     'add_wall', 'draw_room', 'split_room', 'move_hosted', 'resize_opening', 'add_opening',
-    'set_room_kind', 'add_porch', *twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_stairs.OPS, *twin_porch_sides.OPS,
+    'set_room_kind', 'add_porch', *twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_fireplaces.OPS, *twin_porch_stairs.OPS, *twin_porch_sides.OPS,
     'move_posts_to_roof', 'set_porch_foundation', 'set_foundation',
     'add_stair', 'update_stair', 'add_solar_zone', 'update_solar_zone',
     'set_roof_support', 'move_roof', 'draw_roof', 'roof_over', 'set_roof_edge',
@@ -2778,6 +2783,8 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
         validate_move_posts(model, op)  # Refuse proposal state before normalization discards it.
     if kind in twin_porch_sides.OPS:
         twin_porch_sides.validate_target(model, op)
+    if kind in twin_porch_fireplaces.OPS:
+        twin_porch_fireplaces.validate_target(model, op)
     if kind in twin_porch_doors.OPS:
         twin_porch_doors.validate_target(model, op)
     if kind in twin_porch_stairs.OPS:
@@ -2792,6 +2799,8 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
         model, notes = twin_model.normalize(model, preserve_room_polygons=normalization_preserves_room_polygons(op), building_ids=normalization_buildings(op, model)) if _normalized is None else deepcopy(_normalized)
     if kind in twin_porch_sides.OPS:
         return model, twin_porch_sides.apply_op(model, op, actor)
+    if kind in twin_porch_fireplaces.OPS:
+        return model, twin_porch_fireplaces.apply_op(model, op, actor)
     if kind in twin_porch_doors.OPS:
         return model, twin_porch_doors.apply_op(model, op, actor)
     if kind in twin_porch_stairs.OPS:
@@ -3153,6 +3162,8 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
                 continue
             detail = next((p for p in building.get('porches_detail', []) if p.get('id') == room['id']), {})
             if reason := twin_porch_stairs.porch_stair_overlap_error(building, room, detail, model=model):
+                raise Refused(reason)
+            if reason := twin_porch_fireplaces.porch_fireplace_overlap_error(building, room, detail):
                 raise Refused(reason)
             if reason := twin_porch_doors.porch_door_overlap_error(building, room, detail):
                 raise Refused(reason)

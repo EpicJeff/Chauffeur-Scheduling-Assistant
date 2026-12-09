@@ -1,3 +1,4 @@
+import { findPorchFireplace, fireplaceHandleChange } from '../porch_fireplaces.js';
 import { findPorchDoor, doorHandleChange } from '../porch_doors.js';
 import { applyLocal } from './local_ops.js';
 import { roomFloor, openingFloor } from '../twin_floors.js';
@@ -290,6 +291,20 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         add('hosted', hosted.id, hosted.kind==='parking'?parkingPoint(building,hosted,plan(),hosted.offset || 0,groundAt):hostPoint(building, hosted.host, hosted.offset || 0), surface?.level || selected.level || building.levels[0]?.id);
       } catch { /* Lost hosts are represented by their existing flags. */ }
     }
+    if (selected.kind === 'porch_fireplace') {
+      const stair = findPorchFireplace(building,selected.id);
+      if (stair && !['ghost','proposal'].includes(stair.porch.state)) {
+        const room = building.rooms?.find(r => r.id === stair.porchId) || stair.porch;
+        const side = stairSide(building,room,stair.piece);
+        const levelId = room.level || stair.porch.level || building.levels?.[0]?.id;
+        if (side && !['ghost','proposal'].includes(room.state)) {
+          const z = (stair.porch.floor ?? building.levels?.find(l => l.id === levelId)?.elevation ?? 0) + (room.floor_offset_ft || 0);
+          add('porch_fireplace_middle',stair.id,[...stair.piece.at,z],levelId);
+          for (const end of [-1,1]) add('porch_fireplace_end',stair.id,
+            [...stair.piece.at.map((v,i) => v+side.axis[i]*(stair.piece.width_ft ?? 6)/2*end),z],levelId,{end});
+        }
+      }
+    }
     if (selected.kind === 'porch_door') {
       const stair = findPorchDoor(building,selected.id);
       if (stair && !['ghost','proposal'].includes(stair.porch.state)) {
@@ -425,6 +440,17 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
     if (handle.kind === 'joint' && event.altKey
       && settledPorch(building, building.rooms.find(r => r.id === getSelection().id))) {
       gesture = { handle, source, building, remove: true };
+      return true;
+    }
+    if (handle.kind.startsWith('porch_fireplace_')) {
+      const stair = findPorchFireplace(building,handle.id);
+      const room = stair && (building.rooms?.find(r => r.id === stair.porchId) || stair.porch);
+      const side = room && stairSide(building,room,stair.piece);
+      if (!side || ['ghost','proposal'].includes(room.state) || ['ghost','proposal'].includes(stair.porch.state)) return false;
+      const normal = [0,0,1], start = onPlane(event,building,handle.at,normal);
+      if (!start) return false;
+      gesture = {handle,source,building,piece:stair.piece,stair,side,normal,start,event,operation:null};
+      typed.show('length',handle.kind === 'porch_fireplace_end' ? stair.piece.width_ft ?? 6 : 0,[event.clientX,event.clientY]);
       return true;
     }
     if (handle.kind.startsWith('porch_door_')) {
@@ -648,6 +674,18 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       showValue('length', drag.value()); return;
     }
     let point = onPlane(event, building, handle.at, g.normal); if (!point) return;
+    if (handle.kind.startsWith('porch_fireplace_')) {
+      const delta = point.slice(0,2).reduce((n,v,i) => n+(v-g.start[i])*g.side.axis[i],0);
+      const patch = fireplaceHandleChange(g.side,piece,handle.kind,delta,free,handle.end,exact);
+      g.operation = Object.entries(patch).every(([k,v]) => sameValue(v,piece[k] ?? (k === 'width_ft' ? 6 : undefined))) ? null
+        : {op:'update_porch_fireplace',building:building.id,porch:g.stair.porchId,fireplace:g.stair.id,...patch};
+      const local = g.operation && applyLocal(g.source,g.operation);
+      preview = local?.plan || g.source;
+      view.rebuildLevel(building.id,handle.level,preview,{porch_fireplaces:[g.stair.id]});
+      showValue('length',handle.kind === 'porch_fireplace_end' ? patch.width_ft :
+        patch.at.reduce((n,v,i) => n+(v-piece.at[i])*g.side.axis[i],0));
+      onPreview?.(preview,getSelection());refresh();lastFrameMs=Math.max(.001,performance.now()-started);return;
+    }
     if (handle.kind.startsWith('porch_door_')) {
       const delta = point.slice(0,2).reduce((n,v,i) => n+(v-g.start[i])*g.side.axis[i],0);
       const patch = doorHandleChange(g.side,piece,handle.kind,delta,free,handle.end,exact);
@@ -922,6 +960,17 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
       }
       return;
     }
+    if (g.handle.kind.startsWith('porch_fireplace_')) {
+      const saving = !cancel && canEdit() && g.operation;
+      if (saving) preview = released;
+      try { if (saving) await onCommit(g.operation,{local:released}); }
+      finally {
+        if (preview === released) preview = null;
+        view.rebuildLevel(g.building.id,g.handle.level,getPlan(),{porch_fireplaces:[g.stair.id]});
+        onPreview?.(plan(),getSelection());refresh();
+      }
+      return;
+    }
     if (g.handle.kind.startsWith('porch_door_')) {
       const saving = !cancel && canEdit() && g.operation;
       if (saving) preview = released;
@@ -1038,7 +1087,7 @@ export function createHandles({ view, getPlan, getSelection, getTool = () => 'mo
         .map(handle => ({ kind: handle.kind, id: handle.id, at: [...handle.at],
           ...(handle.kind === 'room_side' ? { edge: handle.edge } : {}),
           ...(handle.kind === 'porch_insert' ? { edge: handle.edge, wall: handle.wall, along: handle.along } : {}),
-          ...((handle.kind.startsWith('porch_stair_') || handle.kind.startsWith('porch_door_')) ? {building:handle.building,level:handle.level,...(handle.end !== undefined ? {end:handle.end} : {})} : {}),
+          ...((handle.kind.startsWith('porch_stair_') || handle.kind.startsWith('porch_door_') || handle.kind.startsWith('porch_fireplace_')) ? {building:handle.building,level:handle.level,...(handle.end !== undefined ? {end:handle.end} : {})} : {}),
           ...(handle.offset ? { offset: [...handle.offset] } : {}),
           ...(handle.kind === 'path_width' ? { index: handle.index } : {}),
           ...(handle.kind === 'downspout' ? { building: handle.building, edge: handle.edge, spout: handle.spout,

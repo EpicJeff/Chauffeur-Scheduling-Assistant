@@ -13,6 +13,7 @@ import { porchRoofEdges, porchRoofFrame, rakeSides, alignedEndWall, BEAM_WIDTH, 
 import { porchStairFrame, roomSide, stairRef } from './porch_stairs.js';
 import { PORCH_SIDES, porchSides, sideRuns, skipEdge } from './porch_sides.js';
 import { PORCH_DOOR, doorRef, porchDoor, porchDoorFrame } from './porch_doors.js';
+import { PORCH_FIREPLACE, fireplaceRef, porchFireplace, porchFireplaceFrame, bumpOutShedPitch } from './porch_fireplaces.js';
 import { buildRailing } from './fence_geometry.js';
 import { stairFlight } from './pad_edge_geometry.js';
 import { resolveSurfaceMaterial } from './surface_material.js';
@@ -30,20 +31,21 @@ import { allPorches } from './gutter_presence.js';
 export { allPorches } from './gutter_presence.js';
 import { solarZones, solarPoint, solarRect } from './twin_solar.js';
 import { groundAt, buildingBase, foundationShape } from './twin_ground.js';
-import { PORCH_SLAB_FT, POST_SLAB_FT, porchFoundation, porchOnGrade, porchSupportGeometry, porchPlinthGeometry, panelPrism } from './twin_porch_foundation.js';
+import { PORCH_SLAB_FT, POST_SLAB_FT, PORCH_BEAM_FT, porchFoundation, porchOnGrade, porchSupportGeometry, porchPlinthGeometry, panelPrism } from './twin_porch_foundation.js';
 import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
 import { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
 import { ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildEffects, effectsKey } from './effects/index.js';
+import { fireplaceModelPlacement, fireplaceOpeningBase } from './effects/fireplace_fixtures.js';
 import { buildFixtureModels } from './fixture_models.js';
 import { hostedLampTransform } from './model_anchors.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
 import { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
-import { clipTrianglesOutsideSlabs, lowestRoofAbove } from './twin_roof.js';
+import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight } from './twin_roof.js';
 export { FT } from './twin_light_math.js';
 export { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
 export const PICK_LAYER = 31;
@@ -143,7 +145,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       bakeMatrix(g, new THREE.Matrix4().multiplyMatrices(inverse, o.matrixWorld));
       // Models can use stand-ins/LODs: never fold their render-only geometry
       // into the same receiver as a house surface with a shared material.
-      const owner = o.userData.kind === 'porch_post' || o.userData.kind === 'porch_stair' || o.userData.kind === 'porch_door' ? o.userData.parentPieceId : o.userData.pieceId;
+      const owner = o.userData.kind === 'porch_post' || o.userData.kind === 'porch_stair' || o.userData.kind === 'porch_door' || o.userData.kind === 'porch_fireplace' ? o.userData.parentPieceId : o.userData.pieceId;
       // Ceilings keep their own bucket and viewing domain even when a wall or
       // slab shares their finish. Tagged source parts retain exact room picks;
       // snapRanges handle per-room hiding, including on the editable floor.
@@ -604,6 +606,8 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
       finishes.push(['porch-stair', part, resolved('patio_concrete', stair.materials[part])]);
     if (stair.rail?.materials?.rail) finishes.push(['porch-stair', 'rail', resolved('black_metal', stair.rail.materials.rail)]);
   }
+  const fpSurroundRole = materialKit.materials?.base ? 'base' : materialKit.materials?.porch_brick ? 'porch_brick' : 'siding';
+  const fpMantelRole = materialKit.materials?.retaining_timber ? 'retaining_timber' : materialKit.materials?.door ? 'door' : materialKit.materials?.fence ? 'fence' : 'trim';
   for (const p of porches) {
     const s = porchSides(p);
     if (s.type !== 'open') {
@@ -618,6 +622,19 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
         const id = door.model.replace(/^polyhaven:/, '');
         const inputs = id && modelMaterialInputs(id, door.model_materials, kit);
         if (inputs?.length) finishes.push(['model-parts', doorRef(p, di), inputs]);
+      }
+    }
+    for (const [fi, rawFp] of (p.fireplaces || []).entries()) {
+      const fp = porchFireplace(rawFp);
+      const ref = fireplaceRef(p, fi);
+      if (fp.materials.surround) finishes.push(['porch-fireplace', p.id, ref, 'surround', resolved(fpSurroundRole, fp.materials.surround)]);
+      if (fp.materials.upper) finishes.push(['porch-fireplace', p.id, ref, 'upper', resolved('siding', fp.materials.upper)]);
+      if (fp.materials.mantel) finishes.push(['porch-fireplace', p.id, ref, 'mantel', resolved(fpMantelRole, fp.materials.mantel)]);
+      if (fp.materials.hearth) finishes.push(['porch-fireplace', p.id, ref, 'hearth', resolved(fpSurroundRole, fp.materials.hearth)]);
+      if (fp.model) {
+        const id = fp.model.replace(/^polyhaven:/, '');
+        const inputs = id && modelMaterialInputs(id, rawFp.model_materials, kit);
+        if (inputs?.length) finishes.push(['model-parts', ref, inputs]);
       }
     }
   }
@@ -661,6 +678,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
       }
     }
   }
+  const porchFireplacesList = porches.flatMap(p => p.fireplaces || []);
   const grade = terraces.filter(p => [bounds,...flightBounds].some(rect => [0, 1].every(i =>
     Math.max(...p.polygon.map(q => q[i])) + (p.blend ?? 6) >= rect[i][0] &&
     Math.min(...p.polygon.map(q => q[i])) - (p.blend ?? 6) <= rect[i][1])))
@@ -668,11 +686,13 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   const porchDoorsList = porches.flatMap(p => p.doors || []);
   const models = [...(b.items || []).filter(i => i.asset).map(i => i.asset.replace(/^polyhaven:/, '')),
     ...(b.openings || []).filter(o => o.model).map(o => o.model),
-    ...porchDoorsList.filter(d => d.model).map(d => d.model)].map(id => [id, modelAssetKey(id, kit)]);
+    ...porchDoorsList.filter(d => d.model).map(d => d.model),
+    ...porchFireplacesList.filter(f => f.model).map(f => f.model)].map(id => [id, modelAssetKey(id, kit)]);
   const editorObjects = !!(b.items?.length || b.fixtures?.length)
     || [...(b.lights || []), ...(b.anchors || [])].some(o => !o.device)
     || (b.openings || []).some(o => o.model)
-    || porchDoorsList.some(d => d.model);
+    || porchDoorsList.some(d => d.model)
+    || porchFireplacesList.some(f => f.model);
   const fixedParts = [b, finishes, grade, tier, viewing, showAnchors,
     editableLevel?.startsWith(b.id + ':') ? editableLevel : null, editorObjects && !!editableLevel];
   if (buildingHasGutters(b, b.roof?.sections || [])) {
@@ -708,9 +728,26 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), levels: {} };
   for (const [name, group] of Object.entries(groups)) if (group.isGroup) { group.name = name; root.add(group); }
   groups.gableCut.visible = false;
-  const effects = buildEffects(plan, {tier, editor: !opts.viewing});
+  const fireplaceModelFrames = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map();
+  const effects = buildEffects(plan, {tier, editor: !opts.viewing, kit, modelFrames: fireplaceModelFrames});
   if (effects) root.add(effects.group);
-  const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects, effectsKey: effectsKey(plan) };
+  const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects, effectsKey: effectsKey(plan, { kit, modelFrames: fireplaceModelFrames }), fireplaceModelFrames, fireplaceErrors, fireplaceShedChecks };
+  const refreshEffects = () => {
+    if (root.userData.disposed) return;
+    const key = effectsKey(plan, { kit, modelFrames: next.fireplaceModelFrames });
+    if (key === next.effectsKey) return;
+    const fresh = buildEffects(plan, { tier, editor: !opts.viewing, kit, modelFrames: next.fireplaceModelFrames });
+    if (next.effects) {
+      next.effects.group.removeFromParent();
+      disposeObject(next.effects.group);
+    }
+    if (fresh) {
+      root.add(fresh.group);
+      if (next.skyCover) writeWeatherOpen(fresh.group, next.skyCover);
+    }
+    next.effects = fresh;
+    next.effectsKey = key;
+  };
   next.fixtureModels = buildFixtureModels(plan, kit, tier, {...opts, previous: previous?.fixtureModels, materials: next.materials});
   groups.site.add(next.fixtureModels.group);
   for (const name of registries) next[name] = new BuildingRegistry();
@@ -721,6 +758,9 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   const copy = (entry, source = entry.model) => {
     for (const name of registries) for (const [key, value] of source[name])
       if (name === 'roofSurfaces' ? key === entry.id : key.startsWith(entry.id + ':')) next[name].set(key, value);
+    for (const [key, value] of entry.model.fireplaceModelFrames || []) next.fireplaceModelFrames.set(key, value);
+    for (const [key, value] of entry.model.fireplaceErrors || []) next.fireplaceErrors.set(key, value);
+    for (const [key, value] of entry.model.fireplaceShedChecks || []) next.fireplaceShedChecks.set(key, value);
     for (const [key, value] of entry.model.materials) {
       // Preserve the public single-building role cache (reuseMaterials callers
       // feed it back verbatim); namespace only genuinely different instances.
@@ -733,9 +773,13 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     for (const [name, domains] of Object.entries(entry.domains)) for (const group of domains) groups[name].add(group);
     for (const [key, group] of Object.entries(model.groups.levels)) { groups.levels[key] = group; root.add(group); }
     for (const name of registries) model[name].owner = next[name];
+    for (const pending of model.pendingFireplaceModels?.values() || []) {
+      pending.setOnLoaded((k, v) => { next.fireplaceModelFrames.set(k, v); refreshEffects(); opts.onFireplaceModelLoaded?.(k, v); });
+    }
   };
   for (const b of plan.buildings || []) {
-    const bOpts = { ...opts, gutters: sliceForBuilding(placement, b.id) };
+    const bOpts = { ...opts, gutters: sliceForBuilding(placement, b.id),
+      onFireplaceModelLoaded: (k, v) => { next.fireplaceModelFrames.set(k, v); refreshEffects(); opts.onFireplaceModelLoaded?.(k, v); } };
     const inputs = buildingKeyParts(plan, b, kit, tier, bOpts), key = keyFromParts(inputs), old = previous?.buildings?.get(b.id);
     const reuse = old?.key === key && !old.model.stale && !old.model.degraded;
     const reuseMaterials = old && !old.model.degraded && old.finishes === inputs.finishes ? old.model.materials : opts.reuseMaterials;
@@ -770,6 +814,8 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   };
   next.ready = Promise.all([next.fixtureModels.ready, ...[...next.buildings.values()].map(e => e.model.ready)]).then(() => {
     if (!adopted) for (const entry of next.buildings.values()) copy(entry, reused.includes(entry.id) ? previous : entry.model);
+    else for (const entry of next.buildings.values()) for (const [k, v] of entry.model.fireplaceModelFrames || []) next.fireplaceModelFrames.set(k, v);
+    refreshEffects();
     // Import discovery may fill in model metadata during the asset wait. Never
     // certify a changed manifest/plan as the input that generated these buffers.
     for (const b of plan.buildings || []) {
@@ -1283,7 +1329,7 @@ function generateTwin(...args) {
   return step.value;
 }
 
-function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null } = {}) {
+function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null } = {}) {
   const heightAt = createRoofHeightQuery();
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
@@ -1303,7 +1349,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   };
   const root = new THREE.Group(); root.scale.setScalar(FT);
   const pieces = new BuildingRegistry(), pieceBounds = new BuildingRegistry(), pickObjects = new BuildingRegistry(), roofSurfaces = new BuildingRegistry(), mergeGroups = [], ghostBatches = [];
-  const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), porchesWithSides = new Set();
+  const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), fireplaceModelFrames = new Map(), pendingFireplaceModels = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map(), porchesWithSides = new Set();
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), levels: {} };
   for (const [id, group] of Object.entries(groups)) if (group.isGroup) { group.name = id; root.add(group); }
   const materialKitFor = refs => materialKitWithRefs(kit, refs);
@@ -1322,9 +1368,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   const pickMaterial = material(() => materials.get('pick') || new THREE.MeshBasicMaterial({ fog: false, side: THREE.DoubleSide }));
   const roomLights = [], levelElevations = {}, notes = [], pendingModels = [];
   // First checkpoint exposes the owned resources before generation can yield.
-  const partial = {root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry, openingRoofContexts};
+  const partial = {root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, fireplaceErrors, fireplaceShedChecks};
   Object.defineProperty(partial, 'discard', {value() {
     if (root.userData.disposed) return;
+    for (const entry of [...pendingFireplaceModels.values()]) entry.cancel?.();
     const keep = expandKeepMaterials(reuseMaterials?.values() || []), attached = new Set();
     root.traverse(o => { for (const m of [].concat(o.material || [])) attached.add(m); });
     disposeObject(root, {keepMaterials: keep});
@@ -1650,7 +1697,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if ((!retained || ref?.uv) && !data.ghost && activePiece && !geometry.userData.modelPartOverride) {
         const uv = (ref || surfaceRef(material.name, levels[activeSurface?.level])).uv;
         if (uv) uvParts.push({geometry, material, seed: seed || key, offset: uv,
-          key: JSON.stringify([part.startsWith('roof-plane:') ? b.id : ['porch_post','porch_stair','porch_door'].includes(data.kind) ? seed : key, part || material.name, uv])});
+          key: JSON.stringify([part.startsWith('roof-plane:') ? b.id : ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(data.kind) ? seed : key, part || material.name, uv])});
         else offsetSurfaceUvs(geometry, material, seed || key);
       }
       const object = retained || addMesh(group, geometry, data.ghost ? ghost : material);
@@ -3536,6 +3583,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const room = porchRoom(po), foundation = porchFoundation(po.foundation), solid = foundation.type === 'solid';
       const floor = po.floor + (room?.floor_offset_ft || 0);
       const slabBottom = floor - (solid ? PORCH_SLAB_FT : POST_SLAB_FT);
+      const onGrade = porchOnGrade(plan, b, po, floor, base);
+      const framingBottom = solid || onGrade ? slabBottom : slabBottom - PORCH_BEAM_FT;
       const slot = (name, role) => material(() => materialSlot(foundation.materials[name], role, materialKit, tier, materials, mat));
       if (!room) {
         mesh(local[first.id], polygon(po.polygon, slabBottom, floor), mat('patio_concrete'));
@@ -3544,7 +3593,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           drawFlatCeiling(po, 'porch', porchId, porchLevel, po.floor ?? porchLevel.elevation, true);
         }
       }
-      if (solid || porchOnGrade(plan, b, po, floor, base)) {
+      if (solid || onGrade) {
         mesh(local[first.id], porchPlinthGeometry(plan, b, po, slabBottom, base),
           solid ? slot('solid', 'base') : mat('patio_concrete'), null, null,
           solid ? surfaceRef('base', null, foundation.materials.solid) : null, 'foundation');
@@ -3567,11 +3616,96 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const capped = roofCapAt(x, y, tuck);
         return Number.isFinite(capped) ? capped : first.elevation + first.ceiling;
       };
-      const columnGeometry = c => {
-        const top=topAt(...c.at);
-        return solid && top<=floor ? null : boxRect(c.at[0]-c.size/2,c.at[1]-c.size/2,c.at[0]+c.size/2,c.at[1]+c.size/2,floor,top);
-      };
       const sideRoomFor = next => room || { ...next, kind: 'porch', level: next.level || first.id };
+      const clipPolyHalfPlane = (poly, nx, ny, d) => {
+        if (!poly.length) return [];
+        const out = [];
+        let prev = poly[poly.length - 1], prevD = nx * prev[0] + ny * prev[1] - d;
+        for (const cur of poly) {
+          const curD = nx * cur[0] + ny * cur[1] - d;
+          if ((prevD <= 1e-7) !== (curD <= 1e-7)) {
+            const t = prevD / (prevD - curD);
+            out.push([prev[0] + (cur[0] - prev[0]) * t, prev[1] + (cur[1] - prev[1]) * t]);
+          }
+          if (curD <= 1e-7) out.push(cur);
+          prev = cur; prevD = curD;
+        }
+        const clean = [];
+        for (const p of out) {
+          const last = clean[clean.length - 1];
+          if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) > 1e-6) clean.push(p);
+        }
+        if (clean.length > 1 && Math.hypot(clean[0][0] - clean[clean.length - 1][0], clean[0][1] - clean[clean.length - 1][1]) <= 1e-6) clean.pop();
+        return clean.length >= 3 ? clean : [];
+      };
+      const polyArea2D = poly => {
+        let a = 0;
+        for (let i = 0; i < poly.length; i++) {
+          const p = poly[i], q = poly[(i + 1) % poly.length];
+          a += p[0] * q[1] - q[0] * p[1];
+        }
+        return Math.abs(a) * 0.5;
+      };
+      const fireplaceFramesFor = next => {
+        const sr = sideRoomFor(next);
+        return (next.fireplaces || []).map((fp, fpIndex) => ({
+          fpIndex, fp, parsed: porchFireplace(fp), frame: porchFireplaceFrame(b, sr, fp),
+        })).filter(entry => entry.frame);
+      };
+      const fireplaceFrames = fireplaceFramesFor(po);
+      const columnResult = (c, fpList = fireplaceFrames) => {
+        const top = topAt(...c.at);
+        if (solid && top <= floor) return { geometry: null, fullBox: null };
+        const h = c.size / 2;
+        const x0 = c.at[0] - h, x1 = c.at[0] + h, y0 = c.at[1] - h, y1 = c.at[1] + h;
+        const fullBox = new THREE.Box3(new THREE.Vector3(x0, floor, -y1), new THREE.Vector3(x1, top, -y0));
+        if (!fpList.length) return { geometry: boxRect(x0, y0, x1, y1, floor, top), fullBox };
+        let pieces2D = [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]];
+        let overlapped = false;
+        for (const { frame } of fpList) {
+          const uX = [-frame.inward[1], frame.inward[0]];
+          const uZ = [frame.inward[0], frame.inward[1]];
+          const fX = uX[0] * frame.face[0] + uX[1] * frame.face[1];
+          const fZ = uZ[0] * frame.face[0] + uZ[1] * frame.face[1];
+          const halfW = frame.length / 2, D = frame.depth_ft;
+          const nextPieces = [];
+          for (const poly of pieces2D) {
+            let inside = clipPolyHalfPlane(poly, -uX[0], -uX[1], halfW - fX);
+            inside = clipPolyHalfPlane(inside, uX[0], uX[1], halfW + fX);
+            inside = clipPolyHalfPlane(inside, -uZ[0], -uZ[1], D - fZ);
+            inside = clipPolyHalfPlane(inside, uZ[0], uZ[1], fZ);
+            if (!inside.length || polyArea2D(inside) <= 1e-6) {
+              nextPieces.push(poly);
+              continue;
+            }
+            overlapped = true;
+            let rem = poly;
+            for (const [nx, ny, d] of [
+              [uX[0], uX[1], fX - halfW],
+              [-uX[0], -uX[1], -(fX + halfW)],
+              [uZ[0], uZ[1], fZ - D],
+              [-uZ[0], -uZ[1], -fZ],
+            ]) {
+              const outPart = clipPolyHalfPlane(rem, nx, ny, d);
+              if (outPart.length >= 3 && polyArea2D(outPart) > 1e-5) nextPieces.push(outPart);
+              rem = clipPolyHalfPlane(rem, -nx, -ny, -d);
+              if (!rem.length) break;
+            }
+          }
+          pieces2D = nextPieces;
+          if (!pieces2D.length) break;
+        }
+        if (!overlapped) return { geometry: boxRect(x0, y0, x1, y1, floor, top), fullBox };
+        if (!pieces2D.length) return { geometry: null, fullBox };
+        const extruded = pieces2D.map(poly => {
+          const g = polygon(poly, floor, top);
+          return g.index ? g.toNonIndexed() : g;
+        });
+        const merged = extruded.length === 1 ? extruded[0] : mergeGeometries(extruded);
+        if (extruded.length > 1) for (const g of extruded) g.dispose();
+        return { geometry: merged, fullBox };
+      };
+      const columnGeometry = (c, fpList = fireplaceFrames) => columnResult(c, fpList).geometry;
       const sideBays = next => {
         const result = [];
         for (const run of sideRuns(b, sideRoomFor(next), next)) {
@@ -3609,8 +3743,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         this.group = group; postContext.pieceBounds = bounds; postContext.pickObjects = picks;
       }, material:()=>kindMat('column',po), columns(next) {
         const result=new Map(), rows=[], finish=kindMat('column',po), ref=kindRef('column',po), seed=`${b.id}:${po.id}`;
+        const nextFps = fireplaceFramesFor(next);
         for (const [i,c] of (next.columns || []).entries()) {
-          const geometry=columnGeometry(c);result.set(postRef(next,i),geometry);if(!geometry)continue;
+          const geometry=columnGeometry(c, nextFps);result.set(postRef(next,i),geometry);if(!geometry)continue;
           if(ref?.uv)rows.push({geometry,material:finish,seed,offset:ref.uv,key:seed});
           else offsetSurfaceUvs(geometry,finish,seed);
         }
@@ -3627,15 +3762,23 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           }
         }
         setProxyCover(proxy, cover, slab);
-      }, screenKey: next => JSON.stringify([porchSides(next), next.doors || [], sideBays(next).map(({ edge, from, to, bays }) => [edge, from, to, bays])]) });
+      }, screenKey: next => JSON.stringify([porchSides(next), next.doors || [], next.fireplaces || [], sideBays(next).map(({ edge, from, to, bays }) => [edge, from, to, bays])]) });
       for (const [columnIndex, c] of (po.columns || []).entries()) {
-        const geometry=columnGeometry(c);
-        if (!geometry) continue;
+        const { geometry, fullBox } = columnResult(c, fireplaceFrames);
+        if (!fullBox) continue;
         const porchId = activePiece.pieceId;
         activePiece = { ...activePiece, kind: 'porch_post', pieceId: postRef(po, columnIndex), parentPieceId: porchId, part: 'column' };
-        tagPart(mesh(local[first.id], geometry, kindMat('column', po), null, `${b.id}:${porchId}`, kindRef('column', po), 'column'), 'column');
+        const postKey = `${b.id}:${activePiece.pieceId}`;
+        if (geometry) {
+          tagPart(mesh(local[first.id], geometry, kindMat('column', po), null, `${b.id}:${porchId}`, kindRef('column', po), 'column'), 'column');
+          records.get(postKey).box.union(fullBox);
+        } else {
+          if (!pieces.has(postKey)) pieces.set(postKey, []);
+          if (!records.has(postKey)) records.set(postKey, { data: { ...activePiece }, group: local[first.id], box: new THREE.Box3() });
+          records.get(postKey).box.union(fullBox);
+        }
         if (!porchColumnBounds.has(porchId)) porchColumnBounds.set(porchId, new THREE.Box3());
-        const bounds = records.get(`${b.id}:${activePiece.pieceId}`).box;
+        const bounds = records.get(postKey).box;
         const slab = records.get(`${b.id}:${porchId}`)?.box;
         // Existing houses include posts a few feet beyond a porch outline.
         // Keep their historical cover bytes, but a remote moved post cannot
@@ -3677,7 +3820,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const doorFrames = (po.doors || []).map((door, doorIndex) => ({
         doorIndex, door, parsed: porchDoor(door), frame: porchDoorFrame(b, sideRoom, door),
       })).filter(entry => entry.frame);
-      if (sides.type !== 'open' || doorFrames.length) {
+      if (sides.type !== 'open' || doorFrames.length || fireplaceFrames.length) {
         const face = PORCH_SIDES.frameFaceFt, depth = PORCH_SIDES.frameDepthFt, jamb = PORCH_DOOR.jambFt;
         const beams = porchBeams.get(po.id || porchId) || [];
         const sidePoint = (side, u) => [side.a[0] + side.axis[0] * u, side.a[1] + side.axis[1] * u];
@@ -4258,6 +4401,689 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             activePiece = porchPiece;
           }
         }
+        if (fireplaceFrames.length) {
+          const porchPiece = activePiece, fpSeed = `${b.id}:${porchPiece.pieceId}`;
+          const fpSurroundRole = materialKit.materials?.base ? 'base' : materialKit.materials?.porch_brick ? 'porch_brick' : 'siding';
+          const fpMantelRole = materialKit.materials?.retaining_timber ? 'retaining_timber' : materialKit.materials?.door ? 'door' : materialKit.materials?.fence ? 'fence' : 'trim';
+          const fireboxMat = plain('firebox', '#161618', { roughness: 0.95 });
+          const bAngle = (b.rotation || 0) * Math.PI / 180, bCos = Math.cos(bAngle), bSin = Math.sin(bAngle);
+          const toWorldPlan = p => [position[0] + bCos * p[0] - bSin * p[1], position[1] + bSin * p[0] + bCos * p[1]];
+          for (const { fpIndex, fp, parsed, frame } of fireplaceFrames) {
+            const side = roomSide(sideRoom, frame.edge);
+            if (!side) continue;
+            const ref = fireplaceRef(po, fpIndex);
+            activePiece = { ...porchPiece, kind: 'porch_fireplace', pieceId: ref, parentPieceId: porchPiece.pieceId, part: 'fireplace' };
+            const W = frame.length, D = frame.depth_ft, halfW = W / 2;
+            const zVec = new THREE.Vector3(frame.inward[0], 0, -frame.inward[1]).normalize();
+            const yVec = new THREE.Vector3(0, 1, 0);
+            const xVec = new THREE.Vector3().crossVectors(yVec, zVec).normalize();
+            const fpMatrix = new THREE.Matrix4().makeBasis(xVec, yVec, zVec).setPosition(frame.face[0], 0, -frame.face[1]);
+            const planPt = (lx, lz) => [
+              frame.face[0] + xVec.x * lx + zVec.x * lz,
+              frame.face[1] - xVec.z * lx - zVec.z * lz,
+            ];
+            const addFpBox = (bucket, x0, x1, y0, y1, z0, z1, { skipBottom = false } = {}) => {
+              const bw = x1 - x0, bh = y1 - y0, bd = z1 - z0;
+              if (bw <= 1e-5 || bh <= 1e-5 || bd <= 1e-5) return;
+              let g = boxGeometry(bw, bh, bd).translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+              const uv = g.attributes.uv, normal = g.attributes.normal;
+              for (let i = 0; i < uv.count; i++) {
+                const nx = Math.abs(normal.getX(i)), ny = Math.abs(normal.getY(i));
+                if (nx > 0.5) uv.setXY(i, uv.getX(i) + z0, uv.getY(i) + y0);
+                else if (ny > 0.5) uv.setXY(i, uv.getX(i) + x0, uv.getY(i) + z0);
+                else uv.setXY(i, uv.getX(i) + x0, uv.getY(i) + y0);
+              }
+              if (skipBottom) {
+                const ni = g.index ? g.toNonIndexed() : g;
+                const p = ni.attributes.position, n = ni.attributes.normal, u = ni.attributes.uv;
+                const keepPos = [], keepNorm = [], keepUv = [];
+                for (let i = 0; i < p.count; i += 3) {
+                  if (n.getY(i) < -0.5) continue;
+                  for (let j = i; j < i + 3; j++) {
+                    keepPos.push(p.getX(j), p.getY(j), p.getZ(j));
+                    keepNorm.push(n.getX(j), n.getY(j), n.getZ(j));
+                    keepUv.push(u.getX(j), u.getY(j));
+                  }
+                }
+                if (ni !== g) ni.dispose();
+                g.dispose();
+                g = new THREE.BufferGeometry();
+                g.setAttribute('position', new THREE.Float32BufferAttribute(keepPos, 3));
+                g.setAttribute('normal', new THREE.Float32BufferAttribute(keepNorm, 3));
+                g.setAttribute('uv', new THREE.Float32BufferAttribute(keepUv, 2));
+              }
+              g.applyMatrix4(fpMatrix);
+              bucket.push(g);
+            };
+            const addFpQuad = (bucket, p0, p1, p2, p3, u0, u1, u2, u3) => {
+              const g = new THREE.BufferGeometry();
+              const pos = new Float32Array([...p0, ...p1, ...p2, ...p0, ...p2, ...p3]);
+              const uvs = new Float32Array([...u0, ...u1, ...u2, ...u0, ...u2, ...u3]);
+              g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+              g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+              g.computeVertexNormals();
+              g.applyMatrix4(fpMatrix);
+              bucket.push(g);
+            };
+            // Convex vertical prism in local fireplace (lx, lz) coordinates from yBot up to topYs[i].
+            const addFpPrism = (bucket, poly, yBot, topYs) => {
+              if (poly.length < 3) return;
+              const tops = topYs.map(y => Math.max(yBot, y));
+              if (Math.max(...tops) <= yBot + 1e-5) return;
+              let signedArea = 0;
+              for (let i = 0; i < poly.length; i++) {
+                const p = poly[i], q = poly[(i + 1) % poly.length];
+                signedArea += p[0] * q[1] - q[0] * p[1];
+              }
+              const pts = signedArea < 0 ? [...poly].reverse() : poly;
+              const ys = signedArea < 0 ? [...tops].reverse() : tops;
+              const pos = [], uvs = [];
+              const tri = (a, c, d, ua, uc, ud) => {
+                pos.push(...a, ...c, ...d);
+                uvs.push(...ua, ...uc, ...ud);
+              };
+              for (let i = 0; i < pts.length; i++) {
+                const j = (i + 1) % pts.length;
+                const p0 = pts[i], p1 = pts[j], y0 = ys[i], y1 = ys[j];
+                if (y0 <= yBot + 1e-6 && y1 <= yBot + 1e-6) continue;
+                const dx = p1[0] - p0[0], dz = p1[1] - p0[1];
+                const len = Math.hypot(dx, dz);
+                if (len < 1e-6) continue;
+                let u0, u1;
+                if (Math.abs(dz) < 1e-5) { u0 = p0[0]; u1 = p1[0]; }
+                else if (Math.abs(dx) < 1e-5) { u0 = p0[1]; u1 = p1[1]; }
+                else { u0 = 0; u1 = len; }
+                const b0 = [p0[0], yBot, p0[1]], b1 = [p1[0], yBot, p1[1]];
+                const t0 = [p0[0], y0, p0[1]], t1 = [p1[0], y1, p1[1]];
+                if (y0 > yBot + 1e-6 && y1 > yBot + 1e-6) {
+                  tri(b1, b0, t0, [u1, yBot], [u0, yBot], [u0, y0]);
+                  tri(b1, t0, t1, [u1, yBot], [u0, y0], [u1, y1]);
+                } else if (y0 > yBot + 1e-6) {
+                  tri(b1, b0, t0, [u1, yBot], [u0, yBot], [u0, y0]);
+                } else {
+                  tri(b1, b0, t1, [u1, yBot], [u0, yBot], [u1, y1]);
+                }
+              }
+              const t0 = [pts[0][0], ys[0], pts[0][1]];
+              const b0 = [pts[0][0], yBot, pts[0][1]];
+              for (let i = 1; i + 1 < pts.length; i++) {
+                const p1 = pts[i], p2 = pts[i + 1];
+                tri(t0, [p2[0], ys[i + 1], p2[1]], [p1[0], ys[i], p1[1]], pts[0], p2, p1);
+                tri(b0, [p1[0], yBot, p1[1]], [p2[0], yBot, p2[1]], pts[0], p1, p2);
+              }
+              if (!pos.length) return;
+              const g = new THREE.BufferGeometry();
+              g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+              g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+              g.computeVertexNormals();
+              g.applyMatrix4(fpMatrix);
+              bucket.push(g);
+            };
+            const localPt = (px, py) => {
+              const dx = px - frame.face[0], dy = py - frame.face[1];
+              return [dx * xVec.x - dy * xVec.z, dx * zVec.x - dy * zVec.z];
+            };
+
+            // Bottom height: porch floor for inset; cantilevered at porch floor framing bottom for bump-out.
+            const isBumpOut = frame.placement === 'bump_out';
+            const zBot = isBumpOut ? framingBottom : floor;
+
+            // Partition the fireplace footprint at roof-plane/ridge/eave intersections
+            // so ridges, valleys, slope breaks and eave edges are followed exactly
+            // without gaps or wedges poking above the roof surface.
+            const u0 = frame.start, u1 = frame.start + frame.length;
+            const beamBottom = bayBeamBottom(side, u0, u1);
+            const roofUnderAt = (lx, lz) => {
+              const [px, py] = planPt(lx, lz);
+              const r = lowestRoofAbove(sections, px, py, floor);
+              if (r !== null && r !== undefined) return supportCap(px, py, floor, r - ROOF_THICKNESS);
+              const sup = supportCap(px, py, floor, Infinity);
+              return Number.isFinite(sup) ? sup : null;
+            };
+            const evalPlane = (pl, p) => pl.a * p[0] + pl.b * p[1] + pl.c;
+            const segHitsRect = (ax, az, bx, bz) => {
+              let t0 = 0, t1 = 1;
+              const dx = bx - ax, dz = bz - az;
+              for (const [p, q] of [
+                [-dx, ax - (-halfW - 1e-4)], [dx, (halfW + 1e-4) - ax],
+                [-dz, az - (-D - 1e-4)], [dz, 1e-4 - az],
+              ]) {
+                if (Math.abs(p) < 1e-10) { if (q < 0) return false; }
+                else {
+                  const t = q / p;
+                  if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+                  else { if (t < t0) return false; if (t < t1) t1 = t; }
+                }
+              }
+              return t0 <= t1;
+            };
+            const splitLines = [];
+            const seenLines = new Set();
+            for (const [a, c] of getRoofEdges2D()) {
+              const [ax, az] = localPt(a[0], a[1]), [bx, bz] = localPt(c[0], c[1]);
+              const len = Math.hypot(bx - ax, bz - az);
+              if (len < 1e-6 || !segHitsRect(ax, az, bx, bz)) continue;
+              let nx = -(bz - az) / len, nz = (bx - ax) / len;
+              if (nx < -1e-7 || (Math.abs(nx) <= 1e-7 && nz < 0)) { nx = -nx; nz = -nz; }
+              const d = nx * ax + nz * az;
+              const key = `${Math.round(nx * 1e4)},${Math.round(nz * 1e4)},${Math.round(d * 1e4)}`;
+              if (seenLines.has(key)) continue;
+              seenLines.add(key);
+              splitLines.push([nx, nz, d]);
+            }
+            let cells2D = [[[-halfW, -D], [halfW, -D], [halfW, 0], [-halfW, 0]]];
+            for (const [nx, nz, d] of splitLines) {
+              const next = [];
+              for (const poly of cells2D) {
+                let mn = Infinity, mx = -Infinity;
+                for (const p of poly) {
+                  const v = nx * p[0] + nz * p[1] - d;
+                  if (v < mn) mn = v;
+                  if (v > mx) mx = v;
+                }
+                if (mn >= -1e-5 || mx <= 1e-5) { next.push(poly); continue; }
+                const neg = clipPolyHalfPlane(poly, nx, nz, d);
+                const pos = clipPolyHalfPlane(poly, -nx, -nz, -d);
+                if (neg.length >= 3 && polyArea2D(neg) > 1e-6) next.push(neg);
+                if (pos.length >= 3 && polyArea2D(pos) > 1e-6) next.push(pos);
+              }
+              cells2D = next;
+            }
+            const fitCellPlane = poly => {
+              const n = poly.length;
+              let cx = 0, cz = 0;
+              for (const p of poly) { cx += p[0]; cz += p[1]; }
+              cx /= n; cz /= n;
+              const zc = roofUnderAt(cx, cz);
+              if (zc == null) return null;
+              let bestArea = 0, p1 = null, p2 = null;
+              for (let i = 0; i < n; i++) {
+                const a = poly[i], c = poly[(i + 1) % n];
+                const area = Math.abs((a[0] - cx) * (c[1] - cz) - (a[1] - cz) * (c[0] - cx));
+                if (area > bestArea) {
+                  bestArea = area;
+                  p1 = [cx + (a[0] - cx) * 0.5, cz + (a[1] - cz) * 0.5];
+                  p2 = [cx + (c[0] - cx) * 0.5, cz + (c[1] - cz) * 0.5];
+                }
+              }
+              if (!p1 || bestArea < 1e-10) return { a: 0, b: 0, c: zc };
+              const z1 = roofUnderAt(p1[0], p1[1]), z2 = roofUnderAt(p2[0], p2[1]);
+              if (z1 == null || z2 == null) return { a: 0, b: 0, c: zc };
+              const dx1 = p1[0] - cx, dz1 = p1[1] - cz, dy1 = z1 - zc;
+              const dx2 = p2[0] - cx, dz2 = p2[1] - cz, dy2 = z2 - zc;
+              const det = dx1 * dz2 - dz1 * dx2;
+              if (Math.abs(det) < 1e-10) return { a: 0, b: 0, c: zc };
+              const A = (dy1 * dz2 - dz1 * dy2) / det;
+              const B = (dx1 * dy2 - dy1 * dx2) / det;
+              return { a: A, b: B, c: zc - A * cx - B * cz };
+            };
+            const capCellsAtZ = (items, limitZ) => {
+              const out = [];
+              for (const item of items) {
+                const zs = item.poly.map(p => evalPlane(item.plane, p));
+                const mn = Math.min(...zs), mx = Math.max(...zs);
+                if (mx <= limitZ + 1e-5) { out.push(item); continue; }
+                if (mn >= limitZ - 1e-5) { out.push({ ...item, plane: { a: 0, b: 0, c: limitZ } }); continue; }
+                const { a, b: pb, c } = item.plane;
+                const low = clipPolyHalfPlane(item.poly, a, pb, limitZ - c);
+                const high = clipPolyHalfPlane(item.poly, -a, -pb, c - limitZ);
+                if (low.length >= 3 && polyArea2D(low) > 1e-6) out.push({ ...item, poly: low });
+                if (high.length >= 3 && polyArea2D(high) > 1e-6) out.push({ ...item, poly: high, plane: { a: 0, b: 0, c: limitZ } });
+              }
+              return out;
+            };
+            let cellItems = cells2D.map(poly => {
+              const plane = fitCellPlane(poly);
+              return { poly, plane, covered: !!plane };
+            });
+            let shedRoofSpec = null;
+            if (frame.placement === 'inset') {
+              const fallbackZ = Number.isFinite(beamBottom) ? beamBottom : first.elevation + first.ceiling;
+              cellItems = cellItems.map(item => item.covered ? item : { ...item, plane: { a: 0, b: 0, c: fallbackZ } });
+              if (flatCeilingZ !== undefined) cellItems = capCellsAtZ(cellItems, flatCeilingZ);
+            } else {
+              const hasUncovered = cellItems.some(item => !item.covered);
+              if (hasUncovered) {
+                const SHED_OVERHANG_FT = 0.5;
+                const SHED_TUCK_FT = 0.08;
+                const SHED_CLEAR_FT = 0.02;
+                const SHED_THICK_FT = FASCIA.depthFt;
+                let roofSec = null, bestSecZ = Infinity;
+                for (const lzProbe of [0.5, 0.05, -0.05]) {
+                  for (const lxProbe of [0, -halfW * 0.5, halfW * 0.5]) {
+                    const [px, py] = planPt(lxProbe, lzProbe);
+                    for (const s of allSections) {
+                      const z = sectionHeight(s, px, py);
+                      if (z !== null && z > floor + 1e-4 && z < bestSecZ) { bestSecZ = z; roofSec = s; }
+                    }
+                  }
+                  if (roofSec) break;
+                }
+                if (!roofSec) {
+                  roofSec = porchEdges.find(r => r.porch === po)?.section
+                    || allSections.find(s => s.rect && contains(po.polygon, [(s.rect[0] + s.rect[2]) / 2, (s.rect[1] + s.rect[3]) / 2]))
+                    || null;
+                }
+                const roofSecIndex = roofSec ? allSections.indexOf(roofSec) : -1;
+                const shedPitch = (roofSec && roofSec.kind !== 'flat' && (roofSec.pitch || 0) > 1e-4) ? roofSec.pitch : 4;
+                const lxMin = -halfW - SHED_OVERHANG_FT, lxMax = halfW + SHED_OVERHANG_FT;
+                const lzLow = -D - SHED_OVERHANG_FT;
+                let lzEave = -D;
+                for (const item of cellItems) if (!item.covered) {
+                  for (const p of item.poly) if (p[1] > lzEave) lzEave = p[1];
+                }
+                lzEave = Math.min(0, lzEave);
+                const lzHigh = Math.min(0, lzEave + SHED_TUCK_FT);
+                let minFasciaBot = Infinity;
+                const lxSamples = [-halfW, 0, halfW];
+                for (let k = 0; k <= 16; k++) lxSamples.push(lxMin + (lxMax - lxMin) * (k / 16));
+                const lzSamples = [lzEave + 1e-3, lzHigh];
+                for (const lzS of lzSamples) {
+                  for (const lxS of lxSamples) {
+                    const [px, py] = planPt(lxS, lzS);
+                    const r = lowestRoofAbove(allSections, px, py, floor);
+                    if (r !== null && r !== undefined) {
+                      minFasciaBot = Math.min(minFasciaBot, r - FASCIA.depthFt);
+                    }
+                  }
+                }
+                if (!Number.isFinite(minFasciaBot)) {
+                  minFasciaBot = Number.isFinite(beamBottom) ? beamBottom : first.elevation + first.ceiling;
+                }
+                const zHighTop = minFasciaBot - SHED_CLEAR_FT;
+                const shedRun = lzHigh - lzLow;
+                const shedCheck = bumpOutShedPitch(zHighTop, SHED_THICK_FT, framingBottom, shedRun, shedPitch);
+                fireplaceShedChecks.set(`${b.id}:${ref}`, shedCheck);
+                const effShedSlope = shedCheck.slope;
+                const zLowTop = zHighTop - effShedSlope * shedRun;
+                if (shedCheck.error) {
+                  notes.push(shedCheck.error);
+                  fireplaceErrors.set(`${b.id}:${ref}`, shedCheck.error);
+                }
+                const shedUnderPlane = { a: 0, b: effShedSlope, c: (zHighTop - SHED_THICK_FT) - effShedSlope * lzHigh };
+                cellItems = cellItems.map(item => item.covered ? item : { ...item, plane: shedUnderPlane });
+                const clipMinZ = zLowTop - SHED_THICK_FT < framingBottom - 1e-9 ? framingBottom : null;
+                shedRoofSpec = { roofSec, roofSecIndex, lxMin, lxMax, lzLow, lzHigh, zHighTop, zLowTop, thick: SHED_THICK_FT, clipMinZ };
+              }
+            }
+
+            let minTop = Infinity, maxTop = -Infinity;
+            for (const item of cellItems) for (const p of item.poly) {
+              const z = evalPlane(item.plane, p);
+              if (z < minTop) minTop = z;
+              if (z > maxTop) maxTop = z;
+            }
+            if (!cellItems.length || maxTop <= zBot + 1e-4) {
+              activePiece = porchPiece;
+              continue;
+            }
+            const surroundLevel = floor + parsed.surround_ft;
+            const surroundTop = Math.max(zBot, Math.min(minTop, surroundLevel));
+            const fbBot = fireplaceOpeningBase(floor, parsed);
+            const fbTop = Math.min(surroundTop, fbBot + frame.firebox.height_ft);
+            const fbW = frame.firebox.width_ft, fbH = fbTop - fbBot, fbD = frame.firebox.depth_ft;
+            const hasFirebox = fbW > 1e-4 && fbH > 1e-4 && fbD > 1e-4;
+
+            const surroundParts = [], upperParts = [], fireboxParts = [], mantelParts = [], hearthParts = [];
+            if (!hasFirebox) {
+              addFpBox(surroundParts, -halfW, halfW, zBot, surroundTop, -D, 0, { skipBottom: isBumpOut });
+            } else {
+              const hasBaseBand = fbBot > zBot + 1e-4;
+              if (hasBaseBand) addFpBox(surroundParts, -halfW, halfW, zBot, fbBot, -D, 0, { skipBottom: isBumpOut });
+              const skipAtFbBot = isBumpOut && !hasBaseBand;
+              addFpBox(surroundParts, -halfW, -fbW / 2, fbBot, fbTop, -D, 0, { skipBottom: skipAtFbBot });
+              addFpBox(surroundParts, fbW / 2, halfW, fbBot, fbTop, -D, 0, { skipBottom: skipAtFbBot });
+              if (parsed.model) {
+                addFpBox(surroundParts, -fbW / 2, fbW / 2, fbBot, fbTop, -D, -fbD, { skipBottom: skipAtFbBot });
+              } else {
+                const backFront = Math.max(-D + 0.01, -fbD - 0.01);
+                addFpBox(surroundParts, -fbW / 2, fbW / 2, fbBot, fbTop, -D, backFront, { skipBottom: skipAtFbBot });
+                // Plain near-black firebox back (+Z facing into porch) and floor (+Y facing up).
+                addFpQuad(
+                  fireboxParts,
+                  [-fbW / 2, fbBot, -fbD], [fbW / 2, fbBot, -fbD],
+                  [fbW / 2, fbTop, -fbD], [-fbW / 2, fbTop, -fbD],
+                  [0, 0], [fbW, 0], [fbW, fbH], [0, fbH],
+                );
+                const floorY = fbBot + 0.005;
+                addFpQuad(
+                  fireboxParts,
+                  [-fbW / 2, floorY, -fbD], [-fbW / 2, floorY, 0],
+                  [fbW / 2, floorY, 0], [fbW / 2, floorY, -fbD],
+                  [0, 0], [0, fbD], [fbW, fbD], [fbW, 0],
+                );
+              }
+              if (surroundTop > fbTop + 1e-4) addFpBox(surroundParts, -halfW, halfW, fbTop, surroundTop, -D, 0);
+            }
+            if (isBumpOut) {
+              // Close the cantilevered underside at framingBottom with a downward-facing soffit in upper material.
+              addFpQuad(
+                upperParts,
+                [-halfW, zBot, -D], [halfW, zBot, -D],
+                [halfW, zBot, 0], [-halfW, zBot, 0],
+                [0, 0], [W, 0], [W, D], [0, D],
+              );
+            }
+
+            // Upper wall (and any sloped surround extension) above surroundTop up to partitioned roof cells.
+            if (maxTop > surroundTop + 1e-4) {
+              if (maxTop - minTop <= 1e-4) {
+                const targetBucket = surroundLevel >= maxTop - 1e-4 ? surroundParts : upperParts;
+                addFpBox(targetBucket, -halfW, halfW, surroundTop, maxTop, -D, 0);
+              } else if (surroundLevel > surroundTop + 1e-4) {
+                const surroundCells = capCellsAtZ(cellItems, surroundLevel);
+                for (const item of surroundCells) {
+                  addFpPrism(surroundParts, item.poly, surroundTop, item.poly.map(p => evalPlane(item.plane, p)));
+                }
+                if (maxTop > surroundLevel + 1e-4) {
+                  for (const item of cellItems) {
+                    const zs = item.poly.map(p => evalPlane(item.plane, p));
+                    if (Math.max(...zs) <= surroundLevel + 1e-4) continue;
+                    const abovePoly = Math.min(...zs) >= surroundLevel - 1e-5
+                      ? item.poly
+                      : clipPolyHalfPlane(item.poly, -item.plane.a, -item.plane.b, item.plane.c - surroundLevel);
+                    if (abovePoly.length >= 3 && polyArea2D(abovePoly) > 1e-6) {
+                      addFpPrism(upperParts, abovePoly, surroundLevel, abovePoly.map(p => evalPlane(item.plane, p)));
+                    }
+                  }
+                }
+              } else {
+                for (const item of cellItems) {
+                  addFpPrism(upperParts, item.poly, surroundTop, item.poly.map(p => evalPlane(item.plane, p)));
+                }
+              }
+            }
+
+            if (parsed.mantel) {
+              const mTop = floor + parsed.mantel.height_in / 12;
+              const mBot = mTop - parsed.mantel.thick_in / 12;
+              const mHalfW = halfW + PORCH_FIREPLACE.mantelOverhangFt;
+              const mD = parsed.mantel.depth_in / 12;
+              addFpBox(mantelParts, -mHalfW, mHalfW, mBot, mTop, 0, mD);
+            }
+            if (parsed.hearth) {
+              const hTop = floor + Math.max(1.5, parsed.hearth.raise_in) / 12;
+              const hHalfW = fbW / 2 + PORCH_FIREPLACE.hearthOverhangFt;
+              const hD = parsed.hearth.depth_in / 12;
+              addFpBox(hearthParts, -hHalfW, hHalfW, floor, hTop, 0, hD);
+            }
+
+            const surroundMat = parsed.materials.surround
+              ? material(() => materialSlot(parsed.materials.surround, fpSurroundRole, materialKit, tier, materials, mat))
+              : mat(fpSurroundRole);
+            const surroundRef = parsed.materials.surround
+              ? surfaceRef(fpSurroundRole, null, parsed.materials.surround)
+              : surfaceRef(fpSurroundRole);
+            const upperMat = parsed.materials.upper
+              ? material(() => materialSlot(parsed.materials.upper, 'siding', materialKit, tier, materials, mat))
+              : mat('siding');
+            const upperRef = parsed.materials.upper
+              ? surfaceRef('siding', null, parsed.materials.upper)
+              : surfaceRef('siding');
+            const mantelMat = parsed.materials.mantel
+              ? material(() => materialSlot(parsed.materials.mantel, fpMantelRole, materialKit, tier, materials, mat))
+              : mat(fpMantelRole);
+            const mantelRef = parsed.materials.mantel
+              ? surfaceRef(fpMantelRole, null, parsed.materials.mantel)
+              : surfaceRef(fpMantelRole);
+            const hearthMat = parsed.materials.hearth
+              ? material(() => materialSlot(parsed.materials.hearth, fpSurroundRole, materialKit, tier, materials, mat))
+              : surroundMat;
+            const hearthRef = parsed.materials.hearth
+              ? surfaceRef(fpSurroundRole, null, parsed.materials.hearth)
+              : surroundRef;
+
+            const emitFp = (parts, finish, matRef, bakePart) => {
+              const geometry = mergeParts(parts);
+              if (!geometry) return;
+              tagPart(mesh(local[first.id], geometry, finish, null, fpSeed, matRef, bakePart), 'fireplace');
+            };
+            if (surroundParts.length) emitFp(surroundParts, surroundMat, surroundRef, 'porch-fireplace-surround');
+            if (upperParts.length) emitFp(upperParts, upperMat, upperRef, 'porch-fireplace-upper');
+            if (fireboxParts.length) emitFp(fireboxParts, fireboxMat, null, 'porch-fireplace-firebox');
+            if (mantelParts.length) emitFp(mantelParts, mantelMat, mantelRef, 'porch-fireplace-mantel');
+            if (hearthParts.length) emitFp(hearthParts, hearthMat, hearthRef, 'porch-fireplace-hearth');
+
+            if (shedRoofSpec) {
+              const { roofSec: rs, roofSecIndex, lxMin, lxMax, lzLow, lzHigh, zHighTop, zLowTop, thick, clipMinZ } = shedRoofSpec;
+              const topPos = [], soffitPos = [], fasciaPos = [];
+              if (clipMinZ == null) {
+                const pLL = planPt(lxMin, lzLow), pRL = planPt(lxMax, lzLow);
+                const pRH = planPt(lxMax, lzHigh), pLH = planPt(lxMin, lzHigh);
+                const tLL = [...pLL, zLowTop], tRL = [...pRL, zLowTop], tRH = [...pRH, zHighTop], tLH = [...pLH, zHighTop];
+                const bLL = [...pLL, zLowTop - thick], bRL = [...pRL, zLowTop - thick], bRH = [...pRH, zHighTop - thick], bLH = [...pLH, zHighTop - thick];
+                quad(topPos, tLL, tLH, tRH, tRL);
+                quad(soffitPos, bLL, bRL, bRH, bLH);
+                quad(fasciaPos, bLL, tLL, tRL, bRL);
+                quad(fasciaPos, bLH, tLH, tLL, bLL);
+                quad(fasciaPos, bRL, tRL, tRH, bRH);
+                quad(fasciaPos, bRH, tRH, tLH, bLH);
+              } else {
+                // Clip the (lz, z) profile against z >= clipMinZ so no vertex drops below framingBottom
+                // while keeping the 1:12 top pitch intact.
+                const rawProfile = [
+                  [lzLow, zLowTop - thick],
+                  [lzLow, zLowTop],
+                  [lzHigh, zHighTop],
+                  [lzHigh, zHighTop - thick],
+                ];
+                const clipped = [];
+                for (let i = 0; i < rawProfile.length; i++) {
+                  const a = rawProfile[i], c = rawProfile[(i + 1) % rawProfile.length];
+                  const aIn = a[1] >= clipMinZ - 1e-9, cIn = c[1] >= clipMinZ - 1e-9;
+                  if (aIn && cIn) clipped.push([c[0], Math.max(clipMinZ, c[1])]);
+                  else if (aIn && !cIn) {
+                    const t = (clipMinZ - a[1]) / (c[1] - a[1]);
+                    clipped.push([a[0] + (c[0] - a[0]) * t, clipMinZ]);
+                  } else if (!aIn && cIn) {
+                    const t = (clipMinZ - a[1]) / (c[1] - a[1]);
+                    clipped.push([a[0] + (c[0] - a[0]) * t, clipMinZ], [c[0], Math.max(clipMinZ, c[1])]);
+                  }
+                }
+                const profile = clipped.filter((p, i) => {
+                  const q = clipped[(i + clipped.length - 1) % clipped.length];
+                  return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-7;
+                });
+                if (profile.length >= 3) {
+                  const pt = (lx, [lz, z]) => [...planPt(lx, lz), Math.max(clipMinZ, z)];
+                  for (let i = 0; i < profile.length; i++) {
+                    const p0 = profile[i], p1 = profile[(i + 1) % profile.length];
+                    const dz = p1[0] - p0[0];
+                    const bucket = dz > 1e-6 ? topPos : dz < -1e-6 ? soffitPos : fasciaPos;
+                    quad(bucket, pt(lxMin, p0), pt(lxMin, p1), pt(lxMax, p1), pt(lxMax, p0));
+                  }
+                  for (let i = 1; i + 1 < profile.length; i++) {
+                    fasciaPos.push(...pt(lxMin, profile[0]), ...pt(lxMin, profile[i + 1]), ...pt(lxMin, profile[i]));
+                    fasciaPos.push(...pt(lxMax, profile[0]), ...pt(lxMax, profile[i]), ...pt(lxMax, profile[i + 1]));
+                  }
+                }
+              }
+              const rRef = rs ? roofRef(rs) : surfaceRef('roof', first);
+              const rMat = rs ? mat('roof', roofLevel(rs), rRef) : mat('roof', first);
+              const fRef = rs ? kindRef('fascia', rs) : kindRef('fascia', po);
+              const fMat = rs ? kindMat('fascia', rs) : kindMat('fascia', po);
+              const sRef = rs ? kindRef('soffit', rs) : kindRef('soffit', po);
+              const sMat = rs ? kindMat('soffit', rs) : kindMat('soffit', po);
+              if (topPos.length) {
+                const shedTop = tagPart(mesh(local.roof, roofGeometry(topPos), rMat, null, null, rRef, 'porch-fireplace-roof'), 'fireplace');
+                if (shedTop) {
+                  shedTop.userData.bakePart = 'porch-fireplace-roof';
+                  if (roofSecIndex >= 0) {
+                    shedTop.userData.eaveAttachment = roofSecIndex;
+                    shedTop.userData.eaveAttachmentKey = `${b.id}:${ref}`;
+                  }
+                }
+              }
+              if (soffitPos.length) {
+                const shedSoffit = tagPart(mesh(local.roof, roofGeometry(soffitPos), sMat, null, null, sRef, 'porch-fireplace-roof-soffit'), 'fireplace');
+                if (shedSoffit) shedSoffit.userData.bakePart = 'porch-fireplace-roof-soffit';
+              }
+              if (fasciaPos.length) {
+                const shedFascia = tagPart(mesh(local.roof, roofGeometry(fasciaPos, true), fMat, null, null, fRef, 'porch-fireplace-roof-fascia'), 'fireplace');
+                if (shedFascia) shedFascia.userData.bakePart = 'porch-fireplace-roof-fascia';
+              }
+            }
+
+            if (parsed.model && hasFirebox) {
+              const fpGroup = local[first.id];
+              const phGeo = boxGeometry(fbW, fbH, Math.min(fbD, 0.1))
+                .translate(0, fbBot + fbH / 2, -fbD + Math.min(fbD, 0.1) / 2)
+                .applyMatrix4(fpMatrix);
+              const placeholder = mesh(fpGroup, phGeo, fireboxMat, null, fpSeed, null, 'porch-fireplace-model');
+              if (placeholder) placeholder.userData.pendingImport = true;
+              const fpData = activePiece;
+              const fpKey = `${b.id}:${fpData.pieceId}`;
+              const target = {
+                root, fpGroup, pieces, pieceBounds, pickObjects, roofSurfaces, fireplaceModelFrames,
+                onLoaded: onFireplaceModelLoaded, adopted: false,
+              };
+              let ownerMap = pendingFireplaceModels;
+              let installed = false;
+              let cancelled = false;
+              const clearPending = () => {
+                if (ownerMap?.get(fpKey) === pendingEntry) ownerMap.delete(fpKey);
+              };
+              const pendingEntry = {
+                key: fpKey,
+                group: fpGroup,
+                adopt(liveModel, liveGroup, liveOnLoaded) {
+                  if (installed || cancelled) return;
+                  clearPending();
+                  target.root = liveModel.root;
+                  target.fpGroup = liveGroup;
+                  target.pieces = liveModel.pieces;
+                  target.pieceBounds = liveModel.pieceBounds;
+                  target.pickObjects = liveModel.pickObjects;
+                  target.roofSurfaces = liveModel.roofSurfaces;
+                  target.fireplaceModelFrames = (liveModel.fireplaceModelFrames ||= new Map());
+                  if (liveOnLoaded !== undefined) target.onLoaded = liveOnLoaded;
+                  target.adopted = true;
+                  liveModel.pendingFireplaceModels ||= new Map();
+                  const prev = liveModel.pendingFireplaceModels.get(fpKey);
+                  if (prev && prev !== pendingEntry) prev.cancel?.();
+                  ownerMap = liveModel.pendingFireplaceModels;
+                  ownerMap.set(fpKey, pendingEntry);
+                },
+                cancel() {
+                  cancelled = true;
+                  clearPending();
+                },
+                setOnLoaded(fn) { target.onLoaded = fn; },
+              };
+              ownerMap.set(fpKey, pendingEntry);
+              const install = (source, late = false) => {
+                if (!source) {
+                  if (late || cancelled || target.root.userData.disposed || placeholder?.userData.disposed
+                      || !modelAssetKey(parsed.model, modelKit)?.model) {
+                    clearPending();
+                  }
+                  return;
+                }
+                if (installed || cancelled || target.root.userData.disposed || placeholder?.userData.disposed) {
+                  clearPending();
+                  disposeObject(source);
+                  return;
+                }
+                installed = true;
+                clearPending();
+                const objects = target.pieces.get(fpKey);
+                const livePlaceholder = objects?.find(o => o === placeholder);
+                if (livePlaceholder?.parent) {
+                  livePlaceholder.removeFromParent(); livePlaceholder.geometry.dispose();
+                  objects.splice(objects.indexOf(livePlaceholder), 1);
+                }
+                applyPartMaterials(source, source.userData.modelRecord, fp.model_materials || {}, modelKit);
+                const record = source.userData.modelRecord || {};
+                const size = record.size || source.userData.modelSize || source.levels?.[0]?.object?.userData?.modelSize;
+                const modelFrame = size && size !== record.size ? { ...record, size } : record;
+                const fitted = fitOpening(source, fbW, fbH, fbD);
+                const innerBox = new THREE.Box3().setFromObject(fitted.children[0]);
+                const copySize = innerBox.getSize(new THREE.Vector3()).toArray();
+                const placed = fireplaceModelPlacement(b, base, floor, frame, parsed, modelFrame, {
+                  fbHeightFt: fbH,
+                  copySizeMeters: copySize,
+                });
+                if (placed) {
+                  fitted.scale.set(...placed.feetScale);
+                  fitted.quaternion.copy(placed.local.quaternion);
+                  fitted.position.copy(placed.feetPosition);
+                  target.fireplaceModelFrames.set(fpKey, { frame: modelFrame, transform: placed.world });
+                } else {
+                  fitted.position.set(0, fbBot, -fbD + (copySize[2] * fitted.scale.z) / 2);
+                  fitted.applyMatrix4(fpMatrix);
+                }
+                fitted.updateMatrixWorld(true);
+                const liveGroup = target.fpGroup;
+                if (target.adopted) {
+                  const addAdopted = (geometry, matOrArr, retained = null) => {
+                    const obj = retained || addMesh(liveGroup, geometry, fpData.ghost ? ghost : matOrArr);
+                    if (fpData.ghost) markEditorOverlay(obj);
+                    Object.assign(obj.userData, fpData);
+                    obj.userData.part = 'fireplace';
+                    if (geometry.userData.partKey) obj.userData.partKey = geometry.userData.partKey;
+                    if (!target.pieces.has(fpKey)) target.pieces.set(fpKey, []);
+                    const list = target.pieces.get(fpKey);
+                    list.push(obj);
+                    Object.defineProperty(obj.userData, 'pieceObjects', { value: list, configurable: true });
+                    const proxy = target.pickObjects.get(fpKey);
+                    if (proxy) {
+                      if (!proxy.userData.partObjects) Object.defineProperty(proxy.userData, 'partObjects', { value: [], configurable: true });
+                      proxy.userData.partObjects.push({ object: obj, group: obj.parent });
+                    }
+                    return obj;
+                  };
+                  if (source.isLOD) {
+                    liveGroup.add(fitted); fitted.updateWorldMatrix(true, true);
+                    fitted.traverse(o => { if (o.isMesh && o.userData.partKey) o.geometry.userData.partKey = o.userData.partKey; });
+                    fitted.traverse(object => { if (object.isMesh) addAdopted(object.geometry, object.material, object); });
+                    target.pieces.touch();
+                    if (late) writeWeatherOpen(fitted, createSkyCover(plan, target.roofSurfaces));
+                  } else {
+                    fitted.traverse(object => {
+                      if (object.isMesh) {
+                        const geometry = bakeMatrix(object.geometry.clone(), object.matrixWorld);
+                        geometry.userData.partKey = object.userData.partKey;
+                        addAdopted(geometry, object.material);
+                      }
+                    });
+                    const geometries = new Set(); fitted.traverse(o => { if (o.geometry) geometries.add(o.geometry); }); geometries.forEach(g => g.dispose());
+                    target.pieces.touch();
+                    batch(liveGroup, { perPiece: !!editableLevel && liveGroup.userData.levelKey === editableLevel });
+                    if (late) writeWeatherOpen(liveGroup, createSkyCover(plan, target.roofSurfaces));
+                  }
+                } else {
+                  const saved = activePiece; activePiece = fpData;
+                  if (source.isLOD) {
+                    retainLod(liveGroup, fitted); activePiece = saved; registerRecords();
+                    if (late) writeWeatherOpen(fitted, createSkyCover(plan, target.roofSurfaces));
+                  } else {
+                    fitted.traverse(object => {
+                      if (object.isMesh) {
+                        const geometry = bakeMatrix(object.geometry.clone(), object.matrixWorld);
+                        geometry.userData.partKey = object.userData.partKey;
+                        tagPart(mesh(liveGroup, geometry, object.material, null, fpSeed), 'fireplace');
+                      }
+                    });
+                    activePiece = saved;
+                    const geometries = new Set(); fitted.traverse(o => { if (o.geometry) geometries.add(o.geometry); }); geometries.forEach(g => g.dispose());
+                    registerRecords();
+                    batch(liveGroup, { perPiece: !!editableLevel && liveGroup.userData.levelKey === editableLevel });
+                    if (late) writeWeatherOpen(liveGroup, createSkyCover(plan, target.roofSurfaces));
+                  }
+                }
+                if (placed && late) target.onLoaded?.(fpKey, { frame: modelFrame, transform: placed.world });
+              };
+              const onModelFailure = () => {
+                clearPending();
+                onAssetFailure();
+              };
+              pendingModels.push(loadModel(parsed.model, modelKit, source => install(source, true), {
+                tier: modelTier, editor: !viewing, onFailure: onModelFailure,
+              }).then(source => install(source), () => { clearPending(); }));
+            }
+            activePiece = porchPiece;
+          }
+        }
       }
     }
     for (const [index, s] of (b.stairs || []).entries()) {
@@ -4636,7 +5462,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if (!o.isMesh || o.userData.ghost || o.userData.surfaceKind === 'gutter' || !o.geometry?.attributes.position) return;
       // A standalone porch's first piece can now be a roof-domain beam, which
       // places its generic pick box here too. Only its actual surfaces cover.
-      if (o.layers.isEnabled(PICK_LAYER) && o.userData.kind === 'porch') return;
+      if (o.layers.isEnabled(PICK_LAYER) && (o.userData.kind === 'porch' || o.userData.kind === 'porch_fireplace')) return;
       const p = o.userData.coverPositions ? new THREE.BufferAttribute(o.userData.coverPositions, 3) : o.geometry.attributes.position;
       const index = o.userData.coverPositions ? null : o.geometry.index;
       // Stay in building-local feet. Updating parent world matrices here
@@ -4666,8 +5492,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       capture(o, positions);
       if(Number.isInteger(o.userData.eaveAttachment)){
         const section=o.userData.eaveAttachment;
-        if(!attachments.has(section))attachments.set(section,[]);
-        capture(o, attachments.get(section));
+        const secObj=roofSurfaces.get(b.id)?.sections?.[section];
+        const attKey=o.userData.eaveAttachmentKey || (secObj ? `${b.id}:${secObj.id}` : `${b.id}:${o.userData.pieceId}`);
+        if(!attachments.has(attKey))attachments.set(attKey,{section,positions:[]});
+        capture(o, attachments.get(attKey).positions);
       }
     });
     for (const group of Object.values(groups.levels)) if (group.userData.buildingId === b.id)
@@ -4702,8 +5530,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (next) surface.slabPositions=next;
         return true;
       },
-      eaveAttachmentParts:new Map([...attachments].map(([section,positions])=>[`${b.id}:${roofSurfaces.get(b.id).sections[section].id}`,{section,positions}])),
-      eaveAttachments:[...attachments].map(([section,positions])=>({section,positions}))});
+      eaveAttachmentParts:new Map([...attachments].map(([k,v])=>[k,v])),
+      eaveAttachments:[...attachments.entries()].sort(([ka,a],[kb,b])=>a.section-b.section||(ka<kb?-1:ka>kb?1:0)).map(([,v])=>v)});
   }
   for (const g of mergeGroups) {
     yield 'batch';
@@ -4718,6 +5546,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   // These two shared materials may have no objects in a settled-only plan.
   materials.set('ghostEdges', ghostEdges); materials.set('pick', pickMaterial);
   if (timing) detail.generate += Math.max(0, performance.now() - generationStart - (detail.materials - materialBefore) - (detail.batch - batchBefore));
-  return { root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, ready, updateGhosts, notes, postGeometry, openingRoofContexts,
+  return { root, groups, pieces, pieceBounds, pickObjects, roofSurfaces, roomLights, levelElevations, materials, ready, updateGhosts, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, fireplaceErrors, fireplaceShedChecks,
     stale: false, get degraded() { return failedModel || [...materials.values()].some(m => m.userData.assetFailed); } };
 }
