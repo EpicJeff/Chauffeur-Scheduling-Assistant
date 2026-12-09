@@ -42,6 +42,8 @@ VIEWS = {
     'garage-valley': ('main-house', (82.0, -22.0, 58.0), (48.0, 22.0, 18.0)),
     'office-wall': ('main-house', (100.0, 48.0, 22.0), (59.0, 49.0, 17.0)),
     'front-bay': ('main-house', (78.0, -30.0, 30.0), (48.0, 1.0, 16.0)),
+    # The upper gable's dormer from the street.
+    'dormer-outside': ('main-house', (25.7, -20.0, 40.0), (25.7, 18.0, 23.0)),
     # Upper-floor rooms whose flat ceilings step where the roof comes down.
     'upper-ceiling-east': ('main-house', (25.0, 17.0, 16.5), (39.0, 27.0, 19.5)),
     'upper-ceiling-north': ('main-house', (39.0, 17.0, 16.0), (39.5, 34.0, 19.5)),

@@ -416,6 +416,20 @@ const D = PORCH_SIDES.frameDepthFt;
       assert.ok(hits.length > 0, `gable no-beam hole at x=${x.toFixed(2)}, z=${z.toFixed(3)} (under=${under.toFixed(3)})`);
     }
   }
+  // Flush roof edge (overhang 0): the frame's outer face is past the roof, but
+  // the vaulted profile still follows the underside rather than the plate.
+  for (const roofKind of ['gable', 'shed']) {
+    const flushPlan = makePlan({
+      floor: 3, porchRect: [0, -8, 10, 0], columns: gablePlan.buildings[0].porches[0].columns,
+      porchBeam: false, flatCeiling: false, roofKind, roofPitch: 6, roofPlate: 11, roofLowSide: 'y0',
+      sides: { type: 'screened', lower: 'screen' },
+    });
+    flushPlan.buildings[0].roof.sections[0].overhang = 0;
+    const flushFrame = sidePartObjects(await build(flushPlan, { editableLevel: 'b:L1' }))
+      .find(o => o.userData.bakePart === 'porch-sides-frame');
+    const flushMax = Math.max(...vertsOf(flushFrame.geometry).map(v => v[2]));
+    assert.ok(flushMax > 12.5, `flush-edge ${roofKind} sides rise above the 12 ft plate fallback, got ${flushMax}`);
+  }
   console.log(`PASS no-beam sloped roof (shed uphill ${rayCount} rays + gable ridge) follows roof underside with zero gap`);
 }
 
@@ -528,6 +542,38 @@ const D = PORCH_SIDES.frameDepthFt;
 }
 
 // ---------------------------------------------------------------------------
+// Vaulted screened porches use the retained covering roof, including wall cuts.
+{
+  for (const [label, supported, upperLevel, upperPlate, porchPitch] of [
+    ['walled under L2 eave', false, 'L2', 18.5, 3],
+    ['supported under L2 eave', true, 'L2', 18.5, 3],
+    ['same-level upper eave', false, 'L1', 10.5, 2],
+    ['retained gable ridge under L2 eave', false, 'L2', 18.5, 3],
+  ]) {
+    const plan = makePlan({ floor: 0, porchRect: [4,-8,16,0], columns: [],
+      flatCeiling: false, porchBeam: false, roofKind: label.startsWith('retained') ? 'gable' : 'shed',
+      roofPitch: porchPitch, roofPlate: 8.5, sides: { type: 'screened', rail_in: 36, lower: 'pickets' } });
+    const b = plan.buildings[0];
+    b.levels[0].outline = square(0,0,20,20);
+    b.levels[0].ceiling = 8.5;
+    if (upperLevel === 'L2') b.levels.push({ id: 'L2', elevation: 9.5, ceiling: 9, outline: square(0,0,20,20) });
+    const porchRoof = b.roof.sections[0];
+    if (supported) Object.assign(porchRoof, { support: { kind: 'post', count: 2 },
+      thickness_ft: 0.25, area: square(4,-8,16,0), underside: { kind: 'sloped' } });
+    b.roof.sections.push({ id: 'house-roof', roof: 'house-roof', kind: 'gable', rect: [0,0,20,20],
+      plate: upperPlate, pitch: 8, overhang: 2, ridge: 'y', level: upperLevel });
+    const out = await build(plan, { editableLevel: 'b:L1' });
+    const { sectionHeight } = await import(file('static/twin/twin_roof.js'));
+    const parts = sidePartObjects(out);
+    assert.ok(parts.length, label + ': side meshes exist');
+    for (const obj of parts) for (const [x,y,z] of vertsOf(obj.geometry)) {
+      const underside = sectionHeight(porchRoof,x,y) - 0.25;
+      assert.ok(z <= underside + 1e-4, `${label}: side vertex ${z} exceeds porch underside ${underside}`);
+    }
+  }
+  console.log('PASS vaulted screened sides stay below retained walled, supported and same-level porch roofs');
+}
+
 // 9. Patch scope (structure_patch.js), screenKey, and buildingKey invalidation
 // ---------------------------------------------------------------------------
 {

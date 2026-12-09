@@ -136,7 +136,8 @@ const disposeTwin = twin => {
 // meshes (26 + 64 + 22 + 12 + 2 fewer triangles): 69784 -> 69658.
 // Porch sides (build 4dbccf) frame the fixture's legacy screened porch: plate,
 // mid rail, top rail and mullions replace the flat sheet: 69658 -> 70070.
-const EXPECTED_HOUSEHOLD_TRIS = 70070;
+// Dormer clipping, retained lower roofs and sheltered fascia (-40), then ceiling-owned stitching (+29).
+const EXPECTED_HOUSEHOLD_TRIS = 70059;
 // Task 4 moves the supported slab/brackets into their own level batches. The
 // traversal order changes; the owner geometry proof retains every vertex exactly.
 // Previous traversal hash: ba229fe1cb8a11951a92d25779ecd88c46e6506826af93d3ceacb577de75d94f.
@@ -146,7 +147,7 @@ const EXPECTED_HOUSEHOLD_TRIS = 70070;
 // Before porch beams/aprons: d0ef724f00a4e0e7bbd037e2c7852b7f343f365925714c87b98fae54822c5402.
 // Before universal geometric clip order: 47ad5ea2e1bc8900aaec7d84b1cfb6903083cb1fa6f2c2521c3ccf14de5b6da9.
 // Before porch sides: 204c01b9ca2b353460c500be4ed71d0e5d5a064296241e3dacdc134dcf34e547.
-const EXPECTED_HOUSEHOLD_HASH = '4b49b00c94fa42a93991912911a775596b8ebec454f65f1ff854e52722a3ddbf';
+const EXPECTED_HOUSEHOLD_HASH = 'b5419a8fe66cf3bfc4bf10923d28201d3b85c0db6e47e027b5983528fa4fe957';
 const EXPECTED_STREAM_COUNT = 1088;
 // Porch sides: excluded from room cover; porches with sides use real rendered
 // surfaces only (no flat proxy box at post/frame height). All 53 streams over
@@ -644,7 +645,7 @@ await test('test_drains_to_runs_get_no_pour', async () => {
 await test('test_generator_version_bumped', async () => {
   // Yard clip order changes hardscape even on plain and stair-only houses.
   // Gutter preferences and inactive pieces do not control the universal stamp.
-  assert.equal(BAKE_GENERATOR_VERSION, 'porch-beams-1');
+  assert.equal(BAKE_GENERATOR_VERSION, 'gable-skin-contact-1');
   assert.equal(keyInputs({plan:house()}).generator,BAKE_GENERATOR_VERSION);
   const stamp = building => keyInputs({plan:{buildings:[building]}}).generator;
   assert.equal(stamp({stairs:[{}]}),BAKE_GENERATOR_VERSION);
@@ -671,11 +672,11 @@ await test('test_generator_version_bumped', async () => {
   }
   for (const building of [{porch:{}}, {porches:[{}]}, {porches_detail:[{}]},
     {rooms:[{kind:'porch'}]}, {roof:{sections:[{gable_ends:{x0:'closed'}}]}}]) {
-    assert.equal(stamp(building),'porch-beams-1');
-    assert.equal(stamp({...building,stairs:[{}]}),'porch-beams-1');
+    assert.equal(stamp(building),'gable-skin-contact-1');
+    assert.equal(stamp({...building,stairs:[{}]}),'gable-skin-contact-1');
   }
   assert.equal(stamp({roof:{sections:[{gable_ends:{}}]}}),BAKE_GENERATOR_VERSION);
-  assert.equal(keyInputs({plan:input.plan}).generator,'porch-beams-1+porch-sides-1');
+  assert.equal(keyInputs({plan:input.plan}).generator,'gable-skin-contact-1+porch-sides-1');
 });
 
 await test('test_two_building_garage_under_eave_pipe_and_pour_agree', async () => {
