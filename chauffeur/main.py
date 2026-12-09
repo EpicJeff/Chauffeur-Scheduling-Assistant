@@ -13869,12 +13869,14 @@ def _fanout_message_notifications(channel, message):
                 ha_api.fire_event('chauffeur_moment', {})
             except Exception as fe:
                 print(f"Moment HA event failed: {fe}")
+        shown_live_to = message.get('shown_live_to')
         for m in recipients:
             if m['id'] == message['sender_member_id']:
                 continue
-            if m['id'] == message.get('shown_live_to'):
+            if shown_live_to and m['id'] == shown_live_to:
                 try:
-                    storage.set_last_read(message['channel_id'], m['id'], message['ts'])
+                    storage.set_last_read(message['channel_id'], m['id'], message['ts'],
+                                          forward_only=True)
                 except Exception as e:
                     print(f"Live reply read mark failed: {e}")
                 continue

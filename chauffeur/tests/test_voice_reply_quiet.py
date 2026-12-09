@@ -139,9 +139,20 @@ class VoiceReplyQuietTests(unittest.TestCase):
         channel, reply = self.group_reply()
         with patch.object(storage, 'set_last_read', side_effect=RuntimeError('read failed')) as read:
             self.fanout(reply, channel)
-        read.assert_called_once_with(channel['id'], 'asker', reply['ts'])
+        read.assert_called_once_with(channel['id'], 'asker', reply['ts'], forward_only=True)
         self.assertEqual([c.args[0] for c in self.push.call_args_list], ['other'])
         self.assertEqual([c.args[1] for c in self.ha.call_args_list], ['phone_bex'])
+
+    def test_live_reply_is_read_before_fanout(self):
+        reply = self.run_reply()
+        self.assert_read(reply)
+
+    def test_late_fanout_never_rewinds_the_read_cursor(self):
+        reply = self.run_reply()
+        storage.set_last_read(self.channel['id'], 'asker', reply['ts'] + 5)
+        self.fanout(reply)
+        row = [r for r in storage.channel_reads_table.all() if r['member_id'] == 'asker'][0]
+        self.assertEqual(row['last_read_ts'], reply['ts'] + 5)
 
     def test_live_reply_is_read_even_during_quiet_hours(self):
         reply = self.run_reply()

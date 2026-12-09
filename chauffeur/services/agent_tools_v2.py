@@ -931,6 +931,12 @@ def _post_chat_message(channel: dict, sender: dict, body: str, card: dict = None
     if not storage.add_chat_message(message):
         return None
     storage.set_last_read(channel['id'], sender['id'], message['ts'])
+    if shown_live_to:
+        # Read before the SSE event, so the open app never counts it unread.
+        try:
+            storage.set_last_read(channel['id'], shown_live_to, message['ts'], forward_only=True)
+        except Exception as e:
+            print(f"Live reply read mark failed: {e}")
     try:
         import main as _main
         recipients = channel.get('member_ids') if channel.get('kind') in ('dm', 'group') else None
