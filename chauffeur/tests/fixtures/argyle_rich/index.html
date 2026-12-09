@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en" data-audience="adult" data-theme="light">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invented rich card stills</title>
+<link rel="stylesheet" href="../../../static/pwa_shell.css">
+<style>
+  :root { --pwa-accent: #287a72; }
+  body { margin: 0; padding: 28px 18px; font-family: system-ui, sans-serif; }
+  main { max-width: 390px; margin: auto; }
+</style>
+<main></main>
+<script src="../../../static/pwa_clock.js"></script>
+<script src="../../../static/pwa_built_card.js"></script>
+<script>
+  // Generate cards.json and SVGs from the demo-owned Python sources first:
+  // from chauffeur/: python -m tools.demo_rich_art
+  // Then serve chauffeur/ as a static root. ?shot=argyle-rich-map&theme=dark
+  const params = new URLSearchParams(location.search);
+  document.documentElement.dataset.theme = params.get('theme') === 'dark' ? 'dark' : 'light';
+  fetch('cards.json').then(r => r.json()).then(cards => {
+    const name = params.get('shot') || 'argyle-rich-map';
+    const sample = cards[name];
+    if (!sample) throw new Error('Unknown invented still');
+    const card = JSON.parse(JSON.stringify(sample.card).replaceAll('https://demo.invalid/rich/', './'));
+    // The success fixture uses local art. The 204 fixture can be intercepted
+    // as a real 204 by a capture harness; a plain static server gives the same
+    // no-image fallback through its 404 response.
+    const authUrl = url => sample.map_status === 204 ? url : './map.svg';
+    document.querySelector('main').append(pwaBuiltCardEl(card, {authUrl}));
+    document.documentElement.dataset.ready = '1';
+  });
+</script>
+</html>

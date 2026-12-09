@@ -69,6 +69,9 @@ RULES = [
     ('POST', '/api/me/argyle_home', SIGNED_IN, None),
     ('POST', '/api/me/nav_app', SIGNED_IN, None),
     ('GET', '/api/schedule/directions', WALL, 'calendar.events'),
+    # Event visibility is checked in the handler, with a non-disclosing 404.
+    ('GET', '/api/argyle/route_map', SIGNED_IN, None),
+    ('GET', '/api/argyle/meal', SIGNED_IN, 'meals.plan'),
     ('GET', '/api/me/kept_cards', SIGNED_IN, 'chat.agent'),
     ('POST', '/api/me/kept_cards', SIGNED_IN, 'chat.agent'),
     ('DELETE', '/api/me/kept_cards/{card_id}', SIGNED_IN, 'chat.agent'),

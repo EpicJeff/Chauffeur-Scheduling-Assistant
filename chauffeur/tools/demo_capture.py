@@ -54,7 +54,10 @@ OPT_IN_SHOTS = (
     'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
     'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard', 'argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer',
 )
-OPT_IN_SHOTS += ('argyle-phone-action',)
+OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinner')
+RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
+                   'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
+OPT_IN_SHOTS += RICH_PART_SHOTS
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -116,9 +119,12 @@ SURFACE_LABELS.update({name: 'gizmo ' + name.removeprefix('twin-gizmo-').replace
 SURFACE_LABELS['argyle-home'] = 'Argyle home'
 SURFACE_LABELS['argyle-home-day'] = 'Your day in Argyle home'
 SURFACE_LABELS['argyle-home-chores'] = 'Chores in Argyle home'
+SURFACE_LABELS['argyle-home-drives'] = 'Drives in Argyle home'
+SURFACE_LABELS['argyle-home-dinner'] = 'Dinner in Argyle home'
 SURFACE_LABELS['argyle_home_built'] = 'Built card in Argyle home'
 SURFACE_LABELS['argyle_home_offer'] = 'Reply card with offer in Argyle home'
 SURFACE_LABELS['argyle-phone-action'] = 'Directions from Argyle'
+SURFACE_LABELS.update({name: name.removeprefix('argyle-rich-') + ' rich card' for name in RICH_PART_SHOTS})
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -177,9 +183,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     && seen('.pwa-brief-day [data-kind]');
   if (shot === 'argyle-home') ready = path.endsWith('/app') && seen('#pwa-home')
     && seen('#pwa-home .ah-greeting-line') && !seen('#pwa-tab-bar');
-  if (shot === 'argyle-home-day') ready = seen('#pwa-home .ah-card-host .pwa-brief-schedule');
-  if (shot === 'argyle-home-chores') ready = seen('#pwa-home .ah-card-host #chores-content');
+  if (shot === 'argyle-home-day') ready = seen('#pwa-home .ah-card-host .ah-summary-day .pwa-agenda-row');
+  if (shot === 'argyle-home-drives') ready = seen('#pwa-home .ah-card-host .ah-drive-row');
+  if (shot === 'argyle-home-dinner') ready = seen('#pwa-home .ah-card-host .ah-meal-title');
+  if (shot === 'argyle-home-chores') ready = seen('#pwa-home .ah-card-host .ah-summary-chores');
   if (shot === 'argyle-phone-action') ready = seen('#pwa-home .pwa-phone-action');
+  if (shot.startsWith('argyle-rich-')) ready = seen('#pwa-home .ah-card-host .ah-built-card');
   if (shot === 'argyle_home_built') ready = seen('#pwa-home .ah-card-host .ah-built-card');
   if (shot === 'argyle_home_offer') ready = seen('#pwa-home .ah-beat-offer .ah-offer-btn')
     && seen('#pwa-home .ah-see-card-link') && seen('#pwa-home .ah-about-clear');
@@ -1191,12 +1200,46 @@ def _open_browser(served, **kwargs):
         inner.__exit__(None, None, None)
 
 
-def _capture_pages(served, data, token, out, shots):
-    from datetime import datetime, timezone
-    import house_editor_model_harness as H
-    from live_app import goto_retry
-    from tools.demo_seed import GUTTER_OUTLET_CAMERA, DEMO_TIMEZONE
+def pull_argyle_reply(page, sample, *, force_reply=False):
+    """Exercise ask/pull; eval replays bypass only the instant phrase matcher."""
+    if force_reply:
+        page.evaluate('''async (s) => {
+            const match = window.pwaCardMatch;
+            window.pwaCardMatch = () => null;
+            try { await PwaHome.ask(s.prompt); }
+            finally { window.pwaCardMatch = match; }
+        }''', sample)
+    else:
+        page.evaluate('(s) => PwaHome.ask(s.prompt)', sample)
+    page.evaluate('PwaHome.pull()')
 
+
+@contextmanager
+def argyle_reply(page, sample, *, no_map=False, start=True):
+    """Page-owned demo DM and map routes, always removed after the shot."""
+    from tools.demo_rich_art import rich_part_art
+    routes = [
+        ('**/api/argyle/route_map?*',
+         (lambda r: r.fulfill(status=204, body='')) if no_map else
+         (lambda r: r.fulfill(body=rich_part_art('map.svg'), content_type='image/svg+xml'))),
+        ('**/api/channels/dm', lambda r: r.fulfill(json={'id': 'demo-phone-dm'})),
+        ('**/api/channels/demo-phone-dm/messages?*', lambda r: r.fulfill(json=[sample['user'], sample['reply']])),
+        ('**/api/channels/demo-phone-dm/messages', lambda r: r.fulfill(json=sample['user'])),
+    ]
+    try:
+        for pattern, handler in routes:
+            page.route(pattern, handler)
+        if start:
+            pull_argyle_reply(page, sample)
+        yield
+    finally:
+        for pattern, handler in routes:
+            page.unroute(pattern, handler)
+
+
+def prepare(page, served, data, token, view='myday', member_id='avery', member_token=None, *, restrict=True, theme='light'):
+    """Shared demo page clock, identity and browser isolation setup."""
+    from datetime import datetime
     # Seed, browser and server share this aware morning in the demo household's
     # zone, even when the UTC date has already rolled over in the US evening.
     now = datetime.fromisoformat(data['capture_time'])
@@ -1205,50 +1248,67 @@ def _capture_pages(served, data, token, out, shots):
                   chauffeur_admin_token_for='avery', chauffeur_driver_id='d0',
                   chauffeur_theme='light', chauffeur_myday_day_open='1')
     values['chauffeur.twin.modes.v1'] = json.dumps(['lights', 'climate', 'energy'])
-    def prepare(page, view='myday', member_id='avery', member_token=None):
-        page.set_default_timeout(READY_TIMEOUT)
-        page.set_default_navigation_timeout(READY_TIMEOUT)
-        page.clock.set_fixed_time(now)
-        settings = dict(values, chauffeur_view=view)
-        if member_id != 'avery':
-            tok = member_token or token
-            settings['chauffeur_member_id'] = member_id
-            settings['chauffeur_member_token'] = tok
-            settings['chauffeur_member_token_for'] = member_id
-            settings.pop('chauffeur_admin_token', None)
-            settings.pop('chauffeur_admin_token_for', None)
-            settings.pop('chauffeur_driver_id', None)
-        page.add_init_script("""if (location.protocol.startsWith('http')) {
-          const settings = """ + json.dumps(settings) + """;
-          const panel = new URLSearchParams(location.search).get('panel') === 'true';
-          if (panel) {
-            for (const key of Object.keys(settings))
-              if (/^chauffeur_(admin|member)_/.test(key)) localStorage.removeItem(key);
-            localStorage.setItem('chauffeur_device_id', 'demo-panel');
-            localStorage.setItem('chauffeur_device_token', """ + json.dumps(data['panel_token']) + """);
-          } else {
-            localStorage.removeItem('chauffeur_device_token');
-            localStorage.removeItem('chauffeur_device_id');
-            if (!('chauffeur_admin_token' in settings)) {
-              localStorage.removeItem('chauffeur_admin_token');
-              localStorage.removeItem('chauffeur_admin_token_for');
-            }
-          }
-          for (const [key,value] of Object.entries(settings))
-            if (!panel || !/^chauffeur_(admin|member)_/.test(key)) localStorage.setItem(key,value);
-        }""")
+    page.set_default_timeout(READY_TIMEOUT)
+    page.set_default_navigation_timeout(READY_TIMEOUT)
+    page.clock.set_fixed_time(now)
+    settings = dict(values, chauffeur_view=view, chauffeur_theme=theme)
+    if member_id != 'avery':
+        tok = member_token or token
+        settings['chauffeur_member_id'] = member_id
+        settings['chauffeur_member_token'] = tok
+        settings['chauffeur_member_token_for'] = member_id
+        settings.pop('chauffeur_admin_token', None)
+        settings.pop('chauffeur_admin_token_for', None)
+        settings.pop('chauffeur_driver_id', None)
+    page.add_init_script("""if (location.protocol.startsWith('http')) {
+      const settings = """ + json.dumps(settings) + """;
+      const panel = new URLSearchParams(location.search).get('panel') === 'true';
+      if (panel) {
+        for (const key of Object.keys(settings))
+          if (/^chauffeur_(admin|member)_/.test(key)) localStorage.removeItem(key);
+        localStorage.setItem('chauffeur_device_id', 'demo-panel');
+        localStorage.setItem('chauffeur_device_token', """ + json.dumps(data['panel_token']) + """);
+      } else {
+        localStorage.removeItem('chauffeur_device_token');
+        localStorage.removeItem('chauffeur_device_id');
+        if (!('chauffeur_admin_token' in settings)) {
+          localStorage.removeItem('chauffeur_admin_token');
+          localStorage.removeItem('chauffeur_admin_token_for');
+        }
+      }
+      for (const [key,value] of Object.entries(settings))
+        if (!panel || !/^chauffeur_(admin|member)_/.test(key)) localStorage.setItem(key,value);
+    }""")
+    if restrict:
         _restrict_browser(page.context, served, data['_isolation'])
+
+
+
+def navigate(page, served, name, path):
+    from live_app import goto_retry
+    timeout = TWIN_READY_TIMEOUT if name.startswith('twin-') else READY_TIMEOUT
+    with _shot_stage(name, SURFACE_LABELS[name], timeout=timeout):
+        goto_retry(page, served.url(path), timeout=timeout)
+        if page.locator('#pin-modal-skip').is_visible():
+            page.locator('#pin-modal-skip').click()
+        _wait_surface(page, name)
+
+
+def _capture_pages(served, data, token, out, shots):
+    from datetime import datetime, timezone
+    import house_editor_model_harness as H
+    from live_app import goto_retry
+    from tools.demo_seed import GUTTER_OUTLET_CAMERA, DEMO_TIMEZONE
+    now = datetime.fromisoformat(data['capture_time'])
+
+    def setup_page(page, view='myday', member_id='avery', member_token=None, *, restrict=True):
+        prepare(page, served, data, token, view, member_id, member_token, restrict=restrict)
 
     def save(page, name, twin=False, before_shot=None):
         _save_still(page, name, out, data, twin, before_shot=before_shot)
 
-    def navigate(page, name, path):
-        timeout = TWIN_READY_TIMEOUT if name.startswith('twin-') else READY_TIMEOUT
-        with _shot_stage(name, SURFACE_LABELS[name], timeout=timeout):
-            goto_retry(page, served.url(path), timeout=timeout)
-            if page.locator('#pin-modal-skip').is_visible():
-                page.locator('#pin-modal-skip').click()
-            _wait_surface(page, name)
+    def goto_surface(page, name, path):
+        navigate(page, served, name, path)
 
     with _open_browser(served, launch_args=H.GPU_ARGS, device_scale_factor=1,
                        reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as desktop:
@@ -1258,31 +1318,56 @@ def _capture_pages(served, data, token, out, shots):
                     device_scale_factor=2, is_mobile=True, has_touch=True,
                     reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
                 page = phone.new_page()
-                prepare(page)
-                navigate(page, 'my-day', 'app')
+                setup_page(page)
+                goto_surface(page, 'my-day', 'app')
                 save(page, 'my-day')
-        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action') if name in shots]
+        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action', *RICH_PART_SHOTS) if name in shots]
         if home_shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,
                     reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
                 page = phone.new_page()
-                prepare(page)
-                navigate(page, 'my-day', 'app')
+                setup_page(page)
+                goto_surface(page, 'my-day', 'app')
                 page.locator('#pwa-identity').click()
                 page.wait_for_selector('#pwa-profile [data-feature="argyle-home"]', state='visible', timeout=READY_TIMEOUT)
                 page.locator('#pwa-profile [data-feature="argyle-home"]').click()
                 _wait_surface(page, 'argyle-home')
+                page.route('**/api/argyle/meal?*', lambda route: route.fulfill(json=data['argyle_home_meal']))
                 for home_shot in home_shots:
-                    if home_shot == 'argyle-phone-action':
+                    if home_shot in RICH_PART_SHOTS:
+                        sample = data['argyle_rich_parts'][home_shot]
+                        from tools.demo_rich_art import rich_part_art
+                        def rich_asset(route):
+                            name = route.request.url.rsplit('/', 1)[-1]
+                            if name not in ('dish.svg', 'board.svg', 'avatar.svg'):
+                                return route.abort()
+                            route.fulfill(body=rich_part_art(name), content_type='image/svg+xml')
+                        # Each document owns its routes and image memory cache.
+                        rich_page = phone.new_page()
+                        try:
+                            setup_page(rich_page, restrict=False)
+                            rich_page.route('**/api/argyle/meal?*', lambda route: route.fulfill(json=data['argyle_home_meal']))
+                            rich_page.route('https://demo.invalid/rich/*', rich_asset)
+                            if sample.get('map_status') == 204:
+                                rich_page.route('**/api/argyle/route_map?*', lambda r: r.fulfill(status=204, body=''))
+                            else:
+                                rich_page.route('**/api/argyle/route_map?*', lambda r: r.fulfill(
+                                    body=rich_part_art('map.svg'), content_type='image/svg+xml'))
+                            goto_surface(rich_page, 'argyle-home', 'app')
+                            rich_page.evaluate('(s) => PwaHome.showBuiltCard(s.card, {prompt:s.prompt, beatText:s.beat})', sample)
+                            _wait_surface(rich_page, home_shot)
+                            rich_page.wait_for_function("Array.from(document.querySelectorAll('#pwa-home .ah-bc-media img')).every(img => img.complete)")
+                            save(rich_page, home_shot)
+                        finally:
+                            rich_page.close()
+                        continue
+                    elif home_shot == 'argyle-phone-action':
                         sample = data['argyle-phone-action']
-                        page.route('**/api/channels/dm', lambda r: r.fulfill(json={'id': 'demo-phone-dm'}))
-                        page.route('**/api/channels/demo-phone-dm/messages?*',
-                                   lambda r: r.fulfill(json=[sample['user'], sample['reply']]))
-                        page.route('**/api/channels/demo-phone-dm/messages', lambda r: r.fulfill(json=sample['user']))
-                        page.evaluate('(s) => PwaHome.ask(s.prompt)', sample)
-                        page.evaluate('PwaHome.pull()')
-                        _wait_surface(page, home_shot)
+                        with argyle_reply(page, sample):
+                            _wait_surface(page, home_shot)
+                            save(page, home_shot)
+                        continue
                     elif home_shot == 'argyle_home_built':
                         page.evaluate(
                             '(s) => { PwaHome.showBuiltCard(s.card, {prompt: s.prompt, beatText: s.beat});'
@@ -1307,9 +1392,9 @@ def _capture_pages(served, data, token, out, shots):
                 page.wait_for_selector('#pwa-profile [data-feature="argyle-home"]', state='visible', timeout=READY_TIMEOUT)
                 page.locator('#pwa-profile [data-feature="argyle-home"]').click()
                 page.wait_for_selector('#pwa-home', state='hidden', timeout=READY_TIMEOUT)
-        prepare(desktop, 'family')
+        setup_page(desktop, 'family')
         if 'usage-privacy' in shots:
-            navigate(desktop, 'usage-privacy', 'settings#privacy')
+            goto_surface(desktop, 'usage-privacy', 'settings#privacy')
             desktop.evaluate("localStorage.setItem('chauffeur_theme', 'dark'); document.documentElement.classList.add('dark')")
             toggle = desktop.locator('#privacy input[type="checkbox"]')
             toggle.uncheck()
@@ -1320,14 +1405,14 @@ def _capture_pages(served, data, token, out, shots):
             desktop.wait_for_function("document.querySelector('#privacy [role=status]').textContent === 'Saved' && !document.querySelector('#privacy input').disabled")
             save(desktop, 'usage-privacy')
         if 'plan' in shots:
-            navigate(desktop, 'plan', 'app')
+            goto_surface(desktop, 'plan', 'app')
             save(desktop, 'plan')
         if 'wall-board' in shots:
-            navigate(desktop, 'wall-board', 'home?panel=true&kiosk=true')
+            goto_surface(desktop, 'wall-board', 'home?panel=true&kiosk=true')
             save(desktop, 'wall-board')
         if set(shots) & {'twin-overview', 'twin-gutters', 'twin-awning-garden', 'twin-eave-streams'}:
             name = next(n for n in ('twin-overview', 'twin-gutters', 'twin-awning-garden', 'twin-eave-streams') if n in shots)
-            navigate(desktop, name, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+            goto_surface(desktop, name, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
             with _shot_stage(name, 'twin daylight'):
                 desktop.evaluate('(iso) => window.__twin.setClock(iso)', now.replace(hour=12, tzinfo=timezone.utc).isoformat())
             if 'twin-overview' in shots:
@@ -1405,7 +1490,7 @@ def _capture_pages(served, data, token, out, shots):
                     device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                     service_workers='block') as editor_context:
                 editor = editor_context.new_page()
-                prepare(editor)
+                setup_page(editor)
                 noon = now.replace(hour=12, tzinfo=timezone.utc).isoformat()
                 with _shot_stage(first_editor_shot, 'editor', timeout=TWIN_READY_TIMEOUT):
                     H.open_editor(editor, served, timeout=TWIN_READY_TIMEOUT)  # cold start on an empty profile
@@ -1940,8 +2025,8 @@ def _capture_pages(served, data, token, out, shots):
                     device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                     service_workers='block') as library_context:
                 page = library_context.new_page()
-                prepare(page)
-                navigate(page, 'library-models', 'house/library?model=' + asset_id)
+                setup_page(page)
+                goto_surface(page, 'library-models', 'house/library?model=' + asset_id)
                 with _shot_stage('library-models', 'lighter versions', timeout=MODEL_READY_TIMEOUT):
                     page.wait_for_selector('[data-model-part="Glass"]', state='visible', timeout=MODEL_READY_TIMEOUT)
                     page.evaluate(LIBRARY_PARTS_FRAME)
@@ -1960,8 +2045,8 @@ def _capture_pages(served, data, token, out, shots):
                     device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                     service_workers='block') as pieces_context:
                 page = pieces_context.new_page()
-                prepare(page)
-                navigate(page, 'library-model-pieces', 'house/library?model=' + asset_id)
+                setup_page(page)
+                goto_surface(page, 'library-model-pieces', 'house/library?model=' + asset_id)
                 with _shot_stage('library-model-pieces', 'split piece grid', timeout=MODEL_READY_TIMEOUT):
                     split_btn = page.locator('[data-action="split-pieces"]')
                     split_btn.wait_for(state='visible', timeout=MODEL_READY_TIMEOUT)
@@ -1983,8 +2068,8 @@ def _capture_pages(served, data, token, out, shots):
                     device_scale_factor=2, is_mobile=True, has_touch=True,
                     reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
                 page = phone.new_page()
-                prepare(page)
-                navigate(page, 'board', f"app#board-{seeded['project_id']}-{seeded['board_id']}")
+                setup_page(page)
+                goto_surface(page, 'board', f"app#board-{seeded['project_id']}-{seeded['board_id']}")
                 if 'board' in board_shots:
                     _assert_surface(page, 'board', final=True)
                     save(page, 'board')
@@ -2029,9 +2114,9 @@ def _capture_pages(served, data, token, out, shots):
                 if parent_fix:
                     with desktop.context.browser.new_context(**phone_opts) as phone:
                         page = phone.new_page()
-                        prepare(page)
+                        setup_page(page)
                         if 'board_mixed_shapes' in parent_fix:
-                            navigate(page, 'board', f'app?shot=board_mixed_shapes#{board_hash}')
+                            goto_surface(page, 'board', f'app?shot=board_mixed_shapes#{board_hash}')
                             page.evaluate(
                                 '(idx) => { if (window.boardSheetSetActive) window.boardSheetSetActive(idx); }',
                                 mixed['separates_index'],
@@ -2042,7 +2127,7 @@ def _capture_pages(served, data, token, out, shots):
                         if 'board_search_over_month' in parent_fix:
                             demo_seed.seed_board_month_cap(True)
                             try:
-                                navigate(page, 'board_search_over_month',
+                                goto_surface(page, 'board_search_over_month',
                                          f'app?shot=board_search_over_month#{board_hash}')
                                 _assert_surface(page, 'board_search_over_month', final=True)
                                 save(page, 'board_search_over_month')
@@ -2055,13 +2140,13 @@ def _capture_pages(served, data, token, out, shots):
                                 [mixed['dress_item_id'], mixed['tights_item_id']],
                             )
                         if 'board_tray_partial' in parent_fix:
-                            navigate(page, 'board_tray_partial', f'app?shot=board_tray_partial#{board_hash}')
+                            goto_surface(page, 'board_tray_partial', f'app?shot=board_tray_partial#{board_hash}')
                             _assert_surface(page, 'board_tray_partial', final=True)
                             save(page, 'board_tray_partial')
                         if any(n in board_fix_shots for n in ('board_tray_complete', 'board_tray_complete_child')):
                             demo_seed.seed_board_keeps(mixed['board_id'], [mixed['shoes_item_id']])
                         if 'board_tray_complete' in parent_fix:
-                            navigate(page, 'board_tray_complete', f'app?shot=board_tray_complete#{board_hash}')
+                            goto_surface(page, 'board_tray_complete', f'app?shot=board_tray_complete#{board_hash}')
                             _assert_surface(page, 'board_tray_complete', final=True)
                             save(page, 'board_tray_complete')
                 elif 'board_tray_complete_child' in board_fix_shots:
@@ -2072,8 +2157,8 @@ def _capture_pages(served, data, token, out, shots):
                 if 'board_tray_complete_child' in board_fix_shots:
                     with desktop.context.browser.new_context(**phone_opts) as child_phone:
                         child_page = child_phone.new_page()
-                        prepare(child_page, member_id='pip', member_token=data.get('child_token') or token)
-                        navigate(child_page, 'board_tray_complete_child',
+                        setup_page(child_page, member_id='pip', member_token=data.get('child_token') or token)
+                        goto_surface(child_page, 'board_tray_complete_child',
                                  f'app?shot=board_tray_complete_child#{board_hash}')
                         _assert_surface(child_page, 'board_tray_complete_child', final=True)
                         save(child_page, 'board_tray_complete_child')
@@ -2082,7 +2167,7 @@ def _capture_pages(served, data, token, out, shots):
             with _shot_stage('study-standards', 'standards seed'):
                 standards = demo_seed.seed_study_standards(now.date())
             page = desktop
-            prepare(page)
+            setup_page(page)
             goto_retry(page, served.url('school'), timeout=READY_TIMEOUT)
             _wait_surface(page, 'study-standards')
             page.locator('[data-child="pip"] [data-standards-card]').scroll_into_view_if_needed()
@@ -2091,7 +2176,7 @@ def _capture_pages(served, data, token, out, shots):
                     device_scale_factor=2, is_mobile=True, has_touch=True,
                     reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
                 page = phone.new_page()
-                prepare(page)
+                setup_page(page)
                 goto_retry(page, served.url('app'), timeout=READY_TIMEOUT)
                 if page.locator('#pin-modal-skip').is_visible():
                     page.locator('#pin-modal-skip').click()
@@ -2107,7 +2192,7 @@ def _capture_pages(served, data, token, out, shots):
                     device_scale_factor=2, is_mobile=True, has_touch=True,
                     reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
                 page = phone.new_page()
-                prepare(page)
+                setup_page(page)
                 with _shot_stage('study-test-eve', 'parent briefing'):
                     goto_retry(page, served.url('app'), timeout=READY_TIMEOUT)
                     if page.locator('#pin-modal-skip').is_visible():
@@ -2131,7 +2216,7 @@ def _capture_pages(served, data, token, out, shots):
                     device_scale_factor=2, is_mobile=True, has_touch=True,
                     reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
                 page = phone.new_page()
-                prepare(page, member_id='pip', member_token=data.get('child_token') or token)
+                setup_page(page, member_id='pip', member_token=data.get('child_token') or token)
                 with _shot_stage(study_shots[0], 'study app'):
                     goto_retry(page, served.url('app'), timeout=READY_TIMEOUT)
                     if page.locator('#pin-modal-skip').is_visible():
@@ -2211,7 +2296,7 @@ def _capture_pages(served, data, token, out, shots):
                         device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                         service_workers='block') as bake_context:
                     editor = bake_context.new_page()
-                    prepare(editor)
+                    setup_page(editor)
                     editor_timeout = max(READY_TIMEOUT, 30000)
                     with _shot_stage('twin-lit-models', 'editor for lighting bake', timeout=editor_timeout):
                         H.open_editor(editor, served, timeout=editor_timeout)
@@ -2232,8 +2317,8 @@ def _capture_pages(served, data, token, out, shots):
                         device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                         service_workers='block') as viewer_context:
                     viewer = viewer_context.new_page()
-                    prepare(viewer, 'family')
-                    navigate(viewer, 'twin-lit-models', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+                    setup_page(viewer, 'family')
+                    goto_surface(viewer, 'twin-lit-models', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
                     with _shot_stage('twin-lit-models', 'night floor cutaway and model light', timeout=BAKE_TIMEOUT):
                         viewer.evaluate("""(pose) => {
                           const v = window.__twin;
@@ -2276,7 +2361,7 @@ def _capture_pages(served, data, token, out, shots):
                         device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                         service_workers='block') as bake_context:
                     editor = bake_context.new_page()
-                    prepare(editor)
+                    setup_page(editor)
                     editor_timeout = max(READY_TIMEOUT, 30000)
                     with _shot_stage('twin-lamp-models', 'editor for lighting bake', timeout=editor_timeout):
                         H.open_editor(editor, served, timeout=editor_timeout)
@@ -2298,8 +2383,8 @@ def _capture_pages(served, data, token, out, shots):
                         device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                         service_workers='block') as viewer_context:
                     viewer = viewer_context.new_page()
-                    prepare(viewer, 'family')
-                    navigate(viewer, 'twin-lamp-models', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+                    setup_page(viewer, 'family')
+                    goto_surface(viewer, 'twin-lamp-models', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
                     with _shot_stage('twin-lamp-models', 'night floor cutaway and lamp models', timeout=BAKE_TIMEOUT):
                         viewer.evaluate("""(pose) => {
                           const v = window.__twin;
@@ -2331,6 +2416,36 @@ def _capture_pages(served, data, token, out, shots):
                     fake.states['light.demo_moonbeam']['state'] = prev_moonbeam
 
 
+@contextmanager
+def serve_demo(data, now):
+    """Start only the isolated, seeded demo app, with background work disabled."""
+    from contextlib import asynccontextmanager
+    import house_editor_model_harness as H
+    from services import storage
+    H.PARENT = dict(data['members'][0])
+    token = storage.create_member_token('avery')
+    data['child_token'] = storage.create_member_token('pip')
+    data['panel_token'] = storage.enrol_device_token('demo-panel', data['panel_name'], by_member='avery')
+    H.STATE['token'] = token
+    import main
+    @asynccontextmanager
+    async def quiet_lifespan(app):
+        yield  # no polling, paid agents, feed refreshes or real integrations
+    main.app.router.lifespan_context = quiet_lifespan
+    main.trigger_background_refresh = lambda *a, **kw: None
+    main.refresh_schedule_logic = lambda *a, **kw: copy.deepcopy(data['schedule'])
+    from services import home_board
+    build_board = home_board.build
+    home_board.build = lambda *a, **kw: build_board(*a, **dict(kw, now=now.replace(tzinfo=None)))
+    served = H.serve(seed_fn=lambda: None)  # already seeded, never open H.HOUSEHOLD
+    if served is None:
+        raise RuntimeError('Playwright is not installed')
+    try:
+        yield served, token
+    finally:
+        served.stop()
+
+
 def _worker(out, shots):
     """Install the tested guard BEFORE importing any Chauffeur service."""
     from tools.demo_isolation import fresh_data_folder, worker_isolation
@@ -2342,11 +2457,8 @@ def _worker(out, shots):
 
 
 def _run_worker(out, shots, now, guard):
-    served = None
     try:
-        from contextlib import asynccontextmanager
         from tools.demo_seed import seed
-        import house_editor_model_harness as H
         data, fake = seed(now.date())
         if 'twin-ortho-views' in shots:
             from tools.demo_seed import seed_ortho_views
@@ -2411,40 +2523,22 @@ def _run_worker(out, shots, now, guard):
         if 'argyle-phone-action' in shots:
             from tools.demo_seed import argyle_phone_action_demo
             data['argyle-phone-action'] = argyle_phone_action_demo(now.date())
+        if any(shot in RICH_PART_SHOTS for shot in shots):
+            from tools.demo_seed import argyle_rich_parts_demo
+            data['argyle_rich_parts'] = argyle_rich_parts_demo()
         data['capture_time'] = now.isoformat()
         data['_isolation'] = guard
         data['_fake'] = fake
-        from services import storage
-        H.PARENT = dict(data['members'][0])
-        token = storage.create_member_token('avery')
-        data['child_token'] = storage.create_member_token('pip')
-        data['panel_token'] = storage.enrol_device_token('demo-panel', data['panel_name'], by_member='avery')
-        H.STATE['token'] = token
-        import main
-        @asynccontextmanager
-        async def quiet_lifespan(app):
-            yield  # no polling, paid agents, feed refreshes or real integrations
-        main.app.router.lifespan_context = quiet_lifespan
-        main.trigger_background_refresh = lambda *a, **kw: None
-        main.refresh_schedule_logic = lambda *a, **kw: copy.deepcopy(data['schedule'])
-        from services import home_board
-        build_board = home_board.build
-        home_board.build = lambda *a, **kw: build_board(*a, **dict(kw, now=now.replace(tzinfo=None)))
-        served = H.serve(seed_fn=lambda: None)  # already seeded, never open H.HOUSEHOLD
-        if served is None:
-            raise RuntimeError('Playwright is not installed')
-        # Load extension modules (notably pandas' datetime C API) before
-        # freezing wall clocks. Runtime timers remain real and bounded.
-        from tools.demo_isolation import fixed_clock
-        with fixed_clock(now):
-            _capture_pages(served, data, token, Path(out), shots)
+        with serve_demo(data, now) as (served, token):
+            # Load extension modules (notably pandas' datetime C API) before
+            # freezing wall clocks. Runtime timers remain real and bounded.
+            from tools.demo_isolation import fixed_clock
+            with fixed_clock(now):
+                _capture_pages(served, data, token, Path(out), shots)
     except BaseException as error:
         Path(os.environ['CHAUFFEUR_DATA_DIR'], 'capture-error.txt').write_text(
             ' '.join(str(error).split()) or type(error).__name__, encoding='utf-8')
         raise SystemExit(1)
-    finally:
-        if served is not None:
-            served.stop()
 
 
 class Parser(argparse.ArgumentParser):

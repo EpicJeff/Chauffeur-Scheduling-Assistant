@@ -597,7 +597,7 @@ const RUN = {
     const {w,ctx} = fresh({realHousehold:true});
     const brief = w.document.querySelector('.pwa-brief-day');
     const now=Date.now();
-    w.pwaRowsFromDom = node => node === brief ? [{kind:'event',title:'Real day',start:new Date(now+3600000).toISOString(),end:new Date(now+7200000).toISOString()}] : [];
+    w.pwaRowsFromDom = node => node === brief ? [{kind:'event',title:'Real day',start:new Date(now).toISOString(),end:new Date(now+60000).toISOString()}] : [];
     w.pwaBriefFacts = ({rows}) => ({count:rows.length});
     w.pwaBriefSentence = facts => facts.count ? 'The real brief sentence.' : 'Missing rows.';
     w.PwaCards.register('day',{mount(host){
@@ -703,6 +703,24 @@ const RUN = {
         return () => { ctx.restores.push('plan_day'); node.remove(); };
       }
     });
+    w.PwaCards.register('meal', {
+      summary(el, params) {
+        ctx.mounts.push({ card: 'meal', params, mode: 'summary' });
+        const node = w.document.createElement('div');
+        node.className = 'stub-meal-summary';
+        node.textContent = 'Dinner summary ' + (params.date || '');
+        el.append(node);
+        return () => { ctx.restores.push('meal'); node.remove(); };
+      },
+      mount(el, params) {
+        ctx.mounts.push({ card: 'meal', params, mode: 'full' });
+        const node = w.document.createElement('div');
+        node.className = 'stub-meal-full';
+        node.textContent = 'Dinner full ' + (params.date || '');
+        el.append(node);
+        return () => { ctx.restores.push('meal:full'); node.remove(); };
+      }
+    });
     w.PwaHome.open();
     await flush();
     ctx.mounts.length = 0;
@@ -729,10 +747,17 @@ const RUN = {
       restores: ctx.restores.slice(),
     };
 
-    // "Dinner" -> no catalog card -> posts "What's for dinner?" to Argyle DM
+    // "Dinner" -> instant meal card (no DM POST), CARD_META title is "Dinner"
     chip('Dinner').click();
     await flush();
-    const dinnerPosts = ctx.calls.filter(c => c.method === 'POST' && /\/messages$/.test(c.url));
+    const afterDinner = {
+      dmPosts: ctx.calls.filter(c => c.method === 'POST' && /\/messages$/.test(c.url)).length,
+      mounts: ctx.mounts.slice(),
+      activeCard: w.document.getElementById('pwa-home').dataset.activeCard,
+      cardText: w.document.querySelector('#pwa-home .ah-card-host')?.textContent?.trim() || '',
+      placeholder: w.document.querySelector('#pwa-home .ah-input')?.getAttribute('placeholder') || '',
+      expandLabel: w.document.querySelector('#pwa-home .ah-answer-card-frame .ah-card-expand')?.getAttribute('aria-label') || '',
+    };
 
     // Unmatched typed text -> posts to Argyle DM, stays silent (no voice start)
     const input = w.document.querySelector('#pwa-home .ah-input');
@@ -741,7 +766,7 @@ const RUN = {
     form.dispatchEvent(new w.Event('submit', { bubbles: true, cancelable: true }));
     await flush();
     const allPosts = ctx.calls.filter(c => c.method === 'POST' && /\/messages$/.test(c.url));
-    return { afterMyDay, afterDriving, dinnerPosts, allPosts, voiceStarts: ctx.starts.length, errors: ctx.errors };
+    return { afterMyDay, afterDriving, afterDinner, allPosts, voiceStarts: ctx.starts.length, errors: ctx.errors };
   },
 
   async phone_action_reply_and_replacement() {
@@ -756,11 +781,18 @@ const RUN = {
     const initial = {count:w.document.querySelectorAll('#pwa-home .pwa-phone-action').length,
       href:first?.getAttribute('href'),target:first?.getAttribute('target'),text:first?.textContent,
       otherLinkHidden:w.document.querySelector('.ah-bubble-link').hidden};
+    ctx.messages[1].card = {kind:'built_card',header:{title:'Practice'},parts:[{type:'place',data:{
+      place_name:'Pretend Meadow',address:'12 Pretend Lane',directions:ctx.messages[1].device_action}}]};
+    await w.PwaHome.onStream('dm_argyle'); await flush();
+    const withCard = {count:w.document.querySelectorAll('#pwa-home .pwa-phone-action').length,
+      inCard:!!w.document.querySelector('#pwa-home .ah-built-card .ah-bc-directions'),
+      bubble:w.document.querySelector('.ah-device-action').textContent};
+    delete ctx.messages[1].card;
     ctx.messages[1].device_action = {kind:'call',label:'Call Demo Coach',url:'tel:5550103333'};
     await w.PwaHome.onStream('dm_argyle'); await flush();
     const updated = w.document.querySelector('#pwa-home .pwa-phone-action')?.getAttribute('href');
     w.PwaHome.showCard('day',{}); await flush();
-    return {initial,updated,cleared:w.document.querySelectorAll('#pwa-home .pwa-phone-action').length,errors:ctx.errors};
+    return {initial,withCard,updated,cleared:w.document.querySelectorAll('#pwa-home .pwa-phone-action').length,errors:ctx.errors};
   },
   async reply_app_card_mount_and_fallback_and_plain_bubble() {
     const { w, ctx } = fresh();
@@ -958,8 +990,8 @@ const RUN = {
     await flush();
     const chip = name => Array.from(w.document.querySelectorAll('#pwa-home .ah-chip'))
       .find(b => b.textContent.trim() === name);
-    // "Dinner" goes to Argyle -> offline bubble
-    chip('Dinner').click();
+    // Unmatched ask goes to Argyle -> offline bubble
+    await w.PwaHome.ask('Did Pip bring cleats home?');
     await flush();
     const offlineBubble = w.document.querySelector('#pwa-home .ah-bubble-body')?.textContent?.trim() || '';
     // Instant chip "My day" still works offline
@@ -1109,7 +1141,7 @@ const RUN = {
     c.ctx.deferPost = false;
     while (c.ctx.postWaiters.length) c.ctx.postWaiters.shift().resolve();
     await flush();
-    c.w.PwaHome.ask('What is for dinner?');
+    c.w.PwaHome.ask('Did Pip bring cleats home?');
     await flush();
     const postsC = c.ctx.calls.filter(x => x.method === 'POST' && /\/messages$/.test(x.url))
       .map(x => x.body && x.body.body);
@@ -2161,15 +2193,27 @@ const RUN = {
 
   async summary_clip_sheet_moves_same_node_and_short_card_no_sheet() {
     const { w, ctx } = fresh();
-    let mountedEl = null;
     let innerClicks = 0;
-    w.PwaCards.register('lists', {
+    let summaryEl = null;
+    let fullEl = null;
+    let summaryRestores = 0;
+    let fullRestores = 0;
+    w.PwaCards.register('tasks', {
       mount(host) {
+        const card = w.document.createElement('div');
+        card.className = 'stub-tall-nosummary';
+        card.textContent = 'Natural height card';
+        host.append(card);
+        return () => card.remove();
+      },
+    });
+    w.PwaCards.register('lists', {
+      summary(host) {
         const card = w.document.createElement('div');
         card.className = 'stub-card-node';
         const body = w.document.createElement('div');
         body.className = 'stub-non-interactive';
-        body.textContent = 'Shopping items';
+        body.textContent = 'Shopping items summary';
         const btn = w.document.createElement('button');
         btn.type = 'button';
         btn.className = 'stub-inner-btn';
@@ -2177,78 +2221,85 @@ const RUN = {
         btn.addEventListener('click', () => { innerClicks += 1; });
         card.append(body, btn);
         host.append(card);
-        mountedEl = card;
-        return () => { card.remove(); };
+        summaryEl = card;
+        return () => { summaryRestores += 1; card.remove(); };
+      },
+      mount(host) {
+        const card = w.document.createElement('div');
+        card.className = 'stub-lists-full';
+        card.textContent = 'All shopping items';
+        host.append(card);
+        fullEl = card;
+        return () => { fullRestores += 1; card.remove(); };
       },
     });
     w.PwaHome.open();
-    await flush();
-    w.PwaHome.showCard('lists', {});
     await flush();
 
     const host = w.document.querySelector('#pwa-home .ah-card-host');
     const overlay = w.document.querySelector('#pwa-home .ah-sheet-overlay');
     const sheetBody = w.document.querySelector('#pwa-home .ah-sheet-body');
     const sheetEl = w.document.querySelector('#pwa-home .ah-sheet');
-    let mockClientH = 160;
-    let mockScrollH = 160;
-    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => mockClientH });
-    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => mockScrollH });
+    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => 270 });
+    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => 540 });
 
-    // 1. Short card (fits unclipped) -> tapping non-interactive part opens nothing
-    mountedEl.querySelector('.stub-non-interactive').click();
+    // 1. Tall card WITHOUT summary -> never clipped, tapping opens nothing
+    w.PwaHome.showCard('tasks', {});
     await flush();
-    const shortCardSheetHidden = overlay.hidden;
+    host.querySelector('.stub-tall-nosummary').click();
+    await flush();
+    const shortCardSheetHidden = overlay.hidden && !host.classList.contains('is-clipped');
 
-    // 2. Clipped card -> interactive control works without opening sheet
-    mockClientH = 270;
-    mockScrollH = 540;
-    mountedEl.querySelector('.stub-inner-btn').click();
+    // 2. Card WITH summary -> interactive control works without opening sheet
+    w.PwaHome.showCard('lists', {});
+    await flush();
+    summaryEl.querySelector('.stub-inner-btn').click();
     await flush();
     const interactiveResult = { innerClicks, sheetHidden: overlay.hidden };
 
-    // 3. Clipped card -> tapping non-interactive part opens sheet holding the EXACT SAME mounted node
-    mountedEl.querySelector('.stub-non-interactive').click();
+    // 3. Summary card -> tapping non-interactive part swaps summary for full surface in sheet
+    summaryEl.querySelector('.stub-non-interactive').click();
     await flush();
     const openedSheet = {
       sheetHidden: overlay.hidden,
-      sameNodeInSheet: sheetBody.firstElementChild === mountedEl,
+      fullInSheet: sheetBody.firstElementChild === fullEl,
+      summaryRestored: summaryRestores === 1,
       hostEmpty: host.childElementCount === 0,
       sheetTitle: w.document.querySelector('#pwa-home .ah-sheet-title')?.textContent?.trim() || '',
     };
 
-    // 4. Close via x moves the EXACT SAME node back to host
+    // 4. Close via x unmounts full and restores summary back into host
     w.document.querySelector('#pwa-home .ah-sheet-close').click();
     await flush(50);
     const closedByX = {
       sheetHidden: overlay.hidden,
-      sameNodeReturned: host.firstElementChild === mountedEl,
+      summaryReturned: host.firstElementChild === summaryEl && fullRestores === 1,
       sheetEmpty: sheetBody.childElementCount === 0,
     };
 
     // 5. Reopen and close via swipe down
-    mountedEl.querySelector('.stub-non-interactive').click();
+    summaryEl.querySelector('.stub-non-interactive').click();
     await flush();
-    const reopenedForSwipe = !overlay.hidden && sheetBody.firstElementChild === mountedEl;
+    const reopenedForSwipe = !overlay.hidden && sheetBody.firstElementChild === fullEl;
     touch(w, sheetEl, 'touchstart', 180, 260);
     touch(w, sheetEl, 'touchend', 182, 360);
     await flush(50);
     const closedBySwipe = {
       sheetHidden: overlay.hidden,
-      sameNodeReturned: host.firstElementChild === mountedEl,
+      summaryReturned: host.firstElementChild === summaryEl && summaryRestores === 2 && fullRestores === 2,
     };
 
     // 6. Reopen and close via hardware Back (history.back())
-    mountedEl.querySelector('.stub-non-interactive').click();
+    summaryEl.querySelector('.stub-non-interactive').click();
     await flush();
-    const reopenedForBack = !overlay.hidden && sheetBody.firstElementChild === mountedEl;
+    const reopenedForBack = !overlay.hidden && sheetBody.firstElementChild === fullEl;
     const p = nextPop(w);
     w.history.back();
     await p;
     await flush();
     const closedByBack = {
       sheetHidden: overlay.hidden,
-      sameNodeReturned: host.firstElementChild === mountedEl,
+      summaryReturned: host.firstElementChild === summaryEl && summaryRestores === 3 && fullRestores === 3,
     };
 
     return {
@@ -2484,6 +2535,13 @@ const RUN = {
   async sheet_title_sr_only_when_card_header_repeats_title() {
     const { w, ctx } = fresh();
     w.PwaCards.register('day', {
+      summary(host) {
+        const s = w.document.createElement('div');
+        s.className = 'stub-day-summary';
+        s.textContent = 'Compact day';
+        host.append(s);
+        return () => s.remove();
+      },
       mount(host) {
         const sec = w.document.createElement('section');
         sec.className = 'pwa-brief-schedule';
@@ -2498,6 +2556,13 @@ const RUN = {
       },
     });
     w.PwaCards.register('lists', {
+      summary(host) {
+        const s = w.document.createElement('div');
+        s.className = 'stub-lists-summary';
+        s.textContent = 'Groceries summary';
+        host.append(s);
+        return () => s.remove();
+      },
       mount(host) {
         const wrap = w.document.createElement('div');
         const h3 = w.document.createElement('h3');
@@ -2514,13 +2579,11 @@ const RUN = {
     const sheet = w.document.querySelector('#pwa-home .ah-sheet');
     const titleEl = w.document.querySelector('#pwa-home .ah-sheet-title');
     const closeBtn = w.document.querySelector('#pwa-home .ah-sheet-close');
-    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => 240 });
-    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => 520 });
 
     // Day card starts with "Your day · ..." -> sheet title becomes sr-only, still focused, x stays
     w.PwaHome.showCard('day', { date: 'today' });
     await flush();
-    host.querySelector('.pwa-brief-day').click();
+    host.querySelector('.stub-day-summary').click();
     await flush();
     const daySheet = {
       titleText: titleEl.textContent.trim(),
@@ -2539,7 +2602,7 @@ const RUN = {
     // Lists card starts with "Groceries" (does not repeat "Lists") -> visible title
     w.PwaHome.showCard('lists', {});
     await flush();
-    host.querySelector('h3').click();
+    host.querySelector('.stub-lists-summary').click();
     await flush();
     const listsSheet = {
       titleText: titleEl.textContent.trim(),
@@ -2558,9 +2621,15 @@ const RUN = {
     const a = fresh({ realHousehold: true });
     const srcA = a.w.document.getElementById('myday-content');
     srcA.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day · 1 thing</h3>'
-      + '<div class="pwa-brief-day"><div data-kind="event" data-title="Old row">Old row</div></div></section>';
+      + '<div class="pwa-brief-day"><div data-kind="event" data-start="2026-12-08T23:00:00" data-end="2026-12-08T23:30:00" data-title="Old row">Old row</div></div></section>';
     a.w.pwaRenderBrief = () => {};
     a.w.pwaBriefSelectDate = () => {};
+    a.w.formatTime = () => '11:00 PM';
+    a.w.pwaNow = () => new Date('2026-12-08T08:00:00');
+    a.w.pwaRowsFromDom = el => [...(el?.querySelectorAll('[data-kind]') || [])].map(n => ({
+      kind: n.dataset.kind, start: n.dataset.start, end: n.dataset.end, title: n.dataset.title,
+      place: '', meta: '', state: '', primary: '', allDay: false,
+    }));
     new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js', 'pwa_card_mounts.js'), 'utf8')).runInContext(a.vmc);
     a.w.PwaHome.open();
     await flush();
@@ -2569,11 +2638,8 @@ const RUN = {
     const hostA = a.w.document.querySelector('#pwa-home .ah-card-host');
     const overlayA = a.w.document.querySelector('#pwa-home .ah-sheet-overlay');
     const sheetBodyA = a.w.document.querySelector('#pwa-home .ah-sheet-body');
-    Object.defineProperty(hostA, 'clientHeight', { configurable: true, get: () => 240 });
-    Object.defineProperty(hostA, 'scrollHeight', { configurable: true, get: () => 520 });
-    a.w.dispatchEvent(new a.w.Event('resize'));
-    await flush();
-    hostA.querySelector('.pwa-brief-schedule h3').click();
+    const expandA = hostA.closest('.ah-card-frame').querySelector('.ah-card-expand');
+    expandA.click();
     await flush();
     const answerBeforeRefresh = {
       sheetOpen: !overlayA.hidden,
@@ -2582,8 +2648,8 @@ const RUN = {
     };
     a.w.PwaCardMounts.render('brief', () => {
       srcA.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day · 2 things</h3>'
-        + '<div class="pwa-brief-day"><div data-kind="event" data-title="Fresh row">Fresh row</div>'
-        + '<div data-kind="event" data-title="Added row">Added row</div></div></section>';
+        + '<div class="pwa-brief-day"><div data-kind="event" data-start="2026-12-08T23:00:00" data-end="2026-12-08T23:30:00" data-title="Fresh row">Fresh row</div>'
+        + '<div data-kind="event" data-start="2026-12-08T23:30:00" data-end="2026-12-08T23:55:00" data-title="Added row">Added row</div></div></section>';
     });
     await flush();
     const answerAfterRefresh = {
@@ -2602,7 +2668,7 @@ const RUN = {
     };
     a.w.PwaCardMounts.render('brief', () => {
       srcA.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day · 1 thing</h3>'
-        + '<div class="pwa-brief-day"><div data-kind="event" data-title="Post-close row">Post-close row</div></div></section>';
+        + '<div class="pwa-brief-day"><div data-kind="event" data-start="2026-12-08T23:00:00" data-end="2026-12-08T23:30:00" data-title="Post-close row">Post-close row</div></div></section>';
     });
     await flush();
     const answerRefreshAfterClose = {
@@ -2614,22 +2680,25 @@ const RUN = {
     const b = fresh({ realHousehold: true });
     const srcB = b.w.document.getElementById('myday-content');
     srcB.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day</h3>'
-      + '<div class="pwa-brief-day"><div data-kind="event" data-title="Morning row">Morning row</div></div></section>';
+      + '<div class="pwa-brief-day"><div data-kind="event" data-all-day="1" data-title="Morning row">Morning row</div></div></section>';
     let dynamicNeeds = [];
     b.w.pwaNeedsYou = () => dynamicNeeds;
     b.w.pwaRenderBrief = () => {};
     b.w.pwaBriefSelectDate = () => {};
+    b.w.formatTime = () => 'All day';
+    b.w.pwaNow = () => new Date('2026-12-08T08:00:00');
+    b.w.pwaRowsFromDom = el => [...(el?.querySelectorAll('[data-kind]') || [])].map(n => ({
+      kind: n.dataset.kind, start: n.dataset.start || '', end: n.dataset.end || '', title: n.dataset.title,
+      place: '', meta: '', state: '', primary: '', allDay: n.dataset.allDay === '1',
+    }));
     new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js', 'pwa_card_mounts.js'), 'utf8')).runInContext(b.vmc);
     b.w.PwaHome.open();
     await flush();
     const gHost = b.w.document.querySelector('#pwa-home .ah-greeting-card-host');
     const overlayB = b.w.document.querySelector('#pwa-home .ah-sheet-overlay');
     const sheetBodyB = b.w.document.querySelector('#pwa-home .ah-sheet-body');
-    Object.defineProperty(gHost, 'clientHeight', { configurable: true, get: () => 240 });
-    Object.defineProperty(gHost, 'scrollHeight', { configurable: true, get: () => 520 });
-    b.w.dispatchEvent(new b.w.Event('resize'));
-    await flush();
-    gHost.querySelector('.pwa-brief-schedule h3').click();
+    const gExpand = gHost.closest('.ah-card-frame').querySelector('.ah-card-expand');
+    gExpand.click();
     await flush();
     const greetingBeforeRefresh = {
       sheetOpen: !overlayB.hidden,
@@ -2638,7 +2707,7 @@ const RUN = {
     };
     b.w.PwaCardMounts.render('brief', () => {
       srcB.innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><h3>Your day</h3>'
-        + '<div class="pwa-brief-day"><div data-kind="event" data-title="Updated morning">Updated morning</div></div></section>';
+        + '<div class="pwa-brief-day"><div data-kind="event" data-all-day="1" data-title="Updated morning">Updated morning</div></div></section>';
       b.w.PwaHome.onBriefUpdated();
     });
     await flush();
@@ -2665,7 +2734,7 @@ const RUN = {
       hostHasUpdated: gHost.textContent.includes('Updated morning'),
     };
     // Reopen greeting sheet, then change candidate -> sheet closes cleanly and new candidate mounts
-    gHost.querySelector('.pwa-brief-schedule h3').click();
+    gExpand.click();
     await flush();
     const reopenedBeforeChange = !overlayB.hidden;
     dynamicNeeds = [{ kind: 'review', title: 'Pip finished Dishes' }];
@@ -2693,101 +2762,158 @@ const RUN = {
 
   async clipped_card_keyboard_expand_button_and_focus_return() {
     const { w, ctx } = fresh();
+    const cssSrc = fs.readFileSync(homePath.replace('pwa_home.js', 'pwa_shell.css'), 'utf8');
     const style = w.document.createElement('style');
-    style.textContent = fs.readFileSync(homePath.replace('pwa_home.js', 'pwa_shell.css'), 'utf8');
+    style.textContent = cssSrc;
     w.document.head.appendChild(style);
-    let mountedEl = null;
-    w.PwaCards.register('lists', {
+    let summaryEl = null;
+    let fullEl = null;
+    w.PwaCards.register('tasks', {
       mount(host) {
         const card = w.document.createElement('div');
-        card.className = 'stub-lists-card';
+        card.className = 'stub-tasks-full';
+        card.textContent = 'Full tasks list';
+        host.append(card);
+        return () => card.remove();
+      },
+    });
+    w.PwaCards.register('lists', {
+      summary(host) {
+        const card = w.document.createElement('div');
+        card.className = 'stub-lists-summary';
         const body = w.document.createElement('div');
         body.className = 'stub-lists-body';
-        body.textContent = 'Groceries list';
+        body.textContent = 'Groceries summary';
         card.append(body);
         host.append(card);
-        mountedEl = card;
+        summaryEl = card;
+        return () => card.remove();
+      },
+      mount(host) {
+        const card = w.document.createElement('div');
+        card.className = 'stub-lists-full';
+        card.textContent = 'Groceries full list';
+        host.append(card);
+        fullEl = card;
         return () => card.remove();
       },
     });
     w.PwaHome.open();
     await flush();
-    w.PwaHome.showCard('lists', {});
-    await flush();
 
+    // Non-summary card (even tall) has no clip and keeps expand button hidden
+    w.PwaHome.showCard('tasks', {});
+    await flush();
     const host = w.document.querySelector('#pwa-home .ah-card-host');
     const overlay = w.document.querySelector('#pwa-home .ah-sheet-overlay');
     const sheetBody = w.document.querySelector('#pwa-home .ah-sheet-body');
     const titleEl = w.document.querySelector('#pwa-home .ah-sheet-title');
     const expandBtn = host.closest('.ah-card-frame')?.querySelector('.ah-card-expand') || null;
-    let mockClientH = 160;
-    let mockScrollH = 160;
-    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => mockClientH });
-    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => mockScrollH });
+    Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => 240 });
+    Object.defineProperty(host, 'scrollHeight', { configurable: true, get: () => 520 });
     w.dispatchEvent(new w.Event('resize'));
     await flush();
     const unclippedState = {
       hasBtn: !!expandBtn,
       tag: expandBtn ? expandBtn.tagName : '',
       hidden: expandBtn ? expandBtn.hidden : true,
+      hasClipClass: host.classList.contains('is-clipped'),
+      cssHasClipRule: /\.ah-summary-host\.is-clipped/.test(cssSrc) || /max-height:\s*(?:244|168)px/.test(cssSrc),
+      jsHasSyncClip: /syncCardClip/.test(homeSrc),
     };
 
-    // Clip card -> button appears at fade with proper label & 44px target
-    mockClientH = 240;
-    mockScrollH = 520;
-    w.dispatchEvent(new w.Event('resize'));
+    // Summary card -> Show all button appears cleanly below card with 44px target
+    w.PwaHome.showCard('lists', {});
     await flush();
     const cs = expandBtn ? w.getComputedStyle(expandBtn) : null;
-    const clippedState = {
+    const summaryBtnState = {
       hidden: expandBtn ? expandBtn.hidden : true,
-      atFade: !!(expandBtn && expandBtn.classList.contains('is-at-fade')),
       label: expandBtn ? (expandBtn.getAttribute('aria-label') || '') : '',
       text: expandBtn ? expandBtn.textContent.trim() : '',
       minH: cs ? parseFloat(cs.minHeight) : 0,
       minW: cs ? parseFloat(cs.minWidth) : 0,
     };
 
-    // Keyboard Enter on the button opens the sheet; Escape returns focus to the button
+    // Keyboard Enter on Show all opens the sheet with full mount; Escape returns summary & focus
     expandBtn.focus();
     expandBtn.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await flush();
     const afterEnter = {
       sheetOpen: !overlay.hidden,
-      sameNodeInSheet: sheetBody.firstElementChild === mountedEl,
+      fullInSheet: sheetBody.firstElementChild === fullEl,
       titleFocused: w.document.activeElement === titleEl,
     };
     w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     await flush(50);
     const afterEscape = {
       sheetHidden: overlay.hidden,
-      sameNodeReturned: host.firstElementChild === mountedEl,
+      summaryReturned: host.firstElementChild === summaryEl,
       focusReturned: w.document.activeElement === expandBtn,
     };
 
-    // Keyboard Space on the button opens the sheet; close button returns focus to the button
+    // Keyboard Space on Show all opens sheet with full mount; close button returns summary & focus
     expandBtn.dispatchEvent(new w.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
     await flush();
     const afterSpace = {
       sheetOpen: !overlay.hidden,
-      sameNodeInSheet: sheetBody.firstElementChild === mountedEl,
+      fullInSheet: sheetBody.firstElementChild === fullEl,
     };
     w.document.querySelector('#pwa-home .ah-sheet-close').click();
     await flush(50);
     const afterCloseBtn = {
       sheetHidden: overlay.hidden,
-      sameNodeReturned: host.firstElementChild === mountedEl,
+      summaryReturned: host.firstElementChild === summaryEl,
       focusReturned: w.document.activeElement === expandBtn,
     };
 
-    // Tap-anywhere on non-interactive div still works
-    mountedEl.querySelector('.stub-lists-body').click();
+    // Tap-anywhere on non-interactive summary div opens full sheet too
+    summaryEl.querySelector('.stub-lists-body').click();
     await flush();
-    const tapStillWorks = !overlay.hidden && sheetBody.firstElementChild === mountedEl;
+    const tapStillWorks = !overlay.hidden && sheetBody.firstElementChild === fullEl;
     w.document.querySelector('#pwa-home .ah-sheet-close').click();
     await flush(50);
 
+    // "N more" row event opens full sheet and returns focus to Show all on close
+    host.dispatchEvent(new w.CustomEvent('pwa-card-show-all', { bubbles: true }));
+    await flush();
+    const afterMoreEvent = {
+      sheetOpen: !overlay.hidden,
+      fullInSheet: sheetBody.firstElementChild === fullEl,
+    };
+    w.document.querySelector('#pwa-home .ah-sheet-close').click();
+    await flush(50);
+    const afterMoreClose = {
+      sheetHidden: overlay.hidden,
+      focusReturned: w.document.activeElement === expandBtn,
+    };
+
+    // Unplanned summary (data-no-show-all="1") hides Show all and ignores card tap
+    w.PwaCards.register('meal', {
+      summary(h) {
+        const s = w.document.createElement('section');
+        s.className = 'ah-summary ah-summary-meal';
+        s.dataset.noShowAll = '1';
+        s.innerHTML = '<div class="ah-meal-empty"><p>Nothing planned for dinner yet.</p></div>';
+        h.append(s);
+        return () => s.remove();
+      },
+      mount(h) {
+        const f = w.document.createElement('div');
+        f.className = 'ah-meal-full';
+        h.append(f);
+        return () => f.remove();
+      },
+    });
+    w.PwaHome.showCard('meal', { date: 'today' });
+    await flush();
+    const unplannedMealBtnHidden = expandBtn ? expandBtn.hidden : true;
+    host.querySelector('.ah-meal-empty').click();
+    await flush();
+    const unplannedMealTapIgnored = overlay.hidden;
+
     return {
-      unclippedState, clippedState, afterEnter, afterEscape, afterSpace, afterCloseBtn, tapStillWorks,
+      unclippedState, summaryBtnState, afterEnter, afterEscape, afterSpace, afterCloseBtn, tapStillWorks,
+      afterMoreEvent, afterMoreClose, unplannedMealBtnHidden, unplannedMealTapIgnored,
       errors: ctx.errors,
     };
   },
@@ -2810,9 +2936,16 @@ const RUN = {
       },
     });
     w.PwaCards.register('lists', {
+      summary(host) {
+        const d = w.document.createElement('div');
+        d.className = 'stub-lists-summary';
+        d.textContent = 'Groceries summary';
+        host.append(d);
+        return () => d.remove();
+      },
       mount(host) {
         const d = w.document.createElement('div');
-        d.className = 'stub-clipped-lists';
+        d.className = 'stub-lists-full';
         d.textContent = 'Groceries';
         host.append(d);
         return () => d.remove();
@@ -2887,10 +3020,18 @@ const RUN = {
     // then the destination pushes through the real PwaNav) -> Back, Back.
     const { w, ctx } = fresh({ realHousehold: true });
     w.PwaCards.register('lists', {
-      mount(host) {
+      summary(host) {
         const wrap = w.document.createElement('div');
         const h3 = w.document.createElement('h3');
         h3.textContent = 'Groceries';
+        wrap.append(h3);
+        host.append(wrap);
+        return () => wrap.remove();
+      },
+      mount(host) {
+        const wrap = w.document.createElement('div');
+        const h3 = w.document.createElement('h3');
+        h3.textContent = 'Groceries full';
         wrap.append(h3);
         host.append(wrap);
         return () => wrap.remove();
@@ -3265,9 +3406,12 @@ def scenario_chips_and_unmatched_text_routing():
           f"My day did not mount day: {r['afterMyDay']}")
     check(r['afterDriving']['dmPosts'] == 0, f"Who's driving hit the DM: {r['afterDriving']}")
     check(r['afterDriving']['restores'] == ['day'], f"previous mount was not restored: {r['afterDriving']}")
-    check(len(r['dinnerPosts']) == 1 and r['dinnerPosts'][0]['body']['body'] == "What's for dinner?",
-          f"Dinner did not post What's for dinner?: {r['dinnerPosts']}")
-    check(len(r['allPosts']) == 2 and r['allPosts'][1]['body']['body'] == 'Did Pip bring cleats home?',
+    check(r['afterDinner']['dmPosts'] == 0 and r['afterDinner']['activeCard'] == 'meal'
+          and 'Dinner summary' in r['afterDinner']['cardText']
+          and r['afterDinner']['placeholder'] == 'Ask about dinner…'
+          and r['afterDinner']['expandLabel'] == 'Show all of Dinner',
+          f"Dinner did not mount instant meal summary with Dinner meta: {r['afterDinner']}")
+    check(len(r['allPosts']) == 1 and r['allPosts'][0]['body']['body'] == 'Did Pip bring cleats home?',
           f"unmatched text did not post to DM: {r['allPosts']}")
     check(r['voiceStarts'] == 0, f"typed ask triggered voice: {r['voiceStarts']}")
 
@@ -3383,7 +3527,7 @@ def scenario_instant_or_recent_card_during_pending_send():
     check(b['voiceStarts'] == 1, f"voice start refused after instant chip during POST: {b}")
 
     c = r['caseC']
-    check(c['posts'] == ['Where is the umbrella?', 'What is for dinner?'],
+    check(c['posts'] == ['Where is the umbrella?', 'Did Pip bring cleats home?'],
           f"recent card during POST blocked subsequent ask: {c}")
     check(c['voiceStarts'] == 1, f"voice start refused after recent card during POST: {c}")
 
@@ -3503,6 +3647,7 @@ def scenario_phone_action_reply_and_replacement():
     check(r['initial']['count'] == 1 and r['initial']['target'] is None, str(r))
     check(r['initial']['href'] == 'https://waze.com/ul?q=Pretend%20Meadow&navigate=yes', str(r))
     check('Directions to Pretend Meadow' in r['initial']['text'] and r['initial']['otherLinkHidden'], str(r))
+    check(r['withCard'] == {'count': 1, 'inCard': True, 'bubble': ''}, str(r))
     check(r['updated'] == 'tel:5550103333' and r['cleared'] == 0, str(r))
 
 
@@ -3848,17 +3993,17 @@ def scenario_summary_clip_sheet_moves_same_node_and_short_card_no_sheet():
     r = _case('summary_clip_sheet_moves_same_node_and_short_card_no_sheet')
     if r is None:
         return
-    check(r['shortCardSheetHidden'] is True, f"short card opened a sheet: {r}")
+    check(r['shortCardSheetHidden'] is True, f"non-summary card opened sheet or clipped: {r}")
     check(r['interactiveResult'] == {'innerClicks': 1, 'sheetHidden': True},
-          f"interactive button inside clipped card failed or opened sheet: {r['interactiveResult']}")
+          f"interactive button inside summary card failed or opened sheet: {r['interactiveResult']}")
     check(r['openedSheet'] == {
-        'sheetHidden': False, 'sameNodeInSheet': True, 'hostEmpty': True, 'sheetTitle': 'Lists',
-    }, f"sheet open did not move same node: {r['openedSheet']}")
-    check(r['closedByX'] == {'sheetHidden': True, 'sameNodeReturned': True, 'sheetEmpty': True},
-          f"sheet close via x did not return same node: {r['closedByX']}")
-    check(r['reopenedForSwipe'] is True and r['closedBySwipe'] == {'sheetHidden': True, 'sameNodeReturned': True},
+        'sheetHidden': False, 'fullInSheet': True, 'summaryRestored': True, 'hostEmpty': True, 'sheetTitle': 'Lists',
+    }, f"sheet open did not swap summary for full mount: {r['openedSheet']}")
+    check(r['closedByX'] == {'sheetHidden': True, 'summaryReturned': True, 'sheetEmpty': True},
+          f"sheet close via x did not restore summary: {r['closedByX']}")
+    check(r['reopenedForSwipe'] is True and r['closedBySwipe'] == {'sheetHidden': True, 'summaryReturned': True},
           f"sheet close via swipe down failed: {r}")
-    check(r['reopenedForBack'] is True and r['closedByBack'] == {'sheetHidden': True, 'sameNodeReturned': True},
+    check(r['reopenedForBack'] is True and r['closedByBack'] == {'sheetHidden': True, 'summaryReturned': True},
           f"sheet close via Back failed: {r}")
 
 
@@ -3963,21 +4108,29 @@ def scenario_clipped_card_keyboard_expand_button_and_focus_return():
     r = _case('clipped_card_keyboard_expand_button_and_focus_return')
     if r is None:
         return
-    check(r['unclippedState'] == {'hasBtn': True, 'tag': 'BUTTON', 'hidden': True},
-          f"expand button should exist and stay hidden when unclipped: {r['unclippedState']}")
-    c = r['clippedState']
-    check(c['hidden'] is False and c['atFade'] is True and c['label'] == 'Show all of Lists'
-          and c['text'] != '' and c['minH'] >= 44 and c['minW'] >= 44,
-          f"clipped expand button metadata/target wrong: {c}")
-    check(r['afterEnter'] == {'sheetOpen': True, 'sameNodeInSheet': True, 'titleFocused': True},
-          f"Enter on expand button did not open sheet: {r['afterEnter']}")
-    check(r['afterEscape'] == {'sheetHidden': True, 'sameNodeReturned': True, 'focusReturned': True},
-          f"Escape did not close sheet and return focus to expand button: {r['afterEscape']}")
-    check(r['afterSpace'] == {'sheetOpen': True, 'sameNodeInSheet': True},
-          f"Space on expand button did not open sheet: {r['afterSpace']}")
-    check(r['afterCloseBtn'] == {'sheetHidden': True, 'sameNodeReturned': True, 'focusReturned': True},
-          f"Close button did not return focus to expand button: {r['afterCloseBtn']}")
-    check(r['tapStillWorks'] is True, "tap-anywhere expansion stopped working")
+    check(r['unclippedState'] == {
+        'hasBtn': True, 'tag': 'BUTTON', 'hidden': True,
+        'hasClipClass': False, 'cssHasClipRule': False, 'jsHasSyncClip': False,
+    }, f"non-summary card or clip removal wrong: {r['unclippedState']}")
+    c = r['summaryBtnState']
+    check(c['hidden'] is False and c['label'] == 'Show all of Lists'
+          and 'Show all' in c['text'] and c['minH'] >= 44 and c['minW'] >= 44,
+          f"summary Show all button metadata/target wrong: {c}")
+    check(r['afterEnter'] == {'sheetOpen': True, 'fullInSheet': True, 'titleFocused': True},
+          f"Enter on Show all did not open full sheet: {r['afterEnter']}")
+    check(r['afterEscape'] == {'sheetHidden': True, 'summaryReturned': True, 'focusReturned': True},
+          f"Escape did not close sheet and return summary + focus: {r['afterEscape']}")
+    check(r['afterSpace'] == {'sheetOpen': True, 'fullInSheet': True},
+          f"Space on Show all did not open full sheet: {r['afterSpace']}")
+    check(r['afterCloseBtn'] == {'sheetHidden': True, 'summaryReturned': True, 'focusReturned': True},
+          f"Close button did not return summary + focus: {r['afterCloseBtn']}")
+    check(r['tapStillWorks'] is True, "tap-anywhere expansion on summary stopped working")
+    check(r['afterMoreEvent'] == {'sheetOpen': True, 'fullInSheet': True},
+          f"pwa-card-show-all did not open full sheet: {r['afterMoreEvent']}")
+    check(r['afterMoreClose'] == {'sheetHidden': True, 'focusReturned': True},
+          f"closing sheet from N more did not return focus: {r['afterMoreClose']}")
+    check(r['unplannedMealBtnHidden'] is True and r['unplannedMealTapIgnored'] is True,
+          f"unplanned meal did not hide Show all or block tap: {r}")
 
 
 def scenario_greeting_why_reachable_in_sheet_even_when_unclipped():

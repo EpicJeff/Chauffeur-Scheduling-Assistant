@@ -29,7 +29,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pwa_pure import pure_source, run_node  # noqa: E402
 
-WANTED = ['pwaCardMatch', 'pwaGreetingCandidates', 'pwaRecentPush', 'pwaCardKey', 'pwaCardFromQuery']
+WANTED = ['pwaCardWeekday', 'pwaCardMatch', 'pwaGreetingCandidates', 'pwaRecentPush', 'pwaCardKey', 'pwaCardFromQuery']
 
 PROBE = r"""
 const NOW = new Date('2026-12-07T15:00:00');
@@ -40,7 +40,10 @@ for (const q of ['My day', 'show me my day please', "What's on today?", 'tomorro
                  "who's driving", "Who's driving tomorrow?", "what's next", 'whats next', 'Chores',
                  'chores to check', 'chores tomorrow', 'the shopping list', 'groceries', 'what needs me',
                  'projects', 'rewards', 'household tasks', 'plan dinner for friday', "what's for dinner",
-                 '', 'move that to 4']) out.match[q] = pwaCardMatch(q);
+                 '', 'move that to 4', 'Schedule for Thursday', 'thursday', "what's on friday",
+                 'drives on monday', 'dinner', 'dinner tomorrow', 'dinner thursday', 'menu',
+                 'chores thursday', 'monday please']) out.match[q] = pwaCardMatch(q, NOW);
+out.wd = ['monday', 'Thursday', 'sunday', 'nope'].map(n => pwaCardWeekday(n, NOW));
 const drive = (h, m, h2, m2, id, title) => ({kind: 'drive', start: at(h, m), end: at(h2, m2), title,
     eventId: id, state: '', allDay: false});
 const event = (h, m, h2, m2, title) => ({kind: 'event', start: at(h, m), end: at(h2, m2), title, state: '',
@@ -120,8 +123,21 @@ def main():
     eq('projects', m['projects'], {'card': 'projects', 'params': {}})
     eq('rewards', m['rewards'], {'card': 'rewards', 'params': {}})
     eq('household tasks', m['household tasks'], {'card': 'tasks', 'params': {}})
-    for q in ['plan dinner for friday', "what's for dinner", '', 'move that to 4']:
+    for q in ['plan dinner for friday', '', 'move that to 4', 'chores thursday']:
         eq(repr(q), m[q], None)
+    # now is Monday 2026-12-07: a weekday is its next date, today counting
+    eq('weekdays', out['wd'], ['2026-12-07', '2026-12-10', '2026-12-13', None])
+    eq('Schedule for Thursday', m['Schedule for Thursday'], day('2026-12-10'))
+    eq('thursday', m['thursday'], day('2026-12-10'))
+    eq('monday please', m['monday please'], day('2026-12-07'))
+    eq("what's on friday", m["what's on friday"], day('2026-12-11'))
+    eq('drives on monday', m['drives on monday'], plan('2026-12-07'))
+    meal = lambda d: {'card': 'meal', 'params': {'date': d}}  # noqa: E731
+    eq("what's for dinner", m["what's for dinner"], meal('today'))
+    eq('dinner', m['dinner'], meal('today'))
+    eq('menu', m['menu'], meal('today'))
+    eq('dinner tomorrow', m['dinner tomorrow'], meal('tomorrow'))
+    eq('dinner thursday', m['dinner thursday'], meal('2026-12-10'))
 
     g = out['g']
     cards = lambda k: [[c['card'], c['params']] for c in g[k]]  # noqa: E731

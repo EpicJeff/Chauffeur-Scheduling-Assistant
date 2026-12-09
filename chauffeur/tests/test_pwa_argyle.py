@@ -215,6 +215,9 @@ function makeFetch(ctx) {
     if (method === 'GET' && call.url === 'api/channels/dm_argyle/messages?limit=20') {
       return res(200, ctx.messages);
     }
+    if (method === 'POST' && call.url === 'api/me/card_proposal') {
+      return res(200, {card:{kind:'proposal',proposal_id:'demo-proposal'}});
+    }
     return res(404, { detail: 'unscripted ' + method + ' ' + call.url });
   };
 }
@@ -422,8 +425,16 @@ const RUN = {
     await w.PwaArgyle.onStream('dm_argyle'); await flush();
     const second = {count:w.document.querySelectorAll('.pwa-phone-action').length,
       href:q(w,'.pwa-phone-action')?.getAttribute('href'),target:q(w,'.pwa-phone-action')?.getAttribute('target')};
+    ctx.messages[1].device_action = {kind:'route',label:'Directions to Meadow',url:'https://maps.example.org/?q=Meadow'};
+    ctx.messages[1].card = {kind:'built_card',header:{title:'Practice'},parts:[{type:'place',data:{
+      place_name:'Meadow',map_url:'api/argyle/route_map?event_id=ev1',address:'12 Pretend Lane'}}]};
+    await w.PwaArgyle.onStream('dm_argyle'); await flush();
+    const withCard = {count:w.document.querySelectorAll('.pwa-phone-action').length,
+      inCard:!!q(w,'.ah-built-card .ah-bc-directions')};
+    q(w,'.ah-bc-map img').dispatchEvent(new w.Event('error'));
+    withCard.fallback = !!q(w,'.ah-bc-map .ah-bc-placeholder');
     typeAndSubmit(w,'Next question'); await flush();
-    return {first,second,cleared:w.document.querySelectorAll('.pwa-phone-action').length,errors:ctx.errors};
+    return {first,second,withCard,cleared:w.document.querySelectorAll('.pwa-phone-action').length,errors:ctx.errors};
   },
   async pull_draws_the_reply_and_card() {
     const { w, ctx } = fresh();
@@ -447,6 +458,31 @@ const RUN = {
     w.PwaArgyle.onStream('dm_someone_else');
     await flush();
     return { thinking, first, second, otherFetches: ctx.calls.slice(beforeOther), errors: ctx.errors };
+  },
+  async non_route_action_keeps_route_card_buttons() {
+    const {w,ctx} = fresh();
+    w.renderCard = card => w.pwaBuiltRouteCardHtml(card,'demo-route');
+    w.pwaBuiltProposalSlot = proposal => {
+      const slot = w.document.createElement('div');
+      slot.className = 'demo-proposal-slot'; slot.textContent = proposal.proposal_id;
+      return slot;
+    };
+    w.PwaArgyle.open({mode:'type'}); await flush();
+    typeAndSubmit(w,'Demo directions'); await flush();
+    const card = {kind:'built_card',header:{title:'Demo practice'},parts:[{type:'place',data:{
+      place_name:'Meadow',directions:{kind:'route',url:'https://maps.example.org/?q=Meadow'}}}],
+      buttons:[{kind:'reply',label:'Ask more',text:'Demo follow-up'},
+        {kind:'propose',label:'Suggest',action_type:'reschedule_event',
+          summary:'Demo change',payload:{event_id:'demo-event',new_start:'2026-12-10T18:00:00'}}]};
+    ctx.messages = [{id:'m3',sender_member_id:'parent'},
+      {id:'m4',sender_member_id:'argyle',body:'Ready.',card,
+        device_action:{kind:'call',label:'Call demo',url:'tel:5550103333'}}];
+    await w.PwaArgyle.onStream('dm_argyle'); await flush();
+    const actions = Array.from(w.document.querySelectorAll('.pwa-phone-action'),n=>n.getAttribute('href'));
+    q(w,'[data-button-kind="propose"]').click(); await flush();
+    const proposal = q(w,'.demo-proposal-slot')?.textContent;
+    q(w,'[data-button-kind="reply"]').click(); await flush();
+    return {actions,proposal,posts:ctx.calls.filter(c=>c.method==='POST'),errors:ctx.errors};
   },
   async closed_overlay_ignores_events() {
     const { w, ctx } = fresh();
@@ -746,7 +782,7 @@ CASES = ['orb_tap_long_press_and_keyboard', 'open_builds_chrome', 'send_posts_to
          'closed_overlay_ignores_events', 'dismissals', 'refusal_shows_detail', 'send_ignores_empty',
          'mic_and_type_controls', 'voice_turn_never_draws_an_old_reply', 'host_labels_are_the_overlays_own',
          'swipe_ignores_a_scrolling_reply', 'dismiss_control_closes_and_returns_focus',
-         'reply_refreshes_today_once', 'phone_action_reply_and_replacement']
+         'reply_refreshes_today_once', 'phone_action_reply_and_replacement', 'non_route_action_keeps_route_card_buttons']
 
 _RESULT = {}
 
@@ -776,7 +812,7 @@ def _run_once():
     harness = os.path.join(SCRATCH, 'harness.js')
     with open(harness, 'w', encoding='utf-8') as f:
         f.write(HARNESS % {'ask': json.dumps(ASK_TEXT), 'reply': json.dumps(REPLY_TEXT),
-                           'device_helper': json.dumps(pure_source('pwa_shell.js', ['pwaDeviceActionHtml']))})
+                           'device_helper': json.dumps(pure_source('pwa_shell.js', ['pwaDeviceActionHtml']) + '\n' + open(os.path.join(STATIC, 'pwa_built_card.js'), encoding='utf-8').read())})
     cases = os.path.join(SCRATCH, 'cases.json')
     with open(cases, 'w', encoding='utf-8') as f:
         json.dump(CASES, f)
@@ -879,7 +915,20 @@ console.log(JSON.stringify({ok:true}));
     check(r['first']['count'] == 1 and r['first']['href'] == 'tel:5550103333', str(r))
     check(r['first']['target'] is None and 'Call <Coach>' in r['first']['label'] and not r['first']['nested'], str(r))
     check(r['second'] == {'count': 1, 'href': 'https://example.org/?a=1&b=2', 'target': '_blank'}, str(r))
+    check(r['withCard'] == {'count': 1, 'inCard': True, 'fallback': True}, str(r))
     check(r['cleared'] == 0, str(r))
+
+
+def scenario_non_route_action_keeps_route_card_buttons():
+    r = _case('non_route_action_keeps_route_card_buttons')
+    if r is None:
+        return
+    check(r['actions'] == ['https://maps.example.org/?q=Meadow', 'tel:5550103333'], str(r))
+    check(r.get('proposal') == 'demo-proposal', str(r))
+    proposals = _posts(r['posts'], 'api/me/card_proposal')
+    check(len(proposals) == 1 and proposals[0]['body']['action_type'] == 'reschedule_event', str(r))
+    messages = _posts(r['posts'], 'api/channels/dm_argyle/messages')
+    check(messages[-1]['body']['body'] == 'Demo follow-up', str(r))
 
 
 def scenario_pull_draws_the_reply_and_card():
@@ -1168,6 +1217,7 @@ SCENARIOS = [
     scenario_send_posts_to_the_dm,
     scenario_pull_draws_the_reply_and_card,
     scenario_phone_action_reply_and_replacement,
+    scenario_non_route_action_keeps_route_card_buttons,
     scenario_closed_overlay_ignores_events,
     scenario_dismissals,
     scenario_refusal_shows_detail,

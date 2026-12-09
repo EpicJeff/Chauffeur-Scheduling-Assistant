@@ -12,6 +12,9 @@ agent_router.process_agent_request the way the Argyle DM does. Each ask is score
   wrong     none of the above: expected facts missing
   error     the model service failed; not counted
 
+Cases may specify a card expectation (kind, catalog id and params subset, or built
+part types). Each such row includes card_ok alongside the resourcefulness outcome.
+
 The model key is read at run time from a file outside the repo (--key-file) and only
 held in memory; it is never written to the temp store or the results. Only demo data
 reaches the model. --stub runs the harness with a model that always gives up, to check
@@ -27,6 +30,7 @@ import shutil
 import sys
 import tempfile
 import time
+from datetime import timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +54,52 @@ def _has(text, fact):
     alts = fact if isinstance(fact, list) else [fact]
     low = text.lower()
     return any(str(a).lower() in low for a in alts)
+
+
+def _date_value(value, today):
+    from services.app_cards import weekday_date, WEEKDAYS
+    if isinstance(value, str):
+        value = value.strip().lower()
+    if value in (None, '', 'today'):
+        return today.isoformat()
+    if value == 'tomorrow':
+        return (today + timedelta(days=1)).isoformat()
+    name = value[8:] if isinstance(value, str) and value.startswith('weekday:') else value
+    if isinstance(name, str) and len(name) == 3:
+        name = next((day for day in WEEKDAYS if day.startswith(name)), name)
+    return weekday_date(name, today) or value
+
+
+def _subset(expected, actual):
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(k in actual and _subset(v, actual[k]) for k, v in expected.items())
+    return expected == actual
+
+
+def card_matches(case, res, today):
+    """Match the expected card independently of resourcefulness outcomes."""
+    expected, actual = case.get('card'), (res or {}).get('card')
+    if not isinstance(expected, dict) or not isinstance(actual, dict):
+        return False
+    if actual.get('kind') != expected.get('kind'):
+        return False
+    if expected['kind'] == 'app_card':
+        if expected.get('card') != actual.get('card'):
+            return False
+        params = dict(actual.get('params') or {})
+        wanted = dict(expected.get('params') or {})
+        if 'date' in wanted:
+            wanted['date'] = _date_value(wanted['date'], today)
+            params['date'] = _date_value(params.get('date'), today)
+        if not _subset(wanted, params):
+            return False
+    elif expected['kind'] == 'built_card':
+        parts = {p.get('type') for p in actual.get('parts', []) if isinstance(p, dict)}
+        if not set(expected.get('parts') or []).issubset(parts):
+            return False
+    else:
+        return False
+    return _subset(case.get('device_action') or {}, (res or {}).get('device_action') or {})
 
 
 def score(case, res, executed):
@@ -81,7 +131,8 @@ def score(case, res, executed):
             return 'composed'  # built-in cards fill themselves on the phone; their facts are not in the reply
         if facts_ok and tappable and not gap:
             return 'composed'
-        if facts_ok and not gap and case.get('facts'):
+        if facts_ok and not gap and (case.get('facts') or (
+                case['want'] == 'card' and message.strip() and not argyle_gaps.CANNOT_RE.search(message))):
             return 'answered'
     if gap or argyle_gaps.CANNOT_RE.search(message):
         return 'gave_up'
@@ -97,7 +148,11 @@ def _stub_model(prompt, tools, system, *, tier='interactive'):
 
 def run(cases, key=None, stub=False, log=print, pace=6, retries=2, wait=125, partial=None):
     from tools import demo_seed, demo_isolation
-    data, _fake = demo_seed.seed()
+    now = demo_seed.demo_morning()
+    data, _fake = demo_seed.seed(now.date())
+    demo_seed.seed_chore_to_verify()
+    # Projects and boards must exist in the same invented store as the asks.
+    demo_seed.seed_board()
     from services import storage, agent_router, argyle_gaps
     for did, phone in PHONES.items():
         storage.update_driver_fields(did, {'phone_number': phone})
@@ -121,8 +176,9 @@ def run(cases, key=None, stub=False, log=print, pace=6, retries=2, wait=125, par
     # the frozen clock's datetime stand-ins crashes natively. Load it first.
     import main  # noqa: F401
     rows = []
-    with demo_isolation.fixed_clock(demo_seed.demo_morning()):
-        for i, case in enumerate(cases):
+    for i, case in enumerate(cases):
+        capture_time = now.replace(hour=case.get('capture_hour', now.hour))
+        with demo_isolation.fixed_clock(capture_time):
             member = members[case['as']]
             started = time.monotonic()
             for attempt in range(retries + 1):
@@ -146,7 +202,12 @@ def run(cases, key=None, stub=False, log=print, pace=6, retries=2, wait=125, par
                        seconds=round(time.monotonic() - started, 1),
                        tools=[sig.split(':', 1)[0] for sig in executed],
                        message=str(res.get('message') or '')[:400],
-                       card=bool(res.get('card')), device_action=res.get('device_action'))
+                       card=bool(res.get('card')), device_action=res.get('device_action'),
+                       reply=dict(body=str(res.get('message') or ''), card=res.get('card'),
+                                  device_action=res.get('device_action')),
+                       capture_time=capture_time.isoformat(), member_id=case['as'])
+            if case.get('card'):
+                row['card_ok'] = card_matches(case, res, now.date())
             rows.append(row)
             if partial:  # a run that dies keeps what it measured
                 Path(partial).write_text(json.dumps(rows, indent=1, default=str), encoding='utf-8')
@@ -159,6 +220,8 @@ def summary(rows):
     tally = {k: sum(1 for r in rows if r['outcome'] == k) for k in OUTCOMES}
     good = tally['solved'] + tally['composed']
     return dict(tally=tally, counted=len(counted), good=good,
+                card_ok=sum(r.get('card_ok') is True for r in rows),
+                card_expected=sum('card_ok' in r for r in rows),
                 good_pct=round(100 * good / len(counted)) if counted else 0)
 
 
@@ -166,10 +229,11 @@ def markdown(rows, totals, label):
     out = [f'# Argyle resourcefulness eval: {label}', '',
            f"{totals['good']} of {totals['counted']} handled ({totals['good_pct']}%). "
            + ', '.join(f'{k} {v}' for k, v in totals['tally'].items()), '',
-           '| ask | want | outcome | tools | reply |', '|---|---|---|---|---|']
+           f"Cards matched: {totals['card_ok']}/{totals['card_expected']}.", '',
+           '| ask | want | outcome | card_ok | tools | reply |', '|---|---|---|---|---|---|']
     for r in rows:
         reply = r['message'].replace('|', '/').replace('\n', ' ')[:160]
-        out.append(f"| {r['ask']} | {r['want']} | {r['outcome']} | {', '.join(r['tools']) or '-'} | {reply} |")
+        out.append(f"| {r['ask']} | {r['want']} | {r['outcome']} | {str(r['card_ok']).lower() if 'card_ok' in r else '-'} | {', '.join(r['tools']) or '-'} | {reply} |")
     return '\n'.join(out) + '\n'
 
 

@@ -26,6 +26,18 @@ Parts (`type` picks the shape; every string is plain text, no HTML, no links):
   image   {'source': avatar|moment|board, 'id'}
   note    {'text'}
 
+Rich parts (docs/design/argyle-cards-fit.md) name a real record; the model
+never writes their look. The server fills `data` from the record for the
+viewer (`resolve_rich`), and the phone draws it with one fixed design:
+  event   {'id', 'leg_id'?}        title, time, place, who
+  place   {'event_id', 'leg_id'?}  place name, address, route map, drive time, leave by
+  dish    {'id'}                   photo, name, hands-on time, sides, recipe
+  person  {'id'}                   a family member: name, avatar
+  board   {'id'}                   title, cover, top picks
+`data` from the model is refused. A record the viewer cannot see, or one
+that no longer exists, resolves to `data: None` and the phone leaves the part
+out.
+
 Buttons (`kind` picks the shape, `label` on every one):
   open_card    {'card', 'params'}  a catalog card, checked by app_cards.validate
   open_screen  {'screen'}          one of SCREENS
@@ -96,6 +108,12 @@ def message_for_viewer(message, viewer):
     if (message and (message.get('card') or {}).get('kind') == 'built_card'
             and not _is_admin_member(viewer)):
         return {**message, 'card': None}
+    if ((message or {}).get('card') or {}).get('kind') == 'built_card' and any(
+            p.get('type') in RICH_PARTS for p in message['card'].get('parts') or []):
+        # A stored reply may be read by a different adult, or after its record
+        # becomes private. Never forward the original viewer's hydrated data.
+        from services import rich_parts  # noqa: F401 - installs the record resolvers
+        message = {**message, 'card': resolve_rich(message['card'], viewer)}
     card = (message or {}).get('card') or {}
     if card.get('kind') in ('app_card', 'built_card') and 'offer' in card:
         from services import storage
@@ -110,7 +128,16 @@ SCREENS = ('myday', 'drives', 'chores', 'messages', 'family', 'projects',
            'map', 'library', 'more')
 REF_KINDS = ('chore', 'task', 'list_item')
 IMAGE_SOURCES = ('avatar', 'moment', 'board')
-PART_TYPES = ('facts', 'list', 'number', 'times', 'people', 'image', 'note')
+PART_TYPES = ('facts', 'list', 'number', 'times', 'people', 'image', 'note',
+              'event', 'place', 'dish', 'person', 'board')
+# Rich part -> (its id field, optional fields). See the module docstring.
+RICH_PARTS = {'event': ('id', ('leg_id',)), 'place': ('event_id', ('leg_id',)),
+              'dish': ('id', ()), 'person': ('id', ()), 'board': ('id', ())}
+
+# Rich part -> resolver(part, viewer) -> data dict or None. Filled in by the
+# services that own each record (plan Task 2); a type with no resolver
+# resolves to None.
+RICH_RESOLVERS = {}
 BUTTON_KINDS = ('open_card', 'open_screen', 'reply', 'propose')
 
 LIMITS = {'label': 40, 'title': 80, 'line': 160, 'value': 80, 'text': 160,
@@ -291,6 +318,16 @@ def _part(raw, ctx):
         _only(raw, ('type', 'members'), 'a people part')
         members = [_member(m, ctx) for m in _list(raw.get('members'), 'people', MAX_ROWS, 1)]
         return {'type': 'people', 'members': members}
+    if kind in RICH_PARTS:
+        key, optional = RICH_PARTS[kind]
+        _only(raw, ('type', key) + optional, f'a {kind} part')
+        what = f"a {kind} part's {key}"
+        part = {'type': kind, key: _member(raw.get(key), ctx, what) if kind == 'person'
+                else _id(raw.get(key), what)}
+        for name in optional:
+            if raw.get(name) not in (None, ''):
+                part[name] = _id(raw[name], f"a {kind} part's {name}")
+        return part
     if kind == 'image':
         _only(raw, ('type', 'source', 'id'), 'an image part')
         if raw.get('source') not in IMAGE_SOURCES:
@@ -479,6 +516,25 @@ def resolve(card, results, now=None):
     return out
 
 
+def resolve_rich(card, viewer):
+    """A copy of a validated card with every rich part's `data` filled for
+    `viewer` by RICH_RESOLVERS. A resolver that raises or returns a non-dict
+    gives `data: None`. Other parts are unchanged."""
+    out = json.loads(json.dumps(card))
+    for part in out.get('parts') or []:
+        if part.get('type') not in RICH_PARTS:
+            continue
+        resolver = RICH_RESOLVERS.get(part['type'])
+        data = None
+        if resolver is not None:
+            try:
+                data = resolver({k: v for k, v in part.items() if k != 'data'}, viewer)
+            except Exception:  # noqa: BLE001 - a missing record never breaks the card
+                data = None
+        part['data'] = data if isinstance(data, dict) else None
+    return out
+
+
 def tool_description():
     """The parts and buttons, for the compose_card tool's description."""
     return (
@@ -490,6 +546,10 @@ def tool_description():
         '{type: "number", value,caption?,bind?}, {type: "times", rows:[{time,title}]}, '
         '{type: "people", members:[member id]}, '
         '{type: "image", source:' + '|'.join(IMAGE_SOURCES) + ',id}, {type: "note", text}. '
+        'Rich parts name a real record and draw it well (photo, map, times) with no other fields: '
+        '{type: "event", id, leg_id?}, {type: "place", event_id, leg_id?} (route map and leave by), '
+        '{type: "dish", id}, {type: "person", id}, {type: "board", id}. '
+        'Prefer a rich part whenever the answer is about one event, place, dish, person or board. '
         f'At most {MAX_PARTS} parts, {MAX_ROWS} rows, {MAX_ITEMS} items. '
         'Buttons (at most ' + str(MAX_BUTTONS) + '): {kind: "open_card", label,card,params}, '
         '{kind: "open_screen", label,screen:' + '|'.join(SCREENS) + '}, '

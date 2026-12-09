@@ -86,19 +86,32 @@ function pwaLeaveStrips(sched = {}, dateStr, opts = {}) {
                 let departure = null;
                 const finish = () => {
                     if (!departure || pwaPlanDay(departure.start) !== dateStr) return;
-                    const {start, end, eventId, subject, origin, destination} = departure;
+                    const {start, end, eventId, subject, origin, destination, legIds} = departure;
+                    const legId = legIds[legIds.length - 1];
+                    const state = (sched.completed_drives || []).includes(legId) ? 'completed'
+                        : legIds.some(id => (sched.in_progress_drives || []).includes(id)) ? 'active' : 'upcoming';
                     const who = first(driver.name) || 'a driver';
-                    strips.push({start, end, driverId, eventId, color:driver.color_code || null,
+                    strips.push({start, end, driverId, eventId, origin, destination, legId, state, color:driver.color_code || null,
                         label:`🚗 Leave ${pwaClock(start, opts)} · ${who} ${origin === 'event' && destination === 'home' ? 'heads home' : 'drives ' + subject}`});
                 };
-                for (const leg of edge?.legs || []) {
+                for (const [index, leg] of (edge?.legs || []).entries()) {
                     if (!leg.depart) continue;
                     const start = new Date(leg.depart).getTime(), mins = Number(leg.mins);
                     if (!Number.isFinite(start) || !Number.isFinite(mins) || mins < 0) continue;
+                    // Match the timeline's existing status ids; waypoint segments
+                    // share one departure, completed when its final segment arrives.
+                    const legId = mapName === 'initial_edges'
+                        ? `init_${fromEventId}${edge.pickup_waypoint ? '_' + (index + 1) : ''}`
+                        : mapName === 'final_edges'
+                            ? `final_${fromEventId}${edge.dropoff_waypoint && index === 0 ? '_1' : ''}`
+                            : edge.home_waypoint || edge.pickup_waypoint
+                                ? `route_${fromEventId}_${index + 1}`
+                                : `route_${fromEventId}_${edge.to_event}`;
                     if (['pickup', 'dropoff'].includes(leg.from)) {
                         if (departure) {
                             departure.end = start + mins * 60000;
                             departure.destination = leg.to;
+                            departure.legIds.push(legId);
                         }
                         continue;
                     }
@@ -113,7 +126,7 @@ function pwaLeaveStrips(sched = {}, dateStr, opts = {}) {
                     const names = passengers.filter(p => (p.calendar_ids || []).some(id => (event.calendar_ids || []).includes(id)))
                         .map(p => first(p.name)).filter(Boolean);
                     const subject = names.length ? names.join(' and ') : event.title || 'a drive';
-                    departure = {start, end:start + mins * 60000, eventId, subject, origin:leg.from, destination:leg.to};
+                    departure = {start, end:start + mins * 60000, eventId, subject, origin:leg.from, destination:leg.to, legIds:[legId]};
                 }
                 finish();
             }

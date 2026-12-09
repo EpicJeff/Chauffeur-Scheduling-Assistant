@@ -5245,6 +5245,10 @@
                 if (!msgKey) return;
                 const entry = expandedBuiltMessageCards.get(expandedBuiltCardMapKey(ch, msgKey));
                 if (entry && entry.node) {
+                    if (compact.dataset.builtRouteCard && entry.node.dataset.builtRouteSnapshot !== compact.dataset.builtRouteCard) {
+                        expandedBuiltMessageCards.delete(expandedBuiltCardMapKey(ch, msgKey));
+                        return;
+                    }
                     const liveMsg = msgByKey.get(msgKey);
                     if (liveMsg && liveMsg.card && liveMsg.card.offer && typeof pwaCardOfferRenderInto === 'function') {
                         let offerSlot = entry.node.querySelector('[data-offer-slot="1"]');
@@ -5312,12 +5316,14 @@
                 const bubble = m.body
                     ? `<div class="px-3.5 py-2 rounded-2xl ${mine ? 'bg-blue-600 text-white rounded-br-sm' : 'bg-gray-800 text-gray-100 rounded-bl-sm'} text-[15px] leading-snug break-words whitespace-pre-wrap">${linkifyText(m.body)}</div>`
                     : '';
+                const routeCard = builtMessageCardAllowed() && typeof pwaBuiltRouteCard === 'function'
+                    ? pwaBuiltRouteCard(m.card, m.device_action) : null;
                 const msgKey = builtMessageCardKey(m, activeChannelId);
                 return `${divider}<div id="msg-${m.id}"${msgKey ? ` data-msg-key="${mfEscape(msgKey)}"` : ''} class="max-w-[80%] ${mine ? 'self-end' : 'self-start'}">
                     ${!mine ? `<div class="pwa-who text-xs font-bold mb-0.5" style="color:${sender.color_code || '#9ca3af'}">${mfEscape(sender.name || '?')}</div>` : ''}
                     ${att}${bubble}
-                    ${m.card ? renderCard(m.card, msgKey) : ''}
-                    ${typeof pwaDeviceActionHtml === 'function' ? pwaDeviceActionHtml(m.device_action) : ''}
+                    ${m.card ? renderCard(routeCard || m.card, msgKey) : ''}
+                    ${!routeCard && typeof pwaDeviceActionHtml === 'function' ? pwaDeviceActionHtml(m.device_action) : ''}
                     <div class="flex items-center gap-1.5 mt-0.5 ${mine ? 'justify-end' : ''}">
                         ${renderReactions(m)}
                         <button onclick="toggleQuickReact('${m.id}')" type="button"
@@ -5350,6 +5356,15 @@
                 </div>`;
             }).join('') || '<div class="text-center text-gray-500 text-sm mt-4">No messages yet — say hi!</div>';
             restoreExpandedBuiltMessageCards(wrap, msgs);
+            wrap.querySelectorAll('[data-built-route-card]').forEach(slot => {
+                // Use the normal inline builder, retaining its buttons and
+                // proposal outcomes across thread refreshes.
+                const button = document.createElement('button');
+                button.dataset.builtCard = slot.dataset.builtRouteCard;
+                button.dataset.builtRouteInline = '1';
+                slot.append(button);
+                showBuiltMessageCard(button);
+            });
             // Re-attach uploads in flight: this render just replaced the list
             // wholesale, and an SSE tick mid-upload would otherwise make the
             // clip you are watching upload vanish from the thread.
@@ -5919,6 +5934,7 @@
             }
             if (card.kind === 'built_card') {
                 if (!builtMessageCardAllowed()) return '';
+                if (typeof pwaBuiltRouteCard === 'function' && pwaBuiltRouteCard(card)) return pwaBuiltRouteCardHtml(card, msgKey);
                 const title = (card.header && card.header.title) || 'Card';
                 const data = mfEscape(JSON.stringify(card));
                 const keyAttr = msgKey ? ` data-built-card-key="${mfEscape(msgKey)}"` : '';
@@ -5992,7 +6008,7 @@
                     const id = msgEl.id.slice(4);
                     return (id && id !== 'undefined' && id !== 'null') ? id : '';
                 })();
-            if (window.PwaHome?.isEnabled()) {
+            if (!button.dataset.builtRouteInline && window.PwaHome?.isEnabled()) {
                 window.PwaHome.showBuiltCard(card, { messageId: msgKey || null, channelId: personalArgyleThreadId() });
                 return;
             }
@@ -6001,6 +6017,7 @@
                 ? String(activeChannelId) : '';
             const host = document.createElement('div');
             host.className = 'mt-1';
+            if (button.dataset.builtRouteInline) host.dataset.builtRouteSnapshot = button.dataset.builtCard;
             if (msgKey) host.dataset.builtCardExpanded = msgKey;
             if (card.offer && typeof pwaCardOfferSlotEl === 'function') {
                 const offerSlot = pwaCardOfferSlotEl(card.offer, msgKey, {});

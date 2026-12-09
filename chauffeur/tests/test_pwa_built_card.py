@@ -326,6 +326,187 @@ function fresh(opts = {}) {
 }
 
 const RUN = {
+  async rich_parts_and_route_messages() {
+    const assert = require('assert/strict');
+    const {w, ctx} = fresh({realRenderCard:true});
+    const route = {kind:'route', label:'Directions to Meadow', url:'https://maps.example.org/?q=Meadow&go=1'};
+    const parts = [
+      {type:'event',data:{title:'Cloud practice',start:'2026-12-10T17:00:00',all_day:false,
+        place_name:'Meadow',who:[{member_id:'avery',name:'Avery'}],driver:{member_id:'jordan',name:'Jordan'}}},
+      {type:'place',data:{place_name:'Meadow',address:'12 Pretend Lane',map_url:'api/argyle/route_map?event_id=ev1',
+        drive_mins:12,leave_label:'4:38 PM',directions:route}},
+      {type:'dish',data:{name:'Moon noodles',image_url:'https://example.org/dinner.jpg',hands_on_mins:15,
+        sides:['Peas','Carrots'],recipe_url:'https://example.org/recipe'}},
+      {type:'person',data:{name:'Avery',avatar_url:'https://example.org/avatar.jpg',color:'#287a72'}},
+      {type:'board',data:{title:'Weekend ideas',cover_url:'https://example.org/cover.jpg',count:8,
+        picks:[1,2,3,4].map(n=>({title:'Idea '+n,image_url:'https://example.org/'+n+'.jpg'}))}},
+    ];
+    const card = sampleCard({parts,buttons:[],sources:[]});
+    const node = w.pwaBuiltCardEl(card); w.document.body.append(node);
+    assert.deepEqual(Array.from(node.querySelectorAll('[data-part-type]'),n=>n.dataset.partType),
+      ['event','place','dish','person','board']);
+    assert.match(node.textContent,/Thursday/); assert.match(node.textContent,/5:00 PM/);
+    assert.match(node.textContent,/Driver: Jordan/); assert.match(node.textContent,/Avery/);
+    assert.match(node.textContent,/12 min drive \u00b7 Leave 4:38 PM/);
+    assert.match(node.textContent,/15 min hands-on/); assert.match(node.textContent,/With Peas, Carrots/);
+    assert.match(node.textContent,/8 ideas/); assert.equal(node.querySelectorAll('.ah-bc-pick').length,3);
+    assert.equal(node.querySelector('.ah-bc-directions').getAttribute('href'),route.url);
+    assert.equal(node.querySelectorAll('.is-primary').length,1);
+    assert.equal(node.querySelector('.ah-bc-recipe').getAttribute('href'),'https://example.org/recipe');
+    assert.equal(w.pwaBuiltRouteCard(card,{kind:'call',label:'Call',url:'tel:5550103333'}),null);
+    assert.equal(w.pwaBuiltRouteCard(card,{kind:'route',label:'Directions',url:'https://'}),null);
+    const map = node.querySelector('.ah-bc-map img');
+    assert.match(map.getAttribute('src'),/^ingress\/api\/argyle\/route_map\?event_id=ev1/);
+    map.dispatchEvent(new w.Event('load'));
+    assert.equal(node.querySelectorAll('.ah-bc-map img').length,1);
+    // A no-body 204 is an image decode failure in the browser, just like a network error.
+    for (const mode of ['204','network-error']) {
+      const n = w.pwaBuiltCardEl(card); const img = n.querySelector('.ah-bc-map img');
+      img.dispatchEvent(new w.Event('error'));
+      assert.equal(n.querySelectorAll('.ah-bc-map img').length,0,mode);
+      assert.ok(n.querySelector('.ah-bc-map .ah-bc-placeholder'),mode);
+      assert.equal(n.querySelector('.ah-bc-directions').textContent,'Directions');
+    }
+    for (const type of ['event','place','dish','person','board']) {
+      const n = w.pwaBuiltCardEl(sampleCard({parts:[{type,data:null}],buttons:[]}));
+      assert.equal(n.querySelectorAll('[data-part-type]').length,0,type);
+    }
+    const evil = '<img src=x onerror="window.__xss=1">';
+    const unsafe = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[
+      {type:'dish',data:{name:evil,image_url:'javascript:bad()',recipe_url:'data:text/html,bad'}},
+      {type:'person',data:{name:evil,avatar_url:'java\nscript:bad()',color:'red; background:url(x)'}},
+      {type:'board',data:{title:evil,cover_url:'file:///secret',picks:[]}},
+      {type:'place',data:{place_name:evil,map_url:'//evil.org/track',directions:{...route,url:'javascript:bad()'}}},
+    ]}));
+    assert.equal(unsafe.querySelectorAll('img,a').length,0);
+    assert.ok(unsafe.textContent.includes(evil)); assert.equal(unsafe.querySelectorAll('[onerror]').length,0);
+    const allDay = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[{type:'event',data:{title:'Fair',start:'2026-12-10',all_day:true}}]}));
+    assert.match(allDay.textContent,/Thursday \u00b7 All day/);
+    const dish = w.pwaBuiltCardEl(sampleCard({header:{title:'Dinner'},parts:[parts[2]],buttons:[]}));
+    assert.ok(dish.firstElementChild.matches('.ah-bc-media'));
+    assert.equal(dish.querySelectorAll('h2,h3').length,1);
+    assert.equal(dish.querySelector('.ah-bc-title').textContent,'Moon noodles');
+    const place = w.pwaBuiltCardEl(sampleCard({header:{title:'Practice'},parts:[parts[1]],buttons:[]}));
+    assert.equal(place.querySelectorAll('h2,h3').length,1,'Go-there has one headline');
+    const placeName = place.querySelector('p.ah-bc-rich-place');
+    assert.equal(placeName?.textContent,'Meadow');
+    assert.equal(placeName.nextElementSibling.textContent,'12 Pretend Lane');
+    const samePlace = w.pwaBuiltCardEl(sampleCard({header:{title:'  mEaDoW '},parts:[parts[1]],buttons:[]}));
+    assert.equal(samePlace.querySelectorAll('.ah-bc-rich-place').length,0,'same place name is not repeated');
+    const untitledPlace = w.pwaBuiltCardEl(sampleCard({header:{},parts:[parts[1]],buttons:[]}));
+    assert.equal(untitledPlace.querySelector('h3.ah-bc-rich-title')?.textContent,'Meadow');
+    dish.querySelector('.ah-bc-media img').dispatchEvent(new w.Event('error'));
+    assert.ok(dish.querySelector('.ah-bc-placeholder.is-dish'));
+    assert.equal(node.querySelector('.ah-bc-rich-avatar').style.getPropertyValue('--bc-person-color'),'#287a72');
+    const folded = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[{type:'list',items:[1,2,3,4,5,6].map(n=>({text:'Task '+n}))}]}));
+    assert.equal(folded.querySelectorAll('.ah-bc-list > .ah-bc-list-row').length,4);
+    assert.equal(folded.querySelector('summary').textContent,'2 more');
+    assert.equal(folded.querySelectorAll('details .ah-bc-list-row').length,2);
+    const longSides = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[{type:'dish',data:{
+      name:'Dinner',sides:['One','Two','Three','Four','Five','Six']}}]}));
+    assert.equal(longSides.querySelector('summary').textContent,'2 more');
+    assert.equal(longSides.querySelector('details p').textContent,'Five, Six');
+    // Real Messages rendering must mount the rich card without a second device bubble.
+    const placeCard = sampleCard({header:{title:'Practice'},parts:[{...parts[1],data:{...parts[1].data,directions:null}}],
+      buttons:sampleCard().buttons.filter(b => b.kind === 'propose')});
+    w.renderThread([{id:'route1',sender_member_id:'argyle',body:'Go there.',card:placeCard,device_action:route}]);
+    const thread = w.document.getElementById('thread-messages');
+    assert.ok(thread.querySelector('.ah-bc-place'));
+    assert.equal(thread.querySelectorAll('.pwa-phone-action').length,1);
+    assert.ok(thread.querySelector('.ah-built-card .ah-bc-directions'));
+    thread.querySelector('.ah-bc-map img').dispatchEvent(new w.Event('error'));
+    assert.ok(thread.querySelector('.ah-bc-map .ah-bc-placeholder'));
+    thread.querySelector('[data-button-kind="propose"]').click(); await flush();
+    assert.ok(thread.querySelector('.ah-built-proposal-slot'));
+    const routeNode = thread.querySelector('.ah-built-card');
+    w.renderThread([{id:'route1',sender_member_id:'argyle',body:'Go there.',card:placeCard,device_action:route}]);
+    assert.equal(thread.querySelector('.ah-built-card'),routeNode);
+    assert.ok(thread.querySelector('.ah-built-proposal-slot'));
+    placeCard.parts[0].data.address = '14 Pretend Lane';
+    w.renderThread([{id:'route1',sender_member_id:'argyle',body:'Go there.',card:placeCard,device_action:route}]);
+    assert.notEqual(thread.querySelector('.ah-built-card'),routeNode);
+    assert.match(thread.textContent,/14 Pretend Lane/);
+    w.renderThread([{id:'route2',sender_member_id:'argyle',body:'Go there.',device_action:route}]);
+    assert.equal(thread.querySelectorAll('.pwa-phone-action').length,1);
+    assert.equal(thread.querySelectorAll('.ah-built-card').length,0);
+    w.renderThread([{id:'route3',sender_member_id:'argyle',body:'Go there.',
+      card:sampleCard({parts:[{type:'place',data:null}],buttons:[]}),device_action:route}]);
+    assert.equal(thread.querySelectorAll('.pwa-phone-action').length,1);
+    assert.equal(thread.querySelectorAll('.ah-bc-place').length,0);
+    assert.deepEqual(ctx.errors,[]);
+    return {ok:true};
+  },
+  async rich_image_urls_and_avatar_data() {
+    const assert = require('assert/strict');
+    const {w, ctx} = fresh();
+    const dataAvatar = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=';
+    const calls = [];
+    const options = {apiBase:'panel/ingress/', authUrl:u=>{calls.push(u); return u+'?demo_auth=1';},
+      members:[{id:'demo-face',name:'Demo face',image:dataAvatar},{id:'demo-photo',name:'Demo photo',image:'api/members/demo-photo/image'}]};
+    const node = w.pwaBuiltCardEl(sampleCard({header:{title:'Demo'},buttons:[],parts:[
+      {type:'board',data:{title:'Ideas',cover_url:'api/projects/demo/cover',picks:[
+        {title:'Pick',image_url:'api/projects/demo/pick'},
+        {title:'Web pick',image_url:'https://example.org/pick.jpg'}]}},
+      {type:'person',data:{name:'Demo face',avatar_url:dataAvatar}},
+      {type:'person',data:{name:'Demo photo',avatar_url:'api/members/demo-photo/image'}},
+      {type:'event',data:{title:'Demo event',who:[{member_id:'demo-face',name:'Demo face'},
+        {member_id:'demo-photo',name:'Demo photo'}]}},
+      {type:'place',data:{place_name:'Meadow',directions:{kind:'route',url:dataAvatar}}},
+      {type:'dish',data:{name:'Dinner',image_url:dataAvatar,recipe_url:dataAvatar}},
+    ]}),options);
+    assert.equal(node.querySelector('.ah-bc-media img').getAttribute('src'),'panel/ingress/api/projects/demo/cover?demo_auth=1');
+    assert.deepEqual(Array.from(node.querySelectorAll('.ah-bc-pick'),n=>n.getAttribute('src')),
+      ['panel/ingress/api/projects/demo/pick?demo_auth=1','https://example.org/pick.jpg']);
+    assert.deepEqual(Array.from(node.querySelectorAll('.ah-bc-person-img'),n=>n.getAttribute('src')),
+      [dataAvatar,'panel/ingress/api/members/demo-photo/image?demo_auth=1',
+       dataAvatar,'panel/ingress/api/members/demo-photo/image?demo_auth=1']);
+    assert.equal(calls.length,4,'only relative API images receive prefix/auth');
+    const legacy = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[
+      {type:'people',members:['demo-face','demo-photo']},
+      {type:'image',source:'avatar',id:'demo-face'},
+      {type:'image',source:'avatar',id:'demo-photo'},
+    ]}),options);
+    assert.deepEqual(Array.from(legacy.querySelectorAll('img'),n=>n.getAttribute('src')),
+      [dataAvatar,'panel/ingress/api/members/demo-photo/image?demo_auth=1',
+       dataAvatar,'panel/ingress/api/members/demo-photo/image?demo_auth=1']);
+    assert.equal(calls.length,6);
+    for (const img of legacy.querySelectorAll('img')) img.dispatchEvent(new w.Event('error'));
+    assert.equal(legacy.querySelectorAll('img').length,0,'broken legacy avatars fall back');
+    assert.deepEqual(Array.from(legacy.querySelectorAll('.ah-bc-person-av, .ah-bc-image-av'),n=>n.textContent),
+      ['D','D','D','D']);
+    assert.equal(node.querySelectorAll('a, .ah-bc-dish img').length,0,'SVG data URLs stay avatar-only');
+    for (const format of ['png','jpeg','gif','webp']) {
+      const photo = 'data:image/' + format + ';base64,AA==';
+      const dinner = w.pwaBuiltCardEl(sampleCard({header:{title:'Dinner'},buttons:[],parts:[
+        {type:'dish',data:{name:'Dinner',image_url:photo,recipe_url:photo}}
+      ]}),options);
+      const lead = dinner.firstElementChild;
+      assert.ok(lead.matches('.ah-bc-media'),'dish photo leads the card');
+      const img = lead.querySelector('img');
+      assert.equal(img && img.getAttribute('src'),photo);
+      img.dispatchEvent(new w.Event('load'));
+      assert.equal(img.hidden,false);
+      assert.equal(lead.querySelector('.ah-bc-placeholder'),null);
+      assert.equal(dinner.querySelectorAll('a[href^="data:"]').length,0,'data URLs never become links');
+    }
+    for (const url of ['data:text/html,bad','data:image/bmp;base64,AA==',dataAvatar]) {
+      const rejectedDish = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[
+        {type:'dish',data:{name:'Dinner',image_url:url,recipe_url:url}}
+      ]}),options);
+      assert.equal(rejectedDish.querySelectorAll('img, a').length,0,url);
+    }
+    assert.equal(calls.length,6,'dish data URLs bypass API prefix/auth');
+    for (const url of ['data:text/html,bad','data:image/bmp;base64,AA==','javascript:bad()']) {
+      const rejected = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[{type:'person',data:{name:'Demo',avatar_url:url}}]}));
+      assert.equal(rejected.querySelectorAll('img').length,0,url);
+      const rejectedLegacy = w.pwaBuiltCardEl(sampleCard({buttons:[],parts:[
+        {type:'people',members:['pip']},{type:'image',source:'avatar',id:'pip'}
+      ]}),{members:[{id:'pip',name:'Pip',image:url}]});
+      assert.equal(rejectedLegacy.querySelectorAll('img').length,0,url);
+    }
+    assert.deepEqual(ctx.errors,[]);
+    return {ok:true};
+  },
   async every_part_renders() {
     const { w, ctx } = fresh();
     const el = w.pwaBuiltCardEl(sampleCard());
@@ -1093,6 +1274,8 @@ def run_cases(names):
 def main():
     try:
         names = [
+            'rich_parts_and_route_messages',
+            'rich_image_urls_and_avatar_data',
             'every_part_renders',
             'xss_strings_stay_text_no_img',
             'tick_box_ref_only_and_existing_paths',
@@ -1106,6 +1289,10 @@ def main():
             'standalone_proposal_act_approve_dismiss_error_and_detached',
         ]
         res = run_cases(names)
+        assert res['rich_parts_and_route_messages'] == {'ok': True}, res['rich_parts_and_route_messages']
+        print('  ok    rich_parts_and_route_messages')
+        assert res['rich_image_urls_and_avatar_data'] == {'ok': True}, res['rich_image_urls_and_avatar_data']
+        print('  ok    rich_image_urls_and_avatar_data')
 
         def run_check(label, fn):
             fn()

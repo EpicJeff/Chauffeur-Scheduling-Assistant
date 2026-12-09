@@ -24,12 +24,160 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_rich_parts_seed_and_art_under_isolation(self):
+        sys.path.insert(0, str(ROOT))
+        from tools.demo_isolation import IsolationGuard
+        with tempfile.TemporaryDirectory(prefix='chauffeur_demo_rich_') as scratch:
+            data, stage = Path(scratch) / 'data', Path(scratch) / 'stage'
+            data.mkdir()
+            stage.mkdir()
+            guard = IsolationGuard(data, stage)
+            sys.addaudithook(guard.audit)
+            try:
+                with patch.object(sys, 'dont_write_bytecode', True):
+                    from tools.demo_seed import argyle_rich_parts_demo
+                    samples = argyle_rich_parts_demo()
+                    from tools.demo_rich_art import rich_part_art
+                    for name in ('map.svg', 'dish.svg', 'board.svg', 'avatar.svg'):
+                        self.assertTrue(rich_part_art(name).startswith('<svg '))
+                    self.assertEqual(len(samples), 7)
+                    self.assertFalse(guard.blocked)
+            finally:
+                guard.active = False
+
+    def test_rich_part_stills_use_fake_records_and_local_assets(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        from tools.demo_rich_art import rich_part_art
+        samples = demo_seed.argyle_rich_parts_demo()
+        self.assertTrue(demo_seed.visible_strings(samples) <= demo_seed.INVENTED_TEXT)
+        self.assertEqual(set(samples), set(demo.RICH_PART_SHOTS))
+        self.assertEqual(samples['argyle-rich-map-204']['map_status'], 204)
+        self.assertNotEqual(samples['argyle-rich-map']['card']['parts'][0]['data']['map_url'],
+                            samples['argyle-rich-map-204']['card']['parts'][0]['data']['map_url'])
+        self.assertIsNone(samples['argyle-rich-dish-empty']['card']['parts'][0]['data']['image_url'])
+        data = dict(capture_time=demo_seed.demo_morning().isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock(),
+                    argyle_home_meal=demo_seed.household()['argyle_home_meal'], argyle_rich_parts=samples)
+        desktop, base_page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+        pages = {name: Mock() for name in samples}
+        base_page.context = context
+        for rich_page in pages.values():
+            rich_page.context = context
+        context.new_page.side_effect = [base_page, *pages.values()]
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served.browser.return_value = nullcontext(desktop)
+        with patch.object(demo, '_wait_surface'), patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), list(samples))
+        self.assertEqual([call.args[1] for call in save.call_args_list], list(samples))
+        self.assertEqual(context.new_page.call_count, 1 + len(samples))
+        self.assertEqual(context.route.call_count, 1, 'shared phone restriction installed once')
+        self.assertEqual(context.route_web_socket.call_count, 1)
+        self.assertEqual([call.args[0] for call in save.call_args_list], list(pages.values()))
+        for name in samples:
+            self.assertIn(name, demo.ALL_SHOTS)
+            self.assertIn(name, demo.SURFACE_LABELS)
+            pages[name].close.assert_called_once_with()
+            map_handlers = [call.args[1] for call in pages[name].route.call_args_list
+                            if call.args[0] == '**/api/argyle/route_map?*']
+            self.assertEqual(len(map_handlers), 1)
+            request = Mock()
+            map_handlers[0](request)
+            if samples[name].get('map_status') == 204:
+                request.fulfill.assert_called_once_with(status=204, body='')
+            else:
+                request.fulfill.assert_called_once_with(
+                    body=rich_part_art('map.svg'), content_type='image/svg+xml')
+        asset_handler = next(call.args[1] for call in pages['argyle-rich-dish'].route.call_args_list
+                             if call.args[0] == 'https://demo.invalid/rich/*')
+        for name in ('dish.svg', 'board.svg', 'avatar.svg'):
+            route = Mock()
+            route.request.url = 'https://demo.invalid/rich/' + name
+            asset_handler(route)
+            route.fulfill.assert_called_once_with(
+                body=rich_part_art(name), content_type='image/svg+xml')
+        unknown = Mock()
+        unknown.request.url = 'https://demo.invalid/rich/unknown.svg'
+        asset_handler(unknown)
+        unknown.abort.assert_called_once_with()
+        unknown.fulfill.assert_not_called()
+        # A failed still must release its page and all page-owned handlers too.
+        failed_page = Mock()
+        context.new_page.side_effect = [Mock(), failed_page]
+        with patch.object(demo, '_wait_surface'), \
+             patch.object(demo, '_save_still', side_effect=RuntimeError('demo capture failed')):
+            with self.assertRaisesRegex(RuntimeError, 'demo capture failed'):
+                demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['argyle-rich-map'])
+        failed_page.close.assert_called_once_with()
+
+    def test_phone_action_demo_uses_live_route_card_path(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        sample = demo_seed.argyle_phone_action_demo()
+        self.assertTrue(demo_seed.visible_strings(sample) <= demo_seed.INVENTED_TEXT)
+        self.assertEqual(sample['reply']['device_action']['kind'], 'route')
+        card = sample['reply']['card']
+        self.assertEqual(card['kind'], 'built_card')
+        self.assertEqual(card['parts'][0]['type'], 'place')
+        self.assertTrue(card['parts'][0]['data']['place_name'])
+        self.assertFalse(card['parts'][0]['data'].get('directions'), 'Directions must come from device_action')
+        data = dict(capture_time=demo_seed.demo_morning().isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock(),
+                    argyle_home_meal=demo_seed.household()['argyle_home_meal'],
+                    **{'argyle-phone-action': sample})
+        desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+        context.new_page.return_value = page
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served.browser.return_value = nullcontext(desktop)
+        with patch.object(demo, '_wait_surface'), patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['argyle-phone-action'])
+        handler = next(call.args[1] for call in page.route.call_args_list
+                       if call.args[0] == '**/api/channels/demo-phone-dm/messages?*')
+        request = Mock()
+        handler(request)
+        request.fulfill.assert_called_once_with(json=[sample['user'], sample['reply']])
+        self.assertIn('(s) => PwaHome.ask(s.prompt)', [call.args[0] for call in page.evaluate.call_args_list])
+        self.assertIn('PwaHome.pull()', [call.args[0] for call in page.evaluate.call_args_list])
+        self.assertEqual(page.unroute.call_count, 4, 'phone-action routes removed after its shot')
+        self.assertEqual([c.args[0] for c in page.unroute.call_args_list],
+                         [c.args[0] for c in page.route.call_args_list if c.args[0] != '**/api/argyle/meal?*'])
+        save.assert_called_once()
+
+    def test_rich_part_static_preview_matches_demo_sources(self):
+        sys.path.insert(0, str(ROOT))
+        from tools.demo_seed import argyle_rich_parts_demo
+        from tools.demo_rich_art import rich_part_art
+        folder = ROOT / 'tests' / 'fixtures' / 'argyle_rich'
+        self.assertEqual(json.loads((folder / 'cards.json').read_text(encoding='utf-8')),
+                         argyle_rich_parts_demo())
+        for name in ('map.svg', 'dish.svg', 'board.svg', 'avatar.svg'):
+            self.assertEqual((folder / name).read_text(encoding='utf-8'), rich_part_art(name))
+
+    def test_compact_drive_and_dinner_fixtures(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        import datetime as dt
+        from tools import demo_seed, demo_capture
+        data = demo_seed.household(dt.date(2026, 12, 8))
+        schedule = data['schedule']
+        layover = schedule['route_edges']['d0']['demo-0-0']
+        self.assertEqual([leg['from'] for leg in layover['legs']], ['event', 'home'])
+        self.assertEqual([leg['depart'] for leg in layover['legs']],
+                         ['2026-12-08T10:00:00', '2026-12-08T16:43:00'])
+        self.assertEqual(schedule['final_edges']['d0']['demo-0-2']['legs'][0]['from'], 'event')
+        self.assertEqual(schedule['final_edges']['d0']['demo-0-2']['legs'][0]['to'], 'home')
+        for shot, card in [('argyle-home-drives', 'plan_day'), ('argyle-home-dinner', 'meal')]:
+            self.assertEqual(data['argyle_home_cards'][shot], {'card':card, 'params':{'date':'today'}})
+            self.assertIn(shot, demo_capture.OPT_IN_SHOTS)
+        self.assertTrue(data['argyle_home_meal']['planned'])
+        self.assertTrue(demo_seed.visible_strings(data) <= demo_seed.INVENTED_TEXT)
+
     def test_argyle_home_multi_shot_uses_one_context_then_disables(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture as demo, demo_seed
         data = dict(capture_time=demo_seed.demo_morning().isoformat(),
                     panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock(),
-                    argyle_home_cards=demo_seed.household()['argyle_home_cards'])
+                    argyle_home_cards=demo_seed.household()['argyle_home_cards'],
+                    argyle_home_meal=demo_seed.household()['argyle_home_meal'])
         desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
         events, locators = [], {}
         page.locator.side_effect = lambda selector: locators.setdefault(selector, Mock())
@@ -38,14 +186,14 @@ class DemoCaptureTests(unittest.TestCase):
         context.new_page.return_value = page
         desktop.context.browser.new_context.return_value = nullcontext(context)
         served.browser.return_value = nullcontext(desktop)
-        shots = ['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'plan']
+        shots = ['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'plan']
         with patch.object(demo, '_wait_surface'), patch.object(demo, '_save_still') as save:
             save.side_effect = lambda page, name, *args, **kwargs: events.append(name)
             demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), shots)
         self.assertEqual(desktop.context.browser.new_context.call_count, 1)
         self.assertEqual([call.args[1] for call in save.call_args_list], shots)
         self.assertEqual(toggle.click.call_count, 2)
-        self.assertEqual(events, ['toggle', *shots[:3], 'toggle', 'plan'])
+        self.assertEqual(events, ['toggle', *shots[:-1], 'toggle', 'plan'])
 
     def test_argyle_home_catalog_shots_use_synthetic_card_params(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
@@ -1698,7 +1846,9 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
         inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
-        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
+        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
+        inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
+                          'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['twin-post-card'], 'patio post card')

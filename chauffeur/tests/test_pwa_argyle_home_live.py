@@ -254,12 +254,12 @@ def run():
             assert page.locator('#pwa-home .ah-asked-faint').is_visible(), 'asked faint text missing'
             assert page.locator('#pwa-home .ah-asked-faint').inner_text().strip() == 'my day'
             assert page.locator('#pwa-home .ah-card-host').is_visible()
-            page.wait_for_selector('#pwa-home .ah-card-host .pwa-brief-schedule', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-card-host .ah-summary-day', timeout=10000)
             assert not page.locator('#pwa-home .ah-card-host .ah-fallback-card').count()
-            assert not page.locator('#myday-content .pwa-brief-schedule').count()
-            # A real refresh repaints the adopted day and keeps just one copy.
+            assert page.locator('#myday-content .pwa-brief-schedule').count() == 1
+            # A real refresh updates the day summary and keeps just one schedule copy.
             page.evaluate('pwaRenderBrief(true)')
-            page.wait_for_selector('#pwa-home .ah-card-host .pwa-brief-day', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-card-host .ah-summary-day .pwa-agenda-row', timeout=10000)
             assert page.locator('.pwa-brief-schedule').count() == 1
             assert_skin(page, '#pwa-home', 'argyle-home-myday-light')
             shot(output, 'argyle-home-myday-light.png', page)
@@ -270,31 +270,31 @@ def run():
             page.evaluate("applyTheme('light')")
             page.wait_for_timeout(120)
 
-            # Summary clip: real labelled expand button (>=44px) opens sheet via keyboard Enter/Space,
-            # returns focus on Escape/x, and live brief refreshes land in the open sheet.
-            page.wait_for_function("document.querySelector('#pwa-home .ah-card-host')?.classList.contains('is-clipped')", timeout=5000)
+            # Summary card is never clipped; Show all button (>=44px) mounts full surface in sheet via Enter/Space,
+            # returns focus and summary on Escape/x, and live brief refreshes land in the open sheet.
+            assert not page.evaluate("document.querySelector('#pwa-home .ah-card-host')?.classList.contains('is-clipped')"), 'summary host should not be clipped'
             a_expand = page.locator('#pwa-home .ah-answer-card-frame .ah-card-expand')
-            assert a_expand.is_visible(), 'clipped answer card expand button not visible'
+            assert a_expand.is_visible(), 'summary Show all button not visible'
             assert a_expand.get_attribute('aria-label') == 'Show all of Your day', a_expand.get_attribute('aria-label')
             a_expand_box = a_expand.bounding_box()
             assert a_expand_box and round(a_expand_box['width']) >= 44 and round(a_expand_box['height']) >= 44, a_expand_box
             for theme in ('light', 'dark'):
                 page.evaluate('applyTheme(' + json.dumps(theme) + ')')
                 page.wait_for_timeout(100)
-                assert_skin(page, '#pwa-home', 'argyle-home-clipped-expand-' + theme)
-                shot(output, f'argyle-home-clipped-expand-{theme}.png', page)
+                assert_skin(page, '#pwa-home', 'argyle-home-summary-expand-' + theme)
+                shot(output, f'argyle-home-summary-expand-{theme}.png', page)
             page.evaluate("applyTheme('light')")
             page.wait_for_timeout(100)
 
-            page.evaluate("window.__t15DayNode = document.querySelector('#pwa-home .ah-card-host .pwa-brief-schedule')")
             a_expand.focus()
             page.keyboard.press('Enter')
             page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='visible', timeout=5000)
-            assert page.evaluate("document.querySelector('#pwa-home .ah-sheet-body .pwa-brief-schedule') === window.__t15DayNode"), 'keyboard Enter sheet did not move the same mounted node'
+            page.wait_for_selector('#pwa-home .ah-sheet-body .pwa-brief-schedule', timeout=5000)
             assert not page.locator('#pwa-home .ah-sheet-why').is_visible(), 'answer sheet should not show greeting why line'
             page.keyboard.press('Escape')
             page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='hidden', timeout=5000)
-            assert page.evaluate("document.querySelector('#pwa-home .ah-card-host .pwa-brief-schedule') === window.__t15DayNode"), 'Escape did not return the same node'
+            assert page.locator('#pwa-home .ah-card-host .ah-summary-day').is_visible(), 'Escape did not restore day summary'
+            assert page.locator('#myday-content .pwa-brief-schedule').count() == 1, 'Escape did not return full day to My Day'
             assert page.evaluate("document.activeElement === document.querySelector('#pwa-home .ah-answer-card-frame .ah-card-expand')"), 'Escape did not return focus to answer expand button'
 
             # Space opens sheet too; live pwaRenderBrief(true) refreshes inside the open sheet
@@ -314,14 +314,13 @@ def run():
             page.wait_for_timeout(100)
             page.locator('#pwa-home .ah-sheet-close').click()
             page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='hidden', timeout=5000)
-            assert page.locator('#pwa-home .ah-card-host .pwa-brief-schedule .pwa-brief-day').is_visible(), 'refreshed day did not return to summary host on close'
+            assert page.locator('#pwa-home .ah-card-host .ah-summary-day').is_visible(), 'refreshed day summary did not return on close'
             assert page.evaluate("document.activeElement === document.querySelector('#pwa-home .ah-answer-card-frame .ah-card-expand')"), 'Close button did not return focus to answer expand button'
 
-            # Tap-anywhere on non-interactive heading still opens bottom sheet holding the SAME node; x returns it
-            page.evaluate("window.__t15DayNode = document.querySelector('#pwa-home .ah-card-host .pwa-brief-schedule')")
-            page.locator('#pwa-home .ah-card-host .pwa-brief-schedule h3').click()
+            # Tap-anywhere on non-interactive summary heading opens bottom sheet with full day; x returns summary
+            page.locator('#pwa-home .ah-card-host .ah-summary-day .ah-summary-head').click()
             page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='visible', timeout=5000)
-            assert page.evaluate("document.querySelector('#pwa-home .ah-sheet-body .pwa-brief-schedule') === window.__t15DayNode"), 'sheet did not move the same mounted node'
+            page.wait_for_selector('#pwa-home .ah-sheet-body .pwa-brief-schedule', timeout=5000)
             # Day sheet repeats "Your day": title stays for screen readers (focused, sr-only) and x stays visible
             day_sheet_title = page.evaluate("""() => {
                 const t = document.querySelector('#pwa-home .ah-sheet-title');
@@ -345,7 +344,125 @@ def run():
             page.wait_for_timeout(100)
             page.locator('#pwa-home .ah-sheet-close').click()
             page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='hidden', timeout=5000)
-            assert page.evaluate("document.querySelector('#pwa-home .ah-card-host .pwa-brief-schedule') === window.__t15DayNode"), 'sheet close did not return the same node'
+            assert page.locator('#pwa-home .ah-card-host .ah-summary-day').is_visible(), 'sheet close did not restore day summary'
+
+            # 3b. At 360x780 with 6 upcoming rows (+ 1 earlier): compact single-line rows (52-60px),
+            # capped at 4 + "2 more", card bottom and Show all sit fully above the ask field,
+            # and tall/keyboard-open content scrolls clear above the ask field.
+            page.set_viewport_size({'width': 360, 'height': 780})
+            page.evaluate("""(day) => {
+                window.pwaNow = () => new Date(day + 'T09:00:00');
+                const dayEl = document.querySelector('#myday-content .pwa-brief-day');
+                if (!dayEl) return;
+                const row = (kind, start, end, title, place, meta, state) =>
+                    `<div class="pwa-agenda-row" data-kind="${kind}" data-start="${day}T${start}" data-end="${day}T${end}" data-title="${title}" data-place="${place}" data-meta="${meta}" data-state="${state}" data-primary="void(0)">${title}</div>`;
+                dayEl.innerHTML =
+                    row('drive', '08:15:00', '08:30:00', 'Early dropoff', 'School', '15m drive', 'past')
+                    + row('event', '09:00:00', '10:00:00', 'Moonkite team practice', 'Pretend Meadow', 'Until 10:00 AM', 'upcoming')
+                    + row('drive', '10:12:00', '10:24:00', 'Drive home', 'Demo home', '12m drive', 'upcoming')
+                    + row('event', '12:30:00', '13:30:00', 'Midday library pickup', 'Town library', 'Until 1:30 PM', 'upcoming')
+                    + row('drive', '16:38:00', '16:50:00', 'Drive to Make-believe craft studio', 'Make-believe craft studio', '12m drive', 'upcoming')
+                    + row('event', '17:00:00', '18:00:00', 'Paper comet workshop', 'Make-believe craft studio', 'Until 6:00 PM', 'upcoming')
+                    + row('drive', '18:12:00', '18:24:00', 'Drive home', 'Demo home', '12m drive', 'upcoming');
+            }""", DAY)
+            page.wait_for_selector('#pwa-home .ah-summary-day .ah-summary-more-btn', state='visible', timeout=5000)
+            for theme in ('light', 'dark'):
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(120)
+                day_fit = page.evaluate("""() => {
+                    const host = document.querySelector('#pwa-home .ah-card-host');
+                    const expand = document.querySelector('#pwa-home .ah-answer-card-frame .ah-card-expand');
+                    const dock = document.querySelector('#pwa-home .ah-dock');
+                    const bottom = document.querySelector('#pwa-home .ah-bottom');
+                    const scroller = document.querySelector('#pwa-home .ah-view-answer');
+                    const rows = [...document.querySelectorAll('#pwa-home .ah-summary-day .ah-day-upcoming .pwa-agenda-row')];
+                    const more = document.querySelector('#pwa-home .ah-summary-day .ah-summary-more-btn');
+                    const rowHeights = rows.map(r => Math.round(r.getBoundingClientRect().height));
+                    const titleStyle = rows[0] ? getComputedStyle(rows[0].querySelector('.pwa-row-main')) : null;
+                    const metaStyle = rows[0] ? getComputedStyle(rows[0].querySelector('.pwa-row-meta')) : null;
+                    return {
+                        rowCount: rows.length,
+                        rowHeights,
+                        moreText: more ? more.textContent.trim() : '',
+                        hostBottom: host.getBoundingClientRect().bottom,
+                        expandBottom: expand.getBoundingClientRect().bottom,
+                        expandVisible: !expand.hidden,
+                        dockTop: dock.getBoundingClientRect().top,
+                        bottomTop: bottom.getBoundingClientRect().top,
+                        hasScrollMore: scroller.classList.contains('has-scroll-more'),
+                        padBottom: parseFloat(getComputedStyle(scroller).paddingBottom),
+                        dockHeight: dock.getBoundingClientRect().height,
+                        titleNowrap: titleStyle ? (titleStyle.whiteSpace === 'nowrap' && titleStyle.textOverflow === 'ellipsis') : false,
+                        metaNowrap: metaStyle ? (metaStyle.whiteSpace === 'nowrap' && metaStyle.textOverflow === 'ellipsis') : false,
+                    };
+                }""")
+                assert day_fit['rowCount'] == 4, f'day cap failed ({theme}): {day_fit}'
+                assert day_fit['moreText'] == '2 more', f'day more button wrong ({theme}): {day_fit}'
+                assert all(48 <= h <= 64 for h in day_fit['rowHeights']), f'compact row height out of range ({theme}): {day_fit}'
+                assert day_fit['titleNowrap'] and day_fit['metaNowrap'], f'single-line ellipsis missing ({theme}): {day_fit}'
+                assert day_fit['expandVisible'] is True, f'Show all hidden ({theme}): {day_fit}'
+                assert day_fit['hostBottom'] <= day_fit['dockTop'] + 0.5, f'card host runs under ask field ({theme}): {day_fit}'
+                assert day_fit['expandBottom'] <= day_fit['dockTop'] + 0.5, f'Show all runs under ask field ({theme}): {day_fit}'
+                assert day_fit['expandBottom'] <= day_fit['bottomTop'] + 0.5, f'Show all runs under bottom bar ({theme}): {day_fit}'
+                assert day_fit['hasScrollMore'] is False, f'Show all faded by scroll mask at rest ({theme}): {day_fit}'
+                assert day_fit['padBottom'] >= day_fit['dockHeight'] + 14, f'scroll bottom padding too small ({theme}): {day_fit}'
+                assert_skin(page, '#pwa-home', f'argyle-home-day-6rows-360-{theme}')
+
+            # Clicking "2 more" opens the full Show all sheet
+            page.evaluate("applyTheme('light')")
+            page.locator('#pwa-home .ah-summary-day .ah-summary-more-btn').click()
+            page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='visible', timeout=5000)
+            page.wait_for_selector('#pwa-home .ah-sheet-body .pwa-brief-schedule', timeout=5000)
+            page.locator('#pwa-home .ah-sheet-close').click()
+            page.wait_for_selector('#pwa-home .ah-sheet-overlay', state='hidden', timeout=5000)
+
+            # Keyboard-open (300px) on answer view: answer view scrolls and bottom padding clears Show all above ask/tray
+            kb_scroll = page.evaluate("""() => new Promise(resolve => {
+                const input = document.querySelector('#pwa-home .ah-input');
+                input.focus();
+                Object.defineProperty(window.visualViewport, 'height', { configurable: true, get: () => 480 });
+                Object.defineProperty(window.visualViewport, 'offsetTop', { configurable: true, get: () => 0 });
+                window.visualViewport.dispatchEvent(new Event('resize'));
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    const scroller = document.querySelector('#pwa-home .ah-view-answer');
+                    const bottom = document.querySelector('#pwa-home .ah-bottom');
+                    const dock = document.querySelector('#pwa-home .ah-dock');
+                    const expand = document.querySelector('#pwa-home .ah-answer-card-frame .ah-card-expand');
+                    scroller.scrollTop = scroller.scrollHeight;
+                    const out = {
+                        scrollable: scroller.scrollHeight > scroller.clientHeight,
+                        scrollerBottom: scroller.getBoundingClientRect().bottom,
+                        bottomTop: bottom.getBoundingClientRect().top,
+                        dockTop: dock.getBoundingClientRect().top,
+                        expandBottom: expand.getBoundingClientRect().bottom,
+                        padBottom: parseFloat(getComputedStyle(scroller).paddingBottom),
+                        dockHeight: dock.getBoundingClientRect().height,
+                    };
+                    delete window.visualViewport.height;
+                    delete window.visualViewport.offsetTop;
+                    window.visualViewport.dispatchEvent(new Event('resize'));
+                    input.blur();
+                    resolve(out);
+                }));
+            })""")
+            assert kb_scroll['scrollable'] is True, f'answer view did not scroll with keyboard open: {kb_scroll}'
+            assert kb_scroll['scrollerBottom'] <= kb_scroll['bottomTop'] + 0.5, f'scroller ran behind bottom bar: {kb_scroll}'
+            assert kb_scroll['expandBottom'] <= kb_scroll['bottomTop'] + 0.5, f'Show all stayed under tray/ask after scroll: {kb_scroll}'
+            assert kb_scroll['padBottom'] >= kb_scroll['dockHeight'] + 14, f'keyboard bottom padding too small: {kb_scroll}'
+            page.evaluate('delete window.pwaNow; pwaRenderBrief(true);')
+            page.set_viewport_size({'width': 390, 'height': 844})
+            page.wait_for_timeout(120)
+
+            # Unplanned Dinner hides Show all
+            def stub_unplanned_meal(route):
+                route.fulfill(json={'date': DAY, 'planned': False, 'dishes': [], 'hands_on_mins': None})
+            page.route('**/api/argyle/meal*', stub_unplanned_meal)
+            page.locator('#pwa-home .ah-input').fill("What's for dinner?")
+            page.locator('#pwa-home .ah-input').press('Enter')
+            page.wait_for_selector('#pwa-home .ah-meal-empty', state='visible', timeout=5000)
+            page.wait_for_timeout(100)
+            assert not page.locator('#pwa-home .ah-answer-card-frame .ah-card-expand').is_visible(), 'unplanned Dinner should hide Show all'
+            page.unroute('**/api/argyle/meal*', stub_unplanned_meal)
 
             # 4. Full app via App icon button and Back returns to Argyle home
             page.locator('#pwa-home .ah-fullapp-btn').click()
@@ -405,10 +522,10 @@ def run():
             page.evaluate("applyTheme('light')")
             page.wait_for_timeout(100)
             page.locator('#pwa-home .ah-chip[data-ask="Chores"]').click()
-            page.wait_for_selector('#pwa-home #chores-content', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-summary-chores', timeout=10000)
             page.wait_for_selector('#pwa-home .ah-tray', state='hidden', timeout=5000)
             assert page.locator('#chores-content').count() == 1
-            assert page.locator('#pwa-home #chores-content [data-chore-group]').count() > 0
+            assert page.locator('#pwa-home .ah-summary-chores .pwa-seg').count() == 0, 'chores summary should have no tabs'
             assert not page.locator('#pwa-home .ah-card-host .ah-fallback-card').count()
             assert_skin(page, '#pwa-home', 'argyle-home-chores-light')
             shot(output, 'argyle-home-chores-light.png', page)
@@ -640,7 +757,7 @@ def run():
             page.locator('#pwa-home .ah-input').focus()
             page.wait_for_selector('#pwa-home .ah-chip[data-ask="Chores"]', state='visible', timeout=5000)
             page.locator('#pwa-home .ah-chip[data-ask="Chores"]').click()
-            page.wait_for_selector('#pwa-home #chores-content', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-summary-chores', timeout=10000)
             assert not page.locator('#pwa-home .ah-about').is_visible(), 'legacy About bar should stay hidden'
             assert page.locator('#pwa-home .ah-input').get_attribute('placeholder') == 'Ask about chores…'
             clear_btn = page.locator('#pwa-home .ah-about-clear')
@@ -741,7 +858,7 @@ def run():
             # 8. Notification landing: /app?card=day&card_date=<today> with Argyle home on -> card up, URL stripped
             page.goto(served.url(f'app?card=day&card_date={DAY}&keep=1#notif'), wait_until='domcontentloaded')
             page.wait_for_selector('#pwa-home[data-mode="answer"]', state='visible', timeout=10000)
-            page.wait_for_selector('#pwa-home .ah-card-host .pwa-brief-schedule', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-card-host .ah-summary-day', timeout=10000)
             assert (page.locator('#pwa-home .ah-beat-label').text_content() or '').strip() == 'From a notification'
             assert not page.locator('#pwa-home .ah-beat-label').is_visible()
             assert page.locator('#pwa-home .ah-about-clear').is_visible()
@@ -780,7 +897,7 @@ def run():
                     };
                     return {
                         card: rect('#pwa-home .ah-view-answer .ah-card-host'),
-                        chores: rect('#pwa-home .ah-card-host #chores-content'),
+                        chores: rect('#pwa-home .ah-card-host .ah-summary-chores'),
                         beat: rect('#pwa-home .ah-beat-text'),
                         asked: rect('#pwa-home .ah-asked-faint'),
                     };
@@ -833,7 +950,7 @@ def run():
 
             # Wait for the card reply BEFORE the automatic conversation-mode follow-up listen starts
             page.wait_for_selector('#pwa-home[data-mode="answer"]', state='visible', timeout=10000)
-            page.wait_for_selector('#pwa-home .ah-card-host #chores-content', state='visible', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-card-host .ah-summary-chores', state='visible', timeout=10000)
             page.wait_for_function(
                 "() => (document.querySelector('#pwa-home .ah-beat-text')?.textContent || '').trim() === 'Here are your chores.'"
                 " && (document.querySelector('#pwa-home .ah-asked-faint')?.textContent || '').trim() === 'Show my chores'",
@@ -869,7 +986,7 @@ def run():
             assert voice_log['starts'] == 2 and voice_log['speeches'] == 1, voice_log
             assert page.evaluate("document.getElementById('pwa-home').dataset.mode") == 'answer'
             assert not page.locator('#pwa-home .ah-view-listening').is_visible()
-            assert page.locator('#pwa-home .ah-card-host #chores-content').is_visible()
+            assert page.locator('#pwa-home .ah-card-host .ah-summary-chores').is_visible()
             assert page.locator('#pwa-home .ah-inline-listen-status').inner_text().strip() == 'Listening…'
             assert page.locator('#pwa-home .ah-asked-faint').inner_text().strip() == 'Show my chores'
             for sel in ('#pwa-home .ah-inline-listen-cancel', '#pwa-home .ah-inline-listen-send'):
@@ -886,7 +1003,7 @@ def run():
                 page.set_viewport_size(vp)
                 page.evaluate('applyTheme(' + json.dumps(theme) + ')')
                 page.wait_for_timeout(120)
-                assert page.locator('#pwa-home .ah-card-host #chores-content').is_visible()
+                assert page.locator('#pwa-home .ah-card-host .ah-summary-chores').is_visible()
                 assert page.locator('#pwa-home .ah-inline-listen').is_visible()
                 during_rects[(vp['width'], theme)] = _measure_answer_layout()
                 assert_skin(page, '#pwa-home', f'card-stays-listening-{vp["width"]}-{theme}')
@@ -899,7 +1016,7 @@ def run():
             page.locator('#pwa-home .ah-inline-listen-cancel').click()
             page.wait_for_selector('#pwa-home .ah-inline-listen', state='hidden', timeout=5000)
             assert page.evaluate("document.getElementById('pwa-home').dataset.mode") == 'answer'
-            assert page.locator('#pwa-home .ah-card-host #chores-content').is_visible()
+            assert page.locator('#pwa-home .ah-card-host .ah-summary-chores').is_visible()
             assert page.locator('#pwa-home .ah-asked-faint').inner_text().strip() == 'Show my chores'
             assert voice_log['cancels'] >= 1, voice_log
 
@@ -912,7 +1029,7 @@ def run():
                 page.set_viewport_size(vp)
                 page.evaluate('applyTheme(' + json.dumps(theme) + ')')
                 page.wait_for_timeout(120)
-                assert page.locator('#pwa-home .ah-card-host #chores-content').is_visible()
+                assert page.locator('#pwa-home .ah-card-host .ah-summary-chores').is_visible()
                 assert not page.locator('#pwa-home .ah-inline-listen').is_visible()
                 after_rects[(vp['width'], theme)] = _measure_answer_layout()
                 assert_skin(page, '#pwa-home', f'card-stays-after-cancel-{vp["width"]}-{theme}')

@@ -122,7 +122,7 @@ INVENTED_TEXT = frozenset((
     'This week', 'Before the moonkite trip', 'Open lists', 'Drive hours',
     # Argyle home offer demo seed
     'Your day', 'Ask Jordan to cover it?', 'Ask Jordan to cover Moonkite team practice',
-    'Directions to Pretend Meadow'))
+    'Directions to Pretend Meadow', 'Dinner tonight', 'Weekend ideas'))
 
 
 def visible_strings(value):
@@ -163,6 +163,7 @@ def household(today=None):
                  for i, name in enumerate(NAMES)}
     events, assignments, car_assignments = [], {}, {}
     initial, final = {'d0': {}, 'd1': {}}, {'d0': {}, 'd1': {}}
+    routes = {'d0': {}}
     for offset in range(7):
         day = (today + timedelta(days=offset)).isoformat()
         for i, (title, place, hour) in enumerate([
@@ -176,12 +177,23 @@ def household(today=None):
                                all_day=False, passengers=['p' + str(2 + i % 2)]))
             assignments[eid] = did
             car_assignments[eid] = 'car' + str(i % 2)
-            initial[did][eid] = dict(travel_mins=12, buffer_before_mins=5)
-            final[did][eid] = dict(travel_mins=12)
+            initial[did][eid] = dict(travel_mins=12, buffer_before_mins=5,
+                                    legs=[{'from':'home', 'to':'event', 'depart':f'{day}T{hour - 1:02d}:43:00', 'mins':12}])
+            final[did][eid] = dict(travel_mins=12,
+                                  legs=[{'from':'event', 'to':'home', 'depart':f'{day}T{hour + 1:02d}:05:00', 'mins':12}])
+        # One home layover plus the evening return, using the scheduler's stamps.
+        # Remove the equivalent final/initial edges so every trip appears once.
+        routes['d0'][f'demo-{offset}-0'] = dict(to_event=f'demo-{offset}-2', travel_mins=24,
+            home_waypoint=dict(to_home_mins=12, from_home_mins=12, layover_mins=391,
+                               driver_home_location='Demo home'),
+            legs=[{'from':'event', 'to':'home', 'depart':f'{day}T10:00:00', 'mins':12},
+                  {'from':'home', 'to':'event', 'depart':f'{day}T16:43:00', 'mins':12}])
+        del final['d0'][f'demo-{offset}-0']
+        del initial['d0'][f'demo-{offset}-2']
     schedule = dict(events=events, assignments=assignments, car_assignments=car_assignments,
                     calendar_metadata=calendars, home_location='Demo home', drivers=drivers,
                     passengers=passengers, cars=cars, initial_edges=initial, final_edges=final,
-                    route_edges={}, unassigned=[], true_unassigned=[], conflicts=[],
+                    route_edges=routes, unassigned=[], true_unassigned=[], conflicts=[],
                     scheduled_errands=[], completed_drives=[], in_progress_drives=[],
                     passenger_calendar_ids=['demo-2', 'demo-3'])
     devices = [
@@ -210,7 +222,12 @@ def household(today=None):
                 shopping=shopping, items=items, chores=chores, routines=routines,
                 argyle_home_cards={
                     'argyle-home-day': {'card':'day', 'params':{'date':'today'}},
-                    'argyle-home-chores': {'card':'chores', 'params':{'segment':'available'}}},
+                    'argyle-home-chores': {'card':'chores', 'params':{'segment':'available'}},
+                    'argyle-home-drives': {'card':'plan_day', 'params':{'date':'today'}},
+                    'argyle-home-dinner': {'card':'meal', 'params':{'date':'today'}}},
+                argyle_home_meal=dict(date=today.isoformat(), planned=True, hands_on_mins=20,
+                    dishes=[dict(id='demo-dinner', role='entree', name='Rainbow pasta', image_url=None,
+                                 hands_on_mins=20, sides=['Starfruit'], recipe_url=None)]),
                 areas=[dict(area_id='demo-living', name='Cloud room', floor_id='demo-ground')],
                 floors=[dict(floor_id='demo-ground', name='Demo ground', level=0)], panel_name=PANEL_NAME)
 
@@ -254,6 +271,14 @@ def porch_corners_demo_model():
     at = abs(10 - first[0])
     return twin_model_ops.apply(model, dict(op='split_wall', building=building['id'],
                                           wall=wall['id'], at=at, to=[10, -12]))[0]
+
+
+def seed_chore_to_verify():
+    """Eval/critic-only Verify row; keep the standard capture household unchanged."""
+    _require_demo_storage('demo verify chore seed')
+    from services import storage
+    if not storage.update_chore('demo-chore-0', {'state': 'done'}):
+        raise RuntimeError('demo verify chore seed needs the demo household')
 
 
 def seed_ortho_views():
@@ -2678,10 +2703,13 @@ def argyle_phone_action_demo(today=None):
     """Invented phone handoff built by the production URL builder."""
     from services import phone_actions
     action = phone_actions.build('route', 'Pretend Meadow', {'nav_app': 'waze'})
+    card = argyle_rich_parts_demo()['argyle-rich-map']['card']
+    # The live reply path merges Directions from the device action into the card.
+    card['parts'][0]['data'].pop('directions', None)
     prompt = 'Navigate to Moonkite team practice'
     sample = {'prompt': prompt, 'user': {'id': 'demo-phone-user', 'sender_member_id': 'avery', 'body': prompt},
               'reply': {'id': 'demo-phone-reply', 'sender_member_id': 'argyle',
-                        'body': action['label'] + ' is ready.', 'device_action': action}}
+                        'body': action['label'] + ' is ready.', 'device_action': action, 'card': card}}
     if not visible_strings(sample) <= INVENTED_TEXT:
         raise RuntimeError('phone action demo text is outside the invented vocabulary')
     return sample
@@ -2690,3 +2718,112 @@ def argyle_phone_action_demo(today=None):
 
 
 
+
+
+def argyle_rich_parts_demo():
+    """Invented viewer-resolved records; no services or household reads."""
+    samples = {'argyle-rich-map': {'prompt': 'Moonkite team practice',
+                         'beat': 'Here it is.',
+                         'card': {'kind': 'built_card',
+                                  'header': {'title': 'Moonkite team practice'},
+                                  'parts': [{'type': 'place',
+                                             'data': {'title': 'Moonkite team practice',
+                                                      'start': '2026-12-10T17:00:00',
+                                                      'place_name': 'Pretend Meadow',
+                                                      'address': '12 Pretend Lane',
+                                                      'map_url': 'api/argyle/route_map?event_id=demo-rich',
+                                                      'drive_mins': 12,
+                                                      'leave_label': '4:38 PM',
+                                                      'directions': {'kind': 'route',
+                                                                     'label': 'Directions to Pretend '
+                                                                              'Meadow',
+                                                                     'url': 'https://maps.example.org/?q=Pretend%20Meadow'}}}],
+                                  'buttons': [],
+                                  'sources': []}},
+     'argyle-rich-map-204': {'prompt': 'Moonkite team practice',
+                             'beat': 'Here it is.',
+                             'card': {'kind': 'built_card',
+                                      'header': {'title': 'Moonkite team practice'},
+                                      'parts': [{'type': 'place',
+                                                 'data': {'title': 'Moonkite team practice',
+                                                          'start': '2026-12-10T17:00:00',
+                                                          'place_name': 'Pretend Meadow',
+                                                          'address': '12 Pretend Lane',
+                                                          'map_url': 'api/argyle/route_map?event_id=demo-rich-empty',
+                                                          'drive_mins': 12,
+                                                          'leave_label': '4:38 PM',
+                                                          'directions': {'kind': 'route',
+                                                                         'label': 'Directions to '
+                                                                                  'Pretend Meadow',
+                                                                         'url': 'https://maps.example.org/?q=Pretend%20Meadow'}}}],
+                                      'buttons': [],
+                                      'sources': []},
+                             'map_status': 204},
+     'argyle-rich-event': {'prompt': 'Cloud orchestra',
+                           'beat': 'Here it is.',
+                           'card': {'kind': 'built_card',
+                                    'header': {'title': 'Cloud orchestra'},
+                                    'parts': [{'type': 'event',
+                                               'data': {'title': 'Cloud orchestra',
+                                                        'start': '2026-12-10T17:00:00',
+                                                        'end': '2026-12-10T18:00:00',
+                                                        'place_name': 'Imaginary music loft',
+                                                        'who': [{'member_id': 'pip', 'name': 'Pip'}],
+                                                        'driver': {'member_id': 'avery',
+                                                                   'name': 'Avery'}}}],
+                                    'buttons': [],
+                                    'sources': []}},
+     'argyle-rich-dish': {'prompt': 'Dinner tonight',
+                          'beat': 'Here it is.',
+                          'card': {'kind': 'built_card',
+                                   'header': {'title': 'Dinner tonight'},
+                                   'parts': [{'type': 'dish',
+                                              'data': {'name': 'Rainbow pasta',
+                                                       'image_url': 'https://demo.invalid/rich/dish.svg',
+                                                       'hands_on_mins': 20,
+                                                       'sides': ['Starfruit', 'Oat clouds'],
+                                                       'recipe_url': 'https://example.org/demo-recipe'}}],
+                                   'buttons': [],
+                                   'sources': []}},
+     'argyle-rich-dish-empty': {'prompt': 'Dinner tonight',
+                                'beat': 'Here it is.',
+                                'card': {'kind': 'built_card',
+                                         'header': {'title': 'Dinner tonight'},
+                                         'parts': [{'type': 'dish',
+                                                    'data': {'name': 'Rainbow pasta',
+                                                             'image_url': None,
+                                                             'hands_on_mins': 20,
+                                                             'sides': ['Starfruit', 'Oat clouds'],
+                                                             'recipe_url': 'https://example.org/demo-recipe'}}],
+                                         'buttons': [],
+                                         'sources': []}},
+     'argyle-rich-board': {'prompt': 'Weekend ideas',
+                           'beat': 'Here it is.',
+                           'card': {'kind': 'built_card',
+                                    'header': {'title': 'Weekend ideas'},
+                                    'parts': [{'type': 'board',
+                                               'data': {'title': 'Weekend ideas',
+                                                        'cover_url': 'https://demo.invalid/rich/board.svg',
+                                                        'picks': [{'title': 'Look 1',
+                                                                   'image_url': 'https://demo.invalid/rich/board.svg'},
+                                                                  {'title': 'Look 2',
+                                                                   'image_url': 'https://demo.invalid/rich/board.svg'},
+                                                                  {'title': 'Look 3',
+                                                                   'image_url': 'https://demo.invalid/rich/board.svg'}],
+                                                        'count': 8,
+                                                        'project_id': 'demo-project'}}],
+                                    'buttons': [],
+                                    'sources': []}},
+     'argyle-rich-person': {'prompt': 'Avery',
+                            'beat': 'Here it is.',
+                            'card': {'kind': 'built_card',
+                                     'header': {'title': 'Avery'},
+                                     'parts': [{'type': 'person',
+                                                'data': {'name': 'Avery',
+                                                         'color': '#287a72',
+                                                         'avatar_url': 'https://demo.invalid/rich/avatar.svg'}}],
+                                     'buttons': [],
+                                     'sources': []}}}
+    if not visible_strings(samples) <= INVENTED_TEXT:
+        raise RuntimeError('rich part demo text is outside the invented vocabulary')
+    return samples
