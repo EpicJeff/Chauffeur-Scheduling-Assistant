@@ -349,6 +349,21 @@ def seed_porch_door():
     twin_store.update_model(lambda before: porch_door_demo_model(), 'edit', note='demo porch door')
 
 
+def porch_fireplace_demo_model():
+    """Invented screened porch with a lit, cantilevered bump-out fireplace."""
+    from services import twin_model_ops
+    model = porch_screened_demo_model()
+    return twin_model_ops.apply(model, dict(op='add_porch_fireplace', building='synth-house',
+        porch='front-porch', at=[7, -8], placement='bump_out', width_ft=6, depth_ft=2,
+        mantel={}, hearth={}, fire={'on': True}))[0]
+
+
+def seed_porch_fireplace():
+    _require_demo_storage('demo porch fireplace seed')
+    from services import twin_store
+    twin_store.update_model(lambda before: porch_fireplace_demo_model(), 'edit', note='demo porch fireplace')
+
+
 def porch_ends_demo_model():
     """Invented porch gable with a pent, for the Ends and automatic beam shot."""
     from services import twin_model_bridge, twin_model_roofs

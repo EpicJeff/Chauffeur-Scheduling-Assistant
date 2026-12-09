@@ -4,7 +4,7 @@ import math
 from services.twin_library import normalize_material_slot
 
 DEFAULT = {'type': 'posts', 'lip_in': 1, 'post_in': 6, 'post_shape': 'square',
-           'spacing_ft': 8, 'materials': {'posts': None, 'skirt': None, 'solid': None}}
+           'spacing_ft': 8, 'skirt_inset_in': 0, 'materials': {'posts': None, 'skirt': None, 'solid': None}}
 LEGACY_ROLES = {'stone': 'base', 'brick': 'porch_brick', 'concrete': 'patio_concrete'}
 
 
@@ -30,7 +30,8 @@ def foundation_error(value):
         value.setdefault(key, deepcopy(default))
     for key, low, high, label in [('lip_in', 0, 4, 'lip in inches'),
                                    ('post_in', 4, 16, 'post width in inches'),
-                                   ('spacing_ft', 4, 12, 'post spacing in feet')]:
+                                   ('spacing_ft', 4, 12, 'post spacing in feet'),
+                                   ('skirt_inset_in', 0, 24, 'skirt inset in inches')]:
         number = value[key]
         if type(number) not in (int, float) or not math.isfinite(number) or not low <= number <= high:
             return f'Choose a porch foundation {label} from {low} to {high}.'

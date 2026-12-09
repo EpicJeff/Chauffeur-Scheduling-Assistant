@@ -1,3 +1,4 @@
+import { porchFireplaces } from '../porch_fireplaces.js';
 import { porchDoors, porchDoor } from '../porch_doors.js';
 import { icon } from './icons.js';
 import { visibilityKind } from '../twin_visibility.js';
@@ -69,6 +70,10 @@ export function sceneRows(plan) {
       const parent=rooms.get(door.porchId) || porchRows.get(door.porchId) || levels.get(door.porch.level) || building;
       add({...door.piece,id:door.id},'porch_door',parent,b.id,porchDoor(door.piece).width_ft>4?'Double door':'Door', {piece:door.piece,porchId:door.porchId,level:b.rooms?.find(r=>r.id===door.porchId)?.level || door.porch.level || b.levels?.[0]?.id});
     }
+    for (const fireplace of porchFireplaces(b)) {
+      const parent=rooms.get(fireplace.porchId) || porchRows.get(fireplace.porchId) || levels.get(fireplace.porch.level) || building;
+      add({...fireplace.piece,id:fireplace.id},'porch_fireplace',parent,b.id,'Fireplace', {piece:fireplace.piece,porchId:fireplace.porchId,level:b.rooms?.find(r=>r.id===fireplace.porchId)?.level || fireplace.porch.level || b.levels?.[0]?.id});
+    }
     for (const p of fixtures.filter(p => p.building === b.id)) {
       assignedFixtures.add(p.id); add(p, p.sceneKind, parentFor(p), b.id, label(p, p.sceneKind === 'effect_fixture' ? 'effect' : 'light'), { piece: p });
     }
@@ -93,7 +98,7 @@ export function sceneRows(plan) {
 
 const searchTypes = {
   light_fixture: 'light fixture lamp', effect_fixture: 'effect fixture', fixture: 'fixture', light: 'light',
-  porch_post: 'post porch', porch_door: 'door porch', porch_stair: 'stairs stair porch', terraces: 'pad terrace', hardscape: 'path hardscape',
+  porch_post: 'post porch', porch_door: 'door porch', porch_fireplace: 'fireplace fire porch', porch_stair: 'stairs stair porch', terraces: 'pad terrace', hardscape: 'path hardscape',
   beds: 'bed planting', edges: 'edge', planting: 'plant', yard_rooms: 'yard room', solar_zone: 'solar',
 };
 // Keep original offsets for labels, including camel-case boundaries. Queries
@@ -195,14 +200,14 @@ export function createSceneTree({ host, getPlan, getSelection, selection = null,
     if (visibility?.isLocked(r.id, r.visibilityKind || r.kind)) return true;
     for (let p = r.parent; p; p = p.parent) {
       if (['building', 'level', 'group'].includes(p.kind) && visibility?.isLocked(p.id)) return true;
-      if (['porch_post','porch_stair','porch_door'].includes(r.kind) && p.id === r.porchId && visibility?.isLocked(p.id, p.visibilityKind || p.kind)) return true;
+      if (['porch_post','porch_stair','porch_door','porch_fireplace'].includes(r.kind) && p.id === r.porchId && visibility?.isLocked(p.id, p.visibilityKind || p.kind)) return true;
     }
     return false;
   };
   const rowToRef = r => {
     const ref = { kind: r.kind, pieceId: r.id };
     if (r.building != null) ref.buildingId = r.building;
-    const level = r.kind === 'level' ? r.id : r.level ?? r.piece?.level ?? (['porch_post','porch_stair','porch_door'].includes(r.kind) ? r.parent?.piece?.level ?? (r.parent?.kind === 'level' ? r.parent.id : null) : null);
+    const level = r.kind === 'level' ? r.id : r.level ?? r.piece?.level ?? (['porch_post','porch_stair','porch_door','porch_fireplace'].includes(r.kind) ? r.parent?.piece?.level ?? (r.parent?.kind === 'level' ? r.parent.id : null) : null);
     if (level != null) ref.level = level;
     if (r.piece?.entity_id !== undefined) ref.entity_id = r.piece.entity_id;
     if (r.poolId !== undefined) ref.poolId = r.poolId;

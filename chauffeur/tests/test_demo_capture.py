@@ -453,6 +453,25 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
 """, {'root': ROOT.as_posix(), 'check': demo_capture.SURFACE_STATE})
         self.assertEqual(code, 0, output)
 
+    def test_porch_fireplace_seed_and_capture_contract(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_seed, demo_capture as demo
+        from services.twin_porch_fireplaces import porch_fireplace_frame
+        model = demo_seed.porch_fireplace_demo_model()
+        building = model['buildings'][0]
+        porch = next(p for p in building['porches_detail'] if p['id'] == 'front-porch')
+        room = next(r for r in building['rooms'] if r['id'] == porch['id'])
+        fp = porch['fireplaces'][0]
+        self.assertEqual(fp['placement'], 'bump_out')
+        self.assertEqual(fp['fire'], {'on': True})
+        self.assertIn('mantel', fp); self.assertIn('hearth', fp)
+        self.assertEqual(porch_fireplace_frame(building, room, fp)['edge'], 0)
+        self.assertIn('twin-porch-fireplace', demo.OPT_IN_SHOTS)
+        self.assertEqual(demo._still_names(['twin-porch-fireplace']), ['twin-porch-fireplace'])
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-porch-fireplace'])
+            self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], ['twin-porch-fireplace']])
+
     def test_porch_door_seed_and_capture_contract(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_seed, demo_capture as demo
@@ -1773,7 +1792,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory = list(NAMES)
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
-        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
+        inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])

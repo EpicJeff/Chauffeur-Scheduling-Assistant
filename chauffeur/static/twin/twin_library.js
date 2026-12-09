@@ -538,7 +538,14 @@ export function materialSlot(value, defaultRole, kit, tier, cache, roleMaterial)
 }
 
 const imported = new Map();
-const modelRecords = new Map(), modelReads = new Map(), failedModelReads = new Map();
+const modelRecords = new Map(), modelReads = new Map(), failedModelReads = new Map(), modelSizes = new Map();
+export function cachedModelRecord(assetId, kit = null) {
+  if (!assetId) return null;
+  const record = modelRecords.get(assetId) || (assetId.startsWith('import-') ? imported.get(assetId) : manifest(kit)[assetId]) || null;
+  const size = record?.size || modelSizes.get(assetId);
+  if (!record) return size ? { id: assetId, size } : null;
+  return size && size !== record.size ? { ...record, size } : record;
+}
 // Include the metadata used by loadModel (including LOD/file revisions) in
 // callers' retained-geometry keys. An unknown import is resolved during load.
 export const modelAssetKey = (id, kit) => {
@@ -598,7 +605,7 @@ export function forgetImport(assetId) {
   for (const [key, cached] of modelCache) if (key.includes(encodeURIComponent(assetId) + '/')) {
     modelCache.delete(key); cached.complete.then(model => { if (model) disposeObject(model); });
   }
-  modelRecords.delete(assetId); modelReads.delete(assetId); failedModelReads.delete(assetId); imported.delete(assetId); importRead = null;
+  modelRecords.delete(assetId); modelReads.delete(assetId); failedModelReads.delete(assetId); modelSizes.delete(assetId); imported.delete(assetId); importRead = null;
 }
 export async function importedModels(refresh = false) {
   if (refresh) importRead = null;
@@ -793,6 +800,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     } else if (!source && asset?.fix) model = normaliseModel(model);
     model.userData.modelParts = parts;
     model.userData.modelSize = fullSize || authoredSize;
+    if (!source) modelSizes.set(assetId, [...model.userData.modelSize]);
     model.updateMatrixWorld(true);
     model.traverse(o => {
       if (!source && o.isSkinnedMesh && o.skeleton) cachedSkeletons.set(o.skeleton, model);

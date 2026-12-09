@@ -191,7 +191,9 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
     if (kind === 'room' && piece.kind === 'porch') {
       const foundation = porchFoundation(piece.foundation);
       for (const [field, label, choices, range] of [['type', 'Foundation', ['posts', 'enclosed', 'solid']],
-        ['post_in', 'Post width (in)', null, [4, 16]], ['post_shape', 'Post shape', ['square', 'round']],
+        ['post_in', 'Post width (in)', null, [4, 16]],
+        ...(foundation.type === 'enclosed' ? [['skirt_inset_in', 'Skirt inset (in)', null, [0, 24]]] : []),
+        ['post_shape', 'Post shape', ['square', 'round']],
         ['spacing_ft', 'Post spacing (ft)', null, [4, 12]], ['lip_in', 'Floor overhang (in)', null, [0, 4]]]) {
         add(`foundation.${field}`, label, foundation[field], value => {
           const next = { ...porchFoundation(piece.foundation), [field]: value };

@@ -79,7 +79,7 @@ export const POST_SLAB_FT = 4 / 12;
 export const PORCH_BEAM_FT = 8 / 12;
 export function porchFoundation(value = {}) {
   const { skirt, material, ...fields } = value;
-  return { type: 'posts', lip_in: 1, post_in: 6, post_shape: 'square', spacing_ft: 8,
+  return { type: 'posts', lip_in: 1, post_in: 6, post_shape: 'square', spacing_ft: 8, skirt_inset_in: 0,
     ...fields, materials: { posts: null, skirt: null,
       solid: material ? { id: porchFoundationRole(material) } : null, ...value.materials,
       ...(skirt && !value.materials?.skirt ? { skirt: { id: skirt === 'panel' ? 'siding' : 'lattice' } } : {}) } };
@@ -109,48 +109,6 @@ export function panelPrism(poly, a, unit, depth) {
   return g.translate(0, 0, -depth / 2).applyMatrix4(new THREE.Matrix4().makeBasis(x, y, z).setPosition(a[0], 0, -a[1]));
 }
 
-// Closed mitred skirt slab for one coalesced interval along a skirt edge.
-// Outer cap sits at +depth/2 along outward normal (lip line), inner cap at
-// -depth/2 (lip + depth). End caps mitre cleanly at polygon corners without
-// gaps or overhangs; cap UVs stay in feet on both large faces.
-function mitredSkirtSlab(b0, b1, top, a, unit, depth, x0Out, x1Out, x0In, x1In) {
-  const out = [unit[1], -unit[0]], half = depth / 2;
-  const pt = (x, h, side) => [
-    a[0] + unit[0] * x + out[0] * side * half,
-    h,
-    -(a[1] + unit[1] * x + out[1] * side * half),
-  ];
-  const o00 = pt(x0Out, b0, 1), o10 = pt(x1Out, b1, 1), o11 = pt(x1Out, top, 1), o01 = pt(x0Out, top, 1);
-  const i00 = pt(x0In, b0, -1), i10 = pt(x1In, b1, -1), i11 = pt(x1In, top, -1), i01 = pt(x0In, top, -1);
-  const positions = [], uvs = [];
-  const tri = (p0, u0, p1, u1, p2, u2) => {
-    positions.push(...p0, ...p1, ...p2);
-    uvs.push(...u0, ...u1, ...u2);
-  };
-  const leftTall = top - b0 > 1e-9, rightTall = top - b1 > 1e-9;
-  if (rightTall) tri(o00, [x0Out, b0], o10, [x1Out, b1], o11, [x1Out, top]);
-  if (leftTall) tri(o00, [x0Out, b0], o11, [x1Out, top], o01, [x0Out, top]);
-  if (rightTall) tri(i00, [x0In, b0], i11, [x1In, top], i10, [x1In, b1]);
-  if (leftTall) tri(i00, [x0In, b0], i01, [x0In, top], i11, [x1In, top]);
-  tri(o01, [x0Out, half], o11, [x1Out, half], i11, [x1In, -half]);
-  tri(o01, [x0Out, half], i11, [x1In, -half], i01, [x0In, -half]);
-  tri(o00, [x0Out, half], i00, [x0In, -half], i10, [x1In, -half]);
-  tri(o00, [x0Out, half], i10, [x1In, -half], o10, [x1Out, half]);
-  if (leftTall) {
-    tri(i00, [-half, b0], o00, [half, b0], o01, [half, top]);
-    tri(i00, [-half, b0], o01, [half, top], i01, [-half, top]);
-  }
-  if (rightTall) {
-    tri(o10, [half, b1], i10, [-half, b1], i11, [-half, top]);
-    tri(o10, [half, b1], i11, [-half, top], o11, [half, top]);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  g.computeVertexNormals();
-  return g;
-}
-
 // Geometry is authored once, in building-local feet, independent of render tier.
 // Return the layout too so the shelf/tests can describe the actual construction.
 export function porchSupportGeometry(plan, building, porch, floor, base = buildingBase(plan, building)) {
@@ -161,101 +119,132 @@ export function porchSupportGeometry(plan, building, porch, floor, base = buildi
   const outline = insetPorch(porch.polygon, f.lip_in / 12 + width / 2);
   const posts = [], spans = [], supports = [], skirts = [];
   const ground = p => groundAt(plan, ...worldPoint(building, p)) - base;
-  // On enclosed foundations the flush skirt covers the posts' outer faces below
-  // the rim beam; size each below-beam support from its projection onto every
-  // adjacent or nearby skirt plane so all vertices stay behind the skirt's
-  // inner face (including square posts on diagonal edges and mixed corners),
-  // while leaving layout metadata and non-enclosed foundations untouched.
-  const lip = f.lip_in / 12;
-  const skirtPlanes = enclosed ? (() => {
-    const ring = insetPorch(porch.polygon, 0);
-    return ring.map((p, i) => {
-      const q = ring[(i + 1) % ring.length], dx = q[0] - p[0], dy = q[1] - p[1], len = Math.hypot(dx, dy);
-      return len < 1e-8 ? null : { p, q, len, ux: dx / len, uy: dy / len, inX: -dy / len, inY: dx / len };
-    });
-  })() : null;
-  const enclosedPostWidth = (at, edge, j) => {
-    const n = skirtPlanes.length, prevEdge = (edge + n - 1) % n;
-    const innerLine = lip + skirtDepth;
-    const reachLimit = innerLine + width * Math.SQRT2 / 2 + 1e-3;
-    let maxHalf = width / 2;
-    for (let k = 0; k < n; k++) {
-      const sp = skirtPlanes[k];
-      if (!sp) continue;
-      const dIn = (at[0] - sp.p[0]) * sp.inX + (at[1] - sp.p[1]) * sp.inY;
-      const adjacent = k === edge || (j === 0 && k === prevEdge);
-      if (!adjacent) {
-        if (dIn <= 0) continue;
-        const proj = Math.max(0, Math.min(sp.len, (at[0] - sp.p[0]) * sp.ux + (at[1] - sp.p[1]) * sp.uy));
-        const segDist = Math.hypot(at[0] - (sp.p[0] + sp.ux * proj), at[1] - (sp.p[1] + sp.uy * proj));
-        if (segDist > reachLimit) continue;
-      }
-      const avail = dIn - innerLine;
-      if (avail <= 0) return 0;
-      const clearance = Math.min(0.002, avail * 0.5);
-      const factor = f.post_shape === 'round' ? 1 : Math.abs(sp.inX) + Math.abs(sp.inY);
-      maxHalf = Math.min(maxHalf, (avail - clearance) / factor);
-    }
-    return Math.max(0, 2 * maxHalf);
-  };
   const postTop = enclosed ? beamBottom : slabBottom;
-  outline.forEach((a, edge) => {
+  const rawInset = Number.isFinite(f.skirt_inset_in) ? f.skirt_inset_in : 0;
+  const skirtInset = Math.max(0, Math.min(Math.max(0, f.post_in - .5), rawInset)) / 12;
+  const skirtOutShift = width / 2 - skirtInset - skirtDepth / 2;
+  const orientSquare = enclosed && f.post_shape === 'square';
+  const edges = outline.map((a, edge) => {
     const b = outline[(edge + 1) % outline.length], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    if (length < 1e-8) return;
-    const unit = b.map((v, i) => (v - a[i]) / length), count = Math.max(1, Math.ceil(length / f.spacing_ft));
+    if (length < 1e-8) return null;
+    const unit = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+    return { a, b, length, unit, out: [unit[1], -unit[0]] };
+  });
+  const cornerInfo = outline.map((_, edge) => {
+    const curr = edges[edge];
+    if (!orientSquare || !curr) return { setback: width / 2, miter: null };
+    let prev = null;
+    for (let step = 1; step < outline.length; step++) {
+      prev = edges[(edge - step + outline.length) % outline.length];
+      if (prev) break;
+    }
+    if (!prev) return { setback: width / 2, miter: null };
+    const dot = prev.unit[0] * curr.unit[0] + prev.unit[1] * curr.unit[1];
+    const cross = prev.unit[0] * curr.unit[1] - prev.unit[1] * curr.unit[0];
+    // 90-degree (and collinear) corners keep a standard edge-aligned square box:
+    // both outer faces sit flush on the two adjacent skirt planes and meet both panels.
+    const standardSquare = Math.abs(dot) < 1e-6 || Math.abs(cross) < 1e-6;
+    const half = width / 2;
+    const cOut = standardSquare ? [0, 0] : [(half * curr.out[1] - prev.out[1] * half) / cross, (prev.out[0] * half - half * curr.out[0]) / cross];
+    const cIn = [-cOut[0], -cOut[1]];
+    const proj = Math.abs(cOut[0] * curr.unit[0] + cOut[1] * curr.unit[1]);
+    const setback = Math.max(half, proj);
+    // Build the full, simple strip junction before limiting its extent. Moving
+    // only the strip ends inside cOut/cIn folds the contour on short edges.
+    const rawPts = standardSquare ? [
+      [-half, -half], [half, -half], [half, half], [-half, half],
+    ].map(([u, v]) => [curr.unit[0] * u + curr.out[0] * v, curr.unit[1] * u + curr.out[1] * v]) : [
+      [-prev.unit[0] * setback + prev.out[0] * half, -prev.unit[1] * setback + prev.out[1] * half],
+      cOut,
+      [curr.unit[0] * setback + curr.out[0] * half, curr.unit[1] * setback + curr.out[1] * half],
+      [curr.unit[0] * setback - curr.out[0] * half, curr.unit[1] * setback - curr.out[1] * half],
+      // A convex corner can fill the inner strip notch while retaining both
+      // panel end planes. A concave corner must keep its inside mitre.
+      ...(cross < 0 ? [cIn] : []),
+      [-prev.unit[0] * setback - prev.out[0] * half, -prev.unit[1] * setback - prev.out[1] * half],
+    ];
+    const clean = pts => pts.filter((p, i) => {
+      const q = pts[(i + pts.length - 1) % pts.length];
+      return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-7;
+    });
+    let poly = clean(rawPts), clipped = false;
+    // Each end owns at most half of an adjacent segment. Clip the entire
+    // footprint to those planes, so two short-edge posts meet without overlap.
+    for (const [unit, limit] of [[curr.unit, curr.length / 2], [prev.unit.map(v => -v), prev.length / 2]]) {
+      const distance = p => p[0] * unit[0] + p[1] * unit[1] - limit;
+      if (poly.every(p => distance(p) <= 1e-9)) continue;
+      const next = [];
+      poly.forEach((p, i) => {
+        const q = poly[(i + 1) % poly.length], dp = distance(p), dq = distance(q);
+        if (dp <= 0) next.push(p);
+        if ((dp <= 0) !== (dq <= 0)) next.push(p.map((v, k) => v + (q[k] - v) * dp / (dp - dq)));
+      });
+      poly = clean(next); clipped = true;
+    }
+    // Panel cuts come from the final footprint, separately for the two edges.
+    return {
+      setback: Math.max(...poly.map(p => p[0] * curr.unit[0] + p[1] * curr.unit[1])),
+      incomingSetback: Math.max(...poly.map(p => -p[0] * prev.unit[0] - p[1] * prev.unit[1])),
+      miter: standardSquare && !clipped ? null : poly,
+    };
+  });
+  outline.forEach((a, edge) => {
+    const info = edges[edge];
+    if (!info) return;
+    const { length, unit, out } = info;
+    const count = Math.max(1, Math.ceil(length / f.spacing_ft));
     const along = t => a.map((v, i) => v + unit[i] * t);
+    const edgeAngle = Math.atan2(unit[1], unit[0]);
+    const startSetback = cornerInfo[edge].setback;
+    const endCorner = cornerInfo[(edge + 1) % outline.length];
+    const endSetback = endCorner.incomingSetback ?? endCorner.setback;
     const beam = new THREE.BoxGeometry(length + width, PORCH_BEAM_FT, width);
-    beam.rotateY(Math.atan2(unit[1], unit[0])).translate((a[0] + b[0]) / 2, (slabBottom + beamBottom) / 2, -(a[1] + b[1]) / 2);
+    beam.rotateY(edgeAngle).translate((a[0] + info.b[0]) / 2, (slabBottom + beamBottom) / 2, -(a[1] + info.b[1]) / 2);
     supports.push(beam);
     for (let j = 0; j < count; j++) {
       const at = along(length * j / count), bottom = Math.min(slabBottom, ground(at));
       posts.push({ at, bottom, top: slabBottom, edge });
-      const pw = enclosed ? enclosedPostWidth(at, edge, j) : width;
-      if (bottom < postTop - 1e-8 && pw >= 1e-3) {
-        const g = f.post_shape === 'round' ? new THREE.CylinderGeometry(pw / 2, pw / 2, postTop - bottom, 16)
-          : new THREE.BoxGeometry(pw, postTop - bottom, pw);
-        supports.push(g.translate(at[0], (bottom + postTop) / 2, -at[1]));
+      if (bottom < postTop - 1e-8) {
+        let g;
+        if (f.post_shape === 'round') {
+          g = new THREE.CylinderGeometry(width / 2, width / 2, postTop - bottom, 16)
+            .translate(at[0], (bottom + postTop) / 2, -at[1]);
+        } else if (orientSquare && j === 0 && cornerInfo[edge].miter) {
+          const shape = new THREE.Shape(cornerInfo[edge].miter.map(p => new THREE.Vector2(...p)));
+          g = new THREE.ExtrudeGeometry(shape, { depth: postTop - bottom, bevelEnabled: false, steps: 1 })
+            .rotateX(-Math.PI / 2).translate(at[0], bottom, -at[1]);
+        } else {
+          g = new THREE.BoxGeometry(width, postTop - bottom, width);
+          if (orientSquare) g.rotateY(edgeAngle);
+          g.translate(at[0], (bottom + postTop) / 2, -at[1]);
+        }
+        supports.push(g);
       }
-      const lo = length * j / count + width / 2, hi = length * (j + 1) / count - width / 2;
-      if (hi <= lo) continue;
+      const lo = orientSquare && j === 0 ? startSetback : length * j / count + width / 2;
+      const hi = orientSquare && j === count - 1 ? length - endSetback : length * (j + 1) / count - width / 2;
+      if (hi <= lo || (orientSquare && hi - lo < 1e-8)) continue;
       spans.push({ edge, from: along(lo), to: along(hi), top: beamBottom });
-    }
-  });
-  if (enclosed) {
-    const skirtOutline = insetPorch(porch.polygon, lip + skirtDepth / 2);
-    const outerOutline = insetPorch(porch.polygon, lip);
-    const innerOutline = insetPorch(porch.polygon, lip + skirtDepth);
-    skirtOutline.forEach((a, edge) => {
-      const next = (edge + 1) % skirtOutline.length, b = skirtOutline[next];
-      const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (length < 1e-8) return;
-      const unit = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
-      const along = t => [a[0] + unit[0] * t, a[1] + unit[1] * t];
-      const proj = p => (p[0] - a[0]) * unit[0] + (p[1] - a[1]) * unit[1];
-      const uAOut = proj(outerOutline[edge]), uAIn = proj(innerOutline[edge]);
-      const uBOut = proj(outerOutline[next]), uBIn = proj(innerOutline[next]);
-      const mitreValid = uBOut > uAOut + 1e-8 && uBIn > uAIn + 1e-8;
-      const minCut = mitreValid ? Math.max(0, uAOut, uAIn) + 1e-6 : 1e-6;
-      const maxCut = mitreValid ? Math.min(length, uBOut, uBIn) - 1e-6 : length - 1e-6;
-      const wa = worldPoint(building, a), wb = worldPoint(building, b), cuts = [0, length];
-      for (let u = 1; u < length; u++) if (u > minCut && u < maxCut) cuts.push(u);
+      if (!enclosed) continue;
+      const spanLen = hi - lo;
+      const pLo = [a[0] + unit[0] * lo + out[0] * skirtOutShift, a[1] + unit[1] * lo + out[1] * skirtOutShift];
+      const pHi = [a[0] + unit[0] * hi + out[0] * skirtOutShift, a[1] + unit[1] * hi + out[1] * skirtOutShift];
+      const skirtAt = u => [pLo[0] + unit[0] * u, pLo[1] + unit[1] * u];
+      const wa = worldPoint(building, pLo), wb = worldPoint(building, pHi), cuts = [0, spanLen];
+      for (let u = 1; u < spanLen; u++) cuts.push(u);
       for (const pad of plan.site?.terraces || []) pad.polygon.forEach((c, i) => {
         const hit = segmentIntersection(wa, wb, c, pad.polygon[(i + 1) % pad.polygon.length]);
-        if (hit) {
-          const u = Math.hypot(hit[0] - wa[0], hit[1] - wa[1]);
-          if (u > minCut && u < maxCut) cuts.push(u);
-        }
+        if (hit) cuts.push(Math.hypot(hit[0] - wa[0], hit[1] - wa[1]));
       });
       cuts.sort((x, y) => x - y);
       const panels = [];
       for (let k = 0; k + 1 < cuts.length; k++) {
         const u0 = cuts[k], u1 = cuts[k + 1], epsilon = Math.min(1e-7, (u1 - u0) / 10);
         if (u1 - u0 < 1e-8) continue;
-        const bottom0 = Math.min(beamBottom, ground(along(u0 + epsilon)));
-        const bottom1 = Math.min(beamBottom, ground(along(u1 - epsilon)));
+        const bottom0 = Math.min(beamBottom, ground(skirtAt(u0 + epsilon)));
+        const bottom1 = Math.min(beamBottom, ground(skirtAt(u1 - epsilon)));
         if (Math.min(bottom0, bottom1) >= beamBottom - 1e-8) continue;
         // Retain terrain samples on bends and both sides of a pad step, but
-        // coalesce collinear intervals: a flat edge is exactly one slab.
+        // coalesce collinear intervals: a flat span is exactly one slab.
         const prev = panels.at(-1), slope = (bottom1 - bottom0) / (u1 - u0);
         if (prev && Math.abs(prev[1][0] - u0) < 1e-8 && Math.abs(prev[1][1] - bottom0) < 1e-6
             && Math.abs((prev[1][1] - prev[0][1]) / (prev[1][0] - prev[0][0]) - slope) < 1e-6) {
@@ -264,15 +253,8 @@ export function porchSupportGeometry(plan, building, porch, floor, base = buildi
           panels.push([[u0, bottom0], [u1, bottom1], [u1, beamBottom], [u0, beamBottom]]);
         }
       }
-      for (const panel of panels) {
-        const u0 = panel[0][0], u1 = panel[1][0], b0 = panel[0][1], b1 = panel[1][1];
-        const x0Out = mitreValid && u0 === 0 ? uAOut : u0;
-        const x0In = mitreValid && u0 === 0 ? uAIn : u0;
-        const x1Out = mitreValid && u1 === length ? uBOut : u1;
-        const x1In = mitreValid && u1 === length ? uBIn : u1;
-        skirts.push(mitredSkirtSlab(b0, b1, beamBottom, a, unit, skirtDepth, x0Out, x1Out, x0In, x1In));
-      }
-    });
-  }
+      for (const panel of panels) skirts.push(panelPrism(panel, pLo, unit, skirtDepth));
+    }
+  });
   return { supports: merged(supports), skirt: merged(skirts), posts, spans, outline, slabBottom, beamBottom };
 }

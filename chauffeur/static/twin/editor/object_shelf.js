@@ -165,8 +165,8 @@ function drawGarageLink(host, record, { canEdit, queue, op, report, devices, get
 // Single and set Properties share the same Library acceptance/reveal path.
 // The set card supplies one assignment that batches all of its per-piece ops.
 export function drawOpeningModelSlot(host, record, { canEdit, queue, op, report,
-  library = idleLibrary, ownSlot = () => {}, records = [record], assign, showParts = true, generatedLabel = 'Generated', getRecord = () => record, getKit = () => ({}) }) {
-  const expected = record.piece.kind === 'window' ? 'window' : 'door';
+  library = idleLibrary, ownSlot = () => {}, records = [record], assign, showParts = true, generatedLabel = 'Generated', expectedKind = null, acceptModel = null, getRecord = () => record, getKit = () => ({}) }) {
+  const expected = expectedKind || (record.piece.kind === 'window' ? 'window' : 'door');
   let entries = [], currentId = record.piece.model || null, disposed = false;
   let mixed = records.some(row => (row.piece.model || null) !== currentId);
   const current = () => {
@@ -184,7 +184,7 @@ export function drawOpeningModelSlot(host, record, { canEdit, queue, op, report,
   };
   const row = createSlotRow({ label: 'Model', subject: `${expected} model`, library,
     readOnly: () => !canEdit(), current,
-    accepts: entry => entry.kind === expected || entry.kind === 'furniture' && (entry.object_kind === expected || entry.category === expected),
+    accepts: entry => acceptModel ? acceptModel({...getKit().manifest?.[entry.id],...entry,...entries.find(row=>row.id===entry.id)}) : entry.kind === expected || entry.kind === 'furniture' && (entry.object_kind === expected || entry.category === expected),
     apply: entry => {
       const previous = entries.find(row => row.id === entry.id) || window.twinManifest?.[entry.id];
       entries = [...entries.filter(row => row.id !== entry.id), { ...previous, ...entry }];
@@ -192,7 +192,7 @@ export function drawOpeningModelSlot(host, record, { canEdit, queue, op, report,
     }, clear: () => assignModel(null) });
   host.append(row.element);
   ownSlot({ ...row, dispose() { disposed = true; row.dispose(); } });
-  request('imports', 'GET', undefined, 'twin').then(imports => {
+  (acceptModel ? request('models','GET',undefined,'').then(data=>data.models||[]) : request('imports', 'GET', undefined, 'twin')).then(imports => {
     if (disposed) return;
     entries = [...imports.filter(entry => !entry.archived && !entries.some(row => row.id === entry.id)), ...entries]; row.refresh();
   }).catch(report);

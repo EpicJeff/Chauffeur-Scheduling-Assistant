@@ -28,11 +28,13 @@ export function porchFoundationShelf(host, room, building, { getPlan, getKit = (
   const visibility = () => {
     const type = controls.get('type').value;
     for (const key of ['post_in', 'post_shape', 'spacing_ft']) rows.get(key).hidden = type === 'solid';
+    rows.get('skirt_inset_in').hidden = type !== 'enclosed';
     for (const [key, node] of slots) node.hidden = key === 'solid' ? type !== 'solid' : key === 'skirt' ? type !== 'enclosed' : type === 'solid';
   };
   for (const [key, title, options, range] of [
     ['type', 'Foundation', ['posts', 'enclosed', 'solid']],
     ['post_in', 'Post width (in)', null, [4, 16, .5]],
+    ['skirt_inset_in', 'Skirt inset (in)', null, [0, 24, .25]],
     ['post_shape', 'Post shape', ['square', 'round']],
     ['spacing_ft', 'Post spacing (ft)', null, [4, 12, .5]],
     ['lip_in', 'Floor overhang (in)', null, [0, 4, .25]]]) {

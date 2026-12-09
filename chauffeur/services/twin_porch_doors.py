@@ -273,6 +273,9 @@ def apply_op(model, op, actor='person'):
             records.append(record)
         else:
             records[index] = record
+    from services.twin_porch_fireplaces import porch_fireplace_overlap_error
+    if kind != 'delete_porch_door' and (error := porch_fireplace_overlap_error(building, room, candidate)):
+        _fail(error)
     _person(candidate)
     if detail is None:
         building.setdefault('porches_detail', []).append(candidate)

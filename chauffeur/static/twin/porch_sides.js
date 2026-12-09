@@ -3,6 +3,7 @@
 // Pure plan geometry in building-local feet; no THREE, no DOM.
 import { roomSide, openSpans, sideHandleEdges, porchStairFrame } from './porch_stairs.js';
 import { doorGaps } from './porch_doors.js';
+import { fireplaceGaps } from './porch_fireplaces.js';
 
 export const PORCH_SIDES = Object.freeze({
   types: ['open', 'railing', 'screened'],
@@ -65,7 +66,7 @@ export function skipPoint(room, edge) {
 
 /**
  * Intervals [start, end] (feet from side.a) cut out of each side, by edge:
- * stairs and doors; fireplaces join this list in piece 3. Stairs under a door
+ * stairs, doors and fireplaces. Stairs under a door
  * cut nothing: the side runs up to the door's jambs, over the stairs' edges.
  */
 export function sideGaps(building, room, porch) {
@@ -79,6 +80,7 @@ export function sideGaps(building, room, porch) {
     gaps.get(frame.edge).push(span);
   }
   for (const [edge, list] of doors) gaps.set(edge, [...(gaps.get(edge) || []), ...list]);
+  for (const [edge, list] of fireplaceGaps(building, room, porch)) gaps.set(edge, [...(gaps.get(edge) || []), ...list]);
   return gaps;
 }
 
