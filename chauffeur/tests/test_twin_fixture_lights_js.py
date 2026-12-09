@@ -384,6 +384,6 @@ check('pit_only_house_keeps_legacy_profile_at_every_tier',async()=>{
 """ + BASE[BASE.index('let passed = 0;'):]
 
 if __name__ == '__main__':
-    main_geometry = subprocess.check_output(['git', 'show', 'main:chauffeur/static/twin/live/fixture_geometry.js'], cwd=harness.ROOT, encoding='utf-8')
+    main_geometry = subprocess.check_output(['git', 'show', '8203eaff:chauffeur/static/twin/live/fixture_geometry.js'], cwd=harness.ROOT, encoding='utf-8')
     harness.DRIVER = 'const mainGeometry = ' + json.dumps(main_geometry) + ';\n' + DRIVER
     sys.exit(1 if run() else 0)

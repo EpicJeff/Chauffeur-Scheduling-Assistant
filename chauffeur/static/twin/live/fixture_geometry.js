@@ -30,7 +30,7 @@ const multipleRuns = legs => legs.some((leg, i) => {
   if (!i) return false;
   const direction = leg.end.clone().sub(leg.start).normalize();
   const previous = legs[i - 1].end.clone().sub(legs[i - 1].start).normalize();
-  return direction.dot(previous) <= 0 || direction.clone().cross(previous).lengthSq() > 1e-20;
+  return direction.dot(previous) <= 0 || direction.clone().cross(previous).lengthSq() > 1e-8;
 });
 export const hasMultipleLineRuns = emitter => multipleRuns(lineLegs(emitter));
 
@@ -52,6 +52,7 @@ function singleRunPieces(emitter) {
     const a = sample(i * total / count), b = sample((i + 1) * total / count);
     const start = i * total / count, end = (i + 1) * total / count;
     let walked = 0;
+    // A boundary corner belongs to the piece starting there, exactly once.
     const inside = path.filter((p, j) => { if (j) walked += lengths[j - 1]; return j > 0 && j < path.length - 1 && walked >= start && walked < end; });
     return {t: (i + .5) / count, path: [a.clone(), ...inside, b.clone()], position: sample((i + .5) * total / count), width: total / count,
       height: emitter.width_in / 12 * FT, rotation: fixtureRotation(emitter, b.sub(a))};

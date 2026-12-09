@@ -57,7 +57,9 @@ export function setLightSource(uniforms, room, slot, position, reach, kind = 0, 
         put(3, [...axis.toArray(), Math.cos(e.cone_deg * Math.PI / 360)]);
       }
     } else if (kind === 2) {
-      const pieces = rectPieces(e);put(2, [kind, pieces.length, light.scale || 1, +exact]);
+      const pieces = rectPieces(e);
+      if (pieces.length > MAX_LINE_PIECES) throw new Error('A rect light has more pieces than the lightmap table holds.');
+      put(2, [kind, pieces.length, light.scale || 1, +exact]);
       pieces.forEach((p, i) => {
         put(5 + 3 * i, [...p.position.toArray(), p.luminance]);
         put(6 + 3 * i, [...p.u.toArray(), e.range * FT]);put(7 + 3 * i, [...p.v.toArray(), 0]);

@@ -92,6 +92,13 @@ check('point_and_area_group_keeps_main_reach_centre',()=>{
   const mainCentre=samples.reduce((v,s)=>v.add(s.source),V(0,0,0)).divideScalar(samples.length);
   assert.ok(awaitImportReach.lightSource(plan,light).source.distanceTo(mainCentre)<1e-12);
 });
+check('straight_line_keeps_main_reach_centre',()=>{
+  const light=group([fixture('straight','line',{path:[[0,0,4],[12,0,4]],width_in:1,facing:'down'})]);
+  const samples=F.emitterSamples(light.emitters);
+  assert.equal(F.rectPieces(light.emitters[0]).length,3);
+  const mainCentre=samples.reduce((v,s)=>v.add(s.source),V(0,0,0)).divideScalar(samples.length);
+  assert.ok(awaitImportReach.lightSource(plan,light).source.distanceTo(mainCentre)<1e-12);
+});
 check('line_shader_table_covers_all_pieces_and_falls_back_for_overflow',()=>{
   const zig=[[0,0,4]];for(let i=0;i<10;i++){const p=zig.at(-1);zig.push([p[0]+(i%2===0?1:0),p[1]+(i%2?1:0),4]);}
   for(const path of [[[0,0,4],[10,0,4],[10,10,4],[0,10,4]],zig])for(const chart of [false,true]) {
