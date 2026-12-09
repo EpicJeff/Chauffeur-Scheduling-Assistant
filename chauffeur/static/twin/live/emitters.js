@@ -281,12 +281,12 @@ export const effectLightLevel = pose => pose.active ? pose.opacity * (1 + 2 * po
 export function fireEffectEmitters(plan, states = {}, stale = false, effectRows) {
   const seen = new Set();
   const list = [];
-  for (const f of allEffectFixtures(plan)) {
-    if (f.type === 'fire' && !f.orphaned && !seen.has(f.id)) { seen.add(f.id); list.push(f); }
-  }
   for (const r of effectRows || []) {
     const f = r?.fixture;
     if (f && f.type === 'fire' && !f.orphaned && !seen.has(f.id)) { seen.add(f.id); list.push(f); }
+  }
+  for (const f of allEffectFixtures(plan)) {
+    if (f.type === 'fire' && !f.orphaned && !seen.has(f.id)) { seen.add(f.id); list.push(f); }
   }
   return list.flatMap(f => {
     const row = effectRows?.find(r => r.fixture.id === f.id);

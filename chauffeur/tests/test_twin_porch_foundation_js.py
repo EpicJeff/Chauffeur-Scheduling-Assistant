@@ -12,6 +12,7 @@ const {createHash}=await import('node:crypto');
 const {buildTwin}=await import(file('static/twin/twin_generator.js'));
 const {groundAt,buildingBase}=await import(file('static/twin/twin_ground.js'));
 const {insetPorch,porchPlinthGeometry,porchFoundationRole,PORCH_SLAB_FT,POST_SLAB_FT,PORCH_BEAM_FT,porchFoundation,porchOnGrade,porchSupportGeometry}=await import(file('static/twin/twin_porch_foundation.js'));
+const {porchFoundationShelf}=await import(file('static/twin/editor/porch_foundation_shelf.js'));
 const {atlasJob,covered}=await import(file('static/twin/bake/atlas_transport.js'));
 const {buildAtlas}=await import(file('static/twin/bake/atlas.js'));
 const {disposeObject}=await import(file('static/twin/twin_library.js'));
@@ -253,34 +254,39 @@ const geomDigest=g=>{const h=createHash('sha256');for(const k of Object.keys(g.a
   assert.equal(g.skirt,null);g.supports.dispose();
  }
 }
-// Helper verifying flush outer/inner skirt planes, corner mitres and continuous lip-line coverage.
-const checkFlushSkirt=(geom,polygon,lipIn,beamBottom,label)=>{
- const lip=lipIn/12,depth=.5/12,ring=insetPorch(polygon,0),outer=insetPorch(polygon,lip),inner=insetPorch(polygon,lip+depth);
+// Helper verifying skirt panels between full-size posts, flush with outer post face (or inset by skirt_inset_in).
+const checkBetweenPostsSkirt=(g,polygon,foundation,label)=>{
+ const f=porchFoundation(foundation),lip=f.lip_in/12,width=f.post_in/12,depth=.5/12;
+ const rawInset=Number.isFinite(f.skirt_inset_in)?f.skirt_inset_in:0;
+ const inset=Math.max(0,Math.min(Math.max(0,f.post_in-.5),rawInset))/12;
+ const wantOut=lip+inset,wantIn=lip+inset+depth;
+ const ring=insetPorch(polygon,0),outline=g.outline;
  const edges=ring.map((p,i)=>{
   const q=ring[(i+1)%ring.length],dx=q[0]-p[0],dy=q[1]-p[1],len=Math.hypot(dx,dy);
   const ux=dx/len,uy=dy/len,inX=-uy,inY=ux;
-  const ao=outer[i],bo=outer[(i+1)%outer.length],ai=inner[i],bi=inner[(i+1)%inner.length];
-  return {p,ux,uy,inX,inY,ao,bo,ai,bi,outerLen:Math.hypot(bo[0]-ao[0],bo[1]-ao[1]),innerLen:Math.hypot(bi[0]-ai[0],bi[1]-ai[1]),
-   out3:new THREE.Vector3(uy,0,ux)};
+  const oa=outline[i],ob=outline[(i+1)%outline.length],olen=Math.hypot(ob[0]-oa[0],ob[1]-oa[1]);
+  const oux=(ob[0]-oa[0])/olen,ouy=(ob[1]-oa[1])/olen;
+  const spans=g.spans.filter(s=>s.edge===i).map(s=>[
+   (s.from[0]-oa[0])*oux+(s.from[1]-oa[1])*ouy,
+   (s.to[0]-oa[0])*oux+(s.to[1]-oa[1])*ouy,
+  ]).sort((a,b)=>a[0]-b[0]);
+  return {p,ux,uy,inX,inY,oa,ob,olen,oux,ouy,spans,out3:new THREE.Vector3(uy,0,ux)};
  });
- const pos=geom.attributes.position;
+ // Every skirt vertex lies on outer (lip+inset) or inner (lip+inset+depth) plane of its span edge, within 1e-6 ft.
+ const pos=g.skirt.attributes.position;
  for(let i=0;i<pos.count;i++){
   const qx=pos.getX(i),qy=-pos.getZ(i);
   const ok=edges.some(e=>{
    const dIn=(qx-e.p[0])*e.inX+(qy-e.p[1])*e.inY;
-   if(Math.abs(dIn-lip)<1e-6){
-    const t=(qx-e.ao[0])*e.ux+(qy-e.ao[1])*e.uy;
-    return t>=-1e-6&&t<=e.outerLen+1e-6;
-   }
-   if(Math.abs(dIn-(lip+depth))<1e-6){
-    const t=(qx-e.ai[0])*e.ux+(qy-e.ai[1])*e.uy;
-    return t>=-1e-6&&t<=e.innerLen+1e-6;
-   }
-   return false;
+   if(Math.abs(dIn-wantOut)>=1e-6&&Math.abs(dIn-wantIn)>=1e-6)return false;
+   const t=(qx-e.oa[0])*e.oux+(qy-e.oa[1])*e.ouy;
+   return e.spans.some(([lo,hi])=>t>=lo-1e-6&&t<=hi+1e-6);
   });
-  assert.ok(ok,`${label}: vertex ${i} (${qx},${qy}) lies on outer (lip) or inner (lip+depth) edge within 1e-6`);
+  assert.ok(ok,`${label}: skirt vertex ${i} (${qx.toFixed(5)},${qy.toFixed(5)}) on outer/inner plane within span bounds`);
  }
- const tris=trianglesOf(geom);
+ // Along each edge, skirt outer & inner faces cover EXACTLY the gaps between post faces,
+ // with zero overlap into any post footprint and no gap > 1e-6 ft.
+ const tris=trianglesOf(g.skirt);
  const mergeIntervals=list=>{
   list.sort((a,b)=>a[0]-b[0]);const out=[];
   for(const [lo,hi] of list){if(out.length&&lo<=out[out.length-1][1]+1e-6)out[out.length-1][1]=Math.max(out[out.length-1][1],hi);else out.push([lo,hi]);}
@@ -288,58 +294,68 @@ const checkFlushSkirt=(geom,polygon,lipIn,beamBottom,label)=>{
  };
  for(const [ei,e] of edges.entries()){
   const outIntervals=[],inIntervals=[];
-  const outVerts=[],inVerts=[];
   for(const {vertices,normal} of tris){
    const dot=normal.dot(e.out3);
-   if(dot>.999&&vertices.every(v=>Math.abs((v.x-e.p[0])*e.inX+(-v.z-e.p[1])*e.inY-lip)<1e-6)){
-    const ts=vertices.map(v=>(v.x-e.ao[0])*e.ux+(-v.z-e.ao[1])*e.uy);
-    if(Math.min(...ts)>=-1e-6&&Math.max(...ts)<=e.outerLen+1e-6){
-     outIntervals.push([Math.min(...ts),Math.max(...ts)]);outVerts.push(...vertices);
-    }
+   if(dot>.999&&vertices.every(v=>Math.abs((v.x-e.p[0])*e.inX+(-v.z-e.p[1])*e.inY-wantOut)<1e-6)){
+    const ts=vertices.map(v=>(v.x-e.oa[0])*e.oux+(-v.z-e.oa[1])*e.ouy);
+    if(e.spans.some(([lo,hi])=>Math.min(...ts)>=lo-1e-6&&Math.max(...ts)<=hi+1e-6))outIntervals.push([Math.min(...ts),Math.max(...ts)]);
    }
-   if(dot<-.999&&vertices.every(v=>Math.abs((v.x-e.p[0])*e.inX+(-v.z-e.p[1])*e.inY-(lip+depth))<1e-6)){
-    const ts=vertices.map(v=>(v.x-e.ai[0])*e.ux+(-v.z-e.ai[1])*e.uy);
-    if(Math.min(...ts)>=-1e-6&&Math.max(...ts)<=e.innerLen+1e-6){
-     inIntervals.push([Math.min(...ts),Math.max(...ts)]);inVerts.push(...vertices);
-    }
+   if(dot<-.999&&vertices.every(v=>Math.abs((v.x-e.p[0])*e.inX+(-v.z-e.p[1])*e.inY-wantIn)<1e-6)){
+    const ts=vertices.map(v=>(v.x-e.oa[0])*e.oux+(-v.z-e.oa[1])*e.ouy);
+    if(e.spans.some(([lo,hi])=>Math.min(...ts)>=lo-1e-6&&Math.max(...ts)<=hi+1e-6))inIntervals.push([Math.min(...ts),Math.max(...ts)]);
    }
   }
   const mergedOut=mergeIntervals(outIntervals),mergedIn=mergeIntervals(inIntervals);
-  assert.equal(mergedOut.length,1,`${label} edge ${ei}: continuous outer face with no post gaps`);
-  assert.ok(Math.abs(mergedOut[0][0])<1e-6,`${label} edge ${ei}: outer face reaches start corner`);
-  assert.ok(Math.abs(mergedOut[0][1]-e.outerLen)<1e-6,`${label} edge ${ei}: outer face reaches end corner`);
-  assert.ok(Math.abs((mergedOut[0][1]-mergedOut[0][0])-e.outerLen)<1e-6,`${label} edge ${ei}: covered length equals lip-line edge length`);
-  for(const c of [e.ao,e.bo])assert.ok(outVerts.some(v=>Math.hypot(v.x-c[0],-v.z-c[1])<1e-6&&Math.abs(v.y-beamBottom)<1e-6),`${label} edge ${ei}: outer top reaches corner`);
-  assert.equal(mergedIn.length,1,`${label} edge ${ei}: continuous inner face`);
-  assert.ok(Math.abs(mergedIn[0][0])<1e-6&&Math.abs(mergedIn[0][1]-e.innerLen)<1e-6,`${label} edge ${ei}: inner face reaches mitred corners`);
- }
-};
-// Flat terrain: precisely one 12-triangle closed mitred slab per porch edge, flush with lip_in/12,
-// with outward cap/edge normals and feet UVs on both large faces.
-testPlan.site.terraces=[];delete tp.foundation.skirt;
-const flat=porchSupportGeometry(testPlan,tb,tp,tp.floor,0);
-const flatSkirtLine=insetPorch(tp.polygon,tp.foundation.lip_in/12+.5/24);
-assert.equal(flat.skirt.attributes.position.count,36*flatSkirtLine.length,'one 12-triangle mitred slab per porch edge');
-checkFlushSkirt(flat.skirt,tp.polygon,tp.foundation.lip_in,flat.beamBottom,'rectangular enclosed porch');
-// Enclosed posts below the rim beam stay strictly behind the skirt's inner face so they never z-fight with the flush skirt.
-{
- const sp=flat.supports.attributes.position,lip=tp.foundation.lip_in/12,minIn=lip+.5/12+1e-3;
- const ring=insetPorch(tp.polygon,0);
- for(let i=0;i<sp.count;i++){
-  if(sp.getY(i)>=flat.beamBottom-1e-5)continue;
-  const qx=sp.getX(i),qy=-sp.getZ(i);
-  for(let e=0;e<ring.length;e++){
-   const p=ring[e],q=ring[(e+1)%ring.length],l=Math.hypot(q[0]-p[0],q[1]-p[1]);
-   const dIn=(qx-p[0])*(-(q[1]-p[1])/l)+(qy-p[1])*((q[0]-p[0])/l);
-   assert.ok(dIn>=minIn,`enclosed post vertex ${i} behind skirt inner face (${dIn} >= ${minIn})`);
+  assert.equal(mergedOut.length,e.spans.length,`${label} edge ${ei}: one outer interval per post gap`);
+  assert.equal(mergedIn.length,e.spans.length,`${label} edge ${ei}: one inner interval per post gap`);
+  for(let k=0;k<e.spans.length;k++){
+   assert.ok(Math.abs(mergedOut[k][0]-e.spans[k][0])<1e-6&&Math.abs(mergedOut[k][1]-e.spans[k][1])<1e-6,
+    `${label} edge ${ei} span ${k}: outer face matches post gap exactly`);
+   assert.ok(Math.abs(mergedIn[k][0]-e.spans[k][0])<1e-6&&Math.abs(mergedIn[k][1]-e.spans[k][1])<1e-6,
+    `${label} edge ${ei} span ${k}: inner face matches post gap exactly`);
   }
  }
-}
+ // No skirt vertex enters the interior of any post footprint.
+ for(let i=0;i<pos.count;i++){
+  const qx=pos.getX(i),qy=-pos.getZ(i);
+  for(const p of g.posts){
+   const inside=Math.abs(qx-p.at[0])<width/2-1e-6&&Math.abs(qy-p.at[1])<width/2-1e-6;
+   assert.equal(inside,false,`${label}: skirt vertex ${i} overlaps post at (${p.at})`);
+  }
+ }
+ // Posts keep full post_in width below the beam, and square posts' outer face sits flush at lip_in/12.
+ const sp=g.supports.attributes.position;
+ for(const p of g.posts){
+  const verts=[];
+  for(let i=0;i<sp.count;i++){
+   const y=sp.getY(i);if(y>=g.beamBottom-1e-5)continue;
+   const x=sp.getX(i),py=-sp.getZ(i);
+   if(Math.hypot(x-p.at[0],py-p.at[1])<=width*Math.SQRT2/2+1e-4)verts.push([x,py]);
+  }
+  assert.ok(verts.length>=8,`${label}: post at (${p.at}) has below-beam vertices`);
+  const spanX=Math.max(...verts.map(v=>v[0]))-Math.min(...verts.map(v=>v[0]));
+  const spanY=Math.max(...verts.map(v=>v[1]))-Math.min(...verts.map(v=>v[1]));
+  assert.ok(Math.abs(spanX-width)<1e-4&&Math.abs(spanY-width)<1e-4,`${label}: enclosed post keeps full post_in width (${spanX}x${spanY} vs ${width})`);
+  if(f.post_shape==='square'){
+   const e=edges[p.edge];
+   const minDIn=Math.min(...verts.map(([x,py])=>(x-e.p[0])*e.inX+(py-e.p[1])*e.inY));
+   assert.ok(Math.abs(minDIn-lip)<1e-6,`${label}: square post outer face at lip_in/12 (${minDIn} vs ${lip})`);
+  }
+ }
+};
+// Flat terrain: one 12-triangle closed slab per between-posts span, flush with lip_in/12,
+// with full-size posts, outward cap/edge normals and feet UVs on both large faces.
+testPlan.site.terraces=[];delete tp.foundation.skirt;
+const flat=porchSupportGeometry(testPlan,tb,tp,tp.floor,0);
+assert.equal(flat.skirt.attributes.position.count,36*flat.spans.length,'one 12-triangle slab per between-posts span');
+checkBetweenPostsSkirt(flat,tp.polygon,tp.foundation,'rectangular enclosed porch (square)');
 const uv=flat.skirt.attributes.uv,pos=flat.skirt.attributes.position;
-for(let e=0;e<flatSkirtLine.length;e++){
- const a=flatSkirtLine[e],b=flatSkirtLine[(e+1)%flatSkirtLine.length],len=Math.hypot(b[0]-a[0],b[1]-a[1]);
- const unit=[(b[0]-a[0])/len,(b[1]-a[1])/len],outward=new THREE.Vector3(unit[1],0,unit[0]);
- const mid=[(a[0]+b[0])/2,(a[1]+b[1])/2];
+const widthFt=tp.foundation.post_in/12,outShift=widthFt/2-.5/24;
+for(let si=0;si<flat.spans.length;si++){
+ const s=flat.spans[si],len=Math.hypot(s.to[0]-s.from[0],s.to[1]-s.from[1]);
+ const unit=[(s.to[0]-s.from[0])/len,(s.to[1]-s.from[1])/len],out=[unit[1],-unit[0]];
+ const outward=new THREE.Vector3(unit[1],0,unit[0]);
+ const mid=[(s.from[0]+s.to[0])/2+out[0]*outShift,(s.from[1]+s.to[1])/2+out[1]*outShift];
  for(const sign of [-1,1]){
   const start=new THREE.Vector3(mid[0],.5,-mid[1]).addScaledVector(outward,sign);
   const hits=new THREE.Raycaster(start,outward.clone().multiplyScalar(-sign),0,1.1).intersectObject(new THREE.Mesh(flat.skirt,sm.material));
@@ -348,7 +364,7 @@ for(let e=0;e<flatSkirtLine.length;e++){
   near(hits[0].distance,1-.5/24,'half-inch slab depth');
  }
  let caps=0;
- for(let i=e*36;i<(e+1)*36;i+=3){
+ for(let i=si*36;i<(si+1)*36;i+=3){
   const normal=new THREE.Vector3().fromBufferAttribute(flat.skirt.attributes.normal,i);
   if(Math.abs(normal.dot(outward))<.99)continue;caps++;
   for(let k=0;k<3;k++){
@@ -363,63 +379,87 @@ for(const {vertices,normal,centre}of trianglesOf(flat.skirt)){
  if(Math.abs(normal.y)>.99)assert.ok(normal.y*(centre.y-flat.beamBottom/2)>0,'slab top/bottom outward');
 }
 flat.supports.dispose();flat.skirt.dispose();
-// L-shaped (concave) enclosed porch: flush on every edge, mitred cleanly at convex and concave corners.
+// Round posts on enclosed foundation keep full post_in diameter and skirt spans sit flush between them.
+{
+ const roundPorch={id:'rporch',polygon:tp.polygon,floor:2,foundation:{type:'enclosed',lip_in:1,post_in:6,post_shape:'round',spacing_ft:4}};
+ const rg=porchSupportGeometry(testPlan,tb,roundPorch,2,0);
+ checkBetweenPostsSkirt(rg,tp.polygon,roundPorch.foundation,'rectangular enclosed porch (round)');
+ rg.supports.dispose();rg.skirt.dispose();
+}
+// L-shaped (concave) enclosed porch: flush and between-posts on every edge (both windings).
 for(const [label,lPoly] of [['CCW L-shaped',[[0,-6],[10,-6],[10,-2],[4,-2],[4,0],[0,0]]],
  ['CW L-shaped',[[0,0],[4,0],[4,-2],[10,-2],[10,-6],[0,-6]]]]){
  const lPorch={id:'lporch',polygon:lPoly,floor:2,foundation:{type:'enclosed',lip_in:1,post_in:6,post_shape:'square',spacing_ft:4}};
  const lg=porchSupportGeometry(testPlan,tb,lPorch,2,0);
- assert.equal(lg.skirt.attributes.position.count,36*6,'6 edges -> 6 mitred slabs');
- checkFlushSkirt(lg.skirt,lPoly,1,lg.beamBottom,label);
+ assert.equal(lg.skirt.attributes.position.count,36*lg.spans.length,'one 12-triangle slab per L-porch span');
+ checkBetweenPostsSkirt(lg,lPoly,lPorch.foundation,label);
  lg.supports.dispose();lg.skirt.dispose();
 }
-// Enclosed below-beam supports stay strictly behind the inner skirt plane on
-// diagonal edges and mixed (axis + diagonal) corners (tolerance 1e-6 ft).
+// Skirt inset: 0/absent = flush, 2.75 on 6 in post = centred, out-of-range clamps cleanly.
 {
- const checkPostsBehindSkirt=(supportsGeom,polygon,lipIn,beamBottom,label)=>{
-  const lip=lipIn/12,innerLine=lip+.5/12,ring=insetPorch(polygon,0);
-  const edges=ring.map((p,i)=>{
-   const q=ring[(i+1)%ring.length],dx=q[0]-p[0],dy=q[1]-p[1],len=Math.hypot(dx,dy);
-   return {p,len,ux:dx/len,uy:dy/len,inX:-dy/len,inY:dx/len};
-  });
-  const sp=supportsGeom.attributes.position;
-  let checked=0;
-  for(let i=0;i<sp.count;i++){
-   if(sp.getY(i)>=beamBottom-1e-5)continue;
-   checked++;
-   const qx=sp.getX(i),qy=-sp.getZ(i);
-   for(const [ei,e] of edges.entries()){
-    const proj=Math.max(0,Math.min(e.len,(qx-e.p[0])*e.ux+(qy-e.p[1])*e.uy));
-    const segDist=Math.hypot(qx-(e.p[0]+e.ux*proj),qy-(e.p[1]+e.uy*proj));
-    if(segDist>2)continue;
-    const dIn=(qx-e.p[0])*e.inX+(qy-e.p[1])*e.inY;
-    assert.ok(dIn>=innerLine-1e-6,`${label} edge ${ei} vertex ${i}: dIn=${dIn.toFixed(6)} < innerLine=${innerLine.toFixed(6)}`);
-   }
+ assert.equal(porchFoundation().skirt_inset_in,0,'absent skirt_inset_in defaults to 0 (flush)');
+ for(const [label,insetVal,expectedIn] of [
+  ['inset 0 (flush)',0,0],
+  ['inset 2.75 on 6 in post (centred)',2.75,2.75],
+  ['negative clamps to 0',-3,0],
+  ['above post_in-0.5 clamps to 5.5',20,5.5],
+ ]){
+  const p={id:'iporch',polygon:tp.polygon,floor:2,foundation:{type:'enclosed',lip_in:1,post_in:6,post_shape:'square',spacing_ft:4,skirt_inset_in:insetVal}};
+  const ig=porchSupportGeometry(testPlan,tb,p,2,0);
+  checkBetweenPostsSkirt(ig,tp.polygon,p.foundation,label);
+  if(insetVal===2.75){
+   // Centred on posts: skirt centre plane equals post centre line (lip + post_in/2 = 1/12 + 3/12 = 4/12).
+   const southVerts=[];const ip=ig.skirt.attributes.position;
+   for(let i=0;i<ip.count;i++)if(ip.getX(i)>1&&ip.getX(i)<9&&-ip.getZ(i)<-5)southVerts.push(-ip.getZ(i));
+   near((Math.min(...southVerts)+Math.max(...southVerts))/2,-6+4/12,'2.75 in inset centres skirt on 6 in posts');
   }
-  assert.ok(checked>=24,`${label}: expected below-beam support vertices (got ${checked})`);
- };
- const diamond=[[0,-6],[6,0],[0,6],[-6,0]];
- const mixed=[[0,-6],[8,-6],[12,-2],[12,0],[0,0]];
- for(const [label,poly] of [['diamond enclosed',diamond],['mixed axis+diagonal enclosed',mixed]]){
-  for(const post_shape of ['square','round']){
-   const porch={id:'diag',polygon:poly,floor:2,foundation:{type:'enclosed',lip_in:1,post_in:6,post_shape,spacing_ft:4}};
-   const g=porchSupportGeometry(testPlan,tb,porch,2,0);
-   checkFlushSkirt(g.skirt,poly,1,g.beamBottom,`${label} (${post_shape})`);
-   checkPostsBehindSkirt(g.supports,poly,1,g.beamBottom,`${label} (${post_shape})`);
-   g.supports.dispose();g.skirt.dispose();
+  if(insetVal===20){
+   const southVerts=[];const ip=ig.skirt.attributes.position;
+   for(let i=0;i<ip.count;i++)if(ip.getX(i)>1&&ip.getX(i)<9&&-ip.getZ(i)<-5)southVerts.push(-ip.getZ(i));
+   near(Math.max(...southVerts),-6+1/12+6/12,'clamped inset inner face aligns with post inner face');
   }
+  ig.supports.dispose();ig.skirt.dispose();
  }
 }
-// Smooth ground retains one-foot sampling accuracy along the new skirt line, in world space.
+// Porch foundation card: Skirt inset row shows only for enclosed foundations, saves and validates.
+{
+ const cardRoom={id:'pcard',kind:'porch',level:'L1',polygon:tp.polygon,foundation:{type:'posts'}};
+ const cardB={id:'cb',position:[0,0],rotation:0,base:2,levels:[{id:'L1',elevation:0,ceiling:10}],rooms:[cardRoom],walls:[],openings:[],anchors:[],items:[],stairs:[]};
+ const cardPlan={units:'ft',materials:{},buildings:[cardB],site:{terraces:[]}};
+ const opsSent=[],errs=[];
+ const host=document.createElement('div');document.body.append(host);
+ const library={selected:()=>null,onSelect:()=>()=>{},reveal:async()=>{}};
+ porchFoundationShelf(host,cardRoom,cardB,{
+  getPlan:()=>cardPlan,getKit:()=>input.kit,library,ownSlot:undefined,canEdit:()=>true,
+  queue:fn=>Promise.resolve().then(fn),
+  op:async o=>{opsSent.push(structuredClone(o));cardRoom.foundation=structuredClone(o.foundation);},
+  report:e=>errs.push(e.message),onSaved:()=>{},
+ });
+ const field=lbl=>host.querySelectorAll('input,select').find(n=>n.getAttribute('aria-label')===lbl);
+ const insetInput=field('Skirt inset (in)');
+ assert.ok(insetInput,'Skirt inset (in) input exists on porch foundation card');
+ assert.equal(shown(insetInput),false,'Skirt inset hidden for posts foundation');
+ field('Foundation').value='solid';await fire(field('Foundation'),'change');
+ assert.equal(shown(insetInput),false,'Skirt inset hidden for solid foundation');
+ field('Foundation').value='enclosed';await fire(field('Foundation'),'change');
+ assert.equal(shown(insetInput),true,'Skirt inset shown for enclosed foundation');
+ const beforeOps=opsSent.length;
+ insetInput.value='2.75';await fire(insetInput,'change');
+ assert.equal(opsSent.length,beforeOps+1,'changing Skirt inset sends set_porch_foundation op');
+ assert.equal(opsSent.at(-1).foundation.skirt_inset_in,2.75,'op carries skirt_inset_in=2.75');
+ insetInput.value='-1';await fire(insetInput,'change');
+ assert.equal(opsSent.length,beforeOps+1,'negative Skirt inset refused by card');
+ assert.ok(errs.length>=1,'error reported for negative Skirt inset');
+}
+// Smooth ground retains one-foot sampling accuracy along the skirt's own line, in world space.
 testPlan.site.terraces=[{polygon:square(-20,-20,2,20),height:-3,blend:12}];
 tb.position=[1,-1];tb.rotation=18;tb.base=2;
-const slope=porchSupportGeometry(testPlan,tb,tp,tp.floor,tb.base),sp=slope.skirt.attributes.position,sn=slope.skirt.attributes.normal;
-const slopeRing=insetPorch(tp.polygon,0),slopeOuter=insetPorch(tp.polygon,tp.foundation.lip_in/12),slopeInner=insetPorch(tp.polygon,tp.foundation.lip_in/12+.5/12);
-const slopeLine=insetPorch(tp.polygon,tp.foundation.lip_in/12+.5/24);
+const slope=porchSupportGeometry(testPlan,tb,tp,tp.floor,tb.base);
+const slopeRing=insetPorch(tp.polygon,0);
 const bottomHeights=new Set(),angleSlope=tb.rotation*Math.PI/180;
-let diffFromOldLine=0;
+let diffFromPostLine=0;
 for(const {vertices,normal} of trianglesOf(slope.skirt)){
  if(Math.abs(normal.y)>.01)continue;
- // Match cap triangles of an edge: normal aligns with the edge normal AND all 3 vertices lie on its outer or inner plane.
  const capEdge=slopeRing.findIndex((p,e)=>{
   const q=slopeRing[(e+1)%slopeRing.length],l=Math.hypot(q[0]-p[0],q[1]-p[1]);
   const ux=(q[0]-p[0])/l,uy=(q[1]-p[1])/l,inX=-uy,inY=ux;
@@ -431,26 +471,20 @@ for(const {vertices,normal} of trianglesOf(slope.skirt)){
  if(capEdge<0)continue;
  for(const v of vertices){
   if(v.y>=slope.beamBottom-1e-5)continue;
-  let sx,sy;
-  const ci=slopeOuter.findIndex(c=>Math.hypot(v.x-c[0],-v.z-c[1])<1e-5);
-  const ii=slopeInner.findIndex(c=>Math.hypot(v.x-c[0],-v.z-c[1])<1e-5);
-  if(ci>=0){[sx,sy]=slopeLine[ci];}
-  else if(ii>=0){[sx,sy]=slopeLine[ii];}
-  else{sx=v.x-normal.x*.5/24;sy=-(v.z-normal.z*.5/24);}
+  const sx=v.x-normal.x*.5/24,sy=-(v.z-normal.z*.5/24);
   const wx=tb.position[0]+Math.cos(angleSlope)*sx-Math.sin(angleSlope)*sy,wy=tb.position[1]+Math.sin(angleSlope)*sx+Math.cos(angleSlope)*sy;
   const expected=groundAt(testPlan,wx,wy)-tb.base;
-  near(v.y,expected,'skirt follows sloped ground along new skirt line');
+  near(v.y,expected,'skirt follows sloped ground along skirt line');
   bottomHeights.add(v.y.toFixed(3));
-  // Compare against old recessed post-centre line shifted inward by (post_in/24 - .5/24).
   const p=slopeRing[capEdge],q=slopeRing[(capEdge+1)%slopeRing.length],l=Math.hypot(q[0]-p[0],q[1]-p[1]);
   const inX=-(q[1]-p[1])/l,inY=(q[0]-p[0])/l,shift=tp.foundation.post_in/24-.5/24;
   const ox=sx+inX*shift,oy=sy+inY*shift;
   const owx=tb.position[0]+Math.cos(angleSlope)*ox-Math.sin(angleSlope)*oy,owy=tb.position[1]+Math.sin(angleSlope)*ox+Math.cos(angleSlope)*oy;
-  diffFromOldLine=Math.max(diffFromOldLine,Math.abs(v.y-(groundAt(testPlan,owx,owy)-tb.base)));
+  diffFromPostLine=Math.max(diffFromPostLine,Math.abs(v.y-(groundAt(testPlan,owx,owy)-tb.base)));
  }
 }
 assert.ok(bottomHeights.size>4,'slope retains multiple terrain heights');
-assert.ok(diffFromOldLine>1e-3,'ground is sampled on the new skirt line rather than the recessed post line');
+assert.ok(diffFromPostLine>1e-3,'ground is sampled on the skirt line rather than the recessed post line');
 slope.supports.dispose();slope.skirt.dispose();
 tb.position=[0,0];tb.rotation=0;tb.base=0;
 // Ground rule: all corners must be within nine inches (world-space, all types).
@@ -471,7 +505,7 @@ tp.floor=2;testPlan.site.terraces=[];
 tp.foundation={type:'enclosed',lip_in:1,post_in:6,post_shape:'square',spacing_ft:8,materials:{posts:null,skirt:null,solid:null}};
 const baseScene=build(testPlan);await baseScene.ready;
 const baseKey=atlasJob(baseScene.root,testPlan,options).cacheKey;
-for(const [field,value] of Object.entries({type:'posts',lip_in:2,post_in:8,post_shape:'round',spacing_ft:4,
+for(const [field,value] of Object.entries({type:'posts',lip_in:2,post_in:8,post_shape:'round',spacing_ft:4,skirt_inset_in:2.75,
  materials:{posts:{id:'trim',color:'#123456'}},})){
  const p=structuredClone(testPlan);p.buildings[0].porches[0].foundation[field]=value;
  const low=build(p);await low.ready;const hi=build(p,'high');await hi.ready;

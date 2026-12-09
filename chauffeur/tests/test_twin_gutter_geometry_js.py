@@ -652,8 +652,8 @@ await test('test_generator_version_bumped', async () => {
   assert.equal(stamp({porches:[{sides:{type:'screened'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
   assert.equal(stamp({porches:[{sides:{type:'railing'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
   assert.equal(stamp({porch:{screened:true}}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
-  assert.equal(stamp({porches:[{foundation:{type:'enclosed'}}]}),BAKE_GENERATOR_VERSION+'+porch-skirt-1');
-  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-1');
+  assert.equal(stamp({porches:[{foundation:{type:'enclosed'}}]}),BAKE_GENERATOR_VERSION+'+porch-skirt-2');
+  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-2');
   assert.equal(stamp({porches:[{foundation:{type:'posts'}}]}),BAKE_GENERATOR_VERSION);
   assert.equal(stamp({porches_detail:[{sides:{type:'railing'}}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1');
   assert.equal(stamp({porches:[{screened:true,sides:{type:'open'}}]}),BAKE_GENERATOR_VERSION);
@@ -661,11 +661,11 @@ await test('test_generator_version_bumped', async () => {
   assert.equal(stamp({porches:[{sides:{type:'open',rail_in:40}}]}),BAKE_GENERATOR_VERSION);
   assert.equal(stamp({porches:[{doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-doors-1');
   assert.equal(stamp({porches_detail:[{sides:{type:'screened'},doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-doors-1');
-  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'},doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-1+porch-doors-1');
+  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'},doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-2+porch-doors-1');
   assert.equal(stamp({porches:[{doors:[]}]}),BAKE_GENERATOR_VERSION);
   assert.equal(stamp({porches:[{fireplaces:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-fireplaces-1');
   assert.equal(stamp({porches_detail:[{sides:{type:'screened'},fireplaces:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-fireplaces-1');
-  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'},doors:[{at:[8,-6]}],fireplaces:[{at:[4,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-1+porch-doors-1+porch-fireplaces-1');
+  assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'},doors:[{at:[8,-6]}],fireplaces:[{at:[4,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-2+porch-doors-1+porch-fireplaces-1');
   assert.equal(stamp({porches:[{fireplaces:[]}]}),BAKE_GENERATOR_VERSION);
 
   for (const state of ['ghost','proposal']) {

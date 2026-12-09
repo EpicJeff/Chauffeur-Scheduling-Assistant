@@ -159,9 +159,18 @@ Attach, overlap and refusal rules as stairs and doors.
 - A box from the porch floor to the porch beam underside / ceiling / roof underside
   (the same `topAt` the posts use). **Inset**: its back face is on the porch side and
   it extends `depth_ft` into the porch. **Bump-out**: its inner face is on the porch
-  side and it extends `depth_ft` out. A bump-out continues down to grade in the
-  surround material; at the top it meets the roof underside where the roof covers it,
-  otherwise it ends at the porch eave height with a flat cap in the upper material.
+  side and it extends `depth_ft` out.
+- **Bump-out support (owner, 2026-12-08).** A bump-out is cantilevered off the floor
+  joists: the porch footprint, posts and foundation do not change. Its bottom is the
+  bottom of the porch floor framing (the floor band), closed underneath with a soffit
+  in the upper material. Nothing runs to grade.
+- **Bump-out shed roof (owner, 2026-12-08).** Where the bump-out stands past the porch
+  roof's eave, it gets its own small shed roof sloping outward: high edge tucked just
+  under the porch eave soffit/fascia, the porch roof's pitch (4:12 if the porch roof
+  is flat), the porch roof's roofing and fascia materials, a 6 in overhang on the
+  front and both rakes. The roof is a rain receiver and sheds streams off its low
+  edge like any eave (no gutter). Where the porch roof covers the whole bump-out,
+  the body meets the roof underside as an inset does. No flat cap anywhere.
   Chimneys through the roof are out of scope.
 - The lower `surround_ft` is the surround material; above it, the upper material.
 - The firebox is a recess `firebox` wide and high, centred, 16 in deep, built from

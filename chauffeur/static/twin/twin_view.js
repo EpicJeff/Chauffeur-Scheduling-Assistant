@@ -59,7 +59,7 @@ import { weatherState as pickWeather } from './sky/overcast.js';
 import { createUnlit } from './unlit.js';
 import { createModeMaterials, shouldSkipModeObject } from './view_mode_materials.js';
 import { EDITOR_LAYER, GIZMO_LAYER, VIEW_MODES, markEditorOverlay } from './view_modes.js';
-import { createViewing } from './viewing.js';
+import { createViewing, transparentSort } from './viewing.js';
 import { createLevels } from './levels.js';
 import { mountFrameMeter } from './frame_meter.js';
 import { mountGridDebug } from './bake/grid_debug.js';
@@ -140,6 +140,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   renderer3.toneMapping = THREE.ACESFilmicToneMapping;
   renderer3.info.autoReset = false;
   renderer3.localClippingEnabled = !editor;
+  renderer3.setTransparentSort?.(transparentSort);
   el.appendChild(renderer3.domElement);
   const scene = new THREE.Scene(), perspective = new THREE.PerspectiveCamera(38, 1, 0.1, 1000);
   const orthographic = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 1000);
@@ -2790,13 +2791,40 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           && !view.isGestureActive?.() && [...stamps].every(([id, stamp]) => openingVersions.get(id) === stamp);
         for (const [id, scope] of structuralPatches) {
           const entry = twin.buildings.get(id), after = nextPlan.buildings.find(b => b.id === id);
+          const onFireplaceModelLoaded = (fpKey, frameData) => {
+            if (disposed || !twin || twin.root?.userData.disposed) return;
+            const liveEntry = twin.buildings.get(id);
+            if (!liveEntry || liveEntry.model !== entry.model || liveEntry.model.root?.userData.disposed) return;
+            liveEntry.model.fireplaceModelFrames ||= new Map();
+            twin.fireplaceModelFrames ||= new Map();
+            liveEntry.model.fireplaceModelFrames.set(fpKey, frameData);
+            twin.fireplaceModelFrames.set(fpKey, frameData);
+            const nextKey = effectsKey(plan, { kit, modelFrames: twin.fireplaceModelFrames });
+            if (nextKey !== twin.effectsKey) {
+              const fresh = buildEffects(plan, { tier, editor, kit, modelFrames: twin.fireplaceModelFrames });
+              if (twin.effects) {
+                restoreMode();
+                twin.effects.group.removeFromParent();
+                disposeObject(twin.effects.group);
+              }
+              if (fresh) {
+                twin.root.add(fresh.group);
+                writeWeatherOpen(fresh.group, twin.skyCover);
+              }
+              twin.effects = fresh;
+              twin.effectsKey = nextKey;
+              applyActiveMode(twin.root);
+            }
+            render();
+          };
           const patch = buildStructurePatch(nextPlan, after, scope, kit, tier, {
             showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor,
             reuseMaterials: entry.model.materials,
             gutters: nextGutters,
             slices: {isCurrent: current},
+            onFireplaceModelLoaded,
           });
-          patches.push({id, scope, entry, patch, stamp: openingVersions.get(id)});
+          patches.push({id, scope, entry, patch, stamp: openingVersions.get(id), onFireplaceModelLoaded});
         }
         try { await Promise.all(patches.map(p => p.patch.ready)); }
         catch (error) {
@@ -2839,7 +2867,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         pieceVisibility?.restore({ keepHiddenPads: true }); restoreSelection(); focusStyle.restore(); restoreMode();
         const allChildrenOnly = [...structuralPatches.values()].every(scope => scope.childrenOnly);
         const childPatchedObjects = [];
-        for (const {id, scope, entry, patch} of patches) {
+        for (const {id, scope, entry, patch, onFireplaceModelLoaded} of patches) {
           if (rebased.has(id)) {
             // A building has independent roof/gable/light domains and one
             // local placement child per level. Move each exactly once; patch
@@ -2859,7 +2887,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             }
           }
           const keys = new Set([...scope.owners].map(owner => `${id}:${owner}`));
-          const objects = installOpeningPatch(entry.model, patch, keys, {domains: entry.domains});
+          const objects = installOpeningPatch(entry.model, patch, keys, {domains: entry.domains, onFireplaceModelLoaded});
           installPatchCover(twin.roofSurfaces.get(id), patch.roofSurfaces.get(id), keys);
           if (patch.openingRoofContexts?.has(id)) {
             (entry.model.openingRoofContexts ||= new Map()).set(id, patch.openingRoofContexts.get(id));

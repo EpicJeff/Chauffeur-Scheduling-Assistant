@@ -37,10 +37,6 @@ export function buildFire(fixture) {
       .replace('time*9.+y*11.', 'time*9.+y*11.+phase')
       .replace('mask*pulse*.8','mask*pulse*.8*opacity');
     const mesh=effectMesh(mergeGeometries(geometries),material);geometries.forEach(g=>g.dispose());group.add(mesh);
-    // Viewing mode marks solid level materials transparent (viewingOpaque, renderOrder 0)
-    // for floor fades; draw additive flames after them so a firebox back wall never
-    // sorts in front of its fire while depthTest still occludes against the surround.
-    mesh.renderOrder=1;
     // Shader widths and sloped supports remain inside a conservative culling sphere.
     mesh.geometry.computeBoundingSphere();mesh.geometry.boundingSphere.radius+=40;
   }

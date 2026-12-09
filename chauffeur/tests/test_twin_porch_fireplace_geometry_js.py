@@ -17,7 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from twin_live_node_rig import run
 
 DRIVER = r"""
-const { buildTwin, buildingKey } = await import(file('static/twin/twin_generator.js'));
+const { buildTwin, buildingKey, buildStructurePatch } = await import(file('static/twin/twin_generator.js'));
+const { installOpeningPatch } = await import(file('static/twin/opening_patch.js'));
 const { disposeObject } = await import(file('static/twin/twin_library.js'));
 const { PORCH_FIREPLACE } = await import(file('static/twin/porch_fireplaces.js'));
 const { structurePatch } = await import(file('static/twin/structure_patch.js'));
@@ -653,6 +654,357 @@ function snapParts(out, partName) {
   }), { editableLevel: 'b:L1' });
   assert.equal(lostOut.pickObjects.has('b:pfire:p1:0'), false, 'lost fireplace creates no pick proxy');
   console.log('PASS structure_patch scope, screenKey, buildingKey, and lost fireplace');
+}
+
+// ---------------------------------------------------------------------------
+// 9. Finding 1: Roof ridge inside footprint & bump-out eave/gable junction
+// ---------------------------------------------------------------------------
+{
+  // 9a. Review repro: 6:12 gable at plate 11, porchBeam:false, flatCeiling:false,
+  //     6 ft inset fireplace centred at [8,-8]. Ridge underside is 14.75 ft at x=8.
+  const ridgePlan = makePlan({
+    floor: 3, porchBeam: false, flatCeiling: false,
+    roofKind: 'gable', roofPitch: 6, roofPlate: 11, roofOverhang: 1,
+    fireplaces: [{ at: [8, -8], placement: 'inset', width_ft: 6, depth_ft: 2, surround_ft: 4.5 }],
+  });
+  const ridgeOut = await build(ridgePlan, { editableLevel: 'b:L1' });
+  ridgeOut.root.updateMatrixWorld(true);
+  const fpParts = fireplacePartObjects(ridgeOut, 'pfire:p1:0');
+  const upperObj = fpParts.find(o => o.userData.bakePart === 'porch-fireplace-upper');
+  assert.ok(upperObj, 'ridge inset fireplace has upper mesh');
+  const ub = boundsOf(vertsOf(upperObj.geometry));
+  near(ub.maxZ, 14.75, 0.02, 'upper wall reaches gable ridge underside (14.75 ft)');
+
+  // Raycast horizontally from outside (y=-12) into the fireplace/roof across x in [5.1..10.9]
+  // and heights up to roof top - 0.02: every ray must hit fireplace or roof (no hole > 1 in).
+  const rayMeshes = renderMeshes(ridgeOut);
+  const raycaster = new THREE.Raycaster();
+  const FT = 0.3048;
+  for (let xi = 0; xi <= 24; xi++) {
+    const x = 5.1 + (5.8 * xi) / 24;
+    const roofTopAtX = 11 + (8 - Math.abs(x - 8)) * (6 / 12);
+    for (let z = 3.2; z <= roofTopAtX - 0.02; z += 0.08) {
+      raycaster.set(new THREE.Vector3(x * FT, z * FT, 12 * FT), new THREE.Vector3(0, 0, -1));
+      const hits = raycaster.intersectObjects(rayMeshes, false);
+      assert.ok(hits.length > 0, `ray at x=${x.toFixed(2)}, z=${z.toFixed(2)} missed (hole under gable ridge)`);
+    }
+  }
+  // No fireplace vertex rises above the roof top surface.
+  for (const o of fpParts) {
+    for (const [x, y, z] of vertsOf(o.geometry)) {
+      const roofTop = 11 + (8 - Math.abs(x - 8)) * (6 / 12);
+      assert.ok(z <= roofTop + 1e-3, `inset vertex (${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}) above roof top ${roofTop.toFixed(2)}`);
+    }
+  }
+
+  // 9b. Bump-out under a gable eave (ridge along x at y=-4, eave at y=-8, overhang 1 -> y=-9).
+  const eavePlan = makePlan({
+    floor: 3, porchBeam: false, flatCeiling: false,
+    roofKind: 'gable', roofPitch: 6, roofPlate: 11, roofOverhang: 1,
+    fireplaces: [{ at: [8, -8], placement: 'bump_out', width_ft: 6, depth_ft: 2, surround_ft: 4.5 }],
+  });
+  eavePlan.buildings[0].roof.sections[0].ridge = 'x';
+  const eaveOut = await build(eavePlan, { editableLevel: 'b:L1' });
+  eaveOut.root.updateMatrixWorld(true);
+  const eaveFpParts = fireplacePartObjects(eaveOut, 'pfire:p1:0');
+  const eaveMeshes = renderMeshes(eaveOut);
+  // Roof top along y in [-9, -8]: plate 11 at y=-8, sloping down 6:12 to 10.5 at y=-9.
+  // No body vertex outside the wall line (y < -8) may rise above the roof top surface (where covered)
+  // or above eave underside (10.25) where uncovered (y < -9).
+  for (const o of eaveFpParts) {
+    for (const [x, y, z] of vertsOf(o.geometry)) {
+      if (y < -8 - 1e-4 && y >= -9 - 1e-4) {
+        const roofTopAtY = 11 + (y - (-8)) * (6 / 12);
+        assert.ok(z <= roofTopAtY + 1e-3, `bump-out vertex at y=${y.toFixed(3)} z=${z.toFixed(3)} above roof top ${roofTopAtY.toFixed(3)}`);
+      }
+      if (y < -9 - 1e-3) {
+        assert.ok(z <= 10.25 + 1e-3, `uncovered bump-out vertex at y=${y.toFixed(3)} z=${z.toFixed(3)} above eave underside 10.25`);
+      }
+    }
+  }
+  // Rays from the side (x=2 toward +x) across the eave zone y in [-8.95, -8.05] hit the fireplace
+  // right up to the roof underside (no hole > 1 in between body and roof underside).
+  for (let yi = 0; yi <= 16; yi++) {
+    const y = -8.05 - (0.9 * yi) / 16; // covered band under eave [-8.95, -8.05]
+    const roofUnderAtY = 11 + (y - (-8)) * (6 / 12) - 0.25;
+    for (let z = 3.2; z <= roofUnderAtY - 0.01; z += 0.08) {
+      raycaster.set(new THREE.Vector3(2 * FT, z * FT, -y * FT), new THREE.Vector3(1, 0, 0));
+      const hits = raycaster.intersectObjects(eaveFpParts, false);
+      assert.ok(hits.length > 0, `eave side ray at y=${y.toFixed(2)}, z=${z.toFixed(2)} missed fireplace below roof underside ${roofUnderAtY.toFixed(2)}`);
+    }
+  }
+  // Rays from outside (y=-12 toward +y) across the eave hit fireplace body or roof everywhere up to roof top at wall line.
+  for (let xi = 0; xi <= 12; xi++) {
+    const x = 5.1 + (5.8 * xi) / 12;
+    for (let z = 3.2; z <= 11 - 0.02; z += 0.08) {
+      raycaster.set(new THREE.Vector3(x * FT, z * FT, 12 * FT), new THREE.Vector3(0, 0, -1));
+      const hits = raycaster.intersectObjects(eaveMeshes, false);
+      assert.ok(hits.length > 0, `eave front ray at x=${x.toFixed(2)}, z=${z.toFixed(2)} missed`);
+    }
+  }
+
+  // 9c. Bump-out spanning a gable ridge (ridge along y at x=8, rake overhang 1 to y=-9, depth 2 to y=-10).
+  const bumpRidgePlan = makePlan({
+    floor: 3, porchBeam: false, flatCeiling: false,
+    roofKind: 'gable', roofPitch: 6, roofPlate: 11, roofOverhang: 1,
+    fireplaces: [{ at: [8, -8], placement: 'bump_out', width_ft: 6, depth_ft: 2, surround_ft: 4.5 }],
+  });
+  const bumpRidgeOut = await build(bumpRidgePlan, { editableLevel: 'b:L1' });
+  bumpRidgeOut.root.updateMatrixWorld(true);
+  const brParts = fireplacePartObjects(bumpRidgeOut, 'pfire:p1:0');
+  const brMeshes = renderMeshes(bumpRidgeOut);
+  for (const o of brParts) {
+    for (const [x, y, z] of vertsOf(o.geometry)) {
+      const roofTop = 11 + (8 - Math.abs(x - 8)) * (6 / 12);
+      assert.ok(z <= roofTop + 1e-3, `bump-out ridge vertex (${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}) above roof top ${roofTop.toFixed(2)}`);
+    }
+  }
+  for (let xi = 0; xi <= 16; xi++) {
+    const x = 5.1 + (5.8 * xi) / 16;
+    const roofTopAtX = 11 + (8 - Math.abs(x - 8)) * (6 / 12);
+    for (let z = 3.2; z <= roofTopAtX - 0.02; z += 0.08) {
+      raycaster.set(new THREE.Vector3(x * FT, z * FT, 12 * FT), new THREE.Vector3(0, 0, -1));
+      const hits = raycaster.intersectObjects(brMeshes, false);
+      assert.ok(hits.length > 0, `bump-out ridge ray at x=${x.toFixed(2)}, z=${z.toFixed(2)} missed`);
+    }
+  }
+  console.log('PASS Finding 1: gable ridge partition, bump-out eave junction, zero holes and zero poke-through');
+}
+
+// ---------------------------------------------------------------------------
+// 10. Findings 3 & 5: Clipped-opening model frame returned, preserved through
+//     reuse/adoption, and emitter dedupe prefers real effectRows
+// ---------------------------------------------------------------------------
+{
+  const savedBase = window.chfBase;
+  window.chfBase = 'http://localhost/';
+  try {
+    // Model 1.0 x 0.8 x 0.4 m with fire anchor at y = 0.6 m (75% of model height).
+    // Floor 3, low flat ceiling at 4.716 ft (roofPlate = 4.966 -> 4.966 - 0.25 = 4.716):
+    // fitted opening spans z = 3.000..4.716 (fbH = 1.716 ft),
+    // so fitted anchor z = 3 + 0.75 * 1.716 = 4.287 (NOT unclipped 3 + 0.75 * 2.5 = 4.875).
+    kit.manifest = {
+      'firebox-model-clipped': {
+        kind: 'model',
+        files: { 'firebox-model-clipped.gltf': {} },
+        size: [1.0, 0.8, 0.4],
+        anchors: [
+          { id: 'logs', kind: 'effect', effect: 'fire', at: [-0.25, 0.6, 0], to: [0.25, 0.6, 0], dir: [0, 1, 0] },
+        ],
+      },
+    };
+    const clipPlan = makePlan({
+      floor: 3, flatCeiling: true, roofKind: 'gable', roofPitch: 4, roofPlate: 5,
+      fireplaces: [{ at: [8, -8], placement: 'inset', width_ft: 6, depth_ft: 2, surround_ft: 4.5, model: 'firebox-model-clipped', fire: { on: true } }],
+    });
+    const clipOut = await build(clipPlan, { editableLevel: 'b:L1' });
+    const bModel = clipOut.buildings.get('b').model;
+    assert.ok(bModel.fireplaceModelFrames instanceof Map && bModel.fireplaceModelFrames.has('b:pfire:p1:0'),
+      'building model returns fireplaceModelFrames');
+    assert.ok(clipOut.fireplaceModelFrames instanceof Map && clipOut.fireplaceModelFrames.has('b:pfire:p1:0'),
+      'buildTwin public result keeps fireplaceModelFrames');
+    assert.ok(clipOut.effects && clipOut.effects.fixtures.length === 1, 'clipped model produces 1 fire');
+    const row = clipOut.effects.fixtures[0];
+    near(row.position[0], 8, 1e-3, 'clipped fire anchor X');
+    near(row.position[1], -6.9042, 1e-3, 'clipped fire anchor Y');
+    near(row.position[2], 4.2874, 2e-3, 'clipped fire anchor Z matches fitted frame (4.287, not 4.875)');
+
+    // Reuse + adoption preserves fireplaceModelFrames and fitted anchor.
+    const reused = buildTwin(clipPlan, kit, 'low', { editableLevel: 'b:L1', previous: clipOut });
+    await reused.ready;
+    reused.adoptBuildings();
+    assert.ok(reused.buildingsReused.includes('b'), 'building reused on identical plan');
+    assert.ok(reused.fireplaceModelFrames.has('b:pfire:p1:0'), 'reused buildTwin preserves fireplaceModelFrames');
+    near(reused.effects.fixtures[0].position[2], 4.2874, 2e-3, 'reused effects keep fitted anchor Z');
+
+    // Finding 5: fireEffectEmitters prefers real effectRows by id even when model metadata is cached.
+    const { registerModelRecord } = await import(file('static/twin/twin_library.js')).catch(() => ({}));
+    // loadModel already cached the record during build() above; call fireEffectEmitters directly.
+    const emitters = fireEffectEmitters(clipPlan, {}, false, clipOut.effects.fixtures);
+    assert.equal(emitters.length, 1, 'one light emitter per fire fixture id');
+    near(emitters[0].at[0], 8, 1e-3, 'emitter light X');
+    near(emitters[0].at[1], -6.9042, 1e-3, 'emitter light Y matches fitted row (-6.9042, not -6.7333)');
+    near(emitters[0].at[2], 6.0374, 2e-3, 'emitter light Z matches fitted row (6.0374, not 6.6250)');
+    console.log('PASS Findings 3 & 5: fireplaceModelFrames returned/reused, clipped anchor & emitter light exact');
+  } finally {
+    kit.manifest = {};
+    window.chfBase = savedBase;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 11. Finding 4: Late fireplace model after scoped patch adoption + patch.discard()
+//     installs real meshes & 1 fire; late arrival after view disposal installs nothing.
+// ---------------------------------------------------------------------------
+{
+  const savedBase = window.chfBase;
+  const nativeSetTimeout = globalThis.setTimeout;
+  const wait = ms => new Promise(r => nativeSetTimeout(r, ms));
+  const deferAsset = filename => {
+    let release, markStarted;
+    const promise = new Promise(r => { release = r; });
+    const startedPromise = new Promise(r => { markStarted = r; });
+    deferredFetches.set(filename, { promise, started: markStarted });
+    return { release, startedPromise };
+  };
+  window.chfBase = 'http://localhost/';
+  globalThis.setTimeout = (fn, ms, ...args) => nativeSetTimeout(fn, ms === 15000 ? 15 : ms, ...args);
+  try {
+    // 11a. Late model after patch adoption installs real meshes and fires callback -> 1 fire.
+    const gateA = deferAsset('firebox-model-patch-live.gltf');
+    kit.manifest = {
+      'firebox-model-patch-live': {
+        kind: 'model',
+        files: { 'firebox-model-patch-live.gltf': {} },
+        size: [1.0, 0.8, 0.4],
+        anchors: [{ id: 'logs', kind: 'effect', effect: 'fire', at: [-0.25, 0.15, 0], to: [0.25, 0.15, 0], dir: [0, 1, 0] }],
+      },
+    };
+    const basePlan = makePlan({ floor: 3, sides: { type: 'screened', rail_in: 36, lower: 'pickets' } });
+    const nextPlan = makePlan({
+      floor: 3, sides: { type: 'screened', rail_in: 36, lower: 'pickets' },
+      fireplaces: [{ at: [8, -8], model: 'firebox-model-patch-live', fire: { on: true } }],
+    });
+    const baseOut = await build(basePlan, { editableLevel: 'b:L1' });
+    const entry = baseOut.buildings.get('b');
+    const scope = structurePatch(basePlan.buildings[0], nextPlan.buildings[0]);
+    let loadedCalls = 0;
+    const onFireplaceModelLoaded = (k, v) => {
+      loadedCalls++;
+      baseOut.fireplaceModelFrames.set(k, v);
+      baseOut.effects = buildEffects(nextPlan, { tier: 'low', editor: false, kit, modelFrames: baseOut.fireplaceModelFrames });
+    };
+    const patch = buildStructurePatch(nextPlan, nextPlan.buildings[0], scope, kit, 'low', {
+      editableLevel: 'b:L1', reuseMaterials: entry.model.materials, slices: {}, onFireplaceModelLoaded,
+    });
+    await patch.ready;
+    await gateA.startedPromise;
+    const keys = new Set([...scope.owners].map(owner => `b:${owner}`));
+    installOpeningPatch(entry.model, patch, keys, { domains: entry.domains, onFireplaceModelLoaded });
+    for (const [name, m] of patch.materials) { entry.model.materials.set(name, m); baseOut.materials.set(name, m); }
+    patch.discard();
+    assert.equal(patch.root.userData.disposed, true, 'temporary patch root disposed after adoption');
+    assert.equal(fireplacePartObjects(baseOut, 'pfire:p1:0').find(o => o.material.name === 'model-firebox-body'), undefined,
+      'no real model mesh before delayed asset resolves');
+    gateA.release();
+    await wait(80);
+    const installedMesh = fireplacePartObjects(baseOut, 'pfire:p1:0').find(o => o.material.name === 'model-firebox-body');
+    assert.ok(installedMesh, 'late model after patch adoption installs real model mesh');
+    assert.equal(loadedCalls, 1, 'onFireplaceModelLoaded fires once after late install');
+    assert.ok(entry.model.fireplaceModelFrames.has('b:pfire:p1:0'), 'adopted building model records fitted frame');
+    assert.ok(baseOut.effects && baseOut.effects.fixtures.length === 1, 'late patch install produces 1 fire effect');
+
+    // 11b. Late model after view disposal installs nothing.
+    const gateB = deferAsset('firebox-model-patch-disposed.gltf');
+    kit.manifest['firebox-model-patch-disposed'] = {
+      kind: 'model',
+      files: { 'firebox-model-patch-disposed.gltf': {} },
+      size: [1.0, 0.8, 0.4],
+      anchors: [{ id: 'logs', kind: 'effect', effect: 'fire', at: [-0.25, 0.15, 0], to: [0.25, 0.15, 0], dir: [0, 1, 0] }],
+    };
+    const nextPlanB = makePlan({
+      floor: 3, sides: { type: 'screened', rail_in: 36, lower: 'pickets' },
+      fireplaces: [{ at: [8, -8], model: 'firebox-model-patch-disposed', fire: { on: true } }],
+    });
+    const baseOutB = await build(basePlan, { editableLevel: 'b:L1' });
+    const entryB = baseOutB.buildings.get('b');
+    let loadedCallsB = 0;
+    const onLoadedB = () => { loadedCallsB++; };
+    const patchB = buildStructurePatch(nextPlanB, nextPlanB.buildings[0], scope, kit, 'low', {
+      editableLevel: 'b:L1', reuseMaterials: entryB.model.materials, slices: {}, onFireplaceModelLoaded: onLoadedB,
+    });
+    await patchB.ready;
+    await gateB.startedPromise;
+    installOpeningPatch(entryB.model, patchB, keys, { domains: entryB.domains, onFireplaceModelLoaded: onLoadedB });
+    patchB.discard();
+    disposeObject(baseOutB.root);
+    const partsBeforeDispose = fireplacePartObjects(baseOutB, 'pfire:p1:0').length;
+    gateB.release();
+    await wait(80);
+    assert.equal(fireplacePartObjects(baseOutB, 'pfire:p1:0').length, partsBeforeDispose,
+      'late patch model after view disposal installs nothing');
+    assert.equal(loadedCallsB, 0, 'onFireplaceModelLoaded does not fire after view disposal');
+    console.log('PASS Finding 4: late model after patch adoption installs once & fires 1 effect; disposed view installs nothing');
+  } finally {
+    globalThis.setTimeout = nativeSetTimeout;
+    deferredFetches.clear();
+    kit.manifest = {};
+    window.chfBase = savedBase;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 12. Finding 6: Post faces covered by fireplace do not coincide with body exterior
+//     (end-post at [0,-8] and interior-post inside span), structural records kept.
+// ---------------------------------------------------------------------------
+{
+  // Helper: collect all rendered post triangles (in plan x, y, z) from porch_post meshes/ranges.
+  const postTriangles = out => {
+    const tris = [];
+    for (const o of renderMeshes(out)) {
+      const p = o.geometry.attributes.position;
+      const ranges = o.userData.snapRanges;
+      if (ranges) {
+        for (const r of ranges) {
+          if (r.kind !== 'porch_post') continue;
+          for (let i = r.start; i < r.start + r.count; i += 3) {
+            tris.push([
+              [p.getX(i), -p.getZ(i), p.getY(i)],
+              [p.getX(i + 1), -p.getZ(i + 1), p.getY(i + 1)],
+              [p.getX(i + 2), -p.getZ(i + 2), p.getY(i + 2)],
+            ]);
+          }
+        }
+      } else if (o.userData.kind === 'porch_post') {
+        for (let i = 0; i < p.count; i += 3) {
+          tris.push([
+            [p.getX(i), -p.getZ(i), p.getY(i)],
+            [p.getX(i + 1), -p.getZ(i + 1), p.getY(i + 1)],
+            [p.getX(i + 2), -p.getZ(i + 2), p.getY(i + 2)],
+          ]);
+        }
+      }
+    }
+    return tris;
+  };
+
+  // 12a. End-post case: fireplace at [0,-8] (x in [0,6], y in [-8,-6]) covers end post at [0.25,-7.75].
+  const endPlan = makePlan({
+    floor: 3,
+    fireplaces: [{ at: [0, -8], placement: 'inset', width_ft: 6, depth_ft: 2 }],
+  });
+  const endOut = await build(endPlan, { editableLevel: 'b:L1' });
+  assert.ok(endOut.pieceBounds.has('b:post:p1:0'), 'end post structural pieceBounds record preserved');
+  assert.ok(endOut.pickObjects.has('b:post:p1:0'), 'end post pickObjects record preserved');
+  for (const tri of postTriangles(endOut)) {
+    const xs = tri.map(v => v[0]), ys = tri.map(v => v[1]);
+    const onSouthExterior = ys.every(y => y <= -8 + 1e-4) && Math.max(...xs) > 1e-4 && Math.min(...xs) < 6 - 1e-4;
+    const onWestExterior = xs.every(x => x <= 1e-4) && Math.max(...ys) > -8 + 1e-4 && Math.min(...ys) < -6 - 1e-4;
+    assert.equal(onSouthExterior, false, `end post emits exterior triangle on south plane y=-8: ${JSON.stringify(tri)}`);
+    assert.equal(onWestExterior, false, `end post emits exterior triangle on west plane x=0: ${JSON.stringify(tri)}`);
+  }
+
+  // 12b. Interior-post case: post at [8,-7.75] inside fireplace [5,11] x [-8,-6].
+  const intPlan = makePlan({
+    floor: 3,
+    columns: [
+      { at: [0.25, -7.75], size: 0.5 },
+      { at: [8, -7.75], size: 0.5 },
+      { at: [15.75, -7.75], size: 0.5 },
+      { at: [0.25, -0.25], size: 0.5 },
+      { at: [15.75, -0.25], size: 0.5 },
+    ],
+    fireplaces: [{ at: [8, -8], placement: 'inset', width_ft: 6, depth_ft: 2 }],
+  });
+  const intOut = await build(intPlan, { editableLevel: 'b:L1' });
+  assert.ok(intOut.pieceBounds.has('b:post:p1:1'), 'interior post structural pieceBounds record preserved');
+  assert.ok(intOut.pickObjects.has('b:post:p1:1'), 'interior post pickObjects record preserved');
+  for (const tri of postTriangles(intOut)) {
+    const xs = tri.map(v => v[0]), ys = tri.map(v => v[1]);
+    const onSouthCovered = ys.every(y => y <= -8 + 1e-4) && Math.max(...xs) > 5 + 1e-4 && Math.min(...xs) < 11 - 1e-4;
+    assert.equal(onSouthCovered, false, `interior post emits exterior triangle on y=-8 inside [5,11]: ${JSON.stringify(tri)}`);
+  }
+  console.log('PASS Finding 6: covered end post & interior post emit no exterior overlap triangles while keeping structural records');
 }
 """
 

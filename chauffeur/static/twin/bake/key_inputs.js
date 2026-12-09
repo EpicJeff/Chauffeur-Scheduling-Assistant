@@ -15,7 +15,7 @@ export const BAKE_GENERATOR_VERSION = 'gable-skin-contact-1';
 const generatorStamp = plan => {
   const porches = (plan?.buildings || []).flatMap(b => [...allPorches(b), ...(b.porches_detail || [])]);
   return BAKE_GENERATOR_VERSION + (porches.some(p => porchSides(p).type !== 'open') ? '+porch-sides-1' : '')
-    + (porches.some(p => p?.foundation?.type === 'enclosed') ? '+porch-skirt-1' : '')
+    + (porches.some(p => p?.foundation?.type === 'enclosed') ? '+porch-skirt-2' : '')
     + (porches.some(p => p?.state !== 'ghost' && p?.state !== 'proposal' && (p?.doors || []).length > 0) ? '+porch-doors-1' : '')
     + (porches.some(p => p?.state !== 'ghost' && p?.state !== 'proposal' && (p?.fireplaces || []).length > 0) ? '+porch-fireplaces-1' : '');
 };
