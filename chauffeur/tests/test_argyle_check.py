@@ -3,7 +3,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from threading import Barrier
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from harness import check  # noqa: F401 -- isolate storage in TEMP before main
 from fastapi.testclient import TestClient
@@ -16,8 +16,12 @@ class CheckTests(unittest.TestCase):
         for table in (storage.members_table, storage.member_tokens_table,
                       storage.chat_channels_table, storage.chat_messages_table,
                       storage.agent_action_proposals_table, storage.argyle_memories_table,
-                      storage.argyle_gaps_table, storage.app_state_table, storage.shopping_lists_table):
+                      storage.argyle_gaps_table, storage.app_state_table, storage.shopping_lists_table,
+                      storage.daily_schedules_table, storage.geocode_cache_table,
+                      storage.distance_cache_table, storage.live_traffic_table,
+                      storage.route_geometry_cache_table):
             table.truncate()
+        storage._distance_mem_cache = None
         self.actor = {'id': 'check-parent', 'name': 'Test parent', 'role': 'parent'}
         storage.add_member(self.actor)
         storage.add_member({'id': 'check-child', 'name': 'Test child', 'role': 'child'})
@@ -91,6 +95,18 @@ class CheckTests(unittest.TestCase):
                                         headers={'x-member-token': self.token})
             self.assertEqual(response.status_code, 400, (body, response.text))
 
+    def test_adult_token_is_refused_even_in_audit_mode(self):
+        storage.add_member({'id': 'check-adult', 'name': 'Test adult', 'role': 'adult'})
+        token = storage.create_member_token('check-adult')
+        for enforced in (True, False):
+            with self.subTest(enforced=enforced), \
+                    patch.object(auth, 'enforcing', return_value=enforced), \
+                    patch('services.argyle_check.run_check') as run:
+                response = self.client.post('/api/argyle/check', json={'ask': 'Hi'},
+                                            headers={'x-member-token': token})
+                self.assertEqual(response.status_code, 403, response.text)
+                run.assert_not_called()
+
     def test_writes_fail_closed_in_both_dispatch_paths(self):
         calls = [{'name': name, 'arguments': {'title': 'Test'}} for name in (
             'claim_chore', 'start_project', 'memory', 'style', 'report_gap',
@@ -114,6 +130,63 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(out['tools'], [{'name': 'get_weather', 'args': {'days': 2},
                                         'ran': True, 'status': 'success'}])
         self.assertEqual(out['skipped'], [])
+
+    def test_refused_phone_and_card_calls_did_not_run(self):
+        for name, gate in (('open_on_phone', '_may_show_card'),
+                           ('show_card', '_may_show_card'),
+                           ('compose_card', '_is_admin_member')):
+            with self.subTest(name=name), \
+                    patch.object(agent_router, gate, return_value=False), \
+                    patch.object(tools, 'handle_open_on_phone') as phone, \
+                    patch.object(tools, 'handle_show_card') as show, \
+                    patch.object(tools, 'handle_compose_card') as compose:
+                out = self.ask([{'tool_calls': [{'name': name, 'arguments': {}}]},
+                                {'message': 'Please use your phone.'}])
+                self.assertEqual(out['tools'], [{'name': name, 'args': {},
+                                                'ran': False, 'status': 'error'}])
+                self.assertEqual(out['skipped'], [])
+                phone.assert_not_called()
+                show.assert_not_called()
+                compose.assert_not_called()
+
+    def test_current_state_uses_covered_dates_and_reports_missing_solve(self):
+        date = '2026-12-10'
+        event = {'id': 'check-event', 'start_date': date, 'title': 'Test event',
+                 'geometry': {'coordinates': []}}
+        cases = (
+            ({'events': [event]}, None, [{k: v for k, v in event.items() if k != 'geometry'}]),
+            ({'events': []}, {'events': []}, []),
+            ({'events': []}, {'events': [event]},
+             [{k: v for k, v in event.items() if k != 'geometry'}]),
+            ({'events': [{'start_date': '2026-12-09'}, {'start_date': '2026-12-11'}]}, None, None),
+            ({}, None, None),
+        )
+        from services import argyle_check
+        for snapshot, daily, expected in cases:
+            with self.subTest(snapshot=snapshot, daily=daily):
+                storage.set_cached_schedule(snapshot)
+                storage.daily_schedules_table.truncate()
+                if daily is not None:
+                    storage.save_cached_daily_schedule(date, daily, 'test')
+                recorder = argyle_check.Recorder()
+                token = argyle_check.active.set(recorder)
+                try:
+                    with patch.object(main, 'refresh_schedule_logic',
+                                      side_effect=AssertionError('schedule refresh')) as refresh:
+                        result = tools.execute_tool('get_current_state', {'date': date}, actor=self.actor)
+                        refresh.assert_not_called()
+                finally:
+                    argyle_check.active.reset(token)
+                if expected is None:
+                    self.assertEqual(result, {'status': 'error', 'message':
+                        f'Not run in check mode: get_current_state for {date} needs a solve.'})
+                    self.assertEqual(recorder.tools[0]['status'], 'error')
+                else:
+                    self.assertEqual(result['schedule'], expected)
+
+        with patch.object(main, 'refresh_schedule_logic', return_value={'events': [event]}) as refresh:
+            self.assertEqual(tools.handle_get_current_state({'date': date})['schedule'][0]['id'], 'check-event')
+            refresh.assert_called_once_with(date, date, force_refresh=False)
 
     def test_phone_route_and_card_offer_match_dm(self):
         storage.set_cached_schedule({'events': [{'id': 'check-event', 'title': 'Test academy',
@@ -178,6 +251,8 @@ class CheckTests(unittest.TestCase):
     def test_read_side_effects_stay_in_the_check(self):
         from services import argyle_check, argyle_memory, meals, triage
         storage.set_app_state('check-marker', {'value': 'original'})
+        today = datetime.now().strftime('%Y-%m-%d')
+        storage.save_cached_daily_schedule(today, {'events': []}, 'test')
         before = self.snapshot()
         recorder = argyle_check.Recorder()
         token = argyle_check.active.set(recorder)
@@ -198,16 +273,71 @@ class CheckTests(unittest.TestCase):
                 refresh.assert_not_called()
             with patch.object(meals, 'grocery_day_candidates', return_value=[]):
                 meals.suggest_grocery_weekday()
-            storage.set_cached_geocode('Test address', 1, 2)
-            storage.set_cached_travel_time('Test origin', 'Test destination', 10)
-            storage.set_cached_travel_times_bulk([{'origin': 'Test origin', 'destination': 'Test destination',
-                                                   'duration_mins': 10}])
-            storage.set_cached_day_of_traffic('Test origin', 'Test destination', 10, 'early')
-            storage.set_cached_route_geometry('Test origin', 'Test destination', 'driving', {})
         finally:
             argyle_check.active.reset(token)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(storage.get_app_state('check-marker'), {'value': 'original'})
+
+    def test_public_map_caches_are_written_in_check_mode(self):
+        from services import argyle_check
+        token = argyle_check.active.set(argyle_check.Recorder())
+        try:
+            storage.set_cached_geocode('Test address', 1, 2)
+            storage.set_cached_travel_time('Test origin', 'Test destination', 10)
+            storage.set_cached_travel_times_bulk([{'origin': 'Test destination', 'destination': 'Test origin',
+                                                   'duration_mins': 12}])
+            storage.set_cached_day_of_traffic('Test origin', 'Test destination', 14, 'early')
+            storage.set_cached_route_geometry('Test origin', 'Test destination', 'driving', {'route': 'test'})
+        finally:
+            argyle_check.active.reset(token)
+        self.assertEqual(storage.get_cached_geocode('Test address')['lat'], 1)
+        self.assertEqual(storage.get_cached_travel_time('Test origin', 'Test destination'), 10)
+        self.assertEqual(storage.get_cached_travel_time('Test destination', 'Test origin'), 12)
+        self.assertEqual(storage.get_cached_day_of_traffic('Test origin', 'Test destination')['duration_mins'], 14)
+        self.assertEqual(storage.get_cached_route_geometry('Test origin', 'Test destination', 'driving'),
+                         {'route': 'test'})
+
+    def test_uncached_map_travel_matches_dm_without_fallback(self):
+        import importlib.util
+        from services import argyle_check, maps as harness_maps
+        # The shared harness replaces travel with a constant. Load the real
+        # module separately so this test exercises geocoding and matrix caches.
+        spec = importlib.util.spec_from_file_location('check_maps', harness_maps.__file__)
+        maps = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(maps)
+        origin, destination = '100 Example Street', '200 Sample Avenue'
+        locations = {origin: (35.9, -79.0, origin), destination: (36.0, -79.1, destination)}
+        response = Mock(status_code=200)
+        response.json.return_value = {'durations': [[0, 32 * 60], [32 * 60, 0]]}
+        snapshots = []
+        minutes = []
+        for checking in (False, True):
+            storage.geocode_cache_table.truncate()
+            storage.distance_cache_table.truncate()
+            storage._distance_mem_cache = None
+            recorder = argyle_check.Recorder()
+            token = argyle_check.active.set(recorder if checking else None)
+            try:
+                with patch.object(maps, '_geocode_address_api_lookup', side_effect=locations.get) as geocode, \
+                        patch.object(maps, 'get_mapbox_api_key', return_value='fake'), \
+                        patch.object(maps, 'get_map_option', side_effect=lambda key, default: default), \
+                        patch.object(maps, 'avoid_tolls_enabled', return_value=False), \
+                        patch.object(maps, 'check_usage_limits_and_spikes', return_value=True), \
+                        patch.object(maps.requests, 'get', return_value=response) as matrix:
+                    self.assertIsNone(storage.get_cached_travel_time(origin, destination))
+                    minutes.append(maps.get_travel_time_minutes(origin, destination))
+                    self.assertEqual(geocode.call_count, 2)
+                    matrix.assert_called_once()
+                    self.assertIn('/directions-matrix/', matrix.call_args.args[0])
+            finally:
+                argyle_check.active.reset(token)
+            snapshots.append({name: sorted(
+                [{k: v for k, v in row.items() if k not in ('timestamp', 'ts')}
+                 for row in getattr(storage, name).all()], key=str)
+                for name in ('geocode_cache_table', 'distance_cache_table')})
+        self.assertEqual(minutes, [32, 32])
+        self.assertEqual(snapshots[0], snapshots[1])
+        self.assertEqual(len(snapshots[1]['distance_cache_table']), 2)
 
     def test_compose_and_dm_have_identical_reply(self):
         from services import argyle_check

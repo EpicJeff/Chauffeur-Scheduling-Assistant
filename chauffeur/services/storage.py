@@ -1037,8 +1037,6 @@ def set_cached_geocode(address: str, lat: float, lon: float, display_name: str =
     """precision: 'exact' (street-level, final) | 'city' (city/state fallback
     — reusable but RETRYABLE, never a permanent pin) | 'failed'. ts enables
     the daily retry of non-exact entries (maps._usable_cached)."""
-    if _argyle_check_recorder() is not None:
-        return
     import time
     try:
         lat = float(lat)
@@ -1133,8 +1131,6 @@ def get_cached_travel_time(origin: str, destination: str, max_age_mins: int = 10
         return None
 
 def set_cached_travel_time(origin: str, destination: str, duration_mins: int):
-    if _argyle_check_recorder() is not None:
-        return
     if not origin or not destination:
         return
     import time
@@ -1154,8 +1150,6 @@ def set_cached_travel_time(origin: str, destination: str, duration_mins: int):
         distance_cache_table.upsert(row, (QueryObj.origin == orig_clean) & (QueryObj.destination == dest_clean))
 
 def set_cached_travel_times_bulk(entries: List[dict]):
-    if _argyle_check_recorder() is not None:
-        return
     if not entries: return
     import time
     with db_lock:
@@ -1241,8 +1235,6 @@ def get_cached_day_of_traffic(origin: str, destination: str) -> Optional[dict]:
 
 def set_cached_day_of_traffic(origin: str, destination: str,
                               duration_mins: int, stage: str):
-    if _argyle_check_recorder() is not None:
-        return
     if not origin or not destination:
         return
     import time
@@ -1276,8 +1268,6 @@ def get_cached_route_geometry(origin: str, destination: str, profile: str, max_a
     return None
 
 def set_cached_route_geometry(origin: str, destination: str, profile: str, data: dict):
-    if _argyle_check_recorder() is not None:
-        return
     if not origin or not destination:
         return
     import time

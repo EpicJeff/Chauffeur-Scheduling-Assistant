@@ -20984,7 +20984,7 @@ async def argyle_check(request: Request):
     from services.argyle_check import run_check
     from starlette.concurrency import run_in_threadpool
     actor = auth.acting_member(request.headers, request.query_params).get('member')
-    if not actor or actor.get('role') not in ('parent', 'adult'):
+    if not actor or actor.get('role') != 'parent':
         raise HTTPException(status_code=403, detail='A parent sign-in is required')
     try:
         payload = await request.json()

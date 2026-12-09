@@ -1018,7 +1018,7 @@ sending or claiming, and never pass from_member/member_name for them.
                     from services import argyle_gaps as _gaps
                     args = {**{k: v for k, v in (args or {}).items() if k not in ('asked', 'prior', 'source')},
                             'asked': asked, 'prior': _gaps.prior_tail(history), 'source': source}
-                res = {"error": f"Unknown tool: {func_name}"}
+                not_dispatched = res = {"error": f"Unknown tool: {func_name}"}
                 tool_start = _time.time()
                 from services.agent_tools_v2 import _calendar_viewer, calendar_viewer
                 calendar_token = _calendar_viewer.set(calendar_viewer(
@@ -1838,7 +1838,7 @@ sending or claiming, and never pass from_member/member_name for them.
                         if res.get("message"): agent_message = res["message"]
                     elif func_name == 'open_on_phone':
                         if source == 'voice' or at_panel or not _may_show_card(acting_member):
-                            res = {'status': 'error', 'message': 'Ask me from your phone to open it.'}
+                            not_dispatched = res = {'status': 'error', 'message': 'Ask me from your phone to open it.'}
                         else:
                             from services.agent_tools_v2 import handle_open_on_phone
                             res = handle_open_on_phone(args, actor=acting_member,
@@ -1890,7 +1890,7 @@ sending or claiming, and never pass from_member/member_name for them.
                 finally:
                     _calendar_viewer.reset(calendar_token)
                     if check_recorder is not None and len(check_recorder.tools) == recorded_before:
-                        check_recorder.record(func_name, check_args, True, res)
+                        check_recorder.record(func_name, check_args, res is not not_dispatched, res)
 
                 tool_status = res.get("status", "ok") if isinstance(res, dict) else "?"
                 if isinstance(res, dict) and res.get('device_action'):

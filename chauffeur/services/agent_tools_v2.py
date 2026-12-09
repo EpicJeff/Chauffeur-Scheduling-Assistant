@@ -8586,8 +8586,18 @@ def handle_get_current_state(args: dict) -> dict:
     from services.argyle_check import active
     # get_current_state is mission-read classified, but its normal handler
     # solves/refreshes a missing date. Checks must use the existing snapshot.
-    res = (storage.get_cached_schedule() if active.get() is not None else
-           main.refresh_schedule_logic(date_str, date_str, force_refresh=False))
+    if active.get() is not None:
+        res = storage.get_cached_schedule()
+        if not any(e.get('start_date') == date_str for e in res.get('events', [])):
+            # Daily rows also prove coverage for days with no events. Do not
+            # infer coverage from neighbouring dates in the combined snapshot.
+            daily = storage.get_cached_daily_schedule(date_str)
+            if not daily or 'schedule' not in daily:
+                return {'status': 'error', 'message':
+                        f'Not run in check mode: get_current_state for {date_str} needs a solve.'}
+            res = daily['schedule']
+    else:
+        res = main.refresh_schedule_logic(date_str, date_str, force_refresh=False)
     
     clean_events = []
     if "events" in res:

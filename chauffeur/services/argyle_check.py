@@ -55,6 +55,7 @@ def run_check(ask: str, actor: dict) -> dict:
         with storage.db_lock:
             rows = storage.chat_channels_table.search(storage.Query().dm_key == key)
         channel = dict(rows[0]) if rows else None
+        # proven is False in checks; it only feeds house/music, which checks skip.
         result = process_agent_request(_argyle_query(ask), **_argyle_dm_arguments(
             channel, actor, personal_dm=True, history=[])) or {}
         if result.get('status') == 'error' or result.get('error'):
