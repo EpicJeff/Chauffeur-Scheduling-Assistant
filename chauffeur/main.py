@@ -20993,14 +20993,9 @@ def _run_argyle_mention(channel: dict, sender: dict, body: str, message_id: str 
                                     and rows[-2].get('sender_member_id') == sender.get('id')
                                     and rows[-1].get('argyle_pending_question',
                                         (rows[-1].get('body') or '').rstrip().endswith('?')))
-                if pending_question:
-                    # Answer the assistant's last clarification even across
-                    # typed/voice input. Unclassified context stays on screen.
-                    used = rows[-2:]
-                    if not all(m.get('phone_speech_safe') is True for m in used):
-                        phone_turn.speech_safe = False
-                else:
-                    used = [m for m in rows if m.get('phone_speech_safe') is True]
+                # Clarifications can cross typed/voice input; other private
+                # history is withheld, and replies inherit their ask's policy.
+                used = phone_turn.history(rows, pending=pending_question)
             history = [{'role': 'assistant' if m.get('sender_member_id') == 'argyle' else 'user',
                         'content': ('[Credential withheld]' if phone_turn is not None
                                     and app_voice._credential(m.get('body') or '')
@@ -21036,7 +21031,7 @@ def _run_argyle_mention(channel: dict, sender: dict, body: str, message_id: str 
         argyle = storage.ensure_argyle_member()
         metadata = {'argyle_pending_question': bool(res.get('needs_clarification'))}
         if phone_turn is not None:
-            metadata['phone_speech_safe'] = phone_turn.audible(res)
+            metadata['phone_speech_safe'] = phone_turn.audible(res) and not phone_turn.directions_ready
             try:
                 phone_turn.check()
             except Exception:

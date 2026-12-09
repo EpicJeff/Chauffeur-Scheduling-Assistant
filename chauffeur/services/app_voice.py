@@ -11,6 +11,8 @@ current = ContextVar('chauffeur_phone_voice', default=None)
 _lock = threading.RLock()
 _turns = {}
 DISPLAY_ONLY = 'I put that on your screen.'
+PRIVATE_LINE = "That one's private, so it's on your screen."
+FAILED_LINE = "That didn't go through. The details are on your screen."
 # Six seconds is a latency target, not a cutoff for a two-round tool lookup.
 # Reserve room for lite siblings when a provider stalls, without slow escalation.
 MODEL_ATTEMPT_TIMEOUT = 10
@@ -19,6 +21,50 @@ RESPONSE_TIMEOUT = 30
 
 class Stopped(Exception):
     pass
+
+
+def spoken_line(reply, *, spoken=None, card=False) -> str:
+    """A short, plain spoken answer, independent of screen markup and rows.
+
+    Card/board replies are already their tool's line; their payload is never
+    passed here. A model's optional spoken version takes priority over it.
+    """
+    def plain(text):
+        if not isinstance(text, str):
+            return ''
+        text = re.sub(r'!?\[([^\]]*)\]\([^)]*\)', r'\1', text)
+        text = re.sub(r'https?://\S+|www\.\S+', '', text, flags=re.I)
+        text = re.sub(r'^\s*#+\s+', '', text, flags=re.M)
+        text = text.replace('`', '')
+        lines = []
+        for line in text.splitlines():
+            item = re.match(r'^\s*(?:[-+*]\s+|\d+[.)]\s+)(.*)', line)
+            if item:
+                line = item.group(1).strip()
+                if line and line[-1] not in '.!?':
+                    line += '.'
+            lines.append(line)
+        text = '\n'.join(lines)
+        for _ in range(3):
+            text = re.sub(r'(?<!\w)(\*\*|__|\*|_)(.*?)\1(?!\w)', r'\2', text)
+        text = text.replace('*', '')
+        text = re.sub(r'\s+', ' ', text).strip()
+        return text if text.strip('*_`# ') else ''
+
+    text = plain(spoken) or plain(reply)
+    sentences = re.split(r'(?<=[.!?])\s+', text)
+    if len(sentences) > 2 or (not card and len(text) > 240):
+        text = ' '.join(sentences[:2])
+    if len(text) > 300:
+        prefix = text[:300]
+        endings = list(re.finditer(r'[.!?](?=\s|$)', prefix))
+        if endings:
+            text = prefix[:endings[-1].end()]
+        elif text[300].isspace():
+            text = prefix
+        else:
+            text = prefix.rsplit(' ', 1)[0] if ' ' in prefix else ''
+    return text.strip() or "That's on your screen."
 
 
 def personal(headers):
@@ -54,7 +100,9 @@ class Turn:
     transcript: str = ''
     credential: bool = False
     speech_safe: bool = True
+    private: bool = False
     tools: list = field(default_factory=list)
+    directions_ready: bool = False
     response: dict | None = None
     deadline: float = 0
     had_safe_history: bool = False
@@ -80,25 +128,58 @@ class Turn:
 
     def before_tool(self, name, args):
         self.check()  # immediately before dispatch; not only before the model call
-        from services.voice_tools import TOOLS, row_checks_before
+        from services.voice_tools import SPEAKABLE, PRIVATE, row_checks_before
         self.tools.append(name)
-        if name in ('show_card', 'compose_card'):
-            return  # Echoes the line; an earlier unsafe tool still keeps speech off.
-        if name not in TOOLS or name == 'prepare_voice_approval':
+        if name in ('show_card', 'compose_card', 'open_on_phone'):
+            return  # Routes get a fixed line; earlier unsafe tools still veto speech.
+        if name in PRIVATE or name not in SPEAKABLE or name == 'prepare_voice_approval' \
+                or not row_checks_before(name, args, self.member):
             self.speech_safe = False
-        elif not row_checks_before(name, args, self.member):
-            self.speech_safe = False
+            self.private = True
 
     def tool_result(self, result):
         if not isinstance(result, dict) or result.get('error') or result.get('status') not in ('success', 'ok'):
             self.speech_safe = False
+        elif self.tools and self.tools[-1] == 'open_on_phone':
+            action = result.get('device_action')
+            if isinstance(action, dict) and action.get('kind') == 'route':
+                self.directions_ready = True
         from services.voice_tools import row_checks_after
-        # Digest row gating is satellite-only; retain the phone's existing policy.
-        if self.tools and not row_checks_after(self.tools[-1], result, check_drive_digest=False):
+        # Phone and house speech both check the digest's source rows.
+        if self.tools and not row_checks_after(self.tools[-1], result):
             self.speech_safe = False
+            self.private = True
+
+    def history(self, rows, *, pending=False):
+        """Keep the DM rail's safe history, with replies bound to their ask.
+
+        A fresh conversation is clean. An excluded typed/private message in
+        the five-message context window still bars a context-only answer;
+        an independent successful shared-tool read can speak as before.
+        """
+        safe = []
+        ask_safe = False
+        for row in rows:
+            own_safe = row.get('phone_speech_safe') is True and not row.get('edited_ts')
+            if row.get('sender_member_id') == self.member['id']:
+                ask_safe = own_safe
+                safe.append(own_safe)
+            else:
+                # Proactive Argyle posts do not inherit a preceding ask's
+                # safety: both the reply and its ask must be flagged safe.
+                safe.append(bool(ask_safe and own_safe))
+        self.had_safe_history = all(safe[-5:])
+        if pending:
+            used = rows[-2:]
+            self.had_safe_history = all(safe[-2:])
+            if not self.had_safe_history:
+                self.private = True
+                self.speech_safe = False
+            return used
+        return [row for row, shared in zip(rows, safe) if shared]
 
     def audible(self, result):
-        return self.speech_safe and (bool(self.tools) or self.had_safe_history) \
+        return self.speech_safe and not self.private and (bool(self.tools) or self.had_safe_history) \
             and not result.get('error') and result.get('status') == 'success'
 
     def text(self, text):
@@ -164,13 +245,10 @@ def run(turn, worker):
             raise ValueError('This voice request has already run or has no transcript.')
         turn.stage = 'running'
         turn.deadline = time.monotonic() + RESPONSE_TIMEOUT
-        history = [m for m in storage.get_channel_messages(turn.channel['id'], limit=5)
-                   if m.get('phone_speech_safe') is True and not m.get('edited_ts')]
         # Ordinary phone turns use shared voice history. The worker can also
         # resume a pending DM clarification, withholding speech if its context
         # was typed or private. Independent shared queries remain audible.
         turn.speech_safe = not turn.credential and not triage.get_focus('channel:' + turn.channel['id'])
-        turn.had_safe_history = bool(history) and turn.speech_safe
         message = None
         if not turn.credential:
             message = _post_chat_message(turn.channel, turn.member, turn.transcript, context=turn.context,
@@ -187,10 +265,28 @@ def run(turn, worker):
         finally:
             current.reset(token)
     reply = result.get('message') or 'I could not finish that request. Try again or use text.'
+    if not turn.tools and not turn.had_safe_history and not turn.credential:
+        turn.private = True
+        turn.speech_safe = False
     eligible = turn.audible(result)
     if not turn.credential:
         storage.update_phone_message_speech(turn.channel['id'], turn.id, eligible)
-    speech = reply[:1200] if eligible else DISPLAY_ONLY
+    if eligible:
+        # Route labels can contain a private event's place. Keep that on screen,
+        # even when the model supplies its own spoken version of the answer.
+        if turn.directions_ready:
+            speech = 'Directions are ready on your phone.'
+        else:
+            speech = spoken_line(reply, spoken=result.get('spoken'),
+                                 card=bool(result.get('card')) or any(
+                                     name in ('show_card', 'compose_card', 'open_on_phone') or name.startswith('board_')
+                                     for name in turn.tools))
+    elif turn.private:
+        speech = PRIVATE_LINE
+    elif result.get('error') or result.get('status') != 'success':
+        speech = FAILED_LINE
+    else:
+        speech = "That's on your screen."
     if turn.credential:
         speech = 'Use the PIN control on your screen.'
     conversation_mode = storage.get_settings().get('voice_conversation_mode', True) is not False

@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import time
 from typing import Dict, Any, Optional, List
 
@@ -15,7 +16,7 @@ from services.agent_tools_v2 import (
     clear_trip_itinerary,
     auto_schedule_trip_itinerary
 )
-from services.llm import call_model
+from services.llm import call_model, extract_llm_json
 from services import llm_budget
 from services.twin_cost import CheckpointReached
 
@@ -45,6 +46,9 @@ def call_gemma_with_fallback(prompt: str, tools: list, system_prompt: str, *, ti
     system_prompt += "\n\nYou MUST respond ONLY in valid JSON. Your JSON must match this exact structure:\n"
     system_prompt += "{\n"
     system_prompt += '  "message": "The answer to the user\'s question, or confirmation of a completed action.",\n'
+    from services.app_voice import current as phone_voice
+    if phone_voice.get() is not None:
+        system_prompt += '  "spoken": "Optional one- or two-sentence spoken version of a longer screen answer.",\n'
     system_prompt += '  "tool_calls": [\n'
     system_prompt += '    {\n'
     system_prompt += '      "name": "tool_name",\n'
@@ -82,6 +86,8 @@ def call_gemma_with_fallback(prompt: str, tools: list, system_prompt: str, *, ti
                     options['use_system_instruction'] = not model_pools.is_gemma(model)
                 if phone_turn is not None:
                     timeout_s = min(MODEL_ATTEMPT_TIMEOUT, phone_turn.remaining())
+                    # Phone answers may be JSON or plain prose.
+                    options['text'] = True
                 else:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
@@ -93,6 +99,10 @@ def call_gemma_with_fallback(prompt: str, tools: list, system_prompt: str, *, ti
                     if not paid_fallback.count_call(settings):
                         return {"error": "Paid fallback inactive or daily cap reached", "transient": True}
                 res = call_model(model, api_key, system_prompt, prompt, tools=None, timeout_s=timeout_s, **options)
+                if phone_turn is not None and isinstance(res.get('text'), str):
+                    # Validate inside the pool so malformed JSON tries a sibling.
+                    # Normalize only in process_agent_request, including mocks.
+                    extract_llm_json(res['text'], answer_only=True)
             except (Stopped, CheckpointReached):
                 raise
             except llm_budget.Deferred as e:
@@ -145,6 +155,20 @@ def _may_show_card(member) -> bool:
 
 
 DEFAULT_AGENT_MESSAGE = "I have processed your request."
+
+
+def _phone_answer(response):
+    """Accept parsed JSON or a provider's text envelope on phone turns only."""
+    envelope = response if isinstance(response, dict) else {}
+    text = response if isinstance(response, str) else envelope.get('message') or envelope.get('text')
+    if not isinstance(text, str):
+        return envelope
+    # A started but broken JSON answer raised here, outside the pool's sibling
+    # rotation, becomes FAILED_LINE through _run_argyle_mention's error handler.
+    parsed = extract_llm_json(text, answer_only=True)
+    if parsed is not None:
+        return {**envelope, **parsed}
+    return {**envelope, 'message': text}
 
 # --- The proposal-only rail (the Mind's bind tap) ---------------------------
 # The Mind's promise is per-step approval: NOTHING runs without its own human
@@ -277,6 +301,15 @@ CRITICAL INSTRUCTIONS FOR TRIP PLANNING:
     # surface's prompt, and the model is told to remember a parent's correction unasked.
     from services import argyle_memory
     system_prompt += argyle_memory.prompt_block()
+    from services.app_voice import current as phone_voice
+    if phone_voice.get() is not None:
+        system_prompt += (
+            '\nPHONE VOICE: Lead with the takeaway and talk like a person. No lists or headings. '
+            'Mention at most the one or two times that matter. For example: '
+            '"Here\'s your week. Tuesday and Thursday look packed; the weekend\'s quiet." '
+            'When the screen reply is longer than two sentences, also return a spoken field '
+            '(one or two sentences) beside message in the same JSON answer. '
+            'Keep the full screen answer in message; spoken is only for audio.\n')
     if screen_context is not None:
         from services import card_talk
         system_prompt += card_talk.context_prompt(screen_context)
@@ -776,6 +809,8 @@ sending or claiming, and never pass from_member/member_name for them.
         refused_tools = []
         house_design_summary = []
         agent_message = DEFAULT_AGENT_MESSAGE
+        agent_spoken = None
+        spoken_for = None
         from services.claim_check import needs_retry
         claim_retry_pending = False
 
@@ -828,6 +863,8 @@ sending or claiming, and never pass from_member/member_name for them.
                 logger.warning('[claim-check] retry failed, kept original reply', exc_info=True)
                 break
             llm_calls += 1
+            if phone_voice.get() is not None:
+                llm_response = _phone_answer(llm_response)
             logger.info(f"[agent-timing] LLM call {llm_calls} ({llm_response.get('_model', 'unknown-model')}) "
                         f"took {_time.time() - call_start:.1f}s")
 
@@ -890,6 +927,8 @@ sending or claiming, and never pass from_member/member_name for them.
                     and executed_results[sig].get('status', 'success') == 'success'
                     for call in tool_calls):
                 agent_message = llm_response['message']
+                agent_spoken = llm_response.get('spoken')
+                spoken_for = agent_message
                 logger.info('[agent-timing] completed answer reused known tool results')
                 if _retry_claim():
                     continue
@@ -899,6 +938,8 @@ sending or claiming, and never pass from_member/member_name for them.
             if not tool_calls:
                 if llm_response.get("message"):
                     agent_message = llm_response["message"]
+                    agent_spoken = llm_response.get('spoken')
+                    spoken_for = agent_message
                 if _retry_claim():
                     continue
                 break
@@ -912,7 +953,6 @@ sending or claiming, and never pass from_member/member_name for them.
             for tool_call in tool_calls:
                 func_name = tool_call.get("name")
                 args = tool_call.get("arguments", {})
-                from services.app_voice import current as phone_voice
                 phone_turn = phone_voice.get()
                 from services.voice_private import current as satellite_voice
                 satellite_turn = satellite_voice.get() if voice_actor else None
@@ -922,6 +962,7 @@ sending or claiming, and never pass from_member/member_name for them.
                     phone_turn.before_tool(func_name, args)
                     if func_name not in {t.get('name') for t in tools}:
                         res = {'status': 'refused', 'message': 'That action is not available to this account.'}
+                        phone_turn.tool_result(res)
                         agent_scratchpad += f"\nTool Result: {json.dumps(res)}\n"
                         round_all_terminal = False
                         continue
@@ -1852,6 +1893,7 @@ sending or claiming, and never pass from_member/member_name for them.
                     # A completed terminal tool supplies this round's answer,
                     # including when an earlier round already set a message.
                     agent_message = res['message']
+                    agent_spoken = None
 
             if (claim_retry_round and iteration > max_iterations and not round_has_terminal
                     and not llm_response.get('message')):
@@ -1899,6 +1941,9 @@ sending or claiming, and never pass from_member/member_name for them.
             "schedule_dirty": schedule_dirty,
             "card": card,
             "device_action": device_action,
+            **({'spoken': agent_spoken} if phone_voice.get() is not None
+               and agent_message == spoken_for
+               and isinstance(agent_spoken, str) and agent_spoken.strip() else {}),
             **({'control_held': control_held} if control_held else {}),
             **({'house_design_summary': house_design_summary} if source == 'house_editor' else {})
         }, completed=True)

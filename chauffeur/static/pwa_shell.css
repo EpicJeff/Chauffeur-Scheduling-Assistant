@@ -1373,6 +1373,10 @@ html[data-audience="adult"] #pwa-home .ah-days-empty {
   line-height: 1.42;
   color: var(--pwa-msg-muted);
 }
+html[data-audience="adult"] #pwa-home .ah-days-empty:first-child,
+html[data-audience="adult"] #pwa-home .ah-summary-head + .ah-days-empty {
+  margin-top: 0;
+}
 html[data-audience="adult"] #pwa-home .ah-day-earlier {
   width: 100%;
   min-height: 44px;

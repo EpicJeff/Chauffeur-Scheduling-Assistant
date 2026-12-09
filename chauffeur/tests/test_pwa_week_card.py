@@ -102,7 +102,7 @@ async function run() {
   const originalToday = w.todayStr;
   w.todayStr = () => date(6);
   undo = w.PwaCards.summary('day',host,{date:date(12),through:date(13)}); await tick();
-  assert.equal(host.querySelector('.ah-summary-head').textContent,'This weekend','six days ahead is still this weekend'); undo();
+  assert.equal(host.querySelector('.ah-summary-head').textContent,'Next weekend','on Sunday the next Saturday starts next weekend'); undo();
   w.todayStr = () => date(5);
   undo = w.PwaCards.summary('day',host,{date:date(12),through:date(13)}); await tick();
   assert.equal(host.querySelector('.ah-summary-head').textContent,'Sat 12 – Sun 13'); undo();
@@ -116,6 +116,8 @@ async function run() {
   undo = w.PwaCards.summary('day',host,{date:date(9),through:date(11)}); await tick();
   assert.deepEqual(Array.from(host.querySelectorAll('.ah-days-empty'),el=>el.textContent),
     ['Today: nothing else on','Thu: nothing on']);
+  assert.equal(w.getComputedStyle(host.querySelector('.ah-days-empty')).marginTop,'0px',
+    'first quiet line adds no margin below the range title');
   assert.equal(host.querySelector('.ah-days-head').textContent,'Fri 11 · 2 drives'); undo();
 
   for (const length of [6,7]) {

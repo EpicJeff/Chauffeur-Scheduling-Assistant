@@ -213,6 +213,22 @@ class DayRangeTests(unittest.TestCase):
                 self.assertEqual([r['kind'] for r in rows], ['drive'])
                 self.assertEqual(rows[0]['leg_id'], 'lesson_dropoff')
 
+    def test_split_passenger_rules_bind_unrolled_activity_or_exact_leg(self):
+        for rule_key in ('lesson', 'lesson_unrolled_1', 'lesson_unrolled_1_pickup'):
+            with self.subTest(rule_key=rule_key):
+                schedule = self.split_schedule()
+                schedule['events'] = [{**ev, 'id': ev['id'].replace('lesson', 'lesson_unrolled_1'),
+                                       'calendar_ids': ['unrelated']} for ev in schedule['events']]
+                schedule['assignments'] = {key.replace('lesson', 'lesson_unrolled_1'): value
+                                           for key, value in schedule['assignments'].items()}
+                schedule['matched_rules'] = {rule_key: [{'passenger_ids': ['pax']}]}
+                storage.set_cached_schedule(schedule)
+                rows = self.read()['days'][0]['rows']
+                self.assertEqual([r['kind'] for r in rows], ['drive', 'ride'])
+                self.assertEqual(rows[1]['event_id'], 'lesson_unrolled_1')
+                self.assertEqual(rows[1]['leg_id'],
+                                 'lesson_unrolled_1_pickup' if rule_key.endswith('_pickup') else None)
+
     def test_split_driver_ride_uses_passenger_bindings(self):
         for binding, rules in (({'calendar_ids': ['kid-cal']}, {}),
                                ({'calendar_ids': ['pax']}, {}),
