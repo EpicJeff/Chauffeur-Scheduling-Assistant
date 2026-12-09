@@ -1,4 +1,5 @@
 import { porchFoundation } from '../twin_porch_foundation.js';
+import { PORCH_SIDES, porchSides, skipEdge } from '../porch_sides.js';
 import { hostPoint, sameHostSurface } from '../twin_hosts.js';
 import { sitePieces } from '../objects.js';
 import { allPorches } from '../gutter_presence.js';
@@ -457,6 +458,20 @@ function porchOverlapProblem(plan, buildingId, before) {
 }
 const STAIR_OPS = ['add_porch_stair', 'update_porch_stair', 'delete_porch_stair'];
 const STAIR_FIELDS = ['at', 'width_ft', 'riser_in', 'tread_in', 'treads', 'rail', 'materials'];
+const SIDES_FIELDS = ['type', 'rail_in', 'lower', 'skip', 'materials'];
+function validSides(value) {
+  // Mirror twin_porch_sides.record_error; never clamp submitted values.
+  if (!PORCH_SIDES.types.includes(value.type) || !Number.isFinite(value.rail_in)
+    || value.rail_in < 24 || value.rail_in > 42
+    || !(value.type === 'railing' ? PORCH_SIDES.railLowers : PORCH_SIDES.lowers).includes(value.lower)
+    || !Array.isArray(value.skip) || value.skip.length > 64
+    || !value.skip.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))
+    || !stairMaterials(value, PORCH_SIDES.slots)) return false;
+  if (value.rail_in === 36) delete value.rail_in;
+  if (value.lower === 'pickets') delete value.lower;
+  if (!value.skip.length) delete value.skip;
+  return true;
+}
 function mintStairs(porch) {
   const refs = (porch.stairs || []).map((s,i) => stairRef(porch,i));
   if (new Set(refs).size !== refs.length) return false;
@@ -705,6 +720,47 @@ function applyOne(plan, operation, mutable = false) {
       const level = sections.find(s => !s.dormer_of)?.level || roof.level || orderedLevels.find(l => l.elevation + .5 < next.plate)?.id || b.levels?.[0]?.id || null;
       return { plan: preview, building: b.id, level, touched: { roofs: sections.length ? sections.map(s => s.id) : [roof.id] } };
     }
+  }
+  if (operation.op === 'update_porch_sides') {
+    if (!SIDES_FIELDS.some(k => k in operation)) return null;
+    const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
+    const porch = building && allPorches(building).find(p => p.id === operation.porch);
+    const room = building?.rooms?.find(r => r.id === operation.porch && r.kind === 'porch');
+    if (!building || !porch && !room) throw new LocalMissing('That porch is missing.');
+    if ([porch, room].some(p => ['ghost','proposal'].includes(p?.state))) return null;
+    const detail = porch || {id:room.id, polygon:structuredClone(room.polygon), level:room.level,
+      floor:building.levels.find(l => l.id === room.level).elevation, columns:[]};
+    const outline = room || {...detail, kind:'porch'};
+    const value = structuredClone(porchSides(detail));
+    for (const key of SIDES_FIELDS) if (key in operation) value[key] = structuredClone(operation[key]);
+    if (operation.type === 'railing' && !('lower' in operation) && !PORCH_SIDES.railLowers.includes(value.lower)) value.lower = 'pickets';
+    if (!validSides(value)) return null;
+    if (value.skip) {
+      const seen = new Set();
+      value.skip = value.skip.filter(p => {
+        const edge = skipEdge(building, outline, p);
+        if (edge === null || seen.has(edge)) return false;
+        seen.add(edge); return true;
+      });
+      if (!value.skip.length) delete value.skip;
+    }
+    const write = target => {
+      delete target.screened;
+      if (value.type === 'open' && Object.keys(value).length === 1) delete target.sides;
+      else target.sides = structuredClone(value);
+      (target.src ||= {}).person = true;
+    };
+    write(detail);
+    if (!porch) (building.porches ||= []).push(detail);
+    if (building.porches_detail) {
+      let stored = building.porches_detail.find(p => p.id === detail.id);
+      if (!stored) {
+        stored = {id:detail.id, level:detail.level, polygon:structuredClone(detail.polygon), floor:detail.floor, columns:[]};
+        building.porches_detail.push(stored);
+      }
+      write(stored);
+    }
+    return {plan:preview, building:building.id, level:outline.level, touched:null};
   }
   if (STAIR_OPS.includes(operation.op)) {
     const preview = copy(), building = preview.buildings.find(b => b.id === operation.building);
