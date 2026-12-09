@@ -1346,6 +1346,9 @@ html[data-audience="adult"] #pwa-home .ah-days-block {
 html[data-audience="adult"] #pwa-home .ah-summary-days {
   gap: 10px;
 }
+html[data-audience="adult"] #pwa-home .ah-summary-days > .ah-summary-head {
+  margin-bottom: 0;
+}
 html[data-audience="adult"] #pwa-home .ah-days-head {
   width: 100%;
   min-height: 44px;

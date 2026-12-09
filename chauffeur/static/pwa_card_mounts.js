@@ -354,30 +354,19 @@
     function rangeHeading(date, through) {
         const start = new Date(date + 'T12:00:00'), end = new Date(through + 'T12:00:00');
         const span = Math.round((end - start) / 86400000) + 1;
+        const daysAhead = Math.round((start - new Date(todayStr() + 'T12:00:00')) / 86400000);
         if (date === todayStr() && span === 7) return 'This week';
-        if (start.getDay() === 6 && end.getDay() === 0 && span === 2) return 'This weekend';
+        if (start.getDay() === 6 && end.getDay() === 0 && span === 2 && daysAhead >= 0 && daysAhead <= 6) return 'This weekend';
         return `${rangeDayLabel(date, false)} – ${rangeDayLabel(through, false)}`;
     }
 
     function rangeDayRow(row) {
         const mapped = {...row, allDay:row.all_day, eventId:row.event_id,
             legId:row.leg_id, timeLabel:row.time_label, primary:''};
-        // Reuse actions already built by the phone without selecting or borrowing
-        // a different My Day. An unbuilt drive has no safe routing arguments.
-        const existing = typeof pwaRowsFromDom === 'function' ? pwaRowsFromDom(document).find(r =>
-            r.kind === row.kind && (r.eventId === row.event_id || (row.leg_id && r.eventId === row.leg_id))
-            && r.legId === (row.leg_id || '')) : null;
-        if (existing) {
-            mapped.primary = existing.primary;
-            mapped.state = existing.state;
-        } else if (row.event_id && row.kind === 'ride' && typeof openEventThread === 'function') {
+        // Drive actions live on the full day; range event data is sufficient
+        // for the thread, but not the event modal's passenger details.
+        if (row.event_id && (row.kind === 'ride' || row.kind === 'event') && typeof openEventThread === 'function') {
             mapped.primary = `openEventThread(${JSON.stringify(String(row.event_id))}, ${JSON.stringify(row.title || '')}, ${JSON.stringify(row.end || '')})`;
-        } else if (row.kind === 'event' && typeof pwaEventRow === 'function' && typeof pwaRowsFromDom === 'function') {
-            const temp = document.createElement('div');
-            temp.innerHTML = pwaEventRow({id:row.event_id, title:row.title, start:row.start, end:row.end,
-                location:row.place, all_day:row.all_day,
-                timeStr:row.all_day ? 'All Day' : formatClockTime(row.start)}, new Date(row.start), false, '', '');
-            mapped.primary = pwaRowsFromDom(temp)[0]?.primary || '';
         }
         return mapped;
     }
@@ -420,12 +409,23 @@
                 const labels = empty.map(weekday);
                 const p = document.createElement('p');
                 p.className = 'ah-days-empty';
-                p.textContent = `${labels.length < 3 ? labels.join(', ') : labels[0] + '–' + labels[labels.length - 1]}: nothing on`;
+                const label = empty.length > 6
+                    ? `${rangeDayLabel(empty[0], false)} – ${rangeDayLabel(empty[empty.length - 1], false)}`
+                    : labels.length < 3 ? labels.join(', ') : labels[0] + '–' + labels[labels.length - 1];
+                p.textContent = `${label}: nothing on`;
                 wrap.append(p);
                 empty = [];
             }
             for (const day of days) {
                 const rows = splitDayRows(day.rows.map(rangeDayRow), day.date === todayStr(), clock).upcoming;
+                if (!rows.length && day.rows.length && day.date === todayStr()) {
+                    flushEmpty();
+                    const p = document.createElement('p');
+                    p.className = 'ah-days-empty';
+                    p.textContent = 'Today: nothing else on';
+                    wrap.append(p);
+                    continue;
+                }
                 if (!rows.length) { empty.push(day.date); continue; }
                 flushEmpty();
                 const block = document.createElement('div');
@@ -434,7 +434,8 @@
                 const head = document.createElement('button');
                 head.type = 'button';
                 head.className = 'ah-days-head';
-                head.textContent = `${rangeDayLabel(day.date)} · ${rows.length} ${rows.length === 1 ? 'thing' : 'things'}`;
+                const unit = rows.every(row => row.kind === 'drive') ? 'drive' : 'thing';
+                head.textContent = `${rangeDayLabel(day.date)} · ${rows.length} ${unit}${rows.length === 1 ? '' : 's'}`;
                 head.addEventListener('click', () => head.dispatchEvent(new CustomEvent('pwa-card-open', {
                     bubbles:true, detail:{card:'day', params:{date:day.date}},
                 })));

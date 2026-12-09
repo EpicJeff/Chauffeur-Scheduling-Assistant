@@ -21,7 +21,6 @@ w.mfEscape = s => String(s ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;')
   .replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 w.openEventThread = (...args) => { w.rideAction = args; };
 w.openEventModal = key => { w.eventAction = JSON.parse(decodeURIComponent(key)); };
-w.driveAction = () => { w.drove = true; };
 for (const file of ['pwa_clock.js','pwa_myday.js','pwa_cards.js']) w.eval(fs.readFileSync(`${staticDir}/${file}`,'utf8'));
 w.formatTime = v => w.pwaClockSuffix(v, {use24h:false});
 const shell = fs.readFileSync(`${staticDir}/pwa_shell.js`,'utf8');
@@ -44,8 +43,6 @@ const payload = {member_id:'member',name:'Demo adult',start:date(9),end:date(19)
 const params = {date:date(9),through:date(19)};
 let urls = [];
 w.fetch = async url => {urls.push(url);return {ok:true,json:async()=>payload};};
-// The real drive row starts at departure; the Contract preserves the event start.
-d.getElementById('myday-content').innerHTML = '<div data-kind="drive" data-start="2026-12-09T14:40:00" data-event-id="Drive" data-leg-id="drive-leg" data-primary="driveAction()"></div>';
 async function run() {
   assert(w.PwaCards.hasSummary('day'));
   let undo = w.PwaCards.summary('day',host,params);
@@ -55,6 +52,12 @@ async function run() {
   assert.deepEqual(urls,['ingress/api/members/member/days?start=2026-12-09&end=2026-12-19']);
   assert.equal(host.querySelector('section').dataset.through,date(19));
   assert.equal(host.querySelector('.ah-summary-head').textContent,'Wed 9 – Sat 19');
+  const single = d.createElement('section'); single.className = 'ah-summary-day';
+  single.innerHTML = '<h3 class="ah-summary-head">Your day</h3>'; host.append(single);
+  const headingStyle = w.getComputedStyle(host.querySelector('.ah-summary-days > .ah-summary-head'));
+  assert.equal(parseFloat(headingStyle.marginBottom) + parseFloat(w.getComputedStyle(host.querySelector('.ah-summary-days')).gap),
+    parseFloat(w.getComputedStyle(single.firstChild).marginBottom), 'range title must have the single-day spacing');
+  single.remove();
   assert.equal(host.querySelectorAll('.ah-days-block').length,5);
   assert.equal(host.querySelector('[data-date="2026-12-12"] .pwa-row-main'),null,'unbuilt drive must stay non-interactive');
   const block = host.querySelector('.ah-days-block');
@@ -67,6 +70,9 @@ async function run() {
   assert(!host.textContent.includes('Past'));
   assert(block.textContent.includes('All day'));
   assert(block.textContent.includes('2:40 PM'));
+  const drive = Array.from(block.querySelectorAll('.pwa-agenda-row')).find(el=>el.textContent.includes('Drive'));
+  assert.equal(drive.querySelector('button, [onclick], [role=button]'),null,'range drives have no click action');
+  assert.equal(host.querySelector('[data-date="2026-12-12"] .ah-days-head').textContent,'Sat 12 · 1 drive');
   assert.equal(block.querySelector('.ah-summary-more-btn').textContent,'+2 more');
   assert.deepEqual(Array.from(host.querySelectorAll('.ah-days-empty'),el=>el.textContent),
     ['Fri: nothing on','Sun, Mon: nothing on','Wed–Fri: nothing on']);
@@ -76,11 +82,10 @@ async function run() {
   block.querySelector('.ah-days-head').click();
   assert.equal(JSON.stringify(opened),JSON.stringify({card:'day',params:{date:date(9)}}));
   block.querySelector('.ah-summary-more-btn').click(); assert.equal(shows,1);
-  block.querySelectorAll('.pwa-row-main')[1].click(); assert(w.drove);
-  block.querySelectorAll('.pwa-row-main')[2].click(); assert.equal(w.rideAction[0],'Ride');
+  block.querySelectorAll('.pwa-row-main')[1].click(); assert.equal(w.rideAction[0],'Ride');
   host.querySelectorAll('.ah-days-block')[1].querySelector('.pwa-row-main').click();
-  assert.equal(w.eventAction.id,'Activity 10');
-  assert.equal(w.eventAction.timeStr,'3:00 PM');
+  assert.equal(JSON.stringify(w.rideAction),JSON.stringify(['Activity 10','Activity 10',date(10)+'T16:00:00']));
+  assert.equal(w.eventAction,undefined,'range events must never open a modal with partial data');
   undo(); undo(); assert.equal(host.children.length,0);
 
   undo = w.PwaCards.mount('day',host,params); await tick();
@@ -91,6 +96,34 @@ async function run() {
   assert.equal(host.querySelector('.ah-summary-head').textContent,'This week'); undo();
   undo = w.PwaCards.summary('day',host,{date:date(12),through:date(13)}); await tick();
   assert.equal(host.querySelector('.ah-summary-head').textContent,'This weekend'); undo();
+  undo = w.PwaCards.summary('day',host,{date:date(19),through:date(20)}); await tick();
+  assert.equal(host.querySelector('.ah-summary-head').textContent,'Sat 19 – Sun 20'); undo();
+
+  const originalToday = w.todayStr;
+  w.todayStr = () => date(6);
+  undo = w.PwaCards.summary('day',host,{date:date(12),through:date(13)}); await tick();
+  assert.equal(host.querySelector('.ah-summary-head').textContent,'This weekend','six days ahead is still this weekend'); undo();
+  w.todayStr = () => date(5);
+  undo = w.PwaCards.summary('day',host,{date:date(12),through:date(13)}); await tick();
+  assert.equal(host.querySelector('.ah-summary-head').textContent,'Sat 12 – Sun 13'); undo();
+  w.todayStr = originalToday;
+
+  w.fetch = async()=>({ok:true,json:async()=>({days:[
+    {date:date(9),rows:[row(9,'Past only',{start:date(9)+'T08:00:00',end:date(9)+'T09:00:00'})]},
+    {date:date(10),rows:[]},
+    {date:date(11),rows:[row(11,'Drive one',{kind:'drive'}),row(11,'Drive two',{kind:'drive'})]},
+  ]})});
+  undo = w.PwaCards.summary('day',host,{date:date(9),through:date(11)}); await tick();
+  assert.deepEqual(Array.from(host.querySelectorAll('.ah-days-empty'),el=>el.textContent),
+    ['Today: nothing else on','Thu: nothing on']);
+  assert.equal(host.querySelector('.ah-days-head').textContent,'Fri 11 · 2 drives'); undo();
+
+  for (const length of [6,7]) {
+    w.fetch = async()=>({ok:true,json:async()=>({days:Array.from({length},(_,i)=>({date:date(16+i),rows:[]}))})});
+    undo = w.PwaCards.summary('day',host,{date:date(16),through:date(15+length)}); await tick();
+    assert.equal(host.querySelector('.ah-days-empty').textContent,
+      length === 7 ? 'Wed 16 – Tue 22: nothing on' : 'Wed–Mon: nothing on'); undo();
+  }
 
   let resolve;
   w.fetch = () => new Promise(r=>resolve=r);

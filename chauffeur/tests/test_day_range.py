@@ -200,6 +200,33 @@ class DayRangeTests(unittest.TestCase):
         storage.update_member('adult', {'passenger_id': None})
         self.assertEqual([r['kind'] for r in self.read()['days'][0]['rows']], ['drive'])
 
+    def test_split_driver_binding_alone_does_not_add_ride(self):
+        for binding in ({'calendar_ids': ['adult-cal']},
+                        {'calendar_ids': [], 'title': 'Lesson #ADULT'},
+                        {'calendar_ids': ['member-cal']}):
+            with self.subTest(binding=binding):
+                storage.update_member('adult', {'calendar_ids': ['member-cal']})
+                schedule = self.split_schedule()
+                schedule['events'] = [{**ev, **binding} for ev in schedule['events']]
+                storage.set_cached_schedule(schedule)
+                rows = self.read()['days'][0]['rows']
+                self.assertEqual([r['kind'] for r in rows], ['drive'])
+                self.assertEqual(rows[0]['leg_id'], 'lesson_dropoff')
+
+    def test_split_driver_ride_uses_passenger_bindings(self):
+        for binding, rules in (({'calendar_ids': ['kid-cal']}, {}),
+                               ({'calendar_ids': ['pax']}, {}),
+                               ({'calendar_ids': [], 'title': 'Lesson #KID'}, {}),
+                               ({'calendar_ids': ['adult-cal']},
+                                {'lesson': [{'passenger_ids': ['pax']}]})):
+            with self.subTest(binding=binding, rules=rules):
+                schedule = self.split_schedule()
+                schedule['events'] = [{**ev, **binding} for ev in schedule['events']]
+                schedule['matched_rules'] = rules
+                storage.set_cached_schedule(schedule)
+                self.assertEqual([r['kind'] for r in self.read()['days'][0]['rows']],
+                                 ['drive', 'ride'])
+
     def test_split_ride_labels_follow_leg_start_order(self):
         from services.day_range import member_days
         schedule = self.split_schedule()

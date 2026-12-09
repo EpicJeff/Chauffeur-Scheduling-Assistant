@@ -32,7 +32,11 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
     passenger = next((p for p in storage.get_all_passengers() if p.get('id') == passenger_id), {}) if passenger_id else {}
     drivers = storage.get_all_drivers()
     driver = next((d for d in drivers if d.get('id') == driver_id), {}) if driver_id else {}
-    calendars = {str(c) for c in (passenger.get('calendar_ids') or [])}
+    passenger_calendars = {str(c) for c in (passenger.get('calendar_ids') or [])}
+    if passenger_id:
+        passenger_calendars.add(str(passenger_id))
+    passenger_tags = {str(t).lower() for t in (passenger.get('hashtags') or []) if t}
+    calendars = set(passenger_calendars)
     calendars.update(str(c) for c in (driver.get('calendar_ids') or []))
     calendars.update(str(c) for c in (member.get('calendar_ids') or []))
     calendars.update(str(c) for c in (passenger_id, driver_id) if c)
@@ -54,6 +58,17 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
         title = (ev.get('title') or '').lower()
         return bool(calendars.intersection(str(c) for c in (ev.get('calendar_ids') or []))) \
             or any(t in title for t in tags) \
+            or bool(passenger_id and any(
+                str(passenger_id) in {str(p) for p in (r.get('passenger_ids') or [])}
+                for key in {eid, parent, parent.split('_unrolled_')[0]}
+                for r in (matched_rules.get(key) or []) if isinstance(r, dict)))
+
+    def passenger_bound(ev):
+        eid = str(ev.get('id') or '')
+        parent = _parent_id(eid)
+        title = (ev.get('title') or '').lower()
+        return bool(passenger_calendars.intersection(str(c) for c in (ev.get('calendar_ids') or []))) \
+            or any(t in title for t in passenger_tags) \
             or bool(passenger_id and any(
                 str(passenger_id) in {str(p) for p in (r.get('passenger_ids') or [])}
                 for key in {eid, parent, parent.split('_unrolled_')[0]}
@@ -118,7 +133,8 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
         other_legs = [ev for ev in variants if not driver_id or assignments.get(ev.get('id')) != driver_id]
         if own_drives and (not passenger_id or not other_legs):
             continue
-        matched = [ev for ev in sources if belongs(ev) and ev not in own_drives]
+        binding = passenger_bound if own_drives else belongs
+        matched = [ev for ev in sources if binding(ev) and ev not in own_drives]
         base = next((ev for ev in matched if ev.get('id') == parent_id), None)
         if base is None:
             for ev in matched:
