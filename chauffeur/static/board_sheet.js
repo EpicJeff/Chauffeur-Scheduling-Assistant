@@ -1428,7 +1428,7 @@ function openBoardPhotoViewer(optionId, itemId, openerEl) {
     if (!wasOpen) {
         const token = _boardSheetSessionId + ':p:' + (++_boardSheetEntrySeq);
         _boardPhotoToken = token;
-        if (typeof window !== 'undefined' && window.history) {
+        if (!overlay.hasAttribute('data-board-embedded') && typeof window !== 'undefined' && window.history) {
             const nextState = { pwaOverlay: 'board-photo', boardToken: _boardBoardToken, photoToken: token };
             const cur = window.history.state;
             const reusePhotoSlot = !!(cur && _boardBoardToken
@@ -1754,7 +1754,7 @@ function closeBoardSheet(reason) {
         try { opener.focus({ preventScroll: true }); } catch (e) { opener.focus(); }
     }
 
-    if (typeof window !== 'undefined' && window.history) {
+    if (!overlay.hasAttribute('data-board-embedded') && typeof window !== 'undefined' && window.history) {
         const hadBoardHash = !!parseBoardHash(window.location.hash);
         if (hadBoardHash && typeof window.history.replaceState === 'function') {
             window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
@@ -1767,6 +1767,7 @@ function closeBoardSheet(reason) {
             }
         }
     }
+    overlay.dispatchEvent(new CustomEvent('chf-board-closed'));
 }
 
 function boardStateShellHtml(title, message, isLoading) {
@@ -1795,7 +1796,7 @@ async function openBoardSheet(projectId, boardId, opts) {
     const fromHashChange = !!(opts && opts.fromHashChange) || _boardHashChangeActive;
     _boardHashChangeActive = false;
 
-    if (wasClosed) {
+    if (wasClosed && !opts?.embedded) {
         _boardSheetOpener = (typeof document !== 'undefined' && document.activeElement
             && document.activeElement !== document.body && !overlay.contains(document.activeElement))
             ? document.activeElement : null;
@@ -1826,7 +1827,7 @@ async function openBoardSheet(projectId, boardId, opts) {
     overlay.setAttribute('data-open', 'true');
     overlay.setAttribute('data-active-index', '0');
     panel.innerHTML = boardStateShellHtml('Board', 'Loading board\u2026', true);
-    if (typeof panel.focus === 'function') panel.focus();
+    if (!opts?.embedded && typeof panel.focus === 'function') panel.focus();
 
     const pid = encodeURIComponent(String(projectId));
     const bid = encodeURIComponent(String(boardId));
@@ -1836,7 +1837,7 @@ async function openBoardSheet(projectId, boardId, opts) {
         if (seq !== _boardSheetReqSeq || overlay.hidden) return;
         if (res.status === 404) {
             panel.innerHTML = boardStateShellHtml('Board', 'This board is no longer available.', false);
-            return;
+            return false;
         }
         if (!res.ok) {
             let detail = 'Could not load this board.';
@@ -1846,16 +1847,53 @@ async function openBoardSheet(projectId, boardId, opts) {
             } catch (e) { /* non-JSON error */ }
             if (seq !== _boardSheetReqSeq || overlay.hidden) return;
             panel.innerHTML = boardStateShellHtml('Board', detail, false);
-            return;
+            return false;
         }
         const view = await res.json();
         if (seq !== _boardSheetReqSeq || overlay.hidden) return;
         boardRenderView(view);
-        if (typeof panel.focus === 'function') panel.focus();
+        if (!opts?.embedded && typeof panel.focus === 'function') panel.focus();
+        return true;
     } catch (e) {
         if (seq !== _boardSheetReqSeq || overlay.hidden) return;
         panel.innerHTML = boardStateShellHtml('Board', 'Could not load this board.', false);
+        return false;
     }
+}
+
+// Argyle borrows the same interactive board surface; no second board renderer.
+function mountBoardCard(host, projectId, boardId, onEmpty) {
+    const overlay = boardSheetOverlay();
+    if (!overlay) { onEmpty?.(); return null; }
+    const panel = overlay.querySelector('[data-board-panel]') || overlay;
+    const home = document.createComment('board home');
+    const savedStyle = overlay.getAttribute('style'), panelStyle = panel.getAttribute('style');
+    const role = panel.getAttribute('role'), modal = panel.getAttribute('aria-modal');
+    const embedded = overlay.getAttribute('data-board-embedded');
+    overlay.before(home);
+    host.append(overlay);
+    overlay.style.position = 'relative'; overlay.style.inset = 'auto'; overlay.style.zIndex = 'auto';
+    overlay.style.background = 'transparent'; overlay.style.height = 'auto';
+    panel.style.height = 'auto'; panel.style.maxHeight = 'none'; panel.style.width = '100%';
+    panel.setAttribute('role', 'region'); panel.removeAttribute('aria-modal');
+    overlay.setAttribute('data-board-embedded', 'true');
+    let cancelled = false;
+    const closed = () => { if (!cancelled) onEmpty?.(); };
+    overlay.addEventListener('chf-board-closed', closed);
+    openBoardSheet(projectId, boardId, {embedded:true}).then(ok => {
+        if (!cancelled && ok === false) { overlay.hidden = true; onEmpty?.(); }
+    });
+    return () => {
+        if (cancelled) return;
+        cancelled = true;
+        overlay.removeEventListener('chf-board-closed', closed);
+        closeBoardSheet();
+        home.replaceWith(overlay);
+        for (const [node, name, value] of [[overlay,'style',savedStyle], [panel,'style',panelStyle],
+                [panel,'role',role], [panel,'aria-modal',modal], [overlay,'data-board-embedded',embedded]]) {
+            if (value === null) node.removeAttribute(name); else node.setAttribute(name,value);
+        }
+    };
 }
 
 function boardSheetBindEvents() {
@@ -1864,6 +1902,7 @@ function boardSheetBindEvents() {
     window.__chfBoardSheetBound = true;
 
     window.openBoardSheet = openBoardSheet;
+    window.mountBoardCard = mountBoardCard;
     window.closeBoardSheet = closeBoardSheet;
     window.parseBoardHash = parseBoardHash;
     window.boardSheetHtml = boardSheetHtml;
@@ -2087,6 +2126,7 @@ function boardSheetBindEvents() {
     window.addEventListener('popstate', function (ev) {
         const overlay = boardSheetOverlay();
         if (!overlay || overlay.hidden) return;
+        if (overlay.hasAttribute('data-board-embedded')) return;
         const st = ev.state;
         if (!boardStateMatchesSheet(st)) {
             closeBoardSheet('back');
@@ -2109,6 +2149,9 @@ function boardSheetBindEvents() {
     document.addEventListener('keydown', function (ev) {
         const overlay = boardSheetOverlay();
         if (!overlay || overlay.hidden) return;
+        // Inline cards share the page's tab order; only their photo viewer is modal.
+        if (overlay.hasAttribute('data-board-embedded') && !_boardViewerState
+            && (ev.key === 'Tab' || !overlay.contains(ev.target))) return;
         if (ev.key === 'Escape') {
             if (typeof window.chfPromptOpen === 'function' && window.chfPromptOpen()) return;
             if (document.querySelector('.pwa-prompt-overlay')) return;

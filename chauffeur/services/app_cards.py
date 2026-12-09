@@ -37,7 +37,8 @@ CATALOG = {
                'params': {'segment': {'type': 'enum', 'values': ['mine', 'available', 'check']}}},
     'lists': {'title': 'Lists', 'params': {'list_id': {'type': 'id'}}},
     'tasks': {'title': 'Household tasks', 'params': {}},
-    'projects': {'title': 'Projects', 'params': {}},
+    'projects': {'title': 'Projects', 'params': {'project_id': {'type': 'id'},
+                                               'board_id': {'type': 'id'}}},
     'rewards': {'title': 'Rewards', 'params': {}},
     'meal': {'title': 'Dinner', 'params': {'date': {'type': 'date'}}},
 }

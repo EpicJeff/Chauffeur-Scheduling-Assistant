@@ -170,7 +170,7 @@ function pwaGreetingCandidates(inputs, now) {
 const PWA_CARD_PARAMS = {
     next_thing: [], needs_you: [], day: ['date'], plan_day: ['date'],
     drive: ['event_id', 'leg_id'], chores: ['segment'], lists: ['list_id'],
-    tasks: [], projects: [], rewards: [], meal: ['date'],
+    tasks: [], projects: ['project_id', 'board_id'], rewards: [], meal: ['date'],
 };
 
 // A notification's card link (services/card_talk.py deep_link):

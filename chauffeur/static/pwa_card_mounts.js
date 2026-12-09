@@ -1017,6 +1017,49 @@
             return summaryPlanDay(host, params);
         },
     });
+    function projectsPageState() {
+        const section = document.querySelector('#projects-container [x-data]');
+        return section && window.Alpine?.$data ? window.Alpine.$data(section) : null;
+    }
+    function mountProject(host, params) {
+        const page = projectsPageState();
+        if (!params.project_id || !page || typeof page.openById !== 'function'
+            || typeof pwaAdoptProjectsNode !== 'function'
+            || (params.board_id && typeof window.mountBoardCard !== 'function')) return null;
+        const owner = selectedMemberId;
+        let cancelled = false, boardRestore = null;
+        const current = () => !cancelled && owner === selectedMemberId;
+        const body = document.createElement('div');
+        body.className = 'ah-house-surface'; host.append(body);
+        // Start with an empty list, never the previously opened project's board.
+        page.back(); page.creating = false;
+        const restore = prepare('chores', () => pwaAdoptProjectsNode(body));
+        // Keep stale content out while the owning builder verifies and opens the id.
+        body.hidden = true;
+        const empty = () => {
+            if (!current()) return;
+            boardRestore?.(); restore(); body.remove();
+            host.dispatchEvent(new CustomEvent('pwa-card-empty'));
+        };
+        Promise.resolve(page.openById(params.project_id, current)).then(() => {
+            if (!current()) return;
+            if (page.opened !== params.project_id) {
+                empty();
+                return;
+            }
+            if (params.board_id) {
+                // The shared board sheet owns rendering and every board action.
+                document.getElementById('projects-container').style.display = 'none';
+                boardRestore = window.mountBoardCard(body, params.project_id, params.board_id,
+                    empty);
+            }
+            body.hidden = false;
+        }).catch(empty);
+        return () => {
+            if (cancelled) return;
+            cancelled = true; boardRestore?.(); restore(); body.remove();
+        };
+    }
     for (const id of ['chores', 'lists', 'tasks', 'projects', 'rewards']) {
         const entry = {mount: function mountHouse(host, params) {
             // A specific list cannot be judged from the empty cold-boot cache.
@@ -1047,6 +1090,13 @@
                 || (id === 'tasks' && typeof renderHouseholdTasks !== 'function')
                 || (['chores', 'rewards'].includes(id) && typeof renderChores !== 'function')) return null;
             if (id === 'lists' && params.list_id && !houseLists.some(l => l.id === params.list_id)) return null;
+            if (id === 'projects') {
+                if (params.project_id || params.board_id) return mountProject(host, params);
+                // An unparameterized card is always the directory, even if the
+                // shared builder last displayed a project detail.
+                const page = projectsPageState();
+                if (page) { page.back(); page.creating = false; }
+            }
             const nodeId = {chores:'chores-content',rewards:'chores-content',lists:'house-lists',tasks:'house-tasks',projects:'projects-container'}[id];
             if (!document.getElementById(nodeId)) return null;
             const body = document.createElement('div');

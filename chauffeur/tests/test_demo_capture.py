@@ -24,6 +24,15 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_project_board_card_shot_uses_explicit_seed_ids(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture, demo_seed
+        with patch.object(demo_seed, 'seed_board', return_value={'project_id': 'demo-project', 'board_id': 'demo-board'}):
+            self.assertEqual(demo_seed.seed_argyle_project_card(), {'card': 'projects', 'params': {
+                'project_id': 'demo-project', 'board_id': 'demo-board'}})
+        self.assertIn('argyle-home-project-board', demo_capture.ALL_SHOTS)
+        self.assertIn('argyle-home-project-board', demo_capture.SURFACE_LABELS)
+
     def test_rich_parts_seed_and_art_under_isolation(self):
         sys.path.insert(0, str(ROOT))
         from tools.demo_isolation import IsolationGuard
@@ -1846,7 +1855,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
         inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
-        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
+        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)

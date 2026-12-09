@@ -48,6 +48,53 @@ class ShowCardTests(unittest.TestCase):
         self.assertEqual(agent_tools_v2.handle_show_card(None), {
             'status': 'error', 'message': 'show_card needs a line to say with the card.'})
 
+    def test_projects_need_visible_ids_read_this_turn(self):
+        from services import projects
+        storage.projects_table.truncate()
+        storage.boards_table.truncate()
+        project = projects.create({'title': 'Dinner search', 'goal': 'Find dinner',
+                                   'owner_member_id': self.member['id']}, self.member)['project']
+        other = projects.create({'title': 'Garden', 'goal': 'Plant flowers',
+                                 'owner_member_id': self.member['id']}, self.member)['project']
+        storage.boards_table.insert({'id': 'dinner-board', 'project_id': project['id']})
+        storage.boards_table.insert({'id': 'garden-board', 'project_id': other['id']})
+        def show(params, results=None, actor=None):
+            return agent_tools_v2.handle_show_card({'card': 'projects', 'params': params, 'line': 'Here it is.'},
+                actor=actor or self.member, executed_results=results)
+        read = {'get_project:{}': {'status': 'success', 'project': {
+            'id': project['id'], 'rows': [{'kind': 'board', 'sheet': {
+                'kind': 'board', 'id': 'dinner-board', 'project_id': project['id']}}]}}}
+        params = {'project_id': project['id'], 'board_id': 'dinner-board'}
+        self.assertEqual(show(params, read)['card']['params'], params)
+        self.assertEqual(show({'board_id': 'dinner-board'}, read)['card']['params'], params)
+        for bad, evidence in ((params, {}), ({'board_id': 'garden-board'}, read),
+                              (params, {'get_project:{}': {'status': 'error', 'project': {'id': project['id']}}}),
+                              (params, {'show_card:{}': {'status': 'success', 'card': {'params': params}}})):
+            result = show(bad, evidence)
+            self.assertEqual(result['status'], 'error')
+            self.assertIn('this turn', result['message'])
+        mismatch = {**read, 'board_view:{}': {'status': 'success', 'board_id': 'garden-board',
+                                             'project_id': other['id']}}
+        result = show({**params, 'board_id': 'garden-board'}, mismatch)
+        self.assertEqual(result['status'], 'error')
+        self.assertIn('belong', result['message'])
+        self.assertEqual(show(params, read, {'id': 'other-adult', 'role': 'adult'})['status'], 'error')
+        self.assertEqual(show({}, {})['card']['params'], {})
+        self.assertEqual(show({'project_id': project['id']}, {
+            'start_project:{}': {'status': 'success', 'project_id': project['id']}})['status'], 'success')
+
+    def test_router_passes_current_turn_reads_to_project_card(self):
+        from services import projects
+        project = projects.create({'title': 'Dinner search', 'goal': 'Find dinner',
+                                   'owner_member_id': self.member['id']}, self.member)['project']
+        args = {'card': 'projects', 'params': {'project_id': project['id']}, 'line': 'Here is dinner search.'}
+        for tools in ([{'name': 'get_project', 'arguments': {'project_id': project['id']}},
+                       {'name': 'show_card', 'arguments': args}], [{'name': 'show_card', 'arguments': args}]):
+            replies = [{'tool_calls': tools}, {'message': 'Which project do you mean?'}]
+            with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=replies):
+                reply = agent_router.process_agent_request('Show dinner search', acting_member=self.member)
+            self.assertEqual(bool(reply['card']), len(tools) == 2)
+
     def test_schema_and_family_toolset(self):
         tool = next(t for t in agent_tools_v2.get_available_tools() if t['name'] == 'show_card')
         schema = tool['parameters']

@@ -54,7 +54,7 @@ OPT_IN_SHOTS = (
     'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
     'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard', 'argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer',
 )
-OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinner')
+OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board')
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
@@ -121,6 +121,7 @@ SURFACE_LABELS['argyle-home-day'] = 'Your day in Argyle home'
 SURFACE_LABELS['argyle-home-chores'] = 'Chores in Argyle home'
 SURFACE_LABELS['argyle-home-drives'] = 'Drives in Argyle home'
 SURFACE_LABELS['argyle-home-dinner'] = 'Dinner in Argyle home'
+SURFACE_LABELS['argyle-home-project-board'] = 'Selected project board in Argyle home'
 SURFACE_LABELS['argyle_home_built'] = 'Built card in Argyle home'
 SURFACE_LABELS['argyle_home_offer'] = 'Reply card with offer in Argyle home'
 SURFACE_LABELS['argyle-phone-action'] = 'Directions from Argyle'
@@ -186,6 +187,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'argyle-home-day') ready = seen('#pwa-home .ah-card-host .ah-summary-day .pwa-agenda-row');
   if (shot === 'argyle-home-drives') ready = seen('#pwa-home .ah-card-host .ah-drive-row');
   if (shot === 'argyle-home-dinner') ready = seen('#pwa-home .ah-card-host .ah-meal-title');
+  if (shot === 'argyle-home-project-board') ready = seen('#pwa-home .ah-card-host [data-board-sheet][data-open="true"] [data-board-body]');
   if (shot === 'argyle-home-chores') ready = seen('#pwa-home .ah-card-host .ah-summary-chores');
   if (shot === 'argyle-phone-action') ready = seen('#pwa-home .pwa-phone-action');
   if (shot.startsWith('argyle-rich-')) ready = seen('#pwa-home .ah-card-host .ah-built-card');
@@ -1321,7 +1323,7 @@ def _capture_pages(served, data, token, out, shots):
                 setup_page(page)
                 goto_surface(page, 'my-day', 'app')
                 save(page, 'my-day')
-        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action', *RICH_PART_SHOTS) if name in shots]
+        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action', *RICH_PART_SHOTS) if name in shots]
         if home_shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,
@@ -1382,6 +1384,10 @@ def _capture_pages(served, data, token, out, shots):
                             ' {title: s.title, prompt: s.prompt, beatText: s.beat, offer: s.offer, messageId: s.message_id})',
                             data['argyle_home_offer'],
                         )
+                        _wait_surface(page, home_shot)
+                    elif home_shot == 'argyle-home-project-board':
+                        page.evaluate('(card) => PwaHome.showCard(card.card, card.params)',
+                                      data['argyle_project_card'])
                         _wait_surface(page, home_shot)
                     elif home_shot != 'argyle-home':
                         page.evaluate('(card) => PwaHome.showCard(card.card, card.params)',
@@ -2517,6 +2523,9 @@ def _run_worker(out, shots, now, guard):
         if 'argyle_home_built' in shots:
             from tools.demo_seed import seed_argyle_home_built
             data['argyle_home_built'] = seed_argyle_home_built(now.date())
+        if 'argyle-home-project-board' in shots:
+            from tools.demo_seed import seed_argyle_project_card
+            data['argyle_project_card'] = seed_argyle_project_card()
         if 'argyle_home_offer' in shots:
             from tools.demo_seed import seed_argyle_home_offer
             data['argyle_home_offer'] = seed_argyle_home_offer(now.date())

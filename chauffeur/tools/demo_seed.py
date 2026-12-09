@@ -2720,6 +2720,11 @@ def argyle_phone_action_demo(today=None):
 
 
 
+def seed_argyle_project_card():
+    """The named project/board card uses the existing invented board seed."""
+    return {'card': 'projects', 'params': seed_board()}
+
+
 def argyle_rich_parts_demo():
     """Invented viewer-resolved records; no services or household reads."""
     samples = {'argyle-rich-map': {'prompt': 'Moonkite team practice',

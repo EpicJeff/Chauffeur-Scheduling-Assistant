@@ -303,6 +303,9 @@ CRITICAL INSTRUCTIONS FOR TRIP PLANNING:
                       "could not do and that it is noted. Never say you cannot without that call. When a "
                       "person says your last answer was wrong, call report_gap(kind='wrong') and answer "
                       "again from the tools.\n")
+    system_prompt += ("NEVER CLAIM UNSTARTED WORK: never say a board, list of options or project is ready, "
+                      "on the board, started or coming unless a project or board tool succeeded this turn. "
+                      "Otherwise call it now, or say plainly what you will do and ask.\n")
     system_prompt += ("When a parent or adult corrects you (what a word means, which thing they meant, how to "
                       "answer) or says 'remember', call memory(action='remember') in the same turn, unasked, and "
                       "say what you remembered; a child's correction is answered, never stored.\n")
@@ -748,6 +751,7 @@ sending or claiming, and never pass from_member/member_name for them.
                      and not access.is_house(acting_member) else None)
     from services.app_voice import current as phone_voice
     escalation_allowed = not propose_only and source not in ('voice', 'house_editor') and phone_voice.get() is None
+    claim_check_fired = False
 
     def _run_loop(system_prompt, tier='interactive'):
         from services import access
@@ -772,8 +776,26 @@ sending or claiming, and never pass from_member/member_name for them.
         refused_tools = []
         house_design_summary = []
         agent_message = DEFAULT_AGENT_MESSAGE
-    
-        for iteration in range(max_iterations):
+        from services.claim_check import claims_work, did_work
+        claim_retry_pending = False
+
+        def _retry_claim():
+            nonlocal claim_check_fired, claim_retry_pending, agent_scratchpad, system_prompt
+            if propose_only or claim_check_fired or not claims_work(agent_message) or did_work(executed_results):
+                return False
+            claim_check_fired = True
+            claim_retry_pending = True
+            agent_scratchpad += f"\nAssistant Message: {agent_message}\n"
+            system_prompt += ("\nYour reply says work is done or under way, but no project or board tool ran. "
+                              "Do it now with the tools, or reword the reply to say what you will do and ask.")
+            logger.info('[claim-check] retrying unbacked work claim')
+            return True
+
+        iteration = 0
+        while iteration < max_iterations or claim_retry_pending:
+            claim_retry_round = claim_retry_pending
+            claim_retry_pending = False
+            iteration += 1
             current_system_prompt = system_prompt
             turn_prompt = user_prompt
             if agent_scratchpad:
@@ -806,7 +828,7 @@ sending or claiming, and never pass from_member/member_name for them.
                 err = str(llm_response["error"])
                 transient = llm_response.get("transient") or any(
                     code in err.lower() for code in ("429", "500", "502", "503", "504", "timed out", "timeout"))
-                logger.error(f"Agent LLM call failed (iteration {iteration + 1}): {err}")
+                logger.error(f"Agent LLM call failed (iteration {iteration}): {err}")
                 if transient:
                     agent_message = ("The AI service is overloaded right now, so I couldn't "
                                      "process your request. Please try again in a minute or two.")
@@ -814,7 +836,7 @@ sending or claiming, and never pass from_member/member_name for them.
                     agent_message = ("I ran into an error talking to the AI service and couldn't "
                                      "process your request. Please try again — if it keeps "
                                      "happening, check the server logs.")
-                if iteration > 0:
+                if iteration > 1:
                     agent_message = ("I completed part of your request, but the AI service "
                                      "failed before I could finish. " + agent_message)
                 return _finish({
@@ -855,12 +877,16 @@ sending or claiming, and never pass from_member/member_name for them.
                     for call in tool_calls):
                 agent_message = llm_response['message']
                 logger.info('[agent-timing] completed answer reused known tool results')
+                if _retry_claim():
+                    continue
                 break
         
             # If no tools were called, we are done
             if not tool_calls:
                 if llm_response.get("message"):
                     agent_message = llm_response["message"]
+                if _retry_claim():
+                    continue
                 break
             
             # We have tool calls, execute them and append to scratchpad
@@ -1735,8 +1761,9 @@ sending or claiming, and never pass from_member/member_name for them.
                           and (_is_admin_member(acting_member) if func_name == 'compose_card'
                                else _may_show_card(acting_member))):
                         from services.agent_tools_v2 import handle_show_card, handle_compose_card
-                        res = (handle_compose_card if func_name == 'compose_card' else handle_show_card)(
-                            args, actor=acting_member)
+                        res = (handle_compose_card(args, actor=acting_member) if func_name == 'compose_card'
+                               else handle_show_card(args, actor=acting_member,
+                                   executed_results=executed_results, focus_key=focus_key))
                         if res.get('status') == 'success':
                             card = res['card']
                             agent_message = res['message']
@@ -1800,13 +1827,18 @@ sending or claiming, and never pass from_member/member_name for them.
                     # including when an earlier round already set a message.
                     agent_message = res['message']
 
-            if round_all_terminal:
+            if round_all_terminal or claim_retry_round or iteration >= max_iterations:
                 # Every tool call this round was a completed action with its own
                 # spoken confirmation — the request is done. Query tools (e.g.
                 # get_calendar_events) keep looping so the model can use the data.
-                logger.info("[agent-timing] round contained only completed actions — skipping concluding LLM call")
+                if round_all_terminal:
+                    logger.info("[agent-timing] round contained only completed actions — skipping concluding LLM call")
+                if _retry_claim():
+                    continue
                 break
 
+        if not propose_only and claims_work(agent_message) and not did_work(executed_results):
+            logger.warning('[claim-check] reply still claims work without a successful project or board tool')
         logger.info(f"[agent-timing] process_agent_request total {_time.time() - request_start:.1f}s "
                     f"({llm_calls} LLM call(s))")
         if propose_only and card is None and refused_tools \

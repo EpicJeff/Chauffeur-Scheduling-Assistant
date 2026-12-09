@@ -54,6 +54,9 @@ def test_validate_defaults():
     assert app_cards.validate('chores') == ('chores', {'segment': 'mine'})
     assert app_cards.validate('chores', {'segment': 'CHECK'}) == ('chores', {'segment': 'check'})
     assert app_cards.validate('lists') == ('lists', {})
+    assert app_cards.validate('projects') == ('projects', {})
+    assert app_cards.validate('projects', {'project_id': 'p1', 'board_id': 'b1'}) == (
+        'projects', {'project_id': 'p1', 'board_id': 'b1'})
     assert app_cards.validate('lists', {'list_id': 'abc123'}) == ('lists', {'list_id': 'abc123'})
     assert app_cards.validate(' needs_you ', None) == ('needs_you', {})
     assert app_cards.validate('drive', {'event_id': 'ev_1:pickup'}) == ('drive', {'event_id': 'ev_1:pickup'})
@@ -71,6 +74,8 @@ def test_validate_refusals():
     refused('drive', {}, 'needs its event_id')
     refused('drive', {'event_id': 'ev_1', 'leg_id': '<script>'}, 'not a valid id')
     refused('lists', {'list_id': '<script>'}, 'not a valid id')
+    refused('projects', {'project_id': '<script>'}, 'not a valid id')
+    refused('projects', {'board_id': '<script>'}, 'not a valid id')
     refused('day', ['today'], 'must be an object')
 
 
