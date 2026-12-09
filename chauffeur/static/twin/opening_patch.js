@@ -220,6 +220,7 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
     generator.adopt(targetGroup(generator.group), model.pieceBounds, model.pickObjects);
     model.postGeometry.set(id, generator);
   }
+  if (patch.postGeometry?.screenRows) model.postGeometry.screenRows = patch.postGeometry.screenRows;
   if (model.pendingFireplaceModels) {
     for (const key of owners) {
       if (gableOnly?.has(key)) continue;

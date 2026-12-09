@@ -287,13 +287,14 @@ export function tuckedSections(sections, levels, authored = sections) {
         delta[2] -= EPS;
         let polygon = clip(face.polygon, delta);
         for (const line of [...insideEdges(upper.polygon), ...(outline ? insideEdges(outline) : [])]) polygon = clip(polygon, line);
-        if (polygon.length) cuts.push(polygon);
+        if (polygon.length) cuts.push({polygon, bounds: polygonBounds(polygon),
+          cover: dormerClip ? null : roofSource(other)});
       }
     });
     if (cuts.length) {
       if (result === sections) result = [...sections];
       result[i] = roofCopy(section);
-      registerCuts(result[i], section, cuts.map(polygon => ({polygon, bounds: polygonBounds(polygon)})));
+      registerCuts(result[i], section, cuts);
     }
   });
   return shareMitrePlan(sections, result);
@@ -628,7 +629,85 @@ export function roofSolids(sections, { cutters = sections, interior = () => [], 
   return roofMesh(sections, { ...options, join: candidates.size ? { candidates, interior, thickness, sameRoof } : null });
 }
 
-function solidPieces(face, section, pieces, faces, { interior, thickness, sameRoof }, removed) {
+/** Positive spans where an approach crosses a finite exterior bearing wall.
+ * Occupied cutters are triangulated cells: only their union's inside/open
+ * transition is a wall, never a shared diagonal or an opposite-side floor. */
+function wallApproachSpans(approach, footprint, a, b, line, occupied) {
+  const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (length <= EPS) return [];
+  const tx = (b[0] - a[0]) / length, ty = (b[1] - a[1]) / length;
+  const scale = Math.hypot(line[0], line[1]), nx = line[0] / scale, ny = line[1] / scale;
+  const along = p => (p[0] - a[0]) * tx + (p[1] - a[1]) * ty;
+  const crossings = polygon => polygon.flatMap((p, i) => {
+    const q = polygon[(i + 1) % polygon.length], dp = valueAt(line, ...p), dq = valueAt(line, ...q);
+    const hits = Math.abs(dp) / scale <= EPS ? [along(p)] : [];
+    if ((dp < 0) !== (dq < 0)) {
+      const t = dp / (dp - dq);
+      hits.push(along(p.map((v, k) => v + t * (q[k] - v))));
+    }
+    return hits;
+  });
+  const hits = crossings(approach);
+  if (!hits.length) return [];
+  const approachLo = Math.max(0, Math.min(...hits)), approachHi = Math.min(length, Math.max(...hits));
+  const probe = 1e-4;
+  if (approachHi - approachLo <= probe) return [];
+  const outer = crossings(footprint);
+  if (!outer.length) return [];
+  const lo = Math.max(0, Math.min(...outer)), hi = Math.min(length, Math.max(...outer));
+  if (hi - lo <= probe) return [];
+  const cuts = [lo, ...occupied.flatMap(crossings).filter(t => t > lo && t < hi), hi].sort((a,b) => a-b);
+  const spans = [];
+  for (let i = 1; i < cuts.length; i++) {
+    const start = cuts[i-1], end = cuts[i];
+    if (end - start <= probe) continue;
+    const mid = (start + end) / 2, x = a[0] + tx * mid, y = a[1] + ty * mid;
+    if (!occupied.some(poly => insidePolygon(poly, x + probe * nx, y + probe * ny))
+        || occupied.some(poly => insidePolygon(poly, x - probe * nx, y - probe * ny))) continue;
+    if (spans.length && start - spans.at(-1)[1] <= probe + EPS) spans.at(-1)[1] = end;
+    else spans.push([start, end]);
+  }
+  // Side overhangs share a continuous wall, but corner-only contact with the
+  // authored bearing rectangle must never turn an open edge into a wall.
+  return spans.filter(([start, end]) => Math.min(end, approachHi) - Math.max(start, approachLo) > probe).map(([start, end]) => [
+    [tx, ty, -tx * a[0] - ty * a[1] - start],
+    [-tx, -ty, tx * a[0] + ty * a[1] + end],
+  ]);
+}
+
+/** Face-independent exterior-wall strips, computed once per section pair. */
+function roofWallApproaches(section, cutterSection, occupied) {
+  const authored = roofSource(section), authoredLocal = {...authored, roof_frame: null};
+  const approach = rectangle(authored.rect).map(p => roofPoint(authored, p));
+  const footprint = rectangle(bounds(authoredLocal)).map(p => roofPoint(authored, p));
+  const bearing = rectangle(cutterSection.rect).map(p => roofPoint(cutterSection, p));
+  const bearingEdges = insideEdges(bearing), strips = [];
+  const keepWallStrip = i => {
+    const line = bearingEdges[i];
+    for (const span of wallApproachSpans(approach, footprint, bearing[i], bearing[(i+1)%bearing.length], line, occupied))
+      strips.push([opposite(line), ...span]);
+  };
+  if (section.kind === 'shed') {
+    // A shed must project outward from its high edge across the bearing wall.
+    const highAxis = section.low_side[0] === 'x' ? 0 : 1;
+    const high = [(authored.rect[0] + authored.rect[2]) / 2, (authored.rect[1] + authored.rect[3]) / 2];
+    const low = [...high], lowEnd = section.low_side[1] === '0' ? 0 : 2;
+    high[highAxis] = authored.rect[highAxis + 2 - lowEnd];
+    low[highAxis] = authored.rect[highAxis + lowEnd];
+    const highPoint = roofPoint(authored, high), lowPoint = roofPoint(authored, low);
+    if (insidePolygon(bearing, ...highPoint))
+      for (const [i, line] of bearingEdges.entries())
+        if (valueAt(line, ...lowPoint) < -EPS && valueAt(line, ...highPoint) >= -EPS) keepWallStrip(i);
+  } else {
+    for (const [i, line] of bearingEdges.entries()) {
+      const distances = approach.map(p => valueAt(line, ...p));
+      if (distances.some(d => d < -EPS) && distances.some(d => d >= -EPS)) keepWallStrip(i);
+    }
+  }
+  return {approach, strips};
+}
+
+function solidPieces(face, section, pieces, faces, { interior, thickness, sameRoof, wallApproaches }, removed) {
   const rect = polygonBounds(face.polygon);
   for (const other of faces) {
     const cutterSection = other.owner;
@@ -648,6 +727,33 @@ function solidPieces(face, section, pieces, faces, { interior, thickness, sameRo
       pieces = pieces.flatMap(piece => subtract(piece, below, removed));
       if (!pieces.length) break;
       continue;
+    }
+    if (tuckCuts.get(section)?.rows.some(row => row.cover === roofSource(cutterSection))) {
+      // A same-storey cover stops the whole lower shell, including the end
+      // overhang bands missed by the authored tuck. A carried gable closes at
+      // its wall, so keep the approaching roof beneath that rake until then.
+      let stops = [below];
+      const {approach, strips} = wallApproaches(section, cutterSection);
+      for (const edges of strips) {
+        // Exempt only the outside strip along an actual finite wall span.
+        let strip = below;
+        for (const edge of edges) strip = clip(strip, edge);
+        if (strip.length) stops = stops.flatMap(stop => subtract(stop, strip));
+      }
+      const axis = cutterSection.ridge === 'y' ? 1 : 0;
+      const localApproach = approach.map(p => roofPoint(cutterSection, p, true));
+      for (const end of [0, 1]) if (['gable', 'clip'].includes(endKind(cutterSection, `${'xy'[axis]}${end}`))) {
+        const line = [0, 0, 0], sign = end ? -1 : 1;
+        const wallLine = cutterSection.rect[axis + end * 2];
+        if (!localApproach.some(p => sign * (p[axis] - wallLine) < -EPS)) continue;
+        line[axis] = sign; line[2] = -sign * wallLine;
+        if (cutterSection.roof_frame) {
+          const rotated = rotatePlane(cutterSection, line);
+          stops = stops.map(stop => clip(stop, rotated)).filter(p => p.length);
+        } else stops = stops.map(stop => clip(stop, line)).filter(p => p.length);
+      }
+      for (const stop of stops) pieces = pieces.flatMap(piece => subtract(piece, stop, removed));
+      if (!pieces.length) break;
     }
     const depth = isSupported(cutterSection) ? cutterSection.thickness_ft ?? thickness : thickness;
     const slabLine = [-delta[0], -delta[1], depth - delta[2]];
@@ -1095,12 +1201,19 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
   const faces = sections.flatMap((s,i) => cutFaces(s,i,mitreRemoved[i]));
   if (join) {
     const bySection = new Map(sections.map((s, i) => [s, faces.filter(f => f.section === i)]));
-    const interiors = new Map();
+    const interiors = new Map(), wallApproachPairs = new Map();
     const interior = join.interior;
     join = {...join, interior: section => {
       if (!interiors.has(section)) interiors.set(section, interior(section));
       return interiors.get(section);
     }};
+    join.wallApproaches = (section, cutterSection) => {
+      if (!wallApproachPairs.has(section)) wallApproachPairs.set(section, new Map());
+      const pairs = wallApproachPairs.get(section);
+      if (!pairs.has(cutterSection)) pairs.set(cutterSection,
+        roofWallApproaches(section, cutterSection, join.interior(cutterSection)));
+      return pairs.get(cutterSection);
+    };
     for (const [section, candidates] of join.candidates) solidFaces.set(section, candidates.flatMap(other => {
       if (!bySection.has(other)) bySection.set(other, cutFaces(other, 0));
       return bySection.get(other).map(face => ({...face, owner: other}));

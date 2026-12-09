@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1076 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1077 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1077 (2026-12-09, browser-checked in Chromium on invented houses and on the owner export, NOT device-verified; one rebake for every house): porch framing lines up and covered roofs stop at their cover. A porch beam sits on its posts, a closed gable end is flush with the beam face, the overhang is boxed back to that face, beams butt-join at corner posts, and a lower roof that runs on under a patio or porch roof stops where the cover starts.**
+
+Design `docs/design/roof-gaps-and-dormers.md` (piece 2 of 2: rules 3 and 4); plan `docs/design/roof-gaps-and-dormers-plan.md` Tasks 3-4.
+
+- **Covered roof stop** (`twin_roof.js`). A roof section fully under another roof's cover loses its skin, soffit, fascia and gutter there (`solidPieces` cover stop); sheds keep their mounting strip and walled edges keep the strip up to the exterior wall they meet (occupied inside, open outside), so no slot opens at the wall.
+- **Beams on the post line** (`porch_beams.js`, `twin_generator.js`). Each framed porch edge centres its beam on the authored post row; a slightly skewed row keeps its slope when the posts spread at least 4 ft along the edge, clamped to 0.1 ft drift. Edges without posts fall back to the polygon edge. Perpendicular beams butt-join over the corner post (pairing only at the polygon edge's own endpoints), and beams and boxed soffits stop at porch fireplace bodies.
+- **Closed ends and soffits.** A closed gable or shed end fill is flush with the beam's outer face; eaves and rakes that are closed or carry an apron are boxed from that face out to the fascia. Fascia and gutters stay on the roof line; generated downspout necks are pulled inside open fascia corners (the whole approach moves, the kick-out stays square). Authored values never move.
+- **Edits.** Post moves and scoped wall/roof patches recompute the framing rows (`postGeometry.screenRows`, adopted by `installOpeningPatch`), so a beam follows its post without a cold rebuild.
+- **Cost (owner export, high tier, settled):** draws 429 = 429, programs 193 = 193, beauty triangles -2,240 (-0.2%); no new materials, samplers or passes.
+- **Rebake.** Bake generator version `porch-framing-1`.
+- **Tests:** `test_twin_roof_covered_js.py`, `test_twin_porch_framing_js.py` (owner rows when `TWIN_OWNER_EXPORT` is set; 12 negative controls), `test_twin_porch_beams_js.py`, `test_twin_porch_patch_js.py`, `test_twin_porch_foundation_js.py`, `test_twin_porch_fireplace_geometry_js.py`, `test_twin_porch_sides_geometry_js.py`, `test_twin_gable_ends_js.py`, `test_twin_gutters_js.py`, `test_twin_gutter_geometry_js.py` (household snapshot 69368), `test_twin_roof_seams_js.py`, `test_twin_edit_parity_js.py` (175). Known: a generated downspout's along-eave offset can still sit in its wall elbow (up to about 0.13 ft).
 
 **v2.499.1076 (2026-12-09, NOT device-verified; one rebake per house with a porch fireplace or an enclosed porch foundation): porch fireplaces. An open porch side takes a full-height fireplace, inset into the porch or bumped out past the edge, with a fire that follows a linked switch or a Fire on toggle; an enclosed porch's skirt now runs between full-size posts.**
 

@@ -606,7 +606,9 @@ const D = PORCH_SIDES.frameDepthFt;
 }
 """
 
-OPEN_BASELINE = 'ca0a12d5939fca4c77ffd29b1688cf978a88e9fda28c5c48b6fa4edff14ca997'
+# Rule 4 moves the open porch's beams to its inset posts and butt-joins them.
+# Side meshes and the open/screened draw delta retain their separate assertions.
+OPEN_BASELINE = 'fadeaca455e7bb746185c3500f6672156ba2c2f5ffa3ab9e4063186c7a684f00'
 
 if __name__ == '__main__':
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
