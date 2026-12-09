@@ -1357,6 +1357,16 @@ assert.equal(host.querySelector('[role=status]'),null);
 assert.equal(w.currentView,'myday','prepare uses the normal My Day view');
 assert.equal(w.activeDateIndex,1,'loaded day card preserves Plan selection'); undo();
 """,
+    'member_day_card_outside_plan_window_reads_member_day': CARD_DAY_READER_SETUP + r"""
+w.setView=view=>{w.currentView=view;};
+let empty=0;host.addEventListener('pwa-card-empty',()=>empty++);
+const undo=w.PwaCards.summary('day',host,{date:'2026-12-30'});
+assert.equal(typeof undo,'function'); await settle(); await settle();
+assert(fetchedUrls.includes('ingress/api/members/avery/day?date=2026-12-30'),fetchedUrls);
+assert(!fetchedUrls.some(u=>String(u).includes('api/schedule')),'member day must not page Plan');
+assert.equal(empty,0,'member-day card must not fall back');
+assert(host.textContent.includes('Requested date appointment'),host.textContent); undo();
+""",
     'dated_day_navigation_and_detached_host_cancel_read': CARD_DAY_READER_SETUP + r"""
 for (const leave of ['view','host']) {
   let finish;
@@ -1416,12 +1426,14 @@ undo=w.PwaCards.summary('plan_day',host,{date:'2027-02-06'});
 assert.equal(typeof undo,'function');await settle();await settle();
 assert.equal(empty,1,'outside horizon must request fallback');assert.equal(reads,3,'60 days out must fetch zero pages');
 assert.equal(w.currentDates[w.activeDateIndex],'2026-12-08');undo();
+w.selectedDriverId='driver'; // A driver's brief draws from Plan's pane, so it needs the date loaded.
 for (const kind of ['summary','mount']) {
   undo=w.PwaCards[kind]('day',host,{date:'2027-02-06'});
   assert.equal(typeof undo,'function');await settle();
   assert.equal(reads,3,'far day card must not fetch');undo();
 }
-assert.equal(empty,3,'both day presentations fall back outside the horizon');
+w.selectedDriverId=null;
+assert.equal(empty,3,'both pane-backed day presentations fall back outside the horizon');
 """,
     'card_pager_horizon_and_overlapping_extensions': r"""
 w.selectedDriverId=null;w.isKeepingUpAdult=()=>false;w.currentView='messages';

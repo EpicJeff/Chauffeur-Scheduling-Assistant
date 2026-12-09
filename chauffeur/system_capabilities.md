@@ -1,6 +1,24 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1085 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1086 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1086 (2026-12-09, offline tests only; not yet checked against the live app): Built answer cards. Parents and adults asking Argyle about the weather, the week's dinners, places nearby or the household now get a card built from the answer, and the day and drives cards draw on Argyle home instead of falling back to a bare title.**
+
+Design `docs/design/argyle-answers-with-cards.md` (piece 4 of 4: "Answers the app has no card for"); plan `docs/design/argyle-answers-with-cards-plan.md` Task 9. Nothing a person could do before was removed.
+
+- **Built cards.** When no record card or app card attaches, `attached_cards.BUILT_READS` builds a card from one successful read, for parents and adults only (helpers, guests, children and panels get none). Each card goes through `built_cards.message_card`, the same storage path as a composed card.
+  - `get_weather`: today's condition in words (shared `agent_tools_v2.weather_condition_words`), high and low with a degree sign, and the chance of rain. Missing measurements are left out; `0°` and `0%` are kept. The tool has no current temperature, so the card shows none.
+  - `get_week_dinners`: one row per planned night, labelled with a fixed English weekday and date ("Thu 10 Dec"), short dish names. The card is titled "This week's dinners"; when there are more planned nights than the card's row limit, it is titled "Next <n> dinners" with the number of rows shown.
+  - `search_places`: up to five places with name and distance in miles or feet; a missing, zero or invalid distance shows no distance.
+  - `get_household_status`: each status with its member ("Quiet (Member)") and its need or note. `get_household_status` now also returns `statuses` (name, member_name, emoji, need_label, note), the same rows its text answer reads.
+- **Refusals.** No built card when another tool ran, the read failed or came back empty, or the arguments are invalid. A builder error is logged at WARNING with the tool name only; ordinary refusals log at DEBUG. A card the model composed itself still wins.
+- **Day and drives cards on Argyle home.** Parents and adults get their day card even when the My Day tab is hidden (`personalDayAllowed`); children are still refused and the tab stays hidden. A `plan_day` card for a date Plan has not loaded pages it in (`pwaBriefEnsureDate`, `fetchMoreDays(direction, {forCard})`) without a selected driver and without moving Plan's selected day or start date.
+  - Card paging only reaches yesterday through 14 days from today. Past that, no schedule is fetched and the card shows its "Open in the app" fallback. A member's own day card that does not draw from Plan's pane reads that member's day directly at any date.
+  - Card paging runs one page at a time. A card read stops if the person leaves the view or the card closes, and never moves a day out of Plan while Plan is showing. My Day is repainted after a card pages in new days, and a day card puts Plan's selected day back.
+- **Place card drive time.** A drive of an hour or more reads in hours ("43 hr 43 min drive", "1 hr drive"); shorter drives are unchanged.
+- **Drive digest.** A blank `member_name` is ignored (the read is the unfiltered digest); covered in `tests/test_family_digest.py`.
+- **Live check runner.** `tools/argyle_live.py` waits up to 15 s for a card to finish loading before it settles and takes the picture (a warning "card still loading" otherwise), and fails a card that fell back to "Open in the app". The restaurant-board ask accepts `start_project` too. Weather, week dinners, household and pizza places expect built-card parts.
+- Tests: `tests/test_attached_card.py`, `tests/test_built_cards.py`, `tests/test_show_card_tool.py`, `tests/test_argyle_live.py`, `tests/test_pwa_cards_mount.py`, `tests/test_pwa_week_card.py`, `tests/test_pwa_built_card.py` (drive-duration block), `tests/test_family_digest.py`.
 
 **v2.499.1085 (2026-12-09, offline tests only; not yet checked against the live app): Argyle answers with app cards. When Argyle answers a phone question from one read (your day or week, drives, chores, tonight's dinner, a shopping list, what needs you), the reply now carries the app's own card for it, not just a sentence.**
 

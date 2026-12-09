@@ -515,13 +515,15 @@ async function pwaBriefSelectDate(dateStr, {forCard = false, cardHost = null, pl
     const scrollTop = document.getElementById('days-container')?.scrollTop;
     const current = () => owner === selectedMemberId
         && (!forCard || (currentView === startView && (!cardHost || cardHost.isConnected)));
+    // Only a brief drawn from Plan's pane needs the date loaded; a member-day brief reads its own day.
+    const needsPane = forCard && (!!selectedDriverId || isKeepingUpAdult());
     try {
-        if (forCard && !currentDates.includes(dateStr) && !pwaBriefCardDateAllowed(dateStr)) return false;
+        if (needsPane && !currentDates.includes(dateStr) && !pwaBriefCardDateAllowed(dateStr)) return false;
         mydayOffset = Math.round((new Date(dateStr + 'T12:00:00') - new Date(todayStr() + 'T12:00:00')) / 86400000);
         if (!currentDates.includes(dateStr) && currentDates.length)
             await pwaBriefEnsureDate(dateStr, {forCard, cardHost, isCurrent:current});
         if (!current()) return;
-        if (forCard && currentDates.length && !currentDates.includes(dateStr)) return false;
+        if (needsPane && currentDates.length && !currentDates.includes(dateStr)) return false;
         const index = currentDates.indexOf(dateStr);
         if (index >= 0 && !forCard) return pwaSelectDay(index);
         updateMyDayLabel();
