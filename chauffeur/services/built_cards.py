@@ -30,7 +30,7 @@ Rich parts (docs/design/argyle-cards-fit.md) name a real record; the model
 never writes their look. The server fills `data` from the record for the
 viewer (`resolve_rich`), and the phone draws it with one fixed design:
   event   {'id', 'leg_id'?}        title, time, place, who
-  place   {'event_id', 'leg_id'?}  place name, address, route map, drive time, leave by
+  place   {'event_id', 'leg_id'?} or {'place_id'}  place, address, map, drive time, leave by
   dish    {'id'}                   photo, name, hands-on time, sides, recipe
   person  {'id'}                   a family member: name, avatar
   board   {'id'}                   title, cover, top picks
@@ -130,8 +130,9 @@ REF_KINDS = ('chore', 'task', 'list_item')
 IMAGE_SOURCES = ('avatar', 'moment', 'board')
 PART_TYPES = ('facts', 'list', 'number', 'times', 'people', 'image', 'note',
               'event', 'place', 'dish', 'person', 'board')
-# Rich part -> (its id field, optional fields). See the module docstring.
-RICH_PARTS = {'event': ('id', ('leg_id',)), 'place': ('event_id', ('leg_id',)),
+# Rich part -> (its id field, optional fields). Place's alternative id is
+# checked separately in _part. See the module docstring.
+RICH_PARTS = {'event': ('id', ('leg_id',)), 'place': ('event_id', ('leg_id', 'place_id')),
               'dish': ('id', ()), 'person': ('id', ()), 'board': ('id', ())}
 
 # Rich part -> resolver(part, viewer) -> data dict or None. Filled in by the
@@ -145,7 +146,7 @@ LIMITS = {'label': 40, 'title': 80, 'line': 160, 'value': 80, 'text': 160,
           'summary': 200}
 MISSING = '—'
 
-_ID = re.compile(r'^[A-Za-z0-9_.:\-]{1,120}$')
+_ID = re.compile(r'^[A-Za-z0-9_.:@\-]{1,400}$')
 _FIELD = re.compile(r'^[A-Za-z0-9_]{1,40}$')
 _PATH = re.compile(r'^(\d):([A-Za-z0-9_]{1,40}(?:\.[A-Za-z0-9_]{1,40}){0,5})$')
 _MARKUP = re.compile(r'<\s*[A-Za-z/!?]|https?:|www\.|javascript:|data:', re.I)
@@ -320,6 +321,11 @@ def _part(raw, ctx):
         return {'type': 'people', 'members': members}
     if kind in RICH_PARTS:
         key, optional = RICH_PARTS[kind]
+        if kind == 'place':
+            if ('event_id' in raw) == ('place_id' in raw):
+                raise ValueError('A place part needs exactly one of event_id or place_id.')
+            if 'place_id' in raw:
+                key, optional = 'place_id', ()
         _only(raw, ('type', key) + optional, f'a {kind} part')
         what = f"a {kind} part's {key}"
         part = {'type': kind, key: _member(raw.get(key), ctx, what) if kind == 'person'

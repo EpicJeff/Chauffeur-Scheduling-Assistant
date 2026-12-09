@@ -83,7 +83,7 @@ function pwaBuiltCardEl(card, opts) {
         ? !!options.use24h
         : (typeof use24h !== 'undefined' && !!use24h);
     const fetchFn = options.fetch || (typeof fetch === 'function' ? fetch : null);
-    const safeIdRe = /^[A-Za-z0-9_.:\-]{1,120}$/;
+    const safeIdRe = /^[A-Za-z0-9_.:@\-]{1,400}$/;
     const boardIdRe = /^([0-9a-f]+):([0-9a-f]+):(lk_[0-9a-f]{10})$/;
 
     function el(tag, cls, text) {

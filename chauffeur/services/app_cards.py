@@ -20,7 +20,7 @@ Parameter types:
         next such day, today counting, resolved here to YYYY-MM-DD.
         Defaults to 'today'.
   enum  one of `values`; defaults to the first.
-  id    a short opaque id (letters, digits, '_', '-', ':', '.'), at most 120
+  id    an opaque id (letters, digits, '_', '-', ':', '.', '@'), at most 400
         characters; optional unless `required`.
   through  optional last day of a range starting at the card's `date`
         (docs/design/argyle-week-and-voice.md): today, tomorrow, a weekday
@@ -52,7 +52,7 @@ CATALOG = {
 CARD_IDS = list(CATALOG)
 
 _DATE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
-_ID = re.compile(r'^[A-Za-z0-9_.:\-]{1,120}$')
+_ID = re.compile(r'^[A-Za-z0-9_.:@\-]{1,400}$')
 WEEKDAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')
 MAX_RANGE_DAYS = 14
 

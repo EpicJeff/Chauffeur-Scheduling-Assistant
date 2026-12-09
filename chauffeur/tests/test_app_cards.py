@@ -64,6 +64,17 @@ def test_validate_defaults():
         'drive', {'event_id': 'ev_1', 'leg_id': 'leg_2'})
 
 
+def test_drive_calendar_ids():
+    event_id = ('0123456789abcdef' * 4
+                + '@group.calendar.google.com::abcdefghij0123456789klmnop_20261209T220000Z')
+    params = {'event_id': event_id, 'leg_id': f'route_{event_id}_{event_id}_1'}
+    assert app_cards.message_card('drive', params)['params'] == params
+    assert app_cards.validate('drive', {'event_id': 'e' * 400})[1]['event_id'] == 'e' * 400
+    for bad in ('bad/id', 'bad id', 'bad?id', '<bad>', 'bad#id', 'bad&id', 'bad=id', 'e' * 401):
+        refused('drive', {'event_id': bad}, 'not a valid id')
+        refused('drive', {'event_id': event_id, 'leg_id': bad}, 'not a valid id')
+
+
 def test_validate_refusals():
     refused('weather', {}, 'There is no weather card')
     refused('', {}, 'There is no unnamed card')

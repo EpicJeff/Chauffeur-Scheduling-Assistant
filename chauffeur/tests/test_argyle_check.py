@@ -204,6 +204,24 @@ class CheckTests(unittest.TestCase):
         out = self.ask([{'tool_calls': [{'name': 'show_card', 'arguments': args}]}])
         self.assertEqual(out['reply']['card'], expected['card'])
 
+    def test_free_place_survives_check_for_later_map_get(self):
+        from services import argyle_check, argyle_places, maps, route_maps
+        before = self.snapshot()
+        with patch.object(tools, 'get_travel_time', return_value={'status': 'success', 'travel_mins': 12}):
+            out = self.ask([{'tool_calls': [{'name': 'open_on_phone', 'arguments': {
+                'kind': 'route', 'target': '42 Example Road'}}]}])
+        part = out['reply']['card']['parts'][0]
+        self.assertIn('place_id', part)
+        self.assertEqual(part['data']['directions'], out['reply']['device_action'])
+        self.assertIsNone(argyle_check.active.get())
+        self.assertEqual(argyle_places.lookup(part['place_id'], self.actor), '42 Example Road')
+        self.assertEqual(self.snapshot(), before)
+        with patch.object(maps, 'get_home_location', return_value='Test home'), \
+                patch.object(route_maps, 'image', return_value=b'png') as image:
+            response = self.client.get('/' + part['data']['map_url'], headers={'x-member-token': self.token})
+        self.assertEqual(response.status_code, 200, response.text)
+        image.assert_called_once_with('place:' + part['place_id'], None, 'Test home', '42 Example Road')
+
     def test_model_failure_uses_dm_fallback_and_context_resets(self):
         out = self.ask([{'error': 'offline', 'transient': True}])
         self.assertIn('overloaded', out['reply']['body'])

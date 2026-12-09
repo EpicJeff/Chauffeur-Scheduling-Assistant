@@ -1,5 +1,6 @@
 from services import access, app_cards, built_cards, rich_parts
 import json
+import logging
 import uuid
 import datetime
 import time
@@ -9,6 +10,8 @@ from pydantic import BaseModel, Field
 from services import access
 from contextvars import ContextVar
 from contextlib import contextmanager
+
+_log = logging.getLogger(__name__)
 
 _mission_context = ContextVar('tool_mission', default=None)
 _calendar_viewer = ContextVar('tool_calendar_viewer', default=access.HOUSE)
@@ -10301,7 +10304,6 @@ def _attach_card_offer(card, args, actor):
 
 
 def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
-    import re
     from services import phone_actions
     from services.agent_router import _is_admin_member
     args = args if isinstance(args, dict) else {}
@@ -10313,16 +10315,10 @@ def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
     result = {'status': 'success', 'message': action['label'] + ' is ready.', 'device_action': action}
     if args.get('kind') == 'route' and _is_admin_member(actor):
         # Use the same matching and occurrence ordering as the phone handoff.
-        from services import scope
-        viewer = schedule_viewer if schedule_viewer is not None else actor
-        schedule = scope.redact_schedule_blob(access.cached_schedule(viewer), viewer)
+        from services import argyle_places
         target = str(args.get('target') or '').strip()
-        events = schedule.get('events') or []
-        event = next((e for e in events if str(e.get('id')) == target), None)
-        if event is None and not (re.match(r'\s*\d', target) or ',' in target):
-            matches = [e for e in events if phone_actions._title_matches(e, target.casefold()) and e.get('location')]
-            if len({e['location'].strip() for e in matches}) == 1:
-                event = min(matches, key=lambda e: phone_actions._event_order(e, time.time()))
+        events = phone_actions.route_events(actor, schedule_viewer)
+        event = phone_actions.match_event(target, events)
         if event is not None:
             try:
                 start = datetime.datetime.fromisoformat(event['start'].replace('Z', '+00:00'))
@@ -10340,8 +10336,25 @@ def handle_open_on_phone(args: dict, actor=None, schedule_viewer=None) -> dict:
                 card = built_cards.resolve_rich(card, actor)
                 if card['parts'][0].get('data') is not None:
                     result['card'] = card
-            except (ValueError, KeyError, TypeError):
-                pass
+                else:
+                    _log.warning('Phone event place card refused: record unavailable (id_length=%d)',
+                                 len(str(event.get('id') or '')))
+            except (ValueError, KeyError, TypeError) as exc:
+                _log.warning('Phone event place card refused: %s (id_length=%d)',
+                             type(exc).__name__, len(str(event.get('id') or '')))
+        else:
+            try:
+                place_id = argyle_places.register(target, actor['id'])
+                card = built_cards.message_card({
+                    'header': {'title': rich_parts.text(target)[:built_cards.LIMITS['title']]},
+                    'parts': [{'type': 'place', 'place_id': place_id}]})
+                card = built_cards.resolve_rich(card, actor)
+                if card['parts'][0].get('data') is not None:
+                    result['card'] = card
+                else:
+                    _log.warning('Phone place card refused: record unavailable')
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                _log.warning('Phone place card refused: %s', type(exc).__name__)
     return result
 
 

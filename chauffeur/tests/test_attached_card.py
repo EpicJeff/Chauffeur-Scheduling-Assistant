@@ -4,6 +4,9 @@ from unittest.mock import patch
 from harness import check  # noqa: F401
 from services import agent_router as router, agent_tools_v2 as tools, storage
 
+LONG_EVENT_ID = ('0123456789abcdef' * 4
+                 + '@group.calendar.google.com::abcdefghij0123456789klmnop_20261209T220000Z')
+
 
 class AttachedCardTests(unittest.TestCase):
     def setUp(self):
@@ -26,6 +29,53 @@ class AttachedCardTests(unittest.TestCase):
                 patch.object(router, handler, return_value=result, create=True):
             return router.process_agent_request('Tell me about this.', source=source,
                 acting_member=actor or self.actor, at_panel=at_panel)
+
+    def test_long_calendar_id_attaches_for_title_route_and_single_read(self):
+        from services import attached_cards
+        self.event['id'] = LONG_EVENT_ID
+        route = tools.handle_open_on_phone({'kind': 'route', 'target': 'Swimming'}, actor=self.actor)
+        self.assertEqual(route['card']['parts'][0]['event_id'], LONG_EVENT_ID)
+        self.assertEqual(route['card']['parts'][0]['data']['title'], 'Swimming')
+        card = attached_cards.from_results(
+            {'get_calendar_events:{}': {'status': 'success', 'events': [self.event]}}, self.actor)
+        self.assertEqual(card['parts'][0]['id'], LONG_EVENT_ID)
+        self.assertEqual(card['parts'][0]['data']['title'], 'Swimming')
+
+    def test_card_refusals_warn_without_record_or_exception_data(self):
+        from services import attached_cards, built_cards
+        self.event['id'] = LONG_EVENT_ID
+        secret = 'Swimming Pool ' + LONG_EVENT_ID
+        with patch.object(built_cards, 'message_card', side_effect=ValueError(secret)):
+            with self.assertLogs(tools.__name__, level='WARNING') as logs:
+                route = tools.handle_open_on_phone({'kind': 'route', 'target': 'Swimming'}, actor=self.actor)
+            self.assertNotIn('card', route)
+            self.assertIn('ValueError', ' '.join(logs.output))
+            self.assertIn(str(len(LONG_EVENT_ID)), ' '.join(logs.output))
+            with self.assertLogs(attached_cards.__name__, level='WARNING') as attached_logs:
+                self.assertIsNone(attached_cards.from_results(
+                    {'get_calendar_events:{}': {'status': 'success', 'events': [self.event]}}, self.actor))
+            with self.assertLogs(tools.__name__, level='WARNING') as place_logs:
+                place = tools.handle_open_on_phone({'kind': 'route', 'target': 'Invented Plaza'}, actor=self.actor)
+            self.assertNotIn('card', place)
+        for output in (logs.output, attached_logs.output, place_logs.output):
+            text = ' '.join(output)
+            self.assertIn('ValueError', text)
+            for private in ('Swimming', 'Pool', LONG_EVENT_ID, 'Invented Plaza'):
+                self.assertNotIn(private, text)
+
+    def test_unresolved_cards_warn_without_record_data(self):
+        from services import attached_cards, built_cards
+        with patch.object(built_cards, 'resolve_rich', side_effect=lambda card, viewer: {
+                **card, 'parts': [{**card['parts'][0], 'data': None}]}):
+            with self.assertLogs(tools.__name__, level='WARNING') as logs:
+                self.assertNotIn('card', tools.handle_open_on_phone(
+                    {'kind': 'route', 'target': 'Swimming'}, actor=self.actor))
+            with self.assertLogs(attached_cards.__name__, level='WARNING') as attached_logs:
+                self.assertIsNone(attached_cards.from_results(
+                    {'get_calendar_events:{}': {'events': [self.event]}}, self.actor))
+        for output in (logs.output, attached_logs.output):
+            self.assertIn('unavailable', ' '.join(output))
+            self.assertNotIn('Swimming', ' '.join(output))
 
     def test_single_event_attaches_multiple_or_none_do_not(self):
         for name in ('get_calendar_events', 'get_drive_digest'):
@@ -193,17 +243,54 @@ class AttachedCardTests(unittest.TestCase):
             main._run_argyle_mention(channel, self.actor, 'When is swimming?')
         self.assertEqual(post.call_args.kwargs['card']['parts'][0]['data']['title'], 'Swimming')
 
-    def test_route_has_resolved_card_free_text_does_not(self):
+    def test_route_has_resolved_event_or_free_text_place_card(self):
         result = tools.handle_open_on_phone({'kind': 'route', 'target': 'event-one'}, actor=self.actor)
         self.assertEqual(result['card']['parts'][0]['type'], 'place')
         self.assertEqual(result['card']['parts'][0]['data']['address'], 'Pool')
         self.assertEqual(result['card']['header']['line'], 'Thursday 5:00 PM')
-        self.assertNotIn('card', tools.handle_open_on_phone({'kind': 'route', 'target': '10 Main Street'}, actor=self.actor))
-        replies = [{'tool_calls': [{'name': 'open_on_phone', 'arguments': {'kind': 'route', 'target': 'event-one'}}]}]
+        with patch.object(tools, 'get_travel_time', return_value={'status': 'success', 'travel_mins': 12}):
+            result = tools.handle_open_on_phone({'kind': 'route', 'target': ' 10 Main Street '}, actor=self.actor)
+        part = result['card']['parts'][0]
+        self.assertIn('place_id', part)
+        self.assertEqual(result['card']['header'], {'title': '10 Main Street'})
+        self.assertEqual(part['data']['directions'], result['device_action'])
+        self.assertEqual(part['data']['drive_mins'], 12)
+        self.event['id'] = LONG_EVENT_ID
+        self.event['location'] = '12 Oak St, Springfield'
+        result = tools.handle_open_on_phone({'kind': 'route', 'target': '12 Oak St'}, actor=self.actor)
+        self.assertEqual(result['card']['parts'][0]['event_id'], LONG_EVENT_ID)
+        self.assertEqual(result['card']['parts'][0]['data']['directions'], result['device_action'])
+        self.assertNotIn('card', tools.handle_open_on_phone({'kind': 'route', 'target': ''}, actor=self.actor))
+        self.assertNotIn('card', tools.handle_open_on_phone({'kind': 'route', 'target': '10 Main Street'},
+                                                         actor={'id': 'kid', 'role': 'child'}))
+        replies = [{'tool_calls': [{'name': 'open_on_phone', 'arguments': {'kind': 'route', 'target': LONG_EVENT_ID}}]}]
         with patch.object(router, 'call_gemma_with_fallback', side_effect=replies):
             answer = router.process_agent_request('Directions please.', source='family', acting_member=self.actor)
         self.assertEqual(answer['card']['parts'][0]['data']['title'], 'Swimming')
         self.assertEqual(answer['device_action']['kind'], 'route')
+
+    def test_vague_event_location_keeps_full_address_on_button_and_card(self):
+        from services import phone_actions
+        target = 'Starbucks, 100 Main St, Springfield'
+        self.event['location'] = 'Starbucks'
+        with patch.object(tools, 'get_travel_time', return_value={'status': 'error'}):
+            result = tools.handle_open_on_phone({'kind': 'route', 'target': target}, actor=self.actor)
+        part = result['card']['parts'][0]
+        self.assertIn('place_id', part)
+        self.assertEqual(part['data']['address'], target)
+        self.assertEqual(part['data']['directions'], result['device_action'])
+        self.assertEqual(result['device_action']['url'], phone_actions.route_url(target, 'google'))
+
+    def test_house_event_scope_exemption_matches_button_and_card(self):
+        from services import access, scope
+        # HOUSE remains allowed even if its configured reach ever becomes NONE.
+        real_reach = scope.reach
+        with patch.object(scope, 'reach', side_effect=lambda viewer, *a, **kw:
+                          scope.NONE if access.is_house(viewer) else real_reach(viewer, *a, **kw)):
+            result = tools.handle_open_on_phone({'kind': 'route', 'target': 'Swimming'},
+                                                actor=self.actor, schedule_viewer=access.HOUSE)
+        self.assertEqual(result['card']['parts'][0]['event_id'], self.event['id'])
+        self.assertEqual(result['card']['parts'][0]['data']['directions'], result['device_action'])
 
 
 if __name__ == '__main__':

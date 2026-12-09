@@ -869,7 +869,8 @@ def send_push(d_id, subs, title, body, leg_id, location=None, actions=None):
     if actions is None:
         actions = [{"action": "complete", "title": "Mark Completed"}]
         if location:
-            navigate_url = f"/app?navigate_dest={urllib.parse.quote(location)}&navigate_title={urllib.parse.quote(title)}&navigate_leg={leg_id}"
+            navigate_url = '/app?' + urllib.parse.urlencode({
+                'navigate_dest': location, 'navigate_title': title, 'navigate_leg': leg_id})
             actions.insert(0, {"action": "navigate", "title": "Navigate"})
 
     matched = 0
@@ -12853,9 +12854,21 @@ def _argyle_card_viewer(request: Request):
 
 
 @app.get('/api/argyle/route_map')
-def argyle_route_map(event_id: str, request: Request, leg_id: Optional[str] = None):
-    from services import rich_parts, route_maps
+def argyle_route_map(request: Request, event_id: Optional[str] = None, leg_id: Optional[str] = None,
+                     place_id: Optional[str] = None):
+    from services import argyle_places, maps, rich_parts, route_maps
     viewer = _argyle_card_viewer(request)
+    if not event_id and not place_id:
+        raise HTTPException(status_code=400, detail='Name an event or place.')
+    if place_id is not None:
+        address = argyle_places.lookup(place_id, viewer)
+        if address is None:
+            raise HTTPException(status_code=404, detail='Place not found.')
+        try:
+            image = route_maps.image('place:' + place_id, None, maps.get_home_location(), address)
+        except Exception:
+            return Response(status_code=204)
+        return Response(content=image, media_type='image/png') if image else Response(status_code=204)
     try:
         context = rich_parts.route_context(event_id, leg_id, viewer)
     except Exception:

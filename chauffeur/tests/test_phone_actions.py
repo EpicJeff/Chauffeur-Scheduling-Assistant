@@ -2,7 +2,8 @@
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
+import json
 
 from harness import check  # noqa: F401 (isolates storage under TEMP)
 from pwa_pure import pure_source, run_node
@@ -32,6 +33,19 @@ class PhoneActionsTests(unittest.TestCase):
             p = patch.object(mod, name, return_value=value)
             p.start()
             self.addCleanup(p.stop)
+
+    def test_navigation_push_encodes_long_leg_id(self):
+        event_id = ('0123456789abcdef' * 4
+                    + '@group.calendar.google.com::abcdefghij0123456789klmnop_20261209T220000Z')
+        leg_id = f'route_{event_id}_{event_id}_1'
+        with patch('pywebpush.webpush') as push:
+            main.send_push('phone-driver', [{'driver_id': 'phone-driver', 'subscription': {}}],
+                           'Demo & practice', 'Directions', leg_id, location='Demo / Pool')
+        url = json.loads(push.call_args.kwargs['data'])['data']['navigate_url']
+        self.assertIn('navigate_leg=route_', url)
+        self.assertIn('%40group.calendar.google.com%3A%3A', url)
+        self.assertEqual(parse_qs(urlsplit(url).query), {
+            'navigate_dest': ['Demo / Pool'], 'navigate_title': ['Demo & practice'], 'navigate_leg': [leg_id]})
 
     def test_nav_app_precedence(self):
         self.assertEqual(phone_actions.nav_app(None), 'google')
@@ -99,6 +113,63 @@ class PhoneActionsTests(unittest.TestCase):
         self.assertEqual(phone_actions.build('route', '123 Example Road', PARENT), {
             'kind': 'route', 'label': 'Directions to 123 Example Road',
             'url': 'https://maps.apple.com/?daddr=123%20Example%20Road'})
+
+    def test_match_event_titles_addresses_and_occurrence_order(self):
+        events = [
+            {'id': 'later', 'title': 'Oak Workshop', 'location': '12 Oak St., Springfield, IL 62701',
+             'start': '2100-01-02T12:00:00Z'},
+            {'id': 'next', 'title': 'Oak Workshop', 'location': '12 Oak St., Springfield, IL 62701',
+             'start': '2100-01-01T12:00:00Z'}]
+        for target in ('next', 'oak workshop', '12 Oak St., Springfield, IL 62701',
+                       '12 OAK ST', ' 12   oak st. ', '12 Oak St, Springfield'):
+            with self.subTest(target=target):
+                self.assertEqual(phone_actions.match_event(target, events)['id'], 'next')
+        short = [{'id': 'short', 'title': 'Workshop', 'location': '12 Oak St.'}]
+        self.assertEqual(phone_actions.match_event('12 Oak St, Springfield, IL 62701', short), short[0])
+        self.assertIsNone(phone_actions.match_event('12 Oak', short))
+        named = [{'id': 'named', 'location': 'Oak Studio, Springfield'}]
+        self.assertEqual(phone_actions.match_event('oak studio', named), named[0])
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
+            self.assertEqual(phone_actions.build('route', '12 Oak St', PARENT)['label'],
+                             'Directions to 12 Oak St., Springfield, IL 62701')
+
+    def test_match_event_ambiguous_locations_and_hidden_events(self):
+        events = [{'id': 'one', 'location': '12 Oak St, North'},
+                  {'id': 'two', 'location': '12 Oak St, South'}]
+        self.assertIsNone(phone_actions.match_event('12 Oak St', events))
+        self.assertIsNone(phone_actions.match_event('12 Oak St', []))
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}), \
+                patch.object(scope, 'redact_schedule_blob', return_value={'events': []}):
+            self.assertEqual(phone_actions.build('route', '12 Oak St', PARENT)['label'], 'Directions to 12 Oak St')
+        visible = [{'id': 'visible', 'title': 'private-id', 'location': 'private-id'}]
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': [
+                {'id': 'private-id', 'location': 'Hidden'}, *visible]}), \
+                patch.object(scope, 'redact_schedule_blob', return_value={'events': visible}):
+            self.assertEqual(phone_actions.build('route', 'private-id', PARENT), {
+                'status': 'error', 'message': 'That event is not available for directions.'})
+
+    def test_location_prefixes_keep_specific_destinations_and_token_boundaries(self):
+        for target, location in (
+                ('Starbucks, 100 Main St, Springfield', 'Starbucks'),
+                ('Springfield, IL', 'Springfield'),
+                ('Springfield', '12 Oak St, Springfield, IL'),
+                ('USA', '12 Oak St, Springfield, IL, USA'),
+                ('12-14 Oak St', '1214 Oak St'),
+                ('home', 'Home, 1 Elm St')):
+            with self.subTest(target=target, location=location):
+                events = [{'id': 'place-event', 'location': location}]
+                self.assertIsNone(phone_actions.match_event(target, events))
+                with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
+                    self.assertEqual(phone_actions.build('route', target, PARENT), {
+                        'kind': 'route', 'label': 'Directions to ' + target,
+                        'url': phone_actions.route_url(target, 'apple')})
+        for target, location in (('Suite 200', 'Suite 200, 500 Main St'), ('home', 'Home')):
+            event = {'id': 'exact-or-prefix', 'location': location}
+            self.assertEqual(phone_actions.match_event(target, [event]), event)
+
+    def test_place_normalisation_separates_punctuation_but_drops_apostrophes(self):
+        self.assertEqual(phone_actions.normalise_place("St. John's/West-East"), 'st johns west east')
+        self.assertEqual(phone_actions.normalise_place('St. John\u2019s'), 'st johns')
 
     def test_phone_resolution_and_text_encoding(self):
         for target, digits in [('Demo Driver', '15550101234'), ('Demo Parent', '15550101234'),

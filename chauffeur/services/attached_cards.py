@@ -1,6 +1,9 @@
 """A conservative fallback when one successful read identifies one record."""
 import json
+import logging
 from services import app_cards, built_cards, rich_parts
+
+_log = logging.getLogger(__name__)
 
 READS = {'get_calendar_events': ('events', 'event'), 'get_drive_digest': ('events', 'event'),
          'get_tonights_plate': ('dishes', 'dish'), 'suggest_dinner': ('dishes', 'dish'),
@@ -39,6 +42,9 @@ def from_results(results, viewer):
             record.get('title') or record.get('name') or result.get('title') or 'Your answer')[:built_cards.LIMITS['title']]},
             'parts': [{'type': kind, 'id': str(record['id'])}]})
         card = built_cards.resolve_rich(card, viewer)
-        return card if card['parts'][0].get('data') is not None else None
-    except Exception:
+        if card['parts'][0].get('data') is not None:
+            return card
+        _log.warning('Attached card refused: record unavailable (id_length=%d)', len(str(record['id'])))
+    except Exception as exc:
+        _log.warning('Attached card refused: %s (id_length=%d)', type(exc).__name__, len(str(record['id'])))
         return None

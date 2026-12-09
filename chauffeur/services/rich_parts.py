@@ -132,6 +132,29 @@ def route_context(event_id, leg_id, viewer):
 
 
 def place(part, viewer):
+    if 'place_id' in part:
+        if not viewer or access.is_house(viewer):
+            return None
+        from services import agent_tools_v2, argyle_places, phone_actions
+        try:
+            address = argyle_places.lookup(part['place_id'], viewer)
+            if not address:
+                return None
+            action = {'kind': 'route', 'label': f'Directions to {address}',
+                      'url': phone_actions.route_url(address, phone_actions.nav_app(viewer))}
+        except Exception:
+            return None
+        minutes = None
+        try:
+            travel = agent_tools_v2.get_travel_time(destination=address)
+            if travel.get('status') == 'success':
+                minutes = travel.get('travel_mins')
+        except Exception:
+            pass
+        return {'title': text(address), 'place_name': text(address), 'address': text(address),
+                'map_url': 'api/argyle/route_map?' + urlencode({'place_id': part['place_id']}),
+                'drive_mins': minutes, 'leave_by': None, 'leave_label': None,
+                'directions': None if action.get('status') == 'error' else action}
     context = route_context(part['event_id'], part.get('leg_id'), viewer)
     if not context:
         return None
