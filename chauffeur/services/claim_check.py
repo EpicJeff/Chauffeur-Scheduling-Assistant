@@ -52,19 +52,34 @@ _STATE_CLAIMS = tuple(re.compile(pattern, re.I) for pattern in (
 _NEGATED = re.compile(
     r"\b(?:not|no|never|no longer|\w+n't)\b(?:\s+[\w']+){0,3}\s*$", re.I)
 _CONDITIONAL = re.compile(r"\b(?:if|once|when|whenever|say the word)\b", re.I)
+# A condition right after the claim's object ("start a project once you confirm").
+_CONDITION_AFTER = re.compile(r"^(?:\s+[\w']+){0,2}?\s+(?:if|once|when|whenever)\b", re.I)
+_PAST = frozenset({'started', 'created', 'launched', 'set up', 'added'})
 _MODAL = re.compile(r"\b(?:could|would|can|might)\b", re.I)
+
+
+def _conditional(sentence, match) -> bool:
+    """An offer waits on a condition before the verb or just after the object.
+
+    Past-tense reports are never conditional, whatever follows them.
+    """
+    if match.group('verb').lower() in _PAST:
+        return False
+    return bool(_CONDITIONAL.search(sentence[:match.start('verb')])
+                or _CONDITION_AFTER.search(sentence[match.end():]))
 
 
 def _claims(text, patterns) -> bool:
     """Match affirmative claims; invitations and questions do not assert work."""
     text = str(text or '').replace('\u2019', "'")
     for sentence in re.split(r'(?<=[.!?])\s+|[\r\n]+', text):
-        if sentence.rstrip().endswith('?') or _CONDITIONAL.search(sentence):
+        if sentence.rstrip().endswith('?'):
             continue
         for pattern in patterns:
             for match in pattern.finditer(sentence):
                 before_verb = re.split(r'[.!?;,\r\n]', sentence[:match.start('verb')])[-1]
-                if not _NEGATED.search(before_verb) and not _MODAL.search(before_verb):
+                if (not _NEGATED.search(before_verb) and not _MODAL.search(before_verb)
+                        and not _conditional(sentence, match)):
                     return True
     return False
 

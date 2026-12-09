@@ -44,9 +44,14 @@ class ClaimTests(unittest.TestCase):
                      "No problem, I've started a board for you.",
                      "We've set up a restaurant project.",
                      "We're putting together restaurant options.",
-                     "I haven't started the timer, but I've created a board."):
+                     "I haven't started the timer, but I've created a board.",
+                     "I'll start a board and let you know when options come in.",
+                     "I've started a restaurant board, and I'll ping you when it's ready.",
+                     "I've started a board for restaurants and I'll let you know once it fills in.",
+                     "I'm starting a board now and options will show up when the search finishes."):
             with self.subTest(text=text):
                 self.assertTrue(claims_work(text))
+                self.assertTrue(needs_retry(text, {}))
 
     def test_honest_questions_and_other_text(self):
         for text in ('Want me to start a board?', 'Should I put them on a board?',
