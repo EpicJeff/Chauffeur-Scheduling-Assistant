@@ -12,6 +12,39 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class MountTests(unittest.TestCase):
+    def test_projects_loading_clears_before_supplemental_reads(self):
+        template = (ROOT / 'templates/components/projects_page.html').read_text(encoding='utf-8')
+        load = template[template.index('        async load() {'):template.index('        rememberClosed()')]
+        self.assertLess(load.index('this.loading = false'), load.index("this.request('api/projects/elsewhere')"))
+        body = r"""
+const fs=require('fs'), assert=require('assert');
+global.window={chfPersonId:()=> 'member'};
+global.document={documentElement:{dataset:{}}};
+global.localStorage={getItem:()=>null};
+eval(fs.readFileSync(process.argv[2],'utf8'));
+(async()=>{
+ const page=projectsPage('pwa');
+ let finish;
+ page.request=async path=>path==='api/projects' ? {projects:[{id:'p',title:'Garden'}]}
+   : path==='api/members' ? [{id:'member',role:'parent'}]
+   : new Promise(resolve=>{finish=resolve;});
+ page.defaultAudience=()=>{}; page.fromAddress=async()=>{};
+ const pending=page.load();
+ await new Promise(resolve=>setTimeout(resolve,0));
+ assert.equal(page.projects.length,1);
+ assert.equal(page.loading,false,'list loaded while supplemental read is pending');
+ finish({situations:[]}); await pending;
+ page.request=async()=>{throw Error('offline');}; await page.load();
+ assert.equal(page.loading,false); assert.equal(page.error,'offline');
+})().catch(e=>{console.error(e);process.exitCode=1;});
+"""
+        with tempfile.TemporaryDirectory(prefix='projects_loading_') as scratch:
+            script = Path(scratch, 'test.js'); script.write_text(body, encoding='utf-8')
+            source = Path(scratch, 'projects.js'); source.write_text(function_body(template, 'projectsPage'), encoding='utf-8')
+            result = subprocess.run(['node', str(script), str(source)], cwd=scratch,
+                                    capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_projects_card_selection(self):
         template = (ROOT / 'templates/components/projects_page.html').read_text(encoding='utf-8')
         household = (ROOT / 'static/pwa_household.js').read_text(encoding='utf-8')

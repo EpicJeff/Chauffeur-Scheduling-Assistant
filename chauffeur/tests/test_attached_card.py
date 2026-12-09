@@ -1,6 +1,7 @@
 """Run the real router with a stubbed model and invented read results."""
 import unittest
 from unittest.mock import patch
+from contextlib import ExitStack
 from harness import check  # noqa: F401
 from services import agent_router as router, agent_tools_v2 as tools, storage
 
@@ -19,16 +20,105 @@ class AttachedCardTests(unittest.TestCase):
         p.start(); self.addCleanup(p.stop)
 
     def run_read(self, result, *, name='get_calendar_events', source='family', at_panel=False, actor=None, calls=None,
-                 message='Here is the answer.'):
-        replies = [{'tool_calls': calls or [{'name': name, 'arguments': {'start_date': '2026-12-10', 'end_date': '2026-12-10'}}]},
-                   {'message': message}]
-        handler = {'get_calendar_events': 'get_calendar_events', 'get_drive_digest': 'get_drive_digest',
-                   'get_tonights_plate': 'get_tonights_plate', 'suggest_dinner': 'suggest_dinner', 'board_view': 'board_view'}[name]
-        with patch.object(router, 'call_gemma_with_fallback', side_effect=replies), \
-                patch.object(tools, handler, return_value=result), \
-                patch.object(router, handler, return_value=result, create=True):
+                 message='Here is the answer.', args=None, results=None):
+        replies = [{'tool_calls': calls or [{'name': name, 'arguments': args if args is not None else {
+            'start_date': '2026-12-10', 'end_date': '2026-12-10'}}]}, {'message': message}]
+        handlers = ('get_calendar_events', 'get_drive_digest', 'get_tonights_plate', 'suggest_dinner',
+                    'board_view', 'get_days', 'list_chores', 'get_shopping_list_items', 'list_open_findings')
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(router, 'call_gemma_with_fallback', side_effect=replies))
+            for handler in handlers:
+                value = (results or {}).get(handler, result)
+                stack.enter_context(patch.object(tools, handler, return_value=value))
+                stack.enter_context(patch.object(router, handler, return_value=value, create=True))
             return router.process_agent_request('Tell me about this.', source=source,
                 acting_member=actor or self.actor, at_panel=at_panel)
+
+    def test_app_read_map_through_router(self):
+        cases = [
+            ('get_calendar_events', {'events': [self.event, {**self.event, 'id': 'two'}]},
+             {'start_date': '2026-12-10', 'end_date': '2026-12-16'}, 'day',
+             {'date': '2026-12-10', 'through': '2026-12-16'}),
+            ('get_days', {'days': [{'date': '2026-12-10', 'rows': []}]},
+             {'start_date': '2026-12-10', 'end_date': '2026-12-10'}, 'day', {'date': '2026-12-10'}),
+            ('get_drive_digest', {'events': [self.event, {**self.event, 'id': 'two'}]},
+             {'target_date': '2026-12-11'}, 'plan_day', {'date': '2026-12-11'}),
+            ('list_chores', {'chores': [{'id': 'c', 'state': 'open'}]}, {}, 'chores', {'segment': 'available'}),
+            ('get_tonights_plate', {'dishes': [{'id': 'soup'}, {'id': 'bread'}], 'date': '2026-12-10'},
+             {}, 'meal', {'date': '2026-12-10'}),
+            ('suggest_dinner', {'dishes': [{'id': 'soup'}, {'id': 'bread'}]},
+             {'target_date': '2026-12-11'}, 'meal', {'date': '2026-12-11'}),
+            ('get_shopping_list_items', {'items': [{'id': 'one', 'list': 'groceries'}]},
+             {}, 'lists', {'list_id': 'groceries'}),
+            ('get_shopping_list_items', {'items': []}, {}, 'lists', {}),
+            ('list_open_findings', {'message': 'One decision needs you.'}, {}, 'needs_you', {}),
+        ]
+        for name, data, args, card, params in cases:
+            with self.subTest(name=name, data=data):
+                answer = self.run_read({'status': 'success', **data}, name=name, args=args)
+                self.assertEqual(answer['card']['card'], card)
+                self.assertEqual(answer['card']['params'], params)
+
+    def test_app_read_refusals(self):
+        for name, field in [('get_calendar_events', 'events'), ('get_days', 'days'),
+                            ('get_drive_digest', 'events'), ('list_chores', 'chores'),
+                            ('get_tonights_plate', 'dishes'), ('suggest_dinner', 'dishes')]:
+            for result in ({'status': 'success', field: []}, {'status': 'error', field: [{}]},
+                           {'error': 'Unavailable', field: [{}]}):
+                with self.subTest(name=name, result=result):
+                    self.assertIsNone(self.run_read(result, name=name)['card'])
+        for name, data in [('get_calendar_events', {'events': [{}, {}]}),
+                           ('get_days', {'days': [{}]}), ('get_drive_digest', {'events': [{}, {}]})]:
+            self.assertIsNone(self.run_read({'status': 'success', **data}, name=name,
+                args={'member_name': 'Another adult', 'start_date': '2026-12-10',
+                      'end_date': '2026-12-10'})['card'])
+        self.assertIsNone(self.run_read({'events': [{}, {}]},
+            args={'start_date': '2026-12-10', 'end_date': '2026-12-24'})['card'])
+        self.assertIsNone(self.run_read({'chores': [{'id': 'c'}]}, name='list_chores', at_panel=True)['card'])
+
+    def test_mixed_nonempty_reads_and_failed_earlier_repeat_get_no_card(self):
+        calls = [{'name': 'get_days', 'arguments': {'start_date': '2026-12-10', 'end_date': '2026-12-10'}},
+                 {'name': 'list_chores', 'arguments': {}}]
+        self.assertIsNone(self.run_read({}, calls=calls, results={
+            'get_days': {'status': 'success', 'days': [{'date': '2026-12-10', 'rows': []}]},
+            'list_chores': {'status': 'success', 'chores': [{'id': 'c'}]}})['card'])
+        from services import attached_cards
+        self.assertIsNone(attached_cards.from_results({
+            'get_days:{"start_date":"2026-12-10"}': {'status': 'error'},
+            'get_days:{"start_date":"2026-12-11"}': {'status': 'success', 'days': [{}]}}, self.actor))
+
+    def test_invalid_app_params_warn_without_exposing_values(self):
+        from services import attached_cards
+        invalid = 'Not a valid list id'
+        with self.assertLogs(attached_cards.__name__, level='WARNING') as logs:
+            self.assertIsNone(self.run_read({'status': 'success', 'items': [{'list': invalid}]},
+                name='get_shopping_list_items')['card'])
+        self.assertNotIn(invalid, ' '.join(logs.output))
+
+    def test_app_read_scope_and_default_drive_date(self):
+        data = {'status': 'success', 'events': [{}, {}]}
+        self.assertEqual(self.run_read(data, name='get_drive_digest', args={})['card']['params'], {'date': 'today'})
+        self.assertIsNone(self.run_read(data, name='get_drive_digest', args={'driver_id': 'other'})['card'])
+        answer = self.run_read({'days': [{}]}, name='get_days', args={
+            'member_name': self.actor['name'].upper(), 'start_date': '2026-12-10', 'end_date': '2026-12-23'})
+        self.assertEqual(answer['card']['params'], {'date': '2026-12-10', 'through': '2026-12-23'})
+        self.assertEqual(answer['card']['title'], 'Your week')
+
+    def test_chore_segments_preserve_child_gate(self):
+        from services import attached_cards
+        result = {'status': 'success', 'chores': [{'id': 'c', 'state': 'done'}]}
+        parent = {**self.actor, 'role': 'parent'}
+        self.assertEqual(self.run_read(result, name='list_chores', actor=parent)['card']['params'], {'segment': 'check'})
+        self.assertEqual(self.run_read(result, name='list_chores')['card']['params'], {'segment': 'available'})
+        child = {'id': 'kid', 'role': 'child'}
+        self.assertEqual(attached_cards.APP_CARD_READS['list_chores']({}, result, child),
+                         ('chores', {'segment': 'mine'}))
+        self.assertIsNone(self.run_read(result, name='list_chores', actor=child)['card'])
+
+    def test_model_show_card_wins_after_read(self):
+        calls = [{'name': 'list_chores', 'arguments': {}},
+                 {'name': 'show_card', 'arguments': {'card': 'projects', 'line': 'Your projects.'}}]
+        self.assertEqual(self.run_read({'chores': [{'id': 'c'}]}, name='list_chores', calls=calls)['card']['card'], 'projects')
 
     def test_long_calendar_id_attaches_for_title_route_and_single_read(self):
         from services import attached_cards
@@ -52,8 +142,10 @@ class AttachedCardTests(unittest.TestCase):
             self.assertIn('ValueError', ' '.join(logs.output))
             self.assertIn(str(len(LONG_EVENT_ID)), ' '.join(logs.output))
             with self.assertLogs(attached_cards.__name__, level='WARNING') as attached_logs:
-                self.assertIsNone(attached_cards.from_results(
-                    {'get_calendar_events:{}': {'status': 'success', 'events': [self.event]}}, self.actor))
+                fallback = attached_cards.from_results(
+                    {'get_calendar_events:{}': {'status': 'success', 'events': [self.event]}}, self.actor)
+                self.assertEqual(fallback['card'], 'day')
+                self.assertNotIn('parts', fallback)
             with self.assertLogs(tools.__name__, level='WARNING') as place_logs:
                 place = tools.handle_open_on_phone({'kind': 'route', 'target': 'Invented Plaza'}, actor=self.actor)
             self.assertNotIn('card', place)
@@ -71,23 +163,26 @@ class AttachedCardTests(unittest.TestCase):
                 self.assertNotIn('card', tools.handle_open_on_phone(
                     {'kind': 'route', 'target': 'Swimming'}, actor=self.actor))
             with self.assertLogs(attached_cards.__name__, level='WARNING') as attached_logs:
-                self.assertIsNone(attached_cards.from_results(
-                    {'get_calendar_events:{}': {'events': [self.event]}}, self.actor))
+                fallback = attached_cards.from_results(
+                    {'get_calendar_events:{}': {'events': [self.event]}}, self.actor)
+                self.assertEqual(fallback['card'], 'day')
+                self.assertNotIn('parts', fallback)
         for output in (logs.output, attached_logs.output):
             self.assertIn('unavailable', ' '.join(output))
             self.assertNotIn('Swimming', ' '.join(output))
 
-    def test_single_event_attaches_multiple_or_none_do_not(self):
+    def test_single_event_keeps_rich_card_multiple_get_day_empty_gets_none(self):
         for name in ('get_calendar_events', 'get_drive_digest'):
             answer = self.run_read({'status': 'success', 'events': [self.event]}, name=name)
             self.assertEqual(answer['card']['parts'][0]['data']['title'], 'Swimming')
-        for events in ([], [self.event, {**self.event, 'id': 'two'}]):
-            self.assertIsNone(self.run_read({'status': 'success', 'events': events})['card'])
+        self.assertIsNone(self.run_read({'status': 'success', 'events': []})['card'])
+        self.assertEqual(self.run_read({'events': [self.event, {**self.event, 'id': 'two'}]})['card']['card'], 'day')
 
-    def test_several_read_calls_do_not_attach(self):
+    def test_several_calls_of_same_read_use_last(self):
         calls = [{'name': 'get_calendar_events', 'arguments': {'start_date': d, 'end_date': d}}
                  for d in ('2026-12-10', '2026-12-11')]
-        self.assertIsNone(self.run_read({'status': 'success', 'events': [self.event]}, calls=calls)['card'])
+        self.assertEqual(self.run_read({'status': 'success', 'events': [self.event]}, calls=calls)['card']['params'],
+                         {'date': '2026-12-11'})
 
     def test_other_tool_even_failed_prevents_fallback(self):
         from services import attached_cards
@@ -153,7 +248,10 @@ class AttachedCardTests(unittest.TestCase):
                      'overrides': {'meals.plan': 'all', 'calendar.events': 'all'}}}
             with self.subTest(role=role):
                 result = {'status': 'success', 'events': [self.event]}
-                self.assertIsNone(self.run_read(result, actor=actor)['card'])
+                fallback = self.run_read(result, actor=actor)['card']
+                self.assertEqual(fallback['kind'], 'app_card')
+                self.assertEqual(fallback['card'], 'day')
+                self.assertNotIn('parts', fallback)
                 action = tools.handle_open_on_phone({'kind': 'route', 'target': 'event-one'}, actor=actor)
                 self.assertIn('device_action', action)
                 self.assertNotIn('card', action)
@@ -180,10 +278,12 @@ class AttachedCardTests(unittest.TestCase):
                         self.assertEqual(result['card']['header']['line'], 'Thursday')
                         del self.event[flag]
 
-    def test_hidden_event_voice_panel_child_and_failure_do_not_attach(self):
+    def test_hidden_record_stays_out_of_app_fallback_and_panel_child_failure_get_none(self):
         result = {'status': 'success', 'events': [self.event]}
         with patch.object(storage, 'get_cached_schedule', return_value={'events': []}):
-            self.assertIsNone(self.run_read(result)['card'])
+            fallback = self.run_read(result)['card']
+            self.assertEqual(fallback['card'], 'day')
+            self.assertNotIn('parts', fallback)
         self.assertIsNone(self.run_read(result, at_panel=True)['card'])
         self.assertIsNone(self.run_read(result, actor={'id': 'kid', 'role': 'child'})['card'])
         self.assertIsNone(self.run_read({'status': 'error', 'events': [self.event]})['card'])

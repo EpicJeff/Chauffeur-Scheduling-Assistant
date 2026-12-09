@@ -170,7 +170,7 @@ def message_card(card_id, params=None, today=None):
     """The card payload for an Argyle reply message (validated)."""
     card_id, clean = validate(card_id, params, today)
     return {'kind': 'app_card', 'card': card_id, 'params': clean,
-            'title': CATALOG[card_id]['title']}
+            'title': 'Your week' if card_id == 'day' and clean.get('through') else CATALOG[card_id]['title']}
 
 
 def tool_description():

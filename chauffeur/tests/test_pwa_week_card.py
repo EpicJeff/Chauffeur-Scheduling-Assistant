@@ -142,6 +142,25 @@ async function run() {
   undo = w.PwaCards.summary('day',host,params); await tick();
   assert.equal(host.querySelector('[role=status]').textContent,'Could not load these days.'); undo();
 
+  // Argyle home can mount before applyRoleTabs unhides My Day.
+  w.PwaHome = {isOpen:()=>true};
+  const tab = d.createElement('button'); tab.id = 'tab-myday'; tab.style.display = 'none'; d.body.append(tab);
+  w.eval(shell.match(/function pwaAllowed\([\s\S]*?\n\}/)[0]);
+  w.fetch = async()=>({ok:true,json:async()=>payload});
+  undo = w.PwaCards.summary('day',host,params); await tick();
+  assert.equal(typeof undo,'function');
+  assert(host.querySelector('.ah-days-block'),'parent range must load before role tabs initialize'); undo();
+  const agenda = w.pwaAgendaRow;
+  w.pwaAgendaRow = undefined;
+  undo = w.PwaCards.summary('day',host,params);
+  assert(host.textContent.includes('Open My Day')); undo();
+  w.pwaAgendaRow = agenda;
+  w.currentMemberRole = () => 'guest';
+  let fetched = false; w.fetch = async()=>{fetched=true;throw Error('unexpected read');};
+  undo = w.PwaCards.summary('day',host,params); await tick();
+  assert(host.textContent.includes('Open My Day')); assert.equal(fetched,false); undo();
+  w.currentMemberRole = () => 'parent'; w.pwaAllowed = () => true;
+
   let selected=0, prepared=0;
   w.setView = () => prepared++;
   w.pwaRenderBrief = () => {};
@@ -162,6 +181,13 @@ run().catch(e=>{console.error(e);w.close();process.exitCode=1;});
 
 
 class WeekCardTests(unittest.TestCase):
+    def test_range_has_fallback_and_uses_role_eligibility_before_tab_initialization(self):
+        source = (ROOT / 'static/pwa_card_mounts.js').read_text(encoding='utf-8')
+        section = source[source.index('    function summaryDays('):source.index('    function collectPlanDrives(')]
+        self.assertIn('Open My Day', section)
+        self.assertIn("['parent', 'adult'].includes(currentMemberRole())", section)
+        self.assertNotIn("if (!allowed('myday') || typeof pwaAgendaRow !== 'function') return null", section)
+
     def test_week_card(self):
         with tempfile.TemporaryDirectory(prefix='chauffeur_week_') as scratch:
             script = Path(scratch, 'week.js')

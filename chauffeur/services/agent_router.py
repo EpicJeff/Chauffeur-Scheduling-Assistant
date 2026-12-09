@@ -676,6 +676,9 @@ sending or claiming, and never pass from_member/member_name for them.
             "neither fits this step, say so plainly in your message; an "
             "honest 'I can't do this without acting' is a real answer.\n")
 
+    if source in ('family', 'pwa') and not at_panel and _may_show_card(acting_member):
+        system_prompt += 'For list answers, say it in one sentence and let the card carry the rows.\n'
+
     if not _is_admin_member(acting_member):
         tools = [t for t in tools if t.get('name') != 'compose_card']
     if not _may_show_card(acting_member):

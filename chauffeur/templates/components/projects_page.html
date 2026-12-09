@@ -369,6 +369,7 @@ function projectsPage(host = 'admin') {
                 const [data, members] = await Promise.all([this.request('api/projects'), this.request('api/members')]);
                 if (this.myId !== who) return;
                 this.projects = data.projects || []; this.members = members;
+                this.loading = false;  // The directory is ready; supplemental reads may still be pending.
                 this.elsewhere = this.isChild() ? [] : ((await this.request('api/projects/elsewhere').catch(() => ({situations: []}))).situations || []);
                 if (!this.draft.owner_member_id || !this.creating) { this.draft.owner_member_id = who; this.defaultAudience(); }
                 if (this.opened && this.detail) { const p = this.detail; await Promise.all([this.loadPieces(p), this.loadRows(p)]); }
