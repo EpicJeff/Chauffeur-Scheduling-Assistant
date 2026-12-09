@@ -137,7 +137,31 @@ const disposeTwin = twin => {
 // Porch sides (build 4dbccf) frame the fixture's legacy screened porch: plate,
 // mid rail, top rail and mullions replace the flat sheet: 69658 -> 70070.
 // Dormer clipping, retained lower roofs and sheltered fascia (-40), then ceiling-owned stitching (+29).
-const EXPECTED_HOUSEHOLD_TRIS = 70059;
+// Covered roof stop (build 0a6258 task 3) removes the lower roof shell under a
+// higher cover; with the stop removed in memory the old 70059/hash returns: 70059 -> 69521.
+// Review fixes restore wall-approach strips and remove covered rake/shed bands:
+// 69521 -> 69715 (+194): roof +131, soffit -16, ceilings +24, trim +55.
+// Existing roof-dependent beam/fascia clipping follows the restored strips;
+// no framing code changed. Full per-piece deltas are in the task 3 fix report.
+// Exterior-wall span checks remove false opposite-side, diagonal and corner
+// strips: 69715 -> 69384 (-331): roof -229, soffit -1, ceilings -24, trim -77.
+// Trim includes -52 beam triangles as the screened porch ceiling returns to
+// 9.677 ft; framing code is unchanged. Net from the first stop is -137 tris.
+// Wall-strip overhang fix (task 3 review 3): finite exterior-wall spans now
+// include a bay's side overhangs, merge probe-sized gaps and require occupied
+// floor data for sheds. Household geometry is unchanged: 69384 -> 69384,
+// with the same position/stream hashes; no baseline values need renumbering.
+// Porch framing (build 0a6258 task 4): post-aligned beams are clipped at the
+// existing roof envelope: porch 2d8254 -8; tolerant wall-edge matching removes
+// two formerly false open-edge beams on porch 0afda4 (-24); shorter apron on
+// roof 16659f -4; boxed soffits on 0cb2f1 +2, 16659f +6, 522b18 +4 and
+// pool-house 828b78 +2. Net -22 triangles; draw/material counts unchanged.
+// Task 4 review N1: only polygon endpoints own corners; roof split endpoints
+// no longer borrow an adjacent beam's corner. Beam porch 2d8254: 160 -> 162
+// (+2); apron roof 16659f: 4 -> 8 (+4). Net +6, with no new batches/materials.
+// Position-only changes: beam 0afda4 (48), apron 0cb2f1 (5), soffits 16659f
+// (6) and 522b18 (4). M1-only replay retains the previous count/hash exactly.
+const EXPECTED_HOUSEHOLD_TRIS = 69368;
 // Task 4 moves the supported slab/brackets into their own level batches. The
 // traversal order changes; the owner geometry proof retains every vertex exactly.
 // Previous traversal hash: ba229fe1cb8a11951a92d25779ecd88c46e6506826af93d3ceacb577de75d94f.
@@ -147,7 +171,11 @@ const EXPECTED_HOUSEHOLD_TRIS = 70059;
 // Before porch beams/aprons: d0ef724f00a4e0e7bbd037e2c7852b7f343f365925714c87b98fae54822c5402.
 // Before universal geometric clip order: 47ad5ea2e1bc8900aaec7d84b1cfb6903083cb1fa6f2c2521c3ccf14de5b6da9.
 // Before porch sides: 204c01b9ca2b353460c500be4ed71d0e5d5a064296241e3dacdc134dcf34e547.
-const EXPECTED_HOUSEHOLD_HASH = 'b5419a8fe66cf3bfc4bf10923d28201d3b85c0db6e47e027b5983528fa4fe957';
+// Before the covered roof stop: b5419a8fe66cf3bfc4bf10923d28201d3b85c0db6e47e027b5983528fa4fe957.
+// Before exterior-wall spans: 31f4fda13cdaf99c356d16a180273ff682a2eec8e6dc7bc84c45285cfd77f89a.
+// Before porch framing: bee469685c12dad4e28298e6e48e794115a34ed13adade4216105605850c627a.
+// Before the N1 corner ownership fix: 1a07528d5538a28a68a8c3ad2dffadc544a0ca2647727f0e50115d5b238a1f95.
+const EXPECTED_HOUSEHOLD_HASH = '5b7a682191f7ae831d9d126c1acf5b7b92ee4da25a051645d4089805008a9df2';
 const EXPECTED_STREAM_COUNT = 1088;
 // Porch sides: excluded from room cover; porches with sides use real rendered
 // surfaces only (no flat proxy box at post/frame height). All 53 streams over
@@ -645,7 +673,7 @@ await test('test_drains_to_runs_get_no_pour', async () => {
 await test('test_generator_version_bumped', async () => {
   // Yard clip order changes hardscape even on plain and stair-only houses.
   // Gutter preferences and inactive pieces do not control the universal stamp.
-  assert.equal(BAKE_GENERATOR_VERSION, 'gable-skin-contact-1');
+  assert.equal(BAKE_GENERATOR_VERSION, 'porch-framing-1');
   assert.equal(keyInputs({plan:house()}).generator,BAKE_GENERATOR_VERSION);
   const stamp = building => keyInputs({plan:{buildings:[building]}}).generator;
   assert.equal(stamp({stairs:[{}]}),BAKE_GENERATOR_VERSION);
@@ -677,11 +705,11 @@ await test('test_generator_version_bumped', async () => {
   }
   for (const building of [{porch:{}}, {porches:[{}]}, {porches_detail:[{}]},
     {rooms:[{kind:'porch'}]}, {roof:{sections:[{gable_ends:{x0:'closed'}}]}}]) {
-    assert.equal(stamp(building),'gable-skin-contact-1');
-    assert.equal(stamp({...building,stairs:[{}]}),'gable-skin-contact-1');
+    assert.equal(stamp(building),'porch-framing-1');
+    assert.equal(stamp({...building,stairs:[{}]}),'porch-framing-1');
   }
   assert.equal(stamp({roof:{sections:[{gable_ends:{}}]}}),BAKE_GENERATOR_VERSION);
-  assert.equal(keyInputs({plan:input.plan}).generator,'gable-skin-contact-1+porch-sides-1');
+  assert.equal(keyInputs({plan:input.plan}).generator,'porch-framing-1+porch-sides-1');
 });
 
 await test('test_two_building_garage_under_eave_pipe_and_pour_agree', async () => {

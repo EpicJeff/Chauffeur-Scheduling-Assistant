@@ -500,13 +500,11 @@ await test('ordinary buildings without dormers skip per-section dormer scan and 
  const trimCalls=globalThis.__roofProfile.clipTrianglesOutsideSlabs?.[1]||0;
  assert.equal(globalThis.__roofProfile.createSectionClipper?.[1],clipCalls+trimCalls+1,'one clipper per triangle batch and one shared gutter clipper per dormer parent list');
 });
-await test('SKIPPED patio shed over gable eave: expected covered-roof gap task 3',async()=>{
+await test('patio shed over gable eave has a closed step',async()=>{
  const b=house([roof('main',[0,0,30,20],{pitch:11,plate:10,gutters:{x1:true}}),
   roof('patio',[28.5,0,37,20],{kind:'shed',low_side:'x1',pitch:3,plate:10})]);
  const out=await build(b),gaps=seamGaps(out,b);
- assert.ok(Array.isArray(gaps));
- // Task 3 enables assert.deepEqual(gaps,[]) alongside the covered-part check.
- console.log('SKIP patio seam assertion until covered-roof stop (task 3); measured misses: '+gaps.length);
+ assert.deepEqual(gaps,[],'patio step closes after the covered roof stops');
 });
 const ownerBuilt=new Map();
 async function buildOwner(b){if(!ownerBuilt.has(b.id))ownerBuilt.set(b.id,await build(b));return ownerBuilt.get(b.id);}

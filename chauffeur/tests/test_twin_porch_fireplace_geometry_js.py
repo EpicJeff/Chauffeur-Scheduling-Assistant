@@ -1317,7 +1317,10 @@ function snapParts(out, partName) {
     'patched bump-out shed roof eave extraction matches cold build',
   );
 
-  // 13f. Inset fireplaces: geometry digest unchanged (exact pre-change SHA-256).
+  // 13f. Rule 4 baseline: beams follow the inset post line and butt at corners,
+  // with their fireplace-occupied bay removed; +4 boxed soffit triangles.
+  // Per-part comparison with main's framing restored in memory proves every
+  // fireplace, skirt and other source part retains its geometry and bounds.
   const insetPlan = makePlan({
     floor: 3, foundation: { type: 'solid' },
     sides: { type: 'screened', rail_in: 36, lower: 'pickets' },
@@ -1326,8 +1329,8 @@ function snapParts(out, partName) {
   });
   const insetEdit = await build(insetPlan, { editableLevel: 'b:L1' });
   const insetMerged = await build(insetPlan);
-  assert.equal(geometryDigest(insetEdit), '4eeb83468317d402e71d25b6b72a746595f9c09264380644d50244d846764f9c', 'inset editable geometry digest unchanged');
-  assert.equal(geometryDigest(insetMerged), '58258463ccd0594836435799df1b04522d0f1ab903e9d6af6a464131e7a1ad53', 'inset merged geometry digest unchanged');
+  assert.equal(geometryDigest(insetEdit), 'a4ac791ad20efd7328b571611e273a1ff4fae52916af82f0c84b686389bc3e65', 'inset editable framing baseline');
+  assert.equal(geometryDigest(insetMerged), 'af1c6eb16fa0e85404b1ea2004b8a83fbb19a92e5973d5798b45d73821fd169b', 'inset merged framing baseline');
 
   // 13g. Draw/triangle budget for bump-out: <= +1 draw over base roof+fireplace (expect +0 in merged mode).
   const baseNoFp = await build(noFpPlan);

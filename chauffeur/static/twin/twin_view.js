@@ -2695,9 +2695,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const oldIds=priorColumns.flatMap(p=>(p.columns || []).map((c,i)=>postRef(p,i))).sort();
           const newIds=posts.flatMap(p=>(p.columns || []).map((c,i)=>postRef(p,i))).sort();
           let regenerate=!same(oldIds,newIds);
+          const postGeometry=twin?.buildings.get(after.id)?.model.postGeometry;
+          const oldRows=postGeometry?.screenRows(priorColumns), nextRows=postGeometry?.screenRows(posts);
           for(const porch of posts) {
-            const old=priorColumns.find(p=>p.id===porch.id), model=twin?.buildings.get(after.id)?.model.postGeometry.get(porch.id);
-            if(old && model && model.screenKey(old)!==model.screenKey(porch))regenerate=true;
+            const old=priorColumns.find(p=>p.id===porch.id), model=postGeometry?.get(porch.id);
+            if(old && model && model.screenKey(old,oldRows)!==model.screenKey(porch,nextRows))regenerate=true;
             const level=after.rooms.find(r=>r.id===porch.id)?.level || porch.level || after.levels[0]?.id;
             const shown=allPorches(previous.get(after.id) || {}).find(p=>p.id===porch.id);
             if(level && (!same(shown?.columns,porch.columns) || pendingPostCover.has(after.id)) && !changed.some(c=>c.buildingId===after.id && c.levelId===level))changed.push({buildingId:after.id,levelId:level});
