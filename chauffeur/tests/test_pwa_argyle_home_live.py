@@ -17,12 +17,14 @@ Optional PWA_REVIEW_OUTPUT writes screenshots for visual inspection.
 """
 import atexit
 from contextlib import asynccontextmanager
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import sys
 import tempfile
+import wave
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'chauffeur'))
@@ -57,6 +59,16 @@ def shot(output, name, page):
     if output:
         page.wait_for_timeout(200)
         Path(output, name).write_bytes(page.screenshot())
+
+
+def _silent_wav(ms=120, rate=8000):
+    buf = io.BytesIO()
+    with wave.open(buf, 'wb') as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(b'\x00\x00' * int(rate * ms / 1000))
+    return buf.getvalue()
 
 
 def boot(served, page, data):
@@ -125,8 +137,19 @@ def run():
     output = os.environ.get('PWA_REVIEW_OUTPUT')
     if output:
         Path(output).mkdir(parents=True, exist_ok=True)
+    card_stays_out = os.environ.get('CARD_STAYS_OUTPUT')
+    if card_stays_out:
+        Path(card_stays_out).mkdir(parents=True, exist_ok=True)
     try:
-        with served.browser(reduced_motion='reduce', has_touch=True) as page:
+        with served.browser(
+            reduced_motion='reduce',
+            has_touch=True,
+            launch_args=[
+                '--use-fake-ui-for-media-stream',
+                '--use-fake-device-for-media-stream',
+                '--autoplay-policy=no-user-gesture-required',
+            ],
+        ) as page:
             failed_assets, bad_responses = boot(served, page, seeded)
 
             # 1. Switch off by default -> today's app unchanged, tab bar visible
@@ -733,6 +756,152 @@ def run():
                 assert_skin(page, '#pwa-home', 'argyle-home-notif-' + theme)
                 shot(output, 'argyle-home-notif-' + theme + '.png', page)
             page.evaluate("applyTheme('light')")
+
+            # 9. Conversation-mode follow-up listen keeps the card on screen (390 & 360, light & dark)
+            # Keep the fake mic from auto-finishing on Chromium's synthetic tone while checking themes/viewports.
+            page.evaluate("""() => {
+                if (window.ChauffeurPhoneVoice) {
+                    window.ChauffeurPhoneVoice.PAUSE_MS = 60000;
+                    window.ChauffeurPhoneVoice.NO_SPEECH_MS = 60000;
+                }
+            }""")
+            voice_log = {'starts': 0, 'cancels': 0, 'runs': 0, 'speeches': 0}
+            voice_wav = _silent_wav(120)
+            replies[:] = []
+
+            def stub_voice(route):
+                url = route.request.url
+                if url.endswith('/api/app-voice/start'):
+                    voice_log['starts'] += 1
+                    req_id = f'voice-live-{voice_log["starts"]}'
+                    route.fulfill(json={
+                        'request_id': req_id,
+                        'channel': {'id': 'home-test-dm', 'member_ids': ['avery', 'argyle']},
+                    })
+                elif url.endswith('/audio'):
+                    route.fulfill(json={'transcript': 'Show my chores'})
+                elif url.endswith('/run'):
+                    voice_log['runs'] += 1
+                    replies[:] = [
+                        {'id': 'voice-u1', 'sender_member_id': 'avery', 'body': 'Show my chores'},
+                        {'id': 'voice-a1', 'sender_member_id': 'argyle',
+                         'body': 'Here are your chores.',
+                         'card': {'kind': 'app_card', 'card': 'chores', 'params': {}, 'title': 'Chores'}},
+                    ]
+                    route.fulfill(json={
+                        'reply': 'Here are your chores.',
+                        'speech': 'I put that on your screen.',
+                        'speech_safe': False,
+                        'continue_conversation': True,
+                        'channel_id': 'home-test-dm',
+                        'request_id': f'voice-live-{voice_log["starts"]}',
+                    })
+                elif url.endswith('/speech'):
+                    voice_log['speeches'] += 1
+                    route.fulfill(status=200, content_type='audio/wav', body=voice_wav)
+                elif url.endswith('/cancel'):
+                    voice_log['cancels'] += 1
+                    route.fulfill(json={'status': 'stopped'})
+                else:
+                    route.continue_()
+
+            page.route('**/api/app-voice/**', stub_voice)
+            page.locator('#pwa-home .ah-mic-btn').click()
+            page.wait_for_selector('#pwa-home[data-mode="listening"]', state='visible', timeout=10000)
+            page.wait_for_function(
+                "!document.querySelector('#pwa-home .ah-listen-send')?.disabled",
+                timeout=10000,
+            )
+            page.locator('#pwa-home .ah-listen-send').click()
+
+            # Wait for the card reply AND the automatic conversation-mode follow-up listen
+            page.wait_for_selector('#pwa-home[data-mode="answer"]', state='visible', timeout=10000)
+            page.wait_for_selector('#pwa-home .ah-card-host #chores-content', state='visible', timeout=10000)
+            page.wait_for_function(
+                "window.ChauffeurPhoneVoice && window.ChauffeurPhoneVoice.state === 'listening'"
+                " && window.ChauffeurPhoneVoice.continuing === true",
+                timeout=10000,
+            )
+            page.wait_for_selector('#pwa-home .ah-inline-listen', state='visible', timeout=5000)
+            assert voice_log['starts'] == 2 and voice_log['speeches'] == 1, voice_log
+            assert page.evaluate("document.getElementById('pwa-home').dataset.mode") == 'answer'
+            assert not page.locator('#pwa-home .ah-view-listening').is_visible()
+            assert page.locator('#pwa-home .ah-card-host #chores-content').is_visible()
+            assert page.locator('#pwa-home .ah-inline-listen-status').inner_text().strip() == 'Listening…'
+            assert page.locator('#pwa-home .ah-asked-faint').inner_text().strip() == 'Show my chores'
+            for sel in ('#pwa-home .ah-inline-listen-cancel', '#pwa-home .ah-inline-listen-send'):
+                b = page.locator(sel).bounding_box()
+                assert b and round(b['height']) >= 44 and round(b['width']) >= 44, (sel, b)
+
+            # Check contrast, overflow & stills across 390 light/dark and 360 light while listening
+            for vp, theme, sname in (
+                ({'width': 390, 'height': 844}, 'light', 'card-listening-390-light.png'),
+                ({'width': 390, 'height': 844}, 'dark', 'card-listening-390-dark.png'),
+                ({'width': 360, 'height': 780}, 'light', 'card-listening-360-light.png'),
+            ):
+                page.set_viewport_size(vp)
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(120)
+                assert page.locator('#pwa-home .ah-card-host #chores-content').is_visible()
+                assert page.locator('#pwa-home .ah-inline-listen').is_visible()
+                assert_skin(page, '#pwa-home', f'card-stays-listening-{vp["width"]}-{theme}')
+                shot(card_stays_out, sname, page)
+
+            # Cancel keeps the card visible and hides the strip
+            page.set_viewport_size({'width': 390, 'height': 844})
+            page.evaluate("applyTheme('light')")
+            page.wait_for_timeout(80)
+            page.locator('#pwa-home .ah-inline-listen-cancel').click()
+            page.wait_for_selector('#pwa-home .ah-inline-listen', state='hidden', timeout=5000)
+            assert page.evaluate("document.getElementById('pwa-home').dataset.mode") == 'answer'
+            assert page.locator('#pwa-home .ah-card-host #chores-content').is_visible()
+            assert page.locator('#pwa-home .ah-asked-faint').inner_text().strip() == 'Show my chores'
+            assert voice_log['cancels'] >= 1, voice_log
+
+            for vp, theme, sname in (
+                ({'width': 390, 'height': 844}, 'light', 'card-after-cancel-390-light.png'),
+                ({'width': 390, 'height': 844}, 'dark', 'card-after-cancel-390-dark.png'),
+                ({'width': 360, 'height': 780}, 'light', 'card-after-cancel-360-light.png'),
+            ):
+                page.set_viewport_size(vp)
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(120)
+                assert page.locator('#pwa-home .ah-card-host #chores-content').is_visible()
+                assert not page.locator('#pwa-home .ah-inline-listen').is_visible()
+                assert_skin(page, '#pwa-home', f'card-stays-after-cancel-{vp["width"]}-{theme}')
+                shot(card_stays_out, sname, page)
+
+            # Hold-to-talk on the compact orb still opens the full listening view unchanged
+            page.set_viewport_size({'width': 390, 'height': 844})
+            page.evaluate("applyTheme('light')")
+            page.wait_for_timeout(80)
+            page.evaluate("""() => {
+                const orb = document.querySelector('#pwa-home .ah-orb-compact');
+                const e = new PointerEvent('pointerdown', { bubbles: true, pointerId: 11, isPrimary: true, button: 0 });
+                orb.dispatchEvent(e);
+            }""")
+            page.wait_for_selector('#pwa-home[data-mode="listening"]', state='visible', timeout=5000)
+            page.wait_for_function(
+                "!document.querySelector('#pwa-home .ah-listen-send')?.disabled",
+                timeout=10000,
+            )
+            assert page.locator('#pwa-home .ah-view-listening').is_visible()
+            assert not page.locator('#pwa-home .ah-inline-listen').is_visible()
+            for vp, theme, sname in (
+                ({'width': 390, 'height': 844}, 'light', 'hold-listening-390-light.png'),
+                ({'width': 390, 'height': 844}, 'dark', 'hold-listening-390-dark.png'),
+                ({'width': 360, 'height': 780}, 'light', 'hold-listening-360-light.png'),
+            ):
+                page.set_viewport_size(vp)
+                page.evaluate('applyTheme(' + json.dumps(theme) + ')')
+                page.wait_for_timeout(120)
+                assert_skin(page, '#pwa-home', f'hold-listening-{vp["width"]}-{theme}')
+                shot(card_stays_out, sname, page)
+            page.set_viewport_size({'width': 390, 'height': 844})
+            page.evaluate("applyTheme('light')")
+            page.locator('#pwa-home .ah-listen-cancel').click()
+            page.wait_for_selector('#pwa-home[data-mode="answer"]', state='visible', timeout=5000)
+            page.unroute('**/api/app-voice/**', stub_voice)
 
             errors = list(served.errors())
             assert not errors and not failed_assets and not bad_responses, (errors, failed_assets, bad_responses)
