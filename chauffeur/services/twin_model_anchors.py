@@ -11,7 +11,9 @@ from __future__ import annotations
 import math
 import re
 
-KINDS = ('light', 'mount')
+KINDS = ('light', 'mount', 'effect')
+# Effect points: `effect` names the effect; optional `to` (model frame) makes a row.
+EFFECTS = ('fire',)
 MAX_ANCHORS = 32
 MAX_COORD_M = 1e4
 MAX_SHARE = 1e3
@@ -78,7 +80,13 @@ def validate_anchors(value):
             mounts += 1
             if mounts > 1:
                 raise ValueError('A model has at most one mount point.')
-        # Later kinds (pivot, effect, socket) keep the common fields only.
+        elif kind == 'effect':
+            if raw.get('effect') not in EFFECTS:
+                raise ValueError('Choose an effect for the effect point: fire.')
+            anchor['effect'] = raw['effect']
+            if raw.get('to') is not None:
+                anchor['to'] = _vec3(raw['to'], 'Effect row end')
+        # Later kinds (pivot, socket) keep the common fields only.
         out.append(anchor)
     return out
 

@@ -113,6 +113,16 @@ export function buildingTransformToWorld(building, baseFt, { position, quaternio
   };
 }
 
+// Fire points of a placed model: one { id, from, to } per `effect: 'fire'` anchor, in the
+// frame of `transform` (a { position, quaternion, scale } model-root transform in metres, as
+// mountTransform/hostedLampTransform return). `to` equals `from` for a single point.
+// Empty when the model has no fire point: it shows no fire.
+export function modelFirePoints(frame, { position, quaternion, scale = [1, 1, 1] }) {
+  const place = at => copyPoint(frame, at).multiply(new THREE.Vector3(...scale)).applyQuaternion(quaternion).add(position);
+  return anchorsOf(frame, 'effect').filter(a => a.effect === 'fire')
+    .map(a => ({ id: a.id, from: place(a.at), to: place(a.to || a.at) }));
+}
+
 // One fixture source per light point, in absolute lot feet, for the existing emitter path.
 // No light points: one point light at the mount, so a model without anchors still lights.
 // `share` is the fraction of the fixture's own weight (sums to 1).
