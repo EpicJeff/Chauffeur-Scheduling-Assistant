@@ -22,6 +22,12 @@ Parameter types:
   enum  one of `values`; defaults to the first.
   id    a short opaque id (letters, digits, '_', '-', ':', '.'), at most 120
         characters; optional unless `required`.
+  through  optional last day of a range starting at the card's `date`
+        (docs/design/argyle-week-and-voice.md): today, tomorrow, a weekday
+        (the next such day counting from the start, the start included) or
+        YYYY-MM-DD. A range stores both ends as YYYY-MM-DD, never before the
+        start and at most MAX_RANGE_DAYS days long; a range of one day drops
+        `through`.
 """
 import re
 from datetime import datetime, timedelta
@@ -29,7 +35,7 @@ from datetime import datetime, timedelta
 CATALOG = {
     'next_thing': {'title': 'Next thing', 'params': {}},
     'needs_you': {'title': 'Needs you', 'params': {}},
-    'day': {'title': 'Your day', 'params': {'date': {'type': 'date'}}},
+    'day': {'title': 'Your day', 'params': {'date': {'type': 'date'}, 'through': {'type': 'through'}}},
     'plan_day': {'title': 'Plan', 'params': {'date': {'type': 'date'}}},
     'drive': {'title': 'Drive', 'params': {'event_id': {'type': 'id', 'required': True},
                                         'leg_id': {'type': 'id'}}},
@@ -48,6 +54,44 @@ CARD_IDS = list(CATALOG)
 _DATE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 _ID = re.compile(r'^[A-Za-z0-9_.:\-]{1,120}$')
 WEEKDAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')
+MAX_RANGE_DAYS = 14
+
+
+def _day(value, today):
+    """'today', 'tomorrow' or YYYY-MM-DD as a date."""
+    if value == 'today':
+        return today
+    if value == 'tomorrow':
+        return today + timedelta(days=1)
+    return datetime.strptime(value, '%Y-%m-%d').date()
+
+
+def _range(card_id, clean, raw, today=None):
+    """Resolve `through` against the cleaned start date, in place."""
+    today = today or datetime.now().astimezone().date()
+    try:
+        start = _day(clean['date'], today)
+    except ValueError:
+        raise ValueError(f"The {card_id} card's date is not a real day.")
+    value = str(raw).strip().lower()
+    if value in WEEKDAYS:
+        end = start + timedelta(days=(WEEKDAYS.index(value) - start.weekday()) % 7)
+    elif value in ('today', 'tomorrow') or _DATE.match(value):
+        try:
+            end = _day(value, today)
+        except ValueError:
+            raise ValueError(f"The {card_id} card's through is not a real day.")
+    else:
+        raise ValueError(f"The {card_id} card's through is today, tomorrow, a weekday or YYYY-MM-DD, "
+                         f"not {raw!r}.")
+    if end < start:
+        raise ValueError(f"The {card_id} card's through is before its date.")
+    if (end - start).days + 1 > MAX_RANGE_DAYS:
+        raise ValueError(f"The {card_id} card shows at most {MAX_RANGE_DAYS} days.")
+    if end == start:
+        return
+    clean['date'] = start.isoformat()
+    clean['through'] = end.isoformat()
 
 
 def weekday_date(name, today=None):
@@ -111,9 +155,14 @@ def validate(card_id, params=None, today=None):
         raise ValueError(f"The {card_id} card takes no {', '.join(extra)}; {accepted}.")
     clean = {}
     for name, spec in meta['params'].items():
+        if spec['type'] == 'through':
+            continue
         value = _clean_value(card_id, name, spec, params.get(name), today)
         if value is not None:
             clean[name] = value
+    for name, spec in meta['params'].items():
+        if spec['type'] == 'through' and params.get(name) not in (None, ''):
+            _range(card_id, clean, params[name], today)
     return card_id, clean
 
 

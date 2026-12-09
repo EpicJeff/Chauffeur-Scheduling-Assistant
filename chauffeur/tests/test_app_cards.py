@@ -115,6 +115,35 @@ def test_tool_description():
     assert 'leg_id (id)' in text
 
 
+def test_day_range():
+    from datetime import date
+    wed = date(2026, 12, 9)  # a Wednesday
+    v = lambda params: app_cards.validate('day', params, today=wed)
+    assert v({'date': 'today', 'through': 'sunday'}) == ('day', {'date': '2026-12-09', 'through': '2026-12-13'})
+    # A weekday in through counts from the start, the start included.
+    assert v({'date': 'saturday', 'through': 'sunday'}) == ('day', {'date': '2026-12-12', 'through': '2026-12-13'})
+    assert v({'date': 'monday', 'through': 'monday'}) == ('day', {'date': '2026-12-14'})
+    assert v({'date': 'today', 'through': '2026-12-22'}) == ('day', {'date': '2026-12-09', 'through': '2026-12-22'})
+    assert v({'date': 'tomorrow', 'through': 'tomorrow'}) == ('day', {'date': 'tomorrow'})
+    assert v({'date': 'today', 'through': ''}) == ('day', {'date': 'today'})
+    for params, needle in (({'date': 'today', 'through': '2026-12-23'}, 'at most 14 days'),
+                           ({'date': '2026-12-10', 'through': '2026-12-09'}, 'before its date'),
+                           ({'date': 'today', 'through': 'next week'}, 'through is today'),
+                           ({'date': 'today', 'through': '2026-02-31'}, 'not a real day')):
+        try:
+            v(params)
+        except ValueError as e:
+            assert needle in str(e), (params, e)
+        else:
+            raise AssertionError(f'{params} was accepted')
+    try:
+        app_cards.validate('plan_day', {'through': 'sunday'})
+    except ValueError as e:
+        assert 'takes no through' in str(e), e
+    else:
+        raise AssertionError('plan_day accepted through')
+
+
 if __name__ == '__main__':
     failed = 0
     for name, fn in list(globals().items()):
