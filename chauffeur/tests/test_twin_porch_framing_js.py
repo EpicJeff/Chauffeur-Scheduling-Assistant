@@ -749,16 +749,16 @@ await test('enclosed skirt and butt-joined beams meet the same corner supports i
   const half = porchFoundation(po.foundation).post_in / 24;
   assert.ok(support.skirt && snapParts(out, 'foundation-skirt').length);
   for (const span of support.spans) for (const end of [span.from, span.to])
-    near(Math.min(...support.posts.map(p => Math.hypot(end[0] - p.at[0], end[1] - p.at[1]))), half, TOL,
+    near(Math.min(...support.postLayout.map(p => Math.hypot(end[0] - p.at[0], end[1] - p.at[1]))), half, TOL,
       'skirt ends exactly at a full-size support face');
   for (const at of [[.25, -7.75], [15.75, -7.75]]) {
-    const post = support.posts.find(p => Math.abs(p.at[0] - at[0]) < half && Math.abs(p.at[1] - at[1]) < half);
+    const post = support.postLayout.find(p => Math.abs(p.at[0] - at[0]) < half && Math.abs(p.at[1] - at[1]) < half);
     assert.ok(post, 'authored beam corner is carried by the skirt corner support');
     assertButtCorner(beams, at, r => r.box[1][1] < -7,
       r => r.box[1][1] > -1 && r.box[0][0] < at[0] + TOL && r.box[0][1] > at[0] - TOL,
       `enclosed corner ${at}`);
   }
-  support.supports.dispose(); support.skirt.dispose();
+  support.posts.dispose(); support.beams.dispose(); support.skirt.dispose();
 });
 
 await test('fireplace bodies and shed roofs do not share volume or coplanar faces with porch framing', async () => {

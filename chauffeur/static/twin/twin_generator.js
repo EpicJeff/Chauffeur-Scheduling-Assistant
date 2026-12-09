@@ -3771,8 +3771,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           solid ? surfaceRef('base', null, foundation.materials.solid) : null, 'foundation');
       } else {
         const geometry = porchSupportGeometry(plan, b, po, floor, base);
-        if (geometry.supports) mesh(local[first.id], geometry.supports, slot('posts', 'trim'), null, null,
+        if (geometry.posts) mesh(local[first.id], geometry.posts, slot('posts', 'trim'), null, null,
           surfaceRef('trim', null, foundation.materials.posts), 'foundation-posts');
+        if (geometry.beams) mesh(local[first.id], geometry.beams, slot('beams', 'trim'), null, null,
+          surfaceRef('trim', null, foundation.materials.beams), 'foundation-beams');
         if (geometry.skirt) mesh(local[first.id], geometry.skirt, slot('skirt', 'lattice'), null, null,
           surfaceRef('lattice', null, foundation.materials.skirt), 'foundation-skirt');
       }

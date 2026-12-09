@@ -61,7 +61,7 @@ export function porchFoundationShelf(host, room, building, { getPlan, getKit = (
       readOnly: () => !canEdit(), onChange: changed => save(key, changed, true), report });
     section.append(node); slots.set(key, node);
   }
-  addSlot('posts', 'Posts and beam', 'trim'); addSlot('skirt', 'Skirt', 'lattice'); addSlot('solid', 'Solid base', 'base');
+  addSlot('posts', 'Posts', 'trim'); addSlot('beams', 'Beam', 'trim'); addSlot('skirt', 'Skirt', 'lattice'); addSlot('solid', 'Solid base', 'base');
   if (porchShelfOnGrade(getPlan(), building, room)) {
     const note = document.createElement('p'); note.textContent = 'Slab on grade: the floor is within 9 inches of the ground at every corner, so there is no room for posts.'; section.append(note);
   }

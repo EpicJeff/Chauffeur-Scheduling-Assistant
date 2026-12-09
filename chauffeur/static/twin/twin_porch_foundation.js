@@ -80,7 +80,7 @@ export const PORCH_BEAM_FT = 8 / 12;
 export function porchFoundation(value = {}) {
   const { skirt, material, ...fields } = value;
   return { type: 'posts', lip_in: 1, post_in: 6, post_shape: 'square', spacing_ft: 8, skirt_inset_in: 0,
-    ...fields, materials: { posts: null, skirt: null,
+    ...fields, materials: { posts: null, beams: null, skirt: null,
       solid: material ? { id: porchFoundationRole(material) } : null, ...value.materials,
       ...(skirt && !value.materials?.skirt ? { skirt: { id: skirt === 'panel' ? 'siding' : 'lattice' } } : {}) } };
 }
@@ -109,6 +109,28 @@ export function panelPrism(poly, a, unit, depth) {
   return g.translate(0, 0, -depth / 2).applyMatrix4(new THREE.Matrix4().makeBasis(x, y, z).setPosition(a[0], 0, -a[1]));
 }
 
+// Project placed solids in building-local feet. Keep CylinderGeometry's unwrapped
+// angle (including its duplicated seam), scaled to arc length on round sides.
+export function worldFeetUVs(geometry) {
+  const g = geometry.index ? geometry.toNonIndexed() : geometry;
+  const p = g.attributes.position, uv = g.attributes.uv;
+  const radius = geometry.type === 'CylinderGeometry' ? geometry.parameters.radiusTop : null;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  for (let i = 0; i < p.count; i += 3) {
+    a.fromBufferAttribute(p, i); b.fromBufferAttribute(p, i + 1); c.fromBufferAttribute(p, i + 2);
+    const normal = b.sub(a).cross(c.sub(a)).normalize();
+    const cap = Math.abs(normal.y) >= Math.max(Math.abs(normal.x), Math.abs(normal.z));
+    const horizontal = Math.hypot(normal.x, normal.z);
+    for (let j = i; j < i + 3; j++) {
+      const x = p.getX(j), y = p.getY(j), z = p.getZ(j);
+      uv.setXY(j, cap ? x : radius !== null ? uv.getX(j) * 2 * Math.PI * radius
+        : (x * normal.z - z * normal.x) / horizontal, cap ? z : y);
+    }
+  }
+  if (g !== geometry) geometry.dispose();
+  return g;
+}
+
 // Geometry is authored once, in building-local feet, independent of render tier.
 // Return the layout too so the shelf/tests can describe the actual construction.
 export function porchSupportGeometry(plan, building, porch, floor, base = buildingBase(plan, building)) {
@@ -117,7 +139,7 @@ export function porchSupportGeometry(plan, building, porch, floor, base = buildi
   const slabBottom = floor - POST_SLAB_FT, beamBottom = slabBottom - PORCH_BEAM_FT;
   // Lip is to the outer post faces; the corner centres sit half a post farther in.
   const outline = insetPorch(porch.polygon, f.lip_in / 12 + width / 2);
-  const posts = [], spans = [], supports = [], skirts = [];
+  const postLayout = [], spans = [], postGeoms = [], beamGeoms = [], skirts = [];
   const ground = p => groundAt(plan, ...worldPoint(building, p)) - base;
   const postTop = enclosed ? beamBottom : slabBottom;
   const rawInset = Number.isFinite(f.skirt_inset_in) ? f.skirt_inset_in : 0;
@@ -200,10 +222,10 @@ export function porchSupportGeometry(plan, building, porch, floor, base = buildi
     const endSetback = endCorner.incomingSetback ?? endCorner.setback;
     const beam = new THREE.BoxGeometry(length + width, PORCH_BEAM_FT, width);
     beam.rotateY(edgeAngle).translate((a[0] + info.b[0]) / 2, (slabBottom + beamBottom) / 2, -(a[1] + info.b[1]) / 2);
-    supports.push(beam);
+    beamGeoms.push(worldFeetUVs(beam));
     for (let j = 0; j < count; j++) {
       const at = along(length * j / count), bottom = Math.min(slabBottom, ground(at));
-      posts.push({ at, bottom, top: slabBottom, edge });
+      postLayout.push({ at, bottom, top: slabBottom, edge });
       if (bottom < postTop - 1e-8) {
         let g;
         if (f.post_shape === 'round') {
@@ -218,7 +240,7 @@ export function porchSupportGeometry(plan, building, porch, floor, base = buildi
           if (orientSquare) g.rotateY(edgeAngle);
           g.translate(at[0], (bottom + postTop) / 2, -at[1]);
         }
-        supports.push(g);
+        postGeoms.push(worldFeetUVs(g));
       }
       const lo = orientSquare && j === 0 ? startSetback : length * j / count + width / 2;
       const hi = orientSquare && j === count - 1 ? length - endSetback : length * (j + 1) / count - width / 2;
@@ -256,5 +278,5 @@ export function porchSupportGeometry(plan, building, porch, floor, base = buildi
       for (const panel of panels) skirts.push(panelPrism(panel, pLo, unit, skirtDepth));
     }
   });
-  return { supports: merged(supports), skirt: merged(skirts), posts, spans, outline, slabBottom, beamBottom };
+  return { posts: merged(postGeoms), beams: merged(beamGeoms), skirt: merged(skirts), postLayout, spans, outline, slabBottom, beamBottom };
 }
