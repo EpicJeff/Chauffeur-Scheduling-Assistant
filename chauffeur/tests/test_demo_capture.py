@@ -42,6 +42,8 @@ class DemoCaptureTests(unittest.TestCase):
         self.assertIn('twin-sky-orbit', demo.OPT_IN_SHOTS)
         self.assertNotIn('twin-sky-orbit', demo.SHOTS)
         self.assertEqual(demo._still_names(['twin-sky-orbit']), list(demo.SKY_ORBIT_STILLS))
+        self.assertEqual(demo._still_names(['twin-first-person']), list(demo.FIRST_PERSON_STILLS))
+        self.assertEqual(demo.FIRST_PERSON_STILLS[:2], ('twin-first-person-overview', 'twin-first-person'))
         order = []
         save = Mock(side_effect=lambda page, name, *a, **k: order.append(name))
         goto = Mock(side_effect=lambda page, name, path: order.append('goto ' + name))
@@ -2303,7 +2305,7 @@ try {
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])
         inventory.append('library-anchor-rotation')
-        inventory.append('twin-first-person')
+        inventory.extend(['twin-first-person', *(s for s in demo.FIRST_PERSON_STILLS if s != 'twin-first-person')])
         inventory.extend(demo.LINE_CORNER_STILLS)
         inventory.extend(demo.SHADE_MATCH_STILLS)
         inventory.extend(demo.LIGHT_ON_MODEL_STILLS)

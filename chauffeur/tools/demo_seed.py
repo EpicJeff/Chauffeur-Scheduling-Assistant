@@ -421,10 +421,12 @@ def stairwell_demo_model():
 
 
 def first_person_demo_model():
-    """Two invented ground-floor rooms joined by a passage for viewer navigation."""
+    """Invented two-storey house for viewer navigation: Living and Storage joined by a
+    passage, the front door to the yard, and a stair up to a Loft over the whole floor."""
     from services.twin_model_bridge import assemble
     plan = demo_plan()
     building = plan['buildings'][0]
+    outline = building['levels'][0]['outline']
     building['rooms'][0]['polygon'] = [[0, 0], [24, 0], [24, 22], [0, 22]]
     building['rooms'].append(dict(id='fp-storage', name='Storage', level='L1',
                                  polygon=[[24, 0], [36, 0], [36, 22], [24, 22]]))
@@ -432,6 +434,18 @@ def first_person_demo_model():
                                   height=10, thickness=.5, state='settled'))
     building['openings'].append(dict(id='fp-passage', wall='fp-divider', at=11, width=5,
                                      sill=0, head=8, kind='passage', state='settled'))
+    building['levels'].append(dict(id='L2', name='Upper', elevation=10, ceiling=9, outline=outline))
+    building['walls'] += [dict(id=f'fp-upper-{i}', level='L2', **{'from': p, 'to': outline[(i + 1) % 4]},
+                               height=9, thickness=.5, exterior=True, state='settled')
+                          for i, p in enumerate(outline)]
+    # The Loft leaves the flight open below it, so the stair lands just past its head.
+    building['rooms'].append(dict(id='fp-loft', name='Loft', level='L2', polygon=[
+        [0, 0], [36, 0], [36, 22], [0, 22], [0, 20.5], [16, 20.5], [16, 17.5], [0, 17.5]]))
+    building['stairs'] = [dict(id='fp-stair', level='L1', to_level='L2', **{'from': [2, 19], 'to': [16, 19]},
+                               width=3, rise_to=10, risers=16, style='solid', rail='both', ceiling='sloped',
+                               state='settled')]
+    for section in building['roof']['sections']:
+        if section['id'] == 'r1': section.update(level='L2', plate=19)
     return assemble(plan)[0]
 
 

@@ -91,6 +91,15 @@ LIGHT_ON_MODEL_STILLS = ('twin-light-on-model', 'twin-light-on-model-close', 'tw
 EDITOR_LIGHT_PREVIEW_STILLS = tuple(f'twin-editor-light-preview-{tier}-{state}'
                                   for tier in ('low', 'high') for state in ('off', 'all', 'spot-edit', 'undo'))
 SKY_ORBIT_STILLS = ('twin-sky-orbit', 'twin-sky-orbit-ground', 'twin-sky-orbit-lookup')
+# Room, then the lot point (feet) the camera faces from that room's eye point.
+FIRST_PERSON_POSES = (
+    ('twin-first-person', 'rm1', (24, 11)),
+    ('twin-first-person-door', 'rm1', (14, 0)),
+    ('twin-first-person-stair', 'rm1', (2, 19)),
+    ('twin-first-person-storage', 'fp-storage', (24, 11)),
+    ('twin-first-person-loft', 'fp-loft', (8, 19)),
+)
+FIRST_PERSON_STILLS = ('twin-first-person-overview', *(pose[0] for pose in FIRST_PERSON_POSES))
 SHADE_MATCH_HOURS = (10, 13, 17)
 SHADE_MATCH_STILLS = tuple(f'twin-shade-match-{frame}-{hour}' for hour in SHADE_MATCH_HOURS for frame in ('overview', 'porch'))
 GIZMO_STILLS = (
@@ -159,6 +168,7 @@ SURFACE_LABELS['argyle-home-board-ready'] = 'Finished board greeting in Argyle h
 SURFACE_LABELS.update({name: name.removeprefix('argyle-rich-') + ' rich card' for name in RICH_PART_SHOTS})
 SURFACE_LABELS['library-anchor-rotation'] = 'Library anchor rotation'
 SURFACE_LABELS['twin-first-person'] = 'First person room with passage arrow'
+SURFACE_LABELS.update({'twin-first-person-overview': 'house overview before going inside', 'twin-first-person-door': 'Living facing the front door to the yard', 'twin-first-person-stair': 'Living facing the stair up', 'twin-first-person-storage': 'Storage facing the passage back', 'twin-first-person-loft': 'Loft facing the stair down'})
 SURFACE_LABELS['twin-line-corner'] = 'L-shaped patio strip light at night'
 SURFACE_LABELS['twin-line-corner-close'] = 'patio strip light corner close-up'
 SURFACE_LABELS.update({f'twin-shade-match-{frame}-{hour}': f'{label} at {hour}:00'
@@ -327,8 +337,11 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     const el = document.querySelector('[x-data="homeBoard()"]');
     ready = path.endsWith('/home') && visible(el) && (window.Alpine?.$data(el)?.board?.tiles || []).length > 0;
   }
-  if (shot === 'twin-first-person') ready = path.endsWith('/house/twin') && twin
-    && (!final || view.levels?.snapshot().room === 'rm1' && view.camera.fov === 60 && seen('[data-level-link]'));
+  if (shot === 'twin-first-person-overview') ready = path.endsWith('/house/twin') && twin
+    && (!final || view.levels?.snapshot().level === 'house');
+  else if (shot.startsWith('twin-first-person')) ready = path.endsWith('/house/twin') && twin
+    && (!final || !!view.levels?.snapshot().room && view.camera.fov === 60
+      && [...document.querySelectorAll('[data-level-link]')].some(visible));
   if (shot === 'twin-robot-mower') {
     ready = path.endsWith('/house/twin') && twin;
     if (final) ready = ready && seen('[data-mower-label="demo-mower"]')
@@ -1113,6 +1126,57 @@ def _capture_sky_orbit(page, save, goto_surface, out):
         _sky_orbit_log(out, 'low', still, stats)
 
 
+# Stand in a room facing a lot point, wait until the frame settles, then count its cost.
+FIRST_PERSON_POSE = """async ({room, at}) => {
+  const v = window.__twin, FT = .3048, frame = () => new Promise(done => requestAnimationFrame(() => done()));
+  if (room) {
+    v.levels.go({building: 'synth-house', room}, {immediate: true});
+    await frame();
+    const eye = v.camera.position;
+    v.levels.go({building: 'synth-house', room}, {immediate: true, face: [at[0] - eye.x / FT, at[1] + eye.z / FT]});
+  } else v.levels.go({level: 'house'}, {immediate: true});
+  await frame(); await frame();
+  // render() holds while programs compile, so wait until the viewer reports idle
+  // frames with a steady [programs, calls, triangles] signature before timing (as
+  // _settle does). No compileAsync here: the probe counts the programs a pose needs.
+  const r = v.renderer3;
+  let busy = true;
+  const off = v.onFrameTiming((now, state) => { busy = state.busy; });
+  try {
+    for (let last = '', stable = 0, i = 0; stable < 20; i++) {
+      if (i > 1800) throw new Error('first person pose never settled');
+      v.render(); await frame();
+      const signature = [r.info.programs.length, r.info.render.calls, r.info.render.triangles].join(':');
+      stable = signature === last && !busy && r.info.render.calls > 0 ? stable + 1 : 0;
+      last = signature;
+    }
+  } finally { off(); }
+  const gl = r.getContext(), pixel = new Uint8Array(4), times = [];
+  for (let i = 0; i < 12; i++) { const t0 = performance.now(); v.render(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel); times.push(performance.now() - t0); }
+  times.sort((a, b) => a - b);
+  r.info.reset(); v.render();
+  if (!r.info.render.calls) throw new Error('first person pose rendered no draws');
+  const visible = [...document.querySelectorAll('[data-level-link]')].filter(b => !b.hidden).map(b => b.getAttribute('aria-label'));
+  return {room, eyeFeet: v.camera.position.y / FT, fov: v.camera.fov, arrows: visible, calls: r.info.render.calls,
+    triangles: r.info.render.triangles, programs: r.info.programs?.length || 0, medianMs: times[6]};
+}"""
+
+
+def _capture_first_person(page, save, goto_surface, out):
+    rows = []
+    for tier in ('high', 'low'):
+        goto_surface(page, 'twin-first-person', f'house/twin?tier={tier}&test=1&panel=true&kiosk=true')
+        with _shot_stage('twin-first-person', f'noon, {tier} tier'):
+            page.evaluate('(iso) => window.__twin.setClock(iso)', SKY_ORBIT_CLOCK)
+        for still, room, at in (('twin-first-person-overview', None, None), *FIRST_PERSON_POSES):
+            with _shot_stage(still, f'first person pose, {tier} tier'):
+                stats = page.evaluate(FIRST_PERSON_POSE, dict(room=room, at=at))
+            rows.append(dict(tier=tier, still=still, **stats))
+            if tier == 'high':
+                save(page, still, True)
+    (Path(out) / 'twin-first-person.json').write_text(json.dumps(rows, indent=1), encoding='utf-8')
+
+
 ROBOT_MOWER_COST = r"""async (hide) => {
   // One settled page: draws with the mower and dock hidden vs shown, and the
   // programs only their meshes use (a second page load never settled the same scene).
@@ -1179,6 +1243,7 @@ def _still_names(shots):
             EDITOR_LIGHT_PREVIEW_STILLS if shot == 'twin-editor-light-preview' else
             SHADE_MATCH_STILLS if shot == 'twin-shade-match' else
             SKY_ORBIT_STILLS if shot == 'twin-sky-orbit' else
+            FIRST_PERSON_STILLS if shot == 'twin-first-person' else
             ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else
             ('study-standards', 'study-standards-unit') if shot == 'study-standards' else (shot,))]
 
@@ -1894,12 +1959,7 @@ def _capture_twin_daylight(desktop, shots, save, goto_surface, out, now):
                   }
                 }""")
     if 'twin-first-person' in shots:
-        goto_surface(desktop, 'twin-first-person', 'house/twin?tier=low&test=1&panel=true&kiosk=true')
-        with _shot_stage('twin-first-person', 'standing inside Living, facing the passage'):
-            desktop.evaluate("""() => {
-              const v=window.__twin;v.levels.go({building:'synth-house',room:'rm1'},{immediate:true,face:[1,0]});v.render();
-            }""")
-            save(desktop, 'twin-first-person', True)
+        _capture_first_person(desktop, save, goto_surface, out)
     if 'twin-sky-orbit' in shots:
         _capture_sky_orbit(desktop, save, goto_surface, out)
 

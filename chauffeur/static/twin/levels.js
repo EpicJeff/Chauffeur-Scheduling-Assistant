@@ -15,7 +15,7 @@ export const LEVEL_TUNING = Object.freeze({
   zoomCommit: .18, zoomHardMin: .45, zoomHardMax: 1.8, wheelEndMs: 160,
   tapSlopPx: 6,
   fpFovDefault: 60, fpFovMin: 30, fpFovMax: 75, fpPitchMaxDeg: 85, fpNear: .05, fpEnterMs: 600,
-  glideMinMs: 600, glideMaxMs: 900, glideFullFeet: 30, arrowFeet: 3, arrowPx: 52,
+  glideMinMs: 600, glideMaxMs: 900, glideFullFeet: 30, arrowFeet: 3, arrowDropDeg: 15, arrowPx: 52,
   framePadding: 1.35, yardFramePadding: 1.1, minSpanFeet: 3, iconPx: 52, iconGapPx: 72, iconOffsetFeet: 7,
   topOffsetFeet: .001,
   topPolarMax: .0001,
@@ -241,7 +241,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   }
   // Both first-person motions own the same cancellation slot as animateCamera.
   // Clear it before finishing. A replacing go() skips an arrow's destination
-  // commit; ordinary input cancellation still lands in that destination.
+  // commit and an entry's landing; ordinary input cancellation still lands.
   function motion(ms, step, finish) {
     const start = performance.now(); let active = true;
     fpMotion = true; view.cameraTransition = true;
@@ -463,13 +463,18 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   function rebuildArrows() {
     clearArrows(); arrowPoseDirty = true;
     const links = firstPerson() ? roomLinks(view.plan, state.building, state.room) : yardRoom() ? yardLinks(view.plan, state.room) : [];
-    const b = building();
+    const b = building(), room = b?.rooms.find(r => r.id === state.room), eye = room && transform(b, eyePoint(room.polygon));
+    const drop = LEVEL_TUNING.eyeFeet - LEVEL_TUNING.arrowFeet, slope = Math.tan(LEVEL_TUNING.arrowDropDeg * Math.PI / 180);
     for (const link of links) {
       const sprite = new THREE.Sprite(new THREE.SpriteMaterial({map: texture('arrow'), depthTest: true, depthWrite: false, fog: false, toneMapped: false}));
       sprite.renderOrder = 21;
       // The source room owns the arrow height, even if the opening straddles two floor offsets.
-      const height = b ? roomHeight(b, b.rooms.find(r => r.id === state.room)) : groundAt(view.plan, ...link.at);
-      sprite.position.set(link.at[0] * FT, (height + LEVEL_TUNING.arrowFeet) * FT, -link.at[1] * FT);
+      // Indoors an arrow sits at most arrowDropDeg below the eye, so one near the eye point
+      // stays inside the default view instead of falling under the frame.
+      const feet = eye ? LEVEL_TUNING.eyeFeet - Math.min(drop, Math.hypot(link.at[0] - eye[0], link.at[1] - eye[1]) * slope)
+        : LEVEL_TUNING.arrowFeet;
+      const height = b ? roomHeight(b, room) : groundAt(view.plan, ...link.at);
+      sprite.position.set(link.at[0] * FT, (height + feet) * FT, -link.at[1] * FT);
       if (link.kind === 'stair-down') sprite.material.rotation = Math.PI;
       root.add(sprite);
       const button = document.createElement('button'); button.type = 'button'; button.textContent = link.label;

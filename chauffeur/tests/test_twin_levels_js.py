@@ -155,6 +155,18 @@ await test('door buttons glide to the next room and clear at every parent level'
   }
  }finally{v.dispose();}
 });
+await test('indoor arrows sit between 3 ft and 15 degrees below the eye, so near ones stay in view',async()=>{
+ const v=await mounted();try{
+  v.levels.go({building:'main',room:'kitchen'},{immediate:true});
+  const eye=v.camera.position.clone(),floor=eye.y/.3048-5.33;
+  const arrows=v.scene.getObjectByName('level-targets').children.filter(o=>o.isSprite&&o.material.depthTest);assert.ok(arrows.length);
+  for(const a of arrows){
+   const d=Math.hypot(a.position.x-eye.x,a.position.z-eye.z),drop=Math.atan2(eye.y-a.position.y,d)*180/Math.PI;
+   assert.ok(drop<=15.001,'at most 15 degrees below the eye: '+drop);assert.ok(a.position.y/.3048>=floor+3-1e-6,'never under 3 ft');
+   assert.ok(Math.abs(drop-15)<.001||Math.abs(a.position.y/.3048-floor-3)<1e-6,'3 ft unless that falls past 15 degrees');
+  }
+ }finally{v.dispose();}
+});
 await test('yard outside door enters first person, cancellation commits the destination',async()=>{
  const b=building('main');b.openings.push({id:'outside',wall:'L1w0',kind:'door',at:22,width:3,sill:0,head:7});
  const v=await mounted([b],{yard_rooms:[{id:'yard',name:'Yard',polygon:rect(0,-20,30,20)}]});try{
