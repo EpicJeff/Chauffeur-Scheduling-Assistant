@@ -716,7 +716,7 @@
             const heading = document.createElement('h3');
             heading.className = 'ah-summary-head';
             const dayTitle = isToday ? 'Drives today' : (date === dateOf('tomorrow') ? 'Drives tomorrow' : `Drives · ${formatHeadingDate(date)}`);
-            heading.textContent = drives.length || earlier.length
+            heading.textContent = drives.length
                 ? `${dayTitle} · ${drives.length}${earlier.length ? ' left' : ''}`
                 : dayTitle;
             wrap.append(heading);

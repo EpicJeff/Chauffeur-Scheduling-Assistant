@@ -1407,6 +1407,9 @@ html[data-audience="adult"] #pwa-home .ah-day-upcoming {
 html[data-audience="adult"] #pwa-home .ah-day-earlier-list {
   margin-bottom: 6px;
 }
+html[data-audience="adult"] #pwa-home .ah-summary-plan .ah-day-earlier-list {
+  gap: 8px;
+}
 html[data-audience="adult"] #pwa-home :is(.ah-summary-day, .ah-summary-days) .pwa-agenda-row {
   position: relative;
   margin: 0;

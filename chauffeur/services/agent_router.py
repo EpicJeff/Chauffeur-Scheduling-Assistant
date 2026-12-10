@@ -684,7 +684,7 @@ sending or claiming, and never pass from_member/member_name for them.
             system_prompt += (
                 'My day / my schedule / what do I have: use get_days (member_name omitted or the asker); answer with only their items.\n'
                 "Today / Thursday / tomorrow without 'my', including 'what does today look like': use get_calendar_events with no member_name for the whole family; say whose each item is.\n"
-                "Who's driving today? Use get_drive_digest only for drive/driver asks and plan_day; drives and drivers belong on the Plan card.\n")
+                "Who's driving today? For drive/driver asks only, use get_drive_digest and plan_day; drives and drivers belong on the Plan card.\n")
 
     if not _is_admin_member(acting_member):
         tools = [t for t in tools if t.get('name') != 'compose_card']

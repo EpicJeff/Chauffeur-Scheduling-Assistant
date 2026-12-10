@@ -355,7 +355,7 @@ class AttachedCardTests(unittest.TestCase):
                     for nudge in (
                             'My day / my schedule / what do I have: use get_days (member_name omitted or the asker); answer with only their items.',
                             "Today / Thursday / tomorrow without 'my', including 'what does today look like': use get_calendar_events with no member_name for the whole family; say whose each item is.",
-                            "Who's driving today? Use get_drive_digest only for drive/driver asks and plan_day; drives and drivers belong on the Plan card."):
+                            "Who's driving today? For drive/driver asks only, use get_drive_digest and plan_day; drives and drivers belong on the Plan card."):
                         self.assertEqual(nudge in call.args[2], expected and actor['role'] in ('parent', 'adult'))
                     self.assertNotIn("Today / Thursday / this week without 'my'", call.args[2])
                     self.assertNotIn('For list answers, say it in one sentence and let the card carry the rows.', call.args[2])

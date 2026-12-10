@@ -5438,7 +5438,7 @@ def get_available_tools() -> List[Dict]:
         _flat_tool("add_occasion_gift_list"),
         {
             "name": "get_calendar_events",
-            "description": "Retrieves calendar events for a date range, each with its assigned_driver (null = unassigned). This is the CORRECT tool for questions about a specific driver's schedule or drives: fetch the range, then filter by assigned_driver.",
+            "description": "Retrieves calendar events for a date range, each with its assigned_driver (null = unassigned). This is the CORRECT tool for family day-schedule asks ('what does today look like', 'what's on Friday'; no member_name) and for a driver's events across a date range: fetch the range, then filter by assigned_driver. Single-day drives / who's driving use get_drive_digest.",
             "parameters": {
                 "type": "object",
                 "properties": {

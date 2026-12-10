@@ -1194,7 +1194,7 @@ async function run() {
   assert(host.querySelector('.ah-day-earlier').textContent.includes('3 earlier'));
   assert.equal(host.querySelector('.ah-day-earlier-list').hidden, true);
   assert(host.textContent.includes('No more drives today.'));
-  assert(host.querySelector('.ah-summary-head').textContent.includes('0 left'));
+  assert.equal(host.querySelector('.ah-summary-head').textContent, 'Drives today');
   host.querySelector('.ah-day-earlier').click();
   assert.equal(host.querySelector('.ah-day-earlier-list').hidden, false);
   assert.equal(host.querySelectorAll('.ah-day-earlier-list .ah-drive-row').length, 3);
