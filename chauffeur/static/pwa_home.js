@@ -2463,6 +2463,27 @@
         }
     }
 
+    function swipeStart(e) {
+        if (e.touches.length !== 1) return null;
+        let scroller = null;
+        for (let el = e.target; el; el = el.parentElement) {
+            const overflowY = window.getComputedStyle(el).overflowY;
+            if ((overflowY === 'auto' || overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 1) {
+                scroller = el;
+                break;
+            }
+            if (el === root) break;
+        }
+        return {
+            x: e.touches[0].clientX, y: e.touches[0].clientY,
+            scroller, top: scroller ? scroller.scrollTop : 0,
+        };
+    }
+
+    function downDismissAllowed(start) {
+        return !start.scroller || (start.top <= 0 && start.scroller.scrollTop <= 0);
+    }
+
     function build() {
         if (root) return;
         root = document.createElement('section');
@@ -2761,20 +2782,14 @@
         });
         let sheetTouch = null;
         q('.ah-sheet').addEventListener('touchstart', e => {
-            const body = q('.ah-sheet-body');
-            const fromHead = !!(e.target && e.target.closest('.ah-sheet-head, .ah-sheet-handle'));
-            if (e.touches.length === 1 && (fromHead || !body || body.scrollTop <= 0)) {
-                sheetTouch = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-            } else {
-                sheetTouch = null;
-            }
+            sheetTouch = swipeStart(e);
         }, { passive: true });
         q('.ah-sheet').addEventListener('touchend', e => {
             const s = sheetTouch, end = e.changedTouches[0];
             sheetTouch = null;
             if (!s || !end || !sheetState) return;
             const dx = end.clientX - s.x, dy = end.clientY - s.y;
-            if (dy >= 65 && Math.abs(dy) > 2 * Math.abs(dx)) closeCardSheet();
+            if (dy >= 65 && Math.abs(dy) > 2 * Math.abs(dx) && downDismissAllowed(s)) closeCardSheet();
         }, { passive: true });
 
         const advanceGreeting = step => {
@@ -2788,14 +2803,14 @@
         // Greeting carousel: sideways swipe -> runner-up; swipe down -> dismiss
         let carTouch = null;
         q('.ah-carousel').addEventListener('touchstart', e => {
-            carTouch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+            carTouch = swipeStart(e);
         }, { passive: true });
         q('.ah-carousel').addEventListener('touchend', e => {
             const s = carTouch, end = e.changedTouches[0];
             carTouch = null;
             if (!s || !end || mode !== 'greeting' || sheetState) return;
             const dx = end.clientX - s.x, dy = end.clientY - s.y;
-            if (dy >= 65 && Math.abs(dy) > 2 * Math.abs(dx)) {
+            if (dy >= 65 && Math.abs(dy) > 2 * Math.abs(dx) && downDismissAllowed(s)) {
                 lastCardSwipeAt = Date.now();
                 dismissCurrentCard();
             } else if (Math.abs(dx) >= 45 && Math.abs(dx) > 1.5 * Math.abs(dy)) {
@@ -2807,7 +2822,7 @@
         // Active answer card: swipe down or sideways -> dismiss
         let cardTouch = null;
         q('.ah-card-host').addEventListener('touchstart', e => {
-            cardTouch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+            cardTouch = swipeStart(e);
         }, { passive: true });
         q('.ah-card-host').addEventListener('touchend', e => {
             const s = cardTouch, end = e.changedTouches[0];
@@ -2816,7 +2831,7 @@
             const dx = end.clientX - s.x, dy = end.clientY - s.y;
             const sideways = Math.abs(dx) >= 65 && Math.abs(dx) > 2 * Math.abs(dy);
             const downward = dy >= 65 && Math.abs(dy) > 2 * Math.abs(dx);
-            if (sideways || downward) {
+            if (sideways || (downward && downDismissAllowed(s))) {
                 lastCardSwipeAt = Date.now();
                 dismissCurrentCard();
             }
