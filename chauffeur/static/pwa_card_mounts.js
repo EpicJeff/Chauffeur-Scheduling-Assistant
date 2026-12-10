@@ -252,8 +252,43 @@
             || new Date(a.start) - new Date(b.start)).map(row => ({...row, meta:row.names.join(', ')}));
     }
 
+    // Reuse the app's first read. The card owns only its wait and its cleanup.
+    function waitForSchedule(host, text, mount) {
+        if (typeof window.pwaScheduleReady !== 'function') return null;
+        const owner = selectedMemberId, view = currentView;
+        let restored = false, finished = false, restoreCard = null;
+        const current = () => !restored && owner === selectedMemberId && view === currentView
+            && host.isConnected && allowed('family');
+        const status = document.createElement('p');
+        status.className = 'ah-summary-empty';
+        status.setAttribute('role', 'status');
+        status.textContent = text;
+        host.append(status);
+        const finish = ready => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            if (!current()) return;
+            status.remove();
+            if (ready && typeof scheduleData !== 'undefined' && scheduleData) restoreCard = mount();
+            if (!restoreCard) host.dispatchEvent(new CustomEvent('pwa-card-empty'));
+        };
+        const timer = setTimeout(() => finish(false), 20000);
+        try { Promise.resolve(window.pwaScheduleReady()).then(finish, () => finish(false)); }
+        catch (_) { finish(false); }
+        return () => {
+            restored = true;
+            clearTimeout(timer);
+            status.remove();
+            restoreCard?.();
+        };
+    }
+
     function summaryDay(host, params, full = false) {
         const family = params.scope === 'family' && allowed('family');
+        if (family && typeof scheduleData !== 'undefined' && !scheduleData) {
+            return waitForSchedule(host, 'Loading family day…', () => summaryDay(host, params, full));
+        }
         if (family ? (typeof scheduleData === 'undefined' || !scheduleData
             || typeof currentDates === 'undefined' || !Array.isArray(currentDates) || typeof pwaAgendaRow !== 'function')
             : (!personalDayAllowed() || typeof pwaRenderBrief !== 'function'
@@ -577,6 +612,9 @@
     }
 
     function summaryPlanDay(host, params) {
+        if (allowed('family') && typeof scheduleData !== 'undefined' && !scheduleData) {
+            return waitForSchedule(host, 'Loading drives…', () => summaryPlanDay(host, params));
+        }
         if (!allowed('family') || typeof pwaLeaveStrips !== 'function'
             || typeof scheduleData === 'undefined' || !scheduleData) return null;
         const date = dateOf(params.date);
@@ -590,7 +628,8 @@
         if (!currentDates.includes(date)) {
             if (typeof pwaBriefEnsureDate !== 'function') return null;
             // Read the missing date without selecting it in Plan or My Day.
-            result = pwaBriefEnsureDate(date, {forCard:true, cardHost:host, isCurrent:() => !restored});
+            result = pwaBriefEnsureDate(date, {forCard:true, cardHost:host, isCurrent:() => !restored
+                && owner === selectedMemberId && currentView === startView && host.isConnected});
         }
 
         const wrap = document.createElement('section');
@@ -1191,6 +1230,9 @@
     });
     PwaCards.register('plan_day', {
         mount(host, params) {
+            if (allowed('family') && typeof scheduleData !== 'undefined' && !scheduleData) {
+                return waitForSchedule(host, 'Loading drives…', () => summaryPlanDay(host, params));
+            }
             if (!allowed('family') || typeof pwaRefreshPlan !== 'function'
                 || typeof pwaBriefSelectDate !== 'function' || typeof scheduleData === 'undefined'
                 || !scheduleData || typeof currentDates === 'undefined') return null;
