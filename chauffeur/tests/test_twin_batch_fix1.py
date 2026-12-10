@@ -10,9 +10,8 @@ import traceback
 from unittest.mock import patch
 
 # Service imports must never see the developer's real store. Keep all scratch
-# files within this worktree, including helpers imported by the HTTP fixture.
-SCRATCH = Path(__file__).resolve().parents[1] / '.tmp-batch-fix1'
-SCRATCH.mkdir(exist_ok=True)
+# files under TEMP, including helpers imported by the HTTP fixture.
+SCRATCH = Path(tempfile.mkdtemp(prefix='chauffeur_batch_fix1_'))
 tempfile.tempdir = str(SCRATCH)
 os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='batch_fix1_')
 os.environ.pop('HA_BASE_URL', None)

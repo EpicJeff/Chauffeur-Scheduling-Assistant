@@ -46,7 +46,7 @@ def _canonical(value, context='unknown'):
     for key, item in sorted(value.items()):
         # camera_views is consumed by camera preview/facing UI only. Fixture
         # facing/emitters remain relevant and are NOT removed here.
-        if key in neutral:
+        if key in neutral or context == 'site' and key == 'mow_zones':
             continue
         if type(item) in (dict, list):
             item = _canonical(item, children.get(key, 'unknown'))

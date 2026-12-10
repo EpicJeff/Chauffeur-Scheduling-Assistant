@@ -1,11 +1,32 @@
 import { moveTargets, moveOps } from './move_to.js';
 import { findPiece } from './piece_operations.js';
 import { createContextMenu } from './context_menu.js';
+import { groupTransform, transformOperations } from './group_transform.js';
 
 // Card and canvas/Scene menus share destinations, refusal wording and the save
 // path. Capture the owners when the menu opens; compute against the queued plan.
 export function moveToAction({ refs, getPlan, getLabel, applyBatch, selectionStore, canEdit,
   chooseDestination, queue = work => work() }) {
+  if (refs.length && refs.every(ref => ref.kind === 'mow_zones')) {
+    const owners = refs.map(ref => ({...ref}));
+    return {label: 'Move to', disabled: !canEdit(), children: [{label: 'Site coordinates', disabled: !canEdit(),
+      run: async () => {
+        if (!canEdit()) return;
+        const input = await window.promptInput('Move mowing zones', 'Centre X, Y in site feet', {value: '', placeholder: '20, 30'});
+        if (input == null) return;
+        const parts = String(input).split(',');
+        const point = parts.map(v => v.trim() ? Number(v) : NaN);
+        if (point.length !== 2 || !point.every(Number.isFinite)) { window.showGlobalAlert('Use two site coordinates, such as 20, 30.'); return; }
+        await queue(async () => {
+          if (!canEdit()) return;
+          const plan = getPlan(), group = groupTransform(plan, owners, 'move');
+          if (!group || group.records.length !== owners.length) { window.showGlobalAlert('A selected mowing zone cannot be moved.'); return; }
+          const ops = transformOperations(group, {by: point.map((v, i) => v - group.centre[i])});
+          if (ops.length) await applyBatch(ops, {label: 'Move mowing zones'});
+          selectionStore.set(owners);
+        });
+      }}]};
+  }
   if (!refs.some(ref => ['item', 'furniture'].includes(ref.kind))) return null;
   const owners = refs.map(ref => ({ ...ref }));
   const targets = moveTargets(getPlan(), owners);

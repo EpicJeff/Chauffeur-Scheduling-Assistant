@@ -20,6 +20,7 @@ DEMO_AREA_FIXTURE_ID = 'fixture:9b4d2e18-5f7a-4c31-8e62-14a9d7b2c305'
 DEMO_PAID_KEY = 'demo-paid-key-placeholder'
 # Explicit reviewed vocabulary, independent of the data collector below.
 INVENTED_TEXT = frozenset((
+    'Front lawn', 'Back lawn',
     'Avery', 'Jordan', 'Pip', 'Milo', 'Avery demo calendar', 'Jordan demo calendar',
     'Pip demo calendar', 'Milo demo calendar', 'Demo home', 'Comet wagon', 'Cloudbug mini',
     'Moonkite team practice', 'Cloud orchestra', 'Paper comet workshop', 'Pretend Meadow',
@@ -446,6 +447,32 @@ def seed_water_drive(fake):
                                  ('sensor.demo_pool_rpm', '2200', 'Demo pool pump speed')]:
         fake.states[entity] = dict(entity_id=entity, state=state,
             attributes={'friendly_name': name, **({'unit_of_measurement': 'rpm'} if entity.startswith('sensor.') else {})})
+
+
+def seed_mow_zones(fake):
+    """Invented map areas and ordinary editable zones, isolated from real HA."""
+    _require_demo_storage('demo mowing zones seed')
+    seed_robot_mower(fake)
+    from services import ha_api, twin_store
+    registry = ha_api.get_entity_registry
+    area_ids = ['switch.demo_clover_front', 'switch.demo_clover_back']
+    for eid, name, area_hash in zip(area_ids, ['Front lawn', 'Back lawn'], [1234, 9876]):
+        attrs = {'friendly_name': name, 'hash': area_hash, 'order': None}
+        fake.devices[-1]['entities'].append((eid, 'off', attrs))
+        fake.states[eid] = dict(entity_id=eid, state='off', attributes=attrs)
+    ha_api.get_entity_registry = lambda ttl=300: [dict(row, platform='mammotion')
+        if row['entity_id'] in [DEMO_MOWER_ENTITY, *area_ids] else row for row in registry(ttl)]
+    fake.orig.setdefault('get_services', ha_api.get_services)
+    ha_api.get_services = lambda ttl=300: [dict(domain='mammotion', services={'start_mow': {'fields': {'areas': {}}}})]
+
+    def zones(before):
+        model = copy.deepcopy(before)
+        model['site']['mow_zones'] = [dict(id='demo-zone-front', name='Front lawn', mower='demo-mower',
+            area=area_ids[0], polygon=[[8,-28],[35,-28],[35,-12],[8,-12]]),
+            dict(id='demo-zone-back', name='Back lawn', mower='demo-mower', area=area_ids[1],
+                 polygon=[[38,-28],[60,-28],[60,-12],[38,-12]])]
+        return model
+    twin_store.update_model(zones, 'edit', note='demo mowing zones')
 
 
 def seed_robot_mower(fake):

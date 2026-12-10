@@ -2348,7 +2348,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False):
     before = None if _batch_inplace else {'site': deepcopy(model['site'])}
     words = 'Changed the site item.'
     name = op.get('list')
-    if name not in ('planting', 'furniture', 'beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fence', 'yard_rooms'):
+    if name not in ('planting', 'furniture', 'beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fence', 'yard_rooms', 'mow_zones'):
         raise Refused('Choose a yard item.')
     singleton = name in ('pool', 'fire_pit', 'fence') and not isinstance(model['site'].get(name), list)
     pieces = ([model['site'][name]] if model['site'].get(name) else []) if singleton else model['site'].setdefault(name, [])
@@ -2370,6 +2370,8 @@ def _site_op(model, op, actor, *, _batch_inplace=False):
                 piece['elevation'] = _number(op['elevation'])
         except ValueError as exc:
             raise Refused(str(exc)) from exc
+        if name == 'mow_zones':
+            twin_site_shapes.validate_mower_link(piece, model)
         piece['id'] = _create_id(model['site'], name, op)
         if actor == 'person':
             piece['src'] = {'person': True}
@@ -2424,6 +2426,10 @@ def _site_op(model, op, actor, *, _batch_inplace=False):
             change = {k: v for k, v in op.items() if k not in ('op', 'list', 'id', 'index')}
             try:
                 words = twin_site_shapes.update(name, pieces[index], change, model['site'].get('lot'))
+                # A batch may have removed this zone's previous mower; final
+                # deletion cleanup clears that link. Validate new references now.
+                if name == 'mow_zones' and 'mower' in change:
+                    twin_site_shapes.validate_mower_link(pieces[index], model)
             except ValueError as exc:
                 raise Refused(str(exc)) from exc
             if actor == 'person':
@@ -2446,7 +2452,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False):
                 piece['at'] = _point(op.get('at'))
             else:
                 raise Refused('Move this shape by a distance in lot feet.')
-            if name in ('beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fence', 'yard_rooms'):
+            if name in ('beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fence', 'yard_rooms', 'mow_zones'):
                 from services import twin_site_shapes
                 key = next((k for k in ('polygon', 'points', 'polyline', 'at') if k in piece), None)
                 try:

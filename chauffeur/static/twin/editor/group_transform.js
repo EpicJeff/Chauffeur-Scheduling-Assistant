@@ -14,7 +14,7 @@ import { findPost } from '../porch_posts.js';
 const FT = .3048, rad = a => a * Math.PI / 180;
 const wrap = a => (a % 360 + 360) % 360;
 const key = r => JSON.stringify([r.buildingId ?? null, r.pieceId]);
-const shapes = ['terraces', 'hardscape', 'beds', 'edges', 'fence', 'fire_pit', 'yard_rooms'];
+const shapes = ['terraces', 'hardscape', 'beds', 'edges', 'fence', 'fire_pit', 'yard_rooms', 'mow_zones'];
 const collections = { wall: 'walls', opening: 'openings', item: 'items', anchor: 'anchors' };
 export function groupRecord(plan, ref) {
   const id = ref.pieceId ?? ref.id, bid = ref.buildingId ?? ref.building;

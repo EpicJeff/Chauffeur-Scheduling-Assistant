@@ -1,3 +1,4 @@
+import { drawMowZoneArea } from './mow_zone_area.js';
 import { findPiece, createPieceLookup } from './piece_operations.js';
 import { canTransform, groupRecord } from './group_transform.js';
 import { siteShapeLabels } from '../objects.js';
@@ -13,7 +14,7 @@ import { drawMoveToButton } from './move_to_action.js';
 const noun = {
   planting: ['plant', 'plants'], furniture: ['object', 'objects'], opening: ['opening', 'openings'],
   light_fixture: ['light', 'lights'], effect_fixture: ['effect', 'effects'],
-  beds: ['planting bed', 'planting beds'], edges: ['planting edge', 'planting edges'], yard_rooms: ['yard room', 'yard rooms'],
+  beds: ['planting bed', 'planting beds'], edges: ['planting edge', 'planting edges'], yard_rooms: ['yard room', 'yard rooms'], mow_zones: ['mowing zone', 'mowing zones'],
   steps: ['pool steps', 'pool steps'], terraces: ['pad', 'pads'], roof: ['roof', 'roofs'], stair: ['stair', 'stairs'],
   garage: ['garage door', 'garage doors'], slider: ['slider', 'sliders'], bifold: ['folding door', 'folding doors'],
   passage: ['open passage', 'open passages'], item: ['item', 'items'], anchor: ['anchor', 'anchors'],
@@ -299,6 +300,11 @@ export function drawSelectionCard(host, options) {
           const ops=current.filter(record=>record.piece.asset!==id).map(record=>objectOperation(record,{asset:id}));
           if (ops.length) await applyBatch(ops); onSaved();
         })});
+    }
+    if (owners.length === 1 && owners[0].kind === 'mow_zones') {
+      const getRecord = () => findPiece(getPlan(), owners[0].pieceId, null);
+      ownMaterial(drawMowZoneArea(slotHost, {getRecord, canEdit, queue: runQueue, report, onSaved,
+        save: change => {const record = getRecord(); return record && applyBatch([{op:'update_site_shape',list:'mow_zones',id:record.piece.id,...change}]);}}));
     }
     if (refs.every(ref => ref.kind === 'opening')) {
       const records = data.records;

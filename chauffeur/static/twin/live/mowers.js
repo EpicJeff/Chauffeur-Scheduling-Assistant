@@ -79,7 +79,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     const ground = groundAt(view.plan, x, y);
     // A hosted node already includes its floor/slab and authored elevation.
     const base = dock && row.dock?.building && row.dock.authoredWorldY != null ? row.dock.authoredWorldY
-      : dock && row.building ? row.authoredWorldY
+      : dock && !row.dock && row.building ? row.authoredWorldY
       : (ground + (dock ? row.dock?.object.elevation || 0 : row.object.elevation || 0)) * FT;
     point.set(x * FT, base + (dock ? row.park.lift : 0), -y * FT);
     row.node.position.copy(point.applyMatrix4(row.inverse));

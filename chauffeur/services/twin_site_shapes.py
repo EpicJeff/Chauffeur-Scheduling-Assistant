@@ -4,7 +4,7 @@ import re
 from services import twin_terrain as terrain
 
 
-KINDS = ('beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fence', 'yard_rooms')
+KINDS = ('beds', 'hardscape', 'edges', 'pool', 'fire_pit', 'fence', 'yard_rooms', 'mow_zones')
 MATERIALS = ('mulch', 'patio_concrete', 'paving', 'lawn', 'base', 'fence')
 FIRE_FIELDS = {'fuel', 'body', 'top', 'height_in', 'glass', 'entity'}
 # Library material slots per feature part (user, 2026-11-13: "Why doesn't everything just have
@@ -253,6 +253,9 @@ def create(name, values, lot, *, require_inside=False):
     if name == 'yard_rooms':
         defaults = {'name': 'Yard room'}
         allowed = {'polygon', 'name', 'ha_area', 'feature'}
+    if name == 'mow_zones':
+        defaults = {'name': 'Mowing zone', 'mower': None, 'area': None}
+        allowed = {'polygon', 'name', 'mower', 'area'}
     if name == 'pool':
         defaults.update(depth=5, coping=1, material='paving')
         allowed |= {'depth', 'coping', 'features', 'drive'}
@@ -307,6 +310,15 @@ def create(name, values, lot, *, require_inside=False):
 
 
 def validate(name, piece, *, legacy_height=False):
+    if name == 'mow_zones':
+        if not isinstance(piece.get('name'), str) or not 1 <= len(piece['name'].strip()) <= 40:
+            raise ValueError('Use a zone name of 1 to 40 characters.')
+        if not isinstance(piece.get('polygon'), list):
+            raise ValueError('Draw a mowing zone outline.')
+        if piece.get('mower') is not None and not isinstance(piece['mower'], str):
+            raise ValueError('Choose a mower on this site.')
+        if piece.get('area') is not None and (not isinstance(piece['area'], str) or len(piece['area']) > 200):
+            raise ValueError('Use an area key of up to 200 characters.')
     if name == 'yard_rooms':
         feature = piece.get('feature')
         if feature is not None and (not isinstance(feature, dict) or set(feature) not in ({'list', 'id'}, {'list', 'id', 'feature'})
@@ -332,7 +344,7 @@ def validate(name, piece, *, legacy_height=False):
             raise ValueError('Choose a fire pit shape.')
         if (round_pit and key is not None or not round_pit and (key != 'polygon' or 'at' in piece or 'radius' in piece)):
             raise ValueError('Round pits use a centre and radius; other pits use an outline.')
-    closed = not path and (name in ('beds', 'hardscape', 'pool', 'yard_rooms') or key == 'polygon')
+    closed = not path and (name in ('beds', 'hardscape', 'pool', 'yard_rooms', 'mow_zones') or key == 'polygon')
     if round_pit:
         points = [piece.get('at')]
     else:
@@ -397,6 +409,8 @@ def update(name, piece, change, lot, *, require_inside=False):
         raise ValueError('Choose a finite height above surface.')
     if name == 'yard_rooms':
         allowed |= {'name', 'ha_area'}
+    if name == 'mow_zones':
+        allowed |= {'name', 'mower', 'area'}
     if name in ('beds', 'hardscape', 'edges', 'pool'):
         allowed |= {'material'}
     if name == 'hardscape' and piece.get('kind') == 'path':
@@ -467,7 +481,7 @@ def update(name, piece, change, lot, *, require_inside=False):
             piece['pavers'] = pavers(piece['pavers'])
     if not piece.get('materials', True):
         piece.pop('materials')
-    if name == 'yard_rooms' and isinstance(piece.get('name'), str):
+    if name in ('yard_rooms', 'mow_zones') and isinstance(piece.get('name'), str):
         piece['name'] = piece['name'].strip()
     if name == 'fire_pit' and piece.get('entity') is None:
         piece.pop('entity', None)
@@ -498,3 +512,11 @@ def update(name, piece, change, lot, *, require_inside=False):
     if outside and require_inside:
         raise ValueError('The yard shape must stay inside the lot.')
     return 'Changed the yard shape.' + (' Warning: this shape extends outside the lot.' if outside else '')
+
+
+def validate_mower_link(piece, model):
+    from services import twin_objects
+    mower = piece.get('mower')
+    if mower is not None and not any(p.get('id') == mower and twin_objects.kind(p) == 'mower'
+                                     and p.get('state') != 'ghost' for p in twin_objects.placed_objects(model)):
+        raise ValueError('Choose a mower on this site.')

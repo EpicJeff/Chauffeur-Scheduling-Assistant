@@ -69,12 +69,20 @@ No new object kind; zones are not baked and cast nothing.
   the ordered HA calls; raises `ValueError("<plain sentence>")` on an unknown key or no support.
 - `Adapter.shapes(...) -> None` unless the integration exposes area polygons (none yet).
 - Generic: `supported` False, reason "This mower's integration can't start by area."
-- Mammotion: the task 4 job confirms the integration's real entities and services
-  (from its source: github mikey0000/Mammotion-HA, and the HA services list at runtime)
-  and records them in this section. Expected shape: one `switch` per map area on the
-  mower's HA device; start = `mammotion.start_mow` with the chosen area switches when
-  HA lists that service, else turn the chosen area switches on and the rest off, then
-  `lawn_mower.start_mowing`.
+- Mammotion (source confirmed 2026-12-10): `switch.py` creates area switches on the
+  mower's HA device with translation key `area` or `area_plain`, unique id
+  `<coordinator.unique_name>_<signed area hash>`, and state attributes `hash` and
+  `order`. Entity ids can be renamed: identification uses platform + device id +
+  translation key, falling back to the numeric `hash` attribute when HA's registry
+  list omits translation keys. Display name is registry override `name`, then state
+  `friendly_name`, then registry `original_name`. `services.yaml` and `lawn_mower.py`
+  confirm `mammotion.start_mow`, targeting the mower entity, with `areas` = selected
+  switch entity ids (not numeric hashes). Check HA's service list at runtime; absent
+  that service, turn other area switches off, selected switches on, then call
+  `lawn_mower.start_mowing`. These four sources (`switch.py`, `services.yaml`,
+  `lawn_mower.py`, `const.py`) expose no entity area polygons; `shapes()` stays None.
+  Source: https://github.com/mikey0000/Mammotion-HA/tree/main/custom_components/mammotion.
+  No household installation was inspected.
 
 **Endpoints** (`main.py`, beside the other `/api/house/twin` routes):
 - `GET /api/house/twin/mowers/{object_id}/areas` -> the `areas()` dict plus

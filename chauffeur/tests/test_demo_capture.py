@@ -2278,6 +2278,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
         inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-robot-mower')
+        inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-zone-editor')
         inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
@@ -3584,6 +3585,40 @@ print('collection and lamp models seeds passed')
 
 
 class RobotMowerDemoTests(unittest.TestCase):
+    def test_mowing_zone_editor_shot_and_seed(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        self.assertIn('twin-mowing-zone-editor', demo.OPT_IN_SHOTS)
+        self.assertNotIn('twin-mowing-zone-editor', demo.SHOTS)
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
+            demo.capture(out, ['twin-overview', 'twin-mowing-zone-editor'])
+            self.assertEqual([call.args[1] for call in capture.call_args_list], [['twin-overview'], ['twin-mowing-zone-editor']])
+        code = r'''
+import os, sys
+from pathlib import Path
+sys.path[:0]=[str(Path.cwd()),str(Path.cwd()/'tests')]
+from tools import demo_seed as seed
+from tools.demo_capture import isolated_data
+os.environ.pop('CHAUFFEUR_DATA_DIR',None)
+try: seed.seed_mow_zones(None)
+except RuntimeError: pass
+else: raise AssertionError('seed must require isolated storage')
+with isolated_data():
+    data,fake=seed.seed()
+    seed.seed_mow_zones(fake)
+    from services import twin_store,ha_api,mower_adapters
+    zones=twin_store.current_model()['site']['mow_zones']
+    assert len(zones)==2 and all(z['mower']=='demo-mower' for z in zones)
+    assert seed.visible_strings(zones)<=seed.INVENTED_TEXT
+    registry=ha_api.get_entity_registry()
+    areas=mower_adapters.adapter_for(seed.DEMO_MOWER_ENTITY,registry).areas(seed.DEMO_MOWER_ENTITY,ha_api.get_states(),registry,ha_api.get_services())
+    assert areas['supported'] and {a['key'] for a in areas['areas']}=={z['area'] for z in zones}
+    assert not fake.calls
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_robot_mower_capture_path(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture as demo, demo_seed

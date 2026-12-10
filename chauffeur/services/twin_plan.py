@@ -798,13 +798,13 @@ def _site(site, notes):
             except ValueError:
                 notes.append(f'Dropped site {name}: invalid outline or dimensions.')
         site[name] = kept if isinstance(value, list) else kept[0] if kept else None
-    for name in ('beds', 'planting', 'furniture', 'edges', 'hardscape', 'terraces', 'yard_rooms'):
+    for name in ('beds', 'planting', 'furniture', 'edges', 'hardscape', 'terraces', 'yard_rooms', 'mow_zones'):
         kept = []
         for index, item in enumerate(_items(site, name, notes)):
             valid = isinstance(item, dict)
             if valid and (name in twin_site_shapes.SLOTS or name == 'terraces'):
                 slots(name, item)
-            if valid and name == 'yard_rooms':
+            if valid and name in ('yard_rooms', 'mow_zones'):
                 try:
                     twin_site_shapes.validate(name, item)
                 except ValueError:
@@ -836,7 +836,7 @@ def _site(site, notes):
     pieces = [item for name in ('pool', 'fire_pit', 'fence')
               if isinstance((item := site.get(name)), dict)]
     pieces.extend(item for name in ('fire_pit', 'fence') if isinstance(site.get(name), list) for item in site[name])
-    pieces.extend(item for name in ('beds', 'planting', 'furniture', 'edges', 'hardscape', 'terraces', 'yard_rooms')
+    pieces.extend(item for name in ('beds', 'planting', 'furniture', 'edges', 'hardscape', 'terraces', 'yard_rooms', 'mow_zones')
                   for item in site[name])
     _piece_meta(pieces, 'site', notes)
     kept = []
@@ -1080,7 +1080,7 @@ def overlay_director(plan: dict, revised: dict) -> tuple[dict, list[str]]:
             old = plan['site'].get(key)
             if key not in DIRECTOR_LISTS:
                 if value != old:
-                    label = {'yard_rooms': 'yard rooms', 'devices': 'yard devices',
+                    label = {'yard_rooms': 'yard rooms', 'mow_zones': 'mowing zones', 'devices': 'yard devices',
                              'compose_overrides': 'saved yard edits'}.get(key, str(key).replace('_', ' '))
                     if isinstance(old, list) and (value is None or value == []
                             or isinstance(value, dict) and _director_removal(value)):

@@ -257,18 +257,19 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
           return value;
         } });
     }
-    if (siteShapeKinds.includes(kind) || ['ledge', 'steps', 'spa', 'terraces'].includes(kind)) shapeFields(record, add);
+    if (siteShapeKinds.includes(kind) || ['ledge', 'steps', 'spa', 'terraces'].includes(kind)) shapeFields(record, add, plan);
     if (['light_fixture', 'effect_fixture'].includes(kind)) fixtureFields(record, add);
     return rows;
   }
 }
 
-function shapeFields(record, add) {
+function shapeFields(record, add, plan) {
   const { piece: p, kind } = record;
   const save = change => kind === 'terraces' ? { op: 'update_pad', id: p.id, ...change } : shapeOperation(record, change);
   const field = (key, label, value, change = value => ({ [key]: value }), options = {}) => add(key, label, value, value => save(change(value)), options);
   const select = (key, label, value, choices, change) => field(key, label, value, change, { type: 'select', choices });
-  if (kind === 'yard_rooms') { field('name', 'Name', p.name, value => ({ name: value.trim() }), { type: 'text' }); }
+  if (['yard_rooms', 'mow_zones'].includes(kind)) { field('name', 'Name', p.name, value => ({ name: value.trim() }), { type: 'text' }); }
+  if (kind === 'mow_zones') select('mower', 'Mower', p.mower || '', objectReferenceChoices(plan, 'mower'), value => ({mower: value || null, area: null}));
   const centre = shapeCentre(p), size = shapeSize(p);
   for (const [i, axis] of ['X', 'Y'].entries()) field(`centre.${i}`, `Centre ${axis} (ft)`, centre[i], value => transformShape(p, { centre: centre.map((v, j) => j === i ? value : v) }));
   if (!['fence', 'ledge', 'steps', 'spa'].includes(kind)) field('rotation', 'Angle (degrees)', p.rotation || 0, rotation => transformShape(p, { rotation }));
