@@ -26,6 +26,7 @@ Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
 
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-tv-glow --timeout 360 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-editor-light-preview --timeout 360 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-sky-orbit --timeout 300 --out "<dir>"
 
 All service imports live in the isolated worker. The supervisor owns its data
 directory and process tree, including a browser that fails during launch.
@@ -69,6 +70,7 @@ OPT_IN_SHOTS += ('twin-shade-match',)
 OPT_IN_SHOTS += ('twin-light-on-model', 'twin-tv-glow')
 OPT_IN_SHOTS += ('twin-editor-light-preview',)
 OPT_IN_SHOTS += ('twin-camera-live', 'twin-security-cameras')
+OPT_IN_SHOTS += ('twin-sky-orbit',)
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
@@ -87,6 +89,7 @@ TV_GLOW_STILLS = tuple(f'twin-tv-glow-{phase}-{state}-{frame}' for phase in ('li
 LIGHT_ON_MODEL_STILLS = ('twin-light-on-model', 'twin-light-on-model-close', 'twin-light-on-model-moved')
 EDITOR_LIGHT_PREVIEW_STILLS = tuple(f'twin-editor-light-preview-{tier}-{state}'
                                   for tier in ('low', 'high') for state in ('off', 'all', 'spot-edit', 'undo'))
+SKY_ORBIT_STILLS = ('twin-sky-orbit', 'twin-sky-orbit-ground', 'twin-sky-orbit-lookup')
 SHADE_MATCH_HOURS = (10, 13, 17)
 SHADE_MATCH_STILLS = tuple(f'twin-shade-match-{frame}-{hour}' for hour in SHADE_MATCH_HOURS for frame in ('overview', 'porch'))
 GIZMO_STILLS = (
@@ -171,6 +174,7 @@ SURFACE_LABELS.update({name:'TV own-image screen glow' for name in ('twin-tv-glo
 SURFACE_LABELS.update({name:'Editor fixture light preview' for name in ('twin-editor-light-preview', *EDITOR_LIGHT_PREVIEW_STILLS)})
 SURFACE_LABELS['twin-camera-live'] = 'Porch camera live ring card'
 SURFACE_LABELS['twin-security-cameras'] = 'Security mode with a pinned live camera'
+SURFACE_LABELS.update(dict(zip(SKY_ORBIT_STILLS, ('house orbit at its default height', 'house orbit at eye height', 'look-up tilt at a high sun'))))
 
 OVERVIEW_CAMERA = dict(position=[-9, 12.5, 20], target=[8.3, 0.2, -2.1])
 # Close elevated SE framing putting dark wet porch deck & lawn behind both the
@@ -319,6 +323,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     const el = document.querySelector('[x-data="homeBoard()"]');
     ready = path.endsWith('/home') && visible(el) && (window.Alpine?.$data(el)?.board?.tiles || []).length > 0;
   }
+  if (shot.startsWith('twin-sky-orbit')) ready = path.endsWith('/house/twin') && twin;
   if (shot === 'twin-overview' || shot === 'twin-gutters') {
     ready = path.endsWith('/house/twin') && twin;
     if (shot === 'twin-gutters' && final) ready = ready && !!window.__demoGutterFrame?.spout;
@@ -1016,6 +1021,85 @@ def capture(out, shots, timeout=82):
         raise
 
 
+# High summer sun over the demo house (lat 40, lon 0: about 73 degrees up at local noon).
+SKY_ORBIT_CLOCK = '2026-06-21T12:00:00+00:00'
+# Each pose keeps the House target and fitted distance and turns the orbit so the camera
+# stands on the far side of the sun. polar 'ground' rides the eye-height limit.
+SKY_ORBIT_POSE = """async ({polar, tilt}) => {
+  const v = window.__twin, T = v.camera.position.constructor;
+  v.levels.go({level: 'house'}, {immediate: true});
+  const frame = () => new Promise(done => requestAnimationFrame(() => done()));
+  await frame(); await frame();
+  // The sun is the shadow caster; the low tier casts none, so take its brightest directional light.
+  const sun = []; v.scene.traverse(o => { if (o.isDirectionalLight) sun.push(o); });
+  sun.sort((a, b) => (b.castShadow - a.castShadow) || (b.intensity - a.intensity));
+  const target = v.controls.target.clone(), offset = v.camera.position.clone().sub(target), distance = offset.length();
+  const toSun = sun[0] ? sun[0].position.clone().sub(sun[0].target.getWorldPosition(new T())) : new T(0, 1, 1);
+  const yaw = Math.atan2(-toSun.x, -toSun.z);
+  const phi = polar === 'ground' ? v.controls.maxPolarAngle : polar;
+  v.camera.position.set(target.x + distance * Math.sin(phi) * Math.sin(yaw), target.y + distance * Math.cos(phi),
+    target.z + distance * Math.sin(phi) * Math.cos(yaw));
+  v.controls.update();
+  v.levels.setTilt(tilt); v.render();
+  // render() holds while programs compile, so wait until the viewer reports idle
+  // frames with a steady [programs, calls, triangles] signature before timing (as
+  // _settle does). No compileAsync here: the probe counts the programs a pose needs.
+  const r = v.renderer3;
+  let busy = true;
+  const off = v.onFrameTiming((now, state) => { busy = state.busy; });
+  try {
+    for (let last = '', stable = 0, i = 0; stable < 20; i++) {
+      if (i > 1800) throw new Error('sky orbit pose never settled');
+      v.render(); await frame();
+      const signature = [r.info.programs.length, r.info.render.calls, r.info.render.triangles].join(':');
+      stable = signature === last && !busy && r.info.render.calls > 0 ? stable + 1 : 0;
+      last = signature;
+    }
+  } finally { off(); }
+  const gl = r.getContext(), pixel = new Uint8Array(4), times = [];
+  for (let i = 0; i < 12; i++) { const t0 = performance.now(); v.render(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel); times.push(performance.now() - t0); }
+  times.sort((a, b) => a - b);
+  r.info.reset(); v.render();
+  if (!r.info.render.calls) throw new Error('sky orbit pose rendered no draws');
+  const FT = .3048;
+  return {phi: Math.acos(Math.max(-1, Math.min(1, (v.camera.position.y - target.y) / v.camera.position.distanceTo(target)))),
+    maxPolar: v.controls.maxPolarAngle, tilt: v.levels.tilt(), eyeFeet: v.camera.position.y / FT,
+    sun: toSun.clone().normalize().toArray(), forward: v.camera.getWorldDirection(new T()).toArray(), calls: r.info.render.calls, triangles: r.info.render.triangles,
+    programs: r.info.programs?.length || 0, programNames: (r.info.programs || []).map(p => p.name), medianMs: times[6]};
+}"""
+
+def _sky_orbit_log(out, tier, still, stats):
+    # Cost per pose for the navigation look check, published beside the stills.
+    path = Path(out) / 'twin-sky-orbit.json'
+    rows = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else []
+    path.write_text(json.dumps([*rows, dict(tier=tier, still=still, **stats)], indent=1), encoding='utf-8')
+
+
+def _capture_sky_orbit(page, save, goto_surface, out):
+    import math
+    poses = (('twin-sky-orbit', math.pi * .36, 0), ('twin-sky-orbit-ground', 'ground', 0),
+             ('twin-sky-orbit-lookup', 'ground', math.radians(70)))
+    goto_surface(page, 'twin-sky-orbit', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+    with _shot_stage('twin-sky-orbit', 'high summer sun'):
+        page.evaluate('(iso) => window.__twin.setClock(iso)', SKY_ORBIT_CLOCK)
+    # Program cost of the new reach alone: the old lowest orbit (.46 pi) first, then the ground.
+    for label, polar in (('settled-default', math.pi * .36), ('old-limit', math.pi * .46), ('ground-first', 'ground')):
+        with _shot_stage('twin-sky-orbit', 'sky orbit program probe'):
+            _sky_orbit_log(out, 'high', label, page.evaluate(SKY_ORBIT_POSE, dict(polar=polar, tilt=0)))
+    for still, polar, tilt in poses:
+        with _shot_stage(still, 'sky orbit pose'):
+            stats = page.evaluate(SKY_ORBIT_POSE, dict(polar=polar, tilt=tilt))
+        _sky_orbit_log(out, 'high', still, stats)
+        save(page, still, True)
+    goto_surface(page, 'twin-sky-orbit', 'house/twin?tier=low&test=1&panel=true&kiosk=true')
+    with _shot_stage('twin-sky-orbit', 'high summer sun, low tier'):
+        page.evaluate('(iso) => window.__twin.setClock(iso)', SKY_ORBIT_CLOCK)
+    for still, polar, tilt in poses:
+        with _shot_stage(still, 'sky orbit pose, low tier'):
+            stats = page.evaluate(SKY_ORBIT_POSE, dict(polar=polar, tilt=tilt))
+        _sky_orbit_log(out, 'low', still, stats)
+
+
 def _still_names(shots):
     return [name for shot in shots for name in (PATH_WIDTH_STILLS if shot == 'path_widths' else
             ORTHO_VIEW_STILLS if shot == 'twin-ortho-views' else
@@ -1026,6 +1110,7 @@ def _still_names(shots):
             LIGHT_ON_MODEL_STILLS if shot == 'twin-light-on-model' else
             EDITOR_LIGHT_PREVIEW_STILLS if shot == 'twin-editor-light-preview' else
             SHADE_MATCH_STILLS if shot == 'twin-shade-match' else
+            SKY_ORBIT_STILLS if shot == 'twin-sky-orbit' else
             ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else
             ('study-standards', 'study-standards-unit') if shot == 'study-standards' else (shot,))]
 
@@ -1668,6 +1753,82 @@ def _capture_light_on_model(served, data, token, out, browser):
             fake.states[eid]['state'] = state
 
 
+def _capture_twin_daylight(desktop, shots, save, goto_surface, out, now):
+    # The shared twin page. Sky orbit runs last and loads its own page, since
+    # it moves the clock, tier and camera, and eave streams leave rain behind.
+    from datetime import timezone
+    from tools.demo_seed import GUTTER_OUTLET_CAMERA
+    if set(shots) & {'twin-overview', 'twin-gutters', 'twin-awning-garden', 'twin-eave-streams'}:
+        name = next(n for n in ('twin-overview', 'twin-gutters', 'twin-awning-garden', 'twin-eave-streams') if n in shots)
+        goto_surface(desktop, name, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+        with _shot_stage(name, 'twin daylight'):
+            desktop.evaluate('(iso) => window.__twin.setClock(iso)', now.replace(hour=12, tzinfo=timezone.utc).isoformat())
+        if 'twin-overview' in shots:
+            with _shot_stage('twin-overview', 'overview framing'):
+                desktop.evaluate('(pose) => window.__twin.setCameraState(pose)', OVERVIEW_CAMERA)
+            save(desktop, 'twin-overview', True)
+        if 'twin-gutters' in shots:
+            with _shot_stage('twin-gutters', 'gutter framing'):
+                _assert_surface(desktop, 'twin-gutters')
+                desktop.evaluate(GUTTER_OUTLET_CAMERA, True)
+            save(desktop, 'twin-gutters', True)
+        if 'twin-awning-garden' in shots:
+            with _shot_stage('twin-awning-garden', 'awning garden framing'):
+                _assert_surface(desktop, 'twin-awning-garden')
+                desktop.evaluate("""(pose) => {
+                  const v = window.__twin;
+                  v.levels.go({ level: 'house' }, { immediate: true });
+                  v.controls.minDistance = 0.2;
+                  v.controls.maxPolarAngle = Math.PI * 0.85;
+                  v.setCameraState(pose);
+                  v.render();
+                }""", AWNING_GARDEN_CAMERA)
+            save(desktop, 'twin-awning-garden', True)
+        if 'twin-eave-streams' in shots:
+            with _shot_stage('twin-eave-streams', 'heavy rain and eave streams'):
+                desktop.evaluate("""async (pose) => {
+                  const v = window.__twin;
+                  const plan = structuredClone(v.plan);
+                  for (const b of plan.buildings || []) {
+                    for (const s of b.roof?.sections || []) delete s.gutters;
+                    for (const r of b.roofs || []) for (const e of r.edges || []) delete e.gutter;
+                    for (const p of b.porches || []) delete p.gutter;
+                  }
+                  await v.rebuild(plan);
+                  v.levels.go({ level: 'house' }, { immediate: true });
+                  v.setWeatherPreview('rain-stopping');
+                  v.setCameraState(pose);
+                  v.render();
+                }""", EAVE_STREAMS_CAMERA)
+                desktop.wait_for_function("""() => {
+                  const v = window.__twin, w = v?.weather;
+                  return w?.precip === 'rain' && w.rate >= 0.99 && w.wetness >= 0.99
+                    && v.eaves?.group?.visible === true
+                    && (v.eaves?.data?.instances?.length || 0) > 0
+                    && (v.eaves?.data?.pours?.length || 0) === 0
+                    && (v.eaves?.uniforms?.eaveFlow?.value || 0) >= 0.95;
+                }""", timeout=READY_TIMEOUT)
+            def align_eave_phase():
+                desktop.evaluate("""async (targetS) => {
+                  if (!window.__demoOrigPerfNow) window.__demoOrigPerfNow = performance.now.bind(performance);
+                  const offset = targetS * 1000 - window.__demoOrigPerfNow();
+                  performance.now = () => window.__demoOrigPerfNow() + offset;
+                  window.__twin.render();
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                }""", EAVE_STREAMS_TIME_S)
+            try:
+                save(desktop, 'twin-eave-streams', True, before_shot=align_eave_phase)
+            finally:
+                desktop.evaluate("""() => {
+                  if (window.__demoOrigPerfNow) {
+                    performance.now = window.__demoOrigPerfNow;
+                    delete window.__demoOrigPerfNow;
+                  }
+                }""")
+    if 'twin-sky-orbit' in shots:
+        _capture_sky_orbit(desktop, save, goto_surface, out)
+
+
 def _capture_pages(served, data, token, out, shots):
     from datetime import datetime, timezone
     import house_editor_model_harness as H
@@ -1836,73 +1997,7 @@ def _capture_pages(served, data, token, out, shots):
         if 'wall-board' in shots:
             goto_surface(desktop, 'wall-board', 'home?panel=true&kiosk=true')
             save(desktop, 'wall-board')
-        if set(shots) & {'twin-overview', 'twin-gutters', 'twin-awning-garden', 'twin-eave-streams'}:
-            name = next(n for n in ('twin-overview', 'twin-gutters', 'twin-awning-garden', 'twin-eave-streams') if n in shots)
-            goto_surface(desktop, name, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
-            with _shot_stage(name, 'twin daylight'):
-                desktop.evaluate('(iso) => window.__twin.setClock(iso)', now.replace(hour=12, tzinfo=timezone.utc).isoformat())
-            if 'twin-overview' in shots:
-                with _shot_stage('twin-overview', 'overview framing'):
-                    desktop.evaluate('(pose) => window.__twin.setCameraState(pose)', OVERVIEW_CAMERA)
-                save(desktop, 'twin-overview', True)
-            if 'twin-gutters' in shots:
-                with _shot_stage('twin-gutters', 'gutter framing'):
-                    _assert_surface(desktop, 'twin-gutters')
-                    desktop.evaluate(GUTTER_OUTLET_CAMERA, True)
-                save(desktop, 'twin-gutters', True)
-            if 'twin-awning-garden' in shots:
-                with _shot_stage('twin-awning-garden', 'awning garden framing'):
-                    _assert_surface(desktop, 'twin-awning-garden')
-                    desktop.evaluate("""(pose) => {
-                      const v = window.__twin;
-                      v.levels.go({ level: 'house' }, { immediate: true });
-                      v.controls.minDistance = 0.2;
-                      v.controls.maxPolarAngle = Math.PI * 0.85;
-                      v.setCameraState(pose);
-                      v.render();
-                    }""", AWNING_GARDEN_CAMERA)
-                save(desktop, 'twin-awning-garden', True)
-            if 'twin-eave-streams' in shots:
-                with _shot_stage('twin-eave-streams', 'heavy rain and eave streams'):
-                    desktop.evaluate("""async (pose) => {
-                      const v = window.__twin;
-                      const plan = structuredClone(v.plan);
-                      for (const b of plan.buildings || []) {
-                        for (const s of b.roof?.sections || []) delete s.gutters;
-                        for (const r of b.roofs || []) for (const e of r.edges || []) delete e.gutter;
-                        for (const p of b.porches || []) delete p.gutter;
-                      }
-                      await v.rebuild(plan);
-                      v.levels.go({ level: 'house' }, { immediate: true });
-                      v.setWeatherPreview('rain-stopping');
-                      v.setCameraState(pose);
-                      v.render();
-                    }""", EAVE_STREAMS_CAMERA)
-                    desktop.wait_for_function("""() => {
-                      const v = window.__twin, w = v?.weather;
-                      return w?.precip === 'rain' && w.rate >= 0.99 && w.wetness >= 0.99
-                        && v.eaves?.group?.visible === true
-                        && (v.eaves?.data?.instances?.length || 0) > 0
-                        && (v.eaves?.data?.pours?.length || 0) === 0
-                        && (v.eaves?.uniforms?.eaveFlow?.value || 0) >= 0.95;
-                    }""", timeout=READY_TIMEOUT)
-                def align_eave_phase():
-                    desktop.evaluate("""async (targetS) => {
-                      if (!window.__demoOrigPerfNow) window.__demoOrigPerfNow = performance.now.bind(performance);
-                      const offset = targetS * 1000 - window.__demoOrigPerfNow();
-                      performance.now = () => window.__demoOrigPerfNow() + offset;
-                      window.__twin.render();
-                      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-                    }""", EAVE_STREAMS_TIME_S)
-                try:
-                    save(desktop, 'twin-eave-streams', True, before_shot=align_eave_phase)
-                finally:
-                    desktop.evaluate("""() => {
-                      if (window.__demoOrigPerfNow) {
-                        performance.now = window.__demoOrigPerfNow;
-                        delete window.__demoOrigPerfNow;
-                      }
-                    }""")
+        _capture_twin_daylight(desktop, shots, save, goto_surface, out, now)
         editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
