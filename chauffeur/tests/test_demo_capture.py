@@ -484,6 +484,17 @@ assert.equal(renders,3);
             demo_capture._clear_shots(out, ['twin-gizmo'])
             self.assertFalse(any((out / (name + '.png')).exists() for name in demo_capture.GIZMO_STILLS))
             self.assertEqual((out / 'other.png').read_bytes(), b'keep')
+        # A shot's measurement sidecar is published with it and cleared with it.
+        with tempfile.TemporaryDirectory() as staging, tempfile.TemporaryDirectory() as output:
+            stage, out = Path(staging), Path(output)
+            for name in demo_capture.SHADE_MATCH_STILLS:
+                (stage / (name + '.png')).write_bytes(name.encode())
+            (stage / 'twin-shade-match.json').write_text('{"draws": 1}')
+            demo_capture._publish_stills(stage, out, ['twin-shade-match'])
+            self.assertEqual((out / 'twin-shade-match.json').read_text(), '{"draws": 1}')
+            self.assertEqual(sorted(p.name for p in out.iterdir() if p.name.startswith('.')), [])
+            demo_capture._clear_shots(out, ['twin-shade-match'])
+            self.assertFalse((out / 'twin-shade-match.json').exists())
         import house_editor_model_harness as harness
         data = dict(capture_time=demo_seed.demo_morning().isoformat(),
                     panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock())

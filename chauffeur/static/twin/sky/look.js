@@ -108,6 +108,9 @@ const shadowedBands = new Map([[0, { ambient: .5 }], [6, { ambient: .5, environm
 // sky). D = .85 puts clear-day open shade at about a quarter of the raw sky's
 // chroma and still cool; covered and vertical shade share one near-neutral
 // family. Night and deep twilight keep the moonlit blue (D follows the sun).
+// Views without sun shadows have no shade to match and run the fill at about
+// two thirds of the sun, so balancing it there would move sunlit colour; they
+// keep the raw fill (D = 0) and only the cover block changes for them.
 export const SHADE_WHITE_BALANCE = .85;
 const luminance = rgb => rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722;
 export function balanceFill(rgb, degree = SHADE_WHITE_BALANCE) {
@@ -135,7 +138,7 @@ export function lookAt(altitudeDeg, moon = { altitude: 0, fraction: 0 }, { shado
   const t = smooth((altitudeDeg - lower[0]) / (upper[0] - lower[0]));
   const look = Object.fromEntries(Object.keys(lower[1]).map(key => [key, mix(lower[1][key], upper[1][key], t)]));
   const c = clamp(overcast), colour = rgb => { const peak = Math.max(...rgb, 1e-6); return rgb.map(v => v / peak); };
-  const degree = SHADE_WHITE_BALANCE * smooth(altitudeDeg / 6);
+  const degree = shadows ? SHADE_WHITE_BALANCE * smooth(altitudeDeg / 6) : 0;
   return { ...look, ambient: look.ambient * (1 + .35 * c), environment: look.environment * (1 + .35 * c),
     // skyColor/groundColor are the raw peak-normalised irradiances (weather
     // tints read them); the hemisphere light takes the balanced fill.

@@ -927,6 +927,9 @@ def _still_names(shots):
 def _clear_shots(out, shots):
     for name in _still_names(shots):
         (out / (name + '.png')).unlink(missing_ok=True)
+    # Measurements belong to one run; a failed retry must not leave the last one.
+    for shot in shots:
+        (out / (shot + '.json')).unlink(missing_ok=True)
 
 
 def _publish_stills(stage, out, shots):
@@ -943,7 +946,11 @@ def _publish_stills(stage, out, shots):
         # A shot may leave measurements beside its stills (twin-shade-match).
         for shot in shots:
             if (stage / (shot + '.json')).is_file():
-                shutil.copyfile(stage / (shot + '.json'), out / (shot + '.json'))
+                descriptor, filename = tempfile.mkstemp(prefix='.chauffeur-demo-', suffix='.tmp', dir=out)
+                pending.append((Path(filename), out / (shot + '.json')))
+                os.close(descriptor)
+                shutil.copyfile(stage / (shot + '.json'), filename)
+                os.replace(filename, out / (shot + '.json'))
     finally:
         for temporary, _destination in pending:
             temporary.unlink(missing_ok=True)

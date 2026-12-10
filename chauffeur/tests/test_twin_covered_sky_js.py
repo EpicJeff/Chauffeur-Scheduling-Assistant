@@ -109,6 +109,10 @@ await test('shade white balance keeps the fill luminance by day and the moonlit 
   night.skyFill.forEach((x,i)=>close(x,night.skyColor[i],1e-9));
   night.groundFill.forEach((x,i)=>close(x,night.groundColor[i],1e-9));
   assert.equal(skyLookAt(30).skyFill,null,'no zenith, no fill colour');
+  // Shadowless tiers (Low/Pi) run the fill at ~2/3 of the sun: balancing it would move sunlit colour.
+  const low=skyLookAt(50,undefined,{shadows:false,zenith:[.086,.151,.274],ground:[.03,.031,.019]});
+  low.skyFill.forEach((x,i)=>close(x,low.skyColor[i],1e-9));
+  low.groundFill.forEach((x,i)=>close(x,low.groundColor[i],1e-9));
 });
 
 await test('one shade model: covered up matches vertical shade hue, open shade only modestly cool (10:00, 13:00, 17:00)',async()=>{
