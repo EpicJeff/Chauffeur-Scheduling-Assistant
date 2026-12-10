@@ -1499,7 +1499,7 @@ def _capture_tv_glow(served, data, token, out, browser):
                         _save_still(viewer, name, out, data, True)
                         measures[name] = viewer.evaluate("""() => {
                           const v=window.__twin,materials=new Set();v.scene.traverse(o=>{for(const m of [].concat(o.material || []))if(m.userData.ownGlow)materials.add(m);});
-                          return {stats:v.stats(),ownGlow:[...materials].map(m=>({key:m.customProgramCacheKey(),intensity:m.emissiveIntensity,rgb:m.emissive.toArray(),emissiveMap:!!m.emissiveMap})),quads:v.scene.children.filter(o=>o.userData.fixtureGlow).length};
+                          return {stats:v.stats(),programs:v.renderer3.info.programs.length,ownGlow:[...materials].map(m=>({key:m.customProgramCacheKey(),intensity:m.emissiveIntensity,rgb:m.emissive.toArray(),emissiveMap:!!m.emissiveMap})),quads:v.scene.children.filter(o=>o.userData.fixtureGlow).length};
                         }""")
         (out / 'twin-tv-glow.json').write_text(json.dumps(measures, indent=2), encoding='utf-8')
     finally:

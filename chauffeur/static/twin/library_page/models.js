@@ -782,7 +782,14 @@ export function mountModels(root, {
       if (!changes || !Object.keys(changes).length) return null;
       if (isSelected(targetId, targetTurn)) status.textContent = 'Saving…';
       try {
-        if (changes.anchors) validateAnchors(changes.anchors,latest.parts || []);
+        if (changes.anchors) {
+          const parts = new Set((latest.parts || []).map(p => p.key));
+          changes.anchors = changes.anchors.map(a => {
+            if (a.kind !== 'light' || a.shape !== 'area' || typeof a.glow_part !== 'string' || parts.has(a.glow_part)) return a;
+            const clean = {...a}; delete clean.glow_part; return clean;
+          });
+          validateAnchors(changes.anchors,latest.parts || []);
+        }
         const updated = await api('models/' + encodeURIComponent(targetId), 'PATCH', { revision: latest.revision || 0, ...changes });
         if (stopped) return null;
         rememberImport(updated);

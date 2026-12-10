@@ -176,9 +176,9 @@ def validate(fixture):
             f.pop('snap', None)
             f['detached'] = False
     if shape == 'area':
-        if f.get('glow_part') is None:
+        if f.get('glow_part') is None or not f.get('anchor'):
             f.pop('glow_part', None)
-        elif not isinstance(f['glow_part'], str) or not f['glow_part'] or not f.get('anchor'):
+        elif not isinstance(f['glow_part'], str) or not f['glow_part']:
             raise ValueError('Choose a part of the model hosting this area light.')
         f['size_ft'] = _vector(f.get('size_ft'), 2, 'Area size')
         if min(f['size_ft']) <= 0:
@@ -747,6 +747,9 @@ def apply_op(model, op, *, _defer_resolve=False):
         candidate = {**baseline, **change}
         if 'at' in change and 'anchor' not in change:
             candidate.pop('anchor', None)
+            candidate.pop('glow_part', None)
+        if change.get('glow_part') is not None and not candidate.get('anchor'):
+            raise ValueError('Choose a part of the model hosting this area light.')
         if 'share' in change and change['share'] is None:
             candidate.pop('share', None)
         if 'anchors' in change and change['anchors'] is None:
@@ -1220,6 +1223,7 @@ def _follow_point_anchor(before, after, fixture, cache, explicit=None):
         old = explicit[0]
     if old is None or new is None or old[0] != new[0]:
         fixture.pop('anchor', None)
+        fixture.pop('glow_part', None)
         # Match line/wall endpoint anchors: detach at the last absolute point.
         reference = explicit[1] if explicit else _anchor_reference(before, fixture, fixture['at'])
         fixture['at'][2] += reference - _anchor_reference(after, fixture, fixture['at'])

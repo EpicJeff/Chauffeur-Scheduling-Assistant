@@ -220,6 +220,18 @@ await test('area_glow_picker_lists_host_parts_and_none_clears',async()=>{
  s.lock();select.value='body';await fire(select,'change');assert.equal(s.sent.length,1,'read-only cannot set a glow part');
  window.twinManifest={};
 });
+await test('removed_area_glow_part_stays_selected_until_none_clears',async()=>{
+ const {fixtureCard}=await modules(),s=setup();
+ s.plan.site.furniture=[{id:'tv',asset:'demo-tv',at:[0,0]}];
+ s.plan.light_fixtures['light.a']=[{...fixture,shape:'area',size_ft:[3,2],glow_part:'screen',anchor:{host:{kind:'furniture',id:'tv'},local:[0,0,0]}}];
+ window.twinManifest={'demo-tv':{kind:'furniture',parts:[{key:'body',name:'Body'}]}};
+ const node=fixtureCard({entity_id:'light.a',getPlan:s.getPlan,canEdit:s.canEdit,op:s.op,report:e=>s.errors.push(e)});
+ const select=node.querySelector('[aria-label="Glow part"]');
+ assert.equal(select.value,'screen');assert.equal(select.children.find(o=>o.value==='screen').textContent,'screen (part removed)');
+ select.value='';await fire(select,'change');assert.deepEqual(s.sent.at(-1).change,{glow_part:null});
+ assert.equal(s.plan.light_fixtures['light.a'][0].glow_part,'screen','card waits for save');
+ window.twinManifest={};
+});
 await test('read_only_for_non_parents',async()=>{
  const {fixtureCard,createFixtureEditor}=await modules(),s=setup();s.lock();
  const node=fixtureCard({entity_id:'light.a',getPlan:s.getPlan,canEdit:s.canEdit,op:s.op});

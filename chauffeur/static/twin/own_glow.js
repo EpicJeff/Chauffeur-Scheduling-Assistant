@@ -14,13 +14,13 @@ export function emissiveCopy(source) {
 
 export function ownGlow(material) {
   if (material.userData.ownGlow) return material;
-  const before = material.onBeforeCompile, key = material.customProgramCacheKey();
+  const before = material.onBeforeCompile, prior = material.customProgramCacheKey;
   material.onBeforeCompile = function(shader, renderer) {
     before.call(this, shader, renderer);
     shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>',
       '#include <emissivemap_fragment>\n\ttotalEmissiveRadiance *= diffuseColor.rgb;');
   };
-  material.customProgramCacheKey = () => key + '|ownGlow';
+  material.customProgramCacheKey = () => prior.call(material) + '|ownGlow';
   material.emissiveMap = null;
   material.userData.ownGlow = true;
   material.userData.castsShadow = false;
@@ -29,11 +29,20 @@ export function ownGlow(material) {
 }
 
 // These bindings are derived from the plan, never saved into model records.
-export function hostedGlowParts(plan, host) {
-  return Object.values(plan?.light_fixtures || {}).flat().filter(f => {
-    const h = f.anchor?.host;
-    return f.shape === 'area' && f.glow_part && h?.kind === host.kind && h.id === host.id && (h.building || null) === (host.building || null);
-  }).map(f => ({part:f.glow_part, emitter:f.id}));
+const hostKey = host => JSON.stringify([host.kind, host.id, host.building || null]);
+export function hostedGlowPartsByHost(plan) {
+  const index = new Map();
+  for (const rows of Object.values(plan?.light_fixtures || {})) for (const f of rows) {
+    const host = f.anchor?.host;
+    if (f.shape !== 'area' || !f.glow_part || !host) continue;
+    const key = hostKey(host);
+    if (!index.has(key)) index.set(key, []);
+    index.get(key).push({part:f.glow_part, emitter:f.id});
+  }
+  return index;
+}
+export function hostedGlowParts(plan, host, index = hostedGlowPartsByHost(plan)) {
+  return index.get(hostKey(host)) || [];
 }
 
 export function glowHostModel(plan, host) {

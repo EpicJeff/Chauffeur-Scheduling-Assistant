@@ -319,7 +319,11 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel
           for (const part of [{key:'',name:'None'},...(record.parts || [])]) {
             const option = element('option', part.name || part.key); option.value = part.key; select.append(option);
           }
-          select.value = current().glow_part || '';
+          const selected = current().glow_part || '';
+          if (selected && !availableParts.has(selected)) {
+            const option = element('option', `${selected} (part removed)`); option.value = selected; select.append(option);
+          }
+          select.value = selected;
         };
         ownSlot({dispose() { disposed = true; }});
         const known = window.twinManifest?.[hostModel.asset || hostModel.model];

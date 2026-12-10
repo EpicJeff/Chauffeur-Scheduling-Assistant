@@ -188,8 +188,16 @@ def update(asset_id, changes, revision):
                 raise ValueError('This model already has its parts stamp.')
             if 'parts' in changes:
                 record['parts'] = _parts(changes['parts'])
+                keys = {part['key'] for part in record['parts']}
+                anchors = deepcopy(changes.get('anchors', record.get('anchors', [])))
+                if isinstance(anchors, list):
+                    for anchor in anchors:
+                        if (isinstance(anchor, dict) and anchor.get('kind') == 'light'
+                                and anchor.get('shape') == 'area' and isinstance(anchor.get('glow_part'), str)
+                                and anchor['glow_part'] not in keys):
+                            anchor.pop('glow_part')
+                record['anchors'] = anchors
                 if 'glow' in record:
-                    keys = {part['key'] for part in record['parts']}
                     record['glow'] = [key for key in record['glow'] if key in keys]
             if 'parts_version' in changes:
                 if type(changes['parts_version']) is not int or changes['parts_version'] != 1:
@@ -207,7 +215,8 @@ def update(asset_id, changes, revision):
             record['materials'] = validate_materials(changes['materials'], record['parts'], per_copy=False,
                                                     previous=previous.get('materials'))
         if 'anchors' in changes:
-            record['anchors'] = twin_model_anchors.validate_anchors(changes['anchors'], record['parts'])
+            anchors = record['anchors'] if 'parts' in changes else changes['anchors']
+            record['anchors'] = twin_model_anchors.validate_anchors(anchors, record['parts'])
         if 'glow' in changes:
             record['glow'] = twin_model_anchors.validate_glow(changes['glow'], record['parts'])
         steps = history(asset_id)

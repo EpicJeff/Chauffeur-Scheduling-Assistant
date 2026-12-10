@@ -26,6 +26,7 @@ for (const sample of config.shapeContracts || []) {
   assert.deepEqual(Object.keys(actual).sort(),Object.keys(sample.expected).sort());
  }
 }
+for(const rotation_deg of [[NaN,0,0],[0,Infinity,0],[0,0,-Infinity]])assert.throws(()=>m.validateAnchors([{...light,rotation_deg}]));
 console.log('ok light_shape_validation_and_python_agreement');
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
 const nearV = (a, b, eps = 1e-6) => b.forEach((v, i) => near(a[i], v, eps));
@@ -169,6 +170,17 @@ if __name__ == '__main__':
         raw = {**common, **more}
         try:
             expected = validate_anchors([raw], [{'key': 'screen'}])[0]
+            shape_contracts.append(dict(raw=raw, valid=True, expected=expected))
+        except ValueError:
+            shape_contracts.append(dict(raw=raw, valid=False))
+    # Shared save-validation table includes direction magnitude and every JSON rotation type.
+    orientation_cases = [{**common, 'rotation_deg': r} for r in
+                         (None, [], [0, 0], [True, 0, 0], ['1', 0, 0], [0, None, 0], [720, -541, 180])]
+    orientation_cases += [dict(id='a', kind='light', at=[0, 0, 0], dir=d)
+                          for d in ([0, 0, 0], [1e-10, 0, 0], [1e-9, 0, 0], [1e-8, 0, 0], [1, 2, 3])]
+    for raw in orientation_cases:
+        try:
+            expected = validate_anchors([raw])[0]
             shape_contracts.append(dict(raw=raw, valid=True, expected=expected))
         except ValueError:
             shape_contracts.append(dict(raw=raw, valid=False))

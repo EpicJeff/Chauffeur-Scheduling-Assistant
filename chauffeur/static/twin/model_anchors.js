@@ -58,9 +58,10 @@ export function validateAnchors(value, parts = []) {
     if (typeof raw.kind !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(raw.kind)) throw new Error('Choose an anchor kind.');
     if (typeof ('name' in raw ? raw.name : '') !== 'string' || (raw.name || '').length > 60) throw new Error('An anchor name is at most 60 characters.');
     ids.add(raw.id);
-    if (raw.rotation_deg === undefined) vec(raw.dir, 'Anchor direction');
-    const a = orientedAnchor({id:raw.id, kind:raw.kind, name:(raw.name ?? '').trim(), at:vec(raw.at, 'Anchor position'),
-      ...(raw.rotation_deg !== undefined ? {rotation_deg:raw.rotation_deg} : {dir:raw.dir})});
+    const rotation = 'rotation_deg' in raw ? normalizeRotation(raw.rotation_deg)
+      : rotationFromDir(vec(raw.dir, 'Anchor direction'));
+    const a = {id:raw.id, kind:raw.kind, name:(raw.name ?? '').trim(), at:vec(raw.at, 'Anchor position'),
+      rotation_deg:rotation, dir:anchorDirection(rotation)};
     if (a.kind === 'light') {
       const shape = 'shape' in raw ? raw.shape : lightShape(raw);
       if (!['point','spot','area','line'].includes(shape)) throw new Error('Choose point, spot, area or line for a light anchor.');

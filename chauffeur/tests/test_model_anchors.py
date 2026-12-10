@@ -48,6 +48,16 @@ class Anchors(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ma.validate_anchors([{**LIGHT, 'rotation_deg': rotation}])
 
+    def test_orientation_validation_boundaries(self):
+        for direction in ([0, 0, 0], [1e-10, 0, 0], [1e-9, 0, 0]):
+            with self.assertRaises(ValueError):
+                ma.validate_anchors([{**LIGHT, 'dir': direction}])
+        self.assertEqual(ma.validate_anchors([{**LIGHT, 'dir': [1e-8, 0, 0]}])[0]['dir'][0], 1)
+        for rotation in (None, [], [0, 0], [True, 0, 0], ['1', 0, 0], [0, None, 0]):
+            with self.assertRaises(ValueError):
+                ma.validate_anchors([{**LIGHT, 'rotation_deg': rotation}])
+        self.assertEqual(ma.validate_anchors([{**LIGHT, 'rotation_deg': [720, -541, 180]}])[0]['rotation_deg'], [0, 179, 180])
+
     def test_canonical(self):
         out = ma.validate_anchors([LIGHT, {**LIGHT, 'id': 'spot', 'cone_deg': 40, 'share': 2}, MOUNT])
         self.assertEqual(out[0], {'id': 'bulb', 'kind': 'light', 'name': 'Bulb', 'at': [0.0, 0.3, 0.1], 'rotation_deg': [0, 0, 0],

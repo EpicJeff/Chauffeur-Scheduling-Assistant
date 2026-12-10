@@ -491,6 +491,11 @@ await test('live_modes_recollects_garage_doors_on_twinrebuilt_and_removes_listen
   // Start opening so a frameStep is active when twinrebuilt fires.
   states['cover.g'].state='open';modes.update();step(3);
   assert.ok(first.userData.garageOpening.travel>0&&frameSteps.size===1);
+  const travelBeforeYard=first.userData.garageOpening.travel;
+  host.dispatchEvent(new Event('twinyardrebuilt'));
+  assert.equal(first.userData.garageOpening.travel,travelBeforeYard,'yard rebuild does not snap a moving door');
+  assert.equal(frameSteps.size,1,'yard rebuild retains the active animation');
+  step(1);assert.ok(first.userData.garageOpening.travel>travelBeforeYard,'door continues moving after yard rebuild');
   // Simulate viewer rebuild replacing the door group.
   scene.remove(first);const rebuilt=makeDoor();scene.add(rebuilt);
   assert.equal(rebuilt.userData.garageOpening.travel,0,'fresh rebuilt door starts closed');

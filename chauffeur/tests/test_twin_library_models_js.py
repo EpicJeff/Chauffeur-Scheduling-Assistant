@@ -1967,6 +1967,18 @@ await test('anchor_rotation_fields_and_six_quick_buttons',async()=>{
  assert.ok(page.modelsView.preview.gizmoView.scene.getObjectByName('editor-gizmo3d'),'selected anchor mounts shared gizmo');
  c.cleanup(page);
 });
+await test('unrelated_anchor_edit_prunes_a_removed_area_glow_part',async()=>{
+ const anchors=[{id:'screen',kind:'light',name:'Screen',shape:'area',size:[1,1],at:[0,.5,0],dir:[0,-1,0],glow_part:'Removed'},
+  {id:'mount',kind:'mount',name:'Mount',at:[0,0,0],dir:[0,-1,0]}];
+ const c=createHarness({initialSearch:'?model='+MODEL_ID,models:[makeModel(MODEL_ID,{anchors})]}),page=mountLibraryPage(c.host,{api:c.api});
+ try{await page.ready;await pause(40);
+  const row=c.host.querySelector('[data-anchor-row="mount"]');await click(row);
+  const name=row.querySelector('[data-anchor-field="name"]');assert.ok(name);
+  await edit(name,'change',{value:'New mount name'});await pause(60);
+  const saved=c.models.get(MODEL_ID).anchors;
+  assert.ok(!('glow_part' in saved[0]));assert.equal(saved[1].name,'New mount name');
+ }finally{c.cleanup(page);}
+});
 await test('area_line_anchor_controls_preview_and_glow_part_pick',async()=>{
  const rec=makeModel(MODEL_ID,{fix:{turn:0},anchors:[{id:'light-1',kind:'light',at:[0,.3,0],dir:[0,-1,0]}]});
  const c=createHarness({initialSearch:'?model='+MODEL_ID,models:[rec]}),page=mountLibraryPage(c.host,{api:c.api});

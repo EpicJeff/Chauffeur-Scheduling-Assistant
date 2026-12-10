@@ -30,6 +30,25 @@ const model=()=>{
 };
 const rendered = root => {const out=[];root.traverse(o=>{if(o.isMesh && o.layers.isEnabled(0))out.push(o);});return out;};
 const copies = built => [...built.entries.values()].filter(e=>e.model).map(e=>e.model);
+await test('unbatched_own_glow_reuses_its_material_for_weather',async()=>{
+ const {setFixtureWeatherOpen}=await import(file('static/twin/fixture_models.js'));
+ for(const hosted of [false,true]){
+  const source=model();source.children[0].geometry=new T.BoxGeometry(1,1,1,30,30,30);
+  const f={...fixture,model_frame:{...frame,glow:[],anchors:hosted?[]:[{id:'screen',kind:'light',shape:'area',size:[1,1],at:[0,0,0],dir:[0,-1,0],glow_part:'glass'}]}};
+  const p=plan([f]);if(hosted)p.light_fixtures['light.hosted']=[{id:'hosted',shape:'area',glow_part:'glass',anchor:{host:{kind:'fixture',id:f.id}}}];
+  const built=buildFixtureModels(p,{},'low',{load:async()=>source});await built.ready;
+  try{
+   const entry=built.entries.get(f.id);assert.equal(entry.batched,false,'heavy asset follows unbatched path');
+   const own=entry.model.children[0].material;assert.equal(own.userData.ownGlow,true);
+   let clones=0;const prior=own.clone;own.clone=function(){clones++;return prior.call(this);};
+   const listeners=source.children[0].material._listeners?.materialparamschange?.length || 0;
+   setFixtureWeatherOpen(entry.model,.5);setFixtureWeatherOpen(entry.model,1);
+   assert.equal(entry.model.children[0].material,own);assert.equal(clones,0,'own-glow gets no second weather copy');
+   assert.equal(source.children[0].material._listeners?.materialparamschange?.length || 0,listeners);
+   assert.equal(own.userData.fixtureWeatherOpen.value,1);
+  }finally{disposeObject(built.group);}
+ }
+});
 await test('room_focus_leaves_CPU_sources_and_pick_shells_untouched',async()=>{
  const {createSelectionFocus}=await import(file('static/twin/selection_focus.js'));
  const {SOURCE_LAYER}=await import(file('static/twin/fixture_models.js'));

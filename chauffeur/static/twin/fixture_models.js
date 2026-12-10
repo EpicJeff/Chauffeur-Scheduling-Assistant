@@ -48,7 +48,8 @@ export function setFixtureWeatherOpen(root, exposure) {
     const bind = source => {
       if (source.userData.fixtureWeatherOpen === state.uniform) return source;
       // Glow finishes already belong to this copy and retain their live owner.
-      if (root.userData.fixtureModel && source.userData.fixtureModelGlow === root.userData.fixtureModel) {
+      const id = root.userData.fixtureModel, glow = source.userData.fixtureModelGlow;
+      if (id && (glow === id || String(glow).startsWith(id + '#') || glowBacking.has(source))) {
         source.userData.fixtureWeatherOpen = state.uniform; return source;
       }
       if (state.materials.has(source)) return state.materials.get(source);

@@ -40,7 +40,7 @@ import { buildGarageDoor } from './garage_door.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { fireplaceModelPlacement, fireplaceOpeningBase } from './effects/fireplace_fixtures.js';
 import { buildFixtureModels } from './fixture_models.js';
-import { hostedGlowParts } from './own_glow.js';
+import { hostedGlowParts, hostedGlowPartsByHost } from './own_glow.js';
 import { hostedLampTransform } from './model_anchors.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 
@@ -534,7 +534,7 @@ function materialKitWithRefs(kit, refs) {
 // Imported opening/item metadata/LODs, tier, viewing, showAnchors, the building's
 // editableLevel and global edit-mode object visibility also participate.
 // Keep the mutation guard alongside these inputs.
-function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = false, editableLevel = null, gutters = null, modelTier = tier } = {}) {
+function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = false, editableLevel = null, gutters = null, modelTier = tier, glowPartsByHost = hostedGlowPartsByHost(plan) } = {}) {
   const known = manifest(kit), refs = { ...plan.materials, ...b.materials };
   const materialKit = materialKitWithRefs(kit, refs);
   const roles = new Set(['floor', 'patio_concrete', 'base']);
@@ -697,7 +697,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     || porchFireplacesList.some(f => f.model);
   const fixedParts = [b, finishes, grade, tier, viewing, showAnchors,
     editableLevel?.startsWith(b.id + ':') ? editableLevel : null, editorObjects && !!editableLevel];
-  const glowParts = [...(b.items || []).map(i => [i.id, hostedGlowParts(plan,{kind:'item',id:i.id,building:b.id})])].filter(([,g])=>g.length);
+  const glowParts = [...(b.items || []).map(i => [i.id, hostedGlowParts(plan,{kind:'item',id:i.id,building:b.id},glowPartsByHost)])].filter(([,g])=>g.length);
   if (glowParts.length) fixedParts.push(glowParts);
   if (buildingHasGutters(b, b.roof?.sections || [])) {
     const slice = gutters || sliceForBuilding(resolveGutterPlacement(plan), b.id);
@@ -728,6 +728,7 @@ class BuildingRegistry extends Map {
 const registries = ['pieces', 'pieceBounds', 'pickObjects', 'roofSurfaces'];
 
 export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
+  opts.glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.scale.setScalar(FT);
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), levels: {} };
   for (const [name, group] of Object.entries(groups)) if (group.isGroup) { group.name = name; root.add(group); }
@@ -1364,7 +1365,7 @@ function generateTwin(...args) {
   return step.value;
 }
 
-function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null } = {}) {
+function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan) } = {}) {
   const heightAt = createRoofHeightQuery();
   let failedModel = false;
   const onAssetFailure = () => { failedModel = true; };
@@ -5661,7 +5662,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const frame = size && size !== record.size ? { ...record, size } : record;
           const mounted = hostedLampTransform(b, item, point, frame);
           applyPartMaterials(model, model.userData.modelRecord, item.model_materials || {}, modelKit);
-          const own_glow = hostedGlowParts(plan,{kind:'item',id:item.id,building:b.id});
+          const own_glow = hostedGlowParts(plan,{kind:'item',id:item.id,building:b.id},glowPartsByHost);
           applyObject(model, {...item, own_glow}, { id: `${b.id}:${item.id}`, rotate: !mounted });
           // Structural finish reuse must not give a replacement asset the old
           // item's imported materials (even when its piece id is unchanged).

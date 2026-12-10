@@ -2,6 +2,12 @@
 import sys
 from twin_live_node_rig import run
 DRIVER = r'''
+const {ownGlow,hostedGlowPartsByHost}=await import(file('static/twin/own_glow.js'));
+const dynamic=new THREE.MeshStandardMaterial();dynamic.userData.variant='first';
+dynamic.customProgramCacheKey=function(){return this.userData.variant;};ownGlow(dynamic);
+assert.equal(dynamic.customProgramCacheKey(),'first|ownGlow');dynamic.userData.variant='second';
+assert.equal(dynamic.customProgramCacheKey(),'second|ownGlow');ownGlow(dynamic);assert.equal(dynamic.customProgramCacheKey(),'second|ownGlow');
+dynamic.dispose();
 const m=await import(file('static/twin/model_anchors.js'));
 const {fixtureRotation}=await import(file('static/twin/live/fixture_geometry.js'));
 const {buildFixtureModels}=await import(file('static/twin/fixture_models.js'));
@@ -57,6 +63,20 @@ assert.equal(manyGlows[0].customProgramCacheKey(),'surface|ownGlow');
 console.log('ok area_line_sources_and_own_glow_copy_programs');
 const {applyObjectMaterials,reapplyObjectMaterials}=await import(file('static/twin/objects.js'));
 const {hostedGlowParts}=await import(file('static/twin/own_glow.js'));
+// Index once per plan: host identity and fixture order match the former per-host scan.
+const indexPlan={light_fixtures:{a:[
+ {id:'a',shape:'area',glow_part:'screen',anchor:{host:{kind:'item',id:'tv',building:'b'}}},
+ {id:'other-building',shape:'area',glow_part:'glass',anchor:{host:{kind:'item',id:'tv',building:'c'}}},
+ {id:'yard',shape:'area',glow_part:'screen',anchor:{host:{kind:'furniture',id:'tv'}}},
+ {id:'no-glow',shape:'area',anchor:{host:{kind:'item',id:'tv',building:'b'}}}],b:[
+ {id:'b',shape:'area',glow_part:'body',anchor:{host:{kind:'item',id:'tv',building:'b'}}}]}};
+const index=hostedGlowPartsByHost(indexPlan);
+for(const host of [{kind:'item',id:'tv',building:'b'},{kind:'item',id:'tv',building:'c'},{kind:'furniture',id:'tv'},{kind:'planting',id:'tv'},{kind:'item',id:'missing'}]){
+ const expected=Object.values(indexPlan.light_fixtures).flat().filter(f=>{const h=f.anchor?.host;return f.shape==='area'&&f.glow_part&&h?.kind===host.kind&&h.id===host.id&&(h.building||null)===(host.building||null);}).map(f=>({part:f.glow_part,emitter:f.id}));
+ assert.deepEqual(hostedGlowParts(indexPlan,host,index),expected);
+}
+Object.defineProperty(indexPlan,'light_fixtures',{get(){throw Error('indexed lookup rescanned the plan');}});
+assert.deepEqual(hostedGlowParts(indexPlan,{kind:'item',id:'tv',building:'b'},index),[{part:'screen',emitter:'a'},{part:'body',emitter:'b'}]);
 for(const kind of ['item','furniture']) {
  const host={kind,id:'host',...(kind==='item'?{building:'b'}:{})};
  const p={light_fixtures:{'light.tv':[{id:'hosted',shape:'area',glow_part:'screen',anchor:{host}}]}};

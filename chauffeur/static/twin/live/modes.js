@@ -295,8 +295,12 @@ export function mountModes(view, live) {
     update();
   }
   const host = view.renderer3?.domElement?.parentElement;
+  function onYardRebuilt() {
+    bindFixtureMaterials();
+    update();
+  }
   host?.addEventListener?.('twinrebuilt', onTwinRebuilt);
-  host?.addEventListener?.('twinyardrebuilt', onTwinRebuilt);
+  host?.addEventListener?.('twinyardrebuilt', onYardRebuilt);
   function update() {
     // Read without copying the house: this runs on every push (review M3).
     const states = live.peek(), stale = live.stale();
@@ -461,7 +465,7 @@ export function mountModes(view, live) {
     stop() {
       for (const timer of timers) clearTimeout(timer);
       host?.removeEventListener?.('twinrebuilt', onTwinRebuilt);
-      host?.removeEventListener?.('twinyardrebuilt', onTwinRebuilt);
+      host?.removeEventListener?.('twinyardrebuilt', onYardRebuilt);
       view.frameSteps?.delete(stepGarageDoors);
       for (const door of garageDoors) door.driver.set(false, { animate: false });
       for (const flame of flames) flame.visible = false;
