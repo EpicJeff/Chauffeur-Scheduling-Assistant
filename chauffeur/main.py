@@ -4573,6 +4573,25 @@ def phone_voice_speech(request_id: str, request: Request):
         raise HTTPException(status_code=409, detail=str(error)) from None
 
 
+@app.post('/api/app-voice/{request_id}/speech-result')
+async def phone_voice_speech_result(request_id: str, request: Request):
+    _phone_voice_turn(request, request_id, active=False)
+    try:
+        payload = await request.json()
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail='Invalid speech result') from None
+    if not isinstance(payload, dict) or set(payload) != {'outcome', 'path', 'error', 'first_audio_ms'}:
+        raise HTTPException(status_code=400, detail='Invalid speech result')
+    outcome, path, error, first_audio_ms = (payload[k] for k in ('outcome', 'path', 'error', 'first_audio_ms'))
+    import re
+    if (outcome not in ('played', 'failed') or path not in ('element', 'context', None)
+            or (error is not None and (not isinstance(error, str) or not re.fullmatch(r'[A-Za-z]{1,40}', error)))
+            or (first_audio_ms is not None and (type(first_audio_ms) is not int or first_audio_ms < 0))):
+        raise HTTPException(status_code=400, detail='Invalid speech result')
+    logger.info('phone speech %s path=%s error=%s first_audio_ms=%s', outcome, path, error, first_audio_ms)
+    return {'status': 'ok'}
+
+
 @app.post('/api/app-voice/{request_id}/cancel')
 def phone_voice_cancel(request_id: str, request: Request):
     turn = _phone_voice_turn(request, request_id, active=False)
@@ -21006,6 +21025,10 @@ async def argyle_check(request: Request):
     ask = payload.get('ask') if isinstance(payload, dict) else None
     if not isinstance(ask, str) or not ask.strip() or len(ask) > 2000:
         raise HTTPException(status_code=400, detail='Ask must be a non-empty string up to 2000 characters')
+    if 'voice' in payload and type(payload['voice']) is not bool:
+        raise HTTPException(status_code=400, detail='Voice must be a boolean')
+    if payload.get('voice'):
+        return await run_in_threadpool(run_check, ask, actor, voice=True)
     return await run_in_threadpool(run_check, ask, actor)
 
 

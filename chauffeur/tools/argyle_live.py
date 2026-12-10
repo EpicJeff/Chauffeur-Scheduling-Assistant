@@ -23,7 +23,7 @@ REPO = APP.parent
 sys.path.insert(0, str(APP))
 ASK_FILE = Path(__file__).with_name('argyle_live_asks.json')
 DEFAULT_BASE = 'http://192.168.68.121:8000/'
-EXPECT_KEYS = {'card_kind', 'card', 'parts', 'device_action', 'skipped_any', 'no_card', 'params'}
+EXPECT_KEYS = {'card_kind', 'card', 'parts', 'device_action', 'skipped_any', 'no_card', 'params', 'audio'}
 SAFE_ID = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
 
 
@@ -58,8 +58,10 @@ def validate_asks(rows):
     if not isinstance(rows, list) or not rows:
         raise ValueError('Ask file must be a nonempty list.')
     for row in rows:
-        if not isinstance(row, dict) or set(row) != {'id', 'ask', 'expect'}:
+        if not isinstance(row, dict) or not {'id', 'ask', 'expect'} <= set(row) or set(row) - {'id', 'ask', 'expect', 'voice'}:
             raise ValueError('Each ask needs id, ask and expect.')
+        if 'voice' in row and type(row['voice']) is not bool:
+            raise ValueError('voice must be a boolean.')
         identifier, ask, expect = row['id'], row['ask'], row['expect']
         if not isinstance(identifier, str) or not SAFE_ID.fullmatch(identifier) or identifier in seen:
             raise ValueError('Ask ids must be unique safe filenames.')
@@ -79,6 +81,8 @@ def validate_asks(rows):
                 raise ValueError(f'{key} must be a nonempty list of strings.')
         if 'no_card' in expect and expect['no_card'] is not True:
             raise ValueError('no_card must be true.')
+        if 'audio' in expect and expect['audio'] is not True:
+            raise ValueError('audio must be true.')
         if 'params' in expect and not isinstance(expect['params'], dict):
             raise ValueError('params must be an object (a subset of the card params; null means absent).')
     return rows
@@ -116,7 +120,16 @@ def score(payload, expect):
         return 'error', 'Check endpoint returned an invalid reply.'
     failures = []
     for key, wanted in expect.items():
-        if key == 'parts':
+        if key == 'audio':
+            voice = payload.get('voice') or {}
+            ok = (isinstance(voice, dict) and isinstance(voice.get('audio_type'), str)
+                  and voice['audio_type'].startswith('audio/')
+                  and type(voice.get('audio_bytes')) is int and voice['audio_bytes'] > 0)
+            if not ok:
+                reason = voice.get('audio_error', 'No playable audio') if isinstance(voice, dict) else 'Invalid voice result'
+                failures.append(f'audio: {reason}')
+            continue
+        elif key == 'parts':
             ok = set(wanted) <= set(got['parts'])
         elif key == 'skipped_any':
             ok = any(name.startswith(prefix) for name in got['skipped'] for prefix in wanted)
@@ -364,7 +377,10 @@ def run_checks(base, identity, asks, out, no_shots=False):
     browser, browser_failed = None, False
     with ExitStack() as stack:
         for ask in asks:
-            payload = redact(request_json(base, 'api/argyle/check', {'ask': ask['ask']}, identity['token']), identity['token'])
+            body = {'ask': ask['ask']}
+            if ask.get('voice'):
+                body['voice'] = True
+            payload = redact(request_json(base, 'api/argyle/check', body, identity['token']), identity['token'])
             write_json(out / (ask['id'] + '.json'), payload)
             result, reason = score(payload, ask['expect'])
             try:

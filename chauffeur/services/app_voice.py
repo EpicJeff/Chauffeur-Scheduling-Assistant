@@ -236,6 +236,33 @@ def get(member, token, request_id, *, active=True):
     return turn
 
 
+def decide_speech(turn, reply, result):
+    """The phone speech policy, shared with dry checks; never synthesize here."""
+    if not turn.tools and not turn.had_safe_history and not turn.credential:
+        turn.private = True
+        turn.speech_safe = False
+    eligible = turn.audible(result)
+    if eligible:
+        # Route labels can contain a private event's place. Keep that on screen,
+        # even when the model supplies its own spoken version of the answer.
+        if turn.directions_ready:
+            speech = 'Directions are ready on your phone.'
+        else:
+            speech = spoken_line(reply, spoken=result.get('spoken'),
+                                 card=bool(result.get('card')) or any(
+                                     name in ('show_card', 'compose_card', 'open_on_phone') or name.startswith('board_')
+                                     for name in turn.tools))
+    elif turn.private:
+        speech = PRIVATE_LINE
+    elif result.get('error') or result.get('status') != 'success':
+        speech = FAILED_LINE
+    else:
+        speech = "That's on your screen."
+    if turn.credential:
+        speech = 'Use the PIN control on your screen.'
+    return speech, eligible
+
+
 def run(turn, worker):
     from services.agent_tools_v2 import _post_chat_message
     from services import triage, voice_conversation
@@ -265,30 +292,9 @@ def run(turn, worker):
         finally:
             current.reset(token)
     reply = result.get('message') or 'I could not finish that request. Try again or use text.'
-    if not turn.tools and not turn.had_safe_history and not turn.credential:
-        turn.private = True
-        turn.speech_safe = False
-    eligible = turn.audible(result)
+    speech, eligible = decide_speech(turn, reply, result)
     if not turn.credential:
         storage.update_phone_message_speech(turn.channel['id'], turn.id, eligible)
-    if eligible:
-        # Route labels can contain a private event's place. Keep that on screen,
-        # even when the model supplies its own spoken version of the answer.
-        if turn.directions_ready:
-            speech = 'Directions are ready on your phone.'
-        else:
-            speech = spoken_line(reply, spoken=result.get('spoken'),
-                                 card=bool(result.get('card')) or any(
-                                     name in ('show_card', 'compose_card', 'open_on_phone') or name.startswith('board_')
-                                     for name in turn.tools))
-    elif turn.private:
-        speech = PRIVATE_LINE
-    elif result.get('error') or result.get('status') != 'success':
-        speech = FAILED_LINE
-    else:
-        speech = "That's on your screen."
-    if turn.credential:
-        speech = 'Use the PIN control on your screen.'
     conversation_mode = storage.get_settings().get('voice_conversation_mode', True) is not False
     keep_listening = not turn.credential and (not voice_conversation.is_sign_off(turn.transcript)
                                              if conversation_mode else reply.rstrip().endswith('?'))
