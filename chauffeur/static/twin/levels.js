@@ -376,11 +376,12 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
       // Route single-pointer rotation before OrbitControls' document listener.
       // Keep canvas listeners (notably marker hold cancellation) running, but
       // stop bubbling so the built-in drag cannot apply the same delta again.
-      event.stopPropagation();
+      event.stopPropagation(); // Document/window bubble pointermove listeners do not see orbit drags.
       // Vendored r187 normally records these in its document move listener.
       // Keep that bookkeeping current so adding a second finger starts the
       // pinch at the actual positions, without replaying this rotation.
-      if (event.pointerType === 'touch') controls._trackPointer(event);
+      // Private r187 method: recheck on a three.js upgrade.
+      if (event.pointerType === 'touch') controls._trackPointer?.(event);
       const rate = 2 * Math.PI / canvas.clientHeight * controls.rotateSpeed;
       const dx = (event.clientX - p.x) * rate;
       let lower = -(event.clientY - p.y) * rate;
@@ -388,6 +389,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
         const unwind = Math.min(tilt, -lower); tilt -= unwind; lower += unwind;
       }
       if (dx) controls.rotateLeft(dx);
+      controls.update();
       groundLimit();
       spherical.setFromVector3(offset.copy(view.camera.position).sub(controls.target));
       if (lower > 0) {
@@ -397,6 +399,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
         lower = orbitPart;
       }
       if (lower) controls.rotateUp(-lower);
+      controls.update();
     }
     if (p) {p.x = event.clientX; p.y = event.clientY;}
     if (pointers.size > 1) { const all = [...pointers.values()]; center = [all.reduce((s,p)=>s+p.x/all.length,0), all.reduce((s,p)=>s+p.y/all.length,0)]; }

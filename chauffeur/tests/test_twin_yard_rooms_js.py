@@ -157,6 +157,29 @@ check('small yard and indoor room cards fill the viewport without clipping',asyn
  }
  assert.ok(Math.min(results.yard.width,results.yard.height)>=Math.min(results.indoor.width,results.indoor.height)*.75,'comparable footprint on screen');
 });
+check('House cluster tap resets look-up tilt before retargeting the camera',async()=>{
+ const {OrbitControls}=await import('three/addons/controls/OrbitControls.js');
+ const {createLevels}=await import(file('static/twin/levels.js'));
+ const t=await rig({devices:['a','b'].map(id=>({device_id:id,name:id,kind:'light',entity_id:`light.${id}`,state:'on',at:[20,10,4]}))});
+ try{
+  t.live.stop();
+  // House shows fire-pit fixtures even before a room is focused.
+  t.layout.markers.forEach(marker=>marker.fire_pit=true);
+  t.camera.up.set(0,1,0);t.view.state={view:'ext'};t.view.pick=()=>null;
+  t.view.controls=new OrbitControls(t.camera,t.canvas);
+  t.view.levels=createLevels(t.view,{host:t.host,visibility:()=>{}});
+  t.view.levels.go({level:'house'},{immediate:true,idle:true});
+  t.view.levels.setTilt(.3);assert.equal(t.view.levels.tilt(),.3);
+  t.live=await liveModule.mountLive(t.view,{api:t.api});t.view.live=t.live;t.live.draw();
+  let cluster;t.view.scene.traverse(o=>{if(o.visible&&o.userData.cluster?.length===2)cluster=o;});
+  assert.ok(cluster,'two overlapping House markers form a tappable cluster');
+  cluster.updateMatrixWorld(true);t.camera.updateMatrixWorld(true);
+  const p=cluster.getWorldPosition(new THREE.Vector3()).project(t.camera);
+  await t.tapAt([(p.x+1)*1400/2,(1-p.y)*1000/2]);
+  assert.equal(t.view.levels.tilt(),0,'cluster framing clears the previous look-up tilt');
+  assert.equal(t.view.cameraTransition,true,'the tap starts camera framing');
+ }finally{t.view.cancelCameraMotion?.();t.view.levels?.stop();t.view.controls.dispose();t.cleanup();}
+});
 let failed = 0;
 try { for (const [name,fn] of checks) { try { await fn(); console.log('  ok  ',name); } catch(error) {failed++;console.error('  FAIL',name,error.stack);} } }
 finally { t.cleanup(); }

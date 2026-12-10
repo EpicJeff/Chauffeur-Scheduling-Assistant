@@ -291,6 +291,23 @@ await check('real mouse and touch route ground overflow to tilt and unwind befor
   controls.removeEventListener('change',changed);
  }
 });
+await check('multiple real pointer moves between frames preserve all ground overflow',()=>{
+ for(const pointerType of ['mouse','touch']){
+  l.go({level:'house'},{immediate:true});
+  const s=new THREE.Spherical().setFromVector3(t.camera.position.clone().sub(controls.target));
+  s.phi=controls.maxPolarAngle-.1;t.camera.position.copy(controls.target).add(new THREE.Vector3().setFromSpherical(s));controls.update();
+  const rate=2*Math.PI/t.canvas.clientHeight*controls.rotateSpeed;
+  const send=(type,y)=>t.canvas.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerType,pointerId:9,
+   isPrimary:true,clientX:700,clientY:y,pageX:700,pageY:y,button:0}));
+  // Synchronous events: no animation frame or draw/update from the test between moves.
+  send('pointerdown',500);
+  for(const angle of [.2,.4,.6])send('pointermove',500-angle/rate);
+  const expected=.6-.1;
+  assert.ok(expected<C.tiltMaxDeg*Math.PI/180);
+  assert.ok(Math.abs(l.tilt()-expected)<1e-6,`${pointerType}: total overflow ${expected}, got ${l.tilt()}`);
+  send('pointerup',500-.6/rate);
+ }
+});
 await check('real controls keep eye clearance after a ground-level zoom',()=>{
  l.go({level:'house'},{immediate:true});
  const s=new THREE.Spherical().setFromVector3(t.camera.position.clone().sub(controls.target));s.phi=controls.maxPolarAngle;
