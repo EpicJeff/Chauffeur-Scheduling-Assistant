@@ -1,5 +1,6 @@
-"""Viewer navigation in Chromium. Runs against an isolated test app.
+"""Viewer navigation in Chromium. Written for Claude; do not run in Codex.
 
+Runs against an isolated test app.
 Run from chauffeur/, HA_BASE_URL unset, with a 300-second outer timeout.
 """
 import sys

@@ -163,6 +163,109 @@ await test('yard outside door enters first person, cancellation commits the dest
   const forward=v.camera.getWorldDirection(new T.Vector3());assert.ok(forward.z<-.7);
  }finally{v.dispose();}
 });
+await test('yard glide starts at the orbit camera and eases FOV before landing the near plane',async()=>{
+ const b=building('main');b.openings.push({id:'outside',wall:'L1w0',kind:'door',at:22,width:3,sill:0,head:7});
+ const v=await mounted([b],{yard_rooms:[{id:'yard',polygon:rect(0,-20,30,20)}]});try{
+  v.levels.go({room:'yard'},{immediate:true});const before=v.camera.position.clone(),fov=v.camera.fov,near=v.camera.near;
+  await click(document.querySelector('[data-level-link]'));clock+=1;tick();v.render();
+  assert.ok(v.camera.position.distanceTo(before)<.03,'first frame stays within 3 cm of the orbit eye');
+  clock+=299;tick();v.render();assert.ok(v.camera.fov>fov&&v.camera.fov<60);assert.equal(v.camera.near,near);
+  clock+=1000;tick();v.render();assert.equal(v.camera.fov,60);assert.equal(v.camera.near,C.fpNear);
+ }finally{v.dispose();}
+});
+await test('fp zoom-out keeps the effective FOV continuous and lands at the orbit projection',async()=>{
+ const v=await mounted();try{
+  const l=v.levels;l.go({building:'main',room:'kitchen'},{immediate:true});v.camera.fov=89;v.camera.updateProjectionMatrix();
+  assert.equal(l.zoomEnd(),'up');clock+=1;tick();
+  const effective=2*Math.atan(Math.tan(v.camera.fov*Math.PI/360)/v.camera.zoom)*180/Math.PI;
+  assert.ok(Math.abs(effective-89)<.5,'first exit frame retains fp effective FOV: '+effective);
+  settle(v);assert.equal(v.camera.zoom,1);assert.equal(v.camera.fov,38);assert.equal(v.camera.near,.1);
+ }finally{v.dispose();}
+});
+await test('stale arrow clicks cannot restart a glide or emit a second room event',async()=>{
+ const v=await mounted();try{
+  const l=v.levels;l.go({building:'main',room:'kitchen'},{immediate:true,face:[-1,0]});l.draw();
+  const button=document.querySelector('[data-level-link]');assert.equal(button.hidden,false);
+  let changes=0;v.renderer3.domElement.parentElement.addEventListener('twinlevelchange',()=>changes++);
+  await click(button);l.draw();assert.equal(button.hidden,true,'buttons hide as soon as motion starts');
+  clock+=200;tick();l.draw();
+  await click(button);const landed=v.camera.position.clone();clock+=1000;tick();v.render();
+  assert.equal(changes,1);assert.equal(l.snapshot().room,'hall');assert.ok(v.camera.position.distanceTo(landed)<1e-8);
+ }finally{v.dispose();}
+});
+await test('path-chip navigation replaces an arrow glide with exactly one level event',async()=>{
+ const v=await mounted();try{
+  v.levels.go({building:'main',room:'kitchen'},{immediate:true});
+  await click(document.querySelector('[data-level-link]'));clock+=200;tick();
+  let changes=0;v.renderer3.domElement.parentElement.addEventListener('twinlevelchange',()=>changes++);
+  await click(document.querySelector('[data-path-level="floor"]'));settle(v);
+  assert.equal(changes,1);assert.equal(v.levels.snapshot().level,'floor');
+ }finally{v.dispose();}
+});
+await test('fp save and restore retain the dragged look and selected FOV on the next draw',async()=>{
+ const v=await mounted();try{
+  const l=v.levels,canvas=v.renderer3.domElement;v.controls.rotateSpeed=1;
+  l.go({building:'main',room:'kitchen'},{immediate:true});
+  await fire(canvas,'pointerdown',{button:0,pointerId:1,pointerType:'mouse',clientX:500,clientY:400});
+  await fire(canvas,'pointermove',{pointerId:1,pointerType:'mouse',clientX:580,clientY:440});
+  await fire(canvas,'pointerup',{pointerId:1,pointerType:'mouse',clientX:580,clientY:440});
+  await fire(canvas,'wheel',{clientX:580,clientY:440,deltaY:100});l.zoomEnd();
+  const saved=l.save(),look=v.camera.quaternion.clone(),fov=v.camera.fov;
+  assert.ok(Number.isFinite(saved.yaw)&&Number.isFinite(saved.pitch));assert.equal(saved.fov,fov);
+  l.go({building:'main',floor:'L1'},{immediate:true});l.restore(saved);v.controls.update();l.draw();
+  assert.ok(v.camera.quaternion.angleTo(look)<1e-7);assert.equal(v.camera.fov,fov);
+  assert.equal(l.save().yaw,saved.yaw);assert.equal(l.save().pitch,saved.pitch);
+ }finally{v.dispose();}
+});
+await test('entry keeps orbit near until landing and cancellation clamps a top-down look',async()=>{
+ const v=await mounted();try{
+  const l=v.levels;l.go({building:'main',floor:'L1'},{immediate:true});
+  l.go({building:'main',room:'kitchen'});assert.equal(v.camera.near,.1);
+  clock+=1;tick();assert.equal(v.camera.near,.1);v.cancelCameraMotion();l.draw();
+  const e=new T.Euler().setFromQuaternion(v.camera.quaternion,'YXZ');
+  assert.ok(Math.abs(e.x)<=85*Math.PI/180+1e-10);assert.equal(v.camera.near,C.fpNear);
+ }finally{v.dispose();}
+});
+await test('right, middle and disabled orbit pointerdowns preserve camera motion; fp input still cancels',async()=>{
+ const v=await mounted();try{
+  const l=v.levels,canvas=v.renderer3.domElement;
+  for(const [button,enabled] of [[1,true],[2,true],[0,false]]){
+   l.go({building:'main'});v.controls.enabled=enabled;
+   await fire(canvas,'pointerdown',{button,pointerId:1,pointerType:'mouse',clientX:500,clientY:400});
+   assert.equal(v.cameraTransition,true);v.controls.enabled=true;settle(v);
+  }
+  l.go({building:'main',room:'kitchen'});assert.equal(v.cameraTransition,true);
+  await fire(canvas,'pointerdown',{button:0,pointerId:2,pointerType:'mouse',clientX:500,clientY:400});
+  assert.equal(v.cameraTransition,false);assert.equal(l.snapshot().room,'kitchen');
+  await fire(canvas,'pointerup',{pointerId:2,pointerType:'mouse',clientX:520,clientY:400});
+ }finally{v.dispose();}
+});
+await test('door waypoint uses its source floor offset, including levels without elevation',async()=>{
+ for(const missing of [false,true]){
+  const b=building('main');
+  b.rooms.find(r=>r.id==='hall').floor_offset_ft=-2;
+  const v=await mounted([b]);try{
+   // Exercise path lookup without rebuilding unrelated geometry with an omitted elevation.
+   if(missing)delete v.plan.buildings[0].levels[0].elevation;
+   v.levels.go({building:'main',room:'hall'},{immediate:true});
+   await click(document.querySelector('[data-level-link]'));clock+=300;tick();
+   assert.ok(Math.abs(v.camera.position.y/.3048-(C.eyeFeet-2))<1e-8,'source offset lasts until the doorway');
+   clock+=1000;tick();assert.equal(v.levels.snapshot().room,'kitchen');
+   assert.ok(Math.abs(v.camera.position.y/.3048-C.eyeFeet)<1e-8);
+  }finally{v.dispose();}
+ }
+});
+await test('arrow commit renders once with the preserved FOV, with or without a running loop',async()=>{
+ for(const looping of [true,false]){
+  const v=await mounted();try{
+   v.levels.go({building:'main',room:'kitchen'},{immediate:true});v.camera.fov=70;
+   await click(document.querySelector('[data-level-link]'));
+   v.looping=looping;const render=v.render,seen=[];v.render=()=>{seen.push(v.camera.fov);};
+   clock+=1000;tick();v.render=render;
+   assert.deepEqual(seen,[70]);assert.equal(v.levels.snapshot().room,'hall');
+  }finally{v.dispose();}
+ }
+});
 await test('entry uses a quaternion glide; cancellation lands inside and preserves the current look',async()=>{
  const v=await mounted();try{
   const l=v.levels,from=v.camera.position.clone(),q=v.camera.quaternion.clone();
@@ -200,6 +303,25 @@ await test('arrow labels are depth occluded and settled frames never repeat occl
   v.camera.position.z+=.001;v.levels.draw();assert.ok(rays>0);assert.equal(button.hidden,true,'blocker hides HTML button');assert.equal(arrow.visible,true,'sprite keeps depth testing');
   const n=rays;v.levels.draw();assert.equal(rays,n);
   blocker.removeFromParent();blocker.geometry.dispose();blocker.material.dispose();
+ }finally{T.Raycaster.prototype.intersectObjects=original;v.dispose();}
+});
+await test('look drags and FOV changes issue no occlusion rays; translating the eye does',async()=>{
+ const v=await mounted(),original=T.Raycaster.prototype.intersectObjects;let rays=0;
+ try{
+  v.controls.rotateSpeed=1;const l=v.levels,canvas=v.renderer3.domElement;
+  l.go({building:'main',room:'kitchen'},{immediate:true,face:[-1,0]});v.scene.updateMatrixWorld(true);l.draw();
+  T.Raycaster.prototype.intersectObjects=function(...args){rays++;return original.apply(this,args);};
+  const position=v.camera.position.clone(),look=v.camera.quaternion.clone();
+  await fire(canvas,'pointerdown',{button:0,pointerId:1,pointerType:'mouse',clientX:500,clientY:400});
+  for(let i=1;i<=30;i++){
+   await fire(canvas,'pointermove',{pointerId:1,pointerType:'mouse',clientX:500+i,clientY:400+i});l.draw();
+  }
+  await fire(canvas,'pointerup',{pointerId:1,pointerType:'mouse',clientX:530,clientY:430});
+  assert.ok(v.camera.quaternion.angleTo(look)>.01);assert.ok(v.camera.position.equals(position));
+  assert.equal(rays,0,'look drags issue no occlusion rays');
+  for(let i=0;i<30;i++){v.camera.fov=40+i;v.camera.updateProjectionMatrix();l.draw();}
+  assert.equal(rays,0,'FOV changes issue no occlusion rays');
+  v.camera.position.z+=.001;l.draw();assert.ok(rays>0,'translation refreshes occlusion');
  }finally{T.Raycaster.prototype.intersectObjects=original;v.dispose();}
 });
 await test('attention is visible at every level; ordinary devices only inside the selected room',()=>{
@@ -404,8 +526,12 @@ await check('fp real two-finger pinch changes FOV and commits up once',async()=>
  l.go({building:'b',room:'r'},{immediate:true});
  pointer('pointerdown',1,600,500);pointer('pointerdown',2,800,500);
  pointer('pointermove',1,680,500);pointer('pointermove',2,720,500);
- assert.equal(l.snapshot().level,'room');pointer('pointerup',2,720,500);pointer('pointerup',1,680,500);await wait(450);
- assert.equal(l.snapshot().level,'floor');
+ const fromFov=t.camera.fov;
+ assert.equal(l.snapshot().level,'room');pointer('pointerup',2,720,500);pointer('pointerup',1,680,500);
+ const effective=2*Math.atan(Math.tan(t.camera.fov*Math.PI/360)/t.camera.zoom)*180/Math.PI;
+ assert.ok(Math.abs(effective-fromFov)<.5,'real pinch exit preserves its starting effective FOV');
+ await wait(450);assert.equal(l.snapshot().level,'floor');
+ assert.equal(t.camera.zoom,1);assert.equal(t.camera.fov,38);assert.equal(t.camera.near,.1);
 });
 await check('focused room markers retain pixel size, tap and hold controls in first person',async()=>{
  t.view.live=t.live;l.go({building:'b',room:'r'},{immediate:true,face:[-20,-5]});l.draw();t.live.draw();
