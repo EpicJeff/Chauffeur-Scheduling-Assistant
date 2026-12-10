@@ -259,11 +259,14 @@ console.log('projects card regressions passed');
         routine = function_body(template, 'renderRoutineSection')
         pager = function_body(template, 'fetchMoreDays')
         set_view = function_body(template, 'setView')
+        readiness = template[template.index('        let pwaScheduleReadiness ='):template.index('        let selectedDriverId =')]
+        schedule_reader = readiness + '\n' + function_body(template, 'fetchSchedule')
         prefix = SUMMARY_HARNESS[:SUMMARY_HARNESS.index('  // All 4 cards')]
         for name, body in SUMMARY_REVIEW_CASES.items():
             with self.subTest(finding=name), tempfile.TemporaryDirectory(prefix='summary_review_') as scratch:
                 script = Path(scratch, 'probe.js')
                 case_body = body.replace('__REAL_SET_VIEW__', json.dumps(set_view))
+                case_body = case_body.replace('__SCHEDULE_READER__', json.dumps(schedule_reader))
                 script.write_text(prefix + '\nw.eval(' + json.dumps(routine + '\n' + pager) + ');\n' + case_body
                                   + '\ndom.window.close();\n}\nrun().catch(e=>{console.error(e);process.exit(1);});', encoding='utf-8')
                 result = subprocess.run(['node', str(script), str(ROOT / 'static')],
@@ -1340,6 +1343,135 @@ w.currentDates=['2026-12-08','2026-12-09','2026-12-10'];
 """
 
 SUMMARY_REVIEW_CASES = {
+    'schedule_readiness_cached_network_failure_and_member_reset': r"""
+w.eval(__SCHEDULE_READER__);
+const sync=d.createElement('button');sync.id='btn-sync';d.body.append(sync);
+const label=d.createElement('span');label.id='current-day-label';d.body.append(label);
+w.eval('var pagedSchedule=null;');
+w.scheduleCacheKey=()=> 'demo-schedule-'+w.selectedMemberId;
+w.buildTimeline=()=>{w.currentDates=['2026-12-08'];};
+w.console.error=()=>{};w._schedRetried=true;
+w.setTimeout=()=>123;w.clearTimeout=()=>{};
+let respond, reads=0;
+w.fetch=()=>{reads++;return new Promise(resolve=>respond=resolve);};
+const response=data=>({ok:true,json:async()=>data});
+const reset=()=>{w.scheduleData=null;w.pwaResetScheduleReady();};
+reset();
+let ready=w.pwaScheduleReady(), settled=false;ready.then(()=>settled=true);
+let pending=w.fetchSchedule();await settle();assert(!settled);
+respond(response({events:[]}));await pending;assert.equal(await ready,true);
+assert.equal(await w.pwaScheduleReady(),true);assert.equal(reads,1);
+// A member switch creates a new signal and discards the old in-flight read.
+w.localStorage.clear();reset();ready=w.pwaScheduleReady();pending=w.fetchSchedule();const oldResponse=respond;
+w.selectedMemberId='sample-two';reset();assert.equal(await ready,false);
+const nextReady=w.pwaScheduleReady();let nextSettled=false;nextReady.then(()=>nextSettled=true);
+oldResponse(response({events:[{id:'old-member'}]}));await pending;
+assert.equal(w.scheduleData,null);assert(!nextSettled);
+pending=w.fetchSchedule();respond(response({events:[{id:'new-member'}]}));await pending;
+assert.equal(await nextReady,true);assert.equal(w.scheduleData.events[0].id,'new-member');
+// Cached data is ready before the outstanding network read returns.
+reset();w.localStorage.setItem(w.scheduleCacheKey(),JSON.stringify({events:[{id:'cached'}]}));
+ready=w.pwaScheduleReady();pending=w.fetchSchedule();assert.equal(await ready,true);
+assert.equal(w.scheduleData.events[0].id,'cached');respond({ok:false});await pending;
+assert.equal(await w.pwaScheduleReady(),true);
+// With no cache, a failed first read settles false; a retry gets a fresh wait.
+w.localStorage.clear();reset();ready=w.pwaScheduleReady();pending=w.fetchSchedule();
+respond({ok:false});await pending;assert.equal(await ready,false);
+pending=w.fetchSchedule();ready=w.pwaScheduleReady();respond(response({events:[]}));await pending;
+assert.equal(await ready,true);
+// Concurrent failure must leave the cards waiting for the surviving read.
+w.localStorage.clear();reset();w.currentDates=[];
+let arrivals=[];w.fetch=()=>new Promise(resolve=>arrivals.push(resolve));
+ready=w.pwaScheduleReady();settled=false;ready.then(()=>settled=true);
+let empty=0;host.addEventListener('pwa-card-empty',()=>empty++);
+const undo=w.PwaCards.summary('day',host,{date:'today',scope:'family'});
+const first=w.fetchSchedule(), second=w.fetchSchedule();
+arrivals[0]({ok:false});await first;await settle();
+assert(!settled,'a failed concurrent read must not settle readiness early');
+assert(host.querySelector('[role="status"]'));assert.equal(empty,0);
+// A manual retry while the good read is in flight must not discard that read.
+const retry=w.fetchSchedule();
+arrivals[1](response({events:[{id:'demo',title:'Demo appointment',start:'2026-12-08T15:00:00',end:'2026-12-08T16:00:00'}]}));
+await second;await settle();assert.equal(await ready,true);
+assert(host.textContent.includes('Demo appointment'));assert.equal(empty,0);undo();
+arrivals[2]({ok:false});await retry;
+// Even replacing the same owner's signal cannot invalidate a good response.
+w.localStorage.clear();reset();arrivals=[];
+const good=w.fetchSchedule();w.pwaResetScheduleReady();
+const retryWithNewSignal=w.fetchSchedule();ready=w.pwaScheduleReady();
+settled=false;ready.then(()=>settled=true);
+arrivals[0](response({events:[{id:'demo-good'}]}));await good;await settle();
+assert(settled,'success must resolve the current readiness signal');
+assert.equal(await ready,true);assert.equal(w.scheduleData.events[0].id,'demo-good');
+arrivals[1]({ok:false});await retryWithNewSignal;
+// Cached and network data remain ready even if the timeline renderer throws.
+for (const cached of [true,false]) {
+ w.localStorage.clear();reset();arrivals=[];
+ w.buildTimeline=()=>{throw Error('Demo render failure');};
+ if(cached)w.localStorage.setItem(w.scheduleCacheKey(),JSON.stringify({events:[]}));
+ ready=w.pwaScheduleReady();settled=false;ready.then(()=>settled=true);
+ pending=w.fetchSchedule();
+ if(!cached)arrivals[0](response({events:[]}));
+ await settle();assert(settled,'assigned schedule must settle readiness after a render failure');
+ assert.equal(await ready,true);
+ if(cached)arrivals[0]({ok:false});
+ await pending;
+}
+""",
+    'first_schedule_waits_and_cancels': r"""
+for (const card of ['day','plan_day']) for (const mode of ['summary','mount']) {
+ for (const ending of ['loaded','paged','failed','timeout','owner','view','closed','detached']) {
+  w.selectedMemberId='demo-one';w.currentView='messages';w.currentDates=[];w.scheduleData=null;
+  w.selectedDriverId=null;w.isKeepingUpAdult=()=>false;
+   const planPane=d.querySelector('#pane-0 #pane-events');
+   planPane.innerHTML='<h3>Demo Plan pane</h3><button>Demo Plan action</button>';
+  let deliver, expire, empty=0, pages=0;
+  const onEmpty=()=>empty++;host.addEventListener('pwa-card-empty',onEmpty);
+  const nativeSet=w.setTimeout, nativeClear=w.clearTimeout;
+  w.setTimeout=(fn,ms)=>{assert.equal(ms,20000);expire=fn;return 123;};
+  w.clearTimeout=()=>{};
+  w.pwaScheduleReady=()=>new Promise(resolve=>deliver=resolve);
+  w.pwaBriefEnsureDate=async(date,opts)=>{
+   assert(opts.isCurrent());pages++;w.currentDates=[date];return true;
+  };
+  const undo=w.PwaCards[mode](card,host,{date:'today',...(card==='day'?{scope:'family'}:{})});
+  assert.equal(typeof undo,'function');
+  assert(host.querySelector('[role="status"]').textContent.includes(card==='day'?'Loading family day':'Loading drives'));
+  assert.equal(empty,0);assert.equal(pages,0);
+  if(ending==='owner')w.selectedMemberId='sample-two';
+  if(ending==='view')w.currentView='family';
+  if(ending==='closed')undo();
+  if(ending==='detached')host.remove();
+  if(ending==='timeout')expire();
+  else if(ending==='failed')deliver(false);
+  else {
+   w.scheduleData={drivers:[{id:'demo-driver',name:'Quill Adult'}],
+    events:[{id:'demo-event',title:'Demo appointment',start:'2026-12-08T15:00:00',end:'2026-12-08T16:00:00'}],
+    initial_edges:{'demo-driver':{'demo-event':{legs:[{depart:'2026-12-08T14:45:00',mins:15,from:'home',to:'event'}]}}}};
+   w.currentDates=ending==='paged'?[]:['2026-12-08'];deliver(true);
+  }
+  await settle();
+  if(['loaded','paged'].includes(ending)) {
+    if(card==='plan_day' && mode==='mount' && ending==='loaded') {
+     assert.strictEqual(host.querySelector('#pane-events'),planPane,'loaded mount must borrow the warm Plan pane');
+     assert.equal(host.querySelector('button').textContent,'Demo Plan action');
+    } else {
+     assert(host.querySelector('h3'),host.textContent);
+     if(card==='day')assert(host.textContent.includes('Demo appointment'));
+     else {assert(host.textContent.includes('Drives today'));assert.equal(host.querySelectorAll('.ah-drive-row').length,1);}
+    }
+   assert.equal(pages,ending==='paged'?1:0);assert.equal(empty,0);
+  } else if(['timeout','failed'].includes(ending)) {
+   assert.equal(empty,1);assert.equal(pages,0);
+   // A late first load after timeout cannot resurrect the card.
+   if(ending==='timeout'){w.scheduleData={events:[]};deliver(true);await settle();assert.equal(host.querySelector('h3'),null);}
+  } else {assert.equal(host.querySelector('h3'),null);assert.equal(pages,0);assert.equal(empty,0);}
+   assert.equal(host.querySelector('[role="status"]'),null,'finished waits remove their loading status even when stale');
+   undo();host.replaceChildren();d.getElementById('pwa-home').append(host);
+  host.removeEventListener('pwa-card-empty',onEmpty);w.setTimeout=nativeSet;w.clearTimeout=nativeClear;
+ }
+}
+""",
     'family_day_loaded_and_permissions': r"""
 w.scheduleData={passengers:[{id:'p1',name:'Demo One',calendar_ids:['cal1']},
   {id:'p2',name:'Sample Two',calendar_ids:['cal2']}],drivers:[{id:'d1',name:'Quill Adult',calendar_ids:['adult-cal']}],events:[

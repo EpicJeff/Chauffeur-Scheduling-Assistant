@@ -316,6 +316,40 @@ class DayRangeTests(unittest.TestCase):
         self.assertEqual(rows[0]['leg_id'], 'lesson_pickup')
         self.assertFalse(voice_tools.row_checks_after('get_days', {'days': [{'rows': rows}]}))
 
+    def test_get_days_includes_resolved_own_calendar_event_from_my_day(self):
+        # My Day's driver timeline uses this post-solve membership, even when
+        # the solver has replaced the original calendar ids with passengers.
+        storage.update_member('adult', {'passenger_id': None, 'calendar_ids': ['own-calendar']})
+        self.adult = storage.get_member('adult')
+        own = event('own-appointment', 21, title='Demo appointment', calendar_ids=['other-passenger'])
+        schedule = {'events': [own, event('unrelated', calendar_ids=['other-passenger'])],
+                    'driver_events': {'driver': ['own-appointment']}, 'assignments': {}}
+        storage.set_cached_schedule(schedule)
+        result = tools.execute_tool('get_days', {'start_date': str(DAY), 'end_date': str(DAY)}, actor=self.adult)
+        self.assertEqual(result['status'], 'success', result)
+        rows = result['days'][0]['rows']
+        self.assertEqual(result['days'][0]['count'], 1)
+        self.assertEqual([(r['event_id'], r['kind'], r['title']) for r in rows],
+                         [('own-appointment', 'event', 'Demo appointment')])
+        self.assertEqual((rows[0]['start'], rows[0]['end']), (own['start'], own['end']))
+        # A membership stamp does not reload a row excluded by the viewer.
+        with patch.object(access, 'cached_schedule', return_value={**schedule, 'events': []}):
+            self.assertEqual(self.read(viewer=self.adult)['days'][0]['rows'], [])
+
+    def test_attendance_only_shared_calendar_is_an_event_not_a_ride(self):
+        storage.update_member('adult', {'passenger_id': None})
+        self.adult = storage.get_member('adult')
+        child_event = event('shared-activity', title='Demo activity', calendar_ids=['pax'])
+        storage.set_cached_schedule({'events': [child_event],
+                                     'driver_events': {'driver': ['shared-activity']},
+                                     'assignments': {'shared-activity': 'other'}})
+        result = tools.execute_tool('get_days', {'start_date': str(DAY), 'end_date': str(DAY)}, actor=self.adult)
+        self.assertEqual(result['status'], 'success', result)
+        self.assertEqual(result['days'][0]['count'], 1)
+        row = result['days'][0]['rows'][0]
+        self.assertEqual((row['event_id'], row['kind'], row['meta']),
+                         ('shared-activity', 'event', ''))
+
     def test_viewer_uses_only_filtered_schedule(self):
         hidden = event('private', private=True)
         storage.set_cached_schedule({**self.schedule, 'events': [hidden]})
