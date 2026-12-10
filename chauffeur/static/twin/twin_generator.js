@@ -40,6 +40,7 @@ import { buildGarageDoor } from './garage_door.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { fireplaceModelPlacement, fireplaceOpeningBase } from './effects/fireplace_fixtures.js';
 import { buildFixtureModels } from './fixture_models.js';
+import { hostedGlowParts } from './own_glow.js';
 import { hostedLampTransform } from './model_anchors.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 
@@ -696,6 +697,8 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     || porchFireplacesList.some(f => f.model);
   const fixedParts = [b, finishes, grade, tier, viewing, showAnchors,
     editableLevel?.startsWith(b.id + ':') ? editableLevel : null, editorObjects && !!editableLevel];
+  const glowParts = [...(b.items || []).map(i => [i.id, hostedGlowParts(plan,{kind:'item',id:i.id,building:b.id})])].filter(([,g])=>g.length);
+  if (glowParts.length) fixedParts.push(glowParts);
   if (buildingHasGutters(b, b.roof?.sections || [])) {
     const slice = gutters || sliceForBuilding(resolveGutterPlacement(plan), b.id);
     fixedParts.push(gutterSliceHash(slice));
@@ -5658,11 +5661,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const frame = size && size !== record.size ? { ...record, size } : record;
           const mounted = hostedLampTransform(b, item, point, frame);
           applyPartMaterials(model, model.userData.modelRecord, item.model_materials || {}, modelKit);
-          applyObject(model, item, { id: `${b.id}:${item.id}`, rotate: !mounted });
+          const own_glow = hostedGlowParts(plan,{kind:'item',id:item.id,building:b.id});
+          applyObject(model, {...item, own_glow}, { id: `${b.id}:${item.id}`, rotate: !mounted });
           // Structural finish reuse must not give a replacement asset the old
           // item's imported materials (even when its piece id is unchanged).
           cacheModelMaterials(model, 'item:' + b.id + ':' + item.id + ':' + JSON.stringify([asset, model.userData.modelMaterialKey])
-            + ':' + objectMaterialKey(item, `${b.id}:${item.id}`, model.userData.modelRecord) + ':' + JSON.stringify(item.model_materials || {}), materials);
+            + ':' + objectMaterialKey(item, `${b.id}:${item.id}`, model.userData.modelRecord) + ':' + JSON.stringify([item.model_materials || {},own_glow]), materials);
           if (mounted) {
             model.quaternion.copy(mounted.quaternion);
             model.position.copy(mounted.position).divideScalar(FT);

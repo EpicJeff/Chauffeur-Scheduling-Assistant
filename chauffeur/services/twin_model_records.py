@@ -207,7 +207,7 @@ def update(asset_id, changes, revision):
             record['materials'] = validate_materials(changes['materials'], record['parts'], per_copy=False,
                                                     previous=previous.get('materials'))
         if 'anchors' in changes:
-            record['anchors'] = twin_model_anchors.validate_anchors(changes['anchors'])
+            record['anchors'] = twin_model_anchors.validate_anchors(changes['anchors'], record['parts'])
         if 'glow' in changes:
             record['glow'] = twin_model_anchors.validate_glow(changes['glow'], record['parts'])
         steps = history(asset_id)

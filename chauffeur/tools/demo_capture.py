@@ -24,6 +24,8 @@ Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-shade-match --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-light-on-model --timeout 360 --out "<dir>"
 
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-tv-glow --timeout 360 --out "<dir>"
+
 All service imports live in the isolated worker. The supervisor owns its data
 directory and process tree, including a browser that fails during launch.
 Only requested shot filenames are replaced. Capture failures clear requested
@@ -63,7 +65,7 @@ OPT_IN_SHOTS += ('argyle-home-week', 'argyle-home-family-day')
 OPT_IN_SHOTS += ('twin-line-corner',)
 OPT_IN_SHOTS += ('library-anchor-rotation',)
 OPT_IN_SHOTS += ('twin-shade-match',)
-OPT_IN_SHOTS += ('twin-light-on-model',)
+OPT_IN_SHOTS += ('twin-light-on-model', 'twin-tv-glow')
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
@@ -77,6 +79,8 @@ VIEW_MODE_STILLS = (
       for mode in ('lit', 'unlit', 'wireframe', 'litwire', 'clay', 'game')),
 )
 LINE_CORNER_STILLS = ('twin-line-corner', 'twin-line-corner-close')
+TV_GLOW_STILLS = tuple(f'twin-tv-glow-{phase}-{state}-{frame}' for phase in ('live','baked')
+                      for state in ('off','on','dim','blue','day') for frame in ('room','close'))
 LIGHT_ON_MODEL_STILLS = ('twin-light-on-model', 'twin-light-on-model-close', 'twin-light-on-model-moved')
 SHADE_MATCH_HOURS = (10, 13, 17)
 SHADE_MATCH_STILLS = tuple(f'twin-shade-match-{frame}-{hour}' for hour in SHADE_MATCH_HOURS for frame in ('overview', 'porch'))
@@ -158,6 +162,8 @@ SURFACE_LABELS.update(dict(zip(LIGHT_ON_MODEL_STILLS, (
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
 # within the 1600x824 area above the 76px shelf.
+SURFACE_LABELS.update({name:'TV own-image screen glow' for name in ('twin-tv-glow', *TV_GLOW_STILLS)})
+
 OVERVIEW_CAMERA = dict(position=[-9, 12.5, 20], target=[8.3, 0.2, -2.1])
 # Close elevated SE framing putting dark wet porch deck & lawn behind both the
 # porch eave (c=1.0 heavy streams, left) and the hip wing eave (c<=0.35 thin
@@ -329,6 +335,10 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     ready = path.endsWith('/house/twin') && twin;
     if (final) ready = ready && (view.bake?.fresh?.() || []).includes('light.demo_floor_lamp')
       && view.state?.time === 'night';
+  }
+  if (shot.startsWith('twin-tv-glow')) {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final) ready = ready && Object.values(view.plan?.light_fixtures || {}).flat().some(f=>f.id==='fixture:00000000-0000-4000-8000-000000000056');
   }
   if (shot === 'twin-light-on-model' || shot === 'twin-light-on-model-close' || shot === 'twin-light-on-model-moved') {
     ready = path.endsWith('/house/twin') && twin;
@@ -974,7 +984,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -992,6 +1002,7 @@ def _still_names(shots):
             VIEW_MODE_STILLS if shot == 'twin-view-modes' else
             GIZMO_STILLS if shot == 'twin-gizmo' else
             LINE_CORNER_STILLS if shot == 'twin-line-corner' else
+            TV_GLOW_STILLS if shot == 'twin-tv-glow' else
             LIGHT_ON_MODEL_STILLS if shot == 'twin-light-on-model' else
             SHADE_MATCH_STILLS if shot == 'twin-shade-match' else
             ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else
@@ -1434,6 +1445,59 @@ def navigate(page, served, name, path):
             page.locator('#pin-modal-skip').click()
         _wait_surface(page, name)
 
+
+
+def _capture_tv_glow(served, data, token, out, browser):
+    """Same invented textured TV, five states, two views, before/after a bake."""
+    import house_editor_model_harness as H
+    from tools.demo_seed import DEMO_LAMP_ENTITY, DEMO_TIMEZONE
+    fake = data['_fake']
+    previous = {eid: copy.deepcopy(fake.states[eid]) for eid in ('light.demo_moonbeam', DEMO_LAMP_ENTITY)}
+    options = dict(viewport=dict(width=1600, height=900), device_scale_factor=1,
+                   reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block')
+    measures = {}
+    try:
+        fake.states['light.demo_moonbeam']['state'] = 'off'
+        for phase in ('live', 'baked'):
+            if phase == 'baked':
+                with browser.new_context(**options) as context:
+                    editor = context.new_page(); prepare(editor, served, data, token)
+                    H.open_editor(editor, served, timeout=30000)
+                    editor.wait_for_function("() => !!window.__twin?.bake", timeout=30000)
+                    with _shot_stage('twin-tv-glow', 'TV area lighting bake', timeout=BAKE_TIMEOUT):
+                        editor.get_by_role('button', name='Bake lighting', exact=True).click(timeout=READY_TIMEOUT)
+                        editor.wait_for_function("(id)=>{const b=window.__twin?.bake;return b && !b.state().baking && b.fresh().includes(id);}", arg=DEMO_LAMP_ENTITY, timeout=BAKE_TIMEOUT)
+            with browser.new_context(**options) as context:
+                viewer = context.new_page(); prepare(viewer, served, data, token, 'family')
+                navigate(viewer, served, 'twin-tv-glow', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+                viewer.evaluate("""() => {
+                  const v=window.__twin;v.levels.go({building:'synth-house',floor:'L1'},{immediate:true});
+                  v.controls.minPolarAngle=0;v.controls.maxPolarAngle=Math.PI;v.controls.minDistance=.2;v.controls.maxDistance=1e6;
+                  v.setNightBrightness(0,{persist:false});v.live.setMode('lights');
+                }""")
+                for state, brightness, rgb in (('off', 0, [255,255,255]), ('on', 255, [255,255,255]),
+                                               ('dim', 76, [255,255,255]), ('blue', 255, [40,80,255]), ('day', 255, [255,255,255])):
+                    reading = fake.states[DEMO_LAMP_ENTITY]
+                    reading['state'] = 'off' if state == 'off' else 'on'
+                    reading['attributes'].update(brightness=brightness, rgb_color=rgb, color_mode='rgb')
+                    viewer.evaluate("""async (state) => {
+                      const v=window.__twin;v.setTime(state==='day'?'day':'night');await v.live.refresh();v.render();
+                    }""", state)
+                    if phase == 'baked':
+                        viewer.wait_for_function('(id)=>(window.__twin.bake?.fresh() || []).includes(id)', arg=DEMO_LAMP_ENTITY, timeout=BAKE_TIMEOUT)
+                        _ready_evaluate(viewer, 'window.__twin.bake.models.warm()', timeout=MODEL_READY_TIMEOUT)
+                    for frame, pose in (('room',dict(position=[5.5,2.5,-.5],target=[3.6576,1.4,-5.1])),
+                                        ('close',dict(position=[3.9,1.65,-3.1],target=[3.6576,1.3644,-5.15]))):
+                        name=f'twin-tv-glow-{phase}-{state}-{frame}'
+                        viewer.evaluate('(pose)=>{window.__twin.setCameraState(pose);window.__twin.render();}', pose)
+                        _save_still(viewer, name, out, data, True)
+                        measures[name] = viewer.evaluate("""() => {
+                          const v=window.__twin,materials=new Set();v.scene.traverse(o=>{for(const m of [].concat(o.material || []))if(m.userData.ownGlow)materials.add(m);});
+                          return {stats:v.stats(),ownGlow:[...materials].map(m=>({key:m.customProgramCacheKey(),intensity:m.emissiveIntensity,rgb:m.emissive.toArray(),emissiveMap:!!m.emissiveMap})),quads:v.scene.children.filter(o=>o.userData.fixtureGlow).length};
+                        }""")
+        (out / 'twin-tv-glow.json').write_text(json.dumps(measures, indent=2), encoding='utf-8')
+    finally:
+        fake.states.update(previous)
 
 def _capture_light_on_model(served, data, token, out, browser):
     """Two real editor bakes, fresh viewers, and a measured host-follow check."""
@@ -2655,6 +2719,8 @@ def _capture_pages(served, data, token, out, shots):
             finally:
                 if fake and prev_moonbeam is not None and 'light.demo_moonbeam' in fake.states:
                     fake.states['light.demo_moonbeam']['state'] = prev_moonbeam
+        if 'twin-tv-glow' in shots:
+            _capture_tv_glow(served, data, token, out, desktop.context.browser)
         if 'twin-light-on-model' in shots:
             _capture_light_on_model(served, data, token, out, desktop.context.browser)
         if 'twin-line-corner' in shots:
@@ -2834,6 +2900,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-line-corner' in shots:
             from tools.demo_seed import seed_line_corner
             seed_line_corner()
+        if 'twin-tv-glow' in shots:
+            from tools.demo_seed import seed_tv_glow
+            seed_tv_glow()
         if 'twin-light-on-model' in shots:
             from tools.demo_seed import seed_light_on_model
             seed_light_on_model()

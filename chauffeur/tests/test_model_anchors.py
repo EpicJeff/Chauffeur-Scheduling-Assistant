@@ -13,6 +13,25 @@ MOUNT = {'id': 'mount', 'kind': 'mount', 'at': [0, 0.2, -0.1], 'dir': [0, 0, -1]
 
 
 class Anchors(unittest.TestCase):
+    def test_light_shapes_and_glow_parts(self):
+        parts = [{'key': 'screen'}]
+        for extra in ({'shape': 'point'}, {'shape': 'spot', 'cone_deg': 60},
+                      {'shape': 'area', 'size': [1.2, .7], 'glow_part': 'screen'},
+                      {'shape': 'line', 'to': [1, .3, .1], 'width_in': .75}):
+            value = ma.validate_anchors([{**LIGHT, **extra}], parts)[0]
+            for key, expected in extra.items():
+                self.assertEqual(value[key], expected)
+            self.assertEqual(ma.validate_anchors([value], parts), [value])
+        self.assertNotIn('shape', ma.validate_anchors([LIGHT])[0])
+        self.assertNotIn('shape', ma.validate_anchors([{**LIGHT, 'cone_deg': 45}])[0])
+        for extra in ({'shape': 'bad'}, {'shape': 'spot'}, {'shape': 'line'},
+                      {'shape': 'area'}, {'shape': 'area', 'size': [0, 1]},
+                      {'shape': 'area', 'size': [1, 6]}, {'shape': 'area', 'size': [True, 1]},
+                      {'shape': 'area', 'size': [1, float('inf')]},
+                      {'shape': 'area', 'size': [1, 1], 'glow_part': 'missing'}):
+            with self.assertRaises(ValueError, msg=extra):
+                ma.validate_anchors([{**LIGHT, **extra}], parts)
+
     def test_rotation_contract(self):
         for rotation, direction in [([0, 0, 0], [0, -1, 0]), ([180, 0, 0], [0, 1, 0]),
                                     ([-90, 0, 0], [0, 0, 1]), ([90, 0, 0], [0, 0, -1]),

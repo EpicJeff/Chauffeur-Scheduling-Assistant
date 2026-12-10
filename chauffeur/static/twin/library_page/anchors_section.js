@@ -1,7 +1,7 @@
 // Anchors section for the Library Models properties panel.
 // Re-synced in place via propSyncFns so saves never rebuild the panel or steal focus.
 import * as THREE from 'three';
-import { copyPoint, copyDir, modelDir, anchorRotation, normalizeRotation, rotationFromDir } from '../model_anchors.js';
+import { copyPoint, copyDir, modelDir, anchorRotation, normalizeRotation, rotationFromDir, lightShape } from '../model_anchors.js';
 import {
   DIRECTIONS, suggestAnchors, pointInside, withoutAnchor, movedAnchor,
   inchesToMetres, metresToInches,
@@ -132,7 +132,7 @@ export function mountAnchorsSection(host, {
 
   function computeInside(record, model, frame) {
     const key = JSON.stringify([
-      (record?.anchors || []).filter(a => a.kind === 'light').map(a => [a.id, a.at]),
+      (record?.anchors || []).filter(a => a.kind === 'light').map(a => [a.id, a.at, a.glow_part]),
       record?.glow || [],
       frame?.id || null,
       frame?.fix || null,
@@ -146,7 +146,7 @@ export function mountAnchorsSection(host, {
     const skipParts = record.glow || [];
     for (const a of record.anchors || []) {
       if (a.kind !== 'light') continue;
-      insideById.set(a.id, pointInside(model, copyPoint(frame, a.at), { skipParts }));
+      insideById.set(a.id, pointInside(model, copyPoint(frame, a.at), { skipParts:[...skipParts,...(a.glow_part ? [a.glow_part] : [])] }));
     }
   }
 
@@ -338,9 +338,61 @@ export function mountAnchorsSection(host, {
     }
 
     // Light-specific controls: Spot toggle, Cone angle (10-160), Share (> 0), inside warning.
+    let shapeInput = null, areaControls = null, lineControls = null, glowSelect = null, glowPick = null, sizeInputs = [], endInputs = [], widthInput = null;
     let spotInput = null, coneWrap = null, coneInput = null, shareInput = null, warningEl = null;
     if (kind === 'light') {
       const lightOpts = node('div', null, 'library-anchor-light-opts');
+      const patchLight = make => {
+        const targetId = getRecord()?.id; if (!targetId) return;
+        return patchModel(latest => {
+          if (latest.id !== targetId) return null;
+          const a = latest.anchors?.find(a => a.id === anchorId); if (!a) return null;
+          return {anchors:movedAnchor(latest.anchors,anchorId,make(a))};
+        }, {targetId});
+      };
+      const shapeLabel = node('label', 'Shape'); shapeInput = node('select'); shapeInput.setAttribute('aria-label','Light shape');
+      for (const [value,text] of [['point','Point'],['spot','Spot'],['area','Area'],['line','Line']]) {
+        const option = node('option',text); option.value=value; shapeInput.append(option);
+      }
+      shapeInput.addEventListener('change',()=>{
+        const shape=shapeInput.value;
+        patchLight(a=>({shape, cone_deg:shape==='spot'?(a.cone_deg ?? 60):null,
+          size:shape==='area'?(a.size || [.5,.3]):null,
+          to:shape==='line'?(a.to || a.at.map((v,i)=>v+(i===0?.3048:0))):null,
+          glow_part:shape==='area'?a.glow_part:null}));
+      },{signal:rs});
+      shapeLabel.append(shapeInput); lightOpts.append(shapeLabel);
+      areaControls=node('div',null,'library-anchor-coords');
+      sizeInputs=['Width','Height'].map((name,i)=>{
+        const label=node('label',`${name} (in)`), input=node('input'); input.type='number';input.step='0.1';
+        input.min=String(metresToInches(.01));input.max=String(metresToInches(5));input.setAttribute('aria-label',`${name} in inches`);
+        input.addEventListener('change',()=>{
+          const v=input.value.trim()?roundMetres(Number(input.value)):NaN;
+          if(!Number.isFinite(v)||v<.01||v>5){report(new Error('Area size must be from 0.01 to 5 metres.'));sync();return;}
+          patchLight(a=>{const size=[...(a.size || [.5,.3])];size[i]=v;return {size};});
+        },{signal:rs});label.append(input);areaControls.append(label);return input;
+      });
+      const glowLabel=node('label','Glow part');glowSelect=node('select');glowSelect.setAttribute('aria-label','Glow part');
+      glowSelect.addEventListener('change',()=>{const glow_part=glowSelect.value || null;patchLight(()=>({glow_part}));},{signal:rs});glowLabel.append(glowSelect);
+      glowPick=button('Pick part','pick-anchor-glow',()=>setPlacing(getPlacing()===`glow:${anchorId}`?null:`glow:${anchorId}`),rs);
+      areaControls.append(glowLabel,glowPick);
+      lineControls=node('div',null,'library-anchor-coords');
+      lineControls.append(node('h4','End point (inches)'));
+      endInputs=['X','Y','Z'].map((name,i)=>{
+        const label=node('label',`End ${name} (in)`),input=node('input');input.type='number';input.step='0.1';input.setAttribute('aria-label',`End ${name} in inches`);
+        input.addEventListener('change',()=>{
+          const v=input.value.trim()?roundMetres(Number(input.value)):NaN;
+          if(!Number.isFinite(v)||Math.abs(v)>MAX_COORD_M){report(new Error('Enter a valid position in inches.'));sync();return;}
+          patchLight(a=>{const to=[...(a.to||a.at)];to[i]=v;return {to};});
+        },{signal:rs});label.append(input);lineControls.append(label);return input;
+      });
+      const widthLabel=node('label','Width (in)');widthInput=node('input');widthInput.type='number';widthInput.min='.25';widthInput.max='2';widthInput.step='.05';widthInput.setAttribute('aria-label','Line width in inches');
+      widthInput.value=initialAnchor.width_in ?? .5;
+      widthInput.addEventListener('change',()=>{
+        const v=Number(widthInput.value);if(!Number.isFinite(v)||v<.25||v>2){report(new Error('Line width must be from 0.25 to 2 inches.'));sync();return;}
+        patchLight(()=>({width_in:v}));
+      },{signal:rs});widthLabel.append(widthInput);lineControls.append(widthLabel);
+
       const spotLabel = node('label', 'Spot', 'library-anchor-spot');
       spotInput = node('input');
       spotInput.type = 'checkbox';
@@ -356,7 +408,7 @@ export function mountAnchorsSection(host, {
             return null;
           }
           if (!(latest.anchors || []).some(a => a.id === anchorId)) return null;
-          return { anchors: movedAnchor(latest.anchors, anchorId, { cone_deg: coneDeg }) };
+          return { anchors: movedAnchor(latest.anchors, anchorId, { shape:coneDeg==null?'point':'spot', cone_deg: coneDeg }) };
         }, { targetId });
       }, { signal: rs });
       spotLabel.prepend(spotInput);
@@ -427,7 +479,7 @@ export function mountAnchorsSection(host, {
       warningEl.dataset.anchorInsideWarning = '';
       warningEl.hidden = true;
 
-      el.append(lightOpts, warningEl);
+      el.append(lightOpts, areaControls, lineControls, warningEl);
     }
 
     function syncRow(anchor, record, selected, inside) {
@@ -447,7 +499,18 @@ export function mountAnchorsSection(host, {
       }
       if(lineInput){lineInput.checked=!!anchor.to;lineCoords.hidden=!anchor.to;toInputs.forEach((input,i)=>{if(document.activeElement!==input)input.value=formatInches((anchor.to||anchor.at)[i]);});}
       if (kind === 'light') {
-        const isSpot = anchor.cone_deg != null;
+        const shape=lightShape(anchor), isSpot=shape==='spot';
+        shapeInput.value=shape;
+        if(document.activeElement!==widthInput)widthInput.value=String(anchor.width_in ?? .5);
+        areaControls.hidden=shape!=='area';lineControls.hidden=shape!=='line';
+        spotInput.parentElement.hidden=!['point','spot'].includes(shape);
+        sizeInputs.forEach((input,i)=>{if(document.activeElement!==input)input.value=formatInches((anchor.size||[.5,.3])[i]);});
+        endInputs.forEach((input,i)=>{if(document.activeElement!==input)input.value=formatInches((anchor.to||anchor.at)[i]);});
+        const parts=[{key:'',name:'None'},...(getRecord()?.parts || [])];
+        if(glowSelect.dataset.parts!==JSON.stringify(parts)){
+          glowSelect.replaceChildren();for(const p of parts){const option=node('option',p.name || p.key);option.value=p.key;glowSelect.append(option);}glowSelect.dataset.parts=JSON.stringify(parts);
+        }
+        glowSelect.value=anchor.glow_part || '';glowPick.setAttribute('aria-pressed',String(getPlacing()===`glow:${anchorId}`));
         spotInput.checked = isSpot;
         coneWrap.hidden = !isSpot;
         if (document.activeElement !== coneInput) coneInput.value = String(anchor.cone_deg ?? 60);
@@ -487,7 +550,7 @@ export function mountAnchorsSection(host, {
 
     placingBar.hidden = !placing;
     if (placing) {
-      placingText.textContent = placing === 'mount'
+      placingText.textContent = placing.startsWith('glow:') ? 'Click the model part that lights up' : placing === 'mount'
         ? 'Click the model to place the mount point'
         : placing==='fire'?'Click the model to place the fire point':'Click the model to place the light point';
     }

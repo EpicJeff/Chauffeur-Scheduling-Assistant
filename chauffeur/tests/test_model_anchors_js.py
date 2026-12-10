@@ -7,6 +7,26 @@ from twin_live_node_rig import run
 
 DRIVER = r'''
 const m = await import(file('static/twin/model_anchors.js'));
+const light = {id:'screen',kind:'light',at:[0,.5,0],dir:[0,-1,0]};
+for (const extra of [{shape:'point'},{shape:'spot',cone_deg:60},{shape:'area',size:[1.2,.7],glow_part:'screen'},{shape:'line',to:[1,.5,0],width_in:.75}]) {
+ const [a]=m.validateAnchors([{...light,...extra}],[{key:'screen'}]);
+ for(const [key,v] of Object.entries(extra))assert.deepEqual(a[key],v);
+ assert.deepEqual(m.validateAnchors([a],[{key:'screen'}]),[a]);
+}
+assert.ok(!('shape' in m.validateAnchors([light])[0]));
+for(const extra of [{shape:'bad'},{shape:'spot'},{shape:'line'},{shape:'area'},{shape:'area',size:[0,1]},{shape:'area',size:[1,6]},{shape:'area',size:[true,1]},{shape:'area',size:[1,Infinity]},{shape:'area',size:[1,1],glow_part:'missing'}])assert.throws(()=>m.validateAnchors([{...light,...extra}],[{key:'screen'}]));
+for (const sample of config.shapeContracts || []) {
+ if (!sample.valid) assert.throws(()=>m.validateAnchors([sample.raw],[{key:'screen'}]));
+ else {
+  const [actual]=m.validateAnchors([sample.raw],[{key:'screen'}]);
+  for(const key of Object.keys(sample.expected)) {
+   if(key==='dir' || key==='rotation_deg')sample.expected[key].forEach((v,i)=>assert.ok(Math.abs(v-actual[key][i])<1e-6));
+   else assert.deepEqual(actual[key],sample.expected[key]);
+  }
+  assert.deepEqual(Object.keys(actual).sort(),Object.keys(sample.expected).sort());
+ }
+}
+console.log('ok light_shape_validation_and_python_agreement');
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
 const nearV = (a, b, eps = 1e-6) => b.forEach((v, i) => near(a[i], v, eps));
 for(const expected of config.rotations || []) {
@@ -138,6 +158,20 @@ if __name__ == '__main__':
     table = [[0, 0, 0], [180, 0, 0], [-90, 0, 0], [90, 0, 0], [17, 41, 63],
              [-180, 720, 541], [89.999, -135, 33], [-77, 145, -91]]
     rotations = [validate_anchors([dict(id='a', kind='light', at=[0, 0, 0], rotation_deg=r)])[0] for r in table]
+    shape_contracts = []
+    common = dict(id='screen', kind='light', at=[0, .5, 0], rotation_deg=[17, 31, 63])
+    for more in ({}, {'cone_deg': 40}, {'shape': 'point'}, {'shape': 'spot', 'cone_deg': 60},
+                 {'shape': 'area', 'size': [.01, 5], 'glow_part': 'screen'},
+                 {'shape': 'line', 'to': [1, 1, 1], 'width_in': 2},
+                 {'shape': None}, {'shape': 'bad'}, {'shape': 'spot'}, {'shape': 'line'},
+                 {'shape': 'area', 'size': [0, 1]}, {'shape': 'area', 'size': [1, 6]},
+                 {'shape': 'area', 'size': [1, 1], 'glow_part': 'missing'}, {'share': None}):
+        raw = {**common, **more}
+        try:
+            expected = validate_anchors([raw], [{'key': 'screen'}])[0]
+            shape_contracts.append(dict(raw=raw, valid=True, expected=expected))
+        except ValueError:
+            shape_contracts.append(dict(raw=raw, valid=False))
     samples = []
     for mount_dir in ([0, -1, 0], [0, 0, -1], [1, 2, 3]):
         for normal in ([0, 0, 1], [1, 0, 0], [0, 0, -1]):
@@ -150,4 +184,4 @@ if __name__ == '__main__':
             with patch('services.twin_model_records.get', return_value=frame):
                 twin_fixtures.follow_host_moves(previous, model)
             samples.append(dict(before=previous['light_fixtures']['light.demo'][0], after=fixture, frame=frame))
-    sys.exit(run(DRIVER, {'rotations': rotations, 'hostedModels': samples}, prefix='.model_anchors_', timeout=60))
+    sys.exit(run(DRIVER, {'rotations': rotations, 'hostedModels': samples, 'shapeContracts': shape_contracts}, prefix='.model_anchors_', timeout=60))

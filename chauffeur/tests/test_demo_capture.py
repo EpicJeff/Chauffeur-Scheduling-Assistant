@@ -24,6 +24,53 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_tv_glow_opt_in_and_twenty_state_stills(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        self.assertIn('twin-tv-glow', demo.OPT_IN_SHOTS)
+        self.assertNotIn('twin-tv-glow', demo.SHOTS)
+        self.assertEqual(len(demo.TV_GLOW_STILLS), 20)
+        self.assertEqual(demo._still_names(['twin-tv-glow']), list(demo.TV_GLOW_STILLS))
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-tv-glow'])
+            self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], ['twin-tv-glow']])
+
+    def test_tv_glow_seed_textured_model_and_isolation(self):
+        code = r'''
+import base64, io, json, struct, os, sys
+from tools.demo_capture import isolated_data
+from tools import demo_seed as seed
+from PIL import Image
+payload=seed.demo_tv_glb()
+assert payload[:4]==b'glTF' and struct.unpack_from('<I',payload,8)[0]==len(payload)
+size=struct.unpack_from('<I',payload,12)[0]
+doc=json.loads(payload[20:20+size])
+assert [m['name'] for m in doc['materials']]==['Body','Screen']
+assert doc['materials'][1]['pbrMetallicRoughness']['baseColorTexture']=={'index':0}
+assert 'TEXCOORD_0' in doc['meshes'][0]['primitives'][1]['attributes']
+image=Image.open(io.BytesIO(base64.b64decode(doc['images'][0]['uri'].split(',')[1])))
+assert image.size==(256,144) and len(set(image.getdata()))>=8
+os.environ.pop('CHAUFFEUR_DATA_DIR',None)
+try:seed.seed_tv_glow()
+except RuntimeError:pass
+else:raise AssertionError('TV seed accepted non-demo storage')
+with isolated_data():
+    seed.seed();seed.seed_tv_glow()
+    from services import twin_store,twin_model_records,twin_fixtures
+    plan=twin_store.current_model()
+    f=plan['light_fixtures'][seed.DEMO_LAMP_ENTITY][0]
+    assert f['id']==seed.DEMO_TV_FIXTURE_ID and f['shape']=='model'
+    record=twin_model_records.get(f['model'])
+    assert record['anchors'][0]['shape']=='area' and record['anchors'][0]['glow_part']=='Screen'
+    assert record['anchors'][0]['dir']==[0,0,1]
+    assert {p['key'] for p in record['parts']}=={'Body','Screen'}
+    notes=[];twin_fixtures.normalize(plan,notes);assert not notes,notes
+print('invented TV image, GLB, area anchor, part stamp and isolated seed passed')
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_light_on_model_opt_in_stills_and_sidecar(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -2168,6 +2215,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.extend(demo.LINE_CORNER_STILLS)
         inventory.extend(demo.SHADE_MATCH_STILLS)
         inventory.extend(demo.LIGHT_ON_MODEL_STILLS)
+        inventory.extend(['twin-tv-glow', *demo.TV_GLOW_STILLS])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')

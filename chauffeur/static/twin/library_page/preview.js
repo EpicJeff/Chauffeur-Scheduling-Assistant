@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { alphaModeOf, applyMaterialParams, kitMaterial } from '../twin_library.js';
 import { frameThumbnailCamera } from '../model_thumbnails.js';
-import { copyPoint, copyDir } from '../model_anchors.js';
+import { copyPoint, copyDir, anchorQuaternion, anchorRotation, lightShape } from '../model_anchors.js';
 import { BUILTIN_LOOKS, builtinMaterial } from '../surface_kinds.js';
 import { sunPosition } from '../sky/ephemeris.js';
 import { resolveSite, previewDate, modelDirection, lookAt } from '../sky/look.js';
@@ -191,7 +191,18 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
         }
         marker.add(arrow);
 
-        if (Number.isFinite(a.cone_deg) && a.cone_deg > 0) {
+        if (lightShape(a)==='area' && a.size) {
+          const q=anchorQuaternion(anchorRotation(a)),[w,h]=a.size;
+          const points=[[-w/2,0,-h/2],[w/2,0,-h/2],[w/2,0,h/2],[-w/2,0,h/2],[-w/2,0,-h/2]]
+            .map(p=>copyPoint(frame,new THREE.Vector3(...p).applyQuaternion(q).add(new THREE.Vector3(...a.at)).toArray()));
+          const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),new THREE.LineBasicMaterial({color:arrowColor,depthTest:false,depthWrite:false,toneMapped:false}));
+          line.userData.helper=true;line.renderOrder=order;marker.add(line);
+        }
+        if (lightShape(a)==='line' && a.to) {
+          const to=copyPoint(frame,a.to),line=new THREE.Line(new THREE.BufferGeometry().setFromPoints([pos,to]),new THREE.LineBasicMaterial({color:arrowColor,depthTest:false,depthWrite:false,toneMapped:false}));
+          line.userData.helper=true;line.renderOrder=order;marker.add(line);
+        }
+        if (lightShape(a)==='spot' && Number.isFinite(a.cone_deg) && a.cone_deg > 0) {
           const halfRad = THREE.MathUtils.degToRad(Math.min(160, Math.max(10, a.cone_deg)) * 0.5);
           const sideLen = baseRadius * 6;
           const ringY = Math.cos(halfRad) * sideLen;
@@ -315,7 +326,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
       const n = hit.face.normal.clone().applyMatrix3(normalMatrix);
       if (n.lengthSq() > 1e-12) normal.copy(n).normalize();
     }
-    return { point, normal };
+    return { point, normal, partKey:meshPartKey(hit.object,hit.face) };
   }
   function highlightPart(partKey) {
     const next = partKey || null;

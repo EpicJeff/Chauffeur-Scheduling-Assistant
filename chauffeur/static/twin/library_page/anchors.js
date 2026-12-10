@@ -213,6 +213,7 @@ function cloneAnchor(anchor) {
   const copy = { ...anchor };
   if (Array.isArray(anchor.at)) copy.at = [...anchor.at];
   if (Array.isArray(anchor.to)) copy.to = [...anchor.to];
+  if (Array.isArray(anchor.size)) copy.size = [...anchor.size];
   if (Array.isArray(anchor.dir)) copy.dir = [...anchor.dir];
   if (Array.isArray(anchor.rotation_deg)) copy.rotation_deg = [...anchor.rotation_deg];
   return copy;
@@ -243,7 +244,8 @@ export function movedAnchor(anchors, id, changes) {
     if (Array.isArray(changes?.at)) next.at = [...changes.at];
     if (Array.isArray(changes?.dir)) next.dir = [...changes.dir];
     if (changes && 'to' in changes) { if(changes.to==null)delete next.to;else next.to=[...changes.to]; }
-    if (changes && 'cone_deg' in changes && changes.cone_deg == null) delete next.cone_deg;
+    for (const key of ['cone_deg','size','glow_part']) if (changes && key in changes && changes[key] == null) delete next[key];
+    if (Array.isArray(changes?.size)) next.size = [...changes.size];
     if (changes?.dir && !changes.rotation_deg) next.rotation_deg = rotationFromDir(changes.dir);
     return orientedAnchor(next);
   });

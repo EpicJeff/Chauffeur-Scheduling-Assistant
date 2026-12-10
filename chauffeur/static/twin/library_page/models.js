@@ -6,7 +6,7 @@ import {
 import { uploadFiles, buildLevels, pendingLevels, thumbnail as modelThumbnail } from '../model_levels.js';
 import { findPieces, exportPiece, safePieceFilename } from '../model_pieces.js';
 import { DEFAULT_LOD_PERCENT, resolvePart } from '../model_parts.js';
-import { modelPoint, modelDir } from '../model_anchors.js';
+import { modelPoint, modelDir, validateAnchors } from '../model_anchors.js';
 import { modelBudget, suggestKind } from '../objects.js';
 import { createThumbnailRenderer } from '../model_thumbnails.js';
 import { createSlotRow, slotDragTarget, sendSlotDrag } from '../editor/slot_row.js';
@@ -471,7 +471,7 @@ export function mountModels(root, {
   }
 
   function setPlacingAnchor(kind) {
-    const next = ['light','mount','fire'].includes(kind) ? kind : null;
+    const next = ['light','mount','fire'].includes(kind) || (typeof kind==='string' && kind.startsWith('glow:')) ? kind : null;
     if (next && !currentDisplayedFrame()) {
       status.textContent = 'Wait for the model to load';
       if (placingAnchorKind !== null) {
@@ -516,6 +516,13 @@ export function mountModels(root, {
     }
     const hit = preview.hitAt?.(clientX, clientY);
     if (!hit || !hit.point) return;
+    if (kind.startsWith('glow:')) {
+      if (!hit.partKey || !current.parts?.some(p=>p.key===hit.partKey)) return;
+      const anchorId=kind.slice(5),targetId=frame.id;setPlacingAnchor(null);
+      await patchModel(latest=>latest.id===targetId && latest.anchors?.some(a=>a.id===anchorId && a.shape==='area')
+        ? {anchors:movedAnchor(latest.anchors,anchorId,{glow_part:hit.partKey})}:null,{targetId});
+      return;
+    }
     const copyDirVec = kind === 'mount'
       ? snapMountNormal(hit.normal)
       : new THREE.Vector3(...DIRECTIONS.down);
@@ -775,6 +782,7 @@ export function mountModels(root, {
       if (!changes || !Object.keys(changes).length) return null;
       if (isSelected(targetId, targetTurn)) status.textContent = 'Saving…';
       try {
+        if (changes.anchors) validateAnchors(changes.anchors,latest.parts || []);
         const updated = await api('models/' + encodeURIComponent(targetId), 'PATCH', { revision: latest.revision || 0, ...changes });
         if (stopped) return null;
         rememberImport(updated);

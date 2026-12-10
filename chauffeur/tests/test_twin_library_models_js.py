@@ -1967,6 +1967,30 @@ await test('anchor_rotation_fields_and_six_quick_buttons',async()=>{
  assert.ok(page.modelsView.preview.gizmoView.scene.getObjectByName('editor-gizmo3d'),'selected anchor mounts shared gizmo');
  c.cleanup(page);
 });
+await test('area_line_anchor_controls_preview_and_glow_part_pick',async()=>{
+ const rec=makeModel(MODEL_ID,{fix:{turn:0},anchors:[{id:'light-1',kind:'light',at:[0,.3,0],dir:[0,-1,0]}]});
+ const c=createHarness({initialSearch:'?model='+MODEL_ID,models:[rec]}),page=mountLibraryPage(c.host,{api:c.api});
+ try{await page.ready;await pause(40);const row=c.host.querySelector('[data-anchor-row="light-1"]');await click(row);
+ const shape=row.querySelector('[aria-label="Light shape"]');assert.deepEqual(shape.children.map(o=>o.value),['point','spot','area','line']);
+ await edit(shape,'change',{value:'area'});await pause(40);
+ await edit(row.querySelector('[aria-label="Width in inches"]'),'change',{value:'48'});await pause(40);
+ let a=c.models.get(MODEL_ID).anchors[0];assert.ok(Math.abs(a.size[0]-1.2192)<1e-6);
+ const glow=row.querySelector('[aria-label="Glow part"]');assert.ok(glow.children.some(o=>o.value==='Wood'));
+ await edit(glow,'change',{value:'Wood'});await pause(40);assert.equal(c.models.get(MODEL_ID).anchors[0].glow_part,'Wood');
+ await edit(glow,'change',{value:'Glass'});await pause(40);assert.equal(c.models.get(MODEL_ID).anchors[0].glow_part,'Glass');
+ const preview=page.modelsView.preview;const point=preview.partScreenPoint('Wood');assert.ok(point);assert.equal(preview.hitAt(point.x,point.y)?.partKey,'Wood');
+ await click(row.querySelector('[data-action="pick-anchor-glow"]'));
+ await fire(c.host.querySelector('.library-preview canvas'),'pointerdown',{clientX:point.x,clientY:point.y,pointerId:7,button:0});
+ await fire(c.host.querySelector('.library-preview canvas'),'pointerup',{clientX:point.x,clientY:point.y,pointerId:7,button:0});await pause(60);
+ assert.equal(c.models.get(MODEL_ID).anchors[0].glow_part,'Wood');
+ await edit(glow,'change',{value:''});await pause(40);assert.ok(!('glow_part' in c.models.get(MODEL_ID).anchors[0]));
+ assert.ok(preview.anchorGroup.children[0].children.some(o=>o.isLine),'area rectangle preview');
+ await edit(shape,'change',{value:'line'});await pause(40);
+ await edit(row.querySelector('[aria-label="End X in inches"]'),'change',{value:'24'});await pause(40);
+ a=c.models.get(MODEL_ID).anchors[0];assert.equal(a.to[0],.6096);assert.ok(!a.size);assert.ok(!a.glow_part);
+ assert.ok(preview.anchorGroup.children[0].children.some(o=>o.isLine),'line preview');
+ }finally{c.cleanup(page);}
+});
 finish();
 """
 

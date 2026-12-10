@@ -48,6 +48,20 @@ for(const ridge of ['x','y'])for(const gable of ['front','rear'])for(const resol
   }
  }finally{s.signal.abort();}
 });
+await test('gable_window_level_prefers_section_then_roof_then_plate_then_absolute',async()=>{
+ for(const expected of ['section','roof','plate','absolute']){
+  const {createFixtureEditor}=await modules(),s=setup();
+  const piece={id:'window',section:'roof-section',gable:'front'};
+  const b={id:'house',position:[0,0],levels:expected==='absolute'?[]:[{id:'L1',elevation:0,ceiling:9},{id:'L2',elevation:11,ceiling:9}],
+   roofs:expected==='roof'?[{id:'roof-section',level:'L1'}]:[],roof:{sections:[{id:'roof-section',plate:20,...(expected==='section'?{level:'L1'}:{})}]},openings:[piece]};
+  s.plan.buildings=[b];s.library.surfaceAt=()=>({kind:'model-part',pieceKind:'opening',pieceId:piece.id,piece,building:b,point:[1,1,22],normal:[0,0,1]});
+  const e=createFixtureEditor({...s,signal:s.signal.signal,report:err=>s.errors.push(err)});
+  try{e.add('light.a','point');e.pointerDown(evt(10));await e.pointerUp(evt(10));const f=s.sent.at(-1)?.fixture;
+   assert.equal(f?.ref,expected==='absolute'?'absolute':'floor',JSON.stringify(s.errors));
+   assert.equal(f.level,expected==='absolute'?undefined:expected==='plate'?'L2':'L1');
+  }finally{s.signal.abort();}
+ }
+});
 for(const site of [false,true])await test('point_spot_place_on_'+(site?'yard':'house')+'_model',async()=>{
  const {createFixtureEditor}=await modules(),s=setup();
  const piece={id:'model-host',asset:'chair',at:[4,5,3],level:'L2',rotation:0};
@@ -76,7 +90,7 @@ for(const site of [false,true])await test('line_area_place_on_'+(site?'yard':'ho
  const {createFixtureEditor}=await modules(),s=setup(),piece={id:'model-host',asset:'chair',at:[4,5,3],level:'L2'};
  const b={id:'house',position:[0,0],levels:[{id:'L2',elevation:11,ceiling:9}],items:[piece],walls:[],rooms:[]};
  if(site)s.plan.site.furniture=[piece];else s.plan.buildings=[b];
- s.library.surfaceAt=ev=>({kind:'model-part',pieceKind:site?'furniture':'item',pieceId:piece.id,buildingId:site?null:b.id,building:site?null:b,piece,point:[ev.clientX,ev.clientY,site?6:17],normal:[0,0,1]});
+ s.library.surfaceAt=ev=>({kind:'model-part',pieceKind:site?'furniture':'item',pieceId:piece.id,buildingId:site?null:b.id,building:site?null:b,piece,partKey:'screen',point:[ev.clientX,ev.clientY,site?6:17],normal:[0,0,1]});
  s.library.ground=()=>{throw Error('model click fell to ground');};
  const e=createFixtureEditor({...s,signal:s.signal.signal,report:err=>s.errors.push(err)});
  try{
@@ -85,7 +99,7 @@ for(const site of [false,true])await test('line_area_place_on_'+(site?'yard':'ho
   assert.equal(line.ref,site?'absolute':'floor');if(!site){assert.equal(line.building,'house');assert.equal(line.level,'L2');}assert.ok(line.anchors.every(a=>a.host.id===piece.id));assert.ok(line.path.every(p=>p[2]>6));
   e.add('light.a','area');e.pointerDown(evt(10,10));e.pointerMove(evt(16,14));await e.pointerUp(evt(16,14));
   await click(byText(document.getElementById('device-tools'),'Finish'));const area=s.sent.at(-1)?.fixture;
-  assert.equal(area?.shape,'area',JSON.stringify(s.errors));assert.equal(area.ref,site?'absolute':'floor');if(!site){assert.equal(area.building,'house');assert.equal(area.level,'L2');};assert.equal(area.anchor.host.id,piece.id);assert.ok(area.at[2]>6);assert.deepEqual(area.facing,[0,0,1]);assert.deepEqual(s.errors,[]);
+  assert.equal(area?.shape,'area',JSON.stringify(s.errors));assert.equal(area.ref,site?'absolute':'floor');if(!site){assert.equal(area.building,'house');assert.equal(area.level,'L2');};assert.equal(area.anchor.host.id,piece.id);assert.equal(area.glow_part,'screen');assert.ok(area.at[2]>6);assert.deepEqual(area.facing,[0,0,1]);assert.deepEqual(s.errors,[]);
  }finally{s.signal.abort();}
 });
 
@@ -193,6 +207,18 @@ await test('rows_edit_duplicate_delete_no_browser_dialogs',async()=>{
  await click(byText(node,'Duplicate'));assert.equal(s.sent.at(-1).op,'add_light_fixture');assert.equal(s.sent.at(-1).fixture.id,undefined);
  await click(byText(node,'Delete'));assert.equal(confirms.length,1);assert.equal(s.sent.at(-1).op,'delete_light_fixture');
  const output=node.querySelector('[aria-label="Output (lm)"]');output.value='1200';await fire(output,'change');assert.equal(s.sent.at(-1).output_lm,1200);
+});
+await test('area_glow_picker_lists_host_parts_and_none_clears',async()=>{
+ const {fixtureCard}=await modules(),s=setup();
+ const host={id:'tv',asset:'demo-tv',at:[0,0]};s.plan.site.furniture=[host];
+ s.plan.light_fixtures['light.a']=[{...fixture,shape:'area',size_ft:[3,2],glow_part:'screen',anchor:{host:{kind:'furniture',id:'tv'},local:[0,0,0]}}];
+ window.twinManifest={'demo-tv':{kind:'furniture',parts:[{key:'screen',name:'Screen'},{key:'body',name:'Body'}]}};
+ const node=fixtureCard({entity_id:'light.a',getPlan:s.getPlan,canEdit:s.canEdit,op:s.op,report:e=>s.errors.push(e)});
+ const select=node.querySelector('[aria-label="Glow part"]');assert.ok(select);assert.equal(select.value,'screen');
+ assert.deepEqual(select.children.map(o=>o.value),['','screen','body']);
+ select.value='';await fire(select,'change');assert.deepEqual(s.sent.at(-1).change,{glow_part:null});
+ s.lock();select.value='body';await fire(select,'change');assert.equal(s.sent.length,1,'read-only cannot set a glow part');
+ window.twinManifest={};
 });
 await test('read_only_for_non_parents',async()=>{
  const {fixtureCard,createFixtureEditor}=await modules(),s=setup();s.lock();

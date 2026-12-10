@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { twinGlass, twinText } from './palette.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 import { anchorsOf, copyPoint } from './model_anchors.js';
+import { ownGlow, emissiveCopy } from './own_glow.js';
 
 const FT = .3048;
 export const siteShapeLabels = { beds: 'Planting bed', hardscape: 'Path / hardscape', edges: 'Edge planting', pool: 'Pool', fire_pit: 'Fire pit', fence: 'Fence', yard_rooms: 'Yard room' };
@@ -324,12 +325,14 @@ export function applyObjectMaterials(model, piece, { id = piece.id, record = mod
     if (!o.isMesh) return;
     o.castShadow = piece.casts_shadow ?? true;
     const copy = source => {
-      if (appliedObjectMaterials.has(source)) return source;
-      const lightsUp = isLamp && (!glow || glow.has(o.userData.partKey || source.userData?.partKey));
+      if (appliedObjectMaterials.has(source)) { if (source.userData.ownGlow) o.castShadow=false; return source; }
+      const own = piece.own_glow?.find(g => g.part === (o.userData.partKey || source.userData?.partKey));
+      const lightsUp = !!own || isLamp && (!glow || glow.has(o.userData.partKey || source.userData?.partKey));
       if (!piece.tint && piece.casts_shadow !== false && !lightsUp) return source;
       const bucket = lightsUp ? glowCopies : copies;
-      if (!bucket.has(source)) {
-        const material = source.clone();
+      const copyKey = own ? `${source.uuid}:${own.emitter}` : source;
+      if (!bucket.has(copyKey)) {
+        const material = own ? emissiveCopy(source) : source.clone();
         for (const hook of ['onBeforeCompile', 'customProgramCacheKey'])
           if (Object.hasOwn(source, hook)) material[hook] = source[hook];
         const sourceId = source.userData?.materialId;
@@ -374,11 +377,18 @@ export function applyObjectMaterials(model, piece, { id = piece.id, record = mod
           material.userData.objectLight = { id, entity: piece.light_entity, on: !!piece.emissive, color: piece.emissive_color || '#ffd89a',
             ...(piece.host?.ceiling ? { ceiling: true } : {}),
             ...(lightAt ? { lightAt: [...lightAt] } : {}) };
+          if (own) {
+            delete material.userData.objectLight;
+            material.userData.fixtureModelGlow = own.emitter;
+            material.emissiveIntensity = 0;
+            ownGlow(material);
+            o.castShadow = false;
+          }
         }
         appliedObjectMaterials.add(material);
-        bucket.set(source, material);
+        bucket.set(copyKey, material);
       }
-      return bucket.get(source);
+      return bucket.get(copyKey);
     };
     if (o.material) o.material = Array.isArray(o.material) ? o.material.map(copy) : copy(o.material);
   });
