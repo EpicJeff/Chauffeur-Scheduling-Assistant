@@ -73,16 +73,71 @@ def route_url(place: str, provider: str) -> str:
 
 
 def _title_matches(event, target):
-    title = (event.get('title') or '').strip().casefold()
-    return len(title) >= 4 and (
-        re.search(r'\b' + re.escape(title) + r'\b', target)
-        or re.search(r'\b' + re.escape(target) + r'\b', title))
+    t, e = _title_words(target), _title_words(event.get('title') or '')
+    if not t or not e or len(''.join(e)) < 4:
+        return False
+    title, target = ' '.join(e), ' '.join(t)
+    return bool(''.join(t) == ''.join(e) or _title_subset(t, e) or _title_subset(e, t)
+                or re.search(r'\b' + re.escape(title) + r'\b', target)
+                or re.search(r'\b' + re.escape(target) + r'\b', title))
 
 
 def normalise_place(value):
     """Keep token boundaries across punctuation, except within apostrophes."""
     return ' '.join(''.join(c if c.isalnum() else ' ' for c in value.casefold()
                             if c not in "'\u2019").split())
+
+
+def _title_words(text):
+    filler = {'the', 'a', 'an', 'my', 'our', 'event', 'calendar', 'on', 'today',
+              'tonight', 'at', 'to', 'next', 'this'}
+    return [word for word in normalise_place(text).split() if word not in filler]
+
+
+def _title_subset(left, right):
+    """Cover each token, allowing a pair of adjacent tokens to be one word."""
+    words = set(right)
+    joined = {a + b for a, b in zip(right, right[1:])}
+    return all(word in words or word in joined
+               or (i > 0 and left[i - 1] + word in words)
+               or (i + 1 < len(left) and word + left[i + 1] in words)
+               for i, word in enumerate(left))
+
+
+def _title_event_order(event, now):
+    """Prefer today's unended occurrences; retain the usual order within groups."""
+    today = False
+    try:
+        start = datetime.fromisoformat(event.get('start') or '')
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        end = datetime.fromisoformat(event.get('end') or event.get('start') or '')
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        today = start.astimezone().date() == now.date() and end.timestamp() > now.timestamp()
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return (0 if today else 1, _event_order(event, now.timestamp()))
+
+
+def _home_town():
+    """Use only the town/region of the configured home address, when available."""
+    try:
+        from services import maps
+        home = maps.get_home_location() or ''
+        if ',' not in home:
+            return ''
+        parts = [part.strip() for part in home.split(',') if part.strip()]
+        if parts and re.search(r'\d', parts[0]):
+            parts.pop(0)
+        while parts and (normalise_place(parts[-1]) in {'usa', 'us', 'united states', 'united states of america'}
+                         or re.fullmatch(r'\d+(?:[-\s]\d+)*', parts[-1])):
+            parts.pop()
+        if parts:
+            parts[-1] = re.sub(r'^([A-Za-z]{2})\s+\d{5}(?:-\d{4})?$', r'\1', parts[-1])
+        return ', '.join(parts)
+    except Exception:
+        return ''
 
 
 def _location_matches(target, location):
@@ -116,7 +171,8 @@ def match_event(target, events):
         if len(locations) > 1:
             return None
         if len(locations) == 1:
-            return min(located, key=lambda e: _event_order(e, datetime.now(timezone.utc).timestamp()))
+            now = datetime.now().astimezone()
+            return min(located, key=lambda e: _title_event_order(e, now))
     located = [e for e in events if _location_matches(target, e.get('location') or '')]
     if len({normalise_place(e['location']) for e in located}) == 1:
         return min(located, key=lambda e: _event_order(e, datetime.now(timezone.utc).timestamp()))
@@ -166,7 +222,14 @@ def build(kind: str, target: str, member: dict | None, body: str = '', *, schedu
             # Digits anywhere still exempt a place from the first-name guard.
             if len(locations) > 1 or (not address and not re.search(r'\d', target) and words & first_names):
                 return _error('Look the event up with get_calendar_events and pass its id as the target.')
+            meaningful = {word for word in _title_words(target) if len(word) >= 4}
+            if not address and any(meaningful.intersection(_title_words(e.get('title') or '')) for e in events):
+                return _error('Look the event up with get_calendar_events and pass its id as the target.')
             place = target
+            if not address:
+                town = _home_town()
+                if town:
+                    place = f'{target}, {town}'
         return {'kind': kind, 'label': f'Directions to {place}', 'url': route_url(place, nav_app(member))}
     if kind in ('call', 'text'):
         name, digits = _person_number(target, member)
