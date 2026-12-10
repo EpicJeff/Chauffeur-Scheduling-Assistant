@@ -48,6 +48,7 @@ function reset() {
   calls=[]; pcs=[]; configStatus=200; offerStatus=200; streams=['web_rtc']; stall=false; gather='complete';
   document.hidden=false; timers.clear();
   globalThis.fetch = async (url, options={}) => {
+    options.signal?.throwIfAborted();
     calls.push({url:String(url), ...options});
     const status = String(url).endsWith('/config') ? configStatus : options.method === 'POST' && String(url).endsWith('/webrtc') ? offerStatus : 200;
     return {ok:status===200, status, json:async () => status===403 ? {detail:'Camera refused by grid'} : status!==200 ? {} :
@@ -94,6 +95,38 @@ check('failed_peer_falls_back', async () => {
   pcs[0].connectionState='failed'; pcs[0].dispatchEvent(new Event('connectionstatechange')); await flush();
   assert.equal(f.state,'mjpeg'); assert.equal(deletes().length,1); f.stop();
 });
+check('keep_retries_transient_failures_and_resets_on_success', async () => {
+  for (const failure of ['5xx','throw','429']) {
+    reset(); const f=openFeed({entityId:'camera.porch',host:host()}); await flush();
+    const inner=fetch; let attempts=0;
+    globalThis.fetch=async (url,opt) => {
+      if (String(url).endsWith('/keep') && ++attempts % 2 === 1) {
+        if (failure==='throw') throw new TypeError('network');
+        return {ok:false,status:failure==='429' ? 429 : 503};
+      }
+      return inner(url,opt);
+    };
+    await advance(10000); assert.equal(f.state,'webrtc',failure); assert.equal(deletes().length,0);
+    await advance(1000); assert.equal(attempts,2); assert.equal(f.state,'webrtc');
+    await advance(10000); assert.equal(attempts,3); assert.equal(f.state,'webrtc','a successful keep resets the failure count');
+    await advance(1000); assert.equal(attempts,4); assert.equal(f.state,'webrtc');
+    f.stop(); await flush();
+  }
+});
+check('keep_404_or_two_consecutive_failures_fall_back', async () => {
+  for (const status of [404,503,'throw']) {
+    reset(); const f=openFeed({entityId:'camera.porch',host:host()}); await flush();
+    const inner=fetch;
+    globalThis.fetch=async (url,opt) => {
+      if (!String(url).endsWith('/keep')) return inner(url,opt);
+      if (status==='throw') throw new TypeError('network');
+      return {ok:false,status};
+    };
+    await advance(10000);
+    if (status!==404) { assert.equal(f.state,'webrtc'); await advance(1000); }
+    assert.equal(f.state,'mjpeg'); assert.equal(deletes().length,1); f.stop();
+  }
+});
 check('refusal_stops_ladder_at_config_offer_keep_and_still', async () => {
   for (const step of ['config','offer','keep','still']) {
     reset(); let copy='';
@@ -127,10 +160,36 @@ check('visibility_reopens_and_stop_during_offer_deletes_late_session', async () 
   f.stop(); await flush(); const count=calls.length;
   document.dispatchEvent(new Event('visibilitychange')); await flush(); assert.equal(calls.length,count);
   reset(); const inner=fetch; let release;
-  globalThis.fetch=(url,opt)=>opt?.method==='POST' && String(url).endsWith('/webrtc') ? new Promise(r=>{release=r;}) : inner(url,opt);
+  let offerSignal;
+  globalThis.fetch=(url,opt)=>opt?.method==='POST' && String(url).endsWith('/webrtc') ? new Promise((resolve,reject)=>{
+    offerSignal=opt.signal;
+    const abort=()=>reject(new DOMException('Aborted','AbortError'));
+    if (offerSignal.aborted) { abort(); return; }
+    offerSignal.addEventListener('abort',abort,{once:true});
+    release=response=>{offerSignal.removeEventListener('abort',abort); resolve(response);};
+  }) : inner(url,opt);
   const late=openFeed({entityId:'camera.porch',host:host()}); await flush(); late.stop();
+  assert.equal(offerSignal.aborted,false,'dispose lets the offer settle so its session can be deleted');
   release({ok:true,status:200,json:async()=>({session:'late',answer:'v=0'})}); await flush();
   assert.equal(deletes().length,1); assert.ok(deletes()[0].url.endsWith('/late'));
+});
+check('camera_name_and_badge_follow_feed_state', async () => {
+  const root=cameraControls({row:{offered:true,entity_id:'camera.porch',name:'Porch'}});
+  const badge=root.querySelector('[data-ring-part="badge"]');
+  assert.equal(root.querySelector('img').alt,'Porch'); assert.equal(badge.hidden,true); assert.equal(badge.style.display,'none'); assert.equal(badge.textContent,'');
+  await flush(); assert.equal(badge.hidden,false); assert.equal(badge.style.display,''); assert.equal(badge.textContent,'LIVE'); root.stop(); await flush();
+  reset(); streams=[];
+  const stillRoot=cameraControls({row:{offered:true,entity_id:'camera.porch',name:'Side yard'}}); await flush();
+  const stillBadge=stillRoot.querySelector('[data-ring-part="badge"]');
+  assert.equal(stillBadge.textContent,'LIVE'); assert.equal(stillRoot.querySelector('img').alt,'Side yard');
+  stillRoot.querySelector('img').dispatchEvent(new Event('error')); await flush();
+  assert.equal(stillBadge.hidden,false); assert.equal(stillBadge.textContent,'STILL'); assert.equal(stillRoot.querySelector('img').alt,'Side yard');
+  globalThis.fetch=async()=>({ok:false,status:503}); await advance(2000);
+  assert.equal(stillBadge.hidden,true); assert.equal(stillBadge.textContent,''); stillRoot.stop();
+  reset(); configStatus=403;
+  const refused=cameraControls({row:{offered:true,entity_id:'camera.porch',name:'Porch'}}); await flush();
+  const refusedBadge=refused.querySelector('[data-ring-part="badge"]');
+  assert.equal(refusedBadge.hidden,true); assert.equal(refusedBadge.textContent,''); refused.stop();
 });
 check('expand_same_media_escape_close_backdrop_and_stop', async () => {
   const root=cameraControls({row:{offered:true,entity_id:'camera.porch',name:'Porch'}}); document.body.append(root); await flush();

@@ -11,13 +11,15 @@ export function cameraControls({row, compact = false}) {
     message.textContent = 'This camera is not available here.'; return root;
   }
   const host = element('div'); host.className = 'twin-camera-media'; root.append(host);
-  const badge = element('span', 'STILL'); badge.className = 'twin-camera-badge';
+  const badge = element('span'); badge.className = 'twin-camera-badge'; badge.hidden = true;
   badge.setAttribute('data-ring-part', 'badge'); root.append(badge);
   const expand = element('button', 'Expand'); expand.type = 'button'; expand.className = 'twin-camera-expand';
   expand.setAttribute('data-ring-part', 'expand'); root.append(expand);
   let dialog = null, fullMessage = null, previousFocus = null;
-  const feed = openFeed({entityId:row.entity_id, host, still:row.still, onState:(state, copy) => {
-    badge.textContent = state === 'webrtc' || state === 'mjpeg' ? 'LIVE' : 'STILL';
+  const feed = openFeed({entityId:row.entity_id, name:row.name || 'Camera', host, still:row.still, onState:(state, copy) => {
+    badge.textContent = state === 'webrtc' || state === 'mjpeg' ? 'LIVE' : state === 'still' ? 'STILL' : '';
+    badge.hidden = !badge.textContent;
+    badge.style.display = badge.hidden ? 'none' : '';
     message.textContent = copy || '';
     if (fullMessage) fullMessage.textContent = copy || '';
     root.toggleAttribute('data-missing', state === 'refused' || state === 'unavailable');

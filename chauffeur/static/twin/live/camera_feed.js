@@ -13,7 +13,7 @@ function identity() {
   return person ? {'X-Member-Token': person, 'X-Device-Token': ''} : {};
 }
 
-export function openFeed({entityId, host, still, onState = () => {}}) {
+export function openFeed({entityId, host, still, name = 'Camera', onState = () => {}}) {
   const url = base() + 'api/house/camera/' + encodeURIComponent(entityId);
   let state = 'connecting', media = null, stopped = false, current = null;
   const alive = run => !stopped && current === run && !run.closed;
@@ -24,7 +24,7 @@ export function openFeed({entityId, host, still, onState = () => {}}) {
     if (media) { media.removeAttribute('src'); media.src = ''; media.srcObject = null; media.remove(); }
     media = document.createElement(tag);
     media.className = 'twin-camera-still'; media.setAttribute('data-ring-part', 'still');
-    if (tag === 'img') { media.alt = 'Camera'; if (still) media.src = still; }
+    if (tag === 'img') { media.alt = name; if (still) media.src = still; }
     else {
       media.autoplay = true; media.muted = true; media.playsInline = true;
       media.setAttribute('playsinline', ''); if (still) media.poster = still;
@@ -36,8 +36,9 @@ export function openFeed({entityId, host, still, onState = () => {}}) {
     const id = setTimeout(() => { run.timers.delete(id); if (alive(run)) fn(); }, ms);
     run.timers.add(id); return id;
   }
-  async function request(run, path, options = {}, deadline = FRAME_MS) {
-    const controller = new AbortController(); run.requests.add(controller);
+  async function request(run, path, options = {}, deadline = FRAME_MS, settleOnDispose = false) {
+    const controller = new AbortController();
+    if (!settleOnDispose) run.requests.add(controller);
     const limit = setTimeout(() => controller.abort(), deadline);
     try {
       return await fetch(path, {cache:'no-store', credentials:'same-origin', ...options,
@@ -159,14 +160,18 @@ export function openFeed({entityId, host, still, onState = () => {}}) {
   }
   async function keep(run) {
     if (!alive(run) || !run.session) return;
+    let failed = false;
     try {
       const response = await request(run, url + '/webrtc/' + encodeURIComponent(run.session) + '/keep', {method:'POST'});
       if (!alive(run)) return;
       if (response.status === 403) { await refusal(run, response); return; }
-      if (response.status === 429) { await disconnect(run); if (alive(run)) stillLoop(run, LIMITED); return; }
-      if (!response.ok) { await fallback(run); return; }
-    } catch { await fallback(run); return; }
-    if (alive(run)) run.keep = later(run, () => void keep(run), 10000);
+      if (response.status === 404) { await fallback(run); return; }
+      failed = !response.ok;
+    } catch { failed = true; }
+    if (!alive(run)) return;
+    run.keepFailures = failed ? (run.keepFailures || 0) + 1 : 0;
+    if (run.keepFailures >= 2) { await fallback(run); return; }
+    if (alive(run)) run.keep = later(run, () => void keep(run), failed ? 1000 : 10000);
   }
   async function start() {
     if (stopped || document.hidden) return;
@@ -196,8 +201,9 @@ export function openFeed({entityId, host, still, onState = () => {}}) {
       if (!alive(run)) return;
       // The relay may spend 8 s awaiting HA plus 1.5 s folding candidates.
       // Let the server own that deadline instead of the still's 8 s deadline.
+      // Disposal lets this POST settle so the late-session path can DELETE it.
       const answerResponse = await request(run, url + '/webrtc', {method:'POST',
-        headers:{'Content-Type':'application/json'}, body:JSON.stringify({offer:peer.localDescription.sdp})}, 12000);
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify({offer:peer.localDescription.sdp})}, 12000, true);
       if (answerResponse.status === 403) { if (alive(run)) await refusal(run, answerResponse); return; }
       if (answerResponse.status === 429) { await disconnect(run); if (alive(run)) stillLoop(run, LIMITED); return; }
       if (!answerResponse.ok) throw new Error('Camera unavailable');

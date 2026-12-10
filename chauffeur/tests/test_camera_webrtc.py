@@ -2,9 +2,10 @@
 import json
 import queue
 import sys
+import threading
 import time
 import traceback
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from test_twin_camera_route import Ctx, check, cr
 from services import camera_webrtc as relay, auth
@@ -119,10 +120,57 @@ def test_limit_keep_expiry_and_entity_binding():
 
 
 def test_client_config_success_and_failures():
-    with patch.object(relay.ha_api, 'ws_command', side_effect=[{'ice_servers':[{'urls':'stun:fake'}]}, {'frontend_stream_types':['web_rtc']}]):
+    with patch.object(relay.ha_api, 'ws_command', side_effect=[{'frontend_stream_types':['web_rtc']}, {'configuration':{'iceServers':[{'urls':'stun:fake'}]}, 'getCandidatesUpfront': True}]) as command:
         check(relay.client_config('camera.porch') == {'ice_servers':[{'urls':'stun:fake'}], 'stream_types':['web_rtc']}, 'config mapping')
-    with patch.object(relay.ha_api, 'ws_command', side_effect=[{}, RuntimeError('offline')]):
+        check(command.call_args_list == [call('camera/capabilities', entity_id='camera.porch', timeout=4),
+                                        call('camera/webrtc/get_client_config', entity_id='camera.porch', timeout=4)], 'capabilities first, bounded calls')
+    with patch.object(relay.ha_api, 'ws_command', side_effect=[{'frontend_stream_types':['web_rtc']}, {'ice_servers':[{'urls':'stun:legacy'}]}]):
+        check(relay.client_config('camera.porch')['ice_servers'] == [{'urls':'stun:legacy'}], 'legacy fallback')
+    with patch.object(relay.ha_api, 'ws_command', return_value={'frontend_stream_types':['hls']}) as command:
+        check(relay.client_config('camera.porch') == {'ice_servers':[], 'stream_types':['hls']}, 'no WebRTC')
+        check(command.call_count == 1, 'unsupported cameras never ask for client config')
+    with patch.object(relay.ha_api, 'ws_command', side_effect=[{'frontend_stream_types':['web_rtc']}, RuntimeError('offline')]):
         check(relay.client_config('camera.porch')['stream_types'] == [], 'capability exception degrades')
+
+
+def test_answer_starts_a_fresh_keep_window():
+    now = [100.]
+    with patch.object(relay, '_clock', lambda: now[0]), Rig() as r:
+        original = relay._fold
+        def delayed_answer(*args):
+            now[0] += 9
+            return original(*args)
+        with patch.object(relay, '_fold', delayed_answer):
+            sid = r.open().json()['session']
+        check(relay._sessions[sid].kept == 109., 'keep window starts when answer is handed back')
+        now[0] += 29
+        check(r.call(suffix='/' + sid + '/keep').status_code == 200, 'full keep window after answer')
+
+
+def test_slow_socket_close_does_not_hold_registry_lock():
+    closing = threading.Event()
+    class SlowSocket:
+        def close(self):
+            closing.set()
+            time.sleep(.5)
+    now = 100.
+    expired = relay._Session('camera.porch', kept=0, socket=SlowSocket())
+    active = relay._Session('camera.other', kept=now)
+    with patch.object(relay, '_clock', lambda: now):
+        with relay._lock:
+            relay._sessions.update({s.id: s for s in (expired, active)})
+        worker = threading.Thread(target=relay._reap)
+        worker.start()
+        try:
+            check(closing.wait(1), 'slow close started')
+            start = time.monotonic()
+            relay.keep(active.entity_id, active.id)
+            check(time.monotonic() - start < .2, 'keep is not blocked by another socket closing')
+            check(worker.is_alive(), 'keep finished while close is sleeping')
+        finally:
+            worker.join(2)
+            relay._dispose(expired)
+            relay._dispose(active)
 
 
 def test_gates_validation_config_and_auth():
@@ -139,6 +187,9 @@ def test_gates_validation_config_and_auth():
         r.ctx.extra = {}
         for offer in ('', 'x' * 65537, 7):
             check(r.call(json={'offer': offer}).status_code == 400, 'invalid offer')
+        for body in ('[]', 'null', '"offer"', '7', '{broken'):
+            check(r.ctx.client.post(URL, content=body, headers={**r.ctx.panel, 'Content-Type':'application/json'}).status_code == 400, 'non-object or malformed offer is 400')
+        check(not r.sockets, 'invalid JSON never opens an HA session')
         r.ctx.configured = False
         check(r.open().status_code == 404, 'no HA')
         check(r.ctx.client.post(URL.replace('camera.porch', 'light.bad'), json={'offer':'v=0'}, headers=r.ctx.panel).status_code == 400, 'bad entity first')

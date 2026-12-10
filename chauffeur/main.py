@@ -8218,13 +8218,20 @@ def house_camera_webrtc_config(entity_id: str, request: Request):
 
 
 @app.post('/api/house/camera/{entity_id}/webrtc')
-def house_camera_webrtc_open(entity_id: str, request: Request, body: dict):
+async def house_camera_webrtc_open(entity_id: str, request: Request):
+    from starlette.concurrency import run_in_threadpool
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail='A camera offer object is required.')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='A camera offer object is required.')
     def open_offer(relay, eid):
         offer = body.get('offer')
         if not isinstance(offer, str) or not offer.strip() or len(offer.encode('utf-8')) > 65536:
             raise HTTPException(status_code=400, detail='A camera offer of at most 64 KB is required.')
         return relay.open_session(eid, offer)
-    return _camera_webrtc_work(entity_id, request, open_offer)
+    return await run_in_threadpool(_camera_webrtc_work, entity_id, request, open_offer)
 
 
 @app.post('/api/house/camera/{entity_id}/webrtc/{session}/keep')

@@ -35,12 +35,16 @@ class UnknownSession(Exception):
 
 def client_config(entity_id):
     try:
-        config = ha_api.ws_command('camera/webrtc/get_client_config', entity_id=entity_id)
-        capabilities = ha_api.ws_command('camera/capabilities', entity_id=entity_id)
-        if not isinstance(config, dict) or not isinstance(capabilities, dict):
+        capabilities = ha_api.ws_command('camera/capabilities', entity_id=entity_id, timeout=4)
+        if not isinstance(capabilities, dict):
             return {'ice_servers': [], 'stream_types': []}
-        return {'ice_servers': config.get('ice_servers', []),
-                'stream_types': capabilities.get('frontend_stream_types', [])}
+        stream_types = capabilities.get('frontend_stream_types', [])
+        if 'web_rtc' not in stream_types:
+            return {'ice_servers': [], 'stream_types': stream_types}
+        config = ha_api.ws_command('camera/webrtc/get_client_config', entity_id=entity_id, timeout=4)
+        config = config if isinstance(config, dict) else {}
+        return {'ice_servers': (config.get('configuration') or {}).get('iceServers') or config.get('ice_servers', []),
+                'stream_types': stream_types}
     except Exception:
         return {'ice_servers': [], 'stream_types': []}
 
@@ -83,12 +87,16 @@ class _Session:
     error: Exception = None
 
 
-def _dispose(session):
-    with _lock:
-        session.closed = True
-        _sessions.pop(session.id, None)
-        socket = session.socket
-        session.socket = None
+def _detach(session):
+    # Caller holds the registry lock; socket I/O must happen after releasing it.
+    session.closed = True
+    _sessions.pop(session.id, None)
+    socket = session.socket
+    session.socket = None
+    return socket
+
+
+def _close_socket(socket):
     if socket is not None:
         try:
             socket.close()
@@ -96,11 +104,18 @@ def _dispose(session):
             pass
 
 
+def _dispose(session):
+    with _lock:
+        socket = _detach(session)
+    _close_socket(socket)
+
+
 def _reap():
     with _lock:
         expired = [s for s in _sessions.values() if _clock() - s.kept >= KEEP_SECONDS]
-        for session in expired:
-            _dispose(session)
+        sockets = [_detach(session) for session in expired]
+    for socket in sockets:
+        _close_socket(socket)
 
 
 def _run(session, offer):
@@ -111,10 +126,12 @@ def _run(session, offer):
             raise CameraError('Camera unavailable')
         socket = connect(url, open_timeout=ANSWER_SECONDS, close_timeout=1, max_size=None)
         with _lock:
-            if session.closed:
-                socket.close()
-                return
-            session.socket = socket
+            closed = session.closed
+            if not closed:
+                session.socket = socket
+        if closed:
+            _close_socket(socket)
+            return
 
         def receive(until):
             remaining = until - time.monotonic()
@@ -193,9 +210,11 @@ def open_session(entity_id, offer_sdp):
         raise NoAnswer('Camera did not answer')
     if session.error:
         raise session.error
-    if session.closed or not session.answer:
-        raise CameraError('Camera unavailable')
-    return {'session': session.id, 'answer': session.answer}
+    with _lock:
+        if session.closed or not session.answer:
+            raise CameraError('Camera unavailable')
+        session.kept = _clock()
+        return {'session': session.id, 'answer': session.answer}
 
 
 def keep(entity_id, session):
