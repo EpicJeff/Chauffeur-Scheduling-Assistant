@@ -1,6 +1,10 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1097 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1098 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1098 (2026-12-10, offline tests only, NOT device-verified): The Argyle glass orb reads as glass in dark mode.**
+
+Design `docs/design/argyle-four-fixes.md` piece 2. `static/argyle_orb.js` reads the page theme (`data-panel-theme` on the wall, then `html.dark`, then `data-theme`, then `prefers-color-scheme`) through one MutationObserver and one media-query listener, and each orb eases its `uDark` uniform to 0 or 1 over about 300 ms; before, every page drew at a hard-wired 0.5. The light side of the shader keeps the old 0.5 look (within 1/255); the dark side is retuned to deep Beer-absorbed amethyst with little scatter, brighter softbox highlights and rim, the lower crescent and a violet bloom halo. In dark mode `argyle_orb.css` / `pwa_shell.css` drop the pale box-shadow ring for a faint violet glow and draw the glyph white at 0.85. A second no-WebGL still, `static/argyle_orb_still_dark.png`, is rendered from the same shader at dark = 1 by `tools/render_orb_still.py`. Cost: one draw, one program, no samplers, as before. Tests: `tests/test_argyle_orb.py`.
 
 **v2.499.1097 (2026-12-10, offline tests only, NOT device-verified): Tall Argyle cards scroll without being dismissed.**
 

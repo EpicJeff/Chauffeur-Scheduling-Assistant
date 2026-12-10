@@ -58,6 +58,48 @@
     opacity: 0.25;
 }
 
+/* Dark pages: the dark still, a soft violet glow in place of the pale ring,
+   and a brighter glyph. Dark is resolved as argyle_orb.js resolves it: the
+   wall's data-panel-theme first (its <html> keeps class="dark" in every
+   theme), then the dark class or data-theme; a page with none follows the OS. */
+:is(html[data-panel-theme="dark"], html.dark:not([data-panel-theme]), html[data-theme="dark"]:not([data-panel-theme])) .argyle-orb:not(.argyle-orb-live) {
+    background-image: url('argyle_orb_still_dark.png');
+    box-shadow: 0 0 22px rgb(124 82 246 / .28);
+}
+
+:is(html[data-panel-theme="dark"], html.dark:not([data-panel-theme]), html[data-theme="dark"]:not([data-panel-theme])) .argyle-orb.argyle-orb-live {
+    box-shadow: 0 0 18px rgb(124 82 246 / .18);
+}
+
+:is(html[data-panel-theme="dark"], html.dark:not([data-panel-theme]), html[data-theme="dark"]:not([data-panel-theme])) .argyle-orb svg {
+    opacity: 0.85;
+    filter: drop-shadow(0 1px 3px rgb(6 2 20 / .65));
+}
+
+:is(html[data-panel-theme="dark"], html.dark:not([data-panel-theme]), html[data-theme="dark"]:not([data-panel-theme])) .argyle-orb:is([data-orb-state="listening"], [data-orb-state="thinking"], [data-orb-state="speaking"]) svg {
+    opacity: 0.3;
+}
+
+@media (prefers-color-scheme: dark) {
+    :is(html[data-panel-theme="auto"], html:not(.dark):not([data-theme]):not([data-panel-theme])) .argyle-orb:not(.argyle-orb-live) {
+        background-image: url('argyle_orb_still_dark.png');
+        box-shadow: 0 0 22px rgb(124 82 246 / .28);
+    }
+
+    :is(html[data-panel-theme="auto"], html:not(.dark):not([data-theme]):not([data-panel-theme])) .argyle-orb.argyle-orb-live {
+        box-shadow: 0 0 18px rgb(124 82 246 / .18);
+    }
+
+    :is(html[data-panel-theme="auto"], html:not(.dark):not([data-theme]):not([data-panel-theme])) .argyle-orb svg {
+        opacity: 0.85;
+        filter: drop-shadow(0 1px 3px rgb(6 2 20 / .65));
+    }
+
+    :is(html[data-panel-theme="auto"], html:not(.dark):not([data-theme]):not([data-panel-theme])) .argyle-orb:is([data-orb-state="listening"], [data-orb-state="thinking"], [data-orb-state="speaking"]) svg {
+        opacity: 0.3;
+    }
+}
+
 .argyle-orb-hidden {
     opacity: 0;
     visibility: hidden;
