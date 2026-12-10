@@ -183,7 +183,7 @@ export function mountRing(view, live, {hit, position, tap, scene, dismiss, navig
       event.preventDefault(); event.stopImmediatePropagation(); suppressClick = false; clearTimeout(suppressTimer); return;
     }
     if (row && event.target !== canvas && !inside(event)
-        && !event.target?.closest?.('#cc-input-modal, #cc-confirm-modal')) close();
+        && !event.target?.closest?.('#cc-input-modal, #cc-confirm-modal, .twin-camera-full')) close();
   }, {...options, capture: true});
   document.addEventListener('pointerdown', event => {
     suppressClick = false; clearTimeout(suppressTimer);
