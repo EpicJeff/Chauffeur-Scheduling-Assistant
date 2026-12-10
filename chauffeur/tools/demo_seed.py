@@ -1324,6 +1324,18 @@ def seed_library_model():
     return entry['id']
 
 
+def seed_library_anchor_rotation():
+    """Invented model and selected light point for the rotation/gizmo capture."""
+    asset = seed_library_model()
+    from services import twin_model_records
+    record = twin_model_records.get(asset)
+    twin_model_records.update(asset, {'anchors': [
+        dict(id='light-1', kind='light', name='Light', at=[0, .6, 0],
+             rotation_deg=[25, 40, 30], share=1),
+    ]}, record['revision'])
+    return asset
+
+
 def furnish_demo_room():
     """Import invented GLB furniture and place them + the floor lamp fixture in Demo cottage Living."""
     from pathlib import Path
@@ -1402,6 +1414,73 @@ DEMO_LINE_FIXTURE_ID = 'fixture:5d0c2e1a-7b3f-4c6a-9e21-3a8f0b6c4d12'
 # One L strip under the patio ceiling, clear of the posts: a 12 ft leg along the
 # front edge, then a 6.3 ft leg along the east edge back to the house wall.
 DEMO_LINE_PATH = [[8.0, -6.5, 8.2], [20.0, -6.5, 8.2], [20.0, -0.2, 8.2]]
+
+
+DEMO_MODEL_YARD_ID = 'demo-light-yard-bench'
+DEMO_MODEL_ITEM_ID = 'demo-light-house-table'
+DEMO_MODEL_SPOT_ID = 'fixture:2db4c670-56c9-4dc3-8d31-90a43bb3ac11'
+DEMO_MODEL_POINT_ID = 'fixture:2db4c670-56c9-4dc3-8d31-90a43bb3ac12'
+DEMO_MODEL_YARD_AT = [14.0, -14.0]
+DEMO_MODEL_ITEM_AT = [13.0, 12.6]
+DEMO_MODEL_MOVE_BY = [4.0, 0.0]
+DEMO_MODEL_TURN_DEG = 90.0
+# Authored GLB metres, +Y up: the bench's top back slat and a clear part of
+# the coffee tabletop (away from its books and bowl). Imported models are
+# bottom-centred by twin_library.js before their placement frame is applied.
+DEMO_MODEL_BENCH_SURFACE_M = [0.35, 0.93, -0.28]
+DEMO_MODEL_TABLE_SURFACE_M = [0.05, 0.45, 0.20]
+DEMO_MODEL_STANDOFF_FT = 1 / 12
+
+
+def seed_light_on_model():
+    """Two invented model-surface lights, only in the isolated capture store."""
+    root = _require_demo_storage('demo light on model seed')
+    from pathlib import Path
+    from services import twin_fixtures as tf, twin_imports, twin_store
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo light on model seed refused non-demo twin store')
+    bench_asset = seed_library_model()
+    # Reuse the coffee-table asset from seed_lamp_models, without its extra lamps.
+    label, filename, payload = demo_furniture_glbs()['coffee_table']
+    table_asset = twin_imports.create({filename: payload}, label, 'furniture')['id']
+    bench_parts = _garden_bench_parts()[1]
+    vertices = [p for part in bench_parts for p in part.positions]
+    lo = [min(p[k] for p in vertices) for k in range(3)]
+    hi = [max(p[k] for p in vertices) for k in range(3)]
+    bench_origin = [(lo[0] + hi[0]) / 2, lo[1], (lo[2] + hi[2]) / 2]
+
+    def place(before):
+        model = copy.deepcopy(before)
+        yard = dict(id=DEMO_MODEL_YARD_ID, name='Demo garden bench', asset=bench_asset,
+                    object_kind='furniture', at=list(DEMO_MODEL_YARD_AT), rotation=0,
+                    scale=1.0, casts_shadow=True)
+        item = dict(id=DEMO_MODEL_ITEM_ID, name=label, asset=table_asset,
+                    object_kind='furniture', level='L1',
+                    host=dict(floor='rm1', u=DEMO_MODEL_ITEM_AT[0] / 36, v=DEMO_MODEL_ITEM_AT[1] / 22),
+                    rotation=0, scale=1.0, casts_shadow=True)
+        site = model.setdefault('site', {})
+        site['furniture'] = [p for p in site.get('furniture', []) if p.get('id') != yard['id']] + [yard]
+        house = next(b for b in model['buildings'] if b['id'] == 'synth-house')
+        house['items'] = [p for p in house.get('items', []) if p.get('id') != item['id']] + [item]
+        fixtures = []
+        for fid, host, surface, origin in (
+                (DEMO_MODEL_SPOT_ID, dict(kind='furniture', id=yard['id']), DEMO_MODEL_BENCH_SURFACE_M, bench_origin),
+                (DEMO_MODEL_POINT_ID, dict(kind='item', id=item['id'], building=house['id'], frame='piece'),
+                 DEMO_MODEL_TABLE_SURFACE_M, [0, 0, 0])):
+            frames = tf._anchor_frame(model, host)[1]
+            x, up, z = [(v - origin[k]) / .3048 for k, v in enumerate(surface)]
+            at = tf._anchor_transform([x, -z, up], frames)
+            at[2] += DEMO_MODEL_STANDOFF_FT
+            fixture = dict(id=fid, shape='point', ref='absolute', at=at,
+                           anchor=dict(host=host, local=tf._anchor_transform(at, frames, inverse=True)))
+            if fid == DEMO_MODEL_SPOT_ID:
+                fixture.update(shape='spot', aim=[at[0], at[1] + 4, 0], cone_deg=50, softness=.3)
+            fixtures.append(tf.validate(fixture))
+        model.setdefault('light_fixtures', {})[DEMO_LAMP_ENTITY] = fixtures
+        model.setdefault('light_fixtures_meta', {})[DEMO_LAMP_ENTITY] = {'output_lm': 750}
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo lights anchored to yard bench and house table')
 
 
 def seed_line_corner():

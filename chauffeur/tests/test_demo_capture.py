@@ -24,6 +24,243 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_light_on_model_opt_in_stills_and_sidecar(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        shot = 'twin-light-on-model'
+        self.assertIn(shot, demo.OPT_IN_SHOTS)
+        self.assertNotIn(shot, demo.SHOTS)
+        self.assertEqual(demo._still_names([shot]), list(demo.LIGHT_ON_MODEL_STILLS))
+        self.assertEqual(demo.LIGHT_ON_MODEL_STILLS, (shot, shot + '-close', shot + '-moved'))
+        self.assertTrue(all(name in demo.SURFACE_LABELS for name in demo.LIGHT_ON_MODEL_STILLS))
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', shot])
+            self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], [shot]])
+        with tempfile.TemporaryDirectory() as stage_dir, tempfile.TemporaryDirectory() as out_dir:
+            stage, out = Path(stage_dir), Path(out_dir)
+            for name in demo.LIGHT_ON_MODEL_STILLS:
+                (stage / (name + '.png')).write_bytes(name.encode())
+            sidecar = shot + '-moved.json'
+            (stage / sidecar).write_text('{"error_ft": 0}', encoding='utf-8')
+            (out / 'unrequested.json').write_text('{}', encoding='utf-8')
+            demo._publish_stills(stage, out, [shot])
+            self.assertEqual((out / sidecar).read_text(), '{"error_ft": 0}')
+            self.assertTrue(all((out / (name + '.png')).exists() for name in demo.LIGHT_ON_MODEL_STILLS))
+            demo._clear_shots(out, [shot])
+            self.assertEqual([p.name for p in out.iterdir()], ['unrequested.json'])
+
+    def test_light_on_model_seed_and_rigid_host_move(self):
+        code = r'''
+import copy, math, os, pathlib, sys, tempfile
+from unittest.mock import patch
+from tools import demo_capture as demo, demo_seed as seed
+os.environ.pop('CHAUFFEUR_DATA_DIR', None)
+try:
+    seed.seed_light_on_model()
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('missing demo storage accepted')
+with tempfile.TemporaryDirectory(prefix='normal_data_') as directory:
+    os.environ['CHAUFFEUR_DATA_DIR'] = directory
+    try:
+        seed.seed_light_on_model()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError('non-demo storage accepted')
+    assert not list(pathlib.Path(directory).iterdir())
+assert 'services.storage' not in sys.modules
+with demo.isolated_data() as directory:
+    seed.seed()
+    from services import storage, twin_store, twin_fixtures as tf, twin_edit, twin_imports, twin_library
+    for module, field in ((storage, 'DB_PATH'), (twin_store, 'DATA_DIR')):
+        with patch.object(module, field, str(pathlib.Path(directory).parent / 'outside')), \
+             patch.object(twin_imports, 'create') as create:
+            try:
+                seed.seed_light_on_model()
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError('outside service path accepted')
+            create.assert_not_called()
+    with patch.object(twin_library, '_urlopen', side_effect=AssertionError('invented assets must not download')):
+        seed.seed_light_on_model()
+    model = twin_store.current_model()
+    plan = twin_store.current()
+    rows = model['light_fixtures'][seed.DEMO_LAMP_ENTITY]
+    assert [f['shape'] for f in rows] == ['spot', 'point']
+    assert all(tf.validate(f)['anchor'] == f['anchor'] for f in rows)
+    assert not any(f.get('orphaned') for f in rows)
+    notes = []
+    tf.normalize(copy.deepcopy(plan), notes)
+    assert not notes, notes
+    for f in rows:
+        frame = tf._anchor_frame(model, f['anchor']['host'])
+        assert frame is not None
+        surface = tf._anchor_transform(f['anchor']['local'], frame[1])
+        assert math.dist(surface, f['at']) < 1e-7
+    spot, point = rows
+    assert spot['anchor']['host'] == dict(kind='furniture', id=seed.DEMO_MODEL_YARD_ID)
+    assert point['anchor']['host'] == dict(kind='item', id=seed.DEMO_MODEL_ITEM_ID, building='synth-house', frame='piece')
+    assert abs(spot['anchor']['local'][2] - (.93 / .3048 + 1/12)) < 1e-6
+    assert abs(point['anchor']['local'][2] - (.45 / .3048 + 1/12)) < 1e-6
+    assert spot['aim'][2] == 0 and spot['at'][2] > 0
+    house = next(b for b in model['buildings'] if b['id'] == 'synth-house')
+    item = next(p for p in house['items'] if p['id'] == seed.DEMO_MODEL_ITEM_ID)
+    assert item['level'] == 'L1' and item['host']['floor'] == 'rm1'
+    assert twin_imports.get(item['asset'])
+    yard = next(p for p in model['site']['furniture'] if p['id'] == seed.DEMO_MODEL_YARD_ID)
+    assert yard['at'] == seed.DEMO_MODEL_YARD_AT and twin_imports.get(yard['asset'])
+    assert seed.visible_strings([yard, item]) <= seed.INVENTED_TEXT
+    before = copy.deepcopy(model)
+    yard['at'] = [yard['at'][i] + seed.DEMO_MODEL_MOVE_BY[i] for i in (0, 1)]
+    yard['rotation'] = seed.DEMO_MODEL_TURN_DEG
+    tf.follow_host_moves(before, model)
+    expected = demo.light_on_model_expected(before['light_fixtures'][seed.DEMO_LAMP_ENTITY][0]['at'])
+    moved = model['light_fixtures'][seed.DEMO_LAMP_ENTITY][0]
+    assert math.dist(moved['at'], expected) < 1e-7, (moved['at'], expected)
+    # A noncentral emitter must visibly orbit as well as translate.
+    translated = [before['light_fixtures'][seed.DEMO_LAMP_ENTITY][0]['at'][i] + (4 if i == 0 else 0) for i in range(3)]
+    assert math.dist(expected, translated) > 1
+    old_aim = before['light_fixtures'][seed.DEMO_LAMP_ENTITY][0]['aim']
+    assert math.dist(moved['aim'], demo.light_on_model_expected(old_aim)) < 1e-7
+    assert model['light_fixtures'][seed.DEMO_LAMP_ENTITY][1] == before['light_fixtures'][seed.DEMO_LAMP_ENTITY][1]
+    assert moved['anchor'] == before['light_fixtures'][seed.DEMO_LAMP_ENTITY][0]['anchor']
+    # The exact op sent by the shot also runs through the API's storage boundary.
+    saved = twin_edit.save(demo.light_on_model_move_op(), 'avery')
+    actual = saved['model']['light_fixtures'][seed.DEMO_LAMP_ENTITY][0]
+    assert math.dist(actual['at'], expected) < 1e-7
+    assert not actual.get('orphaned')
+print('model surface seed, demo guards and real edit boundary passed')
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_light_on_model_capture_bakes_moves_measures_and_restores(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed as seed
+        import house_editor_model_harness as harness
+        fake = types.SimpleNamespace(states={eid: {'state': 'off'} for eid in (seed.DEMO_LAMP_ENTITY, 'light.demo_moonbeam')})
+        data = dict(_fake=fake)
+        before = [15.2, -13.1, 3.2]
+        after = demo.light_on_model_expected(before)
+        editor, viewer, context, browser, served = Mock(), Mock(), Mock(), Mock(), Mock()
+        context.new_page.side_effect = [editor, viewer, editor, viewer]
+        browser.new_context.return_value = nullcontext(context)
+        positions = iter([before, after])
+        viewer.evaluate.side_effect = lambda source, arg=None: next(positions) if source == demo.LIGHT_ON_MODEL_POSITION else None
+        trace = Mock()
+        trace.attach_mock(editor.evaluate, 'edit')
+        trace.attach_mock(editor.get_by_role.return_value.click, 'bake')
+        with tempfile.TemporaryDirectory() as directory, patch.object(demo, 'prepare'), \
+             patch.object(demo, 'navigate'), patch.object(harness, 'open_editor') as open_editor, \
+             patch.object(demo, '_save_still') as save:
+            demo._capture_light_on_model(served, data, 'PLANTED_DEMO_TOKEN', Path(directory), browser)
+            sidecar = json.loads((Path(directory) / 'twin-light-on-model-moved.json').read_text())
+        self.assertEqual([c.args[1] for c in save.call_args_list], list(demo.LIGHT_ON_MODEL_STILLS))
+        self.assertEqual([c[0] for c in trace.mock_calls], ['bake', 'edit', 'bake'])
+        self.assertEqual(open_editor.call_count, 3)
+        self.assertEqual(editor.evaluate.call_args.args, (demo.LIGHT_ON_MODEL_EDIT,
+                         dict(op=demo.light_on_model_move_op(), token='PLANTED_DEMO_TOKEN')))
+        self.assertEqual(sidecar['before'], before)
+        self.assertEqual(sidecar['after'], after)
+        self.assertEqual(sidecar['expected'], after)
+        self.assertEqual(sidecar['error_ft'], 0)
+        self.assertNotIn('PLANTED_DEMO_TOKEN', json.dumps(sidecar))
+        self.assertTrue(all(state['state'] == 'off' for state in fake.states.values()))
+        # Failed following is a failed shot, and its fake HA state is still restored.
+        context.new_page.side_effect = [editor, viewer, editor, viewer]
+        positions = iter([before, before])
+        with tempfile.TemporaryDirectory() as directory, patch.object(demo, 'prepare'), \
+             patch.object(demo, 'navigate'), patch.object(harness, 'open_editor'), patch.object(demo, '_save_still'):
+            with self.assertRaisesRegex(RuntimeError, 'did not follow'):
+                demo._capture_light_on_model(served, data, 'PLANTED_DEMO_TOKEN', Path(directory), browser)
+            self.assertFalse((Path(directory) / 'twin-light-on-model-moved.json').exists())
+        self.assertTrue(all(state['state'] == 'off' for state in fake.states.values()))
+
+    def test_light_on_model_browser_scripts_without_browser(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        driver = PRELUDE + r'''
+location.pathname = '/house/twin'; location.href = file('house/twin');
+window.chfBase = file('');
+document.body.append(document.createElement('canvas'));
+const yard = {id:'demo-light-yard-bench', at:[14,-14], rotation:0};
+const table = {id:'demo-light-house-table'};
+const spot = {id:'spot', shape:'spot', ref:'absolute', at:[15,-13,3], aim:[15,-9,0],
+  anchor:{host:{kind:'furniture',id:yard.id},local:[1,1,3]}};
+const point = {id:'point', shape:'point', ref:'absolute', at:[13,12,2],
+  anchor:{host:{kind:'item',id:table.id,building:'synth-house',frame:'piece'},local:[0,0,2]}};
+window.__twin = {ready:true, stats:()=>({triangles:100}), state:{time:'night'},
+  bake:{fresh:()=>['light.demo_floor_lamp'],models:{stats:()=>({bricks:2})}},
+  plan:{buildings:[{id:'synth-house',items:[table]}],site:{furniture:[yard]},
+    light_fixtures:{'light.demo_floor_lamp':[spot,point]}}};
+const check = new Function('return (' + input.guard + ')')();
+for (const shot of input.stills) {
+  yard.at = shot.endsWith('-moved') ? [18,-14] : [14,-14];
+  yard.rotation = shot.endsWith('-moved') ? 90 : 0;
+  assert.equal(check({shot,final:true}).ready,true,shot);
+  window.__twin.bake.fresh=()=>[];
+  assert.equal(check({shot,final:true}).ready,false,'stale bake rejected');
+  window.__twin.bake.fresh=()=>['light.demo_floor_lamp'];
+  window.__twin.bake.models.stats=()=>({bricks:0});
+  assert.equal(check({shot,final:true}).ready,false,'missing model lighting rejected');
+  window.__twin.bake.models.stats=()=>({bricks:2});
+  window.__twin.state.time='day';
+  assert.equal(check({shot,final:true}).ready,false,'day rejected');
+  window.__twin.state.time='night';
+  window.__twin.plan.buildings[0].items=[];
+  assert.equal(check({shot,final:true}).ready,false,'missing house item rejected');
+  window.__twin.plan.buildings[0].items=[table];
+  const anchor=spot.anchor;delete spot.anchor;
+  assert.equal(check({shot,final:true}).ready,false,'detached light rejected');spot.anchor=anchor;
+  if (shot.endsWith('-moved')) {
+    yard.rotation=0;
+    assert.equal(check({shot,final:true}).ready,false,'unturned host rejected');yard.rotation=90;
+    yard.at=[14,-14];
+    assert.equal(check({shot,final:true}).ready,false,'unmoved host rejected');
+  }
+}
+const position = new Function('return (' + input.position + ')')();
+assert.deepEqual(await position({entity:'light.demo_floor_lamp',id:'spot'}),[15,-13,3]);
+// A floor-referenced measurement must go through the real resolver.
+window.__twin.plan.buildings[0].base=2;
+window.__twin.plan.buildings[0].levels=[{id:'L1',elevation:4}];
+spot.ref='floor';spot.building='synth-house';spot.level='L1';spot.offset_ft=.5;
+assert.deepEqual(await position({entity:'light.demo_floor_lamp',id:'spot'}),[15,-13,9.5]);
+const anchor=spot.anchor;delete spot.anchor;
+await assert.rejects(position({entity:'light.demo_floor_lamp',id:'spot'}),/anchor is missing/);spot.anchor=anchor;
+const edit = new Function('return (' + input.edit + ')')();
+let request;
+globalThis.fetch = async (url, options) => {request={url,options};return {ok:true,json:async()=>({round:42})};};
+assert.equal(await edit({op:input.op,token:'PLANTED_DEMO_TOKEN'}),42);
+assert.equal(request.url,file('api/house/editor/op'));
+assert.deepEqual(JSON.parse(request.options.body).op,input.op);
+assert.equal(request.options.headers['x-member-token'],'PLANTED_DEMO_TOKEN');
+assert.equal(request.options.method,'POST');
+globalThis.fetch = async () => ({ok:false,status:400});
+await assert.rejects(edit({op:input.op,token:'PLANTED_DEMO_TOKEN'}),/HTTP 400/);
+console.log('model light readiness, lot resolver and real API request scripts passed');
+'''
+        code, output = run_node(driver, dict(root=ROOT.as_posix(), guard=demo.SURFACE_STATE,
+            stills=demo.LIGHT_ON_MODEL_STILLS, position=demo.LIGHT_ON_MODEL_POSITION,
+            edit=demo.LIGHT_ON_MODEL_EDIT, op=demo.light_on_model_move_op()))
+        self.assertEqual(code, 0, output)
+
+    def test_all_shots_have_surface_labels(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        missing = sorted(set(demo.SHOTS + demo.OPT_IN_SHOTS) - demo.SURFACE_LABELS.keys())
+        # Pre-existing omission is reported for the owner; this fix brief
+        # explicitly excludes repairing labels for unrelated shots.
+        known_missing = {'twin-shade-match'}
+        self.assertEqual(sorted(set(missing) - known_missing), [],
+                         'Shots missing surface labels: ' + ', '.join(missing))
+        self.assertIn('library-anchor-rotation', demo.SURFACE_LABELS)
+
     def test_waiting_shots_seed_and_capture_contract(self):
         code = r'''
 from tools.demo_capture import isolated_data
@@ -1927,10 +2164,13 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])
+        inventory.append('library-anchor-rotation')
         inventory.extend(demo.LINE_CORNER_STILLS)
         inventory.extend(demo.SHADE_MATCH_STILLS)
+        inventory.extend(demo.LIGHT_ON_MODEL_STILLS)
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
+        self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')
         self.assertEqual(demo.SURFACE_LABELS['twin-post-card'], 'patio post card')
         self.assertEqual(demo.SURFACE_LABELS['board'], 'presentation board')
         self.assertEqual(demo.SURFACE_LABELS['board_search_only'], 'board from search')
@@ -3210,6 +3450,10 @@ with isolated_data() as data:
     assert lamp_item['object_kind'] == 'lamp' and lamp_item['emissive'] is True
     fixtures = model['light_fixtures'][DEMO_LAMP_ENTITY]
     assert len(fixtures) == 1 and fixtures[0]['shape'] == 'model' and fixtures[0]['model'] == assets['wall_sconce']
+    from tools.demo_seed import seed_library_anchor_rotation
+    rotated = twin_model_records.get(seed_library_anchor_rotation())
+    anchor = rotated['anchors'][0]
+    assert anchor['rotation_deg'] == [25, 40, 30] and len(anchor['dir']) == 3
 print('collection and lamp models seeds passed')
 '''
         result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,

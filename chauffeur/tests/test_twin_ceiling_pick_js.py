@@ -127,6 +127,35 @@ async function mountScene(plan, { editor = true } = {}) {
 
 const near = (a, b, tol = 0.05, msg = '') => assert.ok(Math.abs(a - b) <= tol, `${msg}: ${a} not within ${tol} of ${b}`);
 
+await test('model_part_hit_has_point_and_normal',async()=>{
+ for(const site of [false,true]){
+  const plan=planFlat1(),s=await mountScene(plan),b=plan.buildings[0];
+  try{
+   b.position=[30,10];b.rotation=90;b.base=2;
+   const piece={id:'cube-host',asset:'cube',level:'L1',at:[4,5,12]};
+   if(site)plan.site.furniture=[piece];else b.items=[piece];
+   const centre=site?[4,5,12]:[25,14,14];
+   const mesh=new THREE.Mesh(new THREE.BoxGeometry(2*FT,2*FT,2*FT),new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));
+   mesh.position.set(centre[0]*FT,centre[2]*FT,-centre[1]*FT);
+   mesh.userData={kind:site?'furniture':'item',pieceId:piece.id,buildingId:site?null:b.id,partKey:'body'};s.view.scene.add(mesh);
+   s.view.pick=()=>({kind:mesh.userData.kind,id:piece.id,building:site?null:b.id});
+   for(const side of [false,true]){
+    s.look([centre[0]+(side?5:0),centre[1],centre[2]+(side?0:5)],centre);
+    s.view.camera.position.set((centre[0]+(side?5:0))*FT,(centre[2]+(side?0:5))*FT,-centre[1]*FT);
+    s.view.camera.up.set(...(side?[0,1,0]:[0,0,-1]));
+    s.view.camera.lookAt(centre[0]*FT,centre[2]*FT,-centre[1]*FT);s.view.camera.updateMatrixWorld(true);
+    const hit=s.library.surfaceAt(s.centerEvent());assert.equal(hit?.kind,'model-part');
+    const expected=site?[5,5,12]:[4,4,12];
+    if(!side){if(site)expected.splice(0,3,4,5,13);else expected.splice(0,3,4,5,13);}
+    hit.point.forEach((v,i)=>near(v,expected[i],1e-6,'local point'));
+    near(Math.hypot(...hit.normal),1,1e-6);hit.normal.forEach((v,i)=>near(v,(side?[1,0,0]:[0,0,1])[i],1e-6));
+    assert.equal(hit.worldPoint.length,3);
+   }
+   assert.equal(s.library.surfaceAt(s.centerEvent(),{skip:[mesh.userData.kind]}),null);
+  }finally{s.dispose();}
+ }
+});
+
 await test('two_storey_lower_room_upward_ray_resolves_to_lower_ceiling', async () => {
   for (const partial of [false, true]) {
     const plan = planTwoStorey({ partial, r1Ceiling: true, r2Ceiling: true });

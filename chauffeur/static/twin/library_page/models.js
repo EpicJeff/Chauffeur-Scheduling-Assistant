@@ -12,8 +12,9 @@ import { createThumbnailRenderer } from '../model_thumbnails.js';
 import { createSlotRow, slotDragTarget, sendSlotDrag } from '../editor/slot_row.js';
 import { createPreview } from './preview.js';
 import { pickPieces } from './piece_grid.js';
-import { DIRECTIONS, newAnchorId, withAnchor } from './anchors.js';
+import { DIRECTIONS, newAnchorId, withAnchor, movedAnchor } from './anchors.js';
 import { mountAnchorsSection, snapMountNormal } from './anchors_section.js';
+import { mountAnchorGizmo } from './anchor_gizmo.js';
 import { node, button } from './properties.js';
 
 const KINDS = [
@@ -360,6 +361,18 @@ export function mountModels(root, {
     lighting, progressOut,
   );
   const preview = createPreviewFn(canvas, { onPartDrop: (partKey, materialId) => applyPartMaterial(partKey, materialId) });
+  let anchorDraft=null, modelsActive=true;
+  const anchorRecord=()=>anchorDraft&&current?.id===anchorDraft.modelId
+    ? {...current,anchors:movedAnchor(current.anchors,anchorDraft.id,anchorDraft.change)} : current;
+  const anchorGizmo=preview.gizmoView ? mountAnchorGizmo({view:preview.gizmoView,layer:centre,signal,report,isActive:()=>modelsActive,
+    getAnchor:()=>!placingAnchorKind&&loadedCurrentObject()&&current?.anchors?.find(a=>a.id===selectedAnchorId),
+    getFrame:()=>currentDisplayedFrame(),
+    onPreview:(id,change)=>{anchorDraft={modelId:current?.id,id,change};anchorsSection?.sync();syncAnchorMarkers();},
+    onCommit:async(id,change,targetId)=>{
+      try {await patchModel(latest=>latest.id===targetId&&latest.anchors?.some(a=>a.id===id)
+        ? {anchors:movedAnchor(latest.anchors,id,change)} : null,{targetId});}
+      finally{anchorDraft=null;anchorsSection?.sync();syncAnchorMarkers();}
+    }}) : null;
   for (const [value, title] of [['studio', 'Neutral studio'], ['sun', 'House day sun']]) {
     const control = button(title, value, () => {
       preview.setLight(value);
@@ -443,9 +456,10 @@ export function mountModels(root, {
     const frame = currentDisplayedFrame();
     if (!current || !model || !frame) {
       preview.setAnchors?.([], { frame: null, dimmed: false, selectedId: null });
+      anchorGizmo?.sync();
       return;
     }
-    const anchors = current.anchors || [];
+    const anchors = anchorRecord()?.anchors || [];
     if (selectedAnchorId && !anchors.some(a => a.id === selectedAnchorId)) selectedAnchorId = null;
     if (anchors.length > 0) {
       preview.setAnchors?.(anchors, { frame, dimmed: false, selectedId: selectedAnchorId });
@@ -453,6 +467,7 @@ export function mountModels(root, {
       const suggested = anchorsSection?.getSuggested() || [];
       preview.setAnchors?.(suggested, { frame, dimmed: true, selectedId: null });
     }
+    anchorGizmo?.sync();
   }
 
   function setPlacingAnchor(kind) {
@@ -469,6 +484,7 @@ export function mountModels(root, {
     }
     if (next === placingAnchorKind) return;
     placingAnchorKind = next;
+    anchorDraft=null;anchorGizmo?.setEnabled(!next);
     placePointer = null;
     canvas.classList.toggle('library-canvas-placing', !!placingAnchorKind);
     anchorsSection?.sync();
@@ -478,6 +494,7 @@ export function mountModels(root, {
     const next = id || null;
     if (next === selectedAnchorId) return;
     selectedAnchorId = next;
+    anchorDraft=null;
     anchorsSection?.sync();
     syncAnchorMarkers();
   }
@@ -1610,7 +1627,8 @@ export function mountModels(root, {
 
     // Anchors section (built-in and imported models alike), synced in place via propSyncFns.
     anchorsSection = mountAnchorsSection(propsHost, {
-      getRecord: () => current,
+      getRecord: anchorRecord,
+      setGizmoTool:tool=>anchorGizmo?.setTool(tool),
       getModel: loadedCurrentObject,
       getFrame: currentDisplayedFrame,
       patchModel: (makeChanges, opts) => patchModel(makeChanges, opts),
@@ -1792,7 +1810,7 @@ export function mountModels(root, {
       // Dispose the retired cache right away when idle; otherwise its last active user drains it on release.
       if (oldCache.users <= 0) drainCache(oldCache);
     },
-    setActive(on) { preview.setActive(on); },
+    setActive(on) { modelsActive=!!on; preview.setActive(on); },
     stop() {
       if (stopped) return;
       stopped = true;

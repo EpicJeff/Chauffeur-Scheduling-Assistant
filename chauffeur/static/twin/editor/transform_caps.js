@@ -157,6 +157,7 @@ export function transformOperation(plan, ref, delta) {
       const change = transformOperations(group('move'), { by: by.slice(0, 2) })[0].change;
       for (const key of ['at', 'aim']) if (change[key]) change[key][2] += by[2];
       if (change.path) { change.path = change.path.map(q => [q[0], q[1], q[2] + by[2]]); change.snap = null; change.anchors = null; }
+      if (p.anchor) change.anchor=null;
       return fixtureOp(change);
     }
     const ops = [];
