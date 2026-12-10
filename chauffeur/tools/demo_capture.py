@@ -1475,10 +1475,11 @@ def _capture_editor_light_preview(served, data, token, out, browser):
             if page.locator('#editor-dialog #place-view').is_visible():
                 page.locator('#place-close').click()
             page.evaluate("""() => {
-              const v=window.__twin;v.showLevels(['synth-house:L1']);
+              // setView cuts the roof away; showLevels alone leaves it over the room.
+              const v=window.__twin;v.setView('synth-house:L1');v.showLevels(['synth-house:L1']);
               v.controls.minPolarAngle=0;v.controls.maxPolarAngle=Math.PI;
               v.controls.minDistance=.2;v.controls.maxDistance=1e6;
-              v.setCameraState({position:[7,5,-2],target:[3.8,.8,-4.6]});
+              v.setCameraState({position:[9.5,9,1],target:[3.8,.3,-4.4]});
               document.querySelector('#editor-view-menu').open=true;
             }""")
             page.locator('[data-editor-lighting="night"]').click()

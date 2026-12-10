@@ -1573,7 +1573,7 @@ def seed_editor_light_preview():
                 f.update(size_ft=[2, 2], facing='down', rotation_deg=0)
             rows.append(twin_fixtures.validate(f))
         model['light_fixtures'] = {DEMO_LAMP_ENTITY: rows}
-        model['light_fixtures_meta'] = {DEMO_LAMP_ENTITY: {'output_lm': 2400}}
+        model['light_fixtures_meta'] = {DEMO_LAMP_ENTITY: {'output_lm': 600}}
         return model
 
     twin_store.update_model(place, 'edit', note='demo editor light preview shapes')
