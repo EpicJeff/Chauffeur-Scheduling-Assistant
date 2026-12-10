@@ -182,6 +182,34 @@ await test('fp zoom-out keeps the effective FOV continuous and lands at the orbi
   settle(v);assert.equal(v.camera.zoom,1);assert.equal(v.camera.fov,38);assert.equal(v.camera.near,.1);
  }finally{v.dispose();}
 });
+for(const interruption of ['wheel','controls start'])await test(`cancelled fp exit restores orbit zoom after ${interruption}`,async()=>{
+ const v=await mounted();try{
+  const l=v.levels;l.go({building:'main',room:'kitchen'},{immediate:true});
+  l.go({building:'main',floor:'L1'});clock+=100;tick();
+  assert.ok(v.camera.zoom<1,'exit is still easing its zoom');
+  if(interruption==='wheel')await fire(v.renderer3.domElement,'wheel',{clientX:500,clientY:400,deltaY:1});
+  else v.controls.dispatchEvent({type:'start'});
+  assert.equal(v.cameraTransition,false);settle(v);
+  assert.equal(v.camera.zoom,1);assert.equal(v.camera.fov,38);assert.equal(v.camera.near,.1);
+  const projected=new T.PerspectiveCamera(38,v.camera.aspect,.1,v.camera.far);
+  assert.ok(v.camera.projectionMatrix.equals(projected.projectionMatrix),'cancel updates the projection matrix');
+ }finally{v.dispose();}
+});
+await test('House navigation during a yard glide restores orbit projection with one level event',async()=>{
+ const b=building('main');b.openings.push({id:'outside',wall:'L1w0',kind:'door',at:22,width:3,sill:0,head:7});
+ const v=await mounted([b],{yard_rooms:[{id:'yard',polygon:rect(0,-20,30,20)}]});try{
+  v.levels.go({room:'yard'},{immediate:true});
+  let changes=0;v.renderer3.domElement.parentElement.addEventListener('twinlevelchange',()=>changes++);
+  await click(document.querySelector('[data-level-link]'));clock+=300;tick();
+  const fromFov=v.camera.fov;assert.ok(fromFov>38&&fromFov<60);
+  v.levels.go({level:'house'});
+  assert.equal(v.camera.fov,38);assert.equal(v.camera.near,.1);
+  const effective=2*Math.atan(Math.tan(v.camera.fov*Math.PI/360)/v.camera.zoom)*180/Math.PI;
+  assert.ok(Math.abs(effective-fromFov)<1e-8,'replacing the glide preserves effective FOV');
+  settle(v);assert.equal(v.camera.fov,38);assert.equal(v.camera.zoom,1);assert.equal(v.camera.near,.1);
+  assert.equal(v.levels.snapshot().level,'house');assert.equal(changes,1);
+ }finally{v.dispose();}
+});
 await test('stale arrow clicks cannot restart a glide or emit a second room event',async()=>{
  const v=await mounted();try{
   const l=v.levels;l.go({building:'main',room:'kitchen'},{immediate:true,face:[-1,0]});l.draw();
@@ -215,6 +243,27 @@ await test('fp save and restore retain the dragged look and selected FOV on the 
   l.go({building:'main',floor:'L1'},{immediate:true});l.restore(saved);v.controls.update();l.draw();
   assert.ok(v.camera.quaternion.angleTo(look)<1e-7);assert.equal(v.camera.fov,fov);
   assert.equal(l.save().yaw,saved.yaw);assert.equal(l.save().pitch,saved.pitch);
+ }finally{v.dispose();}
+});
+await test('fp save and restore clamp an overshot FOV to its normal range',async()=>{
+ const v=await mounted();try{
+  const l=v.levels;
+  for(const [fov,expected] of [[85,75],[20,30]]){
+   l.go({building:'main',room:'kitchen'},{immediate:true});v.camera.fov=fov;v.camera.updateProjectionMatrix();
+   const saved=l.save();l.go({building:'main',floor:'L1'},{immediate:true});l.restore(saved);l.draw();
+   assert.equal(v.camera.fov,expected);assert.equal(l.snapshot().room,'kitchen');
+  }
+ }finally{v.dispose();}
+});
+await test('Floor to room entry preserves the top-down pitch on its first frame',async()=>{
+ const v=await mounted();try{
+  const l=v.levels;l.go({building:'main',floor:'L1'},{immediate:true});
+  const before=new T.Euler().setFromQuaternion(v.camera.quaternion,'YXZ').x;
+  assert.ok(before<-89*Math.PI/180,'starts from the top view');
+  l.go({building:'main',room:'kitchen'});clock+=17;tick();v.render();
+  const first=new T.Euler().setFromQuaternion(v.camera.quaternion,'YXZ').x;
+  assert.ok(Math.abs(first-before)<Math.PI/180,'first frame stays within one degree of the top view');
+  settle(v);assert.ok(Math.abs(new T.Euler().setFromQuaternion(v.camera.quaternion,'YXZ').x)<1e-8);
  }finally{v.dispose();}
 });
 await test('entry keeps orbit near until landing and cancellation clamps a top-down look',async()=>{
@@ -265,6 +314,18 @@ await test('arrow commit renders once with the preserved FOV, with or without a 
    assert.deepEqual(seen,[70]);assert.equal(v.levels.snapshot().room,'hall');
   }finally{v.dispose();}
  }
+});
+await test('stop mid-glide neither commits a level nor rebuilds arrows during teardown',async()=>{
+ const v=await mounted();try{
+  const l=v.levels;l.go({building:'main',room:'kitchen'},{immediate:true});
+  await click(document.querySelector('[data-level-link]'));clock+=200;tick();
+  const root=v.scene.getObjectByName('level-targets'),add=root.add;let adds=0,changes=0;
+  root.add=function(...items){adds+=items.length;return add.apply(this,items);};
+  v.renderer3.domElement.parentElement.addEventListener('twinlevelchange',()=>changes++);
+  l.stop();settle(v);
+  assert.equal(changes,0);assert.equal(adds,0);assert.equal(l.snapshot().room,'kitchen');
+  assert.equal(v.cameraTransition,false);assert.equal(document.querySelectorAll('[data-level-link]').length,0);
+ }finally{v.dispose();}
 });
 await test('entry uses a quaternion glide; cancellation lands inside and preserves the current look',async()=>{
  const v=await mounted();try{
