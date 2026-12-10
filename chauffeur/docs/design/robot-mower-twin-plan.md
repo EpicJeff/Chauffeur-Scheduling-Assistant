@@ -51,6 +51,48 @@ pose in metres, Y up; fallback `{at:[0,0.04,0], turn_deg:0}`. The built-in dock 
 `{at:[0,0.04,-0.20], turn_deg:180}`. Placement scale, mirrors and yaw transform the
 park point; that same point is the origin for GPS placement and rotation correction.
 
+## Contract (piece 2)
+
+**Site shape `mow_zones`** (`services/twin_site_shapes.py` `KINDS`, same path as `yard_rooms`):
+piece `{id, polygon, name, mower, area}`; closed polygon; `name` default "Mowing zone";
+`mower` = id of a `mower` object on the same site or null; `area` = an area key from
+that mower's adapter (string) or null. Created, edited, moved, undone and deleted through
+the existing site shape ops. Deleting a mower object clears `mower` and `area` on its zones.
+No new object kind; zones are not baked and cast nothing.
+
+**Adapters** `services/mower_adapters.py` (no FastAPI, unit-testable with fakes):
+- `adapter_for(mower_eid, registry) -> Adapter`: by the entity registry `platform` of
+  the mower entity; `mammotion` -> Mammotion, anything else -> Generic.
+- `Adapter.areas(mower_eid, states, registry, services) -> {"supported": bool,
+  "reason": str|None, "areas": [{"key": str, "name": str}]}`; sorted by name.
+- `Adapter.start(mower_eid, keys, states, registry, services) -> [(domain, service, data), ...]`,
+  the ordered HA calls; raises `ValueError("<plain sentence>")` on an unknown key or no support.
+- `Adapter.shapes(...) -> None` unless the integration exposes area polygons (none yet).
+- Generic: `supported` False, reason "This mower's integration can't start by area."
+- Mammotion: the task 4 job confirms the integration's real entities and services
+  (from its source: github mikey0000/Mammotion-HA, and the HA services list at runtime)
+  and records them in this section. Expected shape: one `switch` per map area on the
+  mower's HA device; start = `mammotion.start_mow` with the chosen area switches when
+  HA lists that service, else turn the chosen area switches on and the rest off, then
+  `lawn_mower.start_mowing`.
+
+**Endpoints** (`main.py`, beside the other `/api/house/twin` routes):
+- `GET /api/house/twin/mowers/{object_id}/areas` -> the `areas()` dict plus
+  `{"ha": bool}`; no HA -> `{"ha": false, "supported": false, "reason":
+  "Home Assistant is not connected.", "areas": []}` with 200.
+- `POST /api/house/twin/mowers/{object_id}/mow` body `{"zones": [zone_id, ...]}` ->
+  every zone must exist, link this mower and have an area; runs the adapter's calls
+  through `ha_api.call_service`, after `control_rules.guard(request, [mower_eid, ...targets])`.
+  Returns `{"ok": true, "areas": [names]}`; refusals are 400 with a plain sentence,
+  no HA 503 "Home Assistant is not connected.", HA refusal 502.
+- Stop and Dock reuse `/api/ha/card/service` (`lawn_mower.pause`, `lawn_mower.dock`).
+
+**Client** `static/twin/live/mow_zones.js` (task 5) mounts the **Mowing** mode
+(`registerMode({id: 'mowing', ...})`): zone outlines + tint merged into 2 draws for all
+zones, only while the mode is on; centroid labels; tap selects, shift/long-press adds;
+a bar with **Mow** (calls the endpoint; disabled with the `reason` when unsupported or
+a selected zone has no area), **Stop**, **Dock**. Mower marker and card stay in every mode.
+
 ## Tasks
 
 | # | Task | Maker |
