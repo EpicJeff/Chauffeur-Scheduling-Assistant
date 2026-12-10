@@ -47,7 +47,7 @@ function contains(polygon, p) {
   return inside;
 }
 
-/** Area centroid, or the deepest interior quarter-foot grid point (y/x ties). */
+/** Area centroid, or a coarse-to-fine interior pole search (y/x ties). */
 export function eyePoint(polygon) {
   if (!polygon?.length) return [0, 0];
   let twiceArea = 0, x = 0, y = 0;
@@ -56,29 +56,48 @@ export function eyePoint(polygon) {
     const cross = p[0] * q[1] - q[0] * p[1];
     twiceArea += cross; x += (p[0] + q[0]) * cross; y += (p[1] + q[1]) * cross;
   }
-  const centroid = twiceArea ? [x / (3 * twiceArea), y / (3 * twiceArea)] :
-    [0, 1].map(axis => polygon.reduce((sum, p) => sum + p[axis], 0) / polygon.length);
+  const average = [0, 1].map(axis => polygon.reduce((sum, p) => sum + p[axis], 0) / polygon.length);
+  const centroid = twiceArea ? [x / (3 * twiceArea), y / (3 * twiceArea)] : average;
   if (contains(polygon, centroid)) return centroid;
   const xs = polygon.map(p => p[0]), ys = polygon.map(p => p[1]);
   const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
   const step = LINK_TUNING.poleStepFeet;
-  let best = polygon[0].slice(), bestDistance = -1;
-  // Integer indices avoid cumulative floating-point drift on translated plans.
-  for (let row = 0; row <= Math.floor((maxY - minY) / step); row++) {
-    for (let col = 0; col <= Math.floor((maxX - minX) / step); col++) {
-      const p = [minX + col * step, minY + row * step];
-      if (!contains(polygon, p)) continue;
-      const distance = boundaryDistance(p, polygon);
-      if (distance > bestDistance) { best = p; bestDistance = distance; }
+  function search(left, bottom, right, top, spacing) {
+    let best, bestDistance = -1;
+    // Integer indices avoid drift; scanning y then x preserves the tie rule.
+    for (let row = 0; row <= Math.floor((top - bottom) / spacing); row++) {
+      for (let col = 0; col <= Math.floor((right - left) / spacing); col++) {
+        const p = [left + col * spacing, bottom + row * spacing];
+        if (!contains(polygon, p)) continue;
+        const distance = boundaryDistance(p, polygon);
+        if (distance > bestDistance) { best = p; bestDistance = distance; }
+      }
     }
+    return best;
   }
-  return best;
+  const coarseStep = Math.max(step, Math.max(maxX - minX, maxY - minY) / 64);
+  const coarse = search(minX, minY, maxX, maxY, coarseStep);
+  const fine = coarse ? search(Math.max(minX, coarse[0] - coarseStep),
+    Math.max(minY, coarse[1] - coarseStep), Math.min(maxX, coarse[0] + coarseStep),
+    Math.min(maxY, coarse[1] + coarseStep), step) : search(minX, minY, maxX, maxY, step);
+  return fine || coarse || average;
 }
 
 function context(building) {
-  const eyes = new Map();
+  const eyes = new Map(), rooms = sortedRooms(building.rooms), voidRooms = new Set();
+  for (const stair of building.stairs || []) {
+    if (!active(stair) || !stair.from || !stair.to) continue;
+    const midpoint = [(stair.from[0] + stair.to[0]) / 2, (stair.from[1] + stair.to[1]) / 2];
+    const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], length = Math.hypot(dx, dy);
+    // The room past the head is where the stair lands, even when no opening is carved from it.
+    const landing = length ? rooms.find(r => r.level === stair.to_level &&
+      contains(r.polygon, offset(stair.to, [dx / length, dy / length], LINK_TUNING.probeFeet))) : null;
+    for (const room of rooms) {
+      if (room !== landing && room.level === stair.to_level && contains(room.polygon, midpoint)) voidRooms.add(room);
+    }
+  }
   return {
-    building, rooms: sortedRooms(building.rooms),
+    building, rooms, voidRooms,
     walls: new Map((building.walls || []).filter(active).map(w => [w.id, w])),
     elevations: new Map((building.levels || []).map(l => [l.id, l.elevation ?? 0])),
     eye(room) {
@@ -112,6 +131,7 @@ function sortLinks(links) {
     compareId(a.to.room, b.to.room) || a.at[0] - b.at[0] || a.at[1] - b.at[1]);
 }
 function wallGeometry(wall) {
+  if (!wall.from || !wall.to) return null;
   const dx = wall.to[0] - wall.from[0], dy = wall.to[1] - wall.from[1], length = Math.hypot(dx, dy);
   return length ? {length, u: [dx / length, dy / length], n: [-dy / length, dx / length]} : null;
 }
@@ -151,11 +171,11 @@ export function roomLinks(plan, buildingId, roomId) {
   const links = [], yards = sortedRooms(plan.site?.yard_rooms);
   const eye = point(ctx, ctx.eye(room), room.level);
   for (const {current, target, yard, center} of doors(ctx, yards)) {
-    if (current.room !== room) continue;
+    if (current.room !== room || ctx.voidRooms.has(target)) continue;
     links.push(link(ctx, target || yard, target ? 'door' : 'outside',
       offset(center, current.inward, LINK_TUNING.insetFeet), negate(current.inward),
       [eye, point(ctx, center, room.level), target ? point(ctx, ctx.eye(target), target.level) :
-        [...eyePoint(yard.polygon), null]], !target));
+        [...ctx.eye(yard), null]], !target));
   }
   const separators = new Map();
   for (const wall of ctx.walls.values()) {
@@ -167,7 +187,7 @@ export function roomLinks(plan, buildingId, roomId) {
     const index = probes.findIndex(side => side.room === room);
     if (index < 0) continue;
     const current = probes[index], target = probes[1 - index].room;
-    if (!target || target === room) continue;
+    if (!target || target === room || ctx.voidRooms.has(target)) continue;
     const candidate = link(ctx, target, 'separator', offset(center, current.inward, LINK_TUNING.insetFeet),
       negate(current.inward), [eye, point(ctx, center, room.level), point(ctx, ctx.eye(target), target.level)]);
     const previous = separators.get(target.id);
@@ -180,14 +200,20 @@ export function roomLinks(plan, buildingId, roomId) {
   links.push(...[...separators.values()].map(s => s.link));
   for (const stair of building.stairs || []) {
     if (!active(stair) || (room.level !== stair.level && room.level !== stair.to_level)) continue;
-    const low = roomAt(ctx, stair.from, stair.level), high = roomAt(ctx, stair.to, stair.to_level);
-    if (!low || !high) continue;
+    if (!stair.from || !stair.to) continue;
     const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], length = Math.hypot(dx, dy);
     if (!length) continue; // A zero-length stair cannot supply a unit direction.
+    const u = [dx / length, dy / length];
+    // Land beyond the opening; retain endpoint containment/snap as a fallback.
+    const low = roomAt(ctx, offset(stair.from, u, -LINK_TUNING.probeFeet), stair.level, false) ||
+      roomAt(ctx, stair.from, stair.level);
+    const high = roomAt(ctx, offset(stair.to, u, LINK_TUNING.probeFeet), stair.to_level, false) ||
+      roomAt(ctx, stair.to, stair.to_level);
+    if (!low || !high) continue;
     const path = [point(ctx, ctx.eye(low), low.level), point(ctx, stair.from, low.level),
       point(ctx, stair.to, high.level), point(ctx, ctx.eye(high), high.level)];
-    if (room === low) links.push(link(ctx, high, 'stair-up', stair.from, [dx / length, dy / length], path));
-    if (room === high) links.push(link(ctx, low, 'stair-down', stair.to, [-dx / length, -dy / length], path.slice().reverse()));
+    if (room === low && !ctx.voidRooms.has(high)) links.push(link(ctx, high, 'stair-up', stair.from, u, path));
+    if (room === high && !ctx.voidRooms.has(low)) links.push(link(ctx, low, 'stair-down', stair.to, negate(u), path.slice().reverse()));
   }
   return sortLinks(links);
 }
@@ -202,6 +228,7 @@ export function yardLinks(plan, yardRoomId) {
     for (const door of doors(ctx, yards)) {
       if (door.yard !== yard) continue;
       const {current, center} = door, room = current.room;
+      if (ctx.voidRooms.has(room)) continue;
       links.push(link(ctx, room, 'outside', offset(center, current.inward, -LINK_TUNING.insetFeet),
         current.inward, [eye, point(ctx, center, room.level), point(ctx, ctx.eye(room), room.level)]));
     }
