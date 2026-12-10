@@ -356,6 +356,13 @@ function touch(w, el, type, x, y) {
   el.dispatchEvent(e);
 }
 
+function scrollBox(el, top) {
+  el.style.overflowY = 'auto';
+  Object.defineProperty(el, 'clientHeight', { configurable: true, value: 200 });
+  Object.defineProperty(el, 'scrollHeight', { configurable: true, value: 600 });
+  el.scrollTop = top;
+}
+
 const RUN = {
   async remote_offer_outcomes_survive_recent_reopen() {
     const results = [];
@@ -2255,6 +2262,86 @@ const RUN = {
     };
   },
 
+  async down_swipe_respects_card_scroll_position() {
+    const results = [];
+    for (const mode of ['greeting', 'answer']) {
+      for (const [where, startTop, endTop, sideways] of [
+        ['view', 120, 120], ['view', 0, 0], ['view', 120, 0], ['view', 0, 120],
+        ['host', 120, 120], ['listener', 120, 120], ['root', 120, 120],
+        ['nested', 0, 0], ['view', 120, 120, true],
+      ]) {
+        const now = Date.now();
+        const { w, ctx } = fresh({
+          needs: [{ kind: 'review', title: 'A chore needs review' }],
+          rows: [{ kind: 'drive', start: new Date(now + 35 * 60000).toISOString(),
+            end: new Date(now + 65 * 60000).toISOString(), title: 'Practice', eventId: 'ev1', allDay: false }],
+        });
+        w.PwaHome.open(); await flush();
+        if (mode === 'answer') { w.PwaHome.showCard('lists', {}); await flush(); }
+        const root = w.document.getElementById('pwa-home');
+        const host = root.querySelector(mode === 'greeting' ? '.ah-greeting-card-host' : '.ah-card-host');
+        const listener = mode === 'greeting' ? root.querySelector('.ah-carousel') : host;
+        const view = root.querySelector('.ah-view-' + mode);
+        const inner = w.document.createElement('div');
+        const target = w.document.createElement('span');
+        inner.append(target); host.append(inner);
+        const scroller = { view, host, listener, root, nested: inner }[where];
+        scrollBox(scroller, startTop);
+        // The nearest scroller wins, even when an outer scroller is away from the top.
+        if (where === 'nested') scrollBox(view, 120);
+        const before = root.dataset.activeCard;
+        touch(w, target, 'touchstart', 200, 300);
+        scroller.scrollTop = endTop;
+        touch(w, target, 'touchend', sideways ? 100 : 202, sideways ? 302 : 400);
+        await flush();
+        results.push({ mode, where, startTop, endTop, sideways: !!sideways,
+          before, after: root.dataset.activeCard || '', afterMode: root.dataset.mode, errors: ctx.errors });
+      }
+    }
+    return { results };
+  },
+
+  async down_swipe_respects_sheet_scroll_position() {
+    const results = [];
+    for (const [where, startTop, endTop] of [
+      ['body', 120, 120], ['body', 0, 0], ['body', 120, 0], ['body', 0, 120],
+      ['nested', 120, 120],
+    ]) {
+      const { w, ctx } = fresh();
+      w.PwaCards.register('lists', {
+        summary(host) {
+          const card = w.document.createElement('div');
+          card.textContent = 'Shopping summary'; host.append(card);
+          return () => card.remove();
+        },
+        mount(host) {
+          const card = w.document.createElement('div');
+          card.innerHTML = '<span>All shopping items</span>'; host.append(card);
+          return () => card.remove();
+        },
+      });
+      w.PwaHome.open(); await flush();
+      const root = w.document.getElementById('pwa-home');
+      const host = root.querySelector('.ah-card-host');
+      Object.defineProperty(host, 'clientHeight', { configurable: true, value: 200 });
+      Object.defineProperty(host, 'scrollHeight', { configurable: true, value: 600 });
+      w.PwaHome.showCard('lists', {}); await flush();
+      host.firstElementChild.click(); await flush();
+      const overlay = root.querySelector('.ah-sheet-overlay');
+      const body = root.querySelector('.ah-sheet-body');
+      const scroller = where === 'body' ? body : body.firstElementChild;
+      scrollBox(scroller, startTop);
+      const opened = !overlay.hidden;
+      const target = body.querySelector('span');
+      touch(w, target, 'touchstart', 200, 300);
+      scroller.scrollTop = endTop;
+      touch(w, target, 'touchend', 202, 400);
+      await flush(50);
+      results.push({ where, startTop, endTop, opened, closed: overlay.hidden, errors: ctx.errors });
+    }
+    return { results };
+  },
+
   async summary_clip_sheet_moves_same_node_and_short_card_no_sheet() {
     const { w, ctx } = fresh();
     let innerClicks = 0;
@@ -3379,6 +3466,8 @@ CASES = [
     'calm_screen_hidden_defaults_and_asked_faint',
     'shortcuts_tray_focus_blur_listening_and_tile_tap',
     'dismiss_swipe_down_next_candidate_and_bare',
+    'down_swipe_respects_card_scroll_position',
+    'down_swipe_respects_sheet_scroll_position',
     'summary_clip_sheet_moves_same_node_and_short_card_no_sheet',
     'offer_suggestion_see_link_opens_sheet_and_outcome_replaces',
     'carried_nits_track_offer_early_return_and_remote_error_no_refresh',
@@ -4082,6 +4171,30 @@ def scenario_dismiss_swipe_down_next_candidate_and_bare():
           f"swipe down on answer card wrong: {r['afterAnswerDown']}")
     check(r['afterAnswerSide'] == {'mode': 'greeting', 'activeCard': '', 'firstTile': 'chores'},
           f"sideways swipe on answer card wrong: {r['afterAnswerSide']}")
+
+
+def scenario_down_swipe_respects_card_scroll_position():
+    r = _case('down_swipe_respects_card_scroll_position')
+    if r is None:
+        return
+    for row in r['results']:
+        check(row['before'] and not row['errors'], f"card setup failed: {row}")
+        should_change = row['sideways'] or (row['startTop'] == 0 and row['endTop'] == 0)
+        check((row['after'] != row['before']) == should_change,
+              f"card swipe ignored scroll position or blocked sideways swipe: {row}")
+        if row['mode'] == 'answer':
+            check(row['afterMode'] == ('greeting' if should_change else 'answer'),
+                  f"answer swipe left wrong mode: {row}")
+
+
+def scenario_down_swipe_respects_sheet_scroll_position():
+    r = _case('down_swipe_respects_sheet_scroll_position')
+    if r is None:
+        return
+    for row in r['results']:
+        check(row['opened'] and not row['errors'], f"sheet setup failed: {row}")
+        check(row['closed'] == (row['startTop'] == 0 and row['endTop'] == 0),
+              f"sheet swipe ignored scroll position: {row}")
 
 
 def scenario_summary_clip_sheet_moves_same_node_and_short_card_no_sheet():
