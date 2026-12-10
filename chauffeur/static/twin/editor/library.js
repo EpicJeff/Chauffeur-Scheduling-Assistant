@@ -590,7 +590,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       // Untagged decor/glass and overlays do not describe a receiving surface.
       // A drawn structure still occludes, even when a model proxy was picked.
       if (!data.partKey) {
-        if (record && !asset || ['foundation','building','floor'].includes(data.kind)) return null;
+        if (record && !asset || ['foundation','building','floor','roof','gutter','terrain'].includes(data.kind) || data.terrain) return null;
         continue;
       }
       if (!asset) continue;

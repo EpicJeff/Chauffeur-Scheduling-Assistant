@@ -15,7 +15,7 @@ function setup(tier='low',compile=null){
   {id:'spot',shape:'spot',ref:'absolute',at:[2,3,4],aim:[5,6,0],cone_deg:40,softness:.4},
   {id:'area',shape:'area',ref:'absolute',at:[3,4,5],size_ft:[2,3],facing:'down',rotation_deg:35},
   {id:'line',shape:'line',ref:'absolute',path:[[0,0,6],[4,0,6],[4,4,6]],width_in:.5,facing:'down'}]},light_fixtures_meta:{'light.demo':{output_lm:1200}}};
- const view={scene:new THREE.Scene(),tier,groups:{levels:{}},camera:new THREE.PerspectiveCamera(),frameSteps:new Set(),renderer3:{},emitterGain:2};
+ const view={scene:new THREE.Scene(),tier,groups:{levels:{}},camera:new THREE.PerspectiveCamera(),frameSteps:new Set(),renderer3:{domElement:{parentElement:new THREE.EventDispatcher()}},emitterGain:2};
  if(compile)view.renderer3.compileAsync=compile;
  const signal=new AbortController();let changed=0;
  const preview=mountLightPreview(view,{getPlan:()=>plan,getLayout:()=>plan,signal:signal.signal});
@@ -29,6 +29,16 @@ await test('no preview creates no pool, glow, frame work or plan writes',()=>{
  const s=setup(),before=structuredClone(s.plan);s.preview.set('point',false);s.preview.all(false);s.frame();
  assert.equal(s.lights().length,0);assert.equal(s.view.scene.children.length,0);assert.equal(s.view.frameSteps.size,0);
  assert.deepEqual(s.plan,before);s.preview.stop();
+});
+await test('idle rebuild events never traverse; first switch binds the current scene',()=>{
+ const s=setup();let traversals=0;const traverse=s.view.scene.traverse;
+ s.view.scene.traverse=function(fn){traversals++;return traverse.call(this,fn);};
+ const rebuild=()=>{for(const type of ['twinrebuilt','twinyardrebuilt'])s.view.renderer3.domElement.parentElement.dispatchEvent({type});s.view.scene.dispatchEvent({type:'twinfixturemodelsrebuilt'});};
+ rebuild();assert.equal(traversals,0);
+ const material=new THREE.MeshStandardMaterial({emissiveIntensity:.25});material.userData.fixtureModelGlow='point';s.view.scene.add(new THREE.Mesh(new THREE.BoxGeometry(),material));
+ s.preview.set('point',true);assert.ok(traversals>0);assert.equal(material.emissiveIntensity,2);
+ s.preview.all(false);const before=traversals;rebuild();assert.equal(traversals,before);
+ s.preview.stop();
 });
 await test('point, spot and area use resolved physical geometry and output',()=>{
  const s=setup();const before=structuredClone(s.plan);let calls=0;

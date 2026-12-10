@@ -149,7 +149,7 @@ for(const kind of ['room','door','window','gable-window','yard','porch','lamp','
   const {event}=aim(s);assertHit(s,event);await placeAll(s,event);
  }finally{s.dispose();}
 });
-for(const proxy of [true,false])for(const obstruction of ['transparent','untagged','preview','markers','glow','wall','hidden wall'])await test(obstruction+' in front of a model '+(proxy?'with proxy':'without proxy'),async()=>{
+for(const proxy of [true,false])for(const obstruction of ['transparent','untagged','preview','markers','glow','wall','hidden wall','roof','gutter','terrain','terrain flag'])await test(obstruction+' in front of a model '+(proxy?'with proxy':'without proxy'),async()=>{
  const s=await setup('room');try{
   const {event,point,normal}=aim(s);
   if(!proxy)s.view.pick=()=>null;
@@ -176,13 +176,21 @@ for(const proxy of [true,false])for(const obstruction of ['transparent','untagge
    s.plan.buildings[0].walls.push({id:'blocker',from:[0,0],to:[12,0],level:'L1',thickness:.5});
    if(obstruction==='hidden wall'){const original=s.view.isPiecePickable;s.view.isPiecePickable=p=>p.id==='blocker'?false:original(p);}
   }
+  if(['roof','gutter','terrain'].includes(obstruction))mesh.userData={kind:obstruction,pieceId:'record-less',buildingId:'house'};
+  if(obstruction==='terrain flag')mesh.userData={terrain:true};
   s.view.scene.add(mesh);
-  if(obstruction==='wall')assert.notEqual(s.library.surfaceAt(event)?.kind,'model-part','a nearer real wall wins even over a model proxy');
+  if(['roof','gutter','terrain','terrain flag'].includes(obstruction)){
+   const hit=s.library.surfaceAt(event);
+   if(proxy)assert.notEqual(hit?.kind,'model-part','a nearer record-less structure wins over a model proxy');
+   else assert.equal(hit,null,'a record-less structure blocks model clicks without a proxy');
+  }
+  else if(obstruction==='wall')assert.notEqual(s.library.surfaceAt(event)?.kind,'model-part','a nearer real wall wins even over a model proxy');
   else assertHit(s,event);
  }finally{s.dispose();}
 });
-for(const normal of [[0,0,1],[1,0,0],[0,0,-1],[.2,.3,.9]])await test('lamp host frame '+normal,async()=>{
+for(const ref of ['absolute','floor'])for(const normal of [[0,0,1],[1,0,0],[0,0,-1],[.2,.3,.9]])await test('lamp host frame '+ref+' '+normal,async()=>{
  const plan=planFor('lamp'),f=plan.light_fixtures['light.host'][0];f.mount_normal=normal;f.rotation_deg=37;f.offset_ft=.7;
+ if(ref==='floor'){Object.assign(plan.buildings[0],{position:[10,20],base:3,rotation:29});Object.assign(f,{ref,building:'house',level:'L2'});}
  const point=[7,8,9],anchor=pointAnchor(plan,{kind:'fixture',id:'host'},point);assert.ok(anchor);
  console.log('FRAME '+JSON.stringify({plan,point,anchor}));
 });
@@ -236,5 +244,5 @@ if __name__ == '__main__':
                     assert 'anchor' not in child and child['at'] == case['point']
                 else:
                     assert child.get('anchor') and all(abs(a-b)<1e-7 for a,b in zip(child['at'],expected)), change
-        print('72 saved shapes accepted by server ops; 4 lamp frames agree with Python and follow move/turn/tilt or detach on scale/delete')
+        print('72 saved shapes accepted by server ops; 8 lamp frames agree with Python and follow move/turn/tilt or detach on scale/delete')
     sys.exit(code if code is not None else 1)

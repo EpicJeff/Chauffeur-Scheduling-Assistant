@@ -36,7 +36,14 @@ const rotate=(h,angle)=>{const a=angle*Math.PI/180,d=h.at.map((v,i)=>v-h.centre[
 operation=await drag('gizmo_turn',h=>rotate(h,50));near(operation.properties.rotation,55);
 const h=handle('gizmo_turn');gizmo.begin(event(h.at),h);gizmo.update(event(rotate(h,50)),{free:false});
 for(const key of ['3','3'])assert.equal(gizmo.key({key}),'typing');assert.equal(gizmo.key({key:'Enter'}),'commit');await gizmo.commit(gizmo.typedValue());near(ops.at(-1).operation.properties.rotation,43);
-tool='scale';operation=await drag('gizmo_scale',h=>h.at.map((v,i)=>h.centre[i]+2*(v-h.centre[i])));near(operation.properties.scale,2);
+tool='scale';
+for(const offset of [[0,0],[5,-4],[-5,4]]){
+ for(const [dx,dy,want] of [[150,0,2],[0,-150,2],[-150,0,.5]]){
+  const h=handle('gizmo_scale'),at=event(h.at),press={...at,clientX:at.clientX+offset[0],clientY:at.clientY+offset[1]};
+  assert.ok(gizmo.begin(press,h));gizmo.update({...press,clientX:press.clientX+dx,clientY:press.clientY+dy});await gizmo.commit();near(ops.at(-1).operation.properties.scale,want);
+ }
+ const h=handle('gizmo_scale'),at=event(h.at),press={...at,clientX:at.clientX+offset[0],clientY:at.clientY+offset[1]},before=ops.length;assert.ok(gizmo.begin(press,h));gizmo.update({...press,clientX:press.clientX+150});gizmo.update(press);await gizmo.commit();assert.equal(ops.length,before);
+}
 operation=await drag('gizmo_scale_x',h=>h.at.map((v,i)=>h.centre[i]+2*(v-h.centre[i])));assert.deepEqual(operation.properties.scale_axes,[2,1,1]);
 operation=await drag('gizmo_scale_y',h=>h.at, false,3);assert.deepEqual(operation.properties.scale_axes,[1,1,3]);
 for(const [value,want] of [[100,20],[-2,.05]]){operation=await drag('gizmo_scale',h=>h.at,false,value);near(operation.properties.scale,want);}

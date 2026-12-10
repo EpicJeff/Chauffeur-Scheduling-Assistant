@@ -133,7 +133,7 @@ export function mountLightPreview(view, { getPlan, getLayout, signal }) {
     for (const id of switches) if (!available.has(id)) switches.delete(id);
     bindMaterials(); sync();
   }
-  function rebuilt() { bindMaterials(); lastCandidates = null; frame(); }
+  function rebuilt() { if (!switches.size) return; bindMaterials(); lastCandidates = null; frame(); }
   const host = view.renderer3?.domElement?.parentElement;
   host?.addEventListener('twinrebuilt', rebuilt);
   host?.addEventListener('twinyardrebuilt', rebuilt);

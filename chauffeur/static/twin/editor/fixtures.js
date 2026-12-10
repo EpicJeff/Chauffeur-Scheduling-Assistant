@@ -15,7 +15,7 @@ import { propertyPath } from './dock.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
 import { libUrl, modelRecord } from '../twin_library.js';
 import { glowHostModel } from '../own_glow.js';
-import { anchorsOf } from '../model_anchors.js';
+import { anchorsOf, lightShape } from '../model_anchors.js';
 import { libraryModelHref } from './library.js';
 import { fixtureModelHit, SOURCE_LAYER } from '../fixture_models.js';
 import { PICK_LAYER, contains } from '../twin_generator.js';
@@ -81,8 +81,15 @@ function defaultMountNormal(fixture, plan) {
   }
   return [0, 0, 1];
 }
+const modelLightSummary = f => {
+  const lights = anchorsOf(f.model_frame, 'light'), counts = new Map();
+  if (!lights.length) return 'lights from its mount';
+  for (const anchor of lights) { const shape = lightShape(anchor); counts.set(shape, (counts.get(shape) || 0) + 1); }
+  const shapes = [...counts].map(([shape, count]) => `${count} ${shape}`).join(', ');
+  return counts.size === 1 ? `${shapes} light${lights.length === 1 ? '' : 's'}` : shapes;
+};
 const fixtureSummary = (f, modelName) => f.shape === 'model'
-  ? `Model · ${modelName || f.model} · ${f.id.slice(-8)}${f.detached ? ' · detached' : ''}`
+  ? `Model · ${modelName || f.model} · ${modelLightSummary(f)} · ${f.id.slice(-8)}${f.detached ? ' · detached' : ''}`
   : `${f.shape[0].toUpperCase() + f.shape.slice(1)} · ${f.id.slice(-8)}${f.detached ? ' · detached' : ''}`;
 const element = (tag, text) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; return node; };
 const entities = device => [...new Set([device.entity_id, ...(device.entities || []).map(e => typeof e === 'string' ? e : e.entity_id),
@@ -141,7 +148,7 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel
     const modelName = () => f.shape === 'model' ? (lookupModel(f.model)?.name || f.model) : '';
     const row = element('details'), summary = element('summary', fixtureSummary(f, modelName()));
     row.dataset.fixtureId = f.id; row.append(summary); root.append(row);
-    if (preview && (['point', 'spot', 'line', 'area'].includes(f.shape) || f.shape === 'model' && anchorsOf(f.model_frame, 'light').length)) {
+    if (preview && ['point', 'spot', 'line', 'area', 'model'].includes(f.shape)) {
       const controls = actions(row);
       const toggle = button(controls, 'Preview light', () => preview.set(f.id, !preview.on(f.id)), false);
       // Look-only controls stay usable on a read-only fixture card too.
@@ -236,7 +243,7 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel
       let infoNode = null;
       if (f.shape === 'model') {
         const lightCount = anchorsOf(f.model_frame, 'light').length;
-        const infoText = () => `${modelName()} · ${lightCount === 1 ? '1 light point' : `${lightCount} light points`}`;
+        const infoText = () => `${modelName()} · ${modelLightSummary(f)}`;
         infoNode = element('p', infoText());
         infoNode.dataset.fixtureModelInfo = '';
         row.append(infoNode);
@@ -258,8 +265,7 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel
         slot.refresh();
         summary.textContent = fixtureSummary(f, modelName());
         if (infoNode) {
-          const lightCount = anchorsOf(f.model_frame, 'light').length;
-          infoNode.textContent = `${modelName()} · ${lightCount === 1 ? '1 light point' : `${lightCount} light points`}`;
+          infoNode.textContent = `${modelName()} · ${modelLightSummary(f)}`;
         }
       });
     }
