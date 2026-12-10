@@ -79,6 +79,14 @@ def validate(field, value, spec):
         valid = isinstance(value, list) and len(value) == len(set(str(v) for v in value)) and all(v in ('viewer', 'editor') for v in value)
     elif t == 'light':
         valid = value is None or isinstance(value, str) and re.fullmatch(r'light\.[a-z0-9_]+', value)
+    elif t == 'lawn_mower':
+        valid = value is None or isinstance(value, str) and re.fullmatch(r'lawn_mower\.[a-z0-9_]+', value)
+    elif t == 'object_ref':
+        valid = value is None or isinstance(value, str) and bool(value.strip())
+    elif t == 'gps_anchor':
+        valid = value is None or (isinstance(value, dict) and set(value) == {'lat', 'lon'}
+            and number(value['lat']) and -90 <= value['lat'] <= 90
+            and number(value['lon']) and -180 <= value['lon'] <= 180)
     elif t == 'ha_entity':
         if value == '':
             value = None
@@ -111,7 +119,7 @@ def validate(field, value, spec):
     return deepcopy(value)
 
 
-def update(piece, changes, collection=None, *, opening=False, new_copy=False):
+def update(piece, changes, collection=None, *, opening=False, new_copy=False, site=None):
     if not isinstance(changes, dict) or not changes:
         raise ValueError('Choose object properties to change.')
     candidate = deepcopy(piece)
@@ -125,12 +133,17 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False):
             continue
         if field not in schema:
             raise ValueError(f'Unknown property: {field}.')
-        if spec_kind := schema[field].get('kind'):
+        if opening and (spec_kind := schema[field].get('kind')):
             if candidate.get('kind') != spec_kind:
                 raise ValueError(f"{schema[field]['label']} belongs to a garage door.")
         if field in ('pitch', 'roll') and candidate.get('host') and value != 0:
             raise ValueError('Pitch and roll belong to free objects.')
         candidate[field] = validate(field, value, schema[field])
+        if schema[field]['type'] == 'object_ref' and value is not None:
+            if not any(p.get('id') == value and kind(p, name) == schema[field]['kind']
+                       and p.get('state') != 'ghost'
+                       for name in ('planting', 'furniture') for p in (site or {}).get(name, [])):
+                raise ValueError('Choose a mower dock on this site.')
         if field in ('mirror_x', 'mirror_y') and not value:
             candidate.pop(field, None)
         if field == 'rotation':
@@ -149,6 +162,44 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False):
             allow_archived=new_copy)
     piece.clear()
     piece.update(candidate)
+
+
+def placed_objects(plan):
+    """The same object owners as the library and editor, including hosted items."""
+    def rows(owner, name):
+        value = owner.get(name)
+        return [p for p in value if isinstance(p, dict)] if isinstance(value, list) else []
+
+    for building in rows(plan or {}, 'buildings'):
+        for name in ('items', 'anchors'):
+            yield from (p for p in rows(building, name) if not p.get('device'))
+    site = (plan or {}).get('site')
+    for name in ('planting', 'furniture'):
+        yield from rows(site if isinstance(site, dict) else {}, name)
+
+
+def clear_deleted_docks(before, after):
+    removed = {p.get('id') for p in placed_objects(before) if kind(p) == 'mower_dock'} - {
+        p.get('id') for p in placed_objects(after) if kind(p) == 'mower_dock'}
+    for piece in placed_objects(after):
+        if kind(piece) == 'mower' and piece.get('dock') in removed:
+            piece['dock'] = None
+
+
+def validate_plan_mowers(plan):
+    """Whole-plan saves obey the mower field rules too, before normalization."""
+    site = (plan or {}).get('site') or {}
+    for piece in placed_objects(plan):
+        if kind(piece) != 'mower':
+            continue
+        for field, spec in SCHEMA['kinds']['mower'].items():
+            if field in piece:
+                value = validate(field, piece[field], spec)
+                if spec['type'] == 'object_ref' and value is not None:
+                    if not any(p.get('id') == value and kind(p, name) == spec['kind']
+                               and p.get('state') != 'ghost'
+                               for name in ('planting', 'furniture') for p in site.get(name, [])):
+                        raise ValueError('Choose a mower dock on this site.')
 
 
 def model_materials(piece, *, opening=False, previous=None, model_changed=False, allow_archived=False):

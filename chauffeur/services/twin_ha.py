@@ -140,6 +140,50 @@ def safe_catalogue():
         return result
 
 
+def mower_sources(model, catalogue, *, states=None):
+    """Authored mower links plus position/battery/progress on the same HA device.
+
+    Keep the authored entity when HA is absent so an offline view can still
+    describe its link; unresolved companions are always null. No HA writes.
+    """
+    from services import twin_objects
+    mowers = [p for p in twin_objects.placed_objects(model)
+              if twin_objects.kind(p) == 'mower' and p.get('state') != 'ghost']
+    out = {p['id']: dict(mower=p.get('mower_entity'), position=None, battery=None, progress=None)
+           for p in mowers}
+    if not mowers or not catalogue or not catalogue.get('available'):
+        return out
+    if states is None:
+        try:
+            states = {s['entity_id']: s for s in ha_api.get_states() or []}
+        except Exception:
+            states = {}
+    devices = catalogue.get('devices') or []
+    for sources in out.values():
+        eid = sources['mower']
+        device = next((d for d in devices if eid and
+                       (eid == d.get('entity_id') or eid in (d.get('entities') or []))), None)
+        if device is None:
+            continue
+        entities = device.get('entities') or [device.get('entity_id')]
+        # Stable registry order, with device_tracker fixes preferred over sensors.
+        for entity in sorted((e for e in entities if e), key=lambda e: not e.startswith('device_tracker.')):
+            attrs = (states.get(entity) or {}).get('attributes') or {}
+            numeric = lambda v: type(v) in (int, float) and math.isfinite(v)
+            lat, lon = attrs.get('latitude'), attrs.get('longitude')
+            if (sources['position'] is None and numeric(lat) and numeric(lon)
+                    and -90 <= lat <= 90 and -180 <= lon <= 180):
+                sources['position'] = entity
+            if not entity.startswith('sensor.'):
+                continue
+            if sources['battery'] is None and attrs.get('device_class') == 'battery':
+                sources['battery'] = entity
+            name = entity + ' ' + str(attrs.get('friendly_name') or (states.get(entity) or {}).get('name') or '')
+            if sources['progress'] is None and 'progress' in name.casefold() and attrs.get('unit_of_measurement') == '%':
+                sources['progress'] = entity
+    return out
+
+
 def _rooms(model):
     for building in model.get('buildings', []):
         for room in building.get('rooms', []):

@@ -69,6 +69,7 @@ export const layoutKey = (layout, plan = {}) => JSON.stringify([
   (layout?.markers || []).map(m => [m.device_id, m.name, m.kind, m.entity_id, m.entities, m.building, m.level, m.room, m.yard, m.at, m.fire_pit, m.facing_deg, m.orientation, m.outdoor, m.location_valid, m.placed, m.offered, m.accessories, m.camera_view]),
   layout?.camera_views,
   layout?.climate_zones,
+  layout?.mower_sources,
   (layout?.devices || []).map(d => [d.device_id, d.host]),
   (layout?.rooms || []).map(r => [r.building, r.room, r.level, r.yard, r.state, r.area_id, r.name, r.lights, r.polygon_world]),
   (layout?.devices || []).map(d => [d.device_id, d.name, d.kind, d.entity_id, d.entities, d.area_id, d.building, d.room, d.yard, d.offered, d.accessories]),
@@ -676,6 +677,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   // Older saved rows omit Drive's fuel/range bindings. Accept those pushes
   // even when the entity had no reading in the initial state response.
   const energyEntities = () => [...mappedEntities(view.energySources?.mapping), ...mappedEntities({cars:view.energySources?.cars})];
+  const mowerEntities = () => Object.values(layout.mower_sources || {}).flatMap(sources => Object.values(sources)).filter(Boolean);
   const waterEntities = () => waterDrives(view.plan).flatMap(({drive}) => [drive.entity, drive.sensor]).filter(Boolean);
   let waterStreamKey = JSON.stringify([...new Set(waterEntities())].sort());
   const syncWaterStream = () => {
@@ -686,7 +688,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   };
   function subscribeStates() {
     if (!subscribed || stopped || stream || typeof EventSource !== 'function') return;
-    const entities = new Set([...Object.keys(states), ...(live.glanceEntities || []), ...energyEntities(), ...waterEntities(), ...rows.map(row => row.entity_id), ...devices.flatMap(row => row.entities || [row.entity_id]),
+    const entities = new Set([...Object.keys(states), ...(live.glanceEntities || []), ...energyEntities(), ...mowerEntities(), ...waterEntities(), ...rows.map(row => row.entity_id), ...devices.flatMap(row => row.entities || [row.entity_id]),
       ...Object.keys(layout.light_fixtures || {}), ...(layout.rooms || []).flatMap(room => room.lights || [])].filter(Boolean));
     if (!entities.size) return;
     try {

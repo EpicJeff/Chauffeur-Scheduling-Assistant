@@ -7989,6 +7989,7 @@ def house_live(request: Request):
     states = {row['entity_id']: row for row in ha_api.get_states()} if catalogue['available'] else {}
     # Each device as the house shows it: with its controls, or as separate entities; hidden
     # devices and entities are left out (Home Assistant is untouched).
+    mower_sources = twin_ha.mower_sources(model, catalogue, states=states)
     from services import twin_display
     catalogue = twin_display.catalogue(model, catalogue, states)
     buildings = {b['id']: b for b in model['buildings']}
@@ -8124,6 +8125,7 @@ def house_live(request: Request):
     # A parent may hide things from the house view right from a panel (the edit is parent-only).
     return {**twin_fixtures.live_layout(model), **twin_effect_fixtures.live_layout(model),
             'available': catalogue['available'], 'rooms': rooms, 'markers': markers, 'devices': devices,
+            'mower_sources': mower_sources,
             'can_edit_house': getattr(who, 'role', None) == 'parent'}
 
 
@@ -13228,6 +13230,8 @@ def _house_stream_entities(area: str | None = None) -> set:
     if area is None:
         from services import ha_api, twin_energy, twin_glance, twin_weather_state
         ids.update(twin_energy.entities())
+        ids.update(eid for sources in twin_ha.mower_sources(model, catalogue).values()
+                   for eid in sources.values() if eid)
         ids.update(twin_glance.entities())
         weather_settings = storage.get_settings() or {}
         ids.update(weather_settings[key] for key in twin_weather_state.SENSOR_SETTINGS.values() if weather_settings.get(key))

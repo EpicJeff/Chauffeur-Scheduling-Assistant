@@ -3,7 +3,7 @@ import { canTransform, groupRecord } from './group_transform.js';
 import { siteShapeLabels } from '../objects.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
 import { selectionFields } from './selection_fields.js';
-import { drawOpeningModelSlot } from './object_shelf.js';
+import { drawOpeningModelSlot, linkEntityPicker } from './object_shelf.js';
 import { objectOperation } from '../objects.js';
 import { pieceMaterialSlots, sharedMaterialRows, materialsInSelection, replacementOperations, selectUsingMaterial } from './selection_materials.js';
 import { createContextMenu } from './context_menu.js';
@@ -150,6 +150,7 @@ export function drawSelectionCard(host, options) {
   function refreshField(state, field) {
     state.field = field;
     const { input } = state;
+    if (field.type === 'readonly') { input.textContent = field.display; return; }
     if (field.type === 'action') { input.disabled = !canEdit(); return; }
     if (!state.queued && document.activeElement !== input && (state.baseline === undefined || raw(input) === state.baseline)) {
       if (field.type === 'select') {
@@ -180,6 +181,12 @@ export function drawSelectionCard(host, options) {
         sum.textContent = field.group; details.append(sum); fieldHost.append(details); groupHosts.set(field.group, details);
       }
       targetHost = groupHosts.get(field.group);
+    }
+    if (field.type === 'readonly') {
+      const label = document.createElement('label'); label.textContent = field.label;
+      const input = document.createElement('output'); input.setAttribute('aria-label', field.label);
+      const state = {input, field}; refreshField(state, field); fieldStates.set(field.key, state);
+      label.append(input); targetHost.append(label); continue;
     }
     if (field.type === 'action') {
       const input = document.createElement('button'); input.type = 'button'; input.textContent = field.label;
@@ -228,6 +235,7 @@ export function drawSelectionCard(host, options) {
     input.addEventListener('change', save);
     input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); save(); } });
     label.append(input); targetHost.append(label);
+    if (field.entityDomains) linkEntityPicker(input, field.entityDomains);
     field.setup?.(input);
     if (field.hint) { const hint = document.createElement('p'); hint.textContent = field.hint; targetHost.append(hint); }
   }

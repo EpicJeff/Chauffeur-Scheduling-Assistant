@@ -1,6 +1,6 @@
 import { gableEndValue } from '../porch_beams.js';
 import { findPiece } from './piece_operations.js';
-import { schema, propertyFields, objectOperation, hasHostedTilt, siteShapeKinds, sitePieces, sitePoints } from '../objects.js';
+import { schema, propertyFields, objectOperation, hasHostedTilt, objectReferenceChoices, siteShapeKinds, sitePieces, sitePoints } from '../objects.js';
 import { shapeCentre, shapeSize, transformShape, shapeOperation } from './site_shapes.js';
 import { pathHasWidths } from '../path_shapes.js';
 import { paverSettings, PAVER_DEFAULTS } from '../paver_layout.js';
@@ -171,14 +171,22 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
       const s = schema();
       const specs = kind === 'opening' ? s.opening : { object_kind: { type: 'choice', choices: Object.keys(s.kinds), default: kind === 'planting' ? 'plant' : 'furniture' }, ...propertyFields(piece, kind) };
       for (const [field, spec] of Object.entries(specs)) {
-        if (spec.type === 'object' || spec.free && piece.host || spec.kind && spec.kind !== piece.kind || field === 'model' || kind === 'item' && ['scale', 'rotation'].includes(field)) continue;
+        if (spec.type === 'object' || spec.free && piece.host || spec.type !== 'object_ref' && spec.kind && spec.kind !== piece.kind || field === 'model' || kind === 'item' && ['scale', 'rotation'].includes(field)) continue;
+        if (spec.readonly) {
+          add(field, spec.label || title(field), piece[field] ?? spec.default, () => [],
+            {type:'readonly', format: value => value ? 'Pinned' : 'Not pinned'});
+          continue;
+        }
         const parse = spec.type === 'boolean' ? v => !!v : ['number', 'angle'].includes(spec.type) ? numeric
           : spec.type === 'axes' ? input => String(input).split(',').map(numeric)
             : spec.type === 'visibility' ? input => String(input).split(',').map(value => value.trim()).filter(Boolean)
-              : ['color', 'light'].includes(spec.type) ? input => String(input) || null : String;
+              : ['color', 'light', 'lawn_mower', 'object_ref'].includes(spec.type) ? input => String(input) || null : String;
         add(field, spec.label || objectLabels[field] || title(field), piece[field] ?? spec.default,
-          next => objectOperation(record, { [field]: next }), { type: spec.type === 'choice' ? 'select' : spec.type === 'boolean' ? 'checkbox' : ['number', 'angle'].includes(spec.type) ? 'number' : 'text',
-            choices: spec.choices?.map(value => [value, spec.labels?.[value] || value]), parse });
+          next => objectOperation(record, { [field]: next }), { type: ['choice', 'object_ref'].includes(spec.type) ? 'select' : spec.type === 'boolean' ? 'checkbox' : ['number', 'angle'].includes(spec.type) ? 'number' : 'text',
+            choices: spec.type === 'object_ref' ? objectReferenceChoices(plan, spec.kind) : spec.choices?.map(value => [value, spec.labels?.[value] || value]),
+            entityDomains: spec.type === 'lawn_mower' ? ['lawn_mower'] : undefined,
+            placeholder: spec.type === 'lawn_mower' ? 'lawn_mower.robot' : undefined,
+            group: spec.advanced ? 'Advanced' : undefined, parse });
       }
       if (kind !== 'opening') {
         const coordinates = piece.host ? Object.keys(piece.host).filter(key => typeof piece.host[key] === 'number') : piece.at ? ['x', 'y'] : [];

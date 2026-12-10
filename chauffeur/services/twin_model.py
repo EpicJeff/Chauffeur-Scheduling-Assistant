@@ -630,6 +630,7 @@ def normalize(model: dict, *, persist_t_splits=True, preserve_room_polygons=Fals
         raise ValueError('Twin plan units must be ft.')
     from services import twin_objects
     twin_objects.validate_plan_model_materials(model)
+    twin_objects.validate_plan_mowers(model)
     # A building-local edit cannot repair/re-derive a different stored building.
     # Keep its complete record (including cached reader polygons and key order).
     records = model.get('buildings')
