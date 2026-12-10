@@ -20,6 +20,7 @@ Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-lamp-models --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-garage-link --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-flat-ceiling --timeout 240 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-line-corner --timeout 240 --out "<dir>"
 
 All service imports live in the isolated worker. The supervisor owns its data
 directory and process tree, including a browser that fails during launch.
@@ -57,6 +58,7 @@ OPT_IN_SHOTS = (
 OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board')
 OPT_IN_SHOTS += ('argyle-home-mission-ask', 'argyle-home-board-ready')
 OPT_IN_SHOTS += ('argyle-home-week',)
+OPT_IN_SHOTS += ('twin-line-corner',)
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
@@ -69,6 +71,7 @@ VIEW_MODE_STILLS = (
       for frame in ('overview', 'floor', 'closeup')
       for mode in ('lit', 'unlit', 'wireframe', 'litwire', 'clay', 'game')),
 )
+LINE_CORNER_STILLS = ('twin-line-corner', 'twin-line-corner-close')
 GIZMO_STILLS = (
     'twin-gizmo-overview',
     'twin-gizmo-building-move',
@@ -131,6 +134,8 @@ SURFACE_LABELS['argyle-phone-action'] = 'Directions from Argyle'
 SURFACE_LABELS['argyle-home-mission-ask'] = 'Plan approval waiting in Argyle home'
 SURFACE_LABELS['argyle-home-board-ready'] = 'Finished board greeting in Argyle home'
 SURFACE_LABELS.update({name: name.removeprefix('argyle-rich-') + ' rich card' for name in RICH_PART_SHOTS})
+SURFACE_LABELS['twin-line-corner'] = 'L-shaped patio strip light at night'
+SURFACE_LABELS['twin-line-corner-close'] = 'patio strip light corner close-up'
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -165,6 +170,11 @@ ROOM_FOCUS_CAMERA = dict(position=[-6.5, 11.2, 13.0], target=[7.2, 1.0, -2.5])
 POST_CARD_CAMERA = dict(position=[-0.6, 2.4, 5.2], target=[2.15, 1.15, 2.286])
 # Garden-side framing of the front porch and its stair at (14, -8) plan feet.
 PORCH_STAIRS_CAMERA = dict(position=[1.2, 3.8, 7.5], target=[4.2672, 0.15, 2.4384])
+# Night views of the L-shaped patio strip (tools/demo_seed.py DEMO_LINE_PATH):
+# the whole L from just outside the patio's open west side, then its corner at
+# (20, -6.5) ft looking up from under the patio.
+LINE_CORNER_CAMERA = dict(position=[1.07, 1.07, 0.30], target=[4.57, 1.83, 1.22])
+LINE_CORNER_CLOSE_CAMERA = dict(position=[5.18, 1.52, 1.07], target=[6.10, 2.44, 1.98])
 # Close-up camera poses for the 3D gizmo opt-in stills (scene metres, L1 cutaway and front yard).
 GIZMO_LAMP_CAMERA = dict(position=[5.4, 2.35, -4.1], target=[3.9624, 1.7069, -6.6294])
 GIZMO_AREA_CAMERA = dict(position=[7.4, 4.2, -1.3], target=[5.4864, 2.9870, -3.6576])
@@ -232,6 +242,11 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && (view.bake?.fresh?.() || []).includes('light.demo_floor_lamp')
       && (view.bake?.models?.stats?.()?.bricks || 0) >= 3
       && view.state?.time === 'night' && view.levels?.snapshot?.()?.level === 'floor';
+  }
+  if (shot === 'twin-line-corner' || shot === 'twin-line-corner-close') {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final) ready = ready && (view.bake?.fresh?.() || []).includes('light.demo_floor_lamp')
+      && view.state?.time === 'night';
   }
   if (shot === 'twin-lamp-models') {
     ready = path.endsWith('/house/twin') && twin;
@@ -859,7 +874,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -876,6 +891,7 @@ def _still_names(shots):
             ORTHO_VIEW_STILLS if shot == 'twin-ortho-views' else
             VIEW_MODE_STILLS if shot == 'twin-view-modes' else
             GIZMO_STILLS if shot == 'twin-gizmo' else
+            LINE_CORNER_STILLS if shot == 'twin-line-corner' else
             ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else
             ('study-standards', 'study-standards-unit') if shot == 'study-standards' else (shot,))]
 
@@ -2444,6 +2460,65 @@ def _capture_pages(served, data, token, out, shots):
             finally:
                 if fake and prev_moonbeam is not None and 'light.demo_moonbeam' in fake.states:
                     fake.states['light.demo_moonbeam']['state'] = prev_moonbeam
+        if 'twin-line-corner' in shots:
+            from tools.demo_seed import DEMO_LAMP_ENTITY
+            browser = desktop.context.browser
+            fake = data.get('_fake')
+            prev_states = {eid: fake.states[eid]['state'] for eid in ('light.demo_moonbeam', DEMO_LAMP_ENTITY)
+                           if fake and eid in fake.states}
+            # The strip's entity on, the unplaced lantern off: only the strip lights the patio.
+            for eid, state in (('light.demo_moonbeam', 'off'), (DEMO_LAMP_ENTITY, 'on')):
+                if eid in prev_states:
+                    fake.states[eid]['state'] = state
+            try:
+                with browser.new_context(viewport=dict(width=1600, height=900),
+                        device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
+                        service_workers='block') as bake_context:
+                    editor = bake_context.new_page()
+                    setup_page(editor)
+                    editor_timeout = max(READY_TIMEOUT, 30000)
+                    with _shot_stage('twin-line-corner', 'editor for lighting bake', timeout=editor_timeout):
+                        H.open_editor(editor, served, timeout=editor_timeout)
+                        editor.wait_for_function(
+                            "() => !!(window.__twin?.bake && /^Lighting /.test(document.querySelector('#twin-bake-controls output')?.textContent || ''))",
+                            timeout=editor_timeout)
+                    with _shot_stage('twin-line-corner', 'lighting bake', timeout=BAKE_TIMEOUT):
+                        editor.get_by_role('button', name='Bake lighting', exact=True).click(timeout=READY_TIMEOUT)
+                        editor.wait_for_function(
+                            """(lamp) => {
+                              const b = window.__twin?.bake;
+                              if (!b) return false;
+                              const st = b.state();
+                              return !!st?.key && !st.baking && (b.fresh() || []).includes(lamp);
+                            }""",
+                            arg=DEMO_LAMP_ENTITY, timeout=BAKE_TIMEOUT)
+                with browser.new_context(viewport=dict(width=1600, height=900),
+                        device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
+                        service_workers='block') as viewer_context:
+                    viewer = viewer_context.new_page()
+                    setup_page(viewer, 'family')
+                    goto_surface(viewer, 'twin-line-corner', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+                    for name, pose in (('twin-line-corner', LINE_CORNER_CAMERA),
+                                       ('twin-line-corner-close', LINE_CORNER_CLOSE_CAMERA)):
+                        with _shot_stage(name, 'night patio strip', timeout=BAKE_TIMEOUT):
+                            viewer.evaluate("""(pose) => {
+                              const v = window.__twin;
+                              v.setTime('night');
+                              v.setNightBrightness(0, { persist: false });
+                              v.controls.minPolarAngle = 0;
+                              v.controls.maxPolarAngle = Math.PI;
+                              v.controls.minDistance = 0.2;
+                              v.controls.maxDistance = 1e6;
+                              v.setCameraState(pose);
+                              v.render();
+                            }""", pose)
+                            viewer.wait_for_function(
+                                "(lamp) => (window.__twin?.bake?.fresh?.() || []).includes(lamp)",
+                                arg=DEMO_LAMP_ENTITY, timeout=BAKE_TIMEOUT)
+                        save(viewer, name, True)
+            finally:
+                for eid, state in prev_states.items():
+                    fake.states[eid]['state'] = state
 
 
 @contextmanager
@@ -2523,6 +2598,9 @@ def _run_worker(out, shots, now, guard):
         if 'path_widths' in shots:
             from tools.demo_seed import seed_path_widths
             seed_path_widths()
+        if 'twin-line-corner' in shots:
+            from tools.demo_seed import seed_line_corner
+            seed_line_corner()
         if 'twin-water-drive' in shots:
             from tools.demo_seed import seed_water_drive
             seed_water_drive(fake)
