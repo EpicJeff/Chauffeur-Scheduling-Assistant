@@ -25,8 +25,8 @@ const ground=new T.Mesh(new T.PlaneGeometry(22,20).rotateX(-Math.PI/2),new T.Mes
 const model=builtInModel('mower');model.userData.pieceId='robot';
 scene.add(model);
 const dockNode=builtInModel('mower_dock');dockNode.position.set(-6*.3048,0,-2*.3048);scene.add(dockNode);
-const mower={id:'robot',name:'Yard mower',object_kind:'mower',at:[0,0],mower_entity:'lawn_mower.yard',dock:'dock',gps_anchor:{lat:40,lon:-75}};
-const dock={id:'dock',object_kind:'mower_dock',at:[-6,2],rotation:0};
+const mower={id:'robot',name:'Yard mower',object_kind:'mower',asset:'builtin-mower',at:[0,0],mower_entity:'lawn_mower.yard',dock:'dock',gps_anchor:{lat:40,lon:-75}};
+const dock={id:'dock',object_kind:'mower_dock',asset:'builtin-mower-dock',at:[-6,2],rotation:0};
 const states={'lawn_mower.yard':{state:'mowing',attributes:{supported_features:7}},'sensor.battery':{state:'78'},'sensor.progress':{state:'31'},
  'device_tracker.yard':{state:'not_home',last_updated:new Date().toISOString(),attributes:{latitude:40+14/3.28084/110540,longitude:-75+8/3.28084/(111320*Math.cos(40*Math.PI/180))}}};
 const layout={available:true,can_edit_house:true,devices:[{entity_id:'lawn_mower.yard',offered:true}],mower_sources:{robot:{mower:'lawn_mower.yard',position:'device_tracker.yard',battery:'sensor.battery',progress:'sensor.progress'}}};
@@ -42,7 +42,7 @@ states['device_tracker.yard'].attributes.latitude+=2/3.28084/110540;
 states['device_tracker.yard'].attributes.longitude+=2/3.28084/(111320*Math.cos(40*Math.PI/180));
 states['device_tracker.yard'].last_updated=new Date(clock).toISOString();layer.update();clock+=2000;layer.draw();
 renderer.setAnimationLoop(()=>{layer.draw();renderer.render(scene,camera);});
-window.fixture={layer,states,listeners,calls,ops,view,model};window.ready=true;
+window.fixture={layer,states,listeners,calls,ops,view,model,tick:ms=>{clock+=ms;}};window.ready=true;
 </script></body></html>"""
 
 
@@ -91,7 +91,8 @@ def run():
                     box = button.bounding_box()
                     assert box and box['x'] >= 0 and box['y'] >= 0 and box['x'] + box['width'] <= 1920 and box['y'] + box['height'] <= 1080
                 page.screenshot(path=str(output / 'mower-sheet-wall.png'))
-                page.evaluate("fixture.states['device_tracker.yard'].last_updated=new Date(Date.now()-130000).toISOString(); fixture.layer.update()")
+                # Stale is local receive time, not HA's stamp: two minutes pass with no new fix while mowing.
+                page.evaluate("fixture.tick(130000); fixture.layer.update()")
                 assert 'Position stale' in sheet.inner_text()
                 page.screenshot(path=str(output / 'mower-stale-wall.png'))
                 page.evaluate("fixture.states['lawn_mower.yard'].state='docked'; fixture.layer.update()")

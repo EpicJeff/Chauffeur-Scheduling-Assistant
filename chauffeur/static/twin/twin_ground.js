@@ -57,7 +57,7 @@ export function groundAt(plan, x, y) {
     for (let i = 0; i < pad.polygon.length; i++) {
       const a = pad.polygon[i], b = pad.polygon[(i + 1) % pad.polygon.length];
       if (pad.edges?.[i]?.edge !== 'sharp') d = Math.min(d, edgeDistanceXY(x, y, a, b));
-      area += a[0] * b[1] - a[1] * b[0];
+      area = area + a[0] * b[1] - a[1] * b[0];
     }
     if (d >= blend) continue;
     let weight = smoothGround(1 - d / blend);

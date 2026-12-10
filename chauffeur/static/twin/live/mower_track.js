@@ -22,7 +22,7 @@ export function bearingFix(observed, actual, dockAt) {
 
 export function createTrack({minStepFt = 0.5, staleMs = 120000, maxGlideMs = 10000} = {}) {
   let ready = false, newestT = 0, fromX = 0, fromY = 0, x = 0, y = 0, start = 0, duration = 0;
-  let headingFrom = 0, headingTo = 0, turnAt = 0;
+  let headingFrom = 0, headingTo = 0, turnAt = 0, received = 0;
   // A borrowed result: reading a moving track never allocates a pose per frame.
   const result = {x: 0, y: 0, heading: 0, moving: false, stale: true};
   function pose(now) {
@@ -30,23 +30,26 @@ export function createTrack({minStepFt = 0.5, staleMs = 120000, maxGlideMs = 100
     const h = Math.max(0, Math.min(1, (now - turnAt) / 400));
     result.x = fromX + (x - fromX) * f; result.y = fromY + (y - fromY) * f;
     result.heading = normal(headingFrom + short(headingTo - headingFrom) * h);
-    result.stale = !ready || now - newestT > staleMs;
+    result.stale = !ready || now - received > staleMs;
     result.moving = ready && !result.stale && (f < 1 || h < 1 && headingFrom !== headingTo);
     return result;
   }
-  return {pose, push(fix) {
+  return {pose, push(fix, receivedAt = fix.t) {
     if (![fix.x, fix.y, fix.t].every(Number.isFinite) || ready && fix.t < newestT) return;
     if (!ready) {
-      ready = true; fromX = x = fix.x; fromY = y = fix.y; newestT = start = fix.t; return;
+      // Only the initial snapshot carries its pre-open age. Subsequent fixes
+      // use receipt time, so panel/server clock skew cannot stop the glide.
+      received = receivedAt - Math.max(0, receivedAt - fix.t);
+      ready = true; fromX = x = fix.x; fromY = y = fix.y; newestT = fix.t; start = receivedAt; return;
     }
-    const gap = fix.t - newestT; newestT = fix.t;
+    const gap = fix.t - newestT; newestT = fix.t; received = receivedAt;
     if (fix.x === x && fix.y === y) return; // Freshness only; preserve the in-flight segment.
     const dx = fix.x - x, dy = fix.y - y;
-    const previousHeading = pose(fix.t).heading;
+    const previousHeading = pose(receivedAt).heading;
     fromX = x; fromY = y; x = fix.x; y = fix.y;
-    start = fix.t; duration = Math.min(maxGlideMs, Math.max(0, gap));
+    start = receivedAt; duration = Math.min(maxGlideMs, Math.max(0, gap));
     if (Math.hypot(dx, dy) > minStepFt) {
-      headingFrom = previousHeading; headingTo = normal(Math.atan2(-dx, dy) / RAD); turnAt = fix.t;
+      headingFrom = previousHeading; headingTo = normal(Math.atan2(-dx, dy) / RAD); turnAt = receivedAt;
     }
   }};
 }

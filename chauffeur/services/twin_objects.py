@@ -126,7 +126,7 @@ def validate(field, value, spec):
     return deepcopy(value)
 
 
-def update(piece, changes, collection=None, *, opening=False, new_copy=False, site=None):
+def update(piece, changes, collection=None, *, opening=False, new_copy=False, site=None, plan=None):
     if not isinstance(changes, dict) or not changes:
         raise ValueError('Choose object properties to change.')
     candidate = deepcopy(piece)
@@ -154,9 +154,9 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
             raise ValueError('Pitch and roll belong to free objects.')
         candidate[field] = validate(field, value, schema[field])
         if schema[field]['type'] == 'object_ref' and value is not None:
-            if not any(p.get('id') == value and kind(p, name) == schema[field]['kind']
+            if not any(p.get('id') == value and kind(p) == schema[field]['kind']
                        and p.get('state') != 'ghost'
-                       for name in ('planting', 'furniture') for p in (site or {}).get(name, [])):
+                       for p in placed_objects(plan if plan is not None else {'site': site or {}})):
                 raise ValueError('Choose a mower dock on this site.')
         if field in ('mirror_x', 'mirror_y') and not value:
             candidate.pop(field, None)
@@ -203,7 +203,6 @@ def clear_deleted_docks(before, after):
 
 def validate_plan_mowers(plan):
     """Whole-plan saves obey the mower field rules too, before normalization."""
-    site = (plan or {}).get('site') or {}
     for piece in placed_objects(plan):
         validate_builtin(piece)
         if kind(piece) != 'mower':
@@ -212,9 +211,9 @@ def validate_plan_mowers(plan):
             if field in piece:
                 value = validate(field, piece[field], spec)
                 if spec['type'] == 'object_ref' and value is not None:
-                    if not any(p.get('id') == value and kind(p, name) == spec['kind']
+                    if not any(p.get('id') == value and kind(p) == spec['kind']
                                and p.get('state') != 'ghost'
-                               for name in ('planting', 'furniture') for p in site.get(name, [])):
+                               for p in placed_objects(plan)):
                         raise ValueError('Choose a mower dock on this site.')
 
 

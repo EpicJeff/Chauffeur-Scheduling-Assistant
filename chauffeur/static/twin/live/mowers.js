@@ -5,6 +5,8 @@ import { sendOp } from '../editor/api.js';
 import './kinds.js';
 import { lawnMowerControls } from './controls/lawn_mower.js';
 import { gpsToPlan, createTrack, bearingFix } from './mower_track.js';
+import { mowerRecord, dockPark } from './mower_models.js';
+import { cachedModelRecord } from '../twin_library.js';
 
 const FT = .3048, RAD = Math.PI / 180;
 const numeric = value => value != null && String(value).trim() !== '' && Number.isFinite(Number(value));
@@ -24,7 +26,8 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
   const cameraMatrix = new THREE.Matrix4(), projection = new THREE.Matrix4();
   const bounds = {left: 0, top: 0, width: 1, height: 1};
   const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
-  let labels = null, sheet = null, panel = null, selected = null, fixing = null, dirty = true;
+  let labels = null, sheet = null, panel = null, selected = null, fixing = null, nodesDirty = true, statesDirty = true;
+  let objects = new Map(), lastStale = false;
   let stopped = false, current = null, layout = null, lastPlan = null, unsubscribe = null, down = null, cardKey = '', busy = false;
   function surfaces() {
     if (labels) return;
@@ -37,8 +40,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     if (row.node) {row.node.position.copy(row.authored); row.node.rotation.y = row.authoredYaw; row.node.updateMatrix();}
   }
   function nodeFor(row) {
-    // Rebuilt nodes and late LOD arrivals are discovered on a rebuild or state
-    // push, never by a scene walk on every animation frame.
+    // Called only for rebuilds, authored edits or a detached node.
     let node = null;
     view.scene.traverse(o => {
       if (o.userData.pieceId === row.object.id && (!row.building || !o.userData.buildingId || o.userData.buildingId === row.building)
@@ -54,11 +56,28 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     row.inverse = node.parent.matrixWorld.clone().invert();
     node.parent.getWorldQuaternion(quaternion);
     row.parentYaw = new THREE.Euler().setFromQuaternion(quaternion, 'YXZ').y;
+    row.authoredWorldY = row.authored.clone().applyMatrix4(row.parentMatrix).y;
+  }
+  function parkFor(dock) {
+    if (!dock) return null;
+    const o = dock.object, park = dockPark(mowerRecord(o.asset) || cachedModelRecord(o.asset));
+    const scale = o.scale ?? 1, axes = o.scale_axes || [1, 1, 1];
+    const x = park.at[0] * scale * axes[0] * (o.mirror_x ? -1 : 1) / FT;
+    const y = -park.at[2] * scale * axes[2] * (o.mirror_y ? -1 : 1) / FT;
+    const a = dock.yaw * RAD;
+    return {at: [dock.at[0] + x * Math.cos(a) - y * Math.sin(a),
+      dock.at[1] + x * Math.sin(a) + y * Math.cos(a)],
+      lift: park.at[1] * scale * axes[1], yaw: dock.yaw + park.turn_deg};
   }
   function place(row, x, y, heading, dock = false) {
     row.x = x; row.y = y; row.heading = heading;
     if (!row.node) return;
-    point.set(x * FT, (groundAt(view.plan, x, y) + (dock ? row.dock?.object.elevation || 0 : row.object.elevation || 0)) * FT, -y * FT);
+    const ground = groundAt(view.plan, x, y);
+    // A hosted node already includes its floor/slab and authored elevation.
+    const base = dock && row.dock?.building && row.dock.authoredWorldY != null ? row.dock.authoredWorldY
+      : row.building ? row.authoredWorldY
+      : (ground + (dock ? row.dock?.object.elevation || 0 : row.object.elevation || 0)) * FT;
+    point.set(x * FT, base + (dock ? row.park.lift : 0), -y * FT);
     row.node.position.copy(point.applyMatrix4(row.inverse));
     row.node.rotation.y = heading * RAD - row.parentYaw;
     row.node.updateMatrix(); row.node.updateWorldMatrix(false, true);
@@ -74,7 +93,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
       if (stopped) return;
       if (result?.plan) await view.rebuild(result.plan);
       document.dispatchEvent(new CustomEvent('chf-house-layout-changed'));
-      dirty = true;
+      nodesDirty = statesDirty = true;
     } catch (error) { if (!stopped) window.showGlobalAlert?.(error.message || 'Could not save the mower position. Try again.'); }
     finally {busy = false; cardKey = ''; if (!stopped) {draw(); view.render();}}
   }
@@ -114,13 +133,17 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     button('Close', close);
   }
   function update() {
-    const states = current?.peek?.() || {}, objects = new Map();
-    for (const list of ['furniture', 'planting']) for (const object of view.plan.site?.[list] || []) objects.set(object.id, {object, list, at: object.at, yaw: object.rotation || 0});
-    for (const b of view.plan.buildings || []) for (const object of b.items || []) {
-      const a = (b.rotation || 0) * RAD, at = object.at;
-      if (at) objects.set(object.id, {object, building: b.id,
-        at: [(b.position?.[0] || 0) + at[0] * Math.cos(a) - at[1] * Math.sin(a),
-          (b.position?.[1] || 0) + at[0] * Math.sin(a) + at[1] * Math.cos(a)], yaw: (object.rotation || 0) + (b.rotation || 0)});
+    const states = current?.peek?.() || {};
+    if (nodesDirty) {
+      layout = current?.layout?.();
+      objects = new Map();
+      for (const list of ['furniture', 'planting']) for (const object of view.plan.site?.[list] || []) objects.set(object.id, {object, list, at: object.at, yaw: object.rotation || 0});
+      for (const b of view.plan.buildings || []) for (const object of b.items || []) {
+        const a = (b.rotation || 0) * RAD, at = object.at;
+        if (at) objects.set(object.id, {object, building: b.id,
+          at: [(b.position?.[0] || 0) + at[0] * Math.cos(a) - at[1] * Math.sin(a),
+            (b.position?.[1] || 0) + at[0] * Math.sin(a) + at[1] * Math.cos(a)], yaw: (object.rotation || 0) + (b.rotation || 0)});
+      }
     }
     const present = new Set(); moving.clear();
     for (const [id, entry] of objects) {
@@ -137,32 +160,46 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
       row.source = layout?.mower_sources?.[id] || {};
       row.state = states[entry.object.mower_entity]; row.gps = reading(states[row.source.position]);
       row.battery = states[row.source.battery]; row.progress = states[row.source.progress];
+      row.seen = [row.state, states[row.source.position], row.battery, row.progress];
       row.parent = !!layout?.can_edit_house;
       const device = layout?.devices?.find(d => d.entity_id === entry.object.mower_entity || d.entities?.includes(entry.object.mower_entity));
       row.offered = device?.entity_id === entry.object.mower_entity ? !!device?.offered
         : !!device?.accessories?.find(d => d.entity_id === entry.object.mower_entity)?.offered;
       row.connected = !!entry.object.mower_entity && !!current && layout?.available !== false && !current.stale?.();
-      nodeFor(row);
-      const key = JSON.stringify([entry.object.gps_anchor, entry.object.bearing_fix_deg, row.dock?.at, view.site?.front_bearing_deg]);
-      if (key !== row.key) {row.key = key; row.track = createTrack(); row.fixKey = null;}
+      row.reached ||= row.connected;
+      if (nodesDirty) {nodeFor(row); if (row.dock) nodeFor(row.dock); row.park = parkFor(row.dock);}
+      const key = JSON.stringify([entry.object.gps_anchor, entry.object.bearing_fix_deg, row.park, view.site?.front_bearing_deg]);
+      const wasTracking = row.tracking;
       row.tracking = row.connected && !!row.source.position && !!row.gps && !!entry.object.gps_anchor && row.state?.state !== 'docked';
+      if (row.tracking && (!wasTracking || key !== row.key)) {row.track = createTrack(); row.fixKey = null;}
+      row.key = key;
       row.stale = false; row.staleAt = Infinity;
       if (row.tracking) {
-        const origin = row.dock?.at || entry.at, position = gpsToPlan(row.gps, entry.object.gps_anchor, origin, view.site?.front_bearing_deg ?? 180, entry.object.bearing_fix_deg || 0);
+        const origin = row.park?.at || entry.at, position = gpsToPlan(row.gps, entry.object.gps_anchor, origin, view.site?.front_bearing_deg ?? 180, entry.object.bearing_fix_deg || 0);
         const state = states[row.source.position], stamp = Date.parse(state?.last_updated || state?.last_changed);
         const fixKey = JSON.stringify([position, state?.last_updated, state?.last_changed]);
-        if (fixKey !== row.fixKey) {row.fixKey = fixKey; row.fixTime = Number.isFinite(stamp) ? stamp : now(); row.track.push({...position, t: row.fixTime});}
+        if (fixKey !== row.fixKey) {
+          const received = now(), t = Number.isFinite(stamp) ? stamp : received;
+          row.fixTime = row.fixKey == null ? received - Math.max(0, received - t) : received;
+          row.fixKey = fixKey; row.track.push({...position, t}, received);
+        }
         row.observed = position; row.staleAt = row.fixTime + 120000;
-        const pose = row.track.pose(now()); row.stale = pose.stale; place(row, pose.x, pose.y, pose.heading);
+        const pose = row.track.pose(now()); row.stale = pose.stale && row.state?.state === 'mowing'; place(row, pose.x, pose.y, pose.heading);
         if (pose.moving) moving.add(row);
+      } else if (!row.connected && row.reached && entry.object.mower_entity && row.x != null) {
+        row.stale = true;
+        // Reapply the held world pose if the scene was rebuilt during the blip.
+        place(row, row.x, row.y, row.heading || 0, row.heldDock);
       } else {
-        row.track = createTrack(); row.fixKey = null;
-        if (row.dock?.at) place(row, ...row.dock.at, row.dock.yaw, true);
+        row.heldDock = !!row.park;
+        if (row.park) place(row, ...row.park.at, row.park.yaw, true);
         else {restore(row); row.x = entry.at?.[0]; row.y = entry.at?.[1];}
       }
+      if (row.tracking) row.heldDock = false;
       label(row);
     }
     for (const [id, row] of rows) if (!present.has(id)) {restore(row); row.label.remove(); rows.delete(id);}
+    nodesDirty = false;
   }
   function project(row, rect) {
     let visible = true; for (let o = row.node; o; o = o.parent) if (!o.visible) visible = false;
@@ -176,10 +213,24 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
   function draw() {
     if (stopped) return;
     const next = typeof live === 'function' ? live() : live;
-    if (next !== current) {unsubscribe?.(); current = next; layout = current?.layout?.(); unsubscribe = current?.subscribe?.(() => {dirty = true;}); dirty = true;}
-    if (lastPlan !== view.plan) {lastPlan = view.plan; dirty = true;}
-    const changed = dirty;
-    if (dirty) {dirty = false; update();}
+    if (next !== current) {
+      unsubscribe?.(); current = next; layout = current?.layout?.();
+      unsubscribe = current?.subscribe?.(() => {
+        // layout() returns a defensive clone. Layout changes replace the live
+        // controller; reading it on every state push defeats reference filtering.
+        const states = current.peek?.() || {};
+        for (const row of rows.values()) {
+          const ids = [row.object.mower_entity, row.source.position, row.source.battery, row.source.progress];
+          if (ids.some((id, i) => states[id] !== row.seen[i])) {statesDirty = true; break;}
+        }
+      }); statesDirty = true;
+    }
+    const stale = !!current?.stale?.();
+    if (stale !== lastStale) {lastStale = stale; statesDirty = true;}
+    if (lastPlan !== view.plan) {lastPlan = view.plan; nodesDirty = true;}
+    for (const row of rows.values()) if (row.node && !row.node.parent || row.dock?.node && !row.dock.node.parent) nodesDirty = true;
+    const changed = nodesDirty || statesDirty;
+    if (changed) {statesDirty = false; update();}
     if (!rows.size) return;
     const time = now(); view.camera.updateMatrixWorld(true);
     const cameraChanged = !cameraMatrix.equals(view.camera.matrixWorld) || !projection.equals(view.camera.projectionMatrix);
@@ -191,14 +242,14 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     }
     let statusChanged = false;
     for (const row of rows.values()) {
-      if (row.tracking && !row.stale && time > row.staleAt) {row.stale = true; label(row); statusChanged = true;}
+      if (row.tracking && row.state?.state === 'mowing' && !row.stale && time > row.staleAt) {row.stale = true; label(row); statusChanged = true;}
       const animate = moving.has(row);
       if (animate) {const pose = row.track.pose(time); place(row, pose.x, pose.y, pose.heading); if (!pose.moving) moving.delete(row);}
       if (changed || cameraChanged || animate) project(row, bounds);
     }
     if (selected && (changed || statusChanged)) card();
   }
-  const rebuild = () => {dirty = true;};
+  const rebuild = () => {nodesDirty = true;};
   host?.addEventListener('twinrebuilt', rebuild, {signal: events.signal});
   host?.addEventListener('twinyardrebuilt', rebuild, {signal: events.signal});
   host?.addEventListener('twinlevelrebuilt', rebuild, {signal: events.signal});
@@ -228,9 +279,10 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
       }
       if (!actualPoint) return;
       const actual = {x: actualPoint[0] / FT, y: -actualPoint[2] / FT};
-      const fix = bearingFix(row.observed, actual, row.dock.at), id = fixing; fixing = null;
+      const fix = bearingFix(row.observed, actual, row.park.at), id = fixing; fixing = null;
+      const sum = (row.object.bearing_fix_deg || 0) + fix, wrapped = ((sum % 360) + 360) % 360;
       void save({op: 'set_object', id, ...(row.list ? {list: row.list} : {building: row.building}),
-        properties: {bearing_fix_deg: (row.object.bearing_fix_deg || 0) + fix}}); return;
+        properties: {bearing_fix_deg: wrapped > 180 ? wrapped - 360 : wrapped}}); return;
     }
     const rect = canvas.getBoundingClientRect(); view.camera.updateMatrixWorld(true);
     pointer.set((e.clientX - rect.left) / rect.width * 2 - 1, 1 - (e.clientY - rect.top) / rect.height * 2);
@@ -240,7 +292,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
       if (raycaster.intersectObject(row.node, true).length) {e.stopImmediatePropagation(); selected = row.object.id; card(); return;}
     }
   }, {signal: events.signal, capture: true});
-  return {draw, update() {dirty = true; draw();}, stop() {
+  return {draw, update() {nodesDirty = statesDirty = true; draw();}, stop() {
     if (stopped) return; stopped = true; unsubscribe?.(); events.abort(); close();
     for (const row of rows.values()) restore(row); rows.clear(); moving.clear(); labels?.remove(); sheet?.remove();
   }};

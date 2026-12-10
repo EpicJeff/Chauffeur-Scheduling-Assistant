@@ -32,6 +32,9 @@ near(bearingFix({x:1,y:0},{x:0,y:1},[0,0]),90);
 near(bearingFix({x:1,y:0},{x:0,y:-1},[0,0]),-90);
 near(bearingFix({x:1,y:0},{x:-1,y:0},[0,0]),180);
 near(bearingFix({x:12,y:34},{x:12,y:34},dock),0);
+t=createTrack();t.push({x:0,y:0,t:1000},1000);t.push({x:10,y:0,t:3000},303000);
+near(t.pose(304000).x,5);assert.equal(t.pose(304000).stale,false);
+t=createTrack();t.push({x:0,y:0,t:1000},300000);assert.equal(t.pose(300000).stale,true);
 console.log('GPS bearings, scale, correction, glide, cap, heading, stale and duplicates passed');
 """
 

@@ -31,6 +31,11 @@ const dock=host.querySelector('[aria-label="Dock"]');assert.equal(dock.tagName,'
 assert.deepEqual([...dock.querySelectorAll('option')].map(o=>[o.value,o.textContent]),[['','None'],['dock','Robot home']]);
 dock.value='dock';dock.dispatchEvent(new Event('change'));await pending;
 assert.deepEqual(saved.pop().properties,{dock:'dock'});
+const {objectReferenceChoices}=await import(file('static/twin/objects.js'));
+assert.deepEqual(objectReferenceChoices({...plan,buildings:[{items:[
+ {id:'garage',name:'Garage dock',object_kind:'mower_dock'},
+ {id:'ghost',object_kind:'mower_dock',state:'ghost'},
+ {id:'chair',object_kind:'furniture'}]}]},'mower_dock'),[['','None'],['dock','Robot home'],['garage','Garage dock']]);
 assert.equal(host.querySelector('[aria-label="GPS anchor"]').textContent,'Not pinned');
 const refs=[{kind:'furniture',pieceId:'robot'}];
 let fields=selectionFields(plan,refs);

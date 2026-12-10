@@ -1099,6 +1099,61 @@ def _capture_sky_orbit(page, save, goto_surface, out):
         _sky_orbit_log(out, 'low', still, stats)
 
 
+ROBOT_MOWER_COST = r"""async (hide) => {
+  // One settled page: draws with the mower and dock hidden vs shown, and the
+  // programs only their meshes use (a second page load never settled the same scene).
+  const v = window.__twin, r = v.renderer3, ids = new Set(), kinds = ['mower', 'mower_dock'];
+  for (const list of ['furniture', 'planting']) for (const o of v.plan?.site?.[list] || []) if (kinds.includes(o.object_kind)) ids.add(o.id);
+  for (const b of v.plan?.buildings || []) for (const o of b.items || []) if (kinds.includes(o.object_kind)) ids.add(o.id);
+  const roots = [], mine = o => { for (let p = o; p; p = p.parent) if (ids.has(p.userData.pieceId)) return true; return false; };
+  v.scene.traverse(o => { if (ids.has(o.userData.pieceId) && !mine(o.parent)) roots.push(o); });
+  const shown = roots.map(o => o.visible);
+  if (hide) for (const o of roots) o.visible = false;
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  let busy = true;
+  const off = v.onFrameTiming((_time, state) => { busy = state.busy; });
+  try {
+    // The twin streams LODs and lawn tiles for a while: hold ~3 s of identical frames.
+    for (let last = '', stable = 0, i = 0; stable < 180; i++) {
+      if (i > 5400) throw new Error('robot mower cost probe never settled');
+      v.render(); await frame();
+      const signature = [r.info.programs.length, r.info.render.calls, r.info.render.triangles].join(':');
+      stable = signature === last && !busy && r.info.render.calls > 0 ? stable + 1 : 0;
+      last = signature;
+    }
+    const users = new Map();
+    v.scene.traverse(o => {
+      if (!o.isMesh || !o.material) return;
+      const own = mine(o);
+      for (const m of [].concat(o.material)) {
+        const program = r.properties.get(m).currentProgram;
+        if (!program) continue;
+        const use = users.get(program) || {mower: false, other: false};
+        use[own ? 'mower' : 'other'] = true; users.set(program, use);
+      }
+    });
+    return {calls: r.info.render.calls, triangles: r.info.render.triangles, programs: r.info.programs.length,
+      mower_nodes: roots.length, mower_only_programs: [...users.values()].filter(u => u.mower && !u.other).length};
+  } finally { roots.forEach((o, i) => { o.visible = shown[i]; }); off(); }
+}"""
+
+
+def _capture_robot_mower(page, save, goto_surface, out, iso):
+    goto_surface(page, 'twin-robot-mower', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+    cost = {}
+    with _shot_stage('twin-robot-mower', 'mower and dock daylight cost and framing'):
+        page.evaluate('(iso) => window.__twin.setClock(iso)', iso)
+        cost['default'] = page.evaluate(ROBOT_MOWER_COST, False)
+        if cost['default'].get('mower_nodes', 0) < 2:
+            raise RuntimeError('robot mower cost probe found no mower and dock nodes')
+        cost['default_hidden'] = page.evaluate(ROBOT_MOWER_COST, True)
+        page.evaluate('(pose) => {window.__twin.controls.minDistance=.2; window.__twin.setCameraState(pose);}', ROBOT_MOWER_CAMERA)
+        cost['mower_shot'] = page.evaluate(ROBOT_MOWER_COST, False)
+        cost['mower_shot_hidden'] = page.evaluate(ROBOT_MOWER_COST, True)
+    (Path(out) / 'twin-robot-mower.json').write_text(json.dumps(cost, indent=2), encoding='utf-8')
+    save(page, 'twin-robot-mower', True)
+
+
 def _still_names(shots):
     return [name for shot in shots for name in (PATH_WIDTH_STILLS if shot == 'path_widths' else
             ORTHO_VIEW_STILLS if shot == 'twin-ortho-views' else
@@ -2971,11 +3026,7 @@ def _capture_pages(served, data, token, out, shots):
                 for eid, state in prev_states.items():
                     fake.states[eid]['state'] = state
         if 'twin-robot-mower' in shots:
-            goto_surface(desktop, 'twin-robot-mower', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
-            with _shot_stage('twin-robot-mower', 'mower and dock daylight framing'):
-                desktop.evaluate('(iso) => window.__twin.setClock(iso)', now.replace(hour=12, tzinfo=timezone.utc).isoformat())
-                desktop.evaluate('(pose) => {window.__twin.controls.minDistance=.2; window.__twin.setCameraState(pose);}', ROBOT_MOWER_CAMERA)
-            save(desktop, 'twin-robot-mower', True)
+            _capture_robot_mower(desktop, save, goto_surface, out, now.replace(hour=12, tzinfo=timezone.utc).isoformat())
         if 'twin-shade-match' in shots:
             import json
             goto_surface(desktop, 'twin-shade-match-overview-10', 'house/twin?tier=high&test=1&panel=true&kiosk=true')

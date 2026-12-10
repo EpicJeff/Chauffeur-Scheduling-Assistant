@@ -3595,9 +3595,18 @@ class RobotMowerDemoTests(unittest.TestCase):
         desktop = Mock()
         served = Mock(port=12345)
         served.browser.return_value = nullcontext(desktop)
-        with patch.object(demo, '_wait_surface'), patch.object(demo, '_assert_surface'), \
+        probe = dict(calls=20, triangles=1000, programs=8, mower_nodes=2, mower_only_programs=0)
+        desktop.evaluate.return_value = probe
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(demo, '_wait_surface'), patch.object(demo, '_assert_surface'), \
              patch.object(demo, '_save_still') as save:
-            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['twin-robot-mower'])
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path(directory), ['twin-robot-mower'])
+            cost = json.loads((Path(directory) / 'twin-robot-mower.json').read_text())
+        self.assertEqual(list(cost), ['default', 'default_hidden', 'mower_shot', 'mower_shot_hidden'])
+        self.assertEqual(cost['mower_shot'], probe)
+        probes = [c.args[1] for c in desktop.evaluate.call_args_list if c.args[0] == demo.ROBOT_MOWER_COST]
+        self.assertEqual(probes, [False, True, False, True])
+        desktop.route.assert_not_called()
         self.assertEqual([call.args[1] for call in save.call_args_list], ['twin-robot-mower'])
         self.assertTrue(any(call.args[-1] == demo.ROBOT_MOWER_CAMERA
                             for call in desktop.evaluate.call_args_list if call.args))

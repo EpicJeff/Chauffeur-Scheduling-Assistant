@@ -9,9 +9,10 @@ tasks get their exact briefs when piece 1 has landed.
 - `mower`: `mower_entity` {type `lawn_mower`, default null}, `dock` {type `object_ref`,
   kind `mower_dock`, default null}, `deck_width_m` {number, default 0.40, min 0.1, max 2},
   `gps_anchor` {type `gps_anchor`, default null, read-only in the card}, `bearing_fix_deg`
-  {angle, default 0, advanced}.
-  `gps_anchor` = `{"lat": float, "lon": float}`: the GPS reading that equals the dock
-  object's position.
+  {angle, default 0, advanced}; positive is counter-clockwise in plan (the same sense
+  as increasing `front_bearing_deg`).
+  `gps_anchor` = `{"lat": float, "lon": float}`: the GPS reading taken while docked,
+  which equals the docked mower's park point (the dock model's `park` pose).
 - `mower_dock`: no extra fields.
 
 **Ops** (`services/twin_model_ops.py`, through the existing object field op path):
@@ -24,7 +25,8 @@ tasks get their exact briefs when piece 1 has landed.
 same permissions as `vacuum`), so `/api/ha/card/service` accepts `lawn_mower.start_mowing`,
 `pause`, `dock`. The device's position entity is the first entity on the mower's HA
 device whose state has numeric `latitude` and `longitude` attributes (device_tracker
-first), resolved server-side in `services/twin_ha.py` as `mower_sources(model, catalogue)`
+first), falling back to its first `device_tracker` while no entity has a fix,
+resolved server-side in `services/twin_ha.py` as `mower_sources(model, catalogue)`
 -> `{object_id: {"mower": eid, "position": eid|None, "battery": eid|None, "progress": eid|None}}`
 and sent with the live layer so the client subscribes to those entities.
 
@@ -33,14 +35,21 @@ and sent with the live layer so the client subscribes to those entities.
   plan feet (local equirectangular about the anchor; 1 m = 3.28084 ft; plan +Y = the
   twin's plan convention, documented in the test).
 - `createTrack({minStepFt = 0.5, staleMs = 120000, maxGlideMs = 10000})` ->
-  `{push(fix:{x,y,t}), pose(now) -> {x, y, heading, moving, stale}}`: glide between fixes
+  `{push(fix:{x,y,t}, receivedAt=t), pose(now) -> {x, y, heading, moving, stale}}`: glide between fixes
   over the measured fix gap (capped), heading from travel when a step exceeds
-  `minStepFt`, eased over 400 ms, held when stopped.
-- `bearingFix(observed:{x,y}, actual:{x,y}, dockAt) -> degrees` for Fix rotation.
+  `minStepFt`, eased over 400 ms, held when stopped. HA timestamps measure the fix gap;
+  local receipt time starts glides and measures freshness. Only the initial fix carries
+  its pre-open age, estimated as `max(0, receivedAt-t)`.
+- `bearingFix(observed:{x,y}, actual:{x,y}, dockAt) -> degrees` for Fix rotation,
+  counter-clockwise in plan (the same sense as increasing `front_bearing_deg`).
 
 **Built-in models** `static/twin/live/mower_models.js`:
 `builtInModel('mower'|'mower_dock') -> THREE.Group`, metres, bottom-centred, front
 along -Z, one merged mesh with vertex colours on a standard lit material (1 draw).
+`dockPark(record)` returns the dock model's optional `park: {at:[x,y,z], turn_deg}`
+pose in metres, Y up; fallback `{at:[0,0.04,0], turn_deg:0}`. The built-in dock uses
+`{at:[0,0.04,-0.20], turn_deg:180}`. Placement scale, mirrors and yaw transform the
+park point; that same point is the origin for GPS placement and rotation correction.
 
 ## Tasks
 

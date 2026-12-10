@@ -51,7 +51,17 @@ class MowerSources(unittest.TestCase):
             self.assertEqual(result['robot'], dict(mower='lawn_mower.robot', position=None, battery=None, progress=None))
         with patch.object(ha_api, 'get_states', side_effect=RuntimeError('offline')):
             result = twin_ha.mower_sources(self.model, self.catalogue)
-        self.assertIsNone(result['robot']['position'])
+        self.assertEqual(result['robot']['position'], 'device_tracker.robot')
+
+    def test_unavailable_tracker_without_attributes_and_stream_without_states(self):
+        import main
+        states = {'device_tracker.robot': dict(state='unavailable')}
+        result = twin_ha.mower_sources(self.model, self.catalogue, states=states)
+        self.assertEqual(result['robot']['position'], 'device_tracker.robot')
+        catalogue = {**self.catalogue, 'areas': [], 'floors': []}
+        with patch.object(main, '_house_ha_context', return_value=(self.model, catalogue)), \
+             patch.object(ha_api, 'get_states', side_effect=AssertionError('stream must not fetch states')):
+            self.assertTrue(set(self.catalogue['devices'][0]['entities']) <= main._house_stream_entities())
 
     def test_layout_and_stream_include_unassigned_mower_siblings(self):
         import main

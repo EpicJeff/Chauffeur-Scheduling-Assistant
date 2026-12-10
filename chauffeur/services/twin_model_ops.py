@@ -1357,7 +1357,7 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person', model=None):
     kind, piece = _piece(building, op.get('id'))
     from services import twin_objects
     if (kind == 'item' or kind == 'anchor' and not piece.get('device')) and op.get('field') in twin_objects.fields(piece):
-        twin_objects.update(piece, {op['field']: op.get('value')}, site=(model or {}).get('site'))
+        twin_objects.update(piece, {op['field']: op.get('value')}, plan=model)
         if kind == 'anchor' and (reason := twin_model.equipment_error(piece)):
             raise Refused(reason)
         return
@@ -1671,7 +1671,7 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
                     if kind == 'add_item' else ('mirror_x', 'mirror_y'))
             extra = {k: op[k] for k in keys if k in op}
             if extra:
-                twin_objects.update(piece, extra, new_copy=True, site=(model or {}).get('site'))
+                twin_objects.update(piece, extra, new_copy=True, plan=model)
             if kind == 'add_item' and piece['asset'].startswith('import-'):
                 from services import twin_imports
                 if not twin_imports.get(piece['asset']):
@@ -2403,7 +2403,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False):
             raise Refused('Choose an imported model from the library.')
         extra = {k: op[k] for k in (*twin_objects.fields({**piece, 'object_kind': op.get('object_kind', 'plant' if name == 'planting' else 'furniture')}, name), 'object_kind') if k in op}
         if extra:
-            twin_objects.update(piece, extra, name, new_copy=True, site=(model or {}).get('site'))
+            twin_objects.update(piece, extra, name, new_copy=True, plan=model)
         twin_objects.validate_builtin(piece, name)
         if name == 'planting':
             for field in ('height', 'seed'):
@@ -2981,7 +2981,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
                 height = twin_objects.validate('elevation', properties['elevation'], twin_objects.SCHEMA['common']['elevation'])
                 twin_site_shapes.update(name, piece, {'elevation': height}, model['site'].get('lot'))
             else:
-                twin_objects.update(piece, op.get('properties'), name, opening=piece_kind == 'opening', site=model.get('site'))
+                twin_objects.update(piece, op.get('properties'), name, opening=piece_kind == 'opening', plan=model)
             if piece_kind == 'anchor' and (reason := twin_model.equipment_error(piece)):
                 raise Refused(reason)
         except ValueError as exc:

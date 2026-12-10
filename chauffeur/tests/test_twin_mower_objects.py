@@ -127,6 +127,18 @@ class MowerObjects(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.save(op='set_object', list='furniture', id=asset, properties={'object_kind': 'lamp'})
 
+    def test_garage_dock_link_roundtrip_and_ghost_refusal(self):
+        building = twin_store.current_model()['buildings'][0]
+        self.save(op='add_item', building=building['id'], id='garage-dock',
+                  asset='builtin-mower-dock', object_kind='mower_dock',
+                  host={'floor': building['rooms'][0]['id'], 'u': .5, 'v': .5})
+        self.save(op='set_object', list='furniture', id='mower', properties={'dock': 'garage-dock'})
+        model = twin_model.normalize(twin_store.current_model())[0]
+        self.assertEqual(self.piece(model=model)['dock'], 'garage-dock')
+        next(p for p in model['buildings'][0]['items'] if p['id'] == 'garage-dock')['state'] = 'ghost'
+        with self.assertRaises(ValueError):
+            twin_model.normalize(model)
+
     def test_builtin_model_slot_replacement_and_restore(self):
         from test_twin_objects import glb
         model = twin_imports.create({'model.glb': glb()}, 'Test mower', 'mower')

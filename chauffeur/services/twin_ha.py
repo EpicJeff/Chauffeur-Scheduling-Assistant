@@ -181,6 +181,8 @@ def mower_sources(model, catalogue, *, states=None):
             name = entity + ' ' + str(attrs.get('friendly_name') or (states.get(entity) or {}).get('name') or '')
             if sources['progress'] is None and 'progress' in name.casefold() and attrs.get('unit_of_measurement') == '%':
                 sources['progress'] = entity
+        if sources['position'] is None:
+            sources['position'] = next((e for e in entities if e and e.startswith('device_tracker.')), None)
     return out
 
 

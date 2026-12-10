@@ -13296,8 +13296,13 @@ def _house_stream_entities(area: str | None = None) -> set:
     if area is None:
         from services import ha_api, twin_energy, twin_glance, twin_weather_state
         ids.update(twin_energy.entities())
-        ids.update(eid for sources in twin_ha.mower_sources(model, catalogue).values()
-                   for eid in sources.values() if eid)
+        from services import twin_objects
+        mowers = {p['mower_entity'] for p in twin_objects.placed_objects(model)
+                  if twin_objects.kind(p) == 'mower' and p.get('mower_entity') and p.get('state') != 'ghost'}
+        ids.update(mowers)
+        for device in catalogue.get('devices') or []:
+            if device.get('entity_id') in mowers or mowers.intersection(device.get('entities') or []):
+                ids.update(device.get('entities') or [])
         ids.update(twin_glance.entities())
         weather_settings = storage.get_settings() or {}
         ids.update(weather_settings[key] for key in twin_weather_state.SENSOR_SETTINGS.values() if weather_settings.get(key))
