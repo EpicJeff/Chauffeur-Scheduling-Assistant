@@ -477,7 +477,7 @@ def _context_error(model, f):
         piece = None
         if host.get('building'):
             b = next((b for b in model.get('buildings', []) if b['id'] == host['building']), {})
-            name = {'item': 'items', 'fixture': 'fixtures'}.get(host.get('kind'))
+            name = {'item': 'items', 'fixture': 'fixtures', 'opening': 'openings'}.get(host.get('kind'))
             piece = next((p for p in b.get(name, []) if p['id'] == host.get('id')), None)
         elif host.get('kind') == 'fixture':
             piece = next((p for rows in model.get('light_fixtures', {}).values() for p in rows
@@ -835,6 +835,21 @@ def _anchor_geometry(value):
 def _anchor_frame(model, host):
     """Return geometry plus nested rigid frames in east/north/up feet."""
     kind, hid = host['kind'], host['id']
+    if kind == 'fixture' and not host.get('building'):
+        lamps = [p for rows in model.get('light_fixtures', {}).values() for p in rows
+                 if p.get('id') == hid and p.get('shape') == 'model']
+        if len(lamps) == 1:
+            p = lamps[0]
+            normal = p.get('mount_normal', [0, 0, 1])
+            length = math.hypot(*normal)
+            nx, ny, nz = (v / length for v in normal)
+            yaw = math.degrees(math.atan2(nx, -ny)) if math.hypot(nx, ny) >= 1e-12 else 0
+            pitch = math.degrees(math.acos(max(-1, min(1, nz))))
+            origin = list(p['at'])
+            origin[2] += _anchor_reference(model, p, origin) + p.get('offset_ft', 0)
+            geometry = {k: v for k, v in p.items() if k not in (
+                'at', 'ref', 'building', 'level', 'offset_ft', 'mount_normal', 'rotation_deg', 'anchor')}
+            return _anchor_geometry(geometry), [(origin, [yaw, pitch, 0]), ([0, 0, 0], [p.get('rotation_deg', 0), 0, 0])]
     lists = {'wall': 'walls', 'roof': 'roofs', 'room': 'rooms', 'porch': 'porches',
              'stair': 'stairs', 'opening': 'openings', 'item': 'items',
              'fixture': 'fixtures', 'light': 'lights', 'anchor': 'anchors', 'solar_zone': 'solar_zones'}

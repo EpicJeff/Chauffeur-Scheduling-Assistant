@@ -2,7 +2,7 @@ import { markEditorOverlay } from './view_modes.js';
 import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
 import { reflectionMaterial } from './reflection_probes.js';
-import { applyObject, bakeMatrix, fitOpening, objectShown, objectMaterialKey, objectLightFrame, syncObjectLight, expandKeepMaterials } from './objects.js';
+import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, objectShown, objectMaterialKey, objectLightFrame, syncObjectLight, expandKeepMaterials } from './objects.js';
 // Plan -> geometry. Plan x/y map to world X/-Z; heights are world Y.
 // All geometry is in plan feet; only the returned root converts to metres.
 import * as THREE from 'three';
@@ -698,6 +698,10 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   const fixedParts = [b, finishes, grade, tier, viewing, showAnchors,
     editableLevel?.startsWith(b.id + ':') ? editableLevel : null, editorObjects && !!editableLevel];
   const glowParts = [...(b.items || []).map(i => [i.id, hostedGlowParts(plan,{kind:'item',id:i.id,building:b.id},glowPartsByHost)])].filter(([,g])=>g.length);
+  for (const opening of b.openings || []) {
+    const glow = hostedGlowParts(plan,{kind:'opening',id:opening.id,building:b.id},glowPartsByHost);
+    if (glow.length) glowParts.push(['opening',opening.id,glow]);
+  }
   if (glowParts.length) fixedParts.push(glowParts);
   if (buildingHasGutters(b, b.roof?.sections || [])) {
     const slice = gutters || sliceForBuilding(resolveGutterPlacement(plan), b.id);
@@ -2068,6 +2072,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               const objects = pieces.get(`${b.id}:${openingData.pieceId}`); objects.splice(objects.indexOf(livePlaceholder), 1);
             }
             applyPartMaterials(source, source.userData.modelRecord, h.model_materials || {}, modelKit);
+            const own_glow = hostedGlowParts(plan,{kind:'opening',id:h.id,building:b.id},glowPartsByHost);
+            if (own_glow.length) applyObjectMaterials(source, {...h,own_glow}, {id:`${b.id}:${h.id}`});
             const fitted = fitOpening(source, width, height, thickness);
             fitted.position.set(cu, h.v0, offset);
             if (h.hinge === 'right') fitted.scale.x *= -1;

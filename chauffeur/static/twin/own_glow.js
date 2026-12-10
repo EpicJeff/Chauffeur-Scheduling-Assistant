@@ -48,7 +48,7 @@ export function hostedGlowParts(plan, host, index = hostedGlowPartsByHost(plan))
 export function glowHostModel(plan, host) {
   if (!host) return null;
   const b = host.building && plan.buildings?.find(b => b.id === host.building);
-  const piece = b ? (b[({item:'items',fixture:'fixtures'})[host.kind]] || []).find(p => p.id === host.id)
+  const piece = b ? (b[({item:'items',fixture:'fixtures',opening:'openings'})[host.kind]] || []).find(p => p.id === host.id)
     : host.kind === 'fixture' ? Object.values(plan.light_fixtures || {}).flat().find(f => f.id === host.id && f.shape === 'model')
     : host.kind === 'furniture' || host.kind === 'planting' ? plan.site?.[host.kind]?.find(p => p.id === host.id) : null;
   return piece && (piece.asset || piece.model) ? piece : null;
