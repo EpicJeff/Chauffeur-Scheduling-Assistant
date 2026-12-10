@@ -268,7 +268,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   }
   const cancelFlight = () => { flight?.(); flight = null; };
   // Room and clump framing share the level controller's cancellable ease.
-  function animateCamera(target, distance, zoom = view.camera.zoom, done = () => {}) {
+  function animateCamera(target, distance, zoom = undefined, done = () => {}) {
     closeFan();
     flight = easeCamera(view, target, distance, zoom, () => {flight = null; done();});
   }
@@ -315,7 +315,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     closeFan(); openRoom(building, room); frameRoom(building, room);
   }
   function tapCluster(ids) {
-    // Room navigation owns its fixed top-down framing. Use 2b's fan rather
+    // Room navigation owns its fixed eye point (or yard orbit). Use 2b's fan rather
     // than retargeting/zooming the camera beyond that level's allowed range.
     if (view.levels?.snapshot().level === 'room') {
       fan = {ids: [...ids]}; revision++; draw(); view.render(); return;
@@ -344,11 +344,11 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
       } else {
         const current = camera.position.distanceTo(controls.target);
         if (current <= limit + .001) { expand(); return; }
-        animateCamera(target, Math.max(limit, current / Math.max(1.5, 54 / Math.max(1, minGap()))), camera.zoom, next);
+        animateCamera(target, Math.max(limit, current / Math.max(1.5, 54 / Math.max(1, minGap()))), undefined, next);
       }
     };
     // First retarget, then measure at that perspective before choosing the zoom.
-    animateCamera(target, Math.max(limit, distance), camera.zoom, next);
+    animateCamera(target, Math.max(limit, distance), undefined, next);
   }
   // The one control path for every surface (marker sheet, room panel, a tap). It asks
   // before an unlock, an open or a disarm (review I1), and reads no state of its own.
