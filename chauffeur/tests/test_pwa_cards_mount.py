@@ -258,11 +258,13 @@ console.log('projects card regressions passed');
         template = (ROOT / 'templates/app.html').read_text(encoding='utf-8')
         routine = function_body(template, 'renderRoutineSection')
         pager = function_body(template, 'fetchMoreDays')
+        set_view = function_body(template, 'setView')
         prefix = SUMMARY_HARNESS[:SUMMARY_HARNESS.index('  // All 4 cards')]
         for name, body in SUMMARY_REVIEW_CASES.items():
             with self.subTest(finding=name), tempfile.TemporaryDirectory(prefix='summary_review_') as scratch:
                 script = Path(scratch, 'probe.js')
-                script.write_text(prefix + '\nw.eval(' + json.dumps(routine + '\n' + pager) + ');\n' + body
+                case_body = body.replace('__REAL_SET_VIEW__', json.dumps(set_view))
+                script.write_text(prefix + '\nw.eval(' + json.dumps(routine + '\n' + pager) + ');\n' + case_body
                                   + '\ndom.window.close();\n}\nrun().catch(e=>{console.error(e);process.exit(1);});', encoding='utf-8')
                 result = subprocess.run(['node', str(script), str(ROOT / 'static')],
                                         cwd=scratch, capture_output=True, text=True, encoding='utf-8', timeout=30)
@@ -1423,12 +1425,25 @@ w.buildTimeline=()=>{
 };
 w.fetch=async url=>{
   reads.push(String(url));await Promise.resolve();
-  const date=new URL(url,'http://localhost/').searchParams.get('start_date');
-  return {ok:true,json:async()=>({events:[{id:'drive',title:'Class',start:date+'T15:00:00',end:date+'T16:00:00',location:'Invented studio'}],
-    assignments:{drive:'driver'},initial_edges:{driver:{drive:{legs:[{depart:date+'T14:45:00',mins:15,from:'home',to:'event'}]}}}})};
+  const query=new URL(url,'http://localhost/').searchParams;
+  let events=[],assignments={},edges={};
+  for (let day=new Date(query.get('start_date')+'T12:00:00');w.pwaLocalDay(day)<=query.get('end_date');day.setDate(day.getDate()+1)) {
+    const date=w.pwaLocalDay(day),id='drive-'+date;
+    events.push({id,title:'Class',start:date+'T15:00:00',end:date+'T16:00:00',location:'Invented studio'});
+    assignments[id]='driver';edges[id]={legs:[{depart:date+'T14:45:00',mins:15,from:'home',to:'event'}]};
+  }
+  return {ok:true,json:async()=>({events,assignments,initial_edges:{driver:edges}})};
 };
+w.eval(__REAL_SET_VIEW__);
+w.pwaChildStage=()=>null;w.pwaHouseActive=null;
+w.updateTabBar=()=>{};w.applyViewVisibility=()=>{};w.pwaRenderPlan=()=>{};
+w.fetchProposals=()=>{};w.fetchMind=()=>{};w.fetchHouseThreads=()=>{};
+w.reanchorIfDayChanged=()=>false;
+const shellSource=fs.readFileSync(staticDir+'/pwa_shell.js','utf8');
+w.eval(shellSource.match(/function pwaSelectDay\([\s\S]*?\n\}/)[0]);
 for (const card of ['plan_day','day']) for (const kind of ['summary','mount']) {
-  for (const date of ['2026-12-08','2026-12-09','2026-12-10','2026-12-22']) {
+  for (const date of ['2026-12-07','2026-12-08','2026-12-09','2026-12-10','2026-12-11','2026-12-22']) {
+    w.currentView='messages';
     w.currentDates=[];delete w.globalStartDate;delete w.globalDaysToShow;
     w.scheduleData={drivers:[{id:'driver',name:'Demo Driver'}],events:[],assignments:{},initial_edges:{}};
     const before=reads.length, cardsBefore=cardReads;
@@ -1436,13 +1451,26 @@ for (const card of ['plan_day','day']) for (const kind of ['summary','mount']) {
     assert.equal(typeof undo,'function',kind+' with no dates must read');
     assert(host.querySelector('[role="status"]'),'loading is visible during the read');
     await settle();await settle();
-    assert.equal(reads.length,before+1,'cold card reads requested date, including today');
-    assert(reads[before].includes('start_date='+date));assert.equal(cardReads,cardsBefore+1);
+    assert.equal(reads.length,before+1,'cold card seeds the whole Plan window in one read');
+    const start=date<'2026-12-08'?date:'2026-12-08';
+    const days=Math.max(7,Math.round((new Date(date)-new Date(start))/86400000)+1);
+    const end=new Date(start+'T12:00:00');end.setDate(end.getDate()+days-1);
+    assert(reads[before].includes('start_date='+start));
+    assert(reads[before].includes('end_date='+w.pwaLocalDay(end)));
+    assert.equal(w.globalDaysToShow,days);assert.equal(cardReads,cardsBefore+1);
     assert(host.querySelector(card==='day'?'.pwa-agenda-row':'.ah-drive-row'),host.textContent);assert.equal(empty,0);
     assert.equal(w.mydayOffset,0);assert.equal(w.activeDateIndex,0);assert.equal(w.currentView,'messages');
     undo();
+    if(date==='2026-12-11') {
+      w.setView('family',null,{keepHome:true});
+      assert.equal(w.currentDates[0],w.todayStr(),'Plan starts at today after a cold +3 card');
+      assert(w.currentDates.includes(date),'Plan already contains the card date');
+      w.pwaSelectDay(w.currentDates.indexOf(date));assert.equal(w.activeDateIndex,3);
+      w.pwaPlanToday();assert.equal(w.activeDateIndex,0,'Today control returns to index zero');
+    }
   }
 }
+w.currentView='messages';
 // A successful empty read is a normal summary; a failed read falls back.
 w.currentDates=['2026-12-08'];w.globalStartDate=new Date('2026-12-08T00:00:00');w.globalDaysToShow=1;
 const anchor=w.globalStartDate;

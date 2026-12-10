@@ -5,7 +5,7 @@
   {"id": "today", "ask": "What's on today?", "expect": {"card_kind": "app_card", "card": "day", "params": {"scope": "family"}}},
   {"id": "my-day", "ask": "What does my day look like?", "expect": {"card_kind": "app_card", "card": "day", "params": {"scope": null}}},
   {"id": "family-today", "ask": "What does today look like?", "expect": {"card_kind": "app_card", "card": "day", "params": {"scope": "family"}}},
-  {"id": "thursday", "ask": "What's happening Thursday?", "expect": {"card_kind": "app_card", "card": "day"}},
+  {"id": "thursday", "ask": "What's happening Thursday?", "expect": {"card_kind": "app_card", "card": "day", "params": {"scope": "family"}}},
   {"id": "driving-today", "ask": "Who's driving today?", "expect": {"card_kind": "app_card", "card": "plan_day"}},
   {"id": "drives-friday", "ask": "Show my drives Friday", "expect": {"card_kind": "app_card", "card": "plan_day"}},
   {"id": "chores", "ask": "What chores are left?", "expect": {"card_kind": "app_card", "card": "chores"}},

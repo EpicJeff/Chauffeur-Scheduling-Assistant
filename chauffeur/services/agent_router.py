@@ -679,10 +679,12 @@ sending or claiming, and never pass from_member/member_name for them.
     if source in ('family', 'pwa') and not at_panel and _may_show_card(acting_member):
         system_prompt += ("When you answer from one calendar, days, drives, chores, tonight's dinner, shopping or needs-you read, "
                           'say it in one sentence; the app shows its card with the rows.\n'
-                          'My day / my schedule / what do I have: use get_calendar_events or get_days with member_name = the asker; answer with only their items.\n'
-                          "Today / Thursday / this week without 'my': omit member_name for the whole family; answer with everyone's items and whose they are.\n"
-                          'Navigate / directions / take me to / drive to a place or event always ends with open_on_phone (target = matching event id, else address).\n'
-                          "Who's driving today? Use get_drive_digest and plan_day; drives and drivers belong on the Plan card.\n")
+                          'Navigate / directions / take me to / drive to a place or event always ends with open_on_phone (target = matching event id, else address).\n')
+        if _is_admin_member(acting_member):
+            system_prompt += (
+                'My day / my schedule / what do I have: use get_days (member_name omitted or the asker); answer with only their items.\n'
+                "Today / Thursday / tomorrow without 'my': use get_calendar_events with no member_name for the whole family; say whose each item is.\n"
+                "Who's driving today? Use get_drive_digest and plan_day; drives and drivers belong on the Plan card.\n")
 
     if not _is_admin_member(acting_member):
         tools = [t for t in tools if t.get('name') != 'compose_card']

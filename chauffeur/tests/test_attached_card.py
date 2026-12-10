@@ -256,7 +256,7 @@ class AttachedCardTests(unittest.TestCase):
              {'start_date': '2026-12-10', 'end_date': '2026-12-16'}, 'day',
              {'date': '2026-12-10', 'through': '2026-12-16', 'scope': 'family'}),
             ('get_days', {'days': [{'date': '2026-12-10', 'rows': []}]},
-             {'start_date': '2026-12-10', 'end_date': '2026-12-10'}, 'day', {'date': '2026-12-10', 'scope': 'family'}),
+             {'start_date': '2026-12-10', 'end_date': '2026-12-10'}, 'day', {'date': '2026-12-10'}),
             ('get_drive_digest', {'events': [self.event, {**self.event, 'id': 'two'}]},
              {'target_date': '2026-12-11'}, 'plan_day', {'date': '2026-12-11'}),
             ('list_chores', {'chores': [{'id': 'c', 'state': 'open'}]}, {}, 'chores', {'segment': 'available'}),
@@ -309,6 +309,8 @@ class AttachedCardTests(unittest.TestCase):
         context = VoiceContext('ha', 'assist_satellite.test', 'request', 'run')
         cases = [('family', False, self.actor, True), ('pwa', False, self.actor, True),
                  ('voice', False, self.actor, False), ('family', True, self.actor, False),
+                 ('pwa', False, {**self.actor, 'role': 'helper'}, True),
+                 ('family', False, {**self.actor, 'role': 'guest'}, True),
                  ('family', False, {'id': 'kid', 'role': 'child'}, False)]
         for source, panel, actor, expected in cases:
             with self.subTest(source=source, panel=panel, actor=actor), \
@@ -319,12 +321,15 @@ class AttachedCardTests(unittest.TestCase):
                 self.assertTrue(model.called)
                 for call in model.call_args_list:
                     self.assertEqual(sentence in call.args[2], expected)
+                    self.assertEqual(
+                        'Navigate / directions / take me to / drive to a place or event always ends with open_on_phone (target = matching event id, else address).' in call.args[2],
+                        expected)
                     for nudge in (
-                            'My day / my schedule / what do I have: use get_calendar_events or get_days with member_name = the asker; answer with only their items.',
-                            "Today / Thursday / this week without 'my': omit member_name for the whole family; answer with everyone's items and whose they are.",
-                            'Navigate / directions / take me to / drive to a place or event always ends with open_on_phone (target = matching event id, else address).',
+                            'My day / my schedule / what do I have: use get_days (member_name omitted or the asker); answer with only their items.',
+                            "Today / Thursday / tomorrow without 'my': use get_calendar_events with no member_name for the whole family; say whose each item is.",
                             "Who's driving today? Use get_drive_digest and plan_day; drives and drivers belong on the Plan card."):
-                        self.assertEqual(nudge in call.args[2], expected)
+                        self.assertEqual(nudge in call.args[2], expected and actor['role'] in ('parent', 'adult'))
+                    self.assertNotIn("Today / Thursday / this week without 'my'", call.args[2])
                     self.assertNotIn('For list answers, say it in one sentence and let the card carry the rows.', call.args[2])
 
     def test_day_member_name_resolves_to_viewer_id(self):
@@ -343,10 +348,17 @@ class AttachedCardTests(unittest.TestCase):
                 actor = {**self.actor, 'driver_id': 'own-driver'}
                 card = self.run_read(data, name=name, args=args, actor=actor)['card']
                 self.assertEqual(card['params'], {'date': 'today', **(
-                    {'scope': 'family'} if not args.get('member_name', '').strip() and not args.get('driver_id') else {})})
+                    {'scope': 'family'} if name == 'get_calendar_events'
+                    and not args.get('member_name', '').strip() and not args.get('driver_id') else {})})
             for role in ('helper', 'guest', 'child'):
                 self.assertIsNone(self.run_read(data, name=name, args={}, actor={**self.actor, 'role': role})['card'])
             self.assertIsNone(self.run_read(data, name=name, args={'driver_id': 'other'})['card'])
+
+    def test_get_days_without_member_attaches_personal_day(self):
+        answer = self.run_read({'status': 'success', 'days': [{'date': '2026-12-10', 'rows': []}]},
+                               name='get_days', args={})
+        self.assertEqual(answer['card']['card'], 'day')
+        self.assertEqual(answer['card']['params'], {'date': 'today'})
 
     def test_day_member_name_matching_two_members_is_refused(self):
         # The calendar tool takes the first member whose name contains the

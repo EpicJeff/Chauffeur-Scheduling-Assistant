@@ -3,6 +3,7 @@ import json
 import logging
 import math
 from datetime import date
+from functools import partial
 from services import app_cards, built_cards, rich_parts
 
 _log = logging.getLogger(__name__)
@@ -66,11 +67,11 @@ def _own_day(args, viewer):
     return not driver or driver == viewer.get('driver_id')
 
 
-def _day(args, result, viewer):
+def _day(args, result, viewer, *, family=False):
     if viewer.get('role') in ('helper', 'guest') or not _own_day(args, viewer):
         return None
     params = {'date': args.get('start_date') or 'today'}
-    if not str(args.get('member_name') or '').strip() and not args.get('driver_id') and viewer.get('role') != 'child':
+    if family and not str(args.get('member_name') or '').strip() and not args.get('driver_id'):
         params['scope'] = 'family'
     end = args.get('end_date')
     # The validator resolves relative dates and drops a one-day range.
@@ -103,7 +104,7 @@ def _lists(args, result, viewer):
 
 
 APP_CARD_READS = {
-    'get_calendar_events': _day,
+    'get_calendar_events': partial(_day, family=True),
     'get_days': _day,
     'get_drive_digest': _drives,
     'list_chores': _chores,

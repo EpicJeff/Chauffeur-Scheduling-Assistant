@@ -11387,12 +11387,16 @@
                 window.globalDaysToShow = Math.max(currentDates.length, 1);
             }
 
-            let queryStart, queryEnd;
+            let queryStart, queryEnd, coldDaysToShow;
             if (coldCard) {
-                // With no loaded days there is no edge to extend. Read the
-                // requested day itself, through the same serial card queue.
-                queryStart = new Date(targetDate + 'T00:00:00');
+                // Seed Plan's normal window, including the card's date, in
+                // one read through the same serial card queue.
+                const target = new Date(targetDate + 'T00:00:00');
+                const today = new Date(todayStr() + 'T00:00:00');
+                queryStart = target < today ? target : today;
+                coldDaysToShow = Math.max(7, Math.round((target - queryStart) / 86400000) + 1);
                 queryEnd = new Date(queryStart);
+                queryEnd.setDate(queryEnd.getDate() + coldDaysToShow - 1);
             } else if (direction === 'next') {
                 queryStart = new Date(window.globalStartDate);
                 queryStart.setDate(queryStart.getDate() + window.globalDaysToShow);
@@ -11407,7 +11411,7 @@
             const extendWindow = () => {
                 if (coldCard) {
                     window.globalStartDate = queryStart;
-                    window.globalDaysToShow = 1;
+                    window.globalDaysToShow = coldDaysToShow;
                     return;
                 }
                 if (direction === 'prev') window.globalStartDate = queryStart;

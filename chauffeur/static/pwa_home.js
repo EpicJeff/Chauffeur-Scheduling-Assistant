@@ -145,7 +145,19 @@
 
     function cardTileTitle(card, params) {
         const p = params || {};
-        if (card === 'day' && p.scope === 'family' && !p.through) return cardLabel(card, p);
+        if (card === 'day' && p.scope === 'family' && !p.through) {
+            const today = typeof todayStr === 'function' ? todayStr() : new Date().toLocaleDateString('en-CA');
+            const tomorrow = new Date(today + 'T12:00:00');
+            tomorrow.setDate(tomorrow.getDate() + 1);
+            let label = 'Today';
+            if (p.date === 'tomorrow' || p.date === tomorrow.toLocaleDateString('en-CA')) label = 'Tomorrow';
+            else if (p.date && p.date !== 'today' && p.date !== today) {
+                const date = new Date(p.date + 'T12:00:00');
+                label = isNaN(date.getTime()) ? 'Day' : date.toLocaleDateString('en-GB',
+                    { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '');
+            }
+            return 'Family · ' + label;
+        }
         if ((card === 'day' || card === 'plan_day') && p.date === 'tomorrow') return 'Tomorrow';
         return cardMeta(card).title;
     }

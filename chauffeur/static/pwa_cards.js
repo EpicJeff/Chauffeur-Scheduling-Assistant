@@ -189,7 +189,7 @@ function pwaGreetingCandidates(inputs, now) {
 
 // Each card's parameter names. Pinned equal to services/app_cards.py CATALOG.
 const PWA_CARD_PARAMS = {
-    next_thing: [], needs_you: [], day: ['date', 'through'], plan_day: ['date'],
+    next_thing: [], needs_you: [], day: ['date', 'through', 'scope'], plan_day: ['date'],
     drive: ['event_id', 'leg_id'], chores: ['segment'], lists: ['list_id'],
     tasks: [], projects: ['project_id', 'board_id'], rewards: [], meal: ['date'],
 };
