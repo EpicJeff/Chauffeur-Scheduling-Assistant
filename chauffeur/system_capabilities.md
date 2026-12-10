@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1100 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1101 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1101 (2026-12-10, offline tests and a demo browser capture only, NOT device-verified): The twin viewer's orbit comes down to eye height, and looks up past the ground to the sky; yard rooms orbit only.**
+
+Design `docs/design/twin-navigation.md` piece 1 (doc in `chauffeur/docs/design/`). Viewer only; the editor camera is unchanged.
+
+- **Ground orbit.** `static/twin/levels.js`: in House, building and yard-room orbit the old `.46 pi` floor is gone. `maxPolarAngle` is `orbitGroundPolar(targetY, distance, groundY, eyeY)` (exported, pure, capped at `orbitPolarCeiling` `.95 pi`) with the ground probed by `groundAt` under the camera and `LEVEL_TUNING.eyeFeet` 5.33. It is recomputed on every controls change, on zoom end, on `go()` and every frame in `draw()`, which lifts the camera at the same x/z if terrain or a zoom would put it below eye height. Floor and inside-room top views are unchanged.
+- **Look-up tilt.** At the ground limit, further downward drag goes into a session-only `tilt` (0 to `tiltMaxDeg` 70), applied in `draw()` as `lookAt(target)` then `rotateX(tilt)`, after `controls.update()` and before markers and render. Reverse drag unwinds the tilt before the orbit moves. Single-pointer orbit moves are routed in levels.js (canvas bubble phase, `stopPropagation`, public `rotateLeft`/`rotateUp` at OrbitControls' own rate), so OrbitControls never applies the same delta twice; touch keeps its pointer bookkeeping through the private r187 `_trackPointer?.()`. `go()`, `restore()`, idle and live cluster framing reset the tilt; `tilt()`/`setTilt()` are on the levels object.
+- **Yard rooms orbit only.** `swipe()` returns false in a yard room. Inside-room swipe stays until piece 2 replaces it with door arrows.
+- **Cost** (demo house, `tools/demo_capture.py --shot twin-sky-orbit`, which writes `twin-sky-orbit.json`): no new draws from navigation itself. High tier: 92 calls at the default pose, 97 calls and 1.39 M triangles at eye height (near grass), 26 calls looking up. The first visit below the old limit compiles 3 programs on the high tier (sky background cube, one glass variant, one unnamed); the other 23 programs seen in that run also compile at the old `.46 pi` limit, so they predate this change. Low tier: 42 programs, unchanged, at every pose.
+- **Tests:** `test_twin_levels_js.py` (ground polar, flat and sloped clearance, zoom clearance, tilt clamp/reset/routing, multi-move overflow, pinch after orbit), `test_twin_yard_rooms_js.py` (no yard swipe, cluster tap resets tilt), `test_twin_ring_js.py`, `test_house_twin_levels_live.py` (real Chromium).
 
 **v2.499.1100 (2026-12-10, offline tests only, NOT device-verified): "Navigate to <event>" finds the event from loose wording.**
 
