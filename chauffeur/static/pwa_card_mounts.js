@@ -571,7 +571,7 @@
     }
 
     function collectPlanDrives(sched, dateStr, opts = {}) {
-        if (!sched || opts.keepingUp) return { drives: [], earlierCount: 0 };
+        if (!sched || opts.keepingUp) return { drives: [], earlier: [] };
         const drivers = sched.drivers || (typeof driversData !== 'undefined' ? driversData : []);
         const passengers = sched.passengers || [];
         const events = [...(sched.events || []), ...(sched.scheduled_errands || [])];
@@ -579,15 +579,10 @@
         const baseId = id => String(id || '').replace(/_(dropoff|pickup)$/, '');
         const clock = new Date(opts.now || nowDate()).getTime();
         const drives = [];
-        let earlierCount = 0;
+        const earlier = [];
         // Plan owns departure times, waypoint folding, leg identities and state.
         // Enrich its actual trips rather than deriving travel from events again.
         for (const strip of pwaLeaveStrips(sched, dateStr, { ...opts, drivers, passengers })) {
-            if (opts.isToday && (strip.state === 'completed'
-                || (strip.state !== 'active' && strip.end <= clock))) {
-                earlierCount++;
-                continue;
-            }
             const event = events.find(e => e.id === strip.eventId)
                 || events.find(e => baseId(e.id) === baseId(strip.eventId)) || {};
             if (event.canceled || event.cancelled || event.suppressed
@@ -596,7 +591,9 @@
             const riderNames = [...new Set(passengers.filter(p => (event.passengers || []).includes(p.id)
                 || (p.calendar_ids || []).some(id => (event.calendar_ids || []).includes(id)))
                 .map(p => firstName(p.name)).filter(Boolean))];
-            drives.push({
+            const rows = opts.isToday && (strip.state === 'completed'
+                || (strip.state !== 'active' && strip.end <= clock)) ? earlier : drives;
+            rows.push({
                 eventId: strip.eventId,
                 time: formatClockTime(strip.start),
                 driverName: firstName(driver.name) || 'Driver',
@@ -608,7 +605,7 @@
                 arriveBy: formatClockTime(strip.end),
             });
         }
-        return { drives, earlierCount };
+        return { drives, earlier };
     }
 
     function summaryPlanDay(host, params) {
@@ -624,6 +621,7 @@
         const hasDates = typeof currentDates !== 'undefined' && Array.isArray(currentDates);
         if (!hasDates) return null;
         let restored = false;
+        let earlierOpen = false;
         let result = null;
         if (!currentDates.includes(date)) {
             if (typeof pwaBriefEnsureDate !== 'function') return null;
@@ -645,33 +643,10 @@
             return row?.dataset?.primary || '';
         }
 
-        function paint() {
-            if (restored || owner !== selectedMemberId || currentView !== startView || !host.isConnected) return;
-            const { drives, earlierCount } = collectPlanDrives(scheduleData, date, {
-                isToday,
-                now: nowDate(),
-                keepingUp,
-            });
-            wrap.replaceChildren();
-            const heading = document.createElement('h3');
-            heading.className = 'ah-summary-head';
-            const dayTitle = isToday ? 'Drives today' : (date === dateOf('tomorrow') ? 'Drives tomorrow' : `Drives · ${formatHeadingDate(date)}`);
-            heading.textContent = drives.length
-                ? `${dayTitle} · ${drives.length}`
-                : dayTitle;
-            wrap.append(heading);
-
-            if (!drives.length) {
-                const empty = document.createElement('p');
-                empty.className = 'ah-summary-empty';
-                empty.textContent = earlierCount ? 'No more drives today.' : 'No drives scheduled.';
-                wrap.append(empty);
-                return;
-            }
-
+        function driveList(rows) {
             const list = document.createElement('div');
             list.className = 'ah-drive-list';
-            for (const drive of drives) {
+            for (const drive of rows) {
                 const primary = findEventPrimary(drive.eventId);
                 const row = document.createElement(primary ? 'button' : 'div');
                 if (primary) {
@@ -727,7 +702,60 @@
                 row.append(timeCol, copy);
                 list.append(row);
             }
-            wrap.append(list);
+            return list;
+        }
+
+        function paint() {
+            if (restored || owner !== selectedMemberId || currentView !== startView || !host.isConnected) return;
+            const { drives, earlier } = collectPlanDrives(scheduleData, date, {
+                isToday,
+                now: nowDate(),
+                keepingUp,
+            });
+            wrap.replaceChildren();
+            const heading = document.createElement('h3');
+            heading.className = 'ah-summary-head';
+            const dayTitle = isToday ? 'Drives today' : (date === dateOf('tomorrow') ? 'Drives tomorrow' : `Drives · ${formatHeadingDate(date)}`);
+            heading.textContent = drives.length || earlier.length
+                ? `${dayTitle} · ${drives.length}${earlier.length ? ' left' : ''}`
+                : dayTitle;
+            wrap.append(heading);
+
+            if (earlier.length > 0) {
+                const toggle = document.createElement('button');
+                toggle.type = 'button';
+                toggle.className = 'ah-day-earlier';
+                toggle.setAttribute('aria-expanded', String(earlierOpen));
+                const lbl = document.createElement('span');
+                lbl.textContent = `${earlier.length} earlier`;
+                const chev = document.createElement('span');
+                chev.className = 'ah-day-earlier-chev';
+                chev.setAttribute('aria-hidden', 'true');
+                chev.textContent = earlierOpen ? '⌃' : '⌄';
+                toggle.append(lbl, chev);
+
+                const earlierList = driveList(earlier);
+                earlierList.className = 'ah-day-earlier-list';
+                earlierList.hidden = !earlierOpen;
+
+                toggle.addEventListener('click', () => {
+                    earlierOpen = !earlierOpen;
+                    toggle.setAttribute('aria-expanded', String(earlierOpen));
+                    chev.textContent = earlierOpen ? '⌃' : '⌄';
+                    earlierList.hidden = !earlierOpen;
+                });
+                wrap.append(toggle, earlierList);
+            }
+
+            if (!drives.length) {
+                const empty = document.createElement('p');
+                empty.className = 'ah-summary-empty';
+                empty.textContent = earlier.length ? 'No more drives today.' : 'No drives scheduled.';
+                wrap.append(empty);
+                return;
+            }
+
+            wrap.append(driveList(drives));
         }
 
         if (result?.then) {

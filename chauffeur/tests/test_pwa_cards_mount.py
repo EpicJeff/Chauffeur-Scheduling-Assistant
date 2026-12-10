@@ -1154,7 +1154,7 @@ async function run() {
   nowIso = '2026-12-08T11:00:00';
   undo = w.PwaCards.summary('plan_day', host, { date: 'today' });
   assert.equal(typeof undo, 'function');
-  const driveRows = host.querySelectorAll('.ah-drive-row');
+  const driveRows = host.querySelectorAll('.ah-drive-list .ah-drive-row');
   assert.equal(driveRows.length, 2, 'today at 11 AM should show only remaining drives');
   const r0 = driveRows[0].textContent;
   assert(r0.includes('1:45 PM'), 'missing time: ' + r0);
@@ -1168,6 +1168,36 @@ async function run() {
   assert.notEqual(departure, arrival.replace('Arrive ', ''));
   const r1 = driveRows[1].textContent;
   assert(r1.includes('Avery') && r1.includes('Pip') && r1.includes('Milo') && r1.includes('Craft studio') && r1.includes('Arrive 4:55 PM'), 'row 2 incomplete: ' + r1);
+  undo();
+
+  // Past drives stay available behind the same fold as the day card.
+  nowIso = '2026-12-08T15:00:00';
+  undo = w.PwaCards.summary('plan_day', host, { date: 'today' });
+  assert(host.querySelector('.ah-summary-head').textContent.includes('Drives today · 1 left'));
+  const earlierDriveToggle = host.querySelector('.ah-day-earlier');
+  assert(earlierDriveToggle.textContent.includes('2 earlier'));
+  assert.equal(earlierDriveToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(host.querySelector('.ah-day-earlier-list').hidden, true);
+  assert.equal(host.querySelectorAll('.ah-drive-list .ah-drive-row').length, 1);
+  assert.equal(host.querySelectorAll('.ah-day-earlier-list .ah-drive-row').length, 2);
+  const chevron = earlierDriveToggle.querySelector('.ah-day-earlier-chev');
+  assert.equal(chevron.getAttribute('aria-hidden'), 'true');
+  earlierDriveToggle.click();
+  assert.equal(earlierDriveToggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(host.querySelector('.ah-day-earlier-list').hidden, false);
+  assert(host.querySelector('.ah-day-earlier-list').textContent.includes('Pretend Meadow'));
+  earlierDriveToggle.click();
+  assert.equal(host.querySelector('.ah-day-earlier-list').hidden, true);
+  undo();
+  nowIso = '2026-12-08T20:00:00';
+  undo = w.PwaCards.summary('plan_day', host, { date: 'today' });
+  assert(host.querySelector('.ah-day-earlier').textContent.includes('3 earlier'));
+  assert.equal(host.querySelector('.ah-day-earlier-list').hidden, true);
+  assert(host.textContent.includes('No more drives today.'));
+  assert(host.querySelector('.ah-summary-head').textContent.includes('0 left'));
+  host.querySelector('.ah-day-earlier').click();
+  assert.equal(host.querySelector('.ah-day-earlier-list').hidden, false);
+  assert.equal(host.querySelectorAll('.ah-day-earlier-list .ah-drive-row').length, 3);
   undo();
 
   // 2b. Thursday -> from top
@@ -1861,8 +1891,8 @@ w.scheduleData = {
 function checkAt(time, expected) {
   nowIso = '2026-12-08T'+time;
   const restore = w.PwaCards.summary('plan_day',host,{date:'today'});
-  assert.equal(host.querySelectorAll('.ah-drive-row').length,expected);
-  const text = host.textContent;
+  assert.equal(host.querySelectorAll('.ah-drive-list .ah-drive-row').length,expected);
+  const text = host.querySelector('.ah-drive-list')?.textContent || '';
   restore(); restore(); return text;
 }
 const outbound = checkAt('08:30:00',2);
@@ -1919,7 +1949,8 @@ assert(!row.textContent.includes('10:00 AM'));
 restore();
 w.scheduleData.completed_drives = ['route_a_1'];
 restore = w.PwaCards.summary('plan_day',host,{date:'today'});
-assert.equal(host.querySelectorAll('.ah-drive-row').length,1,'only first layover leg completed');
+assert.equal(host.querySelectorAll('.ah-drive-list .ah-drive-row').length,1,'only first layover leg completed');
+assert.equal(host.querySelectorAll('.ah-day-earlier-list .ah-drive-row').length,1,'completed leg remains in earlier fold');
 restore();
 """,
     'dinner_errors': r"""

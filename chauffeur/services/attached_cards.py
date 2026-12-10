@@ -8,7 +8,7 @@ from services import app_cards, built_cards, rich_parts
 
 _log = logging.getLogger(__name__)
 
-READS = {'get_calendar_events': ('events', 'event'), 'get_drive_digest': ('events', 'event'),
+READS = {'get_calendar_events': ('events', 'event'),
          'get_tonights_plate': ('dishes', 'dish'), 'suggest_dinner': ('dishes', 'dish'),
          'board_view': ('board_id', 'board')}
 
@@ -103,6 +103,11 @@ def _lists(args, result, viewer):
     return 'lists', {'list_id': list_id} if list_id else {}
 
 
+def _projects(args, result, viewer):
+    if viewer.get('role') not in ('helper', 'guest'):
+        return 'projects', {}
+
+
 APP_CARD_READS = {
     'get_calendar_events': partial(_day, family=True),
     'get_days': _day,
@@ -110,11 +115,12 @@ APP_CARD_READS = {
     'list_chores': _chores,
     'get_tonights_plate': _meal,
     'get_shopping_list_items': _lists,
+    'list_projects': _projects,
     'list_open_findings': lambda args, result, viewer: ('needs_you', {}) if result.get('count', 0) > 0 else None,
 }
 
 _ROWS = {'get_calendar_events': 'events', 'get_days': 'days', 'get_drive_digest': 'events',
-         'list_chores': 'chores', 'get_tonights_plate': 'dishes'}
+         'list_chores': 'chores', 'get_tonights_plate': 'dishes', 'list_projects': 'projects'}
 
 
 def _trim(value, limit):

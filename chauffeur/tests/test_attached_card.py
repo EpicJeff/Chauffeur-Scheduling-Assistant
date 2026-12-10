@@ -26,7 +26,7 @@ class AttachedCardTests(unittest.TestCase):
             'start_date': '2026-12-10', 'end_date': '2026-12-10'}}]}, {'message': message}]
         handlers = ('get_calendar_events', 'get_drive_digest', 'get_tonights_plate', 'suggest_dinner',
                     'board_view', 'get_days', 'list_chores', 'get_shopping_list_items', 'list_open_findings',
-                    'get_weather', 'get_week_dinners', 'get_household_status')
+                    'get_weather', 'get_week_dinners', 'get_household_status', 'list_projects')
         with ExitStack() as stack:
             stack.enter_context(patch.object(router, 'call_gemma_with_fallback', side_effect=replies))
             # Keep the real execute_tool -> handle_search_places envelope.
@@ -276,6 +276,34 @@ class AttachedCardTests(unittest.TestCase):
                 self.assertEqual(answer['card']['card'], card)
                 self.assertEqual(answer['card']['params'], params)
 
+    def test_projects_read_attaches_directory(self):
+        for projects in ([{'id': 'one'}, {'id': 'two'}], [{'id': 'one'}]):
+            with self.subTest(projects=projects):
+                card = self.run_read({'projects': projects}, name='list_projects', args={})['card']
+                self.assertEqual(card['kind'], 'app_card')
+                self.assertEqual(card['card'], 'projects')
+                self.assertEqual(card['params'], {})
+        for result in ({'projects': []}, {}, {'projects': [None]}, {'projects': {}},
+                       {'projects': [{}], 'error': 'Unavailable'},
+                       {'projects': [{}], 'status': 'error'}):
+            with self.subTest(result=result):
+                self.assertIsNone(self.run_read(result, name='list_projects', args={})['card'])
+        for role in ('helper', 'guest', 'child'):
+            self.assertIsNone(self.run_read({'projects': [{'id': 'one'}]}, name='list_projects', args={},
+                                           actor={**self.actor, 'role': role})['card'])
+        self.assertIsNone(self.run_read({'projects': [{'id': 'one'}]}, name='list_projects', args={},
+                                       at_panel=True)['card'])
+
+    def test_drive_descriptions_separate_schedule_from_driving(self):
+        interfaces = (tools.get_available_tools(), [t['function'] for t in tools.get_openai_tools()])
+        for interface in interfaces:
+            descriptions = {t['name']: t['description'] for t in interface}
+            self.assertNotIn('look like', descriptions['get_drive_digest'])
+            for name in ('get_drive_digest', 'post_weekly_digest'):
+                self.assertIn('get_calendar_events', descriptions[name])
+                self.assertIn('no member_name', descriptions[name])
+                self.assertIn('get_days', descriptions[name])
+
     def test_app_read_refusals(self):
         for name, field in [('get_calendar_events', 'events'), ('get_days', 'days'),
                             ('get_drive_digest', 'events'), ('list_chores', 'chores'),
@@ -326,8 +354,8 @@ class AttachedCardTests(unittest.TestCase):
                         expected)
                     for nudge in (
                             'My day / my schedule / what do I have: use get_days (member_name omitted or the asker); answer with only their items.',
-                            "Today / Thursday / tomorrow without 'my': use get_calendar_events with no member_name for the whole family; say whose each item is.",
-                            "Who's driving today? Use get_drive_digest and plan_day; drives and drivers belong on the Plan card."):
+                            "Today / Thursday / tomorrow without 'my', including 'what does today look like': use get_calendar_events with no member_name for the whole family; say whose each item is.",
+                            "Who's driving today? Use get_drive_digest only for drive/driver asks and plan_day; drives and drivers belong on the Plan card."):
                         self.assertEqual(nudge in call.args[2], expected and actor['role'] in ('parent', 'adult'))
                     self.assertNotIn("Today / Thursday / this week without 'my'", call.args[2])
                     self.assertNotIn('For list answers, say it in one sentence and let the card carry the rows.', call.args[2])
@@ -483,11 +511,17 @@ class AttachedCardTests(unittest.TestCase):
             self.assertNotIn('Swimming', ' '.join(output))
 
     def test_single_event_keeps_rich_card_multiple_get_day_empty_gets_none(self):
-        for name in ('get_calendar_events', 'get_drive_digest'):
-            answer = self.run_read({'status': 'success', 'events': [self.event]}, name=name)
-            self.assertEqual(answer['card']['parts'][0]['data']['title'], 'Swimming')
+        answer = self.run_read({'status': 'success', 'events': [self.event]})
+        self.assertEqual(answer['card']['parts'][0]['data']['title'], 'Swimming')
         self.assertIsNone(self.run_read({'status': 'success', 'events': []})['card'])
         self.assertEqual(self.run_read({'events': [self.event, {**self.event, 'id': 'two'}]})['card']['card'], 'day')
+
+    def test_single_drive_event_keeps_plan_card(self):
+        card = self.run_read({'events': [self.event]}, name='get_drive_digest',
+                             args={'target_date': '2026-12-11'})['card']
+        self.assertEqual(card['kind'], 'app_card')
+        self.assertEqual(card['card'], 'plan_day')
+        self.assertEqual(card['params'], {'date': '2026-12-11'})
 
     def test_several_calls_of_same_read_use_last(self):
         calls = [{'name': 'get_calendar_events', 'arguments': {'start_date': d, 'end_date': d}}
