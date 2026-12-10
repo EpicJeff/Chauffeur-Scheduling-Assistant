@@ -1,6 +1,7 @@
 """Run the real router with a stubbed model and invented read results."""
 import unittest
 import datetime
+import json
 from unittest.mock import patch
 from contextlib import ExitStack
 from harness import check  # noqa: F401
@@ -21,7 +22,7 @@ class AttachedCardTests(unittest.TestCase):
         p.start(); self.addCleanup(p.stop)
 
     def run_read(self, result, *, name='get_calendar_events', source='family', at_panel=False, actor=None, calls=None,
-                 message='Here is the answer.', args=None, results=None):
+                 message='Here is the answer.', args=None, results=None, ask='Tell me about this.', history=None):
         replies = [{'tool_calls': calls or [{'name': name, 'arguments': args if args is not None else {
             'start_date': '2026-12-10', 'end_date': '2026-12-10'}}]}, {'message': message}]
         handlers = ('get_calendar_events', 'get_drive_digest', 'get_tonights_plate', 'suggest_dinner',
@@ -36,7 +37,7 @@ class AttachedCardTests(unittest.TestCase):
                 value = (results or {}).get(handler, result)
                 stack.enter_context(patch.object(tools, handler, return_value=value))
                 stack.enter_context(patch.object(router, handler, return_value=value, create=True))
-            return router.process_agent_request('Tell me about this.', source=source,
+            return router.process_agent_request(ask, source=source, history=history,
                 acting_member=actor or self.actor, at_panel=at_panel)
 
     def built_reads(self):
@@ -303,6 +304,116 @@ class AttachedCardTests(unittest.TestCase):
                 self.assertIn('get_calendar_events', descriptions[name])
                 self.assertIn('no member_name', descriptions[name])
                 self.assertIn('get_days', descriptions[name])
+            for phrase in ('multi-day driver ranges only', 'my drives Friday',
+                           'show my drives tomorrow', "member_name for 'my'", 'never this tool'):
+                self.assertIn(phrase, descriptions['get_calendar_events'])
+
+    def test_drive_ask_detection(self):
+        from services import attached_cards
+        for ask in ('my drive Friday', 'SHOW MY DRIVES FRIDAY', "Who's driving?",
+                    'Who is the driver?', 'Which drivers?', 'leave by 5',
+                    'When do I leave?', 'prep kit tomorrow'):
+            with self.subTest(ask=ask):
+                self.assertTrue(attached_cards._is_drive_ask(ask))
+        for ask in (None, '', "what's on Friday", 'driveway', 'driverside',
+                    'drive to the park', 'drive me home', 'navigate to my drive',
+                    'directions for my drives'):
+            with self.subTest(ask=ask):
+                self.assertFalse(attached_cards._is_drive_ask(ask))
+
+    def test_drive_ask_single_day_reads_attach_plan(self):
+        from services import attached_cards
+        day = '2026-12-11'
+        for name, result in (('get_calendar_events', {'events': [{}, {}]}),
+                             ('get_days', {'days': [{}]})):
+            for member in ({}, {'member_name': self.actor['name']}):
+                for end in ({}, {'end_date': day}):
+                    args = {'start_date': day, **end, **member}
+                    with self.subTest(tool=name, args=args):
+                        card = attached_cards.from_results(
+                            {name + ':' + json.dumps(args): result}, self.actor,
+                            ask='Show my drives Friday')
+                        self.assertEqual(card['card'], 'plan_day')
+                        self.assertEqual(card['params'], {'date': day})
+
+    def test_drive_ask_preserves_ranges_and_schedule_asks(self):
+        from services import attached_cards
+        for name, result in (('get_calendar_events', {'events': [{}, {}]}),
+                             ('get_days', {'days': [{}]})):
+            args = {'start_date': '2026-12-11', 'end_date': '2026-12-12'}
+            reads = {name + ':' + json.dumps(args): result}
+            self.assertEqual(attached_cards.from_results(reads, self.actor, ask='my drives'),
+                             attached_cards.from_results(reads, self.actor))
+            self.assertEqual(attached_cards.from_results(reads, self.actor, ask='my drives')
+                             ['params']['through'], '2026-12-12')
+            reads = {name + ':{}': result}
+            for ask in (None, '', "what's on Friday", 'drive to the park', 'drive me home',
+                        'navigate to my drive', 'directions for my drives'):
+                with self.subTest(tool=name, ask=ask):
+                    self.assertEqual(attached_cards.from_results(reads, self.actor, ask=ask),
+                                     attached_cards.from_results(reads, self.actor))
+
+    def test_drive_ask_single_event_uses_plan_but_range_keeps_record(self):
+        from services import attached_cards
+        args = {'start_date': '2026-12-11', 'end_date': '2026-12-11'}
+        result = {'events': [self.event]}
+        reads = {'get_calendar_events:' + json.dumps(args): result}
+        self.assertEqual(attached_cards.from_results(reads, self.actor)['kind'], 'built_card')
+        card = attached_cards.from_results(reads, self.actor, ask='Show my drives Friday')
+        self.assertEqual(card['card'], 'plan_day')
+        self.assertEqual(card['params'], {'date': '2026-12-11'})
+        for end in ('2026-12-12', '2027-01-11'):
+            for member in ({}, {'member_name': 'Other adult'}):
+                reads = {'get_calendar_events:' + json.dumps({**args, 'end_date': end, **member}): result}
+                self.assertEqual(attached_cards.from_results(reads, self.actor, ask='my drives'),
+                                 attached_cards.from_results(reads, self.actor))
+
+    def test_drive_ask_keeps_viewer_and_member_gates(self):
+        from services import attached_cards
+        for name, result in (('get_calendar_events', {'events': [self.event]}),
+                             ('get_calendar_events', {'events': [{}, {}]}),
+                             ('get_days', {'days': [{}]})):
+            for role in ('helper', 'guest', 'child'):
+                with self.subTest(tool=name, role=role, result=result):
+                    self.assertIsNone(attached_cards.from_results({name + ':{}': result},
+                        {**self.actor, 'role': role}, ask='my drives'))
+            for args in ({'member_name': 'Other adult'}, {'driver_id': 'other-driver'}):
+                with self.subTest(tool=name, args=args, result=result):
+                    self.assertIsNone(attached_cards.from_results(
+                        {name + ':' + json.dumps(args): result}, self.actor, ask='my drives'))
+
+    def test_router_passes_drive_ask_to_attachment(self):
+        from services import attached_cards
+        ask = 'Show my drives Friday'
+        with patch.object(attached_cards, 'from_results', wraps=attached_cards.from_results) as attach:
+            card = self.run_read({'events': [self.event]},
+                args={'start_date': '2026-12-11', 'end_date': '2026-12-11',
+                      'member_name': self.actor['name']}, ask=ask)['card']
+        self.assertEqual(attach.call_args.kwargs, {'ask': ask})
+        self.assertEqual(card['card'], 'plan_day')
+        self.assertEqual(card['params'], {'date': '2026-12-11'})
+
+    def test_router_schedule_ask_ignores_drive_words_in_history(self):
+        from services import attached_cards
+        ask = "What's on Friday?"
+        history = [{'role': 'assistant', 'content': 'Demo Rowan is driving; leave by 3:40.'}]
+        with patch.object(attached_cards, 'from_results', wraps=attached_cards.from_results) as attach:
+            card = self.run_read({'events': [{}, {}]}, ask=ask, history=history,
+                args={'start_date': '2026-12-11', 'end_date': '2026-12-11'})['card']
+        self.assertEqual(attach.call_args.kwargs, {'ask': ask})
+        self.assertEqual(card['card'], 'day')
+        self.assertEqual(card['params'], {'date': '2026-12-11', 'scope': 'family'})
+
+    def test_router_drive_ask_ignores_navigation_words_in_history(self):
+        from services import attached_cards
+        ask = 'Show my drives Friday'
+        history = [{'role': 'assistant', 'content': 'Demo Rowan can use directions to navigate to the pool.'}]
+        with patch.object(attached_cards, 'from_results', wraps=attached_cards.from_results) as attach:
+            card = self.run_read({'events': [{}, {}]}, ask=ask, history=history,
+                args={'start_date': '2026-12-11', 'end_date': '2026-12-11'})['card']
+        self.assertEqual(attach.call_args.kwargs, {'ask': ask})
+        self.assertEqual(card['card'], 'plan_day')
+        self.assertEqual(card['params'], {'date': '2026-12-11'})
 
     def test_app_read_refusals(self):
         for name, field in [('get_calendar_events', 'events'), ('get_days', 'days'),
@@ -355,7 +466,7 @@ class AttachedCardTests(unittest.TestCase):
                     for nudge in (
                             'My day / my schedule / what do I have: use get_days (member_name omitted or the asker); answer with only their items.',
                             "Today / Thursday / tomorrow without 'my', including 'what does today look like': use get_calendar_events with no member_name for the whole family; say whose each item is.",
-                            "Who's driving today? For drive/driver asks only, use get_drive_digest and plan_day; drives and drivers belong on the Plan card."):
+                            "Who's driving today? For drive/driver asks only, use get_drive_digest and plan_day; drives and drivers belong on the Plan card. 'show my drives Friday' -> get_drive_digest with target_date Friday and member_name = the asker."):
                         self.assertEqual(nudge in call.args[2], expected and actor['role'] in ('parent', 'adult'))
                     self.assertNotIn("Today / Thursday / this week without 'my'", call.args[2])
                     self.assertNotIn('For list answers, say it in one sentence and let the card carry the rows.', call.args[2])
