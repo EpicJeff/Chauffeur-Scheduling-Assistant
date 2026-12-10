@@ -3,6 +3,7 @@ import { mountTwin } from '../twin_view.js';
 import { mountSlowFrameGuard } from './slow_frame_guard.js';
 import { mountViewMode } from './view_mode.js';
 import { mountLighting } from './lighting.js';
+import { mountLightPreview } from './light_preview.js';
 import { mountGameView } from './game_view.js';
 import { runDirector } from '../twin_director.js';
 import { request, createPolling, idleInterval, buildInterval, checkpoint, plain, report, active, session } from './api.js';
@@ -366,6 +367,7 @@ export async function boot() {
       if (planRenderKey(plan) === planRenderKey(view.plan) && !view.hasPendingPreview?.()) {
         deferredFallback = deferredAnswer = false; lastScene = signature;
         view.acceptPlan(plan);
+        view.lightPreview?.refresh();
         return;
       }
       const result = await settleView(plan, { op: null, correction: true });
@@ -435,6 +437,7 @@ export async function boot() {
       }
     }
     if (result.selection !== selection) tools?.select(result.selection);
+    view.lightPreview?.refresh();
     scheduleEditCheck();
     return result;
   }
@@ -530,6 +533,7 @@ export async function boot() {
       tools?.refreshCard();
       // Fixture and effect markers are drawn by the device tools, not the scene.
       devices?.refresh();
+      view.lightPreview?.refresh();
     }
     let result;
     try { result = await queued.saved; }
@@ -701,6 +705,7 @@ export async function boot() {
     for (const row of materialSlots) row.refresh?.();
     library?.refresh();
     devices?.refresh();
+    view?.lightPreview?.refresh();
     flags?.refresh();
     pauses?.sync();
     checks?.sync();
@@ -1034,7 +1039,7 @@ export async function boot() {
     cancelEditCheck();
     refreshPending.clear();
     refreshTopLevel = false;
-    polling.stop(); buildGhosts?.clear(); view?.dispose(); lifecycle.abort(); panel.dispose();
+    polling.stop(); buildGhosts?.clear(); lifecycle.abort(); view?.dispose(); panel.dispose();
     window.removeEventListener('editor-signed-out', signedOut);
     document.removeEventListener('visibilitychange', foreground);
     window.removeEventListener('focus', foreground);
@@ -1061,7 +1066,9 @@ export async function boot() {
     view.isGestureActive = gestureActive;
     const hiddenState = visibility.snapshot(); view.setHiddenPieces?.(hiddenState.hidden, hiddenState.hiddenKinds);
     mountViewMode(view, el('editor-mode'), { signal: lifecycle.signal });
-    mountLighting(view, el('editor-lighting'), { signal: lifecycle.signal });
+    const fixturePlan = () => timeline?.preview() || shownPlan();
+    view.lightPreview = mountLightPreview(view, { getPlan: fixturePlan, getLayout: fixturePlan, signal: lifecycle.signal });
+    mountLighting(view, el('editor-lighting'), { signal: lifecycle.signal, preview: view.lightPreview });
     mountGameView(view, el('editor-view-menu'), { signal: lifecycle.signal });
     buildGhosts = createBuildGhosts(view);
     if (new URLSearchParams(location.search).get('test') === '1') hooks.buildGhosts = buildGhosts;
@@ -1188,6 +1195,7 @@ export async function boot() {
     });
     if (new URLSearchParams(location.search).get('test') === '1') window.__twinEditor = {
       haLink: tools.haLink,
+      fixtures: devices.fixtureHandles,
       selection: tools.selection, selectionStore: tools.selectionStore, members: tools.selectedMembers,
       handles: () => [...tools.handles(), ...lot.handles()], op: applyOp, applyBatch,
       terrain,

@@ -251,7 +251,8 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
         value = Number.isFinite(exact) ? exact : snapValue('angle', (angle + 540) % 360 - 180, free);
         transform = { angle: value };
       } else {
-        value = clamp(Number.isFinite(exact) ? exact : snapValue('scale', Math.hypot(...b) / Math.max(.01, Math.hypot(...a)), free));
+        const raw = 2 ** ((event.clientX - g.press.clientX - (event.clientY - g.press.clientY)) / 150);
+        value = clamp(Number.isFinite(exact) ? exact : snapValue('scale', raw, free));
         transform = { factor: value };
       }
       try {
@@ -311,7 +312,8 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
       g.operation = r.shape ? shapeOperation(r, change) : r.fixture
         ? { op: 'update_light_fixture', entity_id: r.entity_id, id: piece.id, change } : objectOperation(r, change);
     } else {
-      const raw = Number.isFinite(exact) ? exact : snapValue('scale', axis === null ? Math.hypot(...b) / Math.max(.01, Math.hypot(...a)) : b[axis] / (a[axis] || .01), free);
+      const uniform = 2 ** ((event.clientX - g.press.clientX - (event.clientY - g.press.clientY)) / 150);
+      const raw = Number.isFinite(exact) ? exact : snapValue('scale', axis === null ? uniform : b[axis] / (a[axis] || .01), free);
       live = clamp(raw); valueKind = 'factor';
       if (r.shape) {
         const scale = [axis === 1 ? 1 : live, axis === 0 ? 1 : live];

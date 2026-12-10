@@ -966,9 +966,6 @@ export function createGizmo3d({
     } else if (kind === 'gizmo_scale') {
       g.mode = 'uniform_scale';
       g.axis = 'uniform';
-      g.planeNormal = axes.z;
-      g.startPt = planePoint(event, originWorld, axes.z);
-      g.startDist = g.startPt ? g.startPt.distanceTo(originWorld) / FT : 0;
     } else {
       return false;
     }
@@ -1142,19 +1139,10 @@ export function createGizmo3d({
       delta = { scale: { axis: g.axis, factor } };
       groupTransformArg = { factor };
     } else {
-      // Uniform scale via centre cube (screen-space drag, or radial ratio when started off-centre).
-      let raw;
-      if (Number.isFinite(exact)) {
-        raw = exact;
-      } else if (g.startDist >= Math.max(0.05, g.scaleFt * 0.25)) {
-        const pt = planePoint(event, g.originWorld, g.planeNormal);
-        if (!pt) return;
-        raw = (pt.distanceTo(g.originWorld) / FT) / g.startDist;
-      } else {
-        const dx = event.clientX - g.press.clientX;
-        const dy = event.clientY - g.press.clientY;
-        raw = 1 + (dx - dy) / 100;
-      }
+      // Uniform scale depends only on CSS pixels from the press, for every mount orientation.
+      const dx = event.clientX - g.press.clientX;
+      const dy = event.clientY - g.press.clientY;
+      const raw = 2 ** ((dx - dy) / 150);
       const factor = clamp(Number.isFinite(exact) ? exact : snapValue('scale', raw, free));
       live = factor;
       valueKind = 'factor';

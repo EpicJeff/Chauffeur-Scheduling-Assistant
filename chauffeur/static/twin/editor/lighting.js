@@ -2,7 +2,7 @@ const KEY = 'chf.editor.lighting';
 const choices = ['day', 'night', 'now', 'live'];
 
 // Device-only viewport preference; it never changes the household's settings.
-export function mountLighting(view, host, { storage, signal } = {}) {
+export function mountLighting(view, host, { storage, signal, preview } = {}) {
   let choice = 'day';
   try {
     storage ??= globalThis.localStorage;
@@ -19,9 +19,14 @@ export function mountLighting(view, host, { storage, signal } = {}) {
     });
   }
   host.addEventListener('click', event => {
+    if (event.target.closest('[data-editor-preview-all]')) { preview?.all(!preview.isAll()); return; }
     const button = event.target.closest('[data-editor-lighting]');
     if (button) select(button.dataset.editorLighting);
   }, { signal });
+  const syncPreview = () => host.querySelector('[data-editor-preview-all]')?.setAttribute('aria-pressed', String(preview?.isAll() || false));
+  const unsubscribe = preview?.onChange(syncPreview);
+  signal?.addEventListener('abort', () => unsubscribe?.(), { once: true });
+  syncPreview();
   select(choice);
   return { select, choice: () => choice };
 }

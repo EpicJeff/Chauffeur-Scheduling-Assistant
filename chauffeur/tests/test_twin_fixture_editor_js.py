@@ -21,6 +21,38 @@ function setup(){
   op:async o=>{sent.push(o);},getPlan:()=>plan,prepare(){},tools:{setTool(){},select(){},selection:()=>({}),haLink:{state:()=>({devices:[]})}}};
 }
 const THREE=await import('three');
+await test('preview toggle only for light fixtures, tracks switch and quota without saving',async()=>{
+ const {fixtureCard}=await modules(),s=setup();let enabled=false,notify=()=>{};
+ const preview={on:()=>enabled,set(id,on){assert.equal(id,fixture.id);enabled=on;notify();},overflow:()=>enabled?[fixture.id]:[],onChange(fn){notify=fn;return()=>{};}};
+ const card=fixtureCard({...s,library:undefined,entity_id:'light.a',preview}),toggle=byText(card,'Preview light');assert.ok(toggle);assert.equal(toggle.getAttribute('aria-pressed'),'false');
+ await click(toggle);assert.equal(toggle.getAttribute('aria-pressed'),'true');assert.ok(textOf(card).includes("Glow only: this tier's real lights are full."));assert.equal(s.sent.length,0);
+ s.plan.light_fixtures['light.a']=[{...fixture,shape:'model',model:'empty',model_frame:{anchors:[]}}];
+ const empty=fixtureCard({...s,library:undefined,entity_id:'light.a',preview}),mountToggle=byText(empty,'Preview light');assert.ok(mountToggle);
+ await click(mountToggle);assert.equal(mountToggle.getAttribute('aria-pressed'),'false');assert.equal(s.sent.length,0);
+});
+await test('model fixture summary and body show actual light shapes including legacy anchors',async()=>{
+ const {fixtureCard,createFixtureEditor}=await modules(),s=setup(),previous=window.twinManifest,previousFetch=globalThis.fetch;
+ window.twinManifest={tv:{kind:'lamp',name:'TV'}};globalThis.fetch=async()=>new Response('[]',{status:200});
+ const anchor=(id,extra={})=>({id,kind:'light',at:[0,0,0],dir:[0,-1,0],...extra});
+ try{
+  for(const [anchors,label] of [
+   [[anchor('area',{shape:'area',size:[1,1]})],'1 area light'],
+   [[anchor('a',{cone_deg:40}),anchor('b',{shape:'spot',cone_deg:50})],'2 spot lights'],
+   [[anchor('point'),anchor('area',{shape:'area',size:[1,1]})],'1 point, 1 area'],
+   [[anchor('line',{shape:'line',to:[1,0,0]})],'1 line light'],
+   [[],'lights from its mount']]){
+   s.plan.light_fixtures['light.a']=[{...fixture,shape:'model',model:'tv',model_frame:{anchors}}];
+   const card=fixtureCard({...s,library:undefined,entity_id:'light.a'}),row=card.querySelector('details');
+   assert.ok(row.querySelector('summary').textContent.includes(label));
+   assert.equal(row.querySelector('[data-fixture-model-info]').textContent,'TV · '+label);
+   // Device and selected-fixture cards both mount the same fixtureCard builder.
+   const signal=new AbortController(),editor=createFixtureEditor({...s,library:undefined,signal:signal.signal});editor.showDevice({entity_id:'light.a',name:'TV',device_id:'tv'});
+   assert.ok(textOf(document.getElementById('piece-card')).includes(label));
+   editor.showDevice({entity_id:'light.a',name:'TV',device_id:'tv'},fixture.id);
+   assert.ok(textOf(document.getElementById('piece-card')).includes(label));signal.abort();
+  }
+ }finally{window.twinManifest=previous;globalThis.fetch=previousFetch;s.signal.abort();}
+});
 const gableFixtures=[];
 for(const ridge of ['x','y'])for(const gable of ['front','rear'])for(const resolved of [true,false])await test(`gable_window_${ridge}_${gable}_${resolved?'floor':'absolute'}_point_and_line_save`,async()=>{
  const {createFixtureEditor}=await modules(),s=setup();
@@ -460,12 +492,18 @@ await test('model_slot_assigns_swaps_and_clears_lamp_models',async()=>{
   assert.deepEqual(s.sent.at(-1),{op:'update_light_fixture',entity_id:'light.a',id:spotRot.id,
    change:{shape:'model',model:'builtin_sconce',mount_normal:[0,0,1],rotation_deg:45}});
   const mNode=rowOf(modelRow.id);
-  assert.equal(textOf(mNode.querySelector('summary')),`Model · Wall Sconce · ${modelRow.id.slice(-8)}`);
+  assert.equal(textOf(mNode.querySelector('summary')),`Model · Wall Sconce · 1 point light · ${modelRow.id.slice(-8)}`);
   assert.ok(textOf(mNode).includes('Wall Sconce'));
-  assert.ok(textOf(mNode).includes('1 light point'));
+  assert.ok(textOf(mNode).includes('1 point light'));
   const rot=mNode.querySelector('[aria-label="Rotation (degrees)"]');
   rot.value='90';await fire(rot,'change');
   assert.deepEqual(s.sent.at(-1),{op:'update_light_fixture',entity_id:'light.a',id:modelRow.id,change:{rotation_deg:90}});
+  const size=mNode.querySelector('[aria-label="Scale"]');
+  assert.equal(Number(size.value),1);assert.equal(Number(size.min),.05);assert.equal(Number(size.max),20);
+  size.value='2.5';await fire(size,'change');
+  assert.deepEqual(s.sent.at(-1),{op:'update_light_fixture',entity_id:'light.a',id:modelRow.id,change:{scale:2.5}});
+  const sent=s.sent.length;size.value='30';await fire(size,'change');
+  assert.equal(s.sent.length,sent);
   const off=mNode.querySelector('[aria-label="Offset (ft)"]');
   off.value='1.5';await fire(off,'change');
   assert.deepEqual(s.sent.at(-1),{op:'update_light_fixture',entity_id:'light.a',id:modelRow.id,change:{offset_ft:1.5}});
@@ -587,7 +625,7 @@ await test('duplicate_model_fixture_strips_model_frame_and_no_light_points_hint'
   const link=emptyRow.querySelector('a');
   assert.ok(link);assert.equal(link.href,'/house/library?model=sconce_empty');
   assert.ok(!textOf(litRow).includes('This lamp has no light points yet.'));
-  assert.ok(textOf(litRow).includes('2 light points'));
+  assert.ok(textOf(litRow).includes('2 point lights'));
   await click(byText(emptyRow,'Duplicate'));
   const dup=s.sent.at(-1);
   assert.equal(dup.op,'add_light_fixture');

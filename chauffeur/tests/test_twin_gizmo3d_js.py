@@ -462,6 +462,26 @@ near(ops.at(-1).operation.properties.rotation, 43, 'typed 33 -> 10 + 33 = 43');
 
 // Scale uniform, X, Y, Z and clamping.
 tool = 'scale';
+async function screenScaleCases(building, scaleOf) {
+  for (const offset of [[0, 0], [5, -4], [-5, 4]]) {
+    for (const [dx, dy, want] of [[150, 0, 2], [0, -150, 2], [-150, 0, .5]]) {
+      const h = handle('gizmo_scale'), at = projectEvent(h.at, building);
+      const press = { ...at, clientX: at.clientX + offset[0], clientY: at.clientY + offset[1] };
+      assert.ok(gizmo.begin(press, h));
+      gizmo.update({ ...press, clientX: press.clientX + dx, clientY: press.clientY + dy }, { free: false });
+      await gizmo.commit();
+      near(scaleOf(ops.at(-1).operation), want, 'uniform scale uses CSS pixels from the press');
+    }
+    const h = handle('gizmo_scale'), at = projectEvent(h.at, building), before = ops.length;
+    const press = { ...at, clientX: at.clientX + offset[0], clientY: at.clientY + offset[1] };
+    assert.ok(gizmo.begin(press, h));
+    gizmo.update({ ...press, clientX: press.clientX + 150 });
+    gizmo.update(press);
+    await gizmo.commit();
+    assert.equal(ops.length, before, 'dragging back to press returns factor 1 without saving');
+  }
+}
+await screenScaleCases(plan.buildings[0], o => o.properties.scale);
 op = await drag('gizmo_scale_x', h => h.at.map((v, i) => h.centre[i] + 2 * (v - h.centre[i])), false, undefined, plan.buildings[0]);
 assert.deepEqual(op.properties.scale_axes, [2, 1, 1]);
 op = await drag('gizmo_scale_y', h => h.at, false, 3, plan.buildings[0]);
@@ -759,6 +779,12 @@ near(ops.at(-1).operation.change.mount_normal[1], 0.25, 'lamp 30 deg Local Y til
 near(ops.at(-1).operation.change.mount_normal[2], Math.sqrt(3) / 2, 'lamp 30 deg Local Y tilt z');
 lampFixture.rotation_deg = 0;
 gizmo.setSpace('world');
+tool = 'scale';
+for (const normal of [[0, 0, 1], [1, 0, 0], [0, -1, 0]]) {
+  lampFixture.mount_normal = normal;
+  await screenScaleCases(undefined, o => o.change.scale);
+}
+lampFixture.mount_normal = [0, 0, 1];
 
 // Finding 1 regression: area light scale uses Local axes even in World mode (90 deg and 30 deg).
 const areaFixture = plan.light_fixtures['light.a'].find(f => f.id === F(4));

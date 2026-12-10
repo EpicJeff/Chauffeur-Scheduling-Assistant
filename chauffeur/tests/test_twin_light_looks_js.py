@@ -11,11 +11,11 @@ const {markerOnColor} = await import(file('static/twin/palette.js'));
 const look = {colour:[0,80,255],effects:{caribbean:[[255,0,0],[0,0,255]],party:[[0,255,0]]}};
 check('palette_precedence_normalization_linear_average_and_single_stop',()=>{
   const a = {effect:' Caribbean ',rgb_color:[0,255,0]};
-  assert.deepEqual(C.resolveLightColour(a,look),{rgb:[188,0,188],palette:[[255,0,0],[0,0,255]]});
+  assert.deepEqual(C.resolveLightColour(a,look),{rgb:[188,0,188],palette:[[255,0,0],[0,0,255]],explicitColour:true});
   assert.deepEqual(R.lightColor(a,look),[188,0,188]);
-  assert.deepEqual(C.resolveLightColour({effect:'PARTY'},look),{rgb:[0,255,0]});
-  assert.deepEqual(C.resolveLightColour({effect:'different',rgb_color:[1,2,3]},look),{rgb:[1,2,3]});
-  assert.deepEqual(C.resolveLightColour({},look),{rgb:[0,80,255]});
+  assert.deepEqual(C.resolveLightColour({effect:'PARTY'},look),{rgb:[0,255,0],explicitColour:true});
+  assert.deepEqual(C.resolveLightColour({effect:'different',rgb_color:[1,2,3]},look),{rgb:[1,2,3],explicitColour:true});
+  assert.deepEqual(C.resolveLightColour({},look),{rgb:[0,80,255],explicitColour:true});
   for(const attrs of [{rgb_color:[3,4,5]},{hs_color:[120,100]},{xy_color:[.3,.3]},{effect:'Blue'},{color_temp_kelvin:2700},{color_temp:300}])
     assert.deepEqual(R.lightColor(attrs,look),R.lightColor(attrs),'automatic source wins over fixed');
   for(const domain of ['switch','input_boolean','fan']) assert.deepEqual(emission({state:'on'},domain,look).rgb,look.colour);
@@ -29,7 +29,7 @@ check('malformed_looks_never_throw_or_change_automatic_colour',()=>{
     {effects:{caribbean:Array(5).fill([1,2,3])}},{effects:{caribbean:[[NaN,0,0]]}},
     {effects:{caribbean:'red'}},{effects:{caribbean:[[1,2]]}},{effects:{caribbean:[Array(3)]}},
     {effects:{caribbean:Array(2)}},{effects:[]},{effects:null},{unknown:1}]) {
-    assert.deepEqual(C.resolveLightColour({effect:'caribbean'},bad),{rgb:[255,241,201]});
+    assert.deepEqual(C.resolveLightColour({effect:'caribbean'},bad),{rgb:[255,241,201],explicitColour:false});
     assert.deepEqual(R.lightColor({rgb_color:[5,6,7]},bad),[5,6,7]);
   }
   assert.deepEqual(R.lightColor(),[255,241,201]);
