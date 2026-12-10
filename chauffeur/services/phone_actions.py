@@ -2,6 +2,7 @@
 import re
 from datetime import datetime, timezone
 from urllib.parse import quote, urlsplit
+from zoneinfo import ZoneInfo
 
 from services import access, scope, storage
 
@@ -78,6 +79,7 @@ def _title_matches(event, target):
         return False
     title, target = ' '.join(e), ' '.join(t)
     return bool(''.join(t) == ''.join(e) or _title_subset(t, e) or _title_subset(e, t)
+                # Kept from the old rule; the subset check already covers a whole-phrase match.
                 or re.search(r'\b' + re.escape(title) + r'\b', target)
                 or re.search(r'\b' + re.escape(target) + r'\b', title))
 
@@ -104,17 +106,24 @@ def _title_subset(left, right):
                for i, word in enumerate(left))
 
 
-def _title_event_order(event, now):
+def _title_event_order(event, now, zone):
     """Prefer today's unended occurrences; retain the usual order within groups."""
     today = False
     try:
-        start = datetime.fromisoformat(event.get('start') or '')
+        raw_start = event.get('start') or ''
+        start = datetime.fromisoformat(raw_start)
         if start.tzinfo is None:
-            start = start.replace(tzinfo=timezone.utc)
-        end = datetime.fromisoformat(event.get('end') or event.get('start') or '')
+            start = start.replace(tzinfo=zone)
+        start = start.astimezone(zone)
+        if len(raw_start) == 10 and 'T' not in raw_start:
+            end = start.replace(hour=23, minute=59, second=59, microsecond=999999)
+        else:
+            end = datetime.fromisoformat(event.get('end') or raw_start)
         if end.tzinfo is None:
-            end = end.replace(tzinfo=timezone.utc)
-        today = start.astimezone().date() == now.date() and end.timestamp() > now.timestamp()
+            end = end.replace(tzinfo=zone)
+        end = end.astimezone(zone)
+        today = start.date() == now.date() and end.timestamp() > now.timestamp()
+        event = dict(event, start=start.isoformat())
     except (TypeError, ValueError, OverflowError):
         pass
     return (0 if today else 1, _event_order(event, now.timestamp()))
@@ -171,8 +180,14 @@ def match_event(target, events):
         if len(locations) > 1:
             return None
         if len(locations) == 1:
-            now = datetime.now().astimezone()
-            return min(located, key=lambda e: _title_event_order(e, now))
+            try:
+                from services import tz
+                name = tz.zone_name()
+                zone = ZoneInfo(name) if name else None
+            except Exception:
+                zone = None
+            now = datetime.now(zone) if zone else datetime.now().astimezone()
+            return min(located, key=lambda e: _title_event_order(e, now, zone))
     located = [e for e in events if _location_matches(target, e.get('location') or '')]
     if len({normalise_place(e['location']) for e in located}) == 1:
         return min(located, key=lambda e: _event_order(e, datetime.now(timezone.utc).timestamp()))
@@ -224,7 +239,8 @@ def build(kind: str, target: str, member: dict | None, body: str = '', *, schedu
                 return _error('Look the event up with get_calendar_events and pass its id as the target.')
             meaningful = {word for word in _title_words(target) if len(word) >= 4}
             if not address and any(meaningful.intersection(_title_words(e.get('title') or '')) for e in events):
-                return _error('Look the event up with get_calendar_events and pass its id as the target.')
+                return _error('Look the event up with get_calendar_events and pass its id as the target. '
+                              'If it is not an event, pass the place with its town after a comma.')
             place = target
             if not address:
                 town = _home_town()
