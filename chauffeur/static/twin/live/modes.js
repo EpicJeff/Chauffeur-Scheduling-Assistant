@@ -11,6 +11,7 @@ import { screenColour } from '../own_glow.js';
 import { registerClimate, resolveClimateZones, climateRoomKey, climateColors } from './climate.js';
 import { registerEnergy } from './energy.js';
 import { registerSecurity } from './security.js';
+import { registerMowing } from './mow_zones.js';
 import { svgIcon } from './glance_icons.js';
 import { garageLink, garageTarget, garageDriver } from '../garage_door.js';
 import { modeShows, modeName, readModes, saveModes } from './mode_state.js';
@@ -20,7 +21,7 @@ export { modeShows } from './mode_state.js';
 const registry = new Map();
 export function registerMode(mode) { registry.set(mode.id, mode); return mode; }
 export function modes() { return [...registry.values()]; }
-const MODE_ICONS = {all: 'layers', lights: 'lightbulb', climate: 'thermometer', energy: 'zap', security: 'shield'};
+const MODE_ICONS = {all: 'layers', lights: 'lightbulb', climate: 'thermometer', energy: 'zap', security: 'shield', mowing: 'leaf'};
 
 // All is every visualization at once: lit rooms, active HVAC, energy ribbons, security
 // emphasis and camera cones (user, 2026-11-12). It is registered first so its icon leads.
@@ -31,6 +32,7 @@ registerMode({id: 'lights', label: 'Lights', icon: 'lightbulb',
 registerClimate(registerMode);
 registerEnergy(registerMode);
 registerSecurity(registerMode);
+registerMowing(registerMode);
 
 export function roomStates(rooms, states) {
   return rooms.filter(room => room.area_id).map(room => {

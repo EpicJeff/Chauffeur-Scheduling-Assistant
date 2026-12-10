@@ -71,6 +71,7 @@ OPT_IN_SHOTS += ('twin-light-on-model', 'twin-tv-glow')
 OPT_IN_SHOTS += ('twin-editor-light-preview',)
 OPT_IN_SHOTS += ('twin-robot-mower',)
 OPT_IN_SHOTS += ('twin-mowing-zone-editor',)
+OPT_IN_SHOTS += ('twin-mowing-mode',)
 OPT_IN_SHOTS += ('twin-camera-live', 'twin-security-cameras')
 OPT_IN_SHOTS += ('twin-sky-orbit',)
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
@@ -144,6 +145,7 @@ SURFACE_LABELS.update({name: 'Mode ' + name.removeprefix('twin-view-modes-').rep
 SURFACE_LABELS['twin-gizmo'] = '3D transform gizmo'
 SURFACE_LABELS['twin-robot-mower'] = 'Robot mower mowing the lawn beside its dock'
 SURFACE_LABELS['twin-mowing-zone-editor'] = 'Mowing zone outline with mower and map area pickers'
+SURFACE_LABELS['twin-mowing-mode'] = 'Mowing mode with a selected lawn zone and mower controls'
 SURFACE_LABELS.update({name: 'gizmo ' + name.removeprefix('twin-gizmo-').replace('-', ' ') for name in GIZMO_STILLS})
 SURFACE_LABELS['argyle-home'] = 'Argyle home'
 SURFACE_LABELS['argyle-home-day'] = 'Your day in Argyle home'
@@ -339,6 +341,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('#piece-card [aria-label="Mower"]')
       && seen('#piece-card [aria-label="Area"]')
       && document.querySelector('#piece-card [aria-label="Area"]')?.value === 'switch.demo_clover_front';
+  }
+  if (shot === 'twin-mowing-mode') {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final) ready = ready && seen('[data-mowing-bar]')
+      && document.querySelector('[data-mode="mowing"]')?.getAttribute('aria-pressed') === 'true'
+      && document.querySelector('[data-mowing-zone="demo-zone-front"]')?.getAttribute('aria-pressed') === 'true';
   }
   if (shot.startsWith('twin-sky-orbit')) ready = path.endsWith('/house/twin') && twin;
   if (shot === 'twin-overview' || shot === 'twin-gutters') {
@@ -1029,6 +1037,7 @@ def capture(out, shots, timeout=82):
         isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras')
         isolated += ('twin-robot-mower',)
         isolated += ('twin-mowing-zone-editor',)
+        isolated += ('twin-mowing-mode',)
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -3018,6 +3027,55 @@ def _capture_pages(served, data, token, out, shots):
             _capture_tv_glow(served, data, token, out, desktop.context.browser)
         if 'twin-editor-light-preview' in shots:
             _capture_editor_light_preview(served, data, token, out, desktop.context.browser)
+        if 'twin-mowing-mode' in shots:
+            goto_surface(desktop, 'twin-mowing-mode', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+            # The live layer mounts after the twin is ready.
+            desktop.wait_for_function('() => !!window.__twin?.live?.setMode', timeout=READY_TIMEOUT)
+            desktop.evaluate("""() => {
+              const v = window.__twin;
+              v.setView('ext'); v.live.setMode('mowing');
+              v.controls.minDistance=.2;
+            }""")
+            # The Exterior view flies the camera and the controls ease the pose in:
+            # project the tap only once the camera has stopped, or it lands off the zone.
+            _ready_evaluate(desktop, """new Promise((resolve, reject) => {
+              let last = '', still = 0, frames = 0;
+              (function frame() {
+                const now = window.__twin.camera.position.toArray().map(n => n.toFixed(4)).join();
+                still = now === last ? still + 1 : 0; last = now;
+                if (still >= 20) return resolve();
+                if (++frames > 1800) return reject(new Error('mowing camera never settled'));
+                requestAnimationFrame(frame);
+              })();
+            })""")
+            desktop.evaluate("""() => {
+              const v = window.__twin;
+              v.setCameraState({position:[14,16,4],target:[10,.1,6]});
+              v.render();
+            }""")
+            _ready_evaluate(desktop, """new Promise((resolve, reject) => {
+              let last = '', still = 0, frames = 0;
+              (function frame() {
+                const now = window.__twin.camera.position.toArray().map(n => n.toFixed(4)).join();
+                still = now === last ? still + 1 : 0; last = now;
+                if (still >= 20) return resolve();
+                if (++frames > 1800) return reject(new Error('mowing camera never settled'));
+                requestAnimationFrame(frame);
+              })();
+            })""")
+            point = desktop.evaluate("""() => {
+              // Tap the front zone between its centre and a corner, clear of the mower.
+              const v = window.__twin, r = v.renderer3.domElement.getBoundingClientRect();
+              const pts = v.plan.site.mow_zones.find(z => z.id === 'demo-zone-front').polygon;
+              const c = pts.reduce((a, q) => [a[0] + q[0] / pts.length, a[1] + q[1] / pts.length], [0, 0]);
+              const x = (c[0] + pts[2][0]) / 2, y = (c[1] + pts[2][1]) / 2;
+              const p = v.controls.target.clone().set(x*.3048,.015,-y*.3048).project(v.camera);
+              return [r.left+(p.x+1)*r.width/2, r.top+(1-p.y)*r.height/2];
+            }""")
+            desktop.mouse.click(*point)
+            desktop.wait_for_selector('[data-mowing-bar]:not([hidden])')
+            _assert_surface(desktop, 'twin-mowing-mode', final=True)
+            save(desktop, 'twin-mowing-mode', True)
         if 'twin-mowing-zone-editor' in shots:
             navigate(desktop, served, 'twin-mowing-zone-editor', 'house/editor?tier=low&test=1')
             if desktop.locator('#editor-dialog #place-view').is_visible():
@@ -3236,6 +3294,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-mowing-zone-editor' in shots:
             from tools.demo_seed import seed_mow_zones
             seed_mow_zones(fake)
+        if 'twin-mowing-mode' in shots:
+            from tools.demo_seed import seed_mowing_mode
+            seed_mowing_mode(fake)
         if 'twin-garage-link' in shots:
             from tools.demo_seed import seed_garage_link
             seed_garage_link(fake)

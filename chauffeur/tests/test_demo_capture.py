@@ -2279,6 +2279,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-robot-mower')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-zone-editor')
+        inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-mode')
         inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
@@ -3585,6 +3586,31 @@ print('collection and lamp models seeds passed')
 
 
 class RobotMowerDemoTests(unittest.TestCase):
+    def test_mowing_mode_capture_path(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        self.assertIn('twin-mowing-mode', demo.OPT_IN_SHOTS)
+        self.assertNotIn('twin-mowing-mode', demo.SHOTS)
+        self.assertIn('twin-mowing-mode', demo.SURFACE_LABELS)
+        now = demo_seed.demo_morning()
+        data = dict(demo_seed.household(now.date()), capture_time=now.isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock())
+        desktop, served = Mock(), Mock(port=12345)
+        served.browser.return_value = nullcontext(desktop)
+        desktop.evaluate.return_value = [420, 350]
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(demo, '_wait_surface'), patch.object(demo, '_assert_surface') as guard, \
+             patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path(directory), ['twin-mowing-mode'])
+        desktop.mouse.click.assert_called_once_with(420, 350)
+        desktop.wait_for_selector.assert_called_once_with('[data-mowing-bar]:not([hidden])')
+        guard.assert_called_once_with(desktop, 'twin-mowing-mode', final=True)
+        self.assertEqual([c.args[1] for c in save.call_args_list], ['twin-mowing-mode'])
+        self.assertTrue(any("v.live.setMode('mowing')" in str(c.args[0]) for c in desktop.evaluate.call_args_list))
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
+            demo.capture(out, ['twin-overview', 'twin-mowing-mode'])
+            self.assertEqual([c.args[1] for c in capture.call_args_list], [['twin-overview'], ['twin-mowing-mode']])
+
     def test_mowing_zone_editor_shot_and_seed(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -3605,7 +3631,7 @@ except RuntimeError: pass
 else: raise AssertionError('seed must require isolated storage')
 with isolated_data():
     data,fake=seed.seed()
-    seed.seed_mow_zones(fake)
+    seed.seed_mowing_mode(fake)
     from services import twin_store,ha_api,mower_adapters
     zones=twin_store.current_model()['site']['mow_zones']
     assert len(zones)==2 and all(z['mower']=='demo-mower' for z in zones)

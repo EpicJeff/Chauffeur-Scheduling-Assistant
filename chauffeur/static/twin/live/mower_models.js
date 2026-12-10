@@ -11,7 +11,7 @@ export const mowerKind = id => mowerEntries.find(entry => entry.id === id)?.obje
 export const mowerRecord = id => {
   const entry = mowerEntries.find(entry => entry.id === id);
   return entry ? {...entry, revision:1, parts:[], parts_version:1,
-    size:entry.object_kind === 'mower' ? [.44,.28,.65] : [.45,.42,.55],
+    size:entry.object_kind === 'mower' ? [.44,.28,.65] : [.45,.42,.865],
     ...(entry.object_kind === 'mower_dock' ? {park:{at:[0,.04,-.20],turn_deg:180}} : {})} : null;
 };
 export const dockPark = record => record?.park ?? {at:[0,.04,0],turn_deg:0};
@@ -57,11 +57,11 @@ function geometry(kind) {
     box(.25,.038,.025,'#eb8b35',0,.16,-.3175,.01); // front (-Z) sensor/bumper
     box(.24,.035,.02,'#535e64',0,.12,.32,.008);
   } else {
-    box(.45,.04,.51,'#414b50',0,.02,.02,.015);
-    // Sloped entry lip at -Z, flush with the bottom of the plate.
+    box(.45,.04,.825,'#414b50',0,.02,-.1375,.015);
+    // The plate runs under the whole docked mower; sloped entry lip at -Z, flush with its bottom.
     const ramp = new THREE.BufferGeometry();
-    const vertices = [-.225,0,-.275, .225,.04,-.235, .225,0,-.275,
-      -.225,0,-.275, -.225,.04,-.235, .225,.04,-.235];
+    const vertices = [-.225,0,-.59, .225,.04,-.55, .225,0,-.59,
+      -.225,0,-.59, -.225,.04,-.55, .225,.04,-.55];
     ramp.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3)); ramp.computeVertexNormals();
     add(ramp,'#7b888d',0,0,0);
     box(.18,.30,.09,'#566269',0,.19,.185,.025);
@@ -73,7 +73,8 @@ function geometry(kind) {
   const merged = mergeGeometries(parts,false); parts.forEach(g=>g.dispose());
   merged.computeBoundingBox();
   const centre=merged.boundingBox.getCenter(new THREE.Vector3());
-  merged.translate(-centre.x,-merged.boundingBox.min.y,-centre.z);
+  // The dock keeps its model frame (tower and park point fixed) as the plate grows toward -Z.
+  merged.translate(-centre.x,-merged.boundingBox.min.y,kind === 'mower_dock' ? 0 : -centre.z);
   merged.computeBoundingBox(); merged.computeBoundingSphere();
   // Scene/thumbnail release must not retire geometry shared with other copies.
   // Cloned geometry still has THREE's ordinary dispose and can be released.

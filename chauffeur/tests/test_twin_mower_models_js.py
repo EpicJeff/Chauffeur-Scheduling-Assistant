@@ -13,7 +13,7 @@ assert.ok(Math.abs(nose-.128)<.01,'turned -Z nose touches charging contacts');
 assert.ok(park.at[2]-mowerBox.min.z<.14,'body clears tower Z range');
 const {loadModel,disposeObject,modelRecord}=await import(file('static/twin/twin_library.js'));
 globalThis.fetch=()=>{throw new Error('built-ins must not fetch');};
-for (const [kind, expected, cap] of [['mower',[.44,.28,.65],2500], ['mower_dock',[.45,.42,.55],1200]]) {
+for (const [kind, expected, cap] of [['mower',[.44,.28,.65],2500], ['mower_dock',[.45,.42,.865],1200]]) {
  const a=builtInModel(kind), b=builtInModel(kind), meshes=[];
  assert.ok(a.isGroup);a.traverse(o=>{if(o.isMesh)meshes.push(o);});
  assert.equal(meshes.length,1);const mesh=meshes[0];
@@ -25,7 +25,11 @@ for (const [kind, expected, cap] of [['mower',[.44,.28,.65],2500], ['mower_dock'
  assert.ok(triangles<cap);const box=new T.Box3().setFromObject(a);
  const size=box.getSize(new T.Vector3()).toArray(), centre=box.getCenter(new T.Vector3());
  size.forEach((v,i)=>assert.ok(Math.abs(v-expected[i])<expected[i]*.1,kind+' size '+size));
- assert.ok(Math.abs(box.min.y)<1e-6);assert.ok(Math.abs(centre.x)<1e-6);assert.ok(Math.abs(centre.z)<1e-6);
+ assert.ok(Math.abs(box.min.y)<1e-6);assert.ok(Math.abs(centre.x)<1e-6);
+ if(kind==='mower')assert.ok(Math.abs(centre.z)<1e-6);
+ else {assert.ok(Math.abs(box.max.z-.275)<1e-6,'tower side unchanged');
+  // Turned 180, the mower's nose meets the tower and its rear sits toward -Z.
+  assert.ok(box.min.z+.04<park.at[2]-mowerBox.max.z+.01,'turned rear wheels rest on the plate');}
  assert.equal(mesh.geometry.attributes.color.count,mesh.geometry.attributes.position.count);
  if(kind==='mower') {
   const color=mesh.geometry.attributes.color,position=mesh.geometry.attributes.position;

@@ -449,6 +449,11 @@ def seed_water_drive(fake):
             attributes={'friendly_name': name, **({'unit_of_measurement': 'rpm'} if entity.startswith('sensor.') else {})})
 
 
+def seed_mowing_mode(fake):
+    """Viewer selection shot shares the editor's invented Mammotion map."""
+    seed_mow_zones(fake)
+
+
 def seed_mow_zones(fake):
     """Invented map areas and ordinary editable zones, isolated from real HA."""
     _require_demo_storage('demo mowing zones seed')
