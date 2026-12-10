@@ -207,6 +207,19 @@
     .twin-thermostat-steps { position:absolute; left:0; top:216px; width:100%; display:flex; justify-content:center; gap:8px; }
     .twin-camera-still { display:block; box-sizing:border-box; width:100%; aspect-ratio:4 / 3; object-fit:contain; border-radius:8px; background:var(--twinSelectedText); }
     .twin-camera-media { width:100%; }
+    .twin-security-cards { position:fixed; inset:0; pointer-events:none; z-index:44; overflow:hidden; }
+    .twin-security-card { position:absolute; left:0; top:0; box-sizing:border-box; min-height:44px; margin:0; padding:0; overflow:hidden; border:1px solid var(--twinBorder); border-radius:12px; background:var(--twinGlassStrong); backdrop-filter:blur(16px); color:var(--twinText); font:13px/1.4 system-ui; text-align:left; cursor:pointer; pointer-events:auto; transition:opacity .2s; }
+    .twin-security-cards[data-tier="low"] .twin-security-card { background:var(--twinSelectedText); backdrop-filter:none; }
+    .twin-security-card [hidden], .twin-security-card[hidden], .twin-security-card-line[hidden], .twin-security-cards[hidden] { display:none; }
+    .twin-security-card-media { display:block; aspect-ratio:16 / 9; background:var(--twinSelectedText); overflow:hidden; }
+    .twin-security-card-media > img, .twin-security-card-media > video, .twin-security-card-media > canvas { display:block; width:100%; height:100%; aspect-ratio:16 / 9; object-fit:contain; border-radius:0; }
+    .twin-security-card-header { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px; }
+    .twin-security-card-name { display:block; font-weight:700; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+    .twin-security-card-badge { flex-shrink:0; font-size:11px; font-weight:700; }
+    .twin-security-card-copy { display:block; padding:0 8px 8px; color:var(--twinTextDim); }
+    .twin-security-card-line { position:absolute; left:0; top:0; height:1px; background:var(--twinTextDim); transform-origin:0 50%; pointer-events:none; transition:opacity .2s; }
+    .twin-security-card:focus-visible { outline:2px solid var(--twinSelected); outline-offset:2px; }
+    @media (prefers-reduced-motion:reduce) { .twin-security-card, .twin-security-card-line { transition:none; } }
     .twin-camera-badge { display:inline-block; align-self:center; padding:4px 8px; border-radius:8px; background:var(--twinGlassStrong); color:var(--twinText); font-size:12px; font-weight:700; }
     .twin-camera-expand { min-height:44px; margin-left:auto; }
     .twin-camera-full { position:fixed; inset:0; z-index:10000; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,.96); color:white; }

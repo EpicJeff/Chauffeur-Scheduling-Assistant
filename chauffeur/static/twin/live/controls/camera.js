@@ -17,6 +17,7 @@ export function cameraControls({row, compact = false}) {
   expand.setAttribute('data-ring-part', 'expand'); root.append(expand);
   let dialog = null, fullMessage = null, previousFocus = null;
   const feed = openFeed({entityId:row.entity_id, name:row.name || 'Camera', host, still:row.still, onState:(state, copy) => {
+    root.dataset.state = state;
     badge.textContent = state === 'webrtc' || state === 'mjpeg' ? 'LIVE' : state === 'still' ? 'STILL' : '';
     badge.hidden = !badge.textContent;
     badge.style.display = badge.hidden ? 'none' : '';
