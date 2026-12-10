@@ -6,9 +6,11 @@ import { loadModel, disposeObject, copyMaterialParams, modelAssetKey, modelMater
 import { fixtureModelTransform } from './model_anchors.js';
 import { resolveFixture } from './live/emitters.js';
 import { FT } from './twin_light_math.js';
+import { ownGlow, emissiveCopy, hostedGlowParts } from './own_glow.js';
 
 const fixturesOf = plan => Object.values(plan.light_fixtures || {}).flat()
-  .filter(f => f.shape === 'model' && f.model);
+  .filter(f => f.shape === 'model' && f.model)
+  .map(f => ({...f, own_glow:f.own_glow || hostedGlowParts(plan, {kind:'fixture',id:f.id})}));
 const placementKey = (fixture, plan) => JSON.stringify([fixture, resolveFixture(fixture, plan).at]);
 const assetInputs = (fixture, kit, tier, viewing) => JSON.stringify([fixture.model,
   modelAssetKey(fixture.model, kit), modelMaterialInputs(fixture.model, {}, kit), tier, viewing]);
@@ -46,7 +48,8 @@ export function setFixtureWeatherOpen(root, exposure) {
     const bind = source => {
       if (source.userData.fixtureWeatherOpen === state.uniform) return source;
       // Glow finishes already belong to this copy and retain their live owner.
-      if (root.userData.fixtureModel && source.userData.fixtureModelGlow === root.userData.fixtureModel) {
+      const id = root.userData.fixtureModel, glow = source.userData.fixtureModelGlow;
+      if (id && (glow === id || String(glow).startsWith(id + '#') || glowBacking.has(source))) {
         source.userData.fixtureWeatherOpen = state.uniform; return source;
       }
       if (state.materials.has(source)) return state.materials.get(source);
@@ -85,23 +88,29 @@ export function setFixtureWeatherOpen(root, exposure) {
 function cloneModel(source, fixture, backing, owned) {
   const root = source.clone(true), materials = new Map();
   const glow = new Set(fixture.model_frame?.glow || []);
+  const own = new Map([
+    ...(fixture.model_frame?.anchors || []).filter(a => a.kind === 'light' && a.shape === 'area' && a.glow_part)
+      .map(a => [a.glow_part, `${fixture.id}#${a.id}`]),
+    ...(fixture.own_glow || []).map(g => [g.part,g.emitter]),
+  ]);
   root.traverse(mesh => {
     const copy = material => {
       backing.add(material);
       const key = mesh.userData.partKey || material.userData.partKey;
       // The same overridden material may serve both a glowing and a dark part.
-      if (!glow.has(key)) return material;
-      if (!materials.has(material)) {
-        const out = !material.emissive ? new THREE.MeshStandardMaterial(Object.fromEntries(
-          ['name', 'color', 'map', 'normalMap', 'alphaMap', 'opacity', 'transparent', 'alphaTest', 'side', 'vertexColors', 'depthWrite', 'depthTest']
-            .filter(k => material[k] !== undefined).map(k => [k, material[k]]))) : material.clone();
+      if (!glow.has(key) && !own.has(key)) return material;
+      const binding = own.get(key) || fixture.id;
+      const materialKey = `${material.uuid}:${own.has(key) ? binding : ''}`;
+      if (!materials.has(materialKey)) {
+        const out = emissiveCopy(material);
         out.userData = {...material.userData};
         // Material.clone omits shader hooks used by Library surface looks.
         for (const hook of ['onBeforeCompile', 'customProgramCacheKey'])
           if (Object.hasOwn(material, hook)) out[hook] = material[hook];
         const stripIdentity = () => { for (const key of materialIdentity) delete out.userData[key]; };
         stripIdentity();
-        out.userData.fixtureModelGlow = fixture.id;
+        out.userData.fixtureModelGlow = binding;
+        if (own.has(key)) ownGlow(out);
         out.emissive ||= new THREE.Color(0);
         out.emissiveIntensity = 0;
         out.userData.castsShadow = false;
@@ -117,10 +126,10 @@ function cloneModel(source, fixture, backing, owned) {
         });
         material.userData.ready?.then(sync, () => {});
         glowBacking.set(out, material);
-        materials.set(material, out); owned.add(out);
+        materials.set(materialKey, out); owned.add(out);
       }
       mesh.castShadow = false;
-      return materials.get(material);
+      return materials.get(materialKey);
     };
     if (mesh.material) mesh.material = Array.isArray(mesh.material) ? mesh.material.map(copy) : copy(mesh.material);
   });
@@ -250,13 +259,17 @@ function buildAssetBatch(rows, owner) {
           const backing = glowBacking.get(material) || material, glow = !!material.userData.fixtureModelGlow;
           const geometry = batchGeometry(node, matrix, start, count);
           const key = JSON.stringify([backing.uuid, glow ? entry.entity || `fixture:${entry.id}` : null,
+            // Same-anchor screens on one entity can batch, as old lamp glow
+            // does. A separately hosted area keeps its own emitter owner.
+            material.userData.ownGlow ? material.userData.fixtureModelGlow.startsWith(`${entry.id}#`)
+              ? material.userData.fixtureModelGlow.slice(entry.id.length) : material.userData.fixtureModelGlow : null,
             // A zero-share fixture stays dark on the same switch. Its live
             // emissive state differs, so it cannot share that glow material.
             glow ? entry.fixture.share === 0 : null,
             domain, !!g.userData.bakeExcluded, node.castShadow, node.receiveShadow, visible && nodeVisible, visibility,
             Object.entries(geometry.attributes).map(([name, attr]) => [name,attr.itemSize])]);
           if (!buckets.has(key)) buckets.set(key, []);
-          buckets.get(key).push({entry, node, geometry, backing, glow, lods, visible:visible && nodeVisible, visibility});
+          buckets.get(key).push({entry, node, geometry, backing, material, glow, lods, visible:visible && nodeVisible, visibility});
         }
       }
       for (const child of node.children) {
@@ -275,9 +288,11 @@ function buildAssetBatch(rows, owner) {
       // one source copy's lifetime.
       const source = new THREE.Group(), mesh = new THREE.Mesh(new THREE.BufferGeometry(), first.backing);
       mesh.userData.partKey = 'glow'; source.add(mesh);
-      const clone = cloneModel(source, {id:first.entry.id, model_frame:{glow:['glow']}}, new Set(), owned);
+      const own = first.material.userData.ownGlow ? first.material : null;
+      const clone = cloneModel(source, {id:first.entry.id, model_frame:{glow:own ? [] : ['glow']},
+        own_glow:own ? [{part:'glow',emitter:own.userData.fixtureModelGlow}] : []}, new Set(), owned);
       material = clone.children[0].material; mesh.geometry.dispose();
-      material.userData.fixtureModelGlowIds = [...new Set(parts.map(p => p.entry.id))];
+      material.userData.fixtureModelGlowIds = [...new Set(parts.map(p => own ? p.material.userData.fixtureModelGlow : p.entry.id))];
     }
     geometry.userData.bakeExcluded = !!first.node.geometry.userData.bakeExcluded;
     const mesh = new THREE.Mesh(geometry, material), ranges = [];

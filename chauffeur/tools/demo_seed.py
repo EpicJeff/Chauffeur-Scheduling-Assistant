@@ -26,7 +26,7 @@ INVENTED_TEXT = frozenset((
     'Demo sofa', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo garage sensor',
     'Seat', 'Frame', 'Cushion', 'Glass',
     'Demo lighting pack', 'Wall sconce', 'Table lamp', 'Side table', 'Planter',
-    'Demo wall sconce', 'Demo twin lamp', 'Brass', 'Shade', 'Mount', 'Bulb', 'Lower bulb', 'Upper bulb',
+    'Demo TV', 'Body', 'Screen', 'Demo wall sconce', 'Demo twin lamp', 'Brass', 'Shade', 'Mount', 'Bulb', 'Lower bulb', 'Upper bulb',
     'Ground', 'Living', 'Storage', 'Demo patio', 'Return moonkite books', 'Collect craft paper',
     'Pick up starfruit', 'Pretend market', 'Demo pantry', 'Oat clouds', 'Starfruit',
     'Rainbow pasta', 'Paper napkins', 'Water the moonflowers', 'Sort the craft shelf', 'Moonkite demo panel',
@@ -1482,6 +1482,72 @@ def seed_light_on_model():
 
     twin_store.update_model(place, 'edit', note='demo lights anchored to yard bench and house table')
 
+
+
+DEMO_TV_FIXTURE_ID = 'fixture:00000000-0000-4000-8000-000000000056'
+DEMO_TV_AT = [12, 17, 3]
+
+
+def demo_tv_glb():
+    """Invented TV with a separate UV screen and an embedded colour-bar PNG."""
+    import base64
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    body, screen = _MeshPart(0), _MeshPart(1, uvs=[])
+    body.add_beveled_box(0, .45, -.01, 1.4, .9, .1, bevel=.015, steps=1)
+    screen.positions = [(-.64, .09, .06), (.64, .09, .06), (.64, .81, .06), (-.64, .81, .06)]
+    screen.normals = [(0, 0, 1)] * 4
+    screen.colors = [(1, 1, 1)] * 4
+    screen.uvs = [(0, 1), (1, 1), (1, 0), (0, 0)]
+    screen.indices = [0, 1, 2, 0, 2, 3]
+    materials = [dict(_pbr((.025, .03, .04), roughness=.6), name='Body'),
+                 dict(_pbr((1, 1, 1), roughness=.7), name='Screen')]
+    materials[1]['pbrMetallicRoughness']['baseColorTexture'] = {'index': 0}
+    png = Image.new('RGB', (256, 144))
+    draw = ImageDraw.Draw(png)
+    for i, colour in enumerate(('#ffee66', '#5ee8ed', '#75dc76', '#ee66b5', '#6489ee', '#ed665b', '#dddddd', '#182540')):
+        draw.rectangle((i * 32, 0, i * 32 + 31, 143), fill=colour)
+    draw.rectangle((16, 100, 239, 127), fill='#24304b')
+    draw.ellipse((113, 109, 143, 119), fill='#f8e9a3')
+    image = BytesIO(); png.save(image, format='PNG')
+    packed = _pack_glb(materials, [body, screen])
+    json_length = struct.unpack_from('<I', packed, 12)[0]
+    doc = json.loads(packed[20:20 + json_length])
+    doc['images'] = [{'uri': 'data:image/png;base64,' + base64.b64encode(image.getvalue()).decode('ascii')}]
+    doc['textures'] = [{'sampler': 0, 'source': 0}]
+    doc['samplers'] = [{'magFilter': 9729, 'minFilter': 9987, 'wrapS': 33071, 'wrapT': 33071}]
+    encoded = json.dumps(doc, separators=(',', ':')).encode('utf-8')
+    encoded += b' ' * (-len(encoded) % 4)
+    binary_chunk = packed[20 + json_length:]
+    return (struct.pack('<4sII', b'glTF', 2, 20 + len(encoded) + len(binary_chunk))
+            + struct.pack('<II', len(encoded), 0x4E4F534A) + encoded + binary_chunk)
+
+
+def seed_tv_glow():
+    """Opt-in demo only: TV's own screen is the area anchor's glowing part."""
+    root = _require_demo_storage('demo TV glow seed')
+    from pathlib import Path
+    from services import twin_imports, twin_model_records, twin_store
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo TV glow seed refused non-demo twin store')
+    entry = twin_imports.create({'demo_tv.glb': demo_tv_glb()}, 'Demo TV', 'lamp')
+    record = twin_model_records.update(entry['id'], {
+        'parts': [dict(key='Body', name='Body', triangles=108, has_uv=False, opaque=True),
+                  dict(key='Screen', name='Screen', triangles=2, has_uv=True, opaque=True)],
+        'parts_version': 1,
+    }, entry['revision'])
+    twin_model_records.update(entry['id'], {'anchors': [dict(
+        id='screen', kind='light', name='Screen', shape='area', at=[0, .45, .061],
+        rotation_deg=[-90, 0, 0], size=[1.28, .72], glow_part='Screen', share=1)]}, record['revision'])
+
+    def place(before):
+        model = copy.deepcopy(before)
+        model.setdefault('light_fixtures', {})[DEMO_LAMP_ENTITY] = [dict(
+            id=DEMO_TV_FIXTURE_ID, shape='model', model=entry['id'], ref='floor',
+            building='synth-house', level='L1', at=list(DEMO_TV_AT), mount_normal=[0, 0, 1])]
+        model.setdefault('light_fixtures_meta', {})[DEMO_LAMP_ENTITY] = {'output_lm': 1200}
+        return model
+    twin_store.update_model(place, 'edit', note='demo TV own-image screen light')
 
 def seed_line_corner():
     """One invented L-shaped LED strip under the demo patio ceiling, on the demo floor lamp entity."""

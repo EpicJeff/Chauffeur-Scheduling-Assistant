@@ -188,8 +188,11 @@ def update(asset_id, changes, revision):
                 raise ValueError('This model already has its parts stamp.')
             if 'parts' in changes:
                 record['parts'] = _parts(changes['parts'])
+                keys = {part['key'] for part in record['parts']}
+                if 'anchors' in changes or 'anchors' in record:
+                    record['anchors'] = _prune_glow_parts(
+                        deepcopy(changes.get('anchors', record.get('anchors'))), keys)
                 if 'glow' in record:
-                    keys = {part['key'] for part in record['parts']}
                     record['glow'] = [key for key in record['glow'] if key in keys]
             if 'parts_version' in changes:
                 if type(changes['parts_version']) is not int or changes['parts_version'] != 1:
@@ -207,7 +210,8 @@ def update(asset_id, changes, revision):
             record['materials'] = validate_materials(changes['materials'], record['parts'], per_copy=False,
                                                     previous=previous.get('materials'))
         if 'anchors' in changes:
-            record['anchors'] = twin_model_anchors.validate_anchors(changes['anchors'])
+            anchors = record['anchors'] if 'parts' in changes else changes['anchors']
+            record['anchors'] = twin_model_anchors.validate_anchors(anchors, record['parts'])
         if 'glow' in changes:
             record['glow'] = twin_model_anchors.validate_glow(changes['glow'], record['parts'])
         steps = history(asset_id)
@@ -227,10 +231,23 @@ def _step(asset_id, revision, direction):
         steps['redo' if direction == 'undo' else 'undo'].append(_state(previous))
         record = {k: deepcopy(v) for k, v in previous.items() if k not in STATE_FIELDS}
         record.update(state)
+        keys = {part['key'] for part in record['parts']}
         if 'glow' in record:
-            keys = {part['key'] for part in record['parts']}
             record['glow'] = [key for key in record['glow'] if key in keys]
+        if 'anchors' in record:
+            record['anchors'] = _prune_glow_parts(record['anchors'], keys)
         return _save(record, previous, steps)
+
+
+def _prune_glow_parts(anchors, keys):
+    """Drop area anchors' glow_part when it names a part the model no longer has."""
+    if isinstance(anchors, list):
+        for anchor in anchors:
+            if (isinstance(anchor, dict) and anchor.get('kind') == 'light'
+                    and anchor.get('shape') == 'area' and isinstance(anchor.get('glow_part'), str)
+                    and anchor['glow_part'] not in keys):
+                anchor.pop('glow_part')
+    return anchors
 
 
 def undo(asset_id, revision):

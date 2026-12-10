@@ -125,7 +125,7 @@ export function mountModes(view, live) {
     const position = new THREE.Vector3(...emitter.position);
     const marker = emitter.legacy ? emitter.marker : {...emitter, at: [position.x / FT, -position.z / FT, position.y / FT]};
     const glow = !emitter.fire_pit && ['line', 'area'].includes(emitter.shape) ? createFixtureGlow(view.scene, emitter, gain) : null;
-    const bulb = glow?.mesh || (emitter.model_fixture_id ? null : new THREE.Mesh(bulbGeometry, new THREE.MeshBasicMaterial({ color: '#fff1c9', toneMapped: false })));
+    const bulb = glow ? glow.mesh : (emitter.model_fixture_id ? null : new THREE.Mesh(bulbGeometry, new THREE.MeshBasicMaterial({ color: '#fff1c9', toneMapped: false })));
     if (bulb && !glow) { bulb.position.copy(position); bulb.userData.bulb = marker.device_id; view.scene.add(bulb); }
     if (bulb) bulb.visible = false;
     lamps.push({ marker, emitter, key: emitter.legacy ? marker.device_id : emitter.fixture_id,
@@ -170,8 +170,9 @@ export function mountModes(view, live) {
         }
       }
     });
-    for (const lamp of lamps) if (lamp.emitter?.model_fixture_id)
-      lamp.objectMaterials = [...(fixtureMaterials.get(lamp.emitter.model_fixture_id) || []), ...(lamp.objectLampMaterials || [])];
+    for (const lamp of lamps) if (lamp.emitter)
+      lamp.objectMaterials = [...(fixtureMaterials.get(lamp.emitter.fixture_id) || []),
+        ...(fixtureMaterials.get(lamp.emitter.model_fixture_id) || []), ...(lamp.objectLampMaterials || [])];
   }
   bindFixtureMaterials();
   for (const { object, materials, box, position: lightPosition } of objectLamps.values()) {
@@ -290,9 +291,16 @@ export function mountModes(view, live) {
       door.driver.set(open, { animate: false });
     }
     garageMounted = !stale;
+    bindFixtureMaterials();
+    update();
   }
   const host = view.renderer3?.domElement?.parentElement;
+  function onYardRebuilt() {
+    bindFixtureMaterials();
+    update();
+  }
   host?.addEventListener?.('twinrebuilt', onTwinRebuilt);
+  host?.addEventListener?.('twinyardrebuilt', onYardRebuilt);
   function update() {
     // Read without copying the house: this runs on every push (review M3).
     const states = live.peek(), stale = live.stale();
@@ -327,7 +335,8 @@ export function mountModes(view, live) {
       for (const material of lamp.objectMaterials || []) {
         if (!material.emissive) continue; // Flame shaders carry the lamp tag too.
         material.emissive.setRGB(...lamp.rgb.map(value => value / 255), THREE.SRGBColorSpace);
-        material.emissiveIntensity = lamp.intensity * gain;
+        // A screen shows its own image: full brightness is its albedo, never over-white.
+        material.emissiveIntensity = lamp.intensity * (material.userData.ownGlow ? 1 : gain);
       }
     }
     revision++;
@@ -456,6 +465,7 @@ export function mountModes(view, live) {
     stop() {
       for (const timer of timers) clearTimeout(timer);
       host?.removeEventListener?.('twinrebuilt', onTwinRebuilt);
+      host?.removeEventListener?.('twinyardrebuilt', onYardRebuilt);
       view.frameSteps?.delete(stepGarageDoors);
       for (const door of garageDoors) door.driver.set(false, { animate: false });
       for (const flame of flames) flame.visible = false;

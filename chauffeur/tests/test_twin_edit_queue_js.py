@@ -37,6 +37,18 @@ function setup(extra={}) {
     get maxActive(){return maxActive;},get signedOut(){return signedOut;}};
 }
 
+await test('moving_an_area_fixture_locally_clears_anchor_and_glow_part',async()=>{
+ const p=house(),fixture={id:'area',shape:'area',at:[1,2,3],size_ft:[3,2],glow_part:'screen',anchor:{host:{kind:'furniture',id:'tv'},local:[1,2,3]}};
+ p.light_fixtures={'light.tv':[fixture]};
+ for(const change of [{at:[4,5,6]},{at:[4,5,6],anchor:null},{anchor:null}]){
+  const result=applyLocal(p,{op:'update_light_fixture',entity_id:'light.tv',id:'area',change});
+  assert.ok(result);const saved=result.plan.light_fixtures['light.tv'][0];
+  assert.ok(!('anchor' in saved));assert.ok(!('glow_part' in saved));assert.deepEqual(saved.size_ft,[3,2]);
+  assert.ok(fixture.anchor);assert.equal(fixture.glow_part,'screen','source plan stays unchanged');
+ }
+ const anchored=applyLocal(p,{op:'update_light_fixture',entity_id:'light.tv',id:'area',change:{rotation_deg:30}}).plan.light_fixtures['light.tv'][0];
+ assert.equal(anchored.glow_part,'screen');assert.ok(anchored.anchor);
+});
 await test('sends_in_order_one_at_a_time',async()=>{
   const h=setup(), ops=[move(),move('V'),yard];
   assert.deepEqual(h.queue.state(),{saved:true,saving:0,unsaved:0});

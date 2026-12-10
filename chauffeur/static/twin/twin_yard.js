@@ -64,6 +64,7 @@ export function presetTree(preset, seed) {
 }
 import { FT, addMesh, boxGeometry, boxRect, polygon, mergeStatic, allPorches } from './twin_generator.js';
 import { applyPartMaterials, modelMaterialKit, modelMaterialInputs, kitMaterial, materialSlot, materialKey, loadModel, disposeObject, cacheModelMaterials, manifest, modelAssetKey, offsetSurfaceUvs, offsetSurfaceUvParts, copyMaterialParams } from './twin_library.js';
+import { hostedGlowParts, hostedGlowPartsByHost } from './own_glow.js';
 import { resolveSurfaceMaterial } from './surface_material.js';
 import { waterDrives, createWaterDrive, driveGains } from './effects/water_drive.js';
 import { setWaterDriveGains } from './effects/water_surface.js';
@@ -317,7 +318,7 @@ const padStairLifts = (plan, pad) => (pad.edges || [])
 
 export const YARD_PARTS = ['terrain', 'plants', 'fences', 'hardscape', 'pool', 'fire_pits', 'retaining_walls', 'furniture', 'grass'];
 
-export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan), bakeSource = false } = {}) {
+export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan), bakeSource = false, glowPartsByHost = hostedGlowPartsByHost(plan) } = {}) {
   const site = plan.site || {};
   // groundAt and slab subdivision read ordered pads, not their wall finishes.
   const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge)]);
@@ -333,6 +334,9 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     .map(f => (f.asset || kit.furniture?.[f.kind] || '').replace(/^polyhaven:/, ''));
   const modelFinishes = bakeSource ? null : [...(site.furniture || []), ...(site.planting || []).filter(p => p.asset?.startsWith('import-'))]
     .flatMap(f => modelMaterialInputs((f.asset || kit.furniture?.[f.kind] || '').replace(/^polyhaven:/, ''), f.model_materials, kit));
+  const modelGlows = [...(site.furniture || []).map(f => ['furniture',f]),
+    ...(site.planting || []).filter(p => p.asset?.startsWith('import-')).map(f => ['planting',f])]
+    .map(([kind,f]) => [f.id,hostedGlowParts(plan,{kind,id:f.id},glowPartsByHost)]).filter(([,g]) => g.length);
   return {
     // terrain: tier, lot; ordered grade; sharp-edge wall/stair presence (suppresses
     // earth skirts); pool polygon and spa polygons only; resolved lawn finish.
@@ -371,7 +375,8 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // polygon/level/floor (including alias dedup), porch room level/state/polygon/
     // floor_offset_ft. These place models on porches, never shape lawn.
     furniture: bakeSource ? key(null) : key(tier, viewing, grade, own[9], (site.planting || []).filter(p => p.asset?.startsWith('import-')).map(p => fields(p, objectFields)),
-      buildings, models.map(id => [id, modelAssetKey(id, kit)]), ...(modelFinishes.length ? [modelFinishes] : [])),
+      buildings, models.map(id => [id, modelAssetKey(id, kit)]), ...(modelFinishes.length ? [modelFinishes] : []),
+      ...(modelGlows.length ? [modelGlows] : [])),
     // Field positions come from the GPU lattice and lawn texture. Density and
     // seed and distance radii update the retained field (no yard/raster rebuild);
     // lot/grade/cover geometry, lawn identity
@@ -395,9 +400,10 @@ const neutralHandoffs = new WeakMap();
 const yieldMacrotask = () => new Promise(resolve => setTimeout(resolve, 0));
 
 export async function buildYard(plan, kit, tier, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier } = {}) {
+  const glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.name = 'yard';
   Object.defineProperty(root.userData, 'waterSurfaces', { value: [], writable: true });
-  const keys = yardPartKeys(plan, kit, tier, { viewing, stage, bakeSource }), reused = new Map();
+  const keys = yardPartKeys(plan, kit, tier, { viewing, stage, bakeSource, glowPartsByHost }), reused = new Map();
   const plantPlacements = [];
   let grassCommit = null, pendingJointMesh = null;
   const site = plan.site || {}, mats = materials && materials !== previous?.userData.materials
@@ -869,9 +875,10 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         const place = (model, late = false) => {
           if (root.userData.disposed) { disposeObject(model); return; }
           applyPartMaterials(model, model.userData.modelRecord, f.model_materials || {}, modelKit);
-          applyObject(model, f, { id: `site:${f.id || f.at.join(',')}` });
+          const own_glow = hostedGlowParts(plan,{kind:(site.planting || []).includes(f)?'planting':'furniture',id:f.id},glowPartsByHost);
+          applyObject(model, {...f,own_glow}, { id: `site:${f.id || f.at.join(',')}` });
           cacheModelMaterials(model, 'yard:' + assetId + ':' + JSON.stringify([model.userData.modelMaterialKey, f.model_materials || {}])
-            + ':' + objectMaterialKey(f, `site:${f.id || f.at.join(',')}`, model.userData.modelRecord), mats);
+            + ':' + objectMaterialKey(f, `site:${f.id || f.at.join(',')}`, model.userData.modelRecord) + ':' + JSON.stringify(own_glow), mats);
           syncObjectLight(model);
           let elevation = groundAt(plan, ...f.at);
           for (const b of plan.buildings || []) for (const porch of allPorches(b)) if (porch.polygon) {
@@ -1201,7 +1208,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   }
   // Keys are taken after the builds: furniture's key includes imported-model metadata
   // that its loads resolve. Reused parts keep the key they were built with.
-  const built = !bakeSource && !reused.has('furniture') ? yardPartKeys(plan, kit, tier, { viewing, stage }) : keys;
+  const built = !bakeSource && !reused.has('furniture') ? yardPartKeys(plan, kit, tier, { viewing, stage, glowPartsByHost }) : keys;
   root.userData.yardPartKeys = Object.fromEntries(YARD_PARTS.map(name => [name, reused.has(name) ? previousKeys[name] : built[name]]));
   root.userData.padEdgeKeys = reused.has('retaining_walls') ? previous.userData.padEdgeKeys : padKeys;
   root.userData.yardReusedParts = [...reused.keys()].filter(name => YARD_PARTS.includes(name));

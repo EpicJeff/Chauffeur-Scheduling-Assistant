@@ -22,7 +22,7 @@ _SHAPES = {
     'model': {'at', 'model', 'mount_normal', 'rotation_deg', 'offset_ft', 'scale', 'anchor'},
     'spot': {'at', 'aim', 'cone_deg', 'softness', 'offset_ft', 'rotation_deg', 'anchor'},
     'line': {'path', 'snap', 'anchors', 'facing', 'width_in', 'detached', 'offset_ft'},
-    'area': {'at', 'size_ft', 'facing', 'rotation_deg', 'offset_ft', 'anchor'},
+    'area': {'at', 'size_ft', 'facing', 'rotation_deg', 'offset_ft', 'anchor', 'glow_part'},
 }
 _ANCHOR_KINDS = ('building', 'wall', 'roof', 'floor', 'room', 'porch', 'stair',
                  'opening', 'item', 'fixture', 'light', 'anchor', 'solar_zone',
@@ -176,6 +176,10 @@ def validate(fixture):
             f.pop('snap', None)
             f['detached'] = False
     if shape == 'area':
+        if f.get('glow_part') is None or not f.get('anchor'):
+            f.pop('glow_part', None)
+        elif not isinstance(f['glow_part'], str) or not f['glow_part']:
+            raise ValueError('Choose a part of the model hosting this area light.')
         f['size_ft'] = _vector(f.get('size_ft'), 2, 'Area size')
         if min(f['size_ft']) <= 0:
             raise ValueError('An area needs positive width and height.')
@@ -467,6 +471,29 @@ def _reference(model, f, point):
 def _context_error(model, f):
     """Describe missing floor/lot context without rejecting a stored fixture."""
     from services.twin_site_shapes import _contained
+    if f.get('glow_part'):
+        from services import twin_model_records, twin_model_anchors
+        host = f.get('anchor', {}).get('host', {})
+        piece = None
+        if host.get('building'):
+            b = next((b for b in model.get('buildings', []) if b['id'] == host['building']), {})
+            name = {'item': 'items', 'fixture': 'fixtures'}.get(host.get('kind'))
+            piece = next((p for p in b.get(name, []) if p['id'] == host.get('id')), None)
+        elif host.get('kind') == 'fixture':
+            piece = next((p for rows in model.get('light_fixtures', {}).values() for p in rows
+                          if p['id'] == host.get('id') and p['shape'] == 'model'), None)
+        elif host.get('kind') in ('furniture', 'planting'):
+            piece = next((p for p in model.get('site', {}).get(host['kind'], []) if p['id'] == host.get('id')), None)
+        asset = (piece or {}).get('asset') or (piece or {}).get('model')
+        if not asset:
+            return 'Choose a part of the model hosting this area light.'
+        try:
+            record = twin_model_records.get(asset)
+            twin_model_anchors.validate_glow([f['glow_part']], (record or {}).get('parts', []))
+        except KeyError:
+            return 'The model hosting this area light is missing.'
+        except ValueError as exc:
+            return str(exc)
     lot = model.get('site', {}).get('lot')
     points = f['path'] if f['shape'] == 'line' else [f['at']]
     try:
@@ -696,6 +723,8 @@ def apply_op(model, op, *, _defer_resolve=False):
         value = deepcopy(op.get('fixture'))
         if isinstance(value, dict):
             value.setdefault('id', 'fixture:' + str(uuid4()))
+            if value.get('glow_part') is not None and not value.get('anchor'):
+                raise ValueError('Choose a part of the model hosting this area light.')
         value = validate(value)
         if any(f['id'] == value['id'] for rows in model['light_fixtures'].values() for f in rows):
             raise ValueError('That fixture id already exists.')
@@ -720,6 +749,9 @@ def apply_op(model, op, *, _defer_resolve=False):
         candidate = {**baseline, **change}
         if 'at' in change and 'anchor' not in change:
             candidate.pop('anchor', None)
+            candidate.pop('glow_part', None)
+        if change.get('glow_part') is not None and not candidate.get('anchor'):
+            raise ValueError('Choose a part of the model hosting this area light.')
         if 'share' in change and change['share'] is None:
             candidate.pop('share', None)
         if 'anchors' in change and change['anchors'] is None:
@@ -1193,6 +1225,7 @@ def _follow_point_anchor(before, after, fixture, cache, explicit=None):
         old = explicit[0]
     if old is None or new is None or old[0] != new[0]:
         fixture.pop('anchor', None)
+        fixture.pop('glow_part', None)
         # Match line/wall endpoint anchors: detach at the last absolute point.
         reference = explicit[1] if explicit else _anchor_reference(before, fixture, fixture['at'])
         fixture['at'][2] += reference - _anchor_reference(after, fixture, fixture['at'])

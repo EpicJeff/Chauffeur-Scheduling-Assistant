@@ -1382,6 +1382,7 @@ function applyOne(plan, operation, mutable = false) {
     Object.assign(piece, structuredClone(operation.change));
     if ('at' in operation.change && !('anchor' in operation.change)) delete piece.anchor;
     for (const k of ['snap', 'anchor', 'anchors']) if (piece[k] === null) delete piece[k];
+    if (!piece.anchor) delete piece.glow_part;
     return { plan: preview, building: null, level: null, touched: { light_fixtures: [operation.id] } };
   }
   const kind = operation.op === 'move_wall' ? 'wall' : operation.op === 'move_joint' ? 'joint'

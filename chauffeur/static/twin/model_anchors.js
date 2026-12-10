@@ -9,6 +9,7 @@
 import * as THREE from '../vendor/three-r187/three.module.js';
 import { fixScale, fixTurnRadians } from './model_parts.js';
 import { FT } from './twin_light_math.js';
+import { fixtureRotation } from './live/fixture_geometry.js';
 
 export const DEFAULT_MOUNT = Object.freeze({ id: 'mount', kind: 'mount', name: 'Mount', at: [0, 0, 0], dir: [0, -1, 0] });
 export const DEFAULT_WALL_MOUNT = Object.freeze({ id: 'mount', kind: 'mount', name: 'Mount', at: [0, 0, 0], dir: [0, 0, -1] });
@@ -35,6 +36,61 @@ export const anchorRotation = anchor => anchor.rotation_deg !== undefined ? norm
 export function orientedAnchor(anchor) {
   const rotation_deg = anchorRotation(anchor);
   return {...anchor, rotation_deg, dir: anchorDirection(rotation_deg)};
+}
+
+export const lightShape = anchor => anchor.shape ?? (anchor.cone_deg != null ? 'spot' : 'point');
+// Canonical save contract, mirrored by twin_model_anchors.validate_anchors.
+export function validateAnchors(value, parts = []) {
+  const finite = (v, label, low, high) => {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < low || v > high)
+      throw new Error(`Choose a finite ${label} from ${low} to ${high}.`);
+    return v;
+  };
+  const vec = (v, label) => {
+    if (!Array.isArray(v) || v.length !== 3) throw new Error(`${label} needs 3 coordinates.`);
+    return v.map(x => finite(x, label, -1e4, 1e4));
+  };
+  if (!Array.isArray(value) || value.length > 32) throw new Error('A model takes a list of at most 32 anchors.');
+  const ids = new Set(); let mounts = 0;
+  return value.map(raw => {
+    if (!raw || typeof raw !== 'object') throw new Error('Each anchor needs an id, kind, position and direction.');
+    if (typeof raw.id !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(raw.id) || ids.has(raw.id)) throw new Error('Each anchor needs its own short id (a-z, 0-9, _ or -).');
+    if (typeof raw.kind !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(raw.kind)) throw new Error('Choose an anchor kind.');
+    if (typeof ('name' in raw ? raw.name : '') !== 'string' || (raw.name || '').length > 60) throw new Error('An anchor name is at most 60 characters.');
+    ids.add(raw.id);
+    const rotation = raw.rotation_deg !== undefined ? normalizeRotation(raw.rotation_deg)
+      : rotationFromDir(vec(raw.dir, 'Anchor direction'));
+    const a = {id:raw.id, kind:raw.kind, name:(raw.name ?? '').trim(), at:vec(raw.at, 'Anchor position'),
+      rotation_deg:rotation, dir:anchorDirection(rotation)};
+    if (a.kind === 'light') {
+      const shape = 'shape' in raw ? raw.shape : lightShape(raw);
+      if (!['point','spot','area','line'].includes(shape)) throw new Error('Choose point, spot, area or line for a light anchor.');
+      if ('shape' in raw) a.shape = shape;
+      if (shape === 'spot' && raw.cone_deg == null) throw new Error('A spot light anchor needs a cone angle.');
+      if (raw.cone_deg != null) a.cone_deg = finite(raw.cone_deg, 'cone angle', 10, 160);
+      a.share = finite('share' in raw ? raw.share : 1, 'share', 1e-6, 1000);
+      if (shape === 'area') {
+        if (!Array.isArray(raw.size) || raw.size.length !== 2) throw new Error('An area light anchor needs width and height in metres.');
+        a.size = raw.size.map(v => finite(v, 'area size in metres', .01, 5));
+        if (raw.glow_part != null) {
+          if (typeof raw.glow_part !== 'string' || !parts.some(p => p.key === raw.glow_part)) throw new Error(`No part named ${raw.glow_part} in this model.`);
+          a.glow_part = raw.glow_part;
+        }
+      }
+      if (shape === 'line') {
+        a.to = vec(raw.to, 'Line end');
+        if (Math.hypot(...a.to.map((v,i)=>v-a.at[i])) <= 1e-8) throw new Error('A line light anchor needs a different end point.');
+        if (raw.width_in != null) a.width_in = finite(raw.width_in, 'line width in inches', .25, 2);
+      }
+    } else if (a.kind === 'mount') {
+      if (++mounts > 1) throw new Error('A model has at most one mount point.');
+    } else if (a.kind === 'effect') {
+      if (raw.effect !== 'fire') throw new Error('Choose an effect for the effect point: fire.');
+      a.effect = 'fire';
+      if (raw.to != null) a.to = vec(raw.to, 'Effect row end');
+    }
+    return a;
+  });
 }
 
 // Back centre of the original bounds in the anchor frame (metres, +y up, origin bottom centre, before fix).
@@ -154,13 +210,29 @@ export function modelLightSources(fixture, frame) {
   const lights = anchorsOf(frame, 'light');
   if (!lights.length) return [{ id: `${fixture.id}#mount`, shape: 'point', ref: 'absolute', at: [...fixture.at], share: 1 }];
   const total = lights.reduce((sum, a) => sum + (a.share ?? 1), 0);
+  const place = p => copyPoint(frame, p).multiply(new THREE.Vector3(...scale)).applyQuaternion(quaternion).add(position);
   return lights.map(a => {
-    const at = copyPoint(frame, a.at).multiply(new THREE.Vector3(...scale)).applyQuaternion(quaternion).add(position);
-    const source = { id: `${fixture.id}#${a.id}`, shape: a.cone_deg ? 'spot' : 'point', ref: 'absolute',
+    const at = place(a.at);
+    const source = { id: `${fixture.id}#${a.id}`, shape: lightShape(a), ref: 'absolute',
       at: worldToLot(at), share: (a.share ?? 1) / total };
-    if (a.cone_deg) {
+    if (source.shape === 'spot') {
       const aim = copyDir(frame, a.dir).applyQuaternion(quaternion).multiplyScalar(10 * FT).add(at);
       Object.assign(source, { aim: worldToLot(aim), cone_deg: a.cone_deg, softness: .3 });
+    }
+    if (source.shape === 'area' || source.shape === 'line') {
+      const normal = copyDir(frame, a.dir || anchorDirection(anchorRotation(a))).applyQuaternion(quaternion);
+      source.normal = [normal.x, -normal.z, normal.y]; source.facing = [...source.normal];
+      if (source.shape === 'area') {
+        source.size_ft = a.size.map(v => v * fixScale(frame?.fix, frame?.size) * scale[0] / FT);
+        // fixtureRotation starts with projected world X. Spin it about the emitting
+        // normal until it matches anchor X, retaining all three authored angles.
+        const x = copyDir(frame, new THREE.Vector3(1,0,0).applyQuaternion(anchorQuaternion(anchorRotation(a))).toArray()).applyQuaternion(quaternion);
+        const base = new THREE.Vector3(1,0,0).applyQuaternion(fixtureRotation(source));
+        source.rotation_deg = Math.atan2(normal.dot(base.clone().cross(x)), base.dot(x)) * 180 / Math.PI;
+        if (a.glow_part) source.glow_part = a.glow_part;
+      } else {
+        source.path = [worldToLot(at), worldToLot(place(a.to))]; source.width_in = a.width_in ?? .5;
+      }
     }
     return source;
   });

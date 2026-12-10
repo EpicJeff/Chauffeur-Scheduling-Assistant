@@ -74,7 +74,7 @@ def rotation_from_dir(value):
                                0 if math.hypot(x, z) < 1e-12 else math.degrees(math.atan2(-x, -z)), 0])
 
 
-def validate_anchors(value):
+def validate_anchors(value, parts=None):
     """Return the canonical anchor list, or raise ValueError."""
     if not isinstance(value, list) or len(value) > MAX_ANCHORS:
         raise ValueError(f'A model takes a list of at most {MAX_ANCHORS} anchors.')
@@ -96,8 +96,28 @@ def validate_anchors(value):
                   'at': _vec3(raw.get('at'), 'Anchor position'), 'rotation_deg': rotation,
                   'dir': anchor_direction(rotation)}
         if kind == 'light':
+            shape = raw.get('shape', 'spot' if raw.get('cone_deg') is not None else 'point')
+            if shape not in ('point', 'spot', 'area', 'line'):
+                raise ValueError('Choose point, spot, area or line for a light anchor.')
+            if 'shape' in raw:
+                anchor['shape'] = shape
+            if shape == 'spot' and raw.get('cone_deg') is None:
+                raise ValueError('A spot light anchor needs a cone angle.')
             if raw.get('cone_deg') is not None:
                 anchor['cone_deg'] = _finite(raw['cone_deg'], 'cone angle', 10, 160)
+            if shape == 'area':
+                size = raw.get('size')
+                if not isinstance(size, (list, tuple)) or len(size) != 2:
+                    raise ValueError('An area light anchor needs width and height in metres.')
+                anchor['size'] = [_finite(v, 'area size in metres', .01, 5) for v in size]
+                if raw.get('glow_part') is not None:
+                    anchor['glow_part'] = validate_glow([raw['glow_part']], parts or [])[0]
+            if shape == 'line':
+                anchor['to'] = _vec3(raw.get('to'), 'Line end')
+                if math.dist(anchor['at'], anchor['to']) <= 1e-8:
+                    raise ValueError('A line light anchor needs a different end point.')
+                if raw.get('width_in') is not None:
+                    anchor['width_in'] = _finite(raw['width_in'], 'line width in inches', .25, 2)
             anchor['share'] = _finite(raw.get('share', 1), 'share', 1e-6, MAX_SHARE)
         elif kind == 'mount':
             mounts += 1

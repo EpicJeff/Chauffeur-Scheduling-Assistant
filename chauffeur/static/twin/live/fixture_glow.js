@@ -13,6 +13,7 @@ function materialFor(key, channels, vertexColors = false) {
 }
 
 export function createFixtureGlow(scene, emitter, gain = 1) {
+  if (emitter.shape === 'area' && emitter.glow_part) return {mesh:null, update() {}, stop() {}};
   let geometry;
   const sections = [];
   if (emitter.shape === 'line') {

@@ -13,7 +13,8 @@ import { effectCard, effectLabels, effectShapes, effectPathOperation } from './e
 import { DRAG_THRESHOLD_PX, HANDLE_HIT_PX } from './picking.js';
 import { propertyPath } from './dock.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
-import { libUrl } from '../twin_library.js';
+import { libUrl, modelRecord } from '../twin_library.js';
+import { glowHostModel } from '../own_glow.js';
 import { anchorsOf } from '../model_anchors.js';
 import { libraryModelHref } from './library.js';
 import { fixtureModelHit, SOURCE_LAYER } from '../fixture_models.js';
@@ -304,6 +305,31 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel
       if (f.detached) row.append(element('p', `Detached: ${f.detached_reason || f.orphan_reason || 'this run no longer follows its edge.'} Reattach this run or keep its last path as drawn.`));
     }
     if (f.shape === 'area') {
+      const hostModel = glowHostModel(getPlan(), f.anchor?.host);
+      if (hostModel) {
+        let availableParts = new Set();
+        const select = choice('Glow part', f.glow_part || '', [['','None']], v => {
+          if (v && !availableParts.has(v)) { report(new Error('Choose a part of the model hosting this area light.')); return; }
+          return change({glow_part:v || null});
+        });
+        const showParts = record => {
+          if (disposed || !record) return;
+          availableParts = new Set((record.parts || []).map(p => p.key));
+          select.replaceChildren();
+          for (const part of [{key:'',name:'None'},...(record.parts || [])]) {
+            const option = element('option', part.name || part.key); option.value = part.key; select.append(option);
+          }
+          const selected = current().glow_part || '';
+          if (selected && !availableParts.has(selected)) {
+            const option = element('option', `${selected} (part removed)`); option.value = selected; select.append(option);
+          }
+          select.value = selected;
+        };
+        ownSlot({dispose() { disposed = true; }});
+        const known = window.twinManifest?.[hostModel.asset || hostModel.model];
+        if (known?.parts) showParts(known);
+        modelRecord(hostModel.asset || hostModel.model).then(showParts).catch(report);
+      }
       for (const [i, name] of ['Width (ft)','Height of panel (ft)'].entries()) field(row, name, f.size_ft[i], v => save(() => {
         const size_ft = [...current().size_ft]; size_ft[i] = numeric(v,.001); return op({op:'update_light_fixture',entity_id,id:f.id,change:{size_ft}});
       }), {locked:!canEdit(),low:.001});
@@ -461,7 +487,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
         || section?.level || (section && b.roofs?.find(r=>r.id===(section.roof || section.id))?.level)
         || (section && [...(b.levels || [])].filter(l=>l.elevation + .5 < section.plate).sort((a,b)=>b.elevation-a.elevation)[0]?.id);
       const model = hit.kind === 'model-part' ? {kind:hit.pieceKind,id:hit.pieceId,...(b ? {building:b.id} : {})} : null;
-      return {at,normal,ground:false,model,...(b ? {building:b.id,level,floor:(b.levels?.find(l=>l.id===level)?.elevation || 0)+(b.base || 0)+buildingGround(getPlan(),b)} : {}),
+      return {at,normal,ground:false,model,partKey:hit.partKey,...(b ? {building:b.id,level,floor:(b.levels?.find(l=>l.id===level)?.elevation || 0)+(b.base || 0)+buildingGround(getPlan(),b)} : {}),
         ...(model ? {snapped:true,pointAnchor:pointAnchor(getPlan(),model,at)} : {})};
     }
     if (hit?.kind === 'model-part') return null;
@@ -493,7 +519,8 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
         const context = hit.building && hit.level ? {ref:'floor',building:hit.building,level:hit.level} : {ref:'absolute'};
         const local = p => [p[0],p[1],p[2]-height(context,p)];
         return {...fixture,...context,...(fixture.path ? {path:fixture.path.map(local)}
-          : {at:local(fixture.at),anchor:pointAnchor(getPlan(),hit.model,fixture.at)})};
+          : {at:local(fixture.at),anchor:pointAnchor(getPlan(),hit.model,fixture.at),
+            ...(fixture.shape === 'area' && hit.partKey && glowHostModel(getPlan(),hit.model) ? {glow_part:hit.partKey} : {})})};
       }
       if (hit.snapped || fixture.anchors?.some(Boolean)) return {...fixture,ref:'absolute'};
       const context = hit.ground ? {ref:'ground'} : hit.building ? {ref:'floor',building:hit.building,level:hit.level} : {ref:'absolute'};
