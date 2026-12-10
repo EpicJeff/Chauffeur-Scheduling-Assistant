@@ -131,6 +131,10 @@ check('safe_area_observers_track_chat_class_and_disconnect',async()=>{
  assert.notEqual(t.card().style.transform,before,'the opened chat changes the safe bottom');
  for(let i=0;i<20;i++)t.layer.draw('security');
  reads.stop();assert.deepEqual(reads.counts,refresh,'one geometry refresh after the mutation');
+ const settled=countReads();
+ chat.dispatchEvent(new Event('transitionend'));
+ for(let i=0;i<20;i++)t.layer.draw('security');
+ settled.stop();assert.equal(settled.counts.css,3,'one geometry refresh after the chat transition ends');
  }finally{
  t.cleanup();assert.equal(resize.disconnected,true);assert.equal(mutation.disconnected,true);
  nodes.forEach(node=>node.remove());globalThis.ResizeObserver=oldResize;globalThis.MutationObserver=oldMutation;
