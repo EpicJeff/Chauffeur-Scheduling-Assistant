@@ -175,7 +175,7 @@ export function mountSecurityCards({view, live, cameras}) {
   const chatObserver = chat && typeof MutationObserver === 'function' ? new MutationObserver(invalidate) : null;
   if (chatObserver) chatObserver.observe(chat, {attributes:true, attributeFilter:['class', 'style']});
   // The panel chat bar animates transform and visibility; measure again once it has finished.
-  chat?.addEventListener('transitionend', invalidate, {signal:events.signal});
+  chat?.addEventListener('transitionend', event => { if (event.target === chat) invalidate(); }, {signal:events.signal});
   function geometry() {
     rect = canvas.getBoundingClientRect(); safe = safeArea();
     safe.left = Math.max(safe.left, rect.left); safe.top = Math.max(safe.top, safe.bar, rect.top);

@@ -131,6 +131,11 @@ check('safe_area_observers_track_chat_class_and_disconnect',async()=>{
  assert.notEqual(t.card().style.transform,before,'the opened chat changes the safe bottom');
  for(let i=0;i<20;i++)t.layer.draw('security');
  reads.stop();assert.deepEqual(reads.counts,refresh,'one geometry refresh after the mutation');
+ const button=document.createElement('button');chat.append(button);
+ const child=countReads();
+ button.dispatchEvent(new Event('transitionend',{bubbles:true}));
+ for(let i=0;i<5;i++)t.layer.draw('security');
+ child.stop();assert.equal(child.counts.css||0,0,'a child transition does not re-measure');
  const settled=countReads();
  chat.dispatchEvent(new Event('transitionend'));
  for(let i=0;i<20;i++)t.layer.draw('security');
