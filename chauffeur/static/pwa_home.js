@@ -72,6 +72,7 @@
     let keptCards = [];
     let readyBoards = [];
     let pendingGreetingRedraw = false;
+    let pendingGreetingLead = false;
     let waitingRecheck = null;
     let waitingRecheckAgain = false;
     let lastWaitingRecheck = -Infinity;
@@ -1214,6 +1215,9 @@
             keptCards = Array.isArray(data && data.cards) ? data.cards : [];
             if (homeOpen) {
                 const incoming = Array.isArray(data?.ready_boards) ? data.ready_boards : [];
+                if (incoming.some(board => !readyBoards.some(ready => ready.board_id === board.board_id))) {
+                    pendingGreetingLead = true;
+                }
                 // The server announces each finish once. Keep unseen finishes,
                 // with this (newest-first) batch ahead of earlier batches.
                 const seen = new Set();
@@ -1222,7 +1226,10 @@
                     seen.add(board.board_id);
                     return true;
                 });
-                if (incoming.length) onBriefUpdated();
+                if (incoming.length) {
+                    pendingGreetingRedraw = true;
+                    flushGreetingRedraw();
+                }
             }
             renderChips();
             renderRecentStrips();
@@ -1255,14 +1262,17 @@
 
     function atRest() {
         return opened && mode === 'greeting' && !sheetState && !inputFocused
-            && !(mode === 'listening' || inlineListening || voiceLive || talkPending);
+            && !(inlineListening || voiceLive || talkPending);
     }
 
     function flushGreetingRedraw() {
         if (!pendingGreetingRedraw || !atRest()) return false;
+        if (pendingGreetingLead) {
+            greetingBare = false;
+            greetingIdx = 0;
+        }
         pendingGreetingRedraw = false;
-        greetingBare = false;
-        greetingIdx = 0;
+        pendingGreetingLead = false;
         renderGreeting();
         return true;
     }
@@ -2999,6 +3009,7 @@
         dismissedGreetingKeys.clear();
         readyBoards = [];
         pendingGreetingRedraw = false;
+        pendingGreetingLead = false;
         lastWaitingRecheck = -Infinity;
         greetingBare = false;
         preListenMode = 'greeting';

@@ -1566,6 +1566,72 @@ const RUN = {
     return {results};
   },
 
+  async waiting_routine_refresh_preserves_greeting() {
+    const answer = fresh();
+    answer.w.PwaHome.open(); await flush();
+    answer.w.PwaHome.showCard('lists', {});
+    answer.w.PwaHome.onBriefUpdated();
+    answer.w.PwaHome.dismissCard(); await flush();
+    const line = w => w.document.querySelector('.ah-greeting-line').textContent;
+    const bare = line(answer.w);
+
+    const typing = fresh({needs:[{kind:'mission_ask',title:'Approve the demo plan'}]});
+    typing.w.PwaHome.open(); await flush();
+    typing.w.document.querySelector('.ah-runner-hint').click();
+    const before = line(typing.w);
+    const input = typing.w.document.querySelector('.ah-input');
+    input.focus();
+    typing.w.PwaHome.onBriefUpdated();
+    input.blur(); await flush(40);
+    const after = line(typing.w);
+
+    // A repeated board id is a routine refresh, too, even during an answer.
+    const repeat = fresh({readyBoards:[{project_id:'p',board_id:'same',title:'Demo search'}]});
+    repeat.w.PwaHome.open(); await flush();
+    repeat.w.PwaHome.showCard('lists', {});
+    repeat.ctx.readyBoards = [{project_id:'p',board_id:'same',title:'Demo search updated'}];
+    await repeat.w.PwaHome.recheckWaiting({force:true});
+    repeat.w.PwaHome.dismissCard(); await flush();
+    return {bare,before,after,repeated:line(repeat.w),
+      errors:[...answer.ctx.errors,...typing.ctx.errors,...repeat.ctx.errors]};
+  },
+
+  async waiting_shell_visibility_runtime() {
+    const path = require('path');
+    const src = fs.readFileSync(path.join(path.dirname(homePath), '..', 'templates', 'app.html'), 'utf8');
+    const block = src.slice(src.indexOf('let evtSource = null;'),
+      src.indexOf('</script>', src.indexOf('let evtSource = null;')));
+    const handlers = {}, requests = [], streams = [];
+    const doc = {hidden:true,visibilityState:'hidden',addEventListener(name,fn) { handlers[name]=fn; }};
+    class FakeStream {
+      static CLOSED = 2;
+      constructor() { this.readyState=1; streams.push(this); }
+      close() { this.readyState=FakeStream.CLOSED; }
+    }
+    const sandbox = {document:doc, EventSource:FakeStream, selectedDriverId:null,
+      setInterval() {}, setTimeout() {}, refreshTodaySurfaces() {}, pwaRefreshPlan() {},
+      window:{chfAuthUrl:url=>url, PwaHome:{recheckWaiting:opts=>requests.push(!!opts?.force)},
+        addEventListener(name,fn) { handlers[name]=fn; }}};
+    vm.createContext(sandbox);
+    vm.runInContext(block, sandbox);
+    vm.runInContext('reanchorIfDayChanged = () => {};', sandbox);
+    streams[0].onmessage({data:'waiting'});
+    const hiddenRequests = requests.length;
+    handlers.visibilitychange();
+    const stillHiddenRequests = requests.length;
+    doc.hidden=false; doc.visibilityState='visible';
+    handlers.visibilitychange();
+    handlers.visibilitychange();
+    streams.at(-1).readyState=FakeStream.CLOSED;
+    handlers.visibilitychange();
+    const reconnected = streams.length;
+    vm.runInContext('evtSource = null;', sandbox);
+    handlers.visibilitychange();
+    streams.at(-1).onmessage({data:'waiting'});
+    handlers.pageshow({persisted:true});
+    return {hiddenRequests,stillHiddenRequests,requests,reconnected,streams:streams.length};
+  },
+
   async waiting_return_greetings() {
     const mission = fresh({needs:[{kind:'mission_ask', title:'Approve the plan for Demo dinner out'},
       {kind:'review',title:'Review something'}]});
@@ -3523,6 +3589,8 @@ const RUN = {
 """
 
 CASES = [
+    'waiting_routine_refresh_preserves_greeting',
+    'waiting_shell_visibility_runtime',
     'waiting_recheck_resume_merge_and_coalesce',
     'waiting_recheck_defers_until_rest',
     'family_day_tile_dates',
@@ -3898,13 +3966,27 @@ def scenario_waiting_recheck_defers_until_rest():
 
 
 def scenario_waiting_shell_resume_hooks():
+    r = _case('waiting_shell_visibility_runtime')
+    if r is not None:
+        check(r['hiddenRequests'] == r['stillHiddenRequests'] == 0, f'hidden waiting requested: {r}')
+        check(r['requests'] == [True, False, True, True, True, True], f'resume force/flag handling: {r}')
+        check(r['reconnected'] == 2 and r['streams'] == 3, f'closed/missing stream did not reconnect: {r}')
     src = open(APP_HTML, encoding='utf-8').read()
     stream = src[src.index('function connectStream()'):src.index('connectStream();', src.index('function connectStream()'))]
     check(re.search(r'event.data === "waiting"[\s\S]*?recheckWaiting\?\.\(\{ force: true \}\)', stream), 'stream waiting hook missing')
     resume = src[src.index("document.addEventListener('visibilitychange', () => {", src.index('function connectStream()')):]
     check('window.PwaHome?.recheckWaiting?.();' in resume[:resume.index("window.addEventListener('pageshow'")], 'visibility hook missing')
     check(re.search(r"pageshow'[\s\S]*?e.persisted[\s\S]*?recheckWaiting\?\.\(\{ force: true \}\)", resume), 'bfcache hook missing')
-    check(re.search(r'fetchNotifications\(\);\s*\}\s*if \(!evtSource', resume), 'stream reconnect still depends on driver')
+    check(re.search(r'fetchNotifications\(\);\s*\}\s*if \(streamNeedsReconnect\) connectStream\(\);', resume), 'stream reconnect still depends on driver')
+
+
+def scenario_waiting_routine_refresh_preserves_greeting():
+    r = _case('waiting_routine_refresh_preserves_greeting')
+    if r is None:
+        return
+    check(r['bare'] == 'Ask anything.', f'routine refresh lost bare greeting: {r}')
+    check(r['before'] == r['after'] == 'Your day', f'routine refresh lost runner-up: {r}')
+    check(r['repeated'] == 'Ask anything.', f'repeated board took the lead again: {r}')
 
 
 def scenario_waiting_return_greetings():

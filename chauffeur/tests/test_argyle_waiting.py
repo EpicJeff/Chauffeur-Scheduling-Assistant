@@ -64,7 +64,8 @@ class WaitingTests(unittest.TestCase):
             finally:
                 await stream.aclose()
 
-        asyncio.run(drive())
+        with patch.object(argyle_waiting, 'LAST_WAITING_AT', 0.0):
+            asyncio.run(drive())
 
     def test_waiting_plan_reuses_options_and_checks_authority(self):
         mid = _planned_mission()
