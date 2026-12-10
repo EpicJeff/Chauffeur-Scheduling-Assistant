@@ -40,6 +40,8 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
     calendars.update(str(c) for c in (driver.get('calendar_ids') or []))
     calendars.update(str(c) for c in (member.get('calendar_ids') or []))
     calendars.update(str(c) for c in (passenger_id, driver_id) if c)
+    # My Day uses attendance recorded before calendar ids become passengers.
+    driver_events = set((schedule.get('driver_events') or {}).get(driver_id) or []) if driver_id else set()
     tags = {str(t).lower() for record in (passenger, driver)
             for t in (record.get('hashtags') or []) if t}
     names = {d['id']: d.get('name') or '' for d in drivers} if can_assign else {}
@@ -52,11 +54,12 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
                     or storage.get_assist_contacts(include_inactive=True))}
     days = {str(start + timedelta(days=i)): [] for i in range((end - start).days + 1)}
 
-    def _bound(ev, cals, tags):
+    def _bound(ev, cals, tags, *, include_driver=False):
         eid = str(ev.get('id') or '')
         parent = _parent_id(eid)
         title = (ev.get('title') or '').lower()
-        return bool(cals.intersection(str(c) for c in (ev.get('calendar_ids') or []))) \
+        return bool(include_driver and eid in driver_events) \
+            or bool(cals.intersection(str(c) for c in (ev.get('calendar_ids') or []))) \
             or any(t in title for t in tags) \
             or bool(passenger_id and any(
                 str(passenger_id) in {str(p) for p in (r.get('passenger_ids') or [])}
@@ -73,14 +76,15 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
             return
         eid = str(ev.get('id') or '')
         own_drive = bool(driver_id and assigned == driver_id)
-        if not own_drive and not _bound(ev, calendars, tags):
+        if not own_drive and not _bound(ev, calendars, tags, include_driver=True):
             return
         contact_id = assist_assignments.get(eid)
         real_driver = bool(assigned and not str(assigned).startswith('ghost_'))
         sources = ride_sources if ride_sources is not None else [ev]
         covered = any((assignments.get(source.get('id')) and not str(assignments[source['id']]).startswith('ghost_'))
                       or assist_assignments.get(source.get('id')) for source in sources)
-        kind = 'drive' if own_drive else ('ride' if covered else 'event')
+        passenger_bound = any(_bound(source, passenger_calendars, passenger_tags) for source in sources)
+        kind = 'drive' if own_drive else ('ride' if covered and passenger_bound else 'event')
         if kind == 'drive' and not can_assign:
             kind = 'ride'
         meta, time_label = '', ''
@@ -123,7 +127,8 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
         if own_drives and (not passenger_id or not other_legs):
             continue
         cals, bound_tags = (passenger_calendars, passenger_tags) if own_drives else (calendars, tags)
-        matched = [ev for ev in sources if _bound(ev, cals, bound_tags) and ev not in own_drives]
+        matched = [ev for ev in sources if _bound(ev, cals, bound_tags, include_driver=not own_drives)
+                   and ev not in own_drives]
         base = next((ev for ev in matched if ev.get('id') == parent_id), None)
         if base is None:
             for ev in matched:
