@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1091 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1092 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1092 (2026-12-09, offline tests and demo captures only, NOT device-verified; lights placed on models need a rebake): Lights on models. Every light fixture shape (point, spot, area, line), lamp and effect fixture can be placed by clicking any surface of a placed model, stays anchored to that model, and follows it when the model moves or turns. Library model anchors take a free rotation with six quick facings and move/rotate gizmos instead of four fixed directions.**
+
+Design `docs/design/twin_fixture_fixes_design.md` sections 3-4; piece 3 of the twin fixture fixes. Nothing a person could do before was removed.
+
+- **Model surfaces are clickable.** A model-part pick in the editor carries the hit `point` (building-local feet for building models, lot feet for yard models), `worldPoint` and a camera-facing lot `normal`, so fixture, lamp and effect placement lands on the model surface instead of failing or dropping to the ground. Line fixtures accept model points per endpoint.
+- **Anchored to the host.** A fixture placed on a model stores `anchor: {host, local}` (lines: `anchors` per endpoint). Fixtures on building models keep `ref:'floor'` with building and level; a gable-window model takes its level from the section plate, else `ref:'absolute'`. Yard models use `ref:'absolute'`. Moving, turning or rescaling the host moves the fixture rigidly; deleting the host detaches the fixture at its last position. New anchors on openings and free items carry `host.frame:'piece'`; anchors saved before this keep their old frame. JS and Python resolve anchors identically (parity test covers items, openings with height/head, gables, terrace furniture).
+- **Anchor rotation.** Library model anchors store `rotation_deg [pitch, yaw, roll]` (Euler YXZ applied to -Y; zero is Down; wrapped to (-180, 180]); the old `dir` is derived and kept. Quick buttons: Down, Up, Front, Back, Left, Right. Up/down area facings follow the host's yaw.
+- **Anchor gizmos.** In the Library model preview (Models view active), W moves and E rotates the selected anchor with a gizmo; the preview keeps the model visible during the gizmo pass.
+- **Demo capture:** opt-in `twin-light-on-model` (bench spot and table light at night, then a real edit moving the bench 4 ft and turning it 90 degrees, with a measured follow sidecar; 0.0 ft error on the first run).
+- **Tests:** `test_twin_model_fixture_hosts.py`, `test_twin_point_anchors.py`, `test_twin_effect_fixtures.py`, `test_model_anchors.py`, `test_model_anchors_js.py`, `test_model_anchor_suggest_js.py`, `test_twin_anchor_gizmo_js.py`, `test_twin_fixture_editor_js.py`, `test_twin_ceiling_pick_js.py`, `test_twin_library_models_js.py`, `test_demo_capture.py`.
 
 **v2.499.1091 (2026-12-09, offline tests only; not yet checked against the live app): Live card gaps. After the live check of 2.499.1090: "show my projects" answers bring the Projects card, drive answers always bring the drives (Plan) card, "what does today look like" reads the family calendar, and the drives card keeps drives that already happened behind an "N earlier" fold.**
 
