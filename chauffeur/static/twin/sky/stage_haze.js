@@ -206,7 +206,7 @@ export function installStageHaze(scene, sky) {
       if (Number.isFinite(sunAirVisibility)) ring[19]=1-Math.max(0,Math.min(1,sunAirVisibility));
       // Stored as roof lift (1 - roofFade) so zero-initialised rings default to roof on (1).
       if (Number.isFinite(roofFade)) ring[23]=1-Math.max(0,Math.min(1,roofFade));
-      // Signed linear irradiance delta (coverBounce - hemiSky) packed into stageRing[6..8].w.
+      // Signed linear irradiance delta (hemiGround - hemiSky) packed into stageRing[6..8].w.
       if (coverDelta?.every(Number.isFinite)) for(let i=0;i<3;i++)ring[(i+6)*4+3]=Math.max(-4096,Math.min(4096,coverDelta[i]));
       if (enabled !== undefined) uniforms.stageEnabled.value = enabled ? 1 : 0;
     },

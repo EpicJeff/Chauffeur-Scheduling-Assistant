@@ -247,7 +247,14 @@ await test('ortho_sky_is_solid_and_celestials_hidden_only_during_render_even_on_
     assert.ok(!colours.day.equals(colours.night),'Day and Night use their own lighting colours');
     // Horizon radiance (tone-mapped), not timeLook.skyColor (normalized zenith blue).
     renderer.render=draw;view.setLiveWeather(false);view.setTime('day');
-    const dayHemi=hemi.color.clone();
+    // The hemisphere now carries the white-balanced fill, so form the raw
+    // peak-normalised sky irradiance (timeLook.skyColor) the same way the view does.
+    const {sampleSkyIrradiance}=await import(file('static/twin/sky/atmosphere.js'));
+    const dayState=(()=>{const now=new Date(stamp),located=resolveSite(plan.site||{},now),date=previewDate(now,'day',located);
+      const solar=sunPosition(date,located.lat,located.lon),lunar=moonPosition(date,located.lat,located.lon);
+      return {sunDir:modelDirection(solar.azimuth,solar.altitude,located.front_bearing_deg),
+        moonDir:modelDirection(lunar.azimuth,lunar.altitude,located.front_bearing_deg),moonFraction:moonIllumination(date).fraction,overcast:0,fog:0};})();
+    const zenith=sampleSkyIrradiance(dayState).top,dayHemi={b:zenith[2]/Math.max(...zenith)};
     assert.ok(Math.abs(colours.day.b-dayHemi.b)>.15,'Day ortho sky must not be normalized zenith skyColor');
     const sideDirs={front:[0,0,-1],back:[0,0,1],left:[1,0,0],right:[-1,0,0],top:[0,0,-1]};
     const sideColours={};

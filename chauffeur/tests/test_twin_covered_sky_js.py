@@ -83,7 +83,74 @@ await test('single-point lights_fragment_maps GLSL obeys open, normal, roof-fade
     }
   }
 
+  // no_new_uniforms: the cover block reads only the existing ring lanes stageRing[5..8].w.
+  const coverBlock=fs.slice(fs.indexOf('float covUp='),fs.indexOf('float covIbl='));
+  const lanes=[...coverBlock.matchAll(/stageRing\[(\d+)\]\.(\w+)/g)].map(m=>m[1]+'.'+m[2]);
+  assert.deepEqual([...new Set(lanes)].sort(),['5.w','6.w','7.w','8.w'],'cover block reads only stageRing[5..8].w');
+
   layer.dispose();shadow.dispose();haze.dispose();
+});
+
+// Linear sRGB -> OKLab after normalising to the peak channel, so only chromaticity is compared.
+const oklabAB=c=>{
+  const n=Math.max(...c,1e-9),[r,g,b]=c.map(v=>v/n);
+  const l=Math.cbrt(.4122214708*r+.5363325363*g+.0514459929*b),m=Math.cbrt(.2119034982*r+.6806995451*g+.1073969566*b),s=Math.cbrt(.0883024619*r+.2817188376*g+.6299787005*b);
+  return [1.9779984951*l-2.4285922050*m+.4505937099*s,.0259040371*l+.7827717662*m-.8086757660*s];
+};
+const chromaOf=c=>(Math.max(...c)-Math.min(...c))/Math.max(...c,1e-9);
+
+await test('shade white balance keeps the fill luminance by day and the moonlit blue by night',()=>{
+  const lum=c=>c[0]*.2126+c[1]*.7152+c[2]*.0722;
+  const day=skyLookAt(50,undefined,{shadows:true,zenith:[.086,.151,.274],ground:[.03,.031,.019]});
+  close(lum(day.skyFill),lum(day.skyColor),1e-9);
+  close(lum(day.groundFill),lum(day.groundColor),1e-9);
+  assert.ok(chromaOf(day.skyFill)<chromaOf(day.skyColor)/3&&day.skyFill[2]>day.skyFill[0],'day sky fill is modestly cool');
+  const night=skyLookAt(-20,undefined,{zenith:[.01,.012,.02],ground:[.002,.002,.003]});
+  night.skyFill.forEach((x,i)=>close(x,night.skyColor[i],1e-9));
+  night.groundFill.forEach((x,i)=>close(x,night.groundColor[i],1e-9));
+  assert.equal(skyLookAt(30).skyFill,null,'no zenith, no fill colour');
+  // Shadowless tiers (Low/Pi) run the fill at ~2/3 of the sun: balancing it would move sunlit colour.
+  const low=skyLookAt(50,undefined,{shadows:false,zenith:[.086,.151,.274],ground:[.03,.031,.019]});
+  low.skyFill.forEach((x,i)=>close(x,low.skyColor[i],1e-9));
+  low.groundFill.forEach((x,i)=>close(x,low.groundColor[i],1e-9));
+});
+
+await test('one shade model: covered up matches vertical shade hue, open shade only modestly cool (10:00, 13:00, 17:00)',async()=>{
+  const prevSearch=location.search; location.search='?test=1&tier=high';
+  let v;
+  try {
+    v=await mountView(new Element(),{plan:structuredClone(input.plan),kit:{materials:{}},tier:'high',bake:false,
+      site:{lat:40,lon:0,front_bearing_deg:180,source:'home_location',timezone:'Etc/UTC'}});
+    const hemi=v.scene.children.find(o=>o.isHemisphereLight);
+    const sun=v.scene.getObjectByName('real-sun');
+    let ring=null;
+    for(const hour of ['10','13','17']){
+      v.setClock(`2026-06-21T${hour}:00:00Z`);
+      v.render();
+      v.scene.onBeforeRender(v.renderer3,v.scene,v.camera);
+      if(!ring)v.scene.traverse(o=>{for(const m of [].concat(o.material||[])){if(m.fog&&m.isMeshStandardMaterial&&!ring){
+        const s={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+        m.onBeforeCompile(s,{});ring=s.uniforms.stageRing?.value;
+      }}});
+      assert.ok(ring,'stageRing bound on lit material');
+      const I=hemi.intensity;
+      const sky=[hemi.color.r*I,hemi.color.g*I,hemi.color.b*I],ground=[hemi.groundColor.r*I,hemi.groundColor.g*I,hemi.groundColor.b*I];
+      // Full cover on an up-facing face: stock hemisphere (sky) plus the signed delta (covW == 1).
+      const covered=[sky[0]+ring[27],sky[1]+ring[31],sky[2]+ring[35]];
+      const vertical=sky.map((x,i)=>.5*x+.5*ground[i]);
+      const [ca,cb]=oklabAB(covered),[va,vb]=oklabAB(vertical);
+      const gap=Math.hypot(ca-va,cb-vb);
+      // Tolerance: 0.02 OKLab a/b at equal peak (about one JND); the old 0.65 desaturated mix + sun bounce sat near 0.04.
+      assert.ok(gap<=.02,`${hour}:00 covered-up fill ${covered.map(x=>x.toFixed(3))} matches vertical shade ${vertical.map(x=>x.toFixed(3))} (OKLab ab gap ${gap.toFixed(4)})`);
+      // Today's sky colour is the peak-normalised cosine-weighted sky irradiance at this sun.
+      const sunDir=sun.position.clone().sub(sun.target.position).normalize().toArray();
+      const raw=skyLookAt(30,undefined,{zenith:skyIrr({sunDir,moonDir:[0,-1,0],moonFraction:0,overcast:0,fog:0}).top}).skyColor;
+      const open=chromaOf(sky),before=chromaOf(raw);
+      assert.ok(open<=before/3,`${hour}:00 open-shade chroma ${open.toFixed(3)} is at most a third of the raw sky's ${before.toFixed(3)}`);
+      assert.ok(sky[2]>sky[0],`${hour}:00 open shade stays cool (blue ${sky[2].toFixed(3)} > red ${sky[0].toFixed(3)})`);
+      console.log('SHADE_FILL',hour,JSON.stringify({open:+open.toFixed(3),raw:+before.toFixed(3),gap:+gap.toFixed(4)}));
+    }
+  } finally { v?.dispose(); location.search=prevSearch; }
 });
 
 await test('softer sky fill uses cosine-weighted cloudIrradiance.top and sunlit ground bounce drives stageRing[5..8].w',async()=>{
@@ -121,21 +188,24 @@ await test('softer sky fill uses cosine-weighted cloudIrradiance.top and sunlit 
     assert.ok(ring,'stageRing bound on lit material');
     close(ring[23],0,1e-5); // roofFade == 1 => stageRing[5].w == 0
 
-    // June noon: sunlit ground bounce adds warm irradiance; turning sun off drops back to dim neutral base bounce.
+    // June noon: full cover lands exactly on the hemisphere ground (the one
+    // bounce colour vertical faces also get), warm/neutral, never blue. The sun
+    // reaches it through the atmosphere's sunlit ground, not a separate term,
+    // so the directional light's colour does not change it.
     v.setClock('2026-06-21T12:00:00Z');
     v.render();
-    const sky=[hemi.color.r*hemi.intensity,hemi.color.g*hemi.intensity,hemi.color.b*hemi.intensity];
+    const I=hemi.intensity;
+    const sky=[hemi.color.r*I,hemi.color.g*I,hemi.color.b*I],ground=[hemi.groundColor.r*I,hemi.groundColor.g*I,hemi.groundColor.b*I];
     const bounceSunOn=[ring[27]+sky[0],ring[31]+sky[1],ring[35]+sky[2]];
     assert.ok(bounceSunOn.every(x=>Number.isFinite(x)&&x>0),'sun-on cover bounce is finite and positive');
+    bounceSunOn.forEach((x,i)=>close(x,ground[i],1e-5));
     assert.ok(bounceSunOn[2]/bounceSunOn[0]<1.0,'sun-on cover bounce is warm/neutral, not blue');
 
     const savedSun=sun.color.clone();
     sun.color.setRGB(0,0,0);
     v.render();
     const bounceSunOff=[ring[27]+sky[0],ring[31]+sky[1],ring[35]+sky[2]];
-    assert.ok(bounceSunOff.every(x=>Number.isFinite(x)&&x>0),'sun-off cover bounce stays positive');
-    assert.ok(bounceSunOff[0]<bounceSunOn[0]*0.65,'sun-off bounce is substantially dimmer than June noon sunlit bounce');
-    assert.ok(ring[35]<0,'sun-off blue coverDelta is negative (subtracts blue sky)');
+    bounceSunOff.forEach((x,i)=>close(x,bounceSunOn[i],1e-6));
     sun.color.copy(savedSun);
     v.render();
 
