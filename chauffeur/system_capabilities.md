@@ -1,6 +1,10 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1101 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1102 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1102 (2026-12-10, offline tests only, NOT device-verified): Things that need you show up when you come back to Argyle home.**
+
+Design `docs/design/argyle-four-fixes.md` piece 4. `/api/stream` sends `data: waiting` when `services/argyle_waiting.signal_waiting()` moves `LAST_WAITING_AT`: a board search finishes (`boards.create(search_finished=True)`, `boards.append_round`) or a mission enters `waiting_user` (`missions._close`, only on the transition). The app shell calls `PwaHome.recheckWaiting()` on that message (forced) only while the page is visible; a hidden page only notes it, so a background tab or second device never uses up the once-per-person board announcement. On returning to the foreground it re-checks (forced if a `waiting` arrived while hidden or the stream had died, then reconnects the stream whether or not a driver is selected), and on a bfcache restore (forced). `recheckWaiting` re-reads finished boards (`POST api/me/argyle_home/open`) and Needs you (`pwaRefreshMissionNeeds`) in parallel, one at a time, unforced calls at most once per 10 s, a forced call during a run queues exactly one more. New finished boards merge into the ones already announced (deduped, newest first), so an empty re-check never drops an unseen board. Greeting redraws (from a re-check or `onBriefUpdated`) happen only at rest (greeting mode, no sheet, input not focused, not listening); otherwise they wait and draw on the next return to the greeting, so an open answer, sheet or typing is never yanked. Only a newly arrived board resets the greeting to lead with it; a routine deferred refresh keeps the bare greeting after a dismiss and the carousel position. Tests: `tests/test_pwa_home.py` (waiting scenarios; the greeting sheet now stays open on a candidate change and the new card mounts after Back), `tests/test_argyle_waiting.py`.
 
 **v2.499.1101 (2026-12-10, offline tests and a demo browser capture only, NOT device-verified): The twin viewer's orbit comes down to eye height, and looks up past the ground to the sky; yard rooms orbit only.**
 
@@ -483,7 +487,6 @@ Design `docs/design/edit-parity-families.md` (Roof scope); plan `docs/design/edi
 - **Still a rebuild.** Roof edits whose closure reaches a stairwell (`stairwell dependencies`, piece 4), unproven roof fields (materials, support, thickness, fascia, underside, host, gable beam, wall attachments, edge gutter/overhang/downspouts), section adds/removes.
 - **Tests:** `test_twin_edit_parity_js.py` (120 observations incl. 16 new roof cases and the wraparound leg), `test_twin_structure_patch_js.py` (67), `test_twin_roof_form_gable_hosts.py` (new), `test_twin_check_edits_editor_js.py` (proven vs unproven `set` refresh), `test_twin_roof_patch_js.py`, `test_twin_opening_patch_js.py`, `test_twin_sky_cover_js.py`, `test_twin_yard_exposure_slices_js.py`, `test_twin_porch_patch_js.py`, `test_twin_porch_corners_js.py`, `test_twin_porch_corners_ops.py`, `test_twin_scene_parity_js.py`, `test_twin_edit_parity_live.py` (fixture, demo). Known, also on main: `test_twin_joints_js.py` `test_no_siding_on_roof_faces`.
 
-
 **v2.499.1054 (2026-12-07, NOT device-verified; no rebake): porches wrap the house. A porch that turns an outside corner takes a Shed roof (one shed per leg, meeting in a hip); one drag on open ground can draw it around the corner; a porch side partly against the house takes stairs on its open stretch.**
 
 Design `docs/design/porch-corners-and-clipping.md` (Piece 2, rest); plan `docs/design/porch-corners-and-clipping-plan.md` Tasks 6-7.
@@ -497,7 +500,6 @@ Design `docs/design/porch-corners-and-clipping.md` (Piece 2, rest); plan `docs/d
 - **No rebake.** `BAKE_GENERATOR_VERSION` is not advanced: a baked house keeps its old porch light until its next bake.
 - **Known gap.** Reshaping a wraparound porch later does not re-derive its corner overhangs (an overhang edit does).
 - **Tests:** extended `test_twin_roof_mitre_js.py` (grouped legs, failed-mitre fallback, ceilings, plan isolation across interleaved calls), `test_twin_add_porch_ops.py`, `twin_porch_clip_cases.py` (open-ground and clockwise drags, enclosure), `test_twin_porch_snap_js.py`, `test_twin_porch_snap_parity.py`, `test_twin_porch_stairs_contract_js.py` (partial sides, inch-coordinate 2 ft span), `test_twin_porch_stairs_editor_js.py`, `test_twin_porch_corners_js.py` (corner-hint eligibility, side handle on the open span), `test_twin_porch_stairs_ops.py`, `test_twin_porch_stair_geometry_js.py`, `test_twin_fixture_editor_js.py`, `test_twin_structure_patch_js.py`, `test_twin_edit_parity_js.py` (wraparound leg roof edit), `test_twin_add_porch_live.py` (step, wrap and open-ground drags in Chrome). Known on this PC, also on main: `test_twin_porches.py` draft-rear, `test_twin_model_ops_more.py`/`test_twin_edit.py` editable-field pin, `test_twin_awning_final.py`, `test_twin_awning_migration.py`, `test_twin_editor_shell.py`.
-
 
 **v2.499.1053 (2026-12-07, NOT device-verified, one rebake per house with pad or porch stairs): stairs keep the outline they come off.** A yard pad stair edge or a porch stair used to start with a full tread at the top height outside the edge, so the pad or porch read one tread deeper (plus a 1 in nose past each end).
 
@@ -6107,7 +6109,6 @@ Part of lines are buttons, and the surface and its piece sheets carry no admin a
 - **Minors pass (v2.499.340).** The review's minors, all fixed at the user's word: a thread whose next step is a reply lead (`advance:confirm`, `draft:reply`, `advance:read`) ranks **tier 1** in triage (`triage.REPLY_LEADS`), so a vendor's question is heard right after today's business, never under the insights; `run_watchers` flushes deferred reply DMs before the heads-up toggle (the flush keeps to the window); the reading runs under the intake workflow (`intake.email`) and so counts against `ingest_daily_limit`; the card reads "Emailed Pest Co Sat: …" for a household send and **Argyle got it wrong** is a quiet button under that ledger line (`data-sit-act="unread:<ask_id>"`), gone from the option row; the owner DM says the summary once when the next step quotes it; `record_sent` never records a non-member as the asker; `_bump_call` holds `db_lock`; the PWA House card's reading line and revert are pinned in `test_reply_reading_live`.
 - **Not device-verified.**
 
-
 **Flip day, part 2: the wall's picture sinks carry the token, and the custom-card lanes are wall lanes (v2.499.323; `services/auth.py` RULES, `templates/nav.html` screensaver + `applyBackground`, `templates/home.html`, `templates/app.html`, `templates/components/routine_lanes.html`, `routines_page.html`, `shopping_lists.html`, `static/pwa_child_shell.js`; tests `test_auth.scenario_e4_the_wall_lanes_the_flip_actually_broke`, `test_template_js.scenario_a_picture_carries_the_token_on_its_query_string`).** Second report after the flip: the screensaver went black, and "a bunch of the Home Assistant cards" said *Home Assistant would not hand over …* while others worked.
 
 - **Black screensaver.** A slide is a CSS `background-image`, a board background likewise, a photo tile an `<img>`: none can carry a header, so the fetch wrappers never see them and a bare `api/media/…`, `api/ha/image?…` or `api/panel/media-image/…` URL is anonymous. Once enforcing, every one of them is refused (`/api/media/*` is a WALL lane) and the playlist's photos all fail to decode, so the layers never paint; the gradient only draws when the playlist is empty. Now every picture URL runs through `chfAuthUrl` (the S8 helper that puts `member_token`/`device_token` on the query string, where `identify` reads it for headerless channels): the screensaver playlist, nav's panel background, the board's own background, the two HA picture tiles, the routine/shopping item photos (admin pages, kiosk boards, the PWA and the child shell). A structural test now refuses any picture URL built in a template or the child shell without the helper, the same way the EventSource rule does.
@@ -6626,7 +6627,6 @@ Pinned: `scenario_enclosed_interiors_are_skipped_only_where_unseen` checks draws
 
 **The house draws each frame once (v2.499.163; `static/house.js`, `tests/test_house_live.py`).** User report: the house chugs while the camera moves and cards load. Measured with real-GPU Chromium (ANGLE/D3D11): every frame at `quality=high` drew the scene TWICE. The `glassy` finish (the kitchen's and pantry's 33 jars) used `MeshPhysicalMaterial.transmission`, and a single visible transmissive mesh makes three.js render every opaque object again into an offscreen target before the main pass. The jars sit inside the frustum from every view, the exterior included (behind walls), so every view paid it: exterior 3502 draw calls for 1836 in-frustum meshes (~47 ms per frame on a desktop GPU; 18.5 ms with the pass gone), kitchen 1013 to 524, living 1453 to 745, garage 1510 to 762. `glassy` is now tinted glass by alpha (Physical, colour x0.45, opacity 0.62, `depthWrite: false`, env 0.5), screenshot-matched against the transmission look; `thick` is no longer read. Pinned by `scenario_high_tier_draws_the_scene_once_per_frame` (no material with `transmission > 0`; draw calls <= 1.05 x in-frustum meshes at exterior and kitchen, both halves RED-proven against the old material). The same probe found NO in-session growth over repeated tours (draw calls, scene objects, GPU geometries/textures, programs, heap, timers, listeners, EventSources, idle rAF all flat after the first visit of each room), so "worse the more you lean in" is not reproduced on this machine; the fixed double pass is what was found. Also found: `house_probe.py`'s `THREE_WRAP` latches `__hpCalls`/`__hpBuildMs` only when the scene has more than 8 top-level children, which it no longer does, so both stay unset at HEAD (the known-red `test_house_variants_live` "base buildMs None"); the new pin reads `renderer.info` directly.
 
-
 **In-room markers are buttons (v2.499.162; `static/house.js`, `templates/house.html`).** User report: the living room's "Home ledger" marker did nothing while the exterior Tasks shortcut worked. In-room markers were drawings — `#house-hints` is `pointer-events: none` — so a tap fell through to whatever mesh lay behind the ring: only its exact centre reached the ledger (a book a few pixels wide), 25px off-centre hit the console and did nothing, 25px up hit the kitchen floor and walked to the kitchen, and the label was dead. Now every in-room marker is a `<button>` like the exterior room markers: a feature marker dispatches its `chf-house-open` action (the same card the object opens), a zone marker runs `leanIn(key)` — the lean-in extracted from `onTap` so furniture and marker cannot diverge. Two hit-area faults went with it: the marker pulse (`::before`, scaling to 1.85×) was an invisible 72px hit radius that stole taps from a neighbour's label, and is now `pointer-events: none`; and markers no longer overlap — an in-room marker that collides with one already placed steps straight away from it by just the overlap (footprint 96 × 110px, ring plus label), which moves the Program book's marker clear of the ledger's label while its ring still sits on its object. `chfNavProbe` treats a point under the room's own markers as on the room. Pinned in `tests/test_house_life_live.py` (ring off-centre and label both open tasks without leaving the room; the two console markers do not overlap).
 
 **One time zone for every calendar write (v2.499.161; `services/tz.py`, `services/calendar.py`, `services/email_ingest.py`, `services/programs.py`, `models/schemas.py`, `services/settings_registry.py`, `templates/config.html`, `main.py`).** User report: events Chauffeur created from intake opened later in Google Calendar pinned to GMT. Cause: an offset-only `dateTime` with no `timeZone` beside it is a correct instant that Google shows as a fixed "GMT-05:00" pseudo-zone; intake approval and chat stamped the calendar's zone only when the lookup succeeded, and ICS sync, programs, trip stays (`T15:00:00`, naive) and POIs never stamped anything. Now `services/tz.py` is the one reader of "which zone" — the family's new **`timezone` setting** (Config → Family calendars, beside Default calendar; validated against `zoneinfo` on save, a typo is refused with a hint), else the calendar's own zone as Google reports it (the default calendar when none is named), else the box's `TZ` (which HA's supervisor sets to the house's zone) — and `create_event`/`insert_event`/`patch_event` all pass through `tz.stamp`, which names the zone on every `dateTime` start/end that lacks one (never on an all-day `date`, never over a caller's own zone, and omitted rather than guessed when nothing on the box can say). Clock times are read in that zone too: an email's "3:00 PM" (`normalize_item`) and a program's 09:00 session, instead of assuming the box's zone is the family's. Blank setting = follow the calendar, which is what the edit UI shows cleanest. `tests/test_tz.py` pins precedence, stamping rules, DST-correct localising, all three write paths through a fake service, intake's clock, and the save-time validation.
@@ -6825,7 +6825,6 @@ Distinct from standard rules, priority rules allow dynamic modification of the `
 1. **Never use "Avoid" to completely block a driver.** If the driver absolutely cannot do it, use `unavailable`. Only use `avoid` if the driver should be a last resort.
 2. **Use Group Events sparingly.** Grouping large chains of events can drastically reduce solver feasibility (making it "too sticky").
 3. **Recommend Tolerance for tight schedules.** If the user complains that events are going unassigned due to 5-10 minute overlaps, recommend adding a `tolerance` rule to allow minor late arrivals.
-
 
 ## User Interface Architecture
 - **Nothing sits under the Argyle bar (v2.499.401; `components/control_center.html`, the `--argyle-floor` style + script after the bar; test `tests/test_argyle_floor_live.py`).** The bar is `fixed bottom-6` at z-80 on every admin page, and a page's last row (a thread's Details/Delete, a form's save) was buried under it with no way to scroll clear. The bar measures itself (`--argyle-floor` = its height + the 1.5rem offset + 12px, kept current by a ResizeObserver as the textarea grows) and the page ends above it: admin pages that scroll inside `body > .overflow-y-auto` (work, mind, missions, threads, chores, intake, …) or a nested `.flex-1.overflow-y-auto` (config) take the floor as the scroller's bottom padding; a page whose document scrolls (calendar, trips, a long board) gets it on `body`, only when the document actually scrolls, so a full-bleed scene (house, kitchen) is never shortened. `?chat=none` adds `body.chat-none`: no bar, no floor. On a wall panel the shelf owns the bottom edge (`ha_theme.html`) and none of this applies.
@@ -14603,7 +14602,6 @@ Every agentic capability shipped before this one is a hand-wired pipeline — th
 **Detail kit + bake + lighting (v2.479.0–v2.490.2 — the house quality-pass arc).** Chamfer (buffered 44-tri box with smooth-shaded edges, default-on at NICE tiers with sharp opt-outs for architecture) landed on 254 box call sites; lathe and sweep kits (12-profile library, tier-gated segments) plus physical materials (enamel/glassy/ceramic finishes) brought detail parity to the reference bar — every room pass (R1–R5, living/kitchen/mudroom/garage/exterior) applied the kit by hand against the style bible. Vertex ambient occlusion (hemisphere-marched against per-room occluder lists, baked once at build, zero per-frame cost) plus baked gradients (corner/contact darkening on shared canvas textures, low/medium tier fallback for vertex-AO skip) closed the occlusion gap; the sun rake (SUN_OFF 9,24,24) swung key light far enough to show form, compensated by a static north-wall fill. Per-room budgets stayed under ceiling (kitchen 365→418/419.75, living 682→730/784, mudroom 374→382/430, garage 527→539/606, exterior 1134→1229→1231/1413, the middle figure its own post-kit base like every other room's); build time 1103–1280ms high, under the 1500ms rule. Tiers unchanged. **A user-reported lean-in/out texture leak (v2.490.0–v2.490.2 — texture-lifecycle fix):** `mkTex` overwrote its texture-cache entry on every payload change without disposing the `CanvasTexture` it replaced, so every lean cycle orphaned GPU textures nothing ever freed — choppiness that only worsened and never recovered on lean-out (measured +4 textures/cycle, 12→43 over 8 cycles pre-fix). Fixed at the source (`mkTex` now disposes the replaced texture on overwrite) plus its two siblings in the same family: fridge magnets rebuild through `cgeo`+dispose instead of minting raw geometry, and the `carPlates` removal loop narrowed to material-only disposal (`mkTex` is the texture's sole owner). Three pinned runtime scenarios (lean-in/out cycles, magnets rebuild, garage plaque rebuild) hold textures flat across an 8-cycle probe; budget bit-identical. Lean-in/out no longer accumulates GPU textures.
 
 
-
 **The repair run (v2.469.0–v2.472.0) — the knob, the leaks, and the layout notes.** Open items that survived this run are registered in `docs/superpowers/plans/2026-09-09-house-open-items.md`; read that before starting anything in this arc. **The SCENERY knob (v2.469.0)**: density rose roughly tenfold across the studio arc and the set dressing began out-shouting the zones — measured, in the kitchen, decorative teal rendering **68% more saturated than the fridge's own teal beside it**. One global, `SCENERY`, 0 to 1: 0 is byte-identical to before (proved by seeding `Math.random` and diffing SHA-256 per view), 1 is a full reveal. Scenery loses chroma and a little contrast; a mesh is interactive when it has a zone ancestor — the same walk `zoneAt()` does for a tap, so eye and finger agree by construction — unless it carries `userData.scenery`, the escape hatch the garage needs because its zone is aliased to the whole room and the CARS, not the shelving, are the subject. Default **0.45**, chosen by measurement: the zone/scenery chroma crossover is 0.42. Reachable four ways (constant, `?scenery=`, `window.chfHouseScenery(k)`, `--scenery` on the probe); the runtime setter IS the future reveal control. Two findings: **mapped materials are exempt** (a mapped colour is white and multiplies its texture, so tinting can only darken, never desaturate — and leaving floors, counters, tile and siding as authored is the right art direction anyway), and pulling lightness 42% toward mid crossed from art direction into "the lights went down" (0.18 is the ceiling). Applied in-room only; at the exterior the whole house is the subject. **The calendar moved (v2.469.1-.2)** off the wall beside the range — where a wall calendar never is — onto the west panel between the pantry door and the mudroom doorway, riding `westWallG` so the mudroom camera cuts it away with its wall; the prints there were deleted rather than relocated (three pictures behind something you read across a room is the competition the knob exists to settle), open shelving took the gap by the range, and `HOME_POS`/`HOME_AT` swung west because the old pose put that wall at the frame's edge, which is the opposite of making it visible. It then dropped half a unit: it hung with about a metre of dead wall above the drop bench. **The pantry card (v2.469.3)**: it said "Nothing on this list" over three real items. The hypothesis that Alpine never initialised it was WRONG and the evidence for it was sampled mid-load — the card asserts emptiness from `items: []`, a state meaning *nobody has asked*, and on this page that load stretches across whole WebGL frames (four back-to-back long tasks of 1.7-2.5 s at high under software GL; the board response arrived in 21 ms and its continuation ran 2115 ms later). A `loaded` flag plus `x-cloak` now forbids the card from answering a question it has not asked; items and runs fetch together, removing a second false paint. The probe's lean-in wait stopped guessing: it settles when the overlay holds the same content for **thirty consecutive animation frames** — frames, not milliseconds, so it scales with the scene, and card-less zones settle too, which made the sweep faster. **A panel never lands on Config (v2.469.4)**: the `garage` zone is marked `admin`, so on `?panel=true` the open-chip vanishes, the second tap goes nowhere and the 2D fallback row carries no link; desktop is unchanged. Every other zone already pointed at a family page. **Card timers (v2.470.0)**: ten board-card factories armed a `setInterval` and never cleared it — Alpine tearing down an `x-if` subtree does not stop a timer, so on the dollhouse, where a card mounts per lean-in, they accumulated (three lean-ins gave six live intervals; firing the orphans made 12 shopping requests with no card mounted). One `cardTimers()` mixin (`templates/components/card_timers.html`, included once from `nav.html`) gives `cardPoll` plus a `destroy` that clears what it armed; handles live in a CLOSURE, not on the scope, because a property would be a reactive array Alpine must track, a name a card could collide with, and a `this` that has to survive Alpine's merged proxy. The set is closed, not sampled: `board_tile_body.html` has eleven card mounts and the eleventh arms nothing; of 41 `setInterval` sites repo-wide the other 31 were audited and left (already-cleared, or page-root ticks whose document outlives them). Pinned BOTH ways — orphans must not survive, and a MOUNTED card must still poll. Plus the last leak of the family: leaving a tile zone for door/calendar/radio hid the island but never unmounted the card, because only `hide()` cleared the tile and those three branches never call it. **Room and glow fixes (v2.470.1)**: walking room-to-room left the previous zone's card mounted over the new room (`goExterior` always dropped focus; `enterRoom` never did), and the awake-glow loop walked a zone's GROUP, so the mudroom's garage door — tagged `door` but hanging on the west wall outside `doorG` — stayed dark while the street door glowed; a one-time index of zone-tagged meshes living outside their own group is built at the end of `buildRoom` and painted alongside it. **The window (v2.471.1)**: the temperature had been moved out from under a sill plant into the pane's middle band, where the weather CARD lands at lean-in — fixed the wrong way twice. It is back in the bottom-left corner and the sill's left end is kept clear instead: move the thing doing the blocking, not the signal. **The living room and the hood (v2.472.0)**: every seat crowded the hearth with a third of the room empty behind — clearance from hearth slab to coffee table went 0.28 to **1.48** units, the whole group moving together (rug, console, lamp table, pouf, reading corner) so it spread without becoming islands; both chairs now face the COFFEE TABLE, computed from the chair-to-table vector, and the old comments arguing for the fire axis and a conversation triangle were deleted because that reasoning produced the wrong answer twice. The `pet` zone is the critter laptop ON that table, so it travelled with it and `frameZone` followed by itself. The range hood's chimney was 0.76 by 0.46 centred **0.30 nearer the wall** than the canopy it stands on, so the two met across only part of their depth: the canopy is a 4-segment cylinder turned 45 degrees, so its top SIDE is circumradius times root two (0.786 in x, 0.672 of that in z where the group is squashed), and the chimney now stands on that axis and footprint. NOT device-verified.
 
 **Audience: a wall panel is a place, not a person (v2.471.0).** `scope.audience_allows(obj, type, member)` **fails closed with no viewer** — `member is None` passes only `audience_of(obj) == 'household'`, because a wall panel cannot hold a parents audience just because a parent is standing in front of it (scope.py:596-620). An ordinary shopping list IS `household` (`AUDIENCE_DEFAULTS`), so applying the filter is the entire fix and no gate needed widening. **Three surfaces were skipping it.** `home_board._tile_shopping` put item NAMES in the payload unfiltered — a tile pinned to a private list now falls through to "Nothing on the lists" rather than naming it, because the existence of a secret is part of the secret. Worse, and found by auditing rather than reported: **`kitchen_room._board()` called `storage.get_shopping_items(include_checked=False)` with NO `list_id`**, which spans every list in the house, and put the names on the corkboard — and since `/api/kitchen/state` and `/api/house/state` are `WALL_OR_SERVICE` and `house_room` delegates to `kitchen_room`, the kitchen AND the dollhouse both leaked, against that module's own stated law. Third, the board editor's list picker put every list's name into `/api/home_board/catalog` (WALL tier); a name is a trace, and offering a list the tile refuses to draw is a setting that does nothing. **Concrete, not theoretical:** `occasions._gift_visibility` stamps `audience: private` on every gift list an *invited* occasion mints, so those item names were rendering on the wall. The viewer is **hard-coded `None`** rather than parameterised (following `_tile_mind`'s precedent) because `home_board`'s `cache_key` has no viewer in it — a builder that accepts one is a loaded gun pointed at that cache. Pinned in three tests, each verified against the real pre-fix code by checking the service files out, running, and re-applying; the tests also pin the other half — the SURFACE lost the list, the PERSON did not, and a parent outside `shared_with` still gets nothing. Full builder audit in the open-items doc; the axis is **payload vs self-fetching** (a self-fetching card rides a viewer-scoped API from the browser and is safe; a payload tile is TTL-cached and served at WALL and is not). Still open there: the trips picker has the identical hole but filtering it would empty the picker for every household, and `_gift_visibility` only closes for `kind == 'invited'`, so a present list for a household member's OWN birthday carries no audience and passes straight through.
@@ -14611,7 +14609,6 @@ Every agentic capability shipped before this one is a hand-wired pipeline — th
 **The signal repairs (v2.467.10–v2.468.1) — density made the scene lie, and four screenshots from the device found it.** Density went up roughly tenfold across the arc, and four defects only a person looking at a real panel could catch: (1) **scenery covered signal** — the kitchen window's sill plants stood in front of the weather pane's lower edge, where the temperature was drawn, so the reading was behind a plant. The pane is a 320×288 canvas whose top quarter is hidden by the valance and bottom quarter by the plants; the temperature moved into the band between. Found in the same breath: `tools/house_probe.py` never seeded a forecast, so with no HA the pane rendered blank and the window zone had had **nothing to show for the entire arc** — its temperature could not have been judged in any screenshot taken until then. The fixture set now carries three days of weather. (2) **The tappable door was invisible.** The mudroom camera framed the street door as a sliver at the frame edge — still tappable, which was the pose's whole point — while the large navy garage-connection door dominating that frame was a plain prop with no zone. Both doors answer to the `door` zone now (a `gd()` wrapper stamping `userData.zone` exactly as `dpart()` does for the street door), and the hero-card `plaque` reparents onto the visible one at y 2.02 — not its old 3.02, which is above the garage door's 2.74 head — with `FACE_AXIS_MAP.door` swung to `['x', 1]`. The camera never moved. Known consequences, both deliberate: the kitchen frame no longer sees the leave plaque across the great room (the wall calendar still carries the next-leave line), and `applyState`'s live-zone emissive tint still reaches only the street door, since extending it needs per-zone extra-parts machinery. (3) **Backpacks became packing lists** — one bag per KIT GROUP for the day in focus, open when short and closed when ready, off `family_day.pack_status_for` + `outings.packing_for` + `storage.get_packing_claims`, all read-only, all imported lazily inside `_packs(now, sched)` (none of them on house_room's banned-import pin). `_mudroom()` returns `{'calm', 'bags', 'packs':[{'name','packed','needed','ready'}]}`; kit records contribute a name, two ints and a bool and nothing else. **A backpack is a kit, not a child** — claims are filed against `(outing_key, item_key)` with no member read back, so "this bag is packed" is representable and "Maya's bag is packed" is not, and the room does not pretend otherwise. With no kits the count falls back to one bag per active child, so a household that never uses packing keeps its bench of school bags AND `scenario_mudroom_counts_backpacks` stays honest rather than rewritten. `calm` goes false ONLY when a pack is short **and** `family_day.pack_window_opens` has passed — an unpacked bag for next Tuesday is not an alarm. `makeBag(c, gaping)` hinges the flap so closed reproduces the old mesh exactly; at `low` the open/closed read is carried by silhouette alone. (4) **Only the first two cars had any information.** There was never a server-side cap — `_garage()` always returned every car — the "first 2" was purely ordinal in `syncGarage`, and plaques were built only in the inside branch. Now every PRESENT car gets a plaque riding its own roof (height from the car's own `Box3`, `lookAt()`-ed once per payload change at whichever camera will see it — bay or exterior; no billboard, no RAF), the driveway re-lays as a two-column grid so four stay on concrete, and plaques blank while the garage is leaned into, the law the door plaque and fridge magnets already obey. The scaling answer is the **new `cars` board card**: `services/cars.py` gains `warn_thresholds()` + `fleet_status()`, `house_room._garage()` becomes a five-line delegate so plaque and card read the SAME rows, `home_board` gains a `cars` builder, `board_tile_body.html` a `cars` branch in the agenda-row vocabulary (colour bar, 🔌/⛽, level bar, range, red `Low`, greyed `Out`, `Resting` with no telemetry), and `kitchen_overlay.js` maps `garage → cars`. **The card had to go through `/api/home_board` because `/api/cars/*` is `SIGNED_IN`, not WALL** — a wall panel cannot read the cars endpoint, and that gate was not widened. `FACE_MESH_MAP.garage = 'garageBackWall'` + `FACE_DIST_MAP = {garage: 0.78}`, because a zone with no face framed the whole interior group and reversed the camera 20 units out of the house. The room still shows two cars at four — that is the bay's floor plan, not the plaques — but every car now has a plaque somewhere and the card shows them all. Probe seeds four cars (fuel, battery, a warner, an absent one) and waits 2800 ms on `lean_*` views: a lean-in is an 850 ms room tween plus a 650 ms zone tween BEFORE the focus event fetches the board, so the old 1500 ms shot landed before the card at random and made `lean_board` intermittently photograph as "no card". NOT device-verified.
 
 **H2 (v2.464.0–.6) — the garage is a room, the curb watches the street.** `house_room.state` grows two sections beside the kitchen eight: `garage` — every non-disabled car off the real record (`{id,name,color,body,seats,present,battery_pct,fuel_pct,range,warn}`; present unless `cars.car_location` says away, warn under the cars module's own thresholds with `car_battery_warn_pct`/`car_fuel_warn_pct` settings override; calm = no warnings) — and `curb` (`bus: True` while any active member's `bus.bus_active` holds; calm otherwise). The Car record gained `body_type` (sedan|suv|truck|minivan|hatch|wagon|van, None = generic) with a **Body picker in the car editor** (config.html — the hand path; empty normalizes to null on save). house.js: a street with dashed centerline + curb along the yard front; the garage massing rebuilt OPENABLE (shell walls stay; door, panels, window, header, side strips and roof live in `garageDoorG`, hidden while inside — the dollhouse trick), concrete floor + workbench + paint shelf + bulb inside; `buildCar` draws seven parametric body shapes in the record's own paint (seats nudge length ±, truck gets an open bed, tier-gated hubcaps/lights, blob shadow); `syncGarage` rebuilds car meshes only when the garage/curb payload changes — two present cars park INSIDE, overflow lines the driveway (SUPERSEDED v2.468.1: plaques left the back wall and ride their own cars), an ABSENT car is simply not built (the empty spot is the feature); the school bus (yellow, window band, STOP disc at DETAIL≥2) stands at the curb only while `curb.bus` holds. Third camera mode: exterior taps route by `userData.room` tag (garage → garage, anything else → kitchen); entering the garage hides its front + roof, leaving restores them; inside, one `garage` zone leans in tip-only (SUPERSEDED v2.468.1: it wears the new `cars` board card) with tap-through to the car editor, and kitchen-mode rays that slip past a wall can no longer lean into another room's zone. `window.chfHouseEnterGarage()` joins the hand path; ZONE_ORDER gains garage + curb so the 2D fallback lists them too. Live test seeds two cars through the real Car model and walks the garage. Also this arc: the pet-NPC roster no-name-twice flake fixed at the source (a fresh name alone now beats a repeated draw, `pet_catalog.gen_roster`), and the kitchen overlay live test swapped fixed sleeps for condition-waits (it napped through busy 12-worker sweeps). Remaining: H3 mudroom + living room, H4 toggle/fallback/redirect/rename.
-
 
 **The architect pass (v2.466.0–.4) and the STUDIO PIPELINE opening (v2.467.0).** The user's verdict on the H1–H3 house was that it did not match the reference images it was built against; the diagnosis, agreed: one or two screenshot cycles per prop where the reference bar needs ten to fifteen, no shared style vocabulary (so every prop invented its own proportions and bevels and built-ins came out as featureless blocks), and no separate judge (the builder graded its own shots). The fix is process, not a new renderer. `tools/house_probe.py` is the studio's one shared eye — serves the app, seeds a standard fixture set (two children, a driver, an event today, three shopping items, three cars of different bodies), walks the house and saves 1400x1000 PNGs; `--views all|exterior,living|lean_<zone>`, `--quality high|medium|low`, `--clip`, and `--cam "px,py,pz,ax,ay,az"` to trial a camera pose without editing (backed by `window.chfHouseCam`, read-only like its `chfHouse*` siblings). It prints console errors and exits 1 on any, because a silent 2D fallback means buildRoom threw. `docs/house_style_bible.md` is the written vocabulary every later pass is graded against: the ten reference plates transcribed (they live only in conversation history), palette with hex ROLES (dark anchors ink/slate/graphite, an accent family sage/terracotta/brass/oxblood/mustard, 3-4 per room and no strays), unit = 0.75 m with a height table, the six-part cabinet spec that answers "built-ins read as blocks" (toe kick, carcass, face frame, inset fronts with a 0.03 reveal, hardware, overhanging top), bevel radii by prop class (architecture 0, casework 0.04-0.06, small props 0.015-0.03, upholstery 0.14-0.18), density targets verified by counting in the screenshot (bare floor <= 30% of frame, 3-6 objects per open bay, >= 3 plants, >= 1 dark anchor), the car spec off the low-poly plate (side-profile T.Shape extrusion, one-segment bevels, glass INSET 0.06 so pillars stand proud, wheel arches, bumpers, grille, lights), and a per-room punch list.
 
@@ -14640,7 +14637,6 @@ Every agentic capability shipped before this one is a hand-wired pipeline — th
 **Enabling it is entirely the household's act, and it ships OFF.** `missions_enabled` defaults `false` — mirroring the Mind's own dark-ship precedent — so nothing reads a mission table, calls the pro pool, or spends a cent while it's off. **The checklist**: open `/missions` → Settings, paste a paid Gemini key into **Paid Gemini API key** (`llm_gemini_paid_api_key`), then flip **Missions** (`missions_enabled`) on — the launch card's own button stays disabled and says so until this is done. On a live HA add-on, the usual deployment ritual — Check for updates → rebuild → verify version — still has to land before the flag means anything.
 
 **The flash benchmark tier.** Launching with the tier picker's "Flash (free, benchmark)" option (or `tier='flash'` from any doorway) runs the identical engine loop through `'mission_flash'` → the existing free `flash` chain instead of `'pro'`, at zero paid cost and no key requirement — a side-by-side of the same goal on the free chain against the pro one, to see whether the pro tier is worth what it costs before trusting it by default.
-
 
 **Full-house exterior (v2.497.0).** The farmhouse now has connected cross roofs, aligned main/garage eaves, a front-right roof matching the main pitch, a street-facing garage gable, an outward-draining side shed roof, and a deep sitting porch with two benches and a longer front walk. The street setback grows while room floor plans and cameras stay fixed. A reseated rear window and patio slider complete the exterior. Forty-two registered pieces preserve room entry and ghost cutaways; unbuilt wings remain inert. High-quality in-frustum mesh counts are 1367 exterior, 445 kitchen, 751 living, 407 mudroom, and 553 garage; ghost-line draws are counted separately. Late focus-card responses cannot reopen dismissed overlays. NOT device-verified.
 
@@ -14736,12 +14732,9 @@ Known deviations, ruled: the spec's own text contradicts itself on stop 0 (pixel
 
 **Parked, none of it blocking** (full list with the deferred minors in spec §9): the garage ROOM does not follow its block's depth, so `garage.depth: 6` leaves a deep recess; a side garage's door opens onto the garage room's own west wall 0.12 behind it (the same relationship the street door has always had to `garageBackWall`) and that room view is never exercised; `garage_void_floor` overlaps the apron's near 0.5 at depth > 0; the bay piers stand proud of the garage room's walls at depth 6; the upper story is sealed by design — lit story-2 panes over an empty volume; the mudroom's old street door still opens into a sealed void (arc 1 deferred it here and this arc's spec ruled it stays sealed, with the interior refit); mirrored traffic drives on the left and a mirrored house is lit from its other flank. **The recorded-response fixtures are still hand-written** — the dev data dir holds no real vision key — so the pipeline's mapping is pinned and the model's own output is not; spec §9 carries the exact commands for the first real run, and the resemblance review of both acceptance photos beside their renders. **NOT device-verified**: every number above came from a probe or a Playwright boot, never from the wall panel or the add-on.
 
-
 **House facade editor and roof follow-up (v2.499.98, 2026-09-18).** Slots remain individually selectable inside upper spans. Editing a ground cell preserves other cells and other layers; span controls retain each layer's own anchor. Both blocks display room labels without imposing roof boundaries. A roof feature may cross the garage/mudroom room boundary. Covered flat porches have a roof deck; sloped and mixed sloped-plus-gable porch roofs are available, with offset/width controls for the smaller gable. Non-porch gables sit on the wall face; dormers extend to meet the parent roof. The geometry uses the feature's actual parent volume for buried clipping. Slot counts remain tied to fixed block dimensions. High-quality browser inspection completed; device verification remains outstanding.
 
-
 **Upper-roof feature controls (v2.499.99, 2026-09-18).** A gabled porch no longer deletes an upper-story gable sharing its slots. Other porch forms no longer pull that upper gable down to porch height or extend it to the porch front. The eave choice is explicitly labeled as no added feature; its ineffective span input is hidden. Shed dormer is now a distinct editor choice backed by the existing `shed` feature with `window: true`; plain shed roof uses `window: false`. Save/reload preserves that choice. Pure/editor tests pass, and browser geometry checks verify upper gables above both gabled and flat porches. Hip-end fins and fixed shed projection remain visual limitations. The pitch minimum remains 22.5 degrees: independent low/zero-pitch dormer geometry is not implemented by this fix.
-
 
 ### Per-story and street-span finishes; window capacity (v2.499.100)
 
@@ -14751,11 +14744,9 @@ The editor permits a single slot inside a finish span to be changed without chan
 
 The old combined ten-window cap is removed. Windows remain subject to available slots, opening overlap rules and upper-story coverage, but adding a dormer no longer deletes an unrelated wall window. Existing dormer, gable and porch caps remain unchanged. The expanded stress fixture contains 32 wall windows and six dormer windows; this is a fixture, not a new window cap. Chromium checks cover high/low quality builds and living-room cutaways. Device performance still requires wall-panel measurement.
 
-
 ### Porch gable placement (v2.499.101)
 
 The sloped-with-gable porch editor exposes an absolute starting slot and a gable span. The selector includes every slot within the porch, even when editing from a continuation slot. Moving the gable preserves the porch anchor; its span clamps to the remaining porch width. Shortening the porch keeps the gable within it. Saved data retains the compatible relative `gable_offset` and `gable_span` fields.
-
 
 ### House editor UX, exterior access and side garage doors (v2.499.102)
 
@@ -14767,7 +14758,6 @@ House shape exposes side garage door style (carriage, panels, glass), one/two pa
 
 Verification: editor methods and facade schema gates; Chromium desktop/390px editor interactions and overflow checks; actual side-door geometry; all five room markers at eight orbit stops; kitchen click-through and Study gate dispatch. Two pre-existing missing Alpine variables in account-scope controls (`scopeTuneOpen`, `scopeMeta`) are explicitly excluded from the house-editor console assertion; no new house-editor errors are allowed.
 
-
 ### Side garage placement, extra bay and door finish (v2.499.103)
 
 Side-facing doors default near the front corner of the garage block. House shape offers Near front, Set back and Farther back placement; the apron and parked vehicles follow the door positions. This moves the openings, not the entire garage block. Optional `side_door.front_setback` is bounded to 0.6..4.0, default 0.75.
@@ -14778,7 +14768,6 @@ An optional `side_door.third_bay` adds a separate single-width door (2.4 units),
 
 Verification: facade normalization and validation, editor method tests, live browser controls at desktop/mobile sizes, all eight exterior orbit positions, rendered third-door bounds and front-corner placement, JavaScript syntax and Tailwind build gates. High-quality side-view screenshot inspected. Existing editor account-scope warnings and chat-stream teardown errors remain unrelated.
 
-
 ### Side garage front wall and projecting third bay (v2.499.104)
 
 Side-entry garages again have a complete street-facing wall from floor to eave. The side-entry path removed the front door assembly but had lost the replacement `garage_front_wall` call; the registered replacement now closes that bay while preserving its facade window and garage cutaway ownership.
@@ -14786,7 +14775,6 @@ Side-entry garages again have a complete street-facing wall from floor to eave. 
 House shape > Side garage door > Third bay shape offers Flush with garage, Pop-out with gable, and Deeper pop-out with gable. A newly enabled third bay defaults to the pop-out; previously saved third bays without a projection remain flush. Optional `side_door.projection` persists 0..3, with UI choices 0, 1.8 and 2.8. The main door stays near the front corner; the third bay sits behind it toward the rear of the house. The extension projects toward the side driveway, has enclosing walls, a floor, a door on the outer face and a separate gable matching the garage roof pitch and materials. The driveway apron widens and exterior parking follows the moved door. This supersedes v2.499.103's missing-projecting-annex limitation; interior vehicle allocation remains unchanged.
 
 The small gable is registered separately for cutaways and excluded from upper-story main-roof aliases. Regression coverage checks front-wall closure, flush/projecting geometry, mirrored low-quality and two-story high-quality builds, garage entry, schema persistence and the live editor controls.
-
 
 ### Perpendicular third-bay entrance (v2.499.105)
 
@@ -14796,11 +14784,9 @@ A street-facing door needs a full-width wing: the pop-out has at least 3.6 units
 
 Verification: browser geometry asserts the third door's street-facing plane, rearward placement, and enclosing walls in normal, mirrored and two-story layouts. Existing front-wall seal and garage cutaway checks remain. High-quality rendered view inspected, editor controls and static build checks passed.
 
-
 ### Side-driveway tree clearance (v2.499.106)
 
 The garage-side specimen tree moves onto the front lawn for side-entry layouts, 2.8 units inward from the driveway edge and 4.6 units ahead of the garage front. Its placement follows block depth and the house mirror. Front-entry layouts retain their existing tree placement. Browser regression coverage records every actual tree anchor before instancing and checks a two-unit clearance from the side driveway across flush, projecting, mirrored and deep two-story garage layouts.
-
 
 ### Curved side-entry driveway (v2.499.107)
 
@@ -14809,7 +14795,6 @@ The side-entry driveway is one continuous concrete surface with a rounded outer 
 The mailbox follows the new street entrance, and curb/sidewalk openings leave that entrance clear. The front-lawn tree reads the curved boundary for clearance. Queued exterior cars follow the approach center and tangent. Front-entry driveway geometry remains unchanged. The surface is built once with sampled static geometry; no new animation or network request is involved.
 
 Verification: rendered high-quality views, mirrored/low-quality and deep two-story cases, continuous driveway width and sampled tree clearance, garage navigation, JavaScript syntax and whitespace checks.
-
 
 ### Facade-aware night lighting (v2.499.108)
 
@@ -14821,7 +14806,6 @@ Regression coverage: day/night checks across 40 layouts, including mirrored/fron
 
 The older B0 screenshot comparison remains outside tolerance on both the previous renderer and this release (east-half maximum mean channel difference 2.86 and 3.08 respectively, versus 1.5). Its tolerance and fixture are unchanged. The canonical geometry count is updated by six for the new porch fixtures and pools.
 
-
 ### Bounded camera-to-room shell masking (v2.499.109)
 
 The clipping volume is the convex hull of the camera and the room footprint extended through the roof above it. Box faces facing away from the camera close the volume. Previously only silhouette side planes were present: raising that unbounded shape exposed neighboring rooms beyond the footprint. The room volume was also incorrectly capped at the ground-floor eave, leaving second-story walls and windows across the view.
@@ -14830,25 +14814,21 @@ Room height now derives from registered shell bounds overlapping its footprint. 
 
 Shells touching a keep plane exactly use the existing small boundary tolerance, preventing an upper wall bottom from surviving as a flat strip at the eave. Regression checks explicitly reject those strips inside the bounded volume.
 
-
 ### Photo-matching overload fallback (v2.499.110)
 
 HTTP 500/502/503/504 responses put a pool model on a two-minute in-process cooldown. Subsequent calls skip it while another candidate is ready; a short overload cooldown never replaces a longer quota/unknown-model cooldown. Photo description and render critique each allow ten candidates, covering the default Flash and Flash Lite vision chain. Each stage has a 120-second monotonic attempt budget: individual network timeouts are capped at the remaining budget, with no new candidate launched after expiry. Normal attempts retain their 90-second timeout ceiling; success stops fallback immediately. The low-level socket timeout is not a hard worker cancellation deadline.
 
 There is still one HTTP attempt per candidate, no same-model retry loop, and background work still attempts one candidate before deferring. Existing persistent admission and request accounting remain active. Offline regression tests cover repeated overload rotation, Lite fallback, both real photo-service stages succeeding on a third model, timeout/request caps, cooldown expiry and preservation of longer cooldowns. Facade and LLM-budget suites pass; no live provider calls used for verification.
 
-
 ### Recoverable photo base-height estimates (v2.499.111)
 
 Photo description and render critique prompts explicitly require base-band heights of 0.6..1.8 scene units, or `base: null` when no band is visible. Both stages clamp finite numeric base-height estimates to that existing supported range before strict structural validation. Draft notes name each adjusted field and its original/final height. No extra model call or automatic save occurs. Missing heights, wrong types, booleans and non-finite values remain invalid; other structural checks remain unchanged. Offline regression tests reproduce the original rejection, verify recovery in both stages and unchanged provider responses, and preserve rejection of malformed data. The facade suite passes.
-
 
 ### Consistent photo dimension recovery (v2.499.112)
 
 The v2.499.111 base-height repair now uses the validator's authoritative numeric range definitions for all continuous dimensions: block depth, global/block/upper roof pitch, base height and side-garage dimensions. Both photo stages validate a copy with explicit adjustment notes; normal validator callers remain strict and non-mutating. Missing fields, wrong types, non-finite numbers, unknown enums and invalid structural slot/span rules still reject the result. This avoids field-by-field repair drift without allowing normalization to invent missing house structure.
 
 Both prompts clarify that block depth is an extension beyond the default block, 0..6 scene units, not total building depth, and list supported pitch and garage dimensions. Existing normalization may further constrain depth to preserve porch/curb clearance. Offline regressions cover multiple simultaneous range violations in both stages, response immutability, correction notes and one model call per stage. Facade and overload-routing suites pass.
-
 
 ### v2.499.113 ? Driver home drive-time limits (2026-09-19)
 
@@ -14866,7 +14846,6 @@ reference and driver setting for consistent replay. Existing route-chain timing 
 unchanged. Regression coverage includes thresholds, unlimited defaults, both legs,
 alternative drivers, home overrides, missing locations, persistence, manual warnings,
 and solve-pack replay.
-
 
 ### v2.499.114 ? Observation-first house photo matching (2026-09-20)
 
@@ -14896,7 +14875,6 @@ render. Offline tests use the family's authored and failed generated configurati
 plus existing brick/farmhouse fixtures. A live reference attempt made two requests but
 Google rejected the local API key; visual improvement is not yet live-verified.
 
-
 ### v2.499.115 ? Photo response headroom and resumable retries (2026-09-20)
 
 Supersedes the six-attempt lifetime lockout in v2.499.114. Each explicit upload/resume
@@ -14915,7 +14893,6 @@ the earlier generic error alone did not prove the provider's finish reason. Embe
 observation/draft JSON is compacted without removing fields. No Caveman dependency or
 gateway is introduced. Tests use mocked providers; no live Gemini requests were made
 for this change.
-
 
 ### v2.499.117 ? Explicit window groups and saved photo diagnostics (2026-09-21)
 
@@ -14937,7 +14914,6 @@ cannot reconstruct old model responses. Rendering a group does not alter upper s
 roofs, porch coverage, or existing saved designs. Offline and high-quality browser
 checks cover pairs/triples, both stories, mirroring, persistence and removed windows.
 
-
 ### v2.499.118 ? Photo material aliases (2026-09-21)
 
 Photo validation recognizes explicit material aliases in block cladding, bases, finish
@@ -14948,7 +14924,6 @@ Every conversion is noted and operates on a copy. Unknown values and wrong types
 invalid; ordinary editor validation remains strict. Prompts distinguish material enums
 from body colors, and enum errors display the rejected value. Both photo generation and
 critique use the same adapter. Offline regression tests passed; no Gemini calls needed.
-
 
 ### Photo openings and gable repair - v2.499.119 (2026-09-21)
 
@@ -14965,7 +14940,6 @@ ambiguous matches, and unmatched massing remain review issues. This adds no prov
 calls. Saved failed response replay covers grouped windows, missing upstairs openings,
 and duplicate gables; high-quality browser checks cover mirrored/unmirrored and no-upper
 layouts. Fresh Gemini output quality remains to be evaluated with deployed credentials.
-
 
 ### Roof interpretation and bounded correction - v2.499.120 (2026-09-21)
 
@@ -14987,7 +14961,6 @@ Cached repeat uploads make no new calls. This is a structural correction, not th
 render-based Compare to photo action. Offline regression tests use the latest failed
 export and the authored reference; fresh model interpretation accuracy remains unverified.
 
-
 ### Conflicting photo roof observations - v2.499.121 (2026-09-21)
 
 A schema-valid observation with conflicting ridge/gable labels no longer aborts the
@@ -14999,7 +14972,6 @@ reconciled observations. This adds no provider requests; cached observations are
 Regression coverage verifies both conflict pairs, nonmutation, cache reuse and retained
 trace evidence. All 22 photo tests and 45 facade scenarios pass; no live Gemini calls.
 
-
 ### Descriptive observation formats - v2.499.122 (2026-09-21)
 
 Before observation validation, materials/uncertain accept single strings, structured
@@ -15009,7 +14981,6 @@ with an explicit note. Geometry, story counts and enum validation remain strict.
 Raw observations are captured before adaptation and retained in photo_trace. Conversion
 adds no model requests and cached observations are reused. 25 photo tests and 45 facade
 scenarios pass; no live Gemini requests were made.
-
 
 ### Automatic visual photo review - v2.499.123 (2026-09-21)
 
@@ -15033,7 +15004,6 @@ Offline regression uses My house - photo 5 to prove a self-consistent but wrong 
 interpretation can be revised. Browser tests exercise actual editor methods for exact
 capture, automatic review, revision selection and failure fallback. Live Gemini visual
 accuracy still needs evaluation; no live provider calls were used for implementation.
-
 
 ### Photo stage contracts and request ledger - v2.499.124 (2026-09-21)
 
@@ -15060,7 +15030,6 @@ visual calls. Exact malformed photo6 replies and failed-upload/resume ledger are
 regressions. 32 photo tests, six model-pool tests and 45 facade scenarios pass. No live
 provider calls; schema acceptance and visual accuracy still require deployment testing.
 
-
 ### Photo unexpressed descriptions - v2.499.125 (2026-09-21)
 
 The photo-only validation adapter bounds unexpressed descriptions before strict house
@@ -15070,7 +15039,6 @@ non-descriptive values are omitted. Every adaptation is noted, and full raw resp
 remain in generation/correction/review traces. Provider schema bounds the list and asks
 for short phrases. Ordinary house validation and geometric checks remain strict.
 34 photo tests and 45 facade scenarios pass; no added calls or live provider usage.
-
 
 ### Deterministic photo compiler - v2.499.126 (2026-09-21)
 
@@ -15089,7 +15057,6 @@ The renderer still has fixed blocks/slots and explicit approximation limits. Bro
 proof uses a hand-labeled reference at high quality, not a fresh successful model run.
 See [architecture/compiler contract](../docs/superpowers/specs/2026-09-21-photo-architecture-compiler.md).
 
-
 ### Photo compiler block-boundary fitting - v2.499.127 (2026-09-21)
 
 Compiler v2 aligns the fixed garage/main seam with a nearby observed wall-volume
@@ -15105,7 +15072,6 @@ representation. The hand-built cross-gable is an intentional approximation. This
 does not resolve that representation limit or the omitted entrance porch gable. No provider
 requests or saved-facade mutations are involved.
 
-
 ### Porch-owned photo openings - v2.499.128 (2026-09-21)
 
 Photo analysis accepts a ground-floor door/window owned by an existing porch and resolves
@@ -15115,7 +15081,6 @@ porch openings remain invalid. Geometry matches direct wall ownership; traces pr
 both original owner and resolved wall_owner. Errors now include the rejected owner
 reference and allowed owner types. No provider calls are added. A synthetic reproduction
 matches the reported error; the failed provider payload itself was not available.
-
 
 ### Photo analysis reconciliation - v2.499.129 (2026-09-21)
 
@@ -15128,7 +15093,6 @@ both volumes and overlap amount. No additional provider request or story inferen
 35 focused photo tests pass. The reported failed payload was unavailable; synthetic
 regressions reproduce the relationship conflict and boundary-rounding case, not proof
 that this particular overlap falls within the recovery threshold.
-
 
 ### Multiple reference photos - v2.499.130 (2026-09-21)
 
@@ -15149,7 +15113,6 @@ limitations and uncertain-geometry defaults remain; extra photos do not add supp
 L-shaped roof intersections. No model quality claim: tests use mocked provider replies.
 37 photo unit/route tests, facade scenarios, and browser selection/removal/upload/review
 checks pass. Fresh multi-angle recognition remains to be evaluated.
-
 
 ### Photo wall faces and source evidence - v2.499.131 (2026-09-21)
 
@@ -15176,7 +15139,6 @@ with explicitly synthetic face annotations; it does not claim to correct that ru
 remaining massing. 40 photo tests plus facade and browser flow checks pass; no live
 provider calls or fresh recognition-quality claim.
 
-
 ### Partial opening evidence and finish references - v2.499.132 (2026-09-21)
 
 A front opening with evidence only in supplemental images no longer aborts the whole
@@ -15190,7 +15152,6 @@ which have no IDs. Its face must match an existing finish band and its image box
 remain valid. Other unknown feature names remain invalid. Schema description and prompt
 explain the contract. Synthetic regressions reproduce both reported failure categories;
 failed raw responses were not available. 42 photo tests pass; no extra model calls.
-
 
 ### Optional photo evidence is nonfatal - v2.499.133 (2026-09-21)
 
@@ -15207,7 +15168,6 @@ face. Raw analysis remains unchanged; unevidenced_features records exclusions.
 No provider timeout policy changes or extra requests were introduced. Screenshot-only
 failures do not establish the exact provider-attempt history or missing raw payloads.
 
-
 ### Consistent accessory evidence handling - v2.499.134 (2026-09-21)
 
 Missing or supplemental-only primary evidence on front porches, gables and dormers now
@@ -15219,7 +15179,6 @@ unplaced_features from unplaced_openings; structural review withholds unresolved
 Raw input remains unchanged. 45 photo tests include the accessory/evidence-state matrix.
 The screenshot ID p1 alone does not prove its feature type; this fixes the non-volume
 validation category rather than guessing from an ID prefix. No additional model calls.
-
 
 ### Revert destructive missing-evidence filtering - v2.499.135 (2026-09-21)
 
@@ -15239,7 +15198,6 @@ coordinates that cross their declared wall are fitted within that wall using the
 placement algorithm, with explicit notes; owner IDs and global bounds remain validated.
 This repairs compiler-caused feature loss;
 it does not establish correctness of the model's feature descriptions or provider uptime.
-
 
 ### Structure-first photo matching - v2.499.136 (2026-09-21)
 
@@ -15262,7 +15220,6 @@ new-photo roof/story accuracy remains unproven. Fixed-block and intersecting-roo
 representation limitations remain. This release changes the task decomposition,
 not the renderer's architectural capacity or provider availability.
 
-
 ### Bounded gable ownership fit - v2.499.137 (2026-09-21)
 
 Approximate gable intervals extending beyond their explicitly named wall or porch
@@ -15272,7 +15229,6 @@ Compiler notes record each correction. Missing/unrelated owners still fail valid
 59 photo tests pass, including wall/porch overhangs and detail geometry preservation.
 The screenshot's raw g1 coordinates were unavailable; coverage is synthetic.
 
-
 ### Attic detail ownership - v2.499.138 (2026-09-21)
 
 The locked detail pass resolves attic windows naming a wall/porch to its unique
@@ -15281,7 +15237,6 @@ attic opening unplaced, with a note, instead of withholding all windows/material
 Unknown IDs remain strict. Architecture geometry invariance is still required.
 61 photo tests pass; unique/absent/ambiguous ownership regressions are synthetic.
 
-
 ### Photo cooldown visibility - v2.499.139 (2026-09-21)
 
 Photo upload and staged review/detail errors now preserve the admission layer's
@@ -15289,14 +15244,12 @@ retry_at as a UTC timestamp in the displayed reason. No cooldown, allowance or
 model fallback policy changes. Mocked tests cover paused uploads and details;
 no live requests were made to diagnose the reported pool exhaustion.
 
-
 ### Gable window editor control - v2.499.140 (2026-09-21)
 
 Roof details now exposes the existing window checkbox for added gables as well as
 dormers. Select any slot within the gable, choose Roof details and toggle Gable window.
 The existing editor apply/save and renderer window setting are unchanged. Verified
 with the editor method suite and a Chromium check of the actual Alpine checkbox.
-
 
 ### Opening assemblies - v2.499.141 (2026-09-21)
 
