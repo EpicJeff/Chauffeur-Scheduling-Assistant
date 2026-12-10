@@ -25,6 +25,7 @@ const A = await import(file('static/twin/bake/atlas.js'));
 const B = await import(file('static/twin/bake/baker.js'));
 const P = await import(file('static/twin/bake/bake_pass.js'));
 const M = await import(file('static/twin/bake/lightmap_material.js'));
+const geometry = await import(file('static/twin/live/fixture_geometry.js'));
 const RT = await import(file('static/twin/bake/runtime.js'));
 let F; try { F = await import(file('static/twin/bake/fixture_terms.js')); } catch {}
 const needFixtures = () => assert.ok(F,'fixture bake transport module loads');
@@ -43,6 +44,107 @@ const group=rows=>RT.bakeLights(fixtureLayout(rows),null,plan)[0];
 const panel=()=>fixture('panel','area',{size_ft:[4,4],facing:'down'});
 const V=(x,y,z)=>new THREE.Vector3(x,y,z);
 const close=(a,b,e=1e-7)=>assert.ok(Math.abs(a-b)<=e,`${a} != ${b}`);
+check('line_samples_cover_every_short_run',()=>{
+  const path=[[0,0,4]];
+  for(let i=0;i<10;i++){const p=path.at(-1);path.push([p[0]+(i%2===0?1:0),p[1]+(i%2?1:0),4]);}
+  const light=group([fixture('zig','line',{path,width_in:1,facing:'down'})]);
+  const pieces=F.rectPieces(light.emitters[0]),samples=F.emitterSamples(light.emitters);
+  assert.equal(pieces.length,10);
+  for(const piece of pieces)assert.ok(samples.some(s=>s.piece.position.distanceTo(piece.position)<1e-8),'every piece has a bake stratum');
+  close(samples.reduce((sum,s)=>sum+s.visibilityWeight,0),1);
+  assert.equal(samples.length,16);
+});
+check('sample_visibility_and_piece_energy_per_fixture',()=>{
+  const light=group([fixture('unequal','line',{path:[[0,0,4],[3,0,4],[3,11,4]],width_in:1,facing:'down'}),
+    panel(),fixture('point','point'),fixture('spot','spot',{aim:[0,0,0]})]);
+  const samples=F.emitterSamples(light.emitters);
+  light.emitters.forEach((e,index)=>{
+    const own=samples.filter(s=>s.emitter===index);
+    close(own.reduce((sum,s)=>sum+(s.visibilityWeight??s.weight),0),1);
+    if(['line','area'].includes(e.shape)) {
+      const pieces=F.rectPieces(e);
+      close(own.reduce((sum,s)=>sum+s.cd*s.weight,0),pieces.reduce((sum,p)=>sum+p.luminance*p.width*p.height,0));
+      for(const p of pieces)close(own.filter(s=>s.piece.position.distanceTo(p.position)<1e-8)
+        .reduce((sum,s)=>sum+s.cd*s.weight,0),p.luminance*p.width*p.height);
+    }
+  });
+});
+check('line_reach_centre_ignores_sample_count_rounding',()=>{
+  const light=group([fixture('corner','line',{path:[[-12,0,4],[12,0,4],[12,6,4]],width_in:1,facing:'down'})]);
+  const samples=F.emitterSamples(light.emitters),e=light.emitters[0];
+  const pieces=F.rectPieces(e);assert.equal(pieces.length,8);
+  assert.equal(samples.length,20);
+  const expected=V(0,0,0),unweighted=V(0,0,0),total=pieces.reduce((sum,p)=>sum+p.width,0);
+  for(const p of pieces) {
+    const own=samples.filter(s=>s.piece.position.equals(p.position));
+    for(const s of own)expected.addScaledVector(s.source,p.width/total/own.length);
+  }
+  for(const s of samples)unweighted.addScaledVector(s.source,1/samples.length);
+  assert.ok(expected.distanceTo(unweighted)>.01,'uneven stratum counts exercise the correction');
+  const {source,range}=awaitImportReach.lightSource(plan,light);
+  assert.ok(source.distanceTo(expected)<1e-7);
+  for(const sample of samples)assert.ok(source.distanceTo(sample.source)+sample.range<=range+1e-7);
+});
+check('point_and_area_group_keeps_main_reach_centre',()=>{
+  const light=group([fixture('point','point',{at:[-8,2,4]}),fixture('panel','area',{at:[6,-3,7],size_ft:[6,9],facing:'down'})]);
+  const samples=F.emitterSamples(light.emitters),counts=light.emitters.map((e,i)=>samples.filter(s=>s.emitter===i).length);
+  assert.deepEqual(counts.slice().sort((a,b)=>a-b),[16,24]);
+  const mainCentre=samples.reduce((v,s)=>v.add(s.source),V(0,0,0)).divideScalar(samples.length);
+  assert.ok(awaitImportReach.lightSource(plan,light).source.distanceTo(mainCentre)<1e-12);
+});
+check('straight_line_keeps_main_reach_centre',()=>{
+  const light=group([fixture('straight','line',{path:[[0,0,4],[12,0,4]],width_in:1,facing:'down'})]);
+  const samples=F.emitterSamples(light.emitters);
+  assert.equal(F.rectPieces(light.emitters[0]).length,3);
+  const mainCentre=samples.reduce((v,s)=>v.add(s.source),V(0,0,0)).divideScalar(samples.length);
+  assert.ok(awaitImportReach.lightSource(plan,light).source.distanceTo(mainCentre)<1e-12);
+});
+check('line_shader_table_covers_all_pieces_and_falls_back_for_overflow',()=>{
+  const zig=[[0,0,4]];for(let i=0;i<10;i++){const p=zig.at(-1);zig.push([p[0]+(i%2===0?1:0),p[1]+(i%2?1:0),4]);}
+  for(const path of [[[0,0,4],[10,0,4],[10,10,4],[0,10,4]],zig])for(const chart of [false,true]) {
+    const light=group([fixture('table','line',{path,width_in:1,facing:'down'})]),e=light.emitters[0],pieces=F.rectPieces(e);
+    const {MAX_LINE_PIECES}=geometry;
+    assert.ok(pieces.length>4);
+    assert.equal(light.kind,pieces.length>MAX_LINE_PIECES?3:2);
+    light.scale=10000;
+    const u=chart?M.chartLightmapUniforms(0,{banks:[],slots:{}},[light],64,[]):M.lightmapUniforms(3,2,{fixtures:true});
+    const room=chart?0:2,slot=chart?0:1,rows=chart?1:3,t=u.lmTints.value;
+    assert.equal(t.image.height,rows*(5+3*MAX_LINE_PIECES));
+    const {source,range}=awaitImportReach.lightSource(plan,light);
+    assert.doesNotThrow(()=>M.setLightSource(u,room,slot,source,range,light.kind,light,true));
+    const block=i=>Array.from(t.image.data.slice(((i*rows+room)*t.image.width+slot)*4,((i*rows+room)*t.image.width+slot)*4+4));
+    const kind=block(2);assert.equal(kind[0],light.kind);
+    M.setLightTint(u,room,slot,[255,128,64],1);assert.ok(block(0)[0]>0,'last room tint uses the same row divisor');
+    if(light.kind===2) {
+      assert.equal(kind[1],pieces.length);
+      const decoded=Array.from({length:kind[1]},(_,i)=>{
+        const p=block(5+3*i),w=block(6+3*i),h=block(7+3*i),u=V(...w.slice(0,3)),v=V(...h.slice(0,3));
+        return {position:V(...p.slice(0,3)),luminance:p[3],u,v,width:2*u.length(),height:2*v.length(),normal:new THREE.Vector3().crossVectors(u,v).normalize().negate(),range:w[3]};
+      });
+      for(const exact of [false,true])for(const at of [V(1,0,-1),V(2,.3,-2)]) {
+        const cpu=pieces.map(p=>F.rectIrradiance(p,at,V(0,1,0),exact,e.range*FT));
+        const gpu=decoded.map(p=>F.rectIrradiance(p,at,V(0,1,0),exact,p.range));
+        cpu.forEach((value,i)=>close(gpu[i],value,1e-5));
+        close(gpu.reduce((a,b)=>a+b,0),cpu.reduce((a,b)=>a+b,0),1e-5);
+      }
+    } else {
+      assert.equal(kind[1],0);assert.equal(kind[2],light.scale);
+      assert.ok(t.image.data.slice(5*rows*t.image.width*4).every(v=>v===0),'sum path stores no rectangle blocks');
+      const samples=F.emitterSamples(light.emitters),at=V(1,0,-1),n=V(0,1,0);
+      const total=F.sampleValue(samples,at,n,()=>1,3,light.scale);
+      const sum=pieces.reduce((value,p)=>value+F.sampleValue(samples.filter(s=>s.piece.position.equals(p.position)),at,n,()=>1,3,light.scale).irradiance,0);
+      close(F.decodeIrradiance(total.value,light.scale),sum);
+    }
+    const m=new THREE.MeshStandardMaterial();M.patchLightmaps([m],{banks:[new THREE.DataArrayTexture()]},u);
+    const shader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};m.onBeforeCompile(shader,{extensions:{has:()=>true}});
+    const loops=[...shader.fragmentShader.matchAll(/for \(int i=0;i<(\d+);i\+\+\) \{\s*if \(float\(i\)>=(kind|lmKind)\.y\) break;/g)];
+    assert.equal(loops.filter(loop=>loop[2]==='kind').length,1,'one diffuse loop stops at the stored piece count');
+    assert.equal(loops.filter(loop=>loop[2]==='lmKind').length,2,'both bank channels have a specular loop that stops at the stored piece count');
+    loops.forEach(loop=>assert.equal(Number(loop[1]),MAX_LINE_PIECES));
+    assert.ok(shader.fragmentShader.includes(`textureSize(lmTints, 0).y / ${5+3*MAX_LINE_PIECES}`));
+    t.dispose();m.dispose();
+  }
+});
 check('model_emitter_samples_keep_own_fixture_link',()=>{
   const rows=['a','b'].map((id,i)=>({id,shape:'model',model:'lamp',ref:'absolute',at:[i*6,0,4],model_frame:{anchors:[
    {id:'one',kind:'light',at:[0,.1,0]}, {id:'two',kind:'light',at:[.2,.1,0]}]}}));

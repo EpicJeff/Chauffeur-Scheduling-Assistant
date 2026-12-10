@@ -1,6 +1,7 @@
 import { allPorches } from '../gutter_presence.js';
 import { porchSides } from '../porch_sides.js';
 import { fingerprint } from './geometry_key.js';
+import { hasMultipleLineRuns } from '../live/fixture_geometry.js';
 
 // Shared with the exact atlas/cache keys. Advance the generator stamp whenever
 // generated receiving geometry changes (including changes outside atlas.js).
@@ -17,11 +18,14 @@ export const BAKE_GENERATOR_VERSION = 'porch-framing-1';
 // a proposal porch's posts are baked receivers.
 const generatorStamp = plan => {
   const porches = (plan?.buildings || []).flatMap(b => [...allPorches(b), ...(b.porches_detail || [])]);
+  // Only lines that change direction need a rebake for run-aligned rectangles.
+  const lineCorners = Object.values(plan?.light_fixtures || {}).some(rows => rows.some(f => f.shape === 'line' && f.path?.length >= 3 && hasMultipleLineRuns(f)));
   return BAKE_GENERATOR_VERSION + (porches.some(p => porchSides(p).type !== 'open') ? '+porch-sides-1' : '')
     + (porches.some(p => p?.foundation?.type === 'enclosed') ? '+porch-skirt-2' : '')
     + (porches.some(p => p && p.state !== 'ghost' && p.foundation?.type !== 'solid') ? '+porch-posts-1' : '')
     + (porches.some(p => p?.state !== 'ghost' && p?.state !== 'proposal' && (p?.doors || []).length > 0) ? '+porch-doors-1' : '')
-    + (porches.some(p => p?.state !== 'ghost' && p?.state !== 'proposal' && (p?.fireplaces || []).length > 0) ? '+porch-fireplaces-3' : '');
+    + (porches.some(p => p?.state !== 'ghost' && p?.state !== 'proposal' && (p?.fireplaces || []).length > 0) ? '+porch-fireplaces-3' : '')
+    + (lineCorners ? '+line-corners-1' : '');
 };
 
 const hash = value => { const h = fingerprint(); h.add(JSON.stringify(value)); return h.key(); };

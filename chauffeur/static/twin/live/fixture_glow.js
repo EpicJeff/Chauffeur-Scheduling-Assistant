@@ -17,15 +17,21 @@ export function createFixtureGlow(scene, emitter, gain = 1) {
   const sections = [];
   if (emitter.shape === 'line') {
     const radius = emitter.width_in / 24 * FT, parts = [];
-    let offset = 0;
+    let offset = 0, previousDirection;
     for (const piece of linePieces(emitter)) {
       const points = piece.path;
-      points.slice(1).forEach((p, i) => {
-        if (!p.equals(points[i])) parts.push(new THREE.TubeGeometry(new THREE.LineCurve3(points[i], p), 1, radius, 8, false));
-        if (i < points.length - 2) parts.push(new THREE.SphereGeometry(radius, 8, 4).translate(p.x, p.y, p.z));
+      points.slice(1).forEach((end, i) => {
+        const start = points[i];
+        if (end.equals(start)) return;
+        const direction = end.clone().sub(start).normalize();
+        parts.push(new THREE.TubeGeometry(new THREE.LineCurve3(start, end), 1, radius, 8, false));
+        // The joint belongs to the segment starting there, including its piece's palette colour.
+        if (previousDirection && previousDirection.distanceToSquared(direction) > 1e-12)
+          parts.push(new THREE.SphereGeometry(radius, 8, 4).translate(start.x, start.y, start.z));
+        previousDirection = direction;
       });
-      const end = parts.reduce((sum, part) => sum + part.attributes.position.count, 0);
-      sections.push({start: offset, end, t: piece.t}); offset = end;
+      const vertexEnd = parts.reduce((sum, part) => sum + part.attributes.position.count, 0);
+      sections.push({start: offset, end: vertexEnd, t: piece.t}); offset = vertexEnd;
     }
     geometry = parts.length ? mergeGeometries(parts) : new THREE.BufferGeometry();
     for (const part of parts) part.dispose();

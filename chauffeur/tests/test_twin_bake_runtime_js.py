@@ -846,6 +846,7 @@ await check('crowded_charts_keep_all_lights_baked_somewhere', async () => {
 
 await check('fixture_groups_bake_twice_settle_and_populate_shape_rows', async () => {
   const {lightSource}=await import(file('static/twin/bake/reach.js'));
+  const {MAX_LINE_PIECES}=await import(file('static/twin/live/fixture_geometry.js'));
   const source=lightSource(job.plan,k1).source, at=[source.x/gen.FT,-source.z/gen.FT,source.y/gen.FT];
   const point=(id,x=0)=>({id:'fixture:'+id,shape:'point',ref:'absolute',at:[at[0]+x,at[1],at[2]]});
   const fixtureLayout={light_fixtures:{
@@ -859,7 +860,7 @@ await check('fixture_groups_bake_twice_settle_and_populate_shape_rows', async ()
     assert.equal(desk.controller.state().baked.length,3,'one publication per entity');
     const mesh=covered(desk.out.root)[0],shader={uniforms:{},vertexShader:'#include <begin_vertex>',fragmentShader:'#include <lights_fragment_end>'};
     mesh.material.onBeforeCompile(shader,desk.renderer);
-    const t=shader.uniforms.lmTints.value;assert.equal(t.image.height,17);assert.equal(t.image.width,3);
+    const t=shader.uniforms.lmTints.value;assert.equal(t.image.height,5+3*MAX_LINE_PIECES);assert.equal(t.image.width,3);
     assert.deepEqual([t.image.data[24],t.image.data[28],t.image.data[32]],[1,2,3]);
     assert.ok(t.image.data[34]>0,'the sum scale reaches the shader');
     const manifest=desk.server.manifests.get(desk.controller.state().key);

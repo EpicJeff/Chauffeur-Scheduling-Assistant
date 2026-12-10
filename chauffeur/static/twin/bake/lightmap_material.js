@@ -2,7 +2,7 @@ import * as THREE from '../../vendor/three-r187/three.module.js';
 import { atlasJob, buffers, applyAtlas, encodeAtlas, decodeAtlas } from './atlas_transport.js';
 import { base } from '../twin_library.js';
 import { CANDELA, FT } from '../twin_light_math.js';
-import { fixturePoint } from '../live/fixture_geometry.js';
+import { fixturePoint, MAX_LINE_PIECES } from '../live/fixture_geometry.js';
 import { rectPieces } from './fixture_terms.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { materialParts } from './bindings.js';
@@ -21,10 +21,10 @@ const floatTexture = (width, height) => {
 //   lmTints   rows [0, R)    live colour x brightness by (slot, row): the switch, never a rebake
 //             rows [R, 2R)   the light's world position (m) and reach (m)
 //             rows [2R, 3R)  kind (0 point, 1 spot, 2 rect, 3 sum), pieces, sum scale, exact rect
-// Fixture variant only (17R rows; legacy-only keeps its original 3R texture and shader):
+// Fixture variant only ((5 + 3 * MAX_LINE_PIECES)R rows; legacy-only keeps 3R):
 //             rows [3R, 4R)  spot axis (world), outer cone cosine
 //             rows [4R, 5R)  inner cone cosine, full-output candela, unused, unused
-//             blocks 5..16   four rect pieces, three rows each: centre.xyz/luminance,
+//             blocks 5 onward MAX_LINE_PIECES rect pieces, three rows each: centre.xyz/luminance,
 //                            half-width.xyz/reach, half-height.xyz/unused
 // Sum channels store sqrt(irradiance/scale); point/spot/rect channels store visibility.
 //   lmRegions rows [0, Q)    a chart's (or room's) region per bank: offset, layer, owners
@@ -32,10 +32,11 @@ const floatTexture = (width, height) => {
 // Chart mode: R = 1 and a slot per light index; Q rows of 1024 chart x bank addresses. Room
 // mode: R = a row per room, a slot per bank channel; Q = a row per room, a column per bank.
 // Every lookup is by data, never by a uniform array index, so merged batches need nothing more.
-const rowsOf = t => Math.max(1, Math.floor(t.image.height / (t.userData.fixtureRows ? 17 : 3)));
+const FIXTURE_ROWS = 5 + 3 * MAX_LINE_PIECES;
+const rowsOf = t => Math.max(1, Math.floor(t.image.height / (t.userData.fixtureRows ? FIXTURE_ROWS : 3)));
 export const needsFixtureShader = lights => lights.some(l => l.kind > 0 || l.emitters?.some(e => !e.fire_pit));
 export function lightmapUniforms(roomCount, slotCount, {fixtures = false} = {}) {
-  const t = floatTexture(slotCount, (fixtures ? 17 : 3) * Math.max(1, roomCount));t.userData.fixtureRows = fixtures;
+  const t = floatTexture(slotCount, (fixtures ? FIXTURE_ROWS : 3) * Math.max(1, roomCount));t.userData.fixtureRows = fixtures;
   if (fixtures && !THREE.UniformsLib.LTC_FLOAT_1) RectAreaLightUniformsLib.init();
   return {lmTints: {value: t}};
 }
@@ -56,7 +57,9 @@ export function setLightSource(uniforms, room, slot, position, reach, kind = 0, 
         put(3, [...axis.toArray(), Math.cos(e.cone_deg * Math.PI / 360)]);
       }
     } else if (kind === 2) {
-      const pieces = rectPieces(e);put(2, [kind, pieces.length, light.scale || 1, +exact]);
+      const pieces = rectPieces(e);
+      if (pieces.length > MAX_LINE_PIECES) throw new Error('A rect light has more pieces than the lightmap table holds.');
+      put(2, [kind, pieces.length, light.scale || 1, +exact]);
       pieces.forEach((p, i) => {
         put(5 + 3 * i, [...p.position.toArray(), p.luminance]);
         put(6 + 3 * i, [...p.u.toArray(), e.range * FT]);put(7 + 3 * i, [...p.v.toArray(), 0]);
@@ -182,7 +185,7 @@ float lmPolygon(vec3 n, vec3 delta, vec3 u, vec3 v) {
 }
 float lmRect(int slot, int row, vec3 pos, vec3 n, out float cutoff) {
   vec4 kind=lmData(slot,row,2);float energy=0.0;cutoff=0.0;
-  for (int i=0;i<4;i++) {
+  for (int i=0;i<${MAX_LINE_PIECES};i++) {
     if (float(i)>=kind.y) break;
     vec4 p=lmData(slot,row,5+i*3),w=lmData(slot,row,6+i*3),h=lmData(slot,row,7+i*3);
     vec3 delta=(viewMatrix*vec4(p.xyz,1.0)).xyz-pos,u=mat3(viewMatrix)*w.xyz,v=mat3(viewMatrix)*h.xyz;
@@ -200,7 +203,7 @@ float lmRect(int slot, int row, vec3 pos, vec3 n, out float cutoff) {
 }`;
 function shadeGLSL(fixtures) {
   if (!fixtures) return SHADE_GLSL;
-  return SHADE_GLSL.replace(' / 3)', ' / 17)').replace('kind.x > 0.5 || ', '')
+  return SHADE_GLSL.replace(' / 3)', ` / ${FIXTURE_ROWS})`).replace('kind.x > 0.5 || ', '')
     .replace('return cutoff / max(d * d, 0.01);', `float factor = 1.0;
   if (kind.x < 1.5) {
     vec4 photometry=texelFetch(lmTints,ivec2(slot,4*lmRows()+row),0);factor=photometry.y/${CANDELA.toFixed(1)};
@@ -213,7 +216,7 @@ function shadeGLSL(fixtures) {
   return factor * cutoff / max(d * d, 0.01);`) + RECT_GLSL;
 }
 const rectSpecular = (slot, row, visibility) => `
-for (int i=0;i<4;i++) {
+for (int i=0;i<${MAX_LINE_PIECES};i++) {
   if (float(i)>=lmKind.y) break;
   vec4 p=lmData(${slot},${row},5+i*3),w=lmData(${slot},${row},6+i*3),h=lmData(${slot},${row},7+i*3);
   vec3 centre=(viewMatrix*vec4(p.xyz,1.0)).xyz,u=mat3(viewMatrix)*w.xyz,v=mat3(viewMatrix)*h.xyz;

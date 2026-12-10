@@ -49,9 +49,11 @@ check('line_glow_keeps_every_corner_and_allocates_colours_only_for_palettes',()=
     assert.equal(geometry.getAttribute('color'),undefined,'ordinary glows never upload a colour buffer');
     const palette=[[255,0,0],[0,0,255]];glow.update([188,0,188],1,true,palette);
     const colors=geometry.getAttribute('color');assert.ok(colors);
-    let offset=0;
+    let offset=0,previousDirection;
     for(const piece of pieces) {
-      const count=piece.path.slice(1).reduce((n,v,i)=>n+(!v.equals(piece.path[i])?tubeVertices:0)+(i<piece.path.length-2?sphereVertices:0),0);
+      const direction=piece.path[1].clone().sub(piece.path[0]).normalize();
+      const count=tubeVertices+(previousDirection&&previousDirection.distanceToSquared(direction)>1e-12?sphereVertices:0);
+      previousDirection=direction;
       const expected=C.paletteColour(palette,piece.t);
       for(let i=offset;i<offset+count;i++) assert.deepEqual(new THREE.Color().fromBufferAttribute(colors,i).convertLinearToSRGB().toArray().map(v=>Math.round(v*255)),expected);
       offset+=count;
@@ -65,7 +67,8 @@ check('line_centres_sample_the_whole_bent_run_and_point_uses_average',()=>{
   const layout={markers:[],light_fixtures:{'light.pool':[line,{id:'bulb',shape:'point',ref:'absolute',at:[0,0,4]}]}};
   const states={'light.pool':{state:'on',attributes:{effect:'Caribbean',rgb_color:[0,255,0]}}};
   const resolved=resolveEmitters(layout,states,plan,{looks:{'light.pool':look}}), pieces=linePieces(resolved[0]);
-  assert.equal(pieces.length,3);assert.deepEqual(pieces.map(p=>p.t),[1/6,1/2,5/6]);
+  assert.equal(pieces.length,3);
+  pieces.forEach((p,i)=>assert.ok(Math.abs(p.t-[1/6,1/2,5/6][i])<1e-12,'arc-length palette midpoint'));
   const scene=new THREE.Scene(), rigView={scene,tier:'max'},rig=R.createRealLights(rigView);rig.show(true);
   const candidates=resolved.map(e=>({device:e.fixture_id,emitter:e,position:new THREE.Vector3(...e.position),at:e.at||e.path[0],rgb:e.rgb,palette:e.palette,intensity:1,distance:10}));
   rig.update(candidates,[0,0,0]);

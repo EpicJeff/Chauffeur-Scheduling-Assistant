@@ -2,6 +2,8 @@
 
 GPU program-key and sampler proofs live in test_twin_shadowmask_live.py.
 """
+import json
+import subprocess
 import sys
 from test_twin_real_lights_js import DRIVER as BASE, run
 import test_twin_real_lights_js as harness
@@ -18,6 +20,169 @@ const typed = scene => {
   scene.traverse(o=>{if(o.isPointLight)rows.point.push(o);if(o.isSpotLight)rows.spot.push(o);if(o.isRectAreaLight)rows.area.push(o);});return rows;
 };
 const candidates = rows => emitted(rows).map(e=>({device:e.fixture_id,emitter:e,at:e.at||e.path[0],position:new THREE.Vector3(...e.position),distance:e.range*FT,intensity:e.brightness,rgb:e.rgb}));
+const G = await import(file('static/twin/live/fixture_geometry.js'));
+const onSegment = (p,a,b) => new THREE.Line3(a,b).closestPointToPoint(p,true,new THREE.Vector3()).distanceTo(p)<1e-6;
+function legPieces(e) {
+  const path=e.path.map(G.fixturePoint),pieces=G.linePieces(e);
+  const legs=path.slice(1).map((b,i)=>[path[i],b]).filter(([a,b])=>a.distanceTo(b)>0);
+  for(const piece of pieces) {
+    assert.equal(piece.path.length,2,'each piece is one straight segment');
+    const leg=legs.find(([a,b])=>piece.path.every(p=>onSegment(p,a,b)));
+    assert.ok(leg,'piece endpoints belong to the same drawn leg');
+    const direction=leg[1].clone().sub(leg[0]).normalize();
+    assert.ok(new THREE.Vector3(1,0,0).applyQuaternion(piece.rotation).distanceTo(direction)<1e-6);
+    const right=new THREE.Vector3(-direction.z,0,direction.x);
+    const normal=e.facing==='out'?right:e.facing==='in'?right.negate():new THREE.Vector3(0,e.facing==='up'?1:-1,0);
+    assert.ok(new THREE.Vector3(0,0,-1).applyQuaternion(piece.rotation).distanceTo(normal)<1e-6);
+    close(piece.width,piece.path[0].distanceTo(piece.path[1]));
+    close(piece.height,e.width_in/12*FT);
+    assert.ok(piece.position.distanceTo(piece.path[0].clone().lerp(piece.path[1],.5))<1e-6);
+  }
+  close(pieces.reduce((s,p)=>s+p.width,0),legs.reduce((s,[a,b])=>s+a.distanceTo(b),0));
+  for(const [a,b] of legs)assert.ok(pieces.some(p=>p.path.every(v=>onSegment(v,a,b))),'every leg is lit');
+  return pieces;
+}
+check('unequal_l_pieces_stay_on_their_legs',()=>{
+  for(const facing of ['out','in','up','down']) {
+    const e=emitted([f('unequal','line',{path:[[0,0,4],[3,0,4],[3,11,4]],facing})])[0];
+    assert.equal(legPieces(e).length,4);
+  }
+});
+check('u_and_zigzag_budget',()=>{
+  assert.equal(G.MAX_LINE_PIECES,8);
+  const u=emitted([f('u','line',{path:[[0,0,4],[10,0,4],[10,10,4],[0,10,4]],facing:'out'})])[0];
+  const pieces=legPieces(u);assert.equal(pieces.length,G.MAX_LINE_PIECES);
+  // Equal shortest pieces: the earliest run loses a piece first.
+  assert.equal(pieces.filter(p=>Math.abs(p.position.z)<1e-6).length,2);
+  const path=[[0,0,4]];
+  for(let i=0;i<10;i++){const p=path.at(-1);path.push([p[0]+(i%2===0?1:0),p[1]+(i%2?1:0),4]);}
+  const zig=emitted([f('zig','line',{path,facing:'in'})])[0];
+  assert.equal(legPieces(zig).length,10,'one piece per run when runs exceed budget');
+});
+check('single_run_lines_match_main_bit_for_bit',async()=>{
+  const source=mainGeometry.replace(/(from\s*['"])(\.[^'"]+)(['"])/g,(_,a,s,b)=>a+new URL(s,file('static/twin/live/fixture_geometry.js')).href+b);
+  const main=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+  for(const length of [24,60])for(const facing of ['up','down','in','out'])for(const split of [false,true]) {
+    const path=split?[[0,0,4],[length/3,0,4],[length,0,4]]:[[0,0,4],[length,0,4]];
+    const e=emitted([f('long','line',{path,facing})])[0];
+    assert.deepEqual(G.linePieces(e),main.linePieces(e));
+    assert.equal(G.linePieces(e).length,4);
+  }
+});
+check('exact_twelve_foot_leg_has_three_pieces',()=>{
+  for(const origin of [0,1,10,100])for(const bend of [false,true]) {
+    const path=[[origin,0,4],[origin+12,0,4]];if(bend)path.push([origin+12,3,4]);
+    const e=emitted([f('twelve','line',{path,facing:'down'})])[0];
+    assert.equal(G.linePieces(e).filter(p=>Math.abs(p.position.z)<1e-8).length,3);
+  }
+});
+check('palette_t_increases',()=>{
+  const e=emitted([f('palette','line',{path:[[0,0,4],[3,0,4],[3,11,4]],facing:'up'})])[0];
+  let walked=0,previous=0;
+  for(const p of G.linePieces(e)) {
+    assert.ok(p.t>previous&&p.t<1);close(p.t,(walked+p.width/2)/(14*FT));
+    walked+=p.width;previous=p.t;
+  }
+});
+check('zero_length_legs_are_dropped',()=>{
+  const e=emitted([f('duplicates','line',{path:[[0,0,4],[0,0,4],[3,0,4],[3,0,4],[3,11,4]],facing:'down'})])[0];
+  assert.equal(legPieces(e).length,4);
+  assert.deepEqual(G.linePieces({...e,path:[[0,0,4],[0,0,4]]}),[]);
+});
+function litLineIndices(scene,pieces) {
+  return typed(scene).area.filter(l=>l.intensity>0)
+    .map(l=>pieces.findIndex(p=>p.position.distanceTo(l.position)<1e-6)).filter(i=>i>=0).sort((a,b)=>a-b);
+}
+check('unequal_line_piece_output_breaks_distance_ties_by_width',()=>{
+  const scene=new THREE.Scene(),rig=R.createRealLights({scene,tier:'low'});
+  const [line]=candidates([f('unequal','line',{path:[[0,0,4],[1,0,4],[1,4,4]],facing:'down'})]);
+  const pieces=G.linePieces(line.emitter);assert.equal(pieces.length,2);
+  const at=[pieces[0].position.x/FT,-pieces[0].position.z/FT,pieces[0].position.y/FT];
+  const panels=candidates(['a','b'].map(id=>f(id,'area',{size_ft:[1,1],facing:'down'})));
+  for(const row of panels){row.at=at;row.position.copy(pieces[0].position);row.emitter.output_lm_share=line.emitter.output_lm_share*.3;}
+  try {
+    const selected=rig.update([line,...panels],at);
+    assert.deepEqual([...selected].sort(),['fixture:a','fixture:b'],'panels at 30% output beat the short piece at 20%');
+  } finally {rig.stop();}
+});
+check('line_pool_keeps_neighbours',()=>{
+  const scene=new THREE.Scene(),rig=R.createRealLights({scene,tier:'low'});
+  const input=candidates([f('u','line',{path:[[0,0,4],[3,0,4],[3,3,4],[0,3,4]],facing:'down'})]);
+  try {
+    const pieces=G.linePieces(input[0].emitter);
+    rig.update(input,[0,1.5,4-2/12]);
+    assert.deepEqual(litLineIndices(scene,pieces),[0,1],'equal windows: prefer the one containing the nearest piece, not disconnected ends');
+    rig.update(input,[0,2,4-2/12]);
+    assert.deepEqual(litLineIndices(scene,pieces),[1,2],'choose the lower summed-distance window');
+  } finally {rig.stop();}
+});
+check('line_pool_minimises_summed_distance_before_nearest_and_earliest_ties',()=>{
+  const scene=new THREE.Scene(),rig=R.createRealLights({scene,tier:'low'});
+  const select=(path,target)=>{
+    const input=candidates([f('folded','line',{path:path.map(([x,y])=>[x,y,4]),facing:'down'})]);
+    rig.update(input,[...target,4-2/12]);
+    return litLineIndices(scene,G.linePieces(input[0].emitter));
+  };
+  try {
+    assert.deepEqual(select([[-2,0],[2,0],[2,4],[0,4],[0,0],[-2,0]],[0,0]),[0,1],
+      'sum actual distances: 0 + sqrt(8) beats 2 + 1, although squared distances would choose the latter');
+    assert.deepEqual(select([[-1,0],[2,0],[2,4],[0,4],[0,0],[-2,0]],[0,0]),[3,4],
+      'lowest sum wins even when the window excludes the nearest piece');
+    assert.deepEqual(select([[0,0],[3,0],[3,3],[0,3],[0,6],[3,6]],[1.5,3]),[1,2],
+      'equal sums with the nearest piece in both windows: keep the earliest window');
+  } finally {rig.stop();}
+});
+check('line_pool_competes_by_distance_with_other_area_fixtures',()=>{
+  const scene=new THREE.Scene(),rig=R.createRealLights({scene,tier:'low'});
+  const input=candidates([
+    f('three','line',{path:[[0,0,4],[3,0,4],[3,3,4],[6,3,4]],facing:'down'}),
+    f('competitor','area',{at:[0,2,4-2/12],size_ft:[1,1],facing:'down'})]);
+  try {
+    const pieces=G.linePieces(input[0].emitter);
+    const selected=rig.update(input,[0,0,4-2/12]);
+    assert.ok(selected.has(input[1].device),'area closer than the second line piece wins its slot');
+    assert.deepEqual(litLineIndices(scene,pieces),[0]);
+    rig.update(input,[6,3,4-2/12]);
+    assert.deepEqual(litLineIndices(scene,pieces),[1,2]);
+  } finally {rig.stop();}
+});
+check('line_pool_window_ties_and_multiple_lines',()=>{
+  const scene=new THREE.Scene(),rig=R.createRealLights({scene,tier:'medium'});
+  const input=candidates([
+    f('u1','line',{path:[[0,0,4],[3,0,4],[3,3,4],[0,3,4]],facing:'down'}),
+    f('u2','line',{path:[[0,0,7],[3,0,7],[3,3,7],[0,3,7]],facing:'down'})]);
+  try {
+    const first=G.linePieces(input[0].emitter),second=G.linePieces(input[1].emitter);
+    rig.update(input,[0,1.5,5.5-2/12]);
+    assert.deepEqual(litLineIndices(scene,first),[0,1]);
+    assert.deepEqual(litLineIndices(scene,second),[0,1],'lines compete by their pieces rather than the nearest line consuming all slots');
+  } finally {rig.stop();}
+});
+check('glow_corner_spheres_and_palette_sections',async()=>{
+  const {createFixtureGlow}=await import(file('static/twin/live/fixture_glow.js'));
+  const e=emitted([f('corner','line',{path:[[0,0,4],[3,0,4],[3,11,4]],width_in:1})])[0];
+  const scene=new THREE.Scene(),glow=createFixtureGlow(scene,e);
+  try {
+    const pieces=G.linePieces(e),radius=e.width_in/24*FT;
+    const tube=new THREE.TubeGeometry(new THREE.LineCurve3(pieces[0].path[0],pieces[0].path[1]),1,radius,8,false);
+    const sphere=new THREE.SphereGeometry(radius,8,4);
+    const tubeCount=tube.attributes.position.count,sphereCount=sphere.attributes.position.count;
+    tube.dispose();sphere.dispose();
+    assert.equal(glow.mesh.geometry.attributes.position.count,pieces.length*tubeCount+sphereCount,'one sphere at the bend, none at straight joins or endpoints');
+    const palette=[[255,0,0],[0,255,0],[0,0,255]];
+    const {paletteColour}=await import(file('static/twin/live/light_colours.js'));
+    glow.update(e.rgb,1,true,palette);
+    const colors=glow.mesh.geometry.attributes.color;
+    let offset=0;
+    pieces.forEach((piece,i)=>{
+      const count=tubeCount+(i===1?sphereCount:0);
+      const color=new THREE.Color().setRGB(...paletteColour(palette,piece.t).map(v=>v/255),THREE.SRGBColorSpace);
+      for(let j=offset;j<offset+count;j++)assert.ok(new THREE.Color().fromBufferAttribute(colors,j).toArray().every((v,k)=>Math.abs(v-color.toArray()[k])<1e-6));
+      offset+=count;
+    });
+    assert.equal(offset,colors.count,'palette sections cover every vertex');
+  } finally {glow.stop();}
+});
 check('plain_fixtures_match_pre_model_resolver_byte_for_byte',()=>{
   assert.equal(JSON.stringify(emitted([{"id": "fixture:point", "shape": "point", "ref": "absolute", "at": [2, 2, 3]}, {"id": "fixture:spot", "shape": "spot", "ref": "absolute", "at": [2, 2, 3], "aim": [1, 1, 0]}, {"id": "fixture:area", "shape": "area", "ref": "absolute", "at": [2, 2, 3], "size_ft": [2, 1]}, {"id": "fixture:line", "shape": "line", "ref": "absolute", "at": [2, 2, 3], "path": [[1, 1, 3], [4, 1, 3]]}])), JSON.stringify([{"id": "fixture:point", "shape": "point", "ref": "absolute", "at": [2, 2, 3], "fixture_id": "fixture:point", "entity_id": "light.test", "device_id": "light.test", "legacy": false, "output_lm": 503, "output_fraction": 0.14285714285714285, "output_lm_share": 36.06946778711484, "cd": 2.870317046506607, "rgb": [255, 80, 20], "brightness": 0.5019607843137255, "on": true, "position": [0.6096, 0.9144000000000001, -0.6096], "range": 18}, {"id": "fixture:spot", "shape": "spot", "ref": "absolute", "at": [2, 2, 3], "aim": [1, 1, 0], "cone_deg": 90, "softness": 0.3, "fixture_id": "fixture:spot", "entity_id": "light.test", "device_id": "light.test", "legacy": false, "output_lm": 503, "output_fraction": 0.14285714285714285, "output_lm_share": 36.06946778711484, "cd": 19.59975077698709, "rgb": [255, 80, 20], "brightness": 0.5019607843137255, "on": true, "position": [0.6096, 0.9144000000000001, -0.6096], "range": 18}, {"id": "fixture:area", "shape": "area", "ref": "absolute", "at": [2, 2, 3], "size_ft": [2, 1], "facing": "down", "normal": [0, 0, -1], "fixture_id": "fixture:area", "entity_id": "light.test", "device_id": "light.test", "legacy": false, "output_lm": 503, "output_fraction": 0.2857142857142857, "output_lm_share": 72.13893557422968, "luminance": 123.58334222460782, "rgb": [255, 80, 20], "brightness": 0.5019607843137255, "on": true, "position": [0.6096, 0.9144000000000001, -0.6096], "range": 18}, {"id": "fixture:line", "shape": "line", "ref": "absolute", "at": [2, 2, 2.8333333333333335], "path": [[1, 1, 2.8333333333333335], [4, 1, 2.8333333333333335]], "facing": "down", "normal": [0, 0, -1], "width_in": 0.5, "fixture_id": "fixture:line", "entity_id": "light.test", "device_id": "light.test", "legacy": false, "output_lm": 503, "output_fraction": 0.42857142857142855, "output_lm_share": 108.20840336134452, "luminance": 2966.0002133905878, "rgb": [255, 80, 20], "brightness": 0.5019607843137255, "on": true, "position": [0.6096, 0.8636, -0.6096], "range": 18}]));
 });
@@ -164,6 +329,24 @@ check('glow_strip_follows_path_and_state',async()=>{
   hot.stop();
   glow.stop();second.stop();panel.stop();assert.equal(scene.children.length,0);
 });
+check('line_turn_tolerance_is_pinned',async()=>{
+  const {hasMultipleLineRuns}=await import(file('static/twin/live/fixture_geometry.js'));
+  const bent=deg=>({shape:'line',path:[[0,0,4],[6,6*Math.tan(deg*Math.PI/180),4],[12,0,4]]});
+  assert.equal(hasMultipleLineRuns(bent(.001)),false,'a 0.001 degree wobble stays one straight run');
+  assert.equal(hasMultipleLineRuns(bent(.1)),true,'a 0.1 degree bend is a turn');
+});
+check('glow_strip_draws_every_segment_of_straight_lines',async()=>{
+  const {createFixtureGlow}=await import(file('static/twin/live/fixture_glow.js'));
+  // Tube (1 x 8 segments) = 18 vertices; no joint spheres on a straight line.
+  for(const [path,tubes] of [[[[0,0,4],[6,0,4],[12,0,4]],4],[[[0,0,4],[0,0,4],[12,0,4]],3]]){
+    const scene=new THREE.Scene(),row=emitted([f('strip','line',{path,width_in:1})])[0];
+    const glow=createFixtureGlow(scene,row);const mesh=scene.children[0];
+    assert.equal(mesh.geometry.attributes.position.count,tubes*18,JSON.stringify(path));
+    mesh.geometry.computeBoundingBox();const box=mesh.geometry.boundingBox;
+    assert.ok(Math.abs(box.min.x)<1e-6&&Math.abs(box.max.x-12*FT)<1e-6,'the tube spans the whole line');
+    glow.stop();
+  }
+});
 check('mounted_shapes_state_overflow_and_cleanup',async()=>{
   layout.light_fixtures={'light.a1':[f('rope','line',{path:[[0,0,6],[60,0,6]],facing:'down',width_in:.5}),f('beam','spot',{aim:[4,4,0],cone_deg:50,softness:.2}),f('beam2','spot',{at:[10,2,3],aim:[12,4,0]})]};
   const {view,live}=await mounted('low');
@@ -219,5 +402,6 @@ check('pit_only_house_keeps_legacy_profile_at_every_tier',async()=>{
 """ + BASE[BASE.index('let passed = 0;'):]
 
 if __name__ == '__main__':
-    harness.DRIVER = DRIVER
+    main_geometry = subprocess.check_output(['git', 'show', '8203eaff:chauffeur/static/twin/live/fixture_geometry.js'], cwd=harness.ROOT, encoding='utf-8')
+    harness.DRIVER = 'const mainGeometry = ' + json.dumps(main_geometry) + ';\n' + DRIVER
     sys.exit(1 if run() else 0)
