@@ -744,6 +744,10 @@ check('camera_ring_shows_a_still_that_refreshes', async () => {
   const asked = []; let gate = null, status = 200, n = 0;
   const realFetch = globalThis.fetch;
   globalThis.fetch = window.fetch = async (url, options = {}) => {
+    // This fixture exercises the still lane: HA has no WebRTC, and its MJPEG
+    // stream fails. The fake DOM's img gets its matching error below.
+    if (String(url).endsWith('/webrtc/config')) return new Response(JSON.stringify({stream_types:[], ice_servers:[]}), {status:200});
+    if (String(url).includes('api/camera_proxy_stream/')) return new Response('', {status:502});
     asked.push({url: String(url), options});
     if (gate) await gate.promise;
     if (options.signal?.aborted) throw new DOMException('aborted', 'AbortError');
@@ -757,6 +761,7 @@ check('camera_ring_shows_a_still_that_refreshes', async () => {
     await open(t, 'camera');
     const still = part('still');
     assert.ok(still, 'a [data-ring-part="still"]');
+    still.dispatchEvent(new Event('error'));
     const img = () => { const node = part('still'); return node && (node.localName === 'img' ? node : node.querySelector('img')); };
     const src = () => String(img()?.src || img()?.getAttribute('src') || '');
     assert.ok(img(), 'the still is an img');
@@ -791,6 +796,7 @@ check('camera_ring_shows_a_still_that_refreshes', async () => {
     // A refusal by the grid says why and stops asking.
     status = 403;
     await open(t, 'camera');
+    part('still').dispatchEvent(new Event('error'));
     await wait(300);
     assert.ok(/not available here/.test(ringText()), `the refusal is said: ${ringText()}`);
     const refused = asked.length;

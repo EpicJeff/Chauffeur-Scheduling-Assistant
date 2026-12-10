@@ -931,6 +931,32 @@ html[data-audience="adult"] .pwa-feature-icon.ah-more-orb-tile svg {
   opacity: 0.6;
   filter: drop-shadow(0 1px 3px rgb(30 20 80 / .45));
 }
+/* Dark pages: the dark still, a violet glow for the pale ring, a brighter
+   glyph (dark resolved as in argyle_orb.css). */
+:is(html[data-panel-theme="dark"], html.dark:not([data-panel-theme]), html[data-theme="dark"]:not([data-panel-theme]))[data-audience="adult"] .pwa-feature-icon.ah-more-orb-tile:not(.argyle-orb-live) {
+  background-image: url('argyle_orb_still_dark.png');
+  box-shadow: 0 0 18px rgb(124 82 246 / .28);
+}
+:is(html[data-panel-theme="dark"], html.dark:not([data-panel-theme]), html[data-theme="dark"]:not([data-panel-theme]))[data-audience="adult"] .pwa-feature-icon.ah-more-orb-tile.argyle-orb-live {
+  box-shadow: 0 0 14px rgb(124 82 246 / .18);
+}
+:is(html[data-panel-theme="dark"], html.dark:not([data-panel-theme]), html[data-theme="dark"]:not([data-panel-theme]))[data-audience="adult"] .pwa-feature-icon.ah-more-orb-tile svg {
+  opacity: 0.85;
+  filter: drop-shadow(0 1px 3px rgb(6 2 20 / .65));
+}
+@media (prefers-color-scheme: dark) {
+  :is(html[data-panel-theme="auto"], html:not(.dark):not([data-theme]):not([data-panel-theme]))[data-audience="adult"] .pwa-feature-icon.ah-more-orb-tile:not(.argyle-orb-live) {
+    background-image: url('argyle_orb_still_dark.png');
+    box-shadow: 0 0 18px rgb(124 82 246 / .28);
+  }
+  :is(html[data-panel-theme="auto"], html:not(.dark):not([data-theme]):not([data-panel-theme]))[data-audience="adult"] .pwa-feature-icon.ah-more-orb-tile.argyle-orb-live {
+    box-shadow: 0 0 14px rgb(124 82 246 / .18);
+  }
+  :is(html[data-panel-theme="auto"], html:not(.dark):not([data-theme]):not([data-panel-theme]))[data-audience="adult"] .pwa-feature-icon.ah-more-orb-tile svg {
+    opacity: 0.85;
+    filter: drop-shadow(0 1px 3px rgb(6 2 20 / .65));
+  }
+}
 html[data-audience="adult"] .ah-new-pill {
   display: inline-block;
   margin-left: 6px;
@@ -2065,6 +2091,21 @@ html[data-audience="adult"] #pwa-home .ah-orb-listening.argyle-orb-live {
   box-shadow: 0 6px 22px rgb(156 128 232 / .22);
 }
 html[data-audience="adult"] #pwa-home .ah-orb-listening svg { width: 38px; height: 38px; }
+/* Dark pages: the listening orb's 8px pale ring becomes a violet glow. */
+:is(html[data-panel-theme="dark"], html.dark:not([data-panel-theme]), html[data-theme="dark"]:not([data-panel-theme]))[data-audience="adult"] #pwa-home .ah-orb-listening:not(.argyle-orb-live) {
+  box-shadow: 0 0 30px rgb(124 82 246 / .32);
+}
+:is(html[data-panel-theme="dark"], html.dark:not([data-panel-theme]), html[data-theme="dark"]:not([data-panel-theme]))[data-audience="adult"] #pwa-home .ah-orb-listening.argyle-orb-live {
+  box-shadow: 0 0 24px rgb(124 82 246 / .2);
+}
+@media (prefers-color-scheme: dark) {
+  :is(html[data-panel-theme="auto"], html:not(.dark):not([data-theme]):not([data-panel-theme]))[data-audience="adult"] #pwa-home .ah-orb-listening:not(.argyle-orb-live) {
+    box-shadow: 0 0 30px rgb(124 82 246 / .32);
+  }
+  :is(html[data-panel-theme="auto"], html:not(.dark):not([data-theme]):not([data-panel-theme]))[data-audience="adult"] #pwa-home .ah-orb-listening.argyle-orb-live {
+    box-shadow: 0 0 24px rgb(124 82 246 / .2);
+  }
+}
 html[data-audience="adult"] #pwa-home .ah-wave {
   display: flex;
   align-items: center;
