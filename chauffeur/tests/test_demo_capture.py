@@ -249,6 +249,7 @@ print('waiting shots seeded')
         from tools import demo_capture, demo_seed
         cards = demo_seed.household()['argyle_home_cards']
         self.assertEqual(cards['argyle-home-day'], {'card':'day', 'params':{'date':'today'}})
+        self.assertEqual(cards['argyle-home-family-day'], {'card':'day', 'params':{'date':'today', 'scope':'family'}})
         self.assertEqual(cards['argyle-home-chores'], {'card':'chores', 'params':{'segment':'available'}})
         for name in cards:
             self.assertIn(name, demo_capture.OPT_IN_SHOTS)
@@ -1922,7 +1923,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
         inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
-        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
+        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])

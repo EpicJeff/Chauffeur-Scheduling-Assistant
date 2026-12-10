@@ -932,6 +932,20 @@ const RUN = {
     return { initial, swiped, errors: ctx.errors };
   },
 
+  async family_day_tile_dates() {
+    const { w, ctx } = fresh();
+    w.todayStr = () => '2026-12-08';
+    w.PwaHome.open(); await flush();
+    const titles = [];
+    for (const date of ['today', 'tomorrow', '2026-12-08', '2026-12-09', '2026-12-10']) {
+      w.PwaHome.showCard('day', { date, scope: 'family' }); await flush();
+      titles.push(w.document.querySelector('#pwa-home .ah-recent-tile[data-card="day"] .ah-recent-name')?.textContent);
+    }
+    w.PwaHome.showCard('day', { date: 'today' }); await flush();
+    const personal = w.document.querySelector('#pwa-home .ah-recent-tile[data-card="day"] .ah-recent-name')?.textContent;
+    return { titles, personal, errors: ctx.errors };
+  },
+
   async recent_strip_order_cap_and_dismiss() {
     const { w, ctx } = fresh();
     w.PwaHome.open();
@@ -3325,6 +3339,7 @@ const RUN = {
 """
 
 CASES = [
+    'family_day_tile_dates',
     'day_header_opens_instant_card',
     'waiting_return_greetings',
     'phone_action_reply_and_replacement',
@@ -3427,6 +3442,16 @@ def _case(name):
     check('error' not in r, f"{name}: {r.get('error')}")
     check(not r.get('errors'), f"{name}: page errors: {r.get('errors')}")
     return r
+
+
+def scenario_family_day_tile_dates():
+    r = _case('family_day_tile_dates')
+    if r is None:
+        return
+    check(r['titles'] == ['Family · Today', 'Family · Tomorrow', 'Family · Today',
+                          'Family · Tomorrow', 'Family · Thu 10 Dec'],
+          f"family day tiles did not format their dates: {r}")
+    check(r['personal'] == 'Your day', f"personal day tile title changed: {r}")
 
 
 def scenario_day_header_opens_instant_card():

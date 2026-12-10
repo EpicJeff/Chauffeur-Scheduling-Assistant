@@ -31,6 +31,9 @@ class LiveTests(unittest.TestCase):
                 'card_kind': 'built_card', 'parts': ['place'], 'device_action': 'route'}})
         self.assertEqual(len({r['id'] for r in asks}), len(asks))
         by_id = {r['id']: r for r in asks}
+        for identifier in ('today', 'family-today'):
+            self.assertEqual(by_id[identifier]['expect']['params'], {'scope': 'family'})
+        self.assertEqual(by_id['my-day']['expect']['params'], {'scope': None})
         self.assertEqual(by_id['restaurant-board']['expect'], {'skipped_any': ['research_question', 'start_project']})
         self.assertEqual(by_id['needs-you'], {'id': 'needs-you', 'ask': 'What needs me?',
             'expect': {'card_kind': 'app_card', 'card': 'needs_you'}})
@@ -75,6 +78,20 @@ class LiveTests(unittest.TestCase):
         for name in ('research_question', 'start_project'):
             self.assertEqual(live.score({'reply': {}, 'skipped': [{'name': name}]}, expect), ('pass', ''))
         self.assertEqual(live.score({'reply': {}, 'skipped': [{'name': 'unrelated'}]}, expect)[0], 'fail')
+
+    def test_params_subset_matching(self):
+        payload = {'reply': {'card': {'kind': 'app_card', 'card': 'day',
+                                    'params': {'date': 'today', 'scope': 'family'}}}}
+        self.assertEqual(live.score(payload, {'params': {'scope': 'family'}}), ('pass', ''))
+        self.assertEqual(live.score(payload, {'params': {'scope': None}})[0], 'fail')
+        self.assertEqual(live.score(payload, {'params': {'date': 'tomorrow'}})[0], 'fail')
+        del payload['reply']['card']['params']['scope']
+        self.assertEqual(live.score(payload, {'params': {'scope': None}}), ('pass', ''))
+        self.assertEqual(live.score(payload, {'params': {'scope': 'family'}})[0], 'fail')
+        payload['reply']['card']['params'] = []
+        self.assertEqual(live.score(payload, {'params': {'scope': 'family'}})[0], 'error')
+        with self.assertRaises(ValueError):
+            live.validate_asks([{'id': 'bad', 'ask': 'Today', 'expect': {'params': []}}])
 
     def test_card_loading_timeout_warns_and_fallback_fails_offline(self):
         payload = {'reply': {'body': 'Your day', 'card': {'kind': 'app_card', 'card': 'day'}}}
@@ -135,7 +152,8 @@ class LiveTests(unittest.TestCase):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 seen.append((self.path, self.headers.get('X-Member-Token'), body))
-                payload = {'reply': {'body': 'An answer', 'card': {'kind': 'app_card', 'card': 'day'}},
+                payload = {'reply': {'body': 'An answer', 'card': {'kind': 'app_card', 'card': 'day',
+                           'params': {'date': 'today', 'scope': 'family'}}},
                            'skipped': [], 'tools': []}
                 if self.path.endswith('/login'):
                     payload = {'token': 'test-secret', 'member': {'id': 'test-parent'}}

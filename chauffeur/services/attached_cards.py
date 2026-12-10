@@ -3,6 +3,7 @@ import json
 import logging
 import math
 from datetime import date
+from functools import partial
 from services import app_cards, built_cards, rich_parts
 
 _log = logging.getLogger(__name__)
@@ -66,10 +67,12 @@ def _own_day(args, viewer):
     return not driver or driver == viewer.get('driver_id')
 
 
-def _day(args, result, viewer):
+def _day(args, result, viewer, *, family=False):
     if viewer.get('role') in ('helper', 'guest') or not _own_day(args, viewer):
         return None
     params = {'date': args.get('start_date') or 'today'}
+    if family and not str(args.get('member_name') or '').strip() and not args.get('driver_id'):
+        params['scope'] = 'family'
     end = args.get('end_date')
     # The validator resolves relative dates and drops a one-day range.
     if end:
@@ -101,7 +104,7 @@ def _lists(args, result, viewer):
 
 
 APP_CARD_READS = {
-    'get_calendar_events': _day,
+    'get_calendar_events': partial(_day, family=True),
     'get_days': _day,
     'get_drive_digest': _drives,
     'list_chores': _chores,
@@ -197,6 +200,12 @@ def _places(args, result, viewer):
 
 def _household(args, result, viewer):
     rows = []
+    if result.get('statuses') == []:
+        day = date.fromisoformat(result.get('date') or '')
+        weekday = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[day.weekday()]
+        month = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')[day.month - 1]
+        label = 'Today' if day == date.today() else f'{weekday} {day.day} {month}'
+        rows.append({'label': _trim(label, 'label'), 'value': _trim('Normal day', 'value')})
     for status in _rows(result, 'statuses'):
         label = _trim(status.get('name'), 'label')
         member = _trim(status.get('member_name'), 'label')

@@ -3332,7 +3332,7 @@ def get_household_status(target_date: str = "today",
     rows = [{key: s.get(key) for key in ('name', 'member_name', 'emoji', 'need_label', 'note')}
             for s in statuses]
     if not statuses:
-        return {"status": "success", "statuses": rows,
+        return {"status": "success", "date": day.isoformat(), "statuses": rows,
                 "message": f"No family status is set for {when} — a normal day."}
     parts = [f"Family status for {when}:"]
     for s in statuses:
@@ -3343,7 +3343,7 @@ def get_household_status(target_date: str = "today",
         if s.get('note'):
             line += f". {s['note']}"
         parts.append(line)
-    return {"status": "success", "statuses": rows, "message": "\n".join(parts)}
+    return {"status": "success", "date": day.isoformat(), "statuses": rows, "message": "\n".join(parts)}
 
 
 def get_days(start_date: str, end_date: str, member_name: str = '',
@@ -7342,7 +7342,7 @@ class SearchPlacesTool(BaseModel):
     Use this to find a location before creating an errand if you don't know the exact address.
     """
     query: str = Field(..., description="The name, category, or address to search for (e.g., 'gas station', 'Starbucks').")
-    proximity_location: str = Field(default="", description="A known location (address or name) to search near. Usually one of the driver's scheduled stops.")
+    proximity_location: str = Field(default="", description="A known location (address or name) to search near. Empty means near home.")
 
 class GenerateTripPlanTool(BaseModel):
     """
@@ -8996,7 +8996,7 @@ def handle_delete_errand_rule(args: dict) -> dict:
 def handle_search_places(args: dict) -> dict:
     from services import maps
     query = args.get("query")
-    proximity = args.get("proximity_location") or None
+    proximity = args.get("proximity_location") or maps.get_home_location() or None
     results = maps.search_places(query, proximity)
     if not results:
         return {"status": "success", "message": "No places found matching the query."}

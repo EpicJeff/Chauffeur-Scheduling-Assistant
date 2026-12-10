@@ -219,24 +219,66 @@
 
     const DAY_SUMMARY_CAP = 4;
 
-    function summaryDay(host, params) {
-        if (!personalDayAllowed() || typeof pwaRenderBrief !== 'function'
+    function familyDayRows(date) {
+        const sched = scheduleData || {};
+        const people = [...(sched.passengers || []), ...(sched.drivers || (typeof driversData !== 'undefined' ? driversData : [])),
+            ...(typeof membersData !== 'undefined' ? membersData || [] : [])];
+        const rows = new Map();
+        for (const event of sched.events || []) {
+            if (event.canceled || event.cancelled || event.suppressed || event.trip_suppressed || event.ignored
+                || ['canceled', 'cancelled'].includes(event.status)) continue;
+            const startDay = typeof pwaPlanDay === 'function' ? pwaPlanDay(event.start) : String(event.start || '').slice(0, 10);
+            const endDay = typeof pwaPlanDay === 'function' ? pwaPlanDay(event.end) : String(event.end || '').slice(0, 10);
+            const allDay = !!event.all_day || event.event_type === 'background_trip';
+            const end = new Date(event.end);
+            const endsAtMidnight = end.getHours() === 0 && end.getMinutes() === 0;
+            if (startDay !== date && !(startDay < date && (endDay > date || (endDay === date && !endsAtMidnight)))) continue;
+            // Plan folds split legs, unrolled events and trip slices into one event.
+            const id = String(event.id || '').split(/_(?:dropoff|pickup|unrolled_|slice_)/)[0];
+            const names = people.filter(person => (event.passengers || []).includes(person.id)
+                || (event.trip_attendees || []).includes(person.id)
+                || (person.calendar_ids || person.calendarIds || []).some(cal => (event.calendar_ids || []).includes(cal)))
+                .map(person => String(person.name || '').trim().split(/\s+/)[0]).filter(Boolean);
+            const existing = rows.get(id);
+            if (existing) {
+                existing.names = [...new Set([...existing.names, ...names])];
+                if (new Date(event.start) < new Date(existing.start)) existing.start = event.start;
+                if (new Date(event.end) > new Date(existing.end)) existing.end = event.end;
+            } else rows.set(id, {kind:'event', start:event.start, end:event.end, allDay,
+                title:String(event.title || '').replace(/^(Dropoff|Pickup): /, ''), names:[...new Set(names)],
+                interactive:false});
+        }
+        return [...rows.values()].sort((a, b) => Number(b.allDay) - Number(a.allDay)
+            || new Date(a.start) - new Date(b.start)).map(row => ({...row, meta:row.names.join(', ')}));
+    }
+
+    function summaryDay(host, params, full = false) {
+        const family = params.scope === 'family' && allowed('family');
+        if (family ? (typeof scheduleData === 'undefined' || !scheduleData
+            || typeof currentDates === 'undefined' || !Array.isArray(currentDates) || typeof pwaAgendaRow !== 'function')
+            : (!personalDayAllowed() || typeof pwaRenderBrief !== 'function'
             || typeof pwaBriefSelectDate !== 'function' || typeof pwaAgendaRow !== 'function'
-            || typeof pwaRowsFromDom !== 'function' || !document.getElementById('myday-content')) return null;
+            || typeof pwaRowsFromDom !== 'function' || !document.getElementById('myday-content'))) return null;
         const date = dateOf(params.date);
         const isToday = date === todayStr();
         const owner = selectedMemberId;
         // Entering My Day can synchronously repaint its cached day. Capture
         // Plan's selection before that normal view path runs.
         const planDate = typeof currentDates !== 'undefined' ? currentDates[activeDateIndex] : null;
-        const result = prepare('myday', () => pwaBriefSelectDate(date, {forCard:true, cardHost:host, planDate}));
+        let restored = false;
+        const startFamilyView = currentView;
+        const familyCurrent = () => !restored && owner === selectedMemberId && currentView === startFamilyView
+            && host.isConnected && allowed('family');
+        if (family && !currentDates.includes(date) && typeof pwaBriefEnsureDate !== 'function') return null;
+        const result = family ? (currentDates.includes(date) ? null
+            : pwaBriefEnsureDate(date, {forCard:true, cardHost:host, isCurrent:familyCurrent}))
+            : prepare('myday', () => pwaBriefSelectDate(date, {forCard:true, cardHost:host, planDate}));
         const startView = currentView;
         const wrap = document.createElement('section');
         wrap.className = 'ah-summary ah-summary-day';
         wrap.dataset.date = date;
         host.append(wrap);
 
-        let restored = false;
         let earlierOpen = false;
         let observer = null;
 
@@ -254,28 +296,29 @@
 
         function paint() {
             if (restored || owner !== selectedMemberId || currentView !== startView || !host.isConnected) return;
+            if (family && !familyCurrent()) return;
             const src = document.getElementById('myday-content');
-            if (!src) return;
-            const schedule = src.querySelector('.pwa-brief-schedule');
-            if (!schedule || (schedule.dataset.date && schedule.dataset.date !== date)) {
-                const errEl = src.querySelector('.pwa-brief-error');
+            if (!family && !src) return;
+            const schedule = src?.querySelector('.pwa-brief-schedule');
+            if (family ? !currentDates.includes(date) : (!schedule || (schedule.dataset.date && schedule.dataset.date !== date))) {
+                const errEl = src?.querySelector('.pwa-brief-error');
                 wrap.replaceChildren();
                 const status = document.createElement('p');
                 status.className = 'ah-summary-empty';
                 status.setAttribute('role', 'status');
-                status.textContent = errEl ? 'Could not load your day.' : 'Loading your day…';
+                status.textContent = family ? 'Loading family day…' : errEl ? 'Could not load your day.' : 'Loading your day…';
                 wrap.append(status);
                 return;
             }
-            const dayEl = schedule.querySelector('.pwa-brief-day');
-            const rows = dayEl ? readRowsWithLabels(dayEl) : [];
+            const dayEl = schedule?.querySelector('.pwa-brief-day');
+            const rows = family ? familyDayRows(date) : dayEl ? readRowsWithLabels(dayEl) : [];
             const clock = nowDate().getTime();
             const { earlier, upcoming } = splitDayRows(rows, isToday, clock);
 
             wrap.replaceChildren();
             const heading = document.createElement('h3');
             heading.className = 'ah-summary-head';
-            const dayTitle = isToday ? 'Your day' : (date === dateOf('tomorrow') ? 'Tomorrow' : formatHeadingDate(date));
+            const dayTitle = isToday ? (family ? 'Today' : 'Your day') : (date === dateOf('tomorrow') ? 'Tomorrow' : formatHeadingDate(date));
             heading.textContent = upcoming.length
                 ? `${dayTitle} · ${upcoming.length} ${upcoming.length === 1 ? 'thing' : 'things'}${earlier.length ? ' left' : ''}`
                 : dayTitle;
@@ -311,7 +354,7 @@
             const upList = document.createElement('div');
             upList.className = 'ah-day-upcoming';
             if (upcoming.length > 0) {
-                const visible = upcoming.slice(0, DAY_SUMMARY_CAP);
+                const visible = full ? upcoming : upcoming.slice(0, DAY_SUMMARY_CAP);
                 const more = Math.max(0, upcoming.length - visible.length);
                 upList.innerHTML = visible.map(r => renderDaySummaryRow(r, clock)).join('');
                 wrap.append(upList);
@@ -335,16 +378,20 @@
         }
 
         paint();
-        if (typeof MutationObserver === 'function') {
+        if (!family && typeof MutationObserver === 'function') {
             observer = new MutationObserver(paint);
             const src = document.getElementById('myday-content');
             if (src) observer.observe(src, { childList: true, subtree: true });
         }
         if (result?.then) result.then(loaded => {
-            if (loaded === false && !restored && owner === selectedMemberId && currentView === startView && host.isConnected)
+            if ((family ? !currentDates.includes(date) : loaded === false) && !restored
+                && owner === selectedMemberId && currentView === startView && host.isConnected)
                 host.dispatchEvent(new CustomEvent('pwa-card-empty'));
             else paint();
-        }).catch(paint);
+        }).catch(() => {
+            if (family && familyCurrent()) host.dispatchEvent(new CustomEvent('pwa-card-empty'));
+            else paint();
+        });
 
         return () => {
             if (restored) return;
@@ -536,12 +583,14 @@
         const isToday = date === todayStr();
         const owner = selectedMemberId, startView = currentView;
         const keepingUp = typeof isKeepingUpAdult === 'function' && isKeepingUpAdult();
-        const hasDates = typeof currentDates !== 'undefined' && Array.isArray(currentDates) && currentDates.length > 0;
+        const hasDates = typeof currentDates !== 'undefined' && Array.isArray(currentDates);
+        if (!hasDates) return null;
+        let restored = false;
         let result = null;
-        if (hasDates && !currentDates.includes(date)) {
+        if (!currentDates.includes(date)) {
             if (typeof pwaBriefEnsureDate !== 'function') return null;
             // Read the missing date without selecting it in Plan or My Day.
-            result = pwaBriefEnsureDate(date, {forCard:true, cardHost:host});
+            result = pwaBriefEnsureDate(date, {forCard:true, cardHost:host, isCurrent:() => !restored});
         }
 
         const wrap = document.createElement('section');
@@ -549,7 +598,6 @@
         wrap.dataset.date = date;
         host.append(wrap);
 
-        let restored = false;
         function findEventPrimary(eventId) {
             if (!eventId || typeof currentDates === 'undefined') return '';
             const idx = currentDates.indexOf(date);
@@ -651,7 +699,7 @@
             wrap.append(loading);
             const finish = () => {
                 if (restored || owner !== selectedMemberId || currentView !== startView || !host.isConnected) return;
-                if (hasDates && !currentDates.includes(date)) {
+                if (!currentDates.includes(date)) {
                     host.dispatchEvent(new CustomEvent('pwa-card-empty'));
                     return;
                 }
@@ -1137,15 +1185,19 @@
     PwaCards.register('next_thing', {mount:(host, params) => mountBrief('next_thing', host, params)});
     PwaCards.register('needs_you', {mount:(host, params) => mountBrief('needs_you', host, params)});
     PwaCards.register('day', {
-        mount:(host, params) => params.through ? summaryDays(host, params, true) : mountBrief('day', host, params),
+        mount:(host, params) => params.through ? summaryDays(host, params, true)
+            : params.scope === 'family' && allowed('family') ? summaryDay(host, params, true) : mountBrief('day', host, params),
         summary:(host, params) => params.through ? summaryDays(host, params) : summaryDay(host, params),
     });
     PwaCards.register('plan_day', {
         mount(host, params) {
             if (!allowed('family') || typeof pwaRefreshPlan !== 'function'
                 || typeof pwaBriefSelectDate !== 'function' || typeof scheduleData === 'undefined'
-                || !scheduleData || typeof currentDates === 'undefined' || !currentDates.length) return null;
+                || !scheduleData || typeof currentDates === 'undefined') return null;
             const date = dateOf(params.date);
+            // A cold Plan card reads its date without selecting a day or view.
+            if (!currentDates.includes(date) && (!currentDates.length || (!selectedDriverId
+                && !(typeof isKeepingUpAdult === 'function' && isKeepingUpAdult())))) return summaryPlanDay(host, params);
             const reachable = currentDates.includes(date) || !!selectedDriverId
                 || (typeof isKeepingUpAdult === 'function' && isKeepingUpAdult());
             if (!reachable) return null;
