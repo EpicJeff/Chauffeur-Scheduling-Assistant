@@ -6,7 +6,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRELUDE + r"""
 const T = await import('three');
 const {mountTwin} = await import(file('static/twin/twin_view.js'));
-const {LEVEL_TUNING:C, roomNeighbour, deviceAtLevel} = await import(file('static/twin/levels.js'));
+const {LEVEL_TUNING:C, orbitGroundPolar, roomNeighbour, deviceAtLevel} = await import(file('static/twin/levels.js'));
+const {groundAt} = await import(file('static/twin/twin_ground.js'));
 let clock=1000;Object.defineProperty(performance,'now',{value:()=>clock});
 const settle=v=>{clock+=401;tick();v.render();clock+=401;tick();v.render();};
 const rect=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
@@ -19,11 +20,62 @@ function building(id,position=[0,0],two=true){
  ...(two?[{id:'bed',name:'Bedroom',level:'L2',polygon:outline}]:[])],openings:[],lights:[],
  roof:{sections:[{id:'roof',rect:[0,0,30,20],plate:two?20:10,pitch:8,kind:'gable',ridge:'x',overhang:0}]}};
 }
-async function mounted(list=[building('main'),building('annex',[50,0],false)]){
+async function mounted(list=[building('main'),building('annex',[50,0],false)],site={}){
  const host=new Element();document.body.append(host);
- return mountTwin(host,{plan:{buildings:list,site:{},materials:{}},kit:{materials:{}},tier:'low',bake:false});
+ return mountTwin(host,{plan:{buildings:list,site,materials:{}},kit:{materials:{}},tier:'low',bake:false});
 }
 const pose=v=>({position:v.camera.position.toArray(),target:v.controls.target.toArray(),state:v.levels.snapshot()});
+await test('ground polar solves eye height, clamps acos and caps the ceiling',()=>{
+ assert.equal(C.eyeFeet,5.33);assert.equal(C.tiltMaxDeg,70);assert.equal(C.orbitPolarCeiling,Math.PI*.95);
+ assert.equal(C.orbitPolarMin,Math.PI*.22);assert.equal(C.orbitPolarDefault,Math.PI*.36);
+ assert.ok(Math.abs(orbitGroundPolar(10,30,0,5.33)-Math.acos((5.33-10)/30))<1e-12);
+ assert.ok(orbitGroundPolar(10,30,0,5.33)>Math.PI/2);
+ assert.ok(orbitGroundPolar(0,30,0,5.33)<Math.PI/2);
+ assert.equal(orbitGroundPolar(0,1,100,5.33),0);
+ assert.equal(orbitGroundPolar(100,1,0,5.33),C.orbitPolarCeiling);
+ assert.equal(orbitGroundPolar(100,30,0,5.33),C.orbitPolarCeiling);
+});
+await test('House reaches eye height and stays above flat and sloped ground after zoom and frames',async()=>{
+ const v=await mounted();try{
+  const c=v.controls,cam=v.camera,FT=.3048;
+  assert.ok(c.maxPolarAngle>Math.PI*.46);
+  const clear=()=>assert.ok(cam.position.y/FT>=groundAt(v.plan,cam.position.x/FT,-cam.position.z/FT)+C.eyeFeet-.01);
+  const force=()=>{const s=new T.Spherical().setFromVector3(cam.position.clone().sub(c.target));s.phi=c.maxPolarAngle;
+   cam.position.copy(c.target).add(new T.Vector3().setFromSpherical(s));c.update();v.render();clear();};
+  force();
+  // Put the current camera on the blended slope of an invented terrace.
+  const x=cam.position.x/FT,y=-cam.position.z/FT;
+  v.plan.site.terraces=[{polygon:rect(x+5,y-100,100,200),height:20,blend:20}];
+  c.dispatchEvent({type:'change'});clear();assert.ok(groundAt(v.plan,x,y)>0);
+  for(const factor of [.5,1.5,.6]){
+   cam.position.sub(c.target).multiplyScalar(factor).add(c.target);c.update();c.dispatchEvent({type:'change'});v.render();clear();
+   const ground=groundAt(v.plan,cam.position.x/FT,-cam.position.z/FT)*FT;
+   assert.ok(Math.abs(c.maxPolarAngle-orbitGroundPolar(c.target.y,cam.position.distanceTo(c.target),ground,C.eyeFeet*FT))<1e-9);
+  }
+  force();
+ }finally{v.dispose();}
+});
+await test('tilt survives controls updates, pitches up without accumulating, and resets on navigation',async()=>{
+ const v=await mounted();try{
+  const l=v.levels,cam=v.camera,c=v.controls,forward=()=>cam.getWorldDirection(new T.Vector3());
+  l.setTilt(1);assert.equal(l.tilt(),1);l.setTilt(2);assert.equal(l.tilt(),70*Math.PI/180);
+  l.setTilt(-1);assert.equal(l.tilt(),0);
+  const before=forward().y;l.setTilt(.5);c.update();v.render();assert.ok(forward().y>before);
+  const tilted=forward().clone();for(let i=0;i<4;i++){c.update();v.render();assert.ok(forward().distanceTo(tilted)<1e-10);}
+  assert.equal('tilt' in l.save(),false);
+  l.go({level:'house'},{immediate:true});assert.equal(l.tilt(),0);
+  l.setTilt(.5);l.restore(l.save());assert.equal(l.tilt(),0);
+  l.setTilt(.5);l.go({level:'house'},{immediate:true,idle:true});assert.equal(l.tilt(),0);
+  l.go({building:'main',floor:'L1'},{immediate:true});l.setTilt(.5);assert.equal(l.tilt(),0);
+ }finally{v.dispose();}
+});
+await test('yard-room swipe leaves its orbit pose and room unchanged',async()=>{
+ const site={yard_rooms:[{id:'yard',polygon:rect(0,30,20,20)},{id:'next',polygon:rect(20,30,20,20)}]};
+ const v=await mounted(undefined,site);try{
+  v.levels.go({room:'yard'},{immediate:true});assert.equal(v.controls.enableRotate,true);
+  const before=pose(v);assert.equal(v.levels.swipe(80,0),false);assert.deepEqual(pose(v),before);
+ }finally{v.dispose();}
+});
 await test('a camera transition draws through the running loop, not a second render per step',async()=>{
  // Owner trace 2026-11-20: animateCamera rendered every eased step while the twin's own
  // loop rendered the same frame (levels.js step ~10% of the frame while moving).
@@ -208,6 +260,53 @@ await check('House drag orbits without pan and Floor drag leaves the pose unchan
  l.go({building:'b',floor:'L1'},{immediate:true});const before=t.camera.position.clone();
  mouse('pointerdown',700,500);mouse('pointermove',800,520);mouse('pointerup',800,520);
  assert.ok(before.equals(t.camera.position));assert.equal(l.snapshot().level,'floor');
+});
+await check('real mouse and touch route ground overflow to tilt and unwind before raising the orbit',async()=>{
+ for(const pointerType of ['mouse','touch']){
+  l.go({level:'house'},{immediate:true});
+  const s=new THREE.Spherical().setFromVector3(t.camera.position.clone().sub(controls.target));
+  s.phi=controls.maxPolarAngle-.1;t.camera.position.copy(controls.target).add(new THREE.Vector3().setFromSpherical(s));controls.update();
+  const send=(type,x,y)=>t.canvas.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerType,pointerId:9,
+   isPrimary:true,clientX:x,clientY:y,pageX:x,pageY:y,button:0}));
+  const rate=2*Math.PI/t.canvas.clientHeight*controls.rotateSpeed;
+  let observed=0;const observe=()=>observed++;t.canvas.addEventListener('pointermove',observe);
+  const yaw=controls.getAzimuthalAngle();
+  send('pointerdown',700,500);send('pointermove',720,500-.3/rate);
+  assert.equal(observed,1,'canvas listeners still see drags and can cancel marker holds');
+  t.canvas.removeEventListener('pointermove',observe);
+  assert.ok(Math.abs(controls.getAzimuthalAngle()-yaw+20*rate)<1e-8,'horizontal orbit moves exactly once');
+  assert.ok(Math.abs(l.tilt()-.2)<1e-8,'only the .2 rad overflow tilts: '+l.tilt());
+  const grounded=t.camera.position.clone();
+  send('pointermove',720,500-.2/rate);
+  assert.ok(Math.abs(l.tilt()-.1)<1e-8);assert.ok(t.camera.position.distanceTo(grounded)<1e-8,'reverse unwinds in place');
+  send('pointermove',720,500);
+  assert.equal(l.tilt(),0);assert.ok(controls.getPolarAngle()<controls.maxPolarAngle-.09,'remainder raises orbit');
+  send('pointermove',720,-1000);assert.equal(l.tilt(),70*Math.PI/180);
+  send('pointerup',720,-1000);
+  const before=t.camera.getWorldDirection(new THREE.Vector3());l.draw();const tilted=t.camera.getWorldDirection(new THREE.Vector3());
+  assert.ok(tilted.y>before.y);
+  let changes=0;const changed=()=>changes++;controls.addEventListener('change',changed);
+  for(let i=0;i<10;i++){controls.update();l.draw();}
+  assert.equal(changes,0,'a settled tilted view must not keep restarting the bake idle timer');
+  controls.removeEventListener('change',changed);
+ }
+});
+await check('real controls keep eye clearance after a ground-level zoom',()=>{
+ l.go({level:'house'},{immediate:true});
+ const s=new THREE.Spherical().setFromVector3(t.camera.position.clone().sub(controls.target));s.phi=controls.maxPolarAngle;
+ t.camera.position.copy(controls.target).add(new THREE.Vector3().setFromSpherical(s));controls.update();
+ // Zooming out at a below-horizon polar would lower the camera through flat ground.
+ controls.dollyOut(1.3);l.draw();assert.ok(t.camera.position.y/.3048>=C.eyeFeet-.01);
+});
+await check('adding a pinch finger after orbiting starts from the current touch positions',()=>{
+ l.go({building:'b'},{immediate:true});
+ pointer('pointerdown',1,650,500);pointer('pointermove',1,550,500);
+ const distance=t.camera.position.distanceTo(controls.target);
+ pointer('pointerdown',2,750,500);
+ pointer('pointermove',1,550,500);pointer('pointermove',2,750,500);
+ const after=t.camera.position.distanceTo(controls.target);
+ pointer('pointerup',2,750,500);pointer('pointerup',1,550,500);
+ assert.ok(Math.abs(after-distance)<1e-8,'stationary fingers must not zoom when the second finger lands');
 });
 await check('real Room swipe snaps left and a swipe past the edge is ignored',async()=>{
  l.go({building:'b',room:'r'},{immediate:true});
