@@ -22,7 +22,7 @@ class AttachedCardTests(unittest.TestCase):
         p.start(); self.addCleanup(p.stop)
 
     def run_read(self, result, *, name='get_calendar_events', source='family', at_panel=False, actor=None, calls=None,
-                 message='Here is the answer.', args=None, results=None, ask='Tell me about this.'):
+                 message='Here is the answer.', args=None, results=None, ask='Tell me about this.', history=None):
         replies = [{'tool_calls': calls or [{'name': name, 'arguments': args if args is not None else {
             'start_date': '2026-12-10', 'end_date': '2026-12-10'}}]}, {'message': message}]
         handlers = ('get_calendar_events', 'get_drive_digest', 'get_tonights_plate', 'suggest_dinner',
@@ -37,7 +37,7 @@ class AttachedCardTests(unittest.TestCase):
                 value = (results or {}).get(handler, result)
                 stack.enter_context(patch.object(tools, handler, return_value=value))
                 stack.enter_context(patch.object(router, handler, return_value=value, create=True))
-            return router.process_agent_request(ask, source=source,
+            return router.process_agent_request(ask, source=source, history=history,
                 acting_member=actor or self.actor, at_panel=at_panel)
 
     def built_reads(self):
@@ -389,6 +389,28 @@ class AttachedCardTests(unittest.TestCase):
             card = self.run_read({'events': [self.event]},
                 args={'start_date': '2026-12-11', 'end_date': '2026-12-11',
                       'member_name': self.actor['name']}, ask=ask)['card']
+        self.assertEqual(attach.call_args.kwargs, {'ask': ask})
+        self.assertEqual(card['card'], 'plan_day')
+        self.assertEqual(card['params'], {'date': '2026-12-11'})
+
+    def test_router_schedule_ask_ignores_drive_words_in_history(self):
+        from services import attached_cards
+        ask = "What's on Friday?"
+        history = [{'role': 'assistant', 'content': 'Demo Rowan is driving; leave by 3:40.'}]
+        with patch.object(attached_cards, 'from_results', wraps=attached_cards.from_results) as attach:
+            card = self.run_read({'events': [{}, {}]}, ask=ask, history=history,
+                args={'start_date': '2026-12-11', 'end_date': '2026-12-11'})['card']
+        self.assertEqual(attach.call_args.kwargs, {'ask': ask})
+        self.assertEqual(card['card'], 'day')
+        self.assertEqual(card['params'], {'date': '2026-12-11', 'scope': 'family'})
+
+    def test_router_drive_ask_ignores_navigation_words_in_history(self):
+        from services import attached_cards
+        ask = 'Show my drives Friday'
+        history = [{'role': 'assistant', 'content': 'Demo Rowan can use directions to navigate to the pool.'}]
+        with patch.object(attached_cards, 'from_results', wraps=attached_cards.from_results) as attach:
+            card = self.run_read({'events': [{}, {}]}, ask=ask, history=history,
+                args={'start_date': '2026-12-11', 'end_date': '2026-12-11'})['card']
         self.assertEqual(attach.call_args.kwargs, {'ask': ask})
         self.assertEqual(card['card'], 'plan_day')
         self.assertEqual(card['params'], {'date': '2026-12-11'})

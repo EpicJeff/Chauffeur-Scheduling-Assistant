@@ -268,7 +268,7 @@ def process_agent_request(user_prompt: str, context: Optional[Dict] = None, hist
                    'dm' if source == 'family' else 'chat' if source in ('pwa', 'admin') else
                    'editor' if source == 'house_editor' else 'other')
         usage_log.log('argyle_request', channel)
-    asked = user_prompt   # the person's words, before history is folded in; the gap log's view
+    asked = user_prompt   # the person's words, before history is folded in; used by gaps and cards
     voice_actor = None
     if source == 'voice':
         from services.voice_identity import VoiceContext
@@ -1962,7 +1962,7 @@ sending or claiming, and never pass from_member/member_name for them.
                 and not at_panel and _may_show_card(acting_member)
                 and agent_message != DEFAULT_AGENT_MESSAGE and not schedule_dirty and not control_held):
             from services import attached_cards
-            card = attached_cards.from_results(executed_results, acting_member, ask=user_prompt)
+            card = attached_cards.from_results(executed_results, acting_member, ask=asked)
         return _finish({
             "status": "error" if agent_message == DEFAULT_AGENT_MESSAGE else "success",
             "message": ("I couldn't finish an answer to that request. Please try again."

@@ -41,6 +41,7 @@ def _from_record(results, viewer, *, ask=None):
     try:
         if name == 'get_calendar_events' and _is_drive_ask(ask):
             args = json.loads(arguments)
+            # Shared day date/range normaliser: one-day ranges collapse; over-limit ranges keep the record card.
             try:
                 _, params = app_cards.validate('day', {'date': args.get('start_date') or 'today',
                                                       'through': args.get('end_date')})
