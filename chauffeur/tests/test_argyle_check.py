@@ -48,9 +48,9 @@ class CheckTests(unittest.TestCase):
         self.addCleanup(stub.stop)
         self.client = TestClient(main.app)  # no lifespan/background services
 
-    def ask(self, rounds, ask='What is happening?', **kwargs):
+    def ask(self, rounds, ask='What is happening?', voice=None, **kwargs):
         with patch.object(agent_router, 'call_model', side_effect=rounds) as model:
-            response = self.client.post('/api/argyle/check', json={'ask': ask},
+            response = self.client.post('/api/argyle/check', json={'ask': ask, **({'voice': voice} if voice is not None else {})},
                                         headers={'x-member-token': self.token}, **kwargs)
         self.assertGreater(model.call_count, 0)
         self.assertEqual(response.status_code, 200, response.text)
@@ -61,6 +61,108 @@ class CheckTests(unittest.TestCase):
             'chat_messages_table', 'chat_channels_table', 'agent_action_proposals_table',
             'argyle_memories_table', 'argyle_gaps_table', 'shopping_lists_table', 'app_state_table',
             'geocode_cache_table', 'distance_cache_table', 'live_traffic_table', 'route_geometry_cache_table')}
+
+    def test_voice_shared_read_and_card_audio_without_posts(self):
+        from services import app_voice, app_voice_audio
+        before = self.snapshot()
+        with patch.object(tools, 'get_weather', return_value={'status': 'success', 'message': 'Sunny'}), \
+                patch.object(app_voice_audio, 'speak', return_value=(b'real-audio', 'audio/wav')) as synth:
+            out = self.ask([{'tool_calls': [{'name': 'get_weather', 'arguments': {}}]},
+                            {'message': 'Sunny.'}], voice=True)
+        self.assertEqual(out['voice'], {'speech': 'Sunny.', 'eligible': True,
+                                       'audio_type': 'audio/wav', 'audio_bytes': 10})
+        synth.assert_called_once_with('Sunny.')
+        self.assertEqual(self.snapshot(), before)
+        self.assertIsNone(app_voice.current.get())
+        with patch.object(app_voice_audio, 'speak', return_value=(b'card-audio', 'audio/mpeg')) as synth:
+            out = self.ask([{'tool_calls': [{'name': 'show_card', 'arguments': {
+                'card': 'day', 'params': {'date': 'today'}, 'line': 'Your day.'}}]}], voice=True)
+        self.assertEqual(out['voice']['speech'], 'Your day.')
+        self.assertTrue(out['voice']['eligible'])
+        self.assertIsNotNone(out['reply']['card'])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_voice_private_route_failure_and_context_reset(self):
+        from services import app_voice, app_voice_audio, argyle_check
+        cases = [('private', app_voice.PRIVATE_LINE, False),
+                 ('route', 'Directions are ready on your phone.', True)]
+        for kind, line, eligible in cases:
+            def process(*args, **kwargs):
+                turn = app_voice.current.get()
+                self.assertIsNotNone(turn)
+                turn.check()
+                self.assertGreater(turn.remaining(), 0)
+                if kind == 'private':
+                    turn.before_tool('read_mail', {})
+                    turn.tool_result({'status': 'success', 'message': 'Private details'})
+                else:
+                    turn.before_tool('open_on_phone', {})
+                    turn.tool_result({'status': 'success', 'device_action': {'kind': 'route'}})
+                return {'status': 'success', 'message': 'Details stay on screen.'}
+            before = self.snapshot()
+            with patch.object(agent_router, 'process_agent_request', side_effect=process), \
+                    patch.object(app_voice_audio, 'speak', return_value=(b'audio', 'audio/mpeg')) as synth:
+                out = argyle_check.run_check('Test voice', self.actor, voice=True)
+            self.assertEqual(out['voice']['speech'], line)
+            self.assertEqual(out['voice']['eligible'], eligible)
+            synth.assert_called_once_with(line)
+            self.assertEqual(self.snapshot(), before)
+            self.assertIsNone(app_voice.current.get())
+        storage.chat_channels_table.truncate()
+        for failure in (ValueError('sensitive details'), RuntimeError('sensitive details')):
+            with patch.object(agent_router, 'process_agent_request', return_value={'status': 'success', 'message': 'Hi'}), \
+                    patch.object(app_voice_audio, 'speak', side_effect=failure):
+                out = argyle_check.run_check('Test voice', self.actor, voice=True)
+            self.assertEqual(out['voice']['speech'], app_voice.PRIVATE_LINE)
+            self.assertIsInstance(out['voice']['audio_error'], str)
+            self.assertNotIn('sensitive', str(out))
+            self.assertNotIn('audio_bytes', out['voice'])
+            self.assertIsNone(app_voice.current.get())
+            self.assertEqual(len(storage.chat_channels_table), 0)
+
+    def test_voice_private_rows_and_directions_through_router(self):
+        from services import app_voice, app_voice_audio
+        with patch.object(agent_router, 'get_calendar_events', return_value={
+                'status': 'success', 'events': [{'id': 'test-private', 'private': True}]}), \
+                patch.object(app_voice_audio, 'speak', return_value=(b'audio', 'audio/wav')) as synth:
+            out = self.ask([{'tool_calls': [{'name': 'get_calendar_events', 'arguments': {}}]},
+                            {'message': 'Private event details.'}], voice=True)
+        self.assertEqual(out['voice']['speech'], app_voice.PRIVATE_LINE)
+        synth.assert_called_once_with(app_voice.PRIVATE_LINE)
+        storage.set_cached_schedule({'events': [{'id': 'test-place', 'title': 'Test destination',
+            'location': '123 Example Street', 'start': '2026-12-10T15:00:00-05:00',
+            'end': '2026-12-10T16:00:00-05:00'}]})
+        before = self.snapshot()
+        with patch.object(app_voice_audio, 'speak', return_value=(b'audio', 'audio/wav')) as synth:
+            out = self.ask([{'tool_calls': [{'name': 'open_on_phone', 'arguments': {
+                'kind': 'route', 'target': 'Test destination'}}]}], voice=True)
+        self.assertEqual(out['voice']['speech'], 'Directions are ready on your phone.')
+        synth.assert_called_once_with('Directions are ready on your phone.')
+        self.assertEqual(self.snapshot(), before)
+
+    def test_voice_flag_validation(self):
+        for value in ('true', 1, [], None):
+            response = self.client.post('/api/argyle/check', json={'ask': 'Hi', 'voice': value},
+                                        headers={'x-member-token': self.token})
+            self.assertEqual(response.status_code, 400)
+
+    def test_voice_empty_reply_and_deadline_match_phone(self):
+        from services import app_voice, app_voice_audio, argyle_check
+
+        def process(*args, **kwargs):
+            turn = app_voice.current.get()
+            self.assertEqual(turn.deadline, 171)
+            turn.had_safe_history = True
+            return {'status': 'success', 'message': ''}
+
+        with patch.object(agent_router, 'process_agent_request', side_effect=process), \
+                patch.object(app_voice, 'RESPONSE_TIMEOUT', 71), \
+                patch.object(argyle_check.time, 'monotonic', return_value=100), \
+                patch.object(app_voice_audio, 'speak', return_value=(b'audio', 'audio/wav')) as synth:
+            out = argyle_check.run_check('Test empty reply', self.actor, voice=True)
+        expected = 'I could not finish that request. Try again or use text.'
+        self.assertEqual(out['voice']['speech'], expected)
+        synth.assert_called_once_with(expected)
 
     def test_parent_contract_and_shared_dm_arguments(self):
         out = self.ask([{'message': 'A quiet day.'}])

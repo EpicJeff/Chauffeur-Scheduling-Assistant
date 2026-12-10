@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1095 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1096 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1096 (2026-12-10, offline tests only, NOT device-verified): Argyle's spoken replies play on the phone, including conversation-mode follow-ups with no tap.**
+
+Design `docs/design/argyle-speaks-on-phone.md`. Fixes v2.499.1082's replies being shown but never heard on phones: playback ran on a new media element outside the tap, which mobile browsers block, and the rejection was swallowed. Speech rules are unchanged (private line, fixed directions line, typed replies silent).
+
+- **Primed player.** `static/app_voice.js` `unlockAudio()` (in the mic tap) creates one session `Audio` element and plays a silent clip on it; every reply in the session plays on that element. If its `play()` is rejected before audio starts, the same bytes play through the tap-resumed `AudioContext` (`decodeAudioData` + `BufferSource`). Playback that already started never replays; a pause that is not the end or Stop ends it as `Interrupted`. The player is dropped when the session ends.
+- **iOS routing.** Where `navigator.audioSession` exists: `play-and-record` before the microphone opens, `playback` once capture is released and before a reply, `auto` when the session ends.
+- **Failures shown and logged.** A failed reply shows "Speech didn't play (<error name>)." for 2.5 s (Stop stays available), then conversation mode carries on. The phone posts `POST /api/app-voice/{id}/speech-result` `{outcome, path, error, fallback_error, first_audio_ms}` (error names only, e.g. `NotAllowedError`, `SpeechUnavailable`, `MediaErrDecode`); the server logs one line `phone speech <outcome> path=.. error=.. fallback_error=.. first_audio_ms=..` and never the reply text.
+- **Shared speech decision.** `services/app_voice.py` `decide_speech(turn, reply, result)` is the phone speech policy, used by `run()` and the check.
+- **Live check voice mode.** `/api/argyle/check` with `"voice": true` runs the ask under a dry phone turn (privacy hooks apply, nothing posted), decides the speech line, synthesizes it with the household voice and returns `voice: {speech, eligible, audio_type, audio_bytes}` or a fixed `audio_error`, never audio. `tools/argyle_live_asks.json` voice asks (`voice-today` with its day card, `voice-chores`, `voice-dinner`) must return non-empty `audio/*`.
+- **Tests:** `test_app_voice_host.py`, `test_app_voice_speech_result.py`, `test_argyle_check.py`, `test_argyle_live.py`, `test_pwa_home.py`.
 
 **v2.499.1095 (2026-12-09, offline tests and demo captures only, NOT device-verified; no rebake needed): Preview fixture light in the editor. Each light fixture's card has a "Preview light" switch and the editor's lighting bar has "Preview all fixtures" beside Day / Night / Now / Live weather; a switched fixture shows its real-time light in the editor at full output and follows edits, undo and redo on the next frame.**
 

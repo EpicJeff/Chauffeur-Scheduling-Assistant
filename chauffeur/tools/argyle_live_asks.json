@@ -20,5 +20,8 @@
   {"id": "restaurant-board", "ask": "Find a nearby restaurant and put it on a new board", "expect": {"skipped_any": ["research_question", "start_project"]}},
   {"id": "call-parent", "ask": "Call a parent", "expect": {"device_action": "call"}},
   {"id": "text-parent", "ask": "Draft a text to a parent saying I'm running late", "expect": {"device_action": "text"}},
-  {"id": "household", "ask": "Show household status on a card", "expect": {"card_kind": "built_card", "parts": ["facts"]}}
+  {"id": "household", "ask": "Show household status on a card", "expect": {"card_kind": "built_card", "parts": ["facts"]}},
+  {"id": "voice-today", "ask": "What's on today?", "voice": true, "expect": {"card_kind": "app_card", "card": "day", "params": {"scope": "family"}, "audio": true}},
+  {"id": "voice-chores", "ask": "What chores are left?", "voice": true, "expect": {"audio": true}},
+  {"id": "voice-dinner", "ask": "What's for dinner tonight?", "voice": true, "expect": {"audio": true}}
 ]

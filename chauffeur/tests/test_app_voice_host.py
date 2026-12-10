@@ -76,7 +76,8 @@ async function waitFor(pred, ms) {
 }
 
 function fresh({ threadDom = false, isOpen = () => true, deferGum = false,
-                 analyser = false, continuation = false, playback = 'ended', speech = false } = {}) {
+                 analyser = false, continuation = false, playback = 'ended', speech = false,
+                 autoplay = false, fallback = false, audioSession = false } = {}) {
   const errors = [];
   const vc = new VirtualConsole();
   vc.on('jsdomError', e => errors.push(String(e && e.message || e)));
@@ -86,6 +87,12 @@ function fresh({ threadDom = false, isOpen = () => true, deferGum = false,
   const w = dom.window;
   const log = { setView: [], openChannel: [], refreshThread: 0, alerts: [], fetches: [], gum: 0,
     recorder: [], host: [], hostMeta: [], trace: [], statusTextAtListening: null };
+  log.audioSession = [];
+  if (audioSession) Object.defineProperty(w.navigator, 'audioSession', {value: {
+    _type: 'auto',
+    get type() { return this._type; },
+    set type(value) { this._type = value; log.audioSession.push(value); }
+  }});
   Object.defineProperty(w, 'isSecureContext', { value: true, configurable: true });
   w.memberToken = () => 'tok';
   w.currentView = 'myday';
@@ -99,12 +106,18 @@ function fresh({ threadDom = false, isOpen = () => true, deferGum = false,
   w.SpeechRecognition = undefined;
   w.webkitSpeechRecognition = undefined;
   log.micLevel = 0; log.trackStops = 0; log.contextCloses = 0; log.playing = false; log.overlap = false;
+  log.gesture = false; log.elements = 0; log.elementReplies = 0; log.contextReplies = 0; log.playback = playback;
   if (analyser) w.AudioContext = class {
     constructor() { this.state = 'running'; log.contextCreates = (log.contextCreates || 0) + 1; }
     createMediaStreamSource() { return {connect() {}, disconnect() {}}; }
     createAnalyser() { return {fftSize: 2048, disconnect() {},
       getFloatTimeDomainData(buf) { buf.fill(log.micLevel); }}; }
     resume() { return Promise.resolve(); }
+    decodeAudioData() { return fallback ? Promise.resolve({})
+      : Promise.reject(new w.DOMException('Decode failed', 'EncodingError')); }
+    createBufferSource() { return {connect() {}, disconnect() {}, stop() {},
+      start() { log.contextReplies++; setTimeout(() => this.onended?.(), 20); }}; }
+    get destination() { return {}; }
     close() { this.state = 'closed'; log.contextCloses++; return Promise.resolve(); }
   };
   const track = { stop() { log.trackStops++; }, addEventListener() {} };
@@ -134,15 +147,25 @@ function fresh({ threadDom = false, isOpen = () => true, deferGum = false,
     }
   };
   w.Audio = class {
-    constructor(s) { this._src = s; this.onplaying = null; this.onended = null; this.onerror = null; }
-    set src(v) { this._src = v; } get src() { return this._src; }
-    pause() { log.playing = false; }
+    constructor(s) { log.elements++; this._src = s; this.onplaying = null; this.onended = null; this.onerror = null; }
+    set src(v) { this._src = v; this.ended = false; } get src() { return this._src; }
+    pause() { log.playing = false; this.onpause?.(); }
     play() {
-      if (playback === 'reject') return Promise.reject(new Error('Playback denied'));
+      if (String(this.src).startsWith('data:')) {
+        if (log.gesture || !autoplay) this.primed = true;
+        return Promise.resolve();
+      }
+      if (autoplay && !this.primed) return Promise.reject(new w.DOMException('No gesture', 'NotAllowedError'));
+      if (log.playback === 'reject') return Promise.reject(new w.DOMException('Playback denied', 'NotAllowedError'));
+      if (log.playback === 'media-error') {
+        this.error = {code: log.mediaCode};
+        setTimeout(() => this.onerror?.(), 0); return Promise.resolve();
+      }
+      log.elementReplies++;
       setTimeout(() => {
         log.playing = true;
         if (this.onplaying) this.onplaying();
-        if (playback !== 'manual') setTimeout(() => {
+        if (log.playback !== 'manual') setTimeout(() => {
           log.playing = false;
           if (this.onended) this.onended();
         }, 20);
@@ -158,7 +181,7 @@ function fresh({ threadDom = false, isOpen = () => true, deferGum = false,
     text: { transcript: TRANSCRIPT },
     run: { reply: REPLY, speech, speech_safe: !!speech, continue_conversation: continuation,
       channel_id: 'dm_argyle', request_id: 'r1' },
-    cancel: { status: 'stopped' },
+    cancel: { status: 'stopped' }, 'speech-result': {status: 'ok'},
   };
   w.fetch = async (url, opts = {}) => {
     const u = String(url);
@@ -168,8 +191,9 @@ function fresh({ threadDom = false, isOpen = () => true, deferGum = false,
     let body = null;
     if (typeof opts.body === 'string') { try { body = JSON.parse(opts.body); } catch (_) { body = opts.body; } }
     log.fetches.push({ url: u, kind, method: opts.method || 'GET', body, t: Date.now() });
-    const blob = async () => new w.Blob(['x'], { type: 'audio/mpeg' });
-    if (kind === 'speech') return { ok: true, status: 200, json: async () => ({}), blob };
+    const blob = async () => ({arrayBuffer: async () => new ArrayBuffer(8)});
+    if (kind === 'speech') return { ok: !log.speechUnavailable, status: log.speechUnavailable ? 503 : 200,
+      json: async () => ({}), blob };
     const answer = answers[kind];
     if (!answer) return { ok: false, status: 404, json: async () => ({ detail: 'unscripted ' + u }), blob };
     return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(answer)), blob };
@@ -208,6 +232,114 @@ function summary(env, extra) {
 }
 
 const CASES = {
+  async playback_errors_keep_root_cause() {
+    const results = [];
+    for (const mode of ['reject', 'http', 1, 2, 3, 4, 0]) {
+      const env = fresh({analyser: true, speech: 'Answer.', playback: mode === 'reject' ? 'reject' : 'media-error'});
+      env.log.mediaCode = mode; env.log.speechUnavailable = mode === 'http';
+      const v = env.w.ChauffeurPhoneVoice;
+      await v.start({host: env.host}); v.done();
+      await waitFor(() => kinds(env.log).includes('speech-result'), 1000);
+      results.push({mode, report: env.log.fetches.find(f => f.kind === 'speech-result')?.body,
+        label: env.log.host.at(-1)?.[1], errors: env.errors});
+      v.stop(false);
+    }
+    return {results, errors: results.flatMap(r => r.errors)};
+  },
+  async started_playback_never_replays() {
+    const results = [];
+    for (const event of ['error', 'pause']) {
+      const env = fresh({analyser: true, fallback: true, speech: 'Answer.', playback: 'manual'});
+      const v = env.w.ChauffeurPhoneVoice;
+      await v.start({host: env.host}); v.done();
+      if (!await waitFor(() => v.state === 'speaking', 1000)) throw new Error('Playback never started');
+      if (event === 'error') { v.audio.error = {code: 2}; v.audio.onerror(); }
+      else v.audio.pause();
+      await waitFor(() => kinds(env.log).includes('speech-result'), 1000);
+      results.push({event, contextReplies: env.log.contextReplies,
+        report: env.log.fetches.find(f => f.kind === 'speech-result')?.body, errors: env.errors});
+      v.stop(false);
+    }
+    return {results, errors: results.flatMap(r => r.errors)};
+  },
+  async thread_stop_during_failure() {
+    const env = fresh({threadDom: true, analyser: true, speech: 'Answer.', playback: 'reject', continuation: true});
+    const v = env.w.ChauffeurPhoneVoice;
+    await v.start(); v.done();
+    await waitFor(() => kinds(env.log).includes('speech-result'), 1000);
+    const stopShown = !env.w.document.getElementById('phone-voice-stop').classList.contains('hidden');
+    // The thread button's production handler calls stop().
+    v.stop(); await sleep(2600);
+    return summary(env, {stopShown, state: v.state, released: !v.player,
+      starts: kinds(env.log).filter(k => k === 'start').length});
+  },
+  async ios_audio_session_two_turns() {
+    const env = fresh({audioSession: true, continuation: true, speech: 'Answer.', playback: 'manual'});
+    const v = env.w.ChauffeurPhoneVoice;
+    await v.start({host: env.host});
+    for (let i = 1; i <= 2; i++) {
+      v.done();
+      if (!await waitFor(() => v.state === 'speaking', 1000)) throw new Error('Reply never played');
+      if (i === 2) v.response.continue_conversation = false;
+      env.log.playing = false; v.audio.ended = true; v.audio.onended();
+      await waitFor(() => v.state === (i === 1 ? 'listening' : 'idle'), 1000);
+    }
+    return summary(env, {audioSession: env.log.audioSession, trackStops: env.log.trackStops,
+      overlap: env.log.overlap, reports: env.log.fetches.filter(f => f.kind === 'speech-result').map(f => f.body)});
+  },
+  async play_reply_retry_primes_after_failure() {
+    const env = fresh({threadDom: true, autoplay: true, speech: 'Answer.', playback: 'reject'});
+    const v = env.w.ChauffeurPhoneVoice;
+    env.log.gesture = true; const start = v.start(); env.log.gesture = false; await start; v.done();
+    await waitFor(() => v.state === 'idle', 4000);
+    const released = !v.player;
+    env.log.playback = 'manual';
+    env.log.gesture = true; const retry = v.play(); env.log.gesture = false;
+    await waitFor(() => v.state === 'speaking', 1000);
+    if (!v.audio || v.state !== 'speaking') { v.stop(false); throw new Error('Play reply did not play'); }
+    env.log.playing = false; v.audio.onended(); await retry;
+    const r = summary(env, {released,
+      reports: env.log.fetches.filter(f => f.kind === 'speech-result').map(f => f.body)});
+    v.stop(false); return r;
+  },
+  async primed_element_three_turns() {
+    const env = fresh({autoplay: true, continuation: true, speech: 'Answer.', playback: 'manual'});
+    const v = env.w.ChauffeurPhoneVoice;
+    env.log.gesture = true; v.unlockAudio(); env.log.gesture = false;
+    await v.start({host: env.host});
+    const player = v.player;
+    for (let i = 1; i <= 3; i++) {
+      v.done();
+      await waitFor(() => env.log.elementReplies === i && v.state === 'speaking', 1000);
+      if (v.state !== 'speaking') throw new Error('Reply ' + i + ' never played');
+      env.log.playing = false; v.audio.onended();
+      await waitFor(() => v.state === 'listening', 1000);
+    }
+    const r = summary(env, {elements: env.log.elements, played: env.log.elementReplies,
+      same: player === v.player, reports: env.log.fetches.filter(f => f.kind === 'speech-result').map(f => f.body)});
+    v.stop(false); r.released = !v.player; return r;
+  },
+  async context_fallback() {
+    const env = fresh({analyser: true, fallback: true, speech: 'Answer.', playback: 'reject'});
+    const v = env.w.ChauffeurPhoneVoice;
+    await v.start({host: env.host}); v.done();
+    await waitFor(() => env.log.contextReplies && v.state === 'idle', 1000);
+    const r = summary(env, {contextReplies: env.log.contextReplies,
+      reports: env.log.fetches.filter(f => f.kind === 'speech-result').map(f => f.body)});
+    v.stop(false); return r;
+  },
+  async failure_shown_before_continuing() {
+    const env = fresh({analyser: true, speech: 'Answer.', playback: 'reject', continuation: true});
+    const v = env.w.ChauffeurPhoneVoice;
+    await v.start({host: env.host}); v.done();
+    await waitFor(() => env.log.host.some(c => String(c[1]).includes("Speech didn't play")), 1000);
+    const shown = Date.now(), startsWhenShown = kinds(env.log).filter(k => k === 'start').length;
+    await waitFor(() => kinds(env.log).filter(k => k === 'start').length === 2, 4000);
+    const r = summary(env, {startsWhenShown, delay: Date.now() - shown,
+      starts: kinds(env.log).filter(k => k === 'start').length,
+      reports: env.log.fetches.filter(f => f.kind === 'speech-result').map(f => f.body)});
+    v.stop(false); return r;
+  },
   async host_mode_never_switches_views() {
     const env = fresh();
     env.w.ChauffeurPhoneVoice.start({ host: env.host });
@@ -380,7 +512,7 @@ const CASES = {
       const env = fresh({continuation: true, speech, playback: 'reject'});
       const v = env.w.ChauffeurPhoneVoice;
       await v.start({host: env.host}); v.done();
-      await waitFor(() => kinds(env.log).filter(k => k === 'start').length === 2 && v.state === 'listening', 1500);
+      await waitFor(() => kinds(env.log).filter(k => k === 'start').length === 2 && v.state === 'listening', 4000);
       results.push(summary(env, {state: v.state, starts: kinds(env.log).filter(k => k === 'start').length,
         hostPreserved: v.host === env.host}));
       v.stop(false);
@@ -691,7 +823,95 @@ def scenario_continuation_flag_reaches_host_only_on_continuing_start():
     check(r['continuingFlagAfterStop'] is False, f"voice.continuing must clear on stop: {r}")
 
 
+def scenario_primed_element_three_turns():
+    r = _case('primed_element_three_turns')
+    if r is None:
+        return
+    check(r['played'] == 3 and r['elements'] == 1 and r['same'], f'three replies reuse the tap-primed element: {r}')
+    check(r['released'], 'session end releases the player')
+    check(len(r['reports']) == 3 and all(x['outcome'] == 'played' and x['path'] == 'element'
+          and isinstance(x['first_audio_ms'], int) for x in r['reports']), f'every playback reports timing: {r}')
+
+
+def scenario_play_reply_retry_primes_after_failure():
+    r = _case('play_reply_retry_primes_after_failure')
+    if r is None:
+        return
+    check(r['released'], 'terminal failure releases the old session player')
+    check([x['outcome'] for x in r['reports']] == ['failed', 'played'], f'Play reply retries on a freshly primed player: {r}')
+
+
+def scenario_context_fallback():
+    r = _case('context_fallback')
+    if r is None:
+        return
+    check(r['contextReplies'] == 1, f'the unlocked context plays the rejected element reply: {r}')
+    check(r['reports'][0]['outcome'] == 'played' and r['reports'][0]['path'] == 'context', f'context report: {r}')
+    check(any(c[2] == 'speaking' for c in _statuses(r)), 'fallback reaches speaking')
+
+
+def scenario_failure_shown_before_continuing():
+    r = _case('failure_shown_before_continuing')
+    if r is None:
+        return
+    check(r['startsWhenShown'] == 1 and r['starts'] == 2 and r['delay'] >= 2400,
+          f'the failure stays visible before recording resumes: {r}')
+    check(r['reports'][0]['outcome'] == 'failed' and r['reports'][0]['error'] == 'NotAllowedError'
+          and r['reports'][0]['fallback_error'] == 'EncodingError', f'failure reported without reply text: {r}')
+
+
+def scenario_playback_errors_keep_root_cause():
+    r = _case('playback_errors_keep_root_cause')
+    if r is None:
+        return
+    names = ['NotAllowedError', 'SpeechUnavailable', 'MediaErrAborted', 'MediaErrNetwork',
+             'MediaErrDecode', 'MediaErrSrc', 'MediaErr']
+    for row, name in zip(r['results'], names):
+        report = row['report']
+        check(report and report['outcome'] == 'failed' and report['error'] == name, f'root cause: {row}')
+        check(report['fallback_error'] == (None if row['mode'] == 'http' else 'EncodingError'), f'fallback cause: {row}')
+        check(row['label'] == f"Speech didn't play ({name}).", f'root cause shown: {row}')
+
+
+def scenario_started_playback_never_replays():
+    r = _case('started_playback_never_replays')
+    if r is None:
+        return
+    for row, name in zip(r['results'], ['MediaErrNetwork', 'Interrupted']):
+        report = row['report']
+        check(row['contextReplies'] == 0, f'no replay after audio started: {row}')
+        check(report and report['outcome'] == 'failed' and report['error'] == name
+              and isinstance(report['first_audio_ms'], int) and report['fallback_error'] is None,
+              f'mid-play failure: {row}')
+
+
+def scenario_thread_stop_during_failure():
+    r = _case('thread_stop_during_failure')
+    if r is None:
+        return
+    check(r['stopShown'] and r['state'] == 'idle' and r['released'] and r['starts'] == 1,
+          f'Stop stays available and prevents continuation: {r}')
+
+
+def scenario_ios_audio_session_two_turns():
+    r = _case('ios_audio_session_two_turns')
+    if r is None:
+        return
+    check(r['audioSession'] == ['play-and-record', 'playback', 'play-and-record', 'playback', 'auto'],
+          f'iOS routing follows capture, reply, next turn and session end: {r}')
+    check(r['trackStops'] == 2 and not r['overlap'] and len(r['reports']) == 2
+          and all(x['outcome'] == 'played' for x in r['reports']), f'two successful turns: {r}')
+
+
 SCENARIOS = [
+    scenario_playback_errors_keep_root_cause,
+    scenario_started_playback_never_replays,
+    scenario_thread_stop_during_failure,
+    scenario_ios_audio_session_two_turns,
+    scenario_play_reply_retry_primes_after_failure,
+    scenario_primed_element_three_turns,
+    scenario_context_fallback,
+    scenario_failure_shown_before_continuing,
     scenario_host_mode_never_switches_views,
     scenario_transcript_and_reply_reach_the_host,
     scenario_stop_clears_the_host,

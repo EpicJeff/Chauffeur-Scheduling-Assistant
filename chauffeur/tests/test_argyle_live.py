@@ -25,7 +25,10 @@ class LiveTests(unittest.TestCase):
     def test_asks(self):
         asks = live.load_asks()
         self.assertGreaterEqual(len(asks), 18)
-        self.assertLessEqual(len(asks), 22)
+        self.assertLessEqual(len(asks), 40)
+        voice = [r for r in asks if r.get('voice')]
+        self.assertEqual(len(voice), 3)
+        self.assertTrue(all(r['id'].startswith('voice-') and r['expect']['audio'] for r in voice))
         self.assertEqual(asks[0], {'id': 'navigate-afterschool',
             'ask': 'Navigate to afterschool academy', 'expect': {
                 'card_kind': 'built_card', 'parts': ['place'], 'device_action': 'route'}})
@@ -72,6 +75,26 @@ class LiveTests(unittest.TestCase):
         result, reason = live.score(payload, {'parts': ['dish'], 'device_action': 'call'})
         self.assertEqual(result, 'fail')
         self.assertEqual(len(reason.splitlines()), 2)
+
+    def test_audio_score_and_voice_request_flag(self):
+        good = {'reply': {}, 'voice': {'audio_type': 'audio/wav', 'audio_bytes': 12}}
+        self.assertEqual(live.score(good, {'audio': True}), ('pass', ''))
+        for voice in ({}, {'audio_error': 'Speech unavailable'},
+                      {'audio_type': 'text/plain', 'audio_bytes': 12},
+                      {'audio_type': 'audio/wav', 'audio_bytes': 0}):
+            result, reason = live.score(dict(good, voice=voice), {'audio': True})
+            self.assertEqual(result, 'fail')
+            self.assertIn('audio', reason)
+            if voice.get('audio_error'):
+                self.assertIn(voice['audio_error'], reason)
+        asks = [{'id': 'typed', 'ask': 'Hi', 'expect': {}},
+                {'id': 'voice-test', 'ask': 'Hi', 'voice': True, 'expect': {'audio': True}}]
+        live.validate_asks(asks)
+        with patch.object(live, 'request_json', return_value=good) as request, \
+                contextlib.redirect_stdout(io.StringIO()):
+            live.run_checks('http://example.invalid/', {'token': 'fake', 'member_id': 'test'},
+                            asks, self.root, no_shots=True)
+        self.assertEqual([c.args[2] for c in request.call_args_list], [{'ask': 'Hi'}, {'ask': 'Hi', 'voice': True}])
 
     def test_restaurant_board_accepts_either_skipped_tool(self):
         expect = next(r['expect'] for r in live.load_asks() if r['id'] == 'restaurant-board')

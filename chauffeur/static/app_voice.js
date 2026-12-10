@@ -5,12 +5,22 @@
     const el = id => document.getElementById('phone-voice-' + id);
     const voice = {
         generation: 0, turn: null, stream: null, recorder: null, recognition: null,
-        audio: null, audioUrl: null, timer: null, watcher: null, controller: null,
+        audio: null, player: null, playbackSource: null, cancelPlayback: null,
+        playbackTimer: null, audioUrl: null, timer: null, watcher: null, controller: null,
         state: 'idle', token: '', response: null, submitRecording: false, continuing: false,
         timings: [], started: 0, ended: 0, anchor: '', host: null,
         PAUSE_MS: 1200, NO_SPEECH_MS: 8000, SPEECH_RMS: 0.02,
         audioContext: null, analyser: null, source: null, silenceTimer: null,
         unlockAudio() {
+            // Prime the same media element in the tap. Follow-ups have no tap.
+            if (!this.player) {
+                try {
+                    this.player = new Audio();
+                    this.player.playsInline = true;
+                    this.player.src = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQIAAACAgA==';
+                    this.player.play()?.catch(() => {});
+                } catch (_) { /* The unlocked context is the fallback. */ }
+            }
             const AudioContext = window.AudioContext || window.webkitAudioContext;
             if (!AudioContext) return;
             try {
@@ -20,6 +30,7 @@
             } catch (_) { /* Done and the recording cap work without Web Audio. */ }
         },
         releaseAudioContext() {
+            this.releasePlayer();
             const context = this.audioContext; this.audioContext = null;
             try { context?.close()?.catch(() => {}); } catch (_) {}
         },
@@ -40,7 +51,7 @@
             el('panel')?.classList.remove('hidden');
             if (el('status')) el('status').textContent = label;
             el('done')?.classList.toggle('hidden', state !== 'listening');
-            el('stop')?.classList.toggle('hidden', !['listening', 'thinking', 'speaking', 'starting'].includes(state));
+            el('stop')?.classList.toggle('hidden', !['listening', 'thinking', 'speaking', 'starting', 'error'].includes(state));
             el('play')?.classList.add('hidden');
             el('reply')?.classList.add('hidden');
             if (el('mic')) {
@@ -74,6 +85,12 @@
             if (!res.ok) throw new Error(data.detail || 'Voice could not finish. Try again or use text.');
             return data;
         },
+        setAudioSession(type) {
+            try {
+                const session = navigator.audioSession;
+                if (session && session.type !== type) session.type = type;
+            } catch (_) {}
+        },
         releaseCapture() {
             clearTimeout(this.timer); this.timer = null;
             clearInterval(this.silenceTimer); this.silenceTimer = null;
@@ -85,15 +102,32 @@
             if (recognition) { try { recognition.abort(); } catch (_) {} }
             const stream = this.stream; this.stream = null;
             if (stream) stream.getTracks().forEach(t => t.stop());
+            if (stream || r || recognition) this.setAudioSession('playback');
         },
         releaseAudio() {
+            const cancel = this.cancelPlayback; this.cancelPlayback = null;
+            if (cancel) cancel();
+            clearTimeout(this.playbackTimer); this.playbackTimer = null;
             if (this.audio) {
-                this.audio.pause(); this.audio.onended = null;
-                this.audio.onplaying = null; this.audio.onerror = null; this.audio.src = '';
+                this.audio.onended = null; this.audio.onplaying = null; this.audio.onerror = null; this.audio.onpause = null;
+                try { this.audio.pause(); } catch (_) {}
             }
             this.audio = null;
+            if (this.playbackSource) {
+                this.playbackSource.onended = null;
+                try { this.playbackSource.stop(); this.playbackSource.disconnect(); } catch (_) {}
+                this.playbackSource = null;
+            }
             if (this.audioUrl) URL.revokeObjectURL(this.audioUrl);
             this.audioUrl = null;
+        },
+        releasePlayer() {
+            this.releaseAudio();
+            if (this.player) {
+                try { this.player.pause(); this.player.src = ''; } catch (_) {}
+            }
+            this.player = null;
+            this.setAudioSession('auto');
         },
         cancelServer(turn, token) {
             if (!turn) return;
@@ -138,7 +172,7 @@
                 opts.host?.status('', 'idle', {continuing});
                 showGlobalAlert('Open the secure Chauffeur app outside Home Assistant ingress for voice.'); return;
             }
-            if (!continuing && (!this.audioContext || this.audioContext.state === 'closed')) this.unlockAudio();
+            if (!continuing) this.unlockAudio();
             this.host = opts.host || null;
             this.continuing = continuing;
             this.token = memberToken();
@@ -186,6 +220,7 @@
         async capture(generation) {
             if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !MediaRecorder.isTypeSupported)
                 throw new Error('Voice recording is unavailable on this browser. You can still type.');
+            this.setAudioSession('play-and-record');
             const stream = await navigator.mediaDevices.getUserMedia({audio: true});
             if (!this.valid(generation)) { stream.getTracks().forEach(t => t.stop()); return; }
             this.stream = stream;
@@ -361,57 +396,112 @@
             this.status('Reply ready. Preparing speech…', 'thinking');
             await this.play(timing);
         },
+        speechResult(outcome, path, error, firstAudioMs, fallbackError = null) {
+            if (!this.turn) return;
+            fetch(this.url(this.turn.request_id + '/speech-result'), {method: 'POST', keepalive: true,
+                headers: {'Content-Type': 'application/json', 'X-Member-Token': this.token},
+                body: JSON.stringify({outcome, path, error, fallback_error: fallbackError,
+                    first_audio_ms: firstAudioMs})}).catch(() => {});
+        },
         async play(timing) {
             if (!this.turn || !this.response) return;
+            // Play reply can be tapped after a terminal failure ended the session.
+            // Re-prime synchronously in that gesture, before fetching the audio.
+            if (!this.player) this.unlockAudio();
             const generation = this.generation;
             this.releaseAudio();
+            let firstAudioMs = null, path = null, fallbackError = null;
+            const playing = () => {
+                if (!this.valid(generation)) return;
+                if (firstAudioMs === null) {
+                    firstAudioMs = Math.max(0, Math.round(performance.now() - this.ended));
+                    if (timing) {
+                        timing.first_audio_ms = firstAudioMs;
+                        this.timings.push(timing); this.timings = this.timings.slice(-20);
+                    }
+                }
+                this.status('Speaking…', 'speaking');
+            };
             try {
                 this.controller = new AbortController();
                 const res = await fetch(this.url(this.turn.request_id + '/speech'), {method: 'POST',
                     headers: {'X-Member-Token': this.token}, signal: this.controller.signal});
-                if (!res.ok) throw new Error('Speech unavailable. Your answer is on screen.');
+                if (!res.ok) throw new DOMException('Speech unavailable', 'SpeechUnavailable');
                 const blob = await res.blob();
                 if (!this.valid(generation)) return;
+                this.setAudioSession('playback');
                 this.audioUrl = URL.createObjectURL(blob);
-                this.audio = new Audio(this.audioUrl);
-                this.audio.onplaying = () => {
+                try {
+                    if (!this.player) throw new Error('No primed player');
+                    this.audio = this.player;
+                    this.audio.src = this.audioUrl;
+                    await new Promise((resolve, reject) => {
+                        this.cancelPlayback = () => reject(new DOMException('Stopped', 'AbortError'));
+                        this.audio.onplaying = playing;
+                        this.audio.onended = resolve;
+                        this.audio.onerror = () => reject(new DOMException('Media playback failed',
+                            ({1: 'MediaErrAborted', 2: 'MediaErrNetwork', 3: 'MediaErrDecode', 4: 'MediaErrSrc'})
+                                [this.audio?.error?.code] || 'MediaErr'));
+                        this.audio.onpause = () => {
+                            if (firstAudioMs !== null && !this.audio?.ended)
+                                reject(new DOMException('Playback interrupted', 'Interrupted'));
+                        };
+                        try { Promise.resolve(this.audio.play()).catch(reject); } catch (error) { reject(error); }
+                    });
+                    path = 'element';
+                } catch (elementError) {
                     if (!this.valid(generation)) return;
-                    if (timing) {
-                        timing.first_audio_ms = Math.round(performance.now() - this.ended);
-                        this.timings.push(timing); this.timings = this.timings.slice(-20);
+                    this.releaseAudio();
+                    if (firstAudioMs !== null) throw elementError;
+                    const context = this.audioContext;
+                    if (!context || context.state === 'closed') throw elementError;
+                    try {
+                        await context.resume();
+                        const buffer = await context.decodeAudioData(await blob.arrayBuffer());
+                        if (!this.valid(generation)) return;
+                        await new Promise((resolve, reject) => {
+                            const source = context.createBufferSource();
+                            this.playbackSource = source;
+                            source.buffer = buffer; source.connect(context.destination);
+                            source.onended = resolve;
+                            this.cancelPlayback = () => reject(new DOMException('Stopped', 'AbortError'));
+                            source.start(); playing();
+                        });
+                        path = 'context';
+                    } catch (error) {
+                        fallbackError = error;
+                        throw elementError;
                     }
-                    this.status('Speaking…', 'speaking');
-                };
-                this.audio.onended = () => {
-                    if (!this.valid(generation)) return;
-                    this.releaseAudio();
-                    if (this.continueConversation(generation)) return;
-                    this.status('Tap the microphone for another request.');
-                    if (this.host) { this.host = null; return; }
-                    if (this.response?.continue_conversation) el('reply')?.classList.remove('hidden');
-                };
-                this.audio.onerror = () => {
-                    if (!this.valid(generation)) return;
-                    this.releaseAudio();
-                    if (this.continueConversation(generation)) return;
-                    const hosted = !!this.host;
-                    this.fail('Audio playback failed. Your answer is on screen.');
-                    if (hosted) return;
-                    el('play')?.classList.remove('hidden');
-                    if (this.response?.continue_conversation) el('reply')?.classList.remove('hidden');
-                };
-                await this.audio.play();
-            } catch (_) {
-                if (this.valid(generation)) {
-                    this.releaseAudio();
-                    if (this.continueConversation(generation)) return;
-                    const hosted = !!this.host;
-                    this.fail(hosted ? 'Your answer is on screen. Speech is unavailable.'
-                        : 'Your answer is on screen. Tap Play reply to hear it.');
-                    if (hosted) return;
-                    el('play')?.classList.remove('hidden');
-                    if (this.response?.continue_conversation) el('reply')?.classList.remove('hidden');
                 }
+                if (!this.valid(generation)) return;
+                this.releaseAudio();
+                this.speechResult('played', path, null, firstAudioMs);
+                if (this.continueConversation(generation)) return;
+                this.status('Tap the microphone for another request.');
+                if (this.host) { this.host = null; return; }
+                if (this.response?.continue_conversation) el('reply')?.classList.remove('hidden');
+            } catch (error) {
+                if (!this.valid(generation)) return;
+                this.releaseAudio();
+                // Error names only: never send a reply or an exception message.
+                const name = /^[A-Za-z]{1,40}$/.test(error?.name) ? error.name : 'Error';
+                const fallbackName = fallbackError === null ? null
+                    : (/^[A-Za-z]{1,40}$/.test(fallbackError?.name) ? fallbackError.name : 'Error');
+                const label = `Speech didn't play (${name}).`;
+                this.status(label, 'error');
+                this.speechResult('failed', null, name, firstAudioMs, fallbackName);
+                await new Promise(resolve => {
+                    this.cancelPlayback = resolve;
+                    this.playbackTimer = setTimeout(resolve, 2500);
+                });
+                if (!this.valid(generation)) return;
+                this.cancelPlayback = null; this.playbackTimer = null;
+                if (this.continueConversation(generation)) return;
+                const hosted = !!this.host;
+                this.fail(label);
+                if (hosted) return;
+                el('play')?.classList.remove('hidden');
+                if (this.response?.continue_conversation) el('reply')?.classList.remove('hidden');
             }
         },
         continueConversation(generation) {

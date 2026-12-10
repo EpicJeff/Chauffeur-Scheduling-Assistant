@@ -489,7 +489,9 @@ const RUN = {
   },
   async voice_screen_context_reaches_start_request() {
     const { w, ctx, vmc } = fresh();
-    // Run the real voice client and its start-request serialization; only mic capture is stubbed.
+    // Run the real voice client; jsdom has no media playback or mic capture.
+    w.HTMLMediaElement.prototype.play = () => Promise.resolve();
+    w.HTMLMediaElement.prototype.pause = () => {};
     w.memberToken = () => 'test-token';
     Object.defineProperty(w, 'isSecureContext', { value: true });
     Object.defineProperty(w.document, 'hidden', { value: false });
