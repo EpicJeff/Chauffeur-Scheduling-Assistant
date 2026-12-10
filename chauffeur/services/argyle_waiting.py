@@ -3,6 +3,13 @@ import time
 
 from services import boards, storage
 
+LAST_WAITING_AT = 0.0
+
+
+def signal_waiting():
+    global LAST_WAITING_AT
+    LAST_WAITING_AT = time.time()
+
 
 def home_open(viewer, *, now=None):
     if not viewer or viewer.get('system') or viewer.get('role') not in ('parent', 'adult'):

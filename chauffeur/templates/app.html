@@ -11586,6 +11586,9 @@
             if (evtSource) { try { evtSource.close(); } catch (e) { } }
             evtSource = new EventSource(window.chfAuthUrl("/api/stream"));
             evtSource.onmessage = function (event) {
+                if (event.data === "waiting") {
+                    window.PwaHome?.recheckWaiting?.({ force: true });
+                }
                 if (event.data === "update") {
                     if (selectedDriverId) {
                         fetchSchedule(false, true);
@@ -11648,15 +11651,21 @@
             // otherwise. This is that something.
             refreshTodaySurfaces(true);
             pwaRefreshPlan();
+            window.PwaHome?.recheckWaiting?.();
             if (selectedDriverId) {
                 fetchSchedule(false, true);
                 fetchNotifications();
-                if (!evtSource || evtSource.readyState === EventSource.CLOSED) connectStream();
             }
+            if (!evtSource || evtSource.readyState === EventSource.CLOSED) connectStream();
         });
         // bfcache restores (iOS back/forward, some PWA relaunches) resurrect
         // the old DOM wholesale without firing visibilitychange.
-        window.addEventListener('pageshow', (e) => { if (e.persisted) reanchorIfDayChanged(); });
+        window.addEventListener('pageshow', (e) => {
+            if (e.persisted) {
+                reanchorIfDayChanged();
+                window.PwaHome?.recheckWaiting?.({ force: true });
+            }
+        });
     </script>
 
     <!-- Event Details Modal -->

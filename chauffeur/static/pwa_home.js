@@ -71,6 +71,10 @@
     let recent = [];
     let keptCards = [];
     let readyBoards = [];
+    let pendingGreetingRedraw = false;
+    let waitingRecheck = null;
+    let waitingRecheckAgain = false;
+    let lastWaitingRecheck = -Infinity;
     let confirmOpen = false;
     let popBound = false;
     let inputFocused = false;
@@ -786,6 +790,9 @@
             pendingSheetBack++;
             try { history.back(); } catch (_) { pendingSheetBack = Math.max(0, pendingSheetBack - 1); }
         }
+        // Closing a sheet can be part of starting an ask or another card.
+        // Let that action set its mode before deciding the home is at rest.
+        queueMicrotask(flushGreetingRedraw);
     }
 
     function syncOfferSuggestionLayout() {
@@ -1206,13 +1213,58 @@
             if (!live(gen) || owner !== currentId()) return keptCards;
             keptCards = Array.isArray(data && data.cards) ? data.cards : [];
             if (homeOpen) {
-                readyBoards = Array.isArray(data?.ready_boards) ? data.ready_boards : [];
-                if (readyBoards.length && mode === 'greeting') renderGreeting();
+                const incoming = Array.isArray(data?.ready_boards) ? data.ready_boards : [];
+                // The server announces each finish once. Keep unseen finishes,
+                // with this (newest-first) batch ahead of earlier batches.
+                const seen = new Set();
+                readyBoards = [...incoming, ...readyBoards].filter(board => {
+                    if (seen.has(board.board_id)) return false;
+                    seen.add(board.board_id);
+                    return true;
+                });
+                if (incoming.length) onBriefUpdated();
             }
             renderChips();
             renderRecentStrips();
         } catch (_) { /* offline keeps existing list */ }
         return keptCards;
+    }
+
+    function recheckWaiting({ force = false } = {}) {
+        if (!opened || !isAdultAllowed()) return Promise.resolve();
+        if (waitingRecheck) {
+            if (force) waitingRecheckAgain = true;
+            return waitingRecheck;
+        }
+        if (!force && Date.now() - lastWaitingRecheck < 10000) return Promise.resolve();
+        const gen = epoch;
+        waitingRecheck = (async () => {
+            do {
+                waitingRecheckAgain = false;
+                lastWaitingRecheck = Date.now();
+                await Promise.allSettled([
+                    loadKeptCards(true),
+                    Promise.resolve().then(() => {
+                        if (typeof pwaRefreshMissionNeeds === 'function') return pwaRefreshMissionNeeds();
+                    }),
+                ]);
+            } while (waitingRecheckAgain && live(gen) && isAdultAllowed());
+        })().finally(() => { waitingRecheck = null; });
+        return waitingRecheck;
+    }
+
+    function atRest() {
+        return opened && mode === 'greeting' && !sheetState && !inputFocused
+            && !(mode === 'listening' || inlineListening || voiceLive || talkPending);
+    }
+
+    function flushGreetingRedraw() {
+        if (!pendingGreetingRedraw || !atRest()) return false;
+        pendingGreetingRedraw = false;
+        greetingBare = false;
+        greetingIdx = 0;
+        renderGreeting();
+        return true;
     }
 
     function redrawActiveBuiltCard() {
@@ -1984,7 +2036,7 @@
             greetingBare = true;
         }
         setMode('greeting');
-        renderGreeting();
+        if (!flushGreetingRedraw()) renderGreeting();
         syncAboutLine();
         renderRecentStrips();
     }
@@ -2056,7 +2108,7 @@
                 setMode('answer');
             } else {
                 setMode('greeting');
-                renderGreeting();
+                if (!flushGreetingRedraw()) renderGreeting();
             }
             syncOrbs('idle');
         } else if (name === 'idle') {
@@ -2065,6 +2117,7 @@
             syncInlineListen();
             syncOrbs('idle');
         }
+        flushGreetingRedraw();
     }
 
     async function ensureDm(owner = currentId()) {
@@ -2642,6 +2695,7 @@
                 if (document.activeElement !== inputEl && !trayInteracting) {
                     inputFocused = false;
                     syncTray();
+                    flushGreetingRedraw();
                 }
             }, 15);
         });
@@ -2662,6 +2716,7 @@
                 if (document.activeElement !== inputEl && mode !== 'listening') {
                     inputFocused = false;
                     syncTray();
+                    flushGreetingRedraw();
                 }
             }, 180);
         };
@@ -2677,6 +2732,7 @@
             if (trayInteracting) return;
             inputFocused = false;
             syncTray();
+            flushGreetingRedraw();
         });
         window.addEventListener('mouseup', releaseTrayPointer);
         window.addEventListener('touchend', releaseTrayPointer, { passive: true });
@@ -2942,6 +2998,8 @@
         greetingIdx = 0;
         dismissedGreetingKeys.clear();
         readyBoards = [];
+        pendingGreetingRedraw = false;
+        lastWaitingRecheck = -Infinity;
         greetingBare = false;
         preListenMode = 'greeting';
         activeCard = null;
@@ -3106,8 +3164,9 @@
     }
 
     function onBriefUpdated() {
-        if (!opened || mode !== 'greeting') return;
-        renderGreeting();
+        if (!opened) return;
+        if (atRest()) renderGreeting();
+        else pendingGreetingRedraw = true;
     }
 
     window.PwaHome = {
@@ -3123,6 +3182,7 @@
         showBuiltCard,
         openKeptCard,
         loadKeptCards,
+        recheckWaiting,
         keptCards: () => keptCards.slice(),
         dismissCard: dismissCurrentCard,
         syncHeader,

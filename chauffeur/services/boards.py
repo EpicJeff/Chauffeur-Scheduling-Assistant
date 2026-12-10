@@ -865,6 +865,9 @@ def create(fields, *, search_finished=False):
     if search_finished:
         board['search_finished_at'] = now
     with storage.db_lock: storage.boards_table.insert(board)
+    if search_finished:
+        from services import argyle_waiting
+        argyle_waiting.signal_waiting()
     return board
 
 def append_round(board_id, fields, mission):
@@ -906,6 +909,8 @@ def append_round(board_id, fields, mission):
             row['search_finished_at'] = time.time()
         try:
             result = update(board_id, board['version'], change)
+            from services import argyle_waiting
+            argyle_waiting.signal_waiting()
             refresh_cards(result)
             return result
         except Stale:
