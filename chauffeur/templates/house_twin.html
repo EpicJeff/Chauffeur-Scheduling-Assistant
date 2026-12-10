@@ -206,9 +206,17 @@
     .twin-thermostat-current { font-size:13px; }
     .twin-thermostat-steps { position:absolute; left:0; top:216px; width:100%; display:flex; justify-content:center; gap:8px; }
     .twin-camera-still { display:block; box-sizing:border-box; width:100%; aspect-ratio:4 / 3; object-fit:contain; border-radius:8px; background:var(--twinSelectedText); }
+    .twin-camera-media { width:100%; }
+    .twin-camera-badge { display:inline-block; padding:4px 8px; border-radius:8px; background:var(--twinGlassStrong); color:var(--twinText); font-size:12px; font-weight:700; }
+    .twin-camera-expand { min-height:44px; margin-left:8px; }
+    .twin-camera-full { position:fixed; inset:0; z-index:10000; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,.96); color:white; }
+    .twin-camera-full-media { width:calc(100% - 48px); height:calc(100% - 112px); }
+    .twin-camera-full .twin-camera-still { width:100%; height:100%; aspect-ratio:auto; object-fit:contain; background:black; }
+    .twin-camera-full > p { position:absolute; bottom:16px; margin:0; padding:12px; text-align:center; }
+    .twin-camera-full .twin-camera-close { position:absolute; top:max(12px, env(safe-area-inset-top)); right:max(12px, env(safe-area-inset-right)); min-width:64px; min-height:44px; border:1px solid #777; border-radius:8px; background:#222; color:white; font:inherit; cursor:pointer; }
     /* No frame: the reason sits over the empty frame (controls/camera.js), never a broken image. */
     .twin-device-actions[data-missing] { position:relative; }
-    .twin-device-actions[data-missing] > .twin-camera-still { visibility:hidden; }
+    .twin-device-actions[data-missing] > .twin-camera-media { visibility:hidden; }
     .twin-device-actions[data-missing] > p[role="status"] { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; box-sizing:border-box; margin:0; padding:24px; border-radius:8px; background:var(--twinSelectedText); text-align:center; font-size:15px; font-weight:600; }
     .twin-device-ring > .twin-device-actions[data-missing] > p[role="status"] { inset:12px; }
     .twin-light-swatches, .twin-light-effects { display:flex; flex-wrap:wrap; gap:8px; width:100%; justify-content:center; }
