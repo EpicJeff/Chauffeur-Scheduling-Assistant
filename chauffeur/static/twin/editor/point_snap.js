@@ -97,7 +97,7 @@ export function pointAnchor(plan, hit, point, {preserveFrame = false} = {}) {
         if(wall){origin=hostPoint(b,{...p,head:p.head ?? (p.sill || 0)+(p.height || 0)});yaw=Math.atan2(wall.to[1]-wall.from[1],wall.to[0]-wall.from[0]);}
         else {
           const section=b.roof?.sections?.find(s=>s.id===p.section);if(!section?.rect)return null;
-          const axis=section.ridge==='y'?1:0;origin=[p.x,p.y,section.plate+(p.sill || 0)];
+          const axis=section.ridge==='y'?1:0;origin=[p.x ?? 0,p.y ?? 0,section.plate+(p.sill || 0)];
           origin[axis]=section.rect[axis+(p.gable==='rear'?2:0)];yaw=axis===0?Math.PI/2:0;
         }
       }catch{return null;}

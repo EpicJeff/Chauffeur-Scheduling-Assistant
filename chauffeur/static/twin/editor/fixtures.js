@@ -458,6 +458,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       if (gap) for (let i=0;i<3;i++) at[i] += normal[i]/12;
       const section = b?.roof?.sections?.find(s=>s.id===hit.piece?.section);
       const level = hit.level || hit.piece?.level || b?.walls?.find(w=>w.id===hit.piece?.wall)?.level
+        || section?.level || (section && b.roofs?.find(r=>r.id===(section.roof || section.id))?.level)
         || (section && [...(b.levels || [])].filter(l=>l.elevation + .5 < section.plate).sort((a,b)=>b.elevation-a.elevation)[0]?.id);
       const model = hit.kind === 'model-part' ? {kind:hit.pieceKind,id:hit.pieceId,...(b ? {building:b.id} : {})} : null;
       return {at,normal,ground:false,model,...(b ? {building:b.id,level,floor:(b.levels?.find(l=>l.id===level)?.elevation || 0)+(b.base || 0)+buildingGround(getPlan(),b)} : {}),
