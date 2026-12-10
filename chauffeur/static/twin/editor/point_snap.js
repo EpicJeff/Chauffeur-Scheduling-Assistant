@@ -59,7 +59,7 @@ function bounds(geometry) {
 }
 
 // Frames use east/north/up feet, independent of render batching and instances.
-export function pointAnchor(plan, hit, point) {
+export function pointAnchor(plan, hit, point, {preserveFrame = false} = {}) {
   const kind = hit?.kind, id = hit?.id || hit?.pieceId, building = hit?.building || hit?.buildingId;
   if (typeof id !== 'string' || !id) return null;
   let frame = new THREE.Matrix4(), host = {kind,id};
@@ -70,6 +70,10 @@ export function pointAnchor(plan, hit, point) {
       || (kind === 'porch' && (b.porch?.id || 'porch') === id ? b.porch : null);
     if (!p || !lists[kind] && kind !== 'building') return null;
     if (building) host.building = building;
+    // New piece frames are explicit. Re-expressing a saved anchor must retain
+    // its historical frame (opening = building; free at-only item z = zero).
+    if (hit.frame === 'piece' || !preserveFrame && (kind === 'opening' ||
+        ['item','fixture'].includes(kind) && !p.host && !p.rect)) host.frame = 'piece';
     frame.makeRotationZ((b.rotation || 0)*Math.PI/180); frame.setPosition(...(b.position || [0,0]),buildingBase(plan,b));
     if (['item','fixture'].includes(kind)) {
       let origin;
@@ -78,18 +82,19 @@ export function pointAnchor(plan, hit, point) {
           const l = b.levels?.find(l => l.id === p.level), r = p.host && !p.host.floor ? null
             : b.rooms?.find(r => r.id === p.host?.floor) || roomAt(b,p.level,[(p.rect[0]+p.rect[2])/2,(p.rect[1]+p.rect[3])/2]);
           origin = [(p.rect[0]+p.rect[2])/2,(p.rect[1]+p.rect[3])/2,roomFloor(l,r)+(p.z0 || 0)];
-        } else origin = p.host ? hostPoint(b,p.host,p.offset || 0) : freeObjectPoint(b,p);
+        } else if (p.host) origin = hostPoint(b,p.host,p.offset || 0);
+        else origin = host.frame === 'piece' ? freeObjectPoint(b,p) : [p.at[0],p.at[1],p.at[2] || 0];
       } catch { return null; }
       origin[2] += p.elevation || 0;
       const axes = new THREE.Matrix4().set(1,0,0,0, 0,0,1,0, 0,-1,0,0, 0,0,0,1);
       const rotation = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler((p.pitch || 0)*Math.PI/180,(p.rotation || 0)*Math.PI/180,(p.roll || 0)*Math.PI/180,'YXZ'));
       const local = axes.clone().invert().multiply(rotation).multiply(axes); local.setPosition(...origin); frame.multiply(local);
     }
-    if(kind==='opening') {
+    if(kind==='opening' && host.frame === 'piece') {
       const wall=b.walls?.find(w=>w.id===p.wall);
       let origin,yaw;
       try {
-        if(wall){origin=hostPoint(b,p);yaw=Math.atan2(wall.to[1]-wall.from[1],wall.to[0]-wall.from[0]);}
+        if(wall){origin=hostPoint(b,{...p,head:p.head ?? (p.sill || 0)+(p.height || 0)});yaw=Math.atan2(wall.to[1]-wall.from[1],wall.to[0]-wall.from[0]);}
         else {
           const section=b.roof?.sections?.find(s=>s.id===p.section);if(!section?.rect)return null;
           const axis=section.ridge==='y'?1:0;origin=[p.x,p.y,section.plate+(p.sill || 0)];

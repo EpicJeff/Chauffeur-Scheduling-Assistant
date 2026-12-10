@@ -8,9 +8,8 @@ import traceback
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRATCH = ROOT / '.tmp-effects'
+SCRATCH = Path(tempfile.mkdtemp(prefix='chauffeur_fixture_tests_'))
 SCRATCH.mkdir(exist_ok=True)
-tempfile.tempdir = str(SCRATCH)
 DATA = SCRATCH / ('effects-tests-' + str(uuid4()))
 DATA.mkdir()
 os.environ['CHAUFFEUR_DATA_DIR'] = str(DATA)

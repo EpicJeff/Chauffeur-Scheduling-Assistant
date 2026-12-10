@@ -12,10 +12,9 @@ import { createThumbnailRenderer } from '../model_thumbnails.js';
 import { createSlotRow, slotDragTarget, sendSlotDrag } from '../editor/slot_row.js';
 import { createPreview } from './preview.js';
 import { pickPieces } from './piece_grid.js';
-import { DIRECTIONS, newAnchorId, withAnchor } from './anchors.js';
+import { DIRECTIONS, newAnchorId, withAnchor, movedAnchor } from './anchors.js';
 import { mountAnchorsSection, snapMountNormal } from './anchors_section.js';
 import { mountAnchorGizmo } from './anchor_gizmo.js';
-import { movedAnchor } from './anchors.js';
 import { node, button } from './properties.js';
 
 const KINDS = [
@@ -362,10 +361,10 @@ export function mountModels(root, {
     lighting, progressOut,
   );
   const preview = createPreviewFn(canvas, { onPartDrop: (partKey, materialId) => applyPartMaterial(partKey, materialId) });
-  let anchorDraft=null;
+  let anchorDraft=null, modelsActive=true;
   const anchorRecord=()=>anchorDraft&&current?.id===anchorDraft.modelId
     ? {...current,anchors:movedAnchor(current.anchors,anchorDraft.id,anchorDraft.change)} : current;
-  const anchorGizmo=preview.gizmoView ? mountAnchorGizmo({view:preview.gizmoView,layer:centre,signal,report,
+  const anchorGizmo=preview.gizmoView ? mountAnchorGizmo({view:preview.gizmoView,layer:centre,signal,report,isActive:()=>modelsActive,
     getAnchor:()=>!placingAnchorKind&&loadedCurrentObject()&&current?.anchors?.find(a=>a.id===selectedAnchorId),
     getFrame:()=>currentDisplayedFrame(),
     onPreview:(id,change)=>{anchorDraft={modelId:current?.id,id,change};anchorsSection?.sync();syncAnchorMarkers();},
@@ -1811,7 +1810,7 @@ export function mountModels(root, {
       // Dispose the retired cache right away when idle; otherwise its last active user drains it on release.
       if (oldCache.users <= 0) drainCache(oldCache);
     },
-    setActive(on) { preview.setActive(on); },
+    setActive(on) { modelsActive=!!on; preview.setActive(on); },
     stop() {
       if (stopped) return;
       stopped = true;

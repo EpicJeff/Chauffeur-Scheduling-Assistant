@@ -140,6 +140,7 @@ SURFACE_LABELS['argyle-phone-action'] = 'Directions from Argyle'
 SURFACE_LABELS['argyle-home-mission-ask'] = 'Plan approval waiting in Argyle home'
 SURFACE_LABELS['argyle-home-board-ready'] = 'Finished board greeting in Argyle home'
 SURFACE_LABELS.update({name: name.removeprefix('argyle-rich-') + ' rich card' for name in RICH_PART_SHOTS})
+SURFACE_LABELS['library-anchor-rotation'] = 'Library anchor rotation'
 SURFACE_LABELS['twin-line-corner'] = 'L-shaped patio strip light at night'
 SURFACE_LABELS['twin-line-corner-close'] = 'patio strip light corner close-up'
 SURFACE_LABELS.update({f'twin-shade-match-{frame}-{hour}': f'{label} at {hour}:00'

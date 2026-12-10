@@ -7,7 +7,7 @@ import { anchorRotation, normalizeRotation, orientedAnchor, copyPoint, modelPoin
 import { fixTurnRadians } from '../model_parts.js';
 
 const FT=.3048;
-export function mountAnchorGizmo({view,layer,getAnchor,getFrame,onPreview,onCommit,report=()=>{},signal}) {
+export function mountAnchorGizmo({view,layer,getAnchor,getFrame,isActive=()=>true,onPreview,onCommit,report=()=>{},signal}) {
   let plan=null,tool='move',identity=null,busy=false,enabled=true;
   const point = p => new THREE.Vector3(p.at[0]*FT,(p.elevation || 0)*FT,-p.at[1]*FT);
   function changes(p,frame) {
@@ -50,7 +50,7 @@ export function mountAnchorGizmo({view,layer,getAnchor,getFrame,onPreview,onComm
   canvas.addEventListener('pointercancel',event=>{finish(event,true);},{signal,capture:true});
   document.addEventListener('keydown',event=>{
     if(event.target?.closest?.('input,textarea,select,[contenteditable="true"]')||event.ctrlKey||event.metaKey||event.altKey)return;
-    if(!enabled||!getAnchor())return;
+    if(!isActive()||!enabled||!getAnchor())return;
     const key=event.key.toLowerCase();
     if(key==='w'||key==='e'){tool=key==='w'?'move':'rotate';sync();event.preventDefault();}
     if(event.key==='Escape'&&gizmo.active()){release();gizmo.finish(true).finally(sync);event.preventDefault();}

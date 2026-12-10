@@ -13,9 +13,10 @@ await test('selected_anchor_gizmo_move_rotate_cancel_and_keyboard',async()=>{
  const camera=new THREE.PerspectiveCamera(50,1440/900,.01,100),scene=new THREE.Scene();
  camera.position.set(3,3,4);camera.lookAt(0,.5,0);camera.updateProjectionMatrix();camera.updateMatrixWorld(true);
  const view={scene,camera,renderer3:{domElement:canvas},controls:{enabled:true},state:{camera:'orbit'},groups:{levels:{}}};
+ let active=true;
  let anchor={id:'a',at:[.1,.3,.2],dir:[0,-1,0]},draft=null;
  const frame={id:'model',fix:{turn:90,height_m:2},size:[1,1,1]},saved=[],errors=[],abort=new AbortController();
- const api=mountAnchorGizmo({view,layer,getAnchor:()=>anchor,getFrame:()=>frame,signal:abort.signal,report:e=>errors.push(String(e)),
+ const api=mountAnchorGizmo({view,layer,isActive:()=>active,getAnchor:()=>anchor,getFrame:()=>frame,signal:abort.signal,report:e=>errors.push(String(e)),
   onPreview:(id,change)=>draft=change,onCommit:async(id,change,target)=>{saved.push({id,change,target});anchor={...anchor,...change};}});
  const event=p=>{const v=new THREE.Vector3(p[0]*.3048,p[2]*.3048,-p[1]*.3048).project(camera),r=canvas.getBoundingClientRect();return {clientX:r.left+(v.x+1)*r.width/2,clientY:r.top+(1-v.y)*r.height/2,button:0,pointerId:1};};
  api.sync();assert.ok(api.gizmo.attachedTo('a'));
@@ -30,7 +31,8 @@ await test('selected_anchor_gizmo_move_rotate_cancel_and_keyboard',async()=>{
  api.gizmo.update({...event(ring.at),clientX:event(ring.at).clientX+50},{free:true,typed:35});await api.gizmo.finish(false,35);api.sync();
  assert.ok(oldQ.angleTo(anchorQuaternion(anchor.rotation_deg))>.5);assert.equal(saved.length,2);assert.equal(saved[1].target,'model');
  const input=document.createElement('input');document.body.append(input);await fire(input,'keydown',{key:'w'});assert.equal(api.tool,'rotate');
- await fire(document,'keydown',{key:'w'});assert.equal(api.tool,'move');
+ active=false;const inactive=await fire(document,'keydown',{key:'w'});assert.equal(api.tool,'rotate');assert.equal(inactive.defaultPrevented,false);
+ active=true;await fire(document,'keydown',{key:'w'});assert.equal(api.tool,'move');
  const move=api.gizmo.handles().find(h=>h.kind==='gizmo_move_z');api.gizmo.begin(event(move.at),move);api.gizmo.update(event(move.at),{free:true,typed:2});await api.gizmo.finish(true);assert.equal(saved.length,2);
  anchor=null;api.sync();assert.equal(api.gizmo.root,null);abort.abort();assert.deepEqual(errors,[]);
 });

@@ -480,9 +480,10 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
     if (!currentModel) updateParams();
     controls.update(); renderer.render(scene, camera);
     if(scene.children.some(o=>o.name==='editor-gizmo3d')) {
-      const mask=camera.layers.mask,autoClear=renderer.autoClear;
-      try { camera.layers.set(GIZMO_LAYER);renderer.autoClear=false;renderer.clearDepth?.();renderer.render(scene,camera); }
-      finally {camera.layers.mask=mask;renderer.autoClear=autoClear;}
+      // The background would repaint over the first pass.
+      const mask=camera.layers.mask,autoClear=renderer.autoClear,background=scene.background;
+      try { camera.layers.set(GIZMO_LAYER);renderer.autoClear=false;scene.background=null;renderer.clearDepth?.();renderer.render(scene,camera); }
+      finally {camera.layers.mask=mask;renderer.autoClear=autoClear;scene.background=background;}
     }
     frame = requestAnimationFrame(draw);
   }

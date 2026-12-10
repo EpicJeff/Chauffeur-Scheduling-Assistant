@@ -24,6 +24,17 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_all_shots_have_surface_labels(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        missing = sorted(set(demo.SHOTS + demo.OPT_IN_SHOTS) - demo.SURFACE_LABELS.keys())
+        # Pre-existing omission is reported for the owner; this fix brief
+        # explicitly excludes repairing labels for unrelated shots.
+        known_missing = {'twin-shade-match'}
+        self.assertEqual(sorted(set(missing) - known_missing), [],
+                         'Shots missing surface labels: ' + ', '.join(missing))
+        self.assertIn('library-anchor-rotation', demo.SURFACE_LABELS)
+
     def test_waiting_shots_seed_and_capture_contract(self):
         code = r'''
 from tools.demo_capture import isolated_data
@@ -1927,10 +1938,12 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])
+        inventory.append('library-anchor-rotation')
         inventory.extend(demo.LINE_CORNER_STILLS)
         inventory.extend(demo.SHADE_MATCH_STILLS)
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
+        self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')
         self.assertEqual(demo.SURFACE_LABELS['twin-post-card'], 'patio post card')
         self.assertEqual(demo.SURFACE_LABELS['board'], 'presentation board')
         self.assertEqual(demo.SURFACE_LABELS['board_search_only'], 'board from search')

@@ -198,7 +198,7 @@ export function transformOperations(g, { by = [0, 0], angle = 0, factor = 1 } = 
         if (p.snap) change.snap = rigidWall(p.snap.host)
           ? { ...p.snap, edge: Object.fromEntries(Object.entries(p.snap.edge).map(([k, v]) => [k, transform(v)])) } : null;
         if (p.anchors) change.anchors = p.anchors.map((anchor, i) => anchor && rigidWall(anchor.host)
-          ? pointAnchor(geometry, anchor.host, [...transform(p.path[i]), p.path[i][2] + fixtureReference(g.plan, p, p.path[i])]) : null);
+          ? pointAnchor(geometry, anchor.host, [...transform(p.path[i]), p.path[i][2] + fixtureReference(g.plan, p, p.path[i])], {preserveFrame:true}) : null);
       }
       if (p.aim) change.aim = placed(p.aim);
       if (!r.effect && !p.path && g.tool === 'rotate') change.rotation_deg = wrap((p.rotation_deg || 0) + angle);

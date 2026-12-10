@@ -82,10 +82,11 @@ def _anchors(value, path):
         if not isinstance(entry, dict) or set(entry) != {'host', 'local'}:
             raise ValueError('An anchor needs a stable host and local coordinates.')
         host = entry['host']
-        if (not isinstance(host, dict) or set(host) - {'kind', 'id', 'building'}
+        if (not isinstance(host, dict) or set(host) - {'kind', 'id', 'building', 'frame'}
                 or host.get('kind') not in _ANCHOR_KINDS
                 or not isinstance(host.get('id'), str) or not host['id']
-                or 'building' in host and (not isinstance(host['building'], str) or not host['building'])):
+                or 'building' in host and (not isinstance(host['building'], str) or not host['building'])
+                or 'frame' in host and host['frame'] != 'piece'):
             raise ValueError('Choose a stable anchor host kind, id and optional building id.')
         result.append({'host': dict(host), 'local': _vector(entry['local'], 3, 'Anchor local point')})
     return result
@@ -845,9 +846,11 @@ def _anchor_frame(model, host):
                 elif 'host' in p:
                     point = world_point(b, p['host'], p.get('offset', 0))
                 else:
-                    at = p.get('position') or p['at']
+                    at = (p.get('position') or p['at']) if host.get('frame') == 'piece' else p['at']
                     level = next((l for l in b.get('levels', []) if l['id'] == p.get('level')), {})
-                    point = [*at[:2], at[2] if len(at) > 2 else level.get('elevation', 0)]
+                    # Unmarked anchors retain 6d3f43ad's free-item z origin.
+                    default_z = level.get('elevation', 0) if host.get('frame') == 'piece' else 0
+                    point = [*at[:2], at[2] if len(at) > 2 else default_z]
             except (ValueError, KeyError, StopIteration):
                 return None
             point[2] += p.get('elevation', 0)
@@ -855,7 +858,7 @@ def _anchor_frame(model, host):
             geometry = {k: v for k, v in geometry.items() if k not in ('host', 'at', 'position', 'rotation', 'pitch', 'roll', 'elevation', 'offset', 'z0')}
             if kind == 'fixture' and p.get('rect'):
                 geometry['rect'] = [x1-x0, y1-y0]
-        elif kind == 'opening':
+        elif kind == 'opening' and host.get('frame') == 'piece':
             from services.twin_floors import opening_reference
             wall = next((w for w in b.get('walls', []) if w['id'] == p.get('wall')), None)
             if wall:
@@ -1142,24 +1145,40 @@ def _follow_anchors(before, after, fixture, cache, references=None):
 def _mount_tangent(normal, record):
     """A stable tangent of mountTransform's shortest-arc quaternion (Three axes)."""
     mount = next((a for a in (record or {}).get('anchors', []) if a.get('kind') == 'mount'), {})
-    source = mount.get('dir', [0,-1,0])
+    source = mount.get('dir', [0, -1, 0])
     turn = math.radians((record or {}).get('fix', {}).get('turn', 0))
-    x,y,z = source
+    x, y, z = source
     source = [x*math.cos(turn)+z*math.sin(turn), y, -x*math.sin(turn)+z*math.cos(turn)]
-    length = math.hypot(*source);source = [v/length for v in source]
-    target = [-normal[0],-normal[2],normal[1]]
-    dot = lambda a,b: sum(x*y for x,y in zip(a,b))
-    cross = lambda a,b: [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
-    seed = [1,0,0] if abs(source[0]) < .9 else [0,1,0]
-    tangent = [seed[i]-source[i]*dot(seed,source) for i in range(3)]
-    length = math.hypot(*tangent);tangent = [v/length for v in tangent]
-    w = 1+dot(source,target)
-    axis = cross(source,target) if w >= 1e-8 else ([-source[1],source[0],0] if abs(source[0])>abs(source[2]) else [0,-source[2],source[1]])
-    if w < 1e-8:w=0
-    length = math.hypot(*axis,w);axis = [v/length for v in axis];w /= length
-    uv = cross(axis,tangent);uuv = cross(axis,uv)
+    length = math.hypot(*source)
+    source = [v/length for v in source]
+    target = [-normal[0], -normal[2], normal[1]]
+
+    def dot(a, b):
+        return sum(x*y for x, y in zip(a, b))
+
+    def cross(a, b):
+        return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
+
+    seed = [1, 0, 0] if abs(source[0]) < .9 else [0, 1, 0]
+    tangent = [seed[i]-source[i]*dot(seed, source) for i in range(3)]
+    length = math.hypot(*tangent)
+    tangent = [v/length for v in tangent]
+    w = 1+dot(source, target)
+    if w >= 1e-8:
+        axis = cross(source, target)
+    elif abs(source[0]) > abs(source[2]):
+        axis = [-source[1], source[0], 0]
+    else:
+        axis = [0, -source[2], source[1]]
+    if w < 1e-8:
+        w = 0
+    length = math.hypot(*axis, w)
+    axis = [v/length for v in axis]
+    w /= length
+    uv = cross(axis, tangent)
+    uuv = cross(axis, uv)
     v = [tangent[i]+2*(w*uv[i]+uuv[i]) for i in range(3)]
-    return [v[0],-v[2],v[1]]
+    return [v[0], -v[2], v[1]]
 
 
 def _follow_point_anchor(before, after, fixture, cache, explicit=None):
@@ -1180,12 +1199,14 @@ def _follow_point_anchor(before, after, fixture, cache, explicit=None):
         return
     if old[1] == new[1]:
         return
+
     def direction(v):
         for _, angles in old[1]:
             v = _anchor_rotate(v, angles, True)
         for _, angles in reversed(new[1]):
             v = _anchor_rotate(v, angles)
         return v
+
     prior = fixture['at'][:]
     prior[2] += explicit[1] if explicit else _anchor_reference(before, fixture, prior)
     point = _anchor_transform(anchor['local'], new[1])
@@ -1195,35 +1216,41 @@ def _follow_point_anchor(before, after, fixture, cache, explicit=None):
         delta = direction([aim[i]-prior[i] for i in range(3)])
         aim = [point[i]+delta[i] for i in range(3)]
         fixture['aim'] = [*aim[:2], aim[2]-_anchor_reference(after, fixture, aim)]
-    if fixture['shape'] in ('area','model'):
-        normal = fixture.get('mount_normal',[0,0,1]) if fixture['shape']=='model' else fixture.get('facing', 'down')
-        normal = normal if isinstance(normal, list) else {'down':[0,0,-1], 'up':[0,0,1], 'out':[0,-1,0]}[normal]
+    # String facing presets are resolved by the client ('out' uses hostNormal).
+    # Preserve the authored strings rather than guessing a lot vector.
+    if fixture['shape'] == 'model' or fixture['shape'] == 'area' and isinstance(fixture.get('facing'), list):
+        normal = fixture.get('mount_normal', [0, 0, 1]) if fixture['shape'] == 'model' else fixture.get('facing', 'down')
         def dot(a, b):
             return sum(x*y for x, y in zip(a, b))
+
         def cross(a, b):
             return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
+
         def axis(n):
-            for seed in ([1,0,0], [0,0,1], [0,1,0]):
-                v = [seed[i]-n[i]*dot(seed,n) for i in range(3)]
+            for seed in ([1, 0, 0], [0, 0, 1], [0, 1, 0]):
+                v = [seed[i]-n[i]*dot(seed, n) for i in range(3)]
                 length = math.hypot(*v)
                 if length > 1e-5:
                     return [x/length for x in v]
+
         record = None
         if fixture['shape'] == 'model':
             from services import twin_model_records
-            model_key = ('mount',fixture['model'])
+            model_key = ('mount', fixture['model'])
             if model_key not in cache:
-                try:cache[model_key]=twin_model_records.get(fixture['model'])
-                except KeyError:cache[model_key]=None
+                try:
+                    cache[model_key] = twin_model_records.get(fixture['model'])
+                except KeyError:
+                    cache[model_key] = None
             record = cache[model_key]
-        x = _mount_tangent(normal,record) if fixture['shape']=='model' else axis(normal)
+        x = _mount_tangent(normal, record) if fixture['shape'] == 'model' else axis(normal)
         radians = math.radians(fixture.get('rotation_deg', 0))
         tangent = cross(normal, x)
         x = direction([x[i]*math.cos(radians)+tangent[i]*math.sin(radians) for i in range(3)])
         normal = direction(normal)
-        base = _mount_tangent(normal,record) if fixture['shape']=='model' else axis(normal)
-        fixture['mount_normal' if fixture['shape']=='model' else 'facing'] = normal
-        fixture['rotation_deg'] = math.degrees(math.atan2(dot(normal,cross(base,x)),dot(base,x))) % 360
+        base = _mount_tangent(normal, record) if fixture['shape'] == 'model' else axis(normal)
+        fixture['mount_normal' if fixture['shape'] == 'model' else 'facing'] = normal
+        fixture['rotation_deg'] = math.degrees(math.atan2(dot(normal, cross(base, x)), dot(base, x))) % 360
     fixture['at'] = [*point[:2], point[2]-_anchor_reference(after, fixture, point)]
 
 
