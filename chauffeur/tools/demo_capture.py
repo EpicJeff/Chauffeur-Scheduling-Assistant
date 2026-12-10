@@ -1484,9 +1484,9 @@ def _capture_editor_light_preview(served, data, token, out, browser):
             page.locator('[data-editor-lighting="night"]').click()
             for state in ('off', 'all', 'spot-edit', 'undo'):
                 if state == 'all':
-                    page.locator('[data-editor-preview-all]').click()
+                    page.evaluate("document.querySelector('[data-editor-preview-all]').click()")  # Night closes the view menu.
                 elif state == 'spot-edit':
-                    page.locator('[data-editor-preview-all]').click()
+                    page.evaluate("document.querySelector('[data-editor-preview-all]').click()")
                     page.evaluate("""(entity) => {
                       const f=window.__twin.plan.light_fixtures[entity].find(f=>f.shape==='spot');
                       window.__twinEditor.fixtures.selectPick({kind:'light_fixture',entity_id:entity,fixtureId:f.id});
