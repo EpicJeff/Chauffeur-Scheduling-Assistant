@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1092 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1093 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1093 (2026-12-09, offline tests only; not yet checked against the live app): Drive asks keep the Plan card. After the live check of 2.499.1091: a one-day drives ask such as "show my drives Friday" brings the drives (Plan) card even when the model read the calendar or the person's days instead of the drive digest.**
+
+Design `docs/design/argyle-answers-with-cards.md`; piece 8, after the live check of 2.499.1091. Nothing a person could do before was removed.
+
+- **Card follows the ask.** The router hands `attached_cards.from_results` the person's own words (`ask`, taken before any conversation history is folded in). When those words are a drive ask (whole words drive, drives, driving, driver, drivers, or "leave by", "when do I leave", "prep kit"; not when they also say "drive to", "drive me", "navigate" or "directions"), a single-day `get_calendar_events` or `get_days` read attaches `plan_day` for that date instead of the day card or the single-event card. Multi-day ranges keep the day card, and with no ask nothing changes.
+- **Same gates as drives reads.** The swap uses the `get_drive_digest` card gates: helpers and guests get no card, and a read for another member (`member_name` or `driver_id` that is not the asker) gets no card, so a drive ask about someone else's single event no longer brings that event's card.
+- **Routing text.** The `get_calendar_events` description now keeps driver filtering to multi-day ranges and sends single-day drives asks ("my drives Friday") to `get_drive_digest`, with `member_name` for "my"; the parent/adult card prompt gives the same example. This is model guidance; the card rule above holds whichever read the model picks.
+- **Tests:** `test_attached_card.py`, `test_pwa_cards_mount.py`, `test_argyle_check.py`, `test_phone_actions.py`.
 
 **v2.499.1092 (2026-12-09, offline tests and demo captures only, NOT device-verified; lights placed on models need a rebake): Lights on models. Every light fixture shape (point, spot, area, line), lamp and effect fixture can be placed by clicking any surface of a placed model, stays anchored to that model, and follows it when the model moves or turns. Library model anchors take a free rotation with six quick facings and move/rotate gizmos instead of four fixed directions.**
 
