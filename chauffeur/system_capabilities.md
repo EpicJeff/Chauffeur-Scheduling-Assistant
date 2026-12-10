@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1089 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1090 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1090 (2026-12-09, offline tests only; not yet checked against the live app): Cold card loads. After the live check of 2.499.1088: family day and drives cards on a freshly opened Argyle home wait for the first schedule load and then draw, instead of falling back to "Open in the app"; "my day" answers keep own-calendar appointments the phone's My Day already shows.**
+
+Design `docs/design/argyle-answers-with-cards.md`; piece 6, after the live check of 2.499.1088. Nothing a person could do before was removed.
+
+- **Schedule readiness.** `app.html` exposes `window.pwaScheduleReady()`, a promise for the selected member's first schedule. A cached or network load settles it `true` after the timeline builds, and also when the timeline render throws but data exists. A failed read settles it `false` only when no data exists and no other read for the same member is still in flight (`pwaScheduleReads` counts reads per member). Switching members settles the old signal `false`. A retry after a failure gets a fresh signal. Responses for a member who is no longer selected are dropped. A non-OK `/api/schedule` response is now a failed read, not schedule data.
+- **Cards wait.** Family day cards (summary and full) and drives (`plan_day`) cards that mount before the first schedule load show their loading line ("Loading family day" or "Loading drives", `role=status`). When the schedule arrives they mount through their normal path: a full `plan_day` card borrows the interactive Plan pane, the same as a warm mount. On failure, after 20 s, or when the member or view changes or the card is removed, the loading line goes and the card falls back quietly (`pwa-card-empty`). Cards never start a second first-schedule request.
+- **My day keeps own appointments.** `day_range.member_days` also picks the member's rows from the schedule's `driver_events` attendance map. This is the same map the phone's My Day timeline uses, so own-calendar appointments still show after calendar ids are rewritten to passengers. It reads only the viewer-filtered schedule. A row is a ride only when a passenger calendar, hashtag or rule binds it. A row matched only by attendance or by the member's own calendar is an event.
+- **Tests:** `test_pwa_cards_mount.py`, `test_day_range.py`, `test_pwa_cards.py`, `test_pwa_home.py`, `test_attached_card.py`, `test_app_cards.py`, `test_pwa_week_card.py`.
 
 **v2.499.1089 (2026-12-09, offline tests and demo captures only, NOT device-verified; no rebake): Shade that matches. Shade under a tree, under a porch roof and on a wall now reads as one near-neutral, slightly cool family instead of blue in the open, brown under cover and grey on walls.**
 
