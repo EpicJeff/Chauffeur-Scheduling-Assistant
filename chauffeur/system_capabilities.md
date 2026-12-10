@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1088 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1089 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1089 (2026-12-09, offline tests and demo captures only, NOT device-verified; no rebake): Shade that matches. Shade under a tree, under a porch roof and on a wall now reads as one near-neutral, slightly cool family instead of blue in the open, brown under cover and grey on walls.**
+
+Design `docs/twin_fixture_fixes_design.md` section 2 (piece 2 of 5); plan `docs/twin_fixture_fixes_plan.md` Task 2. Nothing a person could do before was removed.
+
+- **One shade model.** Every face's fill is sky visibility x sky + the rest from one bounce colour, the hemisphere ground. Open up-facing = 1, vertical = .5 (stock hemisphere), covered up-facing = 1 - cover: `twin_view.js` `applyIndoorSky` writes `coverDelta = (hemi ground - hemi sky) x intensity` to `stageRing[6..8].w` (the earlier desaturated ground x .65 + sun bounce mix is gone).
+- **White balance.** `sky/look.js` `lookAt` returns `skyFill`/`groundFill` beside the raw `skyColor`/`groundColor` (weather tints keep the raw ones): `balanceFill` keeps (1 - D) of each colour's cast at its own luminance, `SHADE_WHITE_BALANCE = .85`, D fading out below 6 deg sun so night keeps its moonlit blue. Clear-day open-shade chroma falls to about a quarter. Views without sun shadows (Low/Pi) keep the raw fill (D = 0), so their sunlit colour does not move; only their covered faces change.
+- **Cost.** GLSL unchanged; no sampler, uniform or program change. Demo capture draws, triangles and programs identical before and after.
+- **Demo.** Opt-in shot `twin-shade-match` (`tools/demo_seed.py` `seed_shade_match`: invented oak over a concrete court beside the demo patio): overview and porch at 10:00, 13:00, 17:00 with a `twin-shade-match.json` measurement sidecar, published and cleared with its stills.
+- **Tests:** `test_twin_covered_sky_js.py`, `test_twin_energy_js.py`, `test_twin_light_looks_js.py`, `test_twin_baker_js.py`, `test_demo_capture.py`, `test_twin_cloud_shadow_js.py`, `test_twin_editor_ortho_js.py`, `test_twin_sky_js.py`, `test_twin_sky_bodies_js.py`, `test_twin_stage_haze_js.py`.
 
 **v2.499.1088 (2026-12-09, offline tests only; not yet checked against the live app): Live card fixes. After the live check of 2.499.1086: "my day" asks show only the asker's schedule, "what does today look like" asks show the whole family's, drives cards load their date on a cold Argyle home, places search near home, and the household answer has a card on a normal day.**
 

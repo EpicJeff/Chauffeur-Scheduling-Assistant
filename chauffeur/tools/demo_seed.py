@@ -1432,6 +1432,30 @@ def seed_line_corner():
     twin_store.update_model(place, 'edit', note='demo L-shaped patio strip light')
 
 
+# Shade-match scene east of the demo patio: the view-modes oak over an invented
+# concrete court. The patio (covered slab) and the house front wall under it
+# give the covered and vertical shade in the same frame.
+DEMO_SHADE_TREE = dict(id='demo-oak', kind='tree', preset='Oak Large', at=[30, -14], height=30, seed=7)
+DEMO_SHADE_PAVING = [[22, -24], [42, -24], [42, -5], [22, -5]]
+
+
+def seed_shade_match():
+    """Invented oak over a concrete court beside the demo patio, for the shade-match captures."""
+    _require_demo_storage('demo shade match seed')
+    from services import twin_store
+
+    def place(before):
+        model = copy.deepcopy(before)
+        site = model.setdefault('site', {})
+        site['planting'] = [p for p in site.get('planting', []) if p.get('id') != DEMO_SHADE_TREE['id']] + [dict(DEMO_SHADE_TREE)]
+        court = {'id': 'demo-shade-court', 'kind': 'walkway', 'polygon': [list(p) for p in DEMO_SHADE_PAVING],
+                 'material': 'patio_concrete'}
+        site['hardscape'] = [p for p in site.get('hardscape', []) if p.get('id') != court['id']] + [court]
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo shade match oak and court')
+
+
 def _wall_sconce_parts():
     """Invented brass and frosted-shade wall sconce (metres, +y up, bottom-centred, back at z=-0.11)."""
     materials = [

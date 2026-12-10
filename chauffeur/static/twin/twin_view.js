@@ -805,10 +805,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   // it sits as bright as the lawn and a window reads as nothing. Lifting the
   // roof away (a floor view, the editor's level buttons) gives the sky back.
   // Covered upward surfaces (porches, overhangs) share this roof fade via
-  // stageRing[5].w and swap blue sky hemisphere fill for bounced ground light
-  // (hemisphere ground + sunlit ground irradiance) via stageRing[6..8].w.
+  // stageRing[5].w. One shade model: every face's fill is sky visibility x sky
+  // + the rest from the one bounce colour, the hemisphere ground (sunlit ground
+  // irradiance x ground albedo) that vertical faces already get. Open up = 1,
+  // vertical = .5 (stock hemisphere), covered up = 1 - cover, so the cover
+  // block adds cover x (ground - sky) via stageRing[6..8].w.
   const INDOOR_SKY = .3, INDOOR = new Set(['interior_wall', 'floor', 'ceiling']);
-  const COVER_GROUND_ALBEDO = .28, COVER_SUN_BOUNCE_FACTOR = COVER_GROUND_ALBEDO / (2 * Math.PI);
   let indoorSky = null;
   function applyIndoorSky() {
     let roofFade = 1;
@@ -821,20 +823,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
     }
     const hInt = state.unlit ? 0 : Math.max(0, ambient.intensity);
-    const grR = ambient.groundColor.r * hInt, grG = ambient.groundColor.g * hInt, grB = ambient.groundColor.b * hInt;
-    const grLum = grR * .2126 + grG * .7152 + grB * .0722;
-    const sdx = sun.position.x - sun.target.position.x;
-    const sdy = sun.position.y - sun.target.position.y;
-    const sdz = sun.position.z - sun.target.position.z;
-    const sLen = Math.hypot(sdx, sdy, sdz);
-    const sunElev = sLen > 1e-6 ? Math.max(0, sdy / sLen) : 0;
-    const cloudSun = timeLook && timeLook.sunClear > 0 ? Math.max(0, timeLook.sun / timeLook.sunClear) : 1;
-    const sunBounce = state.unlit ? 0 : Math.max(0, sun.intensity) * cloudSun * sunElev * COVER_SUN_BOUNCE_FACTOR;
-    const sLum = sun.color.r * .2126 + sun.color.g * .7152 + sun.color.b * .0722;
     const coverDelta = [
-      (grR + (grLum - grR) * .5) * .65 + (sun.color.r + (sLum - sun.color.r) * .5) * sunBounce - ambient.color.r * hInt,
-      (grG + (grLum - grG) * .5) * .65 + (sun.color.g + (sLum - sun.color.g) * .5) * sunBounce - ambient.color.g * hInt,
-      (grB + (grLum - grB) * .5) * .65 + (sun.color.b + (sLum - sun.color.b) * .5) * sunBounce - ambient.color.b * hInt,
+      (ambient.groundColor.r - ambient.color.r) * hInt,
+      (ambient.groundColor.g - ambient.color.g) * hInt,
+      (ambient.groundColor.b - ambient.color.b) * hInt,
     ];
     stageHaze.set({ roofFade, coverDelta });
     if (!twin || !settings.shadows) return;
@@ -3480,7 +3472,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     sun.color.setRGB(...timeLook.sunColor, THREE.SRGBColorSpace);
     moon.color.setRGB(...timeLook.moonColor, THREE.SRGBColorSpace);
     ambient.intensity = timeLook.ambient;
-    ambient.color.setRGB(...timeLook.skyColor); ambient.groundColor.setRGB(...timeLook.groundColor);
+    ambient.color.setRGB(...timeLook.skyFill); ambient.groundColor.setRGB(...timeLook.groundFill);
     renderer3.toneMappingExposure = timeLook.exposure;
     for (const [name, dir] of Object.entries(ORTHO_HORIZON_DIRS)) {
       toneMapOrthoSky(sky.horizon(dir), orthoBackgrounds[name]);
