@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1094 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1095 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1095 (2026-12-09, offline tests and demo captures only, NOT device-verified; no rebake needed): Preview fixture light in the editor. Each light fixture's card has a "Preview light" switch and the editor's lighting bar has "Preview all fixtures" beside Day / Night / Now / Live weather; a switched fixture shows its real-time light in the editor at full output and follows edits, undo and redo on the next frame.**
+
+Design `docs/twin_fixture_fixes_design.md` section 6 (piece 5). Nothing a person could do before was removed.
+
+- **What it drives.** `static/twin/editor/light_preview.js` `mountLightPreview(view, {getPlan, getLayout, signal})` resolves the edited plan's fixtures with `resolveEmitters` as on at full brightness (the entity's default on colour; fixtures have no colour of their own), keeps the switched ones (model fixtures switch all their light anchors together) and drives the shared `createRealLights` pool, `createFixtureGlow` line and area glows, and model lamp parts and own-glow screens (`fixtureModelGlow` materials, restored when switched off). Fire pits and effects are not previewed. The pool is told nothing is baked (`fresh = []`), because the editor shows no lightmaps.
+- **Look-only.** Nothing goes to Home Assistant, nothing is saved, the bake and its key are unchanged, and the editor's Day/Night/Now/Live choice is untouched. Switches are not stored and clear when the editor closes.
+- **Refresh.** The editor calls `refresh()` after every settled or local op, correction, undo, redo and reload. While nothing is previewed it only re-reads the fixture list. While previewing, unchanged fixture content (fixtures plus buildings and site) skips the work, and a deleted fixture drops out of the switches.
+- **Quota.** Same tier quotas as the house page; a previewed fixture with no real light this frame shows its glow only, and its card says "Glow only: this tier's real lights are full."
+- **Cost.** Zero until the first switch: no pool, no glows, no frame hook, no compile. The first switch creates the pool and warms its programs with `compileAsync` (lights appear when it resolves, so no frame stall); switched off, the pool stays hidden. Demo room at night (four fixtures): Low draws 26 off -> 28 all on, programs 26 -> 44; High draws 60 -> 64, programs 50 -> 90; frame time at the 16 ms vsync cap on both; no overflow; no samplers or uniforms added.
+- **Demo.** Opt-in shot `twin-editor-light-preview` (invented point, spot, L line, area): off, all, spot alone after a cone edit, undo, on Low and High, with metrics sidecars.
+- **Tests:** `test_twin_light_preview_js.py`, `test_twin_editor_lighting_js.py`, `test_twin_fixture_editor_js.py`, `test_demo_capture.py`.
 
 **v2.499.1094 (2026-12-09, offline tests and demo captures only, NOT device-verified; a model whose light anchors change needs a rebake): The TV screen is the light. Model light anchors can be point, spot, area or line, and an area light (an anchor, or an area fixture placed on a model) can name a glow part: that part lights up with its own image instead of a white rectangle being drawn over it.**
 
