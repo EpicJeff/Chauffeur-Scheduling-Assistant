@@ -5,6 +5,7 @@ import * as THREE from '../vendor/three-r187/three.module.js';
 const screenColours = new WeakMap();
 const decode = c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4;
 const encode = c => c <= .0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - .055;
+const uvBounds = new WeakMap();
 let screenCanvas;
 
 function normaliseScreen(mean) {
@@ -13,20 +14,35 @@ function normaliseScreen(mean) {
   return peak >= 1e-4 ? mean.map(v => Math.round(255 * encode(v / peak))) : [255, 255, 255];
 }
 
+// UV bounds of the set the base map reads (map.channel, e.g. TEXCOORD_1), memoised
+// per geometry and attribute version so cached frames skip the vertex scan.
+function geometryUvBounds(part, name) {
+  const uv = part?.getAttribute?.(name);
+  if (!uv?.count) return null;
+  const memo = uvBounds.get(uv);
+  if (memo && memo.version === uv.version) return memo.bounds;
+  let bounds = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < uv.count; i++) {
+    const u = uv.getX(i), v = uv.getY(i);
+    if (!Number.isFinite(u) || !Number.isFinite(v)) { bounds = null; break; }
+    bounds[0] = Math.min(bounds[0], u); bounds[2] = Math.max(bounds[2], u);
+    bounds[1] = Math.min(bounds[1], v); bounds[3] = Math.max(bounds[3], v);
+  }
+  uvBounds.set(uv, {version: uv.version, bounds});
+  return bounds;
+}
+
 // A shared material can appear on several meshes; sample the union of their UVs.
 function screenRect(map, geometry, width, height) {
   const whole = [0, 0, 1, 1];
   if (!geometry) return whole;
+  const name = ['uv', 'uv1', 'uv2', 'uv3'][map.channel] ?? 'uv';
   let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
   for (const part of Array.isArray(geometry) ? geometry : [geometry]) {
-    const uv = part?.getAttribute('uv');
-    if (!uv?.count) return whole;
-    for (let i = 0; i < uv.count; i++) {
-      const u = uv.getX(i), v = uv.getY(i);
-      if (!Number.isFinite(u) || !Number.isFinite(v)) return whole;
-      u0 = Math.min(u0, u); u1 = Math.max(u1, u);
-      v0 = Math.min(v0, v); v1 = Math.max(v1, v);
-    }
+    const b = geometryUvBounds(part, name);
+    if (!b) return whole;
+    u0 = Math.min(u0, b[0]); v0 = Math.min(v0, b[1]);
+    u1 = Math.max(u1, b[2]); v1 = Math.max(v1, b[3]);
   }
   if (map.matrixAutoUpdate) map.updateMatrix();
   const bounds = [Infinity, Infinity, -Infinity, -Infinity];
@@ -36,6 +52,12 @@ function screenRect(map, geometry, width, height) {
     bounds[0] = Math.min(bounds[0], p.x); bounds[2] = Math.max(bounds[2], p.x);
     bounds[1] = Math.min(bounds[1], p.y); bounds[3] = Math.max(bounds[3], p.y);
   }
+  // Exporters write atlas-edge UVs a hair outside [0,1]; allow half a texel.
+  const tx = .5 / width, ty = .5 / height;
+  if (bounds[0] >= -tx) bounds[0] = Math.max(bounds[0], 0);
+  if (bounds[1] >= -ty) bounds[1] = Math.max(bounds[1], 0);
+  if (bounds[2] <= 1 + tx) bounds[2] = Math.min(bounds[2], 1);
+  if (bounds[3] <= 1 + ty) bounds[3] = Math.min(bounds[3], 1);
   const [x0, y0, x1, y1] = bounds;
   return bounds.every(Number.isFinite) && x0 >= 0 && y0 >= 0 && x1 <= 1 && y1 <= 1 &&
     (x1 - x0) * width >= 1 && (y1 - y0) * height >= 1 ? bounds : whole;
@@ -85,9 +107,9 @@ export function screenColour(material, geometry) {
         mean = dataMean(data, width, rect.map((v, i) => v * (i % 2 ? height : width)), linear);
       } else if (drawableScreen(image)) {
         screenCanvas ||= typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(32, 32) : document.createElement('canvas');
-        // Reset before each read, including after a tainted source.
+        // Resizing clears pixels and state, never taint; a failed read drops the canvas below.
         screenCanvas.width = screenCanvas.height = 32;
-        const ctx = screenCanvas.getContext('2d');
+        const ctx = screenCanvas.getContext('2d', {willReadFrequently: true});
         ctx.imageSmoothingQuality = 'high';
         const [x0, y0, x1, y1] = rect;
         ctx.drawImage(image, x0 * width, y0 * height, (x1 - x0) * width, (y1 - y0) * height, 0, 0, 32, 32);
@@ -101,6 +123,8 @@ export function screenColour(material, geometry) {
     }
     return normaliseScreen(mean.map((v, i) => v * tint[i]));
   } catch {
+    // A tainted canvas stays tainted; start the next image on a fresh one.
+    screenCanvas = undefined;
     screenColours.set(image, null);
     return fallback();
   }

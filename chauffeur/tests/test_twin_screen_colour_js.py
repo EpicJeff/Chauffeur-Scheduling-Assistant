@@ -9,9 +9,9 @@ const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
 let draws=0,canvases=0;
 class Canvas {
  constructor(w,h){this.width=w;this.height=h;canvases++;}
- getContext(kind){assert.equal(kind,'2d');return {
-  drawImage(image,...rect){draws++;assert.deepEqual(rect.slice(-4),[0,0,32,32]);assert.equal(this.imageSmoothingQuality,'high');if(image.drawFails)throw new DOMException('unreadable','SecurityError');this.image=image;this.rect=rect;},
-  getImageData(x,y,w,h){assert.deepEqual([x,y,w,h],[0,0,32,32]);if(this.image.tainted)throw new DOMException('tainted','SecurityError');
+ getContext(kind,options){assert.equal(kind,'2d');assert.equal(options?.willReadFrequently,true);const canvas=this;return {
+  drawImage(image,...rect){draws++;assert.deepEqual(rect.slice(-4),[0,0,32,32]);assert.equal(this.imageSmoothingQuality,'high');if(image.drawFails)throw new DOMException('unreadable','SecurityError');this.image=image;this.rect=rect;if(image.tainted)canvas.tainted=true;},
+  getImageData(x,y,w,h){assert.deepEqual([x,y,w,h],[0,0,32,32]);if(canvas.tainted)throw new DOMException('tainted','SecurityError');
    const [sx,sy,sw,sh]=this.rect;
    return {data:Uint8ClampedArray.from(Array.from({length:1024},(_,i)=>{
     const px=Math.min(this.image.width-1,Math.floor(sx+(i%32+.5)*sw/32)),py=Math.min(this.image.height-1,Math.floor(sy+(Math.floor(i/32)+.5)*sh/32));
@@ -62,8 +62,9 @@ for(const bad of [{width:4,height:4},Object.assign(new Bitmap(image()),{tainted:
  assert.deepEqual(screenColour(material),screenColour(fallback));const n=draws,c=canvases;
  assert.deepEqual(screenColour(material),screenColour(fallback));assert.equal(draws,n,'unreadable is cached');assert.equal(canvases,c);
 }
-material.color.set('white');material.map=new THREE.Texture(new Bitmap(image()));assert.deepEqual(screenColour(material),[255,255,0]);
-assert.equal(canvases,1,'one reusable lazy canvas');
+material.color.set('white');material.map=new THREE.Texture(new Bitmap(image()));assert.deepEqual(screenColour(material),[255,255,0],'a clean image after a tainted one still samples');
+const lazy=canvases;material.map=new THREE.Texture(new Bitmap(image(16,16)));assert.deepEqual(screenColour(material),[188,188,255]);
+assert.equal(canvases,lazy,'one reusable lazy canvas');
 const uv=(u0=0,u1=1,v0=0,v1=1)=>new THREE.BufferGeometry().setAttribute('uv',new THREE.Float32BufferAttribute([u0,v0,u1,v0,u1,v1,u0,v1],2));
 const atlas={width:2,height:1,data:new Uint8Array([255,0,0,255,0,0,255,255])};
 for(const source of [atlas,new Bitmap(atlas)]){
@@ -76,6 +77,9 @@ for(const source of [atlas,new Bitmap(atlas)]){
  assert.deepEqual(screenColour(material,uv()),[0,0,255],'texture matrix applied');
  material.map.offset.set(0,0);material.map.repeat.set(1,1);
  for(const geometry of [uv(-.5,1),uv(.5,.5),uv(.5,.6)])assert.deepEqual(screenColour(material,geometry),[255,0,255],'invalid or sub-texel rect uses whole image');
+ assert.deepEqual(screenColour(material,uv(.5-1e-7,1+1e-7)),[0,0,255],'atlas-edge UVs within half a texel clamp');
+ const second=uv(0,1);second.setAttribute('uv1',uv(.5,1).getAttribute('uv'));material.map.channel=1;
+ assert.deepEqual(screenColour(material,second),[0,0,255],'map.channel picks the UV set');material.map.channel=0;
  material.map.matrixAutoUpdate=false;material.map.matrix.set(1,0,.5,0,1,0,0,0,1);
  assert.deepEqual(screenColour(material,uv(0,.5)),[0,0,255],'manual texture matrix');
 }
