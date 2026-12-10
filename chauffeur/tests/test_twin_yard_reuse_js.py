@@ -520,6 +520,37 @@ await test('irrelevant authoring metadata and building finishes leave key unchan
  p.buildings[0].name='renamed';p.buildings[0].materials={siding:{color:'#123456'}};p.materials.siding={id:'new',color:'#ffffff'};
  assert.equal(yardKey(p,{},'high'),key);
 });
+await test('built-in mower models render, pick and bound in yard and building',async()=>{
+ const {selectionBoxFor}=await import(file('static/twin/editor/selection_bounds.js'));
+ const {builtInModel}=await import(file('static/twin/live/mower_models.js'));
+ for (const viewing of [false,true]) {
+  const plan=fixture();plan.site={furniture:[
+   {id:'robot',asset:'builtin-mower',object_kind:'mower',at:[1,1]},
+   {id:'dock',asset:'builtin-mower-dock',object_kind:'mower_dock',at:[4,1]}]};
+  const root=(await buildYard(plan,{materials:{}},'low',{viewing})).group;
+  root.updateMatrixWorld(true);
+  for (const id of ['robot','dock']) {
+   const box=selectionBoxFor({yard:root,scene:root,plan,pieceId:id,kind:'furniture'});
+   assert.ok(box && !box.box.isEmpty(),id+' selection bounds');
+   const ray=new THREE.Raycaster(new THREE.Vector3(id==='robot'?1:4,5,-1),new THREE.Vector3(0,-1,0));
+   assert.ok(ray.intersectObject(root,true).some(hit=>hit.object.userData.pieceId===id),id+' actual raycast');
+  }
+  if(viewing)assert.ok(root.children.some(o=>o.userData.twinMower),'live mower stays movable');
+  disposeObject(root);
+ }
+ const p=fixture(),b=p.buildings[0];p.site={furniture:[]};
+ b.items=[{id:'built-mower',asset:'builtin-mower',object_kind:'mower',rotation:0,scale:1,
+   host:{floor:b.rooms[0].id,u:.5,v:.5},state:'settled'},
+  {id:'built-dock',asset:'builtin-mower-dock',object_kind:'mower_dock',rotation:0,scale:1,
+   host:{floor:b.rooms[0].id,u:.7,v:.5},state:'settled'}];
+ const view=await mount(p,true,'low');
+ try {
+  const bounds=view.selectionWorldBounds();
+  for(const id of ['built-mower','built-dock'])assert.ok(bounds.some(row=>row.pieceId===id && row.buildingId===b.id),id+' built item bounds');
+ } finally {view.dispose();}
+ // Preview disposal and building batching cannot retire the permanent source.
+ assert.ok(builtInModel('mower').children[0].geometry.attributes.position.count>0);
+});
 finish();
 """
 

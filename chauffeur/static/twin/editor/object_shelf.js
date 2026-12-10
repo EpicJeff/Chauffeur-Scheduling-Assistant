@@ -6,6 +6,7 @@ import { describeMaterial } from './material_catalog.js';
 import { prepareModelParts } from './model_records.js';
 import { resolvePart } from '../model_parts.js';
 import { garageLink, garageTarget } from '../garage_door.js';
+import { mowerEntries } from '../live/mower_models.js';
 
 const labels = { rotation: 'Yaw (degrees)', pitch: 'Pitch (degrees)', roll: 'Roll (degrees)', scale: 'Scale (factor)', scale_axes: 'X, Y, Z scale', mirror_x: 'Mirror left-right', mirror_y: 'Mirror front-back', casts_shadow: 'Casts shadow', visible_in: 'Visible in', tint: 'Material tint', elevation: 'Height above surface (ft)', emissive: 'Emissive', emissive_color: 'Glow colour', light_entity: 'Linked HA light (optional)', object_kind: 'Object kind' };
 export const isObject = record => record && (['item', 'planting', 'furniture'].includes(record.kind) || record.kind === 'anchor' && !record.piece.device);
@@ -60,6 +61,7 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   const s = schema();
   if (!s) return;
   if (kind !== 'opening') {
+    drawMowerModelSlot(section, record, {canEdit, queue, op, report, getRecord, getKit, library, ownSlot});
     const coordinates = piece.host ? Object.keys(piece.host).filter(key => typeof piece.host[key] === 'number') : piece.at ? ['x', 'y'] : [];
     for (const [index, coordinate] of coordinates.entries()) {
       const label = document.createElement('label'); label.textContent = piece.host ? ({u: 'Across room (%)', v: 'Along room (%)', at: 'Along surface (ft)', z: 'Height on surface (ft)', edge: 'Roof edge'}[coordinate] || coordinate) : `Position ${coordinate} (ft)`;
@@ -118,6 +120,26 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   }
   if (piece.kind === 'garage') drawGarageLink(section, record, { canEdit, queue, op, report, devices, getRecord, ownSlot });
   drawOpeningModelSlot(section, record, { canEdit, queue, op, report, getRecord, getKit, library, ownSlot });
+}
+
+// Use the same Model slot row and library hand path as opening/fixture models.
+export function drawMowerModelSlot(host, record, {canEdit, queue, op, report, getRecord=()=>record,
+  getKit=()=>({}), library=idleLibrary, ownSlot=()=>{}, assign}) {
+  const expected = record.piece.object_kind;
+  if (!['mower','mower_dock'].includes(expected) || !['item','furniture'].includes(record.kind)) return;
+  const fallback = mowerEntries.find(entry=>entry.object_kind===expected);
+  const current = () => {
+    const id=getRecord()?.piece.asset;
+    return mowerEntries.find(entry=>entry.id===id) || {id, kind:'furniture', name:getKit().manifest?.[id]?.name || id || fallback.name};
+  };
+  const save = id => assign ? assign(id) : queue(() => {
+    if (canEdit()) return op(objectOperation(getRecord(), {asset:id}));
+  });
+  const row=createSlotRow({label:'Model', subject:`${expected.replace('_',' ')} model`, library,
+    current, readOnly:()=>!canEdit(), accepts:entry=>entry.kind===expected || entry.kind==='furniture'
+      && (!entry.object_kind || entry.object_kind===expected),
+    apply:entry=>save(entry.id), clear:{enabled:()=>getRecord()?.piece.asset!==fallback.id,run:()=>save(fallback.id)}});
+  host.append(row.element); ownSlot(row); return row;
 }
 
 function drawGarageLink(host, record, { canEdit, queue, op, report, devices, getRecord = () => record, ownSlot = () => {} }) {

@@ -1,0 +1,49 @@
+"""Measure the actual built-in geometry with the vendored THREE under Node."""
+from twin_live_node_rig import run
+
+DRIVER = r"""
+const T = await import('three');
+const {builtInModel} = await import(file('static/twin/live/mower_models.js'));
+const {loadModel,disposeObject,modelRecord}=await import(file('static/twin/twin_library.js'));
+globalThis.fetch=()=>{throw new Error('built-ins must not fetch');};
+for (const [kind, expected, cap] of [['mower',[.44,.28,.65],2500], ['mower_dock',[.45,.42,.55],1200]]) {
+ const a=builtInModel(kind), b=builtInModel(kind), meshes=[];
+ assert.ok(a.isGroup);a.traverse(o=>{if(o.isMesh)meshes.push(o);});
+ assert.equal(meshes.length,1);const mesh=meshes[0];
+ assert.ok(!Array.isArray(mesh.material));assert.ok(mesh.material.isMeshStandardMaterial);
+ assert.equal(mesh.material.vertexColors,true);assert.equal(mesh.material.map,null);
+ assert.equal(mesh.material.roughness,.6);assert.equal(mesh.geometry.groups.length,0);
+ assert.equal(mesh.geometry,b.children[0].geometry);
+ const triangles=(mesh.geometry.index?.count || mesh.geometry.attributes.position.count)/3;
+ assert.ok(triangles<cap);const box=new T.Box3().setFromObject(a);
+ const size=box.getSize(new T.Vector3()).toArray(), centre=box.getCenter(new T.Vector3());
+ size.forEach((v,i)=>assert.ok(Math.abs(v-expected[i])<expected[i]*.1,kind+' size '+size));
+ assert.ok(Math.abs(box.min.y)<1e-6);assert.ok(Math.abs(centre.x)<1e-6);assert.ok(Math.abs(centre.z)<1e-6);
+ assert.equal(mesh.geometry.attributes.color.count,mesh.geometry.attributes.position.count);
+ if(kind==='mower') {
+  const color=mesh.geometry.attributes.color,position=mesh.geometry.attributes.position;
+  const accent=new T.Color('#eb8b35');let front=0;
+  for(let i=0;i<color.count;i++)if(Math.abs(color.getX(i)-accent.r)<1e-5 && Math.abs(color.getY(i)-accent.g)<1e-5) {
+   assert.ok(position.getZ(i)<0,'orange sensor faces -Z');front++;
+  }
+  assert.ok(front>0);
+ } else {
+  const color=mesh.geometry.attributes.color,normal=mesh.geometry.attributes.normal;
+  const ramp=new T.Color('#7b888d');let top=0;
+  for(let i=0;i<color.count;i++)if(Math.abs(color.getX(i)-ramp.r)<1e-5 && Math.abs(color.getY(i)-ramp.g)<1e-5) {
+   assert.ok(normal.getY(i)>0,'ramp top must face upward with FrontSide material');top++;
+  }
+  assert.equal(top,6);
+ }
+ console.log(kind+': '+triangles+' triangles, 1 draw, metres '+size.join(' x '));
+ const id=kind==='mower'?'builtin-mower':'builtin-mower-dock';
+ const loaded=await loadModel(id,{},undefined,{tier:'low'});
+ assert.equal(loaded.children[0].geometry,mesh.geometry);
+ assert.equal((await modelRecord(id)).object_kind,kind);
+ let retired=0;mesh.geometry.addEventListener('dispose',()=>retired++);
+ disposeObject(loaded);assert.equal(retired,0,'thumbnail disposal preserves cached geometry');
+}
+"""
+
+if __name__ == '__main__':
+    raise SystemExit(run(DRIVER))

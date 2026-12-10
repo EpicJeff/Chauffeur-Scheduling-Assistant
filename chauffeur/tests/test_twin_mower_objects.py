@@ -106,6 +106,44 @@ class MowerObjects(unittest.TestCase):
         self.assertEqual(hosted['gps_anchor'], dict(lat=0, lon=0))
         self.assertEqual(hosted['bearing_fix_deg'], 22)
 
+    def test_builtins_site_hosted_and_kind_refusals(self):
+        building = twin_store.current_model()['buildings'][0]
+        host = {'floor': building['rooms'][0]['id'], 'u': .5, 'v': .5}
+        for asset, kind in [('builtin-mower', 'mower'), ('builtin-mower-dock', 'mower_dock')]:
+            self.save(op='add_site_item', list='furniture', id=asset, asset=asset,
+                      object_kind=kind, at=[3, 4])
+            self.assertEqual(self.piece(asset)['asset'], asset)
+            self.save(op='add_item', building=building['id'], id=asset + '-hosted',
+                      asset=asset, object_kind=kind, host=host)
+            hosted = twin_store.current_model()['buildings'][0]['items'][-1]
+            self.assertEqual((hosted['asset'], hosted['object_kind']), (asset, kind))
+            for wrong in ['lamp', 'furniture', 'mower_dock' if kind == 'mower' else 'mower']:
+                for operation in [dict(op='add_site_item', list='furniture', at=[0, 0]),
+                                  dict(op='add_item', building=building['id'], host=host)]:
+                    before = twin_store.current_model()
+                    with self.subTest(asset=asset, wrong=wrong, operation=operation), self.assertRaises(ValueError):
+                        self.save(**operation, asset=asset, object_kind=wrong)
+                    self.assertEqual(twin_store.current_model(), before)
+            with self.assertRaises(ValueError):
+                self.save(op='set_object', list='furniture', id=asset, properties={'object_kind': 'lamp'})
+
+    def test_builtin_model_slot_replacement_and_restore(self):
+        from test_twin_objects import glb
+        model = twin_imports.create({'model.glb': glb()}, 'Test mower', 'mower')
+        self.save(op='add_site_item', list='furniture', id='builtin', asset='builtin-mower',
+                  object_kind='mower', at=[3, 4])
+        building = twin_store.current_model()['buildings'][0]
+        self.save(op='add_item', building=building['id'], id='builtin-hosted', asset='builtin-mower',
+                  object_kind='mower', host={'floor': building['rooms'][0]['id'], 'u': .5, 'v': .5})
+        for asset in [model['id'], 'builtin-mower']:
+            self.save(op='set_object', list='furniture', id='builtin', properties={'asset': asset})
+            self.assertEqual(self.piece('builtin')['asset'], asset)
+            self.save(op='set_object', building=building['id'], id='builtin-hosted', properties={'asset': asset})
+            hosted = next(p for p in twin_store.current_model()['buildings'][0]['items'] if p['id'] == 'builtin-hosted')
+            self.assertEqual(hosted['asset'], asset)
+        with self.assertRaises(ValueError):
+            self.save(op='set_object', list='furniture', id='builtin', properties={'asset': 'builtin-mower-dock'})
+
 
 if __name__ == '__main__':
     unittest.main()

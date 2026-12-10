@@ -68,6 +68,7 @@ OPT_IN_SHOTS += ('library-anchor-rotation',)
 OPT_IN_SHOTS += ('twin-shade-match',)
 OPT_IN_SHOTS += ('twin-light-on-model', 'twin-tv-glow')
 OPT_IN_SHOTS += ('twin-editor-light-preview',)
+OPT_IN_SHOTS += ('twin-robot-mower',)
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
@@ -136,6 +137,7 @@ SURFACE_LABELS['twin-slow-frame-guard'] = 'Paused editor with measured lawn cost
 SURFACE_LABELS['twin-view-modes'] = 'View menu Mode row'
 SURFACE_LABELS.update({name: 'Mode ' + name.removeprefix('twin-view-modes-').replace('-', ' ') for name in VIEW_MODE_STILLS[1:]})
 SURFACE_LABELS['twin-gizmo'] = '3D transform gizmo'
+SURFACE_LABELS['twin-robot-mower'] = 'Robot mower mowing the lawn beside its dock'
 SURFACE_LABELS.update({name: 'gizmo ' + name.removeprefix('twin-gizmo-').replace('-', ' ') for name in GIZMO_STILLS})
 SURFACE_LABELS['argyle-home'] = 'Argyle home'
 SURFACE_LABELS['argyle-home-day'] = 'Your day in Argyle home'
@@ -170,6 +172,7 @@ SURFACE_LABELS.update({name:'TV own-image screen glow' for name in ('twin-tv-glo
 SURFACE_LABELS.update({name:'Editor fixture light preview' for name in ('twin-editor-light-preview', *EDITOR_LIGHT_PREVIEW_STILLS)})
 
 OVERVIEW_CAMERA = dict(position=[-9, 12.5, 20], target=[8.3, 0.2, -2.1])
+ROBOT_MOWER_CAMERA = dict(position=[8.2, 3.2, 10.2], target=[4.7, .1, 5.8])
 # Close elevated SE framing putting dark wet porch deck & lawn behind both the
 # porch eave (c=1.0 heavy streams, left) and the hip wing eave (c<=0.35 thin
 # streams, right) in one frame. Target extends 32 m along the look ray so the
@@ -307,6 +310,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'wall-board') {
     const el = document.querySelector('[x-data="homeBoard()"]');
     ready = path.endsWith('/home') && visible(el) && (window.Alpine?.$data(el)?.board?.tiles || []).length > 0;
+  }
+  if (shot === 'twin-robot-mower') {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final) ready = ready && seen('[data-mower-label="demo-mower"]')
+      && view.plan?.site?.furniture?.some(p => p.asset === 'builtin-mower-dock')
+      && view.plan?.site?.furniture?.some(p => p.asset === 'builtin-mower');
   }
   if (shot === 'twin-overview' || shot === 'twin-gutters') {
     ready = path.endsWith('/house/twin') && twin;
@@ -994,6 +1003,7 @@ def capture(out, shots, timeout=82):
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
         isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview')
+        isolated += ('twin-robot-mower',)
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -2865,6 +2875,12 @@ def _capture_pages(served, data, token, out, shots):
             finally:
                 for eid, state in prev_states.items():
                     fake.states[eid]['state'] = state
+        if 'twin-robot-mower' in shots:
+            goto_surface(desktop, 'twin-robot-mower', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+            with _shot_stage('twin-robot-mower', 'mower and dock daylight framing'):
+                desktop.evaluate('(iso) => window.__twin.setClock(iso)', now.replace(hour=12, tzinfo=timezone.utc).isoformat())
+                desktop.evaluate('(pose) => {window.__twin.controls.minDistance=.2; window.__twin.setCameraState(pose);}', ROBOT_MOWER_CAMERA)
+            save(desktop, 'twin-robot-mower', True)
         if 'twin-shade-match' in shots:
             import json
             goto_surface(desktop, 'twin-shade-match-overview-10', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
@@ -2998,6 +3014,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-water-drive' in shots:
             from tools.demo_seed import seed_water_drive
             seed_water_drive(fake)
+        if 'twin-robot-mower' in shots:
+            from tools.demo_seed import seed_robot_mower
+            seed_robot_mower(fake)
         if 'twin-garage-link' in shots:
             from tools.demo_seed import seed_garage_link
             seed_garage_link(fake)

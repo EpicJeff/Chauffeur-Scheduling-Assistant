@@ -2238,6 +2238,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
         inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
+        inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-robot-mower')
         inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
@@ -3535,6 +3536,65 @@ with isolated_data() as data:
     anchor = rotated['anchors'][0]
     assert anchor['rotation_deg'] == [25, 40, 30] and len(anchor['dir']) == 3
 print('collection and lamp models seeds passed')
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class RobotMowerDemoTests(unittest.TestCase):
+    def test_robot_mower_capture_path(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        self.assertIn('twin-robot-mower', demo.OPT_IN_SHOTS)
+        self.assertIn('twin-robot-mower', demo.SURFACE_LABELS)
+        self.assertEqual(demo._still_names(['twin-robot-mower']), ['twin-robot-mower'])
+        now = demo_seed.demo_morning()
+        data = dict(demo_seed.household(now.date()), capture_time=now.isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock())
+        desktop = Mock()
+        served = Mock(port=12345)
+        served.browser.return_value = nullcontext(desktop)
+        with patch.object(demo, '_wait_surface'), patch.object(demo, '_assert_surface'), \
+             patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), ['twin-robot-mower'])
+        self.assertEqual([call.args[1] for call in save.call_args_list], ['twin-robot-mower'])
+        self.assertTrue(any(call.args[-1] == demo.ROBOT_MOWER_CAMERA
+                            for call in desktop.evaluate.call_args_list if call.args))
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
+            demo.capture(out, ['twin-overview', 'twin-robot-mower'])
+        self.assertEqual([call.args[1] for call in capture.call_args_list], [['twin-overview'], ['twin-robot-mower']])
+
+    def test_robot_mower_seed_guard_and_roundtrip(self):
+        code = r'''
+import os, sys
+from pathlib import Path
+sys.path[:0]=[str(Path.cwd()),str(Path.cwd()/'tests')]
+from tools import demo_seed as seed
+from tools.demo_capture import isolated_data
+os.environ.pop('CHAUFFEUR_DATA_DIR',None)
+try:
+    seed.seed_robot_mower(None)
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('seed must require isolated storage')
+with isolated_data():
+    data,fake=seed.seed()
+    seed.seed_robot_mower(fake)
+    from services import twin_store,twin_ha
+    model=twin_store.current_model()
+    rows=model['site']['furniture']
+    assert {p['asset'] for p in rows}=={'builtin-mower','builtin-mower-dock'}
+    assert seed.visible_strings(rows)<=seed.INVENTED_TEXT
+    assert fake.states[seed.DEMO_MOWER_ENTITY]['state']=='mowing'
+    assert not fake.calls
+    sources=twin_ha.mower_sources(model,{'available':True,'devices':[
+        {'entity_id':seed.DEMO_MOWER_ENTITY,'entities':[e[0] for e in fake.devices[-1]['entities']]}]},states=fake.states)
+    assert sources['demo-mower']['position']=='device_tracker.demo_clover'
+    assert sources['demo-mower']['battery']=='sensor.demo_clover_battery'
+    assert sources['demo-mower']['progress']=='sensor.demo_clover_progress'
+print('robot mower isolated fake seed passed')
 '''
         result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
                                 text=True, capture_output=True, timeout=60)

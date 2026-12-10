@@ -3,8 +3,8 @@ import { canTransform, groupRecord } from './group_transform.js';
 import { siteShapeLabels } from '../objects.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
 import { selectionFields } from './selection_fields.js';
-import { drawOpeningModelSlot, linkEntityPicker } from './object_shelf.js';
-import { objectOperation } from '../objects.js';
+import { drawOpeningModelSlot, drawMowerModelSlot, linkEntityPicker } from './object_shelf.js';
+import { objectOperation, siteRecord } from '../objects.js';
 import { pieceMaterialSlots, sharedMaterialRows, materialsInSelection, replacementOperations, selectUsingMaterial } from './selection_materials.js';
 import { createContextMenu } from './context_menu.js';
 import { materialName } from './material_catalog.js';
@@ -286,6 +286,19 @@ export function drawSelectionCard(host, options) {
           value: () => members.find(member => member.ref?.uv)?.ref.uv, effective: () => slot.resolved?.uv,
           set: uv => patch({ uv }), clear: () => patch({ uv: undefined }) } });
       ownMaterial(row); slotHost.append(row.element);
+    }
+    if (data.records.length && data.records.every(record => record && ['mower','mower_dock'].includes(record.piece.object_kind)
+      && record.piece.object_kind === data.records[0].piece.object_kind)) {
+      drawMowerModelSlot(slotHost, data.records[0], {library, ownSlot:ownMaterial, canEdit, queue:runQueue, report, getKit,
+        getRecord:()=>owners[0].buildingId ? findPiece(getPlan(),owners[0].pieceId,owners[0].buildingId) : siteRecord(getPlan(),owners[0].pieceId),
+        assign:id=>runQueue(async()=>{
+          if (!canEdit()) return;
+          const current=owners.map(ref=>ref.buildingId ? findPiece(getPlan(),ref.pieceId,ref.buildingId)
+            : siteRecord(getPlan(),ref.pieceId));
+          if (current.some(record=>!record)) throw new Error('A selected object no longer exists.');
+          const ops=current.filter(record=>record.piece.asset!==id).map(record=>objectOperation(record,{asset:id}));
+          if (ops.length) await applyBatch(ops); onSaved();
+        })});
     }
     if (refs.every(ref => ref.kind === 'opening')) {
       const records = data.records;

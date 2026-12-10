@@ -78,6 +78,40 @@ try {
 } finally {t.cleanup();delete globalThis.EventSource;}
 assert.deepEqual(domErrors,[]);
 console.log('ok mower shelf, rendered selection card, GPS refresh and live source subscription');
+// Built-in placements take the same floor/ground operations and the Model slot
+// replaces just the asset, preserving the object identity and mower links.
+const {itemOperation}=await import(file('static/twin/editor/library.js'));
+const {mowerEntries}=await import(file('static/twin/live/mower_models.js'));
+for (const entry of mowerEntries) {
+ const site=itemOperation(null,entry,[4,5]);
+ assert.deepEqual(site,{op:'add_site_item',list:'furniture',asset:entry.id,object_kind:entry.object_kind,at:[4,5]});
+ const room={id:'r',polygon:[[0,0],[10,0],[10,10],[0,10]]};
+ const floor=itemOperation({building:{id:'b'},piece:room,kind:'room',point:[5,5,0],surface:'floor'},entry);
+ assert.equal(floor.op,'add_item');assert.equal(floor.asset,entry.id);assert.equal(floor.object_kind,entry.object_kind);
+ assert.deepEqual(floor.host,{floor:'r',u:.5,v:.5});
+ assert.throws(()=>itemOperation({kind:'wall'},entry,[1,2]),/floor or the ground/);
+}
+let chosen={id:'import-mower',kind:'mower',name:'Picked mower'};
+const library={selected:()=>chosen,onSelect:()=>()=>{},reveal:async()=>{}};
+mower.asset='builtin-mower';
+const slotHost=document.createElement('div');document.body.append(slotHost);
+drawObjectShelf(slotHost,{kind:'furniture',piece:mower,index:0},{getPlan:()=>plan,canEdit:()=>true,
+ library,queue:work=>pending=pending.then(work),op:async op=>{saved.push(op);Object.assign(mower,op.properties);},report:error=>{throw error;}});
+await wait(0);
+const slot=slotHost.querySelector('[data-library-slot="Model"]');assert.ok(slot);
+assert.equal(slot.querySelector('[data-slot-name]').textContent,'Robot mower');
+await press(slot.querySelector('[data-slot-use]'));await pending;await wait(0);
+assert.deepEqual(saved.pop().properties,{asset:'import-mower'});assert.equal(mower.object_kind,'mower');
+await press(slot.querySelector('[data-slot-clear]'));await pending;
+assert.deepEqual(saved.pop().properties,{asset:'builtin-mower'});
+// The active multi-selection card exposes the same slot (not just the legacy shelf).
+const current=document.createElement('div');document.body.append(current);
+drawSelectionCard(current,{...options,library});await wait(0);
+const currentSlot=current.querySelector('[data-library-slot="Model"]');assert.ok(currentSlot);
+await press(currentSlot.querySelector('[data-slot-use]'));await pending;await wait(0);
+assert.deepEqual(saved.pop().properties,{asset:'import-mower'});
+assert.deepEqual(domErrors,[]);
+console.log('ok built-in library placement and both Model slot hand paths');
 """
 
 if __name__ == '__main__':

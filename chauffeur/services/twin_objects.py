@@ -11,6 +11,13 @@ from pathlib import Path
 import re
 
 SCHEMA = json.loads((Path(__file__).resolve().parents[1] / 'static/twin/object_schema.json').read_text(encoding='utf-8'))
+BUILTIN_MODELS = {'builtin-mower': 'mower', 'builtin-mower-dock': 'mower_dock'}
+
+
+def validate_builtin(piece, collection=None):
+    asset = piece.get('asset')
+    if isinstance(asset, str) and asset in BUILTIN_MODELS and (kind(piece, collection) != BUILTIN_MODELS[asset] or collection == 'planting'):
+        raise ValueError('Choose the matching robot mower or mower dock model.')
 
 
 def kind(piece, collection=None):
@@ -131,6 +138,13 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
     for field, value in changes.items():
         if field == 'object_kind' and not opening:
             continue
+        if field == 'asset' and not opening and kind(candidate, collection) in ('mower', 'mower_dock'):
+            if not isinstance(value, str):
+                raise ValueError('Choose a library model.')
+            if value not in BUILTIN_MODELS:
+                validate('model', value, {'type': 'model'})
+            candidate['asset'] = value
+            continue
         if field not in schema:
             raise ValueError(f'Unknown property: {field}.')
         if opening and (spec_kind := schema[field].get('kind')):
@@ -148,6 +162,7 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
             candidate.pop(field, None)
         if field == 'rotation':
             candidate[field] %= 360
+    validate_builtin(candidate, collection)
     if opening and isinstance(candidate.get('model'), str):
         from services import twin_imports, twin_model_records
         asset_id = twin_model_records.canonical_asset_id(candidate['model'])
@@ -155,7 +170,7 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
             expected = 'window' if candidate['kind'] == 'window' else 'door'
             if twin_imports.get(asset_id)['kind'] != expected:
                 raise ValueError(f'Choose a {expected} model.')
-    if 'model_materials' in candidate and ('model_materials' in changes or 'model' in changes):
+    if 'model_materials' in candidate and ('model_materials' in changes or 'model' in changes or 'asset' in changes):
         identity = 'model' if opening else 'asset'
         candidate['model_materials'] = model_materials(candidate, opening=opening,
             previous=piece.get('model_materials'), model_changed=new_copy or candidate.get(identity) != piece.get(identity),
@@ -190,6 +205,7 @@ def validate_plan_mowers(plan):
     """Whole-plan saves obey the mower field rules too, before normalization."""
     site = (plan or {}).get('site') or {}
     for piece in placed_objects(plan):
+        validate_builtin(piece)
         if kind(piece) != 'mower':
             continue
         for field, spec in SCHEMA['kinds']['mower'].items():
@@ -206,7 +222,7 @@ def model_materials(piece, *, opening=False, previous=None, model_changed=False,
     from services import twin_model_records
     asset_id = piece.get('model') if opening else piece.get('asset')
     try:
-        parts = twin_model_records.get(asset_id)['parts'] if asset_id else []
+        parts = twin_model_records.get(asset_id)['parts'] if asset_id and asset_id not in BUILTIN_MODELS else []
     except KeyError as exc:
         raise ValueError('Choose a library model before setting its part materials.') from exc
     value = piece['model_materials']
@@ -220,6 +236,7 @@ def model_materials(piece, *, opening=False, previous=None, model_changed=False,
 
 def error(piece, collection=None):
     try:
+        validate_builtin(piece, collection)
         if not isinstance(kind(piece, collection), str) or kind(piece, collection) not in SCHEMA['kinds']:
             return 'invalid object kind'
         schema = fields(piece, collection)

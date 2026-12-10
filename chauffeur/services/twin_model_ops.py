@@ -1676,6 +1676,7 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
                 from services import twin_imports
                 if not twin_imports.get(piece['asset']):
                     raise Refused('Choose an imported model from the library.')
+            twin_objects.validate_builtin(piece)
         building[collection].append(piece)
         _rehost(building, piece, op.get('host'))
         if kind == 'add_anchor' and op.get('device'):
@@ -2403,6 +2404,7 @@ def _site_op(model, op, actor, *, _batch_inplace=False):
         extra = {k: op[k] for k in (*twin_objects.fields({**piece, 'object_kind': op.get('object_kind', 'plant' if name == 'planting' else 'furniture')}, name), 'object_kind') if k in op}
         if extra:
             twin_objects.update(piece, extra, name, new_copy=True, site=(model or {}).get('site'))
+        twin_objects.validate_builtin(piece, name)
         if name == 'planting':
             for field in ('height', 'seed'):
                 if field in op:
