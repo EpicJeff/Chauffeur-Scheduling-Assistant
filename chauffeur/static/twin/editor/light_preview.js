@@ -9,7 +9,7 @@ import { screenColour } from '../own_glow.js';
 // saved preferences, bake ownership or plan mutations belong here.
 export function mountLightPreview(view, { getPlan, getLayout, signal }) {
   const switches = new Set(), listeners = new Set(), glows = new Map(), originals = new Map();
-  let available = new Set(), entities = new Map(), lamps = [], materials = new Map();
+  let available = new Set(), entities = new Map(), lamps = [], materials = new Map(), geometries = new Map();
   let rig = null, stopped = false, ready = false, contentKey = null, lastCandidates = null, lastCamera = null;
   let excess = [], revision = 0;
   let warming = Promise.resolve();
@@ -26,15 +26,27 @@ export function mountLightPreview(view, { getPlan, getLayout, signal }) {
   function bindMaterials() {
     for (const material of [...originals.keys()]) restore(material);
     materials = new Map();
+    geometries = new Map();
     view.scene.traverse(mesh => {
       for (const material of [].concat(mesh.material || [])) {
         if (!material.emissive) continue;
+        if (material.userData?.ownGlow) {
+          if (!geometries.has(material)) geometries.set(material, new Set());
+          geometries.get(material).add(mesh.geometry);
+        }
         for (const id of material.userData?.fixtureModelGlowIds || [material.userData?.fixtureModelGlow]) if (id) {
           if (!materials.has(id)) materials.set(id, new Set());
           materials.get(id).add(material);
         }
       }
     });
+    for (const lamp of lamps) bindLamp(lamp);
+  }
+  function bindLamp(lamp) {
+    lamp.materials = new Set([...(materials.get(lamp.key) || []), ...(materials.get(owner(lamp.emitter)) || [])]);
+    lamp.screenMaterial = [...lamp.materials].find(material => material.userData?.ownGlow);
+    lamp.screenGeometry = [...(geometries.get(lamp.screenMaterial) || [])];
+    return lamp;
   }
   function pool() {
     if (rig) return;
@@ -58,10 +70,10 @@ export function mountLightPreview(view, { getPlan, getLayout, signal }) {
       .filter(e => switches.has(owner(e)) && !e.fire_pit && !e.fire_effect)
       .map(emitter => {
         const position = new THREE.Vector3(...emitter.position);
-        return { emitter, key: emitter.fixture_id, position, distance: emitter.range * FT,
+        return bindLamp({ emitter, key: emitter.fixture_id, position, distance: emitter.range * FT,
           marker: { ...emitter, at: [position.x / FT, -position.z / FT, position.y / FT] },
           intensity: emitter.on ? emitter.brightness * (emitter.intensityScale ?? 1) : 0,
-          rgb: emitter.rgb, palette: emitter.palette };
+          rgb: emitter.rgb, palette: emitter.palette });
       }) : [];
     const keys = new Set(lamps.filter(lamp => ['line', 'area'].includes(lamp.emitter.shape)).map(lamp => lamp.key));
     for (const [key, row] of glows) if (!keys.has(key)) { row.glow.stop(); glows.delete(key); }
@@ -78,9 +90,7 @@ export function mountLightPreview(view, { getPlan, getLayout, signal }) {
     if (stopped || !rig || !switches.size) return;
     // Retry unloaded textures before the idle-camera fast path; successful samples are cached.
     for (const lamp of lamps) if (lamp.emitter.glow_part && !lamp.emitter.explicitColour) {
-      const screen = [...(materials.get(lamp.key) || []), ...(materials.get(owner(lamp.emitter)) || [])]
-        .find(m => m.userData?.ownGlow);
-      const rgb = screen ? screenColour(screen) : lamp.emitter.rgb;
+      const rgb = lamp.screenMaterial ? screenColour(lamp.screenMaterial, lamp.screenGeometry) : lamp.emitter.rgb;
       if (rgb.some((v, i) => v !== lamp.rgb[i])) { lamp.rgb = rgb; revision++; }
     }
     const visible = lamps.filter(lamp => lamp.intensity > 0 &&
@@ -99,8 +109,7 @@ export function mountLightPreview(view, { getPlan, getLayout, signal }) {
       const shown = visible.includes(lamp);
       glows.get(lamp.key)?.glow.update(lamp.rgb, lamp.intensity, shown, lamp.palette);
       if (!shown) continue;
-      const bound = new Set([...(materials.get(lamp.key) || []), ...(materials.get(owner(lamp.emitter)) || [])]);
-      for (const material of bound) {
+      for (const material of lamp.materials) {
         if (!originals.has(material)) originals.set(material, { color: material.emissive.clone(), intensity: material.emissiveIntensity });
         const rgb = material.userData.ownGlow && !lamp.emitter.explicitColour ? [255, 255, 255] : lamp.rgb;
         material.emissive.setRGB(...rgb.map(v => v / 255), THREE.SRGBColorSpace);

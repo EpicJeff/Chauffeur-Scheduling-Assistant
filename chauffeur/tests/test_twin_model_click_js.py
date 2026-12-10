@@ -149,7 +149,7 @@ for(const kind of ['room','door','window','gable-window','yard','porch','lamp','
   const {event}=aim(s);assertHit(s,event);await placeAll(s,event);
  }finally{s.dispose();}
 });
-for(const proxy of [true,false])for(const obstruction of ['transparent','untagged','preview','markers','glow','wall','hidden wall','roof','gutter','terrain','terrain flag'])await test(obstruction+' in front of a model '+(proxy?'with proxy':'without proxy'),async()=>{
+for(const proxy of [true,false])for(const obstruction of ['transparent','untagged','preview','markers','glow','wall','hidden wall','roof','roof group hidden','gutter','terrain','terrain flag'])await test(obstruction+' in front of a model '+(proxy?'with proxy':'without proxy'),async()=>{
  const s=await setup('room');try{
   const {event,point,normal}=aim(s);
   if(!proxy)s.view.pick=()=>null;
@@ -179,6 +179,10 @@ for(const proxy of [true,false])for(const obstruction of ['transparent','untagge
   if(['roof','gutter','terrain'].includes(obstruction))mesh.userData={kind:obstruction,pieceId:'record-less',buildingId:'house'};
   if(obstruction==='terrain flag')mesh.userData={terrain:true};
   s.view.scene.add(mesh);
+  if(obstruction==='roof group hidden'){
+   mesh.userData={kind:'roof',pieceId:'record-less',buildingId:'house'};
+   s.view.groups.roof.add(mesh);s.view.groups.roof.visible=false;
+  }
   if(['roof','gutter','terrain','terrain flag'].includes(obstruction)){
    const hit=s.library.surfaceAt(event);
    if(proxy)assert.notEqual(hit?.kind,'model-part','a nearer record-less structure wins over a model proxy');
