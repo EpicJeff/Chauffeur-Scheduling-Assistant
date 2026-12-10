@@ -21,6 +21,7 @@ Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-garage-link --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-flat-ceiling --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-line-corner --timeout 240 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-shade-match --timeout 240 --out "<dir>"
 
 All service imports live in the isolated worker. The supervisor owns its data
 directory and process tree, including a browser that fails during launch.
@@ -59,6 +60,7 @@ OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinne
 OPT_IN_SHOTS += ('argyle-home-mission-ask', 'argyle-home-board-ready')
 OPT_IN_SHOTS += ('argyle-home-week',)
 OPT_IN_SHOTS += ('twin-line-corner',)
+OPT_IN_SHOTS += ('twin-shade-match',)
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
@@ -72,6 +74,8 @@ VIEW_MODE_STILLS = (
       for mode in ('lit', 'unlit', 'wireframe', 'litwire', 'clay', 'game')),
 )
 LINE_CORNER_STILLS = ('twin-line-corner', 'twin-line-corner-close')
+SHADE_MATCH_HOURS = (10, 13, 17)
+SHADE_MATCH_STILLS = tuple(f'twin-shade-match-{frame}-{hour}' for hour in SHADE_MATCH_HOURS for frame in ('overview', 'porch'))
 GIZMO_STILLS = (
     'twin-gizmo-overview',
     'twin-gizmo-building-move',
@@ -136,6 +140,10 @@ SURFACE_LABELS['argyle-home-board-ready'] = 'Finished board greeting in Argyle h
 SURFACE_LABELS.update({name: name.removeprefix('argyle-rich-') + ' rich card' for name in RICH_PART_SHOTS})
 SURFACE_LABELS['twin-line-corner'] = 'L-shaped patio strip light at night'
 SURFACE_LABELS['twin-line-corner-close'] = 'patio strip light corner close-up'
+SURFACE_LABELS.update({f'twin-shade-match-{frame}-{hour}': f'{label} at {hour}:00'
+                       for hour in SHADE_MATCH_HOURS
+                       for frame, label in (('overview', 'tree shade, covered patio and shaded wall'),
+                                            ('porch', 'covered patio slab and shaded wall'))})
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -175,6 +183,20 @@ PORCH_STAIRS_CAMERA = dict(position=[1.2, 3.8, 7.5], target=[4.2672, 0.15, 2.438
 # (20, -6.5) ft looking up from under the patio.
 LINE_CORNER_CAMERA = dict(position=[1.07, 1.07, 0.30], target=[4.57, 1.83, 1.22])
 LINE_CORNER_CLOSE_CAMERA = dict(position=[5.18, 1.52, 1.07], target=[6.10, 2.44, 1.98])
+# Shade-match views (tools/demo_seed.py seed_shade_match): the oak's court, the
+# covered patio and the front wall under it from the south-east, then the patio
+# slab and wall from the garden. The default demo site sits at latitude 40 and
+# longitude 0, so these June UTC clocks are 10:00, 13:00 and 17:00 sun time.
+SHADE_MATCH_CAMERA = dict(position=[14.0, 4.6, 15.5], target=[7.0, 0.6, 2.4])
+SHADE_MATCH_PORCH_CAMERA = dict(position=[2.6, 2.1, 7.3], target=[4.6, 0.7, 0.9])
+SHADE_MATCH_CLOCK = {hour: f'2026-06-21T{hour}:00:00Z' for hour in SHADE_MATCH_HOURS}
+# Patch samples in plan feet [x, y, height]: the court (open shade and sun),
+# the covered patio slab, and the house front wall's outer face under the patio.
+SHADE_MATCH_PATCHES = {
+    'court': [[x, y, 0.1] for x in range(23, 42, 2) for y in range(-23, -5, 2)],
+    'slab': [[x, y, 0.53] for x in range(8, 21, 2) for y in (-6, -5, -4, -3, -2, -1)],
+    'wall': [[x, -0.27, z] for x in (7, 8, 9, 10, 11, 17, 18, 19, 20, 21) for z in (1, 2, 3, 4, 5, 6)],
+}
 # Close-up camera poses for the 3D gizmo opt-in stills (scene metres, L1 cutaway and front yard).
 GIZMO_LAMP_CAMERA = dict(position=[5.4, 2.35, -4.1], target=[3.9624, 1.7069, -6.6294])
 GIZMO_AREA_CAMERA = dict(position=[7.4, 4.2, -1.3], target=[5.4864, 2.9870, -3.6576])
@@ -242,6 +264,11 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && (view.bake?.fresh?.() || []).includes('light.demo_floor_lamp')
       && (view.bake?.models?.stats?.()?.bricks || 0) >= 3
       && view.state?.time === 'night' && view.levels?.snapshot?.()?.level === 'floor';
+  }
+  if (shot.startsWith('twin-shade-match-')) {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final) ready = ready && (view.plan?.site?.planting || []).some(p => p.id === 'demo-oak')
+      && (view.plan?.site?.hardscape || []).some(h => h.id === 'demo-shade-court') && view.state?.time === 'now';
   }
   if (shot === 'twin-line-corner' || shot === 'twin-line-corner-close') {
     ready = path.endsWith('/house/twin') && twin;
@@ -874,7 +901,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -892,6 +919,7 @@ def _still_names(shots):
             VIEW_MODE_STILLS if shot == 'twin-view-modes' else
             GIZMO_STILLS if shot == 'twin-gizmo' else
             LINE_CORNER_STILLS if shot == 'twin-line-corner' else
+            SHADE_MATCH_STILLS if shot == 'twin-shade-match' else
             ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else
             ('study-standards', 'study-standards-unit') if shot == 'study-standards' else (shot,))]
 
@@ -912,6 +940,10 @@ def _publish_stills(stage, out, shots):
             shutil.copyfile(stage / (name + '.png'), filename)
         for temporary, destination in pending:
             os.replace(temporary, destination)
+        # A shot may leave measurements beside its stills (twin-shade-match).
+        for shot in shots:
+            if (stage / (shot + '.json')).is_file():
+                shutil.copyfile(stage / (shot + '.json'), out / (shot + '.json'))
     finally:
         for temporary, _destination in pending:
             temporary.unlink(missing_ok=True)
@@ -2519,6 +2551,42 @@ def _capture_pages(served, data, token, out, shots):
             finally:
                 for eid, state in prev_states.items():
                     fake.states[eid]['state'] = state
+        if 'twin-shade-match' in shots:
+            import json
+            goto_surface(desktop, 'twin-shade-match-overview-10', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+            measures = {}
+            for hour in SHADE_MATCH_HOURS:
+                for frame, pose in (('overview', SHADE_MATCH_CAMERA), ('porch', SHADE_MATCH_PORCH_CAMERA)):
+                    name = f'twin-shade-match-{frame}-{hour}'
+                    with _shot_stage(name, 'clear daylight shade'):
+                        desktop.evaluate("""({iso, pose}) => {
+                          const v = window.__twin;
+                          v.setLiveWeather(false);
+                          v.setTime('now');
+                          v.setClock(iso);
+                          // A clock jump refreshes the sun map at most once a minute; the shot needs it now.
+                          v.scene.getObjectByName('real-sun').shadow.needsUpdate = true;
+                          v.controls.minDistance = 0.2;
+                          v.controls.maxPolarAngle = Math.PI;
+                          v.setCameraState(pose);
+                          v.render();
+                        }""", dict(iso=SHADE_MATCH_CLOCK[hour], pose=pose))
+                    save(desktop, name, True)
+                    # Measured after the still settled: cost and where each patch sample lands.
+                    measures[name] = desktop.evaluate("""(patches) => {
+                      const v = window.__twin, FT = 0.3048, cam = v.camera, canvas = v.renderer3.domElement;
+                      const rect = canvas.getBoundingClientRect(), p = cam.position.clone();
+                      const at = Object.fromEntries(Object.entries(patches).map(([kind, points]) => [kind, points.map(([x, y, z]) => {
+                        p.set(x * FT, z * FT, -y * FT).project(cam);
+                        return [rect.left + (p.x + 1) / 2 * rect.width, rect.top + (1 - p.y) / 2 * rect.height, p.z];
+                      }).filter(([px, py, d]) => d < 1 && px >= rect.left && py >= rect.top && px < rect.right && py < rect.bottom)]));
+                      const stats = v.stats(), sun = v.scene.getObjectByName('real-sun');
+                      const ray = sun.position.clone().sub(sun.target.position).normalize();
+                      return { draws: stats.drawCalls, triangles: stats.triangles,
+                        programs: v.renderer3.info.programs?.length ?? null,
+                        sun_elevation_deg: Math.asin(ray.y) * 180 / Math.PI, at };
+                    }""", SHADE_MATCH_PATCHES)
+            (out / 'twin-shade-match.json').write_text(json.dumps(measures, indent=1), encoding='utf-8')
 
 
 @contextmanager
@@ -2601,6 +2669,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-line-corner' in shots:
             from tools.demo_seed import seed_line_corner
             seed_line_corner()
+        if 'twin-shade-match' in shots:
+            from tools.demo_seed import seed_shade_match
+            seed_shade_match()
         if 'twin-water-drive' in shots:
             from tools.demo_seed import seed_water_drive
             seed_water_drive(fake)

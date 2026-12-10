@@ -1916,6 +1916,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])
         inventory.extend(demo.LINE_CORNER_STILLS)
+        inventory.extend(demo.SHADE_MATCH_STILLS)
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['twin-post-card'], 'patio post card')

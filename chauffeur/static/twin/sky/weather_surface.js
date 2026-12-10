@@ -521,6 +521,8 @@ weatherWorld=instanceMatrix*weatherWorld;
 vWeatherWorld=(modelMatrix*weatherWorld).xyz;`;
   THREE.ShaderChunk.lights_pars_begin=WEATHER_GLSL+THREE.ShaderChunk.lights_pars_begin;
   THREE.ShaderChunk.normal_fragment_maps+=APPLY;
+  // Covered up-facing faces move from hemisphere sky to hemisphere ground by
+  // cov (stageRing[6..8].w = ground - sky), the one bounce vertical faces get.
   THREE.ShaderChunk.lights_fragment_maps+=`
 #if defined(WEATHER_SURFACE_ACTIVE)&&!defined(WEATHER_SURFACE_WATER)&&!defined(WEATHER_SURFACE_SUBMERGED)&&defined(USE_FOG)&&defined(STAGE_HAZE_RING)
 {

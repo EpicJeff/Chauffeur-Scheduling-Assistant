@@ -100,6 +100,21 @@ const bands = [
 // day, so shade reads about a stop under sunlit ground. Without sun shadows
 // that balance would only flatten the picture, so those views keep the fill.
 const shadowedBands = new Map([[0, { ambient: .5 }], [6, { ambient: .5, environment: .4 }]]);
+// Shade fill is white balanced the way a camera balanced for daylight sees it:
+// the hemisphere sky and ground keep (1 - D) of their own cast (von Kries,
+// CIECAM02-style degree of adaptation D) at their own luminance, so sunlit
+// ground does not move. Balancing against the atmosphere's sun + sky
+// illuminant itself reads bluer, not less (its direct sun is warmer than the
+// sky). D = .85 puts clear-day open shade at about a quarter of the raw sky's
+// chroma and still cool; covered and vertical shade share one near-neutral
+// family. Night and deep twilight keep the moonlit blue (D follows the sun).
+export const SHADE_WHITE_BALANCE = .85;
+const luminance = rgb => rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722;
+export function balanceFill(rgb, degree = SHADE_WHITE_BALANCE) {
+  const peak = Math.max(...rgb, 1e-6), n = rgb.map(v => Math.max(0, v) / peak);
+  const kept = n.map(v => Math.pow(v, 1 - clamp(degree))), scale = luminance(n) / Math.max(luminance(kept), 1e-6);
+  return kept.map(v => v * scale);
+}
 export function lookAt(altitudeDeg, moon = { altitude: 0, fraction: 0 }, { shadows = false, overcast = 0, sunTransmittance = 1, zenith = null, ground = null, nightBrightness = NIGHT_BRIGHTNESS_DEFAULT } = {}) {
   const floor = nightFloor(nightBrightness);
   const band = ([edge, look]) => {
@@ -120,8 +135,12 @@ export function lookAt(altitudeDeg, moon = { altitude: 0, fraction: 0 }, { shado
   const t = smooth((altitudeDeg - lower[0]) / (upper[0] - lower[0]));
   const look = Object.fromEntries(Object.keys(lower[1]).map(key => [key, mix(lower[1][key], upper[1][key], t)]));
   const c = clamp(overcast), colour = rgb => { const peak = Math.max(...rgb, 1e-6); return rgb.map(v => v / peak); };
+  const degree = SHADE_WHITE_BALANCE * smooth(altitudeDeg / 6);
   return { ...look, ambient: look.ambient * (1 + .35 * c), environment: look.environment * (1 + .35 * c),
+    // skyColor/groundColor are the raw peak-normalised irradiances (weather
+    // tints read them); the hemisphere light takes the balanced fill.
     skyColor: zenith ? colour(zenith) : null, groundColor: ground ? colour(ground) : null,
+    skyFill: zenith ? balanceFill(zenith, degree) : null, groundFill: ground ? balanceFill(ground, degree) : null,
     // The directional light uses the clear value and is attenuated per fragment.
     // The house-centre value is also available to scalar daylight consumers.
     sunClear: (shadows ? 7 : 3) * smooth(altitudeDeg / 6),
