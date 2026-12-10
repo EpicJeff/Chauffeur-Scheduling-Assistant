@@ -1,6 +1,10 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1099 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1100 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1100 (2026-12-10, offline tests only, NOT device-verified): "Navigate to <event>" finds the event from loose wording.**
+
+Design `docs/design/argyle-four-fixes.md` piece 3. `services/phone_actions.py` `_title_matches` compares normalised title words (punctuation dropped, filler such as "the", "event", "calendar", "today" ignored), accepts either side's words as a subset of the other's and a joined or split pair ("afterschool" = "after school"); targets shorter than 4 letters never match. Among title matches at one location, today's unended occurrence wins (`_title_event_order`), then the usual order. A bare name that is not an event but shares a 4+ letter word with a visible event title returns the "look it up with get_calendar_events" error instead of a route; any other bare place name is routed with the home town appended (`_home_town`: `maps.get_home_location()` minus the street part, postcode and country, state code kept), so it no longer lands in another city. Addresses with digits route as given. The phone tool description tells the model to look events up and pass the id. Live asks `navigate-afterschool-loose` and `navigate-afterschool-joined` added. Tests: `tests/test_phone_actions.py`, `tests/test_hero_card_phone.py`, `tests/test_argyle_live.py`.
 
 **v2.499.1099 (2026-12-10, offline tests and a fake-camera browser check only, NOT device-verified against real go2rtc): Live camera video in the twin's camera card, with Expand to full screen.**
 
