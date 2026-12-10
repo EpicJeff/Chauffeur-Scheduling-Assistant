@@ -15,14 +15,22 @@ export function mountRing(view, live, {hit, position, tap, scene, dismiss, navig
   const options = {signal: events.signal};
   const inside = event => root.contains?.(event.target);
   // The marker labels keep clear of the ring: the layer hears whenever it lands somewhere new.
-  function settle(key) { if (placed !== key) { placed = key; moved(); } }
+  function settle(key) {
+    if (placed !== key) {
+      placed = key; moved();
+      document.dispatchEvent(new CustomEvent('twinringmoved', {detail:{deviceId:row?.device_id || null}}));
+    }
+  }
   // A control that grows or shrinks inside the ring (the twin colour editor) asks to be placed again.
   root.addEventListener('twin-relayout', () => { if (row) draw(); }, {signal: events.signal});
   function close() {
     // The row is dropped first: a control that speaks while it stops finds no ring to redraw.
     const old = builder; builder = null; row = null; anchor = null; signature = '';
     old?.stop?.();
-    root.hidden = true; root.replaceChildren(); settle('');
+    root.hidden = true; root.replaceChildren();
+    // Even a ring that never fitted must announce that its camera is free again.
+    if (!placed) document.dispatchEvent(new CustomEvent('twinringmoved', {detail:{deviceId:null}}));
+    settle('');
     // A ring opened from the room panel gives the keyboard focus back (review L7).
     const back = returnFocus; returnFocus = null;
     if (back?.isConnected && typeof back.focus === 'function') back.focus();

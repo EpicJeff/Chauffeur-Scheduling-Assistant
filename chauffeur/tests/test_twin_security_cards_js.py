@@ -4,7 +4,7 @@ import twin_live_node_rig as R
 from test_twin_camera_feed_js import DRIVER as FEED_DRIVER
 
 DRIVER = FEED_DRIVER.split('const checks=[];')[0] + r"""
-const {mountSecurityCards,cardAnchor,cardWidth,relaxCards}=await import(file('static/twin/live/security_cards.js'));
+const {mountSecurityCards,cardAnchor,cardWidth,relaxCards,LIVE_CARDS}=await import(file('static/twin/live/security_cards.js'));
 const checks=[],check=(n,f)=>checks.push([n,f]);
 function setup(tier='high',count=1,realRing=false) {
  const canvas=document.createElement('canvas'); document.body.append(canvas);
@@ -25,6 +25,29 @@ function setup(tier='high',count=1,realRing=false) {
  return {layer,view,live,cameras,ringHandle,card:()=>document.querySelector('.twin-security-card'),ring:()=>taken,
  cleanup(){ringHandle?.stop();taken?.stop();taken?.remove();layer.stop();canvas.remove();}};
 }
+// Instrument browser layout APIs, including the canvas's own rect implementation.
+function countReads() {
+ const counts={rect:0,css:0,height:0},undo=[];
+ for(const node of document.querySelectorAll('*')) {
+   const ownRect=Object.getOwnPropertyDescriptor(node,'getBoundingClientRect'),rect=node.getBoundingClientRect;
+   node.getBoundingClientRect=function(){counts.rect++;return rect.call(this);};
+   undo.push(()=>{if(ownRect)Object.defineProperty(node,'getBoundingClientRect',ownRect);else delete node.getBoundingClientRect;});
+   const ownHeight=Object.getOwnPropertyDescriptor(node,'offsetHeight'),height=node.offsetHeight;
+   Object.defineProperty(node,'offsetHeight',{configurable:true,get(){counts.height++;return height;}});
+   undo.push(()=>{if(ownHeight)Object.defineProperty(node,'offsetHeight',ownHeight);else delete node.offsetHeight;});
+ }
+ const css=globalThis.getComputedStyle;
+ globalThis.getComputedStyle=(...args)=>{counts.css++;return css(...args);};
+ undo.push(()=>{globalThis.getComputedStyle=css;});
+ counts.rect=counts.css=counts.height=0;
+ return {counts,stop(){undo.forEach(fn=>fn());}};
+}
+function noTokenInCards() {
+ for(const node of document.querySelectorAll('.twin-security-cards img, .twin-security-cards video, .twin-security-card-poster')) {
+   assert.doesNotMatch(String(node.src||''),/device_token|token=/);
+   assert.doesNotMatch(String(node.poster||''),/device_token|token=/);
+ }
+}
 check('one_card_per_camera_and_anchor_width_math',()=>{
  const t=setup('high',2);try{
  assert.equal(document.querySelectorAll('.twin-security-card').length,2);
@@ -43,11 +66,149 @@ check('relaxation_separates_and_clamps',()=>{
  assert.deepEqual(ring,{x:200,y:8,width:400,height:400,fixed:true});
 });
 check('settled_frames_have_no_dom_writes',async()=>{
- const t=setup();try{t.layer.draw('security');await flush();
+ const t=setup();try{t.layer.draw('security');await flush();t.layer.draw('security');
  let writes=0;const nodes=[...document.querySelectorAll('.twin-security-cards *'),document.querySelector('.twin-security-cards')];
  for(const node of nodes){node.style=new Proxy(node.style,{set(o,k,v){writes++;o[k]=v;return true;}});
  for(const prop of ['hidden','textContent']){let value=node[prop];Object.defineProperty(node,prop,{configurable:true,get:()=>value,set:v=>{writes++;value=v;}});}}
+ const reads=countReads();
  for(let i=0;i<20;i++)t.layer.draw('security');assert.equal(writes,0);
+ reads.stop();assert.deepEqual(reads.counts,{rect:0,css:0,height:0});
+ }finally{t.cleanup();}
+});
+check('orbit_has_no_per_frame_height_or_style_reads',async()=>{
+ const t=setup();try{
+ t.layer.draw('security');await flush();t.layer.draw('security');
+ const reads=countReads();
+ for(let i=0;i<20;i++){t.view.camera.position.x+=.01;t.view.camera.updateMatrixWorld(true);t.layer.draw('security');}
+ reads.stop();assert.equal(reads.counts.height,0);assert.equal(reads.counts.css,0);assert.equal(reads.counts.rect,0);
+ }finally{t.cleanup();}
+});
+check('high_low_and_handover_have_no_token_posters',async()=>{
+ for(const tier of ['high','low']) {
+ const t=setup(tier,1,true);try{
+ t.layer.draw('security');await flush();t.layer.draw('security');noTokenInCards();
+ t.card().dispatchEvent(new MouseEvent('click',{bubbles:true}));await flush();noTokenInCards();
+ assert.equal(t.card().querySelector('img'),null);
+ if(tier==='high')assert.equal(t.card().dataset.state,'handed-over');
+ }finally{t.cleanup();}
+ }
+});
+check('marker_open_borrows_live_card_without_a_second_peer_or_offer',async()=>{
+ const t=setup('high',1,true);try{
+ t.layer.draw('security');await flush();const media=t.card().querySelector('video');
+ t.live.openRing(t.cameras[0].marker);await flush();
+ assert.equal(pcs.length,1);assert.equal(offers().length,1);
+ assert.ok(document.querySelector('[data-ring]').contains(media));assert.equal(t.card().dataset.state,'handed-over');
+ assert.equal(t.card().querySelector('img'),null);noTokenInCards();
+ }finally{t.cleanup();}
+});
+check('low_card_and_marker_taps_pause_stills_until_ring_close',async()=>{
+ for(const markerTap of [false,true]) {
+ const t=setup('low',1,true);try{
+ t.layer.draw('security');await flush();
+ const before=calls.filter(c=>c.url.includes('?t=')).length;
+ if(markerTap)t.live.openRing(t.cameras[0].marker);
+ else t.card().dispatchEvent(new MouseEvent('click',{bubbles:true}));
+ await flush();t.layer.draw('security');await advance(3000);t.layer.draw('security');
+ assert.equal(calls.filter(c=>c.url.includes('?t=')).length,before);
+ t.ringHandle.close();t.layer.draw('security');await flush();
+ assert.equal(calls.filter(c=>c.url.includes('?t=')).length,before+1);
+ }finally{t.cleanup();}
+ }
+});
+check('four_nearest_live_slots_hysteresis_and_no_orbit_churn',async()=>{
+ const t=setup('high',6);try{
+ assert.equal(LIVE_CARDS,4);
+ t.cameras.slice(0,6).forEach((c,i)=>c.spec.origin.set(0,0,-i*3));
+ t.layer.draw('security');await flush();
+ assert.equal(offers().length,4);assert.equal(pcs.filter(p=>!p.closed).length,4);
+ assert.equal(document.querySelectorAll('.twin-security-card-badge').filter(n=>n.textContent==='STILL \u00b7 tap for live').length,2);
+ const initial=offers().length;
+ for(let i=0;i<20;i++){t.view.camera.position.x+=.01;t.view.camera.updateMatrixWorld(true);t.layer.draw('security');await advance(16);}
+ assert.equal(offers().length,initial);assert.equal(deletes().length,0);
+ // A challenger only a little nearer cannot evict an incumbent.
+ t.cameras[4].spec.origin.z=-8;t.layer.draw('security');await advance(150);t.layer.draw('security');await flush();
+ assert.equal(offers().length,initial);
+ t.cameras[5].spec.origin.z=2;t.layer.draw('security');await advance(150);t.layer.draw('security');await flush();
+ assert.equal(offers().length,initial+1);assert.equal(deletes().length,1);assert.equal(pcs.filter(p=>!p.closed).length,4);
+ }finally{t.cleanup();}
+});
+check('tier_changes_reopen_feeds_and_low_is_opaque',async()=>{
+ const t=setup();try{
+ t.layer.draw('security');await flush();t.view.tier='low';t.layer.draw('security');await flush();
+ assert.equal(deletes().length,1);assert.equal(t.card().dataset.state,'still');
+ assert.equal(document.querySelector('.twin-security-cards').dataset.tier,'low');
+ noTokenInCards();t.view.tier='high';t.layer.draw('security');await flush();assert.equal(offers().length,2);
+ t.view.tier='medium';t.layer.draw('security');await flush();assert.equal(offers().length,3);
+ const css=readFileSync(root+'/templates/house_twin.html','utf8');
+ assert.match(css,/data-tier="low"[^}]+background:var\(--twinSelectedText\); backdrop-filter:none/);
+ }finally{t.cleanup();}
+});
+check('refused_cards_are_stable_and_use_only_phrasing_children',async()=>{
+ const t=setup();try{
+ t.cameras[0].marker.offered=false;t.layer.draw('security');await flush();t.layer.draw('security');
+ let replacements=0;const media=t.card().querySelector('.twin-security-card-media');
+ const replace=media.replaceChildren;media.replaceChildren=function(...args){replacements++;return replace.apply(this,args);};
+ for(let i=0;i<20;i++){t.view.camera.position.x+=.01;t.view.camera.updateMatrixWorld(true);t.layer.draw('security');}
+ assert.equal(replacements,0);assert.equal(t.card().querySelector('div, b'),null);assert.equal(calls.length,0);
+ }finally{t.cleanup();}
+});
+check('leader_hidden_when_origin_is_behind_but_anchor_is_visible',async()=>{
+ const t=setup();try{
+ t.cameras[0].spec={origin:new THREE.Vector3(0,0,13),axis:new THREE.Vector3(0,0,-1),length:20};
+ t.layer.draw('security');await flush();assert.equal(t.card().hidden,false);
+ assert.equal(document.querySelector('.twin-security-card-line').hidden,true);
+ }finally{t.cleanup();}
+});
+check('wheel_is_forwarded_to_canvas_and_failed_snapshot_stays_empty',async()=>{
+ const t=setup('high',1,true),oldWheel=globalThis.WheelEvent;try{
+ globalThis.WheelEvent=class extends MouseEvent {};
+ let received;const canvas=t.view.renderer3.domElement;canvas.addEventListener('wheel',e=>{received=e;});
+ const event=new WheelEvent('wheel',{deltaX:2,deltaY:17,deltaMode:1,clientX:200,clientY:100,ctrlKey:true,bubbles:true,cancelable:true});
+ t.card().dispatchEvent(event);assert.ok(event.defaultPrevented);assert.equal(received.deltaY,17);assert.equal(received.ctrlKey,true);
+ t.layer.draw('security');await flush();
+ const proto=Object.getPrototypeOf(canvas),getContext=proto.getContext;
+ try{
+ proto.getContext=()=>({drawImage(){throw new Error('frame not ready');}});
+ t.card().dispatchEvent(new MouseEvent('click',{bubbles:true}));await flush();
+ assert.equal(t.card().querySelector('.twin-security-card-media').childNodes.length,0);
+ assert.equal(offers().length,1);
+ }finally{proto.getContext=getContext;}
+ }finally{globalThis.WheelEvent=oldWheel;t.cleanup();}
+});
+check('ring_side_union_and_resize_events_refresh_cached_bounds',async()=>{
+ const t=setup();let observer,disconnected=false;
+ const OldObserver=globalThis.ResizeObserver;
+ // A fresh layer observes the canvas and controls, and disconnects on stop.
+ t.layer.stop();
+ globalThis.ResizeObserver=class{constructor(fn){this.fn=fn;observer=this;this.nodes=[];}observe(node){this.nodes.push(node);}disconnect(){disconnected=true;}};
+ const controls=document.getElementById('twin-controls');
+ const ring=document.createElement('aside');ring.setAttribute('data-ring','');document.body.append(ring);
+ const side=document.createElement('span');side.className='twin-ring-side';ring.append(side);
+ ring.getBoundingClientRect=()=>({left:400,top:300,right:500,bottom:400,width:100,height:100});
+ side.getBoundingClientRect=()=>({left:500,top:300,right:850,bottom:650,width:350,height:350});
+ const layer=mountSecurityCards({view:t.view,live:t.live,cameras:t.cameras});
+ try{
+ assert.ok(observer.nodes.includes(controls));assert.ok(observer.nodes.includes(t.view.renderer3.domElement));
+ layer.draw('security');await flush();layer.draw('security');
+ const card=t.card(),xy=card.style.transform.match(/translate3d\(([-.\d]+)px, ([-.\d]+)px/).slice(1).map(Number);
+ const width=parseFloat(card.style.width),height=width*9/16+36;
+ assert.ok(xy[0]+width<=400||xy[0]>=850||xy[1]+height<=300||xy[1]>=650,'avoid the entire ring plus side card');
+ for(const signal of ['window','observer','ring']){
+ const reads=countReads();
+ if(signal==='window')window.dispatchEvent(new Event('resize'));
+ if(signal==='observer')observer.fn();
+ if(signal==='ring')document.dispatchEvent(new CustomEvent('twinringmoved',{detail:{deviceId:null}}));
+ layer.draw('security');reads.stop();assert.ok(reads.counts.rect>0,signal);
+ }
+ }finally{layer.stop();assert.equal(disconnected,true);ring.remove();globalThis.ResizeObserver=OldObserver;t.cleanup();}
+});
+check('reopening_a_borrowed_camera_does_not_restart_the_pin_until_ring_closes',async()=>{
+ const t=setup('high',1,true);try{
+ t.layer.draw('security');await flush();t.live.openRing(t.cameras[0].marker);await flush();
+ t.live.openRing(t.cameras[0].marker);await flush();t.layer.draw('security');await flush();
+ assert.equal(offers().length,2);assert.equal(pcs.filter(p=>!p.closed).length,1);
+ t.ringHandle.close();t.layer.draw('security');await flush();assert.equal(offers().length,3);
  }finally{t.cleanup();}
 });
 check('offscreen_fades_stops_at_five_seconds_and_reopens',async()=>{

@@ -43,8 +43,27 @@ process.exit(0);
 ''', {'guard': SURFACE_STATE}) == 0
     with isolated_data():
         data, fake = seed()
-        seed_camera(fake)
         from services import ha_api, twin_store, camera_webrtc
+        previous_fetch, previous_stream = ha_api.fetch_binary, ha_api.stream_binary
+        forwarded = []
+
+        def other_fetch(path, **kw):
+            if path == '/api/demo-other-still':
+                forwarded.append((path, kw))
+                return b'other frame', 'image/png'
+            return previous_fetch(path, **kw)
+
+        def other_stream(path, **kw):
+            if path == '/api/demo-other-stream':
+                forwarded.append((path, kw))
+                return 'other stream'
+            return previous_stream(path, **kw)
+
+        ha_api.fetch_binary, ha_api.stream_binary = other_fetch, other_stream
+        seed_camera(fake)
+        assert ha_api.fetch_binary('/api/demo-other-still', limit=10) == (b'other frame', 'image/png')
+        assert ha_api.stream_binary('/api/demo-other-stream', timeout=2) == 'other stream'
+        assert forwarded == [('/api/demo-other-still', {'limit': 10}), ('/api/demo-other-stream', {'timeout': 2})]
         assert fake.states[DEMO_CAMERA_ENTITY]['attributes']['friendly_name'] == 'Porch camera'
         assert camera_webrtc.client_config(DEMO_CAMERA_ENTITY) == {'ice_servers': [], 'stream_types': ['mjpeg']}
         model = twin_store.current_model()

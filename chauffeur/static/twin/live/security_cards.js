@@ -1,8 +1,8 @@
-import { openFeed, handOver } from './camera_feed.js';
+import { openFeed, handOver, registerLender } from './camera_feed.js';
 import { modeShows } from './mode_state.js';
 import { safeArea } from './safe_area.js';
-import { base } from '../twin_library.js';
 
+export const LIVE_CARDS = 4;
 export const cardAnchor = spec => spec.origin.clone().addScaledVector(spec.axis, .4 * spec.length);
 export const cardWidth = distanceM => Math.max(160, Math.min(280, 280 - (distanceM - 6) * 5));
 
@@ -52,55 +52,92 @@ const style = (node, property, value) => { if (node.style[property] !== value) n
 
 export function mountSecurityCards({view, live, cameras}) {
   const layer = make('div', 'twin-security-cards'); layer.hidden = true; document.body.append(layer);
-  const events = new AbortController();
-  let enabled = false, stopped = false, lastKey = '';
+  const canvas = view.renderer3.domElement, events = new AbortController();
+  let enabled = false, stopped = false, dirty = true, geometryDirty = true, rankDirty = true, rankTimer;
+  let rect, safe, ringBox, ringDevice = null, lastCamera, lastTier, lastLevel, lastBuilding, lastFloor, lastRoom;
+  const matrices = new Float64Array(32); matrices.fill(NaN);
   const rows = cameras.filter(c => c.marker.kind === 'camera' || c.marker.entity_id?.startsWith('camera.')).map(entry => {
     const line = make('div', 'twin-security-card-line', layer); line.hidden = true;
     const card = make('button', 'twin-security-card', layer); card.type = 'button'; card.hidden = true;
     card.dataset.entityId = entry.marker.entity_id;
-    const media = make('div', 'twin-security-card-media', card);
-    const header = make('div', 'twin-security-card-header', card);
-    const name = make('b', 'twin-security-card-name', header); name.textContent = entry.marker.name || 'Camera';
+    const media = make('span', 'twin-security-card-media', card);
+    const header = make('span', 'twin-security-card-header', card);
+    const name = make('span', 'twin-security-card-name', header); name.textContent = entry.marker.name || 'Camera';
     const badge = make('span', 'twin-security-card-badge', header); badge.hidden = true;
-    const copy = make('div', 'twin-security-card-copy', card); copy.setAttribute('role', 'status'); copy.hidden = true;
-    const row = {entry, card, line, media, badge, copy, feed:null, loan:null, offTimer:null, fadeTimer:null, visible:false};
+    const copy = make('span', 'twin-security-card-copy', card); copy.setAttribute('role', 'status'); copy.hidden = true;
+    const row = {entry, card, line, media, header, name, badge, copy, feed:null, loan:null,
+      offTimer:null, fadeTimer:null, visible:false, liveSlot:false, suspended:false,
+      metricsDirty:true, textHeight:40, specValues:new Float64Array(7).fill(NaN)};
     card.addEventListener('click', event => {
       event.stopPropagation();
-      if (row.loan && !row.loan.stopped) return;
+      if (row.loan && !row.loan.stopped || row.suspended) return;
       const marker = entry.marker, current = live.marker?.(marker.device_id) || marker;
-      if (view.tier !== 'low' && row.feed) {
-        row.loan = row.feed; row.feed = null;
-        handOver(marker.entity_id, row.loan);
-        row.loan.setOnState(() => {});
-        // The ring moves the live element. Keep the camera's existing poster here.
-        const poster = make('img', 'twin-security-card-poster'); poster.alt = name.textContent;
-        const still = row.still;
-        if (still) poster.src = still;
-        media.replaceChildren(poster); badge.hidden = true; copy.hidden = true;
-        card.dataset.state = 'handed-over';
-      }
+      if (row.feed && !row.stillOnly) handOver(marker.entity_id, lend(row));
+      else suspend(row);
       live.openRing({...marker, ...current});
     }, {signal:events.signal});
+    card.addEventListener('wheel', event => {
+      event.preventDefault(); event.stopPropagation();
+      canvas.dispatchEvent(new WheelEvent('wheel', {
+        deltaX:event.deltaX, deltaY:event.deltaY, deltaZ:event.deltaZ, deltaMode:event.deltaMode,
+        clientX:event.clientX, clientY:event.clientY, ctrlKey:event.ctrlKey, shiftKey:event.shiftKey,
+        altKey:event.altKey, metaKey:event.metaKey, bubbles:true, cancelable:true,
+      }));
+    }, {signal:events.signal, passive:false});
     return row;
   });
-
+  function text(row, badge, copy) {
+    if (row.badge.textContent !== badge || row.copy.textContent !== copy) { row.metricsDirty = true; dirty = true; }
+    assign(row.badge, 'textContent', badge); assign(row.badge, 'hidden', !badge);
+    assign(row.copy, 'textContent', copy); assign(row.copy, 'hidden', !copy);
+  }
   function close(row) { row.feed?.stop(); row.feed = null; }
+  function suspend(row) {
+    close(row); row.suspended = true;
+    if (row.media.childNodes.length) row.media.replaceChildren();
+    text(row, '', ''); assign(row.card.dataset, 'state', 'handed-over');
+  }
+  function lend(row) {
+    const feed = row.feed;
+    if (!feed) return null;
+    // Capture pixels, never a still URL (including when video is not ready yet).
+    let poster = null;
+    try {
+      if (feed.element) {
+        const shot = document.createElement('canvas'); shot.className = 'twin-security-card-poster';
+        shot.width = Math.max(1, Math.round(row.width || 280)); shot.height = Math.round(shot.width * 9 / 16);
+        shot.getContext('2d').drawImage(feed.element, 0, 0, shot.width, shot.height); poster = shot;
+      }
+    } catch { /* An unready frame leaves an empty media box. */ }
+    row.feed = null; row.loan = feed; feed.setOnState(() => {});
+    row.media.replaceChildren(...(poster ? [poster] : [])); text(row, '', '');
+    assign(row.card.dataset, 'state', 'handed-over');
+    return feed;
+  }
+  const unregister = registerLender(entityId => {
+    if (!enabled || stopped) return null;
+    const row = rows.find(r => r.entry.marker.entity_id === entityId);
+    if (!row || !row.feed) return null;
+    if (row.stillOnly) { suspend(row); return null; }
+    return lend(row);
+  });
   function open(row) {
-    if (row.feed || row.loan && !row.loan.stopped || !row.visible || !enabled) return;
-    row.loan = null; row.media.replaceChildren();
+    if (row.feed || row.loan && !row.loan.stopped || row.suspended || !row.visible || !enabled) return;
+    row.loan = null;
     const marker = row.entry.marker, current = live.marker?.(marker.device_id) || marker;
+    if (ringDevice === marker.device_id) return;
     if (current.offered === false) {
-      row.card.dataset.state = 'refused'; row.copy.textContent = 'This camera is not available here.'; row.copy.hidden = false; return;
+      if (row.media.childNodes.length) row.media.replaceChildren();
+      assign(row.card.dataset, 'state', 'refused'); text(row, '', 'This camera is not available here.'); return;
     }
-    const path = base() + 'api/house/camera/' + encodeURIComponent(marker.entity_id);
-    row.still = current.still || (window.chfAuthUrl ? window.chfAuthUrl(path) : path);
+    if (row.media.childNodes.length) row.media.replaceChildren();
+    row.still = current.still;
+    row.openTier = view.tier; row.stillOnly = view.tier === 'low' || !row.liveSlot;
     row.feed = openFeed({entityId:marker.entity_id, name:marker.name, host:row.media, still:row.still,
-      stillOnly:view.tier === 'low', onState:(state, copy) => {
+      stillOnly:row.stillOnly, onState:(state, copy) => {
         assign(row.card.dataset, 'state', state);
-        const badge = state === 'still' ? (view.tier === 'low' ? 'STILL · tap for live' : 'STILL') : ['webrtc', 'mjpeg'].includes(state) ? 'LIVE' : '';
-        assign(row.badge, 'textContent', badge); assign(row.badge, 'hidden', !badge);
-        assign(row.copy, 'textContent', copy || ''); assign(row.copy, 'hidden', !copy);
-        lastKey = ''; // A changed copy line can change the card's measured height.
+        text(row, state === 'still' ? (row.stillOnly ? 'STILL \u00b7 tap for live' : 'STILL')
+          : ['webrtc', 'mjpeg'].includes(state) ? 'LIVE' : '', copy || '');
       }});
   }
   function visibility(row, visible) {
@@ -108,75 +145,150 @@ export function mountSecurityCards({view, live, cameras}) {
     row.visible = visible;
     if (visible) {
       clearTimeout(row.offTimer); clearTimeout(row.fadeTimer); row.offTimer = row.fadeTimer = null;
-      assign(row.card, 'hidden', false); assign(row.line, 'hidden', false);
+      assign(row.card, 'hidden', false);
       style(row.card, 'opacity', '1'); style(row.line, 'opacity', '1');
     } else {
       style(row.card, 'opacity', '0'); style(row.line, 'opacity', '0');
       row.fadeTimer = setTimeout(() => { row.card.hidden = row.line.hidden = true; }, 200);
-      row.offTimer = setTimeout(() => { close(row); row.offTimer = null; }, 5000);
+      row.offTimer = setTimeout(() => { close(row); row.liveSlot = false; row.offTimer = null; rankDirty = dirty = true; }, 5000);
     }
   }
+  function invalidate() { geometryDirty = dirty = true; }
+  window.addEventListener('resize', invalidate, {signal:events.signal});
+  document.addEventListener('twinringmoved', event => {
+    ringDevice = event.detail?.deviceId || null;
+    invalidate();
+  }, {signal:events.signal});
+  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(invalidate) : null;
+  observer?.observe(canvas);
+  const controls = document.getElementById('twin-controls'); if (controls) observer?.observe(controls);
+  function geometry() {
+    rect = canvas.getBoundingClientRect(); safe = safeArea();
+    safe.left = Math.max(safe.left, rect.left); safe.top = Math.max(safe.top, safe.bar, rect.top);
+    safe.right = Math.min(safe.right, rect.left + rect.width); safe.bottom = Math.min(safe.bottom, rect.top + rect.height);
+    const ring = document.querySelector('[data-ring]'); ringBox = null;
+    if (ring && !ring.hidden) {
+      const a = ring.getBoundingClientRect();
+      let left = a.left, top = a.top, right = a.right, bottom = a.bottom;
+      // A side card protrudes beyond the root's own border box.
+      for (const node of ring.querySelectorAll('.twin-ring-side')) {
+        const b = node.getBoundingClientRect();
+        left = Math.min(left,b.left); top = Math.min(top,b.top); right = Math.max(right,b.right); bottom = Math.max(bottom,b.bottom);
+      }
+      ringBox = {x:left,y:top,width:right-left,height:bottom-top,fixed:true};
+    }
+    geometryDirty = false;
+  }
+  function changed(camera) {
+    let moved = camera !== lastCamera || view.tier !== lastTier;
+    lastCamera = camera; lastTier = view.tier;
+    for (let i=0;i<32;i++) {
+      const value = i < 16 ? camera.matrixWorld.elements[i] : camera.projectionMatrix.elements[i-16];
+      if (matrices[i] !== value) { matrices[i] = value; moved = true; }
+    }
+    const at = view.levels?.snapshot();
+    if (at?.level !== lastLevel || at?.building !== lastBuilding || at?.floor !== lastFloor || at?.room !== lastRoom) moved = true;
+    lastLevel = at?.level; lastBuilding = at?.building; lastFloor = at?.floor; lastRoom = at?.room;
+    for (const row of rows) {
+      const s = row.entry.spec; if (!s) continue;
+      for (let i=0;i<7;i++) {
+        const value = i===6 ? s.length : i<3 ? s.origin.getComponent(i) : s.axis.getComponent(i-3);
+        if (row.specValues[i] !== value) { row.specValues[i] = value; moved = true; }
+      }
+    }
+    return moved;
+  }
+  function rank() {
+    const candidates = rows.filter(r => r.visible && !r.loan && !r.suspended);
+    const reserved = rows.filter(r => !r.visible && r.liveSlot && r.feed);
+    const slots = [...reserved, ...candidates.filter(r => r.liveSlot).sort((a,b) => a.distance-b.distance)].slice(0,LIVE_CARDS);
+    for (const row of candidates.sort((a,b) => a.distance-b.distance)) {
+      if (slots.includes(row)) continue;
+      if (slots.length < LIVE_CARDS) slots.push(row);
+      else {
+        const replaceable = slots.filter(r => r.visible);
+        const far = replaceable.reduce((a,b) => !a || b.distance>a.distance?b:a, null);
+        if (far && row.distance < far.distance * .85) slots[slots.indexOf(far)] = row;
+      }
+    }
+    for (const row of rows) {
+      const next = slots.includes(row);
+      if (row.liveSlot !== next) { row.liveSlot = next; close(row); }
+    }
+    rankDirty = false;
+  }
   function deactivate() {
+    clearTimeout(rankTimer);
     for (const row of rows) {
       clearTimeout(row.offTimer); clearTimeout(row.fadeTimer); row.offTimer = row.fadeTimer = null;
       if (row.loan?.pendingHandOver) row.loan.stop();
-      close(row); row.visible = false; row.card.hidden = row.line.hidden = true;
+      close(row); row.visible = false; row.suspended = false; row.liveSlot = false; row.card.hidden = row.line.hidden = true;
     }
-    layer.hidden = true; lastKey = '';
+    layer.hidden = true; dirty = geometryDirty = rankDirty = true;
   }
   return {
     draw(mode) {
       if (stopped) return;
-      const next = modeShows(mode, 'security');
-      if (!next) { if (enabled) { enabled = false; deactivate(); } return; }
+      if (!modeShows(mode, 'security')) { if (enabled) { enabled = false; deactivate(); } return; }
       if (!enabled) { enabled = true; layer.hidden = false; }
-      const camera = view.camera;
-      if (!camera) return;
-      const rect = view.renderer3.domElement.getBoundingClientRect(), safe = safeArea();
-      safe.top = Math.max(safe.top, safe.bar);
-      safe.left = Math.max(safe.left, rect.left); safe.top = Math.max(safe.top, rect.top);
-      safe.right = Math.min(safe.right, rect.left + rect.width); safe.bottom = Math.min(safe.bottom, rect.top + rect.height);
-      const ring = document.querySelector('[data-ring]');
-      const ringBox = ring && !ring.hidden ? ring.getBoundingClientRect() : null;
-      const key = JSON.stringify([camera.uuid, camera.matrixWorld.elements, camera.projectionMatrix.elements,
-        rect.left, rect.top, rect.width, rect.height, view.levels?.snapshot(), view.tier, safe,
-        ringBox && [ringBox.left, ringBox.top, ringBox.width, ringBox.height],
-        rows.map(r => { const s = r.entry.spec; return s && [s.origin.toArray(), s.axis.toArray(), s.length]; })]);
-      if (key === lastKey) { for (const row of rows) if (row.loan?.stopped) open(row); return; }
-      lastKey = key;
+      const camera = view.camera; if (!camera) return;
+      const moved = changed(camera);
+      if (moved) {
+        clearTimeout(rankTimer);
+        rankTimer = setTimeout(() => { rankDirty = dirty = true; }, 150);
+      }
+      for (const row of rows) {
+        if (row.loan?.stopped) { row.loan = null; dirty = rankDirty = true; }
+        if (row.suspended && ringDevice !== row.entry.marker.device_id) { row.suspended = false; dirty = true; }
+        if (row.feed && row.openTier !== view.tier) { close(row); dirty = true; }
+      }
+      if (!moved && !dirty && !geometryDirty && !rankDirty) return;
+      if (geometryDirty) geometry();
+      // All layout reads precede the card/line writes. Text metrics only change with text.
+      for (const row of rows) if (row.metricsDirty && !row.card.hidden) {
+        row.textHeight = (row.header.offsetHeight || 34) + (row.copy.hidden ? 0 : row.copy.offsetHeight || 26) + 2;
+        row.metricsDirty = false;
+      }
+      dirty = false; assign(layer.dataset, 'tier', view.tier);
       const visible = [], boxes = [];
       for (const row of rows) {
-        const spec = row.entry.spec;
-        if (!spec) continue;
+        const spec = row.entry.spec; if (!spec) continue;
         const anchor = cardAnchor(spec), point = anchor.clone().project(camera);
         const front = anchor.clone().applyMatrix4(camera.matrixWorldInverse).z < 0;
         const shown = front && point.z >= -1 && point.z <= 1 && Math.abs(point.x) <= 1 && Math.abs(point.y) <= 1;
-        visibility(row, shown);
-        if (!shown) continue;
-        const width = Math.min(cardWidth(camera.position.distanceTo(anchor)), Math.max(1, safe.right - safe.left));
-        style(row.card, 'width', `${width}px`);
-        style(row.card, 'maxHeight', `${Math.max(1, safe.bottom - safe.top)}px`);
-        open(row);
-        const height = row.card.offsetHeight || width * 9 / 16 + 40;
+        visibility(row, shown); if (!shown) continue;
+        row.distance = camera.position.distanceTo(anchor);
+        const width = Math.min(Math.round(cardWidth(row.distance)/4)*4, Math.max(1,safe.right-safe.left)); row.width = width;
+        const height = width * 9 / 16 + row.textHeight;
         const marker = spec.origin.clone().project(camera);
-        row.marker = {x:rect.left + (marker.x + 1) * rect.width / 2, y:rect.top + (1 - marker.y) * rect.height / 2};
-        boxes.push({x:rect.left + (point.x + 1) * rect.width / 2 - width / 2,
-          y:rect.top + (1 - point.y) * rect.height / 2 - height / 2, width, height});
+        row.originFront = spec.origin.clone().applyMatrix4(camera.matrixWorldInverse).z < 0;
+        row.marker = {x:rect.left+(marker.x+1)*rect.width/2,y:rect.top+(1-marker.y)*rect.height/2};
+        boxes.push({x:rect.left+(point.x+1)*rect.width/2-width/2,y:rect.top+(1-point.y)*rect.height/2-height/2,width,height});
         visible.push(row);
       }
-      if (ringBox?.width) boxes.push({x:ringBox.left, y:ringBox.top, width:ringBox.width, height:ringBox.height, fixed:true});
-      const placed = relaxCards(boxes, safe);
-      visible.forEach((row, i) => {
-        const box = placed[i]; style(row.card, 'left', `${box.x}px`); style(row.card, 'top', `${box.y}px`);
-        const {x, y} = row.marker;
-        const edges = [{x:box.x,y:box.y+box.height/2}, {x:box.x+box.width,y:box.y+box.height/2},
-          {x:box.x+box.width/2,y:box.y}, {x:box.x+box.width/2,y:box.y+box.height}];
-        const edge = edges.sort((a,b) => Math.hypot(a.x-x,a.y-y)-Math.hypot(b.x-x,b.y-y))[0];
-        style(row.line, 'left', `${edge.x}px`); style(row.line, 'top', `${edge.y}px`);
-        style(row.line, 'width', `${Math.hypot(x-edge.x,y-edge.y)}px`);
-        style(row.line, 'transform', `rotate(${Math.atan2(y-edge.y,x-edge.x)}rad)`);
+      if (rankDirty) rank();
+      // Downgrades happen before upgrades, so the page never exceeds the live budget.
+      for (const row of rows) if (row.feed && row.stillOnly !== (view.tier === 'low' || !row.liveSlot)) close(row);
+      for (const row of visible) open(row);
+      if (ringBox?.width) boxes.push(ringBox);
+      const placed = relaxCards(boxes,safe);
+      visible.forEach((row,i) => {
+        const box=placed[i];
+        style(row.card,'width',`${box.width}px`); style(row.card,'maxHeight',`${Math.max(1,safe.bottom-safe.top)}px`);
+        style(row.card,'transform',`translate3d(${box.x}px, ${box.y}px, 0)`);
+        assign(row.line,'hidden',!row.originFront);
+        if (!row.originFront) return;
+        const {x,y}=row.marker;
+        const edges=[{x:box.x,y:box.y+box.height/2},{x:box.x+box.width,y:box.y+box.height/2},
+          {x:box.x+box.width/2,y:box.y},{x:box.x+box.width/2,y:box.y+box.height}];
+        const edge=edges.sort((a,b)=>Math.hypot(a.x-x,a.y-y)-Math.hypot(b.x-x,b.y-y))[0];
+        style(row.line,'width',`${Math.hypot(x-edge.x,y-edge.y)}px`);
+        style(row.line,'transform',`translate3d(${edge.x}px, ${edge.y}px, 0) rotate(${Math.atan2(y-edge.y,x-edge.x)}rad)`);
       });
     },
-    stop() { if (stopped) return; stopped = true; enabled = false; events.abort(); deactivate(); layer.remove(); },
+    stop() {
+      if (stopped) return; stopped=true; enabled=false;
+      unregister(); observer?.disconnect(); events.abort(); deactivate(); layer.remove();
+    },
   };
 }

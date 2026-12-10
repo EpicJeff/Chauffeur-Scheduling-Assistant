@@ -513,9 +513,10 @@ def seed_camera(fake):
         def close(self):
             self.closed.set()
 
+    previous_fetch, previous_stream = ha_api.fetch_binary, ha_api.stream_binary
     ha_api.ws_command = ws
-    ha_api.fetch_binary = lambda path, **kw: (demo_camera_frame(), 'image/jpeg') if path.split('?')[0] == '/api/camera_proxy/' + DEMO_CAMERA_ENTITY else None
-    ha_api.stream_binary = lambda path, **kw: CameraStream() if path.split('?')[0] == '/api/camera_proxy_stream/' + DEMO_CAMERA_ENTITY else None
+    ha_api.fetch_binary = lambda path, **kw: (demo_camera_frame(), 'image/jpeg') if path.split('?')[0] == '/api/camera_proxy/' + DEMO_CAMERA_ENTITY else previous_fetch(path, **kw)
+    ha_api.stream_binary = lambda path, **kw: CameraStream() if path.split('?')[0] == '/api/camera_proxy_stream/' + DEMO_CAMERA_ENTITY else previous_stream(path, **kw)
 
 
 def seed_garage_link(fake):

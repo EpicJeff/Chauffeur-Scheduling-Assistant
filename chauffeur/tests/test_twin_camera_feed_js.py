@@ -3,7 +3,7 @@ import sys
 import twin_live_node_rig as R
 
 DRIVER = r"""
-const {openFeed, handOver} = await import(file('static/twin/live/camera_feed.js'));
+const {openFeed, handOver, registerLender} = await import(file('static/twin/live/camera_feed.js'));
 const {cameraControls} = await import(file('static/twin/live/controls/camera.js'));
 const {mountRing} = await import(file('static/twin/live/ring.js'));
 let now = 0, serial = 0;
@@ -78,6 +78,19 @@ check('handover_moves_replays_once_and_expires_after_two_seconds', async () => {
   try { const time=dateNow();Date.now=()=>time+2001;newer=openFeed({entityId:'camera.late',host:host()}); }
   finally {Date.now=dateNow;}
   assert.notEqual(newer,late);assert.equal(late.stopped,true);newer.stop();
+});
+check('lender_is_live_only_replays_state_and_unregisters', async () => {
+ const f=openFeed({entityId:'camera.lender',host:host()});await flush();
+ let asks=0;const unregister=registerLender(entity=>{asks++;return entity==='camera.lender'?f:null;});
+ const still=openFeed({entityId:'camera.lender',host:host(),stillOnly:true});await flush();
+ assert.equal(asks,0);still.stop();
+ const target=host(),states=[];
+ const borrowed=openFeed({entityId:'camera.lender',host:target,onState:(...s)=>states.push(s)});
+ assert.equal(borrowed,f);assert.equal(f.element.parentNode,target);assert.deepEqual(states,[['webrtc','']]);
+ assert.equal(pcs.length,1);assert.equal(offers().length,1);
+ unregister();f.stop();
+ const fresh=openFeed({entityId:'camera.lender',host:host()});await flush();
+ assert.equal(asks,1);assert.notEqual(fresh,f);fresh.stop();
 });
 check('still_only_skips_config_peer_and_mjpeg_and_resumes_as_still', async () => {
   const f=openFeed({entityId:'camera.low',host:host(),stillOnly:true}); await flush();

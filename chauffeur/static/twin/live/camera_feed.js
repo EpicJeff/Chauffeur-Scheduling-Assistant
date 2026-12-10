@@ -5,6 +5,12 @@ const UNAVAILABLE = 'Camera unavailable';
 const LIMITED = 'Too many live cameras open · showing still';
 const EVERY_MS = 2000, FRAME_MS = 8000;
 const handovers = new Map();
+const lenders = new Set();
+
+export function registerLender(fn) {
+  lenders.add(fn);
+  return () => lenders.delete(fn);
+}
 
 // A pending transfer owns the feed until a ring takes it. Failed/abandoned
 // opens close it after two seconds instead of leaving a decoder/session behind.
@@ -35,6 +41,12 @@ export function openFeed({entityId, host, still, name = 'Camera', onState = () =
       pending.feed.moveTo(host); pending.feed.setOnState(onState); return pending.feed;
     }
     pending.feed.stop();
+  }
+  if (!stillOnly) for (const lend of lenders) {
+    const feed = lend(entityId);
+    if (feed && !feed.stopped) {
+      feed.moveTo(host); feed.setOnState(onState); return feed;
+    }
   }
   const url = base() + 'api/house/camera/' + encodeURIComponent(entityId);
   let state = 'connecting', copyLine = '', media = null, stopped = false, current = null;

@@ -1702,11 +1702,29 @@ def _capture_pages(served, data, token, out, shots):
             goto_surface(desktop, camera_shot, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
             with _shot_stage(camera_shot, 'live camera'):
                 desktop.wait_for_function("() => !!window.__twin?.live?.markers().some(r => r.entity_id === 'camera.demo_porch')", timeout=READY_TIMEOUT)
-                desktop.evaluate("""(ring) => {
+                desktop.evaluate("""async (ring) => {
                   const live = window.__twin.live;
-                  live.setMode(ring ? 'lights' : 'security');
-                  if (ring) live.openRing(live.markers().find(r => r.entity_id === 'camera.demo_porch'));
+                  live.setMode(ring ? 'all' : 'security');
+                  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
                 }""", camera_shot == 'twin-camera-live')
+                if camera_shot == 'twin-camera-live':
+                    for attempt in range(2):
+                        desktop.evaluate("""() => {
+                          const live = window.__twin.live;
+                          const marker = live.markers().find(r => r.entity_id === 'camera.demo_porch');
+                          // Use the room panel's device row, including its offered controls.
+                          const row = live.devices(marker.area_id, marker).find(r => r.entity_id === marker.entity_id);
+                          // The ring closes when its marker has no screen position: step into the porch first.
+                          window.__twin.levels?.go({building: marker.building, room: marker.room});
+                          live.openRing(row || marker);
+                        }""")
+                        try:
+                            desktop.wait_for_selector('[data-ring]:not([hidden]) .twin-device-actions',
+                                                      state='visible', timeout=READY_TIMEOUT)
+                            break
+                        except Exception:
+                            if attempt:
+                                raise
                 desktop.wait_for_function(
                     '(shot) => (' + SURFACE_STATE + ')({shot, final:true}).ready',
                     arg=camera_shot, timeout=READY_TIMEOUT)
