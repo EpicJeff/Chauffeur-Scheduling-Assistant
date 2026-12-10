@@ -481,7 +481,8 @@ async function pwaBriefEnsureDate(dateStr, {forCard = false, cardHost = null, is
         && (!forCard || (currentView === startView && (!cardHost || cardHost.isConnected)));
     if (!current() || (forCard && !currentDates.includes(dateStr) && !pwaBriefCardDateAllowed(dateStr))) return;
     const cardAdult = forCard && pwaIsAdult() && ['parent', 'adult'].includes(currentMemberRole());
-    if (!currentDates.includes(dateStr) && currentDates.length && (selectedDriverId || isKeepingUpAdult() || cardAdult)) {
+    if (!currentDates.includes(dateStr) && (currentDates.length || cardAdult)
+        && (selectedDriverId || isKeepingUpAdult() || cardAdult)) {
         // Extend at the drives pane's edges, preserving Plan's selection.
         const selectedDate = currentDates[activeDateIndex];
         const scrollTop = document.getElementById('days-container')?.scrollTop;

@@ -23,7 +23,7 @@ REPO = APP.parent
 sys.path.insert(0, str(APP))
 ASK_FILE = Path(__file__).with_name('argyle_live_asks.json')
 DEFAULT_BASE = 'http://192.168.68.121:8000/'
-EXPECT_KEYS = {'card_kind', 'card', 'parts', 'device_action', 'skipped_any', 'no_card'}
+EXPECT_KEYS = {'card_kind', 'card', 'parts', 'device_action', 'skipped_any', 'no_card', 'params'}
 SAFE_ID = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
 
 
@@ -79,6 +79,8 @@ def validate_asks(rows):
                 raise ValueError(f'{key} must be a nonempty list of strings.')
         if 'no_card' in expect and expect['no_card'] is not True:
             raise ValueError('no_card must be true.')
+        if 'params' in expect and not isinstance(expect['params'], dict):
+            raise ValueError('params must be an object (a subset of the card params; null means absent).')
     return rows
 
 
@@ -94,7 +96,11 @@ def summarize(payload):
     reply = payload.get('reply') or {}
     card = reply.get('card') or {}
     action = reply.get('device_action') or {}
+    params = card.get('params', {})
+    if not isinstance(params, dict):
+        raise TypeError('Invalid card params')
     return {'card_kind': card.get('kind'), 'card': card.get('card'),
+            'params': params,
             'parts': sorted({p['type'] for p in card.get('parts', [])
                              if isinstance(p, dict) and isinstance(p.get('type'), str)}),
             'device_action': action.get('kind'), 'skipped': names(payload.get('skipped')),
@@ -116,6 +122,10 @@ def score(payload, expect):
             ok = any(name.startswith(prefix) for name in got['skipped'] for prefix in wanted)
         elif key == 'no_card':
             ok = not wanted or not payload['reply'].get('card')
+        elif key == 'params':
+            ok = all((name not in got['params'] if value is None else
+                      name in got['params'] and got['params'][name] == value)
+                     for name, value in wanted.items())
         else:
             ok = got.get(key) == wanted
         if not ok:

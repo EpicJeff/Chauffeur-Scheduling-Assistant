@@ -224,6 +224,7 @@ def household(today=None):
                 shopping=shopping, items=items, chores=chores, routines=routines,
                 argyle_home_cards={
                     'argyle-home-day': {'card':'day', 'params':{'date':'today'}},
+                    'argyle-home-family-day': {'card':'day', 'params':{'date':'today', 'scope':'family'}},
                     'argyle-home-week': {'card':'day', 'params':{'date':'today',
                         'through': (today + timedelta(days=6)).isoformat()}},
                     'argyle-home-chores': {'card':'chores', 'params':{'segment':'available'}},

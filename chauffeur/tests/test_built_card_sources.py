@@ -9,6 +9,22 @@ from services import agent_tools_v2 as tools, built_cards, ha_api, library, stor
 
 
 class SourceShapeTests(unittest.TestCase):
+    def test_places_default_to_home_and_preserve_explicit_location(self):
+        from services import maps
+        for args, home, expected in (
+                ({'query': 'pizza'}, 'Invented home', 'Invented home'),
+                ({'query': 'pizza', 'proximity_location': ''}, 'Invented home', 'Invented home'),
+                ({'query': 'pizza', 'proximity_location': 'Invented stop'}, 'Invented home', 'Invented stop'),
+                ({'query': 'pizza'}, None, None)):
+            with self.subTest(args=args, home=home), \
+                    patch.object(maps, 'get_home_location', return_value=home) as get_home, \
+                    patch.object(maps, 'search_places', return_value=[{'name': 'Invented Pizza'}]) as search:
+                result = tools.handle_search_places(args)
+                self.assertEqual(result['status'], 'success')
+                search.assert_called_once_with('pizza', expected)
+                if args.get('proximity_location'):
+                    get_home.assert_not_called()
+
     def setUp(self):
         for name, table in vars(storage).items():
             if name.endswith('_table'):

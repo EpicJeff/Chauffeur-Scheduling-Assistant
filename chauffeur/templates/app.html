@@ -11379,15 +11379,25 @@
             // .toISOString() throws OUTSIDE the try below: buttons stay
             // disabled and the label says Loading... forever. Mint them here
             // exactly as buildTimeline would.
-            if (!window.globalStartDate || !window.globalDaysToShow
-                    || isNaN(new Date(window.globalStartDate).getTime())) {
+            const coldCard = forCard && !currentDates.length;
+            if (!coldCard && (!window.globalStartDate || !window.globalDaysToShow
+                    || isNaN(new Date(window.globalStartDate).getTime()))) {
                 window.globalStartDate = new Date();
                 window.globalStartDate.setHours(0, 0, 0, 0);
                 window.globalDaysToShow = Math.max(currentDates.length, 1);
             }
 
-            let queryStart, queryEnd;
-            if (direction === 'next') {
+            let queryStart, queryEnd, coldDaysToShow;
+            if (coldCard) {
+                // Seed Plan's normal window, including the card's date, in
+                // one read through the same serial card queue.
+                const target = new Date(targetDate + 'T00:00:00');
+                const today = new Date(todayStr() + 'T00:00:00');
+                queryStart = target < today ? target : today;
+                coldDaysToShow = Math.max(7, Math.round((target - queryStart) / 86400000) + 1);
+                queryEnd = new Date(queryStart);
+                queryEnd.setDate(queryEnd.getDate() + coldDaysToShow - 1);
+            } else if (direction === 'next') {
                 queryStart = new Date(window.globalStartDate);
                 queryStart.setDate(queryStart.getDate() + window.globalDaysToShow);
                 queryEnd = new Date(queryStart);
@@ -11399,6 +11409,11 @@
 
             if (forCard && !pwaBriefCardDateAllowed(pwaLocalDay(queryStart))) return;
             const extendWindow = () => {
+                if (coldCard) {
+                    window.globalStartDate = queryStart;
+                    window.globalDaysToShow = coldDaysToShow;
+                    return;
+                }
                 if (direction === 'prev') window.globalStartDate = queryStart;
                 window.globalDaysToShow += 1;
             };
@@ -11441,6 +11456,10 @@
                         try { currentView = 'family'; buildTimeline(); }
                         finally { currentView = view; }
                     } else buildTimeline();
+
+                    // The card reader restores any existing Plan selection;
+                    // a cold read has no selected day to move or scroll to.
+                    if (forCard) return;
 
                     // Restore scroll position
                     const container = document.getElementById('days-container');

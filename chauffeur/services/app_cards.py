@@ -19,7 +19,7 @@ Parameter types:
         which is the clock the person is looking at); a weekday name is the
         next such day, today counting, resolved here to YYYY-MM-DD.
         Defaults to 'today'.
-  enum  one of `values`; defaults to the first.
+  enum  one of `values`; defaults to the first unless `optional` (omitted).
   id    an opaque id (letters, digits, '_', '-', ':', '.', '@'), at most 400
         characters; optional unless `required`.
   through  optional last day of a range starting at the card's `date`
@@ -35,7 +35,8 @@ from datetime import datetime, timedelta
 CATALOG = {
     'next_thing': {'title': 'Next thing', 'params': {}},
     'needs_you': {'title': 'Needs you', 'params': {}},
-    'day': {'title': 'Your day', 'params': {'date': {'type': 'date'}, 'through': {'type': 'through'}}},
+    'day': {'title': 'Your day', 'params': {'date': {'type': 'date'}, 'through': {'type': 'through'},
+                                         'scope': {'type': 'enum', 'values': ['family'], 'optional': True}}},
     'plan_day': {'title': 'Plan', 'params': {'date': {'type': 'date'}}},
     'drive': {'title': 'Drive', 'params': {'event_id': {'type': 'id', 'required': True},
                                         'leg_id': {'type': 'id'}}},
@@ -119,7 +120,9 @@ def _clean_value(card_id, name, spec, raw, today=None):
         raise ValueError(f"The {card_id} card needs a date as today, tomorrow, a weekday or YYYY-MM-DD, "
                          f"not {raw!r}.")
     if kind == 'enum':
-        if raw in (None, ''):
+        if raw is None and spec.get('optional'):
+            return None
+        if raw in (None, '') and not spec.get('optional'):
             return spec['values'][0]
         value = str(raw).strip().lower()
         if value in spec['values']:
@@ -170,7 +173,8 @@ def message_card(card_id, params=None, today=None):
     """The card payload for an Argyle reply message (validated)."""
     card_id, clean = validate(card_id, params, today)
     return {'kind': 'app_card', 'card': card_id, 'params': clean,
-            'title': 'Your week' if card_id == 'day' and clean.get('through') else CATALOG[card_id]['title']}
+            'title': ('Your week' if clean.get('through') else 'Family day' if clean.get('scope') == 'family'
+                      else 'Your day') if card_id == 'day' else CATALOG[card_id]['title']}
 
 
 def tool_description():
