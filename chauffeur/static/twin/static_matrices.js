@@ -14,7 +14,7 @@ function freeze(object) {
 function freezeBranch(object, yard) {
   // The garage pivot moves with HA state. Imported skeletons and unfamiliar
   // object types remain automatic too; only rigid Groups/Meshes/Lines qualify.
-  if (object.userData.garageOpening || object.isSkinnedMesh ||
+  if (object.userData.twinMower || object.userData.garageOpening || object.isSkinnedMesh ||
       !(object.isGroup || object.isMesh || object.isLine)) return;
   if (yard && object === yard) {
     freeze(object);

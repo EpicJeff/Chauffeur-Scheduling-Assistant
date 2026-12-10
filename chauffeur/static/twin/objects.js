@@ -21,6 +21,11 @@ export const schema = () => window.twinObjectSchema;
 export const hasHostedTilt = record => !!(record && ['item', 'anchor'].includes(record.kind)
   && record.piece.host && (record.piece.pitch || record.piece.roll));
 export const objectKind = (piece, collection) => piece.object_kind || (collection === 'planting' || ['tree', 'shrub'].includes(piece.kind) ? 'plant' : 'furniture');
+export const objectReferenceChoices = (plan, kind) => [
+  ['', 'None'], ...[...['planting', 'furniture'].flatMap(name => plan?.site?.[name] || []),
+    ...(plan?.buildings || []).flatMap(b => b.items || [])]
+    .filter(piece => piece.id && piece.object_kind === kind && piece.state !== 'ghost')
+    .map(piece => [piece.id, piece.name || piece.id])];
 export function propertyFields(piece, collection) {
   const s = schema();
   const fields = { ...s.common, ...s.kinds[objectKind(piece, collection)], ...(collection === 'planting' ? s.kinds.plant : {}) };

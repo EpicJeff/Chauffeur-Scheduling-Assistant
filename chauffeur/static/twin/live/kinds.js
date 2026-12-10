@@ -6,6 +6,7 @@ import { mediaControls } from './controls/media.js';
 import { lockControls } from './controls/lock.js';
 import { alarmControls } from './controls/alarm.js';
 import { vacuumControls } from './controls/vacuum.js';
+import { lawnMowerControls } from './controls/lawn_mower.js';
 import { humidifierControls } from './controls/humidifier.js';
 import { waterHeaterControls } from './controls/water_heater.js';
 import { sceneControls } from './controls/scene.js';
@@ -13,7 +14,7 @@ import { cameraControls } from './controls/camera.js';
 import { numberControls, selectControls, buttonControls, sirenControls, valveControls } from './controls/inputs.js';
 
 const registrations = new Map();
-const DOMAINS = {alarm: 'alarm_control_panel', vacuum: 'vacuum', humidifier: 'humidifier',
+const DOMAINS = {alarm: 'alarm_control_panel', vacuum: 'vacuum', lawn_mower: 'lawn_mower', humidifier: 'humidifier',
   water_heater: 'water_heater', scene: 'scene', script: 'script', number: 'number',
   select: 'select', button: 'button', siren: 'siren', valve: 'valve'};
 
@@ -170,6 +171,7 @@ for (const [id, icon, panel, quick, unsafe] of [
   ['camera', cameraIcon, cameraControls], ['media', mediaIcon, mediaControls],
   ['alarm', alarmIcon, alarmControls, null, {alarm_disarm: 'Disarm'}], ['other', otherIcon, emptyPanel],
   ['vacuum', otherIcon, vacuumControls], ['humidifier', otherIcon, humidifierControls],
+  ['lawn_mower', otherIcon, lawnMowerControls],
   ['water_heater', otherIcon, waterHeaterControls], ['scene', otherIcon, sceneControls, 'turn_on'],
   ['script', otherIcon, sceneControls, 'turn_on'],
   ['number', otherIcon, numberControls], ['select', otherIcon, selectControls],

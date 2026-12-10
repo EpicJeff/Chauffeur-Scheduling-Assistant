@@ -868,6 +868,7 @@ def normalize(raw: dict) -> tuple[dict, list[str]]:
         raise ValueError('Twin plan units must be ft.')
     from services import twin_objects
     twin_objects.validate_plan_model_materials(raw)
+    twin_objects.validate_plan_mowers(raw)
     notes = []
     buildings = []
     for index, building in enumerate(_items(raw, 'buildings', notes)):

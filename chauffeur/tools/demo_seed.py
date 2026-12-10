@@ -12,6 +12,7 @@ from tools.demo_isolation import DEMO_TIMEZONE, fresh_data_folder
 NAMES = ('Avery', 'Jordan', 'Pip', 'Milo')
 PANEL_NAME = 'Moonkite demo panel'
 DEMO_LAMP_ENTITY = 'light.demo_floor_lamp'
+DEMO_MOWER_ENTITY = 'lawn_mower.demo_clover'
 DEMO_CAMERA_ENTITY = 'camera.demo_porch'
 DEMO_LAMP_FIXTURE_ID = 'fixture:3c5a6c72-9b4a-4e2d-8f12-71c0a9d4e801'
 DEMO_SCONCE_FIXTURE_ID = 'fixture:7a1e8f24-6c3b-4d19-9a04-28b5e1c3f902'
@@ -25,7 +26,7 @@ INVENTED_TEXT = frozenset((
     'Imaginary music loft', 'Make-believe craft studio', 'Moonbeam lantern', 'Starlight floor lamp',
     'Cloud room temperature', 'Cloud room', 'Demo ground', 'Demo cottage', 'Demo hip wing', 'Garden awning', 'Porch camera',
     'Demo sofa', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo garage sensor',
-    'Seat', 'Frame', 'Cushion', 'Glass',
+    'Seat', 'Frame', 'Cushion', 'Glass', 'Clover rover', 'Clover rover dock',
     'Demo lighting pack', 'Wall sconce', 'Table lamp', 'Side table', 'Planter',
     'Demo TV', 'Body', 'Screen', 'Demo wall sconce', 'Demo twin lamp', 'Brass', 'Shade', 'Mount', 'Bulb', 'Lower bulb', 'Upper bulb',
     'Ground', 'Living', 'Storage', 'Demo patio', 'Return moonkite books', 'Collect craft paper',
@@ -466,6 +467,37 @@ def seed_water_drive(fake):
                                  ('sensor.demo_pool_rpm', '2200', 'Demo pool pump speed')]:
         fake.states[entity] = dict(entity_id=entity, state=state,
             attributes={'friendly_name': name, **({'unit_of_measurement': 'rpm'} if entity.startswith('sensor.') else {})})
+
+
+def seed_robot_mower(fake):
+    """Built-in mower mowing an invented lawn, only in isolated demo storage."""
+    _require_demo_storage('demo robot mower seed')
+    from services import twin_store, twin_site
+
+    site = twin_site.site
+    twin_site.site = lambda: dict(site(), front_bearing_deg=180)
+
+    def place(before):
+        model = copy.deepcopy(before)
+        model['site']['furniture'] = [dict(id='demo-mower-dock', name='Clover rover dock',
+            object_kind='mower_dock', asset='builtin-mower-dock', at=[12, -16], rotation=0),
+            dict(id='demo-mower', name='Clover rover', object_kind='mower', asset='builtin-mower',
+                 at=[18, -22], rotation=0, dock='demo-mower-dock', mower_entity=DEMO_MOWER_ENTITY,
+                 gps_anchor={'lat':40, 'lon':0})]
+        model['site']['lot'] = [[-8,-30],[65,-30],[65,40],[-8,40]]
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo robot mower')
+    entities = [(DEMO_MOWER_ENTITY, 'mowing', {'supported_features':7}),
+        ('device_tracker.demo_clover', 'not_home', {'latitude':40 - 6*.3048/110540,
+            'longitude':6*.3048/(111320*math.cos(math.radians(40)))}),
+        ('sensor.demo_clover_battery', '78', {'device_class':'battery', 'unit_of_measurement':'%'}),
+        ('sensor.demo_clover_progress', '31', {'unit_of_measurement':'%'})]
+    fake.devices.append(dict(id='demo-clover', name='Clover rover', area_id='demo-living', entities=entities))
+    for eid, state, attrs in entities:
+        fake.states[eid] = dict(entity_id=eid, state=state,
+            last_updated=dt.datetime.now(dt.timezone.utc).isoformat(),
+            attributes={'friendly_name':'Clover rover', **attrs})
 
 
 def demo_camera_frame(frame=0):

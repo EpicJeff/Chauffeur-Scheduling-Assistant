@@ -106,7 +106,7 @@ KIND_WORDS = {'car': ('car', 'cars', 'vehicle', 'vehicles', 'auto'), 'tv': ('tv'
 DOMAIN_WORDS = {
     'water_heater': ('heater', 'water heater'), 'climate': ('thermostat', 'climate', 'heating', 'ac'),
     'light': ('light',), 'lock': ('lock',), 'fan': ('fan',), 'switch': ('switch',), 'camera': ('camera',),
-    'vacuum': ('vacuum',), 'media_player': ('player', 'speaker'), 'siren': ('siren',), 'humidifier': ('humidifier',),
+    'lawn_mower': ('mower', 'lawn mower'), 'vacuum': ('vacuum',), 'media_player': ('player', 'speaker'), 'siren': ('siren',), 'humidifier': ('humidifier',),
     'valve': ('valve',), 'remote': ('remote',), 'device_tracker': ('tracker',), 'alarm_control_panel': ('alarm',),
     'cover': ('cover',),
 }

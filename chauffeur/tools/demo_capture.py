@@ -69,6 +69,7 @@ OPT_IN_SHOTS += ('library-anchor-rotation',)
 OPT_IN_SHOTS += ('twin-shade-match',)
 OPT_IN_SHOTS += ('twin-light-on-model', 'twin-tv-glow')
 OPT_IN_SHOTS += ('twin-editor-light-preview',)
+OPT_IN_SHOTS += ('twin-robot-mower',)
 OPT_IN_SHOTS += ('twin-camera-live', 'twin-security-cameras')
 OPT_IN_SHOTS += ('twin-sky-orbit', 'twin-first-person')
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
@@ -140,6 +141,7 @@ SURFACE_LABELS['twin-slow-frame-guard'] = 'Paused editor with measured lawn cost
 SURFACE_LABELS['twin-view-modes'] = 'View menu Mode row'
 SURFACE_LABELS.update({name: 'Mode ' + name.removeprefix('twin-view-modes-').replace('-', ' ') for name in VIEW_MODE_STILLS[1:]})
 SURFACE_LABELS['twin-gizmo'] = '3D transform gizmo'
+SURFACE_LABELS['twin-robot-mower'] = 'Robot mower mowing the lawn beside its dock'
 SURFACE_LABELS.update({name: 'gizmo ' + name.removeprefix('twin-gizmo-').replace('-', ' ') for name in GIZMO_STILLS})
 SURFACE_LABELS['argyle-home'] = 'Argyle home'
 SURFACE_LABELS['argyle-home-day'] = 'Your day in Argyle home'
@@ -178,6 +180,7 @@ SURFACE_LABELS['twin-security-cameras'] = 'Security mode with a pinned live came
 SURFACE_LABELS.update(dict(zip(SKY_ORBIT_STILLS, ('house orbit at its default height', 'house orbit at eye height', 'look-up tilt at a high sun'))))
 
 OVERVIEW_CAMERA = dict(position=[-9, 12.5, 20], target=[8.3, 0.2, -2.1])
+ROBOT_MOWER_CAMERA = dict(position=[8.2, 3.2, 10.2], target=[4.7, .1, 5.8])
 # Close elevated SE framing putting dark wet porch deck & lawn behind both the
 # porch eave (c=1.0 heavy streams, left) and the hip wing eave (c<=0.35 thin
 # streams, right) in one frame. Target extends 32 m along the look ray so the
@@ -326,6 +329,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   }
   if (shot === 'twin-first-person') ready = path.endsWith('/house/twin') && twin
     && (!final || view.levels?.snapshot().room === 'rm1' && view.camera.fov === 60 && seen('[data-level-link]'));
+  if (shot === 'twin-robot-mower') {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final) ready = ready && seen('[data-mower-label="demo-mower"]')
+      && view.plan?.site?.furniture?.some(p => p.asset === 'builtin-mower-dock')
+      && view.plan?.site?.furniture?.some(p => p.asset === 'builtin-mower');
+  }
   if (shot.startsWith('twin-sky-orbit')) ready = path.endsWith('/house/twin') && twin;
   if (shot === 'twin-overview' || shot === 'twin-gutters') {
     ready = path.endsWith('/house/twin') && twin;
@@ -1013,6 +1022,7 @@ def capture(out, shots, timeout=82):
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
         isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras')
+        isolated += ('twin-robot-mower',)
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -1101,6 +1111,61 @@ def _capture_sky_orbit(page, save, goto_surface, out):
         with _shot_stage(still, 'sky orbit pose, low tier'):
             stats = page.evaluate(SKY_ORBIT_POSE, dict(polar=polar, tilt=tilt))
         _sky_orbit_log(out, 'low', still, stats)
+
+
+ROBOT_MOWER_COST = r"""async (hide) => {
+  // One settled page: draws with the mower and dock hidden vs shown, and the
+  // programs only their meshes use (a second page load never settled the same scene).
+  const v = window.__twin, r = v.renderer3, ids = new Set(), kinds = ['mower', 'mower_dock'];
+  for (const list of ['furniture', 'planting']) for (const o of v.plan?.site?.[list] || []) if (kinds.includes(o.object_kind)) ids.add(o.id);
+  for (const b of v.plan?.buildings || []) for (const o of b.items || []) if (kinds.includes(o.object_kind)) ids.add(o.id);
+  const roots = [], mine = o => { for (let p = o; p; p = p.parent) if (ids.has(p.userData.pieceId)) return true; return false; };
+  v.scene.traverse(o => { if (ids.has(o.userData.pieceId) && !mine(o.parent)) roots.push(o); });
+  const shown = roots.map(o => o.visible);
+  if (hide) for (const o of roots) o.visible = false;
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  let busy = true;
+  const off = v.onFrameTiming((_time, state) => { busy = state.busy; });
+  try {
+    // The twin streams LODs and lawn tiles for a while: hold ~3 s of identical frames.
+    for (let last = '', stable = 0, i = 0; stable < 180; i++) {
+      if (i > 5400) throw new Error('robot mower cost probe never settled');
+      v.render(); await frame();
+      const signature = [r.info.programs.length, r.info.render.calls, r.info.render.triangles].join(':');
+      stable = signature === last && !busy && r.info.render.calls > 0 ? stable + 1 : 0;
+      last = signature;
+    }
+    const users = new Map();
+    v.scene.traverse(o => {
+      if (!o.isMesh || !o.material) return;
+      const own = mine(o);
+      for (const m of [].concat(o.material)) {
+        const program = r.properties.get(m).currentProgram;
+        if (!program) continue;
+        const use = users.get(program) || {mower: false, other: false};
+        use[own ? 'mower' : 'other'] = true; users.set(program, use);
+      }
+    });
+    return {calls: r.info.render.calls, triangles: r.info.render.triangles, programs: r.info.programs.length,
+      mower_nodes: roots.length, mower_only_programs: [...users.values()].filter(u => u.mower && !u.other).length};
+  } finally { roots.forEach((o, i) => { o.visible = shown[i]; }); off(); }
+}"""
+
+
+def _capture_robot_mower(page, save, goto_surface, out, iso):
+    goto_surface(page, 'twin-robot-mower', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+    cost = {}
+    with _shot_stage('twin-robot-mower', 'mower and dock daylight cost and framing'):
+        page.evaluate('(iso) => window.__twin.setClock(iso)', iso)
+        cost['default'] = page.evaluate(ROBOT_MOWER_COST, False)
+        if cost['default'].get('mower_nodes', 0) < 2:
+            raise RuntimeError('robot mower cost probe found no mower and dock nodes')
+        cost['default_hidden'] = page.evaluate(ROBOT_MOWER_COST, True)
+        page.evaluate('(pose) => {window.__twin.controls.minDistance=.2; window.__twin.setCameraState(pose);}', ROBOT_MOWER_CAMERA)
+        cost['mower_shot'] = page.evaluate(ROBOT_MOWER_COST, False)
+        cost['mower_shot_hidden'] = page.evaluate(ROBOT_MOWER_COST, True)
+    (Path(out) / 'twin-robot-mower.json').write_text(json.dumps(cost, indent=2), encoding='utf-8')
+    save(page, 'twin-robot-mower', True)
 
 
 def _still_names(shots):
@@ -3015,6 +3080,8 @@ def _capture_pages(served, data, token, out, shots):
             finally:
                 for eid, state in prev_states.items():
                     fake.states[eid]['state'] = state
+        if 'twin-robot-mower' in shots:
+            _capture_robot_mower(desktop, save, goto_surface, out, now.replace(hour=12, tzinfo=timezone.utc).isoformat())
         if 'twin-shade-match' in shots:
             import json
             goto_surface(desktop, 'twin-shade-match-overview-10', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
@@ -3154,6 +3221,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-water-drive' in shots:
             from tools.demo_seed import seed_water_drive
             seed_water_drive(fake)
+        if 'twin-robot-mower' in shots:
+            from tools.demo_seed import seed_robot_mower
+            seed_robot_mower(fake)
         if 'twin-garage-link' in shots:
             from tools.demo_seed import seed_garage_link
             seed_garage_link(fake)

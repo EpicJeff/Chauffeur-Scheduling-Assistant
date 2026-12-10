@@ -345,7 +345,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
         layout = null; draw();
       }));
     }
-    if (isObject(record) || kind === 'opening') drawObjectShelf(host, record, { library, ownSlot, canEdit, queue, op, report, getKit,
+    if (isObject(record) || kind === 'opening') drawObjectShelf(host, record, { library, ownSlot, canEdit, queue, op, report, getKit, getPlan,
       getRecord: () => findPiece(getPlan(), piece.id, building?.id), devices: haLink?.state()?.devices || [] });
     else if (kind === 'anchor') drawClearTilt(host, record, { canEdit, queue, op, report,
       getRecord: () => findPiece(getPlan(), piece.id, building?.id) });

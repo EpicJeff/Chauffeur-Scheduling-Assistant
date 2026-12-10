@@ -7996,6 +7996,7 @@ def house_live(request: Request):
     states = {row['entity_id']: row for row in ha_api.get_states()} if catalogue['available'] else {}
     # Each device as the house shows it: with its controls, or as separate entities; hidden
     # devices and entities are left out (Home Assistant is untouched).
+    mower_sources = twin_ha.mower_sources(model, catalogue, states=states)
     from services import twin_display
     catalogue = twin_display.catalogue(model, catalogue, states)
     buildings = {b['id']: b for b in model['buildings']}
@@ -8022,12 +8023,14 @@ def house_live(request: Request):
             row['yard'] = True
         rooms.append(row)
     areas = {a['area_id'] for a in catalogue['areas']}
+    linked_mowers = {source['mower'] for source in mower_sources.values() if source['mower']}
     for device in catalogue['devices'] if catalogue['available'] else []:
         device_id = device['device_id']
         placement = placed.get(device_id)
         yard_room = (placement or {}).get('host', {}).get('yard_room')
         yard_linked = yard_room in yard_areas
-        if device.get('area_id') not in areas and not yard_linked:
+        mower_linked = bool(linked_mowers.intersection(device.get('entities') or [device['entity_id']]))
+        if device.get('area_id') not in areas and not yard_linked and not mower_linked:
             continue
         # Area membership is independent of a person's chosen marker position.
         devices.append({**device, 'offered': control_rules.offered(
@@ -8131,6 +8134,7 @@ def house_live(request: Request):
     # A parent may hide things from the house view right from a panel (the edit is parent-only).
     return {**twin_fixtures.live_layout(model), **twin_effect_fixtures.live_layout(model),
             'available': catalogue['available'], 'rooms': rooms, 'markers': markers, 'devices': devices,
+            'mower_sources': mower_sources,
             'can_edit_house': getattr(who, 'role', None) == 'parent'}
 
 
@@ -13292,6 +13296,13 @@ def _house_stream_entities(area: str | None = None) -> set:
     if area is None:
         from services import ha_api, twin_energy, twin_glance, twin_weather_state
         ids.update(twin_energy.entities())
+        from services import twin_objects
+        mowers = {p['mower_entity'] for p in twin_objects.placed_objects(model)
+                  if twin_objects.kind(p) == 'mower' and p.get('mower_entity') and p.get('state') != 'ghost'}
+        ids.update(mowers)
+        for device in catalogue.get('devices') or []:
+            if device.get('entity_id') in mowers or mowers.intersection(device.get('entities') or []):
+                ids.update(device.get('entities') or [])
         ids.update(twin_glance.entities())
         weather_settings = storage.get_settings() or {}
         ids.update(weather_settings[key] for key in twin_weather_state.SENSOR_SETTINGS.values() if weather_settings.get(key))

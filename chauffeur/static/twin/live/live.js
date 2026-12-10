@@ -14,6 +14,7 @@ import { mountRing } from './ring.js';
 import { isEnergyEntity, houseTempUnit } from './glance.js';
 import { mappedEntities } from './energy_mapping.js';
 import { mountCars } from './cars.js';
+import { mountMowers } from './mowers.js';
 import { animateCamera as easeCamera, deviceAtLevel, LEVEL_TUNING } from '../levels.js';
 
 const FT = .3048, unreachable = 'Home Assistant is not reachable.';
@@ -69,6 +70,8 @@ export const layoutKey = (layout, plan = {}) => JSON.stringify([
   (layout?.markers || []).map(m => [m.device_id, m.name, m.kind, m.entity_id, m.entities, m.building, m.level, m.room, m.yard, m.at, m.fire_pit, m.facing_deg, m.orientation, m.outdoor, m.location_valid, m.placed, m.offered, m.accessories, m.camera_view]),
   layout?.camera_views,
   layout?.climate_zones,
+  layout?.mower_sources,
+  layout?.can_edit_house,
   (layout?.devices || []).map(d => [d.device_id, d.host]),
   (layout?.rooms || []).map(r => [r.building, r.room, r.level, r.yard, r.state, r.area_id, r.name, r.lights, r.polygon_world]),
   (layout?.devices || []).map(d => [d.device_id, d.name, d.kind, d.entity_id, d.entities, d.area_id, d.building, d.room, d.yard, d.offered, d.accessories]),
@@ -80,6 +83,7 @@ export const layoutKey = (layout, plan = {}) => JSON.stringify([
 export const LIVE_RETRY_MS = 45000, LIVE_LAYOUT_MS = 300000;
 export function keepLive(view, { api = (path, options) => fetch(base() + path, options) } = {}) {
   const cars = view.cars = mountCars({view});
+  const mowers = view.mowers = mountMowers({view});
   const halt = new AbortController();
   let timer = null, busy = null, live = null, readAt = 0;
   const schedule = ms => { clearTimeout(timer); timer = halt.signal.aborted ? null : setTimeout(() => { timer = null; check(); }, ms); };
@@ -120,7 +124,7 @@ export function keepLive(view, { api = (path, options) => fetch(base() + path, o
   return {
     check,
     live: () => live,
-    stop() { if (halt.signal.aborted) return; halt.abort(); clearTimeout(timer); timer = null; cars.stop(); if(view.cars===cars)view.cars=null; },
+    stop() { if (halt.signal.aborted) return; halt.abort(); clearTimeout(timer); timer = null; cars.stop(); if(view.cars===cars)view.cars=null; mowers.stop(); if(view.mowers===mowers)view.mowers=null; },
   };
 }
 
@@ -677,6 +681,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   // Older saved rows omit Drive's fuel/range bindings. Accept those pushes
   // even when the entity had no reading in the initial state response.
   const energyEntities = () => [...mappedEntities(view.energySources?.mapping), ...mappedEntities({cars:view.energySources?.cars})];
+  const mowerEntities = () => Object.values(layout.mower_sources || {}).flatMap(sources => Object.values(sources)).filter(Boolean);
   const waterEntities = () => waterDrives(view.plan).flatMap(({drive}) => [drive.entity, drive.sensor]).filter(Boolean);
   let waterStreamKey = JSON.stringify([...new Set(waterEntities())].sort());
   const syncWaterStream = () => {
@@ -687,7 +692,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   };
   function subscribeStates() {
     if (!subscribed || stopped || stream || typeof EventSource !== 'function') return;
-    const entities = new Set([...Object.keys(states), ...(live.glanceEntities || []), ...energyEntities(), ...waterEntities(), ...rows.map(row => row.entity_id), ...devices.flatMap(row => row.entities || [row.entity_id]),
+    const entities = new Set([...Object.keys(states), ...(live.glanceEntities || []), ...energyEntities(), ...mowerEntities(), ...waterEntities(), ...rows.map(row => row.entity_id), ...devices.flatMap(row => row.entities || [row.entity_id]),
       ...Object.keys(layout.light_fixtures || {}), ...(layout.rooms || []).flatMap(room => room.lights || [])].filter(Boolean));
     if (!entities.size) return;
     try {
