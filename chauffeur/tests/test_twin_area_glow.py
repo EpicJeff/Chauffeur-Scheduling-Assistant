@@ -90,4 +90,11 @@ class AreaGlow(unittest.TestCase):
                     tf.apply_op(plan, dict(op='update_light_fixture', entity_id='light.tv', id=fixture['id'], change=change))
                 self.assertEqual(plan, before)
 
+    def test_add_with_glow_but_no_anchor_refused(self):
+        plan = dict(buildings=[], site=dict(furniture=[]))
+        fixture = dict(shape='area', ref='absolute', at=[1, 1, 3], size_ft=[3, 2], glow_part='screen')
+        with self.assertRaisesRegex(ValueError, 'Choose a part'):
+            tf.apply_op(plan, dict(op='add_light_fixture', entity_id='light.tv', fixture=fixture))
+        self.assertFalse(plan.get('light_fixtures', {}).get('light.tv'))
+
 if __name__ == '__main__': unittest.main()

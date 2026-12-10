@@ -146,6 +146,17 @@ class RecordTests(unittest.TestCase):
         row = self.change({'parts': [dict(PARTS[0], key='Metal')], 'anchors': [area, mount]})
         self.assertNotIn('glow_part', row['anchors'][0])
 
+    def test_undo_after_parts_change_keeps_area_glow_inside_parts(self):
+        area = dict(ANCHORS[0], shape='area', size=[1, 1], glow_part='Wood')
+        self.change({'anchors': [area]})
+        self.change({'parts': [dict(PARTS[0], key='Metal')]})
+        response = self.client.post(f'{API}/{self.asset}/undo', headers=self.parent,
+                                    json={'revision': self.get()['revision']})
+        self.assertEqual(response.status_code, 200, response.text)
+        row = response.json()
+        self.assertEqual([part['key'] for part in row['parts']], ['Metal'])
+        self.assertNotIn('glow_part', row['anchors'][0])
+
     def test_builtin_accepts_anchors_and_glow(self):
         row = self.change({'glow': ['Wood'], 'anchors': ANCHORS, 'parts': PARTS}, asset=BUILTIN)
         self.assertTrue(row['builtin'])

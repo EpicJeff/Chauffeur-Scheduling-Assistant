@@ -58,7 +58,7 @@ export function validateAnchors(value, parts = []) {
     if (typeof raw.kind !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(raw.kind)) throw new Error('Choose an anchor kind.');
     if (typeof ('name' in raw ? raw.name : '') !== 'string' || (raw.name || '').length > 60) throw new Error('An anchor name is at most 60 characters.');
     ids.add(raw.id);
-    const rotation = 'rotation_deg' in raw ? normalizeRotation(raw.rotation_deg)
+    const rotation = raw.rotation_deg !== undefined ? normalizeRotation(raw.rotation_deg)
       : rotationFromDir(vec(raw.dir, 'Anchor direction'));
     const a = {id:raw.id, kind:raw.kind, name:(raw.name ?? '').trim(), at:vec(raw.at, 'Anchor position'),
       rotation_deg:rotation, dir:anchorDirection(rotation)};

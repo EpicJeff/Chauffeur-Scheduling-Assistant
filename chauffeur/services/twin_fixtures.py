@@ -723,6 +723,8 @@ def apply_op(model, op, *, _defer_resolve=False):
         value = deepcopy(op.get('fixture'))
         if isinstance(value, dict):
             value.setdefault('id', 'fixture:' + str(uuid4()))
+            if value.get('glow_part') is not None and not value.get('anchor'):
+                raise ValueError('Choose a part of the model hosting this area light.')
         value = validate(value)
         if any(f['id'] == value['id'] for rows in model['light_fixtures'].values() for f in rows):
             raise ValueError('That fixture id already exists.')
