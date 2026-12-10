@@ -65,6 +65,9 @@ class MowerSources(unittest.TestCase):
             response = TestClient(main.app).get('/api/house/live', headers=headers)
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual(response.json()['mower_sources']['robot']['position'], 'device_tracker.robot')
+            self.assertTrue(any(d['entity_id'] == 'lawn_mower.robot'
+                                for d in response.json()['devices']),
+                            'unassigned linked mowers must reach the shared control path')
             self.assertTrue({'lawn_mower.robot', 'device_tracker.robot', 'sensor.charge', 'sensor.robot_progress'}
                             <= main._house_stream_entities())
 

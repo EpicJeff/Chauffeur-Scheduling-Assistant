@@ -8016,12 +8016,14 @@ def house_live(request: Request):
             row['yard'] = True
         rooms.append(row)
     areas = {a['area_id'] for a in catalogue['areas']}
+    linked_mowers = {source['mower'] for source in mower_sources.values() if source['mower']}
     for device in catalogue['devices'] if catalogue['available'] else []:
         device_id = device['device_id']
         placement = placed.get(device_id)
         yard_room = (placement or {}).get('host', {}).get('yard_room')
         yard_linked = yard_room in yard_areas
-        if device.get('area_id') not in areas and not yard_linked:
+        mower_linked = bool(linked_mowers.intersection(device.get('entities') or [device['entity_id']]))
+        if device.get('area_id') not in areas and not yard_linked and not mower_linked:
             continue
         # Area membership is independent of a person's chosen marker position.
         devices.append({**device, 'offered': control_rules.offered(

@@ -1078,6 +1078,23 @@ check('room_panel_rows_use_the_same_builders', async () => {
   } finally { t.cleanup(); }
 });
 
+check('lawn_mower supports only its advertised pills and service names', async () => {
+  const {kindOf}=await import(file('static/twin/live/kinds.js'));
+  for (const mask of [0,1,2,4,7]) {
+    const calls=[],row={kind:'other',entity_id:'lawn_mower.yard',name:'Yard mower',offered:true};
+    const kind=kindOf(row);assert.equal(kind.id,'lawn_mower');
+    const panel=kind.panel({row,state:{state:'mowing',attributes:{supported_features:mask}},control:async(...args)=>{calls.push(args);return true;},surface:'ring'});
+    document.body.append(panel);
+    try {
+      for(const [bit,label,service]of [[1,'Start','start_mowing'],[2,'Pause','pause'],[4,'Dock','dock']]){
+        const node=panel.querySelectorAll('button').find(b=>b.textContent===label);
+        assert.equal(!!node,!!(mask&bit));
+        if(node){await press(node);assert.deepEqual(calls.at(-1),['lawn_mower.yard',service,{}]);}
+      }
+    }finally{panel.stop();panel.remove();}
+  }
+});
+
 const only = process.argv.slice(3);
 let passed = 0, ran = 0;
 for (const [name, fn] of checks) {

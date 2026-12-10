@@ -105,6 +105,8 @@
     .twin-live-labels span, .twin-car-labels span { position:absolute; box-sizing:border-box; max-width:190px; height:23px; padding:3px 6px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; border-radius:8px; background:var(--twinGlass); backdrop-filter:blur(16px); color:var(--twinText); font:12px/1.4 system-ui; }
     .twin-car-labels { position:fixed; z-index:44; }
     .twin-car-labels span { transform:translate(-50%, -50%); }
+    .twin-mower-labels button { box-sizing:border-box; max-width:240px; padding:6px 11px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; border:1px solid var(--twinBorder); border-radius:8px; background:var(--twinGlass); backdrop-filter:blur(16px); color:var(--twinText); font:12px/1.4 system-ui; cursor:pointer; }
+    .twin-mower-labels button:focus-visible { outline:2px solid var(--twinSelected); outline-offset:2px; }
     .twin-device-sheet, .twin-car-sheet { position:fixed; top:154px; right:16px; z-index:47; box-sizing:border-box; width:min(320px, calc(100vw - 32px)); max-height:calc(100dvh - 180px - var(--panel-shelf-h, 0px)); overflow:auto; padding:16px; border:1px solid var(--twinBorder); border-radius:16px; background:var(--twinGlassStrong); backdrop-filter:blur(16px); color:var(--twinText); font:13px/1.4 system-ui; }
     .twin-device-sheet h2, .twin-car-sheet h2 { margin:0 0 8px; font-size:18px; font-weight:700; }
     .twin-device-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }

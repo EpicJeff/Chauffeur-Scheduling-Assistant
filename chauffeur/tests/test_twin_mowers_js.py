@@ -1,0 +1,138 @@
+"""Mounted mower paths with real Three and the shared cars DOM rig."""
+import sys
+from twin_live_node_rig import run
+
+DRIVER = r"""
+const {mountMowers}=await import(file('static/twin/live/mowers.js'));
+const checks=[],check=(n,f)=>checks.push([n,f]);
+async function fixture(parent=true){
+ const t=await rig({devices:[]});t.clock=1000;t.ops=[];t.listeners=new Set();
+ t.mower={id:'m',object_kind:'mower',name:'Yard mower',at:[9,9],rotation:14,mower_entity:'lawn_mower.yard',dock:'d',gps_anchor:{lat:40,lon:-75}};
+ t.dock={id:'d',object_kind:'mower_dock',at:[2,3],rotation:65};
+ t.view.plan.site={furniture:[t.mower,t.dock]};t.view.site={front_bearing_deg:180};
+ t.node=new THREE.Group();t.node.userData.pieceId='m';t.node.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshBasicMaterial()));
+ t.view.scene.add(t.node);
+ t.states={'lawn_mower.yard':{state:'docked',attributes:{supported_features:7}},'device_tracker.yard':{state:'home',last_updated:new Date(t.clock).toISOString(),attributes:{latitude:40,longitude:-75}},'sensor.battery':{state:'78'},'sensor.progress':{state:'31'}};
+ t.layout={available:true,can_edit_house:parent,devices:[{entity_id:'lawn_mower.yard',offered:true}],mower_sources:{m:{mower:'lawn_mower.yard',position:'device_tracker.yard',battery:'sensor.battery',progress:'sensor.progress'}}};
+ t.current={peek:()=>t.states,layout:()=>t.layout,stale:()=>false,subscribe:f=>{t.listeners.add(f);return()=>t.listeners.delete(f);},control:async(...args)=>{t.calls.push(args);return true;}};
+ const targets=[t.canvas,t.host,document,window],counts=targets.map(o=>(o.__listeners||[]).length);
+ t.layer=mountMowers({view:t.view,live:()=>t.current,now:()=>t.clock,edit:async op=>{t.ops.push(op);return{};}});
+ t.update=()=>{for(const f of t.listeners)f();t.layer.draw();};t.update();
+ t.open=()=>press(document.querySelector('[data-mower-label="m"]'));
+ t.button=name=>document.querySelector('[data-mower-card="m"]').querySelectorAll('button').find(b=>b.textContent===name);
+ t.dispose=()=>{t.layer.stop();assert.deepEqual(targets.map(o=>(o.__listeners||[]).length),counts,'all mower listeners removed');t.cleanup();};return t;
+}
+check('dock fallbacks, tracking, stale, rebuild and authored plan preserved',async()=>{
+ const t=await fixture();try{
+ const docked=()=>{assert.ok(Math.abs(t.node.position.x-2*.3048)<1e-6);assert.ok(Math.abs(t.node.position.z+3*.3048)<1e-6);assert.ok(Math.abs(t.node.rotation.y-65*Math.PI/180)<1e-6);};docked();
+ for(const field of ['mower_entity','gps_anchor']){const old=t.mower[field];t.mower[field]=null;t.layer.update();docked();t.mower[field]=old;}
+ const source=t.layout.mower_sources.m.position;t.layout.mower_sources.m.position=null;t.update();docked();t.layout.mower_sources.m.position=source;
+ t.current=null;t.layer.draw();docked();t.current={peek:()=>t.states,layout:()=>t.layout,stale:()=>false,subscribe:f=>{t.listeners.add(f);return()=>t.listeners.delete(f);}};
+ t.states['lawn_mower.yard'].state='mowing';t.update();
+ t.clock=3000;t.states['device_tracker.yard'].attributes.latitude+=10/3.28084/110540;t.states['device_tracker.yard'].last_updated=new Date(t.clock).toISOString();t.update();
+ t.clock=4000;t.layer.draw();assert.ok(Math.abs(t.node.position.z+8*.3048)<1e-5);assert.ok(Math.abs(t.node.rotation.y)<1e-5);
+ t.clock=124001;t.layer.draw();assert.match(document.querySelector('[data-mower-label="m"]').textContent,/Position stale/);
+ const replacement=t.node.clone();t.node.removeFromParent();t.view.scene.add(replacement);t.host.dispatchEvent(new CustomEvent('twinyardrebuilt'));t.layer.draw();assert.ok(Math.abs(replacement.position.z+13*.3048)<1e-5);
+ assert.deepEqual(t.mower.at,[9,9]);assert.equal(t.mower.rotation,14);
+ }finally{t.dispose();}
+});
+check('sheet metrics, service controls, pin gating and rotation tap',async()=>{
+ const t=await fixture();try{
+ await t.open();let sheet=document.querySelector('[data-mower-card="m"]');assert.match(sheet.textContent,/Battery: 78%/);assert.match(sheet.textContent,/Progress: 31%/);
+ await press(t.button('Start'));assert.deepEqual(t.calls.at(-1),['lawn_mower.yard','start_mowing',{}]);
+ await press(t.button('Pin to dock'));assert.deepEqual(t.ops[0],{op:'pin_mower_gps',id:'m',lat:40,lon:-75});
+ t.states['lawn_mower.yard'].state='mowing';t.states['device_tracker.yard'].attributes.latitude+=10/3.28084/110540;t.update();
+ assert.equal(t.button('Pin to dock').disabled,true);await press(t.button('Pin to dock'));assert.equal(t.ops.length,1);
+ await press(t.button('Fix rotation'));key(document,'Escape');assert.equal(t.ops.length,1);
+ await press(t.button('Fix rotation'));await press(t.button('Cancel rotation'));assert.equal(t.ops.length,1);
+ // Observed is dock + [0,10]; actual dock + [-10,0], a +90 degree yaw.
+ t.view.pick=()=>({kind:'terrain',point:[-8*.3048,0,-3*.3048]});
+ await press(t.button('Fix rotation'));await t.tapAt([500,500]);assert.ok(Math.abs(t.ops.at(-1).properties.bearing_fix_deg-90)<1e-5);
+ assert.equal(t.ops.at(-1).op,'set_object');assert.equal(t.ops.at(-1).list,'furniture');
+ t.mower.gps_anchor=null;t.layer.update();assert.match(sheet.textContent,/Pin to dock while it is docked to show it moving/);
+ }finally{t.dispose();}
+});
+check('non-parent and teardown',async()=>{
+ const t=await fixture(false);await t.open();assert.equal(t.button('Pin to dock'),undefined);assert.equal(t.button('Fix rotation'),undefined);
+ t.dispose();assert.equal(t.listeners.size,0);assert.equal(document.querySelector('[data-mower-card]'),null);assert.equal(document.querySelector('[data-mower-label]'),null);
+ assert.deepEqual(domErrors,[]);
+});
+check('model tap, ground raycast, permissions, missing readings and missing model',async()=>{
+ const t=await fixture();try{
+ const pixels=p=>{const v=p.clone().project(t.camera);return[(v.x+1)*700,(1-v.y)*500];};
+ await t.tapAt(pixels(t.node.position));assert.ok(!document.querySelector('[data-mower-card="m"]').hidden);
+ t.states['lawn_mower.yard'].state='mowing';t.states['device_tracker.yard'].attributes.latitude+=10/3.28084/110540;t.update();
+ const ground=new THREE.Mesh(new THREE.PlaneGeometry(60,60).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial());ground.userData.terrain=true;t.view.scene.add(ground);t.view.pick=()=>null;
+ await press(t.button('Fix rotation'));await t.tapAt(pixels(new THREE.Vector3(-8*.3048,0,-3*.3048)));
+ assert.ok(Math.abs(t.ops.at(-1).properties.bearing_fix_deg-90)<1e-4);
+ t.layout.devices[0].offered=false;t.update();assert.equal(t.button('Start'),undefined);
+ delete t.states['device_tracker.yard'].attributes.latitude;t.update();assert.equal(t.button('Fix rotation').disabled,true);
+ assert.ok(Math.abs(t.node.position.x-2*.3048)<1e-6);
+ t.node.removeFromParent();t.host.dispatchEvent(new CustomEvent('twinyardrebuilt'));t.layer.draw();
+ assert.equal(document.querySelector('[data-mower-label="m"]').hidden,false,'a missing model keeps the hand path');
+ }finally{t.dispose();}
+});
+check('moving a building item respects its parent and samples graded ground without touching its authored pose',async()=>{
+ const t=await fixture();try{
+ t.view.plan.site.furniture=[];t.view.plan.buildings[0].items=[t.mower,t.dock];
+ const parent=new THREE.Group();parent.position.set(5,0,7);parent.rotation.y=Math.PI/3;parent.scale.setScalar(.3048);t.view.scene.add(parent);parent.add(t.node);
+ t.layer.update();t.node.updateWorldMatrix(true,true);const world=t.node.getWorldPosition(new THREE.Vector3());assert.ok(Math.abs(world.x-2*.3048)<1e-6);assert.ok(Math.abs(world.z+3*.3048)<1e-6);
+ const yaw=new THREE.Euler().setFromQuaternion(t.node.getWorldQuaternion(new THREE.Quaternion()),'YXZ').y;
+ assert.ok(Math.abs(yaw-65*Math.PI/180)<1e-6);
+ t.view.plan.site.terraces=[{polygon:[[-20,-20],[20,-20],[20,20],[-20,20]],height:4,blend:0}];
+ t.states['lawn_mower.yard'].state='mowing';t.update();assert.ok(Math.abs(t.node.getWorldPosition(world).y-4*.3048)<1e-6);
+ const traverse=t.view.scene.traverse;t.view.scene.traverse=()=>{throw Error('no scene walk per frame');};
+ t.layer.draw();t.layer.draw();t.view.scene.traverse=traverse;
+ assert.deepEqual(t.mower.at,[9,9]);
+ }finally{t.dispose();}
+});
+check('live keeper mounts offline mowers and stops them with cars',async()=>{
+ const {keepLive}=await import(file('static/twin/live/live.js'));
+ const t=await rig({devices:[]});t.live.stop();t.view.live=null;t.view.plan.site={furniture:[{id:'m',object_kind:'mower',at:[1,2]}]};
+ const keeper=keepLive(t.view,{api:async()=>({ok:true,json:async()=>({available:false})})});
+ try{await keeper.check();assert.ok(t.view.mowers);t.view.mowers.draw();assert.ok(document.querySelector('[data-mower-label="m"]'));}
+ finally{keeper.stop();assert.equal(t.view.mowers,null);assert.equal(document.querySelector('[data-mower-label="m"]'),null);t.cleanup();}
+});
+let passed=0;for(const [n,f]of checks){try{await f();passed++;console.log('  ok '+n);}catch(e){console.error('FAIL '+n,e.stack);}}
+assert.equal(passed,checks.length);assert.deepEqual(domErrors,[]);
+"""
+
+def rendered_models():
+    from pathlib import Path
+    from test_twin_yard_reuse_js import PREFIX
+    from twin_editor_dom import run_node
+    driver = PREFIX + r"""
+const T=await import('three');
+const {buildTwin,mergeStatic}=await import(file('static/twin/twin_generator.js'));
+const {buildYard}=await import(file('static/twin/twin_yard.js'));
+const {rememberImport}=await import(file('static/twin/twin_library.js'));
+globalThis.ProgressEvent=class {constructor(type,values){Object.assign(this,values);}};
+window.location={href:'http://house.test/house/twin'};
+const asset='import-'+'43'.repeat(16),vertices=new Float32Array([-1,0,-.1,1,0,-.1,0,1,.1]);
+const gltf={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{attributes:{POSITION:0}}]}],
+ buffers:[{uri:'mesh.bin',byteLength:36}],bufferViews:[{buffer:0,byteLength:36}],accessors:[{bufferView:0,componentType:5126,count:3,type:'VEC3',min:[-1,0,-.1],max:[1,1,.1]}]};
+rememberImport({id:asset,model:'model.gltf',files:{'model.gltf':true,'mesh.bin':true}});
+globalThis.fetch=async input=>new Response((typeof input==='string'?input:input.url).includes('mesh.bin')?Buffer.from(vertices.buffer):JSON.stringify(gltf));
+const mower={id:'robot',asset,object_kind:'mower',at:[5,6],rotation:37};
+for(const viewing of [false,true]){
+ const yard=(await buildYard({buildings:[],site:{furniture:[mower]}},{materials:{}},'low',{viewing})).group;
+ let node;yard.traverse(o=>{if(o.userData.twinMower)node=o;});
+ assert.equal(!!node,viewing,'only viewer keeps a movable model');
+ if(viewing){assert.equal(node.userData.pieceId,'robot');const mesh=node.children[0];const old=mesh.matrixWorld.clone();node.position.x+=10;yard.updateMatrixWorld(true);assert.notDeepEqual(mesh.matrixWorld,old);}
+ const b={id:'b',position:[2,3],base:0,rotation:30,levels:[{id:'L1',elevation:0,ceiling:9,outline:[[0,0],[20,0],[20,20],[0,20]]}],
+  joints:[],walls:[],rooms:[],openings:[],items:[{...mower,level:'L1'}],roof:{sections:[]}};
+ const model=buildTwin({units:'ft',buildings:[b],site:{},materials:{}},{materials:{}},'low',{viewing});await model.ready;
+ node=null;model.root.traverse(o=>{if(o.userData.twinMower)node=o;});assert.equal(!!node,viewing,'building models stay movable only in viewer');
+ if(viewing){assert.equal(node.userData.pieceId,'robot');assert.ok(model.pieces.get('b:robot').length);}
+}
+console.log('real yard/building models survive batching; editor rendering stays authored');
+"""
+    code, output = run_node(driver, {'root': Path(__file__).resolve().parents[1].as_posix()})
+    print(output)
+    return code or 0
+
+
+if __name__ == '__main__':
+    first = run(DRIVER)
+    second = rendered_models()
+    sys.exit(first or second)

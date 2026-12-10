@@ -1,10 +1,16 @@
 import { isSupported } from './roof_supports.js';
 
+const NO_PADS = [];
+const smoothGround = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
+
 // Lot coordinates and returned heights are feet relative to datum zero.
 export function edgeDistance(p, a, b) {
+  return edgeDistanceXY(p[0], p[1], a, b);
+}
+function edgeDistanceXY(x, y, a, b) {
   const dx = b[0] - a[0], dy = b[1] - a[1], d = dx * dx + dy * dy;
-  const t = d ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / d)) : 0;
-  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+  const t = d ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / d)) : 0;
+  return Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy);
 }
 export function inPolygon(poly, x, y) {
   let inside = false;
@@ -16,7 +22,7 @@ export function inPolygon(poly, x, y) {
     const dx = b[0] - a[0], dy = b[1] - a[1], d = dx * dx + dy * dy;
     const t = d ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / d)) : 0;
     const qx = x - a[0] - t * dx, qy = y - a[1] - t * dy;
-    if (qx * qx + qy * qy < 1e-16 && edgeDistance([x, y], a, b) < 1e-9) return true;
+    if (qx * qx + qy * qy < 1e-16 && Math.hypot(qx, qy) < 1e-9) return true;
     if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) inside = !inside;
   }
   return inside;
@@ -29,8 +35,7 @@ export function segmentIntersection(a, b, c, d) {
   return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? a.map((x, i) => x + t * v[i]) : null;
 }
 export function groundAt(plan, x, y) {
-  const pads = plan?.site?.terraces || [];
-  const smooth = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
+  const pads = plan?.site?.terraces || NO_PADS;
   let height = 0;
   for (const pad of pads) {
     const blend = pad.blend ?? 6;
@@ -46,24 +51,29 @@ export function groundAt(plan, x, y) {
     if (x < x0 - reach || x > x1 + reach || y < y0 - reach || y > y1 + reach) continue;
     if (inPolygon(pad.polygon, x, y)) { height = pad.height; continue; }
     if (!blend) continue;
-    const ds = pad.polygon.map((a, i) => edgeDistance([x, y], a, pad.polygon[(i + 1) % pad.polygon.length]));
-    const d = Math.min(...ds.filter((_, i) => pad.edges?.[i]?.edge !== 'sharp'));
+    // Live yard objects sample this while gliding. Keep the same grade math
+    // without temporary points, distance arrays or callbacks each frame.
+    let d = Infinity, area = 0;
+    for (let i = 0; i < pad.polygon.length; i++) {
+      const a = pad.polygon[i], b = pad.polygon[(i + 1) % pad.polygon.length];
+      if (pad.edges?.[i]?.edge !== 'sharp') d = Math.min(d, edgeDistanceXY(x, y, a, b));
+      area += a[0] * b[1] - a[1] * b[0];
+    }
     if (d >= blend) continue;
-    let weight = smooth(1 - d / blend);
-    const winding = Math.sign(pad.polygon.reduce((area, a, i) => {
-      const b = pad.polygon[(i + 1) % pad.polygon.length]; return area + a[0] * b[1] - a[1] * b[0];
-    }, 0));
-    pad.polygon.forEach((a, i) => {
-      if (pad.edges?.[i]?.edge !== 'sharp') return;
+    let weight = smoothGround(1 - d / blend);
+    const winding = Math.sign(area);
+    for (let i = 0; i < pad.polygon.length; i++) {
+      if (pad.edges?.[i]?.edge !== 'sharp') continue;
+      const a = pad.polygon[i];
       const b = pad.polygon[(i + 1) % pad.polygon.length], dx = b[0] - a[0], dy = b[1] - a[1];
       const inward = winding * (dx * (y - a[1]) - dy * (x - a[0])) / Math.hypot(dx, dy);
       // Taper continuously toward the outward side of a sharp edge. Scale by
       // slope distance (not a fixed width), so the weight still reaches 1 at
       // every sloped boundary. The distance gap limits the taper's reach on
       // concave pads: a distant sharp line must not cut another slope's band.
-      const clearance = Math.max(0, inward) + Math.max(0, ds[i] - d);
-      weight *= smooth(clearance / d);
-    });
+      const clearance = Math.max(0, inward) + Math.max(0, edgeDistanceXY(x, y, a, b) - d);
+      weight *= smoothGround(clearance / d);
+    }
     height += weight * (pad.height - height);
   }
   return height;
