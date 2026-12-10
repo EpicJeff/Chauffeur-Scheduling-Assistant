@@ -1,8 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1098 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1099 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1098 (2026-12-10, offline tests and a fake-camera browser check only, NOT device-verified against real go2rtc): Live camera video in the twin's camera card, with Expand to full screen.**
+**v2.499.1099 (2026-12-10, offline tests and a fake-camera browser check only, NOT device-verified against real go2rtc): Live camera video in the twin's camera card, with Expand to full screen.**
 
 Design `docs/design/twin-live-cameras.md` piece 1. Tapping a camera in the twin plays it live instead of the 2 s still; the still stays as the last rung.
 
@@ -10,6 +10,10 @@ Design `docs/design/twin-live-cameras.md` piece 1. Tapping a camera in the twin 
 - **Relay.** `services/camera_webrtc.py` holds one HA websocket per viewer session (HA ends the WebRTC session when its subscription ends). Routes (all `WALL_OR_SERVICE`, `_camera_gate` before any HA contact): `GET /api/house/camera/{id}/webrtc/config` (`{ice_servers, stream_types}` from HA's `configuration.iceServers` and `frontend_stream_types`), `POST /api/house/camera/{id}/webrtc` `{offer}` -> `{session, answer}` (non-trickle: candidates in the first 1.5 s are folded into the answer SDP), `POST .../webrtc/{session}/keep`, `DELETE .../webrtc/{session}`. At most 8 sessions server-wide (429), expiry 30 s without a keep, 504 no answer in 8 s, 502 HA error, 400 bad body. Sockets close outside the registry lock.
 - **Card.** `controls/camera.js`: media, a `LIVE`/`STILL` badge (none while connecting or refused) and **Expand**, a full-viewport dialog that moves the same feed (no second connection); Esc, Close or the backdrop return it. The ring ignores taps inside the expanded view.
 - **Tests:** `test_camera_webrtc.py`, `test_twin_camera_feed_js.py`, `test_twin_controls_js.py`, `test_twin_camera_route.py`, `test_ha_frontend.py`, `test_twin_ring_js.py`, `test_house_twin_controls_more_live.py`. Not yet: a demo shot (comes with piece 2's fake camera seed), an MJPEG stall watchdog.
+
+**v2.499.1098 (2026-12-10, offline tests only, NOT device-verified): The Argyle glass orb reads as glass in dark mode.**
+
+Design `docs/design/argyle-four-fixes.md` piece 2. `static/argyle_orb.js` reads the page theme (`data-panel-theme` on the wall, then `html.dark`, then `data-theme`, then `prefers-color-scheme`) through one MutationObserver and one media-query listener, and each orb eases its `uDark` uniform to 0 or 1 over about 300 ms; before, every page drew at a hard-wired 0.5. The light side of the shader keeps the old 0.5 look (within 1/255); the dark side is retuned to deep Beer-absorbed amethyst with little scatter, brighter softbox highlights and rim, the lower crescent and a violet bloom halo. In dark mode `argyle_orb.css` / `pwa_shell.css` drop the pale box-shadow ring for a faint violet glow and draw the glyph white at 0.85. A second no-WebGL still, `static/argyle_orb_still_dark.png`, is rendered from the same shader at dark = 1 by `tools/render_orb_still.py`. Cost: one draw, one program, no samplers, as before. Tests: `tests/test_argyle_orb.py`.
 
 **v2.499.1097 (2026-12-10, offline tests only, NOT device-verified): Tall Argyle cards scroll without being dismissed.**
 
