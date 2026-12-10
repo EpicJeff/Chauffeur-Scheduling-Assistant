@@ -146,6 +146,24 @@ class CheckTests(unittest.TestCase):
                                         headers={'x-member-token': self.token})
             self.assertEqual(response.status_code, 400)
 
+    def test_voice_empty_reply_and_deadline_match_phone(self):
+        from services import app_voice, app_voice_audio, argyle_check
+
+        def process(*args, **kwargs):
+            turn = app_voice.current.get()
+            self.assertEqual(turn.deadline, 171)
+            turn.had_safe_history = True
+            return {'status': 'success', 'message': ''}
+
+        with patch.object(agent_router, 'process_agent_request', side_effect=process), \
+                patch.object(app_voice, 'RESPONSE_TIMEOUT', 71), \
+                patch.object(argyle_check.time, 'monotonic', return_value=100), \
+                patch.object(app_voice_audio, 'speak', return_value=(b'audio', 'audio/wav')) as synth:
+            out = argyle_check.run_check('Test empty reply', self.actor, voice=True)
+        expected = 'I could not finish that request. Try again or use text.'
+        self.assertEqual(out['voice']['speech'], expected)
+        synth.assert_called_once_with(expected)
+
     def test_parent_contract_and_shared_dm_arguments(self):
         out = self.ask([{'message': 'A quiet day.'}])
         self.assertEqual(set(out), {'reply', 'tools', 'skipped', 'elapsed_ms'})

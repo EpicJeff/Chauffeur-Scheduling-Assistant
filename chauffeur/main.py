@@ -4580,15 +4580,20 @@ async def phone_voice_speech_result(request_id: str, request: Request):
         payload = await request.json()
     except (ValueError, UnicodeDecodeError):
         raise HTTPException(status_code=400, detail='Invalid speech result') from None
-    if not isinstance(payload, dict) or set(payload) != {'outcome', 'path', 'error', 'first_audio_ms'}:
+    required = {'outcome', 'path', 'error', 'first_audio_ms'}
+    if (not isinstance(payload, dict) or not required <= payload.keys()
+            or payload.keys() - required - {'fallback_error'}):
         raise HTTPException(status_code=400, detail='Invalid speech result')
     outcome, path, error, first_audio_ms = (payload[k] for k in ('outcome', 'path', 'error', 'first_audio_ms'))
-    import re
+    fallback_error = payload.get('fallback_error')
     if (outcome not in ('played', 'failed') or path not in ('element', 'context', None)
             or (error is not None and (not isinstance(error, str) or not re.fullmatch(r'[A-Za-z]{1,40}', error)))
+            or (fallback_error is not None and (not isinstance(fallback_error, str)
+                or not re.fullmatch(r'[A-Za-z]{1,40}', fallback_error)))
             or (first_audio_ms is not None and (type(first_audio_ms) is not int or first_audio_ms < 0))):
         raise HTTPException(status_code=400, detail='Invalid speech result')
-    logger.info('phone speech %s path=%s error=%s first_audio_ms=%s', outcome, path, error, first_audio_ms)
+    logger.info('phone speech %s path=%s error=%s fallback_error=%s first_audio_ms=%s',
+                outcome, path, error, fallback_error, first_audio_ms)
     return {'status': 'ok'}
 
 

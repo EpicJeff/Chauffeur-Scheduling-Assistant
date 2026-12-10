@@ -51,7 +51,7 @@
             el('panel')?.classList.remove('hidden');
             if (el('status')) el('status').textContent = label;
             el('done')?.classList.toggle('hidden', state !== 'listening');
-            el('stop')?.classList.toggle('hidden', !['listening', 'thinking', 'speaking', 'starting'].includes(state));
+            el('stop')?.classList.toggle('hidden', !['listening', 'thinking', 'speaking', 'starting', 'error'].includes(state));
             el('play')?.classList.add('hidden');
             el('reply')?.classList.add('hidden');
             if (el('mic')) {
@@ -85,6 +85,12 @@
             if (!res.ok) throw new Error(data.detail || 'Voice could not finish. Try again or use text.');
             return data;
         },
+        setAudioSession(type) {
+            try {
+                const session = navigator.audioSession;
+                if (session && session.type !== type) session.type = type;
+            } catch (_) {}
+        },
         releaseCapture() {
             clearTimeout(this.timer); this.timer = null;
             clearInterval(this.silenceTimer); this.silenceTimer = null;
@@ -96,13 +102,14 @@
             if (recognition) { try { recognition.abort(); } catch (_) {} }
             const stream = this.stream; this.stream = null;
             if (stream) stream.getTracks().forEach(t => t.stop());
+            if (stream || r || recognition) this.setAudioSession('playback');
         },
         releaseAudio() {
             const cancel = this.cancelPlayback; this.cancelPlayback = null;
             if (cancel) cancel();
             clearTimeout(this.playbackTimer); this.playbackTimer = null;
             if (this.audio) {
-                this.audio.onended = null; this.audio.onplaying = null; this.audio.onerror = null;
+                this.audio.onended = null; this.audio.onplaying = null; this.audio.onerror = null; this.audio.onpause = null;
                 try { this.audio.pause(); } catch (_) {}
             }
             this.audio = null;
@@ -120,6 +127,7 @@
                 try { this.player.pause(); this.player.src = ''; } catch (_) {}
             }
             this.player = null;
+            this.setAudioSession('auto');
         },
         cancelServer(turn, token) {
             if (!turn) return;
@@ -212,6 +220,7 @@
         async capture(generation) {
             if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || !MediaRecorder.isTypeSupported)
                 throw new Error('Voice recording is unavailable on this browser. You can still type.');
+            this.setAudioSession('play-and-record');
             const stream = await navigator.mediaDevices.getUserMedia({audio: true});
             if (!this.valid(generation)) { stream.getTracks().forEach(t => t.stop()); return; }
             this.stream = stream;
@@ -387,11 +396,12 @@
             this.status('Reply ready. Preparing speech…', 'thinking');
             await this.play(timing);
         },
-        speechResult(outcome, path, error, firstAudioMs) {
+        speechResult(outcome, path, error, firstAudioMs, fallbackError = null) {
             if (!this.turn) return;
             fetch(this.url(this.turn.request_id + '/speech-result'), {method: 'POST', keepalive: true,
                 headers: {'Content-Type': 'application/json', 'X-Member-Token': this.token},
-                body: JSON.stringify({outcome, path, error, first_audio_ms: firstAudioMs})}).catch(() => {});
+                body: JSON.stringify({outcome, path, error, fallback_error: fallbackError,
+                    first_audio_ms: firstAudioMs})}).catch(() => {});
         },
         async play(timing) {
             if (!this.turn || !this.response) return;
@@ -400,7 +410,7 @@
             if (!this.player) this.unlockAudio();
             const generation = this.generation;
             this.releaseAudio();
-            let firstAudioMs = null, path = null;
+            let firstAudioMs = null, path = null, fallbackError = null;
             const playing = () => {
                 if (!this.valid(generation)) return;
                 if (firstAudioMs === null) {
@@ -416,9 +426,10 @@
                 this.controller = new AbortController();
                 const res = await fetch(this.url(this.turn.request_id + '/speech'), {method: 'POST',
                     headers: {'X-Member-Token': this.token}, signal: this.controller.signal});
-                if (!res.ok) throw new Error('Speech unavailable');
+                if (!res.ok) throw new DOMException('Speech unavailable', 'SpeechUnavailable');
                 const blob = await res.blob();
                 if (!this.valid(generation)) return;
+                this.setAudioSession('playback');
                 this.audioUrl = URL.createObjectURL(blob);
                 try {
                     if (!this.player) throw new Error('No primed player');
@@ -428,27 +439,39 @@
                         this.cancelPlayback = () => reject(new DOMException('Stopped', 'AbortError'));
                         this.audio.onplaying = playing;
                         this.audio.onended = resolve;
-                        this.audio.onerror = () => reject(new Error('Media playback failed'));
+                        this.audio.onerror = () => reject(new DOMException('Media playback failed',
+                            ({1: 'MediaErrAborted', 2: 'MediaErrNetwork', 3: 'MediaErrDecode', 4: 'MediaErrSrc'})
+                                [this.audio?.error?.code] || 'MediaErr'));
+                        this.audio.onpause = () => {
+                            if (firstAudioMs !== null && !this.audio?.ended)
+                                reject(new DOMException('Playback interrupted', 'Interrupted'));
+                        };
                         try { Promise.resolve(this.audio.play()).catch(reject); } catch (error) { reject(error); }
                     });
                     path = 'element';
                 } catch (elementError) {
                     if (!this.valid(generation)) return;
                     this.releaseAudio();
+                    if (firstAudioMs !== null) throw elementError;
                     const context = this.audioContext;
                     if (!context || context.state === 'closed') throw elementError;
-                    await context.resume();
-                    const buffer = await context.decodeAudioData(await blob.arrayBuffer());
-                    if (!this.valid(generation)) return;
-                    await new Promise((resolve, reject) => {
-                        const source = context.createBufferSource();
-                        this.playbackSource = source;
-                        source.buffer = buffer; source.connect(context.destination);
-                        source.onended = resolve;
-                        this.cancelPlayback = () => reject(new DOMException('Stopped', 'AbortError'));
-                        source.start(); playing();
-                    });
-                    path = 'context';
+                    try {
+                        await context.resume();
+                        const buffer = await context.decodeAudioData(await blob.arrayBuffer());
+                        if (!this.valid(generation)) return;
+                        await new Promise((resolve, reject) => {
+                            const source = context.createBufferSource();
+                            this.playbackSource = source;
+                            source.buffer = buffer; source.connect(context.destination);
+                            source.onended = resolve;
+                            this.cancelPlayback = () => reject(new DOMException('Stopped', 'AbortError'));
+                            source.start(); playing();
+                        });
+                        path = 'context';
+                    } catch (error) {
+                        fallbackError = error;
+                        throw elementError;
+                    }
                 }
                 if (!this.valid(generation)) return;
                 this.releaseAudio();
@@ -462,9 +485,11 @@
                 this.releaseAudio();
                 // Error names only: never send a reply or an exception message.
                 const name = /^[A-Za-z]{1,40}$/.test(error?.name) ? error.name : 'Error';
+                const fallbackName = fallbackError === null ? null
+                    : (/^[A-Za-z]{1,40}$/.test(fallbackError?.name) ? fallbackError.name : 'Error');
                 const label = `Speech didn't play (${name}).`;
                 this.status(label, 'error');
-                this.speechResult('failed', null, name, firstAudioMs);
+                this.speechResult('failed', null, name, firstAudioMs, fallbackName);
                 await new Promise(resolve => {
                     this.cancelPlayback = resolve;
                     this.playbackTimer = setTimeout(resolve, 2500);

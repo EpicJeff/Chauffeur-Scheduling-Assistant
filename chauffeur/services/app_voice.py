@@ -13,6 +13,7 @@ _turns = {}
 DISPLAY_ONLY = 'I put that on your screen.'
 PRIVATE_LINE = "That one's private, so it's on your screen."
 FAILED_LINE = "That didn't go through. The details are on your screen."
+EMPTY_REPLY = 'I could not finish that request. Try again or use text.'
 # Six seconds is a latency target, not a cutoff for a two-round tool lookup.
 # Reserve room for lite siblings when a provider stalls, without slow escalation.
 MODEL_ATTEMPT_TIMEOUT = 10
@@ -291,7 +292,7 @@ def run(turn, worker):
             result = worker(turn.channel, turn.member, turn.transcript) or {}
         finally:
             current.reset(token)
-    reply = result.get('message') or 'I could not finish that request. Try again or use text.'
+    reply = result.get('message') or EMPTY_REPLY
     speech, eligible = decide_speech(turn, reply, result)
     if not turn.credential:
         storage.update_phone_message_speech(turn.channel['id'], turn.id, eligible)

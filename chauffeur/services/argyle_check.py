@@ -65,7 +65,7 @@ def run_check(ask: str, actor: dict, voice=False) -> dict:
             turn = CheckTurn(id='check-' + str(uuid.uuid4()), member=actor, token='',
                              channel=channel or {'id': 'check-dm', 'kind': 'dm',
                                  'member_ids': [actor['id'], storage.ARGYLE_MEMBER_ID]},
-                             transcript=ask, stage='running', deadline=time.monotonic() + 30,
+                             transcript=ask, stage='running', deadline=time.monotonic() + app_voice.RESPONSE_TIMEOUT,
                              had_safe_history=False)
             phone_token = app_voice.current.set(turn)
         # proven is False in checks; it only feeds house/music, which checks skip.
@@ -92,7 +92,7 @@ def run_check(ask: str, actor: dict, voice=False) -> dict:
         **({'error': error} if error else {}),
     }
     if voice and turn is not None:
-        speech, eligible = app_voice.decide_speech(turn, body, result)
+        speech, eligible = app_voice.decide_speech(turn, result.get('message') or app_voice.EMPTY_REPLY, result)
         output['voice'] = {'speech': speech, 'eligible': eligible}
         try:
             audio, kind = app_voice_audio.speak(speech)

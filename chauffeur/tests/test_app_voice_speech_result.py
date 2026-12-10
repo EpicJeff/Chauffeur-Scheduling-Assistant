@@ -32,19 +32,24 @@ class SpeechResultTests(unittest.TestCase):
     def test_valid_and_log_contains_only_fixed_fields(self):
         for body in ({'outcome': 'played', 'path': 'element', 'error': None, 'first_audio_ms': 123},
                      {'outcome': 'played', 'path': 'context', 'error': None, 'first_audio_ms': 0},
-                     {'outcome': 'failed', 'path': None, 'error': 'NotAllowedError', 'first_audio_ms': None}):
+                     {'outcome': 'failed', 'path': None, 'error': 'NotAllowedError', 'first_audio_ms': None},
+                     {'outcome': 'failed', 'path': None, 'error': 'NotAllowedError',
+                      'fallback_error': 'EncodingError', 'first_audio_ms': None},
+                     {'outcome': 'failed', 'path': None, 'error': 'SpeechUnavailable',
+                      'fallback_error': None, 'first_audio_ms': None}):
             with self.subTest(body=body), patch.object(main.logger, 'info') as log:
                 response = self.post(body)
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json(), {'status': 'ok'})
-                log.assert_called_once_with('phone speech %s path=%s error=%s first_audio_ms=%s',
-                    body['outcome'], body['path'], body['error'], body['first_audio_ms'])
+                log.assert_called_once_with('phone speech %s path=%s error=%s fallback_error=%s first_audio_ms=%s',
+                    body['outcome'], body['path'], body['error'], body.get('fallback_error'), body['first_audio_ms'])
 
     def test_rejects_invalid_and_arbitrary_text_without_logging(self):
         good = {'outcome': 'played', 'path': 'element', 'error': None, 'first_audio_ms': 123}
         bad = [{}, [], None, dict(good, reply='do not log this')]
         for key, values in (('outcome', ['other', None]), ('path', ['speaker', 1]),
                             ('error', ['Error with reply text', 'A' * 41, 'Error\n', 3]),
+                            ('fallback_error', ['Error with reply text', 'A' * 41, 'Error\n', 3, True, {}]),
                             ('first_audio_ms', [-1, True, 1.5, '1'])):
             bad.extend(dict(good, **{key: value}) for value in values)
         for body in bad:

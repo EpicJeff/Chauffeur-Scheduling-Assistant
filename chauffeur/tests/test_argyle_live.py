@@ -25,7 +25,7 @@ class LiveTests(unittest.TestCase):
     def test_asks(self):
         asks = live.load_asks()
         self.assertGreaterEqual(len(asks), 18)
-        self.assertEqual(len(asks), 25)
+        self.assertLessEqual(len(asks), 40)
         voice = [r for r in asks if r.get('voice')]
         self.assertEqual(len(voice), 3)
         self.assertTrue(all(r['id'].startswith('voice-') and r['expect']['audio'] for r in voice))

@@ -77,7 +77,7 @@ async function waitFor(pred, ms) {
 
 function fresh({ threadDom = false, isOpen = () => true, deferGum = false,
                  analyser = false, continuation = false, playback = 'ended', speech = false,
-                 autoplay = false, fallback = false } = {}) {
+                 autoplay = false, fallback = false, audioSession = false } = {}) {
   const errors = [];
   const vc = new VirtualConsole();
   vc.on('jsdomError', e => errors.push(String(e && e.message || e)));
@@ -87,6 +87,12 @@ function fresh({ threadDom = false, isOpen = () => true, deferGum = false,
   const w = dom.window;
   const log = { setView: [], openChannel: [], refreshThread: 0, alerts: [], fetches: [], gum: 0,
     recorder: [], host: [], hostMeta: [], trace: [], statusTextAtListening: null };
+  log.audioSession = [];
+  if (audioSession) Object.defineProperty(w.navigator, 'audioSession', {value: {
+    _type: 'auto',
+    get type() { return this._type; },
+    set type(value) { this._type = value; log.audioSession.push(value); }
+  }});
   Object.defineProperty(w, 'isSecureContext', { value: true, configurable: true });
   w.memberToken = () => 'tok';
   w.currentView = 'myday';
@@ -107,7 +113,8 @@ function fresh({ threadDom = false, isOpen = () => true, deferGum = false,
     createAnalyser() { return {fftSize: 2048, disconnect() {},
       getFloatTimeDomainData(buf) { buf.fill(log.micLevel); }}; }
     resume() { return Promise.resolve(); }
-    decodeAudioData() { return fallback ? Promise.resolve({}) : Promise.reject(new Error('Decode failed')); }
+    decodeAudioData() { return fallback ? Promise.resolve({})
+      : Promise.reject(new w.DOMException('Decode failed', 'EncodingError')); }
     createBufferSource() { return {connect() {}, disconnect() {}, stop() {},
       start() { log.contextReplies++; setTimeout(() => this.onended?.(), 20); }}; }
     get destination() { return {}; }
@@ -141,15 +148,19 @@ function fresh({ threadDom = false, isOpen = () => true, deferGum = false,
   };
   w.Audio = class {
     constructor(s) { log.elements++; this._src = s; this.onplaying = null; this.onended = null; this.onerror = null; }
-    set src(v) { this._src = v; } get src() { return this._src; }
-    pause() { log.playing = false; }
+    set src(v) { this._src = v; this.ended = false; } get src() { return this._src; }
+    pause() { log.playing = false; this.onpause?.(); }
     play() {
       if (String(this.src).startsWith('data:')) {
         if (log.gesture || !autoplay) this.primed = true;
         return Promise.resolve();
       }
       if (autoplay && !this.primed) return Promise.reject(new w.DOMException('No gesture', 'NotAllowedError'));
-      if (log.playback === 'reject') return Promise.reject(new Error('Playback denied'));
+      if (log.playback === 'reject') return Promise.reject(new w.DOMException('Playback denied', 'NotAllowedError'));
+      if (log.playback === 'media-error') {
+        this.error = {code: log.mediaCode};
+        setTimeout(() => this.onerror?.(), 0); return Promise.resolve();
+      }
       log.elementReplies++;
       setTimeout(() => {
         log.playing = true;
@@ -181,7 +192,8 @@ function fresh({ threadDom = false, isOpen = () => true, deferGum = false,
     if (typeof opts.body === 'string') { try { body = JSON.parse(opts.body); } catch (_) { body = opts.body; } }
     log.fetches.push({ url: u, kind, method: opts.method || 'GET', body, t: Date.now() });
     const blob = async () => ({arrayBuffer: async () => new ArrayBuffer(8)});
-    if (kind === 'speech') return { ok: true, status: 200, json: async () => ({}), blob };
+    if (kind === 'speech') return { ok: !log.speechUnavailable, status: log.speechUnavailable ? 503 : 200,
+      json: async () => ({}), blob };
     const answer = answers[kind];
     if (!answer) return { ok: false, status: 404, json: async () => ({ detail: 'unscripted ' + u }), blob };
     return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(answer)), blob };
@@ -220,6 +232,61 @@ function summary(env, extra) {
 }
 
 const CASES = {
+  async playback_errors_keep_root_cause() {
+    const results = [];
+    for (const mode of ['reject', 'http', 1, 2, 3, 4, 0]) {
+      const env = fresh({analyser: true, speech: 'Answer.', playback: mode === 'reject' ? 'reject' : 'media-error'});
+      env.log.mediaCode = mode; env.log.speechUnavailable = mode === 'http';
+      const v = env.w.ChauffeurPhoneVoice;
+      await v.start({host: env.host}); v.done();
+      await waitFor(() => kinds(env.log).includes('speech-result'), 1000);
+      results.push({mode, report: env.log.fetches.find(f => f.kind === 'speech-result')?.body,
+        label: env.log.host.at(-1)?.[1], errors: env.errors});
+      v.stop(false);
+    }
+    return {results, errors: results.flatMap(r => r.errors)};
+  },
+  async started_playback_never_replays() {
+    const results = [];
+    for (const event of ['error', 'pause']) {
+      const env = fresh({analyser: true, fallback: true, speech: 'Answer.', playback: 'manual'});
+      const v = env.w.ChauffeurPhoneVoice;
+      await v.start({host: env.host}); v.done();
+      if (!await waitFor(() => v.state === 'speaking', 1000)) throw new Error('Playback never started');
+      if (event === 'error') { v.audio.error = {code: 2}; v.audio.onerror(); }
+      else v.audio.pause();
+      await waitFor(() => kinds(env.log).includes('speech-result'), 1000);
+      results.push({event, contextReplies: env.log.contextReplies,
+        report: env.log.fetches.find(f => f.kind === 'speech-result')?.body, errors: env.errors});
+      v.stop(false);
+    }
+    return {results, errors: results.flatMap(r => r.errors)};
+  },
+  async thread_stop_during_failure() {
+    const env = fresh({threadDom: true, analyser: true, speech: 'Answer.', playback: 'reject', continuation: true});
+    const v = env.w.ChauffeurPhoneVoice;
+    await v.start(); v.done();
+    await waitFor(() => kinds(env.log).includes('speech-result'), 1000);
+    const stopShown = !env.w.document.getElementById('phone-voice-stop').classList.contains('hidden');
+    // The thread button's production handler calls stop().
+    v.stop(); await sleep(2600);
+    return summary(env, {stopShown, state: v.state, released: !v.player,
+      starts: kinds(env.log).filter(k => k === 'start').length});
+  },
+  async ios_audio_session_two_turns() {
+    const env = fresh({audioSession: true, continuation: true, speech: 'Answer.', playback: 'manual'});
+    const v = env.w.ChauffeurPhoneVoice;
+    await v.start({host: env.host});
+    for (let i = 1; i <= 2; i++) {
+      v.done();
+      if (!await waitFor(() => v.state === 'speaking', 1000)) throw new Error('Reply never played');
+      if (i === 2) v.response.continue_conversation = false;
+      env.log.playing = false; v.audio.ended = true; v.audio.onended();
+      await waitFor(() => v.state === (i === 1 ? 'listening' : 'idle'), 1000);
+    }
+    return summary(env, {audioSession: env.log.audioSession, trackStops: env.log.trackStops,
+      overlap: env.log.overlap, reports: env.log.fetches.filter(f => f.kind === 'speech-result').map(f => f.body)});
+  },
   async play_reply_retry_primes_after_failure() {
     const env = fresh({threadDom: true, autoplay: true, speech: 'Answer.', playback: 'reject'});
     const v = env.w.ChauffeurPhoneVoice;
@@ -789,10 +856,58 @@ def scenario_failure_shown_before_continuing():
         return
     check(r['startsWhenShown'] == 1 and r['starts'] == 2 and r['delay'] >= 2400,
           f'the failure stays visible before recording resumes: {r}')
-    check(r['reports'][0]['outcome'] == 'failed' and r['reports'][0]['error'] == 'Error', f'failure reported without reply text: {r}')
+    check(r['reports'][0]['outcome'] == 'failed' and r['reports'][0]['error'] == 'NotAllowedError'
+          and r['reports'][0]['fallback_error'] == 'EncodingError', f'failure reported without reply text: {r}')
+
+
+def scenario_playback_errors_keep_root_cause():
+    r = _case('playback_errors_keep_root_cause')
+    if r is None:
+        return
+    names = ['NotAllowedError', 'SpeechUnavailable', 'MediaErrAborted', 'MediaErrNetwork',
+             'MediaErrDecode', 'MediaErrSrc', 'MediaErr']
+    for row, name in zip(r['results'], names):
+        report = row['report']
+        check(report and report['outcome'] == 'failed' and report['error'] == name, f'root cause: {row}')
+        check(report['fallback_error'] == (None if row['mode'] == 'http' else 'EncodingError'), f'fallback cause: {row}')
+        check(row['label'] == f"Speech didn't play ({name}).", f'root cause shown: {row}')
+
+
+def scenario_started_playback_never_replays():
+    r = _case('started_playback_never_replays')
+    if r is None:
+        return
+    for row, name in zip(r['results'], ['MediaErrNetwork', 'Interrupted']):
+        report = row['report']
+        check(row['contextReplies'] == 0, f'no replay after audio started: {row}')
+        check(report and report['outcome'] == 'failed' and report['error'] == name
+              and isinstance(report['first_audio_ms'], int) and report['fallback_error'] is None,
+              f'mid-play failure: {row}')
+
+
+def scenario_thread_stop_during_failure():
+    r = _case('thread_stop_during_failure')
+    if r is None:
+        return
+    check(r['stopShown'] and r['state'] == 'idle' and r['released'] and r['starts'] == 1,
+          f'Stop stays available and prevents continuation: {r}')
+
+
+def scenario_ios_audio_session_two_turns():
+    r = _case('ios_audio_session_two_turns')
+    if r is None:
+        return
+    check(r['audioSession'] == ['play-and-record', 'playback', 'play-and-record', 'playback', 'auto'],
+          f'iOS routing follows capture, reply, next turn and session end: {r}')
+    check(r['trackStops'] == 2 and not r['overlap'] and len(r['reports']) == 2
+          and all(x['outcome'] == 'played' for x in r['reports']), f'two successful turns: {r}')
 
 
 SCENARIOS = [
+    scenario_playback_errors_keep_root_cause,
+    scenario_started_playback_never_replays,
+    scenario_thread_stop_during_failure,
+    scenario_ios_audio_session_two_turns,
     scenario_play_reply_retry_primes_after_failure,
     scenario_primed_element_three_turns,
     scenario_context_fallback,
