@@ -195,6 +195,59 @@ for(const interruption of ['wheel','controls start'])await test(`cancelled fp ex
   assert.ok(v.camera.projectionMatrix.equals(projected.projectionMatrix),'cancel updates the projection matrix');
  }finally{v.dispose();}
 });
+const effectiveFov=cam=>2*Math.atan(Math.tan(cam.fov*Math.PI/360)/cam.zoom)*180/Math.PI;
+for(const replacement of ['House','flight'])await test(`${replacement} replaces an fp exit continuously and settles at orbit zoom`,async()=>{
+ const v=await mounted();try{
+  const l=v.levels,cam=v.camera;
+  l.go({building:'main',room:'kitchen'},{immediate:true});
+  l.go({building:'main',floor:'L1'});clock+=100;tick();
+  const before=effectiveFov(cam),position=cam.position.clone();assert.ok(cam.zoom<1);
+  if(replacement==='House')l.go({level:'house'});
+  else {
+   const {animateCamera}=await import(file('static/twin/levels.js'));
+   animateCamera(v,v.controls.target.clone(),cam.position.distanceTo(v.controls.target));
+  }
+  assert.ok(Math.abs(effectiveFov(cam)-before)<.5,'replacement preserves effective FOV');
+  assert.ok(cam.position.distanceTo(position)<1e-8,'replacement preserves position');
+  clock+=1;tick();assert.ok(Math.abs(effectiveFov(cam)-before)<.5,'first frame stays continuous');
+  settle(v);assert.equal(cam.fov,38);assert.equal(cam.near,.1);assert.equal(cam.zoom,1);
+  if(replacement==='House')assert.equal(l.snapshot().level,'house');
+ }finally{v.dispose();}
+});
+await test('stop during an fp exit restores orbit zoom and projection',async()=>{
+ const v=await mounted();try{
+  v.levels.go({building:'main',room:'kitchen'},{immediate:true});
+  v.levels.go({building:'main',floor:'L1'});clock+=100;tick();assert.ok(v.camera.zoom<1);
+  v.levels.stop();settle(v);
+  assert.equal(v.camera.fov,38);assert.equal(v.camera.near,.1);assert.equal(v.camera.zoom,1);
+  assert.ok(v.camera.projectionMatrix.equals(new T.PerspectiveCamera(38,v.camera.aspect,.1,v.camera.far).projectionMatrix));
+ }finally{v.dispose();}
+});
+await test('path chip during Floor-to-room entry preserves position and effective FOV',async()=>{
+ const v=await mounted();try{
+  const l=v.levels,cam=v.camera;l.go({building:'main',floor:'L1'},{immediate:true});
+  l.go({building:'main',room:'kitchen'});clock+=100;tick();
+  const position=cam.position.clone(),before=effectiveFov(cam);
+  await click(document.querySelector('[data-path-level="floor"]'));
+  assert.ok(cam.position.distanceTo(position)<1e-8,'replaced entry must not land at the room eye');
+  assert.ok(Math.abs(effectiveFov(cam)-before)<.5);
+  settle(v);assert.equal(l.snapshot().level,'floor');assert.equal(l.snapshot().floor,'L1');
+  assert.equal(cam.fov,38);assert.equal(cam.near,.1);assert.equal(cam.zoom,1);
+ }finally{v.dispose();}
+});
+await test('room click during an exit folds zoom into FOV without a hand-off jump',async()=>{
+ const v=await mounted();try{
+  const l=v.levels,cam=v.camera;l.go({building:'main',room:'kitchen'},{immediate:true});
+  l.go({building:'main',floor:'L1'});clock+=100;tick();
+  const before=effectiveFov(cam),position=cam.position.clone();assert.ok(cam.zoom<1);
+  const pick=v.pick;v.pick=()=>({kind:'room',building:'main',id:'hall'});
+  assert.equal(l.tap({clientX:500,clientY:400}),true);v.pick=pick;
+  assert.ok(Math.abs(effectiveFov(cam)-before)<.5,'room re-entry preserves effective FOV');
+  assert.ok(cam.position.distanceTo(position)<1e-8);assert.equal(cam.zoom,1);
+  clock+=1;tick();assert.ok(Math.abs(effectiveFov(cam)-before)<.5);
+  settle(v);assert.equal(l.snapshot().room,'hall');assert.equal(cam.fov,60);assert.equal(cam.near,C.fpNear);assert.equal(cam.zoom,1);
+ }finally{v.dispose();}
+});
 await test('House navigation during a yard glide restores orbit projection with one level event',async()=>{
  const b=building('main');b.openings.push({id:'outside',wall:'L1w0',kind:'door',at:22,width:3,sill:0,head:7});
  const v=await mounted([b],{yard_rooms:[{id:'yard',polygon:rect(0,-20,30,20)}]});try{

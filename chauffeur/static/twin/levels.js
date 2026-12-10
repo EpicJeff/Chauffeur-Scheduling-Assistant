@@ -51,17 +51,21 @@ export function deviceAtLevel(state, row) {
 
 // The 2b ease, shared by level transitions and marker clumps. OrbitControls is
 // still the sole interaction controller. It resumes after the blended pose lands.
-export function animateCamera(view, target, distance, zoom = view.camera.zoom, done = () => {}, direction = null) {
-  view.cancelCameraMotion?.();
+export function animateCamera(view, target, distance, zoom = undefined, done = () => {}, direction = null) {
+  const replacedZoom = view.cancelCameraMotion?.(true);
   const camera = view.camera, controls = view.controls, from = camera.position.clone(), start = controls.target.clone();
+  // A replacement keeps the current pose, but inherits the pending zoom's
+  // destination (not an fp exit's temporary projection compensation).
+  zoom ??= replacedZoom ?? camera.zoom;
   const startZoom = camera.zoom, axis = direction || from.clone().sub(start).normalize();
   const to = target.clone().addScaledVector(axis, distance), started = performance.now();
   let active = true;
-  const cancel = () => {
+  const cancel = (replaced = false) => {
     if (!active) return;
     active = false; view.cameraTransition = false;
     if (view.cancelCameraMotion === cancel) view.cancelCameraMotion = null;
-    if (startZoom !== zoom) { camera.zoom = zoom; camera.updateProjectionMatrix(); }
+    if (!replaced && startZoom !== zoom) { camera.zoom = zoom; camera.updateProjectionMatrix(); }
+    return zoom;
   };
   view.cancelCameraMotion = cancel; view.cameraTransition = true;
   const step = () => {
@@ -260,6 +264,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   }
   function enterFP(face, immediate, targetFov = LEVEL_TUNING.fpFovDefault) {
     const camera = view.camera, pose = eyePose(face);
+    if (camera.zoom !== 1) camera.fov = 2 * Math.atan(Math.tan(camera.fov * Math.PI / 360) / camera.zoom) * 180 / Math.PI;
     camera.zoom = 1; camera.updateProjectionMatrix();
     const land = () => {
       camera.position.copy(pose.position); camera.fov = targetFov; camera.near = LEVEL_TUNING.fpNear;
@@ -273,7 +278,8 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
       camera.fov = fov + (targetFov - fov) * t; camera.updateProjectionMatrix();
       // Slerp can introduce roll between two lookAt poses. Keep the viewer level.
       readLook(); syncLook();
-    }, cancelled => {
+    }, (cancelled, replaced) => {
+      if (replaced) return;
       if (cancelled) readLook(true); else { yaw = pose.yaw; pitch = 0; }
       land();
     });
@@ -658,7 +664,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     stop() {view.cancelCameraMotion?.(true); clearTimeout(wheelTimer); events.abort(); controls.removeEventListener('start', cancelMotion);
       controls.removeEventListener('change', groundLimit);
       clearArrows();
-      view.camera.fov = orbitProjection.fov; view.camera.near = orbitProjection.near; view.camera.updateProjectionMatrix();
+      view.camera.fov = orbitProjection.fov; view.camera.near = orbitProjection.near; view.camera.zoom = 1; view.camera.updateProjectionMatrix();
       root.removeFromParent(); icons.forEach(i => i.sprite.material.dispose()); textures.forEach(t => t.dispose()); targets.remove(); chip.remove();},
   };
 }
