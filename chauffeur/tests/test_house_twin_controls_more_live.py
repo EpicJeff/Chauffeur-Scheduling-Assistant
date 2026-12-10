@@ -64,6 +64,7 @@ import io
 import json
 import os
 import sys
+from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -82,6 +83,7 @@ SPEAKER, SPEAKER_ID = 'media_player.kitchen_speaker', 'dev-k-speaker'
 ALARM, ALARM_ID = 'alarm_control_panel.house', 'dev-k-alarm'
 CAMERA, CAMERA_ID = 'camera.porch', 'dev-k-camera'
 CAMERA_TOKEN = 'ha-access-token-5eed'
+CAMERA_ORIGIN = 'http://ha.test:8123'
 KITCHEN_SAMPLE = (15.5, 2.5)     # an empty stretch of the Kitchen's floor (local feet)
 
 EXTRA = [
@@ -98,7 +100,7 @@ EXTRA = [
      {'code_format': 'number', 'code_arm_required': True, 'changed_by': None, 'supported_features': 1 | 2},
      ('floor', L.KITCHEN, .9, .85)),
     (CAMERA_ID, 'Porch camera', 'kitchen', CAMERA, 'idle',
-     {'entity_picture': f'/api/camera_proxy/{CAMERA}?token={CAMERA_TOKEN}', 'access_token': CAMERA_TOKEN,
+     {'entity_picture': f'{CAMERA_ORIGIN}/api/camera_proxy/{CAMERA}?token={CAMERA_TOKEN}', 'access_token': CAMERA_TOKEN,
       'frontend_stream_type': None, 'supported_features': 0},
      ('floor', L.KITCHEN, .5, .65)),
 ]
@@ -542,7 +544,15 @@ def scenario_camera_ring_shows_a_still_and_refreshes():
         n2 = FRAMES['n']
         page.wait_for_timeout(3000)
         check(FRAMES['n'] <= n2 + 1, ('no more stills once the ring is closed', FRAMES['n'] - n2))
-        leaked = [url for _m, url, _b in seen if 'camera_proxy' in url or CAMERA_TOKEN in url]
+        mjpeg = [i for i, (_m, url, _b) in enumerate(seen)
+                 if urlsplit(url).path.endswith('/api/camera_proxy_stream/' + CAMERA)
+                 and urlsplit(url).netloc == urlsplit(page.url).netloc]
+        frames = [i for i, (_m, url, _b) in enumerate(seen)
+                  if urlsplit(url).path.endswith('/api/house/camera/' + CAMERA)]
+        check(mjpeg and frames and mjpeg[0] < frames[0], 'the ladder tries same-origin MJPEG before the still')
+        leaked = [url for _m, url, _b in seen if CAMERA_TOKEN in url
+                  or urlsplit(url).netloc == urlsplit(CAMERA_ORIGIN).netloc
+                  or '/api/camera_proxy/' in urlsplit(url).path]
         check(not leaked, ('the page never asks Home Assistant\'s camera path or carries its token', leaked))
         L.no_errors(s)
 
