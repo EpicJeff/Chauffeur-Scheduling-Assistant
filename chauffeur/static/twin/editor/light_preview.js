@@ -3,6 +3,7 @@ import { FT } from '../twin_light_math.js';
 import { resolveEmitters } from '../live/emitters.js';
 import { createRealLights } from '../live/real_lights.js';
 import { createFixtureGlow } from '../live/fixture_glow.js';
+import { screenColour } from '../own_glow.js';
 
 // An editor-only sink for the shared live lighting primitives. No transport,
 // saved preferences, bake ownership or plan mutations belong here.
@@ -75,6 +76,13 @@ export function mountLightPreview(view, { getPlan, getLayout, signal }) {
   }
   function frame() {
     if (stopped || !rig || !switches.size) return;
+    // Retry unloaded textures before the idle-camera fast path; successful samples are cached.
+    for (const lamp of lamps) if (lamp.emitter.glow_part && !lamp.emitter.explicitColour) {
+      const screen = [...(materials.get(lamp.key) || []), ...(materials.get(owner(lamp.emitter)) || [])]
+        .find(m => m.userData?.ownGlow);
+      const rgb = screen ? screenColour(screen) : lamp.emitter.rgb;
+      if (rgb.some((v, i) => v !== lamp.rgb[i])) { lamp.rgb = rgb; revision++; }
+    }
     const visible = lamps.filter(lamp => lamp.intensity > 0 &&
       view.groups?.levels?.[`${lamp.marker.building}:${lamp.marker.level}`]?.visible !== false);
     const key = `${revision}|${visible.map(lamp => lamp.key).join('|')}`;
@@ -94,7 +102,8 @@ export function mountLightPreview(view, { getPlan, getLayout, signal }) {
       const bound = new Set([...(materials.get(lamp.key) || []), ...(materials.get(owner(lamp.emitter)) || [])]);
       for (const material of bound) {
         if (!originals.has(material)) originals.set(material, { color: material.emissive.clone(), intensity: material.emissiveIntensity });
-        material.emissive.setRGB(...lamp.rgb.map(v => v / 255), THREE.SRGBColorSpace);
+        const rgb = material.userData.ownGlow && !lamp.emitter.explicitColour ? [255, 255, 255] : lamp.rgb;
+        material.emissive.setRGB(...rgb.map(v => v / 255), THREE.SRGBColorSpace);
         material.emissiveIntensity = lamp.intensity * (material.userData.ownGlow ? 1 : gain);
         touched.add(material);
       }

@@ -170,7 +170,7 @@ function resolved(f, entity, device, output, fraction, state) {
   const lumens = output * fraction * state.brightness * (f.fire_pit ? .5 : 1);
   return {...f, fixture_id: f.id, entity_id: entity, device_id: device, legacy: false,
     output_lm: output, output_fraction: fraction, output_lm_share: lumens, ...photometry(f, lumens),
-    rgb: f.fire_pit ? [255,154,60] : state.rgb, ...(f.fire_pit ? {intensityScale: .5} : {}), ...(state.palette && !f.fire_pit ? {palette: state.palette} : {}), brightness: state.brightness, on: state.on && lumens > 0};
+    rgb: f.fire_pit ? [255,154,60] : state.rgb, ...(f.glow_part ? {explicitColour: !!state.explicitColour} : {}), ...(f.fire_pit ? {intensityScale: .5} : {}), ...(state.palette && !f.fire_pit ? {palette: state.palette} : {}), brightness: state.brightness, on: state.on && lumens > 0};
 }
 
 // Geometry comes from the same bowl/pan helpers used to build the pit. These
