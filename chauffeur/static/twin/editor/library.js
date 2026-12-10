@@ -24,6 +24,7 @@ import { pathSurfacePolygons } from '../path_shapes.js';
 import { request, report } from './api.js';
 import { lotPoint } from './point_snap.js';
 import { prepareModelParts } from './model_records.js';
+import { fixtureModelHit } from '../fixture_models.js';
 
 import { materialName, describeMaterial, readLibraryCatalog, surfaceDescription } from './material_catalog.js';
 import { resolveSurfaceMaterial } from '../surface_material.js';
@@ -558,31 +559,44 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     function visit(node) {
       const data = node.userData || {};
       if (node.visible === false || node.layers?.isEnabled(PICK_LAYER) || node.isHelper
-        || data.preview || data.helper || data.marker || data.ghost || data.emitter || data.fireFlame || data.effectFixture
+        || data.preview || data.helper || data.marker || data.ghost || data.emitter || data.fireFlame || data.effectFixture || data.fixtureGlow
         || /^(editor-|sky|sun|stars|marker|preview|helper)/i.test(node.name || '')) return;
       if (node.isMesh && node.geometry && [].concat(node.material || []).some(m => m.visible !== false && m.opacity !== 0)) meshes.push(node);
       for (const child of node.children || []) visit(child);
     }
     view.scene.updateMatrixWorld(true); ray(event); visit(view.scene);
-    const pickedId = picked?.pieceId || picked?.id, bid = picked?.buildingId || picked?.building;
-    const pickedRecord = bid ? findPiece(getPlan(), pickedId, bid) : siteRecord(getPlan(), pickedId);
-    const pickedModel = pickedRecord?.kind === 'opening' ? pickedRecord.piece.model : pickedRecord?.piece.asset;
+    const modelRecord = data => {
+      if (data?.kind === 'light_fixture') {
+        const id = data.fixtureId || data.id || data.pieceId;
+        const piece = Object.values(getPlan().light_fixtures || {}).flat().find(f => f.id === id && f.shape === 'model');
+        return piece && {kind:'fixture',piece,building:null};
+      }
+      const id = data?.pieceId || data?.id, building = data?.buildingId || data?.building;
+      return building ? findPiece(getPlan(), id, building) : siteRecord(getPlan(), id);
+    };
+    const assetOf = record => record && (['opening','fixture'].includes(record.kind) ? record.piece.model || record.piece.asset : record.piece.asset);
+    const pickedRecord = modelRecord(picked), pickedModel = assetOf(pickedRecord);
     const proxyDistance = picked?.point && raycaster.ray.origin.distanceTo(new THREE.Vector3(...picked.point));
     for (const hit of raycaster.intersectObjects(meshes, false)) {
       const ranges = hit.object.userData.snapRanges || hit.object.geometry.userData.snapRanges;
       const offset = (hit.faceIndex ?? 0) * 3;
-      const data = ranges?.find(r => offset >= r.start && offset < r.start + r.count) || hit.object.userData;
-      const same = pickedId === data.pieceId && (bid || null) === (data.buildingId || null);
-      // A selected hosted proxy may be behind another structural draw (top
-      // view). Keep the view's owner, but never jump over a nearer drawn wall
-      // when there is no model owner under the cursor.
+      let data = ranges?.find(r => offset >= r.start && offset < r.start + r.count) || hit.object.userData;
+      // Unbatched fixture meshes keep their identity on the model root;
+      // batches use fixture:<id> for baking and fixtureId for editing.
+      const fixture = fixtureModelHit(hit);
+      if (fixture) data = {...data,...fixture,partKey:data.partKey || hit.object.material?.userData?.partKey};
+      if (options?.skip?.includes(data.kind) || view.isPiecePickable?.({kind:data.kind,id:data.pieceId,building:data.buildingId}) === false) continue;
+      const record = modelRecord(data), piece = record?.piece, asset = assetOf(record)?.replace(/^polyhaven:/, '');
+      // Untagged decor/glass and overlays do not describe a receiving surface.
+      // A drawn structure still occludes, even when a model proxy was picked.
+      if (!data.partKey) {
+        if (record && !asset || ['foundation','building','floor','roof','gutter','terrain'].includes(data.kind) || data.terrain) return null;
+        continue;
+      }
+      if (!asset) continue;
+      const same = pickedRecord?.piece.id === piece.id && (pickedRecord?.building?.id || null) === (record.building?.id || null);
       if (pickedModel && !same) continue;
       if (!pickedModel && proxyDistance != null && hit.distance > proxyDistance + .02) return null;
-      if (!data.partKey) return null;
-      if (options?.skip?.includes(data.kind) || view.isPiecePickable?.({kind:data.kind,id:data.pieceId,building:data.buildingId}) === false) continue;
-      const record = data.buildingId ? findPiece(getPlan(), data.pieceId, data.buildingId) : siteRecord(getPlan(), data.pieceId);
-      const piece = record?.piece, asset = (record?.kind === 'opening' ? piece.model : piece?.asset)?.replace(/^polyhaven:/, '');
-      if (!asset) continue;
       const normal = (hit.face?.normal?.clone() || new THREE.Vector3(0,1,0))
         .applyMatrix3(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize();
       if (normal.dot(raycaster.ray.direction) > 0) normal.negate();

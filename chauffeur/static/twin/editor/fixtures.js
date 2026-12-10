@@ -15,7 +15,7 @@ import { propertyPath } from './dock.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
 import { libUrl, modelRecord } from '../twin_library.js';
 import { glowHostModel } from '../own_glow.js';
-import { anchorsOf } from '../model_anchors.js';
+import { anchorsOf, lightShape } from '../model_anchors.js';
 import { libraryModelHref } from './library.js';
 import { fixtureModelHit, SOURCE_LAYER } from '../fixture_models.js';
 import { PICK_LAYER, contains } from '../twin_generator.js';
@@ -81,8 +81,15 @@ function defaultMountNormal(fixture, plan) {
   }
   return [0, 0, 1];
 }
+const modelLightSummary = f => {
+  const lights = anchorsOf(f.model_frame, 'light'), counts = new Map();
+  if (!lights.length) return 'lights from its mount';
+  for (const anchor of lights) { const shape = lightShape(anchor); counts.set(shape, (counts.get(shape) || 0) + 1); }
+  const shapes = [...counts].map(([shape, count]) => `${count} ${shape}`).join(', ');
+  return counts.size === 1 ? `${shapes} light${lights.length === 1 ? '' : 's'}` : shapes;
+};
 const fixtureSummary = (f, modelName) => f.shape === 'model'
-  ? `Model · ${modelName || f.model} · ${f.id.slice(-8)}${f.detached ? ' · detached' : ''}`
+  ? `Model · ${modelName || f.model} · ${modelLightSummary(f)} · ${f.id.slice(-8)}${f.detached ? ' · detached' : ''}`
   : `${f.shape[0].toUpperCase() + f.shape.slice(1)} · ${f.id.slice(-8)}${f.detached ? ' · detached' : ''}`;
 const element = (tag, text) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; return node; };
 const entities = device => [...new Set([device.entity_id, ...(device.entities || []).map(e => typeof e === 'string' ? e : e.entity_id),
@@ -106,7 +113,7 @@ function button(root, text, action, locked) {
   node.addEventListener('click', action); root.append(node); return node;
 }
 
-export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel, onAddEffect, onMove, onAim, onReattach, removeSelection, report = reportError, library = idleLibrary, ownSlot = () => {} }) {
+export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel, onAddEffect, onMove, onAim, onReattach, removeSelection, preview, report = reportError, library = idleLibrary, ownSlot = () => {} }) {
   const root = element('section'); root.dataset.fixtureEntity = entity_id;
   root.append(element('h3', `Fixtures · ${entity_id}`));
   let pending = Promise.resolve(), disposed = false;
@@ -141,6 +148,19 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel
     const modelName = () => f.shape === 'model' ? (lookupModel(f.model)?.name || f.model) : '';
     const row = element('details'), summary = element('summary', fixtureSummary(f, modelName()));
     row.dataset.fixtureId = f.id; row.append(summary); root.append(row);
+    if (preview && ['point', 'spot', 'line', 'area', 'model'].includes(f.shape)) {
+      const controls = actions(row);
+      const toggle = button(controls, 'Preview light', () => preview.set(f.id, !preview.on(f.id)), false);
+      // Look-only controls stay usable on a read-only fixture card too.
+      toggle.dataset.fixtureBrowse = '';
+      const note = element('p'); row.append(note);
+      const syncPreview = () => {
+        toggle.setAttribute('aria-pressed', String(preview.on(f.id)));
+        const full = preview.overflow().includes(f.id);
+        note.hidden = !full; note.textContent = full ? "Glow only: this tier's real lights are full." : '';
+      };
+      ownSlot({ dispose: preview.onChange(syncPreview) }); syncPreview();
+    }
     const rowActions = element('div'); rowActions.className = 'editor-material-actions';
     const current = () => getPlan().light_fixtures?.[entity_id]?.find(r => r.id === f.id) || f;
     const change = delta => save(() => op({ op: 'update_light_fixture', entity_id, id: f.id, change: delta }));
@@ -223,7 +243,7 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel
       let infoNode = null;
       if (f.shape === 'model') {
         const lightCount = anchorsOf(f.model_frame, 'light').length;
-        const infoText = () => `${modelName()} · ${lightCount === 1 ? '1 light point' : `${lightCount} light points`}`;
+        const infoText = () => `${modelName()} · ${modelLightSummary(f)}`;
         infoNode = element('p', infoText());
         infoNode.dataset.fixtureModelInfo = '';
         row.append(infoNode);
@@ -239,13 +259,13 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel
           row.append(hint);
         }
         field(row, 'Rotation (degrees)', f.rotation_deg ?? 0, v => change({ rotation_deg: numeric(v) }), { locked: !canEdit() });
+        field(row, 'Scale', f.scale ?? 1, v => change({ scale: numeric(v, .05, 20) }), { locked: !canEdit(), low: .05, high: 20, step: .05 });
       }
       modelUpdaters.push(() => {
         slot.refresh();
         summary.textContent = fixtureSummary(f, modelName());
         if (infoNode) {
-          const lightCount = anchorsOf(f.model_frame, 'light').length;
-          infoNode.textContent = `${modelName()} · ${lightCount === 1 ? '1 light point' : `${lightCount} light points`}`;
+          infoNode.textContent = `${modelName()} · ${modelLightSummary(f)}`;
         }
       });
     }
@@ -617,7 +637,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       view: { aim: value.aim, fov_deg: value.cone_deg } }), true);
   }
   function drawFixtures(host, device) {
-    for (const entity_id of entities(device)) host.append(fixtureCard({ entity_id, getPlan, canEdit, op, onAdd: add, onAddModel: addLampModel, onAddEffect: addEffect, onMove: move, onAim: aim, onReattach: reattach, removeSelection, report, library: slotLibrary, ownSlot }));
+    for (const entity_id of entities(device)) host.append(fixtureCard({ entity_id, getPlan, canEdit, op, onAdd: add, onAddModel: addLampModel, onAddEffect: addEffect, onMove: move, onAim: aim, onReattach: reattach, removeSelection, preview: view.lightPreview, report, library: slotLibrary, ownSlot }));
     const linked = effectEntities(device);
     if (!entities(device).length && linked.length) button(actions(host), 'Add effect', () => addEffect(linked[0]).catch(report), !canEdit());
     for (const f of getPlan().effect_fixtures || []) if (linked.includes(f.entity)) host.append(effectCard({ id: f.id, getPlan, canEdit, op, onMove: moveEffect, removeSelection, report, helpers }));

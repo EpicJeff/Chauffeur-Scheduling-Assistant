@@ -77,11 +77,13 @@ export function effectPalette(effect, look) {
 }
 export function resolveLightColour(attributes = {}, look, domain = 'light') {
   const fixed = validLook(look) && look.colour;
-  if (['switch', 'input_boolean', 'fan'].includes(domain)) return {rgb: fixed ? [...fixed] : reportedColour({color_temp_kelvin: 2700})};
-  if (domain === 'media_player') return {rgb: reportedColour({color_temp_kelvin: 6500})};
+  const reported = reportedColour(attributes);
+  if (['switch', 'input_boolean', 'fan'].includes(domain)) return {
+    rgb: reported || (fixed ? [...fixed] : reportedColour({color_temp_kelvin: 2700})), explicitColour: !!(reported || fixed)};
+  if (domain === 'media_player') return {rgb: reported || reportedColour({color_temp_kelvin: 6500}), explicitColour: !!reported};
   const palette = effectPalette(attributes?.effect, look);
-  if (palette) return {rgb: averageColour(palette), ...(palette.length > 1 ? {palette} : {})};
-  return {rgb: reportedColour(attributes) || (fixed ? [...fixed] : [255, 241, 201])};
+  if (palette) return {rgb: averageColour(palette), ...(palette.length > 1 ? {palette} : {}), explicitColour: true};
+  return {rgb: reported || (fixed ? [...fixed] : [255, 241, 201]), explicitColour: !!(reported || fixed)};
 }
 // Keep the original one-argument API (and its exact automatic colours).
 export const lightColor = (attributes = {}, look) => resolveLightColour(attributes, look).rgb;

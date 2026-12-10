@@ -61,17 +61,17 @@ check('legacy_lamp_is_a_default_point_fixture',()=>{
   close(legacyFull.cd,fixtureLike.cd);close(legacyFull.output_lm_share,fixtureLike.output_lm_share);
 });
 check('switch_on_is_2700k_full',()=>{
-  assert.deepEqual(emission({state:'on',attributes:{brightness:2}},'switch'),{on:true,brightness:1,rgb:lightColor({color_temp_kelvin:2700})});
+  assert.deepEqual(emission({state:'on',attributes:{brightness:2}},'switch'),{on:true,brightness:1,rgb:lightColor({color_temp_kelvin:2700}),explicitColour:false});
   assert.equal(emission({state:'off'},'switch').on,false);
 });
 check('input_boolean_and_fan_are_on_off_sources',()=>{
   for(const domain of ['input_boolean','fan']){
-    assert.deepEqual(emission({state:'on',attributes:{}},domain),{on:true,brightness:1,rgb:lightColor({color_temp_kelvin:2700})});
+    assert.deepEqual(emission({state:'on',attributes:{}},domain),{on:true,brightness:1,rgb:lightColor({color_temp_kelvin:2700}),explicitColour:false});
     for(const state of [{state:'off'},{state:'unavailable'},{state:'on',stale:true},null])assert.equal(emission(state,domain).on,false);
   }
 });
 check('tv_paused_emits_idle_does_not',()=>{
-  for(const state of ['on','playing','paused']) assert.deepEqual(emission({state},'media_player'),{on:true,brightness:.3,rgb:lightColor({color_temp_kelvin:6500})});
+  for(const state of ['on','playing','paused']) assert.deepEqual(emission({state},'media_player'),{on:true,brightness:.3,rgb:lightColor({color_temp_kelvin:6500}),explicitColour:false});
   for(const state of ['idle','standby','off']) assert.equal(emission({state},'media_player').on,false);
 });
 check('unavailable_and_stale_never_emit',()=>{

@@ -1549,6 +1549,36 @@ def seed_tv_glow():
         return model
     twin_store.update_model(place, 'edit', note='demo TV own-image screen light')
 
+def seed_editor_light_preview():
+    """Four invented light shapes for the isolated editor preview capture."""
+    root = _require_demo_storage('demo editor light preview seed')
+    from pathlib import Path
+    from services import twin_store, twin_fixtures
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo editor preview seed refused non-demo twin store')
+
+    def place(before):
+        model = copy.deepcopy(before)
+        rows = []
+        for index, shape in enumerate(('point', 'spot', 'line', 'area'), 61):
+            f = dict(id=f'fixture:00000000-0000-4000-8000-{index:012d}', shape=shape,
+                     ref='floor', building='synth-house', level='L1', share=1)
+            if shape == 'line':
+                f.update(path=[[8, 12, 7], [8, 18, 7], [15, 18, 7]], facing='down', width_in=.5)
+            else:
+                f['at'] = {'point': [10, 14, 6], 'spot': [17, 14, 7], 'area': [13, 18, 7]}[shape]
+            if shape == 'spot':
+                f.update(aim=[17, 17, 0], cone_deg=50, softness=.3)
+            if shape == 'area':
+                f.update(size_ft=[2, 2], facing='down', rotation_deg=0)
+            rows.append(twin_fixtures.validate(f))
+        model['light_fixtures'] = {DEMO_LAMP_ENTITY: rows}
+        model['light_fixtures_meta'] = {DEMO_LAMP_ENTITY: {'output_lm': 600}}
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo editor light preview shapes')
+
+
 def seed_line_corner():
     """One invented L-shaped LED strip under the demo patio ceiling, on the demo floor lamp entity."""
     _require_demo_storage('demo line corner seed')

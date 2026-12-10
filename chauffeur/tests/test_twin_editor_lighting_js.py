@@ -12,6 +12,15 @@ const THREE = await import('three');
 const {mountTwin} = await import(file('static/twin/twin_view.js'));
 const {mountLighting} = await import(file('static/twin/editor/lighting.js'));
 const {createUnlit} = await import(file('static/twin/unlit.js'));
+await test('fixture preview is independent of lighting choices and tracks card changes',async()=>{
+ const host=new Element(),toggle=new Element('button');toggle.dataset.editorPreviewAll='';host.append(toggle);
+ let all=false,notify=()=>{};const preview={all(value){all=value;notify();},isAll:()=>all,onChange(fn){notify=fn;return()=>{};}};
+ const times=[],view={setTime:value=>times.push(value)};
+ const lighting=mountLighting(view,host,{storage:{getItem:()=>null,setItem(){}},preview});
+ lighting.select('night');await click(toggle);assert.equal(all,true);assert.equal(toggle.getAttribute('aria-pressed'),'true');
+ assert.equal(lighting.choice(),'night');assert.deepEqual(times,['day','night']);
+ all=false;notify();assert.equal(toggle.getAttribute('aria-pressed'),'false');await click(toggle);await click(toggle);assert.equal(all,false);assert.equal(lighting.choice(),'night');
+});
 function controls() {
   const host = new Element();
   for (const name of ['day','night','now','live']) {

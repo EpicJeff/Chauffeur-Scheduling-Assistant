@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { buildingBase, groundAt, poolDatum } from '../twin_ground.js';
 import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
 import { roomFloor, roomAt } from '../twin_floors.js';
+import { resolveFixture } from '../live/emitters.js';
 
 const FT = .3048, RADIUS = 12, cache = new WeakMap(), boundsCache = new WeakMap();
 const scratch = new THREE.Vector3(), end = new THREE.Vector3(), projected = new THREE.Vector3(), boxHit = new THREE.Vector3();
@@ -63,6 +64,20 @@ export function pointAnchor(plan, hit, point, {preserveFrame = false} = {}) {
   const kind = hit?.kind, id = hit?.id || hit?.pieceId, building = hit?.building || hit?.buildingId;
   if (typeof id !== 'string' || !id) return null;
   let frame = new THREE.Matrix4(), host = {kind,id};
+  // Modelled light fixtures live at plan scope, including lamps mounted on a
+  // building. Use their mount frame in lot feet, independent of model buffers.
+  const fixture = kind === 'fixture' && !building && Object.values(plan.light_fixtures || {}).flat().find(f => f.id === id && f.shape === 'model');
+  if (fixture) {
+    const normal = new THREE.Vector3(...(fixture.mount_normal || [0,0,1])).normalize();
+    const yaw = Math.hypot(normal.x,normal.y) < 1e-12 ? 0 : Math.atan2(normal.x,-normal.y);
+    const pitch = Math.acos(Math.max(-1,Math.min(1,normal.z)));
+    const axes = new THREE.Matrix4().set(1,0,0,0, 0,0,1,0, 0,-1,0,0, 0,0,0,1);
+    const rotation = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(pitch,yaw,0,'YXZ'));
+    frame.copy(axes.clone().invert().multiply(rotation).multiply(axes));
+    frame.setPosition(...resolveFixture(fixture,plan).at);
+    frame.multiply(new THREE.Matrix4().makeRotationZ((fixture.rotation_deg || 0)*Math.PI/180));
+    return {host,local:new THREE.Vector3(...point).applyMatrix4(frame.invert()).toArray()};
+  }
   const owners = !building && lists[kind] ? (plan.buildings || []).filter(b => buildingPieces(b,kind).some(p => p.id === id || kind === 'floor' && `floor:${p.id}` === id)) : [];
   if (building || kind === 'building' || owners.length === 1) {
     const b = plan.buildings?.find(b => b.id === (building || owners[0]?.id || id)); if (!b) return null;

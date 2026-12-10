@@ -7,6 +7,7 @@ import { buildingGround, groundAt } from '../twin_ground.js';
 import { lightColor, createRealLights, paletteLineEntities } from './real_lights.js';
 import { resolveEmitters, emission, fireEffectEmitters } from './emitters.js';
 import { createFixtureGlow } from './fixture_glow.js';
+import { screenColour } from '../own_glow.js';
 import { registerClimate, resolveClimateZones, climateRoomKey, climateColors } from './climate.js';
 import { registerEnergy } from './energy.js';
 import { registerSecurity } from './security.js';
@@ -161,8 +162,13 @@ export function mountModes(view, live) {
   });
   function bindFixtureMaterials() {
     fixtureMaterials.clear();
+    const geometries = new Map();
     view.scene.traverse(mesh => {
       for (const material of [].concat(mesh.material || [])) {
+        if (material.userData?.ownGlow) {
+          if (!geometries.has(material)) geometries.set(material, new Set());
+          geometries.get(material).add(mesh.geometry);
+        }
         const fixtures = material.userData?.fixtureModelGlowIds || [material.userData?.fixtureModelGlow];
         for (const fixture of fixtures) if (fixture) {
           if (!fixtureMaterials.has(fixture)) fixtureMaterials.set(fixture, new Set());
@@ -170,9 +176,12 @@ export function mountModes(view, live) {
         }
       }
     });
-    for (const lamp of lamps) if (lamp.emitter)
+    for (const lamp of lamps) if (lamp.emitter) {
       lamp.objectMaterials = [...(fixtureMaterials.get(lamp.emitter.fixture_id) || []),
         ...(fixtureMaterials.get(lamp.emitter.model_fixture_id) || []), ...(lamp.objectLampMaterials || [])];
+      lamp.screenMaterial = lamp.objectMaterials.find(material => material.userData?.ownGlow);
+      lamp.screenGeometry = [...(geometries.get(lamp.screenMaterial) || [])];
+    }
   }
   bindFixtureMaterials();
   for (const { object, materials, box, position: lightPosition } of objectLamps.values()) {
@@ -331,10 +340,14 @@ export function mountModes(view, live) {
         const color = new THREE.Color(object.color).getRGB(new THREE.Color(), THREE.SRGBColorSpace);
         lamp.rgb = [color.r * 255, color.g * 255, color.b * 255];
       } else lamp.rgb = lamp.emitter?.fire_pit ? lamp.emitter.rgb : emitted.rgb;
+      if (lamp.emitter?.glow_part && !emitted.explicitColour) {
+        if (lamp.screenMaterial) lamp.rgb = screenColour(lamp.screenMaterial, lamp.screenGeometry);
+      }
       lamp.palette = (object && (!object.entity || object.fire)) || lamp.emitter?.fire_pit ? undefined : emitted.palette;
       for (const material of lamp.objectMaterials || []) {
         if (!material.emissive) continue; // Flame shaders carry the lamp tag too.
-        material.emissive.setRGB(...lamp.rgb.map(value => value / 255), THREE.SRGBColorSpace);
+        const rgb = material.userData.ownGlow && !emitted.explicitColour ? [255, 255, 255] : lamp.rgb;
+        material.emissive.setRGB(...rgb.map(value => value / 255), THREE.SRGBColorSpace);
         // A screen shows its own image: full brightness is its albedo, never over-white.
         material.emissiveIntensity = lamp.intensity * (material.userData.ownGlow ? 1 : gain);
       }
