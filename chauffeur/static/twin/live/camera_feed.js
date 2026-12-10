@@ -4,6 +4,20 @@ const PHONE = 'Open this camera on your phone to see it.';
 const UNAVAILABLE = 'Camera unavailable';
 const LIMITED = 'Too many live cameras open · showing still';
 const EVERY_MS = 2000, FRAME_MS = 8000;
+const handovers = new Map();
+
+// A pending transfer owns the feed until a ring takes it. Failed/abandoned
+// opens close it after two seconds instead of leaving a decoder/session behind.
+export function handOver(entityId, feed) {
+  const previous = handovers.get(entityId);
+  if (previous) { clearTimeout(previous.timer); if (previous.feed !== feed) previous.feed.stop(); }
+  const pending = {feed, expiresAt:Date.now() + 2000};
+  pending.timer = setTimeout(() => {
+    if (handovers.get(entityId) !== pending) return;
+    handovers.delete(entityId); feed.stop();
+  }, 2000);
+  handovers.set(entityId, pending);
+}
 
 // Keep the person's identity in headers, including an empty device header so
 // nav's fetch wrapper does not add the panel identity to a person's request.
@@ -13,11 +27,19 @@ function identity() {
   return person ? {'X-Member-Token': person, 'X-Device-Token': ''} : {};
 }
 
-export function openFeed({entityId, host, still, name = 'Camera', onState = () => {}}) {
+export function openFeed({entityId, host, still, name = 'Camera', onState = () => {}, stillOnly = false}) {
+  const pending = !stillOnly && handovers.get(entityId);
+  if (pending) {
+    handovers.delete(entityId); clearTimeout(pending.timer);
+    if (!pending.feed.stopped && Date.now() < pending.expiresAt) {
+      pending.feed.moveTo(host); pending.feed.setOnState(onState); return pending.feed;
+    }
+    pending.feed.stop();
+  }
   const url = base() + 'api/house/camera/' + encodeURIComponent(entityId);
-  let state = 'connecting', media = null, stopped = false, current = null;
+  let state = 'connecting', copyLine = '', media = null, stopped = false, current = null;
   const alive = run => !stopped && current === run && !run.closed;
-  function say(next, copy = '') { state = next; onState(next, copy); }
+  function say(next, copy = '') { state = next; copyLine = copy; onState(next, copy); }
   function picture(tag, run) {
     if (run.media && run.imgError) run.media.removeEventListener('error', run.imgError);
     run.imgError = null;
@@ -176,6 +198,7 @@ export function openFeed({entityId, host, still, name = 'Camera', onState = () =
   async function start() {
     if (stopped || document.hidden) return;
     const run = {timers:new Set(), requests:new Set(), cancels:new Set(), deleted:new Set()}; current = run;
+    if (stillOnly) { stillLoop(run); return; }
     picture('img', run); say('connecting');
     try {
       const response = await request(run, url + '/webrtc/config');
@@ -229,7 +252,15 @@ export function openFeed({entityId, host, still, name = 'Camera', onState = () =
   void start();
   return {
     get state() { return state; }, get element() { return media; },
+    get stopped() { return stopped; },
+    get pendingHandOver() { return handovers.get(entityId)?.feed === this; },
+    setOnState(next) { onState = next; onState(state, copyLine); },
     moveTo(newHost) { host = newHost; if (media) host.append(media); },
-    stop() { if (stopped) return; stopped = true; document.removeEventListener('visibilitychange', visibility); dispose(current); },
+    stop() {
+      if (stopped) return; stopped = true;
+      const pending = handovers.get(entityId);
+      if (pending?.feed === this) { clearTimeout(pending.timer); handovers.delete(entityId); }
+      document.removeEventListener('visibilitychange', visibility); dispose(current);
+    },
   };
 }

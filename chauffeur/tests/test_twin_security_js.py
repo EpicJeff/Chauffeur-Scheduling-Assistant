@@ -116,8 +116,9 @@ check('length cap, fov angle, swaying-plant exclusion, and rebuild only on aim/h
    assert.ok(Math.abs(maxAngle-expectedHalfDeg)<.5,`fov half-angle ${maxAngle} vs ${expectedHalfDeg}`);
   };
   measure(new THREE.Vector3(1,0,0),15,20);
-  // Repeated updates with unchanged aim do NOT rebuild; there is no per-frame draw().
-  assert.equal(typeof layer.draw,'undefined','no per-frame draw raycasting');
+  // The DOM card draw hook never raycasts or rebuilds cone geometry.
+  assert.equal(typeof layer.draw,'function');
+  for(let i=0;i<10;i++)layer.draw('security');
   for(let i=0;i<10;i++)layer.update('security');
   assert.equal(cone.userData.cameraCone.rebuilds,1,'unchanged aim must not rebuild');
   // Changing aim + fov triggers one rebuild.

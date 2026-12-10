@@ -2248,6 +2248,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.extend(demo.LIGHT_ON_MODEL_STILLS)
         inventory.extend(['twin-tv-glow', *demo.TV_GLOW_STILLS])
         inventory.extend(['twin-editor-light-preview', *demo.EDITOR_LIGHT_PREVIEW_STILLS])
+        inventory.extend(['twin-camera-live', 'twin-security-cameras'])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')

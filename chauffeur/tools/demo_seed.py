@@ -12,6 +12,7 @@ from tools.demo_isolation import DEMO_TIMEZONE, fresh_data_folder
 NAMES = ('Avery', 'Jordan', 'Pip', 'Milo')
 PANEL_NAME = 'Moonkite demo panel'
 DEMO_LAMP_ENTITY = 'light.demo_floor_lamp'
+DEMO_CAMERA_ENTITY = 'camera.demo_porch'
 DEMO_LAMP_FIXTURE_ID = 'fixture:3c5a6c72-9b4a-4e2d-8f12-71c0a9d4e801'
 DEMO_SCONCE_FIXTURE_ID = 'fixture:7a1e8f24-6c3b-4d19-9a04-28b5e1c3f902'
 DEMO_AREA_FIXTURE_ID = 'fixture:9b4d2e18-5f7a-4c31-8e62-14a9d7b2c305'
@@ -22,7 +23,7 @@ INVENTED_TEXT = frozenset((
     'Pip demo calendar', 'Milo demo calendar', 'Demo home', 'Comet wagon', 'Cloudbug mini',
     'Moonkite team practice', 'Cloud orchestra', 'Paper comet workshop', 'Pretend Meadow',
     'Imaginary music loft', 'Make-believe craft studio', 'Moonbeam lantern', 'Starlight floor lamp',
-    'Cloud room temperature', 'Cloud room', 'Demo ground', 'Demo cottage', 'Demo hip wing', 'Garden awning',
+    'Cloud room temperature', 'Cloud room', 'Demo ground', 'Demo cottage', 'Demo hip wing', 'Garden awning', 'Porch camera',
     'Demo sofa', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo garage sensor',
     'Seat', 'Frame', 'Cushion', 'Glass',
     'Demo lighting pack', 'Wall sconce', 'Table lamp', 'Side table', 'Planter',
@@ -444,6 +445,77 @@ def seed_water_drive(fake):
                                  ('sensor.demo_pool_rpm', '2200', 'Demo pool pump speed')]:
         fake.states[entity] = dict(entity_id=entity, state=state,
             attributes={'friendly_name': name, **({'unit_of_measurement': 'rpm'} if entity.startswith('sensor.') else {})})
+
+
+def demo_camera_frame(frame=0):
+    """A small invented porch picture with a moving cloud; no image input."""
+    from io import BytesIO
+    from PIL import Image, ImageDraw
+    image = Image.new('RGB', (640, 360), '#b8d9e8')
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 180, 640, 360), fill='#87a86b')
+    draw.polygon([(210, 360), (410, 360), (348, 190), (295, 190)], fill='#dfcfad')
+    draw.rectangle((0, 0, 72, 360), fill='#d4c2a6')
+    draw.rectangle((568, 0, 640, 360), fill='#d4c2a6')
+    draw.polygon([(0, 0), (640, 0), (568, 48), (72, 48)], fill='#716456')
+    cloud = 160 + frame % 80
+    draw.ellipse((cloud, 70, cloud + 110, 105), fill='#f5f8fa')
+    for x in (125, 470):
+        draw.ellipse((x - 40, 162, x + 40, 245), fill='#547d53')
+    draw.rectangle((86, 300, 255, 336), fill='#263b3f')
+    draw.text((98, 312), f'DEMO PORCH  {frame:04d}', fill='white')
+    output = BytesIO(); image.save(output, format='JPEG', quality=85)
+    return output.getvalue()
+
+
+def seed_camera(fake):
+    """One placed fake camera; only the opt-in captures call this seed."""
+    _require_demo_storage('demo camera seed')
+    from services import ha_api, twin_store
+    from threading import Event
+    fake.devices.append(dict(id='demo-porch-camera', name='Porch camera', area_id='demo-living',
+        entities=[(DEMO_CAMERA_ENTITY, 'idle', {})]))
+    fake.states[DEMO_CAMERA_ENTITY] = dict(entity_id=DEMO_CAMERA_ENTITY, state='idle',
+        attributes={'friendly_name': 'Porch camera'})
+
+    def place(before):
+        model = copy.deepcopy(before)
+        building = model['buildings'][0]
+        building['devices'].append(dict(id='device:demo-porch-camera', device='demo-porch-camera',
+            host=dict(wall='w0', side='right', at=10, z=7), offset=.2, src={'person': True}))
+        model.setdefault('camera_views', {})[DEMO_CAMERA_ENTITY] = dict(aim=[10, -24, 3], fov_deg=70)
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo porch camera')
+    previous_ws = ha_api.ws_command
+
+    def ws(command, **fields):
+        if command == 'camera/capabilities' and fields.get('entity_id') == DEMO_CAMERA_ENTITY:
+            return {'frontend_stream_types': ['mjpeg']}
+        return previous_ws(command, **fields)
+
+    class CameraStream:
+        headers = {'Content-Type': 'multipart/x-mixed-replace; boundary=demo-frame'}
+
+        def __init__(self):
+            self.closed = Event()
+
+        def iter_content(self, chunk_size=32768):
+            frame = 0
+            while not self.closed.is_set():
+                picture = demo_camera_frame(frame)
+                yield (b'--demo-frame\r\nContent-Type: image/jpeg\r\nContent-Length: ' +
+                    str(len(picture)).encode('ascii') + b'\r\n\r\n' + picture + b'\r\n')
+                frame += 1
+                if self.closed.wait(.2):
+                    break
+
+        def close(self):
+            self.closed.set()
+
+    ha_api.ws_command = ws
+    ha_api.fetch_binary = lambda path, **kw: (demo_camera_frame(), 'image/jpeg') if path.split('?')[0] == '/api/camera_proxy/' + DEMO_CAMERA_ENTITY else None
+    ha_api.stream_binary = lambda path, **kw: CameraStream() if path.split('?')[0] == '/api/camera_proxy_stream/' + DEMO_CAMERA_ENTITY else None
 
 
 def seed_garage_link(fake):

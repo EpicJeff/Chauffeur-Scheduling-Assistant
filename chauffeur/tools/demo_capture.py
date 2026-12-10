@@ -68,6 +68,7 @@ OPT_IN_SHOTS += ('library-anchor-rotation',)
 OPT_IN_SHOTS += ('twin-shade-match',)
 OPT_IN_SHOTS += ('twin-light-on-model', 'twin-tv-glow')
 OPT_IN_SHOTS += ('twin-editor-light-preview',)
+OPT_IN_SHOTS += ('twin-camera-live', 'twin-security-cameras')
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
@@ -168,6 +169,8 @@ SURFACE_LABELS.update(dict(zip(LIGHT_ON_MODEL_STILLS, (
 # within the 1600x824 area above the 76px shelf.
 SURFACE_LABELS.update({name:'TV own-image screen glow' for name in ('twin-tv-glow', *TV_GLOW_STILLS)})
 SURFACE_LABELS.update({name:'Editor fixture light preview' for name in ('twin-editor-light-preview', *EDITOR_LIGHT_PREVIEW_STILLS)})
+SURFACE_LABELS['twin-camera-live'] = 'Porch camera live ring card'
+SURFACE_LABELS['twin-security-cameras'] = 'Security mode with a pinned live camera'
 
 OVERVIEW_CAMERA = dict(position=[-9, 12.5, 20], target=[8.3, 0.2, -2.1])
 # Close elevated SE framing putting dark wet porch deck & lawn behind both the
@@ -282,6 +285,14 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   const twin = !!(view?.ready && view.plan?.buildings?.some(b => b.id === 'synth-house')
     && view.stats().triangles > 0 && seen('canvas'));
   let ready = false;
+  if (shot === 'twin-camera-live' || shot === 'twin-security-cameras') {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final) {
+      const selector = shot === 'twin-camera-live'
+        ? '[data-ring] [data-state="mjpeg"]' : '.twin-security-card[data-state="mjpeg"]';
+      ready = ready && seen(selector) && document.querySelector(selector + ' img')?.naturalWidth > 0;
+    }
+  }
   if (shot === 'my-day') ready = path.endsWith('/app') && seen('.pwa-brief-greet')
     && seen('.pwa-brief-day [data-kind]');
   if (shot === 'argyle-home') ready = path.endsWith('/app') && seen('#pwa-home')
@@ -993,7 +1004,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -1684,6 +1695,22 @@ def _capture_pages(served, data, token, out, shots):
                 setup_page(page)
                 goto_surface(page, 'my-day', 'app')
                 save(page, 'my-day')
+        for camera_shot in ('twin-camera-live', 'twin-security-cameras'):
+            if camera_shot not in shots:
+                continue
+            setup_page(desktop)
+            goto_surface(desktop, camera_shot, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+            with _shot_stage(camera_shot, 'live camera'):
+                desktop.wait_for_function("() => !!window.__twin?.live?.markers().some(r => r.entity_id === 'camera.demo_porch')", timeout=READY_TIMEOUT)
+                desktop.evaluate("""(ring) => {
+                  const live = window.__twin.live;
+                  live.setMode(ring ? 'lights' : 'security');
+                  if (ring) live.openRing(live.markers().find(r => r.entity_id === 'camera.demo_porch'));
+                }""", camera_shot == 'twin-camera-live')
+                desktop.wait_for_function(
+                    '(shot) => (' + SURFACE_STATE + ')({shot, final:true}).ready',
+                    arg=camera_shot, timeout=READY_TIMEOUT)
+                save(desktop, camera_shot, True)
         home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action', 'argyle-home-mission-ask', 'argyle-home-board-ready', *RICH_PART_SHOTS) if name in shots]
         if home_shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
@@ -2947,6 +2974,9 @@ def _run_worker(out, shots, now, guard):
     try:
         from tools.demo_seed import seed
         data, fake = seed(now.date())
+        if any(s in shots for s in ('twin-camera-live', 'twin-security-cameras')):
+            from tools.demo_seed import seed_camera
+            seed_camera(fake)
         if 'twin-ortho-views' in shots:
             from tools.demo_seed import seed_ortho_views
             seed_ortho_views()

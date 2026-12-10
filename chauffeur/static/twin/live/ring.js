@@ -1,8 +1,9 @@
+import { safeArea } from './safe_area.js';
 import { kindOf } from './kinds.js';
 import { deviceControls, deviceControlShape } from './controls/device.js';
 
-// The dial's size (its CSS box), the gap kept from the screen's edges, and the gap to the side card.
-const DIAL = 280, EDGE = 8, SPACE = 12;
+// The dial's size (its CSS box) and the gap to the side card.
+const DIAL = 280, SPACE = 12;
 
 // The host owns gestures and positioning; kinds own the controls it mounts.
 export function mountRing(view, live, {hit, position, tap, scene, dismiss, navigate = () => false, moved = () => {}}) {
@@ -29,26 +30,6 @@ export function mountRing(view, live, {hit, position, tap, scene, dismiss, navig
   // The ring stays whole on screen: inside the viewport and above the wall's shelf and its
   // fade strip. It sits on the marker wherever that fits and slides in from an edge where it
   // does not; the kind's side card goes on whichever side has room (below on a narrow screen).
-  function safeArea() {
-    const width = window.innerWidth || 0, height = window.innerHeight || 0;
-    let bottom = height - EDGE;
-    // The chat bar counts too: a tall side card must not end underneath it. A wall panel keeps
-    // the bar laid out but hidden, and a hidden bar is no edge.
-    for (const id of ['panel-fade', 'panel-shelf', 'chat-overlay-container']) {
-      const node = document.getElementById?.(id);
-      if (!node || globalThis.getComputedStyle?.(node)?.visibility === 'hidden') continue;
-      const box = node.getBoundingClientRect?.();
-      if (box?.height > 0 && box.top > 0) bottom = Math.min(bottom, box.top - EDGE);
-    }
-    // The floor and mode pickers: the dial may cover them (it sits on the light), the side card
-    // keeps below them whenever it fits.
-    let bar = EDGE;
-    for (const node of document.querySelectorAll?.('#twin-controls > *') || []) {
-      const box = node.getBoundingClientRect?.();
-      if (box?.height > 0) bar = Math.max(bar, box.bottom + EDGE);
-    }
-    return {left: EDGE, top: EDGE, right: width - EDGE, bottom, bar};
-  }
   function draw() {
     if (!row) return;
     const at = position(row.device_id);
@@ -183,7 +164,7 @@ export function mountRing(view, live, {hit, position, tap, scene, dismiss, navig
       event.preventDefault(); event.stopImmediatePropagation(); suppressClick = false; clearTimeout(suppressTimer); return;
     }
     if (row && event.target !== canvas && !inside(event)
-        && !event.target?.closest?.('#cc-input-modal, #cc-confirm-modal, .twin-camera-full')) close();
+        && !event.target?.closest?.('#cc-input-modal, #cc-confirm-modal, .twin-camera-full, .twin-security-card')) close();
   }, {...options, capture: true});
   document.addEventListener('pointerdown', event => {
     suppressClick = false; clearTimeout(suppressTimer);
