@@ -166,6 +166,7 @@ function makeFetch(ctx) {
       return res(200, { cards: ctx.keptCards || [] });
     }
     if (method === 'POST' && call.url === 'ingress/api/me/argyle_home/open') {
+      if (ctx.deferHome) await new Promise(resolve => ctx.homeWaiters.push(resolve));
       const ready = ctx.readyBoards || []; ctx.readyBoards = [];
       return res(200, { cards: ctx.keptCards || [], ready_boards: ready });
     }
@@ -214,6 +215,7 @@ function fresh(opts = {}) {
     deferOffer: false, offerWaiters: [], offerMode: 'done', offerCard: null, offerResponder: null,
     keptCards: opts.keptCards || [],
     readyBoards: opts.readyBoards || [],
+    deferHome: false, homeWaiters: [],
   };
   current = ctx;
   const vc = new VirtualConsole();
@@ -1476,6 +1478,158 @@ const RUN = {
     const checkSegment = w.document.querySelector('#pwa-stack .pwa-screen-body')?.dataset.houseSegment || '';
 
     return { availableRes, mineSegment, checkSegment, errors: ctx.errors };
+  },
+
+  async waiting_recheck_resume_merge_and_coalesce() {
+    const {w, ctx} = fresh();
+    const line = () => w.document.querySelector('.ah-greeting-line').textContent;
+    const opens = () => ctx.calls.filter(c=>c.url==='ingress/api/me/argyle_home/open').length;
+    await w.PwaHome.recheckWaiting({force:true});
+    const closedReads = opens();
+    w.PwaHome.open(); await flush();
+    let needsRefreshes = 0, finishNeeds;
+    w.pwaRefreshMissionNeeds = () => { needsRefreshes++; return new Promise(r=>{finishNeeds=r;}); };
+    ctx.readyBoards = [{project_id:'p',board_id:'first',title:'First search'}];
+    let settled = false;
+    const first = w.PwaHome.recheckWaiting().then(()=>{settled=true;});
+    await flush();
+    const parallel = line().includes('First search') && needsRefreshes === 1 && !settled;
+    finishNeeds(); await first;
+    await w.PwaHome.recheckWaiting();
+    const unforcedReads = opens() - 1;
+    w.pwaRefreshMissionNeeds = () => { throw new Error('offline'); };
+    await w.PwaHome.recheckWaiting({force:true});
+    const merge = line();
+    ctx.readyBoards = [{project_id:'p',board_id:'second',title:'Second search'},
+      {project_id:'p',board_id:'first',title:'First search updated'}];
+    await w.PwaHome.recheckWaiting({force:true});
+    const newest = line();
+    w.document.querySelector('.ah-runner-hint').click();
+    const deduped = w.document.querySelectorAll('.ah-dots i').length;
+    const before = opens();
+    ctx.deferHome = true;
+    const active = w.PwaHome.recheckWaiting({force:true}); await flush();
+    const skipped = w.PwaHome.recheckWaiting();
+    const extra = w.PwaHome.recheckWaiting({force:true});
+    const extraAgain = w.PwaHome.recheckWaiting({force:true});
+    const inFlight = opens() - before;
+    ctx.homeWaiters.shift()(); await flush();
+    const trailing = opens() - before;
+    ctx.deferHome = false;
+    ctx.homeWaiters.shift()();
+    await Promise.all([active,skipped,extra,extraAgain]);
+    const initial = fresh({readyBoards:[{project_id:'p',board_id:'initial',title:'Initial search'}]});
+    initial.w.PwaHome.open(); await flush();
+    await initial.w.PwaHome.recheckWaiting({force:true});
+    const initialMerge=initial.w.document.querySelector('.ah-greeting-line').textContent;
+    const kid = fresh({role:'child'});
+    await kid.w.PwaHome.recheckWaiting({force:true});
+    return {closedReads,parallel,unforcedReads,merge,newest,deduped,inFlight,trailing,
+      finalReads:opens()-before,initialMerge,kidReads:kid.ctx.calls.length,errors:ctx.errors.concat(initial.ctx.errors,kid.ctx.errors)};
+  },
+
+  async waiting_recheck_defers_until_rest() {
+    const results = [];
+    for (const busy of ['answer','typing','sheet','brief-sheet','listening']) {
+      const opts = {needs:[]};
+      const {w,ctx} = fresh(opts);
+      w.PwaCards.register('day', {
+        summary(host) { const el=w.document.createElement('div'); el.textContent='Day summary'; host.append(el); return ()=>el.remove(); },
+        mount(host) { const el=w.document.createElement('div'); el.textContent='Day details'; host.append(el); return ()=>el.remove(); },
+      });
+      w.PwaHome.open(); await flush();
+      const root=w.document.getElementById('pwa-home');
+      const host=root.querySelector('.ah-greeting-card-host');
+      if (busy === 'answer') w.PwaHome.showCard('lists', {});
+      if (busy === 'typing') root.querySelector('.ah-input').focus();
+      if (busy.includes('sheet')) { host.firstElementChild.click(); await flush(); }
+      if (busy === 'listening') { root.querySelector('.ah-mic-btn').click(); await flush(); }
+      const node = busy.includes('sheet') ? root.querySelector('.ah-sheet-body').firstElementChild
+        : busy === 'answer' ? root.querySelector('.ah-card-host').firstElementChild : host.firstElementChild;
+      const before=host.innerHTML, mode=root.dataset.mode;
+      const sheetOpened=busy.includes('sheet') ? !root.querySelector('.ah-sheet-overlay').hidden : true;
+      if (busy === 'brief-sheet') {
+        opts.needs.push({kind:'mission_ask',title:'Approve the demo plan'});
+        w.PwaHome.onBriefUpdated();
+      } else {
+        ctx.readyBoards=[{project_id:'p',board_id:busy,title:'Demo '+busy}];
+        await w.PwaHome.recheckWaiting({force:true});
+      }
+      const untouched=host.innerHTML===before && root.dataset.mode===mode && node.isConnected;
+      if (busy === 'answer') w.PwaHome.dismissCard();
+      if (busy === 'typing') { root.querySelector('.ah-input').blur(); await flush(40); }
+      if (busy.includes('sheet')) root.querySelector('.ah-sheet-close').click();
+      if (busy === 'listening') root.querySelector('.ah-listen-cancel').click();
+      await flush();
+      results.push({busy,untouched,sheetOpened,line:root.querySelector('.ah-greeting-line').textContent,errors:ctx.errors});
+    }
+    return {results};
+  },
+
+  async waiting_routine_refresh_preserves_greeting() {
+    const answer = fresh();
+    answer.w.PwaHome.open(); await flush();
+    answer.w.PwaHome.showCard('lists', {});
+    answer.w.PwaHome.onBriefUpdated();
+    answer.w.PwaHome.dismissCard(); await flush();
+    const line = w => w.document.querySelector('.ah-greeting-line').textContent;
+    const bare = line(answer.w);
+
+    const typing = fresh({needs:[{kind:'mission_ask',title:'Approve the demo plan'}]});
+    typing.w.PwaHome.open(); await flush();
+    typing.w.document.querySelector('.ah-runner-hint').click();
+    const before = line(typing.w);
+    const input = typing.w.document.querySelector('.ah-input');
+    input.focus();
+    typing.w.PwaHome.onBriefUpdated();
+    input.blur(); await flush(40);
+    const after = line(typing.w);
+
+    // A repeated board id is a routine refresh, too, even during an answer.
+    const repeat = fresh({readyBoards:[{project_id:'p',board_id:'same',title:'Demo search'}]});
+    repeat.w.PwaHome.open(); await flush();
+    repeat.w.PwaHome.showCard('lists', {});
+    repeat.ctx.readyBoards = [{project_id:'p',board_id:'same',title:'Demo search updated'}];
+    await repeat.w.PwaHome.recheckWaiting({force:true});
+    repeat.w.PwaHome.dismissCard(); await flush();
+    return {bare,before,after,repeated:line(repeat.w),
+      errors:[...answer.ctx.errors,...typing.ctx.errors,...repeat.ctx.errors]};
+  },
+
+  async waiting_shell_visibility_runtime() {
+    const path = require('path');
+    const src = fs.readFileSync(path.join(path.dirname(homePath), '..', 'templates', 'app.html'), 'utf8');
+    const block = src.slice(src.indexOf('let evtSource = null;'),
+      src.indexOf('</script>', src.indexOf('let evtSource = null;')));
+    const handlers = {}, requests = [], streams = [];
+    const doc = {hidden:true,visibilityState:'hidden',addEventListener(name,fn) { handlers[name]=fn; }};
+    class FakeStream {
+      static CLOSED = 2;
+      constructor() { this.readyState=1; streams.push(this); }
+      close() { this.readyState=FakeStream.CLOSED; }
+    }
+    const sandbox = {document:doc, EventSource:FakeStream, selectedDriverId:null,
+      setInterval() {}, setTimeout() {}, refreshTodaySurfaces() {}, pwaRefreshPlan() {},
+      window:{chfAuthUrl:url=>url, PwaHome:{recheckWaiting:opts=>requests.push(!!opts?.force)},
+        addEventListener(name,fn) { handlers[name]=fn; }}};
+    vm.createContext(sandbox);
+    vm.runInContext(block, sandbox);
+    vm.runInContext('reanchorIfDayChanged = () => {};', sandbox);
+    streams[0].onmessage({data:'waiting'});
+    const hiddenRequests = requests.length;
+    handlers.visibilitychange();
+    const stillHiddenRequests = requests.length;
+    doc.hidden=false; doc.visibilityState='visible';
+    handlers.visibilitychange();
+    handlers.visibilitychange();
+    streams.at(-1).readyState=FakeStream.CLOSED;
+    handlers.visibilitychange();
+    const reconnected = streams.length;
+    vm.runInContext('evtSource = null;', sandbox);
+    handlers.visibilitychange();
+    streams.at(-1).onmessage({data:'waiting'});
+    handlers.pageshow({persisted:true});
+    return {hiddenRequests,stillHiddenRequests,requests,reconnected,streams:streams.length};
   },
 
   async waiting_return_greetings() {
@@ -2884,7 +3038,7 @@ const RUN = {
       sheetEmpty: sheetBodyB.childElementCount === 0,
       hostHasUpdated: gHost.textContent.includes('Updated morning'),
     };
-    // Reopen greeting sheet, then change candidate -> sheet closes cleanly and new candidate mounts
+    // Reopen greeting sheet, then change candidate -> sheet stays; after Back the new candidate mounts
     gExpand.click();
     await flush();
     const reopenedBeforeChange = !overlayB.hidden;
@@ -2896,8 +3050,15 @@ const RUN = {
       b.w.PwaHome.onBriefUpdated();
     });
     await flush(50);
+    // Piece 4: an open sheet is never yanked; the new candidate waits for Back.
+    const sheetKeptOnChange = !overlayB.hidden;
+    const popBack2 = nextPop(b.w);
+    b.w.history.back();
+    await popBack2;
+    await flush(50);
     const greetingAfterCandidateChange = {
       reopenedBeforeChange,
+      sheetKeptOnChange,
       sheetHidden: overlayB.hidden,
       activeCard: b.w.document.getElementById('pwa-home').dataset.activeCard || '',
       hostHasNeeds: gHost.textContent.includes('Pip finished Dishes'),
@@ -3428,6 +3589,10 @@ const RUN = {
 """
 
 CASES = [
+    'waiting_routine_refresh_preserves_greeting',
+    'waiting_shell_visibility_runtime',
+    'waiting_recheck_resume_merge_and_coalesce',
+    'waiting_recheck_defers_until_rest',
     'family_day_tile_dates',
     'day_header_opens_instant_card',
     'waiting_return_greetings',
@@ -3776,6 +3941,52 @@ def scenario_available_chores_opens_household_open_segment():
           f"available chores did not open household 'open' segment: {av}")
     check(r['mineSegment'] == 'mine', f"chores did not open 'mine': {r['mineSegment']}")
     check(r['checkSegment'] == 'check', f"chores to check did not open 'check': {r['checkSegment']}")
+
+
+def scenario_waiting_recheck_resume_merge_and_coalesce():
+    r = _case('waiting_recheck_resume_merge_and_coalesce')
+    if r is None:
+        return
+    check(r['closedReads'] == r['kidReads'] == 0, f'ineligible recheck: {r}')
+    check(r['parallel'] and r['unforcedReads'] == 1, f'parallel/throttle failed: {r}')
+    check(r['merge'] == 'Your First search options are ready', f'empty response lost board: {r}')
+    check(r['initialMerge'] == 'Your Initial search options are ready', f'empty recheck lost board from open: {r}')
+    check(r['newest'] == 'Your Second search options are ready' and r['deduped'] == 3, f'merge order/dedupe: {r}')
+    check(r['inFlight'] == 1 and r['trailing'] == r['finalReads'] == 2, f'coalescing failed: {r}')
+
+
+def scenario_waiting_recheck_defers_until_rest():
+    r = _case('waiting_recheck_defers_until_rest')
+    if r is None:
+        return
+    for row in r['results']:
+        check(not row['errors'] and row['sheetOpened'] and row['untouched'], f'busy surface redrawn: {row}')
+        expected = 'Approve the demo plan' if row['busy'] == 'brief-sheet' else 'Your Demo ' + row['busy'] + ' options are ready'
+        check(row['line'] == expected, f'deferred greeting missing: {row}')
+
+
+def scenario_waiting_shell_resume_hooks():
+    r = _case('waiting_shell_visibility_runtime')
+    if r is not None:
+        check(r['hiddenRequests'] == r['stillHiddenRequests'] == 0, f'hidden waiting requested: {r}')
+        check(r['requests'] == [True, False, True, True, True, True], f'resume force/flag handling: {r}')
+        check(r['reconnected'] == 2 and r['streams'] == 3, f'closed/missing stream did not reconnect: {r}')
+    src = open(APP_HTML, encoding='utf-8').read()
+    stream = src[src.index('function connectStream()'):src.index('connectStream();', src.index('function connectStream()'))]
+    check(re.search(r'event.data === "waiting"[\s\S]*?recheckWaiting\?\.\(\{ force: true \}\)', stream), 'stream waiting hook missing')
+    resume = src[src.index("document.addEventListener('visibilitychange', () => {", src.index('function connectStream()')):]
+    check('window.PwaHome?.recheckWaiting?.();' in resume[:resume.index("window.addEventListener('pageshow'")], 'visibility hook missing')
+    check(re.search(r"pageshow'[\s\S]*?e.persisted[\s\S]*?recheckWaiting\?\.\(\{ force: true \}\)", resume), 'bfcache hook missing')
+    check(re.search(r'fetchNotifications\(\);\s*\}\s*if \(streamNeedsReconnect\) connectStream\(\);', resume), 'stream reconnect still depends on driver')
+
+
+def scenario_waiting_routine_refresh_preserves_greeting():
+    r = _case('waiting_routine_refresh_preserves_greeting')
+    if r is None:
+        return
+    check(r['bare'] == 'Ask anything.', f'routine refresh lost bare greeting: {r}')
+    check(r['before'] == r['after'] == 'Your day', f'routine refresh lost runner-up: {r}')
+    check(r['repeated'] == 'Ask anything.', f'repeated board took the lead again: {r}')
 
 
 def scenario_waiting_return_greetings():
@@ -4308,8 +4519,9 @@ def scenario_sheet_keeps_live_brief_refresh_and_greeting_sheet_survives_update()
     check(r['greetingAfterBack'] == {'sheetHidden': True, 'sheetEmpty': True, 'hostHasUpdated': True},
           f"Back did not return refreshed greeting card to summary host: {r['greetingAfterBack']}")
     check(r['greetingAfterCandidateChange'] == {
-        'reopenedBeforeChange': True, 'sheetHidden': True, 'activeCard': 'needs_you', 'hostHasNeeds': True,
-    }, f"changed greeting candidate did not close sheet cleanly and mount replacement: {r['greetingAfterCandidateChange']}")
+        'reopenedBeforeChange': True, 'sheetKeptOnChange': True, 'sheetHidden': True,
+        'activeCard': 'needs_you', 'hostHasNeeds': True,
+    }, f"changed greeting candidate yanked the open sheet or did not mount after Back: {r['greetingAfterCandidateChange']}")
 
 
 def scenario_clipped_card_keyboard_expand_button_and_focus_return():

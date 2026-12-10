@@ -359,6 +359,9 @@ def _close(mission_id: str, status: str, *, finish_delivery=False, **fields) -> 
         if written and before != after and (status in RUNNABLE or
                 before.get('paused_by_project') and not after.get('paused_by_project')):
             wake()
+    if written and status == 'waiting_user' and before.get('status') != 'waiting_user':
+        from services import argyle_waiting
+        argyle_waiting.signal_waiting()
     if status in TERMINAL:
         from services import projects
         projects.on_mission_closed(mission_id, status, fields.get('error') or '')

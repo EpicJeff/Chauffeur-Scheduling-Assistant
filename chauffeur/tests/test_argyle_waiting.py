@@ -1,4 +1,5 @@
 """Waiting cards use viewer authority and announce completed board rounds once."""
+import asyncio
 import unittest
 from unittest.mock import patch
 
@@ -16,6 +17,55 @@ class WaitingTests(unittest.TestCase):
         storage.boards_table.truncate()
         storage.projects_table.truncate()
         storage.app_state_table.truncate()
+
+    def test_board_finish_signals_only_after_write(self):
+        from services import argyle_waiting
+        from test_boards import seed, MISSION
+        fields, error = boards.build_from_present(seed(), MISSION)
+        self.assertIsNone(error)
+        with patch.object(argyle_waiting, 'LAST_WAITING_AT', 0.0):
+            boards.create(fields)
+            self.assertEqual(argyle_waiting.LAST_WAITING_AT, 0)
+            with patch.object(boards.time, 'time', return_value=100):
+                board = boards.create(fields, search_finished=True)
+            self.assertEqual(argyle_waiting.LAST_WAITING_AT, 100)
+            self.assertEqual(boards.get(board['id'])['search_finished_at'], 100)
+            with patch.object(boards.time, 'time', return_value=101):
+                boards.append_round(board['id'], fields, MISSION)
+            self.assertEqual(argyle_waiting.LAST_WAITING_AT, 101)
+            self.assertEqual(boards.get(board['id'])['search_finished_at'], 101)
+            with patch.object(boards, 'update', side_effect=RuntimeError('write failed')):
+                with self.assertRaises(RuntimeError):
+                    boards.append_round(board['id'], fields, MISSION)
+            self.assertEqual(argyle_waiting.LAST_WAITING_AT, 101)
+
+    def test_mission_signals_only_on_entering_waiting(self):
+        from services import argyle_waiting, missions
+        mid = storage.add_mission({'goal': 'Demo plan', 'status': 'running'})
+        with patch.object(argyle_waiting, 'LAST_WAITING_AT', 0.0):
+            with patch.object(missions.time, 'time', return_value=100):
+                missions._close(mid, 'waiting_user')
+            self.assertEqual(argyle_waiting.LAST_WAITING_AT, 100)
+            with patch.object(missions.time, 'time', return_value=101):
+                missions._close(mid, 'waiting_user')
+            self.assertEqual(argyle_waiting.LAST_WAITING_AT, 100)
+
+    def test_stream_yields_waiting_after_hello(self):
+        from services import argyle_waiting
+
+        async def drive():
+            response = await main.stream_events()
+            stream = response.body_iterator
+            try:
+                self.assertTrue((await anext(stream)).startswith('data: hello:'))
+                argyle_waiting.signal_waiting()
+                with patch.object(main.asyncio, 'sleep', side_effect=[None, AssertionError('no waiting event')]):
+                    self.assertEqual(await anext(stream), 'data: waiting\n\n')
+            finally:
+                await stream.aclose()
+
+        with patch.object(argyle_waiting, 'LAST_WAITING_AT', 0.0):
+            asyncio.run(drive())
 
     def test_waiting_plan_reuses_options_and_checks_authority(self):
         mid = _planned_mission()

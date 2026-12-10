@@ -11582,10 +11582,18 @@
 
         // Listen for real-time updates from the backend
         let evtSource = null;
+        let waitingWhileHidden = false;
         function connectStream() {
             if (evtSource) { try { evtSource.close(); } catch (e) { } }
             evtSource = new EventSource(window.chfAuthUrl("/api/stream"));
             evtSource.onmessage = function (event) {
+                if (event.data === "waiting") {
+                    if (document.visibilityState === 'visible') {
+                        window.PwaHome?.recheckWaiting?.({ force: true });
+                    } else {
+                        waitingWhileHidden = true;
+                    }
+                }
                 if (event.data === "update") {
                     if (selectedDriverId) {
                         fetchSchedule(false, true);
@@ -11648,15 +11656,27 @@
             // otherwise. This is that something.
             refreshTodaySurfaces(true);
             pwaRefreshPlan();
+            const streamNeedsReconnect = !evtSource || evtSource.readyState === EventSource.CLOSED;
+            if (waitingWhileHidden || streamNeedsReconnect) {
+                window.PwaHome?.recheckWaiting?.({ force: true });
+                waitingWhileHidden = false;
+            } else {
+                window.PwaHome?.recheckWaiting?.();
+            }
             if (selectedDriverId) {
                 fetchSchedule(false, true);
                 fetchNotifications();
-                if (!evtSource || evtSource.readyState === EventSource.CLOSED) connectStream();
             }
+            if (streamNeedsReconnect) connectStream();
         });
         // bfcache restores (iOS back/forward, some PWA relaunches) resurrect
         // the old DOM wholesale without firing visibilitychange.
-        window.addEventListener('pageshow', (e) => { if (e.persisted) reanchorIfDayChanged(); });
+        window.addEventListener('pageshow', (e) => {
+            if (e.persisted) {
+                reanchorIfDayChanged();
+                window.PwaHome?.recheckWaiting?.({ force: true });
+            }
+        });
     </script>
 
     <!-- Event Details Modal -->
