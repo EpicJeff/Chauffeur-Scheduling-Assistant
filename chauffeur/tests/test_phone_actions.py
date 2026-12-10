@@ -1,14 +1,16 @@
 """Phone handoffs use server-resolved destinations and the signed-in preference."""
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, quote, urlsplit
+from zoneinfo import ZoneInfo
 import json
 
 from harness import check  # noqa: F401 (isolates storage under TEMP)
 from pwa_pure import pure_source, run_node
 from fastapi.testclient import TestClient
-from services import access, agent_router, agent_tools_v2, auth, ha_api, maps, phone_actions, scope, storage
+from services import access, agent_router, agent_tools_v2, auth, ha_api, maps, phone_actions, scope, storage, tz
 import main
 
 PARENT = {'id': 'phone-self', 'name': 'Demo Parent', 'role': 'parent', 'status': 'active', 'driver_id': 'phone-driver'}
@@ -29,6 +31,8 @@ class PhoneActionsTests(unittest.TestCase):
             (storage, 'get_cached_schedule', {'events': [{'id': 'event-demo', 'location': 'Gym / West & Main'}]}),
             (ha_api, 'get_states', []), (ha_api, 'get_entity_registry', []),
             (ha_api, 'get_device_registry', []), (ha_api, 'get_area_map', []), (ha_api, 'get_exposed', {}),
+            (maps, 'get_home_location', None),
+            (tz, 'zone_name', None),
         ):
             p = patch.object(mod, name, return_value=value)
             p.start()
@@ -91,6 +95,178 @@ class PhoneActionsTests(unittest.TestCase):
                     'Look the event up with get_calendar_events and pass its id as the target.'})
         # First names are whole words, not fragments of place names.
         self.assertIn('url', phone_actions.build('route', 'Robinwood Lane', PARENT))
+
+    def test_route_loose_event_titles_use_event_address(self):
+        events = [{'id': 'academy', 'title': 'After School Academy', 'location': '12 Oak St, Demo Town'}]
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
+            for target in ('after-school academy', 'afterschool academy', 'the after school academy event',
+                           'after school academy today', 'Afterschool Academy on my calendar'):
+                with self.subTest(target=target):
+                    action = phone_actions.build('route', target, PARENT)
+                    self.assertEqual(action['label'], 'Directions to 12 Oak St, Demo Town')
+                    self.assertEqual(action['url'], phone_actions.route_url('12 Oak St, Demo Town', 'apple'))
+
+    def test_title_tokens_accept_adjacent_joined_words_both_ways(self):
+        for title, target in (('After School Academy', 'my afterschool event'),
+                              ('Afterschool Academy', 'after school today'),
+                              ('After School Academy', 'academy afterschool pickup'),
+                              ('After School Academy', 'after afterschool academy pickup')):
+            with self.subTest(title=title, target=target):
+                self.assertTrue(phone_actions._title_matches({'title': title}, target))
+        for target in ('the', 'today', '', 'schoolyard'):
+            self.assertFalse(phone_actions._title_matches({'title': 'After School Academy'}, target))
+        self.assertFalse(phone_actions._title_matches({'title': 'Gym'}, 'gym'))
+
+    def test_loose_ambiguous_event_title_requires_lookup(self):
+        events = [{'id': 'one', 'title': 'Team Practice', 'location': 'Demo Gym'},
+                  {'id': 'two', 'title': 'Team Practice', 'location': 'Demo Field'}]
+        self.assertIsNone(phone_actions.match_event('the team practice', events))
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
+            self.assertEqual(phone_actions.build('route', 'the team practice', PARENT), {
+                'status': 'error', 'message':
+                'Look the event up with get_calendar_events and pass its id as the target.'})
+
+    def test_title_occurrences_prefer_today_until_ended(self):
+        now = datetime(2026, 12, 10, 12).astimezone()
+        def occurrence(identifier, start, end):
+            return {'id': identifier, 'title': 'Team Practice', 'location': 'Demo Gym',
+                    'start': start.astimezone(timezone.utc).isoformat(),
+                    'end': end.astimezone(timezone.utc).isoformat()}
+        tomorrow = occurrence('tomorrow', now + timedelta(days=1), now + timedelta(days=1, hours=1))
+        today = occurrence('today', now + timedelta(hours=1), now + timedelta(hours=2))
+        ongoing = occurrence('ongoing', now - timedelta(hours=1), now + timedelta(minutes=30))
+        ended = occurrence('ended', now - timedelta(hours=2), now - timedelta(hours=1))
+        with patch.object(phone_actions, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = now
+            self.assertEqual(phone_actions.match_event('team practice', [tomorrow, today])['id'], 'today')
+            self.assertEqual(phone_actions.match_event('team practice', [tomorrow, ongoing])['id'], 'ongoing')
+            self.assertEqual(phone_actions.match_event('team practice', [ended, tomorrow])['id'], 'tomorrow')
+            # The address branch keeps its existing upcoming-first order.
+            self.assertEqual(phone_actions.match_event('Demo Gym', [ongoing, tomorrow])['id'], 'tomorrow')
+
+    def test_bare_place_routes_near_home_when_known(self):
+        # Keep the synthetic place's first word distinct from household first names.
+        storage.update_member(PARENT['id'], {'name': 'Fixture Parent'})
+        storage.update_member('phone-friend', {'name': 'Fixture Friend'})
+        for home, destination in (
+                ('1 Example Rd, Demo Town, ST 12345', 'Demo Hardware, Demo Town, ST'),
+                ('1 Example Rd, Demo Town, ST 12345-6789, United States', 'Demo Hardware, Demo Town, ST'),
+                ('Demo Town, 12345, USA', 'Demo Hardware, Demo Town'),
+                (None, 'Demo Hardware'), ('', 'Demo Hardware'),
+                ('Demo Town', 'Demo Hardware'), ('1 Example Rd, 12345, USA', 'Demo Hardware')):
+            with self.subTest(home=home), patch.object(maps, 'get_home_location', return_value=home):
+                action = phone_actions.build('route', 'Demo Hardware', PARENT)
+                self.assertEqual(action['label'], 'Directions to ' + destination)
+                self.assertEqual(action['url'], phone_actions.route_url(destination, 'apple'))
+        with patch.object(maps, 'get_home_location', side_effect=RuntimeError('settings unavailable')):
+            self.assertEqual(phone_actions.build('route', 'Demo Hardware', PARENT)['label'],
+                             'Directions to Demo Hardware')
+
+    def test_shared_word_place_has_a_comma_escape(self):
+        events = [{'id': 'pickup', 'title': 'School Pickup', 'location': '12 Oak St, Demo Town'}]
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}), \
+                patch.object(maps, 'get_home_location', return_value='1 Example Rd, Home Town, ST 12345'):
+            self.assertEqual(phone_actions.build('route', 'Lincoln Elementary School', PARENT), {
+                'status': 'error', 'message':
+                'Look the event up with get_calendar_events and pass its id as the target. '
+                'If it is not an event, pass the place with its town after a comma.'})
+            place = 'Lincoln Elementary School, Demo Town'
+            self.assertEqual(phone_actions.build('route', place, PARENT), {
+                'kind': 'route', 'label': 'Directions to ' + place,
+                'url': phone_actions.route_url(place, 'apple')})
+
+    def test_title_today_uses_household_zone_instead_of_box_zone(self):
+        # At this instant UTC is Dec 11; the household is still on Dec 10.
+        now = datetime(2026, 12, 11, 1, tzinfo=timezone.utc)
+        class BoxClock(datetime):
+            @classmethod
+            def now(cls, zone=None):
+                return now.astimezone(zone or timezone.utc)
+
+            def astimezone(self, zone=None):
+                return super().astimezone(zone or timezone.utc)
+
+        events = [
+            {'id': 'box-today', 'title': 'Team Practice', 'location': 'Demo Gym',
+             'start': '2026-12-11T18:00:00Z', 'end': '2026-12-11T19:00:00Z'},
+            {'id': 'family-today', 'title': 'Team Practice', 'location': 'Demo Gym',
+             'start': '2026-12-11T00:00:00Z', 'end': '2026-12-11T03:00:00Z'},
+        ]
+        with patch.object(tz, 'zone_name', return_value='America/Los_Angeles'), \
+                patch.object(phone_actions, 'datetime', BoxClock):
+            self.assertEqual(phone_actions.match_event('team practice', events)['id'], 'family-today')
+
+    def test_title_all_day_today_west_of_utc(self):
+        now = datetime(2026, 12, 10, 12, tzinfo=ZoneInfo('America/Los_Angeles'))
+        events = [
+            {'id': 'tomorrow', 'title': 'Team Practice', 'location': 'Demo Gym',
+             'start': '2026-12-11T12:00:00-08:00', 'end': '2026-12-11T13:00:00-08:00'},
+            {'id': 'all-day', 'title': 'Team Practice', 'location': 'Demo Gym',
+             'start': '2026-12-10', 'end': '2026-12-11'},
+        ]
+        with patch.object(tz, 'zone_name', return_value='America/Los_Angeles'), \
+                patch.object(phone_actions, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = now
+            for end in ('2026-12-11', None):
+                with self.subTest(end=end):
+                    if end is None:
+                        events[1].pop('end')
+                    else:
+                        events[1]['end'] = end
+                    self.assertEqual(phone_actions.match_event('team practice', events)['id'], 'all-day')
+
+    def test_title_naive_times_are_household_wall_times(self):
+        now = datetime(2026, 12, 10, 12, tzinfo=ZoneInfo('America/Los_Angeles'))
+        events = [
+            {'id': 'tomorrow', 'title': 'Team Practice', 'location': 'Demo Gym',
+             'start': '2026-12-11T12:00:00', 'end': '2026-12-11T13:00:00'},
+            {'id': 'ongoing', 'title': 'Team Practice', 'location': 'Demo Gym',
+             'start': '2026-12-10T11:00:00', 'end': '2026-12-10T13:00:00'},
+        ]
+        with patch.object(tz, 'zone_name', return_value='America/Los_Angeles'), \
+                patch.object(phone_actions, 'datetime', wraps=datetime) as clock:
+            clock.now.return_value = now
+            self.assertEqual(phone_actions.match_event('team practice', events)['id'], 'ongoing')
+            later_today = dict(events[1], id='later-today', start='2026-12-10T14:00:00',
+                               end='2026-12-10T15:00:00')
+            self.assertEqual(phone_actions.match_event('team practice', [events[1], later_today])['id'],
+                             'later-today')
+
+    def test_title_zone_lookup_failure_falls_back_to_box_zone(self):
+        now = datetime(2026, 12, 10, 12).astimezone()
+        events = [
+            {'id': 'tomorrow', 'title': 'Team Practice', 'location': 'Demo Gym',
+             'start': (now + timedelta(days=1)).isoformat(),
+             'end': (now + timedelta(days=1, hours=1)).isoformat()},
+            {'id': 'ongoing', 'title': 'Team Practice', 'location': 'Demo Gym',
+             'start': (now - timedelta(hours=1)).isoformat(),
+             'end': (now + timedelta(hours=1)).isoformat()},
+        ]
+        for options in ({'side_effect': RuntimeError('zone unavailable')},
+                        {'return_value': 'Invalid/Zone'}, {'return_value': None}):
+            with self.subTest(options=options), patch.object(tz, 'zone_name', **options), \
+                    patch.object(phone_actions, 'datetime', wraps=datetime) as clock:
+                clock.now.return_value = now
+                self.assertEqual(phone_actions.match_event('team practice', events)['id'], 'ongoing')
+
+    def test_partial_event_reference_requires_lookup_only_for_visible_events(self):
+        events = [{'id': 'academy', 'title': 'After School Academy', 'location': '12 Oak St, Demo Town'}]
+        with patch.object(storage, 'get_cached_schedule', return_value={'events': events}):
+            self.assertIsNone(phone_actions.match_event('academy pickup', events))
+            self.assertEqual(phone_actions.build('route', 'academy pickup', PARENT), {
+                'status': 'error', 'message':
+                'Look the event up with get_calendar_events and pass its id as the target. '
+                'If it is not an event, pass the place with its town after a comma.'})
+            with patch.object(scope, 'redact_schedule_blob', return_value={'events': []}):
+                self.assertEqual(phone_actions.build('route', 'academy pickup', PARENT)['label'],
+                                 'Directions to academy pickup')
+
+    def test_addresses_are_not_extended_with_home_town(self):
+        with patch.object(maps, 'get_home_location', return_value='1 Example Rd, Demo Town, ST 12345'):
+            for target in ('123 Example Road', '12 Oak St, Demo Town'):
+                self.assertEqual(phone_actions.build('route', target, PARENT), {
+                    'kind': 'route', 'label': 'Directions to ' + target,
+                    'url': phone_actions.route_url(target, 'apple')})
 
     def test_route_ambiguous_titles_require_event_id(self):
         events = [

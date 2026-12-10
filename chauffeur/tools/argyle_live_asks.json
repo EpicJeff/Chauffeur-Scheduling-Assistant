@@ -1,5 +1,7 @@
 [
   {"id": "navigate-afterschool", "ask": "Navigate to afterschool academy", "expect": {"card_kind": "built_card", "parts": ["place"], "device_action": "route"}},
+  {"id": "navigate-afterschool-loose", "ask": "Navigate to the after-school academy event", "expect": {"card_kind": "built_card", "parts": ["place"], "device_action": "route"}},
+  {"id": "navigate-afterschool-joined", "ask": "Take me to afterschool academy today", "expect": {"card_kind": "built_card", "parts": ["place"], "device_action": "route"}},
   {"id": "navigate-practice", "ask": "Navigate to the next team practice", "expect": {"card_kind": "built_card", "parts": ["place"], "device_action": "route"}},
   {"id": "navigate-address", "ask": "Navigate to 1600 Amphitheatre Parkway, Mountain View", "expect": {"card_kind": "built_card", "parts": ["place"], "device_action": "route"}},
   {"id": "today", "ask": "What's on today?", "expect": {"card_kind": "app_card", "card": "day", "params": {"scope": "family"}}},

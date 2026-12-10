@@ -38,6 +38,8 @@ Build 2dfb66. Four separate bugs, each fixed and landed as its own piece.
 
 **Owner can:** say "navigate to after school academy" and get the event's address.
 
+Open question (from review): a bare city name ("Navigate to Chicago") now gets the home town appended. The tool tells the model to add a town after a comma for a place that is not an event, which covers most of these asks. Revisit if live asks show misses.
+
 ## Piece 4: Things that need you show up when you come back
 
 **Cause.** Finished boards are only checked once, when Argyle home is first built (`POST /api/me/argyle_home/open`). Coming back to the app (wake, switch back, reopen from the home screen) never re-checks, and nothing on the server tells the app that something new is waiting: the stream only says "update" for schedule changes, and the app only reacts to it when a driver is selected.
