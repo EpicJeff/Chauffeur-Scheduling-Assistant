@@ -2,6 +2,7 @@
 import json
 import logging
 import math
+import re
 from datetime import date
 from functools import partial
 from services import app_cards, built_cards, rich_parts
@@ -13,7 +14,15 @@ READS = {'get_calendar_events': ('events', 'event'),
          'board_view': ('board_id', 'board')}
 
 
-def _from_record(results, viewer):
+def _is_drive_ask(text):
+    text = (text or '').lower()
+    if re.search(r'\b(?:drive\s+(?:to|me)|navigate|directions)\b', text):
+        return False
+    return bool(re.search(
+        r'\b(?:drive|drives|driving|driver|drivers|leave\s+by|when\s+do\s+i\s+leave|prep\s+kit)\b', text))
+
+
+def _from_record(results, viewer, *, ask=None):
     from services.agent_router import _is_admin_member, _may_show_card
     if len(results) != 1 or not _may_show_card(viewer):
         return None
@@ -30,6 +39,17 @@ def _from_record(results, viewer):
         return None
     record = rows[0]
     try:
+        if name == 'get_calendar_events' and _is_drive_ask(ask):
+            args = json.loads(arguments)
+            try:
+                _, params = app_cards.validate('day', {'date': args.get('start_date') or 'today',
+                                                      'through': args.get('end_date')})
+            except ValueError:
+                # A range beyond the day card's limit can still have a record card.
+                params = None
+            if params is not None and 'through' not in params:
+                choice = _drives({**args, 'target_date': params['date']}, result, viewer)
+                return app_cards.message_card(*choice) if choice is not None else None
         if kind == 'dish':
             args = json.loads(arguments)
             day = rich_parts.meal_date(result.get('date') or args.get('target_date') or 'today')
@@ -234,11 +254,11 @@ BUILT_READS = {
 }
 
 
-def from_results(results, viewer):
+def from_results(results, viewer, *, ask=None):
     from services.agent_router import _is_admin_member, _may_show_card
     if not _may_show_card(viewer):
         return None
-    card = _from_record(results, viewer)
+    card = _from_record(results, viewer, ask=ask)
     if card is not None:
         return card
     name = None
@@ -289,7 +309,10 @@ def from_results(results, viewer):
             return None
         choice = APP_CARD_READS[name](args, result, viewer)
         if choice is not None:
-            return app_cards.message_card(*choice)
+            card = app_cards.message_card(*choice)
+            if card['card'] == 'day' and 'through' not in card['params'] and _is_drive_ask(ask):
+                return app_cards.message_card('plan_day', {'date': card['params']['date']})
+            return card
     except (ValueError, TypeError):
         _log.warning('Attached app card refused: invalid parameters (tool=%s)', name)
     return None
