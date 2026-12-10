@@ -5438,7 +5438,7 @@ def get_available_tools() -> List[Dict]:
         _flat_tool("add_occasion_gift_list"),
         {
             "name": "get_calendar_events",
-            "description": "Retrieves calendar events for a date range, each with its assigned_driver (null = unassigned). This is the CORRECT tool for questions about a specific driver's schedule or drives: fetch the range, then filter by assigned_driver.",
+            "description": "Retrieves calendar events for a date range, each with its assigned_driver (null = unassigned). This is the CORRECT tool for family day-schedule asks ('what does today look like', 'what's on Friday'; no member_name) and for a driver's events across a date range: fetch the range, then filter by assigned_driver. Single-day drives / who's driving use get_drive_digest.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -6211,12 +6211,12 @@ def get_available_tools() -> List[Dict]:
         },
         {
             "name": "post_weekly_digest",
-            "description": "Posts the 📊 'Family Week in Review' WEEKLY stats digest (driving per driver, kid activities, chores, rewards, routine streaks) into the family chat RIGHT NOW ('send the weekly digest', 'post the week in review again'). It also goes out automatically on its weekly schedule — this is the on-demand resend. NOT for a single day's schedule: 'today's digest' / 'tomorrow digest' / 'what does tomorrow look like' is get_drive_digest, which never posts anything.",
+            "description": "Posts the 📊 'Family Week in Review' WEEKLY stats digest (driving per driver, kid activities, chores, rewards, routine streaks) into the family chat RIGHT NOW ('send the weekly digest', 'post the week in review again'). It also goes out automatically on its weekly schedule — this is the on-demand resend. NOT for a single day's schedule: 'what does tomorrow look like' / 'what's on Friday' use get_calendar_events for the whole family with no member_name; 'my day' uses get_days. Single-day drives / who's driving / when do I leave / prep-kit asks use get_drive_digest, which never posts anything.",
             "parameters": {"type": "object", "properties": {}, "required": []}
         },
         {
             "name": "get_drive_digest",
-            "description": "Shows the drive digest for a day as a read-only answer — drives per driver sorted by time with prep-kit items, plus the weather line ('show me today's digest', 'show me the tomorrow digest', 'what does Friday look like', 'what are Dad's drives tomorrow'). Posts nothing anywhere. target_date comes from the user's words: 'today' (the default), 'tomorrow', a weekday, or YYYY-MM-DD. Pass member_name for one person's drives; omit it for every driver.",
+            "description": "Shows the drive digest for a day as a read-only answer — drives per driver sorted by time with prep-kit items, plus the weather line ('show me today's digest', 'show me the tomorrow digest', 'who is driving today', 'when do I leave', 'what kit do I need', 'what are Dad's drives tomorrow'). Posts nothing anywhere. target_date comes from the user's words: 'today' (the default), 'tomorrow', a weekday, or YYYY-MM-DD. Pass member_name for one person's drives; omit it for every driver. Only for drives / driver / departure / prep-kit asks. Day-schedule asks ('what is on Friday') use get_calendar_events for the whole family with no member_name; 'my day' uses get_days.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -7791,7 +7791,7 @@ class GetRoutineStatusTool(BaseModel):
 
 class PostWeeklyDigestTool(BaseModel):
     """
-    Posts the 'Family Week in Review' WEEKLY stats digest (driving, activities, chores, rewards, routines) into the family chat right now — the on-demand resend of the weekly automatic post. NOT for a single day's schedule (that's get_drive_digest, which posts nothing).
+    Posts the 'Family Week in Review' WEEKLY stats digest (driving, activities, chores, rewards, routines) into the family chat right now — the on-demand resend of the weekly automatic post. NOT for a single day's schedule: 'what does tomorrow look like' / 'what is on Friday' use get_calendar_events for the whole family with no member_name; 'my day' uses get_days. Single-day drives / driver / departure / prep-kit asks use get_drive_digest, which posts nothing.
     """
     pass
 
@@ -8247,7 +8247,7 @@ class GetDaysTool(BaseModel):
 
 class GetDriveDigestTool(BaseModel):
     """
-    Shows the drive digest for one day as a read-only answer (drives per driver sorted by time, prep-kit items, weather) — 'today's digest', 'the tomorrow digest', 'Friday's drives'. Never posts to any channel.
+    Shows the drive digest for one day as a read-only answer (drives per driver sorted by time, prep-kit items, weather) — 'today's digest', 'the tomorrow digest', 'Friday's drives', 'who is driving', 'when do I leave', 'what kit do I need'. Only for drives / driver / departure / prep-kit asks. Day-schedule asks ('what is on Friday') use get_calendar_events for the whole family with no member_name; 'my day' uses get_days. Never posts to any channel.
     """
     target_date: Optional[str] = Field(None, description="Which day: 'today' (default), 'tomorrow', a weekday name, or YYYY-MM-DD.")
     member_name: Optional[str] = Field(None, description="Limit to one family member's drives; omit for all drivers.")
