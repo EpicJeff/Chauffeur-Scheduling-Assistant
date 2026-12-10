@@ -4055,9 +4055,12 @@ def delete_driver(doc_id: int, background_tasks: BackgroundTasks):
 # --- SSE Stream API ---
 @app.get("/api/stream")
 async def stream_events():
+    from services import argyle_waiting
+
     async def event_generator():
         last_seen = LAST_UPDATE_TIME
         last_profile_seen = LAST_PROFILE_TIME
+        last_waiting_seen = argyle_waiting.LAST_WAITING_AT
         last_ping = time.time()
         try:
             # Hello first: the boot id lets a panel notice a server restart on
@@ -4070,6 +4073,10 @@ async def stream_events():
                 if LAST_PROFILE_TIME > last_profile_seen:
                     last_profile_seen = LAST_PROFILE_TIME
                     yield "data: profile\n\n"
+                    last_ping = now
+                if argyle_waiting.LAST_WAITING_AT > last_waiting_seen:
+                    last_waiting_seen = argyle_waiting.LAST_WAITING_AT
+                    yield "data: waiting\n\n"
                     last_ping = now
                 if LAST_UPDATE_TIME > last_seen:
                     last_seen = LAST_UPDATE_TIME
