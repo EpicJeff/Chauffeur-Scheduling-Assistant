@@ -6,8 +6,9 @@ import { twinGlassStrong, twinText, twinBorder } from './palette.js';
 // Viewer navigation's tuning surface. Distances and heights are in lot feet;
 // zoom ratios are relative to the level's fitted camera distance.
 export const LEVEL_TUNING = Object.freeze({
-  easeMs: 400, orbitPolarMin: Math.PI * .22, orbitPolarMax: Math.PI * .46,
+  easeMs: 400, orbitPolarMin: Math.PI * .22, orbitPolarCeiling: Math.PI * .95,
   orbitPolarDefault: Math.PI * .36, orbitYawDefault: -Math.PI * .28,
+  eyeFeet: 5.33, tiltMaxDeg: 70,
   zoom: Object.freeze({house: [.85, 1.15], building: [.85, 1.15], floor: [.9, 1.1], room: [.8, 1.2]}),
   zoomCommit: .18, zoomHardMin: .45, zoomHardMax: 1.8, wheelEndMs: 160,
   swipeConeDegrees: 45, swipeMinPx: 32, tapSlopPx: 6, neighbourTieFeet: .01,
@@ -16,6 +17,12 @@ export const LEVEL_TUNING = Object.freeze({
   topPolarMax: .0001,
 });
 const FT = .3048;
+// All inputs share a unit (the viewer supplies metres).
+export function orbitGroundPolar(targetY, distance, groundY, eyeY) {
+  const height = groundY + eyeY - targetY;
+  const cosine = distance > 0 ? height / distance : height >= 0 ? 1 : -1;
+  return Math.min(LEVEL_TUNING.orbitPolarCeiling, Math.acos(Math.max(-1, Math.min(1, cosine))));
+}
 const transform = (b, [x, y]) => {
   const a = (b.rotation || 0) * Math.PI / 180;
   return [Math.cos(a) * x - Math.sin(a) * y + (b.position?.[0] || 0),
@@ -95,6 +102,8 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   host.append(targets, chip); view.scene.add(root);
   const textures = new Map(), icons = [], pointers = new Map();
   let state = {level: 'house', building: null, floor: null, room: null}, distance = 1, wheelTimer = null, pinch = false, gestureState = null, center = null;
+  let tilt = 0;
+  const offset = new THREE.Vector3(), spherical = new THREE.Spherical();
   let orbit = new THREE.Vector3(Math.sin(LEVEL_TUNING.orbitYawDefault) * Math.sin(LEVEL_TUNING.orbitPolarDefault),
     Math.cos(LEVEL_TUNING.orbitPolarDefault), Math.cos(LEVEL_TUNING.orbitYawDefault) * Math.sin(LEVEL_TUNING.orbitPolarDefault));
   const buildings = () => view.plan.buildings || [];
@@ -159,11 +168,30 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     return {target,
       distance: span * FT * LEVEL_TUNING.framePadding / (2 * Math.tan(view.camera.fov * Math.PI / 360)), top};
   }
+  const orbitMode = () => !['floor', 'room'].includes(state.level) || !!yardRoom();
+  function groundLimit() {
+    if (!orbitMode()) return;
+    const camera = view.camera, position = camera.position;
+    const eye = (groundAt(view.plan, position.x / FT, -position.z / FT) + LEVEL_TUNING.eyeFeet) * FT;
+    // A zoom or a move onto higher terrain can invalidate the previous polar
+    // limit. Lift at the same x/z, so the ground probe remains exact on slopes.
+    const ceilingY = controls.target.y + Math.hypot(position.x - controls.target.x, position.z - controls.target.z)
+      / Math.tan(LEVEL_TUNING.orbitPolarCeiling);
+    const minY = Math.max(eye, ceilingY);
+    if (position.y < minY) { position.y = minY; camera.lookAt(controls.target); }
+    controls.maxPolarAngle = orbitGroundPolar(controls.target.y, position.distanceTo(controls.target),
+      eye - LEVEL_TUNING.eyeFeet * FT, LEVEL_TUNING.eyeFeet * FT);
+  }
+  function setTilt(rad) {
+    tilt = orbitMode() ? Math.max(0, Math.min(LEVEL_TUNING.tiltMaxDeg * Math.PI / 180, rad)) : 0;
+    draw();
+  }
   function configure() {
-    const top = (state.level === 'floor' || state.level === 'room') && !yardRoom();
+    const top = !orbitMode();
     controls.enablePan = false; controls.enableRotate = !top; controls.enableZoom = true;
     controls.minPolarAngle = top ? 0 : LEVEL_TUNING.orbitPolarMin;
-    controls.maxPolarAngle = top ? LEVEL_TUNING.topPolarMax : LEVEL_TUNING.orbitPolarMax;
+    if (top) controls.maxPolarAngle = LEVEL_TUNING.topPolarMax;
+    else groundLimit();
     controls.minDistance = distance * LEVEL_TUNING.zoomHardMin; controls.maxDistance = distance * LEVEL_TUNING.zoomHardMax;
   }
   function path() {
@@ -186,6 +214,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   }
   function go(next, {immediate = false, idle = false} = {}) {
     const resolved = normalize(next, idle); if (!resolved) return false;
+    tilt = 0;
     clearTimeout(wheelTimer); view.cancelCameraMotion?.();
     if ((state.level === 'house' || state.level === 'building') && view.camera.position.distanceTo(controls.target) > .01)
       orbit.copy(view.camera.position).sub(controls.target).normalize();
@@ -196,6 +225,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     const axis = frame.top ? new THREE.Vector3(0, 1, LEVEL_TUNING.topOffsetFeet / (distance / FT)).normalize() : orbit;
     if (immediate) {
       controls.target.copy(frame.target); view.camera.position.copy(frame.target).addScaledVector(axis, distance); view.camera.zoom = 1;
+      groundLimit();
       view.camera.updateProjectionMatrix(); controls.update(); view.render();
     } else animateCamera(view, frame.target, distance, 1, () => { configure(); view.render(); }, axis);
     host.dispatchEvent(new CustomEvent('twinlevelchange', {detail: snapshot()}));
@@ -230,6 +260,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     return false;
   }
   function zoomEnd(ratio = view.camera.position.distanceTo(controls.target) / distance, point = center) {
+    groundLimit();
     const [min, max] = LEVEL_TUNING.zoom[state.level];
     if (ratio < min * (1 - LEVEL_TUNING.zoomCommit) && down(point)) return 'down';
     if (ratio > max * (1 + LEVEL_TUNING.zoomCommit) && up()) return 'up';
@@ -241,12 +272,8 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     return 'stay';
   }
   function swipe(dx, dy) {
-    if (state.level !== 'room' || Math.hypot(dx, dy) < LEVEL_TUNING.swipeMinPx) return false;
+    if (state.level !== 'room' || yardRoom() || Math.hypot(dx, dy) < LEVEL_TUNING.swipeMinPx) return false;
     const b = building();
-    if (!b) {
-      const next = roomNeighbour(yardRooms(), state.room, [dx, -dy]);
-      return next ? go({room: next.id}) : false;
-    }
     const a = -(b.rotation || 0) * Math.PI / 180;
     // The top camera's screen right is world +x, screen down is world -y.
     const direction = [Math.cos(a) * dx + Math.sin(a) * dy, Math.sin(a) * dx - Math.cos(a) * dy];
@@ -298,6 +325,14 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   // straight to its sole floor. A later idle House pose introduces no program.
   view.renderer3.compileAsync?.(view.scene, view.camera).catch(() => {});
   function draw() {
+    groundLimit();
+    if (orbitMode()) {
+      if (view.idle?.active()) tilt = 0;
+      // OrbitControls.update() always restores lookAt, even without a change
+      // event. Rebuild from that base every frame, never accumulate rotations.
+      view.camera.lookAt(controls.target);
+      view.camera.rotateX(tilt);
+    }
     const rect = canvas.getBoundingClientRect(); view.camera.updateMatrixWorld(true);
     let lastY = -Infinity;
     for (const icon of [...icons].reverse()) {
@@ -332,10 +367,41 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   canvas.addEventListener('pointerdown', event => {
     if (!controls.enabled || event.button > 0) return;
     view.cancelCameraMotion?.(); gestureState = snapshot();
-    pointers.set(event.pointerId, {x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY});
+    pointers.set(event.pointerId, {x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY,
+      rotate: event.pointerType === 'touch' || !(event.ctrlKey || event.metaKey || event.shiftKey)});
     if (pointers.size > 1) pinch = true;
   }, {capture: true, signal: events.signal});
-  const move = event => { const p = pointers.get(event.pointerId); if (p) {p.x = event.clientX; p.y = event.clientY;}
+  const move = event => { const p = pointers.get(event.pointerId);
+    if (p && event.type === 'pointermove' && pointers.size === 1 && p.rotate && controls.enabled && controls.enableRotate && orbitMode()) {
+      // Route single-pointer rotation before OrbitControls' document listener.
+      // Keep canvas listeners (notably marker hold cancellation) running, but
+      // stop bubbling so the built-in drag cannot apply the same delta again.
+      event.stopPropagation(); // Document/window bubble pointermove listeners do not see orbit drags.
+      // Vendored r187 normally records these in its document move listener.
+      // Keep that bookkeeping current so adding a second finger starts the
+      // pinch at the actual positions, without replaying this rotation.
+      // Private r187 method: recheck on a three.js upgrade.
+      if (event.pointerType === 'touch') controls._trackPointer?.(event);
+      const rate = 2 * Math.PI / canvas.clientHeight * controls.rotateSpeed;
+      const dx = (event.clientX - p.x) * rate;
+      let lower = -(event.clientY - p.y) * rate;
+      if (lower < 0 && tilt > 0) {
+        const unwind = Math.min(tilt, -lower); tilt -= unwind; lower += unwind;
+      }
+      if (dx) controls.rotateLeft(dx);
+      controls.update();
+      groundLimit();
+      spherical.setFromVector3(offset.copy(view.camera.position).sub(controls.target));
+      if (lower > 0) {
+        const room = Math.max(0, controls.maxPolarAngle - spherical.phi);
+        const orbitPart = room <= 1e-3 ? 0 : Math.min(lower, room);
+        tilt = Math.min(LEVEL_TUNING.tiltMaxDeg * Math.PI / 180, tilt + lower - orbitPart);
+        lower = orbitPart;
+      }
+      if (lower) controls.rotateUp(-lower);
+      controls.update();
+    }
+    if (p) {p.x = event.clientX; p.y = event.clientY;}
     if (pointers.size > 1) { const all = [...pointers.values()]; center = [all.reduce((s,p)=>s+p.x/all.length,0), all.reduce((s,p)=>s+p.y/all.length,0)]; }
   };
   const end = event => {
@@ -350,15 +416,21 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
       else if (!view.live && Math.hypot(dx, dy) <= LEVEL_TUNING.tapSlopPx) tap(event);
     }
   };
-  canvas.addEventListener('pointermove', move, {capture: true, signal: events.signal});
+  canvas.addEventListener('pointermove', move, {signal: events.signal});
   for (const name of ['pointerup', 'pointercancel']) canvas.addEventListener(name, end, {capture: true, signal: events.signal});
   controls.addEventListener('start', cancelMotion);
+  // Do not apply tilt in change: OrbitControls records its last quaternion
+  // after dispatch, and a tilted quaternion there causes spurious changes on
+  // every settled frame. draw() applies it before projection and rendering.
+  controls.addEventListener('change', groundLimit);
   function cancelMotion() {view.cancelCameraMotion?.();}
   return {go, up, down, zoomEnd, swipe, tap, draw, snapshot, path, configure,
+    tilt: () => tilt, setTilt,
     distance: () => distance,
     restore(saved) {go(saved.state, {immediate: true, idle: saved.state.level === 'house'}); distance = saved.distance; configure();},
     save: () => ({state: snapshot(), distance}),
     stop() {view.cancelCameraMotion?.(); clearTimeout(wheelTimer); events.abort(); controls.removeEventListener('start', cancelMotion);
+      controls.removeEventListener('change', groundLimit);
       root.removeFromParent(); icons.forEach(i => i.sprite.material.dispose()); textures.forEach(t => t.dispose()); targets.remove(); chip.remove();},
   };
 }

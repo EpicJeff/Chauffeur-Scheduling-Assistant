@@ -1,5 +1,6 @@
 """Demo CLI and synthetic seed contracts; no browser, run as a plain script."""
 from contextlib import nullcontext, redirect_stderr
+from datetime import datetime
 import io
 import json
 import os
@@ -34,6 +35,44 @@ class DemoCaptureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
             demo.capture(out, ['twin-overview', 'twin-editor-light-preview'])
             self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], ['twin-editor-light-preview']])
+
+    def test_sky_orbit_opt_in_three_stills_and_runs_after_shared_twin_shots(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        self.assertIn('twin-sky-orbit', demo.OPT_IN_SHOTS)
+        self.assertNotIn('twin-sky-orbit', demo.SHOTS)
+        self.assertEqual(demo._still_names(['twin-sky-orbit']), list(demo.SKY_ORBIT_STILLS))
+        order = []
+        save = Mock(side_effect=lambda page, name, *a, **k: order.append(name))
+        goto = Mock(side_effect=lambda page, name, path: order.append('goto ' + name))
+        sky = Mock(side_effect=lambda *a: order.append('sky orbit'))
+        with patch.object(demo, '_capture_sky_orbit', sky), patch.object(demo, '_assert_surface'):
+            demo._capture_twin_daylight(Mock(), ['twin-gutters', 'twin-sky-orbit', 'twin-eave-streams'],
+                                        save, goto, 'unused', datetime(2026, 12, 10, 9))
+        self.assertEqual(order, ['goto twin-gutters', 'twin-gutters', 'twin-eave-streams', 'sky orbit'])
+        # Alone, the shared page is never opened; the sky orbit loads its own high-tier page.
+        order.clear()
+        page = Mock()
+        with patch.object(demo, '_sky_orbit_log'):
+            demo._capture_sky_orbit(page, save, goto, 'unused')
+        self.assertEqual(goto.call_args_list[-2].args[2], 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+        self.assertEqual(order[0], 'goto twin-sky-orbit')
+        self.assertEqual([name for name in order if not name.startswith('goto')], list(demo.SKY_ORBIT_STILLS))
+
+    def test_sky_orbit_readiness_needs_the_demo_twin(self):
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        code, output = run_node(PRELUDE + r"""
+location.pathname='/house/twin';
+let triangles=1;
+window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}]},stats:()=>({triangles})};
+document.body.append(document.createElement('canvas'));
+const check=eval('('+input.check+')');
+for (const shot of ['twin-sky-orbit','twin-sky-orbit-ground','twin-sky-orbit-lookup']) assert.equal(check({shot}).ready,true,shot);
+triangles=0;assert.equal(check({shot:'twin-sky-orbit'}).ready,false,'an empty twin is not ready');triangles=1;
+window.__twin.plan.buildings=[{id:'real-house'}];assert.equal(check({shot:'twin-sky-orbit'}).ready,false,'only the demo house');
+""", {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
+        self.assertEqual(code, 0, output)
 
     def test_editor_light_preview_seed_isolated_shapes(self):
         code = r'''
@@ -2248,6 +2287,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.extend(demo.LIGHT_ON_MODEL_STILLS)
         inventory.extend(['twin-tv-glow', *demo.TV_GLOW_STILLS])
         inventory.extend(['twin-editor-light-preview', *demo.EDITOR_LIGHT_PREVIEW_STILLS])
+        inventory.extend(demo.SKY_ORBIT_STILLS)
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')
