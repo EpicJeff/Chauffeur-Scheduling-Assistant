@@ -1397,6 +1397,41 @@ def furnish_demo_room():
     return assets
 
 
+DEMO_LINE_FIXTURE_ID = 'fixture:5d0c2e1a-7b3f-4c6a-9e21-3a8f0b6c4d12'
+# Demo patio is [6..22] x [-8..0] ft; its posts stand at x 6.5 and 21.5, y -7.5.
+# One L strip under the patio ceiling, clear of the posts: a 12 ft leg along the
+# front edge, then a 6.3 ft leg along the east edge back to the house wall.
+DEMO_LINE_PATH = [[8.0, -6.5, 8.2], [20.0, -6.5, 8.2], [20.0, -0.2, 8.2]]
+
+
+def seed_line_corner():
+    """One invented L-shaped LED strip under the demo patio ceiling, on the demo floor lamp entity."""
+    _require_demo_storage('demo line corner seed')
+    from services import twin_store
+    line_fixture = {
+        'id': DEMO_LINE_FIXTURE_ID,
+        'shape': 'line',
+        'ref': 'floor',
+        'building': 'synth-house',
+        'level': 'L1',
+        'path': [list(p) for p in DEMO_LINE_PATH],
+        'facing': 'down',
+        'width_in': 0.5,
+    }
+
+    def place(before):
+        model = copy.deepcopy(before)
+        fixtures = dict(model.get('light_fixtures') or {})
+        fixtures[DEMO_LAMP_ENTITY] = [line_fixture]
+        model['light_fixtures'] = fixtures
+        meta = dict(model.get('light_fixtures_meta') or {})
+        meta[DEMO_LAMP_ENTITY] = {'output_lm': 300}
+        model['light_fixtures_meta'] = meta
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo L-shaped patio strip light')
+
+
 def _wall_sconce_parts():
     """Invented brass and frosted-shade wall sconce (metres, +y up, bottom-centred, back at z=-0.11)."""
     materials = [

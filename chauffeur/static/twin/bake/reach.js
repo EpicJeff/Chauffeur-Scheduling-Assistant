@@ -3,6 +3,7 @@ import { FT, CANDELA, lightRange, LAMP_HEIGHT } from '../twin_light_math.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
 import { fingerprint } from './geometry_key.js';
 import { emitterSamples, rectPieces, coneWindow } from './fixture_terms.js';
+import { hasMultipleLineRuns } from '../live/fixture_geometry.js';
 import { materialParts, boundMaterials } from './bindings.js';
 
 // Match the live lamp's bulb height and range, including the ceiling inset.
@@ -11,7 +12,14 @@ export function lightSource(plan, light) {
     return {source: new THREE.Vector3(...light.emitters[0].position), range: light.emitters[0].range * FT};
   if (light.emitters) {
     const samples = emitterSamples(light.emitters), source = new THREE.Vector3();
-    for (const s of samples) source.addScaledVector(s.source, 1 / samples.length);
+    // Lines that turn correct stratum rounding by piece area; every other emitter keeps
+    // main's plain sample mean, so its reach (and its bake key) is unchanged.
+    const counts = new Array(light.emitters.length).fill(0);
+    for (const s of samples) counts[s.emitter]++;
+    const turns = light.emitters.map(e => e.shape === 'line' && hasMultipleLineRuns(e));
+    const sampleWeight = s => turns[s.emitter] ? (s.visibilityWeight ?? s.weight) * counts[s.emitter] : 1;
+    const weight = samples.reduce((sum, s) => sum + sampleWeight(s), 0);
+    for (const s of samples) source.addScaledVector(s.source, sampleWeight(s) / weight);
     return {source, range: Math.max(...samples.map(s => s.source.distanceTo(source) + s.range))};
   }
   // Object lamps (fire pits, lamp furniture) carry their world position: modes.js range.

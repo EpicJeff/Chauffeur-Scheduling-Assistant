@@ -25,6 +25,35 @@ export function pickReal(candidates, target, cap) {
     .slice(0, Math.max(0, Math.floor(cap))).map(row => row.device);
 }
 
+// Preserve distance competition for slots, then keep each line's winners contiguous.
+function pickArea(rows, target, cap) {
+  const ids = pickReal(rows, target, cap), selected = new Set(ids), lines = new Map();
+  for (const row of rows) if (row.piece && row.intensity > 0) {
+    if (!lines.has(row.owner)) lines.set(row.owner, []);
+    lines.get(row.owner).push({row,
+      distance: Math.hypot(...row.at.map((value, i) => value - target[i]))});
+  }
+  const replacements = new Map();
+  for (const [owner, pieces] of lines) {
+    const count = pieces.filter(p => selected.has(p.row.device)).length;
+    if (!count || count === pieces.length) continue;
+    let nearest = 0;
+    pieces.forEach((p, i) => { if (p.distance < pieces[nearest].distance) nearest = i; });
+    let best = 0, bestSum = pieces.slice(0, count).reduce((sum, p) => sum + p.distance, 0);
+    for (let start = 1; start <= pieces.length - count; start++) {
+      const sum = pieces.slice(start, start + count).reduce((total, p) => total + p.distance, 0);
+      const containsNearest = start <= nearest && nearest < start + count;
+      const bestContainsNearest = best <= nearest && nearest < best + count;
+      if (sum < bestSum || sum === bestSum && containsNearest && !bestContainsNearest) {
+        best = start; bestSum = sum;
+      }
+    }
+    replacements.set(owner, pieces.slice(best, best + count).map(p => p.row.device));
+  }
+  const byId = new Map(rows.map(row => [row.device, row]));
+  return ids.map(id => replacements.get(byId.get(id).owner)?.shift() ?? id);
+}
+
 export function createRealLights(view, { tier = view.tier || 'low', fixtures = true } = {}) {
   // A fixture-free house keeps the original point-only profile, including its shadows.
   const quotas = fixtures ? (TIERS[tier] || TIERS.low).realLights
@@ -67,18 +96,20 @@ export function createRealLights(view, { tier = view.tier || 'low', fixtures = t
         if (baked.has(e && !e.legacy ? e.entity_id : row.device)) continue;
         const type = !e || e.legacy ? 'point' : e.shape === 'line' ? 'area' : e.shape;
         const pieces = e?.shape === 'line' ? linePieces(e) : [null];
+        const lineWidth = e?.shape === 'line' ? pieces.reduce((sum, piece) => sum + piece.width, 0) : 0;
         pieces.forEach((piece, i) => expanded[type].push({...row, piece,
           device: `${row.device}:${i}`, owner: row.device,
           rgb: piece && (row.palette || e.palette) ? paletteColour(row.palette || e.palette, piece.t) : row.rgb,
           at: piece ? [piece.position.x / FT, -piece.position.z / FT, piece.position.y / FT] : row.at,
-          output: !e || e.legacy ? row.intensity * CANDELA * 4 * Math.PI : e.output_lm_share / pieces.length,
+          output: !e || e.legacy ? row.intensity * CANDELA * 4 * Math.PI : e.output_lm_share * (piece ? piece.width / lineWidth : 1),
           intensity: !e || e.legacy ? row.intensity : e.shape === 'point' || e.shape === 'spot' ? e.cd : e.luminance}));
       }
       const nearest = pickReal([...expanded.point, ...expanded.spot], target, 1)[0];
       shadows(expanded.spot.some(row => row.device === nearest) ? 'spot' : 'point');
       const selected = new Set(); overflow = false;
       for (const [type, lights] of Object.entries(pools)) {
-        const rows = expanded[type], ids = pickReal(rows, target, quotas[type]), byId = new Map(rows.map(row => [row.device, row]));
+        const rows = expanded[type], byId = new Map(rows.map(row => [row.device, row]));
+        const ids = type === 'area' ? pickArea(rows, target, quotas[type]) : pickReal(rows, target, quotas[type]);
         overflow ||= fixtures && rows.some(row => row.emitter && !row.emitter.legacy && row.intensity > 0 && !ids.includes(row.device));
         lights.forEach((light, index) => {
           const row = byId.get(ids[index]);
