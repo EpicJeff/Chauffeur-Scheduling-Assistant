@@ -1,6 +1,10 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1096 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1097 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1097 (2026-12-10, offline tests only, NOT device-verified): Tall Argyle cards scroll without being dismissed.**
+
+Design `docs/design/argyle-four-fixes.md` piece 1. A downward swipe on the greeting card, an answer card or the card sheet dismisses it only when the nearest vertical scroller under the finger (`.ah-view-greeting`, `.ah-view-answer`, `.ah-sheet-body`) was at the top when the touch started and is still at the top when it ends (`static/pwa_home.js` `swipeStart`, `downDismissAllowed`). Short cards with no scroller, sideways swipes, thresholds and the sheet's head/handle drag behave as before. Tests: `tests/test_pwa_home.py` (`down_swipe_respects_card_scroll_position`, `down_swipe_respects_sheet_scroll_position`).
 
 **v2.499.1096 (2026-12-10, offline tests only, NOT device-verified): Argyle's spoken replies play on the phone, including conversation-mode follow-ups with no tap.**
 
