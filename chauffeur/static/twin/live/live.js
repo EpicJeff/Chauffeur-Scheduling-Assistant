@@ -316,6 +316,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     if (view.levels?.snapshot().level === 'room') {
       fan = {ids: [...ids]}; revision++; draw(); view.render(); return;
     }
+    view.levels?.setTilt?.(0);
     const members = rows.filter(row => ids.includes(row.device_id));
     const target = new THREE.Vector3(); members.forEach(row => target.add(row.sprite.position)); target.divideScalar(members.length);
     const minGap = () => {
