@@ -163,8 +163,10 @@
         <span>Lighting</span>
         <div>{% for mode, label in [('day', 'Day'), ('night', 'Night'), ('now', 'Now'), ('live', 'Live weather')] %}
           <button type="button" data-editor-lighting="{{ mode }}" aria-pressed="{{ 'true' if mode == 'day' else 'false' }}">{{ label }}</button>
-        {% endfor %}</div>
-        <p id="editor-lighting-help">Day, Night and Now light the house; Live weather shows the current weather.</p>
+        {% endfor %}
+          <button type="button" data-editor-preview-all aria-pressed="false">Preview all fixtures</button>
+        </div>
+        <p id="editor-lighting-help">Day, Night and Now light the house, Live weather shows current weather, and Preview all fixtures shows their real-time light.</p>
       </div>
     </nav>
       </details>

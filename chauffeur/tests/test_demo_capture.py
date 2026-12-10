@@ -24,6 +24,37 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_editor_light_preview_opt_in_and_eight_stills(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        self.assertIn('twin-editor-light-preview', demo.OPT_IN_SHOTS)
+        self.assertNotIn('twin-editor-light-preview', demo.SHOTS)
+        self.assertEqual(len(demo.EDITOR_LIGHT_PREVIEW_STILLS), 8)
+        self.assertEqual(demo._still_names(['twin-editor-light-preview']), list(demo.EDITOR_LIGHT_PREVIEW_STILLS))
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-editor-light-preview'])
+            self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], ['twin-editor-light-preview']])
+
+    def test_editor_light_preview_seed_isolated_shapes(self):
+        code = r'''
+from tools.demo_capture import isolated_data
+from tools import demo_seed as seed
+try: seed.seed_editor_light_preview()
+except RuntimeError: pass
+else: raise AssertionError('preview seed accepted non-demo storage')
+with isolated_data():
+    seed.seed(); seed.seed_editor_light_preview()
+    from services import twin_store, twin_fixtures
+    plan = twin_store.current_model()
+    fixtures = plan['light_fixtures'][seed.DEMO_LAMP_ENTITY]
+    assert [f['shape'] for f in fixtures] == ['point', 'spot', 'line', 'area']
+    assert len(fixtures[2]['path']) == 3
+    assert all(twin_fixtures.validate(f) for f in fixtures)
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_tv_glow_opt_in_and_twenty_state_stills(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -2216,6 +2247,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.extend(demo.SHADE_MATCH_STILLS)
         inventory.extend(demo.LIGHT_ON_MODEL_STILLS)
         inventory.extend(['twin-tv-glow', *demo.TV_GLOW_STILLS])
+        inventory.extend(['twin-editor-light-preview', *demo.EDITOR_LIGHT_PREVIEW_STILLS])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')

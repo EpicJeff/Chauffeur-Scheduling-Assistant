@@ -21,6 +21,14 @@ function setup(){
   op:async o=>{sent.push(o);},getPlan:()=>plan,prepare(){},tools:{setTool(){},select(){},selection:()=>({}),haLink:{state:()=>({devices:[]})}}};
 }
 const THREE=await import('three');
+await test('preview toggle only for light fixtures, tracks switch and quota without saving',async()=>{
+ const {fixtureCard}=await modules(),s=setup();let enabled=false,notify=()=>{};
+ const preview={on:()=>enabled,set(id,on){assert.equal(id,fixture.id);enabled=on;notify();},overflow:()=>enabled?[fixture.id]:[],onChange(fn){notify=fn;return()=>{};}};
+ const card=fixtureCard({...s,library:undefined,entity_id:'light.a',preview}),toggle=byText(card,'Preview light');assert.ok(toggle);assert.equal(toggle.getAttribute('aria-pressed'),'false');
+ await click(toggle);assert.equal(toggle.getAttribute('aria-pressed'),'true');assert.ok(textOf(card).includes("Glow only: this tier's real lights are full."));assert.equal(s.sent.length,0);
+ s.plan.light_fixtures['light.a']=[{...fixture,shape:'model',model:'empty',model_frame:{anchors:[]}}];
+ const empty=fixtureCard({...s,library:undefined,entity_id:'light.a',preview});assert.equal(byText(empty,'Preview light'),undefined);
+});
 const gableFixtures=[];
 for(const ridge of ['x','y'])for(const gable of ['front','rear'])for(const resolved of [true,false])await test(`gable_window_${ridge}_${gable}_${resolved?'floor':'absolute'}_point_and_line_save`,async()=>{
  const {createFixtureEditor}=await modules(),s=setup();
