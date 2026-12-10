@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1090 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1091 (2026-12-09).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1091 (2026-12-09, offline tests only; not yet checked against the live app): Live card gaps. After the live check of 2.499.1090: "show my projects" answers bring the Projects card, drive answers always bring the drives (Plan) card, "what does today look like" reads the family calendar, and the drives card keeps drives that already happened behind an "N earlier" fold.**
+
+Design `docs/design/argyle-answers-with-cards.md`; piece 7, after the live check of 2.499.1090. Nothing a person could do before was removed.
+
+- **Projects card.** A successful `list_projects` read with at least one project attaches the `projects` app card with no params (the directory, even for one project). Empty, malformed or failed reads attach nothing; helpers and guests get no card, and the existing child, house and panel gates still apply.
+- **Drives always on the Plan card.** A `get_drive_digest` read is no longer a single-record read, so a day with exactly one drive attaches `plan_day` like any other drives read instead of that event's card. A single-event `get_calendar_events` read still attaches its event card.
+- **Day-schedule routing.** The `get_drive_digest` descriptions are for drive, driver, departure and prep-kit asks only. "What does today look like" and "what's on Friday" asks go to `get_calendar_events` for the whole family, and "my day" asks go to `get_days`. The `get_calendar_events` and weekly-digest descriptions and the parent/adult card prompt say the same. The voice and panel prompts are unchanged.
+- **Earlier drives fold.** On today's drives card, finished drives sit behind a collapsed "N earlier" toggle, the same markup as the day card's. The heading reads "Drives today · N left" while some drives are still to come. When none are left, the heading is plain "Drives today", the fold stays, and the body says "No more drives today." Cancelled or suppressed drives are neither shown nor counted.
+- **Tests:** `test_attached_card.py`, `test_pwa_cards_mount.py`, `test_argyle_check.py`, `test_phone_actions.py`.
 
 **v2.499.1090 (2026-12-09, offline tests only; not yet checked against the live app): Cold card loads. After the live check of 2.499.1088: family day and drives cards on a freshly opened Argyle home wait for the first schedule load and then draw, instead of falling back to "Open in the app"; "my day" answers keep own-calendar appointments the phone's My Day already shows.**
 
