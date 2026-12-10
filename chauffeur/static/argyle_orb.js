@@ -15,12 +15,12 @@ mat2 rot(float a){ float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
 
 // Page backdrop seen through / reflected by the glass (light or dark sky), plus two studio softboxes.
 vec3 backdrop(vec3 d){
-  vec3 topL = vec3(0.99, 0.95, 0.91), botL = vec3(0.91, 0.93, 0.97);
-  vec3 topD = vec3(0.17, 0.165, 0.19), botD = vec3(0.13, 0.165, 0.235);
+  vec3 topL = vec3(0.58, 0.5575, 0.55), botL = vec3(0.52, 0.5475, 0.6025);
+  vec3 topD = vec3(0.075, 0.07, 0.10), botD = vec3(0.05, 0.06, 0.10);
   float h = clamp(d.y*0.5 + 0.5, 0.0, 1.0);
   vec3 c = mix(mix(botL, topL, h), mix(botD, topD, h), uDark);
   // floor below the horizon reads brighter in light, deeper in dark: gives the split line seen in real glass balls
-  c *= mix(1.0, mix(1.06, 0.8, uDark), smoothstep(0.02, -0.08, d.y));
+  c *= mix(1.0, mix(0.93, 0.8, uDark), smoothstep(0.02, -0.08, d.y));
   return c;
 }
 float softbox(vec3 d, vec3 c, vec2 size){
@@ -33,7 +33,7 @@ float softbox(vec3 d, vec3 c, vec2 size){
 vec3 env(vec3 d){
   vec3 c = backdrop(d);
   float s = softbox(d, vec3(-0.55, 0.55, 0.65), vec2(0.42, 0.26)) + 0.8*softbox(d, vec3(0.7, 0.35, 0.6), vec2(0.18, 0.34));
-  return c + vec3(1.0)*s*mix(0.9, 1.1, uDark);
+  return c + vec3(1.0)*s*mix(1.0, 1.25, uDark);
 }
 
 void main(){
@@ -60,17 +60,19 @@ void main(){
     vec3 t2 = refract(t1, -normalize(x2), 1.5);
     if (dot(t2, t2) < 1e-4) t2 = reflect(t1, -normalize(x2));
     vec3 trans = env(t2);
-    // lavender glass: Beer absorption, green absorbed most
-    vec3 absorb = vec3(0.10, 0.24, 0.04);
+    // lavender glass: Beer absorption, green absorbed most; on dark, a deeper amethyst
+    vec3 absorb = mix(vec3(0.10, 0.24, 0.04), vec3(0.30, 0.85, 0.10), uDark);
     trans *= exp(-absorb * sLen);
-    // light scattered in the lavender body: keeps it luminous on dark backgrounds too
-    vec3 body = vec3(0.80, 0.70, 0.96);
-    float scat = mix(0.38, 0.55, uDark) * (0.55 + 0.45*sLen*0.5) * mix(1.0, 0.45, smoothstep(0.72, 1.0, d));
+    // light scattered in the lavender body: milky on light, a thin deep glow on dark
+    vec3 body = mix(vec3(0.80, 0.70, 0.96), vec3(0.52, 0.34, 0.92), uDark);
+    float scat = mix(0.465, 0.34, uDark) * (0.55 + 0.45*sLen*0.5) * mix(1.0, 0.45, smoothstep(0.72, 1.0, d));
     vec3 bodyLit = mix(body*vec3(0.86, 0.80, 0.97), body*1.08, smoothstep(0.5, -0.7, s2.y));
-    trans = mix(trans, bodyLit * mix(1.0, 0.8, uDark), scat);
+    trans = mix(trans, bodyLit * mix(0.9, 1.0, uDark), scat);
+    // dark: the softboxes refracted through the ball light its lower half
+    trans += body * smoothstep(0.2, -0.9, s2.y) * 0.2 * uDark;
     // focused light: a bright crescent inside the lower rim, as light gathers through a glass ball
     float cres = smoothstep(0.62, 0.9, d) * (1.0 - smoothstep(0.9, 0.985, d)) * smoothstep(-0.15, -0.75, s2.y);
-    trans += vec3(0.98, 0.92, 1.0) * cres * 0.32;
+    trans += mix(vec3(0.98, 0.92, 1.0), vec3(0.88, 0.66, 1.0), uDark) * cres * mix(0.32, 0.6, uDark);
     // liquid inside the glass: milky lavender wisps along the chord, swirling when thinking
     vec3 m = e + 0.5*sLen*t1;
     vec2 q = rot(t*0.15 + uSwirl*(1.2 - length(m.xy))*2.4) * (m.xy*1.6);
@@ -78,10 +80,11 @@ void main(){
     vec2 w = vec2(fbm(q + vec2(t*sp, m.z)), fbm(q + vec2(3.1, -t*sp)));
     float f = fbm(q*1.3 + 2.0*w);
     float milk = smoothstep(0.45, 0.85, f) * (0.10 + 0.35*uSwirl + 0.25*uGlow + 0.2*uLevel);
-    vec3 milkCol = mix(vec3(0.80, 0.70, 1.0), vec3(0.95, 0.88, 1.0), uGlow);
+    vec3 milkCol = mix(mix(vec3(0.80, 0.70, 1.0), vec3(0.95, 0.88, 1.0), uGlow),
+                       mix(vec3(0.66, 0.48, 1.0), vec3(0.85, 0.72, 1.0), uGlow), uDark);
     trans = mix(trans, milkCol, milk);
     // speaking: soft inner light from the core
-    trans += vec3(0.75, 0.6, 1.0) * uGlow * 0.22 * (0.6 + 0.4*uLevel) * pow(1.0 - d, 1.5);
+    trans += vec3(0.75, 0.6, 1.0) * uGlow * mix(0.22, 0.4, uDark) * (0.6 + 0.4*uLevel) * pow(1.0 - d, 1.5);
     // reflection with Schlick fresnel
     vec3 rf = reflect(I, n);
     float F = 0.04 + 0.96*pow(1.0 - max(dot(n, vec3(0,0,1)), 0.0), 5.0);
@@ -89,16 +92,16 @@ void main(){
     col = mix(trans, refl, F);
     // window reflections stay crisp across the face, as on polished crystal
     float sb = softbox(rf, vec3(-0.5, 0.6, 0.62), vec2(0.62, 0.30)) + 0.8*softbox(rf, vec3(0.75, 0.3, 0.6), vec2(0.14, 0.5));
-    col += vec3(1.0) * sb * (0.16 + 0.6*F);
+    col += vec3(1.0) * sb * (mix(0.16, 0.55, uDark) + mix(0.6, 0.9, uDark)*F);
     // crisp rim of thick glass
-    col += vec3(1.0, 0.97, 1.0) * smoothstep(0.955, 0.99, d) * (1.0 - smoothstep(0.99, 1.0, d)) * 0.35;
+    col += vec3(1.0, 0.97, 1.0) * smoothstep(0.955, 0.99, d) * (1.0 - smoothstep(0.99, 1.0, d)) * mix(0.35, 0.6, uDark);
     alpha = 1.0 - smoothstep(0.988, 1.0, d);
   }
-  // halo + outgoing rings while listening; faint lavender bloom otherwise
+  // halo + outgoing rings while listening; faint lavender bloom on light, a wider violet glow on dark
   float out_ = max(r - R, 0.0);
-  float halo = exp(-out_*12.0) * (0.10 + 0.35*uLevel + 0.15*uSwirl + 0.25*uGlow);
+  float halo = exp(-out_*mix(12.0, 6.0, uDark)) * (mix(0.10, 0.16, uDark) + 0.35*uLevel + 0.15*uSwirl + 0.25*uGlow);
   float rings = max(sin((r - R)*26.0 - t*5.0), 0.0) * exp(-out_*5.5) * uRipple * 0.35;
-  vec3 haloCol = vec3(0.70, 0.58, 1.0);
+  vec3 haloCol = mix(vec3(0.70, 0.58, 1.0), vec3(0.50, 0.30, 1.0), uDark);
   float ha = (halo + rings) * (1.0 - alpha) * step(R, r) * smoothstep(0.98, 0.78, r);
   col = col*alpha + haloCol*ha;
   gl_FragColor = vec4(col, alpha + ha);
@@ -117,6 +120,7 @@ void main(){
     const FRAME_BUDGET_MS = 4;
     const FRAME_BUDGET_SAMPLES = 30;
     const MAX_CANVAS_PX = 512;
+    const DARK_EASE_S = 0.3; // a theme flip crossfades the glass over ~300 ms
 
     const entries = new Map();
     const ioObserved = new Set();
@@ -140,6 +144,9 @@ void main(){
     let dprMql = null;
     let budgetSamples = [];
     let budgetChecked = false;
+    let darkTarget = null; // 0 light, 1 dark; null until the first orb binds the watchers
+    let themeObserver = null;
+    let schemeMql = null;
     const stats = {
         contexts: 0,
         programs: 0,
@@ -354,7 +361,76 @@ void main(){
             && (document.hidden === true || document.visibilityState === 'hidden');
     }
 
+    function prefersDark() {
+        if (schemeMql === null) {
+            schemeMql = false;
+            if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+                try {
+                    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+                    if (mql) {
+                        schemeMql = mql;
+                        if (typeof mql.addEventListener === 'function') {
+                            mql.addEventListener('change', onThemeChange);
+                        } else if (typeof mql.addListener === 'function') {
+                            mql.addListener(onThemeChange);
+                        }
+                    }
+                } catch (_) { schemeMql = false; }
+            }
+        }
+        return !!(schemeMql && schemeMql.matches);
+    }
+
+    // 1 on a dark page, 0 on a light one. The wall keeps class="dark" on <html>
+    // in every theme and states the real one in data-panel-theme, so that wins
+    // where present; then Tailwind's `dark` class, then the PWA's data-theme;
+    // a page with none of them follows the OS. argyle_orb.css matches this.
+    function readPageDark() {
+        const root = typeof document !== 'undefined' ? document.documentElement : null;
+        const attr = name => (root && typeof root.getAttribute === 'function'
+            ? root.getAttribute(name) : null);
+        const panel = attr('data-panel-theme');
+        if (typeof panel === 'string') {
+            if (panel === 'auto') return prefersDark() ? 1 : 0;
+            return panel === 'dark' ? 1 : 0;
+        }
+        if (root && root.classList && typeof root.classList.contains === 'function'
+            && root.classList.contains('dark')) return 1;
+        const theme = attr('data-theme');
+        if (theme === 'dark') return 1;
+        if (theme === 'light') return 0;
+        return prefersDark() ? 1 : 0;
+    }
+
+    function onThemeChange() {
+        const next = readPageDark();
+        if (next === darkTarget) return;
+        darkTarget = next;
+        if (fallbackReason || !entries.size) return;
+        // Held small orbs redraw until the crossfade settles, then hold again.
+        for (const entry of entries.values()) {
+            if (entry.drawnIdleSmall || rafId === null) entry.lastTick = 0;
+            entry.drawnIdleSmall = false;
+        }
+        schedule();
+    }
+
+    function bindThemeWatch() {
+        if (darkTarget !== null) return;
+        darkTarget = readPageDark();
+        const root = typeof document !== 'undefined' ? document.documentElement : null;
+        if (!root || typeof MutationObserver !== 'function') return;
+        try {
+            themeObserver = new MutationObserver(onThemeChange);
+            themeObserver.observe(root, {
+                attributes: true,
+                attributeFilter: ['class', 'data-theme', 'data-panel-theme'],
+            });
+        } catch (_) { themeObserver = null; }
+    }
+
     function bindGlobalListeners() {
+        bindThemeWatch();
         if (listenersBound) return;
         listenersBound = true;
         if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
@@ -532,7 +608,8 @@ void main(){
 
     function isEasing(entry) {
         return entry.swirl > 0.004 || entry.ripple > 0.004
-            || entry.glow > 0.004 || entry.level > 0.004;
+            || entry.glow > 0.004 || entry.level > 0.004
+            || (darkTarget !== null && entry.dark !== darkTarget);
     }
 
     function stopLoop() {
@@ -743,7 +820,7 @@ void main(){
         gl.uniform1f(uniforms.swirl, entry.swirl);
         gl.uniform1f(uniforms.ripple, entry.ripple);
         gl.uniform1f(uniforms.glow, entry.glow);
-        gl.uniform1f(uniforms.dark, 0.5);
+        gl.uniform1f(uniforms.dark, entry.dark);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         stats.drawsTotal++;
 
@@ -770,6 +847,12 @@ void main(){
         }
         entry.level += (lvl - entry.level) * (1 - Math.exp(-dt * 12));
         entry.time += dt * (1 + 1.6 * entry.swirl);
+        if (darkTarget !== null && entry.dark !== darkTarget) {
+            const step = dt / DARK_EASE_S;
+            entry.dark = entry.dark < darkTarget
+                ? Math.min(darkTarget, entry.dark + step)
+                : Math.max(darkTarget, entry.dark - step);
+        }
         if (entry.state === 'idle' && !isEasing(entry)) {
             entry.swirl = 0;
             entry.ripple = 0;
@@ -968,6 +1051,7 @@ void main(){
             swirl: 0,
             ripple: 0,
             glow: 0,
+            dark: darkTarget || 0,
             lastTick: 0,
             lastDraw: 0,
             lastOrbCss: 0,
@@ -1062,6 +1146,7 @@ void main(){
         return {
             fallbackReason,
             reducedMotion: isReducedMotion(),
+            darkTarget,
             contexts: gl ? 1 : 0,
             contextsCreated: stats.contexts,
             programs: program ? 1 : 0,

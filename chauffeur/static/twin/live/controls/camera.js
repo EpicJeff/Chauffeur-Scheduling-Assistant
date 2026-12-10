@@ -1,21 +1,5 @@
-import { base } from '../../twin_library.js';
+import { openFeed } from '../camera_feed.js';
 import { element } from './shared.js';
-
-const PHONE = 'Open this camera on your phone to see it.';
-const UNAVAILABLE = 'Camera unavailable';
-// A frame every 2 s after the last one answered; one that has not answered in this
-// long has failed (review M2).
-const EVERY_MS = 2000, FRAME_MS = 8000;
-
-// The identity chfAuthUrl would put on an img's URL, carried in headers instead, so no
-// token reaches the server's access log (review L5): the person when signed in on this
-// page, otherwise the panel (nav's fetch wrapper adds its device token; an empty header
-// keeps it off a person's request, as chfAuthUrl sends one or the other).
-function identity() {
-  let person = '';
-  try { person = window.chfPersonToken?.() || ''; } catch { person = ''; }
-  return person ? {'X-Member-Token': person, 'X-Device-Token': ''} : {};
-}
 
 // Accessory controls are composed by device.js on both surfaces.
 export function cameraControls({row, compact = false}) {
@@ -26,48 +10,44 @@ export function cameraControls({row, compact = false}) {
   if (!row.offered) {
     message.textContent = 'This camera is not available here.'; return root;
   }
-  const img = element('img'); img.setAttribute('data-ring-part', 'still'); img.alt = row.name;
-  img.className = 'twin-camera-still'; root.append(img);
-  let stopped = false, timer = null, shown = null, request = null;
-  const url = base() + 'api/house/camera/' + encodeURIComponent(row.entity_id);
-  const say = text => { message.textContent = text; root.toggleAttribute('data-missing', !!text); };
-  const show = frame => {
-    const previous = shown;
-    shown = URL.createObjectURL(frame); img.src = shown;
-    if (previous) URL.revokeObjectURL?.(previous);
-  };
-  // One frame at a time: the next is asked for 2 s after this one answered (or failed),
-  // never while it is pending, so a slow camera never stacks requests on the server.
-  // The answer says what happened: a refusal by the household's grid (C6: identify
-  // first, which a frame cannot do) says why and stops asking; anything else is a
-  // camera unavailable for now, and the refresh keeps trying.
-  async function refresh() {
-    timer = null;
-    if (stopped) return;
-    const controller = new AbortController();
-    const limit = setTimeout(() => controller.abort(), FRAME_MS);
-    request = controller;
-    let refused = null;
-    try {
-      const response = await fetch(url + '?t=' + Date.now(), {cache: 'no-store', credentials: 'same-origin',
-        headers: identity(), signal: controller.signal});
-      if (response.ok) {
-        const frame = await response.blob();
-        if (!stopped) { show(frame); say(''); }
-      } else if (response.status === 403) {
-        const detail = (await response.json().catch(() => ({}))).detail;
-        refused = typeof detail === 'string' && detail ? detail : PHONE;
-      } else if (!stopped) say(UNAVAILABLE);
-    } catch { if (!stopped) say(UNAVAILABLE); }
-    finally { clearTimeout(limit); if (request === controller) request = null; }
-    if (stopped) return;
-    if (refused) { say(refused); return; }
-    timer = setTimeout(refresh, EVERY_MS);
+  const host = element('div'); host.className = 'twin-camera-media'; root.append(host);
+  const badge = element('span'); badge.className = 'twin-camera-badge'; badge.hidden = true;
+  badge.setAttribute('data-ring-part', 'badge'); root.append(badge);
+  const expand = element('button', 'Expand'); expand.type = 'button'; expand.className = 'twin-camera-expand';
+  expand.setAttribute('data-ring-part', 'expand'); root.append(expand);
+  let dialog = null, fullMessage = null, previousFocus = null;
+  const feed = openFeed({entityId:row.entity_id, name:row.name || 'Camera', host, still:row.still, onState:(state, copy) => {
+    badge.textContent = state === 'webrtc' || state === 'mjpeg' ? 'LIVE' : state === 'still' ? 'STILL' : '';
+    badge.hidden = !badge.textContent;
+    badge.style.display = badge.hidden ? 'none' : '';
+    message.textContent = copy || '';
+    if (fullMessage) fullMessage.textContent = copy || '';
+    root.toggleAttribute('data-missing', state === 'refused' || state === 'unavailable');
+  }});
+  function close() {
+    if (!dialog) return;
+    feed.moveTo(host); dialog.remove(); dialog = null; fullMessage = null;
+    document.removeEventListener('keydown', keydown, true);
+    previousFocus?.focus?.(); previousFocus = null;
   }
-  void refresh();
-  root.stop = () => {
-    stopped = true; clearTimeout(timer); timer = null; request?.abort(); request = null;
-    if (shown) { URL.revokeObjectURL?.(shown); shown = null; }
-  };
+  function keydown(event) {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); close(); }
+    // Keep keyboard focus within the expanded camera while it is open.
+    if (event.key === 'Tab') { event.preventDefault(); dialog?.querySelector('button')?.focus?.(); }
+  }
+  expand.addEventListener('click', () => {
+    if (dialog) return;
+    previousFocus = document.activeElement;
+    dialog = element('div'); dialog.className = 'twin-camera-full';
+    dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true'); dialog.setAttribute('aria-label', row.name || 'Camera');
+    const content = element('div'); content.className = 'twin-camera-full-media';
+    const exit = element('button', 'Close'); exit.type = 'button'; exit.className = 'twin-camera-close';
+    exit.addEventListener('click', close);
+    fullMessage = element('p', message.textContent); fullMessage.setAttribute('role', 'status');
+    dialog.append(content, fullMessage, exit); document.body.append(dialog); feed.moveTo(content);
+    dialog.addEventListener('click', event => { if (event.target === dialog) close(); });
+    document.addEventListener('keydown', keydown, true); exit.focus?.();
+  });
+  root.stop = () => { close(); feed.stop(); };
   return root;
 }

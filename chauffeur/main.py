@@ -8195,6 +8195,63 @@ def house_camera(entity_id: str, request: Request):
     return Response(content=content, media_type=content_type, headers={'Cache-Control': 'no-store'})
 
 
+def _camera_webrtc_work(entity_id, request, operation):
+    from services import ha_api, camera_webrtc
+    if not re.fullmatch(r'camera\.[a-z0-9_]+', entity_id):
+        raise HTTPException(status_code=400, detail='Not a camera.')
+    if ha_api.mode() == 'unconfigured':
+        raise HTTPException(status_code=404, detail='No camera is available.')
+    _camera_gate(request)
+    try:
+        return operation(camera_webrtc, entity_id)
+    except camera_webrtc.TooMany:
+        raise HTTPException(status_code=429, detail='Too many live cameras open')
+    except camera_webrtc.NoAnswer:
+        raise HTTPException(status_code=504, detail='Camera did not answer.')
+    except camera_webrtc.CameraError:
+        raise HTTPException(status_code=502, detail='Camera unavailable.')
+    except camera_webrtc.UnknownSession:
+        raise HTTPException(status_code=404, detail='Camera session not found.')
+
+
+@app.get('/api/house/camera/{entity_id}/webrtc/config')
+def house_camera_webrtc_config(entity_id: str, request: Request):
+    return _camera_webrtc_work(entity_id, request, lambda relay, eid: relay.client_config(eid))
+
+
+@app.post('/api/house/camera/{entity_id}/webrtc')
+async def house_camera_webrtc_open(entity_id: str, request: Request):
+    from starlette.concurrency import run_in_threadpool
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail='A camera offer object is required.')
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='A camera offer object is required.')
+    def open_offer(relay, eid):
+        offer = body.get('offer')
+        if not isinstance(offer, str) or not offer.strip() or len(offer.encode('utf-8')) > 65536:
+            raise HTTPException(status_code=400, detail='A camera offer of at most 64 KB is required.')
+        return relay.open_session(eid, offer)
+    return await run_in_threadpool(_camera_webrtc_work, entity_id, request, open_offer)
+
+
+@app.post('/api/house/camera/{entity_id}/webrtc/{session}/keep')
+def house_camera_webrtc_keep(entity_id: str, session: str, request: Request):
+    def heartbeat(relay, eid):
+        relay.keep(eid, session)
+        return {'ok': True}
+    return _camera_webrtc_work(entity_id, request, heartbeat)
+
+
+@app.delete('/api/house/camera/{entity_id}/webrtc/{session}')
+def house_camera_webrtc_close(entity_id: str, session: str, request: Request):
+    def close(relay, eid):
+        relay.close(eid, session)
+        return {'ok': True}
+    return _camera_webrtc_work(entity_id, request, close)
+
+
 class HouseHaIdentifyRequest(BaseModel):
     device_id: str
 

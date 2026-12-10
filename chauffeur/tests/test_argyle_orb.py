@@ -273,8 +273,17 @@ function makeHarness(opts) {
   global.removeEventListener = (ev, fn) => {
     stats.listeners['win:' + ev] = (stats.listeners['win:' + ev] || []).filter(f => f !== fn);
   };
+  const schemeMql = {
+    media: '(prefers-color-scheme: dark)',
+    matches: !!opts.prefersDark,
+    _listeners: [],
+    addEventListener(ev, fn) { if (ev === 'change') this._listeners.push(fn); },
+    removeEventListener(ev, fn) { if (ev === 'change') this._listeners = this._listeners.filter(f => f !== fn); },
+  };
+  const mutationObservers = [];
   global.matchMedia = query => {
     if (String(query).includes('prefers-reduced-motion')) return reducedMql;
+    if (String(query).includes('prefers-color-scheme: dark')) return schemeMql;
     const m = {
       media: String(query),
       matches: true,
@@ -315,9 +324,18 @@ function makeHarness(opts) {
   } else {
     delete global.ResizeObserver;
   }
+  global.MutationObserver = class {
+    constructor(cb) { this.cb = cb; this.targets = []; mutationObservers.push(this); }
+    observe(target, init) { this.targets.push({ target, init }); }
+    disconnect() { this.targets = []; }
+  };
+  const htmlEl = makeEl('html');
+  htmlEl.className = opts.htmlClass || '';
+  for (const [k, v] of Object.entries(opts.htmlAttrs || {})) htmlEl.setAttribute(k, v);
   global.document = {
     hidden: false,
     visibilityState: 'visible',
+    documentElement: htmlEl,
     createElement: makeEl,
     addEventListener(ev, fn) { (stats.listeners['doc:' + ev] = stats.listeners['doc:' + ev] || []).push(fn); },
     querySelectorAll(sel) {
@@ -378,6 +396,36 @@ function makeHarness(opts) {
     }
   }
 
+  // Changes <html> the way a page does, and tells the observers watching it.
+  function setHtml(cls, attrs) {
+    const records = [];
+    if (cls !== undefined && cls !== null) {
+      htmlEl.className = cls;
+      records.push({ type: 'attributes', target: htmlEl, attributeName: 'class' });
+    }
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === null) htmlEl.removeAttribute(k); else htmlEl.setAttribute(k, v);
+      records.push({ type: 'attributes', target: htmlEl, attributeName: k });
+    }
+    for (const mo of mutationObservers) {
+      const mine = records.filter(r => mo.targets.some(t => t.target === htmlEl
+        && (!t.init.attributeFilter || t.init.attributeFilter.includes(r.attributeName))));
+      if (mine.length) mo.cb(mine, mo);
+    }
+  }
+
+  function setPrefersDark(on) {
+    schemeMql.matches = !!on;
+    for (const fn of schemeMql._listeners.slice()) fn({ matches: schemeMql.matches });
+  }
+
+  function themeWatchers() {
+    return {
+      observers: mutationObservers.reduce((s, mo) => s + mo.targets.filter(t => t.target === htmlEl).length, 0),
+      schemeListeners: schemeMql._listeners.length,
+    };
+  }
+
   function fireVisibility(hidden) {
     global.document.hidden = !!hidden;
     global.document.visibilityState = hidden ? 'hidden' : 'visible';
@@ -417,7 +465,7 @@ function makeHarness(opts) {
   return {
     stats, makeEl, stepFrames, resizeEl, setDpr, setReducedMotion,
     fireIntersection, fireVisibility, dispatchContextLost, flushAsync, observedCount,
-    webglCanvases,
+    webglCanvases, setHtml, setPrefersDark, themeWatchers,
     setNow: v => { nowMs = v; }, getNow: () => nowMs,
   };
 }
@@ -1408,6 +1456,180 @@ def scenario_reduced_motion_recovery_restores_mounted_orbs():
     check(va['stats']['attachedOrbs'] == 0 and va['stats']['contexts'] == 0
           and va['obs']['io'] == 0 and va['obs']['ro'] == 0,
           f'attach seeing reduced motion with a stopped loop kept live state: {va}')
+
+
+def scenario_the_glass_follows_the_page_theme():
+    """The renderer reads the page theme from <html> (one observer plus the OS
+    scheme), eases its own dark value to the target over ~300 ms, and writes
+    that value to uDark; a held small orb wakes to redraw and then holds."""
+    js = read('static/argyle_orb.js')
+    check('uniforms.dark, 0.5' not in js, 'the dark uniform is still hard-wired to 0.5')
+    head = "const h = makeHarness({ defaultSize: 44, htmlClass: '' });\n"
+    tail = """
+const orb = window.ArgyleOrb.create({ id: 'tab-argyle', label: 'Ask Argyle' });
+h.stepFrames(3, 17);
+const snap = () => ({
+  target: window.ArgyleOrb._stats().darkTarget,
+  u: h.stats.lastUniforms.uDark,
+  draws: h.stats.drawArraysCalls,
+  queued: h.stats.rafQueue.length,
+});
+const out = { watchers: h.themeWatchers(), light: snap() };
+h.setHtml('dark');
+out.flipped = snap();
+h.stepFrames(9, 17);
+out.mid = snap();
+h.stepFrames(25, 17);
+out.dark = snap();
+h.stepFrames(5, 17);
+out.held = snap();
+h.setHtml('');
+h.stepFrames(30, 17);
+out.backLight = snap();
+// No class and no data-theme: the OS decides.
+h.setPrefersDark(true);
+h.stepFrames(30, 17);
+out.osDark = snap();
+h.setPrefersDark(false);
+h.stepFrames(30, 17);
+out.osLight = snap();
+// The PWA pins light with data-theme while the OS is dark.
+h.setHtml('', { 'data-theme': 'light' });
+h.setPrefersDark(true);
+h.stepFrames(30, 17);
+out.pinnedLight = snap();
+h.setHtml(null, { 'data-theme': null });
+h.setPrefersDark(false);
+// The wall keeps class="dark" in every theme; data-panel-theme is the truth.
+h.setHtml('dark', { 'data-panel-theme': 'light' });
+h.stepFrames(30, 17);
+out.panelLight = snap();
+h.setHtml(null, { 'data-panel-theme': 'dark' });
+h.stepFrames(30, 17);
+out.panelDark = snap();
+h.setHtml(null, { 'data-panel-theme': 'auto' });
+h.stepFrames(30, 17);
+out.panelAutoLight = snap();
+h.setPrefersDark(true);
+h.stepFrames(30, 17);
+out.panelAutoDark = snap();
+// A second orb mounted on a dark page starts dark, without a fade.
+const big = window.ArgyleOrb.create({ id: 'hero', label: 'Ask Argyle' });
+big._cssSize = 76;
+h.stepFrames(1, 17);
+out.mountedDark = h.stats.lastUniforms.uDark;
+out.watchersAfter = h.themeWatchers();
+console.log(JSON.stringify(out));
+"""
+    got = run_node_script(NODE_DOM_HARNESS + '\n' + head + js + '\n' + tail)
+    if got is None:
+        print('  skip  node is not installed')
+        return
+    check(got['watchers']['observers'] == 1, f'expected one observer on <html>: {got["watchers"]}')
+    light = got['light']
+    check(light['target'] == 0 and light['u'] == 0 and light['queued'] == 0,
+          f'a light page did not draw light and hold: {light}')
+    check(got['flipped']['target'] == 1 and got['flipped']['queued'] > 0,
+          f'html.dark did not set the target to 1 and wake the held orb: {got["flipped"]}')
+    mid = got['mid']['u']
+    check(0 < mid < 1, f'the dark uniform did not ease (expected strictly between 0 and 1): {got["mid"]}')
+    check(got['dark']['u'] == 1 and got['dark']['target'] == 1,
+          f'the dark uniform did not settle at 1 within ~300 ms: {got["dark"]}')
+    check(got['held']['queued'] == 0 and got['held']['draws'] == got['dark']['draws'],
+          f'the small orb kept drawing after the crossfade settled: {got["held"]} vs {got["dark"]}')
+    check(got['backLight']['target'] == 0 and got['backLight']['u'] == 0,
+          f'removing html.dark did not ease back to 0: {got["backLight"]}')
+    check(got['osDark']['target'] == 1 and got['osDark']['u'] == 1,
+          f'prefers-color-scheme: dark did not drive a page with no class: {got["osDark"]}')
+    check(got['osLight']['target'] == 0 and got['osLight']['u'] == 0,
+          f'prefers-color-scheme: light did not drive a page with no class: {got["osLight"]}')
+    check(got['pinnedLight']['target'] == 0, f'data-theme="light" lost to the OS: {got["pinnedLight"]}')
+    check(got['panelLight']['target'] == 0 and got['panelLight']['u'] == 0,
+          f'the wall in light (class dark, data-panel-theme light) drew dark: {got["panelLight"]}')
+    check(got['panelDark']['target'] == 1 and got['panelDark']['u'] == 1,
+          f'the wall in dark did not draw dark: {got["panelDark"]}')
+    check(got['panelAutoLight']['target'] == 0 and got['panelAutoDark']['target'] == 1
+          and got['panelAutoDark']['u'] == 1,
+          f'the wall on auto did not follow the OS: {got["panelAutoLight"]} / {got["panelAutoDark"]}')
+    check(got['mountedDark'] == 1, f'an orb mounted on a dark page faded in from light: {got["mountedDark"]}')
+    check(got['watchersAfter']['observers'] == 1 and got['watchersAfter']['schemeListeners'] == 1,
+          f'theme watchers were bound more than once: {got["watchersAfter"]}')
+
+
+DARK_PAGE = ('html[data-panel-theme="dark"]', 'html.dark:not([data-panel-theme])',
+             'html[data-theme="dark"]:not([data-panel-theme])')
+
+
+def dark_blocks(css):
+    """Declarations of every rule that only applies on a dark page: selectors
+    naming a dark theme, plus everything inside @media (prefers-color-scheme: dark)."""
+    import re
+    blocks = []
+    media_key = '@media (prefers-color-scheme: dark)'
+    rest = css
+    while media_key in rest:
+        start = rest.index(media_key)
+        i = rest.index('{', start) + 1
+        depth = 1
+        j = i
+        while depth:
+            if rest[j] == '{':
+                depth += 1
+            elif rest[j] == '}':
+                depth -= 1
+            j += 1
+        inner = rest[i:j - 1]
+        blocks += [(sel.strip(), body) for sel, body in re.findall(r'([^{}]+)\{([^{}]*)\}', inner)]
+        rest = rest[:start] + rest[j:]
+    for sel, body in re.findall(r'([^{}]+)\{([^{}]*)\}', rest):
+        if any(d in sel for d in DARK_PAGE):
+            blocks.append((sel.strip(), body))
+    return blocks
+
+
+def scenario_dark_pages_get_a_dark_still_and_no_ring():
+    """Dark pages swap the still for argyle_orb_still_dark.png, drop the pale
+    ring shadow for a soft violet glow and lift the glyph; light rules are untouched."""
+    import re
+    path = os.path.join(ROOT, 'static', 'argyle_orb_still_dark.png')
+    check(os.path.exists(path), 'static/argyle_orb_still_dark.png is missing')
+    size = os.path.getsize(path)
+    check(0 < size < 40 * 1024, f'static/argyle_orb_still_dark.png size {size} must be >0 and <40KB')
+    with open(path, 'rb') as fh:
+        head = fh.read(24)
+    check(head[:8] == b'\x89PNG\r\n\x1a\n', 'argyle_orb_still_dark.png is not a PNG')
+    light_path = os.path.join(ROOT, 'static', 'argyle_orb_still.png')
+    with open(light_path, 'rb') as fh:
+        light_head = fh.read(24)
+    check(head[16:24] == light_head[16:24], 'the dark still is not the light still\'s pixel size')
+
+    for rel, still_sel, ring_sel in (
+            ('static/argyle_orb.css', '.argyle-orb', '.argyle-orb'),
+            ('static/pwa_shell.css', '.ah-more-orb-tile', '.ah-more-orb-tile')):
+        css = read(rel)
+        blocks = dark_blocks(css)
+        check(blocks, f'{rel} has no dark-page rules')
+        stills = [sel for sel, body in blocks if 'argyle_orb_still_dark.png' in body and still_sel in sel]
+        check(stills, f'{rel}: no dark rule for {still_sel} uses argyle_orb_still_dark.png')
+        check(all(':not(.argyle-orb-live)' in sel for sel in stills),
+              f'{rel}: the dark still would paint behind the live canvas: {stills}')
+        media_stills = [sel for sel in stills if 'data-panel-theme="auto"' in sel]
+        check(media_stills, f'{rel}: the OS-dark (auto) case has no dark still')
+        for sel, body in blocks:
+            check(not re.search(r'0\s+0\s+0\s+\d+px', body), f'{rel}: a dark rule keeps a ring shadow: {sel}')
+        glows = [body for sel, body in blocks if ring_sel in sel and 'box-shadow' in body]
+        check(glows, f'{rel}: no dark glow replaces the ring on {ring_sel}')
+        glyph = [body for sel, body in blocks if ring_sel in sel and sel.rstrip().endswith('svg')
+                 and 'opacity: 0.85' in body]
+        check(glyph, f'{rel}: the dark glyph is not lifted to 0.85 opacity')
+    # The listening stage orb's 8px ring goes too.
+    listen = [sel for sel, body in dark_blocks(read('static/pwa_shell.css'))
+              if '.ah-orb-listening' in sel and 'box-shadow' in body]
+    check(listen, 'the listening orb keeps its pale ring on dark pages')
+    # Light rules are unchanged.
+    css = read('static/argyle_orb.css')
+    check('0 0 0 4px rgb(172 146 242 / .12)' in rule(css, '.argyle-orb'), 'the light orb ring changed')
+    check("url('argyle_orb_still.png')" in rule(css, '.argyle-orb'), 'the light still changed')
 
 
 def scenario_the_phone_bar_ends_with_the_orb():
