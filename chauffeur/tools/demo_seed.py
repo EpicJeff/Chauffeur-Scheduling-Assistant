@@ -418,6 +418,27 @@ def stairwell_demo_model():
     return assemble(plan)[0]
 
 
+def first_person_demo_model():
+    """Two invented ground-floor rooms joined by a passage for viewer navigation."""
+    from services.twin_model_bridge import assemble
+    plan = demo_plan()
+    building = plan['buildings'][0]
+    building['rooms'][0]['polygon'] = [[0, 0], [24, 0], [24, 22], [0, 22]]
+    building['rooms'].append(dict(id='fp-storage', name='Storage', level='L1',
+                                 polygon=[[24, 0], [36, 0], [36, 22], [24, 22]]))
+    building['walls'].append(dict(id='fp-divider', level='L1', **{'from': [24, 0], 'to': [24, 22]},
+                                  height=10, thickness=.5, state='settled'))
+    building['openings'].append(dict(id='fp-passage', wall='fp-divider', at=11, width=5,
+                                     sill=0, head=8, kind='passage', state='settled'))
+    return assemble(plan)[0]
+
+
+def seed_first_person():
+    _require_demo_storage('demo first person seed')
+    from services import twin_store
+    twin_store.update_model(lambda before: first_person_demo_model(), 'edit', note='demo first person rooms and passage')
+
+
 def seed_stairwell_ceiling():
     _require_demo_storage('demo stairwell ceiling seed')
     from services import twin_store

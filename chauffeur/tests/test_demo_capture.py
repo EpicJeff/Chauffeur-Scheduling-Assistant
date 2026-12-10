@@ -2268,6 +2268,26 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=ROOT.parent,
                               text=True, capture_output=True, timeout=35)
 
+    def test_first_person_demo_mounts_with_visible_passage_arrow(self):
+        sys.path.insert(0, str(ROOT))
+        from tools.demo_seed import first_person_demo_model
+        from services.twin_model_bridge import flatten
+        from twin_editor_dom import PRELUDE, run_node
+        driver = PRELUDE + r"""
+const {mountTwin}=await import(file('static/twin/twin_view.js'));
+const host=new Element();document.body.append(host);
+const v=await mountTwin(host,{plan:input.plan,kit:{materials:{}},tier:'low',bake:false});
+try {
+ v.levels.go({building:'synth-house',room:'rm1'},{immediate:true,face:[1,0]});v.render();
+ assert.equal(v.camera.fov,60);assert.equal(v.camera.near,.05);
+ const button=host.querySelector('[data-level-link="fp-storage"]');
+ assert.ok(button&&!button.hidden,'passage arrow is visible in the captured pose');
+ assert.equal(button.textContent,'Storage');
+} finally {v.dispose();}
+"""
+        code, output = run_node(driver, dict(root=ROOT.as_posix(), plan=flatten(first_person_demo_model())))
+        self.assertEqual(code, 0, output)
+
     def test_list(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -2282,6 +2302,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])
         inventory.append('library-anchor-rotation')
+        inventory.append('twin-first-person')
         inventory.extend(demo.LINE_CORNER_STILLS)
         inventory.extend(demo.SHADE_MATCH_STILLS)
         inventory.extend(demo.LIGHT_ON_MODEL_STILLS)
@@ -2324,7 +2345,7 @@ console.log('actual font/scene/shader readiness scripts settle, enforce 2% toler
             'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
             'board_tray_complete_child', 'board_search_over_month',
             'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
-            'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-gizmo',
+            'twin-first-person', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-gizmo',
         )
         for name in opt_in:
             self.assertNotIn(name, demo.SHOTS)

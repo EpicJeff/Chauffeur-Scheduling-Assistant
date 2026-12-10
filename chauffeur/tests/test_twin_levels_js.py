@@ -6,7 +6,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRELUDE + r"""
 const T = await import('three');
 const {mountTwin} = await import(file('static/twin/twin_view.js'));
-const {LEVEL_TUNING:C, orbitGroundPolar, roomNeighbour, deviceAtLevel} = await import(file('static/twin/levels.js'));
+const {LEVEL_TUNING:C, orbitGroundPolar, deviceAtLevel} = await import(file('static/twin/levels.js'));
+const {eyePoint,roomLinks,yardLinks}=await import(file('static/twin/room_links.js'));
+const {roomFloor}=await import(file('static/twin/twin_floors.js'));
+const {buildingGround}=await import(file('static/twin/twin_ground.js'));
 const {groundAt} = await import(file('static/twin/twin_ground.js'));
 let clock=1000;Object.defineProperty(performance,'now',{value:()=>clock});
 const settle=v=>{clock+=401;tick();v.render();clock+=401;tick();v.render();};
@@ -15,9 +18,9 @@ const outline=rect(0,0,30,20);
 function building(id,position=[0,0],two=true){
  const levels=[{id:'L1',name:'1st floor',elevation:0,ceiling:10,outline},...(two?[{id:'L2',name:'2nd floor',elevation:10,ceiling:10,outline}]:[])];
  return {id,name:id==='main'?'Main House':id,position,levels,
- walls:levels.flatMap(l=>outline.map((p,i)=>({id:l.id+'w'+i,level:l.id,from:p,to:outline[(i+1)%4],height:10,thickness:.5,exterior:true}))),
+ walls:[...levels.flatMap(l=>outline.map((p,i)=>({id:l.id+'w'+i,level:l.id,from:p,to:outline[(i+1)%4],height:10,thickness:.5,exterior:true}))),{id:'shared',level:'L1',from:[15,0],to:[15,20],height:10,thickness:.5}],
  rooms:[{id:'kitchen',name:'Kitchen',level:'L1',polygon:rect(15,0,15,20)},{id:'hall',name:'Hall',level:'L1',polygon:rect(0,0,15,20)},
- ...(two?[{id:'bed',name:'Bedroom',level:'L2',polygon:outline}]:[])],openings:[],lights:[],
+ ...(two?[{id:'bed',name:'Bedroom',level:'L2',polygon:outline}]:[])],openings:[{id:'door',wall:'shared',kind:'door',at:10,width:3,sill:0,head:7}],lights:[],
  roof:{sections:[{id:'roof',rect:[0,0,30,20],plate:two?20:10,pitch:8,kind:'gable',ridge:'x',overhang:0}]}};
 }
 async function mounted(list=[building('main'),building('annex',[50,0],false)],site={}){
@@ -73,7 +76,7 @@ await test('yard-room swipe leaves its orbit pose and room unchanged',async()=>{
  const site={yard_rooms:[{id:'yard',polygon:rect(0,30,20,20)},{id:'next',polygon:rect(20,30,20,20)}]};
  const v=await mounted(undefined,site);try{
   v.levels.go({room:'yard'},{immediate:true});assert.equal(v.controls.enableRotate,true);
-  const before=pose(v);assert.equal(v.levels.swipe(80,0),false);assert.deepEqual(pose(v),before);
+  assert.equal(v.levels.swipe,undefined);assert.equal(v.levels.snapshot().room,'yard');
  }finally{v.dispose();}
 });
 await test('a camera transition draws through the running loop, not a second render per step',async()=>{
@@ -120,30 +123,84 @@ await test('zoom commit, bounded zoom, spring-back and no room at pinch centre',
   const oldPick=v.pick,oldFloor=v.floorAt;v.pick=()=>null;v.floorAt=()=>[100,100];
   assert.equal(l.zoomEnd(.6,[700,450]),'spring');settle(v);assert.equal(l.snapshot().level,'floor');
   v.pick=()=>({kind:'room',building:'main',id:'kitchen'});assert.equal(l.zoomEnd(.6,[700,450]),'down');settle(v);
-  assert.equal(l.snapshot().room,'kitchen');assert.equal(l.zoomEnd(1.5),'up');settle(v);assert.equal(l.snapshot().level,'floor');
+  assert.equal(l.snapshot().room,'kitchen');v.camera.fov=100;assert.equal(l.zoomEnd(),'up');settle(v);assert.equal(l.snapshot().level,'floor');
   assert.equal(l.zoomEnd(1.5),'up');settle(v);assert.equal(l.snapshot().level,'building');
   v.pick=oldPick;v.floorAt=oldFloor;
  }finally{v.dispose();}
 });
-await test('room neighbours use cone, nearest centroid, shared wall tie and ignore no neighbour',()=>{
- const room=(id,p,level='L1')=>({id,polygon:p,level});
- const from=room('from',rect(0,0,10,10));
- const nearest=room('near',rect(10,0,10,10)),far=room('far',rect(30,0,10,10)),outside=room('outside',rect(1,20,10,10));
- assert.equal(roomNeighbour([from,far,nearest,outside],'from',[1,0]).id,'near');
- assert.equal(roomNeighbour([from,outside],'from',[1,0]),null);
- assert.equal(roomNeighbour([from,room('upstairs',rect(10,0,10,10),'L2')],'from',[1,0]),null);
- const little=room('little',rect(10,4,10,2)); // same centroid and distance, 2ft shared edge
- assert.equal(roomNeighbour([from,little,nearest],'from',[1,0]).id,'near');
- assert.equal(roomNeighbour([from,nearest],'from',[-1,0]),null);
- const boundary=room('diagonal',rect(10,10,10,10));assert.equal(roomNeighbour([from,boundary],'from',[1,0]).id,'diagonal');
-});
-await test('room swipe follows screen direction on rotated buildings, Floor ignores drag',async()=>{
- const b=building('main');b.rotation=90;const v=await mounted([b]);try{
-  v.levels.go({building:'main',room:'kitchen'},{immediate:true});
-  assert.equal(v.levels.swipe(0,80),true);settle(v);assert.equal(v.levels.snapshot().room,'hall');
-  assert.equal(v.levels.swipe(0,80),false);assert.equal(v.levels.swipe(2,2),false);
-  v.levels.up();settle(v);const before=pose(v);assert.equal(v.levels.swipe(80,0),false);assert.deepEqual(pose(v),before);
+await test('first person replaces swipe API and restores orbit projection on exit',async()=>{
+ const exports=await import(file('static/twin/levels.js'));assert.equal(exports.roomNeighbour,undefined);
+ const b=building('main');b.rotation=90;b.base=2;b.rooms[0].floor_offset_ft=-1.5;
+ const v=await mounted([b],{terraces:[{polygon:rect(-30,-10,60,60),height:4,blend:0}]});try{
+  const l=v.levels;assert.equal(l.swipe,undefined);l.go({building:b.id,room:'kitchen'},{immediate:true});
+  const eye=eyePoint(b.rooms[0].polygon),a=Math.PI/2,FT=.3048;
+  assert.ok(Math.abs(v.camera.position.x/FT-(Math.cos(a)*eye[0]-Math.sin(a)*eye[1]))<.01);
+  assert.ok(Math.abs(-v.camera.position.z/FT-(Math.sin(a)*eye[0]+Math.cos(a)*eye[1]))<.01);
+  assert.ok(Math.abs(v.camera.position.y/FT-(b.base+roomFloor(b.levels[0],b.rooms[0])+buildingGround(v.plan,b)+5.33))<.01);
+  assert.equal(v.camera.fov,60);assert.equal(v.camera.near,.05);assert.equal(v.controls.enableRotate,false);assert.equal(v.controls.enableZoom,false);
+  assert.equal(v.state.camera,'orbit');assert.equal(v.state.view,'ext');assert.equal(v.groups.roof.visible,true);
+  const saved=l.save();l.go({building:b.id,floor:'L1'},{immediate:true});
+  assert.equal(v.camera.fov,38);assert.equal(v.camera.near,.1);assert.ok(v.camera.position.clone().sub(v.controls.target).normalize().y>.9999);
+  l.restore(saved);assert.equal(v.camera.fov,60);assert.equal(l.snapshot().room,'kitchen');assert.equal(v.cameraTransition,false);
  }finally{v.dispose();}
+});
+await test('door buttons glide to the next room and clear at every parent level',async()=>{
+ const v=await mounted();try{
+  const l=v.levels;l.go({building:'main',room:'kitchen'},{immediate:true});
+  const button=document.querySelector('[data-level-link]');assert.ok(button);assert.equal(button.textContent,'Hall');assert.equal(button.getAttribute('aria-label'),'Go to Hall');
+  await click(button);clock+=1000;tick();v.render();assert.equal(l.snapshot().room,'hall');assert.equal(v.camera.fov,60);
+  const dir=v.camera.getWorldDirection(new T.Vector3());assert.ok(dir.x<-.7,'faces through door');
+  for(const next of [{building:'main',floor:'L1'},{building:'main'},{level:'house'}]){
+   l.go(next,{immediate:true});assert.equal(document.querySelectorAll('[data-level-link]').length,0);
+  }
+ }finally{v.dispose();}
+});
+await test('yard outside door enters first person, cancellation commits the destination',async()=>{
+ const b=building('main');b.openings.push({id:'outside',wall:'L1w0',kind:'door',at:22,width:3,sill:0,head:7});
+ const v=await mounted([b],{yard_rooms:[{id:'yard',name:'Yard',polygon:rect(0,-20,30,20)}]});try{
+  v.levels.go({room:'yard'},{immediate:true});const button=document.querySelector('[data-level-link]');assert.ok(button);assert.equal(button.textContent,'Kitchen');
+  await click(button);v.cancelCameraMotion();assert.equal(v.levels.snapshot().room,'kitchen');assert.equal(v.camera.fov,60);assert.equal(v.camera.near,.05);
+  const forward=v.camera.getWorldDirection(new T.Vector3());assert.ok(forward.z<-.7);
+ }finally{v.dispose();}
+});
+await test('entry uses a quaternion glide; cancellation lands inside and preserves the current look',async()=>{
+ const v=await mounted();try{
+  const l=v.levels,from=v.camera.position.clone(),q=v.camera.quaternion.clone();
+  l.go({building:'main',room:'kitchen'});clock+=300;tick();v.render();
+  assert.equal(v.cameraTransition,true);assert.ok(v.camera.position.distanceTo(from)>.1);assert.ok(v.camera.fov>38&&v.camera.fov<60);
+  const current=v.camera.quaternion.clone();v.cancelCameraMotion();
+  assert.equal(v.cameraTransition,false);assert.equal(v.camera.fov,60);
+  assert.ok(v.camera.quaternion.angleTo(current)<1e-7);assert.ok(Math.abs(v.camera.position.y/.3048-5.33)<.01);
+  const at=v.camera.position.clone();v.controls.update();l.draw();assert.ok(at.distanceTo(v.camera.position)<1e-8);
+  assert.ok(Math.abs(v.camera.position.distanceTo(v.controls.target)-1)<1e-8);
+ }finally{v.dispose();}
+});
+await test('stair arrows use level heights, keep FOV on a room glide, and reverse down',async()=>{
+ const b=building('main');b.base=3;b.stairs=[{id:'stair',level:'L1',to_level:'L2',from:[20,5],to:[20,15],width:3,rise_to:10,risers:16,style:'solid'}];
+ const v=await mounted([b]);try{
+  v.levels.go({building:b.id,room:'kitchen'},{immediate:true});v.camera.fov=70;
+  const button=document.querySelector('[aria-label="Up to Bedroom"]');assert.ok(button);
+  await click(button);clock+=1000;tick();v.render();assert.equal(v.levels.snapshot().room,'bed');assert.equal(v.camera.fov,70);
+  assert.ok(Math.abs(v.camera.position.y/.3048-(13+5.33))<.01);
+  const down=document.querySelector('[aria-label="Down to Kitchen"]');assert.ok(down);await click(down);v.cancelCameraMotion();
+  assert.equal(v.levels.snapshot().room,'kitchen');assert.ok(Math.abs(v.camera.position.y/.3048-(3+5.33))<.01);
+ }finally{v.dispose();}
+});
+await test('arrow labels are depth occluded and settled frames never repeat occlusion rays',async()=>{
+ const v=await mounted();const original=T.Raycaster.prototype.intersectObjects;let rays=0;
+ try{
+  v.levels.go({building:'main',room:'kitchen'},{immediate:true,face:[-1,0]});v.scene.updateMatrixWorld(true);v.levels.draw();
+  const button=document.querySelector('[data-level-link]');assert.equal(button.hidden,false);
+  T.Raycaster.prototype.intersectObjects=function(...args){rays++;return original.apply(this,args);};
+  for(let i=0;i<60;i++){v.controls.update();v.levels.draw();}assert.equal(rays,0);
+  const arrow=v.scene.getObjectByName('level-targets').children.find(o=>o.material.depthTest);
+  assert.equal(arrow.material.depthWrite,false);assert.equal(arrow.material.fog,false);assert.equal(arrow.renderOrder,21);
+  const blocker=new T.Mesh(new T.BoxGeometry(.3,2,2),new T.MeshBasicMaterial());
+  blocker.position.copy(v.camera.position).lerp(arrow.position,.5);v.groups.levels['main:L1'].worldToLocal(blocker.position);v.groups.levels['main:L1'].add(blocker);v.scene.updateMatrixWorld(true);
+  v.camera.position.z+=.001;v.levels.draw();assert.ok(rays>0);assert.equal(button.hidden,true,'blocker hides HTML button');assert.equal(arrow.visible,true,'sprite keeps depth testing');
+  const n=rays;v.levels.draw();assert.equal(rays,n);
+  blocker.removeFromParent();blocker.geometry.dispose();blocker.material.dispose();
+ }finally{T.Raycaster.prototype.intersectObjects=original;v.dispose();}
 });
 await test('attention is visible at every level; ordinary devices only inside the selected room',()=>{
  const row={building:'main',room:'kitchen',look:'off'};
@@ -325,13 +382,37 @@ await check('adding a pinch finger after orbiting starts from the current touch 
  pointer('pointerup',2,750,500);pointer('pointerup',1,550,500);
  assert.ok(Math.abs(after-distance)<1e-8,'stationary fingers must not zoom when the second finger lands');
 });
-await check('real Room swipe snaps left and a swipe past the edge is ignored',async()=>{
+await check('first-person mouse and touch drag look without translation or neighbour navigation',async()=>{
+ for(const pointerType of ['mouse','touch']){
+  l.go({building:'b',room:'r'},{immediate:true});const before=t.camera.position.clone(),forward=t.camera.getWorldDirection(new THREE.Vector3());
+  const send=(type,x,y)=>t.canvas.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,pointerType,pointerId:9,isPrimary:true,clientX:x,clientY:y,button:0}));
+  send('pointerdown',700,500);send('pointermove',800,500);l.draw();
+  assert.ok(before.equals(t.camera.position));assert.ok(forward.distanceTo(t.camera.getWorldDirection(new THREE.Vector3()))>.1);
+  send('pointermove',800,10000);l.draw();assert.ok(Math.abs(t.camera.getWorldDirection(new THREE.Vector3()).y-Math.sin(85*Math.PI/180))<1e-8);
+  send('pointermove',800,-10000);l.draw();assert.ok(Math.abs(t.camera.getWorldDirection(new THREE.Vector3()).y+Math.sin(85*Math.PI/180))<1e-8);
+  send('pointerup',800,-10000);assert.equal(l.snapshot().room,'r');assert.ok(before.equals(t.camera.position));
+  assert.ok(Math.abs(t.camera.position.distanceTo(controls.target)-1)<1e-8);
+ }
+});
+await check('fp wheel clamps the FOV then commits beyond the zoom-out margin',async()=>{
+ l.go({building:'b',room:'r'},{immediate:true});const before=t.camera.position.clone();
+ wheel(300);await wait(250);assert.equal(t.camera.fov,75);assert.equal(l.snapshot().room,'r');assert.ok(before.equals(t.camera.position));
+ wheel(250);await wait(650);assert.equal(l.snapshot().level,'floor');assert.equal(t.camera.fov,38);
+ assert.equal(t.camera.near,.1);
+});
+await check('fp real two-finger pinch changes FOV and commits up once',async()=>{
  l.go({building:'b',room:'r'},{immediate:true});
- pointer('pointerdown',1,700,500);pointer('pointermove',1,600,500);pointer('pointerup',1,600,500);await wait(450);
- assert.equal(l.snapshot().room,'left');
- const before=t.camera.position.clone();
- pointer('pointerdown',1,700,500);pointer('pointermove',1,600,500);pointer('pointerup',1,600,500);await wait(450);
- assert.equal(l.snapshot().room,'left');assert.ok(before.equals(t.camera.position));assert.equal(t.calls.length,0);
+ pointer('pointerdown',1,600,500);pointer('pointerdown',2,800,500);
+ pointer('pointermove',1,680,500);pointer('pointermove',2,720,500);
+ assert.equal(l.snapshot().level,'room');pointer('pointerup',2,720,500);pointer('pointerup',1,680,500);await wait(450);
+ assert.equal(l.snapshot().level,'floor');
+});
+await check('focused room markers retain pixel size, tap and hold controls in first person',async()=>{
+ t.view.live=t.live;l.go({building:'b',room:'r'},{immediate:true,face:[-20,-5]});l.draw();t.live.draw();
+ const sprite=t.sprite('a');assert.ok(sprite.visible);const at=t.screenOf('a');
+ assert.ok(at[0]>0&&at[0]<1400&&at[1]>0&&at[1]<1000);
+ const pos=t.camera.position.clone();await t.tap('a');assert.equal(t.calls.at(-1).service,'toggle');assert.ok(pos.equals(t.camera.position));
+ await t.hold('a');assert.ok(document.querySelector('[data-ring]:not([hidden])'),'hold opens the existing device controls');
 });
 await check('settled level frames emit no camera changes or rebuilds that could restart or pause baking',async()=>{
  l.go({building:'b',floor:'L1'},{immediate:true});await wait(450);

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { floorOutline } from './viewing.js';
-import { groundAt } from './twin_ground.js';
+import { roomFloor } from './twin_floors.js';
+import { eyePoint, roomLinks, yardLinks } from './room_links.js';
+import { groundAt, buildingGround } from './twin_ground.js';
 import { twinGlassStrong, twinText, twinBorder } from './palette.js';
 
 // Viewer navigation's tuning surface. Distances and heights are in lot feet;
@@ -11,7 +13,9 @@ export const LEVEL_TUNING = Object.freeze({
   eyeFeet: 5.33, tiltMaxDeg: 70,
   zoom: Object.freeze({house: [.85, 1.15], building: [.85, 1.15], floor: [.9, 1.1], room: [.8, 1.2]}),
   zoomCommit: .18, zoomHardMin: .45, zoomHardMax: 1.8, wheelEndMs: 160,
-  swipeConeDegrees: 45, swipeMinPx: 32, tapSlopPx: 6, neighbourTieFeet: .01,
+  tapSlopPx: 6,
+  fpFovDefault: 60, fpFovMin: 30, fpFovMax: 75, fpPitchMaxDeg: 85, fpNear: .05, fpEnterMs: 600,
+  glideMinMs: 600, glideMaxMs: 900, glideFullFeet: 30, arrowFeet: 3, arrowPx: 52,
   framePadding: 1.35, yardFramePadding: 1.1, minSpanFeet: 3, iconPx: 52, iconGapPx: 72, iconOffsetFeet: 7,
   topOffsetFeet: .001,
   topPolarMax: .0001,
@@ -36,31 +40,6 @@ export function centroid(poly) {
   }
   return Math.abs(area) > 1e-8 ? [x / (3 * area), y / (3 * area)]
     : [0, 1].map(i => poly.reduce((sum, p) => sum + p[i], 0) / Math.max(1, poly.length));
-}
-function sharedWall(a, b) {
-  let total = 0;
-  for (let i = 0; i < a.length; i++) for (let j = 0; j < b.length; j++) {
-    const p = a[i], q = a[(i + 1) % a.length], r = b[j], s = b[(j + 1) % b.length];
-    const dx = q[0] - p[0], dy = q[1] - p[1], length = Math.hypot(dx, dy);
-    if (!length || Math.abs(dx * (r[1] - p[1]) - dy * (r[0] - p[0])) / length > LEVEL_TUNING.neighbourTieFeet
-      || Math.abs(dx * (s[1] - p[1]) - dy * (s[0] - p[0])) / length > LEVEL_TUNING.neighbourTieFeet) continue;
-    const project = t => ((t[0] - p[0]) * dx + (t[1] - p[1]) * dy) / length;
-    total += Math.max(0, Math.min(length, Math.max(project(r), project(s))) - Math.max(0, Math.min(project(r), project(s))));
-  }
-  return total;
-}
-export function roomNeighbour(rooms, current, direction) {
-  const from = rooms.find(r => r.id === current); if (!from) return null;
-  const start = centroid(from.polygon), length = Math.hypot(...direction); if (!length) return null;
-  const cone = Math.cos(LEVEL_TUNING.swipeConeDegrees * Math.PI / 180);
-  const candidates = rooms.filter(r => r.id !== current && r.level === from.level).flatMap(r => {
-    const end = centroid(r.polygon), dx = end[0] - start[0], dy = end[1] - start[1], distance = Math.hypot(dx, dy);
-    return distance && (dx * direction[0] + dy * direction[1]) / (distance * length) >= cone - 1e-8
-      ? [{room: r, distance, wall: sharedWall(from.polygon, r.polygon)}] : [];
-  });
-  candidates.sort((a, b) => Math.abs(a.distance - b.distance) > LEVEL_TUNING.neighbourTieFeet
-    ? a.distance - b.distance : b.wall - a.wall || a.room.id.localeCompare(b.room.id));
-  return candidates[0]?.room || null;
 }
 export function deviceAtLevel(state, row) {
   // Outside rooms behave like inside ones: their devices show once that room is focused (user,
@@ -102,7 +81,12 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   host.append(targets, chip); view.scene.add(root);
   const textures = new Map(), icons = [], pointers = new Map();
   let state = {level: 'house', building: null, floor: null, room: null}, distance = 1, wheelTimer = null, pinch = false, gestureState = null, center = null;
-  let tilt = 0;
+  let tilt = 0, yaw = 0, pitch = 0, fpMotion = false, pinchStart = null, fpZoomPast = false;
+  const orbitProjection = {fov: view.camera.fov, near: view.camera.near};
+  const arrows = [], forward = new THREE.Vector3(), lookEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  const projected = new THREE.Vector3(), projectedDir = new THREE.Vector3(), rayDirection = new THREE.Vector3();
+  const arrowRay = new THREE.Raycaster(), arrowHits = [], lastArrowPose = new THREE.Matrix4();
+  let arrowPoseDirty = true;
   const offset = new THREE.Vector3(), spherical = new THREE.Spherical();
   let orbit = new THREE.Vector3(Math.sin(LEVEL_TUNING.orbitYawDefault) * Math.sin(LEVEL_TUNING.orbitPolarDefault),
     Math.cos(LEVEL_TUNING.orbitPolarDefault), Math.cos(LEVEL_TUNING.orbitYawDefault) * Math.sin(LEVEL_TUNING.orbitPolarDefault));
@@ -168,6 +152,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     return {target,
       distance: span * FT * LEVEL_TUNING.framePadding / (2 * Math.tan(view.camera.fov * Math.PI / 360)), top};
   }
+  const firstPerson = () => state.level === 'room' && state.building != null;
   const orbitMode = () => !['floor', 'room'].includes(state.level) || !!yardRoom();
   function groundLimit() {
     if (!orbitMode()) return;
@@ -187,7 +172,13 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     draw();
   }
   function configure() {
-    const top = !orbitMode();
+    const fp = firstPerson(), top = !orbitMode();
+    if (fp) {
+      controls.enablePan = controls.enableRotate = controls.enableZoom = false;
+      controls.minDistance = 0; controls.maxDistance = Infinity;
+      controls.minPolarAngle = 0; controls.maxPolarAngle = Math.PI;
+      return;
+    }
     controls.enablePan = false; controls.enableRotate = !top; controls.enableZoom = true;
     controls.minPolarAngle = top ? 0 : LEVEL_TUNING.orbitPolarMin;
     if (top) controls.maxPolarAngle = LEVEL_TUNING.topPolarMax;
@@ -212,24 +203,97 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
       button.addEventListener('click', () => go(part.state)); chip.append(button);
     });
   }
-  function go(next, {immediate = false, idle = false} = {}) {
+  function syncLook() {
+    lookEuler.set(pitch, yaw, 0, 'YXZ'); view.camera.quaternion.setFromEuler(lookEuler);
+    syncTarget();
+  }
+  function syncTarget() {
+    forward.set(0, 0, -1).applyQuaternion(view.camera.quaternion);
+    controls.target.copy(view.camera.position).add(forward);
+  }
+  function readLook() {
+    lookEuler.setFromQuaternion(view.camera.quaternion, 'YXZ'); yaw = lookEuler.y; pitch = lookEuler.x;
+  }
+  const roomHeight = (b, r) => (b.base || 0) + buildingGround(view.plan, b)
+    + roomFloor(b.levels.find(l => l.id === r.level), r);
+  function eyePose(face) {
+    const b = building(), r = b.rooms.find(r => r.id === state.room), eye = transform(b, eyePoint(r.polygon));
+    const far = r.polygon.map(p => transform(b, p)).sort((a, b) =>
+      Math.hypot(b[0] - eye[0], b[1] - eye[1]) - Math.hypot(a[0] - eye[0], a[1] - eye[1]))[0];
+    const dir = face || [far[0] - eye[0], far[1] - eye[1]];
+    return {position: new THREE.Vector3(eye[0] * FT, (roomHeight(b, r) + LEVEL_TUNING.eyeFeet) * FT, -eye[1] * FT),
+      yaw: Math.atan2(-dir[0], dir[1])};
+  }
+  // Both first-person motions own the same cancellation slot as animateCamera.
+  // Clear it before committing: go() must never recursively finish a glide.
+  function motion(ms, step, finish) {
+    const start = performance.now(); let active = true;
+    fpMotion = true; view.cameraTransition = true;
+    const end = cancelled => {
+      if (!active) return;
+      active = false; fpMotion = false; view.cameraTransition = false;
+      if (view.cancelCameraMotion === cancel) view.cancelCameraMotion = null;
+      finish(cancelled);
+    };
+    const cancel = () => end(true); view.cancelCameraMotion = cancel;
+    const frame = () => {
+      if (!active) return;
+      const t = Math.min(1, (performance.now() - start) / ms);
+      step(t * t * (3 - 2 * t));
+      if (t === 1) end(false); else requestAnimationFrame(frame);
+      if (!view.looping) view.render();
+    };
+    requestAnimationFrame(frame);
+  }
+  function enterFP(face, immediate) {
+    const camera = view.camera, pose = eyePose(face);
+    camera.near = LEVEL_TUNING.fpNear; camera.zoom = 1; camera.updateProjectionMatrix();
+    const land = () => {
+      camera.position.copy(pose.position); camera.fov = LEVEL_TUNING.fpFovDefault;
+      camera.updateProjectionMatrix(); syncLook();
+    };
+    if (immediate) { view.cameraTransition = false; yaw = pose.yaw; pitch = 0; land(); return; }
+    const from = camera.position.clone(), q = camera.quaternion.clone(), fov = camera.fov;
+    const to = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, pose.yaw, 0, 'YXZ'));
+    motion(LEVEL_TUNING.fpEnterMs, t => {
+      camera.position.lerpVectors(from, pose.position, t); camera.quaternion.slerpQuaternions(q, to, t);
+      camera.fov = fov + (LEVEL_TUNING.fpFovDefault - fov) * t; camera.updateProjectionMatrix();
+      // Slerp can introduce roll between two lookAt poses. Keep the viewer level.
+      readLook(); syncLook();
+    }, cancelled => {
+      if (cancelled) readLook(); else { yaw = pose.yaw; pitch = 0; }
+      land();
+    });
+  }
+  function go(next, {immediate = false, idle = false, face = null} = {}) {
     const resolved = normalize(next, idle); if (!resolved) return false;
     tilt = 0;
-    clearTimeout(wheelTimer); view.cancelCameraMotion?.();
+    clearTimeout(wheelTimer); view.cancelCameraMotion?.(); fpZoomPast = false;
+    const fromFov = view.camera.fov;
+    // Framing must see the original orbit projection, including room -> yard.
+    if (firstPerson()) {
+      view.camera.fov = orbitProjection.fov; view.camera.near = orbitProjection.near; view.camera.updateProjectionMatrix();
+    }
     if ((state.level === 'house' || state.level === 'building') && view.camera.position.distanceTo(controls.target) > .01)
       orbit.copy(view.camera.position).sub(controls.target).normalize();
     state = resolved; view.live?.closeRoom();
-    const frame = framing(); distance = frame.distance;
-    configure(); visibility(frame.top && state.building != null ? `${state.building}:${state.floor}` : 'ext');
-    view.state.camera = frame.top ? 'top' : 'orbit'; syncPath();
-    const axis = frame.top ? new THREE.Vector3(0, 1, LEVEL_TUNING.topOffsetFeet / (distance / FT)).normalize() : orbit;
-    if (immediate) {
-      controls.target.copy(frame.target); view.camera.position.copy(frame.target).addScaledVector(axis, distance); view.camera.zoom = 1;
-      groundLimit();
-      view.camera.updateProjectionMatrix(); controls.update(); view.render();
-    } else animateCamera(view, frame.target, distance, 1, () => { configure(); view.render(); }, axis);
+    if (firstPerson()) {
+      configure(); visibility('ext'); view.state.camera = 'orbit'; syncPath();
+      view.camera.fov = fromFov; enterFP(face, immediate);
+    } else {
+      const frame = framing(); distance = frame.distance;
+      configure(); visibility(frame.top && state.building != null ? `${state.building}:${state.floor}` : 'ext');
+      view.state.camera = frame.top ? 'top' : 'orbit'; syncPath();
+      const axis = frame.top ? new THREE.Vector3(0, 1, LEVEL_TUNING.topOffsetFeet / (distance / FT)).normalize() : orbit;
+      if (immediate) {
+        controls.target.copy(frame.target); view.camera.position.copy(frame.target).addScaledVector(axis, distance); view.camera.zoom = 1;
+        groundLimit(); view.camera.updateProjectionMatrix(); controls.update(); view.render();
+      } else animateCamera(view, frame.target, distance, 1, () => { configure(); view.render(); }, axis);
+    }
+    rebuildArrows();
     host.dispatchEvent(new CustomEvent('twinlevelchange', {detail: snapshot()}));
     if (yardRoom()) view.live?.openRoom(null, state.room);
+    if (immediate) view.render();
     return true;
   }
   function down(point = center) {
@@ -260,6 +324,12 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     return false;
   }
   function zoomEnd(ratio = view.camera.position.distanceTo(controls.target) / distance, point = center) {
+    if (firstPerson()) {
+      const past = fpZoomPast || view.camera.fov > LEVEL_TUNING.fpFovMax * (1 + LEVEL_TUNING.zoomCommit); fpZoomPast = false;
+      if (past && up()) return 'up';
+      view.camera.fov = Math.max(LEVEL_TUNING.fpFovMin, Math.min(LEVEL_TUNING.fpFovMax, view.camera.fov));
+      view.camera.updateProjectionMatrix(); view.render(); return 'stay';
+    }
     groundLimit();
     const [min, max] = LEVEL_TUNING.zoom[state.level];
     if (ratio < min * (1 - LEVEL_TUNING.zoomCommit) && down(point)) return 'down';
@@ -271,18 +341,6 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     }
     return 'stay';
   }
-  function swipe(dx, dy) {
-    if (state.level !== 'room' || yardRoom() || Math.hypot(dx, dy) < LEVEL_TUNING.swipeMinPx) return false;
-    const b = building();
-    const a = -(b.rotation || 0) * Math.PI / 180;
-    // The top camera's screen right is world +x, screen down is world -y.
-    const direction = [Math.cos(a) * dx + Math.sin(a) * dy, Math.sin(a) * dx - Math.cos(a) * dy];
-    const next = roomNeighbour(b.rooms || [], state.room, direction);
-    if (next) return go({building: b.id, room: next.id});
-    const current = b.rooms.find(r => r.id === state.room);
-    const outdoor = current && roomNeighbour([{...current, level: undefined, polygon: current.polygon.map(p => transform(b, p))}, ...yardRooms()], state.room, [dx, -dy]);
-    return outdoor ? go({room: outdoor.id}) : false;
-  }
   function framingBuilding(b) {
     const at = centroid(floorOutline(b, floors(b)[0] || {}));
     return new THREE.Vector3(at[0] * FT, base(b) * FT, -at[1] * FT);
@@ -293,7 +351,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     const ctx = c.getContext('2d'); ctx.fillStyle = twinGlassStrong; ctx.strokeStyle = twinBorder; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(48, 48, 44, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     ctx.strokeStyle = twinText; ctx.lineWidth = 4; ctx.beginPath();
-    const points = kind === 'building' ? [[22,44],[48,23],[74,44],[74,73],[22,73],[22,44]] : [[22,46],[48,30],[74,46],[48,62],[22,46]];
+    const points = kind === 'arrow' ? [[27,58],[48,37],[69,58]] : kind === 'building' ? [[22,44],[48,23],[74,44],[74,73],[22,73],[22,44]] : [[22,46],[48,30],[74,46],[48,62],[22,46]];
     points.forEach(([x,y], i) => i ? ctx.lineTo(x,y) : ctx.moveTo(x,y)); ctx.stroke();
     if (kind === 'floor') {ctx.beginPath();ctx.moveTo(22,57);ctx.lineTo(48,73);ctx.lineTo(74,57);ctx.stroke();}
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; textures.set(kind, t); return t;
@@ -321,12 +379,115 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     // paving (user, 2026-11-17). The path chip and the framing name the room.
     icons.push({r: room.id, sprite, button});
   }
+  function clearArrows() {
+    for (const arrow of arrows) { arrow.sprite.removeFromParent(); arrow.sprite.material.dispose(); arrow.button.remove(); }
+    arrows.length = 0;
+  }
+  function pathPoint(point, b, height) {
+    const [x, y, z] = point;
+    let floor = groundAt(view.plan, x, y);
+    if (z != null && b) {
+      const angle = -(b.rotation || 0) * Math.PI / 180, dx = x - (b.position?.[0] || 0), dy = y - (b.position?.[1] || 0);
+      const local = [dx * Math.cos(angle) - dy * Math.sin(angle), dx * Math.sin(angle) + dy * Math.cos(angle)];
+      const room = b.rooms?.find(r => b.levels.find(l => l.id === r.level)?.elevation === z && inside(r.polygon, local));
+      floor = (b.base || 0) + buildingGround(view.plan, b) + z + (room?.floor_offset_ft || 0);
+    }
+    return new THREE.Vector3(x * FT, (floor + height) * FT, -y * FT);
+  }
+  function followLink(link) {
+    if (link.kind === 'outside' && link.to.building == null) return go({room: link.to.room});
+    view.cancelCameraMotion?.();
+    const b = building() || buildings().find(b => b.id === link.to.building);
+    const points = link.path.map(p => pathPoint(p, b, LEVEL_TUNING.eyeFeet));
+    const lengths = [], directions = []; let length = 0;
+    for (let i = 1; i < points.length; i++) {
+      const d = points[i].clone().sub(points[i - 1]);
+      length += d.length(); lengths.push(length); directions.push(Math.atan2(-d.x, -d.z));
+    }
+    const last = points.length - 1, camera = view.camera, fov = firstPerson() ? camera.fov : LEVEL_TUNING.fpFovDefault;
+    const lastDir = points[last].clone().sub(points[last - 1]);
+    const face = [lastDir.x, -lastDir.z];
+    // A yard starts in orbit; the path itself uses the same stable look target.
+    readLook(); const startYaw = yaw, startPitch = pitch;
+    const unwrapped = []; let previous = startYaw;
+    for (const angle of directions) {
+      previous += Math.atan2(Math.sin(angle - previous), Math.cos(angle - previous)); unwrapped.push(previous);
+    }
+    const ms = LEVEL_TUNING.glideMinMs + (LEVEL_TUNING.glideMaxMs - LEVEL_TUNING.glideMinMs)
+      * Math.min(1, length / FT / LEVEL_TUNING.glideFullFeet);
+    motion(ms, t => {
+      const travelled = t * length; let segment = 0;
+      while (segment < lengths.length - 1 && travelled > lengths[segment]) segment++;
+      const start = segment ? lengths[segment - 1] : 0, span = lengths[segment] - start;
+      const part = span ? (travelled - start) / span : 1;
+      camera.position.lerpVectors(points[segment], points[segment + 1], part);
+      yaw = (segment ? unwrapped[segment - 1] : startYaw) * (1 - part) + unwrapped[segment] * part;
+      pitch = startPitch * (1 - t); syncLook();
+    }, () => {
+      go(link.to, {immediate: true, face});
+      camera.fov = fov; camera.updateProjectionMatrix(); view.render();
+    });
+    return true;
+  }
+  function rebuildArrows() {
+    clearArrows(); arrowPoseDirty = true;
+    const links = firstPerson() ? roomLinks(view.plan, state.building, state.room) : yardRoom() ? yardLinks(view.plan, state.room) : [];
+    const b = building();
+    for (const link of links) {
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({map: texture('arrow'), depthTest: true, depthWrite: false, fog: false, toneMapped: false}));
+      sprite.renderOrder = 21;
+      // The source room owns the arrow height, even if the opening straddles two floor offsets.
+      const height = b ? roomHeight(b, b.rooms.find(r => r.id === state.room)) : groundAt(view.plan, ...link.at);
+      sprite.position.set(link.at[0] * FT, (height + LEVEL_TUNING.arrowFeet) * FT, -link.at[1] * FT);
+      if (link.kind === 'stair-down') sprite.material.rotation = Math.PI;
+      root.add(sprite);
+      const button = document.createElement('button'); button.type = 'button'; button.textContent = link.label;
+      button.dataset.levelLink = link.to.room;
+      const verb = link.kind === 'stair-up' ? 'Up to' : link.kind === 'stair-down' ? 'Down to' : link.kind === 'outside' ? 'Out to' : 'Go to';
+      button.setAttribute('aria-label', `${verb} ${link.label}`); button.hidden = true;
+      button.addEventListener('click', () => followLink(link)); targets.append(button);
+      arrows.push({link, sprite, button, occluded: false});
+    }
+  }
+  const occluders = [], collectOccluder = o => { if (o.isMesh) occluders.push(o); };
+  function drawArrows(rect) {
+    const camera = view.camera;
+    const moved = arrowPoseDirty || !lastArrowPose.equals(camera.matrixWorld);
+    if (moved && arrows.length) {
+      occluders.length = 0;
+      for (const group of Object.values(view.groups?.levels || {})) group.traverseVisible(collectOccluder);
+      view.groups?.roof?.traverseVisible(collectOccluder);
+      for (const arrow of arrows) {
+        rayDirection.copy(arrow.sprite.position).sub(camera.position);
+        const distance = rayDirection.length(); arrowRay.set(camera.position, rayDirection.normalize());
+        arrowRay.far = Math.max(0, distance - .5 * FT); arrowHits.length = 0;
+        arrowRay.intersectObjects(occluders, false, arrowHits); arrow.occluded = arrowHits.length > 0;
+      }
+    }
+    arrowPoseDirty = false; lastArrowPose.copy(camera.matrixWorld);
+    for (const arrow of arrows) {
+      const {sprite, button, link} = arrow;
+      projected.copy(sprite.position).project(camera);
+      const visible = !view.idle?.active() && Math.abs(projected.z) <= 1 && Math.abs(projected.x) <= 1 && Math.abs(projected.y) <= 1;
+      sprite.visible = visible; button.hidden = !visible || arrow.occluded;
+      if (!visible) continue;
+      const depth = -projectedDir.copy(sprite.position).applyMatrix4(camera.matrixWorldInverse).z;
+      sprite.scale.setScalar(2 * depth * Math.tan(camera.fov * Math.PI / 360) / camera.zoom / rect.height * LEVEL_TUNING.arrowPx);
+      if (!link.kind.startsWith('stair-')) {
+        projectedDir.copy(sprite.position); projectedDir.x += link.dir[0] * FT; projectedDir.z -= link.dir[1] * FT; projectedDir.project(camera);
+        sprite.material.rotation = Math.atan2(-(projectedDir.x - projected.x) * rect.width, (projectedDir.y - projected.y) * rect.height);
+      }
+      button.style.left = `${rect.left + (projected.x + 1) * rect.width / 2}px`;
+      button.style.top = `${rect.top + (1 - projected.y) * rect.height / 2 - LEVEL_TUNING.arrowPx / 2}px`;
+    }
+  }
   // Include both target kinds in initial warm-up, including a house which skips
   // straight to its sole floor. A later idle House pose introduces no program.
   view.renderer3.compileAsync?.(view.scene, view.camera).catch(() => {});
   function draw() {
     groundLimit();
-    if (orbitMode()) {
+    if (firstPerson() && !fpMotion) syncLook();
+    if (orbitMode() && !fpMotion) {
       if (view.idle?.active()) tilt = 0;
       // OrbitControls.update() always restores lookAt, even without a change
       // event. Rebuild from that base every frame, never accumulate rotations.
@@ -334,6 +495,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
       view.camera.rotateX(tilt);
     }
     const rect = canvas.getBoundingClientRect(); view.camera.updateMatrixWorld(true);
+    drawArrows(rect);
     let lastY = -Infinity;
     for (const icon of [...icons].reverse()) {
       const visible = !view.idle?.active() && (state.level === 'house' ? !icon.f : state.level === 'building' && icon.b === state.building && !!icon.f);
@@ -350,6 +512,8 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   function tap(event) {
     const rect = canvas.getBoundingClientRect(), ray = new THREE.Raycaster();
     ray.setFromCamera(new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2), view.camera);
+    const arrow = ray.intersectObjects(arrows.filter(a => a.sprite.visible && !a.button.hidden).map(a => a.sprite), false)[0]?.object;
+    const link = arrows.find(a => a.sprite === arrow); if (link) return followLink(link.link);
     const icon = ray.intersectObjects(icons.filter(i => i.sprite.visible).map(i => i.sprite), false)[0]?.object;
     const target = icons.find(i => i.sprite === icon);
     if (target) return go(target.r ? {room: target.r} : {building: target.b, ...(target.f ? {floor: target.f} : {})});
@@ -362,16 +526,49 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   canvas.addEventListener('wheel', event => {
     if (!controls.enabled) return;
     view.cancelCameraMotion?.(); center = [event.clientX, event.clientY];
+    if (firstPerson()) {
+      event.preventDefault(); event.stopPropagation();
+      setFov(view.camera.fov * Math.exp(event.deltaY * .001));
+    }
     clearTimeout(wheelTimer); wheelTimer = setTimeout(() => zoomEnd(), LEVEL_TUNING.wheelEndMs);
-  }, {capture: true, passive: true, signal: events.signal});
+  }, {capture: true, passive: false, signal: events.signal});
   canvas.addEventListener('pointerdown', event => {
+    view.cancelCameraMotion?.();
     if (!controls.enabled || event.button > 0) return;
-    view.cancelCameraMotion?.(); gestureState = snapshot();
+    gestureState = snapshot();
     pointers.set(event.pointerId, {x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY,
       rotate: event.pointerType === 'touch' || !(event.ctrlKey || event.metaKey || event.shiftKey)});
-    if (pointers.size > 1) pinch = true;
+    if (pointers.size > 1) {
+      pinch = true;
+      const all = [...pointers.values()];
+      pinchStart = {distance: Math.hypot(all[0].x - all[1].x, all[0].y - all[1].y), fov: view.camera.fov};
+    }
+    // Disabled rotate/zoom/pan leave OrbitControls tracking pointers without
+    // moving the fp camera; marker press/hold listeners still receive down/up.
   }, {capture: true, signal: events.signal});
+  function setFov(fov) {
+    const max = LEVEL_TUNING.fpFovMax * (1 + LEVEL_TUNING.zoomCommit);
+    fpZoomPast = fov > max;
+    view.camera.fov = Math.max(LEVEL_TUNING.fpFovMin, Math.min(max, fov));
+    view.camera.updateProjectionMatrix(); view.render();
+  }
   const move = event => { const p = pointers.get(event.pointerId);
+    if (p && firstPerson() && event.type === 'pointermove' && controls.enabled) {
+      event.stopPropagation();
+      if (event.pointerType === 'touch') controls._trackPointer?.(event);
+      if (pointers.size === 1 && p.rotate && !pinch) {
+        const rate = 2 * Math.PI / canvas.clientHeight * controls.rotateSpeed;
+        yaw += (event.clientX - p.x) * rate;
+        pitch = Math.max(-LEVEL_TUNING.fpPitchMaxDeg * Math.PI / 180,
+          Math.min(LEVEL_TUNING.fpPitchMaxDeg * Math.PI / 180, pitch + (event.clientY - p.y) * rate));
+        syncLook(); view.render();
+      }
+      p.x = event.clientX; p.y = event.clientY;
+      if (pointers.size > 1 && pinchStart) {
+        const all = [...pointers.values()], d = Math.hypot(all[0].x - all[1].x, all[0].y - all[1].y);
+        setFov(pinchStart.fov * pinchStart.distance / Math.max(1, d));
+      }
+    }
     if (p && event.type === 'pointermove' && pointers.size === 1 && p.rotate && controls.enabled && controls.enableRotate && orbitMode()) {
       // Route single-pointer rotation before OrbitControls' document listener.
       // Keep canvas listeners (notably marker hold cancellation) running, but
@@ -412,8 +609,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     if (pinch) { pinch = false; zoomEnd(); }
     else if (gestureState?.level === state.level) {
       const dx = p.x - p.startX, dy = p.y - p.startY;
-      if (Math.hypot(dx, dy) >= LEVEL_TUNING.swipeMinPx) swipe(dx, dy);
-      else if (!view.live && Math.hypot(dx, dy) <= LEVEL_TUNING.tapSlopPx) tap(event);
+      if (!view.live && Math.hypot(dx, dy) <= LEVEL_TUNING.tapSlopPx) tap(event);
     }
   };
   canvas.addEventListener('pointermove', move, {signal: events.signal});
@@ -424,13 +620,15 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   // every settled frame. draw() applies it before projection and rendering.
   controls.addEventListener('change', groundLimit);
   function cancelMotion() {view.cancelCameraMotion?.();}
-  return {go, up, down, zoomEnd, swipe, tap, draw, snapshot, path, configure,
+  return {go, up, down, zoomEnd, tap, draw, snapshot, path, configure,
     tilt: () => tilt, setTilt,
     distance: () => distance,
     restore(saved) {go(saved.state, {immediate: true, idle: saved.state.level === 'house'}); distance = saved.distance; configure();},
     save: () => ({state: snapshot(), distance}),
     stop() {view.cancelCameraMotion?.(); clearTimeout(wheelTimer); events.abort(); controls.removeEventListener('start', cancelMotion);
       controls.removeEventListener('change', groundLimit);
+      clearArrows();
+      view.camera.fov = orbitProjection.fov; view.camera.near = orbitProjection.near; view.camera.updateProjectionMatrix();
       root.removeFromParent(); icons.forEach(i => i.sprite.material.dispose()); textures.forEach(t => t.dispose()); targets.remove(); chip.remove();},
   };
 }

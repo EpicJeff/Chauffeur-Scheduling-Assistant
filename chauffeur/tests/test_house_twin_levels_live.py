@@ -1,4 +1,4 @@
-"""Viewer navigation in Chromium. Written for Claude; do not run in Codex.
+"""Viewer navigation in Chromium. Runs against an isolated test app.
 
 Run from chauffeur/, HA_BASE_URL unset, with a 300-second outer timeout.
 """
@@ -27,7 +27,7 @@ def pinch_out(page):
         cdp.detach()
 
 
-def scenario_wall_building_floor_room_swipe_and_two_pinches():
+def scenario_wall_building_floor_room_arrows_and_two_pinches():
     served = L.serve()
     if served is None:
         return
@@ -47,32 +47,49 @@ def scenario_wall_building_floor_room_swipe_and_two_pinches():
           return {state:v.levels.snapshot(),top:axis.y,upper:v.groups.levels['pool-house:L2'].visible};
         }''')
         check(floor['state']['level'] == 'floor' and floor['top'] > .9999 and not floor['upper'], floor)
+        # This fixture originally has exterior doors only. Give Kitchen/Hall a real doorway.
+        page.evaluate('''async bid => {
+          const v=window.__twin,plan=structuredClone(v.plan),b=plan.buildings.find(b=>b.id===bid);
+          const wall=b.walls.find(w=>w.id==='wall:b46a95026995451d86e283a019b71367');
+          b.openings.push({id:'navigation-door',wall:wall.id,at:2.5,kind:'door',width:3,sill:0,head:7});
+          await v.rebuild(plan);v.levels.go({building:bid,floor:'L1'},{immediate:true});
+        }''', L.POOL)
         pair = page.evaluate('''async bid => {
-          const v=window.__twin,b=v.plan.buildings.find(b=>b.id===bid),a=-(b.rotation||0)*Math.PI/180;
-          const {roomNeighbour}=await import(new URL(window.chfBase+'static/twin/levels.js',location.href).href);
+          const v=window.__twin,b=v.plan.buildings.find(b=>b.id===bid);
+          const {roomLinks}=await import(new URL(window.chfBase+'static/twin/room_links.js',location.href).href);
           for(const r of b.rooms.filter(r=>r.level==='L1' && v.live.markers().some(m=>m.building===bid&&m.room===r.id))) {
             const key=JSON.stringify([bid,r.id]);
             const card=[...document.querySelectorAll('[data-room-card]')].find(node=>node.dataset.roomCard===key);
             if(!card || card.hidden || !card.getClientRects().length)continue;
-            const neighbour=roomNeighbour(b.rooms,r.id,[-Math.cos(a),-Math.sin(a)]);
-            if(neighbour)return {id:r.id,key,next:neighbour.id};
+            const neighbour=roomLinks(v.plan,bid,r.id).find(link=>link.kind==='door');
+            if(neighbour)return {id:r.id,key,next:neighbour.to.room,at:neighbour.at};
           }
-          throw Error('navigation fixture must contain a left neighbour');
+          throw Error('navigation fixture must contain an interior doorway');
         }''', L.POOL)
         card = page.locator(f"[data-room-card='{pair['key']}']:visible")
         card.click()
-        page.wait_for_timeout(450)
+        page.wait_for_timeout(700)
         check(page.evaluate('() => window.__twin.levels.snapshot().room') == pair['id'], 'room card enters Room')
+        fp = page.evaluate('''async () => {
+          const v=window.__twin,s=v.levels.snapshot(),b=v.plan.buildings.find(b=>b.id===s.building),r=b.rooms.find(r=>r.id===s.room);
+          const {buildingGround}=await import(new URL(window.chfBase+'static/twin/twin_ground.js',location.href).href);
+          return {fov:v.camera.fov,near:v.camera.near,height:v.camera.position.y/.3048,
+            floor:(b.base||0)+buildingGround(v.plan,b)+(b.levels.find(l=>l.id===r.level).elevation||0)+(r.floor_offset_ft||0)};
+        }''')
+        check(fp['fov'] == 60 and fp['near'] == .05 and abs(fp['height']-fp['floor']-5.33)<.01, fp)
         shown = page.evaluate('''() => {const v=window.__twin,out=[];v.scene.traverse(o=>{
           if(o.isSprite&&o.visible&&o.userData.deviceId)out.push(v.live.marker(o.userData.deviceId));
         });return out;}''')
         check(shown and all(row['room'] == pair['id'] or row['look'] == 'attention' for row in shown), shown)
-        page.mouse.move(720, 650)
-        page.mouse.down()
-        page.mouse.move(600, 650, steps=10)
-        page.mouse.up()
-        page.wait_for_timeout(450)
-        check(page.evaluate('() => window.__twin.levels.snapshot().room') == pair['next'], 'left swipe reaches nearest neighbour')
+        # Face the doorway so the visible accessible button can be clicked.
+        page.evaluate('''pair => {
+          const v=window.__twin,p=v.camera.position;
+          v.levels.go(v.levels.snapshot(),{immediate:true,face:[pair.at[0]-p.x/.3048,pair.at[1]+p.z/.3048]});v.render();
+        }''', pair)
+        page.locator(f"[data-level-link='{pair['next']}']:visible").click()
+        page.wait_for_timeout(1000)
+        check(page.evaluate('() => window.__twin.levels.snapshot().room') == pair['next'], 'door arrow reaches connected room')
+        check(page.evaluate('() => window.__twin.camera.fov') == 60, 'arrow destination remains first person')
         pinch_out(page)
         check(page.evaluate('() => window.__twin.levels.snapshot().level') == 'floor', 'first pinch returns to Floor')
         pinch_out(page)
@@ -125,7 +142,7 @@ def scenario_second_level_round_trip_adds_no_gpu_programs():
             for state in ({'level': 'house'}, {'building': L.POOL}, {'building': L.POOL, 'floor': 'L1'},
                           {'building': L.POOL, 'room': L.KITCHEN}, {'building': L.POOL, 'floor': 'L2'}, {'level': 'house'}):
                 page.evaluate('state => window.__twin.levels.go(state)', state)
-                page.wait_for_timeout(450)
+                page.wait_for_timeout(1000)
 
         cycle()
         page.evaluate('''() => {const gl=window.__twin.renderer3.getContext(),create=gl.createProgram.bind(gl);
@@ -138,6 +155,6 @@ def scenario_second_level_round_trip_adds_no_gpu_programs():
 
 
 if __name__ == '__main__':
-    L.run([scenario_wall_building_floor_room_swipe_and_two_pinches,
+    L.run([scenario_wall_building_floor_room_arrows_and_two_pinches,
            scenario_time_preview_is_in_the_house_drawer,
            scenario_second_level_round_trip_adds_no_gpu_programs])

@@ -69,7 +69,7 @@ OPT_IN_SHOTS += ('library-anchor-rotation',)
 OPT_IN_SHOTS += ('twin-shade-match',)
 OPT_IN_SHOTS += ('twin-light-on-model', 'twin-tv-glow')
 OPT_IN_SHOTS += ('twin-editor-light-preview',)
-OPT_IN_SHOTS += ('twin-sky-orbit',)
+OPT_IN_SHOTS += ('twin-sky-orbit', 'twin-first-person')
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
@@ -155,6 +155,7 @@ SURFACE_LABELS['argyle-home-mission-ask'] = 'Plan approval waiting in Argyle hom
 SURFACE_LABELS['argyle-home-board-ready'] = 'Finished board greeting in Argyle home'
 SURFACE_LABELS.update({name: name.removeprefix('argyle-rich-') + ' rich card' for name in RICH_PART_SHOTS})
 SURFACE_LABELS['library-anchor-rotation'] = 'Library anchor rotation'
+SURFACE_LABELS['twin-first-person'] = 'First person room with passage arrow'
 SURFACE_LABELS['twin-line-corner'] = 'L-shaped patio strip light at night'
 SURFACE_LABELS['twin-line-corner-close'] = 'patio strip light corner close-up'
 SURFACE_LABELS.update({f'twin-shade-match-{frame}-{hour}': f'{label} at {hour}:00'
@@ -312,6 +313,8 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     const el = document.querySelector('[x-data="homeBoard()"]');
     ready = path.endsWith('/home') && visible(el) && (window.Alpine?.$data(el)?.board?.tiles || []).length > 0;
   }
+  if (shot === 'twin-first-person') ready = path.endsWith('/house/twin') && twin
+    && (!final || view.levels?.snapshot().room === 'rm1' && view.camera.fov === 60 && seen('[data-level-link]'));
   if (shot.startsWith('twin-sky-orbit')) ready = path.endsWith('/house/twin') && twin;
   if (shot === 'twin-overview' || shot === 'twin-gutters') {
     ready = path.endsWith('/house/twin') && twin;
@@ -1814,6 +1817,13 @@ def _capture_twin_daylight(desktop, shots, save, goto_surface, out, now):
                     delete window.__demoOrigPerfNow;
                   }
                 }""")
+    if 'twin-first-person' in shots:
+        goto_surface(desktop, 'twin-first-person', 'house/twin?tier=low&test=1&panel=true&kiosk=true')
+        with _shot_stage('twin-first-person', 'standing inside Living, facing the passage'):
+            desktop.evaluate("""() => {
+              const v=window.__twin;v.levels.go({building:'synth-house',room:'rm1'},{immediate:true,face:[1,0]});v.render();
+            }""")
+            save(desktop, 'twin-first-person', True)
     if 'twin-sky-orbit' in shots:
         _capture_sky_orbit(desktop, save, goto_surface, out)
 
@@ -3042,6 +3052,9 @@ def _run_worker(out, shots, now, guard):
     try:
         from tools.demo_seed import seed
         data, fake = seed(now.date())
+        if 'twin-first-person' in shots:
+            from tools.demo_seed import seed_first_person
+            seed_first_person()
         if 'twin-ortho-views' in shots:
             from tools.demo_seed import seed_ortho_views
             seed_ortho_views()

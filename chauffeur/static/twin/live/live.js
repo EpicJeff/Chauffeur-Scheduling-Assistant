@@ -311,7 +311,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     closeFan(); openRoom(building, room); frameRoom(building, room);
   }
   function tapCluster(ids) {
-    // Room navigation owns its fixed top-down framing. Use 2b's fan rather
+    // Room navigation owns its fixed eye point (or yard orbit). Use 2b's fan rather
     // than retargeting/zooming the camera beyond that level's allowed range.
     if (view.levels?.snapshot().level === 'room') {
       fan = {ids: [...ids]}; revision++; draw(); view.render(); return;
