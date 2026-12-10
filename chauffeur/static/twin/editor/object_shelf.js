@@ -1,4 +1,4 @@
-import { schema, propertyFields, objectOperation, hasHostedTilt } from '../objects.js';
+import { schema, propertyFields, objectOperation, hasHostedTilt, objectReferenceChoices } from '../objects.js';
 import { libUrl, modelRecord } from '../twin_library.js';
 import { request } from './api.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
@@ -6,6 +6,7 @@ import { describeMaterial } from './material_catalog.js';
 import { prepareModelParts } from './model_records.js';
 import { resolvePart } from '../model_parts.js';
 import { garageLink, garageTarget } from '../garage_door.js';
+import { mowerEntries } from '../live/mower_models.js';
 
 const labels = { rotation: 'Yaw (degrees)', pitch: 'Pitch (degrees)', roll: 'Roll (degrees)', scale: 'Scale (factor)', scale_axes: 'X, Y, Z scale', mirror_x: 'Mirror left-right', mirror_y: 'Mirror front-back', casts_shadow: 'Casts shadow', visible_in: 'Visible in', tint: 'Material tint', elevation: 'Height above surface (ft)', emissive: 'Emissive', emissive_color: 'Glow colour', light_entity: 'Linked HA light (optional)', object_kind: 'Object kind' };
 export const isObject = record => record && (['item', 'planting', 'furniture'].includes(record.kind) || record.kind === 'anchor' && !record.piece.device);
@@ -21,7 +22,8 @@ export function linkEntityPicker(input, domains = ['light', 'switch', 'input_boo
     if (!response.ok) return [];
     const rows = await response.json(); return Array.isArray(rows) ? rows : [];
   })).then(results => {
-    const rows = results.flatMap(r => r.status === 'fulfilled' ? r.value : []);
+    const rows = results.flatMap(r => r.status === 'fulfilled' ? r.value : [])
+      .filter(row => domains.includes(row.entity_id?.split('.')[0]));
     if (domains.includes('cover') && domains.includes('binary_sensor')) {
       const rank = row => row.entity_id?.startsWith('cover.') && (row.device_class || row.attributes?.device_class) === 'garage' ? 0
         : row.entity_id?.startsWith('binary_sensor.') && ['garage_door', 'door', 'opening'].includes(row.device_class || row.attributes?.device_class) ? 1 : 2;
@@ -49,7 +51,7 @@ export function drawClearTilt(host, record, { canEdit, queue, op, report, getRec
   host.append(clear);
 }
 
-export function drawObjectShelf(host, record, { canEdit, queue, op, report, getRecord = () => record, getKit = () => ({}), devices = [], library = idleLibrary, ownSlot = () => {} }) {
+export function drawObjectShelf(host, record, { canEdit, queue, op, report, getRecord = () => record, getPlan = () => ({}), getKit = () => ({}), devices = [], library = idleLibrary, ownSlot = () => {} }) {
   const { piece, kind } = record;
   const section = document.createElement('section'); section.setAttribute('aria-label', 'Object properties'); host.append(section);
   const advanced = document.createElement('details'), summary = document.createElement('summary'); summary.textContent = 'Advanced'; advanced.append(summary);
@@ -59,6 +61,7 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   const s = schema();
   if (!s) return;
   if (kind !== 'opening') {
+    drawMowerModelSlot(section, record, {canEdit, queue, op, report, getRecord, getKit, library, ownSlot});
     const coordinates = piece.host ? Object.keys(piece.host).filter(key => typeof piece.host[key] === 'number') : piece.at ? ['x', 'y'] : [];
     for (const [index, coordinate] of coordinates.entries()) {
       const label = document.createElement('label'); label.textContent = piece.host ? ({u: 'Across room (%)', v: 'Along room (%)', at: 'Along surface (ft)', z: 'Height on surface (ft)', edge: 'Roof edge'}[coordinate] || coordinate) : `Position ${coordinate} (ft)`;
@@ -78,15 +81,22 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   }
   const fields = kind === 'opening' ? s.opening : { object_kind: { type: 'choice', choices: Object.keys(s.kinds), default: kind === 'planting' ? 'plant' : 'furniture' }, ...propertyFields(piece, kind) };
   for (const [field, spec] of Object.entries(fields)) {
-    if (['object', 'ha_entity'].includes(spec.type) || spec.free && piece.host || spec.kind && spec.kind !== piece.kind || field === 'model' || kind === 'item' && ['scale', 'rotation'].includes(field)) continue;
+    if (['object', 'ha_entity'].includes(spec.type) || spec.free && piece.host || spec.type !== 'object_ref' && spec.kind && spec.kind !== piece.kind || field === 'model' || kind === 'item' && ['scale', 'rotation'].includes(field)) continue;
     const label = document.createElement('label'); label.textContent = spec.label || labels[field] || field[0].toUpperCase() + field.slice(1);
-    const input = document.createElement(spec.type === 'choice' ? 'select' : 'input');
+    if (spec.readonly) {
+      const text = document.createElement('output'); text.setAttribute('aria-label', label.textContent);
+      text.textContent = piece[field] ? 'Pinned' : 'Not pinned'; label.append(text); section.append(label); continue;
+    }
+    const input = document.createElement(['choice', 'object_ref'].includes(spec.type) ? 'select' : 'input');
     input.setAttribute('aria-label', label.textContent);
+    if (spec.type === 'object_ref') for (const [value, name] of objectReferenceChoices(getPlan(), spec.kind)) {
+      const option = document.createElement('option'); option.value = value; option.textContent = name; input.append(option);
+    }
     if (spec.choices) for (const value of spec.choices) { const option = document.createElement('option'); option.value = value; option.textContent = spec.labels?.[value] || value; input.append(option); }
     const value = piece[field] ?? spec.default;
     if (spec.type === 'boolean') { input.type = 'checkbox'; input.checked = !!value; }
     else {
-      if (!spec.choices) input.type = ['number', 'angle'].includes(spec.type) ? 'number' : 'text';
+      if (!spec.choices && spec.type !== 'object_ref') input.type = ['number', 'angle'].includes(spec.type) ? 'number' : 'text';
       input.value = Array.isArray(value) ? value.join(', ') : value ?? '';
       if (input.type === 'number') { input.step = 'any'; input.min = spec.min ?? -360; input.max = spec.max ?? 360; }
     }
@@ -97,11 +107,12 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
       if (['number', 'angle'].includes(spec.type) && !input.value.trim()) { report(new Error('Use a finite number.')); return; }
       if (spec.type === 'axes') next = input.value.split(',').map(Number);
       if (spec.type === 'visibility') next = input.value.split(',').map(s => s.trim()).filter(Boolean);
-      if (['color', 'light'].includes(spec.type) && !next) next = null;
+      if (['color', 'light', 'lawn_mower', 'object_ref'].includes(spec.type) && !next) next = null;
       save({ [field]: next });
     });
     label.append(input); (spec.advanced ? advanced : section).append(label);
     if (field === 'light_entity') linkEntityPicker(input, ['light', 'switch']);
+    if (spec.type === 'lawn_mower') { linkEntityPicker(input, ['lawn_mower']); input.placeholder = 'lawn_mower.robot'; }
   }
   if (kind !== 'opening') {
     drawModelParts(section, record, { canEdit, queue, op, report, getRecord, getKit, library, ownSlot });
@@ -109,6 +120,26 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   }
   if (piece.kind === 'garage') drawGarageLink(section, record, { canEdit, queue, op, report, devices, getRecord, ownSlot });
   drawOpeningModelSlot(section, record, { canEdit, queue, op, report, getRecord, getKit, library, ownSlot });
+}
+
+// Use the same Model slot row and library hand path as opening/fixture models.
+export function drawMowerModelSlot(host, record, {canEdit, queue, op, report, getRecord=()=>record,
+  getKit=()=>({}), library=idleLibrary, ownSlot=()=>{}, assign}) {
+  const expected = record.piece.object_kind;
+  if (!['mower','mower_dock'].includes(expected) || !['item','furniture'].includes(record.kind)) return;
+  const fallback = mowerEntries.find(entry=>entry.object_kind===expected);
+  const current = () => {
+    const id=getRecord()?.piece.asset;
+    return mowerEntries.find(entry=>entry.id===id) || {id, kind:'furniture', name:getKit().manifest?.[id]?.name || id || fallback.name};
+  };
+  const save = id => assign ? assign(id) : queue(() => {
+    if (canEdit()) return op(objectOperation(getRecord(), {asset:id}));
+  });
+  const row=createSlotRow({label:'Model', subject:`${expected.replace('_',' ')} model`, library,
+    current, readOnly:()=>!canEdit(), accepts:entry=>entry.kind===expected || entry.kind==='furniture'
+      && (!entry.object_kind || entry.object_kind===expected),
+    apply:entry=>save(entry.id), clear:{enabled:()=>getRecord()?.piece.asset!==fallback.id,run:()=>save(fallback.id)}});
+  host.append(row.element); ownSlot(row); return row;
 }
 
 function drawGarageLink(host, record, { canEdit, queue, op, report, devices, getRecord = () => record, ownSlot = () => {} }) {

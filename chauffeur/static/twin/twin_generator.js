@@ -111,7 +111,8 @@ export function mergeStatic(group, { perPiece = false } = {}) {
   group.traverse(o => {
     // Independently faded viewing domains must never merge into their parent.
     for (let p = o.parent; p && p !== group; p = p.parent)
-      if (p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof || p.userData.fixtureModel || p.userData.fixtureModelBatch) return;
+      if (p.userData.twinMower || p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof || p.userData.fixtureModel || p.userData.fixtureModelBatch) return;
+    if (o.userData.twinMower) return;
     if (o.userData.part === 'ceiling' && o.userData.proposal) return;
     if (!o.isMesh || o.userData.fixtureModel || o.userData.fixtureModelBatch || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
         !o.geometry?.attributes.position || Object.keys(o.geometry.morphAttributes || {}).length) return;
@@ -5680,6 +5681,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           } else model.position.set(point[0], point[2] + (item.elevation || 0), -point[1]);
           model.updateMatrixWorld(true);
           use(item, 'item', item.id);
+          if (viewing && item.object_kind === 'mower') {
+            Object.assign(model.userData, {twinMower: true, pieceId: item.id, buildingId: b.id, kind: 'item'});
+            syncObjectLight(model);
+            retainLod(group, model); registerRecords(); return;
+          }
           if (model.isLOD) {
             syncObjectLight(model);
             retainLod(group, model); registerRecords(); return;

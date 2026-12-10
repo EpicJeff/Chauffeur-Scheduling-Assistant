@@ -3,8 +3,8 @@ import { canTransform, groupRecord } from './group_transform.js';
 import { siteShapeLabels } from '../objects.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
 import { selectionFields } from './selection_fields.js';
-import { drawOpeningModelSlot } from './object_shelf.js';
-import { objectOperation } from '../objects.js';
+import { drawOpeningModelSlot, drawMowerModelSlot, linkEntityPicker } from './object_shelf.js';
+import { objectOperation, siteRecord } from '../objects.js';
 import { pieceMaterialSlots, sharedMaterialRows, materialsInSelection, replacementOperations, selectUsingMaterial } from './selection_materials.js';
 import { createContextMenu } from './context_menu.js';
 import { materialName } from './material_catalog.js';
@@ -150,6 +150,7 @@ export function drawSelectionCard(host, options) {
   function refreshField(state, field) {
     state.field = field;
     const { input } = state;
+    if (field.type === 'readonly') { input.textContent = field.display; return; }
     if (field.type === 'action') { input.disabled = !canEdit(); return; }
     if (!state.queued && document.activeElement !== input && (state.baseline === undefined || raw(input) === state.baseline)) {
       if (field.type === 'select') {
@@ -180,6 +181,12 @@ export function drawSelectionCard(host, options) {
         sum.textContent = field.group; details.append(sum); fieldHost.append(details); groupHosts.set(field.group, details);
       }
       targetHost = groupHosts.get(field.group);
+    }
+    if (field.type === 'readonly') {
+      const label = document.createElement('label'); label.textContent = field.label;
+      const input = document.createElement('output'); input.setAttribute('aria-label', field.label);
+      const state = {input, field}; refreshField(state, field); fieldStates.set(field.key, state);
+      label.append(input); targetHost.append(label); continue;
     }
     if (field.type === 'action') {
       const input = document.createElement('button'); input.type = 'button'; input.textContent = field.label;
@@ -228,6 +235,7 @@ export function drawSelectionCard(host, options) {
     input.addEventListener('change', save);
     input.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); save(); } });
     label.append(input); targetHost.append(label);
+    if (field.entityDomains) linkEntityPicker(input, field.entityDomains);
     field.setup?.(input);
     if (field.hint) { const hint = document.createElement('p'); hint.textContent = field.hint; targetHost.append(hint); }
   }
@@ -278,6 +286,19 @@ export function drawSelectionCard(host, options) {
           value: () => members.find(member => member.ref?.uv)?.ref.uv, effective: () => slot.resolved?.uv,
           set: uv => patch({ uv }), clear: () => patch({ uv: undefined }) } });
       ownMaterial(row); slotHost.append(row.element);
+    }
+    if (data.records.length && data.records.every(record => record && ['mower','mower_dock'].includes(record.piece.object_kind)
+      && record.piece.object_kind === data.records[0].piece.object_kind)) {
+      drawMowerModelSlot(slotHost, data.records[0], {library, ownSlot:ownMaterial, canEdit, queue:runQueue, report, getKit,
+        getRecord:()=>owners[0].buildingId ? findPiece(getPlan(),owners[0].pieceId,owners[0].buildingId) : siteRecord(getPlan(),owners[0].pieceId),
+        assign:id=>runQueue(async()=>{
+          if (!canEdit()) return;
+          const current=owners.map(ref=>ref.buildingId ? findPiece(getPlan(),ref.pieceId,ref.buildingId)
+            : siteRecord(getPlan(),ref.pieceId));
+          if (current.some(record=>!record)) throw new Error('A selected object no longer exists.');
+          const ops=current.filter(record=>record.piece.asset!==id).map(record=>objectOperation(record,{asset:id}));
+          if (ops.length) await applyBatch(ops); onSaved();
+        })});
     }
     if (refs.every(ref => ref.kind === 'opening')) {
       const records = data.records;

@@ -871,6 +871,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     applyIndoorSky();
     view.levels?.draw();
     view.cars?.draw();
+    view.mowers?.draw();
     // Effect water is unlit: it follows the sun down to a night floor.
     if (twin?.effects) twin.effects.update(view.live?.peek?.() || {}, view.live?.stale?.() ?? true, performance.now() / 1000,
       .18 + .82 * Math.min(1, (timeLook?.sunClear ?? 3) / 3));
@@ -1115,6 +1116,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     onFrameTiming(fn) { frameTiming.add(fn); return () => frameTiming.delete(fn); },
     ready: false, scene, post, clouds, cloudShadow, weatherSurface, roofWater, precipitation, eaves, seasonTouches, emitterGain: post ? EMITTER_GAIN : 1, renderer: rendererName(renderer3.getContext()), renderer3, camera, controls, state, tier,
     groups: null, roomLights: [], plan, round, frameSteps: new Set(),
+    get site() { return site; },
     weather:neutralWeather(), season:seasonState(clockNow(),resolveSite(site,clockNow()).lat,{}, {neutral:editor}), seasons,
     refreshWeather:()=>weatherPoll?.refresh(),
     weatherChanged:id=>weatherPoll?.changed(id),
@@ -3183,6 +3185,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // Cars retain their own models outside the building/yard groups. Refresh
       // their record keys on adoption, including a rebuild of the same plan.
       view.cars?.update();
+      view.mowers?.update();
       // Register originals before unlit/viewing presentation swaps their materials.
       reflections.rebuild(plan, twin.root);
       const points = (plan.buildings || []).flatMap(b => {

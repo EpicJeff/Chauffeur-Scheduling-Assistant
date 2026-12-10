@@ -6,6 +6,7 @@ import { tierModel } from './model_lods.js';
 import { BUILTIN_LOOKS, builtinMaterial } from './surface_kinds.js';
 import { stampParts } from './model_levels.js';
 import { DEFAULT_LOD_PERCENT, resolvePart, fixScale, fixTurnRadians, boxUvFeet, modelUv } from './model_parts.js';
+import { builtInModel, mowerKind, mowerRecord } from './live/mower_models.js';
 
 export const base = () => window.chfBase ?? '../';
 export function libUrl(assetId, name) {
@@ -541,6 +542,7 @@ const imported = new Map();
 const modelRecords = new Map(), modelReads = new Map(), failedModelReads = new Map(), modelSizes = new Map();
 export function cachedModelRecord(assetId, kit = null) {
   if (!assetId) return null;
+  if (mowerKind(assetId)) return mowerRecord(assetId);
   const record = modelRecords.get(assetId) || (assetId.startsWith('import-') ? imported.get(assetId) : manifest(kit)[assetId]) || null;
   const size = record?.size || modelSizes.get(assetId);
   if (!record) return size ? { id: assetId, size } : null;
@@ -549,6 +551,7 @@ export function cachedModelRecord(assetId, kit = null) {
 // Include the metadata used by loadModel (including LOD/file revisions) in
 // callers' retained-geometry keys. An unknown import is resolved during load.
 export const modelAssetKey = (id, kit) => {
+  if (mowerKind(id)) return mowerRecord(id);
   const asset = id.startsWith('import-') ? imported.get(id) : manifest(kit)[id];
   const record = modelRecords.get(id) || asset;
   if (!record) return undefined;
@@ -579,6 +582,7 @@ export function rememberImport(entry) {
 // Call with refresh after an out-of-band edit. PATCH/upload replies can instead
 // be passed to rememberImport, avoiding another GET before the next PATCH.
 export async function modelRecord(assetId, { refresh = false } = {}) {
+  if (mowerKind(assetId)) return mowerRecord(assetId);
   const known = modelRecords.get(assetId);
   if (!refresh && known) return known;
   const failure = failedModelReads.get(assetId);
@@ -629,6 +633,12 @@ function fixedStandIn(size, fix, kind) {
 }
 
 export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure } = {}) {
+  if (mowerKind(assetId)) {
+    const model = builtInModel(mowerKind(assetId));
+    Object.assign(model.userData, {modelRecord:mowerRecord(assetId), modelTier:tier});
+    model.traverse(o => { if (o.geometry) o.geometry.userData.bakeExcluded = true; });
+    return model;
+  }
   // Optional models may arrive late or use a tier-specific stand-in/LOD.
   // They remain visible and cast shadows, but cannot own shared lightmap UVs.
   const renderOnly = model => {

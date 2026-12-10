@@ -25,6 +25,7 @@ import { request, report } from './api.js';
 import { lotPoint } from './point_snap.js';
 import { prepareModelParts } from './model_records.js';
 import { fixtureModelHit } from '../fixture_models.js';
+import { mowerEntries, mowerKind } from '../live/mower_models.js';
 
 import { materialName, describeMaterial, readLibraryCatalog, surfaceDescription } from './material_catalog.js';
 import { resolveSurfaceMaterial } from '../surface_material.js';
@@ -261,6 +262,11 @@ export function surfaceOperation(surface, scope, material) {
 }
 
 export function itemOperation(surface, item, ground) {
+  if (mowerKind(item.id)) {
+    if (surface && (surface.kind !== 'room' || surface.surface === 'ceiling')) throw new Error('Drop this model onto a floor or the ground.');
+    return {...itemOperation(surface, {...item, id:'placement-proxy', kind:'furniture'}, ground),
+      asset:item.id, object_kind:mowerKind(item.id)};
+  }
   if (item.id?.startsWith('import-')) {
     if (['door', 'window'].includes(item.kind)) {
       if (surface?.kind !== 'wall') throw new Error('Drop doors and windows onto a wall.');
@@ -351,7 +357,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     thumb: entry.thumbnail_url || (entry.thumbnail ? libUrl(entry.id, entry.thumbnail) : entry.thumb) || null });
   function assetActions(entry, material) {
     const actions = [];
-    if (material || entry.kind === 'furniture' || entry.id.startsWith('import-') || window.twinManifest?.[entry.id]?.kind === 'model') {
+    if (!mowerKind(entry.id) && (material || entry.kind === 'furniture' || entry.id.startsWith('import-') || window.twinManifest?.[entry.id]?.kind === 'model')) {
       const edit = document.createElement('a'); edit.textContent = 'Edit in Library'; edit.href = material ? libraryMaterialHref(entry.id) : libraryModelHref(entry.id);
       edit.target = '_blank'; edit.rel = 'noopener'; edit.className = 'library-edit-link';
       edit.setAttribute('aria-label', 'Edit in Library'); actions.push(edit);
@@ -747,6 +753,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     if (!catalog) {
       loading ||= readLibraryCatalog().catch(error => { loading = null; throw error; });
       catalog = await loading;
+      catalog = {...catalog, items:[...(catalog.items || []).filter(entry => !mowerKind(entry.id)), ...mowerEntries.map(entry=>({...entry}))]};
       const known = kit.manifest || (kit.manifest = window.twinManifest || {});
       for (const row of catalog.materials) {
         if (row.builtin || row.source === 'builtin' || !row.id.startsWith('material-')) continue;

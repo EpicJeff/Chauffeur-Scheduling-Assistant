@@ -102,6 +102,11 @@ def _batch_preflight(model, members):
                 raise Refused('Choose an operation.')
             if scope is not None and (not isinstance(scope, str) or scope not in buildings):
                 raise Refused('That building is missing.')
+            if kind in ('pin_mower_gps', 'clear_mower_gps'):
+                from services import twin_objects
+                if not any(p.get('id') == member.get('id') for p in twin_objects.placed_objects(model)):
+                    raise Refused('Choose an existing mower object.')
+                continue
             if kind in twin_porch_sides.OPS:
                 if (scope, member.get('porch')) not in porch_conversions:
                     twin_porch_sides.validate_target(model, member)
@@ -983,7 +988,7 @@ def _mark_touched(building, previous, op):
                 _person(piece)
 
 
-MORE_OPS = twin_porch_posts.OPS + twin_porch_doors.OPS + twin_porch_fireplaces.OPS + twin_porch_stairs.OPS + twin_porch_sides.OPS + ('set_roof_support', 'move_roof', 'add_porch', 'set_room_kind', 'add_stair', 'update_stair', 'set_object', 'add_solar_zone', 'update_solar_zone', 'set_solar_source', 'add_equipment', 'add_opening', 'move_hosted', 'resize_opening', 'add_anchor', 'add_item',
+MORE_OPS = twin_porch_posts.OPS + twin_porch_doors.OPS + twin_porch_fireplaces.OPS + twin_porch_stairs.OPS + twin_porch_sides.OPS + ('set_roof_support', 'move_roof', 'add_porch', 'set_room_kind', 'add_stair', 'update_stair', 'set_object', 'pin_mower_gps', 'clear_mower_gps', 'add_solar_zone', 'update_solar_zone', 'set_solar_source', 'add_equipment', 'add_opening', 'move_hosted', 'resize_opening', 'add_anchor', 'add_item',
             'draw_roof', 'roof_over', 'set_roof_edge', 'move_roof_edge', 'add_dormer',
             'move_dormer', 'add_level', 'move_building', 'rotate_building', 'set',
             'set_material', 'set_yard_look', 'move_posts_to_roof', 'accept_proposal', 'dismiss_proposal',
@@ -1303,7 +1308,7 @@ def _follow_dormers(building, before):
             building['flags'].append({'level': level, 'at': at, 'piece': dormer['id'], 'text': text})
 
 
-def _set_field(building, op, ha_catalogue=None, *, actor='person'):
+def _set_field(building, op, ha_catalogue=None, *, actor='person', model=None):
     from services import twin_edit, twin_model_bridge, twin_plan
     # A matching room owns the switch; only room-less porches edit the detail.
     if op.get('field') in ('flat_ceiling', 'porch_beam') and not any(r['id'] == op.get('id') for r in building['rooms']):
@@ -1352,7 +1357,7 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person'):
     kind, piece = _piece(building, op.get('id'))
     from services import twin_objects
     if (kind == 'item' or kind == 'anchor' and not piece.get('device')) and op.get('field') in twin_objects.fields(piece):
-        twin_objects.update(piece, {op['field']: op.get('value')})
+        twin_objects.update(piece, {op['field']: op.get('value')}, plan=model)
         if kind == 'anchor' and (reason := twin_model.equipment_error(piece)):
             raise Refused(reason)
         return
@@ -1666,11 +1671,12 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
                     if kind == 'add_item' else ('mirror_x', 'mirror_y'))
             extra = {k: op[k] for k in keys if k in op}
             if extra:
-                twin_objects.update(piece, extra, new_copy=True)
+                twin_objects.update(piece, extra, new_copy=True, plan=model)
             if kind == 'add_item' and piece['asset'].startswith('import-'):
                 from services import twin_imports
                 if not twin_imports.get(piece['asset']):
                     raise Refused('Choose an imported model from the library.')
+            twin_objects.validate_builtin(piece)
         building[collection].append(piece)
         _rehost(building, piece, op.get('host'))
         if kind == 'add_anchor' and op.get('device'):
@@ -1956,7 +1962,7 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         building['rotation'] = rotation
         building['position_from'] = 'person'
     elif kind == 'set':
-        _set_field(building, op, ha_catalogue, actor=actor)
+        _set_field(building, op, ha_catalogue, actor=actor, model=model)
     elif kind == 'set_material':
         _material(building, op)
     elif kind in ('accept_proposal', 'dismiss_proposal'):
@@ -2397,7 +2403,8 @@ def _site_op(model, op, actor, *, _batch_inplace=False):
             raise Refused('Choose an imported model from the library.')
         extra = {k: op[k] for k in (*twin_objects.fields({**piece, 'object_kind': op.get('object_kind', 'plant' if name == 'planting' else 'furniture')}, name), 'object_kind') if k in op}
         if extra:
-            twin_objects.update(piece, extra, name, new_copy=True)
+            twin_objects.update(piece, extra, name, new_copy=True, plan=model)
+        twin_objects.validate_builtin(piece, name)
         if name == 'planting':
             for field in ('height', 'seed'):
                 if field in op:
@@ -2751,7 +2758,8 @@ def apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normali
 
 
 def _finish_model(before, result, *, _references=None):
-    from services import twin_fixtures
+    from services import twin_fixtures, twin_objects
+    twin_objects.clear_deleted_docks(before, result)
     # A source is scoped to its building, even if another roof shares its id.
     source = result.get('solar_source_roof')
     owner = result.get('solar_source_building')
@@ -2924,6 +2932,23 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
         if error:
             raise Refused(error)
         return model, 'Changed the foundation.' if kind == 'set_foundation' else 'Changed the terrace pad.'
+    if kind in ('pin_mower_gps', 'clear_mower_gps'):
+        from services import twin_objects
+        matches = [p for p in twin_objects.placed_objects(model) if p.get('id') == op.get('id')]
+        if not isinstance(op.get('id'), str) or len(matches) != 1:
+            raise Refused('Choose an existing mower object.')
+        piece = matches[0]
+        if twin_objects.kind(piece) != 'mower':
+            raise Refused('That object is not a mower.')
+        try:
+            piece['gps_anchor'] = (twin_objects.validate('gps_anchor', {'lat': op.get('lat'), 'lon': op.get('lon')},
+                                  twin_objects.SCHEMA['kinds']['mower']['gps_anchor'])
+                                  if kind == 'pin_mower_gps' else None)
+        except ValueError as exc:
+            raise Refused('Use a finite latitude from -90 to 90 and longitude from -180 to 180.') from exc
+        if actor == 'person':
+            piece.setdefault('src', {})['person'] = True
+        return model, 'Pinned the mower GPS.' if kind == 'pin_mower_gps' else 'Cleared the mower GPS pin.'
     if kind == 'set_object':
         from services import twin_objects, twin_plan, twin_site_shapes
         site_shape = op.get('list') in twin_site_shapes.KINDS
@@ -2956,7 +2981,7 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
                 height = twin_objects.validate('elevation', properties['elevation'], twin_objects.SCHEMA['common']['elevation'])
                 twin_site_shapes.update(name, piece, {'elevation': height}, model['site'].get('lot'))
             else:
-                twin_objects.update(piece, op.get('properties'), name, opening=piece_kind == 'opening')
+                twin_objects.update(piece, op.get('properties'), name, opening=piece_kind == 'opening', plan=model)
             if piece_kind == 'anchor' and (reason := twin_model.equipment_error(piece)):
                 raise Refused(reason)
         except ValueError as exc:

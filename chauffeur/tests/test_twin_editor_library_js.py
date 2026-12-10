@@ -167,6 +167,15 @@ await test('cold reveal shares the dock catalogue read and flashes the final til
  assert.equal(reads,1,'dock open and reveal share one household detail fetch');
  assert.equal(tile('material-reveal'),revealed);assert.ok(revealed.classList.contains('library-revealed'));
 });
+await test('built-in mower tiles select with a procedural thumbnail and no import',async()=>{
+ await click(panel.querySelector('[data-library-tab="items"]'));await wait();
+ for(const [id,name,kind] of [['builtin-mower','Robot mower','mower'],['builtin-mower-dock','Mower dock','mower_dock']]) {
+  assert.ok(tile(id),id+' built-in tile');assert.equal(tile(id).getAttribute('aria-label'),name);
+  await click(tile(id));assert.equal(library.selected().id,id);assert.equal(library.selected().object_kind,kind);
+  assert.equal(library.selected().kind,'furniture');assert.equal(byText('Edit in Library'),undefined);
+ }
+ assert.ok(!requests.some(([url])=>url.includes('/builtin-mower')),'procedural assets make no model-file or metadata requests');
+});
 abort.abort();finish();
 """
 

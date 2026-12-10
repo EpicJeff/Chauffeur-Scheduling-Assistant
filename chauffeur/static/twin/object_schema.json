@@ -24,6 +24,14 @@
       "emissive_color": {"type":"color", "default":"#ffd89a"},
       "light_entity": {"type":"light", "default":null}
     },
+    "mower": {
+      "mower_entity": {"type":"lawn_mower", "label":"Linked HA mower", "default":null},
+      "dock": {"type":"object_ref", "kind":"mower_dock", "label":"Dock", "default":null},
+      "deck_width_m": {"type":"number", "label":"Cut width (m)", "default":0.40, "min":0.1, "max":2},
+      "gps_anchor": {"type":"gps_anchor", "label":"GPS anchor", "default":null, "readonly":true},
+      "bearing_fix_deg": {"type":"angle", "label":"Rotation fix (degrees)", "default":0, "advanced":true}
+    },
+    "mower_dock": {},
     "other": {}
   },
   "opening": {
