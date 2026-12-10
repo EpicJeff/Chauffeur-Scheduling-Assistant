@@ -53,7 +53,8 @@ const style = (node, property, value) => { if (node.style[property] !== value) n
 export function mountSecurityCards({view, live, cameras}) {
   const layer = make('div', 'twin-security-cards'); layer.hidden = true; document.body.append(layer);
   const canvas = view.renderer3.domElement, events = new AbortController();
-  let enabled = false, stopped = false, dirty = true, geometryDirty = true, rankDirty = true, rankTimer;
+  let enabled = false, stopped = false, dirty = true, geometryDirty = true, ringDirty = true, rankDirty = true, rankTimer;
+  let lastRankAt = -Infinity;
   let rect, safe, ringBox, ringDevice = null, lastCamera, lastTier, lastLevel, lastBuilding, lastFloor, lastRoom;
   const matrices = new Float64Array(32); matrices.fill(NaN);
   const rows = cameras.filter(c => c.marker.kind === 'camera' || c.marker.entity_id?.startsWith('camera.')).map(entry => {
@@ -103,13 +104,19 @@ export function mountSecurityCards({view, live, cameras}) {
     // Capture pixels, never a still URL (including when video is not ready yet).
     let poster = null;
     try {
-      if (feed.element) {
+      const source = feed.element, video = source?.localName === 'video';
+      const width = video ? source.videoWidth : source?.naturalWidth;
+      const height = video ? source.videoHeight : source?.naturalHeight;
+      if (width > 0 && height > 0 && (!video || source.readyState >= 2)) {
         const shot = document.createElement('canvas'); shot.className = 'twin-security-card-poster';
-        shot.width = Math.max(1, Math.round(row.width || 280)); shot.height = Math.round(shot.width * 9 / 16);
-        shot.getContext('2d').drawImage(feed.element, 0, 0, shot.width, shot.height); poster = shot;
+        const dpr = Math.min(2, window.devicePixelRatio || 1), boxWidth = row.width || 280;
+        shot.width = Math.max(1, Math.round(boxWidth * dpr)); shot.height = Math.max(1, Math.round(boxWidth * 9 / 16 * dpr));
+        const scale = Math.min(shot.width / width, shot.height / height), dw = width * scale, dh = height * scale;
+        // Transparent letterboxing shows the same media background as the live contain view.
+        shot.getContext('2d').drawImage(source, (shot.width - dw) / 2, (shot.height - dh) / 2, dw, dh); poster = shot;
       }
     } catch { /* An unready frame leaves an empty media box. */ }
-    row.feed = null; row.loan = feed; feed.setOnState(() => {});
+    row.feed = null; row.loan = feed; row.liveSlot = false; rankDirty = true; feed.setOnState(() => {});
     row.media.replaceChildren(...(poster ? [poster] : [])); text(row, '', '');
     assign(row.card.dataset, 'state', 'handed-over');
     return feed;
@@ -157,15 +164,23 @@ export function mountSecurityCards({view, live, cameras}) {
   window.addEventListener('resize', invalidate, {signal:events.signal});
   document.addEventListener('twinringmoved', event => {
     ringDevice = event.detail?.deviceId || null;
-    invalidate();
+    ringDirty = true;
   }, {signal:events.signal});
   const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(invalidate) : null;
   observer?.observe(canvas);
-  const controls = document.getElementById('twin-controls'); if (controls) observer?.observe(controls);
+  for (const id of ['twin-controls', 'panel-shelf', 'panel-fade', 'chat-overlay-container', 'twin-modes']) {
+    const node = document.getElementById(id); if (node) observer?.observe(node);
+  }
+  const chat = document.getElementById('chat-overlay-container');
+  const chatObserver = chat && typeof MutationObserver === 'function' ? new MutationObserver(invalidate) : null;
+  if (chatObserver) chatObserver.observe(chat, {attributes:true, attributeFilter:['class', 'style']});
   function geometry() {
     rect = canvas.getBoundingClientRect(); safe = safeArea();
     safe.left = Math.max(safe.left, rect.left); safe.top = Math.max(safe.top, safe.bar, rect.top);
     safe.right = Math.min(safe.right, rect.left + rect.width); safe.bottom = Math.min(safe.bottom, rect.top + rect.height);
+    geometryDirty = false; ringDirty = true;
+  }
+  function ringGeometry() {
     const ring = document.querySelector('[data-ring]'); ringBox = null;
     if (ring && !ring.hidden) {
       const a = ring.getBoundingClientRect();
@@ -177,7 +192,7 @@ export function mountSecurityCards({view, live, cameras}) {
       }
       ringBox = {x:left,y:top,width:right-left,height:bottom-top,fixed:true};
     }
-    geometryDirty = false;
+    ringDirty = false;
   }
   function changed(camera) {
     let moved = camera !== lastCamera || view.tier !== lastTier;
@@ -216,6 +231,7 @@ export function mountSecurityCards({view, live, cameras}) {
       if (row.liveSlot !== next) { row.liveSlot = next; close(row); }
     }
     rankDirty = false;
+    lastRankAt = performance.now();
   }
   function deactivate() {
     clearTimeout(rankTimer);
@@ -235,15 +251,18 @@ export function mountSecurityCards({view, live, cameras}) {
       const moved = changed(camera);
       if (moved) {
         clearTimeout(rankTimer);
-        rankTimer = setTimeout(() => { rankDirty = dirty = true; }, 150);
+        rankTimer = setTimeout(() => { geometryDirty = rankDirty = dirty = true; }, 150);
+        // Long drags and idle orbits still admit newly visible cameras; hysteresis limits churn.
+        if (performance.now() - lastRankAt >= 2000) rankDirty = true;
       }
       for (const row of rows) {
         if (row.loan?.stopped) { row.loan = null; dirty = rankDirty = true; }
         if (row.suspended && ringDevice !== row.entry.marker.device_id) { row.suspended = false; dirty = true; }
         if (row.feed && row.openTier !== view.tier) { close(row); dirty = true; }
       }
-      if (!moved && !dirty && !geometryDirty && !rankDirty) return;
+      if (!moved && !dirty && !geometryDirty && !ringDirty && !rankDirty) return;
       if (geometryDirty) geometry();
+      if (ringDirty) ringGeometry();
       // All layout reads precede the card/line writes. Text metrics only change with text.
       for (const row of rows) if (row.metricsDirty && !row.card.hidden) {
         row.textHeight = (row.header.offsetHeight || 34) + (row.copy.hidden ? 0 : row.copy.offsetHeight || 26) + 2;
@@ -282,13 +301,13 @@ export function mountSecurityCards({view, live, cameras}) {
         const edges=[{x:box.x,y:box.y+box.height/2},{x:box.x+box.width,y:box.y+box.height/2},
           {x:box.x+box.width/2,y:box.y},{x:box.x+box.width/2,y:box.y+box.height}];
         const edge=edges.sort((a,b)=>Math.hypot(a.x-x,a.y-y)-Math.hypot(b.x-x,b.y-y))[0];
-        style(row.line,'width',`${Math.hypot(x-edge.x,y-edge.y)}px`);
+        style(row.line,'width',`${Math.round(Math.hypot(x-edge.x,y-edge.y))}px`);
         style(row.line,'transform',`translate3d(${edge.x}px, ${edge.y}px, 0) rotate(${Math.atan2(y-edge.y,x-edge.x)}rad)`);
       });
     },
     stop() {
       if (stopped) return; stopped=true; enabled=false;
-      unregister(); observer?.disconnect(); events.abort(); deactivate(); layer.remove();
+      unregister(); observer?.disconnect(); chatObserver?.disconnect(); events.abort(); deactivate(); layer.remove();
     },
   };
 }

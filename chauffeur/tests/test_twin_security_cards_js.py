@@ -83,6 +83,100 @@ check('orbit_has_no_per_frame_height_or_style_reads',async()=>{
  reads.stop();assert.equal(reads.counts.height,0);assert.equal(reads.counts.css,0);assert.equal(reads.counts.rect,0);
  }finally{t.cleanup();}
 });
+check('motion_settle_refreshes_geometry_once',async()=>{
+ const t=setup();try{
+ t.layer.draw('security');await flush();t.layer.draw('security');
+ t.view.camera.position.x+=.01;t.view.camera.updateMatrixWorld(true);t.layer.draw('security');
+ await advance(150);
+ const reads=countReads();t.layer.draw('security');
+ const refresh={...reads.counts};assert.ok(refresh.rect>0);
+ for(let i=0;i<20;i++)t.layer.draw('security');
+ reads.stop();assert.deepEqual(reads.counts,refresh);
+ }finally{t.cleanup();}
+});
+check('safe_area_observers_track_chat_class_and_disconnect',async()=>{
+ const oldResize=globalThis.ResizeObserver,oldMutation=globalThis.MutationObserver;
+ const nodes=['panel-shelf','panel-fade','chat-overlay-container','twin-modes'].map(id=>{
+   const node=document.createElement('div');node.id=id;document.body.append(node);return node;
+ });
+ const chat=nodes[2];chat.style.visibility='hidden';
+ chat.getBoundingClientRect=()=>({left:0,top:450,right:1200,bottom:800,width:1200,height:350});
+ let resize,mutation;
+ globalThis.ResizeObserver=class{
+   constructor(fn){this.fn=fn;this.nodes=[];resize=this;}
+   observe(node){this.nodes.push(node);}disconnect(){this.disconnected=true;}
+ };
+ // Deliver attribute records at a microtask boundary, as a browser observer does.
+ globalThis.MutationObserver=class{
+   constructor(fn){this.fn=fn;mutation=this;}
+   observe(node,options){
+     this.node=node;this.options=options;
+     let value=node.className;
+     Object.defineProperty(node,'className',{configurable:true,get:()=>value,set:next=>{
+       value=next;queueMicrotask(()=>{if(!this.disconnected)this.fn([{target:node,attributeName:'class'}]);});
+     }});
+   }
+   disconnect(){this.disconnected=true;}
+ };
+ const t=setup();try{
+ assert.ok(nodes.every(node=>resize.nodes.includes(node)));
+ assert.equal(mutation.node,chat);
+ assert.deepEqual(mutation.options,{attributes:true,attributeFilter:['class','style']});
+ t.layer.draw('security');await flush();t.layer.draw('security');
+ const before=t.card().style.transform;
+ const reads=countReads();
+ chat.classList.toggle('open');chat.style.visibility='visible';await flush();
+ t.layer.draw('security');
+ const refresh={...reads.counts};assert.equal(refresh.css,3);
+ assert.notEqual(t.card().style.transform,before,'the opened chat changes the safe bottom');
+ for(let i=0;i<20;i++)t.layer.draw('security');
+ reads.stop();assert.deepEqual(reads.counts,refresh,'one geometry refresh after the mutation');
+ }finally{
+ t.cleanup();assert.equal(resize.disconnected,true);assert.equal(mutation.disconnected,true);
+ nodes.forEach(node=>node.remove());globalThis.ResizeObserver=oldResize;globalThis.MutationObserver=oldMutation;
+ }
+});
+check('poster_contains_video_and_image_at_capped_device_resolution',async()=>{
+ const oldDpr=window.devicePixelRatio;
+ try{window.devicePixelRatio=3;
+ for(const kind of ['video','img']){
+ const t=setup();if(kind==='img')streams=[];
+ const proto=Object.getPrototypeOf(t.view.renderer3.domElement),getContext=proto.getContext,draws=[];
+ try{
+ t.layer.draw('security');await flush();t.layer.draw('security');
+ const source=t.card().querySelector(kind);assert.ok(source);
+ Object.assign(source,kind==='video'?{videoWidth:640,videoHeight:480,readyState:2}:{naturalWidth:640,naturalHeight:480});
+ proto.getContext=()=>({drawImage(...args){draws.push(args);}});
+ const width=parseFloat(t.card().style.width);
+ t.card().dispatchEvent(new MouseEvent('click',{bubbles:true}));await flush();
+ const shot=t.card().querySelector('canvas');assert.ok(shot);
+ assert.equal(shot.width,Math.round(width*2));assert.equal(shot.height,Math.round(width*9/16*2));
+ assert.equal(draws.length,1);
+ const [media,x,y,dw,dh]=draws[0];assert.equal(media,source);
+ assert.equal(dw/dh,4/3);assert.ok(x>0);assert.equal(y,0);
+ assert.equal(x*2+dw,shot.width);assert.equal(dh,shot.height);
+ assert.equal(t.ring().querySelector(kind),source,'handover still moves the same feed');
+ }finally{proto.getContext=getContext;t.cleanup();}
+ }
+ }finally{window.devicePixelRatio=oldDpr;}
+});
+check('unready_or_zero_size_sources_never_draw_a_poster',async()=>{
+ for(const state of ['connecting','zero-video','unready-video','zero-image']){
+ const t=setup();if(state==='zero-image')streams=[];
+ const proto=Object.getPrototypeOf(t.view.renderer3.domElement),getContext=proto.getContext;
+ let draws=0;
+ try{
+ t.layer.draw('security');
+ if(state!=='connecting')await flush();
+ const source=t.card().querySelector(state==='zero-image'||state==='connecting'?'img':'video');assert.ok(source);
+ Object.assign(source,state==='zero-image'||state==='connecting'?{naturalWidth:0,naturalHeight:0}:
+   {videoWidth:state==='zero-video'?0:640,videoHeight:480,readyState:state==='unready-video'?1:2});
+ proto.getContext=()=>({drawImage(){draws++;}});
+ t.card().dispatchEvent(new MouseEvent('click',{bubbles:true}));await flush();
+ assert.equal(draws,0,state);assert.equal(t.card().querySelector('.twin-security-card-media').childNodes.length,0,state);
+ }finally{proto.getContext=getContext;t.cleanup();}
+ }
+});
 check('high_low_and_handover_have_no_token_posters',async()=>{
  for(const tier of ['high','low']) {
  const t=setup(tier,1,true);try{
@@ -133,6 +227,48 @@ check('four_nearest_live_slots_hysteresis_and_no_orbit_churn',async()=>{
  assert.equal(offers().length,initial+1);assert.equal(deletes().length,1);assert.equal(pcs.filter(p=>!p.closed).length,4);
  }finally{t.cleanup();}
 });
+check('continuous_motion_ranks_at_most_every_two_seconds',async()=>{
+ const oldNow=performance.now;
+ performance.now=()=>now;
+ const t=setup('high',5);try{
+ t.cameras[4].spec.origin.x=100;
+ t.layer.draw('security');await flush();t.layer.draw('security');
+ assert.equal(offers().length,4);
+ t.cameras[4].spec.origin.set(0,0,4);
+ for(let i=0;i<125;i++){
+ t.view.camera.position.x+=.001;t.view.camera.updateMatrixWorld(true);t.layer.draw('security');await advance(20);
+ if(i<100)assert.equal(offers().length,4,'no ranking before two seconds');
+ }
+ const cards=document.querySelectorAll('.twin-security-card');
+ assert.equal(cards[4].dataset.state,'webrtc');assert.equal(offers().length,5);
+ assert.equal(pcs.filter(p=>!p.closed).length,4);
+ // Another challenger waits for the next slow cadence, even though motion continues.
+ const challenger=cards.findIndex(card=>card.dataset.state==='still');
+ t.cameras[challenger].spec.origin.set(0,0,6);
+ for(let i=0;i<85;i++){
+ t.view.camera.position.x+=.001;t.view.camera.updateMatrixWorld(true);t.layer.draw('security');await advance(20);
+ if(i<75)assert.equal(offers().length,5);
+ }
+ assert.equal(cards[challenger].dataset.state,'webrtc');assert.equal(offers().length,6);
+ assert.equal(pcs.filter(p=>!p.closed).length,4);
+ }finally{t.cleanup();performance.now=oldNow;}
+});
+check('lending_releases_a_slot_for_the_fifth_card_on_the_next_draw',async()=>{
+ for(const markerTap of [false,true]){
+ reset();
+ const t=setup('high',5,true);try{
+ t.layer.draw('security');await flush();t.layer.draw('security');
+ const cards=document.querySelectorAll('.twin-security-card');assert.equal(cards[4].dataset.state,'still');
+ if(markerTap)t.live.openRing(t.cameras[0].marker);
+ else t.card().dispatchEvent(new MouseEvent('click',{bubbles:true}));
+ await flush();assert.equal(offers().length,4,'the ring borrows without opening another feed');
+ t.layer.draw('security');await flush();
+ assert.equal(cards[4].dataset.state,'webrtc');assert.equal(offers().length,5);
+ assert.equal(cards.filter(card=>card.dataset.state==='webrtc').length,4);
+ assert.equal(pcs.filter(p=>!p.closed).length,5,'four cards plus the borrowed ring feed');
+ }finally{t.cleanup();}
+ }
+});
 check('tier_changes_reopen_feeds_and_low_is_opaque',async()=>{
  const t=setup();try{
  t.layer.draw('security');await flush();t.view.tier='low';t.layer.draw('security');await flush();
@@ -167,6 +303,7 @@ check('wheel_is_forwarded_to_canvas_and_failed_snapshot_stays_empty',async()=>{
  const event=new WheelEvent('wheel',{deltaX:2,deltaY:17,deltaMode:1,clientX:200,clientY:100,ctrlKey:true,bubbles:true,cancelable:true});
  t.card().dispatchEvent(event);assert.ok(event.defaultPrevented);assert.equal(received.deltaY,17);assert.equal(received.ctrlKey,true);
  t.layer.draw('security');await flush();
+ Object.assign(t.card().querySelector('video'),{videoWidth:640,videoHeight:480,readyState:2});
  const proto=Object.getPrototypeOf(canvas),getContext=proto.getContext;
  try{
  proto.getContext=()=>({drawImage(){throw new Error('frame not ready');}});
@@ -183,6 +320,7 @@ check('ring_side_union_and_resize_events_refresh_cached_bounds',async()=>{
  t.layer.stop();
  globalThis.ResizeObserver=class{constructor(fn){this.fn=fn;observer=this;this.nodes=[];}observe(node){this.nodes.push(node);}disconnect(){disconnected=true;}};
  const controls=document.getElementById('twin-controls');
+ const chat=document.createElement('div');chat.id='chat-overlay-container';document.body.append(chat);
  const ring=document.createElement('aside');ring.setAttribute('data-ring','');document.body.append(ring);
  const side=document.createElement('span');side.className='twin-ring-side';ring.append(side);
  ring.getBoundingClientRect=()=>({left:400,top:300,right:500,bottom:400,width:100,height:100});
@@ -200,8 +338,24 @@ check('ring_side_union_and_resize_events_refresh_cached_bounds',async()=>{
  if(signal==='observer')observer.fn();
  if(signal==='ring')document.dispatchEvent(new CustomEvent('twinringmoved',{detail:{deviceId:null}}));
  layer.draw('security');reads.stop();assert.ok(reads.counts.rect>0,signal);
+ if(signal==='ring'){
+ assert.equal(reads.counts.css,0,'ring motion keeps the safe area cached');
+ assert.equal(reads.counts.rect,2,'only the ring and side card rectangles are refreshed');
  }
- }finally{layer.stop();assert.equal(disconnected,true);ring.remove();globalThis.ResizeObserver=OldObserver;t.cleanup();}
+ }
+ }finally{layer.stop();assert.equal(disconnected,true);ring.remove();chat.remove();globalThis.ResizeObserver=OldObserver;t.cleanup();}
+});
+check('leader_width_is_integer_and_only_changes_at_pixel_boundaries',async()=>{
+ const t=setup();try{
+ t.layer.draw('security');await flush();t.layer.draw('security');
+ const line=document.querySelector('.twin-security-card-line');let widthWrites=0;
+ line.style=new Proxy(line.style,{set(o,k,v){if(k==='width'){widthWrites++;assert.notEqual(v,o[k]);}o[k]=v;return true;}});
+ for(let i=0;i<20;i++){
+ t.view.camera.position.x+=.00001;t.view.camera.updateMatrixWorld(true);t.layer.draw('security');
+ assert.match(line.style.width,/^\d+px$/);
+ }
+ assert.ok(widthWrites<20);
+ }finally{t.cleanup();}
 });
 check('reopening_a_borrowed_camera_does_not_restart_the_pin_until_ring_closes',async()=>{
  const t=setup('high',1,true);try{
