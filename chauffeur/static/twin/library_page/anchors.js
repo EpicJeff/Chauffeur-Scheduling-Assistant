@@ -1,7 +1,7 @@
 // Pure anchor helpers for Library Models mode (spec 2026-12-01-model-collections-and-anchors-design.md).
 // No DOM dependencies: suggestions, enclosure checks, id allocation, list edits and unit conversion.
 import * as THREE from '../../vendor/three-r187/three.module.js';
-import { modelPoint, modelDir } from '../model_anchors.js';
+import { modelPoint, modelDir, orientedAnchor, rotationFromDir } from '../model_anchors.js';
 import { partKeys } from '../model_parts.js';
 
 export const METRES_PER_INCH = 0.0254;
@@ -10,6 +10,8 @@ export const DIRECTIONS = Object.freeze({
   up: Object.freeze([0, 1, 0]),
   out: Object.freeze([0, 0, 1]),
   back: Object.freeze([0, 0, -1]),
+  left: Object.freeze([-1, 0, 0]),
+  right: Object.freeze([1, 0, 0]),
 });
 
 const LIGHT_NAME_RE = /bulb|light|lamp|candle|flame/i;
@@ -212,12 +214,13 @@ function cloneAnchor(anchor) {
   if (Array.isArray(anchor.at)) copy.at = [...anchor.at];
   if (Array.isArray(anchor.to)) copy.to = [...anchor.to];
   if (Array.isArray(anchor.dir)) copy.dir = [...anchor.dir];
+  if (Array.isArray(anchor.rotation_deg)) copy.rotation_deg = [...anchor.rotation_deg];
   return copy;
 }
 
 export function withAnchor(anchors, anchor) {
   const list = anchors || [];
-  const next = cloneAnchor(anchor);
+  const next = orientedAnchor(cloneAnchor(anchor));
   const match = a => a.id === next.id || (next.kind === 'mount' && a.kind === 'mount');
   const idx = list.findIndex(match);
   if (idx === -1) return [...list, next];
@@ -241,6 +244,7 @@ export function movedAnchor(anchors, id, changes) {
     if (Array.isArray(changes?.dir)) next.dir = [...changes.dir];
     if (changes && 'to' in changes) { if(changes.to==null)delete next.to;else next.to=[...changes.to]; }
     if (changes && 'cone_deg' in changes && changes.cone_deg == null) delete next.cone_deg;
-    return next;
+    if (changes?.dir && !changes.rotation_deg) next.rotation_deg = rotationFromDir(changes.dir);
+    return orientedAnchor(next);
   });
 }

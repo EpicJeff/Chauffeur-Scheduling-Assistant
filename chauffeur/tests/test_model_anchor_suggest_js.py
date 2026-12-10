@@ -1,7 +1,6 @@
 """Pure anchor helpers: suggestions, enclosure check, id allocation, list edits and unit conversion."""
 from pathlib import Path
 import sys
-import tempfile
 
 from twin_live_node_rig import run
 
@@ -19,6 +18,8 @@ assert.deepEqual(m.DIRECTIONS, {
   up: [0, 1, 0],
   out: [0, 0, 1],
   back: [0, 0, -1],
+  left: [-1, 0, 0],
+  right: [1, 0, 0],
 });
 near(m.inchesToMetres(12), 0.3048);
 near(m.metresToInches(0.3048), 12);
@@ -264,5 +265,4 @@ console.log('ok directions_and_units');
 
 
 if __name__ == '__main__':
-    tempfile.tempdir = str(Path(__file__).resolve().parents[2])
     sys.exit(run(DRIVER, {}, prefix='.model_anchor_suggest_', timeout=60))

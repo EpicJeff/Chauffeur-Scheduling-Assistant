@@ -6,6 +6,7 @@ import { copyPoint, copyDir } from '../model_anchors.js';
 import { BUILTIN_LOOKS, builtinMaterial } from '../surface_kinds.js';
 import { sunPosition } from '../sky/ephemeris.js';
 import { resolveSite, previewDate, modelDirection, lookAt } from '../sky/look.js';
+import { GIZMO_LAYER } from '../view_modes.js';
 
 // Preview geometry uses feet just like generator UVs. World positions are metres.
 const FT = .3048;
@@ -477,7 +478,14 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
     // A late map attachment can restore the initial Auto multiplier. Always
     // draw with the latest draft, including maps arriving after ready's budget.
     if (!currentModel) updateParams();
-    controls.update(); renderer.render(scene, camera); frame = requestAnimationFrame(draw);
+    controls.update(); renderer.render(scene, camera);
+    if(scene.children.some(o=>o.name==='editor-gizmo3d')) {
+      // The background would repaint over the first pass.
+      const mask=camera.layers.mask,autoClear=renderer.autoClear,background=scene.background;
+      try { camera.layers.set(GIZMO_LAYER);renderer.autoClear=false;scene.background=null;renderer.clearDepth?.();renderer.render(scene,camera); }
+      finally {camera.layers.mask=mask;renderer.autoClear=autoClear;scene.background=background;}
+    }
+    frame = requestAnimationFrame(draw);
   }
   function setActive(on) {
     active = !!on;
@@ -486,6 +494,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
   }
   setShape('sphere'); setLight('studio'); draw();
   return {
+    gizmoView:{scene,camera,renderer3:renderer,controls,state:{camera:'orbit'},groups:{levels:{}}},
     setMaterial, setShape, setLight, setModel, setWireframe, isWireframe: () => wireframe,
     partAt, hitAt, setAnchors, highlightPart, highlightedPart: () => activeHighlight, partScreenPoint,
     captureThumbnail, setDropHandler: fn => { dropHandler = fn; }, setActive, resize,

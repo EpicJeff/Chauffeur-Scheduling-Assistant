@@ -257,7 +257,7 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
           const host = t && t.kind !== 'ground' ? { kind: t.kind === 'terraces' ? 'terrace' : t.kind,
             id: t.piece.id, ...(t.building ? { building: t.building.id } : {}) }
             : mode === 3 ? e.piece.anchors?.[i]?.host || e.piece.snap?.host : null;
-          return host ? pointAnchor(plan, host, at) : null;
+          return host ? pointAnchor(plan, host, at, {preserveFrame:!(t && t.kind !== 'ground')}) : null;
         });
         if (anchors.some(Boolean)) {
           p.path = absolute; p.anchors = anchors; p.ref = 'absolute'; delete p.building; delete p.level;

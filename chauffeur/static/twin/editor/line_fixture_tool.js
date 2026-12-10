@@ -215,7 +215,7 @@ export function createLineFixtureTool({ view, getPlan, surface, commit, canEdit,
       gesture = { hit, x: event.clientX, y: event.clientY };
       if (active.kind === 'area') {
         rectangle = null; anchor = hit;
-        if (!facingChosen) { facing = Math.abs(hit.normal?.[2] ?? 1) < .9 ? 'surface' : hit.ceiling ? 'down' : 'up'; facingSelect.value = facing; }
+        if (!facingChosen) { facing = hit.model || Math.abs(hit.normal?.[2] ?? 1) < .9 ? 'surface' : hit.ceiling ? 'down' : 'up'; facingSelect.value = facing; }
       }
     }
     graphics(); return true;

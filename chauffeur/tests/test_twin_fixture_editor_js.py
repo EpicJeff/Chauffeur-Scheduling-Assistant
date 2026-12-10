@@ -1,6 +1,9 @@
 """Task 5: run the real fixture card, placement and shared aim tool in node."""
+import json
 import sys
 from pathlib import Path
+from uuid import uuid4
+
 from twin_editor_dom import PRELUDE, run_node
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +21,86 @@ function setup(){
   op:async o=>{sent.push(o);},getPlan:()=>plan,prepare(){},tools:{setTool(){},select(){},selection:()=>({}),haLink:{state:()=>({devices:[]})}}};
 }
 const THREE=await import('three');
+const gableFixtures=[];
+for(const ridge of ['x','y'])for(const gable of ['front','rear'])for(const resolved of [true,false])await test(`gable_window_${ridge}_${gable}_${resolved?'floor':'absolute'}_point_and_line_save`,async()=>{
+ const {createFixtureEditor}=await modules(),s=setup();
+ const piece={id:'window',model:'window-model',section:'section',gable,width:2,sill:1,head:4,...(ridge==='x'?{y:4}:{x:6})};
+ const b={id:'house',position:[10,20],rotation:37,base:2,
+  levels:[{id:'L3',elevation:25,ceiling:9},...(resolved?[{id:'L1',elevation:0,ceiling:9},{id:'L2',elevation:11,ceiling:9}]:[])],
+  roof:{sections:[{id:'section',ridge,rect:[0,0,12,8],plate:20}]},openings:[piece],walls:[],rooms:[]};
+ s.plan.buildings=[b];
+ s.library.surfaceAt=ev=>({kind:'model-part',pieceKind:'opening',pieceId:piece.id,building:b,piece,point:[ev.clientX,4,22],normal:[0,0,1]});
+ s.library.ground=()=>{throw Error('gable-window click fell to ground');};
+ const e=createFixtureEditor({...s,signal:s.signal.signal,report:err=>s.errors.push(err)});
+ try{
+  e.add('light.a','point');e.pointerDown(evt(10));await e.pointerUp(evt(10));
+  e.add('light.a','line');for(const x of [10,20]){e.pointerDown(evt(x));await e.pointerUp(evt(x));}
+  await fire(document,'keydown',{key:'Enter'});
+  assert.deepEqual(s.errors,[]);assert.equal(s.sent.length,2);
+  assert.deepEqual(s.sent.map(o=>o.fixture.shape),['point','line']);
+  for(const {fixture:f} of s.sent){
+   assert.equal(f.ref,resolved?'floor':'absolute');
+   if(resolved){assert.equal(f.building,'house');assert.equal(f.level,'L2');}
+   else{assert.equal(f.building,undefined);assert.equal(f.level,undefined);}
+   const anchors=f.shape==='line'?f.anchors:[f.anchor];
+   assert.ok(anchors.every(a=>a?.host.kind==='opening'&&a.host.id===piece.id&&a.host.frame==='piece'));
+   gableFixtures.push(f);
+  }
+ }finally{s.signal.abort();}
+});
+for(const site of [false,true])await test('point_spot_place_on_'+(site?'yard':'house')+'_model',async()=>{
+ const {createFixtureEditor}=await modules(),s=setup();
+ const piece={id:'model-host',asset:'chair',at:[4,5,3],level:'L2',rotation:0};
+ const b={id:'house',position:[10,20],rotation:90,base:2,levels:[{id:'L2',elevation:11,ceiling:9}],items:[piece],walls:[],rooms:[]};
+ if(site)s.plan.site.furniture=[piece];else s.plan.buildings=[b];
+ s.library.surfaceAt=()=>({kind:'model-part',pieceKind:site?'furniture':'item',pieceId:piece.id,buildingId:site?null:b.id,building:site?null:b,piece,point:[4,5,site?6:17],normal:[1,0,0]});
+ s.library.ground=()=>{throw Error('model click fell to ground');};
+ const e=createFixtureEditor({...s,signal:s.signal.signal,report:err=>s.errors.push(err)});
+ try{for(const shape of ['point','spot']){e.add('light.a',shape);e.pointerDown(evt(10));await e.pointerUp(evt(10));
+  const f=s.sent.at(-1)?.fixture;assert.ok(f,JSON.stringify(s.errors));
+  assert.equal(f.ref,site?'absolute':'floor');if(!site){assert.equal(f.building,'house');assert.equal(f.level,'L2');}assert.equal(f.anchor.host.kind,site?'furniture':'item');assert.equal(f.anchor.host.id,piece.id);
+  assert.ok(Math.abs(f.at[2]-6)<1e-6);assert.equal(f.anchor.local.length,3);
+ }assert.deepEqual(s.errors,[]);}finally{s.signal.abort();}
+});
+for(const site of [false,true])await test('lamp_model_placed_on_'+(site?'yard':'L2_house')+'_model_anchors_without_gap',async()=>{
+ const {createFixtureEditor}=await modules(),s=setup(),piece={id:'table',asset:'chair',at:[4,5],elevation:2,level:'L2'};const b={id:'house',position:[0,0],base:2,levels:[{id:'L2',elevation:11}],items:[piece]};if(site)s.plan.site.furniture=[piece];else s.plan.buildings=[b];
+ window.twinManifest={lamp:{kind:'lamp',name:'Lamp'}};window.promptChoice=async()=> 'lamp';
+ s.library.surfaceAt=()=>({kind:'model-part',pieceKind:site?'furniture':'item',pieceId:piece.id,piece,building:site?null:b,point:[4,5,site?5:16],normal:[0,0,1]});
+ s.library.ground=()=>{throw Error('model click fell to ground');};
+ const e=createFixtureEditor({...s,signal:s.signal.signal,report:err=>s.errors.push(err)});
+ try{await e.addLampModel('light.a');e.pointerDown(evt(10));await e.pointerUp(evt(10));const f=s.sent.at(-1)?.fixture;
+ assert.equal(f?.shape,'model',JSON.stringify(s.errors));assert.deepEqual(f.at,[4,5,5]);assert.equal(f.anchor.host.id,'table');assert.equal(f.ref,site?'absolute':'floor');if(!site){assert.equal(f.building,'house');assert.equal(f.level,'L2');}assert.deepEqual(f.mount_normal,[0,0,1]);}
+ finally{s.signal.abort();window.twinManifest={};}
+});
+for(const site of [false,true])await test('line_area_place_on_'+(site?'yard':'house')+'_model',async()=>{
+ const {createFixtureEditor}=await modules(),s=setup(),piece={id:'model-host',asset:'chair',at:[4,5,3],level:'L2'};
+ const b={id:'house',position:[0,0],levels:[{id:'L2',elevation:11,ceiling:9}],items:[piece],walls:[],rooms:[]};
+ if(site)s.plan.site.furniture=[piece];else s.plan.buildings=[b];
+ s.library.surfaceAt=ev=>({kind:'model-part',pieceKind:site?'furniture':'item',pieceId:piece.id,buildingId:site?null:b.id,building:site?null:b,piece,point:[ev.clientX,ev.clientY,site?6:17],normal:[0,0,1]});
+ s.library.ground=()=>{throw Error('model click fell to ground');};
+ const e=createFixtureEditor({...s,signal:s.signal.signal,report:err=>s.errors.push(err)});
+ try{
+  e.add('light.a','line');for(const x of [10,20]){e.pointerDown(evt(x));await e.pointerUp(evt(x));}
+  await fire(document,'keydown',{key:'Enter'});const line=s.sent.at(-1)?.fixture;assert.equal(line?.shape,'line',JSON.stringify(s.errors));
+  assert.equal(line.ref,site?'absolute':'floor');if(!site){assert.equal(line.building,'house');assert.equal(line.level,'L2');}assert.ok(line.anchors.every(a=>a.host.id===piece.id));assert.ok(line.path.every(p=>p[2]>6));
+  e.add('light.a','area');e.pointerDown(evt(10,10));e.pointerMove(evt(16,14));await e.pointerUp(evt(16,14));
+  await click(byText(document.getElementById('device-tools'),'Finish'));const area=s.sent.at(-1)?.fixture;
+  assert.equal(area?.shape,'area',JSON.stringify(s.errors));assert.equal(area.ref,site?'absolute':'floor');if(!site){assert.equal(area.building,'house');assert.equal(area.level,'L2');};assert.equal(area.anchor.host.id,piece.id);assert.ok(area.at[2]>6);assert.deepEqual(area.facing,[0,0,1]);assert.deepEqual(s.errors,[]);
+ }finally{s.signal.abort();}
+});
+
+for(const site of [false,true])await test('effect_point_on_'+(site?'yard':'house')+'_keeps_anchor',async()=>{
+ const {createFixtureEditor}=await modules(),s=setup(),piece={id:'model-host',asset:'chair',at:[4,5,3],level:'L2'};
+ const b={id:'house',position:[0,0],base:2,levels:[{id:'L2',elevation:11}],items:[piece]};
+ if(site)s.plan.site.furniture=[piece];else s.plan.buildings=[b];
+ s.library.surfaceAt=()=>({kind:'model-part',pieceKind:site?'furniture':'item',pieceId:piece.id,piece,building:site?null:b,point:[4,5,site?6:17],normal:[0,0,1]});
+ window.promptChoice=async()=> 'fire';
+ const e=createFixtureEditor({...s,signal:s.signal.signal,report:err=>s.errors.push(err)});
+ try{await e.addEffect('switch.demo');e.pointerDown(evt(10));await e.pointerUp(evt(10));const f=s.sent.at(-1)?.fixture;
+ assert.equal(f?.type,'fire',JSON.stringify(s.errors));assert.equal(f.anchor.host.id,piece.id);assert.equal(f.ref,site?'absolute':'floor');assert.deepEqual(s.errors,[]);
+ }finally{s.signal.abort();}
+});
+
 await test('upward_fixture_gate_reads_the_mitred_porch_height',async()=>{
  const {createFixtureEditor}=await modules(),s=setup();
  const sections=[
@@ -562,10 +645,21 @@ await test('single_model_placement_failed_save_restores_mode_for_retry',async()=
  }
 });
 
+console.log('GABLE_FIXTURES '+JSON.stringify(gableFixtures));
 finish();
 """
 
 if __name__ == '__main__':
     code, output = run_node(DRIVER, {'root': ROOT.as_posix()})
-    print(output)
+    print('\n'.join(line for line in output.splitlines() if not line.startswith('GABLE_FIXTURES ')))
+    if code == 0:
+        sys.path.insert(0, str(ROOT))
+        from services.twin_fixtures import validate
+
+        fixtures = json.loads(next(line.removeprefix('GABLE_FIXTURES ') for line in output.splitlines()
+                                   if line.startswith('GABLE_FIXTURES ')))
+        assert len(fixtures) == 16
+        for fixture in fixtures:
+            validate({**fixture, 'id': 'fixture:' + str(uuid4())})
+        print('16 gable-window editor fixtures accepted by server validate')
     sys.exit(code if code is not None else 1)

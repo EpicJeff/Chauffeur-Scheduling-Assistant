@@ -53,6 +53,27 @@ def _unit(value, label):
     return [c / length for c in v]
 
 
+def normalize_rotation(value):
+    if (not isinstance(value, (list, tuple)) or len(value) != 3
+            or any(type(v) not in (int, float) or not math.isfinite(v) for v in value)):
+        raise ValueError('Anchor rotation needs three finite angles.')
+    return [((v % 360) - 360 if v % 360 > 180 else v % 360) or 0.0 for v in value]
+
+
+def anchor_direction(rotation):
+    # Model Euler YXZ: Ry(yaw) Rx(pitch) Rz(roll), applied to forward -Y.
+    pitch, yaw, roll = map(math.radians, normalize_rotation(rotation))
+    x, y, z = math.sin(roll), -math.cos(roll)*math.cos(pitch), -math.cos(roll)*math.sin(pitch)
+    result = [x*math.cos(yaw)+z*math.sin(yaw), y, -x*math.sin(yaw)+z*math.cos(yaw)]
+    return [0.0 if abs(v) < 1e-15 else v for v in result]
+
+
+def rotation_from_dir(value):
+    x, y, z = _unit(value, 'Anchor direction')
+    return normalize_rotation([math.degrees(math.acos(max(-1, min(1, -y)))),
+                               0 if math.hypot(x, z) < 1e-12 else math.degrees(math.atan2(-x, -z)), 0])
+
+
 def validate_anchors(value):
     """Return the canonical anchor list, or raise ValueError."""
     if not isinstance(value, list) or len(value) > MAX_ANCHORS:
@@ -70,8 +91,10 @@ def validate_anchors(value):
         if not isinstance(name, str) or len(name) > 60:
             raise ValueError('An anchor name is at most 60 characters.')
         ids.add(aid)
+        rotation = normalize_rotation(raw['rotation_deg']) if 'rotation_deg' in raw else rotation_from_dir(raw.get('dir'))
         anchor = {'id': aid, 'kind': kind, 'name': name.strip(),
-                  'at': _vec3(raw.get('at'), 'Anchor position'), 'dir': _unit(raw.get('dir'), 'Anchor direction')}
+                  'at': _vec3(raw.get('at'), 'Anchor position'), 'rotation_deg': rotation,
+                  'dir': anchor_direction(rotation)}
         if kind == 'light':
             if raw.get('cone_deg') is not None:
                 anchor['cone_deg'] = _finite(raw['cone_deg'], 'cone angle', 10, 160)

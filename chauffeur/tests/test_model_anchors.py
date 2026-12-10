@@ -13,17 +13,33 @@ MOUNT = {'id': 'mount', 'kind': 'mount', 'at': [0, 0.2, -0.1], 'dir': [0, 0, -1]
 
 
 class Anchors(unittest.TestCase):
+    def test_rotation_contract(self):
+        for rotation, direction in [([0, 0, 0], [0, -1, 0]), ([180, 0, 0], [0, 1, 0]),
+                                    ([-90, 0, 0], [0, 0, 1]), ([90, 0, 0], [0, 0, -1]),
+                                    ([0, 0, -90], [-1, 0, 0]), ([0, 0, 90], [1, 0, 0])]:
+            a = ma.validate_anchors([{**LIGHT, 'rotation_deg': rotation}])[0]
+            self.assertEqual(a['rotation_deg'], rotation)
+            for actual, expected in zip(a['dir'], direction):
+                self.assertAlmostEqual(actual, expected)
+        for direction in ([1, 2, 3], [0, 0, -1], [0, 1, 0], [-1, 0, 0]):
+            a = ma.validate_anchors([{**LIGHT, 'dir': direction}])[0]
+            self.assertEqual(a['rotation_deg'][2], 0)
+            self.assertEqual(ma.validate_anchors([a]), [a])
+        for rotation in ([0, 0], [True, 0, 0], ['1', 0, 0], [float('nan'), 0, 0], [0, float('inf'), 0]):
+            with self.assertRaises(ValueError):
+                ma.validate_anchors([{**LIGHT, 'rotation_deg': rotation}])
+
     def test_canonical(self):
         out = ma.validate_anchors([LIGHT, {**LIGHT, 'id': 'spot', 'cone_deg': 40, 'share': 2}, MOUNT])
-        self.assertEqual(out[0], {'id': 'bulb', 'kind': 'light', 'name': 'Bulb', 'at': [0.0, 0.3, 0.1],
+        self.assertEqual(out[0], {'id': 'bulb', 'kind': 'light', 'name': 'Bulb', 'at': [0.0, 0.3, 0.1], 'rotation_deg': [0, 0, 0],
                                   'dir': [0.0, -1.0, 0.0], 'share': 1.0})
         self.assertEqual(out[1]['cone_deg'], 40.0)
         self.assertEqual(out[1]['share'], 2.0)
-        self.assertEqual(out[2], {'id': 'mount', 'kind': 'mount', 'name': '', 'at': [0.0, 0.2, -0.1], 'dir': [0.0, 0.0, -1.0]})
+        self.assertEqual(out[2], {'id': 'mount', 'kind': 'mount', 'name': '', 'at': [0.0, 0.2, -0.1], 'dir': [0.0, 0.0, -1.0], 'rotation_deg': [90, 0, 0]})
 
     def test_unknown_kind_keeps_common_fields(self):
         out = ma.validate_anchors([{'id': 'hinge', 'kind': 'pivot', 'at': [0, 0, 0], 'dir': [0, 1, 0], 'swing': 90}])
-        self.assertEqual(set(out[0]), {'id', 'kind', 'name', 'at', 'dir'})
+        self.assertEqual(set(out[0]), {'id', 'kind', 'name', 'at', 'dir', 'rotation_deg'})
 
     def test_refusals(self):
         bad = [

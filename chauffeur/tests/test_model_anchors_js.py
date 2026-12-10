@@ -1,7 +1,6 @@
 """Model anchors contract, client side: frames, fixture model transform, light sources."""
 from pathlib import Path
 import sys
-import tempfile
 
 from twin_live_node_rig import run
 
@@ -10,6 +9,25 @@ DRIVER = r'''
 const m = await import(file('static/twin/model_anchors.js'));
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
 const nearV = (a, b, eps = 1e-6) => b.forEach((v, i) => near(a[i], v, eps));
+for(const expected of config.rotations || []) {
+ nearV(m.anchorRotation(expected),expected.rotation_deg);
+ nearV(m.anchorDirection(expected.rotation_deg),expected.dir);
+}
+for(const sample of config.hostedModels || []) {
+ const before=m.fixtureModelTransform(sample.before,sample.frame),after=m.fixtureModelTransform(sample.after,sample.frame);
+ const q=new THREE.Quaternion().setFromEuler(new THREE.Euler(40*Math.PI/180,30*Math.PI/180,-20*Math.PI/180,'YXZ'));
+ nearV(after.position.toArray(),before.position.clone().applyQuaternion(q).toArray());
+ assert.ok(after.quaternion.angleTo(q.clone().multiply(before.quaternion))<1e-6,'model orientation follows full host rotation');
+}
+for (const [rotation,dir] of [[[0,0,0],[0,-1,0]],[[180,0,0],[0,1,0]],[[-90,0,0],[0,0,1]],[[90,0,0],[0,0,-1]],[[0,0,-90],[-1,0,0]],[[0,0,90],[1,0,0]]]) {
+  nearV(m.anchorDirection(rotation),dir);
+  nearV(m.anchorRotation({dir}),m.rotationFromDir(dir));
+  assert.equal(m.rotationFromDir(dir)[2],0);
+  nearV(m.anchorDirection(m.rotationFromDir(dir)),dir);
+}
+for(const value of [[0,0],[NaN,0,0],[0,Infinity,0],[true,0,0],['1',0,0]]) assert.throws(()=>m.anchorRotation({rotation_deg:value}));
+nearV(m.anchorRotation({rotation_deg:[-180,720,541]}),[180,0,-179]);
+console.log('ok anchor_rotation_contract');
 
 // copy_frame_applies_fix: height fix doubles, quarter turn maps +x to -z
 const frame = { fix: { height_m: 2, turn: 90 }, size: [1, 1, 1], anchors: [] };
@@ -112,5 +130,24 @@ console.log('ok hostedLampTransform_wall_ceiling_and_defaults');
 
 
 if __name__ == '__main__':
-    tempfile.tempdir = str(Path(__file__).resolve().parents[2])
-    sys.exit(run(DRIVER, {}, prefix='.model_anchors_', timeout=60))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from services.twin_model_anchors import validate_anchors
+    from services import twin_fixtures
+    from copy import deepcopy
+    from unittest.mock import patch
+    table = [[0, 0, 0], [180, 0, 0], [-90, 0, 0], [90, 0, 0], [17, 41, 63],
+             [-180, 720, 541], [89.999, -135, 33], [-77, 145, -91]]
+    rotations = [validate_anchors([dict(id='a', kind='light', at=[0, 0, 0], rotation_deg=r)])[0] for r in table]
+    samples = []
+    for mount_dir in ([0, -1, 0], [0, 0, -1], [1, 2, 3]):
+        for normal in ([0, 0, 1], [1, 0, 0], [0, 0, -1]):
+            frame = {'anchors': validate_anchors([dict(id='mount', kind='mount', at=[.1, .2, .3], dir=mount_dir)]), 'fix': {'turn': 90}}
+            fixture = dict(id='lamp', shape='model', model='demo', ref='absolute', at=[2, 3, 4], mount_normal=normal,
+                           rotation_deg=23, anchor=dict(host=dict(kind='furniture', id='host'), local=[2, 3, 4]))
+            model = dict(buildings=[], site=dict(furniture=[dict(id='host', asset='chair', at=[0, 0])]), light_fixtures={'light.demo': [fixture]})
+            previous = deepcopy(model)
+            model['site']['furniture'][0].update(rotation=30, pitch=40, roll=-20)
+            with patch('services.twin_model_records.get', return_value=frame):
+                twin_fixtures.follow_host_moves(previous, model)
+            samples.append(dict(before=previous['light_fixtures']['light.demo'][0], after=fixture, frame=frame))
+    sys.exit(run(DRIVER, {'rotations': rotations, 'hostedModels': samples}, prefix='.model_anchors_', timeout=60))
