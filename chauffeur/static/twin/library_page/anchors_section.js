@@ -1,7 +1,7 @@
 // Anchors section for the Library Models properties panel.
 // Re-synced in place via propSyncFns so saves never rebuild the panel or steal focus.
 import * as THREE from 'three';
-import { copyPoint, copyDir, modelDir } from '../model_anchors.js';
+import { copyPoint, copyDir, modelDir, anchorRotation, normalizeRotation, rotationFromDir } from '../model_anchors.js';
 import {
   DIRECTIONS, suggestAnchors, pointInside, withoutAnchor, movedAnchor,
   inchesToMetres, metresToInches,
@@ -15,8 +15,10 @@ const SNAP_COS = Math.cos(20 * Math.PI / 180);
 const DIRECTION_PRESETS = Object.freeze([
   ['down', 'Down', new THREE.Vector3(...DIRECTIONS.down)],
   ['up', 'Up', new THREE.Vector3(...DIRECTIONS.up)],
-  ['out', 'Out', new THREE.Vector3(...DIRECTIONS.out)],
+  ['out', 'Front', new THREE.Vector3(...DIRECTIONS.out)],
   ['back', 'Back', new THREE.Vector3(...DIRECTIONS.back)],
+  ['left', 'Left', new THREE.Vector3(...DIRECTIONS.left)],
+  ['right', 'Right', new THREE.Vector3(...DIRECTIONS.right)],
 ]);
 
 const KIND_LABELS = Object.freeze({ light: 'Light', mount: 'Mount', effect: 'Fire' });
@@ -54,6 +56,7 @@ export function mountAnchorsSection(host, {
   setSelectedId,
   setStatus = () => {},
   report = () => {},
+  setGizmoTool = () => {},
   signal,
 }) {
   const section = node('section', null, 'library-map library-anchors');
@@ -70,6 +73,10 @@ export function mountAnchorsSection(host, {
   const addFireBtn=button('Add fire point','add-fire-anchor',()=>setPlacing(getPlacing()==='fire'?null:'fire'),signal);
   actionBar.append(addLightBtn, addMountBtn, addFireBtn);
   section.append(actionBar);
+  const transformBar=node('div',null,'editor-actions library-anchor-actions');
+  transformBar.append(button('Move (W)','anchor-move',()=>setGizmoTool('move'),signal),
+    button('Rotate (E)','anchor-rotate',()=>setGizmoTool('rotate'),signal));
+  section.append(transformBar);
 
   const placingBar = node('div', null, 'library-anchor-placing');
   placingBar.dataset.anchorPlacing = '';
@@ -231,7 +238,7 @@ export function mountAnchorsSection(host, {
       input.dataset.anchorAxis = String(axisIndex);
       input.setAttribute('aria-label', `${axisName} position in inches`);
       input.addEventListener('change', () => {
-        const inches = Number(input.value);
+        const inches = input.value.trim() ? Number(input.value) : NaN;
         const metres = Number.isFinite(inches) ? roundMetres(inches) : NaN;
         if (!Number.isFinite(metres) || Math.abs(metres) > MAX_COORD_M) {
           report(new Error('Enter a valid position in inches.'));
@@ -257,7 +264,27 @@ export function mountAnchorsSection(host, {
       return input;
     });
 
-    // Direction preset buttons (Down / Up / Out / Back).
+    const rotationRow = node('div', null, 'library-anchor-coords');
+    const rotationInputs = ['Pitch','Yaw','Roll'].map((name,i) => {
+      const label = node('label', `${name} (degrees)`), input = node('input');
+      input.type = 'number'; input.step = '1'; input.dataset.anchorRotation = String(i);
+      input.setAttribute('aria-label', `${name} rotation in degrees`);
+      input.addEventListener('change', () => {
+        const value = input.value.trim() ? Number(input.value) : NaN;
+        if (!Number.isFinite(value)) { report(new Error('Enter a finite rotation in degrees.')); sync(); return; }
+        const targetId = getRecord()?.id;
+        if (!targetId) return;
+        patchModel(latest => {
+          if (latest.id !== targetId) return null;
+          const anchor = latest.anchors?.find(a => a.id === anchorId); if (!anchor) return null;
+          const rotation_deg = anchorRotation(anchor); rotation_deg[i] = value;
+          return {anchors:movedAnchor(latest.anchors,anchorId,{rotation_deg:normalizeRotation(rotation_deg)})};
+        }, {targetId});
+      }, {signal:rs});
+      label.append(input); rotationRow.append(label); return input;
+    });
+
+    // Quick directions retain the displayed copy frame, including its turn fix.
     const dirRow = node('div', null, 'editor-actions library-anchor-dirs');
     dirRow.setAttribute('role', 'group');
     dirRow.setAttribute('aria-label', 'Anchor direction');
@@ -277,7 +304,7 @@ export function mountAnchorsSection(host, {
             return null;
           }
           if (!(latest.anchors || []).some(a => a.id === anchorId)) return null;
-          return { anchors: movedAnchor(latest.anchors, anchorId, { dir }) };
+          return { anchors: movedAnchor(latest.anchors, anchorId, { rotation_deg:rotationFromDir(dir) }) };
         }, { targetId });
       }, rs);
       btn.dataset.anchorDir = key;
@@ -286,7 +313,8 @@ export function mountAnchorsSection(host, {
       return [key, vec, btn];
     });
 
-    el.append(head, coordsRow, dirRow);
+    const positionTitle=node('h4','Position (inches)'), rotationTitle=node('h4','Rotation (degrees)');
+    el.append(head, positionTitle, coordsRow, rotationTitle, rotationRow, dirRow);
 
     let lineInput=null,lineCoords=null,toInputs=[];
     if(kind==='effect' && initialAnchor.effect==='fire') {
@@ -407,6 +435,9 @@ export function mountAnchorsSection(host, {
       el.setAttribute('aria-selected', String(!!selected));
       if (document.activeElement !== nameInput) nameInput.value = anchor.name || '';
       const at = anchor.at || [0, 0, 0];
+      positionTitle.hidden=coordsRow.hidden=rotationTitle.hidden=rotationRow.hidden=!selected;
+      const rotation = anchorRotation(anchor);
+      rotationInputs.forEach((input,i)=>{if(document.activeElement!==input)input.value=String(Math.round(rotation[i]*1e6)/1e6);});
       axisInputs.forEach((input, i) => {
         if (document.activeElement !== input) input.value = formatInches(at[i]);
       });
@@ -477,6 +508,7 @@ export function mountAnchorsSection(host, {
     }
 
     const desiredEls = [];
+    transformBar.hidden=!selectedId;
     for (const anchor of anchors) {
       let entry = rowMap.get(anchor.id);
       if (entry && entry.kind !== anchor.kind) {

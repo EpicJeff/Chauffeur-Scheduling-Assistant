@@ -119,6 +119,7 @@
 #material-library .library-anchor-coords label { margin:0; font-size:12px; color:var(--library-muted); }
 #material-library .library-anchor-coords input { display:block; width:100%; min-width:0; margin-top:4px; font-variant-numeric:tabular-nums; }
 #material-library .library-anchor-dirs { margin-top:8px; gap:6px; }
+#material-library .editor-typed-value { position:fixed; z-index:6; width:145px; pointer-events:none; font-size:12px; }
 #material-library .library-anchor-light-opts { display:flex; flex-wrap:wrap; align-items:flex-end; gap:8px; margin-top:8px; }
 #material-library .library-anchor-light-opts label { margin:0; font-size:12px; color:var(--library-muted); }
 #material-library .library-anchor-spot { display:flex; align-items:center; min-height:44px; color:var(--library-text); font-size:13px; }

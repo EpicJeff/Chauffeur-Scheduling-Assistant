@@ -1376,11 +1376,12 @@ function applyOne(plan, operation, mutable = false) {
     return { plan: preview, building: null, level: null, touched: { site: [operation.list] } };
   }
   if (['update_light_fixture', 'update_effect_fixture'].includes(operation.op)) {
-    if (Object.keys(operation.change).some(k => !['at', 'aim', 'rotation_deg', 'scale', 'mount_normal', 'size_ft', 'path', 'snap', 'anchors', 'facing'].includes(k))) return null;
+    if (Object.keys(operation.change).some(k => !['at', 'aim', 'rotation_deg', 'scale', 'mount_normal', 'size_ft', 'path', 'snap', 'anchor', 'anchors', 'facing'].includes(k))) return null;
     const preview = copy(), piece = (operation.op === 'update_effect_fixture' ? preview.effect_fixtures : preview.light_fixtures?.[operation.entity_id])?.find(f => f.id === operation.id);
     if (!piece) throw new LocalMissing(`Missing light fixture: ${operation.id}`);
     Object.assign(piece, structuredClone(operation.change));
-    for (const k of ['snap', 'anchors']) if (piece[k] === null) delete piece[k];
+    if ('at' in operation.change && !('anchor' in operation.change)) delete piece.anchor;
+    for (const k of ['snap', 'anchor', 'anchors']) if (piece[k] === null) delete piece[k];
     return { plan: preview, building: null, level: null, touched: { light_fixtures: [operation.id] } };
   }
   const kind = operation.op === 'move_wall' ? 'wall' : operation.op === 'move_joint' ? 'joint'

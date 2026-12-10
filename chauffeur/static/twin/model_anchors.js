@@ -14,6 +14,29 @@ export const DEFAULT_MOUNT = Object.freeze({ id: 'mount', kind: 'mount', name: '
 export const DEFAULT_WALL_MOUNT = Object.freeze({ id: 'mount', kind: 'mount', name: 'Mount', at: [0, 0, 0], dir: [0, 0, -1] });
 const Y = new THREE.Vector3(0, 1, 0);
 
+export function normalizeRotation(value) {
+  if (!Array.isArray(value) || value.length !== 3 || !value.every(v => typeof v === 'number' && Number.isFinite(v)))
+    throw new Error('Anchor rotation needs three finite angles.');
+  return value.map(v => { const a = ((v % 360) + 360) % 360; return (a > 180 ? a - 360 : a) || 0; });
+}
+// Model-frame Euler YXZ: Ry(yaw) Rx(pitch) Rz(roll), applied to forward -Y.
+// Zero is today's Down; the same order and inverse live in twin_model_anchors.py.
+export const anchorQuaternion = rotation => new THREE.Quaternion().setFromEuler(new THREE.Euler(
+  ...normalizeRotation(rotation).map(v => v * Math.PI / 180), 'YXZ'));
+export const anchorDirection = rotation => new THREE.Vector3(0, -1, 0).applyQuaternion(anchorQuaternion(rotation)).toArray().map(v => Math.abs(v) < 1e-15 ? 0 : v);
+export function rotationFromDir(dir) {
+  if (!Array.isArray(dir) || dir.length !== 3 || !dir.every(v => typeof v === 'number' && Number.isFinite(v)) || Math.hypot(...dir) <= 1e-9)
+    throw new Error('Anchor direction must point somewhere.');
+  const [x,y,z] = new THREE.Vector3(...dir).normalize().toArray();
+  return normalizeRotation([Math.acos(Math.max(-1, Math.min(1, -y))) * 180 / Math.PI,
+    Math.hypot(x,z) < 1e-12 ? 0 : Math.atan2(-x,-z) * 180 / Math.PI, 0]);
+}
+export const anchorRotation = anchor => anchor.rotation_deg !== undefined ? normalizeRotation(anchor.rotation_deg) : rotationFromDir(anchor.dir || [0,-1,0]);
+export function orientedAnchor(anchor) {
+  const rotation_deg = anchorRotation(anchor);
+  return {...anchor, rotation_deg, dir: anchorDirection(rotation_deg)};
+}
+
 // Back centre of the original bounds in the anchor frame (metres, +y up, origin bottom centre, before fix).
 export function defaultWallMount(frame) {
   const size = frame?.size;

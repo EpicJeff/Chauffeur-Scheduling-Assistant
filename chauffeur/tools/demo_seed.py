@@ -1324,6 +1324,18 @@ def seed_library_model():
     return entry['id']
 
 
+def seed_library_anchor_rotation():
+    """Invented model and selected light point for the rotation/gizmo capture."""
+    asset = seed_library_model()
+    from services import twin_model_records
+    record = twin_model_records.get(asset)
+    twin_model_records.update(asset, {'anchors': [
+        dict(id='light-1', kind='light', name='Light', at=[0, .6, 0],
+             rotation_deg=[25, 40, 30], share=1),
+    ]}, record['revision'])
+    return asset
+
+
 def furnish_demo_room():
     """Import invented GLB furniture and place them + the floor lamp fixture in Demo cottage Living."""
     from pathlib import Path

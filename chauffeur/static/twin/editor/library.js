@@ -583,8 +583,13 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       const record = data.buildingId ? findPiece(getPlan(), data.pieceId, data.buildingId) : siteRecord(getPlan(), data.pieceId);
       const piece = record?.piece, asset = (record?.kind === 'opening' ? piece.model : piece?.asset)?.replace(/^polyhaven:/, '');
       if (!asset) continue;
+      const normal = (hit.face?.normal?.clone() || new THREE.Vector3(0,1,0))
+        .applyMatrix3(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)).normalize();
+      if (normal.dot(raycaster.ray.direction) > 0) normal.negate();
       return { kind:'model-part', pieceKind:record.kind, pieceId:piece.id, buildingId:record.building?.id || null,
-        asset, partKey:data.partKey, piece, building:record.building, record };
+        asset, partKey:data.partKey, piece, building:record.building, record,
+        point: record.building ? local(record.building, hit.point).toArray() : [hit.point.x/FT,-hit.point.z/FT,hit.point.y/FT],
+        worldPoint: hit.point.toArray(), normal: [normal.x,-normal.z,normal.y] };
     }
     return null;
   }

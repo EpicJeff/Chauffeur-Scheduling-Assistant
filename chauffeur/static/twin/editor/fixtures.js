@@ -19,6 +19,7 @@ import { libraryModelHref } from './library.js';
 import { fixtureModelHit, SOURCE_LAYER } from '../fixture_models.js';
 import { PICK_LAYER, contains } from '../twin_generator.js';
 import { heightAt, joinedSections, mitredSections } from '../twin_roof.js';
+import { pointAnchor } from './point_snap.js';
 
 const FT = .3048;
 const MOUNT_HINT = 'Use Move to set the mounting surface.';
@@ -251,7 +252,7 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel
       field(row, name, f.at[i], v => save(() => {
         const current = getPlan().light_fixtures?.[entity_id]?.find(r => r.id === f.id) || f;
         const at = [...current.at]; at[i] = numeric(v);
-        return op({ op: 'update_light_fixture', entity_id, id: f.id, change: { at } });
+        return op({ op: 'update_light_fixture', entity_id, id: f.id, change: { at, ...(current.anchor ? {anchor:null} : {}) } });
       }), { locked: !canEdit() });
     }
     if (['point','line','model'].includes(f.shape)) field(row, 'Offset (ft)', f.offset_ft ?? 0, v => change({ offset_ft: numeric(v, -50, 50) }), { locked: !canEdit(), low: -50, high: 50 });
@@ -399,7 +400,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   const helpers = { element, numeric, field, actions, button };
   const effectPlacement = f => f;
   function effectFields(f) {
-    const { width_in, ...placement } = f;
+    const { width_in, anchor, ...placement } = f;
     return placement;
   }
   const effectEntities = device => [...new Set([device.entity_id, ...(device.entities || []).map(e => typeof e === 'string' ? e : e.entity_id),
@@ -450,6 +451,17 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       }
       return null;
     }
+    if (hit?.point && hit.normal && !['wall','room','ceiling'].includes(hit.kind)) {
+      const b = hit.building, p = b?.position || [0,0], a = (b?.rotation || 0)*Math.PI/180;
+      const [x,y,z] = hit.point, normal = [...hit.normal];
+      const at = b ? [p[0]+x*Math.cos(a)-y*Math.sin(a),p[1]+x*Math.sin(a)+y*Math.cos(a),z+(b.base || 0)+buildingGround(getPlan(),b)] : [x,y,z];
+      if (gap) for (let i=0;i<3;i++) at[i] += normal[i]/12;
+      const level = hit.level || hit.piece?.level;
+      const model = hit.kind === 'model-part' ? {kind:hit.pieceKind,id:hit.pieceId,...(b ? {building:b.id} : {})} : null;
+      return {at,normal,ground:false,model,...(b ? {building:b.id,level,floor:(b.levels?.find(l=>l.id===level)?.elevation || 0)+(b.base || 0)+buildingGround(getPlan(),b)} : {}),
+        ...(model ? {snapped:true,pointAnchor:pointAnchor(getPlan(),model,at)} : {})};
+    }
+    if (hit?.kind === 'model-part') return null;
     // Pool and spa water answer the pick with no building: that is a ground placement.
     if (hit?.building) {
       const b = hit.building, a = (b.rotation || 0) * Math.PI / 180, p = b.position || [0, 0];
@@ -474,8 +486,9 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   const shapeTool = createLineFixtureTool({ view, getPlan, surface, canEdit, report, host: options,
     finishHost: dock ? el('device-tools') : null, onDone: cancel,
     encode(fixture, hit) {
+      if (hit.model && fixture.at) return {...fixture,ref:'absolute',anchor:pointAnchor(getPlan(),hit.model,fixture.at)};
       if (hit.snapped || fixture.anchors?.some(Boolean)) return {...fixture,ref:'absolute'};
-      const context = hit.ground ? {ref:'ground'} : {ref:'floor',building:hit.building,level:hit.level};
+      const context = hit.ground ? {ref:'ground'} : hit.building ? {ref:'floor',building:hit.building,level:hit.level} : {ref:'absolute'};
       const local = p => [p[0],p[1],p[2] - height(context,p)];
       return {...fixture,...context,...(fixture.path ? {path:fixture.path.map(local)} : {at:local(fixture.at)})};
     },
@@ -817,10 +830,11 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     const active = mode;
     const isModel = active.kind === 'add_model' || (active.kind === 'move' && active.f.shape === 'model');
     const hit = surface(event, isModel ? { standOff: false, onSurface: true } : true); if (!hit) return;
-    const ref = hit.ground ? 'ground' : 'floor', base = ref === 'ground' ? groundAt(getPlan(), ...hit.at) : height({ ref, building: hit.building, level: hit.level }, hit.at);
+    const ref = hit.model ? 'absolute' : hit.ground ? 'ground' : hit.building ? 'floor' : 'absolute', base = ref === 'ground' ? groundAt(getPlan(), ...hit.at) : height({ ref, building: hit.building, level: hit.level }, hit.at);
+    const attachment = hit.model ? {anchor:pointAnchor(getPlan(),hit.model,hit.at)} : {};
     if (active.kind === 'move') {
       const context = { ref, ...(ref === 'floor' ? { building: hit.building, level: hit.level } : {}) };
-      const change = { ...context, at: [hit.at[0], hit.at[1], hit.at[2] - base] };
+      const change = { ...context, at: [hit.at[0], hit.at[1], hit.at[2] - base],anchor:null,...attachment };
       if (active.f.shape === 'model') change.mount_normal = hit.normal;
       if (active.f.aim) { const target = absolute(active.f, active.f.aim); change.aim = [target[0], target[1], target[2] - height(context, target)]; }
       const hadHint = active.f.shape === 'model' && convertedFixtures.has(active.f.id);
@@ -838,6 +852,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       if (active.pending) return;
       active.pending = true;
       const f = { shape: 'model', model: active.model, ref, at: [hit.at[0], hit.at[1], hit.at[2] - base],
+        ...attachment,
         mount_normal: hit.normal, rotation_deg: 0,
         ...(ref === 'floor' ? { building: hit.building, level: hit.level } : {}) };
       try {
@@ -849,6 +864,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       if (mode === active) cancel(); return;
     }
     const f = { shape: active.shape, ref, at: [hit.at[0], hit.at[1], hit.at[2] - base],
+      ...attachment,
       ...(ref === 'floor' ? { building: hit.building, level: hit.level } : {}) };
     if (f.shape === 'spot') Object.assign(f, { aim: hit.ceiling ? [f.at[0], f.at[1], hit.floor - base] : [f.at[0] + 20, f.at[1], f.at[2]], cone_deg: 90, softness: .3 });
     await op(active.effectType ? { op: 'add_effect_fixture', fixture: { ...effectFields(f), type: active.effectType, ...(active.entity_id ? { entity: active.entity_id } : {}) } }
@@ -877,10 +893,10 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       const kind = f.snap?.host.kind, building = ['wall','step'].includes(kind) && plan.buildings?.find(b => b[kind === 'wall' ? 'walls' : 'stairs']?.some(p => p.id === f.snap.host.id));
       const piece = building && building[kind === 'wall' ? 'walls' : 'stairs'].find(p => p.id === f.snap.host.id);
       const toAbsolute = p => [p[0],p[1],p[2] + fixtureReference(plan, f, p)];
-      const resolved = ['point','line','model'].includes(f.shape) ? resolveFixture(f, plan) : null;
+      const resolved = resolveFixture(f, plan);
       let mesh;
       if (f.shape === 'line' || f.shape === 'area') {
-        const points = f.shape === 'line' ? resolved.path : areaOutline({...f,at:toAbsolute(f.at)});
+        const points = f.shape === 'line' ? resolved.path : areaOutline(resolved);
         mesh = fixtureStroke(points);
       } else {
         const p = resolved?.at || toAbsolute(at); mesh = new THREE.Mesh(new THREE.SphereGeometry(.12, 10, 6), new THREE.MeshBasicMaterial({ fog: false, color: FIXTURE_COLOR, toneMapped: false }));

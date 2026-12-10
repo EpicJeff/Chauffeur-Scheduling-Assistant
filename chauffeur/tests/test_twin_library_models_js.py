@@ -1953,6 +1953,20 @@ await test('anchors_direction_preset_captures_displayed_frame_during_delayed_tur
   c.cleanup(page);
 });
 
+await test('anchor_rotation_fields_and_six_quick_buttons',async()=>{
+ const rec=makeModel(MODEL_ID,{fix:{turn:0},anchors:[{id:'light-1',kind:'light',at:[0,.3,0],dir:[0,-1,0]}]});
+ const c=createHarness({initialSearch:'?model='+MODEL_ID,models:[rec]}),page=mountLibraryPage(c.host,{api:c.api});
+ await page.ready;await pause(40);
+ const row=c.host.querySelector('[data-anchor-row="light-1"]');await click(row);
+ for(const [key,dir] of [['down',[0,-1,0]],['up',[0,1,0]],['out',[0,0,1]],['back',[0,0,-1]],['left',[-1,0,0]],['right',[1,0,0]]]){
+  await click(row.querySelector(`[data-anchor-dir="${key}"]`));await pause(40);
+  const anchor=c.models.get(MODEL_ID).anchors[0];assert.ok(anchor.rotation_deg);anchor.dir.forEach((v,i)=>assert.ok(Math.abs(v-dir[i])<1e-6));
+ }
+ await edit(row.querySelector('[data-anchor-rotation="2"]'),'change',{value:'541'});await pause(40);
+ assert.equal(c.models.get(MODEL_ID).anchors[0].rotation_deg[2],-179);
+ assert.ok(page.modelsView.preview.gizmoView.scene.getObjectByName('editor-gizmo3d'),'selected anchor mounts shared gizmo');
+ c.cleanup(page);
+});
 finish();
 """
 

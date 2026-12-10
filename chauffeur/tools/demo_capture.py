@@ -60,6 +60,7 @@ OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinne
 OPT_IN_SHOTS += ('argyle-home-mission-ask', 'argyle-home-board-ready')
 OPT_IN_SHOTS += ('argyle-home-week', 'argyle-home-family-day')
 OPT_IN_SHOTS += ('twin-line-corner',)
+OPT_IN_SHOTS += ('library-anchor-rotation',)
 OPT_IN_SHOTS += ('twin-shade-match',)
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
@@ -514,6 +515,10 @@ SURFACE_STATE = r"""({shot, final = false}) => {
         });
     }
   }
+  if (shot === 'library-anchor-rotation') {
+    ready = path.endsWith('/house/library') && seen('canvas[aria-label="Orbit model preview with 6 ft scale figure"]');
+    if (final) ready = ready && seen('[data-anchor-row="light-1"][aria-selected="true"]') && seen('[data-anchor-rotation="2"]');
+  }
   if (shot === 'library-models') {
     ready = path.endsWith('/house/library')
       && seen('[data-library-tab="models"][aria-selected="true"]')
@@ -792,7 +797,7 @@ def _assert_surface(page, name, final=False):
 
 
 def _wait_surface(page, name):
-    timeout = MODEL_READY_TIMEOUT if name in ('library-models', 'library-model-pieces') else TWIN_READY_TIMEOUT if name.startswith('twin-') else READY_TIMEOUT
+    timeout = MODEL_READY_TIMEOUT if name in ('library-models', 'library-model-pieces', 'library-anchor-rotation') else TWIN_READY_TIMEOUT if name.startswith('twin-') else READY_TIMEOUT
     with _shot_stage(name, SURFACE_LABELS[name], timeout=timeout):
         page.wait_for_function(
             '(spec) => { const s = (' + SURFACE_STATE + ')(spec); return s.blocked || s.ready; }',
@@ -2104,26 +2109,31 @@ def _capture_pages(served, data, token, out, shots):
                               const r = b?.roofs?.find(x => x.id === 'r1');
                               return !r?.edges?.[0]?.downspouts;
                             }""", timeout=READY_TIMEOUT)
-        if 'library-models' in shots:
-            from tools.demo_seed import seed_library_model
-            with _shot_stage('library-models', 'model seed'):
-                asset_id = seed_library_model()
+        for library_shot in ('library-models', 'library-anchor-rotation'):
+            if library_shot not in shots:
+                continue
+            from tools.demo_seed import seed_library_model, seed_library_anchor_rotation
+            with _shot_stage(library_shot, 'model seed'):
+                asset_id = seed_library_anchor_rotation() if library_shot == 'library-anchor-rotation' else seed_library_model()
             with desktop.context.browser.new_context(viewport=dict(width=1600, height=900),
                     device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                     service_workers='block') as library_context:
                 page = library_context.new_page()
                 setup_page(page)
-                goto_surface(page, 'library-models', 'house/library?model=' + asset_id)
-                with _shot_stage('library-models', 'lighter versions', timeout=MODEL_READY_TIMEOUT):
+                goto_surface(page, library_shot, 'house/library?model=' + asset_id)
+                with _shot_stage(library_shot, 'lighter versions', timeout=MODEL_READY_TIMEOUT):
                     page.wait_for_selector('[data-model-part="Glass"]', state='visible', timeout=MODEL_READY_TIMEOUT)
                     page.evaluate(LIBRARY_PARTS_FRAME)
+                    if library_shot == 'library-anchor-rotation':
+                        page.locator('[data-anchor-row="light-1"]').click()
+                        page.locator('[data-anchor-rotation="2"]').scroll_into_view_if_needed()
                     page.wait_for_function(
                         '(spec) => { const s = (' + SURFACE_STATE + ')(spec); return s.blocked || s.ready; }',
-                        arg=dict(shot='library-models', final=True), timeout=MODEL_READY_TIMEOUT)
-                    _assert_surface(page, 'library-models', final=True)
+                        arg=dict(shot=library_shot, final=True), timeout=MODEL_READY_TIMEOUT)
+                    _assert_surface(page, library_shot, final=True)
                 # The Library preview has its own RAF loop, not window.__twin.
                 # Non-twin settle waits for fonts, spinners and two rendered frames.
-                save(page, 'library-models', False)
+                save(page, library_shot, False)
         if 'library-model-pieces' in shots:
             from tools.demo_seed import seed_library_collection
             with _shot_stage('library-model-pieces', 'collection seed'):

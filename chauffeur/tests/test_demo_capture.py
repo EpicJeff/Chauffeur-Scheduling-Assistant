@@ -3210,6 +3210,10 @@ with isolated_data() as data:
     assert lamp_item['object_kind'] == 'lamp' and lamp_item['emissive'] is True
     fixtures = model['light_fixtures'][DEMO_LAMP_ENTITY]
     assert len(fixtures) == 1 and fixtures[0]['shape'] == 'model' and fixtures[0]['model'] == assets['wall_sconce']
+    from tools.demo_seed import seed_library_anchor_rotation
+    rotated = twin_model_records.get(seed_library_anchor_rotation())
+    anchor = rotated['anchors'][0]
+    assert anchor['rotation_deg'] == [25, 40, 30] and len(anchor['dir']) == 3
 print('collection and lamp models seeds passed')
 '''
         result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
