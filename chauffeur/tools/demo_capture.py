@@ -22,6 +22,7 @@ Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-flat-ceiling --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-line-corner --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-shade-match --timeout 240 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-light-on-model --timeout 360 --out "<dir>"
 
 All service imports live in the isolated worker. The supervisor owns its data
 directory and process tree, including a browser that fails during launch.
@@ -62,6 +63,7 @@ OPT_IN_SHOTS += ('argyle-home-week', 'argyle-home-family-day')
 OPT_IN_SHOTS += ('twin-line-corner',)
 OPT_IN_SHOTS += ('library-anchor-rotation',)
 OPT_IN_SHOTS += ('twin-shade-match',)
+OPT_IN_SHOTS += ('twin-light-on-model',)
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
@@ -75,6 +77,7 @@ VIEW_MODE_STILLS = (
       for mode in ('lit', 'unlit', 'wireframe', 'litwire', 'clay', 'game')),
 )
 LINE_CORNER_STILLS = ('twin-line-corner', 'twin-line-corner-close')
+LIGHT_ON_MODEL_STILLS = ('twin-light-on-model', 'twin-light-on-model-close', 'twin-light-on-model-moved')
 SHADE_MATCH_HOURS = (10, 13, 17)
 SHADE_MATCH_STILLS = tuple(f'twin-shade-match-{frame}-{hour}' for hour in SHADE_MATCH_HOURS for frame in ('overview', 'porch'))
 GIZMO_STILLS = (
@@ -147,6 +150,10 @@ SURFACE_LABELS.update({f'twin-shade-match-{frame}-{hour}': f'{label} at {hour}:0
                        for hour in SHADE_MATCH_HOURS
                        for frame, label in (('overview', 'tree shade, covered patio and shaded wall'),
                                             ('porch', 'covered patio slab and shaded wall'))})
+SURFACE_LABELS.update(dict(zip(LIGHT_ON_MODEL_STILLS, (
+    'model-mounted lights and house front at night',
+    'yard bench surface light close-up',
+    'yard bench light after moving and turning its host'))))
 # Demo-only three-quarter hero pose, in scene metres. The viewer's default
 # floor-outline fit excludes the porch/overhangs and the panel's bottom shelf.
 # The served-model projection test reserves 15% around the complete buildings
@@ -186,6 +193,50 @@ PORCH_STAIRS_CAMERA = dict(position=[1.2, 3.8, 7.5], target=[4.2672, 0.15, 2.438
 # (20, -6.5) ft looking up from under the patio.
 LINE_CORNER_CAMERA = dict(position=[1.07, 1.07, 0.30], target=[4.57, 1.83, 1.22])
 LINE_CORNER_CLOSE_CAMERA = dict(position=[5.18, 1.52, 1.07], target=[6.10, 2.44, 1.98])
+# Scene metres: front yard and house, then the bench's back-slat light and
+# ground pool. The moved view keeps the same framing around its new centre.
+LIGHT_ON_MODEL_CAMERA = dict(position=[10.2, 5.2, 11.6], target=[4.6, 1.0, 1.4])
+LIGHT_ON_MODEL_CLOSE_CAMERA = dict(position=[6.8, 2.8, 7.5], target=[4.2672, .6, 4.2672])
+LIGHT_ON_MODEL_MOVED_CAMERA = dict(position=[8.0, 2.8, 7.5], target=[5.4864, .6, 4.2672])
+
+# Read the rendered plan with the same lot-coordinate resolver as live lights.
+LIGHT_ON_MODEL_POSITION = r"""async ({entity, id}) => {
+  const url = new URL((window.chfBase ?? '../') + 'static/twin/live/emitters.js', location.href);
+  const {resolveFixture} = await import(url.href);
+  const plan = window.__twin.plan;
+  const fixture = plan.light_fixtures?.[entity]?.find(f => f.id === id);
+  if (!fixture?.anchor) throw new Error('Model-mounted spot or its anchor is missing');
+  return resolveFixture(fixture, plan).at;
+}"""
+LIGHT_ON_MODEL_EDIT = r"""async ({op, token}) => {
+  const response = await fetch((window.chfBase ?? '../') + 'api/house/editor/op', {
+    method: 'POST', headers: {'Content-Type': 'application/json', 'x-member-token': token},
+    body: JSON.stringify({op, reason: 'demo move and turn the light host'})
+  });
+  if (!response.ok) throw new Error('Model host edit failed: HTTP ' + response.status);
+  return (await response.json()).round;
+}"""
+
+
+def light_on_model_move_op():
+    from tools.demo_seed import DEMO_MODEL_YARD_ID, DEMO_MODEL_MOVE_BY, DEMO_MODEL_TURN_DEG
+    return dict(op='batch', ops=[
+        dict(op='move_site_item', list='furniture', id=DEMO_MODEL_YARD_ID, by=list(DEMO_MODEL_MOVE_BY)),
+        dict(op='set_object', list='furniture', id=DEMO_MODEL_YARD_ID,
+             properties=dict(rotation=DEMO_MODEL_TURN_DEG)),
+    ])
+
+
+def light_on_model_expected(before):
+    """Independent rigid move of the seeded spot in the demo's flat front yard."""
+    import math
+    from tools.demo_seed import DEMO_MODEL_YARD_AT, DEMO_MODEL_MOVE_BY, DEMO_MODEL_TURN_DEG
+    x, y = [before[i] - DEMO_MODEL_YARD_AT[i] for i in (0, 1)]
+    angle = math.radians(DEMO_MODEL_TURN_DEG)
+    return [DEMO_MODEL_YARD_AT[0] + DEMO_MODEL_MOVE_BY[0] + x * math.cos(angle) - y * math.sin(angle),
+            DEMO_MODEL_YARD_AT[1] + DEMO_MODEL_MOVE_BY[1] + x * math.sin(angle) + y * math.cos(angle), before[2]]
+
+
 # Shade-match views (tools/demo_seed.py seed_shade_match): the oak's court, the
 # covered patio and the front wall under it from the south-east, then the patio
 # slab and wall from the garden. The default demo site sits at latitude 40 and
@@ -278,6 +329,20 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     ready = path.endsWith('/house/twin') && twin;
     if (final) ready = ready && (view.bake?.fresh?.() || []).includes('light.demo_floor_lamp')
       && view.state?.time === 'night';
+  }
+  if (shot === 'twin-light-on-model' || shot === 'twin-light-on-model-close' || shot === 'twin-light-on-model-moved') {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final) ready = ready && (view.bake?.fresh?.() || []).includes('light.demo_floor_lamp')
+      && (view.bake?.models?.stats?.()?.bricks || 0) >= 2
+      && view.state?.time === 'night'
+      && (view.plan?.site?.furniture || []).some(p => p.id === 'demo-light-yard-bench')
+      && (view.plan?.buildings || []).some(b => b.id === 'synth-house'
+        && (b.items || []).some(p => p.id === 'demo-light-house-table'))
+      && (view.plan?.light_fixtures?.['light.demo_floor_lamp'] || []).filter(f => f.anchor
+        && ['demo-light-yard-bench', 'demo-light-house-table'].includes(f.anchor.host?.id)).length === 2;
+    if (final && shot === 'twin-light-on-model-moved') ready = ready
+      && (view.plan?.site?.furniture || []).some(p => p.id === 'demo-light-yard-bench'
+        && p.at?.[0] === 18 && p.at?.[1] === -14 && p.rotation === 90);
   }
   if (shot === 'twin-lamp-models') {
     ready = path.endsWith('/house/twin') && twin;
@@ -909,7 +974,7 @@ def capture(out, shots, timeout=82):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model')
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -927,6 +992,7 @@ def _still_names(shots):
             VIEW_MODE_STILLS if shot == 'twin-view-modes' else
             GIZMO_STILLS if shot == 'twin-gizmo' else
             LINE_CORNER_STILLS if shot == 'twin-line-corner' else
+            LIGHT_ON_MODEL_STILLS if shot == 'twin-light-on-model' else
             SHADE_MATCH_STILLS if shot == 'twin-shade-match' else
             ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else
             ('study-standards', 'study-standards-unit') if shot == 'study-standards' else (shot,))]
@@ -936,7 +1002,7 @@ def _clear_shots(out, shots):
     for name in _still_names(shots):
         (out / (name + '.png')).unlink(missing_ok=True)
     # Measurements belong to one run; a failed retry must not leave the last one.
-    for shot in shots:
+    for shot in dict.fromkeys([*shots, *_still_names(shots)]):
         (out / (shot + '.json')).unlink(missing_ok=True)
 
 
@@ -952,7 +1018,7 @@ def _publish_stills(stage, out, shots):
         for temporary, destination in pending:
             os.replace(temporary, destination)
         # A shot may leave measurements beside its stills (twin-shade-match).
-        for shot in shots:
+        for shot in dict.fromkeys([*shots, *_still_names(shots)]):
             if (stage / (shot + '.json')).is_file():
                 descriptor, filename = tempfile.mkstemp(prefix='.chauffeur-demo-', suffix='.tmp', dir=out)
                 pending.append((Path(filename), out / (shot + '.json')))
@@ -1367,6 +1433,83 @@ def navigate(page, served, name, path):
         if page.locator('#pin-modal-skip').is_visible():
             page.locator('#pin-modal-skip').click()
         _wait_surface(page, name)
+
+
+def _capture_light_on_model(served, data, token, out, browser):
+    """Two real editor bakes, fresh viewers, and a measured host-follow check."""
+    import math
+    import house_editor_model_harness as H
+    from tools.demo_seed import DEMO_LAMP_ENTITY, DEMO_MODEL_SPOT_ID, DEMO_TIMEZONE
+    fake = data.get('_fake')
+    states = {eid: fake.states[eid]['state'] for eid in ('light.demo_moonbeam', DEMO_LAMP_ENTITY)
+              if fake and eid in fake.states}
+    for eid, state in (('light.demo_moonbeam', 'off'), (DEMO_LAMP_ENTITY, 'on')):
+        if eid in states:
+            fake.states[eid]['state'] = state
+    measures = dict(units='lot feet', fixture_id=DEMO_MODEL_SPOT_ID, move=light_on_model_move_op())
+    options = dict(viewport=dict(width=1600, height=900), device_scale_factor=1,
+                   reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block')
+    try:
+        for moved in (False, True):
+            name = 'twin-light-on-model-moved' if moved else 'twin-light-on-model'
+            with browser.new_context(**options) as context:
+                editor = context.new_page()
+                prepare(editor, served, data, token)
+                editor_timeout = max(READY_TIMEOUT, 30000)
+                with _shot_stage(name, 'editor for model lighting bake', timeout=editor_timeout):
+                    H.open_editor(editor, served, timeout=editor_timeout)
+                    if moved:
+                        editor.evaluate(LIGHT_ON_MODEL_EDIT, dict(op=light_on_model_move_op(), token=token))
+                        # Reload from the API result's persisted round, rather than
+                        # mutating window.__twin or baking the old editor plan.
+                        H.open_editor(editor, served, timeout=editor_timeout)
+                    editor.wait_for_function(
+                        "() => !!(window.__twin?.bake && /^Lighting /.test(document.querySelector('#twin-bake-controls output')?.textContent || ''))",
+                        timeout=editor_timeout)
+                with _shot_stage(name, 'model lighting bake', timeout=BAKE_TIMEOUT):
+                    editor.get_by_role('button', name='Bake lighting', exact=True).click(timeout=READY_TIMEOUT)
+                    editor.wait_for_function("""(lamp) => {
+                      const b = window.__twin?.bake, st = b?.state();
+                      return !!st?.key && !st.baking && (b.fresh() || []).includes(lamp);
+                    }""", arg=DEMO_LAMP_ENTITY, timeout=BAKE_TIMEOUT)
+            with browser.new_context(**options) as context:
+                viewer = context.new_page()
+                prepare(viewer, served, data, token, 'family')
+                navigate(viewer, served, name, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+                poses = ((name, LIGHT_ON_MODEL_MOVED_CAMERA),) if moved else (
+                    (name, LIGHT_ON_MODEL_CAMERA), ('twin-light-on-model-close', LIGHT_ON_MODEL_CLOSE_CAMERA))
+                for still, pose in poses:
+                    with _shot_stage(still, 'night model-mounted lights', timeout=BAKE_TIMEOUT):
+                        viewer.evaluate("""(pose) => {
+                          const v = window.__twin;
+                          v.setTime('night');
+                          v.setNightBrightness(0, {persist: false});
+                          v.controls.minPolarAngle = 0;
+                          v.controls.maxPolarAngle = Math.PI;
+                          v.controls.minDistance = .2;
+                          v.controls.maxDistance = 1e6;
+                          v.setCameraState(pose);
+                          v.render();
+                        }""", pose)
+                        viewer.wait_for_function(
+                            """(lamp) => (window.__twin?.bake?.fresh?.() || []).includes(lamp)
+                              && (window.__twin?.bake?.models?.stats?.()?.bricks || 0) >= 2""",
+                            arg=DEMO_LAMP_ENTITY, timeout=BAKE_TIMEOUT)
+                    with _shot_stage(still, 'model light warmup', timeout=MODEL_READY_TIMEOUT):
+                        _ready_evaluate(viewer, 'window.__twin.bake.models.warm()', timeout=MODEL_READY_TIMEOUT)
+                        viewer.evaluate('() => window.__twin.render()')
+                    _save_still(viewer, still, out, data, True)
+                position = viewer.evaluate(LIGHT_ON_MODEL_POSITION, dict(entity=DEMO_LAMP_ENTITY, id=DEMO_MODEL_SPOT_ID))
+                measures['after' if moved else 'before'] = position
+                if moved:
+                    measures['expected'] = light_on_model_expected(measures['before'])
+                    measures['error_ft'] = math.dist(position, measures['expected'])
+                    if measures['error_ft'] > 1e-5:
+                        raise RuntimeError('Model-mounted spot did not follow the host move and turn')
+        (out / 'twin-light-on-model-moved.json').write_text(json.dumps(measures, indent=2), encoding='utf-8')
+    finally:
+        for eid, state in states.items():
+            fake.states[eid]['state'] = state
 
 
 def _capture_pages(served, data, token, out, shots):
@@ -2512,6 +2655,8 @@ def _capture_pages(served, data, token, out, shots):
             finally:
                 if fake and prev_moonbeam is not None and 'light.demo_moonbeam' in fake.states:
                     fake.states['light.demo_moonbeam']['state'] = prev_moonbeam
+        if 'twin-light-on-model' in shots:
+            _capture_light_on_model(served, data, token, out, desktop.context.browser)
         if 'twin-line-corner' in shots:
             from tools.demo_seed import DEMO_LAMP_ENTITY
             browser = desktop.context.browser
@@ -2689,6 +2834,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-line-corner' in shots:
             from tools.demo_seed import seed_line_corner
             seed_line_corner()
+        if 'twin-light-on-model' in shots:
+            from tools.demo_seed import seed_light_on_model
+            seed_light_on_model()
         if 'twin-shade-match' in shots:
             from tools.demo_seed import seed_shade_match
             seed_shade_match()
