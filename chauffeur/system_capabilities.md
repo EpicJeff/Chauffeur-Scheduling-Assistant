@@ -1,6 +1,10 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1100 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1101 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1101 (2026-12-10, offline tests only, NOT device-verified): Things that need you show up when you come back to Argyle home.**
+
+Design `docs/design/argyle-four-fixes.md` piece 4. `/api/stream` sends `data: waiting` when `services/argyle_waiting.signal_waiting()` moves `LAST_WAITING_AT`: a board search finishes (`boards.create(search_finished=True)`, `boards.append_round`) or a mission enters `waiting_user` (`missions._close`, only on the transition). The app shell calls `PwaHome.recheckWaiting()` on that message (forced), on returning to the foreground and on a bfcache restore (forced); the foreground return also reconnects a closed stream whether or not a driver is selected. `recheckWaiting` re-reads finished boards (`POST api/me/argyle_home/open`) and Needs you (`pwaRefreshMissionNeeds`) in parallel, one at a time, unforced calls at most once per 10 s, a forced call during a run queues exactly one more. New finished boards merge into the ones already announced (deduped, newest first), so an empty re-check never drops an unseen board. Greeting redraws (from a re-check or `onBriefUpdated`) happen only at rest (greeting mode, no sheet, input not focused, not listening); otherwise they wait and draw on the next return to the greeting, so an open answer, sheet or typing is never yanked. Tests: `tests/test_pwa_home.py` (waiting scenarios; the greeting sheet now stays open on a candidate change and the new card mounts after Back), `tests/test_argyle_waiting.py`.
 
 **v2.499.1100 (2026-12-10, offline tests only, NOT device-verified): "Navigate to <event>" finds the event from loose wording.**
 
