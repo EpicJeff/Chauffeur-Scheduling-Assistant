@@ -268,8 +268,8 @@
             if (finished) return;
             finished = true;
             clearTimeout(timer);
-            if (!current()) return;
             status.remove();
+            if (!current()) return;
             if (ready && typeof scheduleData !== 'undefined' && scheduleData) restoreCard = mount();
             if (!restoreCard) host.dispatchEvent(new CustomEvent('pwa-card-empty'));
         };
@@ -1228,34 +1228,35 @@
             : params.scope === 'family' && allowed('family') ? summaryDay(host, params, true) : mountBrief('day', host, params),
         summary:(host, params) => params.through ? summaryDays(host, params) : summaryDay(host, params),
     });
+    function mountPlanDay(host, params) {
+        if (allowed('family') && typeof scheduleData !== 'undefined' && !scheduleData) {
+            return waitForSchedule(host, 'Loading drives…', () => mountPlanDay(host, params));
+        }
+        if (!allowed('family') || typeof pwaRefreshPlan !== 'function'
+            || typeof pwaBriefSelectDate !== 'function' || typeof scheduleData === 'undefined'
+            || !scheduleData || typeof currentDates === 'undefined') return null;
+        const date = dateOf(params.date);
+        // A cold Plan card reads its date without selecting a day or view.
+        if (!currentDates.includes(date) && (!currentDates.length || (!selectedDriverId
+            && !(typeof isKeepingUpAdult === 'function' && isKeepingUpAdult())))) return summaryPlanDay(host, params);
+        const reachable = currentDates.includes(date) || !!selectedDriverId
+            || (typeof isKeepingUpAdult === 'function' && isKeepingUpAdult());
+        if (!reachable) return null;
+        const result = prepare('family', () => {
+            const selected = pwaBriefSelectDate(date);
+            pwaRefreshPlan();
+            return selected;
+        });
+        const find = () => {
+            const index = currentDates.indexOf(date);
+            return index < 0 ? null : document.querySelector(`#pane-${index} #pane-events`);
+        };
+        const restore = borrow('plan', host, find, !!result?.then);
+        if (restore) finishBorrow(host, result, () => pwaRefreshPlan());
+        return restore;
+    }
     PwaCards.register('plan_day', {
-        mount(host, params) {
-            if (allowed('family') && typeof scheduleData !== 'undefined' && !scheduleData) {
-                return waitForSchedule(host, 'Loading drives…', () => summaryPlanDay(host, params));
-            }
-            if (!allowed('family') || typeof pwaRefreshPlan !== 'function'
-                || typeof pwaBriefSelectDate !== 'function' || typeof scheduleData === 'undefined'
-                || !scheduleData || typeof currentDates === 'undefined') return null;
-            const date = dateOf(params.date);
-            // A cold Plan card reads its date without selecting a day or view.
-            if (!currentDates.includes(date) && (!currentDates.length || (!selectedDriverId
-                && !(typeof isKeepingUpAdult === 'function' && isKeepingUpAdult())))) return summaryPlanDay(host, params);
-            const reachable = currentDates.includes(date) || !!selectedDriverId
-                || (typeof isKeepingUpAdult === 'function' && isKeepingUpAdult());
-            if (!reachable) return null;
-            const result = prepare('family', () => {
-                const selected = pwaBriefSelectDate(date);
-                pwaRefreshPlan();
-                return selected;
-            });
-            const find = () => {
-                const index = currentDates.indexOf(date);
-                return index < 0 ? null : document.querySelector(`#pane-${index} #pane-events`);
-            };
-            const restore = borrow('plan', host, find, !!result?.then);
-            if (restore) finishBorrow(host, result, () => pwaRefreshPlan());
-            return restore;
-        },
+        mount: mountPlanDay,
         summary(host, params) {
             return summaryPlanDay(host, params);
         },

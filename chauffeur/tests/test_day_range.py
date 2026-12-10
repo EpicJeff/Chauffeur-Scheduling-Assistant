@@ -336,6 +336,20 @@ class DayRangeTests(unittest.TestCase):
         with patch.object(access, 'cached_schedule', return_value={**schedule, 'events': []}):
             self.assertEqual(self.read(viewer=self.adult)['days'][0]['rows'], [])
 
+    def test_attendance_only_shared_calendar_is_an_event_not_a_ride(self):
+        storage.update_member('adult', {'passenger_id': None})
+        self.adult = storage.get_member('adult')
+        child_event = event('shared-activity', title='Demo activity', calendar_ids=['pax'])
+        storage.set_cached_schedule({'events': [child_event],
+                                     'driver_events': {'driver': ['shared-activity']},
+                                     'assignments': {'shared-activity': 'other'}})
+        result = tools.execute_tool('get_days', {'start_date': str(DAY), 'end_date': str(DAY)}, actor=self.adult)
+        self.assertEqual(result['status'], 'success', result)
+        self.assertEqual(result['days'][0]['count'], 1)
+        row = result['days'][0]['rows'][0]
+        self.assertEqual((row['event_id'], row['kind'], row['meta']),
+                         ('shared-activity', 'event', ''))
+
     def test_viewer_uses_only_filtered_schedule(self):
         hidden = event('private', private=True)
         storage.set_cached_schedule({**self.schedule, 'events': [hidden]})

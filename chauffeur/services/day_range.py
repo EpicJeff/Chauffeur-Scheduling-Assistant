@@ -83,7 +83,8 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
         sources = ride_sources if ride_sources is not None else [ev]
         covered = any((assignments.get(source.get('id')) and not str(assignments[source['id']]).startswith('ghost_'))
                       or assist_assignments.get(source.get('id')) for source in sources)
-        kind = 'drive' if own_drive else ('ride' if covered else 'event')
+        passenger_bound = any(_bound(source, passenger_calendars, passenger_tags) for source in sources)
+        kind = 'drive' if own_drive else ('ride' if covered and passenger_bound else 'event')
         if kind == 'drive' and not can_assign:
             kind = 'ride'
         meta, time_label = '', ''
