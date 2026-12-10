@@ -4,6 +4,7 @@ import { FT } from '../twin_generator.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
 import { buildingCentre, lotPoint } from './energy_geometry.js';
 import { collectStaticOccluders, buildOccluderBVH, buildOccludedCone, createConeMaterials } from './cone_occluder.js';
+import { mountSecurityCards } from './security_cards.js';
 
 export const SECURITY_COLOR = '#ef4949';
 export function alarmSummary(panels, stale = false) {
@@ -45,7 +46,7 @@ export function cameraDirection(marker, roomCentre, houseCentre) {
 }
 const FALLBACK_FOV_DEG = 2 * Math.atan(0.45) * 180 / Math.PI;
 
-function resolveConeSpec(marker, layout, plan) {
+export function resolveConeSpec(marker, layout, plan) {
   const building = plan.buildings?.find(b => b.id === marker.building);
   const base = buildingGround(plan, building);
   const originFt = [marker.at[0], marker.at[1], marker.at[2] + base];
@@ -154,7 +155,8 @@ export function mountSecurity({view, live, overlays = view.scene}) {
     const specs = cones.map(entry => {
       const freshMarker = currentLayout.markers?.find(m => m.device_id === entry.marker.device_id) || entry.marker;
       entry.marker = freshMarker;
-      return resolveConeSpec(freshMarker, currentLayout, view.plan);
+      entry.spec = resolveConeSpec(freshMarker, currentLayout, view.plan);
+      return entry.spec;
     });
     const dirtyIndices = [];
     for (let i = 0; i < cones.length; i++) {
@@ -186,6 +188,7 @@ export function mountSecurity({view, live, overlays = view.scene}) {
   }
 
   rebuildCones({ forceGeometry: true });
+  const cards = mountSecurityCards({view, live, cameras:cones});
 
   const host = view.renderer3?.domElement?.parentElement;
   if (host?.addEventListener) {
@@ -195,12 +198,14 @@ export function mountSecurity({view, live, overlays = view.scene}) {
   }
 
   return {warmObjects: () => [...emphasis, ...cones].map(r => r.mesh),
+    draw: mode => cards.draw(mode),
     rebuild: () => rebuildCones({ forceGeometry: true }),
     update(mode) {
       rebuildCones({ forceGeometry: false });
       const on = modeShows(mode, 'security');
       for (const {marker, mesh} of emphasis) mesh.visible = on && !live.stale() && securityAttention(marker, live.state(marker.entity_id));
       for (const {mesh} of cones) mesh.visible = on;
+      cards.draw(mode);
     },
     key() {
       const currentLayout = live.layout();
@@ -222,6 +227,7 @@ export function mountSecurity({view, live, overlays = view.scene}) {
         status: mixed ? '' : status, content: mixed ? [alarmDetails] : []};
     },
     stop() {
+      cards.stop();
       events.abort();
       root.removeFromParent();
       root.traverse(o => {

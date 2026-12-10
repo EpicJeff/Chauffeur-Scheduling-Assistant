@@ -505,6 +505,41 @@ def scenario_alarm_code_sheet_not_a_dialog():
         L.no_errors(s)
 
 
+def scenario_security_card_never_sends_a_token():
+    s = L.serve()
+    if s is None:
+        return
+    L.reset()
+    L.facts()
+    with s.browser(launch_args=L.GPU_ARGS) as page:
+        page.add_init_script("localStorage.setItem('chauffeur.twin.modes.v1', JSON.stringify(['security']))")
+        seen = L.record(page)
+        _open(page, s)
+        L.aim_kitchen(page)
+        selector = '.twin-security-card[data-entity-id="' + CAMERA + '"]'
+        page.wait_for_selector(selector, state='visible', timeout=15000)
+        check(L.wait_for(page, lambda: page.locator(selector).get_attribute('data-state') == 'still', 8),
+              'Security shows the pinned camera still on Low tier')
+        check(L.wait_for(page, lambda: bool(page.locator(selector + ' img').evaluate(
+            "img => img.complete && img.naturalWidth > 0 && img.src.startsWith('blob:')")), 8),
+              'the pinned camera decodes a frame from memory')
+        camera_urls = [u for _m, u, _b in seen if 'api/house/camera/' in u]
+        check(camera_urls and not [u for u in camera_urls if 'token=' in u],
+              ('pinned still requests never carry tokens', camera_urls))
+        page.evaluate("() => window.__twin.live.setModes([])")
+        check(L.wait_for(page, lambda: not page.locator(selector).is_visible(), 3),
+              'turning Security off hides the pinned camera')
+        # Allow a cancelled in-flight request to drain, then prove the loop stays stopped.
+        page.wait_for_timeout(3000)
+        start = len(seen)
+        page.wait_for_timeout(3000)
+        extra = [u for _m, u, _b in seen[start:] if 'api/house/camera/' in u or 'api/camera_proxy_stream/' in u]
+        check(not extra, ('no pinned still or stream requests after Security is off', extra))
+        check(not [u for _m, u, _b in seen if 'api/house/camera/' in u and 'token=' in u],
+              'no camera route URL carries a token throughout the scenario')
+        L.no_errors(s)
+
+
 # --- Task 5: the camera -------------------------------------------------------------------
 
 STILL_JS = """() => {
@@ -521,6 +556,7 @@ def scenario_camera_ring_shows_a_still_and_refreshes():
     L.reset()
     L.facts()
     with s.browser(launch_args=L.GPU_ARGS) as page:
+        page.add_init_script("localStorage.setItem('chauffeur.twin.modes.v1', JSON.stringify(['lights', 'climate', 'energy']))")
         seen = L.record(page)
         _open(page, s)
         L.aim_kitchen(page)
@@ -752,6 +788,7 @@ SCENARIOS = [
     scenario_unlock_asks_once,
     scenario_alarm_code_sheet_not_a_dialog,
     scenario_camera_ring_shows_a_still_and_refreshes,
+    scenario_security_card_never_sends_a_token,
     scenario_more_opens_the_ha_light_card_and_it_controls_through_the_grid,
     scenario_lock_has_no_more_card,
     scenario_card_refusal_falls_back_to_our_ring,
