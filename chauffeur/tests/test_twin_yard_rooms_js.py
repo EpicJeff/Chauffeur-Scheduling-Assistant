@@ -34,11 +34,11 @@ await test('yard House target, orbit framing, no room outline, back and orbit-on
  assert.equal(outlines,0,'no yard room outline in the scene');
  assert.equal(textOf(document.getElementById('twin-path')),'House \u203a Pool deck');
  const before=v.camera.position.clone();
- assert.equal(l.swipe(80,0),false); assert.equal(l.snapshot().room,'pool');
+ assert.equal(l.swipe,undefined); assert.equal(l.snapshot().room,'pool');
  assert.ok(v.camera.position.equals(before),'yard swipe leaves the camera unchanged');
  assert.ok(l.up()); assert.equal(l.snapshot().level,'house');
  l.go({building:'b',room:'inside'},{immediate:true});
- assert.ok(l.swipe(80,0)); assert.equal(l.snapshot().room,'pool');
+ assert.equal(l.swipe,undefined); assert.equal(l.snapshot().room,'inside'); assert.equal(v.camera.fov,60);
 });
 await test('yard attention markers are limited to House and their own room',()=>{
  const row = {yard:true,building:null,room:'pool',look:'attention'};
@@ -47,11 +47,12 @@ await test('yard attention markers are limited to House and their own room',()=>
  assert.ok(deviceAtLevel({level:'room',building:null,room:'pool'},row));
  assert.equal(deviceAtLevel({level:'room',building:null,room:'grill'},row),false);
 });
-await test('level navigation frames yard rooms (orbit) and indoor rooms (above) to fill the screen',async()=>{
+await test('level navigation frames yard rooms to fill the screen and enters indoor rooms at eye height',async()=>{
  const THREE=await import('three'),sizes=[];
  for(const outdoor of [false,true]){
   v.levels.go({building:outdoor?null:'b',room:outdoor?'pool':'inside'},{immediate:true});
   v.camera.updateMatrixWorld(true);
+  if(!outdoor){assert.equal(v.camera.fov,60);assert.equal(v.camera.near,.05);assert.ok(Math.abs(v.camera.position.y/.3048-5.33)<.01);continue;}
   const points=rect(outdoor?20:0,0).map(([x,y])=>new THREE.Vector3(x*.3048,(outdoor?4:0)*.3048,-y*.3048).project(v.camera));
   assert.ok(points.every(p=>Math.abs(p.x)<1&&Math.abs(p.y)<1&&Math.abs(p.z)<1));
   const size=[(Math.max(...points.map(p=>p.x))-Math.min(...points.map(p=>p.x)))*v.camera.aspect/2,
@@ -59,7 +60,7 @@ await test('level navigation frames yard rooms (orbit) and indoor rooms (above) 
   const short=Math.min(v.camera.aspect,1);assert.ok(Math.min(...size)/short>=.5);
   sizes.push(size);
  }
- // Indoor stays top-down; the yard room orbits, so the two framings differ by design.
+ // The yard room still fits in orbit; the indoor room uses a fixed eye point.
 });
 await test('editor yard selection outline uses lot feet once and clears on deselection',async()=>{
  const THREE = await import('three');
