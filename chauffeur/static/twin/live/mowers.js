@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { groundAt } from '../twin_ground.js';
+import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
 import { sendOp } from '../editor/api.js';
 // The controls registry loads first: its controls share helpers through a cycle.
 import './kinds.js';
@@ -65,9 +66,12 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     const x = park.at[0] * scale * axes[0] * (o.mirror_x ? -1 : 1) / FT;
     const y = -park.at[2] * scale * axes[2] * (o.mirror_y ? -1 : 1) / FT;
     const a = dock.yaw * RAD;
+    let turn = park.turn_deg;
+    if (o.mirror_x) turn = -turn;
+    if (o.mirror_y) turn = 180 - turn;
     return {at: [dock.at[0] + x * Math.cos(a) - y * Math.sin(a),
       dock.at[1] + x * Math.sin(a) + y * Math.cos(a)],
-      lift: park.at[1] * scale * axes[1], yaw: dock.yaw + park.turn_deg};
+      lift: park.at[1] * scale * axes[1], yaw: dock.yaw + turn};
   }
   function place(row, x, y, heading, dock = false) {
     row.x = x; row.y = y; row.heading = heading;
@@ -75,7 +79,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     const ground = groundAt(view.plan, x, y);
     // A hosted node already includes its floor/slab and authored elevation.
     const base = dock && row.dock?.building && row.dock.authoredWorldY != null ? row.dock.authoredWorldY
-      : row.building ? row.authoredWorldY
+      : dock && row.building ? row.authoredWorldY
       : (ground + (dock ? row.dock?.object.elevation || 0 : row.object.elevation || 0)) * FT;
     point.set(x * FT, base + (dock ? row.park.lift : 0), -y * FT);
     row.node.position.copy(point.applyMatrix4(row.inverse));
@@ -139,8 +143,11 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
       objects = new Map();
       for (const list of ['furniture', 'planting']) for (const object of view.plan.site?.[list] || []) objects.set(object.id, {object, list, at: object.at, yaw: object.rotation || 0});
       for (const b of view.plan.buildings || []) for (const object of b.items || []) {
-        const a = (b.rotation || 0) * RAD, at = object.at;
-        if (at) objects.set(object.id, {object, building: b.id,
+        let at;
+        try {at = object.host ? hostPoint(b, object.host, object.offset || 0) : freeObjectPoint(b, object);}
+        catch {continue;} // A removed host must not hide the remaining mowers.
+        const a = (b.rotation || 0) * RAD;
+        objects.set(object.id, {object, building: b.id,
           at: [(b.position?.[0] || 0) + at[0] * Math.cos(a) - at[1] * Math.sin(a),
             (b.position?.[1] || 0) + at[0] * Math.sin(a) + at[1] * Math.cos(a)], yaw: (object.rotation || 0) + (b.rotation || 0)});
       }
@@ -171,7 +178,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
       const key = JSON.stringify([entry.object.gps_anchor, entry.object.bearing_fix_deg, row.park, view.site?.front_bearing_deg]);
       const wasTracking = row.tracking;
       row.tracking = row.connected && !!row.source.position && !!row.gps && !!entry.object.gps_anchor && row.state?.state !== 'docked';
-      if (row.tracking && (!wasTracking || key !== row.key)) {row.track = createTrack(); row.fixKey = null;}
+      if (row.tracking && (!wasTracking || key !== row.key)) {row.track = createTrack({ageInitialFix: !row.hasFix}); row.fixKey = null;}
       row.key = key;
       row.stale = false; row.staleAt = Infinity;
       if (row.tracking) {
@@ -180,14 +187,14 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
         const fixKey = JSON.stringify([position, state?.last_updated, state?.last_changed]);
         if (fixKey !== row.fixKey) {
           const received = now(), t = Number.isFinite(stamp) ? stamp : received;
-          row.fixTime = row.fixKey == null ? received - Math.max(0, received - t) : received;
+          row.fixTime = !row.hasFix ? received - Math.max(0, received - t) : received;
           row.fixKey = fixKey; row.track.push({...position, t}, received);
         }
         row.observed = position; row.staleAt = row.fixTime + 120000;
         const pose = row.track.pose(now()); row.stale = pose.stale && row.state?.state === 'mowing'; place(row, pose.x, pose.y, pose.heading);
         if (pose.moving) moving.add(row);
       } else if (!row.connected && row.reached && entry.object.mower_entity && row.x != null) {
-        row.stale = true;
+        row.stale = !row.heldDock && !!current?.stale?.();
         // Reapply the held world pose if the scene was rebuilt during the blip.
         place(row, row.x, row.y, row.heading || 0, row.heldDock);
       } else {
@@ -196,6 +203,9 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
         else {restore(row); row.x = entry.at?.[0]; row.y = entry.at?.[1];}
       }
       if (row.tracking) row.heldDock = false;
+      // A docked snapshot also consumes the session's first GPS observation.
+      // Later tracking resets must not reapply that fix's pre-open HA age.
+      if (row.connected && row.gps) row.hasFix = true;
       label(row);
     }
     for (const [id, row] of rows) if (!present.has(id)) {restore(row); row.label.remove(); rows.delete(id);}
@@ -218,6 +228,8 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
       unsubscribe = current?.subscribe?.(() => {
         // layout() returns a defensive clone. Layout changes replace the live
         // controller; reading it on every state push defeats reference filtering.
+        // poll() replaces the whole states object, so polls always re-run update
+        // by design. Do not convert polling to in-place mutation.
         const states = current.peek?.() || {};
         for (const row of rows.values()) {
           const ids = [row.object.mower_entity, row.source.position, row.source.battery, row.source.progress];

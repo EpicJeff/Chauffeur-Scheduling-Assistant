@@ -80,6 +80,7 @@ try {
  }
  const before=liveModule.layoutKey(t.live.layout());
  assert.notEqual(before,liveModule.layoutKey({...t.live.layout(),mower_sources:{}}));
+ assert.notEqual(before,liveModule.layoutKey({...t.live.layout(),can_edit_house:!t.live.layout().can_edit_house}),'role change remounts the live layer');
 } finally {t.cleanup();delete globalThis.EventSource;}
 assert.deepEqual(domErrors,[]);
 console.log('ok mower shelf, rendered selection card, GPS refresh and live source subscription');

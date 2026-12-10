@@ -71,6 +71,7 @@ export const layoutKey = (layout, plan = {}) => JSON.stringify([
   layout?.camera_views,
   layout?.climate_zones,
   layout?.mower_sources,
+  layout?.can_edit_house,
   (layout?.devices || []).map(d => [d.device_id, d.host]),
   (layout?.rooms || []).map(r => [r.building, r.room, r.level, r.yard, r.state, r.area_id, r.name, r.lights, r.polygon_world]),
   (layout?.devices || []).map(d => [d.device_id, d.name, d.kind, d.entity_id, d.entities, d.area_id, d.building, d.room, d.yard, d.offered, d.accessories]),

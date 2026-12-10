@@ -5,6 +5,14 @@ from twin_live_node_rig import run
 DRIVER = r"""
 const {mountMowers}=await import(file('static/twin/live/mowers.js'));
 const checks=[],check=(n,f)=>checks.push([n,f]);
+async function hostItem(t,object,at){
+ const {itemOperation}=await import(file('static/twin/editor/library.js'));
+ const b=t.view.plan.buildings[0],room={id:'garage',level:'L1',polygon:[[0,0],[20,0],[20,20],[0,20]]};b.rooms=[room];
+ const op=itemOperation({building:b,piece:room,kind:'room',point:[...at,0],surface:'floor'},
+  {id:object.asset||'builtin-mower',object_kind:object.object_kind});
+ delete object.at;Object.assign(object,{host:op.host,src:'library',state:'existing'});
+ assert.deepEqual(object.host,{floor:'garage',u:at[0]/20,v:at[1]/20});
+}
 async function fixture(parent=true,initialStale=false){
  const t=await rig({devices:[]});t.clock=1000;t.ops=[];t.listeners=new Set();
  t.mower={id:'m',object_kind:'mower',name:'Yard mower',at:[9,9],rotation:14,mower_entity:'lawn_mower.yard',dock:'d',gps_anchor:{lat:40,lon:-75}};
@@ -76,16 +84,18 @@ check('model tap, ground raycast, permissions, missing readings and missing mode
 check('moving a building item respects its parent and samples graded ground without touching its authored pose',async()=>{
  const t=await fixture();try{
  t.view.plan.site.furniture=[];t.view.plan.buildings[0].items=[t.mower,t.dock];
+ await hostItem(t,t.mower,[9,9]);await hostItem(t,t.dock,[2,3]);
  const parent=new THREE.Group();parent.position.set(5,2,7);parent.rotation.y=Math.PI/3;parent.scale.setScalar(.3048);t.view.scene.add(parent);parent.add(t.node);
  t.layer.update();t.node.updateWorldMatrix(true,true);const world=t.node.getWorldPosition(new THREE.Vector3());assert.ok(Math.abs(world.x-2*.3048)<1e-6);assert.ok(Math.abs(world.z+3*.3048)<1e-6);
+ assert.ok(document.querySelector('[data-mower-label="m"]'),'hosted mower has a row and label');
  assert.ok(Math.abs(world.y-2.04)<1e-6,'hosted mower parks above its authored slab');
  const yaw=new THREE.Euler().setFromQuaternion(t.node.getWorldQuaternion(new THREE.Quaternion()),'YXZ').y;
  assert.ok(Math.abs(yaw-65*Math.PI/180)<1e-6);
  t.view.plan.site.terraces=[{polygon:[[-20,-20],[20,-20],[20,20],[-20,20]],height:4,blend:0}];
- t.states['lawn_mower.yard'].state='mowing';t.update();assert.ok(Math.abs(t.node.getWorldPosition(world).y-2)<1e-6);
+ t.states['lawn_mower.yard'].state='mowing';t.update();assert.ok(Math.abs(t.node.getWorldPosition(world).y-4*.3048)<1e-6,'tracking samples graded ground');
  const traverse=t.view.scene.traverse;t.view.scene.traverse=()=>{throw Error('no scene walk per frame');};
  t.layer.draw();t.layer.draw();t.view.scene.traverse=traverse;
- assert.deepEqual(t.mower.at,[9,9]);
+ assert.deepEqual(t.mower.host,{floor:'garage',u:.45,v:.45});assert.equal(t.mower.at,undefined);
  }finally{t.dispose();}
 });
 check('dock model park transforms and imported fallback',async()=>{
@@ -100,8 +110,10 @@ check('dock model park transforms and imported fallback',async()=>{
  }
  t.dock.scale_axes=[2,3,4];t.dock.mirror_y=true;t.dock.rotation=90;t.layer.update();
  near(t.node.position.x,2*.3048+1.2);near(t.node.position.y,2*.3048+.18);
+ const nose=new THREE.Vector3(0,0,-1).applyQuaternion(t.node.quaternion),tower=new THREE.Vector3(2*.3048,0,-3*.3048).sub(t.node.position);tower.y=0;
+ assert.ok(nose.dot(tower)>0,'mirror_y mower nose faces the tower');
  rememberImport({id:'import-dock',revision:1,parts:[]});t.dock.asset='import-dock';t.dock.scale_axes=[1,1,1];t.layer.update();
- near(t.node.position.x,2*.3048);near(t.node.position.z,-3*.3048);near(t.node.position.y,2*.3048+.06);near(t.node.rotation.y,Math.PI/2);
+ near(t.node.position.x,2*.3048);near(t.node.position.z,-3*.3048);near(t.node.position.y,2*.3048+.06);near(t.node.rotation.y,3*Math.PI/2);
  // Pinned GPS is the parked mower's point, including its transformed offset.
  t.dock.asset='builtin-mower-dock';t.dock.mirror_y=false;t.states['lawn_mower.yard'].state='mowing';t.layer.update();
  near(t.node.position.x,2*.3048-.3);near(t.node.position.z,-3*.3048);
@@ -111,7 +123,7 @@ check('dock model park transforms and imported fallback',async()=>{
  t.view.plan.site.terraces=[];
  rememberImport({id:'import-custom-dock',revision:1,parts:[],park:{at:[.1,.05,-.3],turn_deg:90}});
  Object.assign(t.dock,{asset:'import-custom-dock',scale_axes:[2,3,4],mirror_x:true,mirror_y:true,rotation:90});t.layer.update();
- near(t.node.position.x,2*.3048+1.8);near(t.node.position.z,-3*.3048+.3);near(t.node.position.y,2*.3048+.225);near(t.node.rotation.y,Math.PI);
+ near(t.node.position.x,2*.3048+1.8);near(t.node.position.z,-3*.3048+.3);near(t.node.position.y,2*.3048+.225);near((t.node.rotation.y%(2*Math.PI)+2*Math.PI)%(2*Math.PI),0);
  }finally{t.dispose();}
 });
 check('unrelated pushes skip state updates and scene traversal',async()=>{
@@ -128,7 +140,9 @@ check('unrelated pushes skip state updates and scene traversal',async()=>{
 check('stale uses receive time after first fix and only mowing ages out',async()=>{
  for(const state of ['mowing','paused']){
   const t=await fixture();try{
-   t.clock=300000;t.states['lawn_mower.yard'].state=state;t.update();
+   t.clock=300000;t.states['lawn_mower.yard'].state=state;
+   // First snapshot of a session opened on the lawn still carries its HA age.
+   t.layer.stop();t.layer=mountMowers({view:t.view,live:()=>t.current,now:()=>t.clock});t.update();
    assert.equal(/Position stale/.test(document.querySelector('[data-mower-label="m"]').textContent),state==='mowing');
    // A new fix on a panel five minutes fast starts gliding locally and is fresh.
    t.states['device_tracker.yard'].last_updated=new Date(3000).toISOString();t.states['device_tracker.yard'].attributes.latitude+=10/3.28084/110540;t.update();
@@ -140,8 +154,50 @@ check('stale uses receive time after first fix and only mowing ages out',async()
 check('building dock plate uses authored slab height for site mower',async()=>{
  const t=await fixture();try{
  t.dock.asset='builtin-mower-dock';t.view.plan.site.furniture=[t.mower];t.view.plan.buildings[0].items=[t.dock];
+ await hostItem(t,t.dock,[2,3]);
  const dockNode=new THREE.Group();dockNode.userData.pieceId='d';dockNode.position.y=2.5;t.view.scene.add(dockNode);
  t.layer.update();assert.ok(Math.abs(t.node.position.y-2.54)<1e-6);
+ }finally{t.dispose();}
+});
+check('held docked pose keeps its normal label during an HA blip',async()=>{
+ const t=await fixture();try{
+ const label=document.querySelector('[data-mower-label="m"]'),before=label.textContent,position=t.node.position.clone();
+ t.current.stale=()=>true;t.layer.draw();assert.ok(t.node.position.equals(position));assert.equal(label.textContent,before);assert.equal(label.style.opacity,'1');
+ }finally{t.dispose();}
+});
+check('live remount gap holds lawn pose without a stale flash',async()=>{
+ const t=await fixture();try{
+ t.states['lawn_mower.yard'].state='mowing';t.update();const position=t.node.position.clone(),controller=t.current;
+ t.current=null;t.layer.draw();assert.ok(t.node.position.equals(position));assert.doesNotMatch(document.querySelector('[data-mower-label="m"]').textContent,/Position stale/);
+ t.current=controller;t.layer.draw();assert.ok(t.node.position.equals(position));
+ }finally{t.dispose();}
+});
+check('docked time does not age the first mowing fix or a later restart',async()=>{
+ const t=await fixture();try{
+ for(let i=0;i<2;i++){
+  t.clock+=300000;t.states['lawn_mower.yard'].state='mowing';t.update();
+  assert.doesNotMatch(document.querySelector('[data-mower-label="m"]').textContent,/Position stale/);
+  t.clock+=120001;t.layer.draw();assert.match(document.querySelector('[data-mower-label="m"]').textContent,/Position stale/);
+  t.states['lawn_mower.yard'].state='docked';t.update();
+ }
+ }finally{t.dispose();}
+});
+check('hosted garage dock supplies transformed park, GPS origin and rotation pivot',async()=>{
+ const t=await fixture();try{
+ const b=t.view.plan.buildings[0];b.position=[10,20];b.rotation=90;b.items=[t.dock];t.view.plan.site.furniture=[t.mower];
+ t.dock.asset='builtin-mower-dock';t.dock.rotation=0;await hostItem(t,t.dock,[2,3]);
+ const dockNode=new THREE.Group();dockNode.userData.pieceId='d';dockNode.position.y=2.5;t.view.scene.add(dockNode);
+ const origin=[7-.2/.3048,22],near=(a,b)=>assert.ok(Math.abs(a-b)<1e-5,`${a} != ${b}`);
+ t.layer.update();near(t.node.position.x,origin[0]*.3048);near(t.node.position.z,-origin[1]*.3048);near(t.node.position.y,2.54);
+ t.states['lawn_mower.yard'].state='mowing';t.update();near(t.node.position.x,origin[0]*.3048);near(t.node.position.z,-origin[1]*.3048);
+ t.states['device_tracker.yard'].attributes.latitude+=10/3.28084/110540;t.update();
+ await t.open();assert.equal(t.button('Fix rotation').disabled,false);
+ t.view.pick=()=>({kind:'terrain',point:[(origin[0]-10)*.3048,0,-origin[1]*.3048]});
+ await press(t.button('Fix rotation'));await t.tapAt([500,500]);near(t.ops.at(-1).properties.bearing_fix_deg,90);
+ // A free building object uses position; an orphaned host cannot break the layer.
+ delete t.dock.host;t.dock.position=[2,3,0];b.items.push({id:'orphan',object_kind:'mower',host:{floor:'missing',u:0,v:0}});
+ t.states['lawn_mower.yard'].state='docked';t.layer.update();near(t.node.position.x,origin[0]*.3048);
+ assert.equal(document.querySelector('[data-mower-label="orphan"]'),null);
  }finally{t.dispose();}
 });
 check('HA blip holds last lawn pose and unavailable first open parks',async()=>{

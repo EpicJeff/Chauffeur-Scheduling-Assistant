@@ -20,7 +20,7 @@ export function bearingFix(observed, actual, dockAt) {
   return short(Math.atan2(ox * ay - oy * ax, ox * ax + oy * ay) / RAD);
 }
 
-export function createTrack({minStepFt = 0.5, staleMs = 120000, maxGlideMs = 10000} = {}) {
+export function createTrack({minStepFt = 0.5, staleMs = 120000, maxGlideMs = 10000, ageInitialFix = true} = {}) {
   let ready = false, newestT = 0, fromX = 0, fromY = 0, x = 0, y = 0, start = 0, duration = 0;
   let headingFrom = 0, headingTo = 0, turnAt = 0, received = 0;
   // A borrowed result: reading a moving track never allocates a pose per frame.
@@ -39,7 +39,8 @@ export function createTrack({minStepFt = 0.5, staleMs = 120000, maxGlideMs = 100
     if (!ready) {
       // Only the initial snapshot carries its pre-open age. Subsequent fixes
       // use receipt time, so panel/server clock skew cannot stop the glide.
-      received = receivedAt - Math.max(0, receivedAt - fix.t);
+      // A reset within an observed session disables that initial age too.
+      received = receivedAt - (ageInitialFix ? Math.max(0, receivedAt - fix.t) : 0);
       ready = true; fromX = x = fix.x; fromY = y = fix.y; newestT = fix.t; start = receivedAt; return;
     }
     const gap = fix.t - newestT; newestT = fix.t; received = receivedAt;

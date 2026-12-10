@@ -35,6 +35,11 @@ near(bearingFix({x:12,y:34},{x:12,y:34},dock),0);
 t=createTrack();t.push({x:0,y:0,t:1000},1000);t.push({x:10,y:0,t:3000},303000);
 near(t.pose(304000).x,5);assert.equal(t.pose(304000).stale,false);
 t=createTrack();t.push({x:0,y:0,t:1000},300000);assert.equal(t.pose(300000).stale,true);
+// A reset after a docked observation is still the same viewer session. Keep
+// HA timestamps for ordering/glide while starting freshness at local receipt.
+t=createTrack({ageInitialFix:false});t.push({x:0,y:0,t:1000},300000);
+assert.equal(t.pose(300000).stale,false);assert.equal(t.pose(420001).stale,true);
+t.push({x:10,y:0,t:3000},500000);near(t.pose(501000).x,5);
 console.log('GPS bearings, scale, correction, glide, cap, heading, stale and duplicates passed');
 """
 
