@@ -474,6 +474,12 @@ await test('model_slot_assigns_swaps_and_clears_lamp_models',async()=>{
   const rot=mNode.querySelector('[aria-label="Rotation (degrees)"]');
   rot.value='90';await fire(rot,'change');
   assert.deepEqual(s.sent.at(-1),{op:'update_light_fixture',entity_id:'light.a',id:modelRow.id,change:{rotation_deg:90}});
+  const size=mNode.querySelector('[aria-label="Scale"]');
+  assert.equal(Number(size.value),1);assert.equal(Number(size.min),.05);assert.equal(Number(size.max),20);
+  size.value='2.5';await fire(size,'change');
+  assert.deepEqual(s.sent.at(-1),{op:'update_light_fixture',entity_id:'light.a',id:modelRow.id,change:{scale:2.5}});
+  const sent=s.sent.length;size.value='30';await fire(size,'change');
+  assert.equal(s.sent.length,sent);
   const off=mNode.querySelector('[aria-label="Offset (ft)"]');
   off.value='1.5';await fire(off,'change');
   assert.deepEqual(s.sent.at(-1),{op:'update_light_fixture',entity_id:'light.a',id:modelRow.id,change:{offset_ft:1.5}});

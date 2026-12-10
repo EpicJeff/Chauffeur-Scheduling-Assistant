@@ -252,6 +252,7 @@ export function fixtureCard({ entity_id, getPlan, canEdit, op, onAdd, onAddModel
           row.append(hint);
         }
         field(row, 'Rotation (degrees)', f.rotation_deg ?? 0, v => change({ rotation_deg: numeric(v) }), { locked: !canEdit() });
+        field(row, 'Scale', f.scale ?? 1, v => change({ scale: numeric(v, .05, 20) }), { locked: !canEdit(), low: .05, high: 20, step: .05 });
       }
       modelUpdaters.push(() => {
         slot.refresh();
