@@ -878,7 +878,7 @@ def _anchor_frame(model, host):
                 if not section or not section.get('rect'):
                     return None
                 axis = 1 if section.get('ridge') == 'y' else 0
-                origin = [p['x'],p['y'],section['plate']+p.get('sill',0)]
+                origin = [p.get('x', 0), p.get('y', 0), section['plate'] + p.get('sill', 0)]
                 origin[axis] = section['rect'][axis+(2 if p.get('gable') == 'rear' else 0)]
                 yaw = 90 if axis == 0 else 0
             frames.append((origin,[yaw,0,0]))
@@ -1216,10 +1216,14 @@ def _follow_point_anchor(before, after, fixture, cache, explicit=None):
         delta = direction([aim[i]-prior[i] for i in range(3)])
         aim = [point[i]+delta[i] for i in range(3)]
         fixture['aim'] = [*aim[:2], aim[2]-_anchor_reference(after, fixture, aim)]
-    # String facing presets are resolved by the client ('out' uses hostNormal).
-    # Preserve the authored strings rather than guessing a lot vector.
-    if fixture['shape'] == 'model' or fixture['shape'] == 'area' and isinstance(fixture.get('facing'), list):
-        normal = fixture.get('mount_normal', [0, 0, 1]) if fixture['shape'] == 'model' else fixture.get('facing', 'down')
+    # Vertical presets have exact normals for rotation maths; keep the authored
+    # strings. 'out' is resolved by the client's hostNormal, so leave it alone.
+    facing = fixture.get('facing', 'down')
+    if fixture['shape'] == 'model' or fixture['shape'] == 'area' and (isinstance(facing, list) or facing in ('down', 'up')):
+        normal = fixture.get('mount_normal', [0, 0, 1]) if fixture['shape'] == 'model' else facing
+        if isinstance(normal, str):
+            normal = [0, 0, -1 if normal == 'down' else 1]
+
         def dot(a, b):
             return sum(x*y for x, y in zip(a, b))
 
@@ -1249,7 +1253,8 @@ def _follow_point_anchor(before, after, fixture, cache, explicit=None):
         x = direction([x[i]*math.cos(radians)+tangent[i]*math.sin(radians) for i in range(3)])
         normal = direction(normal)
         base = _mount_tangent(normal, record) if fixture['shape'] == 'model' else axis(normal)
-        fixture['mount_normal' if fixture['shape'] == 'model' else 'facing'] = normal
+        if fixture['shape'] == 'model' or isinstance(facing, list):
+            fixture['mount_normal' if fixture['shape'] == 'model' else 'facing'] = normal
         fixture['rotation_deg'] = math.degrees(math.atan2(dot(normal, cross(base, x)), dot(base, x))) % 360
     fixture['at'] = [*point[:2], point[2]-_anchor_reference(after, fixture, point)]
 

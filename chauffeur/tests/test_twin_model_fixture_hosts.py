@@ -1,12 +1,14 @@
 """Fixture model-host attachments persist, follow rigid edits and detach on deletion."""
 from copy import deepcopy
-from pathlib import Path
-import sys
 import json
 import math
-from twin_editor_dom import PRELUDE, run_node
+from pathlib import Path
+import sys
 import unittest
 from unittest.mock import patch
+
+from twin_editor_dom import PRELUDE, run_node
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services import twin_fixtures as tf, twin_effect_fixtures as effects
 
@@ -98,7 +100,6 @@ class ModelFixtureHosts(unittest.TestCase):
         before=deepcopy(model);opening['at']=6;tf.follow_host_moves(before,model)
         self.assertEqual(fixture['at'],[17,20,6]);self.assertEqual(fixture['anchor']['host']['kind'],'opening')
 
-
     def parity_plan(self):
         return dict(buildings=[dict(id='house', position=[20, 30], rotation=37, base=4,
             levels=[dict(id='L2', elevation=11, ceiling=9)],
@@ -107,7 +108,12 @@ class ModelFixtureHosts(unittest.TestCase):
             walls=[{'id': 'wall', 'level': 'L2', 'from': [0, 0], 'to': [12, 0]}],
             items=[dict(id='item', at=[4, 5], level='L2', rotation=29, pitch=13, roll=-17)],
             openings=[dict(id='height', wall='wall', at=4, width=2, sill=2, height=4, level='L2'),
-                      dict(id='head', wall='wall', at=8, width=2, sill=2, head=6, level='L2')])],
+                      dict(id='head', wall='wall', at=8, width=2, sill=2, head=6, level='L2'),
+                      *[dict(id=f'gable-{ridge}-{end}', section=f'roof-{ridge}', gable=end,
+                             width=2, sill=1, head=4, **({'y': 4} if ridge == 'x' else {'x': 6}))
+                        for ridge in ('x', 'y') for end in ('front', 'rear')]],
+            roof=dict(sections=[dict(id=f'roof-{ridge}', ridge=ridge, rect=[0,0,12,8], plate=20)
+                                for ridge in ('x', 'y')]))],
             site=dict(lot=[[-100,-100],[100,-100],[100,100],[-100,100]], terraces=[dict(
                 id='pad', polygon=[[0,0],[10,0],[10,10],[0,10]], height=3, blend=6,
                 edges=[{'edge':'sharp'}, {'edge':'slope'}, {'edge':'slope'}, {'edge':'slope'}])],
@@ -128,13 +134,37 @@ console.log(JSON.stringify(input.cases.map(c=>pointAnchor(input.plan,c.host,c.po
             plan['site']['furniture'][0]['at'] = at
             cases = [dict(host=dict(kind=kind, id=hid, **({'building':'house'} if kind != 'furniture' else {})),
                           point=[27, 38, 21])
-                     for kind, hid in [('item','item'), ('opening','height'), ('opening','head'), ('furniture','chair')]]
+                     for kind, hid in [('item','item'), ('opening','height'), ('opening','head'), ('furniture','chair')]
+                     + [('opening', f'gable-{ridge}-{end}') for ridge in ('x', 'y') for end in ('front', 'rear')]]
             for case, anchor in zip(cases, self.js_anchors(plan, cases)):
                 with self.subTest(host=case['host'], at=at):
                     if case['host']['kind'] != 'furniture':
                         self.assertEqual(anchor['host'].get('frame'), 'piece')
                     actual = tf._anchor_transform(anchor['local'], tf._anchor_frame(plan, anchor['host'])[1])
                     self.assertLess(math.dist(actual, case['point']), 1e-6)
+
+    def test_piece_gable_line_endpoint_follows_building_move_and_rotation(self):
+        for ridge in ('x', 'y'):
+            for end in ('front', 'rear'):
+                with self.subTest(ridge=ridge, end=end):
+                    plan = self.parity_plan()
+                    point, free = [27,38,25], [28,39,26]
+                    host = dict(kind='opening', id=f'gable-{ridge}-{end}', building='house')
+                    anchor = self.js_anchors(plan, [dict(host=host, point=point)])[0]
+                    self.assertEqual(anchor['host']['frame'], 'piece')
+                    f = tf.validate(dict(id='fixture:00000000-0000-4000-8000-000000000001',
+                        shape='line', ref='absolute', path=[point, free], anchors=[anchor, None]))
+                    plan['light_fixtures'] = {'light.demo': [f]}
+                    before = deepcopy(plan)
+                    plan['buildings'][0].update(position=[40,50], rotation=103)
+                    tf.follow_host_moves(before, plan)
+                    yaw = math.radians(103-37)
+                    dx, dy = point[0]-20, point[1]-30
+                    expected = [40+dx*math.cos(yaw)-dy*math.sin(yaw),
+                                50+dx*math.sin(yaw)+dy*math.cos(yaw), point[2]]
+                    self.assertLess(math.dist(f['path'][0], expected), 1e-6)
+                    self.assertEqual(f['path'][1], free)
+                    self.assertEqual(f['anchors'], [anchor, None])
 
     def test_old_and_piece_line_anchors_follow_building_rigidly(self):
         for kind, hid in [('opening','height'), ('item','item')]:
@@ -200,8 +230,8 @@ console.log(JSON.stringify(input.cases.map(c=>pointAnchor(input.plan,c.host,c.po
             host['rotation'] = 90
             tf.follow_host_moves(before, plan)
             self.assertEqual(f['facing'], facing)
-
-
+            expected = (23 + (-90 if facing == 'down' else 90)) % 360 if facing != 'out' else 23
+            self.assertAlmostEqual(f['rotation_deg'], expected, places=6)
 
     def test_effect_point_anchor_follows_and_manual_move_detaches(self):
         plan = self.parity_plan()

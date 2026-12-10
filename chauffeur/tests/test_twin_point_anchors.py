@@ -1,8 +1,10 @@
 """Point anchors and vertical offsets: validation, shared follow pass and HTTP undo."""
+import atexit
 import copy
 import math
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import traceback
@@ -10,7 +12,7 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRATCH = Path(tempfile.mkdtemp(prefix='chauffeur_fixture_tests_'))
-SCRATCH.mkdir(exist_ok=True)
+atexit.register(shutil.rmtree, SCRATCH, ignore_errors=True)
 DATA = SCRATCH / ('point-anchors-' + str(uuid4()))
 DATA.mkdir()
 os.environ['CHAUFFEUR_DATA_DIR'] = str(DATA)

@@ -456,7 +456,9 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
       const [x,y,z] = hit.point, normal = [...hit.normal];
       const at = b ? [p[0]+x*Math.cos(a)-y*Math.sin(a),p[1]+x*Math.sin(a)+y*Math.cos(a),z+(b.base || 0)+buildingGround(getPlan(),b)] : [x,y,z];
       if (gap) for (let i=0;i<3;i++) at[i] += normal[i]/12;
-      const level = hit.level || hit.piece?.level || b?.walls?.find(w=>w.id===hit.piece?.wall)?.level;
+      const section = b?.roof?.sections?.find(s=>s.id===hit.piece?.section);
+      const level = hit.level || hit.piece?.level || b?.walls?.find(w=>w.id===hit.piece?.wall)?.level
+        || (section && [...(b.levels || [])].filter(l=>l.elevation + .5 < section.plate).sort((a,b)=>b.elevation-a.elevation)[0]?.id);
       const model = hit.kind === 'model-part' ? {kind:hit.pieceKind,id:hit.pieceId,...(b ? {building:b.id} : {})} : null;
       return {at,normal,ground:false,model,...(b ? {building:b.id,level,floor:(b.levels?.find(l=>l.id===level)?.elevation || 0)+(b.base || 0)+buildingGround(getPlan(),b)} : {}),
         ...(model ? {snapped:true,pointAnchor:pointAnchor(getPlan(),model,at)} : {})};
@@ -487,7 +489,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     finishHost: dock ? el('device-tools') : null, onDone: cancel,
     encode(fixture, hit) {
       if (hit.model) {
-        const context = hit.building ? {ref:'floor',building:hit.building,level:hit.level} : {ref:'absolute'};
+        const context = hit.building && hit.level ? {ref:'floor',building:hit.building,level:hit.level} : {ref:'absolute'};
         const local = p => [p[0],p[1],p[2]-height(context,p)];
         return {...fixture,...context,...(fixture.path ? {path:fixture.path.map(local)}
           : {at:local(fixture.at),anchor:pointAnchor(getPlan(),hit.model,fixture.at)})};
@@ -835,7 +837,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     const active = mode;
     const isModel = active.kind === 'add_model' || (active.kind === 'move' && active.f.shape === 'model');
     const hit = surface(event, isModel ? { standOff: false, onSurface: true } : true); if (!hit) return;
-    const ref = hit.ground ? 'ground' : hit.building ? 'floor' : 'absolute', base = ref === 'ground' ? groundAt(getPlan(), ...hit.at) : height({ ref, building: hit.building, level: hit.level }, hit.at);
+    const ref = hit.ground ? 'ground' : hit.building && hit.level ? 'floor' : 'absolute', base = ref === 'ground' ? groundAt(getPlan(), ...hit.at) : height({ ref, building: hit.building, level: hit.level }, hit.at);
     const attachment = hit.model ? {anchor:pointAnchor(getPlan(),hit.model,hit.at)} : {};
     if (active.kind === 'move') {
       const context = { ref, ...(ref === 'floor' ? { building: hit.building, level: hit.level } : {}) };
