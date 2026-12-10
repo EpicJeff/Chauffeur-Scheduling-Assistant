@@ -8034,6 +8034,8 @@ def twin_mower_mow(object_id: str, request: Request, body: dict = Body(...)):
         if zone['area'] not in keys:
             keys.append(zone['area'])
     registry, states, services = ha_api.get_entity_registry(), ha_api.get_states(), ha_api.get_services()
+    if services is None:
+        raise HTTPException(status_code=502, detail="Could not read Home Assistant's services.")
     adapter = mower_adapters.adapter_for(eid, registry)
     try:
         calls = adapter.start(eid, keys, states, registry, services)
@@ -8046,13 +8048,17 @@ def twin_mower_mow(object_id: str, request: Request, body: dict = Body(...)):
         targets.extend(data.get('areas', []))
     # Authorize the entire plan before the first call, including switches turned off.
     control_rules.guard(request, list(dict.fromkeys(targets)))
+    switches_changed = False
     for domain, service, data in calls:
         try:
             result = ha_api.call_service(domain, service, data)
         except Exception:
             result = None
         if result is None:
-            raise HTTPException(status_code=502, detail='Home Assistant refused that mowing request.')
+            detail = ("Home Assistant refused part of that mowing request; the mower's area switches may have changed."
+                      if switches_changed else 'Home Assistant refused that mowing request.')
+            raise HTTPException(status_code=502, detail=detail)
+        switches_changed = switches_changed or domain == 'switch'
     names = {a['key']: a['name'] for a in adapter.areas(eid, states, registry, services)['areas']}
     return {'ok': True, 'areas': [names[key] for key in keys]}
 

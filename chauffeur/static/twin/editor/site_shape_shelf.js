@@ -101,10 +101,10 @@ export function drawSiteShapeShelf(host, record, { library, ownSlot, canEdit, qu
     });
     label.append(input); parent.append(label); return input;
   }
-  function choice(text, value, values, change) {
+  function choice(text, value, values, change, {allowNone = false} = {}) {
     const label = document.createElement('label'); label.textContent = text;
     const input = document.createElement('select'); input.setAttribute('aria-label', text); input.disabled = !canEdit();
-    for (const [id, title] of values) { const option = document.createElement('option'); option.value = id; option.textContent = title; option.disabled = id === ''; input.append(option); }
+    for (const [id, title] of values) { const option = document.createElement('option'); option.value = id; option.textContent = title; option.disabled = id === '' && !allowNone; input.append(option); }
     input.value = value; input.addEventListener('change', () => { if (canEdit()) save(change(input.value)); });
     label.append(input); section.append(label);
   }
@@ -120,9 +120,7 @@ export function drawSiteShapeShelf(host, record, { library, ownSlot, canEdit, qu
     if (kind === 'yard_rooms' && !haAvailable) field('Home Assistant area', piece.ha_area || '', (_, ha_area) => ({ ha_area: ha_area.trim() || null }), section, false, true);
   }
   if (kind === 'mow_zones') {
-    choice('Mower', piece.mower || '', objectReferenceChoices(getPlan(), 'mower'), mower => ({mower: mower || null, area: null}));
-    // None is a valid choice for unlinked zones.
-    section.querySelector('[aria-label="Mower"] option').disabled = false;
+    choice('Mower', piece.mower || '', objectReferenceChoices(getPlan(), 'mower'), mower => ({mower: mower || null, area: null}), {allowNone: true});
     const area = drawMowZoneArea(section, {getRecord, canEdit, queue, report, onSaved,
       save: change => {const current = getRecord(); return current && op(shapeOperation(current, change));}});
     ownSlot?.(area);

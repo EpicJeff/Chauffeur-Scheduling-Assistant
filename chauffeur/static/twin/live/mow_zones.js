@@ -1,14 +1,14 @@
 import * as THREE from 'three';
 import { base } from '../twin_library.js';
 import { groundAt } from '../twin_ground.js';
-import { modeShows } from './mode_state.js';
+import { modeShows, isAllModes } from './mode_state.js';
 import { mowerSupports } from './controls/lawn_mower_features.js';
 
 const FT = .3048, LIFT = .015;
 export const ZONE_COLOR = '#72b58a', SELECTED_COLOR = '#c6ff9a';
 const mowerObjects = plan => [...(plan.site?.furniture || []), ...(plan.site?.planting || []),
   ...(plan.buildings || []).flatMap(b => b.items || [])].filter(o => o.object_kind === 'mower');
-export const hasMowing = plan => !!plan.site?.mow_zones?.length || mowerObjects(plan).length > 0;
+export const hasMowing = plan => !!plan.site?.mow_zones?.length;
 
 // Area centroid, ignoring a repeated closing vertex. Concave polygons keep their
 // actual triangulation for picking; labels never determine the hit area.
@@ -26,7 +26,8 @@ export function mountMowing({view, live, overlays = view.scene}) {
   const selected = new Set(), areas = new Map(), pending = new Set();
   const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2(), projected = new THREE.Vector3();
   let objects = [], labels = null, sheet = null, zones = [], labelRows = [], lastPlan, enabled = false;
-  let down = null, stopped = false, barKey = '', status = '';
+  let down = null, stopped = false, barKey = '', status = '', selecting = false;
+  let cacheEpoch = 0, wasStale = live.stale();
   const element = (tag, text, parent) => {const n=document.createElement(tag); if(text !== undefined)n.textContent=text; parent?.append(n); return n;};
   function paint() {
     for (const object of objects) {
@@ -41,6 +42,7 @@ export function mountMowing({view, live, overlays = view.scene}) {
     objects=[]; labels?.remove(); labels=null; labelRows=[];
   }
   function rebuild() {
+    cacheEpoch++;areas.clear();pending.clear();
     clearGeometry(); lastPlan=view.plan;
     zones=(view.plan.site?.mow_zones || []).filter(z=>z.polygon?.length>=3);
     for(const id of selected)if(!zones.some(z=>z.id===id))selected.delete(id);
@@ -97,15 +99,18 @@ export function mountMowing({view, live, overlays = view.scene}) {
     const response=await fetcher(base()+path,{...(body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{}),
       signal:events.signal});
     const data=await response.json();
-    if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:'The mower could not finish that request.');
+    if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:data.detail?.message || 'The mower could not finish that request.');
     return data;
   }
   async function load(id) {
-    if(!id || areas.has(id) || pending.has(id) || live.layout()?.available===false || live.stale())return;
+    const cached=areas.get(id);
+    if(!id || (cached && (!cached.retryAt || Date.now()<cached.retryAt)) || pending.has(id) || live.layout()?.available===false || live.stale())return;
+    const epoch=cacheEpoch;
     pending.add(id);
-    try{const data=await request(`api/house/twin/mowers/${encodeURIComponent(id)}/areas`);if(!stopped)areas.set(id,data);}
-    catch(e){if(!stopped)areas.set(id,{supported:false,reason:e.message});}
-    finally{pending.delete(id);if(!stopped){barKey='';bar();}}
+    try{const data=await request(`api/house/twin/mowers/${encodeURIComponent(id)}/areas`);
+      if(!stopped && epoch===cacheEpoch)areas.set(id,{...data,retryAt:data.ha===false?Date.now()+30000:null});}
+    catch(e){if(!stopped && epoch===cacheEpoch)areas.set(id,{supported:false,reason:e.message,retryAt:Date.now()+30000});}
+    finally{if(epoch===cacheEpoch){pending.delete(id);if(!stopped){barKey='';bar();}}}
   }
   const busy=new Set();
   async function send(id,list,service) {
@@ -130,6 +135,7 @@ export function mountMowing({view, live, overlays = view.scene}) {
   function bar() {
     const grouped=groups();
     if(!grouped.size){if(sheet)sheet.hidden=true;return;}
+    for(const id of grouped.keys())void load(id);
     if(!sheet){sheet=element('aside');sheet.className='twin-car-sheet';sheet.dataset.mowingBar='';sheet.setAttribute('role','dialog');
       sheet.setAttribute('aria-label','Mowing zones');
       Object.assign(sheet.style,{top:'auto',bottom:'calc(16px + var(--panel-shelf-h, 0px) + env(safe-area-inset-bottom, 0px))'});document.body.append(sheet);}
@@ -147,7 +153,6 @@ export function mountMowing({view, live, overlays = view.scene}) {
         b.addEventListener('click',()=>void send(id,list,service),options);};
       button('Mow','mow',!!disabled);
       for(const [bit,label,service]of [[2,'Stop','pause'],[4,'Dock','dock']])if(mowerSupports(state,bit))button(label,service,live.stale() || live.layout()?.available===false);
-      void load(id);
     }
     if(status){const message=element('p',status,sheet);message.setAttribute('role','status');}
     const closeActions=element('div',undefined,sheet);closeActions.className='twin-device-actions';
@@ -158,27 +163,30 @@ export function mountMowing({view, live, overlays = view.scene}) {
     const had=selected.has(id);
     if(!add)selected.clear();
     if(id){if(add && had)selected.delete(id);else if(!had || add)selected.add(id);}
-    for(const {label}of labelRows)label.setAttribute('aria-pressed',String(selected.has(label.dataset.mowingZone)));
     status='';paint();barKey='';bar();view.render?.();
   }
   function draw(mode) {
+    const stale=live.stale();
+    if(wasStale && !stale)for(const [id,info]of areas)if(info.retryAt)areas.delete(id);
+    wasStale=stale;
     if(lastPlan!==view.plan)rebuild();
     const on=modeShows(mode,'mowing');
+    // All keeps the overview's scene tap; selection starts with an explicit Mowing choice.
+    selecting=on && !isAllModes(mode);
     if(on!==enabled){enabled=on;for(const o of objects)o.visible=on;if(labels)labels.hidden=!on;bar();}
     if(!enabled || !labels)return;
     view.camera.updateMatrixWorld(true);const rect=canvas.getBoundingClientRect();
     for(const {label,at}of labelRows){projected.copy(at).project(view.camera);label.hidden=projected.z < -1 || projected.z > 1;
-      label.setAttribute('aria-pressed',String(selected.has(label.dataset.mowingZone)));
       label.style.left=`${rect.left+(projected.x+1)*rect.width/2}px`;label.style.top=`${rect.top+(1-projected.y)*rect.height/2}px`;}
   }
   function cancel(){down=null;}
-  canvas.addEventListener('pointerdown',e=>{down=enabled && e.button===0 && e.isPrimary!==false?{id:e.pointerId,x:e.clientX,y:e.clientY,t:performance.now(),moved:false}:null;},options);
+  canvas.addEventListener('pointerdown',e=>{down=selecting && e.button===0 && e.isPrimary!==false?{id:e.pointerId,x:e.clientX,y:e.clientY,t:performance.now(),moved:false}:null;},options);
   canvas.addEventListener('pointermove',e=>{if(down && Math.hypot(e.clientX-down.x,e.clientY-down.y)>6)down.moved=true;},options);
   canvas.addEventListener('pointercancel',cancel,options);
   canvas.addEventListener('lostpointercapture',cancel,options);
   canvas.addEventListener('pointerup',e=>{
     const start=down;down=null;
-    if(!enabled || !start || start.id!==e.pointerId || start.moved || Math.hypot(e.clientX-start.x,e.clientY-start.y)>6 || live.hitMarker?.(e))return;
+    if(!selecting || !start || start.id!==e.pointerId || start.moved || Math.hypot(e.clientX-start.x,e.clientY-start.y)>6 || live.hitMarker?.(e))return;
     const tint=objects.find(o=>o.isMesh);if(!tint)return;
     const rect=canvas.getBoundingClientRect();view.camera.updateMatrixWorld(true);view.scene.updateMatrixWorld(true);
     pointer.set((e.clientX-rect.left)/rect.width*2-1,1-(e.clientY-rect.top)/rect.height*2);raycaster.setFromCamera(pointer,view.camera);

@@ -362,7 +362,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     ready = path.endsWith('/house/twin') && twin;
     if (final) ready = ready && seen('[data-mowing-bar]')
       && document.querySelector('[data-mode="mowing"]')?.getAttribute('aria-pressed') === 'true'
-      && document.querySelector('[data-mowing-zone="demo-zone-front"]')?.getAttribute('aria-pressed') === 'true';
+      && document.querySelector('[data-mowing-bar] section p')?.textContent === 'Front lawn';
   }
   if (shot.startsWith('twin-sky-orbit')) ready = path.endsWith('/house/twin') && twin;
   if (shot === 'twin-overview' || shot === 'twin-gutters') {
@@ -1142,6 +1142,18 @@ def _capture_sky_orbit(page, save, goto_surface, out):
         with _shot_stage(still, 'sky orbit pose, low tier'):
             stats = page.evaluate(SKY_ORBIT_POSE, dict(polar=polar, tilt=tilt))
         _sky_orbit_log(out, 'low', still, stats)
+
+
+MOWING_CAMERA_SETTLE = """new Promise((resolve, reject) => {
+  let last = '', still = 0, frames = 0;
+  (function frame() {
+    const now = window.__twin.camera.position.toArray().map(n => n.toFixed(4)).join();
+    still = now === last ? still + 1 : 0; last = now;
+    if (still >= 20) return resolve();
+    if (++frames > 1800) return reject(new Error('mowing camera never settled'));
+    requestAnimationFrame(frame);
+  })();
+})"""
 
 
 # Stand in a room facing a lot point, wait until the frame settles, then count its cost.
@@ -3108,31 +3120,13 @@ def _capture_pages(served, data, token, out, shots):
             }""")
             # The Exterior view flies the camera and the controls ease the pose in:
             # project the tap only once the camera has stopped, or it lands off the zone.
-            _ready_evaluate(desktop, """new Promise((resolve, reject) => {
-              let last = '', still = 0, frames = 0;
-              (function frame() {
-                const now = window.__twin.camera.position.toArray().map(n => n.toFixed(4)).join();
-                still = now === last ? still + 1 : 0; last = now;
-                if (still >= 20) return resolve();
-                if (++frames > 1800) return reject(new Error('mowing camera never settled'));
-                requestAnimationFrame(frame);
-              })();
-            })""")
+            _ready_evaluate(desktop, MOWING_CAMERA_SETTLE)
             desktop.evaluate("""() => {
               const v = window.__twin;
               v.setCameraState({position:[14,16,4],target:[10,.1,6]});
               v.render();
             }""")
-            _ready_evaluate(desktop, """new Promise((resolve, reject) => {
-              let last = '', still = 0, frames = 0;
-              (function frame() {
-                const now = window.__twin.camera.position.toArray().map(n => n.toFixed(4)).join();
-                still = now === last ? still + 1 : 0; last = now;
-                if (still >= 20) return resolve();
-                if (++frames > 1800) return reject(new Error('mowing camera never settled'));
-                requestAnimationFrame(frame);
-              })();
-            })""")
+            _ready_evaluate(desktop, MOWING_CAMERA_SETTLE)
             point = desktop.evaluate("""() => {
               // Tap the front zone between its centre and a corner, clear of the mower.
               const v = window.__twin, r = v.renderer3.domElement.getBoundingClientRect();

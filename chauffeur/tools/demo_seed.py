@@ -500,6 +500,7 @@ def seed_mow_zones(fake):
         attrs = {'friendly_name': name, 'hash': area_hash, 'order': None}
         fake.devices[-1]['entities'].append((eid, 'off', attrs))
         fake.states[eid] = dict(entity_id=eid, state='off', attributes=attrs)
+    fake.orig.setdefault('get_entity_registry', registry)
     ha_api.get_entity_registry = lambda ttl=300: [dict(row, platform='mammotion')
         if row['entity_id'] in [DEMO_MOWER_ENTITY, *area_ids] else row for row in registry(ttl)]
     fake.orig.setdefault('get_services', ha_api.get_services)

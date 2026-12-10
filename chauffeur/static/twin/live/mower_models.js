@@ -11,6 +11,7 @@ export const mowerKind = id => mowerEntries.find(entry => entry.id === id)?.obje
 export const mowerRecord = id => {
   const entry = mowerEntries.find(entry => entry.id === id);
   return entry ? {...entry, revision:1, parts:[], parts_version:1,
+    // Dock geometry spans z -0.59..+0.275, not centred, to keep the tower and park point fixed.
     size:entry.object_kind === 'mower' ? [.44,.28,.65] : [.45,.42,.865],
     ...(entry.object_kind === 'mower_dock' ? {park:{at:[0,.04,-.20],turn_deg:180}} : {})} : null;
 };

@@ -2,7 +2,7 @@
 from twin_live_node_rig import run
 
 DRIVER = r"""
-const {mountMowing,registerMowing}=await import(file('static/twin/live/mow_zones.js'));
+const {mountMowing,registerMowing,hasMowing}=await import(file('static/twin/live/mow_zones.js'));
 let definition;registerMowing(m=>definition=m);
 assert.equal(definition.id,'mowing');assert.ok(definition.foreground({kind:'lawn_mower'}));
 const checks=[],check=(n,f)=>checks.push([n,f]);
@@ -15,8 +15,9 @@ async function fixture(count=3){
  t.stale=false;t.available=true;t.blocked=null;t.sent=[];t.reply={ok:true,areas:['Front lawn']};
  t.current={layout:()=>({available:t.available}),peek:()=>({'lawn_mower.m':{attributes:{supported_features:7}},'lawn_mower.n':{attributes:{supported_features:1}}}),
  stale:()=>t.stale,hitMarker:()=>t.marker};
- const api=async(url,opts)=>{if(!opts?.body){return {ok:true,json:async()=>({ha:t.available,supported:!t.blocked,reason:t.blocked,areas:[]})};}
- t.sent.push({url,body:JSON.parse(opts.body)});return {ok:t.reply.ok,json:async()=>t.reply};};
+ t.areaReads=0;
+ const api=async(url,opts)=>{if(!opts?.body){t.areaReads++;if(t.areaError)throw Error('Temporary area failure');return {ok:true,json:async()=>({ha:t.areaOffline?false:t.available,supported:!t.blocked,reason:t.blocked,areas:[]})};}
+ t.sent.push({url,body:JSON.parse(opts.body)});return {ok:t.reply.ok,status:t.reply.status ?? (t.reply.ok?200:502),json:async()=>t.reply};};
  window.chfBase='/ingress/demo/';window.chfControlFetch=api;globalThis.fetch=api;
  t.effect=mountMowing({view:t.view,live:t.current});t.effect.update(new Set(['mowing']));await wait(0);
  t.sheet=()=>document.querySelector('[data-mowing-bar]');t.labels=()=>document.querySelector('.twin-mowing-labels');
@@ -69,7 +70,46 @@ check('Mow, Stop and Dock requests, success and refusal',async()=>{
  assert.equal(t.sheet().hidden,true);assert.ok(t.alerts.includes('Mowing Front lawn'));
  await t.choose(0);t.reply={ok:false,detail:'The mower is charging.'};await press(t.button('Mow'));assert.match(t.sheet().textContent,/The mower is charging\./);
  assert.equal(t.sheet().hidden,false);
+ t.reply={ok:false,status:403,detail:{message:'Area switches are disabled on this panel.',needs:'permission'}};
+ await press(t.button('Mow'));assert.match(t.sheet().textContent,/Area switches are disabled on this panel\./);
  }finally{t.dispose();}
+});
+check('All draws zones but preserves scene taps; Mowing arms selection',async()=>{
+ const t=await fixture();try{
+ let sceneTaps=0;const sceneTap=()=>sceneTaps++;t.canvas=t.view.renderer3.domElement;
+ t.canvas.addEventListener('pointerup',sceneTap);
+ for(const mode of ['all',new Set(['lights','climate','energy','security','mowing'])]){
+ t.effect.update(mode);await t.choose(0);assert.ok(!t.sheet() || t.sheet().hidden);
+ assert.ok(t.effect.warmObjects().every(o=>o.visible));
+ }
+ assert.equal(sceneTaps,2,'All must not stop the ring scene tap');
+ t.effect.update(new Set(['mowing']));await t.choose(0);assert.equal(t.sheet().hidden,false);assert.equal(sceneTaps,2);
+ assert.match(t.sheet().textContent,/Zone 0/);
+ assert.ok([...t.labels().querySelectorAll('span')].every(n=>n.getAttribute('aria-pressed')===null));
+ t.canvas.removeEventListener('pointerup',sceneTap);
+ }finally{t.dispose();}
+});
+check('failed and offline areas retry after 30 seconds and on stale recovery',async()=>{
+ for(const failure of ['areaError','areaOffline']){
+ const t=await fixture();const realNow=Date.now;let now=realNow();Date.now=()=>now;
+ try{
+ t[failure]=true;await t.choose(0);assert.equal(t.button('Mow').disabled,true);assert.equal(t.areaReads,1);
+ t[failure]=false;now+=29999;t.effect.update(new Set(['mowing']));await wait(0);assert.equal(t.areaReads,1);
+ now+=1;t.effect.update(new Set(['mowing']));await wait(0);
+ assert.equal(t.areaReads,2);assert.equal(t.button('Mow').disabled,false);
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);assert.equal(t.areaReads,3,'rebuild clears successful entries too');
+ t[failure]=true;t.host.dispatchEvent(new CustomEvent('twinyardrebuilt'));await wait(0);assert.equal(t.button('Mow').disabled,true);
+ t.stale=true;t.effect.update(new Set(['mowing']));t[failure]=false;t.stale=false;t.effect.update(new Set(['mowing']));await wait(0);
+ assert.equal(t.button('Mow').disabled,false);assert.equal(t.areaReads,5);
+ }finally{Date.now=realNow;t.dispose();}
+ }
+});
+check('offline mower alone does not mount the mode rig',async()=>{
+ assert.equal(hasMowing({site:{furniture:[{object_kind:'mower'}]}}),false);
+ const t=await rig({devices:[]});t.live.stop();t.view.plan.site={furniture:[{id:'m',object_kind:'mower'}]};
+ try{t.live=await liveModule.mountLive(t.view,{api:async()=>({ok:true,json:async()=>({available:false})})});
+ assert.equal(t.live,null);assert.equal(document.querySelector('[data-mode="mowing"]'),null);
+ }finally{t.cleanup();}
 });
 check('no zones allocate no geometry, offline mode and retained mower path',async()=>{
  const t=await fixture(0);try{assert.equal(t.effect.warmObjects().length,0);}finally{t.dispose();}

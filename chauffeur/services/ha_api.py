@@ -469,16 +469,19 @@ def get_entity_registry(ttl: float = 300) -> list:
                           _entity_registry_cache, ttl)
 
 
-def get_services(ttl: float = 300) -> list:
-    """HA's service descriptions; cache successful lists, fail closed to []."""
+def get_services(ttl: float = 300) -> list | None:
+    """HA's service descriptions, or the last good list on a failed read.
+
+    None means no successful read yet; an empty list is a successful read.
+    """
     now = time.time()
     with _cache_lock:
         if _services_cache['data'] is not None and now - _services_cache['ts'] < ttl:
             return _services_cache['data']
     rows = _request('GET', '/services')
-    if not isinstance(rows, list):
-        return []
     with _cache_lock:
+        if not isinstance(rows, list):
+            return _services_cache['data']
         _services_cache.update(ts=now, data=rows)
     return rows
 

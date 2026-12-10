@@ -3630,6 +3630,9 @@ class RobotMowerDemoTests(unittest.TestCase):
         guard.assert_called_once_with(desktop, 'twin-mowing-mode', final=True)
         self.assertEqual([c.args[1] for c in save.call_args_list], ['twin-mowing-mode'])
         self.assertTrue(any("v.live.setMode('mowing')" in str(c.args[0]) for c in desktop.evaluate.call_args_list))
+        settles = [c.args[0] for c in desktop.evaluate.call_args_list if 'mowing camera never settled' in str(c.args[0])]
+        self.assertEqual(len(settles), 2)
+        self.assertTrue(all(demo.MOWING_CAMERA_SETTLE in script for script in settles))
         with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
             demo.capture(out, ['twin-overview', 'twin-mowing-mode'])
             self.assertEqual([c.args[1] for c in capture.call_args_list], [['twin-overview'], ['twin-mowing-mode']])
@@ -3654,7 +3657,12 @@ except RuntimeError: pass
 else: raise AssertionError('seed must require isolated storage')
 with isolated_data():
     data,fake=seed.seed()
+    from services import ha_api
+    original_registry=ha_api.get_entity_registry
+    registry_undo=fake.orig.pop('get_entity_registry',None)
     seed.seed_mowing_mode(fake)
+    assert fake.orig['get_entity_registry'] is original_registry
+    fake.orig['get_entity_registry']=registry_undo or original_registry
     from services import twin_store,ha_api,mower_adapters
     zones=twin_store.current_model()['site']['mow_zones']
     assert len(zones)==2 and all(z['mower']=='demo-mower' for z in zones)
