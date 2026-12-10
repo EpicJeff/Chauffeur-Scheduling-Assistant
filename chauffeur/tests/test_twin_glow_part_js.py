@@ -75,7 +75,7 @@ const view={scene,plan,tier:'high',groups:{levels:{}},renderer3:{domElement:canv
 scene.add(built.group);const subscribers=new Set();
 const live={layout:()=>({...plan,markers:[],rooms:[],devices:[]}),peek:()=>states,stale:()=>false,rooms:()=>[],subscribe:fn=>{subscribers.add(fn);return ()=>subscribers.delete(fn);},looks:()=>({})};
 const modes=mountModes(view,live);modes.setMode('lights');
-for(const [state,brightness,rgb,expected] of [['on',255,[255,255,255],2],['off',255,[255,255,255],0],['on',0,[255,255,255],0],['on',76.5,[255,255,255],.6],['on',255,[20,60,255],2]]) {
+for(const [state,brightness,rgb,expected] of [['on',255,[255,255,255],1],['off',255,[255,255,255],0],['on',0,[255,255,255],0],['on',76.5,[255,255,255],.3],['on',255,[20,60,255],1]]) {
  states['light.tv']={state,attributes:{brightness,rgb_color:rgb}};modes.update();
  const lit=glows.find(g=>g.userData.fixtureModelGlow==='tv#screen'),dark=glows.find(g=>g.userData.fixtureModelGlow==='dark#screen');
  near(lit.emissiveIntensity,expected);near(dark.emissiveIntensity,0);near(glows.find(g=>g.userData.fixtureModelGlow==='off#screen').emissiveIntensity,0);
@@ -85,7 +85,7 @@ for(const [state,brightness,rgb,expected] of [['on',255,[255,255,255],2],['off',
 const replacement=source.clone(true);
 applyObjectMaterials(replacement,{id:'host',own_glow:[{part:'screen',emitter:'tv#screen'}]});scene.add(replacement);
 host.dispatchEvent(new Event('twinyardrebuilt'));
-near(replacement.children[0].material.emissiveIntensity,2);
+near(replacement.children[0].material.emissiveIntensity,1);
 // Bake patch retains the own-image hook, and the live owner still drives it.
 const {patchModelLighting}=await import(file('static/twin/bake/model_light_material.js'));
 const lit=glows.find(g=>g.userData.fixtureModelGlow==='tv#screen');

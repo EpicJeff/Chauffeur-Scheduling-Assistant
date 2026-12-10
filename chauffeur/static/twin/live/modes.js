@@ -331,7 +331,8 @@ export function mountModes(view, live) {
       for (const material of lamp.objectMaterials || []) {
         if (!material.emissive) continue; // Flame shaders carry the lamp tag too.
         material.emissive.setRGB(...lamp.rgb.map(value => value / 255), THREE.SRGBColorSpace);
-        material.emissiveIntensity = lamp.intensity * gain;
+        // A screen shows its own image: full brightness is its albedo, never over-white.
+        material.emissiveIntensity = lamp.intensity * (material.userData.ownGlow ? 1 : gain);
       }
     }
     revision++;

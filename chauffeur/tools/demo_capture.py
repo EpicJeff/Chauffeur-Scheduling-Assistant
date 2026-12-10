@@ -1470,22 +1470,28 @@ def _capture_tv_glow(served, data, token, out, browser):
             with browser.new_context(**options) as context:
                 viewer = context.new_page(); prepare(viewer, served, data, token, 'family')
                 navigate(viewer, served, 'twin-tv-glow', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+                # The live layer mounts after the twin is ready.
+                viewer.wait_for_function('() => !!window.__twin?.live?.setMode', timeout=READY_TIMEOUT)
                 viewer.evaluate("""() => {
                   const v=window.__twin;v.levels.go({building:'synth-house',floor:'L1'},{immediate:true});
                   v.controls.minPolarAngle=0;v.controls.maxPolarAngle=Math.PI;v.controls.minDistance=.2;v.controls.maxDistance=1e6;
                   v.setNightBrightness(0,{persist:false});v.live.setMode('lights');
                 }""")
+                # First full compile of this room runs past the 12 s settle bound.
+                _ready_evaluate(viewer, 'window.__twin.renderer3.compileAsync(window.__twin.scene, window.__twin.camera)',
+                                timeout=MODEL_READY_TIMEOUT)
                 for state, brightness, rgb in (('off', 0, [255,255,255]), ('on', 255, [255,255,255]),
                                                ('dim', 76, [255,255,255]), ('blue', 255, [40,80,255]), ('day', 255, [255,255,255])):
                     reading = fake.states[DEMO_LAMP_ENTITY]
                     reading['state'] = 'off' if state == 'off' else 'on'
                     reading['attributes'].update(brightness=brightness, rgb_color=rgb, color_mode='rgb')
                     viewer.evaluate("""async (state) => {
-                      const v=window.__twin;v.setTime(state==='day'?'day':'night');await v.live.refresh();v.render();
+                      const v=window.__twin;v.setTime(state==='day'?'day':'night');await v.live.refresh(true);v.render();
                     }""", state)
                     if phase == 'baked':
                         viewer.wait_for_function('(id)=>(window.__twin.bake?.fresh() || []).includes(id)', arg=DEMO_LAMP_ENTITY, timeout=BAKE_TIMEOUT)
-                        _ready_evaluate(viewer, 'window.__twin.bake.models.warm()', timeout=MODEL_READY_TIMEOUT)
+                        # No model bricks (the TV is not a light model): nothing to warm.
+                        _ready_evaluate(viewer, 'window.__twin.bake.models?.warm()', timeout=MODEL_READY_TIMEOUT)
                     for frame, pose in (('room',dict(position=[5.5,2.5,-.5],target=[3.6576,1.4,-5.1])),
                                         ('close',dict(position=[3.9,1.65,-3.1],target=[3.6576,1.3644,-5.15]))):
                         name=f'twin-tv-glow-{phase}-{state}-{frame}'
