@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1103 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1104 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1104 (2026-12-10, offline tests, a demo browser check and a demo capture only, NOT device-verified against a real mower): A robot mower and its dock are twin objects, and the linked mower moves live in the scene.**
+
+Design `docs/design/robot-mower-twin.md` piece 1 of 3 (plan and contract: `robot-mower-twin-plan.md`). Generic on HA's `lawn_mower` domain.
+
+- **Objects.** New kinds `mower` and `mower_dock` (`object_schema.json`, `objects.js`, `services/twin_objects.py`), placed in the yard or inside a building like other objects, each with a Model slot; built-in low-poly defaults `builtin-mower` (924 tris, 1 draw) and `builtin-mower-dock` (530 tris, 1 draw) from `static/twin/live/mower_models.js`. The mower links to its HA `lawn_mower` entity and its dock in Properties (`selection_fields.js`); a linked mower device is offered even with no HA area.
+- **Sources.** `services/twin_ha.py` `mower_sources()` finds position (device_tracker latitude/longitude), battery and progress on the same HA device as the linked mower.
+- **Live layer.** `static/twin/live/mowers.js` `mountMowers({view})`, mounted by `live.js`. Docked, the mower sits on the dock's park pose (built-in `{at:[0,.04,-.20], turn_deg:180}`; mirrored docks mirror offset and turn). Mowing, it follows GPS anchored on the docked reading, glides between fixes (`mower_track.js`), faces its direction of travel (held when stopped) and stands on graded ground. An optional second point (**Fix rotation** on the card, editors only) fixes the GPS rotation. Building-hosted docks and mowers resolve through their host like rendered building items.
+- **Status.** A label per mower (`name · state`); while mowing with no fix for 120 s it reads `Position stale` at reduced opacity. The first fix of a session is aged by its HA time, later fixes by receipt. Tap for the card: status, battery, progress and Start / Pause / Dock (`controls/lawn_mower.js`, by supported features, through `/api/ha/card/service`).
+- **Cost** (demo, one settled page, mower and dock hidden vs shown): +4 calls, +2,908 triangles with both in view, 1 program shared by both (vertex-colour standard); 0 in the default overview. Mower nodes stay out of the static merge and freeze.
+- **Demo.** Opt-in shot `twin-robot-mower` (`tools/demo_capture.py`, seeded by `tools/demo_seed.py` `seed_robot_mower`).
+- **Tests:** `test_twin_mower_objects.py`, `test_twin_mower_sources.py`, `test_twin_mower_control.py`, `test_twin_mower_editor_js.py`, `test_twin_mower_models_js.py`, `test_twin_mower_track_js.py`, `test_twin_mowers_js.py`, `test_twin_mowers_live.py` (browser), `test_twin_ground_js.py`, `test_twin_controls_js.py`, `test_twin_yard_reuse_js.py`, `test_demo_capture.py`.
 
 **v2.499.1103 (2026-12-10, offline tests, a fake-camera browser check and demo captures on High and Low only, NOT device-verified against real cameras): In Security mode every camera shows its picture in the scene, pinned beside the camera.**
 
