@@ -36,6 +36,7 @@ const view={scene,camera,renderer3:renderer,plan:{buildings:[],site:{furniture:[
 let clock=Date.now();
 states['device_tracker.yard'].last_updated=new Date(clock-2000).toISOString();
 const layer=mountMowers({view,live,now:()=>clock,edit:async op=>{ops.push(op);return{};}});
+layer.update();
 // A second invented fix establishes a settled diagonal heading for the still.
 states['device_tracker.yard'].attributes.latitude+=2/3.28084/110540;
 states['device_tracker.yard'].attributes.longitude+=2/3.28084/(111320*Math.cos(40*Math.PI/180));

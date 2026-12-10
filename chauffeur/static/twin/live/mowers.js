@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { groundAt } from '../twin_ground.js';
 import { sendOp } from '../editor/api.js';
+// The controls registry loads first: its controls share helpers through a cycle.
+import './kinds.js';
 import { lawnMowerControls } from './controls/lawn_mower.js';
 import { gpsToPlan, createTrack, bearingFix } from './mower_track.js';
 
