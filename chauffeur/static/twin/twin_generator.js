@@ -1,3 +1,4 @@
+import { gradeMarkBounds } from './grade_marks.js';
 import { markEditorOverlay } from './view_modes.js';
 import { padHeightRange, padMaxBlend } from './pad_surface.js';
 import { span as editSpan } from './edit_timing.js';
@@ -667,7 +668,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   const terraces = plan.site?.terraces || [];
   const flightBounds = [];
   if (porchStairs.length) {
-    const lowest = Math.min(0, ...terraces.map(p => padHeightRange(p)[0]));
+    const lowest = Math.min(0, ...terraces.map(p => padHeightRange(p)[0]), ...(plan.site?.grade_marks || []).flatMap(m => m.heights));
     const lotPoint = ([x,y]) => [pos[0]+x*Math.cos(angle)-y*Math.sin(angle), pos[1]+x*Math.sin(angle)+y*Math.cos(angle)];
     for (const porch of porches) {
       const room = b.rooms?.find(r => r.id === porch.id) || {...porch,kind:'porch'};
@@ -692,6 +693,11 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   })
     .map(p => [p.polygon, p.height, p.blend, p.edges?.map(e => e.edge),
       ...(p.rise_ft || p.blends ? [p.rise_ft, p.blends] : [])]);
+  const marks = (plan.site?.grade_marks || []).filter(m => {
+    const box = gradeMarkBounds(m);
+    return [bounds, ...flightBounds].some(r => box.x1 >= r[0][0] && box.x0 <= r[0][1] && box.y1 >= r[1][0] && box.y0 <= r[1][1]);
+  });
+  if (marks.length) grade.push(['grade_marks', marks.map(m => [m.kind, m.points, m.heights, m.blends])]);
   const porchDoorsList = porches.flatMap(p => p.doors || []);
   const models = [...(b.items || []).filter(i => i.asset).map(i => i.asset.replace(/^polyhaven:/, '')),
     ...(b.openings || []).filter(o => o.model).map(o => o.model),

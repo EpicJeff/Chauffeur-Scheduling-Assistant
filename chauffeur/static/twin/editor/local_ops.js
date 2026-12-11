@@ -14,6 +14,7 @@ import { isSupported } from '../roof_supports.js';
 import { rectangleEdgeIndices } from '../twin_roof.js';
 import { openingFloor } from '../twin_floors.js';
 import { padSlopeError } from '../pad_surface.js';
+import { gradeMarkError } from '../grade_marks.js';
 
 export const roofPlate = (building, roof) => roof.plate ?? (building.roof?.sections || [])
   .find(s => (s.roof || s.id) === roof.id && !s.dormer_of)?.plate;
@@ -1279,6 +1280,37 @@ function applyOne(plan, operation, mutable = false) {
     const orderedLevels = [...(b.levels || [])].sort((a, c) => c.elevation - a.elevation);
     const levelId = section.level || roof?.level || orderedLevels.find(l => l.elevation + .5 < section.plate)?.id || b.levels?.[0]?.id || null;
     return { plan: preview, building: b.id, level: levelId, touched: { roofs: [section.id] } };
+  }
+  if (['add_grade_mark', 'update_grade_mark', 'delete_grade_mark'].includes(operation.op)) {
+    const preview = copy(), marks = preview.site.grade_marks ||= [];
+    let mark;
+    if (operation.op === 'add_grade_mark') {
+      if (marks.length >= 60) throw new LocalMissing('A lot can have at most 60 elevation points and lines.');
+      if (typeof operation.id !== 'string' || !operation.id.length || operation.id.length > 100)
+        throw new LocalMissing('The server must assign the elevation mark id.');
+      if (Object.values(preview.site).some(rows => Array.isArray(rows) && rows.some(p => p?.id === operation.id) || rows?.id === operation.id))
+        throw new LocalMissing('That piece id already exists.');
+      mark = { id: operation.id, kind: operation.kind }; marks.push(mark);
+    } else {
+      mark = marks.find(m => m.id === operation.id);
+      if (!mark) throw new LocalMissing('That elevation point or line is missing.');
+      if (operation.op === 'update_grade_mark' && 'kind' in operation && operation.kind !== mark.kind)
+        throw new LocalMissing('Keep the elevation mark kind, or delete it and add a new point or line.');
+    }
+    if (operation.op === 'delete_grade_mark') marks.splice(marks.indexOf(mark), 1);
+    else {
+      for (const k of ['points', 'heights', 'blends']) if (k in operation) mark[k] = structuredClone(operation[k]);
+      const error = gradeMarkError(mark); if (error) throw new LocalMissing(error);
+      if (operation.require_inside && preview.site.lot) throw new LocalMissing('The server must check that the elevation points and lines stay inside the lot.');
+      mark.src = { person: true };
+    }
+    // Fixed-building collision validation and host-follow normalization belong
+    // to the server; an unproven preview must never cut through a house.
+    if (preview.buildings?.some(b => b.foundation?.mode !== 'auto'))
+      throw new LocalMissing('The server must check the ground against fixed buildings.');
+    if (preview.light_fixtures && Object.keys(preview.light_fixtures).length || preview.effect_fixtures?.length)
+      throw new LocalMissing('The server must follow fixtures on the changed ground.');
+    return { plan: preview, building: null, level: null, touched: null };
   }
   if (operation.op === 'update_pad' || operation.op === 'update_pool_feature') {
     const preview = copy(), pieces = operation.op === 'update_pad' ? preview.site.terraces : preview.site.pool?.features;

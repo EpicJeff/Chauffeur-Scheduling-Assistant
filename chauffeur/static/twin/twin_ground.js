@@ -1,5 +1,6 @@
 import { isSupported } from './roof_supports.js';
 import { padSurfaceAt, padEdgeAt } from './pad_surface.js';
+import { applyGradeMarks } from './grade_marks.js';
 
 const NO_PADS = [];
 const smoothGround = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
@@ -37,7 +38,7 @@ export function segmentIntersection(a, b, c, d) {
 }
 export function groundAt(plan, x, y) {
   const pads = plan?.site?.terraces || NO_PADS;
-  let height = 0;
+  let height = plan?.site?.grade_marks?.length ? applyGradeMarks(plan.site.grade_marks, x, y, 0) : 0;
   for (const pad of pads) {
     // A point further than the blend from the pad's bounding box is neither
     // on the pad nor in its slope: skip the per-edge work, which is most of
@@ -152,7 +153,7 @@ export function buildingFootprint(b) {
 const footprintCache = new WeakMap();
 export function footprintGround(plan, b) {
   const poly = buildingFootprint(b), a = (b.rotation || 0) * Math.PI / 180, pos = b.position || [0, 0];
-  const key = JSON.stringify([poly, pos, a, plan?.site?.terraces]);
+  const key = JSON.stringify([poly, pos, a, plan?.site?.terraces, ...(plan?.site?.grade_marks?.length ? [plan.site.grade_marks] : [])]);
   const cached = footprintCache.get(b); if (cached?.key === key) return cached.value;
   const world = p => [pos[0] + p[0] * Math.cos(a) - p[1] * Math.sin(a), pos[1] + p[0] * Math.sin(a) + p[1] * Math.cos(a)];
   const heights = [], sample = p => heights.push(groundAt(plan, ...world(p)));
@@ -165,6 +166,15 @@ export function footprintGround(plan, b) {
   const local = p => { const x = p[0] - pos[0], y = p[1] - pos[1]; return [x * Math.cos(a) + y * Math.sin(a), -x * Math.sin(a) + y * Math.cos(a)]; };
   for (const pad of plan?.site?.terraces || []) for (const p of pad.polygon) if (inPolygon(poly, ...local(p))) heights.push(groundAt(plan, ...p));
   const outline = poly.map(world);
+  // Include authored peaks between grid samples, including a narrow line
+  // crossing the footprint with both endpoints outside it.
+  for (const mark of plan?.site?.grade_marks || []) {
+    for (const p of mark.points) if (inPolygon(poly, ...local(p))) heights.push(groundAt(plan, ...p));
+    for (let i = 1; i < mark.points.length; i++) for (let j = 0; j < outline.length; j++) {
+      const p = segmentIntersection(mark.points[i - 1], mark.points[i], outline[j], outline[(j + 1) % outline.length]);
+      if (p) heights.push(groundAt(plan, ...p));
+    }
+  }
   for (const pad of plan?.site?.terraces || []) for (let i = 0; i < pad.polygon.length; i++) for (let j = 0; j < outline.length; j++) {
     const p = segmentIntersection(pad.polygon[i], pad.polygon[(i + 1) % pad.polygon.length], outline[j], outline[(j + 1) % outline.length]);
     if (p) heights.push(groundAt(plan, ...p));

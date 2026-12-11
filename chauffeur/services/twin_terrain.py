@@ -1,6 +1,7 @@
 """Terrain invariants shared by reads and connected-model operations."""
 import math
 from services import twin_pad_surface
+from services.twin_grade_marks import apply_grade_marks
 
 
 def number(v):
@@ -184,13 +185,15 @@ def footprint(b):
 
 
 def crossing_error(model):
-    pads = model.get('site', {}).get('terraces', [])
-    if not pads:
+    site = model.get('site', {})
+    pads, marks = site.get('terraces', []), site.get('grade_marks')
+    if not pads and not marks:
         return None
     for b in model.get('buildings', []):
         if b.get('foundation', {}).get('mode') == 'auto':
             continue
-        if b.get('base', 0) >= 0 and all(twin_pad_surface.height_range(p)[1] <= b.get('base', 0) for p in pads):
+        if (b.get('base', 0) >= 0 and all(twin_pad_surface.height_range(p)[1] <= b.get('base', 0) for p in pads)
+                and all(max(m['heights']) <= b.get('base', 0) for m in marks or ())):
             continue
         poly = footprint(b)
         if len(poly) < 3:
@@ -210,6 +213,13 @@ def crossing_error(model):
                 if inside(poly, [x, y]):
                     candidates.append([x, y])
         candidates += [p for pad in pads for p in pad['polygon'] if inside(poly, p)]
+        candidates += [p for mark in marks or () for p in mark['points'] if inside(poly, p)]
+        for mark in marks or ():
+            for a, z in zip(mark['points'], mark['points'][1:]):
+                for c, d in zip(poly, poly[1:]+poly[:1]):
+                    hit = segment_intersection(a, z, c, d)
+                    if hit is not None:
+                        candidates.append(hit)
         for pad in pads:
             for i, a in enumerate(pad['polygon']):
                 z = pad['polygon'][(i+1) % len(pad['polygon'])]
@@ -224,8 +234,9 @@ def crossing_error(model):
                     if 0 <= t <= 1 and 0 <= u <= 1:
                         candidates.append([a[k]+t*v[k] for k in (0, 1)])
         for p in candidates:
-            if ground_at(pads, p) > b.get('base', 0)+1e-6:
-                return 'That pad cuts through a fixed building. Choose Auto foundation or raise its fixed base first.'
+            if ground_at(pads, p, marks) > b.get('base', 0)+1e-6:
+                return ('That ground cuts through a fixed building. Choose Auto foundation or raise its fixed base first.' if marks else
+                        'That pad cuts through a fixed building. Choose Auto foundation or raise its fixed base first.')
     return None
 
 
@@ -247,12 +258,12 @@ def inside(poly, p):
     return result
 
 
-def ground_at(pads, p):
+def ground_at(pads, p, marks=None):
     def smooth(t):
         t = min(1, max(0, t))
         return t*t*(3-2*t)
 
-    height = 0
+    height = apply_grade_marks(marks, p, 0) if marks else 0
     for pad in pads:
         poly = pad['polygon']
         if inside(poly, p):
@@ -310,7 +321,7 @@ def ground_at(pads, p):
     return height
 
 
-def wall_top(pads, pad, edge_index, t=0):
+def wall_top(pads, pad, edge_index, t=0, marks=None):
     """Wall top without cap (feet), mirrored by twin_retaining_wall.wallTopAt.
 
     Follow keeps the pad-edge snap heights. Stepped uses every one-sided cut
@@ -328,7 +339,7 @@ def wall_top(pads, pad, edge_index, t=0):
 
     def sides(t):
         point = [a[j] + (b[j]-a[j])*t for j in (0, 1)]
-        return [ground_at(pads, [point[j]+sign*left[j]*1e-5 for j in (0, 1)]) for sign in (-1, 1)]
+        return [ground_at(pads, [point[j]+sign*left[j]*1e-5 for j in (0, 1)], marks) for sign in (-1, 1)]
 
     def difference(t):
         right, left = sides(t)
@@ -375,7 +386,7 @@ def validate_reads(buildings, site, notes):
         return
     kept = []
     for pad in site.get('terraces', []):
-        error = crossing_error({'buildings': buildings, 'site': {'terraces': kept + [pad]}})
+        error = crossing_error({'buildings': buildings, 'site': {'terraces': kept + [pad], 'grade_marks': site.get('grade_marks')}})
         if error:
             notes.append('Dropped pad: ' + error)
         else:

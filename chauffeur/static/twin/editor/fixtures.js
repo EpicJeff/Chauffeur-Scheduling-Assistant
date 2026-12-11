@@ -708,7 +708,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
     if (!cardDevice && !cardEffect) return;
     const host = el('piece-card');
     if (host.dataset.stairDraft || cardKey !== null && !host.dataset.fixtureCard) { releaseCard(); return; }
-    const key = JSON.stringify([cardEffect, deviceParent, getPlan().effect_fixtures, getPlan().light_fixtures, getPlan().light_fixtures_meta, getPlan().camera_views, getPlan().buildings, getPlan().site?.devices, getPlan().site?.terraces, getPlan().site?.pool, canEdit()]);
+    const key = JSON.stringify([cardEffect, deviceParent, getPlan().effect_fixtures, getPlan().light_fixtures, getPlan().light_fixtures_meta, getPlan().camera_views, getPlan().buildings, getPlan().site?.devices, getPlan().site?.terraces, ...(getPlan().site?.grade_marks?.length ? [getPlan().site.grade_marks] : []), getPlan().site?.pool, canEdit()]);
     if (key === cardKey) return;
     const open = [...host.querySelectorAll('[data-fixture-id]')].filter(r => r.open).map(r => r.dataset.fixtureId);
     disposeSlots();
@@ -939,7 +939,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   function refresh() {
     if (mode && !canEdit()) cancel(); refreshCard();
     // A household with no house yet has no plan: draw no fixtures rather than stop the editor opening.
-    const plan = getPlan() || {}, next = JSON.stringify([plan.light_fixtures, plan.effect_fixtures, plan.buildings, plan.site?.terraces]); if (signature === next) { draw(); return; } signature = next;
+    const plan = getPlan() || {}, next = JSON.stringify([plan.light_fixtures, plan.effect_fixtures, plan.buildings, plan.site?.terraces, ...(plan.site?.grade_marks?.length ? [plan.site.grade_marks] : [])]); if (signature === next) { draw(); return; } signature = next;
     for (const child of [...root.children]) if (child !== aiming?.preview && child !== shapeTool.preview) { child.geometry?.dispose(); child.material?.dispose(); child.removeFromParent(); }
     const rows = [...Object.entries(plan.light_fixtures || {}).flatMap(([entity_id, fixtures]) => fixtures.map(f => ({ entity_id, f }))),
       ...(plan.effect_fixtures || []).map(f => ({ entity_id: f.entity, f: effectPlacement(f), effectId: f.id }))];

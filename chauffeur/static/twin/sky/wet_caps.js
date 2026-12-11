@@ -69,7 +69,8 @@ export function collectCapSurfaces(plan={}) {
 export function createCapSurfaceIndex(plan={}) {
   const site=plan.site||{},pool=site.pool,sources=[];
   // A malformed terrace height must not turn the bounds into NaN and reject every cap.
-  const heights=[0,...(site.terraces||[]).flatMap(p=>padHeightRange(p).map(Number)).filter(Number.isFinite)];
+  const heights=[0,...(site.grade_marks||[]).flatMap(m=>m.heights).filter(Number.isFinite),
+    ...(site.terraces||[]).flatMap(p=>padHeightRange(p).map(Number)).filter(Number.isFinite)];
   const low=Math.min(...heights),high=Math.max(...heights);
   const add=(polygon,heightRange,build,padding=0)=>{
     const bounds=polygonBounds(polygon);

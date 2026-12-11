@@ -282,7 +282,8 @@ function yardSiteInputs(site) {
     (site.beds || []).map(b => fields(b, 'id polygon elevation material materials')),
     (site.edges || []).map(e => fields(e, 'id polygon points polyline elevation material materials')),
     sitePieces(site.fence).map(f => fields(f, 'id polyline height elevation materials' + ('type' in f ? ' type' : ''))),
-    (site.planting || []).map(p => fields(p, objectFields)), (site.furniture || []).map(f => fields(f, objectFields))];
+    (site.planting || []).map(p => fields(p, objectFields)), (site.furniture || []).map(f => fields(f, objectFields)),
+    ...(site.grade_marks?.length ? [site.grade_marks.map(m => fields(m, 'id kind points heights blends'))] : [])];
 }
 
 // Yard inputs: site.lot; ordered terraces (polygon/height/blend/edges/walls);
@@ -332,6 +333,7 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
   // groundAt and slab subdivision read ordered pads, not their wall finishes.
   const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge),
     ...(p.rise_ft || p.blends ? [p.rise_ft, p.blends] : [])]);
+  if (site.grade_marks?.length) grade.push(['grade_marks', site.grade_marks.map(m => fields(m, 'kind points heights blends'))]);
   const spaHoles = (site.pool?.features || []).filter(f => f.kind === 'spa').map(f => f.polygon);
   const own = yardSiteInputs(site);
   const speciesRevisions = plantSpeciesRevisions(plan);
@@ -378,7 +380,7 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // retaining_walls: tier; ordered grade; wall/cap/stair/rail dimensions,
     // styles and material slots; resolved stair top lifts (manual or Auto from
     // touching hardscape); resolved pad-edge finishes.
-    retaining_walls: key(tier, own[1], (site.terraces || []).flatMap((pad, index) =>
+    retaining_walls: key(tier, own[1], ...(site.grade_marks?.length ? [grade] : []), (site.terraces || []).flatMap((pad, index) =>
       padStairLifts(plan, pad).map(([edge, inches]) => [pad.id || String(index), edge, inches])), finishes(['terraces'])),
     // furniture: tier/viewing; ground grade; furniture objectFields and imported
     // planting objectFields; resolved asset or kit.furniture[kind], model metadata/
@@ -424,6 +426,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     if (bakeSource || !TIERS[tier].lawnBlades) return { field: null, edge: null, joint: null };
     const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge),
       ...(p.rise_ft || p.blends ? [p.rise_ft, p.blends] : [])]);
+    if (site.grade_marks?.length) grade.push(['grade_marks', site.grade_marks.map(m => fields(m, 'kind points heights blends'))]);
     const lotBox = site.lot?.length >= 3 ? [
       Math.min(...site.lot.map(p => p[0])), Math.min(...site.lot.map(p => p[1])),
       Math.max(...site.lot.map(p => p[0])), Math.max(...site.lot.map(p => p[1])),
@@ -548,7 +551,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         // Continue the terrain below the lot edge without covering the sunken pool.
         // The distant continuation is flat and cheap. The lot and its blend bands
         // are the sampled surface; don't put a flat sheet through descending pads.
-        const reach = 50;
+        const reach = Math.max(50, ...(site.grade_marks || []).flatMap(m => m.blends));
         const terrainOutline = [[Math.min(...xs) - reach, Math.min(...ys) - reach], [Math.max(...xs) + reach, Math.min(...ys) - reach],
           [Math.max(...xs) + reach, Math.max(...ys) + reach], [Math.min(...xs) - reach, Math.max(...ys) + reach]];
         const disc = Array.from({length:128}, (_, i) => {
@@ -574,7 +577,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         // changes the buffer, never a material define or shader program.
         lawn.vertexColors = true; lawn.side = THREE.DoubleSide;
         const mesh = surfaceMesh(terrain, terrainGeometry(plan, rest, tier, { holes: [...(pool ? [pool] : []), ...spas], offset: -.04, skirts: true }), lawn, null, null, yardRef('lawn'), 'lawn');
-        if (!viewing && site.terraces?.length) {
+        if (!viewing && (site.terraces?.length || site.grade_marks?.length)) {
           // Pads share the sampled terrain, not independent overlay slabs.
           // Give each triangle to the last pad influencing its centroid. Separate
           // vertices let hiding one range leave every neighbouring face intact.
@@ -615,6 +618,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           const keyPlan = { ...plan, site: { terraces: [pad] } };
           const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, p.edges?.map(e => e.edge),
             ...(p.rise_ft || p.blends ? [p.rise_ft, p.blends] : [])]);
+          if (site.grade_marks?.length) grade.push(['grade_marks', site.grade_marks.map(m => fields(m, 'kind points heights blends'))]);
           padKeys[id] = JSON.stringify([tier, grade, yardSiteInputs(keyPlan.site)[1], padStairLifts(plan, pad), yardMaterialInputs(keyPlan, kit)]);
           if (previous?.userData.padEdgeKeys?.[id] === padKeys[id]) {
             reused.set('pad:' + id, previous.children.filter(o => o.userData.padEdgeId === id));
@@ -989,7 +993,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         if (rebuildJoints) {
           pendingJointMesh = prevField.buildJointMesh(plan, nextRaster);
           if (pendingJointMesh) {
-            if (!viewing && site.terraces?.length) {
+            if (!viewing && (site.terraces?.length || site.grade_marks?.length)) {
               const tile = pendingJointMesh;
               tile.userData.instancePiece = index => {
                 const matrix = tile.instanceMatrix.array, x = matrix[index * 16 + 12], y = -matrix[index * 16 + 14];
@@ -1024,7 +1028,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       }
       if (fringeCount || previous) await yieldMacrotask();
       const field = await buildGrassAsync(plan, materialKit, tier, lawnSource, fringeCount, { cover: skyCover });
-      if (!viewing && site.terraces?.length && field.jointMesh) {
+      if (!viewing && (site.terraces?.length || site.grade_marks?.length) && field.jointMesh) {
         const tile = field.jointMesh;
         tile.userData.instancePiece = index => {
           const matrix = tile.instanceMatrix.array, x = matrix[index * 16 + 12], y = -matrix[index * 16 + 14];
