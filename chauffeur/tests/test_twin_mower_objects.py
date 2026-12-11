@@ -53,6 +53,17 @@ class MowerObjects(unittest.TestCase):
         self.save(op='set_object', list='furniture', id='mower', properties={'dock': None, 'mower_entity': None})
         self.assertIsNone(self.piece()['mower_entity'])
 
+    def test_automatic_pin_preserves_existing_anchor_without_a_new_round(self):
+        first = self.save(op='pin_mower_gps', id='mower', auto=True, lat=40, lon=-73)
+        before = twin_store.current_model()
+        skipped = self.save(op='pin_mower_gps', id='mower', auto=True, lat=41, lon=-74)
+        self.assertEqual(skipped['round'], first['round'])
+        self.assertEqual(skipped['model'], before)
+        self.assertEqual(twin_store.current_model(), before)
+        manual = self.save(op='pin_mower_gps', id='mower', lat=41, lon=-74)
+        self.assertNotEqual(manual['round'], first['round'])
+        self.assertEqual(self.piece()['gps_anchor'], dict(lat=41, lon=-74))
+
     def test_refusals_are_atomic_plain_sentences(self):
         operations = [
             dict(op=op, id=identity) for op in ['pin_mower_gps', 'clear_mower_gps']

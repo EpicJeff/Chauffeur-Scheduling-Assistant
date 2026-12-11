@@ -2946,6 +2946,8 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
         piece = matches[0]
         if twin_objects.kind(piece) != 'mower':
             raise Refused('That object is not a mower.')
+        if kind == 'pin_mower_gps' and op.get('auto') is True and piece.get('gps_anchor'):
+            return model, 'The mower GPS is already pinned.'
         try:
             piece['gps_anchor'] = (twin_objects.validate('gps_anchor', {'lat': op.get('lat'), 'lon': op.get('lon')},
                                   twin_objects.SCHEMA['kinds']['mower']['gps_anchor'])

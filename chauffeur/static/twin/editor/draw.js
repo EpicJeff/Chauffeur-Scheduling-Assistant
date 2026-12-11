@@ -8,9 +8,11 @@ import { contains } from '../twin_generator.js';
 import { stairShelf } from './stair_shelf.js';
 import { porchRect, porchHost } from './porch_snap.js';
 import { refuseSideDrawing } from './floor_draw_guard.js';
+import { itemOperation } from './library.js';
+import { mowerEntries } from '../live/mower_models.js';
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-const drawingTools = ['draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking'];
+const drawingTools = ['draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock'];
 
 export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal, onInteract, panel, surfaceAt, groundPoint, dock, cancelOtherDrawing }) {
   const el = id => document.getElementById(id), canvas = view.renderer3.domElement;
@@ -19,6 +21,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     return context?.building === floor?.building ? context?.room : null;
   };
   let tool = null, points = [], press = null, anchorKind = 'light';
+  const mowerTool = () => tool === 'add-mower' || tool === 'add-mower-dock';
   let stair = null;
   let porchRoof = 'shed', porchOptions = null;
   let saving = Promise.resolve(), inbox = Promise.resolve(), run = 0;
@@ -99,10 +102,10 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     const at = run;
     // Keep every corner even when the person clicks faster than a round saves.
     const result = saving.then(() => gesture(async () => {
-      const before = getPlan().buildings.find(b => b.id === operation.building).rooms;
+      const before = getPlan().buildings.find(b => b.id === operation.building)?.rooms || [];
       const old = new Set(before.map(r => r.id));
       await op(operation);
-      const added = getPlan().buildings.find(b => b.id === operation.building).rooms.filter(r => !old.has(r.id));
+      const added = (getPlan().buildings.find(b => b.id === operation.building)?.rooms || []).filter(r => !old.has(r.id));
       const porch = operation.op === 'add_porch' && added.find(room => room.kind === 'porch');
       if (porch && run === at) {
         cancel(); tools.select({ pieceId: porch.id, buildingId: operation.building });
@@ -139,7 +142,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     if (!canEdit()) return;
     cancel();
     if (['draw-wall', 'draw-room', 'add-porch', 'split-room'].includes(name) && refuseSideDrawing(view)) return;
-    if (!tools.floor()) { panel.message('Add a floor before drawing.'); return; }
+    if (!tools.floor() && !['add-mower', 'add-mower-dock'].includes(name)) { panel.message('Add a floor before drawing.'); return; }
     if (name === 'split-room' && !editingRoom()) { panel.message('Select the room to split first.'); return; }
     if (name === 'add-stair') {
       const { building, level } = tools.floor();
@@ -172,7 +175,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       input.value = porchRoof; input.addEventListener('change', () => { porchRoof = input.value; });
       porchOptions.append(input); el('draw-options').append(porchOptions);
     }
-    note(({ 'add-stair': 'Click the start of the stair on this floor.', 'add-charger':'Click the wall face where the charger goes.', 'add-parking':'Click a floor or the ground to place a 9 × 18 ft parking spot.', 'add-solar-zone':'Click a clear roof plane to place a solar zone.', 'add-meter':'Click the wall face where the meter goes.', 'add-electric-panel':'Click the wall face where the electric panel goes.', 'draw-room': 'Drag a rectangle, or click corners and close on the first corner.',
+    note(({ 'add-stair': 'Click the start of the stair on this floor.', 'add-mower':'Click the ground or a floor to place the robot mower.', 'add-mower-dock':'Click the ground or a floor to place the mower dock.', 'add-charger':'Click the wall face where the charger goes.', 'add-parking':'Click a floor or the ground to place a 9 × 18 ft parking spot.', 'add-solar-zone':'Click a clear roof plane to place a solar zone.', 'add-meter':'Click the wall face where the meter goes.', 'add-electric-panel':'Click the wall face where the electric panel goes.', 'draw-room': 'Drag a rectangle, or click corners and close on the first corner.',
       'draw-wall': 'Click wall corners. Escape or a double click ends the chain.',
       'split-room': 'Click two walls of this room to draw the split.',
       'add-anchor': 'Click a wall or a room surface. Lights and fans go on its ceiling.' })[name]
@@ -303,10 +306,12 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       }
       // A placement can already be saved and selectable while its scene rebuild
       // is still settling. Its selected handles must own the next gesture.
-      if (['add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking'].includes(tool) && tools.handleAt?.(event)) {
+      if (['add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking','add-mower','add-mower-dock'].includes(tool) && tools.handleAt?.(event)) {
         cancel(); return false;
       }
-      const p = view.floorAt(event.clientX, event.clientY, tools.floor().key);
+      // Mowers use the actual surface/ground hit on release, independent of
+      // the active drawing floor (including a site with no building yet).
+      const p = mowerTool() ? [0, 0] : view.floorAt(event.clientX, event.clientY, tools.floor().key);
       if (!p) return true;
       onInteract?.();
       press = { id: event.pointerId, p, x: event.clientX, y: event.clientY, enabled: view.controls.enabled };
@@ -314,6 +319,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     },
     pointerMove(event) {
       if (!tool) return false;
+      if (mowerTool()) return true;
       const p = view.floorAt(event.clientX, event.clientY, tools.floor().key); if (!p) return true;
       if (['draw-room', 'add-porch'].includes(tool) && press && !points.length && Math.hypot(event.clientX - press.x, event.clientY - press.y) >= 3) {
         if (tool === 'add-porch') {
@@ -335,7 +341,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
     pointerUp(event, cancelled) {
       if (!tool && !press) return false;
       if (!press) return true;
-      const start = press, p = view.floorAt(event.clientX, event.clientY, tools.floor().key); release();
+      const start = press, p = mowerTool() ? [0, 0] : view.floorAt(event.clientX, event.clientY, tools.floor().key); release();
       if (cancelled || !p) return true;
       if (['draw-room', 'add-porch'].includes(tool) && !points.length && Math.hypot(event.clientX - start.x, event.clientY - start.y) >= 3) {
         const { building, level } = tools.floor(); outline([]);
@@ -351,7 +357,18 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
         }
       } else if (['draw-room', 'add-porch', 'draw-wall'].includes(tool)) click(p);
       else {
-        if(['add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking'].includes(tool)){
+        if(['add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking','add-mower','add-mower-dock'].includes(tool)){
+          if(tool==='add-mower' || tool==='add-mower-dock'){
+            const surface=surfaceAt?.(event);
+            if(surface && (surface.kind!=='room' || surface.surface==='ceiling')){
+              note('Click the ground or a floor to place this model.');return true;
+            }
+            const ground=surface?null:groundPoint?.(event);
+            if(!surface && (!ground || !contains(getPlan().site?.lot || [],ground))){note('Click the ground or a floor to place this model.');return true;}
+            const entry=mowerEntries.find(e=>e.object_kind===(tool==='add-mower'?'mower':'mower_dock'));
+            const operation=itemOperation(surface,entry,ground);
+            enqueue(()=>save(operation).then(done()));return true;
+          }
           if(tool==='add-parking'){
             const {building,level}=tools.floor(),room=building.rooms.find(r=>r.level===level.id && r.state!=='ghost' && contains(r.polygon,p));
             let host={ground:true,at:p};

@@ -3,6 +3,12 @@ from twin_live_node_rig import run
 
 DRIVER = r"""
 const {mountMowing,registerMowing,hasMowing}=await import(file('static/twin/live/mow_zones.js'));
+const {mowCutUniforms}=await import(file('static/twin/live/mow_cut.js'));
+const zeroCut=mowCutUniforms.mowCut.value;
+function sitePixel(x,y,channel=0){
+ const tex=mowCutUniforms.mowCut.value,[minX,minY,invX,invY]=mowCutUniforms.mowCutXform.value.toArray();
+ return tex.image.data[2*(Math.floor((y-minY)*invY*tex.image.height)*tex.image.width+Math.floor((x-minX)*invX*tex.image.width))+channel];
+}
 let definition;registerMowing(m=>definition=m);
 assert.equal(definition.id,'mowing');assert.ok(definition.foreground({kind:'lawn_mower'}));
 const checks=[],check=(n,f)=>checks.push([n,f]);
@@ -11,7 +17,7 @@ async function fixture(count=3,modeIds=modes().map(m=>m.id).filter(id=>id!=='all
  const t=await rig({devices:[]});t.live.stop();
  const zones=Array.from({length:count},(_,i)=>({id:'z'+i,name:'Zone '+i,mower:i===2?'n':'m',area:'area'+i,
  polygon:[[i*12,0],[i*12+10,0],[i*12+10,10],[i*12,10],[i*12,0]]}));
- t.view.plan.site={mow_zones:zones,furniture:[{id:'m',object_kind:'mower',name:'Clover',mower_entity:'lawn_mower.m'},
+ t.view.plan.site={lot:[[-5,-5],[40,-5],[40,15],[-5,15]],mow_zones:zones,furniture:[{id:'m',object_kind:'mower',name:'Clover',mower_entity:'lawn_mower.m'},
  {id:'n',object_kind:'mower',name:'Fern',mower_entity:'lawn_mower.n'}]};
  t.stale=false;t.available=true;t.blocked=null;t.sent=[];t.reply={ok:true,areas:['Front lawn']};
  t.states={'lawn_mower.m':{state:'mowing',attributes:{supported_features:7}},'lawn_mower.n':{state:'docked',attributes:{supported_features:1}},'sensor.progress':{state:'63'}};
@@ -31,6 +37,164 @@ async function fixture(count=3,modeIds=modes().map(m=>m.id).filter(id=>id!=='all
  await t.tapAt([(p.x+1)*700,(1-p.y)*500],extra);};
  t.dispose=()=>{t.effect.stop();t.cleanup();delete window.chfBase;};return t;
 }
+check('blade tiers leave only faint uncut coverage; Low keeps cut colour and sheen',async()=>{
+ const {TIERS}=await import(file('static/twin/twin_tiers.js'));
+ const {COVERAGE_UNCUT_ALPHA_BLADES}=await import(file('static/twin/live/mow_zones.js'));
+ assert.equal(COVERAGE_UNCUT_ALPHA_BLADES,.30);
+ for(const tier of Object.keys(TIERS)){
+  const t=await fixture(1);try{
+   t.view.tier=tier;t.job={start:'tier',end:null,areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+   t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+   const material=t.effect.warmObjects().find(o=>o.userData.mowCoverage).material,fs=material.fragmentShader;
+   assert.deepEqual(Object.keys(material.uniforms),['mask']);
+   assert.equal((fs.match(/uniform sampler2D/g)||[]).length,1);
+   const alpha=fs.match(/mix\(([0-9.]+),([0-9.]+),cut\)/);assert.ok(alpha);
+   assert.deepEqual(alpha.slice(1).map(Number),TIERS[tier].lawnBlades>0?[.3,0]:[.34,.5]);
+   if(TIERS[tier].lawnBlades>0){assert.doesNotMatch(fs,/texelFetch|sheen|cutGreen/);}
+   else {assert.match(fs,/1\.0\+0\.34\*sheen/);}
+   const source=fs, version=material.version;
+   t.effect.draw(new Set(['security']));t.effect.draw(new Set(['mowing']));
+   assert.equal(material.fragmentShader,source);assert.equal(material.version,version);
+  }finally{t.dispose();}
+ }
+});
+check('docked mower refetches until end arrives, then fades without more polls',async()=>{
+ const t=await fixture(1),realNow=Date.now;let now=Date.parse('2026-12-10T12:00:00Z');Date.now=()=>now;
+ try{
+ t.job={start:'open-job',end:null,areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);t.effect.draw(new Set(['security']));
+ assert.equal(mowCutUniforms.mowCutFade.value,1);
+ t.states['lawn_mower.m'].state='docked';t.effect.draw(new Set(['security']));
+ const reads=t.jobReads;
+ t.job={...t.job,end:new Date(now).toISOString()};
+ now+=60000;t.effect.draw(new Set(['security']));await wait(0);t.effect.draw(new Set(['security']));
+ assert.equal(t.jobReads,reads+1,'docked unfinished job must poll for its end');
+ assert.ok(mowCutUniforms.mowCutFade.value<1);
+ const faded=mowCutUniforms.mowCutFade.value;
+ now+=3600000;t.effect.draw(new Set(['security']));await wait(0);
+ assert.ok(mowCutUniforms.mowCutFade.value<faded);
+ assert.equal(t.jobReads,reads+1,'finished job stops polling');
+ }finally{Date.now=realNow;t.dispose();}
+});
+check('actual built grass controls trim and yard rebuilds refresh it',async()=>{
+ const t=await fixture(1);try{
+ t.view.tier='high';let built=false;t.view.hasGrassBlades=()=>built;
+ t.job={start:'grass',end:null,areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+ t.host.dispatchEvent(new CustomEvent('twinyardrebuilt'));await wait(0);
+ let fs=t.effect.warmObjects().find(o=>o.userData.mowCoverage).material.fragmentShader;
+ assert.match(fs,/cutGreen/);assert.match(fs,/mix\(0\.34,0\.5,cut\)/);
+ built=true;t.host.dispatchEvent(new CustomEvent('twinyardrebuilt'));await wait(0);
+ fs=t.effect.warmObjects().find(o=>o.userData.mowCoverage).material.fragmentShader;
+ assert.doesNotMatch(fs,/cutGreen/);assert.match(fs,/mix\(0\.3,0\.0,cut\)/);
+ }finally{t.dispose();}
+});
+check('site CPU mask stays lazy with no job or no strokes until the first paint',async()=>{
+ const t=await fixture(1),Bytes=globalThis.Uint8Array;
+ const {siteCutSize}=await import(file('static/twin/live/mow_cut.js'));
+ const {coverageBounds}=await import(file('static/twin/live/mow_coverage.js'));
+ const size=siteCutSize(coverageBounds([t.view.plan.site.lot],2));let allocations=0;
+ globalThis.Uint8Array=class extends Bytes{constructor(...args){super(...args);if(args[0]===size*size*2)allocations++;}};
+ try{
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ assert.equal(allocations,0);assert.equal(mowCutUniforms.mowCut.value,zeroCut);
+ t.job={start:'empty',end:null,areas:['area0'],runs:[]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ assert.equal(allocations,0);assert.equal(mowCutUniforms.mowCut.value,zeroCut);
+ t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'m',x:5,y:5,t:1,state:'mowing'}}));
+ assert.equal(allocations,1);assert.equal(sitePixel(5,5),255);
+ t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'m',x:6,y:5,t:2,state:'mowing'}}));assert.equal(allocations,1);
+ }finally{globalThis.Uint8Array=Bytes;t.dispose();}
+});
+check('unchanged job answers do not clear or repaint the site cut',async()=>{
+ const t=await fixture(1),realNow=Date.now;let now=100000;Date.now=()=>now;
+ try{
+ t.job={start:'stable',end:null,areas:['area0'],runs:[[[1,5,1],[3,5,9]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);t.effect.draw(new Set(['security']));
+ const mask=mowCutUniforms.mowCut.value.image.data,fill=mask.fill;let clears=0;
+ mask.fill=function(...args){clears++;return fill.apply(this,args);};
+ const reads=t.jobReads,version=mowCutUniforms.mowCut.value.version;
+ t.job=structuredClone(t.job);now+=60000;t.effect.draw(new Set(['security']));await wait(0);t.effect.draw(new Set(['security']));
+ assert.equal(t.jobReads,reads+1);assert.equal(clears,0);assert.equal(mowCutUniforms.mowCut.value.version,version);
+ // A point inserted in the middle of a run must still fill a websocket gap.
+ t.job={...t.job,runs:[[[1,5,1],[2,9,5],[3,5,9]]]};
+ now+=60000;t.effect.draw(new Set(['security']));await wait(0);t.effect.draw(new Set(['security']));
+ assert.equal(clears,1);assert.equal(sitePixel(5,9),255);
+ t.job={...t.job,end:new Date(now).toISOString()};now+=60000;t.effect.draw(new Set(['security']));await wait(0);
+ assert.equal(clears,1,'end-only change needs fade, not mask repaint');
+ }finally{Date.now=realNow;t.dispose();}
+});
+check('gap fill keeps the newest heading across overlapping mowers',async()=>{
+ const t=await fixture(3),realNow=Date.now;let now=100000;Date.now=()=>now;
+ try{
+ t.view.plan.site.mow_zones[2].polygon=t.view.plan.site.mow_zones[0].polygon;
+ t.job={start:'m',end:null,areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+ t.jobN={start:'n',end:new Date(now).toISOString(),areas:['area2'],runs:[[[3,5,9],[4,5,1]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ assert.equal(sitePixel(5,5,1),128);
+ now+=60000;t.effect.draw(new Set(['security']));await wait(0);
+ assert.equal(sitePixel(5,5,1),128,'older refetched M history cannot overwrite newer N heading');
+ }finally{Date.now=realNow;t.dispose();}
+});
+check('site cut paints history and live fixes outside Mowing; fade and teardown',async()=>{
+ const t=await fixture(1),realNow=Date.now;let now=Date.parse('2026-12-10T12:00:00Z');Date.now=()=>now;
+ try{
+ t.effect.update(new Set(['security']));assert.equal(mowCutUniforms.mowCut.value,zeroCut);
+ t.job={start:'cut',end:new Date(now-6*3600000).toISOString(),areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);t.effect.draw(new Set(['security']));
+ assert.equal(sitePixel(5,5),255);assert.equal(mowCutUniforms.mowCutFade.value,.75);
+ assert.ok(t.effect.warmObjects().every(o=>!o.visible),'existing overlays stay hidden');
+ now+=60000;t.effect.draw(new Set(['security']));await wait(0);assert.ok(Math.abs(mowCutUniforms.mowCutFade.value-(.75-1/1440))<1e-10,'fade advances without a state change');
+ t.job={...t.job,end:null};now+=60000;t.effect.draw(new Set(['security']));await wait(0);t.effect.draw(new Set(['security']));
+ assert.equal(mowCutUniforms.mowCutFade.value,1);
+ for(const [y,time]of [[5,3],[9,4]])t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'m',x:9,y,t:time,state:'mowing'}}));
+ assert.equal(sitePixel(9,7),255,'live segment paints the site texture in Security');
+ const texture=mowCutUniforms.mowCut.value,version=texture.version;
+ t.effect.draw(new Set(['security']));assert.equal(texture.version,version+1,'first live strokes upload after the idle interval');
+ t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'m',x:5,y:9,t:5,state:'mowing'}}));
+ t.effect.draw(new Set(['security']));assert.equal(texture.version,version+1,'new strokes wait for the next upload interval');
+ now+=500;t.effect.draw(new Set(['security']));assert.equal(texture.version,version+2);
+ t.job=null;now+=60000;t.effect.draw(new Set(['security']));await wait(0);t.effect.draw(new Set(['security']));
+ assert.ok(texture.image.data.every(v=>v===0));assert.equal(mowCutUniforms.mowCutFade.value,0);
+ t.effect.stop();assert.equal(mowCutUniforms.mowCut.value,zeroCut);assert.equal(mowCutUniforms.mowCutFade.value,0);
+ }finally{Date.now=realNow;t.dispose();}
+});
+check('new job and null job erase only that mower; rebuild and missing lot lifecycle',async()=>{
+ const t=await fixture(3),realNow=Date.now;let now=100000;Date.now=()=>now;
+ try{
+ t.job={start:'old-m',end:null,areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+ t.jobN={start:'n',end:null,areas:['area2'],runs:[[[1,5,25],[2,5,33]]]};
+ t.states['lawn_mower.n'].state='mowing';
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);t.effect.draw(new Set(['security']));
+ assert.equal(sitePixel(5,5),255);assert.equal(sitePixel(29,5),255);
+ t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'n',x:33,y:9,t:3,state:'mowing'}}));
+ t.job={start:'new-m',end:null,areas:['area0'],runs:[[[4,1,1],[5,1,9]]]};
+ t.states['lawn_mower.m'].state='docked';t.effect.draw(new Set(['security']));
+ t.states['lawn_mower.m'].state='mowing';t.effect.draw(new Set(['security']));await wait(0);
+ assert.equal(sitePixel(5,5),0,'new job clears old mower M strokes');assert.equal(sitePixel(5,1),255);
+ assert.equal(sitePixel(29,5),255,'other mower history survives');assert.equal(sitePixel(33,7),255,'other mower live strokes survive');
+ t.job=null;now+=60000;t.effect.draw(new Set(['security']));await wait(0);
+ assert.equal(sitePixel(5,1),0);assert.equal(sitePixel(29,5),255);assert.equal(sitePixel(33,7),255);
+ const old=mowCutUniforms.mowCut.value;let disposed=0;old.addEventListener('dispose',()=>disposed++);
+ t.view.plan.site.lot=[[-10,-10],[50,-10],[50,20],[-10,20]];
+ t.host.dispatchEvent(new CustomEvent('twinyardrebuilt'));await wait(0);
+ assert.equal(disposed,1);assert.notEqual(mowCutUniforms.mowCut.value,old);
+ assert.deepEqual(mowCutUniforms.mowCutXform.value.toArray(),[-12,-12,1/64,1/34]);assert.equal(sitePixel(29,5),255);
+ delete t.view.plan.site.lot;t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ assert.equal(mowCutUniforms.mowCut.value,zeroCut);assert.ok(t.effect.warmObjects().some(o=>o.userData.mowCoverage),'no lot preserves coverage overlays');
+ }finally{Date.now=realNow;t.dispose();}
+});
+check('site repaint merges remaining mower history and live strokes in time order',async()=>{
+ const t=await fixture(3),realNow=Date.now;let now=100000;Date.now=()=>now;
+ try{
+ t.job={start:'m',end:null,areas:['area0'],runs:[]};
+ t.jobN={start:'n',end:null,areas:['area2'],runs:[[[1,5,25],[2,5,33]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ for(const [x,y,time]of [[33,5,3],[25,5,4]])t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'n',x,y,t:time,state:'mowing'}}));
+ assert.equal(sitePixel(29,5,1),128);
+ t.job={...t.job,start:'reset'};now+=60000;t.effect.draw(new Set(['security']));await wait(0);
+ assert.equal(sitePixel(29,5),255);assert.equal(sitePixel(29,5,1),128,'replayed older history cannot override live heading');
+ }finally{Date.now=realNow;t.dispose();}
+});
 check('two merged draws, draped vertices, face map and colour-only selection',async()=>{
  const t=await fixture();try{
  const objects=t.effect.warmObjects();assert.equal(objects.length,2);const tint=objects.find(o=>o.isMesh),lines=objects.find(o=>o.isLineSegments);

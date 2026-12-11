@@ -966,7 +966,8 @@ def save(edit, actor_id, reason=''):
                       else twin_model.normalize(current, preserve_room_polygons=preserve_polygons, building_ids=building_ids))
         column_changes = []
         model, summary = apply_model(current, edit, ha_catalogue=ha_catalogue, _normalized=normalized, _column_changes=column_changes)
-        if model == current and (edit.get('op') == 'set_roof_support' or twin_model_ops.roof_support_noop(current, edit)):
+        if model == current and (edit.get('op') == 'set_roof_support' or twin_model_ops.roof_support_noop(current, edit)
+                                 or edit.get('op') == 'pin_mower_gps' and edit.get('auto') is True):
             round_id = twin_store._state()['current']
             return {'round': round_id, 'lighting': twin_store.round_lighting(round_id), 'summary': summary,
                     'model': current, 'normalized': twin_store.current_is_normalized()}

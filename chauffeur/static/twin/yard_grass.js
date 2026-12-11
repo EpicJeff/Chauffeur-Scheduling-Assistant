@@ -16,6 +16,10 @@ import { GRASS_SPECIES, grassSpecies, coverageBlades, bladeLayout, clumpTriangle
 import { resolvedLook, lawnLookVector, registerLawnLook } from './yard_look.js';
 import { BLOCK_CELLS, FIELD_MAX_WIDEN, lawnDensity, lawnWidthMm, lawnRadii, widthGain, fieldLayout, levelBlocks, GRASS_FIELD_GLSL } from './grass_field.js';
 import { rasterLawn, lawnTexture, lawnTextureTransform, sampleLawn } from './grass_lawn_texture.js';
+import { mowCutUniforms } from './live/mow_cut.js';
+
+export const CUT_HEIGHT = 0.35, CUT_LEAN = 0.55;
+export const CUT_TINT = [0.86, 1.10, 0.80], CUT_SHEEN = 0.55;
 
 // Project the actual pad-edge solids rather than guessing a stair run from the
 // pad height. The builder accounts for lower layered ground and tread noses.
@@ -342,6 +346,11 @@ function windSwayBound(lookVector, wind = null) {
   return .28 * 1.4 * windHeight * mag;
 }
 
+function cutLeanBound(species, heightGain) {
+  const windHeight = heightGain <= 2 ? heightGain : 2 + (heightGain - 2) * .5;
+  return CUT_LEAN * speciesTop(species) * 1.10 * windHeight;
+}
+
 // Shared across fields and previews. Tile disposal releases the currently attached
 // geometry; a generic scene disposer may also call dispose, so guard live users.
 const bladeGeometries = new Map();
@@ -449,7 +458,27 @@ export function grassReplace(shader, stage, anchor, replacement) {
   if (!shader[stage].includes(anchor)) throw new Error('Grass shader missing anchor: ' + anchor);
   shader[stage] = shader[stage].replace(anchor, replacement);
 }
-const VARYING = 'varying vec4 vGrass; varying vec4 vGrassUv;\n';
+const VARYING = 'varying vec4 vGrass; varying vec4 vGrassUv; varying vec2 vGrassCut;\n';
+const CUT_VERTEX = `uniform sampler2D mowCut; uniform vec4 mowCutXform; uniform float mowCutFade;
+// xy = model-space pass direction, zw = cut amount and view sheen.
+vec4 grassCutAt(vec3 grassRoot, vec3 grassWorld) {
+  if (mowCutFade <= 0.0) return vec4(0.0);
+  vec2 uv = (vec2(grassRoot.x, -grassRoot.z) - mowCutXform.xy) * mowCutXform.zw;
+  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec4(0.0);
+  float cut = texture(mowCut, uv).r;
+  ivec2 size = textureSize(mowCut, 0);
+  // The inclusive upper UV edge must still fetch the final texel.
+  ivec2 texel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - ivec2(1));
+  vec2 nearest = texelFetch(mowCut, texel, 0).rg;
+  float angle = nearest.g * 6.28318530718;
+  vec2 dirModel = vec2(cos(angle), -sin(angle));
+  vec2 dirWorld = (modelMatrix * vec4(dirModel.x, 0.0, dirModel.y, 0.0)).xz;
+  vec2 toCamera = cameraPosition.xz - grassWorld.xz;
+  float sheen = -dot(normalize(dirWorld), toCamera) / max(length(cameraPosition - grassWorld), 1e-6);
+  float headingCut = step(0.5, nearest.r);
+  return vec4(dirModel * headingCut, cut * mowCutFade, sheen * headingCut);
+}
+`;
 const lawnBaseColors = new WeakMap();
 const grassTintHooks = new WeakMap();
 const scratchLawnTint = new THREE.Color();
@@ -512,7 +541,7 @@ export function fitGrassBounds(tiles, lookVector = [1, 1, 1, 1], species = grass
     const radius = tile.geometry?.userData.grassRadius ?? species.reach + lean + width;
     const localRadius = Math.max(oldRadius, Math.max(radius, species.reach + width) + width * Math.max(0, scaleGain-1)
       + extraFuzz * (lean + .20 * (.6 + .4 * Math.min(heightGain, 2.5))));
-    const pad = Math.max(BASE_GRASS_PAD, localRadius * GRASS_MAX_WIDEN * spread + windPad);
+    const pad = Math.max(BASE_GRASS_PAD, localRadius * GRASS_MAX_WIDEN * spread + windPad + cutLeanBound(species, heightGain));
     if (!tile.boundingBox) tile.boundingBox = new THREE.Box3();
     tile.boundingBox.min.set(fp.x0 - pad, fp.y0 - BASE_GRASS_BOTTOM, fp.z0 - pad);
     tile.boundingBox.max.set(fp.x1 + pad, fp.y1 + top, fp.z1 + pad);
@@ -697,7 +726,7 @@ export function grassMaterial(source, { field = true, shared = null, ring = null
   const tintHook = grassTintHooks.get(baseUniforms);
   if (tintHook && uniforms !== baseUniforms) grassTintHooks.set(uniforms, tintHook);
   const compileVertex = shader => {
-    Object.assign(shader.uniforms, uniforms);
+    Object.assign(shader.uniforms, uniforms, mowCutUniforms);
     if (field) {
       shader.vertexShader = '#undef USE_INSTANCING\n' + VARYING +
         'attribute vec4 grassShape; attribute vec2 grassBladeRoot; attribute vec3 grassBlock;\n' +
@@ -705,7 +734,7 @@ export function grassMaterial(source, { field = true, shared = null, ring = null
         'uniform sampler2D grassLawn; uniform vec4 grassLawnXform;\n' +
         'uniform uint grassSalt; uniform float grassCell0; uniform vec2 grassOrigin;\n' +
         'uniform float grassNear; uniform float grassFar; uniform vec2 grassRing;\n' +
-        GRASS_FIELD_GLSL + '\n' + shader.vertexShader;
+        GRASS_FIELD_GLSL + '\n' + CUT_VERTEX + shader.vertexShader;
       grassReplace(shader, 'vertexShader', '#include <color_vertex>', withoutInstanceColor());
       // Place the clump at the top of main: MeshBasicMaterial (Wireframe) only
       // includes beginnormal_vertex with an env map or skinning.
@@ -716,6 +745,9 @@ vec2 grassPlan = grassCellRoot(grassCellId, grassSalt, grassOrigin, grassCell0);
 vec4 grassSample = texture2D(grassLawn, (grassPlan - grassLawnXform.xy) * grassLawnXform.zw);
 vec3 grassRoot = vec3(grassPlan.x, grassSample.g - 0.04, -grassPlan.y);
 vec3 grassWorld = (modelMatrix * vec4(grassRoot, 1.0)).xyz;
+vec4 grassCut = grassCutAt(grassRoot, grassWorld);
+vGrassCut = grassCut.zw;
+float grassBladeHeight = position.y / max(grassShape.x, 1e-4);
 float grassDistanceWorld = distance(cameraPosition, grassWorld);
 float grassDistance = grassDistanceWorld / max(length(modelMatrix[0].xyz), 1e-6);
 float grassFarBlend = smoothstep(min(grassNear * ${LAWN_SHADE_CONSTANTS.farBlendStartFactor.toFixed(2)}, grassFar * 0.5), grassFar * ${LAWN_SHADE_CONSTANTS.farBlendEndFrac.toFixed(2)}, grassDistance);
@@ -726,6 +758,7 @@ float grassCos = cos(grassTurn), grassSin = sin(grassTurn);`);
       grassReplace(shader, 'vertexShader', '#include <beginnormal_vertex>', `#include <beginnormal_vertex>
 objectNormal.y /= max(grassHeight, 1e-4);
 objectNormal.xz = vec2(grassCos * objectNormal.x + grassSin * objectNormal.z, -grassSin * objectNormal.x + grassCos * objectNormal.z);
+objectNormal = normalize(mix(normalize(objectNormal), normalize(vec3(grassCut.x, 1.0, grassCut.y)), grassCut.z * ${CUT_LEAN.toFixed(2)}));
 objectNormal = normalize(mix(normalize(objectNormal), vec3(0.0, 1.0, 0.0), grassFarBlend));`);
       grassReplace(shader, 'vertexShader', '#include <begin_vertex>', `#include <begin_vertex>
 float grassJoint = 0.0;
@@ -748,6 +781,7 @@ transformed.y *= grassLook.x * (1.0 + (fract(grassSeed * 13.1 + grassShape.y * 7
 transformed.xz *= 1.0 + (min(${FIELD_MAX_WIDEN.toFixed(1)}, inversesqrt(max(grassKeep, 1e-8))) - 1.0)*(1.0-grassJoint);
 transformed *= grassScale;
 transformed.y *= grassHeight;
+transformed.y *= mix(1.0, ${CUT_HEIGHT.toFixed(2)}, grassCut.z);
 transformed.xz = vec2(grassCos * transformed.x + grassSin * transformed.z, -grassSin * transformed.x + grassCos * transformed.z);
 float gust = sin(grassRoot.x*.11 + grassRoot.z*.07 + grassTime*.8)
   + .4*sin(grassRoot.z*.23 - grassRoot.x*.09 - grassTime*.57);
@@ -755,6 +789,7 @@ float gust = sin(grassRoot.x*.11 + grassRoot.z*.07 + grassTime*.8)
 float grassWindHeight = grassLook.x <= 2.0 ? grassLook.x : 2.0 + (grassLook.x - 2.0) * .5;
 vec2 wind = grassWind * .28 * gust * grassShape.x*grassShape.x * grassWindHeight * grassScale*(1.0-grassJoint);
 transformed.xz += wind;
+transformed.xz += grassCut.xy * ${CUT_LEAN.toFixed(2)} * grassShape.x * grassShape.x * grassBladeHeight * grassWindHeight * grassHeight * grassScale * grassCut.z;
 transformed += grassRoot;
 vGrass = vec4(grassShape.xy, grassSeed, .5+.5*sin(grassRoot.x*.037+sin(grassRoot.z*.041)*2.0));
 vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, grassFarBlend, grassLook.w);`);
@@ -763,12 +798,21 @@ vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, grassF
         'attribute vec4 grassShape; attribute vec2 grassBladeRoot;\n' +
         'uniform float grassTime; uniform vec2 grassWind; uniform mat3 grassUvMatrix; uniform vec4 grassLook;\n' +
         'uniform float grassNear; uniform float grassFar;\n' +
-        GRASS_FIELD_GLSL + '\n' + shader.vertexShader;
+        GRASS_FIELD_GLSL + '\n' + CUT_VERTEX + shader.vertexShader;
       grassReplace(shader,'vertexShader','#include <color_vertex>', withoutInstanceColor());
-      grassReplace(shader, 'vertexShader', '#include <begin_vertex>', `#include <begin_vertex>
-float grassJoint = 1.0-instanceColor.b;
+      grassReplace(shader, 'vertexShader', 'void main() {', `void main() {
 vec3 grassRoot = instanceMatrix[3].xyz;
 vec3 grassWorld = (modelMatrix * vec4(grassRoot, 1.0)).xyz;
+vec4 grassCut = grassCutAt(grassRoot, grassWorld);
+vGrassCut = grassCut.zw;
+float grassBladeHeight = position.y / max(grassShape.x, 1e-4);`);
+      grassReplace(shader, 'vertexShader', '#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+// Three applies the instance inverse-transpose later. Bring the target normal
+// back with the transpose, including the joint clumps' unequal axis scales.
+vec3 grassCutNormal = transpose(mat3(instanceMatrix)) * vec3(grassCut.x, 1.0, grassCut.y);
+objectNormal = normalize(mix(normalize(objectNormal), normalize(grassCutNormal), grassCut.z * ${CUT_LEAN.toFixed(2)}));`);
+      grassReplace(shader, 'vertexShader', '#include <begin_vertex>', `#include <begin_vertex>
+float grassJoint = 1.0-instanceColor.b;
 float grassDistanceWorld = distance(cameraPosition, grassWorld);
 float grassDistance = grassDistanceWorld / max(length(modelMatrix[0].xyz), 1e-6);
 float grassFarBlend = smoothstep(min(grassNear * ${LAWN_SHADE_CONSTANTS.farBlendStartFactor.toFixed(2)}, grassFar * 0.5), grassFar * ${LAWN_SHADE_CONSTANTS.farBlendEndFrac.toFixed(2)}, grassDistance);
@@ -788,11 +832,17 @@ transformed.xz += vec2(cos(grassFuzzAngle), sin(grassFuzzAngle)) * grassFuzzMag 
 transformed.y *= grassLook.x * (1.0 + (fract(grassSeed * 13.1 + grassShape.y * 7.3) - .5) * .24 * grassExtraFuzz);
 transformed.xz *= 1.0 + (min(${FIELD_MAX_WIDEN.toFixed(1)}, inversesqrt(max(grassKeep, 1e-8))) - 1.0)*(1.0-grassJoint);
 transformed *= grassScale;
+transformed.y *= mix(1.0, ${CUT_HEIGHT.toFixed(2)}, grassCut.z);
 float gust = sin(grassRoot.x*.11 + grassRoot.z*.07 + grassTime*.8)
   + .4*sin(grassRoot.z*.23 - grassRoot.x*.09 - grassTime*.57);
 float grassWindHeight = grassLook.x <= 2.0 ? grassLook.x : 2.0 + (grassLook.x - 2.0) * .5;
 vec2 wind = grassWind * .28 * gust * grassShape.x*grassShape.x * grassWindHeight * grassScale*(1.0-grassJoint);
 transformed.xz += vec2(dot(instanceMatrix[0].xz, wind), dot(instanceMatrix[2].xz, wind)) / max(dot(instanceMatrix[0].xz, instanceMatrix[0].xz),1e-6);
+vec2 grassCutLean = grassCut.xy * ${CUT_LEAN.toFixed(2)} * grassShape.x * grassShape.x * grassBladeHeight * grassWindHeight * instanceMatrix[1].y * grassScale * grassCut.z;
+// begin_vertex precedes Three's clump turn and root translation. Undo each
+// horizontal axis scale separately so the resulting lean follows the plan pass.
+transformed.xz += vec2(dot(instanceMatrix[0].xz, grassCutLean) / max(dot(instanceMatrix[0].xz, instanceMatrix[0].xz), 1e-6),
+                       dot(instanceMatrix[2].xz, grassCutLean) / max(dot(instanceMatrix[2].xz, instanceMatrix[2].xz), 1e-6));
 vGrass = vec4(grassShape.xy, grassSeed, .5+.5*sin(grassRoot.x*.037+sin(grassRoot.z*.041)*2.0));
 
 vGrassUv = vec4((grassUvMatrix * vec3(grassRoot.x, grassRoot.z, 1.0)).xy, grassFarBlend, grassLook.w);`);
@@ -825,7 +875,9 @@ vec3 lawnTipGround = mix(vec3(1.0), ${glslVec3(tipGround)}, lawnVarFade);
 lawnBlade = mix(vec3(1.0), max(vec3(.25), lawnBladeMean + (lawnBlade - lawnBladeMean) * lawnVar), lawnVarFade);
 lawnTip = mix(vec3(1.0), max(vec3(.08), lawnTipMean + (lawnTip - lawnTipMean) * lawnVar), lawnVarFade);
 vec3 lawnGroundCol = lawnPatch * lawnBladeGround * lawnTipGround;
-diffuseColor.rgb *= lawn * mix(lawnPatch * lawnBlade * lawnTip, lawnGroundCol, vGrassUv.z);`);
+vec3 lawnUncut = lawn;
+lawn *= mix(vec3(1.0), ${glslVec3(CUT_TINT)} * (1.0 + ${CUT_SHEEN.toFixed(2)} * vGrassCut.y), vGrassCut.x);
+diffuseColor.rgb *= mix(lawn * lawnPatch * lawnBlade * lawnTip, lawnUncut * lawnGroundCol, vGrassUv.z);`);
     grassReplace(shader, 'fragmentShader', '#include <normal_fragment_begin>',
       '#include <normal_fragment_begin>\nnormal *= gl_FrontFacing ? 1.0 : -1.0;');
     if (!unlit) grassReplace(shader, 'fragmentShader', '#include <roughnessmap_fragment>',
@@ -1066,14 +1118,16 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
 
   // Conservative per-level horizontal culling expansion: pre-widen clump reach
   // under current species + look, scaled by the level's max widening (outer / near,
-  // capped at FIELD_MAX_WIDEN), plus wind sway amplitude.
+  // capped at FIELD_MAX_WIDEN), plus wind sway and full-cut lean. Reserve the
+  // latter even without a job so painting never needs a bounds rebuild.
   let levelPads = new Float64Array(layout.levels.length);
   const updateLevelPads = (lv = sharedUniforms.grassLook.value) => {
     const reach = clumpHorizontalReach(currentBaseGeometry, lv);
     const windPad = windSwayBound(lv, sharedUniforms.grassWind.value);
+    const cutPad = cutLeanBound(currentSpecies, Array.isArray(lv) ? lv[0] : lv.x);
     for (let L = 0; L < layout.levels.length; L++) {
       const widen = Math.min(FIELD_MAX_WIDEN, Math.max(1, layout.levels[L].outer / layout.near));
-      levelPads[L] = reach * widen + windPad;
+      levelPads[L] = reach * widen + windPad + cutPad;
     }
   };
   updateLevelPads(lookVector);

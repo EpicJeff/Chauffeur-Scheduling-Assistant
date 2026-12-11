@@ -118,7 +118,7 @@
       <div data-toolbar-group="fixtures" role="group" aria-label="Fixtures">
         {{ tool_button('add-effect', 'Add effect') }}{{ tool_button('add-anchor', 'Add anchor') }}
         <details id="editor-equipment-menu" class="editor-toolbar-menu"><summary aria-label="Equipment" title="Equipment" data-editor-icon="equipment"><span class="editor-sr-only">Equipment</span></summary>
-          <div>{% for tool, label in [('add-meter', 'Add meter'), ('add-electric-panel', 'Add electric panel'), ('add-charger', 'Add charger'), ('add-parking', 'Add parking spot')] %}{{ tool_button(tool, label) }}{% endfor %}</div>
+          <div>{% for tool, label in [('add-meter', 'Add meter'), ('add-electric-panel', 'Add electric panel'), ('add-charger', 'Add charger'), ('add-parking', 'Add parking spot'), ('add-mower', 'Add robot mower'), ('add-mower-dock', 'Add mower dock')] %}{{ tool_button(tool, label) }}{% endfor %}</div>
         </details>
       </div>
       <div data-toolbar-group="measure">{{ tool_button('measure', 'Measure') }}</div>

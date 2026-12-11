@@ -73,6 +73,7 @@ OPT_IN_SHOTS += ('twin-robot-mower',)
 OPT_IN_SHOTS += ('twin-mowing-zone-editor',)
 OPT_IN_SHOTS += ('twin-mowing-mode',)
 OPT_IN_SHOTS += ('twin-mowing-coverage',)
+OPT_IN_SHOTS += ('twin-mower-equipment-editor',)
 OPT_IN_SHOTS += ('twin-camera-live', 'twin-security-cameras')
 OPT_IN_SHOTS += ('twin-sky-orbit', 'twin-first-person')
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
@@ -158,6 +159,7 @@ SURFACE_LABELS['twin-robot-mower'] = 'Robot mower mowing the lawn beside its doc
 SURFACE_LABELS['twin-mowing-zone-editor'] = 'Mowing zone outline with mower and map area pickers'
 SURFACE_LABELS['twin-mowing-mode'] = 'Mowing mode with a selected lawn zone and mower controls'
 SURFACE_LABELS['twin-mowing-coverage'] = 'Mowing job with half the front lawn cut and a progress label'
+SURFACE_LABELS['twin-mower-equipment-editor'] = 'Mower and dock Equipment tools beside the unpinned mower GPS hint'
 SURFACE_LABELS.update({name: 'gizmo ' + name.removeprefix('twin-gizmo-').replace('-', ' ') for name in GIZMO_STILLS})
 SURFACE_LABELS['argyle-home'] = 'Argyle home'
 SURFACE_LABELS['argyle-home-day'] = 'Your day in Argyle home'
@@ -355,6 +357,16 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('[data-mower-label="demo-mower"]')
       && view.plan?.site?.furniture?.some(p => p.asset === 'builtin-mower-dock')
       && view.plan?.site?.furniture?.some(p => p.asset === 'builtin-mower');
+  }
+  if (shot === 'twin-mower-equipment-editor') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final) ready = ready && seen('#rail-add-mower') && seen('#rail-add-mower-dock')
+      && seen('#piece-card [aria-label="GPS anchor"]')
+      && document.querySelector('#piece-card [aria-label="GPS anchor"]')?.textContent === 'Not pinned'
+      // The hint is the paragraph right after the GPS anchor field, whatever its copy.
+      && (field => {const kids = [...field.parentElement.children], hint = kids[kids.indexOf(field) + 1];
+        return String(hint?.tagName).toUpperCase() === 'P' && visible(hint);})(
+        document.querySelector('#piece-card [aria-label="GPS anchor"]').closest?.('label') || document.querySelector('#piece-card [aria-label="GPS anchor"]'));
   }
   if (shot === 'twin-mowing-zone-editor') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -1075,6 +1087,7 @@ def capture(out, shots, timeout=82):
         isolated += ('twin-mowing-zone-editor',)
         isolated += ('twin-mowing-mode',)
         isolated += ('twin-mowing-coverage',)
+        isolated += ('twin-mower-equipment-editor',)
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -3200,6 +3213,18 @@ def _capture_pages(served, data, token, out, shots):
             desktop.wait_for_selector('[data-mowing-bar]:not([hidden])')
             _assert_surface(desktop, 'twin-mowing-mode', final=True)
             save(desktop, 'twin-mowing-mode', True)
+        if 'twin-mower-equipment-editor' in shots:
+            navigate(desktop, served, 'twin-mower-equipment-editor', 'house/editor?tier=low&test=1')
+            if desktop.locator('#editor-dialog #place-view').is_visible():
+                desktop.locator('#place-close').click()
+            desktop.evaluate("""() => {
+              window.__twin.setView('ext');
+              window.__editor.clickPiece('demo-mower', null);
+            }""")
+            desktop.wait_for_selector('#piece-card [aria-label="GPS anchor"]')
+            desktop.locator('#editor-equipment-menu summary').click()
+            _assert_surface(desktop, 'twin-mower-equipment-editor', final=True)
+            save(desktop, 'twin-mower-equipment-editor', True)
         if 'twin-mowing-zone-editor' in shots:
             navigate(desktop, served, 'twin-mowing-zone-editor', 'house/editor?tier=low&test=1')
             if desktop.locator('#editor-dialog #place-view').is_visible():
@@ -3418,6 +3443,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-robot-mower' in shots:
             from tools.demo_seed import seed_robot_mower
             seed_robot_mower(fake)
+        if 'twin-mower-equipment-editor' in shots:
+            from tools.demo_seed import seed_mower_equipment_editor
+            seed_mower_equipment_editor(fake)
         if 'twin-mowing-zone-editor' in shots:
             from tools.demo_seed import seed_mow_zones
             seed_mow_zones(fake)
