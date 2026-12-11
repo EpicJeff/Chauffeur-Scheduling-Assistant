@@ -1,6 +1,6 @@
 import { Color, LoadingManager, LoaderUtils, Texture } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { imageCanCarryAlpha, opaqueMaterialIndices } from '../alpha_source.js';
+import { blobImageCanCarryAlpha, opaqueMaterialIndices } from '../alpha_source.js';
 
 // A .glb or .gltf is untrusted: sizes are capped, URIs resolve only to the
 // person's own chosen files or inline data (never the network), nothing is
@@ -132,7 +132,7 @@ export async function readGltfMaterials(files, { maxModelBytes = MAX_MODEL_BYTES
   const opaque = await opaqueMaterialIndices(parser.json, async index => {
     const blob = await images.get(index);
     if (!blob) return null;
-    return imageCanCarryAlpha({ ...parser.json.images[index], bytes: await blob.arrayBuffer() });
+    return blobImageCanCarryAlpha(parser.json.images[index], blob);
   });
   return Promise.all(materials.map(async (material, index) => {
     const def = parser.json.materials[index] || {}, maps = {}, problems = [];
