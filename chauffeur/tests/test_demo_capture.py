@@ -2302,6 +2302,7 @@ try {
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-robot-mower')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-zone-editor')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-mode')
+        inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-coverage')
         inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
@@ -3609,6 +3610,70 @@ print('collection and lamp models seeds passed')
 
 
 class RobotMowerDemoTests(unittest.TestCase):
+    def test_coverage_surface_requires_visible_mask_and_percentage(self):
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        code, output = run_node(PRELUDE + r"""
+location.pathname='/house/twin';
+const mesh={visible:true,userData:{mowCoverage:true}};
+window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}]},stats:()=>({triangles:1}),scene:{traverse:f=>f(mesh)}};
+const canvas=document.createElement('canvas'),label=document.createElement('button'),mode=document.createElement('button');
+label.dataset.mowerLabel='demo-mower';label.textContent='Clover rover · mowing · 50%';mode.dataset.mode='mowing';mode.setAttribute('aria-pressed','true');
+document.body.append(canvas,label,mode);
+const guard=eval('('+input.check+')'),ready=()=>guard({shot:'twin-mowing-coverage',final:true}).ready;
+assert.equal(ready(),true);mesh.visible=false;assert.equal(ready(),false);mesh.visible=true;
+label.textContent='Clover rover · mowing';assert.equal(ready(),false);label.textContent='Clover rover · mowing · 50%';
+mode.setAttribute('aria-pressed','false');assert.equal(ready(),false);
+""", {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
+        self.assertEqual(code, 0, output)
+
+    def test_mowing_coverage_capture_path(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        self.assertIn('twin-mowing-coverage', demo.OPT_IN_SHOTS)
+        self.assertNotIn('twin-mowing-coverage', demo.SHOTS)
+        self.assertIn('twin-mowing-coverage', demo.SURFACE_LABELS)
+        now = demo_seed.demo_morning()
+        data = dict(demo_seed.household(now.date()), capture_time=now.isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock())
+        desktop, served = Mock(), Mock(port=12345)
+        served.browser.return_value = nullcontext(desktop)
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(demo, '_wait_surface'), patch.object(demo, '_assert_surface') as guard, \
+             patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path(directory), ['twin-mowing-coverage'])
+        guard.assert_called_once_with(desktop, 'twin-mowing-coverage', final=True)
+        self.assertEqual([c.args[1] for c in save.call_args_list], ['twin-mowing-coverage'])
+        self.assertTrue(any('mowCoverage' in str(c.args[0]) for c in desktop.wait_for_function.call_args_list))
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
+            demo.capture(out, ['twin-overview', 'twin-mowing-coverage'])
+            self.assertEqual([c.args[1] for c in capture.call_args_list], [['twin-overview'], ['twin-mowing-coverage']])
+
+    def test_coverage_seed_job_and_restore(self):
+        code = r'''
+from tools import demo_seed as seed
+from tools.demo_capture import isolated_data
+with isolated_data():
+    data,fake=seed.seed()
+    from services import ha_api,mower_jobs
+    history,positions=ha_api.get_history,ha_api.get_position_history
+    seed.seed_mowing_coverage(fake)
+    assert fake.orig['get_history'] is history
+    assert fake.orig['get_position_history'] is positions
+    rows=ha_api.get_history(seed.DEMO_MOWER_ENTITY,24)
+    job=mower_jobs.latest_job(rows)
+    assert job and job['end'] is None
+    gps=ha_api.get_position_history('device_tracker.demo_clover',job['start'])
+    assert len(gps)>20
+    assert len(mower_jobs.job_runs(rows,gps,job))==1
+    assert ha_api.get_state('switch.demo_clover_front')['state']=='on'
+    assert ha_api.get_state('sensor.demo_clover_progress')['state']=='50'
+    assert not fake.calls
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_mowing_mode_capture_path(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture as demo, demo_seed

@@ -14,10 +14,14 @@ async function fixture(count=3,modeIds=modes().map(m=>m.id).filter(id=>id!=='all
  t.view.plan.site={mow_zones:zones,furniture:[{id:'m',object_kind:'mower',name:'Clover',mower_entity:'lawn_mower.m'},
  {id:'n',object_kind:'mower',name:'Fern',mower_entity:'lawn_mower.n'}]};
  t.stale=false;t.available=true;t.blocked=null;t.sent=[];t.reply={ok:true,areas:['Front lawn']};
- t.current={layout:()=>({available:t.available}),peek:()=>({'lawn_mower.m':{attributes:{supported_features:7}},'lawn_mower.n':{attributes:{supported_features:1}}}),
+ t.states={'lawn_mower.m':{state:'mowing',attributes:{supported_features:7}},'lawn_mower.n':{state:'docked',attributes:{supported_features:1}},'sensor.progress':{state:'63'}};
+ t.sources={};t.progress=new Map();t.job=null;t.jobReads=0;
+ t.view.mowerPlanPoint=(id,{lat,lon})=>({x:lon,y:lat});t.view.setMowerJobProgress=(id,p)=>t.progress.set(id,p);
+ t.current={layout:()=>({available:t.available,mower_sources:t.sources}),peek:()=>t.states,
  stale:()=>t.stale,hitMarker:()=>t.marker};
  t.areaReads=0;
- const api=async(url,opts)=>{if(!opts?.body){t.areaReads++;if(t.areaError)throw Error('Temporary area failure');return {ok:true,json:async()=>({ha:t.areaOffline?false:t.available,supported:!t.blocked,reason:t.blocked,areas:[]})};}
+ const api=async(url,opts)=>{if(url.endsWith('/job')){t.jobReads++;t.jobUrl=url;return {ok:true,json:async()=>({ha:t.available,job:url.includes('/m/')?t.job:null})};}
+ if(!opts?.body){t.areaReads++;if(t.areaError)throw Error('Temporary area failure');return {ok:true,json:async()=>({ha:t.areaOffline?false:t.available,supported:!t.blocked,reason:t.blocked,areas:[]})};}
  t.sent.push({url,body:JSON.parse(opts.body)});return {ok:t.reply.ok,status:t.reply.status ?? (t.reply.ok?200:502),json:async()=>t.reply};};
  window.chfBase='/ingress/demo/';window.chfControlFetch=api;globalThis.fetch=api;
  t.effect=mountMowing({view:t.view,live:t.current,modeIds});t.effect.update(new Set(['mowing']));await wait(0);
@@ -93,7 +97,7 @@ check('All draws zones but preserves scene taps; Mowing arms selection',async()=
 check('legend explains whether zones can be selected',async()=>{
  const t=await fixture();try{
  for(const mode of ['all',new Set(modes().map(m=>m.id).filter(id=>id!=='all'))]){
- t.effect.update(mode);assert.equal(t.effect.key().note,'Choose Mowing to select zones.');
+ t.effect.update(mode);assert.equal(t.effect.key().note,'Hold Mowing to select zones.');
  }
  t.effect.update(new Set(['mowing']));assert.match(t.effect.key().note,/^Tap a zone to select\./);
  }finally{t.dispose();}
@@ -153,6 +157,109 @@ check('ground draping, concave triangles and warm-up through real modes',async()
  const count=compiles,geometry=[...warmed].map(o=>o.geometry);t.live.setMode('mowing');t.live.setMode('security');
  assert.equal(compiles,count,'mode toggles compile nothing');assert.deepEqual([...warmed].map(o=>o.geometry),geometry);assert.ok([...warmed].every(o=>!o.visible));
  }finally{t.dispose();}
+});
+check('modeIds is mandatory',async()=>{
+ const t=await fixture(0);try{assert.throws(()=>mountMowing({view:t.view,live:t.current}),/mountMowing needs modeIds/);}finally{t.dispose();}
+});
+check('job coverage fetch, draped single draw, progress, live gaps, throttle and disposal',async()=>{
+ const t=await fixture(1);const realNow=Date.now;let now=100000;Date.now=()=>now;
+ try{
+ t.job={start:'job1',end:null,areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+ t.sources.m={progress:'sensor.progress'};t.host.dispatchEvent(new CustomEvent('twinyardrebuilt'));await wait(0);
+ const meshes=()=>t.effect.warmObjects().filter(o=>o.userData.mowCoverage);
+ assert.equal(meshes().length,1);let mesh=meshes()[0],texture=mesh.material.uniforms.mask.value;
+ assert.equal(t.jobUrl,'/ingress/demo/api/house/twin/mowers/m/job');
+ assert.equal(mesh.geometry.attributes.position.count,6);assert.equal(texture.format,THREE.RedFormat);
+ assert.equal(texture.internalFormat,'R8');assert.equal(texture.minFilter,THREE.LinearFilter);assert.equal(texture.generateMipmaps,false);
+ assert.equal(texture.flipY,false);assert.ok(texture.image.data.some(v=>v===255));assert.equal(t.progress.get('m'),63);
+ t.effect.draw(new Set(['mowing']));const version=texture.version;
+ const fix=(x,y,state='mowing',time=now)=>t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'m',x,y,t:time,state}}));
+ fix(9,5);fix(9,1,'mowing',now+1);t.effect.draw(new Set(['mowing']));assert.equal(texture.version,version);
+ now+=499;t.effect.draw(new Set(['mowing']));assert.equal(texture.version,version);
+ now++;t.effect.draw(new Set(['mowing']));assert.equal(texture.version,version+1);
+ const before=texture.image.data.slice();fix(1,9,'paused');fix(9,9,'returning');
+ assert.deepEqual(texture.image.data,before,'paused and returning never paint');
+ t.states['lawn_mower.m'].state='paused';t.effect.draw(new Set(['mowing']));t.states['lawn_mower.m'].state='mowing';
+ fix(1,9,'mowing',now+2); // a dot, not a diagonal across the pause
+ const b=mesh.userData.coverageBounds,ix=Math.floor((5-b.minX)/(b.maxX-b.minX)*1024),iy=Math.floor((3-b.minY)/(b.maxY-b.minY)*1024);
+ assert.equal(texture.image.data[iy*1024+ix],0);
+ t.effect.update(new Set(['security']));assert.equal(mesh.visible,false);t.effect.update(new Set(['mowing']));assert.equal(mesh.visible,true);
+ t.stale=true;t.effect.draw(new Set(['mowing']));assert.equal(mesh.visible,false,'HA loss hides coverage');
+ t.stale=false;t.effect.draw(new Set(['mowing']));assert.equal(mesh.visible,true);
+ let disposed=0;for(const resource of [mesh.geometry,mesh.material,texture])resource.addEventListener('dispose',()=>disposed++);
+ t.job={start:'job2',end:null,areas:['area0'],runs:[]};t.states['lawn_mower.m'].state='docked';t.effect.draw(new Set(['mowing']));
+ t.states['lawn_mower.m'].state='mowing';t.effect.draw(new Set(['mowing']));await wait(0);
+ assert.equal(disposed,3);mesh=meshes()[0];assert.ok(mesh.material.uniforms.mask.value.image.data.every(v=>v===0));
+ delete t.sources.m;now+=500;t.effect.draw(new Set(['mowing']));assert.equal(t.progress.get('m'),0);
+ let ended=0;for(const r of [mesh.geometry,mesh.material,mesh.material.uniforms.mask.value])r.addEventListener('dispose',()=>ended++);
+ t.effect.stop();assert.equal(ended,3);assert.equal(t.progress.get('m'),null);
+ }finally{Date.now=realNow;t.dispose();}
+});
+check('history joins the first live fix; paused gaps never bridge',async()=>{
+ const t=await fixture(1);try{
+ t.job={start:'join',end:null,areas:['area0'],runs:[[[1,1,1],[2,1,9]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ const mesh=t.effect.warmObjects().find(o=>o.userData.mowCoverage),data=mesh.material.uniforms.mask.value.image.data,b=mesh.userData.coverageBounds;
+ const at=(x,y)=>data[Math.floor((y-b.minY)/(b.maxY-b.minY)*1024)*1024+Math.floor((x-b.minX)/(b.maxX-b.minX)*1024)];
+ const fix=(x,y,state,time)=>t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'m',x,y,state,t:time}}));
+ fix(9,3,'mowing',3);assert.equal(at(9,2),255,'opening mid-job continues from the history endpoint');
+ fix(9,3,'paused',4);fix(1,9,'mowing',5);assert.equal(at(5,6),0,'resume starts a new run');
+ }finally{t.dispose();}
+});
+check('live fixes during history refresh retain state-only pause boundaries',async()=>{
+ const t=await fixture(1);const realNow=Date.now;let now=100000;Date.now=()=>now;
+ try{
+ t.job={start:'queue',end:null,areas:['area0'],runs:[[[1,1,1],[2,1,9]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ const mesh=t.effect.warmObjects().find(o=>o.userData.mowCoverage),data=mesh.material.uniforms.mask.value.image.data,b=mesh.userData.coverageBounds;
+ const at=(x,y)=>data[Math.floor((y-b.minY)/(b.maxY-b.minY)*1024)*1024+Math.floor((x-b.minX)/(b.maxX-b.minX)*1024)];
+ let release;globalThis.fetch=async()=>({ok:true,json:()=>new Promise(r=>release=r)});
+ now+=60000;t.effect.draw(new Set(['mowing']));await wait(0);
+ const fix=(x,y,time)=>t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'m',x,y,state:'mowing',t:time}}));
+ fix(9,3,3);t.states['lawn_mower.m'].state='paused';t.effect.draw(new Set(['mowing']));
+ t.states['lawn_mower.m'].state='mowing';t.effect.draw(new Set(['mowing']));fix(1,9,5);
+ release({ha:true,job:t.job});await wait(0);assert.equal(at(9,2),255);assert.equal(at(5,6),0);
+ }finally{Date.now=realNow;t.dispose();}
+});
+check('path fallback includes capsules that cross a zone with both fixes outside',async()=>{
+ const t=await fixture(1);try{
+ t.job={start:'crossing',end:null,areas:null,runs:[[[1,5,-2],[2,5,12]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ const mesh=t.effect.warmObjects().find(o=>o.userData.mowCoverage);
+ assert.ok(mesh);assert.deepEqual(mesh.userData.mowZones,['z0']);assert.ok(t.progress.get('m')>0);
+ }finally{t.dispose();}
+});
+check('deck width setting, offline coverage and late response teardown',async()=>{
+ const t=await fixture(1);try{
+ t.job={start:'width',end:null,areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);const narrow=t.progress.get('m');
+ t.view.plan.site.furniture[0].deck_width_m=.80;t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ assert.ok(t.progress.get('m')>narrow*1.8,'configured deck doubles the painted swath');
+ t.available=false;const reads=t.jobReads;t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ assert.equal(t.jobReads,reads);assert.equal(t.effect.warmObjects().filter(o=>o.userData.mowCoverage).length,0);
+ t.available=true;let release;globalThis.fetch=async()=>({ok:true,json:()=>new Promise(r=>release=r)});
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);t.effect.stop();release({ha:true,job:t.job});await wait(0);
+ assert.equal(t.effect.warmObjects().length,0);
+ }finally{t.dispose();}
+});
+check('chosen zones use area keys, then path fallback; sensor fallback and polling',async()=>{
+ const t=await fixture(2);const realNow=Date.now;let now=100000;Date.now=()=>now;
+ try{
+ t.job={start:'fallback',end:null,areas:null,runs:[[[1,5,1],[2,5,9]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ let mesh=t.effect.warmObjects().find(o=>o.userData.mowCoverage);
+ assert.deepEqual(mesh.userData.mowZones,['z0']);assert.ok(t.progress.get('m')>0 && t.progress.get('m')<25);
+ const reads=t.jobReads;now+=59999;t.effect.draw(new Set(['mowing']));await wait(0);assert.equal(t.jobReads,reads);
+ now++;t.effect.draw(new Set(['mowing']));await wait(0);assert.equal(t.jobReads,reads+1);
+ t.job={start:'areas',end:null,areas:['area1'],runs:[[[1,5,1],[2,5,9]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);mesh=t.effect.warmObjects().find(o=>o.userData.mowCoverage);
+ assert.deepEqual(mesh.userData.mowZones,['z1']);assert.equal(t.progress.get('m'),0);
+ t.job={start:'unmatched',end:null,areas:['unknown'],runs:[[[1,5,1],[2,5,9]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);mesh=t.effect.warmObjects().find(o=>o.userData.mowCoverage);
+ assert.deepEqual(mesh.userData.mowZones,['z0']);
+ t.job=null;t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ assert.equal(t.effect.warmObjects().filter(o=>o.userData.mowCoverage).length,0);
+ }finally{Date.now=realNow;t.dispose();}
 });
 let passed=0;for(const[n,f]of checks){try{await f();passed++;console.log('ok '+n);}catch(e){console.error('FAIL '+n,e.stack);}}
 assert.equal(passed,checks.length);assert.deepEqual(domErrors,[]);

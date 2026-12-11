@@ -19,6 +19,14 @@ SERVICES = [dict(domain='mammotion', services={'start_mow': {'fields': {'areas':
 
 
 class Adapters(unittest.TestCase):
+    def test_active_areas(self):
+        self.assertIsNone(adapter_for(EID, []).active_areas(EID, STATES, []))
+        adapter = adapter_for(EID, REGISTRY)
+        self.assertEqual(adapter.active_areas(EID, STATES, REGISTRY), ['switch.custom_front'])
+        registry = [{k: v for k, v in r.items() if k != 'translation_key'} for r in REGISTRY]
+        self.assertEqual(adapter.active_areas(EID, STATES, registry), ['switch.custom_front'])
+        self.assertEqual(adapter.active_areas(EID, [], registry), [])
+
     def test_generic(self):
         adapter = adapter_for(EID, [])
         self.assertEqual(adapter.areas(EID, STATES, [], SERVICES), dict(supported=False, reason="This mower's integration can't start by area.", areas=[]))

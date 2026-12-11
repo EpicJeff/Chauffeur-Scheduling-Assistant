@@ -3,6 +3,7 @@ import { base } from '../twin_library.js';
 import { groundAt } from '../twin_ground.js';
 import { modeShows, isAllModes } from './mode_state.js';
 import { mowerSupports } from './controls/lawn_mower_features.js';
+import { coverageBounds, createCoverage, zoneMask, capsuleTouchesPolygon } from './mow_coverage.js';
 
 const FT = .3048, LIFT = .015;
 export const ZONE_COLOR = '#72b58a', SELECTED_COLOR = '#c6ff9a';
@@ -21,6 +22,7 @@ function centroid(points) {
 }
 
 export function mountMowing({view, live, modeIds, overlays = view.scene}) {
+  if(!Array.isArray(modeIds))throw Error('mountMowing needs modeIds');
   const events = new AbortController(), options = {signal: events.signal};
   const canvas = view.renderer3.domElement, host = canvas.parentElement;
   const selected = new Set(), areas = new Map(), pending = new Set();
@@ -28,6 +30,157 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
   let objects = [], labels = null, sheet = null, zones = [], labelRows = [], lastPlan, enabled = false;
   let down = null, stopped = false, barKey = '', status = '', selecting = false;
   let cacheEpoch = 0, wasStale = live.stale();
+  const jobs=new Map();
+  function dropMesh(entry) {
+    if(!entry.mesh)return;
+    entry.mesh.removeFromParent();entry.mesh.geometry.dispose();entry.mesh.material.dispose();entry.texture.dispose();
+    entry.mesh=null;entry.texture=null;
+  }
+  function clearJobs() {
+    for(const [id,entry] of jobs){dropMesh(entry);view.setMowerJobProgress?.(id,null);}
+    jobs.clear();
+  }
+  function coverageMesh(entry, chosen) {
+    dropMesh(entry);
+    entry.chosenKey=chosen.map(z=>z.id).join('|');
+    entry.zoneMask=zoneMask(chosen.map(z=>z.polygon),entry.bounds,entry.coverage.size);
+    if(!chosen.length)return;
+    const positions=[],uv=[],b=entry.bounds;
+    for(const zone of chosen){
+      const points=zone.polygon.slice();
+      if(points.length>1 && points[0][0]===points.at(-1)[0] && points[0][1]===points.at(-1)[1])points.pop();
+      for(const face of THREE.ShapeUtils.triangulateShape(points.map(p=>new THREE.Vector2(...p)),[]))for(const i of face){
+        const [x,y]=points[i];positions.push(x*FT,groundAt(view.plan,x,y)*FT+LIFT+.006,-y*FT);
+        uv.push((x-b.minX)/(b.maxX-b.minX),(y-b.minY)/(b.maxY-b.minY));
+      }
+    }
+    const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+    geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+    const texture=entry.texture=new THREE.DataTexture(entry.coverage.mask,entry.coverage.size,entry.coverage.size,THREE.RedFormat,THREE.UnsignedByteType);
+    texture.internalFormat='R8';texture.minFilter=texture.magFilter=THREE.LinearFilter;texture.generateMipmaps=false;texture.flipY=false;
+    const material=new THREE.ShaderMaterial({uniforms:{mask:{value:texture}},
+      vertexShader:'varying vec2 vMaskUV; void main(){vMaskUV=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+      fragmentShader:'uniform sampler2D mask; varying vec2 vMaskUV; void main(){float cut=texture2D(mask,vMaskUV).r;gl_FragColor=vec4(mix(vec3(.48,.53,.26),vec3(.24,.57,.29),cut),.38);}',
+      transparent:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,toneMapped:false,
+      polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
+    const mesh=entry.mesh=new THREE.Mesh(geometry,material);
+    Object.assign(mesh.userData,{twinMode:'mowing',mowCoverage:true,mower:entry.id,mowZones:chosen.map(z=>z.id),coverageBounds:b,noOcclusion:true,reflectionExclude:true});
+    mesh.renderOrder=3.5;mesh.visible=false;overlays.add(mesh);entry.ready=false;
+    // Jobs arrive after the modes' initial warm-up. Warm this program before
+    // showing it too; warmObjects also includes it for later time-look changes.
+    if(view.renderer3.compileAsync){
+      mesh.visible=true;
+      let ready;
+      try{ready=view.renderer3.compileAsync(view.scene,view.camera);}finally{mesh.visible=false;}
+      Promise.resolve(ready).catch(()=>{}).then(()=>{
+        if(!stopped && entry.mesh===mesh){entry.ready=true;mesh.visible=enabled && !live.stale();view.render?.();}
+      });
+    }else{entry.ready=true;mesh.visible=enabled && !live.stale();}
+    entry.dirty=true;
+  }
+  function chosenZones(entry) {
+    const byArea=entry.job.areas && entry.zones.filter(z=>entry.job.areas.includes(z.area));
+    return byArea?.length?byArea:entry.zones.filter(z=>entry.hitZones.has(z.id));
+  }
+  function stamp(entry,a,b) {
+    if(!a || !b)return;
+    for(const zone of entry.zones)if(!entry.hitZones.has(zone.id) && capsuleTouchesPolygon(a,b,entry.width,zone.polygon))entry.hitZones.add(zone.id);
+    if(entry.coverage.paint(a,b,entry.width))entry.dirty=true;
+  }
+  function progress(entry) {
+    const source=entry.sources[entry.id]?.progress;
+    const value=live.peek()?.[source]?.state;
+    const sensed=value!=null && String(value).trim()!=='' && Number.isFinite(Number(value));
+    const percent=sensed?Math.round(Math.max(0,Math.min(100,Number(value)))):Math.round(100*(entry.fraction || 0));
+    if(percent!==entry.percent){entry.percent=percent;view.setMowerJobProgress?.(entry.id,percent);}
+  }
+  function refreshCoverage(entry, now=Date.now()) {
+    if(!entry.coverage)return;
+    const chosen=chosenZones(entry),key=chosen.map(z=>z.id).join('|');
+    if(key!==entry.chosenKey)coverageMesh(entry,chosen);
+    if(entry.dirty && now-entry.uploadAt>=500){
+      if(entry.texture)entry.texture.needsUpdate=true;
+      entry.fraction=entry.coverage.fraction(entry.zoneMask);
+      entry.uploadAt=now;entry.dirty=false;entry.percent=null;progress(entry);
+    }else if(!entry.dirty)progress(entry);
+  }
+  function paintHistory(entry) {
+    // The keeper can mount modes before its first mower draw establishes the
+    // park frame. Keep the response until the shared GPS projection is ready.
+    if(!entry.job || entry.coverage)return;
+    const runs=entry.job.runs || [];
+    const projected=runs.map(run=>run.map(([t,lat,lon])=>{const p=view.mowerPlanPoint?.(entry.id,{lat,lon});return p?{...p,t}:null;}));
+    if(projected.some(run=>run.some(p=>!p)))return;
+    entry.coverage=createCoverage(entry.bounds);entry.hitZones=new Set();entry.chosenKey=null;
+    for(const run of projected){let previous=null;for(const p of run){stamp(entry,previous || p,p);previous=p;}}
+    if(!entry.job.end && live.peek()?.[entry.mower.mower_entity]?.state==='mowing')entry.lastFix=projected.at(-1)?.at(-1) || null;
+    refreshCoverage(entry);
+  }
+  function appendFix(entry,fix) {
+    if(fix.state!=='mowing' || entry.job?.end){entry.lastFix=null;return;}
+    if(entry.lastFix && fix.t<=entry.lastFix.t)return;
+    stamp(entry,entry.lastFix || fix,fix);entry.lastFix=fix;
+  }
+  async function loadJob(entry, transition=false) {
+    if(entry.loading){entry.reload ||= transition;return;}
+    if(live.layout()?.available===false || live.stale())return;
+    const epoch=cacheEpoch;entry.loading=true;entry.fetchedAt=Date.now();
+    try{
+      const data=await request(`api/house/twin/mowers/${encodeURIComponent(entry.id)}/job`);
+      if(stopped || epoch!==cacheEpoch || jobs.get(entry.id)!==entry)return;
+      const job=data.ha===false?null:data.job;
+      if(!job){dropMesh(entry);entry.coverage=null;entry.job=null;entry.lastFix=null;entry.queued=[];view.setMowerJobProgress?.(entry.id,null);return;}
+      if(entry.job?.start!==job.start){
+        entry.coverage?.clear();dropMesh(entry);entry.coverage=null;entry.lastFix=null;entry.percent=null;entry.uploadAt=-Infinity;
+      }
+      entry.job=job;
+      // Repaint the complete history on a refresh as it can fill a websocket
+      // gap. Painting is idempotent; live segments already in the mask remain.
+      if(entry.coverage){
+        for(const run of job.runs || []){let previous=null;for(const [t,lat,lon] of run){const p=view.mowerPlanPoint?.(entry.id,{lat,lon});if(p)stamp(entry,previous || p,p);previous=p;}}
+        refreshCoverage(entry);
+      }else paintHistory(entry);
+      if(entry.coverage){for(const fix of entry.queued)appendFix(entry,fix);entry.queued=[];refreshCoverage(entry);}
+    }catch{/* A failed HA/history read retries while mowing; never invent a job. */}
+    finally{
+      entry.loading=false;
+      if(entry.reload && !stopped && epoch===cacheEpoch && jobs.get(entry.id)===entry){entry.reload=false;void loadJob(entry);}
+    }
+  }
+  function rebuildJobs() {
+    clearJobs();
+    for(const mower of mowerObjects(view.plan)){
+      const linked=zones.filter(z=>z.mower===mower.id);if(!linked.length)continue;
+      const width=(Number(mower.deck_width_m)>0?Number(mower.deck_width_m):.40)/FT;
+      const entry={id:mower.id,mower,zones:linked,width,bounds:coverageBounds(linked.map(z=>z.polygon),width),
+        sources:live.layout()?.mower_sources || {},job:null,coverage:null,queued:[],lastFix:null,fetchedAt:-Infinity,uploadAt:-Infinity};
+      jobs.set(mower.id,entry);void loadJob(entry);
+    }
+  }
+  function tickJobs() {
+    const now=Date.now(),states=live.peek();
+    for(const entry of jobs.values()){
+      const state=states?.[entry.mower.mower_entity]?.state;
+      if(state==='docked')entry.dockSeen=true;
+      if(state!=='mowing'){
+        if(entry.loading && state!==entry.state)entry.queued.push({state});
+        if(!entry.loading)entry.lastFix=null;
+      }
+      entry.state=state;
+      if(state==='mowing' && entry.dockSeen){entry.dockSeen=false;entry.lastFix=null;entry.queued=[];void loadJob(entry,true);}
+      else if(now-entry.fetchedAt>=60000 && (state==='mowing' || !entry.job))void loadJob(entry);
+      paintHistory(entry);
+      if(entry.coverage && !entry.loading && entry.queued.length){for(const fix of entry.queued)appendFix(entry,fix);entry.queued=[];}
+      refreshCoverage(entry,now);
+      if(entry.mesh)entry.mesh.visible=enabled && entry.ready && !live.stale();
+    }
+  }
+  host?.addEventListener('twinmowerfix',event=>{
+    const fix=event.detail,entry=jobs.get(fix?.id);if(!entry)return;
+    if(fix.state==='mowing' && entry.dockSeen){entry.dockSeen=false;entry.lastFix=null;entry.queued=[];void loadJob(entry,true);}
+    if(!entry.coverage || entry.loading){if(entry.job || entry.loading)entry.queued.push(fix);return;}
+    appendFix(entry,fix);
+  },options);
   const element = (tag, text, parent) => {const n=document.createElement(tag); if(text !== undefined)n.textContent=text; parent?.append(n); return n;};
   function paint() {
     for (const object of objects) {
@@ -43,7 +196,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
   }
   function rebuild() {
     cacheEpoch++;areas.clear();pending.clear();
-    clearGeometry(); lastPlan=view.plan;
+    clearGeometry();clearJobs(); lastPlan=view.plan;
     zones=(view.plan.site?.mow_zones || []).filter(z=>z.polygon?.length>=3);
     for(const id of selected)if(!zones.some(z=>z.id===id))selected.delete(id);
     if(!zones.length){bar();return;}
@@ -76,7 +229,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
       if(!line)o.userData.zoneTriangles=faceZones;
       overlays.add(o);objects.push(o);
     }
-    paint();barKey='';bar();
+    paint();rebuildJobs();barKey='';bar();
   }
   function groups() {
     const result=new Map();
@@ -174,6 +327,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     // All keeps the overview's scene tap; selection starts with an explicit Mowing choice.
     selecting=on && !isAllModes(mode,modeIds);
     if(on!==enabled){enabled=on;for(const o of objects)o.visible=on;if(labels)labels.hidden=!on;bar();}
+    tickJobs();
     if(!enabled || !labels)return;
     view.camera.updateMatrixWorld(true);const rect=canvas.getBoundingClientRect();
     for(const {label,at}of labelRows){projected.copy(at).project(view.camera);label.hidden=projected.z < -1 || projected.z > 1;
@@ -205,9 +359,9 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
   const rebuilt=()=>{rebuild();barKey='';};
   host?.addEventListener('twinrebuilt',rebuilt,options);host?.addEventListener('twinyardrebuilt',rebuilt,options);
   rebuild();
-  return {warmObjects:()=>objects,draw,update(mode){draw(mode);bar();},
-    key:()=>zones.length?{items:[{swatch:ZONE_COLOR,label:'Mowing zone'},{swatch:SELECTED_COLOR,label:'Selected'}],note:selecting?'Tap a zone to select. Shift or hold to add or remove.':'Choose Mowing to select zones.'}:null,
-    stop(){stopped=true;events.abort();clearGeometry();sheet?.remove();selected.clear();areas.clear();}};
+  return {warmObjects:()=>[...objects,...[...jobs.values()].map(e=>e.mesh).filter(Boolean)],draw,update(mode){draw(mode);bar();},
+    key:()=>zones.length?{items:[{swatch:ZONE_COLOR,label:'Mowing zone'},{swatch:SELECTED_COLOR,label:'Selected'}],note:selecting?'Tap a zone to select. Shift or hold to add or remove.':'Hold Mowing to select zones.'}:null,
+    stop(){stopped=true;events.abort();clearGeometry();clearJobs();sheet?.remove();selected.clear();areas.clear();}};
 }
 export function registerMowing(registerMode) {
   registerMode({id:'mowing',label:'Mowing',icon:'leaf',foreground:row=>['mower','lawn_mower'].includes(row.kind) || row.entity_id?.startsWith('lawn_mower.'),mount:mountMowing});

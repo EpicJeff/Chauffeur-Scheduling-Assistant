@@ -489,6 +489,34 @@ def seed_mowing_mode(fake):
     seed_mow_zones(fake)
 
 
+def seed_mowing_coverage(fake):
+    """An invented half-cut front lawn, including recorder rows for mid-job open."""
+    _require_demo_storage('demo mowing coverage seed')
+    seed_mow_zones(fake)
+    from services import ha_api
+    now = dt.datetime.now(dt.timezone.utc)
+    start = now - dt.timedelta(minutes=12)
+    history = [((start-dt.timedelta(minutes=1)).isoformat(), 'docked'), (start.isoformat(), 'mowing')]
+    # The built-in dock parks 0.20 m forward from its authored [12,-16].
+    origin = (12, -16 + .20/.3048)
+    points = []
+    for row in range(7):
+        y = -27.35 + row * 1.2
+        for step in range(27):
+            x = 8.65 + (step if row % 2 == 0 else 26-step)
+            lat = 40 + (y-origin[1])*.3048/110540
+            lon = (x-origin[0])*.3048/(111320*math.cos(math.radians(40)))
+            points.append(((start+dt.timedelta(seconds=len(points)*3)).isoformat(), lat, lon))
+    old_history, old_positions = ha_api.get_history, ha_api.get_position_history
+    fake.orig.setdefault('get_history', old_history)
+    fake.orig.setdefault('get_position_history', old_positions)
+    ha_api.get_history = lambda eid, hours=24: history if eid == DEMO_MOWER_ENTITY else old_history(eid, hours)
+    ha_api.get_position_history = lambda eid, since, end_iso=None: points if eid == 'device_tracker.demo_clover' else old_positions(eid, since, end_iso)
+    fake.states['switch.demo_clover_front']['state'] = 'on'
+    fake.states['sensor.demo_clover_progress']['state'] = '50'
+    fake.states['device_tracker.demo_clover']['attributes'].update(latitude=points[-1][1], longitude=points[-1][2])
+
+
 def seed_mow_zones(fake):
     """Invented map areas and ordinary editable zones, isolated from real HA."""
     _require_demo_storage('demo mowing zones seed')

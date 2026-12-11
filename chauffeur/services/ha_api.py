@@ -322,6 +322,38 @@ def fetch_static(path: str):
 
 _history_cache = {}
 _HISTORY_TTL = 300
+_position_history_cache = {}
+
+
+def get_position_history(entity_id, start_iso, end_iso=None):
+    """Full position samples; failed reads never replace or refresh good data."""
+    import math
+    key = (entity_id, start_iso, end_iso)
+    now = time.time()
+    with _cache_lock:
+        held = _position_history_cache.get(key)
+        if held and now - held[0] < 15:
+            return held[1]
+    params = {'filter_entity_id': entity_id, 'significant_changes_only': '0'}
+    if end_iso is not None:
+        params['end_time'] = end_iso
+    data = _request('GET', f'/history/period/{start_iso}', params=params)
+    if data is None:
+        return held[1] if held else None
+    rows = []
+    for series in data:
+        for point in series or []:
+            attrs = point.get('attributes') or {}
+            lat, lon = attrs.get('latitude'), attrs.get('longitude')
+            stamp = point.get('last_updated') or point.get('last_changed')
+            if (stamp and type(lat) in (int, float) and type(lon) in (int, float)
+                    and math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+                rows.append((stamp, lat, lon))
+    with _cache_lock:
+        _position_history_cache[key] = (now, rows)
+        if len(_position_history_cache) > 40:
+            _position_history_cache.pop(next(iter(_position_history_cache)), None)
+    return rows
 
 
 def get_history(entity_id: str, hours: int = 24) -> list:

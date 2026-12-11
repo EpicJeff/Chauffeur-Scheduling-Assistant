@@ -72,6 +72,7 @@ OPT_IN_SHOTS += ('twin-editor-light-preview',)
 OPT_IN_SHOTS += ('twin-robot-mower',)
 OPT_IN_SHOTS += ('twin-mowing-zone-editor',)
 OPT_IN_SHOTS += ('twin-mowing-mode',)
+OPT_IN_SHOTS += ('twin-mowing-coverage',)
 OPT_IN_SHOTS += ('twin-camera-live', 'twin-security-cameras')
 OPT_IN_SHOTS += ('twin-sky-orbit', 'twin-first-person')
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
@@ -155,6 +156,7 @@ SURFACE_LABELS['twin-gizmo'] = '3D transform gizmo'
 SURFACE_LABELS['twin-robot-mower'] = 'Robot mower mowing the lawn beside its dock'
 SURFACE_LABELS['twin-mowing-zone-editor'] = 'Mowing zone outline with mower and map area pickers'
 SURFACE_LABELS['twin-mowing-mode'] = 'Mowing mode with a selected lawn zone and mower controls'
+SURFACE_LABELS['twin-mowing-coverage'] = 'Mowing job with half the front lawn cut and a progress label'
 SURFACE_LABELS.update({name: 'gizmo ' + name.removeprefix('twin-gizmo-').replace('-', ' ') for name in GIZMO_STILLS})
 SURFACE_LABELS['argyle-home'] = 'Argyle home'
 SURFACE_LABELS['argyle-home-day'] = 'Your day in Argyle home'
@@ -363,6 +365,16 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('[data-mowing-bar]')
       && document.querySelector('[data-mode="mowing"]')?.getAttribute('aria-pressed') === 'true'
       && document.querySelector('[data-mowing-bar] section p')?.textContent === 'Front lawn';
+  }
+  if (shot === 'twin-mowing-coverage') {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final) {
+      let coverage = false;
+      view.scene.traverse(o => {if (o.visible && o.userData.mowCoverage) coverage = true;});
+      ready = ready && coverage && seen('[data-mower-label="demo-mower"]')
+        && /\d+%/.test(document.querySelector('[data-mower-label="demo-mower"]')?.textContent || '')
+        && document.querySelector('[data-mode="mowing"]')?.getAttribute('aria-pressed') === 'true';
+    }
   }
   if (shot.startsWith('twin-sky-orbit')) ready = path.endsWith('/house/twin') && twin;
   if (shot === 'twin-overview' || shot === 'twin-gutters') {
@@ -1054,6 +1066,7 @@ def capture(out, shots, timeout=82):
         isolated += ('twin-robot-mower',)
         isolated += ('twin-mowing-zone-editor',)
         isolated += ('twin-mowing-mode',)
+        isolated += ('twin-mowing-coverage',)
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -1668,7 +1681,7 @@ def prepare(page, served, data, token, view='myday', member_id='avery', member_t
                   chauffeur_member_token_for='avery', chauffeur_admin_token=token,
                   chauffeur_admin_token_for='avery', chauffeur_driver_id='d0',
                   chauffeur_theme='light', chauffeur_myday_day_open='1')
-    values['chauffeur.twin.modes.v1'] = json.dumps(['lights', 'climate', 'energy'])
+    values['chauffeur.twin.modes.v2'] = json.dumps(['lights', 'climate', 'energy'])
     page.set_default_timeout(READY_TIMEOUT)
     page.set_default_navigation_timeout(READY_TIMEOUT)
     page.clock.set_fixed_time(now)
@@ -3109,6 +3122,26 @@ def _capture_pages(served, data, token, out, shots):
             _capture_tv_glow(served, data, token, out, desktop.context.browser)
         if 'twin-editor-light-preview' in shots:
             _capture_editor_light_preview(served, data, token, out, desktop.context.browser)
+        if 'twin-mowing-coverage' in shots:
+            goto_surface(desktop, 'twin-mowing-coverage', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+            desktop.wait_for_function('() => !!window.__twin?.live?.setMode', timeout=READY_TIMEOUT)
+            desktop.evaluate("""() => {
+              const v = window.__twin;
+              v.setView('ext'); v.live.setMode('mowing'); v.controls.minDistance=.2;
+            }""")
+            _ready_evaluate(desktop, MOWING_CAMERA_SETTLE)
+            desktop.evaluate("""() => {
+              const v = window.__twin;
+              v.setCameraState({position:[14,16,4],target:[10,.1,6]}); v.render();
+            }""")
+            _ready_evaluate(desktop, MOWING_CAMERA_SETTLE)
+            desktop.wait_for_function("""() => {
+              let visible = false;
+              window.__twin.scene.traverse(o => {if(o.visible && o.userData.mowCoverage)visible=true;});
+              return visible && /\\d+%/.test(document.querySelector('[data-mower-label="demo-mower"]')?.textContent || '');
+            }""", timeout=READY_TIMEOUT)
+            _assert_surface(desktop, 'twin-mowing-coverage', final=True)
+            save(desktop, 'twin-mowing-coverage', True)
         if 'twin-mowing-mode' in shots:
             goto_surface(desktop, 'twin-mowing-mode', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
             # The live layer mounts after the twin is ready.
@@ -3364,6 +3397,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-mowing-mode' in shots:
             from tools.demo_seed import seed_mowing_mode
             seed_mowing_mode(fake)
+        if 'twin-mowing-coverage' in shots:
+            from tools.demo_seed import seed_mowing_coverage
+            seed_mowing_coverage(fake)
         if 'twin-garage-link' in shots:
             from tools.demo_seed import seed_garage_link
             seed_garage_link(fake)
