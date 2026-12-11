@@ -31,7 +31,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
   let objects = new Map(), lastStale = false;
   let stopped = false, current = null, layout = null, lastPlan = null, unsubscribe = null, down = null, cardKey = '', busy = false;
   const jobProgress = new Map(), attemptedPins = new Set();
-  let settleTimer = null;
+  let settleTimer = null, settleDue = 0;
   view.mowerPlanPoint = (id, gps) => {
     if(!stopped && (nodesDirty || lastPlan!==view.plan))draw();
     const row=rows.get(id);
@@ -113,7 +113,8 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
       document.dispatchEvent(new CustomEvent('chf-house-layout-changed'));
       nodesDirty = statesDirty = true;
     } catch (error) { if (!stopped) window.showGlobalAlert?.(error.message || 'Could not save the mower position. Try again.'); }
-    finally {busy = false; cardKey = ''; if (!stopped) {draw(); view.render();}}
+    // statesDirty: a settle wake skipped while this save ran gets its check now.
+    finally {busy = false; cardKey = ''; statesDirty = true; if (!stopped) {draw(); view.render();}}
   }
   function card() {
     const row = rows.get(selected);
@@ -198,7 +199,13 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
         const pinKey = `${id}|${row.dock.object.id}`, wait = dockTime + AUTO_PIN_SETTLE_MS - now();
         // A docked, charged mower may push nothing more: wake once when the settle ends.
         if (gpsTime < dockTime && wait > 0) {
-          if (!settleTimer) settleTimer = setTimeout(() => {settleTimer = null; if (!stopped) {statesDirty = true; draw();}}, wait);
+          // Clamped: a browser clock far behind HA must not overflow setTimeout into a 1 ms spin.
+          // One timer at the earliest deadline over all mowers.
+          const due = now() + Math.min(wait, AUTO_PIN_SETTLE_MS);
+          if (!settleTimer || due < settleDue) {
+            clearTimeout(settleTimer); settleDue = due;
+            settleTimer = setTimeout(() => {settleTimer = null; if (!stopped) {statesDirty = true; draw();}}, due - now());
+          }
         } else {
           // Keep failed attempts too: only a remount or a different dock retries automatically.
           attemptedPins.add(pinKey);

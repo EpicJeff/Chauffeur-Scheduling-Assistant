@@ -3654,7 +3654,7 @@ for(const id of ['rail-add-mower','rail-add-mower-dock']){const b=document.creat
 const output=document.createElement('output');output.setAttribute('aria-label','GPS anchor');output.textContent='Not pinned';
 const hint=document.createElement('p');hint.textContent='Copy may change.';card.append(output,hint);
 const guard=eval('('+input.check+')'),ready=()=>guard({shot:'twin-mower-equipment-editor',final:true}).ready;
-assert.equal(ready(),true);hint.hidden=true;assert.equal(ready(),false);hint.hidden=false;
+assert.equal(ready(),true);const decoy=document.createElement('p');decoy.textContent='Other field hint';card.prepend(decoy);hint.hidden=true;assert.equal(ready(),false,'another visible paragraph is not the anchor hint');hint.hidden=false;decoy.remove();
 hint.remove();assert.equal(ready(),false);card.append(hint);
 output.textContent='Pinned';assert.equal(ready(),false);output.textContent='Not pinned';
 output.remove();assert.equal(ready(),false);

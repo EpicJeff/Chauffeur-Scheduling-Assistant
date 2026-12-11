@@ -59,6 +59,30 @@ check('auto-pin falls back to the last fix after two minutes docked',async()=>{
  t.clock+=60000;t.update();await wait(0);assert.equal(t.ops.length,1,'once');
  }finally{t.dispose();}
 });
+check('settle wake pins a silent docked mower, stays clamped and is cleared on stop',async()=>{
+ const realSet=globalThis.setTimeout,realClear=globalThis.clearTimeout,armed=[],cleared=[];
+ globalThis.setTimeout=(f,ms,...a)=>{if(String(f).includes('settleTimer')){const h={f,ms};armed.push(h);return h;}return realSet(f,ms,...a);};
+ globalThis.clearTimeout=h=>{if(h&&h.f){cleared.push(h);return;}return realClear(h);};
+ try{
+  let t=await fixture(true,false,{prepare:t=>{t.mower.gps_anchor=null;t.states['lawn_mower.yard'].last_changed=new Date(2000).toISOString();}});
+  try{
+   await wait(0);t.layer.update();await wait(0);
+   assert.deepEqual(t.ops,[],'pre-dock fix does not pin at once');
+   assert.equal(armed.length,1,'one wake armed');assert.equal(armed[0].ms,Math.min(2000+120000-t.clock,120000),'wake at the end of the settle, at most the settle away');
+   t.layer.update();await wait(0);assert.equal(armed.length,1,'no second wake while one is armed');
+   t.clock=2000+120000;armed[0].f();await wait(0);
+   assert.equal(t.ops.length,1,'wake alone pins');assert.equal(t.ops[0].auto,true);
+  }finally{t.dispose();}
+  armed.length=0;cleared.length=0;
+  t=await fixture(true,false,{prepare:t=>{t.mower.gps_anchor=null;t.states['lawn_mower.yard'].last_changed=new Date(t.clock+40*86400000).toISOString();}});
+  try{
+   await wait(0);t.layer.update();await wait(0);
+   assert.equal(armed.length,1);assert.ok(armed[0].ms<=120000,'far-future HA clock is clamped to the settle');
+   t.layer.stop();assert.ok(cleared.includes(armed[0]),'stop clears the wake');
+   armed[0].f();await wait(0);assert.deepEqual(t.ops,[],'late wake after stop does nothing');
+  }finally{t.dispose();}
+ }finally{globalThis.setTimeout=realSet;globalThis.clearTimeout=realClear;}
+});
 check('auto-pin requires valid timestamps',async()=>{
  for(const [entity,key] of [['lawn_mower.yard','last_changed'],['device_tracker.yard','last_updated']]){
   const t=await fixture(true,false,{prepare:t=>{t.mower.gps_anchor=null;delete t.states[entity][key];}});

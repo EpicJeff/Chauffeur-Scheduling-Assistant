@@ -361,7 +361,10 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('#rail-add-mower') && seen('#rail-add-mower-dock')
       && seen('#piece-card [aria-label="GPS anchor"]')
       && document.querySelector('#piece-card [aria-label="GPS anchor"]')?.textContent === 'Not pinned'
-      && [...document.querySelectorAll('#piece-card p')].some(visible);
+      // The hint is the paragraph right after the GPS anchor field, whatever its copy.
+      && (field => {const kids = [...field.parentElement.children], hint = kids[kids.indexOf(field) + 1];
+        return String(hint?.tagName).toUpperCase() === 'P' && visible(hint);})(
+        document.querySelector('#piece-card [aria-label="GPS anchor"]').closest?.('label') || document.querySelector('#piece-card [aria-label="GPS anchor"]'));
   }
   if (shot === 'twin-mowing-zone-editor') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
