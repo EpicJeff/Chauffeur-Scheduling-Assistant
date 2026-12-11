@@ -1,0 +1,80 @@
+"""Manager-run Chrome audio measurements. Optional --wav FOLDER writes listening WAVs.
+
+Uses only generated voices copied to a temporary HTTP root; no application or HA.
+"""
+import argparse
+import base64
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import threading
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--wav', type=Path, help='write one six-second PCM WAV per type')
+    args = parser.parse_args()
+    from playwright.sync_api import sync_playwright
+
+    root = Path(__file__).resolve().parents[1]
+    failures = []
+    with tempfile.TemporaryDirectory(prefix='chauffeur_sound_render_') as scratch:
+        folder = Path(scratch)
+        for name in ('voices.js', 'types.js'):
+            shutil.copyfile(root / 'static' / 'twin' / 'sound' / name, folder / name)
+        shutil.copyfile(Path(__file__).with_name('twin_sound_render.mjs'), folder / 'render.mjs')
+        (folder / 'index.html').write_text(
+            '<!doctype html><title>Twin generated audio probe</title>'
+            '<script type="module" src="./render.mjs"></script>', encoding='utf-8')
+        server = ThreadingHTTPServer(('127.0.0.1', 0), partial(QuietHandler, directory=scratch))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(channel='chrome', headless=True)
+                try:
+                    page = browser.new_page()
+                    page.goto(f'http://127.0.0.1:{server.server_port}/index.html')
+                    page.wait_for_function('!!globalThis.soundRender')
+                    types = page.evaluate('soundRender.types')
+                    print('type t roof peak_dBFS RMS_dBFS render_ms (RMS after 0.5s)')
+                    for kind in types:
+                        for roof in ([0, 1] if kind == 'rain' else [0]):
+                            for intensity in (0, 1):
+                                result = page.evaluate('p => soundRender.renderVoice(p)', {
+                                    'type': kind, 't': intensity, 'roof': roof})
+                                print(json.dumps(result), flush=True)
+                                if intensity == 0 and result['rms_dbfs'] >= -70:
+                                    failures.append(f'{kind} roof={roof}: zero is audible')
+                                if intensity == 1 and result['rms_dbfs'] <= -40:
+                                    failures.append(f'{kind} roof={roof}: active voice is too quiet')
+                                if result['peak_dbfs'] > -1:
+                                    failures.append(f'{kind} roof={roof}: peak exceeds -1 dBFS')
+                    if args.wav:
+                        args.wav.mkdir(parents=True, exist_ok=True)
+                        for kind in types:
+                            result = page.evaluate('p => soundRender.renderVoice(p)', {
+                                'type': kind, 't': 1, 'duration': 6, 'wav': True})
+                            target = args.wav / f'{kind}.wav'
+                            target.write_bytes(base64.b64decode(result.pop('wav_base64'), validate=True))
+                            print(f'WAV {target} ' + json.dumps(result), flush=True)
+                finally:
+                    browser.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+    assert not failures, '\n'.join(failures)
+    print('PASS all generated voice renders (30 cases)')
+
+
+if __name__ == '__main__':
+    main()

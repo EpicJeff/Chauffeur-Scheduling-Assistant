@@ -11,6 +11,9 @@ class AudioContext {
  createGain(){return this.node('gain',{gain:param(1)});}
  createBiquadFilter(){return this.node('biquad',{frequency:param(350),Q:param(1),gain:param(0)});}
  createBufferSource(){return this.node('buffer',{playbackRate:param(1),start(){},stop(){this.stopped=true;}});}
+ createWaveShaper(){return this.node('shaper',{curve:null});}
+ createOscillator(){return this.node('oscillator',{frequency:param(440),setPeriodicWave(wave){this.wave=wave;},start(){},stop(){this.stopped=true;}});}
+ createPeriodicWave(real,imag){return {real,imag};}
  createDynamicsCompressor(){return this.node('compressor');}
  createConvolver(){return this.node('convolver');}
  createPanner(){return this.node('panner',{positionX:param(0),positionY:param(0),positionZ:param(0)});}
