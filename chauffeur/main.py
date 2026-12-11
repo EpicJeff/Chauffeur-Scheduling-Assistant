@@ -1164,6 +1164,17 @@ DELETION_MAINTENANCE_S = 120
 TWIN_WEATHER_TICK_S = 600
 
 
+async def twin_sound_lease_loop():
+    """One worker for all browser music leases; never a thread per listener."""
+    from services import twin_sound_music
+    while True:
+        await asyncio.sleep(5)
+        try:
+            await asyncio.to_thread(twin_sound_music.expire_leases)
+        except Exception:
+            logger.exception('Twin music lease maintenance failed; will retry')
+
+
 async def twin_weather_loop():
     """Ground history runs even with no viewer; reuse the shared HA feed."""
     import queue
@@ -1249,6 +1260,7 @@ async def lifespan(app: FastAPI):
     ics_task = asyncio.create_task(ics_sync_loop())
     ingest_task = asyncio.create_task(email_ingest_loop())
     weather_task = asyncio.create_task(twin_weather_loop())
+    sound_lease_task = asyncio.create_task(twin_sound_lease_loop())
 
     from services.migrations import run_all_migrations
     migration_task = asyncio.create_task(run_all_migrations())
@@ -1271,6 +1283,11 @@ async def lifespan(app: FastAPI):
         ics_task.cancel()
         ingest_task.cancel()
         weather_task.cancel()
+        sound_lease_task.cancel()
+        try:
+            await sound_lease_task
+        except asyncio.CancelledError:
+            pass
         try:
             await weather_task
         except asyncio.CancelledError:
@@ -14339,6 +14356,27 @@ def _ma_entry_id():
         _MA_CONFIG_ENTRY['checked'] = True
     return _MA_CONFIG_ENTRY['id']
 
+class TwinSoundStopRequest(BaseModel):
+    twin_player_id: str = Field(pattern=r'^chauffeur-twin-[A-Za-z0-9_-]+$', max_length=160)
+
+
+class TwinSoundListenRequest(TwinSoundStopRequest):
+    room: str = Field(max_length=200)
+    entity_id: str = Field(pattern=r'^media_player\.[A-Za-z0-9_]+$', max_length=200)
+
+
+@app.post('/api/house/sound/listen')
+def twin_sound_listen(req: TwinSoundListenRequest):
+    from services import twin_sound_music
+    return twin_sound_music.listen(req.room, req.entity_id, req.twin_player_id)
+
+
+@app.post('/api/house/sound/stop')
+def twin_sound_stop(req: TwinSoundStopRequest):
+    from services import twin_sound_music
+    return twin_sound_music.stop(req.twin_player_id)
+
+
 @app.get("/api/ha/media_players")
 def ha_media_players(ma_only: bool = True):
     """media_player entities. By default only Music Assistant's own players
@@ -14346,10 +14384,11 @@ def ha_media_players(ma_only: bool = True):
     — HA instances accumulate dozens of cast/TV/receiver players that MA
     can't target. Falls back to the full list if no MA players are found."""
     from services import ha_api
+    from services.twin_sound_music import is_twin_player
     out = []
     for s in ha_api.get_states(ttl=5):
         eid = s.get('entity_id', '')
-        if not eid.startswith('media_player.'):
+        if not eid.startswith('media_player.') or is_twin_player(s):
             continue
         attrs = s.get('attributes') or {}
         out.append({
@@ -14402,13 +14441,17 @@ def announce_rooms():
     player (or carrying a pin), each with its resolved target and the full
     candidate list so a parent can pin a specific speaker."""
     from services import announce as announce_svc, ha_api
+    from services.twin_sound_music import is_twin_player
     pins = (storage.get_settings() or {}).get('announce_targets') or {}
+    states = ha_api.get_states(ttl=10)
+    hidden = {s.get('entity_id') for s in states if is_twin_player(s)}
+    pins = {key: value for key, value in pins.items() if value not in hidden}
     names = {s.get('entity_id'): (s.get('attributes') or {}).get('friendly_name') or s.get('entity_id')
-             for s in ha_api.get_states(ttl=10)}
+             for s in states}
     out = []
     for area in ha_api.get_area_map():
         candidates = [e for e in (area.get('entities') or [])
-                      if e.startswith(('assist_satellite.', 'media_player.'))]
+                      if e.startswith(('assist_satellite.', 'media_player.')) and e not in hidden]
         if not candidates and area.get('id') not in pins:
             continue
         target = announce_svc.pick_target(area)

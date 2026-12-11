@@ -388,6 +388,14 @@ def scenario_e5_the_borrowed_frontend_is_public_code_and_a_card_script_carries_a
           "the card host's script tag does not carry the panel's token")
 
 
+def scenario_twin_sound_requires_household_music_access():
+    for path in ('listen', 'stop'):
+        check(auth.resolve('POST', '/api/house/sound/' + path) == auth.WALL,
+              'a twin music copy needs the household tier')
+        check(('POST', '/api/house/sound/' + path, auth.WALL, 'music') in auth.RULES,
+              'the music scope guards each sound route explicitly')
+
+
 SCENARIOS = [v for k, v in sorted(globals().items()) if k.startswith("scenario_")]
 
 

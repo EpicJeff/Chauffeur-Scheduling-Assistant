@@ -34,6 +34,8 @@ if __name__ == '__main__':
         assert tags['twin-sound'][0] == 'fieldset'
         assert tags['twin-sound-toggle'][1]['aria-pressed'] == 'false'
         assert tags['twin-sound-volume'][1]['type'] == 'range'
+        assert tags['twin-sound-music'][1]['aria-pressed'] == 'true'
+        assert tags['twin-sound-music-status'][1]['aria-live'] == 'polite'
         assert ':not(#twin-sound)' in response.text
         pages.append(response.text)
         print('PASS viewer sound controls ' + (query or 'desk'))

@@ -52,6 +52,20 @@ def voice(satellite_id='assist_satellite.kitchen'):
 
 
 class MusicToolTests(unittest.TestCase):
+    def test_hidden_twins_are_never_argyle_targets_or_choices(self):
+        hidden = [{'entity_id': 'media_player.hidden', 'state': 'playing',
+                   'attributes': {'friendly_name': 'Twin copy', 'mass_player_type': 'player',
+                                  'mass_player_id': 'chauffeur-twin-device'}},
+                  {'entity_id': 'media_player.named', 'state': 'playing',
+                   'attributes': {'friendly_name': 'Chauffeur twin abcd', 'mass_player_type': 'player'}}]
+        self.states[:] = hidden
+        for name in ('Twin copy', 'Chauffeur twin abcd'):
+            res = self.run_tool(action='pause', player=name)
+            self.assertEqual(res['status'], 'error', res)
+        self.assertEqual(self.calls, [])
+        self.assertNotIn('Twin copy', music_tool._ma_list({s['entity_id']: s for s in hidden}))
+        self.assertNotIn('Chauffeur twin', music_tool._ma_list({s['entity_id']: s for s in hidden}))
+
     def setUp(self):
         self.calls, self.searches = [], []
         self.states = _states()
