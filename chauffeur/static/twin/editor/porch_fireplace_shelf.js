@@ -4,6 +4,7 @@ import { fireplaceRef, findPorchFireplace, porchFireplace, PORCH_FIREPLACE } fro
 import { drawOpeningModelSlot, linkEntityPicker } from './object_shelf.js';
 import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
+import { fitsFirebox } from '../model_anchors.js';
 
 export function drawPorchFireplaceShelf(host, record, { getPlan, getKit, canEdit, queue, op, report, ownSlot, select, library, visibility, haLink, view, onSaved }) {
   if (!['porch_side','porch_fireplace'].includes(record?.kind)) return;
@@ -119,7 +120,7 @@ export function drawPorchFireplaceShelf(host, record, { getPlan, getKit, canEdit
   const warn=()=>{const check=view?.fireplaceShedCheck?.(buildingId,fireplaceId);warning.textContent=latest()?.placement==='bump_out'?(check?.error||(check?.flattened?'Shed roof flattened to clear the eave.':'')):'';warning.hidden=!warning.textContent;};
   warn();
   drawOpeningModelSlot(section,record,{canEdit,queue,op,report:fail,library,ownSlot,getKit,
-    showParts:false,expectedKind:'firebox',acceptModel:entry=>['firebox','fireplace'].includes(entry.kind)||(entry.anchors||[]).some(a=>a.kind==='effect'&&a.effect==='fire'),generatedLabel:'None (built-in)',assign:async model=>{
+    showParts:false,expectedKind:'firebox',acceptModel:fitsFirebox,generatedLabel:'None (built-in)',assign:async model=>{
       const saved=await change({model});
       if(saved===false) throw Object.assign(new Error(error.textContent),{shown:true});
     }});

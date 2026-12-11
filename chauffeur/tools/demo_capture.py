@@ -67,7 +67,7 @@ OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinne
 OPT_IN_SHOTS += ('argyle-home-mission-ask', 'argyle-home-board-ready')
 OPT_IN_SHOTS += ('argyle-home-week', 'argyle-home-family-day')
 OPT_IN_SHOTS += ('twin-line-corner',)
-OPT_IN_SHOTS += ('library-anchor-rotation',)
+OPT_IN_SHOTS += ('library-anchor-rotation', 'library-default-mount')
 OPT_IN_SHOTS += ('twin-shade-match',)
 OPT_IN_SHOTS += ('twin-light-on-model', 'twin-tv-glow')
 OPT_IN_SHOTS += ('twin-editor-light-preview',)
@@ -183,6 +183,7 @@ SURFACE_LABELS['argyle-home-mission-ask'] = 'Plan approval waiting in Argyle hom
 SURFACE_LABELS['argyle-home-board-ready'] = 'Finished board greeting in Argyle home'
 SURFACE_LABELS.update({name: name.removeprefix('argyle-rich-') + ' rich card' for name in RICH_PART_SHOTS})
 SURFACE_LABELS['library-anchor-rotation'] = 'Library anchor rotation'
+SURFACE_LABELS['library-default-mount'] = 'Firebox default mount in the Library'
 SURFACE_LABELS['twin-first-person'] = 'First person room with passage arrow'
 SURFACE_LABELS.update({'twin-first-person-overview': 'house overview before going inside', 'twin-first-person-door': 'Living facing the front door to the yard', 'twin-first-person-stair': 'Living facing the stair up', 'twin-first-person-storage': 'Storage facing the passage back', 'twin-first-person-loft': 'Loft facing the stair down'})
 SURFACE_LABELS['twin-line-corner'] = 'L-shaped patio strip light at night'
@@ -722,6 +723,14 @@ SURFACE_STATE = r"""({shot, final = false}) => {
         });
     }
   }
+  if (shot === 'library-default-mount') {
+    ready = path.endsWith('/house/library') && seen('[data-library-tab="models"][aria-selected="true"]')
+      && seen('canvas[aria-label="Orbit model preview with 6 ft scale figure"]');
+    if (final) ready = ready && seen('[data-default-mount]')
+      && seen('[data-anchor-row="fire-1"]') && !document.querySelector('[data-anchor-kind="mount"]')
+      && seen('[data-action="use-default-mount"]')
+      && !document.querySelector('[data-action="use-default-mount"]')?.disabled;
+  }
   if (shot === 'library-anchor-rotation') {
     ready = path.endsWith('/house/library') && seen('canvas[aria-label="Orbit model preview with 6 ft scale figure"]');
     if (final) ready = ready && seen('[data-anchor-row="light-1"][aria-selected="true"]') && seen('[data-anchor-rotation="2"]');
@@ -1025,7 +1034,7 @@ def _assert_surface(page, name, final=False):
 
 
 def _wait_surface(page, name):
-    timeout = MODEL_READY_TIMEOUT if name in ('library-models', 'library-model-pieces', 'library-anchor-rotation') else TWIN_READY_TIMEOUT if name.startswith('twin-') else READY_TIMEOUT
+    timeout = MODEL_READY_TIMEOUT if name in ('library-models', 'library-model-pieces', 'library-anchor-rotation', 'library-default-mount') else TWIN_READY_TIMEOUT if name.startswith('twin-') else READY_TIMEOUT
     with _shot_stage(name, SURFACE_LABELS[name], timeout=timeout):
         page.wait_for_function(
             '(spec) => { const s = (' + SURFACE_STATE + ')(spec); return s.blocked || s.ready; }',
@@ -3085,12 +3094,13 @@ def _capture_pages(served, data, token, out, shots):
                             data.setdefault('plant_species_stats', {})[still] = page.evaluate('() => window.__twin.stats()')
                             page.screenshot(path=str(out / (still + '.png')), full_page=False, animations='disabled')
             print('plant species stats', data['plant_species_stats'])
-        for library_shot in ('library-models', 'library-anchor-rotation', 'library-models-online'):
+        for library_shot in ('library-models', 'library-anchor-rotation', 'library-default-mount', 'library-models-online'):
             if library_shot not in shots:
                 continue
-            from tools.demo_seed import seed_library_model, seed_library_anchor_rotation
+            from tools.demo_seed import seed_library_model, seed_library_anchor_rotation, seed_library_default_mount
             with _shot_stage(library_shot, 'model seed'):
-                asset_id = seed_library_anchor_rotation() if library_shot == 'library-anchor-rotation' else seed_library_model()
+                asset_id = (seed_library_default_mount() if library_shot == 'library-default-mount'
+                            else seed_library_anchor_rotation() if library_shot == 'library-anchor-rotation' else seed_library_model())
             with desktop.context.browser.new_context(viewport=dict(width=1600, height=900),
                     device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                     service_workers='block') as library_context:
@@ -3114,9 +3124,12 @@ def _capture_pages(served, data, token, out, shots):
                     page.route('**/api/house/models/sources/**', online_route)
                 goto_surface(page, library_shot, 'house/library?model=' + asset_id)
                 with _shot_stage(library_shot, 'lighter versions', timeout=MODEL_READY_TIMEOUT):
-                    page.wait_for_selector('[data-model-part="Glass"]', state='visible', timeout=MODEL_READY_TIMEOUT)
+                    part_key = 'Body' if library_shot == 'library-default-mount' else 'Glass'
+                    page.wait_for_selector(f'[data-model-part="{part_key}"]', state='visible', timeout=MODEL_READY_TIMEOUT)
                     if library_shot == 'library-models-online':
                         page.locator('[data-models-online] summary').click()
+                    elif library_shot == 'library-default-mount':
+                        page.locator('[data-default-mount]').scroll_into_view_if_needed()
                     else:
                         page.evaluate(LIBRARY_PARTS_FRAME)
                     if library_shot == 'library-anchor-rotation':

@@ -25,6 +25,50 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_library_default_mount_seed_isolated_and_readiness(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        self.assertIn('library-default-mount', demo.OPT_IN_SHOTS)
+        self.assertNotIn('library-default-mount', demo.SHOTS)
+        code, output = run_node(PRELUDE + r'''
+location.pathname='/house/library';
+const tab=document.createElement('button');tab.dataset.libraryTab='models';tab.setAttribute('aria-selected','true');document.body.append(tab);
+const canvas=document.createElement('canvas');canvas.setAttribute('aria-label','Orbit model preview with 6 ft scale figure');document.body.append(canvas);
+const check=eval('('+input.check+')'),spec={shot:'library-default-mount',final:true};
+assert.equal(check(spec).ready,false);
+const line=document.createElement('div');line.dataset.defaultMount='';document.body.append(line);
+const row=document.createElement('div');row.dataset.anchorRow='fire-1';document.body.append(row);
+const button=document.createElement('button');button.dataset.action='use-default-mount';button.disabled=false;line.append(button);
+assert.equal(check(spec).ready,true);
+button.disabled=true;assert.equal(check(spec).ready,false);button.disabled=false;
+line.hidden=true;assert.equal(check(spec).ready,false);line.hidden=false;
+row.dataset.anchorKind='mount';assert.equal(check(spec).ready,false);
+''', {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
+        self.assertEqual(code, 0, output)
+        code = r'''
+import os
+from tools.demo_capture import isolated_data
+from tools.demo_seed import seed_library_default_mount, INVENTED_TEXT
+os.environ.pop('CHAUFFEUR_DATA_DIR', None)
+try:
+    seed_library_default_mount()
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('seed requires isolated demo storage')
+with isolated_data():
+    from services import twin_model_records
+    record = twin_model_records.get(seed_library_default_mount())
+    assert record['kind'] == 'decor' and record['name'] in INVENTED_TEXT
+    assert len(record['anchors']) == 1 and record['anchors'][0]['effect'] == 'fire'
+    assert all(a['kind'] != 'mount' for a in record['anchors'])
+    assert record['size'][0] > record['size'][2] > 0
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_fire_shots_isolation_clip_flag_and_publication(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -2599,7 +2643,7 @@ try {
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])
-        inventory.append('library-anchor-rotation')
+        inventory.extend(['library-anchor-rotation', 'library-default-mount'])
         inventory.extend(['twin-first-person', *(s for s in demo.FIRST_PERSON_STILLS if s != 'twin-first-person')])
         inventory.extend(demo.LINE_CORNER_STILLS)
         inventory.extend(demo.SHADE_MATCH_STILLS)

@@ -6,7 +6,7 @@ import {
 import { uploadFiles, buildLevels, pendingLevels, thumbnail as modelThumbnail } from '../model_levels.js';
 import { findPieces, exportPiece, safePieceFilename } from '../model_pieces.js';
 import { DEFAULT_LOD_PERCENT, resolvePart } from '../model_parts.js';
-import { modelPoint, modelDir, validateAnchors } from '../model_anchors.js';
+import { modelPoint, modelDir, validateAnchors, fitsFirebox, copyBackMount } from '../model_anchors.js';
 import { modelBudget, suggestKind } from '../objects.js';
 import { createThumbnailRenderer } from '../model_thumbnails.js';
 import { createSlotRow, slotDragTarget, sendSlotDrag } from '../editor/slot_row.js';
@@ -470,12 +470,11 @@ export function mountModels(root, {
     }
     const anchors = anchorRecord()?.anchors || [];
     if (selectedAnchorId && !anchors.some(a => a.id === selectedAnchorId)) selectedAnchorId = null;
-    if (anchors.length > 0) {
-      preview.setAnchors?.(anchors, { frame, dimmed: false, selectedId: selectedAnchorId });
-    } else {
-      const suggested = anchorsSection?.getSuggested() || [];
-      preview.setAnchors?.(suggested, { frame, dimmed: true, selectedId: null });
+    const markers = anchors.length ? [...anchors] : [...(anchorsSection?.getSuggested() || [])];
+    if (fitsFirebox(current) && !anchors.some(a => a.kind === 'mount')) {
+      markers.push({ ...copyBackMount(frame), id: 'default-mount', previewOnly: true });
     }
+    preview.setAnchors?.(markers, { frame, dimmed: !anchors.length, selectedId: selectedAnchorId });
     anchorGizmo?.sync();
   }
 

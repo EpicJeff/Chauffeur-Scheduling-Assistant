@@ -22,7 +22,7 @@ DEMO_AREA_FIXTURE_ID = 'fixture:9b4d2e18-5f7a-4c31-8e62-14a9d7b2c305'
 DEMO_PAID_KEY = 'demo-paid-key-placeholder'
 # Explicit reviewed vocabulary, independent of the data collector below.
 INVENTED_TEXT = frozenset((
-    'Demo wood fire pit', 'Demo round gas table', 'Demo linear gas table', 'Demo fire trough',
+    'Demo wood fire pit', 'Demo round gas table', 'Demo linear gas table', 'Demo fire trough', 'Demo firebox', 'Fire',
     'Front lawn', 'Back lawn',
     'Avery', 'Jordan', 'Pip', 'Milo', 'Avery demo calendar', 'Jordan demo calendar',
     'Pip demo calendar', 'Milo demo calendar', 'Demo home', 'Comet wagon', 'Cloudbug mini',
@@ -1709,6 +1709,28 @@ def seed_library_anchor_rotation():
              rotation_deg=[25, 40, 30], share=1),
     ]}, record['revision'])
     return asset
+
+
+def seed_library_default_mount():
+    """Invented open-front firebox with a fire point and no authored mount."""
+    from pathlib import Path
+    root = _require_demo_storage('demo firebox seed')
+    from services import twin_imports, twin_model_records, twin_store
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo firebox seed refused non-demo twin store')
+    material = dict(_pbr((.20, .23, .25), roughness=.7), name='Body')
+    body = _MeshPart(0)
+    body.add_beveled_box(0, .3, -.18, .9, .6, .04, bevel=.005)
+    for x in (-.43, .43):
+        body.add_beveled_box(x, .3, 0, .04, .6, .4, bevel=.005)
+    for y in (.02, .58):
+        body.add_beveled_box(0, y, 0, .9, .04, .4, bevel=.005)
+    entry = twin_imports.create({'demo_firebox.glb': _pack_glb([material], [body])}, 'Demo firebox', 'decor')
+    entry = twin_imports.rename(entry['id'], entry['name'], size=[.9, .6, .4])
+    twin_model_records.update(entry['id'], {'anchors': [dict(
+        id='fire-1', kind='effect', effect='fire', name='Fire', at=[0, .12, .05], rotation_deg=[0, 0, 0]),
+    ]}, entry['revision'])
+    return entry['id']
 
 
 def furnish_demo_room():

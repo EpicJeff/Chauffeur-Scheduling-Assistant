@@ -1,9 +1,9 @@
 // Anchors section for the Library Models properties panel.
 // Re-synced in place via propSyncFns so saves never rebuild the panel or steal focus.
 import * as THREE from 'three';
-import { copyPoint, copyDir, modelDir, anchorRotation, normalizeRotation, rotationFromDir, lightShape } from '../model_anchors.js';
+import { copyPoint, copyDir, modelDir, anchorRotation, normalizeRotation, rotationFromDir, lightShape, fitsFirebox, copyBackMount } from '../model_anchors.js';
 import {
-  DIRECTIONS, suggestAnchors, pointInside, withoutAnchor, movedAnchor,
+  DIRECTIONS, suggestAnchors, pointInside, withoutAnchor, movedAnchor, newAnchorId, withAnchor,
   inchesToMetres, metresToInches,
 } from './anchors.js';
 import { node, button } from './properties.js';
@@ -113,6 +113,34 @@ export function mountAnchorsSection(host, {
   }, signal);
   suggestBox.append(suggestText, useSuggestBtn);
   section.append(suggestBox);
+
+  const defaultMountBox = node('div', null, 'library-anchor-suggest');
+  defaultMountBox.dataset.defaultMount = '';
+  defaultMountBox.hidden = true;
+  const useDefaultMountBtn = button('Use as mount point', 'use-default-mount', async () => {
+    const record = getRecord(), frame = getFrame();
+    if (!record || !getModel() || !frame || frame.id !== record.id) {
+      setStatus('Wait for the model to load');
+      return;
+    }
+    if (!fitsFirebox(record) || record.anchors?.some(a => a.kind === 'mount')
+      || (record.anchors || []).length >= MAX_ANCHORS) return;
+    const targetId = frame.id, mount = copyBackMount(frame);
+    setPlacing(null);
+    let placedId = null;
+    await patchModel(latest => {
+      const anchors = latest.anchors || [];
+      if (latest.id !== targetId || !fitsFirebox(latest) || anchors.some(a => a.kind === 'mount')
+        || anchors.length >= MAX_ANCHORS) return null;
+      placedId = newAnchorId('mount', anchors);
+      return { anchors: withAnchor(anchors, { ...mount, id: placedId, name: 'Mount', rotation_deg: rotationFromDir(mount.dir) }) };
+    }, { targetId });
+    if (placedId && getRecord()?.id === targetId && getRecord()?.anchors?.some(a => a.id === placedId)) {
+      setSelectedId(placedId);
+    }
+  }, signal);
+  defaultMountBox.append(node('p', 'Default mount: the back of the model as rotated. It faces into the fireplace.', 'place-muted'), useDefaultMountBtn);
+  section.append(defaultMountBox);
 
   const listHost = node('div', null, 'library-anchor-list');
   listHost.dataset.anchorList = '';
@@ -533,6 +561,10 @@ export function mountAnchorsSection(host, {
 
     const hasMount = anchors.some(a => a.kind === 'mount');
     const atLimit = anchors.length >= MAX_ANCHORS;
+    defaultMountBox.hidden = !fitsFirebox(record) || hasMount;
+    useDefaultMountBtn.disabled = !modelReady || atLimit;
+    useDefaultMountBtn.title = !modelReady ? 'Wait for the model to load'
+      : atLimit ? `At most ${MAX_ANCHORS} anchors per model` : '';
     addLightBtn.disabled = !modelReady || atLimit;
     addLightBtn.title = !modelReady
       ? 'Wait for the model to load'
