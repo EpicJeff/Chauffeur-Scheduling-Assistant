@@ -1288,7 +1288,7 @@ function applyOne(plan, operation, mutable = false) {
     if (operation.op === 'update_pad') {
       if ('blend' in operation && !('blends' in operation)) delete p.blends;
       const error = padSlopeError(p);
-      if (error) throw new Error(error);
+      if (error) throw new LocalMissing(error);
     }
     return { plan: preview, building: null, level: null, touched: null };
   }

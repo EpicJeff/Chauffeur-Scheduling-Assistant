@@ -10,6 +10,35 @@ DRIVER = PREFIX + r"""
 const THREE = await import(three);
 const {buildYard} = await import(file('static/twin/twin_yard.js'));
 const {padEdgeOfHit} = await import(file('static/twin/editor/terrain_tools.js'));
+const {buildPadEdge,stairTopLift,padStairFall}=await import(file('static/twin/pad_edge_geometry.js'));
+const {createHash}=await import('node:crypto');
+const fp={id:'frozen',polygon:[[0,0],[4,0],[4,4],[0,4]],height:3,blend:0,
+ edges:[{edge:'sharp',stair:{riser_in:7,tread_in:11}},{edge:'slope'},{edge:'sharp'},{edge:'slope'}]};
+const stairsPlan={site:{terraces:[fp],hardscape:[{kind:'patio',polygon:[[0,0],[4,0],[4,1],[0,1]],elevation:0}]}};
+const goldens=['bcb1870811b91df6b6daed64db8933079bd8636ac51d4e8038f198544361ca01',
+ '837f07e388a87564b99ad973d2976bc8dda085bd7c322b0a33ebff178900243c',
+ '91adb3fb1fcbd9ec604ba16216262556cd11a21f3d638ece6b83e01072173370'];
+for(const [i,lift] of [null,0,6].entries()){
+ if(lift===null)delete fp.edges[0].stair.above_in;else fp.edges[0].stair.above_in=lift;
+ const h=createHash('sha256');
+ buildPadEdge(stairsPlan,fp,0,(g,part)=>{h.update(part);for(const k of Object.keys(g.attributes).sort())h.update(Buffer.from(g.attributes[k].array.buffer));if(g.index)h.update(Buffer.from(g.index.array.buffer));g.dispose();});
+ assert.equal(h.digest('hex'),goldens[i],'flat stair geometry equal to HEAD');
+ assert.deepEqual(stairTopLift(stairsPlan,fp,0),{inches:lift??3.6,source:lift===null?'patio':'manual'});
+}
+delete fp.edges[0].stair.above_in;fp.rise_ft=[0,2,1,-1];
+assert.equal(padStairFall(fp,0),24);assert.equal(padStairFall(fp,3),12);
+// Patio touches the high end of the sloped edge; match its base against hi=5.
+stairsPlan.site.hardscape[0].polygon=[[3.9,0],[4,0],[4,1],[3.9,1]];
+const lift=stairTopLift(stairsPlan,fp,0);assert.equal(lift.source,'patio');assert.ok(Math.abs(lift.inches-3.6)<.001);
+fp.edges[0].stair.above_in=6;
+const tops=[],parts=[];buildPadEdge(stairsPlan,fp,0,(g,part)=>parts.push({g,part}),(poly,top)=>tops.push(top));
+assert.ok(Math.abs(Math.max(...tops)-(5.5+.25/12))<1e-8,'level top at high corner plus lift');
+const pos=parts.find(p=>p.part==='tread').g.attributes.position;
+assert.ok(Math.abs(Math.max(...Array.from({length:pos.count},(_,i)=>pos.getY(i)))-(5.5+.25/12))<1e-6);
+const {collectCapSurfaces,createCapSurfaceIndex}=await import(file('static/twin/sky/wet_caps.js'));
+const caps=collectCapSurfaces(stairsPlan);assert.ok(caps.some(c=>Math.abs(c.top-(5.5+.25/12))<1e-8),'wet stair cap reads lifted top');
+assert.ok(createCapSurfaceIndex(stairsPlan)(2,-.1,20).length,'wet cap bounds retain sloped flight');
+parts.forEach(p=>p.g.dispose());
 const pad = {id:'edge-pad',polygon:[[0,0],[8,0],[8,8],[0,8]],height:3,blend:0,
   edges:[{edge:'slope'},{edge:'sharp',wall:{material:'block',cap:{thickness_in:2}}},
     {edge:'sharp',stair:{riser_in:7,tread_in:11,treads:true,rail:{style:'pickets'}}},{edge:'sharp'}]};

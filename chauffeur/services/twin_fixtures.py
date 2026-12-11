@@ -419,7 +419,11 @@ def _host_edges(model, host):
                 continue
             wall = edge['wall']
             offset = wall.get('above_in', 0)/12 + (wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0)
-            heights = [twin_pad_surface.surface_at(p, q) + offset for q in (a, b)]
+            if wall.get('top') == 'stepped':
+                cap = wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0
+                heights = [terrain.wall_top(site.get('terraces', []), p, i)+cap]*2
+            else:
+                heights = [twin_pad_surface.surface_at(p, q) + offset for q in (a, b)]
         else:
             heights = [p.get('elevation') if p.get('elevation') is not None else terrain.ground_at(site.get('terraces', []), q) for q in (a, b)]
             if kind == 'fence':
@@ -972,6 +976,10 @@ def _anchor_frame(model, host):
     height = p.get('elevation') if p.get('elevation') is not None else terrain.ground_at(pads, origin)
     if kind in ('terrace', 'retaining_wall'):
         height = twin_pad_surface.surface_at(p, origin)
+    if kind == 'retaining_wall' and p.get('edges') and p['edges'][0].get('wall', {}).get('top') == 'stepped':
+        wall = p['edges'][0]['wall']
+        cap = wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0
+        height = terrain.wall_top(pads, p, 0)+cap
     if kind in ('pool', 'spa', 'ledge', 'steps'):
         if not pool.get('polygon'):
             return None

@@ -271,7 +271,7 @@ def ground_at(pads, p):
             total = weighted = weight = 0.0
             boundary, boundary_height = math.inf, 0
             for i, a in enumerate(poly):
-                if edges[i]['edge'] == 'sharp':
+                if edges[i]['edge'] == 'sharp' or ds[i] >= blend:
                     continue
                 b = poly[(i+1) % len(poly)]
                 dx, dy = b[0]-a[0], b[1]-a[1]
@@ -308,6 +308,66 @@ def ground_at(pads, p):
             weight *= smooth(clearance/d)
         height += weight*(target-height)
     return height
+
+
+def wall_top(pads, pad, edge_index, t=0):
+    """Wall top without cap (feet), mirrored by twin_retaining_wall.wallTopAt.
+
+    Follow keeps the pad-edge snap heights. Stepped uses every one-sided cut
+    sample used by the body: one-foot cuts, layer boundaries and side changes.
+    """
+    poly = pad['polygon']
+    edges = pad.get('edges') or []
+    wall = edges[edge_index].get('wall', {}) if edge_index < len(edges) else {}
+    above = wall.get('above_in', 0)/12
+    if wall.get('top') != 'stepped':
+        return twin_pad_surface.edge_at(pad, edge_index, t)[0] + above
+    a, b = poly[edge_index], poly[(edge_index+1) % len(poly)]
+    length = math.hypot(b[0]-a[0], b[1]-a[1])
+    left = [-(b[1]-a[1])/length, (b[0]-a[0])/length]
+
+    def sides(t):
+        point = [a[j] + (b[j]-a[j])*t for j in (0, 1)]
+        return [ground_at(pads, [point[j]+sign*left[j]*1e-5 for j in (0, 1)]) for sign in (-1, 1)]
+
+    def difference(t):
+        right, left = sides(t)
+        return left-right
+
+    cuts = [0, 1]
+    d = 1
+    while d < length:
+        cuts.append(d/length)
+        d += 1
+    for layer in pads:
+        for i, c in enumerate(layer['polygon']):
+            hit = segment_intersection(a, b, c, layer['polygon'][(i+1) % len(layer['polygon'])])
+            if hit is not None:
+                cuts.append(math.hypot(hit[0]-a[0], hit[1]-a[1])/length)
+    cuts.sort()
+    crossings = []
+    for lo, hi in zip(cuts, cuts[1:]):
+        if hi-lo < 1e-8:
+            continue
+        epsilon = min(1e-7, (hi-lo)*1e-5)
+        first = difference(lo+epsilon)
+        if first*difference(hi-epsilon) >= 0:
+            continue
+        for _ in range(32):
+            mid = (lo+hi)/2
+            if first*difference(mid) > 0:
+                lo = mid
+            else:
+                hi = mid
+        crossings.append((lo+hi)/2)
+    cuts = sorted(cuts+crossings)
+    top = -math.inf
+    for lo, hi in zip(cuts, cuts[1:]):
+        if hi-lo < 1e-8:
+            continue
+        epsilon = min(1e-7, (hi-lo)*1e-5)
+        top = max(top, *sides(lo+epsilon), *sides(hi-epsilon))
+    return top+above
 
 
 def validate_reads(buildings, site, notes):

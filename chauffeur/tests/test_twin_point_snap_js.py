@@ -57,6 +57,32 @@ for(const [kind,id,p] of [['spa','spa',[18,13,1.33]],['pool','pool',[0,0,.33]],[
  frameChecks.push({plan:structuredClone(plan),anchor:hit.anchor,at:hit.at});
  plan.site.terraces.pop();view.scene=yard.group;g.dispose();console.log('ok sloped terrace first-corner anchor');
 }
+// Real stepped cap vertices use the stepped top in both anchor mirrors.
+{
+ const pad={id:'stepped-anchor',polygon:[[70,0],[78,0],[78,8],[70,8]],height:1,rise_ft:[0,2,1,0],blend:0,
+  edges:[{edge:'sharp',wall:{top:'stepped',above_in:6,cap:{thickness_in:3}}},...Array(3).fill({edge:'sharp'})]};
+ const steppedPlan={units:'ft',materials:{},buildings:[],site:{terraces:[pad]}};
+ const built=await buildYard(steppedPlan,input.kit,'low');built.group.scale.setScalar(.3048);built.group.updateMatrixWorld(true);
+ let target;
+ built.group.traverse(mesh=>{
+  if(!mesh.isMesh)return;
+  for(const range of mesh.userData.snapRanges||mesh.geometry.userData.snapRanges||[]){
+   if(range.kind!=='retaining_wall'||range.bakePart!=='edge:0:cap')continue;
+   const pos=mesh.geometry.attributes.position;
+   for(let i=range.start;i<range.start+range.count;i++){
+    const v=new THREE.Vector3().fromBufferAttribute(pos,i).applyMatrix4(mesh.matrixWorld);
+    if(!target||v.y>target.y)target=v;
+   }
+  }
+ });
+ assert.ok(target,'generated stepped cap exists');view.scene=built.group;
+ const p=[target.x/.3048,-target.z/.3048,target.y/.3048];aim(p);
+ const hit=createPointSnap(view,()=>steppedPlan).pick(event(p));
+ assert.ok(hit);assert.equal(hit.anchor?.host.kind,'retaining_wall');assert.ok(Math.abs(hit.at[2]-3.75)<2e-5);
+ assert.ok(Math.abs(hit.anchor.local[2])<2e-5,'anchor origin is the sampled top plus cap');
+ frameChecks.push({plan:steppedPlan,anchor:hit.anchor,at:hit.at});view.scene=yard.group;
+ console.log('ok real stepped wall cap anchor matches server');
+}
 // Unidentified scenery cannot steal a nearby identified vertex/edge.
 {
  aim([55,0,.3]);const anonymous=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),material);

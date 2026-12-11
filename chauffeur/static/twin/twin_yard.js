@@ -273,7 +273,7 @@ const objectFields = 'id kind asset at elevation visible_in scale scale_axes pit
 function yardSiteInputs(site) {
   return [site.lot, (site.terraces || []).map(p => [p.id, p.polygon, p.height, p.blend,
     ...(p.rise_ft || p.blends ? [p.rise_ft, p.blends] : []),
-    (p.edges || []).map(e => [e.edge, e.wall && fields(e.wall, 'material thickness_in above_in materials cap rail'),
+    (p.edges || []).map(e => [e.edge, e.wall && fields(e.wall, 'material thickness_in above_in top materials cap rail'),
       e.stair && fields(e.stair, 'riser_in tread_in treads above_in materials rail')])]),
     (site.hardscape || []).map(h => [...fields(h, 'id kind polygon points width corner smooth radius edging elevation material materials pavers'),
       ...(h.widths !== undefined || h.width_blend !== undefined ? [h.widths, h.width_blend] : [])]),

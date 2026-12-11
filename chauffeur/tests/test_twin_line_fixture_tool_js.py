@@ -62,6 +62,18 @@ await test('sloped_retaining_wall_snap_tracks_corner_heights',async()=>{
  assert.ok(Math.abs(value.path[0][2]-4)<1e-5);assert.ok(Math.abs(value.path[1][2]-5)<1e-5);
  s.signal.abort();
 });
+await test('stepped_retaining_wall_snap_is_level_and_matches_server',async()=>{
+ const s=setup(),p=s.plan.site.terraces[0];p.rise_ft=[1,3,2,0];
+ p.edges[0].wall={above_in:6,top:'stepped',cap:{thickness_in:3}};
+ const {wallTopAt}=await import(file('static/twin/twin_retaining_wall.js'));
+ const top=wallTopAt(s.plan,p,0,0)+.25;
+ const e=await editor(s),{value,edge}=await snapRun(s,e,'retaining_wall');
+ assert.ok(Math.abs(top-5.75)<1e-5);assert.equal(edge.a[2],top);assert.equal(edge.b[2],top);
+ assert.ok(value.path.every(q=>Math.abs(q[2]-top)<1e-8));s.signal.abort();
+ const {pointAnchor}=await import(file('static/twin/editor/point_snap.js'));
+ const at=[10,10,top],anchor=pointAnchor(s.plan,{kind:'retaining_wall',id:p.id},at);
+ assert.deepEqual(anchor.local,[0,0,0]);frameChecks.push({plan:s.plan,anchor,at});
+});
 for(const kind of ['hardscape','fence','step','wall'])await test('snap_'+kind+'_stores_raw_host_without_facing_offset',async()=>{
  const s=setup(),e=await editor(s),{value,edge}=await snapRun(s,e,kind);assert.equal(s.sent.length,1);assert.equal(value.snap.host.kind,kind);
  for(const [i,t]of [value.snap.t0,value.snap.t1].entries())for(let k=0;k<3;k++)assert.ok(Math.abs(value.path[i][k]-(edge.a[k]+(edge.b[k]-edge.a[k])*t))<1e-5,JSON.stringify({value,edge}));

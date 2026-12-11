@@ -65,7 +65,7 @@ export function groundAt(plan, x, y) {
         const t = length2 ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / length2)) : 0;
         const distance = Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy);
         if (distance < d) d = distance;
-        if (arrays) {
+        if (arrays && distance < blend) {
           const edge = padEdgeAt(pad, i, t);
           if (distance < edge.blend) {
             const w = smoothGround(1 - distance / edge.blend);

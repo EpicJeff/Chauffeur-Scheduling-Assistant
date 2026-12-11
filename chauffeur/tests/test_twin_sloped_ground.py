@@ -140,6 +140,8 @@ console.log(JSON.stringify({metric:'groundAt ns/sample, 1 ft grid over 110x100 f
 console.log(JSON.stringify({metric:'rasterLawn timings.g ms, fresh full raster, same lot',
  flat:flatG,sloped:slopeG,flatMedian:median(flatG),slopedMedian:median(slopeG),
  percentMore:100*(median(slopeG)/median(flatG)-1)}));
+// Captured at this job's HEAD before the max-reach edge rejection.
+assert.equal(checksum,-854974.5338209689,'flat and array direct samples remain frozen');
 assert.ok(ratio<3,'sloped groundAt per-sample cost must stay below 3x flat');
 if(JSON.parse(readFileSync(process.argv[2])).full){
 const run=async plan=>{const start=performance.now();const yard=await buildYard(plan,kit,'high',{viewing:true});

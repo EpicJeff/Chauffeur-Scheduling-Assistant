@@ -356,6 +356,28 @@ lawnTest('sloped_and_corner_blend_ground_at_every_texel_and_incremental_reach',(
  assert.deepEqual(r.data,L.rasterLawn(p).data);
  delete p.site.terraces[0].rise_ft;check(L.rasterLawn(p));
 });
+lawnTest('array_rectangle_MVC_bands_and_order_equal_ground_at_every_texel',()=>{
+ const p=empty(30,25),base={id:'a',polygon:square(5.13,4.27,7.29,6.83),height:-2.5,
+  rise_ft:[0,3,1,-2],blends:[0,2.3,6.1,4.7]};
+ const check=r=>{for(let j=0;j<r.height;j++)for(let i=0;i<r.width;i++){
+  const x=r.origin[0]+(i+.5)*r.texel,y=r.origin[1]+(j+.5)*r.texel;
+  near(L.sampleLawn(r,x,y)[1],groundAt(p,x,y),.004);
+ }};
+ for(const reverse of [false,true])for(const sharp of [false,true]){
+  const a=structuredClone(base);a.edges=Array.from({length:4},(_,i)=>({edge:sharp&&i%2?'sharp':'slope'}));
+  if(reverse){a.polygon.reverse();a.rise_ft.reverse();a.blends.reverse();}
+  p.site.terraces=[a,{...structuredClone(base),id:'b',height:1,polygon:square(9.73,8.41,8,5)}];
+  let r=L.rasterLawn(p);check(r);
+  p.site.terraces.reverse();r=L.rasterLawn(p,{previous:r});check(r);assert.deepEqual(r.data,L.rasterLawn(p).data);
+ }
+ // Exact edge/corner texels, including zero blends and sharp sides.
+ p.site.terraces=[{...base,polygon:square(5.125,4.125,7.5,6.5),blends:[0,0,0,0],edges:Array(4).fill({edge:'sharp'})}];
+ check(L.rasterLawn(p));
+ // Concave array pads retain groundAt; mixed bins use the exact fallback.
+ p.site.terraces.push({id:'ell',height:1,rise_ft:[1,0,2,-1,3,1],blends:[1,3,2,4,0,5],
+  polygon:[[12,4],[20,4],[20,7],[15,7],[15,15],[12,15]]});check(L.rasterLawn(p));
+ p.site.terraces=[{...base,polygon:square(-1000,8.125-1e-8,2000,2e-8)}];check(L.rasterLawn(p));
+});
 lawnTest('G_matches_ground_at_centres_and_bilinear_on_slopes',()=>{
  const p=empty();p.site.terraces=[{id:'p',polygon:square(20,15,10),height:3,blend:6,
  edges:[{edge:'sharp'}, {}, {}, {}]}, {id:'q',polygon:square(25,20,4),height:4,blend:3}];

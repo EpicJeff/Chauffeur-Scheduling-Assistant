@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { boxGeometry } from './twin_generator.js';
 import { edgeDistance, flightLow, groundAt, groundSamples, inPolygon, segmentIntersection } from './twin_ground.js';
 import { retainingWallGeometry } from './twin_retaining_wall.js';
+import { padCornerHeight } from './pad_surface.js';
 import { buildRailing } from './fence_geometry.js';
 import { pathCentreline, pathSurfacePolygons } from './path_shapes.js';
 import { paverSettings } from './paver_layout.js';
@@ -13,6 +14,8 @@ const STAIR_TOUCH_FT = 0.25;
 const STAIR_PAD_TOL_FT = 0.05;
 const STAIR_MAX_IN = 36;
 const EPS = 1e-9;
+
+export const padStairFall = (pad, i) => Math.abs(padCornerHeight(pad, i) - padCornerHeight(pad, (i + 1) % pad.polygon.length)) * 12;
 
 // Plan objects are replaced on edit, so caching bounds by hardscape object is safe.
 const hardscapeBounds = new WeakMap();
@@ -158,6 +161,7 @@ export function stairTopLift(plan, pad, edgeIndex) {
   const frame = edgeFrame(pad.polygon, edgeIndex);
   if (!frame) return { inches: 0, source: null };
   const { a, b, out } = frame;
+  const hi = Math.max(padCornerHeight(pad, edgeIndex), padCornerHeight(pad, (edgeIndex + 1) % pad.polygon.length));
   const segBox = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
   const segPaddedBox = [
     segBox[0] - STAIR_TOUCH_FT, segBox[1] - STAIR_TOUCH_FT,
@@ -197,11 +201,11 @@ export function stairTopLift(plan, pad, edgeIndex) {
         if (!samples) continue;
         if (level) {
           const base = groundAt(plan, stone.centre[0], stone.centre[1]) + elevation;
-          if (Math.abs(base - pad.height) <= STAIR_PAD_TOL_FT + EPS) matchedTop = Math.max(matchedTop, base + thickness);
+          if (Math.abs(base - hi) <= STAIR_PAD_TOL_FT + EPS) matchedTop = Math.max(matchedTop, base + thickness);
         } else {
           for (const q of samples) {
             const base = groundAt(plan, q[0], q[1]) + elevation;
-            if (Math.abs(base - pad.height) <= STAIR_PAD_TOL_FT + EPS) matchedTop = Math.max(matchedTop, base + thickness);
+            if (Math.abs(base - hi) <= STAIR_PAD_TOL_FT + EPS) matchedTop = Math.max(matchedTop, base + thickness);
           }
         }
       }
@@ -212,14 +216,14 @@ export function stairTopLift(plan, pad, edgeIndex) {
         if (!samples) continue;
         for (const q of samples) {
           const base = groundAt(plan, q[0], q[1]) + elevation;
-          if (Math.abs(base - pad.height) <= STAIR_PAD_TOL_FT + EPS) matchedTop = Math.max(matchedTop, base + thickness);
+          if (Math.abs(base - hi) <= STAIR_PAD_TOL_FT + EPS) matchedTop = Math.max(matchedTop, base + thickness);
         }
       }
     }
     if (matchedTop > bestTop) { bestTop = matchedTop; bestSource = source; }
   }
   if (!bestSource) return { inches: 0, source: null };
-  const inches = Math.round(Math.max(0, Math.min(STAIR_MAX_IN, (bestTop - pad.height) * 12)) * 1e6) / 1e6;
+  const inches = Math.round(Math.max(0, Math.min(STAIR_MAX_IN, (bestTop - hi) * 12)) * 1e6) / 1e6;
   return { inches, source: bestSource };
 }
 
@@ -269,7 +273,8 @@ export function buildPadEdge(plan, pad, index, emit, emitTop = null) {
   const stair = edge.stair;
   if (!stair) return;
   const lift = stairTopLift(plan, pad, index).inches;
-  stairFlight(plan, frame, pad.height + lift / 12, stair, emit, emitTop, pad.height, { topBody: true });
+  const h0 = padCornerHeight(pad, index), h1 = padCornerHeight(pad, (index + 1) % pad.polygon.length);
+  stairFlight(plan, frame, Math.max(h0, h1) + lift / 12, stair, emit, emitTop, Math.min(h0, h1), { topBody: true });
 }
 
 // Shared pad/porch flight, in lot feet with absolute ground heights. Keep the
