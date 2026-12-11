@@ -179,12 +179,12 @@ job is reset or dropped, the site cut is cleared and every remaining job is repa
 **Blades** (`yard_grass.js`, both the field and the instanced path): uniforms merged from `mowCutUniforms`;
 at the blade root (plan = `(grassRoot.x, -grassRoot.z)`) read cut with `texture` (filtered) and heading with `texelFetch`.
 `c = cut * mowCutFade`: height x `mix(1, CUT_HEIGHT=0.45, c)`, lean along the pass heading (plan `(cos, sin)` -> model `(cos, -sin)`)
-by `CUT_LEAN * grassShape.x^2 * c` after the clump turn, and `c` passed to the fragment in a spare varying slot for a fresher tint.
+by `CUT_LEAN * grassShape.x^2 * c` after the clump turn, normals tilted with the lean, and a new `varying vec2 vGrassCut` (c, view sheen from the heading vs the camera direction) for a fresher tint and faint stripes.
 Ground lawn, bake, sky and shadow programs unchanged. No recompile when a job starts or ends.
 
 **Overlay**: on tiers with lawn blades the coverage mesh keeps only a faint uncut tint inside the chosen zones; Low keeps today's look.
 
-**Cost**: +0 draws, +1 vertex sampler in the blade program, <= 1 MB texture site-wide; measured before/after on the demo.
+**Cost**: +0 draws, +1 vertex sampler in the blade program, <= 2 MB texture site-wide (RG8 at 1024²); measured before/after on the demo.
 
 ## Tasks
 
