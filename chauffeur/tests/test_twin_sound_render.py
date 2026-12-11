@@ -1,4 +1,6 @@
-"""Manager-run Chrome audio measurements. Optional --wav FOLDER writes listening WAVs.
+"""Manager-run Chrome audio measurements; --wav FOLDER writes listening WAVs.
+
+--cost reports uninterrupted ten-second render timing per type and for eight voices.
 
 Uses only generated voices copied to a temporary HTTP root; no application or HA.
 """
@@ -21,6 +23,7 @@ class QuietHandler(SimpleHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--wav', type=Path, help='write one six-second PCM WAV per type')
+    parser.add_argument('--cost', action='store_true', help='print ten-second render cost without suspend steps or cost assertions')
     args = parser.parse_args()
     from playwright.sync_api import sync_playwright
 
@@ -44,7 +47,13 @@ def main():
                     page = browser.new_page()
                     page.goto(f'http://127.0.0.1:{server.server_port}/index.html')
                     page.wait_for_function('!!globalThis.soundRender')
+                    if args.cost:
+                        print('COST 10s at t=1: wall_ms excludes setup and grain prescheduling; no suspend steps')
+                        for result in page.evaluate('soundRender.renderCost()'):
+                            print(json.dumps(result), flush=True)
+                        return
                     types = page.evaluate('soundRender.types')
+                    active_rms = {}
                     print('type t roof peak_dBFS RMS_dBFS render_ms (RMS after 0.5s)')
                     for kind in types:
                         for roof in ([0, 1] if kind == 'rain' else [0]):
@@ -56,8 +65,12 @@ def main():
                                     failures.append(f'{kind} roof={roof}: zero is audible')
                                 if intensity == 1 and result['rms_dbfs'] <= -40:
                                     failures.append(f'{kind} roof={roof}: active voice is too quiet')
+                                if intensity == 1 and roof == 0:
+                                    active_rms[kind] = result['rms_dbfs']
                                 if result['peak_dbfs'] > -1:
                                     failures.append(f'{kind} roof={roof}: peak exceeds -1 dBFS')
+                    if abs(active_rms['fountain'] - active_rms['bubbler']) > 6:
+                        failures.append('bubbler and fountain RMS differ by more than 6 dB')
                     if args.wav:
                         args.wav.mkdir(parents=True, exist_ok=True)
                         for kind in types:

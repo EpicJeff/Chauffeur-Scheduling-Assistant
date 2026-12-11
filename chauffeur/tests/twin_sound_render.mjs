@@ -4,8 +4,23 @@ import {SOUND_TYPES} from './types.js';
 
 const db = value => 20 * Math.log10(Math.max(value, 1e-12));
 
-export async function renderVoice({type, t, roof = 0, duration = 2, wav = false}) {
-  const rate = 48000, channels = SOUND_TYPES[type].positional ? 1 : 2;
+export function renderVoice({type, ...options}) {
+  return renderVoices({types: [type], ...options});
+}
+
+const COST_MIX = ['pump', 'pool_surface', 'waterfall', 'fire', 'rain', 'wind', 'fountain', 'spa_jet'];
+export async function renderCost() {
+  const results = [];
+  for (const type of Object.keys(SOUND_TYPES)) {
+    results.push(await renderVoices({types: [type], t: 1, duration: 10, cost: true}));
+  }
+  results.push(await renderVoices({types: COST_MIX, t: 1, duration: 10, cost: true}));
+  return results;
+}
+
+async function renderVoices({types, t, roof = 0, duration = 2, wav = false, cost = false}) {
+  const type = types.length === 1 ? types[0] : 'mix_8';
+  const rate = 48000, channels = types.some(kind => !SOUND_TYPES[kind].positional) ? 2 : 1;
   const ctx = new OfflineAudioContext(channels, Math.round(rate * duration), rate);
   const intervals = new Map(); let serial = 0;
   const savedSet = globalThis.setInterval, savedClear = globalThis.clearInterval;
@@ -16,22 +31,31 @@ export async function renderVoice({type, t, roof = 0, duration = 2, wav = false}
     const id = ++serial; intervals.set(id, callback); return id;
   };
   globalThis.clearInterval = id => intervals.delete(id);
-  let voice;
-  const began = performance.now();
+  const voices = [], setupBegan = performance.now();
   try {
-    voice = createVoice(ctx, type, {seed: 173});
-    voice.output.connect(ctx.destination);
-    voice.set({t, size_ft: 4, roof, gust: .5}, 0);
-    const tick = () => { for (const callback of intervals.values()) callback(); };
-    tick();
-    const gates = [];
-    // Register before startRendering: no suspension can be skipped by a fast render.
-    for (let i = 1; i * .05 < duration; i++) {
-      gates.push(ctx.suspend(i * .05).then(() => { tick(); return ctx.resume(); }));
+    for (let i = 0; i < types.length; i++) {
+      const voice = createVoice(ctx, types[i], {seed: 173 + i}); voices.push(voice);
+      voice.output.connect(ctx.destination);
+      voice.set({t, size_ft: 4, roof, gust: .5}, 0);
     }
+    const tick = time => { for (const callback of intervals.values()) callback(time); };
+    const gates = [];
+    if (cost) {
+      // Schedule the entire span through the real scheduler's explicit clock
+      // argument. Rendering then runs uninterrupted, with no main-thread gates.
+      for (let i = 0; i * .05 < duration; i++) tick(i * .05);
+    } else {
+      tick();
+      // Register before startRendering: no suspension can be skipped by a fast render.
+      for (let i = 1; i * .05 < duration; i++) {
+        gates.push(ctx.suspend(i * .05).then(() => { tick(); return ctx.resume(); }));
+      }
+    }
+    const setup_ms = performance.now() - setupBegan, began = performance.now();
     const buffer = await ctx.startRendering();
     await Promise.all(gates);
     const wall_ms = performance.now() - began;
+    if (cost) return {type, types, t, duration, wall_ms, setup_ms};
     let peak = 0, sum = 0, count = 0;
     for (let ch = 0; ch < channels; ch++) {
       const row = buffer.getChannelData(ch);
@@ -45,7 +69,7 @@ export async function renderVoice({type, t, roof = 0, duration = 2, wav = false}
     if (wav) result.wav_base64 = encodeWav(buffer);
     return result;
   } finally {
-    voice?.stop();
+    for (const voice of voices) voice.stop();
     globalThis.setInterval = savedSet; globalThis.clearInterval = savedClear;
   }
 }
@@ -69,4 +93,4 @@ function encodeWav(buffer) {
   return btoa(binary);
 }
 
-globalThis.soundRender = {renderVoice, types: Object.keys(SOUND_TYPES)};
+globalThis.soundRender = {renderVoice, renderCost, types: Object.keys(SOUND_TYPES)};

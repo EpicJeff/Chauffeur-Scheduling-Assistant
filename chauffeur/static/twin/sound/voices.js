@@ -1,5 +1,5 @@
 // Generated voices. The engine owns type levels, positioning and routing.
-import { SOUND_TYPES } from './types.js';
+import { SOUND_TYPES, VOICE_PARAMS } from './types.js';
 
 const buffers = new WeakMap();
 const clamp = (x, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x));
@@ -33,15 +33,23 @@ function kit(ctx) {
 
 // Bounded normalization provides headroom before (and independently of) the
 // engine's type level. One transfer curve is shared by all voices.
-const ceiling = Float32Array.from({length: 4097}, (_, i) =>
-  .88 * Math.tanh(1.4 * (i / 2048 - 1)) / Math.tanh(1.4));
+const ceiling = Float32Array.from({length: 4097}, (_, i) => {
+  const x = i / 2048 - 1, a = Math.abs(x);
+  return Math.sign(x) * (a <= .8 ? a : .8 + .08 * Math.tanh((a - .8) / .08));
+});
+const T = ['t'], SIZE = ['size_ft'], T_SIZE = ['t', 'size_ft'], ROOF = ['roof'], GUST = ['gust'];
+const EMPTY_PARAMS = Object.freeze({});
+const touches = (keys, patch) => {
+  for (const key of keys) if (key in patch) return true;
+  return false;
+};
 const WATER = {
   waterfall: {body: .65, splash: .28, rate: 65, hz: 650},
   sheer: {body: .6, splash: .16, rate: 18, hz: 750},
   fountain: {body: .38, splash: .26, rate: 42, hz: 650},
   deck_jet: {body: .25, splash: .36, rate: 32, hz: 750},
   spa_jet: {body: .55, splash: .22, rate: 22, hz: 360},
-  bubbler: {body: .12, splash: .025, rate: 40, hz: 420},
+  bubbler: {body: .38, splash: .16, rate: 40, hz: 420},
 };
 
 export function createVoice(ctx, type, {seed = 0} = {}) {
@@ -53,12 +61,13 @@ export function createVoice(ctx, type, {seed = 0} = {}) {
     const n = own(ctx.createBiquadFilter()); n.type = kind; n.frequency.value = hz; n.Q.value = q; return n;
   };
   const master = gain(0), output = own(ctx.createWaveShaper());
-  output.curve = ceiling; master.connect(output);
+  output.curve = ceiling; output.oversample = '2x'; master.connect(output);
   master.channelCount = output.channelCount = SOUND_TYPES[type].positional ? 1 : 2;
   master.channelCountMode = output.channelCountMode = 'explicit';
   let stopped = false, timer = null, next = ctx.currentTime;
   const state = {t: 0, size_ft: 4, roof: 0, gust: .5};
   const clockState = {...state}, changes = [];
+  const baseState = {...state}, timeline = [], controls = [];
   const release = node => { node.disconnect(); nodes.delete(node); sources.delete(node); };
   const clean = () => { if (stopped && !sources.size) { for (const n of nodes) n.disconnect(); nodes.clear(); } };
   const start = (node, offset) => {
@@ -83,35 +92,55 @@ export function createVoice(ctx, type, {seed = 0} = {}) {
     noise(stereo).connect(band).connect(amp).connect(master); return {band, amp};
   };
   const target = (param, value, when) => param.setTargetAtTime(value, when, .12);
+  const bind = (param, keys, value) => {
+    param.value = value(state); controls.push({param, keys, value});
+  };
+  const sized = !!WATER[type] || type === 'fire' || type === 'gas_fire';
+  bind(master.gain, sized ? T_SIZE : T, s => s.t * (sized ? .7 + .3 * clamp(s.size_ft / 12) : 1));
+  function update(patch, when) {
+    // Keep only the pending control timeline. Replaying dependent future targets
+    // lets an earlier size change coexist with a later t change, without using
+    // that future t as the level (or splash frequency) at the earlier time.
+    while (timeline.length && timeline[0].when < ctx.currentTime) Object.assign(baseState, timeline.shift().params);
+    timeline.push({when, params: patch}); timeline.sort((a, b) => a.when - b.when);
+    for (const control of controls) {
+      if (!touches(control.keys, patch)) continue;
+      const s = {...baseState};
+      control.param.cancelScheduledValues?.(when);
+      for (const event of timeline) if (event.when <= when) Object.assign(s, event.params);
+      target(control.param, control.value(s), when);
+      for (const event of timeline) if (event.when > when) {
+        Object.assign(s, event.params);
+        if (touches(control.keys, event.params)) target(control.param, control.value(s), event.when);
+      }
+    }
+  }
   const wobble = (amps, hz, depth) => {
     const lfo = oscillator(hz, true), amount = gain(depth);
     lfo.connect(amount); for (const amp of amps) amount.connect(amp.gain);
     return {lfo, amount};
   };
-  let update = () => {}, grainRate = () => 0, grainBand = null;
+  let grainRate = () => 0, grainBand = null, grainSides = null;
   let grainGain = .3;
   if (WATER[type]) {
     const cfg = WATER[type];
     const body = layer('lowpass', cfg.hz, cfg.body);
-    const splash = layer(type === 'sheer' ? 'bandpass' : 'highpass', 3200, cfg.splash);
+    const splash = layer(type === 'sheer' ? 'bandpass' : 'highpass', 3200, cfg.splash, false, type === 'sheer' ? 1.75 : .5);
     grainBand = filter('bandpass', 3000, .6); grainBand.connect(master);
-    if (type === 'bubbler') grainGain = .6;
+    if (type === 'bubbler') grainGain = .8;
     const bubble = type === 'spa_jet' ? wobble([body.amp], 6, .22) : null;
     grainRate = s => cfg.rate * s.t;
-    update = (s, when) => {
-      const height = clamp(s.size_ft / 12);
-      target(body.band.frequency, cfg.hz * (1.15 - .5 * height), when);
-      target(splash.band.frequency, (type === 'sheer' ? 4000 : 5000) - 2500 * height - 700 * s.t, when);
-      target(splash.amp.gain, cfg.splash * (.7 + .6 * height), when);
-      if (bubble) target(bubble.lfo.frequency, 4 + 5 * s.t, when);
-    };
+    bind(body.band.frequency, SIZE, s => cfg.hz * (1.15 - .5 * clamp(s.size_ft / 12)));
+    bind(splash.band.frequency, T_SIZE, s => (type === 'sheer' ? 4000 : 5000) - 2500 * clamp(s.size_ft / 12) - 700 * s.t);
+    bind(splash.amp.gain, SIZE, s => cfg.splash * (.7 + .6 * clamp(s.size_ft / 12)));
+    if (bubble) bind(bubble.lfo.frequency, T, s => 4 + 5 * s.t);
   } else if (type === 'pump') {
     const harmonics = [1, 2, 3, 5].map((multiple, i) => {
-      const osc = oscillator(50 * multiple), amp = gain([.28, .09, .045, .02][i]);
+      const osc = oscillator(50 * multiple), amp = gain([.28, .09, .13, .09][i]);
       osc.connect(amp).connect(master); return {osc, multiple};
     });
-    noise().connect(filter('lowpass', 160)).connect(master);
-    update = (s, when) => { for (const {osc, multiple} of harmonics) target(osc.frequency, (50 + 70 * s.t) * multiple, when); };
+    noise().connect(filter('bandpass', 1100, 1.5)).connect(master);
+    for (const {osc, multiple} of harmonics) bind(osc.frequency, T, s => (50 + 70 * s.t) * multiple);
   } else if (type === 'pool_surface') {
     const bed = layer('lowpass', 400, .85); wobble([bed.amp], .2 + rng() * .4, .3);
     grainBand = filter('lowpass', 1400); grainBand.connect(master);
@@ -120,32 +149,33 @@ export function createVoice(ctx, type, {seed = 0} = {}) {
     const bed = layer('lowpass', 350, .9); wobble([bed.amp], .35, .25);
     grainBand = filter('bandpass', 2300, .8); grainBand.connect(master);
     grainRate = s => s.t > 0 ? 2 + 13 * s.t : 0; grainGain = .65;
-    update = (s, when) => target(bed.band.frequency, 500 - 300 * clamp(s.size_ft / 12), when);
+    bind(bed.band.frequency, SIZE, s => 500 - 300 * clamp(s.size_ft / 12));
   } else if (type === 'gas_fire') {
     layer('bandpass', 3000, .45); const rumble = layer('lowpass', 220, .65);
-    update = (s, when) => target(rumble.band.frequency, 300 - 140 * clamp(s.size_ft / 12), when);
+    bind(rumble.band.frequency, SIZE, s => 300 - 140 * clamp(s.size_ft / 12));
   } else if (type === 'steam' || type === 'mist') {
     const bed = layer('highpass', type === 'mist' ? 5000 : 2500, type === 'mist' ? .18 : .3);
     wobble([bed.amp], .15 + rng() * .15, type === 'mist' ? .04 : .06);
   } else if (type === 'rain') {
     const patter = layer('highpass', 2600, .32, true), roof = layer('lowpass', 6500, 0, true);
-    grainBand = filter('lowpass', 7000); grainBand.connect(master);
+    grainSides = [filter('lowpass', 7000), filter('lowpass', 7000)];
+    const merger = own(ctx.createChannelMerger(2)); merger.connect(master);
+    grainSides[0].connect(merger, 0, 0); grainSides[1].connect(merger, 0, 1);
+    grainBand = grainSides[0];
     grainRate = s => 120 * s.t; grainGain = .35;
-    update = (s, when) => {
-      target(patter.amp.gain, .32 * (1 - s.roof), when);
-      target(roof.amp.gain, .8 * s.roof, when);
-      target(roof.band.frequency, 6500 - 5000 * s.roof, when);
-      target(grainBand.frequency, 7000 - 5500 * s.roof, when);
-    };
+    bind(patter.amp.gain, ROOF, s => .32 * (1 - s.roof));
+    bind(roof.amp.gain, ROOF, s => .8 * s.roof);
+    bind(roof.band.frequency, ROOF, s => 6500 - 5000 * s.roof);
+    for (const band of grainSides) bind(band.frequency, ROOF, s => 7000 - 5500 * s.roof);
   } else if (type === 'wind') {
     const low = layer('bandpass', 400, .7, true), high = layer('bandpass', 2000, .24, true);
-    const motion = wobble([low.amp, high.amp], .15, .1), sweep = gain(100);
+    const motion = wobble([low.amp, high.amp], .15, .05), second = oscillator(.15 * 1.618, true), sweep = gain(50);
+    second.connect(motion.amount); second.connect(sweep);
     motion.lfo.connect(sweep); sweep.connect(low.band.frequency); sweep.connect(high.band.frequency);
-    update = (s, when) => {
-      target(motion.amount.gain, .025 + .18 * s.gust, when);
-      target(motion.lfo.frequency, .06 + .24 * s.gust, when);
-      target(sweep.gain, 40 + 150 * s.gust, when);
-    };
+    bind(motion.amount.gain, GUST, s => .0125 + .09 * s.gust);
+    bind(motion.lfo.frequency, GUST, s => .06 + .24 * s.gust);
+    bind(second.frequency, GUST, s => (.06 + .24 * s.gust) * 1.618);
+    bind(sweep.gain, GUST, s => 20 + 75 * s.gust);
   }
 
   function grain(when, s) {
@@ -156,13 +186,13 @@ export function createVoice(ctx, type, {seed = 0} = {}) {
     const duration = (crackle ? .012 : thump ? .08 : .004) / speed;
     source.buffer = samples.mono; source.playbackRate.value = speed;
     amp.gain.value = grainGain * (.5 + rng() * .5);
-    source.connect(amp).connect(grainBand); sources.add(source);
+    source.connect(amp).connect(grainSides ? grainSides[rng() < .5 ? 0 : 1] : grainBand); sources.add(source);
     source.onended = () => { release(source); release(amp); clean(); };
     source.start(when, offset, duration * speed); source.stop(when + duration);
   }
-  function schedule() {
+  function schedule(now = ctx.currentTime) {
     if (stopped) return;
-    const now = ctx.currentTime, end = now + .1;
+    const end = now + .1;
     next = Math.max(next, now);
     while (next < end) {
       while (changes.length && changes[0].when <= next) Object.assign(clockState, changes.shift().params);
@@ -176,24 +206,22 @@ export function createVoice(ctx, type, {seed = 0} = {}) {
   if (grainBand) { timer = globalThis.setInterval(schedule, 50); timer?.unref?.(); }
   return {
     output,
-    set(params = {}, when = ctx.currentTime) {
+    set(params = EMPTY_PARAMS, when = ctx.currentTime) {
       if (stopped) return;
-      const patch = {};
-      for (const key of ['t', 'size_ft', 'roof', 'gust']) if (Number.isFinite(params[key])) {
-        patch[key] = key === 'size_ft' ? clamp(params[key], 0, 100) : clamp(params[key]);
+      let patch;
+      for (let i = 0; i < VOICE_PARAMS.length; i++) {
+        const key = VOICE_PARAMS[i], input = params[key];
+        if (!Number.isFinite(input)) continue;
+        const value = key === 'size_ft' ? clamp(input, 0, 100) : clamp(input);
+        if (value !== state[key]) (patch ??= {})[key] = value;
       }
-      if (!Object.keys(patch).length) return;
+      if (!patch) return;
       Object.assign(state, patch);
+      when = Math.max(ctx.currentTime, when);
       if (grainBand) {
-        changes.push({when: Math.max(ctx.currentTime, when), params: patch}); changes.sort((a, b) => a.when - b.when);
+        changes.push({when, params: patch}); changes.sort((a, b) => a.when - b.when);
       }
-      const sized = WATER[type] || type === 'fire' || type === 'gas_fire';
-      if ('t' in patch || (sized && 'size_ft' in patch)) {
-        target(master.gain, state.t * (sized ? .7 + .3 * clamp(state.size_ft / 12) : 1), when);
-      }
-      const controls = WATER[type] ? ['t', 'size_ft'] : type === 'pump' ? ['t'] :
-        type === 'fire' || type === 'gas_fire' ? ['size_ft'] : type === 'rain' ? ['roof'] : ['gust'];
-      if (controls.some(key => key in patch)) update(state, when);
+      update(patch, when);
     },
     stop(when = ctx.currentTime) {
       if (stopped) return;

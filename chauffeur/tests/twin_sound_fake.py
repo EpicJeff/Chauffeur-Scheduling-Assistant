@@ -12,6 +12,7 @@ class AudioContext {
  createBiquadFilter(){return this.node('biquad',{frequency:param(350),Q:param(1),gain:param(0)});}
  createBufferSource(){return this.node('buffer',{playbackRate:param(1),start(){},stop(){this.stopped=true;}});}
  createWaveShaper(){return this.node('shaper',{curve:null});}
+ createChannelMerger(channels){return this.node('merger',{channels});}
  createOscillator(){return this.node('oscillator',{frequency:param(440),setPeriodicWave(wave){this.wave=wave;},start(){},stop(){this.stopped=true;}});}
  createPeriodicWave(real,imag){return {real,imag};}
  createDynamicsCompressor(){return this.node('compressor');}

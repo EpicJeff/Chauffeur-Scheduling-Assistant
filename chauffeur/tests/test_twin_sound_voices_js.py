@@ -8,8 +8,8 @@ const timers=new Map();let serial=0;
 globalThis.setInterval=(fn,ms)=>{assert.equal(ms,50);const id=++serial;timers.set(id,fn);return id;};
 globalThis.clearInterval=id=>timers.delete(id);
 const param=v=>({value:v,calls:[],setTargetAtTime(v,t,c){this.value=v;this.calls.push([v,t,c]);},cancelScheduledValues(t){this.cancelledAt=t;}});
-class Node {constructor(ctx,kind){this.ctx=ctx;this.kind=kind;this.out=[];this.disconnected=false;ctx.nodes.push(this);}
- connect(n){assert.notEqual(n,this.ctx.destination);this.out.push(n);return n;}
+class Node {constructor(ctx,kind){this.ctx=ctx;this.kind=kind;this.out=[];this.edges=[];this.disconnected=false;ctx.nodes.push(this);}
+ connect(n,output=0,input=0){assert.ok(n!==this.ctx.destination||(this.ctx.allowOutput&&this.kind==='shaper'));this.out.push(n);this.edges.push({node:n,output,input});return n;}
  disconnect(){this.disconnected=true;this.out=[];}
  start(...args){this.started=args;}stop(t){this.ends=t;}
  setPeriodicWave(wave){this.wave=wave;}}
@@ -19,6 +19,7 @@ function context(){const c={currentTime:0,sampleRate:48000,nodes:[],buffers:[],d
  createGain:()=>make('gain',{gain:param(1)}),
  createBiquadFilter:()=>make('filter',{frequency:param(350),Q:param(1)}),
  createWaveShaper:()=>make('shaper',{}),
+ createChannelMerger:channels=>make('merger',{channels}),
  createOscillator:()=>make('osc',{frequency:param(440)}),
  createBufferSource:()=>make('buffer',{playbackRate:param(1)}),
  createPeriodicWave:(real,imag)=>({real,imag}),
@@ -101,6 +102,111 @@ await test('water height controls body darkness and splash; ignored sizes preser
  v.set({size_ft:12});assert.ok(body.frequency.value<hz);assert.ok(c.nodes[0].gain.value>level);v.stop();advance(c,10);
  for(const type of ['pump','pool_surface','steam','mist','rain','wind']){const c=context(),v=createVoice(c,type);
   v.set({t:.5});const level=c.nodes[0].gain.value;v.set({size_ft:99});assert.equal(c.nodes[0].gain.value,level,type);v.stop();advance(c,10);}
+});
+await test('100 identical or clamped-equivalent sets add no automation or nodes on every type',()=>{
+ for(const type of Object.keys(SOUND_TYPES)){const c=context(),v=createVoice(c,type);
+  v.set({t:1,size_ft:8,roof:1,gust:1});
+  const params=c.nodes.flatMap(n=>Object.values(n).filter(p=>p?.calls));
+  const calls=params.map(p=>p.calls.length),count=c.nodes.length;
+  for(let i=0;i<100;i++)v.set({t:2,size_ft:8,roof:2,gust:2},i);
+  assert.deepEqual(params.map(p=>p.calls.length),calls,type);assert.equal(c.nodes.length,count,type);
+  v.stop();advance(c,10);}
+});
+await test('updates only target parameters whose controls changed',()=>{
+ const c=context(),v=createVoice(c,'spa_jet');v.set({t:.5,size_ft:3});
+ const body=c.nodes.find(n=>n.kind==='filter'&&n.type==='lowpass');
+ const lfo=c.nodes.find(n=>n.kind==='osc'),splash=c.nodes.find(n=>n.kind==='filter'&&n.type==='highpass');
+ const bodyCalls=body.frequency.calls.length,lfoCalls=lfo.frequency.calls.length;
+ v.set({t:1});assert.equal(body.frequency.calls.length,bodyCalls);
+ const splashCalls=splash.frequency.calls.length;v.set({size_ft:8});
+ assert.equal(lfo.frequency.calls.length,lfoCalls+1);assert.equal(splash.frequency.calls.length,splashCalls+1);
+ v.stop();advance(c,10);
+});
+await test('an earlier size update preserves future level and splash automation',()=>{
+ for(const type of ['fire','waterfall']){const c=context(),v=createVoice(c,type);
+  v.set({t:1},2);v.set({size_ft:8},0);const master=c.nodes[0];
+  assert.ok(master.gain.calls.every(([value,when])=>when>=2||value===0),type+' opened before t changed');
+  assert.ok(master.gain.calls.some(([value,when])=>when===2&&value>0),type+' lost future activation');
+  if(type==='waterfall'){
+   const splash=c.nodes.find(n=>n.kind==='filter'&&n.type==='highpass');
+   assert.ok(splash.frequency.calls.some(([value,when])=>when===0&&Math.abs(value-(5000-2500*8/12))<1e-6));
+   assert.ok(splash.frequency.calls.some(([value,when])=>when===2&&Math.abs(value-(5000-2500*8/12-700))<1e-6));
+  }
+  v.stop();advance(c,10);}
+});
+await test('rain routes fifty grains to both seeded stereo sides with source plus gain only',()=>{
+ const route=seed=>{const c=context(),v=createVoice(c,'rain',{seed}),persistent=c.nodes.length;
+  assert.ok(persistent<=11);v.set({t:1,roof:1});
+  while(grains(c).length<50)advance(c);
+  const sides=grains(c).slice(0,50).map(g=>{
+   const amp=g.edges[0].node,band=amp.edges[0].node,edge=band.edges[0];
+   assert.equal(amp.kind,'gain');assert.equal(band.kind,'filter');assert.equal(edge.node.kind,'merger');
+   assert.equal(edge.node.channels,2);return edge.input;
+  });
+  assert.deepEqual([...new Set(sides)].sort(),[0,1]);
+  assert.equal(c.nodes.length,persistent+2*grains(c).length);
+  v.stop();advance(c,10);return sides;};
+ assert.deepEqual(route(12),route(12));assert.notDeepEqual(route(12),route(13));
+});
+await test('ceiling has unity slope through 0.8 and a smooth bounded knee with 2x oversampling',()=>{
+ const c=context(),v=createVoice(c,'pump'),curve=v.output.curve;
+ assert.equal(v.output.oversample,'2x');
+ const dx=2/(curve.length-1),middle=(curve.length-1)/2;
+ const slope=(curve[middle+1]-curve[middle-1])/(2*dx);assert.ok(Math.abs(slope-1)<.02);
+ for(let i=0;i<curve.length;i++){
+  const x=i*dx-1;assert.ok(Math.abs(curve[i])<=.88);
+  if(Math.abs(x)<=.8)assert.ok(Math.abs(curve[i]-x)<1e-6);
+  if(i)assert.ok(curve[i]>=curve[i-1]&&curve[i]-curve[i-1]<=dx*1.02);
+ }
+ v.stop();advance(c,10);
+});
+await test('sheer is narrow; wind sums two independently phased non-integer-rate gust LFOs',()=>{
+ const c=context(),v=createVoice(c,'sheer');
+ const splash=c.nodes.find(n=>n.kind==='filter'&&n.type==='bandpass');assert.ok(splash.Q.value>=1.5&&splash.Q.value<=2);
+ v.stop();advance(c,10);
+ const w=context(),wind=createVoice(w,'wind',{seed:8});assert.ok(w.nodes.length<=12);
+ const lfos=w.nodes.filter(n=>n.kind==='osc');assert.equal(lfos.length,2);
+ assert.notDeepEqual(lfos[0].wave,lfos[1].wave);
+ wind.set({gust:0});const rate=lfos[0].frequency.value,depth=lfos[0].out[0].gain.value;
+ wind.set({gust:1});assert.ok(lfos[0].frequency.value>rate);assert.ok(lfos[0].out[0].gain.value>depth);
+ assert.ok(Math.abs(lfos[1].frequency.value/lfos[0].frequency.value-1.618)<1e-6);
+ assert.equal(lfos[0].out[0],lfos[1].out[0],'sum LFOs through shared depth gain');
+ wind.stop();advance(w,10);
+});
+await test('pump keeps motor range and carries stronger 3x/5x plus bandpassed mid noise',()=>{
+ const c=context(),v=createVoice(c,'pump'),oscs=c.nodes.filter(n=>n.kind==='osc');
+ v.set({t:1});assert.equal(oscs[0].frequency.value,120);v.set({t:0});assert.equal(oscs[0].frequency.value,50);
+ assert.equal(oscs.length,4);assert.ok(oscs[2].out[0].gain.value>=.09);assert.ok(oscs[3].out[0].gain.value>=.06);
+ const band=c.nodes.find(n=>n.kind==='filter'&&n.type==='bandpass');assert.ok(band.frequency.value>=800&&band.frequency.value<=1500);
+ assert.ok(c.nodes.find(n=>n.loop).out.includes(band));assert.ok(c.nodes.length<=12);
+ v.stop();advance(c,10);
+});
+await test('cost harness renders 10s per type plus the eight-voice mix without suspending',async()=>{
+ const rendered=[];
+ globalThis.OfflineAudioContext=class {
+  constructor(channels,length,rate){const c=context();c.allowOutput=true;
+   c.suspend=()=>{throw Error('cost mode must not suspend');};c.resume=c.suspend;
+   c.startRendering=async()=>{rendered.push(c);return null;};
+   assert.equal(length,10*rate);return c;
+  }
+ };
+ registerHooks({resolve(spec,ctx,next){
+  if(ctx.parentURL===file('tests/twin_sound_render.mjs')&&['./voices.js','./types.js'].includes(spec))
+   return {url:file('static/twin/sound/'+spec.slice(2)),shortCircuit:true};
+  return next(spec,ctx);
+ }});
+ const {renderCost}=await import(file('tests/twin_sound_render.mjs'));
+ const results=await renderCost();assert.equal(results.length,15);assert.equal(rendered.length,15);
+ for(let i=0;i<results.length;i++){
+  const result=results[i],c=rendered[i];assert.equal(result.duration,10);assert.equal(result.t,1);
+  assert.ok(Number.isFinite(result.wall_ms)&&result.wall_ms>=0);assert.ok(Number.isFinite(result.setup_ms));
+  assert.equal(c.currentTime,0,'prescheduling must not mutate the real context clock');
+  if(grainTypes.includes(result.type)||result.type==='mix_8')
+   assert.ok(grains(c).some(g=>g.started[0]>9.5),result.type+' grains must span the render');
+ }
+ assert.deepEqual(results.at(-1).types,['pump','pool_surface','waterfall','fire','rain','wind','fountain','spa_jet']);
+ assert.equal(rendered.at(-1).nodes.filter(n=>n.kind==='shaper').length,8);
+ assert.equal(timers.size,0,'harness must restore and clear timers');
 });
 finish();
 """
