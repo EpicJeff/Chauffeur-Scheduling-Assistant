@@ -334,6 +334,9 @@ GIZMO_AREA_CAMERA = dict(position=[7.4, 4.2, -1.3], target=[5.4864, 2.9870, -3.6
 GIZMO_ITEM_CAMERA = dict(position=[6.0, 2.1, -3.1], target=[3.9624, 0.45, -5.5474])
 GIZMO_YARD_BENCH_CAMERA = dict(position=[5.1, 1.85, 7.25], target=[6.7056, 0.45, 4.2672])
 GIZMO_PLANT_CAMERA = dict(position=[15.0, 2.4, 5.2], target=[9.4488, 1.35, 3.6576])
+# Where the twin-speaker stills stand, in plan feet [x, y, eye height]: the front yard, facing
+# the demo speaker on the front wall under the porch (plan x 16, 5 ft up) with the house around it.
+SPEAKER_STANDPOINT = [22.0, -22.0, 8.0]
 
 # Evaluated both in Chromium and in the no-browser DOM regression. A ready
 # scene alone says nothing about an authentication overlay covering its canvas.
@@ -2468,12 +2471,22 @@ def _capture_pages(served, data, token, out, shots):
             goto_surface(desktop, 'twin-speaker', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
             with _shot_stage('twin-speaker', 'speaker playing and idle'):
                 desktop.wait_for_function("() => !!window.__twin?.live?.markers().some(r => r.entity_id === 'media_player.demo_lounge')", timeout=READY_TIMEOUT)
-                desktop.evaluate("""() => {
-                  const v = window.__twin;
+                # Devices show only once their room is focused, and the porch step enters first
+                # person facing the yard with the speaker's wall behind the camera. Step in facing
+                # the speaker, then stand back in the front yard on that line (first person keeps
+                # the position and re-aims each frame from the step's facing).
+                stepped = desktop.evaluate("""(stand) => {
+                  const v = window.__twin, ft = 0.3048;
                   v.live.setMode('all');
                   const marker = v.live.markers().find(r => r.entity_id === 'media_player.demo_lounge');
-                  v.levels?.go({building: marker.building, room: marker.room});
-                }""")
+                  const face = [marker.at[0] - stand[0], marker.at[1] - stand[1]];
+                  if (!v.levels?.go({building: marker.building, room: marker.room}, {immediate: true, face})) return false;
+                  v.camera.position.set(stand[0] * ft, stand[2] * ft, -stand[1] * ft);
+                  v.render();
+                  return true;
+                }""", SPEAKER_STANDPOINT)
+                if not stepped:
+                    raise RuntimeError("twin-speaker: the speaker's room could not be focused")
                 for state in ('playing', 'idle'):
                     name = 'twin-speaker-' + state
                     set_demo_speaker(data['_fake'], state)

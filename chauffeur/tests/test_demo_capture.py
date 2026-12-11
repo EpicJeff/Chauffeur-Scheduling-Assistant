@@ -4268,7 +4268,18 @@ assert.equal(ready('twin-speaker-playing'),false);
         self.assertEqual(captured, [('twin-speaker-playing', 'playing'), ('twin-speaker-idle', 'idle')])
         refreshes = [c for c in desktop.evaluate.call_args_list if 'live.refresh(true)' in str(c.args[0])]
         self.assertEqual(len(refreshes), 2)
-        self.assertTrue(any('levels?.go' in str(c.args[0]) for c in desktop.evaluate.call_args_list))
+        # The porch step faces the speaker and then stands back in the front yard: the
+        # default step faces away from the house wall, so the label would stay hidden.
+        steps = [c for c in desktop.evaluate.call_args_list if 'levels?.go' in str(c.args[0])]
+        self.assertEqual(len(steps), 1)
+        self.assertIn('face', steps[0].args[0])
+        self.assertIn('immediate: true', steps[0].args[0])
+        self.assertEqual(steps[0].args[1], demo.SPEAKER_STANDPOINT)
+        desktop.evaluate.return_value = False
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(demo, '_wait_surface'), patch.object(seed, '_require_demo_storage'), \
+             patch.object(demo, '_save_still'), self.assertRaisesRegex(RuntimeError, 'could not be focused'):
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path(directory), ['twin-speaker'])
         waits = [c for c in desktop.wait_for_function.call_args_list if c.kwargs.get('arg') in ('twin-speaker-playing', 'twin-speaker-idle')]
         self.assertEqual([c.kwargs['arg'] for c in waits], ['twin-speaker-playing', 'twin-speaker-idle'])
         self.assertTrue(all(demo.SURFACE_STATE in c.args[0] for c in waits))
