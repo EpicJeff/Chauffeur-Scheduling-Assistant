@@ -468,10 +468,10 @@ export function mountModels(root, {
       anchorGizmo?.sync();
       return;
     }
-    const anchors = anchorRecord()?.anchors || [];
+    const record = anchorRecord(), anchors = record?.anchors || [];
     if (selectedAnchorId && !anchors.some(a => a.id === selectedAnchorId)) selectedAnchorId = null;
     const markers = anchors.length ? [...anchors] : [...(anchorsSection?.getSuggested() || [])];
-    if (fitsFirebox(current) && !anchors.some(a => a.kind === 'mount')) {
+    if (anchors.length && fitsFirebox(record) && !anchors.some(a => a.kind === 'mount')) {
       markers.push({ ...copyBackMount(frame), id: 'default-mount', previewOnly: true });
     }
     preview.setAnchors?.(markers, { frame, dimmed: !anchors.length, selectedId: selectedAnchorId });

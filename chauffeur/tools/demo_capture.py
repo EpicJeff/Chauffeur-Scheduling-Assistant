@@ -87,6 +87,8 @@ FIRE_SHOTS = ('twin-fire-default', 'twin-fire-pit-close', 'twin-fire-gas-close',
 OPT_IN_SHOTS += FIRE_SHOTS
 OPT_IN_SHOTS += ('library-plants', 'twin-plant-species')
 OPT_IN_SHOTS += ('twin-sound',)
+FIREPLACE_MODEL_SHOTS = ('twin-fireplace-model-turn0', 'twin-fireplace-model-turn90', 'twin-fireplace-model-mount')
+OPT_IN_SHOTS += FIREPLACE_MODEL_SHOTS
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -215,6 +217,9 @@ PLANT_SPECIES_STILLS = tuple(f'twin-plant-species-{tier}-{frame}' for tier in ('
 PLANT_SPECIES_CLOSE_CAMERA = dict(position=[6.7, 2.6, 27], target=[6.7, 3.6, 11])
 SURFACE_LABELS.update({name: 'Sound control on, yard water and fire pit playing'
                        for name in ('twin-sound', 'twin-sound-wall')})
+SURFACE_LABELS.update(dict(zip(FIREPLACE_MODEL_SHOTS, (
+    'Side-authored firebox at library turn 0', 'Side-authored firebox turned to face the porch',
+    'Side-authored firebox with an explicit back mount'))))
 
 OVERVIEW_CAMERA = dict(position=[-9, 12.5, 20], target=[8.3, 0.2, -2.1])
 ROBOT_MOWER_CAMERA = dict(position=[8.2, 3.2, 10.2], target=[4.7, .1, 5.8])
@@ -429,6 +434,20 @@ SURFACE_STATE = r"""({shot, final = false}) => {
         && ['pit','table','line','trough'].every(id => view.live?.peek?.()['switch.demo_fire_'+id]?.state === 'on')
         && view.plan.site?.fire_pit?.length === 3
         && view.plan.effect_fixtures?.some(f => f.entity === 'switch.demo_fire_trough');
+    }
+  }
+  if (shot.startsWith('twin-fireplace-model-')) {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final && ready) {
+      const porch = view.plan.buildings.find(b => b.id === 'synth-house')?.porches?.find(p => p.id === 'front-porch');
+      const fireplace = porch?.fireplaces?.[0];
+      let pending = false, fire = false;
+      view.scene.traverse(o => {
+        if (o.userData?.pendingImport) pending = true;
+        let drawn = true; for (let p=o; p; p=p.parent) if (!p.visible) drawn = false;
+        if (drawn && o.userData?.effectFixture && o.geometry?.getAttribute('fireData')) fire = true;
+      });
+      ready = !!fireplace?.model && fireplace.fire?.on === true && !pending && fire && view.state?.time === 'night';
     }
   }
   if (shot === 'twin-overview' || shot === 'twin-gutters') {
@@ -1157,6 +1176,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated += ('twin-mowing-coverage',)
         isolated += ('twin-mower-equipment-editor',)
         isolated += FIRE_SHOTS
+        isolated += FIREPLACE_MODEL_SHOTS
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -1177,6 +1197,10 @@ FIRE_POSES = {
     'twin-fire-fireplace-close': ([7, -2, 6], [7, -8, 3]),
     'twin-fire-effect-close': ([28, -25, 6], [28, -17, 2.5]),
 }
+# Same porch-facing view for all three comparisons. At 38 degree FOV the
+# 3 ft opening fills about a third of the 1600 x 900 frame's width.
+# Opening centre: .5 ft porch floor + .125 ft hearth + half its 2.5 ft height.
+FIREPLACE_MODEL_POSE = ([7, -.5, 1.875], [7, -8, 1.875])
 
 FIRE_POSE = """async (pose) => {
   const v=window.__twin;
@@ -1339,6 +1363,17 @@ def _capture_fire(page, name, save, goto_surface, out, clip=False):
     if clip:
         with _shot_stage(name, 'four second fire clip'):
             (Path(out) / (name + '.webm')).write_bytes(base64.b64decode(page.evaluate(FIRE_CLIP), validate=True))
+
+
+def _capture_fireplace_model(page, name, save, goto_surface):
+    goto_surface(page, name, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+    page.wait_for_function('() => !!window.__twin?.live?.refresh', timeout=READY_TIMEOUT)
+    with _shot_stage(name, 'installed firebox and night fire', timeout=MODEL_READY_TIMEOUT):
+        page.evaluate(FIRE_POSE, FIREPLACE_MODEL_POSE)
+        page.wait_for_function('(shot) => (' + SURFACE_STATE + ')({shot, final:true}).ready',
+                               arg=name, timeout=MODEL_READY_TIMEOUT)
+    # Shared save waits for stable program/draw counts and compiles the settled fire.
+    save(page, name, True)
 
 
 # High summer sun over the demo house (lat 40, lon 0: about 73 degrees up at local noon).
@@ -2364,6 +2399,10 @@ def _capture_pages(served, data, token, out, shots):
             if name in shots:
                 setup_page(desktop)
                 _capture_fire(desktop, name, save, goto_surface, out, clip=data.get('clip', False))
+        for name in FIREPLACE_MODEL_SHOTS:
+            if name in shots:
+                setup_page(desktop)
+                _capture_fireplace_model(desktop, name, save, goto_surface)
         if 'my-day' in shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,
@@ -3763,6 +3802,10 @@ def _run_worker(out, shots, now, guard):
         if any(s in FIRE_SHOTS for s in shots):
             from tools.demo_seed import seed_fire_lookdev
             seed_fire_lookdev(fake)
+        for shot in FIREPLACE_MODEL_SHOTS:
+            if shot in shots:
+                from tools.demo_seed import seed_fireplace_model
+                seed_fireplace_model(shot.removeprefix('twin-fireplace-model-'))
         data['clip'] = _WORKER_CLIP or os.environ.get('CHAUFFEUR_DEMO_CLIP') == '1'
         if 'twin-first-person' in shots:
             from tools.demo_seed import seed_first_person

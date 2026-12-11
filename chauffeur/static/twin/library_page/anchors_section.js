@@ -561,7 +561,7 @@ export function mountAnchorsSection(host, {
 
     const hasMount = anchors.some(a => a.kind === 'mount');
     const atLimit = anchors.length >= MAX_ANCHORS;
-    defaultMountBox.hidden = !fitsFirebox(record) || hasMount;
+    defaultMountBox.hidden = !anchors.length || !fitsFirebox(record) || hasMount;
     useDefaultMountBtn.disabled = !modelReady || atLimit;
     useDefaultMountBtn.title = !modelReady ? 'Wait for the model to load'
       : atLimit ? `At most ${MAX_ANCHORS} anchors per model` : '';

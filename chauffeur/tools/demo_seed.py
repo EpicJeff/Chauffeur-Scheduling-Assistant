@@ -22,7 +22,7 @@ DEMO_AREA_FIXTURE_ID = 'fixture:9b4d2e18-5f7a-4c31-8e62-14a9d7b2c305'
 DEMO_PAID_KEY = 'demo-paid-key-placeholder'
 # Explicit reviewed vocabulary, independent of the data collector below.
 INVENTED_TEXT = frozenset((
-    'Demo wood fire pit', 'Demo round gas table', 'Demo linear gas table', 'Demo fire trough', 'Demo firebox', 'Fire',
+    'Demo wood fire pit', 'Demo round gas table', 'Demo linear gas table', 'Demo fire trough', 'Demo firebox', 'Demo side firebox', 'Fire',
     'Front lawn', 'Back lawn',
     'Avery', 'Jordan', 'Pip', 'Milo', 'Avery demo calendar', 'Jordan demo calendar',
     'Pip demo calendar', 'Milo demo calendar', 'Demo home', 'Comet wagon', 'Cloudbug mini',
@@ -1731,6 +1731,52 @@ def seed_library_default_mount():
         id='fire-1', kind='effect', effect='fire', name='Fire', at=[0, .12, .05], rotation_deg=[0, 0, 0]),
     ]}, entry['revision'])
     return entry['id']
+
+
+def seed_side_firebox(*, turn=0, mount=False):
+    """Invented insert authored open toward +X, with its back panel at -X."""
+    from pathlib import Path
+    root = _require_demo_storage('demo side firebox seed')
+    from services import twin_imports, twin_model_records, twin_store
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo side firebox seed refused non-demo twin store')
+    material = dict(_pbr((.20, .23, .25), roughness=.7), name='Body')
+    body = _MeshPart(0)
+    # The library-default-mount box, rotated so depth is X and width is Z.
+    body.add_beveled_box(-.18, .3, 0, .04, .6, .9, bevel=.005)
+    for z in (-.43, .43):
+        body.add_beveled_box(0, .3, z, .4, .6, .04, bevel=.005)
+    for y in (.02, .58):
+        body.add_beveled_box(0, y, 0, .4, .04, .9, bevel=.005)
+    label = 'Demo side firebox'
+    if not {label, material['name'], 'Fire', 'Mount'} <= INVENTED_TEXT:
+        raise RuntimeError('demo side firebox text outside invented vocabulary')
+    entry = twin_imports.create({'demo_side_firebox.glb': _pack_glb([material], [body])}, label, 'decor')
+    entry = twin_imports.rename(entry['id'], entry['name'], size=[.4, .6, .9])
+    anchors = [dict(id='fire-1', kind='effect', effect='fire', name='Fire',
+                    at=[.05, .12, 0], rotation_deg=[0, 0, 0])]
+    if mount:
+        anchors.append(dict(id='mount', kind='mount', name='Mount', at=[-.2, .3, 0], dir=[-1, 0, 0]))
+    twin_model_records.update(entry['id'], {'fix': {'turn': turn}, 'anchors': anchors}, entry['revision'])
+    return entry['id']
+
+
+def seed_fireplace_model(variant):
+    """Assign the side-authored insert through the same operation as the editor."""
+    variants = {'turn0': (0, False), 'turn90': (270, False), 'mount': (0, True)}
+    turn, mount = variants[variant]
+    # +X rotated about +Y by 270 degrees becomes copy +Z, the opening's front.
+    asset = seed_side_firebox(turn=turn, mount=mount)
+    from services import twin_model_ops, twin_porch_fireplaces, twin_store
+
+    def place(before):
+        model = porch_fireplace_demo_model()
+        porch = next(p for p in model['buildings'][0]['porches_detail'] if p['id'] == 'front-porch')
+        return twin_model_ops.apply(model, dict(op='update_porch_fireplace', building='synth-house',
+            porch='front-porch', fireplace=twin_porch_fireplaces.fireplace_ref(porch, 0), model=asset))[0]
+
+    twin_store.update_model(place, 'edit', note='demo side firebox placement')
+    return asset
 
 
 def furnish_demo_room():

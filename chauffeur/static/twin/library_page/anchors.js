@@ -1,7 +1,7 @@
 // Pure anchor helpers for Library Models mode (spec 2026-12-01-model-collections-and-anchors-design.md).
 // No DOM dependencies: suggestions, enclosure checks, id allocation, list edits and unit conversion.
 import * as THREE from '../../vendor/three-r187/three.module.js';
-import { modelPoint, modelDir, orientedAnchor, rotationFromDir } from '../model_anchors.js';
+import { modelPoint, modelDir, orientedAnchor, rotationFromDir, fitsFirebox } from '../model_anchors.js';
 import { partKeys } from '../model_parts.js';
 
 export const METRES_PER_INCH = 0.0254;
@@ -122,7 +122,10 @@ export function suggestAnchors(model, record = {}) {
   const isWall = !isPendant && fullSize.z < 0.6 * fullSize.x && fullSize.z < 0.6 * fullSize.y;
 
   let mountPointCopy, mountDirCopy;
-  if (isPendant) {
+  if (fitsFirebox(record)) {
+    mountPointCopy = new THREE.Vector3(fullCentre.x, fullCentre.y, fullBox.min.z);
+    mountDirCopy = DIRECTIONS.back;
+  } else if (isPendant) {
     mountPointCopy = new THREE.Vector3(fullCentre.x, fullBox.max.y, fullCentre.z);
     mountDirCopy = DIRECTIONS.up;
   } else if (isWall) {

@@ -12,6 +12,38 @@ const nearV = (a,b) => b.forEach((v,i)=>assert.ok(Math.abs(a[i]-v)<1e-6, `${a} !
 const ghostOf = preview => preview.anchorGroup.children.find(o=>o.userData.anchorId==='default-mount');
 const defaultLine = host => host.querySelector('[data-default-mount]');
 const useDefault = host => host.querySelector('[data-action="use-default-mount"]');
+await test('zero-anchor firebox offers one copy-back mount and saves it through Use suggestion',async()=>{
+ for(const turn of [0,90]){
+  const rec=makeModel(MODEL_ID,{kind:'firebox',anchors:[],fix:{turn,height_m:.8}});
+  const c=createHarness({models:[rec]}),page=mountLibraryPage(c.host,{api:c.api});
+  try{
+   await page.ready;await pause(40);tick();
+   const preview=page.modelsView.preview;
+   const check=()=>{
+    const frame=c.models.get(MODEL_ID),expected=copyBackMount(frame);
+    const mounts=preview.anchorGroup.children.filter(o=>['mount','default-mount'].includes(o.userData.anchorId));
+    assert.equal(mounts.length,1,'one mount marker, including overlays');
+    assert.equal(mounts[0].userData.anchorId,'mount');assert.equal(mounts[0].userData.dimmed,true);
+    const marker=mounts[0].children[0];
+    nearV(marker.position.toArray(),copyPoint(frame,expected.at).toArray());
+    nearV(new THREE.Vector3(0,1,0).applyQuaternion(marker.quaternion).toArray(),[0,0,-1]);
+    assert.ok(!shown(defaultLine(c.host)),'no second Default mount offer');
+    assert.ok(shown(c.host.querySelector('[data-action="use-anchor-suggestion"]')));
+    return expected;
+   };
+   const before=check();
+   await click(c.host.querySelector('[data-action="turn-90"]'));await pause(60);
+   const expected=check();assert.ok(Math.hypot(...expected.dir.map((v,i)=>v-before.dir[i]))>1);
+   await click(c.host.querySelector('[data-action="use-anchor-suggestion"]'));await pause(60);
+   const patch=c.calls.filter(x=>x.method==='PATCH'&&x.body?.anchors).at(-1);
+   assert.ok(patch,'Use suggestion runs the actual PATCH path');
+   const mount=patch.body.anchors.find(a=>a.kind==='mount');
+   assert.equal(patch.body.anchors.filter(a=>a.kind==='mount').length,1);
+   nearV(mount.at,expected.at);nearV(mount.dir,expected.dir);
+   assert.deepEqual(c.alerts,[]);
+  }finally{c.cleanup(page);}
+ }
+});
 await test('fitsFirebox shares the opening acceptance rule',async()=>{
  for(const rec of [{kind:'firebox'},{kind:'fireplace'},{kind:'decor',anchors:[{kind:'effect',effect:'fire'}]}])
   assert.equal(fitsFirebox(rec),true);
@@ -19,7 +51,7 @@ await test('fitsFirebox shares the opening acceptance rule',async()=>{
   {kind:'decor',anchors:[{kind:'effect',effect:'smoke'}]}]) assert.equal(fitsFirebox(rec),false);
 });
 await test('default marker follows displayed turn and size, is inert, and becomes a selected saved mount',async()=>{
- const rec=makeModel(MODEL_ID,{kind:'firebox',anchors:[],fix:{turn:0,height_m:.8}});
+ const rec=makeModel(MODEL_ID,{kind:'firebox',anchors:[{id:'fire',kind:'effect',effect:'fire',at:[0,.2,0],dir:[0,1,0]}],fix:{turn:0,height_m:.8}});
  const c=createHarness({models:[rec]}), page=mountLibraryPage(c.host,{api:c.api});
  try{
   await page.ready;await pause(40);tick();
@@ -54,9 +86,10 @@ await test('default marker follows displayed turn and size, is inert, and become
   const expected=checkGhost();
   await click(useDefault(c.host));await pause(60);
   const saved=c.models.get(MODEL_ID).anchors;
-  assert.equal(saved.length,1);assert.equal(saved[0].kind,'mount');assert.equal(saved[0].name,'Mount');
-  assert.equal(saved[0].id,'mount');nearV(saved[0].at,expected.at);nearV(saved[0].dir,expected.dir);
-  assert.equal(saved[0].rotation_deg.length,3);
+  assert.equal(saved.length,2);assert.equal(saved[0].id,'fire');
+  const mount=saved.find(a=>a.kind==='mount');assert.equal(mount.name,'Mount');
+  assert.equal(mount.id,'mount');nearV(mount.at,expected.at);nearV(mount.dir,expected.dir);
+  assert.equal(mount.rotation_deg.length,3);
   assert.equal(ghostOf(preview),undefined);assert.ok(!shown(defaultLine(c.host)));
   assert.equal(c.host.querySelector('[data-anchor-row="mount"]').getAttribute('aria-selected'),'true');
   assert.ok(preview.gizmoView.scene.getObjectByName('editor-gizmo3d'),'real mount attaches the gizmo');
