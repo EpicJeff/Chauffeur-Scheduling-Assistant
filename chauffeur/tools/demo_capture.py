@@ -4,6 +4,7 @@ Hub command (180000 ms outer timeout):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --timeout 170 --out "<dir>"
 
 Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-speaker --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-eave-streams --timeout 170 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-lit-models --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-awning-garden --timeout 240 --out "<dir>"
@@ -77,6 +78,7 @@ OPT_IN_SHOTS += ('twin-mowing-mode',)
 OPT_IN_SHOTS += ('twin-mowing-coverage',)
 OPT_IN_SHOTS += ('twin-mower-equipment-editor',)
 OPT_IN_SHOTS += ('twin-camera-live', 'twin-security-cameras')
+OPT_IN_SHOTS += ('twin-speaker',)
 OPT_IN_SHOTS += ('twin-sky-orbit', 'twin-first-person')
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
@@ -208,6 +210,8 @@ SURFACE_LABELS.update({name:'TV own-image screen glow' for name in ('twin-tv-glo
 SURFACE_LABELS.update({name:'Editor fixture light preview' for name in ('twin-editor-light-preview', *EDITOR_LIGHT_PREVIEW_STILLS)})
 SURFACE_LABELS['twin-camera-live'] = 'Porch camera live ring card'
 SURFACE_LABELS['twin-security-cameras'] = 'Security mode with a pinned live camera'
+SURFACE_LABELS.update({name: 'Placed speaker playing and idle' for name in
+                     ('twin-speaker', 'twin-speaker-playing', 'twin-speaker-idle')})
 SURFACE_LABELS.update(dict(zip(SKY_ORBIT_STILLS, ('house orbit at its default height', 'house orbit at eye height', 'look-up tilt at a high sun'))))
 SURFACE_LABELS['library-models-online'] = 'online model library'
 SURFACE_LABELS.update(dict(zip(FIRE_SHOTS, ('all fires at night, default overview',
@@ -350,6 +354,18 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       const selector = shot === 'twin-camera-live'
         ? '[data-ring] [data-state="mjpeg"]' : '.twin-security-card[data-state="mjpeg"]';
       ready = ready && seen(selector) && document.querySelector(selector + ' img')?.naturalWidth > 0;
+    }
+  }
+  if (['twin-speaker', 'twin-speaker-playing', 'twin-speaker-idle'].includes(shot)) {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final) {
+      const marker = view?.live?.markers().find(row => row.entity_id === 'media_player.demo_lounge');
+      const playing = shot !== 'twin-speaker-idle';
+      ready = ready && marker?.kind === 'media' && !marker.stale
+        && (playing ? marker.label === 'Demo Morning \u00b7 The Invented Band' && marker.look === 'on'
+          : marker.label === 'idle' && marker.look === 'off')
+        && [...document.querySelectorAll('.twin-live-labels span')].some(label => visible(label)
+          && label.textContent.startsWith('Lounge speaker') && label.textContent.includes(marker.label));
     }
   }
   if (shot === 'my-day') ready = path.endsWith('/app') && seen('.pwa-brief-greet')
@@ -1186,7 +1202,7 @@ def capture(out, shots, timeout=82, clip=False):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras')
+        isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
         isolated += ('twin-robot-mower',)
         isolated += ('twin-sound',)
         isolated += ('twin-mowing-zone-editor',)
@@ -1670,6 +1686,7 @@ def _still_names(shots):
             GIZMO_STILLS if shot == 'twin-gizmo' else
             LINE_CORNER_STILLS if shot == 'twin-line-corner' else
             TV_GLOW_STILLS if shot == 'twin-tv-glow' else
+            ('twin-speaker-playing', 'twin-speaker-idle') if shot == 'twin-speaker' else
             LIGHT_ON_MODEL_STILLS if shot == 'twin-light-on-model' else
             ALPHA_STONE_STILLS if shot == 'twin-alpha-stone' else
             EDITOR_LIGHT_PREVIEW_STILLS if shot == 'twin-editor-light-preview' else
@@ -2445,6 +2462,26 @@ def _capture_pages(served, data, token, out, shots):
                 setup_page(page)
                 goto_surface(page, 'my-day', 'app')
                 save(page, 'my-day')
+        if 'twin-speaker' in shots:
+            from tools.demo_seed import set_demo_speaker
+            setup_page(desktop)
+            goto_surface(desktop, 'twin-speaker', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+            with _shot_stage('twin-speaker', 'speaker playing and idle'):
+                desktop.wait_for_function("() => !!window.__twin?.live?.markers().some(r => r.entity_id === 'media_player.demo_lounge')", timeout=READY_TIMEOUT)
+                desktop.evaluate("""() => {
+                  const v = window.__twin;
+                  v.live.setMode('all');
+                  const marker = v.live.markers().find(r => r.entity_id === 'media_player.demo_lounge');
+                  v.levels?.go({building: marker.building, room: marker.room});
+                }""")
+                for state in ('playing', 'idle'):
+                    name = 'twin-speaker-' + state
+                    set_demo_speaker(data['_fake'], state)
+                    _ready_evaluate(desktop, 'window.__twin.live.refresh(true)')
+                    desktop.wait_for_function(
+                        '(shot) => (' + SURFACE_STATE + ')({shot, final:true}).ready',
+                        arg=name, timeout=READY_TIMEOUT)
+                    save(desktop, name, True)
         for camera_shot in ('twin-camera-live', 'twin-security-cameras'):
             if camera_shot not in shots:
                 continue
@@ -3850,6 +3887,9 @@ def _run_worker(out, shots, now, guard):
         if any(s in shots for s in ('twin-camera-live', 'twin-security-cameras')):
             from tools.demo_seed import seed_camera
             seed_camera(fake)
+        if 'twin-speaker' in shots:
+            from tools.demo_seed import seed_speaker
+            seed_speaker(fake)
         if 'twin-ortho-views' in shots:
             from tools.demo_seed import seed_ortho_views
             seed_ortho_views()
