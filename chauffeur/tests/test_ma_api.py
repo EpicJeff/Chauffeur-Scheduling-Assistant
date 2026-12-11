@@ -137,6 +137,12 @@ def scenario_command_roundtrip_and_result_unwrap():
             check(body['args'] == {'item': 'library://track/5'},
                   f"None args dropped: {body['args']}")
 
+        # MA 2.11 answers void commands (play_media, seek, stop) with a bare
+        # JSON null. That is success, so it must not read as None.
+        with mock.patch.object(ma_api.requests, 'post', return_value=ok_response(None)):
+            out = ma_api.command('player_queues/stop', queue_id='q')
+            check(out == {}, f"bare null success -> {{}}: {out!r}")
+
 
 def scenario_ma_errors_are_http_200():
     """MA answers a failed command with HTTP 200 and an error_code in the
