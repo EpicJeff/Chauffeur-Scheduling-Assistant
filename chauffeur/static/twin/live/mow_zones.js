@@ -93,11 +93,12 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
           // heading: averaging 250 and 3 would point in the opposite direction.
           ivec2 maskSize=textureSize(mask,0);
           ivec2 texel=clamp(ivec2(vMaskUV*vec2(maskSize)),ivec2(0),maskSize-ivec2(1));
-          float heading=texelFetch(mask,texel,0).g*6.28318530718;
+          vec2 nearest=texelFetch(mask,texel,0).rg;
+          float heading=nearest.g*6.28318530718;
           vec2 bendDir=vec2(cos(heading),-sin(heading));
           vec2 toCamera=cameraPosition.xz-vWorldPos.xz;
           float sheen=-dot(bendDir,toCamera)/max(length(cameraPosition-vWorldPos),1e-3);
-          sheen*=step(0.5,cut);
+          sheen*=step(0.5,nearest.r);
           vec3 cutGreen=vec3(${COVERAGE_CUT_GREEN.map(f).join(',')})*(1.0+${f(COVERAGE_SHEEN_STRENGTH)}*sheen);
           float mottling=valueNoise(vWorldPos.xz/${f(COVERAGE_NOISE_SCALE_M)})*2.0-1.0;
           vec3 uncut=vec3(${COVERAGE_UNCUT_TINT.map(f).join(',')})*(1.0+${f(COVERAGE_NOISE_STRENGTH)}*mottling);
@@ -130,8 +131,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     if(entry.coverage.paint(a,b,entry.width))entry.dirty=true;
   }
   function progress(entry) {
-    const source=live.layout()?.mower_sources?.[entry.id]?.progress;
-    const value=live.peek()?.[source]?.state;
+    const value=live.peek()?.[entry.progressSource]?.state;
     const sensed=value!=null && String(value).trim()!=='' && Number.isFinite(Number(value));
     const percent=sensed?Math.round(Math.max(0,Math.min(100,Number(value)))):Math.round(100*(entry.fraction || 0));
     if(percent!==entry.percent){entry.percent=percent;view.setMowerJobProgress?.(entry.id,percent);}
@@ -176,10 +176,11 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
   async function loadJob(entry, transition=false) {
     if(entry.loading){entry.reload ||= transition;return;}
     if(live.layout()?.available===false || live.stale())return;
-    const epoch=cacheEpoch;entry.loading=true;entry.fetchedAt=Date.now();
+    const epoch=cacheEpoch;entry.loading=true;entry.answered=false;entry.fetchedAt=Date.now();
     try{
       const data=await request(`api/house/twin/mowers/${encodeURIComponent(entry.id)}/job`);
       if(stopped || epoch!==cacheEpoch || jobs.get(entry.id)!==entry)return;
+      entry.answered=data.ha===true;
       const job=data.ha===false?null:data.job;
       if(!job){dropMesh(entry);entry.coverage=null;entry.job=null;entry.lastFix=null;entry.queued=[];entry.liveStrokes=[];view.setMowerJobProgress?.(entry.id,null);return;}
       if(entry.job?.start!==job.start){
@@ -200,7 +201,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
         refreshCoverage(entry);
       }else paintHistory(entry);
       if(entry.coverage){for(const fix of entry.queued)appendFix(entry,fix);entry.queued=[];refreshCoverage(entry);}
-    }catch{/* A failed HA/history read retries while mowing; never invent a job. */}
+    }catch{/* Unanswered reads retry every minute, even while docked. */}
     finally{
       entry.loading=false;
       if(entry.reload && !stopped && epoch===cacheEpoch && jobs.get(entry.id)===entry){entry.reload=false;void loadJob(entry);}
@@ -208,10 +209,12 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
   }
   function rebuildJobs() {
     clearJobs();
+    const sources=live.layout()?.mower_sources || {};
     for(const mower of mowerObjects(view.plan)){
       const linked=zones.filter(z=>z.mower===mower.id);if(!linked.length)continue;
       const width=(Number(mower.deck_width_m)>0?Number(mower.deck_width_m):.40)/FT;
       const entry={id:mower.id,mower,zones:linked,width,bounds:coverageBounds(linked.map(z=>z.polygon),width),
+        progressSource:sources[mower.id]?.progress,answered:false,
         job:null,coverage:null,queued:[],liveStrokes:[],lastFix:null,fetchedAt:-Infinity,uploadAt:-Infinity};
       jobs.set(mower.id,entry);void loadJob(entry);
     }
@@ -227,7 +230,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
       }
       entry.state=state;
       if(state==='mowing' && entry.dockSeen){entry.dockSeen=false;entry.lastFix=null;entry.queued=[];void loadJob(entry,true);}
-      else if(now-entry.fetchedAt>=60000 && state==='mowing')void loadJob(entry);
+      else if(now-entry.fetchedAt>=60000 && (state==='mowing' || !entry.answered))void loadJob(entry);
       paintHistory(entry);
       if(entry.coverage && !entry.loading && entry.queued.length){for(const fix of entry.queued)appendFix(entry,fix);entry.queued=[];}
       refreshCoverage(entry,now);

@@ -93,12 +93,13 @@ class JobAPI(zone_api.ZoneAPI):
             self.get()
             history.assert_called_once_with(EID, 24, ttl=15)
 
-    def test_catalogue_failure_returns_no_job(self):
+    def test_catalogue_failure_keeps_job_with_empty_runs(self):
         with patch.object(twin_ha, '_catalogue_failed_until', 0), \
              patch.object(ha_api, 'mode', return_value='supervisor'), \
              patch.object(twin_ha, 'catalogue', side_effect=RuntimeError('temporarily unavailable')) as catalogue:
-            self.assertEqual(self.get(), {'ha': True, 'job': None})
-            self.assertEqual(self.get(), {'ha': True, 'job': None})
+            expected = {'ha': True, 'job': {'start': iso(2), 'end': None, 'runs': []}}
+            self.assertEqual(self.get(), expected)
+            self.assertEqual(self.get(), expected)
             self.assertEqual(catalogue.call_count, 1, 'the shared catalogue backoff is honoured')
 
     def test_absent_offline_unlinked_and_wall_auth(self):

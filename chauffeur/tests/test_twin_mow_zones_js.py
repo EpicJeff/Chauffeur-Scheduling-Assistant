@@ -181,12 +181,13 @@ check('job coverage fetch, draped single draw, progress, live gaps, throttle and
  const vs=mesh.material.vertexShader,fs=mesh.material.fragmentShader;
  assert.match(vs,/modelMatrix\s*\*\s*vec4\(position/);
  assert.match(fs,/texture\(mask,\s*vMaskUV\)\.r/,'cut remains linearly filtered');
- assert.match(fs,/texelFetch\(mask,.*0\)\.g/,'heading bypasses linear interpolation at the wrap seam');
+ assert.match(fs,/vec2 nearest=texelFetch\(mask,texel,0\)\.rg/,'read cut and heading from the same nearest texel');
+ assert.match(fs,/heading=nearest\.g\*/,'heading bypasses linear interpolation at the wrap seam');
  assert.match(fs,/heading\s*=.*6\.283185/);
  assert.match(fs,/vec2\(cos\(heading\),\s*-sin\(heading\)\)/,'plan Y is negative world Z');
  assert.match(fs,/cameraPosition\.xz\s*-\s*vWorldPos\.xz/);
  assert.match(fs,/-dot\(bendDir,\s*toCamera\)\s*\/\s*max\(length\(cameraPosition\s*-\s*vWorldPos\),\s*(?:0?\.001|1e-3)\)/,'sheen fades with view elevation');
- assert.match(fs,/step\(0\.5,\s*cut\)/,'soft uncut fringe has no default-heading sheen');
+ assert.match(fs,/step\(0\.5,\s*nearest\.r\)/,'sheen uses the nearest texel cut value, not the filtered edge');
  assert.match(fs,/1\.0\+0\.34\*sheen/,'keep the manager-tuned sheen strength');
  assert.match(fs,/valueNoise\(vWorldPos\.xz/,'uncut variation uses fixed metre coordinates');
  assert.match(fs,/out vec4 coverageColor/);
@@ -209,7 +210,7 @@ check('job coverage fetch, draped single draw, progress, live gaps, throttle and
  t.job={start:'job2',end:null,areas:['area0'],runs:[]};t.states['lawn_mower.m'].state='docked';t.effect.draw(new Set(['mowing']));
  t.states['lawn_mower.m'].state='mowing';t.effect.draw(new Set(['mowing']));await wait(0);
  assert.equal(disposed,3);mesh=meshes()[0];assert.ok(mesh.material.uniforms.mask.value.image.data.every(v=>v===0));
- delete t.sources.m;now+=500;t.effect.draw(new Set(['mowing']));assert.equal(t.progress.get('m'),0);
+ t.states['sensor.progress'].state='unavailable';now+=500;t.effect.draw(new Set(['mowing']));assert.equal(t.progress.get('m'),0);
  let ended=0;for(const r of [mesh.geometry,mesh.material,mesh.material.uniforms.mask.value])r.addEventListener('dispose',()=>ended++);
  t.effect.stop();assert.equal(ended,3);assert.equal(t.progress.get('m'),null);
  }finally{Date.now=realNow;t.dispose();}
@@ -351,13 +352,63 @@ check('docked mower without a job does not poll; start and rebuild still fetch',
  t.host.dispatchEvent(new CustomEvent('twinyardrebuilt'));await wait(0);assert.equal(t.jobReads,reads+3);
  }finally{Date.now=realNow;t.dispose();}
 });
-check('progress reads replaced live source maps without rebuilding',async()=>{
+check('stale mount loads a docked finished job once fresh, then stops polling',async()=>{
+ const t=await fixture(1);const realNow=Date.now;let now=100000;Date.now=()=>now;
+ try{
+ t.effect.stop();t.stale=true;t.states['lawn_mower.m'].state='docked';t.jobReads=0;
+ t.job={start:'finished',end:'done',areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+ t.effect=mountMowing({view:t.view,live:t.current,modeIds:modes().map(m=>m.id).filter(id=>id!=='all')});
+ await wait(0);assert.equal(t.jobReads,0,'stale mount does not fetch');
+ t.stale=false;t.effect.draw(new Set(['mowing']));await wait(0);
+ assert.equal(t.jobReads,1,'first fresh tick fetches at once');
+ assert.ok(t.effect.warmObjects().some(o=>o.userData.mowCoverage));assert.ok(t.progress.get('m')>0);
+ for(let i=0;i<5;i++){now+=60000;t.effect.draw(new Set(['mowing']));await wait(0);}
+ assert.equal(t.jobReads,1,'answered docked mower does not poll');
+ }finally{Date.now=realNow;t.dispose();}
+});
+check('unanswered docked jobs retry failed and HA-offline fetches every minute',async()=>{
+ for(const failure of ['throw','offline']){
+ const t=await fixture(1);const realNow=Date.now;let now=100000;Date.now=()=>now;
+ try{
+ t.effect.stop();t.states['lawn_mower.m'].state='docked';let reads=0,fail=true;
+ globalThis.fetch=async()=>{reads++;if(fail && failure==='throw')throw Error('temporary failure');
+ return {ok:true,json:async()=>({ha:!fail,job:null})};};
+ t.effect=mountMowing({view:t.view,live:t.current,modeIds:modes().map(m=>m.id).filter(id=>id!=='all')});await wait(0);
+ assert.equal(reads,1);
+ now+=59999;t.effect.draw(new Set(['mowing']));await wait(0);assert.equal(reads,1);
+ now++;t.effect.draw(new Set(['mowing']));await wait(0);assert.equal(reads,2,'unanswered job retries at 60 s');
+ fail=false;now+=60000;t.effect.draw(new Set(['mowing']));await wait(0);assert.equal(reads,3);
+ now+=60000;t.effect.draw(new Set(['mowing']));await wait(0);assert.equal(reads,3,'ha:true with no job is answered');
+ }finally{Date.now=realNow;t.dispose();}
+ }
+});
+check('progress caches rebuild sources and reads changing sensor states without cloning layout each frame',async()=>{
  const t=await fixture(1);try{
  t.job={start:'sources',end:null,areas:['area0'],runs:[]};
+ t.sources={m:{progress:'sensor.progress'}};
+ let layoutReads=0;const layout=t.current.layout;t.current.layout=()=>{layoutReads++;return structuredClone(layout());};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);assert.equal(t.progress.get('m'),63);
+ const reads=layoutReads;
+ t.states['sensor.progress'].state='71';
+ for(let i=0;i<100;i++)t.effect.draw(new Set(['mowing']));
+ assert.equal(t.progress.get('m'),71);assert.equal(layoutReads,reads,'frames do not clone layout for progress');
+ t.sources={};
  t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);assert.equal(t.progress.get('m'),0);
- t.sources={m:{progress:'sensor.progress'}};t.effect.draw(new Set(['mowing']));assert.equal(t.progress.get('m'),63);
- t.sources={};t.effect.draw(new Set(['mowing']));assert.equal(t.progress.get('m'),0);
  }finally{t.dispose();}
+});
+check('same-start empty history keeps existing mask and progress',async()=>{
+ const t=await fixture(1);const realNow=Date.now;let now=100000;Date.now=()=>now;
+ try{
+ t.job={start:'kept',end:null,areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ const mesh=t.effect.warmObjects().find(o=>o.userData.mowCoverage),texture=mesh.material.uniforms.mask.value;
+ const mask=texture.image.data.slice(),percent=t.progress.get('m'),reads=t.jobReads;
+ assert.ok(percent>0);
+ t.job={start:'kept',end:null,runs:[]};now+=60000;t.effect.draw(new Set(['mowing']));await wait(0);
+ assert.equal(t.jobReads,reads+1);assert.ok(t.effect.warmObjects().includes(mesh));
+ assert.equal(mesh.material.uniforms.mask.value,texture);assert.deepEqual(texture.image.data,mask);
+ assert.equal(t.progress.get('m'),percent);
+ }finally{Date.now=realNow;t.dispose();}
 });
 check('tuning constants emit float literals and retain fractional precision',async()=>{
  // Load an isolated copy with integer colours/alpha/sheen and a fine noise scale.
