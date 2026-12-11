@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1107 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1108 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1108 (2026-12-10, offline tests and demo captures only, NOT device-verified against a real mower): the mower's cut shows on the real grass blades in every view, and fades over 24 h after it docks.**
+
+Design `docs/design/robot-mower-cut-blades.md` (addendum to `robot-mower-twin.md`, piece 4; contract: `robot-mower-twin-plan.md`, "Contract (piece 4: cut blades)").
+
+- **Site cut.** `static/twin/live/mow_cut.js` owns one RG8 texture over the lot plus 2 ft (texel max(0.25 ft, span/1024), at most 1024x1024 = 2 MB; the demo lot is 308x308, 190 KB), same encoding as the coverage mask (R = cut, G = pass heading), shared by every mower through the page-wide `mowCutUniforms` (`mowCut`, `mowCutXform`, `mowCutFade`). A 1x1 zero texture stays bound when nothing is cut, so the blade program never recompiles. `mow_zones.js` paints it from the same strokes as each mower's coverage in every mode (only the overlay mesh follows Mowing mode); a new or dropped job clears it and repaints the remaining mowers. Uploads at most twice a second.
+- **Fade.** `mowCutFade` = 1 during a job, then linear to 0 over 24 h after the job's `end` (largest over mowers); a finished job still in HA's last 24 h repaints on reload.
+- **Blades.** `yard_grass.js` (GPU field and instanced paths) reads the cut at the blade root (filtered cut, `texelFetch` heading): height x `CUT_HEIGHT` 0.35, tip lean along the pass (`CUT_LEAN` 0.55) with the normal tilted to match, and a fresher tint (`CUT_TINT`) with a view sheen from the pass heading (`CUT_SHEEN` 0.30), applied before the far blend so far blades still match the ground lawn. Ground lawn, bake, sky and shadow programs unchanged. Mowing stripes therefore show only as far as blades draw; beyond that the ground lawn shows no cut.
+- **Mowing mode.** On tiers with lawn blades the coverage overlay keeps only the uncut tint (alpha 0.30, cut texels clear); Low keeps the full cut colour and stripes.
+- **Cost (demo, High):** draws, triangles and programs identical with and without a cut (83 calls, 779k tris, 79 programs in the coverage view); blade vertex program +1 sampler (field path: `grassLawn` + `mowCut`), about 80-140 scalar ops per blade vertex when a cut is present (skipped by a uniform branch when the fade is 0); fragment +0 samplers. Frame time not separable on the capture machine (vsync-capped at 16 ms both ways).
+- **Tests:** `test_twin_mow_cut_js.py`, `test_twin_mow_zones_js.py`, `test_twin_grass_gpu_field_js.py`, `test_twin_yard_grass_js.py`, `test_twin_mow_coverage_js.py`.
 
 **v2.499.1107 (2026-12-10, offline tests and demo captures only, NOT device-verified against a real mower; job history and progress unchecked on a Mammotion install): Mowing mode shows what the current job has cut, with mowing stripes, and the job's progress.**
 
