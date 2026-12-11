@@ -2,17 +2,17 @@
 
 **Living specification. Current through v2.499.1118 (2026-12-11).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1118 (2026-12-11, captured in Chrome on an invented sideways-authored firebox, NOT device-verified; houses with a model porch fireplace rebake once): a fireplace insert model faces by its Library turn and fits the opening at its own proportions.**
+**v2.499.1118 (2026-12-11, captured in Chrome on an invented sideways-authored firebox, NOT device-verified; houses with a model porch fireplace rebake once): a fireplace insert model faces by its Library turn and fits the opening's width and height along the right axes (no sideways squish).**
 
 Design `docs/design/fireplace-model-facing.md`.
 
 - **Default back** (`static/twin/model_anchors.js` `copyBackMount(frame)`). A firebox model with no `mount` anchor sits with the displayed copy's -Z face against the back of the firebox, so the Library turn decides which side faces out. An explicit `mount` anchor keeps its meaning (the owner's mount-plus-turn setups are unchanged).
-- **Fit after orientation.** The copy's axes are matched to the opening's width, height and depth through the mount rotation (greedy largest |dot|) before scaling, so width no longer lands on depth.
+- **Fit after orientation** (`static/twin/effects/fireplace_fixtures.js` `fireplaceModelPlacement`). The copy's axes are matched to the opening's width, height and depth through the mount rotation (greedy largest |dot|) before scaling, so width no longer lands on depth. Width and height are scaled to the firebox independently (stretch, not aspect-locked); depth is clamped.
 - **Library.** `fitsFirebox(record)` (kind firebox/fireplace, or a `fire` effect anchor) is shared by the fireplace Model picker and the Library. A fitting model with anchors but no mount shows a faint default-mount marker and **Use as mount point** in Anchors; with no anchors, the one suggested mount is the copy back (no down-facing mount). Nothing is added on import.
-- **Cost.** Placement only: +0 draws, triangles, programs, samplers or passes.
+- **Cost.** In the twin, placement only: +0 draws, triangles, programs, samplers or passes. The Library preview adds one faint marker.
 - **Rebake.** `+fireplace-model-fit-1` only for houses with a porch fireplace that uses a model.
 - **Demo shots** (opt-in): `twin-fireplace-model-turn0`, `-turn90`, `-mount`, `library-default-mount`.
-- **Tests:** `test_twin_fireplace_model_fit_js.py`, `test_model_default_mount_js.py`, `test_model_anchor_suggest_js.py`, `test_model_anchors_js.py`, `test_demo_capture.py`.
+- **Tests:** `test_twin_fireplace_model_fit_js.py`, `test_model_default_mount_js.py`, `test_model_anchor_suggest_js.py`, `test_model_anchors_js.py`, `test_twin_gutter_geometry_js.py` (bake stamps), `test_demo_capture.py`.
 
 **v2.499.1117 (2026-12-11, captured in Chrome on demo data, NOT device-verified): viewer taps on a mowing zone, a mower or a car no longer leave the camera orbiting until the next click.**
 
@@ -450,7 +450,7 @@ Design `docs/design/porch-options.md` (Piece 3, with the owner's bump-out amendm
 - **Argyle.** `add_porch_fireplace(building, porch, edge?, at?, placement?, ...)`, `update_porch_fireplace(building, porch, fireplace, ...)` (including `fire.on` and `fire.switch`), `delete_porch_fireplace(building, porch, fireplace)`; a model with no fire point is refused. The shed-clearance check is not a refusal (it needs renderer roof geometry); the card shows it.
 - **Enclosed skirt.** Full-size posts stay visible and the skirt panels run between them; `foundation.skirt_inset_in` (0 = flush with the outer post faces, default) sets the panels back, shown as a row on the foundation card. On angled porches corner posts follow the edge frame and are clipped at the midpoint of short adjacent edges, so they never cross; axis-aligned and non-enclosed foundations build byte-identical.
 - **Cost.** Inset default +2 draws (upper and firebox; surround batches with the porch base), +3 with a mantel; about 64-100 triangles; the bump-out shed roof merges into the porch roof batches (+0). No new programs, samplers or passes.
-- **Rebake.** `+porch-fireplaces-3` only for houses with a settled porch fireplace (`+porch-fireplaces-4` when one uses the built-in insert); `+fireplace-model-fit-1` when one uses a model; `+porch-posts-1` for houses with a live non-solid porch foundation (stored or missing); `+porch-skirt-2` for houses with an enclosed porch foundation.
+- **Rebake.** For houses with a settled porch fireplace: `+porch-fireplaces-4` when any uses the built-in insert, otherwise `+porch-fireplaces-3` (every one uses a model); plus `+fireplace-model-fit-1` when any uses a model; `+porch-posts-1` for houses with a live non-solid porch foundation (stored or missing); `+porch-skirt-2` for houses with an enclosed porch foundation.
 - **Tests:** `test_twin_porch_fireplaces_contract.py`, `test_twin_porch_fireplace_geometry_js.py`, `test_twin_porch_fireplaces_ops.py`, `test_twin_porch_fireplaces_editor_js.py`, `test_model_fire_anchor_editor_js.py`, `test_model_anchors.py`, `test_model_anchors_js.py`, `test_twin_porch_foundation_js.py` (24 corner fixtures), `test_twin_porch_foundation.py`, `test_twin_porch_doors_ops.py`, `test_twin_porch_stairs_ops.py`, `test_twin_effect_visuals_js.py`, `test_twin_scene_parity_js.py`, `test_twin_edit_parity_js.py` (175), `test_house_tool.py`, `test_demo_capture.py` (`twin-porch-fireplace`).
 
 **v2.499.1075 (2026-12-08, browser-checked in Chromium on invented houses and on the owner export, NOT device-verified; one rebake for every house): roofs meet cleanly. A lower roof under a gable end or eave closes against it with no see-through gap, and a dormer is trimmed by the roof it sits on so nothing of it shows in the attic or rooms.**
