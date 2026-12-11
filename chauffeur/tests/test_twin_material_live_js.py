@@ -263,14 +263,14 @@ await test('refused_read_stops_polling_and_stream',async()=>{
  const native=globalThis.EventSource,interval=globalThis.setInterval,clear=globalThis.clearInterval,streams=[];let poll,clears=0;
  globalThis.EventSource=class{constructor(){streams.push(this);}close(){this.closed=true;}};
  globalThis.setInterval=fn=>{poll=fn;return 1;};globalThis.clearInterval=()=>clears++;
- const v=await mount(kit());v.materialWatcher.stop();let w,calls=0;
+ const v=await mount(kit());v.materialWatcher.stop();v.plantWatcher?.stop();let w,calls=0;
  try {w=watchMaterialCatalogue(v,{api:async()=>{calls++;return new Response('',{status:403});}});await w.check();const n=calls;
   await poll();await w.check();window.dispatchEvent(new Event('focus'));await settle();assert.equal(calls,n);assert.ok(clears);assert.equal(streams.at(-1).closed,true);
  }finally{w?.stop();v.dispose();globalThis.EventSource=native;globalThis.setInterval=interval;globalThis.clearInterval=clear;}
 });
 await test('panel_uses_forwarded_push_without_another_stream',async()=>{
  const {watchMaterialCatalogue}=await import(file('static/twin/material_watch.js'));const native=globalThis.EventSource;let opened=0;
- globalThis.EventSource=class{constructor(){opened++;}close(){}};current=record();const v=await mount(kit());v.materialWatcher.stop();location.search='?panel=true&kiosk=true';let w;
+ globalThis.EventSource=class{constructor(){opened++;}close(){}};current=record();const v=await mount(kit());v.materialWatcher.stop();v.plantWatcher?.stop();location.search='?panel=true&kiosk=true';let w;
  try {const before=opened;w=watchMaterialCatalogue(v,{api});await w.check();assert.equal(opened,before);
   current=record(24,'#1122aa');document.dispatchEvent(new CustomEvent('chf-server-update'));await settle();assert.equal(siding(v).color.getHexString(),'1122aa');
  }finally{w?.stop();v.dispose();location.search='?test=1';globalThis.EventSource=native;}
@@ -280,7 +280,7 @@ await test('ordinary_editor_receives_existing_server_stream_and_closes_it',async
  const native=globalThis.EventSource,streams=[];globalThis.EventSource=class {
   constructor(url){this.url=url;streams.push(this);}close(){this.closed=true;}
  };
- window.chfAuthUrl=url=>url+'?person=token';current=record();const v=await mount(kit());v.materialWatcher.stop();let w;
+ window.chfAuthUrl=url=>url+'?person=token';current=record();const v=await mount(kit());v.materialWatcher.stop();v.plantWatcher?.stop();let w;
  try {const start=streams.length;w=watchMaterialCatalogue(v,{api});await w.check();for(let i=0;i<200&&streams.length===start;i++)await new Promise(r=>setTimeout(r,10));
   const stream=streams[start];assert.ok(stream,'ordinary editor has an update subscription');
   assert.equal(stream.url,'/api/stream?person=token');current=record(11,'#667788');const before=reads;
@@ -295,7 +295,7 @@ await test('two_tabs_share_one_update_stream_and_hand_it_over',async()=>{
   constructor(url){this.url=url;streams.push(this);}close(){this.closed=true;}
  };
  const until=async(ok,why)=>{for(let i=0;i<200&&!ok();i++)await new Promise(r=>setTimeout(r,10));assert.ok(ok(),why);};
- current=record();const v=await mount(kit());v.materialWatcher.stop();await settle();let a,b,readsA=0,readsB=0;
+ current=record();const v=await mount(kit());v.materialWatcher.stop();v.plantWatcher?.stop();await settle();let a,b,readsA=0,readsB=0;
  try {const start=streams.length;
   a=watchMaterialCatalogue(v,{api:(...x)=>{readsA++;return api(...x);}});await a.check();
   await until(()=>streams.length===start+1,'the first tab opens the stream');
@@ -329,6 +329,7 @@ await test('mounted_bake_chain_stales_only_lights_reaching_the_changed_material'
   queueMicrotask(()=>this.onmessage({data:{id:job.id,result:{mipmaps,format:job.format}}}));}terminate(){}};
  globalThis.Renderer.prototype.extensions={has:()=>false};
  globalThis.fetch=async url=>{
+  if(url==='/api/house/twin/plants')return new Response(JSON.stringify({revision:0,species:{}}));
   if(url==='/api/house/twin/materials/manifest')return api('api/house/twin/materials/manifest');
   if(url==='/api/house/live')return new Response(JSON.stringify({markers:lights.map(l=>({...l,device_id:l.device,kind:'light',placed:true}))}));
   if(url.includes('/api/house/bakes/'))return url.endsWith('.png')?new Response(new Uint8Array([1]),{headers:{etag:'seed'}}):new Response(JSON.stringify(publication));
@@ -357,4 +358,5 @@ if __name__ == '__main__':
                cwd=ROOT, encoding='utf-8') for path in ['static/twin/twin_view.js','static/twin/twin_library.js']}
     code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'plan': plan, 'baselineSources': sources})
     print(out)
+    assert 'Plant species read failed' not in out, 'mounted fixture must serve the species catalogue'
     sys.exit(code or 0)

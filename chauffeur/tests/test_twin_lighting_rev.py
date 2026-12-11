@@ -13,6 +13,10 @@ FIXTURE = Path(__file__).parent / 'fixtures/twin_model/household-2026-11-09.json
 
 
 def test_content():
+    null_site = {'site': None}
+    assert len(fingerprint(null_site)) == 32
+    assert fingerprint(null_site) != fingerprint({'site': {}}), 'null site stays in canonical content'
+    assert null_site == {'site': None}, 'null site is not mutated'
     model = json.loads(FIXTURE.read_text(encoding='utf8'))
     original = deepcopy(model)
     baked = fingerprint(model)

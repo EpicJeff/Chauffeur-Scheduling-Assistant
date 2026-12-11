@@ -507,7 +507,8 @@ for(const time of ['now','day','night']){const b=new Element('button');b.dataset
 location.search='?test=1&tier=low&panel=true&kiosk=true';
 const outline=[[0,0],[30,0],[30,20],[0,20]],b={id:'b',name:'House',position:[0,0],levels:[{id:'L1',elevation:0,ceiling:8,outline}],
  rooms:[{id:'r',name:'Room',level:'L1',polygon:outline}],walls:[],openings:[],lights:[],roof:{sections:[]}};
-globalThis.fetch=async path=>String(path).endsWith('api/house/twin')?{ok:true,json:async()=>({plan:{buildings:[b],site:{},materials:{}},kit_id:'kit'})}
+globalThis.fetch=async path=>String(path).endsWith('api/house/twin/plants')?new Response(JSON.stringify({revision:0,species:{}}))
+ :String(path).endsWith('api/house/twin')?{ok:true,json:async()=>({plan:{buildings:[b],site:{},materials:{}},kit_id:'kit'})}
  :String(path).includes('api/house/twin/kit/')?{ok:true,json:async()=>({materials:{}})}:{ok:false,status:503,json:async()=>({available:false})};
 await import(file('static/twin/twin_view.js'));
 await new Promise(resolve=>setTimeout(resolve,50));
@@ -684,5 +685,6 @@ if __name__ == '__main__':
     print(out)
     boot_code,boot_out=run_node(BOOT,{'root':ROOT.as_posix()},timeout=280)
     print(boot_out)
+    assert 'Plant species read failed' not in out + boot_out, 'mounted fixture must serve the species catalogue'
     gestures=run(GESTURES, prefix='chauffeur_levels_gestures_',timeout=280)
     sys.exit(code or boot_code or gestures or 0)

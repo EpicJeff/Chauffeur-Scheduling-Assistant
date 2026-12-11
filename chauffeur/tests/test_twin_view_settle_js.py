@@ -49,7 +49,8 @@ await test('model_fixture_move_replaces_only_its_copy_and_reuses_buildings',asyn
  const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
  const original=GLTFLoader.prototype.loadAsync,fetchBefore=globalThis.fetch;
  const asset='test-settle-lamp';kit.manifest[asset]={model:'model.gltf',files:{'model.gltf':true}};
- window.location={href:'http://test/house/twin'};globalThis.fetch=async()=>({ok:false,status:404});
+ window.location={href:'http://test/house/twin'};globalThis.fetch=async url=>String(url).endsWith('api/house/twin/plants')
+  ?new Response(JSON.stringify({revision:0,species:{}})):({ok:false,status:404});
  GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(),new T.MeshStandardMaterial()))});
  let v;
  try{
@@ -260,7 +261,8 @@ await test('item_preview_scale_rotation_and_cancel_match_cold_without_generation
  const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
  const original=GLTFLoader.prototype.loadAsync,fetchBefore=globalThis.fetch;
  const asset='test-preview-object';kit.manifest[asset]={model:'model.gltf',files:{'model.gltf':true}};
- window.location={href:'http://test/house/twin'};globalThis.fetch=async()=>({ok:false,status:404});
+ window.location={href:'http://test/house/twin'};globalThis.fetch=async url=>String(url).endsWith('api/house/twin/plants')
+  ?new Response(JSON.stringify({revision:0,species:{}})):({ok:false,status:404});
  GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(
   new T.SphereGeometry(1,8,6).scale(1,2,3),new T.MeshStandardMaterial({name:'preview-object'})))});
  let v;
@@ -510,4 +512,5 @@ finish();
 if __name__ == '__main__':
     code, out = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=120)
     print(out)
+    assert 'Plant species read failed' not in out, 'mounted fixture must serve the species catalogue'
     sys.exit(code or 0)

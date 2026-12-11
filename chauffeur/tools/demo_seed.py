@@ -26,7 +26,7 @@ INVENTED_TEXT = frozenset((
     'Moonkite team practice', 'Cloud orchestra', 'Paper comet workshop', 'Pretend Meadow',
     'Imaginary music loft', 'Make-believe craft studio', 'Moonbeam lantern', 'Starlight floor lamp',
     'Cloud room temperature', 'Cloud room', 'Demo ground', 'Demo cottage', 'Demo hip wing', 'Garden awning', 'Porch camera',
-    'Demo sofa', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo garage sensor',
+    'Demo sofa', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo garage sensor', 'Demo Weeping Maple',
     'Seat', 'Frame', 'Cushion', 'Glass', 'Clover rover', 'Clover rover dock',
     'Demo lighting pack', 'Wall sconce', 'Table lamp', 'Side table', 'Planter',
     'Demo TV', 'Body', 'Screen', 'Demo wall sconce', 'Demo twin lamp', 'Brass', 'Shade', 'Mount', 'Bulb', 'Lower bulb', 'Upper bulb',
@@ -1535,6 +1535,47 @@ def _garden_bench_parts():
     cushion.add_beveled_box(-0.15, 0.50, 0.06, 0.78, 0.09, 0.39, bevel=0.03)
     glass.add_beveled_box(0.63, 0.56, 0.04, 0.29, 0.018, 0.38, bevel=0.004)
     return materials, parts
+
+
+def seed_library_plants():
+    """One invented species for the opt-in Library Plants shot, in demo storage."""
+    from pathlib import Path
+    root = _require_demo_storage('demo plant species seed')
+    from services import twin_plants, twin_store
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo plant species seed refused non-demo twin store')
+    existing = next((record for record in twin_plants.catalogue(include_archived=True)['species']
+                     if record['name'] == 'Demo Weeping Maple'), None)
+    fields = dict(name='Demo Weeping Maple', kind='tree', season='deciduous', base='Oak Medium',
+                  options={'branch': {'angle': {'1': 85}, 'force': {'direction': {'y': -1}, 'strength': 0.02}},
+                           'leaves': {'count': 8, 'tint': 0xC88343}})
+    record = (twin_plants.update(existing['id'], dict(fields, archived=False), 'demo') if existing
+              else twin_plants.create(fields, 'demo'))
+    return record['id']
+
+
+DEMO_SPECIES_PLANTING = 'demo-species-maple'
+DEMO_SPECIES_BASE_PLANTING = 'demo-species-base-oak'
+
+
+def seed_plant_species():
+    """The invented species planted in the yard beside its unedited base, for the opt-in twin shot."""
+    from services import twin_store
+    species_id = seed_library_plants()
+    planted = [dict(id=DEMO_SPECIES_PLANTING, kind='tree', species=species_id, preset='Oak Medium',
+                    at=[10, -36], height=25, seed=1),
+               dict(id=DEMO_SPECIES_BASE_PLANTING, kind='tree', preset='Oak Medium',
+                    at=[34, -36], height=25, seed=1)]
+    ids = {p['id'] for p in planted}
+
+    def place(before):
+        model = copy.deepcopy(before)
+        site = model.setdefault('site', {})
+        site['planting'] = [p for p in site.get('planting', []) if p.get('id') not in ids] + planted
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo species planting')
+    return species_id
 
 
 def online_model_demo():

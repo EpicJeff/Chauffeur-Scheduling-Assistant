@@ -22,6 +22,7 @@ import { applyYardLook } from './yard_look.js';
 import { applyWaterLook } from './effects/water_surface.js';
 import { base, disposeObject, manifest, currentMaterial, applyMaterialParams, copyMaterialParams, alphaModeOf, scaleStyledFadeAlpha } from './twin_library.js';
 import { watchMaterialCatalogue } from './material_watch.js';
+import { watchPlantSpecies } from './plant_watch.js';
 import { watchTwinPlan } from './plan_watch.js';
 import { grassLawn } from './yard_grass.js';
 import { TIERS, pickTier, rendererName } from './twin_tiers.js';
@@ -1196,6 +1197,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     get site() { return site; },
     get materialManifest() { return manifest(kit); },
+    async refreshPlants() {
+      while (rebuildWork) await rebuildWork;
+      if (disposed || !twin || yardGroup?.userData.yardKey === yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan) })) return;
+      deferYard(plan, revision);
+      startBake();
+    },
     async refreshMaterials(ids) {
       while (rebuildWork) await rebuildWork;
       if (disposed || !twin) return;
@@ -3280,6 +3287,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       view.meter?.stop();
       view.gridDebug?.stop();
       view.materialWatcher?.stop();
+      view.plantWatcher?.stop();
       view.planWatcher?.stop();
       for (const release of [...materialBindings.values()]) release();
       view.levels?.stop();
@@ -3705,6 +3713,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   if (editor) view.editorCamera = mountEditorCamera(view, el);
   resize();
   try {
+    view.plantWatcher = watchPlantSpecies(view);
+    await view.plantWatcher.ready;
+    if (disposed) return view;
     await view.rebuild(plan);
     // Keep the outline program referenced, so the first room selection and
     // reselecting after Clear never request a shader on the interaction frame.
