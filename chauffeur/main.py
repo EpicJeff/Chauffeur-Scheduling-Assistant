@@ -7988,6 +7988,81 @@ def save_house_twin_energy(body: dict = Body(...)):
     return {'saved': True}
 
 
+def _twin_mower(object_id):
+    from services import twin_objects, twin_store
+    model = twin_store.current_model() or {}
+    mower = next((p for p in twin_objects.placed_objects(model)
+                  if p.get('id') == object_id and twin_objects.kind(p) == 'mower' and p.get('state') != 'ghost'), None)
+    if mower is None:
+        raise HTTPException(status_code=400, detail='Choose a mower on this site.')
+    return model, mower.get('mower_entity')
+
+
+@app.get('/api/house/twin/mowers/{object_id}/areas')
+def twin_mower_areas(object_id: str):
+    from services import ha_api, mower_adapters
+    _, eid = _twin_mower(object_id)
+    if not ha_api.is_available():
+        return {'ha': False, 'supported': False, 'reason': 'Home Assistant is not connected.', 'areas': []}
+    if not eid:
+        return {'ha': True, 'supported': False, 'reason': 'Link this mower to a Home Assistant mower.', 'areas': []}
+    registry = ha_api.get_entity_registry()
+    return {'ha': True, **mower_adapters.adapter_for(eid, registry).areas(eid, ha_api.get_states(), registry, ha_api.get_services())}
+
+
+@app.post('/api/house/twin/mowers/{object_id}/mow')
+def twin_mower_mow(object_id: str, request: Request, body: dict = Body(...)):
+    from services import ha_api, mower_adapters, control_rules
+    model, eid = _twin_mower(object_id)
+    if not ha_api.is_available():
+        raise HTTPException(status_code=503, detail='Home Assistant is not connected.')
+    if not eid:
+        raise HTTPException(status_code=400, detail='Link this mower to a Home Assistant mower.')
+    zones = body.get('zones')
+    if not isinstance(zones, list) or not zones or any(not isinstance(z, str) for z in zones):
+        raise HTTPException(status_code=400, detail='Choose one or more mowing zones.')
+    by_id = {z['id']: z for z in model.get('site', {}).get('mow_zones', [])}
+    keys = []
+    for identity in dict.fromkeys(zones):
+        zone = by_id.get(identity)
+        if zone is None:
+            raise HTTPException(status_code=400, detail='A selected mowing zone no longer exists.')
+        if zone.get('mower') != object_id:
+            raise HTTPException(status_code=400, detail='Every selected zone must link to this mower.')
+        if not zone.get('area'):
+            raise HTTPException(status_code=400, detail='Link every selected zone to a mower map area.')
+        if zone['area'] not in keys:
+            keys.append(zone['area'])
+    registry, states, services = ha_api.get_entity_registry(), ha_api.get_states(), ha_api.get_services()
+    if services is None:
+        raise HTTPException(status_code=502, detail="Could not read Home Assistant's services.")
+    adapter = mower_adapters.adapter_for(eid, registry)
+    try:
+        calls = adapter.start(eid, keys, states, registry, services)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    targets = [eid]
+    for _, _, data in calls:
+        value = data.get('entity_id', [])
+        targets.extend([value] if isinstance(value, str) else value)
+        targets.extend(data.get('areas', []))
+    # Authorize the entire plan before the first call, including switches turned off.
+    control_rules.guard(request, list(dict.fromkeys(targets)))
+    switches_changed = False
+    for domain, service, data in calls:
+        try:
+            result = ha_api.call_service(domain, service, data)
+        except Exception:
+            result = None
+        if result is None:
+            detail = ("Home Assistant refused part of that mowing request; the mower's area switches may have changed."
+                      if switches_changed else 'Home Assistant refused that mowing request.')
+            raise HTTPException(status_code=502, detail=detail)
+        switches_changed = switches_changed or domain == 'switch'
+    names = {a['key']: a['name'] for a in adapter.areas(eid, states, registry, services)['areas']}
+    return {'ok': True, 'areas': [names[key] for key in keys]}
+
+
 @app.get('/api/house/live')
 def house_live(request: Request):
     from services import control_rules, ha_api, twin_ha, twin_model_hosts

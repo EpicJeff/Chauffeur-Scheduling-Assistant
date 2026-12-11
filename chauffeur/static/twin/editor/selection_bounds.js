@@ -6,8 +6,8 @@ import { SOURCE_LAYER } from '../fixture_models.js';
 // structural proxies already retain their boxes; yard batches and instanced
 // meshes retain ownership metadata (`instances` / `instancePiece` / `snapRanges`).
 const EXCLUDED_KINDS = new Set(['floor', 'level', 'building', 'sheet', 'proposal']);
-const YARD_ALIASES = { pad: 'terraces', retaining_wall: 'terraces', bed: 'beds', edge: 'edges', yard_room: 'yard_rooms' };
-const SITE_COLLECTIONS = ['planting', 'furniture', 'terraces', 'hardscape', 'beds', 'edges', 'fence', 'fire_pit', 'yard_rooms'];
+const YARD_ALIASES = { pad: 'terraces', retaining_wall: 'terraces', bed: 'beds', edge: 'edges', yard_room: 'yard_rooms', mow_zone: 'mow_zones' };
+const SITE_COLLECTIONS = ['planting', 'furniture', 'terraces', 'hardscape', 'beds', 'edges', 'fence', 'fire_pit', 'yard_rooms', 'mow_zones'];
 
 const rangeCache = new WeakMap();
 const rangeWorldCache = new WeakMap();

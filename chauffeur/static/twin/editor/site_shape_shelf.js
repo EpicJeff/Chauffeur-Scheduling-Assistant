@@ -1,4 +1,5 @@
-import { sitePoints, siteRecords } from '../objects.js';
+import { drawMowZoneArea } from './mow_zone_area.js';
+import { objectReferenceChoices, sitePoints, siteRecords } from '../objects.js';
 import { editVertex } from './polygon_handles.js';
 import { shapeKey, shapeCentre, shapeSize, transformShape, shapeOperation, closedShape } from './site_shapes.js';
 import { roundPit, firePitOptions } from '../fire_pits.js';
@@ -100,10 +101,10 @@ export function drawSiteShapeShelf(host, record, { library, ownSlot, canEdit, qu
     });
     label.append(input); parent.append(label); return input;
   }
-  function choice(text, value, values, change) {
+  function choice(text, value, values, change, {allowNone = false} = {}) {
     const label = document.createElement('label'); label.textContent = text;
     const input = document.createElement('select'); input.setAttribute('aria-label', text); input.disabled = !canEdit();
-    for (const [id, title] of values) { const option = document.createElement('option'); option.value = id; option.textContent = title; option.disabled = id === ''; input.append(option); }
+    for (const [id, title] of values) { const option = document.createElement('option'); option.value = id; option.textContent = title; option.disabled = id === '' && !allowNone; input.append(option); }
     input.value = value; input.addEventListener('change', () => { if (canEdit()) save(change(input.value)); });
     label.append(input); section.append(label);
   }
@@ -111,12 +112,18 @@ export function drawSiteShapeShelf(host, record, { library, ownSlot, canEdit, qu
   if (['pool', 'spa'].includes(kind)) drawWaterDrive(section, {getRecord, canEdit, queue, op, report, onSaved, shapeOperation});
   const poolFeature = ['ledge', 'steps', 'spa'].includes(kind);
   const path = piece.kind === 'path';
-  if (!poolFeature && kind !== 'yard_rooms')
+  if (!poolFeature && !['yard_rooms', 'mow_zones'].includes(kind))
     field('Height above surface (ft)', piece.elevation || 0, (_, elevation) => ({ elevation }));
-  if (kind === 'yard_rooms') {
+  if (['yard_rooms', 'mow_zones'].includes(kind)) {
     const name = field('Name', piece.name, (_, name) => ({ name: name.trim() }), section, false);
     name.maxLength = 40; name.minLength = 1;
-    if (!haAvailable) field('Home Assistant area', piece.ha_area || '', (_, ha_area) => ({ ha_area: ha_area.trim() || null }), section, false, true);
+    if (kind === 'yard_rooms' && !haAvailable) field('Home Assistant area', piece.ha_area || '', (_, ha_area) => ({ ha_area: ha_area.trim() || null }), section, false, true);
+  }
+  if (kind === 'mow_zones') {
+    choice('Mower', piece.mower || '', objectReferenceChoices(getPlan(), 'mower'), mower => ({mower: mower || null, area: null}), {allowNone: true});
+    const area = drawMowZoneArea(section, {getRecord, canEdit, queue, report, onSaved,
+      save: change => {const current = getRecord(); return current && op(shapeOperation(current, change));}});
+    ownSlot?.(area);
   }
   if (['pool', 'hardscape', 'beds', 'fire_pit', 'spa'].includes(kind) && (piece.polygon || path || kind === 'fire_pit')) {
     const button = document.createElement('button'); button.type = 'button'; button.textContent = 'Make this a room'; button.disabled = !canEdit();

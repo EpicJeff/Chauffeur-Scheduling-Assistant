@@ -194,6 +194,11 @@ def placed_objects(plan):
 
 
 def clear_deleted_docks(before, after):
+    removed_mowers = {p.get('id') for p in placed_objects(before) if kind(p) == 'mower'} - {
+        p.get('id') for p in placed_objects(after) if kind(p) == 'mower'}
+    for zone in after.get('site', {}).get('mow_zones', []):
+        if zone.get('mower') in removed_mowers:
+            zone.update(mower=None, area=None)
     removed = {p.get('id') for p in placed_objects(before) if kind(p) == 'mower_dock'} - {
         p.get('id') for p in placed_objects(after) if kind(p) == 'mower_dock'}
     for piece in placed_objects(after):
@@ -203,6 +208,10 @@ def clear_deleted_docks(before, after):
 
 def validate_plan_mowers(plan):
     """Whole-plan saves obey the mower field rules too, before normalization."""
+    from services import twin_site_shapes
+    for zone in plan.get('site', {}).get('mow_zones', []):
+        twin_site_shapes.validate('mow_zones', zone)
+        twin_site_shapes.validate_mower_link(zone, plan)
     for piece in placed_objects(plan):
         validate_builtin(piece)
         if kind(piece) != 'mower':

@@ -595,12 +595,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
       return;
     }
-    const yard = !buildingId && plan.site?.yard_rooms?.find(r => r.id === id);
+    const yard = !buildingId && [...(plan.site?.yard_rooms || []), ...(plan.site?.mow_zones || [])].find(r => r.id === id);
     if (yard) {
       const geometry = new THREE.BufferGeometry().setFromPoints([...yard.polygon, yard.polygon[0]].map(p =>
         new THREE.Vector3(p[0], groundAt(plan, ...p) + .06, -p[1])));
       const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ fog: false, color: accent, transparent: true, opacity: isHover ? .4 : .65, depthTest: false }));
-      Object.assign(line.userData, { pieceId: id, kind: 'yard_room' });
+      Object.assign(line.userData, { pieceId: id, kind: pick.kind === 'mow_zones' ? 'mow_zones' : 'yard_room' });
       line.userData.isHover = isHover; line.renderOrder = 10; twin.root.add(markEditorOverlay(line)); selectionLines.push(line); return;
     }
     const bldg = buildingId ? plan.buildings.find(b => b.id === buildingId) : null;

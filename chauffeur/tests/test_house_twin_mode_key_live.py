@@ -94,9 +94,9 @@ def scenario_escape_closes_and_returns_focus():
     with served.browser(launch_args=L.GPU_ARGS) as page:
         open_view(page, served)
         button = page.get_by_role('button', name='Legend', exact=True)
-        # Tab from the last mode reaches the native button; Enter/Space get their
+        # Tab from the last mode (Mowing) reaches the native button; Enter/Space get their
         # real browser activation rather than a synthetic click in a fake DOM.
-        page.get_by_role('button', name='Security', exact=True).focus()
+        page.get_by_role('button', name='Mowing', exact=True).focus()
         page.keyboard.press('Tab')
         check(button.evaluate('(n) => document.activeElement === n'), 'Legend is in tab order')
         page.keyboard.press('Enter')

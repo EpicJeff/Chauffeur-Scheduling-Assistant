@@ -8,7 +8,7 @@ const {applyObject}=await import(file('static/twin/objects.js'));
 const {copyPoint}=await import(file('static/twin/model_anchors.js'));
 const {objectLightsOf}=await import(file('static/twin/bake/runtime.js'));
 const {mergeStatic}=await import(file('static/twin/twin_generator.js'));
-const ids=['lights','climate','energy','security'];
+const ids=['lights','climate','energy','security','mowing'];
 const checks=[],check=(name,fn)=>checks.push([name,fn]);
 const button=id=>document.querySelector(`[data-mode="${id}"]`);
 const event=(node,type,init={})=>node.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,...init}));
@@ -357,16 +357,19 @@ check('every combination independently controls lights, climate, ribbons, legend
   t.live.stop();t.view.tier='medium';const lighting=[];t.view.setLiveLamps=on=>lighting.push(on);
   const b=t.view.plan.buildings[0];b.roof={sections:[{id:'roof',kind:'flat',rect:[-40,-10,40,20],pitch:0,plate:10,overhang:0,level:'L1'}]};
   b.solar_zones=[{id:'z',roof:'roof',plane:[0,0,10],rect:[-30,-5,-10,5]}];
+  t.view.plan.site={...t.view.plan.site,mow_zones:[{id:'mow',name:'Lawn',polygon:[[0,0],[10,0],[0,10]]}]};
   t.live=await liveModule.mountLive(t.view,{api:t.api});
   assert.deepEqual(t.live.modes(),ids);assert.equal(t.view.live.mode,'all');
   const cone=tagged(t,'cameraCone')[0],red=tagged(t,'securityAttention'),floors=tagged(t,'lightWash');
   assert.ok(cone&&red.length&&floors.length);assert.ok(t.live.energy().ribbons.some(r=>r.visible));
-  for(let bits=0;bits<16;bits++){
+  const mowing=[];t.view.scene.traverse(o=>{if(o.userData.twinMode==='mowing')mowing.push(o);});assert.equal(mowing.length,2);
+  for(let bits=0;bits<32;bits++){
    const enabled=ids.filter((_,i)=>bits&(1<<i));t.live.setModes(enabled);t.live.draw();
    assert.deepEqual(t.live.modes(),enabled);
    for(const id of ids)assert.equal(button(id).getAttribute('aria-pressed'),String(enabled.includes(id)));
-   assert.equal(button('all').getAttribute('aria-pressed'),String(bits===15));
+   assert.equal(button('all').getAttribute('aria-pressed'),String(bits===31));
    assert.equal(cone.visible,enabled.includes('security'));
+   assert.ok(mowing.every(o=>o.visible===enabled.includes('mowing')));
    assert.equal(red.some(o=>o.visible),enabled.includes('security'));
    assert.equal(document.querySelector('.twin-climate-labels').hidden,!enabled.includes('climate'));
    assert.equal(floors.some(f=>f.parent.visible),enabled.includes('climate'));
@@ -444,13 +447,15 @@ check('device storage round trips custom and empty selections, invalid and throw
  }finally{Object.defineProperty(window,'localStorage',{configurable:true,writable:true,value:original});}
 });
 check('offline fire-only live layer shares the same controls, storage and mode readers',async()=>{
+ const previous=window.localStorage,data=new Map([[MODE_STORAGE_KEY,JSON.stringify(ids)]]);
+ window.localStorage={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value)};
  const t=await rig({devices:[]});try{
   t.live.stop();t.view.plan.effect_fixtures=[{id:'fire',type:'fire',at:[0,0,0],always_on:true}];
   t.live=await liveModule.mountLive(t.view,{layout:{available:false}});assert.ok(t.live?.offlineEffects);
   await press(button('all'));assert.equal(t.live.mode,'none');
   t.live.setModes(['climate','security']);assert.deepEqual(t.live.modes(),['climate','security']);
   t.live.setMode('lights');assert.equal(t.live.mode,'lights');
- }finally{t.cleanup();}
+ }finally{t.cleanup();window.localStorage=previous;}
 });
 let failed=0;for(const[n,f]of checks)try{await f();console.log('  ok '+n);}catch(e){failed++;console.log('  FAIL '+n+' '+e.stack);}
 assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);console.log(`${checks.length-failed}/${checks.length} mode checks passed`);process.exit(failed?1:0);

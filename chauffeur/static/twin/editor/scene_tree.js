@@ -80,7 +80,7 @@ export function sceneRows(plan) {
   }
   const yard = add({ id: 'yard' }, 'group', null, null, 'Yard');
   for (const [collection, kind, title] of [['terraces','terraces','Pad'],['hardscape','hardscape','Path / hardscape'],['beds','beds','Planting bed'],['edges','edges','Edge planting'],
-    ['pool','pool','Pool'],['fire_pit','fire_pit','Fire pit'],['fence','fence','Fence'],['yard_rooms','yard_rooms','Yard room'],['planting','planting','Plant'],['furniture','furniture','Furniture'],['devices','device','Device']]) {
+    ['pool','pool','Pool'],['fire_pit','fire_pit','Fire pit'],['fence','fence','Fence'],['yard_rooms','yard_rooms','Yard room'],['mow_zones','mow_zones','Mowing zone'],['planting','planting','Plant'],['furniture','furniture','Furniture'],['devices','device','Device']]) {
     for (const [i, p] of list(plan?.site?.[collection]).entries()) {
       const piece = { ...p, id: p.id || `${kind}:${i}` }, row = add(piece, kind, yard, null, p.name || `${title} ${i + 1}`, { piece, visibilityKind: p.object_kind === 'lamp' ? 'fixture' : visibilityKind(kind) });
       if (kind === 'pool') for (const f of p.features || []) add(f, f.kind, row, null, label(f, f.kind), { piece: f, poolId: piece.id });
@@ -99,7 +99,7 @@ export function sceneRows(plan) {
 const searchTypes = {
   light_fixture: 'light fixture lamp', effect_fixture: 'effect fixture', fixture: 'fixture', light: 'light',
   porch_post: 'post porch', porch_door: 'door porch', porch_fireplace: 'fireplace fire porch', porch_stair: 'stairs stair porch', terraces: 'pad terrace', hardscape: 'path hardscape',
-  beds: 'bed planting', edges: 'edge', planting: 'plant', yard_rooms: 'yard room', solar_zone: 'solar',
+  beds: 'bed planting', edges: 'edge', planting: 'plant', yard_rooms: 'yard room', mow_zones: 'mowing zone mower', solar_zone: 'solar',
 };
 // Keep original offsets for labels, including camel-case boundaries. Queries
 // use literal prefixes, so punctuation never becomes query syntax or HTML.

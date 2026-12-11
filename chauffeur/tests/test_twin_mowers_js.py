@@ -86,6 +86,7 @@ check('moving a building item respects its parent and samples graded ground with
  t.view.plan.site.furniture=[];t.view.plan.buildings[0].items=[t.mower,t.dock];
  await hostItem(t,t.mower,[9,9]);await hostItem(t,t.dock,[2,3]);
  const parent=new THREE.Group();parent.position.set(5,2,7);parent.rotation.y=Math.PI/3;parent.scale.setScalar(.3048);t.view.scene.add(parent);parent.add(t.node);
+ const dockNode=new THREE.Group();dockNode.userData.pieceId='d';parent.add(dockNode);
  t.layer.update();t.node.updateWorldMatrix(true,true);const world=t.node.getWorldPosition(new THREE.Vector3());assert.ok(Math.abs(world.x-2*.3048)<1e-6);assert.ok(Math.abs(world.z+3*.3048)<1e-6);
  assert.ok(document.querySelector('[data-mower-label="m"]'),'hosted mower has a row and label');
  assert.ok(Math.abs(world.y-2.04)<1e-6,'hosted mower parks above its authored slab');
@@ -150,6 +151,16 @@ check('stale uses receive time after first fix and only mowing ages out',async()
    t.clock+=1000;t.layer.draw();assert.ok(Math.abs(t.node.position.z+8*.3048)<1e-5);
   }finally{t.dispose();}
  }
+});
+check('building mower parked at a site dock takes dock ground and elevation',async()=>{
+ const t=await fixture();try{
+ t.view.plan.site.furniture=[t.dock];t.view.plan.buildings[0].items=[t.mower];
+ await hostItem(t,t.mower,[9,9]);t.node.position.y=7;
+ t.dock.asset='builtin-mower-dock';t.dock.elevation=2;
+ t.view.plan.site.terraces=[{polygon:[[-10,-10],[20,-10],[20,20],[-10,20]],height:4,blend:0}];
+ t.layer.update();const world=t.node.getWorldPosition(new THREE.Vector3());
+ assert.ok(Math.abs(world.y-(6*.3048+.04))<1e-6,'site dock uses ground + dock elevation + park lift, not mower slab');
+ }finally{t.dispose();}
 });
 check('building dock plate uses authored slab height for site mower',async()=>{
  const t=await fixture();try{

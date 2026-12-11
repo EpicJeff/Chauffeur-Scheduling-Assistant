@@ -21,7 +21,7 @@ const key = r => JSON.stringify([r.buildingId ?? null, r.pieceId]);
 const idOf = r => r?.pieceId ?? r?.piece?.id ?? r?.id;
 const bidOf = r => r?.buildingId ?? (typeof r?.building === 'string' ? r.building : r?.building?.id);
 const refOf = r => ({ kind: r.kind, pieceId: idOf(r), ...(bidOf(r) ? { buildingId: bidOf(r) } : {}) });
-const shapes = ['terraces', 'hardscape', 'beds', 'edges', 'fence', 'fire_pit'];
+const shapes = ['terraces', 'hardscape', 'beds', 'edges', 'fence', 'fire_pit', 'mow_zones'];
 const free = ['planting', 'furniture', ...shapes];
 const centre = points => [0, 1].map(i => (Math.min(...points.map(p => p[i])) + Math.max(...points.map(p => p[i]))) / 2);
 const fields = (p, names) => Object.fromEntries(names.filter(k => p[k] !== undefined).map(k => [k, clone(p[k])]));
@@ -324,7 +324,7 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
     if (shapes.includes(e.kind)) return { ...fields(p, ['rotation', 'elevation']), ...fields(p, e.kind === 'fence' ? ['polyline', 'height', 'style', 'type', 'materials']
       : e.kind === 'fire_pit' ? ['shape', 'polygon', 'at', 'radius', 'fuel', 'body', 'top', 'height_in', 'glass', 'entity', 'materials']
         : p.kind === 'path' ? ['kind', 'points', 'width', 'widths', 'width_blend', 'corner', 'radius', 'smooth', 'material', 'edging', 'preset', 'pavers', 'materials']
-          : ['polygon', 'material', 'materials']), op: 'add_site_shape', list: e.kind, id };
+          : e.kind === 'mow_zones' ? ['polygon', 'name', 'mower', 'area'] : ['polygon', 'material', 'materials']), op: 'add_site_shape', list: e.kind, id };
     return { ...without(p, ['id', 'src', 'state']), op: 'add_site_item', list: e.kind, id, asset: p.asset || p.preset };
   }
   async function paste({ mode, target, point } = {}) {

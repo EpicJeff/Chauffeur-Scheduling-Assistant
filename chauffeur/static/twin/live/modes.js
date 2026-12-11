@@ -11,6 +11,7 @@ import { screenColour } from '../own_glow.js';
 import { registerClimate, resolveClimateZones, climateRoomKey, climateColors } from './climate.js';
 import { registerEnergy } from './energy.js';
 import { registerSecurity } from './security.js';
+import { registerMowing } from './mow_zones.js';
 import { svgIcon } from './glance_icons.js';
 import { garageLink, garageTarget, garageDriver } from '../garage_door.js';
 import { modeShows, modeName, readModes, saveModes } from './mode_state.js';
@@ -20,7 +21,7 @@ export { modeShows } from './mode_state.js';
 const registry = new Map();
 export function registerMode(mode) { registry.set(mode.id, mode); return mode; }
 export function modes() { return [...registry.values()]; }
-const MODE_ICONS = {all: 'layers', lights: 'lightbulb', climate: 'thermometer', energy: 'zap', security: 'shield'};
+const MODE_ICONS = {all: 'layers', lights: 'lightbulb', climate: 'thermometer', energy: 'zap', security: 'shield', mowing: 'leaf'};
 
 // All is every visualization at once: lit rooms, active HVAC, energy ribbons, security
 // emphasis and camera cones (user, 2026-11-12). It is registered first so its icon leads.
@@ -31,6 +32,7 @@ registerMode({id: 'lights', label: 'Lights', icon: 'lightbulb',
 registerClimate(registerMode);
 registerEnergy(registerMode);
 registerSecurity(registerMode);
+registerMowing(registerMode);
 
 export function roomStates(rooms, states) {
   return rooms.filter(room => room.area_id).map(room => {
@@ -103,7 +105,7 @@ export function mountModes(view, live) {
   const hasEmitters = fixtures || emitters.some(e => e.fire_pit);
   const effects = new Map();
   const overlays = new THREE.Group(); overlays.userData.twinMode = 'modes'; view.scene.add(overlays);
-  const context = {view, live, warm, overlays, lighting(on) { view.setLiveLamps?.(on); rig.show(on); }};
+  const context = {view, live, warm, overlays, modeIds: ids, lighting(on) { view.setLiveLamps?.(on); rig.show(on); }};
   for (const definition of modes()) if (definition.mount) effects.set(definition.id, definition.mount(context));
   const modeKey = mountModeKey(strip, {getSections: () => modes().filter(mode => enabled.has(mode.id)).map(mode => ({
     id: mode.id, icon: mode.icon || MODE_ICONS[mode.id], name: mode.label,

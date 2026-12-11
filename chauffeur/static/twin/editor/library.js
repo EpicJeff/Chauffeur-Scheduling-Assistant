@@ -73,7 +73,7 @@ export function contextSurfaceForHit(plan, hit) {
   if (!data) for (let node = object; node && !data; node = node.parent)
     if (node.userData.kind && node.userData.pieceId) data = node.userData;
   if (!data || data.ghost || data.terrain || !data.pieceId) return null;
-  const aliases = { bed: 'beds', edge: 'edges', retaining_wall: 'terraces', pad: 'terraces', yard_room: 'yard_rooms' };
+  const aliases = { bed: 'beds', edge: 'edges', retaining_wall: 'terraces', pad: 'terraces', yard_room: 'yard_rooms', mow_zone: 'mow_zones' };
   let kind = aliases[data.kind] || data.kind;
   const bid = data.buildingId || data.building;
   const building = plan.buildings?.find(b => b.id === bid);
@@ -943,7 +943,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       for (const { kind, piece } of siteRecords(getPlan()).filter(r => siteShapeKinds.includes(r.kind)).reverse()) {
         if (!objectShown(piece, true)) continue;
         const ps = sitePoints(piece);
-        const hit = kind === 'yard_rooms' ? ps.some((a, i) => edgeDistance(p, a, ps[(i + 1) % ps.length]) < .6)
+        const hit = ['yard_rooms', 'mow_zones'].includes(kind) ? ps.some((a, i) => edgeDistance(p, a, ps[(i + 1) % ps.length]) < .6)
           : piece.kind === 'path' ? pathSurfacePolygons(piece).some(poly => inPolygon(poly, ...p)) : piece.polygon ? inPolygon(ps, ...p) : piece.at ? Math.hypot(p[0] - piece.at[0], p[1] - piece.at[1]) < (piece.radius || 2)
           : ps.some((a, i) => i + 1 < ps.length && edgeDistance(p, a, ps[i + 1]) < .6);
         if (hit) hits.push({ kind, id: piece.id, building: null, distance, point: point.toArray() });

@@ -440,6 +440,7 @@ def get_area_map(ttl: float = 60) -> list:
 
 
 _area_meta_cache = {'ts': 0.0, 'data': None}
+_services_cache = {'ts': 0.0, 'data': None}
 _entity_registry_cache = {'ts': 0.0, 'data': None}
 _device_registry_cache = {'ts': 0.0, 'data': None}
 _floor_registry_cache = {'ts': 0.0, 'data': None}
@@ -464,8 +465,25 @@ def get_entity_registry(ttl: float = 300) -> list:
     """Names, aliases and visibility, with a stale copy when HA cannot answer."""
     return _registry_list('config/entity_registry/list',
                           ('entity_id', 'name', 'original_name', 'aliases', 'area_id',
-                           'device_id', 'hidden_by', 'disabled_by', 'platform'),
+                           'device_id', 'hidden_by', 'disabled_by', 'platform', 'unique_id', 'translation_key'),
                           _entity_registry_cache, ttl)
+
+
+def get_services(ttl: float = 300) -> list | None:
+    """HA's service descriptions, or the last good list on a failed read.
+
+    None means no successful read yet; an empty list is a successful read.
+    """
+    now = time.time()
+    with _cache_lock:
+        if _services_cache['data'] is not None and now - _services_cache['ts'] < ttl:
+            return _services_cache['data']
+    rows = _request('GET', '/services')
+    with _cache_lock:
+        if not isinstance(rows, list):
+            return _services_cache['data']
+        _services_cache.update(ts=now, data=rows)
+    return rows
 
 
 def get_device_registry(ttl: float = 300) -> list:

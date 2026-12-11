@@ -15,6 +15,7 @@ import { isEnergyEntity, houseTempUnit } from './glance.js';
 import { mappedEntities } from './energy_mapping.js';
 import { mountCars } from './cars.js';
 import { mountMowers } from './mowers.js';
+import { hasMowing } from './mow_zones.js';
 import { animateCamera as easeCamera, deviceAtLevel, LEVEL_TUNING } from '../levels.js';
 
 const FT = .3048, unreachable = 'Home Assistant is not reachable.';
@@ -135,9 +136,9 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   if (!layout?.available) {
     const hasFire = allEffectFixtures(view.plan).some(f => f.type === 'fire' && !f.orphaned)
       || !!view.effects?.fixtures?.some(r => r.fixture?.type === 'fire' && !r.fixture?.orphaned);
-    if (!hasFire) return null;
-    // Reuse the pit's mode/lamp/bake rig even without HA. No poll or stream is
-    // needed for an always-on fire; keepLive retries the normal layout later.
+    if (!hasFire && !hasMowing(view.plan)) return null;
+    // Keep authored effects and mowing zones viewable without HA. No poll or
+    // stream is needed here; keepLive retries the normal layout later.
     const empty = {available: false, markers: [], devices: [], rooms: []};
     let modes;
     const live = {offlineEffects: true, layout: () => empty, peek: () => ({}), stale: () => true,
@@ -766,7 +767,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     }
   }
   const live = {
-    refresh, draw, control, openRoom, stop,
+    refresh, draw, control, openRoom, stop, hitMarker,
     looks: () => looks,
     looksRevision: () => looksRevision,
     lightLooks: {

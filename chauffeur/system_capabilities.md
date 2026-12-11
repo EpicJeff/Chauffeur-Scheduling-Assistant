@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1105 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1106 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1106 (2026-12-10, offline tests and demo captures only, NOT device-verified against a real mower; start-by-area unchecked on a Mammotion install): Mowing zones are drawn in the editor, linked to a mower map area, and started from the twin's Mowing mode.**
+
+Design `docs/design/robot-mower-twin.md` piece 2 of 3 (plan and contract: `robot-mower-twin-plan.md`).
+
+- **Zones.** Site shape `mow_zones` (`services/twin_site_shapes.py`), drawn and edited like yard rooms (editor tool and card), with a **Mower** picker and an **Area** picker listing that mower's map areas (`static/twin/editor/mow_zone_area.js`). Zones are non-physical: never drawn by yard, terrain or lawn, and outside the lighting and bake keys. Undo, copy/paste and Move to keep name, mower and area; deleting a mower clears its zones' links.
+- **Adapters.** `services/mower_adapters.py`: Generic (no areas) and Mammotion (an area is a `switch` on the mower's device with translation key `area`/`area_plain` or a numeric `hash` attribute). Start uses `mammotion.start_mow` with the area switches when HA lists it, else turns other area switches off, the chosen ones on, then `lawn_mower.start_mowing`. No integration exposes area shapes, so zones are never auto-created.
+- **Endpoints.** `GET /api/house/twin/mowers/{id}/areas` and `POST /api/house/twin/mowers/{id}/mow` (wall role). Mow checks every zone, its mower link and area, refuses stale keys and other devices' switches, and runs the control-grid guard over the mower and every switch before the first HA call. 503 offline, 400 with a sentence, 502 on an HA refusal (a refusal after a switch changed says so); with no readable HA service list it answers 502 rather than guessing. `ha_api.get_services()` keeps the last good list.
+- **Mowing mode** (`static/twin/live/mow_zones.js`, new mode in the live mode strip). Zone outlines and tint with name labels; tap a zone to choose it, shift-tap or hold to add/remove. A bar per mower lists the chosen zones with **Mow**, **Stop** and **Dock** (by supported features) and a visible reason when Mow is disabled. Zones also draw in All, but zone taps select only when Mowing is picked, so the overview keeps its tap behaviour. Area lists reload after a rebuild and retry 30 s after a failure. The mode selection is stored under a new key: devices that saved the old All still show All, and a chosen "everything but Mowing" is remembered. In All the key says "Choose Mowing to select zones."
+- **Dock.** The built-in dock plate runs under the whole docked mower (z -0.59..+0.275, 530 tris, 1 draw).
+- **Cost.** 2 draws (one LineSegments, one tint mesh), at most 2 programs warmed with the mode, no textures or samplers; nothing when there are no zones.
+- **Demo.** Opt-in shots `twin-mowing-zone-editor` and `twin-mowing-mode`.
+- **Tests:** `test_mower_adapters.py`, `test_twin_mow_zones.py`, `test_twin_mower_zone_api.py`, `test_twin_mow_zone_editor_js.py`, `test_twin_mow_zones_js.py`, `test_twin_mowers_js.py`, `test_twin_mower_models_js.py`, `test_twin_mode_key_js.py`, `test_twin_modes_js.py`, `test_house_twin_mode_key_live.py` (browser), `test_demo_capture.py`.
 
 **v2.499.1105 (2026-12-10, offline tests, the Chromium level test and a demo capture on High and Low only, NOT device-verified): Inside a room the twin viewer stands you in it at eye height and looks around; arrows on doors, passages and stairs take you to the next room.**
 

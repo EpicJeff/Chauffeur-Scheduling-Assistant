@@ -6,7 +6,7 @@ import { anchorsOf, copyPoint } from './model_anchors.js';
 import { ownGlow, emissiveCopy } from './own_glow.js';
 
 const FT = .3048;
-export const siteShapeLabels = { beds: 'Planting bed', hardscape: 'Path / hardscape', edges: 'Edge planting', pool: 'Pool', fire_pit: 'Fire pit', fence: 'Fence', yard_rooms: 'Yard room' };
+export const siteShapeLabels = { beds: 'Planting bed', hardscape: 'Path / hardscape', edges: 'Edge planting', pool: 'Pool', fire_pit: 'Fire pit', fence: 'Fence', yard_rooms: 'Yard room', mow_zones: 'Mowing zone' };
 export const siteShapeKinds = Object.keys(siteShapeLabels);
 export const sitePoints = piece => piece.polygon || piece.points || piece.polyline || (piece.at ? [piece.at] : []);
 export const sitePieces = value => Array.isArray(value) ? value : value ? [value] : [];
