@@ -8,6 +8,8 @@ from test_twin_untouched_house_js import COMMON
 DRIVER = PRELUDE + FAKE_AUDIO + r"""
 // Test the engine against the contract, independently of placeholder synthesis.
 globalThis.voiceRecords=[];
+// Observe private listener storage without adding a diagnostics API to production.
+registerHooks({load(url,ctx,next){const result=next(url,ctx);if(url===file('static/twin/sound/engine.js'))return {...result,source:String(result.source).replace('return engine;', 'engine.listenerStorage = () => lastListener; return engine;')};return result;}});
 registerHooks({resolve(spec,ctx,next){if(spec==='./voices.js'&&ctx.parentURL?.endsWith('/sound/engine.js'))return {url:data(`
  export function createVoice(ctx,type,{seed}){const output=ctx.createGain();output.kind='voice';
  const record={type,seed,params:[],output};globalThis.voiceRecords.push(record);
@@ -78,18 +80,31 @@ await test('listener position, forward and up use a .03 second time constant',as
   for(const name of ['position','forward','up'])for(const axis of ['X','Y','Z'])assert.equal(contexts.at(-1).listener[name+axis].calls.at(-1)[2],.03);
  }finally{e.dispose();}
 });
-await test('disable fades then suspends at 400ms; enable and dispose cancel the timer',async()=>{
+await test('disable keeps dry routing for 1500ms; re-enable releases old rows before fresh voices',async()=>{
  const e=createSoundEngine({getPlan:()=>plan(1)});await e.enable();update(e);const ctx=contexts.at(-1),master=ctx.nodes.find(n=>n.kind==='gain');
  const set=globalThis.setTimeout,clear=globalThis.clearTimeout,pending=new Map();let serial=0;
  globalThis.setTimeout=(fn,ms)=>{const id=++serial;pending.set(id,{fn,ms});return id;};globalThis.clearTimeout=id=>pending.delete(id);
  try{
   const before=ctx.suspended;e.disable();assert.equal(ctx.suspended,before,'fade runs while context is live');near(master.gain.calls.at(-1)[0],0);assert.equal(master.gain.calls.at(-1)[2],.3);
-  assert.ok(ctx.nodes.filter(n=>['panner','biquad'].includes(n.kind)).every(n=>n.out.length===0),'retired routing disconnects immediately');
+  const routing=ctx.nodes.filter(n=>['panner','biquad'].includes(n.kind));
+  assert.ok(routing.every(n=>n.out.length>0),'dry routing stays connected for release');
   assert.ok(ctx.nodes.filter(n=>n.kind==='voice').every(n=>n.stopped),'voice stop is delegated to its own contract');
-  const first=[...pending.values()].find(t=>t.ms===400);assert.ok(first);await e.enable();assert.equal(pending.size,0,'enable cancels suspension');first.fn();assert.equal(ctx.suspended,before,'stale callback cannot suspend enabled context');
-  e.disable();const second=[...pending.values()].find(t=>t.ms===400);assert.ok(second);pending.clear();second.fn();assert.equal(ctx.suspended,before+1);
+  assert.equal(pending.size,2);assert.ok([...pending.values()].every(t=>t.ms===1500));
+  const first=[...pending.values()].at(-1);await e.enable();assert.equal(pending.size,0,'enable cancels suspension and release timers');
+  assert.ok(routing.every(n=>n.out.length===0),'old rows cannot reach master on re-enable');
+  update(e);assert.equal(e.stats().voices,1);assert.ok(ctx.nodes.filter(n=>n.kind==='voice').some(n=>!n.stopped));
+  first.fn();assert.equal(ctx.suspended,before,'stale callback cannot suspend enabled context');
+  e.disable();for(const {fn} of [...pending.values()])fn();pending.clear();assert.equal(ctx.suspended,before+1);
+  assert.ok(ctx.nodes.filter(n=>['panner','biquad'].includes(n.kind)).every(n=>n.out.length===0),'release timer disconnects routing');
   await e.enable();e.disable();assert.ok(pending.size);e.dispose();assert.equal(pending.size,0,'dispose clears the timer');
  }finally{e.dispose();globalThis.setTimeout=set;globalThis.clearTimeout=clear;}
+});
+await test('listener storage retains its three arrays across fixed and moving frames',async()=>{
+ const p=plan(0),e=createSoundEngine({getPlan:()=>p});try{await e.enable();update(e);
+  const stored=e.listenerStorage(),arrays=[stored.position,stored.forward,stored.up];
+  for(let i=0;i<100;i++){update(e);assert.equal(e.listenerStorage(),stored);for(const [j,k] of ['position','forward','up'].entries())assert.equal(e.listenerStorage()[k],arrays[j]);}
+  update(e,{listener:{...listener,position:[1,2,3]}});assert.equal(e.listenerStorage().position,arrays[0]);assert.deepEqual(arrays[0],[1,2,3]);
+ }finally{e.dispose();}
 });
 await test('voice budget keeps incumbents within 25 percent but admits a clear challenger',async()=>{
  for(const tier of ['low','high']){const n=tier==='low'?8:12,p=plan(n+1);p.effect_fixtures.forEach((f,i)=>{f.at=[0,0,4];f.strength=i<n-1?1:i===n-1?.5:.49;});
@@ -179,6 +194,20 @@ await test('toggle pointer sequence that unlocks audio does not immediately swit
 await test('stop removes pending gestures and running reports actual context state',async()=>{
  const e=createSoundEngine();try{assert.equal(e.running(),false);await e.enable();assert.equal(e.running(),true);await contexts.at(-1).suspend();assert.equal(e.running(),false);}finally{e.dispose();}
  const c=await soundControl(),count=contexts.length;c.close();for(const type of gestureTypes){assert.equal(c.listening(type),0);await fire(document,type);}assert.equal(contexts.length,count);
+});
+await test('a resolved but suspended toggle retry can be switched off on the next press',async()=>{
+ const resume=AudioContext.prototype.resume;
+ AudioContext.prototype.resume=function(){this.resumed++;return Promise.resolve();};
+ const c=await soundControl();try{
+  await click(c.toggle);assert.equal(P.readSoundPrefs().on,true);assert.equal(contexts.at(-1).resumed,1);
+  await click(c.toggle);assert.equal(P.readSoundPrefs().on,false);assert.equal(c.mount.stats().enabled,false);
+ }finally{c.close();AudioContext.prototype.resume=resume;}
+});
+await test('cancelled toggle pointer clears its keep-on click before an assistive click',async()=>{
+ const c=await soundControl();try{
+  await fire(document,'pointerdown',{target:c.toggle});await fire(c.toggle,'pointercancel');
+  await click(c.toggle);assert.equal(P.readSoundPrefs().on,false);assert.equal(c.mount.stats().enabled,false);
+ }finally{c.close();}
 });
 await test('preferences default off/.7, clamp, round-trip, invalid and denied storage',()=>{
  localStorage.clear();assert.deepEqual(P.readSoundPrefs(),{on:false,volume:.7});P.writeSoundPrefs({on:true,volume:.4});assert.deepEqual(P.readSoundPrefs(),{on:true,volume:.4});

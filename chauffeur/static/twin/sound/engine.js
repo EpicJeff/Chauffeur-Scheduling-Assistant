@@ -31,12 +31,16 @@ function seedOf(id) {
 export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) {
   const low = tier === 'low', budget = low ? 8 : 12;
   let ctx, master, compressor, room, modules, loading, disposed = false, enabled = false, volume = .7;
-  let sourceCount = 0, mainMs = 0, overview = 1, lastPlan, lastRevision, wallListener, listenerIndoor = false, lastListener;
+  let sourceCount = 0, mainMs = 0, overview = 1, lastPlan, lastRevision, wallListener, listenerIndoor = false, listenerValid = false;
+  const lastListener = {position: [0, 0, 0], forward: [0, 0, 0], up: [0, 0, 0]};
   let masterTarget = null, suspendTimer = null;
   const voices = new Map(), drivers = new Map(), occlusion = new Map(), retiring = new Map();
   const candidates = [], candidatePool = [], keep = new Set();
   const silenceRejection = promise => promise?.catch?.(() => {});
   function cancelSuspend() { clearTimeout(suspendTimer); suspendTimer = null; }
+  function releaseRetiring() {
+    for (const {timer, release} of retiring.values()) { clearTimeout(timer); release(); }
+  }
   function applyMaster(force = false) {
     const value = volume * overview;
     if (force || value !== masterTarget) { target(master.gain, value, ctx.currentTime); masterTarget = value; }
@@ -76,6 +80,8 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
     async enable() {
       if (disposed) return;
       cancelSuspend();
+      // A paused release must never rejoin the fresh mix when audio resumes.
+      releaseRetiring();
       if (!ctx) {
         const Audio = globalThis.AudioContext || globalThis.webkitAudioContext;
         if (!Audio) throw new Error('Sound is unavailable in this browser.');
@@ -103,21 +109,19 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
       cancelSuspend();
       if (ctx) {
         for (const row of voices.values()) retire(row);
-        // A suspended context freezes scheduled ramps. Disconnect retired
-        // routing now so a quick re-enable cannot revive the previous mix.
-        for (const {timer, release} of retiring.values()) { clearTimeout(timer); release(); }
         target(master.gain, 0, ctx.currentTime);
         masterTarget = null;
         suspendTimer = setTimeout(() => {
           suspendTimer = null;
           if (!enabled && !disposed) silenceRejection(ctx.suspend());
-        }, 400);
+        }, 1500);
       }
-      voices.clear(); drivers.clear(); occlusion.clear(); wallListener = null; lastListener = null;
+      voices.clear(); drivers.clear(); occlusion.clear(); wallListener = null; listenerValid = false;
       sourceCount = 0; mainMs = 0;
       candidates.length = 0; candidatePool.length = 0; keep.clear();
     },
     running() { return ctx?.state === 'running'; },
+    context() { return ctx ?? null; },
     setVolume(value) {
       volume = clamp(value);
       if (ctx && enabled) applyMaster();
@@ -179,10 +183,15 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
         }
       }
       const ear = ctx.listener;
-      if (!lastListener || ['position', 'forward', 'up'].some(k => listener[k].some((n, i) => n !== lastListener[k][i]))) {
+      let poseChanged = !listenerValid;
+      for (const name of POSE) for (let i = 0; i < AXES.length; i++) {
+        if (listener[name][i] !== lastListener[name][i]) poseChanged = true;
+      }
+      if (poseChanged) {
         if (ear.positionX) for (const name of POSE) for (let i = 0; i < AXES.length; i++) ear[name + AXES[i]].setTargetAtTime(listener[name][i], when, LISTENER_RAMP);
         else { ear.setPosition(...listener.position); ear.setOrientation(...listener.forward, ...listener.up); }
-        lastListener = {position: [...listener.position], forward: [...listener.forward], up: [...listener.up]};
+        for (const name of POSE) for (let i = 0; i < AXES.length; i++) lastListener[name][i] = listener[name][i];
+        listenerValid = true;
       }
       const factor = 1 - .75 * Math.max(0, Math.min(1, (cameraDistanceFt - 150) / 250));
       overview = factor; applyMaster();
@@ -194,7 +203,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
       engine.disable(); disposed = true;
       cancelSuspend();
       globalThis.document?.removeEventListener('visibilitychange', visibility);
-      for (const {timer, release} of retiring.values()) { clearTimeout(timer); release(); }
+      releaseRetiring();
       if (ctx) { room.disconnect(); master.disconnect(); compressor.disconnect(); silenceRejection(ctx.close()); }
     },
   };

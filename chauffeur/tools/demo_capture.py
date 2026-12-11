@@ -80,6 +80,7 @@ RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event'
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
 OPT_IN_SHOTS += ('library-models-online',)
+OPT_IN_SHOTS += ('twin-sound',)
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -198,6 +199,8 @@ SURFACE_LABELS['twin-camera-live'] = 'Porch camera live ring card'
 SURFACE_LABELS['twin-security-cameras'] = 'Security mode with a pinned live camera'
 SURFACE_LABELS.update(dict(zip(SKY_ORBIT_STILLS, ('house orbit at its default height', 'house orbit at eye height', 'look-up tilt at a high sun'))))
 SURFACE_LABELS['library-models-online'] = 'online model library'
+SURFACE_LABELS.update({name: 'Sound control on, yard water and fire pit playing'
+                       for name in ('twin-sound', 'twin-sound-wall')})
 
 OVERVIEW_CAMERA = dict(position=[-9, 12.5, 20], target=[8.3, 0.2, -2.1])
 ROBOT_MOWER_CAMERA = dict(position=[8.2, 3.2, 10.2], target=[4.7, .1, 5.8])
@@ -357,6 +360,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('[data-mower-label="demo-mower"]')
       && view.plan?.site?.furniture?.some(p => p.asset === 'builtin-mower-dock')
       && view.plan?.site?.furniture?.some(p => p.asset === 'builtin-mower');
+  }
+  if (shot === 'twin-sound' || shot === 'twin-sound-wall') {
+    ready = path.endsWith('/house/twin') && twin && seen('#twin-sound-toggle');
+    if (final) ready = ready && view.sound?.stats().enabled && view.sound.stats().voices >= 3
+      && document.querySelector('#twin-sound-toggle')?.getAttribute('aria-pressed') === 'true'
+      && seen('#twin-sound-volume');
   }
   if (shot === 'twin-mower-equipment-editor') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -1084,6 +1093,7 @@ def capture(out, shots, timeout=82):
         # opt-in yard changes must not alter another shot's baseline.
         isolated = ('twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras')
         isolated += ('twin-robot-mower',)
+        isolated += ('twin-sound',)
         isolated += ('twin-mowing-zone-editor',)
         isolated += ('twin-mowing-mode',)
         isolated += ('twin-mowing-coverage',)
@@ -1296,6 +1306,51 @@ def _capture_robot_mower(page, save, goto_surface, out, iso):
     save(page, 'twin-robot-mower', True)
 
 
+SOUND_RENDER = """() => {
+  const v = window.__twin, r = v.renderer3;
+  r.info.reset(); v.render();
+  return {calls: r.info.render.calls, triangles: r.info.render.triangles, programs: r.info.programs.length};
+}"""
+
+SOUND_STATS = """(async () => {
+  const v = window.__twin;
+  let total = 0;
+  for (let i = 0; i < 120; i++) {
+    await new Promise(done => requestAnimationFrame(done));
+    v.render(); total += v.sound.stats().mainMs;
+  }
+  const ctx = v.sound.context();
+  return v.soundCaptureStats = {stats: v.sound.stats(), mainMs: total / 120, frames: 120,
+    ctx: {state: ctx.state, baseLatency: ctx.baseLatency ?? null, outputLatency: ctx.outputLatency ?? null}};
+})()"""
+
+
+def _capture_sound(page, save, goto_surface, out):
+    # Both navigations start off; only the actual Playwright click enables sound.
+    page.add_init_script("localStorage.setItem('chf.twin.sound', 'off');")
+    measurements = {}
+    for name, suffix in (('twin-sound', ''), ('twin-sound-wall', '&panel=true&kiosk=true')):
+        goto_surface(page, name, 'house/twin?tier=high&test=1' + suffix)
+        with _shot_stage(name, 'sound gesture and cost'):
+            page.wait_for_function('() => !!window.__twin?.sound', timeout=READY_TIMEOUT)
+            _settle(page, True)
+            off = page.evaluate(SOUND_RENDER)
+            page.locator('#twin-sound-toggle').click()
+            page.wait_for_function('() => {const s = window.__twin?.sound?.stats(); return s?.enabled && s.voices >= 3;}',
+                                   timeout=READY_TIMEOUT)
+            _ready_evaluate(page, SOUND_STATS)
+            stats = page.evaluate('() => window.__twin.soundCaptureStats')
+            on = page.evaluate(SOUND_RENDER)
+            if off != on:
+                raise RuntimeError(f'{name}: sound changed render counts: {off} -> {on}')
+            stats['render'] = dict(off=off, on=on)
+            measurements[name] = stats
+        save(page, name, True)
+    # Keep the main shot's diagnostics at the top level, with the wall check beside it.
+    result = dict(measurements['twin-sound'], wall=measurements['twin-sound-wall'])
+    (Path(out) / 'twin-sound.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+
+
 def _still_names(shots):
     return [name for shot in shots for name in (PATH_WIDTH_STILLS if shot == 'path_widths' else
             ORTHO_VIEW_STILLS if shot == 'twin-ortho-views' else
@@ -1308,6 +1363,7 @@ def _still_names(shots):
             SHADE_MATCH_STILLS if shot == 'twin-shade-match' else
             SKY_ORBIT_STILLS if shot == 'twin-sky-orbit' else
             FIRST_PERSON_STILLS if shot == 'twin-first-person' else
+            ('twin-sound', 'twin-sound-wall') if shot == 'twin-sound' else
             ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else
             ('study-standards', 'study-standards-unit') if shot == 'study-standards' else (shot,))]
 
@@ -2044,7 +2100,8 @@ def _capture_pages(served, data, token, out, shots):
     def goto_surface(page, name, path):
         navigate(page, served, name, path)
 
-    with _open_browser(served, launch_args=H.GPU_ARGS, device_scale_factor=1,
+    launch_args = [*H.GPU_ARGS, *(['--autoplay-policy=no-user-gesture-required'] if 'twin-sound' in shots else [])]
+    with _open_browser(served, launch_args=launch_args, device_scale_factor=1,
                        reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as desktop:
         desktop.set_viewport_size(dict(width=1600, height=900))
         if 'my-day' in shots:
@@ -3301,6 +3358,8 @@ def _capture_pages(served, data, token, out, shots):
                     fake.states[eid]['state'] = state
         if 'twin-robot-mower' in shots:
             _capture_robot_mower(desktop, save, goto_surface, out, now.replace(hour=12, tzinfo=timezone.utc).isoformat())
+        if 'twin-sound' in shots:
+            _capture_sound(desktop, save, goto_surface, out)
         if 'twin-shade-match' in shots:
             import json
             goto_surface(desktop, 'twin-shade-match-overview-10', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
@@ -3440,6 +3499,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-water-drive' in shots:
             from tools.demo_seed import seed_water_drive
             seed_water_drive(fake)
+        if 'twin-sound' in shots:
+            from tools.demo_seed import seed_sound
+            seed_sound(fake)
         if 'twin-robot-mower' in shots:
             from tools.demo_seed import seed_robot_mower
             seed_robot_mower(fake)

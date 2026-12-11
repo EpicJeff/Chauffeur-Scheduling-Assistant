@@ -22,13 +22,14 @@ function context(){const c={currentTime:0,sampleRate:48000,nodes:[],buffers:[],d
  createChannelMerger:channels=>make('merger',{channels}),
  createOscillator:()=>make('osc',{frequency:param(440)}),
  createBufferSource:()=>make('buffer',{playbackRate:param(1)}),
- createPeriodicWave:(real,imag)=>({real,imag}),
+ createPeriodicWave:(real,imag,options)=>({real,imag,options}),
  createBuffer:(channels,length,rate)=>{const rows=Array.from({length:channels},()=>new Float32Array(length));
   const b={length,sampleRate:rate,duration:length/rate,getChannelData:i=>rows[i]};c.buffers.push(b);return b;},
  });return c;}
 function advance(c,n=1){for(let i=0;i<n;i++){c.currentTime+=.05;for(const fn of [...timers.values()])fn();
  for(const s of c.nodes)if(s.ends<=c.currentTime&&!s.ended){s.ended=true;s.onended?.();}}}
 const grains=c=>c.nodes.filter(n=>n.kind==='buffer'&&!n.loop);
+registerHooks({load(url,ctx,next){const result=next(url,ctx);if(url===file('static/twin/sound/voices.js'))return {...result,source:String(result.source).replace('    output,', '    output, timeline,')};return result;}});
 const {createVoice}=await import(file('static/twin/sound/voices.js'));
 const {SOUND_TYPES}=await import(file('static/twin/sound/types.js'));
 const grainTypes=['waterfall','sheer','fountain','deck_jet','bubbler','spa_jet','pool_surface','fire','rain'];
@@ -134,6 +135,17 @@ await test('an earlier size update preserves future level and splash automation'
   }
   v.stop();advance(c,10);}
 });
+await test('no-op compares against latest scheduled value per key, not the last call',()=>{
+ const c=context(),v=createVoice(c,'pump');v.set({t:1},2);v.set({t:0},0);v.set({t:0},3);
+ assert.ok(c.nodes[0].gain.calls.some(([value,when])=>when===3&&value===0));
+ v.stop();advance(c,10);
+});
+await test('200 updates at a frozen clock merge into one pending timeline entry',()=>{
+ const c=context(),v=createVoice(c,'waterfall');
+ for(let i=0;i<200;i++)v.set({t:(i+1)/200,size_ft:4+i/100},0);
+ assert.equal(v.timeline.length,1);assert.equal(v.timeline[0].params.t,1);assert.equal(v.timeline[0].params.size_ft,5.99);
+ v.stop();advance(c,10);
+});
 await test('rain routes fifty grains to both seeded stereo sides with source plus gain only',()=>{
  const route=seed=>{const c=context(),v=createVoice(c,'rain',{seed}),persistent=c.nodes.length;
   assert.ok(persistent<=11);v.set({t:1,roof:1});
@@ -176,9 +188,12 @@ await test('sheer is narrow; wind sums two independently phased non-integer-rate
 await test('pump keeps motor range and carries stronger 3x/5x plus bandpassed mid noise',()=>{
  const c=context(),v=createVoice(c,'pump'),oscs=c.nodes.filter(n=>n.kind==='osc');
  v.set({t:1});assert.equal(oscs[0].frequency.value,120);v.set({t:0});assert.equal(oscs[0].frequency.value,50);
- assert.equal(oscs.length,4);assert.ok(oscs[2].out[0].gain.value>=.09);assert.ok(oscs[3].out[0].gain.value>=.06);
+ assert.equal(oscs.length,1);const wave=oscs[0].wave;
+ assert.deepEqual(Array.from(wave.real),[0,0,0,0,0,0]);
+ for(const [i,value] of [[1,.28],[2,.09],[3,.13],[4,0],[5,.09]])assert.ok(Math.abs(wave.imag[i]-value)<1e-6);
+ assert.equal(wave.options.disableNormalization,true);
  const band=c.nodes.find(n=>n.kind==='filter'&&n.type==='bandpass');assert.ok(band.frequency.value>=800&&band.frequency.value<=1500);
- assert.ok(c.nodes.find(n=>n.loop).out.includes(band));assert.ok(c.nodes.length<=12);
+ assert.ok(c.nodes.find(n=>n.loop).out.includes(band));assert.equal(band.out[0].kind,'gain');assert.equal(band.out[0].gain.value,.5);assert.ok(c.nodes.length<=12);
  v.stop();advance(c,10);
 });
 await test('cost harness renders 10s per type plus the eight-voice mix without suspending',async()=>{
@@ -207,6 +222,32 @@ await test('cost harness renders 10s per type plus the eight-voice mix without s
  assert.deepEqual(results.at(-1).types,['pump','pool_surface','waterfall','fire','rain','wind','fountain','spa_jet']);
  assert.equal(rendered.at(-1).nodes.filter(n=>n.kind==='shaper').length,8);
  assert.equal(timers.size,0,'harness must restore and clear timers');
+});
+await test('live cost steps every 50ms with 100ms lookahead and subtracts a matching silent gain baseline',async()=>{
+ const rendered=[];
+ globalThis.OfflineAudioContext=class {
+  constructor(channels,length,rate){const c=context();c.allowOutput=true;c.channels=channels;c.gates=[];
+   const gain=c.createGain;c.createGain=()=>{const n=gain();const connect=n.connect;n.connect=function(node){if(node===c.destination){this.out.push(node);return node;}return connect.call(this,node);};return n;};
+   c.suspend=time=>new Promise(done=>c.gates.push({time,done}));c.resume=async()=>{};
+   c.startRendering=async()=>{rendered.push(c);
+    for(const {time,done} of c.gates){c.currentTime=time;done();await Promise.resolve();await Promise.resolve();
+     assert.ok(grains(c).every(g=>g.started[0]<=time+.100001),'only live lookahead may be scheduled');
+     for(const n of c.nodes)if(n.ends<=time&&!n.ended){n.ended=true;n.onended?.();}
+    }return null;};
+   assert.equal(length,10*rate);return c;
+  }
+ };
+ const {renderCostLive}=await import(file('tests/twin_sound_render.mjs'));
+ const results=await renderCostLive();assert.equal(results.length,15);assert.equal(rendered.length,30);
+ for(let i=0;i<results.length;i++){
+  const baseline=rendered[2*i],live=rendered[2*i+1],result=results[i];
+  assert.equal(baseline.nodes.length,1);assert.equal(baseline.nodes[0].kind,'gain');assert.equal(baseline.nodes[0].gain.value,0);
+  assert.equal(live.channels,baseline.channels);assert.equal(live.gates.length,199);assert.equal(baseline.gates.length,199);
+  assert.equal(result.wall_ms,result.render_wall_ms-result.baseline_wall_ms);
+  if(grainTypes.includes(result.type)||result.type==='mix_8')assert.ok(grains(live).some(g=>g.started[0]>9.5));
+ }
+ assert.deepEqual(results.at(-1).types,['pump','pool_surface','waterfall','fire','rain','wind','fountain','spa_jet']);
+ assert.equal(timers.size,0);
 });
 finish();
 """

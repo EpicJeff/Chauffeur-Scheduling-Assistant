@@ -19,7 +19,7 @@ const makeCtx=()=>{const ctx={sampleRate:48000,currentTime:0,nodes:[],direct:[],
  Object.assign(ctx,{
   createGain:node('gain',()=>({gain:param(1)})),
   createBiquadFilter:node('biquad',()=>({type:'lowpass',frequency:param(350),Q:param(1),gain:param(0)})),
-  createOscillator:node('osc',()=>({type:'sine',frequency:param(440),detune:param(0),start(){},stop(){}})),
+  createOscillator:node('osc',()=>({type:'sine',frequency:param(440),detune:param(0),setPeriodicWave(wave){this.wave=wave;},start(){},stop(){}})),
   createConstantSource:node('const',()=>({offset:param(1),start(){},stop(){}})),
   createBufferSource:node('buffer',()=>({buffer:null,loop:false,playbackRate:param(1),start(){},stop(){}})),
   createWaveShaper:node('shaper',()=>({curve:null,oversample:'none'})),

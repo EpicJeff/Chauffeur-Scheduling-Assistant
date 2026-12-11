@@ -102,7 +102,8 @@ export function createVoice(ctx, type, {seed = 0} = {}) {
     // lets an earlier size change coexist with a later t change, without using
     // that future t as the level (or splash frequency) at the earlier time.
     while (timeline.length && timeline[0].when < ctx.currentTime) Object.assign(baseState, timeline.shift().params);
-    timeline.push({when, params: patch}); timeline.sort((a, b) => a.when - b.when);
+    if (timeline.at(-1)?.when === when) Object.assign(timeline.at(-1).params, patch);
+    else { timeline.push({when, params: patch}); timeline.sort((a, b) => a.when - b.when); }
     for (const control of controls) {
       if (!touches(control.keys, patch)) continue;
       const s = {...baseState};
@@ -135,12 +136,12 @@ export function createVoice(ctx, type, {seed = 0} = {}) {
     bind(splash.amp.gain, SIZE, s => cfg.splash * (.7 + .6 * clamp(s.size_ft / 12)));
     if (bubble) bind(bubble.lfo.frequency, T, s => 4 + 5 * s.t);
   } else if (type === 'pump') {
-    const harmonics = [1, 2, 3, 5].map((multiple, i) => {
-      const osc = oscillator(50 * multiple), amp = gain([.28, .09, .13, .09][i]);
-      osc.connect(amp).connect(master); return {osc, multiple};
-    });
-    noise().connect(filter('bandpass', 1100, 1.5)).connect(master);
-    for (const {osc, multiple} of harmonics) bind(osc.frequency, T, s => (50 + 70 * s.t) * multiple);
+    const motor = oscillator(50);
+    motor.setPeriodicWave(ctx.createPeriodicWave(new Float32Array(6),
+      new Float32Array([0, .28, .09, .13, 0, .09]), {disableNormalization: true}));
+    motor.connect(master);
+    noise().connect(filter('bandpass', 1100, 1.5)).connect(gain(.5)).connect(master);
+    bind(motor.frequency, T, s => 50 + 70 * s.t);
   } else if (type === 'pool_surface') {
     const bed = layer('lowpass', 400, .85); wobble([bed.amp], .2 + rng() * .4, .3);
     grainBand = filter('lowpass', 1400); grainBand.connect(master);
@@ -213,7 +214,11 @@ export function createVoice(ctx, type, {seed = 0} = {}) {
         const key = VOICE_PARAMS[i], input = params[key];
         if (!Number.isFinite(input)) continue;
         const value = key === 'size_ft' ? clamp(input, 0, 100) : clamp(input);
-        if (value !== state[key]) (patch ??= {})[key] = value;
+        let latest = baseState[key];
+        for (let j = timeline.length - 1; j >= 0; j--) if (key in timeline[j].params) {
+          latest = timeline[j].params[key]; break;
+        }
+        if (value !== latest) (patch ??= {})[key] = value;
       }
       if (!patch) return;
       Object.assign(state, patch);

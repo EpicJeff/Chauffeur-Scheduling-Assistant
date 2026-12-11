@@ -18,7 +18,18 @@ export async function renderCost() {
   return results;
 }
 
-async function renderVoices({types, t, roof = 0, duration = 2, wav = false, cost = false}) {
+export async function renderCostLive() {
+  const results = [];
+  for (const types of [...Object.keys(SOUND_TYPES).map(type => [type]), COST_MIX]) {
+    const baseline = await renderVoices({types, t: 1, duration: 10, costLive: true, silent: true});
+    const result = await renderVoices({types, t: 1, duration: 10, costLive: true});
+    results.push({...result, render_wall_ms: result.wall_ms, baseline_wall_ms: baseline.wall_ms,
+      wall_ms: result.wall_ms - baseline.wall_ms});
+  }
+  return results;
+}
+
+async function renderVoices({types, t, roof = 0, duration = 2, wav = false, cost = false, costLive = false, silent = false}) {
   const type = types.length === 1 ? types[0] : 'mix_8';
   const rate = 48000, channels = types.some(kind => !SOUND_TYPES[kind].positional) ? 2 : 1;
   const ctx = new OfflineAudioContext(channels, Math.round(rate * duration), rate);
@@ -33,7 +44,9 @@ async function renderVoices({types, t, roof = 0, duration = 2, wav = false, cost
   globalThis.clearInterval = id => intervals.delete(id);
   const voices = [], setupBegan = performance.now();
   try {
-    for (let i = 0; i < types.length; i++) {
+    // Match channel count and suspend overhead with a graph containing one silent gain.
+    if (silent) { const gain = ctx.createGain(); gain.gain.value = 0; gain.connect(ctx.destination); }
+    for (let i = 0; !silent && i < types.length; i++) {
       const voice = createVoice(ctx, types[i], {seed: 173 + i}); voices.push(voice);
       voice.output.connect(ctx.destination);
       voice.set({t, size_ft: 4, roof, gust: .5}, 0);
@@ -55,7 +68,7 @@ async function renderVoices({types, t, roof = 0, duration = 2, wav = false, cost
     const buffer = await ctx.startRendering();
     await Promise.all(gates);
     const wall_ms = performance.now() - began;
-    if (cost) return {type, types, t, duration, wall_ms, setup_ms};
+    if (cost || costLive) return {type, types, t, duration, wall_ms, setup_ms};
     let peak = 0, sum = 0, count = 0;
     for (let ch = 0; ch < channels; ch++) {
       const row = buffer.getChannelData(ch);
@@ -93,4 +106,4 @@ function encodeWav(buffer) {
   return btoa(binary);
 }
 
-globalThis.soundRender = {renderVoice, renderCost, types: Object.keys(SOUND_TYPES)};
+globalThis.soundRender = {renderVoice, renderCost, renderCostLive, types: Object.keys(SOUND_TYPES)};

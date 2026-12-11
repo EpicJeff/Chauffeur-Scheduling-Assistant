@@ -1,6 +1,7 @@
 """Manager-run Chrome audio measurements; --wav FOLDER writes listening WAVs.
 
 --cost reports uninterrupted ten-second render timing per type and for eight voices.
+--cost-live reports stepped render timing minus the matching silent stepped baseline.
 
 Uses only generated voices copied to a temporary HTTP root; no application or HA.
 """
@@ -24,6 +25,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--wav', type=Path, help='write one six-second PCM WAV per type')
     parser.add_argument('--cost', action='store_true', help='print ten-second render cost without suspend steps or cost assertions')
+    parser.add_argument('--cost-live', action='store_true', help='print ten-second live-lookahead cost minus a silent stepped baseline; no assertions')
     args = parser.parse_args()
     from playwright.sync_api import sync_playwright
 
@@ -48,8 +50,13 @@ def main():
                     page.goto(f'http://127.0.0.1:{server.server_port}/index.html')
                     page.wait_for_function('!!globalThis.soundRender')
                     if args.cost:
-                        print('COST 10s at t=1: wall_ms excludes setup and grain prescheduling; no suspend steps')
+                        print('COST 10s at t=1 (upper bound: all grains scheduled before render): wall_ms excludes setup and grain prescheduling; no suspend steps')
                         for result in page.evaluate('soundRender.renderCost()'):
+                            print(json.dumps(result), flush=True)
+                        return
+                    if args.cost_live:
+                        print('COST LIVE 10s at t=1: 50 ms suspend steps, voice 100 ms lookahead; wall_ms = render_wall_ms minus baseline_wall_ms; no assertions')
+                        for result in page.evaluate('soundRender.renderCostLive()'):
                             print(json.dumps(result), flush=True)
                         return
                     types = page.evaluate('soundRender.types')

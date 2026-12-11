@@ -13,7 +13,7 @@ export function mountSound(view) {
   if (!toggle || !slider || !volumeLabel) return null;
   const prefs = readSoundPrefs(), engine = createSoundEngine({tier: view.tier, getPlan: () => view.plan});
   let stopped = false, active = false, generation = 0;
-  let listening = false, keepOnClick = false, gestureEvent = null;
+  let listening = false, keepOnClick = false, gestureEvent = null, toggleAttempted = false;
   const forward = new Vector3(), up = new Vector3();
   const listener = {position: [0, 0, 0], forward: [0, 0, -1], up: [0, 1, 0]};
   const frame = {listener};
@@ -46,9 +46,9 @@ export function mountSound(view) {
   }
   function firstGesture(event) {
     if (!prefs.on || stopped) return;
-    if (toggle.contains(event.target) && !engine.running()) {
+    if (toggle.contains(event.target) && !engine.running() && !toggleAttempted) {
       // Its following native click belongs to this same enabling gesture.
-      keepOnClick = true; gestureEvent = event;
+      keepOnClick = true; gestureEvent = event; toggleAttempted = true;
     }
     enable();
   }
@@ -58,19 +58,21 @@ export function mountSound(view) {
     if (event !== gestureEvent) keepOnClick = false;
   }
   function clicked() {
-    const turnOn = prefs.on && (keepOnClick || !engine.running());
+    const turnOn = prefs.on && (keepOnClick || (!engine.running() && !toggleAttempted));
     keepOnClick = false; gestureEvent = null;
     prefs.on = turnOn || !prefs.on; ++generation;
-    if (prefs.on) { watchGesture(); enable(); }
-    else { forgetGesture(); active = false; engine.disable(); }
+    if (prefs.on) { toggleAttempted = true; watchGesture(); enable(); }
+    else { toggleAttempted = false; forgetGesture(); active = false; engine.disable(); }
     writeSoundPrefs(prefs); paint();
   }
   function volumeChanged() {
     prefs.volume = Math.max(0, Math.min(1, Number(slider.value) || 0));
     engine.setVolume(prefs.volume); writeSoundPrefs(prefs);
   }
+  function cancelToggle() { keepOnClick = false; gestureEvent = null; }
   toggle.addEventListener('click', clicked); slider.addEventListener('input', volumeChanged);
   toggle.addEventListener('pointerdown', prepareToggle); toggle.addEventListener('keydown', prepareToggle);
+  toggle.addEventListener('pointercancel', cancelToggle);
   if (prefs.on) watchGesture();
   paint();
   return {
@@ -79,15 +81,18 @@ export function mountSound(view) {
       camera.getWorldDirection(forward);
       up.set(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
       target.toArray(listener.position); forward.toArray(listener.forward); up.toArray(listener.up);
-      Object.assign(frame, {states, stale, weather, seconds, cameraDistanceFt: camera.position.distanceTo(target) / .3048});
+      frame.states = states; frame.stale = stale; frame.weather = weather; frame.seconds = seconds;
+      frame.cameraDistanceFt = camera.position.distanceTo(target) / .3048;
       engine.update(frame);
     },
     stats: () => engine.stats(),
+    context: () => engine.context(),
     stop() {
       if (stopped) return;
       stopped = true; ++generation; forgetGesture();
       toggle.removeEventListener('click', clicked); slider.removeEventListener('input', volumeChanged);
       toggle.removeEventListener('pointerdown', prepareToggle); toggle.removeEventListener('keydown', prepareToggle);
+      toggle.removeEventListener('pointercancel', cancelToggle);
       engine.dispose();
     },
   };
