@@ -144,7 +144,7 @@ export function sourceLine(source) {
   return line;
 }
 
-export function mountOnlineModels(host, { onAdd, signal }) {
+export function mountOnlineModels(host, { onAdd, onDragStart, signal }) {
   let source = 'both', chip = null, turn = 0, timer, searched = false;
   let cursors = {}, rows = [];
   const jobs = new Map();
@@ -184,30 +184,39 @@ export function mountOnlineModels(host, { onAdd, signal }) {
   const moreButton = button('More', 'online-more', () => more(), signal); moreButton.hidden = true;
   host.append(switcher, input, chips, tokenRow, status, grid, moreButton);
   signal.addEventListener('abort', () => { clearTimeout(timer); turn++; }, { once: true });
+  async function run(row, extra = {}) {
+    const key = `${row.source}:${row.source_id}`;
+    if (jobs.get(key)?.busy) return;
+    const job = { busy: true, text: 'Starting…' }; jobs.set(key, job);
+    const context = { query: input.value.trim(), chip, signal, ...extra };
+    draw();
+    try {
+      await onAdd(row, context); job.text = 'Import finished.';
+    } catch (error) {
+      job.text = error.name === 'AbortError' ? 'Import cancelled.' : error.message;
+      if (row.source === 'sketchfab' && /token/i.test(job.text)) token.focus();
+    } finally {
+      job.busy = false;
+      // Search and paging can replace this card while its import runs.
+      if (!signal.aborted) draw();
+    }
+  }
   function draw() {
     grid.replaceChildren();
     for (const row of rows) {
       const key = `${row.source}:${row.source_id}`, card = node('div', null, 'library-browse-card'); card.dataset.onlineResult = key;
-      const image = node('img'); image.alt = ''; image.width = 112; image.height = 96; image.loading = 'lazy';
+      card.style.touchAction = 'none';
+      const image = node('img'); image.alt = ''; image.width = 112; image.height = 96; image.loading = 'lazy'; image.draggable = false;
       const url = base() + row.thumbnail; image.src = window.chfAuthUrl ? window.chfAuthUrl(url) : url;
-      const credit = node('small', `${label(row.source)}, by ${row.author || 'Unknown author'} · ${row.licence?.label || ''}`);
+      const credit = node('small', `${label(row.source)}, by ${row.author || 'Unknown author'}${row.licence?.label ? ` · ${row.licence.label}` : ''}`);
       const triangles = node('small', row.triangles == null ? 'Triangle count unavailable' : `${Number(row.triangles).toLocaleString()} triangles`);
       const progress = node('output', jobs.get(key)?.text || '', 'place-muted');
-      const add = button('Add', 'online-add', async () => {
-        if (jobs.get(key)?.busy) return;
-        const job = { busy: true, text: 'Starting…' }; jobs.set(key, job); add.disabled = true;
-        try {
-          await onAdd(row, { query: input.value.trim(), chip, signal }); job.text = 'Import finished.';
-        } catch (error) {
-          job.text = error.name === 'AbortError' ? 'Import cancelled.' : error.message;
-          if (row.source === 'sketchfab' && /token/i.test(job.text)) token.focus();
-        } finally {
-          job.busy = false;
-          // Search and paging can replace this card while its import runs.
-          if (!signal.aborted) draw();
-        }
-      }, signal);
+      const add = button('Add', 'online-add', () => run(row), signal);
       add.disabled = !!jobs.get(key)?.busy;
+      if (onDragStart) card.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || event.target.closest('button') || jobs.get(key)?.busy) return;
+        onDragStart(event, row, place => run(row, { place }));
+      }, { signal });
       card.append(image, node('span', row.name), credit, triangles);
       if (row.triangles > 300000) card.append(node('small', 'Heavy', 'place-muted'));
       card.append(add, progress); grid.append(card);
