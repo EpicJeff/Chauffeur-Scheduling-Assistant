@@ -10,6 +10,7 @@ Opt-in shots (pass --shot <name>; twin-lit-models needs --timeout 240):
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-downspout-hand --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-room-focus --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot library-models --timeout 240 --out "<dir>"
+    venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-plant-species --timeout 300 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot twin-post-card --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot board --timeout 240 --out "<dir>"
     venv\Scripts\python.exe chauffeur/tools/demo_capture.py --shot study-unit --timeout 170 --out "<dir>"
@@ -84,6 +85,7 @@ OPT_IN_SHOTS += ('library-models-online',)
 FIRE_SHOTS = ('twin-fire-default', 'twin-fire-pit-close', 'twin-fire-gas-close',
               'twin-fire-fireplace-close', 'twin-fire-effect-close', 'twin-fire-smoke-close')
 OPT_IN_SHOTS += FIRE_SHOTS
+OPT_IN_SHOTS += ('library-plants', 'twin-plant-species')
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -205,6 +207,10 @@ SURFACE_LABELS['library-models-online'] = 'online model library'
 SURFACE_LABELS.update(dict(zip(FIRE_SHOTS, ('all fires at night, default overview',
     'wood fire pit at night', 'round and linear gas tables at night',
     'porch fireplace at night', 'fire effect trough at night', 'wood smoke above the flame tips at night'))))
+SURFACE_LABELS['library-plants'] = 'Library Plants with Demo Weeping Maple selected'
+SURFACE_LABELS['twin-plant-species'] = 'Demo Weeping Maple planted beside an unedited Oak Medium'
+PLANT_SPECIES_STILLS = tuple(f'twin-plant-species-{tier}-{frame}' for tier in ('high', 'low') for frame in ('overview', 'close'))
+PLANT_SPECIES_CLOSE_CAMERA = dict(position=[6.7, 2.6, 27], target=[6.7, 3.6, 11])
 
 OVERVIEW_CAMERA = dict(position=[-9, 12.5, 20], target=[8.3, 0.2, -2.1])
 ROBOT_MOWER_CAMERA = dict(position=[8.2, 3.2, 10.2], target=[4.7, .1, 5.8])
@@ -709,6 +715,21 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'library-anchor-rotation') {
     ready = path.endsWith('/house/library') && seen('canvas[aria-label="Orbit model preview with 6 ft scale figure"]');
     if (final) ready = ready && seen('[data-anchor-row="light-1"][aria-selected="true"]') && seen('[data-anchor-rotation="2"]');
+  }
+  if (shot === 'twin-plant-species') {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final) {
+      const planting = view?.plan?.site?.planting || [];
+      ready = ready && planting.some(p => p.id === 'demo-species-base-oak')
+        && planting.some(p => p.id === 'demo-species-maple' && p.species && view.plantSpecies?.[p.species]);
+    }
+  }
+  if (shot === 'library-plants') {
+    ready = path.endsWith('/house/library') && seen('[data-library-tab="plants"][aria-selected="true"]')
+      && seen('canvas[aria-label="Orbit plant preview with 6 ft scale figure"]');
+    if (final) ready = ready && seen('[data-plant][aria-pressed="true"]')
+      && document.querySelector('[data-plant-name]')?.value === 'Demo Weeping Maple'
+      && Number(document.querySelector('[data-plant-cost]')?.dataset.triangles) > 0;
   }
   if (shot === 'library-models-online') {
     const online = document.querySelector('[data-models-online]');
@@ -1508,6 +1529,7 @@ def _still_names(shots):
             EDITOR_LIGHT_PREVIEW_STILLS if shot == 'twin-editor-light-preview' else
             SHADE_MATCH_STILLS if shot == 'twin-shade-match' else
             SKY_ORBIT_STILLS if shot == 'twin-sky-orbit' else
+            PLANT_SPECIES_STILLS if shot == 'twin-plant-species' else
             FIRST_PERSON_STILLS if shot == 'twin-first-person' else
             ('study-test-eve', 'study-test-eve-school') if shot == 'study-test-eve' else
             ('study-standards', 'study-standards-unit') if shot == 'study-standards' else (shot,))]
@@ -2950,6 +2972,46 @@ def _capture_pages(served, data, token, out, shots):
                               const r = b?.roofs?.find(x => x.id === 'r1');
                               return !r?.edges?.[0]?.downspouts;
                             }""", timeout=READY_TIMEOUT)
+        if 'library-plants' in shots:
+            from tools.demo_seed import seed_library_plants
+            with _shot_stage('library-plants', 'plant species seed'):
+                species_id = seed_library_plants()
+            with desktop.context.browser.new_context(viewport=dict(width=1600, height=900),
+                    device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
+                    service_workers='block') as plants_context:
+                page = plants_context.new_page()
+                setup_page(page)
+                goto_surface(page, 'library-plants', 'house/library?plant=' + species_id)
+                with _shot_stage('library-plants', 'plant preview', timeout=MODEL_READY_TIMEOUT):
+                    page.wait_for_function(
+                        '(spec) => { const s = (' + SURFACE_STATE + ')(spec); return s.blocked || s.ready; }',
+                        arg=dict(shot='library-plants', final=True), timeout=MODEL_READY_TIMEOUT)
+                    _assert_surface(page, 'library-plants', final=True)
+                save(page, 'library-plants', False)
+        if 'twin-plant-species' in shots:
+            from datetime import timezone
+            from tools.demo_seed import seed_plant_species
+            with _shot_stage('twin-plant-species', 'species planting seed'):
+                seed_plant_species()
+            for tier in ('high', 'low'):
+                with desktop.context.browser.new_context(viewport=dict(width=1600, height=900),
+                        device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
+                        service_workers='block') as species_context:
+                    page = species_context.new_page()
+                    setup_page(page)
+                    goto_surface(page, 'twin-plant-species', f'house/twin?tier={tier}&test=1&panel=true&kiosk=true')
+                    # Mid-July (12:00 UTC is morning local), so the deciduous species is in leaf.
+                    page.evaluate('(iso) => window.__twin.setClock(iso)', now.replace(month=7, day=15, hour=12, tzinfo=timezone.utc).isoformat())
+                    for frame, pose in (('overview', OVERVIEW_CAMERA), ('close', PLANT_SPECIES_CLOSE_CAMERA)):
+                        still = f'twin-plant-species-{tier}-{frame}'
+                        with _shot_stage('twin-plant-species', still):
+                            page.evaluate('(pose) => { const v = window.__twin; v.setCameraState(pose); v.render(); }', pose)
+                            _settle(page, True)
+                            _assert_surface(page, 'twin-plant-species', final=True)
+                            _assert_household('twin-plant-species', data)
+                            data.setdefault('plant_species_stats', {})[still] = page.evaluate('() => window.__twin.stats()')
+                            page.screenshot(path=str(out / (still + '.png')), full_page=False, animations='disabled')
+            print('plant species stats', data['plant_species_stats'])
         for library_shot in ('library-models', 'library-anchor-rotation', 'library-models-online'):
             if library_shot not in shots:
                 continue

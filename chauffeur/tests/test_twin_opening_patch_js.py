@@ -9,7 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRIORITY + PREFIX + r"""
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
 const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
-window.location={href:'http://test/house/twin'};globalThis.fetch=async()=>({ok:false,status:404});
+window.location={href:'http://test/house/twin'};globalThis.fetch=async url=>String(url).endsWith('api/house/twin/plants')
+ ?new Response(JSON.stringify({revision:0,species:{}})):({ok:false,status:404});
 kit.manifest['test-opening']={model:'opening.gltf',files:{'opening.gltf':true}};
 GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(
  new T.Mesh(new T.BoxGeometry(2,3,.2),new T.MeshStandardMaterial({name:'imported-opening'})))});
@@ -355,4 +356,5 @@ finish();
 if __name__ == '__main__':
     code, out = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=240)
     print(out)
+    assert 'Plant species read failed' not in out, 'mounted fixture must serve the species catalogue'
     sys.exit(code or 0)

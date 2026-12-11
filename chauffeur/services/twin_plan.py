@@ -970,6 +970,13 @@ def _compose_overrides(value, notes):
             try:
                 candidate = {'object_kind': 'plant'}
                 other = {key: entry for key, entry in clean.items() if key != 'model_materials'}
+                # Species edits retain their fallback preset when compose runs again.
+                # It is derived metadata, not a separately editable object field.
+                if 'species' in other and 'preset' in other:
+                    from services import twin_library
+                    kit = twin_library.kit('modern_farmhouse')
+                    if other.pop('preset') not in kit['shrubs'] + kit['backdrop_trees'] + kit['specimen_trees']:
+                        raise ValueError('Choose a plant base preset from the library.')
                 if other:
                     twin_objects.update(candidate, other, 'planting')
                 if clean:
@@ -1023,9 +1030,12 @@ def record_compose_overrides(before: dict, after: dict, *, _inplace=False) -> di
     from services import twin_objects
     property_names = set(twin_objects.SCHEMA['common']) | {'object_kind'}
     property_names.update(key for values in twin_objects.SCHEMA['kinds'].values() for key in values)
+    property_names.add('species')
     for item_id in old.keys() & new.keys():
         changes = {key: deepcopy(new[item_id][key]) for key in property_names
                    if key in new[item_id] and new[item_id][key] != old[item_id].get(key)}
+        if 'species' in changes and 'preset' in new[item_id]:
+            changes['preset'] = new[item_id]['preset']
         if changes:
             overrides.setdefault('properties', {}).setdefault(item_id, {}).update(changes)
     site['compose_overrides'] = overrides

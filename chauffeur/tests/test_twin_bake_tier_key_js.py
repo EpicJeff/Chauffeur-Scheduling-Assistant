@@ -229,7 +229,8 @@ if(!input.owner)await test('editor_provider_keeps_physical_material_tier_and_the
  await high.ready;const expected=buildAtlas(high.root,p,layout).key;
  const shell=new Element();shell.className='editor-shell';const el=new Element();shell.appendChild(el);
  const fetch=globalThis.fetch;globalThis.Renderer.prototype.extensions={has:()=>false};let view;
- globalThis.fetch=async url=>String(url).includes('materials/manifest')?
+ globalThis.fetch=async url=>String(url).endsWith('api/house/twin/plants')?
+  new Response(JSON.stringify({revision:0,species:{}})):String(url).includes('materials/manifest')?
   new Response(JSON.stringify({revision:1,entries:k.manifest})):new Response('{}',{status:404});
  try{
   view=await mountTwin(el,{plan:p,kit:k,tier:'low',bake:{poll:0,api:async()=>new Response('{}',{status:404})}});
@@ -286,6 +287,7 @@ def main():
     else:
         code, output = run_node(DRIVER, payload, timeout=300)
     print(output, end='')
+    assert 'Plant species read failed' not in output, 'mounted fixture must serve the species catalogue'
     return code or 0
 
 

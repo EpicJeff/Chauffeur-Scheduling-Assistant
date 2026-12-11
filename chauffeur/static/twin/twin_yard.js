@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { reflectionMaterial } from './reflection_probes.js';
 import { createSkyCover, writeWeatherOpen, weatherOpenSteps } from './sky/sky_cover.js';
 import { plantSeason, seasonHash } from './sky/seasons.js';
+import { cleanOptions, plantSpecies, plantLookKey, plantSpeciesMap, plantSpeciesRevisions } from './plant_species.js';
 import * as EZTree from '@dgreenheck/ez-tree';
 const { Tree } = EZTree;
 
@@ -12,10 +13,16 @@ const { Tree } = EZTree;
 // needs a second generate(), so every plant was built twice and the first thrown away (about
 // half of all yard build time, found 2026-11-13). Copy the preset's options, set the seed,
 // generate once. Without a preset table (a stand-in Tree) it falls back to loadPreset.
-export function presetTree(preset, seed) {
-  const tree = new Tree(), options = EZTree.TreePreset?.[preset];
-  if (options && tree.options?.copy) tree.options.copy(structuredClone(options));
+export function presetTree(preset, seed, options, season) {
+  const tree = new Tree(), presetOptions = EZTree.TreePreset?.[preset];
+  if (presetOptions && tree.options?.copy) tree.options.copy(structuredClone(presetOptions));
   else tree.loadPreset(preset);
+  if (options) {
+    const barkTint = tree.options.bark.tint;
+    tree.options.bark.tint = tree.options.leaves.tint = 0xffffff;
+    tree.options.copy(cleanOptions(options));
+    if (tree.options.bark.textured === false && options.bark?.tint === undefined) tree.options.bark.tint = barkTint;
+  }
   tree.options.seed = seed;
   // EZ-Tree builds the trunk and branches into one mesh. Record each branch's
   // attachment weight while generating, so the trunk is EXACTLY still and a
@@ -51,7 +58,7 @@ export function presetTree(preset, seed) {
     tree.generateLeaf=generateLeaf;
     tree.leavesMesh.geometry.setAttribute('seasonLeaf',new THREE.Float32BufferAttribute(leaves,2));
   }
-  Object.assign(tree.userData,{seasonKind:plantSeason(preset),seasonPreset:preset});
+  Object.assign(tree.userData,{seasonKind:plantSeason(preset,undefined,season),seasonPreset:preset});
   const leafBounds=tree.leavesMesh?.geometry.attributes.position?new THREE.Box3().setFromBufferAttribute(tree.leavesMesh.geometry.attributes.position):new THREE.Box3();
   const canopy=leafBounds.getSize(new THREE.Vector3());
   tree.seasonLeaves={positions:new Float32Array(leafPositions),sizes:new Float32Array(leafSizes),
@@ -99,18 +106,19 @@ function random(seed) {
   return () => { n = n + 0x6d2b79f5 | 0; let t = Math.imul(n ^ n >>> 15, n | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 }
 
-function standardTree(tree, cache = null, seasonKind = tree.userData.seasonKind) {
+function standardTree(tree, cache = null, seasonKind = tree.userData.seasonKind, lookKey = null) {
   const converted = new Map();
   tree.traverse(o => {
     if (!o.isMesh) return;
     const convert = m => {
-      const key = 'tree:' + JSON.stringify([m.name, m.map?.uuid, m.normalMap?.uuid, m.alphaMap?.uuid, m.alphaTest, m.side, m.color?.getHex(), seasonKind]);
+      const key = 'tree:' + JSON.stringify([m.name, m.map?.uuid, m.normalMap?.uuid, m.alphaMap?.uuid, m.alphaTest, m.side, m.color?.getHex(), seasonKind, ...(lookKey ? [lookKey] : [])]);
       if (!converted.has(m)) converted.set(m, cache?.get(key) || new THREE.MeshStandardMaterial({
-        name: m.name, color: m.map ? '#ffffff' : m.color, map: m.map, normalMap: m.normalMap,
+        name: m.name, color: lookKey ? m.color : m.map ? '#ffffff' : m.color, map: m.map, normalMap: m.normalMap,
         alphaMap: m.alphaMap, alphaTest: m.alphaTest > 0 ? Math.max(0.5, m.alphaTest) : 0,
-        side: m.side, roughness: 0.9,
+        side: m.side, roughness: 0.9, ...(lookKey ? { flatShading: m.flatShading } : {}),
       }));
       if (cache) cache.set(key, converted.get(m));
+      if (lookKey) converted.get(m).userData.plantSpeciesLook = lookKey;
       if(['leaves','branches'].includes(m.name))converted.get(m).userData.plantWind=m.name;
       if(m.name==='leaves'&&seasonKind==='deciduous')converted.get(m).userData.seasonFoliage=true;
       return converted.get(m);
@@ -148,9 +156,9 @@ function releasePlant(tree, keepMaterials = new Set()) {
   tree.traverse(o => { o.geometry?.dispose(); for (const m of o.material ? [].concat(o.material) : []) if (!keepMaterials.has(m)) m.dispose(); });
 }
 
-async function bakePreset(preset, seed, renderer) {
-  const tree = presetTree(preset, seed);
-  standardTree(tree);
+async function bakePreset(preset, seed, renderer, options, season) {
+  const tree = presetTree(preset, seed, options, season);
+  standardTree(tree, null, tree.userData.seasonKind, options ? preset : null);
   await imagesReady(tree);
   const bounds = new THREE.Box3().setFromObject(tree), size = bounds.getSize(new THREE.Vector3()), center = bounds.getCenter(new THREE.Vector3());
   const height = Math.max(0.01, size.y), width = Math.max(size.x, size.z, height * 0.2) * 1.08;
@@ -324,6 +332,7 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
   const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge)]);
   const spaHoles = (site.pool?.features || []).filter(f => f.kind === 'spa').map(f => f.polygon);
   const own = yardSiteInputs(site);
+  const speciesRevisions = plantSpeciesRevisions(plan);
   const finishes = names => yardMaterialInputs({ ...plan, site: Object.fromEntries(names.map(n => [n, site[n]])) }, kit);
   const key = (...inputs) => JSON.stringify(inputs);
   const ripples = rippleSources(plan);
@@ -345,7 +354,8 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
       site.pool?.polygon, spaHoles, finishes(['lot'])),
     // plants: tier/viewing; ground grade; planting object fields (see
     // objectFields), including preset/height/seed and applyObject appearance.
-    plants: bakeSource ? key(null) : key(tier, viewing, grade, own[8]),
+    plants: bakeSource ? key(null) : key(tier, viewing, grade, own[8],
+      ...(Object.keys(speciesRevisions).length ? [speciesRevisions] : [])),
     // fences: tier; ground grade; polyline/height/elevation/type and boards/posts/
     // rails slots; resolved fence role/slot refs, aliases and manifest revisions.
     fences: key(tier, grade, own[7], finishes(['fence'])),
@@ -780,7 +790,8 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       // Low keeps the existing fresh-build look: every instance of a preset
       // shares the image baked from its first visible, valid planting's seed.
       if (tier === 'low') for (const p of site.planting || []) {
-        if (objectShown(p, !viewing) && p.at && p.preset && p.height > 0 && !cardSeeds.has(p.preset)) cardSeeds.set(p.preset, p.seed ?? 1);
+        const look = plantLookKey(p, plantSpeciesMap());
+        if (objectShown(p, !viewing) && p.at && p.preset && p.height > 0 && !cardSeeds.has(look)) cardSeeds.set(look, p.seed ?? 1);
       }
       const available = new Map();
       for (const object of previous?.children || []) if (object.userData.yardPart === 'plants' && object.userData.plantAppearance) {
@@ -792,11 +803,13 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       try {
         for (let index = 0; index < (site.planting || []).length; index++) {
           const p = site.planting[index]; if (!objectShown(p, !viewing)) continue; if (!p.at || !p.preset || !(p.height > 0)) continue;
-          const seasonKind=plantSeason(p.preset,p.kind),hue=seasonHash('hue:'+(p.id||index)+':'+(p.seed??1));
+          const species = plantSpecies(p, plantSpeciesMap()), look = plantLookKey(p, plantSpeciesMap());
+          const preset = species?.base ?? p.preset;
+          const seasonKind=plantSeason(preset,p.kind,species?.season),hue=seasonHash('hue:'+(p.id||index)+':'+(p.seed??1));
           // Snapshot every authored appearance field. The fallback identity also
           // covers index-dependent lamp material keys; position and grade do not.
-          const cardSeed = cardSeeds.get(p.preset);
-          const appearance = JSON.stringify([tier, viewing, p.id || index, cardSeed,
+          const cardSeed = cardSeeds.get(look);
+          const appearance = JSON.stringify([tier, viewing, p.id || index, cardSeed, look,
             Object.fromEntries(Object.entries(p).filter(([key]) => key !== 'at' && key !== 'elevation').sort(([a], [b]) => a.localeCompare(b)))]);
           const kept = available.get(appearance)?.shift();
           if (kept) {
@@ -812,23 +825,24 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             const holder = new THREE.Group(); holder.userData.placedPlant = true; group.add(holder);
             object = holder;
             if (viewing) { holder.userData.viewingTree = true; holder.name = `tree:${index}`; }
-            if (!cards.has(p.preset)) {
-              const old = mats.get('plant_card:' + p.preset);
+            if (!cards.has(look)) {
+              const old = mats.get('plant_card:' + look);
               const cached = old && (old.userData.cardSeed === undefined || old.userData.cardSeed === cardSeed) ? old : null;
               if (!cached && !baker) baker = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
               const card = cached ? { material: cached, texture: cached.map, aspect: cached.userData.cardAspect }
-                : await bakePreset(p.preset, cardSeed, baker);
-              Object.assign(card.material.userData, { cardAspect: card.aspect, cardSeed });
-              mats.set('plant_card:' + p.preset, card.material); cards.set(p.preset, card);
+                : await bakePreset(preset, cardSeed, baker, species?.options, species?.season);
+              Object.assign(card.material.userData, { cardAspect: card.aspect, cardSeed,
+                ...(species ? { plantSpeciesLook: look } : {}) });
+              mats.set('plant_card:' + look, card.material); cards.set(look, card);
             }
-            const card = cards.get(p.preset), h = p.height * 1.08;
+            const card = cards.get(look), h = p.height * 1.08;
             if(card.material.seasonLeaves){
               const data=card.material.seasonLeaves;
               holder.seasonLeaves={...data,positions:Float32Array.from(data.positions,x=>x*p.height),sizes:Float32Array.from(data.sizes,x=>x*p.height),canopyArea:data.canopyArea*p.height*p.height};
             }
             // Isolate an evergreen kind using a generic deciduous preset.
             // Colour/tint clones made below retain this explicit tag.
-            const cardKey='plant-card-season:'+p.preset+':'+seasonKind+':'+cardSeed;
+            const cardKey='plant-card-season:'+look+':'+seasonKind+':'+cardSeed;
             if(!mats.has(cardKey)){
               const material=card.material.clone();material.userData.seasonFoliage=seasonKind==='deciduous';
               mats.set(cardKey,material);
@@ -841,17 +855,17 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
               addMesh(holder, geometry, mats.get(cardKey));
             }
             applyObject(holder, p, { units: 1 }); holder.position.set(p.at[0], groundAt(plan, ...p.at) + (p.elevation || 0), -p.at[1]);
-            cacheModelMaterials(holder, 'plant-card:' + p.preset + ':' + seasonKind + ':' + cardSeed + ':' + objectMaterialKey(p, p.id || index), mats);
+            cacheModelMaterials(holder, 'plant-card:' + look + ':' + seasonKind + ':' + cardSeed + ':' + objectMaterialKey(p, p.id || index), mats);
             if (viewing) mergeStatic(holder);
           } else {
-            const tree = presetTree(p.preset, p.seed ?? 1); standardTree(tree, mats,seasonKind);
+            const tree = presetTree(preset, p.seed ?? 1, species?.options, species?.season); standardTree(tree, mats,seasonKind, species ? look : null);
             const attribute=tree.leavesMesh?.geometry.attributes.seasonLeaf;
             if(attribute)for(let i=0;i<attribute.count;i++)attribute.setY(i,hue);
             object = tree;
             const bounds = new THREE.Box3().setFromObject(tree), h = bounds.max.y - bounds.min.y, scale = p.height / Math.max(0.01, h);
             tree.scale.setScalar(scale);
             applyObject(tree, p, { units: 1 });
-            cacheModelMaterials(tree, 'plant:' + p.preset + ':' + seasonKind + ':' + objectMaterialKey(p, p.id || index), mats);
+            cacheModelMaterials(tree, 'plant:' + look + ':' + seasonKind + ':' + objectMaterialKey(p, p.id || index), mats);
             baseOffset = -bounds.min.y * scale * (p.scale ?? 1) * (p.scale_axes?.[1] ?? 1);
             tree.position.set(p.at[0], groundAt(plan, ...p.at) + (p.elevation || 0) + baseOffset, -p.at[1]);
             // Seeded facing belongs to the model's local geometry. A world
@@ -859,7 +873,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             tree.rotateY((p.seed || 0) * 2.39996); group.add(tree);
             if (viewing) { tree.userData.viewingTree = true; tree.name = `tree:${index}`; }
           }
-          Object.assign(object.userData, { kind:'planting', pieceId:p.id, plantAppearance: appearance, plantBaseOffset: baseOffset, yardPlantIndex: index, seasonKind, seasonPreset:p.preset,seasonHue:hue });
+          Object.assign(object.userData, { kind:'planting', pieceId:p.id, plantAppearance: appearance, plantBaseOffset: baseOffset, yardPlantIndex: index, seasonKind, seasonPreset:preset,seasonHue:hue });
           // Let loading/status controls paint while full presets are generated.
           if (index % 4 === 0) await new Promise(resolve => setTimeout(resolve, 0));
         }
@@ -1256,7 +1270,10 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       for (let cur = m; cur && !used.has(cur); cur = sourceMaterialOf(cur)) used.add(cur);
     };
     root.traverse(o => { for (const m of o.material ? [].concat(bakeAuthoredMaterial(root, o) || o.material) : []) retain(m); });
-    for (const [key, material] of [...mats]) if (!used.has(material) && !key.startsWith('tree:') && !key.startsWith('plant_card:')) mats.delete(key);
+    const plantLooks = new Set((site.planting || []).map(p => plantLookKey(p, plantSpeciesMap())));
+    for (const [key, material] of [...mats]) if (!used.has(material) &&
+      (material.userData.plantSpeciesLook && !plantLooks.has(material.userData.plantSpeciesLook) ||
+       !key.startsWith('tree:') && !key.startsWith('plant_card:'))) mats.delete(key);
     if (exposure) writeWeatherOpen(root, skyCover, root.parent ? 1 : FT);
   };
   const stopMaterials = part('materials');

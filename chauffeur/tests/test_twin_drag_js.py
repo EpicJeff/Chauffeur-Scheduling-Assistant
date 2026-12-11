@@ -53,7 +53,7 @@ globalThis.window = new Element();
 globalThis.document = Object.assign(new EventTarget(),{createElement:()=>new Element(),createElementNS:Element.prototype.createElementNS,getElementById:()=>null});
 globalThis.location = {search:'?test=1&tier=low'};
 globalThis.getComputedStyle = ()=>({getPropertyValue:()=>''});
-globalThis.CustomEvent = class extends Event {constructor(name,opts){super(name);this.detail=opts.detail;}};
+globalThis.CustomEvent = class extends Event {constructor(name,opts={}){super(name);this.detail=opts.detail;}};
 globalThis.ResizeObserver = class {observe(){} disconnect(){}};
 let renders = 0;
 globalThis.Renderer = class {

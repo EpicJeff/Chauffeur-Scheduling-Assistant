@@ -20,7 +20,8 @@ const {yardKey}=await import(file('static/twin/twin_yard.js'));
 // Furnishings must have real, asymmetric geometry: missing assets cannot prove a transform.
 const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
 kit.manifest['test-chair']={model:'model.gltf',files:{'model.gltf':true}};
-window.location={href:'http://test/house/twin'};globalThis.fetch=async()=>({ok:false,status:404});
+window.location={href:'http://test/house/twin'};globalThis.fetch=async url=>String(url).endsWith('api/house/twin/plants')
+ ?new Response(JSON.stringify({revision:0,species:{}})):({ok:false,status:404});
 GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(1,2,3),new T.MeshStandardMaterial({name:'chair'})))});
 const structureCases=new Set(['move_building','rotate_building','move_roof','move_roof_with_dormer','update_stair','set_building_base','set_room_floor_offset','place_device','set_foundation']);
 const structureCase=structureCases.has(input.case?.replace(/_kept$/,''));
@@ -858,6 +859,7 @@ if __name__ == '__main__':
         # Keep cold/live diffs in the report, including newly observed variants.
         print(out)
         failed |= bool(code)
+        assert 'Plant species read failed' not in out, 'mounted fixture must serve the species catalogue'
         rows.extend(json.loads(line[7:]) for line in out.splitlines() if line.startswith('CORPUS '))
     rows = [r for group in rows for r in group]
     print('| case | parity | path | diff owners | total ms | preview ms | release ms | refresh ms | largest step ms |')
