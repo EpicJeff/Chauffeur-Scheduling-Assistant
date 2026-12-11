@@ -155,7 +155,7 @@
 #}
 {% set _bar = namespace(key=none, label=none) %}
 {% if '/house/library' in _path %}
-  {% set _bar.key = 'house-materials' %}{% set _bar.label = 'Material library' %}
+  {% set _bar.key = 'house-materials' %}{% set _bar.label = 'Library' %}
 {% elif _pg.group %}
   {% set _bar.key = _active_tab.key %}
 {% elif '/board/' in _path %}
@@ -311,7 +311,7 @@
                 {% endif %}
             </div>
             {% if _path.rstrip('/').endswith(('/house', '/house/twin', '/house/editor')) %}
-            <a href="{{ _up }}house/library" class="whitespace-nowrap px-3 py-1.5 rounded-lg text-sm font-bold text-gray-300 hover:bg-gray-700 hover:text-white">Material library</a>
+            <a href="{{ _up }}house/library" class="whitespace-nowrap px-3 py-1.5 rounded-lg text-sm font-bold text-gray-300 hover:bg-gray-700 hover:text-white">Library</a>
             {% endif %}
             <button type="button" id="page-settings-gear" aria-label="Settings for this page"
                 class="hidden shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg text-sm font-bold text-gray-300 hover:bg-gray-700 hover:text-white transition-colors flex items-center gap-1.5">

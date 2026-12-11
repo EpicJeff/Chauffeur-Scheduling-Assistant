@@ -12,8 +12,9 @@ export default {
  "fields": [
   {
    "path": "type",
-   "label": "Growth habit",
+   "label": "Branching form",
    "group": "Shape",
+   "enum_labels": {"deciduous": "Spreading", "evergreen": "Conical (single leader)"},
    "enum": [
     "deciduous",
     "evergreen"

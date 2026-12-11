@@ -466,6 +466,10 @@ export function mountLibraryPage(root, { api = libraryApi } = {}) {
       bodySlot.replaceChildren(plantsPanel); view.setActive(true); await view.ready;
     } else if (activeTab === 'models') {
       preview.setActive(false);
+      if (!rows.length) {
+        await refreshRows().catch(report);
+        if (stopped || turn !== tabTurn) return;
+      }
       ensureModels(null);
       bodySlot.replaceChildren(modelsPanel);
       modelsView.setActive(true);

@@ -63,7 +63,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
   const host = document.getElementById('piece-card');
   let selection = null, pending = Promise.resolve(), inputs = new Map(), headingNode = null, acceptButton = null, pitchNote = null, layout = null;
   let edgeIndex = null, edgePlan = null, cardMembers = [], setCard = null, setCache = null;
-  let haSection = null;
+  let haSection = null, speciesLine = null;
   const slots = [];
   const ownSlot = row => slots.push(row);
   const disposeSlots = () => { for (const row of slots.splice(0)) row.dispose(); };
@@ -190,8 +190,9 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     // save must not detach Turn while the person is typing the next edit.
     const editingItem = record?.kind === 'item' && [...inputs.values()].some(({ input, baseline, queued }) =>
       document.activeElement === input || queued || raw(input) !== baseline);
-    if (record && (layout === nextLayout + porchLayout + garageLayout + cornerLayout + (speciesName || '') || editingItem) && selection?.pieceId === next.pieceId && selection?.buildingId === next.buildingId) {
+    if (record && (layout === nextLayout + porchLayout + garageLayout + cornerLayout || editingItem) && selection?.pieceId === next.pieceId && selection?.buildingId === next.buildingId) {
       headingNode.textContent = title(record);
+      if (speciesLine) speciesLine.textContent = 'Species: ' + speciesName;
       if (pitchNote) pitchNote.hidden = record.piece.pitch_source !== 'photos';
       if (acceptButton) acceptButton.hidden = record.piece.state !== 'ghost' && !flags.length;
       host.querySelectorAll('button').forEach(b => { if (b.closest('[data-library-slot]')) return; b.disabled = b.dataset.gutterDisabled !== undefined || b.dataset.fixtureLocked !== undefined || b.dataset.postDisabled !== undefined || !canEdit() && b.dataset.fixtureBrowse === undefined && b.dataset.selectPorch === undefined && b.dataset.selectionFocus === undefined && b.getAttribute('aria-label') !== 'Close piece card'; });
@@ -213,7 +214,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       if (kindIsEquipment(record)) equipmentShelf.refresh(record);
       return;
     }
-    selection = next; layout = nextLayout + porchLayout + garageLayout + cornerLayout + (speciesName || ''); disposeSlots(); host.replaceChildren(); inputs = new Map(); acceptButton = null; pitchNote = null;
+    selection = next; layout = nextLayout + porchLayout + garageLayout + cornerLayout; disposeSlots(); host.replaceChildren(); inputs = new Map(); acceptButton = null; pitchNote = null; speciesLine = null;
     haSection = null;
     if (!record) return;
     const { piece, kind, building } = record;
@@ -349,7 +350,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       }));
     }
     if (speciesName) {
-      const line = document.createElement('p'); line.textContent = 'Species: ' + speciesName;
+      const line = speciesLine = document.createElement('p'); line.textContent = 'Species: ' + speciesName;
       const link = document.createElement('a'); link.textContent = 'Edit species'; link.href = libraryPlantHref(piece.species);
       link.dataset.editSpecies = ''; link.target = '_blank'; link.rel = 'noopener';
       host.append(line, link);
