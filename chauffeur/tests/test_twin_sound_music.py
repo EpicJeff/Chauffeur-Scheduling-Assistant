@@ -141,6 +141,12 @@ class Mirror(unittest.TestCase):
         self.listen()
         self.assertEqual(len(self.commands('play_media')), 2)
 
+    def test_unknown_room_player_reports_not_ma_and_stops_copy(self):
+        self.listen()
+        self.player = {}  # MA's bare null for a removed or renamed player
+        self.assertEqual(self.listen()['reason'], 'not_ma')
+        self.assertTrue(self.commands('stop'))
+
     def test_tv_and_line_in_nonempty_uri_without_title_have_no_item(self):
         for uri in ['x-sonos-htastream:RINCON_X:spdif', 'x-rincon-stream:RINCON_X']:
             self.player['current_media'] = dict(uri=uri)

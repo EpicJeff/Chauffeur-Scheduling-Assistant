@@ -71,7 +71,8 @@ def get_queue(entity_id, limit=50):
     pid = _ma_player_id(entity_id)
     if pid and ma_api.available():
         queue = ma_api.command('player_queues/get_active_queue', player_id=pid)
-        if isinstance(queue, dict):
+        # No active MA queue answers null, which ma_api hands back as {}.
+        if isinstance(queue, dict) and queue:
             qid = queue.get('queue_id') or pid
             current_index = queue.get('current_index')
             # Windowed around the playing item: the family cares about what

@@ -133,6 +133,9 @@ def listen(room, entity_id, twin_player_id):
             player = ma_api.command('players/get', player_id=pid)
             if not isinstance(player, dict):
                 return unavailable('refused')
+            if not player:
+                # MA answers null for a player it does not know (removed or renamed).
+                return unavailable('not_ma')
             state = _state(player)
             lease = _leases.get(twin)
             if state not in ('playing', 'paused'):

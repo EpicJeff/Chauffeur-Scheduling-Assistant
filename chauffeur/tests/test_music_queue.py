@@ -74,6 +74,24 @@ def scenario_ha_path_is_a_two_row_peek():
     check(out['items'][0]['current'] is True, "current marked on the peek too")
 
 
+def scenario_no_active_ma_queue_falls_back_to_ha():
+    """get_active_queue answers null (TV, line-in, external source). ma_api
+    hands that back as {}; it must still mean no MA queue, never an empty
+    editable one built from the player's own leftover queue."""
+    calls = []
+
+    def fake_command(name, **kw):
+        calls.append(name)
+        return {}
+
+    resp = {'service_response': {'media_player.kitchen': {
+        'current_item': {'media_title': 'Now', 'media_artist': 'A'}}}}
+    with mock.patch.object(ha_api, 'get_state', return_value=STATE),             mock.patch.object(ma_api, 'available', return_value=True),             mock.patch.object(ma_api, 'command', side_effect=fake_command),             mock.patch.object(ha_api, 'call_service', return_value=resp):
+        out = mq.get_queue('media_player.kitchen')
+    check('player_queues/items' not in calls, f"no MA items fetch: {calls}")
+    check(out['source'] == 'ha' and out['can_edit'] is False, f"HA peek: {out}")
+
+
 def scenario_edits_map_to_ma_verbs():
     calls = []
 
@@ -138,6 +156,7 @@ def scenario_void_ma_results_read_as_success():
 SCENARIOS = [
     scenario_ma_path_is_the_whole_editable_list,
     scenario_ha_path_is_a_two_row_peek,
+    scenario_no_active_ma_queue_falls_back_to_ha,
     scenario_edits_map_to_ma_verbs,
     scenario_edits_without_the_token_explain_themselves,
     scenario_void_ma_results_read_as_success,
