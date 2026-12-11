@@ -7,6 +7,16 @@ export const PLANT_GROUPS = table.groups;
 export const COST_WARN_RATIO = table.cost_warn_ratio;
 const byPath = new Map(PLANT_FIELDS.map(field => [field.path, field]));
 
+let catalogue = {};
+export function setPlantSpecies(map) { catalogue = map || {}; }
+export function plantSpeciesMap() { return catalogue; }
+
+// Only planted, resolved species participate in bake identities and worker jobs.
+export function plantSpeciesRevisions(plan, species = plantSpeciesMap()) {
+  return Object.fromEntries((plan.site?.planting || []).filter(p => !p.asset?.startsWith('import-'))
+    .map(p => plantSpecies(p, species)).filter(Boolean).map(record => [record.id, record.revision]));
+}
+
 function* leaves(value, prefix = '') {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     for (const [key, child] of Object.entries(value)) yield* leaves(child, `${prefix}${key}.`);

@@ -2,6 +2,7 @@
 // Authored receiving geometry invalidates the atlas. Device and placed-model
 // placement belong to each light's key, never the atlas.
 import { vaultedCeilingSlot } from '../ceiling_slots.js';
+import { plantSpeciesRevisions } from '../plant_species.js';
 
 const renderMetadata = new Set(['tier', 'lod', 'lods', 'src', 'name', 'label', 'notes', 'plane_edges', 'gutter_ack']);
 const finishes = new Set(['materials', 'model_materials', 'material', 'plane_materials', 'floor_material', 'ceiling_material', 'wall_material', 'tint']);
@@ -44,7 +45,9 @@ export function authoredGeometry(plan) {
     'walls', 'openings', 'rooms', 'roof', 'porch', 'porches', 'stairs', 'solar_zones'];
   const siteFields = ['lot', 'terraces', 'pool', 'fire_pit', 'hardscape', 'beds', 'fence', 'planting', 'edges'];
   const planting = plan.site?.planting?.filter(p => !p.asset?.startsWith('import-'));
+  const species = plantSpeciesRevisions(plan);
   return JSON.stringify(canonical({ generatorVersion: plan.generatorVersion, materials: plan.materials,
+    ...(Object.keys(species).length ? { plant_species: species } : {}),
     site: plan.site && Object.fromEntries(siteFields.filter(k => k in plan.site && (k !== 'planting' || planting?.length))
       .map(k => [k, k === 'planting' ? planting : plan.site[k]])),
     buildings: plan.buildings?.map(b => Object.fromEntries(fields.filter(k => k in b).map(k => [k, b[k]]))) }));

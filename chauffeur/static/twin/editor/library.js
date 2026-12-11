@@ -20,6 +20,7 @@ import { isSupported } from '../roof_supports.js';
 import { groundAt, buildingGround, inPolygon, edgeDistance } from '../twin_ground.js';
 import { kitMaterial, loadModel, disposeObject } from '../twin_library.js';
 import { createThumbnailRenderer } from '../model_thumbnails.js';
+import { plantSpeciesMap } from '../plant_species.js';
 import { rememberImport, forgetImport, libUrl, materialUrl, modelRecord } from '../twin_library.js';
 import { mountImports } from './imports.js';
 import { mountOnlineModels, addOnline, onlineImportOptions, sourceLine } from '../online_models.js';
@@ -314,11 +315,12 @@ export function itemOperation(surface, item, ground) {
 }
 
 // One detached canvas serves all thumbnails; only images remain in the panel.
-function createThumbnails(kit) {
+export function createThumbnails(kit) {
   const renderer = createThumbnailRenderer({ width: 112, height: 96, fallbackBox: true });
   const cache = new Map();
   function picture(entry, material) {
-    const key = JSON.stringify([material, entry.id, entry.color, entry.revision]);
+    const record = entry.species ? plantSpeciesMap()[entry.id] : null;
+    const key = JSON.stringify([material, entry.id, entry.color, entry.revision, record?.revision, !!record]);
     if (!cache.has(key)) cache.set(key, (async () => {
       if (material) {
         const ref = kit.materials?.[entry.id] || Object.values(kit.materials || {}).find(r => r.asset === entry.id);
@@ -328,12 +330,14 @@ function createThumbnails(kit) {
       }
       if (entry.kind === 'furniture') return renderer.render(await loadModel(entry.id, kit) || new THREE.Group());
       const { Tree } = await import('@dgreenheck/ez-tree');
-      const tree = new Tree(); tree.loadPreset(entry.id); tree.options.seed = 1; tree.generate();
+      const tree = entry.species ? (await import('../twin_yard.js')).presetTree(entry.base, 1, record?.options) : new Tree();
+      if (!entry.species) { tree.loadPreset(entry.id); tree.options.seed = 1; tree.generate(); }
       // EZ-Tree owns shared texture maps. Release only this preview's geometry.
       tree.traverse(o => {
         if (!o.isMesh) return;
-        const convert = m => new THREE.MeshStandardMaterial({ color: m.map ? '#ffffff' : m.color,
-          map: m.map?.clone(), alphaMap: m.alphaMap?.clone(), alphaTest: Math.max(.5, m.alphaTest || 0), side: m.side, roughness: .9 });
+        const convert = m => new THREE.MeshStandardMaterial({ color: entry.species ? m.color : m.map ? '#ffffff' : m.color,
+          map: m.map?.clone(), alphaMap: m.alphaMap?.clone(), alphaTest: Math.max(.5, m.alphaTest || 0), side: m.side, roughness: .9,
+          ...(entry.species ? {flatShading:m.flatShading} : {}) });
         o.material = Array.isArray(o.material) ? o.material.map(convert) : convert(o.material);
       });
       return renderer.render(tree);
@@ -876,6 +880,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
   };
   listen(window, 'focus', invalidateCatalog);
   listen(document, 'chf-materials-changed', invalidateCatalog);
+  listen(document, 'chf-plant-species-changed', invalidateCatalog);
   if (dock) {
     host.hidden = false;
     const off = dock.onShow(tab => {
