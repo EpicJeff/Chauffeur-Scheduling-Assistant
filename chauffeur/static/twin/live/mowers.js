@@ -315,9 +315,10 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
   canvas.addEventListener('pointerdown', e => {down = [e.clientX, e.clientY];}, {signal: events.signal});
   canvas.addEventListener('pointerup', e => {
     const tap = down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) <= 6; down = null;
+    if (e.defaultPrevented) return;
     if (!tap || !rows.size) return;
     if (fixing) {
-      e.stopImmediatePropagation(); const row = rows.get(fixing), hit = view.pick(e.clientX, e.clientY);
+      e.preventDefault(); const row = rows.get(fixing), hit = view.pick(e.clientX, e.clientY);
       if (!row?.parent || !row.tracking || !row.dock) return;
       let actualPoint = hit?.point && ['terrain', 'pad', 'hardscape', 'bed', 'edge', 'ground'].includes(hit.kind) ? hit.point : null;
       if (!actualPoint) {
@@ -346,7 +347,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     raycaster.setFromCamera(pointer, view.camera);
     for (const row of rows.values()) if (row.node && !row.label.hidden) {
       row.node.updateWorldMatrix(true, true);
-      if (raycaster.intersectObject(row.node, true).length) {e.stopImmediatePropagation(); selected = row.object.id; card(); return;}
+      if (raycaster.intersectObject(row.node, true).length) {e.preventDefault(); selected = row.object.id; card(); return;}
     }
   }, {signal: events.signal, capture: true});
   return {draw, soundPoints() {

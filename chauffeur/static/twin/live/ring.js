@@ -137,6 +137,7 @@ export function mountRing(view, live, {hit, position, tap, scene, dismiss, navig
     }
   }
   function up(event) {
+    if (event.defaultPrevented) { if (pointer?.id === event.pointerId) cancel(); return; }
     const start = pointer;
     if (!start || start.id !== event.pointerId) return;
     move(event); cancel();
