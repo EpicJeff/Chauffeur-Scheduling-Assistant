@@ -197,6 +197,10 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     const stroke=[entry.lastFix || fix,fix];
     stamp(entry,...stroke);entry.liveStrokes.push(stroke);entry.lastFix=fix;
   }
+  function sameRuns(a=[],b=[]) {
+    return a.length===b.length && a.every((run,i)=>run.length===b[i].length
+      && run.every((point,j)=>point.every((v,k)=>v===b[i][j][k])));
+  }
   async function loadJob(entry, transition=false) {
     if(entry.loading){entry.reload ||= transition;return;}
     if(live.stale() || live.layout()?.available===false)return;
@@ -208,22 +212,27 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
       // A partial answer (catalogue outage) has no history yet: keep retrying.
       entry.answered=data.ha===true && !data.partial;
       const job=data.ha===false?null:data.job;
-      if(!job){dropMesh(entry);entry.coverage=null;entry.job=null;entry.lastFix=null;entry.queued=[];entry.liveStrokes=[];repaintSiteCut();view.setMowerJobProgress?.(entry.id,null);return;}
+      if(!job){
+        const hadHistory=!!entry.job || entry.liveStrokes.length>0;
+        dropMesh(entry);entry.coverage=null;entry.job=null;entry.lastFix=null;entry.queued=[];entry.liveStrokes=[];
+        if(hadHistory)repaintSiteCut();view.setMowerJobProgress?.(entry.id,null);return;
+      }
+      const historyChanged=entry.job?.start!==job.start || !sameRuns(entry.job?.runs,job.runs);
       if(entry.job?.start!==job.start){
         entry.coverage?.clear();dropMesh(entry);entry.coverage=null;entry.lastFix=null;entry.liveStrokes=[];entry.percent=null;entry.uploadAt=-Infinity;
-        repaintSiteCut();
       }
       entry.job=job;
       // Repaint to fill websocket gaps, merging accepted live strokes by time.
       // Cut occupancy is idempotent; headings must keep the latest pass even
       // when HA history lags behind live fixes (or later fills a newer pass).
       if(entry.coverage){
-        for(const stroke of jobStrokes(entry))stamp(entry,...stroke);
+        if(historyChanged)for(const stroke of jobStrokes(entry))stamp(entry,...stroke);
         refreshCoverage(entry);
       }else paintHistory(entry);
+      const liveCount=entry.liveStrokes.length;
       if(entry.coverage){for(const fix of entry.queued)appendFix(entry,fix);entry.queued=[];refreshCoverage(entry);}
       // A gap fill can replay an older pass over another mower's newer one.
-      repaintSiteCut();
+      if(historyChanged || entry.liveStrokes.length!==liveCount)repaintSiteCut();
     }catch{/* Unanswered reads retry every minute, even while docked. */}
     finally{
       entry.loading=false;
@@ -254,7 +263,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
       }
       entry.state=state;
       if(state==='mowing' && entry.dockSeen){entry.dockSeen=false;entry.lastFix=null;entry.queued=[];void loadJob(entry,true);}
-      else if(now-entry.fetchedAt>=60000 && ((entry.job ? entry.job.end==null : state==='mowing') || !entry.answered))void loadJob(entry);
+      else if(now-entry.fetchedAt>=60000 && (state==='mowing' || (!!entry.job && entry.job.end==null) || !entry.answered))void loadJob(entry);
       paintHistory(entry);
       if(entry.coverage && !entry.loading && entry.queued.length){for(const fix of entry.queued)appendFix(entry,fix);entry.queued=[];}
       refreshCoverage(entry,now);

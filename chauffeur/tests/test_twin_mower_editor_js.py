@@ -39,7 +39,7 @@ assert.deepEqual(objectReferenceChoices({...plan,buildings:[{items:[
 assert.equal(host.querySelector('[aria-label="GPS anchor"]').textContent,'Not pinned');
 const anchorHint='Pins itself the next time it docks with the house view open.';
 assert.ok(!host.textContent.includes(anchorHint),'no hint without a linked entity');
-mower.mower_entity='lawn_mower.robot';
+mower.mower_entity='lawn_mower.robot';mower.dock='dock';
 const unpinned=document.createElement('div');
 drawObjectShelf(unpinned,{kind:'furniture',piece:mower,index:0},{getPlan:()=>plan,canEdit:()=>true,
  queue:work=>pending=pending.then(work),op:async op=>saved.push(op),report:error=>{throw error;}});
@@ -50,11 +50,20 @@ let fields=selectionFields(plan,refs);
 assert.equal(fields.find(f=>f.key==='gps_anchor').type,'readonly');
 assert.equal(fields.find(f=>f.key==='gps_anchor').display,'Not pinned');
 assert.equal(fields.find(f=>f.key==='gps_anchor').hint,anchorHint);
+const noDockHint='Link a dock, then it pins itself the next time it docks with the house view open.';
+mower.dock=null;
+const noDock=document.createElement('div');
+drawObjectShelf(noDock,{kind:'furniture',piece:mower,index:0},{getPlan:()=>plan,canEdit:()=>true,
+ queue:work=>pending=pending.then(work),op:async op=>saved.push(op),report:error=>{throw error;}});
+assert.ok(noDock.textContent.includes(noDockHint));
+assert.equal(selectionFields(plan,refs).find(f=>f.key==='gps_anchor').hint,noDockHint);
+mower.dock='dock';
+
 assert.deepEqual(fields.find(f=>f.key==='dock').choices,[{value:'',label:'None'},{value:'dock',label:'Robot home'}]);
 assert.deepEqual(fields.find(f=>f.key==='mower_entity').entityDomains,['lawn_mower']);
 assert.equal(fields.find(f=>f.key==='mower_entity').parse(''),null);
 assert.equal(fields.find(f=>f.key==='bearing_fix_deg').group,'Advanced');
-mower.gps_anchor={lat:40,lon:-73};
+mower.gps_anchor={lat:40,lon:-73};mower.dock=null;
 fields=selectionFields(plan,refs);assert.equal(fields.find(f=>f.key==='gps_anchor').display,'Pinned');
 assert.equal(fields.find(f=>f.key==='gps_anchor').hint,undefined);
 assert.deepEqual(fields.find(f=>f.key==='gps_anchor').operations({lat:0,lon:0}),[]);
@@ -69,14 +78,20 @@ const options={refs,getPlan:()=>plan,getKit:()=>({}),selectionStore,canEdit:()=>
  report:error=>{throw error;},onSaved:()=>{},removeSelection:()=>{}};
 const selectedCard=drawSelectionCard(selected,options);await wait(0);
 assert.equal(selected.querySelector('[aria-label="GPS anchor"]').textContent,'Pinned');
+const anchorLabel=selected.querySelector('[aria-label="GPS anchor"]').parentElement;
+assert.notEqual(anchorLabel.parentElement.children[anchorLabel.parentElement.children.indexOf(anchorLabel)+1]?.tagName,'P','no empty readonly hint before it is defined');
 assert.ok(!selected.textContent.includes(anchorHint));
 assert.ok(selected.querySelector('[aria-label="Linked HA mower"]').getAttribute('list'));
 const selectedDock=selected.querySelector('[aria-label="Dock"]');selectedDock.value='dock';
 selectedDock.dispatchEvent(new Event('change'));await pending;await wait(0);
 assert.deepEqual(saved.pop().properties,{dock:'dock'});
-mower.gps_anchor=null;
+mower.dock='dock';mower.gps_anchor=null;
 selectedCard.update(selectionCardLayout(plan,refs,options),refs);
 assert.equal(selected.querySelector('[aria-label="GPS anchor"]').textContent,'Not pinned');
+assert.ok(selected.textContent.includes(anchorHint));
+mower.dock=null;selectedCard.update(selectionCardLayout(plan,refs,options),refs);
+assert.ok(selected.textContent.includes(noDockHint),'existing card updates when dock is unlinked');
+mower.dock='dock';selectedCard.update(selectionCardLayout(plan,refs,options),refs);
 assert.ok(selected.textContent.includes(anchorHint));
 mower.gps_anchor={lat:40,lon:-73};selectedCard.update(selectionCardLayout(plan,refs,options),refs);
 assert.ok(!selected.textContent.includes(anchorHint),'pinning removes hint on the existing card');

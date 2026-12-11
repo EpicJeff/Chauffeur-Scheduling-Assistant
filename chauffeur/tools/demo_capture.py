@@ -361,7 +361,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('#rail-add-mower') && seen('#rail-add-mower-dock')
       && seen('#piece-card [aria-label="GPS anchor"]')
       && document.querySelector('#piece-card [aria-label="GPS anchor"]')?.textContent === 'Not pinned'
-      && document.querySelector('#piece-card')?.textContent.includes('Pin it from the live view: tap the docked mower, then Pin to dock.');
+      && [...document.querySelectorAll('#piece-card p')].some(visible);
   }
   if (shot === 'twin-mowing-zone-editor') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;

@@ -3641,7 +3641,28 @@ with isolated_data():
                                 text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_equipment_editor_surface_requires_anchor_and_visible_hint(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        code, output = run_node(PRELUDE + r"""
+location.pathname='/house/editor';
+window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}]},stats:()=>({triangles:1})};
+window.__editor={ready:true};
+const canvas=document.createElement('canvas'),card=document.getElementById('piece-card');document.body.append(canvas);
+for(const id of ['rail-add-mower','rail-add-mower-dock']){const b=document.createElement('button');b.id=id;document.body.append(b);}
+const output=document.createElement('output');output.setAttribute('aria-label','GPS anchor');output.textContent='Not pinned';
+const hint=document.createElement('p');hint.textContent='Copy may change.';card.append(output,hint);
+const guard=eval('('+input.check+')'),ready=()=>guard({shot:'twin-mower-equipment-editor',final:true}).ready;
+assert.equal(ready(),true);hint.hidden=true;assert.equal(ready(),false);hint.hidden=false;
+hint.remove();assert.equal(ready(),false);card.append(hint);
+output.textContent='Pinned';assert.equal(ready(),false);output.textContent='Not pinned';
+output.remove();assert.equal(ready(),false);
+""", {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
+        self.assertEqual(code, 0, output)
+
     def test_coverage_surface_requires_visible_mask_and_percentage(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture as demo
         from twin_editor_dom import PRELUDE, run_node
         code, output = run_node(PRELUDE + r"""

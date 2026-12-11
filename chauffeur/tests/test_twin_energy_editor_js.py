@@ -12,7 +12,7 @@ const b={id:'b',levels:[{id:'L1',elevation:0,ceiling:10}],joints:[],rooms:[],anc
  walls:[{id:'wall',level:'L1',from:[0,0],to:[40,0],kind:'solid',thickness:.5}],
  roofs:[{id:'roof',level:'L1',area:[[0,0],[40,0],[40,30],[0,30]],edges:[]}],
  roof:{sections:[{id:'roof',kind:'flat',rect:[0,0,40,30],pitch:0,plate:10,overhang:0}]},solar_zones:[]};
-const plan={buildings:[b]},ops=[],abort=new AbortController(),canvas=document.createElement('canvas');document.body.append(canvas);
+const plan={buildings:[b],site:{lot:[[0,0],[100,0],[100,100],[0,100]]}},ops=[],abort=new AbortController(),canvas=document.createElement('canvas');document.body.append(canvas);
 let selectedRoom='focused-room',ground=[50,50],handle=false,noFloor=false,surface={building:b,kind:'roof',piece:b.roof.sections[0],point:[10,10,10]};
 const view={renderer3:{domElement:canvas},controls:{enabled:true},state:{camera:'top'},setView(value){this.shown=value;},setCamera(value){this.state.camera=value;},floorAt:()=>[10,10],screenOfFloor:(x,y)=>[x,y]};
 window.showGlobalAlert=message=>assert.fail(message);window.promptConfirm=async()=>true;
@@ -56,7 +56,9 @@ for(const [tool,asset,kind]of [['add-mower','builtin-mower','mower'],['add-mower
   surface=hit;const before=ops.length;await place(tool);
   assert.equal(ops.length,before);assert.match(document.getElementById('draw-note').textContent,/ground or a floor/);
  }
- surface=null;ground=null;let before=ops.length;await place(tool);assert.equal(ops.length,before);
+ surface=null;ground=[101,83];let before=ops.length;await place(tool);assert.equal(ops.length,before,'off-lot placement refused');
+ assert.match(document.getElementById('draw-note').textContent,/ground or a floor/);
+ surface=null;ground=null;before=ops.length;await place(tool);assert.equal(ops.length,before);
  assert.match(document.getElementById('draw-note').textContent,/ground or a floor/);
  ground=[71,83];noFloor=true;const floorAt=view.floorAt;view.floorAt=()=>null;
  before=ops.length;await place(tool);assert.equal(ops.length,before+1);

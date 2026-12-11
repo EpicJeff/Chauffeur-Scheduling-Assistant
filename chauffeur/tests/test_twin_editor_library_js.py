@@ -181,6 +181,8 @@ await test('Items equipment row invokes the mower and dock rail tools',async()=>
  const equipment=grid.querySelectorAll('[data-equipment]');
  assert.deepEqual(equipment.map(n=>n.getAttribute('aria-label')),['Meter','Electric panel','Charger','Parking spot','Robot mower','Mower dock']);
  for(const tool of ['add-mower','add-mower-dock']){
+  const {icon}=await import(file('static/twin/editor/icons.js'));
+  assert.equal(grid.querySelector(`[data-equipment="${tool}"]`).querySelector('svg path').getAttribute('d'),icon(tool).querySelector('path').getAttribute('d'),'Items row uses the Equipment glyph');
   const rail=document.createElement('button');rail.id='rail-'+tool;document.body.append(rail);
   let presses=0;rail.addEventListener('click',()=>presses++);
   await click(equipment.find(n=>n.dataset.equipment===tool));assert.equal(presses,1);rail.remove();

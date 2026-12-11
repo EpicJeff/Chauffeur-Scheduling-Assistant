@@ -9,7 +9,7 @@ import { gpsToPlan, createTrack, bearingFix } from './mower_track.js';
 import { mowerRecord, dockPark } from './mower_models.js';
 import { cachedModelRecord } from '../twin_library.js';
 
-const FT = .3048, RAD = Math.PI / 180;
+const FT = .3048, RAD = Math.PI / 180, AUTO_PIN_SETTLE_MS = 120000;
 const numeric = value => value != null && String(value).trim() !== '' && Number.isFinite(Number(value));
 const level = row => numeric(row?.state) ? `${Number(row.state)}%` : '—';
 const reading = state => {
@@ -31,6 +31,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
   let objects = new Map(), lastStale = false;
   let stopped = false, current = null, layout = null, lastPlan = null, unsubscribe = null, down = null, cardKey = '', busy = false;
   const jobProgress = new Map(), attemptedPins = new Set();
+  let settleTimer = null;
   view.mowerPlanPoint = (id, gps) => {
     if(!stopped && (nodesDirty || lastPlan!==view.plan))draw();
     const row=rows.get(id);
@@ -118,7 +119,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     const row = rows.get(selected);
     if (!row) {if (selected) close(); return;}
     const next = JSON.stringify([selected, jobProgress.get(selected), row.object.name, row.state, row.battery, row.progress, row.stale,
-      row.parent, row.connected, row.offered, row.object.gps_anchor, row.object.bearing_fix_deg, row.gps, fixing, busy]);
+      row.parent, row.connected, row.offered, row.dock?.object.id, attemptedPins.has(`${selected}|${row.dock?.object.id}`), row.object.gps_anchor, row.object.bearing_fix_deg, row.gps, fixing, busy]);
     if (next === cardKey) return;
     cardKey = next; panel?.stop(); sheet.replaceChildren(); sheet.hidden = false;
     sheet.dataset.mowerCard = selected; sheet.setAttribute('aria-label', row.object.name || 'Robot mower');
@@ -129,7 +130,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     if (jobProgress.has(selected)) text('p', `This job: ${jobProgress.get(selected)}% cut`);
     if (!row.connected) text('p', 'Home Assistant is not connected');
     if (row.stale) text('p', 'Position stale');
-    if (row.object.mower_entity && !row.object.gps_anchor) text('p', row.parent
+    if (row.object.mower_entity && !row.object.gps_anchor) text('p', row.parent && row.dock && !attemptedPins.has(`${selected}|${row.dock.object.id}`)
       ? 'Pins itself the next time it reports docked.' : 'Pin to dock while it is docked to show it moving.');
     if (!row.connected || !row.offered) text('p', row.state?.state || 'unavailable');
     panel = lawnMowerControls({row: {entity_id: row.object.mower_entity, name: row.object.name, kind: 'lawn_mower', offered: row.connected && row.offered},
@@ -189,12 +190,19 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
         : !!device?.accessories?.find(d => d.entity_id === entry.object.mower_entity)?.offered;
       row.connected = !!entry.object.mower_entity && !!current && layout?.available !== false && !current.stale?.();
       row.reached ||= row.connected;
-      if (row.parent && row.connected && row.state?.state === 'docked' && row.gps && row.dock && !entry.object.gps_anchor && !busy) {
-        const pinKey = `${id}|${row.dock.object.id}`;
-        if (!attemptedPins.has(pinKey)) {
+      const gpsTime = Date.parse(states[row.source.position]?.last_updated), dockTime = Date.parse(row.state?.last_changed);
+      if (row.parent && row.connected && row.state?.state === 'docked' && row.gps && row.dock && !entry.object.gps_anchor && !busy
+        // A tracker that stops reporting once docked never sends a post-dock fix: after
+        // two minutes docked, its last fix is the one at the dock.
+        && Number.isFinite(gpsTime) && Number.isFinite(dockTime) && !attemptedPins.has(`${id}|${row.dock.object.id}`)) {
+        const pinKey = `${id}|${row.dock.object.id}`, wait = dockTime + AUTO_PIN_SETTLE_MS - now();
+        // A docked, charged mower may push nothing more: wake once when the settle ends.
+        if (gpsTime < dockTime && wait > 0) {
+          if (!settleTimer) settleTimer = setTimeout(() => {settleTimer = null; if (!stopped) {statesDirty = true; draw();}}, wait);
+        } else {
           // Keep failed attempts too: only a remount or a different dock retries automatically.
           attemptedPins.add(pinKey);
-          void save({op: 'pin_mower_gps', id, ...row.gps});
+          void save({op: 'pin_mower_gps', id, auto: true, ...row.gps});
         }
       }
       if (nodesDirty) {nodeFor(row); if (row.dock) nodeFor(row.dock); row.park = parkFor(row.dock);}
@@ -332,7 +340,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     }
   }, {signal: events.signal, capture: true});
   return {draw, update() {nodesDirty = statesDirty = true; draw();}, stop() {
-    if (stopped) return; stopped = true; unsubscribe?.(); events.abort(); close();
+    if (stopped) return; stopped = true; clearTimeout(settleTimer); unsubscribe?.(); events.abort(); close();
     delete view.mowerPlanPoint; delete view.setMowerJobProgress; jobProgress.clear();
     for (const row of rows.values()) restore(row); rows.clear(); moving.clear(); labels?.remove(); sheet?.remove();
   }};

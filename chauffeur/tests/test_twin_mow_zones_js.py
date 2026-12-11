@@ -105,6 +105,24 @@ check('site CPU mask stays lazy with no job or no strokes until the first paint'
  t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'m',x:6,y:5,t:2,state:'mowing'}}));assert.equal(allocations,1);
  }finally{globalThis.Uint8Array=Bytes;t.dispose();}
 });
+check('unchanged job answers do not clear or repaint the site cut',async()=>{
+ const t=await fixture(1),realNow=Date.now;let now=100000;Date.now=()=>now;
+ try{
+ t.job={start:'stable',end:null,areas:['area0'],runs:[[[1,5,1],[3,5,9]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);t.effect.draw(new Set(['security']));
+ const mask=mowCutUniforms.mowCut.value.image.data,fill=mask.fill;let clears=0;
+ mask.fill=function(...args){clears++;return fill.apply(this,args);};
+ const reads=t.jobReads,version=mowCutUniforms.mowCut.value.version;
+ t.job=structuredClone(t.job);now+=60000;t.effect.draw(new Set(['security']));await wait(0);t.effect.draw(new Set(['security']));
+ assert.equal(t.jobReads,reads+1);assert.equal(clears,0);assert.equal(mowCutUniforms.mowCut.value.version,version);
+ // A point inserted in the middle of a run must still fill a websocket gap.
+ t.job={...t.job,runs:[[[1,5,1],[2,9,5],[3,5,9]]]};
+ now+=60000;t.effect.draw(new Set(['security']));await wait(0);t.effect.draw(new Set(['security']));
+ assert.equal(clears,1);assert.equal(sitePixel(5,9),255);
+ t.job={...t.job,end:new Date(now).toISOString()};now+=60000;t.effect.draw(new Set(['security']));await wait(0);
+ assert.equal(clears,1,'end-only change needs fade, not mask repaint');
+ }finally{Date.now=realNow;t.dispose();}
+});
 check('gap fill keeps the newest heading across overlapping mowers',async()=>{
  const t=await fixture(3),realNow=Date.now;let now=100000;Date.now=()=>now;
  try{
@@ -126,14 +144,15 @@ check('site cut paints history and live fixes outside Mowing; fade and teardown'
  assert.equal(sitePixel(5,5),255);assert.equal(mowCutUniforms.mowCutFade.value,.75);
  assert.ok(t.effect.warmObjects().every(o=>!o.visible),'existing overlays stay hidden');
  now+=60000;t.effect.draw(new Set(['security']));await wait(0);assert.ok(Math.abs(mowCutUniforms.mowCutFade.value-(.75-1/1440))<1e-10,'fade advances without a state change');
- t.states['lawn_mower.m'].state='docked';t.effect.draw(new Set(['security']));
- t.states['lawn_mower.m'].state='mowing';t.job={...t.job,end:null};now+=60000;t.effect.draw(new Set(['security']));await wait(0);t.effect.draw(new Set(['security']));
+ t.job={...t.job,end:null};now+=60000;t.effect.draw(new Set(['security']));await wait(0);t.effect.draw(new Set(['security']));
  assert.equal(mowCutUniforms.mowCutFade.value,1);
  for(const [y,time]of [[5,3],[9,4]])t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'m',x:9,y,t:time,state:'mowing'}}));
  assert.equal(sitePixel(9,7),255,'live segment paints the site texture in Security');
  const texture=mowCutUniforms.mowCut.value,version=texture.version;
- t.effect.draw(new Set(['security']));assert.equal(texture.version,version);
- now+=500;t.effect.draw(new Set(['security']));assert.equal(texture.version,version+1);
+ t.effect.draw(new Set(['security']));assert.equal(texture.version,version+1,'first live strokes upload after the idle interval');
+ t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'m',x:5,y:9,t:5,state:'mowing'}}));
+ t.effect.draw(new Set(['security']));assert.equal(texture.version,version+1,'new strokes wait for the next upload interval');
+ now+=500;t.effect.draw(new Set(['security']));assert.equal(texture.version,version+2);
  t.job=null;now+=60000;t.effect.draw(new Set(['security']));await wait(0);t.effect.draw(new Set(['security']));
  assert.ok(texture.image.data.every(v=>v===0));assert.equal(mowCutUniforms.mowCutFade.value,0);
  t.effect.stop();assert.equal(mowCutUniforms.mowCut.value,zeroCut);assert.equal(mowCutUniforms.mowCutFade.value,0);

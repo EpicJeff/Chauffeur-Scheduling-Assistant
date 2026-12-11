@@ -8,6 +8,7 @@ import { applyLocal } from './local_ops.js';
 import { DRAG_THRESHOLD_PX } from './picking.js';
 import * as THREE from 'three';
 import { svgIcon } from '../live/glance_icons.js';
+import { icon as equipmentIcon } from './icons.js';
 import { contains, FT, allPorches, PICK_LAYER } from '../twin_generator.js';
 import { findPiece } from './piece_operations.js';
 import { ITEM_PARTS, kindRow } from '../surface_kinds.js';
@@ -771,8 +772,8 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     thumbnails.current ||= createThumbnails(kit);
     const grid = el('library-entries'); grid.replaceChildren();
     importNodes.clear(); tiles.clear();
-    if(tab==='items')for(const [tool,name,icon] of [['add-meter','Meter','gauge'],['add-electric-panel','Electric panel','utility-pole'],['add-charger','Charger','plug-zap'],['add-parking','Parking spot','car'],['add-mower','Robot mower','car'],['add-mower-dock','Mower dock','plug-zap']]){
-      const button=document.createElement('button');button.type='button';button.setAttribute('aria-label',name);button.append(svgIcon(icon),document.createTextNode(name));
+    if(tab==='items')for(const [tool,name,icon] of [['add-meter','Meter','gauge'],['add-electric-panel','Electric panel','utility-pole'],['add-charger','Charger','plug-zap'],['add-parking','Parking spot','car'],['add-mower','Robot mower','add-mower'],['add-mower-dock','Mower dock','add-mower-dock']]){
+      const button=document.createElement('button');button.type='button';button.setAttribute('aria-label',name);button.append(icon===tool ? equipmentIcon(icon) : svgIcon(icon),document.createTextNode(name));
       button.dataset.equipment=tool;
       button.addEventListener('click',()=>{if(canEdit()){if(!dock)host.hidden=true;el('rail-'+tool)?.click();}});grid.append(button);
     }

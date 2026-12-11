@@ -20,7 +20,7 @@ async function fixture(parent=true,initialStale=false,{prepare=()=>{},edit}={}){
  t.view.plan.site={furniture:[t.mower,t.dock]};t.view.site={front_bearing_deg:180};
  t.node=new THREE.Group();t.node.userData.pieceId='m';t.node.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshBasicMaterial()));
  t.view.scene.add(t.node);
- t.states={'lawn_mower.yard':{state:'docked',attributes:{supported_features:7}},'device_tracker.yard':{state:'home',last_updated:new Date(t.clock).toISOString(),attributes:{latitude:40,longitude:-75}},'sensor.battery':{state:'78'},'sensor.progress':{state:'31'}};
+ t.states={'lawn_mower.yard':{state:'docked',last_changed:new Date(t.clock).toISOString(),attributes:{supported_features:7}},'device_tracker.yard':{state:'home',last_updated:new Date(t.clock).toISOString(),attributes:{latitude:40,longitude:-75}},'sensor.battery':{state:'78'},'sensor.progress':{state:'31'}};
  t.layout={available:true,can_edit_house:parent,devices:[{entity_id:'lawn_mower.yard',offered:true}],mower_sources:{m:{mower:'lawn_mower.yard',position:'device_tracker.yard',battery:'sensor.battery',progress:'sensor.progress'}}};
  t.current={peek:()=>t.states,layout:()=>structuredClone(t.layout),stale:()=>initialStale,subscribe:f=>{t.listeners.add(f);return()=>t.listeners.delete(f);},control:async(...args)=>{t.calls.push(args);return true;}};
  const targets=[t.canvas,t.host,document,window],counts=targets.map(o=>(o.__listeners||[]).length);
@@ -36,8 +36,49 @@ check('first docked GPS auto-pins only once across updates',async()=>{
  const t=await fixture(true,false,{prepare:t=>{t.mower.gps_anchor=null;t.states['device_tracker.yard'].attributes={latitude:40.123,longitude:-75.456};}});
  try{
  for(let i=0;i<3;i++){t.layer.update();t.update();await wait(0);}
- assert.deepEqual(t.ops,[{op:'pin_mower_gps',id:'m',lat:40.123,lon:-75.456}]);
+ assert.deepEqual(t.ops,[{op:'pin_mower_gps',id:'m',auto:true,lat:40.123,lon:-75.456}]);
  }finally{t.dispose();}
+});
+check('auto-pin waits for a post-dock tracker fix without consuming the attempt',async()=>{
+ const t=await fixture(true,false,{prepare:t=>{t.mower.gps_anchor=null;t.states['lawn_mower.yard'].last_changed=new Date(2000).toISOString();}});
+ try{
+ await wait(0);t.layer.update();assert.deepEqual(t.ops,[],'approach fix must not anchor');
+ t.states['device_tracker.yard'].last_updated=new Date(2000).toISOString();t.states['device_tracker.yard'].attributes.latitude=40.001;t.update();await wait(0);
+ assert.equal(t.ops.length,1,'equal timestamp is fresh enough');assert.equal(t.ops[0].auto,true);assert.equal(t.ops[0].lat,40.001,'pin uses the fresh fix');
+ t.states['device_tracker.yard'].last_updated=new Date(3000).toISOString();t.update();await wait(0);
+ assert.equal(t.ops.length,1,'later fixes do not repeat the pin');
+ }finally{t.dispose();}
+});
+check('auto-pin falls back to the last fix after two minutes docked',async()=>{
+ const t=await fixture(true,false,{prepare:t=>{t.mower.gps_anchor=null;t.states['lawn_mower.yard'].last_changed=new Date(2000).toISOString();}});
+ try{
+ await wait(0);t.layer.update();assert.deepEqual(t.ops,[],'approach fix must not anchor at once');
+ t.clock=2000+119999;t.update();await wait(0);assert.deepEqual(t.ops,[],'not before two minutes');
+ t.clock=2000+120000;t.update();await wait(0);
+ assert.equal(t.ops.length,1,'settled dock pins the last fix');assert.equal(t.ops[0].auto,true);
+ t.clock+=60000;t.update();await wait(0);assert.equal(t.ops.length,1,'once');
+ }finally{t.dispose();}
+});
+check('auto-pin requires valid timestamps',async()=>{
+ for(const [entity,key] of [['lawn_mower.yard','last_changed'],['device_tracker.yard','last_updated']]){
+  const t=await fixture(true,false,{prepare:t=>{t.mower.gps_anchor=null;delete t.states[entity][key];}});
+  try{await wait(0);assert.deepEqual(t.ops,[]);}finally{t.dispose();}
+ }
+});
+check('card promises auto-pin only with a linked dock and an unused attempt',async()=>{
+ for(const noDock of [false,true]){
+ const t=await fixture(true,false,{prepare:t=>{t.mower.gps_anchor=null;t.states['lawn_mower.yard'].state='mowing';if(noDock)t.mower.dock=null;}});
+ try{
+ await t.open();const sheet=document.querySelector('[data-mower-card="m"]');
+ assert.equal(sheet.textContent.includes('Pins itself the next time it reports docked.'),!noDock);
+ if(noDock)assert.match(sheet.textContent,/Pin to dock while it is docked to show it moving\./);
+ else {
+  t.states['lawn_mower.yard'].state='docked';t.update();await wait(0);
+  assert.equal(t.ops.length,1);assert.doesNotMatch(sheet.textContent,/Pins itself/);
+  assert.match(sheet.textContent,/Pin to dock while it is docked to show it moving\./);
+ }
+ }finally{t.dispose();}
+ }
 });
 check('auto-pin requires no anchor, docked state, dock, edit rights, GPS and connection',async()=>{
  const cases=[
@@ -60,6 +101,7 @@ check('failed auto-pin stays attempted per dock and manual re-pin remains availa
  try{
  await wait(0);for(let i=0;i<3;i++){t.layer.update();t.update();await wait(0);}
  assert.equal(t.ops.length,1);assert.deepEqual(t.alerts,['Could not pin']);
+ await t.open();assert.match(document.querySelector('[data-mower-card="m"]').textContent,/Pin to dock while it is docked to show it moving\./);
  const dock={...t.dock,id:'second-dock'};t.view.plan.site.furniture.push(dock);t.mower.dock=dock.id;
  t.layer.update();await wait(0);assert.equal(t.ops.length,2,'new dock gets one attempt');
  t.mower.dock=t.dock.id;t.layer.update();await wait(0);assert.equal(t.ops.length,2,'returning to the first dock does not retry');

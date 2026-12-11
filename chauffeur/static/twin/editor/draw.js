@@ -364,7 +364,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
               note('Click the ground or a floor to place this model.');return true;
             }
             const ground=surface?null:groundPoint?.(event);
-            if(!surface && !ground){note('Click the ground or a floor to place this model.');return true;}
+            if(!surface && (!ground || !contains(getPlan().site?.lot || [],ground))){note('Click the ground or a floor to place this model.');return true;}
             const entry=mowerEntries.find(e=>e.object_kind===(tool==='add-mower'?'mower':'mower_dock'));
             const operation=itemOperation(surface,entry,ground);
             enqueue(()=>save(operation).then(done()));return true;
