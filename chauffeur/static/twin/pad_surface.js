@@ -7,6 +7,26 @@
 
 const EPS = 1e-9;
 
+// Validate and normalize optional corner arrays, mirrored by slope_error.
+export function padSlopeError(pad) {
+  const n = pad.polygon.length;
+  if ('rise_ft' in pad) {
+    const rise = pad.rise_ft;
+    if (!Array.isArray(rise) || rise.length !== n || !rise.every(Number.isFinite))
+      return 'Give a height for every pad corner.';
+    if (rise.some(v => v < -50 || v > 50 || pad.height + v < -50 || pad.height + v > 50))
+      return 'Choose pad corner heights and rises from -50 to 50 feet.';
+    if (!rise.some(v => v)) delete pad.rise_ft;
+  }
+  if ('blends' in pad) {
+    const blends = pad.blends;
+    if (!Array.isArray(blends) || blends.length !== n || !blends.every(Number.isFinite))
+      return 'Give a blend for every pad corner.';
+    if (blends.some(v => v < 0 || v > 50)) return 'Choose pad corner blends from 0 to 50 feet.';
+  }
+  return null;
+}
+
 export const padSloped = pad => Array.isArray(pad?.rise_ft) && pad.rise_ft.some(r => r);
 export const padCornerHeight = (pad, i) => pad.height + (pad.rise_ft?.[i] || 0);
 export const padCornerBlend = (pad, i) => pad.blends?.[i] ?? pad.blend ?? 6;

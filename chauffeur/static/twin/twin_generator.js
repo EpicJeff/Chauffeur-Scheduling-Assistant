@@ -684,9 +684,12 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     }
   }
   const porchFireplacesList = porches.flatMap(p => p.fireplaces || []);
-  const grade = terraces.filter(p => [bounds,...flightBounds].some(rect => [0, 1].every(i =>
-    Math.max(...p.polygon.map(q => q[i])) + padMaxBlend(p) >= rect[i][0] &&
-    Math.min(...p.polygon.map(q => q[i])) - padMaxBlend(p) <= rect[i][1])))
+  const grade = terraces.filter(p => {
+    const reach = padMaxBlend(p);
+    return [bounds,...flightBounds].some(rect => [0, 1].every(i =>
+      Math.max(...p.polygon.map(q => q[i])) + reach >= rect[i][0] &&
+      Math.min(...p.polygon.map(q => q[i])) - reach <= rect[i][1]));
+  })
     .map(p => [p.polygon, p.height, p.blend, p.edges?.map(e => e.edge),
       ...(p.rise_ft || p.blends ? [p.rise_ft, p.blends] : [])]);
   const porchDoorsList = porches.flatMap(p => p.doors || []);

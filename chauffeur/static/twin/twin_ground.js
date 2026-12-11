@@ -1,5 +1,5 @@
 import { isSupported } from './roof_supports.js';
-import { padSurfaceAt, padEdgeAt, padMaxBlend } from './pad_surface.js';
+import { padSurfaceAt, padEdgeAt } from './pad_surface.js';
 
 const NO_PADS = [];
 const smoothGround = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
@@ -39,40 +39,56 @@ export function groundAt(plan, x, y) {
   const pads = plan?.site?.terraces || NO_PADS;
   let height = 0;
   for (const pad of pads) {
-    const blend = padMaxBlend(pad);
     // A point further than the blend from the pad's bounding box is neither
     // on the pad nor in its slope: skip the per-edge work, which is most of
     // the cost of building a yard.
-    const reach = Math.max(blend, 1e-6);
+    let blend = pad.blends ? 0 : pad.blend ?? 6;
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-    for (const p of pad.polygon) {
+    for (let i = 0; i < pad.polygon.length; i++) {
+      const p = pad.polygon[i];
+      if (pad.blends) blend = Math.max(blend, pad.blends[i] ?? pad.blend ?? 6);
       if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
       if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
     }
+    const reach = Math.max(blend, 1e-6);
     if (x < x0 - reach || x > x1 + reach || y < y0 - reach || y > y1 + reach) continue;
     if (inPolygon(pad.polygon, x, y)) { height = padSurfaceAt(pad, x, y); continue; }
     if (!blend) continue;
     // Live yard objects sample this while gliding. Keep the same grade math
     // without temporary points, distance arrays or callbacks each frame.
-    let d = Infinity, area = 0, nearest = 0, along = 0;
+    const arrays = pad.rise_ft || pad.blends;
+    let d = Infinity, area = 0, total = 0, weighted = 0, band = 0, boundary = Infinity, boundaryHeight = 0;
     for (let i = 0; i < pad.polygon.length; i++) {
       const a = pad.polygon[i], b = pad.polygon[(i + 1) % pad.polygon.length];
       if (pad.edges?.[i]?.edge !== 'sharp') {
         const dx = b[0] - a[0], dy = b[1] - a[1], length2 = dx * dx + dy * dy;
         const t = length2 ? Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / length2)) : 0;
         const distance = Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy);
-        if (distance < d) { d = distance; nearest = i; along = t; }
+        if (distance < d) d = distance;
+        if (arrays) {
+          const edge = padEdgeAt(pad, i, t);
+          if (distance < edge.blend) {
+            const w = smoothGround(1 - distance / edge.blend);
+            band = Math.max(band, w);
+            if (distance < 1e-9) {
+              if (distance < boundary) { boundary = distance; boundaryHeight = edge.height; }
+            } else {
+              const u = (w / distance) ** 2;
+              total += u; weighted += u * edge.height;
+            }
+          }
+        }
       }
       area = area + a[0] * b[1] - a[1] * b[0];
     }
     if (d >= blend) continue;
     // Legacy flat pads allocate nothing in the per-vertex/per-frame loop.
-    let target = pad.height, width = blend;
-    if (pad.rise_ft || pad.blends) {
-      const edge = padEdgeAt(pad, nearest, along); target = edge.height; width = edge.blend;
-    }
-    if (d >= width) continue;
-    let weight = smoothGround(1 - d / width);
+    let target = pad.height, weight;
+    if (arrays) {
+      if (!band) continue;
+      target = boundary < Infinity ? boundaryHeight : weighted / total;
+      weight = band;
+    } else weight = smoothGround(1 - d / blend);
     const winding = Math.sign(area);
     for (let i = 0; i < pad.polygon.length; i++) {
       if (pad.edges?.[i]?.edge !== 'sharp') continue;

@@ -100,6 +100,27 @@ def run():
     assert surface.slope_error(ok) is None
     zero = {'polygon': SQUARE, 'height': 1, 'rise_ft': [0, 0, 0, 0]}
     assert surface.slope_error(zero) is None and 'rise_ft' not in zero
+    # Both relative rise and absolute corner height have their own bounds.
+    for height,rise in ((-20,60),(20,-60)):
+        assert surface.slope_error({'polygon': SQUARE, 'height': height, 'rise_ft': [rise]*4})
+    for height,rise in ((-20,50),(20,-50)):
+        assert surface.slope_error({'polygon': SQUARE, 'height': height, 'rise_ft': [rise]*4}) is None
+    validation = [
+        {'polygon': SQUARE, 'height': h, 'rise_ft': [r]*4}
+        for h,r in ((-20,60),(20,-60),(-20,50),(20,-50),(1,50),(1,0))]
+    script = r"""
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+const {padSlopeError}=await import(pathToFileURL(process.argv[1]).href);
+console.log(JSON.stringify(JSON.parse(readFileSync(0,'utf8')).map(pad=>({error:padSlopeError(pad),pad}))));
+"""
+    result = subprocess.run([shutil.which('node'),'--input-type=module','-e',script,
+                            str(ROOT/'static/twin/pad_surface.js')],input=json.dumps(validation),
+                            capture_output=True,text=True,timeout=60)
+    assert result.returncode == 0, result.stderr
+    for pad,actual in zip(validation,json.loads(result.stdout)):
+        assert surface.slope_error(pad) == actual['error']
+        assert pad == actual['pad']
     for change in ({'rise_ft': [0, 1, 2]}, {'rise_ft': [0, 1, 2, math.nan]}, {'rise_ft': [0, 0, 0, 50]},
                    {'rise_ft': 'x'}, {'rise_ft': [0, 0, 0, True]}, {'blends': [1, 2, 3]}, {'blends': [1, 2, 3, -1]},
                    {'blends': [1, 2, 3, 51]}, {'blends': [1, 2, 3, None]}):

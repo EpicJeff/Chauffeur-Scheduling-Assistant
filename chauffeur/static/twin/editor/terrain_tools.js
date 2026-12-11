@@ -3,7 +3,7 @@ import { markEditorOverlay } from '../view_modes.js';
 import * as THREE from 'three';
 import { keepPlace } from './keep_place.js';
 import { groundAt, edgeDistance, segmentIntersection } from '../twin_ground.js';
-import { padSloped, padSurfaceAt, padHeightRange, padEdgeAt } from '../pad_surface.js';
+import { padSloped, padSurfaceAt, padHeightRange, padEdgeAt, padCornerHeight } from '../pad_surface.js';
 import { tintGrade } from '../twin_terrain_mesh.js';
 import { report } from './api.js';
 import { twinText, twinCyan } from '../palette.js';
@@ -597,7 +597,34 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
           }
           r.at((lo + hi) / 2, point); found = true;
         }
-        if (!found) continue;
+        if (!found) {
+          // A selection apron extends each edge height sideways by 0.6 ft.
+          // Intersect the linear edge ramp and its flat endpoint caps rather
+          // than extending mean-value coordinates outside a concave polygon.
+          let nearest = Infinity;
+          const accept = (t, a, b, cap) => {
+            if (t < 0 || t >= nearest || !Number.isFinite(t)) return;
+            r.at(t, point);
+            const q = [point.x / FT, -point.z / FT], dx = b[0]-a[0], dy = b[1]-a[1];
+            const length2 = dx*dx+dy*dy, u = length2 ? ((q[0]-a[0])*dx+(q[1]-a[1])*dy)/length2 : 0;
+            if (cap === 0 ? u > 0 : cap === 1 ? u < 1 : u < 0 || u > 1) return;
+            if (!contains(pad.polygon, q) && edgeDistance(q, a, b) < .6) nearest = t;
+          };
+          pad.polygon.forEach((a, i) => {
+            const b = pad.polygon[(i+1)%pad.polygon.length], dx = b[0]-a[0], dy = b[1]-a[1];
+            const h0 = padCornerHeight(pad, i), h1 = padCornerHeight(pad, (i+1)%pad.polygon.length);
+            const length2 = dx*dx+dy*dy;
+            if (length2) {
+              const u0 = ((r.origin.x/FT-a[0])*dx+(-r.origin.z/FT-a[1])*dy)/length2;
+              const du = (r.direction.x*dx-r.direction.z*dy)/FT/length2;
+              accept((h0+(h1-h0)*u0-r.origin.y/FT)/(r.direction.y/FT-(h1-h0)*du), a, b, null);
+            }
+            accept((h0*FT-r.origin.y)/r.direction.y, a, b, 0);
+            accept((h1*FT-r.origin.y)/r.direction.y, a, b, 1);
+          });
+          if (nearest === Infinity) continue;
+          r.at(nearest, point);
+        }
       } else if (!r.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -pad.height * FT), point)) continue;
       const q = [point.x / FT, -point.z / FT];
       const inside = contains(pad.polygon, q);
@@ -629,11 +656,12 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     if (view.gameView?.()) return false;
     if (!handle || !handleMode(event) || gesture) return false;
     const piece = current(); if (!piece) return false;
-    const start = ground(event, piece.height); if (!start) return false;
+    const height = handle.insert ? padEdgeAt(piece, handle.index, .5).height : padCornerHeight(piece, handle.index);
+    const start = ground(event, height); if (!start) return false;
     gesture = { kind: 'vertex', id: piece.id, index: handle.index, handle, source: piece.polygon,
       shape: padShape(piece), waiting: busy,
       remove: event.altKey, polygon: editVertex(piece.polygon, handle, handle.at, { remove: event.altKey }),
-      start, enabled: view.controls.enabled, height: piece.height, client: [event.clientX, event.clientY], pointer: event.pointerId };
+      start, enabled: view.controls.enabled, height, client: [event.clientX, event.clientY], pointer: event.pointerId };
     view.controls.enabled = false; canvas.setPointerCapture(event.pointerId); return true;
   }
   function resumeHeldHandle() {
@@ -665,7 +693,10 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     const p = ground(event, gesture.height); if (!p) return true;
     gesture.moved ||= Math.hypot(event.clientX - gesture.client[0], event.clientY - gesture.client[1]) >= DRAG_THRESHOLD_PX;
     if (!gesture.moved) return true;
-    if (gesture.kind === 'vertex') gesture.polygon = editVertex(gesture.source, gesture.handle, event.shiftKey ? p : snapPadPoint(p, getPlan(), chosen.id), { remove: gesture.remove });
+    if (gesture.kind === 'vertex') {
+      const at = gesture.handle.at.map((v, i) => v + p[i] - gesture.start[i]);
+      gesture.polygon = editVertex(gesture.source, gesture.handle, event.shiftKey ? at : snapPadPoint(at, getPlan(), chosen.id), { remove: gesture.remove });
+    }
     else gesture.by = p.map((v, i) => v - gesture.start[i]);
     graphics(); return true;
   }

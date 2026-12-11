@@ -86,8 +86,8 @@ def slope_error(pad):
         rise = pad['rise_ft']
         if not isinstance(rise, list) or len(rise) != n or not all(finite(v) for v in rise):
             return 'Give a height for every pad corner.'
-        if any(not -50 <= pad['height']+v <= 50 for v in rise):
-            return 'Choose pad corner heights from -50 to 50 feet.'
+        if any(not -50 <= v <= 50 or not -50 <= pad['height']+v <= 50 for v in rise):
+            return 'Choose pad corner heights and rises from -50 to 50 feet.'
         if not any(rise):
             pad.pop('rise_ft')
     if 'blends' in pad:

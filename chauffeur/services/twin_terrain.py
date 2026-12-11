@@ -267,14 +267,35 @@ def ground_at(pads, p):
         d = ds[nearest] if nearest is not None else math.inf
         if d >= blend:
             continue
-        a, b = poly[nearest], poly[(nearest+1) % len(poly)]
-        dx, dy = b[0]-a[0], b[1]-a[1]
-        length2 = dx*dx+dy*dy
-        t = min(1, max(0, ((p[0]-a[0])*dx+(p[1]-a[1])*dy)/length2)) if length2 else 0
-        target, width = twin_pad_surface.edge_at(pad, nearest, t)
-        if d >= width:
-            continue
-        weight = smooth(1-d/width)
+        if pad.get('rise_ft') or pad.get('blends'):
+            total = weighted = weight = 0.0
+            boundary, boundary_height = math.inf, 0
+            for i, a in enumerate(poly):
+                if edges[i]['edge'] == 'sharp':
+                    continue
+                b = poly[(i+1) % len(poly)]
+                dx, dy = b[0]-a[0], b[1]-a[1]
+                length2 = dx*dx+dy*dy
+                t = min(1, max(0, ((p[0]-a[0])*dx+(p[1]-a[1])*dy)/length2)) if length2 else 0
+                h, width = twin_pad_surface.edge_at(pad, i, t)
+                di = ds[i]
+                if di >= width:
+                    continue
+                w = smooth(1-di/width)
+                weight = max(weight, w)
+                if di < 1e-9:
+                    if di < boundary:
+                        boundary, boundary_height = di, h
+                else:
+                    u = (w/di)**2
+                    total += u
+                    weighted += u*h
+            if not weight:
+                continue
+            target = boundary_height if boundary < math.inf else weighted/total
+        else:
+            target = pad['height']
+            weight = smooth(1-d/blend)
         winding = 1 if sum(cross([0, 0], a, poly[(i+1) % len(poly)]) for i, a in enumerate(poly)) > 0 else -1
         for i, a in enumerate(poly):
             if edges[i]['edge'] != 'sharp':

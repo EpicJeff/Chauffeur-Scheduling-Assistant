@@ -528,6 +528,33 @@ await test('sloped_pad_pick_and_corner_insert_remove_arrays',async()=>{
   fire('pointerdown',h.screen,{altKey:true});fire('pointerup',h.screen,{altKey:true});await tick();
   assert.deepEqual(ops.at(-1).rise_ft,[10,12,14,12]);assert.deepEqual(ops.at(-1).blends,[2,4,8,6]);
   assert.equal(ops.at(-1).polygon.length,4);assert.equal(ops.at(-1).edges.length,4);
+  pad.rise_ft=[0,3,2,1];
+  view.setCameraState({position:[40*.3048,20*.3048,5*.3048],target:[20*.3048,-6*.3048,-20*.3048]});
+  terrain.choose('terraces',pad.id);
+  h=terrain.handles().find(h=>!h.insert&&h.index===1);
+  const beforeDrag=structuredClone(pad.polygon);
+  const onPlane=(screen,height)=>{
+   const r=new THREE.Raycaster(),at=new THREE.Vector3();
+   r.setFromCamera(new THREE.Vector2(screen[0]/720-1,1-screen[1]/450),view.camera);
+   r.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0,1,0),-height*.3048),at);
+   return [at.x/.3048,-at.z/.3048];
+  };
+  const movedScreen=[h.screen[0]+20,h.screen[1]],cornerHeight=pad.height+3;
+  const dragStart=onPlane(h.screen,cornerHeight),dragEnd=onPlane(movedScreen,cornerHeight);
+  fire('pointerdown',h.screen,{shiftKey:true});
+  fire('pointermove',movedScreen,{shiftKey:true});
+  const movedCorner=terrain.handles().find(h=>!h.insert&&h.index===1).at;
+  for(let j=0;j<2;j++)assert.ok(Math.abs(movedCorner[j]-(beforeDrag[1][j]+dragEnd[j]-dragStart[j]))<1e-6,'corner drag uses its raised plane');
+  fire('pointermove',h.screen,{shiftKey:true});fire('pointerup',h.screen,{shiftKey:true});await tick();
+  for(let i=0;i<beforeDrag.length;i++)for(let j=0;j<2;j++)
+   assert.ok(Math.abs(pad.polygon[i][j]-beforeDrag[i][j])<1e-6,'raised corner returned to its screen point must not move');
+  // The apron follows the edge height; never evaluate concave MVC outside.
+  view.setCameraState({position:[20*.3048,40*.3048,-14.5*.3048],target:[20*.3048,0,-14.5*.3048]});
+  const apronHeight=pad.height+1.5;
+  const apron=terrain.padHits(...pixel([20,14.5],apronHeight)).find(h=>h.id===pad.id);
+  assert.ok(apron&&!apron.inside,'sloped pad retains the flat 0.6 ft edge tolerance');
+  assert.ok(Math.abs(apron.point[1]/.3048-apronHeight)<1e-6,'apron height interpolates the edge');
+  assert.ok(!terrain.padHits(...pixel([20,14.39],apronHeight)).some(h=>h.id===pad.id),'outside the apron still misses');
  } finally {for(const k of Object.keys(pad))delete pad[k];Object.assign(pad,saved);view.setCameraState(camera);terrain.cancel();}
 });
 await test('alt_pad_drag_navigates_but_alt_click_still_removes_a_corner',async()=>{
