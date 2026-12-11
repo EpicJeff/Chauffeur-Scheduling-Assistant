@@ -97,7 +97,7 @@ class JobAPI(zone_api.ZoneAPI):
         with patch.object(twin_ha, '_catalogue_failed_until', 0), \
              patch.object(ha_api, 'mode', return_value='supervisor'), \
              patch.object(twin_ha, 'catalogue', side_effect=RuntimeError('temporarily unavailable')) as catalogue:
-            expected = {'ha': True, 'job': {'start': iso(2), 'end': None, 'runs': []}}
+            expected = {'ha': True, 'job': {'start': iso(2), 'end': None, 'runs': []}, 'partial': True}
             self.assertEqual(self.get(), expected)
             self.assertEqual(self.get(), expected)
             self.assertEqual(catalogue.call_count, 1, 'the shared catalogue backoff is honoured')

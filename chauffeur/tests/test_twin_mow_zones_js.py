@@ -357,8 +357,11 @@ check('stale mount loads a docked finished job once fresh, then stops polling',a
  try{
  t.effect.stop();t.stale=true;t.states['lawn_mower.m'].state='docked';t.jobReads=0;
  t.job={start:'finished',end:'done',areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+ let layoutReads=0;const layout=t.current.layout;t.current.layout=()=>{layoutReads++;return layout();};
  t.effect=mountMowing({view:t.view,live:t.current,modeIds:modes().map(m=>m.id).filter(id=>id!=='all')});
  await wait(0);assert.equal(t.jobReads,0,'stale mount does not fetch');
+ const staleReads=layoutReads;for(let i=0;i<5;i++)t.effect.draw(new Set(['mowing']));
+ assert.equal(layoutReads,staleReads,'stale frames do not read (clone) the layout');t.current.layout=layout;
  t.stale=false;t.effect.draw(new Set(['mowing']));await wait(0);
  assert.equal(t.jobReads,1,'first fresh tick fetches at once');
  assert.ok(t.effect.warmObjects().some(o=>o.userData.mowCoverage));assert.ok(t.progress.get('m')>0);
@@ -367,12 +370,12 @@ check('stale mount loads a docked finished job once fresh, then stops polling',a
  }finally{Date.now=realNow;t.dispose();}
 });
 check('unanswered docked jobs retry failed and HA-offline fetches every minute',async()=>{
- for(const failure of ['throw','offline']){
+ for(const failure of ['throw','offline','partial']){
  const t=await fixture(1);const realNow=Date.now;let now=100000;Date.now=()=>now;
  try{
  t.effect.stop();t.states['lawn_mower.m'].state='docked';let reads=0,fail=true;
  globalThis.fetch=async()=>{reads++;if(fail && failure==='throw')throw Error('temporary failure');
- return {ok:true,json:async()=>({ha:!fail,job:null})};};
+ return {ok:true,json:async()=>(failure==='partial'?(fail?{ha:true,partial:true,job:{start:'s',end:'e',runs:[]}}:{ha:true,job:null}):{ha:!fail,job:null})};};
  t.effect=mountMowing({view:t.view,live:t.current,modeIds:modes().map(m=>m.id).filter(id=>id!=='all')});await wait(0);
  assert.equal(reads,1);
  now+=59999;t.effect.draw(new Set(['mowing']));await wait(0);assert.equal(reads,1);

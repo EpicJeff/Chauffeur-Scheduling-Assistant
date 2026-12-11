@@ -175,12 +175,14 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
   }
   async function loadJob(entry, transition=false) {
     if(entry.loading){entry.reload ||= transition;return;}
-    if(live.layout()?.available===false || live.stale())return;
-    const epoch=cacheEpoch;entry.loading=true;entry.answered=false;entry.fetchedAt=Date.now();
+    if(live.stale() || live.layout()?.available===false)return;
+    const epoch=cacheEpoch;entry.loading=true;entry.answered=false;// re-set on a full answer; dropped entries never read it
+    entry.fetchedAt=Date.now();
     try{
       const data=await request(`api/house/twin/mowers/${encodeURIComponent(entry.id)}/job`);
       if(stopped || epoch!==cacheEpoch || jobs.get(entry.id)!==entry)return;
-      entry.answered=data.ha===true;
+      // A partial answer (catalogue outage) has no history yet: keep retrying.
+      entry.answered=data.ha===true && !data.partial;
       const job=data.ha===false?null:data.job;
       if(!job){dropMesh(entry);entry.coverage=null;entry.job=null;entry.lastFix=null;entry.queued=[];entry.liveStrokes=[];view.setMowerJobProgress?.(entry.id,null);return;}
       if(entry.job?.start!==job.start){
@@ -301,7 +303,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     return result;
   }
   function reason(id, list) {
-    if(live.layout()?.available===false || live.stale())return 'Home Assistant is not connected.';
+    if(live.stale() || live.layout()?.available===false)return 'Home Assistant is not connected.';
     const unlinked=list.find(z=>!z.area || !z.mower);
     if(unlinked)return `Link ${unlinked.name || 'Mowing zone'} to a mower map area in the editor.`;
     if(!areas.has(id))return 'Loading mower map areas…';
@@ -319,7 +321,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
   }
   async function load(id) {
     const cached=areas.get(id);
-    if(!id || (cached && (!cached.retryAt || Date.now()<cached.retryAt)) || pending.has(id) || live.layout()?.available===false || live.stale())return;
+    if(!id || (cached && (!cached.retryAt || Date.now()<cached.retryAt)) || pending.has(id) || live.stale() || live.layout()?.available===false)return;
     const epoch=cacheEpoch;
     pending.add(id);
     try{const data=await request(`api/house/twin/mowers/${encodeURIComponent(id)}/areas`);

@@ -8024,7 +8024,7 @@ def twin_mower_job(object_id: str):
         catalogue = twin_ha.safe_catalogue()
         if not catalogue.get('available'):
             job['runs'] = []
-            return {'ha': True, 'job': job}
+            return {'ha': True, 'job': job, 'partial': True}
         states, registry = ha_api.get_states(), ha_api.get_entity_registry()
         sources = twin_ha.mower_sources(model, catalogue, states={s['entity_id']: s for s in states})
         position = sources.get(object_id, {}).get('position')
