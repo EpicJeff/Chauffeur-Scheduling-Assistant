@@ -51,6 +51,10 @@ const raises = (data, state) => {
 export function stateLabel(kind, state, attributes) {
   const attrs = attributes || {};
   let value = String(state ?? 'unknown');
+  if (kind === 'media') {
+    if (value === 'playing') return [attrs.media_title, attrs.media_artist].filter(Boolean).join(' \u00b7 ') || 'playing';
+    if (value === 'paused') return 'Paused';
+  }
   if (kind === 'sensor' && value.trim() && Number.isFinite(Number(value))) {
     const explicit = attrs.display_precision ?? attrs.suggested_display_precision;
     const unit = attrs.unit_of_measurement;

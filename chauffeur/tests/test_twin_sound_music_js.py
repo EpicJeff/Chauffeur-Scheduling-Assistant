@@ -39,6 +39,29 @@ await test('reason text is fixed and title/artist displayed',()=>{
   assert.equal(M.musicStatus({state:'unavailable',reason}),text);
  assert.equal(M.musicStatus({state:'playing',title:'Song',artist:'Artist'}),'Song · Artist');
 });
+await test('not_ma holds for the selected room through renew and item/entity updates, and clears on handover',async()=>{
+ const ctx=new AudioContext(),statuses=[],calls=[];let result={state:'unavailable',reason:'not_ma'};
+ const m=M.createMusicMirror({context:()=>ctx,logic:async()=>MusicLogic,onStatus:(text)=>statuses.push(text),
+  send:async(url,options)=>{calls.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>result};}});
+ try{m.setEnabled(true);await m.select(a);const message="This speaker isn't in Music Assistant";
+  assert.equal(statuses.at(-1),message);result={state:'idle'};
+  await m.renew();await m.select({...a,version:2});await m.select({...a,id:'music:a-ma',entity_id:'media_player.a_ma',version:3});
+  assert.equal(statuses.at(-1),message);assert.equal(calls.length,1,'not_ma does not re-post for the same room');
+  await m.select(b);assert.equal(statuses.at(-1),'');assert.equal(calls.length,2);
+  await m.select(null);result={state:'playing',title:'Recovered'};await m.select(a);
+  assert.equal(statuses.at(-1),'Recovered','deselection resets the room error');
+ }finally{await m.dispose();}
+});
+await test('other unavailable reasons still renew and recover',async()=>{
+ for(const reason of ['refused','no_token','no_match','no_item']){
+  const ctx=new AudioContext(),statuses=[];let result={state:'unavailable',reason},calls=0;
+  const m=M.createMusicMirror({context:()=>ctx,logic:async()=>MusicLogic,onStatus:text=>statuses.push(text),
+   send:async()=>{calls++;return {ok:true,json:async()=>result};}});
+  try{m.setEnabled(true);await m.select(a);result={state:'playing',title:'Recovered'};await m.renew();
+   assert.equal(statuses.at(-1),'Recovered');assert.equal(calls,2);
+  }finally{await m.dispose();}
+ }
+});
 await test('one lazy muted player taps its MediaStream into the voice, renews and follows entity changes',async()=>{
  players=[];requests=[];const {ctx,m}=make();assert.equal(players.length,0);
  const v=m.createVoice(ctx,a);v.set({t:1});await m.select(a);assert.equal(players.length,0,'off until enabled');
@@ -177,6 +200,26 @@ await test('placed music sources share marker terrain position and exclude hidde
  assert.equal(rows[0].entity_id,'media_player.a');const version=rows[0].version;states['media_player.a'].attributes.media_title='Next';
  rows.length=0;musicSources(p,layout,states,false,rows);assert.notEqual(rows[0].version,version);
  rows.length=0;musicSources(p,layout,states,true,rows);assert.equal(rows.length,0);
+});
+await test('device chooses its live MA sibling per frame, with playing fallback and every id deduplicated',()=>{
+ const sonos='media_player.pool_lounge',ma='media_player.pool_lounge_2';
+ const p={},layout={devices:[{entity_id:sonos,entities:[sonos,ma,ma,'switch.crossfade'],room:'pool',at:[1,2,3]},
+  {entity_id:ma,at:[4,5,6]}]},states={[sonos]:{state:'playing'},[ma]:{state:'playing',attributes:{mass_player_id:'RINCON_X'}}};
+ let rows=[];musicSources(p,layout,states,false,rows);
+ assert.equal(rows.length,1);assert.equal(rows[0].entity_id,ma);assert.equal(rows[0].id,'music:'+ma);
+ delete states[ma];rows=[];musicSources(p,layout,states,false,rows);
+ assert.equal(rows.length,1);assert.equal(rows[0].entity_id,sonos);
+ states[ma]={state:'playing',attributes:{mass_player_id:'RINCON_X'}};rows=[];musicSources(p,layout,states,false,rows);
+ assert.equal(rows.length,1);assert.equal(rows[0].entity_id,ma,'cache does not pin entity choice');
+ states[ma]={state:'playing',attributes:{mass_player_id:'chauffeur-twin-demo'}};rows=[];musicSources(p,layout,states,false,rows);
+ assert.equal(rows[0].entity_id,sonos,'a twin is never preferred over the real playing speaker');
+});
+await test('device falls back to a playing sibling when primary is idle and keeps the paused rule',()=>{
+ const p={},layout={markers:[{entity_id:'media_player.idle',entities:['media_player.song'],at:[0,0,4]}]};
+ const states={'media_player.idle':{state:'idle'},'media_player.song':{state:'playing'}};
+ let rows=[];musicSources(p,layout,states,false,rows);assert.equal(rows[0].entity_id,'media_player.song');
+ states['media_player.song'].state='paused';rows=[];musicSources(p,layout,states,false,rows);assert.equal(rows.length,0);
+ musicSources(p,layout,states,false,rows,'music:media_player.song');assert.equal(rows.length,1);
 });
 await test('an authored media fixture uses the visual emitter position instead of the fallback marker',()=>{
  const p={},layout={markers:[{entity_id:'media_player.a',at:[1,2,3]}],

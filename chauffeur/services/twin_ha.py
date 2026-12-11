@@ -15,8 +15,8 @@ from services import control_rules, ha_api, house, twin_model
 
 # What a device IS, most telling first: a lock that also reports its battery
 # is a lock, and a light that also reports its energy is a light.
-_KINDS = ('lock', 'garage', 'camera', 'climate', 'light', 'fan', 'outlet', 'switch',
-          'media', 'blinds', 'water_heater', 'valve', 'number', 'select', 'humidifier', 'sensor', 'other')
+_KINDS = ('lock', 'garage', 'camera', 'climate', 'light', 'fan', 'media', 'outlet', 'switch',
+          'blinds', 'water_heater', 'valve', 'number', 'select', 'humidifier', 'sensor', 'other')
 _PLURALS = {'light': 'lights', 'switch': 'switches', 'fan': 'fans',
             'camera': 'cameras', 'sensor': 'sensors', 'outlet': 'outlets'}
 

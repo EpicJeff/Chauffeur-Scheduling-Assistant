@@ -8,7 +8,7 @@ import re
 import threading
 import time
 
-from services import ma_api
+from services import ha_api, ma_api
 from services.music_queue import _ma_player_id
 
 _now = time.time
@@ -17,6 +17,7 @@ _sleep = time.sleep
 _lock = threading.RLock()
 _leases = {}
 _provider_cache = (0, {})
+_player_cache = (0, [])
 TWIN_ID = r'^chauffeur-twin-[A-Za-z0-9_-]+$'
 PROVIDER_URI = r'(spotify|apple_music|tidal|deezer):(?:track:)?([^:]+)'
 MA_URI = r'^(?:[\w-]+--[\w-]+|library)://'
@@ -67,6 +68,53 @@ def _providers():
                 mapping.setdefault(row['domain'], row['instance_id'])
         _provider_cache = (_monotonic() + (300 if mapping else 10), mapping)
     return mapping
+
+
+def _players():
+    global _player_cache
+    stamp, rows = _player_cache
+    if _monotonic() >= stamp:
+        try:
+            rows = ma_api.command('players/all') or []
+        except Exception:
+            rows = []
+        if isinstance(rows, dict):
+            rows = rows.get('players') or rows.get('items') or []
+        rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        _player_cache = (_monotonic() + 60, rows)
+    return rows
+
+
+def _player_name(name):
+    return re.sub(r'(?: 2|_2)$', '', ' '.join(str(name or '').casefold().split()))
+
+
+def _room_player_id(entity_id):
+    """Resolve only an unambiguous real room player; discovery is read-only."""
+    pid = _ma_player_id(entity_id)
+    if pid and not pid.startswith('chauffeur-twin-'):
+        return pid
+    state = ha_api.get_state(entity_id) or {}
+    name = _player_name((state.get('attributes') or {}).get('friendly_name'))
+    candidates = set()
+    try:
+        states = (ha_api.get_states() or []) if name else []
+    except Exception:
+        states = []
+    for row in states:
+        eid = row.get('entity_id') or ''
+        attrs = row.get('attributes') or {}
+        pid = attrs.get('mass_player_id')
+        if (eid.startswith('media_player.') and eid != entity_id and not is_twin_player(row)
+                and isinstance(pid, str) and pid and _player_name(attrs.get('friendly_name')) == name):
+            candidates.add(pid)
+    for row in _players():
+        pid = row.get('player_id')
+        if (isinstance(pid, str) and pid and not is_twin_player(row)
+                and (pid == entity_id or name and any(
+                    _player_name(row.get(key)) == name for key in ('display_name', 'name')))):
+            candidates.add(pid)
+    return next(iter(candidates)) if len(candidates) == 1 else None
 
 
 def _resolve(queue, media):
@@ -126,7 +174,7 @@ def listen(room, entity_id, twin_player_id):
                     _leases[twin]['until'] = 0
             return {'state': 'unavailable', 'reason': reason}
 
-        pid = _ma_player_id(entity_id)
+        pid = _room_player_id(entity_id)
         if not pid or pid.startswith('chauffeur-twin-'):
             return unavailable('not_ma')
         try:

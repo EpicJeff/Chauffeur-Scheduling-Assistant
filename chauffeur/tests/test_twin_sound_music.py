@@ -25,11 +25,14 @@ class Mirror(unittest.TestCase):
         self.twin = dict(state='idle', elapsed_time=0, elapsed_time_last_updated=1001.)
         self.search = {}
         self.providers = [dict(domain='spotify', instance_id='spotify--Demo1234')]
+        self.room_pid = ROOM
+        self.ma_players = []
         self.delay = .86
         self.refuse = False
         self.never_play = False
         music._leases.clear()
         music._provider_cache = (0, {})
+        music._player_cache = (0, [])
         storage.add_member(dict(id='mirror-adult', name='Test adult', role='parent'))
         self.headers = {'X-Member-Token': storage.create_member_token('mirror-adult')}
         self.client = TestClient(main.app)
@@ -38,6 +41,7 @@ class Mirror(unittest.TestCase):
                 (ma_api, 'token', dict(return_value='fake')),
                 (ma_api, 'command', dict(side_effect=self.command)),
                 (ha_api, 'get_state', dict(return_value={'attributes': {'mass_player_id': ROOM}})),
+                (ha_api, 'get_states', dict(return_value=[])),
                 (music, '_now', dict(side_effect=lambda: self.now)),
                 (music, '_monotonic', dict(side_effect=lambda: self.now)),
                 (music, '_sleep', dict(side_effect=self.sleep))]:
@@ -49,14 +53,15 @@ class Mirror(unittest.TestCase):
     def command(self, cmd, **args):
         self.calls.append((cmd, args))
         target = args.get('queue_id') or args.get('player_id')
-        if target == ROOM:
+        if target == self.room_pid:
             self.assertIn(cmd, ['players/get', 'player_queues/get'], 'room is read-only')
         elif target:
             self.assertEqual(target, TWIN, 'only a twin can be commanded')
         if cmd == 'players/get': return copy.deepcopy(self.player)
         if cmd == 'providers': return self.providers
+        if cmd == 'players/all': return self.ma_players
         if cmd == 'music/search': return self.search
-        if cmd == 'player_queues/get': return copy.deepcopy(self.queue if target == ROOM else self.twin)
+        if cmd == 'player_queues/get': return copy.deepcopy(self.queue if target == self.room_pid else self.twin)
         if cmd == 'player_queues/play_media':
             if self.refuse: return None
             self.now += self.delay
@@ -77,6 +82,78 @@ class Mirror(unittest.TestCase):
 
     def commands(self, name):
         return [a for c, a in self.calls if c == 'player_queues/' + name]
+
+    def plain_speaker(self, name='Pool Lounge'):
+        patcher = patch.object(ha_api, 'get_state', return_value={'attributes': {'friendly_name': name}})
+        patcher.start(); self.addCleanup(patcher.stop)
+
+    def test_plain_sonos_resolves_sibling_and_deduplicates_ma_match(self):
+        self.plain_speaker('  POOL   Lounge 2 ')
+        self.room_pid = 'RINCON_X'
+        with patch.object(ha_api, 'get_states', return_value=[
+                {'entity_id': 'media_player.pool_lounge_2', 'attributes':
+                 {'friendly_name': 'Pool Lounge', 'mass_player_id': self.room_pid}}]):
+            self.assertEqual(self.listen()['state'], 'playing')
+            self.ma_players = {'players': [{'player_id': self.room_pid, 'display_name': 'Pool Lounge'}]}
+            music._player_cache = (0, [])
+            self.assertEqual(self.listen()['state'], 'playing', 'same pid from both paths is unambiguous')
+        self.assertIn(('players/get', {'player_id': 'RINCON_X'}), self.calls)
+        self.assertTrue(self.commands('play_media'))
+
+    def test_ma_players_match_folded_display_name_or_name_and_response_shapes(self):
+        self.plain_speaker('Pool Lounge_2')
+        self.room_pid = 'RINCON_X'
+        for field, shape in [('display_name', 'players'), ('name', 'items'), ('display_name', None)]:
+            with self.subTest(field=field, shape=shape):
+                music._player_cache = (0, [])
+                rows = [{'player_id': self.room_pid, field: 'pool   LOUNGE'}]
+                self.ma_players = {shape: rows} if shape else rows
+                self.assertEqual(self.listen()['state'], 'playing')
+
+    def test_ma_player_id_matches_without_friendly_name(self):
+        self.plain_speaker('')
+        self.room_pid = 'media_player.living'
+        self.ma_players = [{'player_id': self.room_pid, 'display_name': 'Another room'}]
+        self.assertEqual(self.listen()['state'], 'playing')
+
+    def test_ambiguous_matches_across_ha_and_ma_are_not_ma(self):
+        self.plain_speaker()
+        self.ma_players = [{'player_id': 'RINCON_Y', 'name': 'Pool Lounge'}]
+        with patch.object(ha_api, 'get_states', return_value=[
+                {'entity_id': 'media_player.pool_lounge_2', 'attributes':
+                 {'friendly_name': 'Pool Lounge', 'mass_player_id': 'RINCON_X'}}]):
+            self.assertEqual(self.listen()['reason'], 'not_ma')
+        self.assertFalse(any(c == 'players/get' for c, _ in self.calls))
+        self.assertFalse(self.commands('play_media'))
+
+    def test_two_ma_candidates_are_not_ma(self):
+        self.plain_speaker()
+        self.ma_players = [{'player_id': pid, 'name': 'Pool Lounge'} for pid in ['RINCON_X', 'RINCON_Y']]
+        self.assertEqual(self.listen()['reason'], 'not_ma')
+
+    def test_twin_candidates_and_empty_names_never_match(self):
+        self.plain_speaker()
+        self.ma_players = [{'player_id': TWIN, 'name': 'Pool Lounge'},
+                           {'player_id': 'RINCON_X', 'name': 'Chauffeur twin demo', 'display_name': 'Chauffeur twin demo'}]
+        with patch.object(ha_api, 'get_states', return_value=[
+                {'entity_id': 'media_player.pool_lounge_2', 'attributes':
+                 {'friendly_name': 'Pool Lounge', 'mass_player_id': TWIN}}]):
+            self.assertEqual(self.listen()['reason'], 'not_ma')
+        music._player_cache = (0, [])
+        self.plain_speaker('')
+        self.ma_players = [{'player_id': 'RINCON_X'}]
+        self.assertEqual(self.listen()['reason'], 'not_ma')
+
+    def test_players_all_cache_expires_after_sixty_seconds(self):
+        self.plain_speaker()
+        self.ma_players = [{'player_id': ROOM, 'name': 'Pool Lounge'}]
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.now += 10
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(sum(c == 'players/all' for c, _ in self.calls), 1)
+        self.now += 61
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(sum(c == 'players/all' for c, _ in self.calls), 2)
 
     def test_provider_mapping_live_position_latency_and_idempotence(self):
         self.assertEqual(self.listen(), dict(state='playing', title='Test song', artist='Test artist'))
@@ -218,7 +295,8 @@ class Mirror(unittest.TestCase):
             self.client.post('/api/house/sound/stop', headers=self.headers, json={'twin_player_id': TWIN})
             music.expire_leases(); self.assertFalse(self.calls)
         with patch.object(ha_api, 'get_state', return_value={}):
-            self.assertEqual(self.listen()['reason'], 'not_ma'); self.assertFalse(self.calls)
+            self.assertEqual(self.listen()['reason'], 'not_ma')
+            self.assertEqual(self.calls, [('players/all', {})], 'fallback discovery is read-only')
         self.player['current_media'] = None
         self.assertEqual(self.listen()['reason'], 'no_item')
         self.player['current_media'] = copy.deepcopy(MEDIA)
