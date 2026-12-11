@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1109 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1110 (2026-12-11).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1110 (2026-12-11, proved in a browser on the demo house with editor, desktop and panel tabs, NOT device-verified): open house views pick up editor saves live, without a reload.**
+
+Design `docs/design/twin-live-plan-refresh.md` (piece 5 of the robot mower build; plan `docs/design/robot-mower-twin-plan.md` tasks 10-11).
+
+- **Signal.** `twin_store` change listeners fire once per outermost store lock release when the current round, generation or saved place changes (every editor op, undo/redo, restore, start over, lot/bearing/building writes, Argyle and build publishes); stage preferences (radius, still-mirror rate, probe cloud) signal too. Metadata-only writes and stale background rounds do not. `/api/stream` sends `data: twin` (not `update`, so boards and the dashboard do not refetch on editor saves).
+- **Revision.** `GET /api/house/twin/revision` (WALL_OR_SERVICE, like the plan): `{round, kit_id, site, stage}` fingerprints from saved settings only; never reads Home Assistant, fixtures or round files, so live device state never triggers a rebuild.
+- **One stream.** `static/twin/server_stream.js` holds the shared `api/stream` connection (Web Lock `chf-material-stream`, BroadcastChannel fan-out; `update` debounced 1.5 s, `twin` 400 ms); the material catalogue watcher uses it, so no stream was added per tab. Wall panels reuse nav.html's panel stream, which now forwards `twin` as `chf-twin-update`.
+- **Watcher.** `static/twin/plan_watch.js` (house view only, not the editor or `?probe=1`): checks the revision on a twin event, focus, becoming visible and every 60 s; skips hidden tabs; stops on 401/403. An unchanged revision costs one small request. A new round rebuilds through the existing `view.rebuild(plan, {yardLater: true})`, keeping camera, first-person, navigation level/room, tilt, previews, mode, selection and an open card; a deleted building or level falls back to the house overview. Site/stage-only changes apply without a rebuild; the style kit reloads only when its id changes. The bake restarts with the new saved round and lighting key.
+- **Measured (demo house, low tier, three tabs on one GPU):** save to drawn about 1.4 s in the desktop and panel tabs (rebuild 0.7 s), 4.2 s in a third tab rebuilding at the same time; draws (41) and triangles match a fresh load of the same round; programs 39 vs 42 fresh. Known limit unchanged: a browser allows six connections per host, so three house tabs plus the editor in one browser can still stall.
+- **Tests:** `test_twin_live_plan_refresh.py`, `test_twin_server_stream_js.py`, `test_twin_plan_watch_js.py`, `test_twin_material_live_js.py`, `test_twin_store.py`, `test_twin_levels_js.py`, `test_panel_chrome.py`, `test_nav_runtime.py`.
 
 **v2.499.1109 (2026-12-10, live Sketchfab and Poly Haven search and import proved in a browser on a demo house, NOT device-verified): the Library finds models online and adds them like a hand import.**
 

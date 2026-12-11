@@ -199,6 +199,8 @@ Ground lawn, bake, sky and shadow programs unchanged. No recompile when a job st
 | 7 | Coverage look on the lawn (codex + manager browser look check; Gemini out) | codex |
 | 8 | Site cut texture, always-on painting, 24 h fade | codex |
 | 9 | Cut blades in the grass shader, overlay trim, look | codex |
+| 10 | Live plan refresh: twin stream message, revision read, shared stream, plan watcher | codex |
+| 11 | Live check (editor + two house tabs), cost, bump, capabilities | manager |
 
-Pieces: 1 = tasks 1-3, 2 = tasks 4-5, 3 = tasks 6-7, 4 = tasks 8-9. Each piece gets one independent
+Pieces: 1 = tasks 1-3, 2 = tasks 4-5, 3 = tasks 6-7, 4 = tasks 8-9, 5 = tasks 10-11 (design: twin-live-plan-refresh.md). Each piece gets one independent
 review (Claude or the other maker) before it lands.

@@ -20,6 +20,16 @@ import time
 import uuid as _uuid
 
 LAST_UPDATE_TIME = time.time()
+LAST_TWIN_TIME = time.time()
+
+
+def _twin_changed():
+    global LAST_TWIN_TIME
+    LAST_TWIN_TIME = time.time()
+
+
+from services import twin_store as _twin_store
+_twin_store.add_change_listener(_twin_changed)
 # One id per PROCESS. The stream says hello with it on every (re)connect, so
 # a wall panel that sees a different id after a reconnect knows the add-on
 # restarted — usually a rebuild — and reloads itself to pick up the new
@@ -4059,6 +4069,7 @@ async def stream_events():
 
     async def event_generator():
         last_seen = LAST_UPDATE_TIME
+        last_twin_seen = LAST_TWIN_TIME
         last_profile_seen = LAST_PROFILE_TIME
         last_waiting_seen = argyle_waiting.LAST_WAITING_AT
         last_ping = time.time()
@@ -4070,6 +4081,10 @@ async def stream_events():
             while True:
                 await asyncio.sleep(1)
                 now = time.time()
+                if LAST_TWIN_TIME > last_twin_seen:
+                    last_twin_seen = LAST_TWIN_TIME
+                    yield "data: twin\n\n"
+                    last_ping = now
                 if LAST_PROFILE_TIME > last_profile_seen:
                     last_profile_seen = LAST_PROFILE_TIME
                     yield "data: profile\n\n"
@@ -7746,9 +7761,30 @@ def _house_fixture_response(payload):
     return result
 
 
+def _house_twin_revision(settings):
+    import hashlib
+    import json
+    from services import twin_store, twin_site, twin_stage, storage
+    def fingerprint(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:20]
+    row = twin_store._state(settings)
+    site = twin_site.site(lot=(row.get('place') or {}).get('lot', {}), settings=settings)
+    return {'round': row['current'], 'kit_id': 'modern_farmhouse',
+            'site': fingerprint([row['generation'], row.get('place'), site]),
+            'stage': fingerprint([storage.get_app_state(key) for key in
+                                 (twin_stage.KEY, twin_stage.MIRROR_KEY, twin_stage.PROBE_CLOUD_KEY)])}
+
+
+@app.get('/api/house/twin/revision')
+def house_twin_revision_api():
+    from services import twin_store, storage
+    with twin_store._LOCK:
+        return _house_twin_revision(storage.get_settings())
+
+
 @app.get("/api/house/twin")
 def house_twin_api():
-    from services import twin_store, twin_site, twin_stage
+    from services import twin_store, twin_site, twin_stage, storage
     twin_site.start_bearing_job()
     with twin_store.LIFECYCLE, twin_store._LOCK:
         plan = twin_store.current()
@@ -7756,7 +7792,8 @@ def house_twin_api():
         return _house_fixture_response({'plan': plan, 'rounds': twin_store.rounds(),
                 'round': round_id, 'lighting': twin_store.round_lighting(round_id),
                 'kit_id': 'modern_farmhouse', 'site': twin_site.site(),
-                'stage': twin_stage.read(plan)})
+                'stage': twin_stage.read(plan),
+                'revision': _house_twin_revision(storage.get_settings())})
 
 
 def _house_ha_context(settings=None):
