@@ -518,6 +518,19 @@ await check('controller_auto_bakes_loads_and_forces_a_second_run', async () => {
     const at = (owner-1)*4;
     assert.equal(owner,1,'neighbour chart points to k1 in the global tint texture');
     assert.equal(data.data[at], .75, 'the neighbouring chart receives the same tint');
+    const frameState=JSON.stringify(c.controller.state()), requests=reflectionReasons.length;
+    const renders=c.renderer.log.renders, reads=c.renderer.log.reads;
+    for(let i=0;i<60;i++) {
+      const intensity=.75*(.75+.35*i/59);
+      c.controller.light('k1',[255,0,0],intensity,{frame:true});
+      assert.equal(data.data[at],Math.fround(intensity));
+    }
+    assert.equal(reflectionReasons.length,requests,'frame tints never schedule reflection captures');
+    assert.equal(JSON.stringify(c.controller.state()),frameState,'frame tints never touch bake state or keys');
+    assert.equal(c.renderer.log.renders,renders);assert.equal(c.renderer.log.reads,reads);
+    c.controller.light('k1',[255,0,0],.75);
+    assert.equal(reflectionReasons.length,requests,'animation preserved the stored steady tint');
+    assert.equal(data.data[at],.75);
     c.controller.light('k1', [255, 0, 0], 0);
     assert.equal(data.data[at], 0, 'toggle clears neighbouring texels');
     assert.equal(material.version, version); assert.equal(material.customProgramCacheKey(), keyBefore);

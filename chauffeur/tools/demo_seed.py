@@ -14,12 +14,15 @@ PANEL_NAME = 'Moonkite demo panel'
 DEMO_LAMP_ENTITY = 'light.demo_floor_lamp'
 DEMO_MOWER_ENTITY = 'lawn_mower.demo_clover'
 DEMO_CAMERA_ENTITY = 'camera.demo_porch'
+DEMO_FIRE_ENTITIES = ('switch.demo_fire_pit', 'switch.demo_fire_table',
+                      'switch.demo_fire_line', 'switch.demo_fire_trough')
 DEMO_LAMP_FIXTURE_ID = 'fixture:3c5a6c72-9b4a-4e2d-8f12-71c0a9d4e801'
 DEMO_SCONCE_FIXTURE_ID = 'fixture:7a1e8f24-6c3b-4d19-9a04-28b5e1c3f902'
 DEMO_AREA_FIXTURE_ID = 'fixture:9b4d2e18-5f7a-4c31-8e62-14a9d7b2c305'
 DEMO_PAID_KEY = 'demo-paid-key-placeholder'
 # Explicit reviewed vocabulary, independent of the data collector below.
 INVENTED_TEXT = frozenset((
+    'Demo wood fire pit', 'Demo round gas table', 'Demo linear gas table', 'Demo fire trough',
     'Front lawn', 'Back lawn',
     'Avery', 'Jordan', 'Pip', 'Milo', 'Avery demo calendar', 'Jordan demo calendar',
     'Pip demo calendar', 'Milo demo calendar', 'Demo home', 'Comet wagon', 'Cloudbug mini',
@@ -378,6 +381,32 @@ def seed_porch_fireplace():
     _require_demo_storage('demo porch fireplace seed')
     from services import twin_store
     twin_store.update_model(lambda before: porch_fireplace_demo_model(), 'edit', note='demo porch fireplace')
+
+
+def fire_lookdev_demo_model():
+    """Every fire type, including wood smoke, in the invented front yard (feet)."""
+    from services import twin_model_ops
+    model = porch_fireplace_demo_model()
+    for spec in (
+        dict(shape='round', at=[3, -17], radius=2, fuel='wood', entity=DEMO_FIRE_ENTITIES[0]),
+        dict(shape='round', at=[14, -17], radius=1.5, fuel='gas', glass='amber', entity=DEMO_FIRE_ENTITIES[1]),
+        dict(shape='rect', at=[19, -17], width=4, depth=2, fuel='gas', entity=DEMO_FIRE_ENTITIES[2]),
+    ):
+        model = twin_model_ops.apply(model, dict(op='add_site_shape', list='fire_pit', **spec))[0]
+    return twin_model_ops.apply(model, dict(op='add_effect_fixture', fixture=dict(
+        id='effect:3a92f851-770a-4de7-9c92-d2877446a321', type='fire', shape='line',
+        ref='absolute', path=[[26, -17, 2], [30, -17, 2]],
+        entity=DEMO_FIRE_ENTITIES[3], size_min=.5, size_max=1.5)))[0]
+
+
+def seed_fire_lookdev(fake):
+    """Only isolated demo storage and the installed fake HA are changed."""
+    _require_demo_storage('demo fire look-dev seed')
+    from services import twin_store
+    twin_store.update_model(lambda before: fire_lookdev_demo_model(), 'edit', note='demo fire look-dev')
+    for entity, name in zip(DEMO_FIRE_ENTITIES, (
+            'Demo wood fire pit', 'Demo round gas table', 'Demo linear gas table', 'Demo fire trough')):
+        fake.states[entity] = dict(entity_id=entity, state='on', attributes={'friendly_name': name})
 
 
 def porch_ends_demo_model():

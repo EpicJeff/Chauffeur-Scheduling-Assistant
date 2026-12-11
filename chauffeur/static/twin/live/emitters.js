@@ -293,7 +293,8 @@ export function fireEffectEmitters(plan, states = {}, stale = false, effectRows)
     const pose = row || {...effectTarget(f, states, stale), opacity: 1};
     const placement = resolveFixture(f, plan), path = placement.path;
     const span = path ? length(path) : 0, count = path ? Math.min(6, Math.max(1, Math.ceil(span / 4))) : 1;
-    const height = Math.max(f.size_min ?? EFFECT_TYPES.fire.size_min, f.size_max ?? EFFECT_TYPES.fire.size_max) + .25;
+    const flameHeight = Math.max(f.size_min ?? EFFECT_TYPES.fire.size_min, f.size_max ?? EFFECT_TYPES.fire.size_max);
+    const height = flameHeight + .25;
     const entity = `effect-fire:${f.id}`, level = effectLightLevel(pose);
     return Array.from({length: count}, (_, i) => {
       let at = placement.at;
@@ -305,7 +306,13 @@ export function fireEffectEmitters(plan, states = {}, stale = false, effectRows)
           distance -= d;
         }
       }
-      const source = {id: `${entity}:${i}`, shape: 'point', ref: 'absolute', at: [at[0], at[1], at[2] + height],
+      let lightAt = [at[0], at[1], at[2] + height];
+      if (f.fireplace_light) {
+        const {face, inward} = f.fireplace_light;
+        const depth = (at[0] - face[0]) * inward[0] + (at[1] - face[1]) * inward[1];
+        lightAt = [at[0] - depth * inward[0], at[1] - depth * inward[1], at[2] + flameHeight / 2];
+      }
+      const source = {id: `${entity}:${i}`, shape: 'point', ref: 'absolute', at: lightAt,
         fire_pit: true, fire_effect: f.id, range: 18};
       const e = resolved(source, entity, entity, DEFAULT_OUTPUT_LM, count > 1 ? .5 : 1,
         {on: level > 0, brightness: level, rgb: [255,154,60]});

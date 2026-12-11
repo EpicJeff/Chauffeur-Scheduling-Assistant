@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 
 os.environ.pop('HA_BASE_URL', None)
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,7 @@ const { buildEffects, effectsKey } = await import(file('static/twin/effects/inde
 const { fireEffectEmitters } = await import(file('static/twin/live/emitters.js'));
 const { eaveInstances, extractEaves } = await import(file('static/twin/sky/eave_streams.js'));
 const { gutterRuns } = await import(file('static/twin/gutters.js'));
+const { atlasMesh, prepareReceivers } = await import(file('static/twin/bake/atlas.js'));
 
 // Build a minimal real glTF JSON firebox insert (1.0 m x 0.8 m x 0.4 m) centred in X/Z, bottom at Y=0.
 function makeFireboxGltf() {
@@ -206,8 +208,74 @@ function snapParts(out, partName) {
   return rows;
 }
 
+// The invented demo fireplace, inset and bumped out, lines every visible recess
+// face with the existing firebox material, including after static bake batching.
+for (const placement of ['inset', 'bump_out']) {
+  const plan = structuredClone(config.demoPlan);
+  const b = plan.buildings.find(b => b.id === 'synth-house');
+  const po = b.porches.find(p => p.id === 'front-porch'), fp = po.fireplaces[0];
+  fp.placement = placement;
+  const room = b.rooms.find(r => r.id === po.id);
+  const frame = porchFireplaceFrame(b, room, fp);
+  const floor = po.floor ?? b.levels.find(l => l.id === room.level).elevation;
+  const fbBot = floor + Math.max(1.5, fp.hearth?.raise_in || 0) / 12;
+  const fbTop = fbBot + frame.firebox.height_ft, half = frame.firebox.width_ft / 2;
+  const z = new THREE.Vector3(frame.inward[0], 0, -frame.inward[1]);
+  const x = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), z);
+  const origin = new THREE.Vector3(frame.face[0], 0, -frame.face[1]);
+  const out = await build(plan, {editableLevel: `${b.id}:${room.level}`});
+  const parts = (out.pickObjects.get(`${b.id}:${fp.id}`)?.userData.partObjects || []).map(p => p.object);
+  const meshes = renderMeshes(out);
+  const budget = {parts: parts.length,
+    materials: new Set(parts.map(o => o.material)).size, draws: meshes.length,
+    sceneMaterials: new Set(meshes.map(o => o.material)).size};
+  assert.deepEqual(budget, {parts: placement === 'inset' ? 6 : 9,
+    materials: placement === 'inset' ? 4 : 7, draws: 49, sceneMaterials: 26},
+    `${placement}: draw and material counts match the pre-fix demo baseline`);
+  const liningFaces = (geometry, start = 0, count = geometry.index?.count ?? geometry.attributes.position.count) => {
+    const p = geometry.attributes.position, n = geometry.attributes.normal, found = new Set();
+    for (let i = start; i < start + count; i += 3) {
+      const ids = [0, 1, 2].map(j => geometry.index ? geometry.index.getX(i + j) : i + j);
+      const vs = ids.map(j => new THREE.Vector3().fromBufferAttribute(p, j).sub(origin));
+      const mid = vs[0].clone().add(vs[1]).add(vs[2]).multiplyScalar(1 / 3);
+      const normal = new THREE.Vector3().fromBufferAttribute(n, ids[0]);
+      const nx = normal.dot(x), lx = mid.dot(x), lz = mid.dot(z);
+      // Whole jamb faces may extend behind the back: test their overlap with
+      // the visible depth, rather than rejecting a buried triangle centroid.
+      const depthOverlap = Math.max(...vs.map(v => v.dot(z))) > -frame.firebox.depth_ft + 1e-4
+        && Math.min(...vs.map(v => v.dot(z))) < 1e-4;
+      if (!depthOverlap) continue;
+      if (mid.y > fbBot && mid.y < fbTop) {
+        if (nx > .99 && nearOk(lx, -half)) found.add('left');
+        if (nx < -.99 && nearOk(lx, half)) found.add('right');
+      }
+      if (normal.y < -.99 && nearOk(mid.y, fbTop)
+          && Math.max(...vs.map(v => v.dot(x))) > -half
+          && Math.min(...vs.map(v => v.dot(x))) < half) found.add('lintel');
+    }
+    return [...found].sort();
+  };
+  const firebox = parts.find(o => o.userData.bakePart === 'porch-fireplace-firebox');
+  assert.ok(firebox, `${placement}: existing firebox mesh`);
+  assert.deepEqual(liningFaces(firebox.geometry), ['left', 'lintel', 'right'], `${placement}: all inner faces use firebox`);
+  assert.equal(firebox.material.name, 'firebox');
+  assert.equal(firebox.material.color.getHexString(), '161618');
+  assert.equal(firebox.material.roughness, .95);
+  for (const o of parts.filter(o => o !== firebox))
+    assert.deepEqual(liningFaces(o.geometry), [], `${placement}: ${o.userData.bakePart} has no recess lining`);
+  const merged = await build(plan);
+  const receivers = prepareReceivers(merged.root, plan);
+  const bakedFaces = new Set();
+  for (const mesh of renderMeshes(merged)) for (const r of mesh.userData.snapRanges || []) {
+    if (r.pieceId !== fp.id || r.bakePart !== 'porch-fireplace-firebox') continue;
+    assert.ok(atlasMesh(mesh) && receivers.includes(mesh), 'firebox batch is an opaque static bake receiver');
+    for (const face of liningFaces(mesh.geometry, r.start, r.count)) bakedFaces.add(face);
+  }
+  assert.deepEqual([...bakedFaces].sort(), ['left', 'lintel', 'right'], `${placement}: every lining face survives bake preparation`);
+}
+console.log('PASS demo inset/bump-out firebox side walls, lintel, material and bake receivers');
+
 // Outside routes in the fireplace frame, on both flat boxes and roof-cell prisms.
-// Hidden caps and the firebox recess deliberately retain their original bucket.
 for (const placement of ['inset', 'bump_out']) for (const flatCeiling of [true, false])
 for (const at of [[8, -8], [16, -4]]) for (const surround_ft of [4.5, 10]) {
   const fp = {at, placement, depth_ft: 3, surround_ft};
@@ -224,15 +292,15 @@ for (const at of [[8, -8], [16, -4]]) for (const surround_ft of [4.5, 10]) {
   if (upper) assert.equal(outside.material, upper.material, 'Outside defaults to the same house siding as Upper');
   const seen = new Set();
   let recessJambs = 0;
-  for (const o of parts.filter(o => ['porch-fireplace-surround','porch-fireplace-upper','porch-fireplace-outside'].includes(o.userData.bakePart))) {
+  for (const o of parts.filter(o => ['porch-fireplace-surround','porch-fireplace-upper','porch-fireplace-outside','porch-fireplace-firebox'].includes(o.userData.bakePart))) {
     const g = o.geometry, p = g.attributes.position;
     for (let i = 0; i < (g.index?.count ?? p.count); i += 3) {
       const vs = [0,1,2].map(j => new THREE.Vector3().fromBufferAttribute(p, g.index ? g.index.getX(i+j) : i+j));
       const n = new THREE.Vector3().subVectors(vs[1],vs[0]).cross(new THREE.Vector3().subVectors(vs[2],vs[0])).normalize();
       const mid = vs[0].clone().add(vs[1]).add(vs[2]).multiplyScalar(1/3).sub(origin);
       const nx = n.dot(x), nz = n.dot(z), lx = mid.dot(x), lz = mid.dot(z);
-      if (Math.abs(nx) > .99 && nearOk(Math.abs(lx),frame.firebox.width_ft/2) && mid.y > 3 && mid.y < 5.5) {
-        assert.equal(o.userData.bakePart,'porch-fireplace-surround','recess jambs keep Surround');
+      if (Math.abs(nx) > .99 && nx * lx < 0 && nearOk(Math.abs(lx),frame.firebox.width_ft/2) && mid.y > 3 && mid.y < 5.5) {
+        assert.equal(o.userData.bakePart,'porch-fireplace-firebox','built-in recess jambs use Firebox');
         recessJambs++;
       }
       let face = null;
@@ -364,10 +432,17 @@ console.log('PASS Outside face routing for inset/bump-out, both side frames, box
   near(ub.minZ, 7.5, 1e-4, 'upper starts at surroundTop');
   near(ub.maxZ, ceilingZ, 1e-4, 'upper meets porch ceiling bottom');
 
-  // Firebox recess: 3 ft wide (x in [6.5, 9.5]), 2.5 ft tall (z in [3, 5.5]), 16 in deep from face y=-6 -> y=-6 - 16/12 = -7.3333.
-  near(fb.minX, 6.5, 1e-3, 'firebox minX');
-  near(fb.maxX, 9.5, 1e-3, 'firebox maxX');
-  near(fb.minY, -6 - 16 / 12, 1e-3, 'firebox back sits firebox.depth_ft behind face');
+  // Whole lining faces include buried lintel width and jamb depth. Back/floor
+  // still delimit the visible 3 ft wide, 2.5 ft tall, 16 in deep recess.
+  near(fb.minX, 5, 1e-3, 'lintel includes buried left jamb cap');
+  near(fb.maxX, 11, 1e-3, 'lintel includes buried right jamb cap');
+  near(fb.minY, -8, 1e-3, 'jamb lining includes buried depth behind back');
+  const fn = fireboxObj.geometry.attributes.normal;
+  const backVerts = vertsOf(fireboxObj.geometry).filter((v, i) => fn.getZ(i) < -.99);
+  const bb = boundsOf(backVerts);
+  near(bb.minX, 6.5, 1e-3, 'visible firebox back minX');
+  near(bb.maxX, 9.5, 1e-3, 'visible firebox back maxX');
+  near(bb.minY, -6 - 16 / 12, 1e-3, 'firebox back sits firebox.depth_ft behind face');
   near(fb.maxY, -6, 1e-3, 'firebox floor reaches front face');
   near(fb.maxZ, 3 + 2.5, 1e-3, 'firebox height matches frame.firebox.height_ft');
 
@@ -951,8 +1026,8 @@ console.log('PASS Outside face routing for inset/bump-out, both side frames, box
     const emitters = fireEffectEmitters(clipPlan, {}, false, clipOut.effects.fixtures);
     assert.equal(emitters.length, 1, 'one light emitter per fire fixture id');
     near(emitters[0].at[0], 8, 1e-3, 'emitter light X');
-    near(emitters[0].at[1], -6.9042, 1e-3, 'emitter light Y matches fitted row (-6.9042, not -6.7333)');
-    near(emitters[0].at[2], 6.0374, 2e-3, 'emitter light Z matches fitted row (6.0374, not 6.6250)');
+    near(emitters[0].at[1], -6, 1e-3, 'emitter light Y projects fitted row onto opening plane');
+    near(emitters[0].at[2], 5.0374, 2e-3, 'emitter light Z stays half a flame above the fitted row (not the unclipped anchor)');
     console.log('PASS Findings 3 & 5: fireplaceModelFrames returned/reused, clipped anchor & emitter light exact');
   } finally {
     forgetImport('firebox-model-clipped');
@@ -1423,7 +1498,7 @@ console.log('PASS Outside face routing for inset/bump-out, both side frames, box
   // 13f. Rule 4 baseline: beams follow the inset post line and butt at corners,
   // with their fireplace-occupied bay removed; +4 boxed soffit triangles.
   // Shape digests retain the pre-Outside baseline; full digests include the
-  // intentional bucket/material/UV changes from splitting off the back.
+  // intentional Outside split and firebox lining material/UV changes.
   const insetPlan = makePlan({
     floor: 3, foundation: { type: 'solid' },
     sides: { type: 'screened', rail_in: 36, lower: 'pickets' },
@@ -1438,8 +1513,8 @@ console.log('PASS Outside face routing for inset/bump-out, both side frames, box
   bumpShapePlan.buildings[0].porches[0].fireplaces[0].placement = 'bump_out';
   for (const opts of [{editableLevel:'b:L1'}, {}]) assert.equal(shapeDigest(await build(bumpShapePlan, opts)),
     '8f82a33976260ed3f15c544b291c8e26abd3f54cf836343539636419fcb1661e', 'pre-Outside bump-out shape and framing preserved');
-  assert.equal(geometryDigest(insetEdit), 'eaa5b77b99d40ceda5a13198b8cb1eb6dd0516e022fd721b495d91a39e712031', 'inset editable Outside finish baseline');
-  assert.equal(geometryDigest(insetMerged), '79ead8f6cd2f3b24ef6169ac03e039075ef57d722a4beca5a42331d1d0a6d025', 'inset merged Outside finish baseline');
+  assert.equal(geometryDigest(insetEdit), 'c26d8bdbc2fee84a38c0d4ca303d6d23216d6812ff9ed238beb9825bc3c87031', 'inset editable Outside and firebox finish baseline');
+  assert.equal(geometryDigest(insetMerged), 'e090f242ec5454684914725b4e1299c089e16ab15cac056ee3c878af11a6e2e5', 'inset merged Outside and firebox finish baseline');
 
   // 13g. Draw/triangle budget for bump-out: <= +1 draw over base roof+fireplace (expect +0 in merged mode).
   const baseNoFp = await build(noFpPlan);
@@ -1529,6 +1604,11 @@ console.log('PASS Outside face routing for inset/bump-out, both side frames, box
 """
 
 if __name__ == '__main__':
-    kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
-    kit['manifest'] = {}
-    sys.exit(run(DRIVER, {'kit': kit}, timeout=90))
+    with tempfile.TemporaryDirectory(prefix='chauffeur_firebox_geometry_') as scratch:
+        os.environ['CHAUFFEUR_DATA_DIR'] = scratch
+        from tools.demo_seed import porch_fireplace_demo_model
+        from services.twin_model_bridge import flatten
+        plan = flatten(porch_fireplace_demo_model())
+        kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
+        kit['manifest'] = {}
+        sys.exit(run(DRIVER, {'kit': kit, 'demoPlan': plan}, timeout=90))
