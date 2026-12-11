@@ -575,6 +575,22 @@ def seed_robot_mower(fake):
             attributes={'friendly_name':'Clover rover', **attrs})
 
 
+def seed_mower_equipment_editor(fake):
+    """Invented linked, unpinned mower for the editor's equipment and GPS hint."""
+    _require_demo_storage('demo mower equipment editor seed')
+    seed_robot_mower(fake)
+    from services import twin_store
+
+    def unpin(before):
+        model = copy.deepcopy(before)
+        for item in model['site']['furniture']:
+            if item.get('object_kind') == 'mower':
+                item.pop('gps_anchor', None)
+        return model
+
+    twin_store.update_model(unpin, 'edit', note='demo mower equipment editor')
+
+
 def demo_camera_frame(frame=0):
     """A small invented porch picture with a moving cloud; no image input."""
     from io import BytesIO

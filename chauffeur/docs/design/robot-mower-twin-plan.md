@@ -156,6 +156,36 @@ state is `on` (same identification as `areas()`).
 - Cost: 1 draw per mower with a job, 1 program, 1 sampler, 2 MB mask per mower (task 7; task 6 shipped R8, 1 MB); no lawn,
   ground or bake program changes.
 
+## Contract (piece 4: cut blades)
+
+Design: `robot-mower-cut-blades.md`. Cut grass shows on the real blades in every view.
+
+**Site cut module** `static/twin/live/mow_cut.js` (imports only THREE and `mow_coverage.js`):
+- `export const mowCutUniforms = {mowCut:{value: <1x1 RG8 zero DataTexture>}, mowCutXform:{value: Vector4(minX, minY, 1/spanX, 1/spanY)}, mowCutFade:{value: 0}}`,
+  one shared object for the whole page. Plan feet; uv = (plan - xform.xy) * xform.zw; row zero = minY, flipY false.
+- `createSiteCut(lotPolygon) -> {bounds, size, coverage, paint(a, b, widthFt), clear(), setFade(f), flush(now), dispose()}`:
+  bounds = `coverageBounds([lot], 2)`; size = `min(1024, ceil(max(spanX, spanY) / 0.25))`, at least 2 and even;
+  `coverage = createCoverage(bounds, size)` (same RG8 encoding as the coverage mask);
+  on first paint it binds its own RG8 `DataTexture` (linear filter, no mips) to `mowCut` and sets `mowCutXform`;
+  `flush(now)` uploads when dirty, at most every 500 ms; `clear()` zeros it; `dispose()` restores the 1x1 zero texture and fade 0.
+- `cutFade(job, nowMs) -> 0..1`: no job 0; `end` null 1; else `max(0, 1 - (now - end) / 24 h)`.
+
+**Painting** (`mow_zones.js`): every coverage `stamp` also paints the site cut with the same segment and width.
+Painting already runs in every mode (`draw` -> `tickJobs`); only the overlay mesh follows the mode. When a mower's
+job is reset or dropped, the site cut is cleared and every remaining job is repainted from its runs and live strokes.
+`mowCutFade` = the largest `cutFade` over mowers with a job, refreshed on each tick (at least once a minute).
+`stop()` disposes the site cut. Mowers need a linked zone to be tracked (unchanged).
+
+**Blades** (`yard_grass.js`, both the field and the instanced path): uniforms merged from `mowCutUniforms`;
+at the blade root (plan = `(grassRoot.x, -grassRoot.z)`) read cut with `texture` (filtered) and heading with `texelFetch`.
+`c = cut * mowCutFade`: height x `mix(1, CUT_HEIGHT=0.45, c)`, lean along the pass heading (plan `(cos, sin)` -> model `(cos, -sin)`)
+by `CUT_LEAN * grassShape.x^2 * c` after the clump turn, normals tilted with the lean, and a new `varying vec2 vGrassCut` (c, view sheen from the heading vs the camera direction) for a fresher tint and faint stripes.
+Ground lawn, bake, sky and shadow programs unchanged. No recompile when a job starts or ends.
+
+**Overlay**: on tiers with lawn blades the coverage mesh keeps only a faint uncut tint inside the chosen zones; Low keeps today's look.
+
+**Cost**: +0 draws, +1 vertex sampler in the blade program, <= 2 MB texture site-wide (RG8 at 1024²); measured before/after on the demo.
+
 ## Tasks
 
 | # | Task | Maker |
@@ -167,6 +197,8 @@ state is `on` (same identification as `areas()`).
 | 5 | Mowing mode zone outlines and tint | gemini |
 | 6 | Job path from HA history, coverage mask, progress | codex |
 | 7 | Coverage look on the lawn (codex + manager browser look check; Gemini out) | codex |
+| 8 | Site cut texture, always-on painting, 24 h fade | codex |
+| 9 | Cut blades in the grass shader, overlay trim, look | codex |
 
-Pieces: 1 = tasks 1-3, 2 = tasks 4-5, 3 = tasks 6-7. Each piece gets one independent
+Pieces: 1 = tasks 1-3, 2 = tasks 4-5, 3 = tasks 6-7, 4 = tasks 8-9. Each piece gets one independent
 review (Claude or the other maker) before it lands.

@@ -105,6 +105,8 @@ async function mountRealEditor(initialPlan, { canEditFn = () => true } = {}) {
     ['button', 'rail-add-stair'], ['button', 'rail-add-porch'], ['button', 'rail-add-solar-zone'],
     ['button', 'rail-add-meter'], ['button', 'rail-add-electric-panel'], ['button', 'rail-add-charger'],
     ['button', 'rail-add-parking'],
+    ['button', 'rail-add-mower'],
+    ['button', 'rail-add-mower-dock'],
   ];
   for (const [tag, id] of ids) {
     const n = document.createElement(tag); n.id = id; shell.append(n);

@@ -176,6 +176,18 @@ await test('built-in mower tiles select with a procedural thumbnail and no impor
  }
  assert.ok(!requests.some(([url])=>url.includes('/builtin-mower')),'procedural assets make no model-file or metadata requests');
 });
+await test('Items equipment row invokes the mower and dock rail tools',async()=>{
+ await click(panel.querySelector('[data-library-tab="items"]'));await wait();
+ const equipment=grid.querySelectorAll('[data-equipment]');
+ assert.deepEqual(equipment.map(n=>n.getAttribute('aria-label')),['Meter','Electric panel','Charger','Parking spot','Robot mower','Mower dock']);
+ for(const tool of ['add-mower','add-mower-dock']){
+  const {icon}=await import(file('static/twin/editor/icons.js'));
+  assert.equal(grid.querySelector(`[data-equipment="${tool}"]`).querySelector('svg path').getAttribute('d'),icon(tool).querySelector('path').getAttribute('d'),'Items row uses the Equipment glyph');
+  const rail=document.createElement('button');rail.id='rail-'+tool;document.body.append(rail);
+  let presses=0;rail.addEventListener('click',()=>presses++);
+  await click(equipment.find(n=>n.dataset.equipment===tool));assert.equal(presses,1);rail.remove();
+ }
+});
 abort.abort();finish();
 """
 
@@ -336,11 +348,15 @@ assert.ok(Math.abs(Math.min(...ys)+added.host.v*(Math.max(...ys)-Math.min(...ys)
 await browse('materials');await browse('items');assert.equal(fetches,1);
 ok('floor drop posts a hosted item with room fractions; browsing reuses its catalog');
 const equipment=doc.getElementById('library-entries').children.filter(n=>n.dataset.equipment);
-assert.deepEqual(equipment.map(n=>n.getAttribute('aria-label')),['Meter','Electric panel','Charger','Parking spot']);
+assert.deepEqual(equipment.map(n=>n.getAttribute('aria-label')),['Meter','Electric panel','Charger','Parking spot','Robot mower','Mower dock']);
 assert.ok(equipment.every(n=>n.children.some(c=>c.tag==='svg')));
 let pickedEquipment=null;doc.getElementById('rail-add-charger').addEventListener('click',()=>{pickedEquipment='charger';});
+doc.getElementById('rail-add-mower').addEventListener('click',()=>{pickedEquipment='mower';});
+doc.getElementById('rail-add-mower-dock').addEventListener('click',()=>{pickedEquipment='mower-dock';});
 equipment[2].click();assert.equal(pickedEquipment,'charger');
-ok('equipment library shows four icons and invokes the charger placement tool');
+equipment[4].click();assert.equal(pickedEquipment,'mower');
+equipment[5].click();assert.equal(pickedEquipment,'mower-dock');
+ok('equipment library shows six icons and invokes the charger, mower and dock placement tools');
 
 // Complete a real background import while a person holds a library thumbnail.
 // Both metadata updates and a requested full browse must preserve that node.

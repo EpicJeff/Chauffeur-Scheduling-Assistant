@@ -2303,6 +2303,7 @@ try {
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-zone-editor')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-mode')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-coverage')
+        inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mower-equipment-editor')
         inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
@@ -3610,7 +3611,58 @@ print('collection and lamp models seeds passed')
 
 
 class RobotMowerDemoTests(unittest.TestCase):
+    def test_equipment_editor_capture_is_isolated_and_unpinned(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        self.assertIn('twin-mower-equipment-editor', demo.OPT_IN_SHOTS)
+        self.assertIn('twin-mower-equipment-editor', demo.SURFACE_LABELS)
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
+            demo.capture(out, ['twin-overview', 'twin-mower-equipment-editor'])
+            self.assertEqual([c.args[1] for c in capture.call_args_list], [['twin-overview'], ['twin-mower-equipment-editor']])
+        code = r'''
+import os
+from tools import demo_seed as seed
+from tools.demo_capture import isolated_data
+os.environ.pop('CHAUFFEUR_DATA_DIR',None)
+try: seed.seed_mower_equipment_editor(None)
+except RuntimeError: pass
+else: raise AssertionError('seed must require isolated storage')
+with isolated_data():
+    data,fake=seed.seed()
+    seed.seed_mower_equipment_editor(fake)
+    from services import twin_store
+    items=twin_store.current_model()['site']['furniture']
+    mower=next(item for item in items if item.get('object_kind')=='mower')
+    assert mower['mower_entity']==seed.DEMO_MOWER_ENTITY and not mower.get('gps_anchor')
+    assert any(item.get('object_kind')=='mower_dock' for item in items)
+    assert not fake.calls
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_equipment_editor_surface_requires_anchor_and_visible_hint(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        code, output = run_node(PRELUDE + r"""
+location.pathname='/house/editor';
+window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}]},stats:()=>({triangles:1})};
+window.__editor={ready:true};
+const canvas=document.createElement('canvas'),card=document.getElementById('piece-card');document.body.append(canvas);
+for(const id of ['rail-add-mower','rail-add-mower-dock']){const b=document.createElement('button');b.id=id;document.body.append(b);}
+const output=document.createElement('output');output.setAttribute('aria-label','GPS anchor');output.textContent='Not pinned';
+const hint=document.createElement('p');hint.textContent='Copy may change.';card.append(output,hint);
+const guard=eval('('+input.check+')'),ready=()=>guard({shot:'twin-mower-equipment-editor',final:true}).ready;
+assert.equal(ready(),true);const decoy=document.createElement('p');decoy.textContent='Other field hint';card.prepend(decoy);hint.hidden=true;assert.equal(ready(),false,'another visible paragraph is not the anchor hint');hint.hidden=false;decoy.remove();
+hint.remove();assert.equal(ready(),false);card.append(hint);
+output.textContent='Pinned';assert.equal(ready(),false);output.textContent='Not pinned';
+output.remove();assert.equal(ready(),false);
+""", {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
+        self.assertEqual(code, 0, output)
+
     def test_coverage_surface_requires_visible_mask_and_percentage(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture as demo
         from twin_editor_dom import PRELUDE, run_node
         code, output = run_node(PRELUDE + r"""
