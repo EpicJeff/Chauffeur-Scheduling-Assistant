@@ -15,6 +15,7 @@ globalThis.FileReader = class {
     });
   }
 };
+globalThis.self = globalThis;
 globalThis.requestIdleCallback = fn => setTimeout(fn, 0);
 globalThis.cancelIdleCallback = clearTimeout;
 window.location = globalThis.location;
@@ -56,6 +57,100 @@ const { modelPoint, copyPoint } = await import(file('static/twin/model_anchors.j
 const { suggestAnchors } = await import(file('static/twin/library_page/anchors.js'));
 const { mountLibraryPage } = await import(file('static/twin/library_page/page.js'));
 const { mountModels } = await import(file('static/twin/library_page/models.js'));
+
+
+await test('alpha_sources_on_real_load_model_and_old_levels', async () => {
+  const {stampParts} = await import(file('static/twin/model_levels.js'));
+  const {imageCanCarryAlpha} = await import(file('static/twin/alpha_source.js'));
+  const zlib = await import('node:zlib');
+  const png = type => {
+    const chunk = (name, data) => { const b = Buffer.alloc(12 + data.length); b.writeUInt32BE(data.length); b.write(name,4); data.copy(b,8); b.writeUInt32BE(zlib.crc32(b.subarray(4,-4)),b.length-4); return b; };
+    const h = Buffer.alloc(13); h.writeUInt32BE(1); h.writeUInt32BE(1,4); h[8]=8; h[9]=type;
+    return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',h),chunk('IDAT',zlib.deflateSync(Buffer.from(type===6?[0,120,90,60,255]:[0,120,90,60]))),chunk('IEND',Buffer.alloc(0))]);
+  };
+  assert.equal(imageCanCarryAlpha({bytes:png(2)}),false);
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const [label, mode, type, alpha, extra, expected] of [
+      ['rgb','MASK',2,1,{},true], ['jpeg','MASK','jpeg',1,{},true], ['rgba','MASK',6,1,{},false],
+      ['low-mask','MASK',2,.3,{},false], ['blend','BLEND',2,1,{},true], ['soft','BLEND',2,.8,{},false],
+      ['glass','BLEND',2,1,{transmission:true},false], ['vertex','MASK',2,1,{vertex:true},false],
+      ['lod','MASK',2,1,{lod:true},true],
+    ]) {
+      const id = 'import-alpha-' + label;
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial({name:'Stone'}));
+      if (extra.vertex) mesh.geometry.setAttribute('color',new THREE.BufferAttribute(new Float32Array(mesh.geometry.attributes.position.count*4).fill(1),4));
+      const json = await new GLTFExporter().parseAsync(mesh, {binary:false});
+      const material = json.materials[0]; material.alphaMode=mode;
+      material.pbrMetallicRoughness.baseColorFactor=[1,1,1,alpha]; material.pbrMetallicRoughness.baseColorTexture={index:0};
+      const mime = type==='jpeg'?'image/jpeg':'image/png';
+      json.images=[{uri:'data:'+mime+';base64,'+(type==='jpeg'?Buffer.from([255,216,255]):png(type)).toString('base64')}];
+      json.textures=[{source:0}];
+      if (extra.transmission) { material.extensions={KHR_materials_transmission:{transmissionFactor:1}}; json.extensionsUsed=['KHR_materials_transmission']; }
+      const toGlb = json => {
+        const text=Buffer.from(JSON.stringify(json)), body=Buffer.concat([text,Buffer.alloc((4-text.length%4)%4,32)]);
+        const head=Buffer.alloc(20); head.write('glTF'); head.writeUInt32LE(2,4); head.writeUInt32LE(20+body.length,8);
+        head.writeUInt32LE(body.length,12); head.writeUInt32LE(0x4e4f534a,16); return Buffer.concat([head,body]);
+      };
+      const level=structuredClone(json); level.materials[0].extras={partKey:'Stone'};
+      level.images[0].uri='data:image/png;base64,'+png(6).toString('base64');
+      const record={id, model:'source.gltf',files:{'source.gltf':true,'lod1.glb':true},parts:[{key:'Stone',opaque:false,has_uv:true}],parts_version:1,lods:[]};
+      lib.rememberImport(record);
+      globalThis.fetch=async input => {
+        const url=String(input.url||input);
+        if (url.startsWith('data:')) return originalFetch(input);
+        if (url.includes('/api/house/models/')) return Response.json(record);
+        return url.includes('lod1.glb') ? new Response(toGlb(level)) : Response.json(json);
+      };
+      const loaded=await lib.loadModel(id,{},undefined,extra.lod?{editor:true,lodName:'lod1.glb'}:{editor:true,source:true});
+      assert.ok(loaded,label+' loaded');
+      const mats=[]; loaded.traverse(o=>{if(o.isMesh)mats.push(...[].concat(o.material));});
+      const m=mats[0]; assert.ok(m,label+' material');
+      if(expected) { assert.equal(m.alphaTest,0,label); assert.equal(m.transparent,false,label); assert.equal(m.depthWrite,true,label); assert.equal(m.opacity,1,label); assert.equal(m.userData.alphaMode,'opaque',label); assert.equal(stampParts(loaded)[0].opaque,true,label); }
+      else if(mode==='MASK') assert.equal(m.alphaTest,.5,label);
+      else { assert.equal(m.transparent,true,label); if(extra.transmission) assert.equal(m.transmission||0,0); else assert.equal(m.opacity,alpha,label); }
+      if (expected) {
+        const {occluderInputs}=await import(file('static/twin/model_parts.js'));
+        assert.equal(JSON.parse(occluderInputs(record)).shadow,'1',label+' loaded answer beats old stamp');
+        assert.equal(occluderInputs(record,{Stone:{material:'glass'}}),'',label+' glass override changes hash');
+      }
+      if (expected && !extra.lod) {
+        const map=m.map; m.map=null;
+        const exported=await new GLTFExporter().parseAsync(loaded,{binary:false}); m.map=map;
+        assert.ok(!exported.materials[0].alphaMode || exported.materials[0].alphaMode==='OPAQUE',label+' exports opaque');
+      }
+      lib.disposeObject(loaded); lib.forgetImport(id);
+    }
+  } finally { globalThis.fetch=originalFetch; }
+});
+
+
+await test('metadata_part_keys_match_loader_variants_and_glb', async () => {
+  const {opaqueSourcePartKeys}=await import(file('static/twin/alpha_source.js'));
+  const root=new THREE.Group(), shared=new THREE.MeshStandardMaterial({name:'Stone',alphaTest:.5});
+  for (const [i,material] of [shared,shared,new THREE.MeshStandardMaterial({name:'Stone',alphaTest:.5}),new THREE.MeshStandardMaterial({alphaTest:.5})].entries()) {
+    const g=new THREE.BoxGeometry(); if(i===1) g.deleteAttribute('normal'); root.add(new THREE.Mesh(g,material));
+  }
+  const json=await new GLTFExporter().parseAsync(root,{binary:false});
+  const loader=new (await import('three/addons/loaders/GLTFLoader.js')).GLTFLoader();
+  const parsed=await loader.parseAsync(JSON.stringify(json),'');
+  const {stampParts}=await import(file('static/twin/model_levels.js'));
+  const expected=stampParts(parsed.scene).map(p=>p.key);
+  assert.deepEqual(expected,['Stone','Stone~2','Stone~3','unnamed']);
+  const original=globalThis.fetch;
+  try {
+    for(const binary of [false,true]) {
+      const text=Buffer.from(JSON.stringify(json)), padded=Buffer.concat([text,Buffer.alloc((4-text.length%4)%4,32)]);
+      const head=Buffer.alloc(20); head.write('glTF'); head.writeUInt32LE(2,4); head.writeUInt32LE(20+padded.length,8); head.writeUInt32LE(padded.length,12); head.writeUInt32LE(0x4e4f534a,16);
+      globalThis.fetch=async()=>new Response(binary?Buffer.concat([head,padded]):text);
+      assert.deepEqual([...await opaqueSourcePartKeys('source','',new THREE.LoadingManager())],expected);
+      json.nodes[0].extensions={EXT_mesh_gpu_instancing:{attributes:{}}};
+      globalThis.fetch=async()=>Response.json(json);
+      assert.equal((await opaqueSourcePartKeys('source','',new THREE.LoadingManager())).size,0);
+      delete json.nodes[0].extensions;
+    }
+  } finally {globalThis.fetch=original; lib.disposeObject(parsed.scene);lib.disposeObject(root);}
+});
 
 const clone = x => structuredClone(x);
 const pause = ms => new Promise(r => setTimeout(r, ms));

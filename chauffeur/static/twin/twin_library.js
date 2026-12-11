@@ -5,7 +5,8 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { tierModel } from './model_lods.js';
 import { BUILTIN_LOOKS, builtinMaterial } from './surface_kinds.js';
 import { stampParts } from './model_levels.js';
-import { DEFAULT_LOD_PERCENT, resolvePart, fixScale, fixTurnRadians, boxUvFeet, modelUv } from './model_parts.js';
+import { opaqueGltfMaterials, opaqueSourcePartKeys, makeOpaque } from './alpha_source.js';
+import { DEFAULT_LOD_PERCENT, rememberOpaqueParts, forgetOpaqueParts, resolvePart, fixScale, fixTurnRadians, boxUvFeet, modelUv } from './model_parts.js';
 import { builtInModel, mowerKind, mowerRecord } from './live/mower_models.js';
 
 export const base = () => window.chfBase ?? '../';
@@ -30,6 +31,7 @@ export function manifest(kit) { return kit?.manifest || window.twinManifest || {
 // Optional finishes and furnishings must not hold scene readiness forever when
 // a connection stays open without delivering its image, buffer or HDR.
 const ASSET_TIMEOUT_MS = 15000;
+const sourceOpaqueParts = new Map();
 const modelCache = new Map(), skyCache = new Map(), textureCache = new Map();
 // These hold live THREE objects outside userData (Object3D.clone JSON-serialises
 // userData). A shallow scene clone still finds its authored state by geometry.
@@ -606,9 +608,11 @@ export async function modelRecord(assetId, { refresh = false } = {}) {
   return modelReads.get(assetId);
 }
 export function forgetImport(assetId) {
+  forgetOpaqueParts(assetId);
   for (const [key, cached] of modelCache) if (key.includes(encodeURIComponent(assetId) + '/')) {
     modelCache.delete(key); cached.complete.then(model => { if (model) disposeObject(model); });
   }
+  for (const key of sourceOpaqueParts.keys()) if (key.includes(encodeURIComponent(assetId) + '/')) sourceOpaqueParts.delete(key);
   modelRecords.delete(assetId); modelReads.delete(assetId); failedModelReads.delete(assetId); modelSizes.delete(assetId); imported.delete(assetId); importRead = null;
 }
 export async function importedModels(refresh = false) {
@@ -736,7 +740,31 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     if (!result) return null;
     // Applied on every load, so models imported before this keep no edge lines either.
     if (isImport) dropEdgeLines(result.scene);
+    const madeOpaque = new Set(), correctedKeys = new Set();
+    if (isImport && /\.(gltf|glb)$/i.test(name)) {
+      const level = /^lod[012]\.glb$/.test(name) && name !== asset.model;
+      let opaque, keys;
+      if (level && /\.(gltf|glb)$/i.test(asset.model || '')) {
+        const sourceUrl = libUrl(assetId, asset.model);
+        if (!sourceOpaqueParts.has(sourceUrl)) {
+          const path = new URL(asset.model.slice(0, asset.model.lastIndexOf('/') + 1), directory).href;
+          sourceOpaqueParts.set(sourceUrl, opaqueSourcePartKeys(sourceUrl, path, manager).catch(() => new Set()));
+        }
+        keys = await sourceOpaqueParts.get(sourceUrl);
+        for (const key of keys) correctedKeys.add(key);
+      } else if (!level) opaque = await opaqueGltfMaterials(result);
+      result.scene.traverse(o => {
+        if (!o.isMesh) return;
+        for (const m of [].concat(o.material)) {
+          if (m.transmission > 0 || m.alphaMap) continue;
+          const index = result.parser?.associations.get(m)?.materials;
+          if (opaque?.has(index) || keys?.has(m.userData.partKey)) { makeOpaque(m); madeOpaque.add(m); }
+        }
+      });
+    }
     const parts = stampParts(result.scene);
+    for (const m of madeOpaque) correctedKeys.add(m.userData.partKey);
+    rememberOpaqueParts(assetId, correctedKeys);
     const converted = new Map();
     result.scene.traverse(o => {
       if (!o.isMesh) return;

@@ -77,6 +77,15 @@ export function materialCastsShadow(record, id = record?.id) {
   return (record.params?.alpha_mode || 'opaque') === 'opaque';
 }
 
+// Loaded source decisions supersede old import stamps for this page only.
+const loadedOpaqueParts = new Map();
+export function rememberOpaqueParts(assetId, keys) {
+  if (!keys.size) return;
+  if (!loadedOpaqueParts.has(assetId)) loadedOpaqueParts.set(assetId, new Set());
+  for (const key of keys) loadedOpaqueParts.get(assetId).add(key);
+}
+export const forgetOpaqueParts = assetId => loadedOpaqueParts.delete(assetId);
+
 // What a model record adds to a lamp's occluder hash. Members appear only when
 // they differ from a legacy record, so untouched models keep today's keys.
 export function occluderInputs(record, copyMaterials = {}, materialsById = {}) {
@@ -94,7 +103,8 @@ export function occluderInputs(record, copyMaterials = {}, materialsById = {}) {
   let differs = false;
   const shadow = parts.map(part => {
     const resolved = resolvePart(part, record.materials, copyMaterials);
-    const casts = !glow.has(part.key) && (resolved.material == null ? part.opaque !== false : materialCastsShadow(materialsById[resolved.material], resolved.material));
+    const opaque = loadedOpaqueParts.get(record.id)?.has(part.key) || part.opaque !== false;
+    const casts = !glow.has(part.key) && (resolved.material == null ? opaque : materialCastsShadow(materialsById[resolved.material], resolved.material));
     if (casts !== (part.opaque !== false)) differs = true;
     return casts ? '1' : '0';
   }).join('');

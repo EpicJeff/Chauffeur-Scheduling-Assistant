@@ -6,6 +6,7 @@ from twin_editor_dom import PRELUDE, run_node
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRELUDE + r"""
 const THREE = await import('three');
+const zlib = await import('node:zlib');
 const loaded = [];
 THREE.TextureLoader.prototype.load = function(url, done) {
   loaded.push(url); const t = new THREE.Texture({width: 2, height: 2}); queueMicrotask(() => done(t)); return t;
@@ -97,8 +98,18 @@ await test('read_only_builtin_shows_no_controls', async () => {
   assert.match(c.host.textContent, /Blend/); assert.match(c.host.textContent, /Duplicate to edit/);
 });
 function gltf(mode, extra = {}) {
-  return new File([JSON.stringify({asset: {version: '2.0'}, materials: [{name: 'Leaf',
-    ...(mode ? {alphaMode: mode} : {}), ...extra}]})], 'leaf.gltf');
+  // Real alpha-capable texture: a textureless full-alpha MASK/BLEND is now opaque.
+  const chunk = (name, data) => {
+    const b=Buffer.alloc(12+data.length); b.writeUInt32BE(data.length); b.write(name,4); data.copy(b,8);
+    b.writeUInt32BE(zlib.crc32(b.subarray(4,-4)),b.length-4); return b;
+  };
+  const h=Buffer.alloc(13); h.writeUInt32BE(1); h.writeUInt32BE(1,4); h[8]=8; h[9]=6;
+  const image=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',h),
+    chunk('IDAT',zlib.deflateSync(Buffer.from([0,120,90,60,128]))),chunk('IEND',Buffer.alloc(0))]);
+  return new File([JSON.stringify({asset: {version: '2.0'},
+    images: [{uri:'data:image/png;base64,'+image.toString('base64')}], textures:[{source:0}],
+    materials: [{name: 'Leaf', ...(mode ? {alphaMode: mode} : {}), ...extra,
+      pbrMetallicRoughness:{...extra.pbrMetallicRoughness,baseColorTexture:{index:0}}}]})], 'leaf.gltf');
 }
 await test('gltf_mask_blend_opaque_map_to_modes', async () => {
   const [mask] = await readGltfMaterials([gltf('MASK', {alphaCutoff: .3})]);

@@ -147,9 +147,24 @@ await test('fully_transparent_blend_keeps_opacity_and_explains_how_to_see_it', a
     const model = new File([JSON.stringify({asset: {version: '2.0'}, materials: [{alphaMode: mode,
       pbrMetallicRoughness: {baseColorFactor: [1, 1, 1, alpha]}}]})], 'transparent.gltf');
     const [material] = await readGltfMaterials([model]);
-    if (mode === 'BLEND') assert.equal(material.params.opacity, alpha);
+    if (mode === 'BLEND' && alpha !== 1) assert.equal(material.params.opacity, alpha);
+    if (mode === 'BLEND' && alpha === 1) { assert.equal(material.params.alpha_mode, 'opaque'); assert.equal(material.params.opacity, undefined); }
     assert.deepEqual(material.problems, mode === 'BLEND' && alpha === 0
       ? ['This material is fully transparent in the file; raise Opacity to see it'] : []);
+  }
+});
+
+
+await test('mask_image_alpha_source', async () => {
+  for (const [type, expected] of [[2,'opaque'],[6,'cutout']]) {
+    // CRCs are irrelevant to the header classifier; the import does not decode pixels.
+    const image=Buffer.from(BASE); image[25]=type;
+    const json={asset:{version:'2.0'},images:[{uri:'data:image/png;base64,'+image.toString('base64')}],textures:[{source:0}],
+      materials:[{alphaMode:'MASK',pbrMetallicRoughness:{baseColorTexture:{index:0}}}]};
+    const [material]=await readGltfMaterials([new File([JSON.stringify(json)],'mask.gltf')]);
+    assert.equal(material.params.alpha_mode,expected);
+    assert.equal(material.params.alpha_cutoff,type===2?undefined:.5);
+    assert.equal(material.params.opacity,undefined);
   }
 });
 

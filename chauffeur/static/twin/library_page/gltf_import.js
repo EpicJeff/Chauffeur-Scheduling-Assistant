@@ -1,5 +1,6 @@
 import { Color, LoadingManager, LoaderUtils, Texture } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { imageCanCarryAlpha, opaqueMaterialIndices } from '../alpha_source.js';
 
 // A .glb or .gltf is untrusted: sizes are capped, URIs resolve only to the
 // person's own chosen files or inline data (never the network), nothing is
@@ -128,8 +129,14 @@ export async function readGltfMaterials(files, { maxModelBytes = MAX_MODEL_BYTES
     await Promise.allSettled(images.values());
     owned.forEach((file, url) => URL.revokeObjectURL(url));
   }
+  const opaque = await opaqueMaterialIndices(parser.json, async index => {
+    const blob = await images.get(index);
+    if (!blob) return null;
+    return imageCanCarryAlpha({ ...parser.json.images[index], bytes: await blob.arrayBuffer() });
+  });
   return Promise.all(materials.map(async (material, index) => {
     const def = parser.json.materials[index] || {}, maps = {}, problems = [];
+    const mode = opaque.has(index) ? 'OPAQUE' : def.alphaMode;
     const imageOf = texture => texture?.userData?.gltfImage;
     const take = async (slots, image) => {
       if (image === undefined || !images.has(image)) return;
@@ -171,9 +178,9 @@ export async function readGltfMaterials(files, { maxModelBytes = MAX_MODEL_BYTES
       name: name || `${model.name.replace(MODEL, '')} material ${index + 1}`,
       maps,
       params: {
-        alpha_mode: def.alphaMode === 'MASK' ? 'cutout' : def.alphaMode === 'BLEND' ? 'blend' : 'opaque',
-        ...(def.alphaMode === 'MASK' ? { alpha_cutoff: round(clamp(def.alphaCutoff, .01, 1, .5)) } : {}),
-        ...(def.alphaMode === 'BLEND' ? { opacity: round(clamp(pbr.baseColorFactor?.[3], 0, 1, 1)) } : {}),
+        alpha_mode: mode === 'MASK' ? 'cutout' : mode === 'BLEND' ? 'blend' : 'opaque',
+        ...(mode === 'MASK' ? { alpha_cutoff: round(clamp(def.alphaCutoff, .01, 1, .5)) } : {}),
+        ...(mode === 'BLEND' ? { opacity: round(clamp(pbr.baseColorFactor?.[3], 0, 1, 1)) } : {}),
         tint: '#' + color.getHexString(),
         // An unlit material (three's MeshBasicMaterial) has no factors of its own.
         roughness: factor(material.roughness ?? pbr.roughnessFactor ?? 1),
