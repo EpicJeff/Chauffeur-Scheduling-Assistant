@@ -353,6 +353,52 @@ await test('import_on_models_tab', async () => {
   c.cleanup(page);
 });
 
+await test('online_import_opens_early_keeps_whole_and_records_source_and_fix', async () => {
+  const c = createHarness();
+  const originalFetch = globalThis.fetch;
+  let finishDownload;
+  const source = {site:'sketchfab',author:'Invented artist',licence:{label:'CC BY',url:'https://example.org/licence'},page:'https://example.org/model'};
+  const row = {source:'sketchfab',source_id:'door',name:'Catalogue Door',author:source.author,
+    licence:source.licence,thumbnail:'api/thumb',page:source.page,tags:['door']};
+  globalThis.fetch = async (input,opts={}) => {
+    const url=typeof input==='string'?input:input.url;
+    const json=x=>new Response(JSON.stringify(x));
+    if(url.endsWith('/token'))return json({set:true});
+    if(url.includes('/sources/') && opts.method==='POST') return new Promise(resolve=>{finishDownload=()=>resolve(json({job:'online-job'}));});
+    if(url.endsWith('/online/jobs/online-job'))return json({state:'done',files:[{name:'door.glb'}]});
+    if(url.includes('/files/door.glb'))return new Response(FOUR_PART_BYTES);
+    if(url.includes('/sources/'))return json({results:[row],cursor:null});
+    return originalFetch(input,opts);
+  };
+  const api=async(path,method,body)=>{
+    const result=await c.api(path,method,body);
+    if(path===`editor/imports/${IMPORTED_ID}`&&method==='PATCH'&&body.online_job){
+      c.models.get(IMPORTED_ID).source=source; result.source=source;
+    }
+    return result;
+  };
+  const page=mountLibraryPage(c.host,{api});
+  try {
+    await page.ready; await pause(30);
+    const online=c.host.querySelector('[data-models-online]');online.open=true;await fire(online,'toggle');await pause(10);
+    const adding=click(online.querySelector('[data-action="online-add"]'));
+    const card=c.host.querySelector('[data-online-import]');assert.ok(card,'opens before POST answers');
+    const kind=card.querySelector('select');kind.value='door';await fire(kind,'change');
+    card.querySelector('input').value='My catalogue door';
+    finishDownload();
+    for(let i=0;i<100&&card.querySelector('[type="submit"]').disabled;i++){tick();await pause(10);}
+    assert.equal(c.host.querySelector('[data-piece-grid]'),null,'four pieces stay whole online');
+    assert.ok(card.querySelector('[data-size-fix]'),'door height gets a fix: '+textOf(card)+' alerts='+c.alerts.join(';')+' panel='+textOf(online));
+    await click(card.querySelector('[data-size-fix]')); await fire(card,'submit');await adding;
+    const confirmation=c.calls.find(x=>x.path===`editor/imports/${IMPORTED_ID}`&&x.body?.online_job);
+    assert.equal(confirmation.body.name,'My catalogue door'); assert.equal(confirmation.body.kind,'door');
+    assert.equal(confirmation.body.online_job,'online-job');
+    assert.ok(Math.abs(c.models.get(IMPORTED_ID).fix.height_m-2.032)<1e-8);
+    assert.ok(textOf(c.host.querySelector('.library-properties')).includes('From Sketchfab, by Invented artist'));
+    assert.ok(c.host.querySelector('.library-properties a[href="https://example.org/licence"]'));
+  } finally {c.cleanup(page);}
+});
+
 await test('last_percent_wins', async () => {
   // Schedule two edits 10 ms apart independently of build progress, with a stale 409 from the first build.
   let stale409Count = 0;

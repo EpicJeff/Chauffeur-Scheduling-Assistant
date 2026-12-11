@@ -25,6 +25,43 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_online_model_demo_is_offline_and_has_eight_results(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed
+        from PIL import Image
+        import io
+        self.assertIn('library-models-online', demo.OPT_IN_SHOTS)
+        self.assertNotIn('library-models-online', demo.SHOTS)
+        self.assertEqual(demo.SURFACE_LABELS['library-models-online'], 'online model library')
+        rows = demo_seed.online_model_demo()
+        self.assertEqual(len(rows), 8)
+        self.assertEqual({r['source'] for r in rows}, {'sketchfab', 'polyhaven'})
+        self.assertEqual(sum(r['triangles'] > 300000 for r in rows), 1)
+        for i, row in enumerate(rows):
+            self.assertTrue(row['name'].startswith('Demo '))
+            with Image.open(io.BytesIO(demo_seed.online_model_thumbnail(i))) as picture:
+                self.assertEqual(picture.size, (256, 192))
+
+    def test_online_model_readiness_requires_results_and_saved_token(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        driver = PRELUDE + r'''
+location.pathname='/house/library';
+const tab=document.createElement('button');tab.dataset.libraryTab='models';tab.setAttribute('aria-selected','true');document.body.append(tab);
+const online=document.createElement('details');online.dataset.modelsOnline='';document.body.append(online);
+const panel=document.createElement('section');panel.dataset.onlineModels='';online.append(panel);
+const check=eval('('+input.check+')');const spec={shot:'library-models-online',final:true};
+assert.equal(check({shot:spec.shot}).ready,true,'initial wait permits opening the panel');
+assert.equal(check(spec).ready,false);
+online.open=true;panel.append(document.createTextNode('Heavy Token saved'));
+for(let i=0;i<8;i++){const row=document.createElement('div');row.dataset.onlineResult=String(i);panel.append(row);}
+assert.equal(check(spec).ready,true);
+online.open=false;assert.equal(check(spec).ready,false);
+'''
+        code, output = run_node(driver, {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
+        self.assertEqual(code, 0, output)
+
     def test_editor_light_preview_opt_in_and_eight_stills(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -2316,6 +2353,7 @@ try {
         inventory.extend(['twin-editor-light-preview', *demo.EDITOR_LIGHT_PREVIEW_STILLS])
         inventory.extend(['twin-camera-live', 'twin-security-cameras'])
         inventory.extend(demo.SKY_ORBIT_STILLS)
+        inventory.append('library-models-online')
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')

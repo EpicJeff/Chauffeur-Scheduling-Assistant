@@ -6,6 +6,7 @@ import { idle, frame } from '../model_lods.js';
 import { uploadFiles, thumbnail, generateVersions, pendingLevels } from '../model_levels.js';
 import { findPieces, exportPiece, safePieceFilename } from '../model_pieces.js';
 import { pickPieces } from '../library_page/piece_grid.js';
+import { onlineImportDetails } from '../online_models.js';
 export { uploadFiles, generateVersions } from '../model_levels.js';
 
 // This uses the piece card's native labels and controls. No browser dialogs.
@@ -126,26 +127,38 @@ export function mountImports({ canvas, kit, canEdit, signal, changed }) {
     if (busy) return 'An import is already running.';
     return null;
   }
-  async function add(files) {
-    if (!files.length) return;
+  async function add(files, options = {}) {
+    if (typeof files !== 'function' && !files.length) return;
     const blocked = blockReason();
     if (blocked) {
       if (!signal.aborted && status) status.textContent = blocked;
       picker.value = '';
+      if (options.online || options.onlineJob) throw new Error(blocked);
       return;
     }
     busy = true; let entry = null, accepted = false, model = null, job;
+    const controller = new AbortController(), importSignal = controller.signal;
+    const abortImport = () => controller.abort();
+    signal.addEventListener('abort', abortImport, { once: true });
+    if (signal.aborted) controller.abort();
+    const online = options.online || options.onlineJob;
+    const card = online ? onlineImportDetails(document.getElementById('editor-scene').parentElement, options, controller) : null;
     try {
+      if (typeof files === 'function') {
+        const result = await files({ signal: importSignal, progress: text => { card?.update(text); status.textContent = text; } });
+        files = result.files; options.onlineJob = result.job;
+      }
+      if (importSignal.aborted) throw new DOMException('Import cancelled.', 'AbortError');
       const names = files.map(f => f.name.toLowerCase());
       if (names.some(n => n.endsWith('.skp'))) throw new Error('SketchUp .skp is not supported; export Collada or glTF from SketchUp.');
       const settings = await request('import-settings');
       if (files.reduce((n, file) => n + file.size, 0) > settings.limit_mb * 1024 * 1024) throw new Error(`Models may be at most ${settings.limit_mb} MB.`);
       status.textContent = 'Loading model…';
-      entry = await uploadFiles(files, text => { status.textContent = text; }, signal); rememberImport(entry);
+      entry = await uploadFiles(files, text => { status.textContent = text; card?.update(text); }, importSignal); rememberImport(entry);
       model = await loadModel(entry.id, kit, undefined, { editor: true, source: true });
       if (!model) throw new Error('Could not load this model. Check that its buffers and textures are included.');
       const pieces = findPieces(model);
-      if (pieces.length > 1) {
+      if (!online && pieces.length > 1) {
         const host = document.getElementById('editor-scene')?.parentElement || document.body;
         const picked = await pickPieces(host, pieces, { signal });
         if (picked === null || !canEdit()) {
@@ -228,13 +241,35 @@ export function mountImports({ canvas, kit, canEdit, signal, changed }) {
       const picture = thumbnail(model);
       const updates = { update: () => {} };
       job = enqueue(entry, model, text => updates.update(text), false); model = null; // The queue owns disposal.
-      const answer = await details({ ...entry, triangles: budget.triangles, heavy: budget.heavy, warning: entry.warning || budget.warning }, suggestKind(size.toArray()), picture, signal, job.promise, updates);
-      if (!answer || !canEdit()) return;
-      job.entry = await request('imports/' + entry.id, 'PATCH', { ...answer, size: size.toArray(), triangles: budget.triangles });
+      let answer;
+      if (card) {
+        updates.update = text => card.update(text);
+        card.loaded(size.toArray(), picture, budget.triangles);
+        job.promise.then(rows => card.update(rows.note || (rows.length === 2 ? 'Lighter versions ready.' : 'Model kept. Lighter versions could not be made this time.')));
+        answer = await card.promise;
+      } else answer = await details({ ...entry, triangles: budget.triangles, heavy: budget.heavy, warning: entry.warning || budget.warning }, options.kind || suggestKind(size.toArray()), picture, signal, job.promise, updates);
+      if (!answer || !canEdit()) { if (online) throw new DOMException('Import cancelled.', 'AbortError'); return; }
+      const { fix, ...fields } = answer;
+      job.entry = await request('imports/' + entry.id, 'PATCH', { ...fields, thumbnail: picture, size: size.toArray(), triangles: budget.triangles,
+        ...(options.onlineJob ? { online_job: options.onlineJob } : {}) });
       rememberImport(job.entry); accepted = job.accepted = true;
+      if (fix) {
+        // Optional level uploads may advance the revision while the card is
+        // open. Re-read and retry a revision conflict without replacing them.
+        for (let attempt = 0; ; attempt++) {
+          const latest = await modelRecord(entry.id, { refresh: true });
+          try {
+            job.entry = await request('models/' + entry.id, 'PATCH', { revision: latest.revision || 0, fix }, '');
+            break;
+          } catch (error) { if (error.status !== 409 || attempt >= 2) throw error; }
+        }
+        rememberImport(job.entry);
+      }
       await changed(job.entry, { added: true }); status.textContent = 'Model added. Drag its thumbnail onto a floor, the ground or a wall.';
-    } catch (error) { status.textContent = error.message; report(error); }
+    } catch (error) { status.textContent = error.message; if (online) throw error; report(error); }
     finally {
+      card?.close(); signal.removeEventListener('abort', abortImport);
+      if (online && options.onlineJob && !accepted) await request('models/online/jobs/' + options.onlineJob, 'DELETE', undefined, '').catch(() => {});
       if (model) disposeObject(model);
       if (entry && !accepted) {
         cancel(entry.id);
@@ -265,5 +300,5 @@ export function mountImports({ canvas, kit, canEdit, signal, changed }) {
     try { await request('import-settings', 'PUT', { unpacked_limit_mb: Number(el('library-import-unpacked-limit').value) }); }
     catch (error) { report(error); }
   });
-  return { cancel, status: backgroundStatus };
+  return { add, cancel, status: backgroundStatus };
 }

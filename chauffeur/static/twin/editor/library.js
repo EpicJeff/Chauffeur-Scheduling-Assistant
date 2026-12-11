@@ -19,6 +19,7 @@ import { kitMaterial, loadModel, disposeObject } from '../twin_library.js';
 import { createThumbnailRenderer } from '../model_thumbnails.js';
 import { rememberImport, forgetImport, libUrl, materialUrl, modelRecord } from '../twin_library.js';
 import { mountImports } from './imports.js';
+import { mountOnlineModels, addOnline, onlineImportOptions, sourceLine } from '../online_models.js';
 import { objectShown, objectOperation, siteRecords, siteRecord, sitePoints, siteShapeKinds } from '../objects.js';
 import { pathSurfacePolygons } from '../path_shapes.js';
 import { request, report } from './api.js';
@@ -400,6 +401,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     }
     actionEntry = { ...selection };
     bar.replaceChildren(); bar.append(...assetActions(actionEntry, selection.kind === 'material'));
+    if (selection.source && typeof selection.source === 'object') bar.append(sourceLine(selection.source));
     const clear = document.createElement('button'); clear.type = 'button'; clear.textContent = 'Clear selection';
     clear.addEventListener('click', () => select(null)); bar.append(clear);
   }
@@ -749,6 +751,11 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     return browsing;
   }
   async function renderCatalog() {
+    const onlineHost = el('library-online');
+    if (onlineHost) onlineHost.hidden = tab !== 'online';
+    el('library-entries').hidden = tab === 'online';
+    host.querySelectorAll('[data-library-tab]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.libraryTab === tab)));
+    if (tab === 'online') { await onlinePanel?.show(); return; }
     if (drag) { browsePending = true; return; }
     if (!catalog) {
       loading ||= readLibraryCatalog().catch(error => { loading = null; throw error; });
@@ -786,6 +793,9 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       button.setAttribute('aria-label', entry.name); button.style.touchAction = 'none';
       const image = document.createElement('img'); image.alt = ''; image.draggable = false; image.width = 112; image.height = 96;
       const name = document.createElement('span'); name.textContent = entry.name; button.append(image, name);
+      if (entry.source && typeof entry.source === 'object') {
+        button.title = `From ${entry.source.site === 'sketchfab' ? 'Sketchfab' : 'Poly Haven'}, by ${entry.source.author}, ${entry.source.licence?.label || ''}`;
+      }
       grid.append(button);
       tiles.set(entry.id, { button, entry, material });
       if (entry.thumbnail_url) image.src = entry.thumbnail_url;
@@ -848,9 +858,13 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     } else row?.update(entry);
     syncSelection();
     if (added) { tab = 'items'; host.hidden = false; dock?.show('library'); el('rail-library').setAttribute('aria-pressed', 'true'); }
-    if (added && !row) await browse();
+    if (added) { if (el('library-search')) el('library-search').value = ''; await browse(); }
+    if (added) select(asset(entry, false));
   }
   const importsQueue = mountImports({ canvas, kit, canEdit, signal, changed: changedImport });
+  const onlinePanel = el('library-online') ? mountOnlineModels(el('library-online'), { signal,
+    onAdd: (row, context) => importsQueue.add(download => addOnline(row, { ...context, ...download }), onlineImportOptions(row, context)),
+  }) : null;
   const invalidateCatalog = () => {
     catalogRevision++; catalog = null; loading = null;
     if (selection || (dock ? dock.current() === 'library' : !host.hidden)) browse().catch(report);
@@ -868,6 +882,11 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     tab = 'items'; host.hidden = false; el('rail-library').setAttribute('aria-pressed', 'true');
     dock?.show('library');
     browse().catch(report);
+  }
+  if (location.hash === '#online-model-token') {
+    tab = 'online'; host.hidden = false; dock?.show('library');
+    el('rail-library').setAttribute('aria-pressed', 'true');
+    browse().then(() => el('library-online')?.querySelector('[name="sketchfab_api_token"]')?.focus()).catch(report);
   }
   if (el('library-search')) listen(el('library-search'), 'input', () => browse().catch(report));
   listen(el('rail-library'), 'click', () => {

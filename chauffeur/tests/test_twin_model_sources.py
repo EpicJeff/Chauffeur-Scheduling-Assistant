@@ -160,6 +160,10 @@ def test_token_routes_and_setting_secrecy():
         assert c.client.get(url, headers=c.mum).json() == {'set': True}
         assert TOKEN not in c.client.get('/api/settings', headers=c.mum).text
         assert TOKEN not in c.client.get('/api/settings/index', headers=c.mum).text
+        r = c.client.post('/api/settings', headers=c.mum, json={'sketchfab_api_token': 'replacement'})
+        assert r.status_code == 200, r.text
+        from services import storage
+        assert storage.get_settings()['sketchfab_api_token'] == TOKEN
         assert c.client.put(url, headers=c.mum, json={'token': ''}).json() == {'set': False}
 
 
@@ -251,11 +255,12 @@ def test_provenance_and_refused_rename_does_not_claim():
 
 
 def test_redirects_hosts_and_private_addresses():
-    for url in ('https://media.sketchfab.com/a', 'https://sketchfab.com/a', MEDIA,
-                'https://sketchfab-assets.s3.eu-west-1.amazonaws.com/a'):
+    for url in ('https://media.sketchfab.com/a', 'https://sketchfab.com/a', MEDIA):
         sources._check_url(url, 'sketchfab')
     for url in ('https://evilsketchfab.com/a', 'https://anything.amazonaws.com/a',
-                'http://sketchfab.com/a', 'https://sketchfab.com.evil.example/a'):
+                'http://sketchfab.com/a', 'https://sketchfab.com.evil.example/a',
+                'https://sketchfab-evil.s3.amazonaws.com/a',
+                'https://sketchfab-assets.s3.eu-west-1.amazonaws.com/a'):
         try:
             sources._check_url(url, 'sketchfab')
         except ValueError:
@@ -324,14 +329,28 @@ def test_serial_queue_and_unfinished_claim_and_cancellation():
             r = c.client.post(f'{API}/sources/sketchfab/door1/download', headers=c.mum)
             assert r.status_code == 429, r.text
             c.client.delete(f'{API}/online/jobs/{queued[0]}', headers=c.mum)
+            replacement = start(c)
+            queued.append(replacement)
             c.client.delete(f'{API}/online/jobs/{first}', headers=c.mum)
         finally:
             gate.set()
         sources._QUEUE.join()
         assert sources.job(first)['state'] == sources.job(queued[0])['state'] == 'failed'
         assert not (sources.staging_root() / first).exists()
-        assert len(net.fetched('/download')) == 10, 'cancelled queued job must not fetch'
+        assert len(net.fetched('/download')) == 11, 'cancelled queued job must not fetch'
         assert all(sources.job(j)['state'] == 'done' for j in queued[1:])
+
+
+def test_small_thumbnails_and_missing_polyhaven_thumbnail():
+    reset()
+    asset = sf_asset()
+    asset['thumbnails']['images'] = [im for im in asset['thumbnails']['images'] if im['width'] < 200]
+    asset['thumbnails']['images'].append({'width': 150, 'url': 'https://media.sketchfab.com/150.png'})
+    sources._row('sketchfab', 'small', asset)
+    assert sources._THUMB_URLS[('sketchfab', 'small')] == 'https://media.sketchfab.com/150.png'
+    with Ctx() as c, patch.object(sources, '_urlopen', FakeNet({PH: encoded(ph_assets())})):
+        r = c.client.get(f'{API}/sources/polyhaven/missing/thumb', headers=c.mum)
+        assert r.status_code == 404, r.text
 
 
 def test_deadline_and_zip_expanded_cap():

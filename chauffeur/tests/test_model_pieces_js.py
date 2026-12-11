@@ -462,6 +462,7 @@ await test('editor_imports_multi_piece_keep_cancel_and_whole', async () => {
       return json(rec);
     }
     const modelPatch = url.match(/\/models\/(import-[0-9a-f]+)$/);
+    if (modelPatch && !opts.method) return json(entries.get(modelPatch[1]));
     if (modelPatch && opts.method === 'PATCH') {
       const rec = entries.get(modelPatch[1]);
       Object.assign(rec, JSON.parse(opts.body));
@@ -483,7 +484,7 @@ await test('editor_imports_multi_piece_keep_cancel_and_whole', async () => {
 
   const ac = new AbortController();
   try {
-    mountImports({ canvas, kit: {}, canEdit: () => true, signal: ac.signal, changed: async (e, o) => { if (o?.added) added.push(e); } });
+    const imports = mountImports({ canvas, kit: {}, canEdit: () => true, signal: ac.signal, changed: async (e, o) => { if (o?.added) added.push(e); } });
     // 1) Multi-piece import: keep 2 of 3 pieces
     picker.files = [new File([packBytes], 'pack.glb', { type: 'model/gltf-binary' })];
     const run1 = fire(picker, 'change');
@@ -521,6 +522,28 @@ await test('editor_imports_multi_piece_keep_cancel_and_whole', async () => {
     assert.ok(detailsDialog, 'Keep as one model transitions to single-model details dialog');
     await click(detailsDialog.querySelectorAll('button').find(b => b.textContent === 'Cancel'));
     await run3;
+    // Online uses the same upload/levels path, opens before download, and keeps
+    // this three-piece file whole. The confirming request carries provenance.
+    let deliver;
+    const online = imports.add(async ({ progress }) => {
+      progress('Downloading 12 / 24 bytes');
+      return new Promise(resolve => { deliver = resolve; });
+    }, { online: true, name: 'Catalogue Door', kind: 'door', kindReason: 'tags' });
+    const early = host.querySelector('[data-online-import]');
+    assert.ok(early, 'card opens before the download finishes');
+    assert.equal(early.querySelector('input').value, 'Catalogue Door');
+    assert.equal(early.querySelector('select').value, 'door');
+    assert.ok(textOf(early).includes('Downloading 12 / 24 bytes'));
+    deliver({ files: [new File([packBytes], 'online.glb')], job: 'server-job' });
+    for (let i=0;i<100 && early.querySelector('[type="submit"]').disabled;i++) await new Promise(r=>setTimeout(r,10));
+    assert.equal(host.querySelector('[data-piece-grid]'), null, 'online file is kept whole');
+    assert.equal(early.querySelector('[type="submit"]').disabled, false);
+    await click(early.querySelector('[data-size-fix]'));
+    await fire(early,'submit'); await online;
+    assert.equal(added.at(-1).name,'Catalogue Door');
+    assert.equal(added.at(-1).kind,'door');
+    assert.equal(added.at(-1).online_job,'server-job','confirming PATCH forwards online_job');
+    near(added.at(-1).fix.height_m,2.032,1e-6);
   } finally {
     ac.abort();
     Renderer.prototype.render = origRender;

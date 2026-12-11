@@ -23237,6 +23237,7 @@ def update_settings(settings: Settings, background_tasks: BackgroundTasks):
     # stored values a client never sent — a blind replace here silently wiped
     # intake mailbox credentials on every config-page save.
     incoming = settings.model_dump(exclude_unset=True)
+    incoming.pop('sketchfab_api_token', None)  # The dedicated token route is the only writer.
     current = storage.get_settings() or {}
     if 'school_state' in incoming:
         from services import standards

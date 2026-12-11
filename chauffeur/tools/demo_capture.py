@@ -78,6 +78,7 @@ OPT_IN_SHOTS += ('twin-sky-orbit', 'twin-first-person')
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
+OPT_IN_SHOTS += ('library-models-online',)
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -194,6 +195,7 @@ SURFACE_LABELS.update({name:'Editor fixture light preview' for name in ('twin-ed
 SURFACE_LABELS['twin-camera-live'] = 'Porch camera live ring card'
 SURFACE_LABELS['twin-security-cameras'] = 'Security mode with a pinned live camera'
 SURFACE_LABELS.update(dict(zip(SKY_ORBIT_STILLS, ('house orbit at its default height', 'house orbit at eye height', 'look-up tilt at a high sun'))))
+SURFACE_LABELS['library-models-online'] = 'online model library'
 
 OVERVIEW_CAMERA = dict(position=[-9, 12.5, 20], target=[8.3, 0.2, -2.1])
 ROBOT_MOWER_CAMERA = dict(position=[8.2, 3.2, 10.2], target=[4.7, .1, 5.8])
@@ -672,6 +674,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'library-anchor-rotation') {
     ready = path.endsWith('/house/library') && seen('canvas[aria-label="Orbit model preview with 6 ft scale figure"]');
     if (final) ready = ready && seen('[data-anchor-row="light-1"][aria-selected="true"]') && seen('[data-anchor-rotation="2"]');
+  }
+  if (shot === 'library-models-online') {
+    const online = document.querySelector('[data-models-online]');
+    ready = path.endsWith('/house/library') && seen('[data-library-tab="models"][aria-selected="true"]') && !!online;
+    if (final) ready = ready && !!online.open && seen('[data-online-models]') && online.querySelectorAll('[data-online-result]').length === 8
+      && online.textContent.includes('Heavy') && online.textContent.includes('Token saved');
   }
   if (shot === 'library-models') {
     ready = path.endsWith('/house/library')
@@ -2716,7 +2724,7 @@ def _capture_pages(served, data, token, out, shots):
                               const r = b?.roofs?.find(x => x.id === 'r1');
                               return !r?.edges?.[0]?.downspouts;
                             }""", timeout=READY_TIMEOUT)
-        for library_shot in ('library-models', 'library-anchor-rotation'):
+        for library_shot in ('library-models', 'library-anchor-rotation', 'library-models-online'):
             if library_shot not in shots:
                 continue
             from tools.demo_seed import seed_library_model, seed_library_anchor_rotation
@@ -2727,10 +2735,29 @@ def _capture_pages(served, data, token, out, shots):
                     service_workers='block') as library_context:
                 page = library_context.new_page()
                 setup_page(page)
+                if library_shot == 'library-models-online':
+                    from tools.demo_seed import online_model_demo, online_model_thumbnail
+                    def online_route(route):
+                        from urllib.parse import urlsplit
+                        path = urlsplit(route.request.url).path
+                        if path.endswith('/token'):
+                            route.fulfill(json={'set': True})
+                        elif path.endswith('/thumb'):
+                            index = int(path.split('/')[-2].rsplit('-', 1)[-1])
+                            route.fulfill(content_type='image/png', body=online_model_thumbnail(index))
+                        elif path.endswith(('/sketchfab', '/polyhaven')):
+                            source = path.rsplit('/', 1)[-1]
+                            route.fulfill(json={'results': [r for r in online_model_demo() if r['source'] == source], 'cursor': None})
+                        else:
+                            route.fulfill(status=404, json={'detail': 'Demo catalogue only.'})
+                    page.route('**/api/house/models/sources/**', online_route)
                 goto_surface(page, library_shot, 'house/library?model=' + asset_id)
                 with _shot_stage(library_shot, 'lighter versions', timeout=MODEL_READY_TIMEOUT):
                     page.wait_for_selector('[data-model-part="Glass"]', state='visible', timeout=MODEL_READY_TIMEOUT)
-                    page.evaluate(LIBRARY_PARTS_FRAME)
+                    if library_shot == 'library-models-online':
+                        page.locator('[data-models-online] summary').click()
+                    else:
+                        page.evaluate(LIBRARY_PARTS_FRAME)
                     if library_shot == 'library-anchor-rotation':
                         page.locator('[data-anchor-row="light-1"]').click()
                         page.locator('[data-anchor-rotation="2"]').scroll_into_view_if_needed()

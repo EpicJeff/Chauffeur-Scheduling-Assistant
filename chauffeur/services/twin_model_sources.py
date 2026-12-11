@@ -29,8 +29,7 @@ SOURCES = ('sketchfab', 'polyhaven')
 # Keep the entire host policy here: suffixes are label-boundary matched.
 HOSTS = {'polyhaven': {'suffix': ('polyhaven.com', 'polyhaven.org')},
          'sketchfab': {'suffix': ('sketchfab.com',),
-                       'exact': ('sketchfab-prod-media.s3.amazonaws.com',),
-                       'first_label': (('sketchfab', 'amazonaws.com'),)}}
+                       'exact': ('sketchfab-prod-media.s3.amazonaws.com',)}}
 UNREACHABLE = 'Online model libraries are not reachable.'
 TOKEN_REFUSED = 'Sketchfab refused the token. Check it in the Online tab.'
 USER_AGENT = 'Chauffeur-HomeAssistant-addon/1.0 (household model library)'
@@ -50,7 +49,7 @@ _SEARCH = {}
 _THUMB_URLS = {}
 _JOBS_LOCK = threading.RLock()
 _JOBS = {}
-_QUEUE = queue.Queue(maxsize=MAX_QUEUED)
+_QUEUE = queue.Queue()  # Admission counts live queued jobs, not cancelled queue entries.
 _WORKER = None
 _SWEPT = False
 
@@ -98,9 +97,7 @@ def _check_url(url, source):
     host = (parts.hostname or '').lower()
     policy = HOSTS.get(source, {})
     allowed = (host in policy.get('exact', ())
-               or any(host == h or host.endswith('.' + h) for h in policy.get('suffix', ()))
-               or any(host.endswith('.' + suffix) and host.split('.')[0].startswith(prefix)
-                      for prefix, suffix in policy.get('first_label', ())))
+               or any(host == h or host.endswith('.' + h) for h in policy.get('suffix', ())))
     if (parts.scheme != 'https' or parts.username or parts.password
             or not allowed):
         raise DownloadError("That address is not one of the library's own.")
@@ -216,7 +213,9 @@ def _row(source, sid, asset):
     if source == 'sketchfab':
         images = (asset.get('thumbnails') or {}).get('images') or []
         big = [im for im in images if (im.get('width') or 0) >= 200 and im.get('url')]
-        thumb = min(big, key=lambda im: im['width'])['url'] if big else None
+        usable = [im for im in images if im.get('url')]
+        thumb = (min(big, key=lambda im: im['width']) if big else
+                 max(usable, key=lambda im: im.get('width') or 0) if usable else {}).get('url')
         archive = (asset.get('archives') or {}).get('glb') or (asset.get('archives') or {}).get('gltf') or {}
         licence = asset.get('license') or {}
         author = (asset.get('user') or {}).get('displayName') or ''
@@ -278,7 +277,9 @@ def thumbnail(source, source_id):
             url = _THUMB_URLS.get((source, source_id))
         if not url:
             asset = (_json(f'{SKETCHFAB}/models/{source_id}', source) if source == 'sketchfab'
-                     else _polyhaven_assets()[source_id])
+                     else _polyhaven_assets().get(source_id))
+            if asset is None:
+                raise UnknownSource('No such model in that library.')
             _row(source, source_id, asset)
             with _CACHE_LOCK:
                 url = _THUMB_URLS[(source, source_id)]
@@ -293,6 +294,8 @@ def thumbnail(source, source_id):
         encoded = out.getvalue()
         twin_materials._atomic(path, encoded)
         return encoded
+    except UnknownSource:
+        raise
     except Exception as exc:
         raise Unreachable(UNREACHABLE) from exc
 
@@ -330,7 +333,7 @@ def start_download(source, source_id, actor):
     _ensure_worker()
     jid = uuid.uuid4().hex
     with _JOBS_LOCK:
-        if _QUEUE.full() or sum(j['state'] == 'queued' for j in _JOBS.values()) >= MAX_QUEUED:
+        if sum(j['state'] == 'queued' and not j['cancelled'] for j in _JOBS.values()) >= MAX_QUEUED:
             raise Busy(f'{MAX_QUEUED} downloads are already waiting. Try again when some finish.')
         for old in [k for k, j in _JOBS.items() if j['state'] in ('done', 'failed')]:
             if len(_JOBS) < MAX_JOBS_KEPT:
