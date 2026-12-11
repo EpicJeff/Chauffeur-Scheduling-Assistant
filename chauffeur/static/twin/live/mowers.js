@@ -30,6 +30,18 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
   let labels = null, sheet = null, panel = null, selected = null, fixing = null, nodesDirty = true, statesDirty = true;
   let objects = new Map(), lastStale = false;
   let stopped = false, current = null, layout = null, lastPlan = null, unsubscribe = null, down = null, cardKey = '', busy = false;
+  const jobProgress = new Map();
+  view.mowerPlanPoint = (id, gps) => {
+    if(!stopped && (nodesDirty || lastPlan!==view.plan))draw();
+    const row=rows.get(id);
+    if(!row?.object.gps_anchor || !gps || !numeric(gps.lat) || !numeric(gps.lon))return null;
+    return gpsToPlan(gps,row.object.gps_anchor,row.park?.at || row.at,view.site?.front_bearing_deg ?? 180,row.object.bearing_fix_deg || 0);
+  };
+  view.setMowerJobProgress = (id, percent) => {
+    if(percent == null)jobProgress.delete(id);else jobProgress.set(id,percent);
+    const row=rows.get(id);if(row)label(row);
+    if(selected===id)card();
+  };
   function surfaces() {
     if (labels) return;
     labels = document.createElement('div'); labels.className = 'twin-car-labels twin-mower-labels'; document.body.append(labels);
@@ -88,6 +100,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
   }
   function label(row) {
     row.label.textContent = `${row.object.name || 'Robot mower'} · ${row.state?.state || 'unavailable'}${row.stale ? ' · Position stale' : ''}`;
+    if(jobProgress.has(row.object.id))row.label.textContent += ` · ${jobProgress.get(row.object.id)}%`;
     row.label.style.opacity = row.stale ? '.55' : '1';
   }
   async function save(operation) {
@@ -104,7 +117,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
   function card() {
     const row = rows.get(selected);
     if (!row) {if (selected) close(); return;}
-    const next = JSON.stringify([selected, row.object.name, row.state, row.battery, row.progress, row.stale,
+    const next = JSON.stringify([selected, jobProgress.get(selected), row.object.name, row.state, row.battery, row.progress, row.stale,
       row.parent, row.connected, row.offered, row.object.gps_anchor, row.object.bearing_fix_deg, row.gps, fixing, busy]);
     if (next === cardKey) return;
     cardKey = next; panel?.stop(); sheet.replaceChildren(); sheet.hidden = false;
@@ -112,7 +125,8 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     const text = (tag, value) => {const n = document.createElement(tag); n.textContent = value; sheet.append(n); return n;};
     text('h2', row.object.name || 'Robot mower');
     text('p', `Battery: ${level(row.battery)}`);
-    if (row.source.progress) text('p', `Progress: ${level(row.progress)}`);
+    if (row.source.progress && !jobProgress.has(selected)) text('p', `Progress: ${level(row.progress)}`);
+    if (jobProgress.has(selected)) text('p', `This job: ${jobProgress.get(selected)}% cut`);
     if (!row.connected) text('p', 'Home Assistant is not connected');
     if (row.stale) text('p', 'Position stale');
     if (row.object.mower_entity && !row.object.gps_anchor) text('p', 'Pin to dock while it is docked to show it moving.');
@@ -178,7 +192,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
       const key = JSON.stringify([entry.object.gps_anchor, entry.object.bearing_fix_deg, row.park, view.site?.front_bearing_deg]);
       const wasTracking = row.tracking;
       row.tracking = row.connected && !!row.source.position && !!row.gps && !!entry.object.gps_anchor && row.state?.state !== 'docked';
-      if (row.tracking && (!wasTracking || key !== row.key)) {row.track = createTrack({ageInitialFix: !row.hasFix}); row.fixKey = null;}
+      if (row.tracking && (!wasTracking || key !== row.key)) {row.track = createTrack({ageInitialFix: !row.hasFix}); row.fixKey = null; row.acceptedTime = -Infinity;}
       row.key = key;
       row.stale = false; row.staleAt = Infinity;
       if (row.tracking) {
@@ -187,8 +201,12 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
         const fixKey = JSON.stringify([position, state?.last_updated, state?.last_changed]);
         if (fixKey !== row.fixKey) {
           const received = now(), t = Number.isFinite(stamp) ? stamp : received;
-          row.fixTime = !row.hasFix ? received - Math.max(0, received - t) : received;
-          row.fixKey = fixKey; row.track.push({...position, t}, received);
+          row.fixKey = fixKey;
+          if(t>=row.acceptedTime){
+            row.acceptedTime=t;row.fixTime = !row.hasFix ? received - Math.max(0, received - t) : received;
+            row.track.push({...position, t}, received);
+            host?.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id,...position,t,state:row.state?.state}}));
+          }
         }
         row.observed = position; row.staleAt = row.fixTime + 120000;
         const pose = row.track.pose(now()); row.stale = pose.stale && row.state?.state === 'mowing'; place(row, pose.x, pose.y, pose.heading);
@@ -306,6 +324,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
   }, {signal: events.signal, capture: true});
   return {draw, update() {nodesDirty = statesDirty = true; draw();}, stop() {
     if (stopped) return; stopped = true; unsubscribe?.(); events.abort(); close();
+    delete view.mowerPlanPoint; delete view.setMowerJobProgress; jobProgress.clear();
     for (const row of rows.values()) restore(row); rows.clear(); moving.clear(); labels?.remove(); sheet?.remove();
   }};
 }

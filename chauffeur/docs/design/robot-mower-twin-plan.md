@@ -101,6 +101,61 @@ zones, only while the mode is on; centroid labels; tap selects, shift/long-press
 a bar with **Mow** (calls the endpoint; disabled with the `reason` when unsupported or
 a selected zone has no area), **Stop**, **Dock**. Mower marker and card stay in every mode.
 
+## Contract (piece 3)
+
+**Job.** A job starts when the mower entity enters `mowing` from `docked` (any other
+state in between counts as part of the same job: `paused`, `returning`, `error`). It
+ends at the next `docked` after it. The last finished job stays until the next starts.
+Known limit: a Luba that docks mid-job to recharge and resumes starts a new job here.
+
+**HA history** (`services/ha_api.py`):
+`get_position_history(entity_id, start_iso, end_iso=None) -> [(iso, lat, lon)]`, full
+attributes (position needs `latitude`/`longitude`), rows without numeric lat/lon dropped;
+cached 15 s per `(entity_id, start_iso, end_iso)`; a failed read caches nothing and
+returns the last good rows for that key or `None`. Mower state history uses the existing
+`get_history(mower_eid, hours=24)`.
+
+**Adapters** (`services/mower_adapters.py`): `Adapter.active_areas(mower_eid, states,
+registry) -> [key] | None`. Generic: `None`. Mammotion: keys of its area switches whose
+state is `on` (same identification as `areas()`).
+
+**Endpoint** `GET /api/house/twin/mowers/{object_id}/job` (wall role, like `/areas`):
+- no HA -> `{"ha": false, "job": null}` with 200; mower not linked -> `{"ha": true, "job": null}`.
+- otherwise `{"ha": true, "job": null | {"start": iso, "end": iso|null, "runs": [[[t_ms, lat, lon], ...], ...], "areas": [key]|null}}`
+  from the latest job in the last 24 h. `runs` are the stretches while the mower state
+  was `mowing`, each thinned server-side to points at least 0.1 m apart (equirectangular
+  distance); no count cap. `areas` = `active_areas()` now.
+- The position entity is `mower_sources` `position` for that object (same resolution as the live layer).
+
+**Client pure module** `static/twin/live/mow_coverage.js` (no THREE, node-testable):
+- `coverageBounds(polygons, marginFt) -> {minX, minY, maxX, maxY}` (plan feet).
+- `createCoverage(bounds, size = 1024) -> {size, mask: Uint8Array(size*size), paint(a:{x,y}, b:{x,y}, widthFt) -> {x0,y0,x1,y1}|null, clear(), fraction(zoneMask) -> 0..1}`:
+  `paint` stamps a capsule of `widthFt` between two plan points (255 = cut), returns the
+  dirty texel rect or null when outside the bounds. Texel (0,0) = (minX, minY); row = Y.
+- `zoneMask(polygons, bounds, size) -> Uint8Array` (1 inside any polygon, else 0), for the
+  cut fraction and for limiting the look to the chosen zones.
+
+**Client layer** in `static/twin/live/mow_zones.js` (the Mowing mode owns coverage):
+- Per mower with zones: fetch `/job` on mount, on rebuild, on a `docked -> mowing`
+  transition and every 60 s while mowing; convert `runs` with `view.mowerPlanPoint(id, {lat, lon})`
+  and paint segments with the mower's `deck_width_m`.
+- Live: `mowers.js` dispatches `twinmowerfix` (`detail {id, x, y, t, state}`) on the
+  canvas host for every accepted fix, and sets `view.mowerPlanPoint(id, gps) -> {x, y}|null`
+  (same anchor, park origin, bearing as the live pose). Fixes while `state === 'mowing'`
+  append a segment to the current job.
+- Chosen zones: zones linked to the mower whose `area` is in `job.areas`; when `areas`
+  is null or matches none, the linked zones that any painted point falls inside.
+- Progress: the integration's progress sensor when the mower has one, else
+  `round(100 * fraction(chosen zone mask))`. Shown as `· 63%` on the mower label while a job
+  exists and in the mower card as "This job: 63% cut".
+- Look: one mesh per mower over the chosen zones' triangles, its own `ShaderMaterial`
+  sampling the mask (RG8 `DataTexture`: R = cut, G = travel heading; linear filter), uploaded at most twice a second.
+  Cut = fresh lawn green with a stripe sheen from the heading each pass bent the grass, relative to the view; uncut = a
+  slightly warmer, taller-looking tint. Draws only while the Mowing mode is on and a job
+  exists. Added to `warmObjects`.
+- Cost: 1 draw per mower with a job, 1 program, 1 sampler, 2 MB mask per mower (task 7; task 6 shipped R8, 1 MB); no lawn,
+  ground or bake program changes.
+
 ## Tasks
 
 | # | Task | Maker |
@@ -111,7 +166,7 @@ a selected zone has no area), **Stop**, **Dock**. Mower marker and card stay in 
 | 4 | Mowing zone shape, editor drawing, area link, Mammotion adapter, Mow | codex |
 | 5 | Mowing mode zone outlines and tint | gemini |
 | 6 | Job path from HA history, coverage mask, progress | codex |
-| 7 | Coverage look on the lawn | gemini |
+| 7 | Coverage look on the lawn (codex + manager browser look check; Gemini out) | codex |
 
 Pieces: 1 = tasks 1-3, 2 = tasks 4-5, 3 = tasks 6-7. Each piece gets one independent
 review (Claude or the other maker) before it lands.

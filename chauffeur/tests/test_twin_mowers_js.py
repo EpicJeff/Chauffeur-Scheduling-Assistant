@@ -31,6 +31,28 @@ async function fixture(parent=true,initialStale=false){
  t.button=name=>document.querySelector('[data-mower-card="m"]').querySelectorAll('button').find(b=>b.textContent===name);
  t.dispose=()=>{t.layer.stop();assert.deepEqual(targets.map(o=>(o.__listeners||[]).length),counts,'all mower listeners removed');t.cleanup();};return t;
 }
+check('accepted fixes, shared plan projection and progress hooks',async()=>{
+ const t=await fixture(),fixes=[],accept=e=>fixes.push(e.detail);t.host.addEventListener('twinmowerfix',accept);
+ try{
+ assert.equal(t.view.mowerPlanPoint('missing',{lat:40,lon:-75}),null);
+ t.states['lawn_mower.yard'].state='mowing';t.update();assert.equal(fixes.length,1);
+ const p=t.view.mowerPlanPoint('m',t.states['device_tracker.yard'].attributes.latitude===40?{lat:40,lon:-75}:null);
+ assert.deepEqual({x:fixes[0].x,y:fixes[0].y},p);assert.equal(fixes[0].state,'mowing');assert.equal(fixes[0].id,'m');
+ t.update();assert.equal(fixes.length,1,'same position snapshot is not accepted twice');
+ const source=t.states['device_tracker.yard'];source.last_updated=new Date(1).toISOString();source.attributes.latitude+=.00001;
+ t.update();assert.equal(fixes.length,1,'out-of-order fixes rejected by the track do not paint coverage');
+ t.view.setMowerJobProgress('m',63);assert.match(document.querySelector('[data-mower-label="m"]').textContent,/· 63%/);
+ await t.open();assert.match(document.querySelector('[data-mower-card="m"]').textContent,/This job: 63% cut/);
+ assert.doesNotMatch(document.querySelector('[data-mower-card="m"]').textContent,/Progress:/);
+ t.view.setMowerJobProgress('m',null);assert.doesNotMatch(document.querySelector('[data-mower-label="m"]').textContent,/63%/);
+ assert.match(document.querySelector('[data-mower-card="m"]').textContent,/Progress: 31%/);
+ const before=t.view.mowerPlanPoint('m',{lat:40,lon:-75});
+ t.view.plan=structuredClone(t.view.plan);t.view.plan.site.furniture[0].gps_anchor.lat+=.0001;
+ const after=t.view.mowerPlanPoint('m',{lat:40,lon:-75});
+ assert.ok(Math.hypot(after.x-before.x,after.y-before.y)>30,'history projection uses the rebuilt plan before the next frame');
+ }finally{t.host.removeEventListener('twinmowerfix',accept);t.dispose();}
+ assert.equal(t.view.mowerPlanPoint,undefined);assert.equal(t.view.setMowerJobProgress,undefined);
+});
 check('dock fallbacks, tracking, stale, rebuild and authored plan preserved',async()=>{
  const t=await fixture();try{
  const docked=()=>{assert.ok(Math.abs(t.node.position.x-2*.3048)<1e-6);assert.ok(Math.abs(t.node.position.z+3*.3048)<1e-6);assert.ok(Math.abs(t.node.rotation.y-65*Math.PI/180)<1e-6);};docked();

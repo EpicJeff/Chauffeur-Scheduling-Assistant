@@ -6,6 +6,9 @@ twin HA links. Device labels and entity-id prefixes never identify an area.
 
 
 class Generic:
+    def active_areas(self, mower_eid, states, registry):
+        return None
+
     def areas(self, mower_eid, states, registry, services):
         return {'supported': False, 'reason': "This mower's integration can't start by area.", 'areas': []}
 
@@ -17,6 +20,11 @@ class Generic:
 
 
 class Mammotion(Generic):
+    def active_areas(self, mower_eid, states, registry):
+        by_id = states if isinstance(states, dict) else {r['entity_id']: r for r in states}
+        return [a['key'] for a in self.areas(mower_eid, states, registry, [])['areas']
+                if by_id.get(a['key'], {}).get('state') == 'on']
+
     def areas(self, mower_eid, states, registry, services):
         mower = next((r for r in registry if r.get('entity_id') == mower_eid), {})
         device = mower.get('device_id')

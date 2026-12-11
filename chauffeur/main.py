@@ -8010,6 +8010,30 @@ def twin_mower_areas(object_id: str):
     return {'ha': True, **mower_adapters.adapter_for(eid, registry).areas(eid, ha_api.get_states(), registry, ha_api.get_services())}
 
 
+@app.get('/api/house/twin/mowers/{object_id}/job')
+def twin_mower_job(object_id: str):
+    from services import ha_api, mower_adapters, mower_jobs, twin_ha
+    model, eid = _twin_mower(object_id)
+    if not ha_api.is_available():
+        return {'ha': False, 'job': None}
+    if not eid:
+        return {'ha': True, 'job': None}
+    history = ha_api.get_history(eid, 24, ttl=15)
+    job = mower_jobs.latest_job(history)
+    if job:
+        catalogue = twin_ha.safe_catalogue()
+        if not catalogue.get('available'):
+            job['runs'] = []
+            return {'ha': True, 'job': job, 'partial': True}
+        states, registry = ha_api.get_states(), ha_api.get_entity_registry()
+        sources = twin_ha.mower_sources(model, catalogue, states={s['entity_id']: s for s in states})
+        position = sources.get(object_id, {}).get('position')
+        rows = ha_api.get_position_history(position, job['start'], job['end']) if position else None
+        job['runs'] = mower_jobs.job_runs(history, rows, job)
+        job['areas'] = mower_adapters.adapter_for(eid, registry).active_areas(eid, states, registry)
+    return {'ha': True, 'job': job}
+
+
 @app.post('/api/house/twin/mowers/{object_id}/mow')
 def twin_mower_mow(object_id: str, request: Request, body: dict = Body(...)):
     from services import ha_api, mower_adapters, control_rules

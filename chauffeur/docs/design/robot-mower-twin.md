@@ -68,9 +68,10 @@ robot vacuum or mop can reuse them later; vacuums are out of scope for this buil
 - **Path.** The current job's path comes from HA's history of the position entity since
   the job started, so opening the twin mid-job still shows everything cut so far; live
   fixes append to it.
-- **Coverage.** A per-mower coverage mask (1024x1024 single-channel, in the zones'
+- **Coverage.** A per-mower coverage mask (1024x1024 RG8: cut + travel heading, in the zones'
   bounding box) painted along the path with the deck width (Luba: about 0.40 m; a mower
-  setting). Inside the chosen zones: cut shows as fresh lawn with a faint stripe sheen,
+  setting). Inside the chosen zones: cut shows as fresh lawn with moderate view-dependent
+  stripe sheen (strength 0.34 scaled by the view ray's horizontal fraction, tuned on the look check),
   uncut as a slightly taller, warmer tint. The integration's progress figure shows when present;
   otherwise the cut fraction of the chosen zones' area.
 - **Lifetime.** The mask clears when a new job starts; the last finished job stays until then.
@@ -87,7 +88,7 @@ robot vacuum or mop can reuse them later; vacuums are out of scope for this buil
 - Zones: outlines and tints merged into 2 draws total for all zones; only while the
   Mowing mode is on.
 - Coverage: 1 draw per mower over the zone bounds, its own small program with 1 sampler
-  (the mask); existing lawn and ground programs untouched, so the 16-unit budget is unaffected.
+  (the RG8 mask, 2 MB per mower); existing lawn and ground programs untouched, so the 16-unit budget is unaffected.
 - Updates: mask painted incrementally on the CPU per fix (a few short segments), uploaded
   at most twice a second.
 - Every program added is counted and warmed with the existing warm-up list.

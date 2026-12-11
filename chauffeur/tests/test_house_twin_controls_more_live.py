@@ -512,6 +512,7 @@ def scenario_security_card_never_sends_a_token():
     L.reset()
     L.facts()
     with s.browser(launch_args=L.GPU_ARGS) as page:
+        # The v1 seed deliberately covers the legacy mode-storage fallback.
         page.add_init_script("localStorage.setItem('chauffeur.twin.modes.v1', JSON.stringify(['security']))")
         seen = L.record(page)
         _open(page, s)
