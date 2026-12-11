@@ -188,7 +188,8 @@ check('media_labels_show_the_item_and_pause', () => {
  assert.equal(label('playing',{media_title:'Song'}),'Song');
  assert.equal(label('playing',{media_artist:'Artist'}),'Artist');
  assert.equal(label('playing'),'playing');
- assert.equal(label('paused',{media_title:'Song'}),'Paused');
+ assert.equal(label('paused',{media_title:'Song'}),'paused');
+ assert.equal(label('paused'),'paused');
  assert.equal(label('idle'),'idle');
 });
 

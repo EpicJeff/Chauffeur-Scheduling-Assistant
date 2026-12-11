@@ -75,18 +75,20 @@ def _players():
     stamp, rows = _player_cache
     if _monotonic() >= stamp:
         try:
-            rows = ma_api.command('players/all') or []
+            answer = ma_api.command('players/all') or []
         except Exception:
-            rows = []
-        if isinstance(rows, dict):
-            rows = rows.get('players') or rows.get('items') or []
-        rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
-        _player_cache = (_monotonic() + 60, rows)
+            # A brief outage must not discard the last known identities.
+            _player_cache = (_monotonic() + 10, rows)
+            return rows
+        if isinstance(answer, dict):
+            answer = answer.get('players') or answer.get('items') or []
+        rows = [row for row in answer if isinstance(row, dict)] if isinstance(answer, list) else []
+        _player_cache = (_monotonic() + (60 if rows else 10), rows)
     return rows
 
 
 def _player_name(name):
-    return re.sub(r'(?: 2|_2)$', '', ' '.join(str(name or '').casefold().split()))
+    return ' '.join(str(name or '').casefold().split())
 
 
 def _room_player_id(entity_id):
@@ -96,24 +98,45 @@ def _room_player_id(entity_id):
         return pid
     state = ha_api.get_state(entity_id) or {}
     name = _player_name((state.get('attributes') or {}).get('friendly_name'))
-    candidates = set()
     try:
-        states = (ha_api.get_states() or []) if name else []
+        registry = ha_api.get_entity_registry() or []
+    except Exception:
+        registry = []
+    entity = next((row for row in registry if row.get('entity_id') == entity_id), {})
+    device_id = entity.get('device_id')
+    siblings = {row.get('entity_id') for row in registry
+                if device_id and row.get('device_id') == device_id}
+    try:
+        states = (ha_api.get_states() or []) if siblings or name else []
     except Exception:
         states = []
-    for row in states:
-        eid = row.get('entity_id') or ''
+    real_states = [row for row in states if (row.get('entity_id') or '').startswith('media_player.')
+                   and not is_twin_player(row) and isinstance((row.get('attributes') or {}).get('mass_player_id'), str)
+                   and (row.get('attributes') or {}).get('mass_player_id')]
+    # Identity tiers stop even when ambiguous: a weaker name cannot settle it.
+    candidates = {(row.get('attributes') or {})['mass_player_id'] for row in real_states
+                  if row['entity_id'] in siblings}
+    if candidates:
+        return next(iter(candidates)) if len(candidates) == 1 else None
+    players = [row for row in _players() if isinstance(row.get('player_id'), str)
+               and row['player_id'] and not is_twin_player(row)]
+    candidates = {row['player_id'] for row in players
+                  if row['player_id'] in (entity_id, entity.get('unique_id'))}
+    if candidates:
+        return next(iter(candidates)) if len(candidates) == 1 else None
+    candidates = set()
+    for row in real_states:
+        eid = row['entity_id']
         attrs = row.get('attributes') or {}
-        pid = attrs.get('mass_player_id')
-        if (eid.startswith('media_player.') and eid != entity_id and not is_twin_player(row)
-                and isinstance(pid, str) and pid and _player_name(attrs.get('friendly_name')) == name):
-            candidates.add(pid)
-    for row in _players():
-        pid = row.get('player_id')
-        if (isinstance(pid, str) and pid and not is_twin_player(row)
-                and (pid == entity_id or name and any(
-                    _player_name(row.get(key)) == name for key in ('display_name', 'name')))):
-            candidates.add(pid)
+        other_name = _player_name(attrs.get('friendly_name'))
+        numbered_sibling = eid == entity_id + '_2' or entity_id == eid + '_2'
+        same_name = other_name == name or numbered_sibling and (
+            re.sub(r'(?: 2|_2)$', '', other_name) == re.sub(r'(?: 2|_2)$', '', name))
+        if eid != entity_id and name and other_name and same_name:
+            candidates.add(attrs['mass_player_id'])
+    for row in players:
+        if name and any(_player_name(row.get(key)) == name for key in ('display_name', 'name')):
+            candidates.add(row['player_id'])
     return next(iter(candidates)) if len(candidates) == 1 else None
 
 
@@ -161,8 +184,13 @@ def listen(room, entity_id, twin_player_id):
     twin = twin_player_id
     if not re.fullmatch(TWIN_ID, twin):
         raise ValueError('Invalid twin player id')
+    # Check before HA lookup and every MA operation, without holding the lease
+    # lock across discovery's registry/state/player-list reads.
+    if not ma_api.token():
+        return {'state': 'unavailable', 'reason': 'no_token'}
+    pid = _room_player_id(entity_id)
     with _lock:
-        # Deliberately check before HA lookup and before EVERY MA operation.
+        # Discovery may take time; recheck before touching any leased queue.
         if not ma_api.token():
             return {'state': 'unavailable', 'reason': 'no_token'}
 
@@ -174,7 +202,6 @@ def listen(room, entity_id, twin_player_id):
                     _leases[twin]['until'] = 0
             return {'state': 'unavailable', 'reason': reason}
 
-        pid = _room_player_id(entity_id)
         if not pid or pid.startswith('chauffeur-twin-'):
             return unavailable('not_ma')
         try:

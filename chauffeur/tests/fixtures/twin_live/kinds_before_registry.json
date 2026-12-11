@@ -235,7 +235,7 @@
   "media|heat|{}|": "on|heat",
   "media|idle|{}|": "off|idle",
   "media|playing|{}|": "on|playing",
-  "media|paused|{}|": "off|Paused",
+  "media|paused|{}|": "off|paused",
   "media|playing|{\"media_title\":\"Song\",\"media_artist\":\"Artist\"}|": "on|Song · Artist",
   "media|standby|{}|": "off|standby",
   "media|triggered|{}|": "on|triggered",

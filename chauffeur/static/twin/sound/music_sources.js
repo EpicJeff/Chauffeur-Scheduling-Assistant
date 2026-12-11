@@ -15,7 +15,7 @@ export function musicSources(plan, layout, states, stale, out, musicId = null) {
     for (const marker of [...(layout.markers || []), ...(layout.devices || []), ...fixtures.values()]) {
       const entities = [...new Set([marker.entity_id, ...(marker.entities || [])]
         .filter(id => id?.startsWith('media_player.')))];
-      const fixture = fixtures.get(entities[0]);
+      const fixture = entities.map(id => fixtures.get(id)).find(Boolean);
       if (!entities.length || (!fixture && !marker.at) || entities.some(id => seen.has(id)) ||
           ['ghost', 'proposal'].includes(marker.state)) continue;
       for (const id of entities) seen.add(id);
@@ -27,18 +27,22 @@ export function musicSources(plan, layout, states, stale, out, musicId = null) {
     cache = {layout, revision, rows}; caches.set(plan, cache);
   }
   for (const row of cache.rows) {
-    let entity = row.entities[0], active;
+    let active, ma, activeMa;
     for (const id of row.entities) {
       const state = states[id], pid = state?.attributes?.mass_player_id;
-      if (pid && !String(pid).startsWith('chauffeur-twin-')) { entity = id; active = null; break; }
-      if (!active && (state?.state === 'playing' || state?.state === 'paused')) active = id;
+      const on = state?.state === 'playing' || state?.state === 'paused';
+      if (pid && !String(pid).startsWith('chauffeur-twin-')) {
+        ma ||= id;
+        if (on) { activeMa = id; break; }
+      }
+      if (!active && on) active = id;
     }
-    entity = active || entity;
+    const entity = activeMa || active || ma || row.entities[0];
     const state = states[entity];
     if ((state?.state !== 'playing' && state?.state !== 'paused') || state.stale || state.reachable === false) continue;
     const a = state.attributes || {};
     if (row.source.entity_id !== entity) {
-      row.source.entity_id = entity; row.source.id = `music:${entity}`; row.signature = null;
+      row.source.entity_id = entity; row.signature = null;
     }
     if (state.state === 'paused' && row.source.id !== musicId ||
         String(a.mass_player_id || '').startsWith('chauffeur-twin-') ||

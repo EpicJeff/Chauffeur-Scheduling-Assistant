@@ -53,7 +53,7 @@ export function stateLabel(kind, state, attributes) {
   let value = String(state ?? 'unknown');
   if (kind === 'media') {
     if (value === 'playing') return [attrs.media_title, attrs.media_artist].filter(Boolean).join(' \u00b7 ') || 'playing';
-    if (value === 'paused') return 'Paused';
+    if (value === 'paused') return 'paused';
   }
   if (kind === 'sensor' && value.trim() && Number.isFinite(Number(value))) {
     const explicit = attrs.display_precision ?? attrs.suggested_display_precision;

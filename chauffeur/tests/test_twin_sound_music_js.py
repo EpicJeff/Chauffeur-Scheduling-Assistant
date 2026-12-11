@@ -39,17 +39,45 @@ await test('reason text is fixed and title/artist displayed',()=>{
   assert.equal(M.musicStatus({state:'unavailable',reason}),text);
  assert.equal(M.musicStatus({state:'playing',title:'Song',artist:'Artist'}),'Song · Artist');
 });
-await test('not_ma holds for the selected room through renew and item/entity updates, and clears on handover',async()=>{
+await test('not_ma retains status on empty/idle renewals while every renewal and version change posts',async()=>{
  const ctx=new AudioContext(),statuses=[],calls=[];let result={state:'unavailable',reason:'not_ma'};
  const m=M.createMusicMirror({context:()=>ctx,logic:async()=>MusicLogic,onStatus:(text)=>statuses.push(text),
   send:async(url,options)=>{calls.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>result};}});
  try{m.setEnabled(true);await m.select(a);const message="This speaker isn't in Music Assistant";
   assert.equal(statuses.at(-1),message);result={state:'idle'};
-  await m.renew();await m.select({...a,version:2});await m.select({...a,id:'music:a-ma',entity_id:'media_player.a_ma',version:3});
-  assert.equal(statuses.at(-1),message);assert.equal(calls.length,1,'not_ma does not re-post for the same room');
-  await m.select(b);assert.equal(statuses.at(-1),'');assert.equal(calls.length,2);
+  await m.renew();assert.equal(statuses.at(-1),message);assert.equal(calls.length,2);
+  result={};await m.select({...a,version:2});
+  assert.equal(statuses.at(-1),message);assert.equal(calls.length,3);
+  result={state:'idle',title:'Stale metadata'};await m.renew();
+  assert.equal(statuses.at(-1),message);assert.equal(calls.length,4);
+  result={};await m.select(b);assert.equal(statuses.at(-1),'');assert.equal(calls.length,5);
   await m.select(null);result={state:'playing',title:'Recovered'};await m.select(a);
-  assert.equal(statuses.at(-1),'Recovered','deselection resets the room error');
+  assert.equal(statuses.at(-1),'Recovered','deselection resets the entity error');
+ }finally{await m.dispose();}
+});
+await test('not_ma retries and recovers on same-entity renewal for playing, paused and other reasons',async()=>{
+ for(const result of [{state:'playing',title:'Recovered'},{state:'paused',title:'Paused song'},
+                      {state:'unavailable',reason:'no_match'}]){
+  const ctx=new AudioContext(),statuses=[];let response={state:'unavailable',reason:'not_ma'},calls=0;
+  const m=M.createMusicMirror({context:()=>ctx,logic:async()=>MusicLogic,onStatus:text=>statuses.push(text),
+   send:async()=>{calls++;return {ok:true,json:async()=>response};}});
+  try{m.setEnabled(true);await m.select(a);response=result;await m.renew();
+   assert.equal(calls,2);assert.equal(statuses.at(-1),M.musicStatus(result));
+   response={state:'idle'};await m.renew();assert.equal(statuses.at(-1),'','recovery clears the latch');
+  }finally{await m.dispose();}
+ }
+});
+await test('not_ma follows posted entity: a mutable stable source retries the resolvable sibling',async()=>{
+ const ctx=new AudioContext(),statuses=[],calls=[];let result={state:'unavailable',reason:'not_ma'};
+ const m=M.createMusicMirror({context:()=>ctx,logic:async()=>MusicLogic,onStatus:text=>statuses.push(text),
+  send:async(url,options)=>{calls.push(JSON.parse(options.body));return {ok:true,json:async()=>result};}});
+ const source={...a};
+ try{m.setEnabled(true);await m.select(source);source.entity_id='media_player.a_ma';
+  result={state:'playing',title:'Sibling song'};await m.select(source);
+  assert.equal(calls.length,2);assert.equal(calls.at(-1).entity_id,source.entity_id);assert.equal(statuses.at(-1),'Sibling song');
+  result={state:'unavailable',reason:'not_ma'};await m.renew();
+  source.entity_id='media_player.a_other';source.version++;result={state:'idle'};await m.select(source);
+  assert.equal(calls.length,4);assert.equal(statuses.at(-1),'','new entity clears the old diagnosis even if idle');
  }finally{await m.dispose();}
 });
 await test('other unavailable reasons still renew and recover',async()=>{
@@ -206,20 +234,33 @@ await test('device chooses its live MA sibling per frame, with playing fallback 
  const p={},layout={devices:[{entity_id:sonos,entities:[sonos,ma,ma,'switch.crossfade'],room:'pool',at:[1,2,3]},
   {entity_id:ma,at:[4,5,6]}]},states={[sonos]:{state:'playing'},[ma]:{state:'playing',attributes:{mass_player_id:'RINCON_X'}}};
  let rows=[];musicSources(p,layout,states,false,rows);
- assert.equal(rows.length,1);assert.equal(rows[0].entity_id,ma);assert.equal(rows[0].id,'music:'+ma);
+ assert.equal(rows.length,1);assert.equal(rows[0].entity_id,ma);assert.equal(rows[0].id,'music:'+sonos);
+ const source=rows[0],version=source.version;
  delete states[ma];rows=[];musicSources(p,layout,states,false,rows);
- assert.equal(rows.length,1);assert.equal(rows[0].entity_id,sonos);
+ assert.equal(rows.length,1);assert.equal(rows[0].entity_id,sonos);assert.equal(rows[0],source);
+ assert.equal(rows[0].id,'music:'+sonos);assert.ok(rows[0].version>version);
  states[ma]={state:'playing',attributes:{mass_player_id:'RINCON_X'}};rows=[];musicSources(p,layout,states,false,rows);
  assert.equal(rows.length,1);assert.equal(rows[0].entity_id,ma,'cache does not pin entity choice');
  states[ma]={state:'playing',attributes:{mass_player_id:'chauffeur-twin-demo'}};rows=[];musicSources(p,layout,states,false,rows);
  assert.equal(rows[0].entity_id,sonos,'a twin is never preferred over the real playing speaker');
+});
+await test('idle MA sibling cannot hide the playing Sonos and paused preference changes retain stable selection',()=>{
+ const sonos='media_player.pool_lounge',ma=sonos+'_2',p={},
+  layout={devices:[{entity_id:sonos,entities:[ma],at:[1,2,3]}]},
+  states={[sonos]:{state:'playing'},[ma]:{state:'idle',attributes:{mass_player_id:'RINCON_X'}}};
+ let rows=[];musicSources(p,layout,states,false,rows);
+ assert.equal(rows.length,1);assert.equal(rows[0].entity_id,sonos);
+ const source=rows[0],id=source.id,version=source.version;
+ states[sonos].state='paused';states[ma].state='paused';rows=[];musicSources(p,layout,states,false,rows,id);
+ assert.equal(rows.length,1);assert.equal(rows[0],source);assert.equal(source.id,id);
+ assert.equal(source.entity_id,ma);assert.ok(source.version>version);
 });
 await test('device falls back to a playing sibling when primary is idle and keeps the paused rule',()=>{
  const p={},layout={markers:[{entity_id:'media_player.idle',entities:['media_player.song'],at:[0,0,4]}]};
  const states={'media_player.idle':{state:'idle'},'media_player.song':{state:'playing'}};
  let rows=[];musicSources(p,layout,states,false,rows);assert.equal(rows[0].entity_id,'media_player.song');
  states['media_player.song'].state='paused';rows=[];musicSources(p,layout,states,false,rows);assert.equal(rows.length,0);
- musicSources(p,layout,states,false,rows,'music:media_player.song');assert.equal(rows.length,1);
+ musicSources(p,layout,states,false,rows,'music:media_player.idle');assert.equal(rows.length,1);
 });
 await test('an authored media fixture uses the visual emitter position instead of the fallback marker',()=>{
  const p={},layout={markers:[{entity_id:'media_player.a',at:[1,2,3]}],
@@ -229,6 +270,12 @@ await test('an authored media fixture uses the visual emitter position instead o
  const onlyFixture={light_fixtures:layout.light_fixtures,devices:[{entity_id:'media_player.a',room:'room'}]};
  const standalone=[];musicSources({},onlyFixture,{'media_player.a':{state:'playing'}},false,standalone);
  assert.deepEqual(standalone[0].at,[9,8,7]);assert.equal(standalone[0].room,'room');
+});
+await test('a fixture on the second media entity supplies the whole device position once',()=>{
+ const layout={devices:[{entity_id:'media_player.a',entities:['media_player.a_2'],at:[1,2,3]}],
+  light_fixtures:{'media_player.a_2':[{id:'speaker',shape:'point',ref:'absolute',at:[9,8,7]}]}};
+ const rows=[];musicSources({},layout,{'media_player.a':{state:'playing'}},false,rows);
+ assert.equal(rows.length,1);assert.deepEqual(rows[0].at,[9,8,7]);
 });
 await test('engine picks only loudest music in the common budget and hands over with wall/distance panning',async()=>{
  const selections=[],voices=[];const music={select:s=>selections.push(s),createVoice(ctx,s){const output=ctx.createGain();const v={output,set(){},stop(){v.stopped=true;}};voices.push(v);return v;}};
