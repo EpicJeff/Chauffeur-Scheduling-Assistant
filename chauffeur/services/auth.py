@@ -477,6 +477,7 @@ RULES = [
     (ANY, '/api/house/state', WALL_OR_SERVICE, None),
     ('GET', '/api/house/neighborhood', WALL_OR_SERVICE, None),
     ('GET', '/api/house/twin', WALL_OR_SERVICE, None),
+    ('GET', '/api/house/twin/revision', WALL_OR_SERVICE, None),
     ('GET', '/api/house/twin/weather-state', WALL_OR_SERVICE, None),
     ('PUT', '/api/house/twin/weather-sources', PARENTS, None),
     ('GET', '/api/house/twin/stage', PARENTS, None),
