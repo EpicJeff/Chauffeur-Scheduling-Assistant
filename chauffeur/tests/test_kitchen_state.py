@@ -227,7 +227,18 @@ def scenario_window_reads_the_sky_and_degrades():
         current.side_effect=RuntimeError('no HA')
         check(kitchen.state(since_ts=0)['window']['calm'], 'HA failure stays calm')
 
+def scenario_radio_ignores_ma_twin_copy_ids():
+    from unittest.mock import patch
+    from services import ma_api
+    hidden = {'player_id': 'chauffeur-twin-device', 'playback_state': 'playing',
+              'current_media': {'title': 'Copy'}}
+    with patch.object(ma_api, 'available', return_value=True), \
+         patch.object(ma_api, 'command', return_value=[hidden]):
+        check(kitchen._radio()['calm'], 'a playing twin copy is not house music')
+
+
 if __name__ == '__main__':
+    scenario_radio_ignores_ma_twin_copy_ids()
     scenario_all_seven_sections_present_and_calm_on_empty()
     scenario_signals_carry_real_numbers()
     scenario_the_corkboard_never_draws_a_private_list()

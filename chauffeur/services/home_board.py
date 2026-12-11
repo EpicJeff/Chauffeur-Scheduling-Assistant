@@ -3460,10 +3460,11 @@ def _player_options() -> List[dict]:
     """
     try:
         from services import ha_api
+        from services.twin_sound_music import is_twin_player
         rows, ma = [], []
         for s in (ha_api.get_states(ttl=30) or []):
             eid = s.get('entity_id') or ''
-            if not eid.startswith('media_player.'):
+            if not eid.startswith('media_player.') or is_twin_player(s):
                 continue
             attrs = s.get('attributes') or {}
             row = {'value': eid,

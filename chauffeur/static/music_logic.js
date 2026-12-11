@@ -86,6 +86,15 @@
 
     const MusicLogic = {
         TYPE_ICON,
+        authUrl,
+
+        // All Sendspin consumers share the relay URL, auth and socket options.
+        sendspinSocket(opts) {
+            const target = new URL(authUrl(base(opts) + 'api/sendspin/ws'), location.href);
+            const socket = new WebSocket(target.href.replace(/^http/, 'ws'));
+            socket.binaryType = 'arraybuffer';
+            return {socket, host: target.host};
+        },
 
         /** This browser, named once and never rotated.
          *
@@ -492,16 +501,13 @@
                     // rename. Set before connecting so a failure still leaves
                     // something to diagnose with.
                     self.playerId = pid;
-                    const wsTarget = new URL(authUrl(base(opts) + 'api/sendspin/ws'),
-                                             location.href);
                     // Named separately because a failure has to be able to say
                     // WHICH host would not carry the connection — on a wall
                     // panel that host is the entire difference between "the
                     // LAN address works and the tunnel does not" and a mystery.
-                    const wsHost = wsTarget.host;
-                    const wsUrl = wsTarget.href.replace(/^http/, 'ws');
-                    const socket = new WebSocket(wsUrl);
-                    socket.binaryType = 'arraybuffer';
+                    const connection = MusicLogic.sendspinSocket(opts);
+                    const wsHost = connection.host;
+                    const socket = connection.socket;
                     // Did the HANDSHAKE ever complete? The whole difference
                     // between "Music Assistant said no" and "nothing in front
                     // of Chauffeur would carry a WebSocket at all", and until

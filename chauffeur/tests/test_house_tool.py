@@ -275,6 +275,15 @@ def voice(level, member=None):
 
 
 class HouseToolTests(unittest.TestCase):
+    def test_media_catalogue_excludes_hidden_twin_players(self):
+        from unittest.mock import patch
+        hidden = [{'entity_id': 'media_player.hidden', 'state': 'playing',
+                   'attributes': {'friendly_name': 'Renamed', 'mass_player_id': 'chauffeur-twin-device'}},
+                  {'entity_id': 'media_player.hidden_name', 'state': 'playing',
+                   'attributes': {'friendly_name': 'Chauffeur twin abcd'}}]
+        with patch.object(ha_api, 'get_states', return_value=hidden):
+            self.assertEqual(house._catalogue(), [])
+
     def setUp(self):
         self.calls = []
         self.tv_ignores_launches = False

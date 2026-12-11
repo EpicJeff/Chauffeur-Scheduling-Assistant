@@ -32,12 +32,14 @@ const grains=c=>c.nodes.filter(n=>n.kind==='buffer'&&!n.loop);
 registerHooks({load(url,ctx,next){const result=next(url,ctx);if(url===file('static/twin/sound/voices.js'))return {...result,source:String(result.source).replace('    output,', '    output, timeline,')};return result;}});
 const {createVoice}=await import(file('static/twin/sound/voices.js'));
 const {SOUND_TYPES}=await import(file('static/twin/sound/types.js'));
+// External music is covered by the MediaStream harness, not synthesis probes.
+const generatedTypes=Object.keys(SOUND_TYPES).filter(type=>!SOUND_TYPES[type].external);
 const grainTypes=['waterfall','sheer','fountain','deck_jet','bubbler','spa_jet','pool_surface','fire','rain','garage_door'];
 """
 
 DRIVER = PRELUDE + FAKE + r"""
 await test('all types are silent but alive at zero; graph budget is at most 12',()=>{
- for(const type of Object.keys(SOUND_TYPES)){const c=context(),v=createVoice(c,type,{seed:8});
+ for(const type of generatedTypes){const c=context(),v=createVoice(c,type,{seed:8});
   assert.ok(c.nodes.length<=12,`${type}: ${c.nodes.length}`);console.log('VOICE_NODES',type,c.nodes.length);
   v.set({t:0});advance(c,10);assert.equal(grains(c).length,0,type);
   assert.equal(c.nodes[0].gain.value,0,type+' master must be silent');
@@ -96,7 +98,7 @@ await test('roof darkens rain below 2kHz and gust changes modulation depth',()=>
  wind.set({gust:1});assert.ok(depth.gain.value>before);wind.stop();advance(w,10);
 });
 await test('stop is idempotent, clears timers, stops sources and eventually disconnects all nodes',()=>{
- for(const type of Object.keys(SOUND_TYPES)){const c=context(),v=createVoice(c,type);v.set({t:1});advance(c,10);v.stop(c.currentTime+.1);
+ for(const type of generatedTypes){const c=context(),v=createVoice(c,type);v.set({t:1});advance(c,10);v.stop(c.currentTime+.1);
  const count=c.nodes.length,automations=c.nodes.map(n=>n.gain?.calls.length);v.stop();v.set({t:1});advance(c,30);
  assert.equal(c.nodes.length,count,type);assert.ok(c.nodes.every(n=>n.disconnected),type);
  assert.ok(c.nodes.filter(n=>n.started).every(n=>Number.isFinite(n.ends)),type);
@@ -128,7 +130,7 @@ await test('water height controls body darkness and splash; ignored sizes preser
   v.set({t:.5});const level=c.nodes[0].gain.value;v.set({size_ft:99});assert.equal(c.nodes[0].gain.value,level,type);v.stop();advance(c,10);}
 });
 await test('100 identical or clamped-equivalent sets add no automation or nodes on every type',()=>{
- for(const type of Object.keys(SOUND_TYPES)){const c=context(),v=createVoice(c,type);
+ for(const type of generatedTypes){const c=context(),v=createVoice(c,type);
   v.set({t:1,size_ft:8,roof:1,gust:1});
   const params=c.nodes.flatMap(n=>Object.values(n).filter(p=>p?.calls));
   const calls=params.map(p=>p.calls.length),count=c.nodes.length;
@@ -234,7 +236,7 @@ await test('cost harness renders 10s per type plus the eight-voice mix without s
   return next(spec,ctx);
  }});
  const {renderCost}=await import(file('tests/twin_sound_render.mjs'));
- const results=await renderCost();assert.equal(results.length,Object.keys(SOUND_TYPES).length+1);assert.equal(rendered.length,results.length);
+ const results=await renderCost();assert.equal(results.length,generatedTypes.length+1);assert.equal(rendered.length,results.length);
  for(let i=0;i<results.length;i++){
   const result=results[i],c=rendered[i];assert.equal(result.duration,10);assert.equal(result.t,1);
   assert.ok(Number.isFinite(result.wall_ms)&&result.wall_ms>=0);assert.ok(Number.isFinite(result.setup_ms));
@@ -261,7 +263,7 @@ await test('live cost steps every 50ms with 100ms lookahead and subtracts a matc
   }
  };
  const {renderCostLive}=await import(file('tests/twin_sound_render.mjs'));
- const results=await renderCostLive();assert.equal(results.length,Object.keys(SOUND_TYPES).length+1);assert.equal(rendered.length,results.length*2);
+ const results=await renderCostLive();assert.equal(results.length,generatedTypes.length+1);assert.equal(rendered.length,results.length*2);
  for(let i=0;i<results.length;i++){
   const baseline=rendered[2*i],live=rendered[2*i+1],result=results[i];
   assert.equal(baseline.nodes.length,1);assert.equal(baseline.nodes[0].kind,'gain');assert.equal(baseline.nodes[0].gain.value,0);

@@ -79,6 +79,9 @@ def _states_by_id():
 
 
 def _usable(states: dict, entity_id: str) -> bool:
+    from services.twin_sound_music import is_twin_player
+    if is_twin_player(states.get(entity_id) or {}):
+        return False
     st = (states.get(entity_id) or {}).get('state')
     return st is not None and st not in ('unavailable', 'unknown')
 

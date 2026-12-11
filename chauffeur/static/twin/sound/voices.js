@@ -54,6 +54,14 @@ const WATER = {
 
 export function createVoice(ctx, type, {seed = 0} = {}) {
   if (!SOUND_TYPES[type]) throw new Error(`Unknown sound type ${type}`);
+  // External media owns its input and lifecycle in music.js; never synthesize
+  // a stand-in when Sendspin has no stream. Keep the routing voice contract.
+  if (SOUND_TYPES[type].external) {
+    const output = ctx.createGain();
+    output.gain.value = 0;
+    output.channelCount = 1; output.channelCountMode = 'explicit';
+    return {output, set() {}, stop() { output.disconnect(); }};
+  }
   const samples = kit(ctx), rng = random(seed), nodes = new Set(), sources = new Set();
   const own = node => { nodes.add(node); return node; };
   const gain = value => { const n = own(ctx.createGain()); n.gain.value = value; return n; };

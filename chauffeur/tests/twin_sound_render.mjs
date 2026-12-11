@@ -3,6 +3,8 @@
 import {createVoice} from './voices.js';
 import {SOUND_TYPES} from './types.js';
 
+// Only generated voices have a t=1 waveform. External music is tested with a stream.
+const generatedTypes = Object.keys(SOUND_TYPES).filter(type => !SOUND_TYPES[type].external);
 const db = value => 20 * Math.log10(Math.max(value, 1e-12));
 
 export function renderVoice({type, ...options}) {
@@ -12,7 +14,7 @@ export function renderVoice({type, ...options}) {
 const COST_MIX = ['pump', 'pool_surface', 'waterfall', 'fire', 'rain', 'wind', 'fountain', 'spa_jet'];
 export async function renderCost() {
   const results = [];
-  for (const type of Object.keys(SOUND_TYPES)) {
+  for (const type of generatedTypes) {
     results.push(await renderVoices({types: [type], t: 1, duration: 10, cost: true}));
   }
   results.push(await renderVoices({types: COST_MIX, t: 1, duration: 10, cost: true}));
@@ -21,7 +23,7 @@ export async function renderCost() {
 
 export async function renderCostLive() {
   const results = [];
-  for (const types of [...Object.keys(SOUND_TYPES).map(type => [type]), COST_MIX]) {
+  for (const types of [...generatedTypes.map(type => [type]), COST_MIX]) {
     const baseline = await renderVoices({types, t: 1, duration: 10, costLive: true, silent: true});
     const result = await renderVoices({types, t: 1, duration: 10, costLive: true});
     results.push({...result, render_wall_ms: result.wall_ms, baseline_wall_ms: baseline.wall_ms,
@@ -107,4 +109,4 @@ function encodeWav(buffer) {
   return btoa(binary);
 }
 
-globalThis.soundRender = {renderVoice, renderCost, renderCostLive, types: Object.keys(SOUND_TYPES)};
+globalThis.soundRender = {renderVoice, renderCost, renderCostLive, types: generatedTypes};

@@ -148,8 +148,11 @@ comes back to the owner.
 - **Hidden from music lists.** The twin player is filtered from the music card,
   the panel and Argyle's player choice, so nobody plays to it by mistake.
 - **What cannot play.** Sound with no track behind it cannot be mirrored by any
-  route: TV audio over HDMI, line-in, AirPlay from a phone. A Sonos never sends
-  its audio out, and for these it reports no item. Those rooms, a track with no
+  route: TV audio over HDMI, line-in. A Sonos never sends its audio out, and
+  for these it reports no title. AirPlay from a phone is mirrored when the
+  sender shares its song info: the spike saw `source_id: airplay`, an empty
+  `uri`, but title, artist, duration and a live elapsed time, so it resolves by
+  search (step 5 above). Those rooms, a track with no
   match, a provider that refuses a second stream, or a house with no MA token
   play no audio: the room shows its existing playing state and the sound card
   says why ("TV sound can't be mirrored", "No match for this track", "needs the

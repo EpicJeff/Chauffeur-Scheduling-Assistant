@@ -1,0 +1,177 @@
+// One leased Sendspin copy per device. Its muted element NEVER feeds speakers:
+// the MediaStream is connected only to voices routed by the shared sound engine.
+const PLAYER_KEY = 'chf.twin.musicPlayerId';
+const REASONS = Object.freeze({no_item: "TV sound can't be mirrored", no_match: 'No match for this track',
+  not_ma: "This speaker isn't in Music Assistant", no_token: 'Needs the Music Assistant token', refused: "Couldn't play this here"});
+export function musicStatus(status = {}) {
+  return REASONS[status.reason] || [status.title, status.artist].filter(Boolean).join(' · ');
+}
+export function musicIdentity(logic, storage) {
+  let id;
+  try { storage ??= globalThis.localStorage; id = storage?.getItem(PLAYER_KEY); } catch { /* Device storage may be denied. */ }
+  if (!/^chauffeur-twin-[A-Za-z0-9_-]+$/.test(id || '')) {
+    id = 'chauffeur-twin-' + logic.deviceId();
+    try { storage?.setItem(PLAYER_KEY, id); } catch { /* This tab retains its identity. */ }
+  }
+  return {id, name: 'Chauffeur twin ' + id.slice('chauffeur-twin-'.length, 'chauffeur-twin-'.length + 4)};
+}
+
+export function createMusicMirror({context, onStatus = () => {},
+  logic = async () => { await import('../../music_logic.js'); return globalThis.MusicLogic; },
+  send = (...args) => (window.chfControlFetch || fetch)(...args)} = {}) {
+  let enabled = false, disposed = false, selected = null, selectedVersion, pending = false, worker = null;
+  let player, socket, audio, identity, helpers, stream, streamNode, loading, warned = false, timer, beaconUrl;
+  let lastRequested = false, epoch = 0;
+  const voices = new Set(), releases = new Map();
+  const base = () => window.chfBase || '/';
+  const permitted = () => enabled && !disposed && !document.hidden;
+  function status(value) { onStatus(musicStatus(value), value); }
+  function mute() {
+    for (const voice of voices) voice.set({t: 0});
+  }
+  function tap() {
+    const ctx = context();
+    if (!ctx || !audio) return;
+    if (!(globalThis.MediaStream && audio.srcObject instanceof globalThis.MediaStream)) {
+      if (!warned) { warned = true; console.warn('[twin-music] Sendspin has no MediaStream; music stays silent.'); }
+      return;
+    }
+    if (stream === audio.srcObject) return;
+    streamNode?.disconnect(); stream = audio.srcObject; streamNode = ctx.createMediaStreamSource(stream);
+    for (const voice of voices) if (!voice.stopped) streamNode.connect(voice.output);
+  }
+  async function ensurePlayer() {
+    if (socket?.readyState === 3) await releasePlayer();
+    if (player) return;
+    if (loading) return loading;
+    loading = (async () => {
+      helpers = await logic();
+      if (!permitted() || !selected) return;
+      identity ??= musicIdentity(helpers);
+      beaconUrl = helpers.authUrl(base() + 'api/house/sound/stop');
+      const Player = await helpers.loadSendspin();
+      if (!Player || !permitted() || !selected) return;
+      audio = document.createElement('audio'); audio.muted = true; audio.hidden = true;
+      audio.addEventListener('loadedmetadata', tap); audio.addEventListener('canplay', tap);
+      document.body.append(audio);
+      socket = helpers.sendspinSocket({apiBase: base()}).socket;
+      player = new Player({playerId: identity.id, clientName: identity.name, baseUrl: location.origin,
+        webSocket: socket, correctionMode: 'quality-local', outputMode: 'media-element', audioElement: audio});
+      try {
+        // Match the music card's decoder unlock. The twin's own context was
+        // already resumed synchronously by the enabling gesture.
+        try { await player.unlock?.(); } catch { /* A reconnect may have no gesture. */ }
+        await player.connect();
+        // connect() can resolve before the adopted socket's handshake. Wait for it
+        // before asking MA to address this player's queue.
+        if (socket.readyState === 0) await new Promise((resolve, reject) => {
+          const finish = error => { clearTimeout(timeout); socket.removeEventListener('open', open);
+            socket.removeEventListener('close', close); error ? reject(error) : resolve(); };
+          const open = () => finish(), close = () => finish(new Error('Audio connection closed'));
+          const timeout = setTimeout(() => finish(new Error('Audio connection timed out')), 5000);
+          socket.addEventListener('open', open, {once: true}); socket.addEventListener('close', close, {once: true});
+        });
+        player.setVolume?.(100);
+        tap();
+      } catch (error) { await releasePlayer(); throw error; }
+    })().finally(() => { loading = null; });
+    return loading;
+  }
+  async function releasePlayer() {
+    try { await player?.disconnect?.(); } catch { /* Already disconnected. */ }
+    socket?.close(); player = null; socket = null;
+    streamNode?.disconnect(); streamNode = null; stream = null;
+    audio?.removeEventListener('loadedmetadata', tap); audio?.removeEventListener('canplay', tap);
+    audio?.remove(); audio = null;
+  }
+  async function post(path, body) {
+    const response = await send(base() + 'api/house/sound/' + path, {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+      signal: globalThis.AbortSignal?.timeout?.(15000)});
+    if (!response.ok) throw new Error('Music request refused');
+    return response.json();
+  }
+  function schedule() {
+    pending = true;
+    if (worker) return worker;
+    worker = (async () => {
+      while (pending) {
+        pending = false;
+        const source = permitted() ? selected : null, token = epoch;
+        try {
+          if (source) {
+            await ensurePlayer();
+            if (!player || token !== epoch || !permitted()) continue;
+            lastRequested = true;
+            const result = await post('listen', {room: source.room, entity_id: source.entity_id, twin_player_id: identity.id});
+            if (token === epoch && permitted()) { tap(); status(result); }
+          } else if (identity && lastRequested) {
+            await post('stop', {twin_player_id: identity.id}); lastRequested = false;
+          }
+        } catch {
+          if (token === epoch && permitted()) status({state: 'unavailable', reason: 'refused'});
+        }
+      }
+    })().finally(() => { worker = null; });
+    return worker;
+  }
+  function clearSelection() {
+    ++epoch; selected = null; selectedVersion = undefined; clearInterval(timer); timer = null; mute(); status({});
+    return schedule();
+  }
+  function visibility() { if (document.hidden) clearSelection(); }
+  function unload() {
+    enabled = false; ++epoch; pending = false; clearInterval(timer); mute();
+    if (identity && lastRequested && beaconUrl) navigator.sendBeacon?.(beaconUrl,
+      new Blob([JSON.stringify({twin_player_id: identity.id})], {type: 'application/json'}));
+  }
+  document.addEventListener('visibilitychange', visibility);
+  window.addEventListener('pagehide', unload); window.addEventListener('beforeunload', unload);
+  const mirror = {
+    createVoice(ctx, source) {
+      const output = ctx.createGain(); output.gain.value = 0;
+      let level = 0;
+      const voice = {output, stopped: false,
+        set({t = 1}, when = ctx.currentTime) {
+          const next = permitted() ? t : 0;
+          if (!voice.stopped && level !== next) { output.gain.setTargetAtTime(next, when, .3); level = next; }
+        },
+        stop(when = ctx.currentTime) {
+          if (voice.stopped) return;
+          voice.stopped = true; voices.delete(voice); output.gain.setTargetAtTime(0, when, .3);
+          const release = () => { if (streamNode) { try { streamNode.disconnect(output); } catch {} }
+            output.disconnect(); releases.delete(voice); };
+          releases.set(voice, {release, timer: setTimeout(release, 1500)});
+        }};
+      voices.add(voice); if (streamNode) streamNode.connect(output);
+      return voice;
+    },
+    setEnabled(value) {
+      if (enabled === !!value) return;
+      enabled = !!value;
+      if (!enabled) clearSelection();
+    },
+    select(source) {
+      if (!permitted()) source = null;
+      if (selected?.id === source?.id && selectedVersion === source?.version) return worker;
+      ++epoch; selected = source; selectedVersion = source?.version;
+      clearInterval(timer); timer = null;
+      if (!source) { mute(); status({}); }
+      else timer = setInterval(() => mirror.renew(), 10000);
+      return schedule();
+    },
+    renew() { return selected && permitted() ? schedule() : Promise.resolve(); },
+    stop: clearSelection,
+    settled: () => worker || Promise.resolve(),
+    async dispose() {
+      if (disposed) return;
+      enabled = false; await clearSelection(); disposed = true;
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('pagehide', unload); window.removeEventListener('beforeunload', unload);
+      await releasePlayer();
+      for (const voice of voices) voice.output.disconnect(); voices.clear();
+      for (const {release, timer} of releases.values()) { clearTimeout(timer); release(); }
+    },
+  };
+  return mirror;
+}
