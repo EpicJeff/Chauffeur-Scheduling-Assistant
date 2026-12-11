@@ -5,7 +5,7 @@ import { allPorches } from '../gutter_presence.js';
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplace, porchFireplaceFrame, builtInFireRow } from '../porch_fireplaces.js';
 import { buildingBase } from '../twin_ground.js';
 import { FT } from '../twin_light_math.js';
-import { DEFAULT_WALL_MOUNT, mountTransform, buildingTransformToWorld, modelFirePoints, worldToLot } from '../model_anchors.js';
+import { copyBackMount, mountTransform, buildingTransformToWorld, modelFirePoints, worldToLot } from '../model_anchors.js';
 import { fixScale, fixTurnRadians } from '../model_parts.js';
 import { cachedModelRecord } from '../twin_library.js';
 
@@ -40,25 +40,47 @@ export function fireplaceModelPlacement(building, base, floor, frame, parsed, mo
   }
   if (!(size[0] > 0 && size[1] > 0)) return null;
 
-  const sx = fbW / size[0];
-  const sy = fbH / size[1];
-  const sz = Math.min(sx, sy, fbD / Math.max(1e-5, size[2]));
-  const unitlessScale = [sx * FT, sy * FT, sz * FT];
   const backAt = [
     frame.face[0] + frame.out[0] * fbD,
     frame.face[1] + frame.out[1] * fbD,
     fbBot + fbH / 2,
   ];
   const normal = [frame.inward[0], frame.inward[1], 0];
+  const mount = { at: backAt, normal, fallbackMount: copyBackMount(modelFrame) };
+  const orientation = mountTransform(mount, modelFrame || {}).quaternion;
+  const openingAxes = [
+    new THREE.Vector3(frame.axis[0], 0, -frame.axis[1]).normalize(),
+    new THREE.Vector3(0, 1, 0),
+    new THREE.Vector3(frame.inward[0], 0, -frame.inward[1]).normalize(),
+  ];
+  // Fit in copy axes, after the mount has oriented them into the opening.
+  // Assign the strongest alignments first without reusing either axis.
+  const alignments = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)]
+    .flatMap((axis, copy) => {
+      axis.applyQuaternion(orientation);
+      return openingAxes.map((opening, index) => ({ copy, opening: index, dot: Math.abs(axis.dot(opening)) }));
+    }).sort((a, b) => b.dot - a.dot);
+  const copyForOpening = [], usedCopies = new Set();
+  for (const { copy, opening } of alignments) {
+    if (copyForOpening[opening] != null || usedCopies.has(copy)) continue;
+    copyForOpening[opening] = copy;
+    usedCopies.add(copy);
+  }
+  const [width, height, depth] = copyForOpening;
+  const feetScale = [];
+  feetScale[width] = fbW / size[width];
+  feetScale[height] = fbH / size[height];
+  feetScale[depth] = Math.min(feetScale[width], feetScale[height], fbD / Math.max(1e-5, size[depth]));
+  const unitlessScale = feetScale.map(s => s * FT);
   const { position, quaternion } = mountTransform(
-    { at: backAt, normal, scale: unitlessScale, fallbackMount: DEFAULT_WALL_MOUNT },
+    { ...mount, scale: unitlessScale },
     modelFrame || {},
   );
   const world = buildingTransformToWorld(building, base, { position, quaternion, scale: unitlessScale });
   return {
     local: { position, quaternion, scale: unitlessScale },
     world,
-    feetScale: [sx, sy, sz],
+    feetScale,
     feetPosition: position.clone().divideScalar(FT),
   };
 }

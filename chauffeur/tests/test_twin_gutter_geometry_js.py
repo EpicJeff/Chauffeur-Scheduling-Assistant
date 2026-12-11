@@ -710,8 +710,9 @@ await test('test_generator_version_bumped', async () => {
   assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'},doors:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-2+porch-posts-1+porch-doors-1');
   assert.equal(stamp({porches:[{doors:[]}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1');
   assert.equal(stamp({porches:[{fireplaces:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1+porch-fireplaces-4');
-  assert.equal(stamp({porches:[{fireplaces:[{at:[8,-6],model:'insert'}]}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1+porch-fireplaces-3','model-only fireplace keeps its previous bake stamp');
-  assert.equal(stamp({porches:[{fireplaces:[{model:'insert'},{}]}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1+porch-fireplaces-4','mixed fireplaces invalidate built-in receiving geometry');
+  assert.equal(stamp({porches:[{fireplaces:[{at:[8,-6],model:'insert'}]}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1+porch-fireplaces-3+fireplace-model-fit-1','model-only fireplace invalidates its fitted placement');
+  assert.equal(stamp({porches:[{fireplaces:[{model:'insert'},{}]}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1+porch-fireplaces-4+fireplace-model-fit-1','mixed fireplaces invalidate model placement and built-in receiving geometry');
+  assert.equal(stamp({porches_detail:[{fireplaces:[{model:'insert'}]}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1+porch-fireplaces-3+fireplace-model-fit-1','stored porch models also invalidate placement');
   assert.equal(stamp({porches_detail:[{sides:{type:'screened'},fireplaces:[{at:[8,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-posts-1+porch-fireplaces-4');
   assert.equal(stamp({porches_detail:[{foundation:{type:'enclosed'},sides:{type:'screened'},doors:[{at:[8,-6]}],fireplaces:[{at:[4,-6]}]}]}),BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-skirt-2+porch-posts-1+porch-doors-1+porch-fireplaces-4');
   assert.equal(stamp({porches:[{fireplaces:[]}]}),BAKE_GENERATOR_VERSION+'+porch-posts-1');
