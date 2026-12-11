@@ -7986,6 +7986,8 @@ def shift_house_twin_neighbourhood(body: dict = Body(...)):
         return twin_neighbourhood.save_shift(body)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error))
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error))
 
 
 @app.get('/api/house/twin/weather-state')

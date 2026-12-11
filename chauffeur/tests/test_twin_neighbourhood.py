@@ -1,5 +1,6 @@
 """Offline raw tiles, placed neighbourhood, persistence and real HTTP entry points."""
 import base64
+import copy
 from contextlib import ExitStack
 import io
 import json
@@ -10,6 +11,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -144,7 +146,7 @@ for(const f of [90,180]) { const d=modelDirection(0,0,f); console.log(JSON.strin
         r['buildings'].append({'id':'L','type':'house','outline':[[50,70],[70,70],[70,75],[55,75],[55,90],[50,90]]})
         r['buildings'].append(dict(r['buildings'][1],id='duplicate'))
         out=tn.compile_neighbourhood(r,{'site':{'lot':[[-20,-20],[20,-20],[20,20],[-20,20]]}},180,'map',[0,0])
-        houses={h['id']:h for h in out['houses']}
+        houses={h['id'].rsplit(':',2)[0]:h for h in out['houses']}
         self.assertNotIn('0:0',houses); self.assertNotIn('duplicate',houses)
         self.assertAlmostEqual(houses['60:0']['height_ft'],7*tn.FT)
         self.assertEqual(houses['100:0']['height_ft'],19)
@@ -170,12 +172,16 @@ for(const f of [90,180]) { const d=modelDirection(0,0,f); console.log(JSON.strin
         w,h,values=hm.decode_dem(png.getvalue())
         self.assertEqual((w,h),(2,2)); self.assertAlmostEqual(values[0],0)
         self.assertAlmostEqual(values[1],-15.6)
-        r=raw(); out=tn.compile_neighbourhood(r,{'site':{'lot':[[-1,-1],[1,-1],[1,1],[-1,1]]}},180,'map',[0,0])
+        r=raw()
+        # A covering footprint centred 20m east: geocode and anchor datums
+        # differ by 32.8ft on this slope, far beyond the assertion tolerance.
+        r['buildings']=[building(20,0,w=50,d=12)]
+        r['dem']=tn.pack_grid([-444,-444],4,223,223,[100+(x-111)*2 for y in range(223) for x in range(223)])
+        out=tn.compile_neighbourhood(r,{'site':{'lot':[[-1,-1],[1,-1],[1,1],[-1,1]]}},180,'map',[0,0])
         grid=out['ground']; vals=struct.unpack('<%dh'%(grid['cols']*grid['rows']),base64.b64decode(grid['heights_b64']))
         def at(x,y): return vals[round((y-grid['origin'][1])/12)*grid['cols']+round((x-grid['origin'][0])/12)]/10
-        # Anchor footprint centroid at x=2m, translated to lot centroid 0.
-        self.assertAlmostEqual(at(0,0),0,delta=.4)
-        self.assertAlmostEqual(at(120,0)-at(0,0),120/72,delta=.4)
+        self.assertAlmostEqual(at(0,0),0,delta=.1)
+        self.assertAlmostEqual(at(120,0)-at(0,0),60,delta=.2)
         self.assertEqual(grid['step_ft'],12); self.assertEqual(out['radius_ft'],1100)
         high=tn.pack_grid([0,0],1,2,2,[4500,4500.1,4500.2,None])
         self.assertEqual(tn._sampler(high)(0,0),4500)
@@ -191,6 +197,66 @@ const e=c.validateNeighbourhood(i.payload); if(e.length) throw Error(JSON.string
             out=tn.compile_neighbourhood(r,PLAN,180,'default',[0,0])
             self.assertIn(missing,out['missing'])
             if piece=='dem': self.assertIsNone(out['ground'])
+
+    def test_clamp_shift_reach_and_tones(self):
+        r=raw()
+        r['dem']=tn.pack_grid([-444,-444],4,223,223,[100+(x-111)*40 for y in range(223) for x in range(223)])
+        out=tn.compile_neighbourhood(r,{},180,'map',[0,0])
+        values=struct.unpack('<%dh'%(out['ground']['cols']*out['ground']['rows']),base64.b64decode(out['ground']['heights_b64']))
+        self.assertIn(32767,values); self.assertIn(-32767,values)
+        self.assertNotIn(-32768,values)
+        self.assertNotIn('elevation',out['missing'])
+        mid=out['ground']['cols']//2
+        self.assertEqual(values[mid*out['ground']['cols']+mid+90],32767)
+        shifted=tn.compile_neighbourhood(r,{},180,'map',[200,200])
+        self.assertNotIn('elevation',shifted['missing'])
+        tones={h['id']:h['tone'] for h in out['houses']}
+        for bearing,shift in ((180,[1,0]),(75,[0,0])):
+            other=tn.compile_neighbourhood(r,{},bearing,'dial',shift)
+            self.assertEqual(tones,{h['id']:h['tone'] for h in other['houses']})
+
+    def test_no_lot_drops_anchor_main_overlap_and_unique_ids(self):
+        r=raw(); r['dem']=None
+        # Disjoint pieces of one map feature and repeated road ids survive uniquely.
+        r['buildings'] += [dict(building(110,0),id='multi'),dict(building(150,0),id='multi')]
+        r['roads'] *= 2
+        plan={'buildings':[{'kind':'main_house','levels':[{'outline':[[-300,-100],[300,-100],[300,100],[-300,100]]}]}]}
+        out=tn.compile_neighbourhood(r,plan,180,'map',[0,0])
+        self.assertFalse(any(h['id'].startswith(('2:0:', '60:0:', '-60:0:')) for h in out['houses']))
+        self.assertEqual(len(out['houses']),2)
+        for kind in ('houses','roads'):
+            self.assertEqual(len(out[kind]),len({p['id'] for p in out[kind]}))
+        r['buildings']=[dict(building(60,0),id=0),dict(building(-60,0),id=0)]
+        self.assertEqual(len(tn._buildings(r)),2)  # id=0 follows footprint_lots' unknown-id rule.
+
+    def test_dem_seam_and_trim(self):
+        # Pixel centres at -.25, .25, .75, 1.25, ... on a linear slope.
+        tiles={(0,0):(2,2,[.25,.75,.25,.75]),(1,0):(2,2,[1.25,1.75,1.25,1.75]),
+               (0,1):(2,2,[.25,.75,.25,.75]),(1,1):(2,2,[1.25,1.75,1.25,1.75])}
+        for u in (.9,.99,1,1.01,1.1):
+            self.assertAlmostEqual(hm._sample_dem_tiles(tiles,u,.5),u)
+            self.assertAlmostEqual(hm._sample_dem_tiles(tiles,u,1),u)
+        r=raw(); r['buildings'].append(building(1000,1000))
+        r['roads'].append({'id':'outside','points':[[1000,1000],[1100,1100]]})
+        r['terrain'].append({'kind':'wood','rings':[[[1000,1000],[1100,1000],[1000,1100]]]})
+        hm._trim_neighbourhood(r)
+        self.assertEqual(len(r['buildings']),3); self.assertEqual(len(r['roads']),1); self.assertEqual(len(r['terrain']),1)
+
+    def test_1369_footprint_probe(self):
+        r=raw(); r.update(buildings=[building(x*18,y*18) for y in range(-18,19) for x in range(-18,19)],roads=[],terrain=[])
+        r['dem']=tn.pack_grid([-352,-352],4,177,177,[100]*31329)
+        start=time.perf_counter()
+        with patch.object(tn,'_buildings',wraps=tn._buildings) as build:
+            out=tn.compile_neighbourhood(r,{},180,'map',[0,0])
+        elapsed=time.perf_counter()-start
+        self.assertEqual(build.call_count,1); self.assertTrue(out['houses'])
+        # Expanded kept DEM and reach trimming, as written by the worker.
+        r['dem']=tn.pack_grid([-444,-444],4,223,223,[100]*49729)
+        hm._trim_neighbourhood(r)
+        with tempfile.TemporaryDirectory(prefix='neighbourhood_probe_') as directory:
+            path=Path(directory)/'raw.json'; tn._write(path,r)
+            size=path.stat().st_size; self.assertLess(size,2_000_000)
+        print('1369-footprint compile seconds:',round(elapsed,6),'expanded synthetic raw bytes:',size)
 
 
 class FetchTests(unittest.TestCase):
@@ -208,6 +274,91 @@ class FetchTests(unittest.TestCase):
     def wait(self):
         if tn._job: tn._job.join(10)
         self.assertFalse(tn._job and tn._job.is_alive())
+
+    def test_cache_inputs_single_flight_and_warm(self):
+        compile_fn=tn.compile_neighbourhood
+        with patch.object(tn,'compile_neighbourhood',wraps=compile_fn) as compile_mock:
+            tn.refresh(); self.wait()
+            self.assertEqual(compile_mock.call_count,1)
+            first=tn.read(); self.assertEqual(compile_mock.call_count,1)
+            plan=copy.deepcopy(PLAN)
+            plan['items']=[{'name':'lamp','position':[70,80]}]
+            plan['buildings'][0]['levels'][0]['rooms']=[{'name':'New room name'}]
+            with patch.object(twin_store,'current',return_value=plan):
+                self.assertIs(tn.read(),first)
+                self.assertEqual(tn.read()['stamp'],first['stamp'])
+            self.assertEqual(compile_mock.call_count,1)
+            for mutate in (lambda p:p['site']['lot'][0].__setitem__(0,-21),
+                           lambda p:p['buildings'][0]['levels'][0]['outline'][0].__setitem__(0,1),
+                           lambda p:p['buildings'][0].__setitem__('rotation',91),
+                           lambda p:p['buildings'][0].__setitem__('position',[11,20])):
+                p=copy.deepcopy(PLAN); mutate(p)
+                with patch.object(twin_store,'current',return_value=p): self.assertNotEqual(tn.read()['stamp'],first['stamp'])
+        tn._cache=None
+        entered,release,second_started=threading.Event(),threading.Event(),threading.Event()
+        results=[]; errors=[]
+        def slow(*args):
+            entered.set()
+            if not release.wait(10): raise RuntimeError('test compile timed out')
+            return compile_fn(*args)
+        def read(second=False):
+            if second: second_started.set()
+            try: results.append(tn.read())
+            except Exception as e: errors.append(e)
+        with patch.object(tn,'compile_neighbourhood',side_effect=slow) as compile_mock:
+            a=threading.Thread(target=read); b=threading.Thread(target=read,args=(True,))
+            a.start(); self.assertTrue(entered.wait(10)); b.start(); self.assertTrue(second_started.wait(10))
+            release.set(); a.join(10); b.join(10)
+            self.assertFalse(a.is_alive() or b.is_alive()); self.assertFalse(errors)
+            self.assertEqual(compile_mock.call_count,1); self.assertIs(results[0],results[1])
+
+    def test_partial_refresh_keeps_pieces_and_empty_keeps_file(self):
+        tn.refresh(); self.wait(); before=tn.read()
+        partial=raw(); partial.update(dem=None,terrain=[],buildings=[],missing=['elevation','land_cover','footprints'])
+        self.fetch.return_value=partial
+        tn.refresh(); self.wait(); after=tn.read()
+        self.assertEqual(after['ground'],before['ground']); self.assertEqual(after['houses'],before['houses'])
+        self.assertEqual(after['missing'],[])
+        state=tn._load(tn._path('state'))
+        self.assertEqual(state['last_refresh']['missing'],partial['missing']); self.assertIn('at',state['last_refresh'])
+        # Successful samples replace old ones; missing samples retain old heights.
+        partial=raw(); partial['missing']=['elevation']
+        values=[200.0]*(181*181); values[90*181+90]=None
+        partial['dem']=tn.pack_grid([-360,-360],4,181,181,values)
+        self.fetch.return_value=partial
+        tn.refresh(); self.wait()
+        merged=tn._load(tn._path('raw'))
+        self.assertEqual(tn._sampler(merged['dem'])(0,0),100)
+        self.assertEqual(tn._sampler(merged['dem'])(4,0),200)
+        self.assertNotIn('elevation',merged['missing'])
+        previous=tn._path('raw').read_bytes()
+        modified_at=tn._path('raw').stat().st_mtime_ns
+        self.fetch.return_value=dict(roads=[],buildings=[],addresses=[],terrain=[],dem=None,missing=partial['missing'])
+        tn.refresh(); self.wait(); self.assertEqual(previous,tn._path('raw').read_bytes())
+        self.assertEqual(modified_at,tn._path('raw').stat().st_mtime_ns)
+
+    def test_load_memo_shift_home_and_failure_overlay(self):
+        tn.refresh(); self.wait(); tn.save_shift({'shift_ft':[10,20]})
+        tn._loaded.clear()
+        with patch.object(Path,'read_text',autospec=True,side_effect=Path.read_text) as read_text:
+            tn.revision(); tn.read(); tn.revision(); tn.read()
+            self.assertEqual(sum(args[0][0]==tn._path('raw') for args in read_text.call_args_list),1)
+        with patch.object(hm,'lookup_context',return_value=('Fixture home','rotated','new-key')):
+            self.assertEqual(tn._state(tn._context()[2])['shift_ft'],[10,20])
+            tn.save_shift({'shift_ft':[15,25]})
+        self.assertEqual(tn._state(tn._context()[2])['shift_ft'],[15,25])
+        before=tn._path('state').read_bytes()
+        with patch.object(hm,'lookup_context',return_value=('Fixture home',None,None)):
+            storage.add_member({'id':'shift-parent','name':'Parent','role':'parent'})
+            headers={'X-Member-Token':storage.create_member_token('shift-parent',proof='password')}
+            response=TestClient(main.app).put('/api/house/twin/neighbourhood/shift',headers=headers,json={'shift_ft':[0,0]})
+            self.assertEqual(response.status_code,409,response.text)
+            self.assertEqual(response.json(),{'detail':'There is no map to shift yet.'})
+        self.assertEqual(before,tn._path('state').read_bytes())
+        key=tn._context()[2]; path=str(tn._path('state'))
+        tn._state(key); tn._failures[(path,key)]={'key':key,'status':'unavailable','shift_ft':[99,99]}
+        tn._write(tn._path('state'),{'key':'different','home_key':tn._hash('Other fixture'),'shift_ft':[5,5]})
+        self.assertNotIn('status',tn._state(key)); self.assertNotIn((path,key),tn._failures)
 
     def test_fetch_keep_refresh_failure_cooldown_revision_and_privacy(self):
         before=main._house_twin_revision({})['neighbourhood']
@@ -306,6 +457,8 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(result['buildings'][0]['min_height'],1)
         self.assertIsNotNone(result['dem']); self.assertEqual(len(calls),budget.call_count)
         self.assertTrue(1<=sum(url.endswith('pngraw') for url in calls)<=4)
+        self.assertTrue(all('@2x.pngraw' in url for url in calls if url.endswith('pngraw')))
+        self.assertGreaterEqual(-result['dem']['origin'][0]*tn.FT,1450)
         # Optional provider failures keep roads and name each missing piece.
         for failed,missing in (('pngraw','elevation'),('mapbox-terrain-v2','land_cover'),('/16/','footprints')):
             def partial(url,**kw):

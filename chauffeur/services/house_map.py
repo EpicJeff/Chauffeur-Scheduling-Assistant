@@ -425,7 +425,9 @@ def compile_layout(lines, buildings=(), coverage=(), addresses=(), terrain=()):
 
 def _fetch_features(lat, lon, token, *, neighbourhood=False):
     import mapbox_vector_tile
-    # Up to four road tiles plus nine building tiles; seventeen requests maximum including four land-cover tiles.
+    # Legacy: up to four road + nine building + four land-cover requests.
+    # Neighbourhood: z16 tiles intersecting the 1,450 ft reach (latitude dependent),
+    # plus road/cover tiles and the z14 DEM requests made by fetch_raw.
     zoom = min(15, max(8, int(math.log2(40075016.686*math.cos(math.radians(lat))/1200))))
     n = 2**zoom
     cx = (lon+180)/360*n
@@ -468,10 +470,12 @@ def _fetch_features(lat, lon, token, *, neighbourhood=False):
                 if props.get('class') not in _ROADS or props.get('structure') in ('bridge','tunnel'):
                     continue
                 parts = [geo['coordinates']] if geo['type']=='LineString' else geo['coordinates'] if geo['type']=='MultiLineString' else []
-                for part in parts:
+                for part_index,part in enumerate(parts):
                     points = [[(tx+p[0]/extent-cx)*meters, (ty+p[1]/extent-cy)*meters] for p in part]
                     lines.append(points)
-                    roads.append({'id':str(feature.get('id',len(roads))), 'class':props['class'], 'points':points})
+                    identity = str(feature.get('id',len(roads)))
+                    if neighbourhood: identity += f':{zoom}:{tx}:{ty}:{part_index}'
+                    roads.append({'id':identity, 'class':props['class'], 'points':points})
 
     # Small houses are filtered out below z16. Fetch the home tile and its
     # eight neighbors at z16, keeping the entire wall outlines and tile coverage.
@@ -480,7 +484,7 @@ def _fetch_features(lat, lon, token, *, neighbourhood=False):
     hx, hy, hm = cx*ratio, cy*ratio, meters/ratio
     tiles = [(math.floor(hx)+dx,math.floor(hy)+dy) for dx in (-1,0,1) for dy in (-1,0,1)]
     if neighbourhood:
-        reach = 1150 / 3.28084 / hm
+        reach = 1450 / 3.28084 / hm
         tiles = [(x,y) for x in range(math.floor(hx-reach),math.floor(hx+reach)+1)
                  for y in range(math.floor(hy-reach),math.floor(hy+reach)+1)]
     tiles.sort(key=lambda t:(t[0]+.5-hx)**2+(t[1]+.5-hy)**2)
@@ -556,10 +560,35 @@ def decode_dem(png):
         return rgb.width, rgb.height, [-10000 + (r*65536+g*256+b)*.1 for r,g,b in rgb.get_flattened_data()]
 
 
+def _sample_dem_tiles(tiles,u,v):
+    """Bilinear pixel-centre sample, continuing into available adjacent tiles."""
+    x,y = math.floor(u),math.floor(v)
+    tile = tiles.get((x,y))
+    if tile is None: return None
+    w,h,heights = tile
+    px,py = (u-x)*w-.5,(v-y)*h-.5
+    a,b = math.floor(px),math.floor(py)
+    fx,fy = px-a,py-b
+    total = 0
+    for i,j,weight in ((0,0,(1-fx)*(1-fy)),(1,0,fx*(1-fy)),(0,1,(1-fx)*fy),(1,1,fx*fy)):
+        if not weight: continue
+        nx,ny = x+(a+i)//w,y+(b+j)//h
+        other = tiles.get((nx,ny))
+        if other is None:
+            value = heights[max(0,min(h-1,b+j))*w+max(0,min(w-1,a+i))]
+        else:
+            ow,oh,values = other
+            ox = max(0,min(ow-1,math.floor((x+(a+i+.5)/w-nx)*ow)))
+            oy = max(0,min(oh-1,math.floor((y+(b+j+.5)/h-ny)*oh)))
+            value = values[oy*ow+ox]
+        total += value*weight
+    return total
+
+
 def _fetch_dem(lat, lon, token):
     """Keep a compact geocode-local 4 m grid, independent of plan placement."""
     from services.twin_neighbourhood import pack_grid
-    z, reach, step = 14, 1150/3.28084, 4
+    z, reach, step = 14, 1450/3.28084, 4
     n = 2**z
     cx = (lon+180)/360*n
     cy = (1-math.asinh(math.tan(math.radians(lat)))/math.pi)/2*n
@@ -570,7 +599,7 @@ def _fetch_dem(lat, lon, token):
             try:
                 if not maps.check_usage_limits_and_spikes('vector_tiles', 1):
                     raise ValueError('Map allowance reached')
-                with requests.get(f'https://api.mapbox.com/v4/mapbox.mapbox-terrain-dem-v1/{z}/{x % n}/{y}.pngraw',
+                with requests.get(f'https://api.mapbox.com/v4/mapbox.mapbox-terrain-dem-v1/{z}/{x % n}/{y}@2x.pngraw',
                                   params={'access_token':token},timeout=(3,5)) as response:
                     response.raise_for_status()
                     if len(response.content) > 4_000_000:
@@ -586,29 +615,29 @@ def _fetch_dem(lat, lon, token):
     for row in range(size):
         for col in range(size):
             u, v = cx+(-half+col*step)/meters, cy+(-half+row*step)/meters
-            x,y = math.floor(u),math.floor(v)
-            tile = tiles.get((x,y))
-            if tile is None:
-                values.append(None)
-            else:
-                w,h,heights = tile
-                # Pixel centres; edge pixels are clamped at tile boundaries.
-                px,py = max(0,min(w-1,(u-x)*w-.5)),max(0,min(h-1,(v-y)*h-.5))
-                a,b = math.floor(px),math.floor(py)
-                fx,fy = px-a,py-b
-                values.append(sum(heights[min(h-1,b+j)*w+min(w-1,a+i)]*weight
-                                  for i,j,weight in ((0,0,(1-fx)*(1-fy)),(1,0,fx*(1-fy)),(0,1,(1-fx)*fy),(1,1,fx*fy))))
+            values.append(_sample_dem_tiles(tiles,u,v))
     return pack_grid([-half,-half],step,size,size,values), partial
 
 
 def fetch_raw(lat, lon, token):
     """Decoded features only; no geographic coordinates or provider secrets."""
     data = _fetch_features(lat, lon, token, neighbourhood=True)
+    _trim_neighbourhood(data)
     data['dem'], dem_missing = _fetch_dem(lat, lon, token)
     data['missing'] = ([ 'elevation' ] if dem_missing else []) + (
         ['land_cover'] if data['terrainStatus'] != 'available' or not data['terrain'] else []) + (
         ['footprints'] if data['footprintStatus'] != 'available' or not data['buildings'] else [])
     return data
+
+
+def _trim_neighbourhood(data):
+    """Keep whole intersecting features, discard distant tile/buffer contents."""
+    from shapely.geometry import Point,Polygon,LineString
+    reach = Point(0,0).buffer(1450/3.28084)
+    data['buildings'] = [b for b in data['buildings'] if Polygon(b['outline']).buffer(0).intersects(reach)]
+    data['roads'] = [r for r in data['roads'] if len(r['points'])>=2 and LineString(r['points']).intersects(reach)]
+    data['terrain'] = [f for f in data['terrain'] if f['rings'] and Polygon(f['rings'][0],f['rings'][1:]).buffer(0).intersects(reach)]
+    data['addresses'] = [p for p in data['addresses'] if reach.covers(Point(p))]
 
 
 

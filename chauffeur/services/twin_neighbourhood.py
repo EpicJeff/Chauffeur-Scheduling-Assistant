@@ -16,16 +16,19 @@ from shapely.strtree import STRtree
 from services import house_map, storage, twin_site, twin_store
 
 FT = 3.28084
-RAW_VERSION = 1
-COMPILE_VERSION = 1
+RAW_VERSION = 2
+COMPILE_VERSION = 2
 RADIUS = 1100
 NODATA = -32768
 RAW_NODATA = -2147483648
 _lock = threading.RLock()
+_compile_lock = threading.Lock()
 _job = None
 _active = None
 _cache = None
 _failures = {}
+_state_files = {}
+_loaded = {}
 
 
 def _hash(value):
@@ -38,8 +41,17 @@ def _path(name):
 
 def _load(path):
     try:
-        value = json.loads(path.read_text(encoding='utf-8'))
-        return value if isinstance(value,dict) else {}
+        stat = path.stat()
+        signature = (stat.st_mtime_ns,stat.st_size)
+        with _lock:
+            cached = _loaded.get(str(path))
+            if cached and cached[0]==signature: return cached[1]
+            value = json.loads(path.read_text(encoding='utf-8'))
+            value = value if isinstance(value,dict) else {}
+            # Only the current database's two files need to stay in memory.
+            if len(_loaded)>4: _loaded.clear()
+            _loaded[str(path)] = signature,value
+            return value
     except (OSError,ValueError):
         return {}
 
@@ -61,7 +73,7 @@ def _write(path, value):
 
 def pack_grid(origin, step, cols, rows, values):
     # Absolute elevations can exceed Int16 decimetres in mountain towns.
-    # Int32 decimetres still keep the entire raw DEM well below 200 KB.
+    # Int32 decimetres keep the expanded 223 x 223 raw DEM below 300 KB.
     values = [RAW_NODATA if v is None or not math.isfinite(v) else round(v*10) for v in values]
     return {'origin':origin,'step_m':step,'cols':cols,'rows':rows,'encoding':'i32dm',
             'heights_b64':base64.b64encode(struct.pack('<%di'%len(values),*values)).decode('ascii')}
@@ -104,40 +116,57 @@ def _buildings(raw):
     for i,item in enumerate(raw.get('buildings') or []):
         try:
             poly = Polygon(item['outline']).buffer(0)
-            identity = str(item.get('id') if item.get('id') is not None else 'unknown-'+str(i))
+            identity = str(item.get('id') or 'unknown-'+str(i))
             group = groups.setdefault(identity,{'item':dict(item,id=identity),'pieces':[]})
             group['pieces'].append(poly)
         except (KeyError,TypeError,ValueError):
             continue
     result = []
     for group in groups.values():
-        result.extend((group['item'],p) for p in _polygons(unary_union(group['pieces'])))
+        for i,p in enumerate(_polygons(unary_union(group['pieces']))):
+            result.append((dict(group['item'],id=group['item']['id']+':'+str(i),
+                                tone=int(_hash([group['item']['id'],list(p.exterior.coords)])[:8],16)/0xffffffff),p))
     return result
 
 
-def placement(raw, plan, bearing, shift):
+def _placement_inputs(plan):
+    plan = plan or {}
+    buildings = plan.get('buildings') or []
+    building = next((b for b in buildings if b.get('kind')=='main_house'),None)
+    if building is None:
+        building = next((b for b in buildings if b.get('walls') or b.get('levels')),None)
+    main = None
+    if building:
+        levels = building.get('levels') or []
+        outline = levels[0].get('outline') if levels else None
+        if not outline:
+            hull = MultiPoint([p for w in building.get('walls',[]) for p in (w['from'],w['to'])]).convex_hull
+            outline = list(hull.exterior.coords) if hull.geom_type=='Polygon' else []
+        main = [outline,building.get('rotation') or 0,building.get('position') or [0,0]]
+    return [(plan.get('site') or {}).get('lot') or [],main]
+
+
+def _main_outline(plan):
+    _,main = _placement_inputs(plan)
+    if not main or not main[0] or len(main[0])<3: return Polygon()
+    from shapely.affinity import rotate,translate
+    return translate(rotate(Polygon(main[0]),main[1],origin=(0,0)),*main[2])
+
+
+def _compile_key(raw,plan,bearing,source,shift):
+    return _hash([COMPILE_VERSION,raw['stamp'],bearing,source,_placement_inputs(plan),shift])
+
+
+def placement(raw, plan, bearing, shift, buildings=None):
     plan = plan or {}
     points = (plan.get('site') or {}).get('lot') or []
     lot = Polygon(points).buffer(0) if len(points)>=3 else Polygon()
-    candidates = [poly for _,poly in _buildings(raw) if poly.covers(Point(0,0))]
+    candidates = [poly for _,poly in (buildings if buildings is not None else _buildings(raw)) if poly.covers(Point(0,0))]
     anchor = min(candidates,key=lambda p:p.area).centroid if candidates else Point(0,0)
     target = lot.centroid if not lot.is_empty else Point(0,0)
     if candidates:
-        buildings = plan.get('buildings') or []
-        building = next((b for b in buildings if b.get('kind')=='main_house'),None)
-        if building is None:
-            building = next((b for b in buildings if b.get('walls') or b.get('levels')),None)
-        if building:
-            levels = building.get('levels') or []
-            outline = levels[0].get('outline') if levels else None
-            if not outline:
-                hull = MultiPoint([p for w in building.get('walls',[]) for p in (w['from'],w['to'])]).convex_hull
-                outline = list(hull.exterior.coords) if hull.geom_type=='Polygon' else []
-            if len(outline)>=3:
-                centroid = Polygon(outline).centroid
-                c,s = math.cos(math.radians(building.get('rotation') or 0)),math.sin(math.radians(building.get('rotation') or 0))
-                x,y = building.get('position') or [0,0]
-                target = Point(x+c*centroid.x-s*centroid.y,y+s*centroid.x+c*centroid.y)
+        main = _main_outline(plan)
+        if not main.is_empty: target = main.centroid
     ax,ay = project_point([anchor.x,anchor.y],bearing)
     def project(point):
         x,y = project_point(point,bearing)
@@ -146,7 +175,11 @@ def placement(raw, plan, bearing, shift):
 
 
 def compile_neighbourhood(raw, plan, bearing, source, shift):
-    project,anchor,target,lot = placement(raw,plan,bearing,shift)
+    buildings = _buildings(raw)
+    project,anchor,target,lot = placement(raw,plan,bearing,shift,buildings)
+    main = _main_outline(plan)
+    covering = [p for _,p in buildings if p.covers(Point(0,0))]
+    anchor_polygon = min(covering,key=lambda p:p.area) if covering else None
     region = target.buffer(RADIUS,quad_segs=128)
     missing = set(raw.get('missing') or [])
     if not raw.get('buildings'): missing.add('footprints')
@@ -159,14 +192,14 @@ def compile_neighbourhood(raw, plan, bearing, source, shift):
         shape = LineString([project(p) for p in road['points']]).intersection(region)
         for j,line in enumerate([shape] if shape.geom_type=='LineString' else getattr(shape,'geoms',[])):
             if line.geom_type=='LineString' and len(line.coords)>=2:
-                roads.append({'id':str(road.get('id',i))+':'+str(j),'cls':cls,'width_ft':widths[cls],
+                roads.append({'id':str(road.get('id',i))+':'+str(i)+':'+str(j),'cls':cls,'width_ft':widths[cls],
                               'points':[[round(x,3),round(y,3)] for x,y in line.coords]})
-    candidates = [(item,p) for item,p in _buildings(raw)
+    candidates = [(item,p) for item,p in buildings
                   if item.get('type','building') in house_map._HOUSE_TYPES and 30<=p.area<=1200]
     tree = STRtree([p for _,p in candidates])
     kept, houses, donors, occupied = set(),[],[],[]
     def emit(item,polygon,estimated=False):
-        if polygon.is_empty or lot.covers(polygon.centroid) or (not lot.is_empty and polygon.intersection(lot).area>=.3*polygon.area): return
+        if polygon.is_empty or main.covers(polygon.centroid) or lot.covers(polygon.centroid) or (not lot.is_empty and polygon.intersection(lot).area>=.3*polygon.area): return
         original_area = polygon.area
         rectangle = polygon.minimum_rotated_rectangle
         corners = list(rectangle.exterior.coords)
@@ -177,14 +210,14 @@ def compile_neighbourhood(raw, plan, bearing, source, shift):
         height = height*FT if mapped else 10 if original_area<1600 else 19
         roof = 'flat' if mapped and height>40 else 'gable' if original_area/rectangle.area>.85 else 'hip'
         polygon = polygon.intersection(region).simplify(.49,preserve_topology=True)
-        for poly in _polygons(polygon):
+        for part,poly in enumerate(_polygons(polygon)):
             if poly.area<1: continue
             outline = [[round(x,3),round(y,3)] for x,y in list(poly.exterior.coords)[:-1]]
-            houses.append({'id':str(item['id']),'outline':outline,'height_ft':height,
+            houses.append({'id':str(item['id'])+':'+str(part),'outline':outline,'height_ft':height,
                            'height_source':'map' if mapped else 'estimate','roof':roof,'ridge_deg':None if roof=='flat' else ridge,
-                           'estimated':estimated,'tone':int(_hash(outline)[:8],16)/0xffffffff})
+                           'estimated':estimated,'tone':item['tone']})
     # Every source building reserves space for address estimates, including shops.
-    for item,p in _buildings(raw):
+    for item,p in buildings:
         occupied.append(Polygon([project(q) for q in p.exterior.coords]))
     for i,(item,p) in enumerate(candidates):
         if any(j in kept and p.intersection(candidates[j][1]).area>.7*min(p.area,candidates[j][1].area) for j in tree.query(p)): continue
@@ -194,6 +227,7 @@ def compile_neighbourhood(raw, plan, bearing, source, shift):
         coords = list(rect.exterior.coords)
         lengths = sorted(math.dist(a,b) for a,b in zip(coords,coords[1:]))
         donors.append((poly.centroid,lengths[0],lengths[-1]))
+        if anchor_polygon is not None and p.equals(anchor_polygon): continue
         emit(item,poly)
     # Same local evidence, street distance and collision rules as address_lots,
     # in physical feet rather than its illustrative scene units.
@@ -216,7 +250,8 @@ def compile_neighbourhood(raw, plan, bearing, source, shift):
                           for ring in [p.exterior,*p.interiors]]})
     street = unary_union([LineString([a,b]).buffer(2.5*FT) for a,b in road_segments])
     from statistics import median
-    for i,point in enumerate(sorted(set(tuple(project(p)) for p in raw.get('addresses') or []))):
+    for i,source_point in enumerate(sorted(set(tuple(p) for p in raw.get('addresses') or []))):
+        point = project(source_point)
         p = Point(point)
         if not region.covers(p) or not road_segments or len(reserved.query(p.buffer(2*FT),predicate='intersects')): continue
         local = sorted((d for d in donors if d[0].distance(p)<80*FT),key=lambda d:d[0].distance(p))[:5]
@@ -230,7 +265,7 @@ def compile_neighbourhood(raw, plan, bearing, source, shift):
             poly = Polygon([(p.x+u*c+v*s,p.y-u*s+v*c) for u,v in
                             ((-w*scale/2,-d*scale/2),(w*scale/2,-d*scale/2),(w*scale/2,d*scale/2),(-w*scale/2,d*scale/2))])
             if poly.intersects(street) or len(reserved.query(poly,predicate='intersects')) or any(poly.intersects(q) for q in estimates+water): continue
-            estimates.append(poly); emit({'id':'estimate-'+str(i)},poly,True); break
+            estimates.append(poly); emit({'id':'estimate-'+str(i),'tone':int(_hash(source_point)[:8],16)/0xffffffff},poly,True); break
     ground = None
     if raw.get('dem'):
         at = _sampler(raw['dem'])
@@ -253,11 +288,11 @@ def compile_neighbourhood(raw, plan, bearing, source, shift):
             ground = {'origin':origin,'step_ft':step,'cols':size,'rows':size,
                       'heights_b64':base64.b64encode(struct.pack('<%dh'%len(values),*values)).decode('ascii')}
     if ground is None: missing.add('elevation')
-    stamp = _hash([COMPILE_VERSION,raw['stamp'],bearing,source,plan,shift])
+    stamp = _compile_key(raw,plan,bearing,source,shift)
     return {'status':'ready','version':1,'stamp':stamp,'fetched_at':raw['fetched_at'],
             'missing':sorted(missing),'radius_ft':RADIUS,
             'frame':{'bearing_deg':bearing,'bearing_source':source,
-                     'anchor':'footprint' if any(p.covers(Point(0,0)) for _,p in _buildings(raw)) else 'geocode','shift_ft':list(shift)},
+                     'anchor':'footprint' if covering else 'geocode','shift_ft':list(shift)},
             'ground':ground,'roads':roads,'houses':houses,'cover':cover}
 
 
@@ -270,9 +305,60 @@ def _context():
 
 
 def _state(key):
-    identity = (str(_path('state')),key)
-    saved = _failures.get(identity) or _load(_path('state'))
-    return saved if saved.get('key')==key else {'key':key,'shift_ft':[0,0]}
+    path = str(_path('state'))
+    saved = _load(_path('state'))
+    file_key = saved.get('key')
+    if path in _state_files and _state_files[path]!=file_key:
+        for identity in list(_failures):
+            if identity[0]==path: _failures.pop(identity,None)
+    _state_files[path] = file_key
+    home = house_map.lookup_context()[0]
+    home_key = _hash(home) if home else None
+    saved = _failures.get((path,key)) or saved
+    shift = saved.get('shift_ft',[0,0]) if saved.get('home_key')==home_key else [0,0]
+    state = dict(saved) if saved.get('key')==key else {'key':key}
+    state.update(home_key=home_key,shift_ft=shift)
+    return state
+
+
+def _merge_refresh(data,old):
+    """A partial same-frame fetch fills gaps without throwing away kept pieces."""
+    if not old: return data
+    if not any(data.get(p) for p in ('roads','buildings','addresses','terrain','dem')): return old
+    missing = set(data.get('missing') or [])
+    for piece,fields in (('footprints',('buildings','addresses')),('land_cover',('terrain',))):
+        if piece not in missing: continue
+        for field in fields:
+            data[field] = list({_hash(item):item for item in (old.get(field) or [])+(data.get(field) or [])}.values())
+        if piece not in (old.get('missing') or []) and old.get(fields[0]): missing.discard(piece)
+    if 'elevation' in missing and old.get('dem'):
+        if not data.get('dem'): data['dem'] = old['dem']
+        else:
+            grid = data['dem']; new_at,old_at = _sampler(grid),_sampler(old['dem'])
+            values = []
+            for row in range(grid['rows']):
+                for col in range(grid['cols']):
+                    x,y = grid['origin'][0]+col*grid['step_m'],grid['origin'][1]+row*grid['step_m']
+                    value = new_at(x,y)
+                    values.append(old_at(x,y) if value is None else value)
+            data['dem'] = pack_grid(grid['origin'],grid['step_m'],grid['cols'],grid['rows'],values)
+        grid = data['dem']
+        values = struct.unpack('<%di'%(grid['cols']*grid['rows']),base64.b64decode(grid['heights_b64']))
+        if RAW_NODATA not in values: missing.discard('elevation')
+    data['missing'] = sorted(missing)
+    return data
+
+
+def _compiled(raw,plan,bearing,source,shift):
+    global _cache
+    cache_key = _compile_key(raw,plan,bearing,source,shift)
+    # Serialise misses independently of fetch/state writes. Recheck after waiting.
+    with _compile_lock:
+        with _lock:
+            if _cache and _cache[0]==cache_key: return _cache[1]
+        result = compile_neighbourhood(raw,plan,bearing,source,shift)
+        with _lock: _cache = cache_key,result
+        return result
 
 
 def _exact(home):
@@ -290,6 +376,7 @@ def _start(home,token,key):
     def run():
         global _active
         status,reason = None,None
+        refresh_missing = []
         try:
             coords = house_map.maps.geocode_address(home)
             if not coords or not _exact(home):
@@ -298,13 +385,27 @@ def _start(home,token,key):
                 status,reason = 'none','The home address has no supported map location.'
             else:
                 data = house_map.fetch_raw(*coords,token)
+                refresh_missing = list(data.get('missing') or [])
                 # Only local feature fields cross the persistence boundary.
                 data = {name:data.get(name) for name in ('roads','buildings','addresses','terrain','dem','missing')}
-                data.update(key=key,raw_version=RAW_VERSION,fetched_at=datetime.now(timezone.utc).isoformat().replace('+00:00','Z'))
-                data['stamp'] = _hash(data)
+                fetched_at = datetime.now(timezone.utc).isoformat().replace('+00:00','Z')
+                data.update(key=key,raw_version=RAW_VERSION,fetched_at=fetched_at)
+                warm = False
                 with _lock:
                     if _context()[2]==key and _path('raw')==raw_path:
-                        _write(raw_path,data)
+                        old = _load(raw_path)
+                        if old.get('key')!=key or old.get('raw_version')!=RAW_VERSION: old = {}
+                        data = _merge_refresh(data,old)
+                        if data is not old:
+                            data['stamp'] = _hash(data)
+                            _write(raw_path,data)
+                        state = _state(key)
+                        state.update(raw_stamp=data['stamp'],last_refresh={'at':fetched_at,'missing':refresh_missing})
+                        _write(state_path,state)
+                        warm = True
+                if warm:
+                    site = twin_site.site()
+                    _compiled(data,twin_store.current(),site['front_bearing_deg'],site['front_bearing_source'],state['shift_ft'])
         except Exception:
             status,reason = 'unavailable','The map could not be fetched. Try Refresh map later.'
         finally:
@@ -312,9 +413,10 @@ def _start(home,token,key):
                 if _context()[2]==key and _path('state')==state_path:
                     state = _state(key)
                     state.update(attempted_at=time.time(),status=status,reason=reason)
-                    _failures[(str(state_path),key)] = state
-                    try: _write(state_path,state)
-                    except OSError: pass
+                    try:
+                        _write(state_path,state)
+                        _failures.pop((str(state_path),key),None)
+                    except OSError: _failures[(str(state_path),key)] = state
                 _active = None
             twin_store.notify_change()
     _job = threading.Thread(target=run,name='twin-neighbourhood',daemon=True)
@@ -333,7 +435,6 @@ def refresh():
 
 
 def read():
-    global _cache
     home,token,key,reason = _context()
     if reason: return {'status':'none','reason':reason}
     if not _exact(home): return {'status':'none','reason':'The home address needs an exact map match.'}
@@ -353,12 +454,7 @@ def read():
     plan,site = twin_store.current(),twin_site.site()
     bearing,source = site['front_bearing_deg'],site['front_bearing_source']
     shift = state.get('shift_ft',[0,0])
-    cache_key = _hash([COMPILE_VERSION,raw['stamp'],bearing,source,plan,shift])
-    with _lock:
-        if _cache and _cache[0]==cache_key: return _cache[1]
-    result = compile_neighbourhood(raw,plan,bearing,source,shift)
-    with _lock: _cache = cache_key,result
-    return result
+    return _compiled(raw,plan,bearing,source,shift)
 
 
 def save_shift(body):
@@ -368,11 +464,12 @@ def save_shift(body):
     if not isinstance(shift,list) or len(shift)!=2 or any(type(v) not in (int,float) or not math.isfinite(v) or abs(v)>200 for v in shift):
         raise ValueError('Each shift must be between -200 and 200 feet.')
     _,_,key,_ = _context()
+    if key is None: raise RuntimeError('There is no map to shift yet.')
     with _lock:
         state = _state(key)
         state['shift_ft'] = list(shift)
         _write(_path('state'),state)
-        _failures[(str(_path('state')),key)] = state
+        _failures.pop((str(_path('state')),key),None)
     twin_store.notify_change()
     return {'shift_ft':list(shift)}
 
