@@ -11,7 +11,8 @@ import { roofSupportShelf } from './roof_support_shelf.js';
 import { flatCeilingOn } from '../ceiling_slots.js';
 import { roofArea, roofEdges } from '../roof_box_contract.js';
 import { contains } from '../twin_generator.js';
-import { materialLines } from './library.js';
+import { materialLines, libraryPlantHref } from './library.js';
+import { plantSpeciesMap } from '../plant_species.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
 import { keepPlace } from './keep_place.js';
 import { drawSelectionCard, drawMaterialsList, sameSelectionSubject, selectionCardLayout } from './selection_card.js';
@@ -183,11 +184,13 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     const nextLayout = JSON.stringify([getSelection().room, members.map(ref => ref.slots), roomFeatures, record?.kind === 'yard_rooms' ? !!haLink?.state()?.available : null, record?.kind === 'building' ? `building:${JSON.stringify([record.piece.foundation, record.piece.materials, getPlan().materials, canEdit()])}` : record?.kind === 'roof' ? `${record.piece.kind}:${record.piece.ridge}:${JSON.stringify(flags)}` : record?.kind === 'porch_fireplace' ? JSON.stringify([record.porchId,record.piece.at,!!record.piece.mantel,!!record.piece.hearth,record.piece.model,record.piece.materials,record.piece.fire?.switch,record.room?.polygon,canEdit()]) : record?.kind === 'porch_door' ? JSON.stringify([record.porchId,record.piece.model,record.piece.materials,record.room?.polygon,canEdit()]) : record?.kind === 'porch_stair' ? JSON.stringify([record.porchId,!!record.piece.rail,record.piece.materials,record.piece.rail?.materials,record.room?.polygon,canEdit()]) : ['solar_zone', 'stair', 'porch_side'].includes(record?.kind)?JSON.stringify([record.piece, record.edge, record.porch?.stairs, record.porch?.doors, record.porch?.fireplaces, record.porch?.sides, canEdit()]):record?.kind==='anchor'?`${record.kind}:${record.piece.kind}`:record?.kind, materials, canEdit(), record && siteShapeKinds.includes(record.kind) ? [record.piece, canEdit()] : record && (isObject(record) || record.kind === 'opening') ? record.piece : null,
       roof && [roof.edges, roof.support, roof.host, roof.thickness_ft, roof.fascia, roof.plate, roof.area, roof.roof_frame, roof.ends, roof.gable_ends, roof.underside, record.building.walls], record && [record.piece.gutter, record.building?.porches?.map(p => [p.id, p.gutter]), hasHostedTilt(record)]]);
     host.hidden = !record;
+    const speciesName = record?.kind === 'planting' && record.piece.species
+      ? plantSpeciesMap()[record.piece.species]?.name || record.piece.preset : null;
     // Object properties participate in the layout signature. A completed Size
     // save must not detach Turn while the person is typing the next edit.
     const editingItem = record?.kind === 'item' && [...inputs.values()].some(({ input, baseline, queued }) =>
       document.activeElement === input || queued || raw(input) !== baseline);
-    if (record && (layout === nextLayout + porchLayout + garageLayout + cornerLayout || editingItem) && selection?.pieceId === next.pieceId && selection?.buildingId === next.buildingId) {
+    if (record && (layout === nextLayout + porchLayout + garageLayout + cornerLayout + (speciesName || '') || editingItem) && selection?.pieceId === next.pieceId && selection?.buildingId === next.buildingId) {
       headingNode.textContent = title(record);
       if (pitchNote) pitchNote.hidden = record.piece.pitch_source !== 'photos';
       if (acceptButton) acceptButton.hidden = record.piece.state !== 'ghost' && !flags.length;
@@ -210,7 +213,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       if (kindIsEquipment(record)) equipmentShelf.refresh(record);
       return;
     }
-    selection = next; layout = nextLayout + porchLayout + garageLayout + cornerLayout; disposeSlots(); host.replaceChildren(); inputs = new Map(); acceptButton = null; pitchNote = null;
+    selection = next; layout = nextLayout + porchLayout + garageLayout + cornerLayout + (speciesName || ''); disposeSlots(); host.replaceChildren(); inputs = new Map(); acceptButton = null; pitchNote = null;
     haSection = null;
     if (!record) return;
     const { piece, kind, building } = record;
@@ -344,6 +347,12 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
         await op({ op: 'set', building: building.id, id: piece.id, field: 'gutter', value });
         layout = null; draw();
       }));
+    }
+    if (speciesName) {
+      const line = document.createElement('p'); line.textContent = 'Species: ' + speciesName;
+      const link = document.createElement('a'); link.textContent = 'Edit species'; link.href = libraryPlantHref(piece.species);
+      link.dataset.editSpecies = ''; link.target = '_blank'; link.rel = 'noopener';
+      host.append(line, link);
     }
     if (isObject(record) || kind === 'opening') drawObjectShelf(host, record, { library, ownSlot, canEdit, queue, op, report, getKit, getPlan,
       getRecord: () => findPiece(getPlan(), piece.id, building?.id), devices: haLink?.state()?.devices || [] });
@@ -678,7 +687,13 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     pending = run.catch(() => {});
     return run;
   }
-  return { draw, queue, remove, loadNames, dispose: disposeSlots, showRoofEdge(handle) {
+  const refreshSpecies = () => {
+    if (selection && findPiece(getPlan(), selection.pieceId, selection.buildingId)?.kind === 'planting') draw(selection);
+  };
+  document.addEventListener('chf-plant-species-changed', refreshSpecies);
+  return { draw, queue, remove, loadNames, dispose() {
+    document.removeEventListener('chf-plant-species-changed', refreshSpecies); disposeSlots();
+  }, showRoofEdge(handle) {
     const next = { pieceId: handle.id, buildingId: handle.building };
     selection = next; edgeIndex = handle.edge; layout = null; draw(next);
   } };

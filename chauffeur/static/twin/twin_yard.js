@@ -18,8 +18,10 @@ export function presetTree(preset, seed, options, season) {
   if (presetOptions && tree.options?.copy) tree.options.copy(structuredClone(presetOptions));
   else tree.loadPreset(preset);
   if (options) {
+    const barkTint = tree.options.bark.tint;
     tree.options.bark.tint = tree.options.leaves.tint = 0xffffff;
     tree.options.copy(cleanOptions(options));
+    if (tree.options.bark.textured === false && options.bark?.tint === undefined) tree.options.bark.tint = barkTint;
   }
   tree.options.seed = seed;
   // EZ-Tree builds the trunk and branches into one mesh. Record each branch's

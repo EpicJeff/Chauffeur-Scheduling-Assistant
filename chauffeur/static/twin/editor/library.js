@@ -39,6 +39,7 @@ import { planes } from '../twin_roof.js';
 export { materialName } from './material_catalog.js';
 export const libraryMaterialHref = id => (window.chfBase ?? '../') + 'house/library?material=' + encodeURIComponent(id);
 export const libraryModelHref = id => (window.chfBase ?? '../') + 'house/library?model=' + encodeURIComponent(id);
+export const libraryPlantHref = id => (window.chfBase ?? '../') + 'house/library?plant=' + encodeURIComponent(id);
 
 export function porchSidesLine(porch) {
   const {type, lower, rail_in} = porchSides(porch);

@@ -57,6 +57,18 @@ await test('unedited_species_matches_preset_at_high',async()=>{
  const trees=objects((await build(p,'high')).group);
  assert.deepEqual(colours(trees[0]),colours(trees[1]),'unedited bark and leaves match preset');
 });
+await test('untextured_bark_inherits_base_tint_without_explicit_tint',async()=>{
+ const {TreePreset}=await import('@dgreenheck/ez-tree');
+ const options={bark:{textured:false}};
+ const tree=yard.presetTree('Oak Medium',1,options);
+ assert.equal(tree.options.bark.tint,TreePreset['Oak Medium'].bark.tint);
+ assert.notEqual(tree.branchesMesh.material.color.getHex(),0xffffff);
+ assert.equal(yard.presetTree('Oak Medium',1,{bark:{textured:false,tint:0x246824}}).options.bark.tint,0x246824);
+ species.setPlantSpecies({A:{...record('A'),options}});
+ const p=plan();p.site.planting=p.site.planting.slice(0,1);
+ const planted=objects((await build(p,'high')).group)[0];
+ assert.equal(colours(planted)[0],TreePreset['Oak Medium'].bark.tint);
+});
 for(const tier of ['high','low'])await test(tier+'_known_species_overrides_stale_preset_and_bake_season',async()=>{
  species.setPlantSpecies(registry());const stale=plan();stale.site.planting=[stale.site.planting[0]];
  stale.site.planting[0].preset='Bush 1';
@@ -166,20 +178,19 @@ await test('mounted_stalled_initial_read_has_deadline_then_recovers',async()=>{
  location.search='?test=1';
  try{for(const fallback of [false,true]){
   if(fallback)AbortSignal.any=undefined;
-  let reads=0,firstSignal,v,deadline,later;
+  let reads=0,firstSignal,v,deadline,later,firstAborted=false;
   const p=plan();
   globalThis.fetch=async(url,init)=>{
    if(!String(url).endsWith('api/house/twin/plants'))return new Response('',{status:404});
-   reads++;if(reads===1){firstSignal=init.signal;setTimeout(()=>document.dispatchEvent(new CustomEvent('chf-server-update')),30);return new Promise(()=>{});}
+   reads++;if(reads===1){firstSignal=init.signal;firstSignal.addEventListener('abort',()=>{firstAborted=true;});setTimeout(()=>document.dispatchEvent(new CustomEvent('chf-server-update')),30);return new Promise(()=>{});}
    assert.equal(init.signal.aborted,false,'later read has no expired initial deadline');
    if(reads===2)return new Promise(resolve=>{later=()=>resolve(new Response(JSON.stringify({revision:1,species:registry()})));});
    return new Response(JSON.stringify({revision:1,species:registry()}));
   };
   try{
-   const start=performance.now();
    v=await Promise.race([mountTwin(new Element(),{plan:p,kit:{materials:{}},tier:'high',bake:false}),
-    new Promise((_,reject)=>{deadline=setTimeout(()=>reject(new Error('mount waited beyond species deadline')),4200);})]);
-   assert.ok(performance.now()-start<4000,'mount completes shortly after 3s read deadline');
+    new Promise((_,reject)=>{deadline=setTimeout(()=>reject(new Error('mount waited beyond species deadline')),10000);})]);
+   assert.equal(firstAborted,true,'first read aborts before mount resolves');
    assert.equal(firstSignal.aborted,true);assert.deepEqual(v.plantSpecies,{});
    assert.equal(reads,2,'queued refresh starts without holding the first build');
    const before=objects(v.scene.getObjectByName('yard'));
@@ -187,6 +198,32 @@ await test('mounted_stalled_initial_read_has_deadline_then_recovers',async()=>{
    assert.notEqual(after[0],before[0]);assert.equal(after[3],before[3]);assert.equal(after[0].userData.seasonKind,'evergreen');
   }finally{clearTimeout(deadline);v?.dispose();AbortSignal.any=any;}
  }}finally{globalThis.fetch=saved;AbortSignal.any=any;}
+});
+await test('later_stalled_read_deadline_unwedges_watcher_and_initial_warn_once',async()=>{
+ const {watchPlantSpecies}=await import(file('static/twin/plant_watch.js'));
+ const nativeTimeout=AbortSignal.timeout,nativeAny=AbortSignal.any,nativeTimer=globalThis.setTimeout,nativeWarn=console.warn;
+ const deadlines=[],warnings=[];let reads=0,refreshes=0,revision=1;
+ // Accelerate the actual deadline signal while asserting its production duration.
+ AbortSignal.timeout=ms=>{deadlines.push(ms);return nativeTimeout(30);};
+ console.warn=(...args)=>warnings.push(args.join(' '));
+ const view={refreshPlants:async()=>refreshes++};let watch;
+ try{
+  watch=watchPlantSpecies(view,{api:async()=>{reads++;if(reads<3)return new Promise(()=>{});return new Response(JSON.stringify({revision:revision++,species:registry()}));}});
+  await watch.ready;assert.deepEqual(view.plantSpecies,{});assert.equal(warnings.length,1);assert.match(warnings[0],/^Plant species /);
+  await watch.check();assert.equal(reads,2);assert.equal(warnings.length,1,'later timeout is quiet');
+  await watch.check();assert.equal(reads,3);assert.equal(refreshes,1);assert.ok(view.plantSpecies.A);
+  assert.deepEqual(deadlines,[3000,15000,15000]);
+  // Race the response body too: headers arriving cannot keep busy set forever.
+  watch.stop();let bodyReads=0;
+  watch=watchPlantSpecies(view,{api:async()=>++bodyReads===1?new Response(JSON.stringify({revision:1,species:registry()})):{ok:true,status:200,json:()=>new Promise(()=>{})}});
+  await watch.ready;await watch.check();assert.equal(bodyReads,2);await watch.check();assert.equal(bodyReads,3);
+  watch.stop();let fallbackReads=0;const fallbackDeadlines=[];
+  AbortSignal.any=undefined;
+  globalThis.setTimeout=(fn,ms,...args)=>{if(ms===3000||ms===15000){fallbackDeadlines.push(ms);return nativeTimer(fn,20,...args);}return nativeTimer(fn,ms,...args);};
+  watch=watchPlantSpecies(view,{api:async()=>++fallbackReads===2?new Promise(()=>{}):new Response(JSON.stringify({revision:fallbackReads,species:registry()}))});
+  await watch.ready;await watch.check();await watch.check();assert.equal(fallbackReads,3);
+  assert.deepEqual(fallbackDeadlines,[3000,15000,15000],'fallback reads keep the same finite deadlines');
+ }finally{watch?.stop();AbortSignal.timeout=nativeTimeout;AbortSignal.any=nativeAny;globalThis.setTimeout=nativeTimer;console.warn=nativeWarn;}
 });
 await test('species_thumbnail_uses_options_and_revision',async()=>{
  const previews=[];

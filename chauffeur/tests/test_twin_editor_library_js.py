@@ -483,7 +483,7 @@ abort.abort();view.dispose();console.log(`${passed}/${passed} passed`);
 def run():
     code, output = run_node(REGRESSIONS, {'root': ROOT.as_posix()})
     print(output)
-    assert 'Plant species read failed' not in output, 'mounted fixture must serve the species catalogue'
+    assert 'Plant species ' not in output, 'mounted fixture must serve the species catalogue'
     if code:
         raise SystemExit(code)
     from services import twin_model_bridge, twin_model_ops, twin_library
@@ -499,7 +499,7 @@ def run():
     code, output = run_node(SELECTIONS, {'root': ROOT.as_posix(), 'household': twin_store.current(),
         'catalogue': catalogue, 'materials': twin_materials.catalogue()['materials'], 'kit': twin_library.kit('modern_farmhouse')})
     print(output)
-    assert 'Plant species read failed' not in output, 'mounted fixture must serve the species catalogue'
+    assert 'Plant species ' not in output, 'mounted fixture must serve the species catalogue'
     if code:
         raise SystemExit(code)
     model = twin_model_bridge.assemble(fixture)[0]
@@ -523,7 +523,7 @@ def run():
         data.write_text(json.dumps({'root': ROOT.as_posix(), 'flat': twin_model_bridge.flatten(model), 'kit': kit}), encoding='utf-8')
         result = subprocess.run([shutil.which('node'), str(driver), str(data)], capture_output=True, text=True, timeout=60)
         print(result.stdout, end='')
-        assert 'Plant species read failed' not in result.stdout + result.stderr, 'mounted fixture must serve the species catalogue'
+        assert 'Plant species ' not in result.stdout + result.stderr, 'mounted fixture must serve the species catalogue'
         if result.returncode:
             raise AssertionError(result.stderr)
 

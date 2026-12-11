@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Material library</title>
+  <title>Library</title>
   {% include 'ha_theme.html' %}
   <script>
     window.chfBase = location.pathname.endsWith('/house/library/') ? '../../' : '../';
@@ -16,6 +16,7 @@
     }
     const imports = {
       'three': window.chfBase + {{ 'static/vendor/three-r187/three.module.js' | ver | tojson }},
+      '@dgreenheck/ez-tree': window.chfBase + {{ 'static/vendor/ez-tree/ez-tree.es.js' | ver | tojson }},
       'three/addons/exporters/GLTFExporter.js': window.chfBase + {{ 'static/vendor/three-r187/addons/exporters/GLTFExporter.js' | ver | tojson }},
       'three/addons/': window.chfBase + 'static/vendor/three-r187/addons/'
     };
@@ -38,8 +39,8 @@
 </head>
 <body class="bg-gray-900 text-gray-100">
   {% include 'nav.html' %}
-  <main id="material-library" aria-label="Material library">
-    <h1>Material library</h1>
+  <main id="material-library" aria-label="Library">
+    <h1>Library</h1>
     <a href="{{ _up }}house/editor">House editor</a>
     <p>Changes here apply everywhere this material is used.</p>
   </main>

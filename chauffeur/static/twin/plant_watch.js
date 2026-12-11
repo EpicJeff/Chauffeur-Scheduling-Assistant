@@ -5,27 +5,26 @@ import { shareServerStream } from './server_stream.js';
 export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + path, init) } = {}) {
   const halt = new AbortController();
   view.plantSpecies = {}; setPlantSpecies({});
-  let initial = true, revision = null, busy = null, rerun = false, timer = null;
+  let initial = true, revision = null, busy = null, rerun = false, timer = null, warned = false;
   const stopStream = shareServerStream();
   function stop() {
     halt.abort(); clearInterval(timer); stopStream();
   }
   async function read(first) {
     let signal = halt.signal, deadline = null, relay = null, abort = null;
-    if (first) {
-      if (AbortSignal.any && AbortSignal.timeout) {
-        signal = AbortSignal.any([halt.signal, AbortSignal.timeout(3000)]);
-      } else {
-        const limit = new AbortController();
-        relay = () => limit.abort(halt.signal.reason);
-        halt.signal.addEventListener('abort', relay, { once: true });
-        deadline = setTimeout(() => limit.abort(new DOMException('Plant species read timed out', 'TimeoutError')), 3000);
-        signal = limit.signal;
-      }
+    const timeout = first ? 3000 : 15000;
+    if (AbortSignal.any && AbortSignal.timeout) {
+      signal = AbortSignal.any([halt.signal, AbortSignal.timeout(timeout)]);
+    } else {
+      const limit = new AbortController();
+      relay = () => limit.abort(halt.signal.reason);
+      halt.signal.addEventListener('abort', relay, { once: true });
+      deadline = setTimeout(() => limit.abort(new DOMException('Plant species read timed out', 'TimeoutError')), timeout);
+      signal = limit.signal;
     }
     try {
       // Race the whole read, including the body, even for transports that do
-      // not settle their promise on abort. Later reads use only the halt signal.
+      // not settle their promise on abort. Every read has a finite deadline.
       return await Promise.race([
         (async () => {
           const response = await api('api/house/twin/plants', { signal });
@@ -51,6 +50,9 @@ export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + p
       try {
         ({ response, catalogue } = await read(initial));
       } catch (error) {
+        if (initial && !warned && !halt.signal.aborted && error?.name === 'TimeoutError') {
+          warned = true; console.warn('Plant species initial read timed out; using kit presets until a retry succeeds.');
+        }
         // Fetch's TypeError is the browser's offline/network-failure response.
         if (!halt.signal.aborted && error?.name !== 'TimeoutError' && !(error instanceof TypeError)) console.error('Plant species read failed:', error);
         return;
