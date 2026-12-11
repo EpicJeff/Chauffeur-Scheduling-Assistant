@@ -10,7 +10,7 @@ from services import ma_api, ha_api, storage, auth, twin_sound_music as music
 
 ROOM = 'room-speaker'
 TWIN = 'chauffeur-twin-test-device'
-MEDIA = dict(uri='spotify:track:0fIC59ZyS8ThtUF0Um6zuD', media_type='track',
+MEDIA = dict(uri='spotify:track:4demoTrackId0000000001', media_type='track',
              title='Test song', artist='Test artist', album='Test album', duration=298,
              source_id='Spotify', queue_item_id=None, elapsed_time=10.,
              elapsed_time_last_updated=1000.)
@@ -24,7 +24,7 @@ class Mirror(unittest.TestCase):
         self.queue = dict(state='idle', current_item=None)
         self.twin = dict(state='idle', elapsed_time=0, elapsed_time_last_updated=1001.)
         self.search = {}
-        self.providers = [dict(domain='spotify', instance_id='spotify--HF5EE7Fa')]
+        self.providers = [dict(domain='spotify', instance_id='spotify--Demo1234')]
         self.delay = .86
         self.refuse = False
         self.never_play = False
@@ -80,7 +80,7 @@ class Mirror(unittest.TestCase):
 
     def test_provider_mapping_live_position_latency_and_idempotence(self):
         self.assertEqual(self.listen(), dict(state='playing', title='Test song', artist='Test artist'))
-        self.assertEqual(self.commands('play_media')[0]['media'], 'spotify--HF5EE7Fa://track/0fIC59ZyS8ThtUF0Um6zuD')
+        self.assertEqual(self.commands('play_media')[0]['media'], 'spotify--Demo1234://track/4demoTrackId0000000001')
         self.assertEqual(self.commands('seek')[0]['position'], 12)  # 10 + 1 + .86 + .86
         self.assertAlmostEqual(music._leases[TWIN]['latency'], .86)
         self.listen(); self.assertEqual(len(self.commands('play_media')), 1)
@@ -94,8 +94,8 @@ class Mirror(unittest.TestCase):
         self.listen(); self.assertEqual(len(self.commands('play_media')), 2)
 
     def test_resolution_priority_queue_provider_ma_radio_search_and_no_match(self):
-        self.queue = dict(state='playing', current_item={'media_item': {'uri': 'siriusxm--zsQ7shXH://radio/demo'}})
-        self.listen(); self.assertEqual(self.commands('play_media')[-1]['media'], 'siriusxm--zsQ7shXH://radio/demo')
+        self.queue = dict(state='playing', current_item={'media_item': {'uri': 'siriusxm--Demo5678://radio/demo'}})
+        self.listen(); self.assertEqual(self.commands('play_media')[-1]['media'], 'siriusxm--Demo5678://radio/demo')
         self.assertFalse(any(c in ('providers', 'music/search') for c, _ in self.calls))
         self.queue['state'] = 'idle'
         for domain in ['apple_music', 'tidal', 'deezer']:
@@ -158,7 +158,7 @@ class Mirror(unittest.TestCase):
 
     def test_existing_copy_without_a_lease_is_adopted_without_replaying(self):
         self.twin.update(state='playing', elapsed_time=11,
-                         current_item={'media_item': {'uri': 'spotify--HF5EE7Fa://track/0fIC59ZyS8ThtUF0Um6zuD'}})
+                         current_item={'media_item': {'uri': 'spotify--Demo1234://track/4demoTrackId0000000001'}})
         self.assertEqual(self.listen()['state'], 'playing')
         self.assertFalse(self.commands('play_media')); self.assertFalse(self.commands('seek'))
         self.assertIn(TWIN, music._leases)

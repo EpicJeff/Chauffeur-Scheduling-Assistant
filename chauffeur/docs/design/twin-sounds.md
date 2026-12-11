@@ -81,8 +81,8 @@ twin (mower, garage door, fans and HVAC) sound when they run.
 
 ## Music
 
-**How it works: a mirror by copy (revised 2026-12-11 after the spike, owner:
-"a mirror of whatever is playing on the speakers").** The twin page registers a
+**How it works: a mirror by copy (revised 2026-12-11 after the spike; the
+owner asked for a mirror of whatever the speakers play).** The twin page registers a
 hidden Sendspin player through the app's existing relay (`/api/sendspin/ws`,
 `music_logic.js`), named `Chauffeur twin <4 chars of device id>`, with one stable
 id per device (the spike found old web clients left behind as dead players, so
@@ -108,13 +108,12 @@ pauses or stops, the copy does the same (checked on each lease renewal, every
 twin's panner in that room, with the wall rules above. The room's real player
 is never commanded.
 
-**Why copy and not grouping (spike, Exercise Room Sonos, MA 2.11.0rc6).**
+**Why copy and not grouping (spike, one Sonos room, MA 2.11.0rc6).**
 Grouping worked (join 0.3 s, leave seamless, speaker volume untouched), but
 every join restarted the room's own stream: a 2 to 4 s dropout for anyone in
 that room, on a track and on radio alike. The twin would interrupt the house
 each time someone focused a room. Grouping is also refused by half the
-speakers (Master Bedroom, Rear Porch, Pool Bar, Pool Porch and Sunroom Sonos,
-the Chromecast TV). A copy never touches the room, works on every speaker, and
+speakers (older single Sonos speakers and Chromecast). A copy never touches the room, works on every speaker, and
 started in 0.86 s, staying within 1.4 s of the speaker after one seek (the seek
 latency correction brings that under 0.5 s). Spotify played the room and the
 copy at once on the same account. The cost: the copy is not sample-locked to
