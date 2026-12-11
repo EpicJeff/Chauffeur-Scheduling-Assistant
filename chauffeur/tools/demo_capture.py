@@ -89,6 +89,8 @@ OPT_IN_SHOTS += ('library-plants', 'twin-plant-species')
 OPT_IN_SHOTS += ('twin-sound',)
 FIREPLACE_MODEL_SHOTS = ('twin-fireplace-model-turn0', 'twin-fireplace-model-turn90', 'twin-fireplace-model-mount')
 OPT_IN_SHOTS += FIREPLACE_MODEL_SHOTS
+ALPHA_STONE_STILLS = ('twin-alpha-stone', 'twin-alpha-stone-focus', 'twin-alpha-stone-close')
+OPT_IN_SHOTS += ('twin-alpha-stone',)
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -222,6 +224,13 @@ SURFACE_LABELS.update(dict(zip(FIREPLACE_MODEL_SHOTS, (
     'Side-authored firebox with an explicit back mount'))))
 
 OVERVIEW_CAMERA = dict(position=[-9, 12.5, 20], target=[8.3, 0.2, -2.1])
+SURFACE_LABELS.update(dict(zip(ALPHA_STONE_STILLS, (
+    'Two invented grill islands, cutout stone on an RGBA (left) and an RGB (right) texture',
+    'Grill islands: RGBA stone keeps the cutout path, RGB stone loads opaque',
+    'Grill island end faces: hidden doors behind the cutout stone'))))
+# Islands stand at plan (12, -16) and (20, -16) ft; the close pose sits between their end faces.
+ALPHA_STONE_FOCUS_CAMERA = dict(position=[4.88, 1.8, 8.8], target=[4.88, .45, 4.88])
+ALPHA_STONE_CLOSE_CAMERA = dict(position=[4.88, .9, 6.6], target=[4.88, .45, 4.88])
 ROBOT_MOWER_CAMERA = dict(position=[8.2, 3.2, 10.2], target=[4.7, .1, 5.8])
 # Close elevated SE framing putting dark wet porch deck & lawn behind both the
 # porch eave (c=1.0 heavy streams, left) and the hip wing eave (c<=0.35 thin
@@ -434,6 +443,15 @@ SURFACE_STATE = r"""({shot, final = false}) => {
         && ['pit','table','line','trough'].every(id => view.live?.peek?.()['switch.demo_fire_'+id]?.state === 'on')
         && view.plan.site?.fire_pit?.length === 3
         && view.plan.effect_fixtures?.some(f => f.entity === 'switch.demo_fire_trough');
+    }
+  }
+  if (shot.startsWith('twin-alpha-stone')) {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final && ready) {
+      let pending = false;
+      view.scene.traverse(o => { if (o.userData?.pendingImport) pending = true; });
+      ready = !pending && ['demo-grill-island-rgba', 'demo-grill-island-rgb']
+        .every(id => (view.plan?.site?.furniture || []).some(p => p.id === id));
     }
   }
   if (shot.startsWith('twin-fireplace-model-')) {
@@ -1177,6 +1195,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated += ('twin-mower-equipment-editor',)
         isolated += FIRE_SHOTS
         isolated += FIREPLACE_MODEL_SHOTS
+        isolated += ('twin-alpha-stone',)
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -1363,6 +1382,17 @@ def _capture_fire(page, name, save, goto_surface, out, clip=False):
     if clip:
         with _shot_stage(name, 'four second fire clip'):
             (Path(out) / (name + '.webm')).write_bytes(base64.b64decode(page.evaluate(FIRE_CLIP), validate=True))
+
+
+def _capture_alpha_stone(page, save, goto_surface):
+    goto_surface(page, 'twin-alpha-stone', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+    for still, pose in zip(ALPHA_STONE_STILLS, (None, ALPHA_STONE_FOCUS_CAMERA, ALPHA_STONE_CLOSE_CAMERA)):
+        with _shot_stage(still, 'grill islands loaded', timeout=MODEL_READY_TIMEOUT):
+            if pose:
+                page.evaluate('(pose) => {const v = window.__twin; v.controls.minDistance = .2; v.setCameraState(pose); v.render();}', pose)
+            page.wait_for_function('(shot) => (' + SURFACE_STATE + ')({shot, final:true}).ready',
+                                   arg=still, timeout=MODEL_READY_TIMEOUT)
+        save(page, still, True)
 
 
 def _capture_fireplace_model(page, name, save, goto_surface):
@@ -1641,6 +1671,7 @@ def _still_names(shots):
             LINE_CORNER_STILLS if shot == 'twin-line-corner' else
             TV_GLOW_STILLS if shot == 'twin-tv-glow' else
             LIGHT_ON_MODEL_STILLS if shot == 'twin-light-on-model' else
+            ALPHA_STONE_STILLS if shot == 'twin-alpha-stone' else
             EDITOR_LIGHT_PREVIEW_STILLS if shot == 'twin-editor-light-preview' else
             SHADE_MATCH_STILLS if shot == 'twin-shade-match' else
             SKY_ORBIT_STILLS if shot == 'twin-sky-orbit' else
@@ -2399,6 +2430,9 @@ def _capture_pages(served, data, token, out, shots):
             if name in shots:
                 setup_page(desktop)
                 _capture_fire(desktop, name, save, goto_surface, out, clip=data.get('clip', False))
+        if 'twin-alpha-stone' in shots:
+            setup_page(desktop)
+            _capture_alpha_stone(desktop, save, goto_surface)
         for name in FIREPLACE_MODEL_SHOTS:
             if name in shots:
                 setup_page(desktop)
@@ -3802,6 +3836,9 @@ def _run_worker(out, shots, now, guard):
         if any(s in FIRE_SHOTS for s in shots):
             from tools.demo_seed import seed_fire_lookdev
             seed_fire_lookdev(fake)
+        if 'twin-alpha-stone' in shots:
+            from tools.demo_seed import seed_grill_islands
+            seed_grill_islands()
         for shot in FIREPLACE_MODEL_SHOTS:
             if shot in shots:
                 from tools.demo_seed import seed_fireplace_model

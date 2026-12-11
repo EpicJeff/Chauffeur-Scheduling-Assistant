@@ -29,7 +29,7 @@ INVENTED_TEXT = frozenset((
     'Moonkite team practice', 'Cloud orchestra', 'Paper comet workshop', 'Pretend Meadow',
     'Imaginary music loft', 'Make-believe craft studio', 'Moonbeam lantern', 'Starlight floor lamp',
     'Cloud room temperature', 'Cloud room', 'Demo ground', 'Demo cottage', 'Demo hip wing', 'Garden awning', 'Porch camera',
-    'Demo sofa', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo garage sensor', 'Demo Weeping Maple',
+    'Demo sofa', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo grill island RGB', 'Demo grill island RGBA', 'Stone', 'Cabinet', 'Counter', 'Demo garage sensor', 'Demo Weeping Maple',
     'Seat', 'Frame', 'Cushion', 'Glass', 'Clover rover', 'Clover rover dock', 'Demo ceiling fan',
     'Demo lighting pack', 'Wall sconce', 'Table lamp', 'Side table', 'Planter',
     'Demo TV', 'Body', 'Screen', 'Demo wall sconce', 'Demo twin lamp', 'Brass', 'Shade', 'Mount', 'Bulb', 'Lower bulb', 'Upper bulb',
@@ -1288,8 +1288,10 @@ class _MeshPart:
                     self.indices.extend((a, a + 2, a + 3, a, a + 3, a + 1))
 
 
-def _pack_glb(materials, parts):
-    """Pack multi-material MeshParts into a self-contained binary glTF 2.0 (.glb)."""
+def _pack_glb(materials, parts, images=()):
+    """Pack multi-material MeshParts into a self-contained binary glTF 2.0 (.glb).
+
+    images: PNG bytes embedded in the BIN chunk; texture i samples image i."""
     blob = bytearray()
     buffer_views = []
     accessors = []
@@ -1342,6 +1344,7 @@ def _pack_glb(materials, parts):
             primitives[-1]['attributes']['TEXCOORD_0'] = len(accessors)
             accessors.append({'bufferView': uv_bv, 'componentType': 5126, 'count': len(part.uvs), 'type': 'VEC2'})
 
+    image_views = [append_bytes(png) for png in images]
     while len(blob) % 4:
         blob.append(0)
     doc = {
@@ -1355,6 +1358,9 @@ def _pack_glb(materials, parts):
         'bufferViews': buffer_views,
         'accessors': accessors,
     }
+    if image_views:
+        doc['images'] = [{'bufferView': view, 'mimeType': 'image/png'} for view in image_views]
+        doc['textures'] = [{'source': i} for i in range(len(image_views))]
     json_bytes = json.dumps(doc, separators=(',', ':')).encode('utf-8')
     while len(json_bytes) % 4:
         json_bytes += b' '
@@ -1777,6 +1783,80 @@ def seed_fireplace_model(variant):
 
     twin_store.update_model(place, 'edit', note='demo side firebox placement')
     return asset
+
+
+def _demo_png(size, pixel, alpha):
+    """Square 8-bit PNG: colour type 6 (RGBA, alpha 255 everywhere) when alpha, else type 2 (RGB)."""
+    import zlib
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    rows = b''.join(b'\x00' + b''.join(bytes(pixel(x, y)) + (b'\xff' if alpha else b'')
+                                        for x in range(size)) for y in range(size))
+    ihdr = struct.pack('>IIBBBBB', size, size, 8, 6 if alpha else 2, 0, 0, 0)
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b'')
+
+
+def _slate(x, y):
+    # Invented ledgestone courses: 8 px rows, staggered joints, per-stone tone.
+    row, joint = y // 8, (x + (y // 8) * 11) % 21
+    if y % 8 == 0 or joint == 0:
+        return (52, 50, 48)
+    tone = 96 + ((row * 37 + (x + row * 11) // 21 * 53) % 48)
+    return (tone, tone - 6, tone - 12)
+
+
+def grill_island_glb(alpha):
+    """Invented outdoor grill island (1.8 x 0.92 x 0.75 m, front +Z).
+
+    Stone cladding is alphaMode MASK on an opaque texture, as some exporters
+    write it: RGB PNG when alpha is False, RGBA PNG with alpha 255 when True.
+    Cabinet doors sit just inside the cladding on both ends, so ambient
+    occlusion that skips the stone shows their outlines through it."""
+    stone = dict(_pbr((1, 1, 1), roughness=.9), name='Stone', alphaMode='MASK')
+    stone['pbrMetallicRoughness']['baseColorTexture'] = {'index': 0}
+    materials = [stone, dict(_pbr((.16, .16, .17), roughness=.45, metallic=.6), name='Cabinet'),
+                 dict(_pbr((.86, .84, .80), roughness=.3), name='Counter')]
+    cladding, cabinet, counter = _MeshPart(0, uvs=[]), _MeshPart(1), _MeshPart(2)
+    w, h, d = 1.8, .88, .75
+    cladding.add_beveled_box(0, h / 2, 0, w, h, d, bevel=.005)
+    for x in (-w / 2 + .03, w / 2 - .03):
+        for z in (-.18, .18):
+            cabinet.add_beveled_box(x, .44, z, .02, .6, .3, bevel=.004)
+    for x in (-.45, .45):
+        cabinet.add_beveled_box(x, .44, d / 2 + .012, .7, .62, .02, bevel=.004)
+    counter.add_beveled_box(0, h + .02, 0, w + .06, .04, d + .06, bevel=.006)
+    png = _demo_png(64, _slate, alpha)
+    return _pack_glb(materials, [cladding, cabinet, counter], [png])
+
+
+DEMO_GRILL_ISLANDS = (('demo-grill-island-rgba', 'Demo grill island RGBA', True, [12.0, -16.0]),
+                      ('demo-grill-island-rgb', 'Demo grill island RGB', False, [20.0, -16.0]))
+
+
+def seed_grill_islands():
+    """Two invented islands side by side: the same stone saved RGBA (left) and RGB (right)."""
+    from pathlib import Path
+    root = _require_demo_storage('demo grill island seed')
+    from services import twin_imports, twin_store
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo grill island seed refused non-demo twin store')
+    placed = []
+    for item_id, label, alpha, at in DEMO_GRILL_ISLANDS:
+        if label not in INVENTED_TEXT:
+            raise RuntimeError('demo grill island text outside invented vocabulary')
+        asset = twin_imports.create({item_id + '.glb': grill_island_glb(alpha)}, label, 'furniture')['id']
+        placed.append(dict(id=item_id, name=label, asset=asset, object_kind='furniture', at=list(at),
+                           rotation=0, scale=1.0, casts_shadow=True))
+
+    def place(before):
+        model = copy.deepcopy(before)
+        site = model.setdefault('site', {})
+        ids = {p['id'] for p in placed}
+        site['furniture'] = [p for p in site.get('furniture', []) if p.get('id') not in ids] + placed
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo grill islands')
+    return [p['asset'] for p in placed]
 
 
 def furnish_demo_room():
