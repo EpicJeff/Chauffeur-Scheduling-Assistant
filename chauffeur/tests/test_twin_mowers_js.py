@@ -32,6 +32,23 @@ async function fixture(parent=true,initialStale=false,{prepare=()=>{},edit}={}){
  t.button=name=>document.querySelector('[data-mower-card="m"]').querySelectorAll('button').find(b=>b.textContent===name);
  t.dispose=()=>{t.layer.stop();assert.deepEqual(targets.map(o=>(o.__listeners||[]).length),counts,'all mower listeners removed');t.cleanup();};return t;
 }
+check('sound points reuse rows and follow the live node and machine state',async()=>{
+ const {worldToLot}=await import(file('static/twin/model_anchors.js'));
+ const t=await fixture();try{
+  const points=t.layer.soundPoints(),row=points[0],at=row.at;
+  assert.equal(row.id,'mower:m');assert.equal(row.type,'mower');assert.equal(row.t,0);
+  for(const [state,level] of [['mowing',1],['returning',.7],['paused',0],['docked',0]]){
+   t.states['lawn_mower.yard'].state=state;t.update();
+   assert.equal(t.layer.soundPoints(),points);assert.equal(points[0],row);assert.equal(row.at,at);assert.equal(row.t,level);
+   assert.deepEqual(row.at,worldToLot(t.node.getWorldPosition(new THREE.Vector3())));
+  }
+  t.states['lawn_mower.yard'].state='mowing';t.update();t.clock+=121000;t.layer.draw();assert.equal(t.layer.soundPoints()[0].t,0,'old fix is stale');
+  t.clock=2000;t.states['device_tracker.yard'].last_updated=new Date(2000).toISOString();t.update();
+  t.current.stale=()=>true;t.layer.draw();assert.equal(t.layer.soundPoints()[0].t,0,'stale controller');
+  t.current.stale=()=>false;t.node.removeFromParent();t.layer.draw();assert.equal(t.layer.soundPoints()[0].t,0,'missing node');
+  t.layer.stop();assert.equal(t.layer.soundPoints().length,0);
+ }finally{t.dispose();}
+});
 check('first docked GPS auto-pins only once across updates',async()=>{
  const t=await fixture(true,false,{prepare:t=>{t.mower.gps_anchor=null;t.states['device_tracker.yard'].attributes={latitude:40.123,longitude:-75.456};}});
  try{

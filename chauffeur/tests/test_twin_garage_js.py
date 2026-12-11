@@ -440,6 +440,7 @@ await test('live_modes_follow_picked_sensor_placed_sensor_and_existing_cover',as
  for(const picked of [true,false])for(const entity of ['cover.g','binary_sensor.x']){
   const p=fixture(),b=p.buildings[0],o=b.openings.find(o=>o.id==='garage');if(picked)o.entity=entity;
   const scene=new THREE.Scene(),door=D.buildGarageDoor(o,{material});
+  door.position.set(2,3,4);door.rotation.y=.4;door.scale.setScalar(.3048);
   Object.assign(door.userData.garageOpening,{building:b.id,opening:o.id});scene.add(door);
   const canvas=document.createElement('canvas');document.body.append(canvas);
   const frameSteps=new Set();
@@ -448,9 +449,15 @@ await test('live_modes_follow_picked_sensor_placed_sensor_and_existing_cover',as
   let stale=false;const states={[entity]:{state:entity.startsWith('cover.')?'opening':'on'},'cover.other':{state:'closed'}};
   const placed={building:b.id,host:{opening:o.id},at:[1,1,1],device_id:'g',kind:entity.startsWith('cover.')?'garage':'contact',entity_id:picked?'cover.other':entity};
   const live={layout:()=>({markers:[placed],rooms:[]}),peek:()=>states,state:id=>states[id],stale:()=>stale,rooms:()=>[],subscribe:()=>()=>{},energy:()=>({}),setMode(){},getMode:()=> 'all'};
+  const reference=door.clone();reference.updateWorldMatrix(true,true);
+  const soundCentre=new THREE.Box3().setFromObject(reference).getCenter(new THREE.Vector3());
   const modes=mountModes(view,live);
   const travel=()=>door.userData.garageOpening.travel;
+  const sound=view.garageSoundPoints(),row=sound[0],at=row.at;
   try{
+   assert.equal(row.id,`garage:${b.id}:${o.id}`);assert.equal(row.type,'garage_door');assert.equal(row.size_ft,o.width);assert.equal(row.t,0);assert.equal(row.indoor,false);
+   for(const [i,value] of [soundCentre.x/.3048,-soundCentre.z/.3048,soundCentre.y/.3048].entries())
+    assert.ok(Math.abs(row.at[i]-value)<1e-6);
    assert.equal(travel(),1,'first update after mount jumps to initial state');
    assert.equal(frameSteps.size,0,'no frame step after initial jump');
    stale=true;modes.update();assert.equal(travel(),0,'stale jumps closed');assert.equal(frameSteps.size,0);
@@ -458,10 +465,12 @@ await test('live_modes_follow_picked_sensor_placed_sensor_and_existing_cover',as
    states[entity].state=entity.startsWith('cover.')?'closing':'off';modes.update();
    assert.equal(travel(),1,'fresh -> fresh change animates');assert.equal(frameSteps.size,1);
    step(6);assert.ok(Math.abs(travel()-.5)<1e-6);assert.equal(frameSteps.size,1);
-   step(6);assert.equal(travel(),0);assert.equal(frameSteps.size,0,'deregisters when at rest');
+   assert.equal(view.garageSoundPoints(),sound);assert.equal(sound[0],row);assert.equal(row.at,at);assert.equal(row.t,1);
+   step(6);assert.equal(travel(),0);assert.equal(frameSteps.size,0,'deregisters when at rest');assert.equal(row.t,0);
    states[entity].state=entity.startsWith('cover.')?'open':'on';modes.update();
    assert.equal(travel(),0,'opening animates');assert.equal(frameSteps.size,1);
    step(6);assert.ok(Math.abs(travel()-.5)<1e-6);
+   assert.equal(row.t,1);
    states[entity].state=entity.startsWith('cover.')?'closing':'off';modes.update();
    step(3);assert.ok(Math.abs(travel()-.25)<1e-6,'reverses mid-travel');
    states[entity].state='unavailable';modes.update();assert.equal(frameSteps.size,1);
@@ -469,9 +478,13 @@ await test('live_modes_follow_picked_sensor_placed_sensor_and_existing_cover',as
    // Mid-travel stop() jumps closed and removes the frame step.
    states[entity].state=entity.startsWith('cover.')?'open':'on';modes.update();step(3);
    assert.ok(travel()>0&&frameSteps.size===1);
+   stale=true;modes.update();assert.equal(row.t,0,'stale snaps silently');
+   stale=false;modes.update();states[entity].state=entity.startsWith('cover.')?'closed':'off';modes.update();step(3);
+   assert.ok(travel()>0&&frameSteps.size===1&&row.t===1,'stop still exercises a moving door');
   }finally{modes.stop();canvas.remove();}
   assert.equal(travel(),0,'stop jumps closed');
   assert.equal(frameSteps.size,0,'stop removes frame step');
+  assert.equal(view.garageSoundPoints,undefined);assert.equal(sound.length,0);assert.equal(row.t,0);
  }
 });
 await test('live_modes_recollects_garage_doors_on_twinrebuilt_and_removes_listener_on_stop',async()=>{
@@ -497,9 +510,16 @@ await test('live_modes_recollects_garage_doors_on_twinrebuilt_and_removes_listen
   assert.equal(frameSteps.size,1,'yard rebuild retains the active animation');
   step(1);assert.ok(first.userData.garageOpening.travel>travelBeforeYard,'door continues moving after yard rebuild');
   // Simulate viewer rebuild replacing the door group.
-  scene.remove(first);const rebuilt=makeDoor();scene.add(rebuilt);
+  scene.remove(first);const rebuilt=makeDoor(),parent=new THREE.Group();
+  parent.position.set(4,2,-6);parent.rotation.y=.6;parent.scale.setScalar(.3048);
+  parent.add(rebuilt);scene.add(parent);
+  const reference=parent.clone();reference.updateWorldMatrix(true,true);
+  const centre=new THREE.Box3().setFromObject(reference).getCenter(new THREE.Vector3());
   assert.equal(rebuilt.userData.garageOpening.travel,0,'fresh rebuilt door starts closed');
   host.dispatchEvent(new Event('twinrebuilt'));
+  for(const [i,value] of [centre.x/.3048,-centre.z/.3048,centre.y/.3048].entries())
+   assert.ok(Math.abs(view.garageSoundPoints()[0].at[i]-value)<1e-6,
+    'cold rebuilt parent transform reaches the sound position before a render');
   assert.equal(rebuilt.userData.garageOpening.travel,1,'twinrebuilt jumps new door to current target');
   assert.equal(frameSteps.size,0,'twinrebuilt drops old animation step');
   // Later fresh change animates the rebuilt door.

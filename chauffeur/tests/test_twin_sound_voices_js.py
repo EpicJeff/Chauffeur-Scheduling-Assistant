@@ -32,7 +32,7 @@ const grains=c=>c.nodes.filter(n=>n.kind==='buffer'&&!n.loop);
 registerHooks({load(url,ctx,next){const result=next(url,ctx);if(url===file('static/twin/sound/voices.js'))return {...result,source:String(result.source).replace('    output,', '    output, timeline,')};return result;}});
 const {createVoice}=await import(file('static/twin/sound/voices.js'));
 const {SOUND_TYPES}=await import(file('static/twin/sound/types.js'));
-const grainTypes=['waterfall','sheer','fountain','deck_jet','bubbler','spa_jet','pool_surface','fire','rain'];
+const grainTypes=['waterfall','sheer','fountain','deck_jet','bubbler','spa_jet','pool_surface','fire','rain','garage_door'];
 """
 
 DRIVER = PRELUDE + FAKE + r"""
@@ -44,14 +44,14 @@ await test('all types are silent but alive at zero; graph budget is at most 12',
   assert.equal(v.output.channelCount,SOUND_TYPES[type].positional?1:2,type);
   assert.equal(v.output.curve[2048],0,type+' zero must stay zero through normalization');
   assert.ok(v.output.curve.every(x=>Math.abs(x)<10**(-1/20)),type+' output ceiling');
-  v.stop();advance(c,10);
+  v.stop();advance(c,30);
   assert.ok(c.nodes.every(n=>n.disconnected),type);}
  assert.equal(timers.size,0);
 });
 await test('all grain types produce scheduled source/gain pairs at one',()=>{
  for(const type of grainTypes){const c=context(),v=createVoice(c,type,{seed:17});v.set({t:1});advance(c,100);
   assert.ok(grains(c).length>0,type);assert.ok(grains(c).every(g=>g.ends>g.started[0]),type);
-  if(type!=='fire'&&type!=='rain')assert.ok(grains(c).every(g=>g.ends-g.started[0]<=.008001),type+' droplets exceed 8ms');
+  if(!['fire','rain','garage_door'].includes(type))assert.ok(grains(c).every(g=>g.ends-g.started[0]<=.008001),type+' droplets exceed 8ms');
   assert.ok(grains(c).every(g=>g.out.length===0||g.out[0].kind==='gain'),type);v.stop();advance(c,10);}
 });
 await test('pump pitch rises; partial settings retain pitch and all updates ramp from when',()=>{
@@ -59,6 +59,29 @@ await test('pump pitch rises; partial settings retain pitch and all updates ramp
  v.set({t:.2},1);const low=fundamental.frequency.value;v.set({size_ft:5},2);assert.equal(fundamental.frequency.value,low);
  v.set({t:1},3);assert.ok(fundamental.frequency.value>low);
  assert.equal(fundamental.frequency.calls.at(-1)[1],3);v.stop();advance(c,10);
+});
+await test('machine motors, blade modulation, vent swell and seeded chain rattle',()=>{
+ const m=context(),mower=createVoice(m,'mower');const motor=m.nodes.find(n=>n.kind==='osc');
+ mower.set({t:0});assert.equal(motor.frequency.value,160);mower.set({t:1});assert.equal(motor.frequency.value,220);
+ assert.ok(motor.wave.imag.length>=4);assert.ok(m.nodes.some(n=>n.kind==='osc'&&n.frequency.value>=3&&n.frequency.value<=5));
+ assert.ok(m.nodes.some(n=>n.type==='bandpass'&&n.frequency.value===1500&&n.Q.value===1));mower.stop();advance(m,10);
+ const f=context(),fan=createVoice(f,'fan');const blade=f.nodes.find(n=>n.kind==='osc');
+ fan.set({t:.25});assert.equal(blade.frequency.value,6);fan.set({t:1});assert.equal(blade.frequency.value,12);
+ assert.ok(f.nodes.some(n=>n.type==='lowpass'&&n.frequency.value===700));fan.stop();advance(f,10);
+  const h=context(),hvac=createVoice(h,'hvac');hvac.set({t:1},2);assert.deepEqual(h.nodes[0].gain.calls.at(-1),[1,2,1.5]);
+   hvac.stop(.1);assert.deepEqual(h.nodes[0].gain.calls.at(-1),[0,.1,.2]);
+   const tau=h.nodes[0].gain.calls.at(-1)[2];
+   assert.ok(Math.exp(-1.2/tau)<.0025,'vent tail falls to e^-6 before the cut');
+  assert.ok(h.nodes.filter(n=>n.started).every(n=>Math.abs(n.ends-1.3)<1e-6));
+  advance(h,10);assert.ok(h.nodes.some(n=>!n.disconnected),'vent release survives half a second');advance(h,20);
+  assert.ok(h.nodes.every(n=>n.disconnected));
+ const chain=seed=>{const c=context(),v=createVoice(c,'garage_door',{seed});v.set({t:1});advance(c,100);
+  assert.equal(c.nodes[0].gain.calls.at(-1)[2],.15);const g=grains(c);assert.ok(g.length>=65&&g.length<=90);
+  assert.ok(c.nodes.some(n=>n.type==='sawtooth'&&n.frequency.value===95));
+  assert.ok(c.nodes.some(n=>n.type==='highpass'&&n.frequency.value===2000));
+  const times=g.map(n=>n.started[0]);v.set({t:0});advance(c,4);const count=grains(c).length;advance(c,10);assert.equal(grains(c).length,count);
+  v.stop();advance(c,10);return times;};
+ assert.deepEqual(chain(8),chain(8));assert.notDeepEqual(chain(8),chain(9));
 });
 await test('fire Poisson rate rises, gas has no crackle',()=>{
  const count=(type,t)=>{const c=context(),v=createVoice(c,type,{seed:28});v.set({t});advance(c,800);const n=grains(c).length;v.stop();advance(c,10);return n;};
@@ -211,7 +234,7 @@ await test('cost harness renders 10s per type plus the eight-voice mix without s
   return next(spec,ctx);
  }});
  const {renderCost}=await import(file('tests/twin_sound_render.mjs'));
- const results=await renderCost();assert.equal(results.length,15);assert.equal(rendered.length,15);
+ const results=await renderCost();assert.equal(results.length,Object.keys(SOUND_TYPES).length+1);assert.equal(rendered.length,results.length);
  for(let i=0;i<results.length;i++){
   const result=results[i],c=rendered[i];assert.equal(result.duration,10);assert.equal(result.t,1);
   assert.ok(Number.isFinite(result.wall_ms)&&result.wall_ms>=0);assert.ok(Number.isFinite(result.setup_ms));
@@ -238,7 +261,7 @@ await test('live cost steps every 50ms with 100ms lookahead and subtracts a matc
   }
  };
  const {renderCostLive}=await import(file('tests/twin_sound_render.mjs'));
- const results=await renderCostLive();assert.equal(results.length,15);assert.equal(rendered.length,30);
+ const results=await renderCostLive();assert.equal(results.length,Object.keys(SOUND_TYPES).length+1);assert.equal(rendered.length,results.length*2);
  for(let i=0;i<results.length;i++){
   const baseline=rendered[2*i],live=rendered[2*i+1],result=results[i];
   assert.equal(baseline.nodes.length,1);assert.equal(baseline.nodes[0].kind,'gain');assert.equal(baseline.nodes[0].gain.value,0);

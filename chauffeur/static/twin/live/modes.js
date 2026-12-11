@@ -15,6 +15,7 @@ import { registerSecurity } from './security.js';
 import { registerMowing } from './mow_zones.js';
 import { svgIcon } from './glance_icons.js';
 import { garageLink, garageTarget, garageDriver } from '../garage_door.js';
+import { worldToLot } from '../model_anchors.js';
 import { modeShows, modeName, readModes, saveModes } from './mode_state.js';
 import { mountModeKey } from './mode_key.js';
 export { modeShows } from './mode_state.js';
@@ -143,13 +144,23 @@ export function mountModes(view, live) {
   const flames = [], smoke = [];
   const emberMaterials = new Set();
   const garageDoors = [];
+  const garageSoundRows = [], garageBox = new THREE.Box3(), garageCentre = new THREE.Vector3();
+  const garageSoundPoints = () => garageSoundRows;
+  view.garageSoundPoints = garageSoundPoints;
   function collectGarageDoors() {
     garageDoors.length = 0;
+    garageSoundRows.length = 0;
     const currentLayout = live.layout();
     view.scene.traverse(mesh => {
       if (mesh.userData.garageOpening) {
         const { building, opening } = mesh.userData.garageOpening;
-        garageDoors.push({ group: mesh, entity: garageLink(currentLayout, view.plan, building, opening).entity, driver: garageDriver(mesh) });
+        const raw = view.plan.buildings?.find(b => b.id === building)?.openings?.find(o => o.id === opening);
+        mesh.updateWorldMatrix(true, true);
+        garageBox.setFromObject(mesh).getCenter(garageCentre);
+        const at = worldToLot(garageCentre), sound = {id: `garage:${building}:${opening}`, type: 'garage_door', at,
+          indoor: false, size_ft: raw?.width ?? 1, t: 0};
+        garageSoundRows.push(sound);
+        garageDoors.push({ group: mesh, sound, entity: garageLink(currentLayout, view.plan, building, opening).entity, driver: garageDriver(mesh) });
       }
     });
   }
@@ -294,7 +305,11 @@ export function mountModes(view, live) {
   let garageMounted = false;
   function stepGarageDoors(dt) {
     let moving = false;
-    for (const door of garageDoors) if (door.driver.step(dt)) moving = true;
+    for (const door of garageDoors) {
+      const moved = door.driver.step(dt);
+      door.sound.t = moved ? 1 : 0;
+      if (moved) moving = true;
+    }
     if (!moving) view.frameSteps?.delete(stepGarageDoors);
   }
   function onTwinRebuilt() {
@@ -325,6 +340,7 @@ export function mountModes(view, live) {
     for (const door of garageDoors) {
       const open = !stale && garageTarget(door.entity, states[door.entity]).open;
       door.driver.set(open, { animate: animateDoors });
+      if (!animateDoors || door.driver.t === (open ? 1 : 0)) door.sound.t = 0;
       if (animateDoors && door.driver.t !== (open ? 1 : 0)) anyGarageMoving = true;
     }
     garageMounted = !stale;
@@ -526,6 +542,9 @@ export function mountModes(view, live) {
       host?.removeEventListener?.('twinrebuilt', onTwinRebuilt);
       host?.removeEventListener?.('twinyardrebuilt', onYardRebuilt);
       view.frameSteps?.delete(stepGarageDoors);
+      for (const row of garageSoundRows) row.t = 0;
+      garageSoundRows.length = 0;
+      if (view.garageSoundPoints === garageSoundPoints) delete view.garageSoundPoints;
       for (const door of garageDoors) door.driver.set(false, { animate: false });
       for (const flame of flames) flame.visible = false;
       for (const mesh of smoke) mesh.visible = false;

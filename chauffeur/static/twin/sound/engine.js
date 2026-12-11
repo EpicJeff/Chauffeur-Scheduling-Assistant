@@ -6,9 +6,9 @@ const FT = .3048, RAMP = .3, LISTENER_RAMP = .03;
 const clamp = n => Math.max(0, Math.min(1, Number(n) || 0));
 const target = (param, value, when) => param.setTargetAtTime(value, when, RAMP);
 const lot = p => [p[0] / FT, -p[2] / FT, p[1] / FT];
-const world = p => [p[0] * FT, p[2] * FT, -p[1] * FT];
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const AXES = ['X', 'Y', 'Z'], POSE = ['position', 'forward', 'up'];
+const TYPE_KEYS = Object.keys(SOUND_TYPES);
 const rankCandidates = (a, b) => b.audible - a.audible || a.source.id.localeCompare(b.source.id);
 function impulse(ctx) {
   const buffer = ctx.createBuffer(2, Math.ceil(ctx.sampleRate * .6), ctx.sampleRate);
@@ -35,8 +35,15 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
   const lastListener = {position: [0, 0, 0], forward: [0, 0, 0], up: [0, 0, 0]};
   let masterTarget = null, suspendTimer = null;
   const voices = new Map(), drivers = new Map(), occlusion = new Map(), retiring = new Map();
+  let occlusionGeneration = 0;
+  const types = Object.fromEntries(TYPE_KEYS.map(type => [type, 0]));
+  const stats = {enabled: false, voices: 0, sources: 0, mainMs: 0, types};
+  const sourceArgs = {low, drivers, seconds: 0, layout: null, machines: null};
   const candidates = [], candidatePool = [], keep = new Set();
   const silenceRejection = promise => promise?.catch?.(() => {});
+  function pruneOcclusion(row, id) {
+    if (row.generation < occlusionGeneration) occlusion.delete(id);
+  }
   function cancelSuspend() { clearTimeout(suspendTimer); suspendTimer = null; }
   function releaseRetiring() {
     for (const {timer, release} of retiring.values()) { clearTimeout(timer); release(); }
@@ -51,7 +58,8 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
   }
   function retire(row) {
     row.voice.stop(ctx.currentTime);
-    target(row.gain.gain, 0, ctx.currentTime);
+    // HVAC owns its longer vent release; keep its routing gain steady for it.
+    if (row.type !== 'hvac') target(row.gain.gain, 0, ctx.currentTime);
     // Let the voice contract's stop ramp finish before releasing the routing.
     const release = () => {
       row.filter.disconnect(); row.gain.disconnect(); row.panner?.disconnect(); row.send.disconnect();
@@ -133,18 +141,33 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
       if (!listener?.position) return;
       const plan = getPlan() || {}, position = lot(listener.position), revision = plan.revision ?? plan.rev ?? null;
       const changed = lastPlan !== plan || lastRevision !== revision;
+      if (changed) {
+        // Keep the previous generation; prune absent sources only on plan changes.
+        occlusion.forEach(pruneOcclusion);
+      }
       if (changed || !wallListener || distance(wallListener, position) > 1) {
-        occlusion.clear(); wallListener = position; listenerIndoor = modules.isIndoor(plan, position);
+        ++occlusionGeneration; wallListener = position; listenerIndoor = modules.isIndoor(plan, position);
         lastPlan = plan; lastRevision = revision;
       }
-      const readings = modules.soundSources(plan, states, stale, weather, {seconds, low, drivers});
+      sourceArgs.seconds = seconds; sourceArgs.layout = frame.layout; sourceArgs.machines = frame.machines;
+      const readings = modules.soundSources(plan, states, stale, weather, sourceArgs);
       sourceCount = readings.length;
       candidates.length = readings.length;
       for (let i = 0; i < readings.length; i++) {
         const source = readings[i];
         const type = SOUND_TYPES[source.type];
-        let walls = occlusion.get(source.id);
-        if (walls === undefined) { walls = source.at ? modules.wallCrossings(plan, wallListener, source.at) : 0; occlusion.set(source.id, walls); }
+        let occluded = occlusion.get(source.id);
+        if (!occluded) {
+          occluded = {walls: 0, at: [0, 0, 0], positioned: false, generation: -1};
+          occlusion.set(source.id, occluded);
+        }
+        if (occluded.generation !== occlusionGeneration || occluded.positioned !== !!source.at ||
+            source.at && distance(occluded.at, source.at) > 1) {
+          occluded.walls = source.at ? modules.wallCrossings(plan, wallListener, source.at) : 0;
+          if (source.at) for (let k = 0; k < 3; k++) occluded.at[k] = source.at[k];
+          occluded.positioned = !!source.at; occluded.generation = occlusionGeneration;
+        }
+        const walls = occluded.walls;
         const range = source.at ? distance(position, source.at) : 0;
         const audible = type.level * source.t * .5 ** walls * (type.positional ? type.ref_ft / Math.max(type.ref_ft, range) : 1);
         const candidate = candidatePool[i] ??= {source: null, walls: 0, audible: 0};
@@ -173,13 +196,16 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
         const indoor = listenerIndoor && (source.indoor || SOUND_TYPES[source.type].indoor);
         if (row.indoor !== indoor) { target(row.send.gain, indoor ? .12 : 0, when); row.indoor = indoor; }
         if (row.panner && (!row.at || distance(row.at, source.at) > 1e-7)) {
-          const p = world(source.at);
           if (row.panner.positionX) for (let i = 0; i < AXES.length; i++) {
             const param = row.panner['position' + AXES[i]];
-            if (row.at === null) param.value = p[i]; else target(param, p[i], when);
+            const value = (i === 0 ? source.at[0] : i === 1 ? source.at[2] : -source.at[1]) * FT;
+            if (row.at === null) param.value = value; else target(param, value, when);
           }
-          else row.panner.setPosition(...p);
-          row.at = source.at;
+          else row.panner.setPosition(source.at[0] * FT, source.at[2] * FT, -source.at[1] * FT);
+          // Live machines mutate their reused coordinate arrays in place.
+          // Keep a private snapshot so their next move can be detected.
+          row.at ??= [0, 0, 0];
+          for (let k = 0; k < 3; k++) row.at[k] = source.at[k];
         }
       }
       const ear = ctx.listener;
@@ -197,7 +223,12 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
       overview = factor; applyMaster();
       mainMs = performance.now() - started;
     },
-    stats() { return {enabled, voices: voices.size, sources: sourceCount, mainMs}; },
+    stats() {
+      for (const type of TYPE_KEYS) types[type] = 0;
+      for (const row of voices.values()) ++types[row.type];
+      stats.enabled = enabled; stats.voices = voices.size; stats.sources = sourceCount; stats.mainMs = mainMs;
+      return stats;
+    },
     dispose() {
       if (disposed) return;
       engine.disable(); disposed = true;

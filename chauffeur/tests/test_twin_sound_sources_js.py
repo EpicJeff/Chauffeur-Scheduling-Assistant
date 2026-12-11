@@ -58,6 +58,15 @@ await test('cached sources reuse output rows and weather rows across frames with
  near(next.find(r=>r.type==='rain').t,.4);sources(p,{},false,{},opts);
  const restored=sources(p,{},false,weather,opts);assert.equal(restored.find(r=>r.type==='rain'),refs.get('weather:rain'));
 });
+await test('layout fans and live machines append to yard sources; quiet rows are skipped',()=>{
+ const fan={device_id:'f',kind:'fan',entity_id:'fan.f',at:[2,3,4],yard:true};
+ const p={},layout={devices:[fan],markers:[fan]},states={'fan.f':{state:'on'}};
+ const machines=[{id:'mower:m',type:'mower',at:[5,6,0],t:1,size_ft:1,indoor:false},
+  {id:'garage:b:o',type:'garage_door',at:[0,0,0],t:.001,size_ft:8,indoor:false},
+  {id:'quiet',type:'mower',t:0}];
+ const rows=sources(p,states,false,{}, {layout,machines});assert.deepEqual(rows.map(r=>r.type),['fan','mower']);
+ assert.equal(rows[1],machines[0]);assert.equal(sources(p,states,true,{}, {layout,machines}).length,1);
+});
 finish();
 """
 if __name__ == '__main__':

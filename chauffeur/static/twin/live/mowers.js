@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { groundAt } from '../twin_ground.js';
 import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
+import { worldToLot } from '../model_anchors.js';
 import { sendOp } from '../editor/api.js';
 // The controls registry loads first: its controls share helpers through a cycle.
 import './kinds.js';
@@ -22,6 +23,7 @@ const reading = state => {
 // remain authored coordinates; no models, geometry or GPU resources are added.
 export function mountMowers({view, live = () => view.live, now = Date.now, edit = sendOp}) {
   const rows = new Map(), moving = new Set(), events = new AbortController();
+  const soundRows = [], soundPosition = new THREE.Vector3();
   const canvas = view.renderer3.domElement, host = canvas.parentElement;
   const point = new THREE.Vector3(), screen = new THREE.Vector3(), quaternion = new THREE.Quaternion();
   const cameraMatrix = new THREE.Matrix4(), projection = new THREE.Matrix4();
@@ -177,7 +179,8 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
       if (!row) {
         const button = document.createElement('button'); button.type = 'button'; button.dataset.mowerLabel = id;
         Object.assign(button.style, {position: 'fixed', pointerEvents: 'auto', transform: 'translate(-50%, -50%)', minHeight: '44px'});
-        labels.append(button); row = {label: button, track: createTrack()}; rows.set(id, row);
+        labels.append(button); row = {label: button, track: createTrack(),
+          sound: {id: `mower:${id}`, type: 'mower', at: [0, 0, 0], indoor: false, size_ft: 1, t: 0}}; rows.set(id, row);
         button.addEventListener('click', e => {e.stopPropagation(); selected = id; card();}, {signal: events.signal});
       }
       Object.assign(row, entry); row.dock = objects.get(entry.object.dock);
@@ -346,9 +349,20 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
       if (raycaster.intersectObject(row.node, true).length) {e.stopImmediatePropagation(); selected = row.object.id; card(); return;}
     }
   }, {signal: events.signal, capture: true});
-  return {draw, update() {nodesDirty = statesDirty = true; draw();}, stop() {
+  return {draw, soundPoints() {
+    soundRows.length = 0;
+    if (stopped) return soundRows;
+    for (const row of rows.values()) {
+      const sound = row.sound;
+      sound.t = !row.node?.parent || row.stale || !row.connected || current?.stale?.() ? 0
+        : row.state?.state === 'mowing' ? 1 : row.state?.state === 'returning' ? .7 : 0;
+      if (row.node?.parent) worldToLot(row.node.getWorldPosition(soundPosition), sound.at);
+      soundRows.push(sound);
+    }
+    return soundRows;
+  }, update() {nodesDirty = statesDirty = true; draw();}, stop() {
     if (stopped) return; stopped = true; clearTimeout(settleTimer); unsubscribe?.(); events.abort(); close();
     delete view.mowerPlanPoint; delete view.setMowerJobProgress; jobProgress.clear();
-    for (const row of rows.values()) restore(row); rows.clear(); moving.clear(); labels?.remove(); sheet?.remove();
+    for (const row of rows.values()) restore(row); rows.clear(); moving.clear(); soundRows.length = 0; labels?.remove(); sheet?.remove();
   }};
 }
