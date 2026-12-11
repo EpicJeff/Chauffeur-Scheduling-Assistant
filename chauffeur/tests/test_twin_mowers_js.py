@@ -43,7 +43,9 @@ check('accepted fixes, shared plan projection and progress hooks',async()=>{
  t.update();assert.equal(fixes.length,1,'out-of-order fixes rejected by the track do not paint coverage');
  t.view.setMowerJobProgress('m',63);assert.match(document.querySelector('[data-mower-label="m"]').textContent,/· 63%/);
  await t.open();assert.match(document.querySelector('[data-mower-card="m"]').textContent,/This job: 63% cut/);
+ assert.doesNotMatch(document.querySelector('[data-mower-card="m"]').textContent,/Progress:/);
  t.view.setMowerJobProgress('m',null);assert.doesNotMatch(document.querySelector('[data-mower-label="m"]').textContent,/63%/);
+ assert.match(document.querySelector('[data-mower-card="m"]').textContent,/Progress: 31%/);
  const before=t.view.mowerPlanPoint('m',{lat:40,lon:-75});
  t.view.plan=structuredClone(t.view.plan);t.view.plan.site.furniture[0].gps_anchor.lat+=.0001;
  const after=t.view.mowerPlanPoint('m',{lat:40,lon:-75});

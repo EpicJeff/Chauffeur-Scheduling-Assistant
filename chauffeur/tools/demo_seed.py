@@ -510,7 +510,7 @@ def seed_mowing_coverage(fake):
     old_history, old_positions = ha_api.get_history, ha_api.get_position_history
     fake.orig.setdefault('get_history', old_history)
     fake.orig.setdefault('get_position_history', old_positions)
-    ha_api.get_history = lambda eid, hours=24: history if eid == DEMO_MOWER_ENTITY else old_history(eid, hours)
+    ha_api.get_history = lambda eid, hours=24, ttl=300: history if eid == DEMO_MOWER_ENTITY else old_history(eid, hours, ttl=ttl)
     ha_api.get_position_history = lambda eid, since, end_iso=None: points if eid == 'device_tracker.demo_clover' else old_positions(eid, since, end_iso)
     fake.states['switch.demo_clover_front']['state'] = 'on'
     fake.states['sensor.demo_clover_progress']['state'] = '50'

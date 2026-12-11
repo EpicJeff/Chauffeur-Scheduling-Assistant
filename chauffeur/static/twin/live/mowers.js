@@ -125,7 +125,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     const text = (tag, value) => {const n = document.createElement(tag); n.textContent = value; sheet.append(n); return n;};
     text('h2', row.object.name || 'Robot mower');
     text('p', `Battery: ${level(row.battery)}`);
-    if (row.source.progress) text('p', `Progress: ${level(row.progress)}`);
+    if (row.source.progress && !jobProgress.has(selected)) text('p', `Progress: ${level(row.progress)}`);
     if (jobProgress.has(selected)) text('p', `This job: ${jobProgress.get(selected)}% cut`);
     if (!row.connected) text('p', 'Home Assistant is not connected');
     if (row.stale) text('p', 'Position stale');

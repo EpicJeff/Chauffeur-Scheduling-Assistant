@@ -17,8 +17,30 @@ export function pointInPolygon({x,y}, polygon) {
 
 export function zoneMask(polygons, bounds, size) {
   const mask=new Uint8Array(size*size), dx=(bounds.maxX-bounds.minX)/size, dy=(bounds.maxY-bounds.minY)/size;
-  for(let y=0;y<size;y++)for(let x=0;x<size;x++)
-    if(polygons.some(p=>pointInPolygon({x:bounds.minX+(x+.5)*dx,y:bounds.minY+(y+.5)*dy},p)))mask[y*size+x]=1;
+  const crossings=[];
+  // First texel centre at or beyond an edge. Correct the arithmetic's rounding
+  // at exact centres so the left-inclusive/right-exclusive rule matches PIP.
+  const column=edge=>{
+    let x=Math.max(0,Math.min(size,Math.ceil((edge-bounds.minX)/dx-.5)));
+    while(x>0 && bounds.minX+(x-.5)*dx>=edge)x--;
+    while(x<size && bounds.minX+(x+.5)*dx<edge)x++;
+    return x;
+  };
+  for(let row=0;row<size;row++){
+    const y=bounds.minY+(row+.5)*dy;
+    for(const polygon of polygons){
+      crossings.length=0;
+      for(let i=0,j=polygon.length-1;i<polygon.length;j=i++){
+        const [a,b]=polygon[i], [c,d]=polygon[j];
+        if((b>y)!==(d>y))crossings.push((c-a)*(y-b)/(d-b)+a);
+      }
+      crossings.sort((a,b)=>a-b);
+      // Even-odd spans within each polygon; filling separately unions zones,
+      // including overlaps. No objects or polygon walks per texel.
+      for(let i=0;i+1<crossings.length;i+=2)
+        mask.fill(1,row*size+column(crossings[i]),row*size+column(crossings[i+1]));
+    }
+  }
   return mask;
 }
 

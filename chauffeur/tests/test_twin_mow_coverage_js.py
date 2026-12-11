@@ -2,7 +2,7 @@
 from twin_live_node_rig import run
 
 DRIVER = r"""
-const {coverageBounds,createCoverage,zoneMask}=await import(file('static/twin/live/mow_coverage.js'));
+const {coverageBounds,createCoverage,zoneMask,pointInPolygon}=await import(file('static/twin/live/mow_coverage.js'));
 const square=[[[0,0],[10,0],[10,10],[0,10]]];
 assert.deepEqual(coverageBounds(square,1),{minX:-1,minY:-1,maxX:11,maxY:11});
 const bounds=coverageBounds(square,0), c=createCoverage(bounds,100);
@@ -32,6 +32,27 @@ assert.equal(mask[80*100+20],1);assert.equal(mask[80*100+80],0);
 assert.equal(mask.reduce((a,b)=>a+b),6400);
 assert.equal(c.fraction(mask),20/6400);assert.equal(c.fraction(mask),oldFraction(mask));
 assert.equal(c.fraction(new Uint8Array(10000)),0);
+// Reference the original per-texel algorithm, including overlap (union, not XOR),
+// reversed winding, repeated closing vertices, and edges through texel centres.
+const oldZoneMask=(polygons,b,size)=>{
+ const mask=new Uint8Array(size*size),dx=(b.maxX-b.minX)/size,dy=(b.maxY-b.minY)/size;
+ for(let y=0;y<size;y++)for(let x=0;x<size;x++)
+  if(polygons.some(p=>pointInPolygon({x:b.minX+(x+.5)*dx,y:b.minY+(y+.5)*dy},p)))mask[y*size+x]=1;
+ return mask;
+};
+const centred=[[.5,.5],[8.5,.5],[8.5,8.5],[.5,8.5],[.5,.5]];
+for(const polygons of [square,concave,[...square,...concave],
+ [centred,[[2,2],[6,2],[2,6]]],concave.map(p=>p.slice().reverse()),
+ [[[-3,-1],[12,8],[2,12]]],[]]){
+ for(const size of [10,31,100])assert.deepEqual(zoneMask(polygons,bounds,size),oldZoneMask(polygons,bounds,size));
+}
+const large=Array.from({length:3},(_,z)=>Array.from({length:40},(_,i)=>{
+ const angle=i*Math.PI/20,r=i%2?8:10;return [z*8+r*Math.cos(angle),r*Math.sin(angle)];
+}));
+const largeBounds=coverageBounds(large,1);
+const started=performance.now(),largeMask=zoneMask(large,largeBounds,1024),elapsed=performance.now()-started;
+assert.ok(largeMask.some(Boolean));assert.ok(elapsed<50,`scanline mask took ${elapsed.toFixed(2)} ms (limit 50 ms)`);
+console.log(`zoneMask 3 x 40 vertices at 1024: ${elapsed.toFixed(2)} ms`);
 console.log('coverage capsule, bounds, dirty rect, clear, fraction, concavity, orientation passed');
 """
 

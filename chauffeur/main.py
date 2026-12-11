@@ -8018,11 +8018,14 @@ def twin_mower_job(object_id: str):
         return {'ha': False, 'job': None}
     if not eid:
         return {'ha': True, 'job': None}
-    history = ha_api.get_history(eid, 24)
+    history = ha_api.get_history(eid, 24, ttl=15)
     job = mower_jobs.latest_job(history)
     if job:
+        catalogue = twin_ha.safe_catalogue()
+        if not catalogue.get('available'):
+            return {'ha': True, 'job': None}
         states, registry = ha_api.get_states(), ha_api.get_entity_registry()
-        sources = twin_ha.mower_sources(model, twin_ha.catalogue(), states={s['entity_id']: s for s in states})
+        sources = twin_ha.mower_sources(model, catalogue, states={s['entity_id']: s for s in states})
         position = sources.get(object_id, {}).get('position')
         rows = ha_api.get_position_history(position, job['start'], job['end']) if position else None
         job['runs'] = mower_jobs.job_runs(history, rows, job)

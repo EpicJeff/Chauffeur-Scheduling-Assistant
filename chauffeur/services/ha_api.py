@@ -356,13 +356,14 @@ def get_position_history(entity_id, start_iso, end_iso=None):
     return rows
 
 
-def get_history(entity_id: str, hours: int = 24) -> list:
+def get_history(entity_id: str, hours: int = 24, ttl: float = _HISTORY_TTL) -> list:
     """[(datetime, state_string)] for one entity over the last `hours`.
 
-    Cached for five minutes, which is not laziness: the board rebuilds every
+    Cached for five minutes by default: the board rebuilds every
     twenty seconds and a graph card would otherwise run a history query per
     sensor per rebuild, forever, on a display nobody is looking at. A 24-hour
-    line does not visibly change in five minutes.
+    line does not visibly change in five minutes. Callers needing fresher
+    transitions can shorten `ttl`; cache age is checked against each call.
 
     `minimal_response` and `no_attributes` are what keep this cheap — the full
     shape carries every attribute on every sample, and a graph needs a number
@@ -373,7 +374,7 @@ def get_history(entity_id: str, hours: int = 24) -> list:
     now = time.time()
     with _cache_lock:
         held = _history_cache.get(key)
-        if held and now - held[0] < _HISTORY_TTL:
+        if held and now - held[0] < ttl:
             return held[1]
     start = (_dt.datetime.now(_dt.timezone.utc)
              - _dt.timedelta(hours=max(1, int(hours))))

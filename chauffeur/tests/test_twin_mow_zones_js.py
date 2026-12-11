@@ -185,7 +185,9 @@ check('job coverage fetch, draped single draw, progress, live gaps, throttle and
  assert.match(fs,/heading\s*=.*6\.283185/);
  assert.match(fs,/vec2\(cos\(heading\),\s*-sin\(heading\)\)/,'plan Y is negative world Z');
  assert.match(fs,/cameraPosition\.xz\s*-\s*vWorldPos\.xz/);
- assert.match(fs,/dot\(bendDir,\s*-toCamera/,'grass bent away from the viewer is lighter');
+ assert.match(fs,/-dot\(bendDir,\s*toCamera\)\s*\/\s*max\(length\(cameraPosition\s*-\s*vWorldPos\),\s*(?:0?\.001|1e-3)\)/,'sheen fades with view elevation');
+ assert.match(fs,/step\(0\.5,\s*cut\)/,'soft uncut fringe has no default-heading sheen');
+ assert.match(fs,/1\.0\+0\.34\*sheen/,'keep the manager-tuned sheen strength');
  assert.match(fs,/valueNoise\(vWorldPos\.xz/,'uncut variation uses fixed metre coordinates');
  assert.match(fs,/out vec4 coverageColor/);
 
@@ -311,6 +313,75 @@ check('chosen zones use area keys, then path fallback; sensor fallback and polli
  t.job=null;t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
  assert.equal(t.effect.warmObjects().filter(o=>o.userData.mowCoverage).length,0);
  }finally{Date.now=realNow;t.dispose();}
+});
+check('failed GPS projection bails once until the mower layer, job or plan changes',async()=>{
+ const t=await fixture(1);const realNow=Date.now;let now=100000;Date.now=()=>now;
+ let mowerLayer;
+ try{
+ const {mountMowers}=await import(file('static/twin/live/mowers.js'));
+ const mower=t.view.plan.site.furniture[0];mower.at=[0,0];assert.equal(mower.gps_anchor,undefined);
+ mowerLayer=mountMowers({view:t.view,live:()=>t.current});mowerLayer.draw();
+ const project=t.view.mowerPlanPoint;let calls=0;
+ t.view.mowerPlanPoint=(...args)=>{calls++;return project(...args);};
+ t.job={start:'no-anchor',end:null,areas:['area0'],runs:[Array.from({length:1000},(_,i)=>[i,5,1+i/1000])]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ assert.equal(calls,1,'stop at the first null, without projecting the remaining history');
+ for(let i=0;i<200;i++)t.effect.draw(new Set(['mowing']));
+ assert.equal(calls,1,'missing anchor must not retry every frame');
+ t.job={...t.job,start:'new-job'};now+=60000;t.effect.draw(new Set(['mowing']));await wait(0);
+ assert.equal(calls,2,'a new job can retry');
+ for(let i=0;i<200;i++)t.effect.draw(new Set(['mowing']));assert.equal(calls,2);
+ t.host.dispatchEvent(new CustomEvent('twinyardrebuilt'));await wait(0);assert.equal(calls,3,'a plan rebuild can retry');
+ let ready=false;t.view.mowerPlanPoint=()=>{calls++;return ready?{x:5,y:5}:null;};
+ t.effect.draw(new Set(['mowing']));assert.equal(calls,4,'a replaced mower layer can retry');
+ for(let i=0;i<200;i++)t.effect.draw(new Set(['mowing']));assert.equal(calls,4);
+ ready=true;t.view.plan=structuredClone(t.view.plan);t.effect.draw(new Set(['mowing']));await wait(0);
+ assert.ok(t.effect.warmObjects().some(o=>o.userData.mowCoverage),'changed plan recovers projection');
+ }finally{mowerLayer?.stop();Date.now=realNow;t.dispose();}
+});
+check('docked mower without a job does not poll; start and rebuild still fetch',async()=>{
+ const t=await fixture(1);const realNow=Date.now;let now=100000;Date.now=()=>now;
+ try{
+ t.states['lawn_mower.m'].state='docked';t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ const reads=t.jobReads;
+ for(let i=0;i<5;i++){now+=60000;t.effect.draw(new Set(['mowing']));await wait(0);}
+ assert.equal(t.jobReads,reads);
+ t.states['lawn_mower.m'].state='mowing';t.effect.draw(new Set(['mowing']));await wait(0);assert.equal(t.jobReads,reads+1);
+ now+=60000;t.effect.draw(new Set(['mowing']));await wait(0);assert.equal(t.jobReads,reads+2,'mowing polls even before a job appears');
+ t.host.dispatchEvent(new CustomEvent('twinyardrebuilt'));await wait(0);assert.equal(t.jobReads,reads+3);
+ }finally{Date.now=realNow;t.dispose();}
+});
+check('progress reads replaced live source maps without rebuilding',async()=>{
+ const t=await fixture(1);try{
+ t.job={start:'sources',end:null,areas:['area0'],runs:[]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);assert.equal(t.progress.get('m'),0);
+ t.sources={m:{progress:'sensor.progress'}};t.effect.draw(new Set(['mowing']));assert.equal(t.progress.get('m'),63);
+ t.sources={};t.effect.draw(new Set(['mowing']));assert.equal(t.progress.get('m'),0);
+ }finally{t.dispose();}
+});
+check('tuning constants emit float literals and retain fractional precision',async()=>{
+ // Load an isolated copy with integer colours/alpha/sheen and a fine noise scale.
+ registerHooks({load(url,ctx,next){
+  const result=next(url,ctx);
+  if(!url.endsWith('mow_zones.js?integer-tuning'))return result;
+  const source=String(result.source)
+   .replace('COVERAGE_CUT_GREEN = [.22, .58, .26]','COVERAGE_CUT_GREEN = [1, 0, 1]')
+   .replace('COVERAGE_UNCUT_TINT = [.33, .38, .17]','COVERAGE_UNCUT_TINT = [0, 1, 0]')
+   .replace('COVERAGE_SHEEN_STRENGTH = .34','COVERAGE_SHEEN_STRENGTH = 0')
+   .replace('COVERAGE_NOISE_SCALE_M = 1.0, COVERAGE_NOISE_STRENGTH = .14','COVERAGE_NOISE_SCALE_M = .750123, COVERAGE_NOISE_STRENGTH = 1')
+   .replace('COVERAGE_ALPHA = .5, COVERAGE_UNCUT_ALPHA = .34','COVERAGE_ALPHA = 1, COVERAGE_UNCUT_ALPHA = 0');
+  return {...result,source};
+ }});
+ const {mountMowing:tunedMount}=await import(file('static/twin/live/mow_zones.js')+'?integer-tuning');
+ const t=await fixture(1);try{
+ t.effect.stop();t.job={start:'tuning',end:null,areas:['area0'],runs:[]};
+ t.effect=tunedMount({view:t.view,live:t.current,modeIds:modes().map(m=>m.id).filter(id=>id!=='all')});await wait(0);
+ const fs=t.effect.warmObjects().find(o=>o.userData.mowCoverage).material.fragmentShader;
+ assert.match(fs,/vec3\(1\.0,0\.0,1\.0\)\*\(1\.0\+0\.0\*sheen\)/);
+ assert.match(fs,/vec3\(0\.0,1\.0,0\.0\)\*\(1\.0\+1\.0\*mottling\)/);
+ assert.match(fs,/vWorldPos\.xz\/0\.750123/,'the formatter must not round a tuned value');
+ assert.match(fs,/mix\(0\.0,1\.0,cut\)/);
+ }finally{t.dispose();}
 });
 let passed=0;for(const[n,f]of checks){try{await f();passed++;console.log('ok '+n);}catch(e){console.error('FAIL '+n,e.stack);}}
 assert.equal(passed,checks.length);assert.deepEqual(domErrors,[]);

@@ -9,9 +9,12 @@ const FT = .3048, LIFT = .015;
 // Coverage look tuning (shader RGB, metres for the noise cell spacing).
 const COVERAGE_CUT_GREEN = [.22, .58, .26];
 const COVERAGE_UNCUT_TINT = [.33, .38, .17];
-const COVERAGE_SHEEN_STRENGTH = .24;
+const COVERAGE_SHEEN_STRENGTH = .34;
 const COVERAGE_NOISE_SCALE_M = 1.0, COVERAGE_NOISE_STRENGTH = .14;
 const COVERAGE_ALPHA = .5, COVERAGE_UNCUT_ALPHA = .34;
+// GLSL requires a float literal even for integer tuning values. Keep JS's full
+// decimal precision (and valid exponent notation) rather than rounding knobs.
+const f = v => Number(v).toString().replace(/^(-?\d+)(e|$)/, '$1.0$2');
 export const ZONE_COLOR = '#72b58a', SELECTED_COLOR = '#c6ff9a';
 const mowerObjects = plan => [...(plan.site?.furniture || []), ...(plan.site?.planting || []),
   ...(plan.buildings || []).flatMap(b => b.items || [])].filter(o => o.object_kind === 'mower');
@@ -93,11 +96,12 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
           float heading=texelFetch(mask,texel,0).g*6.28318530718;
           vec2 bendDir=vec2(cos(heading),-sin(heading));
           vec2 toCamera=cameraPosition.xz-vWorldPos.xz;
-          float sheen=dot(bendDir,-toCamera/max(length(toCamera),.00001));
-          vec3 cutGreen=vec3(${COVERAGE_CUT_GREEN.join(',')})*(1.0+${COVERAGE_SHEEN_STRENGTH}*sheen);
-          float mottling=valueNoise(vWorldPos.xz/${COVERAGE_NOISE_SCALE_M.toFixed(1)})*2.0-1.0;
-          vec3 uncut=vec3(${COVERAGE_UNCUT_TINT.join(',')})*(1.0+${COVERAGE_NOISE_STRENGTH}*mottling);
-          coverageColor=vec4(mix(uncut,cutGreen,cut),mix(${COVERAGE_UNCUT_ALPHA},${COVERAGE_ALPHA},cut));
+          float sheen=-dot(bendDir,toCamera)/max(length(cameraPosition-vWorldPos),1e-3);
+          sheen*=step(0.5,cut);
+          vec3 cutGreen=vec3(${COVERAGE_CUT_GREEN.map(f).join(',')})*(1.0+${f(COVERAGE_SHEEN_STRENGTH)}*sheen);
+          float mottling=valueNoise(vWorldPos.xz/${f(COVERAGE_NOISE_SCALE_M)})*2.0-1.0;
+          vec3 uncut=vec3(${COVERAGE_UNCUT_TINT.map(f).join(',')})*(1.0+${f(COVERAGE_NOISE_STRENGTH)}*mottling);
+          coverageColor=vec4(mix(uncut,cutGreen,cut),mix(${f(COVERAGE_UNCUT_ALPHA)},${f(COVERAGE_ALPHA)},cut));
         }`,
       transparent:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,toneMapped:false,
       polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
@@ -126,7 +130,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     if(entry.coverage.paint(a,b,entry.width))entry.dirty=true;
   }
   function progress(entry) {
-    const source=entry.sources[entry.id]?.progress;
+    const source=live.layout()?.mower_sources?.[entry.id]?.progress;
     const value=live.peek()?.[source]?.state;
     const sensed=value!=null && String(value).trim()!=='' && Number.isFinite(Number(value));
     const percent=sensed?Math.round(Math.max(0,Math.min(100,Number(value)))):Math.round(100*(entry.fraction || 0));
@@ -146,9 +150,18 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     // The keeper can mount modes before its first mower draw establishes the
     // park frame. Keep the response until the shared GPS projection is ready.
     if(!entry.job || entry.coverage)return;
+    if(entry.projectionFailedJob===entry.job && entry.projectionFailedWith===view.mowerPlanPoint)return;
     const runs=entry.job.runs || [];
-    const projected=runs.map(run=>run.map(([t,lat,lon])=>{const p=view.mowerPlanPoint?.(entry.id,{lat,lon});return p?{...p,t}:null;}));
-    if(projected.some(run=>run.some(p=>!p)))return;
+    const projected=[];
+    for(const run of runs){
+      const points=[];
+      for(const [t,lat,lon] of run){
+        const p=view.mowerPlanPoint?.(entry.id,{lat,lon});
+        if(!p){entry.projectionFailedJob=entry.job;entry.projectionFailedWith=view.mowerPlanPoint;return;}
+        points.push({...p,t});
+      }
+      projected.push(points);
+    }
     entry.coverage=createCoverage(entry.bounds);entry.hitZones=new Set();entry.chosenKey=null;
     for(const run of projected){let previous=null;for(const p of run){stamp(entry,previous || p,p);previous=p;}}
     if(!entry.job.end && live.peek()?.[entry.mower.mower_entity]?.state==='mowing')entry.lastFix=projected.at(-1)?.at(-1) || null;
@@ -199,7 +212,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
       const linked=zones.filter(z=>z.mower===mower.id);if(!linked.length)continue;
       const width=(Number(mower.deck_width_m)>0?Number(mower.deck_width_m):.40)/FT;
       const entry={id:mower.id,mower,zones:linked,width,bounds:coverageBounds(linked.map(z=>z.polygon),width),
-        sources:live.layout()?.mower_sources || {},job:null,coverage:null,queued:[],liveStrokes:[],lastFix:null,fetchedAt:-Infinity,uploadAt:-Infinity};
+        job:null,coverage:null,queued:[],liveStrokes:[],lastFix:null,fetchedAt:-Infinity,uploadAt:-Infinity};
       jobs.set(mower.id,entry);void loadJob(entry);
     }
   }
@@ -214,7 +227,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
       }
       entry.state=state;
       if(state==='mowing' && entry.dockSeen){entry.dockSeen=false;entry.lastFix=null;entry.queued=[];void loadJob(entry,true);}
-      else if(now-entry.fetchedAt>=60000 && (state==='mowing' || !entry.job))void loadJob(entry);
+      else if(now-entry.fetchedAt>=60000 && state==='mowing')void loadJob(entry);
       paintHistory(entry);
       if(entry.coverage && !entry.loading && entry.queued.length){for(const fix of entry.queued)appendFix(entry,fix);entry.queued=[];}
       refreshCoverage(entry,now);

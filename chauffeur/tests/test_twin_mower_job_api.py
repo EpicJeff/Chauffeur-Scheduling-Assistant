@@ -10,6 +10,24 @@ from test_mower_jobs import iso
 
 
 class PositionHistory(unittest.TestCase):
+    def test_state_history_honours_each_callers_ttl(self):
+        initial = [[{'last_changed': iso(0), 'state': 'docked'},
+                    {'last_changed': iso(2), 'state': 'mowing'}]]
+        newer = [initial[0] + [{'last_changed': iso(5), 'state': 'docked'},
+                             {'last_changed': iso(8), 'state': 'mowing'}]]
+        with patch.object(ha_api, '_history_cache', {}), \
+             patch.object(ha_api.time, 'time', return_value=1000) as clock, \
+             patch.object(ha_api, '_request', return_value=initial) as request:
+            self.assertEqual(mower_jobs.latest_job(ha_api.get_history(EID, 24))['start'], iso(2))
+            clock.return_value = 1020; request.return_value = newer
+            self.assertEqual(mower_jobs.latest_job(ha_api.get_history(EID, 24))['start'], iso(2))
+            self.assertEqual(request.call_count, 1, 'default callers retain the five-minute cache')
+            self.assertEqual(mower_jobs.latest_job(ha_api.get_history(EID, 24, ttl=15))['start'], iso(8))
+            self.assertEqual(request.call_count, 2, 'short TTL applies even to a default-TTL cache entry')
+            clock.return_value = 1034
+            ha_api.get_history(EID, 24, ttl=15)
+            self.assertEqual(request.call_count, 2)
+
     def test_existing_state_history_cache_and_failure(self):
         with patch.object(ha_api, '_history_cache', {}), patch.object(ha_api.time, 'time', return_value=1000) as clock, \
              patch.object(ha_api, '_request', return_value=[[{'last_changed': iso(0), 'state': 'docked'}]]) as request:
@@ -69,6 +87,19 @@ class JobAPI(zone_api.ZoneAPI):
         self.history.extend([(iso(4), 'paused'), (iso(5), 'mowing'), (iso(6), 'docked')])
         job = self.get()['job']
         self.assertEqual(job['end'], iso(6)); self.assertEqual(len(job['runs'][0]), 1)
+
+    def test_job_uses_short_history_ttl(self):
+        with patch.object(ha_api, 'get_history', return_value=self.history) as history:
+            self.get()
+            history.assert_called_once_with(EID, 24, ttl=15)
+
+    def test_catalogue_failure_returns_no_job(self):
+        with patch.object(twin_ha, '_catalogue_failed_until', 0), \
+             patch.object(ha_api, 'mode', return_value='supervisor'), \
+             patch.object(twin_ha, 'catalogue', side_effect=RuntimeError('temporarily unavailable')) as catalogue:
+            self.assertEqual(self.get(), {'ha': True, 'job': None})
+            self.assertEqual(self.get(), {'ha': True, 'job': None})
+            self.assertEqual(catalogue.call_count, 1, 'the shared catalogue backoff is honoured')
 
     def test_absent_offline_unlinked_and_wall_auth(self):
         self.history.clear(); self.assertEqual(self.get(), {'ha': True, 'job': None})
