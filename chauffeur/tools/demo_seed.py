@@ -484,15 +484,19 @@ def seed_water_drive(fake):
             attributes={'friendly_name': name, **({'unit_of_measurement': 'rpm'} if entity.startswith('sensor.') else {})})
 
 
-def seed_sound(fake):
+def seed_sound(fake, *, capture_time=None):
     """Water, fire, a moving mower and ceiling fan in the opt-in isolated demo."""
     _require_demo_storage('demo sound seed')
     seed_water_drive(fake)
-    seed_robot_mower(fake)
+    seed_robot_mower(fake, capture_time=capture_time or demo_morning().isoformat())
     from services import twin_store
 
     def place(before):
         model = copy.deepcopy(before)
+        building = model['buildings'][0]
+        room = next(r for r in building['rooms'] if r.get('ha_area') == 'demo-living')
+        building['devices'].append(dict(id='device:demo-sound-fan', device='demo-sound-fan',
+            host=dict(ceiling=room['id'], u=.5, v=.5), offset=.5, src={'person': True}))
         site = model['site']
         pits = site.get('fire_pit') or []
         if isinstance(pits, dict):
@@ -584,7 +588,7 @@ def seed_mow_zones(fake):
     twin_store.update_model(zones, 'edit', note='demo mowing zones')
 
 
-def seed_robot_mower(fake):
+def seed_robot_mower(fake, *, capture_time=None):
     """Built-in mower mowing an invented lawn, only in isolated demo storage."""
     _require_demo_storage('demo robot mower seed')
     from services import twin_store, twin_site
@@ -611,7 +615,7 @@ def seed_robot_mower(fake):
     fake.devices.append(dict(id='demo-clover', name='Clover rover', area_id='demo-living', entities=entities))
     for eid, state, attrs in entities:
         fake.states[eid] = dict(entity_id=eid, state=state,
-            last_updated=dt.datetime.now(dt.timezone.utc).isoformat(),
+            last_updated=capture_time or dt.datetime.now(dt.timezone.utc).isoformat(),
             attributes={'friendly_name':'Clover rover', **attrs})
 
 

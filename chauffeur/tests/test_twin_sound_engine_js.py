@@ -9,7 +9,7 @@ DRIVER = PRELUDE + FAKE_AUDIO + r"""
 // Test the engine against the contract, independently of placeholder synthesis.
 globalThis.voiceRecords=[];
 // Observe private listener storage without adding a diagnostics API to production.
-registerHooks({load(url,ctx,next){const result=next(url,ctx);if(url===file('static/twin/sound/engine.js'))return {...result,source:String(result.source).replace('return engine;', 'engine.listenerStorage = () => lastListener; return engine;')};return result;}});
+registerHooks({load(url,ctx,next){const result=next(url,ctx);if(url===file('static/twin/sound/engine.js'))return {...result,source:String(result.source).replace('return engine;', 'engine.listenerStorage = () => lastListener; engine.occlusionStorage = () => occlusion; return engine;')};return result;}});
 registerHooks({resolve(spec,ctx,next){if(spec==='./voices.js'&&ctx.parentURL?.endsWith('/sound/engine.js'))return {url:data(`
  export function createVoice(ctx,type,{seed}){const output=ctx.createGain();output.kind='voice';
  const record={type,seed,params:[],output};globalThis.voiceRecords.push(record);
@@ -29,7 +29,37 @@ async function soundControl(){
 }
 await test('disabled construction and update allocate no Web Audio or read the plan',()=>{
  const count=contexts.length,e=createSoundEngine({tier:'high',getPlan:()=>{throw Error('disabled plan read');}});
- for(let i=0;i<10;i++)update(e);assert.equal(contexts.length,count);assert.deepEqual(e.stats(),{enabled:false,voices:0,sources:0,mainMs:0});e.dispose();
+ for(let i=0;i<10;i++)update(e);assert.equal(contexts.length,count);
+ const stats=e.stats();assert.deepEqual({...stats,types:undefined},{enabled:false,voices:0,sources:0,mainMs:0,types:undefined});
+ assert.ok(Object.values(stats.types).every(n=>n===0));e.dispose();
+});
+await test('stats reuse their type counts and count selected voices through retirement and disable',async()=>{
+ const p=plan(0),e=createSoundEngine({getPlan:()=>p});
+ const machines=[{id:'m',type:'mower',at:[0,0,0],t:1},{id:'f',type:'fan',at:[0,0,0],t:1}];
+ try{const stats=e.stats(),types=stats.types;await e.enable();update(e,{machines});
+  assert.equal(e.stats(),stats);assert.equal(e.stats().types,types);assert.equal(types.mower,1);assert.equal(types.fan,1);
+  update(e,{machines:[machines[1]]});assert.equal(e.stats().types.mower,0);assert.equal(types.fan,1);
+  e.disable();assert.ok(Object.values(e.stats().types).every(n=>n===0));
+ }finally{e.dispose();}
+});
+await test('panning and plan changes retain every occlusion entry and its coordinate storage',async()=>{
+ const p=plan(20),e=createSoundEngine({getPlan:()=>p});
+ try{await e.enable();update(e);const cache=e.occlusionStorage(),refs=new Map(cache),positions=new Map([...cache].map(([id,row])=>[id,row.at]));
+  const set=cache.set;let inserted=0;cache.set=function(...args){inserted++;return set.apply(this,args);};
+  for(let i=0;i<60;i++){
+   update(e,{listener:{...listener,position:[i*2*.3048,1.2192,0]}});
+   assert.equal(cache.size,20);for(const [id,row] of refs){assert.equal(cache.get(id),row);assert.equal(row.at,positions.get(id));}
+  }
+  p.revision=1;update(e);assert.equal(inserted,0,'listener/plan invalidation creates no entries');
+  for(const [id,row] of refs)assert.equal(cache.get(id),row);
+ }finally{e.dispose();}
+});
+await test('retiring HVAC leaves the routing gain to the voice release',async()=>{
+ const p=plan(0),e=createSoundEngine({getPlan:()=>p});try{await e.enable();
+  update(e,{machines:[{id:'h',type:'hvac',at:[0,0,4],t:1}]});
+  const filter=contexts.at(-1).nodes.find(n=>n.kind==='biquad'),gain=filter.out[0],calls=gain.gain.calls.length;
+  update(e);assert.equal(e.stats().voices,0);assert.equal(gain.gain.calls.length,calls);near(gain.gain.value,.2);
+ }finally{e.dispose();}
 });
 await test('one context, 12/8 budget, distance model and dropped/rejoining voices',async()=>{
  for(const tier of ['high','medium','low']){let p=plan(20);const e=createSoundEngine({tier,getPlan:()=>p});await e.enable();const ctx=contexts.at(-1);update(e);
@@ -262,10 +292,11 @@ await test('real frame hook updates sound once and preserves every scene resourc
  for(const [tag,id] of [['button','twin-sound-toggle'],['label','twin-sound-volume-label'],['input','twin-sound-volume']]){const el=document.createElement(tag);el.id=id;root.append(el);}
  const resources=()=>{const rows=[];view.scene.traverse(o=>{if(o.isMesh)rows.push([o,o.geometry,o.material]);});return rows;};
  const before=resources(),mounted=mountSound(view);let frames=0,received;
- view.sound={update(frame){frames++;received=frame;mounted.update(frame);},stop:()=>mounted.stop()};
+ view.sound={stats:()=>mounted.stats(),update(frame){frames++;received=frame;mounted.update(frame);},stop:()=>mounted.stop()};
  let clones=0;const layout={devices:[],markers:[]},machine={id:'mower:m',type:'mower',at:[0,0,0],t:1,size_ft:1};
  view.live={draw(){},layout:()=>{clones++;return layout;},peek:()=>({'switch.fake':{state:'on'}}),stale:()=>false};
- view.mowers={draw(){},soundPoints:()=>[machine],stop(){}};view.setWeatherPreview('rain');
+ let points=0;view.mowers={draw(){},soundPoints:()=>{points++;return [machine];},stop(){}};view.setWeatherPreview('rain');
+ view.render();assert.equal(points,0,'mounted disabled sound does not build machine points');assert.equal(clones,0);
  click(root.querySelector('button'));await new Promise(r=>setTimeout(r,0));frames=0;view.render();
  assert.equal(frames,1,'one sound update per frame');assert.equal(received.camera,view.camera);assert.equal(received.target,view.controls.target);assert.equal(received.stale,false);
  assert.ok(mounted.stats().voices>0,'weather preview creates sound voices');assert.deepEqual(resources(),before,'sound adds no meshes, geometry or materials');
@@ -274,6 +305,8 @@ await test('real frame hook updates sound once and preserves every scene resourc
  view.live={...view.live,layout:()=>{clones++;return {...layout};}};view.render();assert.equal(clones,count+1);
  document.dispatchEvent(new Event('chf-house-layout-changed'));view.render();assert.equal(clones,count+2,'reported layout change refreshes once');
  view.render();assert.equal(clones,count+2);
+ click(root.querySelector('button'));const beforeOff=points;frames=0;view.render();
+ assert.equal(points,beforeOff,'turning sound off stops machine point collection');assert.equal(frames,0);
  const ctx=contexts.at(-1);view.live=null;view.dispose();assert.equal(ctx.closed,1);root.remove();
 });finish();
 """

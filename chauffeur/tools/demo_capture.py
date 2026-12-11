@@ -1348,6 +1348,7 @@ SOUND_STATS = """(async () => {
 
 SOUND_CONTEXT_STATE = '() => window.__twin?.sound?.context()?.state'
 SOUND_CONTEXT_RUNNING = "() => window.__twin?.sound?.context()?.state === 'running'"
+SOUND_READY = '() => {const s = window.__twin?.sound?.stats(); return s?.enabled && s.voices >= 5 && s.types?.mower >= 1 && s.types?.fan >= 1;}'
 
 
 class SoundGestureBlocked(RuntimeError):
@@ -1371,8 +1372,7 @@ def _capture_sound(page, save, goto_surface, out, autoplay='gesture'):
                 if page.evaluate(SOUND_CONTEXT_STATE) != 'running' and autoplay == 'gesture':
                     raise SoundGestureBlocked(f'{name}: sound context did not run after a real click') from None
                 raise
-            page.wait_for_function('() => {const s = window.__twin?.sound?.stats(); return s?.enabled && s.voices >= 5;}',
-                                   timeout=READY_TIMEOUT)
+            page.wait_for_function(SOUND_READY, timeout=READY_TIMEOUT)
             _ready_evaluate(page, SOUND_STATS)
             stats = page.evaluate('() => window.__twin.soundCaptureStats')
             on = page.evaluate(SOUND_RENDER)
@@ -3443,6 +3443,7 @@ def _capture_pages(served, data, token, out, shots):
                                    device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                                    service_workers='block') as fallback:
                     fallback.set_viewport_size(dict(width=1600, height=900))
+                    setup_page(fallback, 'family')
                     _capture_sound(fallback, save, goto_surface, out, autoplay='flag')
         if 'twin-shade-match' in shots:
             import json
@@ -3585,7 +3586,7 @@ def _run_worker(out, shots, now, guard):
             seed_water_drive(fake)
         if 'twin-sound' in shots:
             from tools.demo_seed import seed_sound
-            seed_sound(fake)
+            seed_sound(fake, capture_time=now.isoformat())
         if 'twin-robot-mower' in shots:
             from tools.demo_seed import seed_robot_mower
             seed_robot_mower(fake)

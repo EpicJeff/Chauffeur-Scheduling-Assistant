@@ -15,7 +15,6 @@ import { registerMowing } from './mow_zones.js';
 import { svgIcon } from './glance_icons.js';
 import { garageLink, garageTarget, garageDriver } from '../garage_door.js';
 import { worldToLot } from '../model_anchors.js';
-import { isIndoor } from '../sound/walls.js';
 import { modeShows, modeName, readModes, saveModes } from './mode_state.js';
 import { mountModeKey } from './mode_key.js';
 export { modeShows } from './mode_state.js';
@@ -154,9 +153,10 @@ export function mountModes(view, live) {
       if (mesh.userData.garageOpening) {
         const { building, opening } = mesh.userData.garageOpening;
         const raw = view.plan.buildings?.find(b => b.id === building)?.openings?.find(o => o.id === opening);
+        mesh.updateWorldMatrix(true, true);
         garageBox.setFromObject(mesh).getCenter(garageCentre);
         const at = worldToLot(garageCentre), sound = {id: `garage:${building}:${opening}`, type: 'garage_door', at,
-          indoor: isIndoor(view.plan, at), size_ft: raw?.width ?? 1, t: 0};
+          indoor: false, size_ft: raw?.width ?? 1, t: 0};
         garageSoundRows.push(sound);
         garageDoors.push({ group: mesh, sound, entity: garageLink(currentLayout, view.plan, building, opening).entity, driver: garageDriver(mesh) });
       }

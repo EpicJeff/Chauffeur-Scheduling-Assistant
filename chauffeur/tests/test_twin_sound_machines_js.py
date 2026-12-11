@@ -33,7 +33,7 @@ await test('fan uses the exact live marker point, percentage, off and stale',()=
 });
 await test('HVAC uses resolved zone rooms, transformed polygon centroids and ceilings',()=>{
  const rows=read().filter(r=>r.type==='hvac');assert.deepEqual(rows.map(r=>r.id),['hvac:b:r','hvac:b:s']);
- for(const [i,r] of rows.entries()){near(r.at[0],18);near(r.at[1],32+i*4);near(r.at[2],20.5+i);
+ for(const [i,r] of rows.entries()){near(r.at[0],18);near(r.at[1],32+i*4);near(r.at[2],20.5);
   assert.deepEqual(r.level,{building:'b',level:'L'});assert.equal(r.indoor,true);assert.equal(r.t,1);}
  states['climate.c'].attributes.hvac_action='cooling';assert.equal(read().filter(r=>r.type==='hvac').length,2);
  for(const action of ['idle','off']){states['climate.c'].attributes.hvac_action=action;assert.equal(read().some(r=>r.type==='hvac'),false);}
@@ -41,6 +41,15 @@ await test('HVAC uses resolved zone rooms, transformed polygon centroids and cei
  states['climate.c'].state='heat';
  const scoped={...layout,climate_zones:{'climate.c':{scope:'rooms',rooms:[],except:[]}}};
  assert.deepEqual(read(plan,scoped).filter(r=>r.type==='hvac').map(r=>r.id),['hvac:b:r']);
+});
+await test('a combined light and fan reads the first fan entity and keeps device identity and marker',()=>{
+ const device={...fan,device_id:'combo',entity_id:'light.combo',kind:'light',entities:['light.combo','fan.combo','fan.other']};
+ const marker={...device,at:[19,33,18]};
+ const l={devices:[device],markers:[marker]},s={'light.combo':{state:'off'},'fan.combo':{state:'on',attributes:{percentage:65}},'fan.other':{state:'on'}};
+ const row=read(plan,l,s)[0];assert.equal(row.id,'fan:combo');assert.equal(row.device_id,'combo');
+ assert.deepEqual(row.at,markerLotPoint(plan,marker));near(row.t,.65);
+ s['fan.combo'].state='off';assert.equal(read(plan,l,s).length,0);
+ s['fan.combo'].state='on';s['fan.combo'].stale=true;assert.equal(read(plan,l,s).length,0);
 });
 await test('unchanged frames reuse rows and positions; state pushes retain geometry',()=>{
  const refs=new Map(read().map(r=>[r.id,r])),positions=new Map(out.map(r=>[r.id,r.at]));

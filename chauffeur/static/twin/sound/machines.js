@@ -2,7 +2,6 @@
 import { markerLotPoint } from '../live/marker_position.js';
 import { resolveClimateZones, climateThermostats, climateRoomKey } from '../live/climate.js';
 import { buildingBase } from '../twin_ground.js';
-import { roomFloor } from '../twin_floors.js';
 import { centroid } from '../levels.js';
 import { isIndoor } from './walls.js';
 
@@ -15,11 +14,12 @@ function describe(plan, layout) {
   if (cache?.revision === revision && cache.layout === layout) return cache;
   const fans = [], vents = [];
   for (const device of layout.devices || []) {
-    if (!present(device) || !(device.entity_id?.startsWith('fan.') || device.kind === 'fan')) continue;
+    const entity = [device.entity_id, ...(device.entities || [])].find(id => id?.startsWith('fan.'));
+    if (!present(device) || !entity) continue;
     const marker = layout.markers?.find(m => m.device_id === device.device_id && m.entity_id === device.entity_id) || device;
     if (!marker.at || !present(marker)) continue;
     const at = markerLotPoint(plan, marker);
-    fans.push({entity: device.entity_id, source: {id: `fan:${device.device_id || device.entity_id}`, type: 'fan', at,
+    fans.push({entity, source: {id: `fan:${device.device_id || entity}`, device_id: device.device_id, type: 'fan', at,
       indoor: isIndoor(plan, at), size_ft: 1, t: 0}});
   }
   for (const room of layout.rooms || []) {
@@ -31,7 +31,7 @@ function describe(plan, layout) {
     const [x, y] = centroid(raw.polygon), a = (building.rotation || 0) * Math.PI / 180, pos = building.position || [0, 0];
     const key = climateRoomKey(room);
     vents.push({key, source: {id: `hvac:${key}`, type: 'hvac', at: [pos[0] + x * Math.cos(a) - y * Math.sin(a),
-      pos[1] + x * Math.sin(a) + y * Math.cos(a), buildingBase(plan, building) + roomFloor(level, raw) + (level.ceiling ?? 8) - .5],
+      pos[1] + x * Math.sin(a) + y * Math.cos(a), buildingBase(plan, building) + (level.elevation ?? 0) + (level.ceiling ?? 8) - .5],
     indoor: true, t: 1, size_ft: 1, level: {building: building.id, level: level.id}}});
   }
   cache = {revision, layout, fans, vents, zones: null, stale: null,

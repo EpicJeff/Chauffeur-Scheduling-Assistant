@@ -884,7 +884,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // Effect water is unlit: it follows the sun down to a night floor.
     if (twin?.effects) twin.effects.update(view.live?.peek?.() || {}, view.live?.stale?.() ?? true, performance.now() / 1000,
       .18 + .82 * Math.min(1, (timeLook?.sunClear ?? 3) / 3));
-    if (view.sound) {
+    if (view.sound?.stats().enabled) {
       if (soundLive !== view.live || soundLayoutDirty) {
         soundLive = view.live; soundLayoutDirty = false;
         soundArgs.layout = soundLive?.layout?.() ?? null;

@@ -257,8 +257,9 @@ export function createVoice(ctx, type, {seed = 0} = {}) {
       stopped = true; if (timer !== null) globalThis.clearInterval(timer);
       // Cancel a future set that would otherwise reopen the retiring voice.
       master.gain.cancelScheduledValues?.(when);
-      master.gain.setTargetAtTime(0, when, .025);
-      for (const source of sources) source.stop(Math.max(when, ctx.currentTime) + .3);
+      const release = type === 'hvac' ? 1.2 : .3;
+      master.gain.setTargetAtTime(0, when, type === 'hvac' ? .3 : .025);
+      for (const source of sources) source.stop(Math.max(when, ctx.currentTime) + release);
     },
   };
 }

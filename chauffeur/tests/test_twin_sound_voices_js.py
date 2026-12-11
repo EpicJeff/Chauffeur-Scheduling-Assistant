@@ -44,7 +44,7 @@ await test('all types are silent but alive at zero; graph budget is at most 12',
   assert.equal(v.output.channelCount,SOUND_TYPES[type].positional?1:2,type);
   assert.equal(v.output.curve[2048],0,type+' zero must stay zero through normalization');
   assert.ok(v.output.curve.every(x=>Math.abs(x)<10**(-1/20)),type+' output ceiling');
-  v.stop();advance(c,10);
+  v.stop();advance(c,30);
   assert.ok(c.nodes.every(n=>n.disconnected),type);}
  assert.equal(timers.size,0);
 });
@@ -68,7 +68,11 @@ await test('machine motors, blade modulation, vent swell and seeded chain rattle
  const f=context(),fan=createVoice(f,'fan');const blade=f.nodes.find(n=>n.kind==='osc');
  fan.set({t:.25});assert.equal(blade.frequency.value,6);fan.set({t:1});assert.equal(blade.frequency.value,12);
  assert.ok(f.nodes.some(n=>n.type==='lowpass'&&n.frequency.value===700));fan.stop();advance(f,10);
- const h=context(),hvac=createVoice(h,'hvac');hvac.set({t:1},2);assert.deepEqual(h.nodes[0].gain.calls.at(-1),[1,2,1.5]);hvac.stop();advance(h,10);
+  const h=context(),hvac=createVoice(h,'hvac');hvac.set({t:1},2);assert.deepEqual(h.nodes[0].gain.calls.at(-1),[1,2,1.5]);
+  hvac.stop(.1);assert.deepEqual(h.nodes[0].gain.calls.at(-1),[0,.1,.3]);
+  assert.ok(h.nodes.filter(n=>n.started).every(n=>Math.abs(n.ends-1.3)<1e-6));
+  advance(h,10);assert.ok(h.nodes.some(n=>!n.disconnected),'vent release survives half a second');advance(h,20);
+  assert.ok(h.nodes.every(n=>n.disconnected));
  const chain=seed=>{const c=context(),v=createVoice(c,'garage_door',{seed});v.set({t:1});advance(c,100);
   assert.equal(c.nodes[0].gain.calls.at(-1)[2],.15);const g=grains(c);assert.ok(g.length>=65&&g.length<=90);
   assert.ok(c.nodes.some(n=>n.type==='sawtooth'&&n.frequency.value===95));
