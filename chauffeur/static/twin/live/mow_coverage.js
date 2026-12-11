@@ -45,7 +45,8 @@ export function capsuleTouchesPolygon(a,b,widthFt,polygon) {
 }
 
 export function createCoverage(bounds, size=1024) {
-  const mask=new Uint8Array(size*size), dx=(bounds.maxX-bounds.minX)/size, dy=(bounds.maxY-bounds.minY)/size;
+  // Interleaved RG: cut byte, then latest travel angle in [0, 255].
+  const mask=new Uint8Array(size*size*2), dx=(bounds.maxX-bounds.minX)/size, dy=(bounds.maxY-bounds.minY)/size;
   return {size,mask,
     paint(a,b,widthFt) {
       if(!a || !b || ![a.x,a.y,b.x,b.y,widthFt].every(Number.isFinite) || widthFt<=0 || dx<=0 || dy<=0)return null;
@@ -55,18 +56,22 @@ export function createCoverage(bounds, size=1024) {
       const x1=Math.min(size-1,Math.floor((Math.max(a.x,b.x)+radius-bounds.minX)/dx));
       const y1=Math.min(size-1,Math.floor((Math.max(a.y,b.y)+radius-bounds.minY)/dy));
       const vx=b.x-a.x,vy=b.y-a.y, length=vx*vx+vy*vy;
+      const angle=Math.atan2(vy,vx), heading=Math.round(255*(angle<0?angle+2*Math.PI:angle)/(2*Math.PI));
       let dirty=null;
       for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
         const px=bounds.minX+(x+.5)*dx,py=bounds.minY+(y+.5)*dy;
         const t=length?Math.max(0,Math.min(1,((px-a.x)*vx+(py-a.y)*vy)/length)):0;
         if((px-a.x-t*vx)**2+(py-a.y-t*vy)**2>radius*radius)continue;
-        mask[y*size+x]=255;
+        const index=2*(y*size+x);
+        mask[index]=255;
+        // A stationary fix still cuts a dot, but cannot change its grass bend.
+        if(length)mask[index+1]=heading;
         if(!dirty)dirty={x0:x,y0:y,x1:x,y1:y};
         else{dirty.x0=Math.min(dirty.x0,x);dirty.y0=Math.min(dirty.y0,y);dirty.x1=Math.max(dirty.x1,x);dirty.y1=Math.max(dirty.y1,y);}
       }
       return dirty;
     },
     clear(){mask.fill(0);},
-    fraction(zones){let cut=0,total=0;for(let i=0;i<mask.length;i++)if(zones[i]){total++;if(mask[i])cut++;}return total?cut/total:0;}
+    fraction(zones){let cut=0,total=0;for(let i=0;i<size*size;i++)if(zones[i]){total++;if(mask[2*i])cut++;}return total?cut/total:0;}
   };
 }

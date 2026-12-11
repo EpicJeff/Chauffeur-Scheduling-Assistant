@@ -6,6 +6,12 @@ import { mowerSupports } from './controls/lawn_mower_features.js';
 import { coverageBounds, createCoverage, zoneMask, capsuleTouchesPolygon } from './mow_coverage.js';
 
 const FT = .3048, LIFT = .015;
+// Coverage look tuning (shader RGB, metres for the noise cell spacing).
+const COVERAGE_CUT_GREEN = [.22, .58, .26];
+const COVERAGE_UNCUT_TINT = [.33, .38, .17];
+const COVERAGE_SHEEN_STRENGTH = .24;
+const COVERAGE_NOISE_SCALE_M = 1.0, COVERAGE_NOISE_STRENGTH = .14;
+const COVERAGE_ALPHA = .5, COVERAGE_UNCUT_ALPHA = .34;
 export const ZONE_COLOR = '#72b58a', SELECTED_COLOR = '#c6ff9a';
 const mowerObjects = plan => [...(plan.site?.furniture || []), ...(plan.site?.planting || []),
   ...(plan.buildings || []).flatMap(b => b.items || [])].filter(o => o.object_kind === 'mower');
@@ -56,11 +62,43 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     }
     const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
     geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
-    const texture=entry.texture=new THREE.DataTexture(entry.coverage.mask,entry.coverage.size,entry.coverage.size,THREE.RedFormat,THREE.UnsignedByteType);
-    texture.internalFormat='R8';texture.minFilter=texture.magFilter=THREE.LinearFilter;texture.generateMipmaps=false;texture.flipY=false;
-    const material=new THREE.ShaderMaterial({uniforms:{mask:{value:texture}},
-      vertexShader:'varying vec2 vMaskUV; void main(){vMaskUV=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
-      fragmentShader:'uniform sampler2D mask; varying vec2 vMaskUV; void main(){float cut=texture2D(mask,vMaskUV).r;gl_FragColor=vec4(mix(vec3(.48,.53,.26),vec3(.24,.57,.29),cut),.38);}',
+    const texture=entry.texture=new THREE.DataTexture(entry.coverage.mask,entry.coverage.size,entry.coverage.size,THREE.RGFormat,THREE.UnsignedByteType);
+    texture.internalFormat='RG8';texture.minFilter=texture.magFilter=THREE.LinearFilter;texture.generateMipmaps=false;texture.flipY=false;
+    // Like the zone tint, this is unlit/toneMapped:false. Mode overlays expose
+    // no shared daylight level; keep their existing day/night behaviour.
+    const material=new THREE.ShaderMaterial({glslVersion:THREE.GLSL3,uniforms:{mask:{value:texture}},
+      vertexShader:`out vec2 vMaskUV; out vec3 vWorldPos;
+        void main(){
+          vMaskUV=uv; vWorldPos=(modelMatrix*vec4(position,1.0)).xyz;
+          gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);
+        }`,
+      fragmentShader:`uniform sampler2D mask; in vec2 vMaskUV; in vec3 vWorldPos;
+        out vec4 coverageColor;
+        float noiseHash(vec2 p){
+          vec3 q=fract(vec3(p.xyx)*.1031);
+          q+=dot(q,q.yzx+33.33);
+          return fract((q.x+q.y)*q.z);
+        }
+        float valueNoise(vec2 p){
+          vec2 cell=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+          return mix(mix(noiseHash(cell),noiseHash(cell+vec2(1.0,0.0)),f.x),
+                     mix(noiseHash(cell+vec2(0.0,1.0)),noiseHash(cell+vec2(1.0,1.0)),f.x),f.y);
+        }
+        void main(){
+          float cut=texture(mask,vMaskUV).r;
+          // Cut uses the linear filter for a soft edge. Fetch the nearest
+          // heading: averaging 250 and 3 would point in the opposite direction.
+          ivec2 maskSize=textureSize(mask,0);
+          ivec2 texel=clamp(ivec2(vMaskUV*vec2(maskSize)),ivec2(0),maskSize-ivec2(1));
+          float heading=texelFetch(mask,texel,0).g*6.28318530718;
+          vec2 bendDir=vec2(cos(heading),-sin(heading));
+          vec2 toCamera=cameraPosition.xz-vWorldPos.xz;
+          float sheen=dot(bendDir,-toCamera/max(length(toCamera),.00001));
+          vec3 cutGreen=vec3(${COVERAGE_CUT_GREEN.join(',')})*(1.0+${COVERAGE_SHEEN_STRENGTH}*sheen);
+          float mottling=valueNoise(vWorldPos.xz/${COVERAGE_NOISE_SCALE_M.toFixed(1)})*2.0-1.0;
+          vec3 uncut=vec3(${COVERAGE_UNCUT_TINT.join(',')})*(1.0+${COVERAGE_NOISE_STRENGTH}*mottling);
+          coverageColor=vec4(mix(uncut,cutGreen,cut),mix(${COVERAGE_UNCUT_ALPHA},${COVERAGE_ALPHA},cut));
+        }`,
       transparent:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,toneMapped:false,
       polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
     const mesh=entry.mesh=new THREE.Mesh(geometry,material);
@@ -119,7 +157,8 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
   function appendFix(entry,fix) {
     if(fix.state!=='mowing' || entry.job?.end){entry.lastFix=null;return;}
     if(entry.lastFix && fix.t<=entry.lastFix.t)return;
-    stamp(entry,entry.lastFix || fix,fix);entry.lastFix=fix;
+    const stroke=[entry.lastFix || fix,fix];
+    stamp(entry,...stroke);entry.liveStrokes.push(stroke);entry.lastFix=fix;
   }
   async function loadJob(entry, transition=false) {
     if(entry.loading){entry.reload ||= transition;return;}
@@ -129,15 +168,22 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
       const data=await request(`api/house/twin/mowers/${encodeURIComponent(entry.id)}/job`);
       if(stopped || epoch!==cacheEpoch || jobs.get(entry.id)!==entry)return;
       const job=data.ha===false?null:data.job;
-      if(!job){dropMesh(entry);entry.coverage=null;entry.job=null;entry.lastFix=null;entry.queued=[];view.setMowerJobProgress?.(entry.id,null);return;}
+      if(!job){dropMesh(entry);entry.coverage=null;entry.job=null;entry.lastFix=null;entry.queued=[];entry.liveStrokes=[];view.setMowerJobProgress?.(entry.id,null);return;}
       if(entry.job?.start!==job.start){
-        entry.coverage?.clear();dropMesh(entry);entry.coverage=null;entry.lastFix=null;entry.percent=null;entry.uploadAt=-Infinity;
+        entry.coverage?.clear();dropMesh(entry);entry.coverage=null;entry.lastFix=null;entry.liveStrokes=[];entry.percent=null;entry.uploadAt=-Infinity;
       }
       entry.job=job;
-      // Repaint the complete history on a refresh as it can fill a websocket
-      // gap. Painting is idempotent; live segments already in the mask remain.
+      // Repaint to fill websocket gaps, merging accepted live strokes by time.
+      // Cut occupancy is idempotent; headings must keep the latest pass even
+      // when HA history lags behind live fixes (or later fills a newer pass).
       if(entry.coverage){
-        for(const run of job.runs || []){let previous=null;for(const [t,lat,lon] of run){const p=view.mowerPlanPoint?.(entry.id,{lat,lon});if(p)stamp(entry,previous || p,p);previous=p;}}
+        const strokes=[...entry.liveStrokes];
+        for(const run of job.runs || []){let previous=null;for(const [t,lat,lon] of run){
+          const point=view.mowerPlanPoint?.(entry.id,{lat,lon}),p=point?{...point,t}:null;
+          if(p)strokes.push([previous || p,p]);previous=p;
+        }}
+        strokes.sort((a,b)=>a[1].t-b[1].t);
+        for(const stroke of strokes)stamp(entry,...stroke);
         refreshCoverage(entry);
       }else paintHistory(entry);
       if(entry.coverage){for(const fix of entry.queued)appendFix(entry,fix);entry.queued=[];refreshCoverage(entry);}
@@ -153,7 +199,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
       const linked=zones.filter(z=>z.mower===mower.id);if(!linked.length)continue;
       const width=(Number(mower.deck_width_m)>0?Number(mower.deck_width_m):.40)/FT;
       const entry={id:mower.id,mower,zones:linked,width,bounds:coverageBounds(linked.map(z=>z.polygon),width),
-        sources:live.layout()?.mower_sources || {},job:null,coverage:null,queued:[],lastFix:null,fetchedAt:-Infinity,uploadAt:-Infinity};
+        sources:live.layout()?.mower_sources || {},job:null,coverage:null,queued:[],liveStrokes:[],lastFix:null,fetchedAt:-Infinity,uploadAt:-Infinity};
       jobs.set(mower.id,entry);void loadJob(entry);
     }
   }
