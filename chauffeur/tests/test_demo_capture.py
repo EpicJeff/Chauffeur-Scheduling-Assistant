@@ -95,7 +95,10 @@ window.__twin=view;document.body.append(new Element('canvas'));
 const check=eval('('+input.check+')');assert.equal(check({shot:'twin-plant-species'}).ready,true);
 const spec={shot:'twin-plant-species',final:true};assert.equal(check(spec).ready,false);
 view.plan.site.planting.push({id:'demo-species-maple',preset:'Oak Medium',species:'plant-demo'});
+assert.equal(check(spec).ready,false);
+view.plantSpecies={'plant-demo':{id:'plant-demo',revision:1}};
 assert.equal(check(spec).ready,true);
+view.plan.site.planting.shift();assert.equal(check(spec).ready,false);
 '''
         code, output = run_node(driver, {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
         self.assertEqual(code, 0, output)

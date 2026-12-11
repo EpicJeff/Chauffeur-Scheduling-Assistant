@@ -695,7 +695,9 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   }
   if (shot === 'twin-plant-species') {
     ready = path.endsWith('/house/twin') && twin;
-    if (final) ready = ready && (view.plan?.site?.planting || []).some(p => p.id === 'demo-species-maple' && p.species);
+    const planting = view.plan?.site?.planting || [];
+    if (final) ready = ready && planting.some(p => p.id === 'demo-species-base-oak')
+      && planting.some(p => p.id === 'demo-species-maple' && p.species && view.plantSpecies?.[p.species]);
   }
   if (shot === 'library-plants') {
     ready = path.endsWith('/house/library') && seen('[data-library-tab="plants"][aria-selected="true"]')
@@ -2783,7 +2785,7 @@ def _capture_pages(served, data, token, out, shots):
                     page = species_context.new_page()
                     setup_page(page)
                     goto_surface(page, 'twin-plant-species', f'house/twin?tier={tier}&test=1&panel=true&kiosk=true')
-                    # Midsummer noon, so the deciduous species is in leaf.
+                    # Mid-July (12:00 UTC is morning local), so the deciduous species is in leaf.
                     page.evaluate('(iso) => window.__twin.setClock(iso)', now.replace(month=7, day=15, hour=12, tzinfo=timezone.utc).isoformat())
                     for frame, pose in (('overview', OVERVIEW_CAMERA), ('close', PLANT_SPECIES_CLOSE_CAMERA)):
                         still = f'twin-plant-species-{tier}-{frame}'
