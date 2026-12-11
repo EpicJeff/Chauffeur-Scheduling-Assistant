@@ -51,6 +51,28 @@ check('zone taps release document controls and claim scene taps; drags stay unse
  assert.equal(t.sheet().hidden,true,'drag returning to its start still selects nothing');assert.equal(releases,3);
  }finally{events.abort();t.dispose();}
 });
+check('earlier canvas claims preserve zone selection and still release document controls',async()=>{
+ const t=await fixture(1),events=new AbortController();let claim=true,releases=0;
+ try{
+ t.effect.stop();
+ document.addEventListener('pointerup',e=>{if(e.target===t.canvas){releases++;assert.equal(e.defaultPrevented,true);}},{signal:events.signal});
+ // Register before mounting zones so the rig dispatches the capture claim first too.
+ t.canvas.addEventListener('pointerup',e=>{if(claim)e.preventDefault();},{capture:true,signal:events.signal});
+ t.effect=mountMowing({view:t.view,live:t.current,modeIds:modes().map(m=>m.id).filter(id=>id!=='all')});
+ t.effect.update(new Set(['mowing']));await wait(0);
+ await t.choose(0);
+ assert.equal(releases,1,'a claimed zone tap must reach document controls');
+ assert.ok(!t.sheet() || t.sheet().hidden,'an earlier claim must prevent zone selection');
+ claim=false;await t.choose(0);
+ assert.equal(t.sheet().hidden,false);assert.match(t.sheet().textContent,/Zone 0/);
+ claim=true;await t.tapAt([100,900]);
+ assert.equal(releases,3,'a claimed empty-ground tap must reach document controls');
+ assert.equal(t.sheet().hidden,false,'an earlier claim must not clear the selected zone');
+ assert.match(t.sheet().textContent,/Zone 0/);
+ // The same empty-ground tap clears selection when no earlier layer claims it.
+ events.abort();await t.tapAt([100,900]);assert.equal(t.sheet().hidden,true);
+ }finally{events.abort();t.dispose();}
+});
 check('blade tiers leave only faint uncut coverage; Low keeps cut colour and sheen',async()=>{
  const {TIERS}=await import(file('static/twin/twin_tiers.js'));
  const {COVERAGE_UNCUT_ALPHA_BLADES}=await import(file('static/twin/live/mow_zones.js'));
