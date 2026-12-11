@@ -329,17 +329,24 @@ export function buildFirePit(group, pit, base, { mat, plain, id, tier = 'high' }
         // One yard-owned shader, one independently switched mesh per wood pit.
         let smokeMaterial=smokeMaterials.get(plain);
         if(!smokeMaterial){smokeMaterial=fireSmokeMaterial();smokeMaterials.set(plain,smokeMaterial);}
-        const cards=[];
-        for(let i=0;i<4;i++){
-          const g=new THREE.PlaneGeometry(radius*1.5,height*1.8,4,8).translate(0,height*1.6,0).rotateY(i*Math.PI/4);
-          g.setAttribute('smokePhase',new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(firePhase(`${id}:smoke:${i}`)),1));
-          g.setAttribute('smokeHeight',new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(height),1));cards.push(g);
+        const cards=[],width=radius*1.5,phase=firePhase(`${id}:smoke`)/(Math.PI*2);
+        for(let i=0;i<5;i++){
+          const fraction=i/5,g=new THREE.PlaneGeometry(1,1),corners=[],puffs=[],heights=[];
+          for(let j=0;j<g.attributes.position.count;j++){
+            corners.push(g.attributes.position.getX(j)*2,g.attributes.position.getY(j)*2);
+            puffs.push(fraction,(i-2)*.06,(phase+fraction)%1,width);heights.push(height);
+            g.attributes.position.setXYZ(j,0,height*(.7+1.8*fraction),0);
+          }
+          g.setAttribute('smokeCorner',new THREE.Float32BufferAttribute(corners,2));
+          g.setAttribute('smokePuff',new THREE.Float32BufferAttribute(puffs,4));
+          g.setAttribute('smokeHeight',new THREE.Float32BufferAttribute(heights,1));cards.push(g);
         }
         const smoke=new THREE.Mesh(joined(cards),smokeMaterial);
         smoke.position.copy(flame.position);smoke.visible=false;smoke.renderOrder=flame.renderOrder+1;
         smoke.userData.fireSmoke=true;smoke.userData.entity=pit.entity;smoke.geometry.userData.bakeExcluded=true;
-        // Vertex drift and widening must not escape the CPU culling volume.
-        smoke.geometry.computeBoundingSphere();smoke.geometry.boundingSphere.radius+=height*.8;
+        // Full .7..2.5-height plume, plus the widest puff, offsets and drift.
+        smoke.geometry.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,height*1.6,0),
+          Math.hypot(height*.9,width*1.02+height*Math.hypot(.12,.08)));
         group.add(smoke);result.smoke=smoke;
       }
     }
@@ -468,32 +475,44 @@ export function fireSmokeMaterial(){
     blending:THREE.NormalBlending,
     uniforms:{time:{value:0},fireNight:{value:0},smokeDark:{value:new THREE.Color('#7d736a')},
       smokeLight:{value:new THREE.Color('#a39a90')},smokeFire:{value:new THREE.Color('#c0703a')}},
-    vertexShader:`uniform float time; attribute float smokePhase,smokeHeight;
-      varying vec2 vUv; varying float vPhase;
+    vertexShader:`uniform float time; attribute vec2 smokeCorner; attribute vec4 smokePuff; attribute float smokeHeight;
+      varying vec2 vCorner; varying float vPhase,vHeight;
       void main(){
-        vUv=uv;vPhase=smokePhase;vec3 p=position;
-        p.xz*=1.+.8*uv.y;
-        p.x+=smokeHeight*.12*sin(time*.18+smokePhase+uv.y*2.)*uv.y;
-        p.z+=smokeHeight*.08*cos(time*.15+smokePhase+uv.y*1.5)*uv.y;
-        gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);
+        float h=fract(smokePuff.z+time*(.35/1.8));
+        float size=smokePuff.w*mix(.6,1.8,h);
+        vCorner=smokeCorner;vPhase=smokePuff.z;vHeight=h;
+        vec3 p=position;
+        p.x+=smokePuff.y*smokePuff.w+smokeHeight*.12*sin(time*.18+smokePuff.z+h*2.)*h;
+        p.z+=smokeHeight*.08*cos(time*.15+smokePuff.z+h*1.5)*h;
+        p.y+=smokeHeight*1.8*(h-smokePuff.x);
+        // Keep even the expanded corners inside the plume. The life fade hides
+        // the slight flattening as a puff reaches either end and recycles.
+        p.y=clamp(p.y+smokeCorner.y*size*.5,.7*smokeHeight,2.5*smokeHeight);
+        vec4 world=modelMatrix*vec4(p,1.);
+        float dx=cameraPosition.x-world.x,dz=cameraPosition.z-world.z;
+        vec2 right=vec2(dz,-dx);
+        if(dot(right,right)<.000001)right=vec2(viewMatrix[0][0],viewMatrix[2][0]);
+        right=normalize(right);
+        float worldScale=length(modelMatrix[0].xyz);
+        world.x+=right.x*smokeCorner.x*size*.5*worldScale;
+        world.z+=right.y*smokeCorner.x*size*.5*worldScale;
+        gl_Position=projectionMatrix*viewMatrix*world;
       }`,
     fragmentShader:`uniform float time,fireNight; uniform vec3 smokeDark,smokeLight,smokeFire;
-      varying vec2 vUv; varying float vPhase;
+      varying vec2 vCorner; varying float vPhase,vHeight;
       float hash21(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
       float noise21(vec2 p){
         vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
         return mix(mix(hash21(i),hash21(i+vec2(1,0)),f.x),mix(hash21(i+vec2(0,1)),hash21(i+vec2(1,1)),f.x),f.y);
       }
       void main(){
-        // A smoke card spans 1.8 flame heights; advect at .35 flame heights/s.
-        vec2 q=vec2(vUv.x*3.,(vUv.y-time*(.35/1.8))*3.)+vec2(vPhase,0.);
+        vec2 q=vCorner*1.5+vec2(vPhase,time*.08);
         float n=.7*noise21(q)+.3*noise21(q*1.73+vPhase);
-        float edge=1.-smoothstep(.12,.5,abs(vUv.x-.5));
-        float fade=smoothstep(0.,.1,vUv.y)*(1.-smoothstep(.35,1.,vUv.y));
-        // Four overlapping cards top out at about .59 composited alpha.
-        float alpha=.20*edge*fade*smoothstep(.2,.75,n);
+        float edge=1.-smoothstep(.3,1.,length(vCorner));
+        float fade=smoothstep(0.,.15,vHeight)*(1.-smoothstep(.5,1.,vHeight));
+        float alpha=.22*edge*fade*smoothstep(.2,.75,n);
         vec3 color=mix(smokeDark,smokeLight,n);
-        color=mix(color,smokeFire,fireNight*(1.-smoothstep(.4,.6,vUv.y))*.75);
+        color=mix(color,smokeFire,fireNight*(1.-smoothstep(.4,.6,vHeight))*.75);
         gl_FragColor=vec4(color,alpha);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

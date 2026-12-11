@@ -1161,7 +1161,7 @@ def capture(out, shots, timeout=82, clip=False):
 # Close orbit poses in lot feet: [x, plan-y, height], converted to scene metres.
 # The fireplace opens into the porch, so its camera stands inside the porch.
 FIRE_POSES = {
-    'twin-fire-smoke-close': ([3, -30, 4], [3, -17, 6]),
+    'twin-fire-smoke-close': ([3, -34, 4.5], [3, -17, 4]),
     'twin-fire-pit-close': ([3, -25, 6], [3, -17, 2]),
     'twin-fire-gas-close': ([16.5, -25, 6], [16.5, -17, 2.5]),
     'twin-fire-fireplace-close': ([7, -2, 6], [7, -8, 3]),

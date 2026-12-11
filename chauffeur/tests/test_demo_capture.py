@@ -30,7 +30,7 @@ class DemoCaptureTests(unittest.TestCase):
         from tools import demo_capture as demo
         self.assertEqual(len(demo.FIRE_SHOTS), 6)
         self.assertIn('twin-fire-smoke-close', demo.FIRE_POSES)
-        self.assertEqual(demo.FIRE_POSES['twin-fire-smoke-close'], ([3, -30, 4], [3, -17, 6]))
+        self.assertEqual(demo.FIRE_POSES['twin-fire-smoke-close'], ([3, -34, 4.5], [3, -17, 4]))
         for name in demo.FIRE_SHOTS:
             self.assertIn(name, demo.OPT_IN_SHOTS)
             self.assertIn(name, demo.SURFACE_LABELS)
