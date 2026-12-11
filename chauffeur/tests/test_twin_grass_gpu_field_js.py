@@ -63,7 +63,7 @@ const compile = (m, kind = 'standard') => {
 
 await test('cut_blades_share_live_uniforms_in_both_paths_without_program_changes', () => {
   assert.equal(B.CUT_HEIGHT, .35); assert.equal(B.CUT_LEAN, .55);
-  assert.deepEqual(B.CUT_TINT, [.86, 1.10, .80]); assert.equal(B.CUT_SHEEN, .30);
+  assert.deepEqual(B.CUT_TINT, [.86, 1.10, .80]); assert.equal(B.CUT_SHEEN, .55);
   const source=lawnMat(), cut=createSiteCut(square(0,0,20));
   const materials=[true,false].map(field=>B.grassMaterial(source,{field}));
   try {
@@ -79,7 +79,11 @@ await test('cut_blades_share_live_uniforms_in_both_paths_without_program_changes
       assert.match(vs,/if\s*\(mowCutFade <= 0\.0\) return vec4\(0\.0\);/);
       assert.match(vs,/vec2\(grassRoot.x, -grassRoot.z\)/);
       assert.ok(vs.indexOf('greaterThan(uv')<vs.indexOf('texture(mowCut'), 'bounds checked before reads');
-      assert.match(vs,/texelFetch\(mowCut/); assert.match(vs,/texture\(mowCut, uv\)\.r/);
+      assert.match(vs,/vec2 nearest = texelFetch\(mowCut, texel, 0\)\.rg;/);
+      assert.match(vs,/float headingCut = step\(0\.5, nearest\.r\);/);
+      assert.match(vs,/vec4\(dirModel \* headingCut, cut \* mowCutFade, sheen \* headingCut\)/);
+      assert.ok(vs.includes('float sheen = -dot(normalize(dirWorld), toCamera) / max(length(cameraPosition - grassWorld), 1e-6);'));
+      assert.match(vs,/vec2 toCamera = cameraPosition\.xz - grassWorld\.xz;/); assert.match(vs,/texture\(mowCut, uv\)\.r/);
       assert.match(vs,/vGrassCut = grassCut.zw;/);
       assert.match(vs,/transformed.y \*= mix\(1\.0, 0\.35, grassCut.z\);/);
       assert.match(vs,/grassShape.x \* grassShape.x \* grassBladeHeight \* grassWindHeight/);
@@ -89,7 +93,7 @@ await test('cut_blades_share_live_uniforms_in_both_paths_without_program_changes
       assert.equal((vs.match(/uniform sampler2D mowCut;/g)||[]).length,1);
       assert.equal(fs.includes('uniform sampler2D mowCut;'),false);
       assert.ok(fs.indexOf('vGrassCut.y')<fs.indexOf('diffuseColor.rgb *= mix('),'cut tint precedes far blend');
-      assert.match(fs,/mix\(vec3\(1\.0\), vec3\(0\.8600,1\.1000,0\.8000\) \* \(1\.0 \+ 0\.30 \* vGrassCut.y\), vGrassCut.x\)/);
+      assert.match(fs,/mix\(vec3\(1\.0\), vec3\(0\.8600,1\.1000,0\.8000\) \* \(1\.0 \+ 0\.55 \* vGrassCut.y\), vGrassCut.x\)/);
       assert.equal(vs,before[i].shader.vertexShader); assert.equal(fs,before[i].shader.fragmentShader);
       assert.equal(m.customProgramCacheKey(),before[i].key); assert.equal(m.version,before[i].version);
     }

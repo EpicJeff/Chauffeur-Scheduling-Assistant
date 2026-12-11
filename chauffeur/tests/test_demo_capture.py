@@ -2303,6 +2303,7 @@ try {
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-zone-editor')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-mode')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-coverage')
+        inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mower-equipment-editor')
         inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
@@ -3610,6 +3611,36 @@ print('collection and lamp models seeds passed')
 
 
 class RobotMowerDemoTests(unittest.TestCase):
+    def test_equipment_editor_capture_is_isolated_and_unpinned(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        self.assertIn('twin-mower-equipment-editor', demo.OPT_IN_SHOTS)
+        self.assertIn('twin-mower-equipment-editor', demo.SURFACE_LABELS)
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
+            demo.capture(out, ['twin-overview', 'twin-mower-equipment-editor'])
+            self.assertEqual([c.args[1] for c in capture.call_args_list], [['twin-overview'], ['twin-mower-equipment-editor']])
+        code = r'''
+import os
+from tools import demo_seed as seed
+from tools.demo_capture import isolated_data
+os.environ.pop('CHAUFFEUR_DATA_DIR',None)
+try: seed.seed_mower_equipment_editor(None)
+except RuntimeError: pass
+else: raise AssertionError('seed must require isolated storage')
+with isolated_data():
+    data,fake=seed.seed()
+    seed.seed_mower_equipment_editor(fake)
+    from services import twin_store
+    items=twin_store.current_model()['site']['furniture']
+    mower=next(item for item in items if item.get('object_kind')=='mower')
+    assert mower['mower_entity']==seed.DEMO_MOWER_ENTITY and not mower.get('gps_anchor')
+    assert any(item.get('object_kind')=='mower_dock' for item in items)
+    assert not fake.calls
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_coverage_surface_requires_visible_mask_and_percentage(self):
         from tools import demo_capture as demo
         from twin_editor_dom import PRELUDE, run_node

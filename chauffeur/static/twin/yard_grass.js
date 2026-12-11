@@ -19,7 +19,7 @@ import { rasterLawn, lawnTexture, lawnTextureTransform, sampleLawn } from './gra
 import { mowCutUniforms } from './live/mow_cut.js';
 
 export const CUT_HEIGHT = 0.35, CUT_LEAN = 0.55;
-export const CUT_TINT = [0.86, 1.10, 0.80], CUT_SHEEN = 0.30;
+export const CUT_TINT = [0.86, 1.10, 0.80], CUT_SHEEN = 0.55;
 
 // Project the actual pad-edge solids rather than guessing a stair run from the
 // pad height. The builder accounts for lower layered ground and tread noses.
@@ -469,12 +469,14 @@ vec4 grassCutAt(vec3 grassRoot, vec3 grassWorld) {
   ivec2 size = textureSize(mowCut, 0);
   // The inclusive upper UV edge must still fetch the final texel.
   ivec2 texel = clamp(ivec2(uv * vec2(size)), ivec2(0), size - ivec2(1));
-  float angle = texelFetch(mowCut, texel, 0).g * 6.28318530718;
+  vec2 nearest = texelFetch(mowCut, texel, 0).rg;
+  float angle = nearest.g * 6.28318530718;
   vec2 dirModel = vec2(cos(angle), -sin(angle));
   vec2 dirWorld = (modelMatrix * vec4(dirModel.x, 0.0, dirModel.y, 0.0)).xz;
   vec2 toCamera = cameraPosition.xz - grassWorld.xz;
-  float sheen = -dot(dirWorld / max(length(dirWorld), 1e-6), toCamera / max(length(toCamera), 1e-6));
-  return vec4(dirModel, cut * mowCutFade, sheen);
+  float sheen = -dot(normalize(dirWorld), toCamera) / max(length(cameraPosition - grassWorld), 1e-6);
+  float headingCut = step(0.5, nearest.r);
+  return vec4(dirModel * headingCut, cut * mowCutFade, sheen * headingCut);
 }
 `;
 const lawnBaseColors = new WeakMap();

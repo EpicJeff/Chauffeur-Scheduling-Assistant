@@ -74,7 +74,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     texture.internalFormat='RG8';texture.minFilter=texture.magFilter=THREE.LinearFilter;texture.generateMipmaps=false;texture.flipY=false;
     // Like the zone tint, this is unlit/toneMapped:false. Mode overlays expose
     // no shared daylight level; keep their existing day/night behaviour.
-    const blades=TIERS[view.tier]?.lawnBlades>0;
+    const blades=view.hasGrassBlades?.() ?? TIERS[view.tier]?.lawnBlades>0;
     const material=new THREE.ShaderMaterial({glslVersion:THREE.GLSL3,uniforms:{mask:{value:texture}},
       vertexShader:`out vec2 vMaskUV; out vec3 vWorldPos;
         void main(){
@@ -136,7 +136,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     if(!a || !b)return;
     for(const zone of entry.zones)if(!entry.hitZones.has(zone.id) && capsuleTouchesPolygon(a,b,entry.width,zone.polygon))entry.hitZones.add(zone.id);
     if(entry.coverage.paint(a,b,entry.width))entry.dirty=true;
-    siteCut?.paint(a,b,entry.width);
+    ensureSiteCut()?.paint(a,b,entry.width);
   }
   function progress(entry) {
     const value=live.peek()?.[entry.progressSource]?.state;
@@ -166,15 +166,18 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     }
     return strokes.sort((a,b)=>a[1].t-b[1].t);
   }
+  function ensureSiteCut() {
+    if(!siteCut && view.plan.site?.lot?.length>=3)siteCut=createSiteCut(view.plan.site.lot);
+    return siteCut;
+  }
   function repaintSiteCut() {
-    if(!siteCut)return;
-    siteCut.clear();
+    siteCut?.clear();
     const strokes=[];
     for(const entry of jobs.values())if(entry.coverage)
       for(const [a,b] of jobStrokes(entry))strokes.push({a,b,width:entry.width});
     // All mowers share the heading channel: the latest pass wins.
     strokes.sort((a,b)=>a.b.t-b.b.t);
-    for(const {a,b,width} of strokes)siteCut.paint(a,b,width);
+    for(const {a,b,width} of strokes)ensureSiteCut()?.paint(a,b,width);
   }
   function paintHistory(entry) {
     // The keeper can mount modes before its first mower draw establishes the
@@ -219,6 +222,8 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
         refreshCoverage(entry);
       }else paintHistory(entry);
       if(entry.coverage){for(const fix of entry.queued)appendFix(entry,fix);entry.queued=[];refreshCoverage(entry);}
+      // A gap fill can replay an older pass over another mower's newer one.
+      repaintSiteCut();
     }catch{/* Unanswered reads retry every minute, even while docked. */}
     finally{
       entry.loading=false;
@@ -249,7 +254,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
       }
       entry.state=state;
       if(state==='mowing' && entry.dockSeen){entry.dockSeen=false;entry.lastFix=null;entry.queued=[];void loadJob(entry,true);}
-      else if(now-entry.fetchedAt>=60000 && (state==='mowing' || !entry.answered))void loadJob(entry);
+      else if(now-entry.fetchedAt>=60000 && ((entry.job ? entry.job.end==null : state==='mowing') || !entry.answered))void loadJob(entry);
       paintHistory(entry);
       if(entry.coverage && !entry.loading && entry.queued.length){for(const fix of entry.queued)appendFix(entry,fix);entry.queued=[];}
       refreshCoverage(entry,now);
@@ -280,7 +285,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
   function rebuild() {
     cacheEpoch++;areas.clear();pending.clear();
     clearGeometry();clearJobs(); lastPlan=view.plan;
-    siteCut?.dispose();siteCut=view.plan.site?.lot?.length>=3?createSiteCut(view.plan.site.lot):null;
+    siteCut?.dispose();siteCut=null;
     zones=(view.plan.site?.mow_zones || []).filter(z=>z.polygon?.length>=3);
     for(const id of selected)if(!zones.some(z=>z.id===id))selected.delete(id);
     if(!zones.length){bar();return;}

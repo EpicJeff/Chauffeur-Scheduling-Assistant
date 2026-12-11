@@ -58,6 +58,65 @@ check('blade tiers leave only faint uncut coverage; Low keeps cut colour and she
   }finally{t.dispose();}
  }
 });
+check('docked mower refetches until end arrives, then fades without more polls',async()=>{
+ const t=await fixture(1),realNow=Date.now;let now=Date.parse('2026-12-10T12:00:00Z');Date.now=()=>now;
+ try{
+ t.job={start:'open-job',end:null,areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);t.effect.draw(new Set(['security']));
+ assert.equal(mowCutUniforms.mowCutFade.value,1);
+ t.states['lawn_mower.m'].state='docked';t.effect.draw(new Set(['security']));
+ const reads=t.jobReads;
+ t.job={...t.job,end:new Date(now).toISOString()};
+ now+=60000;t.effect.draw(new Set(['security']));await wait(0);t.effect.draw(new Set(['security']));
+ assert.equal(t.jobReads,reads+1,'docked unfinished job must poll for its end');
+ assert.ok(mowCutUniforms.mowCutFade.value<1);
+ const faded=mowCutUniforms.mowCutFade.value;
+ now+=3600000;t.effect.draw(new Set(['security']));await wait(0);
+ assert.ok(mowCutUniforms.mowCutFade.value<faded);
+ assert.equal(t.jobReads,reads+1,'finished job stops polling');
+ }finally{Date.now=realNow;t.dispose();}
+});
+check('actual built grass controls trim and yard rebuilds refresh it',async()=>{
+ const t=await fixture(1);try{
+ t.view.tier='high';let built=false;t.view.hasGrassBlades=()=>built;
+ t.job={start:'grass',end:null,areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+ t.host.dispatchEvent(new CustomEvent('twinyardrebuilt'));await wait(0);
+ let fs=t.effect.warmObjects().find(o=>o.userData.mowCoverage).material.fragmentShader;
+ assert.match(fs,/cutGreen/);assert.match(fs,/mix\(0\.34,0\.5,cut\)/);
+ built=true;t.host.dispatchEvent(new CustomEvent('twinyardrebuilt'));await wait(0);
+ fs=t.effect.warmObjects().find(o=>o.userData.mowCoverage).material.fragmentShader;
+ assert.doesNotMatch(fs,/cutGreen/);assert.match(fs,/mix\(0\.3,0\.0,cut\)/);
+ }finally{t.dispose();}
+});
+check('site CPU mask stays lazy with no job or no strokes until the first paint',async()=>{
+ const t=await fixture(1),Bytes=globalThis.Uint8Array;
+ const {siteCutSize}=await import(file('static/twin/live/mow_cut.js'));
+ const {coverageBounds}=await import(file('static/twin/live/mow_coverage.js'));
+ const size=siteCutSize(coverageBounds([t.view.plan.site.lot],2));let allocations=0;
+ globalThis.Uint8Array=class extends Bytes{constructor(...args){super(...args);if(args[0]===size*size*2)allocations++;}};
+ try{
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ assert.equal(allocations,0);assert.equal(mowCutUniforms.mowCut.value,zeroCut);
+ t.job={start:'empty',end:null,areas:['area0'],runs:[]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ assert.equal(allocations,0);assert.equal(mowCutUniforms.mowCut.value,zeroCut);
+ t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'m',x:5,y:5,t:1,state:'mowing'}}));
+ assert.equal(allocations,1);assert.equal(sitePixel(5,5),255);
+ t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'m',x:6,y:5,t:2,state:'mowing'}}));assert.equal(allocations,1);
+ }finally{globalThis.Uint8Array=Bytes;t.dispose();}
+});
+check('gap fill keeps the newest heading across overlapping mowers',async()=>{
+ const t=await fixture(3),realNow=Date.now;let now=100000;Date.now=()=>now;
+ try{
+ t.view.plan.site.mow_zones[2].polygon=t.view.plan.site.mow_zones[0].polygon;
+ t.job={start:'m',end:null,areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+ t.jobN={start:'n',end:new Date(now).toISOString(),areas:['area2'],runs:[[[3,5,9],[4,5,1]]]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ assert.equal(sitePixel(5,5,1),128);
+ now+=60000;t.effect.draw(new Set(['security']));await wait(0);
+ assert.equal(sitePixel(5,5,1),128,'older refetched M history cannot overwrite newer N heading');
+ }finally{Date.now=realNow;t.dispose();}
+});
 check('site cut paints history and live fixes outside Mowing; fade and teardown',async()=>{
  const t=await fixture(1),realNow=Date.now;let now=Date.parse('2026-12-10T12:00:00Z');Date.now=()=>now;
  try{
@@ -67,7 +126,8 @@ check('site cut paints history and live fixes outside Mowing; fade and teardown'
  assert.equal(sitePixel(5,5),255);assert.equal(mowCutUniforms.mowCutFade.value,.75);
  assert.ok(t.effect.warmObjects().every(o=>!o.visible),'existing overlays stay hidden');
  now+=60000;t.effect.draw(new Set(['security']));await wait(0);assert.ok(Math.abs(mowCutUniforms.mowCutFade.value-(.75-1/1440))<1e-10,'fade advances without a state change');
- t.job={...t.job,end:null};now+=60000;t.effect.draw(new Set(['security']));await wait(0);t.effect.draw(new Set(['security']));
+ t.states['lawn_mower.m'].state='docked';t.effect.draw(new Set(['security']));
+ t.states['lawn_mower.m'].state='mowing';t.job={...t.job,end:null};now+=60000;t.effect.draw(new Set(['security']));await wait(0);t.effect.draw(new Set(['security']));
  assert.equal(mowCutUniforms.mowCutFade.value,1);
  for(const [y,time]of [[5,3],[9,4]])t.host.dispatchEvent(new CustomEvent('twinmowerfix',{detail:{id:'m',x:9,y,t:time,state:'mowing'}}));
  assert.equal(sitePixel(9,7),255,'live segment paints the site texture in Security');

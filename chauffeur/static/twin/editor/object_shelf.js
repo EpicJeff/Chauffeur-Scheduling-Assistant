@@ -85,7 +85,11 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
     const label = document.createElement('label'); label.textContent = spec.label || labels[field] || field[0].toUpperCase() + field.slice(1);
     if (spec.readonly) {
       const text = document.createElement('output'); text.setAttribute('aria-label', label.textContent);
-      text.textContent = piece[field] ? 'Pinned' : 'Not pinned'; label.append(text); section.append(label); continue;
+      text.textContent = piece[field] ? 'Pinned' : 'Not pinned'; label.append(text); section.append(label);
+      if (field === 'gps_anchor' && !piece.gps_anchor && piece.mower_entity) {
+        const hint = document.createElement('p'); hint.textContent = 'Pin it from the live view: tap the docked mower, then Pin to dock.'; section.append(hint);
+      }
+      continue;
     }
     const input = document.createElement(['choice', 'object_ref'].includes(spec.type) ? 'select' : 'input');
     input.setAttribute('aria-label', label.textContent);

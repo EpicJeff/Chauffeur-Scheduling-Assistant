@@ -427,7 +427,7 @@ await test('real_selected_room_split_and_ceiling_device_placement_without_focus'
   const b=ed.plan.buildings.find(b=>b.id==='pool-house'),room=b.rooms.find(r=>r.id==='room:5d7de10ca48340ae85c407d22337c6f7');
   ed.tools.chooseFloor(b.id+':L1');ed.tools.select({kind:'room',id:room.id,building:b.id});
   assert.equal(ed.tools.selection().room,null);
-  for(const id of ['draw-note','draw-tools','draw-options','draw-cancel',...['draw-room','add-porch','draw-wall','split-room','add-door','add-window','add-anchor','add-stair','add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking'].map(k=>'rail-'+k)]){
+  for(const id of ['draw-note','draw-tools','draw-options','draw-cancel',...['draw-room','add-porch','draw-wall','split-room','add-door','add-window','add-anchor','add-stair','add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking','add-mower','add-mower-dock'].map(k=>'rail-'+k)]){
    if(!document.getElementById(id)){const node=document.createElement('button');node.id=id;document.body.append(node);}
   }
   window.promptInput=async()=>null;

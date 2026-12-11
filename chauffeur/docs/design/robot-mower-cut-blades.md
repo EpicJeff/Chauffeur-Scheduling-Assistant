@@ -14,7 +14,7 @@ While the mower works, the lawn it has cut is visibly shorter and fresher, with 
 - **Data.** Same job endpoint. A finished job still within 24 h of its end is painted at load, so a reload keeps the fading cut. Live fixes paint during a job in every mode, so the coverage layer's painting runs whether or not Mowing mode is on (only its overlay mesh depends on the mode).
 
 ## Cost
-- Draws: +0. Blade program: +1 vertex sampler (16-unit budget, vertex units counted separately), about 10 ALU per blade vertex, 1 extra uniform. Ground, bake, sky and shadow programs: unchanged. Texture: ≤ 2 MB site-wide. Measured before/after on the demo (draws, programs, samplers, frame time in Exterior) and reported.
+- Draws: +0. Blade program: +1 vertex sampler (16-unit budget, vertex units counted separately), about 80-140 scalar ops per blade vertex when a cut is present. At fade 0 the uniform branch skips texture reads, trig and sheen; normal mixing and lean/height multiplies still run. Ground, bake, sky and shadow programs: unchanged. Texture: ≤ 2 MB site-wide. Measured before/after on the demo (draws, programs, samplers, frame time in Exterior) and reported.
 
 ## Piece
 Piece 4, "Cut grass on the lawn": usable on its own the day it lands (the real lawn shows the mower's work in every view). Tasks: 8 site cut texture + always-on painting + fade (Codex), 9 blade shader + look tuning with screenshots (Codex; manager look checks at default overview, Exterior, close-up, night).

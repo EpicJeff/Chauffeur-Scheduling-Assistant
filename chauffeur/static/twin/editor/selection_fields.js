@@ -174,7 +174,8 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
         if (spec.type === 'object' || spec.free && piece.host || spec.type !== 'object_ref' && spec.kind && spec.kind !== piece.kind || field === 'model' || kind === 'item' && ['scale', 'rotation'].includes(field)) continue;
         if (spec.readonly) {
           add(field, spec.label || title(field), piece[field] ?? spec.default, () => [],
-            {type:'readonly', format: value => value ? 'Pinned' : 'Not pinned'});
+            {type:'readonly', format: value => value ? 'Pinned' : 'Not pinned',
+              hint: field === 'gps_anchor' && !piece.gps_anchor && piece.mower_entity ? 'Pin it from the live view: tap the docked mower, then Pin to dock.' : undefined});
           continue;
         }
         const parse = spec.type === 'boolean' ? v => !!v : ['number', 'angle'].includes(spec.type) ? numeric

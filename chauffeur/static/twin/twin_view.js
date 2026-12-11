@@ -1149,6 +1149,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         triangles:drawn * grass.trianglesPerClump, limited:false, tier};
     },
     grassDensityBudget() { return yardGroup?.userData.grass?.limited ? { limited: true, tier } : null; },
+    hasGrassBlades() { const grass = yardGroup?.userData.grass; return grass ? grass.draws > 0 : undefined; },
     get stage() { return stageForPlan(plan); },
     get timeHour() {
       if (state.time === 'scrub') return state.previewHour;

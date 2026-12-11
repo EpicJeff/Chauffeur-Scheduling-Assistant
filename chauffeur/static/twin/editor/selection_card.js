@@ -151,7 +151,7 @@ export function drawSelectionCard(host, options) {
   function refreshField(state, field) {
     state.field = field;
     const { input } = state;
-    if (field.type === 'readonly') { input.textContent = field.display; return; }
+    if (field.type === 'readonly') { input.textContent = field.display; state.hint.textContent = field.hint || ''; state.hint.hidden = !field.hint; return; }
     if (field.type === 'action') { input.disabled = !canEdit(); return; }
     if (!state.queued && document.activeElement !== input && (state.baseline === undefined || raw(input) === state.baseline)) {
       if (field.type === 'select') {
@@ -186,8 +186,9 @@ export function drawSelectionCard(host, options) {
     if (field.type === 'readonly') {
       const label = document.createElement('label'); label.textContent = field.label;
       const input = document.createElement('output'); input.setAttribute('aria-label', field.label);
-      const state = {input, field}; refreshField(state, field); fieldStates.set(field.key, state);
-      label.append(input); targetHost.append(label); continue;
+      const hint = document.createElement('p');
+      const state = {input, field, hint}; refreshField(state, field); fieldStates.set(field.key, state);
+      label.append(input); targetHost.append(label, hint); continue;
     }
     if (field.type === 'action') {
       const input = document.createElement('button'); input.type = 'button'; input.textContent = field.label;

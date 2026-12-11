@@ -25,6 +25,8 @@ const paths = {
   'add-electric-panel': 'M5 2h14v20H5Zm8 4-4 6h6l-4 6',
   'add-charger': 'M5 3h10v18H5ZM8 7h4m3 2h3l3 3v6a2 2 0 0 1-4 0v-3h-2',
   'add-parking': 'M5 3h14v18H5Zm5 14V7h3a3 3 0 0 1 0 6h-3',
+  'add-mower': 'M5 10h14l2 7H3ZM7 10V7h10v3M6 17v3m12-3v3M9 13h6',
+  'add-mower-dock': 'M4 20h16M6 20V5h12v15M9 9h6m-6 4h6m-6 4h6',
   measure: 'm3 16 13-13 5 5L8 21Zm4-4 3 3m1-7 3 3m1-7 3 3',
   delete: 'M3 6h18M8 6V3h8v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
   copy: 'M9 9h12v12H9ZM15 9V3H3v12h6',
