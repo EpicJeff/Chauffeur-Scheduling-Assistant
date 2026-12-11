@@ -168,9 +168,26 @@ export function footprintGround(plan, b) {
   const outline = poly.map(world);
   // Include authored peaks between grid samples, including a narrow line
   // crossing the footprint with both endpoints outside it.
+  const nearest = (p, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], length2 = dx * dx + dy * dy;
+    const t = length2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2)) : 0;
+    return [a[0] + t * dx, a[1] + t * dy];
+  };
   for (const mark of plan?.site?.grade_marks || []) {
-    for (const p of mark.points) if (inPolygon(poly, ...local(p))) heights.push(groundAt(plan, ...p));
+    const reach = Math.max(...mark.blends);
+    for (const p of mark.points) {
+      if (inPolygon(poly, ...local(p))) heights.push(groundAt(plan, ...p));
+      for (let j = 0; j < outline.length; j++) {
+        const q = nearest(p, outline[j], outline[(j + 1) % outline.length]);
+        if (Math.hypot(p[0] - q[0], p[1] - q[1]) <= reach) heights.push(groundAt(plan, ...q));
+      }
+    }
     for (let i = 1; i < mark.points.length; i++) for (let j = 0; j < outline.length; j++) {
+      const c = outline[j], q = nearest(c, mark.points[i - 1], mark.points[i]);
+      if (Math.hypot(c[0] - q[0], c[1] - q[1]) <= reach) {
+        heights.push(groundAt(plan, ...c));
+        if (inPolygon(poly, ...local(q))) heights.push(groundAt(plan, ...q));
+      }
       const p = segmentIntersection(mark.points[i - 1], mark.points[i], outline[j], outline[(j + 1) % outline.length]);
       if (p) heights.push(groundAt(plan, ...p));
     }

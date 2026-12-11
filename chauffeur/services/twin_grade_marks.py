@@ -33,11 +33,22 @@ def _smooth(t):
 
 
 def apply_grade_marks(marks, p, height):
-    for mark in marks or ():
+    if not marks:
+        return height
+    boxes = []
+    x0 = y0 = math.inf
+    x1 = y1 = -math.inf
+    for mark in marks:
+        points, reach = mark['points'], max(mark['blends'])
+        box = (min(q[0] for q in points)-reach, min(q[1] for q in points)-reach,
+               max(q[0] for q in points)+reach, max(q[1] for q in points)+reach)
+        boxes.append(box)
+        x0, y0, x1, y1 = min(x0, box[0]), min(y0, box[1]), max(x1, box[2]), max(y1, box[3])
+    if p[0] < x0 or p[0] > x1 or p[1] < y0 or p[1] > y1:
+        return height
+    for mark, box in zip(marks, boxes):
         points, heights, blends = mark['points'], mark['heights'], mark['blends']
-        reach = max(blends)
-        if (p[0] < min(q[0] for q in points)-reach or p[0] > max(q[0] for q in points)+reach
-                or p[1] < min(q[1] for q in points)-reach or p[1] > max(q[1] for q in points)+reach):
+        if p[0] < box[0] or p[0] > box[2] or p[1] < box[1] or p[1] > box[3]:
             continue
         if mark['kind'] == 'point':
             d = math.hypot(p[0]-points[0][0], p[1]-points[0][1])

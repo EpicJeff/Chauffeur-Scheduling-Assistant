@@ -40,7 +40,7 @@ def node(script, data, prefix=''):
 
 def run():
     from services.twin_grade_marks import grade_mark_error, apply_grade_marks
-    from services.twin_terrain import ground_at, crossing_error
+    from services.twin_terrain import ground_at, crossing_error, validate_reads
     from services import twin_model, twin_model_ops as ops
     from services.twin_model_bridge import flatten
     from test_twin_ground_js import PREFIX
@@ -145,10 +145,54 @@ def run():
     # An endpoint-outside line crossing the house still sets Auto's high ground.
     fixed['site']['grade_marks'] = [dict(LINE, points=[[-1,.7],[11,.7]], heights=[4,4], blends=[.5,.5])]
     assert twin_fixtures._building_base(fixed, fixed['buildings'][0]) == 4
+    # Narrow blend reaches the footprint between its ordinary edge samples.
+    near_edge = dict(POINT, id='mark:edge', points=[[4.5,-.1]], heights=[10], blends=[.5])
+    near_cases = []
+    for mark in (near_edge, dict(LINE, points=[[4.5,-.1],[4.5,-2]], heights=[10,10], blends=[.5,.5])):
+        edge_model = deepcopy(fixed)
+        edge_model['site']['grade_marks'] = [mark]
+        expected = twin_fixtures._building_base(edge_model, edge_model['buildings'][0])
+        assert abs(expected-8.96) < 1e-9, expected
+        near_cases.append(dict(plan=edge_model, expected=expected))
+        edge_model['buildings'][0]['foundation']['mode'] = 'fixed'
+        assert crossing_error(edge_model)
+    # A bad mark cannot cause a distant valid pad to be dropped on read.
+    house = deepcopy(fixed['buildings'][0]); house['foundation']['mode'] = 'fixed'
+    far_pad = dict(FLAT, id='pad:far', polygon=[[40,0],[50,0],[50,10],[40,10]])
+    bad_mark = dict(POINT, id='mark:bad')
+    read_site = dict(terraces=[far_pad], grade_marks=[bad_mark, dict(POINT,id='mark:low',heights=[-1])])
+    notes = []
+    validate_reads([house], read_site, notes)
+    assert read_site['terraces'] == [far_pad] and [m['id'] for m in read_site['grade_marks']] == ['mark:low']
+    assert len(notes) == 1 and 'mark:bad' in notes[0] and 'Dropped' in notes[0]
+    # Pad-caused crossings retain their own refusal wording with marks present.
+    assert crossing_error(dict(buildings=[house], site=dict(terraces=[FLAT], grade_marks=[dict(POINT,heights=[-1])]))).startswith('That pad cuts')
+    wall = dict(FLAT, id='pad:wall', height=1, blend=0,
+                polygon=[[10,10],[20,10],[20,20],[10,20]],
+                edges=[dict(edge='sharp',wall=dict(top='stepped',above_in=6))]+[dict(edge='sharp') for _ in range(3)])
+    wall_plan = dict(buildings=[],site=dict(terraces=[wall]))
+    host = dict(kind='retaining_wall',id=wall['id'])
+    before_tops = twin_fixtures._anchor_frame(wall_plan,host)[0]['_wall_tops']
+    wall_plan['site']['grade_marks'] = [dict(POINT,points=[[15,10]],heights=[4],blends=[6])]
+    assert twin_fixtures._anchor_frame(wall_plan,host)[0]['_wall_tops'] != before_tops
+    # An unrelated fixed house and ground fixtures still permit a local edit.
+    unrelated = deepcopy(model)
+    unrelated['buildings'] = [dict(house,position=[20,20])]
+    unrelated['light_fixtures'] = {'light.demo': [dict(id='fixture:00000000-0000-4000-8000-000000000001',shape='point',ref='ground',at=[30,30,3],share=1)]}
+    unrelated['effect_fixtures'] = [dict(id='effect:00000000-0000-4000-8000-000000000002',type='fire',shape='point',ref='ground',at=[30,30,0])]
+    unrelated = twin_model.normalize(unrelated)[0]
+    assert unrelated['light_fixtures'] and unrelated['effect_fixtures']
+    unrelated_after, _ = ops.apply(unrelated, actions[0])
+    local_case = dict(before=flatten(unrelated), operation=actions[0], after=flatten(unrelated_after))
+    low_nearby = deepcopy(unrelated)
+    low_nearby['buildings'][0].update(position=[0,0],base=5)
+    long_line_op = dict(op='add_grade_mark',id='mark:long',kind='line',points=[[0,0],[100,0]],heights=[1,10],blends=[.5,.5])
+    low_nearby_after, _ = ops.apply(low_nearby,long_line_op)
+    local_height_case = dict(before=flatten(low_nearby),operation=long_line_op,after=flatten(low_nearby_after))
     kit = json.loads((ROOT/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     script = r"""
-const {groundAt,buildingBase}=await import(file('static/twin/twin_ground.js'));
-const {gradeMarkError}=await import(file('static/twin/grade_marks.js'));
+const {groundAt,buildingBase,footprintGround}=await import(file('static/twin/twin_ground.js'));
+const {gradeMarkError,applyGradeMarks,gradeMarksChanged}=await import(file('static/twin/grade_marks.js'));
 const {applyLocal,LocalMissing}=await import(file('static/twin/editor/local_ops.js'));
 const {rasterLawn,sampleLawn}=await import(file('static/twin/grass_lawn_texture.js'));
 const {yardKey,yardPartKeys,buildYard}=await import(file('static/twin/twin_yard.js'));
@@ -162,6 +206,50 @@ const input=JSON.parse(readFileSync(process.argv[2]));
 const invalidKinds=[null,{}, {...input.point,kind:'other'}];
 for(const bad of invalidKinds)assert.ok(gradeMarkError(bad));
 const near=(a,b,t=1e-9)=>assert.ok(Math.abs(a-b)<=t,`${a} != ${b}`);
+for(const c of input.nearCases)near(footprintGround(c.plan,c.plan.buildings[0]).high,c.expected);
+const local=input.localCase;
+assert.deepEqual(applyLocal(local.before,local.operation).plan,local.after,'unrelated fixed house and fixtures stay local, equal server');
+assert.deepEqual(applyLocal(input.localHeightCase.before,input.localHeightCase.operation).plan,input.localHeightCase.after,'high endpoint far from fixed house stays local, equal server');
+{
+ const plan=structuredClone(local.before);plan.buildings[0].position=[0,0];plan.buildings[0].base=5;
+ for(const f of [...Object.values(plan.light_fixtures).flat(),...plan.effect_fixtures]){f.ref='absolute';f.at=[1,1,0];}
+ assert.ok(applyLocal(plan,local.operation),'low mark and unanchored absolute fixtures stay local');
+}
+{
+ const plan=structuredClone(local.before),lamp=Object.values(plan.light_fixtures)[0][0];
+ Object.assign(lamp,{shape:'line',path:[[-20,6,1],[6,30,1]]});delete lamp.at;
+ assert.ok(applyLocal(plan,local.operation),'unrelated diagonal fixture is outside reach despite overlapping boxes');
+}
+for(const target of ['building','ground-light','ground-effect','host','old-reach']) {
+ const plan=structuredClone(local.before),op={...local.operation};
+ if(target==='building')plan.buildings[0].position=[0,0];
+ if(target==='ground-light')Object.values(plan.light_fixtures)[0][0].at=[1,1,0];
+ if(target==='ground-effect')plan.effect_fixtures[0].at=[1,1,0];
+ if(target==='host') {
+  plan.site.furniture=[{id:'bench',at:[1,1]}];
+  Object.values(plan.light_fixtures)[0][0].anchor={host:{kind:'furniture',id:'bench'},local:[0,0,0]};
+ }
+ if(target==='old-reach') {
+  plan.site.grade_marks=[{...input.point,id:op.id}];
+  plan.effect_fixtures[0].at=[1,1,0];
+  op.op='update_grade_mark';op.points=[[35,-30]];
+ }
+ assert.throws(()=>applyLocal(plan,op),LocalMissing,target+' defers');
+ if(target==='old-reach')assert.throws(()=>applyLocal(plan,{op:'batch',ops:[op]}),LocalMissing,'batch retains old reach');
+}
+// Cache invalidation for replacement arrays and explicit in-place edits.
+const indexed=[structuredClone(input.point)];
+near(applyGradeMarks(indexed,.3,.7,0),2);
+indexed[0].points=[[100,100]];gradeMarksChanged(indexed);
+near(applyGradeMarks(indexed,.3,.7,0),0);near(applyGradeMarks(indexed,100,100,0),2);
+const replaced=[{...indexed[0],points:[[200,200]]}];
+near(applyGradeMarks(replaced,200,200,0),2);near(applyGradeMarks(replaced,100,100,0),0);
+const indexedLine=[{kind:'line',points:[[0,0],[2,0]],heights:[1,3],blends:[.5,.5]}];
+near(applyGradeMarks(indexedLine,1,0,0),2);
+Object.assign(indexedLine[0],{points:[[20,0],[22,0]],heights:[3,5],blends:[2,2]});gradeMarksChanged(indexedLine);
+near(applyGradeMarks(indexedLine,1,0,0),0);near(applyGradeMarks(indexedLine,21,0,0),4);
+const huge=[-1e308,1e308].map(x=>({kind:'point',points:[[x,0]],heights:[2],blends:[.5]}));
+near(applyGradeMarks(huge,0,0,0),0);near(applyGradeMarks(huge,1e308,0,0),2);near(applyGradeMarks(huge,-1e308,0,0),2);
 for(const c of input.cases) {
  const plan={site:{terraces:c.pads,grade_marks:c.marks}};
  c.points.forEach((p,i)=>near(groundAt(plan,...p),c.expected[i]));
@@ -173,6 +261,11 @@ for(let x=0;x<=110;x++)for(let y=0;y<=100;y++)legacyGrid[legacyIndex++]=groundAt
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 assert.equal(digest(Buffer.from(legacyGrid.buffer)),'3cc74e0857b5e3ba783bf2e28f78723e01dbefb754ba3d346a76cc6c68ce5596');
 assert.equal(digest(Buffer.from(rasterLawn(demo).data.buffer)),'8070427798d82cd49409305fa84a82772909ddede305945601dbd79e4210885f');
+for(const [tier,expected] of [['high','e17a38a788d982cfe42458192e13804344e31c2469eee7dcac950e69a164083a'],['low','be98e969bb745032696b06620551a2e545b2f9d6440665d05438fc5325db3708']]) {
+ const mesh=terrainGeometry(demo,demo.site.lot,tier,{skirts:true}),hash=createHash('sha256');
+ for(const a of [mesh.attributes.position,mesh.attributes.normal,mesh.attributes.uv,mesh.index])hash.update(Buffer.from(a.array.buffer));
+ assert.equal(hash.digest('hex'),expected,'no-marks mesh byte-identical '+tier);mesh.dispose();
+}
 for(const s of input.steps)assert.deepEqual(applyLocal(s.before,s.operation).plan.site.grade_marks,s.marks);
 const point=input.point;
 assert.equal(gradeMarkError(point),'');
@@ -221,12 +314,38 @@ for(const tier of ['high','low']) {
  const mesh=terrainGeometry(p,p.site.lot,tier),v=mesh.attributes.position;
  let peak=-Infinity;for(let i=0;i<v.count;i++)peak=Math.max(peak,v.getY(i));
  assert.ok(peak>1.8,`${tier} 2 ft / 6 ft blend visible in terrain: ${peak}`);mesh.dispose();
+ for(const mark of [
+  {kind:'point',points:[[.5,.5]],heights:[3],blends:[.5]},
+  {kind:'line',points:[[.5,.5],[4.5,3.5]],heights:[3,3],blends:[.5,.5]},
+  {kind:'line',points:[[.5,.5],[.75,.6]],heights:[3,3],blends:[.5,.5]},
+  {kind:'line',points:[[.5,.5],[.5,.5]],heights:[3,3],blends:[.5,.5]}
+ ]) {
+  const narrow={site:{grade_marks:[mark]}},outline=[[0,0],[6,0],[6,6],[0,6]];
+  const mesh=terrainGeometry(narrow,outline,tier),v=mesh.attributes.position;
+  const heightAt=(x,y)=>{let peak=-Infinity;for(let i=0;i<v.count;i++)if(Math.abs(v.getX(i)-x)<1e-6&&Math.abs(-v.getZ(i)-y)<1e-6)peak=Math.max(peak,v.getY(i));return peak;};
+  near(heightAt(.5,.5),3,1e-5);
+  if(mark.points.length===2&&mark.points[1][0]===4.5)near(heightAt(2,1.625),3,1e-5); // line/lattice crossing on both tiers
+  let area=0;
+  for(let i=0;i<mesh.index.count;i+=3) {
+   const [a,b,c]=[0,1,2].map(j=>mesh.index.getX(i+j));
+   area+=Math.abs((v.getX(b)-v.getX(a))*(v.getZ(c)-v.getZ(a))-(v.getZ(b)-v.getZ(a))*(v.getX(c)-v.getX(a)))/2;
+  }
+  near(area,36,1e-5,'refinement keeps the complete, non-overlapping surface');
+  mesh.dispose();
+ }
+}
+const editorPlan={units:'ft',buildings:[],materials:{},site:{lot:[[0,0],[8,0],[8,8],[0,8]],grade_marks:[input.point]}};
+for(const tier of ['high','low']) {
+ const yard=await buildYard(editorPlan,kit,tier,{viewing:false});
+ assert.ok(yard.group.children.length,'editor yard with marks and no pads');
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));disposeObject(yard.group);
 }
 console.log('PASS grade marks: parity grids, legacy exactness, local/server ops, lawn G, incremental edits, keys, auto foundation, terrain mesh');
 """
     invalid_js = deepcopy(invalid)
     invalid_js[7]['points'] = [[None,0]]  # JSON cannot encode infinity.
     print(node(script, dict(cases=cases, steps=steps, point=deepcopy(POINT), invalid=invalid_js,
+                            nearCases=near_cases,localCase=local_case,localHeightCase=local_height_case,
                             legacy=LEGACY,oldFlat=OLD_FLAT,legacyJS=LEGACY_JS,demoPads=DEMO_PADS,kit=kit,flat={}), PREFIX))
     # Real editor entry point, persisted read, refusal atomicity and undo/redo.
     from services import twin_store
@@ -255,55 +374,88 @@ console.log('PASS grade marks: parity grids, legacy exactness, local/server ops,
 
 
 def measure(baseline=False, count=None):
-    """Repeatable invented demo yard; optional HEAD sources only for comparison."""
+    """Median of five, interleaving HEAD/no marks and working 0/10/60 marks."""
     from test_twin_ground_js import PREFIX
     kit = json.loads((ROOT/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     kit['manifest'] = {}
     sources = {}
-    if baseline:
-        for name in ('twin_ground.js', 'twin_yard.js', 'grass_lawn_texture.js', 'effects/index.js', 'bake/geometry_key.js'):
-            path = 'chauffeur/static/twin/' + name
-            sources[(ROOT/'static/twin'/name).as_uri()] = subprocess.check_output(
-                ['git','show','HEAD:'+path],cwd=ROOT,encoding='utf-8')
+    for name in ('twin_ground.js', 'twin_yard.js', 'grass_lawn_texture.js', 'effects/index.js',
+                 'bake/geometry_key.js', 'grade_marks.js', 'twin_terrain_mesh.js', 'twin_generator.js'):
+        path = 'chauffeur/static/twin/' + name
+        sources[(ROOT/'static/twin'/name).as_uri()] = subprocess.check_output(
+            ['git','show','HEAD:'+path],cwd=ROOT,encoding='utf-8')
     script = r"""
 const input=JSON.parse(readFileSync(process.argv[2]));
-if(Object.keys(input.sources).length)registerHooks({load(url,ctx,next){
- return input.sources[url]!==undefined?{source:input.sources[url],format:'module',shortCircuit:true}:next(url,ctx);
+const tag='?gradeBaseline',twinRoot=file('static/twin/');
+registerHooks({resolve(spec,ctx,next){
+ const r=next(spec,ctx);
+ return ctx.parentURL?.endsWith(tag)&&r.url.startsWith(twinRoot)&&!r.url.includes('?')?{...r,url:r.url+tag}:r;
+},load(url,ctx,next){
+ if(!url.endsWith(tag))return next(url,ctx);
+ const clean=url.slice(0,-tag.length);
+ return {source:input.sources[clean]??readFileSync(new URL(clean),'utf8'),format:'module',shortCircuit:true};
 }});
 const {createHash}=await import('node:crypto');
 const {groundAt}=await import(file('static/twin/twin_ground.js'));
 const {rasterLawn}=await import(file('static/twin/grass_lawn_texture.js'));
 const {buildYard,yardPartKeys}=await import(file('static/twin/twin_yard.js'));
+const {terrainGeometry}=await import(file('static/twin/twin_terrain_mesh.js'));
 const {disposeObject}=await import(file('static/twin/twin_library.js'));
+const headGround=await import(file('static/twin/twin_ground.js')+tag);
+const headLawn=await import(file('static/twin/grass_lawn_texture.js')+tag);
+const headYard=await import(file('static/twin/twin_yard.js')+tag);
+const headMesh=await import(file('static/twin/twin_terrain_mesh.js')+tag);
 const rect=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
 const base={units:'ft',buildings:[],materials:{},site:{lot:rect(0,0,110,100),
  terraces:[[8,8,20,15,-1],[40,30,25,20,1],[70,60,20,25,-2]].map(([x,y,w,h,height],i)=>({id:'pad-'+i,polygon:rect(x,y,w,h),height,blend:6}))}};
 const marks=Array.from({length:60},(_,i)=>i%3===0?
  {id:'mark:'+i,kind:'line',points:[[4+(i%10)*10,5+Math.floor(i/10)*15],[8+(i%10)*10,10+Math.floor(i/10)*15]],heights:[1,2],blends:[4,6]}:
  {id:'mark:'+i,kind:'point',points:[[5+(i%10)*10,8+Math.floor(i/10)*15]],heights:[(i%5)-2],blends:[6]});
-const counts=input.count===null?[0,10,60]:[input.count];
+const counts=input.baseline?[0]:input.count===null?[0,0,10,60]:[0,input.count];
 const plans=counts.map(n=>({...base,site:{...base.site,...(n?{grade_marks:marks.slice(0,n)}:{})}}));
-const median=a=>[...a].sort((a,b)=>a-b)[2],repeats=40;
+const variants=counts.map((n,i)=>({name:i===0?'HEAD-no-marks':`working-${n}`,marks:n,
+ ground:i===0?headGround.groundAt:groundAt,raster:i===0?headLawn.rasterLawn:rasterLawn,
+ build:i===0?headYard.buildYard:buildYard}));
+const median=a=>[...a].sort((a,b)=>a-b)[2],repeats=100;
 let checksum=0;
-const sample=plan=>{let sum=0;const t=performance.now();
- for(let k=0;k<repeats;k++)for(let x=0;x<=110;x++)for(let y=0;y<=100;y++)sum+=groundAt(plan,x,y);
+const sample=(plan,ground)=>{let sum=0;const t=performance.now();
+ for(let k=0;k<repeats;k++)for(let x=0;x<=110;x++)for(let y=0;y<=100;y++)sum+=ground(plan,x,y);
  checksum+=sum;return (performance.now()-t)*1e6/(111*101*repeats);};
-const lawn=p=>rasterLawn(p).timings.g;
-for(let i=0;i<3;i++)for(const p of plans){sample(p);lawn(p);}
+for(let i=0;i<3;i++)for(const [j,p] of plans.entries()){sample(p,variants[j].ground);variants[j].raster(p);}
 const samples=plans.map(()=>[]),gs=plans.map(()=>[]),builds=plans.map(()=>[]);
-for(let i=0;i<5;i++)for(const index of (i%2?[...plans.keys()].reverse():[...plans.keys()])){samples[index].push(sample(plans[index]));gs[index].push(lawn(plans[index]));}
-const build=async plan=>{const t=performance.now(),yard=await buildYard(plan,kit,'high',{viewing:true});
+const build=async (plan,buildYard)=>{const t=performance.now(),yard=await buildYard(plan,kit,'high',{viewing:true});
  const ms=performance.now()-t;disposeObject(yard.group);return ms;};
-const buildIndices=[...plans.keys()].filter(i=>counts[i]!==60);
-for(let i=0;i<2;i++)for(const index of buildIndices)await build(plans[index]);
-for(let i=0;i<5;i++)for(const index of (i%2?[...buildIndices].reverse():buildIndices))builds[index].push(await build(plans[index]));
+for(let i=0;i<2;i++)for(const [j,p] of plans.entries())await build(p,variants[j].build);
+// Full builds also exercise fractional positions and raster hot paths. Rewarm
+// direct sampling after those call shapes, before recording the five runs.
+for(let i=0;i<3;i++)for(const [j,p] of plans.entries()){sample(p,variants[j].ground);variants[j].raster(p);}
+for(let i=0;i<5;i++)for(const [j,p] of plans.entries()) {
+ samples[j].push(sample(p,variants[j].ground));gs[j].push(variants[j].raster(p).timings.g);
+ builds[j].push(await build(p,variants[j].build));
+}
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+const meshDigest=mesh=>{
+ const hash=createHash('sha256');
+ for(const a of [mesh.attributes.position,mesh.attributes.normal,mesh.attributes.uv,mesh.index])hash.update(Buffer.from(a.array.buffer));
+ return hash.digest('hex');
+};
+const meshRows=[];
+for(const tier of ['high','low'])for(const [j,p] of plans.entries()) {
+ const mesh=(j===0?headMesh.terrainGeometry:terrainGeometry)(p,p.site.lot,tier,{skirts:true});
+ meshRows.push({variant:variants[j].name,tier,triangles:mesh.index.count/3,sha256:meshDigest(mesh)});mesh.dispose();
+}
+for(const tier of ['high','low']) {
+ const rows=meshRows.filter(r=>r.tier===tier);
+ if(rows.length>1)assert.equal(rows[0].sha256,rows[1].sha256,'no-marks mesh byte-identical to HEAD '+tier);
+}
+for(const p of plans)for(let x=0;x<=110;x++)for(let y=0;y<=100;y++)
+ assert.equal(groundAt(p,x,y),headGround.groundAt(p,x,y),'indexed ground bit-identical to HEAD');
 const grid=new Float64Array(111*101);let k=0;for(let x=0;x<=110;x++)for(let y=0;y<=100;y++)grid[k++]=groundAt(base,x,y);
-console.log(JSON.stringify({baseline:!!Object.keys(input.sources).length,warmup:3,runs:5,
- rows:plans.map((p,i)=>({marks:counts[i],ground_ns:median(samples[i]),lawn_g_ms:median(gs[i]),build_ms:builds[i].length?median(builds[i]):null,raw_ground:samples[i],raw_lawn:gs[i],raw_build:builds[i]})),
+console.log(JSON.stringify({baseline:input.baseline,warmup:3,build_warmup:2,post_build_warmup:3,repeats,runs:5,order:variants.map(v=>v.name),mesh:meshRows,
+ rows:plans.map((p,i)=>({variant:variants[i].name,marks:counts[i],ground_ns:median(samples[i]),lawn_g_ms:median(gs[i]),build_ms:median(builds[i]),raw_ground:samples[i],raw_lawn:gs[i],raw_build:builds[i]})),
  no_mark_ground_sha256:digest(Buffer.from(grid.buffer)),no_mark_lawn_sha256:digest(Buffer.from(rasterLawn(base).data.buffer)),no_mark_keys_sha256:digest(JSON.stringify(yardPartKeys(base,kit,'high'))),checksum}));
 """
-    return node(script,dict(kit=kit,flat={},sources=sources,count=count),PREFIX)
+    return node(script,dict(kit=kit,flat={},sources=sources,count=count,baseline=baseline),PREFIX)
 
 
 if __name__ == '__main__':

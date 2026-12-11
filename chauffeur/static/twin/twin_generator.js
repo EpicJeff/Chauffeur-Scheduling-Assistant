@@ -1,6 +1,6 @@
-import { gradeMarkBounds } from './grade_marks.js';
 import { markEditorOverlay } from './view_modes.js';
 import { padHeightRange, padMaxBlend } from './pad_surface.js';
+import { gradeMarkBounds } from './grade_marks.js';
 import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
 import { reflectionMaterial } from './reflection_probes.js';

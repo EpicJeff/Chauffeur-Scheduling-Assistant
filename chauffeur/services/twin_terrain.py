@@ -184,6 +184,38 @@ def footprint(b):
     return [[pos[0]+p[0]*math.cos(a)-p[1]*math.sin(a), pos[1]+p[0]*math.sin(a)+p[1]*math.cos(a)] for p in poly]
 
 
+def nearest_point(p, a, b):
+    dx, dy = b[0]-a[0], b[1]-a[1]
+    length2 = dx*dx+dy*dy
+    t = min(1, max(0, ((p[0]-a[0])*dx+(p[1]-a[1])*dy)/length2)) if length2 else 0
+    return [a[0]+t*dx, a[1]+t*dy]
+
+
+def mark_footprint_samples(poly, marks):
+    """Authored peaks and nearest blend contacts; mirrored by footprintGround."""
+    samples = []
+    for mark in marks or ():
+        reach = max(mark['blends'])
+        for p in mark['points']:
+            if inside(poly, p):
+                samples.append(p)
+            for c, d in zip(poly, poly[1:]+poly[:1]):
+                q = nearest_point(p, c, d)
+                if math.dist(p, q) <= reach:
+                    samples.append(q)
+        for a, b in zip(mark['points'], mark['points'][1:]):
+            for c, d in zip(poly, poly[1:]+poly[:1]):
+                q = nearest_point(c, a, b)
+                if math.dist(c, q) <= reach:
+                    samples.append(c)
+                    if inside(poly, q):
+                        samples.append(q)
+                hit = segment_intersection(a, b, c, d)
+                if hit is not None:
+                    samples.append(hit)
+    return samples
+
+
 def crossing_error(model):
     site = model.get('site', {})
     pads, marks = site.get('terraces', []), site.get('grade_marks')
@@ -213,13 +245,7 @@ def crossing_error(model):
                 if inside(poly, [x, y]):
                     candidates.append([x, y])
         candidates += [p for pad in pads for p in pad['polygon'] if inside(poly, p)]
-        candidates += [p for mark in marks or () for p in mark['points'] if inside(poly, p)]
-        for mark in marks or ():
-            for a, z in zip(mark['points'], mark['points'][1:]):
-                for c, d in zip(poly, poly[1:]+poly[:1]):
-                    hit = segment_intersection(a, z, c, d)
-                    if hit is not None:
-                        candidates.append(hit)
+        candidates += mark_footprint_samples(poly, marks)
         for pad in pads:
             for i, a in enumerate(pad['polygon']):
                 z = pad['polygon'][(i+1) % len(pad['polygon'])]
@@ -235,7 +261,7 @@ def crossing_error(model):
                         candidates.append([a[k]+t*v[k] for k in (0, 1)])
         for p in candidates:
             if ground_at(pads, p, marks) > b.get('base', 0)+1e-6:
-                return ('That ground cuts through a fixed building. Choose Auto foundation or raise its fixed base first.' if marks else
+                return ('That ground cuts through a fixed building. Choose Auto foundation or raise its fixed base first.' if marks and ground_at([], p, marks) > b.get('base', 0)+1e-6 else
                         'That pad cuts through a fixed building. Choose Auto foundation or raise its fixed base first.')
     return None
 
@@ -382,6 +408,16 @@ def wall_top(pads, pad, edge_index, t=0, marks=None):
 
 
 def validate_reads(buildings, site, notes):
+    # Validate natural ground before pads, so a bad mark cannot evict unrelated pads.
+    if site.get('grade_marks'):
+        kept_marks = []
+        for mark in site['grade_marks']:
+            error = crossing_error({'buildings': buildings, 'site': {'grade_marks': [mark]}})
+            if error:
+                notes.append(f"Dropped elevation mark {mark.get('id', mark.get('name', 'unnamed'))}: {error}")
+            else:
+                kept_marks.append(mark)
+        site['grade_marks'] = kept_marks
     if not crossing_error({'buildings': buildings, 'site': site}):
         return
     kept = []

@@ -820,13 +820,7 @@ def _building_base(model, building):
                 t, u = (q[0]*w[1]-q[1]*w[0])/den, (q[0]*v[1]-q[1]*v[0])/den
                 if 0 <= t <= 1 and 0 <= u <= 1:
                     samples.append([a[i]+t*v[i] for i in (0, 1)])
-    for mark in site.get('grade_marks') or ():
-        samples.extend(p for p in mark['points'] if terrain.inside(poly, p))
-        for a, b in zip(mark['points'], mark['points'][1:]):
-            for c, d in zip(poly, poly[1:]+poly[:1]):
-                hit = terrain.segment_intersection(a, b, c, d)
-                if hit is not None:
-                    samples.append(hit)
+    samples.extend(terrain.mark_footprint_samples(poly, site.get('grade_marks')))
     return max(terrain.ground_at(pads, p, site.get('grade_marks')) for p in samples) + building['foundation'].get('offset_ft', 0)
 
 
@@ -996,7 +990,7 @@ def _anchor_frame(model, host):
             height += .45 + (((12 if raise_in is None else raise_in) / 12) if (p.get('mode') or 'raised') == 'raised' else 0)
     geometry = {**p, key: [[q[i]-origin[i] for i in (0, 1)] for q in points]}
     if kind == 'retaining_wall':
-        tops = [[i, terrain.wall_top(pads, p, i)] for i, edge in enumerate(p.get('edges', []))
+        tops = [[i, terrain.wall_top(pads, p, i, marks=site.get('grade_marks'))] for i, edge in enumerate(p.get('edges', []))
                 if edge.get('edge') == 'sharp' and edge.get('wall', {}).get('top') == 'stepped']
         if tops:
             # Neighbour-dependent tops are reshapes, never pad-wide frame moves.
