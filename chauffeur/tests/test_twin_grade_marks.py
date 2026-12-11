@@ -164,7 +164,31 @@ def run():
     notes = []
     validate_reads([house], read_site, notes)
     assert read_site['terraces'] == [far_pad] and [m['id'] for m in read_site['grade_marks']] == ['mark:low']
-    assert len(notes) == 1 and 'mark:bad' in notes[0] and 'Dropped' in notes[0]
+    assert len(notes) == 1 and notes[0].startswith('Dropped elevation point at (0.3, 0.7): ')
+    # Individually safe marks can blend together above a fixed base. Keep the
+    # longest safe prefix before considering pads, including an unrelated pad.
+    prefix_house = deepcopy(house)
+    prefix_house['base'] = 1
+    marks = [dict(POINT, id='mark:' + name, points=[[5,-2]], heights=[1.5], blends=[4])
+             for name in ('a', 'b', 'c')]
+    assert all(crossing_error(dict(buildings=[prefix_house], site=dict(grade_marks=[mark]))) is None
+               for mark in marks)
+    for count in (2, 3):
+        read_site = dict(terraces=[far_pad], grade_marks=deepcopy(marks[:count]))
+        assert crossing_error(dict(buildings=[prefix_house], site=read_site))
+        notes = []
+        validate_reads([prefix_house], read_site, notes)
+        assert read_site['terraces'] == [far_pad]
+        assert [m['id'] for m in read_site['grade_marks']] == ['mark:a']
+        assert len(notes) == count - 1
+        assert all(note.startswith('Dropped elevation point at (5.0, -2.0): ') for note in notes)
+        assert crossing_error(dict(buildings=[prefix_house], site=read_site)) is None
+    # A rejected line uses the same position-based note as a point.
+    read_site = dict(grade_marks=[dict(LINE, points=[[1.25,2.25],[3,4]], heights=[4,4])])
+    notes = []
+    validate_reads([house], read_site, notes)
+    assert read_site['grade_marks'] == []
+    assert len(notes) == 1 and notes[0].startswith('Dropped elevation line from (1.2, 2.2): ')
     # Pad-caused crossings retain their own refusal wording with marks present.
     assert crossing_error(dict(buildings=[house], site=dict(terraces=[FLAT], grade_marks=[dict(POINT,heights=[-1])]))).startswith('That pad cuts')
     wall = dict(FLAT, id='pad:wall', height=1, blend=0,
@@ -316,6 +340,7 @@ for(const tier of ['high','low']) {
  assert.ok(peak>1.8,`${tier} 2 ft / 6 ft blend visible in terrain: ${peak}`);mesh.dispose();
  for(const mark of [
   {kind:'point',points:[[.5,.5]],heights:[3],blends:[.5]},
+  ...[-1,1].map(sign=>({kind:'point',points:[[2+sign*5e-9,.5]],heights:[3],blends:[.5]})),
   {kind:'line',points:[[.5,.5],[4.5,3.5]],heights:[3,3],blends:[.5,.5]},
   {kind:'line',points:[[.5,.5],[.75,.6]],heights:[3,3],blends:[.5,.5]},
   {kind:'line',points:[[.5,.5],[.5,.5]],heights:[3,3],blends:[.5,.5]}
@@ -323,12 +348,14 @@ for(const tier of ['high','low']) {
   const narrow={site:{grade_marks:[mark]}},outline=[[0,0],[6,0],[6,6],[0,6]];
   const mesh=terrainGeometry(narrow,outline,tier),v=mesh.attributes.position;
   const heightAt=(x,y)=>{let peak=-Infinity;for(let i=0;i<v.count;i++)if(Math.abs(v.getX(i)-x)<1e-6&&Math.abs(-v.getZ(i)-y)<1e-6)peak=Math.max(peak,v.getY(i));return peak;};
-  near(heightAt(.5,.5),3,1e-5);
+  near(heightAt(...mark.points[0]),3,1e-5);
   if(mark.points.length===2&&mark.points[1][0]===4.5)near(heightAt(2,1.625),3,1e-5); // line/lattice crossing on both tiers
   let area=0;
   for(let i=0;i<mesh.index.count;i+=3) {
    const [a,b,c]=[0,1,2].map(j=>mesh.index.getX(i+j));
-   area+=Math.abs((v.getX(b)-v.getX(a))*(v.getZ(c)-v.getZ(a))-(v.getZ(b)-v.getZ(a))*(v.getX(c)-v.getX(a)))/2;
+   const signed=(v.getX(b)-v.getX(a))*(v.getZ(c)-v.getZ(a))-(v.getZ(b)-v.getZ(a))*(v.getX(c)-v.getX(a));
+   assert.ok(signed<0,`${tier} mark ${JSON.stringify(mark.points)} has flipped or degenerate triangle: ${signed}`);
+   area-=signed/2;
   }
   near(area,36,1e-5,'refinement keeps the complete, non-overlapping surface');
   mesh.dispose();
@@ -373,17 +400,26 @@ console.log('PASS grade marks: parity grids, legacy exactness, local/server ops,
     print('PASS grade marks: real editor API, role enforcement, refusal atomicity, saved reads and history')
 
 
-def measure(baseline=False, count=None):
-    """Median of five, interleaving HEAD/no marks and working 0/10/60 marks."""
+def measure(base_ref='396ae1ff^', baseline=False, count=None):
+    """Median of five per variant, each in a fresh Node process against base_ref."""
     from test_twin_ground_js import PREFIX
     kit = json.loads((ROOT/'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     kit['manifest'] = {}
+    base_commit = subprocess.check_output(
+        ['git', 'rev-parse', base_ref + '^{commit}'], cwd=ROOT, encoding='utf-8').strip()
+    # Snapshot every changed baseline module, including transitive dependencies.
+    # Unchanged modules may safely fall through to their working-tree source.
+    existing = set(subprocess.check_output(
+        ['git', 'ls-tree', '-r', '--name-only', base_commit, '--', 'chauffeur/static/twin'],
+        cwd=ROOT.parent, encoding='utf-8').splitlines())
+    changed = subprocess.check_output(
+        ['git', 'diff', '--name-only', base_commit, '--', 'chauffeur/static/twin'],
+        cwd=ROOT.parent, encoding='utf-8').splitlines()
     sources = {}
-    for name in ('twin_ground.js', 'twin_yard.js', 'grass_lawn_texture.js', 'effects/index.js',
-                 'bake/geometry_key.js', 'grade_marks.js', 'twin_terrain_mesh.js', 'twin_generator.js'):
-        path = 'chauffeur/static/twin/' + name
-        sources[(ROOT/'static/twin'/name).as_uri()] = subprocess.check_output(
-            ['git','show','HEAD:'+path],cwd=ROOT,encoding='utf-8')
+    for path in changed:
+        if path.endswith('.js') and path in existing:
+            sources[(ROOT.parent/path).as_uri()] = subprocess.check_output(
+                ['git', 'show', base_commit + ':' + path], cwd=ROOT, encoding='utf-8')
     script = r"""
 const input=JSON.parse(readFileSync(process.argv[2]));
 const tag='?gradeBaseline',twinRoot=file('static/twin/');
@@ -395,71 +431,78 @@ registerHooks({resolve(spec,ctx,next){
  const clean=url.slice(0,-tag.length);
  return {source:input.sources[clean]??readFileSync(new URL(clean),'utf8'),format:'module',shortCircuit:true};
 }});
+const entry=name=>file('static/twin/'+name)+(input.useBase?tag:'');
 const {createHash}=await import('node:crypto');
-const {groundAt}=await import(file('static/twin/twin_ground.js'));
-const {rasterLawn}=await import(file('static/twin/grass_lawn_texture.js'));
-const {buildYard,yardPartKeys}=await import(file('static/twin/twin_yard.js'));
-const {terrainGeometry}=await import(file('static/twin/twin_terrain_mesh.js'));
-const {disposeObject}=await import(file('static/twin/twin_library.js'));
-const headGround=await import(file('static/twin/twin_ground.js')+tag);
-const headLawn=await import(file('static/twin/grass_lawn_texture.js')+tag);
-const headYard=await import(file('static/twin/twin_yard.js')+tag);
-const headMesh=await import(file('static/twin/twin_terrain_mesh.js')+tag);
+const {groundAt}=await import(entry('twin_ground.js'));
+const {rasterLawn}=await import(entry('grass_lawn_texture.js'));
+const {buildYard,yardPartKeys}=await import(entry('twin_yard.js'));
+const {terrainGeometry}=await import(entry('twin_terrain_mesh.js'));
+const {disposeObject}=await import(entry('twin_library.js'));
 const rect=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
 const base={units:'ft',buildings:[],materials:{},site:{lot:rect(0,0,110,100),
  terraces:[[8,8,20,15,-1],[40,30,25,20,1],[70,60,20,25,-2]].map(([x,y,w,h,height],i)=>({id:'pad-'+i,polygon:rect(x,y,w,h),height,blend:6}))}};
 const marks=Array.from({length:60},(_,i)=>i%3===0?
  {id:'mark:'+i,kind:'line',points:[[4+(i%10)*10,5+Math.floor(i/10)*15],[8+(i%10)*10,10+Math.floor(i/10)*15]],heights:[1,2],blends:[4,6]}:
  {id:'mark:'+i,kind:'point',points:[[5+(i%10)*10,8+Math.floor(i/10)*15]],heights:[(i%5)-2],blends:[6]});
-const counts=input.baseline?[0]:input.count===null?[0,0,10,60]:[0,input.count];
-const plans=counts.map(n=>({...base,site:{...base.site,...(n?{grade_marks:marks.slice(0,n)}:{})}}));
-const variants=counts.map((n,i)=>({name:i===0?'HEAD-no-marks':`working-${n}`,marks:n,
- ground:i===0?headGround.groundAt:groundAt,raster:i===0?headLawn.rasterLawn:rasterLawn,
- build:i===0?headYard.buildYard:buildYard}));
+const plan={...base,site:{...base.site,...(input.count?{grade_marks:marks.slice(0,input.count)}:{})}};
 const median=a=>[...a].sort((a,b)=>a-b)[2],repeats=100;
 let checksum=0;
-const sample=(plan,ground)=>{let sum=0;const t=performance.now();
- for(let k=0;k<repeats;k++)for(let x=0;x<=110;x++)for(let y=0;y<=100;y++)sum+=ground(plan,x,y);
+const sample=()=>{let sum=0;const t=performance.now();
+ for(let k=0;k<repeats;k++)for(let x=0;x<=110;x++)for(let y=0;y<=100;y++)sum+=groundAt(plan,x,y);
  checksum+=sum;return (performance.now()-t)*1e6/(111*101*repeats);};
-for(let i=0;i<3;i++)for(const [j,p] of plans.entries()){sample(p,variants[j].ground);variants[j].raster(p);}
-const samples=plans.map(()=>[]),gs=plans.map(()=>[]),builds=plans.map(()=>[]);
-const build=async (plan,buildYard)=>{const t=performance.now(),yard=await buildYard(plan,kit,'high',{viewing:true});
+for(let i=0;i<3;i++){sample();rasterLawn(plan);}
+const samples=[],gs=[],builds=[];
+const build=async()=>{const t=performance.now(),yard=await buildYard(plan,kit,'high',{viewing:true});
  const ms=performance.now()-t;disposeObject(yard.group);return ms;};
-for(let i=0;i<2;i++)for(const [j,p] of plans.entries())await build(p,variants[j].build);
-// Full builds also exercise fractional positions and raster hot paths. Rewarm
-// direct sampling after those call shapes, before recording the five runs.
-for(let i=0;i<3;i++)for(const [j,p] of plans.entries()){sample(p,variants[j].ground);variants[j].raster(p);}
-for(let i=0;i<5;i++)for(const [j,p] of plans.entries()) {
- samples[j].push(sample(p,variants[j].ground));gs[j].push(variants[j].raster(p).timings.g);
- builds[j].push(await build(p,variants[j].build));
+for(let i=0;i<2;i++)await build();
+// Rewarm after full builds exercise fractional positions and raster hot paths.
+for(let i=0;i<3;i++){sample();rasterLawn(plan);}
+for(let i=0;i<5;i++) {
+ samples.push(sample());gs.push(rasterLawn(plan).timings.g);builds.push(await build());
 }
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
-const meshDigest=mesh=>{
- const hash=createHash('sha256');
- for(const a of [mesh.attributes.position,mesh.attributes.normal,mesh.attributes.uv,mesh.index])hash.update(Buffer.from(a.array.buffer));
- return hash.digest('hex');
-};
 const meshRows=[];
-for(const tier of ['high','low'])for(const [j,p] of plans.entries()) {
- const mesh=(j===0?headMesh.terrainGeometry:terrainGeometry)(p,p.site.lot,tier,{skirts:true});
- meshRows.push({variant:variants[j].name,tier,triangles:mesh.index.count/3,sha256:meshDigest(mesh)});mesh.dispose();
-}
 for(const tier of ['high','low']) {
- const rows=meshRows.filter(r=>r.tier===tier);
- if(rows.length>1)assert.equal(rows[0].sha256,rows[1].sha256,'no-marks mesh byte-identical to HEAD '+tier);
+ const mesh=terrainGeometry(plan,plan.site.lot,tier,{skirts:true}),hash=createHash('sha256');
+ for(const a of [mesh.attributes.position,mesh.attributes.normal,mesh.attributes.uv,mesh.index])hash.update(Buffer.from(a.array.buffer));
+ meshRows.push({variant:input.variant,tier,triangles:mesh.index.count/3,sha256:hash.digest('hex')});mesh.dispose();
 }
-for(const p of plans)for(let x=0;x<=110;x++)for(let y=0;y<=100;y++)
- assert.equal(groundAt(p,x,y),headGround.groundAt(p,x,y),'indexed ground bit-identical to HEAD');
 const grid=new Float64Array(111*101);let k=0;for(let x=0;x<=110;x++)for(let y=0;y<=100;y++)grid[k++]=groundAt(base,x,y);
-console.log(JSON.stringify({baseline:input.baseline,warmup:3,build_warmup:2,post_build_warmup:3,repeats,runs:5,order:variants.map(v=>v.name),mesh:meshRows,
- rows:plans.map((p,i)=>({variant:variants[i].name,marks:counts[i],ground_ns:median(samples[i]),lawn_g_ms:median(gs[i]),build_ms:median(builds[i]),raw_ground:samples[i],raw_lawn:gs[i],raw_build:builds[i]})),
- no_mark_ground_sha256:digest(Buffer.from(grid.buffer)),no_mark_lawn_sha256:digest(Buffer.from(rasterLawn(base).data.buffer)),no_mark_keys_sha256:digest(JSON.stringify(yardPartKeys(base,kit,'high'))),checksum}));
+console.log(JSON.stringify({mesh:meshRows,row:{variant:input.variant,marks:input.count,
+ ground_ns:median(samples),lawn_g_ms:median(gs),build_ms:median(builds),raw_ground:samples,raw_lawn:gs,raw_build:builds},
+ no_mark_ground_sha256:digest(Buffer.from(grid.buffer)),no_mark_lawn_sha256:digest(Buffer.from(rasterLawn(base).data.buffer)),
+ no_mark_keys_sha256:digest(JSON.stringify(yardPartKeys(base,kit,'high'))),checksum}));
 """
-    return node(script,dict(kit=kit,flat={},sources=sources,count=count,baseline=baseline),PREFIX)
+    variants = [('base-no-marks', True, 0)]
+    if not baseline:
+        variants += [('working-' + str(n), False, n) for n in ([0, 10, 60] if count is None else [0, count])]
+    results = []
+    for name, use_base, marks in variants:
+        results.append(json.loads(node(script, dict(kit=kit, flat={}, sources=sources if use_base else {},
+                                                   count=marks, useBase=use_base, variant=name), PREFIX)))
+    for result in results[1:]:
+        for key in ('no_mark_ground_sha256', 'no_mark_lawn_sha256', 'no_mark_keys_sha256'):
+            assert result[key] == results[0][key], key + ' differs from baseline'
+        if result['row']['marks'] == 0:
+            assert [m['sha256'] for m in result['mesh']] == [m['sha256'] for m in results[0]['mesh']], 'no-marks mesh differs from baseline'
+    return json.dumps(dict(base_ref=base_ref, base_commit=base_commit, isolated_processes=True,
+                           warmup=3, build_warmup=2, post_build_warmup=3, repeats=100, runs=5,
+                           order=[name for name, _, _ in variants], rows=[r['row'] for r in results],
+                           mesh=[m for r in results for m in r['mesh']],
+                           no_mark_ground_sha256=results[0]['no_mark_ground_sha256'],
+                           no_mark_lawn_sha256=results[0]['no_mark_lawn_sha256'],
+                           no_mark_keys_sha256=results[0]['no_mark_keys_sha256'],
+                           checksums=[r['checksum'] for r in results]))
 
 
 if __name__ == '__main__':
-    if '--measure' in sys.argv or '--baseline' in sys.argv:
-        print(measure(baseline='--baseline' in sys.argv))
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--measure', action='store_true')
+    parser.add_argument('--baseline', action='store_true')
+    parser.add_argument('--base-ref', default='396ae1ff^')
+    args = parser.parse_args()
+    if args.measure or args.baseline:
+        print(measure(base_ref=args.base_ref, baseline=args.baseline))
     else:
         run()

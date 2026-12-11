@@ -21,16 +21,20 @@ function split(poly, a, b) {
 }
 const centre = poly => [0, 1].map(i => poly.reduce((n, p) => n + p[i], 0) / poly.length);
 const cross = (a, b, p) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+const INSERT_TOLERANCE = 1e-8; // feet, shared by containment, edge drops and cell registration
 // Insert peaks into the existing cell triangles, splitting both sides of a
 // shared edge. Finite line intersections supply lattice crossings too.
 function insertPoints(poly, points) {
   let triangles = poly.slice(1, -1).map((p, i) => [poly[0], p, poly[i + 2]]);
   for (const p of points) triangles = triangles.flatMap(triangle => {
-    if (triangle.some(q => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1e-8)) return [triangle];
-    const signs = triangle.map((a, i) => cross(a, triangle[(i + 1) % 3], p));
-    if (signs.some(s => s < -1e-8) && signs.some(s => s > 1e-8)) return [triangle];
+    if (triangle.some(q => Math.hypot(p[0] - q[0], p[1] - q[1]) <= INSERT_TOLERANCE)) return [triangle];
+    const signs = triangle.map((a, i) => {
+      const b = triangle[(i + 1) % 3];
+      return cross(a, b, p) / Math.hypot(b[0] - a[0], b[1] - a[1]);
+    });
+    if (signs.some(s => s < -INSERT_TOLERANCE) && signs.some(s => s > INSERT_TOLERANCE)) return [triangle];
     if (Math.abs(cross(...triangle)) < 1e-12) return [triangle];
-    return triangle.flatMap((a, i) => Math.abs(signs[i]) < 1e-10 ? [] : [[a, triangle[(i + 1) % 3], p]]);
+    return triangle.flatMap((a, i) => Math.abs(signs[i]) <= INSERT_TOLERANCE ? [] : [[a, triangle[(i + 1) % 3], p]]);
   });
   return triangles;
 }
@@ -38,8 +42,8 @@ function insertPoints(poly, points) {
 function markCells(marks, x0, y0, x1, y1, step) {
   const cells = new Map(), cols = Math.ceil((x1 - x0) / step);
   const visit = (lo, hi, add) => {
-    for (let x = Math.max(0, Math.ceil((lo[0] - x0) / step) - 1); x <= Math.min(cols - 1, Math.floor((hi[0] - x0) / step)); x++)
-      for (let y = Math.max(0, Math.ceil((lo[1] - y0) / step) - 1); y <= Math.min(Math.ceil((y1 - y0) / step) - 1, Math.floor((hi[1] - y0) / step)); y++) {
+    for (let x = Math.max(0, Math.ceil((lo[0] - x0 - INSERT_TOLERANCE) / step) - 1); x <= Math.min(cols - 1, Math.floor((hi[0] - x0 + INSERT_TOLERANCE) / step)); x++)
+      for (let y = Math.max(0, Math.ceil((lo[1] - y0 - INSERT_TOLERANCE) / step) - 1); y <= Math.min(Math.ceil((y1 - y0) / step) - 1, Math.floor((hi[1] - y0 + INSERT_TOLERANCE) / step)); y++) {
         const key = y * cols + x;
         let cell = cells.get(key); if (!cell) cells.set(key, cell = { points: [], lines: [] });
         add(cell);

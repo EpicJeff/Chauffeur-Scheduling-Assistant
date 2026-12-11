@@ -410,13 +410,25 @@ def wall_top(pads, pad, edge_index, t=0, marks=None):
 def validate_reads(buildings, site, notes):
     # Validate natural ground before pads, so a bad mark cannot evict unrelated pads.
     if site.get('grade_marks'):
+        def dropped_mark(mark, error):
+            x, y = mark['points'][0]
+            where = 'at' if mark['kind'] == 'point' else 'from'
+            notes.append(f"Dropped elevation {mark['kind']} {where} ({x:.1f}, {y:.1f}): {error}")
+
         kept_marks = []
         for mark in site['grade_marks']:
             error = crossing_error({'buildings': buildings, 'site': {'grade_marks': [mark]}})
             if error:
-                notes.append(f"Dropped elevation mark {mark.get('id', mark.get('name', 'unnamed'))}: {error}")
+                dropped_mark(mark, error)
             else:
                 kept_marks.append(mark)
+        # Individually safe blend bands can accumulate above a fixed base.
+        # Remove the latest marks until the remaining prefix is safe on its own.
+        while kept_marks:
+            error = crossing_error({'buildings': buildings, 'site': {'grade_marks': kept_marks}})
+            if not error:
+                break
+            dropped_mark(kept_marks.pop(), error)
         site['grade_marks'] = kept_marks
     if not crossing_error({'buildings': buildings, 'site': site}):
         return
