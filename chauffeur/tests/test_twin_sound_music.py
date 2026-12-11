@@ -254,7 +254,7 @@ class Mirror(unittest.TestCase):
 
     def test_empty_or_failed_players_retry_after_ten_seconds(self):
         rows = [{'player_id': ROOM}]
-        for initial in [[], RuntimeError('offline')]:
+        for initial in [[], None, RuntimeError('offline')]:
             with self.subTest(initial=initial):
                 music._player_cache = (0, [])
                 with patch.object(ma_api, 'command', side_effect=[initial, rows]) as command:
@@ -268,16 +268,19 @@ class Mirror(unittest.TestCase):
 
     def test_failed_players_refresh_serves_previous_good_rows_then_recovers(self):
         rows, recovered = [{'player_id': ROOM}], [{'player_id': 'RINCON_RECOVERED'}]
-        with patch.object(ma_api, 'command', side_effect=[rows, RuntimeError('offline'), recovered]) as command:
-            self.assertEqual(music._players(), rows)
-            self.now += 61
-            self.assertEqual(music._players(), rows)
-            self.now += 9
-            self.assertEqual(music._players(), rows)
-            self.assertEqual(command.call_count, 2)
-            self.now += 1.1
-            self.assertEqual(music._players(), recovered)
-            self.assertEqual(command.call_count, 3)
+        for failure in [None, RuntimeError('offline')]:
+            with self.subTest(failure=failure), \
+                    patch.object(ma_api, 'command', side_effect=[rows, failure, recovered]) as command:
+                music._player_cache = (0, [])
+                self.assertEqual(music._players(), rows)
+                self.now += 61
+                self.assertEqual(music._players(), rows)
+                self.now += 9
+                self.assertEqual(music._players(), rows)
+                self.assertEqual(command.call_count, 2)
+                self.now += 1.1
+                self.assertEqual(music._players(), recovered)
+                self.assertEqual(command.call_count, 3)
 
     def test_resolution_is_outside_lease_lock_and_after_token_check(self):
         class RecordingLock:

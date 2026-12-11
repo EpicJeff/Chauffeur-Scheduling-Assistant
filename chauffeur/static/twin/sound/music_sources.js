@@ -27,17 +27,17 @@ export function musicSources(plan, layout, states, stale, out, musicId = null) {
     cache = {layout, revision, rows}; caches.set(plan, cache);
   }
   for (const row of cache.rows) {
-    let active, ma, activeMa;
+    // Playing beats paused, an MA entity beats a plain one, and twin players are never picked.
+    const pick = {};
     for (const id of row.entities) {
-      const state = states[id], pid = state?.attributes?.mass_player_id;
-      const on = state?.state === 'playing' || state?.state === 'paused';
-      if (pid && !String(pid).startsWith('chauffeur-twin-')) {
-        ma ||= id;
-        if (on) { activeMa = id; break; }
-      }
-      if (!active && on) active = id;
+      const state = states[id], pid = String(state?.attributes?.mass_player_id || '');
+      if (pid.startsWith('chauffeur-twin-')) continue;
+      const tier = pid ? 'ma' : 'any';
+      if (state?.state === 'playing' || state?.state === 'paused') pick[`${tier}|${state.state}`] ||= id;
+      if (pid) pick.ma ||= id;
     }
-    const entity = activeMa || active || ma || row.entities[0];
+    const entity = pick['ma|playing'] || pick['any|playing'] || pick['ma|paused'] || pick['any|paused'] ||
+      pick.ma || row.entities[0];
     const state = states[entity];
     if ((state?.state !== 'playing' && state?.state !== 'paused') || state.stale || state.reachable === false) continue;
     const a = state.attributes || {};

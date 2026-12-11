@@ -255,6 +255,16 @@ await test('idle MA sibling cannot hide the playing Sonos and paused preference 
  assert.equal(rows.length,1);assert.equal(rows[0],source);assert.equal(source.id,id);
  assert.equal(source.entity_id,ma);assert.ok(source.version>version);
 });
+await test('a playing speaker beats a paused MA sibling and a twin entity is never chosen',()=>{
+ const sonos='media_player.pool_lounge',ma=sonos+'_2',twin='media_player.twin',p={},
+  layout={devices:[{entity_id:twin,entities:[ma,sonos],at:[1,2,3]}]},
+  states={[twin]:{state:'playing',attributes:{mass_player_id:'chauffeur-twin-pool'}},
+   [ma]:{state:'paused',attributes:{mass_player_id:'RINCON_X'}},[sonos]:{state:'playing'}};
+ let rows=[];musicSources(p,layout,states,false,rows);
+ assert.equal(rows.length,1);assert.equal(rows[0].entity_id,sonos);
+ states[ma].state='playing';rows=[];musicSources(p,layout,states,false,rows);
+ assert.equal(rows[0].entity_id,ma);
+});
 await test('device falls back to a playing sibling when primary is idle and keeps the paused rule',()=>{
  const p={},layout={markers:[{entity_id:'media_player.idle',entities:['media_player.song'],at:[0,0,4]}]};
  const states={'media_player.idle':{state:'idle'},'media_player.song':{state:'playing'}};

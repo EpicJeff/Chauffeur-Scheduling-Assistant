@@ -75,9 +75,11 @@ def _players():
     stamp, rows = _player_cache
     if _monotonic() >= stamp:
         try:
-            answer = ma_api.command('players/all') or []
+            answer = ma_api.command('players/all')
         except Exception:
-            # A brief outage must not discard the last known identities.
+            answer = None
+        if answer is None:
+            # ma_api.command reports every failure as None; a brief outage keeps the last known identities.
             _player_cache = (_monotonic() + 10, rows)
             return rows
         if isinstance(answer, dict):
