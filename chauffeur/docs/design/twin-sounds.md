@@ -12,8 +12,9 @@ twin (mower, garage door, fans and HVAC) sound when they run.
 
 ## Decisions
 
-- **Real track for music** (owner, 2026-12-11), by grouping a hidden twin
-  Sendspin player with the room's real player (owner, same day). No stand-in music.
+- **Real track for music** (owner, 2026-12-11), played as a copy on a hidden
+  twin Sendspin player (revised after the spike: grouping drops the room's audio
+  for 2 to 4 s on every join). No stand-in music.
 - **Sound follows the same state as the visual.** Every source takes its on/off
   and level from the code that drives the visual today: `effectTarget` /
   `createEffectDriver` (effect fixtures), `waterDrives` / `createWaterDrive` (pool
@@ -80,63 +81,85 @@ twin (mower, garage door, fans and HVAC) sound when they run.
 
 ## Music
 
-**How it works (owner, 2026-12-11: group with the real player).** The twin page
-registers a hidden Sendspin player through the app's existing relay
-(`/api/sendspin/ws`, `music_logic.js`), named `Chauffeur twin <4 chars of device
-id>` (unique per device, as the music arc requires). When the music the listener
-hears loudest is a room whose player is playing through Music Assistant, the
-server joins the twin player to that room's player as a group member
-(`players/cmd/group` with the room's player as leader). Music Assistant then
-sends the same stream, in sync, to the real speaker and the twin; nothing is
-played twice, so a one-stream-per-account service (Spotify) is not a problem.
-Leaving the room, turning Music off, hiding the tab or closing the twin removes
-the twin from the group (`players/cmd/ungroup`); the real speaker plays on
-untouched. The audio comes out of the twin's panner in that room, with the wall
-rules above.
+**How it works: a mirror by copy (revised 2026-12-11 after the spike; the
+owner asked for a mirror of whatever the speakers play).** The twin page registers a
+hidden Sendspin player through the app's existing relay (`/api/sendspin/ws`,
+`music_logic.js`), named `Chauffeur twin <4 chars of device id>`, with one stable
+id per device (the spike found old web clients left behind as dead players, so
+the id is kept in `localStorage`, never minted per page load).
 
-One twin player per device, not one per real player: only one room is heard at
-a time, so the device's single twin player moves between groups. That keeps one
-Sendspin socket per device and one entry in Music Assistant's list.
+The source is what the room's speaker **reports**, not Music Assistant's queue.
+Music Assistant fills `players/get` -> `current_media` for anything the speaker
+plays, however it was started: a Spotify track started from the Sonos app shows
+`uri: spotify:track:<id>`, title, artist, duration, `elapsed_time` and
+`elapsed_time_last_updated`, while that room's MA queue stays idle. When the
+music the listener hears loudest is a playing room, the server plays a **copy**
+of that item on the twin player (`player_queues/play_media` on the twin's
+queue), then seeks to the room's live position
+(`elapsed_time + (now - elapsed_time_last_updated)`) plus the measured start
+latency. The item is resolved in this order: an MA queue item's own uri; a
+provider uri the speaker reports, mapped to MA's provider instance
+(`spotify:track:<id>` -> `<spotify instance>://track/<id>`, same for Apple
+Music, TIDAL, Deezer); a radio station by its stream or name; otherwise a
+library/search match on title + artist + duration (within 2 s), and no audio if
+nothing matches. The server follows the room: when the reported item changes,
+pauses or stops, the copy does the same (checked on each lease renewal, every
+10 s, and on the live feed's media-player change). The audio comes out of the
+twin's panner in that room, with the wall rules above. The room's real player
+is never commanded.
 
-- **Fallback where grouping is refused.** Music Assistant groups only players
-  that list each other in `can_group_with`. Where the room's player will not take
-  the twin player (likely for some Sonos or Cast speakers, depending on the MA
-  version), the twin plays a copy instead: the room's current item on the twin's
-  own queue, seeked to the room's elapsed time, following track changes. A copy
-  runs a moment behind and may be refused by Spotify's one-stream rule; such a
-  room then shows "Music here can't be shared with the twin". The spike decides
-  which rooms group, and whether the copy fallback is worth keeping at all.
-- **Guard against a stuck group.** The server keeps a lease: a twin player still
-  grouped 60 s after its page last checked in is ungrouped by the server, so a
-  crashed tab never leaves a speaker grouped. The twin player is never made the
-  group leader and never sets the group's volume; its loudness is the twin's
-  own mix.
+A paused room keeps the copy paused while it is the selection, but never takes the selection.
+
+**Why copy and not grouping (spike, one Sonos room, MA 2.11.0rc6).**
+Grouping worked (join 0.3 s, leave seamless, speaker volume untouched), but
+every join restarted the room's own stream: a 2 to 4 s dropout for anyone in
+that room, on a track and on radio alike. The twin would interrupt the house
+each time someone focused a room. Grouping is also refused by half the
+speakers (older single Sonos speakers and Chromecast). A copy never touches the room, works on every speaker, and
+started in 0.86 s, staying within 1.4 s of the speaker after one seek (the seek
+latency correction brings that under 0.5 s). Spotify played the room and the
+copy at once on the same account. The cost: the copy is not sample-locked to
+the speaker, which only matters to someone standing in that room with the twin
+open, and they have Music off.
+
+One twin player per device: only one room is heard at a time, so the device's
+single twin player moves between rooms.
+
+**Into the panner.** sendspin-js 3.2.1 has a `media-element` output mode: its
+scheduler renders into a `MediaStreamAudioDestinationNode` and plays that
+stream through an `audioElement` we pass in. The twin passes a muted element
+and takes `audioElement.srcObject` into its own context with
+`createMediaStreamSource` -> the room's `PannerNode`, so the music gets the same
+distance, walls and voice budget as every other source. The twin player is a
+second `SendspinPlayer` beside the music card's own, with its own stable id.
+This route is the first thing the build proves in Chrome; if the stream cannot
+be tapped, music plays unpanned at the room's computed level and the design
+comes back to the owner.
+
+- **Guard against a stuck copy.** The server keeps a lease: a copy whose page
+  has not checked in for 60 s is stopped. The twin's player volume is set once
+  at registration and its loudness is the twin's own mix; the room's volume is
+  never read into or written from the twin.
 - **One stream at a time.** Only the loudest music room plays; walking the focus
-  to another music room hands over (cross-fade about 1 s). Two songs mixing is
-  noise, and one stream keeps bandwidth flat.
-- **Server endpoint** `POST /api/house/sound/listen {room, player_id?}` (join or
-  copy, and renews the lease) and `.../stop` (ungroup), signed-in household tier, rule in `services/auth.py`. The MA token
-  stays on the server. Commands through `ma_api.command`.
+  to another music room hands over (cross-fade about 1 s).
+  With one stream per device, during the ~1 s handover fade the outgoing room
+  briefly carries the new room's audio.
+- **Server endpoint** `POST /api/house/sound/listen {room, player_id}` (start or
+  follow the copy, renews the lease) and `.../stop`, signed-in household tier,
+  rule in `services/auth.py`. The MA token stays on the server. Commands through
+  `ma_api.command`.
 - **Hidden from music lists.** The twin player is filtered from the music card,
   the panel and Argyle's player choice, so nobody plays to it by mistake.
-- **What cannot play.** A room playing something Music Assistant does not own
-  (a TV app, a phone casting or AirPlaying straight to a speaker), or a house
-  with no MA token, plays no audio: the room shows its existing playing state
-  and the sound card says "Music here isn't from Music Assistant" (or "needs the
+- **What cannot play.** Sound with no track behind it cannot be mirrored by any
+  route: TV audio over HDMI, line-in. A Sonos never sends its audio out, and
+  for these it reports no title. AirPlay from a phone is mirrored when the
+  sender shares its song info: the spike saw `source_id: airplay`, an empty
+  `uri`, but title, artist, duration and a live elapsed time, so it resolves by
+  search (step 5 above). Those rooms, a track with no
+  match, a provider that refuses a second stream, or a house with no MA token
+  play no audio: the room shows its existing playing state and the sound card
+  says why ("TV sound can't be mirrored", "No match for this track", "needs the
   Music Assistant token"). No fake music.
-- **Known limits, said up front.** While the twin is grouped, the room's player
-  shows as a group in Music Assistant and Home Assistant (with the twin player as
-  a member). Grouped playback is synced by Music Assistant, so in that room you
-  hear the speaker and the twin together, closely aligned; Music on/off sits
-  beside Volume for when you do not want that.
-
-**Spike first (piece 2, task 1).** On the house's MA 2.11 with the token: list
-each real player's `can_group_with` against a registered twin Sendspin player;
-join and leave a playing speaker (Spotify and radio) and confirm the speaker
-never stops or skips; measure sync offset and join time; confirm sendspin-js
-output can be routed into a Web Audio panner. Where grouping is refused, try the
-copy fallback the same way. Results go to the owner, room by room, before piece
-2 is built; if no room groups, the owner chooses copy or dropping music.
 
 ## Pieces
 
@@ -145,8 +168,8 @@ copy fallback the same way. Results go to the owner, room by room, before piece
    rain and wind. Once it lands the owner can turn sound on and hear the pool
    come up with the pump, the waterfall and the weather, from wherever they
    focus.
-2. **Room music.** The spike, then the twin player grouped with the room's
-   real player (copy fallback per the spike), server endpoint and list filtering. Once it lands, focusing a room
+2. **Room music.** The twin player playing a copy of the room's track, server
+   endpoint, lease and list filtering. Once it lands, focusing a room
    that is playing plays its track there.
 3. **Machines.** Mower, garage door, fans and HVAC. Once it lands those sound
    when they run.

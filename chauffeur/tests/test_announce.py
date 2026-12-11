@@ -340,6 +340,24 @@ def scenario_the_voice_tool_is_wired_into_the_agent():
               f"no sender, no recipient still announces, got {res}")
 
 
+def scenario_hidden_twin_never_becomes_an_announce_or_panel_target():
+    hidden = [
+        {'entity_id': 'media_player.hidden_id', 'state': 'playing',
+         'attributes': {'mass_player_id': 'chauffeur-twin-device', 'mass_player_type': 'player',
+                        'friendly_name': 'Kitchen', 'supported_features': announce.MEDIA_ANNOUNCE}},
+        {'entity_id': 'media_player.hidden_name', 'state': 'playing',
+         'attributes': {'friendly_name': 'Chauffeur twin abcd', 'supported_features': announce.MEDIA_ANNOUNCE}}]
+    area = {'id': 'test', 'name': 'Kitchen', 'entities': [s['entity_id'] for s in hidden]}
+    with _Stub(**{'ha_api.get_states': lambda **kw: hidden, 'ha_api.get_area_map': lambda: [area],
+                 'storage.get_settings': lambda: {'announce_targets': {'test': hidden[0]['entity_id']}}}):
+        check(announce.pick_target(area) is None, 'neither pin nor room list may target a twin')
+        check(announce.pick_music_player(area) is None, 'panel room choice excludes copies')
+        check(announce.pick_music_player() is None, 'panel house choice excludes copies')
+        check(announce.answer_speaker_choices() == [], 'answer speaker choices exclude copies')
+        import main
+        check(main.announce_rooms() == [], 'announce room candidate/pin lists exclude copies')
+
+
 SCENARIOS = [v for k, v in sorted(globals().items()) if k.startswith("scenario_")]
 
 if __name__ == "__main__":
