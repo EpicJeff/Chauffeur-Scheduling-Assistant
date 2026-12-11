@@ -3968,7 +3968,10 @@ with isolated_data():
         self.assertEqual(result['render']['off'], result['render']['on'])
         self.assertEqual([c.args[1] for c in save.call_args_list], ['twin-sound', 'twin-sound-wall'])
         self.assertEqual(sound_toggle.click.call_count, 2)
-        self.assertIn('--autoplay-policy=no-user-gesture-required', served.browser.call_args.kwargs['launch_args'])
+        self.assertNotIn('--autoplay-policy=no-user-gesture-required', served.browser.call_args.kwargs['launch_args'])
+        self.assertEqual(served.browser.call_count, 1)
+        self.assertEqual(result['autoplay'], 'gesture')
+        self.assertEqual(result['wall']['autoplay'], 'gesture')
         with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
             demo.capture(out, ['twin-overview', 'twin-sound'])
         self.assertEqual([c.args[1] for c in capture.call_args_list], [['twin-overview'], ['twin-sound']])
@@ -3993,6 +3996,41 @@ assert.deepEqual(render,{calls:8,triangles:42,programs:2});
         code, output = run_node(driver, dict(root=ROOT.as_posix(), stats=demo.SOUND_STATS, render=demo.SOUND_RENDER))
         self.assertEqual(code, 0, output)
 
+    def test_sound_capture_relaunches_with_flag_only_when_gesture_context_stays_suspended(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        now = demo_seed.demo_morning()
+        data = dict(demo_seed.household(now.date()), capture_time=now.isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock())
+        first, fallback, served = Mock(), Mock(), Mock(port=12345)
+        served.browser.side_effect = [nullcontext(first), nullcontext(fallback)]
+        probe = dict(calls=20, triangles=1000, programs=8)
+        first.evaluate.side_effect = lambda code, *_: 'suspended' if code == demo.SOUND_CONTEXT_STATE else dict(probe)
+        fallback.evaluate.side_effect = lambda *_: dict(probe)
+        first.wait_for_function.side_effect = lambda code, **_: (_ for _ in ()).throw(RuntimeError('gesture blocked')) if code == demo.SOUND_CONTEXT_RUNNING else None
+        for page in (first, fallback):
+            page.locator.return_value.is_visible.return_value = False
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(demo, '_wait_surface'), patch.object(demo, '_assert_surface'), \
+             patch.object(demo, '_settle'), patch.object(demo, '_save_still'):
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path(directory), ['twin-sound'])
+            result = json.loads((Path(directory) / 'twin-sound.json').read_text())
+        launches = [call.kwargs['launch_args'] for call in served.browser.call_args_list]
+        self.assertNotIn('--autoplay-policy=no-user-gesture-required', launches[0])
+        self.assertIn('--autoplay-policy=no-user-gesture-required', launches[1])
+        self.assertEqual(result['autoplay'], 'flag')
+        self.assertEqual(result['wall']['autoplay'], 'flag')
+
+    def test_sound_capture_does_not_fallback_for_a_running_context_or_missing_voices(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        page = Mock()
+        page.evaluate.return_value = 'running'
+        page.wait_for_function.side_effect = lambda code, **_: (_ for _ in ()).throw(RuntimeError('voice failure')) if code == demo.SOUND_CONTEXT_RUNNING else None
+        with tempfile.TemporaryDirectory() as directory, patch.object(demo, '_settle'):
+            with self.assertRaisesRegex(RuntimeError, 'voice failure'):
+                demo._capture_sound(page, Mock(), Mock(), Path(directory))
+
     def test_sound_seed_guard_and_roundtrip(self):
         code = r'''
 import os, sys
@@ -4015,6 +4053,15 @@ with isolated_data():
     if isinstance(pits,dict): pits=[pits]
     assert any(fake.states.get(p.get('entity'),{}).get('state')=='on' for p in pits)
     assert any(f['type'] in ('waterfall','fountain') and fake.states.get(f.get('entity'),{}).get('state')=='on' for f in model['effect_fixtures'])
+    assert any(p.get('object_kind')=='mower' and fake.states[p['mower_entity']]['state']=='mowing' for p in model['site']['furniture'])
+    assert fake.states['fan.demo_sound_ceiling']['state']=='on'
+    from services import twin_ha
+    assert any(d['id']=='demo-sound-fan' and d['area_id']=='demo-living' for d in fake.devices)
+    # The 2 ft pit at [55,32] clears the house (y<=22), awning (y<=27),
+    # shed (y<=16), both pool fallbacks (y<=26), and demo oak ([28,-10]).
+    pit=next(p for p in pits if p['id']=='demo-sound-pit')
+    assert pit['at']==[55,32] and pit['radius']==2
+    assert 55+2 < 65 and 32+2 < 40
     assert not fake.calls
 '''
         result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,

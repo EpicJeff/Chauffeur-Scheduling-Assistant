@@ -104,7 +104,10 @@ export const anchorsOf = (frame, kind) => (frame?.anchors || []).filter(a => a.k
 export const mountOf = (frame, fallback = DEFAULT_MOUNT) => anchorsOf(frame, 'mount')[0]
   || (fallback === DEFAULT_WALL_MOUNT ? defaultWallMount(frame) : fallback);
 export const lotToWorld = p => new THREE.Vector3(p[0] * FT, p[2] * FT, -p[1] * FT);
-export const worldToLot = v => [v.x / FT, -v.z / FT, v.y / FT];
+export const worldToLot = (v, out = [0, 0, 0]) => {
+  out[0] = v.x / FT; out[1] = -v.z / FT; out[2] = v.y / FT;
+  return out;
+};
 const lotDir = n => new THREE.Vector3(n[0], n[2], -n[1]).normalize();
 
 // Model frame -> copy frame. Directions turn but do not scale.

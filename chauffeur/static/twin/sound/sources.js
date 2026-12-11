@@ -7,6 +7,7 @@ import { resolveFixture, emission, firePitEmitters } from '../live/emitters.js';
 import { firePitOptions } from '../fire_pits.js';
 import { groundAt, poolDatum, buildingFootprint, edgeDistance } from '../twin_ground.js';
 import { isIndoor } from './walls.js';
+import { machineSources } from './machines.js';
 
 const caches = new WeakMap();
 // pool_features.js:150 (spaCopingLayout copingTop) and :230 (waterHeight).
@@ -105,7 +106,7 @@ function describe(plan, drivers, low) {
   return cache;
 }
 
-export function soundSources(plan = {}, states = {}, stale = false, weather = {}, {seconds = 0, low = false, drivers = new Map()} = {}) {
+export function soundSources(plan = {}, states = {}, stale = false, weather = {}, {seconds = 0, low = false, drivers = new Map(), layout, machines} = {}) {
   const {rows, poses, out, rain: rainSource, wind: windSource} = describe(plan, drivers, low);
   poses.clear(); out.length = 0;
   for (const row of rows) {
@@ -131,5 +132,7 @@ export function soundSources(plan = {}, states = {}, stale = false, weather = {}
   const wind = clamp(weather?.windMps / 15);
   // Grass gusts live in its vertex shader; there is no CPU gust value to reuse.
   if (wind > .001) { windSource.t = wind; out.push(windSource); }
+  machineSources(plan, layout, states, stale, out);
+  if (machines) for (const row of machines) if (row.t > .001) out.push(row);
   return out;
 }

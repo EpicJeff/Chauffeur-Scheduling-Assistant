@@ -64,7 +64,7 @@ export function createVoice(ctx, type, {seed = 0} = {}) {
   output.curve = ceiling; output.oversample = '2x'; master.connect(output);
   master.channelCount = output.channelCount = SOUND_TYPES[type].positional ? 1 : 2;
   master.channelCountMode = output.channelCountMode = 'explicit';
-  let stopped = false, timer = null, next = ctx.currentTime;
+  let stopped = false, timer = null, next = ctx.currentTime, chainNext = null;
   const state = {t: 0, size_ft: 4, roof: 0, gust: .5};
   const clockState = {...state}, changes = [];
   const baseState = {...state}, timeline = [], controls = [];
@@ -91,7 +91,8 @@ export function createVoice(ctx, type, {seed = 0} = {}) {
     const band = filter(kind, hz, q), amp = gain(level);
     noise(stereo).connect(band).connect(amp).connect(master); return {band, amp};
   };
-  const target = (param, value, when) => param.setTargetAtTime(value, when, .12);
+  const ramp = type === 'hvac' ? 1.5 : type === 'garage_door' ? .15 : .12;
+  const target = (param, value, when) => param.setTargetAtTime(value, when, ramp);
   const bind = (param, keys, value) => {
     param.value = value(state); controls.push({param, keys, value});
   };
@@ -142,6 +143,26 @@ export function createVoice(ctx, type, {seed = 0} = {}) {
     motor.connect(master);
     noise().connect(filter('bandpass', 1100, 1.5)).connect(gain(.5)).connect(master);
     bind(motor.frequency, T, s => 50 + 70 * s.t);
+  } else if (type === 'mower') {
+    const motor = oscillator(160);
+    motor.setPeriodicWave(ctx.createPeriodicWave(new Float32Array(4),
+      new Float32Array([0, .32, .12, .06]), {disableNormalization: true}));
+    motor.connect(master);
+    const wobbleHz = oscillator(3 + rng() * 2, true), depth = gain(2);
+    wobbleHz.connect(depth).connect(motor.frequency);
+    layer('bandpass', 1500, .35, false, 1);
+    bind(motor.frequency, T, s => 160 + 60 * s.t);
+  } else if (type === 'garage_door') {
+    const motor = oscillator(95); motor.type = 'sawtooth';
+    motor.connect(filter('lowpass', 600)).connect(gain(.28)).connect(master);
+    grainBand = filter('highpass', 2000); grainBand.connect(master);
+    grainRate = s => s.t > 0 ? 16 : 0; grainGain = .5;
+  } else if (type === 'fan') {
+    const air = layer('lowpass', 700, .45), blade = wobble([air.amp], 4, .14);
+    bind(blade.lfo.frequency, T, s => 4 + 8 * s.t);
+    bind(blade.amount.gain, T, s => .14 * s.t);
+  } else if (type === 'hvac') {
+    layer('bandpass', Math.sqrt(250 * 1200), .65, false, Math.sqrt(250 * 1200) / (1200 - 250));
   } else if (type === 'pool_surface') {
     const bed = layer('lowpass', 400, .85); wobble([bed.amp], .2 + rng() * .4, .3);
     grainBand = filter('lowpass', 1400); grainBand.connect(master);
@@ -181,10 +202,10 @@ export function createVoice(ctx, type, {seed = 0} = {}) {
 
   function grain(when, s) {
     const source = own(ctx.createBufferSource()), amp = gain(0);
-    const crackle = type === 'fire', thump = type === 'rain' && rng() < s.roof * .3;
+    const chain = type === 'garage_door', crackle = type === 'fire', thump = type === 'rain' && rng() < s.roof * .3;
     const speed = crackle ? .7 + rng() : thump ? .7 + rng() * .6 : .5 + rng() * 1.17;
-    const offset = crackle ? 2.1 : thump ? 2.2 : 2;
-    const duration = (crackle ? .012 : thump ? .08 : .004) / speed;
+    const offset = crackle || chain ? 2.1 : thump ? 2.2 : 2;
+    const duration = (crackle || chain ? .012 : thump ? .08 : .004) / speed;
     source.buffer = samples.mono; source.playbackRate.value = speed;
     amp.gain.value = grainGain * (.5 + rng() * .5);
     source.connect(amp).connect(grainSides ? grainSides[rng() < .5 ? 0 : 1] : grainBand); sources.add(source);
@@ -198,10 +219,13 @@ export function createVoice(ctx, type, {seed = 0} = {}) {
     while (next < end) {
       while (changes.length && changes[0].when <= next) Object.assign(clockState, changes.shift().params);
       const boundary = Math.min(end, changes[0]?.when ?? Infinity), rate = grainRate(clockState);
-      if (rate <= 0) { next = boundary; continue; }
-      const event = next - Math.log(Math.max(1e-9, 1 - rng())) / rate;
+      if (rate <= 0) { chainNext = null; next = boundary; continue; }
+      // Keep a periodic chain deadline across lookahead windows. Redrawing an
+      // interval at each boundary could starve a 16 Hz train on a 50 ms tick.
+      const event = type === 'garage_door' ? (chainNext ??= next + (.89 + rng() * .25) / rate)
+        : next - Math.log(Math.max(1e-9, 1 - rng())) / rate;
       if (event >= boundary) { next = boundary; continue; }
-      grain(event, clockState); next = event;
+      grain(event, clockState); next = event; chainNext = null;
     }
   }
   if (grainBand) { timer = globalThis.setInterval(schedule, 50); timer?.unref?.(); }

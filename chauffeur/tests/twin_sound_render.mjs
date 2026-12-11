@@ -1,4 +1,5 @@
-// Browser-side OfflineAudioContext probe; served by test_twin_sound_render.py.
+// Browser-side OfflineAudioContext probe, including all four machine voices;
+// served by test_twin_sound_render.py. Type discovery keeps zero/one coverage.
 import {createVoice} from './voices.js';
 import {SOUND_TYPES} from './types.js';
 

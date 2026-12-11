@@ -48,6 +48,16 @@ await test('wall gain and lowpass formula, indoor room send and cached listener 
  update(e,{listener:l});assert.equal(filter.frequency.calls.length,1,'occlusion cached at rest');
  update(e,{listener:{...l,position:[9*.3048,4*.3048,-3*.3048]}});near(gain.gain.value,.5);near(filter.frequency.value,20000);e.dispose();
 });
+await test('layout and machine rows reach the shared 12/8 voice budget',async()=>{
+ for(const tier of ['high','low']){
+  const fan={device_id:'f',entity_id:'fan.f',kind:'fan',at:[0,0,3],yard:true};
+  const machines=Array.from({length:14},(_,i)=>({id:'mower:'+i,type:'mower',at:[i,0,0],t:1,size_ft:1,indoor:false}));
+  const e=createSoundEngine({tier,getPlan:()=>plan(0)});try{await e.enable();
+   update(e,{layout:{devices:[fan],markers:[fan]},states:{'fan.f':{state:'on'}},machines});
+   assert.equal(e.stats().sources,15);assert.equal(e.stats().voices,tier==='low'?8:12);
+  }finally{e.dispose();}
+ }
+});
 await test('distance ease 150 to 400 ft and gain/filter ramps use .3 seconds',async()=>{
  const e=createSoundEngine({getPlan:()=>plan(1)});await e.enable();const ctx=contexts.at(-1),master=ctx.nodes.find(n=>n.kind==='gain');
  e.setVolume(.7);for(const [distance,factor] of [[0,1],[150,1],[275,.625],[400,.25],[900,.25]]){update(e,{cameraDistanceFt:distance});near(master.gain.value,.7*factor);}
@@ -73,6 +83,17 @@ await test('zero volume does not schedule master automation every frame',async()
   e.setVolume(0);assert.equal(master.gain.calls.length,count,'unchanged volume stays settled');
   update(e,{cameraDistanceFt:400});assert.equal(master.gain.calls.length,count,'zero times overview stays zero');
   e.setVolume(.5);assert.equal(master.gain.calls.length,count+1);near(master.gain.value,.125);
+ }finally{e.dispose();}
+});
+await test('a reused mutable mower point moves its panner and refreshes walls at a fixed listener',async()=>{
+ const p=plan(0);p.buildings=[{levels:[{id:'L',elevation:0,ceiling:8}],walls:[{level:'L',from:[5,-5],to:[5,5]}]}];
+ const machine={id:'mower:m',type:'mower',at:[2,0,4],t:1,size_ft:1,indoor:false};
+ const e=createSoundEngine({getPlan:()=>p});try{await e.enable();update(e,{machines:[machine]});
+  const ctx=contexts.at(-1),pan=ctx.nodes.find(n=>n.kind==='panner'),filter=ctx.nodes.find(n=>n.kind==='biquad');
+  near(pan.positionX.value,2*.3048);near(filter.out[0].gain.value,.4);
+  machine.at[0]=8;update(e,{machines:[machine]});near(pan.positionX.value,8*.3048);near(filter.out[0].gain.value,.2);
+  assert.equal(pan.positionX.calls.at(-1)[2],.3);
+  machine.at[0]=2;update(e,{machines:[machine]});near(pan.positionX.value,2*.3048);near(filter.out[0].gain.value,.4);
  }finally{e.dispose();}
 });
 await test('listener position, forward and up use a .03 second time constant',async()=>{
@@ -195,6 +216,15 @@ await test('stop removes pending gestures and running reports actual context sta
  const e=createSoundEngine();try{assert.equal(e.running(),false);await e.enable();assert.equal(e.running(),true);await contexts.at(-1).suspend();assert.equal(e.running(),false);}finally{e.dispose();}
  const c=await soundControl(),count=contexts.length;c.close();for(const type of gestureTypes){assert.equal(c.listening(type),0);await fire(document,type);}assert.equal(contexts.length,count);
 });
+await test('off pointer sequence never resumes a suspended attempted toggle',async()=>{
+ const resume=AudioContext.prototype.resume;
+ AudioContext.prototype.resume=function(){this.resumed++;return Promise.resolve();};
+ const c=await soundControl();try{
+  await click(c.toggle);const ctx=contexts.at(-1),before=ctx.resumed;
+  await fire(document,'pointerdown',{target:c.toggle});await fire(document,'pointerup',{target:c.toggle});await click(c.toggle);
+  assert.equal(ctx.resumed,before);assert.equal(P.readSoundPrefs().on,false);
+ }finally{c.close();AudioContext.prototype.resume=resume;}
+});
 await test('a resolved but suspended toggle retry can be switched off on the next press',async()=>{
  const resume=AudioContext.prototype.resume;
  AudioContext.prototype.resume=function(){this.resumed++;return Promise.resolve();};
@@ -233,10 +263,17 @@ await test('real frame hook updates sound once and preserves every scene resourc
  const resources=()=>{const rows=[];view.scene.traverse(o=>{if(o.isMesh)rows.push([o,o.geometry,o.material]);});return rows;};
  const before=resources(),mounted=mountSound(view);let frames=0,received;
  view.sound={update(frame){frames++;received=frame;mounted.update(frame);},stop:()=>mounted.stop()};
- view.live={draw(){},peek:()=>({'switch.fake':{state:'on'}}),stale:()=>false};view.setWeatherPreview('rain');
+ let clones=0;const layout={devices:[],markers:[]},machine={id:'mower:m',type:'mower',at:[0,0,0],t:1,size_ft:1};
+ view.live={draw(){},layout:()=>{clones++;return layout;},peek:()=>({'switch.fake':{state:'on'}}),stale:()=>false};
+ view.mowers={draw(){},soundPoints:()=>[machine],stop(){}};view.setWeatherPreview('rain');
  click(root.querySelector('button'));await new Promise(r=>setTimeout(r,0));frames=0;view.render();
  assert.equal(frames,1,'one sound update per frame');assert.equal(received.camera,view.camera);assert.equal(received.target,view.controls.target);assert.equal(received.stale,false);
  assert.ok(mounted.stats().voices>0,'weather preview creates sound voices');assert.deepEqual(resources(),before,'sound adds no meshes, geometry or materials');
+ const args=received,rows=received.machines,count=clones;view.render();assert.equal(received,args);assert.equal(received.machines,rows);
+ assert.equal(received.layout,layout);assert.equal(clones,count,'no defensive clone per frame');assert.equal(rows[0],machine);
+ view.live={...view.live,layout:()=>{clones++;return {...layout};}};view.render();assert.equal(clones,count+1);
+ document.dispatchEvent(new Event('chf-house-layout-changed'));view.render();assert.equal(clones,count+2,'reported layout change refreshes once');
+ view.render();assert.equal(clones,count+2);
  const ctx=contexts.at(-1);view.live=null;view.dispose();assert.equal(ctx.closed,1);root.remove();
 });finish();
 """

@@ -38,6 +38,8 @@ await test('types table: every type has ref, positional, indoor and a level in 0
   assert.ok(row.level>0&&row.level<=1,name);assert.ok(row.positional?row.ref_ft>0:row.ref_ft===0,name);
  }
  assert.equal(T.SOUND_TYPES.rain.positional,false);assert.equal(T.SOUND_TYPES.wind.positional,false);
+ for(const [type,ref_ft,indoor,level] of [['mower',6,false,.4],['garage_door',6,false,.45],['fan',4,true,.18],['hvac',5,true,.2]])
+  assert.deepEqual(T.SOUND_TYPES[type],{ref_ft,positional:true,indoor,level});
  assert.deepEqual([...T.VOICE_PARAMS],['t','size_ft','roof','gust']);
 });
 await test('every type builds a voice with output, set and stop, never wired to the destination',()=>{

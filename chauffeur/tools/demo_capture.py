@@ -1346,7 +1346,15 @@ SOUND_STATS = """(async () => {
 })()"""
 
 
-def _capture_sound(page, save, goto_surface, out):
+SOUND_CONTEXT_STATE = '() => window.__twin?.sound?.context()?.state'
+SOUND_CONTEXT_RUNNING = "() => window.__twin?.sound?.context()?.state === 'running'"
+
+
+class SoundGestureBlocked(RuntimeError):
+    """Only a gesture that fails to run audio permits the autoplay fallback."""
+
+
+def _capture_sound(page, save, goto_surface, out, autoplay='gesture'):
     # Both navigations start off; only the actual Playwright click enables sound.
     page.add_init_script("localStorage.setItem('chf.twin.sound', 'off');")
     measurements = {}
@@ -1357,7 +1365,13 @@ def _capture_sound(page, save, goto_surface, out):
             _settle(page, True)
             off = page.evaluate(SOUND_RENDER)
             page.locator('#twin-sound-toggle').click()
-            page.wait_for_function('() => {const s = window.__twin?.sound?.stats(); return s?.enabled && s.voices >= 3;}',
+            try:
+                page.wait_for_function(SOUND_CONTEXT_RUNNING, timeout=READY_TIMEOUT)
+            except Exception:
+                if page.evaluate(SOUND_CONTEXT_STATE) != 'running' and autoplay == 'gesture':
+                    raise SoundGestureBlocked(f'{name}: sound context did not run after a real click') from None
+                raise
+            page.wait_for_function('() => {const s = window.__twin?.sound?.stats(); return s?.enabled && s.voices >= 5;}',
                                    timeout=READY_TIMEOUT)
             _ready_evaluate(page, SOUND_STATS)
             stats = page.evaluate('() => window.__twin.soundCaptureStats')
@@ -1365,6 +1379,7 @@ def _capture_sound(page, save, goto_surface, out):
             if off != on:
                 raise RuntimeError(f'{name}: sound changed render counts: {off} -> {on}')
             stats['render'] = dict(off=off, on=on)
+            stats['autoplay'] = autoplay
             measurements[name] = stats
         save(page, name, True)
     # Keep the main shot's diagnostics at the top level, with the wall check beside it.
@@ -2122,7 +2137,7 @@ def _capture_pages(served, data, token, out, shots):
     def goto_surface(page, name, path):
         navigate(page, served, name, path)
 
-    launch_args = [*H.GPU_ARGS, *(['--autoplay-policy=no-user-gesture-required'] if 'twin-sound' in shots else [])]
+    launch_args = [*H.GPU_ARGS]
     with _open_browser(served, launch_args=launch_args, device_scale_factor=1,
                        reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as desktop:
         desktop.set_viewport_size(dict(width=1600, height=900))
@@ -3421,7 +3436,14 @@ def _capture_pages(served, data, token, out, shots):
         if 'twin-robot-mower' in shots:
             _capture_robot_mower(desktop, save, goto_surface, out, now.replace(hour=12, tzinfo=timezone.utc).isoformat())
         if 'twin-sound' in shots:
-            _capture_sound(desktop, save, goto_surface, out)
+            try:
+                _capture_sound(desktop, save, goto_surface, out)
+            except SoundGestureBlocked:
+                with _open_browser(served, launch_args=[*H.GPU_ARGS, '--autoplay-policy=no-user-gesture-required'],
+                                   device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
+                                   service_workers='block') as fallback:
+                    fallback.set_viewport_size(dict(width=1600, height=900))
+                    _capture_sound(fallback, save, goto_surface, out, autoplay='flag')
         if 'twin-shade-match' in shots:
             import json
             goto_surface(desktop, 'twin-shade-match-overview-10', 'house/twin?tier=high&test=1&panel=true&kiosk=true')

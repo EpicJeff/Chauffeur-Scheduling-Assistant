@@ -36,16 +36,19 @@ export function mountSound(view) {
     const token = ++generation;
     active = true;
     engine.enable().then(() => {
-      if (engine.running()) forgetGesture();
+      if (engine.running()) {toggleAttempted = false; forgetGesture();}
     }).catch(error => {
       if (stopped || token !== generation) return;
       prefs.on = false; active = false; forgetGesture(); engine.disable(); writeSoundPrefs(prefs); paint();
       window.showGlobalAlert?.(error.message || 'Sound could not start.', 'error');
     });
-    if (engine.running()) forgetGesture();
+    if (engine.running()) {toggleAttempted = false; forgetGesture();}
   }
   function firstGesture(event) {
     if (!prefs.on || stopped) return;
+    // An off press must never resume a suspended context on pointerdown/up.
+    // Only the initial remembered-on toggle gesture may unlock here.
+    if (toggle.contains(event.target) && (engine.running() || toggleAttempted && !keepOnClick)) return;
     if (toggle.contains(event.target) && !engine.running() && !toggleAttempted) {
       // Its following native click belongs to this same enabling gesture.
       keepOnClick = true; gestureEvent = event; toggleAttempted = true;
@@ -76,12 +79,13 @@ export function mountSound(view) {
   if (prefs.on) watchGesture();
   paint();
   return {
-    update({states, stale, weather, camera, target, seconds}) {
+    update({states, stale, weather, camera, target, seconds, layout, machines}) {
       if (!active || stopped) return;
       camera.getWorldDirection(forward);
       up.set(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
       target.toArray(listener.position); forward.toArray(listener.forward); up.toArray(listener.up);
       frame.states = states; frame.stale = stale; frame.weather = weather; frame.seconds = seconds;
+      frame.layout = layout; frame.machines = machines;
       frame.cameraDistanceFt = camera.position.distanceTo(target) / .3048;
       engine.update(frame);
     },
