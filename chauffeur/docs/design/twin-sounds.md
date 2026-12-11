@@ -140,6 +140,8 @@ comes back to the owner.
   never read into or written from the twin.
 - **One stream at a time.** Only the loudest music room plays; walking the focus
   to another music room hands over (cross-fade about 1 s).
+  With one stream per device, during the ~1 s handover fade the outgoing room
+  briefly carries the new room's audio.
 - **Server endpoint** `POST /api/house/sound/listen {room, player_id}` (start or
   follow the copy, renews the lease) and `.../stop`, signed-in household tier,
   rule in `services/auth.py`. The MA token stays on the server. Commands through

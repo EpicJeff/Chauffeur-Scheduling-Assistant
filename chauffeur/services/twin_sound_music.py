@@ -18,6 +18,8 @@ _lock = threading.RLock()
 _leases = {}
 _provider_cache = (0, {})
 TWIN_ID = r'^chauffeur-twin-[A-Za-z0-9_-]+$'
+PROVIDER_URI = r'(spotify|apple_music|tidal|deezer):(?:(\w+):)?(.+)'
+MA_URI = r'^[\w-]+://'
 
 
 def is_twin_player(row):
@@ -53,14 +55,17 @@ def _providers():
     global _provider_cache
     stamp, mapping = _provider_cache
     if _monotonic() >= stamp:
-        rows = ma_api.command('providers')
+        try:
+            rows = ma_api.command('providers')
+        except Exception:
+            rows = None
         if isinstance(rows, dict):
             rows = list(rows.values())
         mapping = {}
         for row in rows or []:
             if isinstance(row, dict) and row.get('domain') and row.get('instance_id'):
                 mapping.setdefault(row['domain'], row['instance_id'])
-        _provider_cache = (_monotonic() + 300, mapping)
+        _provider_cache = (_monotonic() + (300 if mapping else 10), mapping)
     return mapping
 
 
@@ -69,12 +74,12 @@ def _resolve(queue, media):
     if _state(queue) in ('playing', 'paused') and uri:
         return uri
     uri = media.get('uri') or ''
-    provider = re.fullmatch(r'(spotify|apple_music|tidal|deezer):(?:track:)?(.+)', uri)
+    provider = re.fullmatch(PROVIDER_URI, uri)
     if provider:
         instance = _providers().get(provider[1])
         if instance:
-            return f'{instance}://track/{provider[2]}'
-    if re.match(r'^[\w-]+--[\w-]+://', uri):
+            return f'{instance}://{provider[2] or "track"}/{provider[3]}'
+    if re.match(MA_URI, uri) and not uri.startswith(('http://', 'https://')):
         return uri
     radio = media.get('media_type') == 'radio' or uri.startswith(('http://', 'https://'))
     title = media.get('title') or media.get('name') or ''
@@ -82,7 +87,10 @@ def _resolve(queue, media):
         return None
     if radio:
         result = ma_api.command('music/search', search_query=title, media_types=['radio'], limit=10) or {}
-        return next((r['uri'] for r in result.get('radio', []) if r.get('uri')), None)
+        match = next((r['uri'] for r in result.get('radio', []) if r.get('uri') and r.get('name')
+                      and (title.casefold() in r['name'].casefold() or r['name'].casefold() in title.casefold())), None)
+        if match:
+            return match
     artist = media.get('artist') or ''
     result = ma_api.command('music/search', search_query=f'{title} {artist}'.strip(), media_types=['track'], limit=10) or {}
     duration = _number(media.get('duration'), -1)
@@ -149,15 +157,17 @@ def listen(room, entity_id, twin_player_id):
             queue = ma_api.command('player_queues/get', queue_id=pid) or {}
             queue_uri = ((queue.get('current_item') or {}).get('media_item') or {}).get('uri')
             # AirPlay may report an empty URI but full song metadata. Search
-            # that item; TV/line-in with neither URI nor title has no item.
-            if not media.get('uri') and not title and not (queue_uri and _state(queue) in ('playing', 'paused')):
+            # that item; TV/line-in URIs without metadata cannot be resolved.
+            media_uri = media.get('uri') or ''
+            resolvable = re.fullmatch(PROVIDER_URI, media_uri) or re.match(MA_URI, media_uri)
+            if not title and not resolvable and not (queue_uri and _state(queue) in ('playing', 'paused')):
                 return unavailable('no_item')
             uri = _resolve(queue, media)
             if not uri:
                 return unavailable('no_match')
             twin_queue = ma_api.command('player_queues/get', queue_id=twin) or {}
             twin_uri = ((twin_queue.get('current_item') or {}).get('media_item') or {}).get('uri')
-            same = twin_uri == uri or (lease and lease['uri'] == uri and not twin_uri)
+            same = twin_uri == uri or (lease and lease['uri'] == uri)
             latency = lease['latency'] if lease else 1.0
             started = False
             # Lease before play, so a timeout/refusal is still stopped and retried.
@@ -186,7 +196,7 @@ def listen(room, entity_id, twin_player_id):
                 started = True
             live = live_position(position, state)
             if started or abs(live_position(twin_queue, 'playing') - live) > 2:
-                if ma_api.command('player_queues/seek', queue_id=twin, position=int(live + latency)) is None:
+                if ma_api.command('player_queues/seek', queue_id=twin, position=round(live + latency)) is None:
                     return unavailable('refused')
             lease['until'] = _monotonic() + 60
             return status

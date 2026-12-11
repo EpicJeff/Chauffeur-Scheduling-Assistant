@@ -40,7 +40,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
   const stats = {enabled: false, voices: 0, sources: 0, mainMs: 0, types};
   const sourceArgs = {low, drivers, seconds: 0, layout: null, machines: null};
   const candidates = [], candidatePool = [], keep = new Set();
-  let musicEnabled = true;
+  let musicEnabled = true, musicId = null, musicSince = 0;
   const silenceRejection = promise => promise?.catch?.(() => {});
   function pruneOcclusion(row, id) {
     if (row.generation < occlusionGeneration) occlusion.delete(id);
@@ -116,6 +116,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
     },
     disable() {
       enabled = false;
+      musicId = null;
       music?.select(null);
       cancelSuspend();
       if (ctx) {
@@ -133,7 +134,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
     },
     running() { return ctx?.state === 'running'; },
     context() { return ctx ?? null; },
-    setMusicEnabled(value) { musicEnabled = !!value; if (!musicEnabled) music?.select(null); },
+    setMusicEnabled(value) { musicEnabled = !!value; if (!musicEnabled) { musicId = null; music?.select(null); } },
     setVolume(value) {
       volume = clamp(value);
       if (ctx && enabled) applyMaster();
@@ -176,17 +177,22 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
         const audible = type.level * source.t * .5 ** walls * (type.positional ? type.ref_ft / Math.max(type.ref_ft, range) : 1);
         const candidate = candidatePool[i] ??= {source: null, walls: 0, audible: 0};
         candidate.source = source; candidate.walls = walls;
-        candidate.audible = audible * (source.type !== 'music' && voices.has(source.id) ? 1.25 : 1);
+        candidate.audible = audible * (voices.has(source.id) ? 1.25 : 1);
         candidates[i] = candidate;
       }
       candidates.sort(rankCandidates);
+      // Hold an audible room for at least four seconds before a room handover.
+      // Its actual audible rank still competes against generated voices.
+      const heldMusic = musicId && when - musicSince < 4
+        ? candidates.find(c => c.source.id === musicId && c.audible > .001) : null;
       // Exactly one external stream competes with every generated voice for
       // the same budget, after the same distance and wall attenuation.
       let count = 0, musicPicked = false;
       for (let i = 0; i < candidates.length; i++) {
         const candidate = candidates[i];
         if (candidate.source.type === 'music') {
-          if (!musicEnabled || !music || musicPicked || candidate.audible <= .001) continue;
+          if (!musicEnabled || !music || musicPicked || candidate.audible <= .001 ||
+              heldMusic && candidate !== heldMusic) continue;
           musicPicked = true;
         }
         candidates[count++] = candidate;
@@ -226,6 +232,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
       }
       let musicSource = null;
       for (let i = 0; i < selected; i++) if (candidates[i].source.type === 'music') musicSource = candidates[i].source;
+      if (musicSource?.id !== musicId) { musicId = musicSource?.id ?? null; musicSince = when; }
       music?.select(musicSource);
       const ear = ctx.listener;
       let poseChanged = !listenerValid;

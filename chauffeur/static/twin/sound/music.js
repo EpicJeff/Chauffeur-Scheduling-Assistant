@@ -1,5 +1,6 @@
 // One leased Sendspin copy per device. Its muted element NEVER feeds speakers:
 // the MediaStream is connected only to voices routed by the shared sound engine.
+import { readSoundPrefs } from './prefs.js';
 const PLAYER_KEY = 'chf.twin.musicPlayerId';
 const REASONS = Object.freeze({no_item: "TV sound can't be mirrored", no_match: 'No match for this track',
   not_ma: "This speaker isn't in Music Assistant", no_token: 'Needs the Music Assistant token', refused: "Couldn't play this here"});
@@ -21,7 +22,7 @@ export function createMusicMirror({context, onStatus = () => {},
   send = (...args) => (window.chfControlFetch || fetch)(...args)} = {}) {
   let enabled = false, disposed = false, selected = null, selectedVersion, pending = false, worker = null;
   let player, socket, audio, identity, helpers, stream, streamNode, loading, warned = false, timer, beaconUrl;
-  let lastRequested = false, epoch = 0;
+  let lastRequested = false, epoch = 0, unloaded = false;
   const voices = new Set(), releases = new Map();
   const base = () => window.chfBase || '/';
   const permitted = () => enabled && !disposed && !document.hidden;
@@ -29,17 +30,28 @@ export function createMusicMirror({context, onStatus = () => {},
   function mute() {
     for (const voice of voices) voice.set({t: 0});
   }
-  function tap() {
+  function warn(message) {
+    if (!warned) { warned = true; console.warn(message); }
+  }
+  function connectVoice(voice) {
+    try { streamNode.connect(voice.output); }
+    catch { streamNode?.disconnect(); streamNode = null; warn('[twin-music] MediaStream tap failed; music stays silent.'); }
+  }
+  function tap(ready = false) {
     const ctx = context();
     if (!ctx || !audio) return;
     if (!(globalThis.MediaStream && audio.srcObject instanceof globalThis.MediaStream)) {
-      if (!warned) { warned = true; console.warn('[twin-music] Sendspin has no MediaStream; music stays silent.'); }
+      if (ready) warn('[twin-music] Sendspin has no MediaStream; music stays silent.');
       return;
     }
     if (stream === audio.srcObject) return;
-    streamNode?.disconnect(); stream = audio.srcObject; streamNode = ctx.createMediaStreamSource(stream);
-    for (const voice of voices) if (!voice.stopped) streamNode.connect(voice.output);
+    streamNode?.disconnect(); streamNode = null; stream = audio.srcObject;
+    try {
+      streamNode = ctx.createMediaStreamSource(stream);
+      for (const voice of voices) if (!voice.stopped && streamNode) connectVoice(voice);
+    } catch { streamNode?.disconnect(); streamNode = null; warn('[twin-music] MediaStream tap failed; music stays silent.'); }
   }
+  const tapReady = () => tap(true);
   async function ensurePlayer() {
     if (socket?.readyState === 3) await releasePlayer();
     if (player) return;
@@ -52,7 +64,7 @@ export function createMusicMirror({context, onStatus = () => {},
       const Player = await helpers.loadSendspin();
       if (!Player || !permitted() || !selected) return;
       audio = document.createElement('audio'); audio.muted = true; audio.hidden = true;
-      audio.addEventListener('loadedmetadata', tap); audio.addEventListener('canplay', tap);
+      audio.addEventListener('canplay', tapReady); audio.addEventListener('playing', tapReady);
       document.body.append(audio);
       socket = helpers.sendspinSocket({apiBase: base()}).socket;
       player = new Player({playerId: identity.id, clientName: identity.name, baseUrl: location.origin,
@@ -81,7 +93,7 @@ export function createMusicMirror({context, onStatus = () => {},
     try { await player?.disconnect?.(); } catch { /* Already disconnected. */ }
     socket?.close(); player = null; socket = null;
     streamNode?.disconnect(); streamNode = null; stream = null;
-    audio?.removeEventListener('loadedmetadata', tap); audio?.removeEventListener('canplay', tap);
+    audio?.removeEventListener('canplay', tapReady); audio?.removeEventListener('playing', tapReady);
     audio?.remove(); audio = null;
   }
   async function post(path, body) {
@@ -104,7 +116,7 @@ export function createMusicMirror({context, onStatus = () => {},
             if (!player || token !== epoch || !permitted()) continue;
             lastRequested = true;
             const result = await post('listen', {room: source.room, entity_id: source.entity_id, twin_player_id: identity.id});
-            if (token === epoch && permitted()) { tap(); status(result); }
+            if (token === epoch && permitted()) { tap(true); status(result); }
           } else if (identity && lastRequested) {
             await post('stop', {twin_player_id: identity.id}); lastRequested = false;
           }
@@ -121,12 +133,22 @@ export function createMusicMirror({context, onStatus = () => {},
   }
   function visibility() { if (document.hidden) clearSelection(); }
   function unload() {
+    if (unloaded) return;
+    unloaded = true;
     enabled = false; ++epoch; pending = false; clearInterval(timer); mute();
     if (identity && lastRequested && beaconUrl) navigator.sendBeacon?.(beaconUrl,
       new Blob([JSON.stringify({twin_player_id: identity.id})], {type: 'application/json'}));
+    lastRequested = false; selected = null; selectedVersion = undefined;
+  }
+  function pageshow(event) {
+    if (!event.persisted || disposed) return;
+    unloaded = false;
+    const prefs = readSoundPrefs();
+    mirror.setEnabled(prefs.on && prefs.music);
   }
   document.addEventListener('visibilitychange', visibility);
   window.addEventListener('pagehide', unload); window.addEventListener('beforeunload', unload);
+  window.addEventListener('pageshow', pageshow);
   const mirror = {
     createVoice(ctx, source) {
       const output = ctx.createGain(); output.gain.value = 0;
@@ -143,7 +165,7 @@ export function createMusicMirror({context, onStatus = () => {},
             output.disconnect(); releases.delete(voice); };
           releases.set(voice, {release, timer: setTimeout(release, 1500)});
         }};
-      voices.add(voice); if (streamNode) streamNode.connect(output);
+      voices.add(voice); if (streamNode) connectVoice(voice);
       return voice;
     },
     setEnabled(value) {
@@ -168,6 +190,7 @@ export function createMusicMirror({context, onStatus = () => {},
       enabled = false; await clearSelection(); disposed = true;
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('pagehide', unload); window.removeEventListener('beforeunload', unload);
+      window.removeEventListener('pageshow', pageshow);
       await releasePlayer();
       for (const voice of voices) voice.output.disconnect(); voices.clear();
       for (const {release, timer} of releases.values()) { clearTimeout(timer); release(); }

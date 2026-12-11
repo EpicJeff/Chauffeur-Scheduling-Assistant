@@ -81,7 +81,7 @@ class Mirror(unittest.TestCase):
     def test_provider_mapping_live_position_latency_and_idempotence(self):
         self.assertEqual(self.listen(), dict(state='playing', title='Test song', artist='Test artist'))
         self.assertEqual(self.commands('play_media')[0]['media'], 'spotify--Demo1234://track/4demoTrackId0000000001')
-        self.assertEqual(self.commands('seek')[0]['position'], 12)  # 10 + 1 + .86 + .86
+        self.assertEqual(self.commands('seek')[0]['position'], 13)  # round(10 + 1 + .86 + .86)
         self.assertAlmostEqual(music._leases[TWIN]['latency'], .86)
         self.listen(); self.assertEqual(len(self.commands('play_media')), 1)
         self.assertEqual(len(self.commands('seek')), 1)
@@ -106,7 +106,7 @@ class Mirror(unittest.TestCase):
         self.player['current_media']['uri'] = 'tidal--already://track/demo'
         self.listen(); self.assertEqual(self.commands('play_media')[-1]['media'], 'tidal--already://track/demo')
         self.player['current_media'].update(uri='https://radio.invalid/stream', media_type='radio')
-        self.search = {'radio': [{'uri': 'radio--instance://radio/one'}]}
+        self.search = {'radio': [{'uri': 'radio--instance://radio/one', 'name': 'Test song radio'}]}
         self.listen(); self.assertEqual(self.commands('play_media')[-1]['media'], 'radio--instance://radio/one')
         self.player['current_media'].update(uri='unknown:demo', media_type='track')
         self.search = {'tracks': [{'uri': 'bad', 'duration': 301}, {'uri': 'library://track/one', 'duration': 300}]}
@@ -126,6 +126,53 @@ class Mirror(unittest.TestCase):
         self.assertNotIn(TWIN, music._leases)
         self.listen(); self.player['playback_state'] = 'idle'
         self.assertEqual(self.listen()['state'], 'idle'); self.assertNotIn(TWIN, music._leases)
+
+    def test_library_uri_renewal_trusts_lease_but_restarts_stopped_copy(self):
+        self.listen()
+        self.twin['current_item']['media_item']['uri'] = 'library://track/1'
+        self.now += 10
+        self.listen()
+        self.assertEqual(len(self.commands('play_media')), 1)
+        self.assertEqual(len(self.commands('seek')), 1)
+        self.twin['elapsed_time'] += 5
+        self.listen()
+        self.assertEqual(len(self.commands('seek')), 2)
+        self.twin['state'] = 'idle'
+        self.listen()
+        self.assertEqual(len(self.commands('play_media')), 2)
+
+    def test_tv_and_line_in_nonempty_uri_without_title_have_no_item(self):
+        for uri in ['x-sonos-htastream:RINCON_X:spdif', 'x-rincon-stream:RINCON_X']:
+            self.player['current_media'] = dict(uri=uri)
+            self.assertEqual(self.listen()['reason'], 'no_item')
+        self.assertFalse(self.commands('play_media'))
+
+    def test_unrelated_radio_falls_through_to_track_search(self):
+        self.player['current_media'].update(uri='https://radio.invalid/live', title='Some Song', media_type='radio')
+        self.search = {'radio': [{'uri': 'radio--abc123://radio/1', 'name': 'Other Station'}]}
+        self.assertEqual(self.listen()['reason'], 'no_match')
+        self.assertFalse(self.commands('play_media'))
+        self.assertEqual([a['media_types'] for c, a in self.calls if c == 'music/search'], [['radio'], ['track']])
+        self.search['tracks'] = [{'uri': 'library://track/1', 'duration': 298}]
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(self.commands('play_media')[-1]['media'], 'library://track/1')
+
+    def test_provider_mapping_preserves_episode_type(self):
+        self.player['current_media'].update(uri='spotify:episode:demo', media_type='episode')
+        self.listen()
+        self.assertEqual(self.commands('play_media')[-1]['media'], 'spotify--Demo1234://episode/demo')
+
+    def test_failed_or_empty_providers_retry_after_ten_seconds(self):
+        for failed in [None, [], RuntimeError('offline')]:
+            music._provider_cache = (0, {})
+            with patch.object(ma_api, 'command', side_effect=failed if isinstance(failed, Exception) else None,
+                              return_value=failed) as command:
+                self.assertEqual(music._providers(), {})
+                self.now += 9
+                self.assertEqual(music._providers(), {})
+                self.assertEqual(command.call_count, 1)
+            self.now += 2
+            self.assertEqual(music._providers(), {'spotify': 'spotify--Demo1234'})
 
     def test_reasons_and_no_token_makes_zero_calls(self):
         with patch.object(ma_api, 'token', return_value=''):

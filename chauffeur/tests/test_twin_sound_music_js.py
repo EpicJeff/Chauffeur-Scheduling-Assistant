@@ -72,6 +72,60 @@ await test('no stream gives one warning and no unpanned fallback',async()=>{
  assert.equal(warnings,1);assert.equal(ctx.nodes.some(n=>n.kind==='stream'),false);assert.equal(v.output.out.length,0);
  }finally{await m.dispose();MusicLogic.loadSendspin=original;console.warn=warn;}
 });
+await test('a rejected stream tap retains one player across renewals and warns once',async()=>{
+ players=[];requests=[];let warnings=0;const warn=console.warn;console.warn=()=>warnings++;
+ const {ctx,m}=make();ctx.createMediaStreamSource=()=>{throw Error('stream rejected');};
+ try{m.setEnabled(true);m.createVoice(ctx,a);await m.select(a);await m.renew();await m.renew();
+  assert.equal(players.length,1);assert.equal(warnings,1);assert.equal(requests.length,3);
+  assert.equal(ctx.nodes.some(n=>n.kind==='stream'),false);
+ }finally{await m.dispose();console.warn=warn;}
+});
+await test('a failed stream connection disconnects every path and retains the player',async()=>{
+ players=[];requests=[];let warnings=0;const warn=console.warn;console.warn=()=>warnings++;
+ const {ctx,m}=make(),create=ctx.createMediaStreamSource;let node;
+ ctx.createMediaStreamSource=function(stream){node=create.call(this,stream);let connections=0;
+  const connect=node.connect;node.connect=function(output){connect.call(this,output);if(++connections===2)throw Error('connect rejected');return output;};return node;};
+ try{m.setEnabled(true);m.createVoice(ctx,a);m.createVoice(ctx,b);await m.select(a);await m.renew();await m.renew();
+  assert.equal(players.length,1);assert.equal(warnings,1);assert.deepEqual(node.out,[]);
+ }finally{await m.dispose();console.warn=warn;}
+});
+await test('delayed stream does not warn on connect and taps on playing',async()=>{
+ const original=MusicLogic.loadSendspin,warn=console.warn;let warnings=0,element;
+ MusicLogic.loadSendspin=async()=>class{constructor(opts){element=opts.audioElement;}async connect(){}disconnect(){}};
+ console.warn=()=>warnings++;
+ const ctx=new AudioContext();let resolve;
+ const m=M.createMusicMirror({context:()=>ctx,logic:async()=>MusicLogic,
+  send:url=>url.endsWith('/stop')?Promise.resolve({ok:true,json:async()=>({state:'idle'})}):new Promise(r=>resolve=r)});
+ try{m.setEnabled(true);const v=m.createVoice(ctx,a);const pending=m.select(a);
+  for(let i=0;i<20&&!resolve;i++)await Promise.resolve();
+  assert.ok(resolve);assert.equal(warnings,0,'connect alone is too early to warn');
+  element.srcObject=new MediaStream();await fire(element,'playing');
+  assert.ok(ctx.nodes.find(n=>n.kind==='stream').out.includes(v.output));
+  resolve({ok:true,json:async()=>({state:'playing'})});await pending;assert.equal(warnings,0);
+ }finally{resolve?.({ok:true,json:async()=>({state:'playing'})});await m.settled();await m.dispose();MusicLogic.loadSendspin=original;console.warn=warn;}
+});
+await test('unload sends one beacon and persisted pageshow restores saved preferences',async()=>{
+ beacons=[];requests=[];P.writeSoundPrefs({on:true,volume:.7,music:true});const {m}=make();
+ try{m.setEnabled(true);await m.select(a);await fire(window,'pagehide');await fire(window,'beforeunload');assert.equal(beacons.length,1);
+  await fire(window,'pageshow',{persisted:true});const before=requests.length;await m.select(a);
+  assert.equal(requests.length,before+1);assert.ok(requests.at(-1).url.endsWith('/listen'));
+  await fire(window,'pagehide');assert.equal(beacons.length,2);
+  P.writeSoundPrefs({on:true,volume:.7,music:false});await fire(window,'pageshow',{persisted:true});
+  const count=requests.length;await m.select(a);assert.equal(requests.length,count);
+ }finally{await m.dispose();}
+});
+await test('paused music keeps selection and position-only updates wait for renewal',async()=>{
+ const p={},layout={markers:[{entity_id:'media_player.a',at:[0,0,4]}]},states={'media_player.a':{state:'playing',attributes:{media_title:'Song'}}};
+ const {m}=make();requests=[];m.setEnabled(true);
+ try{let rows=[];musicSources(p,layout,states,false,rows);await m.select(rows[0]);const version=rows[0].version;
+  states['media_player.a'].attributes.media_position=20;states['media_player.a'].attributes.media_position_updated_at='later';
+  states['media_player.a'].last_updated='later';rows=[];musicSources(p,layout,states,false,rows);
+  assert.equal(rows[0].version,version);await m.select(rows[0]);assert.equal(requests.length,1);
+  for(const state of ['paused','playing']){states['media_player.a'].state=state;rows=[];musicSources(p,layout,states,false,rows);
+   assert.equal(rows.length,1);assert.equal(rows[0].t,1);await m.select(rows[0]);}
+  assert.equal(requests.length,3);assert.ok(requests.every(r=>r.url.endsWith('/listen')));
+ }finally{await m.dispose();}
+});
 await test('cancel during lazy load never starts a copy',async()=>{
  let resolve;const loading=new Promise(r=>resolve=r);const ctx=new AudioContext();requests=[];
  const m=M.createMusicMirror({context:()=>ctx,send,logic:()=>loading});m.setEnabled(true);
@@ -119,7 +173,7 @@ await test('engine picks only loudest music in the common budget and hands over 
  const selections=[],voices=[];const music={select:s=>selections.push(s),createVoice(ctx,s){const output=ctx.createGain();const v={output,set(){},stop(){v.stopped=true;}};voices.push(v);return v;}};
  const e=createSoundEngine({music,getPlan:()=>({})});await e.enable();e.setMusicEnabled(true);
  update(e,{machines:[a,b]});assert.equal(e.stats().types.music,1);assert.equal(selections.at(-1).id,a.id);
- const first=voices[0];update(e,{machines:[a,b],listener:{...listener,position:[30*.3048,1.2192,0]}});
+ const first=voices[0];e.context().currentTime=4;update(e,{machines:[a,b],listener:{...listener,position:[30*.3048,1.2192,0]}});
  assert.equal(selections.at(-1).id,b.id);assert.ok(first.stopped);assert.equal(e.stats().types.music,1);
  const ctx=e.context(),pan=ctx.nodes.filter(n=>n.kind==='panner').at(-1);near(pan.refDistance,6*.3048);near(pan.positionX.value,30*.3048);
  e.setMusicEnabled(false);update(e,{machines:[a,b]});assert.equal(e.stats().types.music,0);assert.equal(selections.at(-1),null);
@@ -131,8 +185,31 @@ await test('walls can make the farther room win, and generated voices can displa
   walls:[{id:'wall',level:'L',from:[5,-20],to:[5,20]}],rooms:[]}]};
  const nearRoom={...a,at:[10,0,4]},farRoom={...b,at:[0,14,4]};const e=createSoundEngine({music,getPlan:()=>p});
  try{await e.enable();update(e,{machines:[nearRoom,farRoom]});assert.equal(selected.at(-1).id,farRoom.id);
-  const loud=Array.from({length:12},(_,i)=>({id:'pump:'+i,type:'pump',at:[0,0,4],t:1,size_ft:1}));
+  const loud=Array.from({length:12},(_,i)=>({id:'waterfall:'+i,type:'waterfall',at:[0,0,4],t:1,size_ft:1}));
   update(e,{machines:[...loud,nearRoom,farRoom]});assert.equal(selected.at(-1),null);assert.equal(e.stats().types.music,0);
+ }finally{e.dispose();}
+});
+await test('orbiting two music rooms respects four-second dwell for twenty seconds',async()=>{
+ const chosen=[],music={select:s=>chosen.push(s?.id),createVoice(ctx){return {output:ctx.createGain(),set(){},stop(){}};}};
+ const e=createSoundEngine({music,getPlan:()=>({})});await e.enable();let previous,changedAt=-4,handovers=0;
+ try{for(let frame=0;frame<1200;frame++){const t=frame/60;e.context().currentTime=t;
+   const x=15+8*Math.sin(t*8);update(e,{machines:[a,b],listener:{...listener,position:[x*.3048,1.2192,0]}});
+   const current=chosen.at(-1);assert.ok(current);assert.equal(e.stats().types.music,1);
+   if(previous&&current!==previous){assert.ok(t-changedAt>=4-1e-6);changedAt=t;handovers++;}
+   else if(!previous)changedAt=t;previous=current;
+  }assert.ok(handovers>0);assert.ok(handovers<=4);
+ }finally{e.dispose();}
+});
+await test('music at the voice budget edge stays selected against small level changes',async()=>{
+ const chosen=[],music={select:s=>chosen.push(s?.id),createVoice(ctx){return {output:ctx.createGain(),set(){},stop(){}};}};
+ const {SOUND_TYPES}=await import(file('static/twin/sound/types.js'));
+ const e=createSoundEngine({tier:'low',music,getPlan:()=>({})});await e.enable();
+ const loud=Array.from({length:7},(_,i)=>({id:'waterfall:'+i,type:'waterfall',at:[0,0,4],t:1,size_ft:1}));
+ const edge={id:'waterfall:edge',type:'waterfall',at:[0,0,4],t:0,size_ft:1};
+ try{update(e,{machines:[...loud,a]});for(let i=0;i<1200;i++){e.context().currentTime=i/60;
+   edge.t=SOUND_TYPES.music.level/SOUND_TYPES.waterfall.level*(i%2?1.05:.95);
+   update(e,{machines:[...loud,a,edge]});assert.equal(chosen.at(-1),a.id);assert.equal(e.stats().voices,8);
+  }
  }finally{e.dispose();}
 });
 finish();
