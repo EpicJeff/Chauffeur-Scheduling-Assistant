@@ -1,6 +1,12 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1115 (2026-12-11).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1116 (2026-12-11).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1116 (2026-12-11, NOT device-verified): viewer taps on a mowing zone, a mower or a car no longer leave the camera orbiting until the next click.**
+
+Design `docs/design/twin-tap-claims-release-orbit.md`.
+
+- **Tap claim invariant** (`static/twin/live/mow_zones.js`, `mowers.js`, `cars.js`, `ring.js`). r187 OrbitControls ends a drag on a document bubble-phase `pointerup`, so a viewer tap layer must never stop `pointerup` propagation on the canvas. A layer that handles a tap claims it with `preventDefault()`. Every tap layer returns early when `defaultPrevented` is already set, so the first claim wins (mower and car capture listeners, then zones, then the ring). `ring.up()` cancels its pending pointer on a claimed release and makes no scene tap.
 
 **v2.499.1115 (2026-12-11, captured in Chrome on the invented fire look-dev scene, NOT device-verified; houses with a built-in porch fireplace rebake once): fire look-dev pass. Wood fire pits, gas tables, porch fireplaces and `fire` effects get a new procedural flame, a flickering light that moves with it, glowing embers and log beds, and wood smoke.**
 
