@@ -474,7 +474,7 @@ def _fetch_features(lat, lon, token, *, neighbourhood=False):
                     points = [[(tx+p[0]/extent-cx)*meters, (ty+p[1]/extent-cy)*meters] for p in part]
                     lines.append(points)
                     identity = str(feature.get('id',len(roads)))
-                    if neighbourhood: identity += f':{zoom}:{tx}:{ty}:{part_index}'
+                    if neighbourhood: identity += f':{tx-math.floor(cx)}:{ty-math.floor(cy)}:{part_index}'
                     roads.append({'id':identity, 'class':props['class'], 'points':points})
 
     # Small houses are filtered out below z16. Fetch the home tile and its
@@ -633,10 +633,18 @@ def fetch_raw(lat, lon, token):
 def _trim_neighbourhood(data):
     """Keep whole intersecting features, discard distant tile/buffer contents."""
     from shapely.geometry import Point,Polygon,LineString
+    from shapely.errors import GEOSException
     reach = Point(0,0).buffer(1450/3.28084)
-    data['buildings'] = [b for b in data['buildings'] if Polygon(b['outline']).buffer(0).intersects(reach)]
+    def intersects(rings):
+        try:
+            if not rings or any(len({tuple(p) for p in ring})<3 for ring in rings): return False
+            polygon = Polygon(rings[0],rings[1:])
+            return polygon.is_valid and not polygon.is_empty and polygon.intersects(reach)
+        except (TypeError,ValueError,GEOSException):
+            return False
+    data['buildings'] = [b for b in data['buildings'] if intersects([b.get('outline') or []])]
     data['roads'] = [r for r in data['roads'] if len(r['points'])>=2 and LineString(r['points']).intersects(reach)]
-    data['terrain'] = [f for f in data['terrain'] if f['rings'] and Polygon(f['rings'][0],f['rings'][1:]).buffer(0).intersects(reach)]
+    data['terrain'] = [f for f in data['terrain'] if intersects(f.get('rings'))]
     data['addresses'] = [p for p in data['addresses'] if reach.covers(Point(p))]
 
 

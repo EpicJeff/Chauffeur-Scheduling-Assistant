@@ -2,9 +2,11 @@
 import base64
 from datetime import datetime, timezone
 import hashlib
+import hmac
 import json
 import math
 from pathlib import Path
+import secrets
 import struct
 import tempfile
 import threading
@@ -42,7 +44,7 @@ def _path(name):
 def _load(path):
     try:
         stat = path.stat()
-        signature = (stat.st_mtime_ns,stat.st_size)
+        signature = (stat.st_mtime_ns,stat.st_size,stat.st_ino)
         with _lock:
             cached = _loaded.get(str(path))
             if cached and cached[0]==signature: return cached[1]
@@ -66,6 +68,7 @@ def _write(path, value):
             temp = Path(stream.name)
             json.dump(value,stream,separators=(',',':'),allow_nan=False)
         temp.replace(path)
+        with _lock: _loaded.pop(str(path),None)
     finally:
         if temp is not None:
             temp.unlink(missing_ok=True)
@@ -304,7 +307,18 @@ def _context():
     return home,token,_hash([key,RAW_VERSION]),None
 
 
-def _state(key):
+def _home_key(home):
+    if not home: return None
+    # Only the database holds the random key; kept map files cannot test addresses.
+    with storage.db_lock:
+        secret = storage.get_app_state('twin_neighbourhood_home_secret')
+        if not secret:
+            secret = secrets.token_hex(32)
+            storage.set_app_state('twin_neighbourhood_home_secret',secret)
+    return hmac.new(bytes.fromhex(secret),home.encode('utf-8'),hashlib.sha256).hexdigest()
+
+
+def _state(key,home):
     path = str(_path('state'))
     saved = _load(_path('state'))
     file_key = saved.get('key')
@@ -312,10 +326,11 @@ def _state(key):
         for identity in list(_failures):
             if identity[0]==path: _failures.pop(identity,None)
     _state_files[path] = file_key
-    home = house_map.lookup_context()[0]
-    home_key = _hash(home) if home else None
+    home_key = _home_key(home)
     saved = _failures.get((path,key)) or saved
-    shift = saved.get('shift_ft',[0,0]) if saved.get('home_key')==home_key else [0,0]
+    # Preserve existing Shift when upgrading the old unkeyed home marker.
+    matches_home = saved.get('home_key')==home_key or (home and saved.get('home_key')==_hash(home))
+    shift = saved.get('shift_ft',[0,0]) if matches_home else [0,0]
     state = dict(saved) if saved.get('key')==key else {'key':key}
     state.update(home_key=home_key,shift_ft=shift)
     return state
@@ -391,27 +406,32 @@ def _start(home,token,key):
                 fetched_at = datetime.now(timezone.utc).isoformat().replace('+00:00','Z')
                 data.update(key=key,raw_version=RAW_VERSION,fetched_at=fetched_at)
                 warm = False
+                current_home,_,current_key,_ = _context()
                 with _lock:
-                    if _context()[2]==key and _path('raw')==raw_path:
+                    if current_key==key and _path('raw')==raw_path:
                         old = _load(raw_path)
                         if old.get('key')!=key or old.get('raw_version')!=RAW_VERSION: old = {}
                         data = _merge_refresh(data,old)
                         if data is not old:
                             data['stamp'] = _hash(data)
                             _write(raw_path,data)
-                        state = _state(key)
+                        state = _state(key,current_home)
                         state.update(raw_stamp=data['stamp'],last_refresh={'at':fetched_at,'missing':refresh_missing})
                         _write(state_path,state)
                         warm = True
                 if warm:
-                    site = twin_site.site()
-                    _compiled(data,twin_store.current(),site['front_bearing_deg'],site['front_bearing_source'],state['shift_ft'])
+                    try:
+                        site = twin_site.site()
+                        _compiled(data,twin_store.current(),site['front_bearing_deg'],site['front_bearing_source'],state['shift_ft'])
+                    except Exception:
+                        pass  # The kept fetch succeeded; the next GET can compile again.
         except Exception:
             status,reason = 'unavailable','The map could not be fetched. Try Refresh map later.'
         finally:
+            current_home,_,current_key,_ = _context()
             with _lock:
-                if _context()[2]==key and _path('state')==state_path:
-                    state = _state(key)
+                if current_key==key and _path('state')==state_path:
+                    state = _state(key,current_home)
                     state.update(attempted_at=time.time(),status=status,reason=reason)
                     try:
                         _write(state_path,state)
@@ -441,7 +461,7 @@ def read():
     started = False
     with _lock:
         raw = _load(_path('raw'))
-        state = _state(key)
+        state = _state(key,home)
         if raw.get('key')!=key or raw.get('raw_version')!=RAW_VERSION: raw = {}
         if not raw:
             if _job and _job.is_alive(): return {'status':'fetching','reason':'Fetching the neighbourhood map.'}
@@ -463,10 +483,10 @@ def save_shift(body):
     shift = body['shift_ft']
     if not isinstance(shift,list) or len(shift)!=2 or any(type(v) not in (int,float) or not math.isfinite(v) or abs(v)>200 for v in shift):
         raise ValueError('Each shift must be between -200 and 200 feet.')
-    _,_,key,_ = _context()
+    home,_,key,_ = _context()
     if key is None: raise RuntimeError('There is no map to shift yet.')
     with _lock:
-        state = _state(key)
+        state = _state(key,home)
         state['shift_ft'] = list(shift)
         _write(_path('state'),state)
         _failures.pop((str(_path('state')),key),None)
@@ -476,8 +496,12 @@ def save_shift(body):
 
 def revision():
     """No network, plan reads or fetches from the existing revision poll."""
-    _,_,key,_ = _context()
+    home,_,key,_ = _context()
     with _lock:
-        raw,state = _load(_path('raw')),_state(key)
-        return _hash([key,raw.get('stamp') if raw.get('key')==key else None,
+        state = _state(key,home)
+        raw_stamp = state.get('raw_stamp')
+        if raw_stamp is None:
+            raw = _load(_path('raw'))
+            raw_stamp = raw.get('stamp') if raw.get('key')==key else None
+        return _hash([key,raw_stamp,
                       state.get('shift_ft',[0,0]),state.get('attempted_at'),state.get('status'),_active])[:20]

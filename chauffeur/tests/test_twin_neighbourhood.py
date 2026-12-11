@@ -1,7 +1,10 @@
 """Offline raw tiles, placed neighbourhood, persistence and real HTTP entry points."""
 import base64
 import copy
+import hashlib
+import hmac
 from contextlib import ExitStack
+from datetime import datetime, timezone
 import io
 import json
 import math
@@ -227,7 +230,7 @@ const e=c.validateNeighbourhood(i.payload); if(e.length) throw Error(JSON.string
         for kind in ('houses','roads'):
             self.assertEqual(len(out[kind]),len({p['id'] for p in out[kind]}))
         r['buildings']=[dict(building(60,0),id=0),dict(building(-60,0),id=0)]
-        self.assertEqual(len(tn._buildings(r)),2)  # id=0 follows footprint_lots' unknown-id rule.
+        self.assertEqual({item['id'] for item,_ in tn._buildings(r)}, {'unknown-0:0','unknown-1:0'})
 
     def test_dem_seam_and_trim(self):
         # Pixel centres at -.25, .25, .75, 1.25, ... on a linear slope.
@@ -274,6 +277,108 @@ class FetchTests(unittest.TestCase):
     def wait(self):
         if tn._job: tn._job.join(10)
         self.assertFalse(tn._job and tn._job.is_alive())
+
+    def test_home_marker_is_database_keyed_and_persists(self):
+        secret_name='twin_neighbourhood_home_secret'
+        storage.set_app_state(secret_name,None)
+        tn.save_shift({'shift_ft':[10,20]})
+        text=tn._path('state').read_text(encoding='utf-8')
+        self.assertNotIn(tn._hash('Fixture home'),text)
+        self.assertNotIn(hashlib.sha256(b'Fixture home').hexdigest(),text)
+        secret=storage.get_app_state(secret_name)
+        self.assertIsInstance(secret,str); self.assertEqual(len(bytes.fromhex(secret)),32)
+        self.assertNotIn(secret,text)
+        expected=hmac.new(bytes.fromhex(secret),b'Fixture home',hashlib.sha256).hexdigest()
+        self.assertEqual(json.loads(text)['home_key'],expected)
+        # A new in-memory state still uses the database marker, across token rotation.
+        tn._loaded.clear(); tn._state_files.clear(); tn._failures.clear()
+        with patch.object(hm,'lookup_context',return_value=('Fixture home','rotated','new-key')):
+            self.assertEqual(tn._state(tn._context()[2],'Fixture home')['shift_ft'],[10,20])
+        self.assertEqual(storage.get_app_state(secret_name),secret)
+        # Upgrade the old marker without losing the existing adjustment.
+        state=json.loads(text); state['home_key']=tn._hash('Fixture home')
+        tn._write(tn._path('state'),state)
+        tn.save_shift({'shift_ft':tn._state(tn._context()[2],'Fixture home')['shift_ft']})
+        self.assertEqual(tn._load(tn._path('state'))['home_key'],expected)
+        self.assertEqual(tn._load(tn._path('state'))['shift_ft'],[10,20])
+
+    def test_same_size_shift_writes_and_replace_memo(self):
+        tn.refresh(); self.wait()
+        storage.add_member({'id':'nudge-parent','name':'Parent','role':'parent'})
+        headers={'X-Member-Token':storage.create_member_token('nudge-parent',proof='password')}
+        client=TestClient(main.app)
+        # Freeze the filesystem's timestamp and size signature to force a tick collision.
+        actual_stat=Path.stat
+        def coarse_stat(path,*args,**kwargs):
+            stat=actual_stat(path,*args,**kwargs)
+            if path==tn._path('state'):
+                from types import SimpleNamespace
+                return SimpleNamespace(st_mtime_ns=1,st_size=stat.st_size,st_ino=stat.st_ino)
+            return stat
+        with patch.object(Path,'stat',coarse_stat):
+            response=client.put('/api/house/twin/neighbourhood/shift',headers=headers,json={'shift_ft':[10,20]})
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(tn.read()['frame']['shift_ft'],[10,20])
+            size=actual_stat(tn._path('state')).st_size
+            response=client.put('/api/house/twin/neighbourhood/shift',headers=headers,json={'shift_ft':[11,20]})
+            self.assertEqual(response.status_code,200,response.text)
+            self.assertEqual(actual_stat(tn._path('state')).st_size,size)
+            self.assertNotIn(str(tn._path('state')),tuple(tn._loaded))
+            self.assertEqual(tn.read()['frame']['shift_ft'],[11,20])
+            # An independent atomic writer must also invalidate via its new file id.
+            path=tn._path('state'); old_ino=actual_stat(path).st_ino
+            text=path.read_text(encoding='utf-8').replace('[11,20]','[12,20]')
+            replacement=path.with_suffix('.replacement'); replacement.write_text(text,encoding='utf-8')
+            replacement.replace(path)
+            self.assertNotEqual(actual_stat(path).st_ino,old_ino)
+            self.assertEqual(tn.read()['frame']['shift_ft'],[12,20])
+
+    def test_warm_failure_does_not_fail_fetch(self):
+        with patch.object(tn,'_compiled',side_effect=RuntimeError('warm failure')):
+            tn.refresh(); self.wait()
+        state=tn._load(tn._path('state'))
+        self.assertIsNone(state.get('status')); self.assertIsNone(state.get('reason'))
+        self.assertEqual(tn.read()['status'],'ready')
+        # Losing the copy must allow a retry, rather than enter a failed-fetch cooldown.
+        tn._path('raw').unlink()
+        self.assertEqual(tn.read()['status'],'fetching'); self.wait()
+
+    def test_revision_uses_one_context_lookup_outside_lock(self):
+        tn.refresh(); self.wait()
+        def context():
+            self.assertFalse(tn._lock._is_owned())
+            return 'Fixture home','fixture-secret','fixture-key'
+        with patch.object(hm,'lookup_context',side_effect=context) as lookup:
+            tn.revision()
+            self.assertEqual(lookup.call_count,1)
+
+    def test_revision_uses_state_stamp_and_falls_back_for_old_state(self):
+        tn.refresh(); self.wait()
+        with patch.object(tn,'_load',wraps=tn._load) as load:
+            before=tn.revision()
+            self.assertEqual([call.args[0] for call in load.call_args_list],[tn._path('state')])
+        state=tn._load(tn._path('state')); state['raw_stamp']='new-stamp'
+        tn._write(tn._path('state'),state)
+        self.assertNotEqual(tn.revision(),before)
+        # Old state files without the marker still derive the revision from raw.
+        state.pop('raw_stamp'); tn._write(tn._path('state'),state)
+        self.assertEqual(tn.revision(),before)
+
+    def test_raw_fetch_skips_degenerate_and_invalid_cover_rings(self):
+        data=raw(); data.update(terrainStatus='available',footprintStatus='available')
+        data['terrain'] += [
+            {'kind':'wood','rings':[[[0,0],[1,1]]]},
+            {'kind':'wood','rings':[[[0,0],[0,0],[0,0]]]},
+            {'kind':'wood','rings':[[[0,0],[10,10],[0,10],[10,0]]]},
+            {'kind':'wood','rings':[[[0,0],[10,0],[0,10]],[[1,1],[2,2]]]},
+            {'kind':'wood','rings':[[[0,0],None,[0,10]]]},
+        ]
+        with patch.object(hm,'_fetch_features',return_value=data), \
+             patch.object(hm,'_fetch_dem',return_value=(data['dem'],False)):
+            result=FETCH_RAW(40,-75,'fixture-secret')
+        self.assertEqual(len(result['terrain']),1)
+        self.assertNotIn('land_cover',result['missing'])
+        self.assertEqual(tn.compile_neighbourhood(dict(result,stamp='trimmed'),PLAN,180,'map',[0,0])['status'],'ready')
 
     def test_cache_inputs_single_flight_and_warm(self):
         compile_fn=tn.compile_neighbourhood
@@ -344,9 +449,9 @@ class FetchTests(unittest.TestCase):
             tn.revision(); tn.read(); tn.revision(); tn.read()
             self.assertEqual(sum(args[0][0]==tn._path('raw') for args in read_text.call_args_list),1)
         with patch.object(hm,'lookup_context',return_value=('Fixture home','rotated','new-key')):
-            self.assertEqual(tn._state(tn._context()[2])['shift_ft'],[10,20])
+            self.assertEqual(tn._state(tn._context()[2],'Fixture home')['shift_ft'],[10,20])
             tn.save_shift({'shift_ft':[15,25]})
-        self.assertEqual(tn._state(tn._context()[2])['shift_ft'],[15,25])
+        self.assertEqual(tn._state(tn._context()[2],'Fixture home')['shift_ft'],[15,25])
         before=tn._path('state').read_bytes()
         with patch.object(hm,'lookup_context',return_value=('Fixture home',None,None)):
             storage.add_member({'id':'shift-parent','name':'Parent','role':'parent'})
@@ -356,9 +461,9 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(response.json(),{'detail':'There is no map to shift yet.'})
         self.assertEqual(before,tn._path('state').read_bytes())
         key=tn._context()[2]; path=str(tn._path('state'))
-        tn._state(key); tn._failures[(path,key)]={'key':key,'status':'unavailable','shift_ft':[99,99]}
+        tn._state(key,'Fixture home'); tn._failures[(path,key)]={'key':key,'status':'unavailable','shift_ft':[99,99]}
         tn._write(tn._path('state'),{'key':'different','home_key':tn._hash('Other fixture'),'shift_ft':[5,5]})
-        self.assertNotIn('status',tn._state(key)); self.assertNotIn((path,key),tn._failures)
+        self.assertNotIn('status',tn._state(key,'Fixture home')); self.assertNotIn((path,key),tn._failures)
 
     def test_fetch_keep_refresh_failure_cooldown_revision_and_privacy(self):
         before=main._house_twin_revision({})['neighbourhood']
@@ -459,6 +564,25 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(1<=sum(url.endswith('pngraw') for url in calls)<=4)
         self.assertTrue(all('@2x.pngraw' in url for url in calls if url.endswith('pngraw')))
         self.assertGreaterEqual(-result['dem']['origin'][0]*tn.FT,1450)
+        self.assertEqual(len(result['roads']),len({road['id'] for road in result['roads']}))
+        self.fetch.return_value=result
+        with patch.object(tn,'datetime') as clock:
+            # Stable hashes keep random timestamp digits out of the substring privacy check.
+            clock.now.return_value=datetime(2026,12,11,15,tzinfo=timezone.utc)
+            tn.refresh(); self.wait()
+        storage.add_member({'id':'privacy-parent','name':'Parent','role':'parent'})
+        headers={'X-Member-Token':storage.create_member_token('privacy-parent',proof='password')}
+        response=TestClient(main.app).get('/api/house/twin/neighbourhood',headers=headers)
+        self.assertEqual(response.status_code,200); self.assertEqual(response.json()['status'],'ready')
+        self.assertEqual(len(response.json()['roads']),len({r['id'] for r in response.json()['roads']}))
+        # The road zoom is latitude-dependent; absolute home/nearby tiles stay private.
+        road_zoom=calls[0].split('/')[-3]
+        road_urls=[url for url in calls if 'mapbox-streets-v8/'+road_zoom+'/' in url]
+        tile_coords={url.split('/')[-2] for url in road_urls}
+        tile_coords.update(url.split('/')[-1].split('.')[0] for url in road_urls)
+        self.assertTrue(tile_coords)
+        for text in (tn._path('raw').read_text(encoding='utf-8'),response.text):
+            for coordinate in tile_coords: self.assertFalse(coordinate in text,'Leaked absolute tile index: '+coordinate)
         # Optional provider failures keep roads and name each missing piece.
         for failed,missing in (('pngraw','elevation'),('mapbox-terrain-v2','land_cover'),('/16/','footprints')):
             def partial(url,**kw):
