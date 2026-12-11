@@ -70,9 +70,9 @@ def start_bearing_job():
         job.start()
 
 
-def site():
-    settings = storage.get_settings()
-    lot = twin_store.place().get('lot', {})
+def site(*, lot=None, settings=None):
+    settings = storage.get_settings() if settings is None else settings
+    lot = twin_store.place().get('lot', {}) if lot is None else lot
     bearing = lot.get('front_bearing_deg', 180)
     bearing_source = 'dial' if 'front_bearing_deg' in lot else 'default'
     mapped = lot.get('map_bearing_deg')

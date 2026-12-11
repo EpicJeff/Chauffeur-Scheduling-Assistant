@@ -265,18 +265,22 @@ export function mountImports({ canvas, kit, canEdit, signal, changed }) {
               break;
             } catch (error) { if (error.status !== 409 || attempt >= 2) throw error; }
           }
-        } catch {
+        } catch (error) {
+          if (error.name === 'AbortError') throw error;
           fixError = new Error('Model added, but the size fix could not be saved. Set its height in the Library.');
         }
       }
       rememberImport(job.entry);
-      await changed(job.entry, { added: true, ...(online ? { online: true } : {}) });
-      if (fixError) throw fixError;
+      await changed(job.entry, { added: true, ...(online ? { online: true, place: options.place } : {}) });
+      // The accepted model must still reach placement when only its optional
+      // size correction failed. Cancellation never carries an accepted entry.
+      if (fixError) throw Object.assign(fixError, { acceptedEntry: job.entry });
       status.textContent = 'Model added. Drag its thumbnail onto a floor, the ground or a wall.';
+      if (online) return job.entry;
     } catch (error) { status.textContent = error.message; if (online) throw error; report(error); }
     finally {
       card?.close(); signal.removeEventListener('abort', abortImport);
-      if (online && options.onlineJob && !accepted) await request('models/online/jobs/' + options.onlineJob, 'DELETE', undefined, '').catch(() => {});
+      if (online && options.onlineJob && !accepted) await request('models/online/jobs/' + encodeURIComponent(options.onlineJob), 'DELETE', undefined, '').catch(() => {});
       if (model) disposeObject(model);
       if (entry && !accepted) {
         cancel(entry.id);
