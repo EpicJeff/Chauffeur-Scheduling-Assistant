@@ -3989,12 +3989,18 @@ let soundFrames=0;
 globalThis.requestAnimationFrame=fn=>queueMicrotask(fn);
 const ctx={state:'running',baseLatency:.01};
 const types={mower:1,fan:1};let voices=6,enabled=true;
-window.__twin={sound:{stats:()=>({enabled,voices,types,mainMs:soundFrames}),context:()=>ctx},
+const engineStats={enabled,voices,types,mainMs:0};
+window.__twin={sound:{stats:()=>Object.assign(engineStats,{enabled,voices,mainMs:soundFrames}),context:()=>ctx},
  renderer3:{info:{reset(){},render:{calls:8,triangles:42},programs:[1,2]}},render(){soundFrames++;}};
 const stats=await eval(input.stats);
 assert.equal(soundFrames,120);assert.equal(stats.frames,120);assert.equal(stats.mainMs,60.5);
 assert.deepEqual(stats.ctx,{state:'running',baseLatency:.01,outputLatency:null});
 assert.equal(stats.stats.voices,6);assert.deepEqual(stats.stats.types,{mower:1,fan:1});
+assert.equal(window.__twin.soundCaptureStats,stats);
+assert.notEqual(stats.stats,engineStats);assert.notEqual(stats.stats.types,types);
+engineStats.voices=0;engineStats.mainMs=999;types.mower=0;types.fan=0;
+assert.equal(stats.stats.voices,6);assert.equal(stats.stats.mainMs,120);
+assert.deepEqual(stats.stats.types,{mower:1,fan:1});types.mower=1;types.fan=1;
 const ready=eval('('+input.ready+')');assert.equal(ready(),true);
 for(const key of ['mower','fan']){types[key]=0;assert.equal(ready(),false);types[key]=1;}
 voices=4;assert.equal(ready(),false);voices=6;enabled=false;assert.equal(ready(),false);
@@ -4002,6 +4008,34 @@ const render=eval('('+input.render+')')();
 assert.deepEqual(render,{calls:8,triangles:42,programs:2});
 '''
         code, output = run_node(driver, dict(root=ROOT.as_posix(), stats=demo.SOUND_STATS, render=demo.SOUND_RENDER, ready=demo.SOUND_READY))
+        self.assertEqual(code, 0, output)
+
+    def test_sound_still_readiness_matches_measurement_for_desktop_and_wall(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        driver = PRELUDE + r'''
+location.pathname='/house/twin';
+for(const [tag,id] of [['canvas',''],['button','twin-sound-toggle'],['input','twin-sound-volume']]){
+ const el=new Element(tag);el.id=id;document.body.append(el);
+}
+const toggle=document.querySelector('#twin-sound-toggle');toggle.setAttribute('aria-pressed','true');
+const s={enabled:true,voices:5,types:{mower:1,fan:1}};
+window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}]},stats:()=>({triangles:42}),sound:{stats:()=>s}};
+const check=eval('('+input.check+')'),ready=eval('('+input.ready+')');
+for(const shot of ['twin-sound','twin-sound-wall']){
+ const spec={shot,final:true};
+ assert.equal(check(spec).ready,true);assert.equal(ready(),true);
+ for(const [object,key,bad] of [[s,'voices',4],[s,'enabled',false],[s.types,'mower',0],[s.types,'fan',0]]){
+  const good=object[key];object[key]=bad;
+  assert.equal(check(spec).ready,false);assert.equal(ready(),false);
+  assert.equal(check({shot}).ready,true,'pre-gesture surface can still become ready');object[key]=good;
+ }
+ toggle.setAttribute('aria-pressed','false');assert.equal(check(spec).ready,false);
+ toggle.setAttribute('aria-pressed','true');
+}
+'''
+        code, output = run_node(driver, dict(root=ROOT.as_posix(), check=demo.SURFACE_STATE, ready=demo.SOUND_READY))
         self.assertEqual(code, 0, output)
 
     def test_sound_capture_relaunches_with_flag_only_when_gesture_context_stays_suspended(self):
@@ -4077,6 +4111,15 @@ with isolated_data():
     assert fake.states['fan.demo_sound_ceiling']['state']=='on'
     assert any(d['id']=='demo-sound-fan' and d['area_id']=='demo-living' for d in fake.devices)
     assert fake.states['device_tracker.demo_clover']['last_updated']==capture_time
+    import copy
+    devices=copy.deepcopy(model['buildings'][0]['devices'])
+    fan_devices=copy.deepcopy([d for d in fake.devices if d['id']=='demo-sound-fan'])
+    seed.seed_sound(fake,capture_time=capture_time)
+    model=twin_store.current_model()
+    assert model['buildings'][0]['devices']==devices
+    assert [d for d in fake.devices if d['id']=='demo-sound-fan']==fan_devices
+    assert sum(d['id']=='device:demo-sound-fan' for d in devices)==1
+    assert sum(d['id']=='demo-sound-fan' for d in fake.devices)==1
     from main import house_live
     from starlette.requests import Request
     layout=house_live(Request({'type':'http','headers':[],'query_string':b''}))

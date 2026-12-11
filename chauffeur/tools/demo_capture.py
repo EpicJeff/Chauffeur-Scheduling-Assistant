@@ -369,7 +369,8 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   }
   if (shot === 'twin-sound' || shot === 'twin-sound-wall') {
     ready = path.endsWith('/house/twin') && twin && seen('#twin-sound-toggle');
-    if (final) ready = ready && view.sound?.stats().enabled && view.sound.stats().voices >= 3
+    const s = view?.sound?.stats();
+    if (final) ready = ready && s?.enabled && s.voices >= 5 && s.types?.mower >= 1 && s.types?.fan >= 1
       && document.querySelector('#twin-sound-toggle')?.getAttribute('aria-pressed') === 'true'
       && seen('#twin-sound-volume');
   }
@@ -1340,8 +1341,8 @@ SOUND_STATS = """(async () => {
     await new Promise(done => requestAnimationFrame(done));
     v.render(); total += v.sound.stats().mainMs;
   }
-  const ctx = v.sound.context();
-  return v.soundCaptureStats = {stats: v.sound.stats(), mainMs: total / 120, frames: 120,
+  const ctx = v.sound.context(), s = v.sound.stats();
+  return v.soundCaptureStats = {stats: {...s, types: {...s.types}}, mainMs: total / 120, frames: 120,
     ctx: {state: ctx.state, baseLatency: ctx.baseLatency ?? null, outputLatency: ctx.outputLatency ?? null}};
 })()"""
 

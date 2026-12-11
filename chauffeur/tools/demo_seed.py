@@ -495,8 +495,9 @@ def seed_sound(fake, *, capture_time=None):
         model = copy.deepcopy(before)
         building = model['buildings'][0]
         room = next(r for r in building['rooms'] if r.get('ha_area') == 'demo-living')
-        building['devices'].append(dict(id='device:demo-sound-fan', device='demo-sound-fan',
-            host=dict(ceiling=room['id'], u=.5, v=.5), offset=.5, src={'person': True}))
+        if not any(d.get('id') == 'device:demo-sound-fan' for d in building['devices']):
+            building['devices'].append(dict(id='device:demo-sound-fan', device='demo-sound-fan',
+                host=dict(ceiling=room['id'], u=.5, v=.5), offset=.5, src={'person': True}))
         site = model['site']
         pits = site.get('fire_pit') or []
         if isinstance(pits, dict):
@@ -523,8 +524,9 @@ def seed_sound(fake, *, capture_time=None):
         fake.states[entity] = dict(entity_id=entity, state='on', attributes={})
     fan = 'fan.demo_sound_ceiling'
     attrs = dict(friendly_name='Demo ceiling fan', percentage=60)
-    fake.devices.append(dict(id='demo-sound-fan', name='Demo ceiling fan', area_id='demo-living',
-                             entities=[(fan, 'on', attrs)]))
+    if not any(d.get('id') == 'demo-sound-fan' for d in fake.devices):
+        fake.devices.append(dict(id='demo-sound-fan', name='Demo ceiling fan', area_id='demo-living',
+                                 entities=[(fan, 'on', attrs)]))
     fake.states[fan] = dict(entity_id=fan, state='on', attributes=attrs)
 
 

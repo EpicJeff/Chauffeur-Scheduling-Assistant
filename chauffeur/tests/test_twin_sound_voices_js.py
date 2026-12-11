@@ -69,7 +69,9 @@ await test('machine motors, blade modulation, vent swell and seeded chain rattle
  fan.set({t:.25});assert.equal(blade.frequency.value,6);fan.set({t:1});assert.equal(blade.frequency.value,12);
  assert.ok(f.nodes.some(n=>n.type==='lowpass'&&n.frequency.value===700));fan.stop();advance(f,10);
   const h=context(),hvac=createVoice(h,'hvac');hvac.set({t:1},2);assert.deepEqual(h.nodes[0].gain.calls.at(-1),[1,2,1.5]);
-  hvac.stop(.1);assert.deepEqual(h.nodes[0].gain.calls.at(-1),[0,.1,.3]);
+   hvac.stop(.1);assert.deepEqual(h.nodes[0].gain.calls.at(-1),[0,.1,.2]);
+   const tau=h.nodes[0].gain.calls.at(-1)[2];
+   assert.ok(Math.exp(-1.2/tau)<.0025,'vent tail falls to e^-6 before the cut');
   assert.ok(h.nodes.filter(n=>n.started).every(n=>Math.abs(n.ends-1.3)<1e-6));
   advance(h,10);assert.ok(h.nodes.some(n=>!n.disconnected),'vent release survives half a second');advance(h,20);
   assert.ok(h.nodes.every(n=>n.disconnected));

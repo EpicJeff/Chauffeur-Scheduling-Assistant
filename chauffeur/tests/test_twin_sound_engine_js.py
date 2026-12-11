@@ -54,6 +54,23 @@ await test('panning and plan changes retain every occlusion entry and its coordi
   for(const [id,row] of refs)assert.equal(cache.get(id),row);
  }finally{e.dispose();}
 });
+await test('only plan revisions prune occlusion entries older than the previous generation',async()=>{
+  const p=plan(0),e=createSoundEngine({getPlan:()=>p});
+  const live={id:'live',type:'fan',at:[0,0,4],t:1},gone={...live,id:'gone'},recent={...live,id:'recent'};
+  try{await e.enable();update(e,{machines:[live,gone]});
+   const cache=e.occlusionStorage(),row=cache.get('live'),at=row.at;
+   const set=cache.set;let inserted=0;cache.set=function(...args){inserted++;return set.apply(this,args);};
+   const moved={...listener,position:[2*.3048,1.2192,0]};
+   update(e,{machines:[live,recent],listener:moved});
+   assert.ok(cache.has('gone'),'listener invalidation does not prune');
+   inserted=0;p.revision=1;update(e,{machines:[live],listener:moved});
+   assert.equal(cache.has('gone'),false,'old absent id is pruned on revision');
+   assert.ok(cache.has('recent'),'previous generation is retained');
+   assert.equal(cache.get('live'),row);assert.equal(row.at,at);assert.equal(inserted,0);
+   p.revision=2;update(e,{machines:[live],listener:moved});
+   assert.equal(cache.has('recent'),false);assert.equal(cache.get('live'),row);assert.equal(inserted,0);
+  }finally{e.dispose();}
+});
 await test('retiring HVAC leaves the routing gain to the voice release',async()=>{
  const p=plan(0),e=createSoundEngine({getPlan:()=>p});try{await e.enable();
   update(e,{machines:[{id:'h',type:'hvac',at:[0,0,4],t:1}]});

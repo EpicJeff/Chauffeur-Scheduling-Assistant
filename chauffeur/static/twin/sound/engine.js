@@ -41,6 +41,9 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
   const sourceArgs = {low, drivers, seconds: 0, layout: null, machines: null};
   const candidates = [], candidatePool = [], keep = new Set();
   const silenceRejection = promise => promise?.catch?.(() => {});
+  function pruneOcclusion(row, id) {
+    if (row.generation < occlusionGeneration) occlusion.delete(id);
+  }
   function cancelSuspend() { clearTimeout(suspendTimer); suspendTimer = null; }
   function releaseRetiring() {
     for (const {timer, release} of retiring.values()) { clearTimeout(timer); release(); }
@@ -138,6 +141,10 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
       if (!listener?.position) return;
       const plan = getPlan() || {}, position = lot(listener.position), revision = plan.revision ?? plan.rev ?? null;
       const changed = lastPlan !== plan || lastRevision !== revision;
+      if (changed) {
+        // Keep the previous generation; prune absent sources only on plan changes.
+        occlusion.forEach(pruneOcclusion);
+      }
       if (changed || !wallListener || distance(wallListener, position) > 1) {
         ++occlusionGeneration; wallListener = position; listenerIndoor = modules.isIndoor(plan, position);
         lastPlan = plan; lastRevision = revision;
