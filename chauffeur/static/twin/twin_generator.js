@@ -114,14 +114,15 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       if (p.userData.twinMower || p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof || p.userData.fixtureModel || p.userData.fixtureModelBatch) return;
     if (o.userData.twinMower) return;
     if (o.userData.part === 'ceiling' && o.userData.proposal) return;
-    if (!o.isMesh || o.userData.fixtureModel || o.userData.fixtureModelBatch || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
+    if (!o.isMesh || o.userData.fixtureModel || o.userData.fixtureModelBatch || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.fireSmoke || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
         !o.geometry?.attributes.position || Object.keys(o.geometry.morphAttributes || {}).length) return;
     let g;
     try {
       g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
       const count = g.attributes.position.count;
       if (g.attributes.position.itemSize !== 3 || !count || count % 3) { g.dispose(); return; }
-      for (const key of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'reflectionBodyCentre', 'seasonLeaf', 'weatherOpen'].includes(key)) g.deleteAttribute(key);
+      // Every mesh on fire logs / fire log ends / fire embers materials must carry emberData.
+      for (const key of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'reflectionBodyCentre', 'seasonLeaf', 'weatherOpen', 'emberData'].includes(key)) g.deleteAttribute(key);
       if (!g.attributes.weatherOpen) g.setAttribute('weatherOpen', new THREE.Float32BufferAttribute(new Float32Array(count).fill(1), 1));
       if (g.attributes.normal?.count !== count || g.attributes.normal.itemSize !== 3) {
         g.deleteAttribute('normal'); g.computeVertexNormals();
@@ -4987,9 +4988,18 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const hasFirebox = fbW > 1e-4 && fbH > 1e-4 && fbD > 1e-4;
 
             const surroundParts = [], upperParts = [], outsideParts = [], fireboxParts = [], mantelParts = [], hearthParts = [];
-            // Hidden caps keep their bucket; every -Z face, seam or not, goes to Outside.
-            // Recess jambs (inside +/-halfW) keep Surround even on a bump-out.
-            const bodyRouter = (nx, ny, nz, lx) => {
+            // Route whole inner box faces: portions behind the back or above the
+            // jambs are buried. This preserves geometry/UVs without extra draws.
+            // Model inserts keep their existing surround-lined opening.
+            const bodyRouter = (nx, ny, nz, lx, ly, lz) => {
+              if (hasFirebox && !parsed.model && lz <= 1e-4 && lz >= -D - 1e-4) {
+                const jamb = ly >= fbBot - 1e-4 && ly <= fbTop + 1e-4
+                  && ((nx > .5 && Math.abs(lx + fbW / 2) < 1e-4)
+                    || (nx < -.5 && Math.abs(lx - fbW / 2) < 1e-4));
+                const lintel = ny < -.5 && Math.abs(ly - fbTop) < 1e-4;
+                if (jamb || lintel) return fireboxParts;
+              }
+              // Other caps keep their bucket; every -Z face goes to Outside.
               if (Math.abs(ny) > 1e-4) return null;
               if (nz < -1e-4 || (isBumpOut && Math.abs(nx) > .5 && Math.abs(lx) >= halfW - 1e-4)) return outsideParts;
               return null;

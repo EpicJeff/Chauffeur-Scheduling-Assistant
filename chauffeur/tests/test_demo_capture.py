@@ -25,6 +25,181 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_fire_shots_isolation_clip_flag_and_publication(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        self.assertEqual(len(demo.FIRE_SHOTS), 6)
+        self.assertIn('twin-fire-smoke-close', demo.FIRE_POSES)
+        self.assertEqual(demo.FIRE_POSES['twin-fire-smoke-close'], ([3, -34, 4.5], [3, -17, 4]))
+        for name in demo.FIRE_SHOTS:
+            self.assertIn(name, demo.OPT_IN_SHOTS)
+            self.assertIn(name, demo.SURFACE_LABELS)
+            self.assertNotIn(name, demo.SHOTS)
+        self.assertEqual(demo._still_names(demo.FIRE_SHOTS), list(demo.FIRE_SHOTS))
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', *demo.FIRE_SHOTS], clip=True)
+            self.assertEqual([c.args[1] for c in worker.call_args_list],
+                             [['twin-overview'], *[[n] for n in demo.FIRE_SHOTS]])
+            self.assertEqual(worker.call_args.args[3]('demo-data')['CHAUFFEUR_DEMO_CLIP'], '1')
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, 'capture') as capture:
+            self.assertEqual(demo.main(['--out', out, '--shot', demo.FIRE_SHOTS[0], '--clip']), 0)
+            self.assertTrue(capture.call_args.kwargs['clip'])
+        with tempfile.TemporaryDirectory() as stage, tempfile.TemporaryDirectory() as directory:
+            out=Path(directory); name=demo.FIRE_SHOTS[0]
+            for suffix in ('.png','.json','.webm'):
+                (Path(stage)/(name+suffix)).write_bytes(b'demo')
+            other=out/'unrequested.webm';other.write_bytes(b'keep')
+            demo._publish_stills(Path(stage),out,[name])
+            for suffix in ('.png','.json','.webm'):
+                self.assertEqual((out/(name+suffix)).read_bytes(),b'demo')
+            demo._clear_shots(out,[name])
+            self.assertEqual(list(out.iterdir()),[other])
+
+    def test_fire_capture_executes_pose_cost_still_and_optional_clip(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        name=demo.FIRE_SHOTS[1];page=Mock();save=Mock();goto=Mock()
+        stats=dict(calls=30,triangles=1200,programs=5,medianMs=4,flamePrograms=[])
+        with tempfile.TemporaryDirectory() as directory, patch.object(demo,'_assert_surface'):
+            page.evaluate.side_effect=[None,stats,'ZGVtbyB3ZWJt']
+            demo._capture_fire(page,name,save,goto,directory,clip=True)
+            self.assertEqual(json.loads((Path(directory)/(name+'.json')).read_text()),stats)
+            self.assertEqual((Path(directory)/(name+'.webm')).read_bytes(),b'demo webm')
+        goto.assert_called_once_with(page,name,'house/twin?tier=high&test=1&panel=true&kiosk=true')
+        save.assert_called_once_with(page,name,True)
+        self.assertEqual([c.args[0] for c in page.evaluate.call_args_list],
+                         [demo.FIRE_POSE,demo.FIRE_COST,demo.FIRE_CLIP])
+
+    def test_fire_cost_and_pose_execute_in_node(self):
+        sys.path[:0] = [str(ROOT), str(ROOT/'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        driver=PRELUDE+r'''
+const {buildFire}=await import(file('static/twin/effects/fire.js'));
+const effect=buildFire({path:[[0,0,0],[4,0,0]]});
+// Real effect geometry must be discoverable even without the pit-only fireFlame tag.
+assert.ok(effect.group.children.every(o=>o.userData.effectFixture&&o.geometry.getAttribute('fireData')));
+const prog={name:'fire',program:{},vertexShader:{},fragmentShader:{}};
+let draws=0,reads=0,unsubscribed=0,fireFrames=0,refresh=0,pose=null;
+globalThis.requestAnimationFrame=f=>{fireFrames++;f();};
+const renderer={info:{programs:[prog],render:{calls:7,triangles:90},reset(){}},
+  properties:{get:()=>({programs:new Map([['fire',prog]]),currentProgram:prog})},
+  getContext:()=>gl};
+const gl={ACTIVE_UNIFORMS:1,SAMPLER_2D:2,RGBA:3,UNSIGNED_BYTE:4,
+  getExtension:()=>({getTranslatedShaderSource:()=> 'a\nb\nc'}),
+  getProgramParameter:()=>2,getActiveUniform:(p,i)=>({type:i===0?2:99,size:2}),
+  readPixels:()=>reads++};
+window.__twin={renderer3:renderer,scene:effect.group,
+  render(){draws++;this.listener?.(0,{busy:draws<4});},
+  onFrameTiming(f){this.listener=f;return ()=>{unsubscribed++;this.listener=null;};},
+  levels:{go(){}},controls:{},setCameraState(p){pose=p;},
+  setTime(t){assert.equal(t,'night');},live:{async refresh(force){assert.equal(force,true);refresh++;}}};
+await eval('('+input.pose+')')(input.camera);
+assert.equal(refresh,1);assert.ok(Math.abs(pose.position[1]-6*.3048)<1e-9);
+const stats=await eval('('+input.cost+')')();
+assert.equal(reads,13);assert.equal(unsubscribed,1);assert.ok(fireFrames>=33);
+assert.equal(stats.calls,7);assert.equal(stats.programs,1);assert.equal(stats.flamePrograms.length,1);
+assert.deepEqual(stats.flamePrograms[0],{name:'fire',vertexLines:3,fragmentLines:3,samplers:2,linkMs:null});
+// Three flags attached shaders for deletion after linking. Some drivers no
+// longer translate those handles, so compile fresh probes from their full GLSL.
+Object.assign(gl,{VERTEX_SHADER:10,FRAGMENT_SHADER:11,SHADER_TYPE:12,COMPILE_STATUS:13});
+const attached=[{type:10,source:'#version 300 es\nvertex prefix\nvertex body'},
+                {type:11,source:'#version 300 es\nfragment prefix\nfragment body'}];
+let created=0,deleted=0,compiled=0,rebuilt=0;
+gl.getAttachedShaders=()=>attached;
+gl.getShaderParameter=(s,param)=>param===gl.SHADER_TYPE?s.type:!!s.compiled;
+gl.getShaderSource=s=>s.source;
+gl.getExtension=()=>({getTranslatedShaderSource:s=>s.compiled?'translated\n'+s.source:''});
+gl.createShader=type=>{created++;return {type};};
+gl.shaderSource=(s,source)=>{s.source=source;};
+gl.compileShader=s=>{compiled++;s.compiled=true;};
+gl.deleteShader=s=>{assert.equal(s.compiled,true);deleted++;};
+const probed=await eval('('+input.cost+')')();
+assert.equal(probed.flamePrograms[0].vertexLines,4);
+assert.equal(probed.flamePrograms[0].fragmentLines,4);
+assert.equal(created,2);assert.equal(compiled,2);assert.equal(deleted,2);
+// If the source is gone too, let the same Three compiler supply its prefix
+// using a disposable material; restore the GL hook and dispose on all paths.
+gl.getAttachedShaders=()=>[];
+gl.getShaderSource=()=>null;
+const original=gl.shaderSource,probes=[];
+renderer.compile=(object,camera,scene)=>{
+ rebuilt++;assert.equal(scene,effect.group);
+ assert.notEqual(object.material,effect.group.children[0].material);
+ assert.match(object.material.customProgramCacheKey(),/:fire-cost-probe:/);
+ object.material.addEventListener('dispose',()=>probes.push('disposed'));
+ for(const s of attached){
+  const shader=gl.createShader(s.type);
+  gl.shaderSource(shader,s.source);gl.compileShader(shader);
+ }
+};
+const rebuiltStats=await eval('('+input.cost+')')();
+assert.equal(rebuilt,1,'rebuild both stages in one Three compile');
+assert.equal(rebuiltStats.flamePrograms[0].vertexLines,4);
+assert.equal(rebuiltStats.flamePrograms[0].fragmentLines,4);
+assert.equal(gl.shaderSource,original);
+assert.deepEqual(probes,['disposed']);
+assert.equal(created,6);assert.equal(deleted,6);
+renderer.compile=object=>{
+ object.material.addEventListener('dispose',()=>probes.push('disposed after failure'));
+ throw new Error('probe compile failed');
+};
+await assert.rejects(eval('('+input.cost+')')(),/probe compile failed/);
+assert.equal(gl.shaderSource,original);
+assert.deepEqual(probes,['disposed','disposed after failure']);
+gl.getExtension=()=>null;
+const fallback=await eval('('+input.cost+')')();
+assert.equal(fallback.flamePrograms[0].fragmentLines,null);
+window.__twin.scene={traverse(){}};
+await assert.rejects(eval('('+input.cost+')')(),/no compiled fire/);
+'''
+        code,output=run_node(driver,{'root':ROOT.as_posix(),'pose':demo.FIRE_POSE,
+                                    'cost':demo.FIRE_COST,'camera':demo.FIRE_POSES['twin-fire-pit-close']})
+        self.assertEqual(code,0,output)
+
+    def test_fire_readiness_requires_night_and_all_visible_fire_types(self):
+        sys.path[:0] = [str(ROOT), str(ROOT/'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        code,output=run_node(PRELUDE+r'''
+location.pathname='/house/twin';document.body.append(document.createElement('canvas'));
+const nodes=[...Array.from({length:3},()=>({visible:true,userData:{fireFlame:true}})),
+  ...Array.from({length:2},()=>({visible:true,userData:{effectFixture:true},geometry:{getAttribute:()=>true}}))];
+window.__twin={ready:true,state:{time:'night'},stats:()=>({triangles:1}),
+  live:{peek:()=>Object.fromEntries(['pit','table','line','trough'].map(id=>['switch.demo_fire_'+id,{state:'on'}]))},
+  plan:{buildings:[{id:'synth-house'}],site:{fire_pit:[{},{},{}]},effect_fixtures:[{entity:'switch.demo_fire_trough'}]},
+  scene:{traverse:f=>nodes.forEach(f)}};
+const guard=eval('('+input.check+')'),ready=()=>guard({shot:'twin-fire-default',final:true}).ready;
+assert.equal(ready(),true);window.__twin.state.time='day';assert.equal(ready(),false);
+window.__twin.state.time='night';nodes[0].visible=false;assert.equal(ready(),false);nodes[0].visible=true;
+nodes[3].parent={visible:false};assert.equal(ready(),false);nodes[3].parent=null;
+window.__twin.plan.buildings=[];assert.equal(ready(),false);
+''',{'root':ROOT.as_posix(),'check':demo.SURFACE_STATE})
+        self.assertEqual(code,0,output)
+
+    def test_fire_clip_records_four_seconds_and_releases_tracks(self):
+        sys.path[:0] = [str(ROOT), str(ROOT/'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        code,output=run_node(PRELUDE+r'''
+let stoppedTracks=0,cancelled=0,started=0,delay=0;
+const stream={getTracks:()=>[{stop(){stoppedTracks++;}}]};
+window.__twin={render(){},renderer3:{domElement:{captureStream(fps){assert.equal(fps,30);return stream;}}}};
+globalThis.requestAnimationFrame=()=>123;globalThis.cancelAnimationFrame=h=>{assert.equal(h,123);cancelled++;};
+globalThis.setTimeout=(f,ms)=>{delay=ms;f();};
+globalThis.MediaRecorder=class {
+  static isTypeSupported(type){return type==='video/webm;codecs=vp8';}
+  constructor(s,opts){assert.equal(s,stream);assert.equal(opts.mimeType,'video/webm;codecs=vp8');this.state='inactive';}
+  start(){started++;this.state='recording';}
+  stop(){this.state='inactive';this.ondataavailable({data:new Blob(['demo clip'])});this.onstop();}
+};
+const clip=eval('('+input.clip+')');
+assert.equal(atob(await clip()),'demo clip');assert.equal(started,1);assert.equal(delay,4000);
+assert.equal(stoppedTracks,1);assert.equal(cancelled,1);
+MediaRecorder.isTypeSupported=()=>false;
+await assert.rejects(clip(),/WebM recording unavailable/);
+''',{'root':ROOT.as_posix(),'clip':demo.FIRE_CLIP})
+        self.assertEqual(code,0,output)
     def test_library_plants_opt_in_readiness_and_isolated_seed(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         from tools import demo_capture as demo
@@ -2434,6 +2609,7 @@ try {
         inventory.extend(['twin-camera-live', 'twin-security-cameras'])
         inventory.extend(demo.SKY_ORBIT_STILLS)
         inventory.append('library-models-online')
+        inventory.extend(demo.FIRE_SHOTS)
         inventory.append('library-plants')
         inventory.append('twin-plant-species')
         inventory.extend(['twin-sound', 'twin-sound-wall'])

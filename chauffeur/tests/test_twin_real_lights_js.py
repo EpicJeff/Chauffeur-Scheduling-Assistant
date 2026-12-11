@@ -98,6 +98,7 @@ class Node extends EventTarget {
 }
 const body = new Node('body'), controls = new Node('div'); controls.id = 'twin-controls'; body.append(controls);
 globalThis.document = Object.assign(new EventTarget(), {body, activeElement:null, createElement: tag => new Node(tag),
+  querySelector: selector => body.querySelectorAll(selector)[0] || null,
   // The Energy check builds text nodes (energy_check.js); a text node is a Node with text.
   createTextNode: text => Object.assign(new Node('#text'), {textContent: String(text)}),
   createElementNS: (ns, tag) => new Node(tag),

@@ -744,18 +744,30 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     },
     fire_pits: async group => {
       const stopFirePits = part('fire_pits');
+      // Plain materials survive this part; every rebuilt mesh registers anew. The old yard stays
+      // drawn until adoption, so each entity keeps its current level through the rebuild.
+      const embers = [...mats.values()].map(m => m.userData.fireEmbers).filter(Boolean);
+      for (const data of embers) {
+        data.carry = new Map(data.entities.map((entity, i) => [entity, data.levels.value[i]]));
+        data.entities.length = 0; data.levels.value.length = 0;
+      }
       for (const [index, f] of sitePieces(site.fire_pit).entries()) {
         const before = new Set(group.children);
         const { outer } = firePitRings(f);
         const centre = outer.reduce((s,p)=>s.map((v,i)=>v+p[i]/outer.length),[0,0]);
         const height = groundAt(plan, ...centre) + (f.elevation || 0);
-        const built = buildFirePit(group,f,height,{mat,plain,id:'fire_pit:'+(f.id || index)});
+        const built = buildFirePit(group,f,height,{mat,plain,tier,id:'fire_pit:'+(f.id || index)});
         for (const name of ['body', 'cap']) if (built[name]) {
           const ref = yardRef(built[name].material.name, f.materials?.[name === 'cap' ? 'top' : name]);
           offsetSurfaceUvs(built[name].geometry, built[name].material, seedOf(f, name), ref.uv);
         }
         if (roundPit(f)) addMesh(group, drapeGeometry(new THREE.CircleGeometry((f.radius ?? 2) + 2, 32).rotateX(-Math.PI / 2).translate(f.at[0], 0.02, -f.at[1]), plan, f.elevation || 0), plain('gravel', '#a59c8f'));
         for (const object of group.children) if (!before.has(object)) Object.assign(object.userData, {kind:'fire_pit', pieceId:f.id || 'fire_pit:' + index});
+      }
+      // A GLSL array needs one element: a yard with no wood pits left keeps one unlit slot.
+      for (const data of embers) {
+        delete data.carry;
+        if (!data.entities.length) { data.entities.push(null); data.levels.value.push(0); }
       }
       stopFirePits();
     },

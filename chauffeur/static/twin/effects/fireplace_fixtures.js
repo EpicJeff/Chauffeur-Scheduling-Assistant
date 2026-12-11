@@ -63,7 +63,7 @@ export function fireplaceModelPlacement(building, base, floor, frame, parsed, mo
   };
 }
 
-function makeFireFixture(id, from, to, entity, frame) {
+function makeFireFixture(id, from, to, entity, frame, face, inward) {
   const isPoint = Math.hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]) < 1e-4;
   const flameMax = Math.min(1.5, Math.max(0.5, frame.firebox.height_ft - PORCH_FIREPLACE.logLineFt - 0.35));
   const flameMin = Math.min(0.4, flameMax);
@@ -75,6 +75,9 @@ function makeFireFixture(id, from, to, entity, frame) {
     ...(entity ? { entity } : {}),
     size_min: flameMin,
     size_max: flameMax,
+    // Keep flames on their authored row. Only their light moves to the opening,
+    // halfway up the flame, so live and baked falloff share the same source.
+    fireplace_light: { face, inward },
   };
 }
 
@@ -112,9 +115,12 @@ export function porchFireplaceEffectFixtures(plan, { kit = null, modelFrames = n
         if (!frame) continue;
         const ref = fireplaceRef(po, i);
         const entity = parsed.fire.switch || null;
+        const face = toLot(floor, [...frame.face, 0]);
+        const inward = [frame.inward[0] * cos - frame.inward[1] * sin,
+          frame.inward[0] * sin + frame.inward[1] * cos];
         if (!parsed.model) {
           const row = builtInFireRow(frame, rawFp);
-          out.push(makeFireFixture(`${ref}#fire`, toLot(floor, row.from), toLot(floor, row.to), entity, frame));
+          out.push(makeFireFixture(`${ref}#fire`, toLot(floor, row.from), toLot(floor, row.to), entity, frame, face, inward));
           continue;
         }
         const key = `${b.id}:${ref}`;
@@ -129,7 +135,7 @@ export function porchFireplaceEffectFixtures(plan, { kit = null, modelFrames = n
           worldTransform = placed.world;
         }
         for (const pt of modelFirePoints(modelFrame, worldTransform)) {
-          out.push(makeFireFixture(`${ref}#${pt.id || 'fire'}`, worldToLot(pt.from), worldToLot(pt.to), entity, frame));
+          out.push(makeFireFixture(`${ref}#${pt.id || 'fire'}`, worldToLot(pt.from), worldToLot(pt.to), entity, frame, face, inward));
         }
       }
     }

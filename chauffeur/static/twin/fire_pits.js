@@ -4,6 +4,40 @@ import * as THREE from 'three';
 import { polygon, addMesh } from './twin_generator.js';
 import { insetPorch, porchFoundationRole } from './twin_porch_foundation.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { FIRE_FLICKER_GLSL, FIRE_EMBER_GLSL, firePhase } from './effects/fire_flicker.js';
+
+// Shared across pits, including independently switched pits after static batching.
+// Slots are vertex data, not materials: the existing ember/log draw counts survive.
+function emberSlot(material, entity, pulse = true) {
+  if (!material.userData.fireEmbers) {
+    const data = {entities: [], levels: {value: []}, time: {value: 0}};
+    material.userData.fireEmbers = data;
+    material.emissive.set('#ff4a12'); material.emissiveIntensity = 0;
+    material.onBeforeCompile = shader => {
+      shader.uniforms.emberLevels = data.levels; shader.uniforms.emberTime = data.time;
+      shader.vertexShader = `attribute vec3 emberData; uniform float emberLevels[${data.entities.length}];
+        varying float vEmberPhase,vEmberLevel,vEmberPulse;\n` + shader.vertexShader.replace('#include <begin_vertex>',
+        `#include <begin_vertex>\n vEmberPhase=emberData.x;vEmberPulse=emberData.z;vEmberLevel=emberLevels[int(emberData.y)]*mix(.25*smoothstep(.1,.7,normal.y),1.,vEmberPulse);`);
+      shader.fragmentShader = `uniform float emberTime; varying float vEmberPhase,vEmberLevel,vEmberPulse;\n${FIRE_EMBER_GLSL}\n`
+        + shader.fragmentShader.replace('#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>\n totalEmissiveRadiance*=vEmberLevel*mix(1.,fireEmberPulse(emberTime,vEmberPhase),vEmberPulse);`);
+    };
+    material.customProgramCacheKey = () => `fire-embers-v2:${data.entities.length}`;
+    material.onBeforeRender = function(renderer) {
+      this.emissiveIntensity = data.levels.value.some(Boolean)
+        ? THREE.MathUtils.lerp(.9,1.6,THREE.MathUtils.smoothstep(renderer.toneMappingExposure ?? 1,1.02,1.2)) : 0;
+    };
+  }
+  const data = material.userData.fireEmbers, slot = data.entities.length;
+  data.entities.push(entity || null); data.levels.value.push(data.carry?.get(entity || null) ?? 0);
+  material.needsUpdate = true; // Reuse the cached program unless the slot count changed.
+  return (geometry, phase = 0) => {
+    const values = [];
+    for (let i=0;i<geometry.attributes.position.count;i++) values.push(phase,slot,pulse?1:0);
+    geometry.setAttribute('emberData',new THREE.Float32BufferAttribute(values,3));
+    return geometry;
+  };
+}
 
 export function firePitOptions(pit) {
   const gas = pit.fuel === 'gas';
@@ -191,7 +225,7 @@ function gasFlameGeometry(table,pit) {
   return joined(parts);
 }
 
-export function buildFirePit(group, pit, base, { mat, plain, id }) {
+export function buildFirePit(group, pit, base, { mat, plain, id, tier = 'high' }) {
   const options=firePitOptions(pit), gas=options.fuel==='gas', table=gas?gasTableLayout(pit):null;
   const {outer,centre,radius}=table||firePitLayout(pit), inner=table?.glass||firePitRings(pit).inner, top=base+options.height;
   const finishedTop=top+(options.top==='none'?0:gas?table.slabThickness:.16), panFloor=finishedTop-2/12;
@@ -252,16 +286,24 @@ export function buildFirePit(group, pit, base, { mat, plain, id }) {
   } else {
     addMesh(group,polygon(inner,bed,bed+.025),plain('fire ash','#423e39'));
     const bark=plain('fire logs','#493023'), ends=plain('fire log ends','#956541');
+    const barkData=emberSlot(bark,pit.entity,false),endsData=emberSlot(ends,pit.entity,false);
     for(let i=0;i<4;i++) {
       const angle=rng()*Math.PI, length=radius*(1.25+rng()*.3), r=Math.min(.14,radius*.12), shift=(i%2?1:-1)*radius*.16;
       const at=[x+Math.sin(angle)*shift,y+Math.cos(angle)*shift], h=bed+r+i*r*.55;
       // Bark and end grain batch independently across all wood pits.
-      addMesh(group,new THREE.CylinderGeometry(r,r,length,8,1,true).rotateZ(Math.PI/2).rotateY(angle).translate(at[0],h,-at[1]),bark);
-      for(const sign of [-1,1]) addMesh(group,new THREE.CircleGeometry(r,8).rotateY(sign*Math.PI/2+angle).translate(at[0]+sign*Math.cos(angle)*length/2,h,-at[1]-sign*Math.sin(angle)*length/2),ends);
+      addMesh(group,barkData(new THREE.CylinderGeometry(r,r,length,8,1,true).rotateZ(Math.PI/2).rotateY(angle).translate(at[0],h,-at[1])),bark);
+      for(const sign of [-1,1]) addMesh(group,endsData(new THREE.CircleGeometry(r,8).rotateY(sign*Math.PI/2+angle).translate(at[0]+sign*Math.cos(angle)*length/2,h,-at[1]-sign*Math.sin(angle)*length/2)),ends);
       result.logs.push({at,height:h,radius:r,length,angle});
     }
-    const ember=plain('fire embers','#8c3016',{emissive:'#000000',emissiveIntensity:0});
-    for(let i=0;i<12;i++){const a=rng()*Math.PI*2,d=Math.sqrt(rng())*radius*.8;addMesh(group,new THREE.OctahedronGeometry(Math.min(.07,radius*.06)).translate(x+Math.cos(a)*d,bed+.04,-y+Math.sin(a)*d),ember);}
+    const ember=plain('fire embers','#8c3016',{emissive:'#ff4a12',emissiveIntensity:0});
+    const emberData=emberSlot(ember,pit.entity),parts=[];
+    for(let i=0;i<12;i++){
+      const a=rng()*Math.PI*2,d=Math.sqrt(rng())*radius*.8;
+      parts.push(emberData(new THREE.OctahedronGeometry(Math.min(.07,radius*.06))
+        .translate(x+Math.cos(a)*d,bed+.04,-y+Math.sin(a)*d),firePhase(`${id}:ember:${i}`)));
+    }
+    const geometry=joined(parts);geometry.userData.bakeExcluded=true;
+    result.embers=addMesh(group,geometry,ember);
   }
   if (pit.entity) {
     const key='fire flame:'+id+':'+pit.entity+':'+options.fuel;
@@ -270,59 +312,212 @@ export function buildFirePit(group, pit, base, { mat, plain, id }) {
     // Local yard feet, transformed by the live layer just like the geometry.
     material.userData.objectLight={id,entity:pit.entity,on:false,color:'#ff9a3c',fire:true,intensityScale:.5,fireLightAt:[x,finishedTop+4,-y]};
     material.uniforms.gas.value=gas?1:0;
+    material.uniforms.firePhase.value=firePhase(id);
     if(gas)material.uniforms.tongues.value=table.tongues;
-    const height=Math.min(2.3,radius*1.8);
-    const geometry=gas?gasFlameGeometry(table,pit):new THREE.PlaneGeometry(radius*1.25,height).translate(0,height/2,0);
+    const height=Math.min(3.0,radius*2.4);
+    const geometry=gas?gasFlameGeometry(table,pit):new THREE.PlaneGeometry(radius*1.5,height).translate(0,height/2,0);
     const flame=new THREE.Mesh(geometry,material);
     flame.position.set(x,bed+(gas ? .09 : Math.min(.5,radius*.5)),-y);
     flame.visible=false;flame.userData.fireFlame=true;flame.geometry.userData.bakeExcluded=true;
     group.add(flame); result.flame=flame;
-    // Wood retains its crossed tall plume; gas is one ring or row mesh.
-    if(!gas){const cross=flame.clone();cross.rotation.y=Math.PI/2;group.add(cross);}
+    // Kind -1 identifies wood cards; kind 0 is an effect or gas tongue.
+    if(!gas){
+      const card=(g,phase)=>{const data=[];for(let i=0;i<g.attributes.position.count;i++)data.push(phase,-1,height);
+        g.setAttribute('fireData',new THREE.Float32BufferAttribute(data,3));return g;};
+      card(geometry,0);
+      const cross=flame.clone();cross.geometry=card(geometry.clone(),2.39996);cross.rotation.y=Math.PI/2;group.add(cross);
+      if(tier!=='low'){
+        // One yard-owned shader, one independently switched mesh per wood pit.
+        let smokeMaterial=smokeMaterials.get(plain);
+        if(!smokeMaterial){smokeMaterial=fireSmokeMaterial();smokeMaterials.set(plain,smokeMaterial);}
+        const cards=[],width=radius*1.5,phase=firePhase(`${id}:smoke`)/(Math.PI*2);
+        for(let i=0;i<5;i++){
+          const fraction=i/5,g=new THREE.PlaneGeometry(1,1),corners=[],puffs=[],heights=[];
+          for(let j=0;j<g.attributes.position.count;j++){
+            corners.push(g.attributes.position.getX(j)*2,g.attributes.position.getY(j)*2);
+            puffs.push(fraction,(i-2)*.06,(phase+fraction)%1,width);heights.push(height);
+            g.attributes.position.setXYZ(j,0,height*(.7+1.8*fraction),0);
+          }
+          g.setAttribute('smokeCorner',new THREE.Float32BufferAttribute(corners,2));
+          g.setAttribute('smokePuff',new THREE.Float32BufferAttribute(puffs,4));
+          g.setAttribute('smokeHeight',new THREE.Float32BufferAttribute(heights,1));cards.push(g);
+        }
+        const smoke=new THREE.Mesh(joined(cards),smokeMaterial);
+        smoke.position.copy(flame.position);smoke.visible=false;smoke.renderOrder=flame.renderOrder+1;
+        smoke.userData.fireSmoke=true;smoke.userData.entity=pit.entity;smoke.geometry.userData.bakeExcluded=true;
+        // Full .7..2.5-height plume, plus the widest puff, offsets and drift.
+        smoke.geometry.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,height*1.6,0),
+          Math.hypot(height*.9,width*1.02+height*Math.hypot(.12,.08)));
+        group.add(smoke);result.smoke=smoke;
+      }
+    }
   }
   return result;
 }
 
 export function fireFlameMaterial() {
-  return new THREE.ShaderMaterial({transparent:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,
-    defaultAttributeValues:{color:[1,1,1],uv:[0,0],uv1:[0,0],fireData:[0,0,0]},
-    blending:THREE.AdditiveBlending,toneMapped:false,uniforms:{time:{value:0},gas:{value:0},tongues:{value:24}},
-    vertexShader:`uniform float time; uniform float gas; attribute vec3 fireData;
-      varying vec2 vUv; varying vec3 vFire;
-      void main(){vUv=uv;vFire=fireData;vec3 p=position;
+  const material=new THREE.ShaderMaterial({transparent:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,
+    defaultAttributeValues:{color:[1,1,1],uv:[0,0],uv1:[0,0],fireData:[0,0,0],effectAnchor:[0,0,0],stripCenter:[0]},
+    blending:THREE.AdditiveBlending,toneMapped:false,
+    uniforms:{time:{value:0},gas:{value:0},tongues:{value:24},firePhase:{value:0},
+      height:{value:1},width:{value:1},opacity:{value:1},fireNight:{value:0}},
+    vertexShader:`uniform float time,gas,height,width; attribute vec3 fireData,effectAnchor; attribute float stripCenter;
+      varying vec2 vUv; varying vec3 vFire,vSupport; varying float vFacing;
+      void main(){
+        vUv=uv;vFire=fireData;vec3 p=position;
         if(gas>.5&&fireData.y<.5){
           float phase=fireData.x;
           float pulse=.94+.10*sin(time*2.3+phase)+.05*sin(time*4.7-phase);
           float lick=(4./12.)*pow(max(0.,sin(time*.65+phase)),32.);
           p.y=vUv.y*min(14./12.,fireData.z*pulse+lick);
-          p.x+=.055*sin(time*2.3+phase+vUv.y*4.)*vUv.y*vUv.y;
-          p.z+=.035*cos(time*1.7+phase+vUv.y*3.)*vUv.y*vUv.y;
+          p.x+=.055*sin(time*.8+phase+vUv.y*4.)*vUv.y*vUv.y;
+          p.z+=.035*cos(time*.7+phase+vUv.y*3.)*vUv.y*vUv.y;
         }
-        gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);}`,
-    fragmentShader:`uniform float time; uniform float gas; varying vec2 vUv; varying vec3 vFire;
+        if(gas<.5&&fireData.y>-.5&&fireData.y<.5){
+          float h=fract(sin(fireData.x*127.1+31.7)*43758.5453);
+          p.y=effectAnchor.y+(p.y-effectAnchor.y)*(.7+.5*h)*(1.+.15*sin(time*1.7+fireData.x));
+          vFire.z=stripCenter+(fireData.z-stripCenter)*width;
+        }
+        p.y-=effectAnchor.y*(1.-1./max(height,.00001));
+        p.xz=effectAnchor.xz+(p.xz-effectAnchor.xz)*width;
+        vSupport=p;
+        vec4 view=modelViewMatrix*vec4(p,1.);
+        float face=abs(dot(normalize(normalMatrix*normal),normalize(-view.xyz)));
+        vFacing=face*face*smoothstep(.08,.28,face);
+        gl_Position=projectionMatrix*view;
+      }`,
+    fragmentShader:`
+      const vec2 NOISE_SCALE=vec2(3.2,3.8);
+      const float SCROLL_SPEED=1.4, SCROLL_ACCEL=.12, WARP_STRENGTH=.65, SWAY=.075;
+      const float RAMP_ORANGE=.35, RAMP_YELLOW=.72, RAMP_WHITE=.94;
+      const vec3 RAMP_RED=vec3(.65,.018,.002), RAMP_BODY=vec3(1.,.22,.012);
+      const vec3 RAMP_HOT=vec3(1.,.65,.12), RAMP_CORE=vec3(1.,.93,.7);
+      const float CORE_PEAK=3.8, CORE_DAY=1.05, BODY_BRIGHTNESS=.85;
+      const float DETACH_THRESHOLD=.53, EMBER_BRIGHTNESS=.42, EMBER_HEIGHT=.08;
+      const float WOOD_BODY=1.25, WOOD_ALPHA_FLOOR=.9, WOOD_TONGUES=4.;
+      const vec2 WOOD_SPLIT_Y=vec2(.45,.55), STRIP_CORE_Y=vec2(.08,.22);
+      const float WOOD_CORE_HEIGHT=.45, STRIP_END_FADE=.05;
+      uniform float time,gas,opacity,firePhase,fireNight;
+      varying vec2 vUv; varying vec3 vFire,vSupport; varying float vFacing;
+      ${FIRE_FLICKER_GLSL}
+      float hash21(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+      float noise21(vec2 p){
+        vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+        return mix(mix(hash21(i),hash21(i+vec2(1,0)),f.x),mix(hash21(i+vec2(0,1)),hash21(i+vec2(1,1)),f.x),f.y);
+      }
+      vec3 blackbody(float t){
+        vec3 c=mix(RAMP_RED,RAMP_BODY,smoothstep(0.,RAMP_ORANGE,t));
+        c=mix(c,RAMP_HOT,smoothstep(RAMP_ORANGE,RAMP_YELLOW,t));
+        return mix(c,RAMP_CORE,smoothstep(RAMP_YELLOW,RAMP_WHITE,t));
+      }
       void main(){
-        if(gas>.5){
-          if(vFire.y>.5){
-            float mask=vFire.y>1.5?1.-smoothstep(.15,.5,abs(vUv.y-.5)):exp(-vUv.y*4.);
-            mask*=smoothstep(0.,.04,vUv.x)*(1.-smoothstep(.96,1.,vUv.x));
-            gl_FragColor=vec4(1.,.35,.07,mask*.18);return;
-          }
-          float y=vUv.y,x=vUv.x-.5,phase=vFire.x;
-          x+=.12*sin(time*2.1+phase+y*5.)*y*y;
-          float width=.49*pow(max(0.,1.-y),.65);
-          float mask=(1.-smoothstep(width*.35,width+.035,abs(x)))*(1.-smoothstep(.72,1.,y));
-          float wisps=.76+.12*sin(time*4.+phase+y*13.)+.08*sin(x*22.+y*18.-time*3.);
-          float core=(1.-smoothstep(0.,width,abs(x)))*(1.-smoothstep(.25,.85,y));
-          vec3 color=mix(vec3(1.1,.24,.025),vec3(1.5,1.15,.5),core);
-          color=mix(vec3(.15,.24,.45),color,smoothstep(0.,.035,y));
-          gl_FragColor=vec4(color,mask*wisps*.58);return;
+        float y=vUv.y,x=vUv.x-.5,phase=vFire.x;
+        bool wood=gas<.5&&vFire.y<-.5;
+        float pulse=fireFlicker(time,firePhase);
+        if(vFire.y>.5){
+          float mask=vFire.y>2.5?pow(max(0.,1.-y/EMBER_HEIGHT),1.5):
+            (vFire.y>1.5?1.-smoothstep(.15,.5,abs(y-.5)):exp(-y*4.));
+          mask*=smoothstep(0.,.04,vUv.x)*(1.-smoothstep(.96,1.,vUv.x));
+          float breath=vFire.y>2.5?fireFlicker(time*.15,firePhase):pulse;
+          vec3 color=vFire.y>2.5?vec3(1.,.12,.012):vec3(1.,.35,.07);
+          float brightness=vFire.y>2.5?EMBER_BRIGHTNESS:.18;
+          gl_FragColor=vec4(color,mask*brightness*breath*opacity);return;
         }
-        float y=vUv.y;float x=vUv.x-.5;
-        x+=sin(y*12.-time*4.)*.045*y;
-        float tongues=.12*sin(vUv.x*39.+sin(time*2.))+ .07*sin(vUv.x*71.-time*3.);
-        float edge=(1.-y)*(.42+tongues);
-        float mask=(1.-smoothstep(edge-.1,edge,abs(x)))*(1.-smoothstep(.45,1.,y));
-        float pulse=.85+.1*sin(time*9.+y*11.);
-        vec3 color=mix(vec3(1.,.68,.18),vec3(1.,.16,.015),y);
-        gl_FragColor=vec4(color,mask*pulse*.8);}`});
+        // Three value-noise octaves: the first warps the domain of the next two.
+        vec2 q=vec2(x,y/(1.+SCROLL_ACCEL*y)-time*SCROLL_SPEED)*NOISE_SCALE+vec2(phase*7.,0.);
+        float warp=noise21(q*.65+vec2(0.,phase));
+        float n=.67*noise21(q+WARP_STRENGTH*vec2(warp,-warp))+.33*noise21(q*2.03+warp);
+        x+=SWAY*sin(time*.7+phase+y*3.)*y+(n-.5)*.30*y;
+        float width=mix(.48*pow(max(0.,1.-y),.7),mix(.48,.38,y),float(wood));
+        float body=1.-smoothstep(width*.3,width+.015,abs(x));
+        float detach=smoothstep(DETACH_THRESHOLD-.08,DETACH_THRESHOLD+.08,n);
+        float mask=body*mix(1.,detach,smoothstep(.35,.8,y))*(1.-smoothstep(.82,1.,y));
+        if(wood){
+          float lobes=.5+.5*sin((vUv.x*WOOD_TONGUES+(warp-.5)*.6)*6.283185);
+          float peak=.55+.40*pow(lobes,.7)*(.65+.35*n);
+          mask=body*mix(1.,1.-smoothstep(peak-.08,peak,y),smoothstep(WOOD_SPLIT_Y.x,WOOD_SPLIT_Y.y,y));
+          mask=min(1.,mask*WOOD_BODY*mix(WOOD_ALPHA_FLOOR,.55,smoothstep(WOOD_SPLIT_Y.x,.75,y)));
+        }
+        mask*=(wood?1.:smoothstep(.0,.025,y))*vFacing;
+        float temp=clamp(1.-y*.9-abs(x)*1.2+(n-.5)*.35,0.,1.);
+        if(gas<.5&&!wood)temp=min(temp,mix(.68,RAMP_YELLOW,smoothstep(0.,.05,y)));
+        float core=0.;
+        if(gas>.5)core=(1.-smoothstep(.10,.27,y))*(1.-smoothstep(.025,.13,abs(x)));
+        else if(wood){
+          core=smoothstep(.08,.16,y)*pow(max(0.,1.-y/WOOD_CORE_HEIGHT),2.)*(1.-smoothstep(.08,.32,abs(x)))*smoothstep(.58,.74,n);
+          temp=clamp(.68-y*.4+(n-.5)*.2+core*.4,.1,1.);
+          temp=min(temp,mix(RAMP_YELLOW,1.,smoothstep(.1,.2,y)));
+        }else{
+          float band=smoothstep(0.,.05,y)*smoothstep(0.,STRIP_CORE_Y.x,y)*(1.-smoothstep(STRIP_CORE_Y.x,STRIP_CORE_Y.y,y));
+          band*=smoothstep(0.,STRIP_END_FADE,vFire.z)*(1.-smoothstep(1.-STRIP_END_FADE,1.,vFire.z));
+          band*=smoothstep(.5,.72,noise21(vec2(vFire.z*18.,time*.18)));
+          core=band*.5*smoothstep(.48,.67,noise21(vSupport.xz*.75+vec2(0.,time*.3)));
+        }
+        vec3 baseColor=blackbody(temp);
+        if(gas<.5)baseColor=mix(baseColor,mix(RAMP_HOT,RAMP_CORE,wood?core:0.),core);
+        vec3 color=baseColor*mix(BODY_BRIGHTNESS,mix(CORE_DAY,CORE_PEAK,fireNight),core);
+        if(gas>.5)color=mix(vec3(.10,.24,.8),color,smoothstep(.008,.055,y));
+        gl_FragColor=vec4(color,mask*pulse*opacity);
+      }`});
+  // Sky look exposure is 1 by day and 1.2 at night. Update at draw time so
+  // pits and effect fixtures share the response without another frame driver.
+  material.onBeforeRender=renderer=>{
+    const exposure=renderer.toneMappingExposure??1;
+    material.uniforms.fireNight.value=THREE.MathUtils.smoothstep(exposure,1.02,1.2);
+  };
+  return material;
+}
+
+// Scope sharing to the yard's plain-material cache. Scene disposal owns the
+// material; a rebuilt yard gets a fresh one rather than a disposed singleton.
+const smokeMaterials=new WeakMap();
+export function fireSmokeMaterial(){
+  const material=new THREE.ShaderMaterial({transparent:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,
+    blending:THREE.NormalBlending,
+    uniforms:{time:{value:0},fireNight:{value:0},smokeDark:{value:new THREE.Color('#7d736a')},
+      smokeLight:{value:new THREE.Color('#a39a90')},smokeFire:{value:new THREE.Color('#c0703a')}},
+    vertexShader:`uniform float time; attribute vec2 smokeCorner; attribute vec4 smokePuff; attribute float smokeHeight;
+      varying vec2 vCorner; varying float vPhase,vHeight;
+      void main(){
+        float h=fract(smokePuff.z+time*(.35/1.8));
+        float size=smokePuff.w*mix(.6,1.8,h);
+        vCorner=smokeCorner;vPhase=smokePuff.z;vHeight=h;
+        vec3 p=position;
+        p.x+=smokePuff.y*smokePuff.w+smokeHeight*.12*sin(time*.18+smokePuff.z+h*2.)*h;
+        p.z+=smokeHeight*.08*cos(time*.15+smokePuff.z+h*1.5)*h;
+        p.y+=smokeHeight*1.8*(h-smokePuff.x);
+        // Keep even the expanded corners inside the plume. The life fade hides
+        // the slight flattening as a puff reaches either end and recycles.
+        p.y=clamp(p.y+smokeCorner.y*size*.5,.7*smokeHeight,2.5*smokeHeight);
+        vec4 world=modelMatrix*vec4(p,1.);
+        float dx=cameraPosition.x-world.x,dz=cameraPosition.z-world.z;
+        vec2 right=vec2(dz,-dx);
+        if(dot(right,right)<.000001)right=vec2(viewMatrix[0][0],viewMatrix[2][0]);
+        right=normalize(right);
+        float worldScale=length(modelMatrix[0].xyz);
+        world.x+=right.x*smokeCorner.x*size*.5*worldScale;
+        world.z+=right.y*smokeCorner.x*size*.5*worldScale;
+        gl_Position=projectionMatrix*viewMatrix*world;
+      }`,
+    fragmentShader:`uniform float time,fireNight; uniform vec3 smokeDark,smokeLight,smokeFire;
+      varying vec2 vCorner; varying float vPhase,vHeight;
+      float hash21(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+      float noise21(vec2 p){
+        vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+        return mix(mix(hash21(i),hash21(i+vec2(1,0)),f.x),mix(hash21(i+vec2(0,1)),hash21(i+vec2(1,1)),f.x),f.y);
+      }
+      void main(){
+        vec2 q=vCorner*1.5+vec2(vPhase,time*.08);
+        float n=.7*noise21(q)+.3*noise21(q*1.73+vPhase);
+        float edge=1.-smoothstep(.3,1.,length(vCorner));
+        float fade=smoothstep(0.,.15,vHeight)*(1.-smoothstep(.5,1.,vHeight));
+        float alpha=.22*edge*fade*smoothstep(.2,.75,n);
+        vec3 color=mix(smokeDark,smokeLight,n);
+        color=mix(color,smokeFire,fireNight*(1.-smoothstep(.4,.6,vHeight))*.75);
+        gl_FragColor=vec4(color,alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`});
+  material.onBeforeRender=renderer=>{material.uniforms.fireNight.value=THREE.MathUtils.smoothstep(renderer.toneMappingExposure??1,1.02,1.2);};
+  return material;
 }

@@ -409,6 +409,15 @@ try {
  for(const [i,c] of [color.r,color.g,color.b].entries()) assert.ok(Math.abs(t.lamps.image.data[off+i]-c*scale)<1e-4,'runtime forwards exactly its linear tint');
  ctx.controller.light('k1',[255,128,64],0);
  assert.deepEqual(Array.from(t.lamps.image.data.slice(off,off+3)),[0,0,0],'mode-hidden zero clears models');
+ const setTint=m.setTint,flushFrame=m.flushFrame;
+ let frameOption,flushes=0;
+ m.setTint=(device,tint,options)=>{frameOption=options;setTint(device,tint,options);};
+ m.flushFrame=()=>{flushes++;flushFrame();};
+ ctx.controller.light('k1',[255,128,64],.5,{frame:true});
+ assert.equal(frameOption.frame,true,'runtime forwards deferred frame writes');
+ ctx.controller.flushFrame();assert.equal(flushes,1,'runtime exposes one frame flush');
+ assert.ok(ctx.controller.isFresh('k1'));assert.equal(ctx.controller.isFresh('missing'),false);
+ m.setTint=setTint;m.flushFrame=flushFrame;
  const builds=m.stats().builds;await ctx.controller.refresh();assert.equal(m.stats().builds,builds,'unchanged pages do no model work');
  console.log('Passed: test_runtime_forwards_tints_and_unchanged_poll');
  // Full household layout/structure, with the three controlled placements used

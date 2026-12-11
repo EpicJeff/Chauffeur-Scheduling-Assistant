@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import uuid
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -158,8 +159,7 @@ def run():
     from services.twin_effect_fixtures import TYPES
     node = shutil.which('node')
     assert node, 'Node is required'
-    scratch = ROOT / '.tmp-effects'
-    scratch.mkdir(exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix='chauffeur_effect_test_'))
     script = scratch / ('effect-driver-' + uuid.uuid4().hex + '.mjs')
     try:
         script.write_text(DRIVER, encoding='utf-8')
@@ -171,6 +171,7 @@ def run():
         return result.returncode
     finally:
         script.unlink(missing_ok=True)
+        scratch.rmdir()
 
 
 if __name__ == '__main__':

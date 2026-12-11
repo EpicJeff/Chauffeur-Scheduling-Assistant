@@ -357,7 +357,7 @@ check('mixed_pit_and_fixture_channel_uses_entity_tint_and_switch_brightness',asy
   const saved=structuredClone(layout),view=makeView('high');
   view.plan.site={fire_pit:[{id:'mixed',shape:'round',at:[5,5],radius:2,fuel:'wood',entity:'light.a1'}]};
   layout.light_fixtures={'light.a1':[{id:'fixture:extra',shape:'point',ref:'absolute',at:[8,5,6]}]};
-  const calls=[];view.bake={fresh:()=>['light.a1'],light:(id,rgb,intensity)=>calls.push({id,rgb,intensity})};
+  const calls=[];view.bake={fresh:()=>['light.a1'],light:(id,rgb,intensity,options)=>calls.push({id,rgb,intensity,options})};
   states=initialStates();states['light.a1']={state:'on',attributes:{brightness:128,rgb_color:[40,100,220]}};
   let live=await mountLive(view,{api});
   try {
@@ -367,7 +367,9 @@ check('mixed_pit_and_fixture_channel_uses_entity_tint_and_switch_brightness',asy
     assert.equal(live.lights().find(l=>l.device==='object:fire_pit:mixed').intensity,.5*128/255);
     live.stop();layout.light_fixtures['light.a1'][0].share=0;
     live=await mountLive(view,{api});live.setMode('lights');
-    const pitOnly=calls.findLast(c=>c.id==='light.a1');
+    // This assertion is the steady shared-channel contract. Frame multipliers
+    // are independently exercised by test_twin_fire_light_flicker_js.py.
+    const pitOnly=calls.findLast(c=>c.id==='light.a1'&&!c.options?.frame);
     assert.deepEqual(pitOnly.rgb,[255,154,60],'a zero-share fixture cannot win the tint tie over an emitting pit');
     assert.equal(pitOnly.intensity,128/255);
   }finally{live.stop();states=initialStates();for(const k of Object.keys(layout))delete layout[k];Object.assign(layout,saved);}
