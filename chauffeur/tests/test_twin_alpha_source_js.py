@@ -110,6 +110,81 @@ await test('failed_image_and_source_reads_retry_and_external_bin_is_scoped', asy
   }finally{globalThis.fetch=original;forgetAlphaSources('import-retry');}
 });
 
+await test('loaded_parser_keeps_known_material_decisions_when_one_image_fails', async () => {
+  const original=globalThis.fetch;
+  const parser={json:{materials:[{alphaMode:'MASK'}, {alphaMode:'MASK',pbrMetallicRoughness:{baseColorTexture:{index:0}}}],
+    textures:[{source:0}],images:[{uri:'failed.png'}]},options:{path:'https://example.invalid/import-partial/',manager:{resolveURL:url=>url}}};
+  const failures=[];globalThis.fetch=async()=>new Response('',{status:503});
+  try {
+    assert.deepEqual([...await opaqueGltfMaterials({parser},{onError:error=>failures.push(error)})],[0]);
+    assert.equal(failures.length,1);assert.equal(failures[0].status,503);
+  } finally {globalThis.fetch=original;forgetAlphaSources('import-partial');}
+});
+
+await test('permanent_sources_settle_and_transport_or_auth_failures_retry', async () => {
+  const original=globalThis.fetch, manager={resolveURL:url=>url};
+  const json={scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{material:0,attributes:{POSITION:0}}]}],
+    accessors:[{count:3}],materials:[{name:'Stone',alphaMode:'MASK'}]};
+  try {
+    for(const [label,response] of [
+      ['404',()=>new Response('',{status:404})],['bad-json',()=>new Response('{')],
+      ['unknown',()=>Response.json({})],['malformed-layout',()=>Response.json({materials:{}})],
+    ]) {
+      let reads=0;globalThis.fetch=async()=>{reads++;return response();};
+      const url='permanent-'+label+'.gltf';
+      const first=await opaqueSourcePartKeys(url,'',manager);
+      assert.equal(first.size,0,label);
+      assert.equal(await opaqueSourcePartKeys(url,'',manager),first,label+' cached empty decision');
+      assert.equal(reads,1,label+' never refetched');
+    }
+    for(const status of [401,408,429,503,'network','body']) {
+      let reads=0;
+      globalThis.fetch=async()=>{
+        if(reads++===0) {
+          if(status==='network')throw new TypeError('network down');
+          if(status==='body')return new Response(new ReadableStream({start(c){c.error(new TypeError('connection lost'));}}));
+          return new Response('',{status});
+        }
+        return Response.json(json);
+      };
+      const url='retry-'+status+'.gltf';
+      await assert.rejects(opaqueSourcePartKeys(url,'',manager),error=>status===401?error.status===401:!!error.transient);
+      assert.deepEqual([...await opaqueSourcePartKeys(url,'',manager)],['Stone']);assert.equal(reads,2,String(status));
+    }
+    let reads=0;globalThis.fetch=async()=>{reads++;return Response.json(json);};
+    const first=await opaqueSourcePartKeys('https://example.invalid/import-token/source.gltf?v=1&member_token=first','',manager);
+    assert.equal(await opaqueSourcePartKeys('https://example.invalid/import-token/source.gltf?v=1&device_token=second','',manager),first);
+    assert.equal(reads,1,'auth refresh shares source decision');
+    await opaqueSourcePartKeys('https://example.invalid/import-token/source.gltf?v=2&member_token=third','',manager);
+    assert.equal(reads,2,'revision remains part of the key');
+  } finally {globalThis.fetch=original;forgetAlphaSources('import-token');}
+});
+
+await test('glb_walks_unknown_chunks_and_reads_one_png_range', async () => {
+  const image=png(2), json={scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{material:0,attributes:{POSITION:0}}]}],
+    accessors:[{count:3}],materials:[{name:'Stone',alphaMode:'MASK',pbrMetallicRoughness:{baseColorTexture:{index:0}}}],
+    textures:[{source:0}],images:[{bufferView:0,mimeType:'image/png'}],buffers:[{byteLength:128*1024}],
+    bufferViews:[{buffer:0,byteLength:128*1024}]};
+  const chunk=(kind,data)=>{const h=Buffer.alloc(8);h.writeUInt32LE(data.length);h.writeUInt32LE(kind,4);return Buffer.concat([h,data]);};
+  const text=Buffer.from(JSON.stringify(json)),j=chunk(0x4e4f534a,Buffer.concat([text,Buffer.alloc((4-text.length%4)%4,32)]));
+  const bin=Buffer.alloc(128*1024);image.copy(bin);
+  const unknown=chunk(0x12345678,Buffer.alloc(12)), binary=chunk(0x004e4942,bin),original=globalThis.fetch;
+  try {
+    for(const [label,chunks] of [['before',[j,unknown,binary]],['after',[j,binary,unknown]],['both',[j,unknown,binary,unknown]]]) {
+      const h=Buffer.alloc(12);h.write('glTF');h.writeUInt32LE(2,4);h.writeUInt32LE(12+chunks.reduce((n,b)=>n+b.length,0),8);
+      const bytes=Buffer.concat([h,...chunks]),ranges=[];
+      globalThis.fetch=async(url,options)=>{
+        const range=new Headers(options.headers).get('Range'),[,a,b]=range.match(/^bytes=(\d+)-(\d+)$/),start=Number(a),end=Number(b);
+        ranges.push([start,end+1]);return new Response(bytes.subarray(start,end+1),{status:206,headers:{'Content-Range':`bytes ${start}-${end}/${bytes.length}`}});
+      };
+      assert.deepEqual([...await opaqueSourcePartKeys('chunks-'+label+'.glb','',{resolveURL:url=>url})],['Stone'],label);
+      const start=12+j.length+(label==='after'?0:unknown.length)+8;
+      assert.deepEqual(ranges.filter(([a])=>a===start),[[start,start+64*1024]],'one contiguous PNG prefix');
+      assert.equal(ranges.length,4+chunks.length-2,'header, JSON, each chunk header and one PNG range');
+    }
+  } finally {globalThis.fetch=original;}
+});
+
 finish();
 """
 

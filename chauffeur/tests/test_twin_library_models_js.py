@@ -217,6 +217,86 @@ await test('unreadable_source_does_not_settle_bake_snapshot_and_retries', async 
   } finally {globalThis.fetch=original;lib.forgetImport(id);}
 });
 
+await test('permanent_cutout_sources_keep_snapshot_and_key_and_auth_surfaces', async () => {
+  const {modelRecords,copyInputs,occluderHash}=await import(file('static/twin/bake/model_occluders.js'));
+  const original=globalThis.fetch;
+  try {
+    for(const missingFile of [false,true]) {
+      const id='import-missing-cutout-'+missingFile,record={id,model:'source.glb',files:missingFile?{}:{'source.glb':true},
+        parts:[{key:'Leaves',opaque:false}],parts_version:1};
+      let reads=0;globalThis.fetch=async()=>{reads++;return new Response('',{status:404});};
+      const api=async()=>Response.json({models:[record]}),copy={id:'tree',asset:id,at:[0,0,0],rot:[0,0,0],scale:[1,1,1],castsShadow:true};
+      const hash=records=>occluderHash([copy],{x:0,y:0,z:0},6,copyInputs(records));
+      for(let i=0;i<2;i++) {
+        const snapshot=await modelRecords(api);assert.ok(snapshot,'missing source must not block all house baking');
+        assert.equal(snapshot[id].parts[0].opaque,false);
+        assert.equal(copyInputs(snapshot)(copy),copyInputs({[id]:record})(copy),'stored part input is unchanged');
+        assert.equal(hash(snapshot),hash({[id]:record}),'old bake key is unchanged');
+      }
+      assert.equal(reads,missingFile?0:1,'permanent failure is not refetched');lib.forgetImport(id);
+    }
+    const id='import-source-auth',record={id,model:'source.gltf',files:{'source.gltf':true},parts:[{key:'Stone',opaque:false}]};
+    globalThis.fetch=async()=>new Response('',{status:401});
+    await assert.rejects(modelRecords(async()=>Response.json({models:[record]})),error=>error.status===401);
+    lib.forgetImport(id);
+  } finally {globalThis.fetch=original;}
+});
+
+await test('corrected_record_identity_survives_snapshots_and_token_refresh', async () => {
+  const original=globalThis.fetch,auth=window.chfAuthUrl;
+  const id='import-stable-alpha-copy',record={id,model:'source.gltf',files:{'source.gltf':true},parts:[{key:'Stone',opaque:false}]};
+  const json={scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{material:0,attributes:{POSITION:0}}]}],
+    accessors:[{count:3}],materials:[{name:'Stone',alphaMode:'MASK'}]};
+  let reads=0,token='first';window.chfAuthUrl=url=>url+(url.includes('?')?'&':'?')+'member_token='+token;
+  globalThis.fetch=async()=>{reads++;return Response.json(json);};
+  try {
+    const first=await lib.occluderModelRecord(record);assert.notEqual(first,record);assert.equal(first.parts[0].opaque,true);
+    assert.equal(await lib.occluderModelRecord(record),first,'same record gets same corrected copy');
+    token='refreshed';assert.equal(await lib.occluderModelRecord(record),first);assert.equal(reads,1);
+    assert.equal(record.parts[0].opaque,false,'catalog is not mutated');
+  } finally {globalThis.fetch=original;window.chfAuthUrl=auth;lib.forgetImport(id);}
+});
+
+await test('non_level_mask_keeps_loader_material_and_high_tier_reuses_source_parser', async () => {
+  const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
+  const original=globalThis.fetch;
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial({name:'Leaves',alphaTest:.73,opacity:.37,side:THREE.DoubleSide}));
+  const json=await new GLTFExporter().parseAsync(mesh,{binary:false});
+  const raw=await new GLTFLoader().parseAsync(JSON.stringify(json),'');
+  let expected;raw.scene.traverse(o=>{if(o.isMesh)expected=o.material;});
+  const id='import-raw-mask-state',record={id,model:'source.gltf',files:{'source.gltf':true},parts:[{key:'Leaves',opaque:false}]};
+  lib.rememberImport(record);
+  globalThis.fetch=async input=>String(input.url||input).startsWith('data:')?original(input)
+    :String(input.url||input).includes('/api/house/models/')?Response.json(record):Response.json(json);
+  try {
+    const loaded=await lib.loadModel(id,{},undefined,{editor:true,source:true});assert.ok(loaded);
+    let actual;loaded.traverse(o=>{if(o.isMesh)actual=o.material;});
+    for(const key of ['alphaTest','opacity','transparent','depthWrite','side','forceSinglePass','alphaToCoverage','premultipliedAlpha'])
+      assert.equal(actual[key],expected[key],key+' stays as loaded for an uncorrected source MASK');
+    assert.equal(actual.userData.alphaMode,expected.userData.alphaMode);
+    lib.disposeObject(loaded);lib.forgetImport(id);
+    json.materials[0].pbrMetallicRoughness.baseColorFactor[3]=1;
+    const source=JSON.stringify(json),level=structuredClone(json);level.materials[0].extras={partKey:'Leaves'};
+    const text=Buffer.from(JSON.stringify(level)),body=Buffer.concat([text,Buffer.alloc((4-text.length%4)%4,32)]);
+    const h=Buffer.alloc(20);h.write('glTF');h.writeUInt32LE(2,4);h.writeUInt32LE(20+body.length,8);h.writeUInt32LE(body.length,12);h.writeUInt32LE(0x4e4f534a,16);
+    const highId='import-high-parser-reuse',high={...record,id:highId,files:{'source.gltf':true,'lod1.glb':true,'lod2.glb':true},
+      lod_percent:[100,25,5],lods:[{name:'lod1.glb',percent:25},{name:'lod2.glb',percent:5}]};lib.rememberImport(high);
+    let sourceReads=0;
+    globalThis.fetch=async(input,options)=>{
+      const url=String(input.url||input);
+      if(url.startsWith('data:'))return original(input,options);
+      if(url.includes('/api/house/models/'))return Response.json(high);
+      if(url.includes('source.gltf')){sourceReads++;return new Response(source);}
+      return new Response(Buffer.concat([h,body]));
+    };
+    const loadedHigh=await lib.loadModel(highId,{});assert.ok(loadedHigh?.isLOD);
+    loadedHigh.traverse(o=>{if(o.isMesh)assert.equal(o.material.alphaTest,0,'all levels share source answer');});
+    assert.equal(sourceReads,1,'level zero source is downloaded and parsed once');
+    assert.equal((await lib.occluderModelRecord(high)).parts[0].opaque,true);assert.equal(sourceReads,1,'bake reuses parsed source decision');
+    lib.disposeObject(loadedHigh);lib.forgetImport(highId);
+  } finally {globalThis.fetch=original;lib.forgetImport(id);lib.forgetImport('import-high-parser-reuse');lib.disposeObject(raw.scene);lib.disposeObject(mesh);}
+});
+
 await test('level_source_ranges_bytes_and_parallel_start', async () => {
   const toGlb=(json,bin)=>{
     const text=Buffer.from(JSON.stringify(json)),j=Buffer.concat([text,Buffer.alloc((4-text.length%4)%4,32)]);
@@ -265,7 +345,8 @@ await test('level_source_ranges_bytes_and_parallel_start', async () => {
       if(format==='glb'){
         assert.equal(ranges[0],'bytes=0-19');
         const jsonSize=sourceBytes.readUInt32LE(12);assert.equal(ranges[1],`bytes=20-${19+jsonSize}`);
-        assert.equal(sourceRead,20+jsonSize+8+41,'only GLB headers, JSON and PNG prefix');
+        assert.equal(sourceRead,20+jsonSize+8+64*1024,'only GLB headers, JSON and one 64 KiB PNG prefix');
+        assert.equal(ranges.length,4,'one request each for header, JSON, BIN header and PNG prefix');
       }else assert.equal(sourceRead,sourceBytes.length,'JSON embedding or range fallback reads whole source once');
       console.log(`  measured ${format}: source=${sourceRead} level=${levelRead} total=${sourceRead+levelRead} full_source=${sourceBytes.length}`);
       const before=sourceRead;await lib.occluderModelRecord(record);assert.equal(sourceRead,before,'bake snapshot shares level source cache');

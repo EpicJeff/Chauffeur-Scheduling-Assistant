@@ -5,7 +5,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { tierModel } from './model_lods.js';
 import { BUILTIN_LOOKS, builtinMaterial } from './surface_kinds.js';
 import { stampParts } from './model_levels.js';
-import { opaqueGltfMaterials, opaqueSourcePartKeys, forgetAlphaSources, makeOpaque } from './alpha_source.js';
+import { opaqueGltfMaterials, opaqueSourcePartKeys, rememberOpaqueSourcePartKeys, forgetAlphaSources, makeOpaque } from './alpha_source.js';
 import { DEFAULT_LOD_PERCENT, resolvePart, fixScale, fixTurnRadians, boxUvFeet, modelUv } from './model_parts.js';
 import { builtInModel, mowerKind, mowerRecord } from './live/mower_models.js';
 
@@ -60,12 +60,18 @@ function makeOpaqueParts(root, keys) {
 // A bake snapshot must settle source alpha before hashing, even on pages that
 // never load this model. alphaCorrected is local only: preserve the old stamp's
 // baseline so an existing non-opaque model re-keys exactly once.
+const correctedRecords = new WeakMap();
 export async function occluderModelRecord(record) {
   if (!record.id.startsWith('import-') || !/\.(gltf|glb)$/i.test(record.model || '')
       || !record.parts?.some(p => p.opaque === false)) return record;
   const keys = await sourceOpaqueKeys(record);
-  return { ...record, parts: record.parts.map(part => part.opaque === false && keys.has(part.key)
+  if (!keys.size) return record;
+  const cached = correctedRecords.get(record);
+  if (cached?.keys === keys) return cached.record;
+  const corrected = { ...record, parts: record.parts.map(part => part.opaque === false && keys.has(part.key)
     ? { ...part, opaque: true, alphaCorrected: true } : part) };
+  correctedRecords.set(record, { keys, record: corrected });
+  return corrected;
 }
 
 export function materialUrl(path) {
@@ -687,7 +693,7 @@ function fixedStandIn(size, fix, kind) {
   return root;
 }
 
-export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure } = {}) {
+export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, sourceDecision = null } = {}) {
   if (mowerKind(assetId)) {
     const model = builtInModel(mowerKind(assetId));
     Object.assign(model.userData, {modelRecord:mowerRecord(assetId), modelTier:tier});
@@ -736,9 +742,15 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
         delivered = true; onLate?.(renderOnly(tierModel(levels, tier)));
       }, 0);
     };
+    const fullLoad = loadModel(assetId, kit, onLate ? late(0) : undefined, { tier: 'high', kind, shared, editor: true, onFailure });
+    // When level zero is the original, let its loaded parser classify all the
+    // lighter levels too. Geometry-cache hits reuse that source decision.
+    const decision = !full && /\.(gltf|glb)$/i.test(asset.model || '')
+      ? fullLoad.then(() => sourceOpaqueKeys(asset)).catch(() => new Set()) : null;
     await Promise.all([null, 'lod1.glb', tier === 'medium' ? null : 'lod2.glb'].map(async (name, i) => {
       if (i && (!name || !names.has(name))) return;
-      const model = await loadModel(assetId, kit, onLate ? late(i) : undefined, { tier: 'high', kind, shared, editor: true, lodName: name, onFailure });
+      const model = i === 0 ? await fullLoad : await loadModel(assetId, kit, onLate ? late(i) : undefined,
+        { tier: 'high', kind, shared, editor: true, lodName: name, onFailure, sourceDecision: decision });
       if (model) levels[i] = model;
     }));
     initial = false;
@@ -762,7 +774,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
   // must retry on the next load instead of pinning the level's old MASK mode.
   const level = isModelLevel(name, asset);
   const sourceKeys = isImport && level && /\.(gltf|glb)$/i.test(asset.model || '')
-    ? sourceOpaqueKeys(asset).catch(() => new Set()) : null;
+    ? sourceDecision || sourceOpaqueKeys(asset).catch(() => new Set()) : null;
   return optionalAsset(source ? new Map() : modelCache, cacheKey, async () => {
     const loader = modelLoader(name, manager, asset.files || {});
     let result;
@@ -778,7 +790,12 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     if (isImport) dropEdgeLines(result.scene);
     if (isImport && /\.(gltf|glb)$/i.test(name)) {
       const keys = sourceKeys ? await sourceKeys : null;
-      const opaque = !level ? await opaqueGltfMaterials(result) : null;
+      let complete = true;
+      const opaque = !level ? await opaqueGltfMaterials(result, { onError: () => { complete = false; } }) : null;
+      // Preserve per-material fallback on source loads, but don't cache a
+      // partial answer: a later source read must retry the failed image.
+      if (!level && complete && name === asset.model && result.parser?.json)
+        rememberOpaqueSourcePartKeys(libUrl(assetId, asset.model), manager, result, opaque);
       result.scene.traverse(o => {
         if (!o.isMesh) return;
         for (const m of [].concat(o.material)) {

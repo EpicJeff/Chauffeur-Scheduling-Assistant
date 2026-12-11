@@ -4,6 +4,26 @@ import { partKeys } from './model_parts.js';
 const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
 const imageReads = new Map();
 const sourceReads = new Map();
+const sourceKey = url => {
+  const key = new URL(url, 'https://alpha.invalid/');
+  key.searchParams.delete('member_token'); key.searchParams.delete('device_token');
+  return key.href;
+};
+
+async function alphaFetch(url, options) {
+  let response;
+  try { response = await fetch(url, options); }
+  catch (cause) { throw Object.assign(new Error('Could not read model alpha source.'), { transient: true, cause }); }
+  if (!response.ok) throw Object.assign(new Error('Could not read model alpha source.'), {
+    status: response.status, transient: response.status >= 500 || [408, 429].includes(response.status),
+  });
+  return response;
+}
+
+async function alphaBytes(response) {
+  try { return await response.arrayBuffer(); }
+  catch (cause) { throw Object.assign(new Error('Could not read model alpha source.'), { transient: true, cause }); }
+}
 const isPng = (mime, uri) => mime === 'image/png' || /\.png(?:[?#]|$)/i.test(uri || '') || /^data:image\/png[;,]/i.test(uri || '');
 
 // Unknown is deliberately distinct from opaque. No pixels are decoded.
@@ -31,7 +51,7 @@ export function imageCanCarryAlpha({ mimeType, uri, bytes } = {}) {
 }
 
 // Shared by the model loader and the material-only Library import.
-export async function opaqueMaterialIndices(json, imageAlpha, { strict = false } = {}) {
+export async function opaqueMaterialIndices(json, imageAlpha, { strict = false, onError } = {}) {
   const vertexAlpha = new Set();
   for (const mesh of json.meshes || []) for (const p of mesh.primitives || [])
     if (json.accessors?.[p.attributes?.COLOR_0]?.type === 'VEC4') vertexAlpha.add(p.material);
@@ -44,7 +64,7 @@ export async function opaqueMaterialIndices(json, imageAlpha, { strict = false }
     const texture = json.textures?.[pbr.baseColorTexture.index];
     if (!texture || Object.keys(texture.extensions || {}).length || texture.source === undefined) return false;
     try { return await imageAlpha(texture.source) === false; }
-    catch (error) { if (strict) throw error; return false; }
+    catch (error) { onError?.(error); if (strict) throw error; return false; }
   }));
   return new Set(decisions.flatMap((opaque, index) => opaque ? [index] : []));
 }
@@ -62,11 +82,10 @@ function dataBytes(url) {
   return new Uint8Array(values).buffer;
 }
 
-// Request just enough prefix to reach the first IDAT header, never its pixels.
-async function imageAlphaPrefix(image, read) {
+// Streams and blobs stop at IDAT; range reads amortize headers in one 64 KiB prefix.
+async function imageAlphaPrefix(image, read, length = 33) {
   const known = imageCanCarryAlpha(image);
   if (known !== null) return known;
-  let length = 33;
   for (;;) {
     const b = new Uint8Array(await read(length));
     const answer = imageCanCarryAlpha({ ...image, bytes: b });
@@ -90,18 +109,21 @@ async function resourceAlpha(image, parser) {
   const { manager, path = '', requestHeader, crossOrigin } = parser.options;
   const url = manager.resolveURL(LoaderUtils.resolveURL(image.uri, path));
   if (/^data:/i.test(url)) return imageCanCarryAlpha({ ...image, bytes: dataBytes(url) });
-  if (!imageReads.has(url)) {
+  const key = sourceKey(url);
+  if (!imageReads.has(key)) {
     const pending = (async () => {
-      const response = await fetch(url, { headers: requestHeader,
+      const response = await alphaFetch(url, { headers: requestHeader,
         credentials: crossOrigin === 'use-credentials' ? 'include' : 'same-origin' });
-      if (!response.ok) throw new Error('Could not read model alpha source.');
       const reader = response.body?.getReader();
-      if (!reader) return imageCanCarryAlpha({ ...image, bytes: await response.arrayBuffer() });
+      if (!reader) return imageCanCarryAlpha({ ...image, bytes: await alphaBytes(response) });
       let bytes = new Uint8Array(), done = false;
       try {
         return await imageAlphaPrefix(image, async n => {
           while (bytes.length < n && !done) {
-            const chunk = await reader.read(); done = chunk.done;
+            let chunk;
+            try { chunk = await reader.read(); }
+            catch (cause) { throw Object.assign(new Error('Could not read model alpha source.'), { transient: true, cause }); }
+            done = chunk.done;
             if (chunk.value) {
               const joined = new Uint8Array(bytes.length + chunk.value.length);
               joined.set(bytes); joined.set(chunk.value, bytes.length); bytes = joined;
@@ -110,10 +132,10 @@ async function resourceAlpha(image, parser) {
           return bytes;
         });
       } finally { await reader.cancel(); }
-    })().catch(error => { if (imageReads.get(url) === pending) imageReads.delete(url); throw error; });
-    imageReads.set(url, pending); // Only false | true | null survives the read.
+    })().catch(error => { if (imageReads.get(key) === pending) imageReads.delete(key); throw error; });
+    imageReads.set(key, pending); // Only false | true | null survives the read.
   }
-  return imageReads.get(url);
+  return imageReads.get(key);
 }
 
 export function forgetAlphaSources(assetId) {
@@ -190,9 +212,8 @@ function rangeReader(url) {
   let full;
   return async (start, end) => {
     if (full) return full.slice(start, end);
-    const response = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } });
-    if (!response.ok) throw new Error('Could not read model alpha source.');
-    const bytes = await response.arrayBuffer();
+    const response = await alphaFetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } });
+    const bytes = await alphaBytes(response);
     if (response.status === 200) { full = bytes; return full.slice(start, end); }
     const range = response.headers.get('Content-Range');
     if (response.status !== 206 || !range?.startsWith(`bytes ${start}-`) || bytes.byteLength !== end - start)
@@ -203,12 +224,11 @@ function rangeReader(url) {
 
 async function readSourcePartKeys(url, path, manager) {
   const read = rangeReader(url);
-  let json, binaryStart, binaryLength, binaryHeader;
+  let json, binaryStart, binaryLength;
   if (/\.gltf(?:[?#]|$)/i.test(url)) {
     // Embedded data-URI geometry is unavoidably part of this JSON download.
-    const response = await fetch(url);
-    if (!response.ok) throw new Error('Could not read model alpha source.');
-    json = await response.json();
+    const response = await alphaFetch(url);
+    json = JSON.parse(new TextDecoder().decode(await alphaBytes(response)));
   } else {
     const header = await read(0, 20), view = new DataView(header);
     if (header.byteLength >= 20 && view.getUint32(0, true) === 0x46546c67) {
@@ -216,12 +236,17 @@ async function readSourcePartKeys(url, path, manager) {
       if (view.getUint32(4, true) !== 2 || view.getUint32(16, true) !== 0x4e4f534a || 20 + size > total)
         throw new Error('Invalid glTF binary.');
       json = JSON.parse(new TextDecoder().decode(await read(20, 20 + size)));
-      binaryStart = 28 + size;
-      binaryLength = total - binaryStart;
+      for (let offset = 20 + size; offset < total;) {
+        if (offset + 8 > total) throw new Error('Invalid glTF binary chunk.');
+        const chunk = new DataView(await read(offset, offset + 8));
+        const length = chunk.getUint32(0, true), kind = chunk.getUint32(4, true);
+        if (offset + 8 + length > total) throw new Error('Invalid glTF binary chunk.');
+        if (kind === 0x004e4942 && binaryStart === undefined) { binaryStart = offset + 8; binaryLength = length; }
+        offset += 8 + length;
+      }
     } else {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error('Could not read model alpha source.');
-      json = await response.json();
+      const response = await alphaFetch(url);
+      json = JSON.parse(new TextDecoder().decode(await alphaBytes(response)));
     }
   }
   if (!json) throw new Error('Missing glTF JSON.');
@@ -244,12 +269,6 @@ async function readSourcePartKeys(url, path, manager) {
       imageRead = buffers.get(def.buffer);
     } else {
       if (binaryStart === undefined || start + def.byteLength > binaryLength) throw new Error('Invalid glTF image buffer.');
-      binaryHeader ||= read(binaryStart - 8, binaryStart).then(bytes => {
-        const view = new DataView(bytes);
-        if (bytes.byteLength !== 8 || view.getUint32(4, true) !== 0x004e4942 || view.getUint32(0, true) !== binaryLength)
-          throw new Error('Invalid glTF binary buffer.');
-      });
-      await binaryHeader;
       imageRead = (from, to) => read(binaryStart + from, binaryStart + to);
     }
     let prefix = new Uint8Array();
@@ -261,20 +280,38 @@ async function readSourcePartKeys(url, path, manager) {
         const joined = new Uint8Array(length); joined.set(prefix); joined.set(suffix, prefix.length); prefix = joined;
       }
       return prefix;
-    });
+    }, 64 * 1024);
   } };
   return sourcePartKeys(json, await opaqueGltfMaterials({ parser }, { strict: true }));
 }
 
-// Shared by every bake snapshot and level load. Failures retry on the next read.
+// A loaded source parser can supply the same metadata decision without another
+// source download. Generated levels must still consult the original file.
+export function rememberOpaqueSourcePartKeys(url, manager, result, opaque) {
+  const key = sourceKey(manager.resolveURL(url));
+  if (!sourceReads.has(key)) sourceReads.set(key, Promise.resolve(sourcePartKeys(result.parser.json, opaque)));
+}
+
+// Permanent/unknown sources retain their stored stamps; only transport failures
+// retry. Auth expiry must reach the bake caller with its HTTP status intact.
 export function opaqueSourcePartKeys(url, path, manager) {
-  const resolved = manager.resolveURL(url);
-  if (!sourceReads.has(resolved)) {
-    const pending = readSourcePartKeys(resolved, path, manager).catch(error => {
-      if (sourceReads.get(resolved) === pending) sourceReads.delete(resolved);
-      throw error;
-    });
-    sourceReads.set(resolved, pending);
+  let resolved;
+  try { resolved = manager.resolveURL(url); }
+  catch { // Missing included source file.
+    const key = sourceKey(url);
+    if (!sourceReads.has(key)) sourceReads.set(key, Promise.resolve(new Set()));
+    return sourceReads.get(key);
   }
-  return sourceReads.get(resolved);
+  const key = sourceKey(resolved);
+  if (!sourceReads.has(key)) {
+    const pending = readSourcePartKeys(resolved, path, manager).catch(error => {
+      if (error.status === 401 || error.transient) {
+        if (sourceReads.get(key) === pending) sourceReads.delete(key);
+        throw error;
+      }
+      return new Set();
+    });
+    sourceReads.set(key, pending);
+  }
+  return sourceReads.get(key);
 }
