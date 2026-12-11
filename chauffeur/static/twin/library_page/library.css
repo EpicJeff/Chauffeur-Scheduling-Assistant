@@ -41,6 +41,7 @@
 #material-library .library-param { border-top:1px solid var(--library-line); padding:10px 0; }
 #material-library .library-param>label { display:inline-block; margin:0 0 0 12px; }
 #material-library .library-param output { float:right; font-variant-numeric:tabular-nums; }
+#material-library [data-plant-cost] { display:block; font-variant-numeric:tabular-nums; }
 #material-library .library-numeric { display:grid; grid-template-columns:minmax(0,1fr) 84px; gap:8px; align-items:center; margin-top:6px; }
 #material-library .library-numeric input { width:100%; min-width:0; font-variant-numeric:tabular-nums; }
 #material-library [hidden] { display:none!important; }

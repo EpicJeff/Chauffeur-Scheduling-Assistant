@@ -9590,10 +9590,62 @@ def house_editor_library(request: Request):
                           ('tree', kit['backdrop_trees'] + kit['specimen_trees'])):
         for preset in presets:
             items[preset] = {'id': preset, 'name': words(preset), 'kind': kind}
+    from services import twin_plants
+    for species in twin_plants.catalogue()['species']:
+        items[species['id']] = {key: species[key] for key in ('id', 'name', 'kind', 'revision', 'base')}
+        items[species['id']]['species'] = True
     from services import twin_imports
     return {'materials': materials, 'items': list(items.values()),
             'imports': twin_imports.catalog(), 'import_limit_mb': twin_imports.limit_mb(),
             'scale': list(twin_library.ITEM_SCALE)}
+
+
+@app.get('/api/house/editor/plants')
+def house_editor_plants(request: Request):
+    from services import twin_plants
+    require_parent_token(request.headers.get('x-member-token') or request.query_params.get('member_token'))
+    try:
+        return twin_plants.catalogue(include_archived=True)
+    except ValueError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=400)
+
+
+def _house_plant_write(request, operation, *args):
+    parent = require_parent_token(request.headers.get('x-member-token') or request.query_params.get('member_token'))
+    try:
+        record = operation(*args, parent['id'])
+    except ValueError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=400)
+    except KeyError as exc:
+        return JSONResponse({'error': exc.args[0]}, status_code=404)
+    global LAST_UPDATE_TIME
+    LAST_UPDATE_TIME = time.time()
+    return record
+
+
+@app.post('/api/house/editor/plants')
+def house_editor_plant_create(request: Request, body: dict = Body(default={})):
+    from services import twin_plants
+    return _house_plant_write(request, twin_plants.create, body)
+
+
+@app.patch('/api/house/editor/plants/{plant_id}')
+def house_editor_plant_update(plant_id: str, request: Request, body: dict = Body(default={})):
+    from services import twin_plants
+    return _house_plant_write(request, twin_plants.update, plant_id, body)
+
+
+@app.post('/api/house/editor/plants/{plant_id}/duplicate')
+def house_editor_plant_duplicate(plant_id: str, request: Request):
+    from services import twin_plants
+    return _house_plant_write(request, twin_plants.duplicate, plant_id)
+
+
+@app.get('/api/house/twin/plants')
+def house_twin_plants():
+    from services import twin_plants
+    catalogue = twin_plants.catalogue(include_archived=True)
+    return {'revision': catalogue['revision'], 'species': {row['id']: row for row in catalogue['species']}}
 
 
 @app.post('/api/house/editor/op')

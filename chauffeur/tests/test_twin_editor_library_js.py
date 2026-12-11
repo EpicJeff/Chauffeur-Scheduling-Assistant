@@ -44,6 +44,7 @@ const imported={id:'import-selection',kind:'door',name:'Front door',thumbnail_ur
 catalogue.items.push({id:'manifest-door',kind:'furniture',name:'Manifest door',thumbnail_url:'/door.png'});
 window.twinManifest={'manifest-door':{kind:'model',object_kind:'door'}};
 globalThis.fetch=async(url,options={})=>{
+ if(String(url).endsWith('/api/house/twin/plants'))return new Response(JSON.stringify({revision:0,species:{}}));
  requests.push([url,options]);let result;
  if(url.endsWith('/materials'))result={materials:materialRows};
  else if(url.endsWith('/materials/material-reveal')){
@@ -257,6 +258,7 @@ const householdMaterial={id:'material-returned',name:'Returned stone',source:'us
 const nativeFetch=globalThis.fetch;
 globalThis.fetch = async (input,options={}) => {
  const url=typeof input==='string'?input:input.url,json=value=>new Response(JSON.stringify(value));
+ if(url.endsWith('/api/house/twin/plants'))return json({revision:0,species:{}});
  if(url.startsWith('data:'))return nativeFetch(input);
  if(url.endsWith('/materials'))return json({revision:7,materials:[finish,latticeFinish,...(householdAdded?[householdMaterial]:[])]});
  if(url.endsWith('/materials/'+householdMaterial.id))return json(householdMaterial);
@@ -481,6 +483,7 @@ abort.abort();view.dispose();console.log(`${passed}/${passed} passed`);
 def run():
     code, output = run_node(REGRESSIONS, {'root': ROOT.as_posix()})
     print(output)
+    assert 'Plant species ' not in output, 'mounted fixture must serve the species catalogue'
     if code:
         raise SystemExit(code)
     from services import twin_model_bridge, twin_model_ops, twin_library
@@ -496,6 +499,7 @@ def run():
     code, output = run_node(SELECTIONS, {'root': ROOT.as_posix(), 'household': twin_store.current(),
         'catalogue': catalogue, 'materials': twin_materials.catalogue()['materials'], 'kit': twin_library.kit('modern_farmhouse')})
     print(output)
+    assert 'Plant species ' not in output, 'mounted fixture must serve the species catalogue'
     if code:
         raise SystemExit(code)
     model = twin_model_bridge.assemble(fixture)[0]
@@ -519,6 +523,7 @@ def run():
         data.write_text(json.dumps({'root': ROOT.as_posix(), 'flat': twin_model_bridge.flatten(model), 'kit': kit}), encoding='utf-8')
         result = subprocess.run([shutil.which('node'), str(driver), str(data)], capture_output=True, text=True, timeout=60)
         print(result.stdout, end='')
+        assert 'Plant species ' not in result.stdout + result.stderr, 'mounted fixture must serve the species catalogue'
         if result.returncode:
             raise AssertionError(result.stderr)
 

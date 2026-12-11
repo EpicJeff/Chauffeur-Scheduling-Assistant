@@ -25,6 +25,85 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_library_plants_opt_in_readiness_and_isolated_seed(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        self.assertIn('library-plants', demo.OPT_IN_SHOTS)
+        self.assertNotIn('library-plants', demo.SHOTS)
+        self.assertIn('Demo Weeping Maple', demo.SURFACE_LABELS['library-plants'])
+        driver = PRELUDE + r'''
+location.pathname='/house/library';
+const tab=new Element('button');tab.dataset.libraryTab='plants';tab.setAttribute('aria-selected','true');document.body.append(tab);
+const canvas=new Element('canvas');canvas.setAttribute('aria-label','Orbit plant preview with 6 ft scale figure');document.body.append(canvas);
+const check=eval('('+input.check+')');assert.equal(check({shot:'library-plants'}).ready,true);
+const spec={shot:'library-plants',final:true};assert.equal(check(spec).ready,false);
+const tile=new Element('button');tile.dataset.plant='plant-demo';tile.setAttribute('aria-pressed','true');document.body.append(tile);
+const name=new Element('input');name.dataset.plantName='';name.value='Demo Weeping Maple';document.body.append(name);
+const cost=new Element('output');cost.dataset.plantCost='';cost.dataset.triangles='13806';document.body.append(cost);
+assert.equal(check(spec).ready,true);cost.dataset.triangles='0';assert.equal(check(spec).ready,false);
+'''
+        code, output = run_node(driver, {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
+        self.assertEqual(code, 0, output)
+        source = r'''
+import os, pathlib, tempfile
+from unittest.mock import patch
+from tools.demo_capture import isolated_data
+from tools.demo_seed import seed_library_plants, INVENTED_TEXT
+os.environ.pop('CHAUFFEUR_DATA_DIR',None)
+try: seed_library_plants()
+except RuntimeError: pass
+else: raise AssertionError('missing demo isolation accepted')
+with tempfile.TemporaryDirectory(prefix='normal_data_') as directory:
+    os.environ['CHAUFFEUR_DATA_DIR']=directory
+    try: seed_library_plants()
+    except RuntimeError: pass
+    else: raise AssertionError('normal storage accepted')
+    assert not list(pathlib.Path(directory).iterdir())
+with isolated_data() as directory:
+    from services import twin_plants, twin_store
+    with patch.object(twin_store,'DATA_DIR',str(pathlib.Path(directory).parent)):
+        try: seed_library_plants()
+        except RuntimeError: pass
+        else: raise AssertionError('external twin store accepted')
+    pid=seed_library_plants()
+    record=twin_plants.get(pid)
+    assert record['name']=='Demo Weeping Maple' and record['name'] in INVENTED_TEXT
+    assert record['base']=='Oak Medium' and record['options']['leaves']['count']==8
+    assert seed_library_plants()==pid
+    twin_plants.archive(pid,True,'demo')
+    assert seed_library_plants()==pid and not twin_plants.get(pid)['archived']
+'''
+        result = subprocess.run([sys.executable, '-c', source], cwd=ROOT,
+                                capture_output=True, text=True, encoding='utf-8', timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_twin_plant_species_opt_in_stills_and_readiness(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        self.assertIn('twin-plant-species', demo.OPT_IN_SHOTS)
+        self.assertNotIn('twin-plant-species', demo.SHOTS)
+        self.assertEqual(demo._still_names(['twin-plant-species']), [
+            'twin-plant-species-high-overview', 'twin-plant-species-high-close',
+            'twin-plant-species-low-overview', 'twin-plant-species-low-close'])
+        driver = PRELUDE + r'''
+location.pathname='/house/twin';
+{const check=eval('('+input.check+')');assert.equal(check({shot:'twin-plant-species'}).ready,false);}
+const view={ready:true,stats:()=>({triangles:1}),
+  plan:{buildings:[{id:'synth-house'}],site:{planting:[{id:'demo-species-base-oak',preset:'Oak Medium'}]}}};
+window.__twin=view;document.body.append(new Element('canvas'));
+const check=eval('('+input.check+')');assert.equal(check({shot:'twin-plant-species'}).ready,true);
+const spec={shot:'twin-plant-species',final:true};assert.equal(check(spec).ready,false);
+view.plan.site.planting.push({id:'demo-species-maple',preset:'Oak Medium',species:'plant-demo'});
+assert.equal(check(spec).ready,false);
+view.plantSpecies={'plant-demo':{id:'plant-demo',revision:1}};
+assert.equal(check(spec).ready,true);
+view.plan.site.planting.shift();assert.equal(check(spec).ready,false);
+'''
+        code, output = run_node(driver, {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
+        self.assertEqual(code, 0, output)
+
     def test_online_model_demo_is_offline_and_has_eight_results(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo, demo_seed
@@ -2355,6 +2434,8 @@ try {
         inventory.extend(['twin-camera-live', 'twin-security-cameras'])
         inventory.extend(demo.SKY_ORBIT_STILLS)
         inventory.append('library-models-online')
+        inventory.append('library-plants')
+        inventory.append('twin-plant-species')
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')
