@@ -35,6 +35,7 @@ stills and preserve unrequested stills. Exit-2 argument errors leave the output
 folder untouched.
 """
 import argparse
+import base64
 import copy
 from contextlib import contextmanager
 import json
@@ -80,6 +81,9 @@ RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event'
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
 OPT_IN_SHOTS += ('library-models-online',)
+FIRE_SHOTS = ('twin-fire-default', 'twin-fire-pit-close', 'twin-fire-gas-close',
+              'twin-fire-fireplace-close', 'twin-fire-effect-close')
+OPT_IN_SHOTS += FIRE_SHOTS
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -198,6 +202,9 @@ SURFACE_LABELS['twin-camera-live'] = 'Porch camera live ring card'
 SURFACE_LABELS['twin-security-cameras'] = 'Security mode with a pinned live camera'
 SURFACE_LABELS.update(dict(zip(SKY_ORBIT_STILLS, ('house orbit at its default height', 'house orbit at eye height', 'look-up tilt at a high sun'))))
 SURFACE_LABELS['library-models-online'] = 'online model library'
+SURFACE_LABELS.update(dict(zip(FIRE_SHOTS, ('all fires at night, default overview',
+    'wood fire pit at night', 'round and linear gas tables at night',
+    'porch fireplace at night', 'fire effect trough at night'))))
 
 OVERVIEW_CAMERA = dict(position=[-9, 12.5, 20], target=[8.3, 0.2, -2.1])
 ROBOT_MOWER_CAMERA = dict(position=[8.2, 3.2, 10.2], target=[4.7, .1, 5.8])
@@ -391,6 +398,22 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     }
   }
   if (shot.startsWith('twin-sky-orbit')) ready = path.endsWith('/house/twin') && twin;
+  if (shot.startsWith('twin-fire-')) {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final && ready) {
+      const drawn = o => {for (let p=o; p; p=p.parent) if (!p.visible) return false; return true;};
+      let pits=0, effects=0;
+      view.scene.traverse(o => {
+        if (!drawn(o)) return;
+        if (o.userData?.fireFlame) pits++;
+        if (o.userData?.effectFixture && o.geometry?.getAttribute('fireData')) effects++;
+      });
+      ready = view.state?.time === 'night' && pits >= 3 && effects >= 2
+        && ['pit','table','line','trough'].every(id => view.live?.peek?.()['switch.demo_fire_'+id]?.state === 'on')
+        && view.plan.site?.fire_pit?.length === 3
+        && view.plan.effect_fixtures?.some(f => f.entity === 'switch.demo_fire_trough');
+    }
+  }
   if (shot === 'twin-overview' || shot === 'twin-gutters') {
     ready = path.endsWith('/house/twin') && twin;
     if (shot === 'twin-gutters' && final) ready = ready && !!window.__demoGutterFrame?.spout;
@@ -1074,8 +1097,12 @@ def process_tree():
         kernel.CloseHandle(job)
 
 
-def capture(out, shots, timeout=82):
+def capture(out, shots, timeout=82, clip=False):
     from tools.demo_isolation import worker_environment
+    if clip:
+        base_environment = worker_environment
+        def worker_environment(data):
+            return dict(base_environment(data), CHAUFFEUR_DEMO_CLIP='1')
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     _clear_shots(out, shots)
@@ -1088,6 +1115,7 @@ def capture(out, shots, timeout=82):
         isolated += ('twin-mowing-mode',)
         isolated += ('twin-mowing-coverage',)
         isolated += ('twin-mower-equipment-editor',)
+        isolated += FIRE_SHOTS
         ordinary = [name for name in shots if name not in isolated]
         if ordinary:
             _capture_staged(out, ordinary, timeout, worker_environment)
@@ -1097,6 +1125,130 @@ def capture(out, shots, timeout=82):
     except BaseException:
         _clear_shots(out, shots)
         raise
+
+
+# Close orbit poses in lot feet: [x, plan-y, height], converted to scene metres.
+# The fireplace opens into the porch, so its camera stands inside the porch.
+FIRE_POSES = {
+    'twin-fire-pit-close': ([3, -25, 6], [3, -17, 2]),
+    'twin-fire-gas-close': ([16.5, -25, 6], [16.5, -17, 2.5]),
+    'twin-fire-fireplace-close': ([7, -2, 6], [7, -8, 3]),
+    'twin-fire-effect-close': ([28, -25, 6], [28, -17, 2.5]),
+}
+
+FIRE_POSE = """async (pose) => {
+  const v=window.__twin;
+  v.levels.go({level:'house'}, {immediate:true});
+  v.setTime('night'); await v.live.refresh(true);
+  if (pose) {
+    const world=([x,y,z]) => [x*.3048,z*.3048,-y*.3048];
+    v.controls.minDistance=.2;v.controls.minPolarAngle=0;v.controls.maxPolarAngle=Math.PI;
+    v.setCameraState({position:world(pose[0]),target:world(pose[1])});
+  }
+  v.render();
+}"""
+
+FIRE_COST = """async () => {
+  const v=window.__twin, r=v.renderer3, gl=r.getContext();
+  const frame=()=>new Promise(done=>requestAnimationFrame(done));
+  let busy=true;
+  const off=v.onFrameTiming((now,state)=>{busy=state.busy;});
+  try {
+    for(let last='',stable=0,i=0;stable<20;i++) {
+      if(i>1800)throw new Error('fire pose never settled');
+      v.render();await frame();
+      const key=[r.info.programs.length,r.info.render.calls,r.info.render.triangles].join(':');
+      stable=key===last&&!busy&&r.info.render.calls>0?stable+1:0;last=key;
+    }
+  } finally {off();}
+  const times=[],pixel=new Uint8Array(4);
+  for(let i=0;i<13;i++) {
+    await frame();
+    const start=performance.now();v.render();
+    // Synchronize the draw so this measures CPU+GPU render time, not vsync.
+    gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+    times.push(performance.now()-start);
+  }
+  times.sort((a,b)=>a-b);
+  const debug=gl.getExtension('WEBGL_debug_shaders');
+  const lines=shader=>{
+    if(!debug||!shader)return null;
+    try {const source=debug.getTranslatedShaderSource(shader);return source?source.split(/\\r?\\n/).length:null;}
+    catch {return null;}
+  };
+  const samplerTypes=new Set(['SAMPLER_2D','SAMPLER_CUBE','SAMPLER_3D','SAMPLER_2D_SHADOW',
+    'SAMPLER_2D_ARRAY','SAMPLER_2D_ARRAY_SHADOW','SAMPLER_CUBE_SHADOW',
+    'INT_SAMPLER_2D','INT_SAMPLER_3D','INT_SAMPLER_CUBE','INT_SAMPLER_2D_ARRAY',
+    'UNSIGNED_INT_SAMPLER_2D','UNSIGNED_INT_SAMPLER_3D','UNSIGNED_INT_SAMPLER_CUBE',
+    'UNSIGNED_INT_SAMPLER_2D_ARRAY'].map(k=>gl[k]).filter(k=>k!==undefined));
+  const programs=new Set();
+  v.scene.traverse(o=>{
+    // effectMesh tags every effect; fireData singles out fire (including fireplaces).
+    if(!o.userData?.fireFlame && !(o.userData?.effectFixture&&o.geometry?.getAttribute('fireData')))return;
+    for(const material of Array.isArray(o.material)?o.material:[o.material]) {
+      if(!material)continue;
+      const props=r.properties.get(material);
+      for(const p of props.programs?.values()||[])programs.add(p);
+      if(props.currentProgram)programs.add(props.currentProgram);
+    }
+  });
+  const flamePrograms=[...programs].map(p=>{
+    let samplers=0;
+    for(let i=0;i<gl.getProgramParameter(p.program,gl.ACTIVE_UNIFORMS);i++) {
+      const u=gl.getActiveUniform(p.program,i);if(u&&samplerTypes.has(u.type))samplers+=u.size;
+    }
+    return {name:p.name, vertexLines:lines(p.vertexShader),fragmentLines:lines(p.fragmentShader),
+      samplers,linkMs:null}; // WebGL exposes no elapsed link time for an already linked program.
+  });
+  if(!flamePrograms.length)throw new Error('no compiled fire flame programs');
+  r.info.reset();v.render();
+  return {calls:r.info.render.calls,triangles:r.info.render.triangles,programs:r.info.programs.length,
+    medianMs:times[6],flamePrograms};
+}"""
+
+FIRE_CLIP = """async () => {
+  const v=window.__twin,canvas=v.renderer3.domElement;
+  const mimeType=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm']
+    .find(type=>MediaRecorder.isTypeSupported(type));
+  if(!mimeType)throw new Error('WebM recording unavailable');
+  const stream=canvas.captureStream(30),chunks=[];
+  let recorder,handle;
+  try {
+    recorder=new MediaRecorder(stream,{mimeType,videoBitsPerSecond:6000000});
+    const stopped=new Promise((resolve,reject)=>{
+      recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
+      recorder.onstop=resolve;recorder.onerror=e=>reject(new Error(e.error?.message||'WebM recording failed'));
+    });
+    const draw=()=>{v.render();handle=requestAnimationFrame(draw);};
+    recorder.start();draw();
+    await new Promise(resolve=>setTimeout(resolve,4000));
+    recorder.stop();await stopped;
+    const bytes=new Uint8Array(await new Blob(chunks,{type:mimeType}).arrayBuffer());
+    if(!bytes.length)throw new Error('empty fire clip');
+    let binary='';for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));
+    return btoa(binary);
+  } finally {
+    cancelAnimationFrame(handle);
+    if(recorder?.state==='recording')recorder.stop();
+    stream.getTracks().forEach(track=>track.stop());
+  }
+}"""
+
+
+def _capture_fire(page, name, save, goto_surface, out, clip=False):
+    goto_surface(page, name, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+    with _shot_stage(name, 'night fire pose', timeout=MODEL_READY_TIMEOUT):
+        page.evaluate(FIRE_POSE, FIRE_POSES.get(name))
+    # save() warms the scene through the shared _settle path. Measure after that
+    # warmup so the program inventory is the one used by the still and clip.
+    save(page, name, True)
+    with _shot_stage(name, 'fire cost probe', timeout=MODEL_READY_TIMEOUT):
+        stats = page.evaluate(FIRE_COST)
+        _assert_surface(page, name, final=True)
+    (Path(out) / (name + '.json')).write_text(json.dumps(stats, indent=2), encoding='utf-8')
+    if clip:
+        with _shot_stage(name, 'four second fire clip'):
+            (Path(out) / (name + '.webm')).write_bytes(base64.b64decode(page.evaluate(FIRE_CLIP), validate=True))
 
 
 # High summer sun over the demo house (lat 40, lon 0: about 73 degrees up at local noon).
@@ -1315,6 +1467,8 @@ def _still_names(shots):
 def _clear_shots(out, shots):
     for name in _still_names(shots):
         (out / (name + '.png')).unlink(missing_ok=True)
+        if name in FIRE_SHOTS:
+            (out / (name + '.webm')).unlink(missing_ok=True)
     # Measurements belong to one run; a failed retry must not leave the last one.
     for shot in dict.fromkeys([*shots, *_still_names(shots)]):
         (out / (shot + '.json')).unlink(missing_ok=True)
@@ -1339,6 +1493,12 @@ def _publish_stills(stage, out, shots):
                 os.close(descriptor)
                 shutil.copyfile(stage / (shot + '.json'), filename)
                 os.replace(filename, out / (shot + '.json'))
+            if shot in FIRE_SHOTS and (stage / (shot + '.webm')).is_file():
+                descriptor, filename = tempfile.mkstemp(prefix='.chauffeur-demo-', suffix='.tmp', dir=out)
+                pending.append((Path(filename), out / (shot + '.webm')))
+                os.close(descriptor)
+                shutil.copyfile(stage / (shot + '.webm'), filename)
+                os.replace(filename, out / (shot + '.webm'))
     finally:
         for temporary, _destination in pending:
             temporary.unlink(missing_ok=True)
@@ -2047,6 +2207,10 @@ def _capture_pages(served, data, token, out, shots):
     with _open_browser(served, launch_args=H.GPU_ARGS, device_scale_factor=1,
                        reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as desktop:
         desktop.set_viewport_size(dict(width=1600, height=900))
+        for name in FIRE_SHOTS:
+            if name in shots:
+                setup_page(desktop)
+                _capture_fire(desktop, name, save, goto_surface, out, clip=data.get('clip', False))
         if 'my-day' in shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,
@@ -3383,6 +3547,10 @@ def _run_worker(out, shots, now, guard):
     try:
         from tools.demo_seed import seed
         data, fake = seed(now.date())
+        if any(s in FIRE_SHOTS for s in shots):
+            from tools.demo_seed import seed_fire_lookdev
+            seed_fire_lookdev(fake)
+        data['clip'] = os.environ.get('CHAUFFEUR_DEMO_CLIP') == '1'
         if 'twin-first-person' in shots:
             from tools.demo_seed import seed_first_person
             seed_first_person()
@@ -3518,6 +3686,7 @@ def main(argv=None):
         parser.add_argument('--out')
         parser.add_argument('--shot', action='append', default=[])
         parser.add_argument('--list', action='store_true')
+        parser.add_argument('--clip', action='store_true', help='also record a four second WebM for each fire shot')
         # Validate after --list so listing never depends on a capture deadline.
         parser.add_argument('--timeout', default='82', metavar='SECONDS',
                             help='worker deadline in seconds (30-600; default: 82)')
@@ -3540,7 +3709,10 @@ def main(argv=None):
         print('demo_capture: ' + ' '.join(str(error).split()), file=sys.stderr)
         return 2
     try:
-        capture(args.out, list(dict.fromkeys(args.shot)) or list(SHOTS), timeout=timeout)
+        options = dict(timeout=timeout)
+        if args.clip:
+            options['clip'] = True
+        capture(args.out, list(dict.fromkeys(args.shot)) or list(SHOTS), **options)
         return 0
     except BaseException as error:
         print('demo_capture: ' + (' '.join(str(error).split()) or type(error).__name__), file=sys.stderr)

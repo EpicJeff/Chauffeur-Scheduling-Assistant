@@ -25,6 +25,133 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_fire_shots_isolation_clip_flag_and_publication(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        self.assertEqual(len(demo.FIRE_SHOTS), 5)
+        for name in demo.FIRE_SHOTS:
+            self.assertIn(name, demo.OPT_IN_SHOTS)
+            self.assertIn(name, demo.SURFACE_LABELS)
+            self.assertNotIn(name, demo.SHOTS)
+        self.assertEqual(demo._still_names(demo.FIRE_SHOTS), list(demo.FIRE_SHOTS))
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', *demo.FIRE_SHOTS], clip=True)
+            self.assertEqual([c.args[1] for c in worker.call_args_list],
+                             [['twin-overview'], *[[n] for n in demo.FIRE_SHOTS]])
+            self.assertEqual(worker.call_args.args[3]('demo-data')['CHAUFFEUR_DEMO_CLIP'], '1')
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, 'capture') as capture:
+            self.assertEqual(demo.main(['--out', out, '--shot', demo.FIRE_SHOTS[0], '--clip']), 0)
+            self.assertTrue(capture.call_args.kwargs['clip'])
+        with tempfile.TemporaryDirectory() as stage, tempfile.TemporaryDirectory() as directory:
+            out=Path(directory); name=demo.FIRE_SHOTS[0]
+            for suffix in ('.png','.json','.webm'):
+                (Path(stage)/(name+suffix)).write_bytes(b'demo')
+            other=out/'unrequested.webm';other.write_bytes(b'keep')
+            demo._publish_stills(Path(stage),out,[name])
+            for suffix in ('.png','.json','.webm'):
+                self.assertEqual((out/(name+suffix)).read_bytes(),b'demo')
+            demo._clear_shots(out,[name])
+            self.assertEqual(list(out.iterdir()),[other])
+
+    def test_fire_capture_executes_pose_cost_still_and_optional_clip(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        name=demo.FIRE_SHOTS[1];page=Mock();save=Mock();goto=Mock()
+        stats=dict(calls=30,triangles=1200,programs=5,medianMs=4,flamePrograms=[])
+        with tempfile.TemporaryDirectory() as directory, patch.object(demo,'_assert_surface'):
+            page.evaluate.side_effect=[None,stats,'ZGVtbyB3ZWJt']
+            demo._capture_fire(page,name,save,goto,directory,clip=True)
+            self.assertEqual(json.loads((Path(directory)/(name+'.json')).read_text()),stats)
+            self.assertEqual((Path(directory)/(name+'.webm')).read_bytes(),b'demo webm')
+        goto.assert_called_once_with(page,name,'house/twin?tier=high&test=1&panel=true&kiosk=true')
+        save.assert_called_once_with(page,name,True)
+        self.assertEqual([c.args[0] for c in page.evaluate.call_args_list],
+                         [demo.FIRE_POSE,demo.FIRE_COST,demo.FIRE_CLIP])
+
+    def test_fire_cost_and_pose_execute_in_node(self):
+        sys.path[:0] = [str(ROOT), str(ROOT/'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        driver=PRELUDE+r'''
+const {buildFire}=await import(file('static/twin/effects/fire.js'));
+const effect=buildFire({path:[[0,0,0],[4,0,0]]});
+// Real effect geometry must be discoverable even without the pit-only fireFlame tag.
+assert.ok(effect.group.children.every(o=>o.userData.effectFixture&&o.geometry.getAttribute('fireData')));
+const prog={name:'fire',program:{},vertexShader:{},fragmentShader:{}};
+let draws=0,reads=0,unsubscribed=0,fireFrames=0,refresh=0,pose=null;
+globalThis.requestAnimationFrame=f=>{fireFrames++;f();};
+const renderer={info:{programs:[prog],render:{calls:7,triangles:90},reset(){}},
+  properties:{get:()=>({programs:new Map([['fire',prog]]),currentProgram:prog})},
+  getContext:()=>gl};
+const gl={ACTIVE_UNIFORMS:1,SAMPLER_2D:2,RGBA:3,UNSIGNED_BYTE:4,
+  getExtension:()=>({getTranslatedShaderSource:()=> 'a\nb\nc'}),
+  getProgramParameter:()=>2,getActiveUniform:(p,i)=>({type:i===0?2:99,size:2}),
+  readPixels:()=>reads++};
+window.__twin={renderer3:renderer,scene:effect.group,
+  render(){draws++;this.listener?.(0,{busy:draws<4});},
+  onFrameTiming(f){this.listener=f;return ()=>{unsubscribed++;this.listener=null;};},
+  levels:{go(){}},controls:{},setCameraState(p){pose=p;},
+  setTime(t){assert.equal(t,'night');},live:{async refresh(force){assert.equal(force,true);refresh++;}}};
+await eval('('+input.pose+')')(input.camera);
+assert.equal(refresh,1);assert.ok(Math.abs(pose.position[1]-6*.3048)<1e-9);
+const stats=await eval('('+input.cost+')')();
+assert.equal(reads,13);assert.equal(unsubscribed,1);assert.ok(fireFrames>=33);
+assert.equal(stats.calls,7);assert.equal(stats.programs,1);assert.equal(stats.flamePrograms.length,1);
+assert.deepEqual(stats.flamePrograms[0],{name:'fire',vertexLines:3,fragmentLines:3,samplers:2,linkMs:null});
+gl.getExtension=()=>null;
+const fallback=await eval('('+input.cost+')')();
+assert.equal(fallback.flamePrograms[0].fragmentLines,null);
+window.__twin.scene={traverse(){}};
+await assert.rejects(eval('('+input.cost+')')(),/no compiled fire/);
+'''
+        code,output=run_node(driver,{'root':ROOT.as_posix(),'pose':demo.FIRE_POSE,
+                                    'cost':demo.FIRE_COST,'camera':demo.FIRE_POSES['twin-fire-pit-close']})
+        self.assertEqual(code,0,output)
+
+    def test_fire_readiness_requires_night_and_all_visible_fire_types(self):
+        sys.path[:0] = [str(ROOT), str(ROOT/'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        code,output=run_node(PRELUDE+r'''
+location.pathname='/house/twin';document.body.append(document.createElement('canvas'));
+const nodes=[...Array.from({length:3},()=>({visible:true,userData:{fireFlame:true}})),
+  ...Array.from({length:2},()=>({visible:true,userData:{effectFixture:true},geometry:{getAttribute:()=>true}}))];
+window.__twin={ready:true,state:{time:'night'},stats:()=>({triangles:1}),
+  live:{peek:()=>Object.fromEntries(['pit','table','line','trough'].map(id=>['switch.demo_fire_'+id,{state:'on'}]))},
+  plan:{buildings:[{id:'synth-house'}],site:{fire_pit:[{},{},{}]},effect_fixtures:[{entity:'switch.demo_fire_trough'}]},
+  scene:{traverse:f=>nodes.forEach(f)}};
+const guard=eval('('+input.check+')'),ready=()=>guard({shot:'twin-fire-default',final:true}).ready;
+assert.equal(ready(),true);window.__twin.state.time='day';assert.equal(ready(),false);
+window.__twin.state.time='night';nodes[0].visible=false;assert.equal(ready(),false);nodes[0].visible=true;
+nodes[3].parent={visible:false};assert.equal(ready(),false);nodes[3].parent=null;
+window.__twin.plan.buildings=[];assert.equal(ready(),false);
+''',{'root':ROOT.as_posix(),'check':demo.SURFACE_STATE})
+        self.assertEqual(code,0,output)
+
+    def test_fire_clip_records_four_seconds_and_releases_tracks(self):
+        sys.path[:0] = [str(ROOT), str(ROOT/'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        code,output=run_node(PRELUDE+r'''
+let stoppedTracks=0,cancelled=0,started=0,delay=0;
+const stream={getTracks:()=>[{stop(){stoppedTracks++;}}]};
+window.__twin={render(){},renderer3:{domElement:{captureStream(fps){assert.equal(fps,30);return stream;}}}};
+globalThis.requestAnimationFrame=()=>123;globalThis.cancelAnimationFrame=h=>{assert.equal(h,123);cancelled++;};
+globalThis.setTimeout=(f,ms)=>{delay=ms;f();};
+globalThis.MediaRecorder=class {
+  static isTypeSupported(type){return type==='video/webm;codecs=vp8';}
+  constructor(s,opts){assert.equal(s,stream);assert.equal(opts.mimeType,'video/webm;codecs=vp8');this.state='inactive';}
+  start(){started++;this.state='recording';}
+  stop(){this.state='inactive';this.ondataavailable({data:new Blob(['demo clip'])});this.onstop();}
+};
+const clip=eval('('+input.clip+')');
+assert.equal(atob(await clip()),'demo clip');assert.equal(started,1);assert.equal(delay,4000);
+assert.equal(stoppedTracks,1);assert.equal(cancelled,1);
+MediaRecorder.isTypeSupported=()=>false;
+await assert.rejects(clip(),/WebM recording unavailable/);
+''',{'root':ROOT.as_posix(),'clip':demo.FIRE_CLIP})
+        self.assertEqual(code,0,output)
+
     def test_online_model_demo_is_offline_and_has_eight_results(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo, demo_seed
@@ -2355,6 +2482,7 @@ try {
         inventory.extend(['twin-camera-live', 'twin-security-cameras'])
         inventory.extend(demo.SKY_ORBIT_STILLS)
         inventory.append('library-models-online')
+        inventory.extend(demo.FIRE_SHOTS)
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')
