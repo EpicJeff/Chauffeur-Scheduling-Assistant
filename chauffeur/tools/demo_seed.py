@@ -892,6 +892,32 @@ def seed_pad_edge_focus():
     twin_store.update_model(place, 'edit', note='demo pad edge focus')
 
 
+def seed_sloped_pad():
+    """Invented patio and four edge treatments, only in its isolated worker."""
+    from services import twin_store
+
+    def place(before):
+        model = copy.deepcopy(before)
+        pad = {
+            'id': 'demo-sloped-pad', 'polygon': [[-16, -16], [-4, -16], [-4, -4], [-16, -4]],
+            'height': 1, 'blend': 6, 'rise_ft': [0, .5, 2, 1.5], 'blends': [2, 4, 6, 3],
+            'edges': [
+                {'edge': 'sharp', 'wall': {'material': 'block', 'thickness_in': 8, 'above_in': 0,
+                    'top': 'stepped', 'cap': {'thickness_in': 2, 'overhang_in': 1}}},
+                {'edge': 'sharp', 'wall': {'material': 'block', 'thickness_in': 8, 'above_in': 0}},
+                {'edge': 'sharp', 'stair': {'riser_in': 7, 'tread_in': 11, 'treads': True}},
+                {'edge': 'sharp', 'stair': {'riser_in': 7, 'tread_in': 11, 'treads': False}},
+            ],
+        }
+        site = model['site']
+        site['terraces'] = [p for p in site.get('terraces', []) if p['id'] != pad['id']] + [pad]
+        patio = {'id': 'demo-sloped-patio', 'kind': 'patio', 'polygon': copy.deepcopy(pad['polygon']), 'material': 'concrete'}
+        site['hardscape'] = [p for p in site.get('hardscape', []) if p['id'] != patio['id']] + [patio]
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo sloped patio corner focus')
+
+
 def seed(today=None):
     """Load only invented data into the caller's already-isolated service store."""
     directory = fresh_data_folder()  # MUST precede every service import/write

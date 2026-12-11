@@ -185,8 +185,12 @@ function corpusFixture(){
   hardscape:[{id:'path',kind:'path',points:[[16,0],[16,15]],width:2}],pool:{polygon:square(20,20,10),depth:5,
    features:[{id:'ledge',kind:'ledge',polygon:square(20,20,2),depth_in:10}]},
   furniture:[{id:'chair',asset:'test-chair',at:[30,0]}],look:{lawn:{tint:'#224422',amount:.2}}};
- if(input.case?.includes('_pad_blend')||input.case?.includes('_pad_zero_rise'))
-  Object.assign(p.site.terraces[0],{rise_ft:[0,1,2,1],blends:[2,4,6,8]});
+ if(input.case?.includes('_pad_blend')||input.case?.includes('_pad_zero_rise')||input.case?.includes('_pad_corner')||input.case?.includes('_pad_wall_top'))
+  Object.assign(p.site.terraces[0],{rise_ft:[0,1,2,1],blends:[2,4,6,8],edges:Array.from({length:4},()=>({edge:'slope'}))});
+ // Saved plans have canonical defaults; the editor copies the latest wall
+ // when changing Top, including thickness and the above-ground offset.
+ if(input.case?.includes('_pad_wall_top'))p.site.terraces[0].edges=[{edge:'sharp',wall:{material:'block',thickness_in:8,above_in:0,
+  ...(!input.case.endsWith('_stepped')?{top:'stepped'}:{})}},{edge:'slope'},{edge:'slope'},{edge:'slope'}];
  if(input.case?.includes('_under_building'))p.site.terraces.push({id:'under-b',polygon:square(39,-1,14),height:1,blend:0});
  if(input.case?.includes('_site_planting')){
   p.site.planting=[{id:'cmp-shrub',kind:'shrub',preset:'shrub',at:[32,20],height:3,seed:7,by:'compose',object_kind:'plant'}];
@@ -315,6 +319,10 @@ const cases={
  update_pad_blend:{op:'update_pad',id:'pad',blend:3},
  update_pad_blend_explicit:{op:'update_pad',id:'pad',blend:3,blends:[1,2,3,4]},
  update_pad_zero_rise:{op:'update_pad',id:'pad',rise_ft:[0,0,0,0]},
+ update_pad_corner_height:{op:'update_pad',id:'pad',rise_ft:[0,1,3,1]},
+ update_pad_corner_blend:{op:'update_pad',id:'pad',blends:[2,9,6,8]},
+ update_pad_wall_top_stepped:{op:'update_pad',id:'pad',edges:[{edge:'sharp',wall:{material:'block',thickness_in:8,above_in:0,top:'stepped'}},{edge:'slope'},{edge:'slope'},{edge:'slope'}]},
+ update_pad_wall_top_follow:{op:'update_pad',id:'pad',edges:[{edge:'sharp',wall:{material:'block',thickness_in:8,above_in:0}},{edge:'slope'},{edge:'slope'},{edge:'slope'}]},
  update_pool_feature:{op:'update_pool_feature',id:'ledge',depth_in:20},
  update_porch_post:{op:'update_porch_post',building:'a',porch:'porch',post:'post:porch:0',at:[2,-4],size:.75},
  update_site_shape:{op:'update_site_shape',list:'hardscape',id:'path',points:[[16,0],[18,15]]},
@@ -454,6 +462,10 @@ const expected={
   "update_pad_blend": true,
   "update_pad_blend_explicit": true,
   "update_pad_zero_rise": true,
+  "update_pad_corner_height": true,
+  "update_pad_corner_blend": true,
+  "update_pad_wall_top_stepped": true,
+  "update_pad_wall_top_follow": true,
   "update_pool_feature": true,
   "update_porch_post": true,
   "update_porch_post_kept": true,
@@ -569,10 +581,10 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    const differences=renderDifferences(local.plan,input.answer);
    assert.ok(!differences.length,id+' local plan matches server render key: '+JSON.stringify(differences.slice(0,12)));
   }
-  if(id.startsWith('update_pad_blend')||id==='update_pad_zero_rise'){
+  if(id.startsWith('update_pad_blend')||id==='update_pad_zero_rise'||id.startsWith('update_pad_corner')||id.startsWith('update_pad_wall_top')){
    assert.ok(input.answer,'pad array corpus has an authoritative server answer');
    const pad=p=>p.site.terraces.find(p=>p.id==='pad');
-   for(const key of ['polygon','height','blend','rise_ft','blends'])
+   for(const key of ['polygon','height','blend','rise_ft','blends','edges'])
     assert.deepEqual(pad(local.plan)[key],pad(input.answer)[key],'local pad '+key+' matches server');
    if(id==='update_pad_blend')assert.ok(!('blends' in pad(local.plan)),'scalar blend clears corner blends');
    if(id==='update_pad_zero_rise')assert.ok(!('rise_ft' in pad(local.plan)),'zero rises normalize away');
@@ -841,7 +853,7 @@ def run_case(case):
     started = time.perf_counter()
     payload = {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}
     structure_case = case.removesuffix('_kept') in {'move_building', 'rotate_building', 'move_roof', 'move_roof_with_dormer', 'update_stair', 'set_building_base', 'set_room_floor_offset', 'place_device', 'set_foundation'}
-    pad_array_case = case.startswith('update_pad_blend') or case == 'update_pad_zero_rise'
+    pad_array_case = case.startswith(('update_pad_blend', 'update_pad_corner', 'update_pad_wall_top')) or case == 'update_pad_zero_rise'
     if structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
         if code:

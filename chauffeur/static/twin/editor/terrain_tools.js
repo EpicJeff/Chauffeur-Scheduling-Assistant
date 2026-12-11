@@ -18,12 +18,15 @@ import { materialSlot } from './material_slot.js';
 import { surfaceDescription } from './material_catalog.js';
 import { retainingWallRole } from '../twin_retaining_wall.js';
 import { drawStairFields, drawRailFields } from './stair_fields.js';
-import { stairTopLift } from '../pad_edge_geometry.js';
+import { stairTopLift, padStairFall } from '../pad_edge_geometry.js';
 import { contains } from '../twin_generator.js';
 import { DRAG_THRESHOLD_PX, HANDLE_HIT_PX } from './picking.js';
 
 const FT = .3048;
 const formatInches = value => String(Math.round(value * 100) / 100);
+const signedHeight = value => value < 0 ? `−${Math.abs(value)}` : `${value > 0 ? '+' : ''}${value}`;
+const shownHeight = value => signedHeight(Math.round(value * 1000) / 1000);
+const padHeights = pad => padSloped(pad) ? padHeightRange(pad).map(shownHeight).join(' to ') : signedHeight(pad.height);
 const words = { terraces: 'Terrace pad', ledge: 'Tanning ledge', steps: 'Steps', spa: 'Spa', ...siteShapeLabels };
 const mid = poly => [0, 1].map(i => poly.reduce((n, p) => n + p[i], 0) / poly.length);
 export function siteRows(plan) {
@@ -59,7 +62,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   previewLine.renderOrder = 10; group.add(markEditorOverlay(previewLine));
   const raycaster = new THREE.Raycaster();
   let chosen = null, drawing = null, gesture = null, handles = [], busy = false, grade = false, signature = '', menu = false;
-  let padDrag = null, focusedEdge = null, focusedCornerCount = null;
+  let padDrag = null, focusedEdge = null, focusedCorner = null, focusedCornerCount = null;
   let finishButton = null, sceneKey = '';
   const slotRows = new Set();
   const ownSlot = row => slotRows.add(row);
@@ -103,11 +106,11 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     if (target) { target.geometry.dispose(); target.geometry = geo; }
     else { const object = new THREE.Line(geo, lineMaterial); object.renderOrder = lineMaterial === focusedMaterial ? 11 : 10; group.add(markEditorOverlay(object)); }
   }
-  function label(text, p, height, handle) {
+  function label(text, p, height, handle, offset = [0, 0]) {
     const screen = project(p, height); if (!screen) return;
     const n = node('span', text); n.className = handle ? 'editor-handle editor-lot-handle' : 'editor-terrain-label';
     if (handle?.focused) n.classList.add('is-focused');
-    n.style.left = `${screen[0]}px`; n.style.top = `${screen[1]}px`; layer.append(n);
+    n.style.left = `${screen[0] + offset[0]}px`; n.style.top = `${screen[1] + offset[1]}px`; layer.append(n);
     if (handle) handles.push({ ...handle, at: p, screen });
   }
   function graphics() {
@@ -118,12 +121,16 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     for (const pad of pads) {
       if (view.isPieceHidden?.({id:pad.id,kind:'pad'})) continue;
       const poly = gesture?.kind === 'vertex' && chosen?.id === pad.id ? gesture.polygon : pad.polygon;
-      const centre = mid(poly), height = groundAt(getPlan(), ...centre), shown = Math.round(height * 1000) / 1000;
-      line(poly, undefined, true); label(`${shown > 0 ? '+' : ''}${shown} ft`, centre, height);
+      const centre = mid(poly), height = groundAt(getPlan(), ...centre);
+      line(poly, undefined, true); label(`${padSloped(pad) ? padHeights(pad) : shownHeight(height)} ft`, centre, height);
       if (chosen?.id === pad.id && view.isPiecePickable?.({id:pad.id,kind:'pad'}) !== false) {
         if (focusedEdge !== null && focusedEdge < poly.length) line([poly[focusedEdge], poly[(focusedEdge + 1) % poly.length]], undefined, false, undefined, focusedMaterial);
-        vertexHandles(poly).forEach(h => label(h.insert ? '+' : '•', h.at, groundAt(getPlan(), ...h.at),
-          { ...h, focused: focusedEdge !== null && !h.insert && [focusedEdge, (focusedEdge + 1) % poly.length].includes(h.index) }));
+        vertexHandles(poly).forEach(h => {
+          const height = h.insert ? padEdgeAt(pad, h.index, .5).height : padCornerHeight(pad, h.index);
+          label(h.insert ? '+' : '•', h.at, height,
+            { ...h, focused: !h.insert && (focusedCorner === h.index || focusedEdge !== null && [focusedEdge, (focusedEdge + 1) % poly.length].includes(h.index)) });
+          if (!h.insert && padSloped(pad)) label(`${shownHeight(height)} ft`, h.at, height, undefined, [28, -18]);
+        });
       }
     }
     if (drawing) {
@@ -148,7 +155,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       view.controls.enabled = g.enabled;
       if (canvas.hasPointerCapture(g.pointer)) canvas.releasePointerCapture(g.pointer);
     }
-    draft.cancel(); drawing = null; chosen = null; focusedEdge = null; focusedCornerCount = null; menu = false; card.hidden = true; graphics();
+    draft.cancel(); drawing = null; chosen = null; focusedEdge = null; focusedCorner = null; focusedCornerCount = null; menu = false; card.hidden = true; graphics();
     clearStatus();
     dock?.properties.clear(card);
   }
@@ -206,7 +213,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     const indicator = node('div'); indicator.className = 'editor-pad-drop'; indicator.hidden = true; indicator.setAttribute('aria-hidden', 'true');
     const rows = [];
     for (let index = pads.length - 1; index >= 0; index--) {
-      const pad = pads[index], height = pad.height < 0 ? `−${Math.abs(pad.height)}` : `${pad.height > 0 ? '+' : ''}${pad.height}`;
+      const pad = pads[index], height = padHeights(pad);
       let suppressClick = false;
       const row = button(undefined, event => {
         if (suppressClick) { suppressClick = false; event.preventDefault(); return; }
@@ -273,12 +280,14 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   }
   // Rebuilding the same yard piece's card (an edge type, a layout, a shape field) keeps the person's place.
   let cardSubject = null, renderedFocus = null, scrollFocus = false;
-  const cardFocus = () => focusedEdge === null ? null : JSON.stringify([chosen, focusedEdge]);
-  const cardSignature = () => JSON.stringify([chosen, focusedEdge, current(), drawing?.points.length, menu, canEdit(), getPlan()?.site]);
+  const cardFocus = () => focusedEdge === null && focusedCorner === null ? null : JSON.stringify([chosen, focusedEdge, focusedCorner]);
+  const cardSignature = () => JSON.stringify([chosen, focusedEdge, focusedCorner, current(), drawing?.points.length, menu, canEdit(), getPlan()?.site]);
   function syncEdgeRows() {
     for (const row of card.querySelectorAll('details')) {
-      if (row.dataset.edge === undefined) continue;
-      const focused = Number(row.dataset.edge) === focusedEdge;
+      if (row.dataset.keepPlace === 'corner-heights' && focusedCorner !== null) row.open = true;
+      const corner = row.dataset.corner !== undefined;
+      if (!corner && row.dataset.edge === undefined) continue;
+      const focused = Number(corner ? row.dataset.corner : row.dataset.edge) === (corner ? focusedCorner : focusedEdge);
       row.open = focused;
       row.setAttribute('aria-current', String(focused));
     }
@@ -289,7 +298,9 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     const focus = cardFocus(), shouldScroll = focus !== null && (scrollFocus || focus !== renderedFocus);
     renderedFocus = focus; scrollFocus = false;
     const result = same ? keepPlace(card, drawCardNow) : drawCardNow();
-    const row = shouldScroll && [...card.querySelectorAll('details')].find(row => Number(row.dataset.edge) === focusedEdge);
+    const row = shouldScroll && [...card.querySelectorAll('details')].find(row => focusedCorner !== null
+      ? row.dataset.corner !== undefined && Number(row.dataset.corner) === focusedCorner
+      : row.dataset.edge !== undefined && Number(row.dataset.edge) === focusedEdge);
     if (row) globalThis.requestAnimationFrame?.(() => { if (card.contains(row)) row.scrollIntoView({ block: 'nearest' }); });
     return result;
   }
@@ -376,8 +387,42 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       card.append(forward, back);
       const update = change => save({ op: 'update_pad', id: piece.id, ...change });
       field('Pad height (ft)', piece.height, height => update({ height }));
-      card.append(button('Down 0.5 ft', () => update({ height: current().height - .5 })), button('Up 0.5 ft', () => update({ height: current().height + .5 })));
+      const down = button('Down 0.5 ft', () => update({ height: current().height - .5 })), up = button('Up 0.5 ft', () => update({ height: current().height + .5 }));
+      down.disabled = up.disabled = !canEdit(); card.append(down, up);
       field('Blend (ft)', piece.blend ?? 6, blend => update({ blend }));
+      if (piece.blends) {
+        const note = node('p', 'Setting this replaces the corner blends.'); note.className = 'place-muted'; card.append(note);
+      }
+      let cornerHost = card;
+      if (piece.polygon.length > 12) {
+        cornerHost = node('details'); cornerHost.dataset.keepPlace = 'corner-heights'; cornerHost.open = focusedCorner !== null;
+        cornerHost.append(node('summary', 'Corner heights')); card.append(cornerHost);
+      }
+      piece.polygon.forEach((_, i) => {
+        const row = node('details'); row.dataset.corner = String(i); row.className = 'editor-pad-corner';
+        row.append(node('summary', `Corner ${i + 1} · ${shownHeight(padCornerHeight(piece, i))} ft`));
+        row.open = focusedCorner === i; row.setAttribute('aria-current', String(row.open)); cornerHost.append(row);
+        listen(row, 'toggle', () => {
+          if (!card.contains(row) || row.open === (focusedCorner === i)) return;
+          focusedCorner = row.open ? i : null;
+          if (row.open) focusedEdge = null;
+          focusedCornerCount = current().polygon.length;
+          syncEdgeRows(); graphics(); renderedFocus = cardFocus(); signature = cardSignature();
+        });
+        const setHeight = value => {
+          const latest = current(), rise_ft = latest.polygon.map((_, j) => latest.rise_ft?.[j] ?? 0);
+          rise_ft[i] = value - latest.height;
+          return update({ rise_ft });
+        };
+        field('Height (ft)', padCornerHeight(piece, i), setHeight, undefined, true, row);
+        field('Blend (ft)', piece.blends?.[i] ?? piece.blend ?? 6, value => {
+          const latest = current(), blends = latest.polygon.map((_, j) => latest.blends?.[j] ?? latest.blend ?? 6);
+          blends[i] = value; return update({ blends });
+        }, undefined, true, row);
+        const down = button('Down 0.5 ft', () => setHeight(padCornerHeight(current(), i) - .5));
+        const up = button('Up 0.5 ft', () => setHeight(padCornerHeight(current(), i) + .5));
+        down.disabled = up.disabled = !canEdit(); row.append(down, up);
+      });
       piece.polygon.forEach((_, i) => {
         const edge = piece.edges?.[i] || { edge: 'slope' };
         const row = node('details'); row.dataset.edge = String(i); row.className = 'editor-pad-edge';
@@ -394,6 +439,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
           // assignments. Ignore stale rows and assignments already in sync.
           if (!card.contains(row) || row.open === (focusedEdge === i)) return;
           focusedEdge = row.open ? i : null; focusedCornerCount = piece.polygon.length;
+          if (row.open) focusedCorner = null;
           syncEdgeRows(); graphics();
           renderedFocus = cardFocus(); signature = cardSignature();
         });
@@ -440,6 +486,10 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         if (kind === 'wall') {
           number('Thickness (in)', value.thickness_in ?? 8, 4, 24, thickness_in => change({ thickness_in }));
           number('Above ground (in)', value.above_in ?? 0, 0, 36, above_in => change({ above_in }));
+          edgeField(`Edge ${i + 1} Top`, value.top || 'follow', top => {
+            const next = latest(); if (top === 'follow') delete next.top; else next.top = top;
+            return updateEdge({ wall: next });
+          }, [['follow', 'Follow ground'], ['stepped', 'Stepped']]);
           edgeCheckbox(`Edge ${i + 1} Wall cap`, !!value.cap, enabled => {
             const next = latest(); if (enabled) next.cap = { thickness_in: 2, overhang_in: 1 }; else delete next.cap;
             return updateEdge({ wall: next });
@@ -451,6 +501,11 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
           slot('Wall face', 'face', value.material[0].toUpperCase() + value.material.slice(1));
           if (value.cap) slot('Cap', 'cap', 'Concrete');
         } else {
+          const fall = padStairFall(piece, i);
+          if (fall - (value.riser_in ?? 7) > 1e-8) {
+            const note = node('p', `Edge falls ${formatInches(fall)} in along its length; the stair stays level at the high corner.`);
+            note.className = 'place-muted'; row.append(note);
+          }
           drawStairFields({value,latest,change,number,checkbox:edgeCheckbox,field:edgeField,slot,
             treadsLabel:`Edge ${i + 1} Treads`,railLabel:`Edge ${i + 1} Railing`,
             afterRise: () => {
@@ -484,7 +539,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     if (refuseSideDrawing(view)) return;
     prepare(); tools.setTool('select'); view.setView('ext'); tools.select(null);
     if (kind === 'terraces') Object.assign(drawingOptions, options);
-    draft.start(kind, kind === 'terraces' ? drawingOptions : { ...options }); drawing = draft.current(); chosen = null; focusedEdge = null; focusedCornerCount = null; menu = false; drawCard(); graphics();
+    draft.start(kind, kind === 'terraces' ? drawingOptions : { ...options }); drawing = draft.current(); chosen = null; focusedEdge = null; focusedCorner = null; focusedCornerCount = null; menu = false; drawCard(); graphics();
   }
   async function finishDrawing() {
     if (!canEdit() || busy) return;
@@ -494,13 +549,14 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       else show(); } }
     catch (error) { report(error); }
   }
-  function choose(kind, id, { edge } = {}) {
+  function choose(kind, id, { edge, corner } = {}) {
     prepare(); tools.setTool('select'); view.setView('ext');
     if (kind !== 'terraces') { close(); tools.select({ kind, id }); return; }
     tools.select(null); chosen = { kind, id };
     focusedCornerCount = current()?.polygon.length ?? null;
-    focusedEdge = Number.isInteger(edge) && edge >= 0 && edge < focusedCornerCount ? edge : null;
-    scrollFocus = focusedEdge !== null;
+    focusedCorner = Number.isInteger(corner) && corner >= 0 && corner < focusedCornerCount ? corner : null;
+    focusedEdge = focusedCorner === null && Number.isInteger(edge) && edge >= 0 && edge < focusedCornerCount ? edge : null;
+    scrollFocus = focusedEdge !== null || focusedCorner !== null;
     menu = false; drawing = null; signature = ''; refresh(); tools.revealSelection?.();
   }
   async function remove() {
@@ -510,7 +566,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     await save({ op: 'delete_pad', id: piece.id });
     if (!current()) show();
   }
-  function show() { prepare(); view.setView('ext'); tools.select(null); menu = true; chosen = null; focusedEdge = null; focusedCornerCount = null; drawing = null; signature = ''; refresh(); }
+  function show() { prepare(); view.setView('ext'); tools.select(null); menu = true; chosen = null; focusedEdge = null; focusedCorner = null; focusedCornerCount = null; drawing = null; signature = ''; refresh(); }
   function refresh() {
     if (dock) {
       const key = JSON.stringify(getPlan()?.site);
@@ -524,9 +580,9 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         }
       }
     }
-    if (chosen && !current()) { chosen = null; focusedEdge = null; menu = true; }
+    if (chosen && !current()) { chosen = null; focusedEdge = null; focusedCorner = null; menu = true; }
     const cornerCount = current()?.polygon.length ?? null;
-    if (cornerCount !== focusedCornerCount) { focusedEdge = null; focusedCornerCount = cornerCount; }
+    if (cornerCount !== focusedCornerCount) { focusedEdge = null; focusedCorner = null; focusedCornerCount = cornerCount; }
     const key = cardSignature();
     if ((menu || chosen || drawing) && key !== signature) { signature = key; drawCard(); }
     graphics(); tint();
@@ -711,7 +767,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     gesture = null;
     if (!cancel && !g.refused && canEdit() && g.kind !== 'draw') {
       if (g.kind === 'vertex' && !g.moved && !g.handle.insert && !g.remove && current()?.id === g.id) {
-        focusedEdge = g.index; focusedCornerCount = current().polygon.length; scrollFocus = true;
+        focusedCorner = g.index; focusedEdge = null; focusedCornerCount = current().polygon.length; scrollFocus = true;
         drawCard(); signature = cardSignature();
       }
       if (g.kind === 'vertex' && (g.moved || g.handle.insert || g.remove) && JSON.stringify(g.polygon) !== JSON.stringify(g.source)) {
@@ -730,7 +786,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         }
         if (g.remove && g.polygon.length < g.source.length) edges.splice(g.index, 1);
         else if (g.handle.insert) edges.splice(g.index + 1, 0, { ...edges[g.index] });
-        if (g.polygon.length !== g.source.length) focusedEdge = null;
+        if (g.polygon.length !== g.source.length) { focusedEdge = null; focusedCorner = null; }
         save({ op: 'update_pad', id: g.id, polygon: g.polygon, edges, ...corners }).catch(report);
       }
     }

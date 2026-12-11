@@ -113,9 +113,11 @@ const handleClick=terrain.handles().find(h=>h.index===1&&!h.insert),beforeFocus=
 const focusEvent={button:0,pointerId:7,clientX:handleClick.screen[0],clientY:handleClick.screen[1]};
 assert.ok(terrain.pointerDown(focusEvent));terrain.pointerUp(focusEvent,false);
 assert.equal(ops.length,beforeFocus,'corner focus saves nothing');
-assert.deepEqual(edgeRows().map(n=>!!n.open),[false,true,false,false]);
-assert.equal(edgeRows()[1]['aria-current'],'true');
-flushFrames();assert.equal(scrolled.length,1,'corner focus scrolls once');scrolled.length=0;
+assert.ok(edgeRows().every(n=>!n.open));
+const cornerRows=()=>descendants(card).filter(n=>n.tag==='details'&&n.dataset.corner!==undefined);
+assert.deepEqual(cornerRows().map(n=>!!n.open),[false,true,false,false]);
+assert.equal(cornerRows()[1]['aria-current'],'true');
+flushFrames();assert.equal(scrolled.length,1,'corner focus scrolls once');assert.equal(scrolled[0].row,cornerRows()[1]);scrolled.length=0;
 const cornerChildren=[...card.children];terrain.refresh();
 assert.deepEqual(card.children,cornerChildren,'corner click records the current card signature');
 assert.equal(frames.length,0);
@@ -442,7 +444,7 @@ await test('corner_click_through_scene_handle_dispatch',async()=>{
   fire('pointerdown',h.screen);assert.equal(view.controls.enabled,false,'scene_tools begins terrain handle gesture');
   fire('pointerup',h.screen);
   const card=descendants(shell).find(n=>n.id==='terrain-card');
-  const rows=descendants(card).filter(n=>n.tag==='details');
+  const rows=descendants(card).filter(n=>n.tag==='details'&&n.dataset.corner!==undefined);
   assert.deepEqual(rows.map(row=>!!row.open),[false,true,false,false]);
   assert.equal(rows[1]['aria-current'],'true');assert.equal(ops.length,before,'production corner click saves nothing');
 });

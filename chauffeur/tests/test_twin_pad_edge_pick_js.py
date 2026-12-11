@@ -50,6 +50,14 @@ assert.ok(insetTop.length);assert.ok(insetTop.every(y=>Math.abs(y-level)<1e-6),'
 assert.ok(bareTops.some(s=>Math.abs(s.top-level)<1e-9),'untreaded high top emits a receiver');
 assert.ok(!bareParts.some(({g})=>Math.abs(Math.max(...Array.from(g.attributes.position.array).filter((_,i)=>i%3===1))-(3+.25/12))<1e-6),'no body tops out at the low corner');
 bareParts.forEach(p=>p.g.dispose());
+// Outside grade at 4 ft must yield the 1 ft flight from the high (5 ft)
+// corner, rather than a 2 ft drop from incorrectly seeding flightLow at 3 ft.
+fp.edges[0].stair={riser_in:7,tread_in:11,treads:true,above_in:0};
+const grade={id:'outside',polygon:[[-2,-10],[6,-10],[6,-.000001],[-2,-.000001]],height:4,blend:0,
+ edges:Array.from({length:4},()=>({edge:'sharp'}))};
+const gradePlan={site:{terraces:[fp,grade]}},flightTops=[];
+buildPadEdge(gradePlan,fp,0,g=>g.dispose(),(_poly,top)=>flightTops.push(top));
+assert.equal(new Set(flightTops.map(top=>Math.round(top*1e6))).size,Math.ceil(12/7),'one-foot drop gives two level tread elevations');
 const pad = {id:'edge-pad',polygon:[[0,0],[8,0],[8,8],[0,8]],height:3,blend:0,
   edges:[{edge:'slope'},{edge:'sharp',wall:{material:'block',cap:{thickness_in:2}}},
     {edge:'sharp',stair:{riser_in:7,tread_in:11,treads:true,rail:{style:'pickets'}}},{edge:'sharp'}]};
