@@ -116,6 +116,19 @@ extra sampler in a refraction pass), the same cost class as the transmission
 pass that was removed for draw-call reasons. Left out. Its cost will be
 measured and reported so the owner can decide on it later.
 
+**Measured 2026-12-11** (owner desktop, RTX 4070 Ti SUPER through ANGLE D3D11,
+1920x1080 RGBA16F, 200-frame average, CPU-timed with a readback fence):
+a full-screen `copyTexSubImage2D` of the scene costs about 0.17 to 0.22 ms; the
+copy plus a one-sampler noise-offset distortion pass stays in the same range
+(the driver overlaps them). Desktop cost is negligible. The real cost is on
+the Pi 5 panel: that copy moves about 33 MB per frame (read + write at 16 bytes
+per pixel), which is several ms of its memory bandwidth, and it already runs
+the low tier, where haze would be off anyway.
+If built later: skip the separate copy and fold the distortion into the
+existing post composite, which already samples the scene colour, offsetting
+only inside screen rects around lit fires (no new draw, no lit-surface sampler,
+off on the low tier).
+
 ## Cost budget and report
 
 Reported before and after, in the look-dev scene and the default view:

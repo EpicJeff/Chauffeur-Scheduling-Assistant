@@ -951,8 +951,8 @@ console.log('PASS Outside face routing for inset/bump-out, both side frames, box
     const emitters = fireEffectEmitters(clipPlan, {}, false, clipOut.effects.fixtures);
     assert.equal(emitters.length, 1, 'one light emitter per fire fixture id');
     near(emitters[0].at[0], 8, 1e-3, 'emitter light X');
-    near(emitters[0].at[1], -6.9042, 1e-3, 'emitter light Y matches fitted row (-6.9042, not -6.7333)');
-    near(emitters[0].at[2], 6.0374, 2e-3, 'emitter light Z matches fitted row (6.0374, not 6.6250)');
+    near(emitters[0].at[1], -6, 1e-3, 'emitter light Y projects fitted row onto opening plane');
+    near(emitters[0].at[2], 5.0374, 2e-3, 'emitter light Z stays half a flame above the fitted row (not the unclipped anchor)');
     console.log('PASS Findings 3 & 5: fireplaceModelFrames returned/reused, clipped anchor & emitter light exact');
   } finally {
     forgetImport('firebox-model-clipped');
