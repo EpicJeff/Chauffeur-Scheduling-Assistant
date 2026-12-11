@@ -1,13 +1,21 @@
 """Production frame path: fire selection stays cached; light and ember pulses animate."""
 import sys
+import json
 import twin_live_node_rig as rig
 
 HOOKS = r"""
 // Observe private cache state and rig updates without adding production test APIs.
 globalThis.rigUpdates=0;
 globalThis.rigScales=0;
+globalThis.fillWrites=0;
+registerHooks({resolve(spec,ctx,next){
+ if(spec==='@dgreenheck/ez-tree')return {url:'data:text/javascript,export class Tree {}',shortCircuit:true};
+ return next(spec,ctx);
+}});
 registerHooks({load(url,ctx,next){
  const out=next(url,ctx);
+ if(url.endsWith('/bake/model_lighting.js'))return {...out,source:String(out.source).replace(
+  'function writeFills() {','function writeFills() { globalThis.fillWrites++;')};
  if(url.endsWith('/live/modes.js')) return {...out,source:String(out.source).replace(
   'draw, update, warm,','__selection:()=>[lastKey,revision,effectLampKey], draw, update, warm,')};
  if(url.endsWith('/live/real_lights.js')) return {...out,source:String(out.source).replace(
@@ -123,8 +131,79 @@ logs.material.onBeforeCompile(logShader);
 assert.ok(logShader.vertexShader.includes('mix(.25*smoothstep(.1,.7,normal.y),1.,vEmberPulse)'));
 assert.equal(logShader.vertexShader,shader.vertexShader);assert.equal(logShader.fragmentShader,shader.fragmentShader);
 assert.equal(logs.material.customProgramCacheKey(),material.customProgramCacheKey());
+// Three days of panel uptime retains one bounded clock for all pit shaders and light.
+states['switch.b'].state='off';fresh=[];mode.setMode('lights');
+seconds=3*24*3600+17.25;mode.draw();
+const uniformTime=scene.children.find(m=>m.userData.fireFlame).material.uniforms.time.value;
+close(uniformTime,17.25);assert.ok(uniformTime<3600);
+for(const m of scene.children.filter(m=>m.userData.fireSmoke))close(m.material.uniforms.time.value,uniformTime);
+close(data.time.value,uniformTime);
+close(lightAt(0).intensity,steadyA*flicker.fireFlicker(uniformTime,flicker.firePhase('fire_pit:a')));
+const {buildEffects}=await import(file('static/twin/effects/index.js'));
+const clockEffects=buildEffects(view.plan);
+clockEffects.update(states,false,seconds-1);clockEffects.update(states,false,seconds);
+view.effects.fixtures=clockEffects.fixtures;mode.update();
+const effectUniform=clockEffects.fixtures[0].group.children[0].material.uniforms.time.value;
+close(effectUniform,uniformTime);assert.ok(effectUniform<3600);
+const clockSteady=fireEffectEmitters(view.plan,states,false,view.effects.fixtures)[0].cd;
+close(lightAt(16).intensity,clockSteady*flicker.fireFlicker(effectUniform,flicker.firePhase(effectFixture.id)));
 mode.stop();assert.equal(material.emissiveIntensity,0);
+// The yard retains plain materials while rebuilding the fire-pit part.
+const {buildYard}=await import(file('static/twin/twin_yard.js'));
+let previous=null;
+const yardPlan={buildings:[],site:{fire_pit:structuredClone(pits)}};
+let originalSlots;
+for(let rebuild=0;rebuild<3;rebuild++){
+ yardPlan.site.fire_pit[0].height_in=17+rebuild;
+ yardPlan.site.fire_pit[0].entity=rebuild?'switch.relinked':'switch.a';
+ const yard=await buildYard(yardPlan,config.kit,'high',{previous});
+ const yardScene=new THREE.Scene();yardScene.add(yard.group);
+ const emberMats=[...yard.group.userData.materials.values()].filter(m=>m.userData.fireEmbers);
+ assert.equal(emberMats.length,3);
+ const slots=emberMats.map(m=>[m.customProgramCacheKey(),m.userData.fireEmbers.levels.value.length]);
+ if(originalSlots)assert.deepEqual(slots,originalSlots,'yard rebuild never grows ember slots or changes programs');
+ originalSlots=slots;
+ states['switch.relinked']={state:'off',attributes:{}};states['switch.b'].state='on';
+ const yardMode=mountModes({...view,scene:yardScene,plan:yardPlan,effects:null,bake:null},live);
+ yardMode.setMode('lights');
+ for(const m of emberMats)assert.deepEqual(m.userData.fireEmbers.levels.value,rebuild?[0,1]:[1,1]);
+ states[yardPlan.site.fire_pit[0].entity].state='on';states['switch.b'].state='off';yardMode.update();
+ for(const m of emberMats)assert.deepEqual(m.userData.fireEmbers.levels.value,[1,0]);
+ yardMode.stop();previous=yard.group;
+}
+states['switch.a'].state='on';states['switch.b'].state='on';
+// Three fresh fires share one model-fill flush at the end of the frame.
+const {mountModelLighting}=await import(file('static/twin/bake/model_lighting.js'));
+const {gridLayout}=await import(file('static/twin/bake/grid_layout.js'));
+const {encodeGridChunk}=await import(file('static/twin/bake/grid_chunk.js'));
+const {tintSum}=await import(file('static/twin/bake/lightmap_material.js'));
+for(const withFill of [true,false]){
+ const modelPlan={buildings:[{id:'b',position:[0,0],levels:[{id:'l',elevation:0,ceiling:8}],
+  rooms:[{id:'r',level:'l',polygon:[[0,0],[10,0],[10,10],[0,10]]}],walls:[]}],site:{}};
+ const modelScene=new THREE.Scene(),brick=new THREE.Mesh(new THREE.BoxGeometry(.3,.3,.3),new THREE.MeshStandardMaterial());
+ brick.position.set(.6,.6,-.6);brick.geometry.userData.bakeExcluded=true;brick.userData.pieceId='brick';modelScene.add(brick);
+ const grid=gridLayout(modelPlan),ids=['switch.a','switch.b','effect-fire:porch-fire'];
+ const bytes=await encodeGridChunk({layoutHash:grid.hash,device:ids[0],emitters:1,
+  indices:Uint32Array.from({length:grid.count},(_,i)=>i),values:new Uint8Array(grid.count).fill(254)});
+ const entries=Object.fromEntries(ids.map(id=>[id,{...(withFill?{fill:[.2]}:{})}]));
+ Object.assign(entries[ids[0]],{grid:'chunk',gridLayout:grid.hash});
+ const models=mountModelLighting({scene:modelScene,plan:modelPlan,renderer3:{domElement:{}},render(){}},
+  {manifest:{key:'frame',lights:entries},layout:grid,fresh:ids,tints:new Map(),
+   lights:[{device:ids[0],absolute:true,at:[5,5,6],range:20}],api:async()=>new Response(bytes)});
+ await models.update(ids);assert.ok(models.textures,'exercise actual brick fill writes');
+ const frameView={...view,scene:new THREE.Scene(),bake:{fresh:()=>ids,
+  light(id,rgb,intensity,options){models.setTint(id,tintSum([{rgb,intensity}],true),options);},
+  flushFrame(){models.flushFrame();}}};
+ const frameMode=mountModes(frameView,live);frameMode.setMode('lights');fillWrites=0;
+ const before=Array.from(models.textures.lamps.image.data);
+ seconds+=.1;frameMode.draw();
+ assert.equal(fillWrites,withFill?1:0,'one fill pass per frame, zero for fires without fill terms');
+ if(withFill)assert.notDeepEqual(Array.from(models.textures.lamps.image.data),before,'deferred fills reach the actual texture');
+ models.flushFrame();assert.equal(fillWrites,withFill?1:0,'flushed work never carries into the next frame');
+ frameMode.stop();models.stop();
+}
 // Imported/object-only fires have no derived emitter; their shader id still owns phase.
+states['switch.b'].state='off';
 const objectScene=new THREE.Scene(),objectCache=new Map();
 const objectPlain=(name,color,extra={})=>{
  if(!objectCache.has(name))objectCache.set(name,extra.fireShader?fireFlameMaterial():new THREE.MeshStandardMaterial({name,color,...extra}));
@@ -176,9 +255,10 @@ for(const tier of ['low',{id:'low'},'medium']){
  assert.equal(rigUpdates,bakedSelections);
  tierMode.stop();
 }
-console.log('PASS: 60 real/baked frames, stable selection, independent phases, off/stale/mode gates, shared ember draw and pulse, Low steady and Medium flickering lights');
+console.log('PASS: 60 real/baked frames, stable selection, independent phases, off/stale/mode gates, shared ember draw and pulse, two yard rebuilds without slot growth, one/zero model-fill passes, three-day shader/light clock, Low steady and Medium flickering lights');
 """
 
 if __name__ == '__main__':
     rig.PRELUDE = rig.PRELUDE.replace('const THREE =', HOOKS + '\nconst THREE =', 1)
-    sys.exit(rig.run(DRIVER))
+    kit = json.loads((rig.ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
+    sys.exit(rig.run(DRIVER, {'kit': kit}))

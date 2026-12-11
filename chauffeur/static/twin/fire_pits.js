@@ -30,6 +30,7 @@ function emberSlot(material, entity, pulse = true) {
   }
   const data = material.userData.fireEmbers, slot = data.entities.length;
   data.entities.push(entity || null); data.levels.value.push(0);
+  material.needsUpdate = true; // Reuse the cached program unless the slot count changed.
   return (geometry, phase = 0) => {
     const values = [];
     for (let i=0;i<geometry.attributes.position.count;i++) values.push(phase,slot,pulse?1:0);

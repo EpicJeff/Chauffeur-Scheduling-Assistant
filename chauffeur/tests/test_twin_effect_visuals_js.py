@@ -107,6 +107,24 @@ await test('all_non_low_tiers_advance_time_while_low_stays_fixed',async()=>{
   assert.ok(after.every((value,i)=>tier==='low'?value===before[i]:value>before[i]),tier+' '+type);
  }
 });
+await test('fire_shader_clock_wraps_after_three_days_without_freezing_driver_easing',async()=>{
+ const original=performance.now;
+ Object.defineProperty(performance,'now',{value:()=>3*24*3600*1000+17500,configurable:true});
+ try {
+  const out=buildEffects(planWith(basic('fire',{entity:'switch.fire'})));
+  const seconds=performance.now()/1000;
+  out.update({'switch.fire':{state:'off'}},false,seconds);
+  out.update({'switch.fire':{state:'on'}},false,seconds+.1);
+  out.update({'switch.fire':{state:'on'}},false,seconds+.6);
+  close(out.fixtures[0].opacity,.5);
+  for(const u of uniforms(out.group)){close(u.time.value,18.1);assert.ok(u.time.value<3600);}
+  // Crossing the wrap keeps the opacity driver on its continuous clock.
+  out.update({'switch.fire':{state:'off'}},false,seconds+3582.4);
+  out.update({'switch.fire':{state:'off'}},false,seconds+3582.9);
+  close(out.fixtures[0].opacity,.5);
+  for(const u of uniforms(out.group))close(u.time.value,.4);
+ } finally {Object.defineProperty(performance,'now',{value:original,configurable:true});}
+});
 await test('water_takes_the_scene_light_level_and_fire_keeps_its_own',async()=>{
  for(const type of ['waterfall','fountain','bubbler']){
   const out=buildEffects(planWith(basic(type)));assert.ok(uniforms(out.group).every(u=>u.light.value===1),type);

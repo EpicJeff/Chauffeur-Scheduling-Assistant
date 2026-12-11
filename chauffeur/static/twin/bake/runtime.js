@@ -391,7 +391,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     // The slot carries the sum of its members' linear colours.
     const tint = group ? tintSum(group.members.map(id => frameTints.get(id) || tints.get(id)).filter(Boolean), on)
       : tintSum([{ rgb, intensity }], on);
-    models?.setTint(slotId, tint);
+    models?.setTint(slotId, tint, {frame});
     if (uniforms.lmChartMode) setLightTintColor(uniforms, 0, lights.findIndex(l => l.device === slotId), tint);
     else for (const room of s.receivers || [s.room]) setLightTintColor(uniforms, room, s.bank * 2 + s.channel, tint);
   }
@@ -972,6 +972,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   const controller = {
     get models() { return models; },
+    flushFrame: () => models?.flushFrame(),
+    isFresh: device => valid() && (fresh.has(device) || fresh.has(groupOf(device)?.device)),
     syncBlocked() {
       if (inspectOnly && manifestRead && editorManifest && editedRound !== lightingChanged(editorManifest))
         editorFreshness(editorManifest);

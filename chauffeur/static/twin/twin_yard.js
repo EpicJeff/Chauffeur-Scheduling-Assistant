@@ -744,6 +744,11 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     },
     fire_pits: async group => {
       const stopFirePits = part('fire_pits');
+      // Plain materials survive this part; every rebuilt mesh registers anew.
+      for (const material of mats.values()) if (material.userData.fireEmbers) {
+        material.userData.fireEmbers.entities.length = 0;
+        material.userData.fireEmbers.levels.value.length = 0;
+      }
       for (const [index, f] of sitePieces(site.fire_pit).entries()) {
         const before = new Set(group.children);
         const { outer } = firePitRings(f);

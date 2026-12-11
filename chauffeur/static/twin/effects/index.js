@@ -123,6 +123,7 @@ export function buildEffects(plan, {tier='high',editor=false,kit=null,modelFrame
     fixtures.push({fixture,group:built.group,position:[...position],...(resolved.path?{path:resolved.path.map(p=>[...p])}:{}),driver,built,lamps});
   }
   const update=(states={},stale=false,seconds=0,light=1)=>{
+    const shaderSeconds=seconds%3600;
     for(const row of fixtures) {
       const f=row.fixture;
       const pose=editor?row.driver.update({},false,seconds):row.driver.update(states,stale,seconds);
@@ -131,7 +132,7 @@ export function buildEffects(plan, {tier='high',editor=false,kit=null,modelFrame
       Object.assign(row,pose);row.group.visible=pose.opacity>0;row.built.pose(pose.size);
       for(const mesh of row.group.children) {
         const u=mesh.material.uniforms;
-        u.time.value=tier==='low'?0:seconds;
+        u.time.value=tier==='low'?0:shaderSeconds;
         if(u.strength)u.strength.value=pose.t;
         if(u.opacity)u.opacity.value=pose.opacity;
         if(u.light)u.light.value=light;

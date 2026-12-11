@@ -381,14 +381,16 @@ export function mountModes(view, live) {
     if (lowTier || !enabled.has('lights') || live.stale() || !fireLights.length) return;
     const factor = lamp => {
       // Read the effect flame's actual driver time when available.
-      const effect = lamp.emitter?.fire_effect && view.effects?.fixtures?.find(row => row.fixture.id === lamp.emitter.fire_effect);
+      const effect = lamp.fireEffect;
       const time = effect?.group?.children?.[0]?.material?.uniforms?.time?.value ?? seconds;
-      return fireFlicker(time,firePhase(fireId(lamp)));
+      return fireFlicker(time,lamp.firePhase);
     };
     for (const lamp of fireLights) if (lamp.real && lamp.intensity > 0) rig.scale(lamp.key,factor(lamp));
-    const fresh = new Set(view.bake?.fresh() || []);
-    for (const [id,tint] of fireTints) if (fresh.has(id) && tint.intensity > 0)
+    // Current membership still gates stale channels before the next selection.
+    const fresh = view.bake?.isFresh ? null : view.bake?.fresh() || [];
+    for (const [id,tint] of fireTints) if ((fresh ? fresh.includes(id) : view.bake.isFresh(id)) && tint.intensity > 0)
       view.bake.light(id,tint.rgb,tint.intensity*factor(tint.lamp),{frame:true});
+    view.bake?.flushFrame?.();
   }
   function draw() {
     if (lamps.some(lamp => lamp.emitter?.fire_effect)) {
@@ -403,7 +405,7 @@ export function mountModes(view, live) {
         lamp.rgb = lamp.emitter?.rgb || [255,154,60];
       }
     }
-    const seconds = performance.now() / 1000;
+    const seconds = (performance.now() / 1000) % 3600;
     for (const flame of flames) flame.material.uniforms.time.value = seconds;
     for (const mesh of smoke) mesh.material.uniforms.time.value = seconds;
     for (const material of emberMaterials) material.userData.fireEmbers.time.value = seconds;
@@ -442,6 +444,7 @@ export function mountModes(view, live) {
     const selected = rig.update(realLighting ? candidates : [], target ? [target.x / FT, -target.z / FT, target.y / FT] : [0, 0, 0], fresh);
     modeKey.update();
     const bakeTints = new Map();
+    const fireEffects = new Map((view.effects?.fixtures || []).map(row => [row.fixture.id,row]));
     fireLights.length = 0; fireTints.clear();
     for (const lamp of lamps) {
       const bakeId = lamp.emitter && !lamp.emitter.legacy ? lamp.emitter.entity_id : lamp.marker.device_id;
@@ -459,7 +462,11 @@ export function mountModes(view, live) {
       }
       lamp.baked = baked;
       lamp.real = selected.has(lamp.key);
-      if (shown && (lamp.objectSource?.fire || lamp.emitter?.fire_pit || lamp.emitter?.fire_effect)) fireLights.push(lamp);
+      if (shown && (lamp.objectSource?.fire || lamp.emitter?.fire_pit || lamp.emitter?.fire_effect)) {
+        lamp.firePhase = firePhase(fireId(lamp));
+        lamp.fireEffect = fireEffects.get(lamp.emitter?.fire_effect);
+        fireLights.push(lamp);
+      }
       if (lamp.glow) lamp.glow.update(lamp.rgb, lamp.intensity, shown, lamp.palette);
       else if (lamp.bulb) {
         lamp.bulb.visible = shown && !lamp.objectSource?.fire && !lamp.emitter?.fire_pit;
@@ -468,7 +475,7 @@ export function mountModes(view, live) {
     }
     for (const [id, tint] of bakeTints) {
       view.bake?.light(id, tint.rgb, tint.intensity);
-      if (fireLights.includes(tint.lamp)) fireTints.set(id,tint);
+      if (fresh.has(id) && fireLights.includes(tint.lamp)) fireTints.set(id,tint);
     }
     flickerFires(seconds);
     breathing.length = 0;

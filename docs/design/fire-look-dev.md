@@ -1,6 +1,6 @@
 # Fire look-dev pass
 
-Status: proposed, 2026-12-11. Build 746127.
+Status: Approved 2026-12-11. Build 746127.
 
 ## Goal
 

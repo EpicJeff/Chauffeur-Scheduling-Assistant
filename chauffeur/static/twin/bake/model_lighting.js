@@ -72,6 +72,8 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
   const inferLights = lights === null;
   const atlasKey = () => manifest.key || view.bake?.state?.().key;
   let folded = 0, dropped = 0, foldedOrDropped = 0, fills = [], fillIds = new Set();
+  const fillDevices = new Set();
+  let fillsDirty = false;
   const listeners = new Set();
   const notify = () => { for (const fn of listeners) fn(); };
   const black = new THREE.Color(0,0,0);
@@ -239,6 +241,7 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
     return available;
   }
   function writeFills() {
+    fillsDirty = false;
     if (!textures) return;
     for (let i = 0; i < fills.length; i++) {
       const copy = fills[i], fill = copy.fill;
@@ -314,7 +317,7 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
     else if (copies.length > textures.maxBricks || nextTable.length > textures.maxEmitters) {
       old = textures; textures = old.grow(copies.length, nextTable.length);
     }
-    table = nextTable; active = available; installed.clear(); rows.clear(); fills = []; folded = dropped = foldedOrDropped = 0;
+    table = nextTable; active = available; installed.clear(); rows.clear(); fills = []; fillDevices.clear(); folded = dropped = foldedOrDropped = 0;
     for (const record of table) {
       installed.set(record.device, deviceSignature(record.device));
       if (!rows.has(record.device)) rows.set(record.device, []);
@@ -327,6 +330,7 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
     for (let i = 0; i < copies.length; i++) {
       const copy = copies[i], ready = built[i];
       copy.fill = ready.fill; copy.terms = ready.terms; fills.push(copy);
+      for (const term of copy.terms) fillDevices.add(term.device);
       textures.writeBrick(i, ready.data, ready.chosen, ready.fill, copy.box);
       folded += ready.chosen.folded; dropped += ready.chosen.dropped;
       if (ready.chosen.folded > 0 || ready.chosen.dropped > 0) foldedOrDropped++;
@@ -381,13 +385,17 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
     const geometryChanged = copiesDirty;
     collectCopies(); prune();
     if (!copies.length) {
-      clearIndices(); geometries.clear(); table = []; fills = []; rows.clear(); installed.clear();
+      clearIndices(); geometries.clear(); table = []; fills = []; fillDevices.clear(); rows.clear(); installed.clear();
       loadedSignature = '';
       if (!view.gridDebug) return;
       syncDebugChunks();
     }
     if (copies.length && textures && installedFills !== fillSignature()) {
-      for (const copy of fills) copy.terms = fillTerms(copy);
+      fillDevices.clear();
+      for (const copy of fills) {
+        copy.terms = fillTerms(copy);
+        for (const term of copy.terms) fillDevices.add(term.device);
+      }
       installedFills = fillSignature(); writeFills(); view.render?.();
     }
     if (copies.length && (geometryChanged || needsBuild(availableIds()))) rebuild(); // Cache hits install before the first await.
@@ -427,13 +435,19 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
   // Called from the existing lamp tint path, including mode-hidden zero. A
   // device gets one stored colour on first sight; subsequent calls allocate
   // nothing and only update emitter/fill rows, never bricks or geometry.
-  function setTint(device, tint) {
+  function setTint(device, tint, {frame = false} = {}) {
     if (stopped) return;
     const color = colorFor(device);
     color.setRGB(tint?.r || 0, tint?.g || 0, tint?.b || 0);
     const indices = rows.get(device);
     if (textures && indices) for (let i = 0; i < indices.length; i++) textures.setTint(indices[i], active.has(device) ? color : black);
-    writeFills();
+    if (fillDevices.has(device)) {
+      if (frame) fillsDirty = true;
+      else writeFills();
+    }
+  }
+  function flushFrame() {
+    if (!stopped && fillsDirty) writeFills();
   }
   const host = view.renderer3.domElement.parentElement;
   const rebuilt = () => {
@@ -453,7 +467,7 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
   }
   observeLive();
   return {
-    update, setTint, rebuild,
+    update, setTint, flushFrame, rebuild,
     warm: () => programs?.warm(),
     get textures() { return textures; },
     get layout() { return layout; },
