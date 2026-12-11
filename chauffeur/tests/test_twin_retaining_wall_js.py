@@ -12,17 +12,58 @@ PREFIX = PREFIX.replace("if (spec === 'three')", """if (spec === '@dgreenheck/ez
 DRIVER = PREFIX + NORMAL_CHECKS + r"""
 const THREE=await import(three);
 const {createHash}=await import('node:crypto');
-const {retainingWallGeometry,retainingWallRole,RETAINING_WALL_PROUD_FT:PROUD}=await import(file('static/twin/twin_retaining_wall.js'));
+const {retainingWallGeometry,wallTopAt,retainingWallRole,RETAINING_WALL_PROUD_FT:PROUD}=await import(file('static/twin/twin_retaining_wall.js'));
 const {terrainGeometry,terrainSlabGeometry}=await import(file('static/twin/twin_terrain_mesh.js'));
 const {porchPlinthGeometry}=await import(file('static/twin/twin_porch_foundation.js'));
 const {groundAt}=await import(file('static/twin/twin_ground.js'));
-const {buildYard}=await import(file('static/twin/twin_yard.js'));
+const {buildYard,yardKey,yardPartKeys}=await import(file('static/twin/twin_yard.js'));
 const {buildAtlas}=await import(file('static/twin/bake/atlas.js'));
 const {atlasJob,covered}=await import(file('static/twin/bake/atlas_transport.js'));
 const square=(x0,y0,x1,y1)=>[[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
 const near=(a,b)=>assert.ok(Math.abs(a-b)<2e-5,`${a} != ${b}`);
 const pad=(height=3,polygon=square(0,0,4,4))=>({id:'pad',polygon,height,blend:0,edges:polygon.map(()=>({edge:'sharp'}))});
 const digest=g=>{const h=createHash('sha256');for(const k of Object.keys(g.attributes).sort())h.update(Buffer.from(g.attributes[k].array.buffer));if(g.index)h.update(Buffer.from(g.index.array.buffer));return h.digest('hex');};
+// Captured from this job's HEAD before editing: all position/UV/normal/index bytes.
+const frozen=pad(3);frozen.edges[0].wall={thickness_in:8,above_in:6};
+frozen.edges[1]={edge:'slope'};frozen.edges[3]={edge:'slope'};
+const goldens=['a0f34dc2e94bce0f5ba869d6f666833e21d22b63c9a86f79ff9853ced13a0a44',
+ '3f5236c892c3f03d1f828e8ee2ec215a09f8bcde1b76884f50b3454040ded95f',
+ '37b0b1980f939506a50e4fde167090b39371630d44a08ee2077b807658d7eb2e',
+ '9a984e76abc3f1f0da48edfd53dbaf3c1d5d38d8bcd5440e2d03f0904aae443b'];
+const wallChecks=[];let golden=0;
+for(const rise of [null,[0,2,1,-1]])for(const layered of [false,true]){
+ if(rise)frozen.rise_ft=rise;else delete frozen.rise_ft;
+ const layers=layered?[{polygon:square(1.4,-2,2.6,2),height:5,blend:0,edges:Array(4).fill({edge:'sharp'})}]:[];
+ const plan={site:{terraces:[frozen,...layers]}};
+ for(const mode of [undefined,'follow']){
+  frozen.edges[0].wall.top=mode;
+  assert.equal(digest(retainingWallGeometry(plan,frozen,0)),goldens[golden],'follow bytes equal HEAD');
+ }
+ golden++;
+ for(const mode of ['follow','stepped']){
+  frozen.edges[0].wall.top=mode;
+  wallChecks.push({pads:structuredClone(plan.site.terraces),edge:0,values:[0,.3,1].map(t=>wallTopAt(plan,frozen,0,t))});
+ }
+ const follow=structuredClone(frozen);follow.edges[0].wall.top='follow';
+ const before=retainingWallGeometry(plan,follow,0).attributes.position;
+ const top=wallTopAt(plan,frozen,0,0),g=retainingWallGeometry(plan,frozen,0),pos=g.attributes.position;
+ assert.equal(pos.count%36,0);assert.equal(pos.count,before.count);
+ for(let start=0;start<pos.count;start+=36){
+  for(const k of [24,25,26,29])near(pos.getY(start+k),top);
+  for(let k=30;k<36;k++)assert.equal(pos.getY(start+k),before.getY(start+k),'bottom still follows ground');
+ }
+ if(rise)near(top,5.5);else near(top,layered?5.5:3.5);
+ frozen.edges[0].wall.cap={thickness_in:3};
+ const {buildPadEdge}=await import(file('static/twin/pad_edge_geometry.js'));
+ const tops=[];buildPadEdge(plan,frozen,0,(g,part)=>{if(part==='cap')near(g.attributes.position.getY(24),top+.25);g.dispose();},(poly,h)=>tops.push(h));
+ assert.ok(tops.length);tops.forEach(h=>near(h,top+.25));delete frozen.edges[0].wall.cap;
+}
+const cachePlan={units:'ft',buildings:[],materials:{},site:{terraces:[structuredClone(frozen)]}};
+cachePlan.site.terraces[0].edges[0].wall.top='follow';
+const beforeKey=yardKey(cachePlan,input.kit,'low'),beforeParts=yardPartKeys(cachePlan,input.kit,'low');
+cachePlan.site.terraces[0].edges[0].wall.top='stepped';
+assert.notEqual(yardKey(cachePlan,input.kit,'low'),beforeKey,'top participates in the yard cache');
+assert.notEqual(yardPartKeys(cachePlan,input.kit,'low').retaining_walls,beforeParts.retaining_walls,'top invalidates pad edge cache');
 // Each sampled interval is a closed prism, including buried footing/end caps.
 const rotated=square(0,0,4,4).map(([x,y])=>[x*Math.cos(.4)-y*Math.sin(.4),x*Math.sin(.4)+y*Math.cos(.4)]);
 for(const height of [3,-3,0])for(const polygon of [square(0,0,4,4),square(0,0,4,4).reverse(),rotated,[...rotated].reverse()]){
@@ -57,7 +98,7 @@ for(const height of [3,-3,0])for(const polygon of [square(0,0,4,4),square(0,0,4,
 }
 console.log('Passed: raised/sunken body side, both windings, front/back/top/bottom/end normals and FrontSide raycast');
 // An underlying blended pad makes the low ground vary along the edge.
-const p=pad(3),plan={units:'ft',buildings:[],materials:{},site:{terraces:[{...pad(-4,square(-10,-10,0,10)),blend:8,edges:[]},p]}};
+const p=pad(3),plan={units:'ft',buildings:[],materials:{},site:{terraces:[{...pad(-4,square(-10,-10,0,10)),blend:8,edges:Array(4).fill({edge:'slope'})},p]}};
 p.edges[0].wall={material:'stone',thickness_in:8,above_in:18};
 for(const height of [3,-5,-3]){
  p.height=height;const g=retainingWallGeometry(plan,p,0),pos=g.attributes.position;
@@ -70,6 +111,11 @@ for(const height of [3,-5,-3]){
   const sides=[groundAt(plan,centre.x,-1e-5),groundAt(plan,centre.x,1e-5)];
   assert.ok((sides[1]-sides[0])*(-centre.z)>=-2e-5,'body follows the higher side, including a change along one edge');
  }
+ for(const mode of ['follow','stepped']){
+  p.edges[0].wall.top=mode;
+  wallChecks.push({pads:structuredClone(plan.site.terraces),pad:1,edge:0,values:[0,.3,1].map(t=>wallTopAt(plan,p,0,t))});
+ }
+ delete p.edges[0].wall.top;
 }
 p.height=3;
 // A later layer crosses between grid samples: no diagonal ramp at the step.
@@ -126,6 +172,7 @@ const wallMaterial=wallMesh().material,edit=structuredClone(yardPlan);edit.site.
 await view.rebuild(edit);assert.ok(wallMesh());assert.equal(wallMesh().material,wallMaterial,'scene rebuild reuses the role material');
 wallMesh().geometry.computeBoundingBox();near(wallMesh().geometry.boundingBox.min.z,-16/12);
 view.dispose();
+console.log('WALL_TOP_CHECKS '+JSON.stringify(wallChecks));
 console.log('Passed: actual yard, all material roles, material reuse, baked receivers/UVs, add/edit bake invalidation and tier equality');
 """
 
@@ -135,5 +182,13 @@ if __name__ == '__main__':
     args = {'root': ROOT.as_posix(), 'kit': kit,
             'manifest': json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))}
     code, output = run_node(DRIVER, args)
-    print(output)
+    print('\n'.join(line for line in output.splitlines() if not line.startswith('WALL_TOP_CHECKS ')))
+    if not code:
+        sys.path.insert(0, str(ROOT))
+        from services.twin_terrain import wall_top
+        checks = json.loads(next(line[16:] for line in output.splitlines() if line.startswith('WALL_TOP_CHECKS ')))
+        for check in checks:
+            for t, expected in zip((0, .3, 1), check['values']):
+                assert abs(wall_top(check['pads'], check['pads'][check.get('pad', 0)], check['edge'], t)-expected) < 1e-6, check
+        print(f'Passed: JS/Python wall top parity: {len(checks)} cases')
     sys.exit(code or 0)

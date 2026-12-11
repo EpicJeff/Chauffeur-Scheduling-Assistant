@@ -1,6 +1,7 @@
 import { markEditorOverlay } from '../view_modes.js';
 import * as THREE from 'three';
 import { groundAt, poolDatum, buildingGround } from '../twin_ground.js';
+import { wallTopAt } from '../twin_retaining_wall.js';
 import { pathOutline } from '../path_shapes.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { fixturePoint, fixtureRotation, facingNormal } from '../live/fixture_glow.js';
@@ -43,9 +44,10 @@ export function snapEdges(plan) {
       for (let i = 0; i < ps.length - (closed ? 0 : 1); i++) {
         const a = ps[i], b = ps[(i + 1) % ps.length], edge = p.edges?.[i];
         if (kind === 'retaining_wall' && (edge?.edge !== 'sharp' || !edge.wall)) continue;
-        const z = q => kind === 'retaining_wall' ? p.height + (edge.wall.above_in || 0) / 12 + (edge.wall.cap ? (edge.wall.cap.thickness_in ?? 2) / 12 : 0)
+        const steppedTop = kind === 'retaining_wall' && edge.wall.top === 'stepped' ? wallTopAt(plan, p, i) : null;
+        const z = (q, t) => kind === 'retaining_wall' ? (steppedTop ?? wallTopAt(plan, p, i, t)) + (edge.wall.cap ? (edge.wall.cap.thickness_in ?? 2) / 12 : 0)
           : (p.elevation ?? groundAt(plan, ...q)) + (kind === 'fence' ? p.height ?? 6 : 0);
-        add(kind, p.id, [...a, z(a)], [...b, z(b)]);
+        add(kind, p.id, [...a, z(a, 0)], [...b, z(b, 1)]);
       }
     }
   }

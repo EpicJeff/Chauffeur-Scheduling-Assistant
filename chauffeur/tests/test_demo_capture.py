@@ -19,7 +19,7 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
          'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
          'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
          'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete',
-         'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance',
+         'board_tray_complete_child', 'board_search_over_month', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance',
          'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
          'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers']
 
@@ -1792,6 +1792,8 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
             (['twin-pad-edge-focus', 'twin-editor', 'twin-overview'],
              [['twin-editor', 'twin-overview'], ['twin-pad-edge-focus']]),
             (['twin-pad-edge-focus'], [['twin-pad-edge-focus']]),
+            (['twin-sloped-pad', 'twin-editor', 'twin-pad-edge-focus'],
+             [['twin-editor'], ['twin-pad-edge-focus'], ['twin-sloped-pad']]),
             (['twin-overview'], [['twin-overview']]),
         ):
             with self.subTest(shots=shots), tempfile.TemporaryDirectory() as out, \
@@ -1822,7 +1824,7 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo, demo_seed, demo_isolation
         now = demo_seed.demo_morning()
-        for shots in (['twin-overview', 'twin-editor'], ['twin-pad-edge-focus']):
+        for shots in (['twin-overview', 'twin-editor'], ['twin-pad-edge-focus'], ['twin-sloped-pad']):
             with self.subTest(shots=shots), tempfile.TemporaryDirectory() as out:
                 data = dict(members=[{'id': 'demo-parent'}], panel_name='Demo panel', schedule={})
                 harness = types.ModuleType('house_editor_model_harness')
@@ -1841,6 +1843,7 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
                      patch.dict(os.environ, {'CHAUFFEUR_DATA_DIR': out}), \
                      patch.object(demo_seed, 'seed', return_value=(data, Mock())), \
                      patch.object(demo_seed, 'seed_pad_edge_focus') as edge_seed, \
+                     patch.object(demo_seed, 'seed_sloped_pad') as sloped_seed, \
                      patch.object(demo_isolation, 'fixed_clock', return_value=nullcontext()), \
                      patch.object(demo, '_capture_pages') as pages:
                     demo._run_worker(out, shots, now, Mock())
@@ -1848,6 +1851,10 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
                     edge_seed.assert_called_once_with()
                 else:
                     edge_seed.assert_not_called()
+                if 'twin-sloped-pad' in shots:
+                    sloped_seed.assert_called_once_with()
+                else:
+                    sloped_seed.assert_not_called()
                 self.assertEqual(pages.call_args.args[-1], shots)
                 harness.serve.return_value.stop.assert_called_once_with()
 
@@ -1870,6 +1877,35 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
 
     def test_garage_link_surface_guard_rejects_unseeded_states(self):
         self._run_surface_guard_driver(['twin-garage-link'])
+
+    def test_sloped_pad_seed(self):
+        sys.path.insert(0, str(ROOT))
+        from tools.demo_seed import seed_sloped_pad
+        from services.twin_pad_surface import slope_error
+        before = {'site': {'terraces': [{'id': 'existing'}], 'hardscape': []}}
+        store = types.ModuleType('services.twin_store')
+        store.update_model = Mock(side_effect=lambda apply, *args, **kwargs: apply(before))
+        services = types.ModuleType('services')
+        services.twin_store = store
+        with patch.dict(sys.modules, {'services': services, 'services.twin_store': store}):
+            seed_sloped_pad()
+        seeded = store.update_model.call_args.args[0](before)
+        pad = seeded['site']['terraces'][-1]
+        self.assertEqual(before['site']['terraces'], [{'id': 'existing'}])
+        self.assertEqual(before['site']['hardscape'], [])
+        self.assertEqual(pad['id'], 'demo-sloped-pad')
+        self.assertEqual(pad['rise_ft'], [0, .5, 2, 1.5])
+        self.assertEqual(len(pad['blends']), 4)
+        self.assertIsNone(slope_error(pad))
+        self.assertTrue(pad['edges'][0]['stair']['treads'])
+        self.assertEqual(pad['edges'][1]['wall']['top'], 'stepped')
+        self.assertTrue(pad['edges'][1]['wall']['cap'])
+        self.assertEqual(pad['edges'][2]['wall'].get('top', 'follow'), 'follow')
+        self.assertFalse(pad['edges'][3]['stair']['treads'])
+        patio = seeded['site']['hardscape'][-1]
+        self.assertEqual(patio['polygon'], pad['polygon'])
+        self.assertEqual(patio['kind'], 'patio')
+        self.assertEqual(patio['material'], 'patio_concrete')
 
     def _run_surface_guard_driver(self, shots):
         sys.path.insert(0, str(ROOT))
@@ -1983,6 +2019,12 @@ for (const shot of input.shots) {
   if(shot==='twin-pad-edge-focus') {
     nodes.set('#terrain-card details[data-edge="1"][open][aria-current="true"]',node);
     nodes.set('.editor-lot-handle.is-focused',[node,node]);
+    nodes.set('#editor-scene',{...node,getBoundingClientRect:()=>({top:80,bottom:850,left:950,right:1550})});
+  }
+  if(shot==='twin-sloped-pad') {
+    globalThis.location.pathname='/house/editor';
+    nodes.set('#terrain-card details[data-corner="2"][open][aria-current="true"]',node);
+    nodes.set('.editor-lot-handle.is-focused',[node]);
     nodes.set('#editor-scene',{...node,getBoundingClientRect:()=>({top:80,bottom:850,left:950,right:1550})});
   }
   if(shot==='board') {
@@ -2343,6 +2385,20 @@ for (const shot of input.shots) {
     }
     nodes.set(selector,[node,node]);
     nodes.delete('#editor-scene');
+    assert.equal(check({shot,final:true}).ready,false,'scene bounds are required');
+    nodes.set('#editor-scene',{...node,getBoundingClientRect:()=>({top:80,bottom:850,left:950,right:1550})});
+  }
+  if(shot==='twin-sloped-pad') {
+    window.__editor.ready=false;assert.equal(check({shot}).ready,false,'wait for editor initialization');window.__editor.ready=true;
+    const row='#terrain-card details[data-corner="2"][open][aria-current="true"]';
+    nodes.delete(row);assert.equal(check({shot,final:true}).ready,false,'corner 3 must be open');nodes.set(row,node);
+    const selector='.editor-lot-handle.is-focused';
+    for(const invalid of [[],[node,node],[{...node,getClientRects:()=>[]}],
+      ...[{top:79,bottom:140,left:1000,right:1300},{top:100,bottom:851,left:1000,right:1300},
+        {top:100,bottom:140,left:949,right:1300},{top:100,bottom:140,left:1000,right:1551}].map(rect=>[{...node,getBoundingClientRect:()=>rect}])]) {
+      nodes.set(selector,invalid);assert.equal(check({shot,final:true}).ready,false,'one focused handle must be visible inside scene');
+    }
+    nodes.set(selector,[node]);nodes.delete('#editor-scene');
     assert.equal(check({shot,final:true}).ready,false,'scene bounds are required');
     nodes.set('#editor-scene',{...node,getBoundingClientRect:()=>({top:80,bottom:850,left:950,right:1550})});
   }

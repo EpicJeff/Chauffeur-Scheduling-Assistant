@@ -13,6 +13,7 @@ import { migrateLawnLook } from '../grass_field.js';
 import { isSupported } from '../roof_supports.js';
 import { rectangleEdgeIndices } from '../twin_roof.js';
 import { openingFloor } from '../twin_floors.js';
+import { padSlopeError } from '../pad_surface.js';
 
 export const roofPlate = (building, roof) => roof.plate ?? (building.roof?.sections || [])
   .find(s => (s.roof || s.id) === roof.id && !s.dormer_of)?.plate;
@@ -1284,6 +1285,11 @@ function applyOne(plan, operation, mutable = false) {
     const p = pieces?.find(p => p.id === operation.id);
     if (!p) throw new LocalMissing(`Missing piece: ${operation.id}`);
     for (const [k, v] of Object.entries(operation)) if (!['op', 'id'].includes(k)) p[k] = structuredClone(v);
+    if (operation.op === 'update_pad') {
+      if ('blend' in operation && !('blends' in operation)) delete p.blends;
+      const error = padSlopeError(p);
+      if (error) throw new LocalMissing(error);
+    }
     return { plan: preview, building: null, level: null, touched: null };
   }
   if (operation.op === 'resize_opening' || operation.op === 'move_hosted' && !operation.host

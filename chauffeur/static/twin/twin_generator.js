@@ -1,4 +1,5 @@
 import { markEditorOverlay } from './view_modes.js';
+import { padHeightRange, padMaxBlend } from './pad_surface.js';
 import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
 import { reflectionMaterial } from './reflection_probes.js';
@@ -666,7 +667,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   const terraces = plan.site?.terraces || [];
   const flightBounds = [];
   if (porchStairs.length) {
-    const lowest = Math.min(0, ...terraces.map(p => p.height));
+    const lowest = Math.min(0, ...terraces.map(p => padHeightRange(p)[0]));
     const lotPoint = ([x,y]) => [pos[0]+x*Math.cos(angle)-y*Math.sin(angle), pos[1]+x*Math.sin(angle)+y*Math.cos(angle)];
     for (const porch of porches) {
       const room = b.rooms?.find(r => r.id === porch.id) || {...porch,kind:'porch'};
@@ -683,10 +684,14 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     }
   }
   const porchFireplacesList = porches.flatMap(p => p.fireplaces || []);
-  const grade = terraces.filter(p => [bounds,...flightBounds].some(rect => [0, 1].every(i =>
-    Math.max(...p.polygon.map(q => q[i])) + (p.blend ?? 6) >= rect[i][0] &&
-    Math.min(...p.polygon.map(q => q[i])) - (p.blend ?? 6) <= rect[i][1])))
-    .map(p => [p.polygon, p.height, p.blend, p.edges?.map(e => e.edge)]);
+  const grade = terraces.filter(p => {
+    const reach = padMaxBlend(p);
+    return [bounds,...flightBounds].some(rect => [0, 1].every(i =>
+      Math.max(...p.polygon.map(q => q[i])) + reach >= rect[i][0] &&
+      Math.min(...p.polygon.map(q => q[i])) - reach <= rect[i][1]));
+  })
+    .map(p => [p.polygon, p.height, p.blend, p.edges?.map(e => e.edge),
+      ...(p.rise_ft || p.blends ? [p.rise_ft, p.blends] : [])]);
   const porchDoorsList = porches.flatMap(p => p.doors || []);
   const models = [...(b.items || []).filter(i => i.asset).map(i => i.asset.replace(/^polyhaven:/, '')),
     ...(b.openings || []).filter(o => o.model).map(o => o.model),

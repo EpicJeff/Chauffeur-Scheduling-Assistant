@@ -2930,7 +2930,9 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
                 if actor == 'person':
                     pad['src'] = {'person': True}
             else:
-                for key in ('polygon', 'height', 'blend', 'edges'):
+                if 'blend' in op and 'blends' not in op:
+                    pad.pop('blends', None)
+                for key in ('polygon', 'height', 'blend', 'edges', 'rise_ft', 'blends'):
                     if key in op:
                         pad[key] = deepcopy(op[key])
                 error = twin_terrain.pad_error(pad)
