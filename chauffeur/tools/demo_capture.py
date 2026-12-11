@@ -1237,6 +1237,8 @@ FIRE_CLIP = """async () => {
 
 def _capture_fire(page, name, save, goto_surface, out, clip=False):
     goto_surface(page, name, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+    # The live layer mounts after the twin is ready.
+    page.wait_for_function('() => !!window.__twin?.live?.refresh', timeout=READY_TIMEOUT)
     with _shot_stage(name, 'night fire pose', timeout=MODEL_READY_TIMEOUT):
         page.evaluate(FIRE_POSE, FIRE_POSES.get(name))
     # save() warms the scene through the shared _settle path. Measure after that
@@ -3533,9 +3535,15 @@ def serve_demo(data, now):
         served.stop()
 
 
+_WORKER_CLIP = False
+
+
 def _worker(out, shots):
     """Install the tested guard BEFORE importing any Chauffeur service."""
     from tools.demo_isolation import fresh_data_folder, worker_isolation
+    global _WORKER_CLIP
+    # Isolation replaces the environment, so read the clip flag first.
+    _WORKER_CLIP = os.environ.get('CHAUFFEUR_DEMO_CLIP') == '1'
     directory = fresh_data_folder()
     with worker_isolation(directory, out, permanent=True) as guard:
         from tools.demo_seed import demo_morning
@@ -3550,7 +3558,7 @@ def _run_worker(out, shots, now, guard):
         if any(s in FIRE_SHOTS for s in shots):
             from tools.demo_seed import seed_fire_lookdev
             seed_fire_lookdev(fake)
-        data['clip'] = os.environ.get('CHAUFFEUR_DEMO_CLIP') == '1'
+        data['clip'] = _WORKER_CLIP or os.environ.get('CHAUFFEUR_DEMO_CLIP') == '1'
         if 'twin-first-person' in shots:
             from tools.demo_seed import seed_first_person
             seed_first_person()
