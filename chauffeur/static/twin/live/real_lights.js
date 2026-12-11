@@ -79,6 +79,7 @@ export function createRealLights(view, { tier = view.tier || 'low', fixtures = t
     return light;
   })]));
   const pool = Object.values(pools).flat();
+  const assignments = new Map();
   let shown = false, overflow = false;
   function shadows(type) {
     for (const [kind, lights] of Object.entries(pools)) lights.forEach((light, index) => {
@@ -88,6 +89,7 @@ export function createRealLights(view, { tier = view.tier || 'low', fixtures = t
   }
   return {
     update(candidates, target, fresh = view.bake?.fresh() || []) {
+      assignments.clear();
       const baked = new Set(fresh);
       for (const id of paletteLineEntities(candidates)) baked.delete(id);
       const expanded = {point: [], spot: [], area: []};
@@ -122,6 +124,8 @@ export function createRealLights(view, { tier = view.tier || 'low', fixtures = t
           light.position.copy(position);
           light.color.setRGB(...row.rgb.map(value => value / 255), THREE.SRGBColorSpace);
           light.intensity = !e || e.legacy ? row.intensity * CANDELA : row.intensity;
+          if (!assignments.has(row.owner)) assignments.set(row.owner, []);
+          assignments.get(row.owner).push({light, steady: light.intensity});
           if (type !== 'area') light.distance = row.distance;
           if (type === 'spot') { light.target.position.copy(aim); light.angle = e.cone_deg * Math.PI / 360; light.penumbra = e.softness; }
           if (type === 'area') {
@@ -137,6 +141,10 @@ export function createRealLights(view, { tier = view.tier || 'low', fixtures = t
         });
       }
       return selected;
+    },
+    // Apply-only animation; photometry, pool selection and shadow dirtiness stay steady.
+    scale(device, factor) {
+      for (const {light, steady} of assignments.get(device) || []) light.intensity = steady * factor;
     },
     overflow: () => overflow,
     warm(compile) {

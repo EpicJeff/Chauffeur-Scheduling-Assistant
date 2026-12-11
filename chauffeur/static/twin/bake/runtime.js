@@ -370,11 +370,16 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   // A member of a shared channel (shareColocated) is driven by its own id; its slot is the group's.
   const groupOf = id => lights.find(l => l.members?.includes(id));
-  function light(device, rgb, intensity) {
+  // Animation writes only the existing tint/fill metadata texels. Keep persisted
+  // steady tints and reflection capture scheduling out of the per-frame path.
+  const frameTints = new Map();
+  function light(device, rgb, intensity, {frame = false} = {}) {
     // A shared slot's own id (the runtime clearing or replaying a slot) recomputes from its
     // members; it never stores a tint that would later overwrite their sum.
     const own = lights.find(l => l.device === device && l.members);
-    if (!own) {
+    if (frame) frameTints.set(device, {rgb, intensity});
+    else frameTints.delete(device);
+    if (!own && !frame) {
       const previous = tints.get(device);
       if (!previous || previous.intensity !== intensity || previous.rgb.some((v,i) => v !== rgb[i])) view.reflectionsChanged?.('lamp');
       tints.set(device, { rgb: [...rgb], intensity });
@@ -384,7 +389,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (!s || !uniforms) return;
     const on = fresh.has(slotId);
     // The slot carries the sum of its members' linear colours.
-    const tint = group ? tintSum(group.members.map(id => tints.get(id)).filter(Boolean), on)
+    const tint = group ? tintSum(group.members.map(id => frameTints.get(id) || tints.get(id)).filter(Boolean), on)
       : tintSum([{ rgb, intensity }], on);
     models?.setTint(slotId, tint);
     if (uniforms.lmChartMode) setLightTintColor(uniforms, 0, lights.findIndex(l => l.device === slotId), tint);
@@ -411,6 +416,12 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     // materials; props sharing a kit material must not sample uninitialised UVs.
     for (const m of covered(root)) {
       const original = m.material, material = original.clone();
+      if (original.userData.fireEmbers) {
+        material.userData.fireEmbers = original.userData.fireEmbers;
+        material.onBeforeCompile = original.onBeforeCompile;
+        material.customProgramCacheKey = original.customProgramCacheKey;
+        material.onBeforeRender = original.onBeforeRender;
+      }
       view.prepareViewingMaterial?.(original, material);
       m.material = material; clones.push({ mesh: m, original, material }); materials.add(material);
     }

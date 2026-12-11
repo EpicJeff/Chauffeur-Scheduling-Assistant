@@ -22,6 +22,13 @@ export const FIRE_FLICKER_GLSL = `float fireFlicker(float t,float phase){float s
 ${TERMS.map(([w, hz, k, o]) => `s+=${f(w)}*sin(t*${f(TAU * hz)}+phase*${f(k)}+${f(o)});`).join('\n')}
 return ${f(MID)}+${f(HALF)}*s;}`;
 
+// A separate, slow ember pulse: each piece has a stable 0.3–1 Hz rate.
+export function fireEmberPulse(t, phase) {
+  return .775 + .225 * Math.sin(t * TAU * (.65 + .35 * Math.sin(phase)) + phase);
+}
+export const FIRE_EMBER_GLSL = `float fireEmberPulse(float t,float phase){
+  return .775+.225*sin(t*${f(TAU)}*(.65+.35*sin(phase))+phase);}`;
+
 /** A stable phase per fire id, so two fires never flicker in step. */
 export function firePhase(id) {
   let h = 2166136261;

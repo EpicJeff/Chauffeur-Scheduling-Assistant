@@ -4,7 +4,39 @@ import * as THREE from 'three';
 import { polygon, addMesh } from './twin_generator.js';
 import { insetPorch, porchFoundationRole } from './twin_porch_foundation.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { FIRE_FLICKER_GLSL, firePhase } from './effects/fire_flicker.js';
+import { FIRE_FLICKER_GLSL, FIRE_EMBER_GLSL, firePhase } from './effects/fire_flicker.js';
+
+// Shared across pits, including independently switched pits after static batching.
+// Slots are vertex data, not materials: the existing ember/log draw counts survive.
+function emberSlot(material, entity, pulse = true) {
+  if (!material.userData.fireEmbers) {
+    const data = {entities: [], levels: {value: []}, time: {value: 0}};
+    material.userData.fireEmbers = data;
+    material.emissive.set('#ff4a12'); material.emissiveIntensity = 0;
+    material.onBeforeCompile = shader => {
+      shader.uniforms.emberLevels = data.levels; shader.uniforms.emberTime = data.time;
+      shader.vertexShader = `attribute vec2 emberData; uniform float emberLevels[${data.entities.length}];
+        varying float vEmberPhase,vEmberLevel;\n` + shader.vertexShader.replace('#include <begin_vertex>',
+        `#include <begin_vertex>\n vEmberPhase=emberData.x;vEmberLevel=emberLevels[int(emberData.y)]${pulse ? '' : '*smoothstep(.1,.7,normal.y)'};`);
+      shader.fragmentShader = `uniform float emberTime; varying float vEmberPhase,vEmberLevel;\n${FIRE_EMBER_GLSL}\n`
+        + shader.fragmentShader.replace('#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>\n totalEmissiveRadiance*=vEmberLevel${pulse ? '*fireEmberPulse(emberTime,vEmberPhase)' : '*.25'};`);
+    };
+    material.customProgramCacheKey = () => `fire-embers:${pulse}:${data.entities.length}`;
+    material.onBeforeRender = function(renderer) {
+      this.emissiveIntensity = data.levels.value.some(Boolean)
+        ? THREE.MathUtils.lerp(.9,1.6,THREE.MathUtils.smoothstep(renderer.toneMappingExposure ?? 1,1.02,1.2)) : 0;
+    };
+  }
+  const data = material.userData.fireEmbers, slot = data.entities.length;
+  data.entities.push(entity || null); data.levels.value.push(0);
+  return (geometry, phase = 0) => {
+    const values = [];
+    for (let i=0;i<geometry.attributes.position.count;i++) values.push(phase,slot);
+    geometry.setAttribute('emberData',new THREE.Float32BufferAttribute(values,2));
+    return geometry;
+  };
+}
 
 export function firePitOptions(pit) {
   const gas = pit.fuel === 'gas';
@@ -253,16 +285,24 @@ export function buildFirePit(group, pit, base, { mat, plain, id }) {
   } else {
     addMesh(group,polygon(inner,bed,bed+.025),plain('fire ash','#423e39'));
     const bark=plain('fire logs','#493023'), ends=plain('fire log ends','#956541');
+    const barkData=emberSlot(bark,pit.entity,false),endsData=emberSlot(ends,pit.entity,false);
     for(let i=0;i<4;i++) {
       const angle=rng()*Math.PI, length=radius*(1.25+rng()*.3), r=Math.min(.14,radius*.12), shift=(i%2?1:-1)*radius*.16;
       const at=[x+Math.sin(angle)*shift,y+Math.cos(angle)*shift], h=bed+r+i*r*.55;
       // Bark and end grain batch independently across all wood pits.
-      addMesh(group,new THREE.CylinderGeometry(r,r,length,8,1,true).rotateZ(Math.PI/2).rotateY(angle).translate(at[0],h,-at[1]),bark);
-      for(const sign of [-1,1]) addMesh(group,new THREE.CircleGeometry(r,8).rotateY(sign*Math.PI/2+angle).translate(at[0]+sign*Math.cos(angle)*length/2,h,-at[1]-sign*Math.sin(angle)*length/2),ends);
+      addMesh(group,barkData(new THREE.CylinderGeometry(r,r,length,8,1,true).rotateZ(Math.PI/2).rotateY(angle).translate(at[0],h,-at[1])),bark);
+      for(const sign of [-1,1]) addMesh(group,endsData(new THREE.CircleGeometry(r,8).rotateY(sign*Math.PI/2+angle).translate(at[0]+sign*Math.cos(angle)*length/2,h,-at[1]-sign*Math.sin(angle)*length/2)),ends);
       result.logs.push({at,height:h,radius:r,length,angle});
     }
-    const ember=plain('fire embers','#8c3016',{emissive:'#000000',emissiveIntensity:0});
-    for(let i=0;i<12;i++){const a=rng()*Math.PI*2,d=Math.sqrt(rng())*radius*.8;addMesh(group,new THREE.OctahedronGeometry(Math.min(.07,radius*.06)).translate(x+Math.cos(a)*d,bed+.04,-y+Math.sin(a)*d),ember);}
+    const ember=plain('fire embers','#8c3016',{emissive:'#ff4a12',emissiveIntensity:0});
+    const emberData=emberSlot(ember,pit.entity),parts=[];
+    for(let i=0;i<12;i++){
+      const a=rng()*Math.PI*2,d=Math.sqrt(rng())*radius*.8;
+      parts.push(emberData(new THREE.OctahedronGeometry(Math.min(.07,radius*.06))
+        .translate(x+Math.cos(a)*d,bed+.04,-y+Math.sin(a)*d),firePhase(`${id}:ember:${i}`)));
+    }
+    const geometry=joined(parts);geometry.userData.bakeExcluded=true;
+    result.embers=addMesh(group,geometry,ember);
   }
   if (pit.entity) {
     const key='fire flame:'+id+':'+pit.entity+':'+options.fuel;
