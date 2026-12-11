@@ -30,6 +30,7 @@ import { lotPoint } from './point_snap.js';
 import { prepareModelParts } from './model_records.js';
 import { fixtureModelHit } from '../fixture_models.js';
 import { mowerEntries, mowerKind } from '../live/mower_models.js';
+import { markEditorOverlay } from '../view_modes.js';
 
 import { materialName, describeMaterial, readLibraryCatalog, surfaceDescription } from './material_catalog.js';
 import { resolveSurfaceMaterial } from '../surface_material.js';
@@ -352,6 +353,35 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
   let browsing = null, catalogRevision = 0;
   const selectionListeners = new Set();
   const tiles = new Map();
+  const dropGhosts = new Map();
+  function removeDropGhost(spot) {
+    const ghost = dropGhosts.get(spot);
+    if (!ghost) return;
+    dropGhosts.delete(spot); ghost.removeFromParent();
+    ghost.geometry.dispose(); ghost.material.dispose();
+  }
+  function showDropGhost(spot, event) {
+    const wall = spot.kind === 'wall', height = (wall ? 7 : 2) * FT;
+    const box = new THREE.BoxGeometry((wall ? 3 : 2) * FT, height, (wall ? .5 : 2) * FT);
+    const ghost = new THREE.LineSegments(new THREE.EdgesGeometry(box), new THREE.LineBasicMaterial({ color: '#6ee7b7' }));
+    box.dispose();
+    const picked = view.pick(event.clientX, event.clientY, { modelParts: false });
+    const point = picked?.point;
+    if (point) ghost.position.fromArray(point);
+    else if (spot.point && spot.building !== undefined) {
+      // surfaceAt can intersect the wall/floor plane even when the pick proxy
+      // has no drawn hit point. Freeze that intersection in world coordinates.
+      const building = getPlan().buildings.find(b => b.id === spot.building);
+      const position = building.position || [0, 0];
+      ghost.position.set(spot.point[0] * FT, spot.point[2] * FT, -spot.point[1] * FT)
+        .applyAxisAngle(new THREE.Vector3(0, 1, 0), (building.rotation || 0) * Math.PI / 180)
+        .add(new THREE.Vector3(position[0] * FT, ((building.base || 0) + buildingGround(getPlan(), building)) * FT, -position[1] * FT));
+    }
+    else if (spot.ground) ghost.position.set(spot.ground[0] * FT, groundAt(getPlan(), ...spot.ground) * FT, -spot.ground[1] * FT);
+    ghost.position.y += height / 2;
+    ghost.name = 'editor-online-drop';
+    view.scene.add(markEditorOverlay(ghost)); dropGhosts.set(spot, ghost);
+  }
   const hint = 'Drag a thumbnail onto the house or yard.';
   const listen = (node, type, action, options = {}) => node.addEventListener(type, action, { ...options, signal });
   const rowMenu = createMenu?.({ signal, items: target => target.actions.map(node => ({ label: node.textContent,
@@ -799,7 +829,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       const image = document.createElement('img'); image.alt = ''; image.draggable = false; image.width = 112; image.height = 96;
       const name = document.createElement('span'); name.textContent = entry.name; button.append(image, name);
       if (entry.source && typeof entry.source === 'object') {
-        button.title = `From ${entry.source.site === 'sketchfab' ? 'Sketchfab' : 'Poly Haven'}, by ${entry.source.author || 'Unknown author'}, ${entry.source.licence?.label || ''}`;
+        button.title = `From ${entry.source.site === 'sketchfab' ? 'Sketchfab' : 'Poly Haven'}, by ${entry.source.author || 'Unknown author'}${entry.source.licence?.label ? `, ${entry.source.licence.label}` : ''}`;
       }
       grid.append(button);
       tiles.set(entry.id, { button, entry, material });
@@ -849,7 +879,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     host.querySelectorAll('[data-library-tab]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.libraryTab === tab)));
     el('library-status').textContent = hint;
   }
-  async function changedImport(entry, { added = false, removed = false, online = false } = {}) {
+  async function changedImport(entry, { added = false, removed = false, online = false, place } = {}) {
     if (signal.aborted) return;
     if (catalog) {
       const entries = catalog.imports ||= [], index = entries.findIndex(e => e.id === entry.id);
@@ -862,13 +892,44 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       else { row?.nodes.forEach(node => node.remove()); importNodes.delete(entry.id); tiles.delete(entry.id); }
     } else row?.update(entry);
     syncSelection();
-    if (added) { tab = 'items'; host.hidden = false; dock?.show('library'); el('rail-library').setAttribute('aria-pressed', 'true'); }
-    if (added && online) { if (el('library-search')) el('library-search').value = ''; await browse(); select(asset(entry, false)); }
+    if (added && !place) { tab = 'items'; host.hidden = false; dock?.show('library'); el('rail-library').setAttribute('aria-pressed', 'true'); }
+    if (added && online && !place) { if (el('library-search')) el('library-search').value = ''; await browse(); select(asset(entry, false)); }
     else if (added && !row) await browse();
   }
   const importsQueue = mountImports({ canvas, kit, canEdit, signal, changed: changedImport });
   const onlinePanel = el('library-online') ? mountOnlineModels(el('library-online'), { signal,
-    onAdd: (row, context) => importsQueue.add(download => addOnline(row, { ...context, ...download }), onlineImportOptions(row, context)),
+    onDragStart(event, row, start) {
+      if (!canEdit()) return;
+      onInteract?.(); dismiss(); event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      drag = { online: row, start, x: event.clientX, y: event.clientY, pointer: event.pointerId };
+    },
+    async onAdd(row, context) {
+      const spot = context.place;
+      try {
+        let entry, fixError;
+        try {
+          entry = await importsQueue.add(download => addOnline(row, { ...context, ...download }),
+            { ...onlineImportOptions(row, context), place: spot });
+        } catch (error) {
+          if (!error.acceptedEntry) throw error;
+          entry = error.acceptedEntry; fixError = error;
+        }
+        if (signal.aborted) throw new DOMException('Import cancelled.', 'AbortError');
+        if (spot && entry) {
+          let surface = null;
+          if (spot.building !== undefined) {
+            const building = getPlan().buildings.find(b => b.id === spot.building);
+            const piece = building?.[spot.kind === 'wall' ? 'walls' : spot.kind === 'room' ? 'rooms' : 'unused']?.find(p => p.id === spot.piece)
+              || (['roof', 'dormer'].includes(spot.kind) && building?.roof?.sections?.find(p => p.id === spot.piece));
+            if (!building || !piece) throw new Error('The spot you dropped on has changed. Drag the model from Items.');
+            surface = { ...spot, building, piece };
+          }
+          await op(itemOperation(surface, entry, spot.ground));
+        }
+        if (fixError) throw fixError;
+      } finally { if (spot) removeDropGhost(spot); }
+    },
   }) : null;
   const invalidateCatalog = () => {
     catalogRevision++; catalog = null; loading = null;
@@ -904,7 +965,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
   });
   listen(document, 'pointermove', event => {
     if (!drag || drag.pointer !== event.pointerId || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 3) return;
-    updateDragRow(event, asset(drag.entry, drag.material));
+    if (!drag.online) updateDragRow(event, asset(drag.entry, drag.material));
   });
   listen(document, 'pointerup', event => {
     if (!drag || drag.pointer !== event.pointerId) return;
@@ -912,18 +973,25 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     suppressClick = Math.hypot(event.clientX - moved.x, event.clientY - moved.y) >= 3;
     try {
       if (!canEdit() || Math.hypot(event.clientX - moved.x, event.clientY - moved.y) < 3) return;
-      const row = updateDragRow(event, asset(moved.entry, moved.material));
+      const row = !moved.online && updateDragRow(event, asset(moved.entry, moved.material));
       if (row) { sendSlotDrag(row, 'drop', asset(moved.entry, moved.material)); return; }
       if (!canvas.contains(document.elementFromPoint(event.clientX, event.clientY))) return;
-      const surface = surfaceAt(event, { modelParts:moved.material });
+      const surface = surfaceAt(event, { modelParts:!!moved.material });
       if (moved.material) { if (surface) choose(surface, moved.entry, event); return; }
       const at = ground(event); if (!surface && (!at || !contains(getPlan().site?.lot || [], at))) return;
+      if (moved.online) {
+        const spot = { building: surface?.building.id, kind: surface?.kind, piece: surface?.piece.id,
+          surface: surface?.surface, side: surface?.side, point: surface?.point, ground: at };
+        showDropGhost(spot, event);
+        Promise.resolve(moved.start(spot)).finally(() => removeDropGhost(spot)).catch(report);
+        return;
+      }
       try { op(itemOperation(surface, moved.entry, at)).catch(report); } catch (error) { report(error); }
-    } finally { sendSlotDrag(dragRow, 'leave', asset(moved.entry, moved.material)); dragRow = null; if (browsePending) browse().catch(report); }
+    } finally { if (!moved.online) sendSlotDrag(dragRow, 'leave', asset(moved.entry, moved.material)); dragRow = null; if (browsePending) browse().catch(report); }
   }, { capture: true });
   listen(document, 'pointercancel', event => {
     if (!drag || drag.pointer !== event.pointerId) return;
-    sendSlotDrag(dragRow, 'leave', asset(drag.entry, drag.material)); dragRow = null;
+    if (!drag.online) sendSlotDrag(dragRow, 'leave', asset(drag.entry, drag.material)); dragRow = null;
     drag = null; suppressClick = false; if (browsePending) browse().catch(report);
   });
   listen(document, 'keydown', event => {
@@ -1038,6 +1106,8 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
   view.controls.addEventListener('change', refresh);
   listen(canvas.parentElement, 'twinrebuilt', refresh);
   signal.addEventListener('abort', () => {
+    for (const spot of dropGhosts.keys()) removeDropGhost(spot);
+    drag = null;
     typed.hide(); dismiss(); sendSlotDrag(dragRow, 'leave', null); dragRow = null; selectionListeners.clear(); thumbnails.current?.dispose(); if (siteDrag) view.controls.enabled = siteDrag.enabled;
     view.controls.removeEventListener('change', refresh); view.previewSelectionBox?.(null);
   }, { once: true });

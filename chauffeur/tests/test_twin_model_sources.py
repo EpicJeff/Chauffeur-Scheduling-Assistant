@@ -126,6 +126,17 @@ def test_search_contract_and_cache():
         assert r.status_code == 400 and r.json()['detail'] == 'Add your Sketchfab API token first.'
 
 
+def test_sketchfab_licence_https_upgrade():
+    for url, expected in [
+        ('http://creativecommons.org/licenses/by/4.0/', 'https://creativecommons.org/licenses/by/4.0/'),
+        ('http://example.org/licence', 'http://example.org/licence'),
+        ('http://creativecommons.org.example.org/licence', 'http://creativecommons.org.example.org/licence'),
+    ]:
+        asset = sf_asset()
+        asset['license']['url'] = url
+        assert sources._row('sketchfab', 'door1', asset)['licence']['url'] == expected
+
+
 def test_polyhaven_search_paging_filters_and_thumb():
     reset()
     assets = ph_assets(27)
