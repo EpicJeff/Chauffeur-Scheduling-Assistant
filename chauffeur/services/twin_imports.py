@@ -463,7 +463,7 @@ def create(files, name, kind, thumbnail=None):
     return entry
 
 
-def rename(asset_id, name, kind=None, thumbnail=None, size=None, triangles=None):
+def rename(asset_id, name, kind=None, thumbnail=None, size=None, triangles=None, online_job=None):
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
         raise ValueError('Give the model a name of at most 100 characters.')
     if size is not None and (not isinstance(size, list) or len(size) != 3
@@ -491,7 +491,13 @@ def rename(asset_id, name, kind=None, thumbnail=None, size=None, triangles=None)
                 raise ValueError('Remove this model from these cars first: ' + '; '.join(car_users(asset_id)))
             entry['kind'] = kind
         if thumbnail:
-            (root() / asset_id / '.thumbnail.png').write_bytes(_thumbnail(thumbnail))
+            thumbnail_bytes = _thumbnail(thumbnail)
+        # Claim only after all metadata, placement and thumbnail checks pass.
+        if online_job is not None:
+            from services import twin_model_sources
+            entry['source'] = twin_model_sources.claim(online_job)
+        if thumbnail:
+            (root() / asset_id / '.thumbnail.png').write_bytes(thumbnail_bytes)
             entry['thumbnail'] = '.thumbnail.png'
             entry['files']['.thumbnail.png'] = True
         target = root() / asset_id / META

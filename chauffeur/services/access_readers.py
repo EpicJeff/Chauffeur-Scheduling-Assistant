@@ -9,6 +9,16 @@ CLASSES = ('4.1-signed-in', '4.2-conversation', '4.3-channel', '4.4-engine', '4.
 R, P, T, F = 'route', 'route-prefix', 'tool', 'reader'
 
 READERS = [
+    *[((R, method, path), 'NONE', (), 'public model catalogue and staged files; auth PARENTS; no piece words')
+      for method, path in [
+          ('GET', '/api/house/models/sources/{source}'),
+          ('GET', '/api/house/models/sources/{source}/{source_id}/thumb'),
+          ('GET', '/api/house/models/sources/sketchfab/token'),
+          ('PUT', '/api/house/models/sources/sketchfab/token'),
+          ('POST', '/api/house/models/sources/{source}/{source_id}/download'),
+          ('GET', '/api/house/models/online/jobs/{job}'),
+          ('GET', '/api/house/models/online/jobs/{job}/files/{name:path}'),
+          ('DELETE', '/api/house/models/online/jobs/{job}')]],
     ((F, 'services.missions._announce_pending_board'), '4.4-engine', ('mission',), '_dm_person checks recipients and board visibility'),
     ((F, 'services.find_options.run'), '4.4-engine', ('mission',), 'mission engine action; planned.work_is_current guards persistence; reads the stored round allowance'),
     ((F, 'services.missions._board_count_summary'), '4.4-engine', ('mission',), 'mission provenance; _dm_person checks recipient visibility'),

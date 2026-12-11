@@ -1,0 +1,20 @@
+/* Online models use the shipped material browser's graphite cards. */
+[data-online-models] { min-width:0; }
+[data-online-models]>input { display:block; width:100%; margin:8px 0; }
+[data-online-models] .editor-actions { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+[data-online-models] [aria-pressed=true] { background:#f4f5f7; color:#111318; }
+[data-online-models] .library-browse-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; max-height:52vh; overflow:auto; }
+[data-online-models] .library-browse-card { background:var(--library-panel,var(--editor-panel)); border:1px solid var(--library-line,var(--editor-line)); border-radius:10px; padding:6px; min-width:0; }
+[data-online-models] .library-browse-card>span,[data-online-models] .library-browse-card>small,[data-online-models] output { display:block; overflow-wrap:anywhere; }
+[data-online-models] .library-browse-card>small { opacity:.8; }
+[data-online-models] .library-browse-card img { width:100%; height:96px; object-fit:cover; border-radius:5px; }
+[data-online-models] [data-action=online-add] { background:#119e50; border-color:#119e50; font-weight:600; }
+[data-online-models] #online-model-token input { display:block; width:100%; min-width:0; }
+[data-online-models] #online-model-token a { display:inline-block; margin:6px; text-decoration:underline; }
+[data-models-online] { margin:12px 0; }
+[data-models-online] summary { cursor:pointer; }
+#material-library [data-online-import] { position:fixed; z-index:90; top:12%; left:50%; transform:translateX(-50%); width:min(560px,calc(100vw - 28px)); max-height:76dvh; overflow-y:auto; padding:14px; border:1px solid var(--library-line); border-radius:16px; background:var(--library-panel); backdrop-filter:blur(16px); }
+#material-library [data-online-import] label { display:flex; justify-content:space-between; align-items:center; gap:12px; margin:8px 0; }
+#material-library [data-online-import] input,#material-library [data-online-import] select { width:160px; min-width:0; }
+#material-library [data-online-import] button { margin:8px 6px 0 0; }
+[data-online-import] .object-import-versions img { display:block; max-height:128px; object-fit:contain; }

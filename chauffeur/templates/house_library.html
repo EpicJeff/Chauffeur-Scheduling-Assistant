@@ -11,7 +11,7 @@
     window.twinManifest = {{ twin_manifest | tojson }};
     window.twinKit = {{ twin_kit | tojson }};
     window.twinSite = {{ twin_site | tojson }};
-    for (const path of [{{ 'static/tailwind.css' | ver | tojson }}, {{ 'static/vendor/fonts/inter/inter.css' | ver | tojson }}, {{ 'static/twin/library_page/library.css' | ver | tojson }}]) {
+    for (const path of [{{ 'static/tailwind.css' | ver | tojson }}, {{ 'static/vendor/fonts/inter/inter.css' | ver | tojson }}, {{ 'static/twin/library_page/library.css' | ver | tojson }}, {{ 'static/twin/online_models.css' | ver | tojson }}]) {
       const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = window.chfBase + path; document.head.appendChild(link);
     }
     const imports = {

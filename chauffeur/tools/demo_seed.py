@@ -1504,6 +1504,48 @@ def _garden_bench_parts():
     return materials, parts
 
 
+def online_model_demo():
+    """Pure recorded catalogue for the online shot; no account or network."""
+    names = ['Demo garden bench', 'Demo floor lamp', 'Demo oak door', 'Demo casement window',
+             'Demo fern planter', 'Demo reading chair', 'Demo stone vase', 'Demo wall sconce']
+    return [dict(source='sketchfab' if i % 2 == 0 else 'polyhaven', source_id=f'demo-model-{i}',
+                 name=name, author='Paper Kite Studio' if i % 2 == 0 else 'Cloud Workshop',
+                 licence={'label': 'CC BY 4.0' if i % 2 == 0 else 'CC0',
+                          'url': 'https://creativecommons.org/licenses/by/4.0/' if i % 2 == 0
+                          else 'https://creativecommons.org/publicdomain/zero/1.0/'},
+                 thumbnail=f'api/house/models/sources/{"sketchfab" if i % 2 == 0 else "polyhaven"}/demo-model-{i}/thumb',
+                 page=f'https://{"sketchfab.com/3d-models" if i % 2 == 0 else "polyhaven.com/a"}/demo-model-{i}',
+                 triangles=420000 if i == 0 else 1200 + i * 870, bytes=123456,
+                 tags=[], categories=['furniture']) for i, name in enumerate(names)]
+
+
+def online_model_thumbnail(index):
+    """Small invented furniture silhouettes, generated locally for the demo."""
+    import io
+    from PIL import Image, ImageDraw
+    picture = Image.new('RGB', (256, 192), '#26313b')
+    draw = ImageDraw.Draw(picture)
+    colour = ['#b88d62', '#e1c991', '#9a714f', '#9cc6d6', '#80ac7d', '#af957b', '#acb3c1', '#dac37e'][index % 8]
+    draw.ellipse((35, 142, 225, 176), fill='#1b242d')
+    if index in (0, 5):
+        draw.rounded_rectangle((45, 55, 210, 119), radius=8, fill=colour)
+        draw.rectangle((48, 113, 208, 135), fill=colour)
+        for x in (55, 190): draw.rectangle((x, 130, x + 10, 158), fill=colour)
+    elif index in (2, 3):
+        draw.rectangle((77, 22, 178, 161), outline=colour, width=12)
+        draw.rectangle((91, 36, 164, 147), fill=colour)
+        draw.line((128, 36, 128, 147), fill='#374956', width=4)
+    elif index in (1, 7):
+        draw.rectangle((122, 70, 131, 154), fill=colour)
+        draw.polygon([(89, 35), (164, 35), (182, 84), (71, 84)], fill=colour)
+        draw.ellipse((94, 148, 160, 160), fill=colour)
+    else:
+        draw.polygon([(89, 103), (165, 103), (151, 160), (103, 160)], fill=colour)
+        for x, y in ((80, 50), (125, 29), (162, 61)):
+            draw.ellipse((x, y, x+35, y+65), fill=colour)
+    out = io.BytesIO(); picture.save(out, format='PNG'); return out.getvalue()
+
+
 def seed_library_model():
     """Import an invented four-part model and set one model-wide material default."""
     from pathlib import Path

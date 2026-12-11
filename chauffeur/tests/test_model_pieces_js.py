@@ -424,11 +424,14 @@ await test('editor_imports_multi_piece_keep_cancel_and_whole', async () => {
     return origRender.call(this, s, c);
   };
 
-  const uploads = new Map(), entries = new Map(), uploadedBytes = new Map(), deleted = [], added = [];
-  let seq = 0, upSeq = 0;
+  const uploads = new Map(), entries = new Map(), uploadedBytes = new Map(), deleted = [], added = [], deletedJobs = [], deletedImports = [], changedOptions = [];
+  let seq = 0, upSeq = 0, failingFix = false;
   globalThis.fetch = async (input, opts = {}) => {
     const url = typeof input === 'string' ? input : input.url;
     const json = v => new Response(JSON.stringify(v), { status: 200 });
+    if (url.includes('/models/online/jobs/') && opts.method === 'DELETE') {
+      deletedJobs.push(url); return json({ ok: true });
+    }
     if (url.endsWith('/import-settings')) return json({ limit_mb: 50, unpacked_limit_mb: 200 });
     if (url.endsWith('/imports')) return json([]);
     if (url.endsWith('/imports/uploads') && opts.method === 'POST') {
@@ -462,7 +465,9 @@ await test('editor_imports_multi_piece_keep_cancel_and_whole', async () => {
       return json(rec);
     }
     const modelPatch = url.match(/\/models\/(import-[0-9a-f]+)$/);
+    if (modelPatch && !opts.method) return json(entries.get(modelPatch[1]));
     if (modelPatch && opts.method === 'PATCH') {
+      if (failingFix && JSON.parse(opts.body).fix) return new Response(JSON.stringify({ detail: 'Fix write failed' }), { status: 500 });
       const rec = entries.get(modelPatch[1]);
       Object.assign(rec, JSON.parse(opts.body));
       rec.revision++;
@@ -476,14 +481,14 @@ await test('editor_imports_multi_piece_keep_cancel_and_whole', async () => {
     if (imp) {
       const rec = entries.get(imp[1]);
       if (opts.method === 'PATCH') { Object.assign(rec, JSON.parse(opts.body)); rec.revision++; return json(rec); }
-      if (opts.method === 'DELETE') { deleted.push(imp[1]); entries.delete(imp[1]); return json({ ok: true }); }
+      if (opts.method === 'DELETE') { deleted.push(imp[1]); deletedImports.push(url); entries.delete(imp[1]); return json({ ok: true }); }
     }
     throw new Error('unexpected fetch: ' + opts.method + ' ' + url);
   };
 
   const ac = new AbortController();
   try {
-    mountImports({ canvas, kit: {}, canEdit: () => true, signal: ac.signal, changed: async (e, o) => { if (o?.added) added.push(e); } });
+    const imports = mountImports({ canvas, kit: {}, canEdit: () => true, signal: ac.signal, changed: async (e, o) => { if (o?.added) { added.push(e); changedOptions.push(o); } } });
     // 1) Multi-piece import: keep 2 of 3 pieces
     picker.files = [new File([packBytes], 'pack.glb', { type: 'model/gltf-binary' })];
     const run1 = fire(picker, 'change');
@@ -521,6 +526,64 @@ await test('editor_imports_multi_piece_keep_cancel_and_whole', async () => {
     assert.ok(detailsDialog, 'Keep as one model transitions to single-model details dialog');
     await click(detailsDialog.querySelectorAll('button').find(b => b.textContent === 'Cancel'));
     await run3;
+    // Online uses the same upload/levels path, opens before download, and keeps
+    // this three-piece file whole. The confirming request carries provenance.
+    let deliver;
+    const online = imports.add(async ({ progress }) => {
+      progress('Downloading 12 / 24 bytes');
+      return new Promise(resolve => { deliver = resolve; });
+    }, { online: true, name: 'Catalogue Door', kind: 'door', kindReason: 'tags' });
+    const early = host.querySelector('[data-online-import]');
+    assert.ok(early, 'card opens before the download finishes');
+    assert.equal(early.querySelector('input').value, 'Catalogue Door');
+    assert.equal(early.querySelector('select').value, 'door');
+    assert.ok(textOf(early).includes('Downloading 12 / 24 bytes'));
+    deliver({ files: [new File([packBytes], 'online.glb')], job: 'server-job' });
+    for (let i=0;i<100 && early.querySelector('[type="submit"]').disabled;i++) await new Promise(r=>setTimeout(r,10));
+    assert.equal(host.querySelector('[data-piece-grid]'), null, 'online file is kept whole');
+    assert.equal(early.querySelector('[type="submit"]').disabled, false);
+    await click(early.querySelector('[data-size-fix]'));
+    await fire(early,'submit'); await online;
+    assert.equal(added.at(-1).name,'Catalogue Door');
+    assert.equal(added.at(-1).kind,'door');
+    assert.equal(added.at(-1).online_job,'server-job','confirming PATCH forwards online_job');
+    near(added.at(-1).fix.height_m,2.032,1e-6);
+    assert.equal(changedOptions.at(-1).online,true,'online additions opt into reveal and selection');
+    assert.ok(changedOptions.slice(0,2).every(o=>!o.online),'hand pieces keep the original changed behavior');
+
+    const beforeCancel = added.length;
+    const cancelling = imports.add(async () => ({ files: [new File([packBytes], 'cancel-online.glb')], job: 'cancel-job' }),
+      { online: true, name: 'Cancel after load', kind: 'door' });
+    const cancelCard = host.querySelector('[data-online-import]');
+    for(let i=0;i<100&&cancelCard.querySelector('[type="submit"]').disabled;i++) await new Promise(r=>setTimeout(r,10));
+    assert.equal(cancelCard.querySelector('[type="submit"]').disabled,false,'cancel after geometry loads');
+    const cancelledId = 'import-' + String(seq).padStart(32,'0');
+    const cancelled = assert.rejects(cancelling,{name:'AbortError'});
+    await click(cancelCard.querySelector('[data-action="cancel-online-import"]'));
+    await cancelled;
+    assert.ok(deletedJobs.includes('/api/house/models/online/jobs/cancel-job'),'DELETE the staged online job');
+    assert.ok(deletedImports.includes('/api/house/editor/imports/'+cancelledId),'DELETE editor/imports for the unaccepted upload');
+    assert.equal(entries.has(cancelledId),false);
+    assert.equal(added.length,beforeCancel);
+    assert.equal(host.querySelector('[data-online-import]'),null);
+
+    failingFix = true;
+    const failing = imports.add(async () => ({ files: [new File([packBytes], 'fix-failure.glb')], job: 'fix-job' }),
+      { online: true, name: 'Kept despite fix failure', kind: 'door' });
+    const failedCard = host.querySelector('[data-online-import]');
+    for(let i=0;i<100&&failedCard.querySelector('[type="submit"]').disabled;i++) await new Promise(r=>setTimeout(r,10));
+    const message = 'Model added, but the size fix could not be saved. Set its height in the Library.';
+    const rejected = assert.rejects(failing,error=>error.message===message);
+    await click(failedCard.querySelector('[data-size-fix]'));
+    await fire(failedCard,'submit');
+    await rejected;
+    assert.equal(status.textContent,message);
+    assert.equal(added.length,beforeCancel+1,'changed still called for the accepted model');
+    assert.equal(added.at(-1).name,'Kept despite fix failure');
+    assert.equal(changedOptions.at(-1).online,true);
+    assert.ok(entries.has(added.at(-1).id),'accepted model remains available');
+    assert.ok(!deletedJobs.some(url=>url.endsWith('/fix-job')),'accepted staging is not cancelled');
+    assert.equal(host.querySelector('[data-online-import]'),null);
   } finally {
     ac.abort();
     Renderer.prototype.render = origRender;
