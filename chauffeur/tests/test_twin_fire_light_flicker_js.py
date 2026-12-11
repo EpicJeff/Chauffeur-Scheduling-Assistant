@@ -5,12 +5,14 @@ import twin_live_node_rig as rig
 HOOKS = r"""
 // Observe private cache state and rig updates without adding production test APIs.
 globalThis.rigUpdates=0;
+globalThis.rigScales=0;
 registerHooks({load(url,ctx,next){
  const out=next(url,ctx);
  if(url.endsWith('/live/modes.js')) return {...out,source:String(out.source).replace(
   'draw, update, warm,','__selection:()=>[lastKey,revision,effectLampKey], draw, update, warm,')};
  if(url.endsWith('/live/real_lights.js')) return {...out,source:String(out.source).replace(
-  'const baked = new Set(fresh);','globalThis.rigUpdates++; const baked = new Set(fresh);')};
+  'const baked = new Set(fresh);','globalThis.rigUpdates++; const baked = new Set(fresh);').replace(
+  'scale(device, factor) {','scale(device, factor) { globalThis.rigScales++;')};
  return out;
 }});
 """
@@ -139,7 +141,42 @@ for(let i=0;i<60;i++){
  close(objectLight.intensity,.5*CANDELA*flicker.fireFlicker(seconds,flicker.firePhase('object-only')));
 }
 objectMode.stop();
-console.log('PASS: 60 real/baked frames, stable selection, independent phases, off/stale/mode gates, shared ember draw and pulse');
+// Low keeps both pit and effect lights steady, with no animation writes. Exercise
+// real lights first, then fresh baked channels, through the actual draw path.
+for(const tier of ['low',{id:'low'},'medium']){
+ const tierScene=new THREE.Scene(),tierCalls=[];
+ let tierFresh=[];
+ const tierView={...view,tier,scene:tierScene,
+  effects:{fixtures:[{...view.effects.fixtures[0],t:.4,opacity:.5,
+   group:{children:[{material:{uniforms:{time:{value:0}}}}]}}]},
+  bake:{fresh:()=>tierFresh,light:(id,rgb,intensity,options)=>tierCalls.push({id,rgb,intensity,options})}};
+ const tierMode=mountModes(tierView,live);tierMode.setMode('lights');
+ const isLow=tier!=='medium';
+ const expected=fireEffectEmitters(tierView.plan,states,false,tierView.effects.fixtures)[0].cd;
+ const tierLightAt=x=>tierScene.children.find(m=>m.isPointLight&&Math.abs(m.position.x-x*.3048)<1e-6&&m.intensity>0);
+ const pitLight=tierLightAt(0),effectLight=tierLightAt(16);
+ assert.ok(pitLight&&effectLight,'pit and effect occupy real light slots');
+ const scales=rigScales,tierUpdates=rigUpdates;
+ for(let i=0;i<60;i++){
+  seconds=30+i/60;tierMode.draw();
+  close(pitLight.intensity,steadyA*(isLow?1:flicker.fireFlicker(seconds,flicker.firePhase('fire_pit:a'))));
+  close(effectLight.intensity,expected*(isLow?1:flicker.fireFlicker(0,flicker.firePhase(effectFixture.id))));
+ }
+ assert.equal(rigScales-scales,isLow?0:120);
+ assert.equal(rigUpdates,tierUpdates,'steady frames retain the selected rig');
+ tierFresh=['switch.a','effect-fire:porch-fire'];tierMode.update();
+ const tints=new Map(tierCalls.map(row=>[row.id,row.intensity]));
+ if(isLow){close(tints.get('switch.a'),.5);close(tints.get('effect-fire:porch-fire'),.15);}
+ tierCalls.length=0;
+ const bakedScales=rigScales,bakedSelections=rigUpdates;
+ for(let i=0;i<60;i++){seconds=31+i/60;tierMode.draw();}
+ assert.equal(tierCalls.filter(row=>row.options?.frame).length,isLow?0:120);
+ assert.equal(tierCalls.length,isLow?0:120,'Low leaves the selected baked tints untouched');
+ assert.equal(rigScales,bakedScales);
+ assert.equal(rigUpdates,bakedSelections);
+ tierMode.stop();
+}
+console.log('PASS: 60 real/baked frames, stable selection, independent phases, off/stale/mode gates, shared ember draw and pulse, Low steady and Medium flickering lights');
 """
 
 if __name__ == '__main__':

@@ -377,11 +377,12 @@ export function mountModes(view, live) {
   const fireId = lamp => lamp.emitter?.fire_effect || lamp.objectSource?.id
     || lamp.emitter?.device_id?.replace(/^object:/,'');
   function flickerFires(seconds) {
-    if (!enabled.has('lights') || live.stale() || !fireLights.length) return;
+    // Low retains the resolved steady light and baked tint from selection.
+    if (lowTier || !enabled.has('lights') || live.stale() || !fireLights.length) return;
     const factor = lamp => {
-      // Effect flames freeze at zero on Low; otherwise read their actual driver time.
+      // Read the effect flame's actual driver time when available.
       const effect = lamp.emitter?.fire_effect && view.effects?.fixtures?.find(row => row.fixture.id === lamp.emitter.fire_effect);
-      const time = effect?.group?.children?.[0]?.material?.uniforms?.time?.value ?? (lamp.emitter?.fire_effect && lowTier ? 0 : seconds);
+      const time = effect?.group?.children?.[0]?.material?.uniforms?.time?.value ?? seconds;
       return fireFlicker(time,firePhase(fireId(lamp)));
     };
     for (const lamp of fireLights) if (lamp.real && lamp.intensity > 0) rig.scale(lamp.key,factor(lamp));
