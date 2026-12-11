@@ -902,16 +902,16 @@ def seed_sloped_pad():
             'id': 'demo-sloped-pad', 'polygon': [[-16, -16], [-4, -16], [-4, -4], [-16, -4]],
             'height': 1, 'blend': 6, 'rise_ft': [0, .5, 2, 1.5], 'blends': [2, 4, 6, 3],
             'edges': [
+                {'edge': 'sharp', 'stair': {'riser_in': 7, 'tread_in': 11, 'treads': True}},
                 {'edge': 'sharp', 'wall': {'material': 'block', 'thickness_in': 8, 'above_in': 0,
                     'top': 'stepped', 'cap': {'thickness_in': 2, 'overhang_in': 1}}},
                 {'edge': 'sharp', 'wall': {'material': 'block', 'thickness_in': 8, 'above_in': 0}},
-                {'edge': 'sharp', 'stair': {'riser_in': 7, 'tread_in': 11, 'treads': True}},
                 {'edge': 'sharp', 'stair': {'riser_in': 7, 'tread_in': 11, 'treads': False}},
             ],
         }
         site = model['site']
         site['terraces'] = [p for p in site.get('terraces', []) if p['id'] != pad['id']] + [pad]
-        patio = {'id': 'demo-sloped-patio', 'kind': 'patio', 'polygon': copy.deepcopy(pad['polygon']), 'material': 'concrete'}
+        patio = {'id': 'demo-sloped-patio', 'kind': 'patio', 'polygon': copy.deepcopy(pad['polygon']), 'material': 'patio_concrete'}
         site['hardscape'] = [p for p in site.get('hardscape', []) if p['id'] != patio['id']] + [patio]
         return model
 

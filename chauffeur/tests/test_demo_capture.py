@@ -1897,13 +1897,15 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
         self.assertEqual(pad['rise_ft'], [0, .5, 2, 1.5])
         self.assertEqual(len(pad['blends']), 4)
         self.assertIsNone(slope_error(pad))
-        self.assertEqual(pad['edges'][0]['wall']['top'], 'stepped')
-        self.assertEqual(pad['edges'][1]['wall'].get('top', 'follow'), 'follow')
-        self.assertTrue(pad['edges'][2]['stair']['treads'])
+        self.assertTrue(pad['edges'][0]['stair']['treads'])
+        self.assertEqual(pad['edges'][1]['wall']['top'], 'stepped')
+        self.assertTrue(pad['edges'][1]['wall']['cap'])
+        self.assertEqual(pad['edges'][2]['wall'].get('top', 'follow'), 'follow')
         self.assertFalse(pad['edges'][3]['stair']['treads'])
         patio = seeded['site']['hardscape'][-1]
         self.assertEqual(patio['polygon'], pad['polygon'])
         self.assertEqual(patio['kind'], 'patio')
+        self.assertEqual(patio['material'], 'patio_concrete')
 
     def _run_surface_guard_driver(self, shots):
         sys.path.insert(0, str(ROOT))

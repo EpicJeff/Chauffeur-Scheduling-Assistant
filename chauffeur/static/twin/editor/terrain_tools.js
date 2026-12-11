@@ -126,10 +126,12 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       if (chosen?.id === pad.id && view.isPiecePickable?.({id:pad.id,kind:'pad'}) !== false) {
         if (focusedEdge !== null && focusedEdge < poly.length) line([poly[focusedEdge], poly[(focusedEdge + 1) % poly.length]], undefined, false, undefined, focusedMaterial);
         vertexHandles(poly).forEach(h => {
-          const height = h.insert ? padEdgeAt(pad, h.index, .5).height : padCornerHeight(pad, h.index);
+          // Insert/remove previews have different indices until the edit saves.
+          const height = poly.length !== pad.polygon.length ? groundAt(getPlan(), ...h.at)
+            : h.insert ? padEdgeAt(pad, h.index, .5).height : padCornerHeight(pad, h.index);
           label(h.insert ? '+' : '•', h.at, height,
             { ...h, focused: !h.insert && (focusedCorner === h.index || focusedEdge !== null && [focusedEdge, (focusedEdge + 1) % poly.length].includes(h.index)) });
-          if (!h.insert && padSloped(pad)) label(`${shownHeight(height)} ft`, h.at, height, undefined, [28, -18]);
+          if (!h.insert && padSloped(pad)) label(`${shownHeight(height)} ft`, h.at, height, undefined, [36, -24]);
         });
       }
     }
@@ -397,6 +399,11 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       if (piece.polygon.length > 12) {
         cornerHost = node('details'); cornerHost.dataset.keepPlace = 'corner-heights'; cornerHost.open = focusedCorner !== null;
         cornerHost.append(node('summary', 'Corner heights')); card.append(cornerHost);
+        listen(cornerHost, 'toggle', () => {
+          if (!card.contains(cornerHost) || cornerHost.open || focusedCorner === null) return;
+          focusedCorner = null;
+          syncEdgeRows(); graphics(); renderedFocus = cardFocus(); signature = cardSignature();
+        });
       }
       piece.polygon.forEach((_, i) => {
         const row = node('details'); row.dataset.corner = String(i); row.className = 'editor-pad-corner';
@@ -414,13 +421,15 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
           rise_ft[i] = value - latest.height;
           return update({ rise_ft });
         };
-        field('Height (ft)', padCornerHeight(piece, i), setHeight, undefined, true, row);
-        field('Blend (ft)', piece.blends?.[i] ?? piece.blend ?? 6, value => {
+        field(`Corner ${i + 1} Height (ft)`, padCornerHeight(piece, i), setHeight, undefined, true, row);
+        field(`Corner ${i + 1} Blend (ft)`, piece.blends?.[i] ?? piece.blend ?? 6, value => {
           const latest = current(), blends = latest.polygon.map((_, j) => latest.blends?.[j] ?? latest.blend ?? 6);
           blends[i] = value; return update({ blends });
         }, undefined, true, row);
         const down = button('Down 0.5 ft', () => setHeight(padCornerHeight(current(), i) - .5));
         const up = button('Up 0.5 ft', () => setHeight(padCornerHeight(current(), i) + .5));
+        down.setAttribute('aria-label', `Corner ${i + 1} Down 0.5 ft`);
+        up.setAttribute('aria-label', `Corner ${i + 1} Up 0.5 ft`);
         down.disabled = up.disabled = !canEdit(); row.append(down, up);
       });
       piece.polygon.forEach((_, i) => {
