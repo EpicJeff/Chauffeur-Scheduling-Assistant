@@ -512,6 +512,9 @@ ENTRIES: List[dict] = [
        page='intake', anchor='intake-blocked'),
 
     # --- integrations
+    _e('sketchfab_api_token', 'integrations', 'Sketchfab API token',
+       'Downloads from Sketchfab need this token; get it at sketchfab.com/settings/password.',
+       page='house/editor', anchor='online-model-token'),
     _e('public_base_url', 'integrations', 'Public URL',
        'The address push notifications, invites and share links point back '
        'to — just the address, with no page after it: '

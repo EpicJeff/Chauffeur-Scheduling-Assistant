@@ -16,6 +16,7 @@ import { DIRECTIONS, newAnchorId, withAnchor, movedAnchor } from './anchors.js';
 import { mountAnchorsSection, snapMountNormal } from './anchors_section.js';
 import { mountAnchorGizmo } from './anchor_gizmo.js';
 import { node, button } from './properties.js';
+import { mountOnlineModels, addOnline, onlineImportOptions, onlineImportDetails, sourceLine } from '../online_models.js';
 
 const KINDS = [
   ['furniture', 'Furniture'], ['decor', 'Decor'], ['plant', 'Plant'],
@@ -326,6 +327,14 @@ export function mountModels(root, {
   const paletteGrid = node('div', null, 'library-grid library-palette-grid'); paletteGrid.dataset.paletteGrid = '';
   palette.append(paletteSearch, paletteGrid);
 
+  const onlineSection = node('details'); onlineSection.dataset.modelsOnline = '';
+  const onlineHost = node('section'), onlineSummary = node('summary', 'Online');
+  onlineSection.append(onlineSummary, onlineHost);
+  const onlinePanel = mountOnlineModels(onlineHost, { signal,
+    onAdd: (row, context) => importModel(download => addOnline(row, { ...context, ...download }), onlineImportOptions(row, context)),
+  });
+  onlineSection.addEventListener('toggle', () => { if (onlineSection.open) onlinePanel.show(); }, { signal });
+  onlineSection.className = 'library-browse'; root.insertBefore(onlineSection, layout);
   left.append(importButton, importInput, search, sourceFilter, kindFilter, grid, palette);
   search.addEventListener('input', drawGrid, { signal });
   sourceFilter.addEventListener('change', drawGrid, { signal });
@@ -1179,25 +1188,34 @@ export function mountModels(root, {
     }
   }
 
-  async function importModel(files) {
-    if (stopped || importing || !files.length) return;
-    const names = files.map(f => (f.name || '').toLowerCase());
-    if (names.some(n => n.endsWith('.skp'))) {
-      report(new Error('SketchUp .skp is not supported; export Collada or glTF from SketchUp.'));
-      return;
-    }
-    if (!names.some(n => MODEL_FILES.test(n))) {
-      report(new Error('Choose a .glb, .gltf, .dae, .zip or .kmz model file.'));
+  async function importModel(files, options = {}) {
+    const online = options.online || options.onlineJob;
+    if (stopped || importing || (typeof files !== 'function' && !files.length)) {
+      if (online) throw new Error(stopped ? 'This page has closed. Open the Library to import a model.'
+        : importing ? 'An import is already running. Try again in a moment.' : 'No model files were provided.');
       return;
     }
     importing = true;
-    importButton.disabled = true;
-    syncOrRenderProperties();
+    const controller = new AbortController(), importSignal = controller.signal;
+    const abortImport = () => controller.abort(); signal.addEventListener('abort', abortImport, { once: true });
+    const card = online ? onlineImportDetails(root, options, controller) : null;
     let entry = null, source = null, handedOff = false, accepted = false;
-    const lease = acquireKit();
+    let lease = null;
     try {
+      if (typeof files === 'function') {
+        const result = await files({ signal: importSignal, progress: text => { card?.update(text); status.textContent = text; } });
+        files = result.files; options.onlineJob = result.job;
+      }
+      if (importSignal.aborted) throw new DOMException('Import cancelled.', 'AbortError');
+      if (!files.length) throw new Error('No model files were provided.');
+      const names = files.map(f => (f.name || '').toLowerCase());
+      if (names.some(n => n.endsWith('.skp'))) throw new Error('SketchUp .skp is not supported; export Collada or glTF from SketchUp.');
+      if (!names.some(n => MODEL_FILES.test(n))) throw new Error('Choose a .glb, .gltf, .dae, .zip or .kmz model file.');
+      importButton.disabled = true;
+      syncOrRenderProperties();
+      lease = acquireKit();
       status.textContent = 'Uploading model…';
-      entry = await uploadFilesFn(files, text => { if (!stopped) status.textContent = text; }, signal, sendEditor);
+      entry = await uploadFilesFn(files, text => { if (!stopped) { status.textContent = text; card?.update(text); } }, importSignal, sendEditor);
       if (stopped) return;
       rememberImport(entry);
       status.textContent = 'Reading model…';
@@ -1205,7 +1223,7 @@ export function mountModels(root, {
       if (stopped) return;
       if (!source) throw new Error('Could not load this model. Check that its buffers and textures are included.');
       const pieces = findPieces(source);
-      if (pieces.length > 1) {
+      if (!online && pieces.length > 1) {
         const picked = await pickPiecesFn(root, pieces, { signal });
         if (stopped) return;
         if (picked === null) {
@@ -1238,13 +1256,16 @@ export function mountModels(root, {
       }
       const budget = modelBudget(source, { resizeTextures: false });
       const size = new THREE.Box3().setFromObject(source).getSize(new THREE.Vector3()).toArray();
-      const suggested = suggestKind(size);
+      let answer = { name: options.name || entry.name, kind: options.kind || suggestKind(size) };
+      if (card) { card.loaded(size, null, budget.triangles); card.update('Model ready. Add to make lighter versions.'); answer = await card.promise; }
+      if (!answer || stopped) { if (online) throw new DOMException('Import cancelled.', 'AbortError'); return; }
       const patched = await api('editor/imports/' + encodeURIComponent(entry.id), 'PATCH', {
-        name: entry.name, kind: suggested, size, triangles: Math.round(budget.triangles),
+        name: answer.name, kind: answer.kind, size, triangles: Math.round(budget.triangles),
+        ...(options.onlineJob ? { online_job: options.onlineJob } : {}),
       });
+      accepted = true;
       if (stopped) return;
       const fullEntry = { ...entry, ...patched, builtin: false };
-      accepted = true;
       pieceCounts.set(fullEntry.id, pieces.length);
       rememberImport(fullEntry);
       updateRow(fullEntry);
@@ -1252,22 +1273,35 @@ export function mountModels(root, {
       drawGrid();
       await select(fullEntry.id, fullEntry, { skipAutoBuild: true });
       if (stopped) return;
+      let fixError = null;
+      if (answer.fix) {
+        try {
+          if (!await patchModel({ fix: answer.fix }, { targetId: fullEntry.id, refitPreview: true }))
+            throw new Error('Size fix failed.');
+        } catch {
+          fixError = new Error('Model added, but the size fix could not be saved. Set its height in Properties.');
+        }
+      }
       const turn = selectTurn;
       await refreshThumbnail(current, turn);
       if (stopped) return;
       handedOff = true;
       startBuildLevels(latestRecord(fullEntry.id) || current, source);
+      if (fixError) throw fixError;
       status.textContent = 'Model imported';
     } catch (error) {
-      if (!stopped) status.textContent = 'Model import failed';
+      if (!stopped) status.textContent = error.message || 'Model import failed';
+      if (online) throw error;
       report(error);
     } finally {
+      card?.close(); signal.removeEventListener('abort', abortImport);
+      if (online && options.onlineJob && !accepted) await api('models/online/jobs/' + options.onlineJob, 'DELETE').catch(() => {});
       if (source && !handedOff) disposeObject(source);
       if (entry && !accepted) {
         await api('editor/imports/' + encodeURIComponent(entry.id), 'DELETE').catch(() => {});
         forgetImport(entry.id);
       }
-      lease.release();
+      lease?.release();
       importing = false;
       importButton.disabled = false;
       syncOrRenderProperties();
@@ -1360,6 +1394,7 @@ export function mountModels(root, {
     }
 
     propsHost.append(node('h2', 'Properties'));
+    if (record.source && typeof record.source === 'object') propsHost.append(sourceLine(record.source));
     if (record.builtin) {
       propsHost.append(
         node('p', `Name: ${record.name}`),
@@ -1700,6 +1735,8 @@ export function mountModels(root, {
       gridImages.set(row.id, img);
       const meta = row.builtin ? `Built-in · ${row.kind || 'model'}` : (row.kind || 'furniture');
       btn.append(img, node('span', row.name || row.id), node('small', meta));
+      if (row.source && typeof row.source === 'object') btn.append(node('small',
+        `From ${row.source.site === 'sketchfab' ? 'Sketchfab' : 'Poly Haven'}, by ${row.source.author || 'Unknown author'}, ${row.source.licence?.label || ''}`));
       grid.append(btn);
     }
     if (!grid.children.length) grid.append(node('p', 'No matching models.', 'place-muted'));

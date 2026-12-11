@@ -38,7 +38,7 @@
     window.chfBase = location.pathname.endsWith('/house/editor/') ? '../../' : '../';
     window.twinManifest = {{ twin_manifest | tojson }};
     window.twinObjectSchema = {{ twin_object_schema | tojson }};
-    for (const path of [{{ 'static/tailwind.css' | ver | tojson }}, {{ 'static/vendor/fonts/inter/inter.css' | ver | tojson }}, {{ 'static/twin/editor/editor.css' | ver | tojson }}]) {
+    for (const path of [{{ 'static/tailwind.css' | ver | tojson }}, {{ 'static/vendor/fonts/inter/inter.css' | ver | tojson }}, {{ 'static/twin/editor/editor.css' | ver | tojson }}, {{ 'static/twin/online_models.css' | ver | tojson }}]) {
       const link = document.createElement('link'); link.rel = 'stylesheet';
       link.href = window.chfBase + path; document.head.appendChild(link);
     }
@@ -232,6 +232,7 @@
             <div role="tablist" aria-label="Library categories">
               <button type="button" role="tab" data-library-tab="materials" aria-selected="true" aria-controls="library-entries">Materials</button>
               <button type="button" role="tab" data-library-tab="items" aria-selected="false" aria-controls="library-entries">Items</button>
+              <button type="button" role="tab" data-library-tab="online" aria-selected="false" aria-controls="library-online">Online</button>
             </div>
             <button id="library-import" type="button">Import model</button>
             <input id="library-import-files" type="file" accept=".glb,.gltf,.bin,image/*,.tga,.zip,.dae,.kmz" multiple hidden>
@@ -242,6 +243,9 @@
             <p id="library-status" role="status">Opening the library…</p>
             <p id="library-jobs" role="status" aria-live="polite"></p>
             <div id="library-entries" role="tabpanel"></div>
+            <section id="library-online" role="tabpanel" hidden>
+              <div id="online-model-token"><label>Sketchfab API token<input name="sketchfab_api_token" type="password" autocomplete="new-password"></label></div>
+            </section>
             <div id="library-actions" role="group" aria-label="Selected Library asset" hidden></div>
           </aside>
           <a href="{{ _up }}house/library" target="_blank" rel="noopener">Material library</a>

@@ -8801,6 +8801,76 @@ def house_models():
     return {'models': twin_model_records.catalog()}
 
 
+def _model_source_call(operation, *args):
+    from services import twin_model_sources as sources
+    try:
+        return operation(*args)
+    except (sources.UnknownSource, KeyError) as exc:
+        raise HTTPException(status_code=404, detail='No such online model or download.') from exc
+    except sources.Unreachable as exc:
+        raise HTTPException(status_code=503, detail=sources.UNREACHABLE) from exc
+    except sources.Busy as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# Synchronous routes run blocking catalogue/file operations in FastAPI's thread pool.
+@app.get('/api/house/models/sources/sketchfab/token')
+def house_model_source_token():
+    from services import twin_model_sources as sources
+    return {'set': sources.token_set()}
+
+
+@app.put('/api/house/models/sources/sketchfab/token')
+def house_model_source_token_save(body: dict = Body(...)):
+    from services import twin_model_sources as sources
+    _model_source_call(sources.set_token, body.get('token'))
+    return {'set': sources.token_set()}
+
+
+@app.get('/api/house/models/sources/{source}')
+def house_model_source_search(source: str, q: str = '', chip: str = '', cursor: str = ''):
+    from services import twin_model_sources as sources
+    return _model_source_call(sources.search, source, q, chip or None, cursor or None)
+
+
+@app.get('/api/house/models/sources/{source}/{source_id}/thumb')
+def house_model_source_thumb(source: str, source_id: str):
+    from services import twin_model_sources as sources
+    return Response(content=_model_source_call(sources.thumbnail, source, source_id), media_type='image/png')
+
+
+@app.post('/api/house/models/sources/{source}/{source_id}/download')
+def house_model_source_download(source: str, source_id: str, request: Request):
+    from services import twin_model_sources as sources
+    return {'job': _model_source_call(sources.start_download, source, source_id, _acting_id(request, None))}
+
+
+@app.get('/api/house/models/online/jobs/{job}')
+def house_model_online_job(job: str):
+    from services import twin_model_sources as sources
+    return _model_source_call(sources.job, job)
+
+
+@app.get('/api/house/models/online/jobs/{job}/files/{name:path}')
+def house_model_online_file(job: str, name: str):
+    from services import twin_model_sources as sources
+    path = _model_source_call(sources.staged_file, job, name)
+    types = {'.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.zip': 'application/zip',
+             '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+             '.avif': 'image/avif', '.gif': 'image/gif', '.ktx2': 'image/ktx2'}
+    return FileResponse(path, media_type=types.get(path.suffix.lower(), 'application/octet-stream'),
+                        headers={'Cache-Control': 'no-store'})
+
+
+@app.delete('/api/house/models/online/jobs/{job}')
+def house_model_online_cancel(job: str):
+    from services import twin_model_sources as sources
+    _model_source_call(sources.cancel, job)
+    return {'ok': True}
+
+
 @app.get('/api/house/models/{asset_id}')
 def house_model_record(asset_id: str):
     from services import twin_model_records
@@ -8944,7 +9014,7 @@ def house_editor_upload_cancel(upload_id: str, request: Request):
 @app.patch('/api/house/editor/imports/{asset_id}')
 def house_editor_import_rename(asset_id: str, body: dict = Body(...)):
     from services import twin_imports
-    return _house_editor_call(twin_imports.rename, asset_id, body.get('name'), body.get('kind'), body.get('thumbnail'), body.get('size'), body.get('triangles'), lookup=True)
+    return _house_editor_call(twin_imports.rename, asset_id, body.get('name'), body.get('kind'), body.get('thumbnail'), body.get('size'), body.get('triangles'), body.get('online_job'), lookup=True)
 
 
 @app.delete('/api/house/editor/imports/{asset_id}')
@@ -23157,6 +23227,7 @@ def paid_fallback_switch(req: PaidFallbackSwitch, x_member_token: Optional[str] 
 @app.get("/api/settings")
 def get_settings():
     settings = dict(storage.get_settings() or {})
+    settings.pop('sketchfab_api_token', None)
     settings['standards_api_key_set'] = bool(settings.pop('standards_api_key', None))
     
     # Merge map options from options.json so UI reflects effective settings
@@ -23198,6 +23269,7 @@ def update_settings(settings: Settings, background_tasks: BackgroundTasks):
     # stored values a client never sent — a blind replace here silently wiped
     # intake mailbox credentials on every config-page save.
     incoming = settings.model_dump(exclude_unset=True)
+    incoming.pop('sketchfab_api_token', None)  # The dedicated token route is the only writer.
     current = storage.get_settings() or {}
     if 'school_state' in incoming:
         from services import standards
