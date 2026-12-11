@@ -20,7 +20,7 @@ What the owner can do when it lands: give each pad corner its own height and ble
 ### Surface maths (one definition, mirrored in JS and Python)
 
 - **Inside the pad:** mean-value coordinates over the corners. Exact at every corner, exactly linear along every edge (so walls, stairs and the blend band have a well-defined edge height), smooth inside, works for concave outlines, no triangulation seams and nothing to store. A flat pad short-circuits to `height` as today.
-- **Slope band outside:** the blend target is the pad's edge height at the nearest point on the nearest slope edge, and the band width there is the linear mix of that edge's two corner blends. Sharp-edge taper keeps today's rule.
+- **Slope band outside:** each slope edge in reach contributes its edge height at its nearest point, with a band width that is the linear mix of that edge's two corner blends and a falloff `w_i = smooth(1 - d_i/width_i)`. Band weight is `max w_i`; the target is the Shepard mix `Σ u_i h_i / Σ u_i` with `u_i = (w_i / d_i)^2`, so the ground is continuous where the nearest edge switches (inner corners of L and U pads) and the target still meets the edge height at the pad boundary. Pads without per-corner arrays keep today's single-nearest-edge path byte for byte. Sharp-edge taper keeps today's rule on the nearest slope distance.
 - One shared helper per language: `padSurfaceAt(pad, x, y)` and `padEdgeAt(pad, i, t) -> {height, blend}`. `groundAt`, `ground_at`, the lawn texture fast path (skipped for sloped pads), `wet_caps` bounds, the corner-drag pick plane, point snap and the stair matcher read these instead of `pad.height`.
 
 ### Walls and stairs
