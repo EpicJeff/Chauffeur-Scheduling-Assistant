@@ -1521,6 +1521,30 @@ def seed_library_plants():
     return record['id']
 
 
+DEMO_SPECIES_PLANTING = 'demo-species-maple'
+DEMO_SPECIES_BASE_PLANTING = 'demo-species-base-oak'
+
+
+def seed_plant_species():
+    """The invented species planted in the yard beside its unedited base, for the opt-in twin shot."""
+    from services import twin_store
+    species_id = seed_library_plants()
+    planted = [dict(id=DEMO_SPECIES_PLANTING, kind='tree', species=species_id, preset='Oak Medium',
+                    at=[10, -36], height=25, seed=1),
+               dict(id=DEMO_SPECIES_BASE_PLANTING, kind='tree', preset='Oak Medium',
+                    at=[34, -36], height=25, seed=1)]
+    ids = {p['id'] for p in planted}
+
+    def place(before):
+        model = copy.deepcopy(before)
+        site = model.setdefault('site', {})
+        site['planting'] = [p for p in site.get('planting', []) if p.get('id') not in ids] + planted
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo species planting')
+    return species_id
+
+
 def online_model_demo():
     """Pure recorded catalogue for the online shot; no account or network."""
     names = ['Demo garden bench', 'Demo floor lamp', 'Demo oak door', 'Demo casement window',

@@ -78,6 +78,28 @@ with isolated_data() as directory:
                                 capture_output=True, text=True, encoding='utf-8', timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_twin_plant_species_opt_in_stills_and_readiness(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        self.assertIn('twin-plant-species', demo.OPT_IN_SHOTS)
+        self.assertNotIn('twin-plant-species', demo.SHOTS)
+        self.assertEqual(demo._still_names(['twin-plant-species']), [
+            'twin-plant-species-high-overview', 'twin-plant-species-high-close',
+            'twin-plant-species-low-overview', 'twin-plant-species-low-close'])
+        driver = PRELUDE + r'''
+location.pathname='/house/twin';
+const view={ready:true,stats:()=>({triangles:1}),
+  plan:{buildings:[{id:'synth-house'}],site:{planting:[{id:'demo-species-base-oak',preset:'Oak Medium'}]}}};
+window.__twin=view;document.body.append(new Element('canvas'));
+const check=eval('('+input.check+')');assert.equal(check({shot:'twin-plant-species'}).ready,true);
+const spec={shot:'twin-plant-species',final:true};assert.equal(check(spec).ready,false);
+view.plan.site.planting.push({id:'demo-species-maple',preset:'Oak Medium',species:'plant-demo'});
+assert.equal(check(spec).ready,true);
+'''
+        code, output = run_node(driver, {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
+        self.assertEqual(code, 0, output)
+
     def test_online_model_demo_is_offline_and_has_eight_results(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo, demo_seed
@@ -2409,6 +2431,7 @@ try {
         inventory.extend(demo.SKY_ORBIT_STILLS)
         inventory.append('library-models-online')
         inventory.append('library-plants')
+        inventory.append('twin-plant-species')
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')

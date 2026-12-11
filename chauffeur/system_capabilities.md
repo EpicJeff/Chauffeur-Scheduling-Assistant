@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1111 (2026-12-11).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1112 (2026-12-11).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1112 (2026-12-11, proved in a browser on demo data at High and Low, NOT device-verified): the tree generator is in the Library. Library > Plants saves named plant species that plant like presets and update every place they are planted.**
+
+Design `docs/superpowers/specs/2026-12-11-plant-species-editor-design.md` (plan `docs/superpowers/plans/2026-12-11-plant-species-editor.md`).
+
+- **Library > Plants.** Tiles for the kit presets and household species (Show archived toggle), thumbnails from the species options. **New species from…** any preset or species: name, tree or shrub, deciduous or evergreen. The base preset is fixed after creation. Save, Rename, Duplicate, Archive; `?plant=<id>` opens one. Unsaved edits flush on tab switch and page hide; a failed save keeps the edit for retry.
+- **Controls.** Generated from the shared range table `static/twin/plant_options.json` (the server validates against it): trunk and branches per level 0-3 (angle, children, length, radius, taper, twist, gnarliness, start, sections ≤20, segments ≤12), growth force, bark (texture, tint, flat shading, texture scale), leaves (texture, single or crossed cards, angle, count, start, size, variance, tint, alpha cutoff), Branching form (Spreading / Conical). Live orbit preview against a 6 ft figure, with preview height, seed and Shuffle (seed is per planting, not stored).
+- **Cost readout.** Above the preview, always measured at seed 1: triangles, leaf cards and the ratio to Oak Medium (Oak Medium 13,806 tris / 5,320 leaf cards). An amber note above 1.5x the heaviest kit preset; a warning, never a block.
+- **Data.** One JSON record per species under the twin data folder (`services/twin_plants.py`); routes `GET/POST /api/house/editor/plants`, `PATCH .../{id}`, `POST .../{id}/duplicate`, parent-gated; the view read is wall-or-service. A planting gains optional `species`; `preset` keeps the base as the fallback look. The record revision bumps only on a visual change (base, kind, season, options).
+- **Editor.** Species appear in the Library dock and drag into the yard (tree 25 ft, shrub 4 ft, seed 1). Properties shows "Species: <name>" and an **Edit species** link to the Library; renaming a species elsewhere updates that line without rebuilding the card. Saving in the Library refreshes open editors and views over the shared page stream; only that species' plants rebuild, its Low card rebakes, and baked lighting goes out of date only where it is planted.
+- **Cost.** No extra draws per plant (High: one branch and one leaf mesh; Low: two card quads, one card bake per species revision). No new texture units; species reuse EZ-Tree's bark and leaf maps. Flat-shaded bark costs one extra program. Generation about 10-55 ms per plant on the CPU; slider to redrawn preview about 15 ms.
+- **Proof.** Demo shots `library-plants` and `twin-plant-species` (invented Demo Weeping Maple beside an unedited Oak Medium, High and Low, close-up and default overview).
+- **Tests:** `test_twin_plants.py`, `test_twin_plant_species_js.py`, `test_twin_plant_options.py`, `test_twin_library_plants_js.py`, `test_twin_library_page_js.py`, `test_twin_library_models_js.py`, `test_house_library_page.py`, `test_twin_import_maps.py`, `test_twin_material_live_js.py`, `test_demo_capture.py`.
 
 **v2.499.1111 (2026-12-11, live Sketchfab and Poly Haven drops proved in a browser on a demo house, NOT device-verified): drag an online search result straight onto a wall, floor or the ground.**
 
