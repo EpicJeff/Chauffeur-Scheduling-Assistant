@@ -284,7 +284,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
       land();
     });
   }
-  function go(next, {immediate = false, idle = false, face = null, fov = LEVEL_TUNING.fpFovDefault} = {}) {
+  function go(next, {immediate = false, idle = false, face = null, fov = LEVEL_TUNING.fpFovDefault, keepCard = false} = {}) {
     const resolved = normalize(next, idle); if (!resolved) return false;
     tilt = 0;
     clearTimeout(wheelTimer); view.cancelCameraMotion?.(true); fpZoomPast = false;
@@ -296,7 +296,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     }
     if ((state.level === 'house' || state.level === 'building') && view.camera.position.distanceTo(controls.target) > .01)
       orbit.copy(view.camera.position).sub(controls.target).normalize();
-    state = resolved; view.live?.closeRoom();
+    state = resolved; if (!keepCard) view.live?.closeRoom();
     if (firstPerson()) {
       configure(); visibility('ext'); view.state.camera = 'orbit'; syncPath();
       view.camera.fov = fromFov; enterFP(face, immediate, fov);
@@ -316,7 +316,7 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     }
     rebuildArrows();
     host.dispatchEvent(new CustomEvent('twinlevelchange', {detail: snapshot()}));
-    if (yardRoom()) view.live?.openRoom(null, state.room);
+    if (yardRoom() && !keepCard) view.live?.openRoom(null, state.room);
     if (immediate) view.render();
     return true;
   }
@@ -659,11 +659,13 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   return {go, up, down, zoomEnd, tap, draw, snapshot, path, configure,
     tilt: () => tilt, setTilt,
     distance: () => distance,
-    restore(saved) {
+    restore(saved, {keepCard = false} = {}) {
       const fov = Math.max(LEVEL_TUNING.fpFovMin, Math.min(LEVEL_TUNING.fpFovMax, saved.fov ?? LEVEL_TUNING.fpFovDefault));
-      if (!go(saved.state, {immediate: true, idle: saved.state.level === 'house', fov})) return;
+      const restored = go(saved.state, {immediate: true, idle: saved.state.level === 'house', fov, keepCard});
+      if (!restored) return restored;
       if (firstPerson()) { yaw = saved.yaw ?? yaw; pitch = saved.pitch ?? pitch; syncLook(); }
       distance = saved.distance; configure();
+      return restored;
     },
     save: () => ({state: snapshot(), distance, ...(firstPerson() ? {yaw, pitch, fov: view.camera.fov} : {})}),
     stop() {view.cancelCameraMotion?.(true); clearTimeout(wheelTimer); events.abort(); controls.removeEventListener('start', cancelMotion);

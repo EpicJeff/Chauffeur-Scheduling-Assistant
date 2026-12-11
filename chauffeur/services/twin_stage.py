@@ -68,6 +68,7 @@ def save(body):
                                or not MIN_RADIUS <= radius <= MAX_RADIUS):
         raise ValueError('Stage radius must be between 30 and 1000 feet.')
     storage.set_app_state(KEY, radius)
+    twin_store.notify_change()
     return read()
 
 
@@ -78,6 +79,7 @@ def save_mirror(body):
     if type(hz) not in (int, float) or hz not in MIRROR_CHOICES:
         raise ValueError('Choose Every frame, 30, 15, 10, 5 or 2 per second.')
     storage.set_app_state(MIRROR_KEY, hz)
+    twin_store.notify_change()
     return read()
 
 
@@ -88,4 +90,5 @@ def save_probe_cloud(body):
     if type(seconds) not in (int, float) or seconds not in PROBE_CLOUD_CHOICES:
         raise ValueError('Choose 4, 10, 30 or 60 seconds.')
     storage.set_app_state(PROBE_CLOUD_KEY, seconds)
+    twin_store.notify_change()
     return read()
