@@ -15,6 +15,7 @@ globalThis.FileReader = class {
     });
   }
 };
+globalThis.self = globalThis;
 globalThis.requestIdleCallback = fn => setTimeout(fn, 0);
 globalThis.cancelIdleCallback = clearTimeout;
 window.location = globalThis.location;
@@ -56,6 +57,335 @@ const { modelPoint, copyPoint } = await import(file('static/twin/model_anchors.j
 const { suggestAnchors } = await import(file('static/twin/library_page/anchors.js'));
 const { mountLibraryPage } = await import(file('static/twin/library_page/page.js'));
 const { mountModels } = await import(file('static/twin/library_page/models.js'));
+
+
+await test('alpha_sources_on_real_load_model_and_old_levels', async () => {
+  const {stampParts} = await import(file('static/twin/model_levels.js'));
+  const {imageCanCarryAlpha} = await import(file('static/twin/alpha_source.js'));
+  const zlib = await import('node:zlib');
+  const png = type => {
+    const chunk = (name, data) => { const b = Buffer.alloc(12 + data.length); b.writeUInt32BE(data.length); b.write(name,4); data.copy(b,8); b.writeUInt32BE(zlib.crc32(b.subarray(4,-4)),b.length-4); return b; };
+    const h = Buffer.alloc(13); h.writeUInt32BE(1); h.writeUInt32BE(1,4); h[8]=8; h[9]=type;
+    return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',h),chunk('IDAT',zlib.deflateSync(Buffer.from(type===6?[0,120,90,60,255]:[0,120,90,60]))),chunk('IEND',Buffer.alloc(0))]);
+  };
+  assert.equal(imageCanCarryAlpha({bytes:png(2)}),false);
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const [label, mode, type, alpha, extra, expected] of [
+      ['rgb','MASK',2,1,{},true], ['jpeg','MASK','jpeg',1,{},true], ['rgba','MASK',6,1,{},false],
+      ['low-mask','MASK',2,.3,{},false], ['blend','BLEND',2,1,{},true], ['soft','BLEND',2,.8,{},false],
+      ['glass','BLEND',2,1,{transmission:true},false], ['vertex','MASK',2,1,{vertex:true},false],
+      ['lod','MASK',2,1,{lod:true},true],
+      ['lod-cutout','MASK',6,1,{lod:true},false],
+      ['lod-missing','MASK',2,1,{lod:true,missing:true},false],
+      ['lod-external','MASK',2,1,{lod:true,external:true},true],
+      ['lod-mixed','MASK',2,1,{lod:true,mixed:true},true],
+    ]) {
+      const id = 'import-alpha-' + label;
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial({name:'Stone'}));
+      if (extra.vertex) mesh.geometry.setAttribute('color',new THREE.BufferAttribute(new Float32Array(mesh.geometry.attributes.position.count*4).fill(1),4));
+      const root=extra.mixed?new THREE.Group().add(mesh,new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshPhysicalMaterial({name:'ClearPane',transmission:1}))):mesh;
+      const json = await new GLTFExporter().parseAsync(root, {binary:false});
+      const material = json.materials[0]; material.alphaMode=mode;
+      material.pbrMetallicRoughness.baseColorFactor=[1,1,1,alpha]; material.pbrMetallicRoughness.baseColorTexture={index:0};
+      const mime = type==='jpeg'?'image/jpeg':'image/png';
+      json.images=[{uri:'data:'+mime+';base64,'+(type==='jpeg'?Buffer.from([255,216,255]):png(type)).toString('base64')}];
+      json.textures=[{source:0}];
+      if (extra.transmission) { material.extensions={KHR_materials_transmission:{transmissionFactor:1}}; json.extensionsUsed=['KHR_materials_transmission']; }
+      const toGlb = json => {
+        const text=Buffer.from(JSON.stringify(json)), body=Buffer.concat([text,Buffer.alloc((4-text.length%4)%4,32)]);
+        const head=Buffer.alloc(20); head.write('glTF'); head.writeUInt32LE(2,4); head.writeUInt32LE(20+body.length,8);
+        head.writeUInt32LE(body.length,12); head.writeUInt32LE(0x4e4f534a,16); return Buffer.concat([head,body]);
+      };
+      const level=structuredClone(json); level.materials[0].extras={partKey:'Stone'};
+      if(extra.mixed) level.materials[1].extras={partKey:'ClearPane'};
+      if(extra.missing) level.materials[0].extras.partKey='Absent';
+      level.images[0].uri='data:image/png;base64,'+png(6).toString('base64');
+      if(extra.external) json.images[0].uri='../textures/stone.png';
+      const sourceName=extra.external?'nested/source.gltf':'source.gltf';
+      const record={id, model:sourceName,files:{[sourceName]:true,'lod1.glb':true,...(extra.external?{'textures/stone.png':true}:{})},parts:[{key:'Stone',opaque:false,has_uv:true}],parts_version:1,lods:[]};
+      lib.rememberImport(record);
+      globalThis.fetch=async input => {
+        const url=String(input.url||input);
+        if (url.startsWith('data:')) return originalFetch(input);
+        if (url.includes('/api/house/models/')) return Response.json(record);
+        if (url.endsWith('/textures/stone.png')) return new Response(png(2));
+        return url.includes('lod1.glb') ? new Response(toGlb(level)) : Response.json(json);
+      };
+      const {modelRecords,copyInputs,occluderHash}=await import(file('static/twin/bake/model_occluders.js'));
+      const catalog=()=>modelRecords(async()=>Response.json({models:[record]}));
+      const before=await catalog(), beforeKey=copyInputs(before)({asset:id});
+      const copy={id:'item',asset:id,at:[0,0,0],rot:[0,0,0],scale:[1,1,1],castsShadow:true};
+      const hash=records=>occluderHash([copy],{x:0,y:0,z:0},6,copyInputs(records));
+      const beforeHash=hash(before);
+      assert.equal(record.parts[0].opaque,false,'snapshot does not mutate catalog');
+      const loaded=await lib.loadModel(id,{},undefined,extra.lod?{editor:true,lodName:'lod1.glb'}:{editor:true,source:true});
+      assert.ok(loaded,label+' loaded');
+      const mats=[]; loaded.traverse(o=>{if(o.isMesh)mats.push(...[].concat(o.material));});
+      const m=mats[0]; assert.ok(m,label+' material');
+      if(extra.mixed) {
+        assert.equal(mats[1].transparent,true,'unrelated transmission material keeps its single-pass glass');
+        assert.equal(mats[1].depthWrite,false);
+        assert.equal(loaded.userData.modelParts.find(p=>p.key==='ClearPane').opaque,true,'unrelated part keeps its original pre-conversion stamp');
+      }
+      if(expected) { assert.equal(m.alphaTest,0,label); assert.equal(m.transparent,false,label); assert.equal(m.depthWrite,true,label); assert.equal(m.opacity,1,label); assert.equal(m.userData.alphaMode,'opaque',label); assert.equal(stampParts(loaded)[0].opaque,true,label); }
+      else if(mode==='MASK') assert.equal(m.alphaTest,.5,label);
+      else { assert.equal(m.transparent,true,label); if(extra.transmission) assert.equal(m.transmission||0,0); else assert.equal(m.opacity,alpha,label); }
+      if (expected) {
+        const after=await catalog(), afterKey=copyInputs(after)({asset:id});
+        assert.equal(beforeKey,afterKey,label+' key is independent of page model load');
+        assert.equal(beforeHash,hash(after),label+' lamp hash is independent of page model load');
+        assert.notEqual(beforeHash,hash({[id]:record}),label+' corrected model re-keys once');
+        assert.equal(JSON.parse(afterKey).shadow,'1',label+' source answer beats old stamp');
+        assert.notEqual(copyInputs(after)({asset:id,model_materials:{Stone:{material:'glass'}}}),afterKey,label+' glass override changes hash');
+      }
+      if (expected && !extra.lod) {
+        const map=m.map; m.map=null;
+        const exported=await new GLTFExporter().parseAsync(loaded,{binary:false}); m.map=map;
+        assert.ok(!exported.materials[0].alphaMode || exported.materials[0].alphaMode==='OPAQUE',label+' exports opaque');
+      }
+      lib.disposeObject(loaded); lib.forgetImport(id);
+    }
+  } finally { globalThis.fetch=originalFetch; }
+});
+
+
+await test('metadata_part_keys_match_loader_variants_and_glb', async () => {
+  const {opaqueSourcePartKeys}=await import(file('static/twin/alpha_source.js'));
+  const root=new THREE.Group(), shared=new THREE.MeshStandardMaterial({name:'Stone',alphaTest:.5});
+  for (const [i,material] of [shared,shared,new THREE.MeshStandardMaterial({name:'Stone',alphaTest:.5}),new THREE.MeshStandardMaterial({alphaTest:.5})].entries()) {
+    const g=new THREE.BoxGeometry(); if(i===1) g.deleteAttribute('normal'); root.add(new THREE.Mesh(g,material));
+  }
+  const json=await new GLTFExporter().parseAsync(root,{binary:false});
+  const loader=new (await import('three/addons/loaders/GLTFLoader.js')).GLTFLoader();
+  const parsed=await loader.parseAsync(JSON.stringify(json),'');
+  const {stampParts}=await import(file('static/twin/model_levels.js'));
+  const expected=stampParts(parsed.scene).map(p=>p.key);
+  assert.deepEqual(expected,['Stone','Stone~2','Stone~3','unnamed']);
+  const original=globalThis.fetch;
+  try {
+    for(const binary of [false,true]) {
+      const text=Buffer.from(JSON.stringify(json)), padded=Buffer.concat([text,Buffer.alloc((4-text.length%4)%4,32)]);
+      const head=Buffer.alloc(20); head.write('glTF'); head.writeUInt32LE(2,4); head.writeUInt32LE(20+padded.length,8); head.writeUInt32LE(padded.length,12); head.writeUInt32LE(0x4e4f534a,16);
+      globalThis.fetch=async()=>new Response(binary?Buffer.concat([head,padded]):text);
+      assert.deepEqual([...await opaqueSourcePartKeys('variants-'+binary,'',new THREE.LoadingManager())],expected);
+      json.nodes[0].extensions={EXT_mesh_gpu_instancing:{attributes:{}}};
+      globalThis.fetch=async()=>Response.json(json);
+      assert.equal((await opaqueSourcePartKeys('instanced-'+binary,'',new THREE.LoadingManager())).size,0);
+      delete json.nodes[0].extensions;
+    }
+  } finally {globalThis.fetch=original; lib.disposeObject(parsed.scene);lib.disposeObject(root);}
+});
+
+await test('zero_count_primitive_keeps_repeated_material_number', async () => {
+  const {opaqueSourcePartKeys}=await import(file('static/twin/alpha_source.js'));
+  const json={asset:{version:'2.0'},scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[
+    {material:0,attributes:{POSITION:0}},{material:1,attributes:{POSITION:1}}]}],
+    materials:[{name:'Stone',alphaMode:'MASK',pbrMetallicRoughness:{baseColorFactor:[1,1,1,.3]}},
+      {name:'Stone',alphaMode:'MASK'}],
+    buffers:[{byteLength:36,uri:'data:application/octet-stream;base64,'+Buffer.alloc(36).toString('base64')}],
+    bufferViews:[{buffer:0,byteLength:36}],accessors:[0,3].map(count=>({bufferView:0,count,type:'VEC3',componentType:5126,min:[0,0,0],max:[0,0,0]}))};
+  const loader=new (await import('three/addons/loaders/GLTFLoader.js')).GLTFLoader();
+  const parsed=await loader.parseAsync(JSON.stringify(json),'');
+  const {stampParts}=await import(file('static/twin/model_levels.js'));
+  assert.deepEqual(stampParts(parsed.scene).map(p=>p.key),['Stone','Stone~2']);
+  const original=globalThis.fetch;
+  globalThis.fetch=async()=>Response.json(json);
+  try { assert.deepEqual([...await opaqueSourcePartKeys('zero-count.gltf','',new THREE.LoadingManager())],['Stone~2']); }
+  finally {globalThis.fetch=original;lib.disposeObject(parsed.scene);}
+});
+
+await test('unreadable_source_does_not_settle_bake_snapshot_and_retries', async () => {
+  const {modelRecords}=await import(file('static/twin/bake/model_occluders.js'));
+  const id='import-retry-alpha', record={id,model:'source.gltf',files:{'source.gltf':true,'stone.png':true},parts:[{key:'Stone',opaque:false}]};
+  const json={scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{material:0,attributes:{POSITION:0}}]}],accessors:[{count:3}],
+    materials:[{name:'Stone',alphaMode:'MASK',pbrMetallicRoughness:{baseColorTexture:{index:0}}}],textures:[{source:0}],images:[{uri:'stone.png'}]};
+  const original=globalThis.fetch;let imageReads=0,sourceReads=0;
+  globalThis.fetch=async url=>{
+    if(String(url).endsWith('source.gltf')) {sourceReads++;return Response.json(json);}
+    imageReads++;
+    const png=Buffer.alloc(41);Buffer.from([137,80,78,71,13,10,26,10]).copy(png);png.writeUInt32BE(13,8);png.write('IHDR',12);png[25]=2;png.write('IDAT',37);
+    return imageReads===1?new Response('',{status:503}):new Response(png);
+  };
+  try {
+    const api=async()=>Response.json({models:[record]});
+    assert.equal(await modelRecords(api),null,'failed image read leaves catalog unconfirmed');
+    assert.equal((await modelRecords(api))[id].parts[0].opaque,true,'next snapshot retries source and failed image');
+    assert.equal(sourceReads,2);assert.equal(imageReads,2);
+    lib.forgetImport(id);
+    await modelRecords(api);assert.equal(sourceReads,3);assert.equal(imageReads,3,'forgetImport clears image classification too');
+  } finally {globalThis.fetch=original;lib.forgetImport(id);}
+});
+
+await test('permanent_cutout_sources_keep_snapshot_and_key_and_auth_surfaces', async () => {
+  const {modelRecords,copyInputs,occluderHash}=await import(file('static/twin/bake/model_occluders.js'));
+  const original=globalThis.fetch;
+  try {
+    for(const missingFile of [false,true]) {
+      const id='import-missing-cutout-'+missingFile,record={id,model:'source.glb',files:missingFile?{}:{'source.glb':true},
+        parts:[{key:'Leaves',opaque:false}],parts_version:1};
+      let reads=0;globalThis.fetch=async()=>{reads++;return new Response('',{status:404});};
+      const api=async()=>Response.json({models:[record]}),copy={id:'tree',asset:id,at:[0,0,0],rot:[0,0,0],scale:[1,1,1],castsShadow:true};
+      const hash=records=>occluderHash([copy],{x:0,y:0,z:0},6,copyInputs(records));
+      for(let i=0;i<2;i++) {
+        const snapshot=await modelRecords(api);assert.ok(snapshot,'missing source must not block all house baking');
+        assert.equal(snapshot[id].parts[0].opaque,false);
+        assert.equal(copyInputs(snapshot)(copy),copyInputs({[id]:record})(copy),'stored part input is unchanged');
+        assert.equal(hash(snapshot),hash({[id]:record}),'old bake key is unchanged');
+      }
+      assert.equal(reads,missingFile?0:1,'permanent failure is not refetched');lib.forgetImport(id);
+    }
+    const id='import-source-auth',record={id,model:'source.gltf',files:{'source.gltf':true},parts:[{key:'Stone',opaque:false}]};
+    globalThis.fetch=async()=>new Response('',{status:401});
+    await assert.rejects(modelRecords(async()=>Response.json({models:[record]})),error=>error.status===401);
+    lib.forgetImport(id);
+  } finally {globalThis.fetch=original;}
+});
+
+await test('corrected_record_identity_survives_snapshots_and_token_refresh', async () => {
+  const original=globalThis.fetch,auth=window.chfAuthUrl;
+  const id='import-stable-alpha-copy',record={id,model:'source.gltf',files:{'source.gltf':true},parts:[{key:'Stone',opaque:false}]};
+  const json={scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{material:0,attributes:{POSITION:0}}]}],
+    accessors:[{count:3}],materials:[{name:'Stone',alphaMode:'MASK'}]};
+  let reads=0,token='first';window.chfAuthUrl=url=>url+(url.includes('?')?'&':'?')+'member_token='+token;
+  globalThis.fetch=async()=>{reads++;return Response.json(json);};
+  try {
+    const first=await lib.occluderModelRecord(record);assert.notEqual(first,record);assert.equal(first.parts[0].opaque,true);
+    assert.equal(await lib.occluderModelRecord(record),first,'same record gets same corrected copy');
+    token='refreshed';assert.equal(await lib.occluderModelRecord(record),first);assert.equal(reads,1);
+    assert.equal(record.parts[0].opaque,false,'catalog is not mutated');
+  } finally {globalThis.fetch=original;window.chfAuthUrl=auth;lib.forgetImport(id);}
+});
+
+await test('non_level_mask_keeps_loader_material_and_high_tier_reuses_source_parser', async () => {
+  const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
+  const original=globalThis.fetch;
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial({name:'Leaves',alphaTest:.73,opacity:.37,side:THREE.DoubleSide}));
+  const json=await new GLTFExporter().parseAsync(mesh,{binary:false});
+  const raw=await new GLTFLoader().parseAsync(JSON.stringify(json),'');
+  let expected;raw.scene.traverse(o=>{if(o.isMesh)expected=o.material;});
+  const id='import-raw-mask-state',record={id,model:'source.gltf',files:{'source.gltf':true},parts:[{key:'Leaves',opaque:false}]};
+  lib.rememberImport(record);
+  globalThis.fetch=async input=>String(input.url||input).startsWith('data:')?original(input)
+    :String(input.url||input).includes('/api/house/models/')?Response.json(record):Response.json(json);
+  try {
+    const loaded=await lib.loadModel(id,{},undefined,{editor:true,source:true});assert.ok(loaded);
+    let actual;loaded.traverse(o=>{if(o.isMesh)actual=o.material;});
+    for(const key of ['alphaTest','opacity','transparent','depthWrite','side','forceSinglePass','alphaToCoverage','premultipliedAlpha'])
+      assert.equal(actual[key],expected[key],key+' stays as loaded for an uncorrected source MASK');
+    assert.equal(actual.userData.alphaMode,expected.userData.alphaMode);
+    lib.disposeObject(loaded);lib.forgetImport(id);
+    json.materials[0].pbrMetallicRoughness.baseColorFactor[3]=1;
+    const source=JSON.stringify(json),level=structuredClone(json);level.materials[0].extras={partKey:'Leaves'};
+    const text=Buffer.from(JSON.stringify(level)),body=Buffer.concat([text,Buffer.alloc((4-text.length%4)%4,32)]);
+    const h=Buffer.alloc(20);h.write('glTF');h.writeUInt32LE(2,4);h.writeUInt32LE(20+body.length,8);h.writeUInt32LE(body.length,12);h.writeUInt32LE(0x4e4f534a,16);
+    const highId='import-high-parser-reuse',high={...record,id:highId,files:{'source.gltf':true,'lod1.glb':true,'lod2.glb':true},
+      lod_percent:[100,25,5],lods:[{name:'lod1.glb',percent:25},{name:'lod2.glb',percent:5}]};lib.rememberImport(high);
+    let sourceReads=0;
+    globalThis.fetch=async(input,options)=>{
+      const url=String(input.url||input);
+      if(url.startsWith('data:'))return original(input,options);
+      if(url.includes('/api/house/models/'))return Response.json(high);
+      if(url.includes('source.gltf')){sourceReads++;return new Response(source);}
+      return new Response(Buffer.concat([h,body]));
+    };
+    const loadedHigh=await lib.loadModel(highId,{});assert.ok(loadedHigh?.isLOD);
+    loadedHigh.traverse(o=>{if(o.isMesh)assert.equal(o.material.alphaTest,0,'all levels share source answer');});
+    assert.equal(sourceReads,1,'level zero source is downloaded and parsed once');
+    assert.equal((await lib.occluderModelRecord(high)).parts[0].opaque,true);assert.equal(sourceReads,1,'bake reuses parsed source decision');
+    lib.disposeObject(loadedHigh);lib.forgetImport(highId);
+  } finally {globalThis.fetch=original;lib.forgetImport(id);lib.forgetImport('import-high-parser-reuse');lib.disposeObject(raw.scene);lib.disposeObject(mesh);}
+});
+
+await test('level_source_ranges_bytes_and_parallel_start', async () => {
+  const toGlb=(json,bin)=>{
+    const text=Buffer.from(JSON.stringify(json)),j=Buffer.concat([text,Buffer.alloc((4-text.length%4)%4,32)]);
+    const h=Buffer.alloc(20);h.write('glTF');h.writeUInt32LE(2,4);h.writeUInt32LE(20+j.length+(bin?8+bin.length:0),8);
+    h.writeUInt32LE(j.length,12);h.writeUInt32LE(0x4e4f534a,16);
+    if(!bin)return Buffer.concat([h,j]);
+    const b=Buffer.alloc(8);b.writeUInt32LE(bin.length);b.writeUInt32LE(0x004e4942,4);return Buffer.concat([h,j,b,bin]);
+  };
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial({name:'Stone',alphaTest:.5}));
+  const level=await new GLTFExporter().parseAsync(mesh,{binary:false});level.materials[0].extras={partKey:'Stone'};
+  const levelBytes=toGlb(level);
+  const image=Buffer.alloc(41);Buffer.from([137,80,78,71,13,10,26,10]).copy(image);image.writeUInt32BE(13,8);image.write('IHDR',12);image[25]=2;
+  image.writeUInt32BE(1000000,33);image.write('IDAT',37);
+  const bin=Buffer.alloc(2*1024*1024),imageAt=1024*1024;image.copy(bin,imageAt);
+  const source={asset:{version:'2.0'},scenes:[{nodes:[0]}],nodes:[{mesh:0}],meshes:[{primitives:[{material:0,attributes:{POSITION:0}}]}],
+    accessors:[{count:3,type:'VEC3'}],materials:[{name:'Stone',alphaMode:'MASK',pbrMetallicRoughness:{baseColorTexture:{index:0}}}],
+    textures:[{source:0}],images:[{bufferView:0,mimeType:'image/png'}],buffers:[{byteLength:bin.length}],
+    bufferViews:[{buffer:0,byteOffset:imageAt,byteLength:1000045}]};
+  const original=globalThis.fetch;
+  try {
+    for(const format of ['glb','gltf','glb-no-range']) {
+      const id='import-level-bytes-'+format,name='source.'+(format==='gltf'?'gltf':'glb');
+      const json=structuredClone(source);if(format==='gltf')json.buffers[0].uri='data:application/octet-stream;base64,'+bin.toString('base64');
+      const sourceBytes=format==='gltf'?Buffer.from(JSON.stringify(json)):toGlb(json,bin);
+      const record={id,model:name,files:{[name]:true,'lod1.glb':true},parts:[{key:'Stone',opaque:false}]};lib.rememberImport(record);
+      let sourceRead=0,levelRead=0,sourceStarted=false,levelStarted=false,release;
+      const gate=new Promise(resolve=>release=resolve),ranges=[];
+      globalThis.fetch=async(input,options={})=>{
+        const url=String(input.url||input);
+        if(url.startsWith('data:'))return original(input,options);
+        if(url.includes('lod1.glb')){levelStarted=true;levelRead+=levelBytes.length;return new Response(levelBytes);}
+        sourceStarted=true;await gate;
+        const range=new Headers(options.headers).get('Range');ranges.push(range);
+        if(range&&format!=='glb-no-range'){
+          const [,a,b]=range.match(/^bytes=(\d+)-(\d+)$/),start=Number(a),end=Number(b);
+          const bytes=sourceBytes.subarray(start,end+1);sourceRead+=bytes.length;
+          return new Response(bytes,{status:206,headers:{'Content-Range':`bytes ${start}-${end}/${sourceBytes.length}`}});
+        }
+        sourceRead+=sourceBytes.length;return new Response(sourceBytes);
+      };
+      const pending=lib.loadModel(id,{},undefined,{editor:true,lodName:'lod1.glb'});
+      for(let i=0;i<100&&(!sourceStarted||!levelStarted);i++)await new Promise(resolve=>setImmediate(resolve));
+      assert.ok(sourceStarted&&levelStarted,'source decision and level fetch start before either source finishes');release();
+      const loaded=await pending;assert.ok(loaded);
+      let material;loaded.traverse(o=>{if(o.isMesh)material=o.material;});assert.equal(material.alphaTest,0);
+      if(format==='glb'){
+        assert.equal(ranges[0],'bytes=0-19');
+        const jsonSize=sourceBytes.readUInt32LE(12);assert.equal(ranges[1],`bytes=20-${19+jsonSize}`);
+        assert.equal(sourceRead,20+jsonSize+8+64*1024,'only GLB headers, JSON and one 64 KiB PNG prefix');
+        assert.equal(ranges.length,4,'one request each for header, JSON, BIN header and PNG prefix');
+      }else assert.equal(sourceRead,sourceBytes.length,'JSON embedding or range fallback reads whole source once');
+      console.log(`  measured ${format}: source=${sourceRead} level=${levelRead} total=${sourceRead+levelRead} full_source=${sourceBytes.length}`);
+      const before=sourceRead;await lib.occluderModelRecord(record);assert.equal(sourceRead,before,'bake snapshot shares level source cache');
+      lib.disposeObject(loaded);lib.forgetImport(id);
+      if(format==='glb'){
+        lib.rememberImport(record);
+        const goodFetch=globalThis.fetch;let fail=true;
+        globalThis.fetch=async(input,options)=>{
+          if(!String(input.url||input).includes('lod1.glb')&&fail){fail=false;return new Response('',{status:503});}
+          return goodFetch(input,options);
+        };
+        const first=await lib.loadModel(id,{},undefined,{editor:true,lodName:'lod1.glb'});
+        let firstMaterial;first.traverse(o=>{if(o.isMesh)firstMaterial=o.material;});assert.equal(firstMaterial.alphaTest,.5,'failed source leaves level MASK');
+        const levelBefore=levelRead;
+        const second=await lib.loadModel(id,{},undefined,{editor:true,lodName:'lod1.glb'});
+        let secondMaterial;second.traverse(o=>{if(o.isMesh)secondMaterial=o.material;});assert.equal(secondMaterial.alphaTest,0,'next level load retries failed source');
+        assert.equal(levelRead,levelBefore,'retry also works with cached level geometry');
+        lib.disposeObject(first);lib.disposeObject(second);lib.forgetImport(id);
+        lib.rememberImport(record);
+        let releaseLate,deliver;
+        const lateGate=new Promise(resolve=>releaseLate=resolve),delivered=new Promise(resolve=>deliver=resolve);
+        globalThis.fetch=async(input,options)=>{
+          if(!String(input.url||input).includes('lod1.glb'))await lateGate;
+          return goodFetch(input,options);
+        };
+        const originalTimer=globalThis.setTimeout;
+        globalThis.setTimeout=(fn,ms,...args)=>originalTimer(fn,ms===15000?1:ms,...args);
+        try{
+          const initial=await lib.loadModel(id,{},deliver,{editor:true,lodName:'lod1.glb'});
+          assert.equal(initial,null,'readiness deadline releases while source is pending');releaseLate();
+          const late=await delivered;
+          assert.ok(late.isObject3D,'late delivery resolves the async copy before notifying its owner');
+          let lateMaterial;late.traverse(o=>{if(o.isMesh)lateMaterial=o.material;});assert.equal(lateMaterial.alphaTest,0);
+          lib.disposeObject(late);
+        }finally{globalThis.setTimeout=originalTimer;releaseLate();lib.forgetImport(id);}
+      }
+    }
+  }finally{globalThis.fetch=original;lib.disposeObject(mesh);}
+});
 
 const clone = x => structuredClone(x);
 const pause = ms => new Promise(r => setTimeout(r, ms));

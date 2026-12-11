@@ -203,6 +203,29 @@ with isolated_data():
                                 text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_alpha_stone_shot_and_invented_islands(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed
+        import struct
+        self.assertIn('twin-alpha-stone', demo.OPT_IN_SHOTS)
+        self.assertNotIn('twin-alpha-stone', demo.SHOTS)
+        self.assertEqual(demo._still_names(['twin-alpha-stone']), list(demo.ALPHA_STONE_STILLS))
+        for name in demo.ALPHA_STONE_STILLS:
+            self.assertIn(name, demo.SURFACE_LABELS)
+        # The same MASK stone on an alpha-capable PNG (left) and an RGB PNG (right).
+        for alpha, colour_type in ((True, 6), (False, 2)):
+            glb = demo_seed.grill_island_glb(alpha)
+            size = struct.unpack('<I', glb[12:16])[0]
+            doc = json.loads(glb[20:20 + size])
+            self.assertEqual(doc['materials'][0]['alphaMode'], 'MASK')
+            view = doc['bufferViews'][doc['images'][0]['bufferView']]
+            start = 20 + size + 8 + view['byteOffset']
+            png = glb[start:start + view['byteLength']]
+            self.assertEqual(png[:8], b'\x89PNG\r\n\x1a\n')
+            self.assertEqual(png[25], colour_type)
+        labels = {label for _, label, _, _ in demo_seed.DEMO_GRILL_ISLANDS}
+        self.assertLessEqual(labels | {'Stone', 'Cabinet', 'Counter'}, demo_seed.INVENTED_TEXT)
+
     def test_fire_shots_isolation_clip_flag_and_publication(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -2792,6 +2815,7 @@ try {
         inventory.append('twin-plant-species')
         inventory.extend(['twin-sound', 'twin-sound-wall'])
         inventory.extend(demo.FIREPLACE_MODEL_SHOTS)
+        inventory.extend(demo.ALPHA_STONE_STILLS)
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')

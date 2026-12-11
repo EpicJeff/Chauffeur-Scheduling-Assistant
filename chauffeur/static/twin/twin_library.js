@@ -5,6 +5,7 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { tierModel } from './model_lods.js';
 import { BUILTIN_LOOKS, builtinMaterial } from './surface_kinds.js';
 import { stampParts } from './model_levels.js';
+import { opaqueGltfMaterials, opaqueSourcePartKeys, rememberOpaqueSourcePartKeys, forgetAlphaSources, makeOpaque } from './alpha_source.js';
 import { DEFAULT_LOD_PERCENT, resolvePart, fixScale, fixTurnRadians, boxUvFeet, modelUv } from './model_parts.js';
 import { builtInModel, mowerKind, mowerRecord } from './live/mower_models.js';
 
@@ -12,6 +13,65 @@ export const base = () => window.chfBase ?? '../';
 export function libUrl(assetId, name) {
   const url = base() + (assetId.startsWith('import-') ? 'api/house/twin/imports/' : 'api/house/twin/library/') + encodeURIComponent(assetId) + '/' + name.split('/').map(encodeURIComponent).join('/');
   return window.chfAuthUrl ? window.chfAuthUrl(url) : url;
+}
+
+const isModelLevel = (name, asset) => /^lod[012]\.glb$/.test(name) && name !== asset.model;
+
+function modelLoadContext(assetId, asset, name, revision = 0) {
+  // Authenticate buffers and textures as well as the top-level model. Resolving
+  // each resource against a query-free directory avoids token loss on relatives.
+  const isImport = assetId.startsWith('import-');
+  const directory = new URL(base() + (isImport ? 'api/house/twin/imports/' : 'api/house/twin/library/') + encodeURIComponent(assetId) + '/', window.location.href);
+  const manager = new THREE.LoadingManager();
+  manager.setURLModifier(raw => {
+    if (/^(data:|blob:)/.test(raw)) return raw;
+    // The model URL itself is page-relative (libUrl); resources arrive already absolute
+    // through setResourcePath. Resolving against the page keeps both right.
+    const u = new URL(raw, window.location.href);
+    if (u.origin === directory.origin && u.pathname.startsWith(directory.pathname)) {
+      const path = decodeURIComponent(u.pathname.slice(directory.pathname.length));
+      if (isImport && !Object.hasOwn(asset.files || {}, path)) throw new Error('Imported models must use their included resources.');
+      // Match main's resource URL: strip old auth, then authenticate once. Only
+      // the selected level file gets its positive content revision back.
+      u.search = '';
+      if (path === name && revision) u.searchParams.set('v', revision);
+      return window.chfAuthUrl ? window.chfAuthUrl(u.href) : u.href;
+    }
+    if (isImport) throw new Error('Imported models must use their included resources.');
+    return raw;
+  });
+  return { directory, manager };
+}
+
+function sourceOpaqueKeys(asset) {
+  const { directory, manager } = modelLoadContext(asset.id, asset, asset.model);
+  const path = new URL(asset.model.slice(0, asset.model.lastIndexOf('/') + 1), directory).href;
+  return opaqueSourcePartKeys(libUrl(asset.id, asset.model), path, manager);
+}
+
+function makeOpaqueParts(root, keys) {
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    for (const m of [].concat(o.material)) if (!(m.transmission > 0) && !m.alphaMap
+        && keys.has(m.userData.partKey) && (m.alphaTest > 0 || m.transparent)) makeOpaque(m);
+  });
+}
+
+// A bake snapshot must settle source alpha before hashing, even on pages that
+// never load this model. alphaCorrected is local only: preserve the old stamp's
+// baseline so an existing non-opaque model re-keys exactly once.
+const correctedRecords = new WeakMap();
+export async function occluderModelRecord(record) {
+  if (!record.id.startsWith('import-') || !/\.(gltf|glb)$/i.test(record.model || '')
+      || !record.parts?.some(p => p.opaque === false)) return record;
+  const keys = await sourceOpaqueKeys(record);
+  if (!keys.size) return record;
+  const cached = correctedRecords.get(record);
+  if (cached?.keys === keys) return cached.record;
+  const corrected = { ...record, parts: record.parts.map(part => part.opaque === false && keys.has(part.key)
+    ? { ...part, opaque: true, alphaCorrected: true } : part) };
+  correctedRecords.set(record, { keys, record: corrected });
+  return corrected;
 }
 
 export function materialUrl(path) {
@@ -80,7 +140,7 @@ function optionalAsset(cache, key, load, copy, onLate, onFailure) {
   if (onFailure) entry.complete.then(value => { if (!value) onFailure(); });
   return (entry.done ? Promise.resolve(entry.value) : entry.ready).then(value => {
     if (value) return copy(value);
-    if (onLate) entry.complete.then(late => { if (late) onLate(copy(late)); });
+    if (onLate) entry.complete.then(async late => { if (late) onLate(await copy(late)); });
     return null;
   });
 }
@@ -606,6 +666,7 @@ export async function modelRecord(assetId, { refresh = false } = {}) {
   return modelReads.get(assetId);
 }
 export function forgetImport(assetId) {
+  forgetAlphaSources(assetId);
   for (const [key, cached] of modelCache) if (key.includes(encodeURIComponent(assetId) + '/')) {
     modelCache.delete(key); cached.complete.then(model => { if (model) disposeObject(model); });
   }
@@ -632,7 +693,7 @@ function fixedStandIn(size, fix, kind) {
   return root;
 }
 
-export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure } = {}) {
+export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, sourceDecision = null } = {}) {
   if (mowerKind(assetId)) {
     const model = builtInModel(mowerKind(assetId));
     Object.assign(model.userData, {modelRecord:mowerRecord(assetId), modelTier:tier});
@@ -681,9 +742,15 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
         delivered = true; onLate?.(renderOnly(tierModel(levels, tier)));
       }, 0);
     };
+    const fullLoad = loadModel(assetId, kit, onLate ? late(0) : undefined, { tier: 'high', kind, shared, editor: true, onFailure });
+    // When level zero is the original, let its loaded parser classify all the
+    // lighter levels too. Geometry-cache hits reuse that source decision.
+    const decision = !full && /\.(gltf|glb)$/i.test(asset.model || '')
+      ? fullLoad.then(() => sourceOpaqueKeys(asset)).catch(() => new Set()) : null;
     await Promise.all([null, 'lod1.glb', tier === 'medium' ? null : 'lod2.glb'].map(async (name, i) => {
       if (i && (!name || !names.has(name))) return;
-      const model = await loadModel(assetId, kit, onLate ? late(i) : undefined, { tier: 'high', kind, shared, editor: true, lodName: name, onFailure });
+      const model = i === 0 ? await fullLoad : await loadModel(assetId, kit, onLate ? late(i) : undefined,
+        { tier: 'high', kind, shared, editor: true, lodName: name, onFailure, sourceDecision: decision });
       if (model) levels[i] = model;
     }));
     initial = false;
@@ -695,34 +762,19 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
   }
   const name = lodName || (!source && full?.name) || asset?.model || Object.keys(asset?.files || {}).find(n => /\.(gltf|glb|dae|kmz)$/i.test(n));
   if (!name) return null;
-  // Authenticate buffers and textures as well as the top-level model. Resolving
-  // each resource against a query-free directory avoids token loss on relatives.
-  const directory = new URL(base() + (assetId.startsWith('import-') ? 'api/house/twin/imports/' : 'api/house/twin/library/') + encodeURIComponent(assetId) + '/', window.location.href);
-  const manager = new THREE.LoadingManager();
-  manager.setURLModifier(raw => {
-    if (/^(data:|blob:)/.test(raw)) return raw;
-    // The model URL itself is page-relative (libUrl); resources arrive already absolute
-    // through setResourcePath. Resolving against the page keeps both right.
-    const u = new URL(raw, window.location.href);
-    if (u.origin === directory.origin && u.pathname.startsWith(directory.pathname)) {
-      const path = decodeURIComponent(u.pathname.slice(directory.pathname.length));
-      if (isImport && !Object.hasOwn(asset.files || {}, path)) throw new Error('Imported models must use their included resources.');
-      // Match main's resource URL: strip old auth, then authenticate once. Only
-      // the selected level file gets its positive content revision back.
-      u.search = '';
-      if (path === name && revision) u.searchParams.set('v', revision);
-      return window.chfAuthUrl ? window.chfAuthUrl(u.href) : u.href;
-    }
-    if (isImport) throw new Error('Imported models must use their included resources.');
-    return raw;
-  });
   const revision = asset?.lods?.find(l => l.name === name)?.revision || 0;
+  const { directory, manager } = modelLoadContext(assetId, asset, name, revision);
   const secondary = !source && /^lod[12]\.glb$/.test(name) && revision >= 1;
   const fullIdentity = full ? [full.name, full.percent, full.revision || 0] : [asset?.model,100,0];
   const url = new URL(libUrl(assetId, name), window.location.href);
   if (revision) url.searchParams.set('v', revision);
   const modelUrl = revision ? url.href : libUrl(assetId, name);
   const cacheKey = modelUrl + JSON.stringify([asset?.fix || null, secondary ? fullIdentity : null]);
+  // Start with the level, even on a geometry-cache hit: a failed alpha read
+  // must retry on the next load instead of pinning the level's old MASK mode.
+  const level = isModelLevel(name, asset);
+  const sourceKeys = isImport && level && /\.(gltf|glb)$/i.test(asset.model || '')
+    ? sourceDecision || sourceOpaqueKeys(asset).catch(() => new Set()) : null;
   return optionalAsset(source ? new Map() : modelCache, cacheKey, async () => {
     const loader = modelLoader(name, manager, asset.files || {});
     let result;
@@ -736,6 +788,23 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     if (!result) return null;
     // Applied on every load, so models imported before this keep no edge lines either.
     if (isImport) dropEdgeLines(result.scene);
+    if (isImport && /\.(gltf|glb)$/i.test(name)) {
+      const keys = sourceKeys ? await sourceKeys : null;
+      let complete = true;
+      const opaque = !level ? await opaqueGltfMaterials(result, { onError: () => { complete = false; } }) : null;
+      // Preserve per-material fallback on source loads, but don't cache a
+      // partial answer: a later source read must retry the failed image.
+      if (!level && complete && name === asset.model && result.parser?.json)
+        rememberOpaqueSourcePartKeys(libUrl(assetId, asset.model), manager, result, opaque);
+      result.scene.traverse(o => {
+        if (!o.isMesh) return;
+        for (const m of [].concat(o.material)) {
+          if (m.transmission > 0 || m.alphaMap) continue;
+          const index = result.parser?.associations.get(m)?.materials;
+          if (opaque?.has(index) || keys?.has(m.userData.partKey)) makeOpaque(m);
+        }
+      });
+    }
     const parts = stampParts(result.scene);
     const converted = new Map();
     result.scene.traverse(o => {
@@ -773,7 +842,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
       if (o.material.length === 1) o.material = o.material[0];
     });
     let model = result.scene, fullOffset = null, fullSize = null;
-    if (!source && /^lod[012]\.glb$/.test(name) && revision >= 1) {
+    if (!source && isModelLevel(name, asset) && revision >= 1) {
       let anchor;
       model.traverse(o => { if (o.userData.modelLevelAnchor) anchor = o.userData.modelLevelAnchor; });
       if (anchor && (JSON.stringify(anchor.original) === JSON.stringify([asset.model,100,0])
@@ -823,7 +892,15 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
         matrix: isImport && !source ? null : o.matrixWorld.clone() });
     } });
     return model;
-  }, model => {
+  }, async model => {
+    if (sourceKeys) {
+      const keys = await sourceKeys;
+      if (keys.size) {
+        makeOpaqueParts(model, keys);
+        const stamped = new Map(stampParts(model).map(part => [part.key, part]));
+        model.userData.modelParts = model.userData.modelParts.map(part => keys.has(part.key) ? stamped.get(part.key) || part : part);
+      }
+    }
     if (!source && !editor && !lodName && isImport && tier === 'low' && fullTriangles > 300000) {
       const size = model.userData.modelSize;
       return renderOnly(size

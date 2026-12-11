@@ -4,6 +4,7 @@ import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
 import { buildingBase, buildingGround, groundAt } from '../twin_ground.js';
 import { fingerprint } from './geometry_key.js';
 import { occluderInputs } from '../model_parts.js';
+import { occluderModelRecord } from '../twin_library.js';
 import { bakeHTTPError } from './bake_lock.js';
 import { Euler } from '../../vendor/three-r187/three.module.js';
 import { buildingTransformToWorld, fixtureModelTransform, hostedLampTransform } from '../model_anchors.js';
@@ -20,8 +21,8 @@ export async function modelRecords(api) {
     if (!response.ok) return null;
     const data = await response.json();
     if (!Array.isArray(data?.models)) return null;
-    return Object.fromEntries(data.models
-      .filter(r => r && typeof r.id === 'string').map(r => [r.id, r]));
+    const records = await Promise.all(data.models.filter(r => r && typeof r.id === 'string').map(occluderModelRecord));
+    return Object.fromEntries(records.map(r => [r.id, r]));
   } catch (error) { if (error.status === 401) throw error; return null; }
 }
 

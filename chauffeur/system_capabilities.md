@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1118 (2026-12-11).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1119 (2026-12-11).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1119 (2026-12-11, captured in Chrome on invented grill islands, NOT device-verified; affected imports rebake once): imported glTF parts marked cutout or blend whose texture cannot carry alpha load as solid, so they join ambient occlusion and baked shadows instead of showing what is behind them.**
+
+Design `docs/design/imported-model-false-transparency.md`, plan `docs/design/imported-model-false-transparency-plan.md`.
+
+- **Rule** (`static/twin/alpha_source.js`). A MASK or BLEND material becomes opaque (`alphaTest 0`, not transparent, depth write, opacity 1, `userData.alphaMode 'opaque'`) when its factor alpha is full (BLEND) or at or above the cutoff (MASK), it has no transmission, no alpha map and no RGBA vertex colours, and its base colour image cannot carry alpha: a JPEG, or a PNG of colour type 0 or 2 with no `tRNS` before `IDAT`. WebP, KTX2, RGBA or palette PNGs and unknown inputs stay as the file says. Header bytes only; no pixels are decoded.
+- **Where.** Every imported glTF/GLB load in `twin_library.js` `loadModel` (viewer tiers, editor, Library preview and thumbnails, LOD generation), before `stampParts`. Generated `lod*.glb` levels take the source file's decision by part key (GLB header, JSON chunk and PNG prefixes by HTTP range; a `.gltf` with embedded buffers is read whole). Library material import (`library_page/gltf_import.js`) applies the same rule.
+- **Bake.** `bake/model_occluders.js` `modelRecords` hashes imports through `occluderModelRecord`, so stored `parts[].opaque` stamps are corrected the same way on every page; corrected models re-key once. A source that can never be read keeps its stored stamps; transient failures retry; 401 surfaces. Nothing on disk changes.
+- **Cost.** +0 draws, triangles, programs, texture units or passes. Corrected parts leave the alpha-tested or blended path. Per model per page: one small range read per source and per PNG (64 KiB prefix), answers cached, bytes not kept.
+- **Demo shot** (opt-in): `twin-alpha-stone` (stills `-focus`, `-close`): the same invented stone saved RGBA (left, stays a cutout) and RGB (right, opaque).
+- **Tests:** `test_twin_alpha_source_js.py`, `test_twin_library_models_js.py`, `test_twin_gltf_material_js.py`, `test_twin_bake_model_occluders_js.py`, `test_model_parts_js.py`, `test_model_lod_import_js.py`, `test_twin_alpha_library_page_js.py`, `test_demo_capture.py`.
 
 **v2.499.1118 (2026-12-11, captured in Chrome on an invented sideways-authored firebox, NOT device-verified; houses with a model porch fireplace rebake once): a fireplace insert model faces by its Library turn and fits the opening's width and height along the right axes (no sideways squish).**
 

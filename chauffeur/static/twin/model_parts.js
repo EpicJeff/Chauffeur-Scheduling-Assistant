@@ -94,8 +94,9 @@ export function occluderInputs(record, copyMaterials = {}, materialsById = {}) {
   let differs = false;
   const shadow = parts.map(part => {
     const resolved = resolvePart(part, record.materials, copyMaterials);
-    const casts = !glow.has(part.key) && (resolved.material == null ? part.opaque !== false : materialCastsShadow(materialsById[resolved.material], resolved.material));
-    if (casts !== (part.opaque !== false)) differs = true;
+    const opaque = part.opaque !== false;
+    const casts = !glow.has(part.key) && (resolved.material == null ? opaque : materialCastsShadow(materialsById[resolved.material], resolved.material));
+    if (casts !== (part.alphaCorrected ? false : opaque)) differs = true;
     return casts ? '1' : '0';
   }).join('');
   if (differs) out.shadow = shadow;
