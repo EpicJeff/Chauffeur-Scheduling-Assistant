@@ -55,6 +55,13 @@ await test('cap_thickness_agrees_with_server_and_live_emitter_and_stair_has_no_c
  s.plan.site.terraces[0].edges[0]={edge:'sharp',stair:{riser_in:7}};
  assert.ok(!snapEdges(s.plan).some(v=>v.host.kind==='retaining_wall'));s.signal.abort();
 });
+await test('sloped_retaining_wall_snap_tracks_corner_heights',async()=>{
+ const s=setup();s.plan.site.terraces[0].rise_ft=[1,3,2,0];
+ const e=await editor(s),{value,edge}=await snapRun(s,e,'retaining_wall');
+ assert.deepEqual(edge.a,[10,10,3.5]);assert.deepEqual(edge.b,[20,10,5.5]);
+ assert.ok(Math.abs(value.path[0][2]-4)<1e-5);assert.ok(Math.abs(value.path[1][2]-5)<1e-5);
+ s.signal.abort();
+});
 for(const kind of ['hardscape','fence','step','wall'])await test('snap_'+kind+'_stores_raw_host_without_facing_offset',async()=>{
  const s=setup(),e=await editor(s),{value,edge}=await snapRun(s,e,kind);assert.equal(s.sent.length,1);assert.equal(value.snap.host.kind,kind);
  for(const [i,t]of [value.snap.t0,value.snap.t1].entries())for(let k=0;k<3;k++)assert.ok(Math.abs(value.path[i][k]-(edge.a[k]+(edge.b[k]-edge.a[k])*t))<1e-5,JSON.stringify({value,edge}));

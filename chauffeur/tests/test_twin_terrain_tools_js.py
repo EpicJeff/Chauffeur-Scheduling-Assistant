@@ -492,6 +492,44 @@ await test('armed_pad_drawing_keeps_its_press',async()=>{
   assert.equal(view.controls.enabled,false);fire('pointerup',p);assert.equal(view.controls.enabled,true);
   assert.equal(terrain.handles().length,0);assert.equal(ops.length,0);
 });
+await test('sloped_concave_pad_surface_distance',async()=>{
+ const pad=plan.site.terraces[0],saved=structuredClone(pad),camera=view.cameraState();
+ Object.assign(pad,{polygon:[[10,10],[26,10],[26,16],[16,16],[16,24],[10,24]],height:-2,
+  rise_ft:[0,1,4,2,.5,3],blends:[2,4,3,6,8,4]});delete pad.edges;
+ const {padSurfaceAt}=await import(file('static/twin/pad_surface.js'));
+ try {
+  for(const p of [[12,12],[22,13],[13,21]])for(const offset of [[20,20,20],[-20,4,-20],[0,30,.01]]){
+   const height=padSurfaceAt(pad,...p),top=new THREE.Vector3(p[0]*.3048,height*.3048,-p[1]*.3048);
+   view.setCameraState({position:[top.x+offset[0]*.3048,top.y+offset[1]*.3048,top.z+offset[2]*.3048],target:top.toArray()});
+   const hit=terrain.padHits(...pixel(p,height)).find(h=>h.id===pad.id);
+   assert.ok(hit,'surface hit '+JSON.stringify({p,offset}));
+   const [x,y,z]=hit.point;
+   assert.ok(Math.abs(y/.3048-padSurfaceAt(pad,x/.3048,-z/.3048))<1e-5,'hit lies on the sloped surface');
+   assert.ok(hit.distance<=view.camera.position.distanceTo(top)+1e-4,'the nearest hill can occlude the aimed point');
+  }
+ } finally {for(const k of Object.keys(pad))delete pad[k];Object.assign(pad,saved);view.setCameraState(camera);terrain.cancel();}
+});
+await test('sloped_pad_pick_and_corner_insert_remove_arrays',async()=>{
+ const pad=plan.site.terraces[0],saved=structuredClone(pad),camera=view.cameraState();
+ Object.assign(pad,{height:-8,rise_ft:[10,12,14,12],blends:[2,4,8,6]});
+ try {
+  const {padSurfaceAt}=await import(file('static/twin/pad_surface.js'));
+  view.setCameraState({position:[40*.3048,20*.3048,5*.3048],target:[20*.3048,4*.3048,-20*.3048]});
+  const height=padSurfaceAt(pad,20,20),hit=terrain.padHits(...pixel([20,20],height)).find(h=>h.id===pad.id);
+  assert.ok(hit,'surface above base-height plane is pickable');
+  assert.ok(Math.abs(hit.distance-view.camera.position.distanceTo(new THREE.Vector3(20*.3048,height*.3048,-20*.3048)))<1e-4);
+  view.setCameraState(camera);
+  terrain.choose('terraces',pad.id);let h=terrain.handles().find(h=>h.insert&&h.index===0);
+  fire('pointerdown',h.screen);fire('pointerup',h.screen);await tick();
+  assert.deepEqual(ops.at(-1).rise_ft,[10,11,12,14,12]);
+  assert.deepEqual(ops.at(-1).blends,[2,3,4,8,6]);
+  assert.equal(ops.at(-1).polygon.length,5);assert.equal(ops.at(-1).edges.length,5);
+  h=terrain.handles().find(h=>!h.insert&&h.index===1);
+  fire('pointerdown',h.screen,{altKey:true});fire('pointerup',h.screen,{altKey:true});await tick();
+  assert.deepEqual(ops.at(-1).rise_ft,[10,12,14,12]);assert.deepEqual(ops.at(-1).blends,[2,4,8,6]);
+  assert.equal(ops.at(-1).polygon.length,4);assert.equal(ops.at(-1).edges.length,4);
+ } finally {for(const k of Object.keys(pad))delete pad[k];Object.assign(pad,saved);view.setCameraState(camera);terrain.cancel();}
+});
 await test('alt_pad_drag_navigates_but_alt_click_still_removes_a_corner',async()=>{
   terrain.choose('terraces','pick-pad',{edge:2});let p=terrain.handles()[0].screen;const before=ops.length,shape=structuredClone(plan.site.terraces[0]);
   fire('pointerdown',p,{altKey:true});assert.equal(view.controls.enabled,true);
@@ -513,12 +551,14 @@ def run():
     with tempfile.TemporaryDirectory(prefix='chauffeur_ground_tools_') as directory:
         driver, data = Path(directory) / 'driver.mjs', Path(directory) / 'input.json'
         data.write_text(json.dumps({'root': ROOT.as_posix(), 'flat': {}, 'kit': kit}), encoding='utf-8')
+        errors = []
         for source in (PICKING_DRIVER, DRIVER):
             driver.write_text(source, encoding='utf-8')
             result = subprocess.run([shutil.which('node'), str(driver), str(data)], capture_output=True, text=True, timeout=300)
             print(result.stdout, end='')
             if result.returncode:
-                raise AssertionError(result.stderr)
+                errors.append(result.stderr)
+        assert not errors, '\n'.join(errors)
 
 
 if __name__ == '__main__':

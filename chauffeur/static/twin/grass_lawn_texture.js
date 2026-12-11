@@ -1,6 +1,7 @@
 import { DataTexture, RGBAFormat, HalfFloatType, LinearFilter, ClampToEdgeWrapping } from 'three';
 import { grassCovers, prepared, contains, SKIRT, PAVER_ROOT_MARGIN } from './yard_grass.js';
 import { groundAt } from './twin_ground.js';
+import { padMaxBlend } from './pad_surface.js';
 
 export const LAWN_TEXEL_FT = .25;
 export const LAWN_TEXTURE_MAX = 2048;
@@ -288,7 +289,7 @@ function rasterInputs(plan, cover, hiddenPads, reachSpread) {
     }, 0));
     return { key, bounds: c, cover: c };
   });
-  const pads = (plan.site.terraces || []).map(p => ({ key: JSON.stringify(p), bounds: prepared(p.polygon, Math.max(1e-6, p.blend ?? 6)) }));
+  const pads = (plan.site.terraces || []).map(p => ({ key: JSON.stringify(p), bounds: prepared(p.polygon, Math.max(1e-6, padMaxBlend(p))) }));
   const ground = JSON.stringify(pads.map(p => p.key));
   return { covers, pads, lot: JSON.stringify(plan.site.lot), ground, bGround: ground,
     coverKey: cover?.key ?? cover, rKey: JSON.stringify(covers.map(p => p.key)) };
@@ -395,7 +396,7 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
     g = rect ? new Float32Array(exactGround.get(previous) || n) : new Float32Array(n);
     if (rect) for (let j = rect.y0; j < rect.y1; j++) g.fill(0, j * width + rect.x0, j * width + rect.x1);
     if (terraces.length) {
-      const pads = terraces.map(p => ({ ...prepared(p.polygon, Math.max(1e-6, p.blend ?? 6)),
+      const pads = terraces.map(p => ({ ...prepared(p.polygon, Math.max(1e-6, padMaxBlend(p))),
         pad: p, plain: !p.edges?.some(e => e?.edge === 'sharp') }));
       const groundBins = spatial(pads, origin, width, height, texel);
       // A tiny plan per occupied bin reuses groundAt verbatim, without scanning
@@ -412,7 +413,7 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
           if (visited?.[k]) continue;
           if (visited) visited[k] = 1;
           const x = origin[0] + (i + .5) * texel, y = origin[1] + (j + .5) * texel, list = groundBins(x, y);
-          if (list.length === 1 && list[0].rectangle) {
+          if (list.length === 1 && list[0].rectangle && !list[0].pad.rise_ft && !list[0].pad.blends) {
             const p = list[0], blend = p.pad.blend ?? 6, margin = p.margin;
             const d = Math.hypot(Math.max(p.x0 + margin - x, 0, x - p.x1 + margin),
               Math.max(p.y0 + margin - y, 0, y - p.y1 + margin));

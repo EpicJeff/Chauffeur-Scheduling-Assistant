@@ -1,4 +1,5 @@
 import { inPolygon, poolDatum, edgeDistance } from '../twin_ground.js';
+import { padHeightRange } from '../pad_surface.js';
 import { offsetOutline, spaCopingLayout } from '../pool_features.js';
 import { buildPadEdge } from '../pad_edge_geometry.js';
 import { RETAINING_WALL_PROUD_FT } from '../twin_retaining_wall.js';
@@ -68,7 +69,7 @@ export function collectCapSurfaces(plan={}) {
 export function createCapSurfaceIndex(plan={}) {
   const site=plan.site||{},pool=site.pool,sources=[];
   // A malformed terrace height must not turn the bounds into NaN and reject every cap.
-  const heights=[0,...(site.terraces||[]).map(p=>Number(p.height)).filter(Number.isFinite)];
+  const heights=[0,...(site.terraces||[]).flatMap(p=>padHeightRange(p).map(Number)).filter(Number.isFinite)];
   const low=Math.min(...heights),high=Math.max(...heights);
   const add=(polygon,heightRange,build,padding=0)=>{
     const bounds=polygonBounds(polygon);
@@ -112,7 +113,7 @@ export function createCapSurfaceIndex(plan={}) {
       const tread=(stair.tread_in??11)/12;
       // stairTopLift clamps to 36 in. Bound that lift without doing its terrain
       // and hardscape work here; exact tops are still built only on a hit.
-      const topBound=pad.height+3;
+      const topBound=padHeightRange(pad)[1]+3;
       const count=Math.max(1,Math.ceil((topBound-low)/((stair.riser_in??7)/12))),run=tread*(count-1);
       const winding=Math.sign(pad.polygon.reduce((s,p,j)=>{const q=pad.polygon[(j+1)%pad.polygon.length];return s+p[0]*q[1]-p[1]*q[0];},0));
       const out=[(b[1]-a[1])/length*winding,-(b[0]-a[0])/length*winding];

@@ -272,6 +272,7 @@ const fields = (value, names) => names.split(' ').map(k => value?.[k]);
 const objectFields = 'id kind asset at elevation visible_in scale scale_axes pitch rotation roll tint casts_shadow object_kind emissive emissive_color light_entity mower_entity dock deck_width_m gps_anchor bearing_fix_deg preset height seed model_materials';
 function yardSiteInputs(site) {
   return [site.lot, (site.terraces || []).map(p => [p.id, p.polygon, p.height, p.blend,
+    ...(p.rise_ft || p.blends ? [p.rise_ft, p.blends] : []),
     (p.edges || []).map(e => [e.edge, e.wall && fields(e.wall, 'material thickness_in above_in materials cap rail'),
       e.stair && fields(e.stair, 'riser_in tread_in treads above_in materials rail')])]),
     (site.hardscape || []).map(h => [...fields(h, 'id kind polygon points width corner smooth radius edging elevation material materials pavers'),
@@ -329,7 +330,8 @@ export const YARD_PARTS = ['terrain', 'plants', 'fences', 'hardscape', 'pool', '
 export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan), bakeSource = false, glowPartsByHost = hostedGlowPartsByHost(plan) } = {}) {
   const site = plan.site || {};
   // groundAt and slab subdivision read ordered pads, not their wall finishes.
-  const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge)]);
+  const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge),
+    ...(p.rise_ft || p.blends ? [p.rise_ft, p.blends] : [])]);
   const spaHoles = (site.pool?.features || []).filter(f => f.kind === 'spa').map(f => f.polygon);
   const own = yardSiteInputs(site);
   const speciesRevisions = plantSpeciesRevisions(plan);
@@ -420,7 +422,8 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
     ? materials : new Map(materials || previous?.userData.materials || []);
   const grassSubKeys = (() => {
     if (bakeSource || !TIERS[tier].lawnBlades) return { field: null, edge: null, joint: null };
-    const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge)]);
+    const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge),
+      ...(p.rise_ft || p.blends ? [p.rise_ft, p.blends] : [])]);
     const lotBox = site.lot?.length >= 3 ? [
       Math.min(...site.lot.map(p => p[0])), Math.min(...site.lot.map(p => p[1])),
       Math.max(...site.lot.map(p => p[0])), Math.max(...site.lot.map(p => p[1])),
@@ -524,7 +527,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   // Query the owning ground function with a unit-height pad to get its exact
   // influence, including blend bands and sharp-edge taper, even at height zero.
   const visibilityPads = viewing ? [] : [...(site.terraces || [])].reverse().map(pad => ({pad,
-    unit: {site:{terraces:[{...pad,height:1}]}}}));
+    unit: {site:{terraces:[{...pad,height:1,rise_ft:undefined}]}}}));
   const padAt = (x, y) => visibilityPads.find(({unit}) => groundAt(unit, x, y) > 0)?.pad;
   // A spa is a hole in paving only where it reaches into that paving. A spa inside the pool is
   // not: its hole would stand a ring of slab edge on the pool wall, in the same plane as the tile.
@@ -610,7 +613,8 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         const id = pad.id || String(index), target = padParts ? new THREE.Group() : group;
         if (padParts) {
           const keyPlan = { ...plan, site: { terraces: [pad] } };
-          const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, p.edges?.map(e => e.edge)]);
+          const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, p.edges?.map(e => e.edge),
+            ...(p.rise_ft || p.blends ? [p.rise_ft, p.blends] : [])]);
           padKeys[id] = JSON.stringify([tier, grade, yardSiteInputs(keyPlan.site)[1], padStairLifts(plan, pad), yardMaterialInputs(keyPlan, kit)]);
           if (previous?.userData.padEdgeKeys?.[id] === padKeys[id]) {
             reused.set('pad:' + id, previous.children.filter(o => o.userData.padEdgeId === id));

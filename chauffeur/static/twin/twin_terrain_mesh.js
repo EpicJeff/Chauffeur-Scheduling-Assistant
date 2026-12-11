@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { groundAt, inPolygon, segmentIntersection } from './twin_ground.js';
+import { padMaxBlend } from './pad_surface.js';
 
 // Split grid cells at polygon edges before sampling. Each side owns its edge
 // vertices, so a sharp edge never becomes an interpolated diagonal ramp.
@@ -56,7 +57,7 @@ export function terrainGeometry(plan, outline, tier = 'high', { holes = [], offs
     // Lawn yields its earth face to the wall. Slabs and plinth undersides
     // still need their own vertical closure across the same terrain step.
     if (!retainWallSkirts && pad.edges?.[i]?.edge === 'sharp' && (pad.edges[i].wall || pad.edges[i].stair)) return;
-    if ((pad.edges?.[i]?.edge ?? 'slope') !== 'sharp' && pad.blend !== 0) return;
+    if ((pad.edges?.[i]?.edge ?? 'slope') !== 'sharp' && padMaxBlend(pad) !== 0) return;
     const b = pad.polygon[(i + 1) % pad.polygon.length], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
     const n = [(b[1] - a[1]) / length * 1e-5, -(b[0] - a[0]) / length * 1e-5];
     for (let d = 0; d < length; d += step) {

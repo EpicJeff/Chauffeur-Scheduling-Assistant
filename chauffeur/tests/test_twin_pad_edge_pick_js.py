@@ -45,6 +45,13 @@ assert.deepEqual(padEdgeOfHit({object:plain,faceIndex:0}),{id:pad.id,edge:1,part
 plain.userData={kind:'terrain',pieceId:pad.id,part:'edge:1:face'};
 assert.equal(padEdgeOfHit({object:plain,faceIndex:0}),null);
 assert.equal(padEdgeOfHit(null),null);
+// Geometry semantics for sloped flights belong to task 2; existing wall,
+// stair and rail builders must still produce finite geometry in task 1.
+pad.rise_ft=[0,1,2,-1];pad.blends=[0,2,4,6];
+const slopedYard=await buildYard(plan,input.kit,'low');let slopedMeshes=0;
+slopedYard.group.traverse(mesh=>{if(!mesh.isMesh)return;slopedMeshes++;
+ assert.ok(Array.from(mesh.geometry.attributes.position.array).every(Number.isFinite),'sloped pad edge geometry stays finite');});
+assert.ok(slopedMeshes);
 console.log('Passed: real merged wall face/cap and stair riser/tread/rail raycasts, geometry fallback, unmerged and non-pad hits');
 """
 

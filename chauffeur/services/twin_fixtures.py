@@ -11,6 +11,7 @@ import re
 from uuid import UUID, uuid4
 
 from services import twin_terrain as terrain
+from services import twin_pad_surface
 
 DEFAULT_OUTPUT_LM = 503
 MAX_FIXTURES = 64
@@ -417,8 +418,8 @@ def _host_edges(model, host):
             if edge.get('edge') != 'sharp' or not edge.get('wall'):
                 continue
             wall = edge['wall']
-            height = p['height'] + wall.get('above_in', 0)/12 + (wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0)
-            heights = [height, height]
+            offset = wall.get('above_in', 0)/12 + (wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0)
+            heights = [twin_pad_surface.surface_at(p, q) + offset for q in (a, b)]
         else:
             heights = [p.get('elevation') if p.get('elevation') is not None else terrain.ground_at(site.get('terraces', []), q) for q in (a, b)]
             if kind == 'fence':
@@ -970,7 +971,7 @@ def _anchor_frame(model, host):
     origin = points[0]
     height = p.get('elevation') if p.get('elevation') is not None else terrain.ground_at(pads, origin)
     if kind in ('terrace', 'retaining_wall'):
-        height = p.get('height', 0)
+        height = twin_pad_surface.surface_at(p, origin)
     if kind in ('pool', 'spa', 'ledge', 'steps'):
         if not pool.get('polygon'):
             return None

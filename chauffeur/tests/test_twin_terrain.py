@@ -22,6 +22,44 @@ def run():
     pad = {'polygon': [[500, 500], [520, 500], [520, 520], [500, 520]], 'height': -4}
     p = copy.deepcopy(pad); assert twin_terrain.pad_error(p) is None
     assert p['blend'] == 6 and p['edges'] == [{'edge': 'slope'}] * 4
+    sloped = {**pad, 'rise_ft': [0, 1, 3, -1], 'blends': [0, 2, 8, 4],
+              'edges': [{'edge': 'sharp', 'wall': {'material': 'stone', 'top': 'stepped'}}]
+                       + [{'edge': 'slope'}] * 3}
+    for top in ('follow', 'stepped'):
+        valid = copy.deepcopy(sloped); valid['edges'][0]['wall']['top'] = top
+        assert twin_terrain.pad_error(valid) is None
+        added, _ = ops.apply(model, {'op': 'add_pad', **valid})
+        saved = added['site']['terraces'][-1]
+        assert saved['rise_ft'] == valid['rise_ft'] and saved['blends'] == valid['blends']
+        raw = copy.deepcopy(fixture); raw.setdefault('site', {})['terraces'] = [saved]
+        assert twin_plan.normalize(raw)[0]['site']['terraces'][-1]['rise_ft'] == valid['rise_ft']
+        edited, _ = ops.apply(added, {'op': 'update_pad', 'id': saved['id'], 'rise_ft': [1,2,3,4], 'blends': [1,2,3,4]})
+        assert edited['site']['terraces'][-1]['rise_ft'] == [1,2,3,4]
+        uniform, _ = ops.apply(edited, {'op': 'update_pad', 'id': saved['id'], 'blend': 7})
+        assert 'blends' not in uniform['site']['terraces'][-1]
+        assert 'blends' in edited['site']['terraces'][-1], 'ops keep the original unchanged'
+        try:
+            ops.apply(added, {'op': 'update_pad', 'id': saved['id'], 'polygon': pad['polygon'][:3],
+                              'edges': [{'edge': 'slope'}]*3})
+            raise AssertionError('corner count changed without matching slope arrays')
+        except ops.Refused:
+            pass
+    for change in ({'rise_ft': [1]}, {'rise_ft': None}, {'rise_ft': [0,0,0,True]},
+                   {'rise_ft': [0,0,0,float('nan')]}, {'rise_ft': [0,0,0,55]},
+                   {'blends': [1]}, {'blends': [0,0,0,-1]}, {'blends': [0,0,0,51]},
+                   {'blends': [0,0,0,None]}, {'blends': [0,0,0,float('inf')]},
+                   {'edges': [{'edge': 'sharp', 'wall': {'material': 'stone', 'top': 'bad'}}] + [{'edge': 'slope'}]*3}):
+        invalid = copy.deepcopy(sloped); invalid.update(change)
+        assert twin_terrain.pad_error(copy.deepcopy(invalid)), change
+        raw = copy.deepcopy(fixture); raw.setdefault('site', {})['terraces'] = [invalid]
+        assert not twin_plan.normalize(raw)[0]['site']['terraces'], change
+        for source, operation in ((model, {'op': 'add_pad', **invalid}),
+                                  (added, {'op': 'update_pad', 'id': saved['id'], **change})):
+            try:
+                ops.apply(source, operation)
+                raise AssertionError(f'invalid slope accepted: {change}')
+            except ops.Refused:
+                pass
     stair_pad = lambda stair: {**copy.deepcopy(pad), 'edges': [{'edge': 'sharp', 'stair': stair}] + [{'edge': 'slope'}] * 3}
     auto_stair = stair_pad({'riser_in': 7, 'tread_in': 11})
     assert twin_terrain.pad_error(auto_stair) is None
@@ -92,6 +130,12 @@ def run():
         except ops.Refused:
             pass
     poly = twin_terrain.footprint(b)
+    try:
+        ops.apply(model, {'op': 'add_pad', 'polygon': poly, 'height': b.get('base', 0),
+                          'rise_ft': [0] * (len(poly)-1) + [2]})
+        raise AssertionError('high sloped corner cut through fixed building')
+    except ops.Refused:
+        pass
     raised = {'op': 'add_pad', 'polygon': poly, 'height': 5}
     try:
         ops.apply(model, raised)

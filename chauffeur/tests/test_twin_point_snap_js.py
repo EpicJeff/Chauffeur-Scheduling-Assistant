@@ -44,6 +44,19 @@ for(const [kind,id,p] of [['spa','spa',[18,13,1.33]],['pool','pool',[0,0,.33]],[
  aim(p);const hit=real.pick(event(p));assert.ok(hit,kind);assert.equal(hit.vertex,true,kind);near(hit.at,p);assert.deepEqual(hit.anchor?.host,{kind,id});
  frameChecks.push({plan,anchor:hit.anchor,at:hit.at});console.log(`ok real generated ${kind} vertex with stable ${id} anchor`);
 }
+// A terrace anchor's local origin includes the first corner's rise on both
+// client and server, so a copied or moved snapped fixture keeps its height.
+{
+ const pad={id:'sloped-anchor',polygon:[[70,0],[80,0],[80,10],[70,10]],height:1,rise_ft:[2,3,4,1],blends:[1,2,3,4]};
+ plan.site.terraces.push(pad);
+ const g=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(70,3,0),new THREE.Vector3(80,4,0),new THREE.Vector3(80,5,-10)]);
+ const mesh=new THREE.Mesh(g,material);mesh.userData={kind:'terrace',pieceId:pad.id};
+ const group=new THREE.Group();group.add(mesh);group.scale.setScalar(.3048);view.scene=group;
+ const p=[70,0,3];aim(p);const hit=createPointSnap(view,()=>plan).pick(event(p));
+ assert.ok(hit);assert.equal(hit.anchor?.host.kind,'terrace');near(hit.anchor.local,[0,0,0]);
+ frameChecks.push({plan:structuredClone(plan),anchor:hit.anchor,at:hit.at});
+ plan.site.terraces.pop();view.scene=yard.group;g.dispose();console.log('ok sloped terrace first-corner anchor');
+}
 // Unidentified scenery cannot steal a nearby identified vertex/edge.
 {
  aim([55,0,.3]);const anonymous=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),material);

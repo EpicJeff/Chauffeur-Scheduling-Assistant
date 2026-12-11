@@ -2,7 +2,8 @@ import { isSceneSearchTarget } from './scene_search_target.js';
 import { markEditorOverlay } from '../view_modes.js';
 import * as THREE from 'three';
 import { keepPlace } from './keep_place.js';
-import { groundAt, edgeDistance } from '../twin_ground.js';
+import { groundAt, edgeDistance, segmentIntersection } from '../twin_ground.js';
+import { padSloped, padSurfaceAt, padHeightRange, padEdgeAt } from '../pad_surface.js';
 import { tintGrade } from '../twin_terrain_mesh.js';
 import { report } from './api.js';
 import { twinText, twinCyan } from '../palette.js';
@@ -548,7 +549,56 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     const pickable = id => !view.isPieceHidden?.({ id, kind: 'pad' }) && view.isPiecePickable?.({ id, kind: 'pad' }) !== false;
     for (const pad of [...pads].reverse()) {
       if (!pickable(pad.id)) continue;
-      if (!r.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -pad.height * FT), point)) continue;
+      if (padSloped(pad)) {
+        const [low, high] = padHeightRange(pad);
+        // Bound the ray by the low/high planes, then the polygon crossings.
+        // Mean-value coordinates are defined inside: their extension outside
+        // a concave pad can have extra roots or poles. Never refine across it.
+        if (Math.abs(r.direction.y) < 1e-10) continue;
+        const t0 = (low * FT - r.origin.y) / r.direction.y, t1 = (high * FT - r.origin.y) / r.direction.y;
+        const start = Math.max(0, Math.min(t0, t1)), end = Math.max(t0, t1);
+        if (end < start) continue;
+        r.at(start, point); const a = [point.x / FT, -point.z / FT];
+        r.at(end, point); const b = [point.x / FT, -point.z / FT];
+        const dx = b[0] - a[0], dy = b[1] - a[1], length2 = dx * dx + dy * dy, cuts = [start, end];
+        if (length2) pad.polygon.forEach((p, i) => {
+          const q = segmentIntersection(a, b, p, pad.polygon[(i + 1) % pad.polygon.length]);
+          if (q) cuts.push(start + (end - start) * ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / length2);
+        });
+        cuts.sort((a, b) => a - b);
+        const residual = t => {
+          r.at(t, point);
+          return point.y / FT - padSurfaceAt(pad, point.x / FT, -point.z / FT);
+        };
+        let found = false;
+        for (let j = 1; j < cuts.length && !found; j++) {
+          let lo = cuts[j - 1], hi = cuts[j];
+          r.at((lo + hi) / 2, point);
+          const q = [point.x / FT, -point.z / FT];
+          if (!contains(pad.polygon, q) && !pad.polygon.some((a, i) => edgeDistance(q, a, pad.polygon[(i + 1) % pad.polygon.length]) < 1e-8)) continue;
+          let f = residual(lo);
+          if (!Number.isFinite(f)) continue;
+          if (Math.abs(f) < 1e-8) { r.at(lo, point); found = true; break; }
+          // A shallow ray can cross a concave pad's hill twice in one
+          // interior interval. Find the first bracket, not just the end signs.
+          const end = hi, begin = lo;
+          let bracket = false;
+          for (let k = 1; k <= 32; k++) {
+            hi = begin + (end - begin) * k / 32;
+            const value = residual(hi);
+            if (!Number.isFinite(value)) break;
+            if (f * value <= 0) { bracket = true; break; }
+            lo = hi; f = value;
+          }
+          if (!bracket) continue;
+          for (let i = 0; i < 32 && hi - lo > 1e-8; i++) {
+            const middle = (lo + hi) / 2, value = residual(middle);
+            if (f * value > 0) { lo = middle; f = value; } else hi = middle;
+          }
+          r.at((lo + hi) / 2, point); found = true;
+        }
+        if (!found) continue;
+      } else if (!r.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -pad.height * FT), point)) continue;
       const q = [point.x / FT, -point.z / FT];
       const inside = contains(pad.polygon, q);
       if (inside || pad.polygon.some((a, i) => edgeDistance(q, a, pad.polygon[(i + 1) % pad.polygon.length]) < .6))
@@ -574,7 +624,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     }
     return [...hits.values()];
   }
-  const padShape = piece => JSON.stringify([piece.polygon, piece.height]);
+  const padShape = piece => JSON.stringify([piece.polygon, piece.height, piece.rise_ft, piece.blends]);
   function begin(event, handle = hit(event)) {
     if (view.gameView?.()) return false;
     if (!handle || !handleMode(event) || gesture) return false;
@@ -637,10 +687,20 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         const piece = current();
         if (piece?.id !== g.id) { graphics(); return true; }
         const edges = piece.edges?.map(e => ({ ...e })) || g.source.map(() => ({ edge: 'slope' }));
+        const corners = {};
+        for (const key of ['rise_ft', 'blends']) if (piece[key]) {
+          const values = [...piece[key]];
+          if (g.remove && g.polygon.length < g.source.length) values.splice(g.index, 1);
+          else if (g.handle.insert) {
+            const edge = padEdgeAt(piece, g.index, .5);
+            values.splice(g.index + 1, 0, key === 'rise_ft' ? edge.height - piece.height : edge.blend);
+          }
+          corners[key] = values;
+        }
         if (g.remove && g.polygon.length < g.source.length) edges.splice(g.index, 1);
         else if (g.handle.insert) edges.splice(g.index + 1, 0, { ...edges[g.index] });
         if (g.polygon.length !== g.source.length) focusedEdge = null;
-        save({ op: 'update_pad', id: g.id, polygon: g.polygon, edges }).catch(report);
+        save({ op: 'update_pad', id: g.id, polygon: g.polygon, edges, ...corners }).catch(report);
       }
     }
     if (g.kind === 'draw' && drawing?.kind === 'fire_pit' && drawing.options.shape !== 'outline') {

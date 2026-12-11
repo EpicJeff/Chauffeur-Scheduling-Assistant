@@ -343,6 +343,19 @@ lawnTest('hidden_pad_only_clears_its_own_polygon',()=>{
   near(L.sampleLawn(a,30,10)[0],8);
  }
 });
+lawnTest('sloped_and_corner_blend_ground_at_every_texel_and_incremental_reach',()=>{
+ const p=empty();p.site.terraces=[{id:'slope',polygon:square(15,15,12),height:1,blend:0,
+  rise_ft:[0,2,3,-1],blends:[2,4,8,12]}];
+ let r=L.rasterLawn(p);
+ const check=r=>{for(let j=0;j<r.height;j++)for(let i=0;i<r.width;i++){
+  const x=r.origin[0]+(i+.5)*r.texel,y=r.origin[1]+(j+.5)*r.texel;
+  near(L.sampleLawn(r,x,y)[1],groundAt(p,x,y),.004);
+ }};
+ check(r);p.site.terraces[0].rise_ft=[2,0,-1,3];p.site.terraces[0].blends=[15,12,4,2];
+ r=L.rasterLawn(p,{previous:r});check(r);
+ assert.deepEqual(r.data,L.rasterLawn(p).data);
+ delete p.site.terraces[0].rise_ft;check(L.rasterLawn(p));
+});
 lawnTest('G_matches_ground_at_centres_and_bilinear_on_slopes',()=>{
  const p=empty();p.site.terraces=[{id:'p',polygon:square(20,15,10),height:3,blend:6,
  edges:[{edge:'sharp'}, {}, {}, {}]}, {id:'q',polygon:square(25,20,4),height:4,blend:3}];
