@@ -27,7 +27,9 @@ def kind(piece, collection=None):
 def fields(piece, collection=None):
     name = kind(piece, collection)
     return {**SCHEMA['common'], **SCHEMA['kinds'].get(name if isinstance(name, str) else '', {}),
-            **(SCHEMA['kinds']['plant'] if collection == 'planting' else {})}
+            **(SCHEMA['kinds']['plant'] if collection == 'planting' else {}),
+            **({'species': {'type': 'species', 'label': 'Plant species', 'default': None}}
+               if name == 'plant' or collection == 'planting' else {})}
 
 
 def defaults(piece, collection=None):
@@ -117,6 +119,15 @@ def validate(field, value, spec):
             valid = True
         except KeyError:
             valid = False
+    elif t == 'species':
+        if value is None:
+            return None
+        from services import twin_plants
+        try:
+            twin_plants.get(value)
+            valid = True
+        except (KeyError, ValueError):
+            valid = False
     if not valid:
         # Words a person can act on, matching the card ops' own size refusal.
         if field == 'scale' and 'min' in spec:
@@ -162,6 +173,9 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
             candidate.pop(field, None)
         if field == 'rotation':
             candidate[field] %= 360
+    if 'species' in changes and candidate.get('species') is not None:
+        from services import twin_plants
+        candidate['preset'] = twin_plants.get(candidate['species'])['base']
     validate_builtin(candidate, collection)
     if opening and isinstance(candidate.get('model'), str):
         from services import twin_imports, twin_model_records

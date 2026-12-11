@@ -515,6 +515,11 @@ RULES = [
     ('GET', '/api/house/twin/perf', PARENTS, None),
     ('GET', '/api/house/twin/library/{asset_id}/{name:path}', WALL_OR_SERVICE, None),
     ('GET', '/api/house/materials', PARENTS, None),
+    ('GET', '/api/house/editor/plants', PARENTS, None),
+    ('POST', '/api/house/editor/plants', PARENTS, None),
+    ('PATCH', '/api/house/editor/plants/{plant_id}', PARENTS, None),
+    ('POST', '/api/house/editor/plants/{plant_id}/duplicate', PARENTS, None),
+    ('GET', '/api/house/twin/plants', WALL_OR_SERVICE, None),
     ('GET', '/api/house/materials/{id}', PARENTS, None),
     # Online sources: search, thumbnail proxy, download job and its status (material library Task 7).
     ('GET', '/api/house/materials/sources/{source}', PARENTS, None),

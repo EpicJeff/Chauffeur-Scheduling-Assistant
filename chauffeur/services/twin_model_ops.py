@@ -2397,7 +2397,15 @@ def _site_op(model, op, actor, *, _batch_inplace=False):
             elif asset in kit['backdrop_trees'] + kit['specimen_trees']:
                 piece.update(preset=asset, kind='tree', height=25, seed=1)
             else:
-                raise Refused('Choose a plant from the library.')
+                from services import twin_plants
+                try:
+                    species = twin_plants.get(asset)
+                except (KeyError, ValueError) as exc:
+                    raise Refused('Choose a plant from the library.') from exc
+                if species['archived']:
+                    raise Refused('Choose a plant from the library.')
+                piece.update(species=asset, preset=species['base'], kind=species['kind'],
+                             height=25 if species['kind'] == 'tree' else 4, seed=1)
         if actor == 'person':
             piece['src'] = {'person': True}
         from services import twin_objects, twin_imports

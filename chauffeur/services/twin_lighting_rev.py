@@ -66,5 +66,17 @@ def lighting_fingerprint(model) -> str:
     moving those overlays needs no model deny-list entry. Registration edits
     that actually move house geometry still change this fingerprint.
     """
-    content = marshal.dumps(_canonical(model, 'model'), 2)
+    canonical = _canonical(model, 'model')
+    referenced = sorted({piece['species'] for piece in model.get('site', {}).get('planting', [])
+                         if isinstance(piece, dict) and isinstance(piece.get('species'), str)})
+    revisions = {}
+    if referenced:
+        from services import twin_plants
+        for plant_id in referenced:
+            try:
+                revisions[plant_id] = twin_plants.get(plant_id)['revision']
+            except (KeyError, ValueError):
+                revisions[plant_id] = None
+    # Preserve existing fingerprints for houses without household species.
+    content = marshal.dumps([canonical, revisions] if referenced else canonical, 2)
     return hashlib.sha256(b'twin-lighting-1\0' + content).hexdigest()[:32]
