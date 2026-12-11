@@ -89,6 +89,7 @@ with isolated_data() as directory:
             'twin-plant-species-low-overview', 'twin-plant-species-low-close'])
         driver = PRELUDE + r'''
 location.pathname='/house/twin';
+{const check=eval('('+input.check+')');assert.equal(check({shot:'twin-plant-species'}).ready,false);}
 const view={ready:true,stats:()=>({triangles:1}),
   plan:{buildings:[{id:'synth-house'}],site:{planting:[{id:'demo-species-base-oak',preset:'Oak Medium'}]}}};
 window.__twin=view;document.body.append(new Element('canvas'));

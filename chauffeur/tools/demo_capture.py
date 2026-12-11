@@ -695,9 +695,11 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   }
   if (shot === 'twin-plant-species') {
     ready = path.endsWith('/house/twin') && twin;
-    const planting = view.plan?.site?.planting || [];
-    if (final) ready = ready && planting.some(p => p.id === 'demo-species-base-oak')
-      && planting.some(p => p.id === 'demo-species-maple' && p.species && view.plantSpecies?.[p.species]);
+    if (final) {
+      const planting = view?.plan?.site?.planting || [];
+      ready = ready && planting.some(p => p.id === 'demo-species-base-oak')
+        && planting.some(p => p.id === 'demo-species-maple' && p.species && view.plantSpecies?.[p.species]);
+    }
   }
   if (shot === 'library-plants') {
     ready = path.endsWith('/house/library') && seen('[data-library-tab="plants"][aria-selected="true"]')
