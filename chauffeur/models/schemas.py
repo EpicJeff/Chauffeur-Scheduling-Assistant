@@ -1038,6 +1038,7 @@ class StatusTier(BaseModel):
     threshold: int = 0  # chore ladder: lifetime points earned; routine ladder: best-streak days
 
 class Settings(BaseModel):
+    sketchfab_api_token: str = ''
     usage_log_enabled: bool = True
     # Evening push digest listing each driver's assignments for tomorrow.
     tomorrow_digest_enabled: bool = True
