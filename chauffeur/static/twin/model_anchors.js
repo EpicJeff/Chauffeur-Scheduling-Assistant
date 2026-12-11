@@ -100,6 +100,17 @@ export function defaultWallMount(frame) {
   return { id: 'mount', kind: 'mount', name: 'Mount', at: [0, size[1] / 2, -size[2] / 2], dir: [0, 0, -1] };
 }
 
+// Back centre of the COPY's bounds (after the size/turn fix), expressed in the anchor frame, so the
+// library turn decides which side of an opening-fitted model (firebox) faces out: copy -Z is the back.
+export function copyBackMount(frame) {
+  const size = frame?.size;
+  if (!Array.isArray(size) || size.length < 3 || !size.slice(0, 3).every(Number.isFinite)) return DEFAULT_WALL_MOUNT;
+  const turn = fixTurnRadians(frame?.fix), s = fixScale(frame?.fix, size);
+  const depth = (Math.abs(Math.cos(turn)) * size[2] + Math.abs(Math.sin(turn)) * size[0]) * s;
+  const at = new THREE.Vector3(0, size[1] * s / 2, -depth / 2);
+  return { id: 'mount', kind: 'mount', name: 'Mount', at: modelPoint(frame, at), dir: modelDir(frame, new THREE.Vector3(0, 0, -1)) };
+}
+
 export const anchorsOf = (frame, kind) => (frame?.anchors || []).filter(a => a.kind === kind);
 export const mountOf = (frame, fallback = DEFAULT_MOUNT) => anchorsOf(frame, 'mount')[0]
   || (fallback === DEFAULT_WALL_MOUNT ? defaultWallMount(frame) : fallback);

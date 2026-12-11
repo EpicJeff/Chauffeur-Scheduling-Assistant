@@ -147,6 +147,18 @@ const cDefault = m.hostedLampTransform(bldg, { object_kind: 'lamp', host: { ceil
 nearV(m.worldToLot(cDefault.position), [5, 5, 9]);
 nearV(m.copyDir({}, [0, 1, 0]).applyQuaternion(cDefault.quaternion).toArray(), [0, -1, 0]);
 console.log('ok hostedLampTransform_wall_ceiling_and_defaults');
+{
+ // copyBackMount: copy -Z back centre for every library turn; the copy-frame mount dir is always -Z.
+ const raw={size:[.4,.8,1]};
+ for(const turn of [0,90,180,270]){
+  const frame={...raw,fix:{turn,height_m:1.6}},mount=m.copyBackMount(frame);
+  nearV(m.copyDir(frame,mount.dir).toArray(),[0,0,-1]);
+  const depth=(turn%180?.4:1)*2;
+  nearV(m.copyPoint(frame,mount.at).toArray(),[0,.8,-depth/2]);
+ }
+ assert.equal(m.copyBackMount({}),m.DEFAULT_WALL_MOUNT);
+}
+console.log('ok copy_back_mount_follows_library_turn');
 '''
 
 
