@@ -25,6 +25,184 @@ NAMES = ['my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_fireplace_model_shots_are_opt_in_isolated_and_use_viewer(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        names = ('twin-fireplace-model-turn0', 'twin-fireplace-model-turn90', 'twin-fireplace-model-mount')
+        self.assertEqual(demo.FIREPLACE_MODEL_SHOTS, names)
+        for name in names:
+            self.assertIn(name, demo.OPT_IN_SHOTS)
+            self.assertIn(name, demo.SURFACE_LABELS)
+            self.assertNotIn(name, demo.SHOTS)
+        self.assertEqual(demo._still_names(names), list(names))
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', *names])
+            self.assertEqual([c.args[1] for c in worker.call_args_list],
+                             [['twin-overview'], *[[name] for name in names]])
+        page, save, goto = Mock(), Mock(), Mock()
+        with patch.object(demo, '_shot_stage', return_value=nullcontext()):
+            demo._capture_fireplace_model(page, names[0], save, goto)
+        goto.assert_called_once_with(page, names[0], 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+        page.evaluate.assert_called_once_with(demo.FIRE_POSE, demo.FIREPLACE_MODEL_POSE)
+        self.assertEqual(demo.FIREPLACE_MODEL_POSE, ([7, -.5, 1.875], [7, -8, 1.875]))
+        self.assertEqual(page.wait_for_function.call_args.kwargs['arg'], names[0])
+        self.assertIn(demo.SURFACE_STATE, page.wait_for_function.call_args.args[0])
+        save.assert_called_once_with(page, names[0], True)
+
+    def test_side_firebox_seeds_assign_each_variant_only_in_demo_storage(self):
+        code = r'''
+from datetime import date
+import json, os, struct
+from pathlib import Path
+from unittest.mock import patch
+from tools.demo_capture import isolated_data
+from tools.demo_seed import seed, seed_side_firebox, seed_fireplace_model, INVENTED_TEXT
+os.environ.pop('CHAUFFEUR_DATA_DIR', None)
+for make in (seed_side_firebox, lambda: seed_fireplace_model(variant)):
+    try:
+        make()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError('seed requires isolated demo storage')
+with isolated_data() as root:
+    seed(date(2026, 12, 11))
+    from services import twin_imports, twin_model_ops, twin_model_records, twin_store
+    with patch.object(twin_model_ops, 'apply', wraps=twin_model_ops.apply) as apply:
+        asset = seed_fireplace_model(variant)
+    assigned = [c.args[1] for c in apply.call_args_list if c.args[1]['op'] == 'update_porch_fireplace']
+    assert len(assigned) == 1 and assigned[0]['model'] == asset
+    record = twin_model_records.get(asset)
+    assert record['name'] == 'Demo side firebox' and record['name'] in INVENTED_TEXT
+    assert record['kind'] == 'decor' and record['size'] == [.4, .6, .9]
+    assert record['fix']['turn'] == (270 if variant == 'turn90' else 0)
+    fire = next(a for a in record['anchors'] if a['kind'] == 'effect')
+    assert fire['effect'] == 'fire' and fire['at'] == [.05, .12, 0]
+    mounts = [a for a in record['anchors'] if a['kind'] == 'mount']
+    if variant == 'mount':
+        assert len(mounts) == 1
+        assert mounts[0]['at'] == [-.2, .3, 0] and mounts[0]['dir'] == [-1, 0, 0]
+    else:
+        assert mounts == []
+    model = twin_store.current_model()
+    porch = next(p for p in model['buildings'][0]['porches_detail'] if p['id'] == 'front-porch')
+    assert porch['fireplaces'][0]['model'] == asset and porch['fireplaces'][0]['fire']['on']
+    assert Path(twin_imports.root()).resolve().is_relative_to(Path(root))
+    # The actual imported GLB has depth on X, width on Z, and a back at -X.
+    payload = (twin_imports.root() / asset / record['model']).read_bytes()
+    length = struct.unpack_from('<I', payload, 12)[0]
+    gltf = json.loads(payload[20:20+length])
+    binary = 20 + length + 8
+    accessor = gltf['accessors'][gltf['meshes'][0]['primitives'][0]['attributes']['POSITION']]
+    view = gltf['bufferViews'][accessor['bufferView']]
+    offset = binary + view.get('byteOffset', 0) + accessor.get('byteOffset', 0)
+    positions = list(struct.iter_unpack('<fff', payload[offset:offset+accessor['count']*12]))
+    for axis, low, high in ((0,-.2,.2),(1,0,.6),(2,-.45,.45)):
+        assert abs(min(p[axis] for p in positions)-low) < 1e-6
+        assert abs(max(p[axis] for p in positions)-high) < 1e-6
+    # A ray through the opening centre only intersects the back panel at -X.
+    index = gltf['accessors'][gltf['meshes'][0]['primitives'][0]['indices']]
+    index_view = gltf['bufferViews'][index['bufferView']]
+    indices = struct.unpack_from('<' + str(index['count']) + ('H' if index['componentType'] == 5123 else 'I'),
+                                 payload, binary + index_view.get('byteOffset', 0))
+    hits = []
+    for i in range(0, len(indices), 3):
+        a, b, c = (positions[j] for j in indices[i:i+3])
+        by, bz, cy, cz = b[1]-a[1], b[2]-a[2], c[1]-a[1], c[2]-a[2]
+        det = by*cz-bz*cy
+        if abs(det) < 1e-10:
+            continue
+        dy, dz = .3-a[1], -a[2]
+        u, v = (dy*cz-dz*cy)/det, (by*dz-bz*dy)/det
+        if u >= -1e-6 and v >= -1e-6 and u+v <= 1+1e-6:
+            hits.append(a[0]+u*(b[0]-a[0])+v*(c[0]-a[0]))
+    assert hits and abs(min(hits)+.2) < 1e-6 and abs(max(hits)+.16) < 1e-6
+    with patch.object(twin_store, 'DATA_DIR', str(Path(root).parent / 'not-demo')):
+        try:
+            seed_fireplace_model(variant)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('seed refuses a twin store outside demo storage')
+'''
+        for variant in ('turn0', 'turn90', 'mount'):
+            with self.subTest(variant=variant):
+                result = subprocess.run([sys.executable, '-B', '-c', f'variant={variant!r}\n' + code],
+                                        cwd=ROOT, text=True, capture_output=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_fireplace_model_readiness_waits_for_install_and_visible_fire(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        code, output = run_node(PRELUDE + r'''
+location.pathname='/house/twin';document.body.append(document.createElement('canvas'));
+const fireplace={model:'import-demo-side-firebox',fire:{on:true}};
+const placeholder={visible:true,userData:{pendingImport:true}};
+const flame={visible:true,userData:{effectFixture:true},geometry:{getAttribute:name=>name==='fireData'}};
+let nodes=[placeholder,flame];
+window.__twin={ready:true,state:{time:'night'},stats:()=>({triangles:1}),
+ plan:{buildings:[{id:'synth-house',porches:[{id:'front-porch',fireplaces:[fireplace]}]}]},
+ scene:{traverse:f=>nodes.forEach(f)}};
+const check=eval('('+input.check+')');
+for(const shot of input.shots){
+ const ready=()=>check({shot,final:true}).ready;
+ assert.equal(ready(),false,'placeholder must be gone');nodes=[flame];assert.equal(ready(),true);
+ fireplace.fire.on=false;assert.equal(ready(),false);fireplace.fire.on=true;
+ fireplace.model=null;assert.equal(ready(),false);fireplace.model='import-demo-side-firebox';
+ flame.visible=false;assert.equal(ready(),false);flame.visible=true;
+ flame.parent={visible:false};assert.equal(ready(),false);flame.parent=null;
+ window.__twin.state.time='day';assert.equal(ready(),false);window.__twin.state.time='night';
+ location.pathname='/house/editor';assert.equal(ready(),false);location.pathname='/house/twin';
+ nodes=[placeholder,flame];
+}
+''', {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE, 'shots': demo.FIREPLACE_MODEL_SHOTS})
+        self.assertEqual(code, 0, output)
+
+    def test_library_default_mount_seed_isolated_and_readiness(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        self.assertIn('library-default-mount', demo.OPT_IN_SHOTS)
+        self.assertNotIn('library-default-mount', demo.SHOTS)
+        code, output = run_node(PRELUDE + r'''
+location.pathname='/house/library';
+const tab=document.createElement('button');tab.dataset.libraryTab='models';tab.setAttribute('aria-selected','true');document.body.append(tab);
+const canvas=document.createElement('canvas');canvas.setAttribute('aria-label','Orbit model preview with 6 ft scale figure');document.body.append(canvas);
+const check=eval('('+input.check+')'),spec={shot:'library-default-mount',final:true};
+assert.equal(check(spec).ready,false);
+const line=document.createElement('div');line.dataset.defaultMount='';document.body.append(line);
+const row=document.createElement('div');row.dataset.anchorRow='fire-1';document.body.append(row);
+const button=document.createElement('button');button.dataset.action='use-default-mount';button.disabled=false;line.append(button);
+assert.equal(check(spec).ready,true);
+button.disabled=true;assert.equal(check(spec).ready,false);button.disabled=false;
+line.hidden=true;assert.equal(check(spec).ready,false);line.hidden=false;
+row.dataset.anchorKind='mount';assert.equal(check(spec).ready,false);
+''', {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
+        self.assertEqual(code, 0, output)
+        code = r'''
+import os
+from tools.demo_capture import isolated_data
+from tools.demo_seed import seed_library_default_mount, INVENTED_TEXT
+os.environ.pop('CHAUFFEUR_DATA_DIR', None)
+try:
+    seed_library_default_mount()
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('seed requires isolated demo storage')
+with isolated_data():
+    from services import twin_model_records
+    record = twin_model_records.get(seed_library_default_mount())
+    assert record['kind'] == 'decor' and record['name'] in INVENTED_TEXT
+    assert len(record['anchors']) == 1 and record['anchors'][0]['effect'] == 'fire'
+    assert all(a['kind'] != 'mount' for a in record['anchors'])
+    assert record['size'][0] > record['size'][2] > 0
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_fire_shots_isolation_clip_flag_and_publication(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -2599,7 +2777,7 @@ try {
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])
-        inventory.append('library-anchor-rotation')
+        inventory.extend(['library-anchor-rotation', 'library-default-mount'])
         inventory.extend(['twin-first-person', *(s for s in demo.FIRST_PERSON_STILLS if s != 'twin-first-person')])
         inventory.extend(demo.LINE_CORNER_STILLS)
         inventory.extend(demo.SHADE_MATCH_STILLS)
@@ -2613,6 +2791,7 @@ try {
         inventory.append('library-plants')
         inventory.append('twin-plant-species')
         inventory.extend(['twin-sound', 'twin-sound-wall'])
+        inventory.extend(demo.FIREPLACE_MODEL_SHOTS)
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')

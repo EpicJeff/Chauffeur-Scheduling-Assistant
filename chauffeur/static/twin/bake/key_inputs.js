@@ -27,6 +27,7 @@ const generatorStamp = plan => {
     + (porches.some(p => p && p.state !== 'ghost' && p.foundation?.type !== 'solid') ? '+porch-posts-1' : '')
     + (porches.some(p => p?.state !== 'ghost' && p?.state !== 'proposal' && (p?.doors || []).length > 0) ? '+porch-doors-1' : '')
     + (fireplaces.length ? (fireplaces.some(fp => !porchFireplace(fp).model) ? '+porch-fireplaces-4' : '+porch-fireplaces-3') : '')
+    + (fireplaces.some(fp => porchFireplace(fp).model) ? '+fireplace-model-fit-1' : '')
     + (lineCorners ? '+line-corners-1' : '');
 };
 

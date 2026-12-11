@@ -27,6 +27,32 @@ near(m.inchesToMetres(-4), -0.1016);
 near(m.metresToInches(-0.1016), -4);
 console.log('ok directions_and_units');
 
+// A deep non-firebox keeps the bottom mount.
+{
+  const model = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(.4, .6, .9), new THREE.MeshStandardMaterial());
+  body.position.y = .3; model.add(body);
+  const suggested = m.suggestAnchors(model, {name:'Deep cabinet',kind:'furniture',size:[.4,.6,.9],fix:{}});
+  const mount = suggested.find(a => a.kind === 'mount');
+  nearV(mount.at, [0,0,0]); nearV(mount.dir, [0,-1,0]);
+  console.log('ok non_firebox_deep_box_keeps_down_mount');
+}
+
+// All firebox-eligible kinds use the displayed copy's back, including after a size/turn fix.
+for (const turn of [0,90,270]) {
+  for (const eligible of [{kind:'firebox'}, {kind:'fireplace'},
+    {kind:'decor',anchors:[{kind:'effect',effect:'fire'}]}]) {
+    const record = {...eligible, size:[.4,.6,.9], fix:{turn,height_m:1.2}};
+    const model = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.BoxGeometry(.4,.6,.9),new THREE.MeshStandardMaterial());
+    body.position.y=.3; model.add(body); model.scale.setScalar(2); model.rotation.y=turn*Math.PI/180;
+    const mount=m.suggestAnchors(model,record).find(a=>a.kind==='mount');
+    const expected=anchorsMod.copyBackMount(record);
+    nearV(mount.at,expected.at);nearV(mount.dir,expected.dir);
+  }
+}
+console.log('ok firebox_suggestion_matches_copy_back_mount');
+
 // sconce_bulb_name_and_back_mount
 {
   const sconce = new THREE.Group();

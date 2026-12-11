@@ -152,22 +152,23 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
       const pos = copyPoint(frame, a.at);
       const dir = copyDir(frame, a.dir);
       if (dir.lengthSq() <= 1e-12) dir.set(0, -1, 0);
-      const selected = !!selectedId && a.id === selectedId;
+      const markerDimmed = dimmed || !!a.previewOnly;
+      const selected = !a.previewOnly && !!selectedId && a.id === selectedId;
       const r = selected ? baseRadius * 1.25 : baseRadius;
-      const opacity = dimmed ? 0.45 : selected ? 1 : 0.9;
-      const transparent = dimmed || opacity < 1;
+      const opacity = markerDimmed ? 0.45 : selected ? 1 : 0.9;
+      const transparent = markerDimmed || opacity < 1;
       const order = selected ? 32 : 24;
 
       const marker = new THREE.Group();
-      marker.userData = { helper: true, anchorId: a.id, anchorKind: a.kind, dimmed: !!dimmed, selected };
+      marker.userData = { helper: true, anchorId: a.id, anchorKind: a.kind, dimmed: !!markerDimmed, selected, previewOnly: !!a.previewOnly };
 
       if(a.kind==='effect'&&a.effect==='fire'){
         const mat=new THREE.MeshBasicMaterial({color:selected?0xffee88:0xff7b24,depthTest:false,depthWrite:false,transparent,opacity,toneMapped:false});
         const point=new THREE.Mesh(new THREE.SphereGeometry(r,16,12),mat);point.position.copy(pos);point.renderOrder=order;point.userData.helper=true;marker.add(point);
         if(a.to){const to=copyPoint(frame,a.to),line=new THREE.Line(new THREE.BufferGeometry().setFromPoints([pos,to]),new THREE.LineBasicMaterial({color:0xff7b24,depthTest:false,depthWrite:false,toneMapped:false}));line.userData.helper=true;line.renderOrder=order;marker.add(line);}
       } else if (a.kind === 'light') {
-        const bulbColor = selected ? 0xfff59d : dimmed ? 0xfde68a : 0xfbbf24;
-        const arrowColor = selected ? 0xffffff : dimmed ? 0xfde68a : 0xf59e0b;
+        const bulbColor = selected ? 0xfff59d : markerDimmed ? 0xfde68a : 0xfbbf24;
+        const arrowColor = selected ? 0xffffff : markerDimmed ? 0xfde68a : 0xf59e0b;
         const bulb = new THREE.Mesh(
           new THREE.SphereGeometry(r, 16, 12),
           new THREE.MeshBasicMaterial({ color: bulbColor, depthTest: false, depthWrite: false, transparent, opacity, toneMapped: false }),
@@ -221,7 +222,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
           coneGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
           const coneMat = new THREE.LineBasicMaterial({
             color: selected ? 0xffffff : 0xfde047,
-            depthTest: false, depthWrite: false, transparent: true, opacity: dimmed ? 0.35 : 0.85, toneMapped: false,
+            depthTest: false, depthWrite: false, transparent: true, opacity: markerDimmed ? 0.35 : 0.85, toneMapped: false,
           });
           const cone = new THREE.LineSegments(coneGeo, coneMat);
           cone.position.copy(pos);
@@ -231,7 +232,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
           marker.add(cone);
         }
       } else {
-        const mountColor = selected ? 0xa5f3fc : dimmed ? 0x7dd3fc : 0x38bdf8;
+        const mountColor = selected ? 0xa5f3fc : markerDimmed ? 0x7dd3fc : 0x38bdf8;
         const mountObj = new THREE.Group();
         mountObj.position.copy(pos);
         mountObj.quaternion.setFromUnitVectors(Y_UP, dir);
@@ -246,7 +247,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
         const edgeGeo = new THREE.EdgesGeometry(plateGeo);
         const edgeMat = new THREE.LineBasicMaterial({
           color: selected ? 0xffffff : 0xe0f2fe,
-          depthTest: false, depthWrite: false, transparent: true, opacity: dimmed ? 0.4 : 0.95, toneMapped: false,
+          depthTest: false, depthWrite: false, transparent: true, opacity: markerDimmed ? 0.4 : 0.95, toneMapped: false,
         });
         const edges = new THREE.LineSegments(edgeGeo, edgeMat);
         edges.renderOrder = order + 1;
@@ -263,6 +264,8 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
         mountObj.add(plate, edges, stem);
         marker.add(mountObj);
       }
+      // A derived default is an overlay only; it cannot be picked or attached to a gizmo.
+      if (a.previewOnly) marker.traverse(o => { o.raycast = () => {}; });
       anchorGroup.add(marker);
     }
   }
