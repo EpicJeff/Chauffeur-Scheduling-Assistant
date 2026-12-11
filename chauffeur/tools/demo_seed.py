@@ -550,7 +550,7 @@ def seed_robot_mower(fake):
     from services import twin_store, twin_site
 
     site = twin_site.site
-    twin_site.site = lambda: dict(site(), front_bearing_deg=180)
+    twin_site.site = lambda **kw: dict(site(**kw), front_bearing_deg=180)
 
     def place(before):
         model = copy.deepcopy(before)
@@ -852,7 +852,7 @@ def seed(today=None):
     # Keep the fictional solar site metadata. Cached shadows come from the
     # US-local page-load morning; that round-4 lighting was visually approved.
     site = twin_site.site
-    twin_site.site = lambda: dict(site(), lat=40, lon=0, source='demo', timezone='Etc/UTC')
+    twin_site.site = lambda **kw: dict(site(**kw), lat=40, lon=0, source='demo', timezone='Etc/UTC')
     assert_household(storage, directory)
     return data, fake
 
