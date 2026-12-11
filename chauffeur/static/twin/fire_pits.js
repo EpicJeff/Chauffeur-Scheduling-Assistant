@@ -29,7 +29,7 @@ function emberSlot(material, entity, pulse = true) {
     };
   }
   const data = material.userData.fireEmbers, slot = data.entities.length;
-  data.entities.push(entity || null); data.levels.value.push(0);
+  data.entities.push(entity || null); data.levels.value.push(data.carry?.get(entity || null) ?? 0);
   material.needsUpdate = true; // Reuse the cached program unless the slot count changed.
   return (geometry, phase = 0) => {
     const values = [];

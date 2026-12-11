@@ -171,6 +171,17 @@ for(let rebuild=0;rebuild<3;rebuild++){
  for(const m of emberMats)assert.deepEqual(m.userData.fireEmbers.levels.value,[1,0]);
  yardMode.stop();previous=yard.group;
 }
+// The old yard stays drawn until adoption: a rebuild keeps each pit's current level.
+const keptMats=[...previous.userData.materials.values()].filter(m=>m.userData.fireEmbers);
+for(const m of keptMats)m.userData.fireEmbers.levels.value.splice(0,2,1,0);
+await buildYard(yardPlan,config.kit,'high',{previous});
+for(const m of keptMats){assert.deepEqual(m.userData.fireEmbers.levels.value,[1,0]);assert.equal(m.userData.fireEmbers.carry,undefined);}
+// Removing every wood pit leaves one unlit slot, never a zero-length GLSL array.
+await buildYard({buildings:[],site:{fire_pit:[]}},config.kit,'high',{previous});
+for(const m of keptMats){
+ assert.deepEqual([m.userData.fireEmbers.entities,m.userData.fireEmbers.levels.value],[[null],[0]]);
+ assert.equal(m.customProgramCacheKey(),'fire-embers-v2:1');
+}
 states['switch.a'].state='on';states['switch.b'].state='on';
 // Three fresh fires share one model-fill flush at the end of the frame.
 const {mountModelLighting}=await import(file('static/twin/bake/model_lighting.js'));
@@ -255,7 +266,7 @@ for(const tier of ['low',{id:'low'},'medium']){
  assert.equal(rigUpdates,bakedSelections);
  tierMode.stop();
 }
-console.log('PASS: 60 real/baked frames, stable selection, independent phases, off/stale/mode gates, shared ember draw and pulse, two yard rebuilds without slot growth, one/zero model-fill passes, three-day shader/light clock, Low steady and Medium flickering lights');
+console.log('PASS: 60 real/baked frames, stable selection, independent phases, off/stale/mode gates, shared ember draw and pulse, two yard rebuilds without slot growth or lost levels, one slot with no pits, one/zero model-fill passes, three-day shader/light clock, Low steady and Medium flickering lights');
 """
 
 if __name__ == '__main__':
