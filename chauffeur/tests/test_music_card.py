@@ -864,6 +864,15 @@ def scenario_a_display_only_card_still_says_where():
           "the card draws its controls whether or not it is interactive")
 
 
+def scenario_board_pin_options_exclude_twin_copies():
+    hidden = [{'entity_id': 'media_player.hidden', 'state': 'playing',
+               'attributes': {'mass_player_id': 'chauffeur-twin-device', 'friendly_name': 'Renamed',
+                              'mass_player_type': 'player'}},
+              {'entity_id': 'media_player.hidden_name', 'state': 'playing',
+               'attributes': {'friendly_name': 'Chauffeur twin abcd'}}]
+    _with_ha(_HA(states=hidden), lambda: check(home_board._player_options() == [], 'board pin list excludes copies'))
+
+
 SCENARIOS = [v for k, v in sorted(globals().items()) if k.startswith("scenario_")]
 
 if __name__ == "__main__":

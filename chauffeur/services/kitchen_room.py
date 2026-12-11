@@ -157,6 +157,9 @@ def _radio() -> dict:
     if isinstance(players, dict):
         players = players.get('players') or players.get('items') or []
     for p in players:
+        from services.twin_sound_music import is_twin_player
+        if is_twin_player(p):
+            continue
         state = (p.get('state') or p.get('playback_state') or '').lower()
         if state == 'playing':
             cur = p.get('current_media') or p.get('current_item') or {}

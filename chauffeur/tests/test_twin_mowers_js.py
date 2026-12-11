@@ -32,6 +32,16 @@ async function fixture(parent=true,initialStale=false,{prepare=()=>{},edit}={}){
  t.button=name=>document.querySelector('[data-mower-card="m"]').querySelectorAll('button').find(b=>b.textContent===name);
  t.dispose=()=>{t.layer.stop();assert.deepEqual(targets.map(o=>(o.__listeners||[]).length),counts,'all mower listeners removed');t.cleanup();};return t;
 }
+check('mower taps release document controls and open the card without a scene tap',async()=>{
+ const t=await fixture(),events=new AbortController();let releases=0,sceneTaps=0,claimed=false;
+ try{
+ document.addEventListener('pointerup',e=>{if(e.target===t.canvas){releases++;claimed=e.defaultPrevented;}},{signal:events.signal});
+ t.canvas.addEventListener('pointerup',e=>{if(!e.defaultPrevented)sceneTaps++;},{signal:events.signal});
+ const p=t.node.position.clone().project(t.camera);await t.tapAt([(p.x+1)*700,(1-p.y)*500]);
+ assert.equal(releases,1,'mower pointerup must bubble to document controls');assert.equal(claimed,true);
+ assert.ok(!document.querySelector('[data-mower-card="m"]').hidden);assert.equal(sceneTaps,0);
+ }finally{events.abort();t.dispose();}
+});
 check('sound points reuse rows and follow the live node and machine state',async()=>{
  const {worldToLot}=await import(file('static/twin/model_anchors.js'));
  const t=await fixture();try{

@@ -122,11 +122,12 @@ export function mountCars({view, live = () => view.live, modelLoader = loadModel
   const canvas=view.renderer3.domElement, raycaster=new THREE.Raycaster();let down=null;
   canvas.addEventListener('pointerdown',e=>{down=[e.clientX,e.clientY];},{signal:events.signal});
   canvas.addEventListener('pointerup',e=>{
-    if(!down || Math.hypot(e.clientX-down[0],e.clientY-down[1])>6)return;down=null;
+    const tap=down && Math.hypot(e.clientX-down[0],e.clientY-down[1])<=6;down=null;
+    if(e.defaultPrevented || !tap)return;
     const rect=canvas.getBoundingClientRect();view.camera.updateMatrixWorld(true);root.updateMatrixWorld(true);
     raycaster.setFromCamera(new THREE.Vector2((e.clientX-rect.left)/rect.width*2-1,1-(e.clientY-rect.top)/rect.height*2),view.camera);
     const hit=raycaster.intersectObjects([...rows.values()].filter(r=>r.model?.visible && r.sprite.visible).map(r=>r.model),true)[0];
-    if(hit){e.stopPropagation();card(rows.get(hit.object.userData.carModel));}
+    if(hit){e.preventDefault();card(rows.get(hit.object.userData.carModel));}
   },{signal:events.signal,capture:true});
   let dirty=true,lastLive=null,lastPlan=null,lastSources=null,unsubscribe=null;
   const texture=(color,ring)=>{const key=JSON.stringify([color,ring]);if(!textures.has(key))textures.set(key,carTexture(color,ring));return textures.get(key);};

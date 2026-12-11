@@ -287,10 +287,10 @@ await test('cancelled toggle pointer clears its keep-on click before an assistiv
  }finally{c.close();}
 });
 await test('preferences default off/.7, clamp, round-trip, invalid and denied storage',()=>{
- localStorage.clear();assert.deepEqual(P.readSoundPrefs(),{on:false,volume:.7});P.writeSoundPrefs({on:true,volume:.4});assert.deepEqual(P.readSoundPrefs(),{on:true,volume:.4});
- assert.equal(localStorage.getItem('chf.twin.sound'),'on');assert.equal(localStorage.getItem('chf.twin.soundMusic'),null);
- P.writeSoundPrefs({on:false,volume:5});assert.deepEqual(P.readSoundPrefs(),{on:false,volume:1});localStorage.setItem('chf.twin.soundVolume','bad');near(P.readSoundPrefs().volume,.7);
- const storage={getItem(){throw Error('denied');},setItem(){throw Error('denied');}};assert.deepEqual(P.readSoundPrefs(storage),{on:false,volume:.7});P.writeSoundPrefs({on:true,volume:1},storage);
+ localStorage.clear();assert.deepEqual(P.readSoundPrefs(),{on:false,volume:.7,music:true});P.writeSoundPrefs({on:true,volume:.4});assert.deepEqual(P.readSoundPrefs(),{on:true,volume:.4,music:true});
+ assert.equal(localStorage.getItem('chf.twin.sound'),'on');assert.equal(localStorage.getItem('chf.twin.soundMusic'),'on');
+ P.writeSoundPrefs({on:false,volume:5});assert.deepEqual(P.readSoundPrefs(),{on:false,volume:1,music:true});localStorage.setItem('chf.twin.soundVolume','bad');near(P.readSoundPrefs().volume,.7);
+ const storage={getItem(){throw Error('denied');},setItem(){throw Error('denied');}};assert.deepEqual(P.readSoundPrefs(storage),{on:false,volume:.7,music:true});P.writeSoundPrefs({on:true,volume:1},storage);
 });
 await test('demo-sized cached updates main-thread measurement',async()=>{
  const p=plan(40);p.buildings=Array.from({length:3},(_,k)=>({id:'b'+k,position:[k*30,30],levels:[{id:'L',elevation:0,ceiling:9}],walls:Array.from({length:20},(_,i)=>({id:'w'+i,level:'L',from:[i,0],to:[i,20]})),rooms:[{level:'L',polygon:[[0,0],[25,0],[25,20],[0,20]]}]}));

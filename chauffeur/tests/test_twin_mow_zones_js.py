@@ -37,6 +37,42 @@ async function fixture(count=3,modeIds=modes().map(m=>m.id).filter(id=>id!=='all
  await t.tapAt([(p.x+1)*700,(1-p.y)*500],extra);};
  t.dispose=()=>{t.effect.stop();t.cleanup();delete window.chfBase;};return t;
 }
+check('zone taps release document controls and claim scene taps; drags stay unselected',async()=>{
+ const t=await fixture(1),events=new AbortController();let releases=0,sceneTaps=0,claimed=false;
+ try{
+ document.addEventListener('pointerup',e=>{if(e.target===t.canvas){releases++;claimed=e.defaultPrevented;}},{signal:events.signal});
+ t.canvas.addEventListener('pointerup',e=>{if(!e.defaultPrevented)sceneTaps++;},{signal:events.signal});
+ await t.choose(0);
+ assert.equal(releases,1,'zone pointerup must bubble to document controls');assert.equal(claimed,true);
+ assert.equal(t.sheet().hidden,false);assert.match(t.sheet().textContent,/Zone 0/);assert.equal(sceneTaps,0);
+ await t.choose(0);assert.equal(t.sheet().hidden,true);
+ const p=new THREE.Vector3(5*.3048,.015,-5*.3048).project(t.camera),at=[(p.x+1)*700,(1-p.y)*500];
+ t.pointer('pointerdown',at);t.pointer('pointermove',[at[0]+7,at[1]]);t.pointer('pointerup',at);
+ assert.equal(t.sheet().hidden,true,'drag returning to its start still selects nothing');assert.equal(releases,3);
+ }finally{events.abort();t.dispose();}
+});
+check('earlier canvas claims preserve zone selection and still release document controls',async()=>{
+ const t=await fixture(1),events=new AbortController();let claim=true,releases=0;
+ try{
+ t.effect.stop();
+ document.addEventListener('pointerup',e=>{if(e.target===t.canvas){releases++;assert.equal(e.defaultPrevented,true);}},{signal:events.signal});
+ // Register before mounting zones so the rig dispatches the capture claim first too.
+ t.canvas.addEventListener('pointerup',e=>{if(claim)e.preventDefault();},{capture:true,signal:events.signal});
+ t.effect=mountMowing({view:t.view,live:t.current,modeIds:modes().map(m=>m.id).filter(id=>id!=='all')});
+ t.effect.update(new Set(['mowing']));await wait(0);
+ await t.choose(0);
+ assert.equal(releases,1,'a claimed zone tap must reach document controls');
+ assert.ok(!t.sheet() || t.sheet().hidden,'an earlier claim must prevent zone selection');
+ claim=false;await t.choose(0);
+ assert.equal(t.sheet().hidden,false);assert.match(t.sheet().textContent,/Zone 0/);
+ claim=true;await t.tapAt([100,900]);
+ assert.equal(releases,3,'a claimed empty-ground tap must reach document controls');
+ assert.equal(t.sheet().hidden,false,'an earlier claim must not clear the selected zone');
+ assert.match(t.sheet().textContent,/Zone 0/);
+ // The same empty-ground tap clears selection when no earlier layer claims it.
+ events.abort();await t.tapAt([100,900]);assert.equal(t.sheet().hidden,true);
+ }finally{events.abort();t.dispose();}
+});
 check('blade tiers leave only faint uncut coverage; Low keeps cut colour and sheen',async()=>{
  const {TIERS}=await import(file('static/twin/twin_tiers.js'));
  const {COVERAGE_UNCUT_ALPHA_BLADES}=await import(file('static/twin/live/mow_zones.js'));
@@ -245,7 +281,7 @@ check('Mow, Stop and Dock requests, success and refusal',async()=>{
 });
 check('All draws zones but preserves scene taps; Mowing arms selection',async()=>{
  const t=await fixture();try{
- let sceneTaps=0;const sceneTap=()=>sceneTaps++;t.canvas=t.view.renderer3.domElement;
+ let sceneTaps=0;const sceneTap=e=>{if(!e.defaultPrevented)sceneTaps++;};t.canvas=t.view.renderer3.domElement;
  t.canvas.addEventListener('pointerup',sceneTap);
  for(const mode of ['all',new Set(['lights','climate','energy','security','mowing'])]){
  t.effect.update(mode);await t.choose(0);assert.ok(!t.sheet() || t.sheet().hidden);

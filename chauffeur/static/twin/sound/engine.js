@@ -28,7 +28,7 @@ function seedOf(id) {
   return seed >>> 0;
 }
 
-export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) {
+export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music = null} = {}) {
   const low = tier === 'low', budget = low ? 8 : 12;
   let ctx, master, compressor, room, modules, loading, disposed = false, enabled = false, volume = .7;
   let sourceCount = 0, mainMs = 0, overview = 1, lastPlan, lastRevision, wallListener, listenerIndoor = false, listenerValid = false;
@@ -40,6 +40,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
   const stats = {enabled: false, voices: 0, sources: 0, mainMs: 0, types};
   const sourceArgs = {low, drivers, seconds: 0, layout: null, machines: null};
   const candidates = [], candidatePool = [], keep = new Set();
+  let musicEnabled = true, musicId = null, musicSince = 0;
   const silenceRejection = promise => promise?.catch?.(() => {});
   function pruneOcclusion(row, id) {
     if (row.generation < occlusionGeneration) occlusion.delete(id);
@@ -68,7 +69,8 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
     retiring.set(row, {release, timer: setTimeout(release, 1500)});
   }
   function makeSource(source) {
-    const type = SOUND_TYPES[source.type], voice = modules.createVoice(ctx, source.type, {seed: seedOf(source.id)});
+    const type = SOUND_TYPES[source.type], voice = source.type === 'music' && music
+      ? music.createVoice(ctx, source) : modules.createVoice(ctx, source.type, {seed: seedOf(source.id)});
     const filter = ctx.createBiquadFilter(), gain = ctx.createGain(), send = ctx.createGain();
     filter.type = 'lowpass'; filter.frequency.value = 20000; gain.gain.value = 0; send.gain.value = 0;
     voice.output.connect(filter).connect(gain);
@@ -114,6 +116,8 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
     },
     disable() {
       enabled = false;
+      musicId = null;
+      music?.select(null);
       cancelSuspend();
       if (ctx) {
         for (const row of voices.values()) retire(row);
@@ -130,6 +134,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
     },
     running() { return ctx?.state === 'running'; },
     context() { return ctx ?? null; },
+    setMusicEnabled(value) { musicEnabled = !!value; if (!musicEnabled) { musicId = null; music?.select(null); } },
     setVolume(value) {
       volume = clamp(value);
       if (ctx && enabled) applyMaster();
@@ -150,6 +155,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
         lastPlan = plan; lastRevision = revision;
       }
       sourceArgs.seconds = seconds; sourceArgs.layout = frame.layout; sourceArgs.machines = frame.machines;
+      sourceArgs.musicId = musicId;
       const readings = modules.soundSources(plan, states, stale, weather, sourceArgs);
       sourceCount = readings.length;
       candidates.length = readings.length;
@@ -176,7 +182,24 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
         candidates[i] = candidate;
       }
       candidates.sort(rankCandidates);
-      const selected = Math.min(budget, candidates.length);
+      // Hold an audible room for at least four seconds before a room handover.
+      // Its actual audible rank still competes against generated voices.
+      const heldMusic = musicId && when - musicSince < 4
+        ? candidates.find(c => c.source.id === musicId && c.audible > .001) : null;
+      // Exactly one external stream competes with every generated voice for
+      // the same budget, after the same distance and wall attenuation.
+      let count = 0, musicPicked = false;
+      for (let i = 0; i < candidates.length; i++) {
+        const candidate = candidates[i];
+        if (candidate.source.type === 'music') {
+          if (!musicEnabled || !music || musicPicked || candidate.audible <= .001 ||
+              heldMusic && candidate !== heldMusic) continue;
+          musicPicked = true;
+        }
+        candidates[count++] = candidate;
+      }
+      candidates.length = count;
+      const selected = Math.min(budget, count);
       keep.clear();
       for (let i = 0; i < selected; i++) keep.add(candidates[i].source.id);
       for (const [id, row] of voices) if (!keep.has(id)) { retire(row); voices.delete(id); }
@@ -208,6 +231,10 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
           for (let k = 0; k < 3; k++) row.at[k] = source.at[k];
         }
       }
+      let musicSource = null;
+      for (let i = 0; i < selected; i++) if (candidates[i].source.type === 'music') musicSource = candidates[i].source;
+      if (musicSource?.id !== musicId) { musicId = musicSource?.id ?? null; musicSince = when; }
+      music?.select(musicSource);
       const ear = ctx.listener;
       let poseChanged = !listenerValid;
       for (const name of POSE) for (let i = 0; i < AXES.length; i++) {

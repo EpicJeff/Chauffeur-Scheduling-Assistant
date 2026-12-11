@@ -438,6 +438,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
   canvas.addEventListener('lostpointercapture',cancel,options);
   canvas.addEventListener('pointerup',e=>{
     const start=down;down=null;
+    if(e.defaultPrevented)return;
     if(!selecting || !start || start.id!==e.pointerId || start.moved || Math.hypot(e.clientX-start.x,e.clientY-start.y)>6 || live.hitMarker?.(e))return;
     const tint=objects.find(o=>o.isMesh);if(!tint)return;
     const rect=canvas.getBoundingClientRect();view.camera.updateMatrixWorld(true);view.scene.updateMatrixWorld(true);
@@ -450,7 +451,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
       return !h.object.isSprite && !h.object.isLine;
     });
     if(hit && blocker && blocker.distance+LIFT*2<hit.distance)return;
-    if(hit){e.stopImmediatePropagation();select(tint.userData.zoneTriangles[hit.faceIndex],e.shiftKey || performance.now()-start.t>=500);}
+    if(hit){e.preventDefault();select(tint.userData.zoneTriangles[hit.faceIndex],e.shiftKey || performance.now()-start.t>=500);}
     else if(!blocker || blocker.object.userData.terrain || ['ground','pad','hardscape'].includes(blocker.object.userData.kind))select(null);
   },options);
   document.addEventListener('keydown',e=>{if(e.key==='Escape')select(null);},options);

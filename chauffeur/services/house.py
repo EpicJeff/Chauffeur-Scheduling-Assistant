@@ -19,6 +19,7 @@ def _words(value):
 
 
 def _catalogue():
+    from services.twin_sound_music import is_twin_player
     registry = {r['entity_id']: r for r in ha_api.get_entity_registry()}
     areas = ha_api.get_area_map()
     area_names = {a['id']: a['name'] for a in areas}
@@ -31,7 +32,7 @@ def _catalogue():
     out = []
     for state in states:
         eid = state.get('entity_id', '')
-        if not eid or '.' not in eid:
+        if not eid or '.' not in eid or (eid.startswith('media_player.') and is_twin_player(state)):
             continue
         row = registry.get(eid, {})
         if row.get('hidden_by') or row.get('disabled_by'):

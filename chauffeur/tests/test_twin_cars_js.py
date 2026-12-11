@@ -28,6 +28,21 @@ async function fixture(modelLoader){
  await t.live.refresh();
  t.layer=mountCars({view:t.view,live:t.live,modelLoader});t.layer.draw();return t;
 }
+check('car taps release document controls and open the card without a scene tap',async()=>{
+ const geometry=new THREE.BoxGeometry(5,1.5,2),material=new THREE.MeshStandardMaterial(),source=new THREE.Group();
+ const mesh=new THREE.Mesh(geometry,material);mesh.position.y=.75;source.add(mesh);
+ const t=await fixture(async()=>source),events=new AbortController();let releases=0,sceneTaps=0,claimed=false;
+ try{
+ t.view.tier='high';t.view.energySources.cars[0].twin_model='import-tap-release';t.layer.update();await wait(20);t.layer.draw();
+ let model;t.view.scene.traverse(o=>{if(o.userData.carModel==='a' && o.parent?.userData.twinCars)model=o;});assert.ok(model);
+ document.addEventListener('pointerup',e=>{if(e.target===t.canvas){releases++;claimed=e.defaultPrevented;}},{signal:events.signal});
+ t.canvas.addEventListener('pointerup',e=>{if(!e.defaultPrevented)sceneTaps++;},{signal:events.signal});
+ t.view.scene.updateMatrixWorld(true);const p=model.position.clone();p.y+=.8;p.z+=.4;p.project(t.camera);
+ await t.tapAt([(p.x+1)*700,(1-p.y)*500]);
+ assert.equal(releases,1,'car pointerup must bubble to document controls');assert.equal(claimed,true);
+ assert.ok(!document.querySelector('[data-car-card="a"]').hidden);assert.equal(sceneTaps,0);
+ }finally{events.abort();t.layer.stop();t.cleanup();geometry.dispose();material.dispose();}
+});
 check('car glyph textures use colour contrast and rings on the shared disc style',()=>{
  for(const color of ['#ffffff','#000000','#cc0000']){
   const texture=carTexture(color,'#9957d2'),log=texture.image.__log;

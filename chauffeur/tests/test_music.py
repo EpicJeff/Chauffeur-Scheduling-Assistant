@@ -32,6 +32,11 @@ def reset():
 def scenario_media_players_listing():
     import main
     states = [
+        {"entity_id": "media_player.hidden_twin", "state": "playing",
+         "attributes": {"friendly_name": "Renamed", "mass_player_type": "player",
+                        "mass_player_id": "chauffeur-twin-device"}},
+        {"entity_id": "media_player.hidden_name", "state": "playing",
+         "attributes": {"friendly_name": "Chauffeur twin abcd", "mass_player_type": "player"}},
         {"entity_id": "media_player.kitchen", "state": "playing",
          "attributes": {"friendly_name": "Kitchen", "media_title": "Song A",
                         "media_artist": "Artist", "volume_level": 0.4,
