@@ -1,6 +1,5 @@
 // One leased Sendspin copy per device. Its muted element NEVER feeds speakers:
 // the MediaStream is connected only to voices routed by the shared sound engine.
-import { readSoundPrefs } from './prefs.js';
 const PLAYER_KEY = 'chf.twin.musicPlayerId';
 const REASONS = Object.freeze({no_item: "TV sound can't be mirrored", no_match: 'No match for this track',
   not_ma: "This speaker isn't in Music Assistant", no_token: 'Needs the Music Assistant token', refused: "Couldn't play this here"});
@@ -22,7 +21,7 @@ export function createMusicMirror({context, onStatus = () => {},
   send = (...args) => (window.chfControlFetch || fetch)(...args)} = {}) {
   let enabled = false, disposed = false, selected = null, selectedVersion, pending = false, worker = null;
   let player, socket, audio, identity, helpers, stream, streamNode, loading, warned = false, timer, beaconUrl;
-  let lastRequested = false, epoch = 0, unloaded = false;
+  let lastRequested = false, epoch = 0, unloaded = false, wasEnabled = false;
   const voices = new Set(), releases = new Map();
   const base = () => window.chfBase || '/';
   const permitted = () => enabled && !disposed && !document.hidden;
@@ -135,6 +134,7 @@ export function createMusicMirror({context, onStatus = () => {},
   function unload() {
     if (unloaded) return;
     unloaded = true;
+    wasEnabled = enabled;
     enabled = false; ++epoch; pending = false; clearInterval(timer); mute();
     if (identity && lastRequested && beaconUrl) navigator.sendBeacon?.(beaconUrl,
       new Blob([JSON.stringify({twin_player_id: identity.id})], {type: 'application/json'}));
@@ -143,8 +143,7 @@ export function createMusicMirror({context, onStatus = () => {},
   function pageshow(event) {
     if (!event.persisted || disposed) return;
     unloaded = false;
-    const prefs = readSoundPrefs();
-    mirror.setEnabled(prefs.on && prefs.music);
+    mirror.setEnabled(wasEnabled);
   }
   document.addEventListener('visibilitychange', visibility);
   window.addEventListener('pagehide', unload); window.addEventListener('beforeunload', unload);

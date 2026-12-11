@@ -18,8 +18,8 @@ _lock = threading.RLock()
 _leases = {}
 _provider_cache = (0, {})
 TWIN_ID = r'^chauffeur-twin-[A-Za-z0-9_-]+$'
-PROVIDER_URI = r'(spotify|apple_music|tidal|deezer):(?:(\w+):)?(.+)'
-MA_URI = r'^[\w-]+://'
+PROVIDER_URI = r'(spotify|apple_music|tidal|deezer):(?:track:)?([^:]+)'
+MA_URI = r'^(?:[\w-]+--[\w-]+|library)://'
 
 
 def is_twin_player(row):
@@ -78,17 +78,18 @@ def _resolve(queue, media):
     if provider:
         instance = _providers().get(provider[1])
         if instance:
-            return f'{instance}://{provider[2] or "track"}/{provider[3]}'
-    if re.match(MA_URI, uri) and not uri.startswith(('http://', 'https://')):
+            return f'{instance}://track/{provider[2]}'
+    if re.match(MA_URI, uri):
         return uri
     radio = media.get('media_type') == 'radio' or uri.startswith(('http://', 'https://'))
     title = media.get('title') or media.get('name') or ''
     if not title:
         return None
     if radio:
+        folded_title = title.casefold()
         result = ma_api.command('music/search', search_query=title, media_types=['radio'], limit=10) or {}
         match = next((r['uri'] for r in result.get('radio', []) if r.get('uri') and r.get('name')
-                      and (title.casefold() in r['name'].casefold() or r['name'].casefold() in title.casefold())), None)
+                      and (folded_title in r['name'].casefold() or r['name'].casefold() in folded_title)), None)
         if match:
             return match
     artist = media.get('artist') or ''

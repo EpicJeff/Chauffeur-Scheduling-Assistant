@@ -157,10 +157,42 @@ class Mirror(unittest.TestCase):
         self.assertEqual(self.listen()['state'], 'playing')
         self.assertEqual(self.commands('play_media')[-1]['media'], 'library://track/1')
 
-    def test_provider_mapping_preserves_episode_type(self):
-        self.player['current_media'].update(uri='spotify:episode:demo', media_type='episode')
-        self.listen()
-        self.assertEqual(self.commands('play_media')[-1]['media'], 'spotify--Demo1234://episode/demo')
+    def test_native_speaker_scheme_uses_search_or_reports_no_item_without_title(self):
+        uri = 'x-rincon-mp3radio://demo.invalid/live'
+        self.player['current_media'].update(uri=uri)
+        self.search = {'tracks': [{'uri': 'library://track/native', 'duration': 298}]}
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(self.commands('play_media')[-1]['media'], 'library://track/native')
+        self.assertTrue(any(c == 'music/search' for c, _ in self.calls))
+        self.player['current_media'] = dict(uri=uri)
+        self.assertEqual(self.listen()['reason'], 'no_item')
+        self.assertEqual(len(self.commands('play_media')), 1)
+
+    def test_only_track_provider_uris_map_directly_and_ma_forms_pass_through(self):
+        for uri, expected in [
+                ('spotify:track:demo', 'spotify--Demo1234://track/demo'),
+                ('spotify:legacyDemo', 'spotify--Demo1234://track/legacyDemo'),
+                ('library://track/demo', 'library://track/demo'),
+                ('spotify--abc123://track/demo', 'spotify--abc123://track/demo')]:
+            with self.subTest(uri=uri):
+                self.player['current_media']['uri'] = uri
+                self.assertEqual(self.listen()['state'], 'playing')
+                self.assertEqual(self.commands('play_media')[-1]['media'], expected)
+        self.assertFalse(any(c == 'music/search' for c, _ in self.calls))
+
+    def test_non_track_provider_uris_use_metadata_search(self):
+        for item in ['episode:demo', 'album:demo', 'playlist:demo', 'artist:demo',
+                     'show:demo', 'user:demo:playlist:demo', 'local:demo:album:song']:
+            with self.subTest(item=item):
+                self.calls.clear()
+                self.player['current_media'].update(uri='spotify:' + item, media_type=item.split(':')[0])
+                self.search = {'tracks': [{'uri': 'library://track/matched', 'duration': 298}]}
+                self.assertEqual(self.listen()['state'], 'playing')
+                self.assertTrue(any(c == 'music/search' and a['media_types'] == ['track']
+                                    and a['search_query'] == 'Test song Test artist' for c, a in self.calls))
+                self.assertFalse(any(c == 'providers' for c, _ in self.calls))
+                self.assertEqual(music._leases[TWIN]['uri'], 'library://track/matched')
+                self.assertTrue(all(a['media'] == 'library://track/matched' for a in self.commands('play_media')))
 
     def test_failed_or_empty_providers_retry_after_ten_seconds(self):
         for failed in [None, [], RuntimeError('offline')]:

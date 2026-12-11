@@ -155,6 +155,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
         lastPlan = plan; lastRevision = revision;
       }
       sourceArgs.seconds = seconds; sourceArgs.layout = frame.layout; sourceArgs.machines = frame.machines;
+      sourceArgs.musicId = musicId;
       const readings = modules.soundSources(plan, states, stale, weather, sourceArgs);
       sourceCount = readings.length;
       candidates.length = readings.length;

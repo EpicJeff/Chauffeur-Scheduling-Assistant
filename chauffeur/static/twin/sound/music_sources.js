@@ -4,7 +4,7 @@ import { resolveEmitters } from '../live/emitters.js';
 import { isIndoor } from './walls.js';
 
 const caches = new WeakMap();
-export function musicSources(plan, layout, states, stale, out) {
+export function musicSources(plan, layout, states, stale, out, musicId = null) {
   if (!layout || stale) return;
   const revision = plan.revision ?? plan.rev;
   let cache = caches.get(plan);
@@ -27,10 +27,10 @@ export function musicSources(plan, layout, states, stale, out) {
   for (const row of cache.rows) {
     const state = states[row.entity], a = state?.attributes || {};
     if (!['playing', 'paused'].includes(state?.state) || state.stale || state.reachable === false ||
+        state.state === 'paused' && row.source.id !== musicId ||
         String(a.mass_player_id || '').startsWith('chauffeur-twin-') ||
         String(a.friendly_name || '').startsWith('Chauffeur twin')) continue;
-    // HA changes replace state rows; include mutable attributes for synthetic feeds.
-    // Position reports also bump last_updated; the lease renewal catches seeks.
+    // Item and playback changes renew immediately; position-only reports wait for the lease renewal.
     const signature = [state.state, a.media_content_id, a.media_title, a.media_artist].join('|');
     if (row.signature !== signature) { row.signature = signature; ++row.source.version; }
     out.push(row.source);

@@ -108,6 +108,8 @@ pauses or stops, the copy does the same (checked on each lease renewal, every
 twin's panner in that room, with the wall rules above. The room's real player
 is never commanded.
 
+A paused room keeps the copy paused while it is the selection, but never takes the selection.
+
 **Why copy and not grouping (spike, one Sonos room, MA 2.11.0rc6).**
 Grouping worked (join 0.3 s, leave seamless, speaker volume untouched), but
 every join restarted the room's own stream: a 2 to 4 s dropout for anyone in

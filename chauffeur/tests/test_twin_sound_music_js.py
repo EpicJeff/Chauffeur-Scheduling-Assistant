@@ -104,13 +104,17 @@ await test('delayed stream does not warn on connect and taps on playing',async()
   resolve({ok:true,json:async()=>({state:'playing'})});await pending;assert.equal(warnings,0);
  }finally{resolve?.({ok:true,json:async()=>({state:'playing'})});await m.settled();await m.dispose();MusicLogic.loadSendspin=original;console.warn=warn;}
 });
-await test('unload sends one beacon and persisted pageshow restores saved preferences',async()=>{
+await test('unload sends one beacon and persisted pageshow restores prior enabled state despite changed preferences',async()=>{
  beacons=[];requests=[];P.writeSoundPrefs({on:true,volume:.7,music:true});const {m}=make();
  try{m.setEnabled(true);await m.select(a);await fire(window,'pagehide');await fire(window,'beforeunload');assert.equal(beacons.length,1);
   await fire(window,'pageshow',{persisted:true});const before=requests.length;await m.select(a);
   assert.equal(requests.length,before+1);assert.ok(requests.at(-1).url.endsWith('/listen'));
   await fire(window,'pagehide');assert.equal(beacons.length,2);
   P.writeSoundPrefs({on:true,volume:.7,music:false});await fire(window,'pageshow',{persisted:true});
+  const restored=requests.length;await m.select(a);assert.equal(requests.length,restored+1);
+  assert.ok(requests.at(-1).url.endsWith('/listen'));
+  m.setEnabled(false);await m.settled();await fire(window,'pagehide');
+  P.writeSoundPrefs({on:true,volume:.7,music:true});await fire(window,'pageshow',{persisted:true});
   const count=requests.length;await m.select(a);assert.equal(requests.length,count);
  }finally{await m.dispose();}
 });
@@ -121,10 +125,24 @@ await test('paused music keeps selection and position-only updates wait for rene
   states['media_player.a'].attributes.media_position=20;states['media_player.a'].attributes.media_position_updated_at='later';
   states['media_player.a'].last_updated='later';rows=[];musicSources(p,layout,states,false,rows);
   assert.equal(rows[0].version,version);await m.select(rows[0]);assert.equal(requests.length,1);
-  for(const state of ['paused','playing']){states['media_player.a'].state=state;rows=[];musicSources(p,layout,states,false,rows);
+  for(const state of ['paused','playing']){states['media_player.a'].state=state;rows=[];musicSources(p,layout,states,false,rows,'music:media_player.a');
    assert.equal(rows.length,1);assert.equal(rows[0].t,1);await m.select(rows[0]);}
   assert.equal(requests.length,3);assert.ok(requests.every(r=>r.url.endsWith('/listen')));
  }finally{await m.dispose();}
+});
+await test('a nearer paused room never takes selection, while a selected room holds through pause and resume',async()=>{
+ const p={},layout={markers:[{entity_id:'media_player.a',at:[0,0,4]},{entity_id:'media_player.b',at:[30,0,4]}]};
+ const states={'media_player.a':{state:'paused'},'media_player.b':{state:'playing'}};
+ const {m}=make(),e=createSoundEngine({music:m,getPlan:()=>p});requests=[];m.setEnabled(true);await e.enable();
+ try{const rows=[];musicSources(p,layout,states,false,rows);assert.deepEqual(rows.map(r=>r.entity_id),['media_player.b']);
+  update(e,{layout,states});await m.settled();assert.equal(requests.at(-1).body.entity_id,'media_player.b');
+  for(const [time,state] of [[5,'paused'],[10,'playing']]){e.context().currentTime=time;states['media_player.b'].state=state;
+   update(e,{layout,states});await m.settled();assert.equal(e.stats().types.music,1);
+   assert.equal(requests.at(-1).body.entity_id,'media_player.b');}
+  assert.equal(requests.length,3);assert.ok(requests.every(r=>r.url.endsWith('/listen')));
+  e.setMusicEnabled(false);e.setMusicEnabled(true);states['media_player.b'].state='paused';
+  update(e,{layout,states});await m.settled();assert.equal(e.stats().types.music,0,'a cleared selection cannot be taken by a paused room');
+ }finally{e.dispose();await m.dispose();}
 });
 await test('cancel during lazy load never starts a copy',async()=>{
  let resolve;const loading=new Promise(r=>resolve=r);const ctx=new AudioContext();requests=[];
