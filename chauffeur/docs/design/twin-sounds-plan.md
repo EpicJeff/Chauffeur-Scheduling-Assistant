@@ -25,9 +25,9 @@ Design: `docs/design/twin-sounds.md` (approved 2026-12-11).
 
 ## Piece 2: room music
 
-**Task 5. Spike (Claude).** On the house's Music Assistant with the token: `can_group_with` for each real player against a registered twin Sendspin player; join/leave a playing speaker (Spotify and radio); sync offset and join time; sendspin-js output into a Web Audio panner. Results to the owner room by room.
+**Task 5. Spike (Claude). DONE 2026-12-11.** Grouping restarts the room's stream on every join (2 to 4 s dropout, Exercise Room, track and radio) and half the speakers refuse it; a copy on the twin player left the room untouched (0.86 s start, 1.4 s behind after one integer seek). A Sonos started from the Sonos app reports `current_media` (`spotify:track:<id>`, title, artist, duration, elapsed) through MA while its MA queue stays idle. Owner chose a mirror of whatever the speaker plays: copy for every room.
 
-**Task 6. Music listen-in (Codex).** Per the spike: hidden twin player, `POST /api/house/sound/listen` / `stop` with the lease, auth rule, list filtering, loudest-room hand-over, copy fallback if kept. Tests per the design.
+**Task 6. Music mirror (Codex).** Hidden twin Sendspin player with a stable per-device id, `POST /api/house/sound/listen` / `stop` with the 60 s lease, item resolution from `current_media` (MA uri, provider uri mapping, radio, title/artist search), live-position seek with latency correction, follow on change, auth rule, list filtering, loudest-room hand-over, panner tap through sendspin-js `media-element` output, sound card reasons. Tests per the design.
 
 ## Piece 3: machines
 
