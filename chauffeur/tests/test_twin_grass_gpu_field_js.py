@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = COMMON + r"""
 const Y = await import(file('static/twin/twin_yard.js'));
 const B = await import(file('static/twin/yard_grass.js'));
+const {mowCutUniforms, createSiteCut} = await import(file('static/twin/live/mow_cut.js'));
 const F = await import(file('static/twin/grass_field.js'));
 const LT = await import(file('static/twin/grass_lawn_texture.js'));
 const L = await import(file('static/twin/yard_look.js'));
@@ -59,6 +60,43 @@ const compile = (m, kind = 'standard') => {
   m.onBeforeCompile(s, {});
   return s;
 };
+
+await test('cut_blades_share_live_uniforms_in_both_paths_without_program_changes', () => {
+  assert.equal(B.CUT_HEIGHT, .35); assert.equal(B.CUT_LEAN, .55);
+  assert.deepEqual(B.CUT_TINT, [.86, 1.10, .80]); assert.equal(B.CUT_SHEEN, .30);
+  const source=lawnMat(), cut=createSiteCut(square(0,0,20));
+  const materials=[true,false].map(field=>B.grassMaterial(source,{field}));
+  try {
+    const before=materials.map(m=>({shader:compile(m),key:m.customProgramCacheKey(),version:m.version}));
+    cut.paint({x:1,y:5},{x:19,y:5},2); cut.setFade(1);
+    for (const [i,m] of materials.entries()) {
+      const sh=compile(m), vs=sh.vertexShader, fs=sh.fragmentShader;
+      for (const name of ['mowCut','mowCutXform','mowCutFade']) {
+        assert.equal(sh.uniforms[name],mowCutUniforms[name],`${i}: shared ${name} wrapper`);
+      }
+      assert.match(vs,/uniform sampler2D mowCut;/); assert.match(vs,/uniform vec4 mowCutXform;/);
+      assert.match(vs,/uniform float mowCutFade;/);
+      assert.match(vs,/if\s*\(mowCutFade <= 0\.0\) return vec4\(0\.0\);/);
+      assert.match(vs,/vec2\(grassRoot.x, -grassRoot.z\)/);
+      assert.ok(vs.indexOf('greaterThan(uv')<vs.indexOf('texture(mowCut'), 'bounds checked before reads');
+      assert.match(vs,/texelFetch\(mowCut/); assert.match(vs,/texture\(mowCut, uv\)\.r/);
+      assert.match(vs,/vGrassCut = grassCut.zw;/);
+      assert.match(vs,/transformed.y \*= mix\(1\.0, 0\.35, grassCut.z\);/);
+      assert.match(vs,/grassShape.x \* grassShape.x \* grassBladeHeight \* grassWindHeight/);
+      assert.match(vs,/objectNormal = normalize\(mix\(/);
+      assert.match(fs,/varying vec2 vGrassCut;/);
+      assert.doesNotMatch(fs,/texture(?:2D)?\(mowCut/);
+      assert.equal((vs.match(/uniform sampler2D mowCut;/g)||[]).length,1);
+      assert.equal(fs.includes('uniform sampler2D mowCut;'),false);
+      assert.ok(fs.indexOf('vGrassCut.y')<fs.indexOf('diffuseColor.rgb *= mix('),'cut tint precedes far blend');
+      assert.match(fs,/mix\(vec3\(1\.0\), vec3\(0\.8600,1\.1000,0\.8000\) \* \(1\.0 \+ 0\.30 \* vGrassCut.y\), vGrassCut.x\)/);
+      assert.equal(vs,before[i].shader.vertexShader); assert.equal(fs,before[i].shader.fragmentShader);
+      assert.equal(m.customProgramCacheKey(),before[i].key); assert.equal(m.version,before[i].version);
+    }
+    cut.dispose();
+    for (const [i,m] of materials.entries()) assert.equal(compile(m).vertexShader,before[i].shader.vertexShader);
+  } finally {cut.dispose();materials.forEach(m=>m.dispose());source.dispose();}
+});
 
 await test('radii_live_updates_levels_uniforms_bounds_and_stats_without_raster_or_program_changes', () => {
   const plan=make(), src=lawnMat(), field=B.buildGrass(plan,kit(),'high',src);
@@ -443,8 +481,9 @@ await test('block_culling_covers_deformed_blades_for_ortho_top_camera_with_and_w
     const cases = [
       {label: 'no_wind', weather: {neutral: true}, time: 0},
       {label: 'max_wind', weather: {windMps: 15, windToDeg: 90}, time: 1.5},
+      {label: 'cut_max_wind', weather: {windMps: 15, windToDeg: 90}, time: 1.5, cut:1},
     ];
-    for (const {label, weather, time} of cases) {
+    for (const {label, weather, time, cut=0} of cases) {
       // Shift camera so the right frustum edge sits 0.4 ft left of blockEdgeX:
       // block [blockEdgeX, blockEdgeX + l2.block] has roots outside the frustum whose widened/swayed blades enter it.
       const cx = blockEdgeX - halfW - 0.4;
@@ -523,8 +562,9 @@ await test('block_culling_covers_deformed_blades_for_ortho_top_camera_with_and_w
                 ty *= look.x;
               }
               tx *= widen * scale; ty *= scale * clumpH; tz *= widen * scale;
-              const wx = (cosT * tx + sinT * tz + windX * t * t + rx) * FT;
-              const wy = (ty + rootY) * FT;
+              const cutLean = B.CUT_LEAN * t * t * (posArr[p3+1]/Math.max(t,1e-4)) * windH * clumpH * scale * cut;
+              const wx = (cosT * tx + sinT * tz + windX * t * t - cutLean + rx) * FT;
+              const wy = (ty * (1+(B.CUT_HEIGHT-1)*cut) + rootY) * FT;
               const wz = (-sinT * tx + cosT * tz + windZ * t * t + rootZ) * FT;
               vWorld.set(wx, wy, wz);
               if (frustum.containsPoint(vWorld)) {
@@ -913,7 +953,7 @@ await test('ground_lawn_colour_matches_blade_mean_across_default_species_and_tin
       const tipMean = [Number(meansM[7]), Number(meansM[8]), Number(meansM[9])];
       const tipGround = parseVec3(sh.fragmentShader, /vec3 lawnTipGround = mix\(vec3\(1\.0\), vec3\(([^,]+),([^,]+),([^)]+)\), lawnVarFade\);/, 'blade tipGround');
       assert.ok(sh.fragmentShader.includes('vec3 lawnGroundCol = lawnPatch * lawnBladeGround * lawnTipGround;'), 'blade shader lawnGroundCol');
-      assert.ok(sh.fragmentShader.includes('diffuseColor.rgb *= lawn * mix(lawnPatch * lawnBlade * lawnTip, lawnGroundCol, vGrassUv.z);'), 'blade shader far blend');
+      assert.ok(sh.fragmentShader.includes('diffuseColor.rgb *= mix(lawn * lawnPatch * lawnBlade * lawnTip, lawnUncut * lawnGroundCol, vGrassUv.z);'), 'blade shader far blend retains uncut ground colour');
       return (x, z, tintRgb, speciesRgb, variation, farBlend, vGrassX = 0.5, vGrassY = 0.3, vGrassZ = 0.4) => {
         const wave = 0.5 + 0.5 * Math.sin(x * wx + Math.sin(z * wy) * wa);
         const rawPatch = mix3(patchLo, patchHi, wave);

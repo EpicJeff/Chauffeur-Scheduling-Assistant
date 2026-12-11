@@ -37,6 +37,27 @@ async function fixture(count=3,modeIds=modes().map(m=>m.id).filter(id=>id!=='all
  await t.tapAt([(p.x+1)*700,(1-p.y)*500],extra);};
  t.dispose=()=>{t.effect.stop();t.cleanup();delete window.chfBase;};return t;
 }
+check('blade tiers leave only faint uncut coverage; Low keeps cut colour and sheen',async()=>{
+ const {TIERS}=await import(file('static/twin/twin_tiers.js'));
+ const {COVERAGE_UNCUT_ALPHA_BLADES}=await import(file('static/twin/live/mow_zones.js'));
+ assert.equal(COVERAGE_UNCUT_ALPHA_BLADES,.30);
+ for(const tier of Object.keys(TIERS)){
+  const t=await fixture(1);try{
+   t.view.tier=tier;t.job={start:'tier',end:null,areas:['area0'],runs:[[[1,5,1],[2,5,9]]]};
+   t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+   const material=t.effect.warmObjects().find(o=>o.userData.mowCoverage).material,fs=material.fragmentShader;
+   assert.deepEqual(Object.keys(material.uniforms),['mask']);
+   assert.equal((fs.match(/uniform sampler2D/g)||[]).length,1);
+   const alpha=fs.match(/mix\(([0-9.]+),([0-9.]+),cut\)/);assert.ok(alpha);
+   assert.deepEqual(alpha.slice(1).map(Number),TIERS[tier].lawnBlades>0?[.3,0]:[.34,.5]);
+   if(TIERS[tier].lawnBlades>0){assert.doesNotMatch(fs,/texelFetch|sheen|cutGreen/);}
+   else {assert.match(fs,/1\.0\+0\.34\*sheen/);}
+   const source=fs, version=material.version;
+   t.effect.draw(new Set(['security']));t.effect.draw(new Set(['mowing']));
+   assert.equal(material.fragmentShader,source);assert.equal(material.version,version);
+  }finally{t.dispose();}
+ }
+});
 check('site cut paints history and live fixes outside Mowing; fade and teardown',async()=>{
  const t=await fixture(1),realNow=Date.now;let now=Date.parse('2026-12-10T12:00:00Z');Date.now=()=>now;
  try{

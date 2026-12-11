@@ -5,6 +5,7 @@ import { modeShows, isAllModes } from './mode_state.js';
 import { mowerSupports } from './controls/lawn_mower_features.js';
 import { coverageBounds, createCoverage, zoneMask, capsuleTouchesPolygon } from './mow_coverage.js';
 import { createSiteCut, cutFade } from './mow_cut.js';
+import { TIERS } from '../twin_tiers.js';
 
 const FT = .3048, LIFT = .015;
 // Coverage look tuning (shader RGB, metres for the noise cell spacing).
@@ -13,6 +14,7 @@ const COVERAGE_UNCUT_TINT = [.33, .38, .17];
 const COVERAGE_SHEEN_STRENGTH = .34;
 const COVERAGE_NOISE_SCALE_M = 1.0, COVERAGE_NOISE_STRENGTH = .14;
 const COVERAGE_ALPHA = .5, COVERAGE_UNCUT_ALPHA = .34;
+export const COVERAGE_UNCUT_ALPHA_BLADES = 0.30;
 // GLSL requires a float literal even for integer tuning values. Keep JS's full
 // decimal precision (and valid exponent notation) rather than rounding knobs.
 const f = v => Number(v).toString().replace(/^(-?\d+)(e|$)/, '$1.0$2');
@@ -72,6 +74,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     texture.internalFormat='RG8';texture.minFilter=texture.magFilter=THREE.LinearFilter;texture.generateMipmaps=false;texture.flipY=false;
     // Like the zone tint, this is unlit/toneMapped:false. Mode overlays expose
     // no shared daylight level; keep their existing day/night behaviour.
+    const blades=TIERS[view.tier]?.lawnBlades>0;
     const material=new THREE.ShaderMaterial({glslVersion:THREE.GLSL3,uniforms:{mask:{value:texture}},
       vertexShader:`out vec2 vMaskUV; out vec3 vWorldPos;
         void main(){
@@ -92,6 +95,9 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
         }
         void main(){
           float cut=texture(mask,vMaskUV).r;
+          float mottling=valueNoise(vWorldPos.xz/${f(COVERAGE_NOISE_SCALE_M)})*2.0-1.0;
+          vec3 uncut=vec3(${COVERAGE_UNCUT_TINT.map(f).join(',')})*(1.0+${f(COVERAGE_NOISE_STRENGTH)}*mottling);
+          ${blades ? `coverageColor=vec4(uncut,mix(${f(COVERAGE_UNCUT_ALPHA_BLADES)},0.0,cut));` : `
           // Cut uses the linear filter for a soft edge. Fetch the nearest
           // heading: averaging 250 and 3 would point in the opposite direction.
           ivec2 maskSize=textureSize(mask,0);
@@ -103,9 +109,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
           float sheen=-dot(bendDir,toCamera)/max(length(cameraPosition-vWorldPos),1e-3);
           sheen*=step(0.5,nearest.r);
           vec3 cutGreen=vec3(${COVERAGE_CUT_GREEN.map(f).join(',')})*(1.0+${f(COVERAGE_SHEEN_STRENGTH)}*sheen);
-          float mottling=valueNoise(vWorldPos.xz/${f(COVERAGE_NOISE_SCALE_M)})*2.0-1.0;
-          vec3 uncut=vec3(${COVERAGE_UNCUT_TINT.map(f).join(',')})*(1.0+${f(COVERAGE_NOISE_STRENGTH)}*mottling);
-          coverageColor=vec4(mix(uncut,cutGreen,cut),mix(${f(COVERAGE_UNCUT_ALPHA)},${f(COVERAGE_ALPHA)},cut));
+          coverageColor=vec4(mix(uncut,cutGreen,cut),mix(${f(COVERAGE_UNCUT_ALPHA)},${f(COVERAGE_ALPHA)},cut));`}
         }`,
       transparent:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,toneMapped:false,
       polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
