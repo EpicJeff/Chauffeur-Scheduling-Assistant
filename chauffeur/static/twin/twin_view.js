@@ -56,6 +56,7 @@ import { createSeasonTouches } from './sky/season_touches.js';
 import { mountTimeScrub, mountNightBrightness } from './sky/time_scrub.js';
 import { defaultStage, mountStageSettings } from './stage_settings.js';
 import { mountWeatherSettings } from './weather_settings.js';
+import { mountSound } from './sound/mount.js';
 import { weatherState as pickWeather } from './sky/overcast.js';
 import { createUnlit } from './unlit.js';
 import { createModeMaterials, shouldSkipModeObject } from './view_mode_materials.js';
@@ -876,6 +877,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // Effect water is unlit: it follows the sun down to a night floor.
     if (twin?.effects) twin.effects.update(view.live?.peek?.() || {}, view.live?.stale?.() ?? true, performance.now() / 1000,
       .18 + .82 * Math.min(1, (timeLook?.sunClear ?? 3) / 3));
+    view.sound?.update({states: view.live?.peek?.() || {}, stale: view.live?.stale?.() ?? true,
+      weather: view.weather, camera, target: controls.target, seconds: performance.now() / 1000});
     yardGroup?.userData.water?.update(twin?.effects?.fixtures || [], performance.now() / 1000, {
       renderer: renderer3, camera, sun: timeLook?.sunClear ?? 3,
       sunDirection: sun.position.clone().sub(sun.target.position).normalize(),
@@ -3288,6 +3291,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       view.live?.stop();
       view.idle?.stop(); view.glance?.stop(); view.glanceSettings?.stop();
       view.energySettings?.stop(); view.stageSettings?.stop(); view.weatherSettings?.stop(); view.timeScrub?.stop(); view.nightBrightnessControl?.stop();
+      view.sound?.stop();
       if (probeRun) {
         probeRun.reject(new Error('The twin was disposed during the probe.')); probeRun = null;
       }
@@ -3855,6 +3859,7 @@ async function boot() {
     view.energySettings = mountEnergySettings(view);
     view.stageSettings = mountStageSettings(view);
     view.weatherSettings = mountWeatherSettings(view);
+    view.sound = mountSound(view);
     view.timeScrub = mountTimeScrub(view, document.getElementById('twin-time-scrub'));
     view.nightBrightnessControl = mountNightBrightness(view, document.getElementById('twin-night-brightness'));
     const keeper = keepLive(view, { api: (path, options) => fetch(base() + path, options) });
