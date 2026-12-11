@@ -6,7 +6,8 @@ const {mountMowing,registerMowing,hasMowing}=await import(file('static/twin/live
 let definition;registerMowing(m=>definition=m);
 assert.equal(definition.id,'mowing');assert.ok(definition.foreground({kind:'lawn_mower'}));
 const checks=[],check=(n,f)=>checks.push([n,f]);
-async function fixture(count=3){
+const {modes}=await import(file('static/twin/live/modes.js'));
+async function fixture(count=3,modeIds=modes().map(m=>m.id).filter(id=>id!=='all')){
  const t=await rig({devices:[]});t.live.stop();
  const zones=Array.from({length:count},(_,i)=>({id:'z'+i,name:'Zone '+i,mower:i===2?'n':'m',area:'area'+i,
  polygon:[[i*12,0],[i*12+10,0],[i*12+10,10],[i*12,10],[i*12,0]]}));
@@ -19,7 +20,7 @@ async function fixture(count=3){
  const api=async(url,opts)=>{if(!opts?.body){t.areaReads++;if(t.areaError)throw Error('Temporary area failure');return {ok:true,json:async()=>({ha:t.areaOffline?false:t.available,supported:!t.blocked,reason:t.blocked,areas:[]})};}
  t.sent.push({url,body:JSON.parse(opts.body)});return {ok:t.reply.ok,status:t.reply.status ?? (t.reply.ok?200:502),json:async()=>t.reply};};
  window.chfBase='/ingress/demo/';window.chfControlFetch=api;globalThis.fetch=api;
- t.effect=mountMowing({view:t.view,live:t.current});t.effect.update(new Set(['mowing']));await wait(0);
+ t.effect=mountMowing({view:t.view,live:t.current,modeIds});t.effect.update(new Set(['mowing']));await wait(0);
  t.sheet=()=>document.querySelector('[data-mowing-bar]');t.labels=()=>document.querySelector('.twin-mowing-labels');
  t.button=name=>[...t.sheet().querySelectorAll('button')].find(b=>b.textContent===name);
  t.choose=async(i,extra={})=>{const p=new THREE.Vector3((i*12+5)*.3048,.015,-5*.3048).project(t.camera);
@@ -52,7 +53,7 @@ check('two merged draws, draped vertices, face map and colour-only selection',as
 check('visible disabled reasons and grouping',async()=>{
  for(const reason of ['offline','unsupported','unlinked']){const t=await fixture();try{
  if(reason==='offline')t.available=false;
- if(reason==='unsupported'){t.blocked='This integration cannot mow by area.';t.effect.stop();t.effect=mountMowing({view:t.view,live:t.current});t.effect.update(new Set(['mowing']));}
+ if(reason==='unsupported'){t.blocked='This integration cannot mow by area.';t.effect.stop();t.effect=mountMowing({view:t.view,live:t.current,modeIds:modes().map(m=>m.id).filter(id=>id!=='all')});t.effect.update(new Set(['mowing']));}
  if(reason==='unlinked')t.view.plan.site.mow_zones[0].area=null;
  await t.choose(0);await wait(0);assert.equal(t.button('Mow').disabled,true);
  assert.match(t.sheet().textContent,reason==='offline'?/Home Assistant is not connected\./:reason==='unsupported'?/This integration cannot mow by area\./:/Link Zone 0 to a mower map area in the editor\./);
@@ -87,6 +88,25 @@ check('All draws zones but preserves scene taps; Mowing arms selection',async()=
  assert.match(t.sheet().textContent,/Zone 0/);
  assert.ok([...t.labels().querySelectorAll('span')].every(n=>n.getAttribute('aria-pressed')===null));
  t.canvas.removeEventListener('pointerup',sceneTap);
+ }finally{t.dispose();}
+});
+check('legend explains whether zones can be selected',async()=>{
+ const t=await fixture();try{
+ for(const mode of ['all',new Set(modes().map(m=>m.id).filter(id=>id!=='all'))]){
+ t.effect.update(mode);assert.equal(t.effect.key().note,'Choose Mowing to select zones.');
+ }
+ t.effect.update(new Set(['mowing']));assert.match(t.effect.key().note,/^Tap a zone to select\./);
+ }finally{t.dispose();}
+});
+check('All uses the registered ids when another mode is added',async()=>{
+ const {isAllModes,modeName}=await import(file('static/twin/live/mode_state.js'));
+ const ids=[...modes().map(m=>m.id).filter(id=>id!=='all'),'extra'];
+ const partial=new Set(ids.slice(0,-1)),all=new Set(ids);
+ assert.equal(modeName(partial,ids),'custom');assert.equal(isAllModes(partial,ids),false);
+ assert.equal(isAllModes(all,ids),true);assert.equal(isAllModes('all',ids),true);
+ const t=await fixture(1,ids);try{
+ t.effect.update(all);await t.choose(0);assert.ok(!t.sheet() || t.sheet().hidden);
+ t.effect.update(partial);await t.choose(0);assert.equal(t.sheet().hidden,false,'custom selection permits zone taps');
  }finally{t.dispose();}
 });
 check('failed and offline areas retry after 30 seconds and on stale recovery',async()=>{

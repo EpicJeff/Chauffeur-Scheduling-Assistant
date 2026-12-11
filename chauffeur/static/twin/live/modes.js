@@ -105,7 +105,7 @@ export function mountModes(view, live) {
   const hasEmitters = fixtures || emitters.some(e => e.fire_pit);
   const effects = new Map();
   const overlays = new THREE.Group(); overlays.userData.twinMode = 'modes'; view.scene.add(overlays);
-  const context = {view, live, warm, overlays, lighting(on) { view.setLiveLamps?.(on); rig.show(on); }};
+  const context = {view, live, warm, overlays, modeIds: ids, lighting(on) { view.setLiveLamps?.(on); rig.show(on); }};
   for (const definition of modes()) if (definition.mount) effects.set(definition.id, definition.mount(context));
   const modeKey = mountModeKey(strip, {getSections: () => modes().filter(mode => enabled.has(mode.id)).map(mode => ({
     id: mode.id, icon: mode.icon || MODE_ICONS[mode.id], name: mode.label,

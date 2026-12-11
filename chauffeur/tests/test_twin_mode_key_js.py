@@ -12,15 +12,27 @@ const {alarmSummary,mountSecurity,SECURITY_COLOR}=await import(file('static/twin
 const sections=()=>[...document.querySelectorAll('[data-mode-key]')].map(n=>n.dataset.modeKey);
 const click=node=>node.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
 check('saved pre-mowing All includes mowing; partial selections stay partial',async()=>{
- const {readModes,MODE_STORAGE_KEY}=await import(file('static/twin/live/mode_state.js'));
+ const {readModes}=await import(file('static/twin/live/mode_state.js'));
  const ids=['lights','climate','energy','security','mowing'],previous=window.localStorage;
- try{for(const saved of [['lights','climate','energy','security'],['all','lights','climate','energy','security']]){
- window.localStorage={getItem:key=>{assert.equal(key,MODE_STORAGE_KEY);return JSON.stringify(saved);}};
- assert.deepEqual([...readModes(ids)],ids);
- }
- for(const saved of [[],['security'],['lights','climate','energy']]){
- window.localStorage={getItem:()=>JSON.stringify(saved)};assert.deepEqual([...readModes(ids)],saved);
+ try{for(const saved of [['lights','climate','energy','security'],['all','lights','climate','energy','security'],[],['security'],['lights','climate','energy']]){
+ const data=new Map([['chauffeur.twin.modes.v1',JSON.stringify(saved)]]);
+ window.localStorage={getItem:key=>data.get(key)??null};
+ assert.deepEqual([...readModes(ids)],ids.slice(0,-1).every(id=>saved.includes(id))?ids:saved);
  }}finally{window.localStorage=previous;}
+});
+check('new custom selection without Mowing survives the real save path and overrides legacy All',async()=>{
+ const {readModes,saveModes,modeName,MODE_STORAGE_KEY,LEGACY_MODE_STORAGE_KEY}=await import(file('static/twin/live/mode_state.js'));
+ const ids=['lights','climate','energy','security','mowing'],old=ids.slice(0,-1),previous=window.localStorage;
+ const data=new Map([['chauffeur.twin.modes.v1',JSON.stringify(old)]]);
+ window.localStorage={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value)};
+ try{
+ saveModes(new Set(old));
+ assert.deepEqual([...readModes(ids)],old);assert.equal(modeName(readModes(ids),ids),'custom');
+ assert.equal(MODE_STORAGE_KEY,'chauffeur.twin.modes.v2');
+ assert.equal(LEGACY_MODE_STORAGE_KEY,'chauffeur.twin.modes.v1');
+ saveModes(new Set());assert.deepEqual([...readModes(ids)],[],'empty v2 wins over legacy All');
+ saveModes(new Set(ids));assert.equal(modeName(readModes(ids),ids),'all');
+ }finally{window.localStorage=previous;}
 });
 check('test_sections_only_for_active_modes',async()=>{
  const t=await rig({devices:[]});try{

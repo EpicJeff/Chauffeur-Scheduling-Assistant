@@ -20,7 +20,7 @@ function centroid(points) {
     : points.reduce((s,p) => [s[0]+p[0]/points.length,s[1]+p[1]/points.length], [0,0]);
 }
 
-export function mountMowing({view, live, overlays = view.scene}) {
+export function mountMowing({view, live, modeIds, overlays = view.scene}) {
   const events = new AbortController(), options = {signal: events.signal};
   const canvas = view.renderer3.domElement, host = canvas.parentElement;
   const selected = new Set(), areas = new Map(), pending = new Set();
@@ -172,7 +172,7 @@ export function mountMowing({view, live, overlays = view.scene}) {
     if(lastPlan!==view.plan)rebuild();
     const on=modeShows(mode,'mowing');
     // All keeps the overview's scene tap; selection starts with an explicit Mowing choice.
-    selecting=on && !isAllModes(mode);
+    selecting=on && !isAllModes(mode,modeIds);
     if(on!==enabled){enabled=on;for(const o of objects)o.visible=on;if(labels)labels.hidden=!on;bar();}
     if(!enabled || !labels)return;
     view.camera.updateMatrixWorld(true);const rect=canvas.getBoundingClientRect();
@@ -206,7 +206,7 @@ export function mountMowing({view, live, overlays = view.scene}) {
   host?.addEventListener('twinrebuilt',rebuilt,options);host?.addEventListener('twinyardrebuilt',rebuilt,options);
   rebuild();
   return {warmObjects:()=>objects,draw,update(mode){draw(mode);bar();},
-    key:()=>zones.length?{items:[{swatch:ZONE_COLOR,label:'Mowing zone'},{swatch:SELECTED_COLOR,label:'Selected'}],note:'Tap a zone to select. Shift or hold to add or remove.'}:null,
+    key:()=>zones.length?{items:[{swatch:ZONE_COLOR,label:'Mowing zone'},{swatch:SELECTED_COLOR,label:'Selected'}],note:selecting?'Tap a zone to select. Shift or hold to add or remove.':'Choose Mowing to select zones.'}:null,
     stop(){stopped=true;events.abort();clearGeometry();sheet?.remove();selected.clear();areas.clear();}};
 }
 export function registerMowing(registerMode) {
