@@ -19,9 +19,10 @@ export function musicIdentity(logic, storage) {
 export function createMusicMirror({context, onStatus = () => {},
   logic = async () => { await import('../../music_logic.js'); return globalThis.MusicLogic; },
   send = (...args) => (window.chfControlFetch || fetch)(...args)} = {}) {
-  let enabled = false, disposed = false, selected = null, selectedVersion, pending = false, worker = null;
+  let enabled = false, disposed = false, selected = null, selectedVersion, selectedEntity, pending = false, worker = null;
   let player, socket, audio, identity, helpers, stream, streamNode, loading, warned = false, timer, beaconUrl;
   let lastRequested = false, epoch = 0, unloaded = false, wasEnabled = false;
+  let notMaEntity = null;
   const voices = new Set(), releases = new Map();
   const base = () => window.chfBase || '/';
   const permitted = () => enabled && !disposed && !document.hidden;
@@ -114,20 +115,31 @@ export function createMusicMirror({context, onStatus = () => {},
             await ensurePlayer();
             if (!player || token !== epoch || !permitted()) continue;
             lastRequested = true;
-            const result = await post('listen', {room: source.room, entity_id: source.entity_id, twin_player_id: identity.id});
-            if (token === epoch && permitted()) { tap(true); status(result); }
+            const entityId = source.entity_id;
+            const result = await post('listen', {room: source.room, entity_id: entityId, twin_player_id: identity.id});
+            if (token === epoch && permitted()) {
+              // Keep only an empty/idle reply from erasing this entity's
+              // diagnosis. Renewals still discover integrations that recover.
+              const empty = !result.reason && (result.state === 'idle' || !result.state && !result.title && !result.artist);
+              if (notMaEntity !== entityId || !empty) {
+                notMaEntity = result.reason === 'not_ma' ? entityId : null;
+                status(result);
+              }
+              tap(true);
+            }
           } else if (identity && lastRequested) {
             await post('stop', {twin_player_id: identity.id}); lastRequested = false;
           }
         } catch {
-          if (token === epoch && permitted()) status({state: 'unavailable', reason: 'refused'});
+          if (token === epoch && permitted()) { notMaEntity = null; status({state: 'unavailable', reason: 'refused'}); }
         }
       }
     })().finally(() => { worker = null; });
     return worker;
   }
   function clearSelection() {
-    ++epoch; selected = null; selectedVersion = undefined; clearInterval(timer); timer = null; mute(); status({});
+    ++epoch; selected = null; selectedVersion = undefined; selectedEntity = undefined; notMaEntity = null;
+    clearInterval(timer); timer = null; mute(); status({});
     return schedule();
   }
   function visibility() { if (document.hidden) clearSelection(); }
@@ -138,7 +150,7 @@ export function createMusicMirror({context, onStatus = () => {},
     enabled = false; ++epoch; pending = false; clearInterval(timer); mute();
     if (identity && lastRequested && beaconUrl) navigator.sendBeacon?.(beaconUrl,
       new Blob([JSON.stringify({twin_player_id: identity.id})], {type: 'application/json'}));
-    lastRequested = false; selected = null; selectedVersion = undefined;
+    lastRequested = false; selected = null; selectedVersion = undefined; selectedEntity = undefined; notMaEntity = null;
   }
   function pageshow(event) {
     if (!event.persisted || disposed) return;
@@ -174,8 +186,9 @@ export function createMusicMirror({context, onStatus = () => {},
     },
     select(source) {
       if (!permitted()) source = null;
-      if (selected?.id === source?.id && selectedVersion === source?.version) return worker;
-      ++epoch; selected = source; selectedVersion = source?.version;
+      if (selected?.id === source?.id && selectedVersion === source?.version && selectedEntity === source?.entity_id) return worker;
+      if (notMaEntity !== source?.entity_id) notMaEntity = null;
+      ++epoch; selected = source; selectedVersion = source?.version; selectedEntity = source?.entity_id;
       clearInterval(timer); timer = null;
       if (!source) { mute(); status({}); }
       else timer = setInterval(() => mirror.renew(), 10000);

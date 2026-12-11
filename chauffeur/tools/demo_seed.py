@@ -14,6 +14,7 @@ PANEL_NAME = 'Moonkite demo panel'
 DEMO_LAMP_ENTITY = 'light.demo_floor_lamp'
 DEMO_MOWER_ENTITY = 'lawn_mower.demo_clover'
 DEMO_CAMERA_ENTITY = 'camera.demo_porch'
+DEMO_SPEAKER_ENTITY = 'media_player.demo_lounge'
 DEMO_FIRE_ENTITIES = ('switch.demo_fire_pit', 'switch.demo_fire_table',
                       'switch.demo_fire_line', 'switch.demo_fire_trough')
 DEMO_LAMP_FIXTURE_ID = 'fixture:3c5a6c72-9b4a-4e2d-8f12-71c0a9d4e801'
@@ -28,6 +29,7 @@ INVENTED_TEXT = frozenset((
     'Pip demo calendar', 'Milo demo calendar', 'Demo home', 'Comet wagon', 'Cloudbug mini',
     'Moonkite team practice', 'Cloud orchestra', 'Paper comet workshop', 'Pretend Meadow',
     'Imaginary music loft', 'Make-believe craft studio', 'Moonbeam lantern', 'Starlight floor lamp',
+    'Lounge speaker', 'Lounge speaker Crossfade', 'Lounge speaker Loudness', 'Demo Morning', 'The Invented Band',
     'Cloud room temperature', 'Cloud room', 'Demo ground', 'Demo cottage', 'Demo hip wing', 'Garden awning', 'Porch camera',
     'Demo sofa', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo grill island RGB', 'Demo grill island RGBA', 'Stone', 'Cabinet', 'Counter', 'Demo garage sensor', 'Demo Weeping Maple',
     'Seat', 'Frame', 'Cushion', 'Glass', 'Clover rover', 'Clover rover dock', 'Demo ceiling fan',
@@ -685,6 +687,46 @@ def demo_camera_frame(frame=0):
     draw.text((98, 312), f'DEMO PORCH  {frame:04d}', fill='white')
     output = BytesIO(); image.save(output, format='JPEG', quality=85)
     return output.getvalue()
+
+
+def seed_speaker(fake, playing=True):
+    """One placed speaker with settings switches first, only for opt-in captures."""
+    _require_demo_storage('demo speaker seed')
+    from services import twin_store
+    entities = [
+        ('switch.demo_lounge_crossfade', 'on', {'friendly_name': 'Lounge speaker Crossfade'}),
+        ('switch.demo_lounge_loudness', 'on', {'friendly_name': 'Lounge speaker Loudness'}),
+        (DEMO_SPEAKER_ENTITY, 'playing', {'friendly_name': 'Lounge speaker',
+            'media_title': 'Demo Morning', 'media_artist': 'The Invented Band', 'volume_level': .3}),
+    ]
+    fake.devices.append(dict(id='demo-lounge-speaker', name='Lounge speaker',
+                             area_id='demo-living', entities=entities))
+    for eid, state, attrs in entities:
+        fake.states[eid] = dict(entity_id=eid, state=state, attributes=copy.deepcopy(attrs))
+    set_demo_speaker(fake, 'playing' if playing else 'idle')
+
+    def place(before):
+        model = copy.deepcopy(before)
+        model['buildings'][0]['devices'].append(dict(id='device:demo-lounge-speaker',
+            device='demo-lounge-speaker', host=dict(wall='w0', side='right', at=16, z=5),
+            offset=.2, src={'person': True}))
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo lounge speaker')
+
+
+def set_demo_speaker(fake, state):
+    """Change invented playback without calling any Home Assistant service."""
+    _require_demo_storage('demo speaker state')
+    if state not in ('playing', 'idle'):
+        raise ValueError('demo speaker state must be playing or idle')
+    reading = fake.states[DEMO_SPEAKER_ENTITY]
+    reading['state'] = state
+    if state == 'playing':
+        reading['attributes'].update(media_title='Demo Morning', media_artist='The Invented Band')
+    else:
+        reading['attributes'].pop('media_title', None)
+        reading['attributes'].pop('media_artist', None)
 
 
 def seed_camera(fake):

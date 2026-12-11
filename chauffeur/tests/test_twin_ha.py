@@ -543,6 +543,30 @@ def test_light_keeps_priority_over_power():
     check(row['kind'] == 'light' and row['entity_id'] == 'light.front', row)
 
 
+def test_speaker_outweighs_settings_and_keeps_registry_order_and_accessories():
+    ids = ['switch.pool_crossfade', 'switch.pool_loudness', 'switch.pool_night_sound',
+           'number.pool_bass', 'sensor.pool_signal', 'select.pool_mode',
+           'media_player.pool_lounge', 'media_player.pool_lounge_2']
+    members = [{'entity_id': eid, 'domain': eid.split('.')[0], 'name': eid,
+                '_device_id': 'speaker', '_device_name': 'Pool Lounge', 'area': 'Kitchen',
+                '_state': {'attributes': {}}} for eid in reversed(ids)]
+    with FakeHA(), patch.object(twin_ha.house, '_catalogue', return_value=members), \
+            patch.object(ha_api, 'get_entity_registry', return_value=[{'entity_id': eid} for eid in ids]):
+        row = twin_ha.catalogue()['devices'][0]
+    check(row['kind'] == 'media' and row['entity_id'] == ids[-2], row)
+    check(row['entities'] == ids, row)
+    accessories = twin_ha.device_accessories(row, {})
+    check([a['entity_id'] for a in accessories] == ids[:4] + [ids[5]], accessories)
+
+
+def test_higher_priority_devices_keep_identity_with_media():
+    for kind, eid, attrs in [('lock', 'lock.front', {}), ('garage', 'cover.front', {'device_class': 'garage'}),
+                             ('camera', 'camera.front', {}), ('climate', 'climate.front', {}),
+                             ('light', 'light.front', {}), ('fan', 'fan.front', {})]:
+        row = _mixed_device(('media_player.pool_lounge', {}), (eid, attrs))
+        check(row['kind'] == kind and row['entity_id'] == eid, row)
+
+
 def test_garage_keeps_priority_over_camera():
     row = _mixed_device(('camera.front', {}), ('cover.front', {'device_class': 'garage'}))
     check(row['kind'] == 'garage' and row['entity_id'] == 'cover.front', row)
@@ -564,6 +588,8 @@ def test_catalogue_carries_device_class_when_present():
 
 
 TESTS = (
+    test_speaker_outweighs_settings_and_keeps_registry_order_and_accessories,
+    test_higher_priority_devices_keep_identity_with_media,
     test_camera_outweighs_its_spotlight_privacy_and_motion,
     test_lock_keeps_priority_over_battery,
     test_light_keeps_priority_over_power,

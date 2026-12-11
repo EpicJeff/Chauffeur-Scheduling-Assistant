@@ -2808,6 +2808,7 @@ try {
         inventory.extend(['twin-tv-glow', *demo.TV_GLOW_STILLS])
         inventory.extend(['twin-editor-light-preview', *demo.EDITOR_LIGHT_PREVIEW_STILLS])
         inventory.extend(['twin-camera-live', 'twin-security-cameras'])
+        inventory.extend(['twin-speaker', 'twin-speaker-playing', 'twin-speaker-idle'])
         inventory.extend(demo.SKY_ORBIT_STILLS)
         inventory.append('library-models-online')
         inventory.extend(demo.FIRE_SHOTS)
@@ -4177,6 +4178,120 @@ label.textContent='Clover rover · mowing';assert.equal(ready(),false);label.tex
 mode.setAttribute('aria-pressed','false');assert.equal(ready(),false);
 """, {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
         self.assertEqual(code, 0, output)
+
+    def test_speaker_seed_classifies_media_before_settings_switches(self):
+        code = r'''
+from unittest.mock import Mock, patch
+from tools import demo_seed as seed
+from tools.demo_capture import isolated_data
+fake = Mock()
+try:
+    seed.seed_speaker(fake)
+    raise AssertionError('speaker seed accepted non-demo storage')
+except RuntimeError as error:
+    assert 'demo speaker seed' in str(error)
+assert not fake.mock_calls
+with isolated_data():
+    data, fake = seed.seed()
+    seed.seed_speaker(fake)
+    from services import twin_ha, twin_store
+    device = next(d for d in twin_ha.catalogue()['devices'] if d['device_id']=='demo-lounge-speaker')
+    assert device['kind']=='media', device
+    assert device['entity_id']==seed.DEMO_SPEAKER_ENTITY, device
+    assert device['entities']==['switch.demo_lounge_crossfade', 'switch.demo_lounge_loudness', seed.DEMO_SPEAKER_ENTITY]
+    placed = next(d for d in twin_store.current_model()['buildings'][0]['devices'] if d['id']=='device:demo-lounge-speaker')
+    assert placed['host']==dict(wall='w0', side='right', at=16, z=5), placed
+    assert placed['offset']==.2 and placed['src']=={'person':True}
+    reading = fake.states[seed.DEMO_SPEAKER_ENTITY]
+    assert reading['state']=='playing'
+    assert reading['attributes']['media_title']=='Demo Morning'
+    assert reading['attributes']['media_artist']=='The Invented Band'
+    seed.set_demo_speaker(fake, 'idle')
+    assert reading['state']=='idle'
+    assert 'media_title' not in reading['attributes'] and 'media_artist' not in reading['attributes']
+    assert reading['attributes']['friendly_name']=='Lounge speaker' and reading['attributes']['volume_level']==.3
+    seed.set_demo_speaker(fake, 'playing')
+    assert reading['attributes']['media_title']=='Demo Morning'
+    assert not fake.calls
+    idle_fake = Mock(states={}, devices=[])
+    with patch.object(twin_store, 'update_model'):
+        seed.seed_speaker(idle_fake, playing=False)
+    reading = idle_fake.states[seed.DEMO_SPEAKER_ENTITY]
+    assert reading['state']=='idle' and 'media_title' not in reading['attributes']
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_speaker_surface_waits_for_visible_playing_or_idle_label(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        code, output = run_node(PRELUDE + r"""
+location.pathname='/house/twin';
+const marker={entity_id:'media_player.demo_lounge',kind:'media',look:'on',stale:false,label:'Demo Morning \u00b7 The Invented Band'};
+window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}]},stats:()=>({triangles:1}),live:{markers:()=>[marker]}};
+const canvas=document.createElement('canvas'),labels=document.createElement('div'),label=document.createElement('span');
+labels.className='twin-live-labels';label.textContent='Lounge speaker \u00b7 '+marker.label;
+labels.append(label);document.body.append(canvas,labels);
+const guard=eval('('+input.check+')'),ready=shot=>guard({shot,final:true}).ready;
+assert.equal(ready('twin-speaker-playing'),true);assert.equal(ready('twin-speaker-idle'),false);
+marker.kind='switch';assert.equal(ready('twin-speaker-playing'),false);marker.kind='media';
+marker.stale=true;assert.equal(ready('twin-speaker-playing'),false);marker.stale=false;
+label.hidden=true;assert.equal(ready('twin-speaker-playing'),false);label.hidden=false;
+label.textContent='Lounge speaker';assert.equal(ready('twin-speaker-playing'),false);
+marker.label='idle';marker.look='off';assert.equal(ready('twin-speaker-idle'),false);
+label.textContent='Lounge speaker \u00b7 idle';assert.equal(ready('twin-speaker-idle'),true);
+assert.equal(ready('twin-speaker-playing'),false);
+""", {'root': ROOT.as_posix(), 'check': demo.SURFACE_STATE})
+        self.assertEqual(code, 0, output)
+
+    def test_speaker_capture_refreshes_each_state_and_isolates_two_stills(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed as seed
+        self.assertIn('twin-speaker', demo.OPT_IN_SHOTS)
+        self.assertNotIn('twin-speaker', demo.SHOTS)
+        self.assertEqual(demo._still_names(['twin-speaker']), ['twin-speaker-playing', 'twin-speaker-idle'])
+        now = seed.demo_morning()
+        fake = Mock(states={seed.DEMO_SPEAKER_ENTITY: dict(state='playing', attributes={})})
+        data = dict(seed.household(now.date()), capture_time=now.isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock(), _fake=fake)
+        desktop, served = Mock(), Mock(port=12345)
+        served.browser.return_value = nullcontext(desktop)
+        captured = []
+        def record(page, name, *args, **kwargs):
+            captured.append((name, fake.states[seed.DEMO_SPEAKER_ENTITY]['state']))
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(demo, '_wait_surface'), patch.object(seed, '_require_demo_storage'), \
+             patch.object(demo, '_save_still', side_effect=record):
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path(directory), ['twin-speaker'])
+        self.assertEqual(captured, [('twin-speaker-playing', 'playing'), ('twin-speaker-idle', 'idle')])
+        refreshes = [c for c in desktop.evaluate.call_args_list if 'live.refresh(true)' in str(c.args[0])]
+        self.assertEqual(len(refreshes), 2)
+        # The porch step faces the speaker and then stands back in the front yard: the
+        # default step faces away from the house wall, so the label would stay hidden.
+        steps = [c for c in desktop.evaluate.call_args_list if 'levels?.go' in str(c.args[0])]
+        self.assertEqual(len(steps), 1)
+        self.assertIn('face', steps[0].args[0])
+        self.assertIn('immediate: true', steps[0].args[0])
+        self.assertEqual(steps[0].args[1], demo.SPEAKER_STANDPOINT)
+        desktop.evaluate.return_value = False
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(demo, '_wait_surface'), patch.object(seed, '_require_demo_storage'), \
+             patch.object(demo, '_save_still'), self.assertRaisesRegex(RuntimeError, 'could not be focused'):
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path(directory), ['twin-speaker'])
+        waits = [c for c in desktop.wait_for_function.call_args_list if c.kwargs.get('arg') in ('twin-speaker-playing', 'twin-speaker-idle')]
+        self.assertEqual([c.kwargs['arg'] for c in waits], ['twin-speaker-playing', 'twin-speaker-idle'])
+        self.assertTrue(all(demo.SURFACE_STATE in c.args[0] for c in waits))
+        with tempfile.TemporaryDirectory() as directory, patch.object(demo, '_capture_staged') as capture:
+            demo.capture(directory, ['twin-overview', 'twin-speaker'])
+            self.assertEqual([c.args[1] for c in capture.call_args_list], [['twin-overview'], ['twin-speaker']])
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            for name in ('twin-speaker-playing', 'twin-speaker-idle', 'unrequested'):
+                (out / (name + '.png')).write_bytes(b'demo')
+            demo._clear_shots(out, ['twin-speaker'])
+            self.assertEqual([p.name for p in out.iterdir()], ['unrequested.png'])
 
     def test_mowing_coverage_capture_path(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]

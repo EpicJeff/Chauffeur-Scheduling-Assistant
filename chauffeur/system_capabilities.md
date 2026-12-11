@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1119 (2026-12-11).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1120 (2026-12-11).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1120 (2026-12-11, unit-tested on Sonos-shaped fixtures, NOT live-checked on the owner's Sonos or device-verified; no rebake): placed speakers in the twin show that they are playing and what is playing, and the room music mirror finds the Music Assistant player behind a plain Sonos entity.**
+
+Design `docs/design/twin-music-ma-match.md`.
+
+- **Speakers are media** (`services/twin_ha.py` `_KINDS`). `media` ranks above `outlet` and `switch`, so a Sonos device (media player plus Crossfade/Loudness/... switches) is a speaker whose primary is its first media player: play icon, lit while playing, the media ring. The settings switches stay accessories. Lock, garage, camera, climate, light and fan devices keep their kind. Computed live, so placed markers change with no re-placing.
+- **Label** (`static/twin/live/kinds.js`). A media marker reads `Title · Artist` while playing and `paused` when paused, else the state as before.
+- **Mirror entity** (`static/twin/sound/music_sources.js`). Per frame among a placed device's media players: MA entity playing, any playing, MA paused, any paused, MA entity, first. Twin-stamped players are never picked. The source id stays `music:<first entity>` when the chosen entity changes, so dwell and voice keys hold.
+- **Server MA match** (`services/twin_sound_music.py` `_room_player_id`). An entity with no `mass_player_id` resolves, first tier that matches wins: an MA media player on the same HA device; an MA player whose id equals the entity's unique_id or entity_id (`players/all`, cached 60 s, 10 s when empty or failed, and a failed refresh keeps the last good list); then folded names (` 2` only for real `<id>_2` siblings). Exactly one match is used; none or several read `not_ma`. Discovery runs outside the lease lock. The room player stays read-only.
+- **`not_ma` holds** (`static/twin/sound/music.js`): every renewal still asks, and only an empty or idle reply for the same entity keeps the message.
+- **Cost.** No GPU cost (same sprites, other icon and label text). At most one `players/all` a minute while a non-MA speaker is the selected room.
+- **Tests:** `test_twin_ha.py`, `test_twin_kinds_js.py` (+ fixture row `media|paused`), `test_twin_sound_music.py`, `test_twin_sound_music_js.py`, `test_twin_markers_js.py`.
 
 **v2.499.1119 (2026-12-11, captured in Chrome on invented grill islands, NOT device-verified; affected imports rebake once): imported glTF parts marked cutout or blend whose texture cannot carry alpha load as solid, so they join ambient occlusion and baked shadows instead of showing what is behind them.**
 
