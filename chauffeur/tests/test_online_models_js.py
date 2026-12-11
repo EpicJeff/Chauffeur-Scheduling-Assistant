@@ -241,11 +241,24 @@ globalThis.testImports=({changed})=>({add:async(files,options)=>{
  return entry;
 }});
 const pause=()=>new Promise(r=>setTimeout(r,20));
-for(const scenario of ['wall','wall-ray','updated-wall','floor','ground','door-ground','changed-wall','changed-building','cancel','failure','op-failure','fix-failure','teardown','outside','short','readonly','slot','pointercancel','plain-add']){
+for(const scenario of ['wall','wall-local-y','wall-high','wall-ray','updated-wall','floor','ground','ground-rejected-pick','door-ground','opening-door','pool-water','pool-plant','spa-water','changed-wall','changed-building','cancel','failure','op-failure','fix-failure','teardown','outside','short','readonly','slot','pointercancel','plain-add']){
  plan={buildings:[{id:'house',position:[0,0],levels:[{id:'L1',elevation:0,ceiling:8}],walls:[structuredClone(wall)],rooms:[structuredClone(room)]}],site:{lot:[[-50,-50],[50,-50],[50,50],[-50,50]]}};
  hit=scenario==='floor'?{building:'house',kind:'room',id:'room',point:[0,0,0]}:
   ['ground','door-ground','outside'].includes(scenario)?null:{building:'house',kind:'wall',id:'wall',point:[1,1,0]};
  if(scenario==='wall-ray')delete hit.point;
+ if(scenario==='wall-local-y')plan.buildings[0].walls[0].to=[0,10];
+ if(scenario==='wall-high'){
+  plan.buildings[0].base=2;plan.buildings[0].levels[0].elevation=10;hit.point=[1,20,0];
+ }
+ if(scenario==='opening-door'){
+  plan.buildings[0].openings=[{id:'window',wall:'wall',kind:'window'}];
+  hit={building:'house',kind:'opening',id:'window',part:'pane',point:[1,1,0]};
+ }
+ if(['pool-water','pool-plant','spa-water'].includes(scenario)){
+  plan.site.pool={id:'pool',features:[{id:'spa',kind:'spa'}]};
+  hit={kind:scenario==='spa-water'?'spa':'pool',id:scenario==='spa-water'?'spa':'pool',part:'water',point:[2,3,4]};
+ }
+ if(scenario==='ground-rejected-pick')hit={kind:'tree',id:'tree',point:[2,3,4]};
  if(scenario==='outside')plan.site.lot=[[90,90],[100,90],[100,100],[90,100]];
  const life=new AbortController(),scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(50,1,.1,100);
  camera.position.set(0,5,8);camera.lookAt(0,0,0);camera.updateProjectionMatrix();
@@ -280,10 +293,20 @@ for(const scenario of ['wall','wall-ray','updated-wall','floor','ground','door-g
  assert.ok(ghost.geometry.boundingBox===null);ghost.geometry.computeBoundingBox();
  const size=ghost.geometry.boundingBox.getSize(new THREE.Vector3());
  assert.ok(Math.abs(size.y-(hit?.kind==='wall'?7:2)*FT)<1e-6);
- if(hit?.point)assert.ok(ghost.position.distanceTo(new THREE.Vector3(...hit.point).add(new THREE.Vector3(0,size.y/2,0)))<1e-6);
+ if(hit?.kind==='wall'){
+  const elevation=(plan.buildings[0].base||0)+plan.buildings[0].levels[0].elevation;
+  assert.ok(Math.abs(ghost.position.y-size.y/2-elevation*FT)<1e-6,'wall ghost stands on the level floor');
+  if(hit.point){assert.ok(Math.abs(ghost.position.x-hit.point[0])<1e-6);assert.ok(Math.abs(ghost.position.z-hit.point[2])<1e-6);}
+ }
+ else if(hit?.building&&hit.point)assert.ok(ghost.position.distanceTo(new THREE.Vector3(...hit.point).add(new THREE.Vector3(0,size.y/2,0)))<1e-6);
+ if(scenario==='wall-local-y')assert.ok(Math.abs(ghost.rotation.y-Math.PI/2)<1e-6,'long side follows local Y wall about positive world Y');
+ if(['ground-rejected-pick','pool-water','pool-plant','spa-water'].includes(scenario)){
+  const at=optionsSeen.place.ground;
+  assert.ok(ghost.position.distanceTo(new THREE.Vector3(at[0]*FT,size.y/2,-at[1]*FT))<1e-6,'building-free picks use the ground point');
+ }
  if(scenario==='wall-ray')assert.ok(ghost.position.distanceTo(new THREE.Vector3(0,size.y/2,0))<1e-6,'ghost uses the ray-plane intersection when pick has no drawn point');
- assert.equal(optionsSeen.place.building,hit?'house':undefined);
- assert.equal(typeof optionsSeen.place.piece,hit?'string':'undefined','spot keeps ids');
+ assert.equal(optionsSeen.place.building,hit?.building);
+ assert.equal(typeof optionsSeen.place.piece,hit&&hit.kind!=='tree'?'string':'undefined','spot keeps ids');
  let disposed=0;ghost.geometry.addEventListener('dispose',()=>disposed++);ghost.material.addEventListener('dispose',()=>disposed++);
  if(scenario==='changed-wall')plan.buildings[0].walls=[];
  if(scenario==='changed-building')plan.buildings=[];
@@ -291,19 +314,22 @@ for(const scenario of ['wall','wall-ray','updated-wall','floor','ground','door-g
  if(scenario==='teardown') {life.abort();assert.equal(scene.children.length,0,'teardown removes pending ghost immediately');}
  if(scenario==='cancel')rejectImport(new DOMException('Import cancelled.','AbortError'));
  else if(scenario==='failure')rejectImport(Error('Download failed.'));
- else resolveImport({id:'import-x',name:'Demo model',kind:['wall','wall-ray','updated-wall','door-ground','changed-wall','changed-building','op-failure','fix-failure'].includes(scenario)?'door':'furniture',fixFailure:scenario==='fix-failure',
+ else resolveImport({id:'import-x',name:'Demo model',kind:scenario==='pool-plant'?'plant':['wall','wall-local-y','wall-high','wall-ray','updated-wall','door-ground','opening-door','changed-wall','changed-building','op-failure','fix-failure'].includes(scenario)?'door':'furniture',fixFailure:scenario==='fix-failure',
   thumbnail_url:'/demo.png',source:{site:'sketchfab',author:'Maker',licence:{label:''}}});
  await pause();assert.equal(scene.children.length,0,scenario+' removes ghost');assert.equal(disposed,2,'geometry and material disposed once');
  assert.equal(online.hidden,false);assert.equal(entries.hidden,true,'placed adds stay Online');assert.equal(editor.selected(),null);
- if(['wall','wall-ray','updated-wall','fix-failure'].includes(scenario)) {assert.equal(ops.length,1);assert.equal(ops[0].op,'add_opening');assert.equal(ops[0].wall,'wall');assert.equal(ops[0].model,'import-x');
+ if(['wall','wall-local-y','wall-high','wall-ray','updated-wall','fix-failure'].includes(scenario)) {assert.equal(ops.length,1);assert.equal(ops[0].op,'add_opening');assert.equal(ops[0].wall,'wall');assert.equal(ops[0].model,'import-x');
   if(scenario==='fix-failure')assert.ok(textOf(online).includes('Size fix failed.'));
   if(scenario==='updated-wall')assert.equal(ops[0].at,5,'placement uses the current wall object');
  }
  else if(scenario==='floor') {assert.equal(ops[0].op,'add_item');assert.equal(ops[0].asset,'import-x');assert.equal(ops[0].host.floor,'room');}
- else if(scenario==='ground') {assert.equal(ops[0].op,'add_site_item');assert.equal(ops[0].asset,'import-x');}
+ else if(['ground','ground-rejected-pick','pool-plant'].includes(scenario)) {assert.equal(ops[0].op,'add_site_item');assert.equal(ops[0].asset,'import-x');
+  if(scenario==='pool-plant')assert.equal(ops[0].list,'planting');
+ }
  else {assert.equal(ops.length,0,scenario+' places nothing');
-  const message=scenario==='door-ground'?'Drop doors and windows onto a wall.':scenario.startsWith('changed-')?'The spot you dropped on has changed. Drag the model from Items.':scenario==='cancel'?'Import cancelled.':scenario==='failure'?'Download failed.':scenario==='op-failure'?'Placement refused.':null;
+  const message=['door-ground','opening-door'].includes(scenario)?'Drop doors and windows onto a wall.':['pool-water','spa-water'].includes(scenario)?'Drop this model onto a floor or the ground.':scenario.startsWith('changed-')?'The spot you dropped on has changed. Drag the model from Items.':scenario==='cancel'?'Import cancelled.':scenario==='failure'?'Download failed.':scenario==='op-failure'?'Placement refused.':null;
   if(message)assert.ok(textOf(online).includes(message),scenario+' reports '+message);
+  if(['opening-door','pool-water','spa-water'].includes(scenario))assert.ok(!textOf(online).includes('The spot you dropped on has changed.'),'unsupported surfaces keep the itemOperation error');
  }
  if(scenario==='wall'){
   await click(panel.querySelector('[data-library-tab="items"]'));await pause();
@@ -355,7 +381,7 @@ for(const scenario of ['accepted','fix-conflict','fix-failure','fix-abort','canc
   throw Error('Unexpected import request '+url);
  };
  const queue=mountImports({canvas,kit:{},canEdit:()=>true,signal:life.signal,changed:async(entry,context)=>changes.push({entry,context})});
- const pending=queue.add(async()=>({files:[new File(['demo'],'door.glb')],job:'test-job'}),{online:true,name:'Demo door',kind:'door',place});
+ const pending=queue.add(async()=>({files:[new File(['demo'],'door.glb')],job:'test/job ?#'}),{online:true,name:'Demo door',kind:'door',place});
  const settled=pending.then(value=>({value}),error=>({error}));
  await new Promise(r=>setTimeout(r,20));
  const card=document.body.querySelector('[data-online-import]');assert.ok(card);
@@ -377,6 +403,7 @@ for(const scenario of ['accepted','fix-conflict','fix-failure','fix-abort','canc
   assert.equal(changes.length,0,'cancel or abort never places');
  }
  if(scenario!=='cancel')assert.ok(!requests.some(([u,o])=>o.method==='DELETE'&&u.includes('/imports/')),'accepted model stays in Library');
+ if(scenario==='cancel')assert.ok(requests.some(([u,o])=>o.method==='DELETE'&&u.endsWith('/online/jobs/test%2Fjob%20%3F%23')),'job cleanup encodes the job id');
  life.abort();
 }
 console.log('ok real editor import returns entry, forwards place, retries fix conflicts and preserves aborts');

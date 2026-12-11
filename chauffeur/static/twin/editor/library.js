@@ -366,7 +366,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     const ghost = new THREE.LineSegments(new THREE.EdgesGeometry(box), new THREE.LineBasicMaterial({ color: '#6ee7b7' }));
     box.dispose();
     const picked = view.pick(event.clientX, event.clientY, { modelParts: false });
-    const point = picked?.point;
+    const point = spot.building !== undefined && picked?.point;
     if (point) ghost.position.fromArray(point);
     else if (spot.point && spot.building !== undefined) {
       // surfaceAt can intersect the wall/floor plane even when the pick proxy
@@ -378,6 +378,13 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
         .add(new THREE.Vector3(position[0] * FT, ((building.base || 0) + buildingGround(getPlan(), building)) * FT, -position[1] * FT));
     }
     else if (spot.ground) ghost.position.set(spot.ground[0] * FT, groundAt(getPlan(), ...spot.ground) * FT, -spot.ground[1] * FT);
+    if (wall) {
+      const building = getPlan().buildings.find(b => b.id === spot.building);
+      const piece = building.walls.find(w => w.id === spot.piece);
+      ghost.rotation.y = (building.rotation || 0) * Math.PI / 180 + Math.atan2(piece.to[1] - piece.from[1], piece.to[0] - piece.from[0]);
+      const elevation = building.levels.find(l => l.id === piece.level)?.elevation || 0;
+      ghost.position.y = ((building.base || 0) + buildingGround(getPlan(), building) + elevation) * FT;
+    }
     ghost.position.y += height / 2;
     ghost.name = 'editor-online-drop';
     view.scene.add(markEditorOverlay(ghost)); dropGhosts.set(spot, ghost);
@@ -917,8 +924,8 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
         }
         if (signal.aborted) throw new DOMException('Import cancelled.', 'AbortError');
         if (spot && entry) {
-          let surface = null;
-          if (spot.building !== undefined) {
+          let surface = spot.kind ? { kind: spot.kind } : null;
+          if (['wall', 'room', 'roof', 'dormer'].includes(spot.kind)) {
             const building = getPlan().buildings.find(b => b.id === spot.building);
             const piece = building?.[spot.kind === 'wall' ? 'walls' : spot.kind === 'room' ? 'rooms' : 'unused']?.find(p => p.id === spot.piece)
               || (['roof', 'dormer'].includes(spot.kind) && building?.roof?.sections?.find(p => p.id === spot.piece));
@@ -980,7 +987,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       if (moved.material) { if (surface) choose(surface, moved.entry, event); return; }
       const at = ground(event); if (!surface && (!at || !contains(getPlan().site?.lot || [], at))) return;
       if (moved.online) {
-        const spot = { building: surface?.building.id, kind: surface?.kind, piece: surface?.piece.id,
+        const spot = { building: surface?.building?.id, kind: surface?.kind, piece: surface?.piece?.id,
           surface: surface?.surface, side: surface?.side, point: surface?.point, ground: at };
         showDropGhost(spot, event);
         Promise.resolve(moved.start(spot)).finally(() => removeDropGhost(spot)).catch(report);

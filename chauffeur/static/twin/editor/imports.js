@@ -280,7 +280,7 @@ export function mountImports({ canvas, kit, canEdit, signal, changed }) {
     } catch (error) { status.textContent = error.message; if (online) throw error; report(error); }
     finally {
       card?.close(); signal.removeEventListener('abort', abortImport);
-      if (online && options.onlineJob && !accepted) await request('models/online/jobs/' + options.onlineJob, 'DELETE', undefined, '').catch(() => {});
+      if (online && options.onlineJob && !accepted) await request('models/online/jobs/' + encodeURIComponent(options.onlineJob), 'DELETE', undefined, '').catch(() => {});
       if (model) disposeObject(model);
       if (entry && !accepted) {
         cancel(entry.id);
