@@ -1295,7 +1295,7 @@ export function mountModels(root, {
       report(error);
     } finally {
       card?.close(); signal.removeEventListener('abort', abortImport);
-      if (online && options.onlineJob && !accepted) await api('models/online/jobs/' + options.onlineJob, 'DELETE').catch(() => {});
+      if (online && options.onlineJob && !accepted) await api('models/online/jobs/' + encodeURIComponent(options.onlineJob), 'DELETE').catch(() => {});
       if (source && !handedOff) disposeObject(source);
       if (entry && !accepted) {
         await api('editor/imports/' + encodeURIComponent(entry.id), 'DELETE').catch(() => {});
@@ -1736,7 +1736,7 @@ export function mountModels(root, {
       const meta = row.builtin ? `Built-in · ${row.kind || 'model'}` : (row.kind || 'furniture');
       btn.append(img, node('span', row.name || row.id), node('small', meta));
       if (row.source && typeof row.source === 'object') btn.append(node('small',
-        `From ${row.source.site === 'sketchfab' ? 'Sketchfab' : 'Poly Haven'}, by ${row.source.author || 'Unknown author'}, ${row.source.licence?.label || ''}`));
+        `From ${row.source.site === 'sketchfab' ? 'Sketchfab' : 'Poly Haven'}, by ${row.source.author || 'Unknown author'}${row.source.licence?.label ? `, ${row.source.licence.label}` : ''}`));
       grid.append(btn);
     }
     if (!grid.children.length) grid.append(node('p', 'No matching models.', 'place-muted'));
