@@ -9,6 +9,10 @@ CLASSES = ('4.1-signed-in', '4.2-conversation', '4.3-channel', '4.4-engine', '4.
 R, P, T, F = 'route', 'route-prefix', 'tool', 'reader'
 
 READERS = [
+    *[((R, method, path), 'NONE', (), 'local map geometry; auth PARENTS like stage preferences; no piece words')
+      for method,path in [('GET','/api/house/twin/neighbourhood'),
+                          ('POST','/api/house/twin/neighbourhood/refresh'),
+                          ('PUT','/api/house/twin/neighbourhood/shift')]],
     *[((R, method, path), 'NONE', (), 'public model catalogue and staged files; auth PARENTS; no piece words')
       for method, path in [
           ('GET', '/api/house/models/sources/{source}'),

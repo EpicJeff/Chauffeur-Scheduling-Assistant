@@ -1,0 +1,320 @@
+"""Offline raw tiles, placed neighbourhood, persistence and real HTTP entry points."""
+import base64
+from contextlib import ExitStack
+import io
+import json
+import math
+import os
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='neighbourhood_')
+os.environ.pop('HA_BASE_URL', None)
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from PIL import Image
+from fastapi.testclient import TestClient
+from services import house_map as hm, storage, twin_neighbourhood as tn, twin_site, twin_store, auth
+import main
+from twin_editor_dom import run_node
+FETCH_RAW = hm.fetch_raw
+
+
+def building(x, y, w=10, d=12, **kw):
+    return dict(id=f'{x}:{y}', type='house', outline=[[x-w/2,y-d/2],[x+w/2,y-d/2],
+                [x+w/2,y+d/2],[x-w/2,y+d/2]], **kw)
+
+
+PLAN = {'buildings': [{'kind':'main_house', 'position':[10,20], 'rotation':90,
+         'levels':[{'outline':[[0,0],[20,0],[20,10],[0,10]]}]}],
+        'site':{'lot':[[-20,-20],[50,-20],[50,70],[-20,70]]}}
+
+
+def raw():
+    return {'roads':[{'id':'road','class':'street','points':[[-400,30],[400,30]]}],
+            'buildings':[building(2,0), building(60,0,height=7), building(-60,0,w=15,d=15)],
+            'addresses':[], 'terrain':[{'kind':'wood','rings':[[[80,80],[150,80],[150,150],[80,150]]]}],
+            'missing':[], 'dem':tn.pack_grid([-360,-360],4,181,181,
+                [100 + (x-90)/18 for y in range(181) for x in range(181)]),
+            'stamp':'fixture','fetched_at':'2026-12-11T15:00:00Z'}
+
+
+class CompileTests(unittest.TestCase):
+    def test_frame_north_matches_sun(self):
+        # Shared facts and sky/look agree on +x at F=90 (the brief says -x).
+        for bearing, expected in ((180,[0,328.084]),(90,[328.084,0])):
+            p=tn.project_point([0,-100],bearing)
+            for a,b in zip(p,expected): self.assertAlmostEqual(a,b,places=3)
+        driver = """
+import {readFileSync} from 'node:fs'; import {pathToFileURL} from 'node:url';
+const i=JSON.parse(readFileSync(process.argv[2]));
+const {modelDirection}=await import(pathToFileURL(i.root+'/static/twin/sky/look.js'));
+for(const f of [90,180]) { const d=modelDirection(0,0,f); console.log(JSON.stringify([d[0],d[2]])); }
+"""
+        code,out=run_node(driver,{'root':ROOT.as_posix()})
+        self.assertEqual(code,0,out)
+        vectors=[json.loads(line) for line in out.splitlines() if line.startswith('[')]
+        for f,v in zip((90,180),vectors):
+            p=tn.project_point([0,-1],f)
+            self.assertAlmostEqual(p[0]/tn.FT,v[0],places=6)
+            self.assertAlmostEqual(-p[1]/tn.FT,v[1],places=6)
+
+    def test_anchor_fallback_rotation_shift_and_stamp(self):
+        r=raw(); out=tn.compile_neighbourhood(r,PLAN,180,'map',[0,0])
+        self.assertEqual(out['frame']['anchor'],'footprint')
+        project, anchor, target, lot=tn.placement(r,PLAN,180,[0,0])
+        self.assertAlmostEqual(project([2,0])[0],5)
+        self.assertAlmostEqual(project([2,0])[1],30)
+        r['buildings']=r['buildings'][1:]
+        project,*_=tn.placement(r,PLAN,180,[3,-4])
+        self.assertEqual([round(x,6) for x in project([0,0])],[18,21])
+        shifted=tn.compile_neighbourhood(raw(),PLAN,180,'map',[3,-4])
+        self.assertNotEqual(out['stamp'],shifted['stamp'])
+        r=raw(); r['buildings'].append(building(0,0,w=30,d=30))
+        project,anchor,_,_=tn.placement(r,PLAN,180,[0,0])
+        self.assertAlmostEqual(anchor.x,2)  # Smallest covering footprint wins.
+        # Non-main buildings first must not steal the anchor target.
+        plan={'buildings':[{'position':[200,200],'levels':[{'outline':[[0,0],[10,0],[0,10]]}]},*PLAN['buildings']], 'site':PLAN['site']}
+        project,*_=tn.placement(r,plan,180,[0,0])
+        self.assertEqual([round(v,6) for v in project([2,0])],[5,30])
+
+    def test_clipping_cover_holes_and_address_estimates(self):
+        from shapely.geometry import Point,Polygon
+        r=raw(); r['dem']=None; r['buildings']=[building(0,0),building(40,0)]
+        r['addresses']=[[80,0],[80.1,0],[40,0],[0,0]]
+        r['terrain']=[{'kind':'grass','rings':[[[-400,-400],[400,-400],[400,400],[-400,400]]]}]
+        plan={'site':{'lot':[[-20,-20],[20,-20],[20,20],[-20,20]]}}
+        out=tn.compile_neighbourhood(r,plan,180,'map',[0,0])
+        guessed=[h for h in out['houses'] if h['estimated']]
+        self.assertEqual(len(guessed),1)
+        self.assertAlmostEqual(Polygon(guessed[0]['outline']).centroid.x,80*tn.FT,delta=.01)
+        lot=Polygon(plan['site']['lot'])
+        for c in out['cover']:
+            p=Polygon(c['rings'][0],c['rings'][1:]); self.assertAlmostEqual(p.intersection(lot).area,0)
+            self.assertTrue(len(c['rings'])>1)
+        for points in ([p for road in out['roads'] for p in road['points']],
+                       [p for c in out['cover'] for ring in c['rings'] for p in ring]):
+            self.assertTrue(all(math.hypot(*p)<=1100.01 for p in points))
+        r['addresses']=[]; r['buildings']=[]
+        self.assertFalse(tn.compile_neighbourhood(r,plan,180,'map',[0,0])['houses'])
+
+    def test_png_slope_through_raw_grid_and_plan_grid(self):
+        from unittest.mock import MagicMock
+        # An actual 512px Terrain-RGB PNG: elevation rises 10m per 100m east.
+        latitude,longitude=40,-75
+        n=2**14; cx=(longitude+180)/360*n
+        meters=40075016.686*math.cos(math.radians(latitude))/n
+        def get(url,**kw):
+            tx=int(url.split('/')[-2])
+            pixels=[]
+            for row in range(512):
+                for col in range(512):
+                    height=100+((tx+(col+.5)/512)-cx)*meters*.1
+                    code=round((height+10000)*10)
+                    pixels.append((code>>16,(code>>8)&255,code&255))
+            image=Image.new('RGB',(512,512)); image.putdata(pixels)
+            png=io.BytesIO(); image.save(png,format='PNG')
+            response=MagicMock(); response.__enter__.return_value=response; response.content=png.getvalue()
+            return response
+        with patch.object(hm.requests,'get',side_effect=get),patch.object(hm.maps,'check_usage_limits_and_spikes',return_value=True):
+            dem,partial=hm._fetch_dem(latitude,longitude,'fixture-secret')
+        self.assertFalse(partial)
+        at=tn._sampler(dem); self.assertAlmostEqual(at(50,0)-at(-50,0),10,delta=.15)
+        r=raw(); r['dem']=dem; r['buildings']=[]
+        plan={'site':{'lot':[[-1,-1],[1,-1],[1,1],[-1,1]]}}
+        out=tn.compile_neighbourhood(r,plan,180,'map',[0,0]); grid=out['ground']
+        vals=struct.unpack('<%dh'%(grid['cols']*grid['rows']),base64.b64decode(grid['heights_b64']))
+        mid=grid['cols']//2; index=mid*grid['cols']+mid
+        self.assertAlmostEqual(vals[index]/10,0,delta=.2)
+        self.assertAlmostEqual((vals[index+10]-vals[index])/10,12,delta=.4)
+        # Empty corners outside the data radius are not missing usable DEM.
+        rotated=tn.compile_neighbourhood(r,plan,45,'dial',[0,0])
+        self.assertNotIn('elevation',rotated['missing'])
+
+    def test_lot_overlap_dedupe_roofs_and_heights(self):
+        r=raw(); r['dem']=None
+        r['buildings']=[building(0,0),building(60,0,height=7),building(100,0,w=15,d=15),
+            building(-60,0,w=8,d=8),building(-100,0,height=15)]
+        # Concave L, below .85 rectangle ratio.
+        r['buildings'].append({'id':'L','type':'house','outline':[[50,70],[70,70],[70,75],[55,75],[55,90],[50,90]]})
+        r['buildings'].append(dict(r['buildings'][1],id='duplicate'))
+        out=tn.compile_neighbourhood(r,{'site':{'lot':[[-20,-20],[20,-20],[20,20],[-20,20]]}},180,'map',[0,0])
+        houses={h['id']:h for h in out['houses']}
+        self.assertNotIn('0:0',houses); self.assertNotIn('duplicate',houses)
+        self.assertAlmostEqual(houses['60:0']['height_ft'],7*tn.FT)
+        self.assertEqual(houses['100:0']['height_ft'],19)
+        self.assertEqual(houses['-60:0']['height_ft'],10)
+        self.assertEqual(houses['-100:0']['roof'],'flat')
+        self.assertEqual(houses['L']['roof'],'hip')
+        self.assertEqual(houses['60:0']['roof'],'gable')
+        self.assertAlmostEqual(houses['60:0']['ridge_deg']%180,90)
+        # Centroid outside; 40% overlap must still remove the house.
+        r['buildings']=[building(0,0),building(10,0)]
+        overlap_plan={'site':{'lot':[[-2,-30],[54,-30],[54,30],[-2,30]]}}
+        from shapely.geometry import Polygon
+        project,_,_,lot=tn.placement(r,overlap_plan,180,[0,0])
+        poly=Polygon([project(p) for p in r['buildings'][1]['outline']])
+        self.assertFalse(lot.covers(poly.centroid))
+        self.assertGreaterEqual(poly.intersection(lot).area/poly.area,.3)
+        out=tn.compile_neighbourhood(r,overlap_plan,180,'map',[0,0])
+        self.assertFalse(out['houses'])
+
+    def test_dem_png_formula_datum_slope_missing_and_contract(self):
+        image=Image.new('RGB',(2,2)); image.putdata([(1,134,160),(1,134,4),(1,134,160),(1,134,4)])
+        png=io.BytesIO(); image.save(png,format='PNG')
+        w,h,values=hm.decode_dem(png.getvalue())
+        self.assertEqual((w,h),(2,2)); self.assertAlmostEqual(values[0],0)
+        self.assertAlmostEqual(values[1],-15.6)
+        r=raw(); out=tn.compile_neighbourhood(r,{'site':{'lot':[[-1,-1],[1,-1],[1,1],[-1,1]]}},180,'map',[0,0])
+        grid=out['ground']; vals=struct.unpack('<%dh'%(grid['cols']*grid['rows']),base64.b64decode(grid['heights_b64']))
+        def at(x,y): return vals[round((y-grid['origin'][1])/12)*grid['cols']+round((x-grid['origin'][0])/12)]/10
+        # Anchor footprint centroid at x=2m, translated to lot centroid 0.
+        self.assertAlmostEqual(at(0,0),0,delta=.4)
+        self.assertAlmostEqual(at(120,0)-at(0,0),120/72,delta=.4)
+        self.assertEqual(grid['step_ft'],12); self.assertEqual(out['radius_ft'],1100)
+        high=tn.pack_grid([0,0],1,2,2,[4500,4500.1,4500.2,None])
+        self.assertEqual(tn._sampler(high)(0,0),4500)
+        self.assertIsNone(tn._sampler(high)(1,1))
+        driver="""
+import {readFileSync} from 'node:fs'; import {pathToFileURL} from 'node:url';
+const i=JSON.parse(readFileSync(process.argv[2])); const c=await import(pathToFileURL(i.root+'/static/twin/neighbourhood/contract.js'));
+const e=c.validateNeighbourhood(i.payload); if(e.length) throw Error(JSON.stringify(e));
+"""
+        code,output=run_node(driver,{'root':ROOT.as_posix(),'payload':out}); self.assertEqual(code,0,output)
+        for piece,missing in (('dem','elevation'),('terrain','land_cover'),('buildings','footprints')):
+            r=raw(); r[piece]=None if piece=='dem' else []; r['missing']=[]
+            out=tn.compile_neighbourhood(r,PLAN,180,'default',[0,0])
+            self.assertIn(missing,out['missing'])
+            if piece=='dem': self.assertIsNone(out['ground'])
+
+
+class FetchTests(unittest.TestCase):
+    def setUp(self):
+        self.stack=ExitStack(); self.addCleanup(self.stack.close)
+        self.directory=self.stack.enter_context(tempfile.TemporaryDirectory(prefix='neighbourhood_cache_'))
+        for obj,name,value in ((storage,'DB_PATH',str(Path(self.directory)/'db.json')),
+            (hm,'lookup_context',('Fixture home','fixture-secret','fixture-key')),
+            (hm.maps,'get_map_option',False),(hm.maps,'geocode_address',(40,-75)),
+            (storage,'get_cached_geocode',{'precision':'exact'}),(twin_store,'current',PLAN),
+            (twin_site,'site',{'front_bearing_deg':180,'front_bearing_source':'map'})):
+            self.stack.enter_context(patch.object(obj,name,return_value=value) if callable(getattr(obj,name)) else patch.object(obj,name,value))
+        self.fetch=self.stack.enter_context(patch.object(hm,'fetch_raw',return_value=raw()))
+
+    def wait(self):
+        if tn._job: tn._job.join(10)
+        self.assertFalse(tn._job and tn._job.is_alive())
+
+    def test_fetch_keep_refresh_failure_cooldown_revision_and_privacy(self):
+        before=main._house_twin_revision({})['neighbourhood']
+        tn.read(); self.wait(); out=tn.read(); self.assertEqual(out['status'],'ready')
+        self.assertNotEqual(before,main._house_twin_revision({})['neighbourhood'])
+        self.assertEqual(self.fetch.call_count,1); tn.read(); self.assertEqual(self.fetch.call_count,1)
+        stamp=out['stamp']; revision=main._house_twin_revision({})['neighbourhood']
+        tn.save_shift({'shift_ft':[12,-5]}); self.assertNotEqual(stamp,tn.read()['stamp'])
+        self.assertNotEqual(revision,main._house_twin_revision({})['neighbourhood'])
+        self.fetch.side_effect=RuntimeError('fixture-secret provider url')
+        tn.refresh(); self.wait(); self.assertEqual(tn.read()['status'],'ready')
+        self.assertEqual(self.fetch.call_count,2)
+        for file in Path(self.directory).glob('house_neighbourhood*.json'):
+            text=file.read_text(); self.assertLess(file.stat().st_size,2_000_000)
+            for word in ('Fixture home','fixture-secret','latitude','longitude','"lat"','"lon"'):
+                self.assertNotIn(word,text)
+        print('synthetic raw bytes:',(Path(self.directory)/'house_neighbourhood_raw.json').stat().st_size)
+        # No kept copy and failed fetch: GET waits an hour, manual refresh retries.
+        (Path(self.directory)/'house_neighbourhood_raw.json').unlink()
+        self.assertEqual(tn.read()['status'],'unavailable'); self.assertEqual(self.fetch.call_count,2)
+        tn.refresh(); self.wait(); self.assertEqual(self.fetch.call_count,3)
+
+    def test_identity_change_restart_compile_and_cooldown_expiry(self):
+        tn.read(); self.wait(); first=tn.read()
+        tn._cache=None; tn._failures.clear()  # A process restart keeps the files.
+        self.assertEqual(tn.read()['stamp'],first['stamp']); self.assertEqual(self.fetch.call_count,1)
+        with patch.object(tn,'COMPILE_VERSION',tn.COMPILE_VERSION+1):
+            self.assertNotEqual(tn.read()['stamp'],first['stamp'])
+        self.assertEqual(self.fetch.call_count,1)
+        with patch.object(hm,'lookup_context',return_value=('Other fixture home','fixture-secret','other-key')):
+            self.assertEqual(tn.read()['status'],'fetching'); self.wait()
+            self.assertEqual(tn.read()['status'],'ready'); self.assertEqual(self.fetch.call_count,2)
+        self.fetch.side_effect=RuntimeError('fixture-secret')
+        tn.read(); self.wait()  # Original identity needs its copy again.
+        self.assertEqual(tn.read()['status'],'unavailable')
+        count=self.fetch.call_count
+        tn._failures.clear(); self.assertEqual(tn.read()['status'],'unavailable')
+        self.assertEqual(self.fetch.call_count,count)
+        with patch.object(tn.time,'time',return_value=tn.time.time()+3601):
+            self.assertEqual(tn.read()['status'],'fetching'); self.wait()
+        self.assertEqual(self.fetch.call_count,count+1)
+
+    def test_offline_none_and_worker_errors_are_plain(self):
+        for context in ((None,None,None),('Fixture home',None,None),('Fixture home','fixture-secret',None)):
+            with patch.object(hm,'lookup_context',return_value=context):
+                self.assertEqual(tn.read()['status'],'none'); self.assertEqual(tn.refresh()['status'],'none')
+        with patch.object(hm.maps,'geocode_address',return_value=None):
+            tn.read(); self.wait(); self.assertEqual(tn.read()['status'],'none')
+        self.fetch.side_effect=RuntimeError('fixture-secret provider url')
+        tn.refresh(); self.wait()
+        response=tn.read(); self.assertEqual(response['status'],'unavailable')
+        self.assertNotIn('fixture-secret',json.dumps(response))
+
+    def test_single_flight_routes_validation_and_none(self):
+        release=threading.Event(); entered=threading.Event()
+        def slow(*args): entered.set(); release.wait(10); return raw()
+        self.fetch.side_effect=slow
+        storage.add_member({'id':'neighbour-parent','name':'Parent','role':'parent'})
+        headers={'X-Member-Token':storage.create_member_token('neighbour-parent',proof='password')}
+        client=TestClient(main.app); url='/api/house/twin/neighbourhood'
+        try:
+            self.assertEqual(client.get(url,headers=headers).json()['status'],'fetching')
+            self.assertTrue(entered.wait(2))
+            self.assertEqual(client.post(url+'/refresh',headers=headers).status_code,409)
+            self.assertEqual(client.put(url+'/shift',headers=headers,json={'shift_ft':[201,0]}).status_code,422)
+            self.assertEqual(client.put(url+'/shift',headers=headers,json={'shift_ft':[4,5]}).status_code,200)
+        finally: release.set(); self.wait()
+        self.assertEqual(client.get(url,headers=headers).json()['status'],'ready')
+        self.assertEqual(client.post(url+'/refresh',headers=headers).status_code,200); self.wait()
+        for method,path in [('GET',url),('POST',url+'/refresh'),('PUT',url+'/shift')]:
+            self.assertEqual(auth.resolve(method,path),auth.PARENTS)
+        with patch.object(auth,'enforcing',return_value=True):
+            for method,path in [('GET',url),('POST',url+'/refresh'),('PUT',url+'/shift')]:
+                self.assertIn(client.request(method,path,**({'json':{'shift_ft':[0,0]}} if method=='PUT' else {})).status_code,(401,403))
+        for shift in ([0], [True,0], ['1',0], [0,-201], None):
+            self.assertEqual(client.put(url+'/shift',headers=headers,json={'shift_ft':shift}).status_code,422)
+        with patch.object(hm,'lookup_context',return_value=('Fixture home',None,None)):
+            self.assertEqual(tn.read()['status'],'none')
+        with patch.object(storage,'get_cached_geocode',return_value={'precision':'city'}):
+            tn.refresh(); self.wait(); self.assertEqual(tn.read()['status'],'none')
+
+    def test_raw_fetch_decoded_features_dem_budget_and_partial(self):
+        import mapbox_vector_tile
+        image=Image.new('RGB',(4,4),(1,134,160)); out=io.BytesIO(); image.save(out,format='PNG')
+        tile={'road':{'features':[{'id':1,'properties':{'class':'primary'},'geometry':{'type':'LineString','coordinates':[[0,0],[4096,4096]]}}]},
+              'building':{'features':[{'id':2,'properties':{'type':'house','height':8,'min_height':1},'geometry':{'type':'Polygon','coordinates':[[[0,0],[100,0],[100,100],[0,100],[0,0]]]}}]}}
+        from unittest.mock import MagicMock
+        calls=[]
+        def get(url,**kw):
+            calls.append(url); response=MagicMock(); response.__enter__.return_value=response
+            response.content=out.getvalue() if url.endswith('pngraw') else b'tile'; return response
+        with patch.object(hm.requests,'get',side_effect=get),patch.object(mapbox_vector_tile,'decode',return_value=tile),patch.object(hm.maps,'check_usage_limits_and_spikes',return_value=True) as budget:
+            result=FETCH_RAW(40,-75,'fixture-secret')
+        self.assertEqual(result['roads'][0]['class'],'primary')
+        self.assertEqual(result['buildings'][0]['height'],8)
+        self.assertEqual(result['buildings'][0]['min_height'],1)
+        self.assertIsNotNone(result['dem']); self.assertEqual(len(calls),budget.call_count)
+        self.assertTrue(1<=sum(url.endswith('pngraw') for url in calls)<=4)
+        # Optional provider failures keep roads and name each missing piece.
+        for failed,missing in (('pngraw','elevation'),('mapbox-terrain-v2','land_cover'),('/16/','footprints')):
+            def partial(url,**kw):
+                if failed in url: raise TimeoutError('fixture-secret')
+                return get(url,**kw)
+            with patch.object(hm.requests,'get',side_effect=partial),patch.object(mapbox_vector_tile,'decode',return_value=tile),patch.object(hm.maps,'check_usage_limits_and_spikes',return_value=True):
+                result=FETCH_RAW(40,-75,'fixture-secret')
+            self.assertIn(missing,result['missing']); self.assertTrue(result['roads'])
+            if missing=='elevation': self.assertIsNone(result['dem'])
+
+
+if __name__=='__main__': unittest.main(verbosity=2)

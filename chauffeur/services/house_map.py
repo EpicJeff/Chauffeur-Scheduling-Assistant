@@ -423,7 +423,7 @@ def compile_layout(lines, buildings=(), coverage=(), addresses=(), terrain=()):
             'footprintCoverage':[[list(p) for p in shape.exterior.coords] for shape in mapped_coverage]}
 
 
-def _fetch(lat, lon, token):
+def _fetch_features(lat, lon, token, *, neighbourhood=False):
     import mapbox_vector_tile
     # Up to four road tiles plus nine building tiles; seventeen requests maximum including four land-cover tiles.
     zoom = min(15, max(8, int(math.log2(40075016.686*math.cos(math.radians(lat))/1200))))
@@ -432,7 +432,7 @@ def _fetch(lat, lon, token):
     cy = (1-math.asinh(math.tan(math.radians(lat)))/math.pi)/2*n
     meters = 40075016.686*math.cos(math.radians(lat))/n
     radius = 500/meters
-    lines, buildings, coverage, addresses, terrain = [], [], [], [], []
+    lines, buildings, coverage, addresses, terrain, roads = [], [], [], [], [], []
 
     def tile_at(z, x, y, tileset='mapbox.mapbox-streets-v8'):
         if not maps.check_usage_limits_and_spikes('vector_tiles', 1):
@@ -468,7 +468,10 @@ def _fetch(lat, lon, token):
                 if props.get('class') not in _ROADS or props.get('structure') in ('bridge','tunnel'):
                     continue
                 parts = [geo['coordinates']] if geo['type']=='LineString' else geo['coordinates'] if geo['type']=='MultiLineString' else []
-                lines.extend([[( (tx+p[0]/extent-cx)*meters, (ty+p[1]/extent-cy)*meters) for p in part] for part in parts])
+                for part in parts:
+                    points = [[(tx+p[0]/extent-cx)*meters, (ty+p[1]/extent-cy)*meters] for p in part]
+                    lines.append(points)
+                    roads.append({'id':str(feature.get('id',len(roads))), 'class':props['class'], 'points':points})
 
     # Small houses are filtered out below z16. Fetch the home tile and its
     # eight neighbors at z16, keeping the entire wall outlines and tile coverage.
@@ -476,6 +479,10 @@ def _fetch(lat, lon, token):
     ratio = 2**(16-zoom)
     hx, hy, hm = cx*ratio, cy*ratio, meters/ratio
     tiles = [(math.floor(hx)+dx,math.floor(hy)+dy) for dx in (-1,0,1) for dy in (-1,0,1)]
+    if neighbourhood:
+        reach = 1150 / 3.28084 / hm
+        tiles = [(x,y) for x in range(math.floor(hx-reach),math.floor(hx+reach)+1)
+                 for y in range(math.floor(hy-reach),math.floor(hy+reach)+1)]
     tiles.sort(key=lambda t:(t[0]+.5-hx)**2+(t[1]+.5-hy)**2)
     for tx,ty in tiles:
         try:
@@ -503,6 +510,7 @@ def _fetch(lat, lon, token):
             for polygon in polygons:
                 if polygon and len(polygon[0])>=4:
                     buildings.append({'id':feature.get('id'), 'type':props.get('type','building'),
+                                      'height':props.get('height'), 'min_height':props.get('min_height'),
                                       'outline':[local(p) for p in polygon[0]]})
     land_zoom = min(zoom,14)
     factor = 2**(zoom-land_zoom)
@@ -516,16 +524,91 @@ def _fetch(lat, lon, token):
             break  # Optional vegetation cannot discard houses or water.
         collect_land(tile,('landcover',),tx,ty,factor)
         land_count += 1
-    result = compile_layout(lines, buildings, coverage, addresses, terrain)
-    bearing = street_bearing(lat, lon, {'lines':lines,'buildings':buildings})
+    return {'lines':lines, 'roads':roads, 'buildings':buildings, 'coverage':coverage,
+            'addresses':addresses, 'terrain':terrain,
+            'terrainStatus':'available' if land_count==len(land_tiles) else 'partial' if land_count else 'unavailable',
+            'footprintStatus':'available' if len(coverage)==len(tiles) else 'partial' if coverage else 'unavailable'}
+
+
+def _fetch(lat, lon, token):
+    """Legacy layout and request/cache behaviour; no DEM requests on this path."""
+    data = _fetch_features(lat, lon, token)
+    result = compile_layout(data['lines'], data['buildings'], data['coverage'], data['addresses'], data['terrain'])
+    bearing = street_bearing(lat, lon, data)
     # North remains useful even when the illustrative scene cannot be packed.
     if result is None and bearing is not None:
         result = {'source':'generated'}
     if result is not None:
         result['bearing'] = bearing
-        result['terrainStatus'] = 'available' if land_count==len(land_tiles) else 'partial' if land_count else 'unavailable'
-        result['footprintStatus'] = 'available' if len(coverage)==9 else 'partial' if coverage else 'unavailable'
+        result['terrainStatus'] = data['terrainStatus']
+        result['footprintStatus'] = data['footprintStatus']
     return result
+
+
+def decode_dem(png):
+    """Terrain-RGB raw PNG, in metres (never apply image colour transforms)."""
+    from io import BytesIO
+    from PIL import Image
+    with Image.open(BytesIO(png)) as image:
+        if image.width > 1024 or image.height > 1024:
+            raise ValueError('Elevation tile too large')
+        rgb = image.convert('RGB')
+        return rgb.width, rgb.height, [-10000 + (r*65536+g*256+b)*.1 for r,g,b in rgb.get_flattened_data()]
+
+
+def _fetch_dem(lat, lon, token):
+    """Keep a compact geocode-local 4 m grid, independent of plan placement."""
+    from services.twin_neighbourhood import pack_grid
+    z, reach, step = 14, 1150/3.28084, 4
+    n = 2**z
+    cx = (lon+180)/360*n
+    cy = (1-math.asinh(math.tan(math.radians(lat)))/math.pi)/2*n
+    meters = 40075016.686*math.cos(math.radians(lat))/n
+    tiles, partial = {}, False
+    for x in range(math.floor(cx-reach/meters),math.floor(cx+reach/meters)+1):
+        for y in range(math.floor(cy-reach/meters),math.floor(cy+reach/meters)+1):
+            try:
+                if not maps.check_usage_limits_and_spikes('vector_tiles', 1):
+                    raise ValueError('Map allowance reached')
+                with requests.get(f'https://api.mapbox.com/v4/mapbox.mapbox-terrain-dem-v1/{z}/{x % n}/{y}.pngraw',
+                                  params={'access_token':token},timeout=(3,5)) as response:
+                    response.raise_for_status()
+                    if len(response.content) > 4_000_000:
+                        raise ValueError('Elevation tile too large')
+                    tiles[x,y] = decode_dem(response.content)
+            except Exception:
+                partial = True  # Keep successful tiles, without leaking provider URLs.
+    if not tiles:
+        return None, True
+    half = math.ceil(reach/step)*step
+    size = int(2*half/step)+1
+    values = []
+    for row in range(size):
+        for col in range(size):
+            u, v = cx+(-half+col*step)/meters, cy+(-half+row*step)/meters
+            x,y = math.floor(u),math.floor(v)
+            tile = tiles.get((x,y))
+            if tile is None:
+                values.append(None)
+            else:
+                w,h,heights = tile
+                # Pixel centres; edge pixels are clamped at tile boundaries.
+                px,py = max(0,min(w-1,(u-x)*w-.5)),max(0,min(h-1,(v-y)*h-.5))
+                a,b = math.floor(px),math.floor(py)
+                fx,fy = px-a,py-b
+                values.append(sum(heights[min(h-1,b+j)*w+min(w-1,a+i)]*weight
+                                  for i,j,weight in ((0,0,(1-fx)*(1-fy)),(1,0,fx*(1-fy)),(0,1,(1-fx)*fy),(1,1,fx*fy))))
+    return pack_grid([-half,-half],step,size,size,values), partial
+
+
+def fetch_raw(lat, lon, token):
+    """Decoded features only; no geographic coordinates or provider secrets."""
+    data = _fetch_features(lat, lon, token, neighbourhood=True)
+    data['dem'], dem_missing = _fetch_dem(lat, lon, token)
+    data['missing'] = ([ 'elevation' ] if dem_missing else []) + (
+        ['land_cover'] if data['terrainStatus'] != 'available' or not data['terrain'] else []) + (
+        ['footprints'] if data['footprintStatus'] != 'available' or not data['buildings'] else [])
+    return data
 
 
 
