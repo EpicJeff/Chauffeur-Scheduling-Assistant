@@ -149,11 +149,11 @@ state is `on` (same identification as `areas()`).
   `round(100 * fraction(chosen zone mask))`. Shown as `· 63%` on the mower label while a job
   exists and in the mower card as "This job: 63% cut".
 - Look: one mesh per mower over the chosen zones' triangles, its own `ShaderMaterial`
-  sampling the mask (R8 `DataTexture`, linear filter), uploaded at most twice a second.
-  Cut = fresh lawn green with a faint stripe sheen along the mower's travel; uncut = a
+  sampling the mask (RG8 `DataTexture`: R = cut, G = travel heading; linear filter), uploaded at most twice a second.
+  Cut = fresh lawn green with a stripe sheen from the heading each pass bent the grass, relative to the view; uncut = a
   slightly warmer, taller-looking tint. Draws only while the Mowing mode is on and a job
   exists. Added to `warmObjects`.
-- Cost: 1 draw per mower with a job, 1 program, 1 sampler, 1 MB mask per mower; no lawn,
+- Cost: 1 draw per mower with a job, 1 program, 1 sampler, 2 MB mask per mower (task 7; task 6 shipped R8, 1 MB); no lawn,
   ground or bake program changes.
 
 ## Tasks
