@@ -25,7 +25,63 @@ from services.twin_lighting_rev import lighting_fingerprint
 DATA_DIR = os.path.join(os.path.dirname(storage.DB_PATH), 'twin')
 HISTORY_KEEP = 50
 logger = logging.getLogger(__name__)
-_LOCK = threading.RLock()
+_CHANGE_LISTENERS = []
+_CHANGES = threading.local()
+
+
+def add_change_listener(fn):
+    """Observe published house changes; return an unsubscribe function."""
+    _CHANGE_LISTENERS.append(fn)
+    def remove():
+        if fn in _CHANGE_LISTENERS:
+            _CHANGE_LISTENERS.remove(fn)
+    return remove
+
+
+def _dispatch_change():
+    for listener in tuple(_CHANGE_LISTENERS):
+        try:
+            listener()
+        except Exception:
+            logger.exception('Twin change listener failed')
+
+
+class _StoreLock:
+    """Defer publication until the outermost store lock leaves, including callers
+    that pair several store operations under one lock (editor HTTP and builds)."""
+    def __init__(self):
+        self.lock = threading.RLock()
+
+    def acquire(self, *args, **kwargs):
+        return self.lock.acquire(*args, **kwargs)
+
+    def _is_owned(self):
+        return self.lock._is_owned()
+
+    def release(self):
+        self.lock.release()
+        if not self._is_owned() and getattr(_CHANGES, 'pending', False):
+            _CHANGES.pending = False
+            _dispatch_change()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+_LOCK = _StoreLock()
+
+
+def notify_change():
+    if _LOCK._is_owned():
+        _CHANGES.pending = True
+    else:
+        _dispatch_change()
+
+
 LIFECYCLE = threading.RLock()
 _MASTER_LOCKS = weakref.WeakValueDictionary()  # Only active page readers retain locks.
 _READ_KEY = None
@@ -63,8 +119,13 @@ def _state(settings=None):
 
 
 def _save(row):
+    before = storage.get_settings().get('house_twin') or {}
     storage.patch_settings({'house_twin': row})
     _invalidate_reads()
+    # Metadata-only writes (sources, performance, tombstones, stale rounds) do
+    # not move the displayed house. Place includes lot bearing and buildings.
+    if any(before.get(key) != row.get(key) for key in ('current', 'generation', 'place')):
+        notify_change()
 
 
 def _invalidate_reads():

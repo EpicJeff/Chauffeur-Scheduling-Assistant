@@ -1,12 +1,14 @@
 import { base } from './twin_library.js';
 import { setPlantSpecies } from './plant_species.js';
+import { shareServerStream } from './server_stream.js';
 
 export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + path, init) } = {}) {
   const halt = new AbortController();
   view.plantSpecies = {}; setPlantSpecies({});
-  let initial = true, revision = null, busy = null, rerun = false, stream = null, channel = null, debounce = null, timer = null;
+  let initial = true, revision = null, busy = null, rerun = false, timer = null;
+  const stopStream = shareServerStream();
   function stop() {
-    halt.abort(); clearInterval(timer); clearTimeout(debounce); stream?.close(); channel?.close();
+    halt.abort(); clearInterval(timer); stopStream();
   }
   function check() {
     if (halt.signal.aborted) return Promise.resolve();
@@ -46,42 +48,6 @@ export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + p
   document.addEventListener('chf-server-update', check, { signal: halt.signal });
   // Picker reads remain parent-only; they signal a fresh viewer-safe read.
   document.addEventListener('chf-plant-species', check, { signal: halt.signal });
-  // Nav already forwards this stream on panels. Other viewers share one debounced
-  // subscription with exactly the same 1.5 s burst window as nav.
-  if (new URLSearchParams(location.search).get('panel') !== 'true' && typeof EventSource === 'function') {
-    const pushed = () => {
-      if (halt.signal.aborted) return;
-      clearTimeout(debounce); debounce = setTimeout(check, 1500);
-    };
-    const open = () => {
-      if (halt.signal.aborted) return;
-      try {
-        const url = base() + 'api/stream';
-        stream = new EventSource(window.chfAuthUrl ? window.chfAuthUrl(url) : url);
-        stream.onmessage = event => {
-          if (event.data !== 'update' || halt.signal.aborted) return;
-          pushed();
-          try { channel?.postMessage('update'); } catch { /* closed while stopping */ }
-        };
-      } catch (error) { console.error('Plant species update stream failed:', error); }
-    };
-    // A browser allows six connections per host and each twin tab already holds two
-    // streams. One tab holds this one and tells the others; when it closes, the next
-    // tab takes over.
-    if (typeof BroadcastChannel === 'function' && globalThis.navigator?.locks?.request) {
-      channel = new BroadcastChannel('chf-plant-stream');
-      channel.onmessage = pushed;
-      navigator.locks.request('chf-plant-stream', { signal: halt.signal }, () => {
-        open();
-        return new Promise(resolve => {
-          if (halt.signal.aborted) resolve();
-          else halt.signal.addEventListener('abort', resolve, { once: true });
-        });
-      }).catch(error => {
-        if (!halt.signal.aborted) console.error('Plant species update stream failed:', error);
-      });
-    } else open();
-  }
   timer = setInterval(check, 60000);
   const ready = check();
   return { check, stop, ready };

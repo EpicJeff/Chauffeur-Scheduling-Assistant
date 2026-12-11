@@ -23,6 +23,7 @@ import { applyWaterLook } from './effects/water_surface.js';
 import { base, disposeObject, manifest, currentMaterial, applyMaterialParams, copyMaterialParams, alphaModeOf, scaleStyledFadeAlpha } from './twin_library.js';
 import { watchMaterialCatalogue } from './material_watch.js';
 import { watchPlantSpecies } from './plant_watch.js';
+import { watchTwinPlan } from './plan_watch.js';
 import { grassLawn } from './yard_grass.js';
 import { TIERS, pickTier, rendererName } from './twin_tiers.js';
 import { hostPoint } from './twin_hosts.js';
@@ -1343,13 +1344,16 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     orthoName() { return camera.isOrthographicCamera && state.camera.startsWith('ortho-') ? state.camera.slice(6) : null; },
     saveView() {
       return { ...poseOf(), perspectivePose, lastOrtho, perspectiveControls: perspectiveControls && { ...perspectiveControls },
-        state: { ...state }, navigation: view.levels?.save(), levels: visibleLevels && [...visibleLevels],
+        state: { ...state }, navigation: view.levels?.save(), navigationTilt: view.levels?.tilt(), levels: visibleLevels && [...visibleLevels],
         faint: [...new Set([...faded.keys()].map(o => { for (let p = o; p; p = p.parent) if (p.userData.levelKey) return p.userData.levelKey; }).filter(Boolean))] };
     },
-    restoreView(saved) {
+    restoreView(saved, {keepCard = false} = {}) {
       view.cancelCameraMotion?.();
-      if (saved.navigation && view.levels) view.levels.restore(saved.navigation);
+      if (saved.navigation && view.levels) {
+        if (view.levels.restore(saved.navigation, {keepCard}) === false) return false;
+      }
       else { view.setView(saved.state.view); view.showLevels(saved.levels, { faint: saved.faint }); }
+      if (keepCard) view.levels?.setTilt(saved.navigationTilt || 0);
       // Mode and Game view are device preferences, not part of a saved view.
       Object.assign(state, saved.state, { unlit: state.unlit, viewMode: state.viewMode, gameView: state.gameView });
       state.weatherPreview=weatherPreview.get()?.preview || null;
@@ -1798,7 +1802,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     setMirrorStillHz(hz) { reflections.setMirrorStillHz(hz); render(); },
     setProbeCloudSeconds(seconds) { reflections.setProbeCloudSeconds(seconds); },
-    async setStage(next) {
+    async setStage(next, { rebuild = true } = {}) {
       if (next?.mirror_still_hz !== undefined) reflections.setMirrorStillHz(next.mirror_still_hz);
       if (next?.probe_cloud_s !== undefined) reflections.setProbeCloudSeconds(next.probe_cloud_s);
       if (!next || !Number.isFinite(next.radius) || next.radius < 30 || next.radius > 1000) return;
@@ -1807,7 +1811,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const before = JSON.stringify(stageForPlan(plan));
       stageOverride = radius;
       syncStage(plan);
-      if (before !== JSON.stringify(stageForPlan(plan))) await view.rebuild(plan);
+      if (rebuild && before !== JSON.stringify(stageForPlan(plan))) await view.rebuild(plan);
     },
     setUnlit(on, { deferRender = false } = {}) {
       on = !!on;
@@ -1868,6 +1872,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     setSite(next) {
       if (JSON.stringify(site) === JSON.stringify(next || {})) return;
       site = next || {}; updateTime();
+    },
+    setKit(next) {
+      // Material watchers retain this manifest's identity across style changes.
+      const manifest = kit.manifest || {};
+      for (const id of Object.keys(manifest)) delete manifest[id];
+      Object.assign(manifest, next.manifest || {});
+      for (const key of Object.keys(kit)) delete kit[key];
+      Object.assign(kit, next, { manifest });
     },
     setLiveLamps(on) {
       // Drawn from the view's own state both ways, never restored from a copy:
@@ -3150,6 +3162,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         timing.yard_rebuilt_parts = reuseYard ? [] : next.yardGroup?.userData.yardRebuiltParts || [];
       }
       const levelsToRestore = visibleLevels && [...visibleLevels];
+      const savedView = !editor && view.levels ? view.saveView() : null;
       const faintToRestore = [...new Set([...faded.keys()].map(o => {
         for (let p = o; p; p = p.parent) if (p.userData.levelKey) return p.userData.levelKey;
         return null;
@@ -3223,10 +3236,17 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }, {explicit: true});
       }
       if (!editor) {
-        const saved = view.levels?.save(); view.levels?.stop();
+        view.levels?.stop();
         view.levels = createLevels(view, {host: el, visibility: key => {viewing.select(key); applyLights();}});
-        if (!view.levels.go(saved?.state || {level: 'house'}, {immediate: true}))
-          view.levels.go({level: 'house'}, {immediate: true});
+        if (savedView) {
+          const nav = savedView.navigation.state;
+          const building = plan.buildings.find(b => b.id === nav.building);
+          const valid = (!nav.building || building)
+            && (!nav.floor || building?.levels.some(l => l.id === nav.floor))
+            && (!nav.room || (building?.rooms || plan.site?.yard_rooms || []).some(r => r.id === nav.room));
+          if (!valid || view.restoreView(savedView, {keepCard: true}) === false)
+            view.levels.go({level: 'house'}, {immediate: true, idle: true});
+        } else view.levels.go({level: 'house'}, {immediate: true});
       } else {
         view.setView(twin.groups.levels[state.view] ? state.view : 'ext');
         if (view.orthoName()) view.setOrtho(view.orthoName());
@@ -3265,6 +3285,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       view.gridDebug?.stop();
       view.materialWatcher?.stop();
       view.plantWatcher?.stop();
+      view.planWatcher?.stop();
       for (const release of [...materialBindings.values()]) release();
       view.levels?.stop();
       clearInterval(timeTimer); clearTimeout(previewIdle);
@@ -3807,6 +3828,7 @@ async function boot() {
     if (!kitResponse.ok) throw new Error('Could not load the house style.');
     const kit = await kitResponse.json();
     const view = await mountTwin(host, { plan: snapshot.plan, kit, round: snapshot.round ?? null, site: snapshot.site, stage:snapshot.stage });
+    view.planWatcher = watchTwinPlan(view, { revision: snapshot.revision ?? { round: snapshot.round ?? null, kit_id: snapshot.kit_id } });
     document.getElementById('twin-tier').textContent = view.tier[0].toUpperCase() + view.tier.slice(1);
     const sync = () => {
       document.querySelectorAll('[data-time]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.time === view.state.time)));

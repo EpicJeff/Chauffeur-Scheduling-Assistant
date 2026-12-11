@@ -1066,7 +1066,7 @@
         //     re-announced as a DOM event so each page refreshes its own data
         //     its own way (the board's load(), the screensaver's hero).
         if (isPanel && typeof EventSource !== 'undefined') {
-            let chfBootId = null, chfEs = null, chfUpdateDebounce = null;
+            let chfBootId = null, chfEs = null, chfUpdateDebounce = null, chfTwinDebounce = null;
             const chfConnectStream = () => {
                 if (chfEs) { try { chfEs.close(); } catch (e) { } }
                 // The token rides the query string: EventSource can set no
@@ -1080,6 +1080,10 @@
                         chfBootId = id;
                     } else if (d === 'profile') {
                         window.location.reload();
+                    } else if (d === 'twin') {
+                        clearTimeout(chfTwinDebounce);
+                        chfTwinDebounce = setTimeout(() =>
+                            document.dispatchEvent(new CustomEvent('chf-twin-update')), 400);
                     } else if (d === 'update') {
                         // Solves can land in bursts; one repaint per burst.
                         clearTimeout(chfUpdateDebounce);
