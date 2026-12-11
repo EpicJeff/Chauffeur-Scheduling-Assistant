@@ -3957,7 +3957,8 @@ with isolated_data():
         desktop, served = Mock(), Mock(port=12345)
         served.browser.return_value = nullcontext(desktop)
         probe = dict(calls=20, triangles=1000, programs=8)
-        desktop.evaluate.side_effect = lambda *_args: dict(probe)
+        diagnostic = dict(stats=dict(enabled=True, voices=6, types=dict(mower=1, fan=1)))
+        desktop.evaluate.side_effect = lambda code, *_args: dict(diagnostic) if code == '() => window.__twin.soundCaptureStats' else dict(probe)
         sound_toggle = Mock()
         desktop.locator.side_effect = lambda selector: sound_toggle if selector == '#twin-sound-toggle' else Mock(is_visible=lambda: False)
         with tempfile.TemporaryDirectory() as directory, \
@@ -3968,7 +3969,13 @@ with isolated_data():
         self.assertEqual(result['render']['off'], result['render']['on'])
         self.assertEqual([c.args[1] for c in save.call_args_list], ['twin-sound', 'twin-sound-wall'])
         self.assertEqual(sound_toggle.click.call_count, 2)
-        self.assertIn('--autoplay-policy=no-user-gesture-required', served.browser.call_args.kwargs['launch_args'])
+        self.assertNotIn('--autoplay-policy=no-user-gesture-required', served.browser.call_args.kwargs['launch_args'])
+        self.assertEqual(served.browser.call_count, 1)
+        self.assertEqual(result['autoplay'], 'gesture')
+        self.assertEqual(result['wall']['autoplay'], 'gesture')
+        self.assertEqual(result['stats']['types'], dict(mower=1, fan=1))
+        self.assertEqual(result['wall']['stats']['types'], dict(mower=1, fan=1))
+        self.assertEqual(sum(c.args[0] == demo.SOUND_READY for c in desktop.wait_for_function.call_args_list), 2)
         with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as capture:
             demo.capture(out, ['twin-overview', 'twin-sound'])
         self.assertEqual([c.args[1] for c in capture.call_args_list], [['twin-overview'], ['twin-sound']])
@@ -3981,17 +3988,101 @@ with isolated_data():
 let soundFrames=0;
 globalThis.requestAnimationFrame=fn=>queueMicrotask(fn);
 const ctx={state:'running',baseLatency:.01};
-window.__twin={sound:{stats:()=>({enabled:true,voices:4,mainMs:soundFrames}),context:()=>ctx},
+const types={mower:1,fan:1};let voices=6,enabled=true;
+const engineStats={enabled,voices,types,mainMs:0};
+window.__twin={sound:{stats:()=>Object.assign(engineStats,{enabled,voices,mainMs:soundFrames}),context:()=>ctx},
  renderer3:{info:{reset(){},render:{calls:8,triangles:42},programs:[1,2]}},render(){soundFrames++;}};
 const stats=await eval(input.stats);
 assert.equal(soundFrames,120);assert.equal(stats.frames,120);assert.equal(stats.mainMs,60.5);
 assert.deepEqual(stats.ctx,{state:'running',baseLatency:.01,outputLatency:null});
-assert.equal(stats.stats.voices,4);
+assert.equal(stats.stats.voices,6);assert.deepEqual(stats.stats.types,{mower:1,fan:1});
+assert.equal(window.__twin.soundCaptureStats,stats);
+assert.notEqual(stats.stats,engineStats);assert.notEqual(stats.stats.types,types);
+engineStats.voices=0;engineStats.mainMs=999;types.mower=0;types.fan=0;
+assert.equal(stats.stats.voices,6);assert.equal(stats.stats.mainMs,120);
+assert.deepEqual(stats.stats.types,{mower:1,fan:1});types.mower=1;types.fan=1;
+const ready=eval('('+input.ready+')');assert.equal(ready(),true);
+for(const key of ['mower','fan']){types[key]=0;assert.equal(ready(),false);types[key]=1;}
+voices=4;assert.equal(ready(),false);voices=6;enabled=false;assert.equal(ready(),false);
 const render=eval('('+input.render+')')();
 assert.deepEqual(render,{calls:8,triangles:42,programs:2});
 '''
-        code, output = run_node(driver, dict(root=ROOT.as_posix(), stats=demo.SOUND_STATS, render=demo.SOUND_RENDER))
+        code, output = run_node(driver, dict(root=ROOT.as_posix(), stats=demo.SOUND_STATS, render=demo.SOUND_RENDER, ready=demo.SOUND_READY))
         self.assertEqual(code, 0, output)
+
+    def test_sound_still_readiness_matches_measurement_for_desktop_and_wall(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        from twin_editor_dom import PRELUDE, run_node
+        driver = PRELUDE + r'''
+location.pathname='/house/twin';
+for(const [tag,id] of [['canvas',''],['button','twin-sound-toggle'],['input','twin-sound-volume']]){
+ const el=new Element(tag);el.id=id;document.body.append(el);
+}
+const toggle=document.querySelector('#twin-sound-toggle');toggle.setAttribute('aria-pressed','true');
+const s={enabled:true,voices:5,types:{mower:1,fan:1}};
+window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}]},stats:()=>({triangles:42}),sound:{stats:()=>s}};
+const check=eval('('+input.check+')'),ready=eval('('+input.ready+')');
+for(const shot of ['twin-sound','twin-sound-wall']){
+ const spec={shot,final:true};
+ assert.equal(check(spec).ready,true);assert.equal(ready(),true);
+ for(const [object,key,bad] of [[s,'voices',4],[s,'enabled',false],[s.types,'mower',0],[s.types,'fan',0]]){
+  const good=object[key];object[key]=bad;
+  assert.equal(check(spec).ready,false);assert.equal(ready(),false);
+  assert.equal(check({shot}).ready,true,'pre-gesture surface can still become ready');object[key]=good;
+ }
+ toggle.setAttribute('aria-pressed','false');assert.equal(check(spec).ready,false);
+ toggle.setAttribute('aria-pressed','true');
+}
+'''
+        code, output = run_node(driver, dict(root=ROOT.as_posix(), check=demo.SURFACE_STATE, ready=demo.SOUND_READY))
+        self.assertEqual(code, 0, output)
+
+    def test_sound_capture_relaunches_with_flag_only_when_gesture_context_stays_suspended(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo, demo_seed
+        now = demo_seed.demo_morning()
+        data = dict(demo_seed.household(now.date()), capture_time=now.isoformat(),
+                    panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock())
+        first, fallback, served = Mock(), Mock(), Mock(port=12345)
+        served.browser.side_effect = [nullcontext(first), nullcontext(fallback)]
+        probe = dict(calls=20, triangles=1000, programs=8)
+        first.evaluate.side_effect = lambda code, *_: 'suspended' if code == demo.SOUND_CONTEXT_STATE else dict(probe)
+        fallback.evaluate.side_effect = lambda *_: dict(probe)
+        first.wait_for_function.side_effect = lambda code, **_: (_ for _ in ()).throw(RuntimeError('gesture blocked')) if code == demo.SOUND_CONTEXT_RUNNING else None
+        for page in (first, fallback):
+            page.locator.return_value.is_visible.return_value = False
+        capture_sound = demo._capture_sound
+        def capture_prepared(page, *args, **kwargs):
+            if page is fallback:
+                self.assertTrue(any(c.args[0] is fallback and c.args[4] == 'family'
+                                    for c in prepare.call_args_list))
+            return capture_sound(page, *args, **kwargs)
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(demo, '_wait_surface'), patch.object(demo, '_assert_surface'), \
+             patch.object(demo, '_settle'), patch.object(demo, '_save_still'), \
+             patch.object(demo, 'prepare', wraps=demo.prepare) as prepare, \
+             patch.object(demo, '_capture_sound', side_effect=capture_prepared):
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path(directory), ['twin-sound'])
+            result = json.loads((Path(directory) / 'twin-sound.json').read_text())
+        launches = [call.kwargs['launch_args'] for call in served.browser.call_args_list]
+        self.assertNotIn('--autoplay-policy=no-user-gesture-required', launches[0])
+        self.assertIn('--autoplay-policy=no-user-gesture-required', launches[1])
+        self.assertEqual(result['autoplay'], 'flag')
+        self.assertEqual(result['wall']['autoplay'], 'flag')
+        fallback.clock.set_fixed_time.assert_called_once_with(now)
+        self.assertTrue(any('chauffeur_device_token' in c.args[0] for c in fallback.add_init_script.call_args_list))
+        fallback.context.route.assert_called_once()
+
+    def test_sound_capture_does_not_fallback_for_a_running_context_or_missing_voices(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_capture as demo
+        page = Mock()
+        page.evaluate.return_value = 'running'
+        page.wait_for_function.side_effect = lambda code, **_: (_ for _ in ()).throw(RuntimeError('voice failure')) if code == demo.SOUND_CONTEXT_RUNNING else None
+        with tempfile.TemporaryDirectory() as directory, patch.object(demo, '_settle'):
+            with self.assertRaisesRegex(RuntimeError, 'voice failure'):
+                demo._capture_sound(page, Mock(), Mock(), Path(directory))
 
     def test_sound_seed_guard_and_roundtrip(self):
         code = r'''
@@ -4006,7 +4097,8 @@ except RuntimeError: pass
 else: raise AssertionError('seed must require isolated storage')
 with isolated_data():
     data,fake=seed.seed()
-    seed.seed_sound(fake)
+    capture_time='2030-06-18T09:00:00-04:00'
+    seed.seed_sound(fake,capture_time=capture_time)
     from services import twin_store
     model=twin_store.current_model()
     pool=model['site']['pool']
@@ -4015,6 +4107,60 @@ with isolated_data():
     if isinstance(pits,dict): pits=[pits]
     assert any(fake.states.get(p.get('entity'),{}).get('state')=='on' for p in pits)
     assert any(f['type'] in ('waterfall','fountain') and fake.states.get(f.get('entity'),{}).get('state')=='on' for f in model['effect_fixtures'])
+    assert any(p.get('object_kind')=='mower' and fake.states[p['mower_entity']]['state']=='mowing' for p in model['site']['furniture'])
+    assert fake.states['fan.demo_sound_ceiling']['state']=='on'
+    assert any(d['id']=='demo-sound-fan' and d['area_id']=='demo-living' for d in fake.devices)
+    assert fake.states['device_tracker.demo_clover']['last_updated']==capture_time
+    import copy
+    devices=copy.deepcopy(model['buildings'][0]['devices'])
+    fan_devices=copy.deepcopy([d for d in fake.devices if d['id']=='demo-sound-fan'])
+    seed.seed_sound(fake,capture_time=capture_time)
+    model=twin_store.current_model()
+    assert model['buildings'][0]['devices']==devices
+    assert [d for d in fake.devices if d['id']=='demo-sound-fan']==fan_devices
+    assert sum(d['id']=='device:demo-sound-fan' for d in devices)==1
+    assert sum(d['id']=='demo-sound-fan' for d in fake.devices)==1
+    from main import house_live
+    from starlette.requests import Request
+    layout=house_live(Request({'type':'http','headers':[],'query_string':b''}))
+    marker=next(m for m in layout['markers'] if m['entity_id']=='fan.demo_sound_ceiling')
+    assert marker['placed'] and marker['location_valid']
+    assert marker['at']==[18,11,9.5] and marker['host']['ceiling']=='rm1'
+    import math
+    def check_clearance(model):
+        from services.twin_ha import _inside
+        site=model['site']
+        pit=next(p for p in site['fire_pit'] if p['id']=='demo-sound-pit')
+        at,radius=pit['at'],pit['radius']
+        assert at==[55,32] and radius==2
+        def boundary_distance(poly):
+            distances=[]
+            for a,b in zip(poly,poly[1:]+poly[:1]):
+                dx,dy=b[0]-a[0],b[1]-a[1]
+                u=max(0,min(1,((at[0]-a[0])*dx+(at[1]-a[1])*dy)/(dx*dx+dy*dy))) if dx or dy else 0
+                distances.append(math.dist(at,[a[0]+u*dx,a[1]+u*dy]))
+            return min(distances)
+        def clears(poly):
+            assert len(poly)>=3
+            assert not _inside(at,poly) and boundary_distance(poly)>radius
+        assert _inside(at,site['lot']) and boundary_distance(site['lot'])>radius
+        for building in model['buildings']:
+            angle=math.radians(building.get('rotation',0));c,s=math.cos(angle),math.sin(angle)
+            x,y=building.get('position',[0,0])
+            footprints=[row[key] for rows,key in [('levels','outline'),('rooms','polygon'),('roofs','area')]
+                        for row in building.get(rows,[]) if row.get(key)]
+            assert footprints,building['id']
+            for poly in footprints: clears([[x+px*c-py*s,y+px*s+py*c] for px,py in poly])
+        clears(site['pool']['polygon'])
+        for tree in site.get('planting',[]):
+            assert math.dist(at,tree['at'])>radius
+    check_clearance(model)
+    # Exercise the alternate demo with its existing tree and pool as well.
+    seed.seed_view_modes()
+    seed.seed_sound(fake,capture_time=capture_time)
+    model=twin_store.current_model()
+    assert model['site']['planting']
+    check_clearance(model)
     assert not fake.calls
 '''
         result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,

@@ -18,6 +18,10 @@ export const SOUND_TYPES = Object.freeze({
   gas_fire: {ref_ft: 5, positional: true, indoor: false, level: .35},
   steam: {ref_ft: 4, positional: true, indoor: false, level: .2},
   mist: {ref_ft: 4, positional: true, indoor: false, level: .25},
+  mower: {ref_ft: 6, positional: true, indoor: false, level: .4},
+  garage_door: {ref_ft: 6, positional: true, indoor: false, level: .45},
+  fan: {ref_ft: 4, positional: true, indoor: true, level: .18},
+  hvac: {ref_ft: 5, positional: true, indoor: true, level: .2},
   rain: {ref_ft: 0, positional: false, indoor: false, level: .6},
   wind: {ref_ft: 0, positional: false, indoor: false, level: .45},
 });

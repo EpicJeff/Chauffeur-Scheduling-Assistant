@@ -27,7 +27,7 @@ INVENTED_TEXT = frozenset((
     'Imaginary music loft', 'Make-believe craft studio', 'Moonbeam lantern', 'Starlight floor lamp',
     'Cloud room temperature', 'Cloud room', 'Demo ground', 'Demo cottage', 'Demo hip wing', 'Garden awning', 'Porch camera',
     'Demo sofa', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo garage sensor', 'Demo Weeping Maple',
-    'Seat', 'Frame', 'Cushion', 'Glass', 'Clover rover', 'Clover rover dock',
+    'Seat', 'Frame', 'Cushion', 'Glass', 'Clover rover', 'Clover rover dock', 'Demo ceiling fan',
     'Demo lighting pack', 'Wall sconce', 'Table lamp', 'Side table', 'Planter',
     'Demo TV', 'Body', 'Screen', 'Demo wall sconce', 'Demo twin lamp', 'Brass', 'Shade', 'Mount', 'Bulb', 'Lower bulb', 'Upper bulb',
     'Ground', 'Living', 'Storage', 'Demo patio', 'Return moonkite books', 'Collect craft paper',
@@ -484,20 +484,27 @@ def seed_water_drive(fake):
             attributes={'friendly_name': name, **({'unit_of_measurement': 'rpm'} if entity.startswith('sensor.') else {})})
 
 
-def seed_sound(fake):
-    """Water and fire audible together, only in the opt-in isolated demo."""
+def seed_sound(fake, *, capture_time=None):
+    """Water, fire, a moving mower and ceiling fan in the opt-in isolated demo."""
     _require_demo_storage('demo sound seed')
     seed_water_drive(fake)
+    seed_robot_mower(fake, capture_time=capture_time or demo_morning().isoformat())
     from services import twin_store
 
     def place(before):
         model = copy.deepcopy(before)
+        building = model['buildings'][0]
+        room = next(r for r in building['rooms'] if r.get('ha_area') == 'demo-living')
+        if not any(d.get('id') == 'device:demo-sound-fan' for d in building['devices']):
+            building['devices'].append(dict(id='device:demo-sound-fan', device='demo-sound-fan',
+                host=dict(ceiling=room['id'], u=.5, v=.5), offset=.5, src={'person': True}))
         site = model['site']
         pits = site.get('fire_pit') or []
         if isinstance(pits, dict):
             pits = [pits]
         if not pits:
-            pits.append(dict(id='demo-sound-pit', shape='round', at=[28, 28], radius=2, fuel='wood'))
+            # Open back yard: beyond the house/awning, shed, pools and demo oak.
+            pits.append(dict(id='demo-sound-pit', shape='round', at=[55, 32], radius=2, fuel='wood'))
         pits[0]['entity'] = 'switch.demo_sound_fire'
         site['fire_pit'] = pits
         fixtures = model.setdefault('effect_fixtures', [])
@@ -515,6 +522,12 @@ def seed_sound(fake):
     twin_store.update_model(place, 'edit', note='demo sound water and fire')
     for entity in ('switch.demo_sound_fire', 'switch.demo_sound_water'):
         fake.states[entity] = dict(entity_id=entity, state='on', attributes={})
+    fan = 'fan.demo_sound_ceiling'
+    attrs = dict(friendly_name='Demo ceiling fan', percentage=60)
+    if not any(d.get('id') == 'demo-sound-fan' for d in fake.devices):
+        fake.devices.append(dict(id='demo-sound-fan', name='Demo ceiling fan', area_id='demo-living',
+                                 entities=[(fan, 'on', attrs)]))
+    fake.states[fan] = dict(entity_id=fan, state='on', attributes=attrs)
 
 
 def seed_mowing_mode(fake):
@@ -577,7 +590,7 @@ def seed_mow_zones(fake):
     twin_store.update_model(zones, 'edit', note='demo mowing zones')
 
 
-def seed_robot_mower(fake):
+def seed_robot_mower(fake, *, capture_time=None):
     """Built-in mower mowing an invented lawn, only in isolated demo storage."""
     _require_demo_storage('demo robot mower seed')
     from services import twin_store, twin_site
@@ -604,7 +617,7 @@ def seed_robot_mower(fake):
     fake.devices.append(dict(id='demo-clover', name='Clover rover', area_id='demo-living', entities=entities))
     for eid, state, attrs in entities:
         fake.states[eid] = dict(entity_id=eid, state=state,
-            last_updated=dt.datetime.now(dt.timezone.utc).isoformat(),
+            last_updated=capture_time or dt.datetime.now(dt.timezone.utc).isoformat(),
             attributes={'friendly_name':'Clover rover', **attrs})
 
 

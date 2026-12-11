@@ -60,6 +60,7 @@ def main():
                             print(json.dumps(result), flush=True)
                         return
                     types = page.evaluate('soundRender.types')
+                    assert {'mower', 'garage_door', 'fan', 'hvac'} <= set(types)
                     active_rms = {}
                     print('type t roof peak_dBFS RMS_dBFS render_ms (RMS after 0.5s)')
                     for kind in types:
@@ -93,7 +94,7 @@ def main():
             server.server_close()
             thread.join(timeout=5)
     assert not failures, '\n'.join(failures)
-    print('PASS all generated voice renders (30 cases)')
+    print(f'PASS all generated voice renders ({2 * (len(types) + 1)} cases)')
 
 
 if __name__ == '__main__':

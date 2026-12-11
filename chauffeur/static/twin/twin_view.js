@@ -847,6 +847,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       for (const mesh of meshes) for (const m of [].concat(mesh.material)) if (INDOOR.has(m.name)) { m.envMap = map; m.envMapIntensity = share; }
     }
   }
+  const soundMachines = [], soundStates = {};
+  const soundArgs = {states: soundStates, stale: true, weather: null, camera, target: controls.target,
+    seconds: 0, layout: null, machines: soundMachines};
+  let soundLive = null, soundLayoutDirty = false;
+  const soundLayoutChanged = () => {soundLayoutDirty = true;};
+  document.addEventListener('chf-house-layout-changed', soundLayoutChanged);
   function render() {
     if (!disposed && twin && selectionStyle?.room && selectionPiecesRevision !== twin.pieces.revision) { paintSelection(); return; }
     if (disposed) return;
@@ -878,8 +884,19 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // Effect water is unlit: it follows the sun down to a night floor.
     if (twin?.effects) twin.effects.update(view.live?.peek?.() || {}, view.live?.stale?.() ?? true, performance.now() / 1000,
       .18 + .82 * Math.min(1, (timeLook?.sunClear ?? 3) / 3));
-    view.sound?.update({states: view.live?.peek?.() || {}, stale: view.live?.stale?.() ?? true,
-      weather: view.weather, camera, target: controls.target, seconds: performance.now() / 1000});
+    if (view.sound?.stats().enabled) {
+      if (soundLive !== view.live || soundLayoutDirty) {
+        soundLive = view.live; soundLayoutDirty = false;
+        soundArgs.layout = soundLive?.layout?.() ?? null;
+      }
+      soundMachines.length = 0;
+      const mowers = view.mowers?.soundPoints?.(), doors = view.garageSoundPoints?.();
+      if (mowers) for (const row of mowers) soundMachines.push(row);
+      if (doors) for (const row of doors) soundMachines.push(row);
+      soundArgs.states = view.live?.peek?.() || soundStates; soundArgs.stale = view.live?.stale?.() ?? true;
+      soundArgs.weather = view.weather; soundArgs.seconds = performance.now() / 1000;
+      view.sound.update(soundArgs);
+    }
     yardGroup?.userData.water?.update(twin?.effects?.fixtures || [], performance.now() / 1000, {
       renderer: renderer3, camera, sun: timeLook?.sunClear ?? 3,
       sunDirection: sun.position.clone().sub(sun.target.position).normalize(),
@@ -3300,6 +3317,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       view.idle?.stop(); view.glance?.stop(); view.glanceSettings?.stop();
       view.energySettings?.stop(); view.stageSettings?.stop(); view.weatherSettings?.stop(); view.timeScrub?.stop(); view.nightBrightnessControl?.stop();
       view.sound?.stop();
+      document.removeEventListener('chf-house-layout-changed', soundLayoutChanged);
       if (probeRun) {
         probeRun.reject(new Error('The twin was disposed during the probe.')); probeRun = null;
       }

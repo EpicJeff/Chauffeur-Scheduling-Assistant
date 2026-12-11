@@ -1,6 +1,7 @@
 import { waterDrives } from '../effects/water_drive.js';
 import { allEffectFixtures } from '../effects/fireplace_fixtures.js';
 import { roomFloor } from '../twin_floors.js';
+import { markerLotPoint } from './marker_position.js';
 import * as THREE from 'three';
 import { base } from '../twin_library.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
@@ -845,9 +846,8 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     rows = layout.markers.filter(marker => marker.at).map(marker => {
       const sprite = spriteFor(iconKind(marker), 'unavailable');
       sprite.userData.deviceId = marker.device_id;
-      const building = view.plan.buildings.find(b => b.id === marker.building);
-      const ground = marker.fire_pit || marker.yard ? groundAt(view.plan, ...marker.at) : buildingGround(view.plan, building);
-      sprite.position.set(marker.at[0] * FT, (marker.at[2] + ground) * FT, -marker.at[1] * FT);
+      const at = markerLotPoint(view.plan, marker);
+      sprite.position.set(at[0] * FT, at[2] * FT, -at[1] * FT);
       root.add(sprite);
       const label = document.createElement('span'); labels.append(label);
       return { ...marker, ...markerState(marker.kind, 'unknown'), stale: true, dim: true, sprite, labelNode: label };
