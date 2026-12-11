@@ -98,6 +98,53 @@ const stats=await eval('('+input.cost+')')();
 assert.equal(reads,13);assert.equal(unsubscribed,1);assert.ok(fireFrames>=33);
 assert.equal(stats.calls,7);assert.equal(stats.programs,1);assert.equal(stats.flamePrograms.length,1);
 assert.deepEqual(stats.flamePrograms[0],{name:'fire',vertexLines:3,fragmentLines:3,samplers:2,linkMs:null});
+// Three flags attached shaders for deletion after linking. Some drivers no
+// longer translate those handles, so compile fresh probes from their full GLSL.
+Object.assign(gl,{VERTEX_SHADER:10,FRAGMENT_SHADER:11,SHADER_TYPE:12,COMPILE_STATUS:13});
+const attached=[{type:10,source:'#version 300 es\nvertex prefix\nvertex body'},
+                {type:11,source:'#version 300 es\nfragment prefix\nfragment body'}];
+let created=0,deleted=0,compiled=0,rebuilt=0;
+gl.getAttachedShaders=()=>attached;
+gl.getShaderParameter=(s,param)=>param===gl.SHADER_TYPE?s.type:!!s.compiled;
+gl.getShaderSource=s=>s.source;
+gl.getExtension=()=>({getTranslatedShaderSource:s=>s.compiled?'translated\n'+s.source:''});
+gl.createShader=type=>{created++;return {type};};
+gl.shaderSource=(s,source)=>{s.source=source;};
+gl.compileShader=s=>{compiled++;s.compiled=true;};
+gl.deleteShader=s=>{assert.equal(s.compiled,true);deleted++;};
+const probed=await eval('('+input.cost+')')();
+assert.equal(probed.flamePrograms[0].vertexLines,4);
+assert.equal(probed.flamePrograms[0].fragmentLines,4);
+assert.equal(created,2);assert.equal(compiled,2);assert.equal(deleted,2);
+// If the source is gone too, let the same Three compiler supply its prefix
+// using a disposable material; restore the GL hook and dispose on all paths.
+gl.getAttachedShaders=()=>[];
+gl.getShaderSource=()=>null;
+const original=gl.shaderSource,probes=[];
+renderer.compile=(object,camera,scene)=>{
+ rebuilt++;assert.equal(scene,effect.group);
+ assert.notEqual(object.material,effect.group.children[0].material);
+ assert.match(object.material.customProgramCacheKey(),/:fire-cost-probe:/);
+ object.material.addEventListener('dispose',()=>probes.push('disposed'));
+ for(const s of attached){
+  const shader=gl.createShader(s.type);
+  gl.shaderSource(shader,s.source);gl.compileShader(shader);
+ }
+};
+const rebuiltStats=await eval('('+input.cost+')')();
+assert.equal(rebuilt,1,'rebuild both stages in one Three compile');
+assert.equal(rebuiltStats.flamePrograms[0].vertexLines,4);
+assert.equal(rebuiltStats.flamePrograms[0].fragmentLines,4);
+assert.equal(gl.shaderSource,original);
+assert.deepEqual(probes,['disposed']);
+assert.equal(created,6);assert.equal(deleted,6);
+renderer.compile=object=>{
+ object.material.addEventListener('dispose',()=>probes.push('disposed after failure'));
+ throw new Error('probe compile failed');
+};
+await assert.rejects(eval('('+input.cost+')')(),/probe compile failed/);
+assert.equal(gl.shaderSource,original);
+assert.deepEqual(probes,['disposed','disposed after failure']);
 gl.getExtension=()=>null;
 const fallback=await eval('('+input.cost+')')();
 assert.equal(fallback.flamePrograms[0].fragmentLines,null);

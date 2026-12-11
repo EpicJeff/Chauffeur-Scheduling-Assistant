@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { polygon, addMesh } from './twin_generator.js';
 import { insetPorch, porchFoundationRole } from './twin_porch_foundation.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { FIRE_FLICKER_GLSL, firePhase } from './effects/fire_flicker.js';
 
 export function firePitOptions(pit) {
   const gas = pit.fuel === 'gas';
@@ -270,59 +271,131 @@ export function buildFirePit(group, pit, base, { mat, plain, id }) {
     // Local yard feet, transformed by the live layer just like the geometry.
     material.userData.objectLight={id,entity:pit.entity,on:false,color:'#ff9a3c',fire:true,intensityScale:.5,fireLightAt:[x,finishedTop+4,-y]};
     material.uniforms.gas.value=gas?1:0;
+    material.uniforms.firePhase.value=firePhase(id);
     if(gas)material.uniforms.tongues.value=table.tongues;
-    const height=Math.min(2.3,radius*1.8);
-    const geometry=gas?gasFlameGeometry(table,pit):new THREE.PlaneGeometry(radius*1.25,height).translate(0,height/2,0);
+    const height=Math.min(3.0,radius*2.4);
+    const geometry=gas?gasFlameGeometry(table,pit):new THREE.PlaneGeometry(radius*1.5,height).translate(0,height/2,0);
     const flame=new THREE.Mesh(geometry,material);
     flame.position.set(x,bed+(gas ? .09 : Math.min(.5,radius*.5)),-y);
     flame.visible=false;flame.userData.fireFlame=true;flame.geometry.userData.bakeExcluded=true;
     group.add(flame); result.flame=flame;
-    // Wood retains its crossed tall plume; gas is one ring or row mesh.
-    if(!gas){const cross=flame.clone();cross.rotation.y=Math.PI/2;group.add(cross);}
+    // Kind -1 identifies wood cards; kind 0 is an effect or gas tongue.
+    if(!gas){
+      const card=(g,phase)=>{const data=[];for(let i=0;i<g.attributes.position.count;i++)data.push(phase,-1,height);
+        g.setAttribute('fireData',new THREE.Float32BufferAttribute(data,3));return g;};
+      card(geometry,0);
+      const cross=flame.clone();cross.geometry=card(geometry.clone(),2.39996);cross.rotation.y=Math.PI/2;group.add(cross);
+    }
   }
   return result;
 }
 
 export function fireFlameMaterial() {
-  return new THREE.ShaderMaterial({transparent:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,
-    defaultAttributeValues:{color:[1,1,1],uv:[0,0],uv1:[0,0],fireData:[0,0,0]},
-    blending:THREE.AdditiveBlending,toneMapped:false,uniforms:{time:{value:0},gas:{value:0},tongues:{value:24}},
-    vertexShader:`uniform float time; uniform float gas; attribute vec3 fireData;
-      varying vec2 vUv; varying vec3 vFire;
-      void main(){vUv=uv;vFire=fireData;vec3 p=position;
+  const material=new THREE.ShaderMaterial({transparent:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,
+    defaultAttributeValues:{color:[1,1,1],uv:[0,0],uv1:[0,0],fireData:[0,0,0],effectAnchor:[0,0,0],stripCenter:[0]},
+    blending:THREE.AdditiveBlending,toneMapped:false,
+    uniforms:{time:{value:0},gas:{value:0},tongues:{value:24},firePhase:{value:0},
+      height:{value:1},width:{value:1},opacity:{value:1},fireNight:{value:0}},
+    vertexShader:`uniform float time,gas,height,width; attribute vec3 fireData,effectAnchor; attribute float stripCenter;
+      varying vec2 vUv; varying vec3 vFire,vSupport; varying float vFacing;
+      void main(){
+        vUv=uv;vFire=fireData;vec3 p=position;
         if(gas>.5&&fireData.y<.5){
           float phase=fireData.x;
           float pulse=.94+.10*sin(time*2.3+phase)+.05*sin(time*4.7-phase);
           float lick=(4./12.)*pow(max(0.,sin(time*.65+phase)),32.);
           p.y=vUv.y*min(14./12.,fireData.z*pulse+lick);
-          p.x+=.055*sin(time*2.3+phase+vUv.y*4.)*vUv.y*vUv.y;
-          p.z+=.035*cos(time*1.7+phase+vUv.y*3.)*vUv.y*vUv.y;
+          p.x+=.055*sin(time*.8+phase+vUv.y*4.)*vUv.y*vUv.y;
+          p.z+=.035*cos(time*.7+phase+vUv.y*3.)*vUv.y*vUv.y;
         }
-        gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);}`,
-    fragmentShader:`uniform float time; uniform float gas; varying vec2 vUv; varying vec3 vFire;
+        if(gas<.5&&fireData.y>-.5&&fireData.y<.5){
+          float h=fract(sin(fireData.x*127.1+31.7)*43758.5453);
+          p.y=effectAnchor.y+(p.y-effectAnchor.y)*(.7+.5*h)*(1.+.15*sin(time*1.7+fireData.x));
+          vFire.z=stripCenter+(fireData.z-stripCenter)*width;
+        }
+        p.y-=effectAnchor.y*(1.-1./max(height,.00001));
+        p.xz=effectAnchor.xz+(p.xz-effectAnchor.xz)*width;
+        vSupport=p;
+        vec4 view=modelViewMatrix*vec4(p,1.);
+        float face=abs(dot(normalize(normalMatrix*normal),normalize(-view.xyz)));
+        vFacing=face*face*smoothstep(.08,.28,face);
+        gl_Position=projectionMatrix*view;
+      }`,
+    fragmentShader:`
+      const vec2 NOISE_SCALE=vec2(3.2,3.8);
+      const float SCROLL_SPEED=1.4, SCROLL_ACCEL=.12, WARP_STRENGTH=.65, SWAY=.075;
+      const float RAMP_ORANGE=.35, RAMP_YELLOW=.72, RAMP_WHITE=.94;
+      const vec3 RAMP_RED=vec3(.65,.018,.002), RAMP_BODY=vec3(1.,.22,.012);
+      const vec3 RAMP_HOT=vec3(1.,.65,.12), RAMP_CORE=vec3(1.,.93,.7);
+      const float CORE_PEAK=3.8, CORE_DAY=1.05, BODY_BRIGHTNESS=.85;
+      const float DETACH_THRESHOLD=.53, EMBER_BRIGHTNESS=.42, EMBER_HEIGHT=.08;
+      const float WOOD_BODY=1.25, WOOD_ALPHA_FLOOR=.9, WOOD_TONGUES=4.;
+      const vec2 WOOD_SPLIT_Y=vec2(.45,.55), STRIP_CORE_Y=vec2(.06,.22);
+      const float WOOD_CORE_HEIGHT=.45, STRIP_END_FADE=.05;
+      uniform float time,gas,opacity,firePhase,fireNight;
+      varying vec2 vUv; varying vec3 vFire,vSupport; varying float vFacing;
+      ${FIRE_FLICKER_GLSL}
+      float hash21(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+      float noise21(vec2 p){
+        vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+        return mix(mix(hash21(i),hash21(i+vec2(1,0)),f.x),mix(hash21(i+vec2(0,1)),hash21(i+vec2(1,1)),f.x),f.y);
+      }
+      vec3 blackbody(float t){
+        vec3 c=mix(RAMP_RED,RAMP_BODY,smoothstep(0.,RAMP_ORANGE,t));
+        c=mix(c,RAMP_HOT,smoothstep(RAMP_ORANGE,RAMP_YELLOW,t));
+        return mix(c,RAMP_CORE,smoothstep(RAMP_YELLOW,RAMP_WHITE,t));
+      }
       void main(){
-        if(gas>.5){
-          if(vFire.y>.5){
-            float mask=vFire.y>1.5?1.-smoothstep(.15,.5,abs(vUv.y-.5)):exp(-vUv.y*4.);
-            mask*=smoothstep(0.,.04,vUv.x)*(1.-smoothstep(.96,1.,vUv.x));
-            gl_FragColor=vec4(1.,.35,.07,mask*.18);return;
-          }
-          float y=vUv.y,x=vUv.x-.5,phase=vFire.x;
-          x+=.12*sin(time*2.1+phase+y*5.)*y*y;
-          float width=.49*pow(max(0.,1.-y),.65);
-          float mask=(1.-smoothstep(width*.35,width+.035,abs(x)))*(1.-smoothstep(.72,1.,y));
-          float wisps=.76+.12*sin(time*4.+phase+y*13.)+.08*sin(x*22.+y*18.-time*3.);
-          float core=(1.-smoothstep(0.,width,abs(x)))*(1.-smoothstep(.25,.85,y));
-          vec3 color=mix(vec3(1.1,.24,.025),vec3(1.5,1.15,.5),core);
-          color=mix(vec3(.15,.24,.45),color,smoothstep(0.,.035,y));
-          gl_FragColor=vec4(color,mask*wisps*.58);return;
+        float y=vUv.y,x=vUv.x-.5,phase=vFire.x;
+        bool wood=gas<.5&&vFire.y<-.5;
+        float pulse=fireFlicker(time,firePhase);
+        if(vFire.y>.5){
+          float mask=vFire.y>2.5?pow(max(0.,1.-y/EMBER_HEIGHT),1.5):
+            (vFire.y>1.5?1.-smoothstep(.15,.5,abs(y-.5)):exp(-y*4.));
+          mask*=smoothstep(0.,.04,vUv.x)*(1.-smoothstep(.96,1.,vUv.x));
+          float breath=vFire.y>2.5?fireFlicker(time*.15,firePhase):pulse;
+          vec3 color=vFire.y>2.5?vec3(1.,.12,.012):vec3(1.,.35,.07);
+          float brightness=vFire.y>2.5?EMBER_BRIGHTNESS:.18;
+          gl_FragColor=vec4(color,mask*brightness*breath*opacity);return;
         }
-        float y=vUv.y;float x=vUv.x-.5;
-        x+=sin(y*12.-time*4.)*.045*y;
-        float tongues=.12*sin(vUv.x*39.+sin(time*2.))+ .07*sin(vUv.x*71.-time*3.);
-        float edge=(1.-y)*(.42+tongues);
-        float mask=(1.-smoothstep(edge-.1,edge,abs(x)))*(1.-smoothstep(.45,1.,y));
-        float pulse=.85+.1*sin(time*9.+y*11.);
-        vec3 color=mix(vec3(1.,.68,.18),vec3(1.,.16,.015),y);
-        gl_FragColor=vec4(color,mask*pulse*.8);}`});
+        // Three value-noise octaves: the first warps the domain of the next two.
+        vec2 q=vec2(x,y/(1.+SCROLL_ACCEL*y)-time*SCROLL_SPEED)*NOISE_SCALE+vec2(phase*7.,0.);
+        float warp=noise21(q*.65+vec2(0.,phase));
+        float n=.67*noise21(q+WARP_STRENGTH*vec2(warp,-warp))+.33*noise21(q*2.03+warp);
+        x+=SWAY*sin(time*.7+phase+y*3.)*y+(n-.5)*.30*y;
+        float width=mix(.48*pow(max(0.,1.-y),.7),mix(.48,.38,y),float(wood));
+        float body=1.-smoothstep(width*.3,width+.015,abs(x));
+        float detach=smoothstep(DETACH_THRESHOLD-.08,DETACH_THRESHOLD+.08,n);
+        float mask=body*mix(1.,detach,smoothstep(.35,.8,y))*(1.-smoothstep(.82,1.,y));
+        if(wood){
+          float lobes=.5+.5*sin((vUv.x*WOOD_TONGUES+(warp-.5)*.6)*6.283185);
+          float peak=.55+.40*pow(lobes,.7)*(.65+.35*n);
+          mask=body*mix(1.,1.-smoothstep(peak-.08,peak,y),smoothstep(WOOD_SPLIT_Y.x,WOOD_SPLIT_Y.y,y));
+          mask=min(1.,mask*WOOD_BODY*mix(WOOD_ALPHA_FLOOR,.55,smoothstep(WOOD_SPLIT_Y.x,.75,y)));
+        }
+        mask*=(wood?1.:smoothstep(.0,.025,y))*vFacing;
+        float temp=clamp(1.-y*.9-abs(x)*1.2+(n-.5)*.35,0.,1.);
+        float core=0.;
+        if(gas>.5)core=(1.-smoothstep(.10,.27,y))*(1.-smoothstep(.025,.13,abs(x)));
+        else if(wood){
+          core=pow(max(0.,1.-y/WOOD_CORE_HEIGHT),2.)*(1.-smoothstep(.08,.32,abs(x)))*smoothstep(.58,.74,n);
+          temp=clamp(.68-y*.4+(n-.5)*.2+core*.4,.1,1.);
+        }else{
+          float band=smoothstep(0.,STRIP_CORE_Y.x,y)*(1.-smoothstep(STRIP_CORE_Y.x,STRIP_CORE_Y.y,y));
+          band*=smoothstep(0.,STRIP_END_FADE,vFire.z)*(1.-smoothstep(1.-STRIP_END_FADE,1.,vFire.z));
+          core=band*smoothstep(.48,.67,noise21(vSupport.xz*.75+vec2(0.,time*.3)));
+        }
+        vec3 baseColor=blackbody(temp);
+        if(gas<.5)baseColor=mix(baseColor,mix(RAMP_HOT,RAMP_CORE,core),core);
+        vec3 color=baseColor*mix(BODY_BRIGHTNESS,mix(CORE_DAY,CORE_PEAK,fireNight),core);
+        if(gas>.5)color=mix(vec3(.10,.24,.8),color,smoothstep(.008,.055,y));
+        gl_FragColor=vec4(color,mask*pulse*opacity);
+      }`});
+  // Sky look exposure is 1 by day and 1.2 at night. Update at draw time so
+  // pits and effect fixtures share the response without another frame driver.
+  material.onBeforeRender=renderer=>{
+    const exposure=renderer.toneMappingExposure??1;
+    material.uniforms.fireNight.value=THREE.MathUtils.smoothstep(exposure,1.02,1.2);
+  };
+  return material;
 }

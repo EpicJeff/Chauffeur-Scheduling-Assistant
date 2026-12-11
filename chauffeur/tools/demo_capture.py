@@ -1171,33 +1171,79 @@ FIRE_COST = """async () => {
   }
   times.sort((a,b)=>a-b);
   const debug=gl.getExtension('WEBGL_debug_shaders');
-  const lines=shader=>{
+  const translated=shader=>{
     if(!debug||!shader)return null;
     try {const source=debug.getTranslatedShaderSource(shader);return source?source.split(/\\r?\\n/).length:null;}
     catch {return null;}
+  };
+  // Rebuild through Three only if the linked shader no longer exposes GLSL.
+  // Capturing shaderSource preserves Three's exact version/prefix/includes;
+  // no copied prefix can drift from the renderer. This happens after timing.
+  const rebuild=({material,object})=>{
+    const sources=new Map(), shaders=new Set(), original=gl.shaderSource, clone=material.clone();
+    clone.onBeforeCompile=material.onBeforeCompile;
+    clone.customProgramCacheKey=()=>material.customProgramCacheKey()+':fire-cost-probe:'+material.uuid;
+    const probeObject=object.clone(false);probeObject.material=clone;
+    try {
+      gl.shaderSource=function(shader,source){
+        shaders.add(shader);
+        sources.set(gl.getShaderParameter(shader,gl.SHADER_TYPE),source);
+        return original.call(this,shader,source);
+      };
+      r.compile(probeObject,v.camera,v.scene);
+    } finally {
+      gl.shaderSource=original;
+      // compile() may not run Three's first-use cleanup. Own these temporary
+      // shaders explicitly as well as the disposable material/program.
+      try {for(const shader of shaders)gl.deleteShader(shader);} finally {clone.dispose();}
+    }
+    return sources;
+  };
+  const programLines=(p,owner)=>{
+    let attached=[];
+    try {attached=gl.getAttachedShaders(p.program)||[];} catch {}
+    let rebuilt;
+    const lines=(type,stored)=>{
+      if(!debug)return null;
+      let shader=stored;
+      try {shader=attached.find(s=>gl.getShaderParameter(s,gl.SHADER_TYPE)===type)||stored;} catch {}
+      const live=translated(shader);if(live!==null)return live;
+      let source;
+      try {source=shader&&gl.getShaderSource(shader);} catch {}
+      if(!source){rebuilt??=rebuild(owner);source=rebuilt.get(type);}
+      if(!source)return null;
+      const probe=gl.createShader(type);
+      if(!probe)return null;
+      try {
+        gl.shaderSource(probe,source);gl.compileShader(probe);
+        return gl.getShaderParameter(probe,gl.COMPILE_STATUS)?translated(probe):null;
+      } finally {gl.deleteShader(probe);}
+    };
+    return [lines(gl.VERTEX_SHADER,p.vertexShader),lines(gl.FRAGMENT_SHADER,p.fragmentShader)];
   };
   const samplerTypes=new Set(['SAMPLER_2D','SAMPLER_CUBE','SAMPLER_3D','SAMPLER_2D_SHADOW',
     'SAMPLER_2D_ARRAY','SAMPLER_2D_ARRAY_SHADOW','SAMPLER_CUBE_SHADOW',
     'INT_SAMPLER_2D','INT_SAMPLER_3D','INT_SAMPLER_CUBE','INT_SAMPLER_2D_ARRAY',
     'UNSIGNED_INT_SAMPLER_2D','UNSIGNED_INT_SAMPLER_3D','UNSIGNED_INT_SAMPLER_CUBE',
     'UNSIGNED_INT_SAMPLER_2D_ARRAY'].map(k=>gl[k]).filter(k=>k!==undefined));
-  const programs=new Set();
+  const programs=new Map();
   v.scene.traverse(o=>{
     // effectMesh tags every effect; fireData singles out fire (including fireplaces).
     if(!o.userData?.fireFlame && !(o.userData?.effectFixture&&o.geometry?.getAttribute('fireData')))return;
     for(const material of Array.isArray(o.material)?o.material:[o.material]) {
       if(!material)continue;
       const props=r.properties.get(material);
-      for(const p of props.programs?.values()||[])programs.add(p);
-      if(props.currentProgram)programs.add(props.currentProgram);
+      for(const p of props.programs?.values()||[])programs.set(p,{material,object:o});
+      if(props.currentProgram)programs.set(props.currentProgram,{material,object:o});
     }
   });
-  const flamePrograms=[...programs].map(p=>{
+  const flamePrograms=[...programs].map(([p,owner])=>{
     let samplers=0;
     for(let i=0;i<gl.getProgramParameter(p.program,gl.ACTIVE_UNIFORMS);i++) {
       const u=gl.getActiveUniform(p.program,i);if(u&&samplerTypes.has(u.type))samplers+=u.size;
     }
-    return {name:p.name, vertexLines:lines(p.vertexShader),fragmentLines:lines(p.fragmentShader),
+    const [vertexLines,fragmentLines]=programLines(p,owner);
+    return {name:p.name,vertexLines,fragmentLines,
       samplers,linkMs:null}; // WebGL exposes no elapsed link time for an already linked program.
   });
   if(!flamePrograms.length)throw new Error('no compiled fire flame programs');
