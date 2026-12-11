@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1106 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1107 (2026-12-10).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1107 (2026-12-10, offline tests and demo captures only, NOT device-verified against a real mower; job history and progress unchecked on a Mammotion install): Mowing mode shows what the current job has cut, with mowing stripes, and the job's progress.**
+
+Design `docs/design/robot-mower-twin.md` piece 3 of 3 (contract: `robot-mower-twin-plan.md`, "Contract (piece 3)").
+
+- **Job.** A job runs from the mower leaving `docked` for `mowing` until it is next `docked` (known limit: a recharge mid-job starts a new job). `GET /api/house/twin/mowers/{object_id}/job` (wall) returns `{ha, job}`; `job` has `start`, `end`, `runs` (position samples while mowing, from HA history via `ha_api.get_position_history`, thinned to 0.1 m, never bridging a non-mowing gap) and `areas` (the adapter's active areas: Mammotion = area switches that are on; generic = null). Pure helpers in `services/mower_jobs.py`.
+- **Coverage.** `static/twin/live/mow_coverage.js` paints capsules of the mower's deck width (`deck_width_m`, default 0.40 m) into a 1024x1024 RG mask over the linked zones (R = cut, G = travel heading of the latest pass). `mow_zones.js` paints the job history then live fixes (`twinmowerfix` from `mowers.js`, projected by `view.mowerPlanPoint`) in time order, refetches on dock-to-mowing and every 60 s while mowing, and draws one mesh over the chosen zones (zones whose area is in `job.areas`, else the linked zones the path touched).
+- **Look.** Cut grass is fresh green with stripes from each pass's direction relative to the view, so passes alternate and shift as the camera orbits; uncut grass in the chosen zones is warmer with low-frequency mottling. Fixed colours like the Mowing zone tint (also visible at night). Tuning constants at the top of `mow_zones.js`.
+- **Progress.** The mower's progress sensor when it has one, else the chosen zones' cut fraction: `· 63%` on the mower label and "This job: 63% cut" on its card.
+- **Cost:** 1 draw per mower with a job, only while Mowing is on; 1 program (GLSL3), 1 sampler, 2 MB RG8 mask per mower; uploads at most twice a second. No lawn, ground or bake program changes.
+- **Demo.** Opt-in shot `twin-mowing-coverage` (`tools/demo_seed.py` `seed_mowing_coverage`, invented seven-row path, 50%).
+- **Tests:** `test_mower_jobs.py`, `test_twin_mower_job_api.py`, `test_mower_adapters.py`, `test_twin_mow_coverage_js.py`, `test_twin_mow_zones_js.py`, `test_twin_mowers_js.py`, `test_demo_capture.py`.
 
 **v2.499.1106 (2026-12-10, offline tests and demo captures only, NOT device-verified against a real mower; start-by-area unchecked on a Mammotion install): Mowing zones are drawn in the editor, linked to a mower map area, and started from the twin's Mowing mode.**
 
