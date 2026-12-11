@@ -1,6 +1,6 @@
 // Lot feet [x, y, height]. No scene or audio objects: share the generator's
 // building datum, then intersect in the building's unrotated plan frame.
-import { buildingBase, inPolygon } from '../twin_ground.js';
+import { buildingBase, foundationShape, inPolygon } from '../twin_ground.js';
 
 const caches = new WeakMap();
 const revision = plan => plan.revision ?? plan.rev ?? null;
@@ -17,7 +17,9 @@ function geometry(plan) {
     };
     const levels = (b.levels || []).map(l => ({...l, rooms: (b.rooms || []).filter(r => r.level === l.id && present(r)
       && !['porch', 'deck', 'patio', 'balcony'].includes(r.kind) && r.polygon?.length >= 3)}));
-    return {local, levels, walls: (b.walls || []).filter(w => present(w) && w.kind !== 'separator' && w.from && w.to), openings: b.openings || []};
+    const lowest = levels.reduce((first, l) => !first || (l.elevation || 0) < (first.elevation || 0) ? l : first, null);
+    return {local, levels, lowest, bottom: foundationShape(plan, b).bottom - base,
+      walls: (b.walls || []).filter(w => present(w) && w.kind !== 'separator' && w.from && w.to), openings: b.openings || []};
   });
   cache = {revision: revision(plan), buildings, crossings: new Map(), indoor: new Map()};
   caches.set(plan, cache);
@@ -61,7 +63,11 @@ export function wallCrossings(plan, from, to) {
       const t = (qx * wy - qy * wx) / den, u = (qx * dy - qy * dx) / den;
       if (t <= 1e-7 || t >= 1 - 1e-7 || u < 0 || u > 1) continue;
       const h = a[2] + t * dh - (l.elevation || 0);
-      if (h < 0 || h > (w.height ?? l.ceiling ?? 8)) continue;
+      if (h < 0) {
+        if (l === b.lowest && a[2] + t * dh >= b.bottom) count++;
+        continue;
+      }
+      if (h > (w.height ?? l.ceiling ?? 8)) continue;
       const at = u * Math.hypot(wx, wy);
       const opening = b.openings.some(o => o.wall === w.id && present(o) && (!o.level || o.level === l.id)
         && at >= o.at && at <= o.at + o.width && h >= (o.sill ?? 0) && h <= (o.head ?? 7));

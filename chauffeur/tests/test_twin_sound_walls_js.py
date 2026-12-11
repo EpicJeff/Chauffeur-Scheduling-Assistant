@@ -22,6 +22,16 @@ await test('floor boundaries only inside the building, not between unrelated out
  const p=plan();assert.equal(crossings(p,[2,3,4],[2,3,14]),1);assert.equal(crossings(p,[20,3,4],[20,3,14]),0);
  assert.equal(crossings(p,[2,3,14],[2,3,4]),1);
 });
+await test('raised foundation blocks ground-height paths without openings or upper-storey foundations',()=>{
+ const p=plan(),b=p.buildings[0];b.base=1.5;
+ b.walls=[{id:'left',level:'L',from:[0,0],to:[0,10]},{id:'right',level:'L',from:[10,0],to:[10,10]},
+  {id:'upper',level:'U',from:[5,0],to:[5,10]}];
+ b.openings=[{wall:'left',at:0,width:10,sill:-3,head:7},{wall:'right',at:0,width:10,sill:-3,head:7}];
+ assert.equal(crossings(p,[-2,3,0],[12,3,0]),2,'foundation is solid down to footprint ground');
+ assert.equal(crossings(p,[-2,3,-2],[12,3,-2]),0,'below the foundation is not a wall');
+ b.base=0;b.foundation={mode:'auto',offset_ft:1.5};p.revision=1;
+ assert.equal(crossings(p,[-2,3,0],[12,3,0]),2,'automatic foundation uses the same datum');
+});
 await test('building rotation, position and base; indoor excludes porch',()=>{
  const p=plan(),b=p.buildings[0];b.position=[20,30];b.rotation=90;b.base=3;
  assert.equal(crossings(p,[17,32,7],[17,38,7]),1);assert.equal(isIndoor(p,[17,32,7]),true);assert.equal(isIndoor(p,[17,32,12]),false);assert.equal(isIndoor(p,[0,0,4]),false);

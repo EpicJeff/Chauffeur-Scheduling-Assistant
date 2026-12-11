@@ -3,7 +3,8 @@ import { createSoundEngine } from './engine.js';
 import { readSoundPrefs, writeSoundPrefs } from './prefs.js';
 
 // Viewer only. A remembered 'on' paints the control, but never unlocks audio
-// until a pointerdown (or the accessible toggle's click) supplies a gesture.
+// until a pointer, touch or keyboard event supplies an activating gesture.
+const GESTURES = ['pointerdown', 'pointerup', 'touchend', 'keydown'];
 export function mountSound(view) {
   const root = document.getElementById('twin-sound');
   if (!root) return null;
@@ -12,6 +13,7 @@ export function mountSound(view) {
   if (!toggle || !slider || !volumeLabel) return null;
   const prefs = readSoundPrefs(), engine = createSoundEngine({tier: view.tier, getPlan: () => view.plan});
   let stopped = false, active = false, generation = 0;
+  let listening = false, keepOnClick = false, gestureEvent = null;
   const forward = new Vector3(), up = new Vector3();
   const listener = {position: [0, 0, 0], forward: [0, 0, -1], up: [0, 1, 0]};
   const frame = {listener};
@@ -21,25 +23,46 @@ export function mountSound(view) {
     volumeLabel.hidden = !prefs.on;
     slider.value = String(prefs.volume);
   }
-  function forgetGesture() { document.removeEventListener('pointerdown', firstGesture, true); }
+  function forgetGesture() {
+    for (const type of GESTURES) document.removeEventListener(type, firstGesture, true);
+    listening = false;
+  }
+  function watchGesture() {
+    if (listening) return;
+    for (const type of GESTURES) document.addEventListener(type, firstGesture, true);
+    listening = true;
+  }
   function enable() {
     const token = ++generation;
     active = true;
-    engine.enable().catch(error => {
+    engine.enable().then(() => {
+      if (engine.running()) forgetGesture();
+    }).catch(error => {
       if (stopped || token !== generation) return;
-      prefs.on = false; active = false; engine.disable(); writeSoundPrefs(prefs); paint();
+      prefs.on = false; active = false; forgetGesture(); engine.disable(); writeSoundPrefs(prefs); paint();
       window.showGlobalAlert?.(error.message || 'Sound could not start.', 'error');
     });
+    if (engine.running()) forgetGesture();
   }
   function firstGesture(event) {
-    // The toggle handles its own click, including keyboard activation.
-    if (toggle.contains(event.target)) return;
-    forgetGesture();
-    if (prefs.on && !stopped) enable();
+    if (!prefs.on || stopped) return;
+    if (toggle.contains(event.target) && !engine.running()) {
+      // Its following native click belongs to this same enabling gesture.
+      keepOnClick = true; gestureEvent = event;
+    }
+    enable();
+  }
+  function prepareToggle(event) {
+    // A later activation is a fresh toggle, even if an earlier drag or key
+    // gesture unlocked audio without producing a click.
+    if (event !== gestureEvent) keepOnClick = false;
   }
   function clicked() {
-    forgetGesture(); prefs.on = !prefs.on; ++generation;
-    if (prefs.on) enable(); else { active = false; engine.disable(); }
+    const turnOn = prefs.on && (keepOnClick || !engine.running());
+    keepOnClick = false; gestureEvent = null;
+    prefs.on = turnOn || !prefs.on; ++generation;
+    if (prefs.on) { watchGesture(); enable(); }
+    else { forgetGesture(); active = false; engine.disable(); }
     writeSoundPrefs(prefs); paint();
   }
   function volumeChanged() {
@@ -47,7 +70,8 @@ export function mountSound(view) {
     engine.setVolume(prefs.volume); writeSoundPrefs(prefs);
   }
   toggle.addEventListener('click', clicked); slider.addEventListener('input', volumeChanged);
-  if (prefs.on) document.addEventListener('pointerdown', firstGesture, true);
+  toggle.addEventListener('pointerdown', prepareToggle); toggle.addEventListener('keydown', prepareToggle);
+  if (prefs.on) watchGesture();
   paint();
   return {
     update({states, stale, weather, camera, target, seconds}) {
@@ -63,6 +87,7 @@ export function mountSound(view) {
       if (stopped) return;
       stopped = true; ++generation; forgetGesture();
       toggle.removeEventListener('click', clicked); slider.removeEventListener('input', volumeChanged);
+      toggle.removeEventListener('pointerdown', prepareToggle); toggle.removeEventListener('keydown', prepareToggle);
       engine.dispose();
     },
   };

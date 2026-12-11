@@ -1,4 +1,4 @@
-// Source descriptions only. Drivers and placement are the visual pipeline's;
+// Source descriptions only. Sound keeps its own instances of the visual drivers;
 // no AudioContext, scene objects or GPU resources are created here.
 import { createEffectDriver, EFFECT_TYPES } from '../effects/driver.js';
 import { waterDrives, createWaterDrive } from '../effects/water_drive.js';
@@ -9,6 +9,11 @@ import { groundAt, poolDatum, buildingFootprint, edgeDistance } from '../twin_gr
 import { isIndoor } from './walls.js';
 
 const caches = new WeakMap();
+// pool_features.js:150 (spaCopingLayout copingTop) and :230 (waterHeight).
+const SPA_COPING_HEIGHT = .45, SPA_WATER_DROP = 2 / 12, POOL_WATER_DROP = .25;
+// live/emitters.js:188 (firePitEmitters) and fire_pits.js:271 add this
+// light-only height above the finished top; sound stays at the burner.
+const FIRE_PIT_LIGHT_HEIGHT = 4;
 const clamp = n => Math.max(0, Math.min(1, Number(n) || 0));
 const pieces = rows => Array.isArray(rows) ? rows : rows ? [rows] : [];
 const present = r => !['ghost', 'proposal'].includes(r.state);
@@ -37,7 +42,7 @@ function linePoints(path) {
 function describe(plan, drivers, low) {
   const revision = plan.revision ?? plan.rev ?? null;
   let cache = caches.get(drivers);
-  if (cache?.plan === plan && cache.revision === revision && cache.low === low) return cache.rows;
+  if (cache?.plan === plan && cache.revision === revision && cache.low === low && cache.driverCount === drivers.size) return cache;
   const rows = [], used = new Set();
   const driver = (id, raw, water = false) => {
     used.add(id);
@@ -74,7 +79,7 @@ function describe(plan, drivers, low) {
       return distance(p) - distance(q);
     })[0];
     const datum = poolDatum(plan, pool), raised = body !== pool && (body.mode ?? 'raised') === 'raised';
-    const h = raised ? datum + .45 + (body.raise_in ?? 12) / 12 - 2 / 12 : datum - .25;
+    const h = raised ? datum + SPA_COPING_HEIGHT + (body.raise_in ?? 12) / 12 - SPA_WATER_DROP : datum - POOL_WATER_DROP;
     rows.push({id: `pool:${bodyId}:pump`, type: 'pump', at: [...nearest, groundAt(plan, ...nearest)], indoor: false, size_ft: 1, d});
     rows.push({id: `pool:${bodyId}:surface`, type: 'pool_surface', at: [...centre, h], indoor: false,
       size_ft: Math.sqrt(Math.abs(body.polygon.reduce((sum, p, i) => {const q = body.polygon[(i + 1) % body.polygon.length]; return sum + p[0] * q[1] - q[0] * p[1];}, 0)) / 2), d});
@@ -84,17 +89,25 @@ function describe(plan, drivers, low) {
     const options = firePitOptions(pit), at = firePitEmitters(pit, plan)[0]?.at;
     if (!at) continue;
     // The shared emitter is four feet over the burner for light; sound is on it.
-    const position = [at[0], at[1], at[2] - 4];
+    const position = [at[0], at[1], at[2] - FIRE_PIT_LIGHT_HEIGHT];
     rows.push({id: `pit:${pit.id || i}`, type: options.fuel === 'gas' ? 'gas_fire' : 'fire', at: position,
       indoor: isIndoor(plan, position), size_ft: options.height, pit});
   }
   for (const id of drivers.keys()) if (!used.has(id)) drivers.delete(id);
-  caches.set(drivers, {plan, revision, low, rows});
-  return rows;
+  for (const row of rows) {
+    const {d, pit, ...source} = row;
+    row.source = source;
+  }
+  cache = {plan, revision, low, rows, driverCount: drivers.size, poses: new Map(), out: [],
+    rain: {id: 'weather:rain', type: 'rain', at: null, indoor: false, t: 0, size_ft: 1},
+    wind: {id: 'weather:wind', type: 'wind', at: null, indoor: false, t: 0, size_ft: 1, gust: .5}};
+  caches.set(drivers, cache);
+  return cache;
 }
 
 export function soundSources(plan = {}, states = {}, stale = false, weather = {}, {seconds = 0, low = false, drivers = new Map()} = {}) {
-  const rows = describe(plan, drivers, low), poses = new Map(), out = [];
+  const {rows, poses, out, rain: rainSource, wind: windSource} = describe(plan, drivers, low);
+  poses.clear(); out.length = 0;
   for (const row of rows) {
     let t, size_ft = row.size_ft;
     if (row.d) {
@@ -110,13 +123,13 @@ export function soundSources(plan = {}, states = {}, stale = false, weather = {}
       t = emission(stale ? null : states[entity], entity?.split('.')[0]).brightness;
     }
     if (t <= .001) continue;
-    const {d, pit, ...source} = row;
-    out.push({...source, t, size_ft});
+    row.source.t = t; row.source.size_ft = size_ft;
+    out.push(row.source);
   }
   const rain = ['rain', 'mix', 'hail'].includes(weather?.precip) ? clamp(weather.rate) : 0;
-  if (rain > .001) out.push({id: 'weather:rain', type: 'rain', at: null, indoor: false, t: rain, size_ft: 1});
+  if (rain > .001) { rainSource.t = rain; out.push(rainSource); }
   const wind = clamp(weather?.windMps / 15);
   // Grass gusts live in its vertex shader; there is no CPU gust value to reuse.
-  if (wind > .001) out.push({id: 'weather:wind', type: 'wind', at: null, indoor: false, t: wind, size_ft: 1, gust: .5});
+  if (wind > .001) { windSource.t = wind; out.push(windSource); }
   return out;
 }

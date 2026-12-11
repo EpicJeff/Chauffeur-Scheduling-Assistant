@@ -14,6 +14,17 @@ registerHooks({resolve(spec,ctx,next){if(spec==='./voices.js'&&ctx.parentURL?.en
  return {output,set(params,when){record.params.push({...params,when});},stop(){output.stopped=true;}};}`),shortCircuit:true};return next(spec,ctx);}});
 const {createSoundEngine}=await import(file('static/twin/sound/engine.js'));
 const P=await import(file('static/twin/sound/prefs.js'));
+const gestureTypes=['pointerdown','pointerup','touchend','keydown'];
+async function soundControl(){
+ const {mountSound}=await import(file('static/twin/sound/mount.js'));
+ const root=document.createElement('fieldset');root.id='twin-sound';document.body.append(root);
+ for(const [tag,id] of [['button','twin-sound-toggle'],['label','twin-sound-volume-label'],['input','twin-sound-volume']]){const el=document.createElement(tag);el.id=id;root.append(el);}
+ const added=[],add=document.addEventListener;document.addEventListener=function(type,fn,options){added.push({type,options});return add.call(this,type,fn,options);};
+ P.writeSoundPrefs({on:true,volume:.4});let mount;
+ try{mount=mountSound({plan:plan(1),tier:'low'});}finally{document.addEventListener=add;}
+ const listening=type=>(document._listeners[type]||[]).length;
+ return {mount,added,listening,toggle:root.querySelector('button'),close(){mount.stop();root.remove();}};
+}
 await test('disabled construction and update allocate no Web Audio or read the plan',()=>{
  const count=contexts.length,e=createSoundEngine({tier:'high',getPlan:()=>{throw Error('disabled plan read');}});
  for(let i=0;i<10;i++)update(e);assert.equal(contexts.length,count);assert.deepEqual(e.stats(),{enabled:false,voices:0,sources:0,mainMs:0});e.dispose();
@@ -35,11 +46,58 @@ await test('wall gain and lowpass formula, indoor room send and cached listener 
  update(e,{listener:l});assert.equal(filter.frequency.calls.length,1,'occlusion cached at rest');
  update(e,{listener:{...l,position:[9*.3048,4*.3048,-3*.3048]}});near(gain.gain.value,.5);near(filter.frequency.value,20000);e.dispose();
 });
-await test('distance ease 150 to 400 ft and all engine ramps use .3 seconds',async()=>{
+await test('distance ease 150 to 400 ft and gain/filter ramps use .3 seconds',async()=>{
  const e=createSoundEngine({getPlan:()=>plan(1)});await e.enable();const ctx=contexts.at(-1),master=ctx.nodes.find(n=>n.kind==='gain');
  e.setVolume(.7);for(const [distance,factor] of [[0,1],[150,1],[275,.625],[400,.25],[900,.25]]){update(e,{cameraDistanceFt:distance});near(master.gain.value,.7*factor);}
- for(const n of ctx.nodes)for(const key of ['positionX','positionY','positionZ','frequency','gain'])if(n[key]?.calls)for(const call of n[key].calls)assert.equal(call[2],.3);
+ for(const n of ctx.nodes)for(const key of ['frequency','gain'])if(n[key]?.calls)for(const call of n[key].calls)assert.equal(call[2],.3);
  e.dispose();
+});
+await test('new panner starts at its source; later moves ramp and listener follows in .03 seconds',async()=>{
+ const p=plan(1);p.effect_fixtures[0].at=[25,12,6];
+ const e=createSoundEngine({getPlan:()=>p});try{await e.enable();const ctx=contexts.at(-1);update(e);
+  const pan=ctx.nodes.find(n=>n.kind==='panner');
+  for(const [axis,value] of [['X',25*.3048],['Y',6*.3048],['Z',-12*.3048]]){near(pan['position'+axis].value,value);assert.equal(pan['position'+axis].calls.length,0,'no initial sweep');}
+  const moved={position:[2,3,4],forward:[1,0,0],up:[0,1,0]};update(e,{listener:moved});
+  for(const name of ['position','forward','up'])for(const [i,axis] of ['X','Y','Z'].entries()){
+   const call=ctx.listener[name+axis].calls.at(-1);near(call[0],moved[name][i]);assert.equal(call[2],.03);
+  }
+  p.effect_fixtures[0].at=[30,12,6];p.revision=1;update(e,{listener:moved});near(pan.positionX.value,30*.3048);assert.equal(pan.positionX.calls.at(-1)[2],.3);
+ }finally{e.dispose();}
+});
+await test('zero volume does not schedule master automation every frame',async()=>{
+ const p=plan(0),e=createSoundEngine({getPlan:()=>p});try{e.setVolume(0);await e.enable();update(e);
+  const master=contexts.at(-1).nodes.find(n=>n.kind==='gain'),count=master.gain.calls.length;
+  for(let i=0;i<100;i++)update(e);assert.equal(master.gain.calls.length,count);
+  e.setVolume(0);assert.equal(master.gain.calls.length,count,'unchanged volume stays settled');
+  update(e,{cameraDistanceFt:400});assert.equal(master.gain.calls.length,count,'zero times overview stays zero');
+  e.setVolume(.5);assert.equal(master.gain.calls.length,count+1);near(master.gain.value,.125);
+ }finally{e.dispose();}
+});
+await test('listener position, forward and up use a .03 second time constant',async()=>{
+ const e=createSoundEngine({getPlan:()=>plan(0)});try{await e.enable();update(e);
+  for(const name of ['position','forward','up'])for(const axis of ['X','Y','Z'])assert.equal(contexts.at(-1).listener[name+axis].calls.at(-1)[2],.03);
+ }finally{e.dispose();}
+});
+await test('disable fades then suspends at 400ms; enable and dispose cancel the timer',async()=>{
+ const e=createSoundEngine({getPlan:()=>plan(1)});await e.enable();update(e);const ctx=contexts.at(-1),master=ctx.nodes.find(n=>n.kind==='gain');
+ const set=globalThis.setTimeout,clear=globalThis.clearTimeout,pending=new Map();let serial=0;
+ globalThis.setTimeout=(fn,ms)=>{const id=++serial;pending.set(id,{fn,ms});return id;};globalThis.clearTimeout=id=>pending.delete(id);
+ try{
+  const before=ctx.suspended;e.disable();assert.equal(ctx.suspended,before,'fade runs while context is live');near(master.gain.calls.at(-1)[0],0);assert.equal(master.gain.calls.at(-1)[2],.3);
+  assert.ok(ctx.nodes.filter(n=>['panner','biquad'].includes(n.kind)).every(n=>n.out.length===0),'retired routing disconnects immediately');
+  assert.ok(ctx.nodes.filter(n=>n.kind==='voice').every(n=>n.stopped),'voice stop is delegated to its own contract');
+  const first=[...pending.values()].find(t=>t.ms===400);assert.ok(first);await e.enable();assert.equal(pending.size,0,'enable cancels suspension');first.fn();assert.equal(ctx.suspended,before,'stale callback cannot suspend enabled context');
+  e.disable();const second=[...pending.values()].find(t=>t.ms===400);assert.ok(second);pending.clear();second.fn();assert.equal(ctx.suspended,before+1);
+  await e.enable();e.disable();assert.ok(pending.size);e.dispose();assert.equal(pending.size,0,'dispose clears the timer');
+ }finally{e.dispose();globalThis.setTimeout=set;globalThis.clearTimeout=clear;}
+});
+await test('voice budget keeps incumbents within 25 percent but admits a clear challenger',async()=>{
+ for(const tier of ['low','high']){const n=tier==='low'?8:12,p=plan(n+1);p.effect_fixtures.forEach((f,i)=>{f.at=[0,0,4];f.strength=i<n-1?1:i===n-1?.5:.49;});
+  const e=createSoundEngine({tier,getPlan:()=>p});try{await e.enable();update(e);const ctx=contexts.at(-1),original=ctx.nodes.filter(n=>n.kind==='voice');assert.equal(original.length,n);
+   for(let i=1;i<=6;i++){p.effect_fixtures[n].strength=i%2?.55:.49;p.revision=i;update(e,{seconds:i*2});update(e,{seconds:i*2+1});assert.equal(ctx.nodes.filter(n=>n.kind==='voice').length,n,'small changes must not churn nodes');assert.ok(original.every(n=>!n.stopped));}
+   p.effect_fixtures[n].strength=.8;p.revision=7;update(e,{seconds:14});update(e,{seconds:16});assert.equal(ctx.nodes.filter(n=>n.kind==='voice').length,n+1);assert.equal(original.filter(n=>n.stopped).length,1);
+  }finally{e.dispose();}
+ }
 });
 await test('half openings, multiple walls and three-wall lowpass floor',async()=>{
  const p=plan(1);p.effect_fixtures[0].at=[20,3,4];p.buildings=[{levels:[{id:'L',elevation:0,ceiling:8}],walls:[],openings:[]}];
@@ -76,6 +134,51 @@ await test('mount remembers on but starts only at a gesture, toggles and persist
  const count=contexts.at(-1).nodes.length;mount.update({});assert.equal(contexts.at(-1).nodes.length,count);
  click(toggle);await new Promise(r=>setTimeout(r,0));assert.equal(mount.stats().enabled,true);assert.equal(contexts.length,before+1);
  mount.stop();assert.equal(contexts.at(-1).closed,1);root.remove();
+});
+await test('touch retries stay in capture until running, including touchend fallback',async()=>{
+ const resume=AudioContext.prototype.resume;let allowed=false;
+ AudioContext.prototype.resume=function(){this.resumed++;if(allowed)this.state='running';return Promise.resolve();};
+ const control=await soundControl();try{
+  const {mount,added,listening}=control;const before=contexts.length;
+  await fire(document,'pointerdown',{pointerType:'touch'});const ctx=contexts.at(-1);assert.equal(contexts.length,before+1);assert.equal(ctx.state,'suspended');
+  for(const type of gestureTypes){assert.equal(listening(type),1,`${type} retained`);assert.ok(added.some(r=>r.type===type&&(r.options===true||r.options?.capture)),`${type} captures`);}
+  allowed=true;await fire(document,'pointerup',{pointerType:'touch'});assert.equal(ctx.resumed,2);assert.equal(ctx.state,'running');
+  for(const type of gestureTypes)assert.equal(listening(type),0,`${type} removed after unlock`);
+  assert.equal(mount.stats().enabled,true);
+ }finally{control.close();AudioContext.prototype.resume=resume;}
+ const fallback=await soundControl();try{const before=contexts.length;await fire(document,'touchend');assert.equal(contexts.length,before+1);assert.equal(contexts.at(-1).state,'running');}finally{fallback.close();}
+});
+await test('remembered on unlocks on keydown and a toggle activation stays on',async()=>{
+ for(const onToggle of [false,true]){const c=await soundControl();try{
+  const before=contexts.length;await fire(document,'keydown',{key:'Enter',target:onToggle?c.toggle:document});
+  assert.equal(contexts.length,before+1);assert.equal(contexts.at(-1).state,'running');
+  if(onToggle)await click(c.toggle);
+  assert.equal(c.toggle.getAttribute('aria-pressed'),'true');assert.equal(P.readSoundPrefs().on,true);assert.equal(c.mount.stats().enabled,true);
+  for(const type of gestureTypes)assert.equal(c.listening(type),0);
+ }finally{c.close();}}
+});
+await test('toggle click while remembered on but suspended retries without switching off',async()=>{
+ const resume=AudioContext.prototype.resume;let allowed=false;
+ AudioContext.prototype.resume=function(){this.resumed++;if(allowed)this.state='running';return Promise.resolve();};
+ const c=await soundControl();try{
+  await fire(document,'pointerdown',{pointerType:'touch'});const ctx=contexts.at(-1);assert.equal(ctx.state,'suspended');
+  allowed=true;await click(c.toggle);assert.equal(ctx.state,'running');assert.equal(ctx.resumed,2);assert.equal(P.readSoundPrefs().on,true);assert.equal(c.mount.stats().enabled,true);
+  await click(c.toggle);assert.equal(P.readSoundPrefs().on,false);for(const type of gestureTypes)assert.equal(c.listening(type),0);
+ }finally{c.close();AudioContext.prototype.resume=resume;}
+});
+await test('toggle pointer sequence that unlocks audio does not immediately switch it off',async()=>{
+ const resume=AudioContext.prototype.resume;let allowed=false;
+ AudioContext.prototype.resume=function(){this.resumed++;if(allowed)this.state='running';return Promise.resolve();};
+ const c=await soundControl();try{
+  await fire(document,'pointerdown',{pointerType:'touch',target:c.toggle});assert.equal(contexts.at(-1).state,'suspended');
+  allowed=true;await fire(document,'pointerup',{pointerType:'touch',target:c.toggle});await click(c.toggle);
+  assert.equal(contexts.at(-1).state,'running');assert.equal(P.readSoundPrefs().on,true);assert.equal(c.mount.stats().enabled,true);
+  await click(c.toggle);assert.equal(P.readSoundPrefs().on,false);
+ }finally{c.close();AudioContext.prototype.resume=resume;}
+});
+await test('stop removes pending gestures and running reports actual context state',async()=>{
+ const e=createSoundEngine();try{assert.equal(e.running(),false);await e.enable();assert.equal(e.running(),true);await contexts.at(-1).suspend();assert.equal(e.running(),false);}finally{e.dispose();}
+ const c=await soundControl(),count=contexts.length;c.close();for(const type of gestureTypes){assert.equal(c.listening(type),0);await fire(document,type);}assert.equal(contexts.length,count);
 });
 await test('preferences default off/.7, clamp, round-trip, invalid and denied storage',()=>{
  localStorage.clear();assert.deepEqual(P.readSoundPrefs(),{on:false,volume:.7});P.writeSoundPrefs({on:true,volume:.4});assert.deepEqual(P.readSoundPrefs(),{on:true,volume:.4});

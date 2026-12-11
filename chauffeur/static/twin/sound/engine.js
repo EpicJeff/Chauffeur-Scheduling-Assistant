@@ -2,12 +2,14 @@
 // AudioContext unlock belongs to the enabling pointer/keyboard gesture.
 import { SOUND_TYPES } from './types.js';
 
-const FT = .3048, RAMP = .3;
+const FT = .3048, RAMP = .3, LISTENER_RAMP = .03;
 const clamp = n => Math.max(0, Math.min(1, Number(n) || 0));
 const target = (param, value, when) => param.setTargetAtTime(value, when, RAMP);
 const lot = p => [p[0] / FT, -p[2] / FT, p[1] / FT];
 const world = p => [p[0] * FT, p[2] * FT, -p[1] * FT];
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const AXES = ['X', 'Y', 'Z'], POSE = ['position', 'forward', 'up'];
+const rankCandidates = (a, b) => b.audible - a.audible || a.source.id.localeCompare(b.source.id);
 function impulse(ctx) {
   const buffer = ctx.createBuffer(2, Math.ceil(ctx.sampleRate * .6), ctx.sampleRate);
   let seed = 1;
@@ -30,8 +32,15 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
   const low = tier === 'low', budget = low ? 8 : 12;
   let ctx, master, compressor, room, modules, loading, disposed = false, enabled = false, volume = .7;
   let sourceCount = 0, mainMs = 0, overview = 1, lastPlan, lastRevision, wallListener, listenerIndoor = false, lastListener;
+  let masterTarget = null, suspendTimer = null;
   const voices = new Map(), drivers = new Map(), occlusion = new Map(), retiring = new Map();
+  const candidates = [], candidatePool = [], keep = new Set();
   const silenceRejection = promise => promise?.catch?.(() => {});
+  function cancelSuspend() { clearTimeout(suspendTimer); suspendTimer = null; }
+  function applyMaster(force = false) {
+    const value = volume * overview;
+    if (force || value !== masterTarget) { target(master.gain, value, ctx.currentTime); masterTarget = value; }
+  }
   function visibility() {
     if (!ctx || !enabled) return;
     silenceRejection(document.hidden ? ctx.suspend() : ctx.resume());
@@ -60,11 +69,13 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
       gain.connect(panner).connect(master); panner.connect(send);
     } else { gain.connect(master); gain.connect(send); }
     send.connect(room);
-    return {type: source.type, voice, filter, gain, send, panner, walls: null, indoor: null, at: null};
+    return {type: source.type, voice, filter, gain, send, panner, walls: null, indoor: null, at: null,
+      params: {t: 0, size_ft: 1, roof: 0, gust: .5}};
   }
   const engine = {
     async enable() {
       if (disposed) return;
+      cancelSuspend();
       if (!ctx) {
         const Audio = globalThis.AudioContext || globalThis.webkitAudioContext;
         if (!Audio) throw new Error('Sound is unavailable in this browser.');
@@ -78,7 +89,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
         } catch (error) { silenceRejection(ctx.close()); ctx = null; throw error; }
       }
       enabled = true;
-      target(master.gain, volume * overview, ctx.currentTime);
+      applyMaster(true);
       // Invoke resume in the gesture too; importing synthesis must not delay it.
       const unlocking = globalThis.document?.hidden ? ctx.suspend() : ctx.resume();
       loading ??= Promise.all([import('./sources.js'), import('./walls.js'), import('./voices.js')])
@@ -89,20 +100,27 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
     },
     disable() {
       enabled = false;
+      cancelSuspend();
       if (ctx) {
         for (const row of voices.values()) retire(row);
         // A suspended context freezes scheduled ramps. Disconnect retired
         // routing now so a quick re-enable cannot revive the previous mix.
         for (const {timer, release} of retiring.values()) { clearTimeout(timer); release(); }
         target(master.gain, 0, ctx.currentTime);
-        silenceRejection(ctx.suspend());
+        masterTarget = null;
+        suspendTimer = setTimeout(() => {
+          suspendTimer = null;
+          if (!enabled && !disposed) silenceRejection(ctx.suspend());
+        }, 400);
       }
       voices.clear(); drivers.clear(); occlusion.clear(); wallListener = null; lastListener = null;
       sourceCount = 0; mainMs = 0;
+      candidates.length = 0; candidatePool.length = 0; keep.clear();
     },
+    running() { return ctx?.state === 'running'; },
     setVolume(value) {
       volume = clamp(value);
-      if (ctx && enabled) target(master.gain, volume * overview, ctx.currentTime);
+      if (ctx && enabled) applyMaster();
     },
     update(frame) {
       if (!enabled || !modules || disposed || globalThis.document?.hidden) return;
@@ -117,21 +135,32 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
       }
       const readings = modules.soundSources(plan, states, stale, weather, {seconds, low, drivers});
       sourceCount = readings.length;
-      const candidates = readings.map(source => {
+      candidates.length = readings.length;
+      for (let i = 0; i < readings.length; i++) {
+        const source = readings[i];
         const type = SOUND_TYPES[source.type];
         let walls = occlusion.get(source.id);
         if (walls === undefined) { walls = source.at ? modules.wallCrossings(plan, wallListener, source.at) : 0; occlusion.set(source.id, walls); }
         const range = source.at ? distance(position, source.at) : 0;
         const audible = type.level * source.t * .5 ** walls * (type.positional ? type.ref_ft / Math.max(type.ref_ft, range) : 1);
-        return {source, walls, audible};
-      }).sort((a, b) => b.audible - a.audible || a.source.id.localeCompare(b.source.id)).slice(0, budget);
-      const keep = new Set(candidates.map(r => r.source.id));
+        const candidate = candidatePool[i] ??= {source: null, walls: 0, audible: 0};
+        candidate.source = source; candidate.walls = walls;
+        candidate.audible = audible * (voices.has(source.id) ? 1.25 : 1);
+        candidates[i] = candidate;
+      }
+      candidates.sort(rankCandidates);
+      const selected = Math.min(budget, candidates.length);
+      keep.clear();
+      for (let i = 0; i < selected; i++) keep.add(candidates[i].source.id);
       for (const [id, row] of voices) if (!keep.has(id)) { retire(row); voices.delete(id); }
-      for (const {source, walls} of candidates) {
+      for (let i = 0; i < selected; i++) {
+        const {source, walls} = candidates[i];
         let row = voices.get(source.id);
         if (row && row.type !== source.type) { retire(row); voices.delete(source.id); row = null; }
         if (!row) { row = makeSource(source); voices.set(source.id, row); }
-        row.voice.set({t: source.t, size_ft: source.size_ft, roof: source.type === 'rain' && listenerIndoor ? 1 : 0, gust: source.gust ?? .5}, when);
+        row.params.t = source.t; row.params.size_ft = source.size_ft;
+        row.params.roof = source.type === 'rain' && listenerIndoor ? 1 : 0; row.params.gust = source.gust ?? .5;
+        row.voice.set(row.params, when);
         if (row.walls !== walls) {
           target(row.gain.gain, SOUND_TYPES[source.type].level * .5 ** walls, when);
           target(row.filter.frequency, 20000 * (600 / 20000) ** (Math.min(walls, 3) / 3), when);
@@ -141,25 +170,29 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({})} = {}) 
         if (row.indoor !== indoor) { target(row.send.gain, indoor ? .12 : 0, when); row.indoor = indoor; }
         if (row.panner && (!row.at || distance(row.at, source.at) > 1e-7)) {
           const p = world(source.at);
-          if (row.panner.positionX) ['X', 'Y', 'Z'].forEach((axis, i) => target(row.panner['position' + axis], p[i], when));
+          if (row.panner.positionX) for (let i = 0; i < AXES.length; i++) {
+            const param = row.panner['position' + AXES[i]];
+            if (row.at === null) param.value = p[i]; else target(param, p[i], when);
+          }
           else row.panner.setPosition(...p);
           row.at = source.at;
         }
       }
       const ear = ctx.listener;
       if (!lastListener || ['position', 'forward', 'up'].some(k => listener[k].some((n, i) => n !== lastListener[k][i]))) {
-        if (ear.positionX) for (const name of ['position', 'forward', 'up']) ['X', 'Y', 'Z'].forEach((axis, i) => target(ear[name + axis], listener[name][i], when));
+        if (ear.positionX) for (const name of POSE) for (let i = 0; i < AXES.length; i++) ear[name + AXES[i]].setTargetAtTime(listener[name][i], when, LISTENER_RAMP);
         else { ear.setPosition(...listener.position); ear.setOrientation(...listener.forward, ...listener.up); }
         lastListener = {position: [...listener.position], forward: [...listener.forward], up: [...listener.up]};
       }
       const factor = 1 - .75 * Math.max(0, Math.min(1, (cameraDistanceFt - 150) / 250));
-      if (factor !== overview || master.gain.value === 0) { overview = factor; target(master.gain, volume * overview, when); }
+      overview = factor; applyMaster();
       mainMs = performance.now() - started;
     },
     stats() { return {enabled, voices: voices.size, sources: sourceCount, mainMs}; },
     dispose() {
       if (disposed) return;
       engine.disable(); disposed = true;
+      cancelSuspend();
       globalThis.document?.removeEventListener('visibilitychange', visibility);
       for (const {timer, release} of retiring.values()) { clearTimeout(timer); release(); }
       if (ctx) { room.disconnect(); master.disconnect(); compressor.disconnect(); silenceRejection(ctx.close()); }
