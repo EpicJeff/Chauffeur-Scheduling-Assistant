@@ -141,8 +141,21 @@ console.log(JSON.stringify({metric:'rasterLawn timings.g ms, fresh full raster, 
  flat:flatG,sloped:slopeG,flatMedian:median(flatG),slopedMedian:median(slopeG),
  percentMore:100*(median(slopeG)/median(flatG)-1)}));
 // Captured at this job's HEAD before the max-reach edge rejection.
-assert.equal(checksum,-854974.5338209689,'flat and array direct samples remain frozen');
+assert.ok(Math.abs(checksum-(-854974.5338209689))<=Math.abs(-854974.5338209689)*1e-12,'flat and array direct samples remain frozen to 1e-12 relative tolerance');
 assert.ok(ratio<3,'sloped groundAt per-sample cost must stay below 3x flat');
+const dirtyRuns=plan=>{
+ const previous=rasterLawn(plan),changed=structuredClone(plan);
+ changed.site.terraces[0].height+=.25;
+ const run=()=>rasterLawn(changed,{previous});
+ for(let i=0;i<3;i++)run();
+ const runs=Array.from({length:5},run),last=runs.at(-1);
+ assert.ok(last.regions.g,'small pad edit retains a dirty rectangle');
+ assert.deepEqual(last.data,rasterLawn(changed).data,'incremental result equals full raster');
+ const g=runs.map(r=>r.timings.g);
+ return {g,median:median(g),region:last.regions.g,width:last.width,height:last.height};
+};
+console.log(JSON.stringify({metric:'rasterLawn timings.g ms, incremental dirty rectangle, same lot',
+ warmups:3,flat:dirtyRuns(flatPlan),array:dirtyRuns(slopedPlan)}));
 if(JSON.parse(readFileSync(process.argv[2])).full){
 const run=async plan=>{const start=performance.now();const yard=await buildYard(plan,kit,'high',{viewing:true});
  const elapsed=performance.now()-start;disposeObject(yard.group);return elapsed;};

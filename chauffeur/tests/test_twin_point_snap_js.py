@@ -79,7 +79,7 @@ for(const [kind,id,p] of [['spa','spa',[18,13,1.33]],['pool','pool',[0,0,.33]],[
  const p=[target.x/.3048,-target.z/.3048,target.y/.3048];aim(p);
  const hit=createPointSnap(view,()=>steppedPlan).pick(event(p));
  assert.ok(hit);assert.equal(hit.anchor?.host.kind,'retaining_wall');assert.ok(Math.abs(hit.at[2]-3.75)<2e-5);
- assert.ok(Math.abs(hit.anchor.local[2])<2e-5,'anchor origin is the sampled top plus cap');
+ assert.ok(Math.abs(hit.anchor.local[2]-2.75)<2e-5,'anchor origin stays at the pad surface');
  frameChecks.push({plan:steppedPlan,anchor:hit.anchor,at:hit.at});view.scene=yard.group;
  console.log('ok real stepped wall cap anchor matches server');
 }

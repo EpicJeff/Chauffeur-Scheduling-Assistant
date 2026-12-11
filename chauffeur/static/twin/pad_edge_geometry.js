@@ -274,7 +274,7 @@ export function buildPadEdge(plan, pad, index, emit, emitTop = null) {
   if (!stair) return;
   const lift = stairTopLift(plan, pad, index).inches;
   const h0 = padCornerHeight(pad, index), h1 = padCornerHeight(pad, (index + 1) % pad.polygon.length);
-  stairFlight(plan, frame, Math.max(h0, h1) + lift / 12, stair, emit, emitTop, Math.min(h0, h1), { topBody: true });
+  stairFlight(plan, frame, Math.max(h0, h1) + lift / 12, stair, emit, emitTop, Math.max(h0, h1), { topBody: true });
 }
 
 // Shared pad/porch flight, in lot feet with absolute ground heights. Keep the

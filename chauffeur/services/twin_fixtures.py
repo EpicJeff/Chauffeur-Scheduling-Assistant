@@ -976,10 +976,6 @@ def _anchor_frame(model, host):
     height = p.get('elevation') if p.get('elevation') is not None else terrain.ground_at(pads, origin)
     if kind in ('terrace', 'retaining_wall'):
         height = twin_pad_surface.surface_at(p, origin)
-    if kind == 'retaining_wall' and p.get('edges') and p['edges'][0].get('wall', {}).get('top') == 'stepped':
-        wall = p['edges'][0]['wall']
-        cap = wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0
-        height = terrain.wall_top(pads, p, 0)+cap
     if kind in ('pool', 'spa', 'ledge', 'steps'):
         if not pool.get('polygon'):
             return None
@@ -991,6 +987,12 @@ def _anchor_frame(model, host):
             raise_in = p.get('raise_in')
             height += .45 + (((12 if raise_in is None else raise_in) / 12) if (p.get('mode') or 'raised') == 'raised' else 0)
     geometry = {**p, key: [[q[i]-origin[i] for i in (0, 1)] for q in points]}
+    if kind == 'retaining_wall':
+        tops = [[i, terrain.wall_top(pads, p, i)] for i, edge in enumerate(p.get('edges', []))
+                if edge.get('edge') == 'sharp' and edge.get('wall', {}).get('top') == 'stepped']
+        if tops:
+            # Neighbour-dependent tops are reshapes, never pad-wide frame moves.
+            geometry['_wall_tops'] = tops
     # Relative ground profiles distinguish a rigid translation from a pad step
     # bending a fence/hardscape after it moves.
     if kind in ('hardscape', 'fence') and p.get('elevation') is None:

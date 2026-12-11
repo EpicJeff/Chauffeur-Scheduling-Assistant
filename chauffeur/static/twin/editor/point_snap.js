@@ -2,7 +2,6 @@
 import * as THREE from 'three';
 import { buildingBase, groundAt, poolDatum } from '../twin_ground.js';
 import { padSurfaceAt } from '../pad_surface.js';
-import { wallTopAt } from '../twin_retaining_wall.js';
 import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
 import { roomFloor, roomAt } from '../twin_floors.js';
 import { resolveFixture } from '../live/emitters.js';
@@ -134,12 +133,6 @@ export function pointAnchor(plan, hit, point, {preserveFrame = false} = {}) {
     }
     let z = p.elevation ?? groundAt(plan,...first);
     if (['terrace','retaining_wall'].includes(kind)) z = padSurfaceAt(p, ...first);
-    // Retain historical follow frames. A stepped first edge has one real top,
-    // including its cap, shared with the server's anchor frame.
-    if (kind === 'retaining_wall' && p.edges?.[0]?.wall?.top === 'stepped') {
-      const cap = p.edges[0].wall.cap;
-      z = wallTopAt(plan, p, 0, 0) + (cap ? (cap.thickness_in ?? 2) / 12 : 0);
-    }
     if (['pool','spa','ledge','steps'].includes(kind)) {
       z = poolDatum(plan,pool);
       if (kind === 'spa') z += .45+((p.mode || 'raised') === 'raised' ? (p.raise_in ?? 12)/12 : 0);

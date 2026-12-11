@@ -39,6 +39,17 @@ const {collectCapSurfaces,createCapSurfaceIndex}=await import(file('static/twin/
 const caps=collectCapSurfaces(stairsPlan);assert.ok(caps.some(c=>Math.abs(c.top-(5.5+.25/12))<1e-8),'wet stair cap reads lifted top');
 assert.ok(createCapSurfaceIndex(stairsPlan)(2,-.1,20).length,'wet cap bounds retain sloped flight');
 parts.forEach(p=>p.g.dispose());
+// A slope is not a lift: the untreaded inset body still reaches the high corner.
+fp.edges[0].stair={riser_in:7,tread_in:11,treads:false,above_in:0};
+stairsPlan.site.hardscape=[];
+const bareParts=[],bareTops=[];
+buildPadEdge(stairsPlan,fp,0,(g,part)=>bareParts.push({g,part}),(poly,top)=>bareTops.push({poly,top}));
+const inset=bareParts[0].g.attributes.position,level=5+.25/12;
+const insetTop=Array.from({length:inset.count},(_,i)=>inset.getY(i)).filter(y=>y>0);
+assert.ok(insetTop.length);assert.ok(insetTop.every(y=>Math.abs(y-level)<1e-6),'entire inset top is level at high corner');
+assert.ok(bareTops.some(s=>Math.abs(s.top-level)<1e-9),'untreaded high top emits a receiver');
+assert.ok(!bareParts.some(({g})=>Math.abs(Math.max(...Array.from(g.attributes.position.array).filter((_,i)=>i%3===1))-(3+.25/12))<1e-6),'no body tops out at the low corner');
+bareParts.forEach(p=>p.g.dispose());
 const pad = {id:'edge-pad',polygon:[[0,0],[8,0],[8,8],[0,8]],height:3,blend:0,
   edges:[{edge:'slope'},{edge:'sharp',wall:{material:'block',cap:{thickness_in:2}}},
     {edge:'sharp',stair:{riser_in:7,tread_in:11,treads:true,rail:{style:'pickets'}}},{edge:'sharp'}]};

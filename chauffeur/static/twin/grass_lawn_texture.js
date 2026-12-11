@@ -166,6 +166,11 @@ function arrayRectangleGround(p) {
   };
 }
 
+export const __test = { arrayRectangleGround: pad => arrayRectangleGround({
+  ...prepared(pad.polygon, Math.max(1e-6, padMaxBlend(pad))),
+  pad, plain: !pad.edges?.some(e => e?.edge === 'sharp')
+}) };
+
 // Row crossings fill the polygon interior; capsules around its segments fill
 // precisely contains()'s circular margin. Rectangles keep square corners.
 function fillMask(mask, p, width, height, origin, texel) {
@@ -481,21 +486,27 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
         // Apply ordered layers directly in each pad's clipped reach box. Keep
         // doubles until packing so overlapping pads match groundAt before the
         // final Float32/half rounding; no bins or per-texel plan objects.
-        const heights = new Float64Array(g);
-        for (const p of pads) {
-          const i0 = Math.max(rect?.x0 ?? 0, Math.ceil((p.x0 - origin[0]) / texel - .5));
-          const i1 = Math.min(rect?.x1 ?? width, Math.floor((p.x1 - origin[0]) / texel - .5) + 1);
-          const j0 = Math.max(rect?.y0 ?? 0, Math.ceil((p.y0 - origin[1]) / texel - .5));
-          const j1 = Math.min(rect?.y1 ?? height, Math.floor((p.y1 - origin[1]) / texel - .5) + 1);
+        const boxes = pads.map(p => ({ p,
+          i0: Math.max(rect?.x0 ?? 0, Math.ceil((p.x0 - origin[0]) / texel - .5)),
+          i1: Math.min(rect?.x1 ?? width, Math.floor((p.x1 - origin[0]) / texel - .5) + 1),
+          j0: Math.max(rect?.y0 ?? 0, Math.ceil((p.y0 - origin[1]) / texel - .5)),
+          j1: Math.min(rect?.y1 ?? height, Math.floor((p.y1 - origin[1]) / texel - .5) + 1)
+        })).filter(b => b.i0 < b.i1 && b.j0 < b.j1);
+        const x0 = Math.min(...boxes.map(b => b.i0)), x1 = Math.max(...boxes.map(b => b.i1));
+        const y0 = Math.min(...boxes.map(b => b.j0)), y1 = Math.max(...boxes.map(b => b.j1));
+        const stride = boxes.length ? x1 - x0 : 0;
+        const heights = new Float64Array(stride ? stride * (y1 - y0) : 0);
+        for (const { p, i0, i1, j0, j1 } of boxes) {
           for (let j = j0; j < j1; j++) {
-            const y = origin[1] + (j + .5) * texel, row = j * width;
+            const y = origin[1] + (j + .5) * texel, row = (j - y0) * stride - x0;
             for (let i = i0; i < i1; i++) {
               const k = row + i;
               heights[k] = p.arrayGround(origin[0] + (i + .5) * texel, y, heights[k]);
             }
           }
         }
-        g.set(heights);
+        for (let j = y0; j < y1; j++)
+          g.set(heights.subarray((j - y0) * stride, (j - y0 + 1) * stride), j * width + x0);
       } else {
         const groundBins = spatial(pads, origin, width, height, texel);
         // A tiny plan per occupied bin reuses groundAt verbatim, without scanning

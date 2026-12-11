@@ -359,9 +359,15 @@ lawnTest('sloped_and_corner_blend_ground_at_every_texel_and_incremental_reach',(
 lawnTest('array_rectangle_MVC_bands_and_order_equal_ground_at_every_texel',()=>{
  const p=empty(30,25),base={id:'a',polygon:square(5.13,4.27,7.29,6.83),height:-2.5,
   rise_ft:[0,3,1,-2],blends:[0,2.3,6.1,4.7]};
- const check=r=>{for(let j=0;j<r.height;j++)for(let i=0;i<r.width;i++){
+ const check=r=>{const samplers=p.site.terraces.every(a=>Y.prepared(a.polygon,0).rectangle)
+  ?p.site.terraces.map(L.__test.arrayRectangleGround):null;
+ for(let j=0;j<r.height;j++)for(let i=0;i<r.width;i++){
   const x=r.origin[0]+(i+.5)*r.texel,y=r.origin[1]+(j+.5)*r.texel;
   near(L.sampleLawn(r,x,y)[1],groundAt(p,x,y),.004);
+   if(samplers)near(samplers.reduce((z,sample)=>sample(x,y,z),0),groundAt(p,x,y),1e-9);
+ }
+ if(samplers)for(const a of p.site.terraces)for(const [x,y] of a.polygon)for(const d of [0,1e-10,-1e-10,1e-8,-1e-8]){
+  near(samplers.reduce((z,sample)=>sample(x+d,y-d,z),0),groundAt(p,x+d,y-d),1e-9);
  }};
  for(const reverse of [false,true])for(const sharp of [false,true]){
   const a=structuredClone(base);a.edges=Array.from({length:4},(_,i)=>({edge:sharp&&i%2?'sharp':'slope'}));
@@ -377,6 +383,22 @@ lawnTest('array_rectangle_MVC_bands_and_order_equal_ground_at_every_texel',()=>{
  p.site.terraces.push({id:'ell',height:1,rise_ft:[1,0,2,-1,3,1],blends:[1,3,2,4,0,5],
   polygon:[[12,4],[20,4],[20,7],[15,7],[15,15],[12,15]]});check(L.rasterLawn(p));
  p.site.terraces=[{...base,polygon:square(-1000,8.125-1e-8,2000,2e-8)}];check(L.rasterLawn(p));
+});
+lawnTest('array_G_double_storage_is_clipped_to_pad_reach_and_dirty_region',()=>{
+ const p=empty(110,100);p.site.terraces=[{id:'a',polygon:square(40,30,8),height:1,
+  rise_ft:[0,1,2,0],blends:[2,2,2,2]},
+  {id:'off-lot',polygon:square(300,300,8),height:3,rise_ft:[0,1,0,2],blend:4}];
+ const Native=globalThis.Float64Array,lengths=[];
+ globalThis.Float64Array=new Proxy(Native,{construct(target,args){const a=new target(...args);lengths.push(a.length);return a;}});
+ try{
+  const full=L.rasterLawn(p);assert.ok(Math.max(...lengths)<full.width*full.height/20,'full raster double storage excludes untouched lawn');
+  p.site.terraces[0].rise_ft[1]=2;lengths.length=0;
+  const partial=L.rasterLawn(p,{previous:full}),d=partial.regions.g;
+  assert.ok(d,'incremental update has a dirty rectangle');
+  assert.ok(Math.max(...lengths)<=(d.x1-d.x0)*(d.y1-d.y0),'double storage fits dirty region');
+  assert.deepEqual(partial.data,L.rasterLawn(p).data);
+  p.site.terraces.shift();assert.deepEqual(L.rasterLawn(p,{previous:partial}).data,L.rasterLawn(p).data,'empty clipped reach resets removed pad');
+ }finally{globalThis.Float64Array=Native;}
 });
 lawnTest('G_matches_ground_at_centres_and_bilinear_on_slopes',()=>{
  const p=empty();p.site.terraces=[{id:'p',polygon:square(20,15,10),height:3,blend:6,

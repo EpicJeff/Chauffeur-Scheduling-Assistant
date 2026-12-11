@@ -44,7 +44,8 @@ export function snapEdges(plan) {
       for (let i = 0; i < ps.length - (closed ? 0 : 1); i++) {
         const a = ps[i], b = ps[(i + 1) % ps.length], edge = p.edges?.[i];
         if (kind === 'retaining_wall' && (edge?.edge !== 'sharp' || !edge.wall)) continue;
-        const z = (q, t) => kind === 'retaining_wall' ? wallTopAt(plan, p, i, t) + (edge.wall.cap ? (edge.wall.cap.thickness_in ?? 2) / 12 : 0)
+        const steppedTop = kind === 'retaining_wall' && edge.wall.top === 'stepped' ? wallTopAt(plan, p, i) : null;
+        const z = (q, t) => kind === 'retaining_wall' ? (steppedTop ?? wallTopAt(plan, p, i, t)) + (edge.wall.cap ? (edge.wall.cap.thickness_in ?? 2) / 12 : 0)
           : (p.elevation ?? groundAt(plan, ...q)) + (kind === 'fence' ? p.height ?? 6 : 0);
         add(kind, p.id, [...a, z(a, 0)], [...b, z(b, 1)]);
       }
