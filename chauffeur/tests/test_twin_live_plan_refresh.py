@@ -71,6 +71,26 @@ class LivePlanRefresh(unittest.TestCase):
         self.assertNotEqual(self.revision()['stage'], before['stage'])
         self.assertEqual(self.revision()['round'], before['round'])
 
+    def test_plan_carries_the_same_full_revision(self):
+        # The body read may migrate the legacy place, so compare after it returns.
+        with patch('services.twin_site.start_bearing_job'):
+            response = self.client.get('/api/house/twin', headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        snapshot = response.json()
+        self.assertEqual(snapshot['revision'], self.revision())
+        self.assertEqual(snapshot['revision']['round'], snapshot['round'])
+        self.assertEqual(snapshot['revision']['kit_id'], snapshot['kit_id'])
+        ts.set_front_bearing(125)
+        with patch('services.twin_site.start_bearing_job'):
+            updated = self.client.get('/api/house/twin', headers=self.headers).json()
+        self.assertEqual(updated['revision'], self.revision())
+        self.assertNotEqual(updated['revision']['site'], snapshot['revision']['site'])
+
+    def test_revision_does_not_take_lifecycle_lock(self):
+        with patch.object(ts, 'LIFECYCLE') as lifecycle:
+            lifecycle.__enter__.side_effect = AssertionError('revision waits on lifecycle')
+            self.revision()
+
     def test_stage_and_reset_notify_without_dashboard_update(self):
         calls = []
         remove = ts.add_change_listener(lambda: calls.append(1))

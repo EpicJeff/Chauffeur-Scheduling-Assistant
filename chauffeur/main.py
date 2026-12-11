@@ -7761,26 +7761,30 @@ def _house_fixture_response(payload):
     return result
 
 
-@app.get('/api/house/twin/revision')
-def house_twin_revision_api():
+def _house_twin_revision(settings):
     import hashlib
     import json
     from services import twin_store, twin_site, twin_stage, storage
     def fingerprint(value):
         return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:20]
-    with twin_store.LIFECYCLE, twin_store._LOCK:
-        settings = storage.get_settings()
-        row = twin_store._state(settings)
-        site = twin_site.site(lot=(row.get('place') or {}).get('lot', {}), settings=settings)
-        return {'round': row['current'], 'kit_id': 'modern_farmhouse',
-                'site': fingerprint([row['generation'], row.get('place'), site]),
-                'stage': fingerprint([storage.get_app_state(key) for key in
-                                     (twin_stage.KEY, twin_stage.MIRROR_KEY, twin_stage.PROBE_CLOUD_KEY)])}
+    row = twin_store._state(settings)
+    site = twin_site.site(lot=(row.get('place') or {}).get('lot', {}), settings=settings)
+    return {'round': row['current'], 'kit_id': 'modern_farmhouse',
+            'site': fingerprint([row['generation'], row.get('place'), site]),
+            'stage': fingerprint([storage.get_app_state(key) for key in
+                                 (twin_stage.KEY, twin_stage.MIRROR_KEY, twin_stage.PROBE_CLOUD_KEY)])}
+
+
+@app.get('/api/house/twin/revision')
+def house_twin_revision_api():
+    from services import twin_store, storage
+    with twin_store._LOCK:
+        return _house_twin_revision(storage.get_settings())
 
 
 @app.get("/api/house/twin")
 def house_twin_api():
-    from services import twin_store, twin_site, twin_stage
+    from services import twin_store, twin_site, twin_stage, storage
     twin_site.start_bearing_job()
     with twin_store.LIFECYCLE, twin_store._LOCK:
         plan = twin_store.current()
@@ -7788,7 +7792,8 @@ def house_twin_api():
         return _house_fixture_response({'plan': plan, 'rounds': twin_store.rounds(),
                 'round': round_id, 'lighting': twin_store.round_lighting(round_id),
                 'kit_id': 'modern_farmhouse', 'site': twin_site.site(),
-                'stage': twin_stage.read(plan)})
+                'stage': twin_stage.read(plan),
+                'revision': _house_twin_revision(storage.get_settings())})
 
 
 def _house_ha_context(settings=None):

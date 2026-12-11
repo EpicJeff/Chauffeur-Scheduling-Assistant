@@ -19,6 +19,11 @@ const {shareServerStream}=await import(file('static/twin/server_stream.js')+'?ta
 const {shareServerStream:shareB}=await import(file('static/twin/server_stream.js')+'?tab=b');
 const stopA=shareServerStream({doc:docA,panel:false}),stopB=shareB({doc:docB,panel:false});
 assert.equal(sources.length,1,'one holder across two tabs');
+sources[0].onerror?.();sources[0].onopen?.();advance(400);assert.equal(a+b,0,'first open does not trigger a plan check, even after an initial connection error');
+sources[0].onerror?.();sources[0].onopen?.();advance(400);
+assert.equal(a,1,'reconnect checks the holder');assert.equal(b,1,'reconnect checks followers too');
+sources[0].onopen?.();advance(400);assert.equal(a,1,'open without another error does not repeat');
+a=0;b=0;
 for(let i=0;i<4;i++)sources[0].onmessage({data:'twin'});
 assert.equal(a+b,0);advance(400);assert.equal(a,1);assert.equal(b,1);
 sources[0].onmessage({data:'update'});advance(400);assert.equal(updatesA+updatesB,0);advance(1500);assert.equal(updatesA,1);assert.equal(updatesB,1);

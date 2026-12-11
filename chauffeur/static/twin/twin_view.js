@@ -1342,7 +1342,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     restoreView(saved, {keepCard = false} = {}) {
       view.cancelCameraMotion?.();
-      if (saved.navigation && view.levels) view.levels.restore(saved.navigation, {keepCard});
+      if (saved.navigation && view.levels) {
+        if (view.levels.restore(saved.navigation, {keepCard}) === false) return false;
+      }
       else { view.setView(saved.state.view); view.showLevels(saved.levels, { faint: saved.faint }); }
       if (keepCard) view.levels?.setTilt(saved.navigationTilt || 0);
       // Mode and Game view are device preferences, not part of a saved view.
@@ -3235,8 +3237,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const valid = (!nav.building || building)
             && (!nav.floor || building?.levels.some(l => l.id === nav.floor))
             && (!nav.room || (building?.rooms || plan.site?.yard_rooms || []).some(r => r.id === nav.room));
-          if (valid) view.restoreView(savedView, {keepCard: true});
-          else view.levels.go({level: 'house'}, {immediate: true, idle: true});
+          if (!valid || view.restoreView(savedView, {keepCard: true}) === false)
+            view.levels.go({level: 'house'}, {immediate: true, idle: true});
         } else view.levels.go({level: 'house'}, {immediate: true});
       } else {
         view.setView(twin.groups.levels[state.view] ? state.view : 'ext');
@@ -3815,7 +3817,7 @@ async function boot() {
     if (!kitResponse.ok) throw new Error('Could not load the house style.');
     const kit = await kitResponse.json();
     const view = await mountTwin(host, { plan: snapshot.plan, kit, round: snapshot.round ?? null, site: snapshot.site, stage:snapshot.stage });
-    view.planWatcher = watchTwinPlan(view, { revision: { round: snapshot.round ?? null, kit_id: snapshot.kit_id } });
+    view.planWatcher = watchTwinPlan(view, { revision: snapshot.revision ?? { round: snapshot.round ?? null, kit_id: snapshot.kit_id } });
     document.getElementById('twin-tier').textContent = view.tier[0].toUpperCase() + view.tier.slice(1);
     const sync = () => {
       document.querySelectorAll('[data-time]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.time === view.state.time)));

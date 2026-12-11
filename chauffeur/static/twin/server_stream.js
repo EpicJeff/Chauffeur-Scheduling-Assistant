@@ -20,11 +20,18 @@ export function shareServerStream({ doc = document, panel = new URLSearchParams(
     try {
       const url = base() + 'api/stream';
       stream = new EventSource(window.chfAuthUrl ? window.chfAuthUrl(url) : url);
-      stream.onmessage = event => {
-        pushed(event.data);
-        if (!['update', 'twin'].includes(event.data)) return;
-        try { channel?.postMessage(event.data); } catch { /* closed during stop */ }
+      const publish = data => {
+        pushed(data);
+        if (!['update', 'twin'].includes(data)) return;
+        try { channel?.postMessage(data); } catch { /* closed during stop */ }
       };
+      let opened = false, reconnect = false;
+      stream.onerror = () => { reconnect = true; };
+      stream.onopen = () => {
+        if (opened && reconnect) publish('twin');
+        opened = true; reconnect = false;
+      };
+      stream.onmessage = event => publish(event.data);
     } catch (error) { console.error('Server update stream failed:', error); }
   };
   // Keep the established lock/channel name, including while older tabs are open.

@@ -661,9 +661,11 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     distance: () => distance,
     restore(saved, {keepCard = false} = {}) {
       const fov = Math.max(LEVEL_TUNING.fpFovMin, Math.min(LEVEL_TUNING.fpFovMax, saved.fov ?? LEVEL_TUNING.fpFovDefault));
-      if (!go(saved.state, {immediate: true, idle: saved.state.level === 'house', fov, keepCard})) return;
+      const restored = go(saved.state, {immediate: true, idle: saved.state.level === 'house', fov, keepCard});
+      if (!restored) return restored;
       if (firstPerson()) { yaw = saved.yaw ?? yaw; pitch = saved.pitch ?? pitch; syncLook(); }
       distance = saved.distance; configure();
+      return restored;
     },
     save: () => ({state: snapshot(), distance, ...(firstPerson() ? {yaw, pitch, fov: view.camera.fov} : {})}),
     stop() {view.cancelCameraMotion?.(true); clearTimeout(wheelTimer); events.abort(); controls.removeEventListener('start', cancelMotion);

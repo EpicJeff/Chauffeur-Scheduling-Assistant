@@ -6,6 +6,7 @@ export function watchTwinPlan(view, {
   getPlan = () => view.plan,
   revision = null,
   apply = null,
+  timeout = 15000,
 } = {}) {
   const halt = new AbortController();
   let known = revision, busy = null, rerun = false, timer = null;
@@ -13,10 +14,35 @@ export function watchTwinPlan(view, {
   const stopStream = probe ? () => {} : shareServerStream();
   function stop() { halt.abort(); clearInterval(timer); stopStream(); }
   async function read(path) {
-    const response = await api(path, { signal: halt.signal });
-    if (response.status === 401 || response.status === 403) { stop(); return null; }
-    if (!response.ok) throw new Error(`House refresh failed: HTTP ${response.status}`);
-    return response.json();
+    let signal, deadline = null, onHalt = null;
+    if (typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function') {
+      signal = AbortSignal.any([halt.signal, AbortSignal.timeout(timeout)]);
+    } else {
+      const request = new AbortController();
+      signal = request.signal;
+      onHalt = () => request.abort(halt.signal.reason);
+      if (halt.signal.aborted) onHalt();
+      else halt.signal.addEventListener('abort', onHalt, { once: true });
+      deadline = setTimeout(() => request.abort(new DOMException('House refresh timed out', 'TimeoutError')), timeout);
+    }
+    const networkError = error => Object.assign(new Error('House refresh network failure', { cause: error }), { network: true });
+    try {
+      let response;
+      try { response = await api(path, { signal }); }
+      catch (error) {
+        if (halt.signal.aborted || error?.name === 'AbortError' && !signal.aborted) throw error;
+        throw networkError(error);
+      }
+      if (response.status === 401 || response.status === 403) { stop(); return null; }
+      if (!response.ok) throw new Error(`House refresh failed: HTTP ${response.status}`);
+      return await response.json();
+    } catch (error) {
+      if (signal.aborted && !halt.signal.aborted && !error?.network) throw networkError(error);
+      throw error;
+    } finally {
+      clearTimeout(deadline);
+      if (onHalt) halt.signal.removeEventListener('abort', onHalt);
+    }
   }
   async function refresh() {
     const next = await read('api/house/twin/revision');
@@ -42,6 +68,7 @@ export function watchTwinPlan(view, {
       }
     } catch (error) {
       Object.assign(view, previous);
+      if (!error?.network && error?.name !== 'AbortError' && !halt.signal.aborted) known = next;
       throw error;
     }
     known = { ...next, round: snapshot.round, kit_id: snapshot.kit_id };
@@ -56,7 +83,7 @@ export function watchTwinPlan(view, {
         rerun = false;
         try { await refresh(); }
         catch (error) {
-          if (!halt.signal.aborted && !(error instanceof TypeError)) console.error('House plan refresh failed:', error);
+          if (!halt.signal.aborted && !error?.network && error?.name !== 'AbortError') console.error('House plan refresh failed:', error);
         }
       } while (rerun && !halt.signal.aborted && !document.hidden);
     })().finally(() => { busy = null; });
