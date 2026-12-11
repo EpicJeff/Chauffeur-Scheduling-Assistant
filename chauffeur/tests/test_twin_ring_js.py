@@ -102,6 +102,27 @@ const TOGGLES = [
 const checks = [];
 const check = (name, fn) => checks.push([name, fn]);
 
+check('claimed_pointerup_cancels_pending_pointer_without_scene_or_marker_actions', async () => {
+  const {mountRing} = await import(file('static/twin/live/ring.js'));
+  for (const marker of [null, LAMP, {...LAMP, kind: 'sensor', entity_id: 'sensor.test'}]) {
+    const t = await rig({devices: []}), events = new AbortController(), calls = [];
+    t.live.stop();
+    const ring = mountRing(t.view, t.live, {hit: () => marker, position: () => ({x: 700, y: 500}),
+      tap: () => calls.push('tap'), scene: () => calls.push('scene'), dismiss: () => calls.push('open'),
+      navigate: () => {calls.push('navigate');return false;}});
+    try {
+      document.addEventListener('pointerup', e => {if(e.target===t.canvas)e.preventDefault();}, {capture: true, signal: events.signal});
+      t.pointer('pointerdown', [700, 500]);t.pointer('pointerup', [700, 500]);
+      events.abort();
+      await wait(550);
+      t.pointer('pointermove', [702, 500]);t.pointer('pointerup', [702, 500]);
+      assert.deepEqual(calls, [], 'a claimed release clears the hold timer and pending pointer without actions');
+      assert.equal(ringNode().hidden, true);
+      assert.deepEqual(domErrors, []);
+    } finally {events.abort();ring.stop();t.cleanup();}
+  }
+});
+
 check('tap_toggles_hold_opens_ring', async () => {
   const t = await mount(TOGGLES);
   try {
