@@ -4987,9 +4987,18 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const hasFirebox = fbW > 1e-4 && fbH > 1e-4 && fbD > 1e-4;
 
             const surroundParts = [], upperParts = [], outsideParts = [], fireboxParts = [], mantelParts = [], hearthParts = [];
-            // Hidden caps keep their bucket; every -Z face, seam or not, goes to Outside.
-            // Recess jambs (inside +/-halfW) keep Surround even on a bump-out.
-            const bodyRouter = (nx, ny, nz, lx) => {
+            // Route whole inner box faces: portions behind the back or above the
+            // jambs are buried. This preserves geometry/UVs without extra draws.
+            // Model inserts keep their existing surround-lined opening.
+            const bodyRouter = (nx, ny, nz, lx, ly, lz) => {
+              if (hasFirebox && !parsed.model && lz <= 1e-4 && lz >= -D - 1e-4) {
+                const jamb = ly >= fbBot - 1e-4 && ly <= fbTop + 1e-4
+                  && ((nx > .5 && Math.abs(lx + fbW / 2) < 1e-4)
+                    || (nx < -.5 && Math.abs(lx - fbW / 2) < 1e-4));
+                const lintel = ny < -.5 && Math.abs(ly - fbTop) < 1e-4;
+                if (jamb || lintel) return fireboxParts;
+              }
+              // Other caps keep their bucket; every -Z face goes to Outside.
               if (Math.abs(ny) > 1e-4) return null;
               if (nz < -1e-4 || (isBumpOut && Math.abs(nx) > .5 && Math.abs(lx) >= halfW - 1e-4)) return outsideParts;
               return null;
