@@ -259,7 +259,7 @@
        into Argyle and tap-to-talk there. */
     html[data-twin-wall] #top-nav-bar,
     html[data-twin-wall] #twin-tier, html[data-twin-wall] #twin-hud,
-    html[data-twin-wall] #twin-controls > fieldset:not(#twin-modes):not(#twin-preview-controls) { display:none !important; }
+    html[data-twin-wall] #twin-controls > fieldset:not(#twin-modes):not(#twin-preview-controls):not(#twin-sound) { display:none !important; }
     html[data-twin-wall] #twin-controls { top:16px; }
     html[data-twin-wall] .twin-device-sheet, html[data-twin-wall] .twin-car-sheet { top:86px; max-height:calc(100dvh - 112px - var(--panel-shelf-h, 0px)); }
     #twin-path { position:fixed; left:16px; top:86px; z-index:47; display:flex; align-items:center; max-width:calc(45vw - 32px); overflow-x:auto; border:1px solid var(--twinBorder); border-radius:16px; padding:2px 8px; background:var(--twinGlass); backdrop-filter:blur(16px); color:var(--twinText); white-space:nowrap; font:400 13px system-ui; }
@@ -275,6 +275,8 @@
     #twin-time-preview button[aria-pressed=true] { color:var(--twinSelectedText); background:var(--twinSelected); }
     #twin-time-preview label { display:block; margin:12px 0; }
     #twin-time-scrub, #twin-night-brightness { display:block; width:100%; min-height:44px; accent-color:var(--twinSelected); }
+    #twin-sound-volume-label { align-self:center; color:var(--twinTextDim); font-weight:400; }
+    #twin-sound-volume { width:100px; min-height:44px; vertical-align:middle; accent-color:var(--twinSelected); }
     #twin-time-scrub-value, #twin-night-brightness-value { color:var(--twinTextDim); font-size:12px; }
     html[data-twin-idle] #twin-path, html[data-twin-idle] .twin-level-targets { visibility:hidden; }
     @media (max-width:800px) { #twin-path { max-width:calc(100vw - 32px); } #twin-controls { top:142px; right:16px; max-width:calc(100vw - 32px); } html[data-twin-wall] #twin-controls { top:72px; } }
@@ -402,6 +404,10 @@
   {% include 'components/control_center.html' %}
   <main id="twin-canvas" aria-label="Interactive house preview"></main>
   <div id="twin-controls" aria-label="House preview controls" data-bake-parent="{{ 'true' if twin_bake_parent else 'false' }}">
+    <fieldset id="twin-sound"><legend>Sound</legend>
+      <button id="twin-sound-toggle" type="button" aria-pressed="false" aria-label="Sound">&#128264; Sound</button>
+      <label id="twin-sound-volume-label" hidden>Volume <input id="twin-sound-volume" type="range" min="0" max="1" step="0.01" value="0.7" aria-label="Sound volume"></label>
+    </fieldset>
     {% if request.query_params.get('panel') != 'true' and request.query_params.get('kiosk') != 'true' %}
     <a id="twin-edit" href="{{ _up }}house/editor">Edit the house</a>
     <fieldset><legend>House settings</legend><button id="twin-settings-gear" type="button" hidden aria-label="House settings">⚙ Settings</button></fieldset>

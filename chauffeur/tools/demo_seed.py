@@ -513,6 +513,39 @@ def seed_water_drive(fake):
             attributes={'friendly_name': name, **({'unit_of_measurement': 'rpm'} if entity.startswith('sensor.') else {})})
 
 
+def seed_sound(fake):
+    """Water and fire audible together, only in the opt-in isolated demo."""
+    _require_demo_storage('demo sound seed')
+    seed_water_drive(fake)
+    from services import twin_store
+
+    def place(before):
+        model = copy.deepcopy(before)
+        site = model['site']
+        pits = site.get('fire_pit') or []
+        if isinstance(pits, dict):
+            pits = [pits]
+        if not pits:
+            pits.append(dict(id='demo-sound-pit', shape='round', at=[28, 28], radius=2, fuel='wood'))
+        pits[0]['entity'] = 'switch.demo_sound_fire'
+        site['fire_pit'] = pits
+        fixtures = model.setdefault('effect_fixtures', [])
+        water = next((f for f in fixtures if f.get('type') in ('waterfall', 'fountain')), None)
+        if water is None:
+            water = dict(id='effect:00000000-0000-4000-8000-000000000004', type='fountain', shape='point',
+                         ref='absolute', at=[45, 16, 0], strength=1, size_min=1, size_max=6)
+            fixtures.append(water)
+        water['entity'] = 'switch.demo_sound_water'
+        for key in ('sensor', 'sensor_attribute', 'sensor_min', 'sensor_max'):
+            water.pop(key, None)
+        water['strength'] = 1
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo sound water and fire')
+    for entity in ('switch.demo_sound_fire', 'switch.demo_sound_water'):
+        fake.states[entity] = dict(entity_id=entity, state='on', attributes={})
+
+
 def seed_mowing_mode(fake):
     """Viewer selection shot shares the editor's invented Mammotion map."""
     seed_mow_zones(fake)
