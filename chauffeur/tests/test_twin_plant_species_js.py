@@ -9,13 +9,14 @@ from test_twin_tree_once_js import PREFIX
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PREFIX + r"""
 const THREE = await import('three');
+const {createHash}=await import('node:crypto');
 // Texture decoding and WebGL are browser responsibilities; geometry is real.
 THREE.TextureLoader.prototype.load = function(url, done) {
  const texture = new THREE.Texture({width:16,height:16}); queueMicrotask(()=>done?.(texture)); return texture;
 };
-let cardBakes=0;
+let cardBakes=0;const bakeTrees=[];
 const render=Renderer.prototype.render;
-Renderer.prototype.render=function(scene,...args){if(scene.children.some(o=>o.branchesMesh))cardBakes++;return render.call(this,scene,...args);};
+Renderer.prototype.render=function(scene,...args){const tree=scene.children.find(o=>o.branchesMesh);if(tree){cardBakes++;bakeTrees.push(tree);}return render.call(this,scene,...args);};
 const yard = await import(file('static/twin/twin_yard.js'));
 const species = await import(file('static/twin/plant_species.js'));
 const {plantSeason} = await import(file('static/twin/sky/seasons.js'));
@@ -33,6 +34,7 @@ const plan=()=>({buildings:[],site:{planting:['a1','a2','b','preset'].map((id,i)
  ...(i<3?{species:i<2?'A':'B'}:{}),at:[i*4,0],height:12,seed:3}))}});
 const vertices=t=>[t.branchesMesh.geometry.attributes.position.count,t.leavesMesh.geometry.attributes.position.count];
 const geometry=t=>{const out=[];t.traverse(o=>{if(o.geometry)out.push({attributes:Object.fromEntries(Object.entries(o.geometry.attributes).map(([k,a])=>[k,Array.from(a.array)])),index:Array.from(o.geometry.index?.array||[])});});return out;};
+const geometryHash=t=>createHash('sha256').update(JSON.stringify(geometry(t))).digest('hex');
 await test('options_and_legacy_geometry',()=>{
  const changed={...options,branch:{levels:1}};
  const preset=yard.presetTree('Oak Medium',3),custom=yard.presetTree('Oak Medium',3,changed);
@@ -48,6 +50,25 @@ await test('options_and_legacy_geometry',()=>{
 });
 const objects=g=>g.children.filter(o=>o.userData.yardPart==='plants');
 const build=(p,tier,previous=null)=>yard.buildYard(p,{materials:{}},tier,{previous,materials:new Map(previous?.userData.materials)});
+const colours=tree=>{const out=[];tree.traverse(o=>{if(o.isMesh)out.push(o.material.color.getHex());});return out;};
+await test('unedited_species_matches_preset_at_high',async()=>{
+ species.setPlantSpecies({A:{...record('A'),season:'deciduous',options:{}}});
+ const p=plan();p.site.planting=p.site.planting.filter((_,i)=>i===0||i===3);
+ const trees=objects((await build(p,'high')).group);
+ assert.deepEqual(colours(trees[0]),colours(trees[1]),'unedited bark and leaves match preset');
+});
+for(const tier of ['high','low'])await test(tier+'_known_species_overrides_stale_preset_and_bake_season',async()=>{
+ species.setPlantSpecies(registry());const stale=plan();stale.site.planting=[stale.site.planting[0]];
+ stale.site.planting[0].preset='Bush 1';
+ const fresh=structuredClone(stale);fresh.site.planting[0].preset='Oak Medium';
+ const start=bakeTrees.length,a=objects((await build(stale,tier)).group)[0],b=objects((await build(fresh,tier)).group)[0];
+ assert.equal(geometryHash(a),geometryHash(b),'species base controls geometry');
+ assert.equal(a.userData.seasonPreset,'Oak Medium');
+ if(tier==='low'){
+  assert.equal(geometryHash(bakeTrees[start]),geometryHash(bakeTrees[start+1]),'species base controls Low bake');
+  assert.equal(bakeTrees[start].userData.seasonKind,'evergreen','bake takes species season');
+ }
+});
 for(const tier of ['high','low'])await test(tier+'_shares_and_rebuilds_only_changed_species',async()=>{
  species.setPlantSpecies(registry());cardBakes=0;const p=plan(),first=(await build(p,tier)).group,before=objects(first);
  assert.equal(before.length,4);
@@ -139,6 +160,34 @@ await test('mounted_editor_and_viewer_wait_then_refresh_selectively',async()=>{
  }
  globalThis.fetch=saved;
 });
+await test('mounted_stalled_initial_read_has_deadline_then_recovers',async()=>{
+ const {mountTwin}=await import(file('static/twin/twin_view.js'));
+ const saved=globalThis.fetch,any=AbortSignal.any;
+ location.search='?test=1';
+ try{for(const fallback of [false,true]){
+  if(fallback)AbortSignal.any=undefined;
+  let reads=0,firstSignal,v,deadline,later;
+  const p=plan();
+  globalThis.fetch=async(url,init)=>{
+   if(!String(url).endsWith('api/house/twin/plants'))return new Response('',{status:404});
+   reads++;if(reads===1){firstSignal=init.signal;setTimeout(()=>document.dispatchEvent(new CustomEvent('chf-server-update')),30);return new Promise(()=>{});}
+   assert.equal(init.signal.aborted,false,'later read has no expired initial deadline');
+   if(reads===2)return new Promise(resolve=>{later=()=>resolve(new Response(JSON.stringify({revision:1,species:registry()})));});
+   return new Response(JSON.stringify({revision:1,species:registry()}));
+  };
+  try{
+   const start=performance.now();
+   v=await Promise.race([mountTwin(new Element(),{plan:p,kit:{materials:{}},tier:'high',bake:false}),
+    new Promise((_,reject)=>{deadline=setTimeout(()=>reject(new Error('mount waited beyond species deadline')),4200);})]);
+   assert.ok(performance.now()-start<4000,'mount completes shortly after 3s read deadline');
+   assert.equal(firstSignal.aborted,true);assert.deepEqual(v.plantSpecies,{});
+   assert.equal(reads,2,'queued refresh starts without holding the first build');
+   const before=objects(v.scene.getObjectByName('yard'));
+   const refreshed=v.plantWatcher.check();later();await refreshed;await settle();const after=objects(v.scene.getObjectByName('yard'));
+   assert.notEqual(after[0],before[0]);assert.equal(after[3],before[3]);assert.equal(after[0].userData.seasonKind,'evergreen');
+  }finally{clearTimeout(deadline);v?.dispose();AbortSignal.any=any;}
+ }}finally{globalThis.fetch=saved;AbortSignal.any=any;}
+});
 await test('species_thumbnail_uses_options_and_revision',async()=>{
  const previews=[];
  registerHooks({resolve(spec,ctx,next){
@@ -148,11 +197,20 @@ await test('species_thumbnail_uses_options_and_revision',async()=>{
  globalThis.speciesPreviews=previews;
  const {createThumbnails}=await import(file('static/twin/editor/library.js'));
  const thumbs=createThumbnails({}),entry={id:'A',species:true,base:'Oak Medium',kind:'tree',revision:1};
+ const deleted=[],remove=Map.prototype.delete;
+ Map.prototype.delete=function(key){if(typeof key==='string'&&key.startsWith('[false,"A",'))deleted.push(JSON.parse(key));return remove.call(this,key);};
+ try{
  species.setPlantSpecies({});await thumbs.picture(entry,false);assert.equal(previews.length,1);
  species.setPlantSpecies(registry());await thumbs.picture(entry,false);await thumbs.picture(entry,false);
  assert.equal(previews.length,2,'resolving an initially unknown species invalidates its fallback thumbnail');assert.equal(previews[1].options.leaves.count,30);assert.equal(previews[1].options.seed,1);
  species.setPlantSpecies({...registry(2),A:{...record('A',2),options:{leaves:{count:2}}}});
  await thumbs.picture(entry,false);assert.equal(previews.length,3);assert.equal(previews[2].options.leaves.count,2);
+ assert.ok(deleted.some(key=>key[4]===1),'older resolved species thumbnail is evicted');
+ species.setPlantSpecies({A:{...record('A',3),options:{}}});
+ await thumbs.picture(entry,false);const unedited=previews.at(-1);
+ await thumbs.picture({id:'Oak Medium',kind:'tree'},false);
+ assert.deepEqual(colours(unedited),colours(previews.at(-1)),'unedited thumbnail colours match preset');
+ }finally{Map.prototype.delete=remove;}
  thumbs.dispose();delete globalThis.speciesPreviews;
 });
 finish();
@@ -160,7 +218,7 @@ finish();
 
 
 def main():
-    baseline = {p: subprocess.check_output(['git', 'show', 'HEAD:chauffeur/' + p], cwd=ROOT, encoding='utf-8')
+    baseline = {p: subprocess.check_output(['git', 'show', '29669dbcb7cfe89636f9b2609a7b7699d5b3fe21:chauffeur/' + p], cwd=ROOT, encoding='utf-8')
                 for p in ('static/twin/twin_yard.js', 'static/twin/bake/geometry_key.js')}
     plan = json.loads((ROOT / 'tests/fixtures/twin_poolhouse.plan.json').read_text(encoding='utf-8'))
     code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'baseline': baseline, 'plan': plan}, timeout=300)

@@ -13,11 +13,14 @@ const { Tree } = EZTree;
 // needs a second generate(), so every plant was built twice and the first thrown away (about
 // half of all yard build time, found 2026-11-13). Copy the preset's options, set the seed,
 // generate once. Without a preset table (a stand-in Tree) it falls back to loadPreset.
-export function presetTree(preset, seed, options) {
+export function presetTree(preset, seed, options, season) {
   const tree = new Tree(), presetOptions = EZTree.TreePreset?.[preset];
   if (presetOptions && tree.options?.copy) tree.options.copy(structuredClone(presetOptions));
   else tree.loadPreset(preset);
-  if (options) tree.options.copy(cleanOptions(options));
+  if (options) {
+    tree.options.bark.tint = tree.options.leaves.tint = 0xffffff;
+    tree.options.copy(cleanOptions(options));
+  }
   tree.options.seed = seed;
   // EZ-Tree builds the trunk and branches into one mesh. Record each branch's
   // attachment weight while generating, so the trunk is EXACTLY still and a
@@ -53,7 +56,7 @@ export function presetTree(preset, seed, options) {
     tree.generateLeaf=generateLeaf;
     tree.leavesMesh.geometry.setAttribute('seasonLeaf',new THREE.Float32BufferAttribute(leaves,2));
   }
-  Object.assign(tree.userData,{seasonKind:plantSeason(preset),seasonPreset:preset});
+  Object.assign(tree.userData,{seasonKind:plantSeason(preset,undefined,season),seasonPreset:preset});
   const leafBounds=tree.leavesMesh?.geometry.attributes.position?new THREE.Box3().setFromBufferAttribute(tree.leavesMesh.geometry.attributes.position):new THREE.Box3();
   const canopy=leafBounds.getSize(new THREE.Vector3());
   tree.seasonLeaves={positions:new Float32Array(leafPositions),sizes:new Float32Array(leafSizes),
@@ -151,8 +154,8 @@ function releasePlant(tree, keepMaterials = new Set()) {
   tree.traverse(o => { o.geometry?.dispose(); for (const m of o.material ? [].concat(o.material) : []) if (!keepMaterials.has(m)) m.dispose(); });
 }
 
-async function bakePreset(preset, seed, renderer, options) {
-  const tree = presetTree(preset, seed, options);
+async function bakePreset(preset, seed, renderer, options, season) {
+  const tree = presetTree(preset, seed, options, season);
   standardTree(tree, null, tree.userData.seasonKind, options ? preset : null);
   await imagesReady(tree);
   const bounds = new THREE.Box3().setFromObject(tree), size = bounds.getSize(new THREE.Vector3()), center = bounds.getCenter(new THREE.Vector3());
@@ -799,7 +802,8 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         for (let index = 0; index < (site.planting || []).length; index++) {
           const p = site.planting[index]; if (!objectShown(p, !viewing)) continue; if (!p.at || !p.preset || !(p.height > 0)) continue;
           const species = plantSpecies(p, plantSpeciesMap()), look = plantLookKey(p, plantSpeciesMap());
-          const seasonKind=plantSeason(p.preset,p.kind,species?.season),hue=seasonHash('hue:'+(p.id||index)+':'+(p.seed??1));
+          const preset = species?.base ?? p.preset;
+          const seasonKind=plantSeason(preset,p.kind,species?.season),hue=seasonHash('hue:'+(p.id||index)+':'+(p.seed??1));
           // Snapshot every authored appearance field. The fallback identity also
           // covers index-dependent lamp material keys; position and grade do not.
           const cardSeed = cardSeeds.get(look);
@@ -824,7 +828,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
               const cached = old && (old.userData.cardSeed === undefined || old.userData.cardSeed === cardSeed) ? old : null;
               if (!cached && !baker) baker = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
               const card = cached ? { material: cached, texture: cached.map, aspect: cached.userData.cardAspect }
-                : await bakePreset(p.preset, cardSeed, baker, species?.options);
+                : await bakePreset(preset, cardSeed, baker, species?.options, species?.season);
               Object.assign(card.material.userData, { cardAspect: card.aspect, cardSeed,
                 ...(species ? { plantSpeciesLook: look } : {}) });
               mats.set('plant_card:' + look, card.material); cards.set(look, card);
@@ -852,7 +856,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             cacheModelMaterials(holder, 'plant-card:' + look + ':' + seasonKind + ':' + cardSeed + ':' + objectMaterialKey(p, p.id || index), mats);
             if (viewing) mergeStatic(holder);
           } else {
-            const tree = presetTree(p.preset, p.seed ?? 1, species?.options); standardTree(tree, mats,seasonKind, species ? look : null);
+            const tree = presetTree(preset, p.seed ?? 1, species?.options, species?.season); standardTree(tree, mats,seasonKind, species ? look : null);
             const attribute=tree.leavesMesh?.geometry.attributes.seasonLeaf;
             if(attribute)for(let i=0;i<attribute.count;i++)attribute.setY(i,hue);
             object = tree;
@@ -867,7 +871,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             tree.rotateY((p.seed || 0) * 2.39996); group.add(tree);
             if (viewing) { tree.userData.viewingTree = true; tree.name = `tree:${index}`; }
           }
-          Object.assign(object.userData, { kind:'planting', pieceId:p.id, plantAppearance: appearance, plantBaseOffset: baseOffset, yardPlantIndex: index, seasonKind, seasonPreset:p.preset,seasonHue:hue });
+          Object.assign(object.userData, { kind:'planting', pieceId:p.id, plantAppearance: appearance, plantBaseOffset: baseOffset, yardPlantIndex: index, seasonKind, seasonPreset:preset,seasonHue:hue });
           // Let loading/status controls paint while full presets are generated.
           if (index % 4 === 0) await new Promise(resolve => setTimeout(resolve, 0));
         }

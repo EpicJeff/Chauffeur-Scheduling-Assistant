@@ -90,7 +90,7 @@ class Plants(unittest.TestCase):
         row = twin_plants.create(fields(), 'parent-test')
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(lambda i: twin_plants.update(row['id'], {'name': f'Oak {i}'}, 'parent-test'), range(12)))
-        self.assertEqual(twin_plants.get(row['id'])['revision'], 13)
+        self.assertEqual(twin_plants.get(row['id'])['revision'], 1)
         self.assertEqual(twin_plants.catalogue()['revision'], 13)
 
     def test_failed_atomic_replace_keeps_record_and_revision(self):
@@ -101,6 +101,48 @@ class Plants(unittest.TestCase):
                 twin_plants.update(row['id'], {'name': 'Unsaved'}, 'parent-test')
         self.assertEqual(twin_plants.catalogue(True), before)
         self.assertFalse(list((Path(self.temp.name) / 'plants').glob('*.tmp')))
+
+    def test_base_is_fixed_and_only_visual_changes_bump_record(self):
+        row = twin_plants.create(fields(), 'parent-test')
+        pid = row['id']
+        with self.assertRaisesRegex(ValueError, 'base'):
+            twin_plants.update(pid, {'base': 'Bush 1'}, 'parent-test')
+        self.assertEqual(twin_plants.get(pid), row)
+        self.assertEqual(twin_plants.catalogue()['revision'], 1)
+        for change in ({'name': 'Renamed'}, {'archived': True}, {'archived': False},
+                       {'base': row['base']}, {'options': row['options']}, {}):
+            self.assertEqual(twin_plants.update(pid, change, 'parent-test')['revision'], 1)
+        self.assertEqual(twin_plants.catalogue()['revision'], 7)
+        for revision, change in enumerate(({'kind': 'shrub'}, {'season': 'evergreen'},
+                                          {'options': {}}), start=2):
+            self.assertEqual(twin_plants.update(pid, change, 'parent-test')['revision'], revision)
+
+    def test_catalogue_skips_corrupt_record_and_http_still_reads(self):
+        row = twin_plants.create(fields(), 'parent-test')
+        (Path(self.temp.name) / 'plants' / 'plant-broken.json').write_text('{broken', encoding='utf8')
+        with self.assertLogs('services.twin_plants', level='WARNING'):
+            self.assertEqual(twin_plants.catalogue()['species'], [row])
+        with Ctx(available=False) as c:
+            with self.assertLogs('services.twin_plants', level='WARNING'):
+                response = c.client.get(VIEW, headers=c.panel)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['species'], {row['id']: row})
+
+    def test_catalogue_revision_is_published_before_record(self):
+        row = twin_plants.create(fields(), 'parent-test')
+        publish = twin_plants._json
+        writes = []
+        def fail_record(path, value):
+            writes.append(path.name)
+            if path.name != 'revision.json':
+                raise ValueError('record write interrupted')
+            return publish(path, value)
+        with patch.object(twin_plants, '_json', side_effect=fail_record):
+            with self.assertRaisesRegex(ValueError, 'interrupted'):
+                twin_plants.update(row['id'], {'name': 'Unsaved'}, 'parent-test')
+        self.assertEqual(writes, ['revision.json', row['id'] + '.json'])
+        self.assertEqual(twin_plants.get(row['id']), row)
+        self.assertEqual(twin_plants.catalogue()['revision'], 2)
 
     def test_http_parent_gate_viewer_archive_library_and_notifications(self):
         import main
@@ -140,6 +182,7 @@ class Plants(unittest.TestCase):
             for method, path, body, status in (
                 ('POST', API, {**fields(), 'name': ''}, 400),
                 ('PATCH', f'{API}/{pid}', {'unknown': 1}, 400),
+                ('PATCH', f'{API}/{pid}', {'base': 'Bush 1'}, 400),
                 ('PATCH', f'{API}/plant-000000000000', {'name': 'Missing'}, 404),
                 ('POST', f'{API}/plant-000000000000/duplicate', {}, 404)):
                 response = c.client.request(method, path, headers=c.mum, json=body)
@@ -217,13 +260,17 @@ class Plants(unittest.TestCase):
                                        {'preset': row['base'], 'species': row['id']}]}}
         before = deepcopy(model)
         first = lighting_fingerprint(model)
+        revision = twin_plants.get(row['id'])['revision']
+        twin_plants.update(row['id'], {'name': 'Renamed oak'}, 'parent-test')
+        self.assertEqual(twin_plants.get(row['id'])['revision'], revision)
+        self.assertEqual(lighting_fingerprint(model), first)
         twin_plants.update(other['id'], {'name': 'Unrelated edit'}, 'parent-test')
         self.assertEqual(lighting_fingerprint(model), first)
         twin_plants.update(row['id'], {'options': {'leaves': {'count': 1}}}, 'parent-test')
         second = lighting_fingerprint(model)
         self.assertNotEqual(second, first)
         twin_plants.update(row['id'], {'archived': True}, 'parent-test')
-        self.assertNotEqual(lighting_fingerprint(model), second)
+        self.assertEqual(lighting_fingerprint(model), second)
         (Path(self.temp.name) / 'plants' / f"{row['id']}.json").unlink()
         missing = lighting_fingerprint(model)
         self.assertNotEqual(missing, second)

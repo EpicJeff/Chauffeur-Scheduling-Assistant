@@ -38,6 +38,7 @@ rememberImport(heavyRecord);window.twinManifest[heavyAsset]=heavyRecord;
 const nativeFetch=fetch;
 globalThis.fetch=async(input,opts)=>{
  const url=typeof input==='string'?input:input.url;
+ if(url.endsWith('/api/house/twin/plants'))return new Response(JSON.stringify({revision:0,species:{}}));
  if(/^(data:|blob:)/.test(url))return nativeFetch(input,opts);
  if(url.endsWith('/materials/manifest'))return new Response(JSON.stringify({revision:0,entries:{}}));
  if(url.includes('/models/'))return new Response(JSON.stringify(url.includes(heavyAsset)?heavyRecord:record));
@@ -204,6 +205,7 @@ finish();
 
 if __name__ == '__main__':
     code, output = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=180)
+    assert 'Plant species read failed' not in output, 'mounted fixture must serve the species catalogue'
     print('\n'.join(line for line in output.splitlines() if not line.startswith(('SAVED ', 'FRAME '))))
     if code == 0:
         sys.path.insert(0, str(ROOT))

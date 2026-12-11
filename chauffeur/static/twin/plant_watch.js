@@ -10,22 +10,54 @@ export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + p
   function stop() {
     halt.abort(); clearInterval(timer); stopStream();
   }
+  async function read(first) {
+    let signal = halt.signal, deadline = null, relay = null, abort = null;
+    if (first) {
+      if (AbortSignal.any && AbortSignal.timeout) {
+        signal = AbortSignal.any([halt.signal, AbortSignal.timeout(3000)]);
+      } else {
+        const limit = new AbortController();
+        relay = () => limit.abort(halt.signal.reason);
+        halt.signal.addEventListener('abort', relay, { once: true });
+        deadline = setTimeout(() => limit.abort(new DOMException('Plant species read timed out', 'TimeoutError')), 3000);
+        signal = limit.signal;
+      }
+    }
+    try {
+      // Race the whole read, including the body, even for transports that do
+      // not settle their promise on abort. Later reads use only the halt signal.
+      return await Promise.race([
+        (async () => {
+          const response = await api('api/house/twin/plants', { signal });
+          return { response, catalogue: response.ok ? await response.json() : null };
+        })(),
+        new Promise((_, reject) => {
+          abort = () => reject(signal.reason);
+          if (signal.aborted) abort();
+          else signal.addEventListener('abort', abort, { once: true });
+        }),
+      ]);
+    } finally {
+      clearTimeout(deadline);
+      if (relay) halt.signal.removeEventListener('abort', relay);
+      if (abort) signal.removeEventListener('abort', abort);
+    }
+  }
   function check() {
     if (halt.signal.aborted) return Promise.resolve();
     if (busy) { rerun = true; return busy; }
     busy = (async () => {
-      let response;
+      let response, catalogue;
       try {
-        response = await api('api/house/twin/plants', { signal: halt.signal });
+        ({ response, catalogue } = await read(initial));
       } catch (error) {
         // Fetch's TypeError is the browser's offline/network-failure response.
-        if (!halt.signal.aborted && !(error instanceof TypeError)) console.error('Plant species read failed:', error);
+        if (!halt.signal.aborted && error?.name !== 'TimeoutError' && !(error instanceof TypeError)) console.error('Plant species read failed:', error);
         return;
       }
       if (halt.signal.aborted) return;
       if (response.status === 401 || response.status === 403) { stop(); return; }
       if (!response.ok) { console.error('Plant species read failed: HTTP', response.status); return; }
-      const catalogue = await response.json();
       if (catalogue.revision === revision) return;
       view.plantSpecies = catalogue.species || {};
       setPlantSpecies(view.plantSpecies);
@@ -37,10 +69,11 @@ export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + p
       document.dispatchEvent(new CustomEvent('chf-plant-species-changed'));
     })().catch(error => {
       if (!halt.signal.aborted) console.error('Plant species refresh failed:', error);
-    }).finally(async () => {
+    }).finally(() => {
       initial = false;
       busy = null;
-      if (rerun && !halt.signal.aborted) { rerun = false; await check(); }
+      // A queued read must never extend the initial build's deadline.
+      if (rerun && !halt.signal.aborted) { rerun = false; check(); }
     });
     return busy;
   }

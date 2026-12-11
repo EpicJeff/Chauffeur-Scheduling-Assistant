@@ -67,7 +67,7 @@ def lighting_fingerprint(model) -> str:
     that actually move house geometry still change this fingerprint.
     """
     canonical = _canonical(model, 'model')
-    referenced = sorted({piece['species'] for piece in model.get('site', {}).get('planting', [])
+    referenced = sorted({piece['species'] for piece in (model.get('site') or {}).get('planting', [])
                          if isinstance(piece, dict) and isinstance(piece.get('species'), str)})
     revisions = {}
     if referenced:

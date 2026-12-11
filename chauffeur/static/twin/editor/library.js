@@ -322,6 +322,10 @@ export function createThumbnails(kit) {
   function picture(entry, material) {
     const record = entry.species ? plantSpeciesMap()[entry.id] : null;
     const key = JSON.stringify([material, entry.id, entry.color, entry.revision, record?.revision, !!record]);
+    if (entry.species && record) for (const oldKey of cache.keys()) {
+      const old = JSON.parse(oldKey);
+      if (old[1] === entry.id && (!old[5] || old[4] < record.revision)) cache.delete(oldKey);
+    }
     if (!cache.has(key)) cache.set(key, (async () => {
       if (material) {
         const ref = kit.materials?.[entry.id] || Object.values(kit.materials || {}).find(r => r.asset === entry.id);

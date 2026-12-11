@@ -1,5 +1,6 @@
 """Household plant species: named EZ-Tree settings planted like a preset."""
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -59,7 +60,9 @@ def clean_options(options) -> dict:
 
 
 _LOCK = threading.RLock()
+_LOG = logging.getLogger(__name__)
 _FIELDS = {'name', 'kind', 'season', 'base', 'options'}
+_VISUAL_FIELDS = {'base', 'kind', 'season', 'options'}
 
 
 def root():
@@ -105,8 +108,8 @@ def _revision():
 
 def _publish(record):
     revision = _revision()
-    _json(_path(record['id']), record)
     _json(root() / 'revision.json', revision + 1)
+    _json(_path(record['id']), record)
     return record
 
 
@@ -161,8 +164,13 @@ def create(fields, actor):
 def update(plant_id, change, actor):
     with _LOCK:
         record = get(plant_id)
-        record.update(_clean(change))
-        record.update(revision=record['revision'] + 1,
+        clean = _clean(change)
+        if 'base' in clean and clean['base'] != record['base']:
+            raise ValueError('A plant species base is fixed after creation.')
+        visual_change = any(record.get(key) != value for key, value in clean.items()
+                            if key in _VISUAL_FIELDS)
+        record.update(clean)
+        record.update(revision=record['revision'] + int(visual_change),
                       updated=datetime.now(timezone.utc).isoformat(), by=actor)
         return _publish(record)
 
@@ -181,6 +189,16 @@ def archive(plant_id, archived, actor):
 
 def catalogue(include_archived=False):
     with _LOCK:
-        records = [_read(path) for path in root().glob('plant-*.json')]
-        records = [record for record in records if include_archived or not record['archived']]
+        records = []
+        for path in root().glob('plant-*.json'):
+            try:
+                record = _read(path)
+                if not isinstance(record, dict) or not {'id', 'name', 'archived'} <= record.keys():
+                    raise ValueError('Invalid plant species record.')
+                if not isinstance(record['name'], str) or not isinstance(record['id'], str):
+                    raise ValueError('Invalid plant species identity.')
+                if include_archived or not record['archived']:
+                    records.append(record)
+            except ValueError:
+                _LOG.warning('Skipping unreadable plant species record %s', path.name)
         return {'revision': _revision(), 'species': sorted(records, key=lambda record: (record['name'], record['id']))}

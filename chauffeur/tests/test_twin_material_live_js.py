@@ -329,6 +329,7 @@ await test('mounted_bake_chain_stales_only_lights_reaching_the_changed_material'
   queueMicrotask(()=>this.onmessage({data:{id:job.id,result:{mipmaps,format:job.format}}}));}terminate(){}};
  globalThis.Renderer.prototype.extensions={has:()=>false};
  globalThis.fetch=async url=>{
+  if(url==='/api/house/twin/plants')return new Response(JSON.stringify({revision:0,species:{}}));
   if(url==='/api/house/twin/materials/manifest')return api('api/house/twin/materials/manifest');
   if(url==='/api/house/live')return new Response(JSON.stringify({markers:lights.map(l=>({...l,device_id:l.device,kind:'light',placed:true}))}));
   if(url.includes('/api/house/bakes/'))return url.endsWith('.png')?new Response(new Uint8Array([1]),{headers:{etag:'seed'}}):new Response(JSON.stringify(publication));
@@ -357,4 +358,5 @@ if __name__ == '__main__':
                cwd=ROOT, encoding='utf-8') for path in ['static/twin/twin_view.js','static/twin/twin_library.js']}
     code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'plan': plan, 'baselineSources': sources})
     print(out)
+    assert 'Plant species read failed' not in out, 'mounted fixture must serve the species catalogue'
     sys.exit(code or 0)

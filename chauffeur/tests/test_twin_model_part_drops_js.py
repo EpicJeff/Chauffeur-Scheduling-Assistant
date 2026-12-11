@@ -42,6 +42,7 @@ let picked={kind:'item',id:'copy-0',building:b.id,point:[0,.2,.2]},round=1,ops=[
 window.showGlobalAlert=text=>alerts.push(text);
 globalThis.fetch=async(url,options={})=>{
  url=typeof url==='string'?url:url.url;
+ if(url.endsWith('/api/house/twin/plants'))return new Response(JSON.stringify({revision:0,species:{}}));
  let result,status=200,body=options.body&&JSON.parse(options.body);
  const builtinId=url.match(/\/models\/(builtin-[^/?]+)$/)?.[1];
  if(builtinId){
@@ -351,4 +352,5 @@ if __name__ == '__main__':
     code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'plan': flatten(assemble(fixture)[0]),
         'schema': json.loads((ROOT / 'static/twin/object_schema.json').read_text())})
     print(output)
+    assert 'Plant species read failed' not in output, 'mounted fixture must serve the species catalogue'
     sys.exit(code)
