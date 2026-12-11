@@ -97,6 +97,8 @@ function stateTable() {
     }
   };
   for (const kind of KINDS) put(kind, {}, '');
+  put('media', {}, '', ['paused']);
+  put('media', {media_title: 'Song', media_artist: 'Artist'}, '', ['playing']);
   for (const kind of ['sensor', 'climate', 'light']) put(kind, {unit_of_measurement: '°F'}, '');
   for (const cls of SENSOR_CLASSES) {
     put('sensor', {device_class: cls}, '', ['on', 'off', 'unavailable', '71.2']);
@@ -179,6 +181,17 @@ if (config.capture) {
 
 const checks = [];
 const check = (name, fn) => checks.push([name, fn]);
+
+check('media_labels_show_the_item_and_pause', () => {
+ const label=(state,attrs={})=>markers.markerState('media',state,attrs).label;
+ assert.equal(label('playing',{media_title:'Song',media_artist:'Artist'}),'Song \u00b7 Artist');
+ assert.equal(label('playing',{media_title:'Song'}),'Song');
+ assert.equal(label('playing',{media_artist:'Artist'}),'Artist');
+ assert.equal(label('playing'),'playing');
+ assert.equal(label('paused',{media_title:'Song'}),'paused');
+ assert.equal(label('paused'),'paused');
+ assert.equal(label('idle'),'idle');
+});
 
 check('sensor_labels_round_by_precision_then_unit', () => {
  const label=(value,attrs={})=>markers.markerState('sensor',value,attrs).label;
