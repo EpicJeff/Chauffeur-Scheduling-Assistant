@@ -13,7 +13,7 @@ async function hostItem(t,object,at){
  delete object.at;Object.assign(object,{host:op.host,src:'library',state:'existing'});
  assert.deepEqual(object.host,{floor:'garage',u:at[0]/20,v:at[1]/20});
 }
-async function fixture(parent=true,initialStale=false){
+async function fixture(parent=true,initialStale=false,{prepare=()=>{},edit}={}){
  const t=await rig({devices:[]});t.clock=1000;t.ops=[];t.listeners=new Set();
  t.mower={id:'m',object_kind:'mower',name:'Yard mower',at:[9,9],rotation:14,mower_entity:'lawn_mower.yard',dock:'d',gps_anchor:{lat:40,lon:-75}};
  t.dock={id:'d',object_kind:'mower_dock',at:[2,3],rotation:65};
@@ -24,13 +24,49 @@ async function fixture(parent=true,initialStale=false){
  t.layout={available:true,can_edit_house:parent,devices:[{entity_id:'lawn_mower.yard',offered:true}],mower_sources:{m:{mower:'lawn_mower.yard',position:'device_tracker.yard',battery:'sensor.battery',progress:'sensor.progress'}}};
  t.current={peek:()=>t.states,layout:()=>structuredClone(t.layout),stale:()=>initialStale,subscribe:f=>{t.listeners.add(f);return()=>t.listeners.delete(f);},control:async(...args)=>{t.calls.push(args);return true;}};
  const targets=[t.canvas,t.host,document,window],counts=targets.map(o=>(o.__listeners||[]).length);
- t.layer=mountMowers({view:t.view,live:()=>t.current,now:()=>t.clock,edit:async op=>{t.ops.push(op);return{};}});
+ prepare(t);
+ t.layer=mountMowers({view:t.view,live:()=>t.current,now:()=>t.clock,edit:async op=>{t.ops.push(op);return edit?edit(op):{};}});
  // HA replaces state records on push; explicit layer.update handles layout edits.
  t.update=()=>{t.states=structuredClone(t.states);for(const f of t.listeners)f();t.layer.draw();};t.update();
  t.open=()=>press(document.querySelector('[data-mower-label="m"]'));
  t.button=name=>document.querySelector('[data-mower-card="m"]').querySelectorAll('button').find(b=>b.textContent===name);
  t.dispose=()=>{t.layer.stop();assert.deepEqual(targets.map(o=>(o.__listeners||[]).length),counts,'all mower listeners removed');t.cleanup();};return t;
 }
+check('first docked GPS auto-pins only once across updates',async()=>{
+ const t=await fixture(true,false,{prepare:t=>{t.mower.gps_anchor=null;t.states['device_tracker.yard'].attributes={latitude:40.123,longitude:-75.456};}});
+ try{
+ for(let i=0;i<3;i++){t.layer.update();t.update();await wait(0);}
+ assert.deepEqual(t.ops,[{op:'pin_mower_gps',id:'m',lat:40.123,lon:-75.456}]);
+ }finally{t.dispose();}
+});
+check('auto-pin requires no anchor, docked state, dock, edit rights, GPS and connection',async()=>{
+ const cases=[
+  ['anchor present',()=>{}],
+  ['mowing',t=>{t.mower.gps_anchor=null;t.states['lawn_mower.yard'].state='mowing';}],
+  ['no dock',t=>{t.mower.gps_anchor=null;t.view.plan.site.furniture=[t.mower];}],
+  ['read only',t=>{t.mower.gps_anchor=null;t.layout.can_edit_house=false;}],
+  ['no GPS',t=>{t.mower.gps_anchor=null;delete t.states['device_tracker.yard'];}],
+  ['offline',t=>{t.mower.gps_anchor=null;t.layout.available=false;}],
+  ['unlinked',t=>{t.mower.gps_anchor=null;t.mower.mower_entity=null;}],
+ ];
+ for(const [name,prepare]of cases){const t=await fixture(true,false,{prepare});try{
+  t.layer.update();t.update();await wait(0);assert.deepEqual(t.ops,[],name);
+ }finally{t.dispose();}}
+ const stale=await fixture(true,true,{prepare:t=>{t.mower.gps_anchor=null;}});
+ try{await wait(0);assert.deepEqual(stale.ops,[],'stale connection');}finally{stale.dispose();}
+});
+check('failed auto-pin stays attempted per dock and manual re-pin remains available',async()=>{
+ const t=await fixture(true,false,{prepare:t=>{t.mower.gps_anchor=null;},edit:async()=>{throw Error('Could not pin');}});
+ try{
+ await wait(0);for(let i=0;i<3;i++){t.layer.update();t.update();await wait(0);}
+ assert.equal(t.ops.length,1);assert.deepEqual(t.alerts,['Could not pin']);
+ const dock={...t.dock,id:'second-dock'};t.view.plan.site.furniture.push(dock);t.mower.dock=dock.id;
+ t.layer.update();await wait(0);assert.equal(t.ops.length,2,'new dock gets one attempt');
+ t.mower.dock=t.dock.id;t.layer.update();await wait(0);assert.equal(t.ops.length,2,'returning to the first dock does not retry');
+ await t.open();assert.equal(t.button('Pin to dock').disabled,false);await press(t.button('Pin to dock'));
+ assert.equal(t.ops.length,3,'manual pin can retry after an automatic failure');
+ }finally{t.dispose();}
+});
 check('accepted fixes, shared plan projection and progress hooks',async()=>{
  const t=await fixture(),fixes=[],accept=e=>fixes.push(e.detail);t.host.addEventListener('twinmowerfix',accept);
  try{
@@ -80,11 +116,12 @@ check('sheet metrics, service controls, pin gating and rotation tap',async()=>{
  t.view.pick=()=>({kind:'terrain',point:[-8*.3048,0,-3*.3048]});
  await press(t.button('Fix rotation'));await t.tapAt([500,500]);assert.ok(Math.abs(t.ops.at(-1).properties.bearing_fix_deg-90)<1e-5);
  assert.equal(t.ops.at(-1).op,'set_object');assert.equal(t.ops.at(-1).list,'furniture');
- t.mower.gps_anchor=null;t.layer.update();assert.match(sheet.textContent,/Pin to dock while it is docked to show it moving/);
+ t.mower.gps_anchor=null;t.layer.update();assert.match(sheet.textContent,/Pins itself the next time it reports docked\./);
  }finally{t.dispose();}
 });
 check('non-parent and teardown',async()=>{
  const t=await fixture(false);await t.open();assert.equal(t.button('Pin to dock'),undefined);assert.equal(t.button('Fix rotation'),undefined);
+ t.mower.gps_anchor=null;t.layer.update();assert.match(document.querySelector('[data-mower-card="m"]').textContent,/Pin to dock while it is docked to show it moving\./);
  t.dispose();assert.equal(t.listeners.size,0);assert.equal(document.querySelector('[data-mower-card]'),null);assert.equal(document.querySelector('[data-mower-label]'),null);
  assert.deepEqual(domErrors,[]);
 });

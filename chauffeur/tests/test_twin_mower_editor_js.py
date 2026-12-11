@@ -37,7 +37,7 @@ assert.deepEqual(objectReferenceChoices({...plan,buildings:[{items:[
  {id:'ghost',object_kind:'mower_dock',state:'ghost'},
  {id:'chair',object_kind:'furniture'}]}]},'mower_dock'),[['','None'],['dock','Robot home'],['garage','Garage dock']]);
 assert.equal(host.querySelector('[aria-label="GPS anchor"]').textContent,'Not pinned');
-const anchorHint='Pin it from the live view: tap the docked mower, then Pin to dock.';
+const anchorHint='Pins itself the next time it docks with the house view open.';
 assert.ok(!host.textContent.includes(anchorHint),'no hint without a linked entity');
 mower.mower_entity='lawn_mower.robot';
 const unpinned=document.createElement('div');

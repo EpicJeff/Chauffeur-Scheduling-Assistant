@@ -30,7 +30,7 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
   let labels = null, sheet = null, panel = null, selected = null, fixing = null, nodesDirty = true, statesDirty = true;
   let objects = new Map(), lastStale = false;
   let stopped = false, current = null, layout = null, lastPlan = null, unsubscribe = null, down = null, cardKey = '', busy = false;
-  const jobProgress = new Map();
+  const jobProgress = new Map(), attemptedPins = new Set();
   view.mowerPlanPoint = (id, gps) => {
     if(!stopped && (nodesDirty || lastPlan!==view.plan))draw();
     const row=rows.get(id);
@@ -129,7 +129,8 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
     if (jobProgress.has(selected)) text('p', `This job: ${jobProgress.get(selected)}% cut`);
     if (!row.connected) text('p', 'Home Assistant is not connected');
     if (row.stale) text('p', 'Position stale');
-    if (row.object.mower_entity && !row.object.gps_anchor) text('p', 'Pin to dock while it is docked to show it moving.');
+    if (row.object.mower_entity && !row.object.gps_anchor) text('p', row.parent
+      ? 'Pins itself the next time it reports docked.' : 'Pin to dock while it is docked to show it moving.');
     if (!row.connected || !row.offered) text('p', row.state?.state || 'unavailable');
     panel = lawnMowerControls({row: {entity_id: row.object.mower_entity, name: row.object.name, kind: 'lawn_mower', offered: row.connected && row.offered},
       state: row.state, control: (...args) => current?.control?.(...args)});
@@ -188,6 +189,14 @@ export function mountMowers({view, live = () => view.live, now = Date.now, edit 
         : !!device?.accessories?.find(d => d.entity_id === entry.object.mower_entity)?.offered;
       row.connected = !!entry.object.mower_entity && !!current && layout?.available !== false && !current.stale?.();
       row.reached ||= row.connected;
+      if (row.parent && row.connected && row.state?.state === 'docked' && row.gps && row.dock && !entry.object.gps_anchor && !busy) {
+        const pinKey = `${id}|${row.dock.object.id}`;
+        if (!attemptedPins.has(pinKey)) {
+          // Keep failed attempts too: only a remount or a different dock retries automatically.
+          attemptedPins.add(pinKey);
+          void save({op: 'pin_mower_gps', id, ...row.gps});
+        }
+      }
       if (nodesDirty) {nodeFor(row); if (row.dock) nodeFor(row.dock); row.park = parkFor(row.dock);}
       const key = JSON.stringify([entry.object.gps_anchor, entry.object.bearing_fix_deg, row.park, view.site?.front_bearing_deg]);
       const wasTracking = row.tracking;
