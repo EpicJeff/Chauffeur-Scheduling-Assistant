@@ -218,6 +218,8 @@ def _row(source, sid, asset):
                  max(usable, key=lambda im: im.get('width') or 0) if usable else {}).get('url')
         archive = (asset.get('archives') or {}).get('glb') or (asset.get('archives') or {}).get('gltf') or {}
         licence = asset.get('license') or {}
+        if (licence.get('url') or '').startswith('http://creativecommons.org/'):
+            licence = {**licence, 'url': 'https://' + licence['url'][7:]}
         author = (asset.get('user') or {}).get('displayName') or ''
         page = asset.get('viewerUrl') or f'https://sketchfab.com/3d-models/{sid}'
         triangles, size = asset.get('faceCount'), archive.get('size')
