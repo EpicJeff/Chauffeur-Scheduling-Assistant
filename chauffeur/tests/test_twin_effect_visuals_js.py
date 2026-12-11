@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import uuid
+import tempfile
 from test_twin_untouched_house_js import COMMON
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -185,8 +186,7 @@ finish();
 def run():
     node = shutil.which('node')
     assert node, 'Node is required'
-    scratch = ROOT / '.tmp-effects'
-    scratch.mkdir(exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix='chauffeur_effect_test_'))
     tag = 'effect-visuals-' + uuid.uuid4().hex
     script, payload = scratch / (tag + '.mjs'), scratch / (tag + '.json')
     try:
@@ -201,6 +201,7 @@ def run():
     finally:
         script.unlink(missing_ok=True)
         payload.unlink(missing_ok=True)
+        scratch.rmdir()
 
 
 if __name__ == '__main__':

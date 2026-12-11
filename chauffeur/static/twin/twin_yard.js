@@ -739,7 +739,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         const { outer } = firePitRings(f);
         const centre = outer.reduce((s,p)=>s.map((v,i)=>v+p[i]/outer.length),[0,0]);
         const height = groundAt(plan, ...centre) + (f.elevation || 0);
-        const built = buildFirePit(group,f,height,{mat,plain,id:'fire_pit:'+(f.id || index)});
+        const built = buildFirePit(group,f,height,{mat,plain,tier,id:'fire_pit:'+(f.id || index)});
         for (const name of ['body', 'cap']) if (built[name]) {
           const ref = yardRef(built[name].material.name, f.materials?.[name === 'cap' ? 'top' : name]);
           offsetSurfaceUvs(built[name].geometry, built[name].material, seedOf(f, name), ref.uv);

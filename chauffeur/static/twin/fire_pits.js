@@ -15,14 +15,14 @@ function emberSlot(material, entity, pulse = true) {
     material.emissive.set('#ff4a12'); material.emissiveIntensity = 0;
     material.onBeforeCompile = shader => {
       shader.uniforms.emberLevels = data.levels; shader.uniforms.emberTime = data.time;
-      shader.vertexShader = `attribute vec2 emberData; uniform float emberLevels[${data.entities.length}];
-        varying float vEmberPhase,vEmberLevel;\n` + shader.vertexShader.replace('#include <begin_vertex>',
-        `#include <begin_vertex>\n vEmberPhase=emberData.x;vEmberLevel=emberLevels[int(emberData.y)]${pulse ? '' : '*smoothstep(.1,.7,normal.y)'};`);
-      shader.fragmentShader = `uniform float emberTime; varying float vEmberPhase,vEmberLevel;\n${FIRE_EMBER_GLSL}\n`
+      shader.vertexShader = `attribute vec3 emberData; uniform float emberLevels[${data.entities.length}];
+        varying float vEmberPhase,vEmberLevel,vEmberPulse;\n` + shader.vertexShader.replace('#include <begin_vertex>',
+        `#include <begin_vertex>\n vEmberPhase=emberData.x;vEmberPulse=emberData.z;vEmberLevel=emberLevels[int(emberData.y)]*mix(.25*smoothstep(.1,.7,normal.y),1.,vEmberPulse);`);
+      shader.fragmentShader = `uniform float emberTime; varying float vEmberPhase,vEmberLevel,vEmberPulse;\n${FIRE_EMBER_GLSL}\n`
         + shader.fragmentShader.replace('#include <emissivemap_fragment>',
-          `#include <emissivemap_fragment>\n totalEmissiveRadiance*=vEmberLevel${pulse ? '*fireEmberPulse(emberTime,vEmberPhase)' : '*.25'};`);
+          `#include <emissivemap_fragment>\n totalEmissiveRadiance*=vEmberLevel*mix(1.,fireEmberPulse(emberTime,vEmberPhase),vEmberPulse);`);
     };
-    material.customProgramCacheKey = () => `fire-embers:${pulse}:${data.entities.length}`;
+    material.customProgramCacheKey = () => `fire-embers-v2:${data.entities.length}`;
     material.onBeforeRender = function(renderer) {
       this.emissiveIntensity = data.levels.value.some(Boolean)
         ? THREE.MathUtils.lerp(.9,1.6,THREE.MathUtils.smoothstep(renderer.toneMappingExposure ?? 1,1.02,1.2)) : 0;
@@ -32,8 +32,8 @@ function emberSlot(material, entity, pulse = true) {
   data.entities.push(entity || null); data.levels.value.push(0);
   return (geometry, phase = 0) => {
     const values = [];
-    for (let i=0;i<geometry.attributes.position.count;i++) values.push(phase,slot);
-    geometry.setAttribute('emberData',new THREE.Float32BufferAttribute(values,2));
+    for (let i=0;i<geometry.attributes.position.count;i++) values.push(phase,slot,pulse?1:0);
+    geometry.setAttribute('emberData',new THREE.Float32BufferAttribute(values,3));
     return geometry;
   };
 }
@@ -224,7 +224,7 @@ function gasFlameGeometry(table,pit) {
   return joined(parts);
 }
 
-export function buildFirePit(group, pit, base, { mat, plain, id }) {
+export function buildFirePit(group, pit, base, { mat, plain, id, tier = 'high' }) {
   const options=firePitOptions(pit), gas=options.fuel==='gas', table=gas?gasTableLayout(pit):null;
   const {outer,centre,radius}=table||firePitLayout(pit), inner=table?.glass||firePitRings(pit).inner, top=base+options.height;
   const finishedTop=top+(options.top==='none'?0:gas?table.slabThickness:.16), panFloor=finishedTop-2/12;
@@ -325,6 +325,23 @@ export function buildFirePit(group, pit, base, { mat, plain, id }) {
         g.setAttribute('fireData',new THREE.Float32BufferAttribute(data,3));return g;};
       card(geometry,0);
       const cross=flame.clone();cross.geometry=card(geometry.clone(),2.39996);cross.rotation.y=Math.PI/2;group.add(cross);
+      if(tier!=='low'){
+        // One yard-owned shader, one independently switched mesh per wood pit.
+        let smokeMaterial=smokeMaterials.get(plain);
+        if(!smokeMaterial){smokeMaterial=fireSmokeMaterial();smokeMaterials.set(plain,smokeMaterial);}
+        const cards=[];
+        for(let i=0;i<4;i++){
+          const g=new THREE.PlaneGeometry(radius*1.5,height*1.8,4,8).translate(0,height*1.6,0).rotateY(i*Math.PI/4);
+          g.setAttribute('smokePhase',new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(firePhase(`${id}:smoke:${i}`)),1));
+          g.setAttribute('smokeHeight',new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count).fill(height),1));cards.push(g);
+        }
+        const smoke=new THREE.Mesh(joined(cards),smokeMaterial);
+        smoke.position.copy(flame.position);smoke.visible=false;smoke.renderOrder=flame.renderOrder+1;
+        smoke.userData.fireSmoke=true;smoke.userData.entity=pit.entity;smoke.geometry.userData.bakeExcluded=true;
+        // Vertex drift and widening must not escape the CPU culling volume.
+        smoke.geometry.computeBoundingSphere();smoke.geometry.boundingSphere.radius+=height*.8;
+        group.add(smoke);result.smoke=smoke;
+      }
     }
   }
   return result;
@@ -370,7 +387,7 @@ export function fireFlameMaterial() {
       const float CORE_PEAK=3.8, CORE_DAY=1.05, BODY_BRIGHTNESS=.85;
       const float DETACH_THRESHOLD=.53, EMBER_BRIGHTNESS=.42, EMBER_HEIGHT=.08;
       const float WOOD_BODY=1.25, WOOD_ALPHA_FLOOR=.9, WOOD_TONGUES=4.;
-      const vec2 WOOD_SPLIT_Y=vec2(.45,.55), STRIP_CORE_Y=vec2(.06,.22);
+      const vec2 WOOD_SPLIT_Y=vec2(.45,.55), STRIP_CORE_Y=vec2(.08,.22);
       const float WOOD_CORE_HEIGHT=.45, STRIP_END_FADE=.05;
       uniform float time,gas,opacity,firePhase,fireNight;
       varying vec2 vUv; varying vec3 vFire,vSupport; varying float vFacing;
@@ -415,18 +432,21 @@ export function fireFlameMaterial() {
         }
         mask*=(wood?1.:smoothstep(.0,.025,y))*vFacing;
         float temp=clamp(1.-y*.9-abs(x)*1.2+(n-.5)*.35,0.,1.);
+        if(gas<.5&&!wood)temp=min(temp,mix(.68,RAMP_YELLOW,smoothstep(0.,.05,y)));
         float core=0.;
         if(gas>.5)core=(1.-smoothstep(.10,.27,y))*(1.-smoothstep(.025,.13,abs(x)));
         else if(wood){
-          core=pow(max(0.,1.-y/WOOD_CORE_HEIGHT),2.)*(1.-smoothstep(.08,.32,abs(x)))*smoothstep(.58,.74,n);
+          core=smoothstep(.08,.16,y)*pow(max(0.,1.-y/WOOD_CORE_HEIGHT),2.)*(1.-smoothstep(.08,.32,abs(x)))*smoothstep(.58,.74,n);
           temp=clamp(.68-y*.4+(n-.5)*.2+core*.4,.1,1.);
+          temp=min(temp,mix(RAMP_YELLOW,1.,smoothstep(.1,.2,y)));
         }else{
-          float band=smoothstep(0.,STRIP_CORE_Y.x,y)*(1.-smoothstep(STRIP_CORE_Y.x,STRIP_CORE_Y.y,y));
+          float band=smoothstep(0.,.05,y)*smoothstep(0.,STRIP_CORE_Y.x,y)*(1.-smoothstep(STRIP_CORE_Y.x,STRIP_CORE_Y.y,y));
           band*=smoothstep(0.,STRIP_END_FADE,vFire.z)*(1.-smoothstep(1.-STRIP_END_FADE,1.,vFire.z));
-          core=band*smoothstep(.48,.67,noise21(vSupport.xz*.75+vec2(0.,time*.3)));
+          band*=smoothstep(.5,.72,noise21(vec2(vFire.z*18.,time*.18)));
+          core=band*.5*smoothstep(.48,.67,noise21(vSupport.xz*.75+vec2(0.,time*.3)));
         }
         vec3 baseColor=blackbody(temp);
-        if(gas<.5)baseColor=mix(baseColor,mix(RAMP_HOT,RAMP_CORE,core),core);
+        if(gas<.5)baseColor=mix(baseColor,mix(RAMP_HOT,RAMP_CORE,wood?core:0.),core);
         vec3 color=baseColor*mix(BODY_BRIGHTNESS,mix(CORE_DAY,CORE_PEAK,fireNight),core);
         if(gas>.5)color=mix(vec3(.10,.24,.8),color,smoothstep(.008,.055,y));
         gl_FragColor=vec4(color,mask*pulse*opacity);
@@ -437,5 +457,47 @@ export function fireFlameMaterial() {
     const exposure=renderer.toneMappingExposure??1;
     material.uniforms.fireNight.value=THREE.MathUtils.smoothstep(exposure,1.02,1.2);
   };
+  return material;
+}
+
+// Scope sharing to the yard's plain-material cache. Scene disposal owns the
+// material; a rebuilt yard gets a fresh one rather than a disposed singleton.
+const smokeMaterials=new WeakMap();
+export function fireSmokeMaterial(){
+  const material=new THREE.ShaderMaterial({transparent:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true,
+    blending:THREE.NormalBlending,
+    uniforms:{time:{value:0},fireNight:{value:0},smokeDark:{value:new THREE.Color('#7d736a')},
+      smokeLight:{value:new THREE.Color('#a39a90')},smokeFire:{value:new THREE.Color('#c0703a')}},
+    vertexShader:`uniform float time; attribute float smokePhase,smokeHeight;
+      varying vec2 vUv; varying float vPhase;
+      void main(){
+        vUv=uv;vPhase=smokePhase;vec3 p=position;
+        p.xz*=1.+.8*uv.y;
+        p.x+=smokeHeight*.12*sin(time*.18+smokePhase+uv.y*2.)*uv.y;
+        p.z+=smokeHeight*.08*cos(time*.15+smokePhase+uv.y*1.5)*uv.y;
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);
+      }`,
+    fragmentShader:`uniform float time,fireNight; uniform vec3 smokeDark,smokeLight,smokeFire;
+      varying vec2 vUv; varying float vPhase;
+      float hash21(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+      float noise21(vec2 p){
+        vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+        return mix(mix(hash21(i),hash21(i+vec2(1,0)),f.x),mix(hash21(i+vec2(0,1)),hash21(i+vec2(1,1)),f.x),f.y);
+      }
+      void main(){
+        // A smoke card spans 1.8 flame heights; advect at .35 flame heights/s.
+        vec2 q=vec2(vUv.x*3.,(vUv.y-time*(.35/1.8))*3.)+vec2(vPhase,0.);
+        float n=.7*noise21(q)+.3*noise21(q*1.73+vPhase);
+        float edge=1.-smoothstep(.12,.5,abs(vUv.x-.5));
+        float fade=smoothstep(0.,.1,vUv.y)*(1.-smoothstep(.35,1.,vUv.y));
+        // Four overlapping cards top out at about .59 composited alpha.
+        float alpha=.20*edge*fade*smoothstep(.2,.75,n);
+        vec3 color=mix(smokeDark,smokeLight,n);
+        color=mix(color,smokeFire,fireNight*(1.-smoothstep(.4,.6,vUv.y))*.75);
+        gl_FragColor=vec4(color,alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`});
+  material.onBeforeRender=renderer=>{material.uniforms.fireNight.value=THREE.MathUtils.smoothstep(renderer.toneMappingExposure??1,1.02,1.2);};
   return material;
 }

@@ -28,7 +28,9 @@ class DemoCaptureTests(unittest.TestCase):
     def test_fire_shots_isolation_clip_flag_and_publication(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
-        self.assertEqual(len(demo.FIRE_SHOTS), 5)
+        self.assertEqual(len(demo.FIRE_SHOTS), 6)
+        self.assertIn('twin-fire-smoke-close', demo.FIRE_POSES)
+        self.assertEqual(demo.FIRE_POSES['twin-fire-smoke-close'], ([3, -30, 4], [3, -17, 6]))
         for name in demo.FIRE_SHOTS:
             self.assertIn(name, demo.OPT_IN_SHOTS)
             self.assertIn(name, demo.SURFACE_LABELS)

@@ -2,7 +2,7 @@
 import shutil
 import subprocess
 import sys
-import uuid
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,8 +49,9 @@ def main():
     node = shutil.which('node')
     if not node:
         print('node not found'); return 1
-    tmp = ROOT / 'tests' / f'.fire_flicker_{uuid.uuid4().hex}.mjs'
-    tmp.write_text(SCRIPT, encoding='utf-8')
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', suffix='.mjs', prefix='fire_flicker_', delete=False) as stream:
+        stream.write(SCRIPT)
+        tmp = Path(stream.name)
     try:
         result = subprocess.run([node, str(tmp), str(MODULE)], capture_output=True, text=True, timeout=60)
     finally:

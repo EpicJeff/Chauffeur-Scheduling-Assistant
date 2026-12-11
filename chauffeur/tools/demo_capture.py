@@ -82,7 +82,7 @@ RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event'
 OPT_IN_SHOTS += RICH_PART_SHOTS
 OPT_IN_SHOTS += ('library-models-online',)
 FIRE_SHOTS = ('twin-fire-default', 'twin-fire-pit-close', 'twin-fire-gas-close',
-              'twin-fire-fireplace-close', 'twin-fire-effect-close')
+              'twin-fire-fireplace-close', 'twin-fire-effect-close', 'twin-fire-smoke-close')
 OPT_IN_SHOTS += FIRE_SHOTS
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
@@ -204,7 +204,7 @@ SURFACE_LABELS.update(dict(zip(SKY_ORBIT_STILLS, ('house orbit at its default he
 SURFACE_LABELS['library-models-online'] = 'online model library'
 SURFACE_LABELS.update(dict(zip(FIRE_SHOTS, ('all fires at night, default overview',
     'wood fire pit at night', 'round and linear gas tables at night',
-    'porch fireplace at night', 'fire effect trough at night'))))
+    'porch fireplace at night', 'fire effect trough at night', 'wood smoke above the flame tips at night'))))
 
 OVERVIEW_CAMERA = dict(position=[-9, 12.5, 20], target=[8.3, 0.2, -2.1])
 ROBOT_MOWER_CAMERA = dict(position=[8.2, 3.2, 10.2], target=[4.7, .1, 5.8])
@@ -1130,6 +1130,7 @@ def capture(out, shots, timeout=82, clip=False):
 # Close orbit poses in lot feet: [x, plan-y, height], converted to scene metres.
 # The fireplace opens into the porch, so its camera stands inside the porch.
 FIRE_POSES = {
+    'twin-fire-smoke-close': ([3, -30, 4], [3, -17, 6]),
     'twin-fire-pit-close': ([3, -25, 6], [3, -17, 2]),
     'twin-fire-gas-close': ([16.5, -25, 6], [16.5, -17, 2.5]),
     'twin-fire-fireplace-close': ([7, -2, 6], [7, -8, 3]),

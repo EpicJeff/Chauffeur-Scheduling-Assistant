@@ -117,13 +117,15 @@ assert.doesNotMatch(shader,/WOOD_CORE_RADII|ellipse/,'wood heat is inside the bo
 assert.match(shader,/mask=min\(1\.,mask\*WOOD_BODY\*/);
 assert.match(shader,/smoothstep\(WOOD_SPLIT_Y.x,WOOD_SPLIT_Y.y,y\)/,'lower 45% wood body stays solid');
 assert.match(shader,/mask\*=\(wood\?1\.:smoothstep/,'wood starts at y=0 without a lifted alpha edge');
+const bottomCap=shader.match(/if\(gas<\.5&&!wood\)temp=([^;]+);/)[1];
+const effectBaseTemp=new Function('temp','y','smoothstep','mix','const min=Math.min,RAMP_YELLOW=.72;return '+bottomCap+';');
 const strip=shader.match(/\}else\{\s*(float band=[^}]+)\}/)[1];
 assert.match(strip,/STRIP_CORE_Y/);
 assert.match(strip,/core=band\*/);
 assert.match(strip,/noise21\(vSupport\.xz/,'joined support coordinate, not a card phase');
 assert.match(strip,/smoothstep\(0\.,STRIP_END_FADE,vFire.z\)\*\(1\.-smoothstep\(1\.-STRIP_END_FADE,1\.,vFire.z\)\)/);
 assert.doesNotMatch(strip.replaceAll('vFire.z','stripProgress'),/(?<!\.)\bx\b|\b(?:phase|vUv|vFire)\b|abs\s*\(/,'strip core has no per-card radial mask');
-assert.match(shader,/mix\(baseColor,mix\(RAMP_HOT,RAMP_CORE,core\),core\)/,'hot band softly blends the warm ramp into the body');
+assert.match(shader,/mix\(baseColor,mix\(RAMP_HOT,RAMP_CORE,wood\?core:0\.\),core\)/,'only wood retains the direct white-core blend');
 assert.doesNotMatch(strip,/vec3\(1\.?\)/,'no pure white constant in the band');
 assert.doesNotMatch(shader,/vec3\(1\.?\)/,'no pure white colour shortcut after the band');
 assert.match(materials[0].vertexShader,/vSupport=p/);
@@ -131,15 +133,47 @@ assert.match(materials[0].vertexShader,/vSupport=p/);
 // profiles and bloom response without starting a browser or claiming GPU proof.
 const smoothstep=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
 const mix=(a,b,t)=>a+(b-a)*t,clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+near(effectBaseTemp(1,0,smoothstep,mix),.68);
+assert.ok(effectBaseTemp(1,.01,smoothstep,mix)<.72,'lowest effect rows stay body/yellow coloured');
 const scalar=source=>source.replace(/\bfloat\b/g,'let');
 const pair=name=>Object.fromEntries(['x','y'].map((key,i)=>[key,Number(shader.match(new RegExp(name+'=vec2\\(([^)]+)\\)'))[1].split(',')[i])]));
-const stripProfile=new Function('y','vFire','noise','smoothstep','STRIP_CORE_Y','STRIP_END_FADE',
- 'let core;'+scalar(strip).replace(/noise21\(vSupport.xz\*\.75\+vec2\(0\.,time\*\.3\)\)/,'noise')+';return core;');
-const band=(y,along,noise=1)=>stripProfile(y,{z:along},noise,smoothstep,pair('STRIP_CORE_Y'),.05);
-near(band(.06,.5),1);near(band(0,.5),0);near(band(.22,.5),0);
-near(band(.06,0),0);near(band(.06,1),0);near(band(.06,.025),.5);near(band(.06,.975),.5);
+const stripProfile=new Function('y','vFire','noise','alongNoise','smoothstep','STRIP_CORE_Y','STRIP_END_FADE',
+ 'let core;'+scalar(strip).replace(/noise21\(vSupport.xz\*\.75\+vec2\(0\.,time\*\.3\)\)/,'noise')
+ .replace(/noise21\(vec2\(vFire.z\*18\.,time\*\.18\)\)/,'alongNoise')+';return core;');
+const band=(y,along,noise=1,alongNoise=1)=>stripProfile(y,{z:along},noise,alongNoise,smoothstep,pair('STRIP_CORE_Y'),.05);
+near(band(.08,.5),.5);
+assert.ok(band(.025,.5)<.2,'bottom band fades in without a floor line');
+assert.ok(band(.05,.5)<band(.08,.5),'band peaks above the floor');near(band(0,.5),0);near(band(.22,.5),0);
+near(band(.08,0),0);near(band(.08,1),0);near(band(.08,.025),.25);near(band(.08,.975),.25);
 assert.ok(band(.16,.5)>0&&band(.16,.5)<band(.10,.5),'soft upper band fades into the body');
-near(band(.06,.5,.4),0);assert.ok(band(.06,.5,.6)<1,'cooler patches stay below peak');
+near(band(.08,.5,.4),0);assert.ok(band(.08,.5,.6)<1,'cooler patches stay below peak');
+near(band(.08,.5,1,.5),0,'along-strip noise makes full gaps even with maximum support heat');
+for(let y=.03;y<=.120001;y+=.001)for(let n=0;n<=1.00001;n+=.05){
+ const raw=clamp(1-y*.9+(n-.5)*.35,0,1);
+ assert.ok(effectBaseTemp(raw,y,smoothstep,mix)<=.720001,'entire effect hot band capped at RAMP_YELLOW');
+}
+// Sample the actual along-strip noise domain at several times, rather than
+// merely assigning low noise everywhere. Same value-noise math as the shader.
+const fract=x=>x-Math.floor(x);
+const hash21=([x,y])=>{
+ let q=[x,y,x].map(v=>fract(v*.1031));
+ const d=q[0]*(q[1]+33.33)+q[1]*(q[2]+33.33)+q[2]*(q[0]+33.33);
+ q=q.map(v=>v+d);return fract((q[0]+q[1])*q[2]);
+};
+const noise21=([x,y])=>{
+ const i=[Math.floor(x),Math.floor(y)],f=[fract(x),fract(y)].map(v=>v*v*(3-2*v));
+ return mix(mix(hash21(i),hash21([i[0]+1,i[1]]),f[0]),
+  mix(hash21([i[0],i[1]+1]),hash21([i[0]+1,i[1]+1]),f[0]),f[1]);
+};
+const alongDomain=new Function('vFire','time','return ['+strip.match(/noise21\(vec2\(([^)]+)\)\)/)[1]+'];');
+for(const time of [0,2,7,15]){
+ let gaps=0,spots=0;
+ for(let z=.05;z<.95;z+=.005){
+  const c=band(.08,z,1,noise21(alongDomain({z},time)));
+  if(c===0)gaps++;if(c>.2)spots++;
+ }
+ assert.ok(gaps>20&&spots>5,`patches and gaps along the fire at time ${time}: ${spots}/${gaps}`);
+}
 const woodProfile=shader.match(/if\(wood\)\{([^}]+)\}/)[1];
 const woodMask=new Function('y','body','vUv','warp','n','smoothstep','mix',
  'const sin=Math.sin,pow=Math.pow,min=Math.min,WOOD_TONGUES=4,WOOD_BODY=1.25,WOOD_ALPHA_FLOOR=.9,WOOD_SPLIT_Y={x:.45,y:.55};let mask;'+scalar(woodProfile)+';return mask;');
@@ -147,8 +181,12 @@ for(const y of [0,.1,.3,.45])for(const u of [.1,.3,.5,.7,.9])for(const n of [0,.
  near(woodMask(y,1,{x:u},n,n,smoothstep,mix),1);
 const woodHeat=shader.match(/else if\(wood\)\{([^}]+)\}/)[1];
 const heat=new Function('y','x','n','smoothstep','clamp',
- 'const pow=Math.pow,max=Math.max,abs=Math.abs,WOOD_CORE_HEIGHT=.45;let core,temp;'+scalar(woodHeat)+';return {core,temp};');
-near(heat(0,0,1,smoothstep,clamp).core,1);
+ 'const pow=Math.pow,max=Math.max,min=Math.min,abs=Math.abs,mix=(a,b,t)=>a+(b-a)*t,WOOD_CORE_HEIGHT=.45,RAMP_YELLOW=.72;let core,temp;'+scalar(woodHeat)+';return {core,temp};');
+near(heat(0,0,1,smoothstep,clamp).core,0);
+near(heat(.08,0,1,smoothstep,clamp).core,0);
+assert.ok(heat(.16,0,1,smoothstep,clamp).core>0,'wood core starts above the logs');
+for(let y=0;y<=.1;y+=.005)for(let n=0;n<=1;n+=.05)
+ assert.ok(heat(y,0,n,smoothstep,clamp).temp<=.720001,'base heat capped at yellow');
 near(heat(.45,0,1,smoothstep,clamp).core,0);near(heat(0,.32,1,smoothstep,clamp).core,0);
 near(heat(0,0,.5,smoothstep,clamp).core,0);
 assert.ok(heat(.1,0,.8,smoothstep,clamp).temp>heat(.1,0,.5,smoothstep,clamp).temp,'heat raises body temperature');
@@ -185,19 +223,28 @@ const blackbody=new Function('t','mix','smoothstep','RAMP_RED','RAMP_BODY','RAMP
  'const RAMP_ORANGE=.35,RAMP_YELLOW=.72,RAMP_WHITE=.94;'+colorBody);
 const bodyColor=t=>blackbody(t,colorMix,smoothstep,...['RAMP_RED','RAMP_BODY','RAMP_HOT','RAMP_CORE'].map(ramp));
 const colorSource=shader.match(/vec3 baseColor=blackbody\(temp\);([\s\S]+?)if\(gas>\.5\)color=/)[0].split('if(gas>.5)')[0];
-const flameColor=new Function('temp','core','fireNight','blackbody','mix','scale','RAMP_HOT','RAMP_CORE',
+const flameColor=new Function('temp','core','fireNight','wood','blackbody','mix','scale','RAMP_HOT','RAMP_CORE',
  'const gas=0,BODY_BRIGHTNESS=.85,CORE_DAY=1.05,CORE_PEAK=3.8;'+colorSource.replace(/\bvec3\b/g,'let')
  .replace(/baseColor\*mix\(([^;]+)\);/,'scale(baseColor,mix($1));')+'return color;');
 const luma=rgb=>rgb.reduce((s,v,i)=>s+v*[.299,.587,.114][i],0);
-const brightness=c=>luma(flameColor(.8,c,1,bodyColor,colorMix,(rgb,s)=>rgb.map(v=>v*s),ramp('RAMP_HOT'),ramp('RAMP_CORE')))*1.1;
+const brightness=c=>luma(flameColor(.72,c,1,false,bodyColor,colorMix,(rgb,s)=>rgb.map(v=>v*s),ramp('RAMP_HOT'),ramp('RAMP_CORE')))*1.1;
 let bandAverage=0,peakSamples=0;
 for(let i=0;i<1000;i++){
- if(band(.06,.5,i/999)>.9)peakSamples++;
+ if(band(.08,.5,i/999)>.45)peakSamples++;
  for(let j=0;j<50;j++)bandAverage+=brightness(band(.22*j/49,.5,i/999))/50000;
 }
 assert.ok(peakSamples/1000>.25&&peakSamples/1000<.4,'only about a third of noise range reaches the hot peak');
 assert.ok(bandAverage<1.6/1.2,`band average ${bandAverage} stays below night bloom even at peak flicker`);
-assert.ok(brightness(band(.06,.5,.4))<1.6/1.2&&brightness(1)>1.6/1.2,'only hot patches bloom');
+assert.ok(brightness(band(.08,.5,.4))<1.6/1.2&&brightness(band(.08,.5))>1.6/1.2,'only hot patches bloom');
+// Every effect colour/brightness component only decreases from the old path,
+// including the fireplace; wood evaluates the same blend as before.
+for(const wood of [false,true])for(const night of [0,.5,1])for(let c=0;c<=1;c+=.05){
+ const args=[bodyColor,colorMix,(rgb,s)=>rgb.map(v=>v*s),ramp('RAMP_HOT'),ramp('RAMP_CORE')];
+ const before=colorMix(bodyColor(.8),colorMix(ramp('RAMP_HOT'),ramp('RAMP_CORE'),c),c)
+  .map(v=>v*mix(.85,mix(1.05,3.8,night),c));
+ const after=flameColor(wood?.8:.72,wood?c:c*.5,night,wood,...args);
+ after.forEach((v,i)=>wood?near(v,before[i]):assert.ok(v<=before[i]+1e-6,'fireplace never brighter'));
+}
 let hotArea=0,totalArea=0;
 for(let y=0;y<1;y+=.01)for(let x=-.5;x<.5;x+=.01){
  if(heat(y,x,1,smoothstep,clamp).core>.9)hotArea++;totalArea++;

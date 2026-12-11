@@ -118,8 +118,9 @@ assert.equal(embers[0].geometry.userData.bakeExcluded,true);
 const logs=scene.children.find(m=>m.material?.name==='fire logs');
 const logShader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
 logs.material.onBeforeCompile(logShader);
-assert.ok(logShader.vertexShader.includes('*smoothstep(.1,.7,normal.y)'));
-assert.ok(logShader.fragmentShader.includes('totalEmissiveRadiance*=vEmberLevel*.25'));
+assert.ok(logShader.vertexShader.includes('mix(.25*smoothstep(.1,.7,normal.y),1.,vEmberPulse)'));
+assert.equal(logShader.vertexShader,shader.vertexShader);assert.equal(logShader.fragmentShader,shader.fragmentShader);
+assert.equal(logs.material.customProgramCacheKey(),material.customProgramCacheKey());
 mode.stop();assert.equal(material.emissiveIntensity,0);
 // Imported/object-only fires have no derived emitter; their shader id still owns phase.
 const objectScene=new THREE.Scene(),objectCache=new Map();

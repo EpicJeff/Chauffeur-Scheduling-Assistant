@@ -140,7 +140,7 @@ export function mountModes(view, live) {
   view.scene.updateMatrixWorld(true);
   const objectLamps = new Map();
   const fixtureMaterials = new Map();
-  const flames = [];
+  const flames = [], smoke = [];
   const emberMaterials = new Set();
   const garageDoors = [];
   function collectGarageDoors() {
@@ -156,6 +156,7 @@ export function mountModes(view, live) {
   collectGarageDoors();
   view.scene.traverse(mesh => {
     if (mesh.userData.fireFlame) flames.push(mesh);
+    if (mesh.userData.fireSmoke) smoke.push(mesh);
     for (const material of mesh.material ? [].concat(mesh.material) : []) {
       const object = material.userData?.objectLight;
       if (!object) continue;
@@ -270,7 +271,7 @@ export function mountModes(view, live) {
       const ready = compile ? compile() : view.renderer3.compileAsync(view.scene, view.camera).catch(() => {});
       if (ready) pending.push(ready);
     };
-    const extras = [...flames, ...lamps.map(lamp => lamp.bulb).filter(Boolean), ...floors.map(floor => floor.group),
+    const extras = [...flames, ...(view.tier === 'low' ? [] : smoke), ...lamps.map(lamp => lamp.bulb).filter(Boolean), ...floors.map(floor => floor.group),
       ...garageDoors.map(door => door.group),
       ...[...effects.values()].flatMap(effect => effect.warmObjects?.() || [])];
     const shown = extras.map(object => object.visible), poolShown = rig.shown?.();
@@ -331,6 +332,7 @@ export function mountModes(view, live) {
     else view.frameSteps?.delete(stepGarageDoors);
     const resolved = new Map((hasEmitters ? resolveEmitters(layout, stale ? {} : states, view.plan, {looks: live.looks?.() || {}}) : []).map(e => [e.fixture_id, e]));
     for (const flame of flames) flame.visible = !stale && states[flame.material.userData.objectLight.entity]?.state === 'on';
+    for (const mesh of smoke) mesh.visible = view.tier !== 'low' && !stale && states[mesh.userData.entity]?.state === 'on';
     for (const material of emberMaterials) {
       const data = material.userData.fireEmbers;
       data.entities.forEach((entity,i) => { data.levels.value[i] = !stale && states[entity]?.state === 'on' ? 1 : 0; });
@@ -402,6 +404,7 @@ export function mountModes(view, live) {
     }
     const seconds = performance.now() / 1000;
     for (const flame of flames) flame.material.uniforms.time.value = seconds;
+    for (const mesh of smoke) mesh.material.uniforms.time.value = seconds;
     for (const material of emberMaterials) material.userData.fireEmbers.time.value = seconds;
     climateLabels.hidden = !enabled.has('climate');
     for (const effect of effects.values()) effect.draw?.(enabled);
@@ -517,6 +520,7 @@ export function mountModes(view, live) {
       view.frameSteps?.delete(stepGarageDoors);
       for (const door of garageDoors) door.driver.set(false, { animate: false });
       for (const flame of flames) flame.visible = false;
+      for (const mesh of smoke) mesh.visible = false;
       for (const material of emberMaterials) {
         material.userData.fireEmbers.levels.value.fill(0); material.emissiveIntensity = 0;
       }

@@ -384,7 +384,7 @@ def seed_porch_fireplace():
 
 
 def fire_lookdev_demo_model():
-    """Every fire type in the invented cottage's open front yard (feet)."""
+    """Every fire type, including wood smoke, in the invented front yard (feet)."""
     from services import twin_model_ops
     model = porch_fireplace_demo_model()
     for spec in (
