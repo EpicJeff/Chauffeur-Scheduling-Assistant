@@ -1,0 +1,293 @@
+"""Music mirroring HTTP contract, with every MA/HA operation replaced."""
+import copy
+import asyncio
+import unittest
+from unittest.mock import patch
+from harness import check  # isolates data in TEMP before importing main
+from fastapi.testclient import TestClient
+import main
+from services import ma_api, ha_api, storage, auth, twin_sound_music as music
+
+ROOM = 'room-speaker'
+TWIN = 'chauffeur-twin-test-device'
+MEDIA = dict(uri='spotify:track:4demoTrackId0000000001', media_type='track',
+             title='Test song', artist='Test artist', album='Test album', duration=298,
+             source_id='Spotify', queue_item_id=None, elapsed_time=10.,
+             elapsed_time_last_updated=1000.)
+
+
+class Mirror(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.now = 1001.
+        self.player = dict(playback_state='playing', current_media=copy.deepcopy(MEDIA))
+        self.queue = dict(state='idle', current_item=None)
+        self.twin = dict(state='idle', elapsed_time=0, elapsed_time_last_updated=1001.)
+        self.search = {}
+        self.providers = [dict(domain='spotify', instance_id='spotify--Demo1234')]
+        self.delay = .86
+        self.refuse = False
+        self.never_play = False
+        music._leases.clear()
+        music._provider_cache = (0, {})
+        storage.add_member(dict(id='mirror-adult', name='Test adult', role='parent'))
+        self.headers = {'X-Member-Token': storage.create_member_token('mirror-adult')}
+        self.client = TestClient(main.app)
+        for obj, name, kwargs in [
+                (auth, 'enforcing', dict(return_value=True)),
+                (ma_api, 'token', dict(return_value='fake')),
+                (ma_api, 'command', dict(side_effect=self.command)),
+                (ha_api, 'get_state', dict(return_value={'attributes': {'mass_player_id': ROOM}})),
+                (music, '_now', dict(side_effect=lambda: self.now)),
+                (music, '_monotonic', dict(side_effect=lambda: self.now)),
+                (music, '_sleep', dict(side_effect=self.sleep))]:
+            p = patch.object(obj, name, **kwargs); p.start(); self.addCleanup(p.stop)
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def command(self, cmd, **args):
+        self.calls.append((cmd, args))
+        target = args.get('queue_id') or args.get('player_id')
+        if target == ROOM:
+            self.assertIn(cmd, ['players/get', 'player_queues/get'], 'room is read-only')
+        elif target:
+            self.assertEqual(target, TWIN, 'only a twin can be commanded')
+        if cmd == 'players/get': return copy.deepcopy(self.player)
+        if cmd == 'providers': return self.providers
+        if cmd == 'music/search': return self.search
+        if cmd == 'player_queues/get': return copy.deepcopy(self.queue if target == ROOM else self.twin)
+        if cmd == 'player_queues/play_media':
+            if self.refuse: return None
+            self.now += self.delay
+            self.twin.update(state='idle' if self.never_play else 'playing',
+                             current_item={'media_item': {'uri': args['media']}})
+        if cmd == 'player_queues/seek':
+            self.twin.update(elapsed_time=args['position'], elapsed_time_last_updated=self.now)
+        if cmd == 'player_queues/pause': self.twin['state'] = 'paused'
+        if cmd == 'player_queues/stop': self.twin['state'] = 'idle'
+        if cmd == 'player_queues/play': self.twin['state'] = 'playing'
+        return {}
+
+    def listen(self, **overrides):
+        r = self.client.post('/api/house/sound/listen', headers=self.headers,
+            json=dict(room='living', entity_id='media_player.living', twin_player_id=TWIN, **overrides))
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def commands(self, name):
+        return [a for c, a in self.calls if c == 'player_queues/' + name]
+
+    def test_provider_mapping_live_position_latency_and_idempotence(self):
+        self.assertEqual(self.listen(), dict(state='playing', title='Test song', artist='Test artist'))
+        self.assertEqual(self.commands('play_media')[0]['media'], 'spotify--Demo1234://track/4demoTrackId0000000001')
+        self.assertEqual(self.commands('seek')[0]['position'], 13)  # round(10 + 1 + .86 + .86)
+        self.assertAlmostEqual(music._leases[TWIN]['latency'], .86)
+        self.listen(); self.assertEqual(len(self.commands('play_media')), 1)
+        self.assertEqual(len(self.commands('seek')), 1)
+        self.twin['elapsed_time'] = music.live_position(self.player['current_media'], 'playing', self.now) + 2
+        self.listen(); self.assertEqual(len(self.commands('seek')), 1, 'exactly two seconds does not re-seek')
+        self.twin['elapsed_time'] = 40
+        self.listen(); self.assertEqual(len(self.commands('seek')), 2)
+        self.assertEqual(sum(c == 'providers' for c, _ in self.calls), 1)
+        self.player['current_media']['uri'] = 'spotify:track:next'
+        self.listen(); self.assertEqual(len(self.commands('play_media')), 2)
+
+    def test_resolution_priority_queue_provider_ma_radio_search_and_no_match(self):
+        self.queue = dict(state='playing', current_item={'media_item': {'uri': 'siriusxm--Demo5678://radio/demo'}})
+        self.listen(); self.assertEqual(self.commands('play_media')[-1]['media'], 'siriusxm--Demo5678://radio/demo')
+        self.assertFalse(any(c in ('providers', 'music/search') for c, _ in self.calls))
+        self.queue['state'] = 'idle'
+        for domain in ['apple_music', 'tidal', 'deezer']:
+            music._provider_cache = (0, {})
+            self.providers = [dict(domain=domain, instance_id=domain + '--instance')]
+            self.player['current_media']['uri'] = domain + ':track:demo'
+            self.listen(); self.assertEqual(self.commands('play_media')[-1]['media'], domain + '--instance://track/demo')
+        self.player['current_media']['uri'] = 'tidal--already://track/demo'
+        self.listen(); self.assertEqual(self.commands('play_media')[-1]['media'], 'tidal--already://track/demo')
+        self.player['current_media'].update(uri='https://radio.invalid/stream', media_type='radio')
+        self.search = {'radio': [{'uri': 'radio--instance://radio/one', 'name': 'Test song radio'}]}
+        self.listen(); self.assertEqual(self.commands('play_media')[-1]['media'], 'radio--instance://radio/one')
+        self.player['current_media'].update(uri='unknown:demo', media_type='track')
+        self.search = {'tracks': [{'uri': 'bad', 'duration': 301}, {'uri': 'library://track/one', 'duration': 300}]}
+        self.listen(); self.assertEqual(self.commands('play_media')[-1]['media'], 'library://track/one')
+        self.search = {'tracks': [{'uri': 'bad', 'duration': 301}]}
+        self.assertEqual(self.listen()['reason'], 'no_match')
+        self.assertTrue(self.commands('stop'), 'failed resolution must silence the old copy')
+
+    def test_paused_idle_resume_and_lease(self):
+        self.listen(); self.player['playback_state'] = 'paused'
+        self.assertEqual(self.listen()['state'], 'paused'); self.assertEqual(len(self.commands('pause')), 1)
+        self.player['playback_state'] = 'playing'; self.listen()
+        self.assertEqual(len(self.commands('play_media')), 1)
+        self.assertTrue(self.commands('play'))
+        self.now += 59; music.expire_leases(); self.assertFalse(self.commands('stop'))
+        self.now += 2; music.expire_leases(); self.assertEqual(len(self.commands('stop')), 1)
+        self.assertNotIn(TWIN, music._leases)
+        self.listen(); self.player['playback_state'] = 'idle'
+        self.assertEqual(self.listen()['state'], 'idle'); self.assertNotIn(TWIN, music._leases)
+
+    def test_library_uri_renewal_trusts_lease_but_restarts_stopped_copy(self):
+        self.listen()
+        self.twin['current_item']['media_item']['uri'] = 'library://track/1'
+        self.now += 10
+        self.listen()
+        self.assertEqual(len(self.commands('play_media')), 1)
+        self.assertEqual(len(self.commands('seek')), 1)
+        self.twin['elapsed_time'] += 5
+        self.listen()
+        self.assertEqual(len(self.commands('seek')), 2)
+        self.twin['state'] = 'idle'
+        self.listen()
+        self.assertEqual(len(self.commands('play_media')), 2)
+
+    def test_unknown_room_player_reports_not_ma_and_stops_copy(self):
+        self.listen()
+        self.player = {}  # MA's bare null for a removed or renamed player
+        self.assertEqual(self.listen()['reason'], 'not_ma')
+        self.assertTrue(self.commands('stop'))
+
+    def test_tv_and_line_in_nonempty_uri_without_title_have_no_item(self):
+        for uri in ['x-sonos-htastream:RINCON_X:spdif', 'x-rincon-stream:RINCON_X']:
+            self.player['current_media'] = dict(uri=uri)
+            self.assertEqual(self.listen()['reason'], 'no_item')
+        self.assertFalse(self.commands('play_media'))
+
+    def test_unrelated_radio_falls_through_to_track_search(self):
+        self.player['current_media'].update(uri='https://radio.invalid/live', title='Some Song', media_type='radio')
+        self.search = {'radio': [{'uri': 'radio--abc123://radio/1', 'name': 'Other Station'}]}
+        self.assertEqual(self.listen()['reason'], 'no_match')
+        self.assertFalse(self.commands('play_media'))
+        self.assertEqual([a['media_types'] for c, a in self.calls if c == 'music/search'], [['radio'], ['track']])
+        self.search['tracks'] = [{'uri': 'library://track/1', 'duration': 298}]
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(self.commands('play_media')[-1]['media'], 'library://track/1')
+
+    def test_native_speaker_scheme_uses_search_or_reports_no_item_without_title(self):
+        uri = 'x-rincon-mp3radio://demo.invalid/live'
+        self.player['current_media'].update(uri=uri)
+        self.search = {'tracks': [{'uri': 'library://track/native', 'duration': 298}]}
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(self.commands('play_media')[-1]['media'], 'library://track/native')
+        self.assertTrue(any(c == 'music/search' for c, _ in self.calls))
+        self.player['current_media'] = dict(uri=uri)
+        self.assertEqual(self.listen()['reason'], 'no_item')
+        self.assertEqual(len(self.commands('play_media')), 1)
+
+    def test_only_track_provider_uris_map_directly_and_ma_forms_pass_through(self):
+        for uri, expected in [
+                ('spotify:track:demo', 'spotify--Demo1234://track/demo'),
+                ('spotify:legacyDemo', 'spotify--Demo1234://track/legacyDemo'),
+                ('library://track/demo', 'library://track/demo'),
+                ('spotify--abc123://track/demo', 'spotify--abc123://track/demo')]:
+            with self.subTest(uri=uri):
+                self.player['current_media']['uri'] = uri
+                self.assertEqual(self.listen()['state'], 'playing')
+                self.assertEqual(self.commands('play_media')[-1]['media'], expected)
+        self.assertFalse(any(c == 'music/search' for c, _ in self.calls))
+
+    def test_non_track_provider_uris_use_metadata_search(self):
+        for item in ['episode:demo', 'album:demo', 'playlist:demo', 'artist:demo',
+                     'show:demo', 'user:demo:playlist:demo', 'local:demo:album:song']:
+            with self.subTest(item=item):
+                self.calls.clear()
+                self.player['current_media'].update(uri='spotify:' + item, media_type=item.split(':')[0])
+                self.search = {'tracks': [{'uri': 'library://track/matched', 'duration': 298}]}
+                self.assertEqual(self.listen()['state'], 'playing')
+                self.assertTrue(any(c == 'music/search' and a['media_types'] == ['track']
+                                    and a['search_query'] == 'Test song Test artist' for c, a in self.calls))
+                self.assertFalse(any(c == 'providers' for c, _ in self.calls))
+                self.assertEqual(music._leases[TWIN]['uri'], 'library://track/matched')
+                self.assertTrue(all(a['media'] == 'library://track/matched' for a in self.commands('play_media')))
+
+    def test_failed_or_empty_providers_retry_after_ten_seconds(self):
+        for failed in [None, [], RuntimeError('offline')]:
+            music._provider_cache = (0, {})
+            with patch.object(ma_api, 'command', side_effect=failed if isinstance(failed, Exception) else None,
+                              return_value=failed) as command:
+                self.assertEqual(music._providers(), {})
+                self.now += 9
+                self.assertEqual(music._providers(), {})
+                self.assertEqual(command.call_count, 1)
+            self.now += 2
+            self.assertEqual(music._providers(), {'spotify': 'spotify--Demo1234'})
+
+    def test_reasons_and_no_token_makes_zero_calls(self):
+        with patch.object(ma_api, 'token', return_value=''):
+            self.assertEqual(self.listen()['reason'], 'no_token'); self.assertFalse(self.calls)
+            self.client.post('/api/house/sound/stop', headers=self.headers, json={'twin_player_id': TWIN})
+            music.expire_leases(); self.assertFalse(self.calls)
+        with patch.object(ha_api, 'get_state', return_value={}):
+            self.assertEqual(self.listen()['reason'], 'not_ma'); self.assertFalse(self.calls)
+        self.player['current_media'] = None
+        self.assertEqual(self.listen()['reason'], 'no_item')
+        self.player['current_media'] = copy.deepcopy(MEDIA)
+        self.refuse = True
+        self.assertEqual(self.listen()['reason'], 'refused')
+        self.refuse = False; self.never_play = True
+        self.assertEqual(self.listen()['reason'], 'refused')
+        self.assertGreaterEqual(self.now, 1006)
+
+    def test_clock_and_latency_bounds(self):
+        self.assertEqual(music.live_position(MEDIA, 'paused', now=1010), 10)
+        self.assertEqual(music.live_position(MEDIA, 'playing', now=1010), 20)
+        self.assertEqual(music.live_position(MEDIA, 'playing', now=900), 10)
+        self.delay = 4; self.listen()
+        self.assertEqual(music._leases[TWIN]['latency'], 3)
+
+    def test_empty_airplay_uri_with_metadata_uses_duration_matched_search(self):
+        self.player['current_media'].update(uri='', source_id='airplay')
+        self.search = {'tracks': [{'uri': 'library://track/airplay', 'duration': 298}]}
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(self.commands('play_media')[-1]['media'], 'library://track/airplay')
+
+    def test_existing_copy_without_a_lease_is_adopted_without_replaying(self):
+        self.twin.update(state='playing', elapsed_time=11,
+                         current_item={'media_item': {'uri': 'spotify--Demo1234://track/4demoTrackId0000000001'}})
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertFalse(self.commands('play_media')); self.assertFalse(self.commands('seek'))
+        self.assertIn(TWIN, music._leases)
+
+    def test_failed_stop_is_retried_by_lease_worker_and_late_play_is_refused(self):
+        self.listen()
+        original = self.command
+        def refuse_stop(cmd, **args):
+            return None if cmd == 'player_queues/stop' else original(cmd, **args)
+        with patch.object(ma_api, 'command', side_effect=refuse_stop):
+            self.client.post('/api/house/sound/stop', headers=self.headers, json={'twin_player_id': TWIN})
+        self.assertEqual(music._leases[TWIN]['until'], 0)
+        music.expire_leases(); self.assertNotIn(TWIN, music._leases)
+        self.delay = 6
+        self.assertEqual(self.listen()['reason'], 'refused')
+
+    def test_main_maintenance_loop_actually_expires_the_copy(self):
+        self.listen(); self.now += 61
+        ticks = 0
+        async def tick(seconds):
+            nonlocal ticks
+            self.assertEqual(seconds, 5)
+            ticks += 1
+            if ticks > 1:
+                raise asyncio.CancelledError()
+        with patch.object(main.asyncio, 'sleep', side_effect=tick):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(main.twin_sound_lease_loop())
+        self.assertEqual(len(self.commands('stop')), 1)
+
+    def test_stop_auth_and_target_validation(self):
+        for path in ['listen', 'stop']:
+            self.assertIn(('POST', '/api/house/sound/' + path, auth.WALL, 'music'), auth.RULES)
+            r = self.client.post('/api/house/sound/' + path, headers={'cf-connecting-ip': '203.0.113.7'},
+                                 json={'twin_player_id': TWIN})
+            self.assertIn(r.status_code, (401, 403))
+        for pid in [ROOM, 'other-player', 'chauffeur-twin-', 'chauffeur-twin-../bad']:
+            r = self.client.post('/api/house/sound/stop', headers=self.headers, json={'twin_player_id': pid})
+            self.assertEqual(r.status_code, 422, r.text)
+        self.assertFalse(self.calls)
+        self.listen()
+        r = self.client.post('/api/house/sound/stop', headers=self.headers, json={'twin_player_id': TWIN})
+        self.assertEqual(r.json(), {'state': 'idle'}); self.assertNotIn(TWIN, music._leases)
+        self.assertEqual(self.commands('stop')[-1]['queue_id'], TWIN)
+
+
+if __name__ == '__main__': unittest.main()

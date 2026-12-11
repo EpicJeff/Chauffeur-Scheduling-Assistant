@@ -259,7 +259,9 @@ def command(cmd: str, timeout: float = None, **args):
             return body['result'] if body['result'] is not None else {}
     with _lock:
         _status.update(ok=True, detail='')
-    return body
+    # MA 2.11's REST /api answers a void command with a bare `null` body, not
+    # {result: null}. Same rule: a successful nothing is {}, never None.
+    return body if body is not None else {}
 
 
 def available() -> bool:

@@ -6,6 +6,7 @@
 // indoor: true = always fed to the room impulse send.
 // level: the type's gain at t = 1 before distance, walls and master volume.
 export const SOUND_TYPES = Object.freeze({
+  music: {ref_ft: 6, positional: true, indoor: false, level: .7, external: true},
   pump: {ref_ft: 8, positional: true, indoor: false, level: .35},
   pool_surface: {ref_ft: 15, positional: true, indoor: false, level: .3},
   waterfall: {ref_ft: 10, positional: true, indoor: false, level: .8},

@@ -38,7 +38,8 @@ def _target(action, room, player, voice_context, source, states):
         wanted = re.sub(r"^(the|my|our|a|an)\s+", '', str(player).strip().casefold())
         wanted = wanted.strip(' .,!?')
         wanted_tokens = set(wanted.split())
-        players = [eid for eid in states if eid.startswith('media_player.')]
+        from services.twin_sound_music import is_twin_player
+        players = [eid for eid in states if eid.startswith('media_player.') and not is_twin_player(states[eid])]
 
         def score(eid):
             name = _name(states, eid).casefold()
@@ -180,7 +181,8 @@ def music(action='', query='', room='', player='', media_type='', mode='', level
             if not 0 <= percent <= 100:
                 return {'status': 'error', 'message': 'Volume must be a percent from 0 to 100.'}
 
-        states = announce._states_by_id()
+        from services.twin_sound_music import is_twin_player
+        states = {eid: row for eid, row in announce._states_by_id().items() if not is_twin_player(row)}
         eid, area, error = _target(action, room, player, voice_context, source, states)
         if error:
             return {'status': 'error', 'message': error}

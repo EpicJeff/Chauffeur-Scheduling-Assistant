@@ -503,6 +503,8 @@ RULES = [
     ('POST', '/api/house/bakes/{key}/lease', PARENTS, None),
     ('GET', '/api/house/ha/link', PARENTS, None),
     ('GET', '/api/house/live', WALL, None),
+    ('POST', '/api/house/sound/listen', WALL, 'music'),
+    ('POST', '/api/house/sound/stop', WALL, 'music'),
     ('GET', '/api/house/twin/mowers/{object_id}/areas', WALL, None),
     ('GET', '/api/house/twin/mowers/{object_id}/job', WALL, None),
     ('POST', '/api/house/twin/mowers/{object_id}/mow', WALL, None),
