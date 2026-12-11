@@ -253,19 +253,26 @@ export function mountImports({ canvas, kit, canEdit, signal, changed }) {
       job.entry = await request('imports/' + entry.id, 'PATCH', { ...fields, thumbnail: picture, size: size.toArray(), triangles: budget.triangles,
         ...(options.onlineJob ? { online_job: options.onlineJob } : {}) });
       rememberImport(job.entry); accepted = job.accepted = true;
+      let fixError = null;
       if (fix) {
-        // Optional level uploads may advance the revision while the card is
-        // open. Re-read and retry a revision conflict without replacing them.
-        for (let attempt = 0; ; attempt++) {
-          const latest = await modelRecord(entry.id, { refresh: true });
-          try {
-            job.entry = await request('models/' + entry.id, 'PATCH', { revision: latest.revision || 0, fix }, '');
-            break;
-          } catch (error) { if (error.status !== 409 || attempt >= 2) throw error; }
+        try {
+          // Optional level uploads may advance the revision while the card is
+          // open. Re-read and retry a revision conflict without replacing them.
+          for (let attempt = 0; ; attempt++) {
+            const latest = await modelRecord(entry.id, { refresh: true });
+            try {
+              job.entry = await request('models/' + entry.id, 'PATCH', { revision: latest.revision || 0, fix }, '');
+              break;
+            } catch (error) { if (error.status !== 409 || attempt >= 2) throw error; }
+          }
+        } catch {
+          fixError = new Error('Model added, but the size fix could not be saved. Set its height in the Library.');
         }
-        rememberImport(job.entry);
       }
-      await changed(job.entry, { added: true }); status.textContent = 'Model added. Drag its thumbnail onto a floor, the ground or a wall.';
+      rememberImport(job.entry);
+      await changed(job.entry, { added: true, ...(online ? { online: true } : {}) });
+      if (fixError) throw fixError;
+      status.textContent = 'Model added. Drag its thumbnail onto a floor, the ground or a wall.';
     } catch (error) { status.textContent = error.message; if (online) throw error; report(error); }
     finally {
       card?.close(); signal.removeEventListener('abort', abortImport);

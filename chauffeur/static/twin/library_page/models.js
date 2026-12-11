@@ -1191,7 +1191,8 @@ export function mountModels(root, {
   async function importModel(files, options = {}) {
     const online = options.online || options.onlineJob;
     if (stopped || importing || (typeof files !== 'function' && !files.length)) {
-      if (online) throw new Error('An import is already running. Try again in a moment.');
+      if (online) throw new Error(stopped ? 'This page has closed. Open the Library to import a model.'
+        : importing ? 'An import is already running. Try again in a moment.' : 'No model files were provided.');
       return;
     }
     importing = true;
@@ -1206,6 +1207,7 @@ export function mountModels(root, {
         files = result.files; options.onlineJob = result.job;
       }
       if (importSignal.aborted) throw new DOMException('Import cancelled.', 'AbortError');
+      if (!files.length) throw new Error('No model files were provided.');
       const names = files.map(f => (f.name || '').toLowerCase());
       if (names.some(n => n.endsWith('.skp'))) throw new Error('SketchUp .skp is not supported; export Collada or glTF from SketchUp.');
       if (!names.some(n => MODEL_FILES.test(n))) throw new Error('Choose a .glb, .gltf, .dae, .zip or .kmz model file.');
@@ -1271,13 +1273,21 @@ export function mountModels(root, {
       drawGrid();
       await select(fullEntry.id, fullEntry, { skipAutoBuild: true });
       if (stopped) return;
-      if (answer.fix && !await patchModel({ fix: answer.fix }, { targetId: fullEntry.id, refitPreview: true }))
-        throw new Error('Model added, but the size fix could not be saved. Set its height in Properties.');
+      let fixError = null;
+      if (answer.fix) {
+        try {
+          if (!await patchModel({ fix: answer.fix }, { targetId: fullEntry.id, refitPreview: true }))
+            throw new Error('Size fix failed.');
+        } catch {
+          fixError = new Error('Model added, but the size fix could not be saved. Set its height in Properties.');
+        }
+      }
       const turn = selectTurn;
       await refreshThumbnail(current, turn);
       if (stopped) return;
       handedOff = true;
       startBuildLevels(latestRecord(fullEntry.id) || current, source);
+      if (fixError) throw fixError;
       status.textContent = 'Model imported';
     } catch (error) {
       if (!stopped) status.textContent = error.message || 'Model import failed';

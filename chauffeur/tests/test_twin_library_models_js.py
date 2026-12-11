@@ -353,8 +353,10 @@ await test('import_on_models_tab', async () => {
   c.cleanup(page);
 });
 
-await test('online_import_opens_early_keeps_whole_and_records_source_and_fix', async () => {
-  const c = createHarness();
+for (const outcome of ['success','cancel','fix-failure']) await test('online_import_early_card_' + outcome, async () => {
+  const c = createHarness({ hooks: { patch(id,body) {
+    if(outcome==='fix-failure' && id===IMPORTED_ID && body.fix) throw Object.assign(new Error('Fix write failed'),{status:500});
+  } } });
   const originalFetch = globalThis.fetch;
   let finishDownload;
   const source = {site:'sketchfab',author:'Invented artist',licence:{label:'CC BY',url:'https://example.org/licence'},page:'https://example.org/model'};
@@ -388,11 +390,33 @@ await test('online_import_opens_early_keeps_whole_and_records_source_and_fix', a
     finishDownload();
     for(let i=0;i<100&&card.querySelector('[type="submit"]').disabled;i++){tick();await pause(10);}
     assert.equal(c.host.querySelector('[data-piece-grid]'),null,'four pieces stay whole online');
+    assert.equal(card.querySelector('[type="submit"]').disabled,false,'geometry finished loading');
+    if(outcome==='cancel') {
+      await click(card.querySelector('[data-action="cancel-online-import"]'));await adding;
+      assert.ok(c.calls.some(x=>x.path==='models/online/jobs/online-job'&&x.method==='DELETE'),'DELETE staged online job');
+      assert.ok(c.calls.some(x=>x.path===`editor/imports/${IMPORTED_ID}`&&x.method==='DELETE'),'DELETE unaccepted import');
+      assert.equal(c.models.has(IMPORTED_ID),false);
+      assert.equal(c.host.querySelector('[data-online-import]'),null);
+      assert.ok(textOf(online).includes('Import cancelled.'));
+      return;
+    }
     assert.ok(card.querySelector('[data-size-fix]'),'door height gets a fix: '+textOf(card)+' alerts='+c.alerts.join(';')+' panel='+textOf(online));
     await click(card.querySelector('[data-size-fix]')); await fire(card,'submit');await adding;
     const confirmation=c.calls.find(x=>x.path===`editor/imports/${IMPORTED_ID}`&&x.body?.online_job);
     assert.equal(confirmation.body.name,'My catalogue door'); assert.equal(confirmation.body.kind,'door');
     assert.equal(confirmation.body.online_job,'online-job');
+    if(outcome==='fix-failure') {
+      const message='Model added, but the size fix could not be saved. Set its height in Properties.';
+      assert.ok(textOf(online).includes(message),'panel receives the clear fix failure');
+      assert.equal(c.host.querySelector('[role="status"]').textContent,message,'page status matches');
+      assert.ok(c.models.has(IMPORTED_ID),'confirmed model stays in the library');
+      assert.ok(c.calls.some(x=>x.path===`editor/imports/${IMPORTED_ID}`&&x.body?.thumbnail),'thumbnail still saved');
+      for(let i=0;i<100&&(c.models.get(IMPORTED_ID).lods.length<2);i++){tick();await pause(10);}
+      assert.equal(c.models.get(IMPORTED_ID).lods.length,2,'lighter versions started and completed after failed fix');
+      assert.ok(!c.calls.some(x=>x.path===`editor/imports/${IMPORTED_ID}`&&x.method==='DELETE'));
+      assert.equal(c.host.querySelector('[data-online-import]'),null);
+      return;
+    }
     assert.ok(Math.abs(c.models.get(IMPORTED_ID).fix.height_m-2.032)<1e-8);
     assert.ok(textOf(c.host.querySelector('.library-properties')).includes('From Sketchfab, by Invented artist'));
     assert.ok(c.host.querySelector('.library-properties a[href="https://example.org/licence"]'));

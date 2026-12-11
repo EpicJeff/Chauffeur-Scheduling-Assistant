@@ -757,6 +757,8 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     const onlineHost = el('library-online');
     if (onlineHost) onlineHost.hidden = tab !== 'online';
     el('library-entries').hidden = tab === 'online';
+    const searchControl = el('library-search');
+    if (searchControl) (searchControl.closest('label') || searchControl).hidden = tab === 'online';
     host.querySelectorAll('[data-library-tab]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.libraryTab === tab)));
     if (tab === 'online') { await onlinePanel?.show(); return; }
     if (drag) { browsePending = true; return; }
@@ -797,7 +799,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
       const image = document.createElement('img'); image.alt = ''; image.draggable = false; image.width = 112; image.height = 96;
       const name = document.createElement('span'); name.textContent = entry.name; button.append(image, name);
       if (entry.source && typeof entry.source === 'object') {
-        button.title = `From ${entry.source.site === 'sketchfab' ? 'Sketchfab' : 'Poly Haven'}, by ${entry.source.author}, ${entry.source.licence?.label || ''}`;
+        button.title = `From ${entry.source.site === 'sketchfab' ? 'Sketchfab' : 'Poly Haven'}, by ${entry.source.author || 'Unknown author'}, ${entry.source.licence?.label || ''}`;
       }
       grid.append(button);
       tiles.set(entry.id, { button, entry, material });
@@ -847,7 +849,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     host.querySelectorAll('[data-library-tab]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.libraryTab === tab)));
     el('library-status').textContent = hint;
   }
-  async function changedImport(entry, { added = false, removed = false } = {}) {
+  async function changedImport(entry, { added = false, removed = false, online = false } = {}) {
     if (signal.aborted) return;
     if (catalog) {
       const entries = catalog.imports ||= [], index = entries.findIndex(e => e.id === entry.id);
@@ -861,8 +863,8 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     } else row?.update(entry);
     syncSelection();
     if (added) { tab = 'items'; host.hidden = false; dock?.show('library'); el('rail-library').setAttribute('aria-pressed', 'true'); }
-    if (added) { if (el('library-search')) el('library-search').value = ''; await browse(); }
-    if (added) select(asset(entry, false));
+    if (added && online) { if (el('library-search')) el('library-search').value = ''; await browse(); select(asset(entry, false)); }
+    else if (added && !row) await browse();
   }
   const importsQueue = mountImports({ canvas, kit, canEdit, signal, changed: changedImport });
   const onlinePanel = el('library-online') ? mountOnlineModels(el('library-online'), { signal,

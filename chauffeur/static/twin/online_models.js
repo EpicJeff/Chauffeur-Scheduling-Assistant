@@ -7,6 +7,7 @@ const ROOT = 'api/house/models/', SOURCES = ['sketchfab', 'polyhaven'];
 const label = source => source === 'sketchfab' ? 'Sketchfab' : 'Poly Haven';
 const abortError = () => new DOMException('Import cancelled.', 'AbortError');
 const check = signal => { if (signal?.aborted) throw abortError(); };
+const megabytes = bytes => (bytes / (1024 * 1024)).toFixed(1);
 async function response(path, { signal, method = 'GET', body } = {}) {
   const result = await fetch(base() + ROOT + path, { signal, method,
     ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
@@ -39,8 +40,8 @@ export async function addOnline(row, { query = '', chip = null, signal, progress
     const path = 'online/jobs/' + encodeURIComponent(id);
     for (;;) {
       const job = await api(path, { signal }); check(signal);
-      progress(job.total ? `Downloading ${job.received || 0} / ${job.total} bytes`
-        : job.received ? `Downloading ${job.received} bytes` : job.message || 'Waiting to download…');
+      progress(job.total ? `Downloading ${megabytes(job.received || 0)} / ${megabytes(job.total)} MB`
+        : job.received ? `Downloading ${megabytes(job.received)} MB` : job.message || 'Waiting to download…');
       if (job.state === 'failed') throw new Error(job.message || 'The download failed. Try again.');
       if (job.state === 'done') {
         const files = [];
@@ -133,13 +134,13 @@ export function onlineImportDetails(host, options, controller) {
 function link(text, url) {
   const anchor = node('a', text);
   // Upstream strings remain text, and unsafe link schemes are never activated.
-  if (/^https?:\/\//i.test(url || '')) anchor.href = url;
+  if (/^https:\/\//i.test(url || '')) anchor.href = url;
   anchor.target = '_blank'; anchor.rel = 'noopener noreferrer'; return anchor;
 }
 export function sourceLine(source) {
   const line = node('small', null, 'place-muted');
-  line.append(link(`From ${label(source.site)}, by ${source.author || 'Unknown author'}`, source.page), ', ',
-    link(source.licence?.label || '', source.licence?.url));
+  line.append(link(`From ${label(source.site)}, by ${source.author || 'Unknown author'}`, source.page));
+  if (source.licence?.label) line.append(', ', link(source.licence.label, source.licence.url));
   return line;
 }
 
@@ -162,9 +163,10 @@ export function mountOnlineModels(host, { onAdd, signal }) {
     control.dataset.onlineChip = name; chips.append(control);
   }
   const tokenRow = node('div'); tokenRow.id = 'online-model-token';
-  const tokenLabel = node('label', 'Sketchfab API token'), token = existingToken || node('input'); token.value = ''; token.type = 'password'; token.name = 'sketchfab_api_token'; token.autocomplete = 'off'; tokenLabel.append(token);
+  const tokenLabel = node('label', 'Sketchfab API token'), token = existingToken || node('input'); token.value = ''; token.type = 'password'; token.name = 'sketchfab_api_token'; token.autocomplete = 'new-password'; tokenLabel.append(token);
   const tokenStatus = node('output', null, 'place-muted'); tokenStatus.setAttribute('aria-live', 'polite');
   async function saveToken(clear) {
+    if (!clear && !token.value.trim()) { tokenStatus.textContent = 'Paste a token first.'; return; }
     try {
       const pending = clear ? '' : token.value; token.value = '';
       const result = await api('sources/sketchfab/token', { method: 'PUT', body: { token: pending }, signal });
@@ -214,23 +216,27 @@ export function mountOnlineModels(host, { onAdd, signal }) {
   async function page(append) {
     clearTimeout(timer); const mine = ++turn;
     status.textContent = 'Searching online models…'; moreButton.disabled = true;
-    const active = source === 'both' ? SOURCES : [source];
+    const active = (source === 'both' ? SOURCES : [source]).filter(value => !append || cursors[value]);
     try {
-      const pages = await Promise.all(active.map(async value => {
-        if (append && !cursors[value]) return { results: [], cursor: null };
+      const answers = await Promise.allSettled(active.map(async value => {
         const params = new URLSearchParams({ q: input.value.trim(), ...(chip ? { chip } : {}), ...(append ? { cursor: cursors[value] } : {}) });
         return api(`sources/${value}?${params}`, { signal });
       }));
       if (signal.aborted || mine !== turn) return;
+      const failed = active.filter((value, i) => answers[i].status === 'rejected');
+      for (const value of failed) cursors[value] = null;
+      if (active.length && failed.length === active.length) throw answers[0].reason;
+      const pages = answers.filter(answer => answer.status === 'fulfilled').map(answer => answer.value);
       const combined = [];
       for (let i = 0; i < Math.max(0, ...pages.map(p => p.results.length)); i++)
         pages.forEach(p => { if (p.results[i]) combined.push(p.results[i]); });
       rows = append ? rows.concat(combined) : combined;
-      cursors = Object.fromEntries(active.map((value, i) => [value, pages[i].cursor]));
+      cursors = Object.fromEntries(active.map((value, i) => [value, answers[i].status === 'fulfilled' ? answers[i].value.cursor : null]));
       searched = true; draw(); status.textContent = rows.length ? `${rows.length} models` : 'No online models match. Try another search.';
+      if (failed.length) status.textContent += ' ' + failed.map(value => `${label(value)} is not reachable right now.`).join(' ');
       moreButton.hidden = !Object.values(cursors).some(Boolean);
     } catch (error) {
-      if (!signal.aborted && mine === turn) { rows = []; draw(); moreButton.hidden = true; status.textContent = error.message; }
+      if (!signal.aborted && mine === turn) { if (!append) rows = []; draw(); moreButton.hidden = true; status.textContent = error.message; }
     } finally { if (mine === turn) moreButton.disabled = false; }
   }
   function search(options = {}) {
