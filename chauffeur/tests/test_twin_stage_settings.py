@@ -248,8 +248,9 @@ const getElement=document.getElementById.bind(document);
 document.getElementById=id=>id==='twin-stage-settings' ? null : getElement(id);
 const wall=mountStageSettings({},{api});await wall.reload();assert.equal(calls.length,stopped);wall.stop();
 document.getElementById=getElement;
-const mapped=mountStageSettings({plan:{},neighbourhood:{data:readyMap}}, {api:async()=>({ok:true,json:async()=>({radius:120,default_radius:120,radius_override:null})})});
-await mapped.reload();assert.equal(field.value,'450');assert.equal(document.getElementById('twin-stage-default').textContent,'Automatic radius: 450 ft (with the neighbourhood)');mapped.stop();
+const mapped=mountStageSettings({plan:{},neighbourhood:{data:readyMap}}, {api:async(path,init)=>{if(init)calls.push([path,init]);return {ok:true,json:async()=>({radius:120,default_radius:120,radius_override:null})};}});
+await mapped.reload();assert.equal(field.value,'');assert.equal(field.placeholder,'Auto (450 ft)');assert.equal(document.getElementById('twin-stage-default').textContent,'Automatic radius: 450 ft (with the neighbourhood)');
+click(save);await new Promise(r=>setTimeout(r,0));assert.equal(JSON.parse(calls.at(-1)[1].body).radius,null,'saving untouched Auto keeps no override');mapped.stop();
 console.log('stage drawer runtime passed');
 '''
         plans = [PLAN, {}, {'buildings': [{'levels': [{'outline': [[0, 0], [20, 0], [20, 12]]}]}]},

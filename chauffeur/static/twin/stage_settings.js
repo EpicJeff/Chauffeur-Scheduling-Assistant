@@ -34,7 +34,10 @@ export function mountStageSettings(view, {api = (path, init) => fetch(base() + p
     lastStage=stage;
     const rendered=view.neighbourhood?.data?.status==='ready'
       ? defaultStage(view.plan,view.neighbourhood.data,stage.radius_override===undefined?stage.radius:stage.radius_override) : stage;
-    if (field) field.value = String(rendered.radius);
+    if (field) {
+      field.value = rendered.radius_override===null ? '' : String(rendered.radius);
+      field.placeholder = `Auto (${Math.round(rendered.default_radius)} ft)`;
+    }
     if (mirror) mirror.value = String(stage.mirror_still_hz ?? 10);
     if (cloud) cloud.value = String(stage.probe_cloud_s ?? 30);
     if (hint) hint.textContent = view.neighbourhood?.data?.status==='ready'
@@ -82,7 +85,7 @@ export function mountStageSettings(view, {api = (path, init) => fetch(base() + p
     } catch(error) { if(!stopped)window.chfSettingsSaved?.(false,error.message); }
     finally {busy=false;if(!stopped)controls();}
   });
-  listen(save, 'click', () => store(field?.value?.trim() ? Number(field.value) : NaN));
+  listen(save, 'click', () => store(field?.value?.trim() ? Number(field.value) : null));
   listen(cloudSave, 'click', async () => {
     if (!ready || busy || stopped) return;
     busy=true; ++revision; controls(); window.chfSettingsSaving?.();

@@ -48,7 +48,9 @@ export function watchTwinPlan(view, {
   async function refresh() {
     const next = await read('api/house/twin/revision');
     if (!next || halt.signal.aborted || document.hidden || rerun) return;
-    const neighbourhoodChanged = !known || next.neighbourhood !== known.neighbourhood;
+    // The mounted map already owns the first snapshot. Seed its revision before
+    // a full house refresh so an unseeded watcher does not fetch it a second time.
+    const neighbourhoodChanged = !!known && next.neighbourhood !== known.neighbourhood;
     if(neighbourhoodOnly) {
       if(known && neighbourhoodChanged)view.reloadNeighbourhood?.();
       known=next;return;

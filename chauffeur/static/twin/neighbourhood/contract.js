@@ -17,10 +17,20 @@ const finite = v => typeof v === 'number' && Number.isFinite(v);
 const point = p => Array.isArray(p) && p.length === 2 && p.every(finite);
 const ring = (r, min) => Array.isArray(r) && r.length >= min && r.every(point);
 
+// Older kept maps have no refresh envelope. Reading the default never mutates them.
+export function refreshState(data) {
+  return data?.refresh ?? {running:false,error:null,at:null};
+}
+
 // Returns a list of problems; empty means the payload honours the contract.
 export function validateNeighbourhood(data) {
   const errors = [], bad = message => errors.push(message);
   if (!data || typeof data !== 'object') return ['not an object'];
+  if (data.refresh !== undefined) {
+    const r=data.refresh;
+    if (!r || typeof r.running !== 'boolean' || !(r.error===null || typeof r.error==='string')
+        || !(r.at===null || typeof r.at==='string')) bad('refresh');
+  }
   if (!STATUSES.includes(data.status)) bad('status');
   if (data.status !== 'ready') {
     if (data.reason != null && typeof data.reason !== 'string') bad('reason');

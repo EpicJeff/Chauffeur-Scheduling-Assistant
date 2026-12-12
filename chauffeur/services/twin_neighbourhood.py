@@ -478,6 +478,7 @@ def read():
     with _lock:
         raw = _load(_path('raw'))
         state = _state(key,home)
+        running = bool(_job and _job.is_alive() and _active == (str(_path('raw')),key))
         if raw.get('key')!=key or raw.get('raw_version')!=RAW_VERSION: raw = {}
         if not raw:
             if _job and _job.is_alive(): return {'status':'fetching','reason':'Fetching the neighbourhood map.'}
@@ -490,7 +491,15 @@ def read():
     plan,site = twin_store.current(),twin_site.site()
     bearing,source = site['front_bearing_deg'],site['front_bearing_source']
     shift = state.get('shift_ft',[0,0])
-    return _compiled(raw,plan,bearing,source,shift)
+    attempted = state.get('attempted_at')
+    at = datetime.fromtimestamp(attempted,timezone.utc).isoformat().replace('+00:00','Z') if attempted is not None else None
+    newer = attempted is not None and attempted > datetime.fromisoformat(raw['fetched_at'].replace('Z','+00:00')).timestamp()
+    refresh = {'running':running,
+               'error':state.get('reason') if newer and state.get('status') not in (None,'ok') else None,
+               'at':at}
+    # Refresh is volatile state; the compiled placement and its nested data stay
+    # shared and untouched across reads, including while the worker is running.
+    return {**_compiled(raw,plan,bearing,source,shift),'refresh':refresh}
 
 
 def save_shift(body):

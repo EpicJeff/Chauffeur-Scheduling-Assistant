@@ -427,7 +427,7 @@ class FetchTests(unittest.TestCase):
             plan['items']=[{'name':'lamp','position':[70,80]}]
             plan['buildings'][0]['levels'][0]['rooms']=[{'name':'New room name'}]
             with patch.object(twin_store,'current',return_value=plan):
-                self.assertIs(tn.read(),first)
+                self.assertIs(tn.read()['ground'],first['ground'])
                 self.assertEqual(tn.read()['stamp'],first['stamp'])
             self.assertEqual(compile_mock.call_count,1)
             for mutate in (lambda p:p['site']['lot'][0].__setitem__(0,-21),
@@ -452,7 +452,39 @@ class FetchTests(unittest.TestCase):
             a.start(); self.assertTrue(entered.wait(10)); b.start(); self.assertTrue(second_started.wait(10))
             release.set(); a.join(10); b.join(10)
             self.assertFalse(a.is_alive() or b.is_alive()); self.assertFalse(errors)
-            self.assertEqual(compile_mock.call_count,1); self.assertIs(results[0],results[1])
+            self.assertEqual(compile_mock.call_count,1); self.assertIs(results[0]['ground'],results[1]['ground'])
+
+    def test_kept_refresh_state_is_per_read_and_never_mutates_compiled_cache(self):
+        tn.refresh(); self.wait()
+        first=tn.read(); cached=tn._cache[1]; snapshot=copy.deepcopy(cached)
+        self.assertNotIn('refresh',cached)
+        self.assertFalse(first['refresh']['running']); self.assertIsNone(first['refresh']['error'])
+        self.assertTrue(first['refresh']['at'].endswith('Z'))
+        entered,release=threading.Event(),threading.Event()
+        def fail(*args):
+            entered.set()
+            if not release.wait(10): raise RuntimeError('test timed out')
+            raise RuntimeError('offline')
+        self.fetch.side_effect=fail
+        try:
+            tn.refresh(); self.assertTrue(entered.wait(10))
+            running=tn.read(); self.assertTrue(running['refresh']['running'])
+            self.assertIs(running['ground'],cached['ground'])
+            with patch.object(tn,'_active',('different', 'key')):
+                self.assertFalse(tn.read()['refresh']['running'])
+        finally:
+            release.set(); self.wait()
+        failed=tn.read(); self.assertFalse(failed['refresh']['running'])
+        self.assertIn('could not be fetched',failed['refresh']['error'])
+        self.assertTrue(failed['refresh']['at'].endswith('Z'))
+        self.assertEqual(cached,snapshot); self.assertNotIn('refresh',cached)
+        self.assertIs(first['ground'],failed['ground']); self.assertIsNot(first,failed)
+        home,_,key,_=tn._context(); state=tn._state(key,home)
+        state['attempted_at']=datetime.fromisoformat(first['fetched_at'].replace('Z','+00:00')).timestamp()-1
+        tn._write(tn._path('state'),state)
+        self.assertIsNone(tn.read()['refresh']['error'],'old failure does not describe the kept map')
+        self.fetch.side_effect=None
+        tn.refresh(); self.wait(); self.assertIsNone(tn.read()['refresh']['error'])
 
     def test_partial_refresh_keeps_pieces_and_empty_keeps_file(self):
         tn.refresh(); self.wait(); before=tn.read()

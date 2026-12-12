@@ -41,6 +41,15 @@ const c = await import(pathToFileURL(input.root + '/static/twin/neighbourhood/co
 let failed = 0;
 const test = (name, fn) => { try { fn(); console.log('ok', name); } catch (e) { failed++; console.log('FAIL', name, e.message); } };
 test('a ready payload validates', () => assert.deepEqual(c.validateNeighbourhood(input.ready), []));
+test('optional refresh status validates without changing the payload', () => {
+  const original=structuredClone(input.ready);assert.deepEqual(c.refreshState(original),{running:false,error:null,at:null});
+  assert.deepEqual(original,input.ready);
+  for(const refresh of [{running:true,error:null,at:null},{running:false,error:'Offline',at:'2026-12-11T15:00:00Z'}]){
+    const value={...original,refresh};assert.deepEqual(c.validateNeighbourhood(value),[]);assert.deepEqual(c.refreshState(value),refresh);
+  }
+  for(const refresh of [null,{}, {running:1,error:null,at:null},{running:false,error:4,at:null},{running:false,error:null,at:12}])
+    assert.ok(c.validateNeighbourhood({...original,refresh}).includes('refresh'));
+});
 test('non-ready payloads need only a status', () => {
   for (const status of ['fetching', 'none', 'unavailable']) assert.deepEqual(c.validateNeighbourhood({status, reason: 'No map key'}), []);
   assert.deepEqual(c.validateNeighbourhood({status: 'maybe'}), ['status']);

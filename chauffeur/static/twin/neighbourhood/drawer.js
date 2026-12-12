@@ -1,4 +1,5 @@
 import { base } from '../twin_library.js';
+import { refreshState } from './contract.js';
 
 // Parent drawer only; wall mounts have no section and make no requests here.
 export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+path,init)}={}) {
@@ -16,8 +17,9 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   }
   const errorText=data=>typeof data?.detail==='string'?data.detail:Array.isArray(data?.detail)?data.detail.map(e=>e.msg).join('; '):'Could not update the map.';
   function apply(data) {
-    hasMap=data.status==='ready';fetching=data.status==='fetching';
-    if(status)status.textContent=hasMap?`Ready (${data.fetched_at ? new Date(data.fetched_at).toLocaleDateString() : 'fetched date unavailable'})`
+    const refresh=refreshState(data);
+    hasMap=data.status==='ready';fetching=data.status==='fetching'||refresh.running;
+    if(status)status.textContent=hasMap?(refresh.running?'Fetching…':refresh.error?`Refresh failed: ${refresh.error}`:`Ready (${data.fetched_at ? new Date(data.fetched_at).toLocaleDateString() : 'fetched date unavailable'})`)
       :fetching?'Fetching the map…':`${data.status==='none'?'No map':'Failed'}: ${data.reason || 'The map is unavailable.'}`;
     if(missing)missing.textContent=(data.missing || []).map(k=>({elevation:'No elevation',land_cover:'No land cover',footprints:'No building footprints'})[k] || '').filter(Boolean).join(' · ');
     if(hasMap){if(x)x.value=String(data.frame?.shift_ft?.[0]??0);if(y)y.value=String(data.frame?.shift_ft?.[1]??0);}
@@ -44,7 +46,11 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
       const data=await read(path,{method:path==='/refresh'?'POST':'PUT',headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
       if(!data||stopped)return;
       if(path==='/refresh')apply(data);
-      else {await view.reloadNeighbourhood?.();busy=false;await reload();}
+      else {
+        // The revision watcher owns the single map fetch/build after this write.
+        if(x)x.value=String(data.shift_ft?.[0]??body.shift_ft[0]);
+        if(y)y.value=String(data.shift_ft?.[1]??body.shift_ft[1]);
+      }
     } catch(error) {
       if(!stopped){if(message)message.textContent=error.message;if(error.status===409&&path==='/refresh')apply({status:'fetching'});}
     } finally {busy=false;if(!stopped)controls();}

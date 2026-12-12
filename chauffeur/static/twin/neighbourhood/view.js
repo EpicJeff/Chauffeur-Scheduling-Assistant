@@ -31,10 +31,14 @@ function acquireCanopy() {
   canopyRefs++;return canopyTexture;
 }
 function releaseCanopy() { if(!--canopyRefs) {canopyTexture.dispose();canopyTexture=null;} }
-const later = () => new Promise(resolve => {
+const later = (paused, current) => new Promise(resolve => {
   // Each expensive builder gets its own task, outside revision polling/render.
-  if(globalThis.requestIdleCallback) requestIdleCallback(resolve,{timeout:100});
-  else setTimeout(resolve,0);
+  const run=()=>{
+    if(current()&&paused()) {setTimeout(run,50);return;}
+    resolve();
+  };
+  if(globalThis.requestIdleCallback) requestIdleCallback(run,{timeout:100});
+  else setTimeout(run,0);
 });
 function windows(material) {
   material.customProgramCacheKey=()=> 'neighbourhood-windows-1';
@@ -56,6 +60,11 @@ function material(name) {
   m.name=name;m.userData.materialRole='solid';return m;
 }
 function cardMesh(cards,texture,stage) {
+  // A whole card fits or is culled; never squeeze its canopy into a rim sliver.
+  const indices=Array.from({length:cards.count},(_,i)=>i).filter(i=>
+    Math.hypot(cards.offsets[i*3]-stage.centre[0],cards.offsets[i*3+2]-stage.centre[1])+12*cards.scales[i]<=stage.radius);
+  cards={count:indices.length,...Object.fromEntries([['offsets',3],['scales',1],['rotations',1],['seeds',1]].map(([key,size])=>
+    [key,new Float32Array(indices.flatMap(i=>Array.from(cards[key].slice(i*size,(i+1)*size))))]))};
   const geo=new THREE.BufferGeometry(),positions=[],uvs=[],colours=[];
   for(const axis of [0,2]) {
     for(const [u,v] of [[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]]) {
@@ -75,9 +84,7 @@ function cardMesh(cards,texture,stage) {
   const mesh=new THREE.InstancedMesh(geo,m,cards.count),dummy=new THREE.Object3D();
   for(let i=0;i<cards.count;i++) {
     dummy.position.fromArray(cards.offsets,i*3);dummy.rotation.y=cards.rotations[i];
-    // Clip the card corners too, not just their placement points.
-    const remaining=Math.max(0,stage.radius-Math.hypot(dummy.position.x-stage.centre[0],dummy.position.z-stage.centre[1]));
-    dummy.scale.set(Math.min(cards.scales[i],remaining/12),cards.scales[i],Math.min(cards.scales[i],remaining/12));
+    dummy.scale.setScalar(cards.scales[i]);
     dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
   }
   mesh.instanceMatrix.needsUpdate=true;return mesh;
@@ -88,50 +95,66 @@ function tag(object) {
 }
 
 export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
-  fetchData=()=>fetch(base()+'api/house/twin/neighbourhood').then(r=>r.json()),onChange=()=>{}}) {
+  fetchData=()=>fetch(base()+'api/house/twin/neighbourhood').then(r=>r.json()),onChange=()=>{},
+  stageFor=null,isGestureActive=()=>false}) {
   const group=tag(new THREE.Group());group.name='neighbourhood';group.scale.setScalar(FT);
   let stopped=false,epoch=0,fetchEpoch=0,timer=null,key=null,hidden=false,payload=null,texture=null;
   let settleStage=null;
-  const surfaces=new Set(),cachedSurfaces=new WeakSet();
-  function clear(retire=false) {
-    for(const o of [...group.children]) {o.removeFromParent();if(!cachedSurfaces.has(o.geometry))o.geometry.dispose();o.material.dispose();}
-    if(retire) {for(const g of surfaces)g.dispose();surfaces.clear();}
-    group.removeFromParent();key=null;
+  let shellsKey=null,builtPayload=null;
+  function release(objects,keep=[]) {
+    const geometries=new Set(keep.map(o=>o.geometry)),materials=new Set(keep.map(o=>o.material));
+    for(const o of objects) {
+      if(!geometries.has(o.geometry)){o.geometry.dispose();geometries.add(o.geometry);}
+      if(!materials.has(o.material)){o.material.dispose();materials.add(o.material);}
+    }
   }
-  function buildKey() {return JSON.stringify([stage.centre,stage.radius,tier,yardRect(plan),plan.site?.terraces,plan.site?.grade_marks]);}
+  function clear(keep=[]) {
+    release(group.children,keep);
+    for(const o of [...group.children])o.removeFromParent();
+    group.removeFromParent();key=null;shellsKey=null;builtPayload=null;
+  }
+  function shellKey() {return JSON.stringify([stage.centre,stage.radius,tier,yardRect(plan)]);}
+  function buildKey() {return JSON.stringify([shellKey(),plan.site?.terraces,plan.site?.grade_marks]);}
   async function build() {
     const version=++epoch,buildPlan=plan,buildStage={centre:[...stage.centre],radius:stage.radius},data=payload,rect=yardRect(buildPlan),nextKey=buildKey();
     if(stopped||!data||!rect)return false;
-    if(key===nextKey&&group.parent)return true;
+    if(key===nextKey&&builtPayload===data&&group.parent)return true;
+    const nextShellsKey=shellKey(),reuse=builtPayload===data&&shellsKey===nextShellsKey
+      ? group.children.filter(o=>['neighbourhood-walls','neighbourhood-roofs','neighbourhood-woods'].includes(o.name)) : [];
     const local=tag(new THREE.Group());
     const current=()=>!stopped&&version===epoch&&data===payload;
     const opts={rect,centre:[buildStage.centre[0],-buildStage.centre[1]],radiusFt:buildStage.radius,tier};
     // A new callable invalidates terrain's cache when authored grade changes.
     const h=neighbourhoodHeight(data,rect,edgeHeight);
     function add(geo,name) {const m=material(name==='roofs'?'roof':'neighbourhood-'+name),o=tag(new THREE.Mesh(geo,m));o.name='neighbourhood-'+name;local.add(o);return o;}
-    function discard() {for(const o of local.children){if(!cachedSurfaces.has(o.geometry))o.geometry.dispose();o.material.dispose();}}
+    // Cache results are read-only. Protect a shared live geometry on cancellation,
+    // and retire replaced terrain at adoption rather than retaining old surfaces.
+    function discard() {release(local.children,group.children);}
+    const wait=()=>later(isGestureActive,current);
     try {
-      await later();if(!current())return false;
-      const terrain=terrainGeometry(data,{...opts,height:h});surfaces.add(terrain);cachedSurfaces.add(terrain);add(terrain,'terrain');
-      await later();if(!current()){discard();return false;}
+      await wait();if(!current())return false;
+      const terrain=terrainGeometry(data,{...opts,height:h});add(terrain,'terrain');
+      await wait();if(!current()){discard();return false;}
       const roads=add(roadGeometry(data,h,{...opts,lot:buildPlan.site.lot}),'roads');
-      Object.assign(roads.material,{polygonOffset:true,polygonOffsetFactor:1.5,polygonOffsetUnits:1.5});
-      await later();if(!current()){discard();return false;}
-      const houses=houseGeometry(data,h,opts),walls=add(houses.walls,'walls');add(houses.roofs,'roofs');
-      if(tier!=='low')windows(walls.material);else walls.material.customProgramCacheKey=()=> 'neighbourhood-walls-low-1';
-      await later();if(!current()){discard();return false;}
-      const cards=woodCards(data,h,opts);
-      await later();if(!current()){discard();return false;}
-      texture??=acquireCanopy();const trees=tag(cardMesh(cards,texture,buildStage));trees.name='neighbourhood-woods';local.add(trees);
-      clear();for(const o of [...local.children])group.add(o);
-      group.visible=!hidden;scene.add(group);group.updateMatrixWorld(true);key=nextKey;onChange(handle);return true;
-    } catch(error) {discard();if(current()){clear(true);payload=null;onChange(handle);}return false;}
+      Object.assign(roads.material,{polygonOffset:true,polygonOffsetFactor:0,polygonOffsetUnits:2});
+      if(!reuse.length) {
+        await wait();if(!current()){discard();return false;}
+        const houses=houseGeometry(data,h,opts),walls=add(houses.walls,'walls');add(houses.roofs,'roofs');
+        if(tier!=='low')windows(walls.material);else walls.material.customProgramCacheKey=()=> 'neighbourhood-walls-low-1';
+        await wait();if(!current()){discard();return false;}
+        const cards=woodCards(data,h,opts);
+        await wait();if(!current()){discard();return false;}
+        texture??=acquireCanopy();const trees=tag(cardMesh(cards,texture,buildStage));trees.name='neighbourhood-woods';local.add(trees);
+      }
+      const next=[...local.children,...reuse];clear(next);for(const o of next)group.add(o);
+      group.visible=!hidden;scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=data;onChange(handle);return true;
+    } catch(error) {discard();if(current()){clear();payload=null;onChange(handle);}return false;}
   }
   const handle={group,ready:null,get data(){return payload;},
     setStage(next,{plan:nextPlan=plan}={}) {
       plan=nextPlan;stage=next;
       if(stopped||!payload)return Promise.resolve(false);
-      if(key===buildKey())return Promise.resolve(true);
+      if(key===buildKey()&&builtPayload===payload)return Promise.resolve(true);
       ++epoch;clearTimeout(timer);settleStage?.(false);
       return new Promise(resolve=>{settleStage=resolve;timer=setTimeout(()=>{settleStage=null;build().then(resolve);},40);});
     },
@@ -142,9 +165,10 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
       let valid=false;
       try {valid=data?.status==='ready'&&!validateNeighbourhood(data).length;}catch {valid=false;}
       if(!valid) {
-        clear(true);payload=null;onChange(handle);return false;
+        clear();payload=null;onChange(handle);return false;
       }
-      if(data!==payload){clear(true);payload=data;}
+      if(stageFor)stage=stageFor(data);
+      payload=data;
       return build();
     },
     setWireframe(value){hidden=!!value;group.visible=!hidden;},
@@ -152,7 +176,7 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
       if(!o.isMesh)return;const count=o.isInstancedMesh?o.count:1;
       if(count&&(o.geometry.index?.count??o.geometry.attributes.position.count)){draws++;programs.add(o.material);triangles+=(o.geometry.index?.count??o.geometry.attributes.position.count)/3*count;}
     });return {draws,triangles,programs:programs.size};},
-    dispose(){if(stopped)return;stopped=true;++epoch;++fetchEpoch;clearTimeout(timer);settleStage?.(false);settleStage=null;clear(true);payload=null;if(texture){releaseCanopy();texture=null;}}
+    dispose(){if(stopped)return;stopped=true;++epoch;++fetchEpoch;clearTimeout(timer);settleStage?.(false);settleStage=null;clear();payload=null;if(texture){releaseCanopy();texture=null;}}
   };
   handle.ready=handle.reload();return handle;
 }

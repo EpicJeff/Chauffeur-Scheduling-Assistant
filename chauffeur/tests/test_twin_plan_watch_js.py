@@ -39,6 +39,9 @@ revision.round=5;window.dispatchEvent(new Event('focus'));await flush();assert.e
 revision.site='b';revision.stage='b';n=rebuilds.length;await w.check();assert.equal(rebuilds.length,n);assert.ok(sites.length);assert.ok(stages.length);
 view.setKit=()=>{};revision.kit_id='new-kit';await w.check();assert.equal(reads.filter(p=>p.includes('/kit/')).length,1);await w.check();assert.equal(reads.filter(p=>p.includes('/kit/')).length,1);
 w.stop();n=reads.length;await w.check();assert.equal(reads.length,n);
+const reloadsBeforeSeed=neighbourhoodReloads;
+const seeded=watchTwinPlan(view,{api});await flush();await seeded.check();seeded.stop();
+assert.equal(neighbourhoodReloads,reloadsBeforeSeed,'first full snapshot seeds the map revision without refetching it');
 const editor=watchTwinPlan(view,{api,revision:{...revision},neighbourhoodOnly:true});await flush();
 const oldRebuilds=rebuilds.length;revision.round++;revision.neighbourhood='map-2';await editor.check();assert.equal(neighbourhoodReloads,2);assert.equal(rebuilds.length,oldRebuilds,'editor map watcher never replaces the editor plan');editor.stop();n=reads.length;
 location.search='?probe=1';w=watchTwinPlan(view,{api});await w.check();window.dispatchEvent(new Event('focus'));await flush();assert.equal(reads.length,n);w.stop();
@@ -85,8 +88,10 @@ try {
  }
 } finally {console.error=originalError;w.stop();}
 // Exercise the actual mounted viewer, including navigation and camera state.
-globalThis.bakeStarts=[];
+globalThis.bakeStarts=[];globalThis.mapBuilds=[];globalThis.yardStages=[];
 registerHooks({resolve(spec,ctx,next){
+ if(spec==='./neighbourhood/view.js'&&ctx.parentURL.endsWith('/twin_view.js'))return {url:data(`import {mountNeighbourhood as mount} from '${file('static/twin/neighbourhood/view.js')}';export function mountNeighbourhood(scene,options){return mount(scene,{...options,onChange(handle){if(handle.group.parent)globalThis.mapBuilds.push(handle);options.onChange?.(handle);}});}`),shortCircuit:true};
+ if(spec==='./twin_yard.js')return {url:data(`import {Group} from '${three}';export const yardKey=(p,k,t,o)=>JSON.stringify([p.site,t,o]);export const yardMaterialKey=(p,k,t)=>JSON.stringify([p.materials,k.materials,t]);export const yardPartKeys=(p,k,t,o)=>({terrain:JSON.stringify(o.stage)});export async function buildYard(p,k,t,o){globalThis.yardStages.push(o.stage);const group=new Group();group.name='test-yard';return {group};}`),shortCircuit:true};
  if(spec==='./bake/runtime.js'&&ctx.parentURL.endsWith('/twin_view.js'))return {url:data(`export function mountBake(view){globalThis.bakeStarts.push({round:view.round,lighting:view.lighting});view.bake={stop(){},active:()=>true};}`),shortCircuit:true};
  return next(spec,ctx);
 }});
@@ -140,11 +145,22 @@ const planWatcher=watchTwinPlan(mounted,{revision:{...changedRevision,round:100}
 await planWatcher.check();await flush();planWatcher.stop();
 assert.equal(mounted.round,101);assert.equal(bakeStarts.at(-1).round,101,'rebuild starts bake on the new round');assert.equal(bakeStarts.at(-1).lighting,'saved-lighting');
 mounted.dispose();
+// Ready map startup adopts one final-radius build and swaps the yard key once.
+const originalFetch=globalThis.fetch;let mapReads=0;
+globalThis.fetch=async url=>{if(String(url).endsWith('api/house/twin/neighbourhood')){mapReads++;return Response.json(input.map);}return originalFetch(url);};
+globalThis.mapBuilds.length=0;globalThis.yardStages.length=0;
+const mapped=await mountTwin(new Element(),{plan:structuredClone(input.plan),kit:{materials:{}},tier:'low',bake:false});
+assert.equal(await mapped.neighbourhood.ready,true);
+for(let i=0;i<30;i++){tick();await new Promise(r=>setTimeout(r,10));}
+assert.equal(mapReads,1);assert.equal(mapBuilds.length,1,'ready payload is built once');assert.equal(mapped.stage.radius,450);
+assert.equal(yardStages.filter(s=>s.neighbourhood).length,1,'one ready yard terrain key change');
+assert.equal(yardStages.find(s=>s.neighbourhood).radius,450);mapped.dispose();globalThis.fetch=originalFetch;
 console.log('PASS plan watcher');
 """
 
 if __name__ == '__main__':
+    from test_twin_neighbourhood_contract_js import ready
     plan = json.loads((ROOT / 'tests/fixtures/twin_poolhouse.plan.json').read_text(encoding='utf-8'))
-    code, output = run_node(PRELUDE + DRIVER, {'root': ROOT.as_posix(), 'plan': plan})
+    code, output = run_node(PRELUDE + DRIVER, {'root': ROOT.as_posix(), 'plan': plan, 'map': ready()})
     print(output)
     raise SystemExit(code)

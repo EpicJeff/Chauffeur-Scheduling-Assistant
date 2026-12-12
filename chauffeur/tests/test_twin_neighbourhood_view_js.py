@@ -23,10 +23,16 @@ await check('ready mount, five draws, tags, materials, window bases and disposal
  const cards=v.group.children.find(o=>o.isInstancedMesh);assert.ok(cards);assert.equal(cards.material.alphaTest,.5);assert.equal(cards.material.transparent,false);
  assert.equal(cards.material.userData.seasonFoliage,true);assert.ok(cards.geometry.attributes.seasonLeaf);
  for(const value of cards.geometry.attributes.seasonLeaf.array)assert.ok(value>=0&&value<=1,'season leaf drop and hue both use 0..1');
+ const matrix=new THREE.Matrix4(),position=new THREE.Vector3(),scale=new THREE.Vector3(),rotation=new THREE.Quaternion();
+ for(let i=0;i<cards.count;i++){
+  cards.getMatrixAt(i,matrix);matrix.decompose(position,rotation,scale);
+  assert.ok(Math.abs(scale.x-scale.y)<1e-6&&Math.abs(scale.z-scale.y)<1e-6,'edge cards keep their full width');
+  assert.ok(Math.hypot(position.x,position.z)+12*scale.y<=stage.radius+1e-4,'edge crossing cards are culled');
+ }
  for(const o of [v.group,...v.group.children]){assert.equal(o.castShadow,false);assert.equal(o.receiveShadow,false);assert.equal(o.userData.distantGround,true);assert.equal(o.userData.noBake,true);assert.equal(o.userData.reflectionExclude,true);}
  const wall=v.group.getObjectByName('neighbourhood-walls');assert.ok(wall.geometry.attributes.base);assert.equal(wall.geometry.attributes.base.count,wall.geometry.attributes.position.count);
  const shader={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};wall.material.onBeforeCompile(shader);assert.match(shader.fragmentShader,/twinWindow/);
- const road=v.group.getObjectByName('neighbourhood-roads');assert.equal(road.material.polygonOffset,true);assert.ok(road.material.polygonOffsetFactor>0&&road.material.polygonOffsetUnits>0);
+ const road=v.group.getObjectByName('neighbourhood-roads');assert.equal(road.material.polygonOffset,true);assert.equal(road.material.polygonOffsetFactor,0);assert.equal(road.material.polygonOffsetUnits,2);
  const counts=v.counts();assert.ok(counts.draws<=6&&counts.programs<=6&&counts.triangles>0);console.log('VIEW_FIXTURE',JSON.stringify(counts));
  v.setWireframe(true);assert.equal(v.group.visible,false);v.setWireframe(false);assert.equal(v.group.visible,true);
  let materials=0,geometry=0;v.group.traverse(o=>{o.material?.addEventListener('dispose',()=>materials++);o.geometry?.addEventListener('dispose',()=>geometry++);});
@@ -44,13 +50,45 @@ await check('low tier, debounced stage rebuild, cached terrain ownership and off
  const old=v.group.children.slice(),terrain=old[0].geometry;let disposed=0,terrainDisposed=0;
  old[1].geometry.addEventListener('dispose',()=>disposed++);terrain.addEventListener('dispose',()=>terrainDisposed++);
  const superseded=v.setStage({centre:[50,-25],radius:200});const ready=v.setStage({centre:[75,-30],radius:180});
- await superseded;assert.equal(await ready,true);assert.equal(disposed,1);assert.equal(terrainDisposed,0,'cached surface lives until payload retirement');
+ await superseded;assert.equal(await ready,true);assert.equal(disposed,1);assert.equal(terrainDisposed,1,'retired terrain is disposed on adoption');
  assert.notEqual(v.group.children[0].geometry,terrain);
  for(const o of v.group.children){
   if(o.isInstancedMesh){const m=new THREE.Matrix4(),p=new THREE.Vector3(),vertices=o.geometry.attributes.position;for(let i=0;i<o.count;i++){o.getMatrixAt(i,m);for(let j=0;j<vertices.count;j++){p.fromBufferAttribute(vertices,j).applyMatrix4(m);assert.ok(Math.hypot(p.x-75,p.z+30)<=180+1e-4);}}}
   else{const p=o.geometry.attributes.position;for(let i=0;i<p.count;i++)assert.ok(Math.hypot(p.getX(i)-75,p.getZ(i)+30)<=180+1e-4);}
  }
  v.dispose();assert.equal(terrainDisposed,1);
+});
+await check('three grade edits retire terrain and roads but retain house and card objects',async()=>{
+ const p=structuredClone(plan),v=mount(fixture(),{plan:p,edgeHeight:(x,y)=>groundAt(p,x,y)});await v.ready;
+ const names=['walls','roofs','woods'],kept=names.map(n=>v.group.getObjectByName('neighbourhood-'+n));
+ const surfaces=[],retired=new Set();let keptDisposals=0;
+ for(const o of kept)o.geometry.addEventListener('dispose',()=>keptDisposals++);
+ const remember=()=>{const g=v.group.children[0].geometry;surfaces.push(g);g.addEventListener('dispose',()=>retired.add(g));};remember();
+ for(let i=1;i<=3;i++){
+  const road=v.group.getObjectByName('neighbourhood-roads').geometry;let roadDisposed=0;road.addEventListener('dispose',()=>roadDisposed++);
+  p.site.grade_marks=[{id:'grade',kind:'line',points:[[-60,-60],[60,-60]],heights:[i,i],blends:[40,40]}];
+  assert.equal(await v.setStage(stage,{plan:p}),true);remember();assert.equal(roadDisposed,1);
+  names.forEach((n,j)=>assert.equal(v.group.getObjectByName('neighbourhood-'+n),kept[j]));
+ }
+ assert.equal(keptDisposals,0);assert.equal(surfaces.filter(g=>!retired.has(g)).length,1);
+ assert.equal(retired.has(v.group.children[0].geometry),false);
+ p.site.terraces=[{polygon:ring(-30,-10,60,20),height:5,blend:8}];await v.setStage(stage,{plan:p});remember();
+ names.forEach((n,j)=>assert.equal(v.group.getObjectByName('neighbourhood-'+n),kept[j]));
+ assert.equal(keptDisposals,0);assert.equal(surfaces.filter(g=>!retired.has(g)).length,1);
+ v.dispose();assert.equal(retired.size,5);
+});
+await check('gesture pauses builders and reload retains the old group until adoption',async()=>{
+ let active=false,builds=0,next=fixture();const v=mount(null,{fetchData:async()=>next,isGestureActive:()=>active,onChange:()=>builds++});await v.ready;
+ const old=v.group.children.slice();active=true;next=fixture();next.stamp='shifted';
+ let finished=false;const pending=v.reload().then(r=>{finished=true;return r;});
+ await new Promise(r=>setTimeout(r,120));assert.equal(finished,false);assert.equal(builds,1);
+ assert.deepEqual(v.group.children,old);assert.equal(v.group.parent,scene);
+ active=false;assert.equal(await pending,true);assert.equal(builds,2);assert.notEqual(v.group.children[0],old[0]);v.dispose();
+});
+await check('stage callback resolves the final radius before the single ready build',async()=>{
+ let builds=0;const v=mount(fixture(),{stage:{centre:[0,0],radius:150},stageFor:data=>({...stage,radius:Math.min(450,data.radius_ft)}),onChange:()=>builds++});
+ await v.ready;assert.equal(builds,1);const p=v.group.children[0].geometry.attributes.position;
+ assert.ok([...p.array].some((_,i)=>i%3===0&&Math.abs(p.array[i])>400),'first terrain has the final radius');v.dispose();
 });
 await check('roads in rectangle outside lot follow full yard grade and hardscape wins offset',async()=>{
  const p={buildings:[],site:{lot:ring(-25,-25,50,50),terraces:[{polygon:ring(-65,-15,20,30),height:5,blend:8}]}};
