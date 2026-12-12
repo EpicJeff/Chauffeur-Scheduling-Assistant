@@ -173,7 +173,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       const glass=['glass','glass-lit'].includes(descriptor.slot);
       const configure=()=>{
         if(source)copyMaterialParams(source,m);
-        m.vertexColors=true;m.needsUpdate=true;
+        // Baked types carry no colour attribute; the batch colour texture tints.
+        m.vertexColors=false;m.needsUpdate=true;
         if(glass){m.color.set('#3a4651');m.transparent=false;m.opacity=1;m.roughness=.15;m.metalness=0;
           m.emissive.set(descriptor.slot==='glass-lit'?'#ffc98a':'#1b2733');
           m.emissiveIntensity=descriptor.slot==='glass-lit'?nightGlow:.15;
