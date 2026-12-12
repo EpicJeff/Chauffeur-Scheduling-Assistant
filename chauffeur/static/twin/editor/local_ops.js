@@ -14,6 +14,76 @@ import { isSupported } from '../roof_supports.js';
 import { rectangleEdgeIndices } from '../twin_roof.js';
 import { openingFloor } from '../twin_floors.js';
 import { padSlopeError } from '../pad_surface.js';
+import { gradeMarkError, gradeMarkBounds } from '../grade_marks.js';
+import { buildingFootprint, inPolygon, segmentIntersection } from '../twin_ground.js';
+
+const pointBox = points => points?.length ? {
+  x0: Math.min(...points.map(p => p[0])), x1: Math.max(...points.map(p => p[0])),
+  y0: Math.min(...points.map(p => p[1])), y1: Math.max(...points.map(p => p[1])),
+} : null;
+const boxesOverlap = (a, b) => a && b && a.x0 <= b.x1 && a.x1 >= b.x0 && a.y0 <= b.y1 && a.y1 >= b.y0;
+const lotPoint = (b, p) => {
+  const a = (b.rotation || 0) * Math.PI / 180, pos = b.position || [0, 0];
+  return [pos[0] + p[0] * Math.cos(a) - p[1] * Math.sin(a), pos[1] + p[0] * Math.sin(a) + p[1] * Math.cos(a)];
+};
+function markAboveBox(mark, box, base) {
+  if (!boxesOverlap(gradeMarkBounds(mark), box)) return false;
+  if (mark.kind === 'point') return mark.heights[0] > base;
+  for (let i = 1; i < mark.points.length; i++) {
+    const a = mark.points[i - 1], b = mark.points[i], reach = Math.max(mark.blends[i - 1], mark.blends[i]);
+    let lo = 0, hi = 1;
+    for (const [axis, min, max] of [[0, box.x0 - reach, box.x1 + reach], [1, box.y0 - reach, box.y1 + reach]]) {
+      const delta = b[axis] - a[axis];
+      if (!delta) { if (a[axis] < min || a[axis] > max) hi = -1; }
+      else {
+        const first = (min - a[axis]) / delta, last = (max - a[axis]) / delta;
+        lo = Math.max(lo, Math.min(first, last)); hi = Math.min(hi, Math.max(first, last));
+      }
+    }
+    const h = mark.heights[i - 1], dh = mark.heights[i] - h;
+    if (lo <= hi && Math.max(h + lo * dh, h + hi * dh) > base) return true;
+  }
+  return false;
+}
+function markNeedsServer(plan, changed) {
+  const reaches = changed.filter(Boolean).map(mark => ({ box: gradeMarkBounds(mark), mark }));
+  const touches = (points, closed = false) => reaches.some(({ box }) => {
+    if (!boxesOverlap(box, pointBox(points))) return false;
+    if (points.some(p => p[0] >= box.x0 && p[0] <= box.x1 && p[1] >= box.y0 && p[1] <= box.y1)) return true;
+    const corners = [[box.x0, box.y0], [box.x1, box.y0], [box.x1, box.y1], [box.x0, box.y1]];
+    if (closed && inPolygon(points, ...corners[0])) return true;
+    return points.some((p, i) => (closed || i + 1 < points.length) && corners.some((c, j) =>
+      segmentIntersection(p, points[(i + 1) % points.length], c, corners[(j + 1) % 4])));
+  });
+  for (const b of plan.buildings || []) if (b.foundation?.mode !== 'auto') {
+    const box = pointBox(buildingFootprint(b).map(p => lotPoint(b, p)));
+    if (reaches.some(r => box && markAboveBox(r.mark, box, b.base || 0)))
+      throw new LocalMissing('The server must check the ground against fixed buildings.');
+  }
+  const fixtures = [...Object.values(plan.light_fixtures || {}).flat(), ...(plan.effect_fixtures || [])];
+  const hostTouches = host => {
+    if (!host) return false;
+    const list = { wall: 'walls', roof: 'roofs', room: 'rooms', porch: 'porches', stair: 'stairs',
+      opening: 'openings', item: 'items', light: 'lights', anchor: 'anchors', solar_zone: 'solar_zones', floor: 'levels' }[host.kind];
+    const b = (plan.buildings || []).find(b => host.building === b.id || host.kind === 'building' && host.id === b.id
+      || list && b[list]?.some(p => p.id === host.id || host.kind === 'floor' && 'floor:' + p.id === host.id));
+    if (b) return touches(buildingFootprint(b).map(p => lotPoint(b, p)), true);
+    const names = { terrace: 'terraces', retaining_wall: 'terraces', hardscape: 'hardscape', fence: 'fence', furniture: 'furniture', planting: 'planting' };
+    const rows = plan.site?.[names[host.kind]], pieces = Array.isArray(rows) ? rows : rows ? [rows] : [];
+    const pool = plan.site?.pool;
+    const piece = host.kind === 'pool' ? pool : ['spa', 'ledge', 'steps'].includes(host.kind)
+      ? pool?.features?.find(p => p.id === host.id) : host.kind === 'fixture'
+        ? fixtures.find(p => p.id === host.id) : pieces.find(p => p.id === host.id);
+    return !!piece && touches(piece.polygon || piece.polyline || piece.points || piece.path || (piece.at ? [piece.at] : []), !!piece.polygon);
+  };
+  for (const f of fixtures) {
+    const floor = f.ref === 'floor' && plan.buildings?.find(b => b.id === f.building && b.foundation?.mode === 'auto');
+    if (f.ref === 'ground' && touches(f.path || (f.at ? [f.at] : []))
+        || floor && touches(buildingFootprint(floor).map(p => lotPoint(floor, p)), true)
+        || [f.anchor, f.snap, ...(f.anchors || [])].some(a => hostTouches(a?.host)))
+      throw new LocalMissing('The server must follow fixtures on the changed ground.');
+  }
+}
 
 export const roofPlate = (building, roof) => roof.plate ?? (building.roof?.sections || [])
   .find(s => (s.roof || s.id) === roof.id && !s.dormer_of)?.plate;
@@ -1279,6 +1349,34 @@ function applyOne(plan, operation, mutable = false) {
     const orderedLevels = [...(b.levels || [])].sort((a, c) => c.elevation - a.elevation);
     const levelId = section.level || roof?.level || orderedLevels.find(l => l.elevation + .5 < section.plate)?.id || b.levels?.[0]?.id || null;
     return { plan: preview, building: b.id, level: levelId, touched: { roofs: [section.id] } };
+  }
+  if (['add_grade_mark', 'update_grade_mark', 'delete_grade_mark'].includes(operation.op)) {
+    const beforeMark = plan.site?.grade_marks?.find(m => m.id === operation.id);
+    const preview = copy(), marks = structuredClone(preview.site.grade_marks || []);
+    preview.site.grade_marks = marks; // Also replace the array in mutable batch previews.
+    let mark;
+    if (operation.op === 'add_grade_mark') {
+      if (marks.length >= 60) throw new LocalMissing('A lot can have at most 60 elevation points and lines.');
+      if (typeof operation.id !== 'string' || !operation.id.length || operation.id.length > 100)
+        throw new LocalMissing('The server must assign the elevation mark id.');
+      if (Object.values(preview.site).some(rows => Array.isArray(rows) && rows.some(p => p?.id === operation.id) || rows?.id === operation.id))
+        throw new LocalMissing('That piece id already exists.');
+      mark = { id: operation.id, kind: operation.kind }; marks.push(mark);
+    } else {
+      mark = marks.find(m => m.id === operation.id);
+      if (!mark) throw new LocalMissing('That elevation point or line is missing.');
+      if (operation.op === 'update_grade_mark' && 'kind' in operation && operation.kind !== mark.kind)
+        throw new LocalMissing('Keep the elevation mark kind, or delete it and add a new point or line.');
+    }
+    if (operation.op === 'delete_grade_mark') marks.splice(marks.indexOf(mark), 1);
+    else {
+      for (const k of ['points', 'heights', 'blends']) if (k in operation) mark[k] = structuredClone(operation[k]);
+      const error = gradeMarkError(mark); if (error) throw new LocalMissing(error);
+      if (operation.require_inside && preview.site.lot) throw new LocalMissing('The server must check that the elevation points and lines stay inside the lot.');
+      mark.src = { person: true };
+    }
+    markNeedsServer(preview, [beforeMark, operation.op === 'delete_grade_mark' ? null : mark]);
+    return { plan: preview, building: null, level: null, touched: null };
   }
   if (operation.op === 'update_pad' || operation.op === 'update_pool_feature') {
     const preview = copy(), pieces = operation.op === 'update_pad' ? preview.site.terraces : preview.site.pool?.features;

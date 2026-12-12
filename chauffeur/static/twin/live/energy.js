@@ -333,7 +333,7 @@ export function mountEnergy({view, live, warm, overlays = view.scene}) {
       const next = JSON.stringify([physical, ['solar_power', 'battery_power', 'grid_power', 'house_power'].map(k => !!mapping[k]),
         mapping.chargers.map(c => [c.id, !!c.power]),
         view.plan?.solar_source_building, (view.plan?.buildings || []).map(b =>
-          [b.id, b.position, b.rotation, b.base, b.foundation, b.roof, b.solar_zones, b.levels, b.rooms, b.walls]), view.plan?.site?.terraces]);
+          [b.id, b.position, b.rotation, b.base, b.foundation, b.roof, b.solar_zones, b.levels, b.rooms, b.walls]), view.plan?.site?.terraces, ...(view.plan?.site?.grade_marks?.length ? [view.plan.site.grade_marks] : [])]);
       if (key !== next) {key = next; rebuild(anchors);}
       if (conduitSolar) anchors.solar = conduitSolar;
       check = energyCheck(view, layout, mapping, states, live.stale(), anchors);

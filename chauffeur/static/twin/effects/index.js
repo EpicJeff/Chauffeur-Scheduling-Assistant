@@ -32,6 +32,7 @@ export function effectsKey(plan, opts = {}) {
       ...(p.rise_ft || p.blends ? [p.rise_ft, p.blends] : [])]),
     pool: [...pick(site.pool, ['id','polygon','elevation','coping']), (site.pool?.features || [])
       .filter(f => f.kind === 'spa').map(f => pick(f, ['id','kind','polygon','mode','raise_in']))],
+    ...(site.grade_marks?.length ? { grade_marks: site.grade_marks.map(m => pick(m, ['kind','points','heights','blends'])) } : {}),
     lot: site.lot,
     fence: rows(site.fence).filter(p => hosts.some(h => h.kind === 'fence' && h.id === p.id)).map(p => pick(p, ['id','polyline'])),
     hardscape: rows(site.hardscape).filter(p => hosts.some(h => h.kind === 'hardscape' && h.id === p.id))

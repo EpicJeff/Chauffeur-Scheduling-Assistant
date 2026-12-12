@@ -2,6 +2,7 @@ import { DataTexture, RGBAFormat, HalfFloatType, LinearFilter, ClampToEdgeWrappi
 import { grassCovers, prepared, contains, SKIRT, PAVER_ROOT_MARGIN } from './yard_grass.js';
 import { groundAt } from './twin_ground.js';
 import { padMaxBlend, padCornerHeight, padCornerBlend, padSurfaceAt } from './pad_surface.js';
+import { gradeMarkBounds, applyGradeMarks } from './grade_marks.js';
 
 export const LAWN_TEXEL_FT = .25;
 export const LAWN_TEXTURE_MAX = 2048;
@@ -373,6 +374,7 @@ function rasterInputs(plan, cover, hiddenPads, reachSpread) {
     return { key, bounds: c, cover: c };
   });
   const pads = (plan.site.terraces || []).map(p => ({ key: JSON.stringify(p), bounds: prepared(p.polygon, Math.max(1e-6, padMaxBlend(p))) }));
+  if (plan.site.grade_marks?.length) pads.unshift(...plan.site.grade_marks.map(m => ({ key: JSON.stringify(['mark', m]), bounds: gradeMarkBounds(m) })));
   const ground = JSON.stringify(pads.map(p => p.key));
   return { covers, pads, lot: JSON.stringify(plan.site.lot), ground, bGround: ground,
     coverKey: cover?.key ?? cover, rKey: JSON.stringify(covers.map(p => p.key)) };
@@ -472,16 +474,35 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
   }
 
   const terraces = plan.site.terraces || [];
+  const marks = plan.site.grade_marks || [];
   let g = null;
   if (wantG) {
     const tickG = performance.now();
     const rect = regions.g;
     g = rect ? new Float32Array(exactGround.get(previous) || n) : new Float32Array(n);
     if (rect) for (let j = rect.y0; j < rect.y1; j++) g.fill(0, j * width + rect.x0, j * width + rect.x1);
-    if (terraces.length) {
+    if (terraces.length || marks.length) {
       const pads = terraces.map(p => ({ ...prepared(p.polygon, Math.max(1e-6, padMaxBlend(p))),
         pad: p, plain: !p.edges?.some(e => e?.edge === 'sharp') }));
       for (const p of pads) if (p.rectangle && (p.pad.rise_ft || p.pad.blends)) p.arrayGround = arrayRectangleGround(p);
+      if (marks.length) {
+        // Marks and prepared rectangles can be applied in clipped reach boxes,
+        // one ordered layer at a time. Keep doubles until the final G write.
+        // Preserve the original no-marks raster paths and rounding verbatim.
+        for (const p of pads) if (!p.arrayGround && p.rectangle && p.plain) {
+          const margin = p.margin, blend = p.pad.blend ?? 6;
+          const x0 = p.x0 + margin, x1 = p.x1 - margin, y0 = p.y0 + margin, y1 = p.y1 - margin;
+          p.arrayGround = (x, y, h = 0) => {
+            const d = Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(y0 - y, 0, y - y1));
+            if (!d) return p.pad.height;
+            return blend > 0 && d < blend ? h + smooth(1 - d / blend) * (p.pad.height - h) : h;
+          };
+        }
+        pads.unshift(...marks.map(mark => {
+          const layer = [mark];
+          return { ...gradeMarkBounds(mark), mark, arrayGround: (x, y, h = 0) => applyGradeMarks(layer, x, y, h) };
+        }));
+      }
       if (pads.every(p => p.arrayGround)) {
         // Apply ordered layers directly in each pad's clipped reach box. Keep
         // doubles until packing so overlapping pads match groundAt before the
@@ -524,7 +545,7 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
             if (visited) visited[k] = 1;
             const x = origin[0] + (i + .5) * texel, y = origin[1] + (j + .5) * texel, list = groundBins(x, y);
             if (list.length === 1 && list[0].arrayGround) { g[k] = list[0].arrayGround(x, y); continue; }
-            if (list.length === 1 && list[0].rectangle && !list[0].pad.rise_ft && !list[0].pad.blends) {
+            if (list.length === 1 && list[0].pad && list[0].rectangle && !list[0].pad.rise_ft && !list[0].pad.blends) {
               const p = list[0], blend = p.pad.blend ?? 6, margin = p.margin;
               const d = Math.hypot(Math.max(p.x0 + margin - x, 0, x - p.x1 + margin),
                 Math.max(p.y0 + margin - y, 0, y - p.y1 + margin));
@@ -532,7 +553,7 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
               if (p.plain) { g[k] = blend > 0 && d < blend ? p.pad.height * smooth(1 - d / blend) : 0; continue; }
             }
             let local = groundPlans.get(list);
-            if (!local) { local = { site: { terraces: list.map(p => p.pad) } }; groundPlans.set(list, local); }
+            if (!local) { local = { site: { terraces: list.filter(p => p.pad).map(p => p.pad), grade_marks: list.filter(p => p.mark).map(p => p.mark) } }; groundPlans.set(list, local); }
             g[k] = groundAt(local, x, y);
           }
         }
@@ -569,7 +590,7 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
           j1 = Math.min(height - 1, Math.floor((-(bounds.z0 - .6) / FT - origin[1]) / texel - .5));
         }
       }
-      const hasGround = wantG ? terraces.length > 0 : !before || before.pads.length > 0;
+      const hasGround = wantG ? terraces.length > 0 || marks.length > 0 : !before || before.pads.length > 0;
       const groundArr = g || (hasGround ? exactGround.get(previous) : null);
       const prevData = !groundArr && hasGround && previous ? previous.data : null;
       const flatY = -.04 * FT;
@@ -689,7 +710,7 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
     coverKey: wantB ? state.coverKey : before.coverKey,
     lot: wantA ? state.lot : before.lot,
   });
-  if (wantG && terraces.length) exactGround.set(result, g);
+  if (wantG && (terraces.length || marks.length)) exactGround.set(result, g);
   else if (!wantG && canReuse && exactGround.has(previous)) exactGround.set(result, exactGround.get(previous));
   return result;
 }

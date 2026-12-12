@@ -172,6 +172,9 @@ def _batch_preflight(model, members):
             if kind in ('update_pad', 'delete_pad', 'reorder_pad'):
                 _find(model['site'], 'terraces', member.get('id'))
                 continue
+            if kind in ('update_grade_mark', 'delete_grade_mark'):
+                _find(model['site'], 'grade_marks', member.get('id'))
+                continue
             if kind in ('update_pool_feature', 'delete_pool_feature'):
                 _find(model['site'].get('pool') or {}, 'features', member.get('id'))
                 continue
@@ -994,6 +997,7 @@ MORE_OPS = twin_porch_posts.OPS + twin_porch_doors.OPS + twin_porch_fireplaces.O
             'set_material', 'set_yard_look', 'move_posts_to_roof', 'accept_proposal', 'dismiss_proposal',
             'move_site_item', 'delete_site_item', 'add_site_item', 'add_site_shape', 'update_site_shape', 'make_yard_room', 'place_device', 'unplace_device', 'set_ha_display',
             'add_pad', 'update_pad', 'delete_pad', 'reorder_pad', 'set_foundation', 'set_porch_foundation',
+            'add_grade_mark', 'update_grade_mark', 'delete_grade_mark',
             'add_pool_feature', 'update_pool_feature', 'delete_pool_feature',
             'add_effect_fixture', 'update_effect_fixture', 'delete_effect_fixture',
             'add_light_fixture', 'update_light_fixture', 'delete_light_fixture', 'set_light_output', 'set_camera_view', 'set_climate_zone')
@@ -2899,6 +2903,38 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
         if actor == 'person':
             _person(room)
         return model, 'Changed the porch foundation.'
+    if kind in ('add_grade_mark', 'update_grade_mark', 'delete_grade_mark'):
+        from services import twin_terrain
+        from services.twin_grade_marks import grade_mark_error
+        marks = model['site'].setdefault('grade_marks', [])
+        if kind == 'add_grade_mark':
+            if len(marks) >= 60:
+                raise Refused('A lot can have at most 60 elevation points and lines.')
+            mark = {'id': _create_id(model['site'], 'mark', op), 'kind': op.get('kind')}
+            marks.append(mark)
+        else:
+            mark = _find(model['site'], 'grade_marks', op.get('id'))
+            if kind == 'update_grade_mark' and 'kind' in op and op['kind'] != mark['kind']:
+                raise Refused('Keep the elevation mark kind, or delete it and add a new point or line.')
+        if kind == 'delete_grade_mark':
+            marks.remove(mark)
+        else:
+            for key in ('points', 'heights', 'blends'):
+                if key in op:
+                    mark[key] = deepcopy(op[key])
+            if error := grade_mark_error(mark):
+                raise Refused(error)
+            if op.get('require_inside') is True and model['site'].get('lot'):
+                from services.twin_site_shapes import _contained
+                points, lot = mark['points'], model['site']['lot']
+                if (not all(twin_terrain.inside(lot, p) for p in points)
+                        or any(a != b and not _contained(lot, [a, b]) for a, b in zip(points, points[1:]))):
+                    raise Refused('The elevation points and lines must stay inside the lot.')
+            if actor == 'person':
+                mark['src'] = {'person': True}
+        if not _batch_inplace and (error := twin_terrain.crossing_error(model)):
+            raise Refused(error)
+        return model, 'Changed the elevation point or line.'
     if kind in ('add_pad', 'update_pad', 'delete_pad', 'reorder_pad', 'set_foundation'):
         from services import twin_terrain
         if kind == 'set_foundation':
