@@ -351,7 +351,7 @@ GRADE_MARKS_CLOSE_CLOCK = '2026-06-21T18:00:00Z'
 # Plan feet -> scene metres [x, height, -y]. Stand NW of the wall,
 # looking SE toward the pool patio with the cottage beyond it. The WNW
 # late-afternoon sun is behind/beside the camera. Eye is 5 ft above lawn.
-REFERENCE_SLOPE_CAMERA = dict(position=[-4.572, 1.524, -21.336], target=[7.9248, .4572, -10.0584])
+REFERENCE_SLOPE_CAMERA = dict(position=[-4.572, .93836, -21.336], target=[7.9248, .4572, -10.0584])
 REFERENCE_SLOPE_OVERVIEW_CAMERA = dict(position=[-7.62, 13.716, -24.384], target=[9.144, .4572, -10.3632])
 REFERENCE_SLOPE_CLOCK = '2026-06-21T18:00:00Z'
 

@@ -967,7 +967,11 @@ def seed_reference_slope():
         hardscape = {'id': 'demo-ref-patio', 'kind': 'patio',
                      'polygon': copy.deepcopy(patio['polygon']), 'material': 'patio_concrete'}
         marks = [{'id': 'demo-ref-lower-fall', 'kind': 'line',
-                  'points': [[-23, 44], [70, 44]], 'heights': [-1, -.5], 'blends': [25, 25]}]
+                  'points': [[-23, 44], [70, 44]], 'heights': [-1, -.5], 'blends': [25, 25]},
+                 {'id': 'demo-ref-lower-fall-far', 'kind': 'line',
+                  'points': [[-23, 72], [70, 72]], 'heights': [-2, -1.5], 'blends': [25, 25]}]
+        # The lower lawn runs on past the wall so the low view stands on it.
+        site['lot'] = [[-25, -30], [75, -30], [75, 85], [-25, 85]]
         for key, pieces in (('terraces', [upper, patio]), ('hardscape', [hardscape]), ('grade_marks', marks)):
             ids = {piece['id'] for piece in pieces}
             site[key] = [piece for piece in site.get(key, []) if piece['id'] not in ids] + pieces
