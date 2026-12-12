@@ -149,5 +149,8 @@ export function lookAt(altitudeDeg, moon = { altitude: 0, fraction: 0 }, { shado
     sunClear: (shadows ? 7 : 3) * smooth(altitudeDeg / 6),
     sun: (shadows ? 7 : 3) * smooth(altitudeDeg / 6) * clamp(sunTransmittance),
     moon: .16 * Math.max(0, Math.sin(moon.altitude)) * clamp(moon.fraction) * (1 - smooth((altitudeDeg + 6) / 6)),
+    // Distant occupied windows share the lamp threshold, with a dusk fade.
+    // The same owner's night-floor control scales their visible emission.
+    windowGlow: smooth((-3-altitudeDeg)/9)*(.5+clampNightBrightness(nightBrightness)),
     moonColor: [.60, .72, 1], lamps: altitudeDeg < -3 };
 }

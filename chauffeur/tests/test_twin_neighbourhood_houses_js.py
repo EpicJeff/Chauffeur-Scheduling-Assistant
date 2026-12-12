@@ -7,9 +7,69 @@ from test_twin_neighbourhood_geometry_js import DRIVER as GEOMETRY
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = GEOMETRY.split('const data=fixture();')[0] + r"""
 const {houseParts,tint}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href);
-const {sectionHeight}=await import(pathToFileURL(input.root+'/static/twin/twin_roof.js').href);
+const {sectionHeight,planes}=await import(pathToFileURL(input.root+'/static/twin/twin_roof.js').href);
 function build(h,opts={},height=()=>3){const gen=houseParts({...fixture(),houses:h},height,{rect:[-10,-10,10,10],...opts});let step,yields=0;do{step=gen.next();if(!step.done)yields++;}while(!step.done);return {...step.value,yields};}
 const points=p=>Array.from({length:p.positions.length/3},(_,i)=>p.positions.slice(3*i,3*i+3));
+test('every rotated roof triangle winds upward and agrees with its plane and stored normals',()=>{
+ for(const kind of ['hip','gable','L','cross'])for(const tier of ['high','low']){
+  const h=house(150,100,kind==='hip'?'hip':'gable',37,40,30);
+  if(kind==='L'){
+   h.sections[0].rect=[-20,-15,20,0];h.sections.push({...h.sections[0],ridge:'y',rect:[-20,0,0,25]});
+   h.outline=[[-20,-15],[20,-15],[20,0],[0,0],[0,25],[-20,25]].map(p=>c.housePoint(h,p));
+  }else if(kind==='cross')h.sections.push({...h.sections[0],ridge:'y',rect:[-10,-20,10,20]});
+  const roof=build([h],{tier}).parts.get('roof:'+h.finish.roof_material),ps=points(roof),a=37*Math.PI/180;
+  const local=([x,y,z])=>[(x-150)*Math.cos(a)+(-z-100)*Math.sin(a),-(x-150)*Math.sin(a)+(-z-100)*Math.cos(a)];
+  for(let i=0;i<roof.indices.length;i+=3){
+   const ids=roof.indices.slice(i,i+3),vs=ids.map(j=>ps[j]),u=vs[1].map((v,k)=>v-vs[0][k]),v=vs[2].map((v,k)=>v-vs[0][k]);
+   const n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]],len=Math.hypot(...n);assert.ok(len>1e-8);
+   n.forEach((_,k)=>n[k]/=len);assert.ok(n[1]>0,kind+' '+tier+' upward');
+   for(const id of ids)assert.ok(n.reduce((s,v,k)=>s+v*roof.normals[3*id+k],0)>.99);
+   assert.ok(h.sections.some(sec=>planes(sec).some(p=>{
+    if(!vs.every(q=>Math.abs(q[1]-3-p[0]*local(q)[0]-p[1]*local(q)[1]-p[2])<1e-6))return false;
+    const expected=[-p[0]*Math.cos(a)+p[1]*Math.sin(a),1,p[0]*Math.sin(a)+p[1]*Math.cos(a)],l=Math.hypot(...expected);
+    return n.reduce((s,v,k)=>s+v*expected[k]/l,0)>.99;
+   })),kind+' agrees with transformed plane');
+  }
+ }
+});
+test('seeded warm windows select about 35 percent of houses, 1..3 visible windows, never doors',()=>{
+ for(const tier of ['high','low']){
+  let selected=0;
+  for(let i=0;i<400;i++){
+   const h=house(150,0);h.id='night-house-'+i;
+   h.openings=Array.from({length:8},(_,j)=>({kind:'window',edge:j%4,at_ft:5+Math.floor(j/4)*8,width_ft:3,height_ft:4,sill_ft:2,storey:0}));
+   h.openings.push({kind:'garage',edge:0,at_ft:23,width_ft:5,height_ft:7,sill_ft:0,storey:0},{kind:'door',edge:0,at_ft:16,width_ft:3,height_ft:7,sill_ft:0,storey:0});
+   const out=build([h],{tier}),lit=out.parts.get('opening-lit'),n=(lit?.indices.length||0)/6;
+   assert.deepEqual(build([h],{tier}).parts.get('opening-lit'),lit,'repeat selection is stable');
+   if(n){selected++;assert.ok(n>=1&&n<=3);assert.ok(points(lit).every(p=>p[1]>=5));}
+   const total=[out.parts.get('opening'),lit].reduce((n,p)=>n+(p?.indices.length||0)/6,0);assert.equal(total,tier==='low'?3:9);
+  }
+  assert.ok(selected>110&&selected<170,'35% occupancy: '+selected);
+  assert.deepEqual(build([house(150,0)],{tier}),build([house(150,0)],{tier}));
+ }
+});
+test('rotated fascia, gable ends and both parapet sides face outward',()=>{
+ const angle=37*Math.PI/180;
+ const local=([x,y,z])=>[(x-150)*Math.cos(angle)+(-z-100)*Math.sin(angle),y-3,-(x-150)*Math.sin(angle)+(-z-100)*Math.cos(angle)];
+ const normal=([x,y,z])=>[x*Math.cos(angle)-z*Math.sin(angle),y,-x*Math.sin(angle)-z*Math.cos(angle)];
+ for(const kind of ['hip','gable','flat']){
+  const h=house(150,100,kind,37,40,30),out=build([h]);
+  const p=out.parts.get(kind==='flat'?'wall:'+h.finish.cladding:'trim');assert.ok(p);
+  for(let i=0;i<p.positions.length;i+=3){
+   const v=local(p.positions.slice(i,i+3)),n=normal(p.normals.slice(i,i+3));
+   if(kind!=='flat'){assert.ok(v[0]*n[0]+v[2]*n[2]>0,'fascia outward');continue;}
+   if(v[1]<=10+1e-6)continue; // Main wall, tested separately.
+   if(n[1]>.9)continue; // Parapet cap faces up.
+   const outer=Math.abs(n[0])>.9?Math.abs(Math.abs(v[0])-21.5)<1e-6:Math.abs(Math.abs(v[2])-16.5)<1e-6;
+   assert.ok((v[0]*n[0]+v[2]*n[2])*(outer?1:-1)>0,'parapet outer/inner outward');
+  }
+  const wall=out.parts.get('wall:'+h.finish.cladding);
+  for(let i=0;i<wall.positions.length;i+=3){
+   const v=local(wall.positions.slice(i,i+3)),n=normal(wall.normals.slice(i,i+3));
+   if(kind==='gable'&&v[1]>10+1e-6)assert.ok(v[0]*n[0]+v[2]*n[2]>0,'gable outward');
+  }
+ }
+});
 for(const kind of ['gable','hip','flat','cross'])test(kind+' roof matches twin planes, covers its rectangle and reaches the overhang',()=>{
  const h=house(150,0,kind==='cross'?'gable':kind,0,40,30);
  if(kind==='cross')h.sections.push({...h.sections[0],ridge:'y',rect:[-10,-20,10,20]});

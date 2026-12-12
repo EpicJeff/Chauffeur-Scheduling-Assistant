@@ -13,6 +13,43 @@ const {mountNightBrightness} = await import(file('static/twin/sky/time_scrub.js'
 const {mountTwin} = await import(file('static/twin/twin_view.js'));
 const {createPlace} = await import(file('static/twin/editor/place.js'));
 const {mountGlanceSettings} = await import(file('static/twin/live/glance_settings.js'));
+await test('mounted neighbour glow responds to clock, owner brightness and unlit on both tiers',async()=>{
+ const savedFetch=globalThis.fetch;
+ const houses=Array.from({length:30},(_,i)=>({id:'night-house-'+i,outline:[[180,0],[210,0],[210,20],[180,20]],local:{origin:[180,0],angle_deg:0},
+  height_ft:15,height_source:'estimate',estimated:true,storeys:1,plate_ft:10,
+  sections:[{kind:'hip',ridge:'x',rect:[0,0,30,20],pitch:6,plate:10,overhang:1}],front:0,
+  openings:[{kind:'window',edge:0,at_ft:10,width_ft:3,height_ft:4,sill_ft:2,storey:0}],stoop:null,
+  finish:{cladding:'siding',wall:'#aabbcc',roof_material:'roof',roof:'#445566',trim:'#dddccc'},shrubs:[],trees:[]}));
+ const map={status:'ready',version:2,style:{name:'Demo',source:'plan',stamp:'style-1'},stamp:'night-test',fetched_at:'2026-12-11T00:00:00Z',missing:['elevation'],radius_ft:1100,
+  frame:{bearing_deg:0,bearing_source:'default',anchor:'geocode',shift_ft:[0,0]},ground:null,houses,roads:[],cover:[]};
+ globalThis.fetch=async(url,...args)=>String(url).endsWith('api/house/twin/neighbourhood')?{ok:true,json:async()=>map}:savedFetch(url,...args);
+ try{for(const tier of ['high','low']){
+  const plan=structuredClone(input.plan);plan.site={...plan.site,lot:[[-30,-30],[60,-30],[60,60],[-30,60]]};
+  const v=await mountTwin(new Element(),{plan,kit:{materials:{}},tier,bake:false,site:{lat:40,lon:-75,front_bearing_deg:180,source:'home_location'}});
+  try{
+   assert.equal(await v.neighbourhood.ready,true);
+   const mesh=v.neighbourhood.group.getObjectByName('neighbourhood-house-opening-lit'),m=mesh.material,geo=mesh.geometry;
+   v.setTime('day');assert.equal(m.emissiveIntensity,0);
+   v.setTime('night');assert.ok(m.emissiveIntensity>0);const night=m.emissiveIntensity;
+   v.setNightBrightness(0,{persist:false});const dark=m.emissiveIntensity;
+   v.setNightBrightness(1,{persist:false});assert.ok(m.emissiveIntensity>night&&night>dark);
+   v.setUnlit(true);assert.equal(m.emissiveIntensity,0);v.setUnlit(false);assert.ok(m.emissiveIntensity>night);
+   assert.equal(mesh.geometry,geo);assert.equal(mesh.material,m);
+  }finally{v.dispose();}
+ }}finally{globalThis.fetch=savedFetch;}
+});
+await test('neighbour windows share the lamp threshold, ramp at dusk and follow night brightness',()=>{
+ for(const nightBrightness of [0,.5,1]){
+  let previous=0;
+  for(const altitude of [45,6,0,-3,-4,-6,-9,-12,-20]){
+   const look=lookAt(altitude,undefined,{nightBrightness});
+   if(altitude>=-3)assert.equal(look.windowGlow,0);
+   else assert.ok(look.windowGlow>0&&look.lamps);
+   assert.ok(look.windowGlow>=previous);previous=look.windowGlow;
+  }
+ }
+ assert.ok(lookAt(-20,undefined,{nightBrightness:1}).windowGlow>lookAt(-20,undefined,{nightBrightness:0}).windowGlow);
+});
 await test('continuous colour/intensity at all four band edges', () => {
   for (const edge of [-12,-6,0,6]) {
     const a = lookAt(edge - 1e-6, {altitude:.5,fraction:1}), b = lookAt(edge + 1e-6, {altitude:.5,fraction:1});

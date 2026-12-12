@@ -124,6 +124,12 @@ for(const h of i.houses) {const bad=c.houseProblems(h);if(bad.length) throw Erro
         self.assertEqual(small['storeys'],1)
         self.assert_contract([h,side,half,small])
 
+    def test_two_storeys_fit_typical_small_footprints(self):
+        p=self.profile(storeys={'1':0,'1.5':0,'2':1})
+        for width,depth,expected in ((34,26,2),(20,25,1),(20,30,2)):
+            h=self.record([[0,0],[width,0],[width,depth],[0,depth]],p)
+            self.assertEqual(h['storeys'],expected)
+
     def test_planting_clearance_zero_and_determinism(self):
         from services import twin_neighbourhood_houses as hr
         from shapely.geometry import Polygon,Point,LineString

@@ -3664,6 +3664,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       disabledReason: editor && state.unlit ? 'Switch from Unlit to bake lighting' : '', parent: host?.dataset.bakeParent === 'true' });
   }
   function applyLights() {
+    neighbourhood?.setNightGlow(state.unlit?0:(timeLook?.windowGlow??0)*view.emitterGain);
     if (!twin) return;
     const night = !!timeLook?.lamps;
     twin.roomLights.forEach(l => {
@@ -3765,6 +3766,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       stageFor(data) {return stageForPlan(plan,data,true);},
       onChange(handle) {
         if(disposed)return;
+        handle.setNightGlow(state.unlit?0:(timeLook?.windowGlow??0)*view.emitterGain);
         neighbourhoodReady=!!handle.group.parent;
         syncStage(plan);
         // Existing part keys replace only terrain on a ready/gone transition.

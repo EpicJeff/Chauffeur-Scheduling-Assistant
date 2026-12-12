@@ -220,6 +220,19 @@ await check('dense 500-house fixture stays inside both tier budgets',async()=>{
   assert.ok(n.draws<=(tier==='high'?25:15)&&n.triangles<=(tier==='high'?120000:50000));v.dispose();
  }
 });
+await check('measure dense 500-house fixture with eight openings each on both tiers',async()=>{
+ const d=fixture();d.houses=Array.from({length:500},(_,i)=>house(-380+(i%25)*31,-320+Math.floor(i/25)*32,['gable','hip','flat'][i%3],0,20,14));
+ d.houses.forEach(h=>{h.openings=Array.from({length:8},(_,j)=>({kind:'window',edge:j%4,at_ft:4+Math.floor(j/4)*8,width_ft:3,height_ft:4,sill_ft:2,storey:0}));});
+ d.roads=Array.from({length:24},(_,i)=>({id:`dense-${i}`,cls:'street',width_ft:20,points:i%2?[[-600,-360+i*30],[600,-360+i*30]]:[[-360+i*30,-600],[-360+i*30,600]]}));
+ d.cover=[{kind:'wood',rings:[ring(-600,-600,1200,1200)]}];
+ for(const tier of ['high','low']){
+  const v=mount(d,{tier});assert.equal(await v.ready,true);
+  const meshes=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
+  const houses={draws:meshes.length,triangles:meshes.reduce((n,o)=>n+o.geometry.index.count/3,0)};
+  console.log('VIEW_DENSE_EIGHT_OPENINGS',tier,JSON.stringify({houses,whole:v.counts(),built_houses:globalThis.houseTiming.houses}));
+  assert.ok(houses.draws<=12&&Number.isFinite(houses.triangles));assert.ok(v.counts().draws<=(tier==='high'?25:15));v.dispose();
+ }
+});
 await check('hiddenFor detaches through wireframe updates and restores even on failure; disposal cannot resurrect',async()=>{
  const v=mount();await v.ready;
  await v.hiddenFor(async()=>{assert.equal(v.group.parent,null);v.setWireframe(false);assert.equal(v.group.parent,null);await v.hiddenFor(()=>assert.equal(v.group.parent,null));assert.equal(v.group.parent,null);});
@@ -238,7 +251,21 @@ await check('catalogue materials cached by role:id, reused through builds and di
 await check('shrubs are one coloured instanced dome; house trees join woods and environment bindings reach library materials',async()=>{
  const d=fixture(),h=d.houses[7];h.shrubs=[[0,280,2],[5,280,1]];h.trees=[[0,300,16]];
  const v=mount(d);await v.ready;
- const shrubs=v.group.getObjectByName('neighbourhood-shrubs');assert.ok(shrubs.isInstancedMesh);assert.equal(shrubs.count,2);assert.equal(shrubs.geometry.attributes.position.count/3,8);assert.ok(shrubs.instanceColor);assert.ok(shrubs.geometry.attributes.color.array.every(c=>c===1));
+ const shrubs=v.group.getObjectByName('neighbourhood-shrubs');assert.ok(shrubs.isInstancedMesh);assert.equal(shrubs.count,2);assert.ok(shrubs.instanceColor);
+ const gp=shrubs.geometry.attributes.position,gn=shrubs.geometry.attributes.normal,gc=shrubs.geometry.attributes.color;
+ assert.ok((shrubs.geometry.index?.count??gp.count)/3<=24);assert.ok(gp.count>=13);
+ const heights=new Set();for(let i=0;i<gp.count;i++){
+  heights.add(gp.getY(i).toFixed(3));assert.ok(gp.getY(i)>=0&&gp.getY(i)<=.75001);
+  const expected=new THREE.Vector3(gp.getX(i),gp.getY(i)/(.75*.75),gp.getZ(i)).normalize();
+  assert.ok(expected.dot(new THREE.Vector3().fromBufferAttribute(gn,i))>.999);
+  for(let k=0;k<3;k++)assert.ok(Math.abs(gc.array[3*i+k]-(gp.getY(i)<.001?.75:1))<1e-6);
+ }assert.equal(heights.size,3,'two rings and a cap');
+ const mat=new THREE.Matrix4(),pos=new THREE.Vector3(),rot=new THREE.Quaternion(),sc=new THREE.Vector3();
+ for(let i=0;i<shrubs.count;i++){
+  shrubs.getMatrixAt(i,mat);mat.decompose(pos,rot,sc);const r=i===0?2:1;
+  assert.ok(sc.x>=r*.85&&sc.x<=r*1.15&&sc.z>=r*.85&&sc.z<=r*1.15&&sc.y>=r*.9&&sc.y<=r*1.1);
+  assert.ok(Math.abs(rot.y)>.001,'seeded yaw');
+ }
  assert.equal(shrubs.receiveShadow,true);assert.equal(shrubs.castShadow,false);
  const {installStageHaze}=await import(pathToFileURL(input.root+'/static/twin/sky/stage_haze.js').href);
  const {installCloudShadow}=await import(pathToFileURL(input.root+'/static/twin/sky/cloud_shadow.js').href);
@@ -263,7 +290,33 @@ await check('three claddings, two roofs and openings merge across houses by mate
  });
  const v=mount(d,{materialFor:(id,role)=>{calls.push(role+':'+id);return {material:new THREE.MeshStandardMaterial(),colour:'#aabbcc'};}});await v.ready;
  const meshes=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
- assert.equal(meshes.length,7);assert.equal(new Set(meshes.map(o=>o.name)).size,7);assert.equal(calls.length,5);assert.equal(new Set(calls).size,5);v.dispose();
+ assert.equal(meshes.length,8);assert.equal(new Set(meshes.map(o=>o.name)).size,8);assert.equal(calls.length,5);assert.equal(new Set(calls).size,5);v.dispose();
+});
+await check('missing catalogue swatch never multiplies a dark library roof by another absolute dark tint',async()=>{
+ const d=fixture(),roof=new THREE.MeshStandardMaterial({color:'#3b3c3e'});
+ d.houses.forEach(h=>h.finish.roof='#3b3c3e');
+ const v=mount(d,{materialFor:(id,role)=>role==='roof'?{material:roof,colour:null}:{material:new THREE.MeshStandardMaterial(),colour:'#aabbcc'}});
+ assert.equal(await v.ready,true);
+ const mesh=v.group.getObjectByName('neighbourhood-house-roof:roof');assert.equal(mesh.material.side,THREE.FrontSide);
+ assert.ok(mesh.geometry.attributes.color.array.every(v=>v>=.6),'relative tint has a .6 floor');
+ assert.ok(mesh.geometry.attributes.color.array.every(v=>Math.abs(v-1)<1e-5),'same dark finish is applied once');v.dispose();
+});
+await check('cool glass, dark doors and one warm window draw follow night updates without rebuilding',async()=>{
+ const d=fixture();d.houses.forEach(h=>{h.openings=Array.from({length:8},(_,j)=>({kind:'window',edge:j%4,at_ft:5+Math.floor(j/4)*8,width_ft:3,height_ft:4,sill_ft:2,storey:0}));h.openings.push({kind:'door',edge:0,at_ft:22,width_ft:3,height_ft:7,sill_ft:0,storey:0});});
+ for(const tier of ['high','low']){
+  const v=mount(d,{tier});assert.equal(await v.ready,true);
+  const glass=v.group.getObjectByName('neighbourhood-house-opening'),lit=v.group.getObjectByName('neighbourhood-house-opening-lit');assert.ok(glass&&lit);
+  assert.equal(glass.material.roughness,.15);assert.equal(glass.material.emissive.getHexString(),'1b2733');assert.equal(glass.material.emissiveIntensity,.15);
+  assert.equal(lit.material.vertexColors,true);assert.equal(lit.material.emissive.getHexString(),'ffc98a');assert.equal(lit.material.emissiveIntensity,0);
+  const cool=new THREE.Color('#3a4651').toArray(),g=glass.geometry.attributes.color;
+  assert.ok(Array.from({length:g.count},(_,i)=>cool.every((v,k)=>Math.abs(g.array[3*i+k]-v)<1e-6)).some(Boolean));
+  const door=new THREE.Color(d.houses[0].finish.trim).toArray().map(v=>v*.6);
+  assert.ok(Array.from({length:g.count},(_,i)=>door.every((v,k)=>Math.abs(g.array[3*i+k]-v)<1e-6)).some(Boolean));
+  const before=v.group.children.slice(),geometry=lit.geometry,material=lit.material,counts=v.counts();
+  v.setNightGlow(.7);assert.equal(material.emissiveIntensity,.7);v.setNightGlow(3);assert.equal(material.emissiveIntensity,3);v.setNightGlow(0);assert.equal(material.emissiveIntensity,0);
+  assert.equal(lit.geometry,geometry);assert.deepEqual(v.group.children,before);assert.deepEqual(v.counts(),counts);assert.equal(material.map,null);assert.equal(material.emissiveMap,null);
+  v.setNightGlow(2);assert.equal(await v.setStage({...stage,radius:440}),true);assert.equal(v.group.getObjectByName(lit.name).material.emissiveIntensity,2);v.dispose();
+ }
 });
 await check('reload retirement and late fetch/build cannot revive disposed handles',async()=>{
  let finish;const v=mount(null,{fetchData:()=>new Promise(r=>finish=r)});v.dispose();finish(fixture());assert.equal(await v.ready,false);assert.equal(v.group.parent,null);

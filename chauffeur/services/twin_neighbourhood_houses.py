@@ -148,7 +148,7 @@ def record(identity, polygon, mapped_height, estimated, profile, road_lines, tim
     outline,local,frame,squared=_local(polygon)
     poly=Polygon(outline); plate=profile['plate_ft']; mapped=mapped_height is not None
     weights=dict(profile['storeys'])
-    if poly.area<1200: weights['2']=0
+    if poly.area<600: weights['2']=0
     if poly.area>2600: weights['2']=max(weights['2']*3,sum(weights.values()))
     if not sum(weights.values()): weights['1']=1
     storeys=max(1,min(4,math.floor(mapped_height/plate+.5))) if mapped else float(_draw(rng,weights))

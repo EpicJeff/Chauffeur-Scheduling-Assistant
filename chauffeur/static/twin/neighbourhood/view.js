@@ -116,6 +116,22 @@ function tag(object) {
   Object.assign(object.userData,{neighbourhood:true,distantGround:true,noBake:true,reflectionExclude:true});return object;
 }
 
+function shrubGeometry() {
+  const geo=new THREE.BufferGeometry(),positions=[],normals=[],colours=[],indices=[];
+  // Flattened hemisphere: six segments, two rings, a shared pole (18 tris).
+  for(let ring=0;ring<2;ring++)for(let i=0;i<6;i++) {
+    const latitude=ring*Math.PI/4,y=.75*Math.sin(latitude),r=Math.cos(latitude),a=i*Math.PI/3;
+    const x=r*Math.cos(a),z=r*Math.sin(a),ny=y/(.75*.75),len=Math.hypot(x,ny,z);
+    positions.push(x,y,z);normals.push(x/len,ny/len,z/len);colours.push(...Array(3).fill(ring?1:.75));
+    const j=(i+1)%6;
+    if(!ring)indices.push(i,i+6,j+6,i,j+6,j);
+    else indices.push(i+6,12,j+6);
+  }
+  positions.push(0,.75,0);normals.push(0,1,0);colours.push(1,1,1);
+  for(const [key,values] of [['position',positions],['normal',normals],['color',colours]])geo.setAttribute(key,new THREE.Float32BufferAttribute(values,3));
+  geo.setIndex(indices);geo.computeBoundingSphere();return geo;
+}
+
 export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
   fetchData=()=>fetch(base()+'api/house/twin/neighbourhood').then(r=>r.json()),onChange=()=>{},
   stageFor=null,isGestureActive=()=>false,getLawnMaterial=()=>null,materialFor=()=>({material:null,colour:null})}) {
@@ -123,6 +139,7 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
   let stopped=false,epoch=0,fetchEpoch=0,timer=null,key=null,hidden=false,payload=null,texture=null;
   let settleStage=null,hiddenDepth=0,captureParent=null;
   const materials=new Map();
+  let nightGlow=0;
   function houseMaterial(key) {
     if(!materials.has(key)) {
       const [kind,...id]=key.split(':'),role=kind==='wall'?'walls':'roof';
@@ -130,8 +147,14 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
       const m=supplied?.material||material(kind==='roof'?'roof':'neighbourhood-'+kind);
       m.vertexColors=true;m.needsUpdate=true;
       if(kind==='wall'||kind==='roof'){m.name=role;m.userData.materialRole=role;}
-      else {m.roughness=kind==='opening'?.25:.8;m.metalness=0;}
-      materials.set(key,{material:m,colour:supplied?.colour??null});
+      else {
+        const opening=kind==='opening'||kind==='opening-lit';
+        m.roughness=opening ? .15 : .8;m.metalness=0;
+        if(opening){m.emissive.set(kind==='opening-lit'?'#ffc98a':'#1b2733');m.emissiveIntensity=kind==='opening-lit'?nightGlow:.15;}
+      }
+      // An absent catalogue swatch is still a coloured library material.
+      // Use its actual tint as the reference, so dark finishes are not squared.
+      materials.set(key,{material:m,colour:supplied?.colour??(supplied?.material?'#'+m.color.getHexString():null)});
     }
     return materials.get(key);
   }
@@ -220,18 +243,11 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
           const mesh=tag(new THREE.Mesh(geo,houseMaterial(key).material));
           mesh.name='neighbourhood-house-'+key;mesh.receiveShadow=true;local.add(mesh);
         }
-        if(houses.shrubs.scales.length) {
-          const geo=new THREE.BufferGeometry(),positions=[];
-          for(let i=0;i<8;i++) {
-            const a=i*Math.PI/4,b=(i+1)*Math.PI/4;
-            positions.push(0,1,0,Math.cos(b),0,Math.sin(b),Math.cos(a),0,Math.sin(a));
-          }
-          geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
-          geo.setAttribute('color',new THREE.Float32BufferAttribute(positions.map(()=>1),3));
-          geo.computeVertexNormals();geo.computeBoundingSphere();
-          const shrubs=tag(new THREE.InstancedMesh(geo,houseMaterial('trim').material,houses.shrubs.scales.length)),dummy=new THREE.Object3D(),colour=new THREE.Color();
-          houses.shrubs.scales.forEach((scale,i)=>{
-            dummy.position.fromArray(houses.shrubs.offsets,i*3);dummy.scale.setScalar(scale);dummy.updateMatrix();shrubs.setMatrixAt(i,dummy.matrix);
+        if(houses.shrubs.rotations.length) {
+          const geo=shrubGeometry();
+          const shrubs=tag(new THREE.InstancedMesh(geo,houseMaterial('trim').material,houses.shrubs.rotations.length)),dummy=new THREE.Object3D(),colour=new THREE.Color();
+          houses.shrubs.rotations.forEach((yaw,i)=>{
+            dummy.position.fromArray(houses.shrubs.offsets,i*3);dummy.scale.fromArray(houses.shrubs.scales,i*3);dummy.rotation.y=yaw;dummy.updateMatrix();shrubs.setMatrixAt(i,dummy.matrix);
             colour.fromArray(houses.shrubs.colours,i*3);shrubs.setColorAt(i,colour);
           });
           shrubs.instanceMatrix.needsUpdate=true;shrubs.instanceColor.needsUpdate=true;
@@ -276,6 +292,7 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
       finally {if(!--hiddenDepth){if(captureParent&&!stopped&&builtPayload)captureParent.add(group);captureParent=null;}}
     },
     setWireframe(value){hidden=!!value;group.visible=!hidden;},
+    setNightGlow(value){nightGlow=Math.max(0,Number.isFinite(value)?value:0);const m=materials.get('opening-lit')?.material;if(m)m.emissiveIntensity=nightGlow;},
     counts(){let draws=0,triangles=0;const programs=new Set();group.traverse(o=>{
       if(!o.isMesh)return;const count=o.isInstancedMesh?o.count:1;
       if(count&&(o.geometry.index?.count??o.geometry.attributes.position.count)){draws++;programs.add(o.material);triangles+=(o.geometry.index?.count??o.geometry.attributes.position.count)/3*count;}

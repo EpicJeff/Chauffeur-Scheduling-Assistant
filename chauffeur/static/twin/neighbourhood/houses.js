@@ -27,6 +27,7 @@ function clip(poly,signed) {
   return out.filter((p,i,r)=>!i||Math.hypot(p[0]-r[i-1][0],p[1]-r[i-1][1])>EPS);
 }
 function hash(text){let h=2166136261;for(const c of text){h^=c.charCodeAt(0);h=Math.imul(h,16777619);}return h>>>0;}
+function random(seed){let h=hash(seed);h=Math.imul(h^(h>>>16),0x85ebca6b);h=Math.imul(h^(h>>>13),0xc2b2ae35);return ((h^(h>>>16))>>>0)/4294967296;}
 const empty=()=>({positions:[],normals:[],uvs:[],colours:[],indices:[]});
 function face(part,points,uvs,c) {
   if(points.length<3)return;
@@ -43,7 +44,7 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,ti
   if(height.rect&&rect.some((v,i)=>v!==height.rect[i]))throw Error('rect option must match height.rect');
   centre??=[(rect[0]+rect[2])/2,(rect[1]+rect[3])/2];
   const radius=Math.max(0,Math.min(radiusFt,data.radius_ft)),high=tier!=='low';
-  const result={parts:new Map(),shrubs:{offsets:[],scales:[],colours:[]},trees:[],houses:0};
+  const result={parts:new Map(),shrubs:{offsets:[],scales:[],rotations:[],colours:[]},trees:[],houses:0};
   const part=key=>{if(!result.parts.has(key))result.parts.set(key,empty());return result.parts.get(key);};
   for(const h of data.houses||[]) {
     const outline=h.outline,ar=area(outline);
@@ -124,12 +125,18 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,ti
           [[roofWorld(a,sec.plate+2),roofWorld(b,sec.plate+2),roofWorld(bb,sec.plate+2),roofWorld(aa,sec.plate+2)],[[0,0],[len,0],[len,inset],[0,inset]]]])face(wall,vs,uv,wc);
       }
     }
+    // Pick from this tier's visible windows, independently of doors/garages.
+    // Separate stable salts keep occupancy, count and window choice uncorrelated.
+    const windows=h.openings.filter(op=>op.kind==='window'&&(high||op.edge===h.front));
+    const lit=new Set(random(h.id+':occupied')<.35?windows
+      .map((op,i)=>({op,rank:random(h.id+':window:'+i)})).sort((a,b)=>a.rank-b.rank)
+      .slice(0,1+Math.floor(random(h.id+':lit-count')*3)).map(v=>v.op):[]);
     for(const op of h.openings){
       if(!high&&op.edge!==h.front)continue;
       const e=edgeFrame(op.edge),lo=Math.max(0,op.at_ft-op.width_ft/2),hi=Math.min(e.length,op.at_ft+op.width_ft/2),floor=op.storey*h.plate_ft,z0=floor+op.sill_ft,z1=Math.min(floor+h.plate_ft,z0+op.height_ft);
       if(hi<=lo||z1<=z0)continue;
-      const col=op.kind==='window'?colour('#1d2328'):op.kind==='garage'?tc:tc.map(v=>v*.6);
-      e.quad(part(op.kind==='garage'?'trim':'opening'),lo,hi,z0,z1,col,.02);
+      const col=op.kind==='window'?colour('#3a4651'):op.kind==='garage'?tc:tc.map(v=>v*.6);
+      e.quad(part(op.kind==='garage'?'trim':lit.has(op)?'opening-lit':'opening'),lo,hi,z0,z1,col,.02);
       if(high){const t=.35,tr=part('trim');e.quad(tr,lo-t,lo,z0-t,z1+t,tc,.025);e.quad(tr,hi,hi+t,z0-t,z1+t,tc,.025);e.quad(tr,lo,hi,z0-t,z0,tc,.025);e.quad(tr,lo,hi,z1,z1+t,tc,.025);}
     }
     if(h.stoop&&high){
@@ -140,7 +147,14 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,ti
         face(part('trim'),order.map(i=>vs[i]),[[0,0],[st.width_ft,0],[st.width_ft,z],[0,z]],colour('#a7a39b'));
       }
     }
-    h.shrubs.forEach(([x,y,r],i)=>{if(Math.hypot(x-centre[0],y-centre[1])+r>radius)return;result.shrubs.offsets.push(x,height(x,y),-y);result.shrubs.scales.push(r);result.shrubs.colours.push(...colour(['#435c32','#526b3b','#38532f'][hash(h.id+':'+i)%3]));});
+    h.shrubs.forEach(([x,y,r],i)=>{
+      if(Math.hypot(x-centre[0],y-centre[1])+r*1.15>radius)return;
+      const seed=h.id+':shrub:'+i;
+      result.shrubs.offsets.push(x,height(x,y),-y);
+      result.shrubs.scales.push(r*(.85+.3*random(seed+':x')),r*(.9+.2*random(seed+':y')),r*(.85+.3*random(seed+':z')));
+      result.shrubs.rotations.push(random(seed+':yaw')*Math.PI*2);
+      result.shrubs.colours.push(...colour(['#435c32','#526b3b','#38532f'][hash(h.id+':'+i)%3]));
+    });
     h.trees.forEach(([x,y,z],i)=>result.trees.push([x,y,z,hash(h.id+':tree:'+i)/4294967296]));
     result.houses++;yield;
   }
