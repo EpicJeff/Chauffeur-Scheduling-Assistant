@@ -1066,23 +1066,54 @@ def seed(today=None):
     return data, fake
 
 
-def neighbourhood_demo():
-    """Invented local-feet map for captures; no address or external lookup."""
+def neighbourhood_demo(style='plan'):
+    """Invented local-feet map for captures; no address or external lookup.
+
+    Neighbours are real v2 records from the server's builder, in the plan-only
+    style or an invented brick style, so captures show what households get.
+    """
     import base64
     import struct
+    from shapely.geometry import LineString, Point, Polygon
+    from shapely.strtree import STRtree
+    from services import twin_neighbourhood_houses as records, twin_neighbourhood_style as styles
     box = lambda x, y, w, h: [[x, y], [x+w, y], [x+w, y+h], [x, y+h]]
     heights = b''.join(struct.pack('<h', round(((-1200+i*12)*.02+(-1200+j*12)*.01)*10))
                        for j in range(201) for i in range(201))
-    return dict(status='ready', version=1, stamp='demo-neighbourhood',
+    profile = styles.plan_profile(None)
+    if style == 'brick':
+        profile.update(style='Brick colonial', storeys={'1': .2, '1.5': .2, '2': .6}, roof={'gable': .3, 'hip': .5, 'cross': .2},
+                       pitch=[7, 10], overhang_ft=1.5, plate_ft=9, garage='front', stoop=.8, shrubs=.8,
+                       cladding=[{'material': 'red_brick_03', 'weight': .7}, {'material': 'white_plaster_02', 'weight': .3}],
+                       wall_colours=['#a56b52', '#9b6250', '#b27a60', '#ece6da'], trim_colour='#f4f3ef',
+                       roof_colours=['#3b3c3e', '#4a4038'], window={'width_ft': 3, 'height_ft': 5, 'spacing_ft': 7, 'grids': True})
+        styles._stamp(profile)
+    street = [[-600, -100], [600, -100]]
+    roads = [dict(id='demo-street', cls='street', width_ft=26, points=street)]
+    lines = [(LineString(street), 26)]
+    sizes = [(34, 26), (42, 28), (30, 24), (38, 30), (44, 26), (32, 28)]
+    shapes = []
+    for i, x in enumerate([-520, -430, -340, -250, -160, 150, 240, 330, 420, 510]):
+        w, d = sizes[i % 6]
+        shapes.append(box(x, -58, w, d))  # ~30 ft front yards
+    for i, x in enumerate(range(-540, 540, 90)):
+        w, d = sizes[(i+3) % 6]
+        shapes.append(box(x, -142-d, w, d))
+    shapes[2] = [[-340, -58], [-300, -58], [-300, -34], [-318, -34], [-318, -20], [-340, -20]]  # an L outline
+    region = Point(0, 0).buffer(1100)
+    timing = {'roof_s': 0}
+    houses = [records.record(f'demo-neighbour-{i}', Polygon(o), None, False, profile, lines, timing, LineString(street))
+              for i, o in enumerate(shapes)]
+    index = STRtree([Polygon(h['outline']) for h in houses])
+    for h in houses: records.planting(h, profile, lines, index, region)
+    return dict(status='ready', version=2, stamp='demo-neighbourhood-'+profile['stamp'][:8],
                 fetched_at='2026-12-11T00:00:00Z', missing=[], radius_ft=1100,
                 frame=dict(bearing_deg=0, bearing_source='default', anchor='geocode', shift_ft=[0, 0]),
                 ground=dict(origin=[-1200, -1200], step_ft=12, cols=201, rows=201,
                             heights_b64=base64.b64encode(heights).decode('ascii')),
-                roads=[dict(id='demo-street', cls='street', width_ft=26, points=[[-600, -100], [600, -100]])],
-                houses=[dict(id=f'demo-neighbour-{i}', outline=box(-300+(i % 5)*125, 150+(i // 5)*60, 30, 20),
-                             height_ft=19, height_source='map', roof=['gable', 'hip', 'flat'][i % 3],
-                             ridge_deg=0, estimated=False, tone=(i % 5)/5) for i in range(20)],
-                cover=[dict(kind='wood', rings=[box(-400, 100, 800, 350)])])
+                roads=roads, houses=houses,
+                cover=[dict(kind='wood', rings=[box(-400, 100, 800, 350)])],
+                style=dict(name=profile['style'], source=profile['source'], stamp=profile['stamp']))
 
 
 def synthetic_plan(gutters_on=True):
