@@ -341,9 +341,9 @@ GIZMO_PLANT_CAMERA = dict(position=[15.0, 2.4, 5.2], target=[9.4488, 1.35, 3.657
 SPEAKER_STANDPOINT = [22.0, -22.0, 8.0]
 # Scene metres: the overview fits the lawn hill, berm and patio together.
 GRADE_MARKS_CAMERA = dict(position=[-15, 12, 15], target=[-2.4, .5, 1.5])
-# Inside the northwest lot at (-24, 36), 4.5 ft up, facing the hill at
+# Inside the northwest lot at (-21, 36), 4.5 ft up, facing the hill at
 # (-20, 12). Hill rays stay north/west of the patio; the WNW sun is behind us.
-GRADE_MARKS_CLOSE_CAMERA = dict(position=[-7.3152, 1.3716, -10.9728], target=[-6.096, .45, -3.6576])
+GRADE_MARKS_CLOSE_CAMERA = dict(position=[-6.4008, 1.3716, -10.9728], target=[-6.096, .45, -3.6576])
 GRADE_MARKS_CLOSE_CLOCK = '2026-06-21T18:00:00Z'
 
 # Evaluated both in Chromium and in the no-browser DOM regression. A ready
