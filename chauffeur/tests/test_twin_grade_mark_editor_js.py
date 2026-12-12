@@ -8,6 +8,7 @@ from test_twin_terrain_tools_js import DRIVER as EDITOR
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = EDITOR.split('terrain.show();const card=')[0].replace(
     'ops.push(operation);', '''ops.push(operation);
+  if(globalThis.refuseMark && operation.op==='update_grade_mark')throw Error('Elevation points must stay inside the lot.');
   if(operation.op==='add_grade_mark')plan.site.grade_marks=[...(plan.site.grade_marks||[]),{id:'mark-'+ops.length,...operation}];
   if(operation.op==='update_grade_mark')plan.site.grade_marks=plan.site.grade_marks.map(m=>m.id===operation.id?{...m,...operation}:m);
   if(operation.op==='delete_grade_mark')plan.site.grade_marks=plan.site.grade_marks.filter(m=>m.id!==operation.id);''')
@@ -26,7 +27,15 @@ plan.site.terraces=[{id:'base',polygon:[[1,1],[10,1],[10,10],[1,10]],height:1.26
 await click(card,'Add elevation point');await place([5,5]);
 assert.equal(ops.at(-1).op,'add_grade_mark');assert.deepEqual(ops.at(-1).heights,[1.3]);assert.deepEqual(ops.at(-1).blends,[6]);assert.equal(ops.at(-1).require_inside,true);
 assert.equal(rows().length,1);assert.ok(rows()[0].open);
-terrain.show();await click(card,'Add elevation point');await change(card,'Height (ft)',2.5);await change(card,'Blend (ft)',8);await place([15,15]);assert.deepEqual(ops.at(-1).heights,[2.5]);assert.deepEqual(ops.at(-1).blends,[8]);
+terrain.show();await click(card,'Add elevation point');
+for(const [title,value] of [['Height (ft)','2.5'],['Blend (ft)','8']]) {
+ const input=descendants(card).find(n=>n['aria-label']===title);input.value=value;input.dispatchEvent(new Event('input'));
+}
+await place([15,15]);assert.deepEqual(ops.at(-1).heights,[2.5]);assert.deepEqual(ops.at(-1).blends,[8]);
+terrain.show();await click(card,'Add elevation point');
+descendants(card).find(n=>n['aria-label']==='Height (ft)').value='3.25';
+descendants(card).find(n=>n['aria-label']==='Blend (ft)').value='7';
+await place([18,15]);assert.deepEqual(ops.at(-1).heights,[3.25]);assert.deepEqual(ops.at(-1).blends,[7],'pointerdown reads live fields even before input/change');
 plan.site.grade_marks=[];terrain.show();await click(card,'Draw elevation line');
 for(const p of [[15,20],[20,20],[25,20]])await place(p);
 const beforeFinish=ops.length;await click(card,'Finish');assert.equal(ops.length,beforeFinish+1);assert.equal(ops.at(-1).points.length,3);assert.equal(ops.at(-1).kind,'line');
@@ -35,6 +44,8 @@ await change(rows()[1],'Point 2 Height (ft)',3);assert.deepEqual(ops.at(-1).heig
 await change(rows()[1],'Point 2 Blend (ft)',9);assert.deepEqual(ops.at(-1).blends,[6,9,6]);
 await click(rows()[1],'Point 2 Up 0.5 ft');assert.deepEqual(ops.at(-1).heights,[0,3.5,0]);
 await click(rows()[1],'Point 2 Down 0.5 ft');assert.deepEqual(ops.at(-1).heights,[0,3,0]);
+await change(rows()[1],'Point 2 Height (ft)',.0006);await click(rows()[1],'Point 2 Up 0.5 ft');assert.equal(ops.at(-1).heights[1],.501);
+await change(rows()[1],'Point 2 Height (ft)',3);
 let h=terrain.handles().find(h=>h.mark&&h.id===lineId&&!h.insert&&h.index===1);
 let e={button:0,pointerId:4,clientX:h.screen[0],clientY:h.screen[1],shiftKey:true};
 assert.ok(terrain.pointerDown(e));terrain.pointerUp(e,false);assert.ok(rows()[1].open);
@@ -43,18 +54,22 @@ assert.ok(terrain.pointerDown(e));terrain.pointerMove({...e,clientX:e.clientX+10
 assert.notEqual(plan.site.grade_marks,old);assert.notEqual(plan.site.grade_marks.find(m=>m.id===lineId),oldMark);
 const moved=plan.site.grade_marks.find(m=>m.id===lineId).points[1];assert.notDeepEqual(moved,oldMark.points[1]);
 assert.ok(Math.abs(groundAt(plan,...moved)-3)<.001,'ground reads the replaced mark during drag');
-terrain.pointerUp(e,false);await tick();assert.equal(ops.length,beforeDrag+1);assert.deepEqual(Object.keys(ops.at(-1)).sort(),['id','op','points']);
+terrain.pointerUp(e,false);await tick();assert.equal(ops.length,beforeDrag+1);assert.deepEqual(Object.keys(ops.at(-1)).sort(),['id','op','points','require_inside']);assert.equal(ops.at(-1).require_inside,true);
 const saved=structuredClone(plan.site.grade_marks);
 h=terrain.handles().find(h=>h.mark&&h.id===lineId&&!h.insert&&h.index===1);e={button:0,pointerId:4,clientX:h.screen[0],clientY:h.screen[1],shiftKey:true};
 assert.ok(terrain.pointerDown(e));terrain.pointerMove({...e,clientX:e.clientX+70});terrain.pointerUp(e,true);
 assert.deepEqual(plan.site.grade_marks,saved,'cancel restores ground and points');assert.equal(ops.length,beforeDrag+1);
 terrain.choose('grade_marks',lineId);
+const alerts=[],realAlert=window.showGlobalAlert;window.showGlobalAlert=text=>alerts.push(text);globalThis.refuseMark=true;
+h=terrain.handles().find(h=>h.mark&&h.id===lineId&&!h.insert&&h.index===1);e={button:0,pointerId:4,clientX:h.screen[0],clientY:h.screen[1],shiftKey:true};
+assert.ok(terrain.pointerDown(e));terrain.pointerMove({...e,clientX:e.clientX+100});assert.notDeepEqual(plan.site.grade_marks,saved);
+terrain.pointerUp(e,false);await tick();assert.deepEqual(plan.site.grade_marks,saved,'refused drag restores the original ground');assert.equal(alerts.pop(),'Elevation points must stay inside the lot.');globalThis.refuseMark=false;
 h=terrain.handles().find(h=>h.mark&&h.id===lineId&&h.insert&&h.index===0);e={button:0,pointerId:5,clientX:h.screen[0],clientY:h.screen[1]};
-assert.ok(terrain.pointerDown(e));terrain.pointerUp(e,false);await tick();assert.deepEqual(ops.at(-1).heights,[0,1.5,3,0]);assert.deepEqual(ops.at(-1).blends,[6,7.5,9,6]);
+assert.ok(terrain.pointerDown(e));terrain.pointerUp(e,false);await tick();assert.deepEqual(ops.at(-1).heights,[0,1.5,3,0]);assert.deepEqual(ops.at(-1).blends,[6,7.5,9,6]);assert.equal(ops.at(-1).require_inside,true);
 for(let count=4;count>=2;count--){
  h=terrain.handles().find(h=>h.mark&&h.id===lineId&&!h.insert&&h.index===0);e={button:0,pointerId:6,clientX:h.screen[0],clientY:h.screen[1],altKey:true};
  const before=ops.length;assert.ok(terrain.pointerDown(e));terrain.pointerUp(e,false);await tick();
- assert.equal(plan.site.grade_marks.find(m=>m.id===lineId).points.length,Math.max(2,count-1));if(count===2)assert.equal(ops.length,before);
+ assert.equal(plan.site.grade_marks.find(m=>m.id===lineId).points.length,Math.max(2,count-1));if(count===2){assert.equal(ops.length,before);assert.equal(alerts.pop(),'A line keeps at least two points.');}else assert.equal(ops.at(-1).require_inside,true);
 }
 const long={id:'long',kind:'line',points:Array.from({length:13},(_,i)=>[12+i,30]),heights:Array(13).fill(1),blends:Array(13).fill(6)};
 plan.site.grade_marks=[long];terrain.choose('grade_marks','long');assert.ok(group()&&!group().open);assert.ok(rows().every(r=>r.parentElement===group()));
@@ -66,6 +81,14 @@ const esc=new Event('keydown');Object.assign(esc,{key:'Escape'});document.dispat
 plan.site.grade_marks=[{id:'p',kind:'point',points:[[15,15]],heights:[2],blends:[6]},{id:'l',kind:'line',points:[[15,20],[25,20]],heights:[1,3],blends:[6,6]}];terrain.show();
 assert.ok(descendants(card).some(n=>n.textContent==='Elevation point \u00b7 +2.0 ft'));
 assert.ok(descendants(card).some(n=>n.textContent==='Elevation line \u00b7 +1 to +3 ft'));
+assert.ok(descendants(card).some(n=>n.tag==='h3'&&n.textContent==='Elevation points and lines'));
+assert.ok(descendants(card).filter(n=>n.dataset.markId).every(n=>n.className==='editor-pad-row'));
+plan.site.terraces=[];terrain.show();assert.ok(!descendants(card).some(n=>n.className==='editor-pad-list'),'no empty pad list');
+plan.site.terraces=[{id:'base',polygon:[[1,1],[10,1],[10,10],[1,10]],height:1.26,blend:0}];terrain.choose('terraces','base');
+assert.equal(terrain.handles().filter(h=>h.mark).length,3,'marks remain pickable while a pad is chosen');
+const pointHandle=terrain.handles().find(h=>h.mark&&h.id==='p');e={button:0,pointerId:9,clientX:pointHandle.screen[0],clientY:pointHandle.screen[1],altKey:true};
+assert.ok(terrain.pointerDown(e));assert.equal(alerts.pop(),'Delete removes an elevation point.');window.showGlobalAlert=realAlert;
+terrain.show();
 const menuHandle=terrain.handles().find(h=>h.mark&&h.id==='l'&&!h.insert&&h.index===1);
 e={button:0,pointerId:10,clientX:menuHandle.screen[0],clientY:menuHandle.screen[1]};assert.ok(terrain.pointerDown(e));terrain.pointerUp(e,false);assert.ok(rows()[1].open,'yard handle chooses line and focuses point');
 terrain.show();await click(card,'Grade');
@@ -73,6 +96,9 @@ const geo=new THREE.BufferGeometry().setAttribute('position',new THREE.Float32Bu
 const mesh=new THREE.Mesh(geo,new THREE.MeshBasicMaterial());mesh.userData.terrain=true;view.groups.site.add(mesh);
 view.renderer3.domElement.parentElement.dispatchEvent(new Event('twinyardrebuilt'));
 assert.ok(geo.attributes.color&&geo.attributes.color.getX(0)<1,'replacement terrain is retinted');
+await click(card,'Grade');terrain.cancel();const color=geo.attributes.color;const beforeRebuild=renders;
+view.renderer3.domElement.parentElement.dispatchEvent(new Event('twinyardrebuilt'));
+assert.equal(geo.attributes.color,color,'closed tool with Grade off does not allocate a new tint');assert.equal(renders,beforeRebuild,'closed rebuild does not render');terrain.show();
 await click(card,'Elevation point \u00b7 +2.0 ft');await click(card,'Delete');assert.equal(plan.site.grade_marks.length,1);
 plan.site.grade_marks=Array.from({length:60},(_,i)=>({id:'p'+i,kind:'point',points:[[15,15]],heights:[0],blends:[6]}));terrain.show();
 assert.ok(button(card,'Add elevation point').disabled&&button(card,'Draw elevation line').disabled);
@@ -86,9 +112,44 @@ await click(card,'Finish');assert.equal(ops.at(-1).points.length,50,'line drawin
 abort.abort();view.dispose();console.log('Passed: elevation drawing, full-array edits, handle focus, immutable drag, insert/delete, grouping, list and limits');
 """
 
+# Opt-in CPU/DOM-double measurement of the actual graphics callback. No GPU or
+# browser layout timing is implied. Scratch is managed by run_node under TEMP.
+BENCHMARK = PREFIX.replace(
+    "return url.startsWith('file:')",
+    """if (url.endsWith('/twin_ground.js')) {
+    const loaded=next(url,{...ctx,format:'module'});
+    return {...loaded,format:'module',source:String(loaded.source).replace(
+      'export function groundAt(plan, x, y) {',
+      'export function groundAt(plan, x, y) { globalThis.groundCalls=(globalThis.groundCalls||0)+1;')};
+  }
+  return url.startsWith('file:')"""
+).replace('const terrain=createTerrainTools', '''let graphics;
+const addListener=view.controls.addEventListener;
+view.controls.addEventListener=function(type,fn){if(type==='change'&&fn.name==='graphics')graphics=fn;return addListener.call(this,type,fn);};
+const terrain=createTerrainTools''') + r"""
+plan.site.terraces=[];
+plan.site.grade_marks=Array.from({length:60},(_,i)=>({id:'bench-'+i,kind:'line',
+ points:Array.from({length:50},(_,j)=>[2+j*36/49,2+i*36/59]),heights:Array(50).fill(1),blends:Array(50).fill(6)}));
+const createElement=document.createElement;let spans=0;
+document.createElement=tag=>{if(tag==='span')spans++;return createElement(tag);};
+for(const selected of [false,true]) {
+ if(selected)terrain.choose('grade_marks','bench-0');else terrain.show();
+ for(let i=0;i<5;i++)graphics();
+ const samples=[];
+ for(let i=0;i<20;i++) {
+  spans=0;globalThis.groundCalls=0;const start=performance.now();graphics();samples.push(performance.now()-start);
+  assert.equal(globalThis.groundCalls,3000,'one groundAt per mark point');assert.equal(spans,selected?3050:3000);
+ }
+ samples.sort((a,b)=>a-b);
+ console.log(JSON.stringify({marks:60,points_per_mark:50,selected,spans,ground_calls:globalThis.groundCalls,
+  samples:samples.length,median_ms:(samples[9]+samples[10])/2,min_ms:samples[0],max_ms:samples.at(-1)}));
+}
+abort.abort();view.dispose();
+"""
+
 if __name__ == '__main__':
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     kit['manifest'] = {}
-    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'kit': kit})
+    code, output = run_node(BENCHMARK if '--benchmark' in sys.argv else DRIVER, {'root': ROOT.as_posix(), 'kit': kit})
     print(output)
     sys.exit(code or 0)

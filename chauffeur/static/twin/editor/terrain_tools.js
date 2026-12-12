@@ -106,7 +106,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   function line(poly, height, close, target, lineMaterial = material) {
     if (poly.length < 2) return;
     const ps = close ? [...poly, poly[0]] : poly;
-    const geo = new THREE.BufferGeometry().setFromPoints(ps.map(p => new THREE.Vector3(p[0] * FT, ((height ?? groundAt(getPlan(), ...p)) + .08) * FT, -p[1] * FT)));
+    const geo = new THREE.BufferGeometry().setFromPoints(ps.map((p, i) => new THREE.Vector3(p[0] * FT, ((Array.isArray(height) ? height[i] : height ?? groundAt(getPlan(), ...p)) + .08) * FT, -p[1] * FT)));
     if (target) { target.geometry.dispose(); target.geometry = geo; }
     else { const object = new THREE.Line(geo, lineMaterial); object.renderOrder = lineMaterial === focusedMaterial ? 11 : 10; group.add(markEditorOverlay(object)); }
   }
@@ -139,13 +139,14 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         });
       }
     }
-    if (menu || chosen?.kind === 'grade_marks') for (const mark of getPlan().site?.grade_marks || []) {
+    if (!card.hidden) for (const mark of getPlan().site?.grade_marks || []) {
       if (view.isPieceHidden?.({ id: mark.id, kind: 'grade_marks' })) continue;
-      line(mark.points, undefined, false);
+      const groundHeights = mark.points.map(p => groundAt(getPlan(), ...p));
+      line(mark.points, groundHeights, false);
       const pickable = view.isPiecePickable?.({ id: mark.id, kind: 'grade_marks' }) !== false;
       mark.points.forEach((p, i) => {
-        label('\u2022', p, groundAt(getPlan(), ...p), pickable ? { mark: true, id: mark.id, index: i, focused: chosen?.id === mark.id && focusedCorner === i } : undefined);
-        label(`${shownHeight(mark.heights[i])} ft`, p, groundAt(getPlan(), ...p), undefined, [36, -28]);
+        label('\u2022', p, groundHeights[i], pickable ? { mark: true, id: mark.id, index: i, focused: chosen?.id === mark.id && focusedCorner === i } : undefined);
+        if (chosen?.id === mark.id) label(`${shownHeight(mark.heights[i])} ft`, p, groundHeights[i], undefined, [36, -28]);
         if (chosen?.id === mark.id && mark.kind === 'line' && i < mark.points.length - 1 && mark.points.length < 50 && pickable) {
           const at = p.map((v, j) => (v + mark.points[i + 1][j]) / 2);
           label('+', at, groundAt(getPlan(), ...at), { mark: true, id: mark.id, index: i, insert: true });
@@ -295,9 +296,11 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       });
       rows.push(row); list.append(row);
     }
-    list.append(indicator); host.append(list);
+    if (pads.length) { list.append(indicator); host.append(list); }
+    host.append(node('h3', 'Elevation points and lines'));
     for (const mark of getPlan().site?.grade_marks || []) {
       const row = button(`${markName(mark)} \u00b7 ${markHeights(mark)} ft`, () => choose('grade_marks', mark.id));
+      row.className = 'editor-pad-row';
       row.dataset.markId = mark.id; row.setAttribute('aria-pressed', String(chosen?.id === mark.id)); host.append(row);
     }
   }
@@ -349,6 +352,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         height.type = 'number'; height.required = false; height.step = '.1'; height.min = '-50'; height.max = '50';
         card.append(node('p', 'Leave Height blank to follow the ground there.'));
         const blend = field('Blend (ft)', drawing.options.blend, value => { drawing.options.blend = value; }); blend.min = '.5'; blend.max = '100';
+        listen(height, 'input', readDrawingMarkFields); listen(blend, 'input', readDrawingMarkFields);
         if (drawing.kind === 'grade_line') {
           finishButton = button('Finish', finishDrawing); (dock ? document.getElementById('draw-tools') : card).append(finishButton);
         }
@@ -625,7 +629,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       const blend = field('Blend (ft)', mark.blends[i], value => update('blends', value), undefined, true, row);
       blend.setAttribute('aria-label', `Point ${i + 1} Blend (ft)`); blend.min = '.5'; blend.max = '100';
       for (const [title, by] of [['Down 0.5 ft', -.5], ['Up 0.5 ft', .5]]) {
-        const b = button(title, () => update('heights', current().heights[i] + by));
+        const b = button(title, () => update('heights', Math.round((current().heights[i] + by) * 1000) / 1000));
         b.setAttribute('aria-label', `Point ${i + 1} ${title}`); b.disabled = !canEdit(); row.append(b);
       }
     });
@@ -826,7 +830,9 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     const height = groundAt(getPlan(), ...handle.at), start = ground(event, height); if (!start) return false;
     const points = mark.points.map(p => [...p]), heights = [...mark.heights], blends = [...mark.blends];
     if (event.altKey) {
-      if (mark.kind !== 'line' || points.length <= 2 || handle.insert) return true;
+      if (mark.kind !== 'line') { report(new Error('Delete removes an elevation point.')); return true; }
+      if (points.length <= 2) { report(new Error('A line keeps at least two points.')); return true; }
+      if (handle.insert) return true;
       points.splice(handle.index, 1); heights.splice(handle.index, 1); blends.splice(handle.index, 1);
     } else if (handle.insert) {
       if (points.length >= 50) return true;
@@ -862,11 +868,18 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     } else if (g.latest) pointerMove(g.latest);
     if (g.released) pointerUp(g.released, g.refused);
   }
+  function readDrawingMarkFields() {
+    if (!['grade_point', 'grade_line'].includes(drawing?.kind)) return;
+    const height = card.querySelector('[aria-label="Height (ft)"]'), blend = card.querySelector('[aria-label="Blend (ft)"]');
+    if (height) drawing.options.height = String(height.value);
+    if (blend && String(blend.value).trim() && Number.isFinite(Number(blend.value))) drawing.options.blend = Number(blend.value);
+  }
   function pointerArmedDown(event) {
     if (!canEdit() || busy || event.button !== 0 || view.state.view !== 'ext') return false;
     if (!drawing) return false;
     if (['grade_point', 'grade_line'].includes(drawing.kind) && markDisabledReason()) return false;
     if (refuseSideDrawing(view)) { draft.cancel(); drawing = null; drawCard(); graphics(); return false; }
+    readDrawingMarkFields();
     const p = ground(event); if (p) { draft.add(p, event.shiftKey); drawCard(); graphics(); }
     gesture = { kind: 'draw', enabled: view.controls.enabled, pointer: event.pointerId }; view.controls.enabled = false; canvas.setPointerCapture(event.pointerId); return true;
   }
@@ -910,7 +923,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         if (g.moved || g.handle.insert || g.remove) {
           const topology = g.points.length !== g.original.points.length;
           if (topology) { focusedCorner = null; focusedCornerCount = g.points.length; }
-          save({ op: 'update_grade_mark', id: g.id, points: g.points, ...(topology ? { heights: g.heights, blends: g.blends } : {}) }).catch(report);
+          save({ op: 'update_grade_mark', id: g.id, points: g.points, require_inside: true, ...(topology ? { heights: g.heights, blends: g.blends } : {}) }).catch(report);
         } else {
           focusedCorner = g.index; focusedCornerCount = pointCount(); scrollFocus = true; drawCard(); signature = cardSignature();
         }
@@ -969,7 +982,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   view.controls.addEventListener('change', graphics);
   listen(canvas.parentElement, 'twinrebuilt', refresh);
   // Scoped yard rebuilds replace the geometry while keeping the grade layer.
-  listen(canvas.parentElement, 'twinyardrebuilt', () => { graphics(); tint(); });
+  listen(canvas.parentElement, 'twinyardrebuilt', () => { if (grade || !card.hidden) { graphics(); tint(); } });
   signal.addEventListener('abort', () => { disposeSlots(); cancelPadDrag(); if (gesture) pointerUp({ pointerId: gesture.pointer }, true); clearStatus(); dock?.properties.clear(card); clearGraphics(); previewLine.geometry.dispose(); group.removeFromParent(); material.dispose(); focusedMaterial.dispose(); layer.remove(); card.remove(); if (!existingOpen) open.remove(); view.controls.removeEventListener('change', graphics); }, { once: true });
   return { show, choose, startDrawing, refresh, hit, begin, padHits, pointerArmedDown, pointerDown, pointerMove, pointerUp,
     dragging: () => !!(gesture?.moved || padDrag?.moved),

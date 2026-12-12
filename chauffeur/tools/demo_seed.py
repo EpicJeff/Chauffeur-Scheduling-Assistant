@@ -926,7 +926,7 @@ def seed_grade_marks():
     def place(before):
         model = copy.deepcopy(before)
         marks = [
-            {'id': 'demo-grade-point', 'kind': 'point', 'points': [[-20, -2]],
+            {'id': 'demo-grade-point', 'kind': 'point', 'points': [[-20, 12]],
              'heights': [2.5], 'blends': [8]},
             {'id': 'demo-grade-line', 'kind': 'line',
              'points': [[-20, -24], [-12, -25], [-4, -25], [4, -24]],

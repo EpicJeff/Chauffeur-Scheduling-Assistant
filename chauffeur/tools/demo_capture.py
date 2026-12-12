@@ -93,6 +93,7 @@ FIREPLACE_MODEL_SHOTS = ('twin-fireplace-model-turn0', 'twin-fireplace-model-tur
 OPT_IN_SHOTS += FIREPLACE_MODEL_SHOTS
 ALPHA_STONE_STILLS = ('twin-alpha-stone', 'twin-alpha-stone-focus', 'twin-alpha-stone-close')
 OPT_IN_SHOTS += ('twin-alpha-stone',)
+OPT_IN_SHOTS += ('twin-grade-marks-close',)
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -232,6 +233,7 @@ SURFACE_LABELS.update(dict(zip(ALPHA_STONE_STILLS, (
     'Two invented grill islands, cutout stone on an RGBA (left) and an RGB (right) texture',
     'Grill islands: RGBA stone keeps the cutout path, RGB stone loads opaque',
     'Grill island end faces: hidden doors behind the cutout stone'))))
+SURFACE_LABELS['twin-grade-marks-close'] = 'lawn elevation relief at low sun'
 # Islands stand at plan (12, -16) and (20, -16) ft; the close pose sits between their end faces.
 ALPHA_STONE_FOCUS_CAMERA = dict(position=[4.88, 1.8, 8.8], target=[4.88, .45, 4.88])
 ALPHA_STONE_CLOSE_CAMERA = dict(position=[4.88, .9, 6.6], target=[4.88, .45, 4.88])
@@ -337,6 +339,11 @@ GIZMO_PLANT_CAMERA = dict(position=[15.0, 2.4, 5.2], target=[9.4488, 1.35, 3.657
 # Where the twin-speaker stills stand, in plan feet [x, y, eye height]: the front yard, facing
 # the demo speaker on the front wall under the porch (plan x 16, 5 ft up) with the house around it.
 SPEAKER_STANDPOINT = [22.0, -22.0, 8.0]
+# Scene metres: the overview fits the lawn hill, berm and patio together.
+GRADE_MARKS_CAMERA = dict(position=[-15, 12, 15], target=[-2.4, .5, 1.5])
+# 4.5 ft eye height, looking across the berm with the lawn hill behind it.
+GRADE_MARKS_CLOSE_CAMERA = dict(position=[4.2672, 1.3716, 10.3632], target=[-6.096, .45, .6096])
+GRADE_MARKS_CLOSE_CLOCK = '2026-06-21T18:00:00Z'
 
 # Evaluated both in Chromium and in the no-browser DOM regression. A ready
 # scene alone says nothing about an authentication overlay covering its canvas.
@@ -490,6 +497,13 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'twin-overview' || shot === 'twin-gutters') {
     ready = path.endsWith('/house/twin') && twin;
     if (shot === 'twin-gutters' && final) ready = ready && !!window.__demoGutterFrame?.spout;
+  }
+  if (shot === 'twin-grade-marks-close') {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final) ready = ready && view.state?.time !== 'night'
+      && ['demo-grade-point', 'demo-grade-line'].every(id => view.plan?.site?.grade_marks?.some(m => m.id === id))
+      && !seen('#terrain-card') && !seen('.editor-lot-handle')
+      && document.getElementById('layer-grade')?.getAttribute('aria-pressed') !== 'true';
   }
   if (shot === 'twin-awning-garden') {
     ready = path.endsWith('/house/twin') && twin;
@@ -1207,7 +1221,7 @@ def capture(out, shots, timeout=82, clip=False):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
+        isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-grade-marks', 'twin-grade-marks-close', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
         isolated += ('twin-robot-mower',)
         isolated += ('twin-sound',)
         isolated += ('twin-mowing-zone-editor',)
@@ -2350,6 +2364,25 @@ def _capture_light_on_model(served, data, token, out, browser):
             fake.states[eid]['state'] = state
 
 
+def _capture_grade_marks_close(page, save, goto_surface):
+    """Closed-editor viewer: relief comes from grass and late-afternoon shading."""
+    shot = 'twin-grade-marks-close'
+    goto_surface(page, shot, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+    with _shot_stage(shot, 'lawn relief framing'):
+        page.evaluate("""({pose, clock}) => {
+          const v = window.__twin;
+          window.__twinEditor?.terrain?.cancel?.();
+          const grade = document.getElementById('layer-grade');
+          if (grade?.getAttribute('aria-pressed') === 'true') grade.click();
+          v.setView('ext');
+          v.controls.minDistance = .2;
+          v.controls.maxPolarAngle = Math.PI;
+          v.setTime('now'); v.setClock(clock);
+          v.setCameraState(pose); v.render();
+        }""", dict(pose=GRADE_MARKS_CLOSE_CAMERA, clock=GRADE_MARKS_CLOSE_CLOCK))
+    save(page, shot, True)
+
+
 def _capture_twin_daylight(desktop, shots, save, goto_surface, out, now):
     # The shared twin page. Sky orbit runs last and loads its own page, since
     # it moves the clock, tier and camera, and eave streams leave rain behind.
@@ -2422,6 +2455,8 @@ def _capture_twin_daylight(desktop, shots, save, goto_surface, out, now):
                     delete window.__demoOrigPerfNow;
                   }
                 }""")
+    if 'twin-grade-marks-close' in shots:
+        _capture_grade_marks_close(desktop, save, goto_surface)
     if 'twin-first-person' in shots:
         _capture_first_person(desktop, save, goto_surface, out)
     if 'twin-sky-orbit' in shots:
@@ -2724,14 +2759,14 @@ def _capture_pages(served, data, token, out, shots):
                               for (let now = 0; now <= 3000; now += sample.frame_ms) frame(now, {busy:false,visible:true});
                             }""", data['slow_frame_guard'])
                         elif shot == 'twin-grade-marks':
-                            editor.evaluate("""() => {
+                            editor.evaluate("""pose => {
                               const v = window.__twin;
                               window.__twinEditor.terrain.choose('grade_marks', 'demo-grade-line', { point: 1 });
                               const grade = document.getElementById('layer-grade');
                               if (grade.getAttribute('aria-pressed') !== 'true') grade.click();
-                              v.setCameraState({position:[4, 10, 18], target:[-3.5, .7, 5]});
+                              v.setCameraState(pose);
                               v.render();
-                            }""")
+                            }""", GRADE_MARKS_CAMERA)
                             editor.wait_for_selector('#terrain-card details[data-mark-point="1"][open]', state='visible', timeout=READY_TIMEOUT)
                         elif shot == 'twin-sloped-pad':
                             editor.evaluate("""() => {
@@ -4010,7 +4045,7 @@ def _run_worker(out, shots, now, guard):
         if 'twin-pad-edge-focus' in shots:
             from tools.demo_seed import seed_pad_edge_focus
             seed_pad_edge_focus()
-        if 'twin-grade-marks' in shots:
+        if any(shot in shots for shot in ('twin-grade-marks', 'twin-grade-marks-close')):
             from tools.demo_seed import seed_grade_marks
             seed_grade_marks()
         if 'twin-sloped-pad' in shots:
