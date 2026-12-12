@@ -155,6 +155,23 @@ for(let i=0;i<30;i++){tick();await new Promise(r=>setTimeout(r,10));}
 assert.equal(mapReads,1);assert.equal(mapBuilds.length,1,'ready payload is built once');assert.equal(mapped.stage.radius,450);
 assert.equal(yardStages.filter(s=>s.neighbourhood).length,1,'one ready yard terrain key change');
 assert.equal(yardStages.find(s=>s.neighbourhood).radius,450);mapped.dispose();globalThis.fetch=originalFetch;
+// A valid map cannot make a lot-less mount ready, even while a build is pending.
+globalThis.fetch=async url=>String(url).endsWith('api/house/twin/neighbourhood')?Response.json(input.map):originalFetch(url);
+try {
+ const noLot=structuredClone(input.plan);noLot.site={...noLot.site,lot:[]};
+ const empty=await mountTwin(new Element(),{plan:noLot,kit:{materials:{}},tier:'low',bake:false});
+ try {
+  assert.equal(await empty.neighbourhood.ready,false);assert.equal(empty.neighbourhood.group.parent,null);
+  assert.equal(empty.stage.neighbourhood,false,'only attached scenery can suppress the yard skirt');
+ } finally {empty.dispose();}
+ const pending=await mountTwin(new Element(),{plan:structuredClone(input.plan),kit:{materials:{}},tier:'low',bake:false});
+ pending.isGestureActive=()=>true;
+ try {
+  await new Promise(r=>setTimeout(r,60));assert.equal(pending.neighbourhood.group.parent,null);
+  assert.equal(pending.stage.neighbourhood,false,'pre-build stage selection cannot publish readiness');
+  pending.isGestureActive=()=>false;assert.equal(await pending.neighbourhood.ready,true);assert.equal(pending.stage.neighbourhood,true);
+ } finally {pending.dispose();}
+} finally {globalThis.fetch=originalFetch;}
 console.log('PASS plan watcher');
 """
 

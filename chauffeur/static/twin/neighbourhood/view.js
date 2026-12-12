@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { base } from '../twin_library.js';
 import { yardRect } from '../yard_bounds.js';
 import { validateNeighbourhood } from './contract.js';
-import { neighbourhoodHeight, terrainGeometry, roadGeometry, houseGeometry, woodCards } from './geometry.js';
+import { neighbourhoodHeight, terrainGeometry, forgetTerrain, roadGeometry, houseGeometry, woodCards, TIER_LIMITS } from './geometry.js';
 
 const FT = .3048;
 // One small canopy per page, shared by mounted views. Retire its GPU reference
@@ -109,17 +109,33 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
     }
   }
   function clear(keep=[]) {
+    const terrain=group.getObjectByName('neighbourhood-terrain')?.geometry;
+    if(terrain&&!keep.some(o=>o.geometry===terrain))forgetTerrain(builtPayload,terrain);
     release(group.children,keep);
     for(const o of [...group.children])o.removeFromParent();
     group.removeFromParent();key=null;shellsKey=null;builtPayload=null;
   }
-  function shellKey() {return JSON.stringify([stage.centre,stage.radius,tier,yardRect(plan)]);}
-  function buildKey() {return JSON.stringify([shellKey(),plan.site?.terraces,plan.site?.grade_marks]);}
+  function shellKey() {
+    const rect=yardRect(plan),perimeter=[],step=TIER_LIMITS[tier==='low'?'low':'high'].ringStepFt;
+    if(rect) {
+      const corners=[[rect[0],rect[1]],[rect[2],rect[1]],[rect[2],rect[3]],[rect[0],rect[3]]];
+      for(let k=0;k<4;k++) {
+        const a=corners[k],b=corners[(k+1)%4],n=Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])/step);
+        // Match the terrain ring's edge spacing; quantise to 0.05 ft so only
+        // grade reaching the blend band invalidates baked shell/card heights.
+        for(let i=0;i<n;i++)perimeter.push(Math.round(edgeHeight(a[0]+(b[0]-a[0])*i/n,a[1]+(b[1]-a[1])*i/n)*20));
+      }
+    }
+    return JSON.stringify([stage.centre,stage.radius,tier,rect,perimeter]);
+  }
+  function buildKey(shells=shellKey()) {return JSON.stringify([shells,plan.site?.terraces,plan.site?.grade_marks]);}
   async function build() {
-    const version=++epoch,buildPlan=plan,buildStage={centre:[...stage.centre],radius:stage.radius},data=payload,rect=yardRect(buildPlan),nextKey=buildKey();
-    if(stopped||!data||!rect)return false;
+    const version=++epoch,buildPlan=plan,buildStage={centre:[...stage.centre],radius:stage.radius},data=payload,rect=yardRect(buildPlan);
+    if(stopped||!data)return false;
+    if(!rect){const attached=!!group.parent;clear();if(attached)onChange(handle);return false;}
+    const nextShellsKey=shellKey(),nextKey=buildKey(nextShellsKey);
     if(key===nextKey&&builtPayload===data&&group.parent)return true;
-    const nextShellsKey=shellKey(),reuse=builtPayload===data&&shellsKey===nextShellsKey
+    const reuse=builtPayload===data&&shellsKey===nextShellsKey
       ? group.children.filter(o=>['neighbourhood-walls','neighbourhood-roofs','neighbourhood-woods'].includes(o.name)) : [];
     const local=tag(new THREE.Group());
     const current=()=>!stopped&&version===epoch&&data===payload;
@@ -129,7 +145,11 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
     function add(geo,name) {const m=material(name==='roofs'?'roof':'neighbourhood-'+name),o=tag(new THREE.Mesh(geo,m));o.name='neighbourhood-'+name;local.add(o);return o;}
     // Cache results are read-only. Protect a shared live geometry on cancellation,
     // and retire replaced terrain at adoption rather than retaining old surfaces.
-    function discard() {release(local.children,group.children);}
+    function discard() {
+      const terrain=local.getObjectByName('neighbourhood-terrain')?.geometry;
+      if(terrain&&!group.children.some(o=>o.geometry===terrain))forgetTerrain(data,terrain);
+      release(local.children,group.children);
+    }
     const wait=()=>later(isGestureActive,current);
     try {
       await wait();if(!current())return false;
@@ -168,6 +188,9 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
         clear();payload=null;onChange(handle);return false;
       }
       if(stageFor)stage=stageFor(data);
+      if(group.parent&&builtPayload?.stamp===data.stamp&&key===buildKey()) {
+        payload=data;builtPayload=data;onChange(handle);return true;
+      }
       payload=data;
       return build();
     },

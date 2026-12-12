@@ -18,11 +18,12 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   const errorText=data=>typeof data?.detail==='string'?data.detail:Array.isArray(data?.detail)?data.detail.map(e=>e.msg).join('; '):'Could not update the map.';
   function apply(data) {
     const refresh=refreshState(data);
-    hasMap=data.status==='ready';fetching=data.status==='fetching'||refresh.running;
-    if(status)status.textContent=hasMap?(refresh.running?'Fetching…':refresh.error?`Refresh failed: ${refresh.error}`:`Ready (${data.fetched_at ? new Date(data.fetched_at).toLocaleDateString() : 'fetched date unavailable'})`)
+    const keptMap=hasMap&&data.status==='fetching';
+    hasMap=data.status==='ready'||keptMap;fetching=data.status==='fetching'||refresh.running;
+    if(status)status.textContent=hasMap?(fetching?'Fetching…':refresh.error?`Refresh failed: ${refresh.error}`:`Ready (${data.fetched_at ? new Date(data.fetched_at).toLocaleDateString() : 'fetched date unavailable'})`)
       :fetching?'Fetching the map…':`${data.status==='none'?'No map':'Failed'}: ${data.reason || 'The map is unavailable.'}`;
-    if(missing)missing.textContent=(data.missing || []).map(k=>({elevation:'No elevation',land_cover:'No land cover',footprints:'No building footprints'})[k] || '').filter(Boolean).join(' · ');
-    if(hasMap){if(x)x.value=String(data.frame?.shift_ft?.[0]??0);if(y)y.value=String(data.frame?.shift_ft?.[1]??0);}
+    if(missing&&!keptMap)missing.textContent=(data.missing || []).map(k=>({elevation:'No elevation',land_cover:'No land cover',footprints:'No building footprints'})[k] || '').filter(Boolean).join(' · ');
+    if(hasMap&&!keptMap){if(x)x.value=String(data.frame?.shift_ft?.[0]??0);if(y)y.value=String(data.frame?.shift_ft?.[1]??0);}
     controls();clearTimeout(poll);
     if(fetching&&!stopped)poll=setTimeout(reload,3000);
   }

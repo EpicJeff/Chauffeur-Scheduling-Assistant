@@ -288,6 +288,12 @@ function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height 
 // Cached by data identity: never mutate payloads/results in place; dispose only when that payload is retired.
 export function terrainGeometry(data, options) { return terrainSurface(data,options).geo; }
 
+// A cancelled/retired build must not retain its CPU surface arrays. A newer
+// build may already own this payload's cache entry, so match the geometry too.
+export function forgetTerrain(data, geometry) {
+  if(terrainSurfaces.get(data)?.surface.geo===geometry)terrainSurfaces.delete(data);
+}
+
 export function roadGeometry(data, height, { radiusFt=450, tier='high', rect, centre, lot }={}) {
   const f=frame(data,height,radiusFt,rect,centre),out=mesh();
   const surface=terrainSurface(data,{...f,radiusFt:f.radius,tier,height});

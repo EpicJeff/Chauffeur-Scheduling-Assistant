@@ -250,8 +250,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let eavePlan=null,eaveRoofs=null,eaveGutters=null;
   let cloudCentre=[0,0];
   let stageOverride = stage?.radius_override === undefined ? stage?.radius ?? null : stage.radius_override;
-  const stageForPlan = (nextPlan,data=neighbourhood?.data) => {
-    return {...defaultStage(nextPlan, neighbourhoodReady ? data : null, stageOverride), neighbourhood:neighbourhoodReady};
+  const stageForPlan = (nextPlan,data=neighbourhood?.data,ready=neighbourhoodReady) => {
+    return {...defaultStage(nextPlan, ready ? data : null, stageOverride), neighbourhood:ready};
   };
   function syncStage(nextPlan) {
     const value = stageForPlan(nextPlan);
@@ -3747,7 +3747,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     neighbourhood = mountNeighbourhood(scene, {plan,tier,stage:stageForPlan(plan),
       edgeHeight:(x,y)=>groundAt(plan,x,y),
       isGestureActive:()=>!!view.isGestureActive?.(),
-      stageFor(data) {neighbourhoodReady=true;return stageForPlan(plan,data);},
+      stageFor(data) {return stageForPlan(plan,data,true);},
       onChange(handle) {
         if(disposed)return;
         neighbourhoodReady=!!handle.group.parent;

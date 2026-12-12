@@ -66,7 +66,7 @@ await check('three grade edits retire terrain and roads but retain house and car
  const remember=()=>{const g=v.group.children[0].geometry;surfaces.push(g);g.addEventListener('dispose',()=>retired.add(g));};remember();
  for(let i=1;i<=3;i++){
   const road=v.group.getObjectByName('neighbourhood-roads').geometry;let roadDisposed=0;road.addEventListener('dispose',()=>roadDisposed++);
-  p.site.grade_marks=[{id:'grade',kind:'line',points:[[-60,-60],[60,-60]],heights:[i,i],blends:[40,40]}];
+  p.site.grade_marks=[{id:'grade',kind:'line',points:[[-30,0],[30,0]],heights:[i,i],blends:[40,40]}];
   assert.equal(await v.setStage(stage,{plan:p}),true);remember();assert.equal(roadDisposed,1);
   names.forEach((n,j)=>assert.equal(v.group.getObjectByName('neighbourhood-'+n),kept[j]));
  }
@@ -84,6 +84,46 @@ await check('gesture pauses builders and reload retains the old group until adop
  await new Promise(r=>setTimeout(r,120));assert.equal(finished,false);assert.equal(builds,1);
  assert.deepEqual(v.group.children,old);assert.equal(v.group.parent,scene);
  active=false;assert.equal(await pending,true);assert.equal(builds,2);assert.notEqual(v.group.children[0],old[0]);v.dispose();
+});
+await check('grade crossing the rectangle edge rebuilds shells on the new terrain',async()=>{
+ for(const tier of ['high','low']){
+  const p=structuredClone(plan),d=fixture();d.cover=[];d.roads=[];
+  d.ground.heights_b64=Buffer.alloc(201*201*2).toString('base64');d.houses=[house(0,-65,'flat',0,8,4)];
+  const v=mount(d,{plan:p,tier,edgeHeight:(x,y)=>groundAt(p,x,y)});await v.ready;
+  const rect=yardRect(p),names=['walls','roofs','woods'],old=names.map(n=>v.group.getObjectByName('neighbourhood-'+n));
+  let retired=0;for(const o of old)o.geometry.addEventListener('dispose',()=>retired++);
+  p.site.grade_marks=[{id:'curb',kind:'line',points:[[-120,-60],[120,-60]],heights:[-8,-8],blends:[40,40]}];
+  assert.deepEqual(yardRect(p),rect,'only perimeter grade changes, not rectangle bounds');
+  assert.equal(await v.setStage(stage,{plan:p}),true);
+  names.forEach((n,i)=>assert.ok(v.group.getObjectByName('neighbourhood-'+n)!==old[i],n+' rebuilt'));assert.equal(retired,3);
+  const walls=v.group.getObjectByName('neighbourhood-walls').geometry,base=walls.attributes.base.getX(0);
+  const terrain=new THREE.Mesh(v.group.getObjectByName('neighbourhood-terrain').geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));
+  const hit=new THREE.Raycaster(new THREE.Vector3(0,100,65),new THREE.Vector3(0,-1,0)).intersectObject(terrain)[0];
+  assert.ok(hit,'house five feet outside rectangle has terrain beneath it');assert.ok(hit.point.y<-6,'grade reaches the blend band');
+  assert.ok(Math.abs(base-hit.point.y)<1,`${tier}: base ${base} follows terrain ${hit.point.y}`);
+  terrain.material.dispose();v.dispose();
+ }
+});
+await check('same stamp reload adopts refresh envelope without builders or disposal',async()=>{
+ let next=fixture(),changes=0,idleTasks=0;const idle=globalThis.requestIdleCallback;
+ globalThis.requestIdleCallback=fn=>{idleTasks++;setTimeout(fn,0);};
+ const v=mount(null,{fetchData:async()=>next,onChange:()=>changes++});
+ try{
+  await v.ready;const old=v.group.children.slice(),tasks=idleTasks;let disposed=0;
+  for(const o of old){o.geometry.addEventListener('dispose',()=>disposed++);o.material.addEventListener('dispose',()=>disposed++);}
+  next={...structuredClone(next),refresh:{running:true,error:null,at:'2026-12-11T01:00:00Z'}};
+  assert.equal(await v.reload(),true);assert.equal(v.data,next);assert.equal(changes,2,'new envelope notifies consumers');
+  assert.ok(v.group.children.every((o,i)=>o===old[i]),'same render objects retained');assert.equal(idleTasks,tasks,'no builder tasks scheduled');assert.equal(disposed,0);
+  assert.equal(await v.setStage(stage),true);assert.equal(idleTasks,tasks,'built payload also adopts the envelope');
+  assert.equal(await v.setStage({...stage,radius:400}),true);assert.notEqual(v.group.children[0],old[0],'same stamp with a changed key still builds');
+ }finally{v.dispose();globalThis.requestIdleCallback=idle;}
+});
+await check('losing the lot clears an attached group and notifies readiness',async()=>{
+ const p=structuredClone(plan);let attached=[];
+ const v=mount(fixture(),{plan:p,onChange:h=>attached.push(!!h.group.parent)});await v.ready;
+ const old=v.group.children.slice();let retired=0;for(const o of old)o.geometry.addEventListener('dispose',()=>retired++);
+ p.site.lot=[];assert.equal(await v.setStage(stage,{plan:p}),false);
+ assert.ok(v.group.parent===null,'lot removal detaches the group');assert.equal(v.group.children.length,0);assert.equal(retired,5);assert.deepEqual(attached,[true,false]);v.dispose();
 });
 await check('stage callback resolves the final radius before the single ready build',async()=>{
  let builds=0;const v=mount(fixture(),{stage:{centre:[0,0],radius:150},stageFor:data=>({...stage,radius:Math.min(450,data.radius_ft)}),onChange:()=>builds++});
@@ -108,7 +148,8 @@ await check('dense shipping fixture at 450 ft stays under budget including cards
 });
 await check('reload retirement and late fetch/build cannot revive disposed handles',async()=>{
  let finish;const v=mount(null,{fetchData:()=>new Promise(r=>finish=r)});v.dispose();finish(fixture());assert.equal(await v.ready,false);assert.equal(v.group.parent,null);
- const live=mount(null,{fetchData:async()=>fixture()});await live.ready;const g=live.group.children[0].geometry;let retired=0;g.addEventListener('dispose',()=>retired++);
+ let next=fixture();const live=mount(null,{fetchData:async()=>next});await live.ready;const g=live.group.children[0].geometry;let retired=0;g.addEventListener('dispose',()=>retired++);
+ next={...fixture(),stamp:'replacement'};
  live.setWireframe(true);assert.equal(await live.reload(),true);assert.equal(retired,1);assert.equal(live.group.visible,false);live.dispose();
 });
 console.log(`${passed}/${passed+failed} passed`);if(failed)process.exit(1);

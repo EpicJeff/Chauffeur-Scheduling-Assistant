@@ -167,6 +167,13 @@ test('S2 terrain-to-roads cache builds once and invalidates every frame input',(
     g.roadGeometry(d,height,opts);assert.ok(heightCalls>before,`${key} mutation rebuilds`);opts[key][0]+=1;
   }
 });
+test('forgetTerrain evicts only the matching cached surface',()=>{
+  const d=fixture(),height=g.neighbourhoodHeight(d,rect,edge),opts={rect,height,tier:'low'};
+  const old=g.terrainGeometry(d,opts),live=g.terrainGeometry(d,{...opts,radiusFt:400});
+  g.forgetTerrain(d,old);assert.equal(g.terrainGeometry(d,{...opts,radiusFt:400}),live,'discarding an older build keeps the newer cache');
+  g.forgetTerrain(d,live);assert.notEqual(g.terrainGeometry(d,{...opts,radiusFt:400}),live,'matching discarded surface is not retained');
+  g.forgetTerrain({},old); // No entry is harmless.
+});
 test('S2 bumpy DEM roads share terrain chords on both tiers, vertices and centroids',()=>{
   const d=fixture(),bytes=Buffer.alloc(201*201*2);d.cover=[];
   for(let j=0;j<201;j++) for(let i=0;i<201;i++) bytes.writeInt16LE(Math.round(10*(Math.sin((-1200+i*12)/13)+Math.sin((-1200+j*12)/17))),2*(j*201+i));
