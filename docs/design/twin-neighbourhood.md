@@ -132,3 +132,72 @@ Supersedes the "Low-detail neighbour houses" bullet, the shrub and front-tree bu
 - Task 12 gate: one type at source, LOD A and LOD B, side by side, posted to the owner before tasks 13 to 15 start.
 - Node tests: clustering and fit, no shared type and palette next door, deterministic types, slot collapse, LOD triangle ceilings, batched draw count, budgets on the dense fixture.
 - Chromium: both demo styles; overview, street eye, close neighbour, across the street, night, snow; high and low. Plus the cost table.
+
+## Revision 4 (owner, 2026-12-12): houses from references
+
+Supersedes how house *styles* are chosen in revisions 2 and 3: the profile, the six fixed archetypes and the plan-only fallback. The data, compile, terrain, streets, the type/bake/batch pipeline (revision 3) and the budgets stand.
+
+**Why.** Houses generated from no reference have too little variety and no character. The root cause is vocabulary, not only reference. The generator has 6 massing shapes, roof kinds gable/hip/shed/flat, and one roof material (standing-seam geometry). The library has no shingle and no lap siding. So every reference path below needs a richer kit too. The owner also wants to build their actual neighbourhood from their own photos, recognisably.
+
+### One spec: the style kit
+
+Every reference becomes the same validated JSON, a **style kit**. The generator builds only from kits.
+- **Massing parts.** A main block plus up to 3 parts, each with a role (wing, garage, ell, projection, porch, bay, dormer), a size and place relative to the footprint, storeys, and a half storey.
+- **Roof per part.** Form: gable, hip, shed, flat, and added gambrel and saltbox. Ridge direction relative to the street, a pitch range and the eave depth.
+- **Cladding per facade and storey.** Examples: brick lower front with lap siding above; stucco all round. Each is mapped to a library material.
+- **Openings per facade.** Window size, proportion and rhythm, grids, shutters, door style and place, garage door count, width and style.
+- **Features.** Chimney (place and material), front porch kind and depth, stoop.
+- **Palette.** 3 to 5 wall colours, trim, door and roof colours, with jitter ranges.
+- **Weights and ranges.** So one kit yields many distinct houses, seeded per lot.
+
+### Three ways to get a kit
+
+1. **Built-in style library (ships).** About 24 kits covering North American houses from the 1900s to today:
+   - ranch and raised ranch;
+   - split-level;
+   - Cape Cod;
+   - colonial and Dutch colonial (gambrel);
+   - saltbox;
+   - craftsman and bungalow;
+   - foursquare;
+   - Tudor revival;
+   - minimal traditional;
+   - mid-century;
+   - contemporary farmhouse;
+   - 1990s and 2000s suburban (front garage), and others.
+
+   They are authored once, offline and by hand with vision help, from public-domain or CC0 reference photos. Only the kits and their sources ship; the photos do not. The library page in the drawer shows each kit as our own render.
+2. **The twin's style read (changed).** The existing vision call now returns **kit weights**: which library kits fit this house's neighbourhood and how much, plus palette hints. It no longer returns a free profile. The drawer shows the mix (for example "Ranch 50%, Split-level 30%, Minimal traditional 20%"), and a person can change it by hand. With no model, the mix comes from the plan's roof form, storeys and footprint area.
+3. **Your own photos (new).**
+   - **Street style.** Add a photo of any house typical of the area. Vision turns it into a new kit, which joins the mix.
+   - **This house.** In the viewer, pick a neighbour house and attach 1 to 3 photos of it. Vision reads a **per-house kit**. The map gives the footprint and position, the photo gives everything else: massing parts and where they sit on the footprint, roof forms and pitches, cladding, colours, openings per facade, porch, garage and chimney. That house is then built from its own kit, at full twin detail at any distance. At most 40 photo houses, counted in the budget.
+   - **Similarity check.** After a photo house is built, it is rendered from the camera estimated from the photo. One vision call compares the photo and the render, and returns corrections to the kit (at most 2 rounds) and a score. The drawer shows the photo beside the render. The gate test is blind matching: shown a render and 4 photos, the model must pick the right photo at least 80% of the time on the test set.
+   - **Hand path.** Every kit and every photo house has an edit card in the drawer: style, storeys, each part's roof form and pitch, cladding, colours, garage and porch. The photo only fills it in, so a person can always correct what the read got wrong, and Re-read never overwrites a hand edit without asking.
+   - **Privacy.** Photos stay in the household's data folder. They go only to the same vision model pool the twin's photo path already uses, metered as `neighbourhood-style`. Never into the repo, notes or pictures shown. Tests use invented or public-domain images.
+
+### Generator vocabulary (needed by all three)
+
+The owner rule *generated equals hand-made* applies. Every addition is an ordinary twin editor piece, usable on the owner's own house, with add, select, edit and delete. None is neighbour-only.
+- **Roof kinds:** gambrel and saltbox.
+- **Chimney:** a roof-penetrating box with cap, placed on a roof plane or an outside wall.
+- **Cladding per wall face and storey:** walls already carry an outside material, so the gap is a split height, for example brick to the sill line.
+- **Shutters:** a per-window option.
+- **Materials:** asphalt shingle, clay tile and lap siding from Poly Haven CC0, colour-map driven as the owner ruled for flat surfaces. Standing seam and board and batten stay as they are; the parked material-drives-geometry work is not taken on here.
+- Bay windows are deferred unless the library kits show they are needed for recognition.
+
+The plan audits each one first and reuses what exists.
+
+### Checks
+
+- The owner's own house: neighbourhood built against the owner's real twin and judged by me. It is described in words only and never shown, because pictures use demo data only.
+- A new demo house with real massing (garage wing, cross gable, porch) is added, so shown pictures are a fair test.
+- Kit gallery: every library kit rendered, so the owner can judge variety.
+- The photo test set gets the blind-match score above, plus side-by-sides of a public-domain photo against the generated house.
+- The cost table stands as in revision 3. Photo houses are counted against the 350k house triangle budget.
+
+### Pieces (replaces the pieces above)
+
+0. **Streets, land and first neighbours (interim, 2026-12-12).** What is reviewed before revision 4: real terrain, streets, the twin-built near ring (archetypes) and shells beyond, with the near ring measured from the lot edge so every lot gets detailed neighbours. *Once it lands, the owner sees the real ground and streets around the twin with neighbour houses in place; piece 1 then replaces how the houses are styled.*
+1. **Streets, houses and land.** Terrain, streets, the kit library, the vocabulary additions, the twin's style read as a kit mix with a hand-editable mix, and the twin-built near ring plus shells beyond. *Once it lands, the owner sees the real street with varied, characterful neighbours in styles that suit the house. The owner can change the style mix and can use the new roof kinds, chimneys, shutters and materials on their own house.*
+2. **Your neighbourhood from photos.** Street-style photo kits, per-house photo kits with the similarity check, and per-house edit cards. *Once it lands, the owner can photograph the houses on the street and see each one rebuilt recognisably in the twin.*
+3. **Woods, plants and birds.** Instanced preset trees and shrubs for front yards and near woods, seasons and birds (old piece 2 plus task 15).

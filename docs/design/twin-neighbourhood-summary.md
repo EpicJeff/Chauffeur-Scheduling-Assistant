@@ -1,31 +1,30 @@
-# The neighbourhood, revision 3: approval summary
+# The neighbourhood: revision 4 summary (for approval)
 
-Full design: `docs/design/twin-neighbourhood.md` (section "Revision 3"). This revision changes the neighbour houses and their plants. Fetch, elevation, terrain, streets, the style read and Shift surroundings stay as built.
+Full design: `docs/design/twin-neighbourhood.md`, section "Revision 4".
 
-**Why.** The lightweight shells repeat one look and are too plain, and the stand-in trees and shrubs do not belong with the twin. Neighbours must be the twin's own kind of house, with variety, and still be cheap.
+**Problem.** Houses generated with no reference lack variety and character. The generator's vocabulary is thin: 6 massing shapes, 4 roof kinds, metal roofs only, no shingle or lap siding.
 
-**Houses: the twin's generator, decimated and reused.**
-- From the style read, about 16 **house types** per neighbourhood. They vary in size, outline (box or L), storeys, roof form, porch, garage, cladding and window rhythm.
-- Each type is a real twin plan built once by the twin's own generator, **outside only**. Interiors, lights and fittings too small to see are dropped. Materials collapse to at most 8 slots: cladding, roof, trim, glass, door, garage door, foundation and porch.
-- Each slot is decimated with the meshoptimizer simplifier (the one model import uses). Measured on the demo cottage: 10.7k triangles become 5.0k, 2.4k, 0.9k or 0.44k, in about 30 ms.
-- Every real footprint gets the type that fits it best: rotated to its street, scaled within 10% and sometimes mirrored. Each house also gets its own wall, trim and roof colours from the style's palette. Next-door houses never share both type and palette.
-- The **nearest dozen** houses are each built from their own real outline.
-- Detail by distance from the stage centre: inside 150 ft, the decimated mid level; 150 to 300 ft, the light level; beyond 300 ft, today's simple shells, which already read well in the haze.
-- Drawing: one batched draw per material slot across all houses and types, so draw calls stay flat.
+**One spec, the style kit.** Massing parts, roof form and pitch per part, cladding per facade and storey, openings per facade, chimney, porch, garage, palette, with seeded ranges. Every house is built from a kit.
 
-**Night.** About a third of the houses light a few windows, as now (seeded, never a device's state).
+**Three sources of kits.**
+1. **Built-in library.** About 24 North American styles: ranch, split-level, Cape Cod, colonial, Dutch colonial, saltbox, craftsman, foursquare, Tudor, mid-century, farmhouse, suburban and others. Authored once from public-domain photos; kits only ship.
+2. **Your twin's style read.** It now picks a weighted mix of library kits. The mix shows in the drawer and you can edit it by hand.
+3. **Your photos.**
+   - Add a typical house as a new street style.
+   - Or attach 1 to 3 photos to a specific neighbour. That house is then built from its own photo-read kit, on its real footprint, at full detail.
+   - A similarity check renders it from the photo's viewpoint and corrects it (up to 2 rounds). The gate: blind photo-matching at 80% or better.
+   - Every kit and photo house has a hand edit card.
+   - Photos stay on this PC, apart from the vision call.
 
-**Trees and shrubs: the twin's own plants.** Front trees and foundation shrubs use the twin's preset trees and shrub species: 3 tree and 2 shrub variants, generated once, decimated and instanced, with seasons. The woods stay as cards until piece 2, which reuses these variants.
-
-**Budget (high, 450 ft, dense test of 465 houses).** Whole neighbourhood under 30 draws, 450k triangles and 2 ms per frame. The owner's PC is limited by draw calls, not triangles. Generating the house types must never stall a frame: at most 4 ms per slice, never during a gesture. If the generator cannot be sliced, it runs in a worker or the results are cached. The first-view build time is measured and reported. **Low (Pi):** under 15 draws and 80k triangles: the light level inside 150 ft, simple shells beyond, 4 material slots, 1 tree and 1 shrub variant. Every number is measured.
+**Generator additions.** Gambrel and saltbox roofs, chimneys, split cladding per wall (for example brick to the sill), shutters, and shingle, tile and lap-siding materials. Each is a normal editor piece you can use on your own house too.
 
 **Checks.**
-- A before/after picture of one house type at each level, shown to you before the rest is built.
-- Then the street on two demo styles: overview, eye level, close, night and snow, on high and low.
-- The cost table.
+- I build it against your real house and describe it in words; no pictures, because shown pictures use demo data only.
+- A new, more complex demo house for the pictures I post.
+- A gallery of every kit.
+- The cost budget as before.
 
 **Pieces.**
-1. **Streets, houses and land.** Now with these houses and plants.
-2. **Real woods and birds.**
-
-**Out of scope.** Editing neighbours, each neighbour's real looks, camera-driven detail switching (detail is set when the stage builds), and interiors.
+1. **Streets, houses and land:** the library, the generator additions, and the twin-picked mix.
+2. **Your neighbourhood from photos.**
+3. **Woods, plants and birds.**
