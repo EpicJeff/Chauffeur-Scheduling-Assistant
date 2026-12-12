@@ -103,3 +103,32 @@ New `plants.js`: tree and shrub variants from the twin's presets, decimated and 
 
 ### Task 16: look, cost and land (manager)
 Chromium looks on both demo styles, high and low; cost table; capabilities entry; review; land piece 1.
+
+## Revision 4 (owner, 2026-12-12): houses from style kits
+
+Piece 0 lands first: task 18 (near ring from the lot edge, budget cap), then capabilities wording, bump, final review, `land --piece "Streets, land and first neighbours"`. Gemini is out until Sun 13 Dec 22:13, so Codex implements; the manager writes contracts and does every Chromium look. Tasks 14 (worker) and 15 (plants) carry over: 14 into piece 1, 15 into piece 3.
+
+### Task 18: near ring from the lot edge (Codex)
+`view.js` / `houses.js`: distance to the lot rectangle, `NEAR_MAX` cap from the dense measurement. Piece 0.
+
+### Task 19: vocabulary audit (manager)
+What the generator and editor already do for each vocabulary item (roof kinds, chimney, split cladding, shutters, materials); writes the exact file list for task 21.
+
+### Task 20: kit schema and contract (manager)
+`static/twin/neighbourhood/kit.js` contract: kit JSON shape, `kitProblems(kit)`, seeded `houseFromKit(kit, footprint, seed)` record shape; tests `tests/test_twin_neighbourhood_kit_js.py`.
+
+### Task 21: vocabulary as editor pieces (Codex)
+Gambrel and saltbox roofs, chimney, split cladding height per wall, shutters; asphalt shingle, clay tile and lap siding CC0 library materials. Each with add/select/edit/delete in the twin editor.
+
+### Task 22: library kits and gallery (Codex + manager)
+About 24 kits in `static/twin/neighbourhood/kits/`; gallery capture renders every kit; manager judges and posts.
+
+### Task 23: style read returns a kit mix (Codex)
+Server style read returns kit weights + palette hints; plan-only fallback mix; drawer mix editor (hand path).
+
+### Task 24: types built from kits (Codex)
+`types.js` builds type plans from kits, replacing the `massedPlan` archetypes. Budgets as revision 3.
+
+### Task 14 (carried): geometry worker and cache (Codex)
+### Task 25: looks, cost and land piece 1 (manager)
+Demo house with real massing; looks on demo and the owner's house; capabilities; review; land.
