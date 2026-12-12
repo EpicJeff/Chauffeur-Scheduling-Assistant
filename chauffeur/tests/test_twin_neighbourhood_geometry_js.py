@@ -58,7 +58,7 @@ const data=fixture();
 function build(d,tier='high',r=450,box=rect) {
   const height=g.neighbourhoodHeight(d,box,edge);
   const terrain=g.terrainGeometry(d,{rect:box,radiusFt:r,tier,height});
-  const roads=g.roadGeometry(d,height,{radiusFt:r});
+  const roads=g.roadGeometry(d,height,{radiusFt:r,tier});
   const {walls,roofs}=g.houseGeometry(d,height,{radiusFt:r});
   return {height,terrain,roads,walls,roofs,cards:g.woodCards(d,height,{radiusFt:r,tier})};
 }
@@ -86,6 +86,122 @@ function sameGeometry(a,b) {
   for(const key of Object.keys(a.attributes)) assert.deepEqual(a.attributes[key].array,b.attributes[key].array);
   assert.deepEqual(a.index?.array,b.index?.array);
 }
+function surface(geo) {
+  const cells=new Map(),step=48;
+  triangles(geo,ts=>{
+    const den=(ts[1][0]-ts[0][0])*(ts[2][2]-ts[0][2])-(ts[1][2]-ts[0][2])*(ts[2][0]-ts[0][0]);
+    if(Math.abs(den)<1e-6) return; // skirts have no plan area
+    const xs=ts.map(p=>p[0]),ys=ts.map(p=>p[2]);
+    for(let i=Math.floor(Math.min(...xs)/step);i<=Math.floor(Math.max(...xs)/step);i++)
+      for(let j=Math.floor(Math.min(...ys)/step);j<=Math.floor(Math.max(...ys)/step);j++) {
+        const key=`${i}:${j}`;if(!cells.has(key)) cells.set(key,[]);cells.get(key).push({ts,den});
+      }
+  });
+  return (x,y)=>{
+    for(const {ts:[a,b,c],den} of cells.get(`${Math.floor(x/step)}:${Math.floor(y/step)}`)||[]) {
+      const u=((x-a[0])*(c[2]-a[2])-(y-a[2])*(c[0]-a[0]))/den;
+      const v=((b[0]-a[0])*(y-a[2])-(b[2]-a[2])*(x-a[0]))/den;
+      // Float32 road intersections can round a few microns past a mesh edge.
+      // Use a plan-distance tolerance, rather than barycentric units (which
+      // amplify rounding arbitrarily in thin outer-ring triangles).
+      const tolerance=1e-4;
+      if(u*den>=-tolerance*Math.hypot(c[0]-a[0],c[2]-a[2])&&v*den>=-tolerance*Math.hypot(b[0]-a[0],b[2]-a[2])&&(1-u-v)*den>=-tolerance*Math.hypot(c[0]-b[0],c[2]-b[2])) return a[1]+u*(b[1]-a[1])+v*(c[1]-a[1]);
+    }
+  };
+}
+test('S1 seam skirts are outward quads, height exact and 1.5 feet deep',()=>{
+  for(const tier of ['high','low']) {
+    const b=build(data,tier);let faces=0;const tops=new Map();
+    const positions=b.terrain.attributes.position,colours=b.terrain.attributes.color,normals=b.terrain.attributes.normal;
+    for(let i=0;i<positions.count;i++) if(normals.getY(i)>0) tops.set(`${positions.getX(i)}:${positions.getZ(i)}`,[positions.getY(i),...colours.array.slice(3*i,3*i+3)]);
+    triangles(b.terrain,(ts,i)=>{
+      const xs=ts.map(p=>p[0]),ys=ts.map(p=>p[2]);
+      if(Math.abs((xs[1]-xs[0])*(ys[2]-ys[0])-(ys[1]-ys[0])*(xs[2]-xs[0]))>1e-6) return;
+      faces++;
+      for(const [x,h,y] of ts) {assert.ok(!inside(x,y));assert.ok(Math.min(Math.abs(h-edge(x,y)),Math.abs(h-edge(x,y)+1.5))<1e-4);}
+      const idx=b.terrain.index.array,p=b.terrain.attributes.normal;
+      for(let j=0;j<3;j++) {
+        const id=idx[3*i+j],top=tops.get(`${ts[j][0]}:${-ts[j][2]}`);assert.ok(top,'skirt shares a surface seam vertex');
+        assert.ok(Math.min(Math.abs(ts[j][1]-top[0]),Math.abs(ts[j][1]-top[0]+1.5))<1e-4);
+        assert.deepEqual(Array.from(colours.array.slice(3*id,3*id+3)),top.slice(1));
+      }
+      const nx=p.getX(idx[3*i]),nz=p.getZ(idx[3*i]);
+      assert.ok(nx*ts[0][0]-nz*ts[0][2]>0,'skirt faces away from yard');
+    });
+    assert.ok(faces>60&&faces%2===0);
+  }
+});
+test('S2 bumpy DEM roads share terrain chords on both tiers, vertices and centroids',()=>{
+  const d=fixture(),bytes=Buffer.alloc(201*201*2);d.cover=[];
+  for(let j=0;j<201;j++) for(let i=0;i<201;i++) bytes.writeInt16LE(Math.round(10*(Math.sin((-1200+i*12)/13)+Math.sin((-1200+j*12)/17))),2*(j*201+i));
+  d.ground.heights_b64=bytes.toString('base64');
+  for(const tier of ['high','low']) {
+    const b=build(d,tier),at=surface(b.terrain),roads=g.roadGeometry(d,b.height,{tier});let checked=0;
+    triangles(roads,ts=>{
+      for(const [x,h,y] of [...ts,ts[0].map((_,k)=>ts.reduce((n,p)=>n+p[k],0)/3)]) {
+        const ground=at(x,y);assert.ok(Number.isFinite(ground),`terrain missing at ${x},${y}`);
+        assert.ok(h>=ground+.149-1e-4,`${tier}: road ${h} below terrain ${ground}`);checked++;
+      }
+    });assert.ok(checked>100);
+  }
+});
+test('S3 card filtering avoids roads/houses without changing surviving seeds; N6 dedupes cells',()=>{
+  const d={...data,houses:[],cover:[{kind:'wood',rings:[ring(-350,-350,700,700)]}]},h=g.neighbourhoodHeight(d,rect,edge);
+  const before=g.woodCards(d,h),seedMap=new Map();
+  for(let i=0;i<before.count;i++) seedMap.set(`${before.offsets[3*i]}:${before.offsets[3*i+2]}`,before.seeds[i]);
+  const block=house(-220,-220,'hip',0,100,100),after=g.woodCards({...d,houses:[block]},h);
+  assert.ok(after.count<before.count);
+  for(let i=0;i<after.count;i++) {
+    const x=after.offsets[3*i],y=-after.offsets[3*i+2];assert.ok(!(Math.abs(x+220)<50&&Math.abs(y+220)<50));
+    assert.equal(after.seeds[i],seedMap.get(`${x}:${-y}`));
+    assert.ok(Math.abs(y+100)>=16&&Math.abs(x)>=15,'card lies on road');
+  }
+  const overlap={...d,cover:[...d.cover,{kind:'wood',rings:[ring(-300,-300,600,600)]}]},cards=g.woodCards(overlap,h),cells=new Set();
+  for(let i=0;i<cards.count;i++) {const key=`${Math.floor(cards.offsets[3*i]/Math.sqrt(450))}:${Math.floor(-cards.offsets[3*i+2]/Math.sqrt(450))}`;assert.ok(!cells.has(key));cells.add(key);}
+});
+test('S4 explicit frame is mandatory, consistent, and supports off-centre stages',()=>{
+  const plain=(x,y)=>edge(x,y),h=g.neighbourhoodHeight(data,rect,edge);
+  for(const fn of [opts=>g.terrainGeometry(data,{height:plain,...opts}),opts=>g.roadGeometry(data,plain,opts),opts=>g.houseGeometry(data,plain,opts),opts=>g.woodCards(data,plain,opts)]) assert.throws(()=>fn({}),/rect/i);
+  for(const centre of [[55,25],[110,20]]) {
+    const opts={rect,centre,radiusFt:100,tier:'low'},d={...data,houses:[house(centre[0]+40,centre[1],'hip',0,10,8)],roads:[{cls:'street',width_ft:12,points:[[centre[0]-200,centre[1]+20],[centre[0]+200,centre[1]+20]]}]};
+    const b={terrain:g.terrainGeometry(d,{...opts,height:plain}),roads:g.roadGeometry(d,plain,opts),...g.houseGeometry(d,plain,opts)};
+    assert.ok(tris(b.walls)>0&&tris(b.roofs)>0&&tris(b.roads)>0);
+    finiteAndClipped(b,100,centre);let seam=0;
+    for(const [x,z,y] of vertices(b.terrain)) if(Math.min(Math.abs(x+80),Math.abs(x-80),Math.abs(y+60),Math.abs(y-60))<1e-4) {seam++;assert.ok(Math.min(Math.abs(z-edge(x,y)),Math.abs(z-edge(x,y)+1.5))<1e-4);}
+    assert.ok(seam>10);
+    triangles(b.terrain,ts=>assert.ok(!inside(ts.reduce((n,p)=>n+p[0],0)/3,ts.reduce((n,p)=>n+p[2],0)/3)));
+    const cards=g.woodCards(d,plain,opts);assert.ok(cards.count>0);
+    for(let i=0;i<cards.count;i++) assert.ok(Math.hypot(cards.offsets[3*i]-centre[0],-cards.offsets[3*i+2]-centre[1])<=100+1e-4);
+  }
+  assert.ok(!Object.hasOwn(h,'centre'));
+  for(const fn of [opts=>g.terrainGeometry(data,{height:h,...opts}),opts=>g.roadGeometry(data,h,opts),opts=>g.houseGeometry(data,h,opts),opts=>g.woodCards(data,h,opts)]) assert.throws(()=>fn({rect:[-81,-60,80,60]}),/rect/i);
+});
+test('lot-only road cutout keeps the front street on yard ground, including concave lots',()=>{
+  const lot=[[-25,-25],[25,-25],[25,25],[0,25],[0,0],[-25,0]],d={...data,cover:[],roads:[{cls:'street',width_ft:12,points:[[-200,-10],[200,-10]]},{cls:'street',width_ft:12,points:[[-200,10],[200,10]]}]};
+  const h=g.neighbourhoodHeight(d,rect,()=>7),roads=g.roadGeometry(d,h,{lot});let yard=0;
+  triangles(roads,ts=>{
+    for(let i=1;i<8;i++) for(let j=1;j<8-i;j++) {const k=8-i-j,x=(ts[0][0]*i+ts[1][0]*j+ts[2][0]*k)/8,y=(ts[0][2]*i+ts[1][2]*j+ts[2][2]*k)/8;assert.ok(!(x>-25+1e-5&&x<25-1e-5&&y>-25+1e-5&&y<0-1e-5));assert.ok(!(x>0+1e-5&&x<25-1e-5&&y>=0&&y<25-1e-5));}
+    for(const [x,z,y] of ts) if(inside(x,y)) {yard++;assert.ok(Math.abs(z-7.15)<1e-4);}
+  });assert.ok(yard>0);
+  triangles(g.roadGeometry(d,h),ts=>assert.ok(!inside(ts.reduce((n,p)=>n+p[0],0)/3,ts.reduce((n,p)=>n+p[2],0)/3)));
+});
+test('S5 pitched soffits face down and cover the roof rectangle; flat parapets use tall siding',()=>{
+  const h=g.neighbourhoodHeight(data,rect,()=>0);
+  for(const roof of ['gable','hip']) {
+    const d={...data,houses:[house(200,0,roof)]},out=g.houseGeometry(d,h);let area=0;
+    triangles(out.roofs,(ts,i)=>{if(out.roofs.attributes.normal.getY(i*3)<-.99) {area+=Math.abs((ts[1][0]-ts[0][0])*(ts[2][2]-ts[0][2])-(ts[1][2]-ts[0][2])*(ts[2][0]-ts[0][0]))/2;assert.ok(ts.every(p=>Math.abs(p[1]-ts[0][1])<1e-5));}});
+    assert.ok(Math.abs(area-600)<1e-3);
+  }
+  const flat=house(200,0,'flat');flat.height_ft=4;const out=g.houseGeometry({...data,houses:[flat]},h),vs=vertices(out.walls),base=Math.min(...vs.map(p=>p[1]))+1;
+  assert.ok(Math.max(...vs.map(p=>p[1]))>=base+10-1e-4);
+  let parapet=0;triangles(out.walls,ts=>{if(ts.every(p=>p[1]>=base+8-1e-4)) parapet++;});assert.equal(parapet,8);
+  const colors=out.walls.attributes.color;for(let i=3;i<colors.array.length;i++) assert.ok(Math.abs(colors.array[i]-colors.array[i%3])<1e-6);
+});
+test('N2 limited streets sit 0.01 feet above ordinary streets',()=>{
+  const road={cls:'street',width_ft:20,points:[[150,0],[250,0]]},d={...data,roads:[road],cover:[]},h=g.neighbourhoodHeight(d,rect,edge);
+  const a=vertices(g.roadGeometry(d,h)),b=vertices(g.roadGeometry({...d,roads:[{...road,cls:'street_limited'}]},h));assert.equal(a.length,b.length);
+  for(let i=0;i<a.length;i++) assert.ok(Math.abs(b[i][1]-a[i][1]-.01)<1e-5);
+});
 test('the synthetic payload honours the unchanged contract',()=>assert.deepEqual(c.validateNeighbourhood(data),[]));
 const high=build(data), low=build(data,'low');
 test('height blend, exact rectangle seam, and upward smooth terrain normals',()=>{
@@ -95,6 +211,7 @@ test('height blend, exact rectangle seam, and upward smooth terrain normals',()=
   let seam=0, far=0;
   for(let i=0;i<p.count;i++) {
     const x=p.getX(i),y=-p.getZ(i),z=p.getY(i);
+    if(Math.abs(n.getY(i))<1e-6) continue; // separately checked seam skirts
     const d=Math.hypot(x-Math.max(rect[0],Math.min(rect[2],x)),y-Math.max(rect[1],Math.min(rect[3],y)));
     if(d<1e-4) {
       seam++; assert.ok(Math.abs(z-edge(x,y))<1e-4);
@@ -184,7 +301,7 @@ test('walls point outward for either outline winding and roofs point up',()=>{
       assert.ok(x*n.getX(i)+z*n.getZ(i)>0,'wall normal faces outward');
     }
     const rn=out.roofs.attributes.normal;
-    for(let i=0;i<rn.count;i++) assert.ok(rn.getY(i)>=-1e-6,'roof surfaces face up or outward');
+    for(let i=0;i<rn.count;i++) assert.ok(rn.getY(i)>=-1e-6||rn.getY(i)<-.999,'roof surfaces face up/outward or are soffits');
   }
 });
 test('straddling houses are dropped whole, including roof overhang corners',()=>{
@@ -206,7 +323,11 @@ test('house foundations use the lowest vertex/centroid; estimates are 35 percent
 test('roads drape at twelve feet, fill junctions, colour classes, and handle sharp/repeated points',()=>{
   const roadData={...data,roads:[...data.roads,{id:'sharp',cls:'primary',width_ft:30,points:[[-300,200],[-200,200],[-200,200],[-298,205]]}]};
   const roads=g.roadGeometry(roadData,high.height,{radiusFt:450}), p=roads.attributes.position;
-  for(let i=0;i<p.count;i++) assert.ok(Math.abs(p.getY(i)-high.height(p.getX(i),-p.getZ(i))-.15)<1e-4);
+  const at=surface(high.terrain),colours=roads.attributes.color;
+  for(let i=0;i<p.count;i++) {
+    const lift=Math.abs(colours.getX(i)-.145)<1e-5?.16:.15;
+    assert.ok(Math.abs(p.getY(i)-at(p.getX(i),-p.getZ(i))-lift)<1e-4);
+  }
   let junction=false;
   triangles(roads,ts=>{
     const area=(a,b,d)=>(b[0]-a[0])*(d[2]-a[2])-(b[2]-a[2])*(d[0]-a[0]);
@@ -233,7 +354,7 @@ test('wood cards respect holes, yard, radius, density, deterministic seeds and b
       quadrants[(x>0?1:0)+(y>0?2:0)]++;
     }
     for(const n of quadrants) assert.ok(n>cards.count*.15,'thinning retains every quadrant');
-    assert.deepEqual(cards,g.woodCards({...wood,houses:[]},h,{radiusFt:1100,tier}));
+    assert.deepEqual(cards,g.woodCards(wood,h,{radiusFt:1100,tier}));
   }
 });
 test('nonzero rectangle centre, tiny stages, empty data and degenerate features stay finite',()=>{
@@ -260,7 +381,7 @@ test('dense fixture budgets and Node build timings, high and low',()=>{
   for(const tier of ['high','low']) {
     const t=performance.now(),b=build(dense,tier),ms=performance.now()-t;
     finiteAndClipped(b); assert.ok(total(b)<(tier==='high'?150000:75000));
-    // Only terrain/cards accept a tier. Houses/roads remain the same shells;
+    // Houses retain the same shells; terrain, roads and cards accept a tier.
     // the low TOTAL budget is half the 150k ceiling, not half any arbitrary
     // fixture's high total. Check the terrain reduction independently.
     if(tier==='high') highTerrain=tris(b.terrain); else assert.ok(tris(b.terrain)<=highTerrain/2);

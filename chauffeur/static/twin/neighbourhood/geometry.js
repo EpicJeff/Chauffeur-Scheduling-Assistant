@@ -40,17 +40,13 @@ function bounds(ring) {
 export function neighbourhoodHeight(data, rect, edgeHeight) {
   const box=Object.freeze([...rect]), sample=groundSampler(data.ground);
   const height=(x,y) => blendedHeight(sample,box,edgeHeight,x,y);
-  // Roads/cards have no rect argument. Carry this immutable frame on the
-  // sampler, rather than keeping module state or mutating the payload. A plain
-  // caller-supplied height function defaults to a stage centred at the origin,
-  // with no yard cutout. Renderers should pass this factory's sampler throughout.
-  Object.defineProperties(height, {
-    rect: {value:box}, centre: {value:Object.freeze([(box[0]+box[2])/2,(box[1]+box[3])/2])},
-  });
+  Object.defineProperty(height,'rect',{value:box});
   return height;
 }
-function frame(data,height,radiusFt=450,rect=height.rect) {
-  return { rect, centre:rect?[(rect[0]+rect[2])/2,(rect[1]+rect[3])/2]:[0,0],
+function frame(data,height,radiusFt=450,rect=height.rect,centre) {
+  if(!rect) throw new Error('Neighbourhood geometry requires rect (option or height.rect)');
+  if(height.rect && rect.some((v,i)=>v!==height.rect[i])) throw new Error('rect option must match height.rect');
+  return { rect, centre:centre||[(rect[0]+rect[2])/2,(rect[1]+rect[3])/2],
     radius:Math.max(0,Math.min(radiusFt,data.radius_ft)) };
 }
 
@@ -76,6 +72,20 @@ function outsideRect(poly,rect) {
     if(part.length>=3 && Math.abs(area(part))>EPS) out.push(part);
     remainder=clip(remainder,plane);
     if(remainder.length<3) break;
+  }
+  return out;
+}
+function insideRect(poly,rect) {
+  for(const plane of [p=>p[0]-rect[0],p=>rect[2]-p[0],p=>p[1]-rect[1],p=>rect[3]-p[1]]) poly=clip(poly,plane);
+  return poly;
+}
+function outsideConvex(poly,ring) {
+  const out=[];let remainder=poly;
+  for(let i=0;i<ring.length&&remainder.length>=3;i++) {
+    const a=ring[i],b=ring[(i+1)%ring.length],plane=p=>cross(a,b,p);
+    const part=clip(remainder,p=>-plane(p));
+    if(part.length>=3&&Math.abs(area(part))>EPS) out.push(part);
+    remainder=clip(remainder,plane);
   }
   return out;
 }
@@ -147,9 +157,11 @@ function coverSampler(data,height) {
   };
 }
 
-export function terrainGeometry(data, { rect, radiusFt=450, tier='high', height }) {
-  const {centre,radius}=frame(data,height,radiusFt,rect), lim=limits(tier);
-  const geo=new THREE.BufferGeometry(),positions=[],colours=[],indices=[],lookup=new Map();
+function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height }) {
+  const f=frame(data,height,radiusFt,rect,centre),{radius}=f,lim=limits(tier);
+  ({rect,centre}=f);
+  const geo=new THREE.BufferGeometry(),positions=[],plans=[],colours=[],indices=[],lookup=new Map();
+  const sectors=[],grid=new Map(),gridStep=48;let sector;
   const coverAt=coverSampler(data,height);
   function vertex(p) {
     const key=p.map(v=>v.toFixed(7)).join(',');
@@ -159,13 +171,25 @@ export function terrainGeometry(data, { rect, radiusFt=450, tier='high', height 
     // Ease a water surface from that edge by the same contract blend band.
     const t=Math.min(1,d/BLEND_FT),s=t*t*(3-2*t);
     const h=c?.kind==='water'?height(x,y)*(1-s)+c.waterHeight*s:height(x,y);
-    const index=positions.length/3;positions.push(x,h,-y);
+    const index=positions.length/3;positions.push(Math.fround(x),Math.fround(h),Math.fround(-y));
+    plans.push(p);
     colours.push(...(COVER_COLOURS[c?.kind]||COVER_COLOURS.ground));lookup.set(key,index);return index;
   }
   function emit(a,b,c) {
     if(Math.abs(cross(a,b,c))<EPS) return;
     if(cross(a,b,c)<0) [b,c]=[c,b];
-    indices.push(vertex(a),vertex(b),vertex(c));
+    const ids=[vertex(a),vertex(b),vertex(c)];indices.push(...ids);
+    const points=ids.map(i=>[positions[3*i],-positions[3*i+2]]),hs=ids.map(i=>positions[3*i+1]);
+    const den=cross(...points);if(den<=EPS) return;
+    const rs=points.map(p=>distance(p,centre)),box=bounds(points);
+    const cell={points,box,min:Math.min(...rs),max:Math.max(...rs),at(x,y) {
+      const p=[x,y],u=cross(points[0],p,points[2])/den,v=cross(points[0],points[1],p)/den;
+      return {inside:u>=-1e-5&&v>=-1e-5&&u+v<=1+1e-5,h:hs[0]+u*(hs[1]-hs[0])+v*(hs[2]-hs[0])};
+    }};
+    sector?.cells.push(cell);
+    for(let i=Math.floor(box[0]/gridStep);i<=Math.floor(box[2]/gridStep);i++) for(let j=Math.floor(box[1]/gridStep);j<=Math.floor(box[3]/gridStep);j++) {
+      const key=`${i}:${j}`;if(!grid.has(key)) grid.set(key,[]);grid.get(key).push(cell);
+    }
   }
   if(radius>0) {
     const angles=new Map();
@@ -179,17 +203,21 @@ export function terrainGeometry(data, { rect, radiusFt=450, tier='high', height 
     for(let i=0;i<segments;i++) {const a=TAU*i/segments;angles.set(a.toFixed(12),a);}
     const rays=[...angles.values()].sort((a,b)=>a-b).map(a=>{
       const dx=Math.cos(a),dy=Math.sin(a);
-      const rx=Math.abs(dx)>EPS?(rect[2]-rect[0])/2/Math.abs(dx):Infinity;
-      const ry=Math.abs(dy)>EPS?(rect[3]-rect[1])/2/Math.abs(dy):Infinity;
-      return {dx,dy,inner:Math.min(rx,ry)};
+      const rx=Math.abs(dx)>EPS?((dx>0?rect[2]:rect[0])-centre[0])/dx:Infinity;
+      const ry=Math.abs(dy)>EPS?((dy>0?rect[3]:rect[1])-centre[1])/dy:Infinity;
+      // If the stage centre is outside the yard, start at its centre and
+      // subtract the rect from each triangle, including the entry boundary.
+      const within=centre[0]>=rect[0]&&centre[0]<=rect[2]&&centre[1]>=rect[1]&&centre[1]<=rect[3];
+      sectors.push({angle:a,cells:[]});
+      return {dx,dy,inner:within?Math.min(rx,ry):0};
     });
     const ring=d=>rays.map(ray=>{
       const r=Math.min(radius,ray.inner+d);
       const p=[centre[0]+ray.dx*r,centre[1]+ray.dy*r];
-      if(d===0 && ray.inner<=radius) {p[0]=Math.max(rect[0],Math.min(rect[2],p[0]));p[1]=Math.max(rect[1],Math.min(rect[3],p[1]));}
+      if(d===0 && ray.inner>0 && ray.inner<=radius) {p[0]=Math.max(rect[0],Math.min(rect[2],p[0]));p[1]=Math.max(rect[1],Math.min(rect[3],p[1]));}
       return p;
     });
-    const rectInCircle=corners.every(p=>distance(p,centre)<=radius);
+    const rectInCircle=inRect(...centre,rect)&&corners.every(p=>distance(p,centre)<=radius);
     function face(a,b,c) {
       if(rectInCircle) emit(a,b,c);
       else for(const poly of outsideRect([a,b,c],rect)) for(let k=1;k<poly.length-1;k++) emit(poly[0],poly[k],poly[k+1]);
@@ -199,30 +227,90 @@ export function terrainGeometry(data, { rect, radiusFt=450, tier='high', height 
       d=Math.min(radius,d+lim.ringStepFt+(lim.outerStepFt-lim.ringStepFt)*Math.min(1,d/lim.growFt));
       const next=ring(d);
       for(let i=0;i<rays.length;i++) {
+        sector=sectors[i];
         const j=(i+1)%rays.length;
         face(previous[i],next[i],next[j]);face(previous[i],next[j],previous[j]);
       }
       previous=next;
     }
   }
+  // Separate skirt vertices keep the smooth top normals from tipping at the
+  // seam. Boundary edges are taken from the clipped mesh, so only the seam
+  // actually inside the stage circle is skirted (even for off-centre stages).
+  const edges=new Map(),surfaceIndices=indices.length;
+  const within=p=>p[0]>=rect[0]-EPS&&p[0]<=rect[2]+EPS&&p[1]>=rect[1]-EPS&&p[1]<=rect[3]+EPS;
+  const onSide=(a,b)=>within(a)&&within(b)&&([0,2].some(k=>Math.abs(a[0]-rect[k])<EPS&&Math.abs(b[0]-rect[k])<EPS)||[1,3].some(k=>Math.abs(a[1]-rect[k])<EPS&&Math.abs(b[1]-rect[k])<EPS));
+  for(let i=0;i<surfaceIndices;i+=3) for(let j=0;j<3;j++) {
+    const a=indices[i+j],b=indices[i+(j+1)%3];
+    if(!onSide(plans[a],plans[b])) continue;
+    const key=[a,b].sort((x,y)=>x-y).join(':');
+    if(edges.has(key)) edges.delete(key);else edges.set(key,[a,b]);
+  }
+  for(const [a,b] of edges.values()) {
+    // Surface boundary winding has terrain to its left; lowering that edge
+    // makes the vertical face point away from the yard.
+    const start=positions.length/3;
+    for(const [id,drop] of [[a,0],[b,0],[b,1.5],[a,1.5]]) {
+      positions.push(positions[3*id],positions[3*id+1]-drop,positions[3*id+2]);colours.push(...colours.slice(3*id,3*id+3));
+    }
+    indices.push(start,start+1,start+2,start,start+2,start+3);
+  }
   geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
   geo.setAttribute('color',new THREE.Float32BufferAttribute(colours,3));geo.setIndex(indices);
-  geo.computeVertexNormals();return geo;
+  geo.computeVertexNormals();
+  function candidates(poly) {
+    const b=bounds(poly),found=new Set();
+    for(let i=Math.floor(b[0]/gridStep);i<=Math.floor(b[2]/gridStep);i++) for(let j=Math.floor(b[1]/gridStep);j<=Math.floor(b[3]/gridStep);j++)
+      for(const c of grid.get(`${i}:${j}`)||[]) if(c.box[0]<=b[2]&&c.box[2]>=b[0]&&c.box[1]<=b[3]&&c.box[3]>=b[1]) found.add(c);
+    return found;
+  }
+  function sample(x,y) {
+    let a=Math.atan2(y-centre[1],x-centre[0]);if(a<0) a+=TAU;
+    let lo=0,hi=sectors.length;
+    while(lo<hi) {const mid=(lo+hi)>>1;if(sectors[mid].angle<=a) lo=mid+1;else hi=mid;}
+    const r=distance([x,y],centre),s=sectors[(lo-1+sectors.length)%sectors.length];
+    for(const c of s?.cells||[]) if(r>=c.min-1&&r<=c.max+1) {const hit=c.at(x,y);if(hit.inside) return hit.h;}
+    // Rounding at shared rays may put a point on its neighbour's sector.
+    for(const c of grid.get(`${Math.floor(x/gridStep)}:${Math.floor(y/gridStep)}`)||[]) {const hit=c.at(x,y);if(hit.inside) return hit.h;}
+    return undefined;
+  }
+  return {geo,candidates,sample};
 }
 
-export function roadGeometry(data, height, { radiusFt=450 }={}) {
-  const f=frame(data,height,radiusFt),out=mesh();
-  function fill(poly,colour) {
+export function terrainGeometry(data, options) { return terrainSurface(data,options).geo; }
+
+export function roadGeometry(data, height, { radiusFt=450, tier='high', rect, centre, lot }={}) {
+  const f=frame(data,height,radiusFt,rect,centre),out=mesh();
+  const surface=terrainSurface(data,{...f,radiusFt:f.radius,tier,height});
+  const ring=lot?cleanRing(lot):null;
+  const lotTriangles=ring?THREE.ShapeUtils.triangulateShape(ring.map(p=>new THREE.Vector2(...p)),[]).map(ids=>{
+    const t=ids.map(i=>ring[i]);return area(t)<0?t.reverse():t;
+  }):null;
+  function fill(poly,colour,lift) {
     if(Math.abs(area(poly))<EPS) return;
-    for(const part of outsideRect(poly,f.rect)) {
+    let parts=[poly];
+    if(lotTriangles) for(const t of lotTriangles) parts=parts.flatMap(p=>outsideConvex(p,t));
+    else parts=outsideRect(poly,f.rect);
+    for(const part of parts) {
       const clipped=circleClip(part,f.centre,f.radius);
-      for(let i=1;i<clipped.length-1;i++) upTriangle(out,clipped[0],clipped[i],clipped[i+1],height,colour,.15);
+      if(clipped.length<3) continue;
+      if(lotTriangles) {
+        const yard=insideRect(clipped,f.rect);
+        for(let i=1;i<yard.length-1;i++) upTriangle(out,yard[0],yard[i],yard[i+1],height,colour,lift);
+      }
+      for(const p of outsideRect(clipped,f.rect)) for(const cell of surface.candidates(p)) {
+        let piece=p;
+        for(let j=0;j<3;j++) piece=clip(piece,q=>cross(cell.points[j],cell.points[(j+1)%3],q));
+        // Splitting at mesh edges, rather than just sampling road vertices,
+        // keeps the entire ribbon on the terrain's chords, across its width.
+        for(let i=1;i<piece.length-1;i++) upTriangle(out,piece[0],piece[i],piece[i+1],(x,y)=>surface.sample(x,y)??cell.at(x,y).h,colour,lift);
+      }
     }
   }
   for(const road of data.roads||[]) {
     const pts=road.points.filter((p,i)=>!i||distance(p,road.points[i-1])>EPS);
     if(pts.length<2 || f.radius<=0) continue;
-    const half=road.width_ft/2,colour=road.cls==='street_limited'?[.145,.15,.155]:[.105,.11,.12];
+    const half=road.width_ft/2,colour=road.cls==='street_limited'?[.145,.15,.155]:[.105,.11,.12],lift=road.cls==='street_limited'?.16:.15;
     const normals=pts.slice(1).map((p,i)=>{const a=pts[i],len=distance(a,p);return [-(p[1]-a[1])/len,(p[0]-a[0])/len];});
     const offsets=pts.map((p,i)=>{
       if(!i) return normals[0].map(v=>v*half);
@@ -239,15 +327,15 @@ export function roadGeometry(data, height, { radiusFt=450 }={}) {
       const at=(p,q,t)=>[p[0]+(q[0]-p[0])*t,p[1]+(q[1]-p[1])*t];
       for(let j=0;j<n;j++) {
         const l0=at(al,bl,j/n),r0=at(ar,br,j/n),l1=at(al,bl,(j+1)/n),r1=at(ar,br,(j+1)/n);
-        fill([l0,r0,r1],colour);fill([l0,r1,l1],colour);
+        fill([l0,r0,r1],colour,lift);fill([l0,r1,l1],colour,lift);
       }
-      if(i>0 && !offsets[i]) for(const sign of [-1,1]) fill([a,shifted(a,normals[i-1].map(v=>v*half),sign),shifted(a,normal,sign)],colour);
+      if(i>0 && !offsets[i]) for(const sign of [-1,1]) fill([a,shifted(a,normals[i-1].map(v=>v*half),sign),shifted(a,normal,sign)],colour,lift);
     }
     // Round filled caps also cover the ends of separately compiled junctions.
     const n=Math.max(8,Math.ceil(TAU*half/12));
     for(const p of [pts[0],pts.at(-1)]) for(let i=0;i<n;i++) {
       const a=TAU*i/n,b=TAU*(i+1)/n;
-      fill([p,[p[0]+half*Math.cos(a),p[1]+half*Math.sin(a)],[p[0]+half*Math.cos(b),p[1]+half*Math.sin(b)]],colour);
+      fill([p,[p[0]+half*Math.cos(a),p[1]+half*Math.sin(a)],[p[0]+half*Math.cos(b),p[1]+half*Math.sin(b)]],colour,lift);
     }
   }
   return geometry(out);
@@ -294,8 +382,8 @@ function insetRing(ring,inset) {
   });
 }
 
-export function houseGeometry(data, height, { radiusFt=450 }={}) {
-  const f=frame(data,height,radiusFt),walls=mesh(),roofs=mesh();
+export function houseGeometry(data, height, { radiusFt=450, rect, centre }={}) {
+  const f=frame(data,height,radiusFt,rect,centre),walls=mesh(),roofs=mesh();
   const siding=[[.46,.34,.235],[.52,.45,.34],[.39,.40,.38],[.28,.34,.39]];
   for(const h of data.houses||[]) {
     let outline=cleanRing(h.outline);
@@ -306,7 +394,7 @@ export function houseGeometry(data, height, { radiusFt=450 }={}) {
     if([...outline,...(h.roof==='flat'?[]:cs)].some(p=>distance(p,f.centre)>f.radius)) continue;
     const base=Math.min(...outline.map(p=>height(...p)),height(...centroid(outline)));
     const rise=h.roof==='flat'?0:Math.max(0,Math.min(Math.min(rectangle.length,rectangle.width)/2*Math.tan(Math.PI/6),h.height_ft-8));
-    const wallHeight=h.roof==='flat'?h.height_ft:Math.max(8,h.height_ft-rise),plate=base+wallHeight;
+    const wallHeight=Math.max(8,h.height_ft-rise),plate=base+wallHeight;
     const t=h.tone*(siding.length-1),i=Math.min(siding.length-2,Math.floor(t));
     let colour=mix(siding[i],siding[i+1],t-i);
     if(h.estimated) colour=mix(colour,[.68,.69,.70],.35);
@@ -318,12 +406,16 @@ export function houseGeometry(data, height, { radiusFt=450 }={}) {
       const inner=insetRing(outline,.5);
       for(let j=0;j<outline.length;j++) {
         const k=(j+1)%outline.length;
-        wall(roofs,outline[j],outline[k],plate,plate+2,roofColour);
+        wall(walls,outline[j],outline[k],plate,plate+2,colour);
         wall(roofs,inner[k],inner[j],plate,plate+2,roofColour);
         upTriangle(roofs,outline[j],outline[k],inner[k],()=>plate+2,roofColour);
         upTriangle(roofs,outline[j],inner[k],inner[j],()=>plate+2,roofColour);
       }
     } else {
+      // The pitched shell overhangs non-rectangular outlines. Close its
+      // underside with a roof-coloured, down-facing soffit at the plate.
+      triangle(roofs,world(cs[0],plate),world(cs[2],plate),world(cs[1],plate),roofColour);
+      triangle(roofs,world(cs[0],plate),world(cs[3],plate),world(cs[2],plate),roofColour);
       const {box,point,length,width}=rectangle,mid=(box[1]+box[3])/2;
       const inset=h.roof==='hip'?Math.min(width/2,length/2):0;
       const r0=point(box[0]+inset,mid),r1=point(box[2]-inset,mid),top=plate+rise;
@@ -356,16 +448,28 @@ function random(seed) {
   t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);
   return ((t^(t>>>14))>>>0)/4294967296;
 }
-export function woodCards(data, height, { radiusFt=450, tier='high' }={}) {
-  const f=frame(data,height,radiusFt),step=Math.sqrt(450),candidates=[];
+export function woodCards(data, height, { radiusFt=450, tier='high', rect, centre }={}) {
+  const f=frame(data,height,radiusFt,rect,centre),step=Math.sqrt(450),candidates=[],seen=new Set();
+  const roadSegments=(data.roads||[]).flatMap(r=>r.points.slice(1).map((p,i)=>({a:r.points[i],b:p,clearance:r.width_ft/2+3})));
+  const houses=(data.houses||[]).map(h=>h.outline);
+  function onRoad(x,y) {
+    return roadSegments.some(({a,b,clearance})=>{
+      const dx=b[0]-a[0],dy=b[1]-a[1],len=dx*dx+dy*dy;
+      const t=len?Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/len)):0;
+      return Math.hypot(x-a[0]-dx*t,y-a[1]-dy*t)<=clearance;
+    });
+  }
   for(const cover of data.cover||[]) {
     if(cover.kind!=='wood') continue;
     const seed=hash(JSON.stringify(cover.rings)),box=bounds(cover.rings[0]);
     const minX=Math.max(box[0],f.centre[0]-f.radius),maxX=Math.min(box[2],f.centre[0]+f.radius);
     const minY=Math.max(box[1],f.centre[1]-f.radius),maxY=Math.min(box[3],f.centre[1]+f.radius);
     for(let j=Math.floor(minY/step);j<=Math.floor(maxY/step);j++) for(let i=Math.floor(minX/step);i<=Math.floor(maxX/step);i++) {
+      const cell=`${i}:${j}`;if(seen.has(cell)) continue;
       const id=hash(`${seed}:${i}:${j}`),x=(i+.2+.6*random(id))*step,y=(j+.2+.6*random(id^0xAE87))*step;
       if(distance([x,y],f.centre)>f.radius || inRect(x,y,f.rect) || !inCover(x,y,cover)) continue;
+      seen.add(cell);
+      if(onRoad(x,y)||houses.some(r=>inRing(x,y,r))) continue;
       candidates.push({x,y,id});
     }
   }
