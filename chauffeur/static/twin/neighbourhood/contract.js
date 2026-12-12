@@ -2,10 +2,19 @@
 // every neighbourhood builder reads. Plan feet (x east of the plan origin along
 // the street, y toward the lot; three's z = -y). Heights are feet above datum 0,
 // the map's ground at the home footprint. services/twin_neighbourhood.py writes it.
-export const NEIGHBOURHOOD_VERSION = 1;
+export const NEIGHBOURHOOD_VERSION = 2;
 export const STATUSES = ['ready', 'fetching', 'none', 'unavailable'];
 export const ROAD_CLASSES = ['street', 'street_limited', 'tertiary', 'secondary', 'primary'];
-export const ROOFS = ['gable', 'hip', 'flat'];
+export const ROOF_KINDS = ['gable', 'hip', 'flat'];
+export const OPENING_KINDS = ['window', 'door', 'garage'];
+export const STYLE_SOURCES = ['vision', 'plan'];
+// Version 2 houses are drawn in the twin's style. Each house has a local frame
+// (plan = origin + rotate(angle_deg) * local) whose axes follow its outline, so
+// roof sections are twin roof sections (twin_roof.js planes) in local feet.
+// Openings sit on outline edges: edge i runs outline[i] -> outline[i+1], at_ft
+// is the distance from outline[i] to the opening's centre, sill_ft is measured
+// from the storey floor. Colours are sRGB '#rrggbb'. Shrubs [x, y, radius] and
+// trees [x, y, height] are plan feet.
 export const COVER_KINDS = ['grass', 'park', 'scrub', 'crop', 'wood', 'water'];
 export const MISSING = ['elevation', 'land_cover', 'footprints'];
 export const GROUND_NODATA = -32768;
@@ -16,6 +25,38 @@ export const BLEND_FT = 30;
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 const point = p => Array.isArray(p) && p.length === 2 && p.every(finite);
 const ring = (r, min) => Array.isArray(r) && r.length >= min && r.every(point);
+const hex = v => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+const id = v => typeof v === 'string' && v.length > 0;
+const rect = r => Array.isArray(r) && r.length === 4 && r.every(finite) && r[2] > r[0] && r[3] > r[1];
+const triples = list => Array.isArray(list) && list.every(t => Array.isArray(t) && t.length === 3 && t.every(finite) && t[2] > 0);
+
+function sectionProblem(s) {
+  if (!s || !ROOF_KINDS.includes(s.kind) || !rect(s.rect) || !(s.plate > 0) || !finite(s.overhang) || s.overhang < 0) return true;
+  if (s.kind !== 'flat' && (!['x', 'y'].includes(s.ridge) || !(s.pitch > 0) || s.pitch > 24)) return true;
+  if (s.ends !== undefined && (!s.ends || typeof s.ends !== 'object' || !Object.entries(s.ends).every(
+    ([k, v]) => ['x0', 'x1', 'y0', 'y1'].includes(k) && ['gable', 'hip'].includes(v)))) return true;
+  return false;
+}
+
+// One house: the names of its broken parts (empty when valid).
+export function houseProblems(h) {
+  const n = Array.isArray(h?.outline) ? h.outline.length : 0, edge = e => Number.isInteger(e) && e >= 0 && e < n;
+  const bad = [];
+  if (!id(h?.id) || !ring(h.outline, 3) || typeof h.estimated !== 'boolean' || !['map', 'estimate'].includes(h.height_source)) bad.push('shape');
+  if (!h?.local || !point(h.local.origin) || !finite(h.local.angle_deg)) bad.push('local');
+  if (!(h?.storeys >= 1 && h.storeys <= 4) || !(h.plate_ft > 0) || !(h.height_ft > 0)) bad.push('storeys');
+  if (!Array.isArray(h?.sections) || !h.sections.length || h.sections.some(sectionProblem)) bad.push('sections');
+  if (!edge(h?.front)) bad.push('front');
+  if (!Array.isArray(h?.openings) || h.openings.some(o => !OPENING_KINDS.includes(o?.kind) || !edge(o.edge)
+      || !finite(o.at_ft) || !(o.width_ft > 0) || !(o.height_ft > 0) || !finite(o.sill_ft) || o.sill_ft < 0
+      || !Number.isInteger(o.storey) || o.storey < 0)) bad.push('openings');
+  if (h?.stoop !== null && (!h?.stoop || !edge(h.stoop.edge) || !finite(h.stoop.at_ft)
+      || !(h.stoop.width_ft > 0) || !(h.stoop.depth_ft > 0) || !(h.stoop.height_ft >= 0))) bad.push('stoop');
+  const f = h?.finish;
+  if (!f || !id(f.cladding) || !hex(f.wall) || !id(f.roof_material) || !hex(f.roof) || !hex(f.trim)) bad.push('finish');
+  if (!triples(h?.shrubs) || !triples(h?.trees)) bad.push('planting');
+  return bad;
+}
 
 // Older kept maps have no refresh envelope. Reading the default never mutates them.
 export function refreshState(data) {
@@ -52,10 +93,10 @@ export function validateNeighbourhood(data) {
   } else if (!data.missing.includes('elevation')) bad('ground missing but not reported');
   for (const [i, r] of (Array.isArray(data.roads) ? data.roads : (bad('roads'), [])).entries())
     if (!ROAD_CLASSES.includes(r?.cls) || !(r.width_ft > 0) || !ring(r.points, 2) || typeof r.id !== 'string') bad('road ' + i);
+  const st = data.style;
+  if (!st || typeof st.name !== 'string' || !STYLE_SOURCES.includes(st.source) || !id(st.stamp)) bad('style');
   for (const [i, h] of (Array.isArray(data.houses) ? data.houses : (bad('houses'), [])).entries())
-    if (typeof h?.id !== 'string' || !ring(h.outline, 3) || !(h.height_ft > 0) || !['map', 'estimate'].includes(h.height_source)
-        || !ROOFS.includes(h.roof) || !(h.ridge_deg === null || finite(h.ridge_deg)) || typeof h.estimated !== 'boolean'
-        || !finite(h.tone) || h.tone < 0 || h.tone > 1) bad('house ' + i);
+    if (houseProblems(h).length) bad('house ' + i);
   for (const [i, c] of (Array.isArray(data.cover) ? data.cover : (bad('cover'), [])).entries())
     if (!COVER_KINDS.includes(c?.kind) || !Array.isArray(c.rings) || !c.rings.length || !c.rings.every(r => ring(r, 3))) bad('cover ' + i);
   return errors;
@@ -71,6 +112,12 @@ export function decodeHeights(b64) {
     out[i] = v === GROUND_NODATA ? NaN : v / 10;
   }
   return out;
+}
+
+// Local house feet -> plan feet.
+export function housePoint(house, [x, y]) {
+  const a = house.local.angle_deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), [ox, oy] = house.local.origin;
+  return [ox + x * c - y * s, oy + x * s + y * c];
 }
 
 // Bilinear map height in feet at plan (x, y); NaN off the grid or on no-data.
