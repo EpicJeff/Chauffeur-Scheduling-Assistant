@@ -93,7 +93,8 @@ FIREPLACE_MODEL_SHOTS = ('twin-fireplace-model-turn0', 'twin-fireplace-model-tur
 OPT_IN_SHOTS += FIREPLACE_MODEL_SHOTS
 ALPHA_STONE_STILLS = ('twin-alpha-stone', 'twin-alpha-stone-focus', 'twin-alpha-stone-close')
 OPT_IN_SHOTS += ('twin-alpha-stone',)
-OPT_IN_SHOTS += ('twin-grade-marks-close',)
+REFERENCE_SLOPE_SHOTS = ('twin-reference-slope', 'twin-reference-slope-overview')
+OPT_IN_SHOTS += ('twin-grade-marks-close',) + REFERENCE_SLOPE_SHOTS
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -234,6 +235,8 @@ SURFACE_LABELS.update(dict(zip(ALPHA_STONE_STILLS, (
     'Grill islands: RGBA stone keeps the cutout path, RGB stone loads opaque',
     'Grill island end faces: hidden doors behind the cutout stone'))))
 SURFACE_LABELS['twin-grade-marks-close'] = 'lawn elevation relief at low sun'
+SURFACE_LABELS['twin-reference-slope'] = 'stepped lawn wall and raised pool patio from the lower lawn'
+SURFACE_LABELS['twin-reference-slope-overview'] = 'reference slope and pool patio overview'
 # Islands stand at plan (12, -16) and (20, -16) ft; the close pose sits between their end faces.
 ALPHA_STONE_FOCUS_CAMERA = dict(position=[4.88, 1.8, 8.8], target=[4.88, .45, 4.88])
 ALPHA_STONE_CLOSE_CAMERA = dict(position=[4.88, .9, 6.6], target=[4.88, .45, 4.88])
@@ -345,6 +348,12 @@ GRADE_MARKS_CAMERA = dict(position=[-15, 12, 15], target=[-2.4, .5, 1.5])
 # (-20, 12). Hill rays stay north/west of the patio; the WNW sun is behind us.
 GRADE_MARKS_CLOSE_CAMERA = dict(position=[-6.4008, 1.3716, -10.9728], target=[-6.096, .45, -3.6576])
 GRADE_MARKS_CLOSE_CLOCK = '2026-06-21T18:00:00Z'
+# Plan feet -> scene metres [x, height, -y]. Stand NW of the wall,
+# looking SE toward the pool patio with the cottage beyond it. The WNW
+# late-afternoon sun is behind/beside the camera. Eye is 5 ft above lawn.
+REFERENCE_SLOPE_CAMERA = dict(position=[-7.0104, 1.2192, -13.4112], target=[8.2296, .4572, -10.0584])
+REFERENCE_SLOPE_OVERVIEW_CAMERA = dict(position=[-7.62, 13.716, -24.384], target=[9.144, .4572, -10.3632])
+REFERENCE_SLOPE_CLOCK = '2026-06-21T18:00:00Z'
 
 # Evaluated both in Chromium and in the no-browser DOM regression. A ready
 # scene alone says nothing about an authentication overlay covering its canvas.
@@ -503,6 +512,15 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     ready = path.endsWith('/house/twin') && twin;
     if (final) ready = ready && view.state?.time !== 'night'
       && ['demo-grade-point', 'demo-grade-line'].every(id => view.plan?.site?.grade_marks?.some(m => m.id === id))
+      && !seen('#terrain-card') && !seen('.editor-lot-handle')
+      && document.getElementById('layer-grade')?.getAttribute('aria-pressed') !== 'true';
+  }
+  if (shot === 'twin-reference-slope' || shot === 'twin-reference-slope-overview') {
+    ready = path.endsWith('/house/twin') && twin;
+    if (final) ready = ready && view.state?.time !== 'night'
+      && ['demo-ref-upper-lawn', 'demo-ref-patio-pad'].every(id => view.plan?.site?.terraces?.some(p => p.id === id))
+      && view.plan?.site?.grade_marks?.some(m => m.id === 'demo-ref-lower-fall')
+      && view.plan?.site?.pool?.id === 'demo-ref-pool'
       && !seen('#terrain-card') && !seen('.editor-lot-handle')
       && document.getElementById('layer-grade')?.getAttribute('aria-pressed') !== 'true';
   }
@@ -1223,6 +1241,7 @@ def capture(out, shots, timeout=82, clip=False):
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
         isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-grade-marks', 'twin-grade-marks-close', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
+        isolated += REFERENCE_SLOPE_SHOTS
         isolated += ('twin-robot-mower',)
         isolated += ('twin-sound',)
         isolated += ('twin-mowing-zone-editor',)
@@ -2384,6 +2403,25 @@ def _capture_grade_marks_close(page, save, goto_surface):
     save(page, shot, True)
 
 
+
+def _capture_reference_slope(page, save, goto_surface, shot):
+    """Two closed-editor views of the same invented backyard reference."""
+    goto_surface(page, shot, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+    pose = REFERENCE_SLOPE_CAMERA if shot == 'twin-reference-slope' else REFERENCE_SLOPE_OVERVIEW_CAMERA
+    with _shot_stage(shot, 'reference slope framing'):
+        page.evaluate("""({pose, clock}) => {
+          const v = window.__twin;
+          window.__twinEditor?.terrain?.cancel?.();
+          const grade = document.getElementById('layer-grade');
+          if (grade?.getAttribute('aria-pressed') === 'true') grade.click();
+          v.setView('ext'); v.controls.minDistance = .2;
+          v.controls.maxPolarAngle = Math.PI;
+          v.setTime('now'); v.setClock(clock);
+          v.setCameraState(pose); v.render();
+        }""", dict(pose=pose, clock=REFERENCE_SLOPE_CLOCK))
+    save(page, shot, True)
+
+
 def _capture_twin_daylight(desktop, shots, save, goto_surface, out, now):
     # The shared twin page. Sky orbit runs last and loads its own page, since
     # it moves the clock, tier and camera, and eave streams leave rain behind.
@@ -2458,6 +2496,9 @@ def _capture_twin_daylight(desktop, shots, save, goto_surface, out, now):
                 }""")
     if 'twin-grade-marks-close' in shots:
         _capture_grade_marks_close(desktop, save, goto_surface)
+    for shot in REFERENCE_SLOPE_SHOTS:
+        if shot in shots:
+            _capture_reference_slope(desktop, save, goto_surface, shot)
     if 'twin-first-person' in shots:
         _capture_first_person(desktop, save, goto_surface, out)
     if 'twin-sky-orbit' in shots:
@@ -4049,6 +4090,9 @@ def _run_worker(out, shots, now, guard):
         if any(shot in shots for shot in ('twin-grade-marks', 'twin-grade-marks-close')):
             from tools.demo_seed import seed_grade_marks
             seed_grade_marks()
+        if any(shot in shots for shot in REFERENCE_SLOPE_SHOTS):
+            from tools.demo_seed import seed_reference_slope
+            seed_reference_slope()
         if 'twin-sloped-pad' in shots:
             from tools.demo_seed import seed_sloped_pad
             seed_sloped_pad()
