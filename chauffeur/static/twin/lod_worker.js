@@ -1,7 +1,7 @@
 // No import-map dependencies: module workers receive the page's versioned URL.
 // Also used by the bounded main-thread fallback, with a yield between chunks.
 export async function simplifyMesh(mesh, simplifier, yieldWork = async () => {}) {
-  const { indices, attributes, ratio, error, weights, lockBorder } = mesh;
+  const { indices, attributes, ratio, error, weights, lockBorder, errorAbsolute, areaTolerance } = mesh;
   const names = Object.keys(attributes), hashes = new Map(), source = [], welded = new Uint32Array(indices.length);
   // Match BufferGeometryUtils.mergeVertices' 1e-4 tolerance across ALL
   // attributes, preserving normal/UV/colour seams after the material merge.
@@ -52,8 +52,31 @@ export async function simplifyMesh(mesh, simplifier, yieldWork = async () => {})
   }
   await simplifier.ready;
   await yieldWork();
-  const [reduced] = simplifier.simplifyWithAttributes(welded, positions, 3, values, stride, weights,
-    null, Math.max(3, Math.floor(indices.length * ratio / 3) * 3), error, lockBorder ? ['LockBorder'] : []);
+  const flags = [...(lockBorder ? ['LockBorder'] : []), ...(errorAbsolute ? ['ErrorAbsolute'] : [])];
+  const area = triangles => {
+    let total = 0;
+    for (let i = 0; i < triangles.length; i += 3) {
+      const a = triangles[i] * 3, b = triangles[i + 1] * 3, c = triangles[i + 2] * 3;
+      const ux = positions[b] - positions[a], uy = positions[b + 1] - positions[a + 1], uz = positions[b + 2] - positions[a + 2];
+      const vx = positions[c] - positions[a], vy = positions[c + 1] - positions[a + 1], vz = positions[c + 2] - positions[a + 2];
+      total += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+    }
+    return total;
+  };
+  const sourceArea = areaTolerance === undefined ? 0 : area(welded);
+  let reduced, limit = error;
+  // A small positional error can erase a large area on thin closed trim or
+  // roofing even with borders locked. Neighbour bakes also bound area loss:
+  // tighten error, keeping the original target ratio, rather than forcing a
+  // collapse outside their quality budget. Other LOD callers are unchanged.
+  for (let attempt = 0; ; attempt++) {
+    [reduced] = simplifier.simplifyWithAttributes(welded, positions, 3, values, stride, weights,
+      null, Math.max(3, Math.floor(indices.length * ratio / 3) * 3), limit, flags);
+    if (areaTolerance === undefined || Math.abs(area(reduced) - sourceArea) <= sourceArea * areaTolerance) break;
+    if (limit === 0) { reduced = welded; break; }
+    limit = attempt < 4 ? limit / 2 : 0;
+    await yieldWork();
+  }
   const used = [], remap = new Map(), compact = new Uint32Array(reduced.length);
   for (let i = 0; i < reduced.length; ++i) {
     const v = reduced[i];

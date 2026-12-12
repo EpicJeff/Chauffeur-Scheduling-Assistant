@@ -173,11 +173,28 @@ export function houseTypes(records, profile, {tier='high',centre=[0,0],seed=0}={
 
 export function typePlan(type, profile) {
   const r=type.record,p=copy(r.outline),plate=r.plate_ft,count=Math.max(1,Math.floor(r.storeys));
+  // The generator's upper-floor siding rims use the connected model's mitred
+  // wall footprints. Without them the lower wall stops .8 ft below the next
+  // level but there is no rim to close that band (plain brick exposes it).
+  const offset=distance=>p.map((v,i)=>{
+    const a=p[(i+p.length-1)%p.length],b=p[(i+1)%p.length];
+    const before=Math.hypot(v[0]-a[0],v[1]-a[1]),after=Math.hypot(b[0]-v[0],b[1]-v[1]);
+    const n=[-(v[1]-a[1])/before,(v[0]-a[0])/before],m=[-(b[1]-v[1])/after,(b[0]-v[0])/after];
+    const scale=distance/(1+n[0]*m[0]+n[1]*m[1]);
+    return [v[0]+(n[0]+m[0])*scale,v[1]+(n[1]+m[1])*scale];
+  });
+  const sign=Math.sign(signedArea(p)),middle=offset(sign*.25),inner=offset(sign*.5);
+  const left=sign>0?inner:p,right=sign>0?p:inner;
   const levels=Array.from({length:count},(_,i)=>({id:'L'+i,name:'Level '+(i+1),elevation:i*plate,ceiling:plate,outline:copy(p),...(r.storeys%1&&i===count-1?{half:true}:{})}));
-  const walls=levels.flatMap(l=>p.map((from,i)=>({id:`${l.id}:w${i}`,level:l.id,from,to:p[(i+1)%p.length],exterior:true,height:plate,thickness:.5,
+  const walls=levels.flatMap(l=>middle.map((from,i)=>({id:`${l.id}:w${i}`,level:l.id,from,to:middle[(i+1)%p.length],exterior:true,height:plate,thickness:.5,
+    footprint:copy([left[i],left[(i+1)%p.length],right[(i+1)%p.length],right[i]]),
     // A face slot makes the builder give the inside its interior material.
     faces:{left:{},right:{}}})));
-  const openings=r.openings.filter(o=>o.storey<count).map((o,i)=>({id:'o'+i,wall:`L${o.storey}:w${o.edge}`,at:o.at_ft,width:o.width_ft,sill:o.sill_ft,head:o.sill_ft+o.height_ft,kind:o.kind,...(o.kind==='window'&&profile.window?.grids?{grids:true}:{})}));
+  const openings=r.openings.filter(o=>o.storey<count).map((o,i)=>{
+    const a=p[o.edge],b=p[(o.edge+1)%p.length],length=Math.hypot(b[0]-a[0],b[1]-a[1]);
+    const shift=((a[0]-middle[o.edge][0])*(b[0]-a[0])+(a[1]-middle[o.edge][1])*(b[1]-a[1]))/length;
+    return {id:'o'+i,wall:`L${o.storey}:w${o.edge}`,at:o.at_ft+shift,width:o.width_ft,sill:o.sill_ft,head:o.sill_ft+o.height_ft,kind:o.kind,...(o.kind==='window'&&profile.window?.grids?{grids:true}:{})};
+  });
   const sections=r.sections.map((s,i)=>{
     const section={...copy(s),id:'r'+i,roof:'r'+i,level:levels.at(-1).id,gutters:{x0:false,x1:false,y0:false,y1:false}};
     // Records include all four edge labels; plans accept ridge-end choices only.
