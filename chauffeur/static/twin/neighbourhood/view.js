@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { base } from '../twin_library.js';
 import { yardRect } from '../yard_bounds.js';
 import { validateNeighbourhood } from './contract.js';
-import { neighbourhoodHeight, terrainGeometry, forgetTerrain, roadGeometry, houseGeometry, woodCards, TIER_LIMITS, COVER_COLOURS } from './geometry.js';
+import { neighbourhoodHeight, terrainGeometry, forgetTerrain, roadGeometry, woodCards, TIER_LIMITS, COVER_COLOURS } from './geometry.js';
+
+import { houseParts } from './houses.js';
 
 const FT = .3048;
 // One small canopy per page, shared by mounted views. Retire its GPU reference
@@ -42,21 +44,6 @@ const later = (paused, current) => new Promise(resolve => {
   if(globalThis.requestIdleCallback) requestIdleCallback(run,{timeout:100});
   else setTimeout(run,0);
 });
-function windows(material) {
-  material.customProgramCacheKey=()=> 'neighbourhood-windows-1';
-  material.onBeforeCompile=shader=>{
-    shader.vertexShader='attribute float base; varying vec3 vTwinWindow; varying vec3 vTwinWallNormal; varying float vTwinBase;\n'+shader.vertexShader;
-    shader.vertexShader=shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvTwinWindow=position; vTwinWallNormal=normal; vTwinBase=base;');
-    shader.fragmentShader='varying vec3 vTwinWindow; varying vec3 vTwinWallNormal; varying float vTwinBase;\n'+shader.fragmentShader;
-    shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
-      float twinWindowHeight=mod(max(0.0,vTwinWindow.y-vTwinBase),9.0);
-      float twinWindowBand=step(3.0,twinWindowHeight)*(1.0-step(6.0,twinWindowHeight));
-      vec2 twinWallNormal=abs(normalize(vTwinWallNormal).xz);
-      float twinWindowAlong=twinWallNormal.x>twinWallNormal.y ? vTwinWindow.z : vTwinWindow.x;
-      float twinWindow=twinWindowBand*step(1.3,mod(twinWindowAlong,6.0));
-      diffuseColor.rgb*=mix(1.0,.32,twinWindow);`);
-  };
-}
 function material(name) {
   const m=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9,metalness:0});
   m.name=name;m.userData.materialRole='solid';return m;
@@ -131,16 +118,30 @@ function tag(object) {
 
 export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
   fetchData=()=>fetch(base()+'api/house/twin/neighbourhood').then(r=>r.json()),onChange=()=>{},
-  stageFor=null,isGestureActive=()=>false,getLawnMaterial=()=>null}) {
+  stageFor=null,isGestureActive=()=>false,getLawnMaterial=()=>null,materialFor=()=>({material:null,colour:null})}) {
   const group=tag(new THREE.Group());group.name='neighbourhood';group.scale.setScalar(FT);
   let stopped=false,epoch=0,fetchEpoch=0,timer=null,key=null,hidden=false,payload=null,texture=null;
-  let settleStage=null;
+  let settleStage=null,hiddenDepth=0,captureParent=null;
+  const materials=new Map();
+  function houseMaterial(key) {
+    if(!materials.has(key)) {
+      const [kind,...id]=key.split(':'),role=kind==='wall'?'walls':'roof';
+      const supplied=(kind==='wall'||kind==='roof')?materialFor(id.join(':'),role):null;
+      const m=supplied?.material||material(kind==='roof'?'roof':'neighbourhood-'+kind);
+      m.vertexColors=true;m.needsUpdate=true;
+      if(kind==='wall'||kind==='roof'){m.name=role;m.userData.materialRole=role;}
+      else {m.roughness=kind==='opening'?.25:.8;m.metalness=0;}
+      materials.set(key,{material:m,colour:supplied?.colour??null});
+    }
+    return materials.get(key);
+  }
   let shellsKey=null,builtPayload=null;
   function release(objects,keep=[]) {
-    const geometries=new Set(keep.map(o=>o.geometry)),materials=new Set(keep.map(o=>o.material));
+    const geometries=new Set(keep.map(o=>o.geometry)),keptMaterials=new Set([...keep.map(o=>o.material),...[...materials.values()].map(v=>v.material)]);
     for(const o of objects) {
       if(!geometries.has(o.geometry)){o.geometry.dispose();geometries.add(o.geometry);}
-      if(!materials.has(o.material)){o.material.dispose();materials.add(o.material);}
+      if(!keptMaterials.has(o.material)){o.material.dispose();keptMaterials.add(o.material);}
+      if(!keep.includes(o))o.dispose?.(); // Instanced matrix/colour GPU buffers.
     }
   }
   function clear(keep=[]) {
@@ -171,7 +172,7 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
     const nextShellsKey=shellKey(),nextKey=buildKey(nextShellsKey);
     if(key===nextKey&&builtPayload===data&&group.parent)return true;
     const reuse=builtPayload===data&&shellsKey===nextShellsKey
-      ? group.children.filter(o=>['neighbourhood-walls','neighbourhood-roofs','neighbourhood-woods'].includes(o.name)) : [];
+      ? group.children.filter(o=>o.name.startsWith('neighbourhood-house-')||['neighbourhood-shrubs','neighbourhood-woods'].includes(o.name)) : [];
     const local=tag(new THREE.Group());
     const current=()=>!stopped&&version===epoch&&data===payload;
     const opts={rect,centre:[buildStage.centre[0],-buildStage.centre[1]],radiusFt:buildStage.radius,tier,lawnColour:lawnColour(getLawnMaterial())};
@@ -194,15 +195,55 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
       Object.assign(roads.material,{polygonOffset:true,polygonOffsetFactor:0,polygonOffsetUnits:2});
       if(!reuse.length) {
         await wait();if(!current()){discard();return false;}
-        const houses=houseGeometry(data,h,opts),walls=add(houses.walls,'walls');add(houses.roofs,'roofs');
-        if(tier!=='low')windows(walls.material);else walls.material.customProgramCacheKey=()=> 'neighbourhood-walls-low-1';
+        const generator=houseParts(data,h,{...opts,colourFor:(id,role)=>houseMaterial((role==='walls'?'wall:':'roof:')+id).colour});
+        let step,slice=performance.now(),longestHouse=2.5;
+        do {
+          const start=performance.now();
+          step=generator.next();
+          const now=performance.now();
+          // Decay and cap the estimate: a GC pause must not leave the rest of
+          // a dense build yielding after every house for several seconds.
+          longestHouse=Math.max(2.5,Math.min(3,Math.max(longestHouse*.9,now-start)));
+          // A house is atomic. Reserve its observed cost before starting the
+          // next one, as well as yielding whenever the 4 ms budget is spent.
+          if(!step.done&&(now-slice>=4||now-slice+longestHouse>=4)) {
+            await wait();if(!current()){generator.return();discard();return false;}
+            slice=performance.now();
+          }
+        } while(!step.done);
+        const houses=step.value;
+        for(const [key,part] of houses.parts) {
+          if(!part.indices.length)continue;
+          const geo=new THREE.BufferGeometry();
+          for(const [name,values,size] of [['position',part.positions,3],['normal',part.normals,3],['uv',part.uvs,2],['color',part.colours,3]])geo.setAttribute(name,new THREE.Float32BufferAttribute(values,size));
+          geo.setIndex(part.indices);geo.computeBoundingSphere();
+          const mesh=tag(new THREE.Mesh(geo,houseMaterial(key).material));
+          mesh.name='neighbourhood-house-'+key;mesh.receiveShadow=true;local.add(mesh);
+        }
+        if(houses.shrubs.scales.length) {
+          const geo=new THREE.BufferGeometry(),positions=[];
+          for(let i=0;i<8;i++) {
+            const a=i*Math.PI/4,b=(i+1)*Math.PI/4;
+            positions.push(0,1,0,Math.cos(b),0,Math.sin(b),Math.cos(a),0,Math.sin(a));
+          }
+          geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+          geo.setAttribute('color',new THREE.Float32BufferAttribute(positions.map(()=>1),3));
+          geo.computeVertexNormals();geo.computeBoundingSphere();
+          const shrubs=tag(new THREE.InstancedMesh(geo,houseMaterial('trim').material,houses.shrubs.scales.length)),dummy=new THREE.Object3D(),colour=new THREE.Color();
+          houses.shrubs.scales.forEach((scale,i)=>{
+            dummy.position.fromArray(houses.shrubs.offsets,i*3);dummy.scale.setScalar(scale);dummy.updateMatrix();shrubs.setMatrixAt(i,dummy.matrix);
+            colour.fromArray(houses.shrubs.colours,i*3);shrubs.setColorAt(i,colour);
+          });
+          shrubs.instanceMatrix.needsUpdate=true;shrubs.instanceColor.needsUpdate=true;
+          shrubs.name='neighbourhood-shrubs';shrubs.receiveShadow=true;local.add(shrubs);
+        }
         await wait();if(!current()){discard();return false;}
-        const cards=woodCards(data,h,opts);
+        const cards=woodCards(data,h,opts,houses.trees);
         await wait();if(!current()){discard();return false;}
         texture??=acquireCanopy();const trees=tag(cardMesh(cards,texture,buildStage));trees.name='neighbourhood-woods';local.add(trees);
       }
       const next=[...local.children,...reuse];clear(next);for(const o of next)group.add(o);
-      group.visible=!hidden;scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=data;onChange(handle);return true;
+      group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=data;onChange(handle);return true;
     } catch(error) {discard();if(current()){clear();payload=null;onChange(handle);}return false;}
   }
   const handle={group,ready:null,get data(){return payload;},
@@ -229,12 +270,17 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
       payload=data;
       return build();
     },
+    async hiddenFor(fn) {
+      if(!hiddenDepth++){captureParent=group.parent;group.removeFromParent();}
+      try {return await fn();}
+      finally {if(!--hiddenDepth){if(captureParent&&!stopped&&builtPayload)captureParent.add(group);captureParent=null;}}
+    },
     setWireframe(value){hidden=!!value;group.visible=!hidden;},
     counts(){let draws=0,triangles=0;const programs=new Set();group.traverse(o=>{
       if(!o.isMesh)return;const count=o.isInstancedMesh?o.count:1;
       if(count&&(o.geometry.index?.count??o.geometry.attributes.position.count)){draws++;programs.add(o.material);triangles+=(o.geometry.index?.count??o.geometry.attributes.position.count)/3*count;}
     });return {draws,triangles,programs:programs.size};},
-    dispose(){if(stopped)return;stopped=true;++epoch;++fetchEpoch;clearTimeout(timer);settleStage?.(false);settleStage=null;clear();payload=null;if(texture){releaseCanopy();texture=null;}}
+    dispose(){if(stopped)return;stopped=true;++epoch;++fetchEpoch;clearTimeout(timer);settleStage?.(false);settleStage=null;clear();payload=null;for(const m of new Set([...materials.values()].map(v=>v.material)))m.dispose();materials.clear();if(texture){releaseCanopy();texture=null;}}
   };
   handle.ready=handle.reload();return handle;
 }

@@ -1,0 +1,148 @@
+// Compact scenery in feet. No renderer, DOM, randomness or saved-plan mutations.
+import { housePoint } from './contract.js';
+import { planes, sectionHeight } from '../twin_roof.js';
+
+const EPS=1e-7;
+const linear=n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4;
+const colour=hex=>[1,3,5].map(i=>linear(parseInt(hex.slice(i,i+2),16)/255));
+export function tint(finishHex,materialHex=null) {
+  const finish=colour(finishHex);
+  return materialHex?finish.map((v,i)=>Math.max(.6,Math.min(1.4,v/Math.max(1e-9,colour(materialHex)[i])))):finish;
+}
+const value=(p,[x,y])=>p[0]*x+p[1]*y+p[2];
+const mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
+const area=r=>r.reduce((s,p,i)=>{const q=r[(i+1)%r.length];return s+p[0]*q[1]-q[0]*p[1];},0)/2;
+function centroid(r) {
+  let x=0,y=0,a=0;
+  for(let i=0;i<r.length;i++){const p=r[i],q=r[(i+1)%r.length],c=p[0]*q[1]-q[0]*p[1];a+=c;x+=(p[0]+q[0])*c;y+=(p[1]+q[1])*c;}
+  return [x/(3*a),y/(3*a)];
+}
+function clip(poly,signed) {
+  const out=[];
+  for(let i=0;i<poly.length;i++){
+    const a=poly[i],b=poly[(i+1)%poly.length],u=signed(a),v=signed(b);
+    if(u>=-EPS)out.push(a);
+    if((u>EPS&&v<-EPS)||(u<-EPS&&v>EPS))out.push(mix(a,b,u/(u-v)));
+  }
+  return out.filter((p,i,r)=>!i||Math.hypot(p[0]-r[i-1][0],p[1]-r[i-1][1])>EPS);
+}
+function hash(text){let h=2166136261;for(const c of text){h^=c.charCodeAt(0);h=Math.imul(h,16777619);}return h>>>0;}
+const empty=()=>({positions:[],normals:[],uvs:[],colours:[],indices:[]});
+function face(part,points,uvs,c) {
+  if(points.length<3)return;
+  const a=points[1].map((v,i)=>v-points[0][i]),b=points[2].map((v,i)=>v-points[0][i]);
+  const n=[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],len=Math.hypot(...n);
+  if(len<EPS)return;
+  const start=part.positions.length/3;
+  points.forEach((p,i)=>{part.positions.push(...p);part.normals.push(...n.map(v=>v/len));part.uvs.push(...uvs[i]);part.colours.push(...c);});
+  for(let i=1;i<points.length-1;i++)part.indices.push(start,start+i,start+i+1);
+}
+
+export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,tier='high',colourFor=()=>null}={}) {
+  if(!rect)throw Error('Neighbourhood houses require rect');
+  if(height.rect&&rect.some((v,i)=>v!==height.rect[i]))throw Error('rect option must match height.rect');
+  centre??=[(rect[0]+rect[2])/2,(rect[1]+rect[3])/2];
+  const radius=Math.max(0,Math.min(radiusFt,data.radius_ft)),high=tier!=='low';
+  const result={parts:new Map(),shrubs:{offsets:[],scales:[],colours:[]},trees:[],houses:0};
+  const part=key=>{if(!result.parts.has(key))result.parts.set(key,empty());return result.parts.get(key);};
+  for(const h of data.houses||[]) {
+    const outline=h.outline,ar=area(outline);
+    if(Math.abs(ar)<EPS){yield;continue;}
+    const mid=centroid(outline),over=Math.max(...h.sections.map(s=>s.overhang));
+    // Keep the whole shell, including grown section corners on irregular plans.
+    const roofCorners=h.sections.flatMap(sec=>{
+      const [x0,y0,x1,y1]=sec.rect,o=sec.overhang;
+      return [[x0-o,y0-o],[x1+o,y0-o],[x1+o,y1+o],[x0-o,y1+o]].map(p=>housePoint(h,p));
+    });
+    if(outline.some(p=>Math.hypot(p[0]-centre[0],p[1]-centre[1])+over>radius)||roofCorners.some(p=>Math.hypot(p[0]-centre[0],p[1]-centre[1])>radius)
+        ||mid[0]>rect[0]&&mid[0]<rect[2]&&mid[1]>rect[1]&&mid[1]<rect[3]){yield;continue;}
+    const base=Math.min(...outline.map(p=>height(...p)),height(...mid)),plate=Math.min(...h.sections.map(s=>s.plate));
+    const wall=part('wall:'+h.finish.cladding),roof=part('roof:'+h.finish.roof_material);
+    const wc=tint(h.finish.wall,colourFor(h.finish.cladding,'walls')),rc=tint(h.finish.roof,colourFor(h.finish.roof_material,'roof')),tc=colour(h.finish.trim);
+    const angle=h.local.angle_deg*Math.PI/180,c=Math.cos(angle),s=Math.sin(angle);
+    const local=p=>{const x=p[0]-h.local.origin[0],y=p[1]-h.local.origin[1];return [x*c+y*s,-x*s+y*c];};
+    const world=(p,z)=>[p[0],base+z,-p[1]],roofWorld=(p,z)=>world(housePoint(h,p),z);
+    // Edge coordinates also handle clockwise outlines without changing edge ids.
+    function edgeFrame(i) {
+      const a=outline[i],b=outline[(i+1)%outline.length],length=Math.hypot(b[0]-a[0],b[1]-a[1]),u=[(b[0]-a[0])/length,(b[1]-a[1])/length];
+      const n=ar>0?[u[1],-u[0]]:[-u[1],u[0]];
+      const at=(x,z,out=0)=>world([a[0]+u[0]*x+n[0]*out,a[1]+u[1]*x+n[1]*out],z);
+      function quad(p,x0,x1,z0,z1,col,out=0){let ps=[at(x0,z0,out),at(x1,z0,out),at(x1,z1,out),at(x0,z1,out)],uv=[[x0,z0],[x1,z0],[x1,z1],[x0,z1]];if(ar<0){ps.reverse();uv.reverse();}face(p,ps,uv,col);}
+      return {a,b,length,at,quad};
+    }
+    for(let i=0;i<outline.length;i++) {
+      const e=edgeFrame(i),nx=Math.ceil(e.length/(high?3.5:6)),nz=Math.ceil((plate+1)/8);
+      for(let x=0;x<nx;x++)for(let z=0;z<nz;z++)e.quad(wall,e.length*x/nx,e.length*(x+1)/nx,-1+(plate+1)*z/nz,-1+(plate+1)*(z+1)/nz,wc);
+      // Split at section boundaries and all plane crossings: linear top edges
+      // then meet the twin roof exactly, including two-section cross gables.
+      const a=local(e.a),b=local(e.b),cuts=[0,1];
+      for(const sec of h.sections){
+        for(let axis=0;axis<2;axis++)for(const v of [sec.rect[axis],sec.rect[axis+2]])if(Math.abs(b[axis]-a[axis])>EPS)cuts.push((v-a[axis])/(b[axis]-a[axis]));
+        const ps=planes(sec);for(let j=0;j<ps.length;j++)for(let k=j+1;k<ps.length;k++){const d=ps[j].map((v,i)=>v-ps[k][i]),va=value(d,a),vb=value(d,b);if(Math.abs(va-vb)>EPS)cuts.push(va/(va-vb));}
+      }
+      const ts=[...new Set(cuts.filter(t=>t>=0&&t<=1))].sort((a,b)=>a-b);
+      for(let j=1;j<ts.length;j++){
+        const t0=ts[j-1],t1=ts[j],m=mix(a,b,(t0+t1)/2);
+        const sec=h.sections.filter(sec=>m[0]>=sec.rect[0]-EPS&&m[0]<=sec.rect[2]+EPS&&m[1]>=sec.rect[1]-EPS&&m[1]<=sec.rect[3]+EPS);
+        const top=t=>Math.max(plate,...sec.map(sec=>sectionHeight(sec,...mix(a,b,t))??plate));
+        const z0=top(t0),z1=top(t1);if(Math.max(z0,z1)<=plate+EPS)continue;
+        let ps=[e.at(e.length*t0,plate),e.at(e.length*t1,plate),e.at(e.length*t1,z1),e.at(e.length*t0,z0)],uv=[[e.length*t0,plate],[e.length*t1,plate],[e.length*t1,z1],[e.length*t0,z0]];
+        // Collapse triangle tips before computing the flat normal.
+        const ids=ps.map((_,i)=>i).filter((i)=>!i||Math.hypot(...ps[i].map((v,k)=>v-ps[i-1][k]))>EPS);ps=ids.map(i=>ps[i]);uv=ids.map(i=>uv[i]);
+        if(Math.hypot(...ps[0].map((v,k)=>v-ps.at(-1)[k]))<EPS){ps.pop();uv.pop();}
+        if(ar<0){ps.reverse();uv.reverse();}face(wall,ps,uv,wc);
+      }
+    }
+    for(const sec of h.sections){
+      const o=sec.overhang,[x0,y0,x1,y1]=sec.rect,r=[[x0-o,y0-o],[x1+o,y0-o],[x1+o,y1+o],[x0-o,y1+o]],ps=planes(sec);
+      for(const p of ps){
+        let poly=r;
+        for(const q of ps)if(q!==p)poly=clip(poly,v=>value(q,v)-value(p,v));
+        if(poly.length<3||Math.abs(area(poly))<EPS)continue;
+        // Small edge segments give stable interpolation of normals/UVs at the
+        // long, low-detail eaves without introducing a grid of internal cuts.
+        const boundary=[];
+        for(let i=0;i<poly.length;i++){const a=poly[i],b=poly[(i+1)%poly.length],n=high?Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])/6):1;for(let j=0;j<n;j++)boundary.push(mix(a,b,j/n));}
+        const uv=v=>{const slope=Math.hypot(p[0],p[1]);return slope<EPS?v:[(-p[1]*v[0]+p[0]*v[1])/slope,(p[0]*v[0]+p[1]*v[1])/slope*Math.sqrt(1+slope*slope)];};
+        const mid=centroid(poly);
+        if(high)for(let i=0;i<boundary.length;i++){const vs=[mid,boundary[i],boundary[(i+1)%boundary.length]];face(roof,vs.map(v=>roofWorld(v,value(p,v))),vs.map(uv),rc);}
+        else face(roof,poly.map(v=>roofWorld(v,value(p,v))),poly.map(uv),rc);
+        // Only section boundary edges get fascia, never ridges or hip seams.
+        if(high&&sec.kind!=='flat')for(let i=0;i<poly.length;i++){
+          const a=poly[i],b=poly[(i+1)%poly.length];
+          if(![0,1].some(axis=>[r[0][axis],r[2][axis]].some(v=>Math.abs(a[axis]-v)<EPS&&Math.abs(b[axis]-v)<EPS)))continue;
+          const za=value(p,a),zb=value(p,b),len=Math.hypot(b[0]-a[0],b[1]-a[1]);
+          face(part('trim'),[roofWorld(a,za-.6),roofWorld(b,zb-.6),roofWorld(b,zb),roofWorld(a,za)],[[0,0],[len,0],[len,.6],[0,.6]],tc);
+        }
+      }
+      if(sec.kind==='flat')for(let i=0;i<4;i++){
+        const a=r[i],b=r[(i+1)%4],len=Math.hypot(b[0]-a[0],b[1]-a[1]),inset=.5;
+        const n=[-(b[1]-a[1])/len,(b[0]-a[0])/len],aa=a.map((v,k)=>v+n[k]*inset),bb=b.map((v,k)=>v+n[k]*inset);
+        for(const [vs,uv] of [
+          [[roofWorld(a,sec.plate),roofWorld(b,sec.plate),roofWorld(b,sec.plate+2),roofWorld(a,sec.plate+2)],[[0,0],[len,0],[len,2],[0,2]]],
+          [[roofWorld(bb,sec.plate),roofWorld(aa,sec.plate),roofWorld(aa,sec.plate+2),roofWorld(bb,sec.plate+2)],[[0,0],[len,0],[len,2],[0,2]]],
+          [[roofWorld(a,sec.plate+2),roofWorld(b,sec.plate+2),roofWorld(bb,sec.plate+2),roofWorld(aa,sec.plate+2)],[[0,0],[len,0],[len,inset],[0,inset]]]])face(wall,vs,uv,wc);
+      }
+    }
+    for(const op of h.openings){
+      if(!high&&op.edge!==h.front)continue;
+      const e=edgeFrame(op.edge),lo=Math.max(0,op.at_ft-op.width_ft/2),hi=Math.min(e.length,op.at_ft+op.width_ft/2),floor=op.storey*h.plate_ft,z0=floor+op.sill_ft,z1=Math.min(floor+h.plate_ft,z0+op.height_ft);
+      if(hi<=lo||z1<=z0)continue;
+      const col=op.kind==='window'?colour('#1d2328'):op.kind==='garage'?tc:tc.map(v=>v*.6);
+      e.quad(part(op.kind==='garage'?'trim':'opening'),lo,hi,z0,z1,col,.02);
+      if(high){const t=.35,tr=part('trim');e.quad(tr,lo-t,lo,z0-t,z1+t,tc,.025);e.quad(tr,hi,hi+t,z0-t,z1+t,tc,.025);e.quad(tr,lo,hi,z0-t,z0,tc,.025);e.quad(tr,lo,hi,z1,z1+t,tc,.025);}
+    }
+    if(h.stoop&&high){
+      const st=h.stoop,e=edgeFrame(st.edge),lo=st.at_ft-st.width_ft/2,hi=st.at_ft+st.width_ft/2,d=st.depth_ft,z=st.height_ft;
+      const vs=[e.at(lo,0),e.at(hi,0),e.at(hi,0,d),e.at(lo,0,d),e.at(lo,z),e.at(hi,z),e.at(hi,z,d),e.at(lo,z,d)];
+      for(const ids of [[0,3,2,1],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]]){
+        const order=ar>0?[...ids].reverse():ids;
+        face(part('trim'),order.map(i=>vs[i]),[[0,0],[st.width_ft,0],[st.width_ft,z],[0,z]],colour('#a7a39b'));
+      }
+    }
+    h.shrubs.forEach(([x,y,r],i)=>{if(Math.hypot(x-centre[0],y-centre[1])+r>radius)return;result.shrubs.offsets.push(x,height(x,y),-y);result.shrubs.scales.push(r);result.shrubs.colours.push(...colour(['#435c32','#526b3b','#38532f'][hash(h.id+':'+i)%3]));});
+    h.trees.forEach(([x,y,z],i)=>result.trees.push([x,y,z,hash(h.id+':tree:'+i)/4294967296]));
+    result.houses++;yield;
+  }
+  return result;
+}

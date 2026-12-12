@@ -39,13 +39,19 @@ const inside = (x,y,r=rect) => x>r[0]+1e-5 && x<r[2]-1e-5 && y>r[1]+1e-5 && y<r[
 const ring = (x,y,w,h) => [[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
 function house(x,y,roof='gable', angle=0, w=30, d=20) {
   const a=angle*Math.PI/180;
-  return {id:`${x}:${y}`, outline:ring(-w/2,-d/2,w,d).map(([u,v]) => [x+u*Math.cos(a)-v*Math.sin(a),y+u*Math.sin(a)+v*Math.cos(a)]),
-    height_ft:19, height_source:'map', roof, ridge_deg:angle, estimated:false, tone:.4};
+  return v2House(`${x}:${y}`,ring(-w/2,-d/2,w,d).map(([u,v]) => [x+u*Math.cos(a)-v*Math.sin(a),y+u*Math.sin(a)+v*Math.cos(a)]),
+    {local:{origin:[x,y],angle_deg:angle},sections:[{kind:roof,ridge:'x',rect:[-w/2,-d/2,w/2,d/2],pitch:6,plate:10,overhang:1.5}]});
+}
+function v2House(id,outline,options={}) {
+  const h={id,outline,local:{origin:[0,0],angle_deg:0},height_ft:19,height_source:'map',estimated:false,storeys:1,plate_ft:10,
+    sections:[{kind:'gable',ridge:'x',rect:[0,0,40,30],pitch:6,plate:10,overhang:1.5}],front:0,openings:[],stoop:null,
+    finish:{cladding:'siding',wall:'#aabbcc',roof_material:'roof',roof:'#445566',trim:'#dddccc'},shrubs:[],trees:[],...options};
+  assert.deepEqual(c.houseProblems(h),[]);return h;
 }
 function fixture() {
   const n=201, b=Buffer.alloc(n*n*2);
   for(let j=0;j<n;j++) for(let i=0;i<n;i++) b.writeInt16LE(Math.round(((-1200+i*12)*.02+(-1200+j*12)*.01)*10),2*(j*n+i));
-  return {status:'ready',version:1,stamp:'synthetic',fetched_at:'2026-12-11T00:00:00Z',missing:[],radius_ft:1100,
+  return {status:'ready',version:2,style:{name:'Demo',source:'plan',stamp:'style-1'},stamp:'synthetic',fetched_at:'2026-12-11T00:00:00Z',missing:[],radius_ft:1100,
     frame:{bearing_deg:0,bearing_source:'default',anchor:'geocode',shift_ft:[0,0]},
     ground:{origin:[-1200,-1200],step_ft:12,cols:n,rows:n,heights_b64:b.toString('base64')},
     roads:[{id:'east-west',cls:'street',width_ft:26,points:[[-600,-100],[0,-100],[600,-100]]},
@@ -100,11 +106,25 @@ test('road shared vertices have identical surface normals, including clipped edg
  }
  assert.ok(shared>100);assert.ok(sloped>100,'normals follow the slope');
 });
+const {houseParts}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href);
+const THREE=await import('three');
+function testHouseGeometry(data,height,opts={}) {
+ const gen=houseParts(data,height,opts);let step;do{step=gen.next();}while(!step.done);
+ const out={};
+ for(const [name,prefix] of [['walls','wall:'],['roofs','roof:']]){
+  const pos=[],normal=[],colours=[],uv=[],indices=[];
+  for(const [key,p] of step.value.parts)if(key.startsWith(prefix)){
+   const start=pos.length/3;for(const v of p.positions)pos.push(v);for(const v of p.normals)normal.push(v);for(const v of p.colours)colours.push(v);for(const v of p.uvs)uv.push(v);for(const v of p.indices)indices.push(v+start);
+  }
+  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));geo.setAttribute('normal',new THREE.Float32BufferAttribute(normal,3));geo.setAttribute('color',new THREE.Float32BufferAttribute(colours,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geo.setIndex(indices);out[name]=geo;
+ }
+ return out;
+}
 function build(d,tier='high',r=450,box=rect,lot) {
   const height=g.neighbourhoodHeight(d,box,edge);
   const terrain=g.terrainGeometry(d,{rect:box,radiusFt:r,tier,height});
   const roads=g.roadGeometry(d,height,{radiusFt:r,tier,lot});
-  const {walls,roofs}=g.houseGeometry(d,height,{radiusFt:r});
+  const {walls,roofs}=testHouseGeometry(d,height,{radiusFt:r,tier});
   return {height,terrain,roads,walls,roofs,cards:g.woodCards(d,height,{radiusFt:r,tier})};
 }
 const geometries=b=>['terrain','roads','walls','roofs'].map(k=>b[k]);
@@ -249,10 +269,10 @@ test('S3 card filtering avoids roads/houses without changing surviving seeds; N6
 });
 test('S4 explicit frame is mandatory, consistent, and supports off-centre stages',()=>{
   const plain=(x,y)=>edge(x,y),h=g.neighbourhoodHeight(data,rect,edge);
-  for(const fn of [opts=>g.terrainGeometry(data,{height:plain,...opts}),opts=>g.roadGeometry(data,plain,opts),opts=>g.houseGeometry(data,plain,opts),opts=>g.woodCards(data,plain,opts)]) assert.throws(()=>fn({}),/rect/i);
+  for(const fn of [opts=>g.terrainGeometry(data,{height:plain,...opts}),opts=>g.roadGeometry(data,plain,opts),opts=>testHouseGeometry(data,plain,opts),opts=>g.woodCards(data,plain,opts)]) assert.throws(()=>fn({}),/rect/i);
   for(const centre of [[55,25],[110,20]]) {
     const opts={rect,centre,radiusFt:100,tier:'low'},d={...data,houses:[house(centre[0]+40,centre[1],'hip',0,10,8)],roads:[{cls:'street',width_ft:12,points:[[centre[0]-200,centre[1]+20],[centre[0]+200,centre[1]+20]]}]};
-    const b={terrain:g.terrainGeometry(d,{...opts,height:plain}),roads:g.roadGeometry(d,plain,opts),...g.houseGeometry(d,plain,opts)};
+    const b={terrain:g.terrainGeometry(d,{...opts,height:plain}),roads:g.roadGeometry(d,plain,opts),...testHouseGeometry(d,plain,opts)};
     assert.ok(tris(b.walls)>0&&tris(b.roofs)>0&&tris(b.roads)>0);
     finiteAndClipped(b,100,centre);let seam=0;
     for(const [x,z,y] of vertices(b.terrain)) if(Math.min(Math.abs(x+80),Math.abs(x-80),Math.abs(y+60),Math.abs(y-60))<1e-4) {seam++;assert.ok(Math.min(Math.abs(z-edge(x,y)),Math.abs(z-edge(x,y)+1.5))<1e-4);}
@@ -262,7 +282,7 @@ test('S4 explicit frame is mandatory, consistent, and supports off-centre stages
     for(let i=0;i<cards.count;i++) assert.ok(Math.hypot(cards.offsets[3*i]-centre[0],-cards.offsets[3*i+2]-centre[1])<=100+1e-4);
   }
   assert.ok(!Object.hasOwn(h,'centre'));
-  for(const fn of [opts=>g.terrainGeometry(data,{height:h,...opts}),opts=>g.roadGeometry(data,h,opts),opts=>g.houseGeometry(data,h,opts),opts=>g.woodCards(data,h,opts)]) assert.throws(()=>fn({rect:[-81,-60,80,60]}),/rect/i);
+  for(const fn of [opts=>g.terrainGeometry(data,{height:h,...opts}),opts=>g.roadGeometry(data,h,opts),opts=>testHouseGeometry(data,h,opts),opts=>g.woodCards(data,h,opts)]) assert.throws(()=>fn({rect:[-81,-60,80,60]}),/rect/i);
 });
 test('lot-only road cutout keeps the front street on yard ground, including concave lots',()=>{
   const lot=[[-25,-25],[25,-25],[25,25],[0,25],[0,0],[-25,0]],d={...data,cover:[],roads:[{cls:'street',width_ft:12,points:[[-200,-10],[200,-10]]},{cls:'street',width_ft:12,points:[[-200,10],[200,10]]}]};
@@ -282,18 +302,6 @@ test('lot-only road cutout keeps the front street on yard ground, including conc
     }
     if(ts.every(p=>inside(p[0],p[2]))) for(const axis of [0,2]) assert.ok(Math.max(...ts.map(p=>p[axis]))-Math.min(...ts.map(p=>p[axis]))<=2+1e-4,'in-rect pieces are at most two feet across');
   });assert.ok(probes>100);
-});
-test('S5 pitched soffits face down and cover the roof rectangle; flat parapets use tall siding',()=>{
-  const h=g.neighbourhoodHeight(data,rect,()=>0);
-  for(const roof of ['gable','hip']) {
-    const d={...data,houses:[house(200,0,roof)]},out=g.houseGeometry(d,h);let area=0;
-    triangles(out.roofs,(ts,i)=>{if(out.roofs.attributes.normal.getY(i*3)<-.99) {area+=Math.abs((ts[1][0]-ts[0][0])*(ts[2][2]-ts[0][2])-(ts[1][2]-ts[0][2])*(ts[2][0]-ts[0][0]))/2;assert.ok(ts.every(p=>Math.abs(p[1]-ts[0][1])<1e-5));}});
-    assert.ok(Math.abs(area-600)<1e-3);
-  }
-  const flat=house(200,0,'flat');flat.height_ft=4;const out=g.houseGeometry({...data,houses:[flat]},h),vs=vertices(out.walls),base=Math.min(...vs.map(p=>p[1]))+1;
-  assert.ok(Math.max(...vs.map(p=>p[1]))>=base+10-1e-4);
-  let parapet=0;triangles(out.walls,ts=>{if(ts.every(p=>p[1]>=base+8-1e-4)) parapet++;});assert.equal(parapet,8);
-  const colors=out.walls.attributes.color;for(let i=3;i<colors.array.length;i++) assert.ok(Math.abs(colors.array[i]-colors.array[i%3])<1e-6);
 });
 test('N2 limited streets sit 0.01 feet above ordinary streets',()=>{
   const road={cls:'street',width_ft:20,points:[[150,0],[250,0]]},d={...data,roads:[road],cover:[]},h=g.neighbourhoodHeight(d,rect,edge);
@@ -368,55 +376,11 @@ test('every geometry and card array is byte-identical on repeat builds; max is h
     assert.deepEqual(high.cards,second.cards);
   }
 });
-test('gable ridge follows the supplied angle; hip ridge is inset; flat has a two foot parapet',()=>{
-  const at=g.neighbourhoodHeight(data,rect,()=>0), angle=37, baseHouse=house(200,0,'gable',angle,40,20);
-  const ridge=roof=>{
-    const out=g.houseGeometry({...data,houses:[{...baseHouse,roof}]},at,{radiusFt:450});
-    const vs=vertices(out.roofs), top=Math.max(...vs.map(p=>p[1]));
-    const unique=[...new Map(vs.filter(p=>Math.abs(p[1]-top)<1e-4).map(p=>[`${p[0]},${p[2]}`,p])).values()];
-    return {out,top,unique};
-  };
-  const ga=ridge('gable'),hi=ridge('hip'),fl=ridge('flat');
-  assert.equal(ga.unique.length,2);assert.equal(hi.unique.length,2);
-  const length=r=>Math.hypot(r.unique[1][0]-r.unique[0][0],r.unique[1][2]-r.unique[0][2]);
-  assert.ok(length(hi)<length(ga)-10);
-  const a=ga.unique[0],b=ga.unique[1], rad=angle*Math.PI/180;
-  assert.ok(Math.abs((b[0]-a[0])*Math.sin(rad)-(b[2]-a[2])*Math.cos(rad))<1e-4);
-  const minBase=Math.min(...baseHouse.outline.map(p=>at(...p)),at(200,0));
-  assert.ok(Math.abs(fl.top-(minBase+baseHouse.height_ft+2))<1e-4);
-  const short=g.houseGeometry({...data,houses:[{...baseHouse,height_ft:10}]},at,{radiusFt:450});
-  const wallTop=Math.max(...vertices(short.walls).map(p=>p[1]));
-  assert.ok(wallTop-minBase>=8-1e-4);
-});
-test('walls point outward for either outline winding and roofs point up',()=>{
-  for(const reverse of [false,true]) for(const roof of ['gable','hip','flat']) {
-    const h=house(200,0,roof,31); if(reverse) h.outline.reverse();
-    const out=g.houseGeometry({...data,houses:[h]},high.height,{radiusFt:450});
-    const p=out.walls.attributes.position,n=out.walls.attributes.normal;
-    for(let i=0;i<p.count;i+=3) {
-      const x=(p.getX(i)+p.getX(i+1)+p.getX(i+2))/3-200;
-      const z=(p.getZ(i)+p.getZ(i+1)+p.getZ(i+2))/3;
-      assert.ok(x*n.getX(i)+z*n.getZ(i)>0,'wall normal faces outward');
-    }
-    const rn=out.roofs.attributes.normal;
-    for(let i=0;i<rn.count;i++) assert.ok(rn.getY(i)>=-1e-6||rn.getY(i)<-.999,'roof surfaces face up/outward or are soffits');
-  }
-});
 test('straddling houses are dropped whole, including roof overhang corners',()=>{
   const boundary=house(448,0,'hip'), kept=house(300,0,'gable');
-  const a=g.houseGeometry({...data,houses:[boundary,kept]},high.height,{radiusFt:450});
-  const b=g.houseGeometry({...data,houses:[kept]},high.height,{radiusFt:450});
+  const a=testHouseGeometry({...data,houses:[boundary,kept]},high.height,{radiusFt:450});
+  const b=testHouseGeometry({...data,houses:[kept]},high.height,{radiusFt:450});
   sameGeometry(a.walls,b.walls); sameGeometry(a.roofs,b.roofs);
-});
-test('house foundations use the lowest vertex/centroid; estimates are 35 percent paler',()=>{
-  const h=house(240,80,'hip'), d={...data,houses:[h]};
-  const actual=g.houseGeometry(d,high.height,{radiusFt:450});
-  const estimated=g.houseGeometry({...d,houses:[{...h,estimated:true}]},high.height,{radiusFt:450});
-  const min=Math.min(...h.outline.map(p=>high.height(...p)),high.height(240,80));
-  assert.ok(Math.abs(Math.min(...vertices(actual.walls).map(p=>p[1]))-(min-1))<1e-4);
-  const a=actual.walls.attributes.color,b=estimated.walls.attributes.color;
-  for(let j=0;j<3;j++) assert.ok(Math.abs(b.array[j]-(a.array[j]*.65+[.68,.69,.70][j]*.35))<1e-6);
-  assert.deepEqual(actual.walls.attributes.position.array,estimated.walls.attributes.position.array);
 });
 test('roads drape on terrain cells, fill junctions, colour classes, and handle sharp/repeated points',()=>{
   const roadData={...data,roads:[...data.roads,{id:'sharp',cls:'primary',width_ft:30,points:[[-300,200],[-200,200],[-200,200],[-298,205]]}]};
@@ -479,13 +443,15 @@ test('dense fixture budgets and Node build timings, high and low',()=>{
   for(const tier of ['high','low']) {
     const t=performance.now(),b=build(dense,tier,450,rect,ring(-30,-20,60,40)),ms=performance.now()-t;
     finiteAndClipped(b); assert.ok(total(b)<(tier==='high'?150000:75000));
-    // Houses retain the same shells; terrain, roads and cards accept a tier.
-    // the low TOTAL budget is half the 150k ceiling, not half any arbitrary
-    // fixture's high total. Check the terrain reduction independently.
     if(tier==='high') highTerrain=tris(b.terrain); else assert.ok(tris(b.terrain)<=highTerrain/2);
     console.log('DENSE',tier,JSON.stringify(counts(b)),`total=${total(b)} build_ms=${ms.toFixed(2)}`);
   }
   for(const [tier,b] of [['high',high],['low',low]]) console.log('FIXTURE',tier,JSON.stringify(counts(b)),`total=${total(b)}`);
+});
+test('house trees append cards at h/32 with their supplied seeds and normal culls',()=>{
+ const d={...data,houses:[],roads:[],cover:[]},h=g.neighbourhoodHeight(d,rect,edge);
+ const cards=g.woodCards(d,h,{radiusFt:450},[[200,0,16,.25],[0,0,32,.5],[449,0,32,.7]]);
+ assert.equal(cards.count,1);assert.equal(cards.offsets[0],200);assert.equal(cards.scales[0],.5);assert.equal(cards.seeds[0],.25);
 });
 test('tight corners and cul-de-sac inner edges never fold outside the ribbon',()=>{
   const distanceToSegment=(p,a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy)));return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy);};

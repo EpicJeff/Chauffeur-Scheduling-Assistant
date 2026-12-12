@@ -60,6 +60,17 @@ class StyleTests(unittest.TestCase):
         self.assertEqual(p['garage'],'front'); self.assertEqual(p['source'],'plan')
         self.assertEqual(p,style.plan_profile(copy.deepcopy(PLAN)))
 
+    def test_read_kept_only_for_valid_saved_profile(self):
+        self.assertFalse(style.read()['kept'])
+        tn._write(tn._path('style'),{'source':'vision','stamp':'broken'})
+        self.assertFalse(style.read()['kept'])
+        tn._write(tn._path('style'),style.plan_profile(PLAN))
+        self.assertTrue(style.read()['kept'])
+        self.assertEqual(style.read()['profile']['source'],'plan')
+        style.read_style('kept',[self.png],['front'])
+        self.assertTrue(style.read()['kept'])
+        self.assertEqual(style.read()['profile']['source'],'vision')
+
     def test_clamps_weights_colours_and_material_roles(self):
         for value,expected in ((-100,(3,.5,7.5,2,3,4,0,0,0)), (100,(14,3,12,6,7,16,1,1,2))):
             a=copy.deepcopy(self.answer)

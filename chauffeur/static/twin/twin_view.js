@@ -20,7 +20,7 @@ import { groundAt, buildingGround, buildingBase } from './twin_ground.js';
 import { buildYard, yardKey, yardMaterialKey, yardPartKeys } from './twin_yard.js';
 import { applyYardLook } from './yard_look.js';
 import { applyWaterLook } from './effects/water_surface.js';
-import { base, disposeObject, manifest, currentMaterial, applyMaterialParams, copyMaterialParams, alphaModeOf, scaleStyledFadeAlpha } from './twin_library.js';
+import { base, disposeObject, manifest, materialSlot, kitMaterial, currentMaterial, applyMaterialParams, copyMaterialParams, alphaModeOf, scaleStyledFadeAlpha } from './twin_library.js';
 import { watchMaterialCatalogue } from './material_watch.js';
 import { watchPlantSpecies } from './plant_watch.js';
 import { watchTwinPlan } from './plan_watch.js';
@@ -58,6 +58,7 @@ import { mountTimeScrub, mountNightBrightness } from './sky/time_scrub.js';
 import { defaultStage, mountStageSettings } from './stage_settings.js';
 import { mountNeighbourhood } from './neighbourhood/view.js';
 import { mountNeighbourhoodDrawer } from './neighbourhood/drawer.js';
+import { autoReadStyle } from './neighbourhood/style_read.js';
 import { mountWeatherSettings } from './weather_settings.js';
 import { mountSound } from './sound/mount.js';
 import { weatherState as pickWeather } from './sky/overcast.js';
@@ -3746,7 +3747,18 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     await view.rebuild(plan);
     // Independent of the house root: full rebuilds and bake copies cannot
     // adopt, merge, or dispose this distant scenery.
+    const neighbourMaterials=new Map();
+    const neighbourRole=r=>{
+      const key='role:'+r;
+      if(!neighbourMaterials.has(key))neighbourMaterials.set(key,kitMaterial(r,kit,tier));
+      return neighbourMaterials.get(key);
+    };
     neighbourhood = mountNeighbourhood(scene, {plan,tier,stage:stageForPlan(plan),
+      materialFor(id,role) {
+        const m=materialSlot({id},role,kit,tier,neighbourMaterials,neighbourRole);
+        const ref=kit.materials?.[id]||Object.values(kit.materials||{}).find(r=>(r.id||r.asset)===id);
+        return {material:m,colour:manifest(kit)[id]?.color||manifest(kit)[ref?.id||ref?.asset]?.color||ref?.color||null};
+      },
       edgeHeight:(x,y)=>groundAt(plan,x,y),
       getLawnMaterial:()=>[...(yardGroup?.userData.materials?.values()||[])].find(m=>m.name==='lawn'&&!m.userData.grassUniforms),
       isGestureActive:()=>!!view.isGestureActive?.(),
@@ -3760,6 +3772,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         handle.setWireframe(['wireframe','clay'].includes(state.viewMode));
         reflections.invalidateExclusions?.();
         el.dispatchEvent(new CustomEvent('twinneighbourhoodchange',{detail:handle.data,bubbles:true}));
+        autoReadStyle(view,handle);
         if(!view.looping)render();
       }});
     if(editor)view.neighbourhoodWatcher=watchTwinPlan(view,{neighbourhoodOnly:true});
@@ -3916,6 +3929,7 @@ async function boot() {
     view.energySettings = mountEnergySettings(view);
     view.stageSettings = mountStageSettings(view);
     view.neighbourhoodDrawer = mountNeighbourhoodDrawer(view);
+    autoReadStyle(view,view.neighbourhood);
     view.weatherSettings = mountWeatherSettings(view);
     view.sound = mountSound(view);
     view.timeScrub = mountTimeScrub(view, document.getElementById('twin-time-scrub'));

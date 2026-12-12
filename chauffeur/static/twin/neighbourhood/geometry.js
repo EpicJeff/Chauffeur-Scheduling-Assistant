@@ -397,108 +397,6 @@ export function roadGeometry(data, height, { radiusFt=450, tier='high', rect, ce
   return geo;
 }
 
-function rotatedRectangle(outline,degrees) {
-  function at(angle) {
-    const u=[Math.cos(angle),Math.sin(angle)],v=[-u[1],u[0]];
-    const local=outline.map(p=>[p[0]*u[0]+p[1]*u[1],p[0]*v[0]+p[1]*v[1]]),box=bounds(local);
-    return {u,v,box,area:(box[2]-box[0])*(box[3]-box[1])};
-  }
-  let best;
-  if(degrees!==null && Number.isFinite(degrees)) best=at(degrees*Math.PI/180);
-  else for(let i=0;i<outline.length;i++) {
-    const p=outline[i],q=outline[(i+1)%outline.length],candidate=at(Math.atan2(q[1]-p[1],q[0]-p[0]));
-    if(!best || candidate.area<best.area) best=candidate;
-  }
-  if(degrees===null && best.box[2]-best.box[0]<best.box[3]-best.box[1])
-    best=at(Math.atan2(best.u[1],best.u[0])+Math.PI/2);
-  const {u,v,box}=best;
-  const point=(a,b)=>[a*u[0]+b*v[0],a*u[1]+b*v[1]];
-  return {corners:[[box[0],box[1]],[box[2],box[1]],[box[2],box[3]],[box[0],box[3]]].map(p=>point(...p)),
-    point,box,length:box[2]-box[0],width:box[3]-box[1]};
-}
-function centroid(outline) {
-  let x=0,y=0,a=0;
-  for(let i=0;i<outline.length;i++) {
-    const p=outline[i],q=outline[(i+1)%outline.length],c=p[0]*q[1]-q[0]*p[1];
-    a+=c;x+=(p[0]+q[0])*c;y+=(p[1]+q[1])*c;
-  }
-  return [x/(3*a),y/(3*a)];
-}
-function wall(out,a,b,bottom,top,colour) {
-  triangle(out,world(a,bottom),world(b,bottom),world(b,top),colour);
-  triangle(out,world(a,bottom),world(b,top),world(a,top),colour);
-}
-function insetRing(ring,inset) {
-  return ring.map((p,i)=>{
-    const before=ring[(i+ring.length-1)%ring.length],after=ring[(i+1)%ring.length];
-    const a=distance(before,p),b=distance(p,after),n0=[-(p[1]-before[1])/a,(p[0]-before[0])/a],n1=[-(after[1]-p[1])/b,(after[0]-p[0])/b];
-    const sum=[n0[0]+n1[0],n0[1]+n1[1]],den=sum[0]*n1[0]+sum[1]*n1[1];
-    const k=den>EPS?Math.min(inset/den,2*inset/Math.max(EPS,Math.hypot(...sum))):0;
-    return [p[0]+sum[0]*k,p[1]+sum[1]*k];
-  });
-}
-
-export function houseGeometry(data, height, { radiusFt=450, rect, centre }={}) {
-  const f=frame(data,height,radiusFt,rect,centre),walls=mesh(),roofs=mesh();
-  const bases=[];
-  const siding=[[.46,.34,.235],[.52,.45,.34],[.39,.40,.38],[.28,.34,.39]];
-  for(const h of data.houses||[]) {
-    let outline=cleanRing(h.outline);
-    if(outline.length<3 || Math.abs(area(outline))<EPS) continue;
-    if(area(outline)<0) outline=[...outline].reverse();
-    const rectangle=rotatedRectangle(outline,h.ridge_deg),cs=rectangle.corners;
-    // Dropping a boundary-straddling shell preserves closed roof/wall edges.
-    if([...outline,...(h.roof==='flat'?[]:cs)].some(p=>distance(p,f.centre)>f.radius)) continue;
-    const base=Math.min(...outline.map(p=>height(...p)),height(...centroid(outline)));
-    const wallStart=walls.positions.length/3;
-    const rise=h.roof==='flat'?0:Math.max(0,Math.min(Math.min(rectangle.length,rectangle.width)/2*Math.tan(Math.PI/6),h.height_ft-8));
-    const wallHeight=Math.max(8,h.height_ft-rise),plate=base+wallHeight;
-    const t=h.tone*(siding.length-1),i=Math.min(siding.length-2,Math.floor(t));
-    let colour=mix(siding[i],siding[i+1],t-i);
-    if(h.estimated) colour=mix(colour,[.68,.69,.70],.35);
-    const roofColour=mix([.095,.085,.075],[.055,.07,.085],h.tone);
-    for(let j=0;j<outline.length;j++) wall(walls,outline[j],outline[(j+1)%outline.length],base-1,plate,colour);
-    if(h.roof==='flat') {
-      const indices=THREE.ShapeUtils.triangulateShape(outline.map(p=>new THREE.Vector2(...p)),[]);
-      for(const [a,b,c] of indices) upTriangle(roofs,outline[a],outline[b],outline[c],()=>plate,roofColour);
-      const inner=insetRing(outline,.5);
-      for(let j=0;j<outline.length;j++) {
-        const k=(j+1)%outline.length;
-        wall(walls,outline[j],outline[k],plate,plate+2,colour);
-        wall(roofs,inner[k],inner[j],plate,plate+2,roofColour);
-        upTriangle(roofs,outline[j],outline[k],inner[k],()=>plate+2,roofColour);
-        upTriangle(roofs,outline[j],inner[k],inner[j],()=>plate+2,roofColour);
-      }
-    } else {
-      // The pitched shell overhangs non-rectangular outlines. Close its
-      // underside with a roof-coloured, down-facing soffit at the plate.
-      triangle(roofs,world(cs[0],plate),world(cs[2],plate),world(cs[1],plate),roofColour);
-      triangle(roofs,world(cs[0],plate),world(cs[3],plate),world(cs[2],plate),roofColour);
-      const {box,point,length,width}=rectangle,mid=(box[1]+box[3])/2;
-      const inset=h.roof==='hip'?Math.min(width/2,length/2):0;
-      const r0=point(box[0]+inset,mid),r1=point(box[2]-inset,mid),top=plate+rise;
-      function face(a,b,c) {
-        if(cross(a[0],b[0],c[0])<0) [b,c]=[c,b];
-        triangle(roofs,world(a[0],a[1]),world(b[0],b[1]),world(c[0],c[1]),roofColour);
-      }
-      face([cs[0],plate],[cs[1],plate],[r1,top]);face([cs[0],plate],[r1,top],[r0,top]);
-      face([cs[2],plate],[cs[3],plate],[r0,top]);face([cs[2],plate],[r0,top],[r1,top]);
-      if(h.roof==='hip') {
-        face([cs[1],plate],[cs[2],plate],[r1,top]);face([cs[3],plate],[cs[0],plate],[r0,top]);
-      } else {
-        // Gable end triangles close the shell at the plate. Their winding
-        // follows the same CCW rectangle as the exterior walls.
-        triangle(walls,world(cs[1],plate),world(cs[2],plate),world(r1,top),colour);
-        triangle(walls,world(cs[3],plate),world(cs[0],plate),world(r0,top),colour);
-      }
-    }
-    for(let i=wallStart;i<walls.positions.length/3;i++)bases.push(base);
-  }
-  const wallGeometry=geometry(walls);
-  wallGeometry.setAttribute('base',new THREE.Float32BufferAttribute(bases,1));
-  return {walls:wallGeometry,roofs:geometry(roofs)};
-}
-
 function hash(text) {
   let h=2166136261;
   for(let i=0;i<text.length;i++) {h^=text.charCodeAt(i);h=Math.imul(h,16777619);}
@@ -509,7 +407,7 @@ function random(seed) {
   t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);
   return ((t^(t>>>14))>>>0)/4294967296;
 }
-export function woodCards(data, height, { radiusFt=450, tier='high', rect, centre }={}) {
+export function woodCards(data, height, { radiusFt=450, tier='high', rect, centre }={}, extraTrees=[]) {
   const f=frame(data,height,radiusFt,rect,centre),step=Math.sqrt(450),candidates=[],seen=new Set();
   const roadSegments=(data.roads||[]).flatMap(r=>r.points.slice(1).map((p,i)=>({a:r.points[i],b:p,clearance:r.width_ft/2+3})));
   const houses=(data.houses||[]).map(h=>h.outline);
@@ -534,6 +432,11 @@ export function woodCards(data, height, { radiusFt=450, tier='high', rect, centr
       candidates.push({x,y,id});
     }
   }
+  for(const [x,y,h,seed] of extraTrees) {
+    const scale=h/32;
+    if(distance([x,y],f.centre)+12*scale>f.radius || inRect(x,y,f.rect) || onRoad(x,y))continue;
+    candidates.push({x,y,id:hash(String(seed)),scale,seed});
+  }
   const cap=limits(tier).cards;
   // Hash order decorrelates selection from both polygon order and distance.
   // An evenly spaced stride across that order retains the whole wood's spread.
@@ -541,8 +444,8 @@ export function woodCards(data, height, { radiusFt=450, tier='high', rect, centr
   const count=Math.min(cap,candidates.length),offsets=new Float32Array(count*3),scales=new Float32Array(count),rotations=new Float32Array(count),seeds=new Float32Array(count);
   for(let i=0;i<count;i++) {
     const p=candidates[Math.floor(i*candidates.length/count)],r=random(p.id^0x45D9);
-    offsets.set([p.x,height(p.x,p.y),-p.y],i*3);scales[i]=.8+.45*r;
-    rotations[i]=TAU*random(p.id^0x71EA);seeds[i]=random(p.id^0xF7A3);
+    offsets.set([p.x,height(p.x,p.y),-p.y],i*3);scales[i]=p.scale??(.8+.45*r);
+    rotations[i]=TAU*random(p.id^0x71EA);seeds[i]=p.seed??random(p.id^0xF7A3);
   }
   return {count,offsets,scales,rotations,seeds};
 }

@@ -180,7 +180,10 @@ def profile(plan):
 
 
 def read():
-    return {'profile':profile(twin_store.current()),'running':_LOCK.locked()}
+    from services import twin_neighbourhood as tn
+    saved = tn._load(tn._path('style'))
+    kept = bool(_FIELDS.issubset(saved) and saved.get('stamp') and saved.get('source') in ('vision','plan'))
+    return {'profile':saved if kept else plan_profile(twin_store.current()),'running':_LOCK.locked(),'kept':kept}
 
 
 def validate(run, renders, cameras):

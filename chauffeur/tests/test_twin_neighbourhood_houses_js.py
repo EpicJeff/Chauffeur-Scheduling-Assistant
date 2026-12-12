@@ -1,0 +1,69 @@
+"""Pure v2 house meshes, run with Node and scratch under system TEMP."""
+from pathlib import Path
+import sys
+from twin_editor_dom import run_node
+from test_twin_neighbourhood_geometry_js import DRIVER as GEOMETRY
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = GEOMETRY.split('const data=fixture();')[0] + r"""
+const {houseParts,tint}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href);
+const {sectionHeight}=await import(pathToFileURL(input.root+'/static/twin/twin_roof.js').href);
+function build(h,opts={},height=()=>3){const gen=houseParts({...fixture(),houses:h},height,{rect:[-10,-10,10,10],...opts});let step,yields=0;do{step=gen.next();if(!step.done)yields++;}while(!step.done);return {...step.value,yields};}
+const points=p=>Array.from({length:p.positions.length/3},(_,i)=>p.positions.slice(3*i,3*i+3));
+for(const kind of ['gable','hip','flat','cross'])test(kind+' roof matches twin planes, covers its rectangle and reaches the overhang',()=>{
+ const h=house(150,0,kind==='cross'?'gable':kind,0,40,30);
+ if(kind==='cross')h.sections.push({...h.sections[0],ridge:'y',rect:[-10,-20,10,20]});
+ const out=build([h]);assert.equal(out.houses,1);assert.equal(out.yields,1);
+ const roof=out.parts.get('roof:'+h.finish.roof_material);assert.ok(roof.indices.length>0);
+ for(const [x,z,ny] of points(roof))assert.ok(h.sections.some(s=>{const v=sectionHeight(s,x-150,-ny);return v!==null&&Math.abs(z-3-v)<.01;}));
+ const ps=points(roof);assert.ok(Math.abs(Math.min(...ps.map(p=>p[0]))-(150-20-h.sections[0].overhang))<.001);
+ // Every point on a dense grid has a roof triangle; no cracks at plane cuts.
+ const covered=(x,y)=>{for(let i=0;i<roof.indices.length;i+=3){const [a,b,c]=roof.indices.slice(i,i+3).map(j=>ps[j]);const cross=(p,q)=>(q[0]-p[0])*(y+p[2])-(q[2]-p[2])*(-1)*(x-p[0]);const signs=[[a,b],[b,c],[c,a]].map(([p,q])=>cross(p,q));if(signs.every(v=>v>=-1e-6)||signs.every(v=>v<=1e-6))return true;}return false;};
+ for(let x=131;x<170;x+=3)for(let y=-14;y<15;y+=3)assert.ok(covered(x,y),`${x},${y} uncovered`);
+});
+test('openings use edge distance, storey floor, outward .02 offset; low keeps front only',()=>{
+ const h=house(150,0,'gable',0,40,30);h.openings=[{kind:'window',edge:0,at_ft:10,width_ft:4,height_ft:5,sill_ft:2,storey:1},{kind:'door',edge:1,at_ft:8,width_ft:3,height_ft:7,sill_ft:0,storey:0}];h.sections[0].plate=20;
+ const hi=build([h]),lo=build([h],{tier:'low'}),p=points(hi.parts.get('opening'));
+ assert.deepEqual(p.slice(0,4).map(v=>v[0]),[138,142,142,138]);
+ for(const v of p.slice(0,4)){assert.ok(Math.abs(-v[2]+15.02)<1e-6);assert.ok(v[1]>=15&&v[1]<=20);}
+ assert.equal(lo.parts.get('opening').indices.length,6);assert.equal(lo.parts.has('trim'),false);
+});
+test('whole-house culling, yard centroid, base minimum and generator yield per input',()=>{
+ const h=house(150,0),out=build([h,house(449,0),house(0,0)]);assert.equal(out.yields,3);assert.equal(out.houses,1);
+ const culled=build([h],{radiusFt:166});assert.equal(culled.houses,0);
+ const low=build([h],{},(x,y)=>x/10+y/10);const wall=points(low.parts.get('wall:'+h.finish.cladding));
+ assert.ok(Math.abs(Math.min(...wall.map(p=>p[1]))-(12.5-1))<1e-6);
+});
+test('tint is linear, catalogue relative and clamped',()=>{
+ const linear=n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4;
+ assert.deepEqual(tint('#808080','#808080'),[1,1,1]);assert.deepEqual(tint('#ffffff','#010101'),[1.4,1.4,1.4]);assert.deepEqual(tint('#000000','#ffffff'),[.6,.6,.6]);
+ assert.ok(Math.abs(tint('#808080',null)[0]-linear(128/255))<1e-12);
+ assert.ok(Math.abs(tint('#888888','#808080')[0]-linear(136/255)/linear(128/255))<1e-12);
+});
+test('outward wall normals for either winding, local roof frame rotates into plan, and stoops are high only',()=>{
+ for(const reverse of [false,true]){
+  const h=house(150,100,'gable',37,40,30);if(reverse)h.outline.reverse();
+  const out=build([h]),p=out.parts.get('wall:'+h.finish.cladding);
+  for(let i=0;i<p.positions.length;i+=3){const [x,z,ny]=p.positions.slice(i,i+3),n=p.normals.slice(i,i+3);assert.ok((x-150)*n[0]+(ny+100)*n[2]>0);}
+  const a=37*Math.PI/180,roof=out.parts.get('roof:'+h.finish.roof_material);
+  for(const [x,z,ny] of points(roof)){const dx=x-150,dy=-ny-100;const v=sectionHeight(h.sections[0],Math.round((dx*Math.cos(a)+dy*Math.sin(a))*1e7)/1e7,Math.round((-dx*Math.sin(a)+dy*Math.cos(a))*1e7)/1e7);assert.ok(Math.abs(z-3-v)<.01);}
+ }
+ const h=house(150,0);h.shrubs=[];h.stoop={edge:0,at_ft:15,width_ft:6,depth_ft:4,height_ft:1};
+ const hi=build([h]);assert.ok(hi.parts.get('trim').indices.length>=36);assert.equal(build([h],{tier:'low'}).parts.has('trim'),false);
+ const tr=hi.parts.get('trim'),ps=points(tr);let top=0;
+ for(let i=0;i<tr.indices.length;i+=3){const ids=tr.indices.slice(i,i+3);if(ids.every(j=>Math.abs(ps[j][1]-4)<1e-7)){top++;assert.ok(tr.normals[ids[0]*3+1]>.99);}}
+ assert.equal(top,2,'stoop top faces up');
+});
+test('repeat output is identical including planting; high reference is 300..700 triangles',()=>{
+ const h=house(150,0,'gable',0,40,30);h.openings=Array.from({length:8},(_,i)=>({kind:'window',edge:i%4,at_ft:7+Math.floor(i/4)*10,width_ft:4,height_ft:5,sill_ft:2,storey:0}));
+ h.shrubs=[[140,-18,2],[145,-18,1.5]];h.trees=[[160,-30,25]];
+ const a=build([h]),b=build([h]);assert.deepEqual(a,b);assert.equal(a.shrubs.offsets[2],18);assert.equal(a.trees[0][2],25);
+ const n=o=>[...o.parts.values()].reduce((n,p)=>n+p.indices.length/3,0),hi=n(a),lo=n(build([h],{tier:'low'}));
+ console.log('HOUSE_TRIANGLES',JSON.stringify({high:hi,low:lo}));assert.ok(hi>=300&&hi<=700);assert.ok(lo<hi*.65);
+});
+console.log(`${passed}/${passed+failed} passed`);if(failed)process.exit(1);
+"""
+if __name__ == '__main__':
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix()})
+    print(out)
+    sys.exit(1 if code is None else code)
