@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import logging
 import math
 from pathlib import Path
 import secrets
@@ -18,7 +19,7 @@ from shapely.strtree import STRtree
 from services import house_map, storage, twin_site, twin_store
 
 FT = 3.28084
-RAW_VERSION = 2
+RAW_VERSION = 3
 COMPILE_VERSION = 2
 RADIUS = 1100
 NODATA = -32768
@@ -31,6 +32,8 @@ _cache = None
 _failures = {}
 _state_files = {}
 _loaded = {}
+_home_secrets = {}
+logger = logging.getLogger(__name__)
 
 
 def _hash(value):
@@ -307,15 +310,28 @@ def _context():
     return home,token,_hash([key,RAW_VERSION]),None
 
 
+def _home_secret():
+    # Only the database holds the random key; kept map files cannot test addresses.
+    path = str(storage.DB_PATH)
+    if path in _home_secrets: return _home_secrets[path]
+    with storage.db_lock:
+        if path not in _home_secrets:
+            secret = storage.get_app_state('twin_neighbourhood_home_secret')
+            if not secret:
+                secret = secrets.token_hex(32)
+                storage.set_app_state('twin_neighbourhood_home_secret',secret)
+            _home_secrets[path] = bytes.fromhex(secret)
+        return _home_secrets[path]
+
+
+def _feature_id(identity, index):
+    if not identity: return 'unknown-'+str(index)
+    return hmac.new(_home_secret(),str(identity).encode('utf-8'),hashlib.sha256).hexdigest()[:16]
+
+
 def _home_key(home):
     if not home: return None
-    # Only the database holds the random key; kept map files cannot test addresses.
-    with storage.db_lock:
-        secret = storage.get_app_state('twin_neighbourhood_home_secret')
-        if not secret:
-            secret = secrets.token_hex(32)
-            storage.set_app_state('twin_neighbourhood_home_secret',secret)
-    return hmac.new(bytes.fromhex(secret),home.encode('utf-8'),hashlib.sha256).hexdigest()
+    return hmac.new(_home_secret(),home.encode('utf-8'),hashlib.sha256).hexdigest()
 
 
 def _state(key,home):
@@ -328,8 +344,7 @@ def _state(key,home):
     _state_files[path] = file_key
     home_key = _home_key(home)
     saved = _failures.get((path,key)) or saved
-    # Preserve existing Shift when upgrading the old unkeyed home marker.
-    matches_home = saved.get('home_key')==home_key or (home and saved.get('home_key')==_hash(home))
+    matches_home = saved.get('home_key')==home_key
     shift = saved.get('shift_ft',[0,0]) if matches_home else [0,0]
     state = dict(saved) if saved.get('key')==key else {'key':key}
     state.update(home_key=home_key,shift_ft=shift)
@@ -423,8 +438,9 @@ def _start(home,token,key):
                     try:
                         site = twin_site.site()
                         _compiled(data,twin_store.current(),site['front_bearing_deg'],site['front_bearing_source'],state['shift_ft'])
-                    except Exception:
-                        pass  # The kept fetch succeeded; the next GET can compile again.
+                    except Exception as exc:
+                        # No provider request runs here; the next GET can compile again.
+                        logger.warning('%s: %s',type(exc).__name__,exc)
         except Exception:
             status,reason = 'unavailable','The map could not be fetched. Try Refresh map later.'
         finally:

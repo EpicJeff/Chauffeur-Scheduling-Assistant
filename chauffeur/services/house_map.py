@@ -425,6 +425,8 @@ def compile_layout(lines, buildings=(), coverage=(), addresses=(), terrain=()):
 
 def _fetch_features(lat, lon, token, *, neighbourhood=False):
     import mapbox_vector_tile
+    if neighbourhood:
+        from services.twin_neighbourhood import _feature_id
     # Legacy: up to four road + nine building + four land-cover requests.
     # Neighbourhood: z16 tiles intersecting the 1,450 ft reach (latitude dependent),
     # plus road/cover tiles and the z14 DEM requests made by fetch_raw.
@@ -474,7 +476,9 @@ def _fetch_features(lat, lon, token, *, neighbourhood=False):
                     points = [[(tx+p[0]/extent-cx)*meters, (ty+p[1]/extent-cy)*meters] for p in part]
                     lines.append(points)
                     identity = str(feature.get('id',len(roads)))
-                    if neighbourhood: identity += f':{tx-math.floor(cx)}:{ty-math.floor(cy)}:{part_index}'
+                    if neighbourhood:
+                        identity = _feature_id(feature.get('id'),len(roads))
+                        identity += f':{tx-math.floor(cx)}:{ty-math.floor(cy)}:{part_index}'
                     roads.append({'id':identity, 'class':props['class'], 'points':points})
 
     # Small houses are filtered out below z16. Fetch the home tile and its
@@ -513,7 +517,8 @@ def _fetch_features(lat, lon, token, *, neighbourhood=False):
             polygons = [geo['coordinates']] if geo['type']=='Polygon' else geo['coordinates'] if geo['type']=='MultiPolygon' else []
             for polygon in polygons:
                 if polygon and len(polygon[0])>=4:
-                    buildings.append({'id':feature.get('id'), 'type':props.get('type','building'),
+                    identity = _feature_id(feature.get('id'),len(buildings)) if neighbourhood else feature.get('id')
+                    buildings.append({'id':identity, 'type':props.get('type','building'),
                                       'height':props.get('height'), 'min_height':props.get('min_height'),
                                       'outline':[local(p) for p in polygon[0]]})
     land_zoom = min(zoom,14)
@@ -635,16 +640,18 @@ def _trim_neighbourhood(data):
     from shapely.geometry import Point,Polygon,LineString
     from shapely.errors import GEOSException
     reach = Point(0,0).buffer(1450/3.28084)
-    def intersects(rings):
+    def kept_rings(rings):
         try:
-            if not rings or any(len({tuple(p) for p in ring})<3 for ring in rings): return False
+            if not rings or len({tuple(p) for p in rings[0]})<3: return None
+            rings = [rings[0],*[ring for ring in rings[1:] if len({tuple(p) for p in ring})>=3]]
             polygon = Polygon(rings[0],rings[1:])
-            return polygon.is_valid and not polygon.is_empty and polygon.intersects(reach)
+            if not polygon.is_valid: polygon = polygon.buffer(0)
+            if not polygon.is_empty and polygon.intersects(reach): return rings
         except (TypeError,ValueError,GEOSException):
-            return False
-    data['buildings'] = [b for b in data['buildings'] if intersects([b.get('outline') or []])]
+            return None
+    data['buildings'] = [b for b in data['buildings'] if kept_rings([b.get('outline') or []])]
     data['roads'] = [r for r in data['roads'] if len(r['points'])>=2 and LineString(r['points']).intersects(reach)]
-    data['terrain'] = [f for f in data['terrain'] if intersects(f.get('rings'))]
+    data['terrain'] = [dict(f,rings=rings) for f in data['terrain'] if (rings:=kept_rings(f.get('rings')))]
     data['addresses'] = [p for p in data['addresses'] if reach.covers(Point(p))]
 
 

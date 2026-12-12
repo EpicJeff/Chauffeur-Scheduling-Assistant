@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 import tempfile
@@ -291,16 +292,31 @@ class FetchTests(unittest.TestCase):
         expected=hmac.new(bytes.fromhex(secret),b'Fixture home',hashlib.sha256).hexdigest()
         self.assertEqual(json.loads(text)['home_key'],expected)
         # A new in-memory state still uses the database marker, across token rotation.
-        tn._loaded.clear(); tn._state_files.clear(); tn._failures.clear()
+        tn._loaded.clear(); tn._state_files.clear(); tn._failures.clear(); tn._home_secrets.clear()
         with patch.object(hm,'lookup_context',return_value=('Fixture home','rotated','new-key')):
             self.assertEqual(tn._state(tn._context()[2],'Fixture home')['shift_ft'],[10,20])
         self.assertEqual(storage.get_app_state(secret_name),secret)
-        # Upgrade the old marker without losing the existing adjustment.
-        state=json.loads(text); state['home_key']=tn._hash('Fixture home')
-        tn._write(tn._path('state'),state)
-        tn.save_shift({'shift_ft':tn._state(tn._context()[2],'Fixture home')['shift_ft']})
-        self.assertEqual(tn._load(tn._path('state'))['home_key'],expected)
-        self.assertEqual(tn._load(tn._path('state'))['shift_ft'],[10,20])
+
+    def test_state_requires_keyed_home_identity(self):
+        key=tn._context()[2]
+        tn._write(tn._path('state'),{'key':key,'home_key':tn._hash('Fixture home'),'shift_ft':[10,20]})
+        self.assertEqual(tn._state(key,'Fixture home')['shift_ft'],[0,0])
+
+    def test_home_secret_is_memoised_per_database(self):
+        key=tn._context()[2]
+        with patch.object(storage,'get_app_state',return_value='11'*32) as get, \
+             patch.object(storage,'set_app_state') as put:
+            first=tn._state(key,'Fixture home')['home_key']
+            tn._state(key,'Fixture home'); tn.revision()
+            self.assertEqual(get.call_count,1); put.assert_not_called()
+            with patch.object(storage,'DB_PATH',str(Path(self.directory)/'other-db.json')), \
+                 patch.object(storage,'get_app_state',return_value='22'*32) as other_get:
+                second=tn._state(key,'Fixture home')['home_key']
+                tn._state(key,'Fixture home')
+                self.assertEqual(other_get.call_count,1)
+            self.assertNotEqual(first,second)
+            self.assertEqual(tn._state(key,'Fixture home')['home_key'],first)
+            self.assertEqual(get.call_count,1)
 
     def test_same_size_shift_writes_and_replace_memo(self):
         tn.refresh(); self.wait()
@@ -334,8 +350,13 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(tn.read()['frame']['shift_ft'],[12,20])
 
     def test_warm_failure_does_not_fail_fetch(self):
-        with patch.object(tn,'_compiled',side_effect=RuntimeError('warm failure')):
+        with patch.object(tn,'_compiled',side_effect=RuntimeError('warm failure')), \
+             self.assertLogs('services.twin_neighbourhood',level='WARNING') as logs:
             tn.refresh(); self.wait()
+        self.assertEqual(len(logs.records),1)
+        self.assertEqual(logs.records[0].levelname,'WARNING')
+        self.assertEqual(logs.records[0].getMessage(),'RuntimeError: warm failure')
+        self.assertIsNone(logs.records[0].exc_info)
         state=tn._load(tn._path('state'))
         self.assertIsNone(state.get('status')); self.assertIsNone(state.get('reason'))
         self.assertEqual(tn.read()['status'],'ready')
@@ -364,7 +385,7 @@ class FetchTests(unittest.TestCase):
         state.pop('raw_stamp'); tn._write(tn._path('state'),state)
         self.assertEqual(tn.revision(),before)
 
-    def test_raw_fetch_skips_degenerate_and_invalid_cover_rings(self):
+    def test_raw_fetch_repairs_invalid_shapes_and_drops_only_degenerate_rings(self):
         data=raw(); data.update(terrainStatus='available',footprintStatus='available')
         data['terrain'] += [
             {'kind':'wood','rings':[[[0,0],[1,1]]]},
@@ -373,12 +394,28 @@ class FetchTests(unittest.TestCase):
             {'kind':'wood','rings':[[[0,0],[10,0],[0,10]],[[1,1],[2,2]]]},
             {'kind':'wood','rings':[[[0,0],None,[0,10]]]},
         ]
+        bowtie=copy.deepcopy(data['terrain'][3]['rings'])
+        touching=[[70,0],[80,0],[80,10],[70,10],[70,0],[60,0],[60,-10],[70,-10],[70,0]]
+        data['buildings'] += [dict(id='touching',type='house',outline=touching),
+                              dict(id='degenerate',outline=[[1,1],[2,2]])]
         with patch.object(hm,'_fetch_features',return_value=data), \
              patch.object(hm,'_fetch_dem',return_value=(data['dem'],False)):
             result=FETCH_RAW(40,-75,'fixture-secret')
-        self.assertEqual(len(result['terrain']),1)
+        self.assertEqual(len(result['terrain']),3)
+        self.assertEqual(result['terrain'][1]['rings'],bowtie)
+        self.assertEqual(len(result['terrain'][2]['rings']),1)
+        self.assertEqual(len(result['buildings']),4)
+        self.assertEqual(result['buildings'][-1]['outline'],touching)
         self.assertNotIn('land_cover',result['missing'])
         self.assertEqual(tn.compile_neighbourhood(dict(result,stamp='trimmed'),PLAN,180,'map',[0,0])['status'],'ready')
+
+    def test_trim_repairs_touching_hole_without_rewriting_geometry(self):
+        rings=[[[70,70],[170,70],[170,170],[70,170]],
+               [[70,80],[90,80],[90,90],[70,90]]]
+        data=raw(); data['terrain']=[{'kind':'wood','rings':copy.deepcopy(rings)}]
+        hm._trim_neighbourhood(data)
+        self.assertEqual(data['terrain'],[{'kind':'wood','rings':rings}])
+        self.assertEqual(tn.compile_neighbourhood(data,PLAN,180,'map',[0,0])['status'],'ready')
 
     def test_cache_inputs_single_flight_and_warm(self):
         compile_fn=tn.compile_neighbourhood
@@ -547,9 +584,12 @@ class FetchTests(unittest.TestCase):
 
     def test_raw_fetch_decoded_features_dem_budget_and_partial(self):
         import mapbox_vector_tile
+        # Keep anonymised ids deterministic for the numeric-token privacy checks.
+        storage.set_app_state('twin_neighbourhood_home_secret','33'*32)
         image=Image.new('RGB',(4,4),(1,134,160)); out=io.BytesIO(); image.save(out,format='PNG')
-        tile={'road':{'features':[{'id':1,'properties':{'class':'primary'},'geometry':{'type':'LineString','coordinates':[[0,0],[4096,4096]]}}]},
-              'building':{'features':[{'id':2,'properties':{'type':'house','height':8,'min_height':1},'geometry':{'type':'Polygon','coordinates':[[[0,0],[100,0],[100,100],[0,100],[0,0]]]}}]}}
+        road_id,building_id=987654321,876543219
+        tile={'road':{'features':[{'id':road_id,'properties':{'class':'primary'},'geometry':{'type':'LineString','coordinates':[[0,0],[4096,4096]]}}]},
+              'building':{'features':[{'id':building_id,'properties':{'type':'house','height':8,'min_height':1},'geometry':{'type':'Polygon','coordinates':[[[0,0],[100,0],[100,100],[0,100],[0,0]]]}}]}}
         from unittest.mock import MagicMock
         calls=[]
         def get(url,**kw):
@@ -567,7 +607,7 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(len(result['roads']),len({road['id'] for road in result['roads']}))
         self.fetch.return_value=result
         with patch.object(tn,'datetime') as clock:
-            # Stable hashes keep random timestamp digits out of the substring privacy check.
+            # Keep refresh metadata deterministic.
             clock.now.return_value=datetime(2026,12,11,15,tzinfo=timezone.utc)
             tn.refresh(); self.wait()
         storage.add_member({'id':'privacy-parent','name':'Parent','role':'parent'})
@@ -582,7 +622,36 @@ class FetchTests(unittest.TestCase):
         tile_coords.update(url.split('/')[-1].split('.')[0] for url in road_urls)
         self.assertTrue(tile_coords)
         for text in (tn._path('raw').read_text(encoding='utf-8'),response.text):
-            for coordinate in tile_coords: self.assertFalse(coordinate in text,'Leaked absolute tile index: '+coordinate)
+            for value in [*tile_coords,str(road_id),str(building_id)]:
+                self.assertIsNone(re.search(r'(?<![\d.])'+re.escape(value)+r'(?![\d.])',text),'Leaked provider id or absolute tile index: '+value)
+        secret=storage.get_app_state('twin_neighbourhood_home_secret')
+        local=lambda value:hmac.new(bytes.fromhex(secret),str(value).encode(),hashlib.sha256).hexdigest()[:16]
+        kept=tn._load(tn._path('raw'))
+        self.assertEqual(kept['raw_version'],3)
+        self.assertTrue(all(r['id'].split(':')[0]==local(road_id) for r in kept['roads']))
+        self.assertTrue(all(b['id']==local(building_id) for b in kept['buildings']))
+        # The second real decode is anonymised again from the original provider ids.
+        with patch.object(hm.requests,'get',side_effect=get),patch.object(mapbox_vector_tile,'decode',return_value=tile),patch.object(hm.maps,'check_usage_limits_and_spikes',return_value=True):
+            self.fetch.return_value=FETCH_RAW(40,-75,'fixture-secret')
+        tn.refresh(); self.wait()
+        again=TestClient(main.app).get('/api/house/twin/neighbourhood',headers=headers)
+        tones=lambda payload:{h['id']:h['tone'] for h in payload['houses']}
+        self.assertTrue(tones(response.json()))
+        self.assertEqual(tones(response.json()),tones(again.json()))
+        self.assertEqual(kept['roads'],tn._load(tn._path('raw'))['roads'])
+        # Missing and zero ids remain local ordinals, never one shared identity.
+        tile['road']['features'][0]['id']=0
+        tile['road']['features'].append(copy.deepcopy(tile['road']['features'][0]))
+        tile['road']['features'][1].pop('id')
+        tile['building']['features'][0]['id']=0
+        tile['building']['features'].append(copy.deepcopy(tile['building']['features'][0]))
+        tile['building']['features'][1].pop('id')
+        with patch.object(hm.requests,'get',side_effect=get),patch.object(mapbox_vector_tile,'decode',return_value=tile),patch.object(hm.maps,'check_usage_limits_and_spikes',return_value=True):
+            unknown=FETCH_RAW(40,-75,'fixture-secret')
+        for field in ('roads','buildings'):
+            self.assertTrue(unknown[field])
+            self.assertTrue(all(item['id'].startswith('unknown-') for item in unknown[field]))
+            self.assertEqual(len(unknown[field]),len({item['id'] for item in unknown[field]}))
         # Optional provider failures keep roads and name each missing piece.
         for failed,missing in (('pngraw','elevation'),('mapbox-terrain-v2','land_cover'),('/16/','footprints')):
             def partial(url,**kw):
