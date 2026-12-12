@@ -96,7 +96,7 @@ function massingChoices(type) {
   if(w>=30&&d>=26)choices.push('cross-gable');
   if(w>=32&&d>=30)choices.push('ell');
   if(Math.max(w,d)>=40&&w>=28&&d>=18&&type.record.storeys>=1.5)choices.push('two-plus-wing');
-  if(w>=18&&d>=14)choices.push('porch-front');
+  if(w>=18&&d>=14&&!type.record.openings.some(o=>o.kind==='garage'))choices.push('porch-front');
   // Garage probability is handled separately, rather than diluting it as
   // other eligible archetypes are added. Its frontage must fit both blocks.
   if(Math.max(w,d)>=44&&w>=28&&d>=18)choices.push('side-gable-garage');
@@ -242,19 +242,20 @@ function massedPlan(type,profile) {
   };
   if(kind==='cross-gable'){
     const depth=4+4*roll('projection-depth'),width=12+8*roll('projection-width'),cx=(x0+x1)/2+(w-width)*.15*(roll('projection-side')-.5);
-    add('main',[x0,y0+depth,x1,y1],count,plate,'x','gable');add('projection',[cx-width/2,y0,cx+width/2,y1],count,plate,'y','gable');
+    const main=add('main',[x0,y0+depth,x1,y1],count,plate,'x','gable'),projection=add('projection',[cx-width/2,y0,cx+width/2,y1],count,plate,'y','gable');
+    projection.pitch=Math.min(projection.pitch,((d-depth)*main.pitch/24-.5)*24/width);
   }else if(kind==='ell'){
     const rects=type.outlineClass==='L'?ellRects(r.outline):[[x0,y0,x1,y0+d*.58],[x0,y0,x0+w*.48,y1]];
     rects.forEach((rect,i)=>add(i?'ell':'main',rect,count,plate,rect[2]-rect[0]>=rect[3]-rect[1]?'x':'y'));
   }else if(kind==='side-gable-garage'||kind==='two-plus-wing'){
-    const width=Math.min(24,w-16,12+8*roll('wing-width')),split=x1-width;
+    const width=Math.min(24,w-16,12+12*roll('wing-width')),split=x1-width;
     const mainCount=kind==='two-plus-wing'?2:count;
     add('main',[x0,y0,split,y1],mainCount,plate,'x',kind==='side-gable-garage'?'gable':null);
     // The wing is set back, but meets the main along a complete bearing edge.
     // A lower pitch and narrower span keep its ridge below even a 1-storey main.
     // Keep the lower bearing within the twin's .8-ft upper-floor rim, which
     // closes the exposed step at the join without a duplicate interior wall.
-    const wing=add(kind==='side-gable-garage'?'garage':'wing',[split,y0+2,x1,Math.min(y1,y0+24)],1,plate-.5,roll('wing-ridge')<.5?'x':'y');
+    const wing=add(kind==='side-gable-garage'?'garage':'wing',[split,y0+2,x1,Math.min(y1,y0+24)],1,plate-.25,roll('wing-ridge')<.5?'x':'y');
     wing.pitch=6+(blocks[0].pitch-6)*roll('wing-pitch');
     if(wing.ridge==='y'&&width>d)wing.ridge='x';
     const main=blocks[0],rise=(main.ridge==='x'?main.rect[3]-main.rect[1]:main.rect[2]-main.rect[0])*main.pitch/24;
@@ -263,49 +264,75 @@ function massedPlan(type,profile) {
   }else if(kind==='porch-front'){
     const depth=6+Math.min(2,d-14)*roll('porch-depth'),main=add('main',[x0,y0+depth,x1,y1],count,plate,'x');
     const width=roll('porch-width')<.5?w:w*2/3,cx=(x0+x1)/2,poly=rectangle([cx-width/2,y0,cx+width/2,y0+depth]);
-    porches.push({id:'front-porch',name:'Front porch',level:'L0',polygon:poly,floor:1,columns:[{at:[cx-width/2+.5,y0+.5],size:.5},{at:[cx+width/2-.5,y0+.5],size:.5}],stairs:[],gutter:false});
+    const spans=Math.ceil((width-1)/10),columns=Array.from({length:spans+1},(_,i)=>({at:[cx-width/2+.5+(width-1)*i/spans,y0+.5],size:.5}));
+    porches.push({id:'front-porch',name:'Front porch',level:'L0',polygon:poly,floor:1,columns,stairs:[],gutter:false});
     if(r.storeys===1.5){
       main.kind='gable';
-      const n=w>=30?2:1,depth=(main.rect[3]-main.rect[1])*.55;
-      for(let i=0;i<n;i++){const cx=x0+w*(i+1)/(n+1);dormers.push({rect:[cx-3,main.rect[1],cx+3,main.rect[1]+depth],parent:main});}
+      const n=w>=30?2:1,depth=(main.rect[3]-main.rect[1])/2,rise=depth*main.pitch/12-1;
+      // Lower the pitch, then narrow the dormer before omitting a tiny one.
+      const pitch=Math.max(4,Math.min(10,rise*24/6)),width=Math.min(6,rise*24/pitch);
+      if(width>=3&&depth>=3)for(let i=0;i<n;i++){const cx=x0+w*(i+1)/(n+1);dormers.push({rect:[cx-width/2,main.rect[1],cx+width/2,main.rect[1]+depth],pitch,parent:main});}
     }
   }
   const section=(block,i)=>({id:'r'+i,roof:'r'+i,level:'L'+(block.storeys-1),kind:block.kind,rect:copy(block.rect),ridge:block.ridge,plate:block.storeys*block.ceiling,pitch:block.pitch,overhang:1,gutters:{x0:false,x1:false,y0:false,y1:false}});
   const sections=blocks.map(section);
   if(porches.length){
     const box=bounds(porches[0].polygon);box[3]+=1;
-    sections.push({...section({rect:box,storeys:1,ceiling:Math.max(7.5,plate-.5),kind:'shed',pitch:2,ridge:'x'},sections.length),low_side:'y0'});
+    sections.push({...section({rect:box,storeys:1,ceiling:Math.max(7.5,plate-.5),kind:roll('porch-roof')<.5?'shed':'hip',pitch:2,ridge:'x'},sections.length),low_side:'y0'});
   }
-  for(const dormer of dormers)sections.push({...section({rect:dormer.rect,storeys:count,ceiling:plate,kind:'gable',pitch:10,ridge:'y'},sections.length),dormer_of:copy(dormer.parent.rect)});
+  for(const dormer of dormers)sections.push({...section({rect:dormer.rect,storeys:count,ceiling:plate,kind:'gable',pitch:dormer.pitch,ridge:'y'},sections.length),dormer_of:copy(dormer.parent.rect)});
   const levels=[],walls=[],openings=[];
-  let entrancePlaced=false,recordGaragePlaced=false;
+  const recordGarage=r.openings.find(o=>o.kind==='garage'),top=Math.max(...blocks.map(b=>b.storeys))-1;
   for(let storey=0;storey<Math.max(...blocks.map(b=>b.storeys));storey++){
     const active=blocks.filter(b=>b.storeys>storey),p=unionOutline(active.map(b=>b.rect));
     // Reuse the existing mitred-footprint, rim and opening conversion path.
     const shell=typePlan({...type,massing:'plain',porch:false,record:{...r,outline:p,storeys:1,sections:[],openings:[],stoop:null}},profile).buildings[0];
     const level={...shell.levels[0],id:'L'+storey,name:'Level '+(storey+1),elevation:storey*plate};
-    if(r.storeys===1.5&&kind!=='two-plus-wing')level.half=true;
+    delete level.half;
+    if(r.storeys%1&&storey===top)level.half=true;
     levels.push(level);
     const levelWalls=shell.walls.map(w=>({...w,id:w.id.replace('L0:',level.id+':'),level:level.id}));walls.push(...levelWalls);
-    let garageWindowPlaced=false;
-    for(let edge=0;edge<p.length;edge++){
-      const a=p[edge],b=p[(edge+1)%p.length],length=Math.hypot(b[0]-a[0],b[1]-a[1]),dx=(b[0]-a[0])/length,dy=(b[1]-a[1])/length,wall=levelWalls[edge];
+    const edges=p.map((a,edge)=>{
+      const b=p[(edge+1)%p.length],length=Math.hypot(b[0]-a[0],b[1]-a[1]),dx=(b[0]-a[0])/length,dy=(b[1]-a[1])/length,wall=levelWalls[edge];
       const mid=[(a[0]+b[0])/2-dy*.1,(a[1]+b[1])/2+dx*.1],owner=active.find(b=>inRect(b.rect,...mid)),front=dx>.9;
+      return {a,b,length,dx,dy,wall,owner,front};
+    });
+    const placed=new Map(),reserve=(e,kind,at,width)=>{if(!placed.has(e))placed.set(e,[]);placed.get(e).push({kind,at,width});};
+    if(!storey){
+      const fronts=edges.filter(e=>e.front);
+      let doorEdge=fronts.find(e=>e.owner?.name==='main'&&e.length>=5)||fronts.find(e=>e.length>=5)||fronts.reduce((a,b)=>!a||b.length>a.length?b:a,null);
+      const doorWidth=Math.min(3,doorEdge.length-1);
+      let doorAt=doorEdge.length/2;
+      if(recordGarage||kind==='side-gable-garage'){
+        const width=recordGarage?.width_ft||16;
+        const fitsGarage=e=>kind==='side-gable-garage'?e.owner?.name==='garage':e.length>=width+3;
+        let garageEdge=fronts.find(e=>e!==doorEdge&&fitsGarage(e));
+        if(!garageEdge&&fitsGarage(doorEdge)){
+          const alternate=fronts.find(e=>e!==doorEdge&&e.length>=5);
+          if(alternate){garageEdge=doorEdge;doorEdge=alternate;doorAt=doorEdge.length/2;}
+        }
+        if(garageEdge)reserve(garageEdge,'garage',garageEdge.length/2,Math.min(width,garageEdge.length-3));
+        else if(doorEdge.length>=width+doorWidth+5){
+          // Leave 1.5 ft at both ends and 2 ft between the entry and garage.
+          reserve(doorEdge,'garage',1.5+width/2,width);doorAt=1.5+width+2+doorWidth/2;
+        }
+      }
+      reserve(doorEdge,'door',doorAt,doorWidth);
+    }
+    let garageWindowPlaced=false;
+    for(const e of edges){
+      const {a,length,dx,dy,wall,owner,front}=e;
       const put=(kind,at,width,height,sill=0)=>{
         const shift=(a[0]-wall.from[0])*dx+(a[1]-wall.from[1])*dy;
         openings.push({id:'o'+openings.length,wall:wall.id,at:at+shift,width,sill,head:sill+height,kind,...(kind==='window'&&profile.window?.grids?{grids:true}:{})});
       };
-      const recordGarage=r.openings.find(o=>o.kind==='garage');
-      if(!storey&&front&&(owner?.name==='garage'||kind!=='side-gable-garage'&&['main','projection'].includes(owner?.name)&&length>=12&&!recordGaragePlaced&&recordGarage)){
-        put('garage',length/2,Math.min(owner.name==='garage'?16:recordGarage.width_ft,length-3),Math.min(7,owner.ceiling-.5));recordGaragePlaced=true;continue;
-      }
-      const door=!storey&&front&&owner?.name==='main'&&!entrancePlaced;
-      if(door){put('door',length/2,3,7);entrancePlaced=true;}
+      const reserved=placed.get(e)||[];
+      for(const o of reserved)put(o.kind,o.at,o.width,o.kind==='garage'?Math.min(7,owner.ceiling-.5):7);
       const win=profile.window||{},width=win.width_ft||3,spacing=(win.spacing_ft||8)*(front?1:2)*(.9+.2*roll('rhythm'));
       const n=Math.min(owner?.name==='garage'?(garageWindowPlaced?0:1):owner?.name==='projection'?2:Infinity,Math.max(0,Math.floor((length-4-width)/spacing)+1));
       for(let j=0;j<n;j++){
         const at=length/2+(j-(n-1)/2)*spacing;
-        if(door&&Math.abs(at-length/2)<(3+width)/2+1.5)continue;
+        if(reserved.some(o=>Math.abs(at-o.at)<(o.width+width)/2+1.5))continue;
         put('window',at,width,Math.min(win.height_ft||4.5,(owner?.ceiling||plate)-3),2.5);
         if(owner?.name==='garage')garageWindowPlaced=true;
       }
@@ -314,7 +341,10 @@ function massedPlan(type,profile) {
   // A front stoop is carved into the recess rather than extending the fit box.
   if(!porches.length&&r.stoop){
     const door=openings.find(o=>o.kind==='door'),wall=walls.find(w=>w.id===door?.wall);
-    if(wall&&wall.from[1]-y0>=4){const cx=wall.from[0]+door.at;porches.push({id:'stoop',name:'Front stoop',level:'L0',polygon:rectangle([cx-3,wall.from[1]-4,cx+3,wall.from[1]]),floor:1,columns:[],stairs:[],gutter:false});}
+    if(wall&&wall.from[1]-y0>=4){
+      const p=levels[0].outline,edge=walls.indexOf(wall),cx=wall.from[0]+door.at,width=Math.min(6,2*(cx-p[edge][0]),2*(p[(edge+1)%p.length][0]-cx));
+      porches.push({id:'stoop',name:'Front stoop',level:'L0',polygon:rectangle([cx-width/2,wall.from[1]-4,cx+width/2,wall.from[1]]),floor:1,columns:[],stairs:[],gutter:false});
+    }
   }
   const plan=typePlan({...type,massing:'plain',porch:false,record:{...r,stoop:null}},profile),building=plan.buildings[0];
   Object.assign(building,{levels,walls,openings,porches,roof:{sections,extensions:[]}});

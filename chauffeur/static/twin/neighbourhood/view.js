@@ -9,7 +9,7 @@ import { houseTypes, typePlan } from './types.js';
 import { bakeType } from './bake.js';
 import { createTypeBatches, textureUnits, installGlassWindows } from './batch.js';
 
-export const NEAR_FT=150;
+export const NEAR_FT=100;
 
 const FT = .3048;
 // One small canopy per page, shared by mounted views. Retire its GPU reference

@@ -152,7 +152,14 @@ assert.equal(gDisposed,gs.size);assert.equal(mDisposed,ms.size);disposeBuiltTwin
 console.log('ok built twin disposed exactly once',gs.size,'geometries',ms.size,'materials');
 const measurements=[];
 for(const type of massingFixtures().types){
- const plan=typePlan(type,massingFixtures().profile),b=await bakeType(plan,kit,'high');checkReleased();quality(b,type.id);verify(()=>continuity(b.source,plan,type.id));
+ const plan=typePlan(type,massingFixtures().profile),building=plan.buildings[0];
+ if(type.id.startsWith('garage-record:'))openingChecks(building,type.id);
+ if(type.id.startsWith('shallow:'))for(const dormer of building.roof.sections.filter(s=>s.dormer_of)){
+  const main=building.roof.sections[0];assert.ok(ridgeHeight(dormer)<=ridgeHeight(main)-1+1e-6);
+  assert.ok(dormer.rect[3]<=(main.rect[1]+main.rect[3])/2+1e-6);
+ }
+ const b=await bakeType(plan,kit,'high');checkReleased();quality(b,type.id);verify(()=>continuity(b.source,plan,type.id));
+ if(type.id.startsWith('garage-record:'))assert.equal(tri(slotGeometry(b.source,'garage'))>0,building.openings.some(o=>o.kind==='garage'),type.id+' planned garage survives bake');
  verify(()=>roofContinuity(b.source,plan,type.id));measurements.push({style:'forced',tier:'high',type:type.id,massing:type.massing,...b.stats});release(b);
 }
 for(const [style,{records,profile}]of Object.entries(input.fixtures))for(const tier of ['high','low']){

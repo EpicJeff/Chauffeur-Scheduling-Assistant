@@ -426,21 +426,45 @@ await check('dense typed budgets measured at every candidate distance on high an
  d.roads=Array.from({length:24},(_,i)=>({id:`dense-${i}`,cls:'street',width_ft:20,points:i%2?[[-600,-360+i*30],[600,-360+i*30]]:[[-360+i*30,-600],[-360+i*30,600]]}));
  d.cover=[{kind:'wood',rings:[ring(-600,-600,1200,1200)]}];
  const results=[];
- for(const tier of ['high','low'])for(const nearFt of [80,100,120,150]){
-  const v=mount(d,{tier,kit:input.kit,nearFt});assert.equal(await v.ready,true);const n=v.counts();
+ const mixed=structuredClone(d);mixed.stamp='dense-mixed';
+ mixed.houses=d.houses.map((old,i)=>{
+  const [x,y]=old.local.origin,[w,depth]=[[52,36],[40,32],[32,28],[44,30]][i%4],h=house(x,y,'gable',0,w,depth);
+  h.storeys=i%2?1.5:2;h.height_ft=h.storeys*h.plate_ft+8;h.sections[0].plate=Math.floor(h.storeys)*h.plate_ft;
+  if(i%4===1)h.outline=[[-w/2,-depth/2],[w/2,-depth/2],[w/2,0],[0,0],[0,depth/2],[-w/2,depth/2]].map(([u,v])=>[x+u,y+v]);
+  h.openings=structuredClone(old.openings);
+  if(i%4===0)h.openings.push({kind:'garage',edge:0,at_ft:12,width_ft:16,height_ft:7,sill_ft:0,storey:0});
+  return h;
+ });
+ const {houseTypes}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href);
+ for(const [fixture,data]of [['small',d],['mixed',mixed]]){
+ const profile=data.profile={stamp:data.style.stamp,cladding:[{material:'siding',weight:1}],roof_materials:['roof'],window:{width_ft:3,height_ft:4,spacing_ft:8},stoop:0};
+ const selected=houseTypes(data.houses,profile,{tier:'high',centre:[0,0]}),byType=new Map(selected.types.map(t=>[t.id,t.massing]));
+ for(const tier of (fixture==='mixed'?['high']:['high','low']))for(const nearFt of [80,100,120,150]){
+  if(fixture==='mixed'){
+   const near=data.houses.filter(h=>Math.hypot(...h.local.origin)<=nearFt);
+   assert.ok(near.some(h=>h.openings.some(o=>o.kind==='garage')&&h.outline[1][0]-h.outline[0][0]>=44));
+   assert.ok(near.some(h=>h.outline.length===6));assert.ok(near.some(h=>h.outline.length===4&&h.outline[1][0]-h.outline[0][0]>=30&&h.outline[2][1]-h.outline[1][1]>=26));
+   assert.ok(near.some(h=>h.storeys===1.5)&&near.some(h=>h.storeys===2));
+  }
+  const v=mount(data,{tier,kit:input.kit,nearFt});assert.equal(await v.ready,true);const n=v.counts();
   const typed=v.group.children.filter(o=>o.isBatchedMesh),twins=new Set(typed.flatMap(o=>o.userData.instances.map(i=>i.house)));
   const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
   const triangles=houses.reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0);
-  const row={tier,nearFt,twinHouses:twins.size,houseTriangles:triangles,totalTriangles:n.triangles,draws:n.draws,textureUnits:Math.max(0,...typed.map(o=>o.userData.textureUnits)),...v.metrics};
+  const archetypes={};for(const id of twins){const massing=byType.get(selected.assign[id].type);archetypes[massing]=(archetypes[massing]||0)+1;}
+  if(fixture==='mixed')assert.ok(Object.keys(archetypes).length>=3,'mixed near ring exercises several archetypes');
+  const archetypeShare=Object.fromEntries(Object.entries(archetypes).map(([kind,n])=>[kind,{houses:n,share:Number((n/twins.size).toFixed(3))}]));
+  const row={fixture,tier,nearFt,twinHouses:twins.size,archetypeShare,houseTriangles:triangles,totalTriangles:n.triangles,draws:n.draws,textureUnits:Math.max(0,...typed.map(o=>o.userData.textureUnits)),...v.metrics};
   assert.equal(v.metrics.error,undefined);results.push(row);console.log('BATCH_BUDGET '+JSON.stringify(row));
   assert.ok(row.textureUnits<16);
   if(tier==='low'){assert.equal(twins.size,0);assert.ok(n.draws<15&&n.triangles<80000);}
   if(tier==='high'&&nearFt>=100){const own=new Set(typed.flatMap(o=>o.userData.instances.filter(i=>i.type.startsWith('own:')).map(i=>i.house)));assert.equal(own.size,12);}
   v.dispose();
  }
- const passing=results.filter(r=>r.tier==='high'&&r.houseTriangles<350000&&r.totalTriangles<450000&&r.draws<30).map(r=>r.nearFt);
+ }
+ const passing=[80,100,120,150].filter(near=>results.filter(r=>r.tier==='high'&&r.nearFt===near).every(r=>r.houseTriangles<350000&&r.totalTriangles<450000&&r.draws<30));
  const {NEAR_FT}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/view.js').href);assert.equal(NEAR_FT,Math.max(...passing));
- const chosen=results.find(r=>r.tier==='high'&&r.nearFt===NEAR_FT);assert.ok(chosen.houseTriangles<350000&&chosen.totalTriangles<450000&&chosen.draws<30);assert.ok(chosen.twinHouses>12,'shared types used beyond nearest twelve');
+ console.log('CHOSEN_NEAR_FT '+NEAR_FT);
+ for(const fixture of ['small','mixed']){const chosen=results.find(r=>r.fixture===fixture&&r.tier==='high'&&r.nearFt===NEAR_FT);assert.ok(chosen.houseTriangles<350000&&chosen.totalTriangles<450000&&chosen.draws<30);assert.ok(chosen.twinHouses>12,'shared types used beyond nearest twelve');}
 });
 
 console.log(`${passed}/${passed+failed} passed`);if(failed)process.exit(1);

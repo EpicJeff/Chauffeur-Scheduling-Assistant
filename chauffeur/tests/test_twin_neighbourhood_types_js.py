@@ -50,7 +50,34 @@ function massingFixtures(){
  const types=kinds.map(massing=>({...structuredClone(base),id:'forced:'+massing,outlineClass:'rectangle',massing,massingSeed:'forced:'+massing}));
  const half=structuredClone(types.find(t=>t.massing==='porch-front'));half.id='forced:half-porch';half.record.storeys=1.5;types.push(half);
  const low=structuredClone(types[0]);low.id='forced:low-plate-garage';low.record.plate_ft=7.5;types.push(low);
+ for(const [w,d]of [[20,14],[24,16]]){
+  const t=structuredClone(half);t.id=`shallow:${w}x${d}`;t.massingSeed='1';t.record.plate_ft=9;
+  t.record.outline=[[-w/2,-d/2],[w/2,-d/2],[w/2,d/2],[-w/2,d/2]];types.push(t);
+ }
+ for(const kind of ['ell','two-plus-wing','cross-gable','side-gable-garage']){
+  const t=structuredClone(types.find(t=>t.massing===kind));t.id='garage-record:'+kind;
+  t.record.openings=[{kind:'garage',edge:0,at_ft:12,width_ft:kind==='cross-gable'?12:16,height_ft:7,sill_ft:0,storey:0}];types.push(t);
+ }
  return {types,profile};
+}
+const ridgeHeight=s=>s.plate+(s.ridge==='x'?s.rect[3]-s.rect[1]:s.rect[2]-s.rect[0])*s.pitch/24;
+function openingChecks(b,label){
+ const doors=b.openings.filter(o=>o.kind==='door');assert.equal(doors.length,1,label+' exactly one entry door');
+ const front=o=>{const w=b.walls.find(w=>w.id===o.wall);assert.equal(w.level,'L0');assert.ok(w.to[0]>w.from[0]&&Math.abs(w.to[1]-w.from[1])<1e-6,label+' front opening');return w;};
+ front(doors[0]);
+ for(const g of b.openings.filter(o=>o.kind==='garage')){
+  const w=front(g),lo=w.from[0]+g.at-g.width/2,hi=lo+g.width;
+  for(const p of b.porches){const xs=p.polygon.map(v=>v[0]),ys=p.polygon.map(v=>v[1]);
+   assert.ok(Math.max(...xs)<=lo||Math.min(...xs)>=hi||Math.max(...ys)<w.from[1]-.5||Math.min(...ys)>w.from[1],label+' porch clear of garage');}
+ }
+ for(const w of b.walls){const os=b.openings.filter(o=>o.wall===w.id).sort((a,b)=>a.at-b.at),len=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
+  for(const o of os)assert.ok(o.at-o.width/2>=-.01&&o.at+o.width/2<=len+.01,label+' opening fits wall');
+  for(let i=1;i<os.length;i++){
+   const a=os[i-1],c=os[i],gap=c.at-c.width/2-a.at-a.width/2;
+   assert.ok(gap>=-.001,label+' openings do not overlap');
+   if([a.kind,c.kind].includes('door')&&[a.kind,c.kind].includes('garage'))assert.ok(gap>=2-.001,label+' garage/door 2ft clearance');
+  }
+ }
 }
 """
 
@@ -69,8 +96,11 @@ function massingPlan(t,profile){
  if(t.massing==='cross-gable'){assert.ok(w>=30&&d>=26);assert.ok(new Set(b.roof.sections.map(s=>s.ridge)).size>1);assert.ok(b.levels[0].outline.length>4);}
  if(t.massing==='ell'){assert.ok(t.outlineClass==='L'||w>=32&&d>=30);assert.ok(b.levels[0].outline.length>=6);}
  if(t.massing==='two-plus-wing'){assert.ok(Math.max(w,d)>=40&&t.record.storeys>=1.5);assert.equal(b.levels.length,2);assert.ok(new Set(b.roof.sections.map(s=>s.plate)).size>1);}
- if(t.massing==='porch-front'){assert.ok(b.porches.some(p=>p.columns.length>=2));if(t.record.storeys===1.5)assert.ok(b.roof.sections.some(s=>s.dormer_of));}
- if(t.massing!=='plain')for(const s of b.roof.sections){assert.equal(s.overhang,1);if(s.kind!=='shed')assert.ok(s.pitch>=6&&s.pitch<=10);}
+ if(t.massing==='porch-front'){assert.ok(b.porches.some(p=>p.columns.length>=2));if(t.record.storeys===1.5&&d>=26)assert.ok(b.roof.sections.some(s=>s.dormer_of));}
+ if(t.massing!=='plain')for(const [i,s]of b.roof.sections.entries()){
+  assert.equal(s.overhang,1);assert.ok(s.pitch>0&&s.pitch<=10);
+  if(!s.dormer_of&&!(t.massing==='cross-gable'&&i===1)&&!(t.massing==='porch-front'&&i===1))assert.ok(s.pitch>=6);
+ }
  return p;
 }
 for(const [style,{records,profile}]of Object.entries(input.fixtures))for(const tier of ['high','low']){
@@ -113,7 +143,73 @@ for(const tier of ['high','low'])assert.ok(houseTypes(varied,profile,{tier,seed:
 const oversized=structuredClone(other);oversized.outline=oversized.outline.map(([x,y])=>[x*2,y*2]);assert.deepEqual(fitHouse(oversized,types.filter(t=>t.outlineClass==='rectangle')).scale,[1.1,1.1]);
 const garage=structuredClone(types.find(t=>t.outlineClass==='rectangle'));
 garage.record.openings=[{kind:'garage',edge:0,at_ft:10,width_ft:9,height_ft:7,sill_ft:0,storey:0}];
-plans.push(typePlan(garage,profile));assert.equal(plans.at(-1).buildings[0].openings[0].kind,'garage');
+plans.push(typePlan(garage,profile));
+const regressions=[];
+function regression(name,fn){try{fn();console.log('ok regression',name);}catch(e){regressions.push(name+': '+e.message);}}
+const forced=massingFixtures();
+regression('garage records and porch exclusion',()=>{
+ openingChecks(plans.at(-1).buildings[0],'garage regression');
+ for(const t of forced.types.filter(t=>t.id.startsWith('garage-record:'))){const b=typePlan(t,forced.profile).buildings[0];openingChecks(b,t.id);assert.ok(b.openings.some(o=>o.kind==='garage'),t.id+' garage retained when it fits');}
+ for(let seed=0;seed<100;seed++){
+  const h=structuredClone(other);h.openings=[{kind:'garage',edge:0,at_ft:12,width_ft:16,height_ft:7,sill_ft:0,storey:0}];
+  const t=houseTypes([h],profile,{tier:'high',seed}).types[0];assert.notEqual(t.massing,'porch-front');openingChecks(typePlan(t,profile).buildings[0],`selected ${seed}`);
+ }
+ // A single ell front can share a wide wall, but must sacrifice the garage on a narrow one.
+ for(const [w,garageExpected]of [[40,true],[16,false]]){
+  const t=structuredClone(forced.types.find(t=>t.massing==='ell'));t.outlineClass='L';
+  t.record.outline=[[0,0],[w,0],[w,12],[8,12],[8,30],[0,30]];
+  t.record.openings=[{kind:'garage',width_ft:16}];const b=typePlan(t,profile).buildings[0];openingChecks(b,'L garage '+w);
+  assert.equal(b.openings.some(o=>o.kind==='garage'),garageExpected);
+ }
+ const t=structuredClone(forced.types.find(t=>t.massing==='ell'));t.outlineClass='L';
+ t.record.outline=[[0,0],[20,0],[20,12],[30,12],[30,30],[0,30]];t.record.openings=[{kind:'garage',width_ft:16}];
+ const b=typePlan(t,profile).buildings[0];openingChecks(b,'alternate entry segment');
+ assert.ok(b.openings.some(o=>o.kind==='garage'),'move entry to a short segment to keep garage on the long front');
+});
+regression('shallow dormer ridge clearance and depth',()=>{
+ for(const t of forced.types.filter(t=>t.id.startsWith('shallow:'))){const b=typePlan(t,profile).buildings[0],main=b.roof.sections[0];
+  for(const s of b.roof.sections.filter(s=>s.dormer_of)){
+   assert.ok(ridgeHeight(s)<=ridgeHeight(main)-1+1e-6,t.id+' dormer below ridge');
+   assert.ok(s.rect[3]<=(main.rect[1]+main.rect[3])/2+1e-6,t.id+' dormer stops at ridge');
+  }
+ }
+});
+regression('cross-gable ridge below main across sizes and seeds',()=>{
+ for(let seed=0;seed<80;seed++)for(const [w,d]of [[30,26],[40,28],[52,36],[70,50]]){
+  const t=structuredClone(forced.types.find(t=>t.massing==='cross-gable'));t.massingSeed=String(seed);t.record.outline=[[0,0],[w,0],[w,d],[0,d]];
+  const [main,projection]=typePlan(t,profile).buildings[0].roof.sections;
+  assert.ok(ridgeHeight(projection)<=ridgeHeight(main)-.5+1e-6,`cross-gable ${seed}/${w}x${d}`);
+ }
+});
+regression('porch column spacing and seeded roof kinds',()=>{
+ const kinds=new Set();for(let seed=0;seed<100;seed++){
+  const t=structuredClone(forced.types.find(t=>t.massing==='porch-front'));t.massingSeed=String(seed);
+  const b=typePlan(t,profile).buildings[0],p=b.porches[0],xs=p.columns.map(c=>c.at[0]).sort((a,b)=>a-b),lo=Math.min(...p.polygon.map(v=>v[0])),hi=Math.max(...p.polygon.map(v=>v[0]));
+  assert.ok(xs[0]-lo<=1&&hi-xs.at(-1)<=1,'columns at both ends');for(let i=1;i<xs.length;i++)assert.ok(xs[i]-xs[i-1]<=10,'column spacing <=10ft');
+  const roof=b.roof.sections[1];assert.ok(['shed','hip'].includes(roof.kind));kinds.add(roof.kind);
+ }assert.deepEqual([...kinds].sort(),['hip','shed']);
+});
+regression('garage block spans 12 to 24ft',()=>{
+ let max=0;for(let seed=0;seed<100;seed++){
+  const t=structuredClone(forced.types[0]);t.massingSeed=String(seed);const s=typePlan(t,profile).buildings[0].roof.sections[1],width=s.rect[2]-s.rect[0];
+  assert.ok(width>=12&&width<=24);max=Math.max(max,width);
+ }assert.ok(max>23,'wide seeded garages use the permitted range');
+});
+regression('fractional top level preserves full wing below',()=>{
+ for(const t of forced.types.filter(t=>t.massing!=='plain')){
+  const h=structuredClone(t);h.record.storeys=2.5;const ls=typePlan(h,profile).buildings[0].levels;
+  assert.ok(ls.slice(0,-1).every(l=>!l.half),'only top level is half');assert.equal(!!ls.at(-1).half,true);
+ }
+});
+regression('stoop stays on front segment',()=>{
+ for(let seed=0;seed<80;seed++){
+  const t=structuredClone(forced.types.find(t=>t.massing==='cross-gable'));t.massingSeed=String(seed);t.record.outline=[[0,0],[30,0],[30,26],[0,26]];t.record.stoop={};
+  const b=typePlan(t,profile).buildings[0],door=b.openings.find(o=>o.kind==='door'),wall=b.walls.find(w=>w.id===door.wall);
+  const edge=b.walls.indexOf(wall),outline=b.levels[0].outline;
+  for(const p of b.porches){assert.ok(Math.min(...p.polygon.map(v=>v[0]))>=outline[edge][0]-1e-6);assert.ok(Math.max(...p.polygon.map(v=>v[0]))<=outline[(edge+1)%outline.length][0]+1e-6);}
+ }
+});
+console.log('REGRESSION_FAILURES '+JSON.stringify(regressions));assert.deepEqual(regressions,[]);
 console.log('ok rotated/mirrored exact fitting, dense palette separation, empty input');
 console.log('PLANS '+JSON.stringify(plans));
 """
