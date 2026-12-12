@@ -59,7 +59,9 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,ti
         ||mid[0]>rect[0]&&mid[0]<rect[2]&&mid[1]>rect[1]&&mid[1]<rect[3]){yield;continue;}
     // Build-time detail follows the stage centre, independently for each house.
     const distance=Math.hypot(mid[0]-centre[0],mid[1]-centre[1]),detail=high&&distance<=nearFt;
-    const openings=h.openings.filter(op=>(high||distance<=lowOpeningsFt)&&(detail||op.edge===h.front));
+    // Far high houses keep every opening (2 tris each) so backs never read blank;
+    // only their trim borders, stoop and fine shell detail drop.
+    const openings=h.openings.filter(op=>high||distance<=lowOpeningsFt&&op.edge===h.front);
     const base=Math.min(...outline.map(p=>height(...p)),height(...mid)),plate=Math.min(...h.sections.map(s=>s.plate));
     const wall=part('wall:'+h.finish.cladding),roof=part('roof:'+h.finish.roof_material);
     const wc=tint(h.finish.wall,colourFor(h.finish.cladding,'walls')),rc=tint(h.finish.roof,colourFor(h.finish.roof_material,'roof')),tc=colour(h.finish.trim);
