@@ -366,11 +366,11 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         card.append(node('h3', words[drawing.kind]), node('p', drawing.kind === 'grade_point'
           ? 'Click the ground to place the point. Hold Shift for free placement. Escape cancels.'
           : 'Tap 2 to 50 points. Enter or Finish completes; Backspace removes a point; Escape cancels. Hold Shift for free placement.'));
-        const height = field('Height (ft)', drawing.options.height, value => { drawing.options.height = value; }, undefined, false);
+        const height = field('Height (ft)', drawing.options.height, () => readDrawingMarkFields(), undefined, false);
         height.type = 'number'; height.required = false; height.step = '.1'; height.min = '-50'; height.max = '50';
         card.append(node('p', 'Leave Height blank to follow the ground there.'));
         const blend = field('Blend (ft)', drawing.options.blend, readDrawingMarkFields); blend.min = '.5'; blend.max = '100';
-        listen(height, 'input', readDrawingMarkFields); listen(blend, 'input', () => readDrawingMarkFields(true));
+        listen(height, 'input', () => readDrawingMarkFields(true)); listen(blend, 'input', () => readDrawingMarkFields(true));
         if (drawing.kind === 'grade_line') {
           finishButton = button('Finish', finishDrawing); (dock ? document.getElementById('draw-tools') : card).append(finishButton);
         }
@@ -666,7 +666,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     draft.start(kind, kind === 'terraces' ? drawingOptions : { ...options }); drawing = draft.current(); chosen = null; focusedEdge = null; focusedCorner = null; focusedCornerCount = null; menu = false; drawCard(); graphics();
   }
   async function finishDrawing() {
-    if (!canEdit() || busy) return;
+    if (!canEdit() || busy || readDrawingMarkFields() === false) return;
     try { const mark = ['grade_point', 'grade_line'].includes(drawing?.kind), yard = ['yard_rooms', 'mow_zones'].includes(drawing?.kind) ? drawing.kind : null, feature = ['ledge', 'steps', 'spa'].includes(drawing?.kind); if (await draft.finish()) { drawing = null;
       if (mark) choose('grade_marks', getPlan().site.grade_marks.at(-1).id);
       else if (yard) choose(yard, getPlan().site[yard].at(-1).id);
@@ -890,7 +890,14 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   function readDrawingMarkFields(typing = false) {
     if (!['grade_point', 'grade_line'].includes(drawing?.kind)) return;
     const height = card.querySelector('[aria-label="Height (ft)"]'), blend = card.querySelector('[aria-label="Blend (ft)"]');
-    if (height) drawing.options.height = String(height.value);
+    if (height) {
+      const value = String(height.value).trim(), number = Number(value);
+      if (value && (!Number.isFinite(number) || number < -50 || number > 50)) {
+        if (typing !== true) report(new Error('Choose elevation heights from -50 to 50 feet.'));
+        return false;
+      }
+      drawing.options.height = value;
+    }
     if (blend && String(blend.value).trim() && Number.isFinite(Number(blend.value))) {
       if (Number(blend.value) < .5) {
         if (typing === true) return;
@@ -903,7 +910,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     if (!drawing) return false;
     if (['grade_point', 'grade_line'].includes(drawing.kind) && markDisabledReason()) return false;
     if (refuseSideDrawing(view)) { draft.cancel(); drawing = null; drawCard(); graphics(); return false; }
-    readDrawingMarkFields();
+    if (readDrawingMarkFields() === false) return false;
     const p = ground(event); if (p) { draft.add(p, event.shiftKey); drawCard(); graphics(); }
     gesture = { kind: 'draw', enabled: view.controls.enabled, pointer: event.pointerId }; view.controls.enabled = false; canvas.setPointerCapture(event.pointerId); return true;
   }

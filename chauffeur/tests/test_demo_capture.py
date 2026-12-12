@@ -1828,7 +1828,7 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo, demo_seed, demo_isolation
         now = demo_seed.demo_morning()
-        for shots in (['twin-overview', 'twin-editor'], ['twin-pad-edge-focus'], ['twin-sloped-pad'], ['twin-grade-marks'], ['twin-grade-marks-close']):
+        for shots in (['twin-overview', 'twin-editor'], ['twin-pad-edge-focus'], ['twin-sloped-pad'], ['twin-grade-marks'], ['twin-grade-marks-close'], ['twin-reference-slope'], ['twin-reference-slope-overview']):
             with self.subTest(shots=shots), tempfile.TemporaryDirectory() as out:
                 data = dict(members=[{'id': 'demo-parent'}], panel_name='Demo panel', schedule={})
                 harness = types.ModuleType('house_editor_model_harness')
@@ -1849,6 +1849,7 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
                      patch.object(demo_seed, 'seed_pad_edge_focus') as edge_seed, \
                      patch.object(demo_seed, 'seed_sloped_pad') as sloped_seed, \
                      patch.object(demo_seed, 'seed_grade_marks') as grade_seed, \
+                     patch.object(demo_seed, 'seed_reference_slope') as reference_seed, \
                      patch.object(demo_isolation, 'fixed_clock', return_value=nullcontext()), \
                      patch.object(demo, '_capture_pages') as pages:
                     demo._run_worker(out, shots, now, Mock())
@@ -1864,6 +1865,10 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
                     grade_seed.assert_called_once_with()
                 else:
                     grade_seed.assert_not_called()
+                if any(shot in shots for shot in demo.REFERENCE_SLOPE_SHOTS):
+                    reference_seed.assert_called_once_with()
+                else:
+                    reference_seed.assert_not_called()
                 self.assertEqual(pages.call_args.args[-1], shots)
                 harness.serve.return_value.stop.assert_called_once_with()
 
@@ -2996,6 +3001,7 @@ try {
         inventory.extend(demo.FIREPLACE_MODEL_SHOTS)
         inventory.extend(demo.ALPHA_STONE_STILLS)
         inventory.append('twin-grade-marks-close')
+        inventory.extend(demo.REFERENCE_SLOPE_SHOTS)
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')
