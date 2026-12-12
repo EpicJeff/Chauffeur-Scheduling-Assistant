@@ -7979,6 +7979,23 @@ def refresh_house_twin_neighbourhood():
         raise HTTPException(status_code=409, detail='The map is already being fetched.')
 
 
+@app.get('/api/house/twin/neighbourhood/style')
+def house_twin_neighbourhood_style():
+    from services import twin_neighbourhood_style
+    return twin_neighbourhood_style.read()
+
+
+@app.post('/api/house/twin/neighbourhood/style', status_code=202)
+def read_house_twin_neighbourhood_style(body: dict = Body(...)):
+    from services import twin_neighbourhood_style
+    try:
+        return twin_neighbourhood_style.start(body.get('run'),body.get('renders'),body.get('cameras'))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except RuntimeError:
+        raise HTTPException(status_code=409, detail='A style read is already running.')
+
+
 @app.put('/api/house/twin/neighbourhood/shift')
 def shift_house_twin_neighbourhood(body: dict = Body(...)):
     from services import twin_neighbourhood

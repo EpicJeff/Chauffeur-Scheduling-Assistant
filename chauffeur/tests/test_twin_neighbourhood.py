@@ -51,6 +51,116 @@ def raw():
 
 
 class CompileTests(unittest.TestCase):
+    def profile(self, **kw):
+        from services.twin_neighbourhood_style import plan_profile, _stamp
+        p=plan_profile({}); p.update(kw)
+        return _stamp(p)
+
+    def assert_contract(self,houses):
+        code,out=run_node("""
+import {readFileSync} from 'node:fs'; import {pathToFileURL} from 'node:url';
+const i=JSON.parse(readFileSync(process.argv[2]));
+const c=await import(pathToFileURL(i.root+'/static/twin/neighbourhood/contract.js'));
+for(const h of i.houses) {const bad=c.houseProblems(h);if(bad.length) throw Error(h.id+': '+bad);}
+""",{'root':ROOT.as_posix(),'houses':houses})
+        self.assertEqual(code,0,out)
+
+    def record(self,points,profile=None,height=None,roads=None):
+        from shapely.geometry import Polygon,LineString
+        from services import twin_neighbourhood_houses as hr
+        return hr.record('fixture-house',Polygon(points),height,False,profile or self.profile(),
+                         [(LineString(line),26) for line in (roads or [[[-200,-60],[200,-60]]])],{'roof_s':0})
+
+    def test_v2_rotated_frame_split_roof_and_fallbacks(self):
+        from services import twin_neighbourhood_houses as hr
+        from shapely.geometry import Polygon
+        points=[[0,0],[40,0],[40,24],[0,24]]
+        a=math.radians(27)
+        rotated=[[100+x*math.cos(a)-y*math.sin(a),50+x*math.sin(a)+y*math.cos(a)] for x,y in points]
+        h=self.record(rotated)
+        self.assertEqual(h['local']['origin'],h['outline'][0]); self.assertAlmostEqual(h['local']['angle_deg'],27,places=4)
+        self.assertEqual(len(h['sections']),1)
+        for p in h['outline']:
+            dx,dy=p[0]-h['local']['origin'][0],p[1]-h['local']['origin'][1]
+            for v in (dx*math.cos(a)+dy*math.sin(a),-dx*math.sin(a)+dy*math.cos(a)):
+                self.assertAlmostEqual(v*2,round(v*2),places=4)
+        l=self.record([[0,0],[50,0],[50,16],[20,16],[20,40],[0,40]],self.profile(roof={'gable':0,'hip':1,'cross':0}))
+        self.assertGreaterEqual(len(l['sections']),2)
+        self.assertTrue(all(v=='hip' for s in l['sections'] for v in s['ends'].values()))
+        tall=self.record(points,height=35)
+        self.assertEqual(tall['sections'][0]['kind'],'flat'); self.assertEqual(tall['sections'][0]['overhang'],0)
+        fallback=[]
+        for module,name in ((hr.twin_blocks,'blocks'),(hr.twin_roof_derive,'derive_roof')):
+            hr._CACHE.clear()
+            with patch.object(module,name,side_effect=RuntimeError('fixture')): fallback.append(self.record(points))
+        triangle=self.record([[0,0],[40,0],[20,24]])
+        self.assertEqual(len(triangle['sections']),1)
+        self.assert_contract([h,l,tall,triangle,*fallback])
+
+    def test_front_openings_storeys_garage_and_stoop(self):
+        p=self.profile(storeys={'1':0,'1.5':0,'2':1},garage='front',stoop=0)
+        h=self.record([[0,0],[24,0],[24,60],[0,60]],p,height=20)
+        self.assertEqual(h['front'],0); self.assertEqual(h['storeys'],2)
+        self.assertTrue(any(o['kind']=='door' and o['edge']==h['front'] for o in h['openings']))
+        self.assertTrue(any(o['kind']=='garage' and o['edge']==h['front'] for o in h['openings']))
+        self.assertIsNone(h['stoop'])
+        for o in h['openings']:
+            length=math.dist(h['outline'][o['edge']],h['outline'][(o['edge']+1)%len(h['outline'])])
+            self.assertGreaterEqual(o['at_ft']-o['width_ft']/2,2-1e-4)
+            self.assertLessEqual(o['at_ft']+o['width_ft']/2,length-2+1e-4)
+            for q in h['openings']:
+                if q is o or q['edge']!=o['edge'] or q['storey']!=o['storey']: continue
+                self.assertGreaterEqual(abs(o['at_ft']-q['at_ft'])-(o['width_ft']+q['width_ft'])/2,1.5-1e-4)
+        self.assertEqual({o['storey'] for o in h['openings'] if o['kind']=='window'},{0,1})
+        for width in (19,27,40):
+            other=self.record([[0,0],[width,0],[width,40],[0,40]],p)
+            self.assertFalse(any(o['kind']=='garage' for o in other['openings']))
+        side=self.record([[0,0],[40,0],[40,24],[0,24]],self.profile(garage='side'))
+        self.assertTrue(any(o['kind']=='garage' and o['edge']!=side['front'] for o in side['openings']))
+        half=self.record([[0,0],[40,0],[40,40],[0,40]],self.profile(storeys={'1':0,'1.5':1,'2':0},pitch=[4,10]))
+        self.assertEqual(half['storeys'],1.5); self.assertEqual(half['height_ft'],half['plate_ft'])
+        self.assertTrue(all(s['pitch']==10 for s in half['sections']))
+        small=self.record([[0,0],[24,0],[24,24],[0,24]],p)
+        self.assertEqual(small['storeys'],1)
+        self.assert_contract([h,side,half,small])
+
+    def test_planting_clearance_zero_and_determinism(self):
+        from services import twin_neighbourhood_houses as hr
+        from shapely.geometry import Polygon,Point,LineString
+        from shapely.strtree import STRtree
+        points=[[0,0],[48,0],[48,40],[0,40]]
+        roads=[(LineString([[-200,-90],[200,-90]]),26)]
+        blocker=Polygon([[10,-40],[18,-40],[18,-10],[10,-10]])
+        occupied=STRtree([Polygon(points),blocker]); region=Point(0,0).buffer(1000)
+        p=self.profile(shrubs=1,front_trees=2,stoop=1)
+        h=hr.record('plants',Polygon(points),None,False,p,roads,{'roof_s':0})
+        hr.planting(h,p,roads,occupied,region)
+        again=hr.record('plants',Polygon(points),None,False,p,roads,{'roof_s':0})
+        hr.planting(again,p,roads,occupied,region)
+        self.assertEqual(json.dumps(h),json.dumps(again)); self.assertTrue(h['shrubs']); self.assertTrue(h['trees'])
+        self.assertIsNotNone(h['stoop'])
+        for x,y,height in h['trees']:
+            point=Point(x,y); self.assertFalse(blocker.covers(point)); self.assertFalse(Polygon(points).covers(point))
+            self.assertGreaterEqual(roads[0][0].distance(point),17); self.assertLessEqual(-y,45)
+            self.assertTrue(18<=height<=40)
+        zero=self.profile(shrubs=0,front_trees=0)
+        h=hr.record('plants',Polygon(points),None,False,zero,roads,{'roof_s':0})
+        hr.planting(h,zero,roads,occupied,region)
+        self.assertEqual(h['shrubs'],[]); self.assertEqual(h['trees'],[])
+
+    def test_estimated_front_uses_its_own_road_and_bad_records_are_dropped(self):
+        from services import twin_neighbourhood_houses as hr
+        from shapely.geometry import Polygon,LineString
+        points=[[0,0],[40,0],[40,30],[0,30]]
+        own=LineString([[-200,-60],[200,-60]])
+        roads=[(own,26),(LineString([[-8,-100],[-8,100]]),26)]
+        h=hr.record('estimated',Polygon(points),None,True,self.profile(),roads,{'roof_s':0},own)
+        self.assertEqual(h['front'],0); self.assertTrue(h['estimated']); self.assert_contract([h])
+        r=raw(); r['dem']=None
+        with patch.object(hr,'problems',return_value=['finish']),self.assertLogs(tn.logger,level='INFO') as logs:
+            out=tn.compile_neighbourhood(r,PLAN,180,'map',[0,0])
+        self.assertFalse(out['houses']); self.assertTrue(any('2 dropped' in line for line in logs.output))
+
     def test_frame_north_matches_sun(self):
         # Shared facts and sky/look agree on +x at F=90 (the brief says -x).
         for bearing, expected in ((180,[0,328.084]),(90,[328.084,0])):
@@ -152,13 +262,14 @@ for(const f of [90,180]) { const d=modelDirection(0,0,f); console.log(JSON.strin
         out=tn.compile_neighbourhood(r,{'site':{'lot':[[-20,-20],[20,-20],[20,20],[-20,20]]}},180,'map',[0,0])
         houses={h['id'].rsplit(':',2)[0]:h for h in out['houses']}
         self.assertNotIn('0:0',houses); self.assertNotIn('duplicate',houses)
-        self.assertAlmostEqual(houses['60:0']['height_ft'],7*tn.FT)
-        self.assertEqual(houses['100:0']['height_ft'],19)
-        self.assertEqual(houses['-60:0']['height_ft'],10)
-        self.assertEqual(houses['-100:0']['roof'],'flat')
-        self.assertEqual(houses['L']['roof'],'hip')
-        self.assertEqual(houses['60:0']['roof'],'gable')
-        self.assertAlmostEqual(houses['60:0']['ridge_deg']%180,90)
+        self.assertEqual(houses['60:0']['storeys'],3)
+        self.assertEqual(houses['60:0']['height_ft'],27)
+        self.assertIn(houses['100:0']['storeys'],(1,1.5,2))
+        self.assertNotEqual(houses['-60:0']['storeys'],2)
+        self.assertEqual(houses['-100:0']['sections'][0]['kind'],'flat')
+        self.assertGreaterEqual(len(houses['L']['sections']),2)
+        self.assertEqual(len(houses['60:0']['sections']),1)
+        self.assertAlmostEqual(houses['60:0']['local']['angle_deg']%180,90)
         # Centroid outside; 40% overlap must still remove the house.
         r['buildings']=[building(0,0),building(10,0)]
         overlap_plan={'site':{'lot':[[-2,-30],[54,-30],[54,30],[-2,30]]}}
@@ -214,10 +325,10 @@ const e=c.validateNeighbourhood(i.payload); if(e.length) throw Error(JSON.string
         self.assertEqual(values[mid*out['ground']['cols']+mid+90],32767)
         shifted=tn.compile_neighbourhood(r,{},180,'map',[200,200])
         self.assertNotIn('elevation',shifted['missing'])
-        tones={h['id']:h['tone'] for h in out['houses']}
+        tones={h['id']:h['finish'] for h in out['houses']}
         for bearing,shift in ((180,[1,0]),(75,[0,0])):
             other=tn.compile_neighbourhood(r,{},bearing,'dial',shift)
-            self.assertEqual(tones,{h['id']:h['tone'] for h in other['houses']})
+            self.assertEqual(tones,{h['id']:h['finish'] for h in other['houses']})
 
     def test_no_lot_drops_anchor_main_overlap_and_unique_ids(self):
         r=raw(); r['dem']=None
@@ -247,12 +358,21 @@ const e=c.validateNeighbourhood(i.payload); if(e.length) throw Error(JSON.string
         self.assertEqual(len(r['buildings']),3); self.assertEqual(len(r['roads']),1); self.assertEqual(len(r['terrain']),1)
 
     def test_1369_footprint_probe(self):
+        from services import twin_neighbourhood_houses as hr
+        hr._CACHE.clear()
         r=raw(); r.update(buildings=[building(x*18,y*18) for y in range(-18,19) for x in range(-18,19)],roads=[],terrain=[])
         r['dem']=tn.pack_grid([-352,-352],4,177,177,[100]*31329)
+        roof_time=[0]
+        original=hr._sections
+        def measured(*args):
+            before=args[-1]['roof_s']; value=original(*args); roof_time[0]+=args[-1]['roof_s']-before
+            return value
         start=time.perf_counter()
-        with patch.object(tn,'_buildings',wraps=tn._buildings) as build:
+        with patch.object(tn,'_buildings',wraps=tn._buildings) as build,patch.object(hr,'_sections',side_effect=measured):
             out=tn.compile_neighbourhood(r,{},180,'map',[0,0])
         elapsed=time.perf_counter()-start
+        start=time.perf_counter(); warm=tn.compile_neighbourhood(r,{},180,'map',[0,0]); warm_time=time.perf_counter()-start
+        self.assertEqual(out['houses'],warm['houses']); self.assert_contract(out['houses'])
         self.assertEqual(build.call_count,1); self.assertTrue(out['houses'])
         # Expanded kept DEM and reach trimming, as written by the worker.
         r['dem']=tn.pack_grid([-444,-444],4,223,223,[100]*49729)
@@ -260,7 +380,8 @@ const e=c.validateNeighbourhood(i.payload); if(e.length) throw Error(JSON.string
         with tempfile.TemporaryDirectory(prefix='neighbourhood_probe_') as directory:
             path=Path(directory)/'raw.json'; tn._write(path,r)
             size=path.stat().st_size; self.assertLess(size,2_000_000)
-        print('1369-footprint compile seconds:',round(elapsed,6),'expanded synthetic raw bytes:',size)
+        print('1369-footprint compile seconds:',round(elapsed,6),'warm:',round(warm_time,6),
+              'blocks/derive:',round(roof_time[0],6),'share:',round(100*roof_time[0]/elapsed,2),'expanded synthetic raw bytes:',size)
 
 
 class FetchTests(unittest.TestCase):
@@ -278,6 +399,16 @@ class FetchTests(unittest.TestCase):
     def wait(self):
         if tn._job: tn._job.join(10)
         self.assertFalse(tn._job and tn._job.is_alive())
+
+    def test_profile_stamp_recompiles_kept_raw_without_fetch(self):
+        from services.twin_neighbourhood_style import plan_profile, _stamp
+        tn.refresh(); self.wait(); first=tn.read(); calls=self.fetch.call_count
+        p=plan_profile(PLAN); p.update(style='new style',roof={'gable':0,'hip':1,'cross':0}); _stamp(p)
+        tn._write(tn._path('style'),p)
+        with patch.object(hm,'fetch_raw',side_effect=AssertionError('must not fetch')):
+            second=tn.read()
+        self.assertEqual(self.fetch.call_count,calls); self.assertNotEqual(first['stamp'],second['stamp'])
+        self.assertNotEqual(first['houses'],second['houses']); self.assertEqual(second['style']['stamp'],p['stamp'])
 
     def test_home_marker_is_database_keyed_and_persists(self):
         secret_name='twin_neighbourhood_home_secret'
@@ -377,7 +508,7 @@ class FetchTests(unittest.TestCase):
         tn.refresh(); self.wait()
         with patch.object(tn,'_load',wraps=tn._load) as load:
             before=tn.revision()
-            self.assertEqual([call.args[0] for call in load.call_args_list],[tn._path('state')])
+            self.assertEqual([call.args[0] for call in load.call_args_list],[tn._path('state'),tn._path('style')])
         state=tn._load(tn._path('state')); state['raw_stamp']='new-stamp'
         tn._write(tn._path('state'),state)
         self.assertNotEqual(tn.revision(),before)
@@ -667,7 +798,7 @@ class FetchTests(unittest.TestCase):
             self.fetch.return_value=FETCH_RAW(40,-75,'fixture-secret')
         tn.refresh(); self.wait()
         again=TestClient(main.app).get('/api/house/twin/neighbourhood',headers=headers)
-        tones=lambda payload:{h['id']:h['tone'] for h in payload['houses']}
+        tones=lambda payload:{h['id']:h['finish'] for h in payload['houses']}
         self.assertTrue(tones(response.json()))
         self.assertEqual(tones(response.json()),tones(again.json()))
         self.assertEqual(kept['roads'],tn._load(tn._path('raw'))['roads'])

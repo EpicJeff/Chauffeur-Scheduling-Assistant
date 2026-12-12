@@ -16,11 +16,11 @@ import time
 from shapely.geometry import LineString, MultiPoint, Point, Polygon
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
-from services import house_map, storage, twin_site, twin_store
+from services import house_map, storage, twin_site, twin_store, twin_neighbourhood_houses as house_records
 
 FT = 3.28084
 RAW_VERSION = 3
-COMPILE_VERSION = 2
+COMPILE_VERSION = 3
 RADIUS = 1100
 NODATA = -32768
 RAW_NODATA = -2147483648
@@ -159,8 +159,10 @@ def _main_outline(plan):
     return translate(rotate(Polygon(main[0]),main[1],origin=(0,0)),*main[2])
 
 
-def _compile_key(raw,plan,bearing,source,shift):
-    return _hash([COMPILE_VERSION,raw['stamp'],bearing,source,_placement_inputs(plan),shift])
+def _compile_key(raw,plan,bearing,source,shift,profile=None):
+    from services import twin_neighbourhood_style
+    profile = profile or twin_neighbourhood_style.profile(plan)
+    return _hash([COMPILE_VERSION,raw['stamp'],bearing,source,_placement_inputs(plan),shift,profile['stamp']])
 
 
 def placement(raw, plan, bearing, shift, buildings=None):
@@ -174,13 +176,18 @@ def placement(raw, plan, bearing, shift, buildings=None):
         main = _main_outline(plan)
         if not main.is_empty: target = main.centroid
     ax,ay = project_point([anchor.x,anchor.y],bearing)
+    tx,ty = target.x,target.y
     def project(point):
         x,y = project_point(point,bearing)
-        return [x-ax+target.x+shift[0],y-ay+target.y+shift[1]]
+        return [x-ax+tx+shift[0],y-ay+ty+shift[1]]
     return project,anchor,target,lot
 
 
-def compile_neighbourhood(raw, plan, bearing, source, shift):
+def compile_neighbourhood(raw, plan, bearing, source, shift, profile=None):
+    from services import twin_neighbourhood_style
+    started = time.perf_counter()
+    profile = profile or twin_neighbourhood_style.profile(plan)
+    timing = {'roof_s':0}
     buildings = _buildings(raw)
     project,anchor,target,lot = placement(raw,plan,bearing,shift,buildings)
     main = _main_outline(plan)
@@ -204,24 +211,16 @@ def compile_neighbourhood(raw, plan, bearing, source, shift):
                   if item.get('type','building') in house_map._HOUSE_TYPES and 30<=p.area<=1200]
     tree = STRtree([p for _,p in candidates])
     kept, houses, donors, occupied = set(),[],[],[]
-    def emit(item,polygon,estimated=False):
+    def emit(item,polygon,estimated=False,front_road=None):
         if polygon.is_empty or main.covers(polygon.centroid) or lot.covers(polygon.centroid) or (not lot.is_empty and polygon.intersection(lot).area>=.3*polygon.area): return
-        original_area = polygon.area
-        rectangle = polygon.minimum_rotated_rectangle
-        corners = list(rectangle.exterior.coords)
-        a,b = max(zip(corners,corners[1:]),key=lambda pair:math.dist(*pair))
-        ridge = math.degrees(math.atan2(b[1]-a[1],b[0]-a[0]))%180
         height = item.get('height')
         mapped = type(height) in (int,float) and math.isfinite(height) and height>0
-        height = height*FT if mapped else 10 if original_area<1600 else 19
-        roof = 'flat' if mapped and height>40 else 'gable' if original_area/rectangle.area>.85 else 'hip'
         polygon = polygon.intersection(region).simplify(.49,preserve_topology=True)
         for part,poly in enumerate(_polygons(polygon)):
             if poly.area<1: continue
-            outline = [[round(x,3),round(y,3)] for x,y in list(poly.exterior.coords)[:-1]]
-            houses.append({'id':str(item['id'])+':'+str(part),'outline':outline,'height_ft':height,
-                           'height_source':'map' if mapped else 'estimate','roof':roof,'ridge_deg':None if roof=='flat' else ridge,
-                           'estimated':estimated,'tone':item['tone']})
+            houses.append(house_records.record(str(item['id'])+':'+str(part),poly,height*FT if mapped else None,
+                                                estimated,profile,road_lines,timing,front_road))
+    road_lines = [(LineString(road['points']),road['width_ft']) for road in roads]
     # Every source building reserves space for address estimates, including shops.
     for item,p in buildings:
         occupied.append(Polygon([project(q) for q in p.exterior.coords]))
@@ -262,7 +261,7 @@ def compile_neighbourhood(raw, plan, bearing, source, shift):
         if not region.covers(p) or not road_segments or len(reserved.query(p.buffer(2*FT),predicate='intersects')): continue
         local = sorted((d for d in donors if d[0].distance(p)<80*FT),key=lambda d:d[0].distance(p))[:5]
         if not local: continue
-        distance,front = min(house_map.closest(point,a,b) for a,b in road_segments)
+        distance,front,segment = min((*house_map.closest(point,a,b),index) for index,(a,b) in enumerate(road_segments))
         if not 4*FT<=distance<=70*FT: continue
         w,d = median(v[1] for v in local),median(v[2] for v in local)
         angle = math.atan2(front[0]-p.x,front[1]-p.y)
@@ -271,7 +270,9 @@ def compile_neighbourhood(raw, plan, bearing, source, shift):
             poly = Polygon([(p.x+u*c+v*s,p.y-u*s+v*c) for u,v in
                             ((-w*scale/2,-d*scale/2),(w*scale/2,-d*scale/2),(w*scale/2,d*scale/2),(-w*scale/2,d*scale/2))])
             if poly.intersects(street) or len(reserved.query(poly,predicate='intersects')) or any(poly.intersects(q) for q in estimates+water): continue
-            estimates.append(poly); emit({'id':'estimate-'+str(i),'tone':int(_hash(source_point)[:8],16)/0xffffffff},poly,True); break
+            estimates.append(poly)
+            emit({'id':'estimate-'+str(i)},poly,True,LineString(road_segments[segment]))
+            break
     ground = None
     if raw.get('dem'):
         at = _sampler(raw['dem'])
@@ -280,26 +281,37 @@ def compile_neighbourhood(raw, plan, bearing, source, shift):
             half,step = math.ceil(RADIUS/12)*12,12
             size = int(half*2/step)+1
             origin = [target.x-half,target.y-half]
+            tx,ty = target.x,target.y
             ax,ay = project_point([anchor.x,anchor.y],bearing)
             c,s = math.cos(math.radians(bearing)),math.sin(math.radians(bearing))
             values = []
             for row in range(size):
                 for col in range(size):
-                    x = (origin[0]+col*step-target.x-shift[0]+ax)/FT
-                    y = (origin[1]+row*step-target.y-shift[1]+ay)/FT
+                    x = (origin[0]+col*step-tx-shift[0]+ax)/FT
+                    y = (origin[1]+row*step-ty-shift[1]+ay)/FT
                     height = at(-c*x-s*y,-s*x+c*y)
-                    if height is None and math.hypot(origin[0]+col*step-target.x,origin[1]+row*step-target.y)<=RADIUS:
+                    if height is None and math.hypot(origin[0]+col*step-tx,origin[1]+row*step-ty)<=RADIUS:
                         missing.add('elevation')
                     values.append(NODATA if height is None else max(-32767,min(32767,round((height-datum)*FT*10))))
             ground = {'origin':origin,'step_ft':step,'cols':size,'rows':size,
                       'heights_b64':base64.b64encode(struct.pack('<%dh'%len(values),*values)).decode('ascii')}
     if ground is None: missing.add('elevation')
-    stamp = _compile_key(raw,plan,bearing,source,shift)
-    return {'status':'ready','version':1,'stamp':stamp,'fetched_at':raw['fetched_at'],
+    planting_index = STRtree(occupied+estimates+[Polygon(h['outline']) for h in houses])
+    valid=[]; dropped=0
+    for house in houses:
+        house_records.planting(house,profile,road_lines,planting_index,region)
+        if house_records.problems(house): dropped+=1
+        else: valid.append(house)
+    elapsed = time.perf_counter()-started
+    logger.info('Neighbourhood v2: %d houses, %d dropped; compile %.4fs, blocks/derive %.4fs (%.1f%%)',
+                len(valid),dropped,elapsed,timing['roof_s'],100*timing['roof_s']/max(elapsed,1e-9))
+    stamp = _compile_key(raw,plan,bearing,source,shift,profile)
+    return {'status':'ready','version':2,'stamp':stamp,'fetched_at':raw['fetched_at'],
             'missing':sorted(missing),'radius_ft':RADIUS,
             'frame':{'bearing_deg':bearing,'bearing_source':source,
                      'anchor':'footprint' if covering else 'geocode','shift_ft':list(shift)},
-            'ground':ground,'roads':roads,'houses':houses,'cover':cover}
+            'ground':ground,'roads':roads,'houses':valid,'cover':cover,
+            'style':{'name':profile['style'],'source':profile['source'],'stamp':profile['stamp']}}
 
 
 def _context():
@@ -381,12 +393,14 @@ def _merge_refresh(data,old):
 
 def _compiled(raw,plan,bearing,source,shift):
     global _cache
-    cache_key = _compile_key(raw,plan,bearing,source,shift)
+    from services import twin_neighbourhood_style
+    profile = twin_neighbourhood_style.profile(plan)
+    cache_key = _compile_key(raw,plan,bearing,source,shift,profile)
     # Serialise misses independently of fetch/state writes. Recheck after waiting.
     with _compile_lock:
         with _lock:
             if _cache and _cache[0]==cache_key: return _cache[1]
-        result = compile_neighbourhood(raw,plan,bearing,source,shift)
+        result = compile_neighbourhood(raw,plan,bearing,source,shift,profile)
         with _lock: _cache = cache_key,result
         return result
 
@@ -528,5 +542,5 @@ def revision():
         if raw_stamp is None:
             raw = _load(_path('raw'))
             raw_stamp = raw.get('stamp') if raw.get('key')==key else None
-        return _hash([key,raw_stamp,
+        return _hash([key,raw_stamp,_load(_path('style')).get('stamp'),
                       state.get('shift_ft',[0,0]),state.get('attempted_at'),state.get('status'),_active])[:20]
