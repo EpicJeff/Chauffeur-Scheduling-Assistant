@@ -3739,6 +3739,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     levelVisibility() { return Object.fromEntries(Object.entries(twin?.groups.levels || {}).map(([key, group]) => [key, group.visible])); },
   });
   window.__twin = view;
+  if (new URLSearchParams(location.search).get('test') === '1') {
+    const [types, bake] = await Promise.all([
+      import('./neighbourhood/types.js'), import('./neighbourhood/bake.js'),
+    ]);
+    view.kit = kit;
+    view.neighbourhoodLab = { houseTypes: types.houseTypes, typePlan: types.typePlan,
+      fitHouse: types.fitHouse, palette: types.palette, bakeType: bake.bakeType };
+  }
   if (editor) view.editorCamera = mountEditorCamera(view, el);
   resize();
   try {
