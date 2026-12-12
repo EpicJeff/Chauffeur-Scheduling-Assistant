@@ -185,6 +185,7 @@ function corpusFixture(){
   hardscape:[{id:'path',kind:'path',points:[[16,0],[16,15]],width:2}],pool:{polygon:square(20,20,10),depth:5,
    features:[{id:'ledge',kind:'ledge',polygon:square(20,20,2),depth_in:10}]},
   furniture:[{id:'chair',asset:'test-chair',at:[30,0]}],look:{lawn:{tint:'#224422',amount:.2}}};
+ if(input.case?.includes('grade_mark'))p.site.grade_marks=[{id:'berm',kind:'line',points:[[40,35],[50,35]],heights:[1,2],blends:[6,8]}];
  if(input.case?.includes('_pad_blend')||input.case?.includes('_pad_zero_rise')||input.case?.includes('_pad_corner')||input.case?.includes('_pad_wall_top'))
   Object.assign(p.site.terraces[0],{rise_ft:[0,1,2,1],blends:[2,4,6,8],edges:Array.from({length:4},()=>({edge:'slope'}))});
  // Saved plans have canonical defaults; the editor copies the latest wall
@@ -316,6 +317,9 @@ const cases={
  update_effect_fixture:{op:'update_effect_fixture',id:'effect',change:{at:[26,25,0]}},
  update_light_fixture:{op:'update_light_fixture',entity_id:'light.test',id:'lamp',change:{at:[7,6,0]}},
  update_pad:{op:'update_pad',id:'pad',height:1},
+ add_grade_mark:{op:'add_grade_mark',id:'hill',kind:'point',points:[[40,45]],heights:[2.5],blends:[8]},
+ update_grade_mark:{op:'update_grade_mark',id:'berm',points:[[40,36],[50,37]],heights:[1.5,3],blends:[5,7]},
+ delete_grade_mark:{op:'delete_grade_mark',id:'berm'},
  update_pad_blend:{op:'update_pad',id:'pad',blend:3},
  update_pad_blend_explicit:{op:'update_pad',id:'pad',blend:3,blends:[1,2,3,4]},
  update_pad_zero_rise:{op:'update_pad',id:'pad',rise_ft:[0,0,0,0]},
@@ -479,6 +483,7 @@ for(const name of structureCases){expected[name]=true;expected[name+'_kept']=tru
 // stale. The editor must keep its full refresh for their operation keys.
 for(const name of ['move_building','rotate_building','move_roof','move_roof_with_dormer','update_stair','set_building_base','set_foundation'])expected[name+'_kept']=false;
 Object.assign(expected,{set_porch_wrap_pitch:true,set_porch_wrap:true,set_porch_wrap_overhang_zero:true,move_joint_porch_wrap:true,move_joint_porch_wrap_kept:true});
+Object.assign(expected,{add_grade_mark:true,update_grade_mark:true,delete_grade_mark:true});
 Object.assign(expected,{move_wall_roof_extension:true,move_wall_roof_extension_kept:true,move_wall_roof_dormer:true,move_wall_roof_dormer_kept:true});
 for(const kind of ['extension','dormer'])for(const kept of [false,true])expected[`move_wall_roof_${kind}_no_roof_item${kept?'_kept':''}`]=true;
 const variants=Object.entries(cases).flatMap(([name,operation])=>(structureCases.has(name)||keptOps.has(operation.op)||name.startsWith('set_roof_')?[false,true]:[false]).map(kept=>({id:name+(kept?'_kept':''),operation,kept})));
@@ -574,6 +579,10 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    assert.equal(porch(local.plan).screened,undefined,'local write drops legacy screened');
    if(id.includes('_railing_legacy')||id.includes('_railing_knee'))assert.deepEqual(porch(local.plan).sides,{type:'railing'});
    if(id.includes('_skip_duplicate'))assert.deepEqual(porch(local.plan).sides.skip,[[6,-5]]);
+  }
+  if(operation.op.includes('grade_mark')){
+   assert.ok(input.answer,'grade mark corpus has an authoritative server answer');
+   assert.deepEqual(local.plan.site.grade_marks,input.answer.site.grade_marks,'local grade marks match server');
   }
   if(structureCase){
    assert.ok(input.answer,'structure corpus has an authoritative server answer');
@@ -853,7 +862,7 @@ def run_case(case):
     started = time.perf_counter()
     payload = {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}
     structure_case = case.removesuffix('_kept') in {'move_building', 'rotate_building', 'move_roof', 'move_roof_with_dormer', 'update_stair', 'set_building_base', 'set_room_floor_offset', 'place_device', 'set_foundation'}
-    pad_array_case = case.startswith(('update_pad_blend', 'update_pad_corner', 'update_pad_wall_top')) or case == 'update_pad_zero_rise'
+    pad_array_case = case.startswith(('update_pad_blend', 'update_pad_corner', 'update_pad_wall_top')) or case == 'update_pad_zero_rise' or 'grade_mark' in case
     if structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)
         if code:

@@ -78,7 +78,7 @@ export const GUTTER = { runJoinFt: 0.3, runJoinHeightIn: 2, spanFt: 35, maxOverh
   fasciaFt: FASCIA.depthFt, fasciaProudFt: FASCIA.proudFt, soffitClearIn: 1 };
 
 const GUTTER_BUILDING_FIELDS = ['id', 'position', 'rotation', 'base', 'foundation', 'levels', 'rooms', 'walls', 'joints', 'openings', 'stairs', 'roof', 'roofs', 'porch', 'porches'];
-export const GUTTER_SITE_FIELDS = ['hardscape', 'paths', 'beds', 'pool', 'terraces', 'lot', 'edges'];
+export const GUTTER_SITE_FIELDS = ['hardscape', 'paths', 'beds', 'pool', 'terraces', 'lot', 'edges', 'grade_marks'];
 const gutterPlacementCache = new Map();
 const emptyPlacement = { runs: [], spouts: [] };
 let objectKeys = new WeakMap();
@@ -99,7 +99,7 @@ function gutterInputKey(plan) {
     if (!value || typeof value !== 'object') return value;
     return Object.fromEntries(Object.keys(value).sort().filter(k => !['gutter_ack', 'src'].includes(k)).map(k => [k, canonical(value[k])]));
   };
-  const site = clean.site && Object.fromEntries(GUTTER_SITE_FIELDS.filter(k => k in clean.site).map(k => [k, clean.site[k]]));
+  const site = clean.site && Object.fromEntries(GUTTER_SITE_FIELDS.filter(k => k in clean.site && (k !== 'grade_marks' || clean.site.grade_marks?.length)).map(k => [k, clean.site[k]]));
   const buildings = (clean.buildings || []).map(b =>
     Object.fromEntries(GUTTER_BUILDING_FIELDS.filter(k => k in b).map(k => [k, b[k]]))
   );

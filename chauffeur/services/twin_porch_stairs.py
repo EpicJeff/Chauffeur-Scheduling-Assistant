@@ -126,7 +126,7 @@ def _flight_low(model, building, frame, top0):
                 if hit is not None:
                     t = math.dist(start, hit)/length
                     cuts.extend((max(0, t-1e-7), min(1, t+1e-7)))
-    return min([top0] + [ground_at(pads, [start[i] + (end[i]-start[i])*t for i in (0, 1)]) for t in cuts])
+    return min([top0] + [ground_at(pads, [start[i] + (end[i]-start[i])*t for i in (0, 1)], model.get('site', {}).get('grade_marks')) for t in cuts])
 
 
 def porch_stair_footprint(building, room, stair, porch=None, ground_height=None, *, model=None):

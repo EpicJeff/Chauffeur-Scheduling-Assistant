@@ -20,6 +20,45 @@ function split(poly, a, b) {
   return result.filter(r => r.length >= 3);
 }
 const centre = poly => [0, 1].map(i => poly.reduce((n, p) => n + p[i], 0) / poly.length);
+const cross = (a, b, p) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+const INSERT_TOLERANCE = 1e-8; // feet, shared by containment, edge drops and cell registration
+// Insert peaks into the existing cell triangles, splitting both sides of a
+// shared edge. Finite line intersections supply lattice crossings too.
+function insertPoints(poly, points) {
+  let triangles = poly.slice(1, -1).map((p, i) => [poly[0], p, poly[i + 2]]);
+  for (const p of points) triangles = triangles.flatMap(triangle => {
+    if (triangle.some(q => Math.hypot(p[0] - q[0], p[1] - q[1]) <= INSERT_TOLERANCE)) return [triangle];
+    const signs = triangle.map((a, i) => {
+      const b = triangle[(i + 1) % 3];
+      return cross(a, b, p) / Math.hypot(b[0] - a[0], b[1] - a[1]);
+    });
+    if (signs.some(s => s < -INSERT_TOLERANCE) && signs.some(s => s > INSERT_TOLERANCE)) return [triangle];
+    if (Math.abs(cross(...triangle)) < 1e-12) return [triangle];
+    return triangle.flatMap((a, i) => Math.abs(signs[i]) <= INSERT_TOLERANCE ? [] : [[a, triangle[(i + 1) % 3], p]]);
+  });
+  return triangles;
+}
+
+function markCells(marks, x0, y0, x1, y1, step) {
+  const cells = new Map(), cols = Math.ceil((x1 - x0) / step);
+  const visit = (lo, hi, add) => {
+    for (let x = Math.max(0, Math.ceil((lo[0] - x0 - INSERT_TOLERANCE) / step) - 1); x <= Math.min(cols - 1, Math.floor((hi[0] - x0 + INSERT_TOLERANCE) / step)); x++)
+      for (let y = Math.max(0, Math.ceil((lo[1] - y0 - INSERT_TOLERANCE) / step) - 1); y <= Math.min(Math.ceil((y1 - y0) / step) - 1, Math.floor((hi[1] - y0 + INSERT_TOLERANCE) / step)); y++) {
+        const key = y * cols + x;
+        let cell = cells.get(key); if (!cell) cells.set(key, cell = { points: [], lines: [] });
+        add(cell);
+      }
+  };
+  for (const mark of marks) {
+    for (const p of mark.points) visit(p, p, c => c.points.push(p));
+    if (mark.kind === 'line') for (let i = 1; i < mark.points.length; i++) {
+      const a = mark.points[i - 1], b = mark.points[i];
+      if (a[0] === b[0] && a[1] === b[1]) continue;
+      visit([Math.min(a[0], b[0]), Math.min(a[1], b[1])], [Math.max(a[0], b[0]), Math.max(a[1], b[1])], c => c.lines.push([a, b]));
+    }
+  }
+  return { cells, cols };
+}
 export const TERRAIN_STEP_FT = 1;
 export function terrainGeometry(plan, outline, tier = 'high', { holes = [], offset = 0, skirts = false, retainWallSkirts = false } = {}) {
   const pads = plan.site?.terraces || [], step = tier === 'low' ? 2 : TERRAIN_STEP_FT;
@@ -27,6 +66,7 @@ export function terrainGeometry(plan, outline, tier = 'high', { holes = [], offs
   const edges = all.flatMap(poly => poly.map((a, i) => [a, poly[(i + 1) % poly.length]]));
   const xs = outline.map(p => p[0]), ys = outline.map(p => p[1]);
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const refinement = plan.site?.grade_marks?.length ? markCells(plan.site.grade_marks, x0, y0, x1, y1, step) : null;
   const positions = [], uvs = [], indices = [], vertices = new Map();
   const vertex = (p, h) => {
     const key = [p[0], p[1], h].map(v => v.toFixed(7)).join(':');
@@ -44,13 +84,25 @@ export function terrainGeometry(plan, outline, tier = 'high', { holes = [], offs
       if (Math.max(a[0], b[0]) < x || Math.min(a[0], b[0]) > xx || Math.max(a[1], b[1]) < y || Math.min(a[1], b[1]) > yy) continue;
       parts = parts.flatMap(poly => split(poly, a, b));
     }
+    const cell = refinement?.cells.get(Math.round((y - y0) / step) * refinement.cols + Math.round((x - x0) / step));
     for (const poly of parts) {
       const c = centre(poly);
       if (!inPolygon(outline, ...c) || holes.some(h => inPolygon(h, ...c))) continue;
-      face(poly.map(p => {
+      const surface = points => face(points.map(p => {
         const inward = p.map((v, i) => v + (c[i] - v) * 1e-7);
         return [p, groundAt(plan, ...inward) + offset];
       }));
+      if (cell) {
+        const points = [...cell.points];
+        // Only the actual segment refines a cell. Extending short lines to
+        // cell boundaries would create unmatched vertices in adjacent cells.
+        const boundaries = poly.map((p, i) => [p, poly[(i + 1) % poly.length]]);
+        for (let i = 2; i + 1 < poly.length; i++) boundaries.push([poly[0], poly[i]]);
+        for (const [a, b] of cell.lines) for (const [p, q] of boundaries) {
+          const hit = segmentIntersection(a, b, p, q); if (hit) points.push(hit);
+        }
+        for (const triangle of insertPoints(poly, points)) surface(triangle);
+      } else surface(poly);
     }
   }
   if (skirts) for (const pad of pads) pad.polygon.forEach((a, i) => {

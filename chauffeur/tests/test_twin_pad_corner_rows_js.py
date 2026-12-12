@@ -65,7 +65,7 @@ for(const insert of [true,false]){
    const label=labels[corner++],rounded=Math.round(height*1000)/1000;
    assert.equal(label.textContent,`${rounded>0?'+':''}${rounded} ft`);
    assert.ok(Math.abs(parseFloat(label.style.left)-h.screen[0]-36)<1e-6,'label clears handle horizontally');
-   assert.ok(Math.abs(parseFloat(label.style.top)-h.screen[1]+24)<1e-6,'label clears handle vertically');
+   assert.ok(Math.abs(parseFloat(label.style.top)-h.screen[1]+28)<1e-6,'label clears handle vertically');
   }
  }
  terrain.pointerUp(e,true);

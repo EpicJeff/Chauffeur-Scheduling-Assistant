@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1121 (2026-12-11).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1122 (2026-12-11).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1122 (2026-12-11, captured in Chrome on a demo lawn, NOT device-verified): elevation points and lines shape the natural ground.**
+
+Design `docs/superpowers/specs/2026-12-11-sloped-pads-design.md` (piece 2), plan `-plan.md`.
+
+- **Data.** `site.grade_marks[]` `{id, kind: 'point'|'line', points, heights, blends}`: a point has one entry, a line 2..50 points with height (-50..50 ft) and blend (0.5..100 ft) per point, interpolated along the line. Cap 60 marks per lot, refused with a message. Ops `add_grade_mark`, `update_grade_mark` (editor drag, insert and remove send `require_inside: true`), `delete_grade_mark`; local preview and server agree (parity corpus). Never mutate `site.grade_marks` in place: replace the array or call `gradeMarksChanged`, or caches go stale.
+- **Ground.** Marks shape the base ground before pads: datum 0, then each mark in order as a smoothstep blend toward its height within its blend distance of the point or line, then pads as before, so a pad still sits where it is set and its slope band meets the shaped ground. JS `twin_ground.js` and Python `twin_terrain.py` mirror each other; lawn texture, terrain mesh (extra vertices at marks), walls, anchors and caches read it. A read drops only marks that would cross a building; reach index keeps marks local. Cost: a lot with no marks is unchanged; groundAt about 177/208/301 ns at 0/10/60 marks, lawn grade raster about 6/18/30 ms one-off, terrain +56 triangles at 10 marks, +280 at 60 (high tier).
+- **Editor** (`editor/terrain_tools.js`). Ground and yard card: **Add elevation point**, **Draw elevation line** (Height blank = follow the ground there; Blend at least 0.5 ft, checked on leaving the field and on placing), Finish for lines. Marks draw and pick whenever the card is open; drag a point, `+` inserts on a line (up to 50), Alt-click removes a line point (a line keeps two; a point mark is removed with Delete). Per-point Height and Blend rows with 0.5 ft nudges; an "Elevation points and lines" list under the pads. Overlay ground heights are cached per mark, so orbiting re-projects only (60 lines x 50 points: about 5 ms per camera change, about 70 ms per mark edit, CPU only).
+- **Demo shots** `twin-grade-marks` (editor overview, a point and a berm) and `twin-grade-marks-close` (low view, editor closed), invented data, opt-in.
 
 **v2.499.1121 (2026-12-11, captured in Chrome on a demo sloped patio, NOT device-verified; a house rebakes once when a pad's slope changes, as for any pad edit): yard pads slope. Each corner has its own height and blend distance, and each edge wall's top either follows the ground or is stepped.**
 

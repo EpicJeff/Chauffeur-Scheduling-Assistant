@@ -27,7 +27,10 @@ const formatInches = value => String(Math.round(value * 100) / 100);
 const signedHeight = value => value < 0 ? `−${Math.abs(value)}` : `${value > 0 ? '+' : ''}${value}`;
 const shownHeight = value => signedHeight(Math.round(value * 1000) / 1000);
 const padHeights = pad => padSloped(pad) ? padHeightRange(pad).map(shownHeight).join(' to ') : signedHeight(pad.height);
-const words = { terraces: 'Terrace pad', ledge: 'Tanning ledge', steps: 'Steps', spa: 'Spa', ...siteShapeLabels };
+const words = { grade_point: 'Elevation point', grade_line: 'Elevation line', terraces: 'Terrace pad', ledge: 'Tanning ledge', steps: 'Steps', spa: 'Spa', ...siteShapeLabels };
+const markName = mark => mark.kind === 'point' ? 'Elevation point' : 'Elevation line';
+const markHeights = mark => mark.kind === 'point' ? `${mark.heights[0] >= 0 ? '+' : '\u2212'}${Math.abs(mark.heights[0]).toFixed(1)}`
+  : [Math.min(...mark.heights), Math.max(...mark.heights)].map(shownHeight).join(' to ');
 const mid = poly => [0, 1].map(i => poly.reduce((n, p) => n + p[i], 0) / poly.length);
 export function siteRows(plan) {
   return siteRecords(plan).filter(record => siteShapeKinds.includes(record.kind));
@@ -75,7 +78,8 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   if (dock) listen(document.getElementById('layer-grade'), 'click', () => {
     grade = !grade; document.getElementById('layer-grade').setAttribute('aria-pressed', String(grade)); tint();
   });
-  const current = () => chosen && getPlan().site?.terraces?.find(p => p.id === chosen.id);
+  const current = () => chosen && getPlan().site?.[chosen.kind]?.find(p => p.id === chosen.id);
+  const pointCount = () => { const p = current(); return (p?.points || p?.polygon)?.length ?? null; };
   function ray(event) {
     const r = canvas.getBoundingClientRect(); view.camera.updateMatrixWorld(true);
     raycaster.setFromCamera(new THREE.Vector2((event.clientX - r.left) / r.width * 2 - 1, 1 - (event.clientY - r.top) / r.height * 2), view.camera);
@@ -102,7 +106,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   function line(poly, height, close, target, lineMaterial = material) {
     if (poly.length < 2) return;
     const ps = close ? [...poly, poly[0]] : poly;
-    const geo = new THREE.BufferGeometry().setFromPoints(ps.map(p => new THREE.Vector3(p[0] * FT, ((height ?? groundAt(getPlan(), ...p)) + .08) * FT, -p[1] * FT)));
+    const geo = new THREE.BufferGeometry().setFromPoints(ps.map((p, i) => new THREE.Vector3(p[0] * FT, ((Array.isArray(height) ? height[i] : height ?? groundAt(getPlan(), ...p)) + .08) * FT, -p[1] * FT)));
     if (target) { target.geometry.dispose(); target.geometry = geo; }
     else { const object = new THREE.Line(geo, lineMaterial); object.renderOrder = lineMaterial === focusedMaterial ? 11 : 10; group.add(markEditorOverlay(object)); }
   }
@@ -112,6 +116,21 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     if (handle?.focused) n.classList.add('is-focused');
     n.style.left = `${screen[0] + offset[0]}px`; n.style.top = `${screen[1] + offset[1]}px`; layer.append(n);
     if (handle) handles.push({ ...handle, at: p, screen });
+  }
+  let markGround = new WeakMap(), groundMarks, groundPads, groundMarkObjects = [], groundPadObjects = [];
+  function markGroundCache(plan) {
+    const marks = plan.site?.grade_marks, pads = plan.site?.terraces;
+    // Ground depends on all marks and the ordered pad stack, never the camera.
+    // Edits/drag previews replace arrays or records; compare both identities so
+    // replacing a record within the same array also invalidates every sample.
+    if (marks !== groundMarks || pads !== groundPads
+        || (marks?.length || 0) !== groundMarkObjects.length || marks?.some((m, i) => m !== groundMarkObjects[i])
+        || (pads?.length || 0) !== groundPadObjects.length || pads?.some((p, i) => p !== groundPadObjects[i])) {
+      groundMarks = marks; groundPads = pads;
+      groundMarkObjects = [...(marks || [])]; groundPadObjects = [...(pads || [])];
+      markGround = new WeakMap();
+    }
+    return markGround;
   }
   function graphics() {
     clearGraphics();
@@ -131,17 +150,34 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
             : h.insert ? padEdgeAt(pad, h.index, .5).height : padCornerHeight(pad, h.index);
           label(h.insert ? '+' : '•', h.at, height,
             { ...h, focused: !h.insert && (focusedCorner === h.index || focusedEdge !== null && [focusedEdge, (focusedEdge + 1) % poly.length].includes(h.index)) });
-          if (!h.insert && padSloped(pad)) label(`${shownHeight(height)} ft`, h.at, height, undefined, [36, -24]);
+          if (!h.insert && padSloped(pad)) label(`${shownHeight(height)} ft`, h.at, height, undefined, [36, -28]);
         });
       }
     }
+    const plan = getPlan(), cache = markGroundCache(plan);
+    if (!card.hidden) for (const mark of plan.site?.grade_marks || []) {
+      if (view.isPieceHidden?.({ id: mark.id, kind: 'grade_marks' })) continue;
+      let sampled = cache.get(mark);
+      if (!sampled) { sampled = { points: mark.points.map(p => groundAt(plan, ...p)), inserts: [] }; cache.set(mark, sampled); }
+      const groundHeights = sampled.points;
+      line(mark.points, groundHeights, false);
+      const pickable = view.isPiecePickable?.({ id: mark.id, kind: 'grade_marks' }) !== false;
+      mark.points.forEach((p, i) => {
+        label('\u2022', p, groundHeights[i], pickable ? { mark: true, id: mark.id, index: i, focused: chosen?.id === mark.id && focusedCorner === i } : undefined);
+        if (chosen?.id === mark.id) label(`${shownHeight(mark.heights[i])} ft`, p, groundHeights[i], undefined, [36, -28]);
+        if (chosen?.id === mark.id && mark.kind === 'line' && i < mark.points.length - 1 && mark.points.length < 50 && pickable) {
+          const at = p.map((v, j) => (v + mark.points[i + 1][j]) / 2);
+          label('+', at, sampled.inserts[i] ??= groundAt(plan, ...at), { mark: true, id: mark.id, index: i, insert: true });
+        }
+      });
+    }
     if (drawing) {
-      const points = draft.preview(), path = drawing.kind === 'path', fence = drawing.kind === 'fence';
+      const points = draft.preview(), path = ['path', 'grade_line', 'grade_point'].includes(drawing.kind), fence = drawing.kind === 'fence';
       if (drawing.kind === 'fire_pit' && drawing.options.shape !== 'outline') {
         if (points.length) line(firePitOutline(placedPit(drawing.options.shape, points.at(-1), drawing.options)), undefined, true, previewLine);
         return;
       }
-      if (path && points.length >= 2) line(pathOutline({ ...drawing.options, points }), undefined, true, previewLine);
+      if (drawing.kind === 'path' && points.length >= 2) line(pathOutline({ ...drawing.options, points }), undefined, true, previewLine);
       line(points, undefined, !path && !fence && points.length >= 3, path ? undefined : previewLine); drawing.points.forEach(p => label('•', p));
       if (points.length >= 3 && !path && !fence) label(`${polygonArea(points).toFixed(1)} sq ft`, mid(points));
     }
@@ -152,7 +188,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   function close() {
     disposeSlots();
     cancelPadDrag();
-    const g = gesture; gesture = null;
+    const g = gesture; restoreMarkPreview(g); gesture = null;
     if (g) {
       view.controls.enabled = g.enabled;
       if (canvas.hasPointerCapture(g.pointer)) canvas.releasePointerCapture(g.pointer);
@@ -210,7 +246,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   function drawPadList(host = card) {
     host.append(node('h3', 'Pads'));
     const pads = getPlan()?.site?.terraces || [];
-    if (!pads.length) { host.append(node('p', 'No pads yet.')); return; }
+    if (!pads.length) host.append(node('p', 'No pads yet.'));
     const list = node('div'); list.className = 'editor-pad-list'; list.setAttribute('role', 'group'); list.setAttribute('aria-label', 'Pads, topmost first');
     const indicator = node('div'); indicator.className = 'editor-pad-drop'; indicator.hidden = true; indicator.setAttribute('aria-hidden', 'true');
     const rows = [];
@@ -278,7 +314,13 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       });
       rows.push(row); list.append(row);
     }
-    list.append(indicator); host.append(list);
+    if (pads.length) { list.append(indicator); host.append(list); }
+    if (getPlan().site?.grade_marks?.length) host.append(node('h3', 'Elevation points and lines'));
+    for (const mark of getPlan().site?.grade_marks || []) {
+      const row = button(`${markName(mark)} \u00b7 ${markHeights(mark)} ft`, () => choose('grade_marks', mark.id));
+      row.className = 'editor-pad-row';
+      row.dataset.markId = mark.id; row.setAttribute('aria-pressed', String(chosen?.id === mark.id)); host.append(row);
+    }
   }
   // Rebuilding the same yard piece's card (an edge type, a layout, a shape field) keeps the person's place.
   let cardSubject = null, renderedFocus = null, scrollFocus = false;
@@ -287,6 +329,11 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   function syncEdgeRows() {
     for (const row of card.querySelectorAll('details')) {
       if (row.dataset.keepPlace === 'corner-heights' && focusedCorner !== null) row.open = true;
+      if (row.dataset.keepPlace === 'mark-points' && focusedCorner !== null) row.open = true;
+      if (row.dataset.markPoint !== undefined) {
+        row.open = current()?.kind === 'point' || Number(row.dataset.markPoint) === focusedCorner;
+        row.setAttribute('aria-current', String(row.open)); continue;
+      }
       const corner = row.dataset.corner !== undefined;
       if (!corner && row.dataset.edge === undefined) continue;
       const focused = Number(corner ? row.dataset.corner : row.dataset.edge) === (corner ? focusedCorner : focusedEdge);
@@ -301,7 +348,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     renderedFocus = focus; scrollFocus = false;
     const result = same ? keepPlace(card, drawCardNow) : drawCardNow();
     const row = shouldScroll && [...card.querySelectorAll('details')].find(row => focusedCorner !== null
-      ? row.dataset.corner !== undefined && Number(row.dataset.corner) === focusedCorner
+      ? (row.dataset.markPoint ?? row.dataset.corner) !== undefined && Number(row.dataset.markPoint ?? row.dataset.corner) === focusedCorner
       : row.dataset.edge !== undefined && Number(row.dataset.edge) === focusedEdge);
     if (row) globalThis.requestAnimationFrame?.(() => { if (card.contains(row)) row.scrollIntoView({ block: 'nearest' }); });
     return result;
@@ -310,11 +357,29 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     cancelPadDrag();
     disposeSlots(); card.replaceChildren(); card.hidden = false;
     finishButton?.remove(); finishButton = null;
-    dock?.properties.render(card, { crumbs: ['Yard', drawing ? `Draw ${words[drawing.kind] || drawing.kind}` : chosen ? words[chosen.kind] : 'Ground and yard'],
+    dock?.properties.render(card, { crumbs: ['Yard', drawing ? `Draw ${words[drawing.kind] || drawing.kind}` : chosen ? chosen.kind === 'grade_marks' ? markName(current()) : words[chosen.kind] : 'Ground and yard'],
       tool: !!drawing, back: chosen ? show : close });
     card.append(button('Close', close));
     if (!dock) drawPadList();
     if (drawing) {
+      if (['grade_point', 'grade_line'].includes(drawing.kind)) {
+        card.append(node('h3', words[drawing.kind]), node('p', drawing.kind === 'grade_point'
+          ? 'Click the ground to place the point. Hold Shift for free placement. Escape cancels.'
+          : 'Tap 2 to 50 points. Enter or Finish completes; Backspace removes a point; Escape cancels. Hold Shift for free placement.'));
+        const height = field('Height (ft)', drawing.options.height, value => { drawing.options.height = value; }, undefined, false);
+        height.type = 'number'; height.required = false; height.step = '.1'; height.min = '-50'; height.max = '50';
+        card.append(node('p', 'Leave Height blank to follow the ground there.'));
+        const blend = field('Blend (ft)', drawing.options.blend, readDrawingMarkFields); blend.min = '.5'; blend.max = '100';
+        listen(height, 'input', readDrawingMarkFields); listen(blend, 'input', () => readDrawingMarkFields(true));
+        if (drawing.kind === 'grade_line') {
+          finishButton = button('Finish', finishDrawing); (dock ? document.getElementById('draw-tools') : card).append(finishButton);
+        }
+        if (dock) {
+          const status = document.getElementById('draw-tools'); status.dataset.terrainDraft = 'true'; status.hidden = false;
+          document.getElementById('draw-note').textContent = `${words[drawing.kind]}: click the ground; Escape cancels.`;
+        }
+        return;
+      }
       if (dock) {
         const status = document.getElementById('draw-tools'); status.dataset.terrainDraft = 'true'; status.hidden = false;
         document.getElementById('draw-note').textContent = `Draw ${words[drawing.kind] || drawing.kind}: click the ground; Escape cancels.`;
@@ -357,6 +422,11 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     if (!piece || menu) {
       card.append(node('h3', 'Ground and yard'));
       card.append(button('Add pad', () => startDrawing('terraces', drawingOptions)));
+      const reason = markDisabledReason();
+      for (const [kind, title] of [['grade_point', 'Add elevation point'], ['grade_line', 'Draw elevation line']]) {
+        const add = button(title, () => startDrawing(kind)); add.disabled = !!reason; if (reason) add.title = reason; card.append(add);
+      }
+      if (reason) card.append(node('p', reason));
       for (const [kind, title] of [['yard_rooms', 'Draw yard room'], ['mow_zones', 'Mowing zone'], ['beds', 'Draw bed'], ['hardscape', 'Draw patio / hard surface'], ['pool', 'Draw pool'], ['edges', 'Draw planting edge']])
         card.append(button(title, () => startDrawing(kind)));
       for (const [preset, title] of [['sidewalk', 'Sidewalk'], ['paver', 'Paver path'], ['driveway', 'Driveway']])
@@ -375,6 +445,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       }
       return;
     }
+    if (chosen.kind === 'grade_marks') { drawMarkCard(piece); return; }
     card.append(node('h3', words[chosen.kind]));
     tools.drawMaterialsList?.(card, { refs: [{ kind: chosen.kind, pieceId: piece.id }], ownSlot, onSaved: drawCard });
     if (chosen.kind === 'terraces') {
@@ -543,8 +614,52 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     }
     card.append(button('Delete', remove), button('Ground and yard', show));
   }
+  function markDisabledReason() {
+    return !canEdit() ? 'Ground and yard is read-only.' : (getPlan().site?.grade_marks?.length || 0) >= 60
+      ? 'A lot can have at most 60 elevation points and lines.' : '';
+  }
+  function drawMarkCard(mark) {
+    card.append(node('h3', markName(mark)));
+    let host = card;
+    if (mark.points.length > 12) {
+      host = node('details'); host.dataset.keepPlace = 'mark-points'; host.open = focusedCorner !== null;
+      host.append(node('summary', 'Point heights')); card.append(host);
+      listen(host, 'toggle', () => {
+        if (!card.contains(host) || host.open || focusedCorner === null) return;
+        focusedCorner = null; syncEdgeRows(); graphics(); renderedFocus = cardFocus(); signature = cardSignature();
+      });
+    }
+    mark.points.forEach((_, i) => {
+      const row = node('details'); row.dataset.markPoint = String(i); row.className = 'editor-mark-point';
+      row.append(node('summary', `Point ${i + 1} \u00b7 ${shownHeight(mark.heights[i])} ft`));
+      row.open = mark.kind === 'point' || focusedCorner === i; row.setAttribute('aria-current', String(row.open)); host.append(row);
+      listen(row, 'toggle', () => {
+        if (!card.contains(row) || row.open === (focusedCorner === i)) return;
+        focusedCorner = row.open ? i : null; syncEdgeRows(); graphics(); renderedFocus = cardFocus(); signature = cardSignature();
+      });
+      const update = (key, value) => {
+        const latest = current(); if (!latest || latest.id !== mark.id) return;
+        const values = [...latest[key]]; values[i] = value;
+        return save({ op: 'update_grade_mark', id: mark.id, [key]: values });
+      };
+      const height = field('Height (ft)', mark.heights[i], value => update('heights', value), undefined, true, row);
+      height.setAttribute('aria-label', `Point ${i + 1} Height (ft)`); height.min = '-50'; height.max = '50'; height.step = '.1';
+      const blend = field('Blend (ft)', mark.blends[i], value => update('blends', value), undefined, true, row);
+      blend.setAttribute('aria-label', `Point ${i + 1} Blend (ft)`); blend.min = '.5'; blend.max = '100';
+      for (const [title, by] of [['Down 0.5 ft', -.5], ['Up 0.5 ft', .5]]) {
+        const b = button(title, () => update('heights', Math.round((current().heights[i] + by) * 1000) / 1000));
+        b.setAttribute('aria-label', `Point ${i + 1} ${title}`); b.disabled = !canEdit(); row.append(b);
+      }
+    });
+    card.append(node('p', 'Drag points to move them. Tap + to insert a point. Alt-click a line point to remove it (at least two remain).'));
+    const del = button('Delete', remove); del.disabled = !canEdit(); card.append(del, button('Ground and yard', show));
+  }
   function startDrawing(kind, options = {}) {
     if (!canEdit() || busy) return;
+    if (['grade_point', 'grade_line'].includes(kind)) {
+      const reason = markDisabledReason(); if (reason) { report(new Error(reason)); return; }
+      options = { height: '', blend: 6, ...options };
+    }
     if (refuseSideDrawing(view)) return;
     prepare(); tools.setTool('select'); view.setView('ext'); tools.select(null);
     if (kind === 'terraces') Object.assign(drawingOptions, options);
@@ -552,17 +667,19 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   }
   async function finishDrawing() {
     if (!canEdit() || busy) return;
-    try { const yard = ['yard_rooms', 'mow_zones'].includes(drawing?.kind) ? drawing.kind : null, feature = ['ledge', 'steps', 'spa'].includes(drawing?.kind); if (await draft.finish()) { drawing = null;
-      if (yard) choose(yard, getPlan().site[yard].at(-1).id);
+    try { const mark = ['grade_point', 'grade_line'].includes(drawing?.kind), yard = ['yard_rooms', 'mow_zones'].includes(drawing?.kind) ? drawing.kind : null, feature = ['ledge', 'steps', 'spa'].includes(drawing?.kind); if (await draft.finish()) { drawing = null;
+      if (mark) choose('grade_marks', getPlan().site.grade_marks.at(-1).id);
+      else if (yard) choose(yard, getPlan().site[yard].at(-1).id);
       else if (feature) { close(); tools.select({ kind: 'pool', id: getPlan().site.pool.id }); }
       else show(); } }
     catch (error) { report(error); }
   }
-  function choose(kind, id, { edge, corner } = {}) {
+  function choose(kind, id, { edge, corner, point } = {}) {
     prepare(); tools.setTool('select'); view.setView('ext');
-    if (kind !== 'terraces') { close(); tools.select({ kind, id }); return; }
+    if (!['terraces', 'grade_marks'].includes(kind)) { close(); tools.select({ kind, id }); return; }
+    if (kind === 'grade_marks') corner = point ?? corner;
     tools.select(null); chosen = { kind, id };
-    focusedCornerCount = current()?.polygon.length ?? null;
+    focusedCornerCount = pointCount();
     focusedCorner = Number.isInteger(corner) && corner >= 0 && corner < focusedCornerCount ? corner : null;
     focusedEdge = focusedCorner === null && Number.isInteger(edge) && edge >= 0 && edge < focusedCornerCount ? edge : null;
     scrollFocus = focusedEdge !== null || focusedCorner !== null;
@@ -571,8 +688,8 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   async function remove() {
     if (tools.selectedMembers?.().length > 1) return tools.deleteSelected();
     const piece = current(); if (!piece || !canEdit() || busy) return;
-    if (!await window.promptConfirm(`Delete ${words[chosen.kind]}?`, 'Undo restores it.', 'Delete', 'Cancel')) return;
-    await save({ op: 'delete_pad', id: piece.id });
+    if (!await window.promptConfirm(`Delete ${chosen.kind === 'grade_marks' ? markName(piece) : words[chosen.kind]}?`, 'Undo restores it.', 'Delete', 'Cancel')) return;
+    await save({ op: chosen.kind === 'grade_marks' ? 'delete_grade_mark' : 'delete_pad', id: piece.id });
     if (!current()) show();
   }
   function show() { prepare(); view.setView('ext'); tools.select(null); menu = true; chosen = null; focusedEdge = null; focusedCorner = null; focusedCornerCount = null; drawing = null; signature = ''; refresh(); }
@@ -590,7 +707,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       }
     }
     if (chosen && !current()) { chosen = null; focusedEdge = null; focusedCorner = null; menu = true; }
-    const cornerCount = current()?.polygon.length ?? null;
+    const cornerCount = pointCount();
     if (cornerCount !== focusedCornerCount) { focusedEdge = null; focusedCorner = null; focusedCornerCount = cornerCount; }
     const key = cardSignature();
     if ((menu || chosen || drawing) && key !== signature) { signature = key; drawCard(); }
@@ -602,7 +719,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   }
   function hit(event) {
     if (view.gameView?.()) return null;
-    if (!handleMode(event) || !current()) return null;
+    if (!handleMode(event) || !current() && !menu) return null;
     // Project from the current camera, including while a save is pending.
     graphics();
     return handles.find(h => Math.hypot(h.screen[0] - event.clientX, h.screen[1] - event.clientY) <= HANDLE_HIT_PX) || null;
@@ -717,9 +834,39 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     return [...hits.values()];
   }
   const padShape = piece => JSON.stringify([piece.polygon, piece.height, piece.rise_ft, piece.blends]);
+  function restoreMarkPreview(g) {
+    if (g?.kind !== 'mark' || !g.preview) return;
+    const site = getPlan().site;
+    // Do not overwrite a replacement received while this pointer was held.
+    if (site.grade_marks?.find(m => m.id === g.id) === g.preview)
+      site.grade_marks = site.grade_marks.map(m => m.id === g.id ? g.original : m);
+  }
+  function beginMark(event, handle) {
+    if (busy) return false;
+    if (chosen?.kind !== 'grade_marks' || chosen.id !== handle.id) choose('grade_marks', handle.id, { point: handle.index });
+    const mark = current(); if (!mark) return false;
+    const height = groundAt(getPlan(), ...handle.at), start = ground(event, height); if (!start) return false;
+    const points = mark.points.map(p => [...p]), heights = [...mark.heights], blends = [...mark.blends];
+    if (event.altKey) {
+      if (handle.insert) return true;
+      if (mark.kind !== 'line') { report(new Error('Delete removes an elevation point.')); return true; }
+      if (points.length <= 2) { report(new Error('A line keeps at least two points.')); return true; }
+      points.splice(handle.index, 1); heights.splice(handle.index, 1); blends.splice(handle.index, 1);
+    } else if (handle.insert) {
+      if (points.length >= 50) return true;
+      points.splice(handle.index + 1, 0, [...handle.at]);
+      heights.splice(handle.index + 1, 0, (heights[handle.index] + heights[handle.index + 1]) / 2);
+      blends.splice(handle.index + 1, 0, (blends[handle.index] + blends[handle.index + 1]) / 2);
+    }
+    gesture = { kind: 'mark', id: mark.id, index: handle.index + (handle.insert ? 1 : 0), handle, original: mark,
+      points, heights, blends, remove: event.altKey, start, height, client: [event.clientX, event.clientY],
+      enabled: view.controls.enabled, pointer: event.pointerId };
+    view.controls.enabled = false; canvas.setPointerCapture(event.pointerId); return true;
+  }
   function begin(event, handle = hit(event)) {
     if (view.gameView?.()) return false;
     if (!handle || !handleMode(event) || gesture) return false;
+    if (handle.mark) return beginMark(event, handle);
     const piece = current(); if (!piece) return false;
     const height = handle.insert ? padEdgeAt(piece, handle.index, .5).height : padCornerHeight(piece, handle.index);
     const start = ground(event, height); if (!start) return false;
@@ -739,10 +886,24 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     } else if (g.latest) pointerMove(g.latest);
     if (g.released) pointerUp(g.released, g.refused);
   }
+  // typing: mid-keystroke values ("0" on the way to "0.75") are skipped, not refused.
+  function readDrawingMarkFields(typing = false) {
+    if (!['grade_point', 'grade_line'].includes(drawing?.kind)) return;
+    const height = card.querySelector('[aria-label="Height (ft)"]'), blend = card.querySelector('[aria-label="Blend (ft)"]');
+    if (height) drawing.options.height = String(height.value);
+    if (blend && String(blend.value).trim() && Number.isFinite(Number(blend.value))) {
+      if (Number(blend.value) < .5) {
+        if (typing === true) return;
+        report(new Error('Blend is at least 0.5 ft.')); blend.value = drawing.options.blend;
+      } else drawing.options.blend = Number(blend.value);
+    }
+  }
   function pointerArmedDown(event) {
     if (!canEdit() || busy || event.button !== 0 || view.state.view !== 'ext') return false;
     if (!drawing) return false;
+    if (['grade_point', 'grade_line'].includes(drawing.kind) && markDisabledReason()) return false;
     if (refuseSideDrawing(view)) { draft.cancel(); drawing = null; drawCard(); graphics(); return false; }
+    readDrawingMarkFields();
     const p = ground(event); if (p) { draft.add(p, event.shiftKey); drawCard(); graphics(); }
     gesture = { kind: 'draw', enabled: view.controls.enabled, pointer: event.pointerId }; view.controls.enabled = false; canvas.setPointerCapture(event.pointerId); return true;
   }
@@ -758,7 +919,13 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     const p = ground(event, gesture.height); if (!p) return true;
     gesture.moved ||= Math.hypot(event.clientX - gesture.client[0], event.clientY - gesture.client[1]) >= DRAG_THRESHOLD_PX;
     if (!gesture.moved) return true;
-    if (gesture.kind === 'vertex') {
+    if (gesture.kind === 'mark') {
+      if (gesture.remove) return true;
+      const at = gesture.handle.at.map((v, i) => v + p[i] - gesture.start[i]);
+      gesture.points[gesture.index] = event.shiftKey ? at : snapPadPoint(at, getPlan(), gesture.id);
+      gesture.preview = { ...gesture.original, points: gesture.points.map(p => [...p]), heights: [...gesture.heights], blends: [...gesture.blends] };
+      getPlan().site.grade_marks = getPlan().site.grade_marks.map(m => m.id === gesture.id ? gesture.preview : m);
+    } else if (gesture.kind === 'vertex') {
       const at = gesture.handle.at.map((v, i) => v + p[i] - gesture.start[i]);
       gesture.polygon = editVertex(gesture.source, gesture.handle, event.shiftKey ? at : snapPadPoint(at, getPlan(), chosen.id), { remove: gesture.remove });
     }
@@ -774,6 +941,19 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       return true;
     }
     gesture = null;
+    if (g.kind === 'mark') {
+      restoreMarkPreview(g);
+      if (!cancel && canEdit() && current()?.id === g.id && current() === g.original) {
+        if (g.moved || g.handle.insert || g.remove) {
+          const topology = g.points.length !== g.original.points.length;
+          if (topology) { focusedCorner = null; focusedCornerCount = g.points.length; }
+          save({ op: 'update_grade_mark', id: g.id, points: g.points, require_inside: true, ...(topology ? { heights: g.heights, blends: g.blends } : {}) }).catch(report);
+        } else {
+          focusedCorner = g.index; focusedCornerCount = pointCount(); scrollFocus = true; drawCard(); signature = cardSignature();
+        }
+      }
+      graphics(); return true;
+    }
     if (!cancel && !g.refused && canEdit() && g.kind !== 'draw') {
       if (g.kind === 'vertex' && !g.moved && !g.handle.insert && !g.remove && current()?.id === g.id) {
         focusedCorner = g.index; focusedEdge = null; focusedCornerCount = current().polygon.length; scrollFocus = true;
@@ -799,7 +979,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         save({ op: 'update_pad', id: g.id, polygon: g.polygon, edges, ...corners }).catch(report);
       }
     }
-    if (g.kind === 'draw' && drawing?.kind === 'fire_pit' && drawing.options.shape !== 'outline') {
+    if (g.kind === 'draw' && (drawing?.kind === 'grade_point' || drawing?.kind === 'fire_pit' && drawing.options.shape !== 'outline')) {
       if (cancel) draft.back(); else finishDrawing();
     }
     graphics(); return true;
@@ -825,9 +1005,11 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   listen(canvas, 'pointermove', event => { if (drawing && !gesture) pointerMove(event); });
   view.controls.addEventListener('change', graphics);
   listen(canvas.parentElement, 'twinrebuilt', refresh);
+  // Scoped yard rebuilds replace the geometry while keeping the grade layer.
+  listen(canvas.parentElement, 'twinyardrebuilt', () => { if (grade || !card.hidden) { graphics(); tint(); } });
   signal.addEventListener('abort', () => { disposeSlots(); cancelPadDrag(); if (gesture) pointerUp({ pointerId: gesture.pointer }, true); clearStatus(); dock?.properties.clear(card); clearGraphics(); previewLine.geometry.dispose(); group.removeFromParent(); material.dispose(); focusedMaterial.dispose(); layer.remove(); card.remove(); if (!existingOpen) open.remove(); view.controls.removeEventListener('change', graphics); }, { once: true });
   return { show, choose, startDrawing, refresh, hit, begin, padHits, pointerArmedDown, pointerDown, pointerMove, pointerUp,
     dragging: () => !!(gesture?.moved || padDrag?.moved),
-    visibilitySelection: () => chosen && {id:chosen.id,kind:'pad'},
+    visibilitySelection: () => chosen && {id:chosen.id,kind:chosen.kind === 'grade_marks' ? 'grade_marks' : 'pad'},
     selectionChanged(state) { if (state.id && chosen) close(); }, cancel: close, handles: () => handles };
 }

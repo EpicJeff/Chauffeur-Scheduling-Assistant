@@ -387,7 +387,7 @@ def _host_edges(model, host):
         coping = pool.get('coping')
         coped = (1 if coping is None else coping) > 0
         # A pool with a coping is seated 0.12 ft into the ground (poolDatum in twin_ground.js).
-        top = terrain.ground_at(site.get('terraces', []), outline[0]) + (pool.get('elevation') or 0) - (.12 if coped else 0)
+        top = terrain.ground_at(site.get('terraces', []), outline[0], site.get('grade_marks')) + (pool.get('elevation') or 0) - (.12 if coped else 0)
         if kind == 'pool':
             if hid != (pool.get('id') or 'pool:0'):
                 return []
@@ -421,11 +421,11 @@ def _host_edges(model, host):
             offset = wall.get('above_in', 0)/12 + (wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0)
             if wall.get('top') == 'stepped':
                 cap = wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0
-                heights = [terrain.wall_top(site.get('terraces', []), p, i)+cap]*2
+                heights = [terrain.wall_top(site.get('terraces', []), p, i, marks=site.get('grade_marks'))+cap]*2
             else:
                 heights = [twin_pad_surface.surface_at(p, q) + offset for q in (a, b)]
         else:
-            heights = [p.get('elevation') if p.get('elevation') is not None else terrain.ground_at(site.get('terraces', []), q) for q in (a, b)]
+            heights = [p.get('elevation') if p.get('elevation') is not None else terrain.ground_at(site.get('terraces', []), q, site.get('grade_marks')) for q in (a, b)]
             if kind == 'fence':
                 heights = [h + p.get('height', 6) for h in heights]
         result.append(([*a, heights[0]], [*b, heights[1]]))
@@ -463,7 +463,7 @@ def resolve_snap(model, snap):
 
 def _reference(model, f, point):
     if f['ref'] == 'ground':
-        return terrain.ground_at(model.get('site', {}).get('terraces', []), point[:2])
+        return terrain.ground_at(model.get('site', {}).get('terraces', []), point[:2], model.get('site', {}).get('grade_marks'))
     if f['ref'] == 'floor':
         building = next((b for b in model.get('buildings', []) if b['id'] == f['building']), None)
         level = next((l for l in (building or {}).get('levels', []) if l['id'] == f['level']), None)
@@ -777,7 +777,8 @@ def _building_base(model, building):
     """The rendered buildingBase, including the auto-foundation ground samples."""
     if building.get('foundation', {}).get('mode') != 'auto':
         return building.get('base', 0)
-    pads = model.get('site', {}).get('terraces', [])
+    site = model.get('site', {})
+    pads = site.get('terraces', [])
     first = min(building.get('levels', []), key=lambda l: l['elevation'], default={})
     outline = first.get('outline', [])
     if len(outline) < 3:
@@ -790,7 +791,7 @@ def _building_base(model, building):
             outline = [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]
     poly = [_world(building, p) for p in outline]
     if not poly:
-        return terrain.ground_at(pads, building.get('position', [0, 0])) + building['foundation'].get('offset_ft', 0)
+        return terrain.ground_at(pads, building.get('position', [0, 0]), site.get('grade_marks')) + building['foundation'].get('offset_ft', 0)
     samples = list(poly)
     for a, b in zip(poly, poly[1:] + poly[:1]):
         count = max(1, math.ceil(math.dist(a, b)))
@@ -819,7 +820,8 @@ def _building_base(model, building):
                 t, u = (q[0]*w[1]-q[1]*w[0])/den, (q[0]*v[1]-q[1]*v[0])/den
                 if 0 <= t <= 1 and 0 <= u <= 1:
                     samples.append([a[i]+t*v[i] for i in (0, 1)])
-    return max(terrain.ground_at(pads, p) for p in samples) + building['foundation'].get('offset_ft', 0)
+    samples.extend(terrain.mark_footprint_samples(poly, site.get('grade_marks')))
+    return max(terrain.ground_at(pads, p, site.get('grade_marks')) for p in samples) + building['foundation'].get('offset_ft', 0)
 
 
 def _anchor_geometry(value):
@@ -965,7 +967,7 @@ def _anchor_frame(model, host):
         if not p.get('at'):
             return None
         origin = p['at'][:2]
-        height = terrain.ground_at(site.get('terraces', []), origin) + p.get('elevation', 0)
+        height = terrain.ground_at(site.get('terraces', []), origin, site.get('grade_marks')) + p.get('elevation', 0)
         geometry = {k: v for k, v in p.items() if k not in ('at', 'rotation', 'pitch', 'roll', 'elevation')}
         return _anchor_geometry(geometry), [([*origin, height], [p.get('rotation', 0), p.get('pitch', 0), p.get('roll', 0)])]
     key = next((k for k in ('polygon', 'points', 'polyline') if p.get(k)), None)
@@ -973,7 +975,7 @@ def _anchor_frame(model, host):
         return None
     points, pads = p[key], site.get('terraces', [])
     origin = points[0]
-    height = p.get('elevation') if p.get('elevation') is not None else terrain.ground_at(pads, origin)
+    height = p.get('elevation') if p.get('elevation') is not None else terrain.ground_at(pads, origin, site.get('grade_marks'))
     if kind in ('terrace', 'retaining_wall'):
         height = twin_pad_surface.surface_at(p, origin)
     if kind in ('pool', 'spa', 'ledge', 'steps'):
@@ -981,14 +983,14 @@ def _anchor_frame(model, host):
             return None
         # The seated datum (poolDatum in twin_ground.js).
         coping = pool.get('coping')
-        height = (terrain.ground_at(pads, pool['polygon'][0]) + (pool.get('elevation') or 0)
+        height = (terrain.ground_at(pads, pool['polygon'][0], site.get('grade_marks')) + (pool.get('elevation') or 0)
                   - (.12 if (1 if coping is None else coping) > 0 else 0))
         if kind == 'spa':
             raise_in = p.get('raise_in')
             height += .45 + (((12 if raise_in is None else raise_in) / 12) if (p.get('mode') or 'raised') == 'raised' else 0)
     geometry = {**p, key: [[q[i]-origin[i] for i in (0, 1)] for q in points]}
     if kind == 'retaining_wall':
-        tops = [[i, terrain.wall_top(pads, p, i)] for i, edge in enumerate(p.get('edges', []))
+        tops = [[i, terrain.wall_top(pads, p, i, marks=site.get('grade_marks'))] for i, edge in enumerate(p.get('edges', []))
                 if edge.get('edge') == 'sharp' and edge.get('wall', {}).get('top') == 'stepped']
         if tops:
             # Neighbour-dependent tops are reshapes, never pad-wide frame moves.
@@ -996,7 +998,7 @@ def _anchor_frame(model, host):
     # Relative ground profiles distinguish a rigid translation from a pad step
     # bending a fence/hardscape after it moves.
     if kind in ('hardscape', 'fence') and p.get('elevation') is None:
-        geometry['_ground'] = [terrain.ground_at(pads, q)-height for q in points]
+        geometry['_ground'] = [terrain.ground_at(pads, q, site.get('grade_marks'))-height for q in points]
     if kind in ('pool', 'spa', 'ledge', 'steps'):
         pool_origin = pool['polygon'][0]
         relative = lambda ps: [[q[i]-pool_origin[i] for i in (0, 1)] for q in ps]
@@ -1151,7 +1153,8 @@ def remember_batch_references(model, op, references):
             roof_model = None
             if host['kind'] in ('roof', 'solar_zone'):
                 roof_model = {'buildings': deepcopy([b for b in model['buildings'] if not host.get('building') or b['id'] == host['building']]),
-                              'site': {'terraces': deepcopy(model.get('site', {}).get('terraces', []))}}
+                              'site': {'terraces': deepcopy(model.get('site', {}).get('terraces', [])),
+                                       'grade_marks': deepcopy(model.get('site', {}).get('grade_marks'))}}
             frames[i] = (frame, reference, roof_model)
         saved['anchors'] = frames
     if 'snap' in change:

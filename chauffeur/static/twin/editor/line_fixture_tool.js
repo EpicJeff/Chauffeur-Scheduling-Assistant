@@ -169,7 +169,7 @@ export function createLineFixtureTool({ view, getPlan, surface, commit, canEdit,
     try { return await commit(current, {...(current.fixture?.offset_ft !== undefined ? {offset_ft:current.fixture.offset_ft} : {}),...fixture}); } finally { busy = false; }
   }
   function edges() {
-    const plan = getPlan(), key = JSON.stringify([plan.buildings, plan.site?.terraces, plan.site?.hardscape, plan.site?.fence, plan.site?.pool]);
+    const plan = getPlan(), key = JSON.stringify([plan.buildings, plan.site?.terraces, ...(plan.site?.grade_marks?.length ? [plan.site.grade_marks] : []), plan.site?.hardscape, plan.site?.fence, plan.site?.pool]);
     if (key !== edgeKey) { cachedEdges = snapEdges(plan); edgeKey = key; }
     return cachedEdges;
   }

@@ -833,6 +833,24 @@ def _site(site, notes):
                 label = item.get('id', index) if isinstance(item, dict) else index
                 notes.append(f'Dropped {name} entry {label}: invalid coordinates or dimensions.')
         site[name] = kept
+    # Optional: do not add an empty field to older plans. Never truncate marks:
+    # add_grade_mark owns the cap refusal, rather than _items' read-time cap.
+    if 'grade_marks' in site:
+        from services.twin_grade_marks import grade_mark_error
+        marks = site['grade_marks']
+        kept_marks = []
+        if not isinstance(marks, list):
+            notes.append('Dropped invalid elevation points and lines list.')
+        else:
+            for mark in marks:
+                if error := grade_mark_error(mark):
+                    notes.append('Dropped elevation point or line: ' + error)
+                else:
+                    kept_marks.append(mark)
+            if len(kept_marks) > 60:
+                notes.append('A lot can have at most 60 elevation points and lines. Remove extra marks before adding more.')
+        site['grade_marks'] = kept_marks
+        _piece_meta(kept_marks, 'mark', notes)
     pieces = [item for name in ('pool', 'fire_pit', 'fence')
               if isinstance((item := site.get(name)), dict)]
     pieces.extend(item for name in ('fire_pit', 'fence') if isinstance(site.get(name), list) for item in site[name])
