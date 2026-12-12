@@ -1,4 +1,4 @@
-import { edgeDistance, inPolygon } from '../twin_ground.js';
+import { edgeDistance, inPolygon, groundAt } from '../twin_ground.js';
 import { pathOutline } from '../path_shapes.js';
 
 export function snapSitePoint(point, plan, exclude) {
@@ -47,16 +47,30 @@ export function createSiteDrawing({ getPlan, commit }) {
     start(kind, options = {}) { draft = { kind, options, points: [] }; hover = null; },
     current: () => draft,
     point(p, free = false) { return free ? p.map(v => Math.round(v * 1000) / 1000) : snapSitePoint(p, getPlan()); },
-    add(p, free = false) { if (!draft || saving) return; const q = this.point(p, free); if (!draft.points.length || Math.hypot(...q.map((v, i) => v - draft.points.at(-1)[i])) >= .01) draft.points.push(q); hover = null; },
+    add(p, free = false) {
+      if (!draft || saving) return;
+      const mark = ['grade_point', 'grade_line'].includes(draft.kind);
+      if (mark && draft.points.length >= (draft.kind === 'grade_point' ? 1 : 50)) return;
+      const q = this.point(p, free);
+      if (!draft.points.length || Math.hypot(...q.map((v, i) => v - draft.points.at(-1)[i])) >= .01) {
+        draft.points.push(q);
+        if (mark) {
+          (draft.heights ||= []).push(draft.options.height === '' ? Math.round(groundAt(getPlan(), ...q) * 10) / 10 : Number(draft.options.height));
+          (draft.blends ||= []).push(Number(draft.options.blend));
+        }
+      }
+      hover = null;
+    },
     move(p, free = false) { if (draft) hover = this.point(p, free); },
     preview() { return draft ? [...draft.points, ...(hover ? [hover] : [])] : []; },
-    back() { if (!saving) { draft?.points.pop(); hover = null; } },
+    back() { if (!saving) { draft?.points.pop(); draft?.heights?.pop(); draft?.blends?.pop(); hover = null; } },
     cancel() { if (!saving) { draft = null; hover = null; } },
     async finish() {
       if (!draft || saving) return false;
-      const d = draft, path = d.kind === 'path', fence = d.kind === 'fence', placement = d.kind === 'fire_pit' && d.options.shape !== 'outline';
-      if (d.points.length < (placement ? 1 : path || fence ? 2 : 3)) throw new Error(`Add at least ${placement ? 'one point' : path || fence ? 'two points' : 'three corners'}.`);
-      const operation = ['ledge', 'steps', 'spa'].includes(d.kind) ? { op: 'add_pool_feature', kind: d.kind, polygon: d.points, ...d.options }
+      const d = draft, path = d.kind === 'path', fence = d.kind === 'fence', mark = ['grade_point', 'grade_line'].includes(d.kind), placement = d.kind === 'grade_point' || d.kind === 'fire_pit' && d.options.shape !== 'outline';
+      if (d.points.length < (placement ? 1 : path || fence || mark ? 2 : 3)) throw new Error(`Add at least ${placement ? 'one point' : path || fence || mark ? 'two points' : 'three corners'}.`);
+      const operation = mark ? { op: 'add_grade_mark', kind: d.kind === 'grade_point' ? 'point' : 'line', points: d.points, heights: d.heights, blends: d.blends, require_inside: true }
+        : ['ledge', 'steps', 'spa'].includes(d.kind) ? { op: 'add_pool_feature', kind: d.kind, polygon: d.points, ...d.options }
         : d.kind === 'terraces' ? { op: 'add_pad', polygon: d.points, ...d.options }
         : { op: 'add_site_shape', list: path ? 'hardscape' : d.kind, ...(['yard_rooms', 'mow_zones'].includes(d.kind) ? { name: d.kind === 'mow_zones' ? 'Mowing zone' : 'Yard room' } : {}), ...(placement ? { at: d.points[0] } : fence ? { polyline: d.points } : path ? { kind: 'path', points: d.points } : { polygon: d.points }), ...d.options };
       saving = true;

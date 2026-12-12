@@ -918,6 +918,27 @@ def seed_sloped_pad():
     twin_store.update_model(place, 'edit', note='demo sloped patio corner focus')
 
 
+def seed_grade_marks():
+    """Invented lawn hill and berm beside the isolated sloped patio."""
+    from services import twin_store
+    seed_sloped_pad()
+
+    def place(before):
+        model = copy.deepcopy(before)
+        marks = [
+            {'id': 'demo-grade-point', 'kind': 'point', 'points': [[-20, -2]],
+             'heights': [2.5], 'blends': [8]},
+            {'id': 'demo-grade-line', 'kind': 'line',
+             'points': [[-20, -24], [-12, -25], [-4, -25], [4, -24]],
+             'heights': [1.5, 2.5, 2.5, 1.0], 'blends': [6, 6, 6, 6]},
+        ]
+        ids = {m['id'] for m in marks}
+        model['site']['grade_marks'] = [m for m in model['site'].get('grade_marks', []) if m['id'] not in ids] + marks
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo elevation point and berm')
+
+
 def seed(today=None):
     """Load only invented data into the caller's already-isolated service store."""
     directory = fresh_data_folder()  # MUST precede every service import/write

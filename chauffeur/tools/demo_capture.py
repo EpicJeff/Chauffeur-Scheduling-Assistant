@@ -59,7 +59,7 @@ OPT_IN_SHOTS = (
     'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
     'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
     'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete', 'board_tray_complete_child',
-    'board_search_over_month', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance',
+    'board_search_over_month', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance',
     'study-unit', 'study-unit-covers', 'study-test', 'library-model-pieces', 'twin-lamp-models',
     'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-stairwell-ceiling', 'twin-porch-ends',
     'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard', 'argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer',
@@ -149,7 +149,7 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'partial kept tray with Find more',
                                       'complete kept tray for parent',
                                       'complete kept tray for child',
-                                      'board Find more over monthly research limit', 'pad wall edge focus', 'sloped patio corner heights',
+                                      'board Find more over monthly research limit', 'pad wall edge focus', 'sloped patio corner heights', 'elevation line point heights',
                                       'yard look cards', 'lawn species and blade counter', 'Grass distance paired slider',
                                       'study unit', 'study unit covers', 'study practice test',
                                       'library model pieces', 'lamp models', 'water drive properties', 'garage entity card', 'flat ceiling switch', 'path widths',
@@ -766,13 +766,13 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       seen(`#house-materials [data-grass-distance] [name="lawn_${key}"]`)
       && seen(`#house-materials [data-grass-distance] [name="lawn_${key}_number"]`));
   }
-  if (shot === 'twin-pad-edge-focus' || shot === 'twin-sloped-pad') {
+  if (shot === 'twin-pad-edge-focus' || shot === 'twin-sloped-pad' || shot === 'twin-grade-marks') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true && !!window.__twinEditor?.terrain;
     if (final) {
       const scene = document.querySelector('#editor-scene')?.getBoundingClientRect();
       const handles = [...document.querySelectorAll('.editor-lot-handle.is-focused')];
-      const corner = shot === 'twin-sloped-pad';
-      ready = ready && seen(corner ? '#terrain-card details[data-corner="2"][open][aria-current="true"]'
+      const mark = shot === 'twin-grade-marks', corner = shot === 'twin-sloped-pad' || mark;
+      ready = ready && seen(mark ? '#terrain-card details[data-mark-point="1"][open][aria-current="true"]' : corner ? '#terrain-card details[data-corner="2"][open][aria-current="true"]'
         : '#terrain-card details[data-edge="1"][open][aria-current="true"]')
         && !!scene && handles.length === (corner ? 1 : 2) && handles.every(handle => {
           const rect = handle.getBoundingClientRect();
@@ -1207,7 +1207,7 @@ def capture(out, shots, timeout=82, clip=False):
     try:
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
-        isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
+        isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
         isolated += ('twin-robot-mower',)
         isolated += ('twin-sound',)
         isolated += ('twin-mowing-zone-editor',)
@@ -2639,7 +2639,7 @@ def _capture_pages(served, data, token, out, shots):
             goto_surface(desktop, 'wall-board', 'home?panel=true&kiosk=true')
             save(desktop, 'wall-board')
         _capture_twin_daylight(desktop, shots, save, goto_surface, out, now)
-        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
+        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
             # editor's adult session separate while reusing the same browser
@@ -2723,6 +2723,16 @@ def _capture_pages(served, data, token, out, shots):
                                 }});
                               for (let now = 0; now <= 3000; now += sample.frame_ms) frame(now, {busy:false,visible:true});
                             }""", data['slow_frame_guard'])
+                        elif shot == 'twin-grade-marks':
+                            editor.evaluate("""() => {
+                              const v = window.__twin;
+                              window.__twinEditor.terrain.choose('grade_marks', 'demo-grade-line', { point: 1 });
+                              const grade = document.getElementById('layer-grade');
+                              if (grade.getAttribute('aria-pressed') !== 'true') grade.click();
+                              v.setCameraState({position:[4, 10, 18], target:[-3.5, .7, 5]});
+                              v.render();
+                            }""")
+                            editor.wait_for_selector('#terrain-card details[data-mark-point="1"][open]', state='visible', timeout=READY_TIMEOUT)
                         elif shot == 'twin-sloped-pad':
                             editor.evaluate("""() => {
                               const v = window.__twin;
@@ -4000,6 +4010,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-pad-edge-focus' in shots:
             from tools.demo_seed import seed_pad_edge_focus
             seed_pad_edge_focus()
+        if 'twin-grade-marks' in shots:
+            from tools.demo_seed import seed_grade_marks
+            seed_grade_marks()
         if 'twin-sloped-pad' in shots:
             from tools.demo_seed import seed_sloped_pad
             seed_sloped_pad()
