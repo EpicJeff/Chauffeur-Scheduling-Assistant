@@ -691,7 +691,7 @@ function writeUV(charts, o, name, pageName) {
 export function atlasMesh(mesh) {
   // Graded terrain stays out of static merging (bakeExcluded) but receives baked light.
   const field = !!mesh.geometry?.userData.bakeHeightfield;
-  return !!(mesh.isMesh && (mesh.userData.merged || field) && (field || !mesh.geometry?.userData.bakeExcluded) && !mesh.layers.isEnabled(31) && !Array.isArray(mesh.material) &&
+  return !!(mesh.isMesh && !mesh.userData.noBake && (mesh.userData.merged || field) && (field || !mesh.geometry?.userData.bakeExcluded) && !mesh.layers.isEnabled(31) && !Array.isArray(mesh.material) &&
     (!mesh.material.transparent || mesh.material.userData.viewingOpaque) && !(mesh.material.alphaTest > 0) && !['fixture', 'glass'].includes(mesh.material.name) &&
     mesh.geometry?.attributes.position);
 }

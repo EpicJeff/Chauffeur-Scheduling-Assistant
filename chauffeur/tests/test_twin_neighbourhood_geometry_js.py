@@ -55,10 +55,10 @@ function fixture() {
       {kind:'water',rings:[ring(180,-250,120,80)]}]};
 }
 const data=fixture();
-function build(d,tier='high',r=450,box=rect) {
+function build(d,tier='high',r=450,box=rect,lot) {
   const height=g.neighbourhoodHeight(d,box,edge);
   const terrain=g.terrainGeometry(d,{rect:box,radiusFt:r,tier,height});
-  const roads=g.roadGeometry(d,height,{radiusFt:r,tier});
+  const roads=g.roadGeometry(d,height,{radiusFt:r,tier,lot});
   const {walls,roofs}=g.houseGeometry(d,height,{radiusFt:r});
   return {height,terrain,roads,walls,roofs,cards:g.woodCards(d,height,{radiusFt:r,tier})};
 }
@@ -425,7 +425,7 @@ test('dense fixture budgets and Node build timings, high and low',()=>{
     cover:[{kind:'wood',rings:[ring(-600,-600,1200,1200)]}]};
   let highTerrain=0;
   for(const tier of ['high','low']) {
-    const t=performance.now(),b=build(dense,tier),ms=performance.now()-t;
+    const t=performance.now(),b=build(dense,tier,450,rect,ring(-30,-20,60,40)),ms=performance.now()-t;
     finiteAndClipped(b); assert.ok(total(b)<(tier==='high'?150000:75000));
     // Houses retain the same shells; terrain, roads and cards accept a tier.
     // the low TOTAL budget is half the 150k ceiling, not half any arbitrary
@@ -434,6 +434,17 @@ test('dense fixture budgets and Node build timings, high and low',()=>{
     console.log('DENSE',tier,JSON.stringify(counts(b)),`total=${total(b)} build_ms=${ms.toFixed(2)}`);
   }
   for(const [tier,b] of [['high',high],['low',low]]) console.log('FIXTURE',tier,JSON.stringify(counts(b)),`total=${total(b)}`);
+});
+test('tight corners and cul-de-sac inner edges never fold outside the ribbon',()=>{
+  const distanceToSegment=(p,a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy)));return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy);};
+  for(const points of [[[160,100],[180,100],[180,105],[160,105]],Array.from({length:13},(_,i)=>[200+8*Math.cos(i*Math.PI/6),180+8*Math.sin(i*Math.PI/6)])]) {
+    const d={...data,roads:[{cls:'street',width_ft:26,points}]},h=g.neighbourhoodHeight(d,rect,edge);
+    const road=g.roadGeometry(d,h,{rect,centre:[0,0]});assert.ok(tris(road)>0);
+    triangles(road,ts=>{for(let a=0;a<=8;a++)for(let b=0;b<=8-a;b++){
+      const p=[0,2].map(k=>(ts[0][k]*a+ts[1][k]*b+ts[2][k]*(8-a-b))/8);
+      assert.ok(Math.min(...points.slice(1).map((q,i)=>distanceToSegment(p,points[i],q)))<=13.01,`outside ribbon at ${p}`);
+    }});
+  }
 });
 console.log(`${passed}/${passed+failed} passed`);
 if(failed) process.exit(1);

@@ -26,6 +26,19 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_neighbourhood_shot_has_a_synthetic_local_map(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        from tools.demo_seed import neighbourhood_demo
+        self.assertIn('twin-neighbourhood', demo.OPT_IN_SHOTS)
+        self.assertIn('twin-neighbourhood', demo.SURFACE_LABELS)
+        data = neighbourhood_demo()
+        self.assertEqual(data['status'], 'ready')
+        self.assertEqual(len(data['houses']), 20)
+        self.assertEqual(data['radius_ft'], 1100)
+        self.assertTrue(data['ground']['heights_b64'])
+        self.assertNotIn('address', data)
+
     def test_fireplace_model_shots_are_opt_in_isolated_and_use_viewer(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -2993,6 +3006,7 @@ try {
         inventory.append('library-plants')
         inventory.append('twin-plant-species')
         inventory.extend(['twin-sound', 'twin-sound-wall'])
+        inventory.append('twin-neighbourhood')
         inventory.extend(demo.FIREPLACE_MODEL_SHOTS)
         inventory.extend(demo.ALPHA_STONE_STILLS)
         inventory.append('twin-grade-marks-close')

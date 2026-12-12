@@ -285,6 +285,7 @@ function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height 
   return surface;
 }
 
+// Cached by data identity: never mutate payloads/results in place; dispose only when that payload is retired.
 export function terrainGeometry(data, options) { return terrainSurface(data,options).geo; }
 
 export function roadGeometry(data, height, { radiusFt=450, tier='high', rect, centre, lot }={}) {
@@ -336,6 +337,17 @@ export function roadGeometry(data, height, { radiusFt=450, tier='high', rect, ce
       return m && Math.hypot(...m)<=half*2?m:null;
     });
     const shifted=(p,n,sign)=>[p[0]+n[0]*sign,p[1]+n[1]*sign];
+    // A short inner edge can reverse even when both mitres pass the length cap.
+    // Bevel both ends of that segment before emitting any adjacent wedges.
+    const bevel=new Set();
+    for(let i=0;i<pts.length-1;i++) {
+      const a=pts[i],b=pts[i+1],normal=normals[i].map(v=>v*half),oa=offsets[i]||normal,ob=offsets[i+1]||normal;
+      for(const sign of [-1,1]) {
+        const start=shifted(a,oa,sign),end=shifted(b,ob,sign);
+        if((end[0]-start[0])*(b[0]-a[0])+(end[1]-start[1])*(b[1]-a[1])<0) {bevel.add(i);bevel.add(i+1);}
+      }
+    }
+    for(const i of bevel)offsets[i]=null;
     for(let i=0;i<pts.length-1;i++) {
       const a=pts[i],b=pts[i+1],normal=normals[i].map(v=>v*half),oa=offsets[i]||normal,ob=offsets[i+1]||normal;
       const al=shifted(a,oa,1),ar=shifted(a,oa,-1),bl=shifted(b,ob,1),br=shifted(b,ob,-1);
@@ -395,6 +407,7 @@ function insetRing(ring,inset) {
 
 export function houseGeometry(data, height, { radiusFt=450, rect, centre }={}) {
   const f=frame(data,height,radiusFt,rect,centre),walls=mesh(),roofs=mesh();
+  const bases=[];
   const siding=[[.46,.34,.235],[.52,.45,.34],[.39,.40,.38],[.28,.34,.39]];
   for(const h of data.houses||[]) {
     let outline=cleanRing(h.outline);
@@ -404,6 +417,7 @@ export function houseGeometry(data, height, { radiusFt=450, rect, centre }={}) {
     // Dropping a boundary-straddling shell preserves closed roof/wall edges.
     if([...outline,...(h.roof==='flat'?[]:cs)].some(p=>distance(p,f.centre)>f.radius)) continue;
     const base=Math.min(...outline.map(p=>height(...p)),height(...centroid(outline)));
+    const wallStart=walls.positions.length/3;
     const rise=h.roof==='flat'?0:Math.max(0,Math.min(Math.min(rectangle.length,rectangle.width)/2*Math.tan(Math.PI/6),h.height_ft-8));
     const wallHeight=Math.max(8,h.height_ft-rise),plate=base+wallHeight;
     const t=h.tone*(siding.length-1),i=Math.min(siding.length-2,Math.floor(t));
@@ -445,8 +459,11 @@ export function houseGeometry(data, height, { radiusFt=450, rect, centre }={}) {
         triangle(walls,world(cs[3],plate),world(cs[0],plate),world(r0,top),colour);
       }
     }
+    for(let i=wallStart;i<walls.positions.length/3;i++)bases.push(base);
   }
-  return {walls:geometry(walls),roofs:geometry(roofs)};
+  const wallGeometry=geometry(walls);
+  wallGeometry.setAttribute('base',new THREE.Float32BufferAttribute(bases,1));
+  return {walls:wallGeometry,roofs:geometry(roofs)};
 }
 
 function hash(text) {

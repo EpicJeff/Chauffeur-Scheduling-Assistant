@@ -10,7 +10,8 @@ let polls=[];globalThis.setInterval=fn=>{polls.push(fn);return polls.length;};gl
 document.hidden=false;location.search='';
 let revision={round:1,site:'a',stage:'a',kit_id:'kit'},reads=[],rebuilds=[],sites=[],stages=[],pending=null;
 const plan={buildings:[]};
-const view={plan, async rebuild(p,options){rebuilds.push([p,options]);this.plan=p;},setSite:s=>sites.push(s),setStage:s=>stages.push(s)};
+let neighbourhoodReloads=0;
+const view={plan, reloadNeighbourhood(){neighbourhoodReloads++;},async rebuild(p,options){rebuilds.push([p,options]);this.plan=p;},setSite:s=>sites.push(s),setStage:s=>stages.push(s)};
 const api=async path=>{
  reads.push(path);
  const body=JSON.stringify(path.endsWith('/revision')?{...revision}:path.includes('/kit/')?{materials:{},manifest:{}}:{round:revision.round,plan:{buildings:[],tag:revision.round},site:{bearing:revision.site},stage:{radius:100},kit_id:revision.kit_id});
@@ -21,6 +22,8 @@ const flush=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r))
 let w=watchTwinPlan(view,{api,revision:{...revision},getPlan:()=>view.plan});await flush();
 assert.deepEqual(reads,['api/house/twin/revision'],'first unchanged check reads only the revision');
 assert.equal(rebuilds.length,0,'same round does not rebuild');
+revision.neighbourhood='map-1';let before=reads.length;await w.check();assert.equal(neighbourhoodReloads,1);assert.equal(reads.length,before+1,'map-only revision needs no house snapshot');assert.equal(rebuilds.length,0);
+await w.check();assert.equal(neighbourhoodReloads,1,'same map revision is quiet');
 revision.round=2;
 document.dispatchEvent(new CustomEvent('chf-twin-update'));await flush();
 assert.equal(rebuilds.length,1);assert.equal(rebuilds[0][1].yardLater,true);
@@ -36,6 +39,8 @@ revision.round=5;window.dispatchEvent(new Event('focus'));await flush();assert.e
 revision.site='b';revision.stage='b';n=rebuilds.length;await w.check();assert.equal(rebuilds.length,n);assert.ok(sites.length);assert.ok(stages.length);
 view.setKit=()=>{};revision.kit_id='new-kit';await w.check();assert.equal(reads.filter(p=>p.includes('/kit/')).length,1);await w.check();assert.equal(reads.filter(p=>p.includes('/kit/')).length,1);
 w.stop();n=reads.length;await w.check();assert.equal(reads.length,n);
+const editor=watchTwinPlan(view,{api,revision:{...revision},neighbourhoodOnly:true});await flush();
+const oldRebuilds=rebuilds.length;revision.round++;revision.neighbourhood='map-2';await editor.check();assert.equal(neighbourhoodReloads,2);assert.equal(rebuilds.length,oldRebuilds,'editor map watcher never replaces the editor plan');editor.stop();n=reads.length;
 location.search='?probe=1';w=watchTwinPlan(view,{api});await w.check();window.dispatchEvent(new Event('focus'));await flush();assert.equal(reads.length,n);w.stop();
 location.search='';let denied=0;w=watchTwinPlan(view,{api:async()=>{denied++;return new Response('',{status:401});}});await w.check();await flush();await w.check();window.dispatchEvent(new Event('focus'));await flush();assert.equal(denied,1);w.stop();
 // Transport failures retry the same revision; apply bugs are logged once per revision.

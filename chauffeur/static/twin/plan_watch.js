@@ -7,6 +7,7 @@ export function watchTwinPlan(view, {
   revision = null,
   apply = null,
   timeout = 15000,
+  neighbourhoodOnly = false,
 } = {}) {
   const halt = new AbortController();
   let known = revision, busy = null, rerun = false, timer = null;
@@ -47,9 +48,17 @@ export function watchTwinPlan(view, {
   async function refresh() {
     const next = await read('api/house/twin/revision');
     if (!next || halt.signal.aborted || document.hidden || rerun) return;
+    const neighbourhoodChanged = !known || next.neighbourhood !== known.neighbourhood;
+    if(neighbourhoodOnly) {
+      if(known && neighbourhoodChanged)view.reloadNeighbourhood?.();
+      known=next;return;
+    }
     const roundChanged = !known || next.round !== known.round;
     const kitChanged = !known || next.kit_id !== known.kit_id;
-    if (!roundChanged && !kitChanged && next.site === known.site && next.stage === known.stage) return;
+    if (!roundChanged && !kitChanged && next.site === known.site && next.stage === known.stage) {
+      if(neighbourhoodChanged)view.reloadNeighbourhood?.();
+      known=next;return;
+    }
     const snapshot = await read('api/house/twin');
     if (!snapshot || halt.signal.aborted || document.hidden || rerun) return;
     const kit = kitChanged ? await read('api/house/twin/kit/' + encodeURIComponent(snapshot.kit_id)) : null;
@@ -72,6 +81,7 @@ export function watchTwinPlan(view, {
       throw error;
     }
     known = { ...next, round: snapshot.round, kit_id: snapshot.kit_id };
+    if(neighbourhoodChanged)view.reloadNeighbourhood?.();
     // A write between the revision and body reads needs one more cheap check.
     if (snapshot.round !== next.round || snapshot.kit_id !== next.kit_id) rerun = true;
   }

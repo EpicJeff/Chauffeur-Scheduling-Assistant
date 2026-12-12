@@ -42,6 +42,19 @@ async function mount(plan,editor=true,tier='high',kit={materials:{}}) {
 const yard=v=>v.scene.getObjectByName('yard');
 const {groundAt} = await import(file('static/twin/twin_ground.js'));
 const {disposeObject} = await import(file('static/twin/twin_library.js'));
+await test('neighbourhood flag changes only terrain key and removes only distant skirt',async()=>{
+ const p={buildings:[],site:{lot:square(-2,-2,8)},materials:{}},kit={materials:{}},stage={centre:[2,-2],radius:120};
+ const a=yardPartKeys(p,kit,'low',{stage}),b=yardPartKeys(p,kit,'low',{stage:{...stage,neighbourhood:true}});
+ assert.notEqual(a.terrain,b.terrain);for(const key of YARD_PARTS.filter(k=>k!=='terrain'))assert.equal(a[key],b[key]);
+ const first=(await buildYard(p,kit,'low',{stage})).group;
+ const next=(await buildYard(p,kit,'low',{stage:{...stage,neighbourhood:true},previous:first,materials:new Map(first.userData.materials)})).group;
+ const skirts=root=>{let n=0;root.traverse(o=>{if(o.userData.distantGround)n++;});return n;};
+ assert.ok(skirts(first)>0);assert.equal(skirts(next),0);
+ const positions=root=>{let p;root.traverse(o=>{if(o.geometry?.userData.bakeHeightfield)p=o.geometry.attributes.position.array;});return p;};
+ assert.ok(positions(first)?.length>0,'sampled terrain has real vertices');
+ assert.deepEqual(positions(next),positions(first),'sampled rectangle is unchanged');
+ next.userData.adoptParts();disposeObject(first,{keepMaterials:new Set(next.userData.materials.values())});disposeObject(next);
+});
 const planted=()=>({buildings:[],materials:{},site:{
  terraces:[{polygon:square(0,0,10),height:3,blend:4}],
  planting:[

@@ -1021,6 +1021,25 @@ def seed(today=None):
     return data, fake
 
 
+def neighbourhood_demo():
+    """Invented local-feet map for captures; no address or external lookup."""
+    import base64
+    import struct
+    box = lambda x, y, w, h: [[x, y], [x+w, y], [x+w, y+h], [x, y+h]]
+    heights = b''.join(struct.pack('<h', round(((-1200+i*12)*.02+(-1200+j*12)*.01)*10))
+                       for j in range(201) for i in range(201))
+    return dict(status='ready', version=1, stamp='demo-neighbourhood',
+                fetched_at='2026-12-11T00:00:00Z', missing=[], radius_ft=1100,
+                frame=dict(bearing_deg=0, bearing_source='default', anchor='geocode', shift_ft=[0, 0]),
+                ground=dict(origin=[-1200, -1200], step_ft=12, cols=201, rows=201,
+                            heights_b64=base64.b64encode(heights).decode('ascii')),
+                roads=[dict(id='demo-street', cls='street', width_ft=26, points=[[-600, -100], [600, -100]])],
+                houses=[dict(id=f'demo-neighbour-{i}', outline=box(-300+(i % 5)*125, 150+(i // 5)*60, 30, 20),
+                             height_ft=19, height_source='map', roof=['gable', 'hip', 'flat'][i % 3],
+                             ridge_deg=0, estimated=False, tone=(i % 5)/5) for i in range(20)],
+                cover=[dict(kind='wood', rings=[box(-400, 100, 800, 350)])])
+
+
 def synthetic_plan(gutters_on=True):
     """A synthetic gable+porch house with a hip wing so corners, mitres and downspouts show clearly."""
     poly = [[0, 0], [36, 0], [36, 22], [0, 22]]
