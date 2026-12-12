@@ -109,7 +109,7 @@ function surface(geo) {
     }
   };
 }
-test('S1 seam skirts are outward quads, height exact and 1.5 feet deep',()=>{
+test('S1 seam skirts face into the yard, height exact and 1.5 feet deep',()=>{
   for(const tier of ['high','low']) {
     const b=build(data,tier);let faces=0;const tops=new Map();
     const positions=b.terrain.attributes.position,colours=b.terrain.attributes.color,normals=b.terrain.attributes.normal;
@@ -126,9 +126,45 @@ test('S1 seam skirts are outward quads, height exact and 1.5 feet deep',()=>{
         assert.deepEqual(Array.from(colours.array.slice(3*id,3*id+3)),top.slice(1));
       }
       const nx=p.getX(idx[3*i]),nz=p.getZ(idx[3*i]);
-      assert.ok(nx*ts[0][0]-nz*ts[0][2]>0,'skirt faces away from yard');
+      assert.ok(nx*ts[0][0]-nz*ts[0][2]<0,'skirt faces into yard');
     });
     assert.ok(faces>60&&faces%2===0);
+  }
+});
+test('S2 whole road quads and caps gain no pre-splits inside one terrain cell',()=>{
+  const d={...fixture(),roads:[],cover:[]},h=g.neighbourhoodHeight(d,rect,edge);
+  const terrain=g.terrainGeometry(d,{height:h,tier:'low'});let road;
+  triangles(terrain,ts=>{
+    if(road||Math.abs(crossPlan(...ts))<1e-5) return;
+    const pairs=ts.map((p,i)=>[p,ts[(i+1)%3]]).sort(([a,b],[c,d])=>Math.hypot(d[0]-c[0],d[2]-c[2])-Math.hypot(b[0]-a[0],b[2]-a[2]));
+    const [a,b]=pairs[0],dx=b[0]-a[0],dy=b[2]-a[2],length=Math.hypot(dx,dy);
+    const mid=[ts.reduce((s,p)=>s+p[0],0)/3,ts.reduce((s,p)=>s+p[2],0)/3];
+    if(length>40&&Math.hypot(...mid)>200) road={cls:'street',width_ft:.02,points:[-1,1].map(sign=>[mid[0]+sign*dx/4,mid[1]+sign*dy/4])};
+  });
+  assert.ok(road,'fixture supplies a cell longer than twelve feet');
+  d.roads=[road];
+  assert.equal(tris(g.roadGeometry(d,h,{tier:'low'})),18,'one quad (2) and two eight-wedge caps (16)');
+});
+function crossPlan(a,b,c) {return (b[0]-a[0])*(c[2]-a[2])-(b[2]-a[2])*(c[0]-a[0]);}
+test('S2 terrain-to-roads cache builds once and invalidates every frame input',()=>{
+  const d={...fixture(),cover:[]};let heightCalls=0;
+  const height=(x,y)=>{heightCalls++;return edge(x,y);};
+  const opts={height,rect:[...rect],centre:[0,0],radiusFt:450,tier:'high'};
+  g.terrainGeometry(d,opts);const once=heightCalls;assert.ok(once>0);
+  const roads=g.roadGeometry(d,height,{...opts,rect:[...rect],centre:[0,0]});
+  assert.ok(tris(roads)>0);assert.equal(heightCalls,once,'heightCalls spy: terrain is not rebuilt for roads');
+  g.terrainGeometry(d,opts);assert.equal(heightCalls,once,'repeat terrain also reuses the surface');
+  for(const change of [{rect:[-81,-60,80,60]},{centre:[1,0]},{radiusFt:400},{tier:'low'},{height:(x,y)=>height(x,y)}]) {
+    g.terrainGeometry(d,opts);const before=heightCalls;
+    g.roadGeometry(d,change.height||height,{...opts,...change});
+    assert.ok(heightCalls>before,`rebuild after ${Object.keys(change)[0]} mismatch`);
+  }
+  g.terrainGeometry(d,opts);const before=heightCalls;
+  g.roadGeometry({...d},height,opts);assert.ok(heightCalls>before,'data identity is part of the cache key');
+  // Value snapshots must detect callers mutating their option arrays in place.
+  for(const key of ['rect','centre']) {
+    g.terrainGeometry(d,opts);const before=heightCalls;opts[key][0]-=1;
+    g.roadGeometry(d,height,opts);assert.ok(heightCalls>before,`${key} mutation rebuilds`);opts[key][0]+=1;
   }
 });
 test('S2 bumpy DEM roads share terrain chords on both tiers, vertices and centroids',()=>{
@@ -184,6 +220,16 @@ test('lot-only road cutout keeps the front street on yard ground, including conc
     for(const [x,z,y] of ts) if(inside(x,y)) {yard++;assert.ok(Math.abs(z-7.15)<1e-4);}
   });assert.ok(yard>0);
   triangles(g.roadGeometry(d,h),ts=>assert.ok(!inside(ts.reduce((n,p)=>n+p[0],0)/3,ts.reduce((n,p)=>n+p[2],0)/3)));
+  // A one-foot grade-mark hill over six feet bends across the ribbon as well
+  // as along it, so a longitudinal split alone cannot keep the road above it.
+  const bumpyEdge=(x,y)=>{const t=Math.max(0,1-Math.hypot(x+50,y+10)/6);return 7+t*t*(3-2*t);};
+  const bumpy=g.neighbourhoodHeight(d,rect,bumpyEdge);let probes=0;
+  triangles(g.roadGeometry(d,bumpy,{lot}),ts=>{
+    for(const [x,z,y] of [...ts,ts[0].map((_,k)=>ts.reduce((s,p)=>s+p[k],0)/3)]) if(inside(x,y)) {
+      assert.ok(z>=bumpy(x,y),`in-rect road ${z} below yard ${bumpy(x,y)} at ${x},${y}`);probes++;
+    }
+    if(ts.every(p=>inside(p[0],p[2]))) for(const axis of [0,2]) assert.ok(Math.max(...ts.map(p=>p[axis]))-Math.min(...ts.map(p=>p[axis]))<=2+1e-4,'in-rect pieces are at most two feet across');
+  });assert.ok(probes>100);
 });
 test('S5 pitched soffits face down and cover the roof rectangle; flat parapets use tall siding',()=>{
   const h=g.neighbourhoodHeight(data,rect,()=>0);
@@ -320,7 +366,7 @@ test('house foundations use the lowest vertex/centroid; estimates are 35 percent
   for(let j=0;j<3;j++) assert.ok(Math.abs(b.array[j]-(a.array[j]*.65+[.68,.69,.70][j]*.35))<1e-6);
   assert.deepEqual(actual.walls.attributes.position.array,estimated.walls.attributes.position.array);
 });
-test('roads drape at twelve feet, fill junctions, colour classes, and handle sharp/repeated points',()=>{
+test('roads drape on terrain cells, fill junctions, colour classes, and handle sharp/repeated points',()=>{
   const roadData={...data,roads:[...data.roads,{id:'sharp',cls:'primary',width_ft:30,points:[[-300,200],[-200,200],[-200,200],[-298,205]]}]};
   const roads=g.roadGeometry(roadData,high.height,{radiusFt:450}), p=roads.attributes.position;
   const at=surface(high.terrain),colours=roads.attributes.color;

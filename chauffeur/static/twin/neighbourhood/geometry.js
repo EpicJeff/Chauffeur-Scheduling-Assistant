@@ -92,7 +92,8 @@ function outsideConvex(poly,ring) {
 function circleClip(poly,centre,radius) {
   if(poly.every(p=>distance(p,centre)<=radius)) return poly;
   // Inscribed 192-gon: never extends beyond the stage, at most .061 ft
-  // inward at 450 ft. Most ribbons never reach this slow boundary path.
+  // inward at 450 ft. Roads are then clipped to the terrain's outer polygon,
+  // whose coarser chords can stop them a little further inside the circle.
   for(let i=0;i<192 && poly.length>=3;i++) {
     const a=TAU*(i+.5)/192,nx=Math.cos(a),ny=Math.sin(a),d=radius*Math.cos(Math.PI/192);
     poly=clip(poly,p=>d-(p[0]-centre[0])*nx-(p[1]-centre[1])*ny);
@@ -157,9 +158,13 @@ function coverSampler(data,height) {
   };
 }
 
+const terrainSurfaces = new WeakMap();
 function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height }) {
   const f=frame(data,height,radiusFt,rect,centre),{radius}=f,lim=limits(tier);
   ({rect,centre}=f);
+  const cached=terrainSurfaces.get(data);
+  if(cached && cached.height===height && cached.radius===radius && cached.lim===lim &&
+      rect.every((v,i)=>v===cached.rect[i]) && centre.every((v,i)=>v===cached.centre[i])) return cached.surface;
   const geo=new THREE.BufferGeometry(),positions=[],plans=[],colours=[],indices=[],lookup=new Map();
   const sectors=[],grid=new Map(),gridStep=48;let sector;
   const coverAt=coverSampler(data,height);
@@ -201,15 +206,15 @@ function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height 
     }
     const segments=Math.max(8,Math.ceil(TAU*radius/lim.outerStepFt));
     for(let i=0;i<segments;i++) {const a=TAU*i/segments;angles.set(a.toFixed(12),a);}
+    const centreInRect=centre[0]>=rect[0]&&centre[0]<=rect[2]&&centre[1]>=rect[1]&&centre[1]<=rect[3];
     const rays=[...angles.values()].sort((a,b)=>a-b).map(a=>{
       const dx=Math.cos(a),dy=Math.sin(a);
       const rx=Math.abs(dx)>EPS?((dx>0?rect[2]:rect[0])-centre[0])/dx:Infinity;
       const ry=Math.abs(dy)>EPS?((dy>0?rect[3]:rect[1])-centre[1])/dy:Infinity;
       // If the stage centre is outside the yard, start at its centre and
       // subtract the rect from each triangle, including the entry boundary.
-      const within=centre[0]>=rect[0]&&centre[0]<=rect[2]&&centre[1]>=rect[1]&&centre[1]<=rect[3];
       sectors.push({angle:a,cells:[]});
-      return {dx,dy,inner:within?Math.min(rx,ry):0};
+      return {dx,dy,inner:centreInRect?Math.min(rx,ry):0};
     });
     const ring=d=>rays.map(ray=>{
       const r=Math.min(radius,ray.inner+d);
@@ -238,8 +243,8 @@ function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height 
   // seam. Boundary edges are taken from the clipped mesh, so only the seam
   // actually inside the stage circle is skirted (even for off-centre stages).
   const edges=new Map(),surfaceIndices=indices.length;
-  const within=p=>p[0]>=rect[0]-EPS&&p[0]<=rect[2]+EPS&&p[1]>=rect[1]-EPS&&p[1]<=rect[3]+EPS;
-  const onSide=(a,b)=>within(a)&&within(b)&&([0,2].some(k=>Math.abs(a[0]-rect[k])<EPS&&Math.abs(b[0]-rect[k])<EPS)||[1,3].some(k=>Math.abs(a[1]-rect[k])<EPS&&Math.abs(b[1]-rect[k])<EPS));
+  const withinSeam=p=>p[0]>=rect[0]-EPS&&p[0]<=rect[2]+EPS&&p[1]>=rect[1]-EPS&&p[1]<=rect[3]+EPS;
+  const onSide=(a,b)=>withinSeam(a)&&withinSeam(b)&&([0,2].some(k=>Math.abs(a[0]-rect[k])<EPS&&Math.abs(b[0]-rect[k])<EPS)||[1,3].some(k=>Math.abs(a[1]-rect[k])<EPS&&Math.abs(b[1]-rect[k])<EPS));
   for(let i=0;i<surfaceIndices;i+=3) for(let j=0;j<3;j++) {
     const a=indices[i+j],b=indices[i+(j+1)%3];
     if(!onSide(plans[a],plans[b])) continue;
@@ -247,13 +252,13 @@ function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height 
     if(edges.has(key)) edges.delete(key);else edges.set(key,[a,b]);
   }
   for(const [a,b] of edges.values()) {
-    // Surface boundary winding has terrain to its left; lowering that edge
-    // makes the vertical face point away from the yard.
+    // Reverse the lowered surface boundary so the skirt faces into the yard,
+    // where the slightly lower lawn would otherwise expose the seam slit.
     const start=positions.length/3;
     for(const [id,drop] of [[a,0],[b,0],[b,1.5],[a,1.5]]) {
       positions.push(positions[3*id],positions[3*id+1]-drop,positions[3*id+2]);colours.push(...colours.slice(3*id,3*id+3));
     }
-    indices.push(start,start+1,start+2,start,start+2,start+3);
+    indices.push(start,start+2,start+1,start,start+3,start+2);
   }
   geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
   geo.setAttribute('color',new THREE.Float32BufferAttribute(colours,3));geo.setIndex(indices);
@@ -274,7 +279,10 @@ function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height 
     for(const c of grid.get(`${Math.floor(x/gridStep)}:${Math.floor(y/gridStep)}`)||[]) {const hit=c.at(x,y);if(hit.inside) return hit.h;}
     return undefined;
   }
-  return {geo,candidates,sample};
+  const surface={geo,candidates,sample};
+  // Snapshot arrays: callers may reuse and mutate the options between builds.
+  terrainSurfaces.set(data,{rect:[...rect],centre:[...centre],radius,lim,height,surface});
+  return surface;
 }
 
 export function terrainGeometry(data, options) { return terrainSurface(data,options).geo; }
@@ -296,14 +304,22 @@ export function roadGeometry(data, height, { radiusFt=450, tier='high', rect, ce
       if(clipped.length<3) continue;
       if(lotTriangles) {
         const yard=insideRect(clipped,f.rect);
-        for(let i=1;i<yard.length-1;i++) upTriangle(out,yard[0],yard[i],yard[i+1],height,colour,lift);
+        if(yard.length>=3) {
+          // Only the yard needs extra drape vertices. Split in both plan axes
+          // so a grade-mark bump across the road is resolved as well as along it.
+          const box=bounds(yard),step=2;
+          for(let x=Math.floor(box[0]/step)*step;x<box[2];x+=step) for(let y=Math.floor(box[1]/step)*step;y<box[3];y+=step) {
+            const piece=insideRect(yard,[x,y,x+step,y+step]);
+            for(let i=1;i<piece.length-1;i++) upTriangle(out,piece[0],piece[i],piece[i+1],height,colour,lift);
+          }
+        }
       }
       for(const p of outsideRect(clipped,f.rect)) for(const cell of surface.candidates(p)) {
         let piece=p;
         for(let j=0;j<3;j++) piece=clip(piece,q=>cross(cell.points[j],cell.points[(j+1)%3],q));
         // Splitting at mesh edges, rather than just sampling road vertices,
         // keeps the entire ribbon on the terrain's chords, across its width.
-        for(let i=1;i<piece.length-1;i++) upTriangle(out,piece[0],piece[i],piece[i+1],(x,y)=>surface.sample(x,y)??cell.at(x,y).h,colour,lift);
+        for(let i=1;i<piece.length-1;i++) upTriangle(out,piece[0],piece[i],piece[i+1],(x,y)=>cell.at(x,y).h,colour,lift);
       }
     }
   }
@@ -323,12 +339,7 @@ export function roadGeometry(data, height, { radiusFt=450, tier='high', rect, ce
     for(let i=0;i<pts.length-1;i++) {
       const a=pts[i],b=pts[i+1],normal=normals[i].map(v=>v*half),oa=offsets[i]||normal,ob=offsets[i+1]||normal;
       const al=shifted(a,oa,1),ar=shifted(a,oa,-1),bl=shifted(b,ob,1),br=shifted(b,ob,-1);
-      const n=Math.max(1,Math.ceil(Math.max(distance(al,bl),distance(ar,br))/12));
-      const at=(p,q,t)=>[p[0]+(q[0]-p[0])*t,p[1]+(q[1]-p[1])*t];
-      for(let j=0;j<n;j++) {
-        const l0=at(al,bl,j/n),r0=at(ar,br,j/n),l1=at(al,bl,(j+1)/n),r1=at(ar,br,(j+1)/n);
-        fill([l0,r0,r1],colour,lift);fill([l0,r1,l1],colour,lift);
-      }
+      fill([al,ar,br,bl],colour,lift);
       if(i>0 && !offsets[i]) for(const sign of [-1,1]) fill([a,shifted(a,normals[i-1].map(v=>v*half),sign),shifted(a,normal,sign)],colour,lift);
     }
     // Round filled caps also cover the ends of separately compiled junctions.
