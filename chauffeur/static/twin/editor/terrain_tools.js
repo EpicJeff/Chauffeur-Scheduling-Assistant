@@ -117,6 +117,21 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     n.style.left = `${screen[0] + offset[0]}px`; n.style.top = `${screen[1] + offset[1]}px`; layer.append(n);
     if (handle) handles.push({ ...handle, at: p, screen });
   }
+  let markGround = new WeakMap(), groundMarks, groundPads, groundMarkObjects = [], groundPadObjects = [];
+  function markGroundCache(plan) {
+    const marks = plan.site?.grade_marks, pads = plan.site?.terraces;
+    // Ground depends on all marks and the ordered pad stack, never the camera.
+    // Edits/drag previews replace arrays or records; compare both identities so
+    // replacing a record within the same array also invalidates every sample.
+    if (marks !== groundMarks || pads !== groundPads
+        || (marks?.length || 0) !== groundMarkObjects.length || marks?.some((m, i) => m !== groundMarkObjects[i])
+        || (pads?.length || 0) !== groundPadObjects.length || pads?.some((p, i) => p !== groundPadObjects[i])) {
+      groundMarks = marks; groundPads = pads;
+      groundMarkObjects = [...(marks || [])]; groundPadObjects = [...(pads || [])];
+      markGround = new WeakMap();
+    }
+    return markGround;
+  }
   function graphics() {
     clearGraphics();
     previewLine.geometry.dispose(); previewLine.geometry = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
@@ -139,9 +154,12 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         });
       }
     }
-    if (!card.hidden) for (const mark of getPlan().site?.grade_marks || []) {
+    const plan = getPlan(), cache = markGroundCache(plan);
+    if (!card.hidden) for (const mark of plan.site?.grade_marks || []) {
       if (view.isPieceHidden?.({ id: mark.id, kind: 'grade_marks' })) continue;
-      const groundHeights = mark.points.map(p => groundAt(getPlan(), ...p));
+      let sampled = cache.get(mark);
+      if (!sampled) { sampled = { points: mark.points.map(p => groundAt(plan, ...p)), inserts: [] }; cache.set(mark, sampled); }
+      const groundHeights = sampled.points;
       line(mark.points, groundHeights, false);
       const pickable = view.isPiecePickable?.({ id: mark.id, kind: 'grade_marks' }) !== false;
       mark.points.forEach((p, i) => {
@@ -149,7 +167,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         if (chosen?.id === mark.id) label(`${shownHeight(mark.heights[i])} ft`, p, groundHeights[i], undefined, [36, -28]);
         if (chosen?.id === mark.id && mark.kind === 'line' && i < mark.points.length - 1 && mark.points.length < 50 && pickable) {
           const at = p.map((v, j) => (v + mark.points[i + 1][j]) / 2);
-          label('+', at, groundAt(getPlan(), ...at), { mark: true, id: mark.id, index: i, insert: true });
+          label('+', at, sampled.inserts[i] ??= groundAt(plan, ...at), { mark: true, id: mark.id, index: i, insert: true });
         }
       });
     }
@@ -297,7 +315,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       rows.push(row); list.append(row);
     }
     if (pads.length) { list.append(indicator); host.append(list); }
-    host.append(node('h3', 'Elevation points and lines'));
+    if (getPlan().site?.grade_marks?.length) host.append(node('h3', 'Elevation points and lines'));
     for (const mark of getPlan().site?.grade_marks || []) {
       const row = button(`${markName(mark)} \u00b7 ${markHeights(mark)} ft`, () => choose('grade_marks', mark.id));
       row.className = 'editor-pad-row';
@@ -351,8 +369,8 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
         const height = field('Height (ft)', drawing.options.height, value => { drawing.options.height = value; }, undefined, false);
         height.type = 'number'; height.required = false; height.step = '.1'; height.min = '-50'; height.max = '50';
         card.append(node('p', 'Leave Height blank to follow the ground there.'));
-        const blend = field('Blend (ft)', drawing.options.blend, value => { drawing.options.blend = value; }); blend.min = '.5'; blend.max = '100';
-        listen(height, 'input', readDrawingMarkFields); listen(blend, 'input', readDrawingMarkFields);
+        const blend = field('Blend (ft)', drawing.options.blend, readDrawingMarkFields); blend.min = '.5'; blend.max = '100';
+        listen(height, 'input', readDrawingMarkFields); listen(blend, 'input', () => readDrawingMarkFields(true));
         if (drawing.kind === 'grade_line') {
           finishButton = button('Finish', finishDrawing); (dock ? document.getElementById('draw-tools') : card).append(finishButton);
         }
@@ -830,9 +848,9 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     const height = groundAt(getPlan(), ...handle.at), start = ground(event, height); if (!start) return false;
     const points = mark.points.map(p => [...p]), heights = [...mark.heights], blends = [...mark.blends];
     if (event.altKey) {
+      if (handle.insert) return true;
       if (mark.kind !== 'line') { report(new Error('Delete removes an elevation point.')); return true; }
       if (points.length <= 2) { report(new Error('A line keeps at least two points.')); return true; }
-      if (handle.insert) return true;
       points.splice(handle.index, 1); heights.splice(handle.index, 1); blends.splice(handle.index, 1);
     } else if (handle.insert) {
       if (points.length >= 50) return true;
@@ -868,11 +886,17 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
     } else if (g.latest) pointerMove(g.latest);
     if (g.released) pointerUp(g.released, g.refused);
   }
-  function readDrawingMarkFields() {
+  // typing: mid-keystroke values ("0" on the way to "0.75") are skipped, not refused.
+  function readDrawingMarkFields(typing = false) {
     if (!['grade_point', 'grade_line'].includes(drawing?.kind)) return;
     const height = card.querySelector('[aria-label="Height (ft)"]'), blend = card.querySelector('[aria-label="Blend (ft)"]');
     if (height) drawing.options.height = String(height.value);
-    if (blend && String(blend.value).trim() && Number.isFinite(Number(blend.value))) drawing.options.blend = Number(blend.value);
+    if (blend && String(blend.value).trim() && Number.isFinite(Number(blend.value))) {
+      if (Number(blend.value) < .5) {
+        if (typing === true) return;
+        report(new Error('Blend is at least 0.5 ft.')); blend.value = drawing.options.blend;
+      } else drawing.options.blend = Number(blend.value);
+    }
   }
   function pointerArmedDown(event) {
     if (!canEdit() || busy || event.button !== 0 || view.state.view !== 'ext') return false;

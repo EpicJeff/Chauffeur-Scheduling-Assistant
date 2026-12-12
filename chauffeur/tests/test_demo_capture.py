@@ -1932,6 +1932,14 @@ assert.deepEqual(pose.target,[-3.048,0,3.6576]);assert.equal(renders,1);
         goto.assert_called_once_with(page, shot, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
         save.assert_called_once_with(page, shot, True)
         script, config = page.evaluate.call_args.args
+        from tools.demo_seed import synthetic_plan, seed_grade_marks
+        state = [synthetic_plan()]
+        store = types.ModuleType('services.twin_store')
+        store.update_model = Mock(side_effect=lambda apply, *a, **kw: state.__setitem__(0, apply(state[0])))
+        services = types.ModuleType('services')
+        services.twin_store = store
+        with patch.dict(sys.modules, {'services': services, 'services.twin_store': store}):
+            seed_grade_marks()
         code, output = run_node(PRELUDE + r'''
 const THREE=await import(three);let cancelled=false,grade=true,pose,clock,time,view;
 document.getElementById=()=>({getAttribute:()=>String(grade),click:()=>{grade=false;}});
@@ -1940,14 +1948,43 @@ window.__twin={controls:{},setView:v=>{view=v;},setTime:v=>{time=v;},setClock:v=
 new Function('return ('+input.stage+')')()(input.config);
 assert.ok(cancelled&&!grade);assert.equal(view,'ext');assert.equal(time,'now');assert.equal(clock,'2026-06-21T18:00:00Z');
 assert.ok(pose.position[1]/.3048>=4&&pose.position[1]/.3048<=5);
-const marks=[[-20,12,2.5],[-20,-24,1.5],[-12,-25,2.5],[-4,-25,2.5],[4,-24,1]];
+const {inPolygon,groundAt}=await import(file('static/twin/twin_ground.js'));
+const {padSurfaceAt}=await import(file('static/twin/pad_surface.js'));
+const plan=input.plan,site=plan.site,hill=site.grade_marks.find(m=>m.id==='demo-grade-point'),patio=site.terraces.find(p=>p.id==='demo-sloped-pad');
+const stand=[pose.position[0]/.3048,-pose.position[2]/.3048];
+assert.ok(inPolygon(site.lot,...stand),'camera stands inside the lot');
+assert.ok(stand[0]<hill.points[0][0]&&stand[1]>hill.points[0][1],'northwest camera faces southeast with WNW sun behind/beside it');
+const marks=site.grade_marks.flatMap(m=>m.points.map((p,i)=>[...p,m.heights[i]]));
 for(const [name,pose,aspect,points] of [
  ['overview',input.overview,1,[...marks,...[[-16,-16,1],[-4,-16,1.5],[-4,-4,3],[-16,-4,2.5]]]],
  ['close',input.config.pose,1600/900,marks]]) {
  const camera=new THREE.PerspectiveCamera(38,aspect,.1,1000);camera.position.fromArray(pose.position);camera.lookAt(new THREE.Vector3(...pose.target));camera.updateMatrixWorld(true);
  for(const [x,y,h] of points){const p=new THREE.Vector3(x*.3048,h*.3048,-y*.3048).project(camera);assert.ok(Math.abs(p.x)<.95&&Math.abs(p.y)<.95&&p.z>-1&&p.z<1,name+' '+[x,y]+' projects '+p.toArray());}
 }
-''', {'root': ROOT.as_posix(), 'stage': script, 'config': config, 'overview': demo.GRADE_MARKS_CAMERA})
+// Sample camera-to-peak and camera-to-base rays around the entire blend
+// radius, using the actual seeded sloped surface (including its 2-inch cap).
+const peak=[...hill.points[0],hill.heights[0]],bases=Array.from({length:32},(_,i)=>{
+ const angle=i*Math.PI/16,p=hill.points[0].map((v,j)=>v+hill.blends[0]*(j?Math.sin(angle):Math.cos(angle)));
+ return [...p,groundAt(plan,...p)];
+});
+function patioOcclusions(pose) {
+ const eye=[pose.position[0]/.3048,-pose.position[2]/.3048,pose.position[1]/.3048];let blocked=0;
+ for(const end of [peak,...bases])for(let i=0;i<=1000;i++) {
+  const ray=eye.map((v,j)=>v+(end[j]-v)*i/1000);
+  if(inPolygon(patio.polygon,ray[0],ray[1])) {
+   const surface=padSurfaceAt(patio,ray[0],ray[1])+2/12;
+   if(ray[2]<=surface)blocked++;
+  }
+ }
+ return blocked;
+}
+assert.equal(patioOcclusions(input.config.pose),0,'peak and blend-base rays clear the patio surface');
+assert.ok(patioOcclusions({position:[4.2672,1.3716,10.3632]})>0,'old pose is caught by the patio occlusion check');
+const closeCamera=new THREE.PerspectiveCamera(38,1600/900,.1,1000);closeCamera.position.fromArray(pose.position);closeCamera.lookAt(new THREE.Vector3(...pose.target));closeCamera.updateMatrixWorld(true);
+const hillProjection=new THREE.Vector3(peak[0]*.3048,peak[2]*.3048,-peak[1]*.3048).project(closeCamera);
+assert.ok(Math.abs(hillProjection.x)<.02&&Math.abs(hillProjection.y)<.3,'hill is centred');
+for(const [x,y,h] of bases){const p=new THREE.Vector3(x*.3048,h*.3048,-y*.3048).project(closeCamera);assert.ok(Math.abs(p.x)<.95&&Math.abs(p.y)<.95,'hill blend base fits in close frame');}
+''', {'root': ROOT.as_posix(), 'stage': script, 'config': config, 'overview': demo.GRADE_MARKS_CAMERA, 'plan': state[0]})
         self.assertEqual(code, 0, output)
 
     def test_sloped_pad_seed(self):
