@@ -55,6 +55,38 @@ await test('cap_thickness_agrees_with_server_and_live_emitter_and_stair_has_no_c
  s.plan.site.terraces[0].edges[0]={edge:'sharp',stair:{riser_in:7}};
  assert.ok(!snapEdges(s.plan).some(v=>v.host.kind==='retaining_wall'));s.signal.abort();
 });
+await test('sloped_retaining_wall_snap_tracks_corner_heights',async()=>{
+ const s=setup();s.plan.site.terraces[0].rise_ft=[1,3,2,0];
+ const e=await editor(s),{value,edge}=await snapRun(s,e,'retaining_wall');
+ assert.deepEqual(edge.a,[10,10,3.5]);assert.deepEqual(edge.b,[20,10,5.5]);
+ assert.ok(Math.abs(value.path[0][2]-4)<1e-5);assert.ok(Math.abs(value.path[1][2]-5)<1e-5);
+ s.signal.abort();
+});
+await test('stepped_retaining_wall_snap_is_level_and_matches_server',async()=>{
+ const s=setup(),p=s.plan.site.terraces[0];p.rise_ft=[1,3,2,0];
+ p.edges[0].wall={above_in:6,top:'stepped',cap:{thickness_in:3}};
+ const {wallTopAt}=await import(file('static/twin/twin_retaining_wall.js'));
+ const top=wallTopAt(s.plan,p,0,0)+.25;
+ const e=await editor(s),{value,edge}=await snapRun(s,e,'retaining_wall');
+ assert.ok(Math.abs(top-5.75)<1e-5);assert.equal(edge.a[2],top);assert.equal(edge.b[2],top);
+ assert.ok(value.path.every(q=>Math.abs(q[2]-top)<1e-8));s.signal.abort();
+ const {pointAnchor}=await import(file('static/twin/editor/point_snap.js'));
+ const at=[10,10,top],anchor=pointAnchor(s.plan,{kind:'retaining_wall',id:p.id},at);
+ assert.deepEqual(anchor.local.slice(0,2),[0,0]);assert.ok(Math.abs(anchor.local[2]-2.75)<2e-5);frameChecks.push({plan:s.plan,anchor,at});
+});
+await test('neighbour_stepped_top_change_keeps_follow_edge_anchor_frame',async()=>{
+ const s=setup(),p=s.plan.site.terraces[0];p.height=1;p.blend=0;
+ p.edges[0].wall.top='stepped';p.edges[2]={edge:'sharp',wall:{top:'follow'}};
+ const neighbour={id:'neighbour',height:2,blend:0,polygon:[[10,0],[20,0],[20,10],[10,10]],edges:Array(4).fill({edge:'sharp'})};
+ s.plan.site.terraces.push(neighbour);
+ const {pointAnchor}=await import(file('static/twin/editor/point_snap.js'));
+ const at=[15,20,1],hit={kind:'retaining_wall',id:p.id};
+ const before=pointAnchor(s.plan,hit,at);assert.deepEqual(before.local,[5,10,0]);
+ frameChecks.push({plan:structuredClone(s.plan),anchor:before,at});
+ neighbour.height=4;const after=pointAnchor(s.plan,hit,at);
+ assert.deepEqual(after,before,'neighbour changes geometry, not the pad frame');
+ frameChecks.push({plan:s.plan,anchor:after,at});s.signal.abort();
+});
 for(const kind of ['hardscape','fence','step','wall'])await test('snap_'+kind+'_stores_raw_host_without_facing_offset',async()=>{
  const s=setup(),e=await editor(s),{value,edge}=await snapRun(s,e,kind);assert.equal(s.sent.length,1);assert.equal(value.snap.host.kind,kind);
  for(const [i,t]of [value.snap.t0,value.snap.t1].entries())for(let k=0;k<3;k++)assert.ok(Math.abs(value.path[i][k]-(edge.a[k]+(edge.b[k]-edge.a[k])*t))<1e-5,JSON.stringify({value,edge}));

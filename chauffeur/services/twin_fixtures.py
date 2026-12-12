@@ -11,6 +11,7 @@ import re
 from uuid import UUID, uuid4
 
 from services import twin_terrain as terrain
+from services import twin_pad_surface
 
 DEFAULT_OUTPUT_LM = 503
 MAX_FIXTURES = 64
@@ -417,8 +418,12 @@ def _host_edges(model, host):
             if edge.get('edge') != 'sharp' or not edge.get('wall'):
                 continue
             wall = edge['wall']
-            height = p['height'] + wall.get('above_in', 0)/12 + (wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0)
-            heights = [height, height]
+            offset = wall.get('above_in', 0)/12 + (wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0)
+            if wall.get('top') == 'stepped':
+                cap = wall['cap'].get('thickness_in', 2)/12 if 'cap' in wall else 0
+                heights = [terrain.wall_top(site.get('terraces', []), p, i)+cap]*2
+            else:
+                heights = [twin_pad_surface.surface_at(p, q) + offset for q in (a, b)]
         else:
             heights = [p.get('elevation') if p.get('elevation') is not None else terrain.ground_at(site.get('terraces', []), q) for q in (a, b)]
             if kind == 'fence':
@@ -970,7 +975,7 @@ def _anchor_frame(model, host):
     origin = points[0]
     height = p.get('elevation') if p.get('elevation') is not None else terrain.ground_at(pads, origin)
     if kind in ('terrace', 'retaining_wall'):
-        height = p.get('height', 0)
+        height = twin_pad_surface.surface_at(p, origin)
     if kind in ('pool', 'spa', 'ledge', 'steps'):
         if not pool.get('polygon'):
             return None
@@ -982,6 +987,12 @@ def _anchor_frame(model, host):
             raise_in = p.get('raise_in')
             height += .45 + (((12 if raise_in is None else raise_in) / 12) if (p.get('mode') or 'raised') == 'raised' else 0)
     geometry = {**p, key: [[q[i]-origin[i] for i in (0, 1)] for q in points]}
+    if kind == 'retaining_wall':
+        tops = [[i, terrain.wall_top(pads, p, i)] for i, edge in enumerate(p.get('edges', []))
+                if edge.get('edge') == 'sharp' and edge.get('wall', {}).get('top') == 'stepped']
+        if tops:
+            # Neighbour-dependent tops are reshapes, never pad-wide frame moves.
+            geometry['_wall_tops'] = tops
     # Relative ground profiles distinguish a rigid translation from a pad step
     # bending a fence/hardscape after it moves.
     if kind in ('hardscape', 'fence') and p.get('elevation') is None:

@@ -1,6 +1,7 @@
 import { DataTexture, RGBAFormat, HalfFloatType, LinearFilter, ClampToEdgeWrapping } from 'three';
 import { grassCovers, prepared, contains, SKIRT, PAVER_ROOT_MARGIN } from './yard_grass.js';
 import { groundAt } from './twin_ground.js';
+import { padMaxBlend, padCornerHeight, padCornerBlend, padSurfaceAt } from './pad_surface.js';
 
 export const LAWN_TEXEL_FT = .25;
 export const LAWN_TEXTURE_MAX = 2048;
@@ -86,6 +87,89 @@ function spatial(items, origin, width, height, texel) {
     return i < 0 || j < 0 || i >= nx || j >= ny ? empty : bins[j * nx + i];
   };
 }
+
+// Exact array-pad rectangle sampler. Keep MVC in the interior (a bilinear
+// surface would differ), and the same Shepard bands and sharp-edge taper as
+// groundAt outside. Prepare edge constants once per raster, rather than
+// allocating/rechecking the polygon at every texel.
+function arrayRectangleGround(p) {
+  const pad = p.pad, poly = pad.polygon, blend = padMaxBlend(pad);
+  const edges = poly.map((a, i) => {
+    const b = poly[(i + 1) % 4], dx = b[0] - a[0], dy = b[1] - a[1];
+    const h = padCornerHeight(pad, i), width = padCornerBlend(pad, i);
+    const reach = Math.max(width, padCornerBlend(pad, (i + 1) % 4));
+    return { x: a[0], y: a[1], dx, dy, length2: dx * dx + dy * dy, length: Math.hypot(dx, dy),
+      x0: Math.min(a[0],b[0])-reach, x1: Math.max(a[0],b[0])+reach,
+      y0: Math.min(a[1],b[1])-reach, y1: Math.max(a[1],b[1])+reach,
+      h, dh: padCornerHeight(pad, (i + 1) % 4) - h, width, dw: padCornerBlend(pad, (i + 1) % 4) - width,
+      sharp: pad.edges?.[i]?.edge === 'sharp' };
+  });
+  const winding = Math.sign(poly.reduce((sum, a, i) => {
+    const b = poly[(i + 1) % 4]; return sum + a[0] * b[1] - a[1] * b[0];
+  }, 0));
+  const distances = new Float64Array(4);
+  const x0 = Math.min(...poly.map(q=>q[0])), x1 = Math.max(...poly.map(q=>q[0]));
+  const y0 = Math.min(...poly.map(q=>q[1])), y1 = Math.max(...poly.map(q=>q[1]));
+  const w = x1 - x0, h = y1 - y0;
+  const heights = [[x0,y0],[x1,y0],[x1,y1],[x0,y1]].map(q => padCornerHeight(pad, poly.findIndex(a => a[0] === q[0] && a[1] === q[1])));
+  const [h0,h1,h2,h3] = heights;
+  const surface = (x,y) => {
+    const u = x-x0, v = y-y0, a = w-u, b = h-v;
+    if (Math.min(u,v,a,b) < 1e-9) return padSurfaceAt(pad,x,y);
+    // The same MVC half-angle/weight formula as padSurfaceAt, expressed in
+    // rectangle coordinates. Four square roots, no per-texel arrays.
+    const r0=Math.sqrt(u*u+v*v), r1=Math.sqrt(a*a+v*v), r2=Math.sqrt(a*a+b*b), r3=Math.sqrt(u*u+b*b);
+    // Match the shared sampler's near-collinear tolerance, including very
+    // long, thin pads and its corner/edge precedence in either winding.
+    if (v*w < 1e-9*r0*r1 || a*h < 1e-9*r1*r2 || b*w < 1e-9*r2*r3 || u*h < 1e-9*r3*r0)
+      return padSurfaceAt(pad,x,y);
+    const t0=(r0*r1+u*a-v*v)/(v*w), t1=(r1*r2-a*a+v*b)/(a*h);
+    const t2=(r2*r3+u*a-b*b)/(b*w), t3=(r3*r0-u*u+v*b)/(u*h);
+    const w0=(t3+t0)/r0, w1=(t0+t1)/r1, w2=(t1+t2)/r2, w3=(t2+t3)/r3;
+    return (w0*h0+w1*h1+w2*h2+w3*h3)/(w0+w1+w2+w3);
+  };
+  return (x, y, height = 0) => {
+    if (x >= x0 && x <= x1 && y >= y0 && y <= y1) return surface(x,y);
+    if (x >= x0-1e-9 && x <= x1+1e-9 && y >= y0-1e-9 && y <= y1+1e-9
+      && Math.hypot(Math.max(x0-x,0,x-x1),Math.max(y0-y,0,y-y1)) < 1e-9) return padSurfaceAt(pad,x,y);
+    let d = Infinity, band = 0, total = 0, weighted = 0;
+    for (let i = 0; i < 4; i++) {
+      const e = edges[i];
+      if (p.plain && (x < e.x0 || x > e.x1 || y < e.y0 || y > e.y1)) continue;
+      const qx = x - e.x, qy = y - e.y;
+      const t = Math.max(0, Math.min(1, (qx * e.dx + qy * e.dy) / e.length2));
+      const ex = qx - t * e.dx, ey = qy - t * e.dy, d2 = ex * ex + ey * ey;
+      const width = e.width + e.dw * t;
+      if (p.plain && (width <= 0 || d2 >= width * width)) continue;
+      const di = Math.sqrt(d2);
+      distances[i] = di;
+      if (e.sharp) continue;
+      if (di < d) d = di;
+      if (di >= blend) continue;
+      if (di >= width) continue;
+      const h = e.h + e.dh * t, w = smooth(1 - di / width);
+      band = Math.max(band, w);
+      // groundAt includes points within 1e-9 of an edge in the pad itself.
+      if (di < 1e-9) return padSurfaceAt(pad, x, y);
+      const u = (w / di) ** 2;
+      total += u; weighted += u * h;
+    }
+    if (!band) return height;
+    let weight = band;
+    for (let i = 0; i < 4; i++) {
+      const e = edges[i]; if (!e.sharp) continue;
+      const inward = winding * (e.dx * (y - e.y) - e.dy * (x - e.x)) / e.length;
+      const clearance = Math.max(0, inward) + Math.max(0, distances[i] - d);
+      weight *= smooth(Math.max(0, Math.min(1, clearance / d)));
+    }
+    return height + weight * (weighted / total - height);
+  };
+}
+
+export const __test = { arrayRectangleGround: pad => arrayRectangleGround({
+  ...prepared(pad.polygon, Math.max(1e-6, padMaxBlend(pad))),
+  pad, plain: !pad.edges?.some(e => e?.edge === 'sharp')
+}) };
 
 // Row crossings fill the polygon interior; capsules around its segments fill
 // precisely contains()'s circular margin. Rectangles keep square corners.
@@ -288,7 +372,7 @@ function rasterInputs(plan, cover, hiddenPads, reachSpread) {
     }, 0));
     return { key, bounds: c, cover: c };
   });
-  const pads = (plan.site.terraces || []).map(p => ({ key: JSON.stringify(p), bounds: prepared(p.polygon, Math.max(1e-6, p.blend ?? 6)) }));
+  const pads = (plan.site.terraces || []).map(p => ({ key: JSON.stringify(p), bounds: prepared(p.polygon, Math.max(1e-6, padMaxBlend(p))) }));
   const ground = JSON.stringify(pads.map(p => p.key));
   return { covers, pads, lot: JSON.stringify(plan.site.lot), ground, bGround: ground,
     coverKey: cover?.key ?? cover, rKey: JSON.stringify(covers.map(p => p.key)) };
@@ -395,33 +479,62 @@ export function rasterLawn(plan, { cover = null, hiddenPads = [], reachSpread = 
     g = rect ? new Float32Array(exactGround.get(previous) || n) : new Float32Array(n);
     if (rect) for (let j = rect.y0; j < rect.y1; j++) g.fill(0, j * width + rect.x0, j * width + rect.x1);
     if (terraces.length) {
-      const pads = terraces.map(p => ({ ...prepared(p.polygon, Math.max(1e-6, p.blend ?? 6)),
+      const pads = terraces.map(p => ({ ...prepared(p.polygon, Math.max(1e-6, padMaxBlend(p))),
         pad: p, plain: !p.edges?.some(e => e?.edge === 'sharp') }));
-      const groundBins = spatial(pads, origin, width, height, texel);
-      // A tiny plan per occupied bin reuses groundAt verbatim, without scanning
-      // all terraces (or recomputing their boxes) over the rest of the lot.
-      const groundPlans = new Map();
-      const visited = pads.length > 1 ? new Uint8Array(n) : null;
-      for (const bounds of pads) {
-        const i0 = Math.max(rect?.x0 ?? 0, Math.ceil((bounds.x0 - origin[0]) / texel - .5));
-        const i1 = Math.min((rect?.x1 ?? width) - 1, Math.floor((bounds.x1 - origin[0]) / texel - .5));
-        const j0 = Math.max(rect?.y0 ?? 0, Math.ceil((bounds.y0 - origin[1]) / texel - .5));
-        const j1 = Math.min((rect?.y1 ?? height) - 1, Math.floor((bounds.y1 - origin[1]) / texel - .5));
-        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-          const k = j * width + i;
-          if (visited?.[k]) continue;
-          if (visited) visited[k] = 1;
-          const x = origin[0] + (i + .5) * texel, y = origin[1] + (j + .5) * texel, list = groundBins(x, y);
-          if (list.length === 1 && list[0].rectangle) {
-            const p = list[0], blend = p.pad.blend ?? 6, margin = p.margin;
-            const d = Math.hypot(Math.max(p.x0 + margin - x, 0, x - p.x1 + margin),
-              Math.max(p.y0 + margin - y, 0, y - p.y1 + margin));
-            if (!d) { g[k] = p.pad.height; continue; }
-            if (p.plain) { g[k] = blend > 0 && d < blend ? p.pad.height * smooth(1 - d / blend) : 0; continue; }
+      for (const p of pads) if (p.rectangle && (p.pad.rise_ft || p.pad.blends)) p.arrayGround = arrayRectangleGround(p);
+      if (pads.every(p => p.arrayGround)) {
+        // Apply ordered layers directly in each pad's clipped reach box. Keep
+        // doubles until packing so overlapping pads match groundAt before the
+        // final Float32/half rounding; no bins or per-texel plan objects.
+        const boxes = pads.map(p => ({ p,
+          i0: Math.max(rect?.x0 ?? 0, Math.ceil((p.x0 - origin[0]) / texel - .5)),
+          i1: Math.min(rect?.x1 ?? width, Math.floor((p.x1 - origin[0]) / texel - .5) + 1),
+          j0: Math.max(rect?.y0 ?? 0, Math.ceil((p.y0 - origin[1]) / texel - .5)),
+          j1: Math.min(rect?.y1 ?? height, Math.floor((p.y1 - origin[1]) / texel - .5) + 1)
+        })).filter(b => b.i0 < b.i1 && b.j0 < b.j1);
+        const x0 = Math.min(...boxes.map(b => b.i0)), x1 = Math.max(...boxes.map(b => b.i1));
+        const y0 = Math.min(...boxes.map(b => b.j0)), y1 = Math.max(...boxes.map(b => b.j1));
+        const stride = boxes.length ? x1 - x0 : 0;
+        const heights = new Float64Array(stride ? stride * (y1 - y0) : 0);
+        for (const { p, i0, i1, j0, j1 } of boxes) {
+          for (let j = j0; j < j1; j++) {
+            const y = origin[1] + (j + .5) * texel, row = (j - y0) * stride - x0;
+            for (let i = i0; i < i1; i++) {
+              const k = row + i;
+              heights[k] = p.arrayGround(origin[0] + (i + .5) * texel, y, heights[k]);
+            }
           }
-          let local = groundPlans.get(list);
-          if (!local) { local = { site: { terraces: list.map(p => p.pad) } }; groundPlans.set(list, local); }
-          g[k] = groundAt(local, x, y);
+        }
+        for (let j = y0; j < y1; j++)
+          g.set(heights.subarray((j - y0) * stride, (j - y0 + 1) * stride), j * width + x0);
+      } else {
+        const groundBins = spatial(pads, origin, width, height, texel);
+        // A tiny plan per occupied bin reuses groundAt verbatim, without scanning
+        // all terraces (or recomputing their boxes) over the rest of the lot.
+        const groundPlans = new Map();
+        const visited = pads.length > 1 ? new Uint8Array(n) : null;
+        for (const bounds of pads) {
+          const i0 = Math.max(rect?.x0 ?? 0, Math.ceil((bounds.x0 - origin[0]) / texel - .5));
+          const i1 = Math.min((rect?.x1 ?? width) - 1, Math.floor((bounds.x1 - origin[0]) / texel - .5));
+          const j0 = Math.max(rect?.y0 ?? 0, Math.ceil((bounds.y0 - origin[1]) / texel - .5));
+          const j1 = Math.min((rect?.y1 ?? height) - 1, Math.floor((bounds.y1 - origin[1]) / texel - .5));
+          for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+            const k = j * width + i;
+            if (visited?.[k]) continue;
+            if (visited) visited[k] = 1;
+            const x = origin[0] + (i + .5) * texel, y = origin[1] + (j + .5) * texel, list = groundBins(x, y);
+            if (list.length === 1 && list[0].arrayGround) { g[k] = list[0].arrayGround(x, y); continue; }
+            if (list.length === 1 && list[0].rectangle && !list[0].pad.rise_ft && !list[0].pad.blends) {
+              const p = list[0], blend = p.pad.blend ?? 6, margin = p.margin;
+              const d = Math.hypot(Math.max(p.x0 + margin - x, 0, x - p.x1 + margin),
+                Math.max(p.y0 + margin - y, 0, y - p.y1 + margin));
+              if (!d) { g[k] = p.pad.height; continue; }
+              if (p.plain) { g[k] = blend > 0 && d < blend ? p.pad.height * smooth(1 - d / blend) : 0; continue; }
+            }
+            let local = groundPlans.get(list);
+            if (!local) { local = { site: { terraces: list.map(p => p.pad) } }; groundPlans.set(list, local); }
+            g[k] = groundAt(local, x, y);
+          }
         }
       }
     }

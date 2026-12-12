@@ -1,6 +1,7 @@
 // Feature edges of rendered geometry. Only the editor's draw tool calls this.
 import * as THREE from 'three';
 import { buildingBase, groundAt, poolDatum } from '../twin_ground.js';
+import { padSurfaceAt } from '../pad_surface.js';
 import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
 import { roomFloor, roomAt } from '../twin_floors.js';
 import { resolveFixture } from '../live/emitters.js';
@@ -131,7 +132,7 @@ export function pointAnchor(plan, hit, point, {preserveFrame = false} = {}) {
       return {host,local:new THREE.Vector3(...point).applyMatrix4(frame.invert()).toArray()};
     }
     let z = p.elevation ?? groundAt(plan,...first);
-    if (['terrace','retaining_wall'].includes(kind)) z = p.height;
+    if (['terrace','retaining_wall'].includes(kind)) z = padSurfaceAt(p, ...first);
     if (['pool','spa','ledge','steps'].includes(kind)) {
       z = poolDatum(plan,pool);
       if (kind === 'spa') z += .45+((p.mode || 'raised') === 'raised' ? (p.raise_in ?? 12)/12 : 0);

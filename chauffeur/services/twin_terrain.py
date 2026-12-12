@@ -1,5 +1,6 @@
 """Terrain invariants shared by reads and connected-model operations."""
 import math
+from services import twin_pad_surface
 
 
 def number(v):
@@ -50,6 +51,8 @@ def pad_error(pad):
     pad.setdefault('blend', 6)
     if not number(pad['blend']) or not 0 <= pad['blend'] <= 50:
         return 'Choose a blend from 0 to 50 feet.'
+    if error := twin_pad_surface.slope_error(pad):
+        return error
     pad.setdefault('edges', [{'edge': 'slope'} for _ in poly])
     if (not isinstance(pad['edges'], list) or len(pad['edges']) != len(poly)
             or any(not isinstance(e, dict) or e.get('edge') not in ('sharp', 'slope') for e in pad['edges'])):
@@ -95,6 +98,8 @@ def pad_error(pad):
         if not isinstance(value, dict):
             return 'Choose valid pad edge settings.'
         if kind == 'wall':
+            if 'top' in value and value['top'] not in ('follow', 'stepped'):
+                return 'Choose follow or stepped for the retaining wall top.'
             if value.get('material') not in ('stone', 'block', 'concrete', 'brick', 'timber'):
                 return 'Choose stone, block, concrete, brick or timber for the retaining wall.'
             error = dimensions(value, [('thickness_in', 8, 4, 24), ('above_in', 0, 0, 36)])
@@ -185,7 +190,7 @@ def crossing_error(model):
     for b in model.get('buildings', []):
         if b.get('foundation', {}).get('mode') == 'auto':
             continue
-        if b.get('base', 0) >= 0 and all(p['height'] <= b.get('base', 0) for p in pads):
+        if b.get('base', 0) >= 0 and all(twin_pad_surface.height_range(p)[1] <= b.get('base', 0) for p in pads):
             continue
         poly = footprint(b)
         if len(poly) < 3:
@@ -251,17 +256,46 @@ def ground_at(pads, p):
     for pad in pads:
         poly = pad['polygon']
         if inside(poly, p):
-            height = pad['height']
+            height = twin_pad_surface.surface_at(pad, p)
             continue
-        blend = pad.get('blend', 6)
+        blend = twin_pad_surface.max_blend(pad)
         if not blend:
             continue
         ds = [distance(p, a, poly[(i+1) % len(poly)]) for i, a in enumerate(poly)]
         edges = pad.get('edges', [{'edge': 'slope'}]*len(poly))
-        d = min((v for i, v in enumerate(ds) if edges[i]['edge'] != 'sharp'), default=math.inf)
+        nearest = min((i for i in range(len(poly)) if edges[i]['edge'] != 'sharp'), key=ds.__getitem__, default=None)
+        d = ds[nearest] if nearest is not None else math.inf
         if d >= blend:
             continue
-        weight = smooth(1-d/blend)
+        if pad.get('rise_ft') or pad.get('blends'):
+            total = weighted = weight = 0.0
+            boundary, boundary_height = math.inf, 0
+            for i, a in enumerate(poly):
+                if edges[i]['edge'] == 'sharp' or ds[i] >= blend:
+                    continue
+                b = poly[(i+1) % len(poly)]
+                dx, dy = b[0]-a[0], b[1]-a[1]
+                length2 = dx*dx+dy*dy
+                t = min(1, max(0, ((p[0]-a[0])*dx+(p[1]-a[1])*dy)/length2)) if length2 else 0
+                h, width = twin_pad_surface.edge_at(pad, i, t)
+                di = ds[i]
+                if di >= width:
+                    continue
+                w = smooth(1-di/width)
+                weight = max(weight, w)
+                if di < 1e-9:
+                    if di < boundary:
+                        boundary, boundary_height = di, h
+                else:
+                    u = (w/di)**2
+                    total += u
+                    weighted += u*h
+            if not weight:
+                continue
+            target = boundary_height if boundary < math.inf else weighted/total
+        else:
+            target = pad['height']
+            weight = smooth(1-d/blend)
         winding = 1 if sum(cross([0, 0], a, poly[(i+1) % len(poly)]) for i, a in enumerate(poly)) > 0 else -1
         for i, a in enumerate(poly):
             if edges[i]['edge'] != 'sharp':
@@ -272,8 +306,68 @@ def ground_at(pads, p):
             # reaches full weight at slope boundaries, even on concave pads.
             clearance = max(0, inward) + max(0, ds[i]-d)
             weight *= smooth(clearance/d)
-        height += weight*(pad['height']-height)
+        height += weight*(target-height)
     return height
+
+
+def wall_top(pads, pad, edge_index, t=0):
+    """Wall top without cap (feet), mirrored by twin_retaining_wall.wallTopAt.
+
+    Follow keeps the pad-edge snap heights. Stepped uses every one-sided cut
+    sample used by the body: one-foot cuts, layer boundaries and side changes.
+    """
+    poly = pad['polygon']
+    edges = pad.get('edges') or []
+    wall = edges[edge_index].get('wall', {}) if edge_index < len(edges) else {}
+    above = wall.get('above_in', 0)/12
+    if wall.get('top') != 'stepped':
+        return twin_pad_surface.edge_at(pad, edge_index, t)[0] + above
+    a, b = poly[edge_index], poly[(edge_index+1) % len(poly)]
+    length = math.hypot(b[0]-a[0], b[1]-a[1])
+    left = [-(b[1]-a[1])/length, (b[0]-a[0])/length]
+
+    def sides(t):
+        point = [a[j] + (b[j]-a[j])*t for j in (0, 1)]
+        return [ground_at(pads, [point[j]+sign*left[j]*1e-5 for j in (0, 1)]) for sign in (-1, 1)]
+
+    def difference(t):
+        right, left = sides(t)
+        return left-right
+
+    cuts = [0, 1]
+    d = 1
+    while d < length:
+        cuts.append(d/length)
+        d += 1
+    for layer in pads:
+        for i, c in enumerate(layer['polygon']):
+            hit = segment_intersection(a, b, c, layer['polygon'][(i+1) % len(layer['polygon'])])
+            if hit is not None:
+                cuts.append(math.hypot(hit[0]-a[0], hit[1]-a[1])/length)
+    cuts.sort()
+    crossings = []
+    for lo, hi in zip(cuts, cuts[1:]):
+        if hi-lo < 1e-8:
+            continue
+        epsilon = min(1e-7, (hi-lo)*1e-5)
+        first = difference(lo+epsilon)
+        if first*difference(hi-epsilon) >= 0:
+            continue
+        for _ in range(32):
+            mid = (lo+hi)/2
+            if first*difference(mid) > 0:
+                lo = mid
+            else:
+                hi = mid
+        crossings.append((lo+hi)/2)
+    cuts = sorted(cuts+crossings)
+    top = -math.inf
+    for lo, hi in zip(cuts, cuts[1:]):
+        if hi-lo < 1e-8:
+            continue
+        epsilon = min(1e-7, (hi-lo)*1e-5)
+        top = max(top, *sides(lo+epsilon), *sides(hi-epsilon))
+    return top+above
 
 
 def validate_reads(buildings, site, notes):

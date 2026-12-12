@@ -10,6 +10,10 @@ sys.path.insert(0, str(ROOT))
 
 DRIVER = r"""
 const {LocalMissing, moveGesture, movePreview, applyLocal, moveProblem} = await import(file('static/twin/editor/local_ops.js'));
+const invalidPadPlan={buildings:[],site:{terraces:[{id:'slope',height:1,polygon:[[0,0],[4,0],[4,4],[0,4]]}]}};
+for(const arrays of [{rise_ft:[1]},{blends:[0,0,0,51]}])
+ assert.throws(()=>applyLocal(invalidPadPlan,{op:'update_pad',id:'slope',...arrays}),LocalMissing,'invalid pad arrays quietly fall back to server');
+console.log('ok invalid pad arrays use LocalMissing');
 const {createDrag} = await import(file('static/twin/editor/drag.js'));
 const plan = input.flat, before = structuredClone(plan);
 const building = plan.buildings.find(b => b.walls.some(w => w.state !== 'ghost'));

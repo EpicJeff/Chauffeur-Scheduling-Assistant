@@ -28,7 +28,8 @@ export function effectsKey(plan, opts = {}) {
     || hosts.some(h => (h.kind === 'wall' ? b.walls : h.kind === 'step' ? b.stairs : [])?.some(p => p.id === h.id)));
   const site = plan.site || {};
   return JSON.stringify([fixtures, {
-    terraces: (site.terraces || []).map(p => [...pick(p, ['id','polygon','height','blend']), (p.edges || []).map(e => e?.edge)]),
+    terraces: (site.terraces || []).map(p => [...pick(p, ['id','polygon','height','blend']), (p.edges || []).map(e => e?.edge),
+      ...(p.rise_ft || p.blends ? [p.rise_ft, p.blends] : [])]),
     pool: [...pick(site.pool, ['id','polygon','elevation','coping']), (site.pool?.features || [])
       .filter(f => f.kind === 'spa').map(f => pick(f, ['id','kind','polygon','mode','raise_in']))],
     lot: site.lot,

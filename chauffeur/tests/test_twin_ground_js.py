@@ -23,7 +23,7 @@ DRIVER = PREFIX + NORMAL_CHECKS + r"""
 const THREE = await import(three);
 const {groundAt, buildingBase, foundationShape} = await import(file('static/twin/twin_ground.js'));
 const {terrainGeometry,terrainSlabGeometry,tintGrade} = await import(file('static/twin/twin_terrain_mesh.js'));
-const {buildYard} = await import(file('static/twin/twin_yard.js'));
+const {buildYard, yardKey, yardPartKeys} = await import(file('static/twin/twin_yard.js'));
 const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-5,`${actual} != ${expected}`);
 const {buildTwin,polygon,contains} = await import(file('static/twin/twin_generator.js'));
 const {disposeObject,cacheModelMaterials,kitMaterial} = await import(file('static/twin/twin_library.js'));
@@ -69,6 +69,17 @@ assert.equal(model1.material,model2.material);assert.ok(released,'discarded mode
 disposeObject(model1);model2.geometry.dispose();
 const pad = {id:'pad',polygon:rect,height:-1,blend:6,edges:rect.map(()=>({edge:'slope'}))};
 const plan = {site:{terraces:[pad],lot:[[-15,-15],[25,-15],[25,25],[-15,25]]},buildings:[],materials:{}};
+// A slope-only edit must invalidate cached ground consumers without requiring
+// a scalar height/blend edit. Keep both arrays in the receiving-effect key.
+{
+ const {effectsKey}=await import(file('static/twin/effects/index.js'));
+ const q=structuredClone(plan);q.effect_fixtures=[{id:'effect:test',type:'fire',shape:'point',ref:'ground',at:[1,1,0]}];
+ const keys=()=>[yardKey(q,kit,'high'),yardPartKeys(q,kit,'high').terrain,effectsKey(q)];
+ let before=keys();q.site.terraces[0].rise_ft=[0,1,2,3];
+ keys().forEach((k,i)=>assert.notEqual(k,before[i],'rise invalidates ground cache '+i));
+ before=keys();q.site.terraces[0].blends=[1,2,3,4];
+ keys().forEach((k,i)=>assert.notEqual(k,before[i],'corner blends invalidate ground cache '+i));
+}
 assert.equal(groundAt(plan,5,5),-1); assert.equal(groundAt(plan,40,5),0);
 assert.equal(groundAt(plan,-3,5),-.5);
 let last=groundAt(plan,-6,5);

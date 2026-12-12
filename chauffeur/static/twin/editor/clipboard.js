@@ -320,7 +320,7 @@ export function createClipboard({ getPlan = () => null, getModel = () => null, g
     }
     if (mode !== 3 && t?.building && e.kind === 'terraces') throw new Error('A terrain pad needs ground or another pad.');
     if (e.pool) return { ...without(p, ['id', 'src', 'state']), op: 'add_pool_feature', id };
-    if (e.kind === 'terraces') return { ...fields(p, ['polygon', 'height', 'blend', 'edges']), op: 'add_pad', id };
+    if (e.kind === 'terraces') return { ...fields(p, ['polygon', 'height', 'blend', 'edges', 'rise_ft', 'blends']), op: 'add_pad', id };
     if (shapes.includes(e.kind)) return { ...fields(p, ['rotation', 'elevation']), ...fields(p, e.kind === 'fence' ? ['polyline', 'height', 'style', 'type', 'materials']
       : e.kind === 'fire_pit' ? ['shape', 'polygon', 'at', 'radius', 'fuel', 'body', 'top', 'height_in', 'glass', 'entity', 'materials']
         : p.kind === 'path' ? ['kind', 'points', 'width', 'widths', 'width_blend', 'corner', 'radius', 'smooth', 'material', 'edging', 'preset', 'pavers', 'materials']

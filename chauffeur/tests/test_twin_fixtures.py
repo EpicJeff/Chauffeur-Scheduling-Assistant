@@ -948,6 +948,46 @@ def test_camera_view_limits_and_ignored_origin():
         assert len(normalized['camera_views']) == 64 and any('64 camera views' in n for n in notes)
 
 
+def test_stepped_neighbour_detaches_at_absolute_points_without_moving_pad_frame():
+    from services.twin_fixtures import _anchor_frame, follow_host_moves
+    from services.twin_terrain import wall_top
+    host = {'id': 'host', 'polygon': [[10, 10], [20, 10], [20, 20], [10, 20]],
+            'height': 1, 'blend': 0, 'edges': [
+                {'edge': 'sharp', 'wall': {'top': 'stepped', 'above_in': 6}},
+                {'edge': 'sharp'}, {'edge': 'sharp', 'wall': {'top': 'follow'}}, {'edge': 'sharp'}]}
+    neighbour = {'id': 'neighbour', 'polygon': [[10, 0], [20, 0], [20, 10], [10, 10]],
+                 'height': 2, 'blend': 0, 'edges': [{'edge': 'sharp'} for _ in range(4)]}
+    anchor = {'host': {'kind': 'retaining_wall', 'id': 'host'}, 'local': [5, 10, 0]}
+    before = {'buildings': [], 'site': {'terraces': [host, neighbour]}, 'light_fixtures': {ENTITY: [
+        fixture(at=[15, 20, 1], anchor=anchor),
+        fixture('line', path=[[15, 20, 1], [15, 10, 2.5]],
+                anchors=[copy.deepcopy(anchor), {'host': anchor['host'], 'local': [5, 0, 1.5]}])
+    ]}}
+    old = _anchor_frame(before, anchor['host'])
+    after = copy.deepcopy(before)
+    after['site']['terraces'][1]['height'] = 4
+    new = _anchor_frame(after, anchor['host'])
+    assert old[1] == new[1] == [([10, 10, 1], [0, 0, 0])]
+    assert wall_top(before['site']['terraces'], host, 0) == 2.5
+    assert wall_top(after['site']['terraces'], host, 0) == 4.5
+    assert old[0] != new[0], 'a changed stepped top is a reshape'
+    follow_host_moves(before, after)
+    point, line = after['light_fixtures'][ENTITY]
+    assert point['at'] == [15, 20, 1] and point.get('anchor') is None
+    assert line['path'] == [[15, 20, 1], [15, 10, 2.5]] and line['anchors'] == [None, None]
+    # Changes on edge 2 must also participate; follow-only pads retain their geometry.
+    for top in ('follow', 'stepped'):
+        variant = copy.deepcopy(before)
+        variant['site']['terraces'][0]['edges'][0]['wall']['top'] = 'follow'
+        variant['site']['terraces'][0]['edges'][2]['wall']['top'] = top
+        variant['site']['terraces'][1]['polygon'] = [[10, 20], [20, 20], [20, 30], [10, 30]]
+        raised = copy.deepcopy(variant)
+        raised['site']['terraces'][1]['height'] = 4
+        left, right = [_anchor_frame(p, anchor['host']) for p in (variant, raised)]
+        assert left[1] == right[1] == old[1]
+        assert (left[0] == right[0]) == (top == 'follow')
+
+
 if __name__ == '__main__':
     tests = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     passed = 0
