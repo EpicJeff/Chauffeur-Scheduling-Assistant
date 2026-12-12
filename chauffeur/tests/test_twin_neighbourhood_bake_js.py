@@ -8,6 +8,7 @@ from twin_editor_dom import run_node
 DRIVER = LOADER + r"""
 const THREE=await import('three');
 const {buildTwin,buildingKey}=await import(file('static/twin/twin_generator.js'));
+const R=await import(file('static/twin/twin_roof.js'));
 globalThis.trackTwin=t=>{
  globalThis.bakedTwin=t;
  t.ready=t.ready.then(()=>{
@@ -44,20 +45,21 @@ function quality(b,label){
 }
 const slotGeometry=(slots,slot)=>Object.values(slots).find(g=>g.userData.slot.slot===slot);
 function continuity(slots,plan,label){
- const building=plan.buildings[0],outline=building.levels[0].outline,ft=.3048;
- const sign=Math.sign(outline.reduce((n,a,i)=>{const b=outline[(i+1)%outline.length];return n+a[0]*b[1]-a[1]*b[0];},0));
+ const building=plan.buildings[0],ft=.3048;
  const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
  const meshes=Object.values(slots).filter(g=>['cladding','walls','trim','foundation'].includes(g.userData.slot.slot)).map(g=>new THREE.Mesh(g,material));
- const top=building.levels.at(-1).elevation+building.levels.at(-1).ceiling;
+ const roofs=Object.values(slots).filter(g=>g.userData.slot.slot==='roof').map(g=>new THREE.Mesh(g,material));
+ const sections=R.tuckedSections(R.mitredSections(R.joinedSections(building.roof.sections)),building.levels,building.roof.sections);
  // Include the middle and both sides of every structural rim, as well as
  // regular 10 cm height samples from the foundation top to the top plate.
- const heights=[0,top*ft-.001,top*ft,...Array.from({length:Math.ceil(top*ft/.1)},(_,i)=>i*.1+.001),...building.levels.slice(1).flatMap(l=>[l.elevation-.79,l.elevation-.4,l.elevation-.01].map(y=>y*ft))].filter(y=>y<=top*ft);
- try{for(let edge=0;edge<outline.length;edge++){
+ try{for(const level of building.levels){
+ const outline=level.outline,sign=Math.sign(outline.reduce((n,a,i)=>{const b=outline[(i+1)%outline.length];return n+a[0]*b[1]-a[1]*b[0];},0));
+ for(let edge=0;edge<outline.length;edge++){
   const a=outline[edge],b=outline[(edge+1)%outline.length],length=Math.hypot(b[0]-a[0],b[1]-a[1]),dx=(b[0]-a[0])/length,dy=(b[1]-a[1])/length;
   // Eight vertical wall piers per edge, distributed over the clear runs.
   // Deliberate door/window apertures are not missing wall skin.
   let runs=[[.1,length-.1]];
-  for(const o of building.openings.filter(o=>building.walls.find(w=>w.id===o.wall)?.id.endsWith(':w'+edge))){
+  for(const o of building.openings.filter(o=>o.wall===`${level.id}:w${edge}`)){
    const wall=building.walls.find(w=>w.id===o.wall),at=o.at+(wall.from[0]-a[0])*dx+(wall.from[1]-a[1])*dy;
    const lo=at-o.width/2-.15,hi=at+o.width/2+.15;
    runs=runs.flatMap(([a,b])=>[[a,Math.min(b,lo)],[Math.max(a,hi),b]].filter(([a,b])=>b-a>.01));
@@ -68,10 +70,26 @@ function continuity(slots,plan,label){
    for(const [a,b]of runs){if(distance<=b-a){along=a+distance;break;}distance-=b-a;}
    const outward=new THREE.Vector3(sign*dy,0,sign*dx),inward=outward.clone().negate();
    const origin=new THREE.Vector3((a[0]+dx*along)*ft,0,-(a[1]+dy*along)*ft).addScaledVector(outward,.3);
+   const x=a[0]+dx*along,y=a[1]+dy*along;
+   const top=Math.min(level.elevation+level.ceiling,R.lowestRoofAbove(sections,x,y,level.elevation)??Infinity),bottom=level.elevation;
+   const heights=[bottom*ft,top*ft-.001,top*ft,...Array.from({length:Math.ceil((top-bottom)*ft/.1)},(_,i)=>bottom*ft+i*.1+.001),...building.levels.slice(1).flatMap(l=>[l.elevation-.79,l.elevation-.4,l.elevation-.01].map(y=>y*ft))].filter(y=>y>=bottom*ft&&y<=top*ft);
    for(const height of heights){origin.y=height;const ray=new THREE.Raycaster(origin,inward,0,.3+.5*ft+.05);
-    assert.ok(ray.intersectObjects(meshes,false).length,`${label} edge ${edge} line ${sample} at ${height.toFixed(4)}m has a wall hole`);
+    // At intersecting lower roofs the sloped slab occupies the last .25 ft
+    // of the contact. Require wall skin below it and a closed shell through it.
+    assert.ok(ray.intersectObjects(meshes,false).length||height>=(top-.25)*ft&&ray.intersectObjects(roofs,false).length,`${label} ${level.id} edge ${edge} line ${sample} at ${height.toFixed(4)}m has a wall hole`);
    }
   }
+ }}}finally{material.dispose();}
+}
+function roofContinuity(slots,plan,label){
+ const b=plan.buildings[0],sections=R.tuckedSections(R.mitredSections(R.joinedSections(b.roof.sections)),b.levels,b.roof.sections),ft=.3048;
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide}),meshes=Object.values(slots).filter(g=>g.userData.slot.slot==='roof').map(g=>new THREE.Mesh(g,material));
+ try{for(const s of sections)for(let i=1;i<8;i++)for(let j=1;j<8;j++){
+  const x=s.rect[0]+(s.rect[2]-s.rect[0])*i/8,y=s.rect[1]+(s.rect[3]-s.rect[1])*j/8,h=R.heightAt(sections,x,y);
+  if(h===null)continue;
+  const hits=new THREE.Raycaster(new THREE.Vector3(x*ft,(h+2)*ft,-y*ft),new THREE.Vector3(0,-1,0),0,4*ft).intersectObjects(meshes,false);
+  assert.ok(hits.length,`${label} roof hole at ${x},${y}`);
+  assert.ok(Math.abs(hits[0].point.y/ft-h)<.4,`${label} roof penetrates the joined envelope at ${x},${y}`);
  }}finally{material.dispose();}
 }
 const release=b=>{
@@ -133,14 +151,18 @@ const {disposeBuiltTwin}=await import(file('static/twin/neighbourhood/bake.js'))
 assert.equal(gDisposed,gs.size);assert.equal(mDisposed,ms.size);disposeBuiltTwin(t);assert.equal(gDisposed,gs.size);assert.equal(mDisposed,ms.size);
 console.log('ok built twin disposed exactly once',gs.size,'geometries',ms.size,'materials');
 const measurements=[];
+for(const type of massingFixtures().types){
+ const plan=typePlan(type,massingFixtures().profile),b=await bakeType(plan,kit,'high');checkReleased();quality(b,type.id);verify(()=>continuity(b.source,plan,type.id));
+ verify(()=>roofContinuity(b.source,plan,type.id));measurements.push({style:'forced',tier:'high',type:type.id,massing:type.massing,...b.stats});release(b);
+}
 for(const [style,{records,profile}]of Object.entries(input.fixtures))for(const tier of ['high','low']){
  const {types}=houseTypes(records,profile,{tier,centre:[0,0],seed:39});
  for(const type of types){
   const plan=typePlan(type,profile),b=await bakeType(plan,kit,tier),label=`${style}/${tier}/${type.id}`;
   checkReleased();
   for(const [key,descriptor]of Object.entries(b.slots)){assert.ok(Object.values(SLOTS[tier]).includes(descriptor.slot));assert.ok(b.source[key]);}
-  quality(b,label);verify(()=>continuity(b.source,plan,label+' source'));
-  measurements.push({style,tier,type:type.id,own:type.own,...b.stats});release(b);
+  quality(b,label);verify(()=>continuity(b.source,plan,label+' source'));verify(()=>roofContinuity(b.source,plan,label+' source'));
+  measurements.push({style,tier,type:type.id,massing:type.massing,own:type.own,...b.stats});release(b);
  }
  console.log('ok real buildTwin source',style,tier,types.length,'types');
 }
@@ -155,6 +177,10 @@ assert.ok(tri(slotGeometry(garageBake.source,'garage'))>0,'closed skinned garage
 assert.equal(garageBake.lods,undefined);release(garageBake);
 console.log('ok actual bake resource counts, cancellation, no obsolete simplification worker');
 console.log('MEASUREMENTS '+JSON.stringify(measurements));
+const massingTris=Object.fromEntries([...new Set(measurements.map(m=>m.massing))].map(kind=>{
+ const m=measurements.find(m=>m.massing===kind&&m.tier==='high');return [kind,{triangles:Object.values(m.triangles.source).reduce((a,b)=>a+b,0),build_ms:m.build_ms}];
+}));
+assert.ok(Object.keys(massingTris).length>=4);console.log('MASSING_TRIS '+JSON.stringify(massingTris));
 console.log('QUALITY_FAILURES '+JSON.stringify([...new Set(failures)]));
 assert.deepEqual([...new Set(failures)],[],'source quality gates');
 """

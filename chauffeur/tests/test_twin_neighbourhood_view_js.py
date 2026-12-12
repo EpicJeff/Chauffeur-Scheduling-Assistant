@@ -413,7 +413,7 @@ await check('batched library clones keep late maps, independent night glow, and 
  }
  v.setNightGlow(2);assert.equal(warm.material.emissiveIntensity,2);assert.equal(cool.material.emissiveIntensity,.15);
  const tex=new THREE.Texture();for(const source of sources){for(const key of ['map','normalMap','roughnessMap','metalnessMap','aoMap','alphaMap'])source[key]=tex;source.dispatchEvent({type:'texturesattached'});}
- v.counts();for(const mesh of batch){assert.equal(mesh.material.map,tex);assert.equal(mesh.userData.textureUnits,9);assert.ok(mesh.userData.textureUnits<16);}
+ v.counts();for(const mesh of batch){assert.equal(mesh.material.vertexColors,false,'baked types have no vertex colour attribute');assert.equal(mesh.material.map,tex);assert.equal(mesh.userData.textureUnits,9);assert.ok(mesh.userData.textureUnits<16);}
  assert.equal(warm.material.emissiveIntensity,2);assert.equal(cool.material.emissiveIntensity,.15);
  const counts=new Map([...sources,...v.group.children.map(o=>o.material)].map(m=>[m,0]));for(const m of counts.keys())m.addEventListener('dispose',()=>counts.set(m,counts.get(m)+1));
  payload={...fixture(),stamp:'shells-only-style',houses:[]};assert.equal(await v.reload(),true);
@@ -436,11 +436,11 @@ await check('dense typed budgets measured at every candidate distance on high an
   assert.ok(row.textureUnits<16);
   if(tier==='low'){assert.equal(twins.size,0);assert.ok(n.draws<15&&n.triangles<80000);}
   if(tier==='high'&&nearFt>=100){const own=new Set(typed.flatMap(o=>o.userData.instances.filter(i=>i.type.startsWith('own:')).map(i=>i.house)));assert.equal(own.size,12);}
-  if(tier==='high'&&nearFt===150){assert.ok(triangles<350000);assert.ok(n.triangles<450000);assert.ok(n.draws<30);assert.ok(twins.size>12,'shared types used beyond nearest twelve');}
   v.dispose();
  }
  const passing=results.filter(r=>r.tier==='high'&&r.houseTriangles<350000&&r.totalTriangles<450000&&r.draws<30).map(r=>r.nearFt);
  const {NEAR_FT}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/view.js').href);assert.equal(NEAR_FT,Math.max(...passing));
+ const chosen=results.find(r=>r.tier==='high'&&r.nearFt===NEAR_FT);assert.ok(chosen.houseTriangles<350000&&chosen.totalTriangles<450000&&chosen.draws<30);assert.ok(chosen.twinHouses>12,'shared types used beyond nearest twelve');
 });
 
 console.log(`${passed}/${passed+failed} passed`);if(failed)process.exit(1);

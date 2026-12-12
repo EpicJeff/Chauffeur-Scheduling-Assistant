@@ -43,10 +43,36 @@ registerHooks({resolve(spec,ctx,next){
  return next(spec,ctx);
 },load(url,ctx,next){return url.startsWith('file:')&&url.endsWith('.js')?{...next(url,{...ctx,format:'module'}),format:'module'}:next(url,ctx);}});
 const {houseTypes,typePlan,fitHouse,palette}=await import(file('static/twin/neighbourhood/types.js'));
+function massingFixtures(){
+ const {records,profile}=input.fixtures.brick,base=structuredClone(houseTypes(records,profile,{tier:'high',seed:39}).types[0]);
+ Object.assign(base.record,{outline:[[-26,-18],[26,-18],[26,18],[-26,18]],storeys:2,front:0,stoop:null,openings:[],sections:[{kind:'gable',rect:[-26,-18,26,18],ridge:'x',plate:18,pitch:8,overhang:1}]});
+ const kinds=['side-gable-garage','cross-gable','ell','two-plus-wing','porch-front','plain'];
+ const types=kinds.map(massing=>({...structuredClone(base),id:'forced:'+massing,outlineClass:'rectangle',massing,massingSeed:'forced:'+massing}));
+ const half=structuredClone(types.find(t=>t.massing==='porch-front'));half.id='forced:half-porch';half.record.storeys=1.5;types.push(half);
+ const low=structuredClone(types[0]);low.id='forced:low-plate-garage';low.record.plate_ft=7.5;types.push(low);
+ return {types,profile};
+}
 """
 
 DRIVER = LOADER + r"""
 const plans=[];
+const massings=new Set();let eligible=0,plain=0;
+function massingPlan(t,profile){
+ const p=typePlan(t,profile),b=p.buildings[0],box=axis=>[Math.min(...t.record.outline.map(v=>v[axis])),Math.max(...t.record.outline.map(v=>v[axis]))];
+ assert.deepEqual(p,typePlan(t,profile),'deterministic massing plan');
+ assert.ok(['plain','side-gable-garage','cross-gable','ell','two-plus-wing','porch-front'].includes(t.massing));massings.add(t.massing);
+ const [x0,x1]=box(0),[y0,y1]=box(1),w=x1-x0,d=y1-y0;
+ if(t.outlineClass==='L'||w>=18&&d>=14){eligible++;if(t.massing==='plain')plain++;}
+ const points=[...b.levels.flatMap(l=>l.outline),...b.walls.flatMap(w=>w.footprint),...b.porches.flatMap(p=>p.polygon),...b.roof.sections.flatMap(s=>[[s.rect[0],s.rect[1]],[s.rect[2],s.rect[3]]])];
+ for(const [x,y]of points)assert.ok(x>=x0-.01&&x<=x1+.01&&y>=y0-.01&&y<=y1+.01,`${t.massing} inside record bounds: ${x},${y}`);
+ if(t.massing==='side-gable-garage'){assert.ok(Math.max(w,d)>=44);assert.ok(b.openings.some(o=>o.kind==='garage'));assert.ok(b.roof.sections[1].plate<t.record.plate_ft);assert.ok(new Set(b.roof.sections.map(s=>s.plate)).size>1);}
+ if(t.massing==='cross-gable'){assert.ok(w>=30&&d>=26);assert.ok(new Set(b.roof.sections.map(s=>s.ridge)).size>1);assert.ok(b.levels[0].outline.length>4);}
+ if(t.massing==='ell'){assert.ok(t.outlineClass==='L'||w>=32&&d>=30);assert.ok(b.levels[0].outline.length>=6);}
+ if(t.massing==='two-plus-wing'){assert.ok(Math.max(w,d)>=40&&t.record.storeys>=1.5);assert.equal(b.levels.length,2);assert.ok(new Set(b.roof.sections.map(s=>s.plate)).size>1);}
+ if(t.massing==='porch-front'){assert.ok(b.porches.some(p=>p.columns.length>=2));if(t.record.storeys===1.5)assert.ok(b.roof.sections.some(s=>s.dormer_of));}
+ if(t.massing!=='plain')for(const s of b.roof.sections){assert.equal(s.overhang,1);if(s.kind!=='shed')assert.ok(s.pitch>=6&&s.pitch<=10);}
+ return p;
+}
 for(const [style,{records,profile}]of Object.entries(input.fixtures))for(const tier of ['high','low']){
  const opts={tier,centre:[0,0],seed:39},a=houseTypes(records,profile,opts);
  assert.deepEqual(a,houseTypes(records,profile,opts));
@@ -57,10 +83,15 @@ for(const [style,{records,profile}]of Object.entries(input.fixtures))for(const t
  assert.equal(a.types.filter(t=>t.own).length,tier==='high'?12:0);
  if(tier==='high')for(const h of nearest){const t=a.types.find(t=>t.id===a.assign[h.id].type);assert.ok(t.own);assert.equal(t.record.id,h.id);assert.ok(a.assign[h.id].error<1e-7);}
  assert.ok(a.types.some(t=>t.outlineClass==='L'));
- for(const t of a.types){const p=typePlan(t,profile);plans.push(p);assert.equal(p.buildings.length,1);assert.deepEqual(p.site,{});assert.ok(p.buildings[0].rooms.length===0);}
+ for(const t of a.types){const p=massingPlan(t,profile);plans.push(p);assert.equal(p.buildings.length,1);assert.deepEqual(p.site,{});assert.ok(p.buildings[0].rooms.length===0);}
  for(const h of records){const f=a.assign[h.id];assert.ok(f.scale.every(s=>s>=.9&&s<=1.1));assert.match(f.palette.wall,/^#[0-9a-f]{6}$/);assert.deepEqual(palette(h,profile,39),palette(h,profile,39));}
  console.log('ok deterministic types, caps, own outlines and L',style,tier,a.types.length);
 }
+assert.ok(massings.size>=4,JSON.stringify([...massings]));assert.ok(plain/eligible<.3,`${plain}/${eligible} eligible plans plain`);
+console.log('MASSING_TYPES '+JSON.stringify([...massings]));
+for(const type of massingFixtures().types)plans.push(massingPlan(type,massingFixtures().profile));
+const tiny=structuredClone(input.fixtures.plan.records[0]);tiny.outline=[[0,0],[14,0],[14,12],[0,12]];tiny.sections=[{...tiny.sections[0],rect:[0,0,14,12]}];tiny.openings=[];tiny.stoop=null;
+assert.equal(houseTypes([tiny],input.fixtures.plan.profile,{tier:'low'}).types[0].massing,'plain');
 const profile=input.fixtures.plan.profile,base=structuredClone(input.fixtures.plan.records[0]);
 base.id='L';base.local={origin:[0,0],angle_deg:0};base.front=0;
 base.outline=[[0,0],[40,0],[40,12],[16,12],[16,30],[0,30]];
