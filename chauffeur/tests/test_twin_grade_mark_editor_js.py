@@ -37,6 +37,35 @@ const change=async(host,title,value)=>{const n=descendants(host).find(n=>n['aria
 const event=(p,height=0)=>{view.camera.updateMatrixWorld(true);const v=new THREE.Vector3(p[0]*.3048,height*.3048,-p[1]*.3048).project(view.camera);return {button:0,pointerId:1,clientX:(v.x+1)*720,clientY:(1-v.y)*450,shiftKey:true};};
 const place=async p=>{const e=event(p);assert.ok(terrain.pointerDown(e));terrain.pointerUp(e,false);await tick();};
 const {groundAt}=await import(file('static/twin/twin_ground.js'));
+// Invalid drawing heights are refused locally before a point or line op.
+const heightAlerts=[],oldHeightAlert=window.showGlobalAlert;
+window.showGlobalAlert=text=>heightAlerts.push(text);
+for(const kind of ['Add elevation point','Draw elevation line']) {
+ for(const value of [-50.01,50.01]) {
+  terrain.show();await click(card,kind);
+  const before=ops.length;
+  await change(card,'Height (ft)',value);
+  assert.equal(heightAlerts.pop(),'Choose elevation heights from -50 to 50 feet.');
+  let e=event([15,25]);assert.equal(terrain.pointerDown(e),false);await tick();
+  assert.equal(heightAlerts.pop(),'Choose elevation heights from -50 to 50 feet.');
+  assert.equal(ops.length,before,'out-of-range height never sends an op');
+ }
+ for(const value of [-50,50]) {
+  terrain.show();await click(card,kind);await change(card,'Height (ft)',value);
+  await place([15,25]);
+  if(kind==='Draw elevation line') {
+   await place([20,25]);
+   // Also check Finish/Enter without a field blur after valid line points.
+   const height=descendants(card).find(n=>n['aria-label']==='Height (ft)');
+   height.value='51';const before=ops.length;await click(card,'Finish');
+   assert.equal(ops.length,before);assert.equal(heightAlerts.pop(),'Choose elevation heights from -50 to 50 feet.');
+   await change(card,'Height (ft)',value);await click(card,'Finish');
+  }
+  assert.ok(ops.at(-1).heights.every(h=>h===value),'inclusive height boundary is accepted');
+ }
+}
+assert.deepEqual(heightAlerts,[]);window.showGlobalAlert=oldHeightAlert;terrain.show();
+
 plan.site.terraces=[{id:'base',polygon:[[1,1],[10,1],[10,10],[1,10]],height:1.26,blend:0}];
 await click(card,'Add elevation point');await place([5,5]);
 assert.equal(ops.at(-1).op,'add_grade_mark');assert.deepEqual(ops.at(-1).heights,[1.3]);assert.deepEqual(ops.at(-1).blends,[6]);assert.equal(ops.at(-1).require_inside,true);

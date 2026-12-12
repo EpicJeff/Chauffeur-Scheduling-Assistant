@@ -19,4 +19,12 @@ Contract (committed first, by the manager): `chauffeur/static/twin/pad_surface.j
 | 4 | `site.grade_marks[]` data, validation, ops (`add_grade_mark`, `update_grade_mark`, `delete_grade_mark`), ground maths in JS and Python before pads, lawn texture, cache keys, cap 60 | Codex |
 | 5 | Editor: Add elevation point, Draw elevation line, per-point rows, drag, delete, grade tint; demo shot | Gemini |
 
+## Piece 3: reference scene
+
+| # | Task | Maker |
+|---|---|---|
+| 6 | Invented demo scene recreating a typical grade change (stepped capped wall down a lawn slope, raised pool patio with stairs, lawn falling to a walkout) from existing features; two shots; a gaps report; local range check on the elevation drawing Height | Codex |
+
+Gaps the scene exposes get a short addendum to the design and their own task.
+
 Each task gets an independent review by the other maker. Gate tests per task are named in its brief.

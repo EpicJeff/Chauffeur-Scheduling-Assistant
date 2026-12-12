@@ -939,6 +939,51 @@ def seed_grade_marks():
     twin_store.update_model(place, 'edit', note='demo elevation point and berm')
 
 
+
+def seed_reference_slope():
+    """Invented back-lot grade change, using only ordinary pad and mark data."""
+    from services import twin_store
+
+    def place(before):
+        model = copy.deepcopy(before)
+        site = model['site']
+        wall = {'edge': 'sharp', 'wall': {'material': 'block', 'thickness_in': 8,
+                'above_in': 0, 'top': 'stepped',
+                'cap': {'thickness_in': 2, 'overhang_in': 1}}}
+        # Five 9-foot courses, descending west (viewer right). Back edge is
+        # beyond the house's y=27 awning, clear of all existing demo pads.
+        upper = {'id': 'demo-ref-upper-lawn', 'height': 0, 'blend': 1,
+                 'polygon': [[45, 34], [36, 34], [27, 34], [18, 34], [9, 34], [0, 34], [0, 28], [45, 28]],
+                 'rise_ft': [3, 2.4, 1.8, 1.2, .6, 0, 0, 3],
+                 'edges': [copy.deepcopy(wall) for _ in range(5)] + [{'edge': 'slope'} for _ in range(3)]}
+        # A 4-foot stair faces the camera on the west edge. A 2-foot wall
+        # return connects its landing to the first lawn course at (45,34).
+        patio = {'id': 'demo-ref-patio-pad', 'height': 3, 'blend': 0,
+                 'polygon': [[45, 28], [65, 28], [65, 40], [45, 40], [45, 36], [45, 34]],
+                 'edges': [copy.deepcopy(wall) for _ in range(6)]}
+        patio['edges'][3] = {'edge': 'sharp', 'stair': {'riser_in': 7, 'tread_in': 11, 'treads': True}}
+        # Shared edge has no second wall. Separate pad walls meet at (45,34).
+        patio['edges'][5] = {'edge': 'sharp'}
+        hardscape = {'id': 'demo-ref-patio', 'kind': 'patio',
+                     'polygon': copy.deepcopy(patio['polygon']), 'material': 'patio_concrete'}
+        marks = [{'id': 'demo-ref-lower-fall', 'kind': 'line',
+                  'points': [[-23, 44], [70, 44]], 'heights': [-1, -.5], 'blends': [25, 25]},
+                 {'id': 'demo-ref-lower-fall-far', 'kind': 'line',
+                  'points': [[-23, 72], [70, 72]], 'heights': [-2, -1.5], 'blends': [25, 25]}]
+        # The lower lawn runs on past the wall so the low view stands on it.
+        site['lot'] = [[-25, -30], [75, -30], [75, 85], [-25, 85]]
+        for key, pieces in (('terraces', [upper, patio]), ('hardscape', [hardscape]), ('grade_marks', marks)):
+            ids = {piece['id'] for piece in pieces}
+            site[key] = [piece for piece in site.get(key, []) if piece['id'] not in ids] + pieces
+        # The site supports one pool. This opt-in worker starts with no pool;
+        # its datum follows groundAt at the first corner, including the pad.
+        site['pool'] = {'id': 'demo-ref-pool', 'polygon': [[52, 30], [62, 30], [62, 37], [52, 37]],
+                        'depth': 4, 'coping': 1}
+        return model
+
+    twin_store.update_model(place, 'edit', note='demo reference stepped lawn and raised pool patio')
+
+
 def seed(today=None):
     """Load only invented data into the caller's already-isolated service store."""
     directory = fresh_data_folder()  # MUST precede every service import/write
