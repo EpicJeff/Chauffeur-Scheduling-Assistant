@@ -1,10 +1,15 @@
 import * as THREE from 'three';
-import { base } from '../twin_library.js';
+import { base, copyMaterialParams } from '../twin_library.js';
 import { yardRect } from '../yard_bounds.js';
 import { validateNeighbourhood } from './contract.js';
 import { neighbourhoodHeight, terrainGeometry, forgetTerrain, roadGeometry, woodCards, TIER_LIMITS, COVER_COLOURS } from './geometry.js';
 
 import { houseParts } from './houses.js';
+import { houseTypes, typePlan } from './types.js';
+import { bakeType } from './bake.js';
+import { createTypeBatches, textureUnits, installGlassWindows } from './batch.js';
+
+export const NEAR_FT=150;
 
 const FT = .3048;
 // One small canopy per page, shared by mounted views. Retire its GPU reference
@@ -132,14 +137,15 @@ function shrubGeometry() {
   geo.setIndex(indices);geo.computeBoundingSphere();return geo;
 }
 
-export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
+export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,nearFt=NEAR_FT,fetchProfile=async()=>null,
   fetchData=()=>fetch(base()+'api/house/twin/neighbourhood').then(r=>r.json()),onChange=()=>{},
   stageFor=null,isGestureActive=()=>false,getLawnMaterial=()=>null,materialFor=()=>({material:null,colour:null})}) {
   const group=tag(new THREE.Group());group.name='neighbourhood';group.scale.setScalar(FT);
   let stopped=false,epoch=0,fetchEpoch=0,timer=null,key=null,hidden=false,payload=null,texture=null;
   let settleStage=null,hiddenDepth=0,captureParent=null;
   const materials=new Map();
-  let nightGlow=0;
+  let nightGlow=0,typeBatches=null,typesComplete=true;
+  let metrics={longestStepMs:0,firstViewMs:0,shellsMs:0};
   function houseMaterial(key) {
     if(!materials.has(key)) {
       const [kind,...id]=key.split(':'),role=kind==='wall'?'walls':'roof';
@@ -158,16 +164,73 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
     }
     return materials.get(key);
   }
+  function typeMaterial(key,descriptor) {
+    key='batch:'+key;
+    if(!materials.has(key)) {
+      const supplied=materialFor(descriptor.id,descriptor.role);
+      const source=supplied?.material;
+      const m=source?.clone()||material('neighbourhood-'+descriptor.slot);
+      const glass=['glass','glass-lit'].includes(descriptor.slot);
+      const configure=()=>{
+        if(source)copyMaterialParams(source,m);
+        m.vertexColors=true;m.needsUpdate=true;
+        if(glass){m.color.set('#3a4651');m.transparent=false;m.opacity=1;m.roughness=.15;m.metalness=0;
+          m.emissive.set(descriptor.slot==='glass-lit'?'#ffc98a':'#1b2733');
+          m.emissiveIntensity=descriptor.slot==='glass-lit'?nightGlow:.15;
+        }
+      };
+      if(source){
+        // Keep the provider alive while clones borrow its maps; late catalogue
+        // attachments/edits reach every slot variant, including warm glass.
+        m.onBeforeCompile=source.onBeforeCompile;m.customProgramCacheKey=source.customProgramCacheKey;
+        source.addEventListener('texturesattached',configure);source.addEventListener('materialparamschange',configure);
+        m.addEventListener('dispose',()=>{source.removeEventListener('texturesattached',configure);source.removeEventListener('materialparamschange',configure);});
+        materials.set('source:'+key,{material:source,colour:supplied.colour});
+      }
+      configure();if(glass)installGlassWindows(m,descriptor.slot==='glass-lit');
+      materials.set(key,{material:m,source,colour:supplied?.colour??(source?'#'+source.color.getHexString():null),glow:descriptor.slot==='glass-lit'});
+    }
+    return materials.get(key);
+  }
+  function sweep() {
+    const used=new Set(group.children.map(o=>o.material)),retired=new Set();
+    for(const value of materials.values())if(used.has(value.material)&&value.source)used.add(value.source);
+    for(const [key,value]of materials)if(!used.has(value.material)){
+      materials.delete(key);
+      if(!retired.has(value.material)){retired.add(value.material);value.material.dispose();}
+    }
+  }
+  // The persisted map has records plus a style stamp; the style endpoint owns
+  // the full profile. Records also provide a deterministic offline fallback.
+  function recordProfile(data) {
+    const records=data.houses,unique=values=>[...new Set(values)];
+    const w=records.flatMap(r=>r.openings).find(o=>o.kind==='window');
+    return {stamp:data.style?.stamp,cladding:unique(records.map(r=>r.finish.cladding)).slice(0,3).map(material=>({material,weight:1})),
+      roof_materials:unique(records.map(r=>r.finish.roof_material)).slice(0,2),wall_colours:unique(records.map(r=>r.finish.wall)).slice(0,5),
+      roof_colours:unique(records.map(r=>r.finish.roof)).slice(0,3),trim_colour:records[0]?.finish.trim,
+      window:w?{width_ft:w.width_ft,height_ft:w.height_ft,spacing_ft:8}:{},stoop:records.filter(r=>r.stoop).length/Math.max(1,records.length)};
+  }
+  function swapShells(ids,reset=false) {
+    for(const mesh of group.children.filter(o=>o.userData.shellRanges)) {
+      const d=mesh.userData;if(reset)d.typed.clear();ids.forEach(id=>d.typed.add(id));
+      const visible=d.shellRanges.filter(r=>!d.typed.has(r.house));
+      let count=0;for(const r of visible){mesh.geometry.index.array.set(d.shellIndices.subarray(r.start,r.start+r.count),count);count+=r.count;}
+      mesh.geometry.index.needsUpdate=true;mesh.geometry.setDrawRange(0,count);
+      d.activeShells=visible.map(r=>r.house);
+    }
+  }
   let shellsKey=null,builtPayload=null;
   function release(objects,keep=[]) {
     const geometries=new Set(keep.map(o=>o.geometry)),keptMaterials=new Set([...keep.map(o=>o.material),...[...materials.values()].map(v=>v.material)]);
     for(const o of objects) {
+      if(o.isBatchedMesh){if(!keep.includes(o))continue;}
       if(!geometries.has(o.geometry)){o.geometry.dispose();geometries.add(o.geometry);}
       if(!keptMaterials.has(o.material)){o.material.dispose();keptMaterials.add(o.material);}
       if(!keep.includes(o))o.dispose?.(); // Instanced matrix/colour GPU buffers.
     }
   }
   function clear(keep=[]) {
+    if(typeBatches&&!typeBatches.meshes.some(o=>keep.includes(o))){typeBatches.dispose();typeBatches=null;}
     const terrain=group.getObjectByName('neighbourhood-terrain')?.geometry;
     if(terrain&&!keep.some(o=>o.geometry===terrain))forgetTerrain(builtPayload,terrain);
     release(group.children,keep);
@@ -189,15 +252,18 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
   }
   function buildKey(shells=shellKey()) {return JSON.stringify([shells,plan.site?.terraces,plan.site?.grade_marks,lawnColour(getLawnMaterial())]);}
   async function build() {
-    const version=++epoch,buildPlan=plan,buildStage={centre:[...stage.centre],radius:stage.radius},data=payload,rect=yardRect(buildPlan);
+    const started=performance.now(),version=++epoch,buildPlan=plan,buildStage={centre:[...stage.centre],radius:stage.radius},data=payload,rect=yardRect(buildPlan);
     if(stopped||!data)return false;
     if(!rect){const attached=!!group.parent;clear();if(attached)onChange(handle);return false;}
     const nextShellsKey=shellKey(),nextKey=buildKey(nextShellsKey);
-    if(key===nextKey&&builtPayload===data&&group.parent)return true;
-    const reuse=builtPayload===data&&shellsKey===nextShellsKey
+    if(key===nextKey&&builtPayload===data&&group.parent&&typesComplete)return true;
+    const reuse=typesComplete&&builtPayload===data&&shellsKey===nextShellsKey
       ? group.children.filter(o=>o.name.startsWith('neighbourhood-house-')||['neighbourhood-shrubs','neighbourhood-woods'].includes(o.name)) : [];
     const local=tag(new THREE.Group());
-    const current=()=>!stopped&&version===epoch&&data===payload;
+    const measured={longestStepMs:0,firstViewMs:0,shellsMs:0};
+    const step=fn=>{const start=performance.now();try{return fn();}finally{measured.longestStepMs=Math.max(measured.longestStepMs,performance.now()-start);}};
+    let records=[];
+    const current=()=>!stopped&&version===epoch&&data.stamp===payload?.stamp;
     const opts={rect,centre:[buildStage.centre[0],-buildStage.centre[1]],radiusFt:buildStage.radius,tier,lawnColour:lawnColour(getLawnMaterial())};
     // A new callable invalidates terrain's cache when authored grade changes.
     const h=neighbourhoodHeight(data,rect,edgeHeight);
@@ -212,9 +278,9 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
     const wait=()=>later(isGestureActive,current);
     try {
       await wait();if(!current())return false;
-      const terrain=terrainGeometry(data,{...opts,height:h});add(terrain,'terrain').material.userData.seasonLawn=true;
+      const terrain=step(()=>terrainGeometry(data,{...opts,height:h}));add(terrain,'terrain').material.userData.seasonLawn=true;
       await wait();if(!current()){discard();return false;}
-      const roads=add(roadGeometry(data,h,{...opts,lot:buildPlan.site.lot}),'roads');
+      const roads=add(step(()=>roadGeometry(data,h,{...opts,lot:buildPlan.site.lot})),'roads');
       Object.assign(roads.material,{polygonOffset:true,polygonOffsetFactor:0,polygonOffsetUnits:2});
       if(!reuse.length) {
         await wait();if(!current()){discard();return false;}
@@ -223,7 +289,7 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
         do {
           const start=performance.now();
           step=generator.next();
-          const now=performance.now();
+          const now=performance.now();measured.longestStepMs=Math.max(measured.longestStepMs,now-start);
           // Decay and cap the estimate: a GC pause must not leave the rest of
           // a dense build yielding after every house for several seconds.
           longestHouse=Math.max(2.5,Math.min(3,Math.max(longestHouse*.9,now-start)));
@@ -234,14 +300,16 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
             slice=performance.now();
           }
         } while(!step.done);
-        const houses=step.value;
+        const houses=step.value;records=houses.records;
         for(const [key,part] of houses.parts) {
           if(!part.indices.length)continue;
           const geo=new THREE.BufferGeometry();
           for(const [name,values,size] of [['position',part.positions,3],['normal',part.normals,3],['uv',part.uvs,2],['color',part.colours,3]])geo.setAttribute(name,new THREE.Float32BufferAttribute(values,size));
           geo.setIndex(part.indices);geo.computeBoundingSphere();
           const mesh=tag(new THREE.Mesh(geo,houseMaterial(key).material));
-          mesh.name='neighbourhood-house-'+key;mesh.receiveShadow=true;local.add(mesh);
+          mesh.name='neighbourhood-house-'+key;mesh.receiveShadow=true;
+          Object.assign(mesh.userData,{shellRanges:houses.ranges.get(key)||[],shellIndices:geo.index.array.slice(),typed:new Set(),activeShells:(houses.ranges.get(key)||[]).map(r=>r.house)});
+          local.add(mesh);
         }
         if(houses.shrubs.rotations.length) {
           const geo=shrubGeometry();
@@ -259,20 +327,45 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
         texture??=acquireCanopy();const trees=tag(cardMesh(cards,texture,buildStage));trees.name='neighbourhood-woods';local.add(trees);
       }
       const next=[...local.children,...reuse];clear(next);for(const o of next)group.add(o);
-      // materialFor supplies this neighbourhood's own library instances. Keep
-      // only keys which actually emitted a mesh (including retained shells).
-      const used=new Set(next.map(o=>o.material)),retired=new Set();
-      const usedKeys=new Set(next.filter(o=>o.name.startsWith('neighbourhood-house-'))
-        .map(o=>o.name.slice('neighbourhood-house-'.length)));
-      if(next.some(o=>o.name==='neighbourhood-shrubs'))usedKeys.add('trim');
-      for(const [key,value] of materials)if(!usedKeys.has(key)) {
-        materials.delete(key);
-        if(!used.has(value.material)&&!retired.has(value.material)){retired.add(value.material);value.material.dispose();}
+      sweep();
+      group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=data;
+      measured.shellsMs=performance.now()-started;metrics=measured;
+      typesComplete=!kit||tier==='low'||!!reuse.length||!records.length;
+      onChange(handle); // Every house has a shell before any type starts.
+      if(!typesComplete) {
+        let profile=data.profile;
+        if(!profile)try{const response=await fetchProfile();if(response?.profile?.stamp===data.style?.stamp)profile=response.profile;}catch{/* Record-derived fallback works offline. */}
+        if(!current())return false;
+        await wait();if(!current())return false;
+        profile??=recordProfile(data);
+        const selected=step(()=>houseTypes(records,profile,{tier,centre:opts.centre}));
+        const assign=Object.fromEntries(Object.entries(selected.assign).filter(([,f])=>Math.hypot(f.position[0]-opts.centre[0],f.position[1]-opts.centre[1])<=nearFt));
+        const controller=createTypeBatches({assign,records,height:h,materialFor:typeMaterial,tag});typeBatches=controller;
+        try {
+          for(const type of selected.types.filter(t=>Object.values(assign).some(f=>f.type===t.id))) {
+            await wait();if(!current())return false;
+            const start=performance.now(),baking=bakeType(typePlan(type,profile),kit,tier,{beforeExtract:async()=>{await wait();if(!current())throw Object.assign(new Error('Superseded'),{name:'AbortError'});}});
+            measured.longestStepMs=Math.max(measured.longestStepMs,performance.now()-start);
+            const baked=await baking;
+            measured.longestStepMs=Math.max(measured.longestStepMs,baked.stats.build_ms,baked.stats.extract_ms+(baked.stats.dispose_ms||0));
+            if(!current()){baked.dispose();return false;}
+            await wait();if(!current()){baked.dispose();return false;}
+            const ids=step(()=>controller.add(type,baked));
+            for(const mesh of controller.meshes)if(mesh.parent!==group)group.add(mesh);
+            step(()=>swapShells(ids));group.updateMatrixWorld(true);onChange(handle);
+          }
+          typesComplete=true;
+        } catch(error) {
+          // A failed type leaves complete, usable shells for that type.
+          if(!current())return false;
+          controller.dispose();typeBatches=null;swapShells([],true);
+          measured.error=String(error?.message||error);typesComplete=true;onChange(handle);
+        }
       }
-      group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=data;onChange(handle);return true;
+      measured.firstViewMs=performance.now()-started;metrics=measured;sweep();return current();
     } catch(error) {discard();if(current()){clear();payload=null;onChange(handle);}return false;}
   }
-  const handle={group,ready:null,get data(){return payload;},get capturing(){return hiddenDepth>0&&!!builtPayload;},
+  const handle={group,ready:null,get metrics(){return metrics;},get data(){return payload;},get capturing(){return hiddenDepth>0&&!!builtPayload;},
     setStage(next,{plan:nextPlan=plan}={}) {
       plan=nextPlan;stage=next;
       if(stopped||!payload)return Promise.resolve(false);
@@ -281,16 +374,16 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
       return new Promise(resolve=>{settleStage=resolve;timer=setTimeout(()=>{settleStage=null;build().then(resolve);},40);});
     },
     async reload() {
-      const version=++fetchEpoch;++epoch;clearTimeout(timer);settleStage?.(false);settleStage=null;
+      const version=++fetchEpoch;clearTimeout(timer);settleStage?.(false);settleStage=null;
       let data;try {data=await fetchData();}catch {data=null;}
       if(stopped||version!==fetchEpoch)return false;
       let valid=false;
       try {valid=data?.status==='ready'&&!validateNeighbourhood(data).length;}catch {valid=false;}
       if(!valid) {
-        clear();payload=null;onChange(handle);return false;
+        ++epoch;clear();payload=null;onChange(handle);return false;
       }
       if(stageFor)stage=stageFor(data);
-      if(group.parent&&builtPayload?.stamp===data.stamp&&key===buildKey()) {
+      if((group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&key===buildKey()) {
         payload=data;builtPayload=data;onChange(handle);return true;
       }
       payload=data;
@@ -302,10 +395,11 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
       finally {if(!--hiddenDepth){if(!stopped&&builtPayload&&!group.parent)(captureParent??scene).add(group);captureParent=null;}}
     },
     setWireframe(value){hidden=!!value;group.visible=!hidden;},
-    setNightGlow(value){nightGlow=Math.max(0,Number.isFinite(value)?value:0);const m=materials.get('opening-lit')?.material;if(m)m.emissiveIntensity=nightGlow;},
+    setNightGlow(value){nightGlow=Math.max(0,Number.isFinite(value)?value:0);const m=materials.get('opening-lit')?.material;if(m)m.emissiveIntensity=nightGlow;for(const value of materials.values())if(value.glow)value.material.emissiveIntensity=nightGlow;},
     counts(){let draws=0,triangles=0;const programs=new Set();group.traverse(o=>{
-      if(!o.isMesh)return;const count=o.isInstancedMesh?o.count:1;
-      if(count&&(o.geometry.index?.count??o.geometry.attributes.position.count)){draws++;programs.add(o.material);triangles+=(o.geometry.index?.count??o.geometry.attributes.position.count)/3*count;}
+      if(!o.isMesh)return;if(o.isBatchedMesh)o.userData.textureUnits=textureUnits(o.material);const count=o.isInstancedMesh?o.count:1;
+      const n=o.isBatchedMesh?o.userData.triangles*3:Math.min(o.geometry.drawRange.count,o.geometry.index?.count??o.geometry.attributes.position.count);
+      if(count&&n){draws++;programs.add(o.material);triangles+=n/3*count;}
     });return {draws,triangles,programs:programs.size};},
     dispose(){if(stopped)return;stopped=true;++epoch;++fetchEpoch;clearTimeout(timer);settleStage?.(false);settleStage=null;clear();payload=null;for(const m of new Set([...materials.values()].map(v=>v.material)))m.dispose();materials.clear();if(texture){releaseCanopy();texture=null;}}
   };

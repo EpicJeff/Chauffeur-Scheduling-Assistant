@@ -12,6 +12,9 @@ globalThis.window={chfBase:'../'};
 const THREE=await import('three');
 // Observe the real mount's house slices without adding production telemetry.
 registerHooks({resolve(spec,ctx,next){
+ if(spec==='./bake.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
+  import {bakeType as bake} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/bake.js').href}';
+  export function bakeType(plan,kit,tier,options){globalThis.assertNoGesture?.('build');const guard=options.beforeExtract;return bake(plan,kit,tier,{...options,beforeExtract:async()=>{await guard();globalThis.assertNoGesture?.('extract');}});}`),shortCircuit:true};
  if(spec==='./houses.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   import {houseParts as build} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href}';
   export function* houseParts(...args){
@@ -32,7 +35,9 @@ const {yardRect}=await import(pathToFileURL(input.root+'/static/twin/yard_bounds
 const {groundAt}=await import(pathToFileURL(input.root+'/static/twin/twin_ground.js').href);
 const plan={buildings:[],site:{lot:ring(-30,-10,60,20),grade_marks:[]}};
 const scene=new THREE.Scene(),stage={centre:[0,0],radius:450};
-const mount=(data=fixture(),options={})=>mountNeighbourhood(scene,{plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),fetchData:async()=>data,...options});
+const {materialSlot,kitMaterial}=await import(pathToFileURL(input.root+'/static/twin/twin_library.js').href);
+function catalogueFor(){const cache=new Map(),role=r=>{const key='role:'+r;if(!cache.has(key))cache.set(key,kitMaterial(r,input.kit,'high'));return cache.get(key);};return (id,r)=>({material:materialSlot({id},r,input.kit,'high',cache,role),colour:input.kit.manifest[id]?.color||null});}
+const mount=(data=fixture(),options={})=>mountNeighbourhood(scene,{plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});
 async function check(name,fn){try{await fn();passed++;console.log('ok',name);}catch(e){failed++;console.log('FAIL',name,e.stack);}}
 await check('ready mount, merged indexed houses, lighting flags, tags and disposal',async()=>{
  const v=mount();assert.equal(v.group.parent,null,'mount returns before fetch/build');
@@ -366,10 +371,86 @@ await check('reload retirement and late fetch/build cannot revive disposed handl
  next={...fixture(),stamp:'replacement'};
  live.setWireframe(true);assert.equal(await live.reload(),true);assert.equal(retired,1);assert.equal(live.group.visible,false);live.dispose();
 });
+
+await check('typed near ring shows shells first, then swaps, and gestures stop every type build',async()=>{
+ const d=fixture();d.houses=[house(0,-78,'gable',27,20,14),house(250,0,'hip',0,20,14)];
+ let active=false,first=true,changes=0,shells,typedAtFirst,shown;const shellReady=new Promise(r=>shown=r);
+ globalThis.assertNoGesture=()=>assert.equal(active,false,'no type build or extraction during a gesture');
+ const v=mount(d,{kit:input.kit,nearFt:100,isGestureActive:()=>active,onChange:h=>{
+  changes++;
+  if(first){h.setStage(stage);first=false;shells=h.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));typedAtFirst=h.group.children.some(o=>o.isBatchedMesh);active=true;shown();setTimeout(()=>active=false,120);}
+ }});
+ await shellReady;await new Promise(r=>setTimeout(r,80));
+ assert.ok(shells?.length);assert.equal(typedAtFirst,false);assert.equal(v.group.children.some(o=>o.isBatchedMesh),false,'no type work while gesture active');
+ assert.equal(await v.ready,true);const batches=v.group.children.filter(o=>o.isBatchedMesh);assert.ok(batches.length);
+ const ids=new Set(batches.flatMap(o=>o.userData.instances.map(i=>i.house)));assert.deepEqual([...ids],[d.houses[0].id]);
+ for(const o of shells){assert.ok(o.userData.shellRanges.some(r=>r.house===d.houses[1].id)||o.geometry.drawRange.count===0);assert.ok(!o.userData.activeShells.includes(d.houses[0].id));}
+ assert.ok(changes>=2);assert.equal(v.metrics.error,undefined);assert.ok(v.metrics.longestStepMs>0);assert.ok(v.metrics.firstViewMs>=v.metrics.longestStepMs);
+ let buffers=0,materials=0;const owned=new Set();
+ for(const o of v.group.children){o.geometry.addEventListener('dispose',()=>buffers++);if(!owned.has(o.material)){owned.add(o.material);o.material.addEventListener('dispose',()=>materials++);}}
+ const expectedBuffers=v.group.children.length,expectedMaterials=owned.size;
+ const old=batches.slice();assert.equal(await v.setStage({...stage,radius:420}),true);assert.ok(old.every(o=>o._matricesTexture===null),'rebuild releases batch textures');
+ assert.equal(buffers,expectedBuffers);assert.ok(materials<=expectedMaterials);
+ const next={...structuredClone(d),stamp:'new-style'};next.style.stamp='new-style';next.houses.forEach(h=>h.finish.cladding='brick');
+ // Separate reload handle exercises the same style retirement path.
+ let payload=d;const reload=mount(null,{kit:input.kit,nearFt:100,fetchData:async()=>payload});await reload.ready;
+ const previous=reload.group.children.filter(o=>o.isBatchedMesh);payload=next;assert.equal(await reload.reload(),true);assert.ok(previous.every(o=>o._matricesTexture===null));reload.dispose();
+ v.setNightGlow(2);for(const o of v.group.children.filter(o=>o.userData.slot==='glass-lit'))assert.equal(o.material.emissiveIntensity,2);
+ v.dispose();assert.ok(v.group.children.length===0);v.dispose();delete globalThis.assertNoGesture;
+});
+await check('batched library clones keep late maps, independent night glow, and exact material disposal',async()=>{
+ const d=fixture();d.houses=Array.from({length:20},(_,i)=>{const a=i*Math.PI/10;return house(95*Math.cos(a),95*Math.sin(a),'gable',i*18,12,10);});
+ const provider=catalogueFor(),sources=new Set();let payload=d;
+ const v=mount(null,{kit:input.kit,nearFt:150,fetchData:async()=>payload,materialFor:(id,role)=>{const result=provider(id,role);sources.add(result.material);return result;}});assert.equal(await v.ready,true);
+ const batch=v.group.children.filter(o=>o.isBatchedMesh),warm=batch.find(o=>o.userData.slot==='glass-lit'),cool=batch.find(o=>o.userData.slot==='glass');assert.ok(warm&&cool);
+ assert.notEqual(warm.material,cool.material);
+ for(const mesh of [warm,cool]){
+  const shader={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};mesh.material.onBeforeCompile(shader);
+  assert.match(shader.vertexShader,/vColor.a=1/);assert.match(shader.fragmentShader,mesh===warm?/neighbourLit<.5/:/neighbourLit>.5/);
+  assert.ok(mesh.geometry.attributes.neighbourWindow);for(const instance of mesh.userData.instances){assert.ok(instance.litWindows.length<=3);if(mesh===warm)assert.ok(instance.litWindows.length>=1);
+   const encoded=new THREE.Vector4();mesh.getColorAt(instance.id,encoded);const decoded=[1,128,16384].map(scale=>Math.floor(encoded.w/scale)%128-1).filter(i=>i>=0);assert.deepEqual(decoded,instance.litWindows);
+   const range=mesh.getGeometryRangeAt(instance.geometryId,{}),windows=mesh.geometry.attributes.neighbourWindow;let panes=new Set();for(let i=range.start;i<range.start+range.count;i++)panes.add(windows.getX(mesh.geometry.index.getX(i)));assert.ok([...panes].every(i=>i>=0));for(const i of decoded)assert.ok(panes.has(i),'chosen windows exist in the shared type geometry');}
+ }
+ v.setNightGlow(2);assert.equal(warm.material.emissiveIntensity,2);assert.equal(cool.material.emissiveIntensity,.15);
+ const tex=new THREE.Texture();for(const source of sources){for(const key of ['map','normalMap','roughnessMap','metalnessMap','aoMap','alphaMap'])source[key]=tex;source.dispatchEvent({type:'texturesattached'});}
+ v.counts();for(const mesh of batch){assert.equal(mesh.material.map,tex);assert.equal(mesh.userData.textureUnits,9);assert.ok(mesh.userData.textureUnits<16);}
+ assert.equal(warm.material.emissiveIntensity,2);assert.equal(cool.material.emissiveIntensity,.15);
+ const counts=new Map([...sources,...v.group.children.map(o=>o.material)].map(m=>[m,0]));for(const m of counts.keys())m.addEventListener('dispose',()=>counts.set(m,counts.get(m)+1));
+ payload={...fixture(),stamp:'shells-only-style',houses:[]};assert.equal(await v.reload(),true);
+ v.dispose();v.dispose();for(const count of counts.values())assert.equal(count,1,'provider, clones and surface materials retired once');tex.dispose();
+ console.log('BATCH_TEXTURE_UNITS 9 (six library map samplers + matrices + indirect + colour)');
+});
+await check('dense typed budgets measured at every candidate distance on high and low',async()=>{
+ const d=fixture();d.houses=Array.from({length:500},(_,i)=>house(-380+(i%25)*31,-320+Math.floor(i/25)*32,['gable','hip','flat'][i%3],0,20,14));
+ d.houses.forEach(h=>{h.openings=Array.from({length:8},(_,j)=>({kind:'window',edge:j%4,at_ft:4+Math.floor(j/4)*8,width_ft:3,height_ft:4,sill_ft:2,storey:0}));});
+ d.roads=Array.from({length:24},(_,i)=>({id:`dense-${i}`,cls:'street',width_ft:20,points:i%2?[[-600,-360+i*30],[600,-360+i*30]]:[[-360+i*30,-600],[-360+i*30,600]]}));
+ d.cover=[{kind:'wood',rings:[ring(-600,-600,1200,1200)]}];
+ const results=[];
+ for(const tier of ['high','low'])for(const nearFt of [80,100,120,150]){
+  const v=mount(d,{tier,kit:input.kit,nearFt});assert.equal(await v.ready,true);const n=v.counts();
+  const typed=v.group.children.filter(o=>o.isBatchedMesh),twins=new Set(typed.flatMap(o=>o.userData.instances.map(i=>i.house)));
+  const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
+  const triangles=houses.reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0);
+  const row={tier,nearFt,twinHouses:twins.size,houseTriangles:triangles,totalTriangles:n.triangles,draws:n.draws,textureUnits:Math.max(0,...typed.map(o=>o.userData.textureUnits)),...v.metrics};
+  assert.equal(v.metrics.error,undefined);results.push(row);console.log('BATCH_BUDGET '+JSON.stringify(row));
+  assert.ok(row.textureUnits<16);
+  if(tier==='low'){assert.equal(twins.size,0);assert.ok(n.draws<15&&n.triangles<80000);}
+  if(tier==='high'&&nearFt>=100){const own=new Set(typed.flatMap(o=>o.userData.instances.filter(i=>i.type.startsWith('own:')).map(i=>i.house)));assert.equal(own.size,12);}
+  if(tier==='high'&&nearFt===150){assert.ok(triangles<350000);assert.ok(n.triangles<450000);assert.ok(n.draws<30);assert.ok(twins.size>12,'shared types used beyond nearest twelve');}
+  v.dispose();
+ }
+ const passing=results.filter(r=>r.tier==='high'&&r.houseTriangles<350000&&r.totalTriangles<450000&&r.draws<30).map(r=>r.nearFt);
+ const {NEAR_FT}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/view.js').href);assert.equal(NEAR_FT,Math.max(...passing));
+});
+
 console.log(`${passed}/${passed+failed} passed`);if(failed)process.exit(1);
 """
 
 if __name__ == '__main__':
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix()})
+    import json
+    kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
+    manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
+    kit['manifest'] = {key: {**value, 'files': {}} for key, value in manifest.items()}
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'kit': kit}, timeout=240)
     print(out)
     sys.exit(1 if code is None else code)

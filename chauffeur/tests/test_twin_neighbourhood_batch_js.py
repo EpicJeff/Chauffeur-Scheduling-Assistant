@@ -1,0 +1,55 @@
+"""Batched exterior placement, material separation, winding and ownership."""
+from pathlib import Path
+import sys
+from twin_editor_dom import run_node
+from test_twin_neighbourhood_types_js import LOADER
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = LOADER + r"""
+const THREE=await import('three');
+const {createTypeBatches,textureUnits}=await import(file('static/twin/neighbourhood/batch.js'));
+const {tint}=await import(file('static/twin/neighbourhood/houses.js'));
+const source={},slots={};
+for(const id of ['brick','plaster']){
+ const key='cladding:'+id;source[key]=new THREE.BoxGeometry(4,3,2).translate(.75,0,0);slots[key]={slot:'cladding',id,role:'siding'};
+}
+const assign={a:{type:'one',position:[30,70],rotation:.7,scale:[1.1,.9],mirror:false,palette:{wall:'#aabbcc',trim:'#ffffff',roof:'#334455'}},b:{type:'one',position:[-20,90],rotation:-.4,scale:[.9,1.1],mirror:true,palette:{wall:'#bbccaa',trim:'#eeeeee',roof:'#445566'}}};
+assign.c={...assign.a,position:[40,80]};
+assign.d={...assign.a,type:'two',position:[5000,0]};
+const records=Object.keys(assign).map(id=>({id,outline:[[1,2],[2,2],[2,3],[1,3]]}));
+const mats=new Map();let sourceDisposals=0;
+for(const g of Object.values(source))g.addEventListener('dispose',()=>sourceDisposals++);
+let released=false;const baked={source,slots,dispose(){if(released)return;released=true;Object.values(source).forEach(g=>g.dispose());}};
+const batches=createTypeBatches({assign,records,height:(x,y)=>x+y,materialFor:(key,d)=>{const material=new THREE.MeshStandardMaterial({color:'#aabbcc'});mats.set(d.id,material);return {material,colour:'#aabbcc'};}});
+batches.add({id:'one'},baked);
+assert.equal(batches.meshes.length,2,'brick and plaster never share a batch');
+for(const mesh of batches.meshes){
+ assert.ok(mesh.isBatchedMesh);assert.equal(mesh.instanceCount,3);assert.equal(mesh.userData.instances.length,3);
+ assert.equal(mesh.userData.geometryCount,2,'one geometry per type and reflection parity');
+ for(const {house,id,geometryId} of mesh.userData.instances){
+  const f=assign[house],m=new THREE.Matrix4();mesh.getMatrixAt(id,m);
+  const expected=new THREE.Matrix4().compose(new THREE.Vector3(f.position[0],3,-f.position[1]),new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),f.rotation),new THREE.Vector3(f.scale[0]/.3048,1/.3048,f.scale[1]/.3048));
+  assert.ok(m.elements.every((v,i)=>Math.abs(v-expected.elements[i])<1e-4));assert.ok(m.determinant()>0,'reflection is baked so all instance windings agree');
+  const colour=new THREE.Color();mesh.getColorAt(id,colour);const c=tint(f.palette.wall,'#aabbcc');assert.ok(colour.toArray().every((v,i)=>Math.abs(v-c[i])<1e-5));
+  // Ray from the outside toward the transformed +X face; FrontSide must hit,
+  // including the reflected geometry (whose +X face came from source -X).
+  const centre=new THREE.Vector3().applyMatrix4(m),direction=new THREE.Vector3(1,0,0).transformDirection(m);
+  const range=mesh.getGeometryRangeAt(geometryId,{}),bounds=new THREE.Box3();mesh.getBoundingBoxAt(geometryId,bounds);assert.ok(Math.abs(bounds.min.x-(f.mirror?-2.75:-1.25))<1e-6,'actual reflected vertices');
+  const g=new THREE.BufferGeometry();g.setAttribute('position',mesh.geometry.attributes.position);g.setIndex(mesh.geometry.index);g.setDrawRange(range.start,range.count);
+  const o=new THREE.Mesh(g,new THREE.MeshBasicMaterial({side:THREE.FrontSide}));o.matrixAutoUpdate=false;o.matrix.copy(m);o.updateMatrixWorld(true);
+  assert.ok(new THREE.Raycaster(centre.clone().addScaledVector(direction,100),direction.clone().negate()).intersectObject(o).length,'mirrored exterior faces outward');o.material.dispose();
+ }
+}
+const extra=Object.fromEntries(Object.entries(source).map(([key,g])=>[key,g.clone()]));let extraDisposals=0;for(const g of Object.values(extra))g.addEventListener('dispose',()=>extraDisposals++);
+batches.add({id:'two'},{source:extra,slots,dispose(){Object.values(extra).forEach(g=>g.dispose());}});
+for(const mesh of batches.meshes){assert.equal(mesh.userData.geometryCount,3);assert.equal(mesh.instanceCount,4);assert.ok(mesh.boundingSphere.containsPoint(new THREE.Vector3(5000,3,0)),'progressive types update live culling bounds');}
+const m=new THREE.MeshStandardMaterial();const tex=new THREE.Texture();for(const prop of ['map','normalMap','roughnessMap','metalnessMap','aoMap','alphaMap'])m[prop]=tex;
+assert.equal(textureUnits(m),9,'six map samplers plus matrices, indirect and colour data textures');assert.ok(textureUnits(m)<16);
+let gpu=0,textures=0;for(const mesh of batches.meshes){mesh.geometry.addEventListener('dispose',()=>gpu++);for(const t of [mesh._matricesTexture,mesh._indirectTexture,mesh._colorsTexture])t.addEventListener('dispose',()=>textures++);}
+batches.dispose();batches.dispose();assert.equal(sourceDisposals,2);assert.equal(extraDisposals,2);assert.equal(gpu,2);assert.equal(textures,6);
+for(const material of mats.values())material.dispose();
+console.log('ok instance fit/palette, two material ids, reflection winding, nine texture units, exact disposal counts');
+"""
+if __name__ == '__main__':
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix()})
+    print(out)
+    sys.exit(1 if code is None else code)

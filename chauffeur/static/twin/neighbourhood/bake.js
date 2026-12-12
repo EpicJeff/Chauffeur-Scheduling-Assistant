@@ -1,9 +1,7 @@
 import * as THREE from 'three';
-import { mergeGeometries, mergeVertices, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildTwin, PICK_LAYER } from '../twin_generator.js';
 import { disposeObject } from '../twin_library.js';
-import { simplifyMesh } from '../lod_worker.js';
-import { MeshoptSimplifier } from '../../vendor/meshoptimizer-1.3.0/meshopt_simplifier.js';
 
 // Closed role allowlist, shared with task 13. Unknown roles never become walls.
 const high = {
@@ -17,28 +15,10 @@ const high = {
 };
 export const SLOTS = Object.freeze({high:Object.freeze(high),low:Object.freeze(Object.fromEntries(
   Object.entries(high).map(([role,slot])=>[role,['cladding','foundation','porch','door','garage'].includes(slot)?'walls':slot])))});
-// Metres, strict upper bounds. Roof perimeter fascia/eaves and structural rims
-// are deliberately absent: even a short edge still closes the building shell.
-export const B_DROP = Object.freeze([
-  Object.freeze({parts:Object.freeze(['batten','corner_board','casing','window_frame','door_frame','sill','fascia_detail','trim']),roles:Object.freeze(['trim','casing','window_frame','fascia','siding','cladding']),maxExtent:1.5}),
-  Object.freeze({parts:Object.freeze(['column','porch_post','railing','baluster','stair:rail','porch-sides-lower']),thickness:.2}),
-  Object.freeze({parts:Object.freeze(['stair:nosing','step_nosing']),always:true}),
-]);
-const dropB = (part,role,size) => B_DROP.some(rule=>rule.parts.includes(part)&&(!rule.roles||rule.roles.includes(role))&&
-  (rule.always||rule.maxExtent!==undefined&&Math.max(size.x,size.y,size.z)<rule.maxExtent||rule.thickness!==undefined&&Math.min(size.x,size.y,size.z)<rule.thickness));
 const cancelled = signal => {if(signal?.aborted)throw Object.assign(new Error('Neighbour bake cancelled.'),{name:'AbortError'});};
 const triangles = g => (g.index?.count||g.attributes.position.count)/3;
 const disposeSlots = slots => Object.values(slots||{}).forEach(g=>g.dispose());
 const now = () => performance.now();
-const yieldFrame = signal => new Promise((resolve,reject)=>{
-  cancelled(signal);
-  let handle,timer;
-  const finish=()=>{signal?.removeEventListener('abort',abort);globalThis.cancelIdleCallback?.(handle);clearTimeout(timer);try{cancelled(signal);resolve();}catch(e){reject(e);}};
-  const abort=()=>{globalThis.cancelIdleCallback?.(handle);clearTimeout(timer);signal?.removeEventListener('abort',abort);reject(Object.assign(new Error('Neighbour bake cancelled.'),{name:'AbortError'}));};
-  if(globalThis.requestIdleCallback){handle=requestIdleCallback(finish,{timeout:50});timer=setTimeout(finish,60);}else timer=setTimeout(finish,0);
-  signal?.addEventListener('abort',abort,{once:true});
-});
-
 function excluded(object) {
   for(let o=object;o;o=o.parent){
     const d=o.userData;
@@ -72,13 +52,14 @@ function sliceGeometry(object,start,count) {
 }
 
 // Exported for focused filter tests; bakeType is the ownership boundary.
-export function extractExterior(twin, plan, tier, {lod='source',byPart=false}={}) {
+export function extractExterior(twin, plan, tier) {
   const roles=SLOTS[tier==='low'?'low':'high'],pieces=new Map();
   const interior=new Set((plan.buildings||[]).flatMap(b=>{
     const walls=new Set((b.walls||[]).filter(w=>!w.exterior).map(w=>w.id));
     return [...walls,...(b.openings||[]).filter(o=>walls.has(o.wall)).map(o=>o.id)].map(id=>`${b.id}:${id}`);
   }));
   // Synthetic callers may have a single unnamed building.
+  const windows=new Set((plan.buildings||[]).flatMap(b=>(b.openings||[]).filter(o=>o.kind==='window').map(o=>o.id)));
   const insideIds=new Set((plan.buildings||[]).flatMap(b=>(b.walls||[]).filter(w=>!w.exterior).map(w=>w.id)));
   twin.root.updateMatrixWorld(true);
   try{
@@ -109,9 +90,12 @@ export function extractExterior(twin, plan, tier, {lod='source',byPart=false}={}
           const semantic=range.bakePart||o.userData.bakePart||part;
           const kind=part==='floor'?'storey_rim':semantic==='batten'?'batten':
             ['siding','cladding'].includes(role)?'wall_skin':semantic||role;
-          if(lod==='B'&&dropB(semantic||role,role,size)){geometry.dispose();continue;}
           geometry.userData.partKind=kind;
-          const key=byPart?`${slot}/${kind}`:slot;
+          const openingId=range.pieceId||o.userData.pieceId;
+          geometry.userData.openingId=slot==='glass'&&windows.has(openingId)?openingId:undefined;
+          const id=material?.userData.materialId||material?.userData.bakeMaterialId||role;
+          geometry.userData.slot={slot,id,role:material?.userData.materialRole||material?.name||role};
+          const key=JSON.stringify([slot,id]);
           if(!pieces.has(key))pieces.set(key,[]);pieces.get(key).push(geometry);
         }
       }
@@ -123,8 +107,9 @@ export function extractExterior(twin, plan, tier, {lod='source',byPart=false}={}
         if(!merged)throw new Error(`Cannot merge neighbour slot ${slot}.`);
         try{
           result[slot]=mergeVertices(merged,1e-4);
+          result[slot].userData.slot=parts[0].userData.slot;
           let start=0;
-          result[slot].userData.partRanges=parts.map(g=>{const count=g.attributes.position.count;const range={kind:g.userData.partKind,start,count};start+=count;return range;});
+          result[slot].userData.partRanges=parts.map(g=>{const count=g.attributes.position.count;const range={kind:g.userData.partKind,openingId:g.userData.openingId,start,count};start+=count;return range;});
         }finally{merged.dispose();}
       }
       return result;
@@ -158,116 +143,21 @@ export function disposeBuiltTwin(twin) {
   for(const m of cache)if(!materials.has(m)){materials.add(m);m.dispose();}
 }
 
-function workerSession(signal) {
-  const urls=globalThis.window?.chfLodWorker;let worker,pending,serial=0,disabled=false;
-  const close=()=>{worker?.terminate();worker=null;clearTimeout(pending?.timer);};
-  const abort=()=>{close();pending?.reject(Object.assign(new Error('Neighbour bake cancelled.'),{name:'AbortError'}));pending=null;};
-  signal?.addEventListener('abort',abort,{once:true});
-  return {
-    async run(mesh){
-      cancelled(signal);if(disabled||!globalThis.Worker||!urls)return null;
-      try{
-        if(!worker){
-          worker=new Worker(urls.worker,{type:'module',name:'neighbour-lods'});
-          worker.onmessage=({data})=>{if(data.id!==pending?.id)return;const p=pending;pending=null;clearTimeout(p.timer);data.error?p.reject(new Error(data.error)):p.resolve(data);};
-          worker.onerror=worker.onmessageerror=()=>pending?.reject(new Error('Neighbour LOD worker failed.'));
-        }
-        // Structured clone keeps the source usable if a worker fails and the
-        // bounded main-thread fallback has to take over.
-        return await new Promise((resolve,reject)=>{const id=++serial;pending={id,resolve,reject,timer:setTimeout(()=>reject(new Error('Neighbour LOD worker timed out.')),30000)};worker.postMessage({id,mesh,simplifierUrl:urls.simplifier});});
-      }catch(error){close();pending=null;disabled=true;cancelled(signal);return null;}
-    },
-    dispose(){close();signal?.removeEventListener('abort',abort);},
-  };
-}
-async function simplify(source,ratio,error,areaTolerance,session,signal,yieldWork) {
-  // The generator deliberately splits every hard normal/UV seam. Welding all
-  // attributes would lock the faces of every board and leave the house intact.
-  // Build a position-welded topology for simplification only. Its averaged
-  // attributes constrain collapse; output shading is rebuilt at 30° creases.
-  const positions=source.attributes.position,normal=source.attributes.normal,uv=source.attributes.uv;
-  const hashes=new Map(),remap=new Uint32Array(positions.count),points=[],normals=[],uvs=[],counts=[];
-  for(let i=0;i<positions.count;i++){
-    const p=[positions.getX(i),positions.getY(i),positions.getZ(i)],key=p.map(v=>Math.round(v*1e4)).join(',');
-    let id=hashes.get(key);
-    if(id===undefined){id=counts.length;hashes.set(key,id);points.push(...p);normals.push(0,0,0);uvs.push(0,0);counts.push(0);}
-    remap[i]=id;counts[id]++;
-    for(let c=0;c<3;c++)normals[id*3+c]+=normal.getComponent(i,c);
-    for(let c=0;c<2;c++)uvs[id*2+c]+=uv.getComponent(i,c);
-    if(i%2048===2047)await yieldWork();
-  }
-  for(let i=0;i<counts.length;i++){
-    const length=Math.hypot(...normals.slice(i*3,i*3+3))||1;
-    for(let c=0;c<3;c++)normals[i*3+c]/=length;
-    for(let c=0;c<2;c++)uvs[i*2+c]/=counts[i];
-  }
-  const attributes={position:{array:Float32Array.from(points),itemSize:3},normal:{array:Float32Array.from(normals),itemSize:3},uv:{array:Float32Array.from(uvs),itemSize:2}};
-  // Feet-scaled UVs otherwise outweigh geometric error on a small facade.
-  // Keep both normal and UV constraints, weighted for metre-scale buildings.
-  const mesh={indices:Uint32Array.from(source.index.array,v=>remap[v]),attributes,ratio,error,areaTolerance,weights:[.05,.05,.05,.01,.01],lockBorder:true,errorAbsolute:true};
-  let result=await session.run(mesh);
-  if(!result)result=await simplifyMesh(mesh,MeshoptSimplifier,yieldWork);
+// Source is LOD A. The caller owns it through this idempotent boundary.
+// Each synchronous build/extraction is measured for task 14's scheduling work.
+export async function bakeType(plan, kit, tier, {signal,beforeExtract=async()=>{}}={}) {
   cancelled(signal);
-  const g=new THREE.BufferGeometry();
-  try{
-    g.setIndex(new THREE.BufferAttribute(result.indices,1));
-    for(const [name,a]of Object.entries(attributes)){
-      const values=new Float32Array(result.vertices.length*a.itemSize);
-      for(let i=0;i<result.vertices.length;i++)for(let c=0;c<a.itemSize;c++)values[i*a.itemSize+c]=a.array[result.vertices[i]*a.itemSize+c];
-      g.setAttribute(name,new THREE.BufferAttribute(values,a.itemSize));
-    }
-    const creased=toCreasedNormals(g,Math.PI/6);g.dispose();return creased;
-  }catch(error){g.dispose();throw error;}
-}
-
-export async function bakeType(plan, kit, tier, {signal}={}) {
-  cancelled(signal);
-  let twin,source,A,B=plan.neighbourhoodType?.own?null:{},bParts,session;
-  const stats={build_ms:0,extract_ms:0,simplify_ms:0,triangles:{source:{},A:{},B:B?{}:null},B_parts:B?{}:null};
-  try{
+  let twin,source;
+  const stats={build_ms:0,extract_ms:0,dispose_ms:0,simplify_ms:0,triangles:{source:{},A:{}}};
+  try {
     let start=now();twin=buildTwin(plan,kit,tier,{viewing:true});stats.build_ms=now()-start;
-    await twin.ready;cancelled(signal);
-    start=now();
-    try{
-      source=extractExterior(twin,plan,tier);
-      if(B)bParts=extractExterior(twin,plan,tier,{lod:'B',byPart:true});
-    }finally{disposeBuiltTwin(twin);}
-    stats.extract_ms=now()-start;cancelled(signal);
-    // A borrows source, including its authored normals. The returned dispose()
-    // is the sole ownership boundary for source and both LODs, and is idempotent.
-    A=source;
-    if(B)session=workerSession(signal);
-    const yieldWork=()=>yieldFrame(signal);
-    for(const [slot,g]of Object.entries(source)){
-      stats.triangles.source[slot]=triangles(g);stats.triangles.A[slot]=triangles(g);
-    }
-    start=now();
-    // Merge by slot AND semantic kind before simplifying. Keeping these few
-    // groups distinct preserves shell area checks and useful per-part counts.
-    const simplified=new Map();
-    try{
-      for(const [key,g]of Object.entries(bParts||{})){
-        await yieldWork();
-        const [slot,kind]=key.split('/'),part=await simplify(g,.15,.05,.08,session,signal,yieldWork);
-        if(!simplified.has(slot))simplified.set(slot,[]);
-        simplified.get(slot).push({kind,geometry:part});
-        stats.B_parts[kind]=(stats.B_parts[kind]||0)+triangles(part);
-      }
-      for(const [slot,parts]of simplified){
-        B[slot]=mergeGeometries(parts.map(p=>p.geometry),false);
-        if(!B[slot])throw new Error(`Cannot merge neighbour B slot ${slot}.`);
-        let start=0;
-        B[slot].userData.partRanges=parts.map(({kind,geometry})=>{const count=geometry.index?.count||geometry.attributes.position.count;const range={kind,start,count};start+=count;return range;});
-        stats.triangles.B[slot]=triangles(B[slot]);
-      }
-    }finally{for(const parts of simplified.values())parts.forEach(p=>p.geometry.dispose());}
-    stats.simplify_ms=B?now()-start:0;
-    const sourceTriangles=Object.values(stats.triangles.source).reduce((a,b)=>a+b,0);
-    stats.B_ratio=B?Object.values(stats.triangles.B).reduce((a,b)=>a+b,0)/sourceTriangles:null;
+    await twin.ready;await beforeExtract();cancelled(signal);
+    start=now();source=extractExterior(twin,plan,tier);stats.extract_ms=now()-start;
+    cancelled(signal);
+    for(const [key,g]of Object.entries(source))stats.triangles.source[key]=stats.triangles.A[key]=triangles(g);
     let disposed=false;
-    return {source,lods:[A,B],slots:Object.keys(source),stats,dispose(){
-      if(disposed)return;disposed=true;disposeSlots(source);disposeSlots(B);
-    }};
-  }catch(error){disposeSlots(source);disposeSlots(B);throw error;}
-  finally{disposeSlots(bParts);session?.dispose();disposeBuiltTwin(twin);}
+    return {source,slots:Object.fromEntries(Object.entries(source).map(([key,g])=>[key,g.userData.slot])),stats,
+      dispose(){if(disposed)return;disposed=true;disposeSlots(source);}};
+  } catch(error) {disposeSlots(source);throw error;}
+  finally {const start=now();disposeBuiltTwin(twin);stats.dispose_ms=now()-start;}
 }

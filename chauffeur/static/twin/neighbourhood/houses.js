@@ -17,6 +17,7 @@ function centroid(r) {
   for(let i=0;i<r.length;i++){const p=r[i],q=r[(i+1)%r.length],c=p[0]*q[1]-q[0]*p[1];a+=c;x+=(p[0]+q[0])*c;y+=(p[1]+q[1])*c;}
   return [x/(3*a),y/(3*a)];
 }
+export function houseGround(record,height) {return Math.min(...record.outline.map(p=>height(...p)),height(...centroid(record.outline)));}
 function clip(poly,signed) {
   const out=[];
   for(let i=0;i<poly.length;i++){
@@ -28,6 +29,11 @@ function clip(poly,signed) {
 }
 function hash(text){let h=2166136261;for(const c of text){h^=c.charCodeAt(0);h=Math.imul(h,16777619);}return h>>>0;}
 function random(seed){let h=hash(seed);h=Math.imul(h^(h>>>16),0x85ebca6b);h=Math.imul(h^(h>>>13),0xc2b2ae35);return ((h^(h>>>16))>>>0)/4294967296;}
+export const occupied = id => random(id+':occupied')<.35;
+export function litWindows(id,windows) {
+  return new Set(occupied(id)?windows.map((op,i)=>({op,rank:random(id+':window:'+i)}))
+    .sort((a,b)=>a.rank-b.rank).slice(0,1+Math.floor(random(id+':lit-count')*3)).map(v=>v.op):[]);
+}
 const empty=()=>({positions:[],normals:[],uvs:[],colours:[],indices:[]});
 function face(part,points,uvs,c) {
   if(points.length<3)return;
@@ -45,6 +51,8 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,ti
   centre??=[(rect[0]+rect[2])/2,(rect[1]+rect[3])/2];
   const radius=Math.max(0,Math.min(radiusFt,data.radius_ft)),high=tier!=='low';
   const result={parts:new Map(),shrubs:{offsets:[],scales:[],rotations:[],colours:[]},trees:[],houses:0};
+  // Internal replacement metadata is not part of the shell builder's value contract.
+  Object.defineProperties(result,{ranges:{value:new Map()},records:{value:[]}});
   const part=key=>{if(!result.parts.has(key))result.parts.set(key,empty());return result.parts.get(key);};
   for(const h of data.houses||[]) {
     const outline=h.outline,ar=area(outline);
@@ -57,12 +65,14 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,ti
     });
     if(outline.some(p=>Math.hypot(p[0]-centre[0],p[1]-centre[1])+over>radius)||roofCorners.some(p=>Math.hypot(p[0]-centre[0],p[1]-centre[1])>radius)
         ||mid[0]>rect[0]&&mid[0]<rect[2]&&mid[1]>rect[1]&&mid[1]<rect[3]){yield;continue;}
+    const starts=new Map([...result.parts].map(([key,p])=>[key,p.indices.length]));
+    result.records.push(h);
     // Build-time detail follows the stage centre, independently for each house.
     const distance=Math.hypot(mid[0]-centre[0],mid[1]-centre[1]),detail=high&&distance<=nearFt;
     // Far high houses keep every opening (2 tris each) so backs never read blank;
     // only their trim borders, stoop and fine shell detail drop.
     const openings=h.openings.filter(op=>high||distance<=lowOpeningsFt&&op.edge===h.front);
-    const base=Math.min(...outline.map(p=>height(...p)),height(...mid)),plate=Math.min(...h.sections.map(s=>s.plate));
+    const base=houseGround(h,height),plate=Math.min(...h.sections.map(s=>s.plate));
     const wall=part('wall:'+h.finish.cladding),roof=part('roof:'+h.finish.roof_material);
     const wc=tint(h.finish.wall,colourFor(h.finish.cladding,'walls')),rc=tint(h.finish.roof,colourFor(h.finish.roof_material,'roof')),tc=colour(h.finish.trim);
     const angle=h.local.angle_deg*Math.PI/180,c=Math.cos(angle),s=Math.sin(angle);
@@ -133,9 +143,7 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,ti
     // Pick from this house's visible windows, independently of doors/garages.
     // Separate stable salts keep occupancy, count and window choice uncorrelated.
     const windows=openings.filter(op=>op.kind==='window');
-    const lit=new Set(random(h.id+':occupied')<.35?windows
-      .map((op,i)=>({op,rank:random(h.id+':window:'+i)})).sort((a,b)=>a.rank-b.rank)
-      .slice(0,1+Math.floor(random(h.id+':lit-count')*3)).map(v=>v.op):[]);
+    const lit=litWindows(h.id,windows);
     for(const op of openings){
       const e=edgeFrame(op.edge),lo=Math.max(0,op.at_ft-op.width_ft/2),hi=Math.min(e.length,op.at_ft+op.width_ft/2),floor=op.storey*h.plate_ft,z0=floor+op.sill_ft,z1=Math.min(floor+h.plate_ft,z0+op.height_ft);
       if(hi<=lo||z1<=z0)continue;
@@ -160,6 +168,12 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,ti
       result.shrubs.colours.push(...colour(['#435c32','#526b3b','#38532f'][hash(h.id+':'+i)%3]));
     });
     h.trees.forEach(([x,y,z],i)=>result.trees.push([x,y,z,hash(h.id+':tree:'+i)/4294967296]));
+    for(const [key,p]of result.parts){
+      const start=starts.get(key)||0,count=p.indices.length-start;
+      if(!count)continue;
+      if(!result.ranges.has(key))result.ranges.set(key,[]);
+      result.ranges.get(key).push({house:h.id,start,count});
+    }
     result.houses++;yield;
   }
   return result;
