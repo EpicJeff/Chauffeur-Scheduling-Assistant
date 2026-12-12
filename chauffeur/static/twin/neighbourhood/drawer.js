@@ -22,8 +22,9 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   const listen=(node,event,fn)=>node?.addEventListener(event,fn,{signal:events.signal});
   function controls() {
     if(actions)actions.hidden=!allowed;
-    for(const node of [refresh])if(node)node.disabled=busy||styleRunning||styleCapturing||fetching||!allowed;
-    for(const node of [x,y,save,reset,restyle])if(node)node.disabled=busy||styleRunning||styleCapturing||fetching||!allowed||!hasMap;
+    for(const node of [refresh])if(node)node.disabled=busy||styleCapturing||fetching||!allowed;
+    for(const node of [x,y,save,reset])if(node)node.disabled=busy||styleCapturing||fetching||!allowed||!hasMap;
+    if(restyle)restyle.disabled=busy||styleRunning||styleCapturing||fetching||!allowed||!hasMap||!view.neighbourhood?.group.parent;
   }
   function applyStyle(data) {
     if(stopped)return;
@@ -65,7 +66,7 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
     catch(error){if(!stopped&&version===request){if(status)status.textContent=`Failed: ${error.message}`;}}
   }
   async function store(path,body) {
-    if(stopped||busy||styleRunning||styleCapturing||!allowed||fetching||!section)return;
+    if(stopped||busy||styleCapturing||!allowed||fetching||!section)return;
     busy=true;++version;controls();if(message)message.textContent='';
     try {
       const data=await read(path,{method:path==='/refresh'?'POST':'PUT',headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
@@ -82,7 +83,7 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   }
   listen(refresh,'click',()=>store('/refresh'));
   listen(restyle,'click',async()=>{
-    if(stopped||busy||styleRunning||styleCapturing||fetching||!hasMap||!allowed||!view.neighbourhood)return;
+    if(stopped||busy||styleRunning||styleCapturing||fetching||!hasMap||!allowed||!view.neighbourhood?.group.parent)return;
     busy=true;++version;++styleVersion;setStyleBusy(true);if(message)message.textContent='';
     try {applyStyle(await readStyle(view,view.neighbourhood,{api}));}
     catch(error){
@@ -98,5 +99,6 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   listen(reset,'click',()=>store('/shift',{shift_ft:[0,0]}));
   listen(window,'chf-settings-opened',event=>{if(event.detail?.tab==='twin'){reload();reloadStyle();}});
   listen(document,'chf-twin-update',()=>{if(fetching)reload();});
+  listen(document,'twinneighbourhoodchange',controls);
   controls();return {reload,applyStyle,setStyleBusy,stop(){stopped=true;++version;++styleVersion;clearTimeout(poll);clearTimeout(stylePoll);events.abort();}};
 }

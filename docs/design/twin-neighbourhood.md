@@ -91,4 +91,44 @@ This is a new module `static/twin/neighbourhood/`, mounted with the stage in the
 
 ## Out of scope
 
-Full-detail neighbour houses (porches, decks, dormers, real openings), editing neighbour houses, reading each neighbour's real siding or colour, sidewalks and curbs, cars, street lights, and anything that could read as a device's state (window glow and smoke).
+Editing neighbour houses, reading each neighbour's real siding or colour, sidewalks and curbs, cars, street lights, and anything that could read as a device's state (smoke; neighbour window glow is seeded at random and follows only the clock).
+
+## Revision 3 (owner, 2026-12-11): the twin's own houses, decimated and reused
+
+Supersedes the "Low-detail neighbour houses" bullet, the shrub and front-tree bullet, and the budget bullet above. Everything else stands.
+
+**Why.** One style repeated over plain shells looks thin, and stand-in plants do not belong. The owner asked for full-detail houses, decimated as model import does.
+
+**Spike (2026-12-11, demo cottage, high).** `buildTwin` exterior without the yard: 10,749 triangles in 27 materials. The model-import path (`model_lods.simplifyGeometry`, error 0.01) leaves it unchanged, because every material piece is under its 1,000-triangle floor. Welding positions and running meshopt `simplify` directly gives 4,980 (ratio .5, error .02), 2,419 (.25/.05), 878 (.1/.1) and 443 (.05/.2), in 24 to 44 ms per house. The visual quality of each level is still to be seen (task 12 gate).
+
+**House types** (`static/twin/neighbourhood/types.js`, pure).
+- Cluster the compiled records by outline class (rectangle or L), area bin, storeys, roof form and garage. Make at most 16 types per profile (8 on low). Each type is the cluster's median record, varied by the profile: porch or stoop, window rhythm, cladding (up to 3 library materials) and roof material.
+- Each type becomes a one-building twin plan in the house's local frame: outline, levels (`plate_ft`), roof sections (from the record), openings, and a porch, stoop or garage door. The same plan schema the twin uses, so `buildTwin` needs no special case.
+- Fit: for each record, pick the type with the least outline error after rotating to its `front` and scaling (each axis within 10%); mirror when it fits better. The nearest 12 records (high; 0 on low) get their own type from their own outline.
+- Palette: per-house wall, trim and roof colours from the profile palette with jitter. Next-door houses (within 40 ft) never get the same type and palette.
+
+**Bake** (`static/twin/neighbourhood/bake.js`).
+- `buildTwin(typePlan, kit, tier, {viewing: true})`. Keep exterior meshes only: drop rooms, floors, ceilings, interior walls, furniture, lights, effects and the yard. Drop parts whose largest extent is under 0.3 m.
+- Collapse materials by role into slots `cladding`, `roof`, `trim`, `glass`, `door`, `garage`, `foundation`, `porch` (low: `walls`, `roof`, `trim`, `glass`).
+- Per slot: weld, then meshopt simplify with attributes (normal, uv), into LOD A (.5/.02) and LOD B (.1/.1); the nearest-12 types are kept at LOD A only. Done in the existing LOD worker where available, otherwise idle-sliced.
+- `buildTwin` is synchronous. Task 12 measures it per type. If one type costs over 4 ms on the main thread, types are built one per idle frame with a hitch report, moved to a worker, or cached in IndexedDB keyed by the profile stamp, kit version and type key (the cheapest that meets 4 ms).
+
+**Draw** (`view.js`).
+- One `THREE.BatchedMesh` per slot holding every type's LOD geometries. Each instance takes a matrix (position, front rotation, fit scale, mirror) and a colour (the per-house palette). Glass has a second batched mesh for lit windows at night, with emissive bound to the existing `setNightGlow`.
+- LOD by distance from the stage centre, at build time: under 150 ft LOD A, 150 to 300 ft LOD B, beyond 300 ft the existing `houses.js` simple shells (low: LOD B under 150 ft, shells beyond).
+- Texture units: a batched mesh adds its matrix and colour data textures (2 units) to the library material's maps. Counted against the 16-unit limit and reported.
+
+**Plants** (`static/twin/neighbourhood/plants.js`).
+- Front trees: 3 variants from the twin's preset trees (`twin_yard.presetTree`), chosen by the profile and season, generated once, trunk decimated, leaf count reduced, instanced (2 draws per variant). Shrubs: 2 variants from the yard's shrub species, or a preset shrub, instanced.
+- Low: 1 tree and 1 shrub variant. The woods keep their cards until piece 2, which reuses these variants.
+
+**Budget** (replaces the budget above; dense test, 465 houses, 450 ft).
+- High: whole neighbourhood under 30 draws, 450k triangles, 2 ms per frame on the owner's desktop at 1080p. Houses under 350k triangles.
+- Build: at most 4 ms per frame slice, never during a gesture. The first-view total is reported.
+- Low (Pi): under 15 draws and 80k triangles.
+- No new texture uploads beyond the plant variants' bark and leaf maps (shared with the yard where the same preset is used).
+
+**Checks.**
+- Task 12 gate: one type at source, LOD A and LOD B, side by side, posted to the owner before tasks 13 to 15 start.
+- Node tests: clustering and fit, no shared type and palette next door, deterministic types, slot collapse, LOD triangle ceilings, batched draw count, budgets on the dense fixture.
+- Chromium: both demo styles; overview, street eye, close neighbour, across the street, night, snow; high and low. Plus the cost table.

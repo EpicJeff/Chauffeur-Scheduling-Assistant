@@ -1,46 +1,31 @@
-# The neighbourhood, revision 2: approval summary
+# The neighbourhood, revision 3: approval summary
 
-Full design: `docs/design/twin-neighbourhood.md`. This revision changes the houses. Fetch, elevation, terrain, streets and woods stay as approved.
+Full design: `docs/design/twin-neighbourhood.md` (section "Revision 3"). This revision changes the neighbour houses and their plants. Fetch, elevation, terrain, streets, the style read and Shift surroundings stay as built.
 
-**Why.** Box shells read as impostors. Neighbours must look like they belong in the same neighbourhood as the twin, for any house, at low detail and minimum cost.
+**Why.** The lightweight shells repeat one look and are too plain, and the stand-in trees and shrubs do not belong with the twin. Neighbours must be the twin's own kind of house, with variety, and still be cheap.
 
-**Style read (vision).** The twin is captured (front, rear, two corners, house only), plus the household's house photos if any, plus the plan's numbers and the kit's materials. One metered call goes to the `twin` model pool, the same path as the art director. It returns a fixed style profile:
-- the style;
-- the storey mix;
-- roof forms, pitch and eaves;
-- cladding families mapped to kit materials;
-- wall, trim and roof colours;
-- window spacing;
-- garage style;
-- stoop frequency;
-- landscaping density.
+**Houses: the twin's generator, decimated and reused.**
+- From the style read, about 16 **house types** per neighbourhood. They vary in size, outline (box or L), storeys, roof form, porch, garage, cladding and window rhythm.
+- Each type is a real twin plan built once by the twin's own generator, **outside only**. Interiors, lights and fittings too small to see are dropped. Materials collapse to at most 8 slots: cladding, roof, trim, glass, door, garage door, foundation and porch.
+- Each slot is decimated with the meshoptimizer simplifier (the one model import uses). Measured on the demo cottage: 10.7k triangles become 5.0k, 2.4k, 0.9k or 0.44k, in about 30 ms.
+- Every real footprint gets the type that fits it best: rotated to its street, scaled within 10% and sometimes mirrored. Each house also gets its own wall, trim and roof colours from the style's palette. Next-door houses never share both type and palette.
+- The **nearest dozen** houses are each built from their own real outline.
+- Detail by distance from the stage centre: inside 150 ft, the decimated mid level; 150 to 300 ft, the light level; beyond 300 ft, today's simple shells, which already read well in the haze.
+- Drawing: one batched draw per material slot across all houses and types, so draw calls stay flat.
 
-Every field is validated and clamped. With no model, the profile comes from the plan alone. The read runs on the first build and on **Re-read style**, never on its own when the house is edited. A new profile recompiles the houses without a new map fetch.
+**Night.** About a third of the houses light a few windows, as now (seeded, never a device's state).
 
-**Houses.** Each map footprint gets a compact record:
-- its real outline, position and ground;
-- storeys (the map height, or the profile's mix by area);
-- roof sections from the twin's own block split and roof derivation;
-- a front wall facing the street, with door, windows, a garage door per the profile, and sometimes a stoop;
-- seeded finishes;
-- a few foundation shrubs and 0 to 2 front trees.
+**Trees and shrubs: the twin's own plants.** Front trees and foundation shrubs use the twin's preset trees and shrub species: 3 tree and 2 shrub variants, generated once, decimated and instanced, with seasons. The woods stay as cards until piece 2, which reuses these variants.
 
-**What's borrowed.** Outline, position, ground and (where mapped) height are real. Style, colours and openings are inferred from the twin.
+**Budget (high, 450 ft, dense test of 465 houses).** Whole neighbourhood under 30 draws, 450k triangles and 2 ms per frame. The owner's PC is limited by draw calls, not triangles. Generating the house types must never stall a frame: at most 4 ms per slice, never during a gesture. If the generator cannot be sliced, it runs in a worker or the results are cached. The first-view build time is measured and reported. **Low (Pi):** under 15 draws and 80k triangles: the light level inside 150 ft, simple shells beyond, 4 material slots, 1 tree and 1 shrub variant. Every number is measured.
 
-**Low-detail builder.** It is not the full generator, so the cost stays fixed:
-- extruded walls;
-- roofs with real overhangs and a fascia;
-- openings as inset quads with trim, with no wall cuts;
-- about 300 to 700 triangles per house.
-
-The houses use the twin's own library materials, tinted per house by vertex colour, so they share its look, haze, rain, snow and sun. Everything is merged per material, about 8 to 10 draws for all houses. Shrubs take one instanced draw, and front trees join the woods' cards. Pi: openings on the street side only, no trim.
-
-**Budget (high, 450 ft).** The whole neighbourhood stays under 25 draws, 120k triangles and 1.5 ms. Houses stay under 12 draws and 60k triangles. The build runs under 4 ms per frame slice, never during a gesture. Pi: under 15 draws and 50k triangles. All of it is measured.
-
-**Checks.** Style-read tests with a fake model, compile and builder tests, and a Chrome look on two demo houses of different styles, so their neighbourhoods visibly differ.
+**Checks.**
+- A before/after picture of one house type at each level, shown to you before the rest is built.
+- Then the street on two demo styles: overview, eye level, close, night and snow, on high and low.
+- The cost table.
 
 **Pieces.**
-1. **Streets, houses and land**, now with the style read and the neighbours' limited landscaping.
+1. **Streets, houses and land.** Now with these houses and plants.
 2. **Real woods and birds.**
 
-**Out of scope.** Full-detail neighbours, editing them, and each neighbour's real colours.
+**Out of scope.** Editing neighbours, each neighbour's real looks, camera-driven detail switching (detail is set when the stage builds), and interiors.

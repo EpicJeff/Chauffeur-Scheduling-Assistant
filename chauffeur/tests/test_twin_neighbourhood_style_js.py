@@ -28,6 +28,9 @@ await autoReadStyle(v,map,{api:forbidden});assert.equal(denied,0);
 v.neighbourhoodDrawer={};await autoReadStyle(v,map,{api:forbidden});await autoReadStyle(v,map,{api:forbidden});assert.equal(denied,1);
 await autoReadStyle(view(),map,{api:async()=>{throw Error('offline');}});
 const unavailable=view();unavailable.neighbourhood.group.parent=null;await autoReadStyle(unavailable,map,{api:forbidden});assert.equal(denied,1);map.group.parent={};
+const pendingView=view(),pendingMethods=[];
+await autoReadStyle(pendingView,map,{api:async(path,init)=>{pendingMethods.push(init?.method||'GET');return reply(init?{running:true}:{profile:{style:'plan',source:'plan',reason:'Not read yet',pending:true},kept:false,running:false});}});
+assert.deepEqual(pendingMethods,['GET','POST'],'pending plan profile still triggers automatic read');
 assert.equal(styleText({profile}),'Style: Craftsman \u00b7 from the house');
 assert.equal(styleText({profile:{style:'Ranch',source:'plan',reason:'No model key.'}}),'Style: Ranch \u00b7 from the plan (No model key.)');
 assert.equal(styleText({running:true}),'Reading the house style\u2026');
@@ -36,21 +39,28 @@ assert.equal(styleText({running:true}),'Reading the house style\u2026');
 const realSetTimeout=globalThis.setTimeout,realClearTimeout=globalThis.clearTimeout,timers=new Map();let timerId=0;
 globalThis.setTimeout=(fn,ms)=>{if(ms===0)return realSetTimeout(fn,ms);const id=++timerId;timers.set(id,{fn:()=>{timers.delete(id);return fn();},ms});return id;};globalThis.clearTimeout=id=>{if(!timers.delete(id))realClearTimeout(id);};
 try {
- let running=false,releaseCapture,gets=0,posts=0,status=200;
+ let running=false,releaseCapture,gets=0,posts=0,status=200,mapWrites=[];
  const v=view();v.capture=()=>new Promise(resolve=>releaseCapture=resolve);
  const api=async(path,init)=>{
   if(path.endsWith('/style')){if(init){posts++;running=true;return reply({running:true},202);}gets++;return reply({profile,kept:true,running},status);}
+  if(init)mapWrites.push([path,init]);
   return reply({status:'ready',missing:[],frame:{shift_ft:[0,0]}});
  };
  const drawer=mountNeighbourhoodDrawer(v,{api});v.neighbourhoodDrawer=drawer;
  assert.equal(node('restyle').disabled,true,'no map');await drawer.reload();assert.equal(node('restyle').disabled,false);
+ map.group.parent=null;document.dispatchEvent(new CustomEvent('twinneighbourhoodchange'));assert.equal(node('restyle').disabled,true);
+ await click(node('restyle'));assert.equal(releaseCapture,undefined,'no capture before first group mount');
+ map.group.parent={};document.dispatchEvent(new CustomEvent('twinneighbourhoodchange'));assert.equal(node('restyle').disabled,false);
  const pending=click(node('restyle'));assert.equal(node('restyle').disabled,true);assert.equal(node('refresh').disabled,true);assert.equal(node('style').textContent,'Reading the house style\u2026');
+ for(const id of ['refresh','save','reset'])await click(node(id));assert.equal(mapWrites.length,0,'map writes blocked while capturing');
  releaseCapture(['data:image/png;base64,AAAA']);await pending;
  assert.equal(posts,1);assert.equal(node('restyle').disabled,true);
+ for(const id of ['refresh','save','reset']){assert.equal(node(id).disabled,false,'map control available during model call');await click(node(id));}
+ assert.deepEqual(mapWrites.map(([p])=>p.split('/').at(-1)),['refresh','shift','shift'],'actual map writes run during server-side style read');
  const poll=[...timers.values()].find(t=>t.ms===3000);assert.ok(poll);running=false;await poll.fn();
  assert.equal(gets,1);assert.equal(node('style').textContent,'Style: Craftsman \u00b7 from the house');assert.equal(node('restyle').disabled,false);
  drawer.applyStyle({profile:{style:'Ranch',source:'plan',reason:'No model key.'}});assert.match(node('style').textContent,/from the plan \(No model key\.\)/);
- drawer.setStyleBusy(true);assert.equal(node('restyle').disabled,true);drawer.setStyleBusy(false);
+ drawer.setStyleBusy(true);assert.equal(node('restyle').disabled,true);for(const id of ['refresh','save','reset'])assert.equal(node(id).disabled,true);drawer.setStyleBusy(false);
  // A denied polling GET hides the entire parent action area.
  status=403;drawer.applyStyle({running:true});await [...timers.values()].at(-1).fn();assert.equal(node('actions').hidden,true);
  drawer.stop();assert.equal(timers.size,0);

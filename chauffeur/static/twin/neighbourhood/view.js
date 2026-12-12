@@ -259,10 +259,20 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
         texture??=acquireCanopy();const trees=tag(cardMesh(cards,texture,buildStage));trees.name='neighbourhood-woods';local.add(trees);
       }
       const next=[...local.children,...reuse];clear(next);for(const o of next)group.add(o);
+      // materialFor supplies this neighbourhood's own library instances. Keep
+      // only keys which actually emitted a mesh (including retained shells).
+      const used=new Set(next.map(o=>o.material)),retired=new Set();
+      const usedKeys=new Set(next.filter(o=>o.name.startsWith('neighbourhood-house-'))
+        .map(o=>o.name.slice('neighbourhood-house-'.length)));
+      if(next.some(o=>o.name==='neighbourhood-shrubs'))usedKeys.add('trim');
+      for(const [key,value] of materials)if(!usedKeys.has(key)) {
+        materials.delete(key);
+        if(!used.has(value.material)&&!retired.has(value.material)){retired.add(value.material);value.material.dispose();}
+      }
       group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=data;onChange(handle);return true;
     } catch(error) {discard();if(current()){clear();payload=null;onChange(handle);}return false;}
   }
-  const handle={group,ready:null,get data(){return payload;},
+  const handle={group,ready:null,get data(){return payload;},get capturing(){return hiddenDepth>0&&!!builtPayload;},
     setStage(next,{plan:nextPlan=plan}={}) {
       plan=nextPlan;stage=next;
       if(stopped||!payload)return Promise.resolve(false);
@@ -289,7 +299,7 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
     async hiddenFor(fn) {
       if(!hiddenDepth++){captureParent=group.parent;group.removeFromParent();}
       try {return await fn();}
-      finally {if(!--hiddenDepth){if(captureParent&&!stopped&&builtPayload)captureParent.add(group);captureParent=null;}}
+      finally {if(!--hiddenDepth){if(!stopped&&builtPayload&&!group.parent)(captureParent??scene).add(group);captureParent=null;}}
     },
     setWireframe(value){hidden=!!value;group.visible=!hidden;},
     setNightGlow(value){nightGlow=Math.max(0,Number.isFinite(value)?value:0);const m=materials.get('opening-lit')?.material;if(m)m.emissiveIntensity=nightGlow;},

@@ -3757,6 +3757,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     neighbourhood = mountNeighbourhood(scene, {plan,tier,stage:stageForPlan(plan),
       materialFor(id,role) {
         const m=materialSlot({id},role,kit,tier,neighbourMaterials,neighbourRole);
+        // Swept neighbourhood materials must also leave the provider cache so
+        // switching back to a finish creates a fresh, live library instance.
+        m.addEventListener('dispose',()=>{
+          for(const [key,value] of neighbourMaterials)if(value===m)neighbourMaterials.delete(key);
+        });
         const ref=kit.materials?.[id]||Object.values(kit.materials||{}).find(r=>(r.id||r.asset)===id);
         return {material:m,colour:manifest(kit)[id]?.color||manifest(kit)[ref?.id||ref?.asset]?.color||ref?.color||null};
       },
@@ -3767,7 +3772,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       onChange(handle) {
         if(disposed)return;
         handle.setNightGlow(state.unlit?0:(timeLook?.windowGlow??0)*view.emitterGain);
-        neighbourhoodReady=!!handle.group.parent;
+        neighbourhoodReady=!!(handle.group.parent||handle.capturing);
         syncStage(plan);
         // Existing part keys replace only terrain on a ready/gone transition.
         if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan)}))deferYard(plan,revision);

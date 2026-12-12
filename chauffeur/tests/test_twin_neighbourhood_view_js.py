@@ -250,6 +250,46 @@ await check('catalogue materials cached by role:id, reused through builds and di
  next={...fixture(),stamp:'new'};await v.reload();assert.equal(v.group.getObjectByName(wall.name).material,m);assert.equal(disposals,0);assert.equal(calls.length,2);
  v.dispose();assert.equal(disposals,1);
 });
+await check('first build completing inside nested capture mounts afterwards and remains ready',async()=>{
+ const readiness=[];
+ const v=mount(fixture(),{onChange:h=>readiness.push(!!(h.group.parent||h.capturing))});
+ assert.equal(v.group.parent,null);
+ await v.hiddenFor(async()=>{
+  await v.hiddenFor(async()=>{assert.equal(await v.ready,true);assert.equal(v.group.parent,null);assert.equal(v.capturing,true);});
+  assert.equal(v.group.parent,null,'nested capture cannot remount early');
+ });
+ assert.deepEqual(readiness,[true]);assert.equal(v.group.parent,scene);assert.equal(v.capturing,false);
+ v.dispose();
+});
+await check('successful adoption retires only unused neighbourhood material instances',async()=>{
+ let next=fixture();const shared=new THREE.MeshStandardMaterial(),made=new Map(),disposed=[];
+ const v=mount(null,{fetchData:async()=>next,materialFor:(id,role)=>{
+  const m=shared.clone();made.set(id,m);m.addEventListener('dispose',()=>disposed.push(id));return {material:m,colour:'#aabbcc'};
+ }});
+ let sharedDisposed=0;shared.addEventListener('dispose',()=>sharedDisposed++);
+ await v.ready;
+ const roof=made.get('roof'),old=made.get('siding');
+ next=structuredClone(next);next.stamp='new-finish';next.houses.forEach(h=>h.finish.cladding='brick');
+ assert.equal(await v.reload(),true);assert.deepEqual(disposed,['siding']);assert.equal(made.get('roof'),roof);assert.equal(sharedDisposed,0);
+ assert.notEqual(made.get('brick'),old);assert.equal(v.group.getObjectByName('neighbourhood-house-wall:brick').material,made.get('brick'));
+ v.dispose();assert.deepEqual(disposed.sort(),['brick','roof','siding']);assert.equal(sharedDisposed,0);shared.dispose();
+});
+await check('colour lookup from a cancelled build is retired on the next successful adoption',async()=>{
+ let next=fixture(),replacement,unused,disposed=0;
+ const v=mount(null,{fetchData:async()=>next,materialFor:(id)=>{
+  const m=new THREE.MeshStandardMaterial();
+  if(id==='unused'){
+   unused=m;m.addEventListener('dispose',()=>disposed++);
+   next={...fixture(),stamp:'replacement'};replacement=v.reload();
+  }
+  return {material:m};
+ }});
+ assert.equal(await v.ready,true);
+ next=structuredClone(next);next.stamp='cancelled';next.houses.forEach(h=>h.finish.cladding='unused');
+ assert.equal(await v.reload(),false);assert.ok(unused,'cancelled builder performed its colour lookup');
+ assert.equal(await replacement,true);assert.equal(disposed,1);
+ assert.ok(v.group.children.every(o=>o.material!==unused));v.dispose();assert.equal(disposed,1);
+});
 await check('shrubs are one coloured instanced dome; house trees join woods and environment bindings reach library materials',async()=>{
  const d=fixture(),h=d.houses[7];h.shrubs=[[0,280,2],[5,280,1]];h.trees=[[0,300,16]];
  const v=mount(d);await v.ready;

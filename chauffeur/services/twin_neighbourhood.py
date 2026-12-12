@@ -394,10 +394,10 @@ def _merge_refresh(data,old):
 def _compiled(raw,plan,bearing,source,shift):
     global _cache
     from services import twin_neighbourhood_style
-    profile = twin_neighbourhood_style.profile(plan)
-    cache_key = _compile_key(raw,plan,bearing,source,shift,profile)
     # Serialise misses independently of fetch/state writes. Recheck after waiting.
     with _compile_lock:
+        profile = twin_neighbourhood_style.profile(plan,persist=True)
+        cache_key = _compile_key(raw,plan,bearing,source,shift,profile)
         with _lock:
             if _cache and _cache[0]==cache_key: return _cache[1]
         result = compile_neighbourhood(raw,plan,bearing,source,shift,profile)

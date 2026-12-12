@@ -39,6 +39,7 @@ class StyleTests(unittest.TestCase):
         for obj,name,value in ((storage,'DB_PATH',str(Path(directory)/'db.json')),
                                (twin_store,'current',PLAN), (twin_store,'sources',[]),
                                (storage,'get_settings',{}), (style.twin_library,'material_choices',CHOICES),
+                               (tn,'_context',(None,None,None,'No map configured.')),
                                (style.model_pools,'credentials',('model','fake-key'))):
             self.stack.enter_context(patch.object(obj,name,return_value=value) if callable(getattr(obj,name))
                                      else patch.object(obj,name,value))
@@ -94,6 +95,76 @@ class StyleTests(unittest.TestCase):
         import re
         self.assertTrue(all(re.fullmatch(r'#[0-9a-f]{6}',c) for c in p['roof_colours']+p['wall_colours']))
         self.assertEqual(p,style.profile_schema(copy.deepcopy(a),PLAN))
+
+    def test_style_label_sanitised_before_persistence(self):
+        self.answer['style'] = "  Arts\t &\n Crafts / Colonial's - 2 <\u2603> @  "
+        p=style.read_style('label',[self.png],['front'])
+        self.assertEqual(p['style'],"Arts & Crafts / Colonial's - 2")
+        self.assertEqual(tn._load(tn._path('style'))['style'],p['style'])
+        self.answer['style']='\u2603<>{}'
+        with self.assertRaises(ValueError): style.profile_schema(self.answer,PLAN)
+
+    def test_first_compile_freezes_pending_profile_without_marking_it_kept(self):
+        data={'stamp':'raw-fixture'}
+        with patch.object(tn,'_cache',None),patch.object(tn,'compile_neighbourhood',return_value={'status':'ready'}) as compile:
+            tn._compiled(data,PLAN,180,'map',[0,0])
+            saved=tn._load(tn._path('style'))
+            self.assertEqual(saved['source'],'plan'); self.assertEqual(saved['reason'],'Not read yet')
+            self.assertTrue(saved['pending']); self.assertFalse(style.read()['kept'])
+            self.assertEqual(style.read()['profile'],saved)
+            storage.add_member({'id':'pending-parent','name':'Parent','role':'parent'})
+            headers={'X-Member-Token':storage.create_member_token('pending-parent',proof='password')}
+            response=TestClient(main.app).get('/api/house/twin/neighbourhood/style',headers=headers)
+            self.assertEqual(response.status_code,200); self.assertFalse(response.json()['kept'])
+            self.assertEqual(response.json()['profile'],saved)
+            first_key=tn._compile_key(data,PLAN,180,'map',[0,0])
+            edited=copy.deepcopy(PLAN)
+            edited['materials']['siding'].update(id='different-wall',color='#112233')
+            edited['buildings'][0]['roof']['sections'][0]['pitch']=12
+            self.assertNotEqual(style.plan_profile(PLAN)['stamp'],style.plan_profile(edited)['stamp'])
+            self.assertEqual(first_key,tn._compile_key(data,edited,180,'map',[0,0]))
+            tn._compiled(data,edited,180,'map',[0,0]); compile.assert_called_once()
+            self.assertEqual(tn._load(tn._path('style')),saved)
+        style.read_style('finish',[self.png],['front'])
+        self.assertTrue(style.read()['kept']); self.assertNotIn('pending',style.read()['profile'])
+
+    def test_completed_worker_warms_get_cache_before_notifying(self):
+        storage.add_member({'id':'cache-parent','name':'Parent','role':'parent'})
+        headers={'X-Member-Token':storage.create_member_token('cache-parent',proof='password')}
+        client=TestClient(main.app)
+        raw={'key':'map-key','raw_version':tn.RAW_VERSION,'stamp':'raw-cache-test',
+             'fetched_at':'2026-12-11T00:00:00Z'}
+        tn._write(tn._path('raw'),raw)
+        worker_threads=[]
+        def compiled(*args):
+            worker_threads.append(threading.current_thread().name)
+            self.assertEqual(args[:5],(raw,PLAN,125,'dial',[12,-9]))
+            self.assertEqual(args[5]['source'],'vision')
+            return {'status':'ready','stamp':'compiled'}
+        def notified():
+            self.assertEqual(compile.call_count,1,'cache warmed before revision notification')
+        with ExitStack() as s:
+            s.enter_context(patch.object(tn,'_cache',None))
+            s.enter_context(patch.object(tn,'_context',return_value=('fixture-home','fake-token','map-key',None)))
+            s.enter_context(patch.object(tn,'_state',return_value={'shift_ft':[12,-9]}))
+            s.enter_context(patch.object(tn,'_exact',return_value=True))
+            s.enter_context(patch.object(tn.twin_site,'site',return_value={'front_bearing_deg':125,'front_bearing_source':'dial'}))
+            compile=s.enter_context(patch.object(tn,'compile_neighbourhood',side_effect=compiled))
+            notify=s.enter_context(patch.object(twin_store,'notify_change',side_effect=notified))
+            style.start('cache',[self.png],['front']); style._job.join(10)
+            self.assertFalse(style._job.is_alive()); notify.assert_called_once()
+            self.assertEqual(worker_threads,['neighbourhood-style'])
+            response=client.get('/api/house/twin/neighbourhood',headers=headers)
+            self.assertEqual(response.status_code,200); self.assertEqual(response.json()['stamp'],'compiled')
+            compile.assert_called_once()
+
+    def test_failed_warm_logs_and_still_notifies(self):
+        with patch.object(tn,'_context',side_effect=RuntimeError('not logged')),\
+             patch.object(twin_store,'notify_change') as notify,\
+             self.assertLogs(style.logger,level='WARNING') as logs:
+            p=style.read_style('warm-failure',[self.png],['front'])
+        self.assertEqual(p['source'],'vision'); notify.assert_called_once()
+        self.assertIn('next map read can retry',logs.output[0]); self.assertNotIn('not logged',logs.output[0])
 
     def test_photos_newest_first_and_four_source_cap(self):
         sources=[{'kind':'photo','id':str(i)} for i in range(6)]+[{'kind':'plan','id':'drawing'}]

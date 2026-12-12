@@ -146,15 +146,26 @@ await planWatcher.check();await flush();planWatcher.stop();
 assert.equal(mounted.round,101);assert.equal(bakeStarts.at(-1).round,101,'rebuild starts bake on the new round');assert.equal(bakeStarts.at(-1).lighting,'saved-lighting');
 mounted.dispose();
 // Ready map startup adopts one final-radius build and swaps the yard key once.
-const originalFetch=globalThis.fetch;let mapReads=0;
-globalThis.fetch=async url=>{if(String(url).endsWith('api/house/twin/neighbourhood')){mapReads++;return Response.json(input.map);}return originalFetch(url);};
+const originalFetch=globalThis.fetch,cacheMap=structuredClone(input.map);
+cacheMap.houses.forEach(h=>{h.outline=h.outline.map(([x,y])=>[x+100,y]);h.local.origin[0]+=100;});
+let mapReads=0,shownMap=cacheMap;
+globalThis.fetch=async url=>{if(String(url).endsWith('api/house/twin/neighbourhood')){mapReads++;return Response.json(shownMap);}return originalFetch(url);};
 globalThis.mapBuilds.length=0;globalThis.yardStages.length=0;
 const mapped=await mountTwin(new Element(),{plan:structuredClone(input.plan),kit:{materials:{}},tier:'low',bake:false});
 assert.equal(await mapped.neighbourhood.ready,true);
 for(let i=0;i<30;i++){tick();await new Promise(r=>setTimeout(r,10));}
 assert.equal(mapReads,1);assert.equal(mapBuilds.length,1,'ready payload is built once');assert.equal(mapped.stage.radius,450);
 assert.equal(yardStages.filter(s=>s.neighbourhood).length,1,'one ready yard terrain key change');
-assert.equal(yardStages.find(s=>s.neighbourhood).radius,450);mapped.dispose();globalThis.fetch=originalFetch;
+assert.equal(yardStages.find(s=>s.neighbourhood).radius,450);
+const firstWall=mapped.neighbourhood.group.getObjectByName('neighbourhood-house-wall:lap-siding').material;
+let firstRetired=0;firstWall.addEventListener('dispose',()=>firstRetired++);
+shownMap=structuredClone(cacheMap);shownMap.stamp='other-wall';shownMap.houses.forEach(h=>h.finish.cladding='brick');
+assert.equal(await mapped.neighbourhood.reload(),true);assert.equal(firstRetired,1);
+// Let the viewer's deferred yard sync settle before the next independent read.
+for(let i=0;i<20;i++){tick();await new Promise(r=>setTimeout(r,10));}
+shownMap={...cacheMap,stamp:'original-wall-again'};assert.equal(await mapped.neighbourhood.reload(),true);
+assert.notEqual(mapped.neighbourhood.group.getObjectByName('neighbourhood-house-wall:lap-siding').material,firstWall,'provider cache evicts retired materials');
+mapped.dispose();assert.equal(firstRetired,1);globalThis.fetch=originalFetch;
 // A valid map cannot make a lot-less mount ready, even while a build is pending.
 globalThis.fetch=async url=>String(url).endsWith('api/house/twin/neighbourhood')?Response.json(input.map):originalFetch(url);
 try {
@@ -169,7 +180,14 @@ try {
  try {
   await new Promise(r=>setTimeout(r,60));assert.equal(pending.neighbourhood.group.parent,null);
   assert.equal(pending.stage.neighbourhood,false,'pre-build stage selection cannot publish readiness');
-  pending.isGestureActive=()=>false;assert.equal(await pending.neighbourhood.ready,true);assert.equal(pending.stage.neighbourhood,true);
+  await pending.neighbourhood.hiddenFor(async()=>{
+   pending.isGestureActive=()=>false;assert.equal(await pending.neighbourhood.ready,true);
+   assert.equal(pending.neighbourhood.group.parent,null,'capture started before first build had a parent');
+   assert.equal(pending.stage.neighbourhood,true,'onChange preserves ready stage while group is hidden for capture');
+   assert.equal(pending.stage.radius,450);
+  });
+  assert.ok(pending.neighbourhood.group.parent,'first build remounts on capture completion');
+  assert.equal(pending.stage.neighbourhood,true);
  } finally {pending.dispose();}
 } finally {globalThis.fetch=originalFetch;}
 console.log('PASS plan watcher');

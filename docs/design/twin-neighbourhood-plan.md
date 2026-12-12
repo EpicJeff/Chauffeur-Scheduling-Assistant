@@ -84,3 +84,22 @@ Files: `services/twin_neighbourhood.py` (compile). Each house in the payload gai
 ### Task 11: builder and mount (Codex)
 
 Files: new `static/twin/neighbourhood/houses.js` (pure geometry per material key, roof surfaces via `twin_roof.js` `planes`/`sectionHeight`, overhang + fascia, inset opening quads with trim border; low tier drops trim and non-front openings); `view.js` (materials from the twin's kit/library through the existing material path with `vertexColors`, merged per material, sliced build, shrubs instanced, trees appended to the woods cards); retire wall/roof shells; drawer **Re-read style** + profile line (style name, source).
+
+## Revision 3 (owner, 2026-12-11): the twin's own houses, decimated
+
+Server work (tasks 2, 9, 10), terrain, streets and the drawer stay. `houses.js` stays as the far-ring shell builder. Gemini is out until Sun 13 Dec 22:13, so Codex implements 12 to 15. The manager does every Chromium look.
+
+### Task 12: types and bake (Codex)
+Files: new `static/twin/neighbourhood/types.js` (cluster, type plan, fit, palette), new `bake.js` (`buildTwin` exterior, slot collapse, weld and simplify to LOD A/B). Tests `tests/test_twin_neighbourhood_types_js.py`, `tests/test_twin_neighbourhood_bake_js.py`. Measure `buildTwin` ms per type on the demo kit. **Gate:** the manager posts source/LOD A/LOD B pictures to the owner before 13 starts.
+
+### Task 13: batched draw and LOD (Codex)
+`view.js`: BatchedMesh per slot, instance matrices and colours, LOD by distance, far-ring shells from `houses.js`, lit glass, disposal. Budgets asserted on the dense fixture (high and low).
+
+### Task 14: build scheduling (Codex)
+Types built under the 4 ms slice rule (idle frames, worker or IndexedDB cache, whichever meets it per task 12's numbers). Never during a gesture. Report the first-view total.
+
+### Task 15: plants (Codex)
+New `plants.js`: tree and shrub variants from the twin's presets, decimated and instanced, with seasons. Replaces the dome shrubs and the card front trees.
+
+### Task 16: look, cost and land (manager)
+Chromium looks on both demo styles, high and low; cost table; capabilities entry; review; land piece 1.

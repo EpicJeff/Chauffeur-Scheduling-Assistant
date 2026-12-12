@@ -1,6 +1,7 @@
 """A kept, metered architectural profile; plan edits never rewrite it."""
 import hashlib
 import json
+import logging
 import math
 import re
 import threading
@@ -31,6 +32,7 @@ addresses, coordinates, image data or credentials.
 """
 _LOCK = threading.Lock()
 _job = None
+logger = logging.getLogger(__name__)
 _WALL = {'wall','walls','wall_material','siding','interior_wall','base','porch_brick'}
 _ROOF = {'roof','roofs','roof_material'}
 _FIELDS = {'style','storeys','roof','pitch','overhang_ft','plate_ft','cladding',
@@ -144,7 +146,9 @@ def profile_schema(answer, plan):
     if not isinstance(answer,dict) or 'error' in answer or not _FIELDS.issubset(answer) or not isinstance(answer['style'],str) or not answer['style'].strip():
         raise ValueError('The style answer was incomplete.')
     fallback = plan_profile(plan); lists = material_lists(plan)
-    p = {'style':answer['style'].strip()[:40], 'source':'vision','reason':None}
+    label = ' '.join(re.sub(r"[^A-Za-z0-9 &'/-]",' ',answer['style']).split())[:40].strip()
+    if not label: raise ValueError('The style answer had no usable name.')
+    p = {'style':label, 'source':'vision','reason':None}
     p['storeys'] = _weights(answer['storeys'],('1','1.5','2'),fallback['storeys'])
     p['roof'] = _weights(answer['roof'],('gable','hip','cross'),fallback['roof'])
     pitch = answer['pitch']
@@ -173,17 +177,28 @@ def profile_schema(answer, plan):
     return _stamp(p)
 
 
-def profile(plan):
+def _valid(saved):
+    return bool(_FIELDS.issubset(saved) and saved.get('stamp') and saved.get('source') in ('vision','plan'))
+
+
+def profile(plan, persist=False):
     from services import twin_neighbourhood as tn
-    saved = tn._load(tn._path('style'))
-    return saved if _FIELDS.issubset(saved) and saved.get('stamp') and saved.get('source') in ('vision','plan') else plan_profile(plan)
+    with tn._lock:
+        saved = tn._load(tn._path('style'))
+        if _valid(saved): return saved
+        if not persist: return plan_profile(plan)
+        saved = plan_profile(plan,'Not read yet')
+        saved['pending'] = True
+        tn._write(tn._path('style'),_stamp(saved))
+        return saved
 
 
 def read():
     from services import twin_neighbourhood as tn
     saved = tn._load(tn._path('style'))
-    kept = bool(_FIELDS.issubset(saved) and saved.get('stamp') and saved.get('source') in ('vision','plan'))
-    return {'profile':saved if kept else plan_profile(twin_store.current()),'running':_LOCK.locked(),'kept':kept}
+    valid = _valid(saved)
+    return {'profile':saved if valid else plan_profile(twin_store.current()),'running':_LOCK.locked(),
+            'kept':valid and not saved.get('pending',False)}
 
 
 def validate(run, renders, cameras):
@@ -233,7 +248,21 @@ def _perform(run, renders, cameras):
     finally:
         try: twin_cost.record('neighbourhood-style',usage,run)
         except Exception: pass
-    tn._write(tn._path('style'),result)
+    with tn._lock:
+        tn._write(tn._path('style'),result)
+    # Warm the same placement that read() serves, before clients see its new
+    # revision. This runs on the style worker; a failed warm leaves GET's retry.
+    try:
+        home,_,key,reason = tn._context()
+        with tn._lock:
+            raw = tn._load(tn._path('raw'))
+            state = tn._state(key,home) if key and not reason else {}
+        if not reason and key and raw.get('key')==key and raw.get('raw_version')==tn.RAW_VERSION:
+            site = tn.twin_site.site()
+            tn._compiled(raw,twin_store.current(),site['front_bearing_deg'],
+                         site['front_bearing_source'],state.get('shift_ft',[0,0]))
+    except Exception:
+        logger.warning('Neighbourhood compile warm after style read failed; the next map read can retry.')
     twin_store.notify_change()
     return result
 
