@@ -21,7 +21,7 @@ await check('ready mount, five draws, tags, materials, window bases and disposal
  const v=mount();assert.equal(v.group.parent,null,'mount returns before fetch/build');
  assert.equal(await v.ready,true);assert.equal(v.group.parent,scene);assert.equal(v.group.children.length,5);
  const cards=v.group.children.find(o=>o.isInstancedMesh);assert.ok(cards);assert.equal(cards.material.alphaTest,.5);assert.equal(cards.material.transparent,false);
- assert.equal(cards.material.userData.seasonFoliage,true);assert.ok(cards.geometry.attributes.seasonLeaf);
+ assert.equal(cards.material.userData.seasonFoliage,'bare');assert.ok(cards.geometry.attributes.seasonLeaf);
  for(const value of cards.geometry.attributes.seasonLeaf.array)assert.ok(value>=0&&value<=1,'season leaf drop and hue both use 0..1');
  const matrix=new THREE.Matrix4(),position=new THREE.Vector3(),scale=new THREE.Vector3(),rotation=new THREE.Quaternion();
  for(let i=0;i<cards.count;i++){
@@ -37,6 +37,54 @@ await check('ready mount, five draws, tags, materials, window bases and disposal
  v.setWireframe(true);assert.equal(v.group.visible,false);v.setWireframe(false);assert.equal(v.group.visible,true);
  let materials=0,geometry=0;v.group.traverse(o=>{o.material?.addEventListener('dispose',()=>materials++);o.geometry?.addEventListener('dispose',()=>geometry++);});
  v.dispose();assert.equal(v.group.parent,null);assert.equal(v.group.children.length,0);assert.equal(materials,5);assert.equal(geometry,5);v.dispose();
+});
+await check('winter canopy retains branches, stable evergreens, and the shared season uniform',async()=>{
+ const {installSeasons,seasonState}=await import(pathToFileURL(input.root+'/static/twin/sky/seasons.js').href);
+ const v=mount();assert.equal(await v.ready,true);
+ const cards=v.group.getObjectByName('neighbourhood-woods'),seasons=installSeasons(scene);
+ const yardMaterial=new THREE.MeshStandardMaterial({alphaTest:.5});yardMaterial.userData.seasonFoliage=true;
+ const yard=new THREE.Mesh(new THREE.PlaneGeometry(),yardMaterial);scene.add(yard);
+ const compile=m=>{const s={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};m.onBeforeCompile(s);return s;};
+ seasons.update(seasonState(new Date('2026-01-15'),40));
+ const shader=compile(cards.material),ys=compile(yardMaterial);
+ assert.equal(shader.uniforms.seasonFoliage,seasons.uniforms.seasonFoliage);assert.equal(shader.uniforms.seasonFoliage.value.x,0);
+ assert.doesNotMatch(shader.fragmentShader,/vSeasonLeaf.x>=seasonFoliage.x/);
+ assert.match(shader.fragmentShader,/mix\(0.72,0.5,seasonLeafy\)/);assert.match(shader.fragmentShader,/vec3\(.16,.13,.10\)/);
+ assert.match(shader.fragmentShader,/seasonEvergreen/);assert.match(cards.material.customProgramCacheKey(),/season-foliage-bare-1/);
+ assert.match(ys.fragmentShader,/if\(vSeasonLeaf.x>=seasonFoliage.x\)discard/);assert.doesNotMatch(ys.fragmentShader,/seasonEvergreen/);
+ const leaves=cards.geometry.attributes.seasonLeaf,seeds=cards.geometry.attributes.seed;
+ let evergreen=0;for(let i=0;i<leaves.count;i++){assert.equal(leaves.getX(i),seeds.getX(i)<.3?1:0);evergreen+=leaves.getX(i);}
+ assert.ok(evergreen/leaves.count>.23&&evergreen/leaves.count<.37,'about 30 percent evergreen');
+ const image=cards.material.map.image;assert.ok(image.data,'CPU canopy pixels available');
+ let leafy=0,bare=0;for(let i=3;i<image.data.length;i+=4){leafy+=image.data[i]>=128;bare+=image.data[i]>=184;}
+ assert.ok(bare>0&&bare<leafy*.7,'winter alpha cut actually thins the branch mass');
+ const key=cards.material.customProgramCacheKey();seasons.update(seasonState(new Date('2026-07-15'),40));assert.equal(cards.material.customProgramCacheKey(),key);
+ yard.removeFromParent();yard.geometry.dispose();yardMaterial.dispose();seasons.dispose();v.dispose();
+});
+await check('terrain takes linear yard lawn albedo and binds dormancy without a map',async()=>{
+ const {installSeasons}=await import(pathToFileURL(input.root+'/static/twin/sky/seasons.js').href);
+ const lawn=new THREE.MeshStandardMaterial({color:'#aabbcc'});
+ lawn.map=new THREE.DataTexture(new Uint8Array([64,128,32,255,128,192,64,255]),2,1);lawn.map.colorSpace=THREE.SRGBColorSpace;
+ const v=mount({...fixture(),cover:[]},{getLawnMaterial:()=>lawn});await v.ready;
+ const terrain=v.group.getObjectByName('neighbourhood-terrain'),m=terrain.material;
+ assert.equal(m.userData.seasonLawn,true);assert.equal(m.map,null);assert.equal(m.userData.materialRole,'solid');
+ const decode=n=>n/255<=.04045?n/255/12.92:((n/255+.055)/1.055)**2.4;
+ const expected=[(decode(64)+decode(128))/2*lawn.color.r,(decode(128)+decode(192))/2*lawn.color.g,(decode(32)+decode(64))/2*lawn.color.b];
+ const p=terrain.geometry.attributes.position,c=terrain.geometry.attributes.color,rect=yardRect(plan);let seen=0;
+ for(let i=0;i<p.count;i++)if(Math.min(Math.abs(p.getX(i)-rect[0]),Math.abs(p.getX(i)-rect[2]),Math.abs(-p.getZ(i)-rect[1]),Math.abs(-p.getZ(i)-rect[3]))<1e-5){seen++;expected.forEach((v,k)=>assert.ok(Math.abs(c.array[3*i+k]-v)<1e-6));}
+ assert.ok(seen>20);const seasons=installSeasons(scene);seasons.prepare();
+ const shader={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};
+ assert.match(shader.vertexShader,/#include <project_vertex>/);assert.match(shader.fragmentShader,/#include <alphamap_fragment>/);
+ m.onBeforeCompile(shader);assert.equal(shader.uniforms.seasonDormancy,seasons.uniforms.seasonDormancy);
+ assert.match(shader.vertexShader,/vSeasonWorld=\(modelMatrix\*seasonWorld\).xz/);assert.match(shader.fragmentShader,/diffuseColor.rgb=seasonLawn\(diffuseColor.rgb\)/);
+ const {installWeatherSurface}=await import(pathToFileURL(input.root+'/static/twin/sky/weather_surface.js').href);
+ const weather=installWeatherSurface(scene);weather.prepare();
+ assert.match(m.customProgramCacheKey(),/weather-surface-solid-1/);assert.doesNotMatch(m.customProgramCacheKey(),/weather-surface-lawn-1/);
+ const old=terrain.geometry,woods=v.group.getObjectByName('neighbourhood-woods');let retired=0;old.addEventListener('dispose',()=>retired++);
+ lawn.color.set('#667744');assert.equal(await v.setStage(stage),true);
+ assert.equal(retired,1);assert.notEqual(v.group.getObjectByName('neighbourhood-terrain').geometry,old);
+ assert.equal(v.group.getObjectByName('neighbourhood-woods'),woods,'lawn tint edits retain the woods');
+ weather.dispose();seasons.dispose();v.dispose();lawn.map.dispose();lawn.dispose();
 });
 await check('absent, rejected and invalid payloads leave the scene unchanged',async()=>{
  for(const options of [{fetchData:async()=>({status:'none'})},{fetchData:async()=>{throw Error('offline');}},{fetchData:async()=>({status:'ready'})},{fetchData:async()=>({...fixture(),ground:{...fixture().ground,heights_b64:'%%%broken'}})}]){

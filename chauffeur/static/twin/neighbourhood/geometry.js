@@ -4,7 +4,7 @@ import { groundSampler, blendedHeight, BLEND_FT } from './contract.js';
 
 // Linear colours, ready for a vertex-colour material (no sRGB conversion here).
 export const COVER_COLOURS = Object.freeze(Object.fromEntries(Object.entries({
-  ground: [.22, .20, .14], grass: [.19, .27, .105], park: [.16, .26, .095],
+  ground: [.13, .19, .075], grass: [.13, .19, .075], park: [.16, .26, .095],
   scrub: [.20, .235, .12], crop: [.28, .29, .12], wood: [.075, .15, .065],
   water: [.065, .14, .17],
 }).map(([k,v]) => [k, Object.freeze(v)])));
@@ -159,12 +159,20 @@ function coverSampler(data,height) {
 }
 
 const terrainSurfaces = new WeakMap();
-function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height }) {
+// Smooth value noise in plan feet, with 60 ft cells and no texture or frame state.
+function groundVariation(x,y) {
+  x/=60;y/=60;const ix=Math.floor(x),iy=Math.floor(y);
+  const smooth=t=>t*t*(3-2*t),u=smooth(x-ix),v=smooth(y-iy);
+  const at=(a,b)=>random(hash(`${a}:${b}`))*2-1;
+  return (at(ix,iy)*(1-u)+at(ix+1,iy)*u)*(1-v)+(at(ix,iy+1)*(1-u)+at(ix+1,iy+1)*u)*v;
+}
+function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height, lawnColour=COVER_COLOURS.ground }) {
   const f=frame(data,height,radiusFt,rect,centre),{radius}=f,lim=limits(tier);
   ({rect,centre}=f);
   const cached=terrainSurfaces.get(data);
   if(cached && cached.height===height && cached.radius===radius && cached.lim===lim &&
-      rect.every((v,i)=>v===cached.rect[i]) && centre.every((v,i)=>v===cached.centre[i])) return cached.surface;
+      rect.every((v,i)=>v===cached.rect[i]) && centre.every((v,i)=>v===cached.centre[i]) &&
+      lawnColour.every((v,i)=>v===cached.lawnColour[i])) return cached.surface;
   const geo=new THREE.BufferGeometry(),positions=[],plans=[],colours=[],indices=[],lookup=new Map();
   const sectors=[],grid=new Map(),gridStep=48;let sector;
   const coverAt=coverSampler(data,height);
@@ -178,7 +186,10 @@ function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height 
     const h=c?.kind==='water'?height(x,y)*(1-s)+c.waterHeight*s:height(x,y);
     const index=positions.length/3;positions.push(Math.fround(x),Math.fround(h),Math.fround(-y));
     plans.push(p);
-    colours.push(...(COVER_COLOURS[c?.kind]||COVER_COLOURS.ground));lookup.set(key,index);return index;
+    const coverColour=!c||c.kind==='ground'||c.kind==='grass'?lawnColour:(COVER_COLOURS[c.kind]||lawnColour);
+    // Fade variation too: the exact seam must match the yard's lawn mean.
+    const colour=mix(lawnColour,coverColour,s),gain=1+.06*groundVariation(x,y)*s;
+    colours.push(...colour.map(v=>v*gain));lookup.set(key,index);return index;
   }
   function emit(a,b,c) {
     if(Math.abs(cross(a,b,c))<EPS) return;
@@ -281,7 +292,7 @@ function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height 
   }
   const surface={geo,candidates,sample};
   // Snapshot arrays: callers may reuse and mutate the options between builds.
-  terrainSurfaces.set(data,{rect:[...rect],centre:[...centre],radius,lim,height,surface});
+  terrainSurfaces.set(data,{rect:[...rect],centre:[...centre],radius,lim,height,lawnColour:[...lawnColour],surface});
   return surface;
 }
 
@@ -294,9 +305,9 @@ export function forgetTerrain(data, geometry) {
   if(terrainSurfaces.get(data)?.surface.geo===geometry)terrainSurfaces.delete(data);
 }
 
-export function roadGeometry(data, height, { radiusFt=450, tier='high', rect, centre, lot }={}) {
+export function roadGeometry(data, height, { radiusFt=450, tier='high', rect, centre, lot, lawnColour }={}) {
   const f=frame(data,height,radiusFt,rect,centre),out=mesh();
-  const surface=terrainSurface(data,{...f,radiusFt:f.radius,tier,height});
+  const surface=terrainSurface(data,{...f,radiusFt:f.radius,tier,height,lawnColour:lawnColour??terrainSurfaces.get(data)?.lawnColour});
   const ring=lot?cleanRing(lot):null;
   const lotTriangles=ring?THREE.ShapeUtils.triangulateShape(ring.map(p=>new THREE.Vector2(...p)),[]).map(ids=>{
     const t=ids.map(i=>ring[i]);return area(t)<0?t.reverse():t;
@@ -367,7 +378,23 @@ export function roadGeometry(data, height, { radiusFt=450, tier='high', rect, ce
       fill([p,[p[0]+half*Math.cos(a),p[1]+half*Math.sin(a)],[p[0]+half*Math.cos(b),p[1]+half*Math.sin(b)]],colour,lift);
     }
   }
-  return geometry(out);
+  const geo=geometry(out),p=geo.attributes.position,n=geo.attributes.normal;
+  const sample=(x,y)=>inRect(x,y,f.rect)&&lot?height(x,y):surface.sample(x,y);
+  // Non-indexed clipping duplicates vertices. Sample one surface gradient per
+  // position so every triangle sees the same normal, including terrain edges.
+  const normals=new Map();
+  for(let i=0;i<p.count;i++) {
+    const x=p.getX(i),y=-p.getZ(i),key=`${x}:${y}`;
+    let normal=normals.get(key);
+    if(!normal) {
+      const h=sample(x,y)??p.getY(i)-.15,step=1;
+      const derivative=(a,b)=>a!==undefined&&b!==undefined?(b-a)/(2*step):b!==undefined?(b-h)/step:a!==undefined?(h-a)/step:0;
+      const dx=derivative(sample(x-step,y),sample(x+step,y)),dy=derivative(sample(x,y-step),sample(x,y+step));
+      normal=new THREE.Vector3(-dx,1,dy).normalize();normals.set(key,normal);
+    }
+    n.setXYZ(i,normal.x,normal.y,normal.z);
+  }
+  return geo;
 }
 
 function rotatedRectangle(outline,degrees) {

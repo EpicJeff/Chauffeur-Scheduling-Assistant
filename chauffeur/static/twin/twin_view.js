@@ -1268,6 +1268,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       };
       const sync = source => {
         if (disposed) return;
+        if(source.name==='lawn')syncStage(plan);
         const id = materialIdOf(source);
         const matchIds = id ? [id] : ids;
         reflections.request();
@@ -3399,6 +3400,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         group.userData.adoptParts?.({exposure: false});
         twin.groups.site.add(group); twin.yardGroup = group; yardGroup = group;
         applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
+        syncStage(plan);
         freezeViewerMatrices(twin, {editor});
         if (previous) {
           const keep = retained(); previous.removeFromParent();
@@ -3746,6 +3748,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // adopt, merge, or dispose this distant scenery.
     neighbourhood = mountNeighbourhood(scene, {plan,tier,stage:stageForPlan(plan),
       edgeHeight:(x,y)=>groundAt(plan,x,y),
+      getLawnMaterial:()=>[...(yardGroup?.userData.materials?.values()||[])].find(m=>m.name==='lawn'&&!m.userData.grassUniforms),
       isGestureActive:()=>!!view.isGestureActive?.(),
       stageFor(data) {return stageForPlan(plan,data,true);},
       onChange(handle) {

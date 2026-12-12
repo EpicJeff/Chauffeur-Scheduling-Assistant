@@ -134,6 +134,21 @@ leafAutumn*=leafLuminance/max(dot(leafAutumn,vec3(.2126,.7152,.0722)),.0001);
 diffuseColor.rgb=mix(diffuseColor.rgb,leafAutumn,seasonFoliage.y);
 diffuseColor.rgb*=mix(vec3(1.0),vec3(1.12,1.18,.85),seasonFoliage.z);`);
 };
+// Distant canopy cards keep twig mass rather than dropping whole crowns.
+// seasonLeaf.x marks stable evergreens; y retains the existing autumn hue.
+const bareFoliagePatch=shader=>{
+  foliagePatch(shader);
+  shader.fragmentShader=shader.fragmentShader
+    .replace('float leafLuminance=',`float seasonEvergreen=step(.5,vSeasonLeaf.x);
+float seasonLeafy=mix(seasonFoliage.x,1.0,seasonEvergreen);
+vec3 seasonSummer=diffuseColor.rgb;
+float leafLuminance=`)
+    .replace('leafAutumn,seasonFoliage.y)', 'leafAutumn,seasonFoliage.y*(1.0-seasonEvergreen))')
+    .replace('vec3(1.12,1.18,.85),seasonFoliage.z)', 'vec3(1.12,1.18,.85),seasonFoliage.z*(1.0-seasonEvergreen))')
+    .replace('if(vSeasonLeaf.x>=seasonFoliage.x)discard;',`if(diffuseColor.a<mix(0.72,0.5,seasonLeafy))discard;
+diffuseColor.rgb=mix(vec3(.16,.13,.10),diffuseColor.rgb,seasonLeafy);
+diffuseColor.rgb=mix(diffuseColor.rgb,seasonSummer*vec3(.65,.82,.95),seasonEvergreen);`);
+};
 const lawnPatch=blades=>shader=>{
   shader.vertexShader='varying vec2 vSeasonWorld;\n'+shader.vertexShader;
   // Root coordinates for blades keep every clump on the same patch as its
@@ -156,7 +171,9 @@ export function installSeasons(scene) {
     for(const object of frameObjects(root ?? scene,{fresh:root !== undefined})){
       for(const material of [].concat(object.material||[])){
         if(material.userData.seasonFoliage){
-          bindEnvironmentMaterial(material,'season-foliage-1',foliage,foliagePatch);
+          const bare=material.userData.seasonFoliage==='bare';
+          const patch=bare?bareFoliagePatch:foliagePatch,key=bare?'season-foliage-bare-1':'season-foliage-1';
+          bindEnvironmentMaterial(material,key,foliage,patch);
           // Three builds shadow programs from independent materials. Install
           // their leaf test once too, rather than leaving a summer shadow.
           if(object.castShadow&&!object.customDepthMaterial){
@@ -175,7 +192,7 @@ export function installSeasons(scene) {
             material.addEventListener('dispose',release);geometry.addEventListener('dispose',release);
           }
           for(const shadow of [object.customDepthMaterial,object.customDistanceMaterial])
-            if(shadow)bindEnvironmentMaterial(shadow,'season-foliage-1',foliage,foliagePatch);
+            if(shadow)bindEnvironmentMaterial(shadow,key,foliage,patch);
         }
         if(material.userData.seasonLawn)bindEnvironmentMaterial(material,'season-lawn-1',lawn,material.userData.grassUniforms?lawnBlades:lawnSurface);
       }

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { base } from '../twin_library.js';
 import { yardRect } from '../yard_bounds.js';
 import { validateNeighbourhood } from './contract.js';
-import { neighbourhoodHeight, terrainGeometry, forgetTerrain, roadGeometry, houseGeometry, woodCards, TIER_LIMITS } from './geometry.js';
+import { neighbourhoodHeight, terrainGeometry, forgetTerrain, roadGeometry, houseGeometry, woodCards, TIER_LIMITS, COVER_COLOURS } from './geometry.js';
 
 const FT = .3048;
 // One small canopy per page, shared by mounted views. Retire its GPU reference
@@ -15,7 +15,9 @@ function acquireCanopy() {
       const u=(x-32)/29,v=(y-34)/27,angle=Math.atan2(v,u);
       const leaf=Math.hypot(u,v)<.82+.1*Math.sin(7*angle)+.06*Math.cos(11*angle);
       const i=4*(y*size+x),tone=.8+.2*((x*13+y*7)%17)/16;
-      pixels.set([Math.round(88*tone),Math.round(131*tone),Math.round(61*tone),leaf?255:0],i);
+      const twig=Math.abs(u)<.055||Math.abs(Math.sin(7*angle+Math.hypot(u,v)*3))<.22;
+      const alpha=leaf?(twig?255:Math.round(134+44*((x*37+y*19)%23)/22)):0;
+      pixels.set([Math.round(88*tone),Math.round(131*tone),Math.round(61*tone),alpha],i);
     }
     const canvas=globalThis.document?.createElement('canvas'),ctx=canvas?.getContext?.('2d');
     const image=ctx?.createImageData?.(size,size);
@@ -59,6 +61,38 @@ function material(name) {
   const m=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9,metalness:0});
   m.name=name;m.userData.materialRole='solid';return m;
 }
+const lawnMeans=new WeakMap();
+function lawnColour(material) {
+  if(!material)return COVER_COLOURS.ground;
+  const map=material.map,image=map?.image;
+  if(!map)return material.color.toArray(); // Plain lawn already stores linear colour.
+  if(!image||image.complete===false)return COVER_COLOURS.ground;
+  let cached=lawnMeans.get(image);
+  if(!cached||cached.version!==map.version||cached.colorSpace!==map.colorSpace) {
+    try {
+      let {data,width,height}=image;
+      width=image.naturalWidth||width;height=image.naturalHeight||height;
+      if(!(width>0&&height>0))return COVER_COLOURS.ground;
+      if(!data) {
+        const canvas=globalThis.document?.createElement('canvas');
+        if(!canvas)return COVER_COLOURS.ground;
+        canvas.width=canvas.height=32;
+        const ctx=canvas.getContext('2d',{willReadFrequently:true});
+        ctx.drawImage(image,0,0,32,32);data=ctx.getImageData(0,0,32,32).data;width=height=32;
+      }
+      const mean=[0,0,0],colour=new THREE.Color();
+      const byte=data instanceof Uint8Array||data instanceof Uint8ClampedArray;
+      if(!(byte||data instanceof Float32Array||data instanceof Float64Array)||data.length<width*height*4)return COVER_COLOURS.ground;
+      const scale=byte?255:1,space=map.colorSpace===THREE.SRGBColorSpace?THREE.SRGBColorSpace:THREE.LinearSRGBColorSpace;
+      for(let i=0;i<width*height;i++) {
+        colour.setRGB(data[4*i]/scale,data[4*i+1]/scale,data[4*i+2]/scale,space);
+        mean[0]+=colour.r;mean[1]+=colour.g;mean[2]+=colour.b;
+      }
+      cached={version:map.version,colorSpace:map.colorSpace,mean:mean.map(v=>v/(width*height))};lawnMeans.set(image,cached);
+    } catch {return COVER_COLOURS.ground;} // Unreadable/tainted images keep the grass fallback.
+  }
+  const tint=material.color.toArray();return cached.mean.map((v,i)=>v*tint[i]);
+}
 function cardMesh(cards,texture,stage) {
   // A whole card fits or is culled; never squeeze its canopy into a rim sliver.
   const indices=Array.from({length:cards.count},(_,i)=>i).filter(i=>
@@ -76,11 +110,12 @@ function cardMesh(cards,texture,stage) {
   geo.setAttribute('normal',new THREE.Float32BufferAttribute(Array.from({length:12},(_,i)=>i<6?[0,0,1]:[1,0,0]).flat(),3));
   geo.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
   geo.setAttribute('color',new THREE.Float32BufferAttribute(colours,3));
-  geo.setAttribute('seasonLeaf',new THREE.InstancedBufferAttribute(new Float32Array(cards.count*2).map((_,i)=>cards.seeds[Math.floor(i/2)]*.999),2));
+  geo.setAttribute('seasonLeaf',new THREE.InstancedBufferAttribute(new Float32Array(cards.count*2).map((_,i)=>
+    i%2?cards.seeds[Math.floor(i/2)]*.999:(cards.seeds[Math.floor(i/2)]<.3?1:0)),2));
   // Keep the placement attributes available for inspection, alongside the matrix.
   for(const [key,array,size] of [['offset',cards.offsets,3],['scale',cards.scales,1],['rotation',cards.rotations,1],['seed',cards.seeds,1]])
     geo.setAttribute(key,new THREE.InstancedBufferAttribute(array,size));
-  const m=material('neighbourhood-canopy');m.map=texture;m.alphaTest=.5;m.side=THREE.DoubleSide;m.userData.seasonFoliage=true;
+  const m=material('neighbourhood-canopy');m.map=texture;m.alphaTest=.5;m.side=THREE.DoubleSide;m.userData.seasonFoliage='bare';
   const mesh=new THREE.InstancedMesh(geo,m,cards.count),dummy=new THREE.Object3D();
   for(let i=0;i<cards.count;i++) {
     dummy.position.fromArray(cards.offsets,i*3);dummy.rotation.y=cards.rotations[i];
@@ -96,7 +131,7 @@ function tag(object) {
 
 export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
   fetchData=()=>fetch(base()+'api/house/twin/neighbourhood').then(r=>r.json()),onChange=()=>{},
-  stageFor=null,isGestureActive=()=>false}) {
+  stageFor=null,isGestureActive=()=>false,getLawnMaterial=()=>null}) {
   const group=tag(new THREE.Group());group.name='neighbourhood';group.scale.setScalar(FT);
   let stopped=false,epoch=0,fetchEpoch=0,timer=null,key=null,hidden=false,payload=null,texture=null;
   let settleStage=null;
@@ -128,7 +163,7 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
     }
     return JSON.stringify([stage.centre,stage.radius,tier,rect,perimeter]);
   }
-  function buildKey(shells=shellKey()) {return JSON.stringify([shells,plan.site?.terraces,plan.site?.grade_marks]);}
+  function buildKey(shells=shellKey()) {return JSON.stringify([shells,plan.site?.terraces,plan.site?.grade_marks,lawnColour(getLawnMaterial())]);}
   async function build() {
     const version=++epoch,buildPlan=plan,buildStage={centre:[...stage.centre],radius:stage.radius},data=payload,rect=yardRect(buildPlan);
     if(stopped||!data)return false;
@@ -139,7 +174,7 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
       ? group.children.filter(o=>['neighbourhood-walls','neighbourhood-roofs','neighbourhood-woods'].includes(o.name)) : [];
     const local=tag(new THREE.Group());
     const current=()=>!stopped&&version===epoch&&data===payload;
-    const opts={rect,centre:[buildStage.centre[0],-buildStage.centre[1]],radiusFt:buildStage.radius,tier};
+    const opts={rect,centre:[buildStage.centre[0],-buildStage.centre[1]],radiusFt:buildStage.radius,tier,lawnColour:lawnColour(getLawnMaterial())};
     // A new callable invalidates terrain's cache when authored grade changes.
     const h=neighbourhoodHeight(data,rect,edgeHeight);
     function add(geo,name) {const m=material(name==='roofs'?'roof':'neighbourhood-'+name),o=tag(new THREE.Mesh(geo,m));o.name='neighbourhood-'+name;local.add(o);return o;}
@@ -153,7 +188,7 @@ export function mountNeighbourhood(scene, {plan,tier,stage,edgeHeight,
     const wait=()=>later(isGestureActive,current);
     try {
       await wait();if(!current())return false;
-      const terrain=terrainGeometry(data,{...opts,height:h});add(terrain,'terrain');
+      const terrain=terrainGeometry(data,{...opts,height:h});add(terrain,'terrain').material.userData.seasonLawn=true;
       await wait();if(!current()){discard();return false;}
       const roads=add(roadGeometry(data,h,{...opts,lot:buildPlan.site.lot}),'roads');
       Object.assign(roads.material,{polygonOffset:true,polygonOffsetFactor:0,polygonOffsetUnits:2});

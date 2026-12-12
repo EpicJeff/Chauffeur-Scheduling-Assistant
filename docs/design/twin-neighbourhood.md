@@ -2,6 +2,8 @@
 
 Slice 5 of `docs/superpowers/specs/2026-11-18-twin-environment-design.md`, which the owner approved. This document settles how it is built. Owner ruling 2026-12-11: the surroundings follow the real elevation.
 
+**Revision 2 (2026-12-11), owner rulings on the first look.** Box-and-stripe shells read as impostors and defeat the point. Neighbours must look like they belong in the same neighbourhood as the twin, for any house, not just this one. So the style is read from each household's own twin by a vision analysis, and the neighbours are generated from that style. They have lower detail and limited landscaping, and the performance cost is kept to a minimum. This replaces the earlier house shells, their window stripe shader and the planting part of piece 2. Terrain, streets and woods are unchanged.
+
 ## What the owner gets
 
 The twin shows the real streets, neighbouring houses, ground cover and woods around the lot, out to the stage radius, standing on the real lie of the land and fading into the existing haze. The map is fetched once and kept. It is fetched again only when the home address changes or someone presses **Refresh map**.
@@ -20,7 +22,33 @@ A new metric compile, `services/twin_neighbourhood.py`. The legacy `compile_layo
 - **Frame.** The plan's frame: feet, three's z = -plan y. North comes from `twin_site.site()` (the map bearing, or the dial override), so the streets, sun and shadows agree.
 - **Alignment to the drawn lot.** Translation: the centroid of the map footprint containing the geocode is matched to the centroid of the plan's main building footprint. With no home footprint, the geocode is matched to the lot centroid. A **Shift surroundings** control (two distances in feet, viewer drawer) corrects what is left. It is kept with the neighbourhood file, not in the `house_twin` row.
 - **Inside the lot is the owner's.** Map buildings inside the drawn lot are dropped, roads are clipped at the lot line, and land cover is cut out of the lot.
-- **Houses.** Each footprint is simplified (under 0.5 ft) and keeps its real outline. Wall height comes from the map's `height` when it has one. Otherwise it is one storey (10 ft) under 1600 sq ft and two storeys (19 ft) above that. Roofs are 6/12: gable over near-rectangular footprints (area above 85% of the minimum rotated rectangle), hipped otherwise, and flat when the map's height says a tall commercial block. Houses estimated from house numbers (only where no footprint exists) are flagged and drawn in a paler, flatter tone so they read as guesses.
+- **Style read (vision).** The twin's style comes from a vision analysis of the twin itself, so it works for any house:
+  - **Inputs.** The client captures the twin, house only, without the neighbourhood, through the existing `view.capture` (front, rear and two corner views at 1280 x 800). The household's own house photos are added when there are any. The plan's numbers go in as text: plate heights, roof pitches, overhangs, footprint area and storeys, plus the kit's wall and roof material list.
+  - **Call.** One call through the `twin` model pool (`model_pools.call_pool_json`, strict JSON, metered by `twin_cost` as `neighbourhood-style`), the same path the art director uses.
+  - **Answer: a fixed style profile.**
+    - The style name, for example ranch, colonial, craftsman, cape cod or split-level.
+    - The storey mix.
+    - Roof forms with weights (gable, hip, cross gable), a pitch range and the eave depth.
+    - Wall cladding families with weights, each mapped to a material in the kit.
+    - Wall colours (3 to 5), the trim colour and roof colours (2 or 3).
+    - The window proportion and spacing.
+    - The garage style: front, side or none.
+    - Front stoop or porch frequency.
+    - Landscaping density: foundation shrubs and front trees.
+  - **Validation.** Every field is validated and clamped. Material ids must exist in the kit.
+  - **Without a model.** With no model, no budget or a failed call, the profile is built from the plan alone (the main roof's pitch and overhang, the house's wall and roof materials and their library neighbours). The neighbourhood never waits on the call.
+  - **When it runs.** It runs when a neighbourhood is first built and when someone presses **Re-read style** in the viewer drawer. It never re-runs on its own when the house is edited. The profile is kept with the neighbourhood files. A new profile recompiles the houses without fetching the map again.
+- **Houses from the profile.** Each map footprint is compiled server-side into a compact neighbour record:
+  - **Outline, position and ground.** The real outline, simplified under 0.5 ft and squared, at its real position and ground.
+  - **Storeys.** From the map's `height` where it has one, otherwise drawn from the profile's storey mix, weighted by floor area. Plate heights come from the plan.
+  - **Roof.** Sections from the twin's own block split and roof derivation (`services/twin_blocks.py`, `services/twin_roof_derive.py`), with the form seeded from the profile weights and the pitch and overhang from the profile. Tall map blocks (over 30 ft) get flat roofs with a parapet.
+  - **Front.** The wall nearest a street, with a door, windows at the profile's spacing, a garage door per the garage style where a street-facing block is 20 to 26 ft wide, and sometimes a front stoop.
+  - **Finishes.** Cladding, wall tint, roof material and tint, seeded per house from the profile.
+  - **Landscaping.** A few foundation shrub points along the front, and 0 to 2 front trees, per the profile's density.
+  - **Guesses.** House-number points with no footprint get a profile-sized rectangle facing the street.
+  - **Seeding.** Every choice is seeded by the map feature and the profile, so a house looks the same every visit.
+  - **What is real and what is borrowed.** The outline, position, ground and (where mapped) height are real. The style, colours and openings are inferred from the twin, because the map has no data for them.
+  - **Scenery only.** These records live only in the kept neighbourhood files. They are never written into the household's house and never listed in the editor.
 - **Streets.** Centre lines with a width per Mapbox class (residential 26 ft, tertiary 30 ft, primary 40 ft). Junctions are unioned into one polygon. Curbs and sidewalks are out of scope.
 - **Ground and elevation.** The DEM is resampled to a 6 ft grid out to the data radius. Heights are relative to the DEM at the home footprint, so the house's ground stays at datum 0. The yard already samples its own ground (`groundAt`, including authored pads and their blend bands) over the lot's bounding box plus 50 ft. Outside that rectangle, a 30 ft band blends from the yard's edge height to the real elevation, so the lot and its pads never move (`blendedHeight` in `static/twin/neighbourhood/contract.js`). Roads inside the rectangle drape on the yard's ground. Houses sit at the lowest DEM point under their footprint, with a short plinth. Streets drape on the DEM.
 - **Land cover.** Grass, park, scrub, crop, wood and water polygons in feet. These colour the ground and place woods.
@@ -32,26 +60,35 @@ This is a new module `static/twin/neighbourhood/`, mounted with the stage in the
 - **Batched geometry.** The cost is a handful of draws, not one per house:
   - terrain: one mesh, with land cover baked into vertex colour and a detail-noise variation
   - streets: one mesh
-  - walls: one mesh with per-house tone in vertex colour, plus window bands from a procedural stripe (no texture)
-  - roofs: one mesh
+  - houses: one mesh per material across all houses (below)
+  - shrubs: one instanced draw; front trees join the woods' tree cards
   - woods: tree cards, instanced, one draw per tier
-- **Own shaders.** The lit programs are full: 224/224 fragment vectors and 16/16 samplers on the heaviest. So the neighbourhood uses its own small programs. They take the sun and sky light, the existing haze (`stage_haze.js`), cloud shadow and the weather surface vec4 (wet darkening, snow on upward faces), and seasons for the tree cards. The neighbourhood does not cast into or receive the 4096 sun shadow map, which stays framed on the house. Houses get directional shading plus a ground-contact darkening.
+- **Low-detail neighbour houses.** These come from a dedicated builder (`static/twin/neighbourhood/houses.js`), not the full house generator, so the cost stays fixed and small:
+  - **Walls.** The real outline extruded per storey, with a plinth down to the lowest ground.
+  - **Roofs.** Built from the record's sections with the twin's own roof plane maths (`twin_roof.js` `planes`, `sectionHeight`). They have real overhangs and a fascia band, so the eaves read.
+  - **Openings.** Windows, doors and garage doors are thin inset quads with a trim border: about 10 triangles each, with no holes cut in the walls.
+  - **Triangle count.** About 300 to 700 triangles per house.
+  - **Materials.** The twin's own library materials for cladding and roofing, so the houses read like the twin and take the twin's haze, wet, snow and sun response. A vertex-colour variant gives the per-house tint, and there is one material each for trim, glass and doors. At most 3 cladding and 2 roofing materials.
+  - **Merging.** Everything is merged per material across all houses, about 8 to 10 draws in total, whatever the house count.
+  - **Shadows.** The houses receive the sun shadow map where its frame reaches them and do not cast into it.
+  - **Low tier (Pi).** No trim borders or stoops, and openings only on street-facing walls.
+- **Own shaders for terrain, streets and woods.** The lit programs are full: 224/224 fragment vectors and 16/16 samplers on the heaviest. So terrain, streets and woods use their own small programs. They take the sun and sky light, the existing haze (`stage_haze.js`), cloud shadow and the weather surface vec4 (wet darkening, snow on upward faces), and seasons for the tree cards. Terrain, streets and woods do not use the 4096 sun shadow map, which stays framed on the house.
 - **Haze and edge.** With a neighbourhood, the stage radius defaults to 450 ft (the existing setting, range 30 to 1000 ft, still overrides it). Geometry past the radius is not drawn, and the haze hides the edge.
 - **Lawn.** Off-lot ground takes the lawn tint today: the yard's sampled rectangle, then a flat `distantGround` skirt disc out to 1.4 x the stage radius. With the neighbourhood, the skirt is not built and the neighbourhood terrain starts at the rectangle's edge, coloured by land cover. The rectangle keeps the lawn. The camera-centred grass blades stay inside their current reach.
-- **Budget (high tier, 450 ft).** Under 40 draw calls and 150k triangles added, under 8 new programs, no new texture units in lit programs, and under 2 ms frame cost on the owner's desktop at 1080p. Low tier (Pi) drops window bands and uses far cards only. Every number is measured and reported at the gate.
+- **Budget (high tier, 450 ft).** Under 25 draw calls and 120k triangles for the whole neighbourhood, with the houses under 12 draws and 60k triangles. Under 8 new programs, no new texture units in lit programs, and under 1.5 ms frame cost on the owner's desktop at 1080p. The house build takes under 4 ms per frame slice, never during a gesture. Low tier (Pi): under 15 draws and 50k triangles. The style read costs one metered model call per build or re-read. Every number is measured and reported at the gate.
 
 ## Pieces
 
-1. **Streets, houses and land.** The one-time fetch with elevation, the kept copy, the metric compile and alignment, Shift surroundings, the drawer status with **Refresh map**, the terrain with land cover, streets, house shells, and woods as a canopy of cheap tree cards. *Once it lands, the owner sees the real street, the neighbours and the slope of the land around the house in the twin, and can refresh or nudge it.*
-2. **Real woods, planting and birds.** Near woods become instanced tree models from the existing preset trees, with seasons, wind sway and snow on them, and cards stay in the distance. A little planting goes along neighbour fronts (shrubs, a street tree). A few birds circle and perch, and leave when rain starts. *Once it lands, the view out back reads as real woods through the seasons.*
+1. **Streets, houses and land.** The one-time fetch with elevation, the kept copy, the metric compile and alignment, Shift surroundings, the drawer status with **Refresh map**, the terrain with land cover, streets, the style read with **Re-read style**, low-detail neighbour houses in the twin's style with limited landscaping, and woods as a canopy of cheap tree cards. *Once it lands, the owner sees the real street with neighbours that look like they belong with the house, on the real slope of the land, and can refresh, re-read or nudge it.*
+2. **Real woods and birds.** Near woods become instanced tree models from the existing preset trees, with seasons, wind sway and snow on them, and cards stay in the distance. A few birds circle and perch, and leave when rain starts. *Once it lands, the view out back reads as real woods through the seasons.*
 
 ## Tests and checks
 
-- Python compile tests on fixed synthetic tiles: alignment, lot clipping, roof choice, the DEM datum and lot-edge blend, refresh refused while running, no address or token in the kept file, and graceful fallbacks.
-- Node tests for the geometry builders and draw and program counts.
-- A Chromium live check on the demo house with a synthetic neighbourhood fixture: the default overview, the building focus, an eye-level view at the street, a night view, rain and snow. Pictures use demo data only.
+- Python tests for the style read with a fake model: the profile is validated and clamped, unknown materials are rejected, the plan-only fallback works, the call is metered, and there is no re-run on house edits. Compile tests on fixed synthetic tiles: alignment, lot clipping, neighbour records (storeys, roof sections from the block split, front wall, openings, seeded finishes, landscaping points), the DEM datum and lot-edge blend, refresh refused while running, no address or token in the kept file, and graceful fallbacks.
+- Node tests for the geometry builders, the house builder's triangles per house, and draw and program counts.
+- A Chromium live check on the demo house with a synthetic neighbourhood fixture: the default overview, the building focus, an eye-level view at the street, the house seen from across the street beside its neighbours, a night view, rain and snow. The style read is checked on two demo houses of different styles, so their neighbourhoods visibly differ. Pictures use demo data only.
 - Cost table: draws, triangles, programs, compile time and frame time, high and low.
 
 ## Out of scope
 
-Detailed neighbour houses, sidewalks and curbs, cars, street lights, and anything that could read as a device's state (window glow and smoke).
+Full-detail neighbour houses (porches, decks, dormers, real openings), editing neighbour houses, reading each neighbour's real siding or colour, sidewalks and curbs, cars, street lights, and anything that could read as a device's state (window glow and smoke).

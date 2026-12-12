@@ -55,6 +55,51 @@ function fixture() {
       {kind:'water',rings:[ring(180,-250,120,80)]}]};
 }
 const data=fixture();
+test('lawn ground, cover blend band and deterministic low-frequency colour noise',()=>{
+ const lawn=[.13,.19,.075],dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
+ for(const kind of [null,'grass','wood','crop','park','scrub']){
+  const d={...fixture(),cover:kind?[{kind,rings:[ring(-600,-600,1200,1200)]}]:[]};
+  const height=g.neighbourhoodHeight(d,rect,edge),opts={height,rect,lawnColour:lawn};
+  const geo=g.terrainGeometry(d,opts),p=geo.attributes.position,c=geo.attributes.color;let near=0,far=0;
+  for(let i=0;i<p.count;i++){
+   const x=p.getX(i),y=-p.getZ(i),d=Math.hypot(x-Math.max(rect[0],Math.min(rect[2],x)),y-Math.max(rect[1],Math.min(rect[3],y)));
+   const colour=Array.from(c.array.slice(3*i,3*i+3));
+   if(d<2.1){near++;assert.ok(dist(colour,lawn)<.004,'edge stays lawn-coloured');}
+   if(kind&&kind!=='grass'&&d>30){far++;const cover=g.COVER_COLOURS[kind];for(let j=0;j<3;j++)assert.ok(Math.abs(colour[j]/cover[j]-1)<=.06001);}
+   if(!kind||kind==='grass')for(let j=0;j<3;j++)assert.ok(Math.abs(colour[j]/lawn[j]-1)<=.06001);
+  }
+  assert.ok(near>20);if(kind&&kind!=='grass')assert.ok(far>100);
+  const changed=g.terrainGeometry(d,{...opts,lawnColour:[.2,.3,.1]});assert.notEqual(changed,geo,'lawn colour participates in surface cache');
+  assert.deepEqual(g.terrainGeometry(d,opts).attributes.color.array,c.array);
+ }
+ // The stage clips the axis ray exactly 2 ft beyond the rectangle edge.
+ const box=rect,d={...fixture(),cover:[{kind:'wood',rings:[ring(-600,-600,1200,1200)]}]};
+ const h=g.neighbourhoodHeight(d,box,edge),geo=g.terrainGeometry(d,{height:h,rect:box,lawnColour:lawn});
+ const p=geo.attributes.position,c=geo.attributes.color;let seen=0,values=new Set();
+ for(let i=0;i<p.count;i++){
+  const x=p.getX(i),y=-p.getZ(i),distance=Math.hypot(x-Math.max(box[0],Math.min(box[2],x)),y-Math.max(box[1],Math.min(box[3],y)));
+  const colour=Array.from(c.array.slice(3*i,3*i+3));
+  if(distance>1&&distance<7){seen++;assert.ok(dist(colour,lawn)<dist(colour,g.COVER_COLOURS.wood));}
+  if(distance>30)values.add((colour[0]/g.COVER_COLOURS.wood[0]).toFixed(4));
+ }
+ assert.ok(seen>0);assert.ok(values.size>10,'not a flat wash');
+ const small=g.terrainGeometry(d,{height:h,rect:box,lawnColour:lawn,radiusFt:82,centre:[0,0]});
+ const sp=small.attributes.position,sc=small.attributes.color;let twoFeet=0;
+ for(let i=0;i<sp.count;i++)if(Math.abs(sp.getX(i)-82)<1e-5&&Math.abs(sp.getZ(i))<1e-5){
+  twoFeet++;const colour=Array.from(sc.array.slice(3*i,3*i+3));assert.ok(dist(colour,lawn)<dist(colour,g.COVER_COLOURS.wood));
+ }
+ assert.ok(twoFeet>0);
+});
+test('road shared vertices have identical surface normals, including clipped edges',()=>{
+ const d=fixture(),h=g.neighbourhoodHeight(d,rect,edge),geo=g.roadGeometry(d,h,{lot:ring(-30,-20,60,40)});
+ const p=geo.attributes.position,n=geo.attributes.normal,seen=new Map();let shared=0,sloped=0;
+ for(let i=0;i<p.count;i++){
+  const key=[p.getX(i),p.getZ(i)].map(v=>v.toFixed(3)).join(','),normal=[n.getX(i),n.getY(i),n.getZ(i)];
+  if(seen.has(key)){shared++;assert.ok(Math.hypot(...normal.map((v,k)=>v-seen.get(key)[k]))<1e-3,`normal seam at ${key}`);}else seen.set(key,normal);
+  assert.ok(Math.abs(Math.hypot(...normal)-1)<1e-5&&normal[1]>0);if(Math.abs(normal[0])+Math.abs(normal[2])>.001)sloped++;
+ }
+ assert.ok(shared>100);assert.ok(sloped>100,'normals follow the slope');
+});
 function build(d,tier='high',r=450,box=rect,lot) {
   const height=g.neighbourhoodHeight(d,box,edge);
   const terrain=g.terrainGeometry(d,{rect:box,radiusFt:r,tier,height});
@@ -293,7 +338,7 @@ test('all attributes finite; every builder respects the circle and defaults',()=
   assert.equal(g.terrainGeometry(data,{rect,height:h}).isBufferGeometry,true);
   assert.equal(g.roadGeometry(data,h,{}).index,null);
 });
-test('water is flat at the minimum polygon ground height; cover holes use bare ground',()=>{
+test('water is flat at the minimum polygon ground height; cover holes use lawn',()=>{
   const p=high.terrain.attributes.position, colours=high.terrain.attributes.color;
   const map=c.groundSampler(data.ground), waterMin=map(180,-250);
   let hole=0,water=0;
@@ -301,7 +346,7 @@ test('water is flat at the minimum polygon ground height; cover holes use bare g
     const x=p.getX(i),y=-p.getZ(i), colour=[colours.getX(i),colours.getY(i),colours.getZ(i)];
     if(x>180&&x<300&&y>-250&&y<-170) {water++;assert.ok(Math.abs(p.getY(i)-waterMin)<1e-4);}
     if(x>-155&&x<-120&&y>-35&&y<35) {
-      hole++; for(let j=0;j<3;j++) assert.ok(Math.abs(colour[j]-g.COVER_COLOURS.ground[j])<1e-6);
+      hole++; for(let j=0;j<3;j++) assert.ok(Math.abs(colour[j]/g.COVER_COLOURS.ground[j]-1)<=.06001);
     }
   }
   assert.ok(hole>0);assert.ok(water>0);
