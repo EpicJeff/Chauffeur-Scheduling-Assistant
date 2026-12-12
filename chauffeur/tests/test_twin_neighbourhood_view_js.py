@@ -220,7 +220,7 @@ await check('dense 500-house fixture stays inside both tier budgets',async()=>{
   assert.ok(n.draws<=(tier==='high'?25:15)&&n.triangles<=(tier==='high'?120000:50000));v.dispose();
  }
 });
-await check('measure dense 500-house fixture with eight openings each on both tiers',async()=>{
+await check('dense 500-house fixture with eight openings each stays inside both tier budgets',async()=>{
  const d=fixture();d.houses=Array.from({length:500},(_,i)=>house(-380+(i%25)*31,-320+Math.floor(i/25)*32,['gable','hip','flat'][i%3],0,20,14));
  d.houses.forEach(h=>{h.openings=Array.from({length:8},(_,j)=>({kind:'window',edge:j%4,at_ft:4+Math.floor(j/4)*8,width_ft:3,height_ft:4,sill_ft:2,storey:0}));});
  d.roads=Array.from({length:24},(_,i)=>({id:`dense-${i}`,cls:'street',width_ft:20,points:i%2?[[-600,-360+i*30],[600,-360+i*30]]:[[-360+i*30,-600],[-360+i*30,600]]}));
@@ -229,8 +229,10 @@ await check('measure dense 500-house fixture with eight openings each on both ti
   const v=mount(d,{tier});assert.equal(await v.ready,true);
   const meshes=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
   const houses={draws:meshes.length,triangles:meshes.reduce((n,o)=>n+o.geometry.index.count/3,0)};
-  console.log('VIEW_DENSE_EIGHT_OPENINGS',tier,JSON.stringify({houses,whole:v.counts(),built_houses:globalThis.houseTiming.houses}));
-  assert.ok(houses.draws<=12&&Number.isFinite(houses.triangles));assert.ok(v.counts().draws<=(tier==='high'?25:15));v.dispose();
+  const n=v.counts(),t=globalThis.houseTiming;
+  console.log('VIEW_DENSE_EIGHT_OPENINGS',tier,JSON.stringify({houses,whole:n,built_houses:t.houses,house_slices:t.slices.length,house_slice_max_ms:Math.max(...t.slices),house_max_atomic_ms:t.maxHouse,house_cpu_ms:t.slices.reduce((a,b)=>a+b,0),house_total_ms:t.total}));
+  assert.ok(houses.draws<=12&&houses.triangles<=60000);
+  assert.ok(n.draws<=(tier==='high'?25:15)&&n.triangles<=(tier==='high'?120000:50000));v.dispose();
  }
 });
 await check('hiddenFor detaches through wireframe updates and restores even on failure; disposal cannot resurrect',async()=>{

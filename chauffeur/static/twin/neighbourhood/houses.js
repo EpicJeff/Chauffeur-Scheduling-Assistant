@@ -39,7 +39,7 @@ function face(part,points,uvs,c) {
   for(let i=1;i<points.length-1;i++)part.indices.push(start,start+i,start+i+1);
 }
 
-export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,tier='high',colourFor=()=>null}={}) {
+export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,tier='high',nearFt=200,lowOpeningsFt=300,colourFor=()=>null}={}) {
   if(!rect)throw Error('Neighbourhood houses require rect');
   if(height.rect&&rect.some((v,i)=>v!==height.rect[i]))throw Error('rect option must match height.rect');
   centre??=[(rect[0]+rect[2])/2,(rect[1]+rect[3])/2];
@@ -57,6 +57,9 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,ti
     });
     if(outline.some(p=>Math.hypot(p[0]-centre[0],p[1]-centre[1])+over>radius)||roofCorners.some(p=>Math.hypot(p[0]-centre[0],p[1]-centre[1])>radius)
         ||mid[0]>rect[0]&&mid[0]<rect[2]&&mid[1]>rect[1]&&mid[1]<rect[3]){yield;continue;}
+    // Build-time detail follows the stage centre, independently for each house.
+    const distance=Math.hypot(mid[0]-centre[0],mid[1]-centre[1]),detail=high&&distance<=nearFt;
+    const openings=h.openings.filter(op=>(high||distance<=lowOpeningsFt)&&(detail||op.edge===h.front));
     const base=Math.min(...outline.map(p=>height(...p)),height(...mid)),plate=Math.min(...h.sections.map(s=>s.plate));
     const wall=part('wall:'+h.finish.cladding),roof=part('roof:'+h.finish.roof_material);
     const wc=tint(h.finish.wall,colourFor(h.finish.cladding,'walls')),rc=tint(h.finish.roof,colourFor(h.finish.roof_material,'roof')),tc=colour(h.finish.trim);
@@ -72,7 +75,7 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,ti
       return {a,b,length,at,quad};
     }
     for(let i=0;i<outline.length;i++) {
-      const e=edgeFrame(i),nx=Math.ceil(e.length/(high?3.5:6)),nz=Math.ceil((plate+1)/8);
+      const e=edgeFrame(i),nx=Math.ceil(e.length/(detail?3.5:6)),nz=Math.ceil((plate+1)/8);
       for(let x=0;x<nx;x++)for(let z=0;z<nz;z++)e.quad(wall,e.length*x/nx,e.length*(x+1)/nx,-1+(plate+1)*z/nz,-1+(plate+1)*(z+1)/nz,wc);
       // Split at section boundaries and all plane crossings: linear top edges
       // then meet the twin roof exactly, including two-section cross gables.
@@ -103,13 +106,13 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,ti
         // Small edge segments give stable interpolation of normals/UVs at the
         // long, low-detail eaves without introducing a grid of internal cuts.
         const boundary=[];
-        for(let i=0;i<poly.length;i++){const a=poly[i],b=poly[(i+1)%poly.length],n=high?Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])/6):1;for(let j=0;j<n;j++)boundary.push(mix(a,b,j/n));}
+        for(let i=0;i<poly.length;i++){const a=poly[i],b=poly[(i+1)%poly.length],n=detail?Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])/6):1;for(let j=0;j<n;j++)boundary.push(mix(a,b,j/n));}
         const uv=v=>{const slope=Math.hypot(p[0],p[1]);return slope<EPS?v:[(-p[1]*v[0]+p[0]*v[1])/slope,(p[0]*v[0]+p[1]*v[1])/slope*Math.sqrt(1+slope*slope)];};
         const mid=centroid(poly);
-        if(high)for(let i=0;i<boundary.length;i++){const vs=[mid,boundary[i],boundary[(i+1)%boundary.length]];face(roof,vs.map(v=>roofWorld(v,value(p,v))),vs.map(uv),rc);}
+        if(detail)for(let i=0;i<boundary.length;i++){const vs=[mid,boundary[i],boundary[(i+1)%boundary.length]];face(roof,vs.map(v=>roofWorld(v,value(p,v))),vs.map(uv),rc);}
         else face(roof,poly.map(v=>roofWorld(v,value(p,v))),poly.map(uv),rc);
         // Only section boundary edges get fascia, never ridges or hip seams.
-        if(high&&sec.kind!=='flat')for(let i=0;i<poly.length;i++){
+        if(detail&&sec.kind!=='flat')for(let i=0;i<poly.length;i++){
           const a=poly[i],b=poly[(i+1)%poly.length];
           if(![0,1].some(axis=>[r[0][axis],r[2][axis]].some(v=>Math.abs(a[axis]-v)<EPS&&Math.abs(b[axis]-v)<EPS)))continue;
           const za=value(p,a),zb=value(p,b),len=Math.hypot(b[0]-a[0],b[1]-a[1]);
@@ -125,21 +128,20 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,ti
           [[roofWorld(a,sec.plate+2),roofWorld(b,sec.plate+2),roofWorld(bb,sec.plate+2),roofWorld(aa,sec.plate+2)],[[0,0],[len,0],[len,inset],[0,inset]]]])face(wall,vs,uv,wc);
       }
     }
-    // Pick from this tier's visible windows, independently of doors/garages.
+    // Pick from this house's visible windows, independently of doors/garages.
     // Separate stable salts keep occupancy, count and window choice uncorrelated.
-    const windows=h.openings.filter(op=>op.kind==='window'&&(high||op.edge===h.front));
+    const windows=openings.filter(op=>op.kind==='window');
     const lit=new Set(random(h.id+':occupied')<.35?windows
       .map((op,i)=>({op,rank:random(h.id+':window:'+i)})).sort((a,b)=>a.rank-b.rank)
       .slice(0,1+Math.floor(random(h.id+':lit-count')*3)).map(v=>v.op):[]);
-    for(const op of h.openings){
-      if(!high&&op.edge!==h.front)continue;
+    for(const op of openings){
       const e=edgeFrame(op.edge),lo=Math.max(0,op.at_ft-op.width_ft/2),hi=Math.min(e.length,op.at_ft+op.width_ft/2),floor=op.storey*h.plate_ft,z0=floor+op.sill_ft,z1=Math.min(floor+h.plate_ft,z0+op.height_ft);
       if(hi<=lo||z1<=z0)continue;
       const col=op.kind==='window'?colour('#3a4651'):op.kind==='garage'?tc:tc.map(v=>v*.6);
       e.quad(part(op.kind==='garage'?'trim':lit.has(op)?'opening-lit':'opening'),lo,hi,z0,z1,col,.02);
-      if(high){const t=.35,tr=part('trim');e.quad(tr,lo-t,lo,z0-t,z1+t,tc,.025);e.quad(tr,hi,hi+t,z0-t,z1+t,tc,.025);e.quad(tr,lo,hi,z0-t,z0,tc,.025);e.quad(tr,lo,hi,z1,z1+t,tc,.025);}
+      if(detail){const t=.35,tr=part('trim');e.quad(tr,lo-t,lo,z0-t,z1+t,tc,.025);e.quad(tr,hi,hi+t,z0-t,z1+t,tc,.025);e.quad(tr,lo,hi,z0-t,z0,tc,.025);e.quad(tr,lo,hi,z1,z1+t,tc,.025);}
     }
-    if(h.stoop&&high){
+    if(h.stoop&&detail){
       const st=h.stoop,e=edgeFrame(st.edge),lo=st.at_ft-st.width_ft/2,hi=st.at_ft+st.width_ft/2,d=st.depth_ft,z=st.height_ft;
       const vs=[e.at(lo,0),e.at(hi,0),e.at(hi,0,d),e.at(lo,0,d),e.at(lo,z),e.at(hi,z),e.at(hi,z,d),e.at(lo,z,d)];
       for(const ids of [[0,3,2,1],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]]){

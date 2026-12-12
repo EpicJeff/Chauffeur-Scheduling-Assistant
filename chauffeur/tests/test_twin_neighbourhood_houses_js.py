@@ -10,6 +10,65 @@ const {houseParts,tint}=await import(pathToFileURL(input.root+'/static/twin/neig
 const {sectionHeight,planes}=await import(pathToFileURL(input.root+'/static/twin/twin_roof.js').href);
 function build(h,opts={},height=()=>3){const gen=houseParts({...fixture(),houses:h},height,{rect:[-10,-10,10,10],...opts});let step,yields=0;do{step=gen.next();if(!step.done)yields++;}while(!step.done);return {...step.value,yields};}
 const points=p=>Array.from({length:p.positions.length/3},(_,i)=>p.positions.slice(3*i,3*i+3));
+const triangles=out=>[...out.parts.values()].reduce((n,p)=>n+p.indices.length/3,0);
+const openingTriangles=out=>['opening','opening-lit'].reduce((n,key)=>n+(out.parts.get(key)?.indices.length||0)/3,0);
+const distanceCentre=[40,-30];
+function distanceHouse(distance,kind='hip'){
+ const h=house(distanceCentre[0]+distance,distanceCentre[1],kind,0,40,30);h.id='distance-house';h.front=2;
+ h.openings=Array.from({length:8},(_,j)=>({kind:'window',edge:j%4,at_ft:5+Math.floor(j/4)*8,width_ft:3,height_ft:4,sill_ft:2,storey:0}));
+ h.stoop={edge:2,at_ft:20,width_ft:6,depth_ft:4,height_ft:1};
+ h.shrubs=[[h.local.origin[0],-50,2]];h.trees=[[h.local.origin[0],-60,20]];return h;
+}
+test('high detail follows each outline centroid: 100 ft full, 260 ft exactly low with front openings only',()=>{
+ const opts={tier:'high',centre:distanceCentre};
+ for(const kind of ['gable','hip','flat']){
+  const near=distanceHouse(100,kind),far=distanceHouse(260,kind),hi=build([near],opts),distant=build([far],opts),low=build([far],{...opts,tier:'low'});
+  assert.equal(hi.houses,1);assert.equal(distant.houses,1);
+  assert.deepEqual(distant,low,'far high uses the same low builders and planting');
+  assert.ok(triangles(hi)>triangles(distant));assert.equal(distant.parts.has('trim'),false,'no opening borders, fascia or stoop');
+  const openings=[...['opening','opening-lit'].flatMap(key=>points(distant.parts.get(key)||{positions:[]}))];
+  assert.equal(openings.length,8,'only the two front window quads');
+  assert.ok(openings.every(p=>Math.abs(-p[2]-(distanceCentre[1]+15.02))<1e-6));
+  assert.deepEqual(build([near,far],opts).parts.get('wall:siding').indices.length,
+    hi.parts.get('wall:siding').indices.length+distant.parts.get('wall:siding').indices.length,'detail is per house in one build');
+ }
+ let litHouses=0;
+ for(let i=0;i<24;i++){
+  const h=distanceHouse(260);h.id='distance-night-'+i;
+  const out=build([h],opts),lit=out.parts.get('opening-lit');
+  assert.deepEqual(out,build([h],opts),'distance selection is deterministic');
+  if(lit){litHouses++;assert.ok(lit.indices.length<=12);assert.ok(points(lit).every(p=>Math.abs(-p[2]+14.98)<1e-6));}
+ }
+ assert.ok(litHouses>0,'exercise lit front windows on occupied far houses');
+});
+test('low houses beyond 300 ft omit all openings including lit windows and garage faces',()=>{
+ let selected=0;
+ for(let i=0;i<24;i++){
+  const h=distanceHouse(320);h.id='distance-night-'+i;
+  h.openings.push({kind:'garage',edge:h.front,at_ft:25,width_ft:6,height_ft:7,sill_ft:0,storey:0});
+  const out=build([h],{tier:'low',centre:distanceCentre});
+  assert.equal(out.houses,1);assert.equal(out.parts.has('opening'),false);assert.equal(out.parts.has('opening-lit'),false);assert.equal(out.parts.has('trim'),false);
+  const enabled=build([h],{tier:'low',centre:distanceCentre,lowOpeningsFt:320});
+  if(enabled.parts.has('opening-lit'))selected++;
+  assert.ok(triangles(enabled)>triangles(out));
+  assert.deepEqual(out.shrubs,enabled.shrubs);assert.deepEqual(out.trees,enabled.trees);
+ }
+ assert.ok(selected>0,'exercise suppression of otherwise lit windows');
+});
+test('detail and opening options honour inclusive distance boundaries and stage centre',()=>{
+ const opts={centre:distanceCentre},near=distanceHouse(100),far=distanceHouse(260);
+ assert.deepEqual(build([far],{...opts,nearFt:260}),build([far],{...opts,nearFt:1000}));
+ assert.deepEqual(build([near],{...opts,nearFt:99}),build([near],{...opts,tier:'low'}));
+ assert.deepEqual(build([distanceHouse(200)],opts),build([distanceHouse(200)],{...opts,nearFt:1000}));
+ assert.deepEqual(build([distanceHouse(200.001)],opts),build([distanceHouse(200.001)],{...opts,tier:'low'}));
+ assert.deepEqual(build([far],{...opts,lowOpeningsFt:0}),build([far],opts),'low opening cutoff does not apply to high tier');
+ const low={...opts,tier:'low'};
+ assert.equal(openingTriangles(build([distanceHouse(300)],low)),4);
+ assert.equal(openingTriangles(build([distanceHouse(300.001)],low)),0);
+ assert.equal(openingTriangles(build([near],{...low,lowOpeningsFt:99})),0);
+ assert.equal(openingTriangles(build([near],{...low,lowOpeningsFt:100,nearFt:0})),4);
+ assert.deepEqual(build([far],{...opts,nearFt:0}),build([far],{...opts,tier:'low'}));
+});
 test('every rotated roof triangle winds upward and agrees with its plane and stored normals',()=>{
  for(const kind of ['hip','gable','L','cross'])for(const tier of ['high','low']){
   const h=house(150,100,kind==='hip'?'hip':'gable',37,40,30);
