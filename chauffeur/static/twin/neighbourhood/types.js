@@ -123,7 +123,10 @@ function shellLevel(p,storey,plate=9) {
   });
   const sign=Math.sign(signedArea(p)),middle=offset(sign*.25),inner=offset(sign*.5);
   const left=sign>0?inner:p,right=sign>0?p:inner;
-  const levels=[{id,name:'Level '+(storey+1),elevation:storey*plate,ceiling:plate,outline:copy(p)}];
+  // The builder finds each wall's outside by probing .1 ft off its centreline
+  // against the level outline, so the outline is the centreline ring: an
+  // outer-face outline turns every wall's siding and battens inward.
+  const levels=[{id,name:'Level '+(storey+1),elevation:storey*plate,ceiling:plate,outline:copy(middle)}];
   const walls=levels.flatMap(l=>middle.map((from,i)=>({id:`${l.id}:w${i}`,level:l.id,from,to:middle[(i+1)%p.length],exterior:true,height:plate,thickness:.5,
     footprint:copy([left[i],left[(i+1)%p.length],right[(i+1)%p.length],right[i]]),
     // A face slot makes the builder give the inside its interior material.
