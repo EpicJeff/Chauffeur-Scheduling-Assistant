@@ -7893,7 +7893,8 @@ def house_bake_queue_enqueue(request: Request, body: dict = Body(...)):
     from services import twin_bake_queue
     who = _house_queue_actor(request, runner=False)
     return _house_queue_call(twin_bake_queue.enqueue, body.get('round'), body.get('key'),
-                             body.get('publish', False), (who.get('member') or {}).get('id'))
+                             body.get('publish', False), (who.get('member') or {}).get('id'),
+                             body.get('force', False))
 
 
 @app.post('/api/house/bake-queue/claim')

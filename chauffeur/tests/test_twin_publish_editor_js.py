@@ -51,7 +51,7 @@ DRIVER = GATE_DRIVER.split(' // Real applyOpNow queue scenarios')[0].replace(
  let starts=0;
  const fakeRuntime={key:async()=> 'editor-key',active:()=>true,state:()=>({}),start:()=>starts++};
  await bakeOptions.background.bake(fakeRuntime,false);
- assert.deepEqual(pcQueued,{round:rounds.at(-1).id,key:'editor-key',publish:false});assert.equal(starts,0);
+ assert.deepEqual(pcQueued,{round:rounds.at(-1).id,key:'editor-key',publish:false,force:false});assert.equal(starts,0);
  assert.equal(publishOptions.queue.active().id,'pc-job','Publish and Bake share the editor queue');
  await publishOptions.queue.cancel('pc-job');assert.equal(pcCancel,true);
  ok('connected editor Bake shares its queue with Publish, uses the draft round and cancels on the PC');

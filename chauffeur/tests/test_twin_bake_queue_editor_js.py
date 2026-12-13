@@ -2,6 +2,68 @@
 from pathlib import Path
 from twin_editor_dom import PRELUDE, run_node
 
+REGRESSIONS = r"""
+const {createBakeQueue,startEditorBake,jobMessage}=await import(file('static/twin/editor/bake_queue.js'));
+const {createStatusChip}=await import(file('static/twin/editor/status_chip.js'));
+const flush=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
+const poll=async()=>{document.dispatchEvent(new Event('visibilitychange'));await flush();};
+let failures=0;
+async function regression(name,fn){try{await fn();console.log('PASS '+name);}catch(e){failures++;console.error('FAIL '+name,e);}}
+await regression('history is baseline; live and enqueued finishes emit once across subscribers',async()=>{
+ let value={runner:{connected:true},active:null,recent:[{id:'old-fail',state:'failed',publish:true,error:'historic error'},{id:'old-done',state:'done',publish:true,publish_result:'published'}]};
+ globalThis.fetch=async(u,i={})=>Response.json(i.method==='POST'?{id:'here',state:'queued',publish:true}:value);
+ const q=createBakeQueue();let events=[],refreshes=0;const off=q.onFinished(j=>events.push(j));
+ const host=document.createElement('div');const chip=createStatusChip(host,{queue:q,getSnapshot:()=>({published:{matches:false}}),getRuntime:()=>({}),refresh:async()=>refreshes++});
+ try{
+  await flush();assert.deepEqual(events,[]);assert.equal(refreshes,0);assert.ok(!host.textContent.includes('historic error'));
+  await q.enqueue(1,'key',true);value={...value,recent:[{id:'here',state:'done',publish:true,publish_result:'published'}]};await poll();
+  assert.deepEqual(events.map(j=>j.id),['here']);assert.equal(refreshes,1);
+  off();let remount=[];const stop=q.onFinished(j=>remount.push(j));await poll();assert.deepEqual(remount,[]);
+  value={...value,active:{id:'live',state:'running',publish:true}};await poll();
+  value={...value,active:null,recent:[{id:'live',state:'failed',publish:true,error:'GPU gone'}]};await poll();await poll();
+  assert.deepEqual(remount.map(j=>j.id),['live']);assert.match(host.textContent,/GPU gone/);stop();
+ }finally{chip.dispose();off();q.dispose();}
+});
+await regression('Bake waits for initial read and force travels to enqueue',async()=>{
+ let resolve,calls=[],starts=0;globalThis.fetch=async(u,i={})=>i.method==='POST'?(calls.push(JSON.parse(i.body)),Response.json({id:'new',state:'queued'})):new Promise(r=>resolve=r);
+ const q=createBakeQueue();
+ try{
+  assert.equal(q.known(),false);const rt={key:async()=>'key',start:()=>starts++,now:()=>starts++};
+  const pending=startEditorBake(q,rt,()=>1,true);await flush();assert.equal(starts,0);assert.deepEqual(calls,[]);
+  resolve(Response.json({runner:{connected:true},active:null,recent:[]}));await pending;
+  assert.equal(q.known(),true);assert.deepEqual(calls[0],{round:1,key:'key',publish:false,force:true});
+  await startEditorBake(q,rt,()=>1);assert.equal(calls[1].force,false);
+ }finally{q.dispose();}
+});
+await regression('unknown Publish waits and uses runner after first read',async()=>{
+ let resolve,starts=0,posts=[];globalThis.fetch=async(u,i={})=>i.method==='POST'?(posts.push(JSON.parse(i.body)),Response.json({id:'p',state:'queued',publish:true})):new Promise(r=>resolve=r);
+ const q=createBakeQueue(),host=document.createElement('div');
+ const chip=createStatusChip(host,{queue:q,getSnapshot:()=>({current_round:1,lighting:'new',published:{matches:false,lighting:'old'}}),getRuntime:()=>({key:async()=>'key',state:()=>({}),start:()=>starts++})});
+ try{host.querySelectorAll('button').find(b=>b.textContent==='Publish').click();await flush();assert.equal(starts,0);assert.equal(posts.length,0);
+ resolve(Response.json({runner:{connected:true},active:null,recent:[]}));await flush();assert.equal(posts[0].publish,true);assert.equal(starts,0);
+ }finally{chip.dispose();q.dispose();}
+});
+await regression('ready times out at three seconds and two failed polls disconnect',async()=>{
+ const native=setTimeout,clear=clearTimeout;let timers=new Map(),id=0,fail=false,resolve;
+ globalThis.setTimeout=(fn,ms)=>{timers.set(++id,{fn,ms});return id;};globalThis.clearTimeout=id=>timers.delete(id);
+ globalThis.fetch=async()=>new Promise(r=>resolve=r);const unknown=createBakeQueue();
+ try{const ready=unknown.ready();const timeout=[...timers.values()].find(t=>t.ms===3000);assert.ok(timeout);timeout.fn();await ready;assert.equal(unknown.connected(),false);assert.equal(unknown.known(),true);
+ resolve(Response.json({runner:{connected:true},active:null,recent:[]}));await flush();assert.equal(unknown.connected(),true);
+ }finally{unknown.dispose();globalThis.setTimeout=native;globalThis.clearTimeout=clear;}
+ globalThis.fetch=async()=>{if(fail)throw Error('offline');return Response.json({runner:{connected:true},active:null,recent:[]});};
+ const q=createBakeQueue();try{await q.ready();fail=true;await poll();assert.equal(q.connected(),true);await poll();assert.equal(q.connected(),false);
+ fail=false;await poll();assert.equal(q.connected(),true);fail=true;await poll();assert.equal(q.connected(),true);
+ }finally{q.dispose();}
+});
+await regression('server codes use shared plain messages',async()=>{
+ for(const [code,message] of Object.entries({'skipped-draft-changed':'The draft changed while the PC baked. Publish again.','skipped-not-ready':'The PC bake was not ready to publish.','manifest-incomplete':'The PC bake did not finish every light.',replaced:'Replaced by a newer bake.'})){
+  assert.equal(jobMessage({error:code}),message);assert.equal(jobMessage({publish_result:code}),message);
+ }
+ assert.equal(jobMessage({state:'cancelled'}),'Cancelled on the PC');assert.equal(jobMessage({error:'GPU gone'}),'GPU gone');
+});
+process.exit(failures?1:0);
+"""
+
 DRIVER = r"""
 const {createBakeQueue,startEditorBake}=await import(file('static/twin/editor/bake_queue.js'));
 const {createStatusChip}=await import(file('static/twin/editor/status_chip.js'));
@@ -20,7 +82,7 @@ globalThis.fetch=async(url,init={})=>{
 const queue=createBakeQueue();await flush();assert.equal(queue.connected(),true);
 const runtime={key:async()=>{keys++;return 'atlas-key';},start:async()=>starts++,now:async()=>forces++,active:()=>true,state:()=>({})};
 await startEditorBake(queue,runtime,()=>round);assert.equal(starts,0);assert.equal(keys,1);
-assert.deepEqual(JSON.parse(calls.find(c=>c[1].method==='POST')[1].body),{round:2,key:'atlas-key',publish:false});
+assert.deepEqual(JSON.parse(calls.find(c=>c[1].method==='POST')[1].body),{round:2,key:'atlas-key',publish:false,force:false});
 await startEditorBake(queue,runtime,()=>round,true);assert.equal(forces,0);
 await queue.enqueue(2,'atlas-key',true);assert.equal(JSON.parse(calls.at(-1)[1].body).publish,true);
 let updates=[];const off=queue.subscribe(value=>updates.push(value));
@@ -55,8 +117,8 @@ releaseRead(Response.json({runner:{connected:false},active:null,recent:[]}));awa
 assert.equal(racing.active().id,'new-job','an older GET cannot erase an enqueue');racing.dispose();
 console.log('PASS enqueue survives an older poll response');
 // Real chip, driven by the same queue subscription that receives polling results.
-let listener,job=null,enqueues=[],refreshes=0,cancels=[],instantPosts=[],remoteConnected=true,snapshot={current_round:2,lighting:'new',published:{matches:false,lighting:'old'}};
-const remote={connected:()=>remoteConnected,active:()=>['queued','running'].includes(job?.state)?job:null,enqueue:async(...args)=>{enqueues.push(args);job={id:'publish',round:2,publish:true,state:'queued',progress:{done:0,total:3}};listener({active:job,recent:[]});return job;},cancel:async id=>cancels.push(id),subscribe:fn=>{listener=fn;return()=>{listener=null;};}};
+let listener,finishedListener,job=null,enqueues=[],refreshes=0,cancels=[],instantPosts=[],remoteConnected=true,snapshot={current_round:2,lighting:'new',published:{matches:false,lighting:'old'}};
+const remote={onFinished:fn=>{finishedListener=fn;return()=>finishedListener=null;},connected:()=>remoteConnected,active:()=>['queued','running'].includes(job?.state)?job:null,enqueue:async(...args)=>{enqueues.push(args);job={id:'publish',round:2,publish:true,state:'queued',progress:{done:0,total:3}};listener({active:job,recent:[]});return job;},cancel:async id=>cancels.push(id),subscribe:fn=>{listener=fn;return()=>{listener=null;};}};
 const host=document.createElement('div');document.body.append(host);
 const chip=createStatusChip(host,{queue:remote,getSnapshot:()=>snapshot,getRuntime:()=>runtime,refresh:async()=>refreshes++,post:async(...args)=>instantPosts.push(args)});
 const button=label=>host.querySelectorAll('button').find(b=>b.textContent===label);
@@ -64,10 +126,10 @@ button('Publish').click();await flush();assert.deepEqual(enqueues,[[2,'atlas-key
 assert.match(host.textContent,/Publishing on the PC: baking 0 of 3/);
 job={...job,state:'running',progress:{done:2,total:3}};listener({active:job,recent:[]});assert.match(host.textContent,/baking 2 of 3/);
 button('Cancel').click();await flush();assert.deepEqual(cancels,['publish']);
-job={...job,state:'done',publish_result:'published'};listener({active:null,recent:[job]});await flush();assert.equal(refreshes,1);
+job={...job,state:'done',publish_result:'published'};listener({active:null,recent:[job]});finishedListener(job);await flush();assert.equal(refreshes,1);
 listener({active:null,recent:[job]});await flush();assert.equal(refreshes,1,'terminal updates handled once');
-job={...job,id:'failed',state:'failed',error:'PC lost its GPU'};listener({active:null,recent:[job]});assert.match(host.textContent,/PC lost its GPU/);
-job={...job,id:'skipped',state:'done',error:null,publish_result:'skipped-draft-changed'};listener({active:null,recent:[job]});assert.match(host.textContent,/skipped-draft-changed/);
+job={...job,id:'failed',state:'failed',error:'PC lost its GPU'};listener({active:null,recent:[job]});finishedListener(job);assert.match(host.textContent,/PC lost its GPU/);
+job={...job,id:'skipped',state:'done',error:null,publish_result:'skipped-draft-changed'};listener({active:null,recent:[job]});finishedListener(job);assert.match(host.textContent,/The draft changed while the PC baked. Publish again./);
 job=null;runtime.state=()=>({complete:true,key:'fresh-key'});chip.update({});
 button('Publish').click();await flush();assert.deepEqual(instantPosts.pop(),['publish',{round:2,key:'fresh-key'}]);assert.equal(enqueues.length,1);
 runtime.state=()=>({});snapshot.lighting='old';chip.update({});button('Publish').click();await flush();
@@ -78,6 +140,8 @@ chip.dispose();assert.equal(listener,null);console.log('PASS PC Publish, progres
 """
 
 if __name__ == '__main__':
+    regression_code, regression_output = run_node(PRELUDE + REGRESSIONS, {'root': Path(__file__).resolve().parents[1].as_posix()})
+    print(regression_output)
     code, output = run_node(PRELUDE + DRIVER, {'root': Path(__file__).resolve().parents[1].as_posix()})
     print(output)
-    raise SystemExit(code)
+    raise SystemExit(code or regression_code)

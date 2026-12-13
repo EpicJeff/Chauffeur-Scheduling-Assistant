@@ -1,4 +1,5 @@
 import { withDraft } from '../draft_mode.js';
+import { jobMessage } from '../editor/bake_queue.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams, currentMaterial, applyMaterialParams } from '../twin_library.js';
 import { objectLightAt, resolveObjectLightPosition } from '../objects.js';
@@ -283,8 +284,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   controls.addEventListener('start', moved); controls.addEventListener('change', moved); controls.addEventListener('end', moved);
   let strip = null, status = null, button = null, resumeButton = null, legend = null, startButton = null, meter = null;
   let remoteCancel = null, remoteNote = null, fallbackNote = null, queueError = '', queuePosting = false;
-  let stopQueue = null;
-  const finishedJobs = new Set();
+  let stopQueue = null, stopFinished = null, drawnQueue = null, drawnRound = null;
   async function manualBake(force = false) {
     if (queuePosting) return;
     if (!background) return force ? controller.now() : controller.start();
@@ -329,7 +329,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
             try { await background.cancel(job.id); } catch (error) { queueError = error.message; showProgress(); }
           });
           remoteNote = document.createElement('span'); fallbackNote = document.createElement('span');
-          fallbackNote.style.color = 'var(--editor-muted)';
+          fallbackNote.className = 'editor-bake-fallback';
           fallbackNote.textContent = 'No background runner connected; baking in this tab.';
           strip.append(remoteCancel, remoteNote, fallbackNote);
         }
@@ -390,8 +390,11 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (resumeButton) { resumeButton.hidden = !(failure && (failureSource === 'bake' || authPaused)) && !resumePending || layerOverflow; resumeButton.disabled = running || !!blockReason; }
     if (mode === 'manual' && background && remoteCancel) {
       const job = background.active();
+      drawnRound = background.round();
       if (job) {
-        status.textContent = job.state === 'queued' ? 'Queued on the PC'
+        status.textContent = job.cancel_requested ? 'Cancelling on the PC'
+          : job.state === 'queued' ? 'Queued on the PC'
+          : !job.progress?.total ? 'Starting on the PC'
           : `Baking on the PC: ${job.progress?.done || 0} of ${job.progress?.total || 0}`;
         meter.hidden = job.state !== 'running' || !job.progress?.total;
         meter.max = job.progress?.total || 1; meter.value = job.progress?.done || 0;
@@ -401,7 +404,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       remoteNote.textContent = queueError || (job && job.round !== background.round()
         ? 'Edit made: the PC bake will be replaced on the next Bake' : '');
       remoteNote.hidden = !remoteNote.textContent;
-      fallbackNote.hidden = background.connected() || !!job || !allowed || !!blockReason
+      fallbackNote.hidden = background.known?.() === false || background.connected() || !!job || !allowed || !!blockReason
         || !(stale.length || staleGrids.length || inspectOnly && lights.length && editorManifest?.complete !== true);
       startButton.disabled ||= queuePosting; button.disabled ||= queuePosting;
     }
@@ -1066,7 +1069,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (inspectOnly && manifestRead && editorManifest && editedRound !== lightingChanged(editorManifest))
         editorFreshness(editorManifest);
       const next = blocked();
-      if (next === blockReason) { if (background) showProgress(); return; }
+      if (next === blockReason) { if (background && background.round() !== drawnRound) showProgress(); return; }
       blockReason = next;
       if (next) { ++generation; requested = false; pendingForce = pendingRun = false; baker?.cancel(); clearRetry(); }
       showProgress();
@@ -1160,7 +1163,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     },
     stop() {
       if (stopped) return;
-      stopped = true; stopQueue?.(); clearRetry(); baker?.cancel(); halt.abort(); clearTimeout(timer); codec?.stop(); strip?.remove();
+      stopped = true; stopQueue?.(); stopFinished?.(); clearRetry(); baker?.cancel(); halt.abort(); clearTimeout(timer); codec?.stop(); strip?.remove();
       document.removeEventListener?.('visibilitychange', onVisibility);
       view.renderer3.domElement.removeEventListener?.('pointerdown', down, { capture: true });
       if (mode === 'manual') {
@@ -1180,17 +1183,17 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     },
   };
   view.bake = controller;
-  if (mode === 'manual' && background) stopQueue = background.subscribe(value => {
-    if (!valid()) return;
-    showProgress();
-    const jobs = (value.recent || []).filter(job => !finishedJobs.has(job.id));
-    for (const job of jobs) finishedJobs.add(job.id);
-    const job = jobs[0];
-    if (job) {
+  if (mode === 'manual' && background) {
+    stopQueue = background.subscribe(value => {
+      if (!valid() || value === drawnQueue && background.round() === drawnRound) return;
+      drawnQueue = value; showProgress();
+    });
+    stopFinished = background.onFinished(job => {
+      if (!valid()) return;
       if (job.state === 'done') controller.refresh().catch(error => { if (valid()) { queueError = error.message; showProgress(); } });
-      else if (job.state === 'failed') { queueError = job.error || 'PC bake failed'; showProgress(); }
-    }
-  });
+      else { queueError = jobMessage(job); showProgress(); }
+    });
+  }
   function initialize() {
     if (mounting) return mounting;
     mounting = (async () => {

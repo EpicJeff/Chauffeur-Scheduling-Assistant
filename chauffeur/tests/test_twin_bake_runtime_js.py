@@ -121,9 +121,35 @@ await check('manual_key_prepares_once_without_baking_and_start_uses_that_key', a
     await desk.controller.start();assert.equal(desk.controller.state().key,key);assert.equal(desk.controller.state().complete,true);
   } finally {desk.controller.stop();}
 });
+await check('background_history_and_remount_never_replay_finished_jobs', async () => {
+  const {createBakeQueue}=await import(file('static/twin/editor/bake_queue.js'));
+  let remote={runner:{connected:true},active:null,recent:[{id:'old-failed',state:'failed',error:'old GPU error'},{id:'old-done',state:'done'}]};
+  const nativeFetch=globalThis.fetch;let resolveFirst,enqueued=0;
+  globalThis.fetch=async(u,i={})=>i.method==='POST'?Response.json({id:`here-${++enqueued}`,state:'queued'}):new Promise(r=>{if(resolveFirst===undefined)resolveFirst=r;else r(Response.json(remote));});
+  const queue=createBakeQueue(),background={...queue,round:()=>1,bake:async()=>{}};
+  let desk,refreshes=0;
+  const mount=async()=>{
+    desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
+    desk.controller.refresh=async()=>{refreshes++;};
+    await until(()=>desk.controller.state().stale.length===4,'idle editor ready');
+  };
+  const flush=async()=>{for(let n=0;n<20;n++)await new Promise(r=>setImmediate(r));};
+  const poll=async()=>{document.dispatchEvent(new Event('visibilitychange'));await flush();};
+  try {
+    await mount();
+    const fallback=()=>desk.host.children[0].children.find(n=>n.textContent==='No background runner connected; baking in this tab.');
+    assert.equal(fallback().hidden,true,'unknown runner does not show fallback');
+    resolveFirst(Response.json(remote));await flush();assert.equal(refreshes,0);assert.ok(!desk.host.textContent.includes('old GPU error'));
+    await queue.enqueue(1,'key',false);remote={...remote,recent:[{id:'here-1',state:'done'}]};await poll();await poll();assert.equal(refreshes,1);
+    desk.controller.stop();await mount();await poll();assert.equal(refreshes,1,'new mount with same queue does not replay done');
+    await queue.enqueue(1,'key',false);remote={...remote,recent:[{id:'here-2',state:'failed',error:'new GPU error'}]};await poll();await poll();
+    assert.ok(desk.host.textContent.includes('new GPU error'));desk.controller.stop();await mount();await poll();
+    assert.ok(!desk.host.textContent.includes('new GPU error'),'errors do not replay on remount');assert.equal(refreshes,1);
+  } finally {desk?.controller.stop();queue.dispose();globalThis.fetch=nativeFetch;}
+});
 await check('background_controls_follow_jobs_refresh_manifest_and_keep_edits_opt_in', async () => {
-  let job=null,listener,round=1,connected=false,cancelled=[],presses=0,refreshes=0;
-  const background={connected:()=>connected,active:()=>job,round:()=>round,
+  let job=null,listener,finishedListener,round=1,connected=false,cancelled=[],presses=0,refreshes=0;
+  const background={onFinished:fn=>{finishedListener=fn;return()=>finishedListener=null;},connected:()=>connected,active:()=>job,round:()=>round,
     bake:async()=>presses++,cancel:async id=>cancelled.push(id),subscribe:fn=>{listener=fn;return()=>listener=null;}};
   const desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
   try {
@@ -132,7 +158,14 @@ await check('background_controls_follow_jobs_refresh_manifest_and_keep_edits_opt
     assert.ok(desk.host.children[0].children.some(n=>!n.hidden&&n.textContent==='No background runner connected; baking in this tab.'));
     connected=true;job={id:'pc',round:1,state:'queued',progress:{done:0,total:4}};listener({active:job,recent:[]});
     assert.equal(output.textContent,'Queued on the PC');
+    const text=Object.getOwnPropertyDescriptor(Node.prototype,'textContent');let redraws=0;
+    Object.defineProperty(output,'textContent',{configurable:true,get(){return text.get.call(this);},set(v){redraws++;text.set.call(this,v);}});
+    desk.controller.syncBlocked();desk.controller.syncBlocked();assert.equal(redraws,0,'unchanged queue and round do not redraw');
+    delete output.textContent;
     buttons().find(b=>b.textContent==='Re-bake all lighting').dispatchEvent(new Event('click'));await sleep(20);assert.equal(presses,1);
+    job={...job,state:'running',progress:{done:0,total:0}};listener({active:job,recent:[]});assert.equal(output.textContent,'Starting on the PC');
+    job={...job,cancel_requested:true};listener({active:job,recent:[]});assert.equal(output.textContent,'Cancelling on the PC');
+    job={...job,cancel_requested:false};
     job={...job,state:'running',progress:{done:2,total:4}};listener({active:job,recent:[]});assert.equal(output.textContent,'Baking on the PC: 2 of 4');
     round=2;desk.controller.syncBlocked();assert.ok(desk.host.children[0].children.some(n=>!n.hidden&&n.textContent==='Edit made: the PC bake will be replaced on the next Bake'));
     assert.equal(presses,1,'edits never enqueue');
@@ -142,7 +175,7 @@ await check('background_controls_follow_jobs_refresh_manifest_and_keep_edits_opt
     try {await runner.controller.start();} finally {runner.controller.stop();}
     const remoteWrites=desk.server.writes().length;
     const native=desk.controller.refresh;desk.controller.refresh=async()=>{refreshes++;await native();};
-    const done={...job,state:'done'};job=null;listener({active:null,recent:[done]});
+    const done={...job,state:'done'};job=null;listener({active:null,recent:[done]});finishedListener(done);
     await until(()=>output.textContent.startsWith('Lighting is up to date'),'PC manifest refresh');
     listener({active:null,recent:[done]});assert.equal(refreshes,1);
     assert.equal(desk.server.writes().length,remoteWrites);assert.equal(desk.renderer.log.renders,0);

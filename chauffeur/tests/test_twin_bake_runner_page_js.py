@@ -187,13 +187,14 @@ await test('image loader authenticates protected image before assigning blob',as
  const undo=installImageAuth({ImageLoader},async u=>{fetched=u;return new Response(new Blob(['pixels']));},'https://host/prefix/');
  try{await new Promise((resolve,reject)=>new ImageLoader().load('https://host/prefix/api/house/twin/materials/a/x.png',resolve,undefined,reject));assert.ok(fetched.includes('/api/house/'));assert.ok(loaded.startsWith('blob:'));}finally{undo();}
 });
-await test('production boot waits for neighbourhood, mounts snapshot and probes before reload',async()=>{
+for(const force of [false,true]) await test(`production boot waits for house and manifest; force=${force}`,async()=>{
+ job.force=force;
  let mounts=[],headers=[],urls=[],reloads=0,clock=0,manifestReads=[];
  const base='https://host/ingress/';
  registerHooks({load(u,c,n){
   const sources={
    '/twin_view.js':`export async function mountTwin(host,options){globalThis.bootMounts.push(options);const view={ready:true,plan:options.plan,neighbourhood:{ready:new Promise(r=>globalThis.neighbourReady=r)}};options.bake.mount(view,{});return Object.assign(view,{dispose(){globalThis.bootDisposals++;}});}`,
-   '/bake/runtime.js':`export function mountBake(view,root,options){globalThis.bootOptions=options;globalThis.bakeMounts++;return {state:()=>({key:'exact-key',done:0,total:0,stale:[],blocked:'',baking:false}),cancel(){},stop(){}};}`,
+   '/bake/runtime.js':`export function mountBake(view,root,options){globalThis.bootOptions=options;globalThis.bakeMounts++;let baking=false;return {state:()=>({key:'exact-key',done:0,total:0,stale:[],blocked:'',baking}),async now(){globalThis.forceRuns++;baking=true;await new Promise(r=>setTimeout(r,300));baking=false;globalThis.forceFinished=true;},cancel(){},stop(){}};}`,
    '/bake/lightmap_material.js':`throw Error('runner must not import loadAtlas pre-check');`,
    '/bake/key_inputs.js':`throw Error('runner must not import keyInputs pre-check');`,
    '/twin_library.js':`export const base=()=>globalThis.window.chfBase;export function refreshMaterials(){}`
@@ -203,6 +204,7 @@ await test('production boot waits for neighbourhood, mounts snapshot and probes 
   return n(u,c);
  },resolve(s,c,n){if(s==='three')return {url:'runner-test:three',shortCircuit:true};return n(s,c);}});
  const status={};globalThis.bootMounts=mounts;globalThis.bootDisposals=0;globalThis.bakeMounts=0;
+ globalThis.forceRuns=0;globalThis.forceFinished=false;globalThis.neighbourReady=null;
  globalThis.window={chfBase:'../../'};globalThis.document={getElementById:id=>id==='runner-status'?status:{},createElement:()=>({getContext:()=>({RENDERER:1,getExtension:()=>null,getParameter:()=> 'ANGLE NVIDIA'})})};
  globalThis.location={href:base+'house/twin/bake-runner?runner_token=secret&runner=pc-test',reload(){reloads++;}};
  globalThis.history={replaceState(a,b,u){location.href=u;}};const items=new Map();globalThis.sessionStorage={getItem:k=>items.get(k),setItem:(k,v)=>items.set(k,v)};
@@ -210,7 +212,7 @@ await test('production boot waits for neighbourhood, mounts snapshot and probes 
   if(i.headers)headers.push(i.headers.get('X-Runner-Token'));const p=String(u);urls.push(p);
   if(p.endsWith('/claim'))return response({job});if(p.endsWith('/house'))return response(house);
   if(p.endsWith('/kit/kit'))return response({manifest:{}});
-  if(p.endsWith('/bakes/exact-key')){manifestReads.push(clock);return response({complete:manifestReads.length===3});}return response({});
+  if(p.endsWith('/bakes/exact-key')){manifestReads.push(clock);if(force)assert.equal(globalThis.forceFinished,true,'must finish forced run before accepting old complete manifest');return response({complete:force||manifestReads.length===3});}return response({});
  };
  const nativeNow=Date.now,nativeTimeout=globalThis.setTimeout;
  Date.now=()=>clock;globalThis.setTimeout=(fn,ms)=>{clock+=ms;queueMicrotask(fn);return 0;};
@@ -225,7 +227,7 @@ await test('production boot waits for neighbourhood, mounts snapshot and probes 
  assert.equal(mounts[0].liveUpdates,false);
  assert.deepEqual(await (await globalThis.bootOptions.api('api/house/live?draft=1')).json(),house.live);
  assert.ok(headers.every(h=>h==='secret'));assert.ok(!location.href.includes('runner_token'));
- assert.deepEqual(manifestReads,[0,1000,2000]);
+ assert.equal(globalThis.forceRuns,force?1:0);assert.deepEqual(manifestReads,force?[300]:[0,1000,2000]);
  assert.ok(urls.every(u=>!u.includes('api/house/live')&&!u.includes('api/house/twin/weather-state')&&!u.includes('api/stream')));
 });
 await test('real catalogue watchers skip streams on runner and retain defaults',async()=>{

@@ -1,3 +1,5 @@
+import { jobMessage } from './bake_queue.js';
+
 export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh, reset, confirmReset, queue } = {}) {
   const state = document.createElement('span'), spend = document.createElement('span'), estimate = document.createElement('span');
   // B15 superseded by the owner, 2026-11-21: this chip hosts the manual bake
@@ -21,7 +23,6 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
   preview.setAttribute('target', '_blank'); preview.setAttribute('rel', 'noopener');
   publishGroup.append(live, publish, preview, back, cancel, note); host.append(publishGroup);
   let pending = null, posting = false, timer = null, noticeTimer = null, disposed = false;
-  const finishedJobs = new Set();
   const remote = () => { const job = queue?.active(); return job?.publish ? job : null; };
   const runtimeState = () => getRuntime?.()?.state?.() || {};
   const fresh = bake => bake.complete === true && !!bake.key && !bake.baking && !bake.paused
@@ -37,7 +38,9 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     const differs = snapshot?.published?.matches === false;
     const bake = runtimeState();
     const job = remote();
-    live.textContent = job ? `Publishing on the PC: baking ${job.progress?.done || 0} of ${job.progress?.total || 0}`
+    live.textContent = job ? job.cancel_requested ? 'Cancelling on the PC'
+      : job.state === 'running' && !job.progress?.total ? 'Starting on the PC'
+      : `Publishing on the PC: baking ${job.progress?.done || 0} of ${job.progress?.total || 0}`
       : pending ? `Publishing: baking ${bake.done || 0} of ${bake.total || 0}` : differs ? 'Draft not live' : 'Live';
     publish.hidden = preview.hidden = back.hidden = !differs || !!pending || !!job;
     cancel.hidden = !pending && !job;
@@ -73,6 +76,17 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     if (snapshot.lighting != null && snapshot.lighting === snapshot.published.lighting) { await send(round, null); return; }
     if (bake.blocked) { tell(bake.blocked); drawPublish(); return; }
     const runtime = getRuntime?.();
+    if (queue?.ready) {
+      posting = true; drawPublish();
+      try {
+        await queue.ready();
+        if (disposed) return;
+        if (getSnapshot().current_round !== round || runtime.active?.() === false)
+          throw new Error('Edit made: publish cancelled');
+        if (runtimeState().blocked) throw new Error(runtimeState().blocked);
+      } catch (error) { tell(error.message); return; }
+      finally { posting = false; if (!disposed) drawPublish(); }
+    }
     if (queue?.connected()) {
       if (!runtime?.key) { tell('Lighting bake is not available on this view.'); drawPublish(); return; }
       posting = true; drawPublish();
@@ -130,19 +144,17 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     checkPending(); drawPublish();
   }
   update({ state: null, cost: 0, estimate: null });
-  const stopQueue = queue?.subscribe(value => {
+  const stopQueue = queue?.subscribe(() => { if (!disposed) drawPublish(); });
+  const stopFinished = queue?.onFinished(job => {
     if (disposed) return;
-    const jobs = (value.recent || []).filter(job => job.publish && !finishedJobs.has(job.id));
-    for (const job of jobs) finishedJobs.add(job.id);
-    const job = jobs[0];
-    if (job) {
+    if (job.publish) {
       if (job.state === 'done' && job.publish_result === 'published') {
         Promise.resolve().then(() => refresh()).catch(error => { if (!disposed) { tell(error.message); drawPublish(); } });
       } else if (job.state === 'done' || job.state === 'failed' || job.state === 'cancelled') {
-        tell(job.error || job.publish_result || (job.state === 'cancelled' ? 'Publish cancelled' : 'PC bake failed'));
+        tell(job.state === 'cancelled' && !job.error ? 'Publish cancelled' : jobMessage(job));
       }
     }
     drawPublish();
   });
-  return { update, bakeHost: relight, dispose() { disposed = true; stopQueue?.(); drop(); clearTimeout(noticeTimer); } };
+  return { update, bakeHost: relight, dispose() { disposed = true; stopQueue?.(); stopFinished?.(); drop(); clearTimeout(noticeTimer); } };
 }

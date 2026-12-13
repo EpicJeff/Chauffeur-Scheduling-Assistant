@@ -36,6 +36,24 @@ def test_validation_and_deduplication():
     assert queue.status()['active']['progress']['done'] == 0
 
 
+def test_force_validation_upgrade_and_legacy_default():
+    seed()
+    for bad in (None, 1, 'true', []):
+        raises(ValueError, queue.enqueue, ts.current_id(), KEY, False, None, bad)
+    job = add()
+    assert job['force'] is False
+    upgraded = queue.enqueue(ts.current_id(), KEY, True, None, True)
+    assert upgraded['id'] == job['id'] and upgraded['force'] is True and upgraded['publish'] is True
+    assert add()['force'] is True
+    state = json.loads(queue._path().read_text(encoding='utf-8'))
+    del state['jobs'][0]['force']
+    queue._path().write_text(json.dumps(state), encoding='utf-8')
+    assert queue.get(job['id'])['force'] is False
+    assert queue.claim('pc')['force'] is False
+    seed()
+    assert queue.enqueue(ts.current_id(), KEY, False, None, True)['force'] is True
+
+
 def test_replacement_claim_and_cancel():
     seed()
     first = add()

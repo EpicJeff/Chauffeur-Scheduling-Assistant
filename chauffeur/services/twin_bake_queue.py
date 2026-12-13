@@ -35,6 +35,8 @@ def _load():
         required = {'id', 'state', 'round', 'key', 'heartbeat', 'updated', 'created', 'cancel_requested'}
         if any(not isinstance(job, dict) or not required.issubset(job) for job in state['jobs']):
             raise ValueError('Bake queue jobs must be objects with all required fields.')
+        for job in state['jobs']:
+            job.setdefault('force', False)
         return {'jobs': state['jobs']}
     except FileNotFoundError:
         return {'jobs': []}
@@ -88,12 +90,14 @@ def _claimed(state, job_id, runner):
     return job
 
 
-def enqueue(round_id, key, publish, asked_by):
+def enqueue(round_id, key, publish, asked_by, force=False):
     twin_bakes.check_key(key)
     if type(round_id) is not int:
         raise ValueError('Choose a house round.')
     if type(publish) is not bool:
         raise ValueError('Publish must be a boolean.')
+    if type(force) is not bool:
+        raise ValueError('Force must be a boolean.')
     with twin_store.LIFECYCLE, twin_store._LOCK, _LOCK:
         if not any(r['id'] == round_id for r in twin_store.rounds()):
             raise LookupError('House round not found.')
@@ -101,8 +105,8 @@ def enqueue(round_id, key, publish, asked_by):
         for job in state['jobs']:
             if (job['state'] in _UNFINISHED and not job['cancel_requested']
                     and job['round'] == round_id and job['key'] == key):
-                if publish and not job['publish']:
-                    job.update(publish=True, updated=now)
+                if publish and not job['publish'] or force and not job['force']:
+                    job.update(publish=job['publish'] or publish, force=job['force'] or force, updated=now)
                     _save(state)
                 return deepcopy(job)
         for job in state['jobs']:
@@ -111,7 +115,7 @@ def enqueue(round_id, key, publish, asked_by):
             elif job['state'] == 'running':
                 job.update(cancel_requested=True, updated=now)
         job = {'id': secrets.token_hex(8), 'round': round_id, 'key': key,
-               'publish': publish, 'state': 'queued',
+               'publish': publish, 'force': force, 'state': 'queued',
                'progress': {'done': 0, 'total': 0, 'phase': 'queued'},
                'asked_by': asked_by, 'created': now, 'updated': now,
                'claimed_by': None, 'heartbeat': None, 'cancel_requested': False,

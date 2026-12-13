@@ -117,9 +117,13 @@ def test_http_queue_and_bake_uploads():
         token = mint(c)
         headers = {'X-Runner-Token': token, 'X-Bake-Owner': 'pc-test'}
         assert c.client.post(QUEUE + '/claim', headers=c.mum, json={'runner': 'pc-test'}).status_code == 403
-        response = c.client.post(QUEUE, headers=c.mum, json={'round': ts.current_id(), 'key': KEY, 'publish': True})
+        for force in (None, 'true', 1):
+            assert c.client.post(QUEUE, headers=c.mum,
+                                 json={'round': ts.current_id(), 'key': KEY, 'force': force}).status_code == 400
+        response = c.client.post(QUEUE, headers=c.mum, json={'round': ts.current_id(), 'key': KEY, 'publish': True, 'force': True})
         assert response.status_code == 200, response.text
         job = response.json()
+        assert job['force'] is True
         assert job['asked_by'] == 'mum'
         original_plan = ts.current()
         base = QUEUE + '/jobs/' + job['id']
@@ -132,6 +136,7 @@ def test_http_queue_and_bake_uploads():
         assert house['plan'] == original_plan
         assert house['lighting'] == ts.round_lighting(job['round'])
         assert house['revision']['round'] == job['round']
+        assert house['job']['force'] is True
         assert c.client.get(base + '/house', headers=c.mum).json()['live'] == original_live
         assert house['live']['rooms'] == original_live['rooms']
         draft_live = c.client.get('/api/house/live?draft=1', headers=c.mum).json()
@@ -141,6 +146,7 @@ def test_http_queue_and_bake_uploads():
             assert c.client.post(QUEUE + '/claim', headers=headers, json={'runner': runner}).status_code == 400
         result = c.client.post(QUEUE + '/claim', headers=headers, json={'runner': 'pc-test'})
         assert result.status_code == 200 and result.json()['job']['id'] == job['id'], result.text
+        assert result.json()['job']['force'] is True
         assert c.client.post(base + '/progress', headers=headers,
                              json={'runner': 'other', 'done': 0, 'total': 1, 'phase': 'bake'}).status_code == 409
         result = c.client.post(base + '/progress', headers=headers,

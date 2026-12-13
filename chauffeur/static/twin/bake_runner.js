@@ -130,7 +130,7 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
           assertAuth(); if (fault) throw fault;
           if (!active.signal.aborted) {
             current = { ...current, phase: 'bake' };
-            await bake(mounted.view, snapshot, report, active.signal, job.key);
+            await bake(mounted.view, snapshot, report, active.signal, job.key, job.force === true);
             assertAuth(); if (fault) throw fault;
             ok = !active.signal.aborted;
           }
@@ -230,7 +230,7 @@ export async function bootRunner() {
       view.lighting = house.lighting;
       return { view, dispose: () => view.dispose() };
     },
-    bake: async (view, snapshot, report, signal, expectedKey) => {
+    bake: async (view, snapshot, report, signal, expectedKey, force) => {
       await waitForHouse(view);
       if (signal.aborted) return;
       const controller = mountBake(view, root, { mode: 'auto', api: snapshot, poll: 0, allowEmpty: true, expectedKey,
@@ -238,13 +238,20 @@ export async function bootRunner() {
       const cancel = () => controller.cancel();
       signal.addEventListener('abort', cancel);
       let lastManifest = -Infinity;
+      let forced = !force;
       try {
         while (!signal.aborted) {
           const state = controller.state();
           if (state.error) throw new Error(state.error);
           if (state.blocked && !state.blocked.startsWith('Checking')) throw new Error(state.blocked);
           await report({ done: state.done, total: state.total, phase: 'bake' });
-          if (state.key === expectedKey && !state.blocked && !state.baking && !state.stale.length && Date.now() - lastManifest >= 1000) {
+          if (signal.aborted) break;
+          if (!forced && state.key === expectedKey && !state.blocked && !state.baking && !state.paused && !state.retryAt) {
+            // now() resolves after the forced run; an old complete manifest is
+            // not evidence that this request has actually re-baked anything.
+            await controller.now(); forced = true; continue;
+          }
+          if (forced && state.key === expectedKey && !state.blocked && !state.baking && !state.stale.length && Date.now() - lastManifest >= 1000) {
             lastManifest = Date.now();
             const manifest = await json(snapshot, `api/house/bakes/${expectedKey}`);
             if (manifest.complete === true) return;
