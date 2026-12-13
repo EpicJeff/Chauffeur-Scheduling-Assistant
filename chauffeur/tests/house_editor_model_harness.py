@@ -87,6 +87,8 @@ def seed(mutate=None):
     if mutate:
         plan = mutate(plan) or plan
     twin_store.push_round(plan, 'build')
+    # Shared by panel fixtures as well as editors: start from the same house.
+    twin_store.publish(twin_store.current_id())
 
 
 def serve(mutate=None, *, seed_fn=None):

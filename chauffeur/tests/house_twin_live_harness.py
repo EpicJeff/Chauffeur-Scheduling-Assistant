@@ -278,6 +278,12 @@ def _linked(model):
                                  'offset': 0, 'src': {'person': True}})
 
 
+def publish_draft(key=None):
+    """Make the fixture draft (and its optional completed bake) visible to viewers."""
+    from services import twin_store
+    return twin_store.publish(twin_store.current_id(), key)
+
+
 def reset(rules=None):
     """The seeded house, three rooms linked, the placements; HA connected; the grid set."""
     from services import twin_store
@@ -289,6 +295,7 @@ def reset(rules=None):
         _linked(model)
         return model
     twin_store.update_model(mutate, 'edit', note='twin live reset')
+    publish_draft()
 
 
 def live_route():

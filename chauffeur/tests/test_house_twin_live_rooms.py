@@ -565,6 +565,7 @@ def scenario_yard_room_target_orbits_it():
         room = model['site']['yard_rooms'][-1]
         return twin_model_ops.apply(model, {'op': 'update_site_shape', 'list': 'yard_rooms', 'id': room['id'], 'name': 'Pool deck'})[0]
     twin_store.update_model(yard, 'edit', note='yard room fixture')
+    L.publish_draft()
     room_id = twin_store.current_model()['site']['yard_rooms'][-1]['id']
     with s.browser(launch_args=L.GPU_ARGS) as page:
         L.open_twin(page, s, query='tier=low&test=1&panel=true&kiosk=true')

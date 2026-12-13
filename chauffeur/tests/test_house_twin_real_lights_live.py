@@ -273,6 +273,7 @@ def changing_on_ceiling():
              'offset': 0, 'device': 'dev-changing-light'}]
         return model
     twin_store.update_model(mutate, 'edit', note='real lights: the Changing light on its ceiling')
+    L.publish_draft()
 
 
 # --- scenarios ------------------------------------------------------------------------

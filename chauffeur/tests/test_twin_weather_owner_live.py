@@ -79,6 +79,7 @@ def seed_furniture():
              'scale_axes': [1, .02, 1]}])
         return model
     twin_store.update_model(place, 'edit', note='owner weather test fixture furniture')
+    L.publish_draft()
 
 
 def weather(condition='sunny', *, wind=0, visibility=None, snow_cm=0):

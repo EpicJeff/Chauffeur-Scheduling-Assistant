@@ -130,13 +130,29 @@ def start_editor_bake(page):
     page.get_by_role('button', name='Bake lighting', exact=True).click(timeout=90000)
 
 
+def publish_baked(page, served, baked=None):
+    """Publish the completed editor key as the fixture parent before viewer reads."""
+    from services import twin_store
+    baked = baked if baked is not None else state(page)
+    key = baked.get('key')
+    check(isinstance(key, str) and KEY_RE.fullmatch(key), ('editor has a bake key', baked))
+    manifest = stored_manifest(key)
+    check(manifest and manifest.get('complete') is True, ('editor bake is complete', manifest))
+    response = page.request.post(served.url('api/house/twin/publish'),
+                                 headers={'X-Member-Token': H.STATE['token']},
+                                 data={'round': twin_store.current_id(), 'key': key})
+    check(response.status == 200, ('parent publishes the editor bake', response.status, response.text()))
+    check(response.json()['key'] == key, 'published bake key is the editor key')
+    return baked
+
+
 def bake_elsewhere(page, served):
     context, editor = other_page(page)
     try:
         open_editor(editor, served)
         if state(editor)['stale']:
             start_editor_bake(editor)
-        return wait_baked(editor)
+        return publish_baked(editor, served, wait_baked(editor))
     finally:
         context.close()
 
@@ -321,6 +337,7 @@ def move_hall_light(u=.25, v=.3):
                 d['host'] = {'floor': L.HALL, 'u': u, 'v': v}
         return model
     twin_store.update_model(mutate, 'edit', note='bake: the Hall light moved by hand')
+    L.publish_draft()
 
 
 def lum(p):
@@ -427,6 +444,7 @@ def scenario_editor_button_bake_lands():
         check(w[-1] == ('PUT', key), ('the manifest is written last', w[-6:]))
         check(any(m_ == 'POST' for m_, _ in w), ('pages were uploaded', w))
 
+        publish_baked(page, s, st)
         # A new page finds the bake: nothing stale, nothing uploaded, every light drawn baked.
         before = len(seen)
         open_desk(page, s)
@@ -831,6 +849,7 @@ def scenario_progress_words():
         check(page.get_by_text(re.compile(r'Baking lights')).locator('visible=true').count() == 0, 'the words go once the bake is done')
         button = page.get_by_role('button', name=BAKE_NOW, exact=True).locator('visible=true')
         check(button.count() == 1 and button.first.is_enabled(), (f'{BAKE_NOW!r} is offered in the editor', button.count()))
+        publish_baked(page, s)
         L.no_errors(s)
     with s.browser(launch_args=L.GPU_ARGS) as page:
         open_wall(page, s)
@@ -873,6 +892,7 @@ def scenario_two_tabs_bake_without_tearing():
         for entry in list(m['lights'].values()):
             check(entry['page'] in files, ('every page the manifest names exists', entry, sorted(files)))
 
+        publish_baked(page, s, first)
         # Neither tab's write lost the other's channel: each Kitchen light lights the floor on its own.
         open_desk(other, s)
         wait_until(other, lambda: set(BAKED) <= fresh(other), 120, ('the reopened tab draws the bake', sorted(fresh(other))))
@@ -920,6 +940,7 @@ def scenario_wall_opened_before_the_bake_picks_it_up():
             start_editor_bake(desk)
             st = wait_baked(desk)
             check(st['key'] == wall_key, ('the wall polls the very key the desk bakes', wall_key, st['key']))
+            publish_baked(desk, s, st)
             check(not H.unexpected(desk_errors), H.unexpected(desk_errors))
         finally:
             context.close()
@@ -974,6 +995,7 @@ def scenario_terraces_foundation_and_heavy_import_share_the_wall_bake():
 
     try:
         twin_store.update_model(place, 'edit', note='bake identity terrain/import regression')
+        L.publish_draft()
         with s.browser(launch_args=L.GPU_ARGS) as wall:
             seen = bake_requests(wall)
             wall_models = []
@@ -991,7 +1013,9 @@ def scenario_terraces_foundation_and_heavy_import_share_the_wall_bake():
                         if f"/{imported['id']}/model.gltf" in request.url else None)
                 open_editor(desk, s)
                 start_editor_bake(desk)
-                check(wait_baked(desk)['key'] == wall_key, 'authored terrain/import key is shared')
+                st = wait_baked(desk)
+                check(st['key'] == wall_key, 'authored terrain/import key is shared')
+                publish_baked(desk, s, st)
                 check(desk_models and not wall_models, 'High fetches the model; Low keeps its stand-in')
                 terrain_count = """() => {let n=0; window.__twin.groups.site.traverse(m=>{
                     if(m.userData.terrain) n+=m.geometry.attributes.position.count;}); return n;}"""
@@ -1048,6 +1072,7 @@ def scenario_editor_bakes_and_viewer_is_status_only():
             page.mouse.up(button='right')
         wait_baked(page)
         check('Lighting is up to date' in chip.text_content(), chip.text_content())
+        publish_baked(page, s)
         open_desk(page, s)
         wait_baked(page)
         check(state(page)['baked'] == [], 'viewer only loads the editor bake')
@@ -1121,6 +1146,7 @@ def scenario_open_plan_light_crosses_the_invisible_wall():
         return model
 
     twin_store.update_model(open_plan, 'edit', note='reach test: Kitchen and Hall share an invisible wall')
+    L.publish_draft()
     clear_bakes()
     try:
         with s.browser(launch_args=L.GPU_ARGS) as page:

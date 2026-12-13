@@ -92,6 +92,7 @@ def setup():
             'rotation': 30, 'width': 9, 'depth': 18, 'host': {'ground': True, 'at': SPOT_AT},
         })[0]
     twin_store.update_model(park, 'edit', note='Car model browser parking fixture')
+    L.publish_draft()
     return served
 
 

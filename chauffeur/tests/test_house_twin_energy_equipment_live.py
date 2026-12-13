@@ -102,6 +102,7 @@ def scenario_exact_zone_device_panel_meter_endpoints_and_deleted_meter_prompt():
         ref=twin_energy.read()['locations']['grid']
         twin_store.update_model(lambda m:twin_model_ops.apply(m,dict(op='delete',building=ref['building'],id=ref['id']))[0],
                                 'edit',note='Browser: remove meter')
+        L.publish_draft()
         # Like other structural house edits, the current twin model refreshes on reload.
         page.reload();page.wait_for_function('() => !!window.__twin?.live')
         page.get_by_role('button',name='Energy',exact=True).click(modifiers=['Shift'])
@@ -148,6 +149,7 @@ def scenario_garage_charger_two_coloured_cars_pulse_card_and_program_reuse():
         twin_energy.save(mapping)
         return model
     twin_store.update_model(equip,'edit',note='Browser: garage charger and two parking spots')
+    L.publish_draft()
     with served.browser(launch_args=L.GPU_ARGS) as page:
         L.open_twin(page,served,query='tier=low&test=1&panel=true&kiosk=true')
         page.get_by_role('button',name='All',exact=True).click()
@@ -224,6 +226,7 @@ def scenario_nearer_petrol_car_never_gets_the_ev_cable_and_shows_fuel():
         twin_energy.save(mapping)
         return model
     twin_store.update_model(equip,'edit',note='Browser: petrol nearer than EV to active charger')
+    L.publish_draft()
     with served.browser(launch_args=L.GPU_ARGS) as page:
         L.open_twin(page,served,query='tier=low&test=1&panel=true&kiosk=true')
         page.get_by_role('button',name='Energy',exact=True).click(modifiers=['Shift'])
