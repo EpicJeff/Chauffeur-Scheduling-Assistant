@@ -54,11 +54,14 @@ class RecipeTests(unittest.TestCase):
                             luminance = (linear @ np.array([.2126, .7152, .0722])).mean()
                             chroma = np.ptp(srgb.mean(axis=(0, 1)))
                             if entry.get('tintable', True):
-                                low, high = (.40, .55) if mid == 'slate_roof' else (.55, .75)
+                                low, high = (.57, .67) if mid == 'slate_roof' else (.76, .84)
                                 self.assertTrue(low <= luminance <= high, (mid, luminance))
                                 self.assertLessEqual(chroma, .03)
                             else:
                                 self.assertGreater(chroma, .06)
+                                low, high = {'brick_red': (.18, 1), 'brick_brown': (.12, 1),
+                                             'brick_buff': (.30, .40)}[mid]
+                                self.assertTrue(low <= luminance <= high, (mid, luminance))
                     print('RECIPE ' + json.dumps(dict(id=mid, seconds=round(elapsed, 3), sizes=sizes,
                                                        luminance=round(float(luminance), 5), chroma=round(float(chroma), 5))))
 
@@ -69,7 +72,8 @@ class RecipeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='mat43-cache-') as scratch, \
                 patch.object(twin_store, 'DATA_DIR', scratch), \
                 patch.object(twin_library, '_urlopen', side_effect=AssertionError('network')):
-            target = Path(scratch) / 'library' / mid
+            revision = twin_library.manifest()[mid]['recipe_revision']
+            target = Path(scratch) / 'library' / f'{mid}-r{revision}'
             def observe(asset_id, stage):
                 self.assertFalse(target.exists())
                 self.assertNotEqual(Path(stage), target)
@@ -82,6 +86,56 @@ class RecipeTests(unittest.TestCase):
                 self.assertEqual(generate.call_count, 1)
                 self.assertEqual(stamps, {p.name: p.stat().st_mtime_ns for p in target.iterdir()})
             self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_physical_lap_wedge_and_shadow(self):
+        n = recipes.SIZE-1
+        for mid in ('lap_siding_smooth', 'lap_siding_cedar', 'dutch_lap_vinyl'):
+            with self.subTest(material=mid):
+                height, srgb, _ = recipes._fields(mid, n)
+                tile = recipes.RECIPES[mid][1]
+                courses = 8 if mid == 'dutch_lap_vinyl' else 6
+                inches = ((np.arange(n)/n*courses+.35)%1)*tile[1]*12/courses
+                face = (inches>2) & (inches<2.6)
+                shadow = (inches>.05) & (inches<.30)
+                linear = recipes._linear(srgb).mean(axis=2)
+                # Exclude the symmetric JPEG border, not the end joints.
+                ratio = np.median(linear[shadow, 16:-16])/np.median(linear[face, 16:-16])
+                self.assertTrue(.64 <= ratio <= .71, (mid, 'butt shadow', ratio))
+                normals = recipes._normal(height, tile)*2-1
+                tilt = np.degrees(np.arctan2(normals[face,16:-16,1], normals[face,16:-16,2]))
+                self.assertTrue(-7 <= np.median(tilt) <= -5, (mid, 'face tilt', np.median(tilt)))
+
+    def test_brick_recess_and_uniform_faces(self):
+        n = recipes.SIZE-1
+        x, y = np.meshgrid(np.arange(n)/n, np.arange(n)/n)
+        course = np.floor(y*12+.35).astype(int)%12
+        v = (y*12+.35)%1
+        u = (x*6+(course%2)*.5+.23)%1
+        centre = (v>.35)&(v<.65)
+        left, right = centre&(u>.18)&(u<.30), centre&(u>.70)&(u<.82)
+        mortar = (v<.025)&(u>.3)&(u<.7)
+        face = centre&(u>.3)&(u<.7)
+        for mid in ('brick_red','brick_brown','brick_buff','brick_painted'):
+            height, srgb, _ = recipes._fields(mid,n)
+            depth = np.median(height[face])-np.median(height[mortar])
+            self.assertAlmostEqual(depth, .375/12, delta=.002, msg=mid)
+            # Old flashed ends were a directional gradient across selected
+            # bricks. Compare both ends over the same rows and brick cells.
+            value = recipes._linear(srgb).mean(axis=2)
+            delta = abs(np.mean(value[left])-np.mean(value[right]))
+            self.assertLess(delta, .012, (mid, 'directional face smear', delta))
+
+    def test_recipe_revision_bypasses_previous_cache(self):
+        from services import twin_store
+        mid = 'three_tab_shingle'
+        with tempfile.TemporaryDirectory(prefix='mat43-upgrade-') as scratch, patch.object(twin_store, 'DATA_DIR', scratch):
+            old = Path(scratch)/'library'/mid
+            old.mkdir(parents=True)
+            (old/'old.jpg').write_bytes(b'previous recipe')
+            target = Path(twin_library.ensure(mid))
+            self.assertNotEqual(target, old)
+            self.assertEqual((old/'old.jpg').read_bytes(), b'previous recipe')
+            self.assertEqual(set(p.name for p in target.iterdir()), set(twin_library.manifest()[mid]['files']))
 
     def test_failed_generation_publishes_nothing(self):
         from services import twin_store

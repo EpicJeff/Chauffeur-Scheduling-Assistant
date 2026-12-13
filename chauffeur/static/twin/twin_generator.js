@@ -1806,7 +1806,31 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       model.traverse(object => { if (object.isMesh) mesh(group, object.geometry, object.material, object); });
     };
     const roofHeight = (x, y) => heightAt(sections, x, y) ?? Infinity;
-    const roofGeometry = (positions, verticalUvs = false) => {
+    // Plan-space normal (z up), clockwise eave tangent and true uphill feet.
+    // Share a frame across coplanar triangles, including separate finish slots;
+    // a triangulation diagonal must never restart a course at its own low point.
+    const roofUvPlanes = positions => {
+      const planes = [];
+      for (let i = 0; i < positions.length; i += 9) {
+        const a = positions.slice(i + 3, i + 6).map((v, k) => v - positions[i + k]);
+        const b = positions.slice(i + 6, i + 9).map((v, k) => v - positions[i + k]);
+        const raw = [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+        const len = Math.hypot(...raw);
+        if (len < 2e-8) continue;
+        const n = raw.map(v => v / len), h = Math.hypot(n[0], n[1]);
+        if (n[2] <= .02 || h < Math.sin(2 * Math.PI / 180)) continue;
+        const offset = n.reduce((sum, v, k) => sum + v * positions[i + k], 0);
+        let plane = planes.find(p => Math.hypot(...p.n.map((v, k) => v - n[k])) < 1e-5 && Math.abs(p.offset - offset) < 1e-4);
+        if (!plane) {
+          plane = { n, offset, dx: n[0]/h, dy: n[1]/h, minV: Infinity };
+          planes.push(plane);
+        }
+        for (let j = i; j < i + 9; j += 3)
+          plane.minV = Math.min(plane.minV, -(positions[j]*plane.dx + positions[j+1]*plane.dy) / plane.n[2]);
+      }
+      return planes;
+    };
+    const roofGeometry = (positions, verticalUvs = false, planes = null) => {
       // Clipping can repeat an endpoint, or collapse a tiny sliver when stored
       // as Float32. Reject it in the same precision used by the final mesh.
       const triangles = [];
@@ -1835,6 +1859,22 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         for (let j = i; j < i + 9; j += 3) {
           uv[j / 3 * 2] = (positions[j] * run[0] + positions[j + 1] * run[1]) / len;
           uv[j / 3 * 2 + 1] = positions[j + 2];
+        }
+      }
+      else {
+        planes ||= roofUvPlanes(positions);
+        for (let i = 0; i < positions.length; i += 9) {
+          // All three vertices must lie on the plane. This also keeps vertical
+          // fascia and downward-facing undersides on their existing UV path.
+          const a = positions.slice(i+3, i+6).map((v,k) => v-positions[i+k]);
+          const b = positions.slice(i+6, i+9).map((v,k) => v-positions[i+k]);
+          if (a[0]*b[1]-a[1]*b[0] <= 0) continue;
+          const plane = planes.find(p => [0,3,6].every(j => Math.abs(p.n.reduce((s,v,k) => s+v*positions[i+j+k],0)-p.offset) < 1e-4));
+          if (!plane) continue;
+          for (let j = i; j < i + 9; j += 3) {
+            uv[j/3*2] = positions[j]*plane.dy - positions[j+1]*plane.dx;
+            uv[j/3*2+1] = -(positions[j]*plane.dx + positions[j+1]*plane.dy)/plane.n[2] - plane.minV;
+          }
         }
       }
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(mapped, 3));
@@ -2807,6 +2847,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         positions: Array.from(roofLayers.positions, (v, i) => i % 3 === 2 ? v - boxThickness : v),
       });
     }
+    const roofTopUvPlanes = roofUvPlanes(roofLayers.positions);
     for (let index = 0; index < sections.length; index++) {
       yield 'roof-section';
       const section = sections[index], positions = [];
@@ -2861,7 +2902,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const finish=finishes.values().next().value;
         mesh(roofGroup,geometry,finish.material,null,null,finish.ref,planePart(finish.edge));
       } else for (const finish of finishes.values()) if (finish.positions.length)
-        mesh(roofGroup, roofGeometry(finish.positions), finish.material, null, null, finish.ref, planePart(finish.edge));
+        mesh(roofGroup, roofGeometry(finish.positions, false, roofTopUvPlanes), finish.material, null, null, finish.ref, planePart(finish.edge));
       const authored = authoredSections[indices[index]], block = authored.block || authored.rect;
       // Editor only: the live house view and wall panels never show the check marker (user,
       // 2026-11-14: "no idea why it shows on the panel").

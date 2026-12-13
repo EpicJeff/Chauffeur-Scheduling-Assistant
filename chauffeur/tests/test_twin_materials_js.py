@@ -154,6 +154,7 @@ for(const [id,entry]of Object.entries(input.manifest).filter(([,e])=>e.source===
   }
   assert.equal(!!material.normalMap,tier==='high');assert.equal(!!material.roughnessMap,tier==='high');
   assert.ok(loads.slice(start).every(url=>url.includes('/api/house/twin/library/'+id+'/')));
+  assert.ok(loads.slice(start).every(url=>new URL(url,'http://test/').searchParams.get('v')===String(entry.recipe_revision)), 'recipe revision changes browser texture identity');
   material.dispose();
  }
  const automatic=materialSlot({id},'siding',{materials:{},manifest:input.manifest},'high',new Map(),()=>null);

@@ -10,8 +10,8 @@ import { DEFAULT_LOD_PERCENT, resolvePart, fixScale, fixTurnRadians, boxUvFeet, 
 import { builtInModel, mowerKind, mowerRecord } from './live/mower_models.js';
 
 export const base = () => window.chfBase ?? '../';
-export function libUrl(assetId, name) {
-  const url = base() + (assetId.startsWith('import-') ? 'api/house/twin/imports/' : 'api/house/twin/library/') + encodeURIComponent(assetId) + '/' + name.split('/').map(encodeURIComponent).join('/');
+export function libUrl(assetId, name, revision = 0) {
+  const url = base() + (assetId.startsWith('import-') ? 'api/house/twin/imports/' : 'api/house/twin/library/') + encodeURIComponent(assetId) + '/' + name.split('/').map(encodeURIComponent).join('/') + (revision ? `?v=${revision}` : '');
   return window.chfAuthUrl ? window.chfAuthUrl(url) : url;
 }
 
@@ -534,7 +534,7 @@ export function kitMaterial(role, kit, tier) {
     if (!name) continue;
     pending.push(new Promise(resolve => {
       completions.add(resolve);
-      const url = libUrl(id, name);
+      const url = libUrl(id, name, asset.recipe_revision);
       loadTexture(url).then(source => {
         if (!source) {
           if (!disposed) material.userData.assetFailed = true;

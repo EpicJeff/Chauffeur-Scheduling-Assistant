@@ -92,7 +92,10 @@ def ensure(asset_id: str) -> str:
     assets = manifest()
     asset = assets[asset_id]
     library = Path(twin_store.DATA_DIR) / 'library'
-    target = library / asset_id
+    # Authored images are immutable per recipe revision. Keep earlier cache
+    # directories intact while a new revision is generated/published atomically.
+    revision = asset.get('recipe_revision', 0) if asset.get('source') == 'authored' else 0
+    target = library / (f'{asset_id}-r{revision}' if revision else asset_id)
     # Published directories are complete (atomic rename below). Cached reads
     # never wait for an unrelated asset's download or even the lock registry.
     if target.is_dir():

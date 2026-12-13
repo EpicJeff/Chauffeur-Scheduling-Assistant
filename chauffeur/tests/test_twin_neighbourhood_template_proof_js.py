@@ -355,7 +355,7 @@ for(const [i,p]of input.captures.entries())await test('uploaded catalogue finish
   out.root.updateMatrixWorld(true);
   const rows=[];out.root.traverse(o=>{if(o.isMesh&&!Array.isArray(o.material))for(const r of o.userData.snapRanges||[o.userData])if(r.count!==0)rows.push({o,r});});
   const finish=(id,asset,color)=>assert.ok(rows.some(({o,r})=>r.pieceId===id&&o.material.userData.bakeMaterialId===asset&&o.material.color.getHexString()===color),id+' carries '+asset);
-  finish('upper-w2','lap_siding_cedar','e1dcb8');finish('body-main','architectural_shingle','34363a');
+  finish('upper-w2','lap_siding_cedar','e1dcb8');finish('body-main','architectural_shingle','4a4a48');
   finish('garage-w0','brick_red','ffffff');finish('upper-cross-left','painted_trim','f5f4ed');
   const c=p.buildings[0],main=c.levels.find(l=>l.id==='main');
   close(c.base+main.elevation,3.25);assert.equal(c.foundation.mode,'fixed');
