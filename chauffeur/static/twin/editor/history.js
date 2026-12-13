@@ -27,10 +27,10 @@ export function createHistory({ getRound, getBuild, canEdit, refresh, latest, si
     el('rail-undo').disabled = !enabled() || !(undo.length || pending);
     el('rail-redo').disabled = !enabled() || !(redo.length || pending);
   }
-  function enqueue(work) {
+  function enqueue(work, handleError = onError) {
     ++pending; sync();
     const run = queue.then(work).catch(error => {
-      onError?.(error); throw error;
+      handleError?.(error); throw error;
     }).finally(() => { --pending; sync(); });
     // Keep the lane usable after a refusal; the caller still gets its rejection.
     queue = run.catch(() => {});
@@ -38,7 +38,8 @@ export function createHistory({ getRound, getBuild, canEdit, refresh, latest, si
   }
   // A gesture may write several rounds (for example a split and its name).
   // Capture its starting round when it runs, after earlier saves and redraws.
-  function perform(work, { step } = {}) {
+  // Callers that own their error notice can pass onError: null.
+  function perform(work, { step, onError: handleError = onError } = {}) {
     return enqueue(async () => {
       const before = getRound();
       try { return await work(); }
@@ -51,7 +52,7 @@ export function createHistory({ getRound, getBuild, canEdit, refresh, latest, si
           if (undo.length > 50) undo.shift();
         }
       }
-    });
+    }, handleError);
   }
   async function restore(back) {
     const source = back ? undo : redo, destination = back ? redo : undo;

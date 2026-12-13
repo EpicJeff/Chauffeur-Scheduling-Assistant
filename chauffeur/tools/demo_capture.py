@@ -95,6 +95,7 @@ ALPHA_STONE_STILLS = ('twin-alpha-stone', 'twin-alpha-stone-focus', 'twin-alpha-
 OPT_IN_SHOTS += ('twin-alpha-stone',)
 REFERENCE_SLOPE_SHOTS = ('twin-reference-slope', 'twin-reference-slope-overview')
 OPT_IN_SHOTS += ('twin-grade-marks-close',) + REFERENCE_SLOPE_SHOTS
+OPT_IN_SHOTS += ('twin-publish-draft',)
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -234,6 +235,7 @@ SURFACE_LABELS.update(dict(zip(ALPHA_STONE_STILLS, (
     'Two invented grill islands, cutout stone on an RGBA (left) and an RGB (right) texture',
     'Grill islands: RGBA stone keeps the cutout path, RGB stone loads opaque',
     'Grill island end faces: hidden doors behind the cutout stone'))))
+SURFACE_LABELS['twin-publish-draft'] = 'draft publish, preview and back to published controls'
 SURFACE_LABELS['twin-grade-marks-close'] = 'lawn elevation relief at low sun'
 SURFACE_LABELS['twin-reference-slope'] = 'stepped lawn wall and raised pool patio from the lower lawn'
 SURFACE_LABELS['twin-reference-slope-overview'] = 'reference slope and pool patio overview'
@@ -583,6 +585,11 @@ SURFACE_STATE = r"""({shot, final = false}) => {
         && fresh.includes('object:synth-house:demo-twin-lamp')
         && view.state?.time === 'night' && view.levels?.snapshot?.()?.level === 'floor';
     }
+  }
+  if (shot === 'twin-publish-draft') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final) ready = ready && seen('.editor-publish')
+      && document.querySelector('.editor-publish').textContent.includes('Draft not live');
   }
   if (shot === 'twin-editor' || shot === 'twin-awning-editor' || shot === 'twin-awning-box-editor' || shot === 'twin-posts') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -1241,7 +1248,7 @@ def capture(out, shots, timeout=82, clip=False):
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
         isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-grade-marks', 'twin-grade-marks-close', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
-        isolated += REFERENCE_SLOPE_SHOTS
+        isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft',)
         isolated += ('twin-robot-mower',)
         isolated += ('twin-sound',)
         isolated += ('twin-mowing-zone-editor',)
@@ -2716,7 +2723,7 @@ def _capture_pages(served, data, token, out, shots):
             goto_surface(desktop, 'wall-board', 'home?panel=true&kiosk=true')
             save(desktop, 'wall-board')
         _capture_twin_daylight(desktop, shots, save, goto_surface, out, now)
-        editor_shots = [name for name in ('twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
+        editor_shots = [name for name in ('twin-publish-draft', 'twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
             # editor's adult session separate while reusing the same browser
@@ -2784,6 +2791,8 @@ def _capture_pages(served, data, token, out, shots):
                               const properties = document.querySelector('#editor-sidebar');
                               properties.scrollTop += lawn.getBoundingClientRect().top - properties.getBoundingClientRect().top - properties.clientTop - 8;
                             }""")
+                        elif shot == 'twin-publish-draft':
+                            editor.wait_for_function("() => document.querySelector('.editor-publish')?.textContent.includes('Draft not live')", timeout=READY_TIMEOUT)
                         elif shot == 'twin-slow-frame-guard':
                             editor.evaluate("""async sample => {
                               const {mountSlowFrameGuard} = await import('/static/twin/editor/slow_frame_guard.js');
@@ -4093,6 +4102,9 @@ def _run_worker(out, shots, now, guard):
         if any(shot in shots for shot in REFERENCE_SLOPE_SHOTS):
             from tools.demo_seed import seed_reference_slope
             seed_reference_slope()
+        if 'twin-publish-draft' in shots:
+            from tools.demo_seed import seed_publish_draft
+            seed_publish_draft()
         if 'twin-sloped-pad' in shots:
             from tools.demo_seed import seed_sloped_pad
             seed_sloped_pad()

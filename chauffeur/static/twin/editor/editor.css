@@ -714,3 +714,8 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 .editor-game-view :is(.editor-handles, .editor-dimensions, .editor-measure,
   .editor-flag-markers, .editor-pin-dot, .editor-typed-value, .editor-camera-speed,
   #editor-drag-layer, #editor-drag-hint, #editor-pin-marks) { display: none !important; }
+
+/* Publish follows the existing compact bake control; actions wrap on phones. */
+#editor-chip .editor-publish { display:flex; align-items:center; flex-wrap:wrap; gap:6px; white-space:normal; }
+#editor-chip .editor-publish[hidden] { display:none; }
+#editor-chip .editor-publish a { color:inherit; font:inherit; min-height:30px; display:inline-flex; align-items:center; padding:2px 8px; }

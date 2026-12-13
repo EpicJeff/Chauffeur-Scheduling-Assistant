@@ -208,7 +208,8 @@ export function mountSecurity({view, live, overlays = view.scene}) {
       cards.draw(mode);
     },
     key() {
-      const currentLayout = live.layout();
+      // With no camera cones the key only needs alarm state, never the house layout.
+      const currentLayout = cones.length ? live.layout() : {};
       const alarms = Object.entries(live.peek()).filter(([id]) => id.startsWith('alarm_control_panel.'));
       const status = alarmSummary(alarms.map(([, state]) => state), live.stale());
       const mixed = !live.stale() && new Set(alarms.map(([, s]) => s.state || 'unavailable')).size > 1;
