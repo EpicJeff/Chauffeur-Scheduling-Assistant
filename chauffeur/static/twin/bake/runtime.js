@@ -189,7 +189,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   let staleGrids = [];
   const presentGrids = new Set();
   let blockReason = blocked();
-  let authPaused = false, manualWait = false, retryAt = null, retryTimer = null, retryAttempts = 0;
+  let authPaused = false, manualWait = false, retryAt = null, retryTimer = null, retryAttempts = 0, lapseStreak = 0;
   let forceIntent = null, resumePending = false;
   const signOutMessage = 'Home Assistant signed this tab out. Open Chauffeur in Home Assistant (or use your usual app address), then press Resume.';
   const needsResume = () => allowed || canBake && !permissionChecked;
@@ -223,7 +223,9 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (!valid()) return;
     // A poll must not replace a failed step's reason or restart its backoff.
     if (source === 'refresh' && failureSource === 'bake' && error?.status !== 401) return;
-    const lapsed = source === 'bake' && error?.lapsed === true;
+    // A step that lapses every time (timers throttled past the lease) falls back to the
+    // counted budget after three in a row, so it cannot loop unseen.
+    const lapsed = source === 'bake' && error?.lapsed === true && lapseStreak++ < 3;
     failureSource = source;
     errorReason = error?.message || String(error);
     authPaused ||= !lapsed && needsResume() && error?.status === 401;
@@ -909,7 +911,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         const id = await baker.bakeNext();
         if (!baker.forcePending()) forceIntent = null;
         if (!id || !valid() || mine !== generation || input !== lightsKey) break;
-        retryAttempts = 0;
+        retryAttempts = 0; lapseStreak = 0;
         baked.push(id); progress = bakeProgress(); stale = await baker.staleLights(); showProgress();
         // A repaired missing chunk can leave the manifest byte-for-byte equal.
         // Recheck existence after this person's step rather than keeping 404s.
@@ -1057,10 +1059,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       slots: Object.fromEntries(Object.entries(packed.slots).map(([id, s]) => [id, (s.assignments || []).map(a => [a.chart, a.bank, a.channel])])),
       charts: atlas.room.charts.map(c => ({ id: c.id, room: c.room, page: c.page, rect: c.rect, heightfield: !!c.heightfield, outdoor: !!c.outdoor })),
       banks: packed.banks.map(b => ({ pages: b.pages, charts: b.charts.map(c => [c.id, c.page, c.rect]) })), layers: layers.map(l => [...l]) } : null,
-    start: () => { requested = true; manualWait = false; retryAttempts = 0; return run(false).catch(error => reportError(error, 'bake')); },
-    now: () => { requested = true; manualWait = false; retryAttempts = 0; return run(true).catch(error => reportError(error, 'bake')); },
+    start: () => { requested = true; manualWait = false; retryAttempts = lapseStreak = 0; return run(false).catch(error => reportError(error, 'bake')); },
+    now: () => { requested = true; manualWait = false; retryAttempts = lapseStreak = 0; return run(true).catch(error => reportError(error, 'bake')); },
     resume: async () => {
-      clearRetry(); authPaused = manualWait = false; retryAttempts = 0;
+      clearRetry(); authPaused = manualWait = false; retryAttempts = lapseStreak = 0;
       requested = true;
       try { if (!initialized || !allowed) await refresh(); await run(false); }
       catch (error) { reportError(error, 'bake'); }

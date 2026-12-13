@@ -179,6 +179,28 @@ await check('lapse_preserves_budget_and_progress_resets_it',async()=>retryClock(
   await advance(5000);await until(()=>desk.controller.state().done===4&&!desk.controller.state().baking,'recovered');
  }finally{desk?.controller.stop();}
 }));
+await check('a_step_that_always_lapses_falls_back_to_the_counted_budget',async()=>retryClock(async advance=>{
+ const server=fakeServer({leaseRequired:true});let lapses=0,desk;
+ try{
+  desk=await context('high',server,null,{poll:0,host:new Node('div'),api:(path,init,next)=>{
+   if(path.endsWith('/lease')&&JSON.parse(init.body).action==='acquire'){lapses++;throw Object.assign(new Error('lease lapsed'),{status:409,lapsed:true});}
+   return next(path,init);
+  }});
+  for(let n=1;n<=3;n++){
+   await until(()=>!desk.controller.state().baking&&lapses===n,'quiet lapse '+n);
+   assert.equal(desk.controller.state().retryAttempts,0);
+   assert.match(outputOf(desk).textContent,/^Lighting bake paused while this tab was asleep/);await advance(5000);
+  }
+  for(let attempt=1;attempt<=8;attempt++){
+   await until(()=>!desk.controller.state().baking&&desk.controller.state().retryAttempts===attempt,'counted lapse '+attempt);
+   assert.match(outputOf(desk).textContent,/Could not bake lighting/);
+   await advance([5000,15000,60000][attempt-1]||120000);
+  }
+  await until(()=>!desk.controller.state().baking&&lapses===12,'final counted lapse');
+  assert.equal(desk.controller.state().paused,true);assert.match(outputOf(desk).textContent,/Press Resume/);
+  await advance(120000);assert.equal(lapses,12,'cap stops a step that always lapses');
+ }finally{desk?.controller.stop();}
+}));
 await check('non_lapse_failures_keep_backoff_and_manual_cap',async()=>retryClock(async advance=>{
  const server=fakeServer();let acquisitions=0,desk;
  try{
