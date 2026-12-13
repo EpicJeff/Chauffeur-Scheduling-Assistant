@@ -30,12 +30,15 @@ assert.equal(findPiece(p,'c1','b').kind,'chimney');
 assert.equal(deleteOperation(p,ref).op,'delete_chimney');
 assert.equal(transformCaps(p,ref).move.x,true);
 assert.deepEqual(transformOperation(p,ref,{move:[1,2,0]}).at,[11,16]);
+assert.equal(transformOperation(p,ref,{move:[0,0,0]}),null,'zero chimney drag');
 const {createCards}=await import(file('static/twin/editor/cards.js'));
 const cardHost=document.createElement('section');cardHost.id='piece-card';document.body.append(cardHost);
 const calls=[],cards=createCards({getPlan:()=>p,getKit:()=>kit,getLabel:()=>'',canEdit:()=>true,
   edit(){},op:async o=>calls.push(o),select(){},ask(){}});
 cards.draw({pieceId:'c1',buildingId:'b'});
 assert.ok(cardHost.querySelector('[aria-label="Width (ft)"]'));
+assert.ok(cardHost.querySelector('[aria-label="Position X (ft)"]'));
+assert.ok(cardHost.querySelector('[aria-label="Position Y (ft)"]'));
 const cap=cardHost.querySelector('[aria-label="Cap"]');assert.ok(cap);cap.checked=false;
 cap.dispatchEvent(new Event('change',{bubbles:true}));await cards.queue(()=>{});
 assert.equal(calls[0].ops[0].op,'update_chimney');assert.equal(calls[0].ops[0].cap,false);
@@ -46,7 +49,18 @@ b.roof.sections[0].gambrel={break_ft:4,lower_pitch:18};cards.draw({pieceId:'roof
 assert.ok(cardHost.querySelector('[aria-label="Break height (ft)"]'),'external edit shows gambrel fields');
 delete b.roof.sections[0].gambrel;cards.draw({pieceId:'roof',buildingId:'b'});
 assert.equal(cardHost.querySelector('[aria-label="Break height (ft)"]'),null,'undo hides gambrel fields');
+b.roofs=[{...section,area:square,edges:[{setting:'sloped',pitch:6},{setting:'gable'},{setting:'sloped',pitch:6},{setting:'gable'}],gambrel:{break_ft:4,lower_pitch:18}}];
+cards.showRoofEdge({id:'roof',building:'b',edge:0});
+assert.ok(cardHost.querySelector('[aria-label="Upper pitch"]'),'gambrel edge labels upper pitch');
 cards.dispose();
+for(const noRoof of [false,true]) {
+  const plan=house(),building=plan.buildings[0];
+  building.roof.sections=noRoof?[]:[{...section,overhang:1}];
+  building.chimneys=[{id:'outside',at:[20,-3],size_ft:[1.5,1.5],top_ft:3}];
+  near(detail.chimneyTop(building.chimneys[0],building.roof.sections,building),13,'wall eave fallback');
+  assert.ok(detail.chimneyGeometry(building.chimneys[0],building.roof.sections,0,building).length);
+  const built=await build(plan);assert.ok(built.pieces.get('b:outside')?.length,'fallback chimney has pick geometry');
+}
 const demo=await build(config.demo);assert.ok(demo.pieces.has('pieces-house:pieces-chimney'));
 console.log('PASS highest roof under footprint, caps, three chimneys merged by material, picking and gizmo');
 """

@@ -7,8 +7,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from twin_house_pieces_rig import test
 
 DRIVER = r"""
+for(const sample of config.planeSamples) {
+  const planes=roof.planes(sample.section);
+  for(const [x,y,z] of sample.points)assert.ok(Math.abs(Math.min(...planes.map(p=>p[0]*x+p[1]*y+p[2]))-z)<.01,'Python/JS profile parity');
+}
 const s={...section,gambrel:{break_ft:4,lower_pitch:18}};
 assert.equal(roof.planes(s).length,4);
+assert.equal(detail.gambrelProblem({...s,pitch:0})!==null,true);
+assert.equal(detail.gambrelProblem({...s,pitches:{y0:0}})!==null,true);
+assert.equal(detail.gambrelProblem({...s,support:{kind:'post'}})!==null,true);
+assert.equal(detail.gambrelProblem({...s,pitch:undefined,ridge:undefined,ends:{x0:'hip'}})!==null,true,'same ridge default as Python');
+assert.equal(detail.gambrelProblem({...s,pitch:undefined,ridge:undefined}),null,'same upper pitch default as Python');
+assert.ok(roof.planes({...s,pitch:0}).every(p=>p.every(Number.isFinite)),'malformed zero pitch cannot produce NaN');
+const {dormerEdgeAt}=await import(file('static/twin/editor/roof_tools.js'));
+const pickSection={...s,pitches:{y0:12,y1:6}};
+const pickRoof={area:square,plate:10,pitch:6,edges:[{setting:'sloped'},{setting:'gable'},{setting:'sloped'},{setting:'gable'}]};
+for(const y of [.5,3,10,10.8])assert.equal(dormerEdgeAt(pickRoof,pickSection,[20,y]).index,0,'front lower/raised upper face');
+for(const y of [11,15,27,29.5])assert.equal(dormerEdgeAt(pickRoof,pickSection,[20,y]).index,2,'rear lower/raised upper face');
+const {supportGeometry}=await import(file('static/twin/roof_supports.js'));
+const supportRoof={...s,support:{kind:'post',size_ft:.5,at:{0:[20,5]}},thickness_ft:.25};
+const post=supportGeometry(supportRoof,[{at:[20,5],edge:0}],{THREE,groundAt:()=>0})[0].geometry;
+const pos=post.attributes.position;
+for(let i=0;i<pos.count;i++)if(pos.getY(i)>2)near(pos.getY(i),roof.sectionHeight(s,pos.getX(i),-pos.getZ(i))-.25,'fallback follows gambrel');
 for(const y of [0,30])near(roof.sectionHeight(s,20,y),10,'eave');
 near(roof.sectionHeight(s,20,4/1.5),14,'break');
 near(roof.sectionHeight(s,20,15),10+4*(1-.5/1.5)+15*.5,'ridge');
@@ -61,4 +81,24 @@ if __name__ == '__main__':
             after, _ = twin_edit.apply(before, op)
             parity.append(dict(before=before, op=op, after=after))
             before = after
-        sys.exit(test(DRIVER, {'parity': parity}))
+        from services import twin_roof_issues, twin_model_roofs, twin_solar
+        plane_samples = []
+        for ridge in ('x', 'y'):
+            across = ('y0', 'y1') if ridge == 'x' else ('x0', 'x1')
+            section = {**raw['buildings'][0]['roof']['sections'][0], 'ridge': ridge,
+                       'pitches': dict(zip(across, (12, 6))), 'gambrel': {'break_ft': 4, 'lower_pitch': 18}}
+            planes = twin_roof_issues._planes(section)
+            points = [[x, y, min(a*x+b*y+c for a,b,c in planes)]
+                      for x in (0, 1, 3, 10, 20, 30, 39, 40) for y in (0, 1, 3, 10, 15, 20, 29, 30)]
+            plane_samples.append(dict(section=section, points=points))
+        code = test(DRIVER, {'parity': parity, 'planeSamples': plane_samples})
+        if code:
+            sys.exit(code)
+        parent = twin_model_roofs.from_section(plane_samples[0]['section'])
+        dormer = twin_model_roofs.dormer_sections(dict(id='d', edge=0, at=20, width=4, pitch=8), parent)[0]
+        faces = twin_solar.faces({'roofs': [parent]})
+        assert len(faces) == 4, faces
+        assert sorted(tuple(face['plane']) for face in faces) == sorted(twin_roof_issues._planes(plane_samples[0]['section']))
+        expected_depth = (15 + 4*(1-.5/1.5) - 4*(1-1/1.5)) / 1.5
+        assert abs(dormer['rect'][3] - expected_depth) < .01, dormer
+        print('PASS Python dormer crest depth from raised asymmetric gambrel planes')

@@ -1,5 +1,6 @@
 // Authored house details, in building-local feet. Shared by the generator and editor.
 import * as THREE from 'three';
+import { isSupported } from './roof_supports.js';
 import { sectionFaces } from './twin_roof.js';
 
 export function gambrelProblem(section) {
@@ -10,18 +11,21 @@ export function gambrelProblem(section) {
       || !Number.isFinite(g.break_ft) || g.break_ft < 1 || g.break_ft > 12
       || !Number.isFinite(g.lower_pitch) || g.lower_pitch < 8 || g.lower_pitch > 30)
     return 'Gambrel needs a gable, Break height from 1 to 12 ft and Lower pitch from 8 to 30 /12.';
+  if (isSupported(section)) return 'Gambrel is not available on supported porch roofs.';
   const sides = section.ridge === 'y' ? ['x0', 'x1'] : ['y0', 'y1'];
-  if (sides.some(side => g.lower_pitch <= (section.pitches?.[side] ?? section.pitch)))
+  if (sides.some(side => !Number.isFinite(section.pitches?.[side] ?? section.pitch ?? 8) || (section.pitches?.[side] ?? section.pitch ?? 8) < 1))
+    return 'Gambrel upper pitches must be at least 1 /12.';
+  if (sides.some(side => g.lower_pitch <= (section.pitches?.[side] ?? section.pitch ?? 8)))
     return 'Gambrel Lower pitch must be greater than both upper pitches.';
-  if ([0, 1].some(i => (section.ends?.[section.ridge + i] ?? 'gable') !== 'gable'))
+  if ([0, 1].some(i => (section.ends?.[(section.ridge ?? 'x') + i] ?? 'gable') !== 'gable'))
     return 'A gambrel needs two gable ends.';
   return null;
 }
 
 export function defaultGambrel(section) {
   const sides = section.ridge === 'y' ? ['x0', 'x1'] : ['y0', 'y1'];
-  const a = (section.pitches?.[sides[0]] ?? section.pitch) / 12;
-  const b = (section.pitches?.[sides[1]] ?? section.pitch) / 12;
+  const a = (section.pitches?.[sides[0]] ?? section.pitch ?? 8) / 12;
+  const b = (section.pitches?.[sides[1]] ?? section.pitch ?? 8) / 12;
   const width = section.ridge === 'y' ? section.rect[2]-section.rect[0] : section.rect[3]-section.rect[1];
   return {break_ft: Math.max(1, Math.min(12, .4 * width * a * b / (a+b))),
     lower_pitch: Math.min(30, Math.max(8, 2 * Math.max(a, b) * 12))};
@@ -37,7 +41,7 @@ function clip(poly, axis, value, sign) {
   return out;
 }
 
-export function chimneyTop(record, sections) {
+export function chimneyTop(record, sections, building = {}) {
   const [x,y]=record.at, [w,d]=record.size_ft || [3,3];
   let highest = null;
   for (const s of sections) for (const face of sectionFaces(s, 0)) {
@@ -48,11 +52,28 @@ export function chimneyTop(record, sections) {
       highest=highest===null?z:Math.max(highest,z);
     }
   }
-  return highest===null ? null : highest+(record.top_ft ?? 3);
+  if (highest===null) {
+    // Valid placements may stand beyond the overhang, or have no roof yet.
+    // Use the closest outside wall's eave so the piece stays visible/pickable.
+    let nearest=Infinity;
+    for (const wall of building.walls || []) {
+      if (!wall.exterior || !wall.from || !wall.to) continue;
+      const a=wall.from, delta=wall.to.map((v,i)=>v-a[i]), length2=delta.reduce((n,v)=>n+v*v,0);
+      const t=Math.max(0,Math.min(1,((x-a[0])*delta[0]+(y-a[1])*delta[1])/(length2||1)));
+      const distance=Math.hypot(x-a[0]-t*delta[0],y-a[1]-t*delta[1]);
+      if (distance<nearest) {
+        nearest=distance;
+        const level=building.levels?.find(l=>l.id===wall.level);
+        highest=(level?.elevation ?? 0)+(wall.height ?? level?.ceiling ?? 8);
+      }
+    }
+    highest ??= sections[0]?.plate ?? 8;
+  }
+  return highest+(record.top_ft ?? 3);
 }
 
-export function chimneyGeometry(record, sections, bottom = 0) {
-  const top=chimneyTop(record,sections);
+export function chimneyGeometry(record, sections, bottom = 0, building = {}) {
+  const top=chimneyTop(record,sections,building);
   if (top===null || top<=bottom) return [];
   const [x,y]=record.at,[w,d]=record.size_ft || [3,3];
   const box=(w,h,d,z)=>new THREE.BoxGeometry(w,h,d).toNonIndexed().translate(x,z+h/2,-y);
@@ -93,15 +114,24 @@ export function splitCladdingFace(geometry, height) {
   });
 }
 
-export function shutterBoxes(opening, {high=false}={}) {
+export function shutterBoxes(opening, {high=false,start=0,end=Infinity,neighbours=[]}={}) {
   if(opening.kind!=='window' || !opening.shutters)return [];
   const width=opening.u1-opening.u0, height=opening.v1-opening.v0+.66;
   const middle=(opening.v1+opening.v0)/2;
   return [-1,1].flatMap(side=>{
-    const u=side<0?opening.u0-.33-width/4:opening.u1+.33+width/4;
-    const rows=[{u,v:middle,w:width/2,h:height,d:.1}];
+    const edge=side<0?opening.u0-.33:opening.u1+.33;
+    let limit=side<0?start:end;
+    for(const other of neighbours) {
+      if(other===opening || other.v1+.33<=middle-height/2 || other.v0-.33>=middle+height/2)continue;
+      if(side<0 && other.u1<=opening.u0)limit=Math.max(limit,other.u1+.33);
+      if(side>0 && other.u0>=opening.u1)limit=Math.min(limit,other.u0-.33);
+    }
+    const w=Math.min(width/2,side*(limit-edge));
+    if(w<.15)return [];
+    const u=edge+side*w/2;
+    const rows=[{u,v:middle,w,h:height,d:.1}];
     if(high && opening.shutters.style==='louvred')for(let v=middle-height/2+.15;v<middle+height/2-.1;v+=.2)
-      rows.push({u,v,w:width/2-.1,h:.06,d:.14});
+      rows.push({u,v,w:w-.1,h:.06,d:.14});
     return rows;
   });
 }

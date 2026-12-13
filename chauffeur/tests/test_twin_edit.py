@@ -660,13 +660,74 @@ def scenario_house_details_history_and_batch_undo():
     check(all(not piece(ts.current(), o['id']).get('shutters') for o in windows), 'one undo clears all three')
 
 
+def scenario_house_detail_review_regressions():
+    from services import twin_house_pieces as details
+    _seed()
+    b = ts.current()['buildings'][0]
+    wall = next(w for w in b['walls'] if w['exterior'])
+    split = {'height_ft': 3, 'material': {'id': 'porch_brick'}}
+    base = dict(op='set', building=b['id'], field='cladding_split')
+    result = twin_edit.save({**base, 'piece': wall['level'], 'value': split}, 'p1')
+    check('Lower cladding: Porch brick, 3 ft' in result['summary'], result['summary'])
+    inherit_round = ts.current_id()
+    # The absent key is inheritance, while null is a persisted opt-out.
+    opt_out = twin_edit.save({**base, 'piece': wall['id'], 'value': None}, 'p1')['round']
+    check('cladding_split' in piece(ts.current(), wall['id']) and piece(ts.current(), wall['id'])['cladding_split'] is None, 'explicit null from inheritance')
+    ts.revert(inherit_round)
+    check('cladding_split' not in piece(ts.current(), wall['id']), 'undo opt-out restores inheritance')
+    ts.revert(opt_out)
+    override = twin_edit.save({**base, 'piece': wall['id'], 'value': split}, 'p1')['round']
+    check(piece(ts.current(), wall['id'])['cladding_split'] == split, 'override from opt-out')
+    ts.revert(opt_out)
+    check(piece(ts.current(), wall['id'])['cladding_split'] is None, 'undo override restores opt-out')
+    ts.revert(override)
+    result = twin_edit.save({**base, 'id': wall['id'], 'value': {'inherit': True}}, 'p1')
+    check(result['summary'] == 'Lower cladding: floor default.', result['summary'])
+    default = result['round']
+    check('cladding_split' not in piece(ts.current(), wall['id']), 'floor default removes key via modern op')
+    ts.revert(override)
+    check(piece(ts.current(), wall['id'])['cladding_split'] == split, 'undo default restores override')
+    ts.revert(default)
+    check('cladding_split' not in piece(ts.current(), wall['id']), 'redo default keeps inheritance')
+    for field, value, expected in [('cladding_split', split, 'Lower cladding: Porch brick, 3 ft'),
+            ('cladding_split', None, 'No lower cladding'), ('cladding_split', {'inherit': True}, 'Lower cladding: floor default'),
+            ('gambrel', {'break_ft': 7, 'lower_pitch': 24}, 'Gambrel on (break 7 ft, lower pitch 24)'),
+            ('gambrel', None, 'Gambrel off'), ('shutters', {'style': 'louvred'}, 'Louvred shutters'), ('shutters', None, 'No shutters')]:
+        check(twin_edit._value_words(field, value) == expected, expected)
+    plan = house()
+    roof = plan['buildings'][0]['roof']['sections'][0]
+    roof.update(kind='gable', gambrel={'break_ft': 3, 'lower_pitch': 24})
+    for extra in ({'pitch': 0}, {'support': {'kind': 'post'}}):
+        expect_value_error(lambda: details.gambrel({**roof, **extra}))
+    roof['gambrel']['lower_pitch'] = roof['pitch']
+    normalized, notes = tp.normalize(plan)
+    check('gambrel' not in normalized['buildings'][0]['roof']['sections'][0], 'bad read gambrel dropped')
+    check(any('dropped invalid gambrel' in note for note in notes), notes)
+    setup = house()
+    b = setup['buildings'][0]
+    window = next(o for o in b['openings'] if o['kind'] == 'window')
+    window['shutters'] = {'style': 'panel'}
+    ts.push_round(setup, 'build')
+    prior = ts.current_id()
+    twin_edit.save(dict(op='set', building=b['id'], id=window['id'], field='kind', value='door'), 'p1')
+    check('shutters' not in piece(ts.current(), window['id']), 'door kind drops shutters in modern op')
+    ts.revert(prior)
+    check(piece(ts.current(), window['id'])['shutters'] == {'style': 'panel'}, 'one undo restores window and shutters')
+    legacy, _ = twin_edit.apply(setup, dict(op='set', building=b['id'], piece=window['id'], field='kind', value='door'))
+    check('shutters' not in piece(legacy, window['id']), 'legacy door kind also drops shutters')
+    added, _ = twin_edit.apply(setup, dict(op='add_chimney', building=b['id'], id='clear-material', at=b['walls'][0]['from'], material={'id':'porch_brick'}))
+    cleared, _ = twin_edit.apply(added, dict(op='update_chimney', building=b['id'], chimney='clear-material', material=None))
+    check('material' not in cleared['buildings'][0]['chimneys'][0], 'cleared chimney material key removed')
+
+
 if __name__ == '__main__':
     scenario_accept_invalid_door_names_kind_and_plain_reason()
     scenario_ridge_x_gable_moves_and_deletes()
     scenario_accept_out_of_span_window_refused()
     scenario_tombstone_matches_current_and_read_geometry()
     print('  ok ', scenario_tombstone_matches_current_and_read_geometry.__name__)
-    for fn in (scenario_house_details_validation_and_edits,
+    for fn in (scenario_house_detail_review_regressions,
+               scenario_house_details_validation_and_edits,
                scenario_house_details_history_and_batch_undo,
                scenario_editable_fields_are_pinned,
                scenario_set_pitch_marks_the_person,

@@ -142,6 +142,7 @@ export function transformOperation(plan, ref, delta) {
   if (!delta || Object.keys(delta).length !== 1) throw new Error('Choose one transform at a time.');
   if(r.kind==='chimney') {
     if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error('Move the chimney across the building.');
+    if(!delta.move.some(v=>v!==0))return null;
     return {op:'update_chimney',building:r.building.id,chimney:r.piece.id,at:r.piece.at.map((v,i)=>v+delta.move[i])};
   }
   if (['building', 'room', 'wall', 'opening', 'roof', 'porch_post', 'porch_stair', 'porch_door','porch_fireplace', 'stair'].includes(r.kind))

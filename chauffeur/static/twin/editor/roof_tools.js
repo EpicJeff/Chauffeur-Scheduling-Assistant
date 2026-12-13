@@ -1,7 +1,7 @@
 import { isSceneSearchTarget } from './scene_search_target.js';
 import { snapTo } from './snap.js';
 import { report } from './api.js';
-import { heightAt } from '../twin_roof.js';
+import { heightAt, planes } from '../twin_roof.js';
 import * as THREE from 'three';
 import { PICK_LAYER } from '../twin_generator.js';
 import { roofPoint } from '../roof_supports.js';
@@ -16,6 +16,24 @@ export function roofEdge(roof, edge) {
   }, 0);
   const sign = signed > 0 ? 1 : -1;
   return { a, b, length, axis, normal: [sign * axis[1], -sign * axis[0]] };
+}
+
+// Match an eave to the visible face, including both planes of a gambrel.
+export function dormerEdgeAt(roof, section, p) {
+  const surface=heightAt([section],...p), facePlanes=planes(section);
+  if(surface===null)return null;
+  const edges = roof.edges.flatMap((edge, index) => {
+    if (edge.setting !== 'sloped') return [];
+    const frame = roofEdge(roof, index), at = Math.max(0, Math.min(frame.length,
+      p.reduce((n, v, i) => n + (v - frame.a[i]) * frame.axis[i], 0)));
+    // The lowest eave plane owns the surface. Distance alone would choose
+    // the wrong slope when different edge pitches move the ridge.
+    const faces=facePlanes.filter(plane=>plane.edge===index);
+    if(!faces.length)return [];
+    const height=Math.min(...faces.map(plane=>plane[0]*p[0]+plane[1]*p[1]+plane[2]));
+    return [{ index, at, distance:Math.abs(height-surface) }];
+  }).sort((a, b) => a.distance - b.distance);
+  return edges[0] || null;
 }
 
 export function createRoofTools({ view, tools, getPlan, op, canEdit, panel, signal, onInteract, cancelDrawing, dock }) {
@@ -93,18 +111,9 @@ export function createRoofTools({ view, tools, getPlan, op, canEdit, panel, sign
     if (!roof || !section || picked.kind !== 'roof') return null;
     // Use the renderer's roof pick mesh, including oblique views and valleys.
     const p = pointOnRoof(event, building, pid); if (!p) return null;
-    const edges = roof.edges.flatMap((edge, index) => {
-      if (edge.setting !== 'sloped') return [];
-      const frame = roofEdge(roof, index), at = Math.max(0, Math.min(frame.length,
-        p.reduce((n, v, i) => n + (v - frame.a[i]) * frame.axis[i], 0)));
-      // The lowest eave plane owns the surface. Distance alone would choose
-      // the wrong slope when different edge pitches move the ridge.
-      const height = roof.plate - p.reduce((n, v, i) => n + (v - frame.a[i]) * frame.normal[i], 0) * (edge.pitch ?? roof.pitch ?? 6) / 12;
-      const distance = Math.abs(height - heightAt([section], ...p));
-      return [{ index, at, distance }];
-    }).sort((a, b) => a.distance - b.distance);
-    return edges.length ? { op: 'add_dormer', building: bid, roof: roof.id, edge: edges[0].index,
-      at: edges[0].at, width: 4, pitch: 8 } : null;
+    const edge = dormerEdgeAt(roof, section, p);
+    return edge ? { op: 'add_dormer', building: bid, roof: roof.id, edge: edge.index,
+      at: edge.at, width: 4, pitch: 8 } : null;
   }
   listen(el('rail-roof'), 'click', () => choose('choices')); el('rail-roof').disabled = false;
   listen(el('roof-over'), 'click', () => {

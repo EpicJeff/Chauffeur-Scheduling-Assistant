@@ -180,7 +180,8 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       ? JSON.stringify([record.piece.foundation, record.building.porches?.find(p => p.id === record.piece.id)?.sides, record.building.porches?.find(p => p.id === record.piece.id)?.screened, record.building.porches?.find(p => p.id === record.piece.id)?.doors, record.building.porches?.find(p => p.id === record.piece.id)?.fireplaces, record.kind === 'room' ? porchShelfOnGrade(getPlan(), record.building, record.piece) : null, canEdit()])
       : '';
     const cornerLayout = JSON.stringify(!!cornerHint);
-    const houseDetailsLayout = record && [record.piece.gambrel, record.piece.cladding_split,
+    const houseDetailsLayout = record && [record.piece.gambrel, Object.hasOwn(record.piece,'cladding_split'), record.piece.cladding_split,
+      record.kind==='wall'?record.building.levels?.find(l=>l.id===record.piece.level)?.materials?.cladding_split:null,
       record.piece.materials?.cladding_split, record.kind === 'chimney' ? record.piece : null];
     const garageLayout = record?.kind === 'opening' && record.piece.kind === 'garage'
       ? JSON.stringify([record.building.devices, haLink?.state()?.devices?.map(d => [d.device_id, d.kind, d.entity_id])]) : '';
@@ -682,9 +683,10 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
         row.append(actions); host.append(row);
       });
     }
-    const label = document.createElement('label'); label.textContent = 'Pitch';
+    const pitchLabel=roof.gambrel?'Upper pitch':'Pitch';
+    const label = document.createElement('label'); label.textContent = pitchLabel;
     const input = document.createElement('input'); input.type = 'number'; input.min = '0'; input.max = '24'; input.step = 'any';
-    input.setAttribute('aria-label', 'Pitch'); input.value = edge.pitch ?? roof.pitch ?? 6; input.dataset.edgeBaseline = String(input.value); input.disabled = !canEdit();
+    input.setAttribute('aria-label', pitchLabel); input.value = edge.pitch ?? roof.pitch ?? 6; input.dataset.edgeBaseline = String(input.value); input.disabled = !canEdit();
     let baseline = String(input.value);
     const savePitch = () => {
       if (String(input.value) === baseline) return;

@@ -68,7 +68,8 @@ OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinne
 OPT_IN_SHOTS += ('argyle-home-mission-ask', 'argyle-home-board-ready')
 OPT_IN_SHOTS += ('argyle-home-week', 'argyle-home-family-day')
 OPT_IN_SHOTS += ('twin-line-corner',)
-# Appended: SURFACE_LABELS zips the original shot order by position.
+# House-piece shots sit after the original positional labels (first 44).
+# Their explicit SURFACE_LABELS entries below keep later shots in this list safe.
 OPT_IN_SHOTS += ('twin-house-pieces', 'twin-house-pieces-before')
 OPT_IN_SHOTS += ('library-anchor-rotation', 'library-default-mount')
 OPT_IN_SHOTS += ('twin-shade-match',)

@@ -1,4 +1,5 @@
-import { defaultGambrel } from '../house_pieces.js';
+import { materialName, describeMaterial } from './material_catalog.js';
+import { defaultGambrel, lowerCladding } from '../house_pieces.js';
 import { createSlotRow } from './slot_row.js';
 
 export function housePieceFields(record, add, set) {
@@ -20,26 +21,30 @@ export function housePieceFields(record, add, set) {
     for(const [i,label] of ['Width','Depth'].entries()) number('size'+i,label+' (ft)',p.size_ft?.[i]??3,v=>save({size_ft:(p.size_ft||[3,3]).map((n,j)=>j===i?v:n)}),1.5,8);
     number('top_ft','Height above roof (ft)',p.top_ft??3,v=>save({top_ft:v}),1,10);
     add('house.cap','Cap',p.cap!==false,v=>save({cap:v}),{type:'checkbox'});
-    for(const [i,label] of ['East','North'].entries())number('at'+i,label+' (ft)',p.at[i],v=>save({at:p.at.map((n,j)=>j===i?v:n)}),-1e5,1e5);
+    for(const [i,label] of ['Position X','Position Y'].entries())number('at'+i,label+' (ft)',p.at[i],v=>save({at:p.at.map((n,j)=>j===i?v:n)}),-1e5,1e5);
   }
   if(kind==='wall' && p.exterior || kind==='level') {
-    const split=kind==='level'?p.materials?.cladding_split:p.cladding_split;
+    const split=kind==='level'?p.materials?.cladding_split:lowerCladding(p,b.levels?.find(l=>l.id===p.level));
     if(split)number('cladding_height','Lower cladding height (ft)',split.height_ft,v=>set('cladding_split',{...split,height_ft:v}),.5,30);
   }
 }
 
 // The ordinary card and all other material rows use this same slot builder.
 export function drawHousePieceSlots(host, record, {library, canEdit, save, ownSlot}) {
-  const {piece:p,kind}=record;
+  const {piece:p,kind,building:b}=record;
   const lower=kind==='wall'&&p.exterior || kind==='level';
   if(!lower && kind!=='chimney')return;
-  const split=kind==='level'?p.materials?.cladding_split:p.cladding_split;
+  const inherited=kind==='wall'&&!Object.hasOwn(p,'cladding_split');
+  const split=kind==='level'?p.materials?.cladding_split:lowerCladding(p,b.levels?.find(l=>l.id===p.level));
   const ref=lower?split?.material:p.material;
   const row=createSlotRow({label:lower?'Lower cladding':'Material',library,readOnly:()=>!canEdit(),
-    current:()=>ref || null, detail:()=>ref?.id || (lower?'None':'Brick'), inherited:()=>!ref,
+    current:()=>describeMaterial(ref),
+    detail:()=>lower?(split?`${materialName(ref.id)}, ${split.height_ft} ft${inherited?' (floor default)':''}`:`None${inherited?' (floor default)':''}`):ref?materialName(ref.id):'Brick',
+    inherited:()=>lower?inherited:!ref,
     accepts:entry=>entry.kind==='material',
     apply:entry=>save(lower?'cladding_split':'material',lower?{height_ft:split?.height_ft??3,material:{id:entry.id}}:{id:entry.id}),
-    clear:{enabled:()=>!!ref || lower&&kind==='wall'&&!!record.building.levels?.find(l=>l.id===p.level)?.materials?.cladding_split,
+    reset:kind==='wall'&&Object.hasOwn(p,'cladding_split')?{label:'Use floor default',run:()=>save('cladding_split',{inherit:true})}:null,
+    clear:{enabled:()=>!!ref || lower&&inherited&&!!split,
       run:()=>save(lower?'cladding_split':'material',null)}
   });
   ownSlot(row);host.append(row.element);

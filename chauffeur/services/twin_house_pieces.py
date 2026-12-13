@@ -20,7 +20,13 @@ def gambrel(section):
             or not number(value['break_ft']) or not 1 <= value['break_ft'] <= 12
             or not number(value['lower_pitch']) or not 8 <= value['lower_pitch'] <= 30):
         raise ValueError('Gambrel needs a gable, Break height from 1 to 12 ft and Lower pitch from 8 to 30 /12.')
+    from services.twin_model_supports import is_supported
+    if is_supported(section):
+        raise ValueError('Gambrel is not available on supported porch roofs.')
     sides = ('x0', 'x1') if section.get('ridge') == 'y' else ('y0', 'y1')
+    if any(not number((section.get('pitches') or {}).get(side, section.get('pitch', 8)))
+           or (section.get('pitches') or {}).get(side, section.get('pitch', 8)) < 1 for side in sides):
+        raise ValueError('Gambrel upper pitches must be at least 1 /12.')
     if any(value['lower_pitch'] <= (section.get('pitches') or {}).get(side, section.get('pitch', 8)) for side in sides):
         raise ValueError('Gambrel Lower pitch must be greater than both upper pitches.')
     if any(section.get('ends', {}).get(section.get('ridge', 'x') + str(i), 'gable') != 'gable' for i in (0, 1)):
@@ -70,7 +76,11 @@ def chimney(record, building):
         raise ValueError('Place the chimney inside the building or within 3 ft of an outside wall.')
     if 'material' in record:
         from services.twin_library import normalize_material_slot
-        record['material'] = normalize_material_slot(record['material'])
+        material = normalize_material_slot(record['material'])
+        if material is None:
+            record.pop('material')
+        else:
+            record['material'] = material
 
 
 def validate_building(building):

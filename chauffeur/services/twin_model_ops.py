@@ -1435,6 +1435,8 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person', model=None):
     if kind == 'building' and op['field'] in ('position', 'rotation'):
         piece['position_from'] = 'person'
     if kind == 'opening':
+        if op['field'] == 'kind' and piece['kind'] != 'window':
+            piece.pop('shutters', None)
         _opening(building, piece)
 
 
@@ -1975,6 +1977,9 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         _material(building, op)
     elif kind in ('accept_proposal', 'dismiss_proposal'):
         _proposal(building, op)
+    if kind == 'set' and op.get('field') in ('gambrel', 'cladding_split', 'shutters'):
+        from services.twin_edit import _value_words
+        return _value_words(op['field'], op.get('value')) + '.'
     if kind == 'set_roof_support':
         parts = []
         if any(k in op for k in ('support','at','host','thickness_ft','fascia')): parts.append('the roof supports')

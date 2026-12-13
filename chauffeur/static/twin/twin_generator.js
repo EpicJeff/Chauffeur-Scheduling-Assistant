@@ -1343,6 +1343,8 @@ export function buildOpeningPatch(plan, building, walls, kit, tier, options = {}
 // A structural patch uses the cold wall, floor, ceiling and scoped roof builders.
 // Complete read context remains available for mitres, roof joins and supports.
 export function buildStructurePatch(plan, building, patch, kit, tier, options = {}) {
+  // Roof-dependent chimney heights must refresh with any roof form patch.
+  if (patch.roofs?.size) for (const chimney of building.chimneys || []) patch.owners.add(chimney.id);
   const args = [{...plan, buildings: [building]}, kit, tier,
     {...options, gutters: options.gutters ?? sliceForBuilding(resolveGutterPlacement(plan, options.timing), building.id),
       patch, openingWalls: patch.walls, openingChildren: patch.children}];
@@ -2099,7 +2101,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const width = h.u1 - h.u0, height = h.v1 - h.v0, cu = (h.u0 + h.u1) / 2, cv = (h.v0 + h.v1) / 2;
         const openingBox = (part, u, v, w, height, depth, faceOffset = 0) =>
           tagPart(localBox(u, v, w, height, depth, kindMat(part, h), faceOffset, kindRef(part, h), part), part);
-        if (exterior) for (const q of shutterBoxes(h, {high:tier === 'high'}))
+        if (exterior) for (const q of shutterBoxes(h, {high:tier === 'high',start:0,end:length,neighbours:holes}))
           openingBox('shutter', q.u, q.v, q.w, q.h, q.d, sign * (thickness / 2 + .27));
         if (h.model) {
           // The hole above has already been cut using opening dimensions alone.
@@ -3007,7 +3009,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const frame = new THREE.Matrix4().makeBasis(new THREE.Vector3(tangent[0], 0, -tangent[1]),
           new THREE.Vector3(0, 1, 0), new THREE.Vector3(outward[0], 0, -outward[1]))
           .setPosition(origin[0], 0, -origin[1]);
-        const slope = (section.pitch || 0) / 12;
         for (let u = -width / 2 + .75; u < width / 2; u += 1.5) {
           const spans = [];
           for (let t = 0; t < positions.length; t += 9) {
@@ -3028,12 +3029,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const joined = [];
           for (const span of spans) {
             const last = joined.at(-1);
-            if (last && span[0][0] <= last[1][0]+1e-6) { if(span[1][0]>last[1][0])last[1]=span[1]; }
+            if (last && Math.abs(span[0][0]-last[1][0])<1e-6 && Math.abs(span[0][1]-last[1][1])<1e-6
+                 && Math.abs((span[1][1]-span[0][1])/(span[1][0]-span[0][0])-(last[1][1]-last[0][1])/(last[1][0]-last[0][0]))<1e-6) last[1]=span[1];
             else joined.push(span);
           }
           for (const [a,c] of joined) {
             const geometry = new THREE.BoxGeometry(.065,.08,c[0]-a[0]), p = geometry.attributes.position;
-            for(let i=0;i<p.count;i++)p.setY(i,p.getY(i)-slope*p.getZ(i));
+            const slope=(c[1]-a[1])/(c[0]-a[0]);
+            for(let i=0;i<p.count;i++)p.setY(i,p.getY(i)+slope*p.getZ(i));
             geometry.computeVertexNormals();
             geometry.translate(u,(a[1]+c[1])/2+.04,(a[0]+c[0])/2).applyMatrix4(frame);
             const finish = finishes.values().next().value;
@@ -5433,7 +5436,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const l = levels[s.level] || first;
       for (const part of stairGeometry(s, l.elevation, boxGeometry)) tagPart(mesh(local[l.id], part.geometry, kindMat(part.kind, s), null, null, kindRef(part.kind, s), part.kind), part.kind);
     }
-    if (!openingWalls && !patch) for (const chimney of b.chimneys || []) {
+    for (const chimney of b.chimneys || []) {
+      if (patch ? !patch.owners.has(chimney.id) : !!openingWalls) continue;
       use(chimney, 'chimney', chimney.id);
       const role = 'porch_brick';
       const ref = surfaceRef(role, null, chimney.material);
@@ -5442,7 +5446,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const x=chimney.at[0]+sx*w/2,y=chimney.at[1]+sy*d/2;
         return groundAt(plan, position[0]+x*Math.cos(a)-y*Math.sin(a), position[1]+x*Math.sin(a)+y*Math.cos(a));
       })))-base;
-      for (const geometry of chimneyGeometry(chimney, allSections, bottom))
+      for (const geometry of chimneyGeometry(chimney, allSections, bottom, b))
         tagPart(mesh(local.roof, geometry, mat(role, null, ref), null, null, ref, 'chimney'), 'chimney');
     }
     for (const opening of b.openings || []) {

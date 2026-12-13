@@ -103,6 +103,7 @@ export function planes(section) {
     if (ends.includes(name) && endKind(section, name) === 'clip') plane[2] += rise * 2 / 3;
     if (section.kind === 'gable' && section.gambrel && across.includes(name)) {
       const lower = section.gambrel.lower_pitch / 12, upper = side(name);
+      if (!(upper > EPS && lower > EPS)) return [label(plane, name)];
       const lowerPlane = plane.map((v, i) => i < 2 ? v * lower / upper : v);
       const origin = name[0] === 'x' ? (name === 'x0' ? x0 : x1) : (name === 'y0' ? y0 : y1);
       lowerPlane[2] = plate - (lowerPlane[0] || lowerPlane[1]) * origin;

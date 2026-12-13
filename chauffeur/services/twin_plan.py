@@ -353,7 +353,11 @@ def _roof(building, notes):
             else:
                 notes.append(f'Roof section {name}: dropped invalid pitches.')
         from services.twin_house_pieces import gambrel
-        gambrel(section)
+        try:
+            gambrel(section)
+        except ValueError as error:
+            section.pop('gambrel', None)
+            notes.append(f'Roof section {name}: dropped invalid gambrel. {error}')
         overhang = section.get('overhang', 1)
         if not _number(overhang) or not 0 <= overhang <= 4:
             overhang = max(0, min(4, overhang)) if _number(overhang) else 1

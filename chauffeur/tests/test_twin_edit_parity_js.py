@@ -34,7 +34,7 @@ function renderDifferences(a,b,path=''){
 function corpusFixture(){
  if(input.parityPlan)return input.parityPlan;
  const p=fixture(),b=p.buildings[0];
- if(input.case==='update_chimney')b.chimneys=[{id:'chimney',at:[4,4],size_ft:[3,3],top_ft:3}];
+ if(input.case==='update_chimney'||input.case?.startsWith('set_roof_pitch_chimney'))b.chimneys=[{id:'chimney',at:[4,4],size_ft:[3,3],top_ft:3}];
  b.joints=square(0,0).map((at,i)=>({id:'j'+i,level:'L1',at}));
  b.walls.forEach((w,i)=>w.joints=['j'+i,'j'+((i+1)%4)]);
  b.rooms[0].joints=b.joints.map(j=>j.id);
@@ -245,6 +245,7 @@ const cases={
  set_gable_ends_edge_band:{op:'set',building:'a',id:'porch-roof',field:'gable_ends',value:{y1:'closed'}},
  set_closed_end_wall:{op:'set',building:'a',id:'end-source',field:'thickness',value:.8},
  set_roof_plate:{op:'set',building:'a',id:'roof',field:'plate',value:18},
+ set_roof_pitch_chimney:{op:'set',building:'a',id:'roof',field:'pitch',value:9},
  set_roof_pitch:{op:'set',building:'a',id:'roof',field:'pitch',value:9},
  set_roof_overhang:{op:'set',building:'a',id:'roof',field:'overhang',value:1.5},
  set_roof_kind:{op:'set',building:'a',id:'roof',field:'kind',value:'hip'},
@@ -376,6 +377,8 @@ const expected={
   "set_closed_end_wall": true,
   "set_roof_plate": true,
   "set_roof_plate_kept": true,
+  "set_roof_pitch_chimney": true,
+  "set_roof_pitch_chimney_kept": true,
   "set_roof_pitch": true,
   "set_roof_pitch_kept": true,
   "set_roof_overhang": true,

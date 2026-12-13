@@ -30,6 +30,41 @@ for(const o of parts){const pos=o.geometry.attributes.position,n=o.geometry.attr
 // other walls unsplit so the added band is the tested variable.
 for(const w of b.walls.slice(1))w.cladding_split=null;
 const one=await build(p);assert.ok(wallTriangles(one)<=count*1.1,`${wallTriangles(one)} vs ${count}`);
+const {drawHousePieceSlots,housePieceFields}=await import(file('static/twin/editor/house_piece_fields.js'));
+const {idleLibrary}=await import(file('static/twin/editor/slot_row.js'));
+const host=document.createElement('section'),saved=[];
+function slot() {
+  host.replaceChildren();
+  drawHousePieceSlots(host,{kind:'wall',piece:wall,building:b},{library:idleLibrary,canEdit:()=>true,save:(...args)=>saved.push(args),ownSlot(){}});
+  return host.querySelector('[data-slot-name]').textContent;
+}
+level.materials.cladding_split={height_ft:3,material:{id:'porch_brick'}};
+assert.equal(slot(),'Porch brick, 3 ft (floor default)');
+assert.equal(host.querySelector('[data-slot-reset]'),null,'no reset while inheriting');
+host.querySelector('[data-slot-clear]').click();await new Promise(r=>setTimeout(r,0));
+assert.deepEqual(saved.pop(),['cladding_split',null],'Clear opts out');
+wall.cladding_split=null;assert.equal(slot(),'None');
+host.querySelector('[data-slot-reset]').click();await new Promise(r=>setTimeout(r,0));
+assert.deepEqual(saved.pop(),['cladding_split',{inherit:true}],'Use floor default removes override');
+wall.cladding_split={height_ft:4,material:{id:'porch_brick'}};
+assert.equal(slot(),'Porch brick, 4 ft');
+assert.ok(host.querySelector('[data-slot-reset]'));
+delete wall.cladding_split;
+const fields=[];housePieceFields({kind:'wall',piece:wall,building:b},(...args)=>fields.push(args),()=>{});
+assert.equal(fields.find(f=>f[0]==='house.cladding_height')[2],3,'inherited height is editable');
+const {createCards}=await import(file('static/twin/editor/cards.js'));
+const cardHost=document.createElement('section');cardHost.id='piece-card';document.body.append(cardHost);
+const cards=createCards({getPlan:()=>p,getKit:()=>kit,getLabel:()=>'',canEdit:()=>true,edit(){},op:async()=>{},select(){},ask(){}});
+const selection={pieceId:wall.id,buildingId:b.id};cards.draw(selection);
+assert.ok(cardHost.textContent.includes('Porch brick, 3 ft (floor default)'));
+wall.cladding_split=null;cards.draw(selection);
+assert.equal(cardHost.querySelector('[data-library-slot="Lower cladding"] [data-slot-name]').textContent,'None','external opt-out redraws');
+assert.ok(cardHost.querySelector('[data-slot-reset]'));
+delete wall.cladding_split;cards.draw(selection);
+assert.equal(cardHost.querySelector('[data-library-slot="Lower cladding"] [data-slot-name]').textContent,'Porch brick, 3 ft (floor default)','undo restores inherited card');
+level.materials.cladding_split.height_ft=5;cards.draw(selection);
+assert.ok(cardHost.textContent.includes('Porch brick, 5 ft (floor default)'),'floor default edit refreshes wall card');
+cards.dispose();
 console.log(`PASS lower band height/material, crossing window, defaults/override/null; wall triangles ${count}->${wallTriangles(one)}`);
 """
 if __name__ == '__main__':
