@@ -6,11 +6,12 @@ from twin_editor_dom import PRELUDE, run_node
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRELUDE + r"""
 const {mountNeighbourhoodDrawer}=await import(file('static/twin/neighbourhood/drawer.js'));
+const kits=new Map(['ranch','colonial','bungalow'].map(id=>[id,{id,name:id[0].toUpperCase()+id.slice(1),source:{era:'1900-2000'}}]));
 const node=id=>document.getElementById('twin-neighbourhood-'+id);
 const calls=[],view={reloadNeighbourhood:async()=>calls.push('reload')};
 let reply={status:'ready',fetched_at:'2026-12-11T00:00:00Z',missing:['elevation','land_cover','footprints'],frame:{shift_ft:[2,-3]}},http=200;
 const api=async(path,init)=>{calls.push([path,init]);return {status:http,ok:http===200,json:async()=>reply};};
-const drawer=mountNeighbourhoodDrawer(view,{api});
+const drawer=mountNeighbourhoodDrawer(view,{api,kitsLoader:async()=>({kits,problems:[]})});
 await drawer.reload();assert.match(node('status').textContent,/Ready/);assert.equal(node('x').value,'2');assert.equal(node('y').value,'-3');
 assert.equal(node('missing').textContent,'No elevation · No land cover · No building footprints');
 node('x').value='15';node('y').value='-20';click(node('save'));await new Promise(r=>setTimeout(r,0));
@@ -25,6 +26,47 @@ assert.equal(node('status').textContent,'Fetching\u2026');assert.equal(node('x')
 assert.equal(node('missing').textContent,keptMissing,'refresh acknowledgement keeps map metadata');assert.equal(node('refresh').disabled,true);
 reply={status:'ready',frame:{shift_ft:[2,-3]},missing:[]};await drawer.reload();assert.equal(node('save').disabled,false,'kept map remains available after refresh');
 http=422;reply={detail:'Each shift must be between -200 and 200 feet.'};click(node('save'));await new Promise(r=>setTimeout(r,0));assert.match(node('message').textContent,/between -200 and 200/);
+// Exercise the real inline editor, using invented metadata and a deferred PUT.
+http=200;reply={status:'ready',missing:[]};await drawer.reload();
+const mix=[{kit:'colonial',weight:.3},{kit:'ranch',weight:.7}],readMix=[{kit:'bungalow',weight:1}];
+drawer.applyStyle({profile:{style:'Ranch',source:'vision'},mix,mix_source:'hand',read_mix:readMix});
+// Twin revisions fetch style only when the parent settings section is visible.
+const settingsShell=document.createElement('div');settingsShell.setAttribute('data-settings-for','twin');
+document.body.append(settingsShell);settingsShell.append(node('settings'));settingsShell.hidden=true;
+node('settings').getClientRects=()=>[{width:400,height:600}];
+reply={profile:{style:'Ranch',source:'vision'},mix,mix_source:'hand',read_mix:readMix};
+const styleGets=()=>calls.filter(c=>Array.isArray(c)&&c[0].endsWith('/style')).length;
+const closedGets=styleGets();fire(document,'chf-twin-update');await new Promise(r=>setTimeout(r,0));
+assert.equal(styleGets(),closedGets,'closed drawer skips style GET');
+settingsShell.hidden=false;settingsShell.setAttribute('data-open','true');
+fire(document,'chf-twin-update');await new Promise(r=>setTimeout(r,0));
+assert.equal(styleGets(),closedGets+1,'open parent drawer gets style once');
+const originalText=Object.getOwnPropertyDescriptor(Element.prototype,'textContent');let textWrites=0;
+for(const id of ['mix-summary','mix-suggestion','style'])Object.defineProperty(node(id),'textContent',{
+ get(){return originalText.get.call(this);},set(value){textWrites++;originalText.set.call(this,value);},configurable:true});
+drawer.applyStyle(reply);drawer.applyStyle(reply);assert.equal(textWrites,0,'unchanged live text is not rewritten');
+click(node('mix-edit'));await new Promise(r=>setTimeout(r,0));
+assert.equal(node('mix-summary').textContent,'Ranch 70% \u00b7 Colonial 30% (your mix)');
+assert.equal(node('mix-rows').children.length,2);assert.match(node('mix-rows').textContent,/1900-2000/);
+const image=node('mix-rows').querySelector('img');assert.match(image.src,/kits\/thumbs\/colonial.webp$/);fire(image,'error');assert.equal(image.hidden,true);
+const percent=node('mix-rows').querySelector('input');assert.equal(percent.type,'number');assert.equal(percent.min,'1');assert.equal(percent.max,'100');assert.equal(percent.step,'1');
+percent.value='25';fire(percent,'input');
+node('mix-add').value='bungalow';fire(node('mix-add'),'change');assert.equal(node('mix-rows').children.length,3);
+assert.equal(node('mix-add').children.length,1,'selected styles excluded');
+click(node('mix-rows').children[2].querySelector('button'));assert.equal(node('mix-rows').children.length,2);
+click(node('mix-cancel'));assert.equal(node('mix-editor').hidden,true);
+await click(node('mix-edit'));assert.equal(node('mix-rows').querySelector('input').value,'30','cancel discards changes');
+node('mix-rows').querySelector('input').value='45';fire(node('mix-rows').querySelector('input'),'input');
+reply={profile:{style:'Ranch',source:'vision'},mix,mix_source:'hand',read_mix:readMix};
+click(node('mix-save'));assert.equal(node('mix-save').disabled,true);assert.equal(node('mix-cancel').disabled,true);assert.equal(node('mix-rows').querySelector('input').disabled,true);
+await new Promise(r=>setTimeout(r,0));
+assert.deepEqual(JSON.parse(calls.filter(c=>Array.isArray(c)&&c[0].endsWith('/style/mix')).at(-1)[1].body),{mix:[{kit:'colonial',weight:45},{kit:'ranch',weight:70}]});
+assert.equal(node('mix-editor').hidden,true);assert.match(node('mix-suggestion').textContent,/The style read suggests: Bungalow 100%/);
+await click(node('mix-edit'));const invalid=node('mix-rows').querySelector('input');invalid.value='0';fire(invalid,'input');
+const invalidBefore=calls.length;await click(node('mix-save'));assert.equal(calls.length,invalidBefore);assert.match(node('message').textContent,/between 1 and 100/);click(node('mix-cancel'));
+drawer.setStyleBusy(true);assert.equal(node('mix-edit').disabled,true);assert.equal(node('mix-use').disabled,true);drawer.setStyleBusy(false);
+click(node('mix-use'));await new Promise(r=>setTimeout(r,0));
+assert.deepEqual(JSON.parse(calls.filter(c=>Array.isArray(c)&&c[0].endsWith('/style/mix')).at(-1)[1].body),{mix:null});
 http=409;reply={detail:'Already fetching'};click(node('refresh'));await new Promise(r=>setTimeout(r,0));assert.equal(node('message').textContent,'Already fetching');assert.equal(node('refresh').disabled,true);assert.equal(node('status').textContent,'Fetching\u2026');
 http=200;reply={status:'none',reason:'No map key.'};await drawer.reload();assert.equal(node('status').textContent,'No map: No map key.');assert.equal(node('save').disabled,true);assert.equal(node('refresh').disabled,false);
 reply={status:'unavailable',reason:'Offline.'};await drawer.reload();assert.equal(node('status').textContent,'Failed: Offline.');
@@ -32,7 +74,34 @@ reply={status:'fetching'};click(node('refresh'));await new Promise(r=>setTimeout
 http=403;await drawer.reload();assert.equal(node('actions').hidden,true);const before=calls.length;click(node('refresh'));click(node('reset'));assert.equal(calls.length,before);
 drawer.stop();await drawer.reload();assert.equal(calls.length,before);
 const get=document.getElementById.bind(document);document.getElementById=id=>id==='twin-neighbourhood-settings'?null:get(id);
-const wall=mountNeighbourhoodDrawer(view,{api});await wall.reload();assert.equal(calls.length,before);wall.stop();
+let wallLoads=0;const wall=mountNeighbourhoodDrawer(view,{api,kitsLoader:async()=>{wallLoads++;return {kits};}});await wall.reload();
+wall.applyStyle({mix,mix_source:'hand',read_mix:readMix});await click(node('mix-edit'));await click(node('mix-use'));
+assert.equal(wallLoads,0);assert.equal(calls.length,before);wall.stop();
+document.getElementById=get;globalThis.location={search:'?draft=1'};http=200;reply={status:'ready',missing:[]};
+const preview=mountNeighbourhoodDrawer(view,{api,kitsLoader:async()=>({kits})});await preview.reload();
+assert.ok(calls.at(-1)[0].endsWith('?draft=1'));preview.applyStyle({mix,mix_source:'hand',read_mix:readMix});await click(node('mix-use'));
+assert.ok(calls.at(-1)[0].endsWith('/style/mix?draft=1'));preview.stop();
+const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
+for(const partial of [true,false]){
+ node('mix-editor').hidden=true;
+ const limited=mountNeighbourhoodDrawer(view,{api,kitsLoader:async()=>{
+   if(!partial)throw Error('Styles unavailable.');
+   return {kits:new Map([['bungalow',kits.get('bungalow')]]),problems:['ranch missing']};
+ }});
+ limited.applyStyle({profile:{style:'Bungalow',source:'vision'},mix:readMix,read_mix:readMix});
+ await click(node('mix-edit'));await new Promise(r=>setTimeout(r,0));
+ assert.equal(node('mix-editor').hidden,!partial);
+ assert.match(node('message').textContent,partial?/Some neighbourhood styles/:/Styles unavailable/);
+ if(partial){assert.equal(node('mix-rows').children.length,1);assert.match(node('mix-rows').textContent,/Bungalow/);}
+ limited.stop();
+}
+const kitCount=JSON.parse(readFileSync(new URL(file('static/twin/neighbourhood/kits/index.json')),'utf8')).kits.length;
+const previousFetch=globalThis.fetch;let kitGets=0;
+globalThis.fetch=async url=>{kitGets++;return {ok:true,json:async()=>JSON.parse(readFileSync(url,'utf8'))};};
+try{
+ const [a,b]=await Promise.all([loadKits(),loadKits()]);assert.equal(a,b);assert.equal(a.kits.size,kitCount);
+ await loadKits();assert.equal(kitGets,kitCount+1,'view and drawer share one index and catalogue load');
+}finally{globalThis.fetch=previousFetch;}
 console.log('PASS neighbourhood drawer');
 """
 

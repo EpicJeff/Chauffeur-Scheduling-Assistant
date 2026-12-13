@@ -43,14 +43,32 @@ function clip(poly, axis, value, sign) {
 
 export function chimneyTop(record, sections, building = {}) {
   const [x,y]=record.at, [w,d]=record.size_ft || [3,3];
-  let highest = null;
+  let highest = null, nearby = null;
   for (const s of sections) for (const face of sectionFaces(s, 0)) {
+    const reach=10+Math.max(w,d)/2;
+    if([0,1].some(axis=>Math.min(...face.polygon.map(p=>p[axis]))>[x,y][axis]+reach
+      ||Math.max(...face.polygon.map(p=>p[axis]))<[x,y][axis]-reach))continue;
     let p=face.polygon;
     for (const [axis,value,sign] of [[0,x-w/2,1],[0,x+w/2,-1],[1,y-d/2,1],[1,y+d/2,-1]]) p=clip(p,axis,value,sign);
     for (const [x,y] of p) {
       const z=face.plane[0]*x+face.plane[1]*y+face.plane[2];
       highest=highest===null?z:Math.max(highest,z);
     }
+    // Intersect the face with the stack footprint's rounded 10-ft offset.
+    // 128 tangent half-planes approximate its circular corners to < .004 ft;
+    // unlike a box expansion this does not count diagonal roofs 14 ft away.
+    let near=face.polygon;
+    for(let i=0;i<128&&near.length;i++){
+      const angle=i*Math.PI/64,a=Math.cos(angle),b=Math.sin(angle);
+      const limit=a*x+b*y+Math.abs(a)*w/2+Math.abs(b)*d/2+10,out=[];
+      for(let j=0;j<near.length;j++){
+        const u=near[j],v=near[(j+1)%near.length],du=limit-a*u[0]-b*u[1],dv=limit-a*v[0]-b*v[1];
+        if(du>=-1e-9)out.push(u);
+        if(du*dv< -1e-18){const t=du/(du-dv);out.push(u.map((n,k)=>n+t*(v[k]-n)));}
+      }
+      near=out;
+    }
+    for(const [px,py] of near){const z=face.plane[0]*px+face.plane[1]*py+face.plane[2];nearby=nearby===null?z:Math.max(nearby,z);}
   }
   if (highest===null) {
     // Valid placements may stand beyond the overhang, or have no roof yet.
@@ -69,7 +87,8 @@ export function chimneyTop(record, sections, building = {}) {
     }
     highest ??= sections[0]?.plate ?? 8;
   }
-  return highest+(record.top_ft ?? 3);
+  // Retain the previous footprint/eave result as a floor for existing pieces.
+  return Math.max(highest,nearby??-Infinity)+(record.top_ft ?? 3);
 }
 
 export function chimneyGeometry(record, sections, bottom = 0, building = {}) {

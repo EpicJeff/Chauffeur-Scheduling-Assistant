@@ -1,0 +1,206 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "library",
+    "era": "1900-1935",
+    "notes": "Low broad gable, deep eaves, an earthy porch front and a shed dormer."
+  },
+  "main": {
+    "storeys": [
+      [
+        1,
+        1
+      ],
+      [
+        1.5,
+        1
+      ]
+    ],
+    "roof": {
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ],
+      "ridge": [
+        [
+          "along",
+          1
+        ]
+      ],
+      "pitch": [
+        4,
+        6
+      ],
+      "eave_ft": [
+        1.5,
+        2.5
+      ]
+    }
+  },
+  "parts": [],
+  "cladding": {
+    "lower": [
+      [
+        "lap_siding",
+        1
+      ],
+      [
+        "shingle_siding",
+        1
+      ]
+    ],
+    "upper": null,
+    "split": [
+      [
+        "none",
+        1
+      ]
+    ],
+    "front_only": 0
+  },
+  "roof_material": [
+    [
+      "asphalt_shingle",
+      1
+    ]
+  ],
+  "openings": {
+    "window": {
+      "width_ft": [
+        2.5,
+        3.25
+      ],
+      "height_ft": [
+        4,
+        5
+      ],
+      "spacing_ft": [
+        7,
+        9
+      ],
+      "grid": [
+        [
+          "none",
+          1
+        ]
+      ],
+      "shutters": 0,
+      "shutter_style": [
+        [
+          "louvred",
+          1
+        ],
+        [
+          "panel",
+          1
+        ]
+      ],
+      "paired": 0.1
+    },
+    "door": {
+      "place": [
+        [
+          "centre",
+          1
+        ]
+      ],
+      "style": [
+        [
+          "craftsman",
+          1
+        ]
+      ]
+    },
+    "garage": {
+      "chance": 0,
+      "doors": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ],
+      "width_ft": [
+        8,
+        9
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    }
+  },
+  "features": {
+    "chimney": {
+      "chance": 0.6,
+      "place": [
+        [
+          "end_wall",
+          1
+        ]
+      ],
+      "material": [
+        [
+          "brick",
+          1
+        ]
+      ]
+    },
+    "porch": {
+      "chance": 1,
+      "kind": [
+        [
+          "full_width",
+          1
+        ]
+      ],
+      "depth_ft": [
+        7,
+        10
+      ]
+    },
+    "dormers": {
+      "chance": 0.7,
+      "count": [
+        1,
+        1
+      ],
+      "form": [
+        [
+          "shed",
+          1
+        ]
+      ]
+    }
+  },
+  "palette": {
+    "walls": [
+      "#a4ad8c",
+      "#ad9475",
+      "#9caa9a",
+      "#b6a57f"
+    ],
+    "trim": [
+      "#e7dbc0",
+      "#d4c3a0"
+    ],
+    "door": [
+      "#53443c",
+      "#364b43"
+    ],
+    "roof": [
+      "#454544",
+      "#655d53"
+    ],
+    "jitter": 0.06
+  },
+  "id": "bungalow",
+  "name": "Bungalow"
+}

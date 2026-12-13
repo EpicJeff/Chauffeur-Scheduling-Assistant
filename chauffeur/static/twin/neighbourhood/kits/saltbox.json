@@ -1,0 +1,202 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "library",
+    "era": "1900-1940 revival",
+    "notes": "Steep asymmetric saltbox roof above dark lap or shingle walls with a ridge chimney."
+  },
+  "main": {
+    "storeys": [
+      [
+        2,
+        1
+      ]
+    ],
+    "roof": {
+      "form": [
+        [
+          "saltbox",
+          1
+        ]
+      ],
+      "ridge": [
+        [
+          "along",
+          1
+        ]
+      ],
+      "pitch": [
+        9,
+        12
+      ],
+      "eave_ft": [
+        0.25,
+        0.75
+      ]
+    }
+  },
+  "parts": [],
+  "cladding": {
+    "lower": [
+      [
+        "shingle_siding",
+        1
+      ],
+      [
+        "lap_siding",
+        1
+      ]
+    ],
+    "upper": null,
+    "split": [
+      [
+        "none",
+        1
+      ]
+    ],
+    "front_only": 0
+  },
+  "roof_material": [
+    [
+      "asphalt_shingle",
+      1
+    ]
+  ],
+  "openings": {
+    "window": {
+      "width_ft": [
+        2.5,
+        3.25
+      ],
+      "height_ft": [
+        4,
+        5
+      ],
+      "spacing_ft": [
+        7,
+        9
+      ],
+      "grid": [
+        [
+          "none",
+          1
+        ]
+      ],
+      "shutters": 0,
+      "shutter_style": [
+        [
+          "louvred",
+          1
+        ],
+        [
+          "panel",
+          1
+        ]
+      ],
+      "paired": 0
+    },
+    "door": {
+      "place": [
+        [
+          "centre",
+          1
+        ]
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    },
+    "garage": {
+      "chance": 0,
+      "doors": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ],
+      "width_ft": [
+        8,
+        9
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    }
+  },
+  "features": {
+    "chimney": {
+      "chance": 1,
+      "place": [
+        [
+          "ridge",
+          1
+        ]
+      ],
+      "material": [
+        [
+          "brick",
+          1
+        ]
+      ]
+    },
+    "porch": {
+      "chance": 0.65,
+      "kind": [
+        [
+          "stoop",
+          1
+        ]
+      ],
+      "depth_ft": [
+        4,
+        6
+      ]
+    },
+    "dormers": {
+      "chance": 0,
+      "count": [
+        2,
+        2
+      ],
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ]
+    }
+  },
+  "palette": {
+    "walls": [
+      "#666d63",
+      "#746d60",
+      "#665b51",
+      "#596368"
+    ],
+    "trim": [
+      "#c7c3b5",
+      "#d5d0bf"
+    ],
+    "door": [
+      "#53443c",
+      "#364b43"
+    ],
+    "roof": [
+      "#454544",
+      "#655d53"
+    ],
+    "jitter": 0.06
+  },
+  "id": "saltbox",
+  "name": "Saltbox"
+}

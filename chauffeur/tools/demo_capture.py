@@ -92,7 +92,7 @@ FIRE_SHOTS = ('twin-fire-default', 'twin-fire-pit-close', 'twin-fire-gas-close',
 OPT_IN_SHOTS += FIRE_SHOTS
 OPT_IN_SHOTS += ('library-plants', 'twin-plant-species')
 OPT_IN_SHOTS += ('twin-sound',)
-OPT_IN_SHOTS += ('twin-neighbourhood',)
+OPT_IN_SHOTS += ('twin-neighbourhood', 'twin-neighbourhood-mix')
 FIREPLACE_MODEL_SHOTS = ('twin-fireplace-model-turn0', 'twin-fireplace-model-turn90', 'twin-fireplace-model-mount')
 OPT_IN_SHOTS += FIREPLACE_MODEL_SHOTS
 ALPHA_STONE_STILLS = ('twin-alpha-stone', 'twin-alpha-stone-focus', 'twin-alpha-stone-close')
@@ -235,6 +235,7 @@ PLANT_SPECIES_CLOSE_CAMERA = dict(position=[6.7, 2.6, 27], target=[6.7, 3.6, 11]
 SURFACE_LABELS.update({name: 'Sound control on, yard water and fire pit playing'
                        for name in ('twin-sound', 'twin-sound-wall')})
 SURFACE_LABELS['twin-neighbourhood'] = 'Invented neighbourhood with sloped ground, street, house shells and woods'
+SURFACE_LABELS['twin-neighbourhood-mix'] = 'Neighbourhood hand mix editor and style-read suggestion, invented data'
 SURFACE_LABELS.update(dict(zip(FIREPLACE_MODEL_SHOTS, (
     'Side-authored firebox at library turn 0', 'Side-authored firebox turned to face the porch',
     'Side-authored firebox with an explicit back mount'))))
@@ -459,6 +460,10 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   }
   if (shot === 'twin-neighbourhood') ready = path.endsWith('/house/twin') && twin
     && (!final || !!view.neighbourhood?.group?.parent && view.neighbourhood.counts().draws > 0);
+  if (shot === 'twin-neighbourhood-mix') ready = path.endsWith('/house/twin') && twin
+    && (!final || seen('#twin-neighbourhood-mix-editor')
+      && document.querySelectorAll('#twin-neighbourhood-mix-rows input').length === 3
+      && seen('#twin-neighbourhood-mix-use'));
   if (shot === 'twin-mower-equipment-editor') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
     if (final) ready = ready && seen('#rail-add-mower') && seen('#rail-add-mower-dock')
@@ -3978,6 +3983,29 @@ def _capture_pages(served, data, token, out, shots):
                 save(desktop, 'twin-neighbourhood', True)
             finally:
                 desktop.unroute(pattern, neighbourhood_route)
+        if 'twin-neighbourhood-mix' in shots:
+            from tools.demo_seed import neighbourhood_demo, neighbourhood_mix_demo
+            pattern = '**/api/house/twin/neighbourhood'
+            style_pattern = '**/api/house/twin/neighbourhood/style'
+            def mix_map_route(route):
+                route.fulfill(json={**neighbourhood_demo(), 'mix':neighbourhood_mix_demo()['mix'], 'mix_source':'hand'})
+            def mix_style_route(route):
+                route.fulfill(json=neighbourhood_mix_demo())
+            # A separate parent context avoids the kiosk flags latched by other shots.
+            with desktop.context.browser.new_context(viewport=dict(width=1600, height=900),
+                    device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
+                    service_workers='block') as mix_context:
+                mix_page=mix_context.new_page()
+                mix_page.route(pattern,mix_map_route)
+                mix_page.route(style_pattern,mix_style_route)
+                setup_page(mix_page,'family')
+                goto_surface(mix_page,'twin-neighbourhood-mix','house/twin?tier=low&test=1')
+                mix_page.evaluate("() => window.chfOpenSettings('twin','twin-neighbourhood-settings')")
+                mix_page.wait_for_function("() => document.querySelector('#twin-neighbourhood-mix-summary')?.textContent.includes('(your mix)')")
+                mix_page.locator('#twin-neighbourhood-mix-edit').click()
+                mix_page.locator('#twin-neighbourhood-mix-rows input').first.wait_for()
+                mix_page.locator('#twin-neighbourhood-settings').scroll_into_view_if_needed()
+                save(mix_page,'twin-neighbourhood-mix',True)
         if 'twin-sound' in shots:
             try:
                 _capture_sound(desktop, save, goto_surface, out)

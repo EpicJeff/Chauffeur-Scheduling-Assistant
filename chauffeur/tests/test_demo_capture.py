@@ -100,6 +100,18 @@ class DemoCaptureTests(unittest.TestCase):
         self.assertTrue(data['ground']['heights_b64'])
         self.assertNotIn('address', data)
 
+    def test_neighbourhood_mix_shot_has_invented_hand_and_read_mixes(self):
+        sys.path.insert(0,str(ROOT))
+        from tools import demo_capture as demo
+        from tools.demo_seed import neighbourhood_mix_demo
+        self.assertIn('twin-neighbourhood-mix',demo.OPT_IN_SHOTS)
+        self.assertIn('twin-neighbourhood-mix',demo.SURFACE_LABELS)
+        data=neighbourhood_mix_demo()
+        self.assertEqual(data['mix_source'],'hand')
+        self.assertEqual(sum(r['weight'] for r in data['mix']),1)
+        self.assertNotEqual(data['mix'],data['read_mix'])
+        self.assertEqual(data['read_mix'],data['profile']['mix'])
+
     def test_publish_draft_seed_and_shot(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -3104,6 +3116,7 @@ try {
         inventory.append('twin-plant-species')
         inventory.extend(['twin-sound', 'twin-sound-wall'])
         inventory.append('twin-neighbourhood')
+        inventory.append('twin-neighbourhood-mix')
         inventory.extend(demo.FIREPLACE_MODEL_SHOTS)
         inventory.extend(demo.ALPHA_STONE_STILLS)
         inventory.extend(['twin-publish-draft', 'twin-editor-pc-bake', 'config-bake-runner', 'twin-bake-runner'])

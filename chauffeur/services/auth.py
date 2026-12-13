@@ -492,6 +492,7 @@ RULES = [
     ('GET', '/api/house/twin/neighbourhood', PARENTS, None),
     ('GET', '/api/house/twin/neighbourhood/style', PARENTS, None),
     ('POST', '/api/house/twin/neighbourhood/style', PARENTS, None),
+    ('PUT', '/api/house/twin/neighbourhood/style/mix', PARENTS, None),
     ('POST', '/api/house/twin/neighbourhood/refresh', PARENTS, None),
     ('PUT', '/api/house/twin/neighbourhood/shift', PARENTS, None),
     ('PUT', '/api/house/twin/mirror', PARENTS, None),

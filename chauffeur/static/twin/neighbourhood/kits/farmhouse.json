@@ -1,0 +1,249 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "library",
+    "era": "1900-1940",
+    "notes": "Pale lap-sided two-storey house with a rear ell, ridge chimney and generous wrap porch."
+  },
+  "main": {
+    "storeys": [
+      [
+        2,
+        1
+      ]
+    ],
+    "roof": {
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ],
+      "ridge": [
+        [
+          "along",
+          1
+        ]
+      ],
+      "pitch": [
+        7,
+        10
+      ],
+      "eave_ft": [
+        0.5,
+        1.25
+      ]
+    }
+  },
+  "parts": [
+    {
+      "role": "ell",
+      "chance": 1,
+      "side": [
+        [
+          "back-left",
+          1
+        ],
+        [
+          "back-right",
+          1
+        ]
+      ],
+      "width": [
+        0.4,
+        0.55
+      ],
+      "depth": [
+        0.45,
+        0.65
+      ],
+      "storeys": [
+        [
+          1,
+          1
+        ]
+      ],
+      "roof": {
+        "form": [
+          [
+            "gable",
+            1
+          ]
+        ],
+        "ridge": [
+          [
+            "across",
+            1
+          ]
+        ],
+        "pitch": [
+          6,
+          8
+        ],
+        "eave_ft": [
+          0.5,
+          1
+        ]
+      }
+    }
+  ],
+  "cladding": {
+    "lower": [
+      [
+        "lap_siding",
+        1
+      ]
+    ],
+    "upper": null,
+    "split": [
+      [
+        "none",
+        1
+      ]
+    ],
+    "front_only": 0
+  },
+  "roof_material": [
+    [
+      "asphalt_shingle",
+      1
+    ]
+  ],
+  "openings": {
+    "window": {
+      "width_ft": [
+        2.5,
+        3.25
+      ],
+      "height_ft": [
+        4,
+        5
+      ],
+      "spacing_ft": [
+        7,
+        9
+      ],
+      "grid": [
+        [
+          "two_over_two",
+          1
+        ]
+      ],
+      "shutters": 0,
+      "shutter_style": [
+        [
+          "louvred",
+          1
+        ],
+        [
+          "panel",
+          1
+        ]
+      ],
+      "paired": 0.1
+    },
+    "door": {
+      "place": [
+        [
+          "centre",
+          1
+        ]
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    },
+    "garage": {
+      "chance": 0,
+      "doors": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ],
+      "width_ft": [
+        8,
+        9
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    }
+  },
+  "features": {
+    "chimney": {
+      "chance": 1,
+      "place": [
+        [
+          "ridge",
+          1
+        ]
+      ],
+      "material": [
+        [
+          "brick",
+          1
+        ]
+      ]
+    },
+    "porch": {
+      "chance": 1,
+      "kind": [
+        [
+          "wrap",
+          1
+        ]
+      ],
+      "depth_ft": [
+        6,
+        9
+      ]
+    },
+    "dormers": {
+      "chance": 0,
+      "count": [
+        2,
+        2
+      ],
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ]
+    }
+  },
+  "palette": {
+    "walls": [
+      "#e9e2cf",
+      "#dfdfd0",
+      "#e3dbbd",
+      "#d5ddda"
+    ],
+    "trim": [
+      "#f4efe4",
+      "#ddd9cc"
+    ],
+    "door": [
+      "#53443c",
+      "#364b43"
+    ],
+    "roof": [
+      "#454544",
+      "#655d53"
+    ],
+    "jitter": 0.06
+  },
+  "id": "farmhouse",
+  "name": "Folk farmhouse"
+}

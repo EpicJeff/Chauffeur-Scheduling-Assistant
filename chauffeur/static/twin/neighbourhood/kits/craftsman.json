@@ -1,7 +1,9 @@
 {
   "version": 1,
   "source": {
-    "kind": "library"
+    "kind": "library",
+    "era": "1900-1935",
+    "notes": "Deep front gable, masonry base and broad porch with craftsman entry."
   },
   "main": {
     "storeys": [

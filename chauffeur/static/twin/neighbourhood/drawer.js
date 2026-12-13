@@ -1,6 +1,15 @@
 import { base } from '../twin_library.js';
 import { refreshState } from './contract.js';
 import { readStyle } from './style_read.js';
+import { loadKits, kitThumbnail } from './kits.js';
+import { withDraft } from '../draft_mode.js';
+
+export function mixText(mix,kits) {
+  return [...(mix||[])].sort((a,b)=>b.weight-a.weight)
+    .map(row=>`${kits.get(row.kit)?.name||row.kit} ${Math.round(row.weight*100)}%`).join(' \u00b7 ');
+}
+const mixKey=mix=>JSON.stringify([...(mix||[])].sort((a,b)=>a.kit.localeCompare(b.kit)));
+const setText=(node,text)=>{if(node&&node.textContent!==text)node.textContent=text;};
 
 export function styleText(data) {
   if(data?.running)return 'Reading the house style\u2026';
@@ -10,27 +19,89 @@ export function styleText(data) {
 }
 
 // Parent drawer only; wall mounts have no section and make no requests here.
-export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+path,init)}={}) {
+export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+path,init),kitsLoader=loadKits}={}) {
   const section=document.getElementById('twin-neighbourhood-settings');
   const status=document.getElementById('twin-neighbourhood-status'),missing=document.getElementById('twin-neighbourhood-missing');
   const actions=document.getElementById('twin-neighbourhood-actions'),message=document.getElementById('twin-neighbourhood-message');
   const x=document.getElementById('twin-neighbourhood-x'),y=document.getElementById('twin-neighbourhood-y');
   const refresh=document.getElementById('twin-neighbourhood-refresh'),save=document.getElementById('twin-neighbourhood-save'),reset=document.getElementById('twin-neighbourhood-reset');
   const styleLine=document.getElementById('twin-neighbourhood-style'),restyle=document.getElementById('twin-neighbourhood-restyle');
+  const mixNode=id=>document.getElementById('twin-neighbourhood-mix-'+id);
+  const summary=mixNode('summary'),edit=mixNode('edit'),editor=mixNode('editor'),rows=mixNode('rows'),add=mixNode('add');
+  const mixSave=mixNode('save'),cancel=mixNode('cancel'),suggestion=mixNode('suggestion'),use=mixNode('use');
   const events=new AbortController();let stopped=false,allowed=true,busy=false,fetching=false,hasMap=false,version=0,poll=null;
   let stylePoll=null,styleRunning=false,styleCapturing=false,styleVersion=0,styleData=null;
+  let kits=new Map(),kitsPromise=null,editing=null;
   const listen=(node,event,fn)=>node?.addEventListener(event,fn,{signal:events.signal});
   function controls() {
     if(actions)actions.hidden=!allowed;
     for(const node of [refresh])if(node)node.disabled=busy||styleCapturing||fetching||!allowed;
     for(const node of [x,y,save,reset])if(node)node.disabled=busy||styleCapturing||fetching||!allowed||!hasMap;
     if(restyle)restyle.disabled=busy||styleRunning||styleCapturing||fetching||!allowed||!hasMap||!view.neighbourhood?.group.parent;
+    const disabled=busy||styleCapturing||fetching||!allowed;
+    for(const node of [edit,mixSave,cancel,use,...(rows?.querySelectorAll('input,button')||[])])if(node)node.disabled=disabled;
+    if(add)add.disabled=disabled||!editing||editing.length>=8;
+  }
+  function renderMix() {
+    setText(summary,mixText(styleData?.mix,kits)+(styleData?.mix_source==='hand'?' (your mix)':''));
+    const differs=styleData?.mix_source==='hand'&&mixKey(styleData.mix)!==mixKey(styleData.read_mix);
+    if(suggestion){suggestion.hidden=!differs;setText(suggestion,differs?'The style read suggests: '+mixText(styleData.read_mix,kits):'');}
+    if(use)use.hidden=!differs;
+    if(editor)editor.hidden=!editing;
+    if(edit)edit.hidden=!!editing;
+  }
+  async function ensureKits() {
+    if(!section||stopped||!allowed)return;
+    kitsPromise??=kitsLoader().then(result=>{
+      if(!stopped){kits=result.kits;renderMix();}
+      if(result.problems?.length){
+        if(!stopped&&message)message.textContent='Some neighbourhood styles could not load.';
+        if(!result.kits.size)throw Error('Some neighbourhood styles could not load.');
+      }
+    }).catch(error=>{kitsPromise=null;if(!stopped&&message)message.textContent=error.message;throw error;});
+    return kitsPromise;
+  }
+  function renderEditor() {
+    if(!rows||!add)return;
+    rows.replaceChildren();add.replaceChildren();
+    const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Choose…';add.append(placeholder);
+    for(const [id,kit] of kits)if(!editing.some(row=>row.kit===id)){
+      const option=document.createElement('option');option.value=id;option.textContent=kit.name;add.append(option);
+    }
+    add.value='';
+    for(const entry of editing){
+      const kit=kits.get(entry.kit),row=document.createElement('div'),image=document.createElement('img');
+      image.src=kitThumbnail(entry.kit);image.alt='';image.width=64;image.height=48;
+      image.addEventListener('error',()=>{image.hidden=true;},{once:true});
+      const label=document.createElement('label'),name=document.createElement('span'),unit=document.createElement('span');
+      name.textContent=`${kit?.name||entry.kit} (${kit?.source?.era||''})`;unit.textContent='%';
+      const percent=document.createElement('input');percent.type='number';percent.min='1';percent.max='100';percent.step='1';percent.value=String(entry.weight);
+      percent.addEventListener('input',()=>{entry.weight=Number(percent.value);});label.append(name,percent,unit);
+      const remove=document.createElement('button');remove.type='button';remove.textContent='Remove';
+      remove.setAttribute('aria-label','Remove '+(kit?.name||entry.kit));
+      remove.addEventListener('click',()=>{if(!busy&&!styleCapturing&&allowed){editing=editing.filter(r=>r!==entry);renderEditor();}});
+      row.append(image,label,remove);rows.append(row);
+    }
+    renderMix();controls();
+  }
+  async function storeMix(mix) {
+    if(stopped||busy||styleCapturing||fetching||!allowed||!section)return;
+    if(mix&&(!mix.length||mix.some(r=>!Number.isInteger(r.weight)||r.weight<1||r.weight>100))){
+      if(message)message.textContent='Choose styles with whole percentages between 1 and 100.';return;
+    }
+    busy=true;++styleVersion;controls();if(message)message.textContent='';
+    try {
+      const data=await read('/style/mix',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({mix})});
+      if(data&&!stopped){editing=null;applyStyle(data);}
+    } catch(error){if(!stopped&&message)message.textContent=error.message;}
+    finally{busy=false;if(!stopped)controls();}
   }
   function applyStyle(data) {
     if(stopped)return;
-    styleData=data;styleRunning=!!data?.running;
-    if(styleLine)styleLine.textContent=styleText(styleCapturing?{running:true}:data);
-    controls();clearTimeout(stylePoll);
+    styleData={...styleData,...data};styleRunning=!!data?.running;
+    setText(styleLine,styleText(styleCapturing?{running:true}:data));
+    renderMix();controls();clearTimeout(stylePoll);
+    if(section&&allowed&&data?.mix?.length&&!kits.size)ensureKits().catch(()=>{});
     if(styleRunning&&!styleCapturing&&allowed)stylePoll=setTimeout(reloadStyle,3000);
   }
   function setStyleBusy(value) {styleCapturing=!!value;applyStyle(styleData);}
@@ -53,7 +124,7 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
     if(fetching&&!stopped)poll=setTimeout(reload,3000);
   }
   async function read(path,init) {
-    const response=await api('api/house/twin/neighbourhood'+path,init);
+    const response=await api(withDraft('api/house/twin/neighbourhood'+path),init);
     if(response.status===401||response.status===403){allowed=false;clearTimeout(stylePoll);controls();return null;}
     const data=await response.json();
     if(!response.ok)throw Object.assign(new Error(response.status===409&&path==='/refresh'?'Already fetching':errorText(data)),{status:response.status});
@@ -82,6 +153,19 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
     } finally {busy=false;if(!stopped)controls();}
   }
   listen(refresh,'click',()=>store('/refresh'));
+  listen(edit,'click',async()=>{
+    if(!section||stopped||busy||styleCapturing||fetching||!allowed)return;
+    try{await ensureKits();}catch{return;}
+    if(stopped||busy||styleCapturing||!allowed)return;
+    editing=(styleData?.mix||[]).map(row=>({kit:row.kit,weight:Math.max(1,Math.round(row.weight*100))}));renderEditor();
+  });
+  listen(add,'change',()=>{
+    if(!editing||busy||styleCapturing||!allowed||editing.length>=8||!kits.has(add.value)||editing.some(r=>r.kit===add.value))return;
+    editing.push({kit:add.value,weight:10});renderEditor();
+  });
+  listen(cancel,'click',()=>{if(!busy&&!styleCapturing){editing=null;renderMix();}});
+  listen(mixSave,'click',()=>{if(editing)return storeMix(editing);});
+  listen(use,'click',()=>storeMix(null));
   listen(restyle,'click',async()=>{
     if(stopped||busy||styleRunning||styleCapturing||fetching||!hasMap||!allowed||!view.neighbourhood?.group.parent)return;
     busy=true;++version;++styleVersion;setStyleBusy(true);if(message)message.textContent='';
@@ -98,7 +182,11 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   listen(save,'click',()=>store('/shift',{shift_ft:[x?.value?.trim()?Number(x.value):null,y?.value?.trim()?Number(y.value):null]}));
   listen(reset,'click',()=>store('/shift',{shift_ft:[0,0]}));
   listen(window,'chf-settings-opened',event=>{if(event.detail?.tab==='twin'){reload();reloadStyle();}});
-  listen(document,'chf-twin-update',()=>{if(fetching)reload();});
+  listen(document,'chf-twin-update',()=>{
+    if(fetching)reload();
+    const drawer=section?.closest('[data-settings-for][data-open]');
+    if(allowed&&drawer&&!section.closest('[hidden]')&&section.getClientRects().length)reloadStyle();
+  });
   listen(document,'twinneighbourhoodchange',controls);
   controls();return {reload,applyStyle,setStyleBusy,stop(){stopped=true;++version;++styleVersion;clearTimeout(poll);clearTimeout(stylePoll);events.abort();}};
 }

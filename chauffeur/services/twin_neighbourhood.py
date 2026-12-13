@@ -513,7 +513,10 @@ def read(*, draft=False):
                'at':at}
     # Refresh is volatile state; the compiled placement and its nested data stay
     # shared and untouched across reads, including while the worker is running.
-    return {**_compiled(raw,plan,bearing,source,shift),'refresh':refresh}
+    from services import twin_neighbourhood_style
+    compiled = _compiled(raw,plan,bearing,source,shift)
+    style = twin_neighbourhood_style.read(draft=draft)
+    return {**compiled,'refresh':refresh,'mix':style['mix'],'mix_source':style['mix_source']}
 
 
 def save_shift(body):
