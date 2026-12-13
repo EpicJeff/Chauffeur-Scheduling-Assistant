@@ -455,6 +455,22 @@ await check('kit failures retain shells; valid mix changes rebuild with one kit 
  const first=v.group.children.filter(o=>o.isBatchedMesh),before=calls;payload={...d,mix:[{kit:'dutch_colonial',weight:1}]};assert.equal(await v.reload(),true);
  assert.equal(calls,before);assert.equal(calls,5);assert.ok(first.every(o=>o._matricesTexture===null));assert.ok(v.group.children.some(o=>o.isBatchedMesh));v.dispose();
 });
+await check('a type-selection error recovers without leaving a kit retry pending',async()=>{
+ const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];let calls=0,attempts=0;
+ const now=Date.now;let clock=now();Date.now=()=>clock;
+ globalThis.observeHouseTypes=()=>{if(++attempts===1)throw Error('transient type selection');};
+ const v=mount(d,{kit:input.kit,fetchKitJson:async url=>{calls++;return JSON.parse(readFileSync(url,'utf8'));}});
+ try{
+  assert.equal(await v.ready,true);assert.match(v.metrics.error,/transient type selection/);assert.equal(calls,5);
+  assert.equal(await v.setStage({...stage,radius:451}),true);assert.equal(v.metrics.error,undefined);
+  assert.ok(v.group.children.some(o=>o.isBatchedMesh));assert.equal(attempts,2);
+  const meshes=[...v.group.children];clock+=30001;
+  assert.equal(await v.reload(),true);assert.equal(await v.setStage({...stage,radius:451}),true);
+  assert.equal(calls,5);assert.equal(attempts,2,'successful type selection clears retry state');
+  assert.equal(v.group.children.length,meshes.length);
+  v.group.children.forEach((o,i)=>assert.equal(o,meshes[i],'same-stamp refresh retains each mesh'));
+ }finally{v.dispose();Date.now=now;delete globalThis.observeHouseTypes;}
+});
 await check('rejected kit index retries on a later refresh with the same stamp',async()=>{
  const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];let calls=0;
  const now=Date.now;let clock=now();Date.now=()=>clock;

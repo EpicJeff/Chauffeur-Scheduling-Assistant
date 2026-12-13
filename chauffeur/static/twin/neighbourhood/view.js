@@ -357,12 +357,12 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           await wait();if(!current())return false;
           const recordDistance=r=>distance({position:housePosition(r)});
           selected=step(()=>houseTypes(records,{kits:loadedKits.kits,mix,tier,distance:recordDistance,seed:data.seed??0,near:NEAR_MAX}));
+          kitsFailed=!!loadedKits.problems.length;
           key=buildKey(nextShellsKey,data);
           builtStyle=styleKey(data);
         } catch(error) {
           if(!current())return false;
           measured.error=String(error?.message||error);
-          if(!kitsFailed){kitsFailed=true;kitsRetryAt=Date.now()+30000;}
           typesComplete=true;metrics=measured;onChange(handle);return true;
         }
         const assign=Object.fromEntries(Object.entries(selected.assign).filter(([,f])=>distance(f)<=nearFt)

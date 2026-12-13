@@ -239,30 +239,13 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
   }
   const colours=spec.colours,lower=materialRef(spec.cladding.lower,colours.wall),upper=materialRef(spec.cladding.upper,colours.wall);
   const split=spec.cladding.split==='none'?null:{height_ft:spec.cladding.split==='storey'?9:3,material:lower};
-  const chimneys=[];
-  let chimneyWall=null;
-  if(spec.chimney){const s=sections[0],[x0,y0,x1,y1]=main.rect,cx=(x0+x1)/2,cy=(y0+y1)/2,ridge=s.ridge==='x';
-    const place=spec.chimney.place;
-    if(place==='ridge')chimneys.push({at:ridge?[x0+(x1-x0)/3,cy]:[cx,y0+(y1-y0)/3],size_ft:[2.5,2]});
-    else {
-      // Try the requested face, the opposite gable end, then the off-centre
-      // back wall. Only solid blocks obstruct a stack (porches have no walls).
-      const ends=ridge?[{at:[x1+1,cy],axis:0},{at:[x0-1,cy],axis:0}]
-        :[{at:[cx,y1+1],axis:1},{at:[cx,y0-1],axis:1}];
-      const back=ridge?{at:[x0+(x1-x0)/3,y1+1],axis:1}:{at:[x0-1,y0+(y1-y0)/3],axis:0};
-      // Keep the existing side-wall position when clear.
-      const side=ridge?back:{at:[x0-1,cy],axis:0};
-      const candidates=place==='end_wall'?[...ends,back]:[side,...ends,back];
-      for(const candidate of candidates){
-        const {at,axis}=candidate,along=1-axis,size_ft=axis?[4,2]:[2,4];
-        const box=[at[0]-size_ft[0]/2,at[1]-size_ft[1]/2,at[0]+size_ft[0]/2,at[1]+size_ft[1]/2];
-        if(box[along]<main.rect[along]-.05||box[along+2]>main.rect[along+2]+.05
-          ||solid.some(b=>[0,1].every(k=>Math.min(box[k+2],b.rect[k+2])-Math.max(box[k],b.rect[k])>.05)))continue;
-        chimneyWall={axis,face:at[axis]<main.rect[axis]?main.rect[axis]:main.rect[axis+2],at};
-        chimneys.push({at,size_ft});break;
-      }
-    }
-    for(const c of chimneys)Object.assign(c,{id:'chimney',top_ft:2.5,material:materialRef(spec.chimney.material,colours.wall),cap:true});
+  const edgesByStorey=[];
+  const reserve=(e,kind,at,width,extra={})=>{if(!e||width<=0)return false;
+    if(at-width/2<.75||at+width/2>e.length-.75||e.placed.some(o=>Math.abs(o.at-at)<(o.width+width)/2+(kind==='door'||o.kind==='door'?2:1)))return false;
+    e.placed.push({kind,at,width,...extra});return true;};
+  function emit(e,o){const {a,dx,dy,wall}=e,shift=(a[0]-wall.from[0])*dx+(a[1]-wall.from[1])*dy;
+    const sill=o.kind==='window'?2.5:0,height=o.kind==='window'?Math.min(spec.windows.height_ft,6):7;
+    openings.push({...o,id:'o'+openings.length,wall:wall.id,at:o.at+shift,sill,head:sill+height});
   }
   let entry=null,groundEdges=[];
   for(let storey=0;storey<Math.max(...solid.map(b=>b.count));storey++){
@@ -284,18 +267,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
         return {a,b,length,dx,dy,owner,wall,front,placed:[]};
       });
     });
-    const reserve=(e,kind,at,width,extra={})=>{if(!e||width<=0)return false;
-      if(at-width/2<.75||at+width/2>e.length-.75||e.placed.some(o=>Math.abs(o.at-at)<(o.width+width)/2+(kind==='door'||o.kind==='door'?2:1)))return false;
-      e.placed.push({kind,at,width,...extra});return true;};
-    if(chimneyWall){const {axis,face,at}=chimneyWall;
-      for(const e of edges){
-        if(Math.abs(e.a[axis]-face)>.05||Math.abs(e.b[axis]-face)>.05)continue;
-        const centre=(at[0]-e.a[0])*e.dx+(at[1]-e.a[1])*e.dy;
-        // Reserve the 4-ft stack plus 1 ft each side, across split edges and
-        // on every storey. Reservations are never emitted as openings.
-        if(centre+3>0&&centre-3<e.length)e.placed.push({kind:'chimney',at:centre,width:6});
-      }
-    }
+    edgesByStorey.push({storey,edges});
     if(!storey){
       groundEdges=edges;
       const fronts=edges.filter(e=>e.front),longest=es=>es.reduce((a,b)=>!a||b.length>a.length?b:a,null);
@@ -319,23 +291,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
         }
       }
     }
-    for(const e of edges){
-      const {a,dx,dy,length,wall,owner,front}=e,w=spec.windows;
-      const half=owner.storeys%1&&owner.count-1===storey;
-      const width=w.width_ft,slot=w.paired?2*width+.5:width,spacing=Math.max(w.spacing_ft,slot+2)*(front?1:2);
-      if(!half){const n=Math.max(0,Math.floor((length-3-slot)/spacing)+1);
-        for(let i=0;i<n;i++){const at=length/2+(i-(n-1)/2)*spacing;
-          if(at-slot/2<1.5||at+slot/2>length-1.5||e.placed.some(o=>Math.abs(o.at-at)<(o.width+slot)/2+1.5))continue;
-          const ats=w.paired?[at-width/2-.25,at+width/2+.25]:[at];
-          // Reserve a pair as a single slot; its two panes have the specified .5-ft gap.
-          for(const pos of ats)e.placed.push({kind:'window',at:pos,width,...(front&&w.shutters?{shutters:{style:w.shutters}}:{})});
-        }
-      }
-      for(const o of e.placed.filter(o=>o.kind!=='chimney')){const shift=(a[0]-wall.from[0])*dx+(a[1]-wall.from[1])*dy;
-        const sill=o.kind==='window'?2.5:0,height=o.kind==='window'?Math.min(w.height_ft,6):7;
-        openings.push({...o,id:'o'+openings.length,wall:wall.id,at:o.at+shift,sill,head:sill+height});
-      }
-    }
+    for(const e of edges)for(const o of e.placed)emit(e,o);
   }
   // Porches share one builder, including authored porch parts. Skip a segment
   // if its plan overlaps a garage aperture on that same facade.
@@ -368,6 +324,67 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       const centre=[e.a[0]+e.dx*at,e.a[1]+e.dy*at],out=e.dy>0?1:-1;
       const xs=[centre[0],centre[0]+out*depth],ys=[centre[1]-width/2,centre[1]+width/2];
       porch([Math.min(...xs),ys[0],Math.max(...xs),ys[1]],kind,1,out>0?'x1':'x0');
+    }
+  }
+  const chimneys=[];
+  let chimneyWall=null;
+  if(spec.chimney){const s=sections[0],[x0,y0,x1,y1]=main.rect,cx=(x0+x1)/2,cy=(y0+y1)/2,ridge=s.ridge==='x';
+    const place=spec.chimney.place;
+    if(place==='ridge')chimneys.push({at:ridge?[x0+(x1-x0)/3,cy]:[cx,y0+(y1-y0)/3],size_ft:[2.5,2]});
+    else {
+      // Street-facing y0 is never a candidate. Try the requested face, the
+      // opposite gable, then off-centre back/side positions, each just once.
+      const right={at:[x1+1,ridge?cy:y0+(y1-y0)/3],axis:0};
+      const left={at:[x0-1,ridge?cy:y0+(y1-y0)/3],axis:0};
+      const back={at:[ridge?x0+(x1-x0)/3:cx,y1+1],axis:1};
+      const side={at:[x0-1,cy],axis:0};
+      const candidates=ridge?(place==='end_wall'?[right,left,back]:[back,right,left])
+        :(place==='end_wall'?[back,left,right]:[side,back,left,right]);
+      const obstacles=[...solid.map(b=>b.rect),...porches.map(p=>bounds(p.polygon)),...sections.filter(s=>s.porch).map(s=>s.rect)];
+      for(const candidate of candidates){
+        const {at,axis}=candidate,along=1-axis,size_ft=axis?[4,2]:[2,4];
+        const box=[at[0]-size_ft[0]/2,at[1]-size_ft[1]/2,at[0]+size_ft[0]/2,at[1]+size_ft[1]/2];
+        if(box[along]<main.rect[along]-.05||box[along+2]>main.rect[along+2]+.05
+          ||obstacles.some(rect=>[0,1].every(k=>Math.min(box[k+2],rect[k+2])-Math.max(box[k],rect[k])>.05)))continue;
+        const face=at[axis]<main.rect[axis]?main.rect[axis]:main.rect[axis+2];
+        // Garage and entry spans already exist; a stack must not displace them.
+        if(openings.some(o=>{const w=walls.find(w=>w.id===o.wall);
+          if(Math.abs(w.from[axis]-face)>.3||Math.abs(w.to[axis]-face)>.3)return false;
+          const length=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
+          const centre=w.from[along]+(w.to[along]-w.from[along])*o.at/length;
+          return Math.abs(centre-at[along])<3+o.width/2+(o.kind==='door'?2:1);
+        }))continue;
+        chimneyWall={axis,face:at[axis]<main.rect[axis]?main.rect[axis]:main.rect[axis+2],at};
+        chimneys.push({at,size_ft});break;
+      }
+    }
+    for(const c of chimneys)Object.assign(c,{id:'chimney',top_ft:2.5,material:materialRef(spec.chimney.material,colours.wall),cap:true});
+  }
+  // Windows fall around the chosen stack on every storey. Garage/entry and
+  // porch placement are complete before choosing it, so none can be lost.
+  for(const {storey,edges} of edgesByStorey){
+    if(chimneyWall){const {axis,face,at}=chimneyWall;
+      for(const e of edges){
+        if(Math.abs(e.a[axis]-face)>.05||Math.abs(e.b[axis]-face)>.05)continue;
+        const centre=(at[0]-e.a[0])*e.dx+(at[1]-e.a[1])*e.dy;
+        // Reserve the 4-ft stack plus 1 ft each side, across split edges and
+        // on every storey. Reservations are never emitted as openings.
+        if(centre+3>0&&centre-3<e.length)e.placed.push({kind:'chimney',at:centre,width:6});
+      }
+    }
+    for(const e of edges){
+      const {length,owner,front}=e,w=spec.windows;
+      const half=owner.storeys%1&&owner.count-1===storey;
+      const width=w.width_ft,slot=w.paired?2*width+.5:width,spacing=Math.max(w.spacing_ft,slot+2)*(front?1:2);
+      if(!half){const n=Math.max(0,Math.floor((length-3-slot)/spacing)+1);
+        for(let i=0;i<n;i++){const at=length/2+(i-(n-1)/2)*spacing;
+          if(at-slot/2<1.5||at+slot/2>length-1.5||e.placed.some(o=>Math.abs(o.at-at)<(o.width+slot)/2+1.5))continue;
+          const ats=w.paired?[at-width/2-.25,at+width/2+.25]:[at];
+          // Reserve a pair as a single slot; its two panes have the specified .5-ft gap.
+          for(const pos of ats)e.placed.push({kind:'window',at:pos,width,...(front&&w.shutters?{shutters:{style:w.shutters}}:{})});
+        }
+      }
+      for(const o of e.placed.filter(o=>o.kind==='window'))emit(e,o);
     }
   }
   if(spec.dormers){

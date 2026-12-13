@@ -72,7 +72,9 @@ const chimneyOutlines=[
  [[-26,-18],[26,-18],[26,18],[-26,18]],
  [[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]],
  [[-26,-18],[0,-18],[0,0],[26,0],[26,18],[-26,18]],
- [[-20,-10],[20,-10],[20,10],[-20,10]]
+ [[-20,-10],[20,-10],[20,10],[-20,10]],
+ [[-26,-18],[26,-18],[26,18],[0,18],[0,0],[-26,0]],
+ [[-26,-18],[26,-18],[26,18],[0,18],[0,0],[-26,0]].map(([x,y])=>[-x,y]).reverse()
 ];
 function chimneyChecks(b,label){
  const c=b.chimneys[0],r=b.roof.sections[0].rect;
@@ -86,6 +88,11 @@ function chimneyChecks(b,label){
  assert.ok(Math.min(Math.abs(box[axis+2]-r[axis]),Math.abs(box[axis]-r[axis+2]))<=.1,label+' touches outer face');
  assert.ok(box[along]>=r[along]-.05&&box[along+2]<=r[along+2]+.05,label+' attached along wall span');
  const face=c.at[axis]<r[axis]?r[axis]:r[axis+2];
+  assert.ok(axis!==1||c.at[1]>r[3],label+' never on the street facade');
+  const porchRects=b.porches.map(p=>[Math.min(...p.polygon.map(v=>v[0])),Math.min(...p.polygon.map(v=>v[1])),Math.max(...p.polygon.map(v=>v[0])),Math.max(...p.polygon.map(v=>v[1]))]);
+  for(const rect of [...porchRects,...b.roof.sections.filter(s=>s.porch).map(s=>s.rect)]){
+   assert.ok([0,1].some(k=>Math.min(box[k+2],rect[k+2])-Math.max(box[k],rect[k])<=.05),label+' chimney outside every porch footprint/section');
+  }
  for(const o of b.openings){
   const w=b.walls.find(w=>w.id===o.wall),len=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
   if(Math.abs(w.from[axis]-face)>.3||Math.abs(w.to[axis]-face)>.3)continue;
@@ -102,21 +109,11 @@ for(const kit of kits.values()){
    const forced=houseFromKit(kit,{width_ft:shape===3?40:52,depth_ft:shape===3?20:36},'lot'+i);
    forced.parts[0].roof.ridge=ridge;forced.chimney={place,material:'brick'};
    if(i%2)forced.door.place='side';
-   const b=specPlan(forced,{outline}).buildings[0],main=b.roof.sections[0],c=b.chimneys[0],r=main.rect;
+   const b=specPlan(forced,{outline}).buildings[0];
    const label=`${kit.id}/${i}/${shape}/${ridge}/${place}`;
+   const without=specPlan({...forced,chimney:null},{outline}).buildings[0];
+   assert.equal(b.openings.filter(o=>o.kind==='garage').length,without.openings.filter(o=>o.kind==='garage').length,label+' preserves every garage opening');
    chimneyChecks(b,label);
-   if(shape!==0&&shape!==3)continue; // L blocks may require the back-wall fallback.
-   const box=[c.at[0]-c.size_ft[0]/2,c.at[1]-c.size_ft[1]/2,c.at[0]+c.size_ft[0]/2,c.at[1]+c.size_ft[1]/2];
-   const overlap=[0,1].map(k=>Math.min(box[k+2],r[k+2])-Math.max(box[k],r[k]));
-   assert.ok(overlap.some(n=>n<=.05),label+' chimney outside main block');
-   const xFace=(place==='end_wall')===(main.ridge==='x'),axis=xFace?0:1,along=1-axis;
-   assert.equal(c.size_ft[axis],2,label+' 2 ft deep');assert.equal(c.size_ft[along],4,label+' 4 ft along wall');
-   assert.ok(Math.min(Math.abs(box[axis+2]-r[axis]),Math.abs(box[axis]-r[axis+2]))<=.1,label+' touches outer face');
-   assert.ok(box[along]>=r[along]-.05&&box[along+2]<=r[along+2]+.05,label+' attached along wall span');
-   if(place==='side_wall'){
-    assert.ok(xFace||Math.abs(box[1]-r[3])<=.1,label+' avoids street facade');
-    if(!xFace)assert.ok(Math.abs(c.at[0]-(r[0]+r[2])/2)>1,label+' off-centre back wall');
-   }
   }
   for(const outline of [[[-26,-18],[26,-18],[26,18],[-26,18]],[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]]]){
    const p=specPlan(spec,{outline}),b=p.buildings[0];assert.deepEqual(p,specPlan(spec,{outline}));openingChecks(b,kit.id+'/'+i);
@@ -128,14 +125,43 @@ for(const kit of kits.values()){
   }
   keys.add(JSON.stringify(spec));
  }
- assert.ok(keys.size>=5);console.log('ok 50 seeds normalizer plans and 800 forced wall chimneys',kit.id,keys.size);
+ assert.ok(keys.size>=5);console.log('ok 50 seeds normalizer plans and 1200 forced wall chimneys',kit.id,keys.size);
 }
-// Both gable ends blocked: use the off-centre back wall, or omit if it too is blocked.
+// Pin each outline's requested/fallback face without porch/garage obstructions.
+const faces=[
+ {along:['x1','y1'],across:['y1','x0']},
+ {along:['x0','y1'],across:['y1','x0']},
+ {along:['x0','y1'],across:['y1','x0']},
+ {along:['x1','y1'],across:['y1','x0']},
+ {along:['x1','y1'],across:['x0','x0']},
+ {along:['x0','y1'],across:['y1','x0']}
+];
+for(const kit of kits.values())for(let seed=0;seed<50;seed++)for(const [shape,outline] of chimneyOutlines.entries())for(const ridge of ['along','across'])for(const [j,place] of ['end_wall','side_wall'].entries()){
+ const s=houseFromKit(kit,{width_ft:shape===3?40:52,depth_ft:shape===3?20:36},'lot'+seed);
+ s.parts=[{...s.parts[0],rect:shape===3?[-20,-10,20,10]:[-26,-18,26,18]}];s.parts[0].roof.ridge=ridge;s.chimney={place,material:'brick'};
+ s.garage=null;s.porch=null;s.door.place='centre';
+ const b=specPlan(s,{outline}).buildings[0],c=b.chimneys[0],r=b.roof.sections[0].rect;
+ chimneyChecks(b,`face-order/${shape}/${ridge}/${place}`);
+ const axis=c.size_ft[0]===2?0:1,face='xy'[axis]+(c.at[axis]<r[axis]?'0':'1');
+ assert.equal(face,faces[shape][ridge][j],`chosen face/${shape}/${ridge}/${place}`);
+ if(ridge==='across'&&place==='end_wall'&&face==='x0')assert.equal(c.at[1],r[1]+(r[3]-r[1])/3,'off-centre side fallback');
+}
+// A wrap porch blocks the left fallback after the back gable is obstructed.
+{
+ const s=houseFromKit(kits.get('ranch'),{width_ft:52,depth_ft:36},'porch-fallback');
+ s.parts=[{...s.parts[0],rect:[-10,-8,10,8],roof:{...s.parts[0].roof,ridge:'across'}}];
+ s.parts.push({...structuredClone(s.parts[0]),role:'wing',rect:[-10,8,10,12]});
+ s.garage=null;s.door.place='centre';s.porch={kind:'wrap',depth_ft:6};s.chimney={place:'end_wall',material:'brick'};
+ const b=specPlan(s).buildings[0],c=b.chimneys[0];chimneyChecks(b,'wrap porch/right fallback');
+ assert.equal(c.at[0],11,'right side is the last non-street fallback');
+ assert.equal(c.at[1],-8+16/3,'right fallback is off-centre');
+}
+// All non-street faces blocked: omit the chimney; otherwise use a side/back wall.
 for(const ridge of ['along','across'])for(const blockedBack of [false,true]){
  const s=houseFromKit(kits.get('ranch'),{width_ft:52,depth_ft:36},'blocked');
  const transform=r=>ridge==='along'?r:[r[1],r[0],r[3],r[2]];
  s.parts=[{...s.parts[0],rect:transform([-10,-8,10,8]),roof:{...s.parts[0].roof,ridge}}];
- for(const rect of [[-14,-8,-10,8],[10,-8,14,8],...(blockedBack?[ridge==='along'?[-10,8,10,14]:[-10,-14,10,-8]]:[])])
+ for(const rect of [...(ridge==='along'?[[-14,-8,-10,8]]:[]),[10,-8,14,8],...(blockedBack?(ridge==='along'?[[-10,8,10,14]]:[[-10,-14,10,-8],[-10,8,10,14]]):[])])
   s.parts.push({...structuredClone(s.parts[0]),role:'wing',rect:transform(rect)});
  s.chimney={place:'end_wall',material:'brick'};s.garage=null;s.porch=null;s.dormers=null;
  const b=specPlan(s).buildings[0];
