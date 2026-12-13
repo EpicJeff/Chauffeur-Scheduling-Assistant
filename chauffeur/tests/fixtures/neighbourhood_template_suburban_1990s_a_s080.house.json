@@ -1166,7 +1166,16 @@
               "pitch": 3.5,
               "overhang": 0.5,
               "pitch_source": "photos",
-              "porch": true
+              "porch": true,
+              "roof_group": "front-porch",
+              "edges": [
+                {},
+                {
+                  "overhang_ft": 0.4312499999999995
+                },
+                {},
+                {}
+              ]
             },
             {
               "id": "porch-wrap-roof",
@@ -1174,16 +1183,28 @@
               "kind": "shed",
               "rect": [
                 30.560000000000002,
-                -14.2,
+                -22.2,
                 37.46,
                 -9.9
               ],
               "low_side": "x1",
               "plate": 7.75,
-              "pitch": 3.5,
+              "pitch": 4.057971014492758,
               "overhang": 0.5,
               "pitch_source": "photos",
-              "porch": true
+              "porch": true,
+              "roof_group": "front-porch",
+              "edges": [
+                {},
+                {
+                  "overhang_ft": 0.4312499999999995
+                },
+                {},
+                {}
+              ],
+              "gable_ends": {
+                "y1": "closed"
+              }
             }
           ],
           "extensions": []
@@ -1345,5 +1366,5 @@
     "page_roles": [],
     "registrations": []
   },
-  "size": 15265
+  "size": 15489
 }

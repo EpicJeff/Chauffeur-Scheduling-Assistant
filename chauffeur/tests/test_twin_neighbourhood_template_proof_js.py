@@ -192,6 +192,85 @@ await test('all editor fixture coordinates move, wall openings are remeasured',(
  e.roof.sections[0].roof_frame={origin:[0,0],angle:.5};
  assert.throws(()=>T.stretchPlan(extra,template.stretch,[4,6]),/unsupported coordinate frame/);
 });
+// Inspect the real first visible face, including material-batched ownership.
+// A double-sided beadboard back face must never pass as roofing from above.
+function hitPart(hit){
+ const ranges=hit.object.userData.snapRanges||hit.object.geometry.userData.snapRanges||[];
+ return ranges.find(r=>hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count)||hit.object.userData;
+}
+for(const [i,p]of variants.entries())await test('continuous wrap porch roof, ceiling, hip and rear end '+deltas[i],async()=>{
+ const c=p.buildings[0],po=c.porches[0],front=c.roof.sections.find(s=>s.id==='porch-front-roof'),wrap=c.roof.sections.find(s=>s.id==='porch-wrap-roof');
+ const [[left,y0],[right],back,inner]=po.polygon,wallX=inner[0],wallY=po.polygon[4][1],rearY=back[1];
+ const top=(s,x,y)=>R.heightAt([s],x,y),samples=[];
+ // Dense coverage of both legs, including the strip on either side of y=8
+ // which previously only overlapped in its overhangs.
+ for(let x=left+.19;x<right;x+=.61)for(let y=y0+.17;y<rearY;y+=.59)
+  if(y<wallY||x>wallX)samples.push([x,y]);
+ // Analytic intersection of the two authored shed planes. Sample either side
+ // and within 0.0001 ft of it from the outside eave to the wall corner.
+ // As in the garage seam proof, avoid opposite Float32 rounding at an
+ // exact shared vertex; the two flanking rays still bound any real gap.
+ const rise=top(front,wallX,wallY)-front.plate;
+ for(let j=1;j<80;j++){
+  const y=y0+(wallY-y0)*j/80,x=right-(right-wallX)*j/80;
+  for(const d of [-.015,.0001,.015])samples.push([x+d,y]);
+ }
+ // The unphotographed rear end, up to its bearing against the body wall.
+ for(let x=wallX+.08;x<right-.08;x+=.19)samples.push([x,rearY-.08]);
+ const out=buildTwin(p,input.kit,'high',{viewing:true});await out.ready;
+ try{
+  out.root.updateMatrixWorld(true);const ft=.3048,roofMeshes=[];
+  // Copy the actual batched roof/ceiling ranges with their world transforms.
+  // Thousands of baluster and window triangles cannot affect these overhead
+  // rays; keeping them out avoids multiplying the proof's runtime by nine.
+  out.root.traverse(o=>{
+   if(!o.isMesh||o.layers.isEnabled(31))return;
+   const ranges=o.userData.snapRanges||[{...o.userData,start:0,count:o.geometry.attributes.position.count}];
+   for(const r of ranges){
+    if(r.kind!=='roof'&&(r.part||r.bakePart)!=='ceiling')continue;
+    const src=o.geometry.attributes.position,positions=[];
+    for(let j=r.start;j<r.start+r.count;j++){const k=o.geometry.index?o.geometry.index.getX(j):j;positions.push(src.getX(k),src.getY(k),src.getZ(k));}
+    const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+    const m=new THREE.Mesh(g,o.material);m.userData={...r};m.matrixAutoUpdate=false;m.matrixWorld.copy(o.matrixWorld);roofMeshes.push(m);
+   }
+  });
+  const ray=(x,y,z,dir)=>new THREE.Raycaster(new THREE.Vector3(x*ft,(c.base+z)*ft,-y*ft),new THREE.Vector3(0,dir,0),0,8*ft)
+   .intersectObjects(roofMeshes,false);
+  const check=(x,y)=>{
+   const f=top(front,x,y),w=top(wrap,x,y),expected=y<=wallY&&x>=wallX?Math.min(f??Infinity,w??Infinity):(y<=wallY?f:w);
+   assert.ok(Number.isFinite(expected),'authored roof covers deck '+[x,y]);
+   const above=ray(x,y,expected+1,-1)[0];assert.ok(above,'roof hit '+[x,y]);
+   const part=hitPart(above);
+   assert.equal(above.object.material.name,'roof','roofing above deck '+[x,y]+' '+JSON.stringify(part));
+   assert.ok(above.face.normal.clone().transformDirection(above.object.matrixWorld).y>.9,'shingles face upward');
+   assert.ok(Math.abs(above.point.y/ft-c.base-expected)<.035,'continuous hip height '+[x,y]);
+   // Perimeter framing sits below this continuous ceiling.
+   const below=ray(x,y,6,1).find(h=>(hitPart(h).part||hitPart(h).bakePart)==='ceiling');assert.ok(below,'ceiling hit '+[x,y]);
+   const under=hitPart(below);
+   assert.equal(under.part||under.bakePart,'ceiling','ceiling below deck '+[x,y]+' '+JSON.stringify(under));
+   assert.ok(below.face.normal.clone().transformDirection(below.object.matrixWorld).y<-.9,'ceiling faces downward');
+   assert.ok(below.point.y<above.point.y,'ceiling is below shingles');
+  };
+  for(const point of samples)check(...point);
+  assert.ok(Math.abs(top(wrap,wallX,wallY)-front.plate-rise)<1e-6,'hip planes meet at the inside wall corner');
+  for(let x=wallX+.4;x<right-.4;x+=.37){
+   const underside=ray(x,rearY-.08,6,1).find(h=>(hitPart(h).part||hitPart(h).bakePart)==='ceiling').point.y/ft-c.base;
+   for(let z=underside+.1;z<top(wrap,x,rearY)-.3;z+=.2){
+    const hits=new THREE.Raycaster(new THREE.Vector3(x*ft,(c.base+z)*ft,-(rearY+.8)*ft),new THREE.Vector3(0,0,1),0,1.2*ft)
+     .intersectObject(out.root,true).filter(h=>!h.object.layers.isEnabled(31));
+    assert.ok(hits.length,'rear rake closed from ceiling to roof at '+[x,z]);
+   }
+  }
+  // Compare the actual shingle edges along both outward eaves. Avoid fascia
+  // thickness by probing 0.08 ft inward from the roof perimeter.
+  const a=R.roofBounds(front),z=R.roofBounds(wrap),eaves=[];
+  for(let x=left+.3;x<right-.1;x+=.7)eaves.push([x,a[1]+.08]);
+  for(let y=y0+.3;y<rearY-.1;y+=.4)eaves.push([z[2]-.08,y]);
+  const heights=eaves.map(([x,y])=>{const h=ray(x,y,front.plate+1,-1)[0];assert.ok(h,'eave hit');assert.equal(h.object.material.name,'roof','shingle eave');return h.point.y/ft;});
+  assert.ok(Math.max(...heights)-Math.min(...heights)<.01,'one eave height around both legs');
+  for(const m of roofMeshes)m.geometry.dispose();
+ }finally{disposeBuiltTwin(out);}
+});
 for(const [i,p]of variants.entries())await test('ordinary buildTwin '+deltas[i],async()=>{
  const t=buildTwin(p,input.kit,'high',{viewing:true});await t.ready;
  try{

@@ -656,7 +656,16 @@
       "pitch": 3.5,
       "overhang": 0.5,
       "pitch_source": "photos",
-      "porch": true
+      "porch": true,
+      "roof_group": "front-porch",
+      "edges": [
+        {},
+        {
+          "overhang_ft": 0.4312499999999995
+        },
+        {},
+        {}
+      ]
     },
     {
       "id": "porch-wrap-roof",
@@ -664,16 +673,28 @@
       "kind": "shed",
       "rect": [
         76.4,
-        8,
+        0,
         83.3,
         12.3
       ],
       "low_side": "x1",
       "plate": 7.75,
-      "pitch": 3.5,
+      "pitch": 4.057971014492758,
       "overhang": 0.5,
       "pitch_source": "photos",
-      "porch": true
+      "porch": true,
+      "roof_group": "front-porch",
+      "edges": [
+        {},
+        {
+          "overhang_ft": 0.4312499999999995
+        },
+        {},
+        {}
+      ],
+      "gable_ends": {
+        "y1": "closed"
+      }
     }
   ],
   "porches": [
@@ -802,6 +823,7 @@
     "The bay pent low plate is 12.6 ft above grade: at 4/12 over its 2 ft projection it meets the upper wall at 13.267 ft. The upper single is centred at x=61.45 ft, between the cross bay and right pair; the panel door uses a dark brown surface tint.",
     "Garage double face is y=6, flush with the body front wall from the photo; the single face is y=7.5, retaining its 1.5 ft step. The OSM front edge is the roof line, not the body wall. Garage rear walls stay y=29.1.",
     "Garage roofs cover the shortened garages (rear stays at the OSM line y=29.1); at the traced 6/12 pitch and eave heights their ridges sit 1.5 ft lower than in the first trace.",
+    "The wrap porch uses the editor standard grouped overlapping shed legs: front depth 8 ft at 3.5/12 and side depth 6.9 ft at 4.057971/12 share the inside wall height. Matching eave drop uses 0.43125 ft on both right edges and 0.5 ft elsewhere; the rear rake is closed to the body wall. The unphotographed rear closure is a construction estimate, not photo evidence.",
     "Derived opening derived-service-garage-single-level-w2 on garage-single-level-w2: rule, not photo evidence.",
     "Derived opening derived-patio-main-w8 on main-w8: rule, not photo evidence.",
     "Derived opening derived-garage-single-level-w2-1 on garage-single-level-w2: rule, not photo evidence.",
