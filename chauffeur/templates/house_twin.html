@@ -376,6 +376,11 @@
     #twin-stage-settings button { min-height:44px; padding:8px 12px; border:1px solid var(--twinBorder); border-radius:8px; color:var(--twinText); background:var(--twinHover); }
     #twin-stage-settings button:disabled { opacity:.4; }
     #twin-stage-settings p { color:var(--twinTextDim); font-size:12px; }
+    #twin-stage-settings #twin-neighbourhood-mix-rows > div { display:flex; align-items:center; gap:8px; padding:4px 0; }
+    #twin-stage-settings #twin-neighbourhood-mix-rows img { flex:none; border-radius:6px; }
+    #twin-stage-settings #twin-neighbourhood-mix-rows label { flex:1; min-width:0; display:flex; align-items:center; gap:6px; }
+    #twin-stage-settings #twin-neighbourhood-mix-rows label > span:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+    #twin-stage-settings #twin-neighbourhood-mix-rows input { flex:none; width:4.5em; padding:6px 8px; }
     #twin-stage-settings :focus-visible { outline:2px solid var(--twinText); outline-offset:2px; }
     /* Energy uses the glance drawer's captioned pickers and 44px buttons. */
     #twin-energy-settings label { display:block; margin:12px 0; }
@@ -480,6 +485,16 @@
         <p id="twin-neighbourhood-missing"></p>
         <p id="twin-neighbourhood-style" role="status" aria-live="polite"></p>
         <div id="twin-neighbourhood-actions">
+          <p id="twin-neighbourhood-mix-summary" role="status" aria-live="polite"></p>
+          <button id="twin-neighbourhood-mix-edit" type="button">Edit mix</button>
+          <div id="twin-neighbourhood-mix-editor" hidden>
+            <div id="twin-neighbourhood-mix-rows"></div>
+            <label>Add style <select id="twin-neighbourhood-mix-add"><option value="">Choose…</option></select></label>
+            <button id="twin-neighbourhood-mix-save" type="button">Save</button>
+            <button id="twin-neighbourhood-mix-cancel" type="button">Cancel</button>
+          </div>
+          <p id="twin-neighbourhood-mix-suggestion" hidden></p>
+          <button id="twin-neighbourhood-mix-use" type="button" hidden>Use it</button>
           <button id="twin-neighbourhood-refresh" type="button">Refresh map</button>
           <button id="twin-neighbourhood-restyle" type="button" disabled>Re-read style</button>
           <h4>Shift surroundings</h4>

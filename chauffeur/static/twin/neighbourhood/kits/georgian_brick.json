@@ -1,0 +1,202 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "library",
+    "era": "1900-1950",
+    "notes": "Symmetric brick block with a hipped roof, central portico, six-over-six window specification and end chimney."
+  },
+  "main": {
+    "storeys": [
+      [
+        2,
+        1
+      ]
+    ],
+    "roof": {
+      "form": [
+        [
+          "hip",
+          1
+        ],
+        [
+          "gable",
+          1
+        ]
+      ],
+      "ridge": [
+        [
+          "along",
+          1
+        ]
+      ],
+      "pitch": [
+        5,
+        8
+      ],
+      "eave_ft": [
+        0.5,
+        1
+      ]
+    }
+  },
+  "parts": [],
+  "cladding": {
+    "lower": [
+      [
+        "brick",
+        1
+      ]
+    ],
+    "upper": null,
+    "split": [
+      [
+        "none",
+        1
+      ]
+    ],
+    "front_only": 0
+  },
+  "roof_material": [
+    [
+      "asphalt_shingle",
+      1
+    ]
+  ],
+  "openings": {
+    "window": {
+      "width_ft": [
+        2.5,
+        3.25
+      ],
+      "height_ft": [
+        4,
+        5
+      ],
+      "spacing_ft": [
+        6.5,
+        8
+      ],
+      "grid": [
+        [
+          "six_over_six",
+          1
+        ]
+      ],
+      "shutters": 0.65,
+      "shutter_style": [
+        [
+          "louvred",
+          1
+        ],
+        [
+          "panel",
+          1
+        ]
+      ],
+      "paired": 0
+    },
+    "door": {
+      "place": [
+        [
+          "centre",
+          1
+        ]
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    },
+    "garage": {
+      "chance": 0,
+      "doors": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ],
+      "width_ft": [
+        8,
+        9
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    }
+  },
+  "features": {
+    "chimney": {
+      "chance": 1,
+      "place": [
+        [
+          "end_wall",
+          1
+        ]
+      ],
+      "material": [
+        [
+          "brick",
+          1
+        ]
+      ]
+    },
+    "porch": {
+      "chance": 1,
+      "kind": [
+        [
+          "portico",
+          1
+        ]
+      ],
+      "depth_ft": [
+        4,
+        6
+      ]
+    },
+    "dormers": {
+      "chance": 0,
+      "count": [
+        2,
+        2
+      ],
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ]
+    }
+  },
+  "palette": {
+    "walls": [
+      "#a46d57",
+      "#b67b60",
+      "#9e6654",
+      "#c18f73"
+    ],
+    "trim": [
+      "#f4efe4",
+      "#ddd9cc"
+    ],
+    "door": [
+      "#273d39",
+      "#492e2b"
+    ],
+    "roof": [
+      "#454544",
+      "#655d53"
+    ],
+    "jitter": 0.06
+  },
+  "id": "georgian_brick",
+  "name": "Brick Georgian"
+}

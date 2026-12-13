@@ -1,7 +1,9 @@
 {
   "version": 1,
   "source": {
-    "kind": "library"
+    "kind": "library",
+    "era": "1950-1980",
+    "notes": "Low roof, broad single-storey block and attached front garage."
   },
   "main": {
     "storeys": [

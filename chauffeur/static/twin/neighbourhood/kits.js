@@ -1,11 +1,23 @@
 import { kitProblems } from './kit.js';
 
 // Resolve against this module, including when served through HA ingress.
-export async function loadKits(fetchJson = async url => {
+const fetchKitJson = async url => {
   const response = await fetch(url);
   if (!response.ok) throw Error(`Kit fetch failed (${response.status}).`);
   return response.json();
-}) {
+};
+let sharedLoad=null;
+export function loadKits(fetchJson=fetchKitJson) {
+  if(fetchJson!==fetchKitJson)return readKits(fetchJson);
+  if(!sharedLoad)sharedLoad=readKits(fetchJson).then(result=>{
+    if(result.problems.length)sharedLoad=null;
+    return result;
+  },error=>{sharedLoad=null;throw error;});
+  return sharedLoad;
+}
+export const kitThumbnail = id => new URL(`./kits/thumbs/${id}.webp`,import.meta.url).href;
+
+async function readKits(fetchJson) {
   const index = await fetchJson(new URL('./kits/index.json', import.meta.url));
   if (index?.version !== 1 || !Array.isArray(index.kits)) throw Error('Invalid kit index.');
   const kits = new Map(), problems = [];

@@ -1,0 +1,257 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "library",
+    "era": "1910-1940",
+    "notes": "Steep front cross gable, textured masonry, panel door and a substantial wall chimney."
+  },
+  "main": {
+    "storeys": [
+      [
+        1.5,
+        1
+      ],
+      [
+        2,
+        1
+      ]
+    ],
+    "roof": {
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ],
+      "ridge": [
+        [
+          "along",
+          1
+        ]
+      ],
+      "pitch": [
+        9,
+        12
+      ],
+      "eave_ft": [
+        0.25,
+        0.75
+      ]
+    }
+  },
+  "parts": [
+    {
+      "role": "projection",
+      "chance": 1,
+      "side": [
+        [
+          "front-left",
+          1
+        ],
+        [
+          "front-right",
+          1
+        ]
+      ],
+      "width": [
+        0.28,
+        0.4
+      ],
+      "depth": [
+        0.45,
+        0.6
+      ],
+      "storeys": [
+        [
+          2,
+          1
+        ]
+      ],
+      "roof": {
+        "form": [
+          [
+            "gable",
+            1
+          ]
+        ],
+        "ridge": [
+          [
+            "across",
+            1
+          ]
+        ],
+        "pitch": [
+          10,
+          12
+        ],
+        "eave_ft": [
+          0.5,
+          1
+        ]
+      }
+    }
+  ],
+  "cladding": {
+    "lower": [
+      [
+        "stucco",
+        1
+      ],
+      [
+        "brick",
+        1
+      ]
+    ],
+    "upper": null,
+    "split": [
+      [
+        "none",
+        1
+      ]
+    ],
+    "front_only": 0
+  },
+  "roof_material": [
+    [
+      "asphalt_shingle",
+      1
+    ]
+  ],
+  "openings": {
+    "window": {
+      "width_ft": [
+        2,
+        3
+      ],
+      "height_ft": [
+        4,
+        5
+      ],
+      "spacing_ft": [
+        7,
+        10
+      ],
+      "grid": [
+        [
+          "none",
+          1
+        ]
+      ],
+      "shutters": 0,
+      "shutter_style": [
+        [
+          "louvred",
+          1
+        ],
+        [
+          "panel",
+          1
+        ]
+      ],
+      "paired": 0.1
+    },
+    "door": {
+      "place": [
+        [
+          "centre",
+          1
+        ]
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    },
+    "garage": {
+      "chance": 0,
+      "doors": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ],
+      "width_ft": [
+        8,
+        9
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    }
+  },
+  "features": {
+    "chimney": {
+      "chance": 1,
+      "place": [
+        [
+          "side_wall",
+          1
+        ]
+      ],
+      "material": [
+        [
+          "stone",
+          1
+        ]
+      ]
+    },
+    "porch": {
+      "chance": 0.6,
+      "kind": [
+        [
+          "stoop",
+          1
+        ]
+      ],
+      "depth_ft": [
+        4,
+        6
+      ]
+    },
+    "dormers": {
+      "chance": 0,
+      "count": [
+        1,
+        1
+      ],
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ]
+    }
+  },
+  "palette": {
+    "walls": [
+      "#d6c5a5",
+      "#c0aa8e",
+      "#b79d83",
+      "#d9d0ba"
+    ],
+    "trim": [
+      "#4b4138",
+      "#5a4b3d"
+    ],
+    "door": [
+      "#53443c",
+      "#364b43"
+    ],
+    "roof": [
+      "#454544",
+      "#655d53"
+    ],
+    "jitter": 0.06
+  },
+  "id": "tudor_revival",
+  "name": "Tudor revival"
+}

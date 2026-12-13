@@ -19,7 +19,7 @@ export function housePieceFields(record, add, set) {
   if(kind==='chimney') {
     const save=change=>({op:'update_chimney',building:b.id,chimney:p.id,...change});
     for(const [i,label] of ['Width','Depth'].entries()) number('size'+i,label+' (ft)',p.size_ft?.[i]??3,v=>save({size_ft:(p.size_ft||[3,3]).map((n,j)=>j===i?v:n)}),1.5,8);
-    number('top_ft','Height above roof (ft)',p.top_ft??3,v=>save({top_ft:v}),1,10);
+    number('top_ft','Above highest roof within 10 ft (ft)',p.top_ft??3,v=>save({top_ft:v}),1,10);
     add('house.cap','Cap',p.cap!==false,v=>save({cap:v}),{type:'checkbox'});
     for(const [i,label] of ['Position X','Position Y'].entries())number('at'+i,label+' (ft)',p.at[i],v=>save({at:p.at.map((n,j)=>j===i?v:n)}),-1e5,1e5);
   }

@@ -155,6 +155,38 @@ function placePart(side, w, d, [x0, y0, x1, y1]) {
   return [px[0], py[0], px[1], py[1]];
 }
 
+const solidPart = p => !['porch', 'bay', 'dormer'].includes(p.role);
+const rectOverlap = (a,b) => Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0]))
+  * Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
+
+// Resolve rectangle massing once for both garage eligibility and plan blocks.
+// Input specs retain the map box; returned blocks carry their original index.
+export function carvedParts(parts) {
+  const resolved=parts.map((p,index)=>({...p,rect:p.rect.slice(),index}));
+  const main=resolved[0],box=main.rect.slice(),W=box[2]-box[0],D=box[3]-box[1],kept=[main];
+  const strip=side=>Math.min(.35*D,...resolved.slice(1).filter(p=>solidPart(p)&&p.side?.startsWith(side)).map(p=>p.rect[3]-p.rect[1]));
+  const frontDepth=strip('front'),backDepth=strip('back');
+  for(const p of resolved.slice(1)){
+    if(!solidPart(p)||!PART_SIDES.includes(p.side)){kept.push(p);continue;}
+    const next=main.rect.slice(),front=p.side.startsWith('front'),back=p.side.startsWith('back');
+    if(front||back){
+      const depth=front?frontDepth:backDepth;
+      if(front){p.rect[3]=box[1]+depth;next[1]=Math.max(next[1],p.rect[3]);}
+      else {p.rect[1]=box[3]-depth;next[3]=Math.min(next[3],p.rect[1]);}
+    }else if(p.rect[3]-p.rect[1]>=.6*D){
+      // Side wings/garages reach the street, exposing their own front wall.
+      const depth=p.rect[3]-p.rect[1];p.rect[1]=box[1];p.rect[3]=box[1]+depth;
+      if(p.side==='left')next[0]=Math.max(next[0],p.rect[2]);
+      else next[2]=Math.min(next[2],p.rect[0]);
+    }else continue;
+    if(next[2]-next[0]<.5*W-1e-6||next[3]-next[1]<.5*D-1e-6)continue;
+    main.rect=next;kept.push(p);
+  }
+  // Parts on one facade share its shallowest depth (at most 35%), keeping
+  // every projection attached without expanding any part's requested area.
+  return kept;
+}
+
 // footprint: {width_ft, depth_ft} of the front-aligned bounding box.
 // Returns the resolved house spec (HOUSE_SPEC_FIELDS) or null for a footprint
 // too small to hold a house (under 12 x 12 ft).
@@ -175,17 +207,19 @@ export function houseFromKit(kit, footprint, seed) {
     if (w < 6 || d < 4) return;
     taken.add(side);
     const rect = placePart(side, w, d, box);
+    if(p.role!=='porch'&&parts.some(q=>q.role!=='porch'&&rectOverlap(q.rect,rect)>.01*Math.min(
+      (q.rect[2]-q.rect[0])*(q.rect[3]-q.rect[1]),w*d)))return;
     parts.push({role: p.role, side, rect, storeys: Math.min(choose(p.storeys, key + 'ps' + i), main.storeys),
       roof: p.role === 'porch' ? null : roofFor(p.roof, key + 'part' + i + '.')});
   });
   // Garage doors (width_ft each, 2 ft piers) sit in a garage part (garage.part
   // indexes the spec's parts, main first), or in a
   // main block wide enough to hold them; otherwise the house has none.
-  const g = kit.openings.garage, garagePart = parts.find(p => p.role === 'garage');
+  const fitted=carvedParts([main,...parts]),g = kit.openings.garage, garagePart = fitted.find(p => p.role === 'garage');
   const doors = choose(g.doors, key + 'gdoors'), gw = round(within(g.width_ft, key + 'gwidth'));
   const garage = (garagePart || roll(key + 'garage') < g.chance) && (garagePart
-    ? garagePart.rect[2] - garagePart.rect[0] : W) >= doors * gw + (doors + 1) * 2
-    ? {doors, width_ft: gw, style: choose(g.style, key + 'gstyle'), part: garagePart ? parts.indexOf(garagePart) + 1 : null}
+    ? garagePart.rect[2] - garagePart.rect[0] : fitted[0].rect[2]-fitted[0].rect[0]) >= doors * gw + (doors + 1) * 2
+    ? {doors, width_ft: gw, style: choose(g.style, key + 'gstyle'), part: garagePart ? garagePart.index : null}
     : null;
   const c = kit.cladding, lower = choose(c.lower, key + 'lower');
   const split = choose(c.split, key + 'split');
@@ -227,6 +261,12 @@ export function houseSpecProblems(s) {
         || p.rect[2] > box[2] || p.rect[3] > box[3] || !storeys(p.storeys)
         || (p.role === 'porch' ? p.roof !== null : !p.roof || !ROOF_FORMS.includes(p.roof.form)
           || !['along', 'across'].includes(p.roof.ridge) || !(p.roof.pitch >= 0 && p.roof.pitch <= 24)))) bad('parts');
+  if(Array.isArray(s.parts))for(let i=1;i<s.parts.length;i++)for(let j=1;j<i;j++){
+    const a=s.parts[i],b=s.parts[j];
+    if(a.role==='porch'||b.role==='porch'||!Array.isArray(a.rect)||!Array.isArray(b.rect))continue;
+    if(rectOverlap(a.rect,b.rect)>.01*Math.min((a.rect[2]-a.rect[0])*(a.rect[3]-a.rect[1]),
+      (b.rect[2]-b.rect[0])*(b.rect[3]-b.rect[1])))bad('parts overlap');
+  }
   const c = s.cladding;
   if (!c || !WALL_MATERIALS.includes(c.lower) || !WALL_MATERIALS.includes(c.upper) || !SPLITS.includes(c.split)
       || typeof c.front_only !== 'boolean') bad('cladding');

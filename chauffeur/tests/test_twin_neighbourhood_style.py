@@ -5,6 +5,7 @@ from contextlib import ExitStack
 import io
 import json
 import os
+import random
 from pathlib import Path
 import sys
 import tempfile
@@ -33,6 +34,169 @@ CHOICES = [{'id':'wall','name':'Wall','color':'#dddddd','roles':['siding']},
 
 
 class StyleTests(unittest.TestCase):
+    def test_mix_rounding_preserves_every_chosen_kit(self):
+        ids=[r['id'] for r in style.kit_catalogue()][:8]
+        rng=random.Random(15414)
+        vectors=[[100]*7+[1],[88,96,78,86,45,24,83,1],[1000,.01]]
+        vectors.extend([rng.randint(1,100) for _ in range(rng.randint(1,8))] for _ in range(5000))
+        for weights in vectors:
+            with self.subTest(weights=weights):
+                mix=style.validate_mix([{'kit':k,'weight':w} for k,w in zip(ids,weights)],8)
+                self.assertEqual([r['kit'] for r in mix],ids[:len(weights)])
+                self.assertLessEqual(abs(sum(r['weight'] for r in mix)-1),1e-9)
+                self.assertTrue(all(r['weight']>=.001 and r['weight']==round(r['weight'],3) for r in mix))
+
+    def test_failed_mix_write_does_not_change_cached_profile(self):
+        saved=style.plan_profile(PLAN)
+        tn._write(tn._path('style'),saved)
+        before=style.read()
+        with patch.object(tn,'_write',side_effect=OSError('write failed')):
+            with self.assertRaises(OSError): style.save_mix({'mix':[{'kit':'ranch','weight':1}]})
+        self.assertEqual(style.read(),before)
+        self.assertNotIn('hand_mix',tn._load(tn._path('style')))
+
+    def test_overflow_mix_weight_dropped_at_http_and_vision_entry_points(self):
+        storage.add_member({'id':'overflow-parent','name':'Parent','role':'parent'})
+        headers={'X-Member-Token':storage.create_member_token('overflow-parent',proof='password')}
+        response=TestClient(main.app).put('/api/house/twin/neighbourhood/style/mix',headers=headers,
+            json={'mix':[{'kit':'ranch','weight':10**400}]})
+        self.assertEqual(response.status_code,422)
+        self.answer['mix']=[{'kit':'ranch','weight':10**400},{'kit':'colonial','weight':2},{'kit':'bungalow','weight':1}]
+        p=style.read_style('overflow',[self.png],['front'])
+        self.assertEqual(p['source'],'vision'); self.assertEqual(p['style'],'Craftsman')
+        self.assertEqual(p['mix'],[{'kit':'colonial','weight':.667},{'kit':'bungalow','weight':.333}])
+
+    def test_read_uses_one_catalogue_and_validated_mix_source(self):
+        for saved in ({},dict(style.plan_profile(PLAN),source='vision',mix=[{'kit':'ranch','weight':1}])):
+            tn._write(tn._path('style'),saved)
+            with patch.object(style,'kit_catalogue',return_value=[{'id':'colonial'}]) as catalogue:
+                data=style.read()
+                catalogue.assert_called_once()
+            self.assertEqual(data['mix_source'],'plan')
+            self.assertEqual(data['mix'],[{'kit':'colonial','weight':1}])
+
+    def test_plan_mix_uses_lowest_nonnegative_non_ghost_level(self):
+        small=[[0,0],[20,0],[20,20],[0,20]]
+        large=[[0,0],[40,0],[40,40],[0,40]]
+        for elevations in ((-8,3),(12,3),(-3,-8)):
+            plan={'buildings':[{'kind':'main_house','levels':[
+                {'elevation':elevations[0],'half':True,'outline':small},
+                {'elevation':elevations[1],'half':True,'outline':large},
+                {'elevation':0,'state':'ghost','outline':small}]}]}
+            expected='minimal_traditional' if max(elevations)<0 else 'ranch'
+            self.assertEqual(style.plan_mix(plan)[0]['kit'],expected)
+
+    def test_kit_catalogue_and_prompt(self):
+        rows=style.kit_catalogue()
+        self.assertEqual(len(rows),24)
+        self.assertEqual([r['id'] for r in rows],json.loads((Path(style.__file__).parents[1]/'static/twin/neighbourhood/kits/index.json').read_text())['kits'])
+        self.assertTrue(all(set(r)=={'id','name','era','notes'} for r in rows))
+        style.read_style('catalogue',[self.png],['front'])
+        self.assertIn('Allowed kits: '+json.dumps(rows),self.call.call_args.args[3])
+        self.assertIn('"mix"',style.PROMPT)
+
+    def test_catalogue_cache_skips_bad_files_and_invalidates_by_mtime(self):
+        with tempfile.TemporaryDirectory(prefix='kit_catalogue_') as directory:
+            root=Path(directory)
+            (root/'index.json').write_text(json.dumps({'version':1,'kits':['ranch','missing','broken','wrong']}))
+            kit={'id':'ranch','name':'Ranch','version':1,'source':{'era':'1950-1980','notes':'Invented'}}
+            (root/'ranch.json').write_text(json.dumps(kit)); (root/'broken.json').write_text('{')
+            (root/'wrong.json').write_text(json.dumps(kit))
+            with patch.object(style,'_KIT_DIR',root),patch.object(style,'_catalogue_cache',None),patch.object(style,'_kit_warnings',set()),patch.object(style.logger,'warning') as warning:
+                self.assertEqual([r['id'] for r in style.kit_catalogue()],['ranch'])
+                self.assertEqual(warning.call_count,3)
+                with patch.object(Path,'read_text',side_effect=AssertionError('cache reread')):
+                    original_stat=Path.stat
+                    with patch.object(Path,'stat',autospec=True,side_effect=original_stat) as stat:
+                        self.assertEqual(style.kit_catalogue()[0]['name'],'Ranch')
+                    self.assertEqual(stat.call_count,5,'one stat per index/kit file')
+                kit['name']='Updated ranch';(root/'ranch.json').write_text(json.dumps(kit))
+                self.assertEqual(style.kit_catalogue()[0]['name'],'Updated ranch')
+                self.assertEqual(warning.call_count,3)
+                (root/'index.json').write_text(json.dumps({'version':1,'kits':[]}))
+                self.assertEqual(style.kit_catalogue(),[])
+
+    def test_mix_validation_and_fallback_keeps_profile(self):
+        ids=[r['id'] for r in style.kit_catalogue()]
+        self.assertEqual(style.validate_mix([{'kit':ids[0],'weight':True}]),[])
+        self.answer['mix']=[{'kit':'unknown','weight':1},{'kit':ids[0],'weight':float('nan')},
+            {'kit':ids[0],'weight':0},{'kit':ids[0],'weight':-1}]+[{'kit':k,'weight':3} for k in ids[:7]]
+        self.answer['mix'].insert(6,{'kit':ids[0],'weight':100})
+        p=style.profile_schema(self.answer,PLAN)
+        self.assertEqual(p['mix'],[{'kit':k,'weight':.2} for k in ids[:5]])
+        self.answer['mix']=[{'kit':ids[0],'weight':1},{'kit':ids[1],'weight':2},{'kit':ids[2],'weight':4}]
+        self.assertAlmostEqual(sum(r['weight'] for r in style.profile_schema(self.answer,PLAN)['mix']),1,places=9)
+        self.answer['mix']=[{'kit':k,'weight':w} for k,w in zip(ids,[.3336,.3336,.3327,.0001])]
+        mix=style.profile_schema(self.answer,PLAN)['mix']
+        self.assertAlmostEqual(sum(r['weight'] for r in mix),1,places=9); self.assertTrue(all(r['weight']>=0 for r in mix))
+        self.answer['mix']=[{'kit':'unknown','weight':1}]
+        p=style.profile_schema(self.answer,PLAN)
+        self.assertEqual(p['mix'],style.plan_mix(PLAN)); self.assertEqual(p['style'],'Craftsman')
+
+    def test_plan_mix_table_and_garage(self):
+        cases=[(1,'hip',1200,['ranch','minimal_traditional','mid_century'],[.5,.25,.25]),
+            (1,'gable',1200,['minimal_traditional','bungalow','ranch'],[.4,.3,.3]),
+            (1,'cross',1400,['ranch','contemporary_farmhouse','raised_ranch'],[.5,.25,.25]),
+            (1.5,'gable',1200,['cape_cod','bungalow','craftsman'],[.4,.3,.3]),
+            (2,'hip',1200,['foursquare','prairie','colonial'],[.4,.3,.3]),
+            (2,'gable',1200,['colonial','neo_traditional','farmhouse'],[.4,.3,.3])]
+        for storeys,roof,area,ids,weights in cases:
+            plan={'buildings':[{'kind':'main_house','levels':[{'elevation':0,'outline':[[0,0],[40,0],[40,area/40],[0,area/40]]}]+([{'half':storeys==1.5}] if storeys>1 else []),
+                'roof':{'sections':[{'kind':'hip' if roof=='hip' else 'gable'}]*(2 if roof=='cross' else 1)}}]}
+            with self.subTest(storeys=storeys,roof=roof,area=area):
+                self.assertEqual(style.plan_mix(plan),[{'kit':k,'weight':w} for k,w in zip(ids,weights)])
+                plan['buildings'][0]['openings']=[{'kind':'garage_door'}]
+                mix=style.plan_mix(plan)
+                self.assertIn('suburban_garage' if storeys==1 else 'suburban_1990s',[r['kit'] for r in mix])
+                self.assertAlmostEqual(sum(r['weight'] for r in mix),1,places=9)
+        with patch.object(style,'kit_catalogue',return_value=[{'id':'pueblo'},{'id':'modern_box'}]):
+            self.assertEqual(style.plan_mix(PLAN),[{'kit':'pueblo','weight':.5},{'kit':'modern_box','weight':.5}])
+
+    def test_hand_mix_http_clear_reread_and_compile_key(self):
+        storage.add_member({'id':'mix-parent','name':'Parent','role':'parent'})
+        headers={'X-Member-Token':storage.create_member_token('mix-parent',proof='password')}
+        client=TestClient(main.app); url='/api/house/twin/neighbourhood/style/mix'
+        self.assertEqual(auth.resolve('PUT',url),auth.PARENTS)
+        with patch.object(auth,'enforcing',return_value=True):
+            self.assertIn(client.put(url,json={'mix':None}).status_code,(401,403))
+        old=style.plan_profile(PLAN); old.pop('mix'); old['source']='vision'
+        tn._write(tn._path('style'),old)
+        data=style.read()
+        self.assertTrue(data['kept']); self.assertEqual(data['mix_source'],'plan')
+        self.assertEqual(data['mix'],style.plan_mix(PLAN)); self.assertEqual(data['read_mix'],data['mix'])
+        key=tn._compile_key({'stamp':'raw'},PLAN,180,'map',[0,0])
+        with patch.object(twin_store,'notify_change') as notify:
+            response=client.put(url,headers=headers,json={'mix':[{'kit':'ranch','weight':60},{'kit':'colonial','weight':40}]})
+            self.assertEqual(response.status_code,200); notify.assert_called_once()
+        hand=response.json()['mix']; self.assertEqual(response.json()['mix_source'],'hand')
+        self.assertEqual(hand,[{'kit':'ranch','weight':.6},{'kit':'colonial','weight':.4}])
+        self.assertEqual(key,tn._compile_key({'stamp':'raw'},PLAN,180,'map',[0,0]))
+        ids=[r['id'] for r in style.kit_catalogue()]
+        limited=client.put(url,headers=headers,json={'mix':[{'kit':k,'weight':1} for k in ids[:10]]})
+        self.assertEqual(len(limited.json()['mix']),8)
+        client.put(url,headers=headers,json={'mix':hand})
+        for body in ({},{'mix':[]},{'mix':[{'kit':'missing','weight':1}]}):
+            self.assertEqual(client.put(url,headers=headers,json=body).status_code,422)
+        def answer_while_hand_changes(*args,**kwargs):
+            style.save_mix({'mix':hand})
+            return self.answer
+        self.call.side_effect=answer_while_hand_changes
+        style.read_style('reread',[self.png],['front'])
+        self.assertEqual(style.read()['mix'],hand); self.assertEqual(style.read()['mix_source'],'hand')
+        self.assertEqual(style.read()['read_mix'],self.answer['mix'])
+        cleared=client.put(url+'?draft=true',headers=headers,json={'mix':None})
+        self.assertEqual(cleared.status_code,200); self.assertEqual(cleared.json()['mix_source'],'vision')
+        self.assertNotIn('hand_mix',tn._load(tn._path('style')))
+
+    def test_hand_mix_before_first_compile_is_kept_without_affecting_profile_stamp(self):
+        hand=[{'kit':'ranch','weight':1}]
+        style.save_mix({'mix':hand})
+        saved=style.profile(PLAN,persist=True)
+        self.assertNotIn('hand_mix',saved)
+        self.assertEqual(tn._load(tn._path('style'))['hand_mix'],hand)
+        self.assertEqual(style.read()['mix'],hand)
+        self.assertEqual(saved['stamp'],style.profile(PLAN)['stamp'])
+
     def setUp(self):
         self.stack=ExitStack(); self.addCleanup(self.stack.close)
         directory=self.stack.enter_context(tempfile.TemporaryDirectory(prefix='style_test_'))
@@ -178,6 +342,13 @@ class StyleTests(unittest.TestCase):
             self.assertEqual(worker_threads,['neighbourhood-style'])
             response=client.get('/api/house/twin/neighbourhood',headers=headers)
             self.assertEqual(response.status_code,200); self.assertEqual(response.json()['stamp'],'compiled')
+            self.assertEqual(response.json()['mix'],self.answer['mix']); self.assertEqual(response.json()['mix_source'],'vision')
+            # A hand change changes only the volatile envelope, not compiled records.
+            with patch.object(twin_store,'notify_change'):
+                put=client.put('/api/house/twin/neighbourhood/style/mix',headers=headers,json={'mix':[{'kit':'ranch','weight':1}]})
+            self.assertEqual(put.status_code,200)
+            response=client.get('/api/house/twin/neighbourhood',headers=headers)
+            self.assertEqual(response.json()['mix'],[{'kit':'ranch','weight':1}]); self.assertEqual(response.json()['mix_source'],'hand')
             compile.assert_called_once()
 
     def test_failed_warm_logs_and_still_notifies(self):

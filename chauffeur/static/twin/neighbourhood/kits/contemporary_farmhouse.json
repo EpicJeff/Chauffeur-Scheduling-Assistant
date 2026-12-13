@@ -1,0 +1,253 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "library",
+    "era": "2010-present",
+    "notes": "Pale board-and-batten, dark trim, steep front cross gable and full-width shed porch."
+  },
+  "main": {
+    "storeys": [
+      [
+        2,
+        1
+      ],
+      [
+        1.5,
+        1
+      ]
+    ],
+    "roof": {
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ],
+      "ridge": [
+        [
+          "along",
+          1
+        ]
+      ],
+      "pitch": [
+        8,
+        12
+      ],
+      "eave_ft": [
+        0.5,
+        1
+      ]
+    }
+  },
+  "parts": [
+    {
+      "role": "projection",
+      "chance": 1,
+      "side": [
+        [
+          "front-right",
+          1
+        ]
+      ],
+      "width": [
+        0.25,
+        0.36
+      ],
+      "depth": [
+        0.3,
+        0.45
+      ],
+      "storeys": [
+        [
+          2,
+          1
+        ]
+      ],
+      "roof": {
+        "form": [
+          [
+            "gable",
+            1
+          ]
+        ],
+        "ridge": [
+          [
+            "across",
+            1
+          ]
+        ],
+        "pitch": [
+          9,
+          12
+        ],
+        "eave_ft": [
+          0.5,
+          1
+        ]
+      }
+    }
+  ],
+  "cladding": {
+    "lower": [
+      [
+        "board_and_batten",
+        1
+      ]
+    ],
+    "upper": null,
+    "split": [
+      [
+        "none",
+        1
+      ]
+    ],
+    "front_only": 0
+  },
+  "roof_material": [
+    [
+      "asphalt_shingle",
+      1
+    ],
+    [
+      "standing_seam",
+      1
+    ]
+  ],
+  "openings": {
+    "window": {
+      "width_ft": [
+        3,
+        4
+      ],
+      "height_ft": [
+        4.5,
+        6
+      ],
+      "spacing_ft": [
+        7,
+        9
+      ],
+      "grid": [
+        [
+          "two_over_two",
+          1
+        ]
+      ],
+      "shutters": 0,
+      "shutter_style": [
+        [
+          "louvred",
+          1
+        ],
+        [
+          "panel",
+          1
+        ]
+      ],
+      "paired": 0.1
+    },
+    "door": {
+      "place": [
+        [
+          "centre",
+          1
+        ]
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    },
+    "garage": {
+      "chance": 0,
+      "doors": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ],
+      "width_ft": [
+        8,
+        9
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    }
+  },
+  "features": {
+    "chimney": {
+      "chance": 0,
+      "place": [
+        [
+          "end_wall",
+          1
+        ]
+      ],
+      "material": [
+        [
+          "brick",
+          1
+        ]
+      ]
+    },
+    "porch": {
+      "chance": 1,
+      "kind": [
+        [
+          "full_width",
+          1
+        ]
+      ],
+      "depth_ft": [
+        6,
+        9
+      ]
+    },
+    "dormers": {
+      "chance": 0,
+      "count": [
+        1,
+        2
+      ],
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ]
+    }
+  },
+  "palette": {
+    "walls": [
+      "#f1eee3",
+      "#e7e7de",
+      "#ece9df",
+      "#deded4"
+    ],
+    "trim": [
+      "#262e30",
+      "#34383a"
+    ],
+    "door": [
+      "#6d503a",
+      "#293336"
+    ],
+    "roof": [
+      "#353b3b",
+      "#4b4e4c"
+    ],
+    "jitter": 0.06
+  },
+  "id": "contemporary_farmhouse",
+  "name": "Modern farmhouse"
+}
