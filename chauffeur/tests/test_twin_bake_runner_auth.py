@@ -192,6 +192,8 @@ def test_launch_code_cookie_scope_and_identity_precedence():
         assert token not in page.headers['set-cookie']
         assert c.client.get('/house/twin/bake-runner').status_code == 200
         assert c.client.post(QUEUE + '/claim', json={'runner': 'pc-test'}).status_code == 200
+        # Templated runner routes resolve through scope['route'], not the raw path.
+        assert c.client.post(QUEUE + '/jobs/nope/progress', json={}).status_code not in (401, 403)
         who = auth.identify({'cookie': 'chf_bake_runner=' + derived}, {})
         assert who['via'] == 'runner-cookie' and who.get('runner')
         with patch('services.twin_site.start_bearing_job'):
