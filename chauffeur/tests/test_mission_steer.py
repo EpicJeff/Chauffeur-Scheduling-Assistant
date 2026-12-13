@@ -189,7 +189,7 @@ def scenario_the_missions_page_endpoint_steers_too():
     from types import SimpleNamespace
     _auth.acting_member = lambda h, q, claimed=None: {'id': 'mom'}
     _auth.impersonation_refused = lambda acting: False
-    _auth.identify = lambda h, q: {'tier': _auth.MEMBER, 'member': None}
+    _auth.identify = lambda h, q, **_: {'tier': _auth.MEMBER, 'member': None}
     mid = _mission('running')
     req = SimpleNamespace(headers={}, query_params={'member_id': 'mom'})
     res = main.missions_answer(mid, body={'text': 'use the manufacturer', 'member_id': 'mom'}, request=req)

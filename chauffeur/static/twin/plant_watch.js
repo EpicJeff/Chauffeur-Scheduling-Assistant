@@ -2,11 +2,11 @@ import { base } from './twin_library.js';
 import { setPlantSpecies } from './plant_species.js';
 import { shareServerStream } from './server_stream.js';
 
-export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + path, init) } = {}) {
+export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + path, init), stream = true } = {}) {
   const halt = new AbortController();
   view.plantSpecies = {}; setPlantSpecies({});
   let initial = true, revision = null, busy = null, rerun = false, timer = null, warned = false;
-  const stopStream = shareServerStream();
+  const stopStream = stream ? shareServerStream() : () => {};
   function stop() {
     halt.abort(); clearInterval(timer); stopStream();
   }

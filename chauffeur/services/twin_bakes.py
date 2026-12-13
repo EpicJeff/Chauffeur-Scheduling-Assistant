@@ -57,8 +57,12 @@ def check_grid_name(name):
     return name
 
 
+def root():
+    return Path(twin_store.DATA_DIR) / 'bakes'
+
+
 def _directory(key):
-    return Path(twin_store.DATA_DIR) / 'bakes' / check_key(key)
+    return root() / check_key(key)
 
 
 def _etag(data):

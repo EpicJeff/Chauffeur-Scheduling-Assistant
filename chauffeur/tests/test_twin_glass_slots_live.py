@@ -217,6 +217,8 @@ def scenario_L3_siding_mode_flip_drops_and_restores_finished_bake():
     plan['buildings'] = [building]
     plan['site'] = {}
     twin_store.push_round(plan, 'build')
+    # The low-tier viewer below reads the published round.
+    twin_store.publish(twin_store.current_id())
     room = next(r for r in building['rooms'] if r.get('kind') != 'porch')
     # A marker's place is on the lot; the room polygon is in the building's own frame.
     from services.twin_register import to_world

@@ -54,7 +54,7 @@ def _as(member_id):
     from services import auth as _auth
     _auth.acting_member = lambda h, q, claimed=None: {'id': member_id} if member_id else {}
     _auth.impersonation_refused = lambda acting: False
-    _auth.identify = lambda h, q: {'tier': _auth.MEMBER if member_id else _auth.SERVICE, 'member': None}
+    _auth.identify = lambda h, q, **_: {'tier': _auth.MEMBER if member_id else _auth.SERVICE, 'member': None}
     return SimpleNamespace(headers={}, query_params={'member_id': member_id} if member_id else {})
 
 

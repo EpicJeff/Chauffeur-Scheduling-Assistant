@@ -32,6 +32,7 @@ def seed_plan(plan):
     norm, _ = twin_plan.normalize(copy.deepcopy(plan))
     model, _ = assemble(norm)
     twin_store.update_model(lambda _: copy.deepcopy(model), kind='build')
+    L.publish_draft()
 
 
 def synthetic_plan(gutters_on=True):

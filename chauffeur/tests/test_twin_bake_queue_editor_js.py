@@ -1,0 +1,246 @@
+"""Editor queue actions and publish chip with fake HTTP/runtime, real modules."""
+from pathlib import Path
+from twin_editor_dom import PRELUDE, run_node
+
+REGRESSIONS = r"""
+const {createBakeQueue,startEditorBake,jobMessage}=await import(file('static/twin/editor/bake_queue.js'));
+const {createStatusChip}=await import(file('static/twin/editor/status_chip.js'));
+const flush=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
+const poll=async()=>{document.dispatchEvent(new Event('visibilitychange'));await flush();};
+let failures=0;
+async function regression(name,fn){try{await fn();console.log('PASS '+name);}catch(e){failures++;console.error('FAIL '+name,e);}}
+await regression('history is baseline; live and enqueued finishes emit once across subscribers',async()=>{
+ let value={runner:{connected:true},active:null,recent:[{id:'old-fail',state:'failed',publish:true,error:'historic error'},{id:'old-done',state:'done',publish:true,publish_result:'published'}]};
+ globalThis.fetch=async(u,i={})=>Response.json(i.method==='POST'?{id:'here',state:'queued',publish:true}:value);
+ const q=createBakeQueue();let events=[],refreshes=0;const off=q.onFinished(j=>events.push(j));
+ const host=document.createElement('div');const chip=createStatusChip(host,{queue:q,getSnapshot:()=>({published:{matches:false}}),getRuntime:()=>({}),refresh:async()=>refreshes++});
+ try{
+  await flush();assert.deepEqual(events,[]);assert.equal(refreshes,0);assert.ok(!host.textContent.includes('historic error'));
+  await q.enqueue(1,'key',true);value={...value,recent:[{id:'here',state:'done',publish:true,publish_result:'published'}]};await poll();
+  assert.deepEqual(events.map(j=>j.id),['here']);assert.equal(refreshes,1);
+  off();let remount=[];const stop=q.onFinished(j=>remount.push(j));await poll();assert.deepEqual(remount,[]);
+  value={...value,active:{id:'live',state:'running',publish:true}};await poll();
+  value={...value,active:null,recent:[{id:'live',state:'failed',publish:true,error:'GPU gone'}]};await poll();await poll();
+  assert.deepEqual(remount.map(j=>j.id),['live']);assert.match(host.textContent,/GPU gone/);stop();
+ }finally{chip.dispose();off();q.dispose();}
+});
+await regression('Bake waits for initial read and force travels to enqueue',async()=>{
+ let resolve,calls=[],starts=0;globalThis.fetch=async(u,i={})=>i.method==='POST'?(calls.push(JSON.parse(i.body)),Response.json({id:'new',state:'queued'})):new Promise(r=>resolve=r);
+ const q=createBakeQueue();
+ try{
+  assert.equal(q.known(),false);const rt={key:async()=>'key',start:()=>starts++,now:()=>starts++};
+  const pending=startEditorBake(q,rt,()=>1,true);await flush();assert.equal(starts,0);assert.deepEqual(calls,[]);
+  resolve(Response.json({runner:{connected:true},active:null,recent:[]}));await pending;
+  assert.equal(q.known(),true);assert.deepEqual(calls[0],{round:1,key:'key',publish:false,force:true});
+  await startEditorBake(q,rt,()=>1);assert.equal(calls[1].force,false);
+ }finally{q.dispose();}
+});
+await regression('unknown Publish waits and uses runner after first read',async()=>{
+ let resolve,starts=0,posts=[];globalThis.fetch=async(u,i={})=>i.method==='POST'?(posts.push(JSON.parse(i.body)),Response.json({id:'p',state:'queued',publish:true})):new Promise(r=>resolve=r);
+ const q=createBakeQueue(),host=document.createElement('div');
+ const chip=createStatusChip(host,{queue:q,getSnapshot:()=>({current_round:1,lighting:'new',published:{matches:false,lighting:'old'}}),getRuntime:()=>({key:async()=>'key',state:()=>({}),start:()=>starts++})});
+ try{host.querySelectorAll('button').find(b=>b.textContent==='Publish').click();await flush();assert.equal(starts,0);assert.equal(posts.length,0);
+ resolve(Response.json({runner:{connected:true},active:null,recent:[]}));await flush();assert.equal(posts[0].publish,true);assert.equal(starts,0);
+ }finally{chip.dispose();q.dispose();}
+});
+await regression('connected Publish with no bake runtime says so',async()=>{
+ globalThis.fetch=async()=>Response.json({runner:{connected:true},active:null,recent:[]});
+ const q=createBakeQueue(),host=document.createElement('div');await flush();
+ const chip=createStatusChip(host,{queue:q,getSnapshot:()=>({current_round:1,lighting:'new',published:{matches:false,lighting:'old'}}),getRuntime:()=>undefined});
+ try{host.querySelectorAll('button').find(b=>b.textContent==='Publish').click();await flush();
+ assert.match(host.textContent,/Lighting bake is not available on this view\./);assert.doesNotMatch(host.textContent,/Cannot read/);
+ }finally{chip.dispose();q.dispose();}
+});
+await regression('ready times out at three seconds and two failed polls disconnect',async()=>{
+ const native=setTimeout,clear=clearTimeout;let timers=new Map(),id=0,fail=false,resolve;
+ globalThis.setTimeout=(fn,ms)=>{timers.set(++id,{fn,ms});return id;};globalThis.clearTimeout=id=>timers.delete(id);
+ globalThis.fetch=async()=>new Promise(r=>resolve=r);const unknown=createBakeQueue();
+ try{const ready=unknown.ready();const timeout=[...timers.values()].find(t=>t.ms===3000);assert.ok(timeout);timeout.fn();await ready;assert.equal(unknown.connected(),false);assert.equal(unknown.known(),true);
+ resolve(Response.json({runner:{connected:true},active:null,recent:[]}));await flush();assert.equal(unknown.connected(),true);
+ }finally{unknown.dispose();globalThis.setTimeout=native;globalThis.clearTimeout=clear;}
+ globalThis.fetch=async()=>{if(fail)throw Error('offline');return Response.json({runner:{connected:true},active:null,recent:[]});};
+ const q=createBakeQueue();try{await q.ready();fail=true;await poll();assert.equal(q.connected(),true);await poll();assert.equal(q.connected(),false);
+ fail=false;await poll();assert.equal(q.connected(),true);fail=true;await poll();assert.equal(q.connected(),true);
+ }finally{q.dispose();}
+});
+await regression('offline queued jobs are cancelled before tab fallback, with force preserved',async()=>{
+ for(const force of [false,true]){
+  let events=[],job={id:'offline',round:1,state:'queued',publish:false};
+  globalThis.fetch=async(u,i={})=>{
+   if(i.method==='POST'){events.push(u);assert.ok(u.endsWith('/jobs/offline/cancel'));return Response.json({...job,state:'cancelled'});}
+   return Response.json({runner:{connected:false},active:job,recent:[]});
+  };
+  const q=createBakeQueue();
+  try{
+   await q.ready();
+    q.onFinished(job=>assert.equal(q.cancelledForFallback(job.id),true));
+   await startEditorBake(q,{active:()=>true,state:()=>({}),start:()=>events.push('start'),now:()=>events.push('force')},()=>1,force);
+   assert.equal(q.active(),null);assert.equal(events.length,2);assert.equal(events[1],force?'force':'start');
+    assert.equal(q.cancelledForFallback(job.id),true);
+  }finally{q.dispose();}
+ }
+ let starts=0;
+ const q={connected:()=>false,active:()=>({id:'q',state:'queued'}),cancel:async()=>{throw Error('cancel failed');}};
+ await assert.rejects(()=>startEditorBake(q,{start:()=>starts++},()=>1),/cancel failed/);assert.equal(starts,0);
+});
+await regression('no runner or queued job leaves blocked handling to the runtime',async()=>{
+ let starts=0;
+ const q={connected:()=>false,active:()=>null};
+ const blocked='Baking needs High or Max quality';
+ const rt={state:()=>({blocked}),start:()=>{starts++;throw Error(blocked);}};
+ await assert.rejects(()=>startEditorBake(q,rt,()=>1),error=>error.message===blocked&&!error.message.includes('Edit made'));
+ assert.equal(starts,1);
+});
+await regression('fallback rechecks edits only after cancellation and clears failed markers',async()=>{
+ let round=1,starts=0;
+ const q={connected:()=>false,active:()=>({id:'q',state:'queued'}),cancel:async()=>{round++;}};
+ await assert.rejects(()=>startEditorBake(q,{start:()=>starts++},()=>round),/Edit made/);assert.equal(starts,0);
+ globalThis.fetch=async(u,i={})=>i.method==='POST'?new Response('refused',{status:409}):Response.json({runner:{connected:false},active:{id:'q',state:'queued'},recent:[]});
+ const real=createBakeQueue();
+ try{await real.ready();await assert.rejects(()=>startEditorBake(real,{},()=>1),/409/);assert.equal(real.cancelledForFallback('q'),false);}
+ finally{real.dispose();}
+});
+await regression('offline queued publish chip and fallback keep publish in the tab',async()=>{
+ let job={id:'offline-publish',round:1,state:'queued',publish:true},bake={},posts=[],events=[],release;
+ globalThis.fetch=async(u,i={})=>{
+  if(i.method==='POST'){events.push('cancel');return Response.json({...job,state:'cancelled',error:null});}
+  return Response.json({runner:{connected:false},active:job,recent:[]});
+ };
+ const q=createBakeQueue(),host=document.createElement('div');await q.ready();
+ const rt={active:()=>true,state:()=>bake,start:async()=>{events.push('start');bake={baking:true,done:1,total:3};await new Promise(r=>release=r);bake={complete:true,key:'ready',stale:[]};}};
+ const chip=createStatusChip(host,{queue:q,getSnapshot:()=>({current_round:1,published:{matches:false}}),getRuntime:()=>rt,post:async(...args)=>posts.push(args),refresh:async()=>{}});
+ try{
+  assert.match(host.textContent,/PC runner offline/);assert.doesNotMatch(host.textContent,/Queued on the PC/);
+  const fallback=startEditorBake(q,rt,()=>1,false,start=>chip.publishInTab(start));await flush();chip.update({});
+  assert.deepEqual(events,['cancel','start']);assert.match(host.textContent,/Publishing: baking 1 of 3/);
+  assert.doesNotMatch(host.textContent,/Publish cancelled/);release();await fallback;await flush();
+  assert.deepEqual(posts,[['publish',{round:1,key:'ready'}]]);
+ }finally{chip.dispose();q.dispose();}
+});
+await regression('server codes use shared plain messages',async()=>{
+ for(const [code,message] of Object.entries({'skipped-draft-changed':'The draft changed while the PC baked. Publish again.','skipped-not-ready':'The PC bake was not ready to publish.','manifest-incomplete':'The PC bake did not finish every light.',replaced:'Replaced by a newer bake.'})){
+  assert.equal(jobMessage({error:code}),message);assert.equal(jobMessage({publish_result:code}),message);
+ }
+ assert.equal(jobMessage({state:'cancelled'}),'Cancelled on the PC');assert.equal(jobMessage({error:'GPU gone'}),'GPU gone');
+});
+process.exit(failures?1:0);
+"""
+
+DRIVER = r"""
+const {createBakeQueue,startEditorBake}=await import(file('static/twin/editor/bake_queue.js'));
+const {createStatusChip}=await import(file('static/twin/editor/status_chip.js'));
+const flush=async()=>{for(let i=0;i<30;i++)await new Promise(r=>setImmediate(r));};
+let status={runner:{connected:true},active:null,recent:[],draft_round:2},calls=[],round=2,starts=0,forces=0,keys=0;
+window.chfBase='/ingress/example/';
+globalThis.fetch=async(url,init={})=>{
+ calls.push([url,init]);
+ if(init.method==='POST'){
+  if(url.endsWith('/cancel')){status.active={...status.active,cancel_requested:true};return Response.json(status.active);}
+  status.active={id:'job',...JSON.parse(init.body),state:'queued',progress:{done:0,total:3}};
+  return Response.json(status.active);
+ }
+ return Response.json(status);
+};
+const queue=createBakeQueue();await flush();assert.equal(queue.connected(),true);
+const runtime={key:async()=>{keys++;return 'atlas-key';},start:async()=>starts++,now:async()=>forces++,active:()=>true,state:()=>({})};
+await startEditorBake(queue,runtime,()=>round);assert.equal(starts,0);assert.equal(keys,1);
+assert.deepEqual(JSON.parse(calls.find(c=>c[1].method==='POST')[1].body),{round:2,key:'atlas-key',publish:false,force:false});
+await startEditorBake(queue,runtime,()=>round,true);assert.equal(forces,0);
+await queue.enqueue(2,'atlas-key',true);assert.equal(JSON.parse(calls.at(-1)[1].body).publish,true);
+let updates=[];const off=queue.subscribe(value=>updates.push(value));
+await queue.cancel('job');assert.ok(calls.some(c=>c[0].endsWith('/jobs/job/cancel')));
+queue.dispose();off();
+status={runner:{connected:false},active:null,recent:[]};const local=createBakeQueue();await flush();
+const before=calls.filter(c=>c[1].method==='POST').length;
+await startEditorBake(local,runtime,()=>round);await startEditorBake(local,runtime,()=>round,true);
+assert.equal(starts,1);assert.equal(forces,1);assert.equal(calls.filter(c=>c[1].method==='POST').length,before);local.dispose();
+let staleEnqueues=0;
+const guarded={connected:()=>true,enqueue:async()=>staleEnqueues++};
+await assert.rejects(()=>startEditorBake(guarded,{...runtime,key:async()=>{round++;return 'old-key';}},()=>round),/Edit made/);
+assert.equal(staleEnqueues,0);assert.equal(starts,1);assert.equal(forces,1);
+console.log('PASS connected and fallback Bake, Re-bake and Cancel');
+// Poll scheduling is visibility-aware, and an active job uses the faster interval.
+const nativeSet=setTimeout,nativeClear=clearTimeout;let timers=new Map(),next=100;
+globalThis.setTimeout=(fn,ms)=>{const id=next++;timers.set(id,{fn,ms});return id;};globalThis.clearTimeout=id=>timers.delete(id);
+status={runner:{connected:true},active:null,recent:[]};const polled=createBakeQueue();await flush();
+assert.deepEqual([...timers.values()].map(t=>t.ms),[5000]);
+status.active={id:'j',round:2,state:'running',progress:{done:1,total:3}};
+let pollTick=[...timers.entries()][0];timers.delete(pollTick[0]);await pollTick[1].fn();await flush();
+assert.deepEqual([...timers.values()].map(t=>t.ms),[2000]);assert.equal(polled.active().progress.done,1);
+document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));assert.equal(timers.size,0);
+document.hidden=false;document.dispatchEvent(new Event('visibilitychange'));await flush();assert.equal(timers.size,1);
+polled.dispose();assert.equal(timers.size,0);globalThis.setTimeout=nativeSet;globalThis.clearTimeout=nativeClear;
+assert.ok(calls.every(c=>c[0].startsWith('/ingress/example/api/house/bake-queue')));
+console.log('PASS ingress URLs, polling cadence, visibility and disposal');
+let releaseRead;
+globalThis.fetch=async(url,init={})=>init.method==='POST'?Response.json({id:'new-job',state:'queued'}):new Promise(resolve=>releaseRead=resolve);
+const racing=createBakeQueue();await racing.enqueue(2,'atlas-key',false);
+releaseRead(Response.json({runner:{connected:false},active:null,recent:[]}));await flush();
+assert.equal(racing.active().id,'new-job','an older GET cannot erase an enqueue');racing.dispose();
+console.log('PASS enqueue survives an older poll response');
+// Real chip, driven by the same queue subscription that receives polling results.
+let listener,finishedListener,job=null,enqueues=[],refreshes=0,cancels=[],instantPosts=[],remoteConnected=true,snapshot={current_round:2,lighting:'new',published:{matches:false,lighting:'old'}};
+const remote={onFinished:fn=>{finishedListener=fn;return()=>finishedListener=null;},connected:()=>remoteConnected,active:()=>['queued','running'].includes(job?.state)?job:null,enqueue:async(...args)=>{enqueues.push(args);job={id:'publish',round:2,publish:true,state:'queued',progress:{done:0,total:3}};listener({active:job,recent:[]});return job;},cancel:async id=>cancels.push(id),subscribe:fn=>{listener=fn;return()=>{listener=null;};}};
+const host=document.createElement('div');document.body.append(host);
+const chip=createStatusChip(host,{queue:remote,getSnapshot:()=>snapshot,getRuntime:()=>runtime,refresh:async()=>refreshes++,post:async(...args)=>instantPosts.push(args)});
+const button=label=>host.querySelectorAll('button').find(b=>b.textContent===label);
+button('Publish').click();await flush();assert.deepEqual(enqueues,[[2,'atlas-key',true]]);assert.equal(starts,1);
+assert.match(host.textContent,/Queued on the PC/);
+job={...job,state:'running',progress:{done:2,total:3}};listener({active:job,recent:[]});assert.match(host.textContent,/baking 2 of 3/);
+button('Cancel').click();await flush();assert.deepEqual(cancels,['publish']);
+job={...job,state:'done',publish_result:'published'};listener({active:null,recent:[job]});finishedListener(job);await flush();assert.equal(refreshes,1);
+listener({active:null,recent:[job]});await flush();assert.equal(refreshes,1,'terminal updates handled once');
+job={...job,id:'failed',state:'failed',error:'PC lost its GPU'};listener({active:null,recent:[job]});finishedListener(job);assert.match(host.textContent,/PC lost its GPU/);
+job={...job,id:'skipped',state:'done',error:null,publish_result:'skipped-draft-changed'};listener({active:null,recent:[job]});finishedListener(job);assert.match(host.textContent,/The draft changed while the PC baked. Publish again./);
+job=null;runtime.state=()=>({complete:true,key:'fresh-key'});chip.update({});
+button('Publish').click();await flush();assert.deepEqual(instantPosts.pop(),['publish',{round:2,key:'fresh-key'}]);assert.equal(enqueues.length,1);
+runtime.state=()=>({});snapshot.lighting='old';chip.update({});button('Publish').click();await flush();
+assert.deepEqual(instantPosts.pop(),['publish',{round:2,key:null}]);assert.equal(enqueues.length,1);
+snapshot.lighting='new';remoteConnected=false;chip.update({});button('Publish').click();await flush();
+assert.equal(starts,2,'disconnected Publish starts the existing in-tab flow');assert.equal(enqueues.length,1);
+chip.dispose();assert.equal(listener,null);console.log('PASS PC Publish, progress, Cancel, completion and errors');process.exit(0);
+"""
+
+STRIP = r"""
+await check('offline_queue_strip_and_tab_progress', async () => {
+ let connected=false,listener,finishedListener,job={id:'offline',round:1,state:'queued',progress:{done:0,total:4}};
+ const background={connected:()=>connected,active:()=>job,round:()=>1,
+   cancelledForFallback:id=>id==='offline',
+   subscribe:fn=>{listener=fn;return()=>{};},onFinished:fn=>{finishedListener=fn;return()=>{};},cancel:async()=>{},bake:async()=>{}};
+ const desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
+ try{
+  await until(()=>desk.controller.state().stale.length===4,'editor ready');
+  const output=desk.host.querySelectorAll('output')[0];
+  listener({});assert.equal(output.textContent,'PC runner offline');
+  connected=true;listener({});assert.equal(output.textContent,'Queued on the PC');
+  connected=false;listener({});assert.equal(output.textContent,'PC runner offline');
+  let release;
+  const original=desk.server.api;
+  // Hold the first lease while the tab's real controller reports progress.
+  desk.server.api=async(path,init)=>{
+   if(path.endsWith('/lease')&&!release)await new Promise(r=>release=r);
+   return original(path,init);
+  };
+  const baking=desk.controller.start();
+  await until(()=>!!release,'local bake started');listener({});
+  assert.match(output.textContent,/Baking lights 0 of 4/);
+   job=null;finishedListener({id:'offline',state:'cancelled'});listener({});
+   assert.doesNotMatch(desk.host.textContent,/Cancelled on the PC/);
+   assert.match(output.textContent,/Baking lights 0 of 4/);
+   finishedListener({id:'other',state:'cancelled'});
+   assert.match(desk.host.textContent,/Cancelled on the PC/);
+  desk.controller.cancel();release();await baking;
+ }finally{desk.controller.stop();}
+});
+console.log(`${passed}/${ran} passed`);process.exit(passed===ran?0:1);
+"""
+
+if __name__ == '__main__':
+    regression_code, regression_output = run_node(PRELUDE + REGRESSIONS, {'root': Path(__file__).resolve().parents[1].as_posix()})
+    print(regression_output)
+    code, output = run_node(PRELUDE + DRIVER, {'root': Path(__file__).resolve().parents[1].as_posix()})
+    print(output)
+    import test_twin_bake_runtime_js as runtime_tests
+    runtime_tests.DRIVER = runtime_tests.RUNTIME_SETUP + STRIP
+    strip_code = runtime_tests.run()
+    raise SystemExit(code or regression_code or strip_code)

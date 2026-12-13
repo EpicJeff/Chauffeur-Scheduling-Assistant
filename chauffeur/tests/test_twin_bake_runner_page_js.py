@@ -1,0 +1,258 @@
+"""Exercise the runner controller with fake time, HTTP and a bake adapter."""
+from pathlib import Path
+import subprocess
+
+DRIVER = r'''
+import assert from 'node:assert/strict';
+import {registerHooks} from 'node:module';
+import {pathToFileURL} from 'node:url';
+registerHooks({load(u,c,n){return u.endsWith('.js')?{...n(u,{...c,format:'module'}),format:'module'}:n(u,c);}});
+const {credentials, runnerFetch, snapshotAPI, progressReporter, createRunner, installImageAuth, bootRunner, probeThenReload, gpuRenderer, waitForHouse} = await import(pathToFileURL(process.cwd()+'/static/twin/bake_runner.js'));
+let passed=0,ran=0;
+async function test(name, fn){ran++;try{await fn();passed++;console.log('PASS '+name);}catch(e){console.error('FAIL '+name,e);}}
+const response = (v,status=200)=>new Response(JSON.stringify(v),{status});
+const job={id:'job1',round:7,key:'exact-key'};
+const house={plan:{buildings:[]},round:7,kit_id:'kit',live:{available:true,markers:[]},revision:{round:7},site:{},stage:{radius:50}};
+function harness(extra={}){
+ let now=0,events=[],delays=[],messages=[],errors=[],reloads=0,disposed=0,cancelled=0,bakes=0,progressCalls=0,finishCalls=0;
+ const api=async(path,init={})=>{
+  events.push([path,init.body && JSON.parse(init.body)]);
+  if(extra.deny?.(path))throw Object.assign(new Error('refused'),{status:401});
+  if(path.endsWith('/claim'))return response({job:extra.idle?null:job});
+  if(path.endsWith('/house'))return response(house);
+  if(path.endsWith('/progress'))return response({cancel:!!extra.cancel},extra.progressStatus?.(++progressCalls)||200);
+  if(path.endsWith('/finish'))return response({},extra.finishStatus?.(++finishCalls)||200);
+  return response({});
+ };
+ const runner=createRunner({api,runner:'pc-test',mount:async(h,a)=>{
+  assert.deepEqual(h,house);assert.equal((await a('api/house/live?draft=1')).status,200);
+  return {view:{},dispose(){disposed++;}};
+ },renderer:()=>extra.renderer||'',bake:async(v,a,progress,signal)=>{
+  bakes++;signal.addEventListener('abort',()=>cancelled++);
+  if(extra.key)throw new Error('key-mismatch: '+extra.key);
+  await progress({done:1,total:2,phase:'bake'},true);
+  if(signal.aborted)return;
+  await progress({done:2,total:2,phase:'complete'},true);
+ },now:()=>now,sleep:async ms=>{delays.push(ms);now+=ms;},status:s=>messages.push(s),reload:()=>reloads++,
+ lastError:extra.lastError,rememberError:s=>errors.push(s)});
+ return {runner,events,delays,messages,errors,get counts(){return {reloads,disposed,cancelled,bakes};}};
+}
+await test('one-time code stripped without storing a token; runner default',()=>{
+ let clean;const location={href:'https://host/ingress/id/house/twin/bake-runner?runner_code=once&runner=desktop#x'};
+ const c=credentials(location,{replaceState:(a,b,u)=>clean=u});
+ assert.deepEqual(c,{runner:'desktop'});assert.ok(!clean.includes('runner_code'));assert.ok(clean.includes('runner=desktop'));
+ assert.equal(credentials({href:clean},{replaceState(){}}).runner,'desktop');
+ assert.equal(credentials({href:'https://host/house/twin/bake-runner'},{replaceState(){}}).runner,'pc');
+});
+await test('API methods and Request objects use same-origin cookies without a runner header',async()=>{
+ const calls=[];const api=runnerFetch({base:'../../',href:'https://host/prefix/house/twin/bake-runner',fetch:async(u,i)=>{calls.push([u,i]);return response({});}});
+ await api('api/house/bake-queue/claim',{method:'POST',headers:{'X-Bake-Owner':'lease'}});
+ assert.equal(calls[0][0],'https://host/prefix/api/house/bake-queue/claim');assert.equal(calls[0][1].headers.get('X-Bake-Owner'),'lease');
+ await api(new Request('https://host/prefix/api/house/models',{headers:{Range:'bytes=0-4'}}));
+ assert.equal(calls[1][1].headers.get('Range'),'bytes=0-4');
+ await api('https://other.test/image');
+ for(const [,init] of calls){assert.equal(init.headers.get('X-Runner-Token'),null);assert.equal(init.credentials,'same-origin');}
+});
+await test('finish 409 is final without retry delay',async()=>{
+ const h=harness({finishStatus:()=>409});assert.equal(await h.runner.step(),'reload');
+ assert.equal(h.events.filter(e=>e[0].endsWith('/finish')).length,1);
+ assert.deepEqual(h.delays,[]);assert.equal(h.counts.reloads,1);assert.equal(h.counts.disposed,1);
+});
+await test('snapshot layout, twin and revision never hit network',async()=>{
+ const api=snapshotAPI(()=>{throw Error('unexpected network');},house);
+ assert.deepEqual(await (await api('api/house/live?draft=1')).json(),house.live);
+ assert.deepEqual(await (await api('api/house/twin?draft=1')).json(),house);
+ assert.deepEqual(await (await api('api/house/twin/revision?draft=1')).json(),house.revision);
+});
+await test('idle claims every ten seconds',async()=>{
+ const h=harness({idle:true});await h.runner.step();await h.runner.step();assert.deepEqual(h.delays,[10000,10000]);assert.equal(h.counts.bakes,0);
+});
+await test('idle shows last error retained across a reload',async()=>{
+ let shown;
+ const r=createRunner({api:async()=>response({job:null}),runner:'pc',status:s=>shown=s,lastError:'previous bake failed',sleep:async()=>{}});
+ await r.step();assert.equal(shown,'idle; last error: previous bake failed');
+});
+await test('claim, house, progress, finish then dispose and reload',async()=>{
+ const h=harness();await h.runner.step();
+ assert.deepEqual(h.events.map(e=>e[0].split('/').at(-1)),['claim','house','progress','progress','progress','finish']);
+ assert.deepEqual(h.events.at(-1)[1],{runner:'pc-test',ok:true});assert.equal(h.counts.reloads,1);assert.equal(h.counts.disposed,1);
+});
+await test('runtime key mismatch is reported unchanged',async()=>{
+ const h=harness({key:'other-key'});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.events.at(-1)[1].error,'key-mismatch: other-key');
+});
+await test('cancel response aborts bake and finishes false',async()=>{
+ const h=harness({cancel:true});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.counts.bakes,0);
+});
+await test('cancel during a light aborts the active bake',async()=>{
+ let count=0; // Cancellation after initial heartbeat.
+ const calls=[];let aborted=false;
+ const r=createRunner({api:async(p,i)=>{calls.push([p,i]);if(p.endsWith('/claim'))return response({job});if(p.endsWith('/house'))return response(house);return response({cancel:p.endsWith('/progress')&&++count===2});},runner:'pc',mount:async()=>({view:{},dispose(){}}),key:async()=>job.key,bake:async(v,a,progress,signal)=>{await progress({done:1,total:2,phase:'bake'},true);aborted=signal.aborted;},sleep:async()=>{},status(){},reload(){}});
+ await r.step();assert.ok(aborted);assert.equal(JSON.parse(calls.at(-1)[1].body).ok,false);
+});
+await test('401 pauses claims for sixty seconds without reload',async()=>{
+ for(const suffix of ['/claim','/house','/progress','/finish']){
+  const h=harness({deny:p=>p.endsWith(suffix)});await h.runner.step();assert.deepEqual(h.delays,[60000]);assert.equal(h.counts.reloads,0);assert.equal(h.messages.at(-1),'Runner token refused');
+ }
+});
+await test('progress heartbeat throttles, finished lights bypass throttle',async()=>{
+ let now=0,calls=[];const p=progressReporter(async s=>calls.push(s),()=>now);
+ await p({done:0,total:4,phase:'bake'});now=1999;await p({done:0,total:4,phase:'bake'});assert.equal(calls.length,1);
+ now=2000;await p({done:0,total:4,phase:'bake'});now=2001;await p({done:1,total:4,phase:'bake'},true);assert.equal(calls.length,3);
+});
+await test('progress queue resumes after rejection',async()=>{
+ let calls=0;const p=progressReporter(async()=>{if(++calls===1)throw Error('503');});
+ await assert.rejects(p({},true));await p({},true);assert.equal(calls,2);
+});
+await test('single progress 503 recovers and finishes ok',async()=>{
+ const h=harness({progressStatus:n=>n===1?503:200});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,true);assert.equal(h.counts.reloads,1);
+});
+await test('three consecutive progress failures finish failed',async()=>{
+ const h=harness({progressStatus:()=>503});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.counts.reloads,1);
+});
+await test('long stall attempts heartbeat before faulting; only a failed send faults',async()=>{
+ for(const fails of [false,true]){
+  const native=globalThis.setInterval,clear=globalThis.clearInterval;let tick,now=0,finished,aborted=false,attempts=0;
+  globalThis.setInterval=fn=>(tick=fn,1);globalThis.clearInterval=()=>{};
+  const r=createRunner({runner:'pc',now:()=>now,status(){},reload(){},sleep:async()=>{},
+   api:async(p,i)=>{if(p.endsWith('/claim'))return response({job});if(p.endsWith('/house'))return response(house);if(p.endsWith('/finish'))finished=JSON.parse(i.body);if(p.endsWith('/progress')){attempts++;return response({},fails&&now>=60000?503:200);}return response({});},
+   mount:async()=>({view:{},dispose(){}}),bake:async(v,a,report,signal)=>{
+    now=70000;assert.equal(signal.aborted,false);assert.equal(attempts,1);tick();
+    // Drain the timer's attempted heartbeat and its rejection handler.
+    try{await report({done:0,total:1,phase:'bake'});}catch{}
+    await Promise.resolve();aborted=signal.aborted;
+   }});
+  try{await r.step();assert.equal(attempts,2);assert.equal(aborted,fails);assert.equal(finished.ok,!fails);if(fails)assert.match(finished.error,/HTTP 503/);}
+  finally{globalThis.setInterval=native;globalThis.clearInterval=clear;}
+ }
+});
+await test('finish retries then reloads, including exhausted retry budget',async()=>{
+ for(const status of [n=>n===1?503:200,()=>503]){
+  const h=harness({finishStatus:status});await h.runner.step();assert.equal(h.counts.reloads,1);assert.equal(h.delays[0],10000);
+  if(h.delays.length>1){assert.equal(h.delays.reduce((a,b)=>a+b,0),300000);assert.equal(h.delays[1],30000);}
+  if(h.delays.length===1){
+   assert.deepEqual(h.errors,[]);assert.ok(h.messages.some(s=>s.includes('HTTP 503')));
+   const reloaded=harness({idle:true,lastError:h.errors.at(-1)});await reloaded.runner.step();assert.equal(reloaded.messages[0],'idle');
+  }else{assert.equal(h.errors.length,1);assert.match(h.errors[0],/HTTP 503/);}
+ }
+});
+await test('probe waits for 200 before exactly one reload; 401 uses sixty seconds',async()=>{
+ for(const code of [503,401]){
+  let reloads=0,calls=[],delays=[],messages=[],codes=[code,200];
+  const location={href:'https://host/house/twin/bake-runner?runner=pc',reload(){reloads++;}};
+  await probeThenReload({location,fetch:async(u,i)=>{calls.push([u,i]);return response({},codes.shift());},sleep:async ms=>delays.push(ms),status:s=>messages.push(s)});
+  assert.equal(reloads,1);assert.deepEqual(delays,[code===401?60000:10000]);assert.equal(calls[0][0],location.href);
+  assert.deepEqual(calls[0][1],{cache:'no-store',credentials:'same-origin'});if(code===401)assert.equal(messages[0],'Runner token refused');
+ }
+});
+await test('software GPU never claims; hardware GPU is named in idle status',async()=>{
+ for(const renderer of ['ANGLE SwiftShader','llvmpipe','Microsoft Basic Render Driver','ANGLE WARP']){
+  const h=harness({renderer});await h.runner.step();assert.equal(h.events.length,0);assert.deepEqual(h.delays,[60000]);assert.equal(h.messages[0],'No GPU: '+renderer);
+ }
+ const h=harness({idle:true,renderer:'ANGLE NVIDIA D3D11'});await h.runner.step();assert.match(h.messages[0],/idle; ANGLE NVIDIA D3D11/);
+ let released=0;
+ assert.equal(gpuRenderer({createElement:()=>({getContext:()=>({getExtension:n=>n==='WEBGL_debug_renderer_info'?{UNMASKED_RENDERER_WEBGL:7}:{loseContext(){released++;}},getParameter:n=>{assert.equal(n,7);return 'NVIDIA';}})})}),'NVIDIA');assert.equal(released,1);
+});
+await test('WebGL2 unavailable uses an explicit status and never claims',async()=>{
+ const unavailable=gpuRenderer({createElement:()=>({getContext:()=>null})});assert.equal(unavailable,null);
+ let claims=0,messages=[],delays=[];
+ const r=createRunner({renderer:()=>unavailable,api:async()=>{claims++;},status:s=>messages.push(s),sleep:async ms=>delays.push(ms)});
+ await r.step();assert.equal(claims,0);assert.deepEqual(messages,['No GPU: WebGL2 unavailable']);assert.deepEqual(delays,[60000]);
+});
+await test('GPU probe retries software or unavailable and caches hardware for page lifetime',async()=>{
+ for(const initial of [null,'ANGLE SwiftShader']){
+  let probes=0,claims=0,messages=[],renderers=[initial,'ANGLE NVIDIA D3D11'];
+  const r=createRunner({renderer:()=>{probes++;return renderers.shift();},api:async()=>{claims++;return response({job:null});},status:s=>messages.push(s),sleep:async()=>{}});
+  await r.step();assert.equal(probes,1);assert.equal(claims,0);
+  await r.step();await r.step();assert.equal(probes,2);assert.equal(claims,2);
+  assert.deepEqual(messages.slice(1),['idle; ANGLE NVIDIA D3D11','idle; ANGLE NVIDIA D3D11']);
+ }
+});
+await test('house waits for late neighbourhood and then settled yard',async()=>{
+ let ready,settled=0,done=false;
+ const view={ready:true,yardSettling:true,neighbourhood:{ready:new Promise(r=>ready=r)}};
+ const waiting=waitForHouse(view,async()=>{settled++;view.yardSettling=false;}).then(()=>done=true);
+ await Promise.resolve();assert.equal(done,false);assert.equal(settled,0);
+ ready();await waiting;assert.equal(done,true);assert.equal(settled,1);
+});
+await test('house-load and bake errors finish failed with trimmed errors',async()=>{
+ for(const fail of ['house','bake']){
+  let finished;
+  const r=createRunner({runner:'pc',api:async(p,i)=>{
+   if(p.endsWith('/claim'))return response({job});
+   if(p.endsWith('/house')){if(fail==='house')throw new Error('load failed');return response(house);}
+   if(p.endsWith('/finish'))finished=JSON.parse(i.body);
+   return response({});
+  },mount:async()=>({view:{},dispose(){}}),key:async()=>job.key,bake:async()=>{throw new Error('x'.repeat(500));},status(){},reload(){},sleep:async()=>{}});
+  assert.equal(await r.step(),'reload');assert.equal(finished.ok,false);assert.equal(finished.error,fail==='house'?'load failed':'x'.repeat(300));
+ }
+});
+await test('image loader authenticates protected image before assigning blob',async()=>{
+ globalThis.document={createElementNS(){return {set src(value){loaded=value;queueMicrotask(()=>this.onload());}};}};
+ let fetched,loaded;class ImageLoader{constructor(){this.manager={resolveURL:u=>u,itemStart(){},itemEnd(){},itemError(){}};}load(u,ok){loaded=u;const image={};ok?.(image);return image;}}
+ const undo=installImageAuth({ImageLoader},async u=>{fetched=u;return new Response(new Blob(['pixels']));},'https://host/prefix/');
+ try{await new Promise((resolve,reject)=>new ImageLoader().load('https://host/prefix/api/house/twin/materials/a/x.png',resolve,undefined,reject));assert.ok(fetched.includes('/api/house/'));assert.ok(loaded.startsWith('blob:'));}finally{undo();}
+});
+for(const force of [false,true]) await test(`production boot waits for house and manifest; force=${force}`,async()=>{
+ job.force=force;
+ let mounts=[],headers=[],urls=[],reloads=0,clock=0,manifestReads=[];
+ const base='https://host/ingress/';
+ registerHooks({load(u,c,n){
+  const sources={
+   '/twin_view.js':`export async function mountTwin(host,options){globalThis.bootMounts.push(options);const view={ready:true,plan:options.plan,neighbourhood:{ready:new Promise(r=>globalThis.neighbourReady=r)}};options.bake.mount(view,{});return Object.assign(view,{dispose(){globalThis.bootDisposals++;}});}`,
+   '/bake/runtime.js':`export function mountBake(view,root,options){globalThis.bootOptions=options;globalThis.bakeMounts++;let baking=false;return {state:()=>({key:'exact-key',done:0,total:0,stale:[],blocked:'',baking}),async now(){globalThis.forceRuns++;baking=true;await new Promise(r=>setTimeout(r,300));baking=false;globalThis.forceFinished=true;},cancel(){},stop(){}};}`,
+   '/bake/lightmap_material.js':`throw Error('runner must not import loadAtlas pre-check');`,
+   '/bake/key_inputs.js':`throw Error('runner must not import keyInputs pre-check');`,
+   '/twin_library.js':`export const base=()=>globalThis.window.chfBase;export function refreshMaterials(){}`
+  };
+  if(u==='runner-test:three')return {format:'module',shortCircuit:true,source:'export class ImageLoader {load(){}}'};
+  for(const [ending,source] of Object.entries(sources))if(u.endsWith(ending))return {format:'module',shortCircuit:true,source};
+  return n(u,c);
+ },resolve(s,c,n){if(s==='three')return {url:'runner-test:three',shortCircuit:true};return n(s,c);}});
+ const status={};globalThis.bootMounts=mounts;globalThis.bootDisposals=0;globalThis.bakeMounts=0;
+ globalThis.forceRuns=0;globalThis.forceFinished=false;globalThis.neighbourReady=null;
+ globalThis.window={chfBase:'../../'};globalThis.document={getElementById:id=>id==='runner-status'?status:{},createElement:()=>({getContext:()=>({RENDERER:1,getExtension:()=>null,getParameter:()=> 'ANGLE NVIDIA'})})};
+ globalThis.location={href:base+'house/twin/bake-runner?runner_code=once&runner=pc-test',reload(){reloads++;}};
+ globalThis.history={replaceState(a,b,u){location.href=u;}};const items=new Map();globalThis.sessionStorage={getItem:k=>items.get(k),setItem:(k,v)=>items.set(k,v)};
+ globalThis.fetch=async(u,i)=>{
+  assert.equal(i.credentials,'same-origin');if(i.headers)headers.push(i.headers.get('X-Runner-Token'));const p=String(u);urls.push(p);
+  if(p.endsWith('/claim'))return response({job});if(p.endsWith('/house'))return response(house);
+  if(p.endsWith('/kit/kit'))return response({manifest:{}});
+  if(p.endsWith('/bakes/exact-key')){manifestReads.push(clock);if(force)assert.equal(globalThis.forceFinished,true,'must finish forced run before accepting old complete manifest');return response({complete:force||manifestReads.length===3});}return response({});
+ };
+ const nativeNow=Date.now,nativeTimeout=globalThis.setTimeout;
+ Date.now=()=>clock;globalThis.setTimeout=(fn,ms)=>{clock+=ms;queueMicrotask(fn);return 0;};
+ try{
+  const boot=bootRunner();
+  while(!globalThis.neighbourReady)await new Promise(r=>setImmediate(r));
+  assert.equal(globalThis.bakeMounts,0);globalThis.neighbourReady();await boot;
+ }finally{Date.now=nativeNow;globalThis.setTimeout=nativeTimeout;}
+ assert.equal(reloads,1);assert.equal(globalThis.bootDisposals,1);assert.equal(mounts[0].tier,'max');
+ for(const name of ['plan','round','site','stage'])assert.deepEqual(mounts[0][name],house[name]);
+ assert.equal(globalThis.bootOptions.mode,'auto');assert.equal(globalThis.bootOptions.expectedKey,job.key);
+ assert.equal(mounts[0].liveUpdates,false);
+ assert.deepEqual(await (await globalThis.bootOptions.api('api/house/live?draft=1')).json(),house.live);
+ assert.ok(headers.every(h=>h===null));assert.ok(!location.href.includes('runner_code'));assert.equal(items.has('chf.bake-runner.token'),false);
+ assert.equal(globalThis.forceRuns,force?1:0);assert.deepEqual(manifestReads,force?[300]:[0,1000,2000]);
+ assert.ok(urls.every(u=>!u.includes('api/house/live')&&!u.includes('api/house/twin/weather-state')&&!u.includes('api/stream')));
+});
+await test('real catalogue watchers skip streams on runner and retain defaults',async()=>{
+ const {watchMaterialCatalogue}=await import(pathToFileURL(process.cwd()+'/static/twin/material_watch.js'));
+ const {watchPlantSpecies}=await import(pathToFileURL(process.cwd()+'/static/twin/plant_watch.js'));
+ globalThis.window=Object.assign(new EventTarget(),{chfBase:'../../'});globalThis.document=new EventTarget();location.search='';
+ let streams=0;globalThis.EventSource=class{constructor(){streams++;}close(){}};
+ const api=async()=>response({revision:1,entries:{},species:{}});
+ for(const stream of [false,undefined]){
+  const view={materialManifest:{},refreshMaterials:async()=>{},refreshPlants:async()=>{},render(){}};
+  const options={api,...(stream===false?{stream}: {})};
+  const material=watchMaterialCatalogue(view,options),plants=watchPlantSpecies(view,options);
+  try{await material.check();await plants.ready;assert.equal(streams,stream===false?0:1);}
+  finally{material.stop();plants.stop();}
+ }
+});
+console.log(`${passed}/${ran} passed`);process.exitCode=passed===ran?0:1;
+'''
+
+if __name__ == '__main__':
+    result = subprocess.run(['node', '--input-type=module', '-'], input=DRIVER,
+                            text=True, cwd=Path(__file__).resolve().parents[1])
+    raise SystemExit(result.returncode)

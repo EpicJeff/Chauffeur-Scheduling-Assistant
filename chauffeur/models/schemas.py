@@ -1414,6 +1414,8 @@ class Settings(BaseModel):
     # and reconfigured — ending it is a deliberate act, not a side effect of
     # deploying, because the alternative is a silent Argyle.
     service_token: str = ""
+    # Generated/revoked through the account endpoint; never store the plain token.
+    bake_runner_token_hash: str = ""
     service_local_grace: bool = True
     house_control_unexposed: bool = False
     # --- The flip itself (auth arc S8) ---

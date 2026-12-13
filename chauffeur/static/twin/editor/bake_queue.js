@@ -1,0 +1,135 @@
+import { base } from '../twin_library.js';
+
+const messages = {
+  'skipped-draft-changed': 'The draft changed while the PC baked. Publish again.',
+  'skipped-not-ready': 'The PC bake was not ready to publish.',
+  'manifest-incomplete': 'The PC bake did not finish every light.',
+  replaced: 'Replaced by a newer bake.',
+};
+export function jobMessage(job) {
+  const text = job.error || job.publish_result;
+  return (Object.hasOwn(messages, text) ? messages[text] : text)
+    || (job.state === 'cancelled' ? 'Cancelled on the PC' : 'PC bake failed');
+}
+
+// One queue per editor, shared by lighting controls and Publish.
+export function createBakeQueue() {
+  let value = {runner: {connected: false}, active: null, recent: []};
+  let timer = null, disposed = false, reading = null, revision = 0;
+  let known = false, failures = 0, readyTimer = null, settleReady;
+  const firstRead = new Promise(resolve => { settleReady = resolve; });
+  const observed = new Set(), finished = new Set(), completions = new Set();
+  const fallbackCancellations = new Set();
+  const listeners = new Set(), halt = new AbortController();
+  const emit = () => {
+    if (disposed) return;
+    if (['queued', 'running'].includes(value.active?.state)) observed.add(value.active.id);
+    // History is a baseline. Only work witnessed by this editor can finish here.
+    const jobs = (value.recent || []).filter(job => observed.has(job.id) && !finished.has(job.id)
+      && ['done', 'failed', 'cancelled'].includes(job.state));
+    for (const job of jobs) { finished.add(job.id); observed.delete(job.id); }
+    for (const fn of listeners) fn(value);
+    for (const job of jobs) for (const fn of completions) fn(job);
+  };
+  function markKnown() {
+    known = true; clearTimeout(readyTimer); readyTimer = null; settleReady();
+  }
+  async function request(path = '', body) {
+    const response = await fetch(base() + 'api/house/bake-queue' + path, {
+      signal: halt.signal, ...(body === undefined ? {} : {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+      }),
+    });
+    if (!response.ok) {
+      let detail; try { detail = (await response.json()).detail; } catch { /* Plain HTTP failure. */ }
+      throw new Error(detail || `Could not reach the PC bake queue (${response.status}).`);
+    }
+    return response.json();
+  }
+  function schedule() {
+    clearTimeout(timer); timer = null;
+    if (!disposed && !document.hidden) timer = setTimeout(poll, value.active ? 2000 : 5000);
+  }
+  function poll() {
+    if (disposed || document.hidden) return;
+    if (reading) return reading;
+    const mine = revision;
+    reading = (async () => {
+      try {
+        const result = await request();
+        if (!disposed) {
+          failures = 0; markKnown();
+          // A stale GET still answers presence, but must not erase a new job.
+          value = mine === revision ? result : {...value, runner: result.runner}; emit();
+        }
+      }
+      catch {
+        if (!disposed && ++failures >= 2) {
+          markKnown(); value = {...value, runner: {...value.runner, connected: false}}; emit();
+        }
+      }
+      finally { reading = null; schedule(); }
+    })();
+    return reading;
+  }
+  async function mutate(path, body, enqueue = false) {
+    ++revision;
+    const job = await request(path, body);
+    if (!disposed) {
+      if (enqueue) observed.add(job.id);
+      ++revision; // Discard a GET begun while this write was in flight, too.
+      const active = ['queued', 'running'].includes(job.state);
+      value = {...value, active: active ? job : value.active?.id === job.id ? null : value.active,
+        recent: active ? value.recent : [job, ...value.recent.filter(j => j.id !== job.id)]};
+      emit(); schedule();
+    }
+    return job;
+  }
+  const visible = () => { clearTimeout(timer); timer = null; if (!document.hidden) poll(); };
+  document.addEventListener('visibilitychange', visible);
+  poll();
+  return {
+    known: () => known,
+    ready() {
+      if (!known && readyTimer === null) readyTimer = setTimeout(() => {
+        if (!disposed && !known) { markKnown(); value = {...value}; emit(); }
+      }, 3000);
+      return firstRead;
+    },
+    disposed: () => disposed,
+    connected: () => value.runner?.connected === true,
+    active: () => value.active,
+    enqueue: (round, key, publish, force = false) => mutate('', {round, key, publish, force}, true),
+    async cancel(id, {fallback = false} = {}) {
+      if (fallback) fallbackCancellations.add(id); // Before mutate emits completion.
+      try { return await mutate(`/jobs/${encodeURIComponent(id)}/cancel`, {}); }
+      catch (error) { if (fallback) fallbackCancellations.delete(id); throw error; }
+    },
+    cancelledForFallback: id => fallbackCancellations.has(id),
+    subscribe(fn) { listeners.add(fn); fn(value); return () => listeners.delete(fn); },
+    onFinished(fn) { completions.add(fn); return () => completions.delete(fn); },
+    dispose() { disposed = true; clearTimeout(timer); clearTimeout(readyTimer); settleReady(); halt.abort(); listeners.clear(); completions.clear(); document.removeEventListener('visibilitychange', visible); },
+  };
+}
+
+export async function startEditorBake(queue, runtime, getRound, force = false, publishInTab) {
+  await queue.ready?.();
+  if (queue.disposed?.()) return;
+  if (!queue.connected()) {
+    const job = queue.active?.(), round = getRound();
+    if (job?.state === 'queued') {
+      await queue.cancel(job.id, {fallback: true});
+      if (queue.disposed?.()) return;
+      if (getRound() !== round || runtime.active?.() === false || runtime.state?.().blocked)
+        throw new Error('Edit made: press Bake again when the edits are saved.');
+    }
+    const start = () => force ? runtime.now() : runtime.start();
+    return job?.state === 'queued' && job.publish && job.round === round
+      ? publishInTab(start) : start();
+  }
+  const round = getRound(), key = await runtime.key();
+  // Atlas preparation can overlap a save or a controller replacement.
+  if (getRound() !== round || runtime.active?.() === false || runtime.state?.().blocked)
+    throw new Error('Edit made: press Bake again when the edits are saved.');
+  return queue.enqueue(round, key, false, force);
+}

@@ -13,6 +13,16 @@ STUBS = STUBS.replace(
       return {update(){},dispose(){}};
     };''')
 DRIVER = GATE_DRIVER.split(' // Real applyOpNow queue scenarios')[0].replace(
+    'const state=()=>({plan:', 'const state=()=>({current_round:rounds.at(-1).id,plan:').replace(
+    'text:async()=>JSON.stringify(body)', 'text:async()=>JSON.stringify(body),json:async()=>body').replace(
+    "'./api.js',", "'./api.js','./bake_queue.js',").replace(
+    "if(path==='materials')", """if(path==='bake-queue'){
+      globalThis.pcQueueReads=(globalThis.pcQueueReads||0)+1;
+      if(init.method==='POST'){globalThis.pcQueued=JSON.parse(init.body);return response(200,{id:'pc-job',...pcQueued,state:'queued'});}
+      return response(200,{runner:{connected:true},active:null,recent:[]});
+    }
+    if(path==='bake-queue/jobs/pc-job/cancel'){globalThis.pcCancel=true;return response(200,{id:'pc-job',state:'cancelled'});}
+    if(path==='materials')""").replace(
     "if(path==='materials')", """if(path==='twin/draft/reset'){
       if(!globalThis.allowReset)return response(409,{detail:'Reset refused'});
       plan.buildings[0].name='Published house';record();return response(200,{});
@@ -36,6 +46,15 @@ DRIVER = GATE_DRIVER.split(' // Real applyOpNow queue scenarios')[0].replace(
  assert.equal(reverts[0],previous,'reset remains one undoable history step');
  assert.notEqual(editorView.plan.buildings[0].name,'Published house');
  ok('successful Back to published reloads the house and is undoable');
+ await until(()=>publishOptions.queue.connected());
+ assert.equal(bakeOptions.background.connected(),true);
+ let starts=0;
+ const fakeRuntime={key:async()=> 'editor-key',active:()=>true,state:()=>({}),start:()=>starts++};
+ await bakeOptions.background.bake(fakeRuntime,false);
+ assert.deepEqual(pcQueued,{round:rounds.at(-1).id,key:'editor-key',publish:false,force:false});assert.equal(starts,0);
+ assert.equal(publishOptions.queue.active().id,'pc-job','Publish and Bake share the editor queue');
+ await publishOptions.queue.cancel('pc-job');assert.equal(pcCancel,true);
+ ok('connected editor Bake shares its queue with Publish, uses the draft round and cancels on the PC');
  assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
  window.dispatchEvent(new Event('pagehide'));
  console.log(`${passed}/${passed} publish editor checks passed`);process.exit(0);

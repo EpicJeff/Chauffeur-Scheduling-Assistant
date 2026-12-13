@@ -1,0 +1,311 @@
+"""Offline queue contracts; all persisted data lives in the system temp directory."""
+import importlib
+import json
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+import traceback
+from unittest.mock import patch
+
+from test_twin_publish import seed, moved, legacy_manifest, ts, KEY
+from services import twin_bake_queue as queue, twin_publish
+
+
+def raises(error, fn, *args):
+    try:
+        fn(*args)
+    except error:
+        return
+    raise AssertionError(f'{error.__name__} not raised')
+
+
+def add(key=KEY, publish=False):
+    return queue.enqueue(ts.current_id(), key, publish, 'parent-test')
+
+
+def test_validation_and_deduplication():
+    seed()
+    raises(LookupError, queue.enqueue, 999, KEY, False, None)
+    for bad in ('1', True, None):
+        raises(ValueError, queue.enqueue, bad, KEY, False, None)
+    raises(ValueError, add, '../bad')
+    job = add()
+    assert add(publish=True)['id'] == job['id']
+    assert add()['publish'] is True
+    job['progress']['done'] = 999
+    assert queue.status()['active']['progress']['done'] == 0
+
+
+def test_force_validation_upgrade_and_legacy_default():
+    seed()
+    for bad in (None, 1, 'true', []):
+        raises(ValueError, queue.enqueue, ts.current_id(), KEY, False, None, bad)
+    job = add()
+    assert job['force'] is False
+    upgraded = queue.enqueue(ts.current_id(), KEY, True, None, True)
+    assert upgraded['id'] == job['id'] and upgraded['force'] is True and upgraded['publish'] is True
+    assert add()['force'] is True
+    state = json.loads(queue._path().read_text(encoding='utf-8'))
+    del state['jobs'][0]['force']
+    queue._path().write_text(json.dumps(state), encoding='utf-8')
+    assert queue.get(job['id'])['force'] is False
+    assert queue.claim('pc')['force'] is False
+    seed()
+    assert queue.enqueue(ts.current_id(), KEY, False, None, True)['force'] is True
+
+
+def test_force_onto_a_running_job_queues_a_new_forced_job():
+    seed()
+    running = add()
+    assert queue.claim('pc')['id'] == running['id']
+    forced = queue.enqueue(ts.current_id(), KEY, False, None, True)
+    assert forced['id'] != running['id'] and forced['state'] == 'queued' and forced['force'] is True
+    old = queue.get(running['id'])
+    assert old['cancel_requested'] is True and old['error'] == 'replaced'
+    assert queue.enqueue(ts.current_id(), KEY, False, None, True)['id'] == forced['id']
+    assert queue.finish(running['id'], 'pc', True)['error'] == 'replaced'
+
+
+def test_force_onto_a_running_publish_keeps_the_publish():
+    seed()
+    running = add(publish=True)
+    assert queue.claim('pc')['id'] == running['id']
+    forced = queue.enqueue(ts.current_id(), KEY, False, None, True)
+    assert forced['id'] != running['id'] and forced['force'] is True and forced['publish'] is True
+    assert queue.get(running['id'])['cancel_requested'] is True
+
+
+def test_force_onto_a_running_forced_job_dedupes():
+    seed()
+    running = queue.enqueue(ts.current_id(), KEY, False, None, True)
+    assert queue.claim('pc')['id'] == running['id']
+    again = queue.enqueue(ts.current_id(), KEY, False, None, True)
+    assert again['id'] == running['id'] and again['cancel_requested'] is False
+
+
+def test_replacement_claim_and_cancel():
+    seed()
+    first = add()
+    second = add('b' * 16)
+    old = queue.status()['recent'][0]
+    assert old['id'] == first['id'] and old['state'] == 'cancelled' and old['error'] == 'replaced'
+    assert queue.claim('pc')['id'] == second['id']
+    assert queue.claim('other') is None
+    third = add('c' * 16)
+    assert queue.status()['active']['id'] == second['id']
+    raises(PermissionError, queue.progress, second['id'], 'other', 1, 5, 'bake')
+    raises(PermissionError, queue.finish, second['id'], 'other', True)
+    assert queue.progress(second['id'], 'pc', 1, 5, 'bake') == {'cancel': True}
+    assert queue.finish(second['id'], 'pc', True)['state'] == 'cancelled'
+    assert queue.claim('other')['id'] == third['id']
+    assert queue.cancel(third['id'])['cancel_requested']
+    assert queue.finish(third['id'], 'other', False)['state'] == 'cancelled'
+    job = add()
+    assert queue.cancel(job['id'])['state'] == 'cancelled'
+    assert queue.cancel(job['id'])['state'] == 'cancelled'
+    raises(LookupError, queue.cancel, 'missing')
+
+
+def test_stale_jobs_and_connected_window():
+    seed()
+    with patch.object(queue, '_now', return_value=100):
+        job = add()
+        queue.claim('pc')
+        queue.progress(job['id'], 'pc', 2, 4, 'lights')
+        assert queue.status()['runner'] == {'connected': True, 'name': 'pc', 'last_seen': 100}
+    with patch.object(queue, '_now', return_value=131):
+        assert not queue.status()['runner']['connected']
+        assert queue.status()['active']['state'] == 'running'
+    with patch.object(queue, '_now', return_value=221):
+        current = queue.status()['active']
+        assert current['state'] == 'queued' and current['claimed_by'] is None
+        assert current['progress']['done'] == 2
+        assert queue.claim('new')['id'] == job['id']
+        queue.cancel(job['id'])
+    with patch.object(queue, '_now', return_value=342):
+        assert queue.claim('new') is None
+        assert queue.status()['active'] is None
+        assert queue.status()['recent'][0]['state'] == 'cancelled'
+
+
+def test_cancel_then_rebake_and_replace_pending_job():
+    for pending in (False, True):
+        seed()
+        first = add()
+        queue.claim('pc')
+        if pending:
+            second = add('b' * 16)
+        else:
+            queue.cancel(first['id'])
+        replacement = add()
+        assert replacement['id'] != first['id'] and replacement['state'] == 'queued'
+        assert queue.get(first['id'])['cancel_requested'] is True
+        assert queue.get(first['id'])['state'] == 'running'
+        if pending:
+            old = queue.get(second['id'])
+            assert old['state'] == 'cancelled' and old['error'] == 'replaced'
+        else:
+            assert queue.get(first['id'])['error'] is None
+            result = queue.finish(first['id'], 'pc', False)
+            assert result['state'] == 'cancelled' and result['error'] is None
+            assert queue.get(first['id'])['error'] is None
+
+
+def test_idle_claim_does_not_write_and_presence_is_memory_only():
+    seed()
+    assert queue.claim('pc') is None
+    assert not queue._path().exists()
+    job = add()
+    queue.cancel(job['id'])
+    path = queue._path()
+    os.utime(path, ns=(1000000000, 1000000000))
+    before = (path.stat().st_mtime_ns, path.read_bytes())
+    with patch.object(queue, '_now', return_value=100):
+        assert queue.claim('idle-pc') is None
+        assert (path.stat().st_mtime_ns, path.read_bytes()) == before
+        assert queue.status()['runner'] == {'name': 'idle-pc', 'last_seen': 100, 'connected': True}
+    assert 'runner' not in json.loads(path.read_text(encoding='utf-8'))
+    importlib.reload(queue)
+    assert queue.status()['runner'] == {'name': None, 'last_seen': None, 'connected': False}
+
+
+def test_corrupt_queue_is_preserved_and_replaced():
+    required = {'id', 'state', 'round', 'key', 'heartbeat', 'updated', 'created', 'cancel_requested'}
+    seed()
+    valid_job = add()
+    missing_keys = [json.dumps({'jobs': [{k: v for k, v in valid_job.items() if k != missing}]})
+                    for missing in sorted(required)]
+    for contents in ('{broken', '{}', '{"jobs": null}', '{"jobs": {}}', '[]',
+                     '{"jobs": [1]}', *missing_keys):
+        seed()
+        path = queue._path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents, encoding='utf-8')
+        bad = path.with_suffix('.json.bad')
+        bad.write_text('older corrupt queue', encoding='utf-8')
+        with patch.object(queue._LOG, 'warning') as warning:
+            assert queue.status()['active'] is None
+        warning.assert_called_once()
+        assert bad.read_text(encoding='utf-8') == contents
+        assert not path.exists()
+        job = add()
+        assert queue.get(job['id'])['state'] == 'queued'
+
+
+def test_finish_validation_and_error():
+    seed()
+    job = add()
+    queue.claim('pc')
+    assert queue.finish(job['id'], 'pc', True)['error'] == 'manifest-incomplete'
+    job = add()
+    queue.claim('pc')
+    legacy_manifest(KEY, ts.current_id(), complete=False)
+    assert queue.finish(job['id'], 'pc', True)['state'] == 'failed'
+    job = add()
+    queue.claim('pc')
+    legacy_manifest(KEY, moved())
+    assert queue.finish(job['id'], 'pc', True)['error'] == 'manifest-incomplete'
+    job = add()
+    queue.claim('pc')
+    assert len(queue.finish(job['id'], 'pc', False, 'x' * 500)['error']) == 300
+    raises(PermissionError, queue.finish, job['id'], 'pc', True)
+
+
+def test_finish_publish_results():
+    for expected in ('published', 'skipped-draft-changed', 'skipped-not-ready'):
+        seed()
+        ts.published_id()
+        job = add(publish=True)
+        queue.claim('pc')
+        legacy_manifest(KEY, job['round'])
+        if expected == 'skipped-draft-changed':
+            moved()
+        original = twin_publish.publish
+        def publish(*args):
+            if expected == 'skipped-not-ready':
+                raise twin_publish.PublishError(409, 'not ready')
+            return original(*args)
+        with patch.object(twin_publish, 'publish', side_effect=publish) as call:
+            result = queue.finish(job['id'], 'pc', True)
+        assert result['state'] == 'done' and result['publish_result'] == expected, result
+        assert call.call_count == (expected != 'skipped-draft-changed')
+        if expected == 'published':
+            assert ts.published_bake_key() == KEY
+
+
+def test_persistence_and_history():
+    seed()
+    job = add()
+    queue.claim('pc')
+    importlib.reload(queue)
+    assert queue.status()['active']['id'] == job['id']
+    assert queue.status()['runner']['name'] is None  # Presence intentionally resets on restart.
+    queue.finish(job['id'], 'pc', False, 'test')
+    for i in range(15):
+        with patch.object(queue, '_now', return_value=2000000000 + i):
+            job = add()
+            queue.cancel(job['id'])
+    importlib.reload(queue)
+    status = queue.status()
+    assert len(status['recent']) == 10
+    assert status['recent'][0]['id'] == job['id']
+    assert status['draft_round'] == ts.current_id()
+
+
+def test_concurrent_claims_have_one_owner():
+    seed()
+    job = add()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        claimed = list(pool.map(queue.claim, ('pc1', 'pc2', 'pc3', 'pc4')))
+    assert [j['id'] for j in claimed if j is not None] == [job['id']]
+
+
+def test_finish_and_parent_publish_do_not_deadlock():
+    seed()
+    ts.published_id()
+    job = add(publish=True)
+    queue.claim('pc')
+    other_key = 'b' * 16
+    legacy_manifest(KEY, job['round'])
+    legacy_manifest(other_key, job['round'])
+    start = threading.Barrier(2)
+    results, errors = {}, []
+
+    def run(name, operation):
+        try:
+            start.wait(timeout=5)
+            results[name] = operation()
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=('finish', lambda: queue.finish(job['id'], 'pc', True)), daemon=True),
+               threading.Thread(target=run, args=('parent', lambda: twin_publish.publish(job['round'], other_key)), daemon=True)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+    assert not any(thread.is_alive() for thread in threads), 'publish lock order deadlocked'
+    assert not errors, errors
+    assert results['finish']['publish_result'] == 'published'
+    assert results['parent'] == {'published': job['round'], 'key': other_key, 'draft_matches': True}
+    assert ts.published_id() == job['round']
+    assert ts.published_bake_key() in (KEY, other_key)
+    assert ts.published() == ts.current()
+
+
+def run():
+    tests = [fn for name, fn in globals().items() if name.startswith('test_')]
+    failed = 0
+    for fn in tests:
+        try:
+            fn()
+            print('PASS', fn.__name__)
+        except Exception:
+            failed += 1
+            traceback.print_exc()
+    print(f'{len(tests) - failed}/{len(tests)} passed')
+    return bool(failed)
+
+
+if __name__ == '__main__':
+    raise SystemExit(run())

@@ -33,6 +33,7 @@ Identity is resolved but NOT yet enforced or derived from — S2 makes the token
 the identity everywhere and stops trusting the client-asserted member id the
 PWA sends today.
 """
+import hashlib
 import hmac
 import time
 from typing import Optional
@@ -155,6 +156,9 @@ RULES = [
     (ANY, '/api/account/devices', PARENTS, None),
     (ANY, '/api/account/devices/*', PARENTS, None),
     ('POST', '/api/account/service-token', PARENTS, None),
+    ('GET', '/api/account/runner-token', PARENTS, None),
+    ('POST', '/api/account/runner-token', PARENTS, None),
+    ('DELETE', '/api/account/runner-token', PARENTS, None),
     ('POST', '/api/account/set-password', ANYONE, None),
     ('POST', '/api/account/login', ANYONE, None),
     ('POST', '/api/account/forgot', ANYONE, None),
@@ -271,6 +275,7 @@ RULES = [
     (ANY, '/drive_setup', ANYONE, None),
     (ANY, '/kitchen', ANYONE, None),
     (ANY, '/house', ANYONE, None),
+    ('GET', '/house/twin/bake-runner', PARENTS, None),
     (ANY, '/house/twin', ANYONE, None),
     (ANY, '/house/editor', ANYONE, None),
     (ANY, '/house/library', ANYONE, None),
@@ -501,6 +506,14 @@ RULES = [
     ('GET', '/api/house/atlases/{key}', WALL_OR_SERVICE, None),
     ('PUT', '/api/house/atlases/{key}', PARENTS, None),
     ('GET', '/api/house/bakes', PARENTS, None),
+    ('GET', '/api/house/bake-queue', PARENTS, None),
+    ('POST', '/api/house/bake-queue', PARENTS, None),
+    ('POST', '/api/house/bake-queue/launch-code', PARENTS, None),
+    ('POST', '/api/house/bake-queue/claim', PARENTS, None),
+    ('GET', '/api/house/bake-queue/jobs/{job_id}/house', PARENTS, None),
+    ('POST', '/api/house/bake-queue/jobs/{job_id}/progress', PARENTS, None),
+    ('POST', '/api/house/bake-queue/jobs/{job_id}/finish', PARENTS, None),
+    ('POST', '/api/house/bake-queue/jobs/{job_id}/cancel', PARENTS, None),
     ('POST', '/api/house/bakes/{key}/{page}.png', PARENTS, None),
     ('GET', '/api/house/bakes/{key}/{page}.png', WALL_OR_SERVICE, None),
     ('POST', '/api/house/bakes/{key}/grid/{name}.bin', PARENTS, None),
@@ -726,6 +739,45 @@ RULES = [
     (ANY, '/api/sendspin/*', SIGNED_IN, 'music'),
 ]
 
+# A runner's parent tier is deliberately limited, even during auth audit mode.
+# New house reads join this scope only by review.
+RUNNER_ROUTES = frozenset({
+    ('GET', '/house/twin/bake-runner'),
+    ('GET', '/api/house/bake-queue'),
+    ('POST', '/api/house/bake-queue/launch-code'),
+    ('POST', '/api/house/bake-queue/claim'),
+    ('GET', '/api/house/bake-queue/jobs/{job_id}/house'),
+    ('POST', '/api/house/bake-queue/jobs/{job_id}/progress'),
+    ('POST', '/api/house/bake-queue/jobs/{job_id}/finish'),
+    ('GET', '/api/house/twin'),
+    ('GET', '/api/house/twin/revision'),
+    ('GET', '/api/house/twin/rounds/{round_id}'),
+    ('GET', '/api/house/twin/kit/{kit_id}'),
+    ('GET', '/api/house/twin/stage'),
+    ('GET', '/api/house/twin/neighbourhood'),
+    ('GET', '/api/house/twin/light-looks'),
+    ('GET', '/api/house/twin/materials/manifest'),
+    ('GET', '/api/house/twin/materials/{id}/{file:path}'),
+    ('GET', '/api/house/twin/imports'),
+    ('GET', '/api/house/twin/imports/{asset_id}/{name:path}'),
+    ('GET', '/api/house/twin/library/{asset_id}/{name:path}'),
+    ('GET', '/api/house/twin/plants'),
+    ('GET', '/api/house/models'),
+    ('GET', '/api/house/models/{asset_id}'),
+    ('GET', '/api/house/facades'),
+    ('GET', '/api/house/neighborhood'),
+    ('GET', '/api/house/atlases/{key}'),
+    ('PUT', '/api/house/atlases/{key}'),
+    ('GET', '/api/house/bakes'),
+    ('GET', '/api/house/bakes/{key}'),
+    ('GET', '/api/house/bakes/{key}/{page}.png'),
+    ('GET', '/api/house/bakes/{key}/grid/{name}.bin'),
+    ('POST', '/api/house/bakes/{key}/lease'),
+    ('POST', '/api/house/bakes/{key}/{page}.png'),
+    ('POST', '/api/house/bakes/{key}/grid/{name}.bin'),
+    ('PUT', '/api/house/bakes/{key}'),
+})
+
 
 def _rule_matches(rule_method, rule_path, method, path):
     if rule_method != ANY and rule_method != method:
@@ -866,7 +918,33 @@ def _member_from(headers, query) -> Optional[dict]:
     return {'tier': tier, 'member': member}
 
 
-def identify(headers, query) -> dict:
+def runner_page_cookie(stored_hash):
+    return hmac.new(stored_hash.encode(), b'bake-runner-page', 'sha256').hexdigest()
+
+
+def runner_cookies(headers):
+    return [value for part in headers.get('cookie', '').split(';')
+            for name, sep, value in [part.strip().partition('=')]
+            if sep and name == 'chf_bake_runner']
+
+
+def _route_identity(who, method, path_template):
+    if who.get('via') == 'runner-cookie' and (method, path_template) not in RUNNER_ROUTES:
+        return {'tier': None, 'member': None}
+    return who
+
+
+def identify_for(request):
+    """Apply the guard's cookie scope to identities used inside handlers too."""
+    scope = getattr(request, 'scope', {}) or {}
+    method = getattr(request, 'method', None)
+    path = getattr(scope.get('route'), 'path', scope.get('path'))
+    return _route_identity(identify(getattr(request, 'headers', {}) or {},
+                                   getattr(request, 'query_params', {}) or {},
+                                   method=method, path_template=path), method, path)
+
+
+def identify(headers, query, *, method=None, path_template=None) -> dict:
     """Best available identity for a request. S1 only OBSERVES this — nothing
     is enforced and nothing derives from it yet (S2 does that).
 
@@ -874,6 +952,21 @@ def identify(headers, query) -> dict:
     headers, so the SSE routes under /api/stream have no other way to carry a
     token."""
     from services import storage
+
+    runner = headers.get('x-runner-token')
+    code = query.get('runner_code') if (method, path_template) == ('GET', '/house/twin/bake-runner') else None
+    if runner or code is not None:
+        from services import runner_launch
+        try:
+            expected = (storage.get_settings() or {}).get('bake_runner_token_hash')
+        except Exception:
+            expected = None
+        digest = hashlib.sha256(str(runner).encode()).hexdigest() if runner else runner_launch.resolve(code)
+        if expected and digest and hmac.compare_digest(str(digest), str(expected)):
+            return {'tier': PARENT, 'member': None, 'runner': True}
+        # A bad or spent launch code must not be rescued by an older cookie.
+        if code is not None:
+            return {'tier': None, 'member': None}
 
     # VALIDATED, not merely present (fixed in S6). S1 returned the device tier
     # for anybody who sent the header at all, which would have made the header
@@ -916,6 +1009,18 @@ def identify(headers, query) -> dict:
     person = _member_from(headers, query)
     if person:
         return person
+
+    # A member or device token wins over the ambient runner cookie. The
+    # scoped guard confines cookie-authenticated requests to RUNNER_ROUTES.
+    page_cookies = runner_cookies(headers)
+    if page_cookies:
+        try:
+            expected = (storage.get_settings() or {}).get('bake_runner_token_hash')
+        except Exception:
+            expected = None
+        if expected and any(hmac.compare_digest(value.encode(), runner_page_cookie(str(expected)).encode())
+                            for value in page_cookies):
+            return {'tier': PARENT, 'member': None, 'runner': True, 'via': 'runner-cookie'}
 
     # The local-origin grace for Argyle (Decision 6). Dated, not permanent:
     # S7 gave the component a real service token, and `service_local_grace`
@@ -1098,7 +1203,11 @@ def check_request(method: str, path_template: str, headers, query) -> Optional[d
     In audit mode it always returns None, having written down what it would
     have said."""
     allowed = resolve(method, path_template)
-    who = identify(headers, query)
+    who = identify(headers, query, method=method, path_template=path_template)
+    who = _route_identity(who, method, path_template)
+
+    if who.get('runner') and (method, path_template) not in RUNNER_ROUTES:
+        return {'status': 403, 'needs': ['bake runner scope'], 'saw': PARENT}
 
     if allowed is None:
         # Unclassified: the table is wrong. Record it loudly; never deny on it,

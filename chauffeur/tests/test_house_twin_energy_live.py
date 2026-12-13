@@ -74,6 +74,7 @@ def setup():
         twin_energy.save({**mapping,'locations':locations})
         return model
     twin_store.update_model(place, 'edit', note='Energy/security browser fixture')
+    L.publish_draft()
     return served
 
 
@@ -275,6 +276,7 @@ def scenario_energy_check_explains_removed_meter():
     # Keep the saved grid location pointing at the removed object. Nothing
     # may silently replace it with a guessed device or a building centre.
     twin_store.update_model(remove_meter, 'edit', note='Remove meter for Energy check scenario')
+    L.publish_draft()
     push_totals(0, -2000, 2500, 500)
     with served.browser(launch_args=L.GPU_ARGS) as page:
         L.open_twin(page, served, query='tier=low&test=1&panel=true&kiosk=true')
