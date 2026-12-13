@@ -85,6 +85,7 @@ def fixture(far_lamp=False):
                                                   'offset': 0, 'src': {'person': True}})
         return model
     twin_store.update_model(place, 'edit', note='model grid lighting fixture')
+    L.publish_draft()
     return s
 
 
@@ -382,7 +383,11 @@ def scenario_moved_item_keeps_other_lamps_fresh():
             item = next(i for i in H.building(model, L.POOL)['items'] if i['id'] == 'grid-near')
             item['host']['u'] += .5 / 31
             return model
+        # The viewer sees the moved round over the bake it already holds,
+        # as the editor preview did before Draft/Publish.
+        key = twin_store.published_bake_key()
         twin_store.update_model(move, 'edit', note='move and save grid model')
+        L.publish_draft(key)
         B.reopen(page)
         B.wait_until(page, lambda: far <= B.fresh(page), 90, ('out of range lamps remain fresh', far))
         L.no_errors(s)

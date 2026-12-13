@@ -309,16 +309,18 @@ def clear_bakes():
     import shutil
     from pathlib import Path
     from services import twin_bakes, twin_store
-    published = twin_store.published_id()
-    if published is not None:
-        twin_store.publish(published, None)
-    root = Path(twin_store.DATA_DIR) / 'bakes'
-    if root.is_dir():
-        for path in root.iterdir():
-            if path.is_symlink():
-                path.unlink()
-            elif path.is_dir():
-                shutil.rmtree(path)
+    # Same lock order as twin_publish.publish and prune: no reader re-pins between.
+    with twin_store.LIFECYCLE, twin_store._LOCK, twin_bakes._LOCK:
+        published = twin_store.published_id()
+        if published is not None:
+            twin_store.publish(published, None)
+        root = Path(twin_store.DATA_DIR) / 'bakes'
+        if root.is_dir():
+            for path in root.iterdir():
+                if path.is_symlink():
+                    path.unlink()
+                elif path.is_dir():
+                    shutil.rmtree(path)
     twin_store.invalidate_bake_key_miss()
     twin_bakes.prune(set())
     check(twin_store.published_bake_key() is None, 'no published bake survives clear_bakes')
