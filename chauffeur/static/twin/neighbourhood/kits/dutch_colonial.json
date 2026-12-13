@@ -10,12 +10,20 @@
       [
         "lap_siding",
         1
+      ],
+      [
+        "lap_siding_smooth",
+        0.7
       ]
     ],
     "upper": [
       [
         "lap_siding",
         1
+      ],
+      [
+        "lap_siding_smooth",
+        0.7
       ]
     ],
     "split": [
@@ -30,6 +38,14 @@
     [
       "asphalt_shingle",
       1
+    ],
+    [
+      "three_tab",
+      0.4
+    ],
+    [
+      "slate",
+      0.3
     ]
   ],
   "openings": {
@@ -116,6 +132,10 @@
         [
           "brick",
           1
+        ],
+        [
+          "brick_brown",
+          0.5
         ]
       ]
     },

@@ -14,6 +14,10 @@
       [
         "shingle_siding",
         1
+      ],
+      [
+        "lap_siding_smooth",
+        0.7
       ]
     ],
     "upper": null,
@@ -29,6 +33,10 @@
     [
       "asphalt_shingle",
       1
+    ],
+    [
+      "three_tab",
+      0.4
     ]
   ],
   "openings": {
@@ -115,6 +123,10 @@
         [
           "brick",
           1
+        ],
+        [
+          "brick_brown",
+          0.5
         ]
       ]
     },

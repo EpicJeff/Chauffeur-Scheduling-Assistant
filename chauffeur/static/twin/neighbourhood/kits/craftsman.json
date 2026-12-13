@@ -20,6 +20,10 @@
       [
         "shingle_siding",
         1
+      ],
+      [
+        "lap_siding_smooth",
+        0.7
       ]
     ],
     "split": [
@@ -38,6 +42,14 @@
     [
       "asphalt_shingle",
       1
+    ],
+    [
+      "three_tab",
+      0.4
+    ],
+    [
+      "cedar_shake",
+      0.2
     ]
   ],
   "openings": {
@@ -124,6 +136,10 @@
         [
           "brick",
           1
+        ],
+        [
+          "brick_brown",
+          0.5
         ]
       ]
     },

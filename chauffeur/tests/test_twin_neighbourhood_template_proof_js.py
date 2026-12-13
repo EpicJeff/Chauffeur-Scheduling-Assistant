@@ -355,19 +355,19 @@ for(const [i,p]of input.captures.entries())await test('uploaded catalogue finish
   out.root.updateMatrixWorld(true);
   const rows=[];out.root.traverse(o=>{if(o.isMesh&&!Array.isArray(o.material))for(const r of o.userData.snapRanges||[o.userData])if(r.count!==0)rows.push({o,r});});
   const finish=(id,asset,color)=>assert.ok(rows.some(({o,r})=>r.pieceId===id&&o.material.userData.bakeMaterialId===asset&&o.material.color.getHexString()===color),id+' carries '+asset);
-  finish('upper-w2','brown_planks_05','e1dcb8');finish('body-main','bitumen','34363a');
-  finish('garage-w0','red_brick_03','825344');finish('upper-cross-left','painted_trim','f5f4ed');
+  finish('upper-w2','lap_siding_cedar','e1dcb8');finish('body-main','architectural_shingle','34363a');
+  finish('garage-w0','brick_red','ffffff');finish('upper-cross-left','painted_trim','f5f4ed');
   const c=p.buildings[0],main=c.levels.find(l=>l.id==='main');
   close(c.base+main.elevation,3.25);assert.equal(c.foundation.mode,'fixed');
-  assert.equal(c.foundation.materials.slab.id,'red_brick_03');
+  assert.equal(c.foundation.materials.slab.id,'brick_red');
   assert.equal(c.porches[0].foundation.type,'solid');
-  assert.equal(c.porches[0].foundation.materials.solid.id,'red_brick_03');
+  assert.equal(c.porches[0].foundation.materials.solid.id,'brick_red');
   // Real rays prove the stem under the bay/body and the porch closure reach
   // grade. The garage threshold stays at grade instead of gaining a plinth.
   const FT=.3048,ray=(x,y,z)=>new THREE.Raycaster(new THREE.Vector3(x*FT,z*FT,-y*FT),new THREE.Vector3(0,0,-1)).intersectObject(out.root,true).filter(h=>!h.object.layers.isEnabled(31));
   const worldX=x=>T.stretchValue(x-38.2,template.stretch.x,[0,-.2,.2][i]*template.frontage_ft);
   for(const [x,y,z]of [[38,-30,1.5],[44.5,-30,1.5],[73,-30,1.5]]){
-   const hit=ray(worldX(x),y,z)[0];assert.ok(hit,'closed foundation at '+x);assert.equal(hit.object.material.userData.bakeMaterialId,'red_brick_03');
+   const hit=ray(worldX(x),y,z)[0];assert.ok(hit,'closed foundation at '+x);assert.equal(hit.object.material.userData.bakeMaterialId,'brick_red');
   }
   for(const x of [6,25]){
    const down=new THREE.Raycaster(new THREE.Vector3(worldX(x)*FT,2*FT,12*FT),new THREE.Vector3(0,-1,0));
@@ -422,14 +422,14 @@ await test('uploaded catalogue texture maps attach to the correct surfaces',asyn
   await out.ready;
   await Promise.all([...out.materials.values()].map(m=>m.userData.ready));
   const surfaces=[];out.root.traverse(o=>{if(o.isMesh&&!Array.isArray(o.material))surfaces.push(o);});
-  for(const [id,asset]of [['upper-w2','brown_planks_05'],['body-main','bitumen'],['garage-w0','red_brick_03']]){
+  for(const [id,asset]of [['upper-w2','lap_siding_cedar'],['body-main','architectural_shingle'],['garage-w0','brick_red']]){
    const o=surfaces.find(o=>(o.userData.snapRanges||[o.userData]).some(r=>r.pieceId===id)&&o.material.userData.bakeMaterialId===asset);
    assert.ok(o,id+' surface exists');assert.ok(o.material.map,asset+' diffuse map attached');
    assert.ok(o.material.normalMap,asset+' normal map attached');
    assert.ok(o.material.map.name.includes('/'+asset+'/'),asset+' uses its own catalogue URL');
    assert.ok(!o.material.userData.assetFailed);
   }
-  assert.ok(requested.some(url=>url.includes('/bitumen/bitumen_diff_')));
+  assert.ok(requested.some(url=>url.includes('/architectural_shingle/architectural_shingle_diff_')));
  }finally{disposeBuiltTwin(out);THREE.TextureLoader.prototype.load=load;delete globalThis.window;}
 });
 console.log(`${count} proof checks passed; ${failures.length} failed`);

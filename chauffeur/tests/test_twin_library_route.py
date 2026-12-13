@@ -130,8 +130,33 @@ def test_library_route_lists_materials_and_items():
     check(not (manifest_materials & set(item_ids)), ('a material is not an item', manifest_materials & set(item_ids)))
 
 
+def test_authored_library_names_and_generated_image_route():
+    import io
+    from PIL import Image
+    from services import twin_store
+    client, people = _client(), _people()
+    authored = {mid: entry for mid, entry in twin_library.manifest().items() if entry['source'] == 'authored'}
+    check(len(authored) == 12, 'all twelve authored materials')
+    with tempfile.TemporaryDirectory(prefix='mat43-route-') as scratch, \
+            patch.object(twin_store, 'DATA_DIR', scratch), _enforced(), \
+            patch.object(twin_library, '_urlopen', _no_download):
+        response = client.get('/api/house/editor/library', headers=people['parent'])
+        check(response.status_code == 200, response.status_code)
+        rows = {row['id']: row for row in response.json()['materials']}
+        for mid, entry in authored.items():
+            check(rows[mid]['name'] == entry['name'], (mid, rows[mid]['name']))
+            check(rows[mid]['params']['tile_ft'] == entry['params']['tile_ft'], mid)
+        filename = 'lap_siding_cedar_diff_1k.jpg'
+        response = client.get('/api/house/twin/library/lap_siding_cedar/' + filename, headers=people['parent'])
+        check(response.status_code == 200, (response.status_code, response.text[:100] if response.status_code != 200 else ''))
+        check(response.headers['content-type'] == 'image/jpeg', response.headers)
+        with Image.open(io.BytesIO(response.content)) as image:
+            check(image.size == (1024, 1024), image.size)
+
+
 TESTS = (
     test_library_route_lists_materials_and_items,
+    test_authored_library_names_and_generated_image_route,
 )
 
 

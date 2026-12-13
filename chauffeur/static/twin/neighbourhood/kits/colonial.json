@@ -10,6 +10,14 @@
       [
         "lap_siding",
         1
+      ],
+      [
+        "lap_siding_smooth",
+        0.7
+      ],
+      [
+        "dutch_lap",
+        0.6
       ]
     ],
     "upper": null,
@@ -25,6 +33,10 @@
     [
       "asphalt_shingle",
       1
+    ],
+    [
+      "slate",
+      0.3
     ]
   ],
   "openings": {
@@ -111,6 +123,10 @@
         [
           "brick",
           1
+        ],
+        [
+          "brick_brown",
+          0.5
         ]
       ]
     },

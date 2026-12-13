@@ -46,6 +46,19 @@ const {houseTypes,typePlan,specPlan,fitHouse,palette}=await import(file('static/
 const {isDormerOf}=await import(file('static/twin/twin_roof.js'));
 const {houseFromKit,kitProblems,houseSpecProblems,upgradeKit}=await import(file('static/twin/neighbourhood/kit.js'));
 const {loadKits,defaultMix}=await import(file('static/twin/neighbourhood/kits.js'));
+const {materialRef,KIT_MATERIALS,UNTINTED_MATERIALS}=await import(file('static/twin/neighbourhood/types.js'));
+const {finishTint}=await import(file('static/twin/neighbourhood/houses.js'));
+const manifest=JSON.parse(readFileSync(input.root+'/twin_library/manifest.json','utf8'));
+assert.deepEqual([...UNTINTED_MATERIALS].sort(),Object.keys(manifest).filter(id=>manifest[id].tintable===false).sort());
+for(const [key,id]of Object.entries(KIT_MATERIALS)){
+ assert.ok(manifest[id],key+' maps to a retained manifest entry');
+ const ref=materialRef(key,'#335577');assert.equal(ref.id,id);
+ assert.equal(ref.color,manifest[id].tintable===false?'#ffffff':'#335577');
+ if(manifest[id].tintable===false)for(let seed=0;seed<25;seed++){
+  const a=finishTint('#ff0000','#ffffff',id,'house'+seed),b=finishTint('#00ff00','#999999',id,'house'+seed);
+  assert.deepEqual(a,b);assert.equal(a[0],a[1]);assert.equal(a[1],a[2]);assert.ok(a.every(v=>v>=.94&&v<=1.06));
+ }
+}
 const loaded=await loadKits(async url=>JSON.parse(readFileSync(url,'utf8'))),kits=loaded.kits,mix=defaultMix(kits);
 assert.deepEqual(loaded.problems,[]);assert.equal(kits.size,24);
 function kitFixtures(){return [...kits.values()].map(k=>{
@@ -389,7 +402,7 @@ for(const storeys of [1,1.5,2,2.5,3])for(const form of ['gable','hip','shed','fl
  spec.garage=null;spec.door.place=place;spec.cladding={lower:'brick',upper:'shingle_siding',split:'sill',front_only:true};spec.roof_material='slate';
  const p=specPlan(spec),b=p.buildings[0];openingChecks(b,'coverage');
  assert.equal(b.levels.length,Math.ceil(storeys));assert.equal(!!b.levels.at(-1).half,storeys%1===.5);
- assert.equal(b.materials.siding.id,'white_plaster_02');assert.equal(b.materials.roof.id,'standing_seam');
+ assert.equal(b.materials.siding.id,'shingle_siding');assert.equal(b.materials.roof.id,'slate_roof');
  assert.deepEqual(specPlan(spec,{outline:ell}),p,'only spec decides volumes');plans.push(p);
 }
 for(const kind of ['stoop','shed','full_width','wrap','portico'])for(const place of ['centre','side']){

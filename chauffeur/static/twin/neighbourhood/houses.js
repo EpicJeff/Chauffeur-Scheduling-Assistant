@@ -2,6 +2,7 @@
 import { housePoint } from './contract.js';
 import { planes, sectionHeight } from '../twin_roof.js';
 import { distanceFromLot } from '../yard_bounds.js';
+import { UNTINTED_MATERIALS } from './types.js';
 
 const EPS=1e-7;
 const linear=n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4;
@@ -30,6 +31,12 @@ function clip(poly,signed) {
 }
 function hash(text){let h=2166136261;for(const c of text){h^=c.charCodeAt(0);h=Math.imul(h,16777619);}return h>>>0;}
 function random(seed){let h=hash(seed);h=Math.imul(h^(h>>>16),0x85ebca6b);h=Math.imul(h^(h>>>13),0xc2b2ae35);return ((h^(h>>>16))>>>0)/4294967296;}
+// Unpainted brick keeps its authored hue, including in the instance colour
+// texture. A seeded, linear value multiply is bounded to +/-6% per house.
+export function finishTint(finish,reference,id,seed) {
+  if(UNTINTED_MATERIALS.includes(id))return Array(3).fill(.94+.12*random(seed+':material-value'));
+  return tint(finish,reference);
+}
 export const occupied = id => random(id+':occupied')<.35;
 export function litWindows(id,windows) {
   return new Set(occupied(id)?windows.map((op,i)=>({op,rank:random(id+':window:'+i)}))
@@ -80,7 +87,7 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lo
     const openings=h.openings.filter(op=>high||distance<=lowOpeningsFt&&op.edge===h.front);
     const base=houseGround(h,height),plate=Math.min(...h.sections.map(s=>s.plate));
     const wall=part('wall:'+h.finish.cladding),roof=part('roof:'+h.finish.roof_material);
-    const wc=tint(h.finish.wall,colourFor(h.finish.cladding,'walls')),rc=tint(h.finish.roof,colourFor(h.finish.roof_material,'roof')),tc=colour(h.finish.trim);
+    const wc=finishTint(h.finish.wall,colourFor(h.finish.cladding,'walls'),h.finish.cladding,h.id),rc=finishTint(h.finish.roof,colourFor(h.finish.roof_material,'roof'),h.finish.roof_material,h.id),tc=colour(h.finish.trim);
     const angle=h.local.angle_deg*Math.PI/180,c=Math.cos(angle),s=Math.sin(angle);
     const local=p=>{const x=p[0]-h.local.origin[0],y=p[1]-h.local.origin[1];return [x*c+y*s,-x*s+y*c];};
     const world=(p,z)=>[p[0],base+z,-p[1]],roofWorld=(p,z)=>world(housePoint(h,p),z);

@@ -104,11 +104,11 @@
         ],
         "materials": {
           "siding": {
-            "id": "brown_planks_05",
+            "id": "lap_siding_cedar",
             "color": "#e1dcb8"
           },
           "roof": {
-            "id": "bitumen",
+            "id": "architectural_shingle",
             "color": "#34363a"
           },
           "trim": {
@@ -248,8 +248,8 @@
             "cladding_split": {
               "height_ft": 2.5,
               "material": {
-                "id": "red_brick_03",
-                "color": "#825344"
+                "id": "brick_red",
+                "color": "#ffffff"
               }
             }
           },
@@ -315,8 +315,8 @@
             "cladding_split": {
               "height_ft": 2.5,
               "material": {
-                "id": "red_brick_03",
-                "color": "#825344"
+                "id": "brick_red",
+                "color": "#ffffff"
               }
             }
           },
@@ -1071,8 +1071,8 @@
               "lip_in": 1,
               "materials": {
                 "solid": {
-                  "id": "red_brick_03",
-                  "color": "#825344"
+                  "id": "brick_red",
+                  "color": "#ffffff"
                 },
                 "posts": null,
                 "beams": null,
@@ -1231,8 +1231,8 @@
           "thickness_ft": 1,
           "materials": {
             "slab": {
-              "id": "red_brick_03",
-              "color": "#825344"
+              "id": "brick_red",
+              "color": "#ffffff"
             }
           }
         },

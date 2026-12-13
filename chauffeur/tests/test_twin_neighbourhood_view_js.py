@@ -586,6 +586,7 @@ await check('dense typed budgets measured at every candidate distance on high an
   const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
   const row={variant,tier,nearCount:twins.size,houseTriangles:houses.reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0),houseDraws:houses.filter(o=>o.isBatchedMesh||o.geometry.drawRange.count>0).length,...v.counts()};
   console.log('LOT_DENSE_BUDGET '+JSON.stringify(row));
+  assert.ok(row.draws<=(tier==='high'?22:8),'dense all-kit street retains its draw budget');
   if(tier==='high'){
    const candidates=[...new Set(houses.flatMap(o=>o.userData.shellRanges?.map(r=>r.house)||[]))]
     .map(id=>mixed.houses.find(h=>h.id===id)).filter(h=>lotDistance(h.local.origin)<=NEAR_FT)

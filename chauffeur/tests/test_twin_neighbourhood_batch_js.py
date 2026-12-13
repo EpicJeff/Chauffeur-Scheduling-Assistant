@@ -56,6 +56,21 @@ let gpu=0,textures=0;for(const mesh of batches.meshes){mesh.geometry.addEventLis
 batches.dispose();batches.dispose();assert.equal(sourceDisposals,2);assert.equal(extraDisposals,2);assert.equal(gpu,2);assert.equal(textures,6);
 for(const material of mats.values())material.dispose();
 console.log('ok instance fit/palette, two material ids, reflection winding, nine texture units, exact disposal counts');
+// The actual GPU instance-colour path must preserve authored brick hues.
+for(const mid of ['brick_red','brick_brown','brick_buff']){
+ const geometry=new THREE.BoxGeometry(4,3,2),material=new THREE.MeshStandardMaterial({color:'#ffffff'});
+ for(const prop of ['map','normalMap','roughnessMap'])material[prop]=new THREE.Texture();
+ assert.equal(textureUnits(material),6,'three PBR maps plus existing batch data textures');
+ const brick=createTypeBatches({assign,records,height:()=>0,materialFor:()=>({material,colour:'#ffffff'})});
+ brick.add({id:'one'},{source:{brick:geometry},slots:{brick:{slot:'cladding',id:mid,role:'siding'}},dispose(){geometry.dispose();}});
+ for(const mesh of brick.meshes)for(const {id}of mesh.userData.instances){
+  const colour=new THREE.Color();mesh.getColorAt(id,colour);
+  assert.ok(Math.abs(colour.r-colour.g)<1e-6&&Math.abs(colour.g-colour.b)<1e-6,'no palette hue in brick');
+  assert.ok(colour.r>=.94&&colour.r<=1.06,'brick value jitter bounded to six percent');
+ }
+ brick.dispose();for(const prop of ['map','normalMap','roughnessMap'])material[prop].dispose();material.dispose();
+}
+console.log('ok authored brick actual batch colours and unchanged three-map texture usage');
 """
 if __name__ == '__main__':
     code, out = run_node(DRIVER, {'root': ROOT.as_posix()})

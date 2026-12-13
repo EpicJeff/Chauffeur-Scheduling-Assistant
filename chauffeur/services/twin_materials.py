@@ -116,10 +116,14 @@ def builtin_rows(kit_id='modern_farmhouse'):
     ids += [ref['asset'] for ref in refs.values() if ref['asset'] not in ids]
     rows = []
     for mid in dict.fromkeys(ids):
-        color = next((ref['color'] for ref in refs.values() if ref['asset'] == mid), '#b8b0a4')
-        rows.append(dict(id=mid, name=mid.replace('_', ' ').capitalize(), source='builtin',
+        entry = assets.get(mid, {})
+        color = ('#ffffff' if entry.get('source') == 'authored' else
+                 next((ref['color'] for ref in refs.values() if ref['asset'] == mid), '#b8b0a4'))
+        rows.append(dict(id=mid, name=entry.get('name', mid.replace('_', ' ').capitalize()), source='builtin',
                          color=color, thumbnail_url=None, builtin=True, archived=False, revision=0,
+                         tintable=entry.get('tintable', True),
                          params={**deepcopy(DEFAULT_PARAMS), 'tint': color,
+                                 **deepcopy(entry.get('params', {})),
                                  'grass': material_grass({**assets.get(mid, {}), 'id': mid})}))
     for mid, look in BUILTIN_LOOKS.items():
         params = {**deepcopy(DEFAULT_PARAMS), 'tint': look['color'], 'alpha_mode': builtin_alpha_mode(look),
@@ -148,7 +152,7 @@ def _builtin(mid):
     return dict(id=mid, name=row['name'], source='builtin', licence=entry.get('licence'),
                 source_url=entry.get('page'), based_on=None, revision=0, archived=False,
                 created_by=None, updated_at=None, maps=maps, params=params, source_snapshot=None,
-                opacity_derived=False, opacity_derived_mode=False)
+                opacity_derived=False, opacity_derived_mode=False, tintable=row.get('tintable', True))
 
 
 def get(material_id) -> dict:

@@ -119,10 +119,18 @@ function shellLevel(p,storey,plate=9) {
   return {level:levels[0],walls};
 }
 
-export const KIT_MATERIALS=Object.freeze({brick:'red_brick_03',stone:'stacked_stone_wall',stucco:'white_plaster_02',
-  plaster:'white_plaster_02',lap_siding:'brown_planks_05',board_and_batten:'board_and_batten',
-  asphalt_shingle:'bitumen',clay_tile:'clay_roof_tiles',standing_seam:'standing_seam'});
-const materialRef=(key,color,roof=false)=>({id:KIT_MATERIALS[key]||KIT_MATERIALS[roof?ROOF_FALLBACK:WALL_FALLBACK],color});
+export const KIT_MATERIALS=Object.freeze({brick:'brick_red',brick_brown:'brick_brown',brick_buff:'brick_buff',painted_brick:'brick_painted',
+  stone:'stacked_stone_wall',stucco:'white_plaster_02',plaster:'white_plaster_02',lap_siding:'lap_siding_cedar',
+  lap_siding_smooth:'lap_siding_smooth',dutch_lap:'dutch_lap_vinyl',shingle_siding:'shingle_siding',board_and_batten:'board_and_batten',
+  asphalt_shingle:'architectural_shingle',three_tab:'three_tab_shingle',slate:'slate_roof',cedar_shake:'cedar_shake_roof',
+  clay_tile:'clay_roof_tiles',standing_seam:'standing_seam'});
+// These authored albedos carry their own colour. Keep this pure builder usable
+// without a fetched manifest (workers and the template compiler use it too).
+export const UNTINTED_MATERIALS=Object.freeze(['brick_red','brick_brown','brick_buff']);
+export const materialRef=(key,color,roof=false)=>{
+  const id=KIT_MATERIALS[key]||KIT_MATERIALS[roof?ROOF_FALLBACK:WALL_FALLBACK];
+  return {id,color:UNTINTED_MATERIALS.includes(id)?'#ffffff':color};
+};
 const rectArea=r=>(r[2]-r[0])*(r[3]-r[1]);
 const outlineKind=p=>outlineRects(p)?.length??1;
 function signature(r,s) {

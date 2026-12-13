@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { tint, houseGround, litWindows } from './houses.js';
+import { finishTint, houseGround, litWindows } from './houses.js';
 
 const FT=.3048;
 // Count near-ring usage, then fold the rarest finish into its slot's most
@@ -110,7 +110,7 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
             const geometryId=geometryIds.get(f.mirror),id=mesh.addInstance(geometryId);
             mesh.setMatrixAt(id,matrix);
             const paletteKey=descriptor.slot==='roof'?'roof':descriptor.slot==='door'&&f.palette.door?'door':['trim','door','garage'].includes(descriptor.slot)?'trim':'wall';
-            const rgb=['glass','glass-lit'].includes(descriptor.slot)?[1,1,1]:tint(f.palette[paletteKey],entry.colour);
+            const rgb=['glass','glass-lit'].includes(descriptor.slot)?[1,1,1]:finishTint(f.palette[paletteKey],entry.colour,descriptor.id,house);
             const lit=lighting.get(house),mask=lit.reduce((mask,window,i)=>mask+(window+1)*128**i,0);
             mesh.setColorAt(id,glass?new THREE.Vector4(...rgb,mask):new THREE.Color().fromArray(rgb));
             mesh.userData.instances.push({house,type:type.id,id,geometryId,...(glass?{litWindows:lit}: {})});mesh.userData.triangles+=source.index.count/3;

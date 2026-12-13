@@ -419,5 +419,281 @@
     "cost": {
       "texture_px": 1024
     }
+  },
+  "lap_siding_smooth": {
+    "kind": "material",
+    "source": "authored",
+    "source_id": "lap_siding_smooth",
+    "licence": "MIT",
+    "name": "Smooth painted clapboard",
+    "tintable": true,
+    "params": {
+      "tile_ft": [
+        8,
+        2.5
+      ],
+      "tint": "#ffffff"
+    },
+    "files": {
+      "lap_siding_smooth_diff_1k.jpg": null,
+      "lap_siding_smooth_nor_gl_1k.jpg": null,
+      "lap_siding_smooth_rough_1k.jpg": null
+    },
+    "cost": {
+      "texture_px": 1024
+    }
+  },
+  "lap_siding_cedar": {
+    "kind": "material",
+    "source": "authored",
+    "source_id": "lap_siding_cedar",
+    "licence": "MIT",
+    "name": "Cedar-grain fibre-cement lap",
+    "tintable": true,
+    "params": {
+      "tile_ft": [
+        12,
+        3.5
+      ],
+      "tint": "#ffffff"
+    },
+    "files": {
+      "lap_siding_cedar_diff_1k.jpg": null,
+      "lap_siding_cedar_nor_gl_1k.jpg": null,
+      "lap_siding_cedar_rough_1k.jpg": null
+    },
+    "cost": {
+      "texture_px": 1024
+    }
+  },
+  "dutch_lap_vinyl": {
+    "kind": "material",
+    "source": "authored",
+    "source_id": "dutch_lap_vinyl",
+    "licence": "MIT",
+    "name": "Double Dutch lap vinyl",
+    "tintable": true,
+    "params": {
+      "tile_ft": [
+        12,
+        2.667
+      ],
+      "tint": "#ffffff"
+    },
+    "files": {
+      "dutch_lap_vinyl_diff_1k.jpg": null,
+      "dutch_lap_vinyl_nor_gl_1k.jpg": null,
+      "dutch_lap_vinyl_rough_1k.jpg": null
+    },
+    "cost": {
+      "texture_px": 1024
+    }
+  },
+  "shingle_siding": {
+    "kind": "material",
+    "source": "authored",
+    "source_id": "shingle_siding",
+    "licence": "MIT",
+    "name": "Painted cedar shingle siding",
+    "tintable": true,
+    "params": {
+      "tile_ft": [
+        4,
+        2.5
+      ],
+      "tint": "#ffffff"
+    },
+    "files": {
+      "shingle_siding_diff_1k.jpg": null,
+      "shingle_siding_nor_gl_1k.jpg": null,
+      "shingle_siding_rough_1k.jpg": null
+    },
+    "cost": {
+      "texture_px": 1024
+    }
+  },
+  "brick_red": {
+    "kind": "material",
+    "source": "authored",
+    "source_id": "brick_red",
+    "licence": "MIT",
+    "name": "Red running-bond brick",
+    "tintable": false,
+    "params": {
+      "tile_ft": [
+        4,
+        2.667
+      ],
+      "tint": "#ffffff"
+    },
+    "files": {
+      "brick_red_diff_1k.jpg": null,
+      "brick_red_nor_gl_1k.jpg": null,
+      "brick_red_rough_1k.jpg": null
+    },
+    "cost": {
+      "texture_px": 1024
+    }
+  },
+  "brick_brown": {
+    "kind": "material",
+    "source": "authored",
+    "source_id": "brick_brown",
+    "licence": "MIT",
+    "name": "Brown ironspot brick",
+    "tintable": false,
+    "params": {
+      "tile_ft": [
+        4,
+        2.667
+      ],
+      "tint": "#ffffff"
+    },
+    "files": {
+      "brick_brown_diff_1k.jpg": null,
+      "brick_brown_nor_gl_1k.jpg": null,
+      "brick_brown_rough_1k.jpg": null
+    },
+    "cost": {
+      "texture_px": 1024
+    }
+  },
+  "brick_buff": {
+    "kind": "material",
+    "source": "authored",
+    "source_id": "brick_buff",
+    "licence": "MIT",
+    "name": "Buff running-bond brick",
+    "tintable": false,
+    "params": {
+      "tile_ft": [
+        4,
+        2.667
+      ],
+      "tint": "#ffffff"
+    },
+    "files": {
+      "brick_buff_diff_1k.jpg": null,
+      "brick_buff_nor_gl_1k.jpg": null,
+      "brick_buff_rough_1k.jpg": null
+    },
+    "cost": {
+      "texture_px": 1024
+    }
+  },
+  "brick_painted": {
+    "kind": "material",
+    "source": "authored",
+    "source_id": "brick_painted",
+    "licence": "MIT",
+    "name": "Painted running-bond brick",
+    "tintable": true,
+    "params": {
+      "tile_ft": [
+        4,
+        2.667
+      ],
+      "tint": "#ffffff"
+    },
+    "files": {
+      "brick_painted_diff_1k.jpg": null,
+      "brick_painted_nor_gl_1k.jpg": null,
+      "brick_painted_rough_1k.jpg": null
+    },
+    "cost": {
+      "texture_px": 1024
+    }
+  },
+  "architectural_shingle": {
+    "kind": "material",
+    "source": "authored",
+    "source_id": "architectural_shingle",
+    "licence": "MIT",
+    "name": "Architectural asphalt shingles",
+    "tintable": true,
+    "params": {
+      "tile_ft": [
+        6.67,
+        3.75
+      ],
+      "tint": "#ffffff"
+    },
+    "files": {
+      "architectural_shingle_diff_1k.jpg": null,
+      "architectural_shingle_nor_gl_1k.jpg": null,
+      "architectural_shingle_rough_1k.jpg": null
+    },
+    "cost": {
+      "texture_px": 1024
+    }
+  },
+  "three_tab_shingle": {
+    "kind": "material",
+    "source": "authored",
+    "source_id": "three_tab_shingle",
+    "licence": "MIT",
+    "name": "Three-tab asphalt shingles",
+    "tintable": true,
+    "params": {
+      "tile_ft": [
+        6,
+        2.5
+      ],
+      "tint": "#ffffff"
+    },
+    "files": {
+      "three_tab_shingle_diff_1k.jpg": null,
+      "three_tab_shingle_nor_gl_1k.jpg": null,
+      "three_tab_shingle_rough_1k.jpg": null
+    },
+    "cost": {
+      "texture_px": 1024
+    }
+  },
+  "slate_roof": {
+    "kind": "material",
+    "source": "authored",
+    "source_id": "slate_roof",
+    "licence": "MIT",
+    "name": "Natural slate roofing",
+    "tintable": true,
+    "params": {
+      "tile_ft": [
+        5,
+        2.833
+      ],
+      "tint": "#ffffff"
+    },
+    "files": {
+      "slate_roof_diff_1k.jpg": null,
+      "slate_roof_nor_gl_1k.jpg": null,
+      "slate_roof_rough_1k.jpg": null
+    },
+    "cost": {
+      "texture_px": 1024
+    }
+  },
+  "cedar_shake_roof": {
+    "kind": "material",
+    "source": "authored",
+    "source_id": "cedar_shake_roof",
+    "licence": "MIT",
+    "name": "Hand-split cedar shakes",
+    "tintable": true,
+    "params": {
+      "tile_ft": [
+        5,
+        2.5
+      ],
+      "tint": "#ffffff"
+    },
+    "files": {
+      "cedar_shake_roof_diff_1k.jpg": null,
+      "cedar_shake_roof_nor_gl_1k.jpg": null,
+      "cedar_shake_roof_rough_1k.jpg": null
+    },
+    "cost": {
+      "texture_px": 1024
+    }
   }
 }

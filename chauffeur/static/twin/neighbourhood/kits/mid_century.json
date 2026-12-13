@@ -10,6 +10,18 @@
       [
         "brick",
         1
+      ],
+      [
+        "brick_brown",
+        0.65
+      ],
+      [
+        "brick_buff",
+        0.55
+      ],
+      [
+        "painted_brick",
+        0.2
       ]
     ],
     "upper": [
@@ -120,6 +132,10 @@
         [
           "brick",
           1
+        ],
+        [
+          "brick_brown",
+          0.5
         ]
       ]
     },

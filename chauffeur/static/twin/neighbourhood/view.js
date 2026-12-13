@@ -386,7 +386,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           // Nine fixed type slots (trim, door, garage, two glass and porch
           // finishes), plus the existing terrain/road/shell/plant draws.
           const existing=group.children.filter(o=>o.isMesh&&(o.isInstancedMesh?o.count>0:o.geometry.drawRange.count>0)).length;
-          const aliases=materialAliases(finishes,30-existing-9);
+          const aliases=materialAliases(finishes,22-existing-9);
           controller=createTypeBatches({assign,records,height:h,materialFor:typeMaterial,aliases,tag});typeBatches=controller;
           for(const type of planned) {
             try {

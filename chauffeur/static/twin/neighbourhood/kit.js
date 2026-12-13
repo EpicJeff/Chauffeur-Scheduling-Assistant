@@ -20,8 +20,8 @@ export const PART_ROLES = ['wing', 'garage', 'ell', 'projection', 'porch', 'bay'
 export const PART_SIDES = ['left', 'right', 'front', 'back', 'front-left', 'front-right', 'back-left', 'back-right'];
 // Kit material keys. types.js maps each to a library material id; a key whose
 // library entry is missing falls back to WALL_FALLBACK / ROOF_FALLBACK.
-export const WALL_MATERIALS = ['brick', 'stone', 'stucco', 'lap_siding', 'board_and_batten', 'shingle_siding', 'plaster'];
-export const ROOF_MATERIALS = ['asphalt_shingle', 'clay_tile', 'standing_seam', 'slate'];
+export const WALL_MATERIALS = ['brick', 'stone', 'stucco', 'lap_siding', 'board_and_batten', 'shingle_siding', 'plaster', 'brick_brown', 'brick_buff', 'painted_brick', 'lap_siding_smooth', 'dutch_lap'];
+export const ROOF_MATERIALS = ['asphalt_shingle', 'clay_tile', 'standing_seam', 'slate', 'three_tab', 'cedar_shake'];
 export const WALL_FALLBACK = 'plaster';
 export const ROOF_FALLBACK = 'standing_seam';
 export const SPLITS = ['none', 'sill', 'storey'];

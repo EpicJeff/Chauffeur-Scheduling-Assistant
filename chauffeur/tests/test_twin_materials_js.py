@@ -131,7 +131,44 @@ def scenario_later_plan_finish_reaches_unanswered_building_role():
     check(after['house']['siding'] == ['#112233'], after)
 
 
+def scenario_authored_maps_scale_and_manual_tint():
+    from twin_editor_dom import PRELUDE, run_node
+    code, out = run_node(PRELUDE + r"""
+const THREE=await import('three'),loads=[];
+THREE.TextureLoader.prototype.load=function(url,done){
+ loads.push(url);queueMicrotask(()=>done(new THREE.Texture({width:1024,height:1024})));return new THREE.Texture();
+};
+const {kitMaterial,materialSlot}=await import(file('static/twin/twin_library.js'));
+for(const [id,entry]of Object.entries(input.manifest).filter(([,e])=>e.source==='authored')){
+ for(const tier of ['high','low']){
+  const start=loads.length;
+  const material=kitMaterial('preview',{manifest:input.manifest,materials:{preview:{asset:id,color:'#456789'}}},tier);
+  await material.userData.ready;
+  assert.deepEqual(material.userData.tileFt,entry.params.tile_ft);
+  assert.equal(material.color.getHexString(),'456789','hand tint is still permitted, including unpainted brick');
+  assert.equal(material.metalness,0);assert.equal(material.roughness,1);
+  assert.ok(material.map);assert.equal(material.map.colorSpace,THREE.SRGBColorSpace);
+  for(const map of [material.map,material.normalMap,material.roughnessMap].filter(Boolean)){
+   assert.deepEqual(map.repeat.toArray(),entry.params.tile_ft.map(v=>1/v));
+   assert.equal(map.wrapS,THREE.RepeatWrapping);assert.equal(map.wrapT,THREE.RepeatWrapping);
+  }
+  assert.equal(!!material.normalMap,tier==='high');assert.equal(!!material.roughnessMap,tier==='high');
+  assert.ok(loads.slice(start).every(url=>url.includes('/api/house/twin/library/'+id+'/')));
+  material.dispose();
+ }
+ const automatic=materialSlot({id},'siding',{materials:{},manifest:input.manifest},'high',new Map(),()=>null);
+ await automatic.userData.ready;
+ assert.equal(automatic.color.getHexString(),'ffffff','catalogue defaults stay neutral in neighbourhood provider');
+ assert.deepEqual(automatic.userData.tileFt,entry.params.tile_ft);automatic.dispose();
+}
+console.log('ok 12 authored Library previews, real tile dimensions, three maps High / albedo Low, hand tint');
+""", {'root': ROOT.replace('\\', '/'), 'manifest': tl.manifest()})
+    check(code == 0, out)
+    print(out.strip())
+
+
 SCENARIOS = (
+    scenario_authored_maps_scale_and_manual_tint,
     scenario_later_plan_finish_reaches_unanswered_building_role,
     scenario_plan_finishes_alone_reach_every_building,
     scenario_building_finishes_overlay_the_plan_per_building,

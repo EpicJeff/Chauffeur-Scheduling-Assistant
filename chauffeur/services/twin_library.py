@@ -1,4 +1,4 @@
-"""Vetted twin assets and style kits, with an atomic fetch-once disk cache."""
+"""Vetted twin assets and style kits, with an atomic generate/fetch-once cache."""
 import json
 import os
 from pathlib import Path
@@ -87,7 +87,7 @@ def normalize_material_slot(value, *, validate_id=True):
 
 
 def ensure(asset_id: str) -> str:
-    """Return the complete asset directory; failed downloads publish nothing."""
+    """Return the complete asset directory; failed generation/download publishes nothing."""
     from services import twin_store
     assets = manifest()
     asset = assets[asset_id]
@@ -108,12 +108,16 @@ def ensure(asset_id: str) -> str:
             staged = library / f'.{asset_id}-{uuid.uuid4().hex}.tmp'
             staged.mkdir()
             try:
-                for name, url in asset['files'].items():
-                    destination = Path(staged) / name
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    request = Request(url, headers={'User-Agent': 'Chauffeur-Twin/1.0'})
-                    with _urlopen(request, timeout=15) as response:
-                        destination.write_bytes(response.read())
+                if asset.get('source') == 'authored':
+                    from services.twin_texture_recipes import generate
+                    generate(asset_id, staged)
+                else:
+                    for name, url in asset['files'].items():
+                        destination = Path(staged) / name
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        request = Request(url, headers={'User-Agent': 'Chauffeur-Twin/1.0'})
+                        with _urlopen(request, timeout=15) as response:
+                            destination.write_bytes(response.read())
                 # Same-filesystem rename exposes all files together, including
                 # the textures/ directory referenced by a model's glTF.
                 os.rename(staged, target)

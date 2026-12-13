@@ -10,12 +10,20 @@
       [
         "lap_siding",
         1
+      ],
+      [
+        "dutch_lap",
+        0.6
       ]
     ],
     "upper": [
       [
         "lap_siding",
         1
+      ],
+      [
+        "dutch_lap",
+        0.6
       ]
     ],
     "split": [
@@ -116,6 +124,10 @@
         [
           "brick",
           1
+        ],
+        [
+          "brick_brown",
+          0.5
         ]
       ]
     },
