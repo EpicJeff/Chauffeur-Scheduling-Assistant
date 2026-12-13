@@ -457,13 +457,48 @@ await check('kit failures retain shells; valid mix changes rebuild with one kit 
 });
 await check('rejected kit index retries on a later refresh with the same stamp',async()=>{
  const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];let calls=0;
+ const now=Date.now;let clock=now();Date.now=()=>clock;
  const v=mount(d,{kit:input.kit,fetchKitJson:async url=>{if(++calls===1)throw Error('transient kit failure');return JSON.parse(readFileSync(url,'utf8'));}});
  try{
   assert.equal(await v.ready,true);assert.match(v.metrics.error,/transient kit failure/);
   assert.ok(!v.group.children.some(o=>o.isBatchedMesh));
+  const shells=[...v.group.children];assert.equal(await v.reload(),true);assert.equal(calls,1);
+  assert.deepEqual(v.group.children,shells,'back-off keeps existing shells');
+  clock+=30000;
   assert.equal(await v.reload(),true);assert.equal(calls,6);assert.equal(v.metrics.error,undefined);
   assert.ok(v.group.children.some(o=>o.isBatchedMesh),'retry replaces shells');
- }finally{v.dispose();}
+ }finally{v.dispose();Date.now=now;}
+});
+await check('empty, partial and invalid kit files retry with 30-second back-off',async()=>{
+ const now=Date.now;let clock=now();Date.now=()=>clock;
+ try{for(const mode of ['empty','all','partial','invalid']){
+  const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];let calls=0,recovered=false;
+  const v=mount(d,{kit:input.kit,fetchKitJson:async url=>{
+   calls++;const path=url.pathname;
+   if(!recovered){
+    if(mode==='empty'&&path.endsWith('index.json'))return {version:1,kits:[]};
+    if(!path.endsWith('index.json')&&(mode==='all'||path.endsWith('ranch.json'))){
+     if(mode==='invalid')return {};throw Error('kit file offline');
+    }
+   }
+   return JSON.parse(readFileSync(url,'utf8'));
+  }});
+  try{
+   assert.equal(await v.ready,true);assert.ok(v.metrics.error,mode+' reports failure');
+   assert.equal(v.group.children.some(o=>o.isBatchedMesh),['partial','invalid'].includes(mode));
+   const before=calls,meshes=[...v.group.children];
+   assert.equal(await v.reload(),true);assert.equal(await v.setStage(stage),true);
+   assert.equal(calls,before);assert.deepEqual(v.group.children,meshes,'back-off avoids same-stamp rebuilds');
+   clock+=29999;assert.equal(await v.reload(),true);assert.equal(calls,before);
+   // A changed stage still builds without re-fetching during back-off.
+   assert.equal(await v.setStage({...stage,radius:451}),true);assert.equal(calls,before);
+   clock+=1;assert.equal(await v.setStage({...stage,radius:451}),true);assert.equal(calls,before+(mode==='empty'?1:5),'persistent failure retries after 30 seconds');
+   recovered=true;const failedCalls=calls;clock+=30000;
+   assert.equal(await v.reload(),true);assert.equal(calls,failedCalls+5);
+   assert.equal(v.metrics.error,undefined);assert.ok(v.group.children.some(o=>o.isBatchedMesh));
+   const goodCalls=calls;clock+=30000;assert.equal(await v.reload(),true);assert.equal(calls,goodCalls,'success stays cached');
+  }finally{v.dispose();}
+ }}finally{Date.now=now;}
 });
 await check('server mix preserves known weights and defaults only without valid entries',async()=>{
  const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];

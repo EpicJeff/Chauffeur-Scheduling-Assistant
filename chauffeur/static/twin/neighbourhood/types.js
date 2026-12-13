@@ -239,6 +239,31 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
   }
   const colours=spec.colours,lower=materialRef(spec.cladding.lower,colours.wall),upper=materialRef(spec.cladding.upper,colours.wall);
   const split=spec.cladding.split==='none'?null:{height_ft:spec.cladding.split==='storey'?9:3,material:lower};
+  const chimneys=[];
+  let chimneyWall=null;
+  if(spec.chimney){const s=sections[0],[x0,y0,x1,y1]=main.rect,cx=(x0+x1)/2,cy=(y0+y1)/2,ridge=s.ridge==='x';
+    const place=spec.chimney.place;
+    if(place==='ridge')chimneys.push({at:ridge?[x0+(x1-x0)/3,cy]:[cx,y0+(y1-y0)/3],size_ft:[2.5,2]});
+    else {
+      // Try the requested face, the opposite gable end, then the off-centre
+      // back wall. Only solid blocks obstruct a stack (porches have no walls).
+      const ends=ridge?[{at:[x1+1,cy],axis:0},{at:[x0-1,cy],axis:0}]
+        :[{at:[cx,y1+1],axis:1},{at:[cx,y0-1],axis:1}];
+      const back=ridge?{at:[x0+(x1-x0)/3,y1+1],axis:1}:{at:[x0-1,y0+(y1-y0)/3],axis:0};
+      // Keep the existing side-wall position when clear.
+      const side=ridge?back:{at:[x0-1,cy],axis:0};
+      const candidates=place==='end_wall'?[...ends,back]:[side,...ends,back];
+      for(const candidate of candidates){
+        const {at,axis}=candidate,along=1-axis,size_ft=axis?[4,2]:[2,4];
+        const box=[at[0]-size_ft[0]/2,at[1]-size_ft[1]/2,at[0]+size_ft[0]/2,at[1]+size_ft[1]/2];
+        if(box[along]<main.rect[along]-.05||box[along+2]>main.rect[along+2]+.05
+          ||solid.some(b=>[0,1].every(k=>Math.min(box[k+2],b.rect[k+2])-Math.max(box[k],b.rect[k])>.05)))continue;
+        chimneyWall={axis,face:at[axis]<main.rect[axis]?main.rect[axis]:main.rect[axis+2],at};
+        chimneys.push({at,size_ft});break;
+      }
+    }
+    for(const c of chimneys)Object.assign(c,{id:'chimney',top_ft:2.5,material:materialRef(spec.chimney.material,colours.wall),cap:true});
+  }
   let entry=null,groundEdges=[];
   for(let storey=0;storey<Math.max(...solid.map(b=>b.count));storey++){
     const active=solid.filter(b=>b.count>storey),p=unionOutline(active.map(b=>b.rect)),shell=shellLevel(p,storey);
@@ -262,6 +287,15 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
     const reserve=(e,kind,at,width,extra={})=>{if(!e||width<=0)return false;
       if(at-width/2<.75||at+width/2>e.length-.75||e.placed.some(o=>Math.abs(o.at-at)<(o.width+width)/2+(kind==='door'||o.kind==='door'?2:1)))return false;
       e.placed.push({kind,at,width,...extra});return true;};
+    if(chimneyWall){const {axis,face,at}=chimneyWall;
+      for(const e of edges){
+        if(Math.abs(e.a[axis]-face)>.05||Math.abs(e.b[axis]-face)>.05)continue;
+        const centre=(at[0]-e.a[0])*e.dx+(at[1]-e.a[1])*e.dy;
+        // Reserve the 4-ft stack plus 1 ft each side, across split edges and
+        // on every storey. Reservations are never emitted as openings.
+        if(centre+3>0&&centre-3<e.length)e.placed.push({kind:'chimney',at:centre,width:6});
+      }
+    }
     if(!storey){
       groundEdges=edges;
       const fronts=edges.filter(e=>e.front),longest=es=>es.reduce((a,b)=>!a||b.length>a.length?b:a,null);
@@ -297,7 +331,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
           for(const pos of ats)e.placed.push({kind:'window',at:pos,width,...(front&&w.shutters?{shutters:{style:w.shutters}}:{})});
         }
       }
-      for(const o of e.placed){const shift=(a[0]-wall.from[0])*dx+(a[1]-wall.from[1])*dy;
+      for(const o of e.placed.filter(o=>o.kind!=='chimney')){const shift=(a[0]-wall.from[0])*dx+(a[1]-wall.from[1])*dy;
         const sill=o.kind==='window'?2.5:0,height=o.kind==='window'?Math.min(w.height_ft,6):7;
         openings.push({...o,id:'o'+openings.length,wall:wall.id,at:o.at+shift,sill,head:sill+height});
       }
@@ -344,15 +378,6 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       const d={id:'d'+i,roof:s.roof,level:s.level,rect,ridge:across?'x':'y',kind:spec.dormers.form,plate:s.plate,pitch,low_side:across?'x0':'y0',overhang:.25,dormer_of:copy(s.rect),gutters:{x0:false,x1:false,y0:false,y1:false}};
       d.plate-=Math.max(0,ridgeHeight(d)-ridgeHeight(s)+1);sections.push(d);
     }
-  }
-  const chimneys=[];
-  if(spec.chimney){const s=sections[0],[x0,y0,x1,y1]=main.rect,cx=(x0+x1)/2,cy=(y0+y1)/2,ridge=s.ridge==='x';
-    const place=spec.chimney.place,at=place==='ridge'?(ridge?[x0+(x1-x0)/3,cy]:[cx,y0+(y1-y0)/3])
-      :place==='end_wall'?(ridge?[x1+1,cy]:[cx,y1+1]):(ridge?[x0+(x1-x0)/3,y1+1]:[x0-1,cy]);
-    // Wall stacks are 4 ft along the wall and 2 ft deep, flush outside it.
-    // The street is y0; an along-ridge side stack belongs on the back wall.
-    const xFace=place==='end_wall'?ridge:!ridge;
-    chimneys.push({id:'chimney',at,size_ft:place==='ridge'?[2.5,2]:xFace?[2,4]:[4,2],top_ft:2.5,material:materialRef(spec.chimney.material,colours.wall),cap:true});
   }
   return {schema:'chauffeur.twin.plan/2',units:'ft',materials:{},site:{},neighbourhoodType:{id:spec.kit},buildings:[{
     id:'neighbour',name:'Neighbour house',position:[0,0],rotation:0,base:0,levels,walls,openings,rooms:[],porches,chimneys,

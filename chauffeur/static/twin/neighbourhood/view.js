@@ -150,7 +150,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   let settleStage=null,hiddenDepth=0,captureParent=null;
   const materials=new Map();
   let nightGlow=0,typeBatches=null,typesComplete=true;
-  let kitsPromise=null,loadedKits=null,kitsFailed=false;
+  let kitsPromise=null,loadedKits=null,kitsFailed=false,kitsRetryAt=0;
+  const kitsRetryDue=()=>kitsFailed&&Date.now()>=kitsRetryAt;
   let metrics={longestStepMs:0,firstViewMs:0,shellsMs:0};
   function houseMaterial(key) {
     if(!materials.has(key)) {
@@ -254,8 +255,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     if(stopped||!data)return false;
     if(!rect){const attached=!!group.parent;clear();if(attached)onChange(handle);return false;}
     const nextShellsKey=shellKey(),nextKey=buildKey(nextShellsKey);
-    if(key===nextKey&&builtPayload===data&&group.parent&&typesComplete&&!kitsFailed)return true;
-    const reuse=typesComplete&&!kitsFailed&&builtPayload===data&&shellsKey===nextShellsKey&&builtStyle===styleKey(data)
+    if(key===nextKey&&builtPayload===data&&group.parent&&typesComplete&&!kitsRetryDue())return true;
+    const reuse=typesComplete&&!kitsRetryDue()&&builtPayload===data&&shellsKey===nextShellsKey&&builtStyle===styleKey(data)
       ? group.children.filter(o=>o.name.startsWith('neighbourhood-house-')||['neighbourhood-shrubs','neighbourhood-woods'].includes(o.name)) : [];
     const local=tag(new THREE.Group());
     const measured={longestStepMs:0,firstViewMs:0,shellsMs:0};
@@ -337,10 +338,15 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         const distance=f=>distanceFromLot(f.position,opts.lotRect,opts.centre);
         let selected;
         try {
-          kitsPromise??=loadKits(fetchKitJson).catch(error=>{kitsPromise=null;throw error;});
-          loadedKits=await kitsPromise;
+          if(!kitsPromise&&(!kitsFailed||kitsRetryDue()))kitsPromise=loadKits(fetchKitJson).then(result=>{
+            kitsFailed=!result.kits.size||!!result.problems.length;
+            if(kitsFailed){kitsPromise=null;kitsRetryAt=Date.now()+30000;}
+            else kitsRetryAt=0;
+            return result;
+          },error=>{kitsPromise=null;kitsFailed=true;kitsRetryAt=Date.now()+30000;throw error;});
+          if(kitsPromise)loadedKits=await kitsPromise;
           if(!current())return false;
-          if(!loadedKits.kits.size)throw Error(loadedKits.problems.join('; ')||'No neighbourhood kits loaded.');
+          if(!loadedKits?.kits.size)throw Error(loadedKits?.problems.join('; ')||metrics.error||'No neighbourhood kits loaded.');
           if(loadedKits.problems.length)measured.error=loadedKits.problems.join('; ');
           const ids=[...loadedKits.kits.keys()],seen=new Set();
           const validMix=(Array.isArray(data.mix)?data.mix:[]).filter(entry=>{
@@ -351,12 +357,13 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           await wait();if(!current())return false;
           const recordDistance=r=>distance({position:housePosition(r)});
           selected=step(()=>houseTypes(records,{kits:loadedKits.kits,mix,tier,distance:recordDistance,seed:data.seed??0,near:NEAR_MAX}));
-          kitsFailed=false;
           key=buildKey(nextShellsKey,data);
           builtStyle=styleKey(data);
         } catch(error) {
           if(!current())return false;
-          measured.error=String(error?.message||error);kitsFailed=true;typesComplete=true;metrics=measured;onChange(handle);return true;
+          measured.error=String(error?.message||error);
+          if(!kitsFailed){kitsFailed=true;kitsRetryAt=Date.now()+30000;}
+          typesComplete=true;metrics=measured;onChange(handle);return true;
         }
         const assign=Object.fromEntries(Object.entries(selected.assign).filter(([,f])=>distance(f)<=nearFt)
           .sort(([a,f],[b,g])=>distance(f)-distance(g)||a.localeCompare(b)).slice(0,NEAR_MAX));
@@ -401,7 +408,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     setStage(next,{plan:nextPlan=plan}={}) {
       plan=nextPlan;stage=next;
       if(stopped||!payload)return Promise.resolve(false);
-      if(key===buildKey()&&builtPayload===payload&&!kitsFailed)return Promise.resolve(true);
+      if(key===buildKey()&&builtPayload===payload&&!kitsRetryDue())return Promise.resolve(true);
       ++epoch;clearTimeout(timer);settleStage?.(false);
       return new Promise(resolve=>{settleStage=resolve;timer=setTimeout(()=>{settleStage=null;build().then(resolve);},40);});
     },
@@ -415,7 +422,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         ++epoch;clear();payload=null;onChange(handle);return false;
       }
       if(stageFor)stage=stageFor(data);
-      if((group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&key===buildKey(shellKey(),data)&&!kitsFailed) {
+      if((group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&key===buildKey(shellKey(),data)&&!kitsRetryDue()) {
         payload=data;builtPayload=data;onChange(handle);return true;
       }
       payload=data;
