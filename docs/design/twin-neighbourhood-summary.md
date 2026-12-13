@@ -10,6 +10,8 @@ Full design: `docs/design/twin-neighbourhood.md`, section "Revision 6". Pieces 0
 - Dormer styles (Cape Cod, Dutch colonial, bungalow, craftsman, shingle cottage, Tudor, foursquare, saltbox) show dormers on most plans.
 - The style keeps its colours, materials and opening styles.
 
+**Traced from real houses, mostly modern (your rule).** At least 60% of the plans come from 1980 to today, about 25% from 1960 to 1980, and at most 15% from earlier. Modern ones combine real map footprints from recent subdivisions with open-licence street photos, plus published government designs. Builder plans are copyrighted, so they are not copied. Older ones come from public-domain plan books and Library of Congress drawings. Each plan records its source, and the gallery shows it beside that source.
+
 **Fit to each lot.**
 - A plan is picked by the map footprint's shape and proportions, then turned to the street and mirrored.
 - Walls stretch at set lines rather than scaling, so doors, windows and dormers keep real sizes, within ±25% per axis. Area stays within 15% of the map footprint.

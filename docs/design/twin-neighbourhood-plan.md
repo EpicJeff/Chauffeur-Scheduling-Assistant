@@ -209,3 +209,36 @@ Pieces 0 to 3 have landed: piece 0, "Starter style kits", and "24 house styles a
 - The photos are never committed.
 
 ### Task 33: looks, cost and land piece 5 (manager)
+
+## Revision 6 (owner, 2026-12-13): styles as traced template plans
+
+Tasks 28 and 29 are superseded (28's work is committed as 59c0232f and retired in task 39). Task 30 becomes task 40. Pieces 5 to 7 keep tasks 31 to 33 and 15, with the reader writing template plans.
+
+### Task 34: template contract (manager)
+- `static/twin/neighbourhood/templates.js`: the template header schema (`class`, `frontage_ft`, `depth_ft`, `street_face`, `stretch: {x: [ft...], y: [ft...]}`, `optional: [{id, chance, elements}]`, `source: {kind, url, licence, era, note}`), `templateProblems`, `stretchPlan(plan, header, sx, sy)` (walls, openings, roof sections, porches and chimneys move at stretch lines; openings keep sizes; windows re-spaced; ±25%), `pickTemplate(templates, outline, key)` (class, aspect, area ±15%).
+- Audit first: which plan records a template needs (dormers, cross gables, porches and options, awnings, chimneys, garage doors, cladding split, shutters) and how each moves under a stretch.
+- Tests: `tests/test_twin_neighbourhood_templates_js.py`.
+
+### Task 35: sources (Claude job, then manager)
+- Per style, 3 to 5 sources meeting the era rule (at least 60% 1980 to today, about 25% 1960 to 1980, at most 15% older): OSM footprints from post-1980 subdivisions, Commons PD/CC0/CC-BY photos, US government designs; older from PD plan books and HABS. URL, licence and era each. Styles with no modern source flagged. Style list rebalanced (default weights; up to 4 modern styles added: transitional, builder craftsman revival, modern prairie, 2000s two-storey).
+- Output: `work/sources.json` (in the build folder), then the owner sees the era split.
+
+### Task 36: template helper and first style end to end (Codex)
+- `tools/neighbourhood_template.py`: writes standard plan records from a traced description (footprint polygon, levels, roof sections and dormers, openings per wall, porch, chimney, garage), validated by `services.twin_plan.normalize`.
+- First style: 1990s suburban, 3 templates from task 35 sources. Gallery beside sources (manager).
+
+### Task 37: neighbours built from templates (Codex)
+- `types.js`: `houseTypes` picks templates through the kit, stretches, applies optional elements and palette; `specPlan` no longer reached. Bake and view unchanged.
+- Tests: types, bake quality gate on every template, view budgets, hand-made parity.
+
+### Task 38: author all styles (Codex, batches of 6 styles; manager gallery per batch)
+- Footprint variety and dormer tests per style.
+
+### Task 39: Edit in the editor, and retire the volume path (Codex)
+- Audit how the editor loads a document; the style card's "Edit in the editor" opens a template as a scratch house; Save writes a household copy of the style.
+- Remove `specPlan`, compositions, union-wall bands and the `neighbourhoodType` generator gates; hand-made parity.
+
+### Task 14 (carried): geometry worker and cache (Codex)
+
+### Task 40: looks, cost and land piece 4 (manager)
+- Demo street and the owner's house in the owner's views; cost table; Low headroom; new capabilities entry with the bump; review; `land --piece "Houses from real plans"`.

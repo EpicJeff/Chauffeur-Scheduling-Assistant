@@ -275,6 +275,18 @@ Supersedes revision 5's kit schema v2 (volume compositions), "Building it" and t
 - **Footprint variety rule.** In each style at most one template may be a plain box, and only in styles that really are boxes (foursquare, modern box). Every other template has at least two front-plane offsets or a bump-out (bay box, entry projection, garage forward or back), and a jog or ell at the back. Dormer styles (Cape Cod, Dutch colonial, bungalow, craftsman, shingle cottage, Tudor, foursquare, saltbox) show dormers on most templates.
 - **Files.** `static/twin/neighbourhood/kits/<style>/plans/<n>.json`, listed in the kit. Codex authors them with a small offline helper that writes standard plan records. Each is validated by `services.twin_plan.normalize`, built by `buildTwin`, passed through the bake quality gate, and judged by me in the gallery.
 
+### Sources and eras (owner, 2026-12-13)
+
+Approved by the owner in the chat with this addition. Every template is traced from a real house, never invented, and records its source in its header (`source: {kind, url, licence, era, note}`).
+- **Era mix (owner rule).** Mostly modern: at least 60% of all templates from 1980 to today, about 25% from 1960 to 1980, and at most 15% older. The style list is rebalanced to match: the built-in mix and the 24 styles lean to what is built now (1980s to 2000s suburban, neo-traditional, transitional, builder craftsman revival, contemporary farmhouse, modern prairie, modern box). Older styles keep 1 to 2 templates each and a lower default weight.
+- **Modern sources.** Builder plans are copyrighted architectural works and are never copied. Modern templates combine:
+  - real footprints from OpenStreetMap building outlines in post-1980 subdivisions, traced at survey quality (ODbL, attributed);
+  - elevations read from public-domain, CC0 or CC-BY street photos (Wikimedia Commons; attributed);
+  - US government designs where published (for example DOE Zero Energy Ready and Solar Decathlon houses).
+- **Older sources.** Public-domain mail-order plan books (1908 to 1940), Library of Congress HABS measured drawings, and post-war small-house plan books.
+- A style with no usable modern source is flagged to the owner, never filled in by invention.
+- The gallery shows each template beside its source footprint and photo or elevation.
+
 ### Fit to the lot
 
 - Pick a template by the map outline's class and aspect, rotate it to the front, and mirror it when that fits better.
