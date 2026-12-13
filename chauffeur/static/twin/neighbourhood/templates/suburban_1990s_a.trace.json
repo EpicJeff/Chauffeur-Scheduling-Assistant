@@ -1,0 +1,784 @@
+{
+  "id": "suburban_1990s_a",
+  "class": "L",
+  "source": {
+    "kind": "osm",
+    "url": "https://www.openstreetmap.org/way/370800145",
+    "licence": "ODbL",
+    "era": 1996,
+    "note": "Oregon Metro RLIS taxlot 12E35CB01700, YEARBUILT 1996",
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/File:Clackamas_house_Painting-Cascade_Painting_and_Restoration_-_panoramio.jpg",
+      "licence": "CC BY 3.0",
+      "author": "Carl Nurmi / Cascade Painting and Restoration"
+    }
+  },
+  "footprint": [
+    [
+      0,
+      1.5
+    ],
+    [
+      12,
+      1.5
+    ],
+    [
+      12,
+      0
+    ],
+    [
+      36.9,
+      0
+    ],
+    [
+      36.9,
+      6
+    ],
+    [
+      40.5,
+      6
+    ],
+    [
+      40.5,
+      4
+    ],
+    [
+      48.5,
+      4
+    ],
+    [
+      48.5,
+      6
+    ],
+    [
+      51.9,
+      6
+    ],
+    [
+      51.9,
+      8
+    ],
+    [
+      76.4,
+      8
+    ],
+    [
+      76.4,
+      40.4
+    ],
+    [
+      36.9,
+      40.4
+    ],
+    [
+      36.9,
+      29.1
+    ],
+    [
+      0,
+      29.1
+    ]
+  ],
+  "stretch": {
+    "x": [
+      16,
+      55.5
+    ],
+    "y": [
+      32
+    ]
+  },
+  "materials": {
+    "siding": {
+      "id": "brown_planks_05",
+      "color": "#e1dcb8"
+    },
+    "roof": {
+      "id": "bitumen",
+      "color": "#34363a"
+    },
+    "trim": {
+      "id": "painted_trim",
+      "color": "#f5f4ed"
+    },
+    "shutter": {
+      "id": "painted_trim",
+      "color": "#191a1c"
+    },
+    "garage_door": {
+      "id": "painted_trim",
+      "color": "#f5f4ed"
+    },
+    "door": {
+      "id": "painted_trim",
+      "color": "#352b26"
+    }
+  },
+  "levels": [
+    {
+      "id": "garage-single-level",
+      "name": "Single garage bay",
+      "elevation": 0,
+      "ceiling": 8,
+      "outline": [
+        [
+          0,
+          1.5
+        ],
+        [
+          12,
+          1.5
+        ],
+        [
+          12,
+          29.1
+        ],
+        [
+          0,
+          29.1
+        ]
+      ]
+    },
+    {
+      "id": "garage",
+      "name": "Double garage bay",
+      "elevation": 0,
+      "ceiling": 9,
+      "outline": [
+        [
+          12,
+          0
+        ],
+        [
+          36.9,
+          0
+        ],
+        [
+          36.9,
+          29.1
+        ],
+        [
+          12,
+          29.1
+        ]
+      ]
+    },
+    {
+      "id": "main",
+      "name": "Raised main floor",
+      "elevation": 3.25,
+      "ceiling": 9,
+      "outline": [
+        [
+          36.9,
+          6
+        ],
+        [
+          40.5,
+          6
+        ],
+        [
+          40.5,
+          4
+        ],
+        [
+          48.5,
+          4
+        ],
+        [
+          48.5,
+          6
+        ],
+        [
+          51.9,
+          6
+        ],
+        [
+          51.9,
+          8
+        ],
+        [
+          76.4,
+          8
+        ],
+        [
+          76.4,
+          40.4
+        ],
+        [
+          36.9,
+          40.4
+        ]
+      ]
+    },
+    {
+      "id": "upper",
+      "name": "Upper floor",
+      "elevation": 13.25,
+      "ceiling": 8,
+      "outline": [
+        [
+          36.9,
+          6
+        ],
+        [
+          51.9,
+          6
+        ],
+        [
+          51.9,
+          8
+        ],
+        [
+          76.4,
+          8
+        ],
+        [
+          76.4,
+          40.4
+        ],
+        [
+          36.9,
+          40.4
+        ]
+      ]
+    }
+  ],
+  "cladding_split": {
+    "garage-single-level-w0": {
+      "height_ft": 2.5,
+      "material": {
+        "id": "red_brick_03"
+      }
+    },
+    "garage-w0": {
+      "height_ft": 2.5,
+      "material": {
+        "id": "red_brick_03"
+      }
+    }
+  },
+  "openings": {
+    "garage-single-level-w0": [
+      {
+        "id": "garage-single",
+        "kind": "garage",
+        "at": 6,
+        "width": 9,
+        "sill": 0,
+        "head": 7,
+        "style": "raised"
+      }
+    ],
+    "garage-w0": [
+      {
+        "id": "garage-double",
+        "kind": "garage",
+        "at": 16,
+        "width": 16,
+        "sill": 0,
+        "head": 7,
+        "style": "raised"
+      }
+    ],
+    "main-w2": [
+      {
+        "id": "bay-window-left",
+        "kind": "window",
+        "at": 2.1,
+        "width": 3,
+        "sill": 2,
+        "head": 7,
+        "split": "double_hung"
+      },
+      {
+        "id": "bay-window-right",
+        "kind": "window",
+        "at": 5.9,
+        "width": 3,
+        "sill": 2,
+        "head": 7,
+        "split": "double_hung"
+      }
+    ],
+    "main-w6": [
+      {
+        "id": "front-door",
+        "kind": "door",
+        "at": 11.6,
+        "width": 3,
+        "sill": 0,
+        "head": 7
+      },
+      {
+        "id": "porch-window-left",
+        "kind": "window",
+        "at": 17.1,
+        "width": 3,
+        "sill": 2,
+        "head": 7,
+        "split": "double_hung"
+      },
+      {
+        "id": "porch-window-right",
+        "kind": "window",
+        "at": 21.1,
+        "width": 3,
+        "sill": 2,
+        "head": 7,
+        "split": "double_hung"
+      }
+    ],
+    "upper-w0": [
+      {
+        "id": "upper-cross-left",
+        "kind": "window",
+        "at": 5,
+        "width": 3,
+        "sill": 2,
+        "head": 7,
+        "shutters": {
+          "style": "louvred"
+        },
+        "split": "double_hung"
+      },
+      {
+        "id": "upper-cross-right",
+        "kind": "window",
+        "at": 9,
+        "width": 3,
+        "sill": 2,
+        "head": 7,
+        "shutters": {
+          "style": "louvred"
+        },
+        "split": "double_hung"
+      }
+    ],
+    "upper-w2": [
+      {
+        "id": "upper-single",
+        "kind": "window",
+        "at": 10.6,
+        "width": 3,
+        "sill": 2,
+        "head": 7,
+        "shutters": {
+          "style": "louvred"
+        },
+        "split": "double_hung"
+      },
+      {
+        "id": "upper-pair-left",
+        "kind": "window",
+        "at": 17.1,
+        "width": 3,
+        "sill": 2,
+        "head": 7,
+        "shutters": {
+          "style": "louvred"
+        },
+        "split": "double_hung"
+      },
+      {
+        "id": "upper-pair-right",
+        "kind": "window",
+        "at": 21.1,
+        "width": 3,
+        "sill": 2,
+        "head": 7,
+        "shutters": {
+          "style": "louvred"
+        },
+        "split": "double_hung"
+      }
+    ]
+  },
+  "gable_openings": [
+    {
+      "id": "left-gable-vent",
+      "section": "body-main",
+      "gable": "front",
+      "kind": "window",
+      "y": 20,
+      "width": 1,
+      "sill": 4,
+      "head": 5
+    }
+  ],
+  "roof_sections": [
+    {
+      "id": "garage-single-roof",
+      "level": "garage-single-level",
+      "kind": "gable",
+      "rect": [
+        0,
+        1.5,
+        12,
+        29.1
+      ],
+      "ridge": "x",
+      "plate": 8,
+      "pitch": 6,
+      "overhang": 1,
+      "pitch_source": "photos"
+    },
+    {
+      "id": "garage-double-roof",
+      "level": "garage",
+      "kind": "gable",
+      "rect": [
+        12,
+        0,
+        36.9,
+        29.1
+      ],
+      "ridge": "x",
+      "plate": 9,
+      "pitch": 6,
+      "overhang": 1,
+      "pitch_source": "photos"
+    },
+    {
+      "id": "body-main",
+      "level": "upper",
+      "kind": "gable",
+      "rect": [
+        36.9,
+        8,
+        76.4,
+        40.4
+      ],
+      "ridge": "x",
+      "plate": 21.25,
+      "pitch": 8,
+      "overhang": 1,
+      "pitch_source": "photos"
+    },
+    {
+      "id": "body-cross",
+      "level": "upper",
+      "kind": "gable",
+      "rect": [
+        36.9,
+        6,
+        51.9,
+        24.2
+      ],
+      "ridge": "y",
+      "plate": 21.25,
+      "pitch": 10,
+      "overhang": 1,
+      "pitch_source": "photos"
+    },
+    {
+      "id": "bay-pent",
+      "level": "main",
+      "kind": "shed",
+      "rect": [
+        40.5,
+        4,
+        48.5,
+        6
+      ],
+      "low_side": "y0",
+      "plate": 11.5,
+      "pitch": 4,
+      "overhang": 0.5,
+      "pitch_source": "photos"
+    },
+    {
+      "id": "porch-front-roof",
+      "level": "main",
+      "kind": "shed",
+      "rect": [
+        51.9,
+        0,
+        83.3,
+        8
+      ],
+      "low_side": "y0",
+      "plate": 11,
+      "pitch": 3.5,
+      "overhang": 0.5,
+      "pitch_source": "photos",
+      "porch": true
+    },
+    {
+      "id": "porch-wrap-roof",
+      "level": "main",
+      "kind": "shed",
+      "rect": [
+        76.4,
+        8,
+        83.3,
+        12.3
+      ],
+      "low_side": "x1",
+      "plate": 11,
+      "pitch": 3.5,
+      "overhang": 0.5,
+      "pitch_source": "photos",
+      "porch": true
+    }
+  ],
+  "porches": [
+    {
+      "id": "front-porch",
+      "floor": 3.25,
+      "polygon": [
+        [
+          51.9,
+          0
+        ],
+        [
+          83.3,
+          0
+        ],
+        [
+          83.3,
+          12.3
+        ],
+        [
+          76.4,
+          12.3
+        ],
+        [
+          76.4,
+          8
+        ],
+        [
+          51.9,
+          8
+        ]
+      ],
+      "columns": [
+        {
+          "at": [
+            53.5,
+            0
+          ],
+          "size": 0.65
+        },
+        {
+          "at": [
+            65,
+            0
+          ],
+          "size": 0.65
+        },
+        {
+          "at": [
+            74,
+            0
+          ],
+          "size": 0.65
+        },
+        {
+          "at": [
+            81,
+            0
+          ],
+          "size": 0.65
+        }
+      ],
+      "sides": {
+        "type": "railing",
+        "lower": "pickets",
+        "rail_in": 36,
+        "skip": [
+          [
+            76.4,
+            10.15
+          ],
+          [
+            64.15,
+            8
+          ],
+          [
+            51.9,
+            4
+          ]
+        ]
+      },
+      "stairs": [
+        {
+          "at": [
+            69,
+            0
+          ],
+          "width_ft": 4,
+          "riser_in": 7,
+          "tread_in": 11
+        }
+      ]
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "pier-0",
+      "kind": "brick-pier",
+      "level": "main",
+      "rect": [
+        52.5,
+        -1,
+        54.5,
+        1
+      ],
+      "height": 3,
+      "z0": 0,
+      "color": "#825f51"
+    },
+    {
+      "id": "pier-1",
+      "kind": "brick-pier",
+      "level": "main",
+      "rect": [
+        64,
+        -1,
+        66,
+        1
+      ],
+      "height": 3,
+      "z0": 0,
+      "color": "#825f51"
+    },
+    {
+      "id": "pier-2",
+      "kind": "brick-pier",
+      "level": "main",
+      "rect": [
+        73,
+        -1,
+        75,
+        1
+      ],
+      "height": 3,
+      "z0": 0,
+      "color": "#825f51"
+    },
+    {
+      "id": "pier-3",
+      "kind": "brick-pier",
+      "level": "main",
+      "rect": [
+        80,
+        -1,
+        82,
+        1
+      ],
+      "height": 3,
+      "z0": 0,
+      "color": "#825f51"
+    },
+    {
+      "id": "rear-metal-flue",
+      "kind": "flue",
+      "level": "upper",
+      "rect": [
+        39.5,
+        28,
+        40.1,
+        28.6
+      ],
+      "z0": 16.6,
+      "height": 3,
+      "color": "#85878a"
+    }
+  ],
+  "estimates": [
+    "The OSM perimeter is a roof outline. Wall front is y=6 at the cross gable, y=8 at the entry, y=4 at the 8 ft box bay; porch is separate.",
+    "Single bay is 12 ft wide and set back 1.5 ft. Double door is centred 28 ft from the left. These centres leave blank garage wall for a cut.",
+    "A 1 ft inter-floor band puts upper floor at 13.25 ft; main ridge is 32.05 ft above grade, below the approximate 35 ft mapped maximum.",
+    "Opening centres, trim, shutters, overhangs, column centres, 2 ft square piers, stair width and flue dimensions are photo estimates.",
+    "The stair at x=69 reaches the shared porch landing to the right of the door. Its 7 in risers produce six rises to the 3.25 ft floor.",
+    "The flue and brick piers are ordinary fixture boxes; a gable window is used for the small vent, since no procedural flue, pier cladding or louvred vent record exists."
+  ],
+  "wall_segments": {
+    "garage-single-level-w1": [
+      {
+        "from": [
+          12,
+          1.5
+        ],
+        "to": [
+          12,
+          29.1
+        ],
+        "exterior": false
+      }
+    ],
+    "garage-w3": [
+      {
+        "from": [
+          12,
+          29.1
+        ],
+        "to": [
+          12,
+          1.5
+        ],
+        "exterior": false
+      },
+      {
+        "from": [
+          12,
+          1.5
+        ],
+        "to": [
+          12,
+          0
+        ],
+        "exterior": true
+      }
+    ],
+    "garage-w1": [
+      {
+        "from": [
+          36.9,
+          0
+        ],
+        "to": [
+          36.9,
+          6
+        ],
+        "exterior": true
+      },
+      {
+        "from": [
+          36.9,
+          6
+        ],
+        "to": [
+          36.9,
+          29.1
+        ],
+        "exterior": false
+      }
+    ],
+    "main-w9": [
+      {
+        "from": [
+          36.9,
+          40.4
+        ],
+        "to": [
+          36.9,
+          29.1
+        ],
+        "exterior": true
+      },
+      {
+        "from": [
+          36.9,
+          29.1
+        ],
+        "to": [
+          36.9,
+          6
+        ],
+        "exterior": false
+      }
+    ]
+  }
+}

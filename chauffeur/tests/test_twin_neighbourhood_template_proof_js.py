@@ -1,0 +1,176 @@
+"""One photo-traced ordinary plan, including actual build and bake geometry.
+
+Run as a plain script. All Node and subprocess scratch lives in TEMP.
+"""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from twin_editor_dom import run_node
+from services.twin_plan import normalize
+
+TEMPLATE = ROOT / 'static/twin/neighbourhood/templates/suburban_1990s_a.json'
+
+# Reuse the exact source geometry gates from the bake regression, rather than
+# another approximation of what a complete wall or joined roof means.
+from test_twin_neighbourhood_bake_js import DRIVER as BAKE_DRIVER
+from test_twin_neighbourhood_types_js import LOADER
+
+GATES = BAKE_DRIVER[BAKE_DRIVER.index('function quality('):BAKE_DRIVER.index('const release=')]
+
+DRIVER = LOADER.split("const {houseTypes", 1)[0] + r"""
+const THREE=await import('three');
+const R=await import(file('static/twin/twin_roof.js'));
+const {buildTwin}=await import(file('static/twin/twin_generator.js'));
+const {bakeType,SLOTS,disposeBuiltTwin}=await import(file('static/twin/neighbourhood/bake.js'));
+const T=await import(file('static/twin/neighbourhood/templates.js'));
+const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
+""" + GATES + r"""
+const template=input.template,plan=template.plan,b=plan.buildings[0];
+let count=0;const failures=[];
+const test=async(name,fn)=>{try{await fn();count++;console.log('ok',name);}catch(error){failures.push(name);console.log('FAIL',name,error.stack);}};
+const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-7,`${a} != ${b}`);
+const area=p=>Math.abs(p.reduce((n,a,i)=>{const c=p[(i+1)%p.length];return n+a[0]*c[1]-a[1]*c[0];},0)/2);
+const openingPoint=(b,o)=>{const w=b.walls.find(w=>w.id===o.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);return w.from.map((v,i)=>v+(w.to[i]-v)*o.at/l);};
+const bounds=p=>[Math.min(...p.map(p=>p[0])),Math.min(...p.map(p=>p[1])),Math.max(...p.map(p=>p[0])),Math.max(...p.map(p=>p[1]))];
+const corners=r=>[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
+const clearPoint=(p,radius=0)=>{for(const [axis,k]of [['x',0],['y',1]])for(const line of template.stretch[axis])assert.ok(Math.abs(p[k]-line)>=radius+1-1e-7,`feature ${p} near ${axis}=${line}`);};
+const discrete=p=>{const r=bounds(p);for(const [axis,k]of [['x',0],['y',1]])for(const line of template.stretch[axis])assert.ok(r[k+2]<=line-1+1e-7||r[k]>=line+1-1e-7,`discrete feature ${r} crosses ${axis}=${line}`);};
+await test('template header and class',()=>{
+ assert.equal(template.class,'L');assert.deepEqual(T.templateProblems(template),[]);
+});
+await test('wall bounds and ordinary schema',()=>{
+ const r=bounds(b.walls.flatMap(w=>[w.from,w.to]));close(template.frontage_ft,r[2]-r[0]);close(template.depth_ft,r[3]-r[1]);
+ assert.equal(plan.schema,'chauffeur.twin.plan/2');assert.equal(plan.neighbourhoodType,undefined);
+});
+await test('zero stretch is the exact identity',()=>assert.deepEqual(T.stretchPlan(plan,template.stretch,[0,0]),plan));
+await test('stretch lines clear discrete features and structural breaks',()=>{
+ for(const w of b.walls){clearPoint(w.from);clearPoint(w.to);}
+ for(const o of b.openings){
+  if(o.wall){const w=b.walls.find(w=>w.id===o.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]),p=openingPoint(b,o);discrete([-1,1].map(s=>p.map((v,i)=>v+s*o.width/2*(w.to[i]-w.from[i])/l)));}
+  else {const s=b.roof.sections.find(s=>s.id===o.section),k=s.ridge==='x'?1:0,p=[s.rect[0],s.rect[1]];p[k]=o[k?'y':'x'];discrete([-1,1].map(sign=>p.map((v,i)=>v+(i===k?sign*o.width/2:0))));}
+ }
+ for(const s of b.roof.sections){
+  // Boundary lines, step ends and gable/eave ends stay clear. Continuous
+  // main/garage sections may cross a line. Attached roofs stay rigid.
+  for(const p of corners(s.rect))clearPoint(p);
+  if(s.dormer_of||s.id.includes('cross')||s.id.includes('bay'))discrete(corners(s.rect));
+ }
+ for(const p of b.porches){for(const v of p.polygon)clearPoint(v);for(const c of p.columns)clearPoint(c.at,Math.max(c.size,c.base_size||0)/2);for(const s of p.stairs)discrete([[s.at[0]-s.width_ft/2,s.at[1]-6],[s.at[0]+s.width_ft/2,s.at[1]]]);}
+ for(const c of b.chimneys||[])discrete([c.at.map((v,i)=>v-c.size_ft[i]/2),c.at.map((v,i)=>v+c.size_ft[i]/2)]);
+ for(const f of b.fixtures||[])if(f.rect)discrete(corners(f.rect));
+});
+await test('unknown coordinate field fails closed, without mutating input',()=>{
+ const p=structuredClone(plan);p.buildings[0].walls[0].future_point=[1,2];
+ assert.throws(()=>T.stretchPlan(p,template.stretch,[1,1]),/unknown/i);
+ const q=structuredClone(plan);q.buildings[0].walls[0].future_x=2;
+ assert.throws(()=>T.stretchPlan(q,template.stretch,[0,0]),/unknown/i);
+});
+const deltas=[[0,0],[-.2*template.frontage_ft,0],[.2*template.frontage_ft,0],[0,-.2*template.depth_ft],[0,.2*template.depth_ft],[-.2*template.frontage_ft,-.2*template.depth_ft],[.2*template.frontage_ft,.2*template.depth_ft],[-.2*template.frontage_ft,.2*template.depth_ft],[.2*template.frontage_ft,-.2*template.depth_ft]];
+const original=JSON.stringify(plan);
+const variants=[];
+for(const delta of deltas)await test('fixed feature sizes and exact area '+delta,()=>{
+ const p=T.stretchPlan(plan,template.stretch,delta),c=p.buildings[0];variants.push(p);
+ assert.equal(JSON.stringify(plan),original);
+ for(const o of b.openings){const n=c.openings.find(n=>n.id===o.id);assert.deepEqual([n.width,n.sill,n.head],[o.width,o.sill,o.head]);if(o.wall){const w=c.walls.find(w=>w.id===n.wall),len=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);assert.ok(n.at-n.width/2>=-1e-7&&n.at+n.width/2<=len+1e-7,o.id+' fits moved wall');}}
+ for(let i=0;i<b.porches.length;i++){const a=b.porches[i],d=c.porches[i];assert.deepEqual(d.columns.map(c=>[c.size,c.base_size,c.base_height]),a.columns.map(c=>[c.size,c.base_size,c.base_height]));assert.deepEqual(d.stairs.map(s=>[s.width_ft,s.riser_in,s.tread_in]),a.stairs.map(s=>[s.width_ft,s.riser_in,s.tread_in]));}
+ for(let i=0;i<b.roof.sections.length;i++)assert.equal(c.roof.sections[i].pitch,b.roof.sections[i].pitch);
+ for(let i=0;i<b.fixtures.length;i++){const a=b.fixtures[i],n=c.fixtures[i];close(n.rect[2]-n.rect[0],a.rect[2]-a.rect[0]);close(n.rect[3]-n.rect[1],a.rect[3]-a.rect[1]);assert.equal(n.height,a.height);}
+ const foot=T.templateFootprint(template),moved=T.templateFootprint({...template,plan:p});
+ // Independent strip-area calculation: added full-axis strips plus the
+ // intersection term for every x/y cut lying inside the wall footprint.
+ const inside=([x,y])=>{let hit=false;for(let i=0,j=foot.length-1;i<foot.length;j=i++){const a=foot[i],d=foot[j];if((a[1]>y)!==(d[1]>y)&&x<(d[0]-a[0])*(y-a[1])/(d[1]-a[1])+a[0])hit=!hit;}return hit;};
+ const span=(axis,line)=>{const k=axis==='x'?0:1,kn=1-k,inter=[];for(let i=0;i<foot.length;i++){const a=foot[i],d=foot[(i+1)%foot.length];if((a[k]>line)!==(d[k]>line))inter.push(a[kn]+(d[kn]-a[kn])*(line-a[k])/(d[k]-a[k]));}inter.sort((a,b)=>a-b);return inter.reduce((n,v,i)=>n+(i%2?v:-v),0);};
+ const sx=template.stretch.x,sy=template.stretch.y;
+ const expected=area(foot)+delta[0]/sx.length*sx.reduce((n,x)=>n+span('x',x),0)+delta[1]/sy.length*sy.reduce((n,y)=>n+span('y',y),0)+delta[0]*delta[1]/sx.length/sy.length*sx.reduce((n,x)=>n+sy.filter(y=>inside([x,y])).length,0);
+ close(area(moved),expected);
+});
+await test('all editor fixture coordinates move, wall openings are remeasured',()=>{
+ const p=T.stretchPlan(input.editor,{x:[15],y:[12]},[4,6]),c=p.buildings[0],before=input.editor.buildings[0];
+ assert.deepEqual(c.rooms[0].polygon,T.stretchPoints(before.rooms[0].polygon,{x:[15],y:[12]},[4,6]));
+ assert.equal(c.openings[1].at,20);assert.deepEqual(c.roof.sections[0].rect,[-2,-3,42,33]);
+ const rear=structuredClone(input.editor);rear.buildings[0].openings[1].at=30;
+ assert.equal(T.stretchPlan(rear,{x:[15],y:[12]},[4,6]).buildings[0].openings[1].at,34,'reversed wall remeasures from moved start');
+ assert.deepEqual(p.site,input.editor.site,'site is independent of building-local stretch');
+ assert.deepEqual(c.position,before.position,'world placement stays fixed');
+ const extra=structuredClone(plan),e=extra.buildings[0];
+ e.fixtures=[{id:'f',rect:[-40,-18,-38,-16],level:'garage',height:2}];e.lights=[{id:'l',at:[-39,-17],level:'garage'}];e.chimneys=[{id:'c',at:[-39,-17],size_ft:[2,2]}];e.roof.sections[0].dormer_of=[-40,-18,-38,-16];
+ const m=T.stretchPlan(extra,template.stretch,[4,6]).buildings[0];assert.deepEqual(m.fixtures[0].rect,[-42,-21,-40,-19]);assert.deepEqual(m.lights[0].at,[-41,-20]);assert.deepEqual(m.chimneys[0].size_ft,[2,2]);assert.deepEqual(m.roof.sections[0].dormer_of,[-42,-21,-40,-19]);
+ e.roof.sections[0].support={kind:'post',at:{'0':[-39,-17]},size_ft:.5};
+ assert.deepEqual(T.stretchPlan(extra,template.stretch,[4,6]).buildings[0].roof.sections[0].support.at,{'0':[-41,-20]});
+ e.roof.sections[0].roof_frame={origin:[0,0],angle:.5};
+ assert.throws(()=>T.stretchPlan(extra,template.stretch,[4,6]),/unsupported coordinate frame/);
+});
+for(const [i,p]of variants.entries())await test('ordinary buildTwin '+deltas[i],async()=>{
+ const t=buildTwin(p,input.kit,'high',{viewing:true});await t.ready;
+ try{
+  assert.deepEqual(t.notes||[],[]);const parts=[];t.root.traverse(o=>{if(o.isMesh)parts.push(o.userData,...(o.geometry.userData.snapRanges||[]),...(o.userData.snapRanges||[]));});
+  const owns=id=>parts.some(d=>d.pieceId===id);
+  for(const id of ['garage-single','garage-double','body-cross','bay-pent','front-porch'])assert.ok(owns(id),'built '+id);
+  for(const f of p.buildings[0].fixtures)assert.ok(owns(f.id),'built '+f.id);
+  assert.deepEqual(p.buildings[0].openings.filter(o=>o.kind==='garage').map(o=>o.width).sort((a,b)=>a-b),[9,16]);
+  for(const o of p.buildings[0].openings.filter(o=>o.shutters))assert.ok(parts.some(d=>d.pieceId===o.id&&String(d.part||d.bakePart).includes('shutter')),'built shutters '+o.id);
+  assert.equal(p.buildings[0].openings.filter(o=>o.shutters).length,5);
+  assert.ok(parts.some(d=>String(d.part||d.kind).includes('stair')),'built porch stair');
+  for(let j=0;j<4;j++)assert.ok(owns('post:front-porch:'+j),'built porch column '+j);
+ }finally{disposeBuiltTwin(t);}
+});
+for(const i of [0,5,6])await test('existing neighbourhood source bake quality '+deltas[i],async()=>{
+ const p=variants[i],bake=await bakeType(p,input.kit,'high');
+ try{
+  const errors=[];for(const check of [()=>quality(bake,'template'),()=>continuity(bake.source,p,'template'),()=>roofContinuity(bake.source,p,'template')])try{check();}catch(e){errors.push(e.message);}
+  const ranges=Object.values(bake.source).flatMap(g=>g.userData.partRanges||[]);
+  console.log('BAKE_DETAIL',JSON.stringify({delta:deltas[i],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),stats:bake.stats,fixtureParts:ranges.filter(r=>r.kind==='fixture').length,errors}));
+  assert.deepEqual(errors,[]);
+ }finally{bake.dispose();}
+});
+console.log(`${count} proof checks passed; ${failures.length} failed`);
+console.log('STRETCHED_PLANS '+JSON.stringify(variants));
+if(failures.length)process.exitCode=1;
+"""
+
+
+def main():
+    template = json.loads(TEMPLATE.read_text(encoding='utf-8'))
+    normalized, notes = normalize(template['plan'])
+    assert not notes, notes
+    assert normalized == template['plan'], 'authored plan must already be normalized'
+    assert normalize(normalized) == (normalized, [])
+    print('ok Python normalize preserves every record and id')
+    with tempfile.TemporaryDirectory(prefix='chauffeur_template_proof_') as scratch:
+        generated = Path(scratch) / 'template.json'
+        subprocess.run([sys.executable, str(ROOT / 'tools/neighbourhood_template.py'),
+                        str(TEMPLATE.with_suffix('.trace.json')), str(generated)], check=True)
+        assert json.loads(generated.read_text(encoding='utf-8')) == template
+    print('ok offline helper reproduces the committed template')
+    kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
+    manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
+    kit['manifest'] = {k: {**v, 'files': {}} for k, v in manifest.items()}
+    editor = json.loads((ROOT / 'tests/fixtures/twin_edit_house.plan.json').read_text(encoding='utf-8'))
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), template=template, kit=kit, editor=editor), timeout=240)
+    for line in output.splitlines():
+        if not line.startswith('STRETCHED_PLANS '):
+            print(line)
+    if code is None:
+        raise RuntimeError('Node is required for this proof')
+    plans = json.loads(next(line.removeprefix('STRETCHED_PLANS ') for line in output.splitlines() if line.startswith('STRETCHED_PLANS ')))
+    for plan in plans:
+        normalized, notes = normalize(plan)
+        assert not notes, notes
+        assert normalized == plan
+    from services.twin_house_saves import _normalize
+    for suffix, plan in [('', plans[0]), ('_s080', plans[1]), ('_s120', plans[2])]:
+        path = ROOT / f'tests/fixtures/neighbourhood_template_suburban_1990s_a{suffix}.house.json'
+        document = json.loads(path.read_text(encoding='utf-8'))
+        assert document['model'] == plan
+        _normalize(document)  # Same pure validator used by house_capture upload.
+    print('ok 9 stretched plans normalize and 3 house exports pass upload validation')
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())

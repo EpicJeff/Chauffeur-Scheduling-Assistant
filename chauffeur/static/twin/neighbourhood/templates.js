@@ -18,10 +18,12 @@ const bounds = p => [Math.min(...p.map(v=>v[0])), Math.min(...p.map(v=>v[1])), M
 const num = v => typeof v === 'number' && Number.isFinite(v);
 const point = v => Array.isArray(v) && v.length === 2 && v.every(num);
 
-// The template's footprint: the outline of its ground level.
+// A split-level house can carry its complete wall footprint explicitly;
+// otherwise use the ground level's outline as before. Never use the roof or
+// porch perimeter for frontage, area or fitting.
 export function templateFootprint(t) {
   const b = t?.plan?.buildings?.[0], level = b?.levels?.find(l => Math.abs(l.elevation||0) < EPS) || b?.levels?.[0];
-  return level?.outline || null;
+  return b?.footprint || level?.outline || null;
 }
 
 // Rectangle, L, T or U from a front-aligned outline, by its inside (concave)
@@ -114,4 +116,87 @@ export function pickTemplate(templates, outline, key) {
 // opening `at` re-measured from the moved wall start, roof section rects and
 // dormer_of, porches and their columns and stairs, chimneys, fixtures, lights.
 // Unknown coordinate fields throw, so a new editor record is never left behind.
-export function stretchPlan() { throw new Error('stretchPlan: task 36'); }
+export function stretchPlan(plan, stretch, delta) {
+  if (plan?.schema !== 'chauffeur.twin.plan/2' || plan.buildings?.length !== 1
+    || !point(delta) || !['x','y'].every(k => Array.isArray(stretch?.[k]) && stretch[k].length && stretch[k].every(num))) {
+    throw new Error('stretchPlan: expected one plan/2 building, stretch lines and finite deltas');
+  }
+  const move = p => stretchPoints([p], stretch, delta)[0];
+  const axis = (v, k) => stretchValue(v, stretch[k], delta[k === 'x' ? 0 : 1]);
+  const rect = r => [...move(r.slice(0, 2)), ...move(r.slice(2, 4))];
+  // Explicit field vocabulary. Unknown data is inspected even for [0,0]: an
+  // identity request must not hide a coordinate which a later fit would lose.
+  // Non-coordinate metadata is opaque; dimensions/vectors keep their units.
+  const opaque = new Set(['src','materials','material','faces','plane_materials','cladding_split',
+    'foundation','shutters','style','styles','gambrel','pitches','ends','gutters','downspouts',
+    'gutter_ack','plane_edges','flags','choices','confidence','why','name','id','state',
+    'kind','level','wall','section','roof','device','entity','room','gable',
+    'exterior','thickness','height','width','depth','length','size','size_ft','base_size','base_height',
+    'top_ft','cap','floor','floor_offset_ft','elevation','ceiling','half','base','rotation',
+    'pitch','plate','overhang','pitch_source','ridge','low_side','sill','head','screened',
+    'flat_ceiling','porch_beam','gutter','porch','rail','railing','rail_height','risers','rise_to',
+    'width_ft','riser_in','tread_in','rail_height_ft','rail_style','rail_sides','z0','z','scale',
+    'surface','power','intensity','color','distance','decay','angle','penumbra','offset','offset_ft',
+    'normal','direction','up','uv','type','asset','closed','edge','side','fraction','at_fraction',
+    'lower','rail_in','floor','wall_offset','inset_ft','spacing_ft','count','roll','scale_axes',
+    'mirror_x','mirror_y','tint','casts_shadow','visible_in','model_materials','object_kind',
+    'hinge','swing','lites','split','panels','thickness_ft','fascia','gable_beam','gable_ends',
+    'underside','wall_attachments','setting','open','eave','brackets','part','text','piece']);
+  const pts = new Set(['from','to','at','position','point','centre','center','origin']);
+  const polys = new Set(['footprint','outline','polygon','points','polyline','skip','area']);
+  const rects = new Set(['rect','block_rect','dormer_of']);
+  const collections = new Set(['levels','walls','openings','rooms','stairs','porches','columns',
+    'chimneys','fixtures','lights','items','anchors','sections','extensions','roofs','dormers',
+    'joints','edges','sides','porches_detail','host','support']);
+  function walk(value, path, context) {
+    if (!value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map((v,i)=>walk(v,`${path}[${i}]`,context));
+    const out = {};
+    for (const [key,v] of Object.entries(value)) {
+      const where = `${path}.${key}`;
+      if (key === 'position' && context === 'building') out[key] = structuredClone(v);
+      else if (key === 'at' && context === 'support' && v && typeof v === 'object' && !Array.isArray(v)) {
+        out[key] = Object.fromEntries(Object.entries(v).map(([id,p])=>{
+          if (!point(p)) throw new Error(`stretchPlan: unknown coordinate ${where}.${id}`);
+          return [id,move(p)];
+        }));
+      }
+      else if (pts.has(key) && point(v)) out[key] = move(v);
+      else if (polys.has(key) && Array.isArray(v) && v.every(point)) out[key] = v.map(move);
+      else if (rects.has(key) && Array.isArray(v) && v.length === 4 && v.every(num)) out[key] = rect(v);
+      else if (['x','x0','x1','to_x'].includes(key) && num(v)) out[key] = axis(v,'x');
+      else if (['y','y0','y1','to_y'].includes(key) && num(v)) out[key] = axis(v,'y');
+      else if (key === 'at' && num(v) && context === 'openings') out[key] = v; // remeasure below
+      else if (key === 'roof_frame') {
+        // A rotated local roof rect cannot be stretched on world X/Y and
+        // remain a rect in that frame. Refuse it rather than silently drift.
+        if (!v || v.angle !== 0 || !point(v.origin) || Object.keys(v).some(k=>!['angle','origin'].includes(k))) {
+          throw new Error(`stretchPlan: unsupported coordinate frame ${where}`);
+        }
+        out[key] = {angle:0,origin:move(v.origin)};
+      }
+      else if (key === 'roof' && context === 'building') out[key] = walk(v,where,'roof');
+      else if (key === 'porch' && context === 'building' && v && typeof v === 'object') out[key] = walk(v,where,'porches');
+      else if (key === 'flags' || key === 'choices') out[key] = walk(v,where,key);
+      else if (collections.has(key)) out[key] = walk(v,where,key);
+      else if (opaque.has(key)) out[key] = structuredClone(v);
+      else throw new Error(`stretchPlan: unknown field ${where}`);
+    }
+    return out;
+  }
+  const result = structuredClone(plan), old = plan.buildings[0];
+  const b = result.buildings[0] = walk(old,'building','building');
+  if (delta.every(v=>v === 0)) return structuredClone(plan);
+  for (const opening of b.openings || []) {
+    if (!opening.wall) continue;
+    const before = old.openings.find(o=>o.id === opening.id);
+    const w = old.walls.find(w=>w.id === opening.wall), moved = b.walls.find(w=>w.id === opening.wall);
+    if (!w || !moved) throw new Error(`stretchPlan: unknown opening wall ${opening.wall}`);
+    const length = Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
+    const p = move(w.from.map((v,k)=>v+(w.to[k]-v)*before.at/length));
+    const dx = moved.to[0]-moved.from[0], dy = moved.to[1]-moved.from[1], nextLength = Math.hypot(dx,dy);
+    if (!nextLength) throw new Error('stretchPlan: collapsed wall');
+    opening.at = ((p[0]-moved.from[0])*dx+(p[1]-moved.from[1])*dy)/nextLength;
+  }
+  return result;
+}
