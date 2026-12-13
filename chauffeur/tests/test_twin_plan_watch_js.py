@@ -10,7 +10,8 @@ let polls=[];globalThis.setInterval=fn=>{polls.push(fn);return polls.length;};gl
 document.hidden=false;location.search='';
 let revision={round:1,site:'a',stage:'a',kit_id:'kit'},reads=[],rebuilds=[],sites=[],stages=[],pending=null,bakeRefreshes=0;
 const plan={buildings:[]};
-const view={plan,bake:{async refresh(){bakeRefreshes++;}}, async rebuild(p,options){rebuilds.push([p,options]);this.plan=p;},setSite:s=>sites.push(s),setStage:s=>stages.push(s)};
+let neighbourhoodReloads=0;
+const view={plan,bake:{async refresh(){bakeRefreshes++;}}, reloadNeighbourhood(){neighbourhoodReloads++;},async rebuild(p,options){rebuilds.push([p,options]);this.plan=p;},setSite:s=>sites.push(s),setStage:s=>stages.push(s)};
 const api=async path=>{
  reads.push(path);
  const body=JSON.stringify(path.endsWith('/revision')?{...revision}:path.includes('/kit/')?{materials:{},manifest:{}}:{round:revision.round,plan:{buildings:[],tag:revision.round},site:{bearing:revision.site},stage:{radius:100},kit_id:revision.kit_id});
@@ -21,6 +22,8 @@ const flush=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r))
 let w=watchTwinPlan(view,{api,revision:{...revision},getPlan:()=>view.plan});await flush();
 assert.deepEqual(reads,['api/house/twin/revision'],'first unchanged check reads only the revision');
 assert.equal(rebuilds.length,0,'same round does not rebuild');
+revision.neighbourhood='map-1';let before=reads.length;await w.check();assert.equal(neighbourhoodReloads,1);assert.equal(reads.length,before+1,'map-only revision needs no house snapshot');assert.equal(rebuilds.length,0);
+await w.check();assert.equal(neighbourhoodReloads,1,'same map revision is quiet');
 revision.round=2;
 document.dispatchEvent(new CustomEvent('chf-twin-update'));await flush();
 assert.equal(rebuilds.length,1);assert.equal(rebuilds[0][1].yardLater,true);
@@ -40,6 +43,11 @@ w.stop();location.search='?draft=1';reads=[];
 w=watchTwinPlan(view,{api:async path=>{reads.push(path);return Response.json(path.includes('/revision')?revision:{...revision,plan:{buildings:[]}});},revision:{...revision,round:-1}});
 await flush();assert.ok(reads.includes('api/house/twin/revision?draft=1'));assert.ok(reads.includes('api/house/twin?draft=1'));w.stop();location.search='';
 n=reads.length;await w.check();assert.equal(reads.length,n);
+const reloadsBeforeSeed=neighbourhoodReloads;
+const seeded=watchTwinPlan(view,{api});await flush();await seeded.check();seeded.stop();
+assert.equal(neighbourhoodReloads,reloadsBeforeSeed,'first full snapshot seeds the map revision without refetching it');
+const editor=watchTwinPlan(view,{api,revision:{...revision},neighbourhoodOnly:true});await flush();
+const oldRebuilds=rebuilds.length;revision.round++;revision.neighbourhood='map-2';await editor.check();assert.equal(neighbourhoodReloads,2);assert.equal(rebuilds.length,oldRebuilds,'editor map watcher never replaces the editor plan');editor.stop();n=reads.length;
 location.search='?probe=1';w=watchTwinPlan(view,{api});await w.check();window.dispatchEvent(new Event('focus'));await flush();assert.equal(reads.length,n);w.stop();
 location.search='';let denied=0;w=watchTwinPlan(view,{api:async()=>{denied++;return new Response('',{status:401});}});await w.check();await flush();await w.check();window.dispatchEvent(new Event('focus'));await flush();assert.equal(denied,1);w.stop();
 // Transport failures retry the same revision; apply bugs are logged once per revision.
@@ -84,8 +92,10 @@ try {
  }
 } finally {console.error=originalError;w.stop();}
 // Exercise the actual mounted viewer, including navigation and camera state.
-globalThis.bakeStarts=[];
+globalThis.bakeStarts=[];globalThis.mapBuilds=[];globalThis.yardStages=[];
 registerHooks({resolve(spec,ctx,next){
+ if(spec==='./neighbourhood/view.js'&&ctx.parentURL.endsWith('/twin_view.js'))return {url:data(`import {mountNeighbourhood as mount} from '${file('static/twin/neighbourhood/view.js')}';export function mountNeighbourhood(scene,options){return mount(scene,{...options,onChange(handle){if(handle.group.parent)globalThis.mapBuilds.push(handle);options.onChange?.(handle);}});}`),shortCircuit:true};
+ if(spec==='./twin_yard.js')return {url:data(`import {Group} from '${three}';export const yardKey=(p,k,t,o)=>JSON.stringify([p.site,t,o]);export const yardMaterialKey=(p,k,t)=>JSON.stringify([p.materials,k.materials,t]);export const yardPartKeys=(p,k,t,o)=>({terrain:JSON.stringify(o.stage)});export async function buildYard(p,k,t,o){globalThis.yardStages.push(o.stage);const group=new Group();group.name='test-yard';return {group};}`),shortCircuit:true};
  if(spec==='./bake/runtime.js'&&ctx.parentURL.endsWith('/twin_view.js'))return {url:data(`export function mountBake(view){globalThis.bakeStarts.push({round:view.round,lighting:view.lighting});view.bake={stop(){},active:()=>true};}`),shortCircuit:true};
  return next(spec,ctx);
 }});
@@ -139,11 +149,57 @@ const planWatcher=watchTwinPlan(mounted,{revision:{...changedRevision,round:100}
 await planWatcher.check();await flush();planWatcher.stop();
 assert.equal(mounted.round,101);assert.equal(bakeStarts.at(-1).round,101,'rebuild starts bake on the new round');assert.equal(bakeStarts.at(-1).lighting,'saved-lighting');
 mounted.dispose();
+// Ready map startup adopts one final-radius build and swaps the yard key once.
+const originalFetch=globalThis.fetch,cacheMap=structuredClone(input.map);
+cacheMap.houses.forEach(h=>{h.outline=h.outline.map(([x,y])=>[x+100,y]);h.local.origin[0]+=100;});
+let mapReads=0,shownMap=cacheMap;
+globalThis.fetch=async url=>{if(String(url).endsWith('api/house/twin/neighbourhood')){mapReads++;return Response.json(shownMap);}return originalFetch(url);};
+globalThis.mapBuilds.length=0;globalThis.yardStages.length=0;
+const mapped=await mountTwin(new Element(),{plan:structuredClone(input.plan),kit:{materials:{}},tier:'low',bake:false});
+assert.equal(await mapped.neighbourhood.ready,true);
+for(let i=0;i<30;i++){tick();await new Promise(r=>setTimeout(r,10));}
+assert.equal(mapReads,1);assert.equal(mapBuilds.length,1,'ready payload is built once');assert.equal(mapped.stage.radius,450);
+assert.equal(yardStages.filter(s=>s.neighbourhood).length,1,'one ready yard terrain key change');
+assert.equal(yardStages.find(s=>s.neighbourhood).radius,450);
+const firstWall=mapped.neighbourhood.group.getObjectByName('neighbourhood-house-wall:lap-siding').material;
+let firstRetired=0;firstWall.addEventListener('dispose',()=>firstRetired++);
+shownMap=structuredClone(cacheMap);shownMap.stamp='other-wall';shownMap.houses.forEach(h=>h.finish.cladding='brick');
+assert.equal(await mapped.neighbourhood.reload(),true);assert.equal(firstRetired,1);
+// Let the viewer's deferred yard sync settle before the next independent read.
+for(let i=0;i<20;i++){tick();await new Promise(r=>setTimeout(r,10));}
+shownMap={...cacheMap,stamp:'original-wall-again'};assert.equal(await mapped.neighbourhood.reload(),true);
+assert.notEqual(mapped.neighbourhood.group.getObjectByName('neighbourhood-house-wall:lap-siding').material,firstWall,'provider cache evicts retired materials');
+mapped.dispose();assert.equal(firstRetired,1);globalThis.fetch=originalFetch;
+// A valid map cannot make a lot-less mount ready, even while a build is pending.
+globalThis.fetch=async url=>String(url).endsWith('api/house/twin/neighbourhood')?Response.json(input.map):originalFetch(url);
+try {
+ const noLot=structuredClone(input.plan);noLot.site={...noLot.site,lot:[]};
+ const empty=await mountTwin(new Element(),{plan:noLot,kit:{materials:{}},tier:'low',bake:false});
+ try {
+  assert.equal(await empty.neighbourhood.ready,false);assert.equal(empty.neighbourhood.group.parent,null);
+  assert.equal(empty.stage.neighbourhood,false,'only attached scenery can suppress the yard skirt');
+ } finally {empty.dispose();}
+ const pending=await mountTwin(new Element(),{plan:structuredClone(input.plan),kit:{materials:{}},tier:'low',bake:false});
+ pending.isGestureActive=()=>true;
+ try {
+  await new Promise(r=>setTimeout(r,60));assert.equal(pending.neighbourhood.group.parent,null);
+  assert.equal(pending.stage.neighbourhood,false,'pre-build stage selection cannot publish readiness');
+  await pending.neighbourhood.hiddenFor(async()=>{
+   pending.isGestureActive=()=>false;assert.equal(await pending.neighbourhood.ready,true);
+   assert.equal(pending.neighbourhood.group.parent,null,'capture started before first build had a parent');
+   assert.equal(pending.stage.neighbourhood,true,'onChange preserves ready stage while group is hidden for capture');
+   assert.equal(pending.stage.radius,450);
+  });
+  assert.ok(pending.neighbourhood.group.parent,'first build remounts on capture completion');
+  assert.equal(pending.stage.neighbourhood,true);
+ } finally {pending.dispose();}
+} finally {globalThis.fetch=originalFetch;}
 console.log('PASS plan watcher');
 """
 
 if __name__ == '__main__':
+    from test_twin_neighbourhood_contract_js import ready
     plan = json.loads((ROOT / 'tests/fixtures/twin_poolhouse.plan.json').read_text(encoding='utf-8'))
-    code, output = run_node(PRELUDE + DRIVER, {'root': ROOT.as_posix(), 'plan': plan})
+    code, output = run_node(PRELUDE + DRIVER, {'root': ROOT.as_posix(), 'plan': plan, 'map': ready()})
     print(output)
     raise SystemExit(code)

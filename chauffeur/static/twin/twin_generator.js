@@ -710,6 +710,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     || porchFireplacesList.some(f => f.model);
   const fixedParts = [b, finishes, grade, tier, viewing, showAnchors,
     editableLevel?.startsWith(b.id + ':') ? editableLevel : null, editorObjects && !!editableLevel];
+  if (plan.neighbourhoodType) fixedParts.push('neighbour-roof-contact');
   const glowParts = [...(b.items || []).map(i => [i.id, hostedGlowParts(plan,{kind:'item',id:i.id,building:b.id},glowPartsByHost)])].filter(([,g])=>g.length);
   for (const opening of b.openings || []) {
     const glow = hostedGlowParts(plan,{kind:'opening',id:opening.id,building:b.id},glowPartsByHost);
@@ -1950,9 +1951,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           geo.setAttribute(name, new THREE.Float32BufferAttribute(values[name], attr.itemSize));
         return geo;
       };
-      const panel = (geo, material, ref = null, side = '') => {
+      const panel = (geo, material, ref = null, side = '', bakePart = '') => {
         separateGableContact(geo);
-        if (!profile.cutaway) return mesh(group, geo.applyMatrix4(matrix), material, null, null, ref, side);
+        if (!profile.cutaway) {
+          const object = mesh(group, geo.applyMatrix4(matrix), material, null, null, ref, side);
+          if (bakePart && plan.neighbourhoodType) object.userData.bakePart = bakePart;
+          return object;
+        }
         // Cut variants have plain solid tops, without cladding relief. Batch
         // these triangles into one plan-tone draw per floor at construction.
         const parts = { side: [], top: [] }, normal = geo.attributes.normal;
@@ -2060,7 +2065,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             separateRoofContact(geo, a, c, top(a, mid), top(c, mid), offset + sign * (thickness / 2 + 0.045) - 0.045);
             geo.translate(0, 0, offset + sign * (thickness / 2 + 0.045) - 0.045);
             const side = sign > 0 ? 'right' : 'left';
-            panel(geo, profile.materials?.[side] || wallMat, profile.refs?.[side], side);
+            panel(geo, profile.materials?.[side] || wallMat, profile.refs?.[side], side, 'batten');
           }
         }
       }
@@ -2406,6 +2411,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         });
       });
       const roofQuery = wallRoofQuery(w);
+      // A baked neighbour is a continuous exterior skin. The ordinary twin's
+      // roof clearance would leave a visible slit at its eave after extraction.
+      const roofGap = plan.neighbourhoodType ? 0 : .08;
       const wallLimits = new Map();
       const limits = (u, toward = u) => {
         // Stay on this side of a discontinuity, including a section rect's
@@ -2417,11 +2425,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const points = faces.map(face => at(sample, face));
         const heights = roofQuery.heights(sample, points);
         const roof = heights[0] === null ? [w.height]
-          : heights.filter(h => h !== null).map(h => h - l.elevation - 0.08);
+          : heights.filter(h => h !== null).map(h => h - l.elevation - roofGap);
         // R9: even an otherwise uncovered knee wall cannot pierce the visible
         // roof. Apply the all-section envelope cap after R5's storey rule.
         const visible = points.map(p => heightAt(sections, ...p)).filter(h => h !== null)
-          .map(h => h - l.elevation - 0.08);
+          .map(h => h - l.elevation - roofGap);
         const cap = next && points.some(p => above.some(poly => contains(poly, p))) ? next.elevation - 0.8 - l.elevation : Infinity;
         const rooms = !w.exterior && points.map(p => roomAt(b, l.id, p));
         const ceilings = rooms && rooms.every(r => r && flatCeilingOn(r))
@@ -2940,7 +2948,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const clearTrim = trim.length && trimCovers.length ? clipTrianglesOutsideSlabs(trim,
         trimCovers, FASCIA.depthFt) : trim;
       const drawnTrim = dormerParents ? clipTrianglesAboveSections(clearTrim, dormerParents) : clearTrim;
-      if (drawnTrim.length) mesh(roofGroup, roofGeometry(drawnTrim), kindMat('fascia', section), null, null, kindRef('fascia', section));
+      if (drawnTrim.length) {
+        const fascia = mesh(roofGroup, roofGeometry(drawnTrim), kindMat('fascia', section), null, null, kindRef('fascia', section));
+        if (plan.neighbourhoodType) fascia.userData.bakePart = 'fascia';
+      }
       const wallCover = (index, axis, sign, end) => supportingWalls.flatMap(({ w, l, outward, dx, dy, panels }) => {
         const s = sections[index], along = 1 - axis;
         if (!(l.elevation + 0.5 < s.plate && s.plate <= l.elevation + l.ceiling + 2) ||

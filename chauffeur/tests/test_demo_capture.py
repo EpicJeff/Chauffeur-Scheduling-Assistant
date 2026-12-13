@@ -41,6 +41,21 @@ class DemoCaptureTests(unittest.TestCase):
             guard.assert_called_once()
             save.assert_called_once_with({'bake_runner_token_hash': hashlib.sha256(demo_seed.DEMO_BAKE_RUNNER_TOKEN.encode()).hexdigest()})
 
+    def test_neighbourhood_shot_has_a_synthetic_local_map(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        from tools.demo_seed import neighbourhood_demo
+        self.assertIn('twin-neighbourhood', demo.OPT_IN_SHOTS)
+        self.assertIn('twin-neighbourhood', demo.SURFACE_LABELS)
+        data = neighbourhood_demo()
+        self.assertEqual(data['status'], 'ready')
+        self.assertEqual(len(data['houses']), 22)
+        self.assertEqual(data['version'], 2)
+        self.assertNotEqual(neighbourhood_demo('brick')['style']['stamp'], data['style']['stamp'])
+        self.assertEqual(data['radius_ft'], 1100)
+        self.assertTrue(data['ground']['heights_b64'])
+        self.assertNotIn('address', data)
+
     def test_publish_draft_seed_and_shot(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -3044,6 +3059,7 @@ try {
         inventory.append('library-plants')
         inventory.append('twin-plant-species')
         inventory.extend(['twin-sound', 'twin-sound-wall'])
+        inventory.append('twin-neighbourhood')
         inventory.extend(demo.FIREPLACE_MODEL_SHOTS)
         inventory.extend(demo.ALPHA_STONE_STILLS)
         inventory.extend(['twin-publish-draft', 'config-bake-runner', 'twin-bake-runner'])

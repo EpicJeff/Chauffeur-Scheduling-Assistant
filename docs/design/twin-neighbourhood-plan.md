@@ -1,0 +1,134 @@
+# The neighbourhood: plan
+
+Design: `docs/design/twin-neighbourhood.md` (approved 2026-12-11). Contract: `chauffeur/static/twin/neighbourhood/contract.js` + `chauffeur/tests/test_twin_neighbourhood_contract_js.py` (committed first; every job builds against it).
+
+## Shared facts
+
+- **Frame.** Mapbox decode gives east / south metres about the geocode (`house_map._fetch`, `y_coord_down`). The plan is feet, the street along x and the lot toward +y; three's z = -plan y. With the twin's front bearing F (`twin_site.site()['front_bearing_deg']`, the map's or the dial override) and a map vector (e, n) in metres (n = -south): plan x = (-e cos F + n sin F) x 3.28084, plan y = -(n cos F + e sin F) x 3.28084. This is the same rotation as `sky/look.js` `modelDirection`. A test proves that a feature due north lands where the sun at azimuth 0 points.
+- **Anchor.** The centroid of the smallest map footprint covering the geocode (the one `street_bearing` picks) maps to the centroid of the plan's main building footprint, which is its first level outline turned by the building rotation and position. With no such footprint, the geocode maps to the lot centroid. Then **Shift surroundings** (plan feet) is added.
+- **Kept files** beside the database: `house_neighbourhood_raw.json` (decoded tile features in geocode-local metres, plus the DEM grid in metres, the key hash and `fetched_at`; no address, token or lat/lon) and `house_neighbourhood_state.json` (shift, last error). Placement is recomputed from raw on each GET and cached in memory by (raw stamp, bearing, plan footprint and lot fingerprint, shift).
+- **Elevation.** `mapbox.mapbox-terrain-dem-v1`, `https://api.mapbox.com/v4/mapbox.mapbox-terrain-dem-v1/{z}/{x}/{y}.pngraw`, z14, 512 px tiles where available. Height (m) = -10000 + (R x 65536 + G x 256 + B) x 0.1. Tiles cover a 1150 ft radius, which is 1 to 4 requests, each through `maps.check_usage_limits_and_spikes('vector_tiles', 1)`. The kept grid is resampled into plan feet at 12 ft steps out to `radius_ft` = 1100. Datum 0 = DEM at the anchor point.
+- **Off-lot height** = `blendedHeight` (contract) over the yard rectangle = lot bounding box + 50 ft (`twin_yard.js` terrain `reach`).
+- **Budget (high, 450 ft), revision 2.** Whole neighbourhood under 25 draws, 120k triangles and 1.5 ms; houses under 12 draws and 60k triangles; house build under 4 ms per slice; under 8 new programs. Low: under 15 draws, 50k triangles. No new uniforms or samplers in existing lit programs.
+
+## Tasks
+
+| # | Task | Maker |
+|---|---|---|
+| 1 | Contract: placed-neighbourhood schema, height decode, blend rule | Claude (done) |
+| 2 | Server: DEM fetch, kept raw copy, metric compile + placement, routes, refresh, shift, revision | Codex |
+| 3 | Geometry builders: terrain with blend and cover, roads, house shells, wood tree-card placement | Codex |
+| 4 | Twin rendering: mount, materials and environment binding, skirt swap, tree cards, tiers, drawer UI | Gemini |
+| 9 | Style read: twin captures + photos -> vision call -> validated style profile; plan-only fallback; Re-read style | Codex |
+| 10 | Neighbour records from the profile: storeys, roof sections, front, openings, finishes, landscaping | Codex |
+| 11 | Low-detail house builder + mount with library materials; retire shells; shrubs; front trees in cards | Codex |
+| 5 | Piece 1: browser look (two demo styles), cost table, review, capabilities, version, land | Claude |
+| 6 | Near woods as preset trees with seasons, wind, snow | Gemini |
+| 7 | Birds that leave in rain (planting moved to task 10/11) | Gemini |
+| 8 | Piece 2: look, cost, review, capabilities, version, land | Claude |
+
+### Task 2: server (Codex)
+
+Files: new `services/twin_neighbourhood.py`; `services/house_map.py` (expose a fetch that returns raw decoded features with house `height`/`min_height`/`type` and road `class`, without compiling; the legacy `neighborhood_layout` stays byte-identical in behaviour); `main.py` routes; `services/twin_site.py` only if the bearing job should share the fetch.
+
+- `GET /api/house/twin/neighbourhood` returns the placed contract payload, or `{status, reason}` (`none`: no map key or no home, or never fetched and fetch not started; `fetching`; `unavailable`: last fetch failed, with a plain reason). The first GET with no kept copy starts the fetch in the background (one at a time, like `start_bearing_job`).
+- `POST /api/house/twin/neighbourhood/refresh` starts a fetch and returns 409 while one runs. A failed refresh keeps the old copy.
+- `PUT /api/house/twin/neighbourhood/shift` `{shift_ft:[x,y]}`, each within ±200 ft.
+- `_house_twin_revision` gains `neighbourhood`, a fingerprint of the raw stamp, the shift and fetch status, so open twins reload it through the existing revision poll.
+- Compile in plan feet:
+  - Roads: width by class, with no clipping (the client drapes them).
+  - Houses: the `footprint_lots` dedupe rule, area 30 to 1200 m², simplify 0.5 ft. Drop any whose centroid is inside the lot polygon or which overlaps the lot by 30% or more. Height comes from the map `height`, or else 10 / 19 ft by area (1600 sq ft). Roof is gable when area / minimum rotated rectangle is above 0.85 (`ridge_deg` is the long axis, in plan degrees), flat when the map height is above 40 ft, hip otherwise. `tone` is a stable hash of the outline, in 0..1. Address estimates follow the `address_lots` rules with `estimated: true`.
+  - Cover: `terrain_shapes` kinds, clipped to radius and minus the lot.
+  - Everything is clipped to `radius_ft`.
+- Tests: `tests/test_twin_neighbourhood.py` (synthetic tiles and a DEM PNG, no network). Cover: frame and north, anchor and geocode fallback, shift, lot drop and overlap, roof choice, the datum, DEM decode, missing elevation, land cover and footprints, refresh 409, a failed refresh keeping the old copy, no address, token or lat/lon in the kept files, revision changes, and the payload validated by `contract.js` through node. Plus: `test_house_map.py`, `test_house_neighborhood.py`, `test_twin_map_bearing.py` and `test_auth.py` (the new GETs tiered like `/api/house/twin/stage`).
+
+### Task 3: geometry (Codex)
+
+Files: new `static/twin/neighbourhood/geometry.js`, pure THREE geometry builders, no scene and no materials.
+
+- `terrainGeometry(data, plan, {rect, radiusFt, tier, edgeHeight})`: a ring mesh from the rect edge to the radius, finer near the rect (6 ft) and coarser out (24 ft). Heights come from `blendedHeight`, and a `color` attribute is set by cover kind.
+- `roadGeometry(data, height)`: ribbons with mitred joints, unioned at junctions by draw order. Lifted 0.15 ft and draped at 12 ft steps.
+- `houseGeometry(data, height)`: walls plus a plinth to the lowest ground point, and a roof (gable on the rotated rectangle, hip by inset, flat with a parapet). Two geometries, walls and roofs, with a `color` attribute from `tone`, and estimated houses paler.
+- `woodCards(data, height, {radiusFt, tier})`: deterministic jittered points in wood polygons (one per 450 sq ft, capped at 6000 on high and 1500 on low), with height and scale.
+- Tests: `tests/test_twin_neighbourhood_geometry_js.py`, covering heights continuous at the rect edge, triangle counts within budget on a dense fixture, no NaN, roof kinds, determinism, and the cap.
+
+### Task 4: rendering (Gemini)
+
+Files: new `static/twin/neighbourhood/view.js`; `twin_view.js` (mount, reload on revision, setStage); `twin_yard.js` (skip the skirt when a neighbourhood is mounted: a `stage.neighbourhood` flag in `yardPartKeys` terrain key); `templates/house_twin.html` + `stage_settings.js` (drawer: status line, missing parts, **Refresh map**, Shift x/y with save and reset); Tailwind rebuild.
+
+- Materials: `MeshStandardMaterial` with vertex colours and no maps, one each for terrain, roads, walls and roofs. They join the existing environment bindings (haze, cloud shadow, weather surface, seasons for cards). `receiveShadow` and `castShadow` are false. They are excluded from the bake and the reflection probes unless measured to be cheap. They are hidden with `distantGround` in wireframe. Window bands go on walls through a small `onBeforeCompile` stripe in their own program.
+- Tree cards: instanced crossed quads with an alpha-tested canopy texture rendered once from an existing preset tree. Seasons tint them.
+- Tiers: low has no window bands and uses the low card cap. Nothing past the stage radius draws. The stage default radius becomes 450 ft when ready (`twin_stage.default_stage` + `stage_settings.defaultStage`, override kept).
+- Mount never waits on the fetch, and a failed or absent neighbourhood leaves today's stage.
+- Tests: `tests/test_twin_neighbourhood_view_js.py` (mount, unmount, no skirt with a neighbourhood, skirt without, draws and programs counted) and a Chromium `tests/test_twin_neighbourhood_live.py` on the demo house with a synthetic neighbourhood (sloped DEM, a street, 20 houses, a wood). Shots: overview, building focus, street eye level, night, rain, snow. Plus the cost table.
+
+## Revision 2 (owner, 2026-12-11): neighbours in the twin's style
+
+Order: 9 and 10 can share one job (both server); 11 after them. Task 3's `houseGeometry` and task 4's wall/roof shell materials and window stripe are retired by 11.
+
+### Task 9: style read (Codex)
+
+Files: new `services/twin_neighbourhood_style.py`; `services/twin_neighbourhood.py` (kept `house_neighbourhood_style.json`, recompile key includes the profile hash); `main.py` route `POST /api/house/twin/neighbourhood/style` (renders like `twin_director.critique`: 1 to 4 base64 PNG, at most 4 MB each, camera labels) and `GET` of the current profile; client `static/twin/neighbourhood/style_read.js` (captures `front`, `rear` and two corner cameras through `view.capture` with the neighbourhood hidden; posts; runs once when a neighbourhood first becomes ready with no profile, and from the drawer's **Re-read style**).
+
+- Prompt: architectural style analyst; images = household house photos (`twin_store.source_images`, newest first, capped like the director) then renders; text = plate heights, roof pitches and overhangs, footprint area, storeys, kit wall and roof materials (id, name, kind, colour).
+- Call: `model_pools.call_pool_json('twin', ..., strict_json=True, max_models=1, thinking_level='low')`, `twin_cost.require_clear()` first, `twin_cost.record('neighbourhood-style', usage, run)`.
+- Profile schema (all clamped): `style` (string, 40 chars), `storeys` {1,1.5,2: weights}, `roof` {gable, hip, cross: weights}, `pitch` [lo, hi] in 3..14, `overhang_ft` 0.5..3, `cladding` [{material, weight}] 1..3 kit wall materials, `wall_colours` 3..5 hex, `trim_colour` hex, `roof_colours` 2..3 hex with `roof_materials` 1..2 kit ids, `window` {width_ft, height_ft, spacing_ft, grids bool}, `garage` front|side|none, `stoop` 0..1, `shrubs` 0..1, `front_trees` 0..2, `source` vision|plan.
+- Plan-only fallback with the same schema, from the main building's roof and materials. Used when no model, no budget, the call fails or validation fails (reason kept for the drawer).
+- Never triggered by plan edits.
+- Tests: `tests/test_twin_neighbourhood_style.py` with a fake pool: valid answer kept, every field clamped, unknown material ids dropped to fallback, plan-only fallback, cost recorded, render validation, no re-run on revision change, kept file holds no address or token.
+
+### Task 10: neighbour records (Codex)
+
+Files: `services/twin_neighbourhood.py` (compile). Each house in the payload gains `storeys`, `plate_ft`, `sections` (twin roof sections in the house's local frame, from `twin_blocks.blocks` + `twin_roof_derive.derive_roof` on a synthetic one-level building of the outline; fallback to a single rectangle section on failure), `front` (edge index facing the nearest road), `openings` [{edge, at_ft, width_ft, height_ft, sill_ft, kind: window|door|garage}], `stoop` (rect or null), `cladding`, `wall_rgb`, `roof_material`, `roof_rgb`, `trim_rgb`, `shrubs` [[x,y,r]], `trees` [[x,y,h]]. Seeded by feature id + profile hash. Contract (`contract.js`) and its test updated first by me.
+
+### Task 11: builder and mount (Codex)
+
+Files: new `static/twin/neighbourhood/houses.js` (pure geometry per material key, roof surfaces via `twin_roof.js` `planes`/`sectionHeight`, overhang + fascia, inset opening quads with trim border; low tier drops trim and non-front openings); `view.js` (materials from the twin's kit/library through the existing material path with `vertexColors`, merged per material, sliced build, shrubs instanced, trees appended to the woods cards); retire wall/roof shells; drawer **Re-read style** + profile line (style name, source).
+
+## Revision 3 (owner, 2026-12-11): the twin's own houses, decimated
+
+Server work (tasks 2, 9, 10), terrain, streets and the drawer stay. `houses.js` stays as the far-ring shell builder. Gemini is out until Sun 13 Dec 22:13, so Codex implements 12 to 15. The manager does every Chromium look.
+
+### Task 12: types and bake (Codex)
+Files: new `static/twin/neighbourhood/types.js` (cluster, type plan, fit, palette), new `bake.js` (`buildTwin` exterior, slot collapse, weld and simplify to LOD A/B). Tests `tests/test_twin_neighbourhood_types_js.py`, `tests/test_twin_neighbourhood_bake_js.py`. Measure `buildTwin` ms per type on the demo kit. **Gate:** the manager posts source/LOD A/LOD B pictures to the owner before 13 starts.
+
+### Task 13: batched draw and LOD (Codex)
+`view.js`: BatchedMesh per slot, instance matrices and colours, LOD by distance, far-ring shells from `houses.js`, lit glass, disposal. Budgets asserted on the dense fixture (high and low).
+
+### Task 14: build scheduling (Codex)
+Types built under the 4 ms slice rule (idle frames, worker or IndexedDB cache, whichever meets it per task 12's numbers). Never during a gesture. Report the first-view total.
+
+### Task 15: plants (Codex)
+New `plants.js`: tree and shrub variants from the twin's presets, decimated and instanced, with seasons. Replaces the dome shrubs and the card front trees.
+
+### Task 16: look, cost and land (manager)
+Chromium looks on both demo styles, high and low; cost table; capabilities entry; review; land piece 1.
+
+## Revision 4 (owner, 2026-12-12): houses from style kits
+
+Piece 0 lands first: task 18 (near ring from the lot edge, budget cap), then capabilities wording, bump, final review, `land --piece "Streets, land and first neighbours"`. Gemini is out until Sun 13 Dec 22:13, so Codex implements; the manager writes contracts and does every Chromium look. Tasks 14 (worker) and 15 (plants) carry over: 14 into piece 1, 15 into piece 3.
+
+### Task 18: near ring from the lot edge (Codex)
+`view.js` / `houses.js`: distance to the lot rectangle, `NEAR_MAX` cap from the dense measurement. Piece 0.
+
+### Task 19: vocabulary audit (manager)
+What the generator and editor already do for each vocabulary item (roof kinds, chimney, split cladding, shutters, materials); writes the exact file list for task 21.
+
+### Task 20: kit schema and contract (manager)
+`static/twin/neighbourhood/kit.js` contract: kit JSON shape, `kitProblems(kit)`, seeded `houseFromKit(kit, footprint, seed)` record shape; tests `tests/test_twin_neighbourhood_kit_js.py`.
+
+### Task 21: vocabulary as editor pieces (Codex)
+Gambrel and saltbox roofs, chimney, split cladding height per wall, shutters; asphalt shingle, clay tile and lap siding CC0 library materials. Each with add/select/edit/delete in the twin editor.
+
+### Task 22: library kits and gallery (Codex + manager)
+About 24 kits in `static/twin/neighbourhood/kits/`; gallery capture renders every kit; manager judges and posts.
+
+### Task 23: style read returns a kit mix (Codex)
+Server style read returns kit weights + palette hints; plan-only fallback mix; drawer mix editor (hand path).
+
+### Task 24: types built from kits (Codex)
+`types.js` builds type plans from kits, replacing the `massedPlan` archetypes. Budgets as revision 3.
+
+### Task 14 (carried): geometry worker and cache (Codex)
+### Task 25: looks, cost and land piece 1 (manager)
+Demo house with real massing; looks on demo and the owner's house; capabilities; review; land.

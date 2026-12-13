@@ -205,6 +205,12 @@ class StageTests(unittest.TestCase):
         from twin_editor_dom import PRELUDE, run_node
         driver = r'''
 const {mountStageSettings,defaultStage} = await import(file('static/twin/stage_settings.js'));
+const readyMap={status:'ready',radius_ft:1100};
+assert.equal(defaultStage({},readyMap).radius,450);
+assert.equal(defaultStage({site:{lot:[[0,0],[900,0],[0,900]]}},readyMap).radius,1000);
+assert.equal(defaultStage({}, {...readyMap,radius_ft:400}).radius,400);
+assert.equal(defaultStage({}, {status:'none'}).radius,defaultStage({}).radius);
+assert.equal(defaultStage({},readyMap,220).radius,220,'explicit override wins');
 for (const [plan,expected] of input.defaults) {
  const got=defaultStage(plan);
  for (const axis of [0,1]) assert.ok(Math.abs(got.centre[axis]-expected.centre[axis])<1e-9);
@@ -241,6 +247,10 @@ mounted.stop();const stopped=calls.length;click(reset);click(document.getElement
 const getElement=document.getElementById.bind(document);
 document.getElementById=id=>id==='twin-stage-settings' ? null : getElement(id);
 const wall=mountStageSettings({},{api});await wall.reload();assert.equal(calls.length,stopped);wall.stop();
+document.getElementById=getElement;
+const mapped=mountStageSettings({plan:{},neighbourhood:{data:readyMap}}, {api:async(path,init)=>{if(init)calls.push([path,init]);return {ok:true,json:async()=>({radius:120,default_radius:120,radius_override:null})};}});
+await mapped.reload();assert.equal(field.value,'');assert.equal(field.placeholder,'Auto (450 ft)');assert.equal(document.getElementById('twin-stage-default').textContent,'Automatic radius: 450 ft (with the neighbourhood)');
+click(save);await new Promise(r=>setTimeout(r,0));assert.equal(JSON.parse(calls.at(-1)[1].body).radius,null,'saving untouched Auto keeps no override');mapped.stop();
 console.log('stage drawer runtime passed');
 '''
         plans = [PLAN, {}, {'buildings': [{'levels': [{'outline': [[0, 0], [20, 0], [20, 12]]}]}]},

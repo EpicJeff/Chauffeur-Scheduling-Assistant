@@ -614,6 +614,8 @@ export function installWeatherSurface(scene) {
       // receiving role excludes puddles explicitly, including library finishes.
       const mode=effect?'effect':material.userData.underwater?'submerged':material.userData.waterSurface||material.userData.litWater?'water'
         :material.name==='roof'||material.userData.materialRole==='roof'?'roof'
+        // Neighbourhood terrain borrows lawn dormancy only; keep its solid weather path.
+        :object.userData.neighbourhood?'solid'
         :material.userData.seasonLawn||material.userData.materialRole==='lawn'||material.name==='lawn'?'lawn':'solid';
       // Copy materials bind their scalar with the same shader/key as vertex
       // receivers. A negative value preserves every existing per-vertex path.
