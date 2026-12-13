@@ -270,7 +270,7 @@ def _set(kind, piece, building, field, value, ha_catalogue=None):
         (field not in piece if value is True else piece.get(field) is False)
         if field in ('flat_ceiling', 'porch_beam') else piece.get(field, {} if field == 'gable_ends' else None) == value and field != 'ha_area'
     )
-    if kind == 'wall' and field == 'cladding_split' and field not in piece and value is None:
+    if kind == 'wall' and piece.get('exterior') and field == 'cladding_split' and field not in piece and value is None:
         unchanged = False
     if unchanged:
         raise ValueError('Nothing changed')
@@ -460,6 +460,17 @@ def _register(plan, edit):
     return f'Lined up the drawing for {floor.get("name") or "the floor"}'
 
 
+def _detail_summary(kind, piece, building, field, value):
+    label = _label(kind, piece, building)
+    if field == 'gambrel':
+        label = label.removeprefix('the ')
+        return (f"Gambrel added to {label} (break {value['break_ft']:g} ft, lower pitch {value['lower_pitch']:g})"
+                if value else f'Gambrel removed from {label}')
+    if field == 'cladding_split' and kind == 'level' and value is None:
+        return f'{label.removeprefix("the ")} lower cladding default removed'
+    return f'{_value_words(field, value)} on {label}'
+
+
 def _value_words(field, value):
     if field == 'cladding_split':
         if value == {'inherit': True}:
@@ -594,13 +605,16 @@ def _apply_legacy(plan, edit, ha_catalogue=None):
         label = _label(kind, piece, building)
         if op == 'set':
             field = edit.get('field')
+            removed_shutters = kind == 'opening' and field == 'kind' and edit.get('value') != 'window' and bool(piece.get('shutters'))
             _set(kind, piece, building, field, edit.get('value'), ha_catalogue)
             field_label = FIELD_LABELS.get(field, field.capitalize()).lower()
             value = piece.get(field, True) if field in ('flat_ceiling', 'porch_beam') else piece.get(field, {}) if field == 'gable_ends' else piece.get('materials', {}).get(field) if field == 'cladding_split' and kind == 'level' else piece.get(field)
             if field == 'cladding_split' and kind == 'wall' and field not in piece:
                 value = {'inherit': True}
-            summary = (f'{_value_words(field, value)} on {label}' if field in ('gambrel', 'cladding_split', 'shutters')
+            summary = (_detail_summary(kind, piece, building, field, value) if field in ('gambrel', 'cladding_split', 'shutters')
                        else f'Set {label}\'s {field_label} to {_value_words(field, value)}')
+            if removed_shutters:
+                summary += ' (shutters removed)'
         elif op == 'rotate':
             about = _point(edit['about'], 'about') if 'about' in edit else None
             fixed = twin_register.to_world(building, about) if about is not None else None

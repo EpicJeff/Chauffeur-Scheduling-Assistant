@@ -1972,14 +1972,26 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         building['rotation'] = rotation
         building['position_from'] = 'person'
     elif kind == 'set':
+        removed_shutters = False
+        if op.get('field') == 'kind' and op.get('value') != 'window' and any(
+                p['id'] == op.get('id') and p.get('shutters') for p in building.get('openings', [])):
+            from services import twin_edit, twin_model_bridge
+            flat = twin_model_bridge.flatten({'buildings': [building]})
+            piece_kind, piece, flat_building, _ = twin_edit._find(flat, op.get('id'), building['id'])
+            removed_shutters = piece_kind == 'opening' and op.get('value') != 'window' and bool(piece.get('shutters'))
+            label = twin_edit._label(piece_kind, piece, flat_building)
         _set_field(building, op, ha_catalogue, actor=actor, model=model)
+        if removed_shutters:
+            return f"Set {label}'s kind to {twin_edit._value_words('kind', op['value'])} (shutters removed)."
     elif kind == 'set_material':
         _material(building, op)
     elif kind in ('accept_proposal', 'dismiss_proposal'):
         _proposal(building, op)
     if kind == 'set' and op.get('field') in ('gambrel', 'cladding_split', 'shutters'):
-        from services.twin_edit import _value_words
-        return _value_words(op['field'], op.get('value')) + '.'
+        from services import twin_edit, twin_model_bridge
+        flat = twin_model_bridge.flatten({'buildings': [building]})
+        piece_kind, piece, flat_building, _ = twin_edit._find(flat, op.get('id'), building['id'])
+        return twin_edit._detail_summary(piece_kind, piece, flat_building, op['field'], op.get('value')) + '.'
     if kind == 'set_roof_support':
         parts = []
         if any(k in op for k in ('support','at','host','thickness_ft','fascia')): parts.append('the roof supports')

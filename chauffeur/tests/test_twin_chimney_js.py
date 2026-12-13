@@ -24,7 +24,7 @@ const {findPiece,deleteOperation}=await import(file('static/twin/editor/piece_op
 const {chimneyPlacement}=await import(file('static/twin/editor/place.js'));
 assert.deepEqual(chimneyPlacement({kind:'roof',building:b,piece:section,point:[10.2,.4,12]}).at,[10,0]);
 assert.throws(()=>chimneyPlacement({kind:'wall',building:b,piece:{exterior:false},point:[0,0,0]}));
-const {transformCaps,transformOperation}=await import(file('static/twin/editor/transform_caps.js'));
+const {transformCaps,transformOperation,transformOrigin}=await import(file('static/twin/editor/transform_caps.js'));
 const ref={kind:'chimney',buildingId:'b',pieceId:'c1'};
 assert.equal(findPiece(p,'c1','b').kind,'chimney');
 assert.equal(deleteOperation(p,ref).op,'delete_chimney');
@@ -58,6 +58,7 @@ for(const noRoof of [false,true]) {
   building.roof.sections=noRoof?[]:[{...section,overhang:1}];
   building.chimneys=[{id:'outside',at:[20,-3],size_ft:[1.5,1.5],top_ft:3}];
   near(detail.chimneyTop(building.chimneys[0],building.roof.sections,building),13,'wall eave fallback');
+  assert.deepEqual(transformOrigin(plan,{kind:'chimney',building,piece:building.chimneys[0]}),[20,-3,13],'gizmo uses wall eave fallback');
   assert.ok(detail.chimneyGeometry(building.chimneys[0],building.roof.sections,0,building).length);
   const built=await build(plan);assert.ok(built.pieces.get('b:outside')?.length,'fallback chimney has pick geometry');
 }

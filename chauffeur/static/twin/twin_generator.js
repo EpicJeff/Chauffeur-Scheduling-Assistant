@@ -1343,16 +1343,19 @@ export function buildOpeningPatch(plan, building, walls, kit, tier, options = {}
 // A structural patch uses the cold wall, floor, ceiling and scoped roof builders.
 // Complete read context remains available for mitres, roof joins and supports.
 export function buildStructurePatch(plan, building, patch, kit, tier, options = {}) {
-  // Roof-dependent chimney heights must refresh with any roof form patch.
-  if (patch.roofs?.size) for (const chimney of building.chimneys || []) patch.owners.add(chimney.id);
+  // Chimneys also read wall/level heights when no roof covers their footprint.
+  // Keep the caller's scope intact and return the expanded replacement owners.
+  patch = {...patch, owners: new Set([...patch.owners,
+    ...(patch.owners.size ? (building.chimneys || []).map(chimney => chimney.id) : [])])};
   const args = [{...plan, buildings: [building]}, kit, tier,
     {...options, gutters: options.gutters ?? sliceForBuilding(resolveGutterPlacement(plan, options.timing), building.id),
       patch, openingWalls: patch.walls, openingChildren: patch.children}];
-  if (!options.slices) return generateTwin(...args);
+  if (!options.slices) return Object.assign(generateTwin(...args), {structureOwners: patch.owners});
   const {budget = 8, now = () => performance.now(),
     yieldFrame = () => new Promise(resolve => setTimeout(resolve, 0)),
     isCurrent = () => true, onSlice = null} = options.slices;
   const steps = generateTwinSteps(...args), model = steps.next().value;
+  model.structureOwners = patch.owners;
   // All generated objects stay detached. Discard releases owned resources and
   // preserves borrowed materials on rejection or cancellation.
   model.ready = (async () => {

@@ -123,8 +123,9 @@ export function shutterBoxes(opening, {high=false,start=0,end=Infinity,neighbour
     let limit=side<0?start:end;
     for(const other of neighbours) {
       if(other===opening || other.v1+.33<=middle-height/2 || other.v0-.33>=middle+height/2)continue;
-      if(side<0 && other.u1<=opening.u0)limit=Math.max(limit,other.u1+.33);
-      if(side>0 && other.u0>=opening.u1)limit=Math.min(limit,other.u0-.33);
+      const shuttered=other.kind==='window' && other.shutters;
+      if(side<0 && other.u1<=opening.u0)limit=Math.max(limit,shuttered?(edge+other.u1+.33)/2:other.u1+.33);
+      if(side>0 && other.u0>=opening.u1)limit=Math.min(limit,shuttered?(edge+other.u0-.33)/2:other.u0-.33);
     }
     const w=Math.min(width/2,side*(limit-edge));
     if(w<.15)return [];

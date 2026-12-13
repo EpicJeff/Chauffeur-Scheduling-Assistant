@@ -35,6 +35,24 @@ function roofFixture(){
  b.solar_zones=[{id:'solar',roof:'roof',plane:plane.plane,rect:[centre[0]-.15,centre[1]-.15,centre[0]+.15,centre[1]+.15],panel_width:.1,panel_height:.1,gap:0}];
  return p;
 }
+await test('chimneys_refresh_for_wall_and_floor_patches_without_mutating_scope',async()=>{
+ for(const field of ['walls','floors','roofs'])for(const sliced of [false,true]) {
+  const p=roofFixture(),b=p.buildings[0];
+  b.chimneys=[{id:'outside-chimney',at:[20,-3],size_ft:[2,2],top_ft:3}];
+  const scope={walls:new Set(),rooms:new Set(),floors:new Set(),roofs:new Set(),porches:new Set(),children:new Set(),owners:new Set()};
+  const id=field==='walls'?b.walls[0].id:field==='floors'?b.rooms[0].id:b.roof.sections[0].id;
+  scope[field].add(id);scope.owners.add(id);
+  const original=structuredClone(scope);
+  const patch=buildStructurePatch(p,b,scope,kit,'low',sliced?{slices:{yieldFrame:async()=>{}}}:{});
+  await patch.ready;
+  try {
+   assert.deepEqual(scope,original,'caller scope stays unchanged');
+   assert.notEqual(patch.structureOwners,scope.owners,'replacement owners are a local copy');
+   assert.ok(patch.structureOwners.has('outside-chimney'),'replacement removes old chimney geometry');
+   assert.ok(patch.pieces.has('a:outside-chimney'),'fallback chimney regenerated on '+field);
+  } finally {patch.discard ? patch.discard() : disposeObject(patch.root);}
+ }
+});
 await test('room_scope_pads_unlinked_wall_faces',()=>{
  const b=corpusFixture().buildings[0];b.roof.sections=[];
  b.rooms[1].joints=['upper-j0','upper-j1','upper-j2','upper-j3'];

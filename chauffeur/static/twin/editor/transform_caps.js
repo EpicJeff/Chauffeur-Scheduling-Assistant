@@ -274,7 +274,7 @@ export function transformOperation(plan, ref, delta) {
 // old gizmo's centre() returned for the same piece.
 export function transformOrigin(plan, r) {
   const p = r.piece;
-  if(r.kind==='chimney')return [...p.at,chimneyTop(p,r.building.roof?.sections || []) ?? 0];
+  if(r.kind==='chimney')return [...p.at,chimneyTop(p,r.building.roof?.sections || [],r.building)];
   if (r.kind === 'building') {
     const points = buildingFootprint(p), centre = [0, 1].map(i => (Math.min(...points.map(q => q[i])) + Math.max(...points.map(q => q[i]))) / 2);
     const a = (p.rotation || 0) * Math.PI / 180, pos = p.position || [0, 0];

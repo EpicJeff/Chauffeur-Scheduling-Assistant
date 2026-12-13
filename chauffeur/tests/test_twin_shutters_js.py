@@ -22,6 +22,17 @@ assert.ok(crowded.length);
 for(const q of crowded)assert.ok(q.u+q.w/2<=close.u0-.33,'neighbour casing stays clear');
 const touching={...close,u0:8.7};
 assert.equal(detail.shutterBoxes(h,{end:20,neighbours:[touching]}).length,1,'too narrow at neighbour drops that side');
+for(const gap of [1,4])for(const high of [false,true]) {
+  const a={...h,u0:7,u1:10,shutters:{style:'louvred'}},b={...a,u0:10+gap,u1:13+gap};
+  const aBoxes=detail.shutterBoxes(a,{neighbours:[a,b],high});
+  const bBoxes=detail.shutterBoxes(b,{neighbours:[a,b],high});
+  for(const left of aBoxes)for(const right of bBoxes)
+    assert.ok(left.u+left.w/2<=right.u-right.w/2+1e-8,`paired shutters stay disjoint at gap ${gap}`);
+  if(gap===4) {
+    assert.ok(aBoxes.some(q=>q.u>10),'left window retains inner shutter');
+    assert.ok(bBoxes.some(q=>q.u<14),'right window retains inner shutter');
+  }
+}
 const p=house(),b=p.buildings[0];
 b.openings=[6,20,34].map((at,i)=>({id:'win'+i,kind:'window',wall:'w0',at,width:3,sill:2,head:7,shutters:{style:'panel'}}));
 const t=await build(p);for(const o of b.openings)assert.ok(t.pieces.get('b:'+o.id).some(m=>m.userData.snapRanges?.some(r=>r.pieceId===o.id&&r.part==='shutter')));
