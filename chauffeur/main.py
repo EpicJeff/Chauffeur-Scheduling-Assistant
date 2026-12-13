@@ -7781,7 +7781,7 @@ def _house_fixture_response(payload):
 def _house_twin_revision(settings, round_id, *, draft=False):
     import hashlib
     import json
-    from services import twin_store, twin_site, twin_stage, storage
+    from services import twin_store, twin_site, twin_stage, twin_neighbourhood, storage
     def fingerprint(value):
         return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:20]
     row = twin_store._state(settings)
@@ -7789,6 +7789,7 @@ def _house_twin_revision(settings, round_id, *, draft=False):
     return {'round': round_id, 'bake': None if draft else twin_store.published_bake_key(),
             'kit_id': 'modern_farmhouse',
             'site': fingerprint([row['generation'], row.get('place'), site]),
+            'neighbourhood': twin_neighbourhood.revision(),
             'stage': fingerprint([storage.get_app_state(key) for key in
                                  (twin_stage.KEY, twin_stage.MIRROR_KEY, twin_stage.PROBE_CLOUD_KEY)])}
 
@@ -8016,6 +8017,49 @@ def house_twin_glance(request: Request, panel_id: str | None = None):
 def house_twin_stage():
     from services import twin_stage
     return twin_stage.read()
+
+
+@app.get('/api/house/twin/neighbourhood')
+def house_twin_neighbourhood():
+    from services import twin_neighbourhood
+    return twin_neighbourhood.read()
+
+
+@app.post('/api/house/twin/neighbourhood/refresh')
+def refresh_house_twin_neighbourhood():
+    from services import twin_neighbourhood
+    try:
+        return twin_neighbourhood.refresh()
+    except RuntimeError:
+        raise HTTPException(status_code=409, detail='The map is already being fetched.')
+
+
+@app.get('/api/house/twin/neighbourhood/style')
+def house_twin_neighbourhood_style():
+    from services import twin_neighbourhood_style
+    return twin_neighbourhood_style.read()
+
+
+@app.post('/api/house/twin/neighbourhood/style', status_code=202)
+def read_house_twin_neighbourhood_style(body: dict = Body(...)):
+    from services import twin_neighbourhood_style
+    try:
+        return twin_neighbourhood_style.start(body.get('run'),body.get('renders'),body.get('cameras'))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except RuntimeError:
+        raise HTTPException(status_code=409, detail='A style read is already running.')
+
+
+@app.put('/api/house/twin/neighbourhood/shift')
+def shift_house_twin_neighbourhood(body: dict = Body(...)):
+    from services import twin_neighbourhood
+    try:
+        return twin_neighbourhood.save_shift(body)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error))
 
 
 @app.get('/api/house/twin/weather-state')

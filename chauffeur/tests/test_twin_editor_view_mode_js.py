@@ -879,6 +879,34 @@ await test('gizmo_pass_runs_after_post_and_litwire_overlay_and_skips_game_view',
     highView.dispose();highShell.remove();
   }
 });
+await test('neighbourhood_mount_auto_stage_environment_modes_and_fallback',async()=>{
+ const previousFetch=globalThis.fetch,plan=structuredClone(view.plan);
+ plan.site={...plan.site,lot:[[-30,-30],[30,-30],[30,30],[-30,30]]};
+ await view.rebuild(plan);await view.setStage({radius:120,radius_override:null});
+ const bytes=Buffer.alloc(201*201*2);
+ const payload={status:'ready',version:1,stamp:'mode-test',fetched_at:'2026-12-11T00:00:00Z',missing:[],radius_ft:1100,
+  frame:{bearing_deg:0,bearing_source:'default',anchor:'geocode',shift_ft:[0,0]},
+  ground:{origin:[-1200,-1200],step_ft:12,cols:201,rows:201,heights_b64:bytes.toString('base64')},
+  roads:[{id:'road',cls:'street',width_ft:26,points:[[-300,-100],[300,-100]]}],houses:[],cover:[]};
+ try {
+  globalThis.fetch=async(url,...args)=>String(url).includes('/neighbourhood')?Response.json(payload):previousFetch(url,...args);
+  assert.equal(await view.reloadNeighbourhood(),true);
+  await view.neighbourhood.setStage(view.stage,{plan:view.plan});
+  assert.equal(view.stage.radius,450);assert.equal(view.stage.neighbourhood,true);
+  assert.equal(view.neighbourhood.group.parent,view.scene);view.setViewMode('lit');view.render();
+  // The renderer double has no render hooks; execute the scene's real per-pass
+  // callback just as WebGLRenderer does (no manual material binding).
+  view.scene.onBeforeRender(view.renderer3,view.scene,view.camera);
+  const mesh=view.neighbourhood.group.children[0],key=mesh.material.customProgramCacheKey();
+  assert.match(key,/stage-haze-1/);assert.match(key,/cloud-shadow-1/);assert.match(key,/weather-surface-solid-1/);
+  view.scene.onBeforeRender(view.renderer3,view.scene,view.camera);assert.equal(mesh.material.customProgramCacheKey(),key,'per-pass walk does not bind twice');
+  const {atlasMesh}=await import(file('static/twin/bake/atlas.js'));mesh.userData.merged=true;assert.equal(atlasMesh(mesh),false,'noBake wins even if scenery is accidentally batched');
+  for(const mode of ['wireframe','clay','lit','unlit']){view.setViewMode(mode);view.render();assert.equal(view.neighbourhood.group.visible,!['wireframe','clay'].includes(mode));}
+  await view.setStage({radius:220,radius_override:220});assert.equal(view.stage.radius,220,'override wins over the map default');
+  payload.status='none';assert.equal(await view.reloadNeighbourhood(),false);assert.equal(view.stage.neighbourhood,false);assert.equal(view.neighbourhood.group.parent,null);
+  view.setViewMode('lit');
+ } finally {globalThis.fetch=previousFetch;}
+});
 assert.equal(ops.length,0);abort.abort();view.dispose();finish();
 """
 

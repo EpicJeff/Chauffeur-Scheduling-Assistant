@@ -1,0 +1,526 @@
+"""Neighbourhood lifecycle and budgets with real vendored THREE, no browser."""
+from pathlib import Path
+import sys
+from twin_editor_dom import run_node
+from test_twin_neighbourhood_geometry_js import DRIVER as GEOMETRY
+
+ROOT = Path(__file__).resolve().parents[1]
+# Reuse the exact geometry fixture and loader, without running its test suite.
+DRIVER = GEOMETRY.split('const data=fixture();')[0].replace(
+    "if (spec === 'three')", "if (spec.startsWith('three/addons/')) return {url:pathToFileURL(input.root+'/static/vendor/three-r187/addons/'+spec.slice(13)).href,shortCircuit:true};\n    if (spec === 'three')") + r"""
+globalThis.window={chfBase:'../'};
+const THREE=await import('three');
+// Observe the real mount's house slices without adding production telemetry.
+registerHooks({resolve(spec,ctx,next){
+ if(spec==='./bake.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
+  import {bakeType as bake} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/bake.js').href}';
+  export function bakeType(plan,kit,tier,options){globalThis.assertNoGesture?.('build');const guard=options.beforeExtract;return bake(plan,kit,tier,{...options,beforeExtract:async()=>{await guard();globalThis.assertNoGesture?.('extract');}});}`),shortCircuit:true};
+ if(spec==='./houses.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
+  import {houseParts as build} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href}';
+  export function* houseParts(...args){
+   const generator=build(...args),t=globalThis.houseTiming={slices:[],start:performance.now(),active:true,maxHouse:0},start=t.start;
+   try{while(true){const before=performance.now(),step=generator.next();t.maxHouse=Math.max(t.maxHouse,performance.now()-before);if(step.done){t.slices.push(performance.now()-t.start);t.active=false;t.total=performance.now()-start;t.houses=step.value.houses;return step.value;}yield step.value;}}
+   finally{t.active=false;}
+  }`),shortCircuit:true};
+ return next(spec,ctx);
+}});
+globalThis.requestIdleCallback=fn=>{
+ const t=globalThis.houseTiming;
+ if(t?.active){t.slices.push(performance.now()-t.start);t.paused=true;}
+ setTimeout(()=>{if(t?.active&&t.paused){t.start=performance.now();t.paused=false;}fn();},0);
+};
+
+const {mountNeighbourhood}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/view.js').href);
+const {yardRect}=await import(pathToFileURL(input.root+'/static/twin/yard_bounds.js').href);
+const {groundAt}=await import(pathToFileURL(input.root+'/static/twin/twin_ground.js').href);
+const plan={buildings:[],site:{lot:ring(-30,-10,60,20),grade_marks:[]}};
+const scene=new THREE.Scene(),stage={centre:[0,0],radius:450};
+const {materialSlot,kitMaterial}=await import(pathToFileURL(input.root+'/static/twin/twin_library.js').href);
+function catalogueFor(){const cache=new Map(),role=r=>{const key='role:'+r;if(!cache.has(key))cache.set(key,kitMaterial(r,input.kit,'high'));return cache.get(key);};return (id,r)=>({material:materialSlot({id},r,input.kit,'high',cache,role),colour:input.kit.manifest[id]?.color||null});}
+const mount=(data=fixture(),options={})=>mountNeighbourhood(scene,{plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});
+async function check(name,fn){try{await fn();passed++;console.log('ok',name);}catch(e){failed++;console.log('FAIL',name,e.stack);}}
+await check('ready mount, merged indexed houses, lighting flags, tags and disposal',async()=>{
+ const v=mount();assert.equal(v.group.parent,null,'mount returns before fetch/build');
+ assert.equal(await v.ready,true);assert.equal(v.group.parent,scene);assert.equal(v.group.children.length,6);
+ const cards=v.group.children.find(o=>o.isInstancedMesh);assert.ok(cards);assert.equal(cards.material.alphaTest,.5);assert.equal(cards.material.transparent,false);
+ assert.equal(cards.material.userData.seasonFoliage,'bare');assert.ok(cards.geometry.attributes.seasonLeaf);
+ for(const value of cards.geometry.attributes.seasonLeaf.array)assert.ok(value>=0&&value<=1,'season leaf drop and hue both use 0..1');
+ const matrix=new THREE.Matrix4(),position=new THREE.Vector3(),scale=new THREE.Vector3(),rotation=new THREE.Quaternion();
+ for(let i=0;i<cards.count;i++){
+  cards.getMatrixAt(i,matrix);matrix.decompose(position,rotation,scale);
+  assert.ok(Math.abs(scale.x-scale.y)<1e-6&&Math.abs(scale.z-scale.y)<1e-6,'edge cards keep their full width');
+  assert.ok(Math.hypot(position.x,position.z)+12*scale.y<=stage.radius+1e-4,'edge crossing cards are culled');
+ }
+ for(const o of [v.group,...v.group.children]){assert.equal(o.castShadow,false);assert.equal(o.receiveShadow,o.name.startsWith('neighbourhood-house-')||o.name==='neighbourhood-shrubs');assert.equal(o.userData.distantGround,true);assert.equal(o.userData.noBake,true);assert.equal(o.userData.reflectionExclude,true);}
+ const houseMeshes=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
+ assert.equal(houseMeshes.length,3);assert.equal(new Set(houseMeshes.map(o=>o.name)).size,3);
+ for(const mesh of houseMeshes){assert.ok(mesh.geometry.index);assert.ok(mesh.geometry.boundingSphere);assert.equal(mesh.material.vertexColors,true);}
+ const road=v.group.getObjectByName('neighbourhood-roads');assert.equal(road.material.polygonOffset,true);assert.equal(road.material.polygonOffsetFactor,0);assert.equal(road.material.polygonOffsetUnits,2);
+ const counts=v.counts();assert.ok(counts.draws<=6&&counts.programs<=6&&counts.triangles>0);console.log('VIEW_FIXTURE',JSON.stringify(counts));
+ v.setWireframe(true);assert.equal(v.group.visible,false);v.setWireframe(false);assert.equal(v.group.visible,true);
+ let materials=0,geometry=0;v.group.traverse(o=>{o.material?.addEventListener('dispose',()=>materials++);o.geometry?.addEventListener('dispose',()=>geometry++);});
+ v.dispose();assert.equal(v.group.parent,null);assert.equal(v.group.children.length,0);assert.equal(materials,6);assert.equal(geometry,6);v.dispose();
+});
+await check('winter canopy retains branches, stable evergreens, and the shared season uniform',async()=>{
+ const {installSeasons,seasonState}=await import(pathToFileURL(input.root+'/static/twin/sky/seasons.js').href);
+ const v=mount();assert.equal(await v.ready,true);
+ const cards=v.group.getObjectByName('neighbourhood-woods'),seasons=installSeasons(scene);
+ const yardMaterial=new THREE.MeshStandardMaterial({alphaTest:.5});yardMaterial.userData.seasonFoliage=true;
+ const yard=new THREE.Mesh(new THREE.PlaneGeometry(),yardMaterial);scene.add(yard);
+ const compile=m=>{const s={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};m.onBeforeCompile(s);return s;};
+ seasons.update(seasonState(new Date('2026-01-15'),40));
+ const shader=compile(cards.material),ys=compile(yardMaterial);
+ assert.equal(shader.uniforms.seasonFoliage,seasons.uniforms.seasonFoliage);assert.equal(shader.uniforms.seasonFoliage.value.x,0);
+ assert.doesNotMatch(shader.fragmentShader,/vSeasonLeaf.x>=seasonFoliage.x/);
+ assert.match(shader.fragmentShader,/mix\(0.72,0.5,seasonLeafy\)/);assert.match(shader.fragmentShader,/vec3\(.16,.13,.10\)/);
+ assert.match(shader.fragmentShader,/seasonEvergreen/);assert.match(cards.material.customProgramCacheKey(),/season-foliage-bare-1/);
+ assert.match(ys.fragmentShader,/if\(vSeasonLeaf.x>=seasonFoliage.x\)discard/);assert.doesNotMatch(ys.fragmentShader,/seasonEvergreen/);
+ const leaves=cards.geometry.attributes.seasonLeaf,seeds=cards.geometry.attributes.seed;
+ let evergreen=0;for(let i=0;i<leaves.count;i++){assert.equal(leaves.getX(i),seeds.getX(i)<.3?1:0);evergreen+=leaves.getX(i);}
+ assert.ok(evergreen/leaves.count>.23&&evergreen/leaves.count<.37,'about 30 percent evergreen');
+ const image=cards.material.map.image;assert.ok(image.data,'CPU canopy pixels available');
+ let leafy=0,bare=0;for(let i=3;i<image.data.length;i+=4){leafy+=image.data[i]>=128;bare+=image.data[i]>=184;}
+ assert.ok(bare>0&&bare<leafy*.7,'winter alpha cut actually thins the branch mass');
+ const key=cards.material.customProgramCacheKey();seasons.update(seasonState(new Date('2026-07-15'),40));assert.equal(cards.material.customProgramCacheKey(),key);
+ yard.removeFromParent();yard.geometry.dispose();yardMaterial.dispose();seasons.dispose();v.dispose();
+});
+await check('terrain takes linear yard lawn albedo and binds dormancy without a map',async()=>{
+ const {installSeasons}=await import(pathToFileURL(input.root+'/static/twin/sky/seasons.js').href);
+ const lawn=new THREE.MeshStandardMaterial({color:'#aabbcc'});
+ lawn.map=new THREE.DataTexture(new Uint8Array([64,128,32,255,128,192,64,255]),2,1);lawn.map.colorSpace=THREE.SRGBColorSpace;
+ const v=mount({...fixture(),cover:[]},{getLawnMaterial:()=>lawn});await v.ready;
+ const terrain=v.group.getObjectByName('neighbourhood-terrain'),m=terrain.material;
+ assert.equal(m.userData.seasonLawn,true);assert.equal(m.map,null);assert.equal(m.userData.materialRole,'solid');
+ const decode=n=>n/255<=.04045?n/255/12.92:((n/255+.055)/1.055)**2.4;
+ const expected=[(decode(64)+decode(128))/2*lawn.color.r,(decode(128)+decode(192))/2*lawn.color.g,(decode(32)+decode(64))/2*lawn.color.b];
+ const p=terrain.geometry.attributes.position,c=terrain.geometry.attributes.color,rect=yardRect(plan);let seen=0;
+ for(let i=0;i<p.count;i++)if(Math.min(Math.abs(p.getX(i)-rect[0]),Math.abs(p.getX(i)-rect[2]),Math.abs(-p.getZ(i)-rect[1]),Math.abs(-p.getZ(i)-rect[3]))<1e-5){seen++;expected.forEach((v,k)=>assert.ok(Math.abs(c.array[3*i+k]-v)<1e-6));}
+ assert.ok(seen>20);const seasons=installSeasons(scene);seasons.prepare();
+ const shader={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};
+ assert.match(shader.vertexShader,/#include <project_vertex>/);assert.match(shader.fragmentShader,/#include <alphamap_fragment>/);
+ m.onBeforeCompile(shader);assert.equal(shader.uniforms.seasonDormancy,seasons.uniforms.seasonDormancy);
+ assert.match(shader.vertexShader,/vSeasonWorld=\(modelMatrix\*seasonWorld\).xz/);assert.match(shader.fragmentShader,/diffuseColor.rgb=seasonLawn\(diffuseColor.rgb\)/);
+ const {installWeatherSurface}=await import(pathToFileURL(input.root+'/static/twin/sky/weather_surface.js').href);
+ const weather=installWeatherSurface(scene);weather.prepare();
+ assert.match(m.customProgramCacheKey(),/weather-surface-solid-1/);assert.doesNotMatch(m.customProgramCacheKey(),/weather-surface-lawn-1/);
+ const old=terrain.geometry,woods=v.group.getObjectByName('neighbourhood-woods');let retired=0;old.addEventListener('dispose',()=>retired++);
+ lawn.color.set('#667744');assert.equal(await v.setStage(stage),true);
+ assert.equal(retired,1);assert.notEqual(v.group.getObjectByName('neighbourhood-terrain').geometry,old);
+ assert.equal(v.group.getObjectByName('neighbourhood-woods'),woods,'lawn tint edits retain the woods');
+ weather.dispose();seasons.dispose();v.dispose();lawn.map.dispose();lawn.dispose();
+});
+await check('absent, rejected and invalid payloads leave the scene unchanged',async()=>{
+ for(const options of [{fetchData:async()=>({status:'none'})},{fetchData:async()=>{throw Error('offline');}},{fetchData:async()=>({status:'ready'})},{fetchData:async()=>({...fixture(),ground:{...fixture().ground,heights_b64:'%%%broken'}})}]){
+  const v=mount(null,options);assert.equal(await v.ready,false);assert.equal(v.group.parent,null);assert.equal(v.group.children.length,0);v.dispose();
+ }
+});
+await check('low tier, debounced stage rebuild, cached terrain ownership and off-centre clipping',async()=>{
+ const v=mount(fixture(),{tier:'low'});await v.ready;
+ const walls=v.group.getObjectByName('neighbourhood-house-wall:siding');assert.equal(walls.material.vertexColors,true);assert.equal(v.group.getObjectByName('neighbourhood-house-trim'),undefined);
+ assert.ok(v.group.children.find(o=>o.isInstancedMesh).count<=1500);
+ const old=v.group.children.slice(),terrain=old[0].geometry;let disposed=0,terrainDisposed=0;
+ old[1].geometry.addEventListener('dispose',()=>disposed++);terrain.addEventListener('dispose',()=>terrainDisposed++);
+ const superseded=v.setStage({centre:[50,-25],radius:200});const ready=v.setStage({centre:[75,-30],radius:180});
+ await superseded;assert.equal(await ready,true);assert.equal(disposed,1);assert.equal(terrainDisposed,1,'retired terrain is disposed on adoption');
+ assert.notEqual(v.group.children[0].geometry,terrain);
+ for(const o of v.group.children){
+  if(o.isInstancedMesh){const m=new THREE.Matrix4(),p=new THREE.Vector3(),vertices=o.geometry.attributes.position;for(let i=0;i<o.count;i++){o.getMatrixAt(i,m);for(let j=0;j<vertices.count;j++){p.fromBufferAttribute(vertices,j).applyMatrix4(m);assert.ok(Math.hypot(p.x-75,p.z+30)<=180+1e-4);}}}
+  else{const p=o.geometry.attributes.position;for(let i=0;i<p.count;i++)assert.ok(Math.hypot(p.getX(i)-75,p.getZ(i)+30)<=180+1e-4);}
+ }
+ v.dispose();assert.equal(terrainDisposed,1);
+});
+await check('three grade edits retire terrain and roads but retain house and card objects',async()=>{
+ const p=structuredClone(plan),v=mount(fixture(),{plan:p,edgeHeight:(x,y)=>groundAt(p,x,y)});await v.ready;
+ const names=['house-wall:siding','house-roof:roof','house-trim','woods'],kept=names.map(n=>v.group.getObjectByName('neighbourhood-'+n));
+ const surfaces=[],retired=new Set();let keptDisposals=0;
+ for(const o of kept)o.geometry.addEventListener('dispose',()=>keptDisposals++);
+ const remember=()=>{const g=v.group.children[0].geometry;surfaces.push(g);g.addEventListener('dispose',()=>retired.add(g));};remember();
+ for(let i=1;i<=3;i++){
+  const road=v.group.getObjectByName('neighbourhood-roads').geometry;let roadDisposed=0;road.addEventListener('dispose',()=>roadDisposed++);
+  p.site.grade_marks=[{id:'grade',kind:'line',points:[[-30,0],[30,0]],heights:[i,i],blends:[40,40]}];
+  assert.equal(await v.setStage(stage,{plan:p}),true);remember();assert.equal(roadDisposed,1);
+  names.forEach((n,j)=>assert.equal(v.group.getObjectByName('neighbourhood-'+n),kept[j]));
+ }
+ assert.equal(keptDisposals,0);assert.equal(surfaces.filter(g=>!retired.has(g)).length,1);
+ assert.equal(retired.has(v.group.children[0].geometry),false);
+ p.site.terraces=[{polygon:ring(-30,-10,60,20),height:5,blend:8}];await v.setStage(stage,{plan:p});remember();
+ names.forEach((n,j)=>assert.equal(v.group.getObjectByName('neighbourhood-'+n),kept[j]));
+ assert.equal(keptDisposals,0);assert.equal(surfaces.filter(g=>!retired.has(g)).length,1);
+ v.dispose();assert.equal(retired.size,5);
+});
+await check('gesture pauses builders and reload retains the old group until adoption',async()=>{
+ let active=false,builds=0,next=fixture();const v=mount(null,{fetchData:async()=>next,isGestureActive:()=>active,onChange:()=>builds++});await v.ready;
+ const old=v.group.children.slice();active=true;next=fixture();next.stamp='shifted';
+ let finished=false;const pending=v.reload().then(r=>{finished=true;return r;});
+ await new Promise(r=>setTimeout(r,120));assert.equal(finished,false);assert.equal(builds,1);
+ assert.deepEqual(v.group.children,old);assert.equal(v.group.parent,scene);
+ active=false;assert.equal(await pending,true);assert.equal(builds,2);assert.notEqual(v.group.children[0],old[0]);v.dispose();
+});
+await check('grade crossing the rectangle edge rebuilds shells on the new terrain',async()=>{
+ for(const tier of ['high','low']){
+  const p=structuredClone(plan),d=fixture();d.cover=[];d.roads=[];
+  d.ground.heights_b64=Buffer.alloc(201*201*2).toString('base64');d.houses=[house(0,-65,'flat',0,8,4)];
+  const v=mount(d,{plan:p,tier,edgeHeight:(x,y)=>groundAt(p,x,y)});await v.ready;
+  const rect=yardRect(p),names=['house-wall:siding','house-roof:roof','woods'],old=names.map(n=>v.group.getObjectByName('neighbourhood-'+n));
+  let retired=0;for(const o of old)o.geometry.addEventListener('dispose',()=>retired++);
+  p.site.grade_marks=[{id:'curb',kind:'line',points:[[-120,-60],[120,-60]],heights:[-8,-8],blends:[40,40]}];
+  assert.deepEqual(yardRect(p),rect,'only perimeter grade changes, not rectangle bounds');
+  assert.equal(await v.setStage(stage,{plan:p}),true);
+  names.forEach((n,i)=>assert.ok(v.group.getObjectByName('neighbourhood-'+n)!==old[i],n+' rebuilt'));assert.equal(retired,names.length);
+  const walls=v.group.getObjectByName('neighbourhood-house-wall:siding').geometry,base=Math.min(...Array.from(walls.attributes.position.array).filter((_,i)=>i%3===1))+1;
+  const terrain=new THREE.Mesh(v.group.getObjectByName('neighbourhood-terrain').geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));
+  const hit=new THREE.Raycaster(new THREE.Vector3(0,100,65),new THREE.Vector3(0,-1,0)).intersectObject(terrain)[0];
+  assert.ok(hit,'house five feet outside rectangle has terrain beneath it');assert.ok(hit.point.y<-6,'grade reaches the blend band');
+  assert.ok(Math.abs(base-hit.point.y)<1,`${tier}: base ${base} follows terrain ${hit.point.y}`);
+  terrain.material.dispose();v.dispose();
+ }
+});
+await check('same stamp reload adopts refresh envelope without builders or disposal',async()=>{
+ let next=fixture(),changes=0,idleTasks=0;const idle=globalThis.requestIdleCallback;
+ globalThis.requestIdleCallback=fn=>{idleTasks++;setTimeout(fn,0);};
+ const v=mount(null,{fetchData:async()=>next,onChange:()=>changes++});
+ try{
+  await v.ready;const old=v.group.children.slice(),tasks=idleTasks;let disposed=0;
+  for(const o of old){o.geometry.addEventListener('dispose',()=>disposed++);o.material.addEventListener('dispose',()=>disposed++);}
+  next={...structuredClone(next),refresh:{running:true,error:null,at:'2026-12-11T01:00:00Z'}};
+  assert.equal(await v.reload(),true);assert.equal(v.data,next);assert.equal(changes,2,'new envelope notifies consumers');
+  assert.ok(v.group.children.every((o,i)=>o===old[i]),'same render objects retained');assert.equal(idleTasks,tasks,'no builder tasks scheduled');assert.equal(disposed,0);
+  assert.equal(await v.setStage(stage),true);assert.equal(idleTasks,tasks,'built payload also adopts the envelope');
+  assert.equal(await v.setStage({...stage,radius:400}),true);assert.notEqual(v.group.children[0],old[0],'same stamp with a changed key still builds');
+ }finally{v.dispose();globalThis.requestIdleCallback=idle;}
+});
+await check('losing the lot clears an attached group and notifies readiness',async()=>{
+ const p=structuredClone(plan);let attached=[];
+ const v=mount(fixture(),{plan:p,onChange:h=>attached.push(!!h.group.parent)});await v.ready;
+ const old=v.group.children.slice();let retired=0;for(const o of old)o.geometry.addEventListener('dispose',()=>retired++);
+ p.site.lot=[];assert.equal(await v.setStage(stage,{plan:p}),false);
+ assert.ok(v.group.parent===null,'lot removal detaches the group');assert.equal(v.group.children.length,0);assert.equal(retired,old.length);assert.deepEqual(attached,[true,false]);v.dispose();
+});
+await check('stage callback resolves the final radius before the single ready build',async()=>{
+ let builds=0;const v=mount(fixture(),{stage:{centre:[0,0],radius:150},stageFor:data=>({...stage,radius:Math.min(450,data.radius_ft)}),onChange:()=>builds++});
+ await v.ready;assert.equal(builds,1);const p=v.group.children[0].geometry.attributes.position;
+ assert.ok([...p.array].some((_,i)=>i%3===0&&Math.abs(p.array[i])>400),'first terrain has the final radius');v.dispose();
+});
+await check('roads in rectangle outside lot follow full yard grade and hardscape wins offset',async()=>{
+ const p={buildings:[],site:{lot:ring(-25,-25,50,50),terraces:[{polygon:ring(-65,-15,20,30),height:5,blend:8}]}};
+ const d=fixture();d.roads=[{id:'yard-crossing',cls:'street',width_ft:12,points:[[-200,0],[200,0]]}];
+ const v=mount(d,{plan:p,edgeHeight:(x,y)=>groundAt(p,x,y)});await v.ready;
+ const road=v.group.getObjectByName('neighbourhood-roads'),a=road.geometry.attributes.position;let seen=0;
+ for(let i=0;i<a.count;i++){const x=a.getX(i),y=-a.getZ(i);if(x>-70&&x<-30&&Math.abs(y)<6){seen++;assert.ok(a.getY(i)>=groundAt(p,x,y)+.149);}}
+ assert.ok(seen>20);assert.ok(road.material.polygonOffsetUnits>=1);v.dispose();
+ const expanded=structuredClone(p);expanded.site.grade_marks=[{blends:[80,120]}];
+ assert.deepEqual(yardRect(expanded),[-145,-145,145,145]);
+});
+await check('dense 500-house fixture stays inside both tier budgets',async()=>{
+ const d=fixture();d.houses=Array.from({length:500},(_,i)=>house(-380+(i%25)*31,-320+Math.floor(i/25)*32,['gable','hip','flat'][i%3],0,20,14));
+ d.roads=Array.from({length:24},(_,i)=>({id:`dense-${i}`,cls:'street',width_ft:20,points:i%2?[[-600,-360+i*30],[600,-360+i*30]]:[[-360+i*30,-600],[-360+i*30,600]]}));
+ d.cover=[{kind:'wood',rings:[ring(-600,-600,1200,1200)]}];
+ for(const tier of ['high','low']){
+  const start=performance.now(),v=mount(d,{tier});assert.equal(await v.ready,true);const ms=performance.now()-start,n=v.counts();
+  const meshes=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
+  const houses={draws:meshes.length,triangles:meshes.reduce((n,o)=>n+o.geometry.index.count/3,0)};
+  const t=globalThis.houseTiming;
+  console.log('VIEW_DENSE',tier,JSON.stringify({houses,whole:n,build_ms:ms,built_houses:t.houses,house_slices:t.slices.length,house_slice_max_ms:Math.max(...t.slices),house_max_atomic_ms:t.maxHouse,house_cpu_ms:t.slices.reduce((a,b)=>a+b,0),house_total_ms:t.total}));
+  assert.ok(houses.draws<=12&&houses.triangles<=60000);
+  assert.ok(n.draws<=(tier==='high'?25:15)&&n.triangles<=(tier==='high'?120000:50000));v.dispose();
+ }
+});
+await check('dense 500-house fixture with eight openings each stays inside both tier budgets',async()=>{
+ const d=fixture();d.houses=Array.from({length:500},(_,i)=>house(-380+(i%25)*31,-320+Math.floor(i/25)*32,['gable','hip','flat'][i%3],0,20,14));
+ d.houses.forEach(h=>{h.openings=Array.from({length:8},(_,j)=>({kind:'window',edge:j%4,at_ft:4+Math.floor(j/4)*8,width_ft:3,height_ft:4,sill_ft:2,storey:0}));});
+ d.roads=Array.from({length:24},(_,i)=>({id:`dense-${i}`,cls:'street',width_ft:20,points:i%2?[[-600,-360+i*30],[600,-360+i*30]]:[[-360+i*30,-600],[-360+i*30,600]]}));
+ d.cover=[{kind:'wood',rings:[ring(-600,-600,1200,1200)]}];
+ for(const tier of ['high','low']){
+  const v=mount(d,{tier});assert.equal(await v.ready,true);
+  const meshes=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
+  const houses={draws:meshes.length,triangles:meshes.reduce((n,o)=>n+o.geometry.index.count/3,0)};
+  const n=v.counts(),t=globalThis.houseTiming;
+  console.log('VIEW_DENSE_EIGHT_OPENINGS',tier,JSON.stringify({houses,whole:n,built_houses:t.houses,house_slices:t.slices.length,house_slice_max_ms:Math.max(...t.slices),house_max_atomic_ms:t.maxHouse,house_cpu_ms:t.slices.reduce((a,b)=>a+b,0),house_total_ms:t.total}));
+  assert.ok(houses.draws<=12&&houses.triangles<=60000);
+  assert.ok(n.draws<=(tier==='high'?25:15)&&n.triangles<=(tier==='high'?120000:50000));v.dispose();
+ }
+});
+await check('hiddenFor detaches through wireframe updates and restores even on failure; disposal cannot resurrect',async()=>{
+ const v=mount();await v.ready;
+ await v.hiddenFor(async()=>{assert.equal(v.group.parent,null);v.setWireframe(false);assert.equal(v.group.parent,null);await v.hiddenFor(()=>assert.equal(v.group.parent,null));assert.equal(v.group.parent,null);});
+ assert.equal(v.group.parent,scene);
+ await assert.rejects(v.hiddenFor(()=>{throw Error('capture failed');}),/capture failed/);assert.equal(v.group.parent,scene);
+ await v.hiddenFor(async()=>v.dispose());assert.equal(v.group.parent,null);
+});
+await check('catalogue materials cached by role:id, reused through builds and disposed once',async()=>{
+ let next=fixture(),calls=[];const made=[];
+ const v=mount(null,{fetchData:async()=>next,materialFor:(id,role)=>{calls.push([id,role]);const material=new THREE.MeshStandardMaterial();made.push(material);return {material,colour:'#aabbcc'};}});await v.ready;
+ const wall=v.group.getObjectByName('neighbourhood-house-wall:siding'),m=wall.material;let disposals=0;m.addEventListener('dispose',()=>disposals++);
+ assert.deepEqual(Array.from(wall.geometry.attributes.color.array.slice(0,3)),[1,1,1]);
+ next={...fixture(),stamp:'new'};await v.reload();assert.equal(v.group.getObjectByName(wall.name).material,m);assert.equal(disposals,0);assert.equal(calls.length,2);
+ v.dispose();assert.equal(disposals,1);
+});
+await check('first build completing inside nested capture mounts afterwards and remains ready',async()=>{
+ const readiness=[];
+ const v=mount(fixture(),{onChange:h=>readiness.push(!!(h.group.parent||h.capturing))});
+ assert.equal(v.group.parent,null);
+ await v.hiddenFor(async()=>{
+  await v.hiddenFor(async()=>{assert.equal(await v.ready,true);assert.equal(v.group.parent,null);assert.equal(v.capturing,true);});
+  assert.equal(v.group.parent,null,'nested capture cannot remount early');
+ });
+ assert.deepEqual(readiness,[true]);assert.equal(v.group.parent,scene);assert.equal(v.capturing,false);
+ v.dispose();
+});
+await check('successful adoption retires only unused neighbourhood material instances',async()=>{
+ let next=fixture();const shared=new THREE.MeshStandardMaterial(),made=new Map(),disposed=[];
+ const v=mount(null,{fetchData:async()=>next,materialFor:(id,role)=>{
+  const m=shared.clone();made.set(id,m);m.addEventListener('dispose',()=>disposed.push(id));return {material:m,colour:'#aabbcc'};
+ }});
+ let sharedDisposed=0;shared.addEventListener('dispose',()=>sharedDisposed++);
+ await v.ready;
+ const roof=made.get('roof'),old=made.get('siding');
+ next=structuredClone(next);next.stamp='new-finish';next.houses.forEach(h=>h.finish.cladding='brick');
+ assert.equal(await v.reload(),true);assert.deepEqual(disposed,['siding']);assert.equal(made.get('roof'),roof);assert.equal(sharedDisposed,0);
+ assert.notEqual(made.get('brick'),old);assert.equal(v.group.getObjectByName('neighbourhood-house-wall:brick').material,made.get('brick'));
+ v.dispose();assert.deepEqual(disposed.sort(),['brick','roof','siding']);assert.equal(sharedDisposed,0);shared.dispose();
+});
+await check('colour lookup from a cancelled build is retired on the next successful adoption',async()=>{
+ let next=fixture(),replacement,unused,disposed=0;
+ const v=mount(null,{fetchData:async()=>next,materialFor:(id)=>{
+  const m=new THREE.MeshStandardMaterial();
+  if(id==='unused'){
+   unused=m;m.addEventListener('dispose',()=>disposed++);
+   next={...fixture(),stamp:'replacement'};replacement=v.reload();
+  }
+  return {material:m};
+ }});
+ assert.equal(await v.ready,true);
+ next=structuredClone(next);next.stamp='cancelled';next.houses.forEach(h=>h.finish.cladding='unused');
+ assert.equal(await v.reload(),false);assert.ok(unused,'cancelled builder performed its colour lookup');
+ assert.equal(await replacement,true);assert.equal(disposed,1);
+ assert.ok(v.group.children.every(o=>o.material!==unused));v.dispose();assert.equal(disposed,1);
+});
+await check('shrubs are one coloured instanced dome; house trees join woods and environment bindings reach library materials',async()=>{
+ const d=fixture(),h=d.houses[7];h.shrubs=[[0,280,2],[5,280,1]];h.trees=[[0,300,16]];
+ const v=mount(d);await v.ready;
+ const shrubs=v.group.getObjectByName('neighbourhood-shrubs');assert.ok(shrubs.isInstancedMesh);assert.equal(shrubs.count,2);assert.ok(shrubs.instanceColor);
+ const gp=shrubs.geometry.attributes.position,gn=shrubs.geometry.attributes.normal,gc=shrubs.geometry.attributes.color;
+ assert.ok((shrubs.geometry.index?.count??gp.count)/3<=24);assert.ok(gp.count>=13);
+ const heights=new Set();for(let i=0;i<gp.count;i++){
+  heights.add(gp.getY(i).toFixed(3));assert.ok(gp.getY(i)>=0&&gp.getY(i)<=.75001);
+  const expected=new THREE.Vector3(gp.getX(i),gp.getY(i)/(.75*.75),gp.getZ(i)).normalize();
+  assert.ok(expected.dot(new THREE.Vector3().fromBufferAttribute(gn,i))>.999);
+  for(let k=0;k<3;k++)assert.ok(Math.abs(gc.array[3*i+k]-(gp.getY(i)<.001?.75:1))<1e-6);
+ }assert.equal(heights.size,3,'two rings and a cap');
+ const mat=new THREE.Matrix4(),pos=new THREE.Vector3(),rot=new THREE.Quaternion(),sc=new THREE.Vector3();
+ for(let i=0;i<shrubs.count;i++){
+  shrubs.getMatrixAt(i,mat);mat.decompose(pos,rot,sc);const r=i===0?2:1;
+  assert.ok(sc.x>=r*.85&&sc.x<=r*1.15&&sc.z>=r*.85&&sc.z<=r*1.15&&sc.y>=r*.9&&sc.y<=r*1.1);
+  assert.ok(Math.abs(rot.y)>.001,'seeded yaw');
+ }
+ assert.equal(shrubs.receiveShadow,true);assert.equal(shrubs.castShadow,false);
+ const {installStageHaze}=await import(pathToFileURL(input.root+'/static/twin/sky/stage_haze.js').href);
+ const {installCloudShadow}=await import(pathToFileURL(input.root+'/static/twin/sky/cloud_shadow.js').href);
+ const {installWeatherSurface}=await import(pathToFileURL(input.root+'/static/twin/sky/weather_surface.js').href);
+ const {installSeasons}=await import(pathToFileURL(input.root+'/static/twin/sky/seasons.js').href);
+ const haze=installStageHaze(scene,null),cloud=installCloudShadow(scene,{uniforms:{}}),weather=installWeatherSurface(scene),seasons=installSeasons(scene);
+ haze.prepare(v.group);cloud.prepare(v.group);weather.prepare(v.group);seasons.prepare(v.group);
+ for(const key of ['wall:siding','roof:roof']){
+  const mesh=v.group.getObjectByName('neighbourhood-house-'+key),shader={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};
+  mesh.material.onBeforeCompile(shader);assert.equal(shader.uniforms.stageRadius.value,1);
+  assert.ok(shader.uniforms.stageRing);assert.equal(shader.uniforms.cloudShadowBounds,cloud.uniforms.cloudShadowBounds);assert.equal(shader.uniforms.weatherSurface,weather.uniforms.weatherSurface);
+  assert.match(mesh.material.customProgramCacheKey(),key.startsWith('roof')?/weather-surface-roof-1/:/weather-surface-solid-1/);
+ }
+ assert.equal(v.group.getObjectByName('neighbourhood-woods').material.userData.seasonFoliage,'bare');
+ cloud.dispose();haze.dispose();weather.dispose();seasons.dispose();v.dispose();
+});
+await check('three claddings, two roofs and openings merge across houses by material key',async()=>{
+ const d=fixture(),calls=[];
+ d.houses.forEach((h,i)=>{
+  h.finish={...h.finish,cladding:'wall-'+i%3,roof_material:'roof-'+i%2};
+  h.openings=[{kind:'window',edge:0,at_ft:8,width_ft:3,height_ft:4,sill_ft:2,storey:0}];
+ });
+ const v=mount(d,{materialFor:(id,role)=>{calls.push(role+':'+id);return {material:new THREE.MeshStandardMaterial(),colour:'#aabbcc'};}});await v.ready;
+ const meshes=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
+ assert.equal(meshes.length,8);assert.equal(new Set(meshes.map(o=>o.name)).size,8);assert.equal(calls.length,5);assert.equal(new Set(calls).size,5);v.dispose();
+});
+await check('missing catalogue swatch never multiplies a dark library roof by another absolute dark tint',async()=>{
+ const d=fixture(),roof=new THREE.MeshStandardMaterial({color:'#3b3c3e'});
+ d.houses.forEach(h=>h.finish.roof='#3b3c3e');
+ const v=mount(d,{materialFor:(id,role)=>role==='roof'?{material:roof,colour:null}:{material:new THREE.MeshStandardMaterial(),colour:'#aabbcc'}});
+ assert.equal(await v.ready,true);
+ const mesh=v.group.getObjectByName('neighbourhood-house-roof:roof');assert.equal(mesh.material.side,THREE.FrontSide);
+ assert.ok(mesh.geometry.attributes.color.array.every(v=>v>=.6),'relative tint has a .6 floor');
+ assert.ok(mesh.geometry.attributes.color.array.every(v=>Math.abs(v-1)<1e-5),'same dark finish is applied once');v.dispose();
+});
+await check('cool glass, dark doors and one warm window draw follow night updates without rebuilding',async()=>{
+ // Exercise lighting inside the Low opening reach on both tiers.
+ const d=fixture();d.houses=Array.from({length:20},(_,i)=>{const a=i*Math.PI/10;return house(100*Math.cos(a),100*Math.sin(a));});
+ d.houses.forEach(h=>{h.openings=Array.from({length:8},(_,j)=>({kind:'window',edge:j%4,at_ft:5+Math.floor(j/4)*8,width_ft:3,height_ft:4,sill_ft:2,storey:0}));h.openings.push({kind:'door',edge:0,at_ft:22,width_ft:3,height_ft:7,sill_ft:0,storey:0});});
+ for(const tier of ['high','low']){
+  const v=mount(d,{tier});assert.equal(await v.ready,true);
+  const glass=v.group.getObjectByName('neighbourhood-house-opening'),lit=v.group.getObjectByName('neighbourhood-house-opening-lit');assert.ok(glass&&lit);
+  assert.equal(glass.material.roughness,.15);assert.equal(glass.material.emissive.getHexString(),'1b2733');assert.equal(glass.material.emissiveIntensity,.15);
+  assert.equal(lit.material.vertexColors,true);assert.equal(lit.material.emissive.getHexString(),'ffc98a');assert.equal(lit.material.emissiveIntensity,0);
+  const cool=new THREE.Color('#3a4651').toArray(),g=glass.geometry.attributes.color;
+  assert.ok(Array.from({length:g.count},(_,i)=>cool.every((v,k)=>Math.abs(g.array[3*i+k]-v)<1e-6)).some(Boolean));
+  const door=new THREE.Color(d.houses[0].finish.trim).toArray().map(v=>v*.6);
+  assert.ok(Array.from({length:g.count},(_,i)=>door.every((v,k)=>Math.abs(g.array[3*i+k]-v)<1e-6)).some(Boolean));
+  const before=v.group.children.slice(),geometry=lit.geometry,material=lit.material,counts=v.counts();
+  v.setNightGlow(.7);assert.equal(material.emissiveIntensity,.7);v.setNightGlow(3);assert.equal(material.emissiveIntensity,3);v.setNightGlow(0);assert.equal(material.emissiveIntensity,0);
+  assert.equal(lit.geometry,geometry);assert.deepEqual(v.group.children,before);assert.deepEqual(v.counts(),counts);assert.equal(material.map,null);assert.equal(material.emissiveMap,null);
+  v.setNightGlow(2);assert.equal(await v.setStage({...stage,radius:440}),true);assert.equal(v.group.getObjectByName(lit.name).material.emissiveIntensity,2);v.dispose();
+ }
+});
+await check('reload retirement and late fetch/build cannot revive disposed handles',async()=>{
+ let finish;const v=mount(null,{fetchData:()=>new Promise(r=>finish=r)});v.dispose();finish(fixture());assert.equal(await v.ready,false);assert.equal(v.group.parent,null);
+ let next=fixture();const live=mount(null,{fetchData:async()=>next});await live.ready;const g=live.group.children[0].geometry;let retired=0;g.addEventListener('dispose',()=>retired++);
+ next={...fixture(),stamp:'replacement'};
+ live.setWireframe(true);assert.equal(await live.reload(),true);assert.equal(retired,1);assert.equal(live.group.visible,false);live.dispose();
+});
+
+await check('typed near ring shows shells first, then swaps, and gestures stop every type build',async()=>{
+ const d=fixture();d.houses=[house(0,-78,'gable',27,20,14),house(250,0,'hip',0,20,14)];
+ let active=false,first=true,changes=0,shells,typedAtFirst,shown;const shellReady=new Promise(r=>shown=r);
+ globalThis.assertNoGesture=()=>assert.equal(active,false,'no type build or extraction during a gesture');
+ const v=mount(d,{kit:input.kit,nearFt:100,isGestureActive:()=>active,onChange:h=>{
+  changes++;
+  if(first){h.setStage(stage);first=false;shells=h.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));typedAtFirst=h.group.children.some(o=>o.isBatchedMesh);active=true;shown();setTimeout(()=>active=false,120);}
+ }});
+ await shellReady;await new Promise(r=>setTimeout(r,80));
+ assert.ok(shells?.length);assert.equal(typedAtFirst,false);assert.equal(v.group.children.some(o=>o.isBatchedMesh),false,'no type work while gesture active');
+ assert.equal(await v.ready,true);const batches=v.group.children.filter(o=>o.isBatchedMesh);assert.ok(batches.length);
+ const ids=new Set(batches.flatMap(o=>o.userData.instances.map(i=>i.house)));assert.deepEqual([...ids],[d.houses[0].id]);
+ for(const o of shells){assert.ok(o.userData.shellRanges.some(r=>r.house===d.houses[1].id)||o.geometry.drawRange.count===0);assert.ok(!o.userData.activeShells.includes(d.houses[0].id));}
+ assert.ok(changes>=2);assert.equal(v.metrics.error,undefined);assert.ok(v.metrics.longestStepMs>0);assert.ok(v.metrics.firstViewMs>=v.metrics.longestStepMs);
+ let buffers=0,materials=0;const owned=new Set();
+ for(const o of v.group.children){o.geometry.addEventListener('dispose',()=>buffers++);if(!owned.has(o.material)){owned.add(o.material);o.material.addEventListener('dispose',()=>materials++);}}
+ const expectedBuffers=v.group.children.length,expectedMaterials=owned.size;
+ const old=batches.slice();assert.equal(await v.setStage({...stage,radius:420}),true);assert.ok(old.every(o=>o._matricesTexture===null),'rebuild releases batch textures');
+ assert.equal(buffers,expectedBuffers);assert.ok(materials<=expectedMaterials);
+ const next={...structuredClone(d),stamp:'new-style'};next.style.stamp='new-style';next.houses.forEach(h=>h.finish.cladding='brick');
+ // Separate reload handle exercises the same style retirement path.
+ let payload=d;const reload=mount(null,{kit:input.kit,nearFt:100,fetchData:async()=>payload});await reload.ready;
+ const previous=reload.group.children.filter(o=>o.isBatchedMesh);payload=next;assert.equal(await reload.reload(),true);assert.ok(previous.every(o=>o._matricesTexture===null));reload.dispose();
+ v.setNightGlow(2);for(const o of v.group.children.filter(o=>o.userData.slot==='glass-lit'))assert.equal(o.material.emissiveIntensity,2);
+ v.dispose();assert.ok(v.group.children.length===0);v.dispose();delete globalThis.assertNoGesture;
+});
+await check('100 x 150 ft lot selects batched neighbours 40..90 ft beyond its edges',async()=>{
+ const p={buildings:[],site:{lot:ring(-50,-75,100,150),grade_marks:[]}};
+ const d=fixture();d.houses=[house(110,0),house(-140,0),house(0,115),house(0,-165),house(250,0)];
+ assert.ok(d.houses.every(h=>Math.hypot(...h.local.origin)>100));
+ const v=mount(d,{plan:p,kit:input.kit});assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);
+ const twins=new Set(v.group.children.filter(o=>o.isBatchedMesh).flatMap(o=>o.userData.instances.map(i=>i.house)));
+ assert.deepEqual([...twins].sort(),d.houses.slice(0,4).map(h=>h.id).sort());
+ for(const o of v.group.children.filter(o=>o.userData.activeShells)){
+  assert.ok(o.userData.activeShells.every(id=>id===d.houses[4].id),'typed neighbours replace their shells');
+ }
+ v.dispose();
+});
+await check('off-centre lot rectangle flips y into the neighbourhood frame',async()=>{
+ const p={buildings:[],site:{lot:ring(-50,20,100,150),grade_marks:[]}};
+ // Plan +y is neighbourhood -y: 55 ft past the top edge, versus 320 ft past the bottom.
+ const d=fixture();d.houses=[house(0,-225),house(0,300)];
+ const v=mount(d,{plan:p,stage:{centre:[0,0],radius:450},kit:input.kit});assert.equal(await v.ready,true);
+ const twins=new Set(v.group.children.filter(o=>o.isBatchedMesh).flatMap(o=>o.userData.instances.map(i=>i.house)));
+ assert.deepEqual([...twins],[d.houses[0].id]);v.dispose();
+});
+await check('batched library clones keep late maps, independent night glow, and exact material disposal',async()=>{
+ const d=fixture();d.houses=Array.from({length:20},(_,i)=>{const a=i*Math.PI/10;return house(95*Math.cos(a),95*Math.sin(a),'gable',i*18,12,10);});
+ const provider=catalogueFor(),sources=new Set();let payload=d;
+ const v=mount(null,{kit:input.kit,nearFt:150,fetchData:async()=>payload,materialFor:(id,role)=>{const result=provider(id,role);sources.add(result.material);return result;}});assert.equal(await v.ready,true);
+ const batch=v.group.children.filter(o=>o.isBatchedMesh),warm=batch.find(o=>o.userData.slot==='glass-lit'),cool=batch.find(o=>o.userData.slot==='glass');assert.ok(warm&&cool);
+ assert.notEqual(warm.material,cool.material);
+ for(const mesh of [warm,cool]){
+  const shader={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};mesh.material.onBeforeCompile(shader);
+  assert.match(shader.vertexShader,/vColor.a=1/);assert.match(shader.fragmentShader,mesh===warm?/neighbourLit<.5/:/neighbourLit>.5/);
+  assert.ok(mesh.geometry.attributes.neighbourWindow);for(const instance of mesh.userData.instances){assert.ok(instance.litWindows.length<=3);if(mesh===warm)assert.ok(instance.litWindows.length>=1);
+   const encoded=new THREE.Vector4();mesh.getColorAt(instance.id,encoded);const decoded=[1,128,16384].map(scale=>Math.floor(encoded.w/scale)%128-1).filter(i=>i>=0);assert.deepEqual(decoded,instance.litWindows);
+   const range=mesh.getGeometryRangeAt(instance.geometryId,{}),windows=mesh.geometry.attributes.neighbourWindow;let panes=new Set();for(let i=range.start;i<range.start+range.count;i++)panes.add(windows.getX(mesh.geometry.index.getX(i)));assert.ok([...panes].every(i=>i>=0));for(const i of decoded)assert.ok(panes.has(i),'chosen windows exist in the shared type geometry');}
+ }
+ v.setNightGlow(2);assert.equal(warm.material.emissiveIntensity,2);assert.equal(cool.material.emissiveIntensity,.15);
+ const tex=new THREE.Texture();for(const source of sources){for(const key of ['map','normalMap','roughnessMap','metalnessMap','aoMap','alphaMap'])source[key]=tex;source.dispatchEvent({type:'texturesattached'});}
+ v.counts();for(const mesh of batch){assert.equal(mesh.material.vertexColors,false,'baked types have no vertex colour attribute');assert.equal(mesh.material.map,tex);assert.equal(mesh.userData.textureUnits,9);assert.ok(mesh.userData.textureUnits<16);}
+ assert.equal(warm.material.emissiveIntensity,2);assert.equal(cool.material.emissiveIntensity,.15);
+ const counts=new Map([...sources,...v.group.children.map(o=>o.material)].map(m=>[m,0]));for(const m of counts.keys())m.addEventListener('dispose',()=>counts.set(m,counts.get(m)+1));
+ payload={...fixture(),stamp:'shells-only-style',houses:[]};assert.equal(await v.reload(),true);
+ v.dispose();v.dispose();for(const count of counts.values())assert.equal(count,1,'provider, clones and surface materials retired once');tex.dispose();
+ console.log('BATCH_TEXTURE_UNITS 9 (six library map samplers + matrices + indirect + colour)');
+});
+await check('dense typed budgets measured at every candidate distance on high and low',async()=>{
+ const d=fixture();d.houses=Array.from({length:500},(_,i)=>house(-380+(i%25)*31,-320+Math.floor(i/25)*32,['gable','hip','flat'][i%3],0,20,14));
+ d.houses.forEach(h=>{h.openings=Array.from({length:8},(_,j)=>({kind:'window',edge:j%4,at_ft:4+Math.floor(j/4)*8,width_ft:3,height_ft:4,sill_ft:2,storey:0}));});
+ d.roads=Array.from({length:24},(_,i)=>({id:`dense-${i}`,cls:'street',width_ft:20,points:i%2?[[-600,-360+i*30],[600,-360+i*30]]:[[-360+i*30,-600],[-360+i*30,600]]}));
+ d.cover=[{kind:'wood',rings:[ring(-600,-600,1200,1200)]}];
+ const results=[];
+ const mixed=structuredClone(d);mixed.stamp='dense-mixed';
+ mixed.houses=d.houses.map((old,i)=>{
+  const [x,y]=old.local.origin,[w,depth]=[[52,36],[40,32],[32,28],[44,30]][i%4],h=house(x,y,'gable',0,w,depth);
+  h.storeys=i%2?1.5:2;h.height_ft=h.storeys*h.plate_ft+8;h.sections[0].plate=Math.floor(h.storeys)*h.plate_ft;
+  if(i%4===1)h.outline=[[-w/2,-depth/2],[w/2,-depth/2],[w/2,0],[0,0],[0,depth/2],[-w/2,depth/2]].map(([u,v])=>[x+u,y+v]);
+  h.openings=structuredClone(old.openings);
+  if(i%4===0)h.openings.push({kind:'garage',edge:0,at_ft:12,width_ft:16,height_ft:7,sill_ft:0,storey:0});
+  return h;
+ });
+ const {houseTypes}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href);
+ const {NEAR_FT,NEAR_MAX}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/view.js').href);
+ const lotPlan={buildings:[],site:{lot:ring(-50,-75,100,150),grade_marks:[]}};
+ const lotDistance=([x,y])=>Math.hypot(Math.max(-50-x,0,x-50),Math.max(-75-y,0,y-75));
+ for(const tier of ['high','low']){
+  const v=mount(mixed,{plan:lotPlan,tier,kit:input.kit});assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);
+  const typed=v.group.children.filter(o=>o.isBatchedMesh),twins=new Set(typed.flatMap(o=>o.userData.instances.map(i=>i.house)));
+  const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
+  const row={tier,nearCount:twins.size,houseTriangles:houses.reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0),houseDraws:houses.filter(o=>o.isBatchedMesh||o.geometry.drawRange.count>0).length,...v.counts()};
+  console.log('LOT_DENSE_BUDGET '+JSON.stringify(row));
+  if(tier==='high'){
+   const candidates=[...new Set(houses.flatMap(o=>o.userData.shellRanges?.map(r=>r.house)||[]))]
+    .map(id=>mixed.houses.find(h=>h.id===id)).filter(h=>lotDistance(h.local.origin)<=NEAR_FT)
+    .sort((a,b)=>lotDistance(a.local.origin)-lotDistance(b.local.origin)||a.id.localeCompare(b.id));
+   assert.ok(candidates.length>NEAR_MAX,'fixture exercises the cap');assert.equal(twins.size,NEAR_MAX);
+   assert.deepEqual([...twins].sort(),candidates.slice(0,NEAR_MAX).map(h=>h.id).sort(),'closest lot-edge candidates win');
+   assert.ok(row.houseTriangles<=350000&&row.triangles<=450000&&row.draws<=30);
+  }else{
+   // Stress fixture (478 large mixed outlines): shells, terrain and roads alone measure ~86k with no openings.
+   // The Low budget proper (50k) is asserted on the standard dense fixture; this ceiling only catches regressions.
+   assert.equal(twins.size,0);assert.ok(row.houseTriangles<=70000&&row.draws<15&&row.triangles<90000);
+   const shells=mount(mixed,{plan:lotPlan,tier});assert.equal(await shells.ready,true);
+   assert.deepEqual(v.counts(),shells.counts(),'low tier stays on the same shell path with a kit');shells.dispose();
+  }
+  v.dispose();
+ }
+ for(const [fixture,data]of [['small',d],['mixed',mixed]]){
+ const profile=data.profile={stamp:data.style.stamp,cladding:[{material:'siding',weight:1}],roof_materials:['roof'],window:{width_ft:3,height_ft:4,spacing_ft:8},stoop:0};
+ const selected=houseTypes(data.houses,profile,{tier:'high',centre:[0,0]}),byType=new Map(selected.types.map(t=>[t.id,t.massing]));
+ for(const tier of (fixture==='mixed'?['high']:['high','low']))for(const nearFt of [80,100,120,150]){
+  if(fixture==='mixed'){
+   const near=data.houses.filter(h=>Math.hypot(...h.local.origin)<=nearFt);
+   assert.ok(near.some(h=>h.openings.some(o=>o.kind==='garage')&&h.outline[1][0]-h.outline[0][0]>=44));
+   assert.ok(near.some(h=>h.outline.length===6));assert.ok(near.some(h=>h.outline.length===4&&h.outline[1][0]-h.outline[0][0]>=30&&h.outline[2][1]-h.outline[1][1]>=26));
+   assert.ok(near.some(h=>h.storeys===1.5)&&near.some(h=>h.storeys===2));
+  }
+  const v=mount(data,{tier,kit:input.kit,nearFt});assert.equal(await v.ready,true);const n=v.counts();
+  const typed=v.group.children.filter(o=>o.isBatchedMesh),twins=new Set(typed.flatMap(o=>o.userData.instances.map(i=>i.house)));
+  const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
+  const triangles=houses.reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0);
+  const archetypes={};for(const id of twins){const massing=byType.get(selected.assign[id].type);archetypes[massing]=(archetypes[massing]||0)+1;}
+  if(fixture==='mixed')assert.ok(Object.keys(archetypes).length>=3,'mixed near ring exercises several archetypes');
+  const archetypeShare=Object.fromEntries(Object.entries(archetypes).map(([kind,n])=>[kind,{houses:n,share:Number((n/twins.size).toFixed(3))}]));
+  const row={fixture,tier,nearFt,twinHouses:twins.size,archetypeShare,houseTriangles:triangles,totalTriangles:n.triangles,draws:n.draws,textureUnits:Math.max(0,...typed.map(o=>o.userData.textureUnits)),...v.metrics};
+  assert.equal(v.metrics.error,undefined);results.push(row);console.log('BATCH_BUDGET '+JSON.stringify(row));
+  assert.ok(row.textureUnits<16);
+  if(tier==='low'){assert.equal(twins.size,0);assert.ok(n.draws<15&&n.triangles<80000);}
+  if(tier==='high'&&nearFt>=100){const own=new Set(typed.flatMap(o=>o.userData.instances.filter(i=>i.type.startsWith('own:')).map(i=>i.house)));assert.equal(own.size,12);}
+  v.dispose();
+ }
+ }
+ assert.equal(NEAR_FT,100,'lot-edge reach stays 100 ft; NEAR_MAX now bounds density');
+ console.log('CHOSEN_NEAR_FT '+NEAR_FT);
+ for(const fixture of ['small','mixed']){const chosen=results.find(r=>r.fixture===fixture&&r.tier==='high'&&r.nearFt===NEAR_FT);assert.ok(chosen.houseTriangles<350000&&chosen.totalTriangles<450000&&chosen.draws<30);assert.ok(chosen.twinHouses>12,'shared types used beyond nearest twelve');}
+});
+
+console.log(`${passed}/${passed+failed} passed`);if(failed)process.exit(1);
+"""
+
+if __name__ == '__main__':
+    import json
+    kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
+    manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
+    kit['manifest'] = {key: {**value, 'files': {}} for key, value in manifest.items()}
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'kit': kit}, timeout=240)
+    print(out)
+    sys.exit(1 if code is None else code)

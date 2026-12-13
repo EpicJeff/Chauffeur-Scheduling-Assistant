@@ -89,6 +89,7 @@ FIRE_SHOTS = ('twin-fire-default', 'twin-fire-pit-close', 'twin-fire-gas-close',
 OPT_IN_SHOTS += FIRE_SHOTS
 OPT_IN_SHOTS += ('library-plants', 'twin-plant-species')
 OPT_IN_SHOTS += ('twin-sound',)
+OPT_IN_SHOTS += ('twin-neighbourhood',)
 FIREPLACE_MODEL_SHOTS = ('twin-fireplace-model-turn0', 'twin-fireplace-model-turn90', 'twin-fireplace-model-mount')
 OPT_IN_SHOTS += FIREPLACE_MODEL_SHOTS
 ALPHA_STONE_STILLS = ('twin-alpha-stone', 'twin-alpha-stone-focus', 'twin-alpha-stone-close')
@@ -226,6 +227,7 @@ PLANT_SPECIES_STILLS = tuple(f'twin-plant-species-{tier}-{frame}' for tier in ('
 PLANT_SPECIES_CLOSE_CAMERA = dict(position=[6.7, 2.6, 27], target=[6.7, 3.6, 11])
 SURFACE_LABELS.update({name: 'Sound control on, yard water and fire pit playing'
                        for name in ('twin-sound', 'twin-sound-wall')})
+SURFACE_LABELS['twin-neighbourhood'] = 'Invented neighbourhood with sloped ground, street, house shells and woods'
 SURFACE_LABELS.update(dict(zip(FIREPLACE_MODEL_SHOTS, (
     'Side-authored firebox at library turn 0', 'Side-authored firebox turned to face the porch',
     'Side-authored firebox with an explicit back mount'))))
@@ -434,6 +436,8 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && document.querySelector('#twin-sound-toggle')?.getAttribute('aria-pressed') === 'true'
       && seen('#twin-sound-volume');
   }
+  if (shot === 'twin-neighbourhood') ready = path.endsWith('/house/twin') && twin
+    && (!final || !!view.neighbourhood?.group?.parent && view.neighbourhood.counts().draws > 0);
   if (shot === 'twin-mower-equipment-editor') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
     if (final) ready = ready && seen('#rail-add-mower') && seen('#rail-add-mower-dock')
@@ -3891,6 +3895,18 @@ def _capture_pages(served, data, token, out, shots):
                     fake.states[eid]['state'] = state
         if 'twin-robot-mower' in shots:
             _capture_robot_mower(desktop, save, goto_surface, out, now.replace(hour=12, tzinfo=timezone.utc).isoformat())
+        if 'twin-neighbourhood' in shots:
+            from tools.demo_seed import neighbourhood_demo
+            pattern = '**/api/house/twin/neighbourhood'
+            def neighbourhood_route(route):
+                route.fulfill(json=neighbourhood_demo())
+            desktop.route(pattern, neighbourhood_route)
+            try:
+                goto_surface(desktop, 'twin-neighbourhood', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+                desktop.wait_for_function('() => window.__twin?.neighbourhood?.group?.parent && window.__twin.stage.radius >= 450')
+                save(desktop, 'twin-neighbourhood', True)
+            finally:
+                desktop.unroute(pattern, neighbourhood_route)
         if 'twin-sound' in shots:
             try:
                 _capture_sound(desktop, save, goto_surface, out)

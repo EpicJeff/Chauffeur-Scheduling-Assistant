@@ -78,6 +78,7 @@ import { setWaterDriveGains } from './effects/water_surface.js';
 import { withoutSurfaceMaterials } from './bake/geometry_key.js';
 import { bakeAuthoredMaterial, captureBakeMaterials, registerBakeSource } from './bake/source.js';
 import { groundAt, poolDatum, POOL_SEAT, buildingBase, buildingFootprint } from './twin_ground.js';
+import { yardRect } from './yard_bounds.js';
 import { span as editSpan } from './edit_timing.js';
 import { terrainGeometry, terrainSlabGeometry, drapeGeometry, tintGrade } from './twin_terrain_mesh.js';
 import { pathBoundaries, pathSurfacePolygons } from './path_shapes.js';
@@ -354,7 +355,7 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // terrain: tier, lot; ordered grade; sharp-edge wall/stair presence (suppresses
     // earth skirts); pool polygon and spa polygons only; resolved lawn finish.
     // No hardscape/building holes are cut by the current terrain builder.
-    terrain: key(tier, site.lot, stage.centre, stage.radius, grade, (site.terraces || []).map(p => (p.edges || []).map(e => !!(e.wall || e.stair))),
+    terrain: key(tier, site.lot, stage.centre, stage.radius, !!stage.neighbourhood, grade, (site.terraces || []).map(p => (p.edges || []).map(e => !!(e.wall || e.stair))),
       site.pool?.polygon, spaHoles, finishes(['lot'])),
     // plants: tier/viewing; ground grade; planting object fields (see
     // objectFields), including preset/height/seed and applyObject appearance.
@@ -547,13 +548,11 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       if (site.lot?.length >= 3) {
         // Actual lawn material; no procedural canvas noise or substitute blobs.
         const pool = site.pool?.polygon;
-        const xs = site.lot.map(p => p[0]), ys = site.lot.map(p => p[1]);
         // Continue the terrain below the lot edge without covering the sunken pool.
         // The distant continuation is flat and cheap. The lot and its blend bands
         // are the sampled surface; don't put a flat sheet through descending pads.
-        const reach = Math.max(50, ...(site.grade_marks || []).flatMap(m => m.blends));
-        const terrainOutline = [[Math.min(...xs) - reach, Math.min(...ys) - reach], [Math.max(...xs) + reach, Math.min(...ys) - reach],
-          [Math.max(...xs) + reach, Math.max(...ys) + reach], [Math.min(...xs) - reach, Math.max(...ys) + reach]];
+        const [x0,y0,x1,y1] = yardRect(plan);
+        const terrainOutline = [[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
         const disc = Array.from({length:128}, (_, i) => {
           const angle = i * Math.PI / 64;
           return [stage.centre[0] + stage.radius * 1.4 * Math.cos(angle), -stage.centre[1] + stage.radius * 1.4 * Math.sin(angle)];
@@ -564,7 +563,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
         let rest = disc;
         for (let i = 0; i < 4 && rest.length; i++) {
           const a = terrainOutline[i], b = terrainOutline[(i+1)%4], outside = clipHalf(rest, a, b, -1);
-          if (outside.length) {
+          if (outside.length && !stage.neighbourhood) {
             const skirt = surfaceMesh(group, polygon(outside, -.06, -.06), mat('lawn'), null, null, yardRef('lawn'), 'lawn');
             skirt.userData.terrain = true;
             skirt.userData.distantGround = true;

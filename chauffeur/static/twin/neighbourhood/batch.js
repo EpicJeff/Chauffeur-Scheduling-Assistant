@@ -1,0 +1,106 @@
+import * as THREE from 'three';
+import { tint, houseGround, litWindows } from './houses.js';
+
+const FT=.3048;
+// Count sampler uniforms, even when multiple maps share the same texture.
+export function textureUnits(material) {
+  return 3+Object.keys(material).filter(key=>/Map$|^map$/.test(key)&&material[key]?.isTexture).length;
+}
+// The colour texture's alpha packs up to three 7-bit window indices, with
+// zero as the empty code. Both passes share full type geometry; each pane
+// survives exactly one pass. No extra sampler or per-house geometry is needed.
+export function installGlassWindows(material,glow) {
+  const before=material.onBeforeCompile,key=material.customProgramCacheKey.bind(material);
+  material.onBeforeCompile=function(shader,renderer) {
+    before.call(this,shader,renderer);
+    shader.vertexShader='attribute float neighbourWindow; varying float neighbourLit;\n'+shader.vertexShader;
+    shader.vertexShader=shader.vertexShader.replace('#include <color_vertex>',`#include <color_vertex>
+      float neighbourMask=getBatchingColor(getIndirectIndex(gl_DrawID)).a;
+      vec3 neighbourChoice=mod(floor(neighbourMask/vec3(1.,128.,16384.)),128.)-1.;
+      neighbourLit=neighbourWindow>=0.&&any(lessThan(abs(vec3(neighbourWindow)-neighbourChoice),vec3(.1)))?1.:0.;
+      vColor.a=1.;`);
+    shader.fragmentShader='varying float neighbourLit;\n'+shader.fragmentShader;
+    shader.fragmentShader=shader.fragmentShader.replace('#include <clipping_planes_fragment>',
+      '#include <clipping_planes_fragment>\nif(neighbourLit'+(glow?'<':'>')+'.5)discard;');
+  };
+  material.customProgramCacheKey=()=>key()+'|neighbour-windows-'+(glow?'lit':'cool');material.needsUpdate=true;
+}
+function windowGeometry(source) {
+  const g=source.clone(),ranges=source.userData.partRanges||[],windows=[...new Set(ranges.map(r=>r.openingId).filter(Boolean))].slice(0,127);
+  const values=new Float32Array(g.attributes.position.count).fill(-1);
+  for(const range of ranges){const window=windows.indexOf(range.openingId);if(window<0)continue;
+    for(let i=range.start;i<range.start+range.count;i++)values[g.index.getX(i)]=window;
+  }
+  g.setAttribute('neighbourWindow',new THREE.BufferAttribute(values,1));return {geometry:g,windows};
+}
+function reflected(source) {
+  const g=source.clone();g.scale(-1,1,1);
+  // BatchedMesh cannot change front-face state per instance. Bake reflection
+  // and reverse the indices once per type, then use positive instance scales.
+  const index=g.index;
+  for(let i=0;i<index.count;i+=3){const b=index.getX(i+1);index.setX(i+1,index.getX(i+2));index.setX(i+2,b);}
+  return g;
+}
+
+// Owns batch buffers/textures AND the bake results. Materials remain owned by
+// view.js's existing material sweep. Geometry is copied by addGeometry.
+export function createTypeBatches({assign,records,height,materialFor,tag=o=>o}) {
+  const batches=new Map(),bakes=new Set(),meshes=[];let disposed=false;
+  const byId=new Map(records.map(r=>[r.id,r]));
+  const all=Object.entries(assign);
+  function add(type,baked) {
+    if(disposed){baked.dispose();return [];}
+    bakes.add(baked);
+    const houses=all.filter(([,f])=>f.type===type.id);
+    for(const [key,source]of Object.entries(baked.source)) {
+      const glass=baked.slots[key].slot==='glass',windowed=glass?windowGeometry(source):null;
+      const lighting=new Map(houses.map(([id])=>[id,[...litWindows(id,windowed?.windows||[])].map(w=>windowed.windows.indexOf(w))]));
+      try {
+        for(const glow of (glass?[false,true]:[false])){
+          const descriptor={...baked.slots[key]};if(glow)descriptor.slot='glass-lit';
+          const chosen=houses.filter(([id])=>!glow||lighting.get(id).length);
+          if(!chosen.length)continue;
+          const batchKey=JSON.stringify([descriptor.slot,descriptor.id]);
+          let entry=batches.get(batchKey);
+          if(!entry){
+            const supplied=materialFor(batchKey,descriptor),mesh=tag(new THREE.BatchedMesh(all.length,0,0,supplied.material));
+            mesh.name='neighbourhood-house-batch:'+batchKey;mesh.receiveShadow=true;mesh.castShadow=false;
+            mesh.userData.slot=descriptor.slot;mesh.userData.materialId=descriptor.id;
+            Object.assign(mesh.userData,{instances:[],geometryCount:0,triangles:0,textureUnits:textureUnits(mesh.material)});
+            entry={mesh,colour:supplied.colour,vertices:0,indices:0};batches.set(batchKey,entry);meshes.push(mesh);
+          }
+          const {mesh}=entry,geometryIds=new Map();
+          for(const mirror of new Set(chosen.map(([,f])=>f.mirror))){
+            const base=windowed?.geometry||source,g=mirror?reflected(base):base;
+            try{
+              entry.vertices+=g.attributes.position.count;entry.indices+=g.index.count;
+              mesh.setGeometrySize(entry.vertices,entry.indices);
+              geometryIds.set(mirror,mesh.addGeometry(g));mesh.userData.geometryCount++;
+            }finally{if(mirror)g.dispose();}
+          }
+          for(const [house,f]of chosen){
+            const record=byId.get(house),mid=f.position;
+            const ground=houseGround(record,height);
+            const matrix=new THREE.Matrix4().compose(new THREE.Vector3(mid[0],ground,-mid[1]),
+              new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),f.rotation),
+              new THREE.Vector3(f.scale[0]/FT,1/FT,f.scale[1]/FT));
+            const geometryId=geometryIds.get(f.mirror),id=mesh.addInstance(geometryId);
+            mesh.setMatrixAt(id,matrix);
+            const paletteKey=descriptor.slot==='roof'?'roof':['trim','door','garage'].includes(descriptor.slot)?'trim':'wall';
+            const rgb=['glass','glass-lit'].includes(descriptor.slot)?[1,1,1]:tint(f.palette[paletteKey],entry.colour);
+            const lit=lighting.get(house),mask=lit.reduce((mask,window,i)=>mask+(window+1)*128**i,0);
+            mesh.setColorAt(id,glass?new THREE.Vector4(...rgb,mask):new THREE.Color().fromArray(rgb));
+            mesh.userData.instances.push({house,type:type.id,id,geometryId,...(glass?{litWindows:lit}: {})});mesh.userData.triangles+=source.index.count/3;
+          }
+          mesh.computeBoundingSphere(); // New types may lie outside the previous live bounds.
+        }
+      }finally{windowed?.geometry.dispose();}
+    }
+    return houses.map(([id])=>id);
+  }
+  return {meshes,add,dispose(){
+    if(disposed)return;disposed=true;
+    for(const mesh of meshes){mesh.removeFromParent();mesh.dispose();}
+    for(const baked of bakes)baked.dispose();bakes.clear();
+  }};
+}

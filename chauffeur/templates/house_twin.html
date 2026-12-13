@@ -474,6 +474,22 @@
       </select></label>
       <p id="twin-probe-cloud-help">How often drifting clouds refresh what glass, water and shiny surfaces reflect. Time of day, weather and edits always refresh at once. Medium and High have probes; Low has none.</p>
       <button id="twin-probe-cloud-save" type="button" disabled>Save cloud reflection interval</button>
+      <div id="twin-neighbourhood-settings">
+        <h3>Neighbourhood</h3>
+        <p id="twin-neighbourhood-status" role="status" aria-live="polite">Open settings to read the map status.</p>
+        <p id="twin-neighbourhood-missing"></p>
+        <p id="twin-neighbourhood-style" role="status" aria-live="polite"></p>
+        <div id="twin-neighbourhood-actions">
+          <button id="twin-neighbourhood-refresh" type="button">Refresh map</button>
+          <button id="twin-neighbourhood-restyle" type="button" disabled>Re-read style</button>
+          <h4>Shift surroundings</h4>
+          <label>Along the street (ft) <input id="twin-neighbourhood-x" type="number" min="-200" max="200" step="any" value="0" disabled></label>
+          <label>Toward street (negative plan y, ft) / into lot (positive) <input id="twin-neighbourhood-y" type="number" min="-200" max="200" step="any" value="0" disabled></label>
+          <button id="twin-neighbourhood-save" type="button" disabled>Save shift</button>
+          <button id="twin-neighbourhood-reset" type="button" disabled>Reset</button>
+        </div>
+        <p id="twin-neighbourhood-message" role="status" aria-live="polite"></p>
+      </div>
     {% endcall %}
     {% call settings_section('twin-weather-settings', 'Weather sources') %}
       <label>Weather entity <select id="weather_entity" disabled aria-describedby="twin-weather-report"><option value="">Automatic: first weather entity</option></select></label>

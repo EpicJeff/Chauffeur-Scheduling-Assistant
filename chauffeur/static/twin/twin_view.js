@@ -21,7 +21,7 @@ import { groundAt, buildingGround, buildingBase } from './twin_ground.js';
 import { buildYard, yardKey, yardMaterialKey, yardPartKeys } from './twin_yard.js';
 import { applyYardLook } from './yard_look.js';
 import { applyWaterLook } from './effects/water_surface.js';
-import { base, disposeObject, manifest, currentMaterial, applyMaterialParams, copyMaterialParams, alphaModeOf, scaleStyledFadeAlpha } from './twin_library.js';
+import { base, disposeObject, manifest, materialSlot, kitMaterial, currentMaterial, applyMaterialParams, copyMaterialParams, alphaModeOf, scaleStyledFadeAlpha } from './twin_library.js';
 import { watchMaterialCatalogue } from './material_watch.js';
 import { watchPlantSpecies } from './plant_watch.js';
 import { watchTwinPlan } from './plan_watch.js';
@@ -57,6 +57,9 @@ import { createSkyCover, writeWeatherOpen, writeWeatherOpenSliced, refreshSlabCo
 import { createSeasonTouches } from './sky/season_touches.js';
 import { mountTimeScrub, mountNightBrightness } from './sky/time_scrub.js';
 import { defaultStage, mountStageSettings } from './stage_settings.js';
+import { mountNeighbourhood } from './neighbourhood/view.js';
+import { mountNeighbourhoodDrawer } from './neighbourhood/drawer.js';
+import { autoReadStyle } from './neighbourhood/style_read.js';
 import { mountWeatherSettings } from './weather_settings.js';
 import { mountSound } from './sound/mount.js';
 import { weatherState as pickWeather } from './sky/overcast.js';
@@ -232,6 +235,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const ambient = new THREE.HemisphereLight('#d9e9ff', '#68764f', 1.8);
   scene.add(sun, sun.target, moon, moon.target, ambient);
   let yardGroup = null;
+  let neighbourhood = null, neighbourhoodReady = false;
   const sky = createSky(renderer3, {tier, clouds}), environment = sky.environment;
   const stageHaze = installStageHaze(scene, sky);
   const cloudShadow = installCloudShadow(scene, clouds);
@@ -248,9 +252,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let eavePlan=null,eaveRoofs=null,eaveGutters=null;
   let cloudCentre=[0,0];
   let stageOverride = stage?.radius_override === undefined ? stage?.radius ?? null : stage.radius_override;
-  const stageForPlan = nextPlan => {
-    const automatic = defaultStage(nextPlan);
-    return {...automatic, radius:stageOverride ?? automatic.radius, radius_override:stageOverride};
+  const stageForPlan = (nextPlan,data=neighbourhood?.data,ready=neighbourhoodReady) => {
+    return {...defaultStage(nextPlan, ready ? data : null, stageOverride), neighbourhood:ready};
   };
   function syncStage(nextPlan) {
     const value = stageForPlan(nextPlan);
@@ -259,6 +262,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     cloudShadow.set({centre:value.centre.map(v => v*FT), radius:value.radius*FT});
     precipitation.setStage({centre:value.centre.map(v => v*FT), radius:value.radius*FT});
     seasonTouches.setStage({centre:value.centre.map(v => v*FT), radius:value.radius*FT});
+    neighbourhood?.setStage(value, {plan:nextPlan});
   }
   syncStage(plan);
   scene.add(sky.object);
@@ -975,6 +979,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const shadowEnabled = renderer3.shadowMap.enabled, cameraLayers = camera.layers.mask;
     const grassMesh = yardGroup?.userData.grass?.mesh || null, grassVisible = grassMesh?.visible;
     const hiddenDistantGround = [];
+    neighbourhood?.setWireframe(isWireframe || isClay);
     let picture;
     try {
       // Cube skyboxes and eye-centred celestial meshes assume perspective.
@@ -1174,6 +1179,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     grassDensityBudget() { return yardGroup?.userData.grass?.limited ? { limited: true, tier } : null; },
     hasGrassBlades() { const grass = yardGroup?.userData.grass; return grass ? grass.draws > 0 : undefined; },
     get stage() { return stageForPlan(plan); },
+    get neighbourhood() { return neighbourhood; },
+    reloadNeighbourhood() { return neighbourhood?.reload(); },
     get timeHour() {
       if (state.time === 'scrub') return state.previewHour;
       if (state.time === 'day') return 12;
@@ -1263,6 +1270,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       };
       const sync = source => {
         if (disposed) return;
+        if(source.name==='lawn')syncStage(plan);
         const id = materialIdOf(source);
         const matchIds = id ? [id] : ids;
         reflections.request();
@@ -3307,6 +3315,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       view.materialWatcher?.stop();
       view.plantWatcher?.stop();
       view.planWatcher?.stop();
+      view.neighbourhoodWatcher?.stop(); view.neighbourhoodDrawer?.stop(); neighbourhood?.dispose();
       for (const release of [...materialBindings.values()]) release();
       view.levels?.stop();
       clearInterval(timeTimer); clearTimeout(previewIdle);
@@ -3393,6 +3402,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         group.userData.adoptParts?.({exposure: false});
         twin.groups.site.add(group); twin.yardGroup = group; yardGroup = group;
         applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
+        syncStage(plan);
         freezeViewerMatrices(twin, {editor});
         if (previous) {
           const keep = retained(); previous.removeFromParent();
@@ -3655,6 +3665,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       disabledReason: editor && state.unlit ? 'Switch from Unlit to bake lighting' : '', parent: host?.dataset.bakeParent === 'true' });
   }
   function applyLights() {
+    neighbourhood?.setNightGlow(state.unlit?0:(timeLook?.windowGlow??0)*view.emitterGain);
     if (!twin) return;
     const night = !!timeLook?.lamps;
     twin.roomLights.forEach(l => {
@@ -3729,6 +3740,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     levelVisibility() { return Object.fromEntries(Object.entries(twin?.groups.levels || {}).map(([key, group]) => [key, group.visible])); },
   });
   window.__twin = view;
+  if (new URLSearchParams(location.search).get('test') === '1') {
+    const [types, bake] = await Promise.all([
+      import('./neighbourhood/types.js'), import('./neighbourhood/bake.js'),
+    ]);
+    view.kit = kit;
+    view.neighbourhoodLab = { houseTypes: types.houseTypes, typePlan: types.typePlan,
+      fitHouse: types.fitHouse, palette: types.palette, bakeType: bake.bakeType };
+  }
   if (editor) view.editorCamera = mountEditorCamera(view, el);
   resize();
   try {
@@ -3736,6 +3755,44 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     await view.plantWatcher.ready;
     if (disposed) return view;
     await view.rebuild(plan);
+    // Independent of the house root: full rebuilds and bake copies cannot
+    // adopt, merge, or dispose this distant scenery.
+    const neighbourMaterials=new Map();
+    const neighbourRole=r=>{
+      const key='role:'+r;
+      if(!neighbourMaterials.has(key))neighbourMaterials.set(key,kitMaterial(r,kit,tier));
+      return neighbourMaterials.get(key);
+    };
+    neighbourhood = mountNeighbourhood(scene, {plan,kit,tier,stage:stageForPlan(plan),
+      fetchProfile:()=>fetch(base()+'api/house/twin/neighbourhood/style').then(r=>r.json()),
+      materialFor(id,role) {
+        const m=materialSlot({id},role,kit,tier,neighbourMaterials,neighbourRole);
+        // Swept neighbourhood materials must also leave the provider cache so
+        // switching back to a finish creates a fresh, live library instance.
+        m.addEventListener('dispose',()=>{
+          for(const [key,value] of neighbourMaterials)if(value===m)neighbourMaterials.delete(key);
+        });
+        const ref=kit.materials?.[id]||Object.values(kit.materials||{}).find(r=>(r.id||r.asset)===id);
+        return {material:m,colour:manifest(kit)[id]?.color||manifest(kit)[ref?.id||ref?.asset]?.color||ref?.color||null};
+      },
+      edgeHeight:(x,y)=>groundAt(plan,x,y),
+      getLawnMaterial:()=>[...(yardGroup?.userData.materials?.values()||[])].find(m=>m.name==='lawn'&&!m.userData.grassUniforms),
+      isGestureActive:()=>!!view.isGestureActive?.(),
+      stageFor(data) {return stageForPlan(plan,data,true);},
+      onChange(handle) {
+        if(disposed)return;
+        handle.setNightGlow(state.unlit?0:(timeLook?.windowGlow??0)*view.emitterGain);
+        neighbourhoodReady=!!(handle.group.parent||handle.capturing);
+        syncStage(plan);
+        // Existing part keys replace only terrain on a ready/gone transition.
+        if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan)}))deferYard(plan,revision);
+        handle.setWireframe(['wireframe','clay'].includes(state.viewMode));
+        reflections.invalidateExclusions?.();
+        el.dispatchEvent(new CustomEvent('twinneighbourhoodchange',{detail:handle.data,bubbles:true}));
+        autoReadStyle(view,handle);
+        if(!view.looping)render();
+      }});
+    if(editor)view.neighbourhoodWatcher=watchTwinPlan(view,{neighbourhoodOnly:true});
     // Keep the outline program referenced, so the first room selection and
     // reselecting after Clear never request a shader on the interaction frame.
     if (editor && compileFor) await view.compileModelMaterials(new THREE.Group().add(selectionWarm, selectionBoxWarm));
@@ -3888,6 +3945,8 @@ async function boot() {
     view.glanceSettings = mountGlanceSettings(view, view.glance, view.idle);
     view.energySettings = mountEnergySettings(view);
     view.stageSettings = mountStageSettings(view);
+    view.neighbourhoodDrawer = mountNeighbourhoodDrawer(view);
+    autoReadStyle(view,view.neighbourhood);
     view.weatherSettings = mountWeatherSettings(view);
     view.sound = mountSound(view);
     view.timeScrub = mountTimeScrub(view, document.getElementById('twin-time-scrub'));

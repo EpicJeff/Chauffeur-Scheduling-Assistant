@@ -2,7 +2,7 @@ import { base } from './twin_library.js';
 
 // Match services/twin_stage.py and the viewer's transformed house framing.
 // Distances and centre are feet; three's z is the negative of plan y.
-export function defaultStage(plan = {}) {
+export function defaultStage(plan = {}, neighbourhood = null, override = null) {
   const points = (plan?.buildings || []).flatMap(building => {
     const angle = (building.rotation || 0) * Math.PI / 180, c = Math.cos(angle), s = Math.sin(angle);
     const local = building.walls?.length ? building.walls.flatMap(w => [w.from, w.to])
@@ -12,8 +12,9 @@ export function defaultStage(plan = {}) {
   });
   const centre = points.length ? [0, 1].map(i => (Math.min(...points.map(p => p[i])) + Math.max(...points.map(p => p[i]))) / 2) : [19, 11];
   const farthest = Math.max(0, ...(plan?.site?.lot || []).map(p => Math.hypot(p[0] - centre[0], p[1] - centre[1])));
-  const radius = Math.min(1000, Math.max(30, farthest + 120));
-  return {centre: [centre[0], -centre[1]], radius, default_radius: radius, radius_override: null};
+  let radius = Math.min(1000, Math.max(30, farthest + 120));
+  if(neighbourhood?.status==='ready')radius=Math.min(neighbourhood.radius_ft,1000,Math.max(radius,450));
+  return {centre: [centre[0], -centre[1]], radius:override ?? radius, default_radius: radius, radius_override: override};
 }
 
 export function mountStageSettings(view, {api = (path, init) => fetch(base() + path, init)} = {}) {
@@ -26,14 +27,22 @@ export function mountStageSettings(view, {api = (path, init) => fetch(base() + p
   const cloud = document.getElementById('house_twin_probe_cloud_s');
   const cloudSave = document.getElementById('twin-probe-cloud-save');
   const events = new AbortController();
-  let stopped = false, ready = false, busy = false, revision = 0;
+  let stopped = false, ready = false, busy = false, revision = 0, lastStage = null;
   const listen = (node, type, fn) => node?.addEventListener(type, fn, {signal: events.signal});
   function controls() { for (const node of [field,save,reset,mirror,mirrorSave,cloud,cloudSave]) if(node)node.disabled = !ready || busy; }
   function apply(stage) {
-    if (field) field.value = String(stage.radius);
+    lastStage=stage;
+    const rendered=view.neighbourhood?.data?.status==='ready'
+      ? defaultStage(view.plan,view.neighbourhood.data,stage.radius_override===undefined?stage.radius:stage.radius_override) : stage;
+    if (field) {
+      field.value = rendered.radius_override===null ? '' : String(rendered.radius);
+      field.placeholder = `Auto (${Math.round(rendered.default_radius)} ft)`;
+    }
     if (mirror) mirror.value = String(stage.mirror_still_hz ?? 10);
     if (cloud) cloud.value = String(stage.probe_cloud_s ?? 30);
-    if (hint) hint.textContent = `Automatic radius: ${Math.round(stage.default_radius)} ft (120 ft beyond the farthest lot corner).`;
+    if (hint) hint.textContent = view.neighbourhood?.data?.status==='ready'
+      ? `Automatic radius: ${Math.round(rendered?.default_radius ?? 450)} ft (with the neighbourhood)`
+      : `Automatic radius: ${Math.round(stage.default_radius)} ft (120 ft beyond the farthest lot corner).`;
   }
   async function reload() {
     if (!section || stopped || busy) return;
@@ -59,7 +68,7 @@ export function mountStageSettings(view, {api = (path, init) => fetch(base() + p
       const stage = await response.json();
       if (!response.ok) throw new Error(stage.detail || 'Could not save the stage radius.');
       if (stopped) return;
-      apply(stage); await view.setStage?.(stage); window.chfSettingsSaved?.(true);
+      await view.setStage?.(stage); apply(stage); window.chfSettingsSaved?.(true);
     } catch (error) { if (!stopped) window.chfSettingsSaved?.(false, error.message); }
     finally { busy = false; if (!stopped) controls(); }
   }
@@ -76,7 +85,7 @@ export function mountStageSettings(view, {api = (path, init) => fetch(base() + p
     } catch(error) { if(!stopped)window.chfSettingsSaved?.(false,error.message); }
     finally {busy=false;if(!stopped)controls();}
   });
-  listen(save, 'click', () => store(field?.value?.trim() ? Number(field.value) : NaN));
+  listen(save, 'click', () => store(field?.value?.trim() ? Number(field.value) : null));
   listen(cloudSave, 'click', async () => {
     if (!ready || busy || stopped) return;
     busy=true; ++revision; controls(); window.chfSettingsSaving?.();
@@ -90,6 +99,7 @@ export function mountStageSettings(view, {api = (path, init) => fetch(base() + p
     finally {busy=false;if(!stopped)controls();}
   });
   listen(reset, 'click', () => store(null));
+  listen(document, 'twinneighbourhoodchange', () => {if(lastStage&&!busy)apply({...lastStage,...view.stage});});
   listen(window, 'chf-settings-opened', event => { if (event.detail?.tab === 'twin') reload(); });
   // The public mount payload owns the rendered radius. Fetch this parent-only
   // preference only when the desk drawer opens, so a child's view stays quiet.
