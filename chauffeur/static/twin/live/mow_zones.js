@@ -1,3 +1,4 @@
+import { withDraft } from '../draft_mode.js';
 import * as THREE from 'three';
 import { base } from '../twin_library.js';
 import { groundAt } from '../twin_ground.js';
@@ -207,7 +208,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     const epoch=cacheEpoch;entry.loading=true;entry.answered=false;// re-set on a full answer; dropped entries never read it
     entry.fetchedAt=Date.now();
     try{
-      const data=await request(`api/house/twin/mowers/${encodeURIComponent(entry.id)}/job`);
+      const data=await request(withDraft(`api/house/twin/mowers/${encodeURIComponent(entry.id)}/job`));
       if(stopped || epoch!==cacheEpoch || jobs.get(entry.id)!==entry)return;
       // A partial answer (catalogue outage) has no history yet: keep retrying.
       entry.answered=data.ha===true && !data.partial;
@@ -358,7 +359,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     if(!id || (cached && (!cached.retryAt || Date.now()<cached.retryAt)) || pending.has(id) || live.stale() || live.layout()?.available===false)return;
     const epoch=cacheEpoch;
     pending.add(id);
-    try{const data=await request(`api/house/twin/mowers/${encodeURIComponent(id)}/areas`);
+    try{const data=await request(withDraft(`api/house/twin/mowers/${encodeURIComponent(id)}/areas`));
       if(!stopped && epoch===cacheEpoch)areas.set(id,{...data,retryAt:data.ha===false?Date.now()+30000:null});}
     catch(e){if(!stopped && epoch===cacheEpoch)areas.set(id,{supported:false,reason:e.message,retryAt:Date.now()+30000});}
     finally{if(epoch===cacheEpoch){pending.delete(id);if(!stopped){barKey='';bar();}}}
@@ -372,7 +373,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     if(service!=='mow' && (live.stale() || !mowerSupports(state,service==='pause'?2:4)))return;
     busy.add(id);status='';barKey='';bar();
     try{
-      const result=service==='mow'?await request(`api/house/twin/mowers/${encodeURIComponent(id)}/mow`,{zones:list.map(z=>z.id)})
+      const result=service==='mow'?await request(withDraft(`api/house/twin/mowers/${encodeURIComponent(id)}/mow`),{zones:list.map(z=>z.id)})
         :await request('api/ha/card/service',{domain:'lawn_mower',service,data:{entity_id:mower.mower_entity}});
       if(stopped)return;
       if(service==='mow'){

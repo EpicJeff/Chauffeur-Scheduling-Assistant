@@ -62,6 +62,8 @@ class LivePlanRefresh(unittest.TestCase):
             with patch.object(ha_api, 'get_states', return_value=[{'state': 'changed'}]):
                 self.assertEqual(self.revision(), before)
         ts.save_hand_edit(_plan(), 'Another edit', self.round)
+        self.assertEqual(self.revision()['round'], before['round'], 'draft edits do not move the live revision')
+        ts.publish(ts.current_id())
         after = self.revision()
         self.assertNotEqual(after['round'], before['round'])
         ts.set_front_bearing(90)

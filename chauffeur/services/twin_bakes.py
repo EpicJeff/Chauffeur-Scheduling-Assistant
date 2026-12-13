@@ -1,5 +1,6 @@
 """Atomic storage for the twin's baked light pages, grid chunks and manifests."""
 import hashlib
+from datetime import datetime
 import json
 import math
 import os
@@ -338,10 +339,13 @@ def save_manifest(key, body, owner):
     data = json.dumps(body, allow_nan=False).encode('utf-8')
     if len(data) > MAX_MANIFEST_BYTES:
         raise ValueError('Bake manifest exceeds 1 MiB.')
-    with _LOCK:
-        _write_lease(key, owner)
-        _write(path, data)
-        _prune_older(key)
+    with twin_store._LOCK:
+        published = twin_store.published_bake_key()
+        twin_store.invalidate_bake_key_miss()
+        with _LOCK:
+            _write_lease(key, owner)
+            _write(path, data)
+            _prune_older_locked(key, published)
     return body
 
 
@@ -354,13 +358,21 @@ def _touched(path):
 
 
 def _prune_older(current):
+    with twin_store._LOCK:
+        published = twin_store.published_bake_key()
+        with _LOCK:
+            _prune_older_locked(current, published)
+
+
+def _prune_older_locked(current, published):
     """Keep the key just saved and the most recent other one (I3). A key written in
-    the last few minutes is a bake in progress on some desk and is kept too."""
+    the last few minutes is a bake in progress on some desk and is kept too.
+    Caller resolves the published key before taking the bake lock."""
     _prune_atlases()
     root = Path(twin_store.DATA_DIR) / 'bakes'
     others = []
     for path in root.iterdir():
-        if path.name == current or not path.is_dir() or path.is_symlink() or not _KEY.fullmatch(path.name):
+        if path.name in (current, published) or not path.is_dir() or path.is_symlink() or not _KEY.fullmatch(path.name):
             continue
         try:
             others.append((_touched(path), path))
@@ -398,6 +410,48 @@ def latest_manifest():
         except (OSError, ValueError):
             return None
     return {'key': latest[1].parent.name, 'manifest': body}
+
+
+def key_for_round(round_id) -> str | None:
+    """Newest complete bake with matching saved lighting; read manifests only.
+
+    Snapshot round evidence before taking the bake lock. Pruning callers must
+    likewise resolve their published key before taking that lock.
+    """
+    with twin_store._LOCK:
+        lighting = twin_store.round_lighting(round_id)
+        if lighting is None:
+            return None
+        records = {row['id']: row for row in twin_store.rounds()}
+        root = Path(twin_store.DATA_DIR) / 'bakes'
+        with _LOCK:
+            if not root.is_dir():
+                return None
+            latest = None
+            for path in root.iterdir():
+                if not _KEY.fullmatch(path.name) or path.is_symlink():
+                    continue
+                manifest = path / 'manifest.json'
+                try:
+                    when = manifest.stat().st_mtime_ns
+                    body = json.loads(manifest.read_bytes())
+                except (OSError, ValueError):
+                    continue
+                if (not isinstance(body, dict) or body.get('complete') is not True
+                        or type(body.get('round')) is not int):
+                    continue
+                record = records.get(body['round'])
+                if record is None or record.get('lighting') != lighting:
+                    continue
+                try:
+                    created = datetime.fromisoformat(record['created']).timestamp()
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue  # No trustworthy evidence that this bake belongs to this round.
+                if when / 1_000_000_000 < created:
+                    continue
+                if latest is None or when > latest[0]:
+                    latest = (when, path.name)
+            return latest[1] if latest else None
 
 
 def status(current_round):
@@ -440,16 +494,28 @@ def read_manifest(key):
         return json.loads(path.read_bytes())
 
 
+def published_manifest_ok(key) -> bool:
+    try:
+        manifest = read_manifest(key)
+    except (OSError, ValueError):
+        return False
+    return isinstance(manifest, dict) and manifest.get('complete') is True
+
+
 def prune(live_keys):
     live_keys = set(live_keys)
-    with _LOCK:
-        _prune_atlases()
-        root = Path(twin_store.DATA_DIR) / 'bakes'
-        if not root.is_dir():
-            return
-        for path in root.iterdir():
-            if path.name not in live_keys and path.is_dir():
-                if path.is_symlink():
-                    path.unlink()
-                else:
-                    shutil.rmtree(path)
+    with twin_store._LOCK:
+        published = twin_store.published_bake_key()
+        if published is not None:
+            live_keys.add(published)
+        with _LOCK:
+            _prune_atlases()
+            root = Path(twin_store.DATA_DIR) / 'bakes'
+            if not root.is_dir():
+                return
+            for path in root.iterdir():
+                if path.name not in live_keys and path.is_dir():
+                    if path.is_symlink():
+                        path.unlink()
+                    else:
+                        shutil.rmtree(path)

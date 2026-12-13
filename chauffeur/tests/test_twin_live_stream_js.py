@@ -88,8 +88,9 @@ class Node extends EventTarget {
 const body = new Node('body'), controls = new Node('div'); controls.id = 'twin-controls'; body.append(controls);
 globalThis.document = Object.assign(new EventTarget(), {body, activeElement:null, createElement: tag => new Node(tag), createElementNS: (ns, tag) => new Node(tag),
   createTextNode: text => { const node = new Node("#text"); node.textContent = text; return node; },
+  querySelector(selector) { return body.querySelectorAll(selector)[0] || null; },
   getElementById(id) { const find = n => n.id === id ? n : n.children.map(find).find(Boolean); return find(body); }});
-globalThis.window = {chfBase:'../'};
+globalThis.window = Object.assign(new EventTarget(), {chfBase:'../'});
 globalThis.location = {search:''};
 globalThis.requestAnimationFrame = callback => setImmediate(callback);
 // The wall's token rides the query, exactly as nav.html's chfAuthUrl does it.

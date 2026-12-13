@@ -1,3 +1,4 @@
+import { withDraft } from './draft_mode.js';
 import { fingerprintScene, diffFingerprints, renderRecord } from './scene_parity.js';
 import { gutterPlacement, GUTTER_SITE_FIELDS } from './gutters.js';
 import { planHasGutters } from './gutter_presence.js';
@@ -3899,7 +3900,7 @@ async function boot() {
   const host = document.getElementById('twin-canvas'); if (!host) return;
   const status = document.getElementById('twin-status');
   try {
-    const response = await fetch(base() + 'api/house/twin');
+    const response = await fetch(base() + withDraft('api/house/twin'));
     if (!response.ok) throw new Error('Could not load the house plan.');
     const snapshot = await response.json();
     if (!snapshot.plan) { status.textContent = 'No house plan has been saved yet.'; return; }

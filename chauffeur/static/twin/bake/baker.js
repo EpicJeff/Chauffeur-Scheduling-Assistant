@@ -475,8 +475,11 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     if (manifest.round === round && manifest.complete === true && !unsigned(manifest) && !legacyPages.size) return false;
     return withBakeLease(request, path, who, valid, async check => {
       await check();
-      const latest = await readManifest() || {pages: packed.pages, lights: {}, ownership: packed.ownership,
-        densities: packed.densities, formats: Array(packed.pages).fill('ktx2')};
+      // A lightless house has no allocated banks, but the manifest contract
+      // still reserves one page; no light references it and no upload is needed.
+      const pages = Math.max(1, packed.pages);
+      const latest = await readManifest() || {pages, lights: {}, ownership: packed.ownership,
+        densities: packed.densities, formats: Array(pages).fill('ktx2')};
       if (!valid() || (latest.round === round && latest.complete === true && !unsigned(latest) && !legacyPages.size)) return false;
       const whole = lights.every(l => !packed.entries[l.device] || matchesEntry(packed.entries[l.device], latest.lights[l.device]) &&
         (!latest.forceRound || latest.lights[l.device]?.forceRound === latest.forceRound));

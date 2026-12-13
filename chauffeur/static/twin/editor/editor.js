@@ -1,3 +1,4 @@
+import { confirmDraftReset } from './dialog.js';
 import { isSceneSearchTarget } from './scene_search_target.js';
 import { mountTwin } from '../twin_view.js';
 import { mountSlowFrameGuard } from './slow_frame_guard.js';
@@ -53,7 +54,19 @@ export async function boot() {
   const gestureActive = () => !!(tools?.dragging?.() || lot?.dragging?.() || devices?.dragging?.()
     || terrain?.dragging?.() || library?.dragging?.());
   let buildGhosts = null, checks = null, houses = null, drawingStarted = false;
-  const statusChip = createStatusChip(el('editor-chip')), seenBuildRounds = new Set();
+  const statusChip = createStatusChip(el('editor-chip'), {
+    getSnapshot: () => snapshot, getRuntime: () => view?.bake,
+    post: (path, body) => path === 'draft/reset' ? (history?.perform ?? (fn => fn()))(async () => {
+      const result = await request(path, 'POST', body, 'twin');
+      await polling.refreshState(); return result;
+    }, { onError: null }) : request(path, 'POST', body, 'twin'),
+    refresh: () => polling.refreshState(), confirmReset: confirmDraftReset,
+    reset: async () => {
+      draw?.cancel(); await loadSheets();
+      if (timeline?.preview()) await timeline.now(); else await renderScene();
+      history?.sync();
+    },
+  }), seenBuildRounds = new Set();
   const lifecycle = new AbortController();
   const checkEditsToggle = el('editor-check-edits');
   let checkEdits = false, checkTimer = null, checkPending = false, checkRevision = 0, lastEditLabel = '';
@@ -323,7 +336,8 @@ export async function boot() {
       const round = roundOf(result);
       // A poll may already have delivered a newer foreign round.
       if (round >= currentRound() || currentRound() == null) {
-        snapshot = { ...snapshot, plan: result.plan, model: result.model, lighting: result.lighting ?? null };
+        snapshot = { ...snapshot, current_round: round, plan: result.plan, model: result.model, lighting: result.lighting ?? null,
+          published: { ...snapshot.published, matches: round === snapshot.current_round && snapshot.published?.matches } };
         if (!snapshot.rounds.some(row => row.id === round)) snapshot.rounds = [...snapshot.rounds, { id: round }].slice(-50);
       }
       info.after = round;
@@ -1039,7 +1053,7 @@ export async function boot() {
     cancelEditCheck();
     refreshPending.clear();
     refreshTopLevel = false;
-    polling.stop(); buildGhosts?.clear(); lifecycle.abort(); view?.dispose(); panel.dispose();
+    polling.stop(); statusChip.dispose(); buildGhosts?.clear(); lifecycle.abort(); view?.dispose(); panel.dispose();
     window.removeEventListener('editor-signed-out', signedOut);
     document.removeEventListener('visibilitychange', foreground);
     window.removeEventListener('focus', foreground);

@@ -41,6 +41,37 @@ class DemoCaptureTests(unittest.TestCase):
         self.assertTrue(data['ground']['heights_b64'])
         self.assertNotIn('address', data)
 
+    def test_publish_draft_seed_and_shot(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo
+        self.assertIn('twin-publish-draft', demo.OPT_IN_SHOTS)
+        self.assertIn('twin-publish-draft', demo.SURFACE_LABELS)
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-publish-draft'])
+            self.assertEqual([c.args[1] for c in worker.call_args_list],
+                             [['twin-overview'], ['twin-publish-draft']])
+        code = r'''
+from datetime import date
+from tools.demo_capture import isolated_data
+from tools.demo_seed import seed, seed_publish_draft
+try:
+    seed_publish_draft()
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('seed requires isolated demo storage')
+with isolated_data():
+    seed(date(2026, 12, 12))
+    seed_publish_draft()
+    from services import twin_store
+    assert not twin_store.draft_matches_published()
+    assert twin_store.round_lighting(twin_store.current_id()) == twin_store.round_lighting(twin_store.published_id())
+    assert twin_store.current_model()['buildings'][0]['rooms'][0]['name'] == 'Draft sitting room'
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_fireplace_model_shots_are_opt_in_isolated_and_use_viewer(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -3016,6 +3047,7 @@ try {
         inventory.append('twin-neighbourhood')
         inventory.extend(demo.FIREPLACE_MODEL_SHOTS)
         inventory.extend(demo.ALPHA_STONE_STILLS)
+        inventory.append('twin-publish-draft')
         inventory.append('twin-grade-marks-close')
         inventory.extend(demo.REFERENCE_SLOPE_SHOTS)
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
