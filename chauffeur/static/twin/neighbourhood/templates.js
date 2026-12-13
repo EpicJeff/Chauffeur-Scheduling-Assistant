@@ -26,14 +26,51 @@ export function templateFootprint(t) {
   return b?.footprint || level?.outline || null;
 }
 
-// Rectangle, L, T or U from a front-aligned outline, by its inside (concave)
-// corners after dropping points within 1 ft of a straight run: none, one, or
-// two. A U's two sit at the ends of the notch floor, so they share an edge; a
-// T's do not. null when the outline is not rectilinear or has more corners.
+// Rectangle, L, T or U describe gross massing: collapse steps shallower than
+// 3 ft, then drop points within 1 ft of a straight run. Inside corners: none, one, or
+// two. A U's two share the notch floor. Opposite-facing concavities describe
+// two offset legs (also L); a T's concavities face the same bar. null when
+// the outline is not rectilinear or has more corners.
 export function outlineClass(outline) {
-  if (!outlineRects(outline)) return null;
+  if (!Array.isArray(outline) || outline.length < 4 || !outline.every(point)) return null;
   const p = outline.map(v => [...v]);
   if (p.length > 1 && p[0].every((n, k) => Math.abs(n - p.at(-1)[k]) < EPS)) p.pop();
+  for (let changed = true; changed && p.length > 4;) {
+    changed = false;
+    for (let i = 0; i < p.length; i++) {
+      const a=p[(i+p.length-1)%p.length], v=p[i], b=p[(i+1)%p.length];
+      if (Math.abs((v[0]-a[0])*(b[1]-v[1])-(v[1]-a[1])*(b[0]-v[0])) < EPS) {
+        p.splice(i,1); changed=true; break;
+      }
+    }
+    if (changed) continue;
+    // Remove complete bays/notches first: otherwise their two shallow
+    // shoulders could be accumulated into a deeper, artificial step.
+    for (let i = 0; i < p.length; i++) {
+      const [a,b,c,d] = [0,1,2,3].map(j => p[(i+j)%p.length]);
+      const axis = Math.abs(a[0]-b[0]) < EPS ? 1 : 0, along = 1-axis;
+      if (Math.abs(a[axis]-b[axis]) >= 3-EPS || Math.abs(a[along]-b[along]) > EPS
+        || Math.abs(b[axis]-c[axis]) > EPS || Math.abs(c[along]-d[along]) > EPS
+        || Math.abs(a[axis]-d[axis]) > EPS) continue;
+      for (const j of [(i+1)%p.length,(i+2)%p.length].sort((a,b)=>b-a)) p.splice(j,1);
+      changed = true; break;
+    }
+    if (changed) continue;
+    for (let i = 0; i < p.length; i++) {
+      const a = p[(i+p.length-1)%p.length], b = p[i], c = p[(i+1)%p.length], d = p[(i+2)%p.length];
+      const axis = Math.abs(c[0]-b[0]) < EPS ? 1 : 0, along = 1-axis;
+      const depth = Math.abs(c[axis]-b[axis]);
+      // Same-direction parallel runs form a shallow offset. Opposing runs
+      // bound a notch's width, which says nothing about its depth.
+      if (depth >= 3-EPS || Math.abs(a[axis]-b[axis]) > EPS || Math.abs(c[axis]-d[axis]) > EPS
+        || (b[along]-a[along])*(d[along]-c[along]) <= 0) continue;
+      if (Math.abs(b[along]-a[along]) <= Math.abs(d[along]-c[along])) a[axis] = b[axis] = c[axis];
+      else c[axis] = d[axis] = b[axis];
+      // The contracted connector now has coincident ends. Its neighbours
+      // remain axis aligned, including at the wrap around the first vertex.
+      p.splice(i,1); changed = true; break;
+    }
+  }
   for (let changed = true; changed && p.length > 4;) {
     changed = false;
     for (let i = 0; i < p.length; i++) {
@@ -41,6 +78,7 @@ export function outlineClass(outline) {
       if (len && Math.abs((b[0]-a[0])*(v[1]-a[1]) - (b[1]-a[1])*(v[0]-a[0]))/len <= 1) { p.splice(i, 1); changed = true; break; }
     }
   }
+  if (!outlineRects(p)) return null;
   const sign = Math.sign(signedArea(p)), inner = p.flatMap((v, i) => {
     const a = p[(i+p.length-1)%p.length], b = p[(i+1)%p.length];
     return sign*((v[0]-a[0])*(b[1]-v[1]) - (v[1]-a[1])*(b[0]-v[0])) < 0 ? [i] : [];
@@ -48,7 +86,12 @@ export function outlineClass(outline) {
   if (inner.length === 0) return 'rectangle';
   if (inner.length === 1) return 'L';
   if (inner.length !== 2) return null;
-  return Math.abs(inner[0] - inner[1]) === 1 || Math.abs(inner[0] - inner[1]) === p.length - 1 ? 'U' : 'T';
+  if (Math.abs(inner[0] - inner[1]) === 1 || Math.abs(inner[0] - inner[1]) === p.length - 1) return 'U';
+  const facing = inner.map(i => {
+    const v=p[i], a=p[(i+p.length-1)%p.length], b=p[(i+1)%p.length];
+    return v.map((n,k)=>Math.sign(a[k]-n)+Math.sign(b[k]-n));
+  });
+  return facing[0].every((v,k)=>v === -facing[1][k]) ? 'L' : 'T';
 }
 
 export function templateProblems(t) {

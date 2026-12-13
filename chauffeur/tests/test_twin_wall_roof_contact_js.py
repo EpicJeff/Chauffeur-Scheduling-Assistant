@@ -1,0 +1,61 @@
+"""Ordinary split-level walls must meet a lower garage's surviving roof skin."""
+from pathlib import Path
+import sys
+from twin_editor_dom import PRELUDE, run_node
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = PRELUDE + r"""
+const THREE=await import('three');
+const {buildTwin}=await import(file('static/twin/twin_generator.js'));
+const {disposeBuiltTwin}=await import(file('static/twin/neighbourhood/bake.js'));
+const rect=(x,y,X,Y)=>[[x,y],[X,y],[X,Y],[x,Y]];
+const b={id:'b',base:0,position:[0,0],rotation:0,
+ levels:[{id:'garage',elevation:0,ceiling:9,outline:rect(0,0,20,29)},
+  {id:'main',elevation:3.25,ceiling:9,outline:rect(20,6,40,40)},
+  {id:'upper',elevation:13.25,ceiling:8,outline:rect(20,6,40,40)}],
+ walls:[{id:'front',level:'main',from:[20,6],to:[40,6],height:9,thickness:.5,exterior:true},
+  {id:'side',level:'main',from:[20,29],to:[20,6],height:9,thickness:.5,exterior:false},
+  {id:'upper-side',level:'upper',from:[20,40],to:[20,6],height:8,thickness:.5,exterior:true}],
+ rooms:[],openings:[],porches:[],stairs:[],fixtures:[],items:[],anchors:[],lights:[],
+ roof:{sections:[
+  {id:'garage-roof',level:'garage',kind:'gable',rect:[0,0,20,29],ridge:'x',plate:9,pitch:6,overhang:1},
+  {id:'body',level:'upper',kind:'gable',rect:[20,8,40,40],ridge:'x',plate:21.25,pitch:8,overhang:1},
+  {id:'cross',level:'upper',kind:'gable',rect:[20,6,35,24],ridge:'y',plate:21.25,pitch:10,overhang:1}
+ ],extensions:[]}};
+const ft=.3048;
+for (const centred of [false,true]) {
+ const plan={schema:'chauffeur.twin.plan/2',units:'ft',site:{},materials:{},buildings:[structuredClone(b)]};
+ if(centred)for(const w of plan.buildings[0].walls){
+  const dx=w.to[0]-w.from[0],dy=w.to[1]-w.from[1],len=Math.hypot(dx,dy),n=[-dy/len*.25,dx/len*.25];
+  w.footprint=[w.from.map((v,i)=>v+n[i]),w.to.map((v,i)=>v+n[i]),w.to.map((v,i)=>v-n[i]),w.from.map((v,i)=>v-n[i])];
+ }
+ const out=buildTwin(plan,{materials:{}},'high',{viewing:true});await out.ready;
+ try {
+  out.root.updateMatrixWorld(true);
+  const meshes=[];out.root.traverse(o=>{if(o.isMesh&&!o.layers.isEnabled(31)&&!o.parent?.name.includes('Cut'))meshes.push(o);});
+  const ray=(x,y,z,dx,dy)=>new THREE.Raycaster(new THREE.Vector3(x*ft,z*ft,-y*ft),new THREE.Vector3(dx,0,-dy),0,2*ft).intersectObjects(meshes,false);
+  for(const x of [20.31,20.55,20.8,20.99,21.01,21.1,22])for(const z of [11.8,12,12.2,12.4])
+   assert.ok(ray(x,5,z,0,1).length,`front wall hole at ${x},6,${z}; centred=${centred}`);
+  for(const y of [10,14,18,22,26])for(const z of [16,18,20])
+   assert.ok(ray(19,y,z,1,0).length,`upper gable wall hole at 20,${y},${z}`);
+  // The connected wall footprints also own the slab's exterior rim. Legacy
+  // outside-line walls intentionally retain the old 0.02 ft floor-finish gap;
+  // their wall/roof contact is checked above, without changing that convention.
+  if(centred)for(const y of [6.1,6.5,7,10,14,18,22,26]) {
+   const lower=9+Math.min(y,29-y)*.5;
+   // Sample off exact float32 triangle borders, plus both sides of each
+   // floor-band seam, so roundoff at an edge is not mistaken for a hole.
+   const samples=[12.44,12.46,13.24,13.26].filter(z=>z>lower+.001);
+   for(let z=lower+.031;z<20.9;z+=.17)samples.push(z);
+   for(const z of samples)
+    assert.ok(ray(19,y,z,1,0).length,`garage to gable carry hole at 20,${y},${z}`);
+  }
+  console.log('ok ordinary garage/body contact, '+(centred?'centred':'legacy')+' wall faces');
+ } finally {disposeBuiltTwin(out);}
+}
+"""
+
+if __name__ == '__main__':
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=120)
+    print(output)
+    sys.exit(code if code is not None else 1)

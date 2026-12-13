@@ -48,6 +48,13 @@ await test('wall bounds and ordinary schema',()=>{
  assert.equal(plan.schema,'chauffeur.twin.plan/2');assert.equal(plan.neighbourhoodType,undefined);
 });
 await test('zero stretch is the exact identity',()=>assert.deepEqual(T.stretchPlan(plan,template.stretch,[0,0]),plan));
+await test('porch uses white square pickets with no fixture substitutes',()=>{
+ assert.deepEqual(b.fixtures,[]);
+ assert.deepEqual(b.chimneys||[],[],'ordinary chimney minimum is too large for the small metal flue');
+ const porch=b.porches[0];assert.equal(porch.level,'main');
+ assert.equal(porch.sides.type,'railing');assert.equal(porch.sides.lower,'pickets');
+ for(const slot of ['frame','lower'])assert.deepEqual(porch.sides.materials[slot],b.materials.trim);
+});
 await test('stretch lines clear discrete features and structural breaks',()=>{
  for(const w of b.walls){clearPoint(w.from);clearPoint(w.to);}
  for(const o of b.openings){
@@ -117,6 +124,9 @@ for(const [i,p]of variants.entries())await test('ordinary buildTwin '+deltas[i],
   assert.equal(p.buildings[0].openings.filter(o=>o.shutters).length,5);
   assert.ok(parts.some(d=>String(d.part||d.kind).includes('stair')),'built porch stair');
   for(let j=0;j<4;j++)assert.ok(owns('post:front-porch:'+j),'built porch column '+j);
+  assert.ok(parts.some(d=>d.part==='porch-sides-lower'||d.bakePart==='porch-sides-lower'),'built real pickets');
+  assert.ok(!parts.some(d=>d.ghost),'no invalid-host blue ghost boxes');
+  assert.ok(!parts.some(d=>d.part==='porch-sides-screen'||d.bakePart==='porch-sides-screen'),'no screen panels');
  }finally{disposeBuiltTwin(t);}
 });
 for(const i of [0,5,6])await test('existing neighbourhood source bake quality '+deltas[i],async()=>{
@@ -127,6 +137,17 @@ for(const i of [0,5,6])await test('existing neighbourhood source bake quality '+
   console.log('BAKE_DETAIL',JSON.stringify({delta:deltas[i],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),stats:bake.stats,fixtureParts:ranges.filter(r=>r.kind==='fixture').length,errors}));
   assert.deepEqual(errors,[]);
  }finally{bake.dispose();}
+});
+for(const [i,p]of input.captures.entries())await test('real upload/flatten porch geometry '+i,async()=>{
+ const out=buildTwin(p,input.kit,'high',{viewing:true});await out.ready;
+ try {
+  const sideMeshes=(out.pieces.get('house:front-porch')||[]).filter(o=>o.isMesh&&
+   (o.userData.bakePart==='porch-sides-lower'||o.userData.snapRanges?.some(r=>r.pieceId==='front-porch'&&r.bakePart==='porch-sides-lower'&&r.count>0)));
+  assert.ok(sideMeshes.length,'picket geometry survives the actual upload path');
+  for(const o of sideMeshes){assert.equal(o.material.color.getHexString(),'f5f4ed');assert.equal(o.material.transparent,false);}
+  out.root.traverse(o=>{if(o.isMesh)assert.ok(!o.userData.ghost,'no blue ghost fixture panels in viewer');});
+  assert.equal(p.buildings[0].porches[0].level,'main');
+ }finally{disposeBuiltTwin(out);}
 });
 console.log(`${count} proof checks passed; ${failures.length} failed`);
 console.log('STRETCHED_PLANS '+JSON.stringify(variants));
@@ -151,7 +172,15 @@ def main():
     manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
     kit['manifest'] = {k: {**v, 'files': {}} for k, v in manifest.items()}
     editor = json.loads((ROOT / 'tests/fixtures/twin_edit_house.plan.json').read_text(encoding='utf-8'))
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), template=template, kit=kit, editor=editor), timeout=240)
+    from services.twin_house_saves import _normalize
+    from services.twin_model_bridge import flatten
+    captures = []
+    for suffix in ('', '_s080', '_s120'):
+        document = json.loads((ROOT / f'tests/fixtures/neighbourhood_template_suburban_1990s_a{suffix}.house.json').read_text(encoding='utf-8'))
+        model, _, notes = _normalize(document)
+        assert not notes, notes
+        captures.append(flatten(model))
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), template=template, kit=kit, editor=editor, captures=captures), timeout=240)
     for line in output.splitlines():
         if not line.startswith('STRETCHED_PLANS '):
             print(line)

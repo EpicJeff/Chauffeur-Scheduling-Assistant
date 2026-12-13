@@ -248,13 +248,15 @@
     "garage-single-level-w0": {
       "height_ft": 2.5,
       "material": {
-        "id": "red_brick_03"
+        "id": "red_brick_03",
+        "color": "#825344"
       }
     },
     "garage-w0": {
       "height_ft": 2.5,
       "material": {
-        "id": "red_brick_03"
+        "id": "red_brick_03",
+        "color": "#825344"
       }
     }
   },
@@ -599,7 +601,17 @@
             51.9,
             4
           ]
-        ]
+        ],
+        "materials": {
+          "frame": {
+            "id": "painted_trim",
+            "color": "#f5f4ed"
+          },
+          "lower": {
+            "id": "painted_trim",
+            "color": "#f5f4ed"
+          }
+        }
       },
       "stairs": [
         {
@@ -611,88 +623,18 @@
           "riser_in": 7,
           "tread_in": 11
         }
-      ]
+      ],
+      "level": "main"
     }
   ],
-  "fixtures": [
-    {
-      "id": "pier-0",
-      "kind": "brick-pier",
-      "level": "main",
-      "rect": [
-        52.5,
-        -1,
-        54.5,
-        1
-      ],
-      "height": 3,
-      "z0": 0,
-      "color": "#825f51"
-    },
-    {
-      "id": "pier-1",
-      "kind": "brick-pier",
-      "level": "main",
-      "rect": [
-        64,
-        -1,
-        66,
-        1
-      ],
-      "height": 3,
-      "z0": 0,
-      "color": "#825f51"
-    },
-    {
-      "id": "pier-2",
-      "kind": "brick-pier",
-      "level": "main",
-      "rect": [
-        73,
-        -1,
-        75,
-        1
-      ],
-      "height": 3,
-      "z0": 0,
-      "color": "#825f51"
-    },
-    {
-      "id": "pier-3",
-      "kind": "brick-pier",
-      "level": "main",
-      "rect": [
-        80,
-        -1,
-        82,
-        1
-      ],
-      "height": 3,
-      "z0": 0,
-      "color": "#825f51"
-    },
-    {
-      "id": "rear-metal-flue",
-      "kind": "flue",
-      "level": "upper",
-      "rect": [
-        39.5,
-        28,
-        40.1,
-        28.6
-      ],
-      "z0": 16.6,
-      "height": 3,
-      "color": "#85878a"
-    }
-  ],
+  "fixtures": [],
   "estimates": [
     "The OSM perimeter is a roof outline. Wall front is y=6 at the cross gable, y=8 at the entry, y=4 at the 8 ft box bay; porch is separate.",
     "Single bay is 12 ft wide and set back 1.5 ft. Double door is centred 28 ft from the left. These centres leave blank garage wall for a cut.",
     "A 1 ft inter-floor band puts upper floor at 13.25 ft; main ridge is 32.05 ft above grade, below the approximate 35 ft mapped maximum.",
-    "Opening centres, trim, shutters, overhangs, column centres, 2 ft square piers, stair width and flue dimensions are photo estimates.",
+    "Opening centres, white trim, shutters, overhangs, column centres and stair width are photo estimates.",
     "The stair at x=69 reaches the shared porch landing to the right of the door. Its 7 in risers produce six rises to the 3.25 ft floor.",
-    "The flue and brick piers are ordinary fixture boxes; a gable window is used for the small vent, since no procedural flue, pier cladding or louvred vent record exists."
+    "Brick post pedestals have no ordinary editor record and are omitted. The 0.6 ft metal flue is omitted: ordinary chimneys require at least 1.5 ft width and depth and build square stacks. The small gable vent uses a window surrogate without louvres."
   ],
   "wall_segments": {
     "garage-single-level-w1": [

@@ -54,10 +54,38 @@ test('outline classes', () => {
   // Reversed winding keeps the class.
   assert.equal(t.outlineClass([...S.ell].reverse()), 'L');
   assert.equal(t.outlineClass([[0,0],[10,0],[5,8]]), null);
+  assert.equal(t.outlineClass([[-20,-15],[0,-14.5],[20,-15],[20,15],[-20,15]]),'rectangle','keep the 1 ft colinear drop');
 });
 
 test('valid templates pass', () => {
   for (const x of Object.values(T)) assert.deepEqual(t.templateProblems(x), [], x.id);
+});
+
+test('gross massing ignores shallow bays and setbacks, retaining deep notches', () => {
+  // L with a 1.5 ft garage setback, a 2 ft bay and a 2 ft entry jog.
+  const ell = [[-20,-13.5],[-8,-13.5],[-8,-15],[6,-15],[6,-5],
+    [9,-5],[9,-7],[15,-7],[15,-5],[17,-5],[17,-3],[20,-3],[20,15],[-20,15]];
+  for (const p of [ell, [...ell].reverse(), [...ell,ell[0]]]) assert.equal(t.outlineClass(p),'L');
+  const template = structuredClone(T.ell); template.plan.buildings[0].levels[0].outline = ell;
+  assert.deepEqual(t.templateProblems(template),[]);
+  for (const depth of [3,4]) {
+    const notch = [[-20,-15],[-8,-15],[-8,-15+depth],[8,-15+depth],[8,-15],[20,-15],[20,15],[-20,15]];
+    assert.equal(t.outlineClass(notch),'U',depth+' ft notch must survive');
+    assert.equal(t.outlineClass([...notch].reverse()),'U');
+  }
+  // A deep, narrow notch must not disappear just because its width is <3 ft.
+  assert.equal(t.outlineClass([[-20,-15],[-1,-15],[-1,-11],[1,-11],[1,-15],[20,-15],[20,15],[-20,15]]),'U');
+});
+
+test('two offset legs are an L; a centred side stem remains a T', () => {
+  const offset = [[-20,-15],[0,-15],[0,-7],[20,-7],[20,15],[0,15],[0,7],[-20,7]];
+  const sideT = [[0,-15],[20,-15],[20,15],[0,15],[0,7],[-20,7],[-20,-7],[0,-7]];
+  for (const turn of [p=>p,p=>p.map(([x,y])=>[-x,y]),p=>p.map(([x,y])=>[y,x])]) {
+    for (const reverse of [p=>p,p=>[...p].reverse()]) {
+      assert.equal(t.outlineClass(reverse(turn(offset))),'L');
+      assert.equal(t.outlineClass(reverse(turn(sideT))),'T');
+    }
+  }
 });
 
 test('problems name the bad field', () => {

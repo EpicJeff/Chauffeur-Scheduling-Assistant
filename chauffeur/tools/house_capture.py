@@ -48,6 +48,11 @@ VIEWS = {
     'upper-ceiling-east': ('main-house', (25.0, 17.0, 16.5), (39.0, 27.0, 19.5)),
     'upper-ceiling-north': ('main-house', (39.0, 17.0, 16.0), (39.5, 34.0, 19.5)),
     'upper-ceiling-hall': ('main-house', (16.0, 33.0, 16.5), (39.0, 37.0, 19.5)),
+    # Photo-traced suburban template; coordinates are centred wall-plan feet.
+    'tpl-front': ('house', (3.0, -110.0, 5.5), (3.0, -9.0, 13.0)),
+    'tpl-front-left': ('house', (-30.0, -65.0, 5.5), (17.0, -11.0, 17.0)),
+    'tpl-garage': ('house', (-42.0, -70.0, 5.5), (-19.0, -11.0, 8.0)),
+    'tpl-rear-right': ('house', (95.0, 80.0, 30.0), (3.0, 5.0, 14.0)),
 }
 # Close-ups sit inside the orbit limits a viewer level sets; lift them for the shot.
 # The place markers (3D icons and their DOM labels) draw through walls; hide them too.

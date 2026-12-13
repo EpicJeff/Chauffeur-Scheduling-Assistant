@@ -264,7 +264,8 @@
             "cladding_split": {
               "height_ft": 2.5,
               "material": {
-                "id": "red_brick_03"
+                "id": "red_brick_03",
+                "color": "#825344"
               }
             }
           },
@@ -330,7 +331,8 @@
             "cladding_split": {
               "height_ft": 2.5,
               "material": {
-                "id": "red_brick_03"
+                "id": "red_brick_03",
+                "color": "#825344"
               }
             }
           },
@@ -888,7 +890,17 @@
                   13.7,
                   -16.2
                 ]
-              ]
+              ],
+              "materials": {
+                "frame": {
+                  "id": "painted_trim",
+                  "color": "#f5f4ed"
+                },
+                "lower": {
+                  "id": "painted_trim",
+                  "color": "#f5f4ed"
+                }
+              }
             },
             "stairs": [
               {
@@ -900,7 +912,8 @@
                 "riser_in": 7,
                 "tread_in": 11
               }
-            ]
+            ],
+            "level": "main"
           }
         ],
         "roof": {
@@ -1022,78 +1035,7 @@
           ],
           "extensions": []
         },
-        "fixtures": [
-          {
-            "id": "pier-0",
-            "kind": "brick-pier",
-            "level": "main",
-            "rect": [
-              14.3,
-              -21.2,
-              16.3,
-              -19.2
-            ],
-            "height": 3,
-            "z0": 0,
-            "color": "#825f51"
-          },
-          {
-            "id": "pier-1",
-            "kind": "brick-pier",
-            "level": "main",
-            "rect": [
-              18.16,
-              -21.2,
-              20.16,
-              -19.2
-            ],
-            "height": 3,
-            "z0": 0,
-            "color": "#825f51"
-          },
-          {
-            "id": "pier-2",
-            "kind": "brick-pier",
-            "level": "main",
-            "rect": [
-              27.159999999999997,
-              -21.2,
-              29.159999999999997,
-              -19.2
-            ],
-            "height": 3,
-            "z0": 0,
-            "color": "#825f51"
-          },
-          {
-            "id": "pier-3",
-            "kind": "brick-pier",
-            "level": "main",
-            "rect": [
-              34.16,
-              -21.2,
-              36.16,
-              -19.2
-            ],
-            "height": 3,
-            "z0": 0,
-            "color": "#825f51"
-          },
-          {
-            "id": "rear-metal-flue",
-            "kind": "flue",
-            "level": "upper",
-            "rect": [
-              1.2999999999999998,
-              7.8,
-              1.9000000000000004,
-              8.4
-            ],
-            "z0": 16.6,
-            "height": 3,
-            "color": "#85878a"
-          }
-        ],
+        "fixtures": [],
         "foundation": {
           "mode": "fixed",
           "offset_ft": 0,

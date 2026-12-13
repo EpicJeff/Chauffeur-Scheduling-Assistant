@@ -15,7 +15,8 @@ import house_capture as C  # noqa: E402
 
 ALL = ['overview', 'pool-house', 'patio-join-outside', 'patio-join-under',
        'front-porch-roofs', 'garage-valley', 'office-wall', 'front-bay', 'dormer-outside',
-       'upper-ceiling-east', 'upper-ceiling-north', 'upper-ceiling-hall']
+       'upper-ceiling-east', 'upper-ceiling-north', 'upper-ceiling-hall',
+       'tpl-front', 'tpl-front-left', 'tpl-garage', 'tpl-rear-right']
 
 
 def check(cond, msg):
@@ -40,6 +41,9 @@ def test_parser_accepts_the_views():
                          '--views', 'overview,patio-join-outside,patio-join-under'])
     check(args.tier == 'low' and args.views == ['overview', 'patio-join-outside', 'patio-join-under'], args)
     check(C.parse_args(['--house', 'h', '--out', 'o', '--views', ','.join(ALL)]).views == ALL, 'every named view parses')
+    for name in ALL[-4:]:
+        check(C.VIEWS[name][0] == 'house', ('template building id', name))
+    check(C.VIEWS['tpl-front'][1][2] == 5.5, 'template street view is at eye level')
 
 
 def test_parser_rejects_an_unknown_view():
