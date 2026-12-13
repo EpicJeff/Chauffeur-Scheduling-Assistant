@@ -287,8 +287,11 @@ def scenario_the_admin_page_can_work_without_a_member_identity():
     from services import auth as _auth
 
     orig = _auth.identify
+    orig_for = _auth.identify_for
+    # Handlers read identity through identify_for; send it to the stubs below.
+    _auth.identify_for = lambda request: _auth.identify({}, {})
     try:
-        _auth.identify = lambda h, q, **_: {'tier': _auth.SERVICE, 'member': None}
+        _auth.identify = lambda h, q: {'tier': _auth.SERVICE, 'member': None}
         res = main.create_thread(body={"title": "Fix the dishwasher not drying",
                                        "owner_member_id": "jeff"}, request=None)
         check(res.get("id"), f"the admin page can open a thread, got {res}")
@@ -305,18 +308,19 @@ def scenario_the_admin_page_can_work_without_a_member_identity():
               f"an admin write is recorded with no author, got {row['created_by']}")
 
         # A wall panel is a place too, but a place in a hallway anyone passes.
-        _auth.identify = lambda h, q, **_: {'tier': _auth.DEVICE, 'device': {},
+        _auth.identify = lambda h, q: {'tier': _auth.DEVICE, 'device': {},
                                            'member': None}
         check(_denied(main.create_thread, body={"title": "From the kiosk"},
                       request=None) == 403,
               "an enrolled panel must still be refused")
 
-        _auth.identify = lambda h, q, **_: {'tier': None, 'member': None}
+        _auth.identify = lambda h, q: {'tier': None, 'member': None}
         check(_denied(main.create_thread, body={"title": "From nowhere"},
                       request=None) == 403,
               "and so must an unauthenticated caller")
     finally:
         _auth.identify = orig
+        _auth.identify_for = orig_for
 
 
 def scenario_ha_ingress_is_the_admin_surface():
