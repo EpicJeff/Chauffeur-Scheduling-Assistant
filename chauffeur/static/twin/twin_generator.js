@@ -1344,9 +1344,10 @@ export function buildOpeningPatch(plan, building, walls, kit, tier, options = {}
 // Complete read context remains available for mitres, roof joins and supports.
 export function buildStructurePatch(plan, building, patch, kit, tier, options = {}) {
   // Chimneys also read wall/level heights when no roof covers their footprint.
+  // Children-only patches build no chimneys, so they must not replace them.
   // Keep the caller's scope intact and return the expanded replacement owners.
   patch = {...patch, owners: new Set([...patch.owners,
-    ...(patch.owners.size ? (building.chimneys || []).map(chimney => chimney.id) : [])])};
+    ...(patch.owners.size && !patch.childrenOnly ? (building.chimneys || []).map(chimney => chimney.id) : [])])};
   const args = [{...plan, buildings: [building]}, kit, tier,
     {...options, gutters: options.gutters ?? sliceForBuilding(resolveGutterPlacement(plan, options.timing), building.id),
       patch, openingWalls: patch.walls, openingChildren: patch.children}];

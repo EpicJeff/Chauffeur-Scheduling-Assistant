@@ -28,6 +28,10 @@ for(const gap of [1,4])for(const high of [false,true]) {
   const bBoxes=detail.shutterBoxes(b,{neighbours:[a,b],high});
   for(const left of aBoxes)for(const right of bBoxes)
     assert.ok(left.u+left.w/2<=right.u-right.w/2+1e-8,`paired shutters stay disjoint at gap ${gap}`);
+  if(gap===1) {
+    assert.ok(!aBoxes.some(q=>q.u>10),'tight pair drops the left inner sliver');
+    assert.ok(!bBoxes.some(q=>q.u<11),'tight pair drops the right inner sliver');
+  }
   if(gap===4) {
     assert.ok(aBoxes.some(q=>q.u>10),'left window retains inner shutter');
     assert.ok(bBoxes.some(q=>q.u<14),'right window retains inner shutter');

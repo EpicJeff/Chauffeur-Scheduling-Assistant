@@ -53,6 +53,18 @@ await test('chimneys_refresh_for_wall_and_floor_patches_without_mutating_scope',
   } finally {patch.discard ? patch.discard() : disposeObject(patch.root);}
  }
 });
+await test('children_only_patch_keeps_chimneys',async()=>{
+ for(const sliced of [false,true]) {
+  const p=roofFixture(),b=p.buildings[0];
+  b.chimneys=[{id:'outside-chimney',at:[20,-3],size_ft:[2,2],top_ft:3}];
+  const scope={walls:new Set(),rooms:new Set(),floors:new Set(),roofs:new Set(),porches:new Set(),children:new Set(['some-item']),owners:new Set(['some-item']),childrenOnly:true};
+  const patch=buildStructurePatch(p,b,scope,kit,'low',sliced?{slices:{yieldFrame:async()=>{}}}:{});
+  await patch.ready;
+  try {
+   assert.ok(!patch.structureOwners.has('outside-chimney'),'children-only patch never builds chimneys, so must not replace them');
+  } finally {patch.discard ? patch.discard() : disposeObject(patch.root);}
+ }
+});
 await test('room_scope_pads_unlinked_wall_faces',()=>{
  const b=corpusFixture().buildings[0];b.roof.sections=[];
  b.rooms[1].joints=['upper-j0','upper-j1','upper-j2','upper-j3'];

@@ -127,8 +127,9 @@ export function shutterBoxes(opening, {high=false,start=0,end=Infinity,neighbour
       if(side<0 && other.u1<=opening.u0)limit=Math.max(limit,shuttered?(edge+other.u1+.33)/2:other.u1+.33);
       if(side>0 && other.u0>=opening.u1)limit=Math.min(limit,shuttered?(edge+other.u0-.33)/2:other.u0-.33);
     }
+    // A shutter under half its full width reads as a sliver: drop that side.
     const w=Math.min(width/2,side*(limit-edge));
-    if(w<.15)return [];
+    if(w<Math.max(.15,width/4))return [];
     const u=edge+side*w/2;
     const rows=[{u,v:middle,w,h:height,d:.1}];
     if(high && opening.shutters.style==='louvred')for(let v=middle-height/2+.15;v<middle+height/2-.1;v+=.2)
