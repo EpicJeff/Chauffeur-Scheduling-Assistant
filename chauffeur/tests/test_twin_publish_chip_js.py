@@ -5,10 +5,10 @@ DRIVER = r"""
 const {createStatusChip}=await import(file('static/twin/editor/status_chip.js'));
 const {confirmDraftReset}=await import(file('static/twin/editor/dialog.js'));
 const flush=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
-let snapshot,bake,posts,starts,refreshes,resets,answer,dialogs,fail,release;
+let snapshot,bake,posts,starts,refreshes,resets,answer,dialogs,fail,release,missingRuntime=false;
 const host=document.createElement('div');document.body.append(host);
 const chip=createStatusChip(host,{
- getSnapshot:()=>snapshot,getRuntime:()=>({state:()=>bake,start:()=>{starts++;bake.baking=true;return new Promise(r=>release=r);},cancel:()=>{bake.baking=false;}}),
+ getSnapshot:()=>snapshot,getRuntime:()=>missingRuntime?undefined:({state:()=>bake,start:()=>{starts++;bake.baking=true;return new Promise(r=>release=r);},cancel:()=>{bake.baking=false;}}),
  post:async(path,body)=>{posts.push([path,body]);if(fail)throw new Error(fail);},
  refresh:async()=>{refreshes++;snapshot.published.matches=true;},reset:async()=>{resets++;},confirmReset:confirmDraftReset
 });
@@ -36,6 +36,30 @@ init();bake.blocked='Switch off Unlit to bake';await press('Publish');assert.mat
 init();await press('Publish');bake.blocked='Saving edits; bake when they land';chip.update({});assert.match(said(),/Edit made: publish cancelled/);release();await flush();assert.equal(posts.length,0);
 init();await press('Publish');await press('Cancel');bake={...bake,baking:false,complete:true,stale:[]};release();await flush();assert.equal(posts.length,0);
 init();await press('Publish');bake.error='Bake failed';bake.baking=false;release();await flush();assert.match(said(),/Bake failed/);assert.equal(posts.length,0);
+// A runtime can stop after invalidation without reporting an error.
+init();await press('Publish');chip.update({});bake.baking=false;chip.update({});
+assert.match(said(),/Lighting bake stopped: publish cancelled/);assert.equal(button('Cancel').hidden,true);
+release();await flush();assert.equal(posts.length,0);
+// Retry backoff is still a live publish intent, even between runs.
+init();await press('Publish');chip.update({});bake.baking=false;bake.retryAt=Date.now()+5000;chip.update({});
+assert.equal(button('Cancel').hidden,false);await press('Cancel');release();await flush();assert.equal(posts.length,0);
+// A pressed bake repairs old errors and damaged pages; wait for it to stop.
+init();bake.error='Earlier bake failed';await press('Publish');assert.equal(starts,1);
+chip.update({});assert.equal(button('Cancel').hidden,false);assert.equal(posts.length,0);
+bake={...bake,error:null,baking:false,complete:true,stale:[]};release();await flush();assert.equal(posts.length,1);
+init();await press('Publish');bake.error='Damaged page';chip.update({});
+assert.equal(button('Cancel').hidden,false);assert.equal(posts.length,0);
+bake={...bake,error:null,baking:false,complete:true,stale:[]};release();await flush();assert.equal(posts.length,1);
+init();missingRuntime=true;await press('Publish');assert.match(said(),/Lighting bake is not available on this view\./);
+assert.equal(posts.length,0);assert.equal(starts,0);missingRuntime=false;
+init();await press('Publish');assert.equal(button('Cancel').getAttribute('title'),'Cancel publish and stop the bake');
+await press('Cancel');release();await flush();
+// Auto-clearing the note must remove its flex gap as well as its text.
+const nativeTimeout=setTimeout;let clearNotice;
+globalThis.setTimeout=(fn,ms)=>{if(ms===5000){clearNotice=fn;return 0;}return nativeTimeout(fn,ms);};
+init();bake.blocked='Switch off Unlit to bake';await press('Publish');
+const note=host.querySelector('.editor-publish').children.at(-1);assert.equal(note.hidden,false);
+clearNotice();assert.equal(note.textContent,'');assert.equal(note.hidden,true);globalThis.setTimeout=nativeTimeout;
 chip.dispose();console.log('PASS publish chip');process.exit(0);
 """
 if __name__ == '__main__':

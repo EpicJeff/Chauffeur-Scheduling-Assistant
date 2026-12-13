@@ -15,6 +15,7 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
   const back = document.createElement('button'), cancel = document.createElement('button');
   publish.type = back.type = cancel.type = 'button';
   publish.textContent = 'Publish'; back.textContent = 'Back to published'; cancel.textContent = 'Cancel';
+  cancel.setAttribute('title', 'Cancel publish and stop the bake');
   preview.textContent = 'Preview';
   preview.setAttribute('href', (globalThis.window?.chfBase ?? '../') + 'house/twin?draft=1');
   preview.setAttribute('target', '_blank'); preview.setAttribute('rel', 'noopener');
@@ -25,7 +26,7 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     && !bake.error && !bake.blocked && !(bake.stale?.length) && !(bake.staleGrids?.length);
   function tell(message) {
     clearTimeout(noticeTimer); note.textContent = message || '';
-    if (message) noticeTimer = setTimeout(() => { note.textContent = ''; }, 5000);
+    if (message) noticeTimer = setTimeout(() => { note.textContent = ''; note.hidden = true; }, 5000);
   }
   function drop(message) { pending = null; clearInterval(timer); timer = null; if (message) tell(message); }
   function drawPublish() {
@@ -48,12 +49,14 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
   function checkPending() {
     if (!pending || disposed) return;
     const snapshot = getSnapshot(), bake = runtimeState();
+    if (bake.baking) pending.sawBaking = true;
     if (snapshot.current_round !== pending.round) { drop('Edit made: publish cancelled'); drawPublish(); return; }
-    if (bake.error || bake.blocked) {
+    if (bake.blocked || bake.error && !bake.baking) {
       drop(bake.blocked === 'Saving edits; bake when they land' ? 'Edit made: publish cancelled' : bake.error || bake.blocked);
       drawPublish(); return;
     }
     if (fresh(bake)) { const round = pending.round; send(round, bake.key); return; }
+    if (pending.sawBaking && !bake.baking && !bake.retryAt) drop('Lighting bake stopped: publish cancelled');
     drawPublish();
   }
   publish.addEventListener('click', async () => {
@@ -63,10 +66,16 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     if (bake.blocked === 'Saving edits; bake when they land') { tell(bake.blocked); drawPublish(); return; }
     if (fresh(bake)) { await send(round, bake.key); return; }
     if (snapshot.lighting != null && snapshot.lighting === snapshot.published.lighting) { await send(round, null); return; }
-    if (bake.error || bake.blocked) { tell(bake.error || bake.blocked); drawPublish(); return; }
-    const intent = pending = {round};
+    if (bake.blocked) { tell(bake.blocked); drawPublish(); return; }
+    const runtime = getRuntime?.();
+    if (!runtime?.start) { tell('Lighting bake is not available on this view.'); drawPublish(); return; }
+    const intent = pending = {round, sawBaking: !!bake.baking};
     timer = setInterval(checkPending, 250); drawPublish();
-    try { await getRuntime().start(); }
+    try {
+      const started = runtime.start();
+      if (runtimeState().baking) intent.sawBaking = true;
+      await started;
+    }
     catch (error) { if (pending === intent) { drop(error.message); drawPublish(); } return; }
     if (pending !== intent || disposed) return;
     checkPending();

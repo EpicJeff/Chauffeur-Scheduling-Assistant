@@ -56,10 +56,10 @@ export async function boot() {
   let buildGhosts = null, checks = null, houses = null, drawingStarted = false;
   const statusChip = createStatusChip(el('editor-chip'), {
     getSnapshot: () => snapshot, getRuntime: () => view?.bake,
-    post: (path, body) => path === 'draft/reset' ? history.perform(async () => {
+    post: (path, body) => path === 'draft/reset' ? (history?.perform ?? (fn => fn()))(async () => {
       const result = await request(path, 'POST', body, 'twin');
       await polling.refreshState(); return result;
-    }) : request(path, 'POST', body, 'twin'),
+    }, { onError: null }) : request(path, 'POST', body, 'twin'),
     refresh: () => polling.refreshState(), confirmReset: confirmDraftReset,
     reset: async () => {
       draw?.cancel(); await loadSheets();

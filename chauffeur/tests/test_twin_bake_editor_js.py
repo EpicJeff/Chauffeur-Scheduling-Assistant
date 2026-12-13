@@ -39,6 +39,57 @@ await check('publish_can_settle_a_house_with_no_lights',async()=>{
   assert.deepEqual(manifest.lights,{});assert.equal(manifest.complete,true);
  }finally{desk.controller.stop();}
 });
+await check('publish_never_settles_an_unknown_lamp_list',async()=>{
+ for(const unavailable of [true,false]){
+  let liveReads=0;
+  const desk=await context('high',null,[],{mode:'manual',display:false,poll:0,host:new Node('div'),api:(path,init,next)=>{
+   if(path==='api/house/live'){liveReads++;return Promise.resolve(unavailable?Response.json({available:false,markers:[]}):new Response('{}',{status:503}));}
+   return next(path,init);
+  }});
+  try{
+   await desk.controller.start();assert.ok(liveReads>0);
+   assert.equal(desk.server.writes().length,0,'unknown lamps never write a manifest');
+   assert.equal(desk.controller.state().complete,false);
+   assert.match(desk.controller.state().blocked||desk.controller.state().error,/lamps unknown/i);
+  }finally{desk.controller.stop();}
+ }
+});
+await check('publish_rechecks_lamp_authority_after_a_layout_failure',async()=>{
+ let available=true,holdRead=null;
+ const desk=await context('high',null,[],{mode:'manual',display:false,poll:0,host:new Node('div'),api:async(path,init,next)=>{
+  if(path==='api/house/live'){
+   if(holdRead)await holdRead;
+   return Response.json({available,markers:[]});
+  }
+  return next(path,init);
+ }});
+ try{
+  await until(()=>outputOf(desk)?.textContent==='Lighting is up to date','authoritative empty lamp list');
+  let release;holdRead=new Promise(r=>release=r);
+  const refresh=desk.controller.refresh();await sleep(100);
+  assert.equal(desk.controller.state().blocked,'','an in-flight read retains the last confirmed layout');
+  available=false;release();await refresh;holdRead=null;
+  await desk.controller.start();assert.equal(desk.server.writes().length,0);
+  assert.match(desk.controller.state().blocked,/lamps unknown/);
+  available=true;await desk.controller.refresh();assert.equal(desk.controller.state().blocked,'');
+  await desk.controller.start();assert.equal(desk.controller.state().complete,true,'a later authoritative read unblocks baking');
+ }finally{desk.controller.stop();}
+});
+await check('publish_cancel_then_start_while_unwinding_restarts_bake',async()=>{
+ const desk=await context('high',null,null,{mode:'manual',poll:0,host:new Node('div')});
+ try{
+  await ready(desk);const key=desk.controller.state().key,idle=desk.controller.idle;let restarted=false,second;
+  desk.controller.idle=async()=>{
+   await idle();
+   if(!restarted&&Object.keys(desk.server.manifests.get(key)?.lights||{}).length===1){
+    restarted=true;desk.controller.cancel();assert.equal(desk.controller.state().baking,true,'cancelled run still unwinding');
+    second=desk.controller.start();
+   }
+  };
+  await desk.controller.start();await second;assert.ok(restarted);
+  await until(()=>!desk.controller.state().baking&&desk.controller.state().complete,'second press completes the bake',5000);
+ }finally{desk.controller.stop();}
+});
 await check('empty_editor_reports_current_without_a_bake',async()=>{
  const desk=await context('high',null,null,{mode:'manual',plan:{buildings:[],site:{}},poll:0,host:new Node('div')});
  try {

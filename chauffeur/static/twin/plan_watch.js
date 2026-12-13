@@ -64,9 +64,10 @@ export function watchTwinPlan(view, {
       else {
         if (kit) view.setKit(kit);
         view.setSite?.(snapshot.site);
-        const rebuild = roundChanged || bakeChanged || kitChanged || !getPlan() || !view.setSite || !view.setStage;
+        const rebuild = roundChanged || kitChanged || !getPlan() || !view.setSite || !view.setStage;
         await view.setStage?.(snapshot.stage, { rebuild: !rebuild });
         if (rebuild) await view.rebuild(snapshot.plan || { buildings: [], site: {} }, { yardLater: true });
+        else if (bakeChanged) await view.bake?.refresh?.();
       }
     } catch (error) {
       Object.assign(view, previous);

@@ -8,9 +8,9 @@ DRIVER = r"""
 const {watchTwinPlan}=await import(file('static/twin/plan_watch.js'));
 let polls=[];globalThis.setInterval=fn=>{polls.push(fn);return polls.length;};globalThis.clearInterval=()=>{};
 document.hidden=false;location.search='';
-let revision={round:1,site:'a',stage:'a',kit_id:'kit'},reads=[],rebuilds=[],sites=[],stages=[],pending=null;
+let revision={round:1,site:'a',stage:'a',kit_id:'kit'},reads=[],rebuilds=[],sites=[],stages=[],pending=null,bakeRefreshes=0;
 const plan={buildings:[]};
-const view={plan, async rebuild(p,options){rebuilds.push([p,options]);this.plan=p;},setSite:s=>sites.push(s),setStage:s=>stages.push(s)};
+const view={plan,bake:{async refresh(){bakeRefreshes++;}}, async rebuild(p,options){rebuilds.push([p,options]);this.plan=p;},setSite:s=>sites.push(s),setStage:s=>stages.push(s)};
 const api=async path=>{
  reads.push(path);
  const body=JSON.stringify(path.endsWith('/revision')?{...revision}:path.includes('/kit/')?{materials:{},manifest:{}}:{round:revision.round,plan:{buildings:[],tag:revision.round},site:{bearing:revision.site},stage:{radius:100},kit_id:revision.kit_id});
@@ -35,7 +35,7 @@ document.hidden=false;document.dispatchEvent(new Event('visibilitychange'));awai
 revision.round=5;window.dispatchEvent(new Event('focus'));await flush();assert.equal(view.plan.tag,5);
 revision.site='b';revision.stage='b';n=rebuilds.length;await w.check();assert.equal(rebuilds.length,n);assert.ok(sites.length);assert.ok(stages.length);
 view.setKit=()=>{};revision.kit_id='new-kit';await w.check();assert.equal(reads.filter(p=>p.includes('/kit/')).length,1);await w.check();assert.equal(reads.filter(p=>p.includes('/kit/')).length,1);
-n=rebuilds.length;revision.bake='new-bake';await w.check();assert.equal(rebuilds.length,n+1,'key-only publish rebuilds');
+n=rebuilds.length;revision.bake='new-bake';await w.check();assert.equal(rebuilds.length,n,'key-only publish keeps geometry');assert.equal(bakeRefreshes,1,'key-only publish refreshes baked lighting');
 w.stop();location.search='?draft=1';reads=[];
 w=watchTwinPlan(view,{api:async path=>{reads.push(path);return Response.json(path.includes('/revision')?revision:{...revision,plan:{buildings:[]}});},revision:{...revision,round:-1}});
 await flush();assert.ok(reads.includes('api/house/twin/revision?draft=1'));assert.ok(reads.includes('api/house/twin?draft=1'));w.stop();location.search='';
