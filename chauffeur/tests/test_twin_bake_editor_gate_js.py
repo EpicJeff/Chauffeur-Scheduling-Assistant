@@ -4,6 +4,18 @@ import re
 import sys
 from twin_live_node_rig import run
 from test_twin_edit_queue_editor_js import DRIVER, STUBS, ROOT
+# This editor dependency is now imported at boot; keep the real helper instead
+# of the inherited loader's empty catch-all stub. Gate assertions stay intact.
+DRIVER = DRIVER.replace("'./device_placement.js',", "'./scene_search_target.js','./device_placement.js',")
+# Renderer controls are outside this save/history gate, as are the other panels
+# in the inherited fixture. Supply their current boot exports without changing
+# the production editor or any assertion.
+STUBS += '''
+export const mountSlowFrameGuard=()=>{};
+export const mountViewMode=()=>{};
+export const mountLightPreview=()=>null;
+export const mountGameView=()=>{};
+'''
 STUBS=STUBS.replace('export const mountTwin=async()=>globalThis.editorView;',
     'export const mountTwin=async(host,options)=>{globalThis.bakeOptions=options.bake;globalThis.bakeSync=[];globalThis.editorView.bake={syncBlocked(){globalThis.bakeSync.push(options.bake.blocked());}};return globalThis.editorView;};').replace(
     'export const createTimeline=()=>({sync(){},preview:()=>null,now:async()=>{}});',

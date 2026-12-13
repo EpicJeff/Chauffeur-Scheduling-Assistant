@@ -2,8 +2,10 @@
 // renewed while a step works). It replaces the browser-only lock: two machines, or two
 // tabs of one browser, take turns, so a read-modify-write of a two-channel page never
 // loses the other light's channel.
-const RENEW_MS = 20000, LOST_MS = 40000, WAIT_MS = 1000;
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+import { sleep, every } from './bake_clock.js';
+
+const RENEW_MS = 20000, LOST_MS = 40000, SAFE_MS = 50000, WAIT_MS = 1000;
+const lapsedError = () => Object.assign(new Error('The bake lease lapsed; restarting the step.'), { status: 409, lapsed: true });
 
 export function bakeHTTPError(message, status) {
   return Object.assign(new Error(`${message} (HTTP ${status}).`), { status });
@@ -11,6 +13,7 @@ export function bakeHTTPError(message, status) {
 
 function ask(api, path, owner, action) {
   return api(`${path}/lease`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    ...(globalThis.AbortSignal?.timeout ? { signal: AbortSignal.timeout(15000) } : {}),
     body: JSON.stringify({ owner, action }) });
 }
 
@@ -32,31 +35,46 @@ export async function withBakeLease(api, path, owner, valid, work) {
     if (r.ok) { renewedAt = sentAt; break; }
     if (r.status !== 409) throw bakeHTTPError('Could not take the bake lease', r.status);
     if (!valid()) return null;
-    await wait(WAIT_MS);
+    await sleep(WAIT_MS);
     if (!valid()) return null;
   }
-  let failure = null, renewing = null, lastError = null;
+  let failure = null, renewing = null, nextAttemptAt = 0, retryDelay = 2000;
   const check = () => {
     if (failure) throw failure;
-    if (Date.now() - renewedAt >= LOST_MS) throw lastError || new Error('The bake lease expired.');
   };
-  const heartbeat = setInterval(() => {
-    if (renewing || failure) return;
+  const renew = (overdue = false) => {
     const sentAt = Date.now();
-    renewing = ask(api, path, owner, 'acquire').then(async r => {
-      if (!r.ok) throw bakeHTTPError('Could not renew the bake lease', r.status);
+    return ask(api, path, owner, 'acquire').then(async r => {
+      if (!r.ok) throw bakeHTTPError(r.status === 409 ? 'Lost the bake lease' : 'Could not renew the bake lease', r.status);
       const held = await r.json();
       if (held.held === false || held.owner && held.owner !== owner) throw bakeHTTPError('Lost the bake lease', 409);
-      renewedAt = sentAt; lastError = null;
+      // Older servers can extend a timely heartbeat, but cannot prove an overdue lease.
+      if (!(held.continued === true || !overdue && held.continued === undefined && sentAt - renewedAt < SAFE_MS)) throw lapsedError();
+      renewedAt = sentAt; nextAttemptAt = 0; retryDelay = 2000;
     }).catch(error => {
-      lastError = error;
+      nextAttemptAt = Date.now() + retryDelay;
+      retryDelay = Math.min(retryDelay * 2, 10000);
       if ([401, 409].includes(error.status)) failure = error;
-    }).finally(() => { renewing = null; });
-  }, RENEW_MS);
+    });
+  };
+  const heartbeat = every(RENEW_MS, () => {
+    if (renewing || failure || Date.now() < nextAttemptAt) return;
+    renewing = renew().finally(() => { renewing = null; });
+  });
   // Await an in-flight renewal at each safe point as well as observing its error.
-  const checkpoint = async () => { await renewing; check(); };
+  const checkpoint = async () => {
+    await renewing; check();
+    if (Date.now() - renewedAt >= LOST_MS) {
+      // Only a continued grant proves no other desk wrote after our manifest read.
+      if (Date.now() >= nextAttemptAt) {
+        renewing ||= renew(true).finally(() => { renewing = null; });
+        await renewing; check();
+      }
+      if (Date.now() - renewedAt >= SAFE_MS) { failure = lapsedError(); check(); }
+    }
+  };
   try { await checkpoint(); return await work(checkpoint); } finally {
-    clearInterval(heartbeat);
+    heartbeat();
     await renewing;
     const released = await ask(api, path, owner, 'release').catch(() => null);
     if (released?.status === 401) failure = bakeHTTPError('Could not release the bake lease', 401);

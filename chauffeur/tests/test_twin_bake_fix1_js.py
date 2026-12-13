@@ -126,7 +126,7 @@ await check('fix3_renewal_blips_only_abort_after_expiry_or_lost_lease',async()=>
    if(mode==='409')return new Response('',{status:409});
    if(mode==='other')return new Response('{"held":false}');
    if(mode==='expired')return new Response('',{status:503});
-   return new Response('{"held":true}');
+   return new Response('{"held":true,"continued":true}');
  };
  try{
    const value=await withBakeLease(api,'key','owner',()=>true,async check=>{
@@ -136,11 +136,22 @@ await check('fix3_renewal_blips_only_abort_after_expiry_or_lost_lease',async()=>
      offset=60000;await check(); // successful renew reset the expiry clock
      return 'finished';
    });assert.equal(value,'finished');
-   for(const fatal of ['401','409','other','expired']){
+   mode='expired';renewCount=0;offset=0;
+   await assert.rejects(withBakeLease(api,'key','owner',()=>true,async check=>{
+     offset=40001;await check();assert.equal(renewCount,2,'overdue checkpoint re-acquires');
+     offset=49999;await check(); // transient errors are tolerated only below SAFE_MS
+     offset=50000;await check();return 'must not finish';
+   }),e=>e.status===409&&e.lapsed===true);
+   mode='blips';renewCount=0;offset=0;
+   assert.equal(await withBakeLease(api,'key','owner',()=>true,async check=>{
+     offset=40001;await check();offset=42001;await check();offset=46001;await check();
+     assert.equal(renewCount,4,'overdue retries eventually renew');return 'finished';
+   }),'finished');
+   for(const fatal of ['401','409','other']){
      mode=fatal;renewCount=0;offset=0;
      await assert.rejects(withBakeLease(api,'key','owner',()=>true,async check=>{
-       offset=fatal==='expired'?40001:20000;tick();await check();return 'must not finish';
-     }),fatal==='expired'?/HTTP 503/:/HTTP (401|409)/);
+       offset=20000;tick();await check();return 'must not finish';
+     }),/HTTP (401|409)/);
    }
  }finally{globalThis.setInterval=nativeSet;globalThis.clearInterval=nativeClear;Date.now=now;}
 });
