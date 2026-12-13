@@ -35,7 +35,11 @@ document.hidden=false;document.dispatchEvent(new Event('visibilitychange'));awai
 revision.round=5;window.dispatchEvent(new Event('focus'));await flush();assert.equal(view.plan.tag,5);
 revision.site='b';revision.stage='b';n=rebuilds.length;await w.check();assert.equal(rebuilds.length,n);assert.ok(sites.length);assert.ok(stages.length);
 view.setKit=()=>{};revision.kit_id='new-kit';await w.check();assert.equal(reads.filter(p=>p.includes('/kit/')).length,1);await w.check();assert.equal(reads.filter(p=>p.includes('/kit/')).length,1);
-w.stop();n=reads.length;await w.check();assert.equal(reads.length,n);
+n=rebuilds.length;revision.bake='new-bake';await w.check();assert.equal(rebuilds.length,n+1,'key-only publish rebuilds');
+w.stop();location.search='?draft=1';reads=[];
+w=watchTwinPlan(view,{api:async path=>{reads.push(path);return Response.json(path.includes('/revision')?revision:{...revision,plan:{buildings:[]}});},revision:{...revision,round:-1}});
+await flush();assert.ok(reads.includes('api/house/twin/revision?draft=1'));assert.ok(reads.includes('api/house/twin?draft=1'));w.stop();location.search='';
+n=reads.length;await w.check();assert.equal(reads.length,n);
 location.search='?probe=1';w=watchTwinPlan(view,{api});await w.check();window.dispatchEvent(new Event('focus'));await flush();assert.equal(reads.length,n);w.stop();
 location.search='';let denied=0;w=watchTwinPlan(view,{api:async()=>{denied++;return new Response('',{status:401});}});await w.check();await flush();await w.check();window.dispatchEvent(new Event('focus'));await flush();assert.equal(denied,1);w.stop();
 // Transport failures retry the same revision; apply bugs are logged once per revision.

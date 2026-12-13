@@ -1,3 +1,4 @@
+import { withDraft } from '../draft_mode.js';
 import { waterDrives } from '../effects/water_drive.js';
 import { allEffectFixtures } from '../effects/fireplace_fixtures.js';
 import { roomFloor } from '../twin_floors.js';
@@ -62,7 +63,7 @@ function readOverlays() {
 async function readLayout(api, stop) {
   const limit = deadline(stop, REQUEST_MS);
   try {
-    const response = await api('api/house/live', { signal: limit.signal });
+    const response = await api(withDraft('api/house/live'), { signal: limit.signal });
     return response.ok ? await response.json() : null;
   } catch { return null; } finally { limit.done(); }
 }
@@ -700,7 +701,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     try {
       // No entity list in the URL (Ruling C11): the server derives the house's set from
       // its placements; this layer still applies only what it draws.
-      const url = base() + 'api/ha/stream';
+      const url = base() + withDraft('api/ha/stream');
       stream = new EventSource(window.chfAuthUrl ? window.chfAuthUrl(url) : url);
       stream.onmessage = event => {
         if (stopped) return;

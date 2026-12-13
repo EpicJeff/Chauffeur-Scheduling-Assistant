@@ -330,10 +330,39 @@ def test_http_published_preview_and_live():
         body = c.client.get('/api/house/live', headers=c.panel)
         assert body.status_code == 200, body.text
         assert 'draft-room' not in [r['room'] for r in body.json()['rooms']]
+        preview_live = c.client.get('/api/house/live?draft=1', headers=c.mum)
+        assert preview_live.status_code == 200, preview_live.text
+        assert 'draft-room' in [r['room'] for r in preview_live.json()['rooms']]
+        assert c.client.get('/api/house/live?draft=1', headers=c.panel).status_code == 403
         editor = c.client.get('/api/house/editor/state', headers=c.mum)
         assert editor.status_code == 200, editor.text
-        assert editor.json()['published'] == {'round': first, 'key': None, 'matches': False}
+        assert editor.json()['published'] == {'round': first, 'key': None, 'matches': False, 'lighting': ts.round_lighting(first)}
         assert editor.json()['current_round'] == draft
+
+
+def test_http_draft_mower_and_stream_guards():
+    import main
+    from services import twin_objects, ha_api
+    seed()
+    published = ts.published_id()
+    moved()
+    draft_model = ts.current_model()
+    mower = {'id': 'draft-mower', 'kind': 'mower', 'mower_entity': 'lawn_mower.draft'}
+    def objects(model):
+        return [mower] if model == draft_model else []
+    with Ctx() as c, patch.object(twin_objects, 'placed_objects', side_effect=objects), \
+         patch.object(twin_objects, 'kind', return_value='mower'), patch.object(ha_api, 'is_available', return_value=False):
+        for suffix in ('areas', 'job'):
+            url = URL + '/mowers/draft-mower/' + suffix
+            assert c.client.get(url, headers=c.mum).status_code == 400
+            result = c.client.get(url + '?draft=1', headers=c.mum)
+            assert result.status_code == 200, result.text
+            assert c.client.get(url + '?draft=1', headers=c.panel).status_code == 403
+        assert c.client.get('/api/ha/stream?draft=1', headers=c.panel).status_code == 403
+        assert c.client.post(URL + '/mowers/draft-mower/mow?draft=1', headers=c.panel, json={'zones':['x']}).status_code == 403
+        with patch.object(main, '_house_ha_context', wraps=main._house_ha_context) as context:
+            main._house_stream_entities(draft=True)
+            assert context.call_args.kwargs['published'] is False
 
 
 def test_http_publish_validation_and_reset():

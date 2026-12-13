@@ -1,3 +1,4 @@
+import { withDraft } from '../draft_mode.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams, currentMaterial, applyMaterialParams } from '../twin_library.js';
 import { objectLightAt, resolveObjectLightPosition } from '../objects.js';
@@ -820,7 +821,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   // M3: a light placed or moved while the view is open follows the live layer's layout.
   async function relight() {
     if (mode === 'manual' && paused()) return;
-    const layoutNow = view.live?.layout?.() || (mode === 'manual' ? await (await api('api/house/live')).json() : null);
+    const layoutNow = view.live?.layout?.() || (mode === 'manual' ? await (await api(withDraft('api/house/live'))).json() : null);
     if (mode === 'manual') await idle();
     if (!layoutNow || !(atlas || pending || inspectOnly)) return;
     const next = bakeLights(layoutNow, root, round);
@@ -841,7 +842,9 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (blockReason) { requested = false; return; }
     if (!valid() || !requested) return;
     if (!initialized) { await initialize(); if (recordsConfirmed) snapshot ??= records; }
-    if (!allowed || !valid() || !lights.length || !(atlas || pending || inspectOnly) || layerOverflow || authPaused || manualWait || !requested || blockReason) return;
+    // Publish still needs a complete receipt for a drawn house with no lamps.
+    // An empty editor keeps its existing no-atlas, no-write fast path.
+    if (!allowed || !valid() || (!lights.length && (!inspectOnly || !covered(root).length)) || !(atlas || pending || inspectOnly) || layerOverflow || authPaused || manualWait || !requested || blockReason) return;
     if (running) { pendingForce ||= force; return; }
     clearRetry();
     if (force) forceIntent = [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
@@ -990,7 +993,12 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       showProgress();
     },
     active: valid,
-    state: () => ({ key: atlas?.key || pending?.key || editorKey, baking: running, paused: authPaused || manualWait || running && paused(), retryAt, retryAttempts,
+    // Publish uses the same persisted completeness and freshness as the bake control.
+    state: () => ({ complete: (inspectOnly ? editorManifest : pageManifest)?.complete === true
+        && !editedRound && !materialDirty && manifestText !== null,
+      blocked: blockReason || disabledReason || (!['high', 'max'].includes(view.tier) ? 'Baking needs High or Max quality'
+        : !permissionChecked ? 'Checking baked lighting...' : !allowed ? 'Only a parent can bake lighting' : ''),
+      staleGrids: [...staleGrids], key: atlas?.key || pending?.key || editorKey, baking: running, paused: authPaused || manualWait || running && paused(), retryAt, retryAttempts,
       ...progress, grid: {...(progress.grid || {points: 0, bytes: 0, ms: 0, maskMs: 0})}, baked: [...baked], stale: [...stale], error: errorReason || pageReason() }),
     // Members of a fresh shared channel are fresh: the live layer asks by its own lamp ids.
     fresh: () => valid() ? [...fresh].flatMap(id => [id, ...(lights.find(l => l.device === id)?.members || [])]) : [], light, idle, refresh,
@@ -1059,6 +1067,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       slots: Object.fromEntries(Object.entries(packed.slots).map(([id, s]) => [id, (s.assignments || []).map(a => [a.chart, a.bank, a.channel])])),
       charts: atlas.room.charts.map(c => ({ id: c.id, room: c.room, page: c.page, rect: c.rect, heightfield: !!c.heightfield, outdoor: !!c.outdoor })),
       banks: packed.banks.map(b => ({ pages: b.pages, charts: b.charts.map(c => [c.id, c.page, c.rect]) })), layers: layers.map(l => [...l]) } : null,
+    cancel() {
+      ++generation; requested = pendingForce = pendingRun = false;
+      baker?.cancel(); clearRetry(); showProgress();
+    },
     start: () => { requested = true; manualWait = false; retryAttempts = lapseStreak = 0; return run(false).catch(error => reportError(error, 'bake')); },
     now: () => { requested = true; manualWait = false; retryAttempts = lapseStreak = 0; return run(true).catch(error => reportError(error, 'bake')); },
     resume: async () => {
@@ -1102,7 +1114,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         await idle();
       }
       if (disabledReason || !covered(root).length) { initialized = permissionChecked = manifestRead = true; showProgress(); return; }
-      const response = await api('api/house/live'); const liveLayout = response.ok ? await response.json() : null;
+      const response = await api(withDraft('api/house/live')); const liveLayout = response.ok ? await response.json() : null;
       if (mode === 'manual') await idle();
       if (!valid()) return;
       lights = bakeLights(liveLayout, root, round);

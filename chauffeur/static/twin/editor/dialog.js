@@ -68,3 +68,10 @@ export function mountDialogs({ signal } = {}) {
   signal?.addEventListener('abort', () => { closeDialog(undefined, { restoreFocus: false }); controller.abort(); }, { once: true });
   return { openDialog, closeDialog, current: () => current?.node.id || null };
 }
+
+// Destructive draft actions use the app's shared confirm modal.
+export function confirmDraftReset() {
+  return window.promptConfirm('Back to published',
+    'Put the draft back to the published house? Your unpublished edits stay in history.',
+    'Back to published', 'Keep editing');
+}

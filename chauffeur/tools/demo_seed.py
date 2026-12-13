@@ -35,7 +35,7 @@ INVENTED_TEXT = frozenset((
     'Seat', 'Frame', 'Cushion', 'Glass', 'Clover rover', 'Clover rover dock', 'Demo ceiling fan',
     'Demo lighting pack', 'Wall sconce', 'Table lamp', 'Side table', 'Planter',
     'Demo TV', 'Body', 'Screen', 'Demo wall sconce', 'Demo twin lamp', 'Brass', 'Shade', 'Mount', 'Bulb', 'Lower bulb', 'Upper bulb',
-    'Ground', 'Living', 'Storage', 'Demo patio', 'Return moonkite books', 'Collect craft paper',
+    'Ground', 'Living', 'Storage', 'Draft sitting room', 'Demo patio', 'Return moonkite books', 'Collect craft paper',
     'Pick up starfruit', 'Pretend market', 'Demo pantry', 'Oat clouds', 'Starfruit',
     'Rainbow pasta', 'Paper napkins', 'Water the moonflowers', 'Sort the craft shelf', 'Moonkite demo panel',
     # Presentation board demo seed (Task 7)
@@ -299,6 +299,19 @@ def seed_ortho_views():
     _require_demo_storage('demo orthographic views seed')
     from services import twin_model_bridge, twin_store
     twin_store.update_model(lambda before: twin_model_bridge.assemble(demo_plan())[0], 'edit', note='demo orthographic views')
+
+
+def seed_publish_draft():
+    """Invented cottage, published first, with an unpublished room-name edit."""
+    _require_demo_storage('demo publish draft seed')
+    from services import twin_model_bridge, twin_store
+    first = twin_store.update_model(lambda before: twin_model_bridge.assemble(demo_plan())[0],
+                                    'edit', note='demo published cottage')
+    twin_store.publish(first)
+    def rename(model):
+        model['buildings'][0]['rooms'][0]['name'] = 'Draft sitting room'
+        return model
+    twin_store.update_model(rename, 'edit', note='demo unpublished room name')
 
 
 def seed_view_modes():

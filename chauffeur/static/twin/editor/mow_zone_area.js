@@ -1,3 +1,4 @@
+import { withDraft } from '../draft_mode.js';
 // Both Properties card paths use this picker. Responses belong to the mower
 // selected when the request began; disposal or a later choice invalidates them.
 export function drawMowZoneArea(host, {getRecord, canEdit, queue, save, report, onSaved = () => {}}) {
@@ -14,7 +15,7 @@ export function drawMowZoneArea(host, {getRecord, canEdit, queue, save, report, 
     if (!mower) { note.textContent = 'Choose a mower to link a map area.'; return; }
     note.textContent = 'Loading mower areas...';
     try {
-      const response = await fetch((window.chfBase ?? '../') + 'api/house/twin/mowers/' + encodeURIComponent(mower) + '/areas');
+      const response = await fetch((window.chfBase ?? '../') + withDraft('api/house/twin/mowers/' + encodeURIComponent(mower) + '/areas'));
       const result = await response.json();
       if (stopped || current !== generation || getRecord()?.piece.mower !== mower) return;
       if (!response.ok) throw new Error(result.detail || 'Could not load mower areas.');

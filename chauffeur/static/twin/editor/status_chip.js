@@ -1,4 +1,4 @@
-export function createStatusChip(host) {
+export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh, reset, confirmReset } = {}) {
   const state = document.createElement('span'), spend = document.createElement('span'), estimate = document.createElement('span');
   // B15 superseded by the owner, 2026-11-21: this chip hosts the manual bake
   // control. The runtime owns lighting state; build polling must not overwrite it.
@@ -7,6 +7,82 @@ export function createStatusChip(host) {
   state.setAttribute('role', 'status');
   host.replaceChildren(state, spend, estimate, relight);
   if (stop) host.append(stop);
+  const publishGroup = document.createElement('span');
+  publishGroup.className = 'editor-publish';
+  const live = document.createElement('span'), note = document.createElement('span');
+  live.setAttribute('role', 'status'); note.setAttribute('role', 'status');
+  const publish = document.createElement('button'), preview = document.createElement('a');
+  const back = document.createElement('button'), cancel = document.createElement('button');
+  publish.type = back.type = cancel.type = 'button';
+  publish.textContent = 'Publish'; back.textContent = 'Back to published'; cancel.textContent = 'Cancel';
+  preview.textContent = 'Preview';
+  preview.setAttribute('href', (globalThis.window?.chfBase ?? '../') + 'house/twin?draft=1');
+  preview.setAttribute('target', '_blank'); preview.setAttribute('rel', 'noopener');
+  publishGroup.append(live, publish, preview, back, cancel, note); host.append(publishGroup);
+  let pending = null, posting = false, timer = null, noticeTimer = null, disposed = false;
+  const runtimeState = () => getRuntime?.()?.state?.() || {};
+  const fresh = bake => bake.complete === true && !!bake.key && !bake.baking && !bake.paused
+    && !bake.error && !bake.blocked && !(bake.stale?.length) && !(bake.staleGrids?.length);
+  function tell(message) {
+    clearTimeout(noticeTimer); note.textContent = message || '';
+    if (message) noticeTimer = setTimeout(() => { note.textContent = ''; }, 5000);
+  }
+  function drop(message) { pending = null; clearInterval(timer); timer = null; if (message) tell(message); }
+  function drawPublish() {
+    const snapshot = getSnapshot?.();
+    publishGroup.hidden = !snapshot?.published;
+    const differs = snapshot?.published?.matches === false;
+    const bake = runtimeState();
+    live.textContent = pending ? `Publishing: baking ${bake.done || 0} of ${bake.total || 0}` : differs ? 'Draft not live' : 'Live';
+    publish.hidden = preview.hidden = back.hidden = !differs || !!pending;
+    cancel.hidden = !pending;
+    publish.disabled = back.disabled = posting;
+    note.hidden = !note.textContent;
+  }
+  async function send(round, key) {
+    drop(); posting = true; drawPublish();
+    try { await post('publish', {round, key}); await refresh(); tell(''); }
+    catch (error) { tell(error.message); }
+    finally { posting = false; if (!disposed) drawPublish(); }
+  }
+  function checkPending() {
+    if (!pending || disposed) return;
+    const snapshot = getSnapshot(), bake = runtimeState();
+    if (snapshot.current_round !== pending.round) { drop('Edit made: publish cancelled'); drawPublish(); return; }
+    if (bake.error || bake.blocked) {
+      drop(bake.blocked === 'Saving edits; bake when they land' ? 'Edit made: publish cancelled' : bake.error || bake.blocked);
+      drawPublish(); return;
+    }
+    if (fresh(bake)) { const round = pending.round; send(round, bake.key); return; }
+    drawPublish();
+  }
+  publish.addEventListener('click', async () => {
+    if (posting || pending || disposed) return;
+    const snapshot = getSnapshot(), bake = runtimeState(), round = snapshot.current_round;
+    tell('');
+    if (bake.blocked === 'Saving edits; bake when they land') { tell(bake.blocked); drawPublish(); return; }
+    if (fresh(bake)) { await send(round, bake.key); return; }
+    if (snapshot.lighting != null && snapshot.lighting === snapshot.published.lighting) { await send(round, null); return; }
+    if (bake.error || bake.blocked) { tell(bake.error || bake.blocked); drawPublish(); return; }
+    const intent = pending = {round};
+    timer = setInterval(checkPending, 250); drawPublish();
+    try { await getRuntime().start(); }
+    catch (error) { if (pending === intent) { drop(error.message); drawPublish(); } return; }
+    if (pending !== intent || disposed) return;
+    checkPending();
+    if (pending === intent && !runtimeState().baking && !runtimeState().retryAt) {
+      drop(runtimeState().error || runtimeState().blocked || 'Lighting bake did not complete. Try Bake lighting.'); drawPublish();
+    }
+  });
+  cancel.addEventListener('click', () => { drop('Publish cancelled'); getRuntime?.()?.cancel?.(); drawPublish(); });
+  back.addEventListener('click', async () => {
+    if (posting || disposed) return;
+    posting = true; drawPublish();
+    try {
+      if (await confirmReset()) { await post('draft/reset', {}); await reset(); tell(''); }
+    } catch (error) { tell(error.message); }
+    finally { posting = false; if (!disposed) drawPublish(); }
+  });
   function update(value) {
     state.textContent = value.state === 'running' ? 'Working'
       : ['paused', 'checkpoint', 'stopped'].includes(value.state) ? 'Waiting on you' : '';
@@ -18,7 +94,8 @@ export function createStatusChip(host) {
     estimate.textContent = value.estimate == null ? '' : `about $${Number(value.estimate).toFixed(2)}`;
     // Stop ends any build still in flight: running, or waiting at a pause or checkpoint.
     if (stop) stop.hidden = !['running', 'paused', 'checkpoint'].includes(value.state);
+    checkPending(); drawPublish();
   }
   update({ state: null, cost: 0, estimate: null });
-  return { update, bakeHost: relight };
+  return { update, bakeHost: relight, dispose() { disposed = true; drop(); clearTimeout(noticeTimer); } };
 }

@@ -8097,9 +8097,9 @@ def save_house_twin_energy(body: dict = Body(...)):
     return {'saved': True}
 
 
-def _twin_mower(object_id):
+def _twin_mower(object_id, *, draft=False):
     from services import twin_objects, twin_store
-    model = twin_store.published_model() or {}
+    model = (twin_store.current_model() if draft else twin_store.published_model()) or {}
     mower = next((p for p in twin_objects.placed_objects(model)
                   if p.get('id') == object_id and twin_objects.kind(p) == 'mower' and p.get('state') != 'ghost'), None)
     if mower is None:
@@ -8108,9 +8108,10 @@ def _twin_mower(object_id):
 
 
 @app.get('/api/house/twin/mowers/{object_id}/areas')
-def twin_mower_areas(object_id: str):
+def twin_mower_areas(object_id: str, request: Request, draft: bool = False):
+    _house_twin_check_preview(request, draft)
     from services import ha_api, mower_adapters
-    _, eid = _twin_mower(object_id)
+    _, eid = _twin_mower(object_id, draft=draft)
     if not ha_api.is_available():
         return {'ha': False, 'supported': False, 'reason': 'Home Assistant is not connected.', 'areas': []}
     if not eid:
@@ -8120,9 +8121,10 @@ def twin_mower_areas(object_id: str):
 
 
 @app.get('/api/house/twin/mowers/{object_id}/job')
-def twin_mower_job(object_id: str):
+def twin_mower_job(object_id: str, request: Request, draft: bool = False):
+    _house_twin_check_preview(request, draft)
     from services import ha_api, mower_adapters, mower_jobs, twin_ha
-    model, eid = _twin_mower(object_id)
+    model, eid = _twin_mower(object_id, draft=draft)
     if not ha_api.is_available():
         return {'ha': False, 'job': None}
     if not eid:
@@ -8144,9 +8146,10 @@ def twin_mower_job(object_id: str):
 
 
 @app.post('/api/house/twin/mowers/{object_id}/mow')
-def twin_mower_mow(object_id: str, request: Request, body: dict = Body(...)):
+def twin_mower_mow(object_id: str, request: Request, body: dict = Body(...), draft: bool = False):
+    _house_twin_check_preview(request, draft)
     from services import ha_api, mower_adapters, control_rules
-    model, eid = _twin_mower(object_id)
+    model, eid = _twin_mower(object_id, draft=draft)
     if not ha_api.is_available():
         raise HTTPException(status_code=503, detail='Home Assistant is not connected.')
     if not eid:
@@ -8197,10 +8200,11 @@ def twin_mower_mow(object_id: str, request: Request, body: dict = Body(...)):
 
 
 @app.get('/api/house/live')
-def house_live(request: Request):
+def house_live(request: Request, draft: bool = False):
+    _house_twin_check_preview(request, draft)
     from services import control_rules, ha_api, twin_ha, twin_model_hosts
     settings = storage.get_settings() or {}
-    model, catalogue = _house_ha_context(settings, published=True)
+    model, catalogue = _house_ha_context(settings, published=not draft)
     states = {row['entity_id']: row for row in ha_api.get_states()} if catalogue['available'] else {}
     # Each device as the house shows it: with its controls, or as separate entities; hidden
     # devices and entities are left out (Home Assistant is untouched).
@@ -9881,7 +9885,8 @@ def house_editor_state(have_round: int | None = None):
                 # Manual editor baking supersedes B15; retain the poll summary.
                 'bake': twin_bakes.status(current_round), 'current_round': current_round,
                 'published': {'round': twin_store.published_id(), 'key': twin_store.published_bake_key(),
-                              'matches': twin_store.draft_matches_published()},
+                              'matches': twin_store.draft_matches_published(),
+                              'lighting': twin_store.round_lighting(twin_store.published_id())},
                 'lighting': twin_store.round_lighting(current_round)})
 
 
@@ -13596,7 +13601,7 @@ def ha_entities(domain: str):
 
 # --- Hosting a real Home Assistant custom card (services/ha_cards.py) ---
 
-def _house_stream_entities(area: str | None = None) -> set:
+def _house_stream_entities(area: str | None = None, *, draft=False) -> set:
     """What the house's live layer draws, derived here from its placements
     (Ruling C11, review M4): every Home Assistant device in an area, and each
     room's lights; `area` narrows it to one area. The page sends no list: a
@@ -13604,7 +13609,7 @@ def _house_stream_entities(area: str | None = None) -> set:
     silently never opened."""
     from services import twin_ha
     try:
-        model, catalogue = _house_ha_context(storage.get_settings() or {}, published=True)
+        model, catalogue = _house_ha_context(storage.get_settings() or {}, published=not draft)
     except Exception as e:
         print(f"[house] stream entities failed: {e}")
         return set()
@@ -13675,10 +13680,11 @@ def _house_stream_entities(area: str | None = None) -> set:
 
 
 @app.get("/api/ha/stream")
-async def ha_state_stream(area: str | None = None):
+async def ha_state_stream(request: Request, area: str | None = None, draft: bool = False):
     """Confirmed HA changes for what the house draws (or one area of it); keep
     the browser connected through HA restarts. The set is the server's own
     (C11): any entity list in the URL is ignored."""
+    _house_twin_check_preview(request, draft)
     import queue
     from services import ha_events
 
@@ -13686,7 +13692,7 @@ async def ha_state_stream(area: str | None = None):
         # The response starts at once and the set is derived after, so a page that
         # goes away while the house is read leaves no half-made response behind.
         yield ": connected\n\n"
-        entities = await asyncio.to_thread(_house_stream_entities, area or None)
+        entities = await asyncio.to_thread(_house_stream_entities, area or None, draft=draft)
         # Sleep until a change is queued, or 15 s for a keep-alive ping; never
         # wake ten times a second per open page (review L11).
         loop, ready = asyncio.get_running_loop(), asyncio.Event()

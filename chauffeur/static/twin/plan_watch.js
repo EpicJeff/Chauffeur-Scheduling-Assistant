@@ -1,3 +1,4 @@
+import { withDraft } from './draft_mode.js';
 import { base } from './twin_library.js';
 import { shareServerStream } from './server_stream.js';
 
@@ -45,12 +46,13 @@ export function watchTwinPlan(view, {
     }
   }
   async function refresh() {
-    const next = await read('api/house/twin/revision');
+    const next = await read(withDraft('api/house/twin/revision'));
     if (!next || halt.signal.aborted || document.hidden || rerun) return;
     const roundChanged = !known || next.round !== known.round;
+    const bakeChanged = !known || next.bake !== known.bake;
     const kitChanged = !known || next.kit_id !== known.kit_id;
-    if (!roundChanged && !kitChanged && next.site === known.site && next.stage === known.stage) return;
-    const snapshot = await read('api/house/twin');
+    if (!roundChanged && !bakeChanged && !kitChanged && next.site === known.site && next.stage === known.stage) return;
+    const snapshot = await read(withDraft('api/house/twin'));
     if (!snapshot || halt.signal.aborted || document.hidden || rerun) return;
     const kit = kitChanged ? await read('api/house/twin/kit/' + encodeURIComponent(snapshot.kit_id)) : null;
     if (halt.signal.aborted || document.hidden || rerun) return;
@@ -58,11 +60,11 @@ export function watchTwinPlan(view, {
     const previous = { round: view.round, lighting: view.lighting };
     view.round = snapshot.round; view.lighting = snapshot.lighting ?? null;
     try {
-      if (apply) await apply(snapshot, { kit, roundChanged, kitChanged });
+      if (apply) await apply(snapshot, { kit, roundChanged, kitChanged, bakeChanged });
       else {
         if (kit) view.setKit(kit);
         view.setSite?.(snapshot.site);
-        const rebuild = roundChanged || kitChanged || !getPlan() || !view.setSite || !view.setStage;
+        const rebuild = roundChanged || bakeChanged || kitChanged || !getPlan() || !view.setSite || !view.setStage;
         await view.setStage?.(snapshot.stage, { rebuild: !rebuild });
         if (rebuild) await view.rebuild(snapshot.plan || { buildings: [], site: {} }, { yardLater: true });
       }
