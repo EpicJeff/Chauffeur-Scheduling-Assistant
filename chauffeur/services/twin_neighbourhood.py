@@ -451,7 +451,7 @@ def _start(home,token,key):
                 if warm:
                     try:
                         site = twin_site.site()
-                        _compiled(data,twin_store.current(),site['front_bearing_deg'],site['front_bearing_source'],state['shift_ft'])
+                        _compiled(data,twin_store.published(),site['front_bearing_deg'],site['front_bearing_source'],state['shift_ft'])
                     except Exception as exc:
                         # No provider request runs here; the next GET can compile again.
                         logger.warning('%s: %s',type(exc).__name__,exc)
@@ -484,7 +484,7 @@ def refresh():
     return {'status':'fetching','reason':'Fetching the neighbourhood map.'}
 
 
-def read():
+def read(*, draft=False):
     home,token,key,reason = _context()
     if reason: return {'status':'none','reason':reason}
     if not _exact(home): return {'status':'none','reason':'The home address needs an exact map match.'}
@@ -502,7 +502,7 @@ def read():
     if started:
         twin_store.notify_change()
         return {'status':'fetching','reason':'Fetching the neighbourhood map.'}
-    plan,site = twin_store.current(),twin_site.site()
+    plan,site = (twin_store.current() if draft else twin_store.published()),twin_site.site()
     bearing,source = site['front_bearing_deg'],site['front_bearing_source']
     shift = state.get('shift_ft',[0,0])
     attempted = state.get('attempted_at')

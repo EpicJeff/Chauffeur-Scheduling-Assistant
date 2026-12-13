@@ -1,4 +1,5 @@
 import { markEditorOverlay } from './view_modes.js';
+import { chimneyGeometry, lowerCladding, splitCladdingFace, shutterBoxes } from './house_pieces.js';
 import { padHeightRange, padMaxBlend } from './pad_surface.js';
 import { gradeMarkBounds } from './grade_marks.js';
 import { span as editSpan } from './edit_timing.js';
@@ -546,6 +547,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   if (b.walls?.length) { roles.add('siding'); roles.add('interior_wall'); }
   if (b.roof?.sections?.length) for (const r of ['roof', 'siding', 'trim', 'porch_ceiling']) roles.add(r);
   if (b.openings?.length) for (const r of ['window_frame', 'trim', 'door']) roles.add(r);
+  if (b.chimneys?.length) roles.add('porch_brick');
   if (b.stairs?.length) roles.add('porch_ceiling');
   const porches = allPorches(b);
   const porchStairs = porches.flatMap(p => p.stairs || []);
@@ -601,6 +603,9 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     if (inputs?.length) finishes.push(['model-parts', item.id, inputs]);
   }
   const slab = b.foundation?.materials?.slab;
+  for (const c of b.chimneys || []) finishes.push(['chimney', c.id, resolved('porch_brick', c.material)]);
+  for (const w of b.walls || []) if(w.cladding_split)finishes.push(['cladding',w.id,resolved('siding',w.cladding_split.material)]);
+  for (const l of b.levels || []) if(l.materials?.cladding_split)finishes.push(['cladding',l.id,resolved('siding',l.materials.cladding_split.material)]);
   if (slab) finishes.push(['slab', slab, resolved('patio_concrete', slab), known[slab.id]]);
   for (const p of porches) for (const [slot, ref] of Object.entries(porchFoundation(p.foundation).materials)) if (ref) {
     const role = materialKit.materials[ref.id] ? ref.id : Object.keys(materialKit.materials).find(r => materialKit.materials[r].asset === ref.id);
@@ -1338,14 +1343,20 @@ export function buildOpeningPatch(plan, building, walls, kit, tier, options = {}
 // A structural patch uses the cold wall, floor, ceiling and scoped roof builders.
 // Complete read context remains available for mitres, roof joins and supports.
 export function buildStructurePatch(plan, building, patch, kit, tier, options = {}) {
+  // Chimneys also read wall/level heights when no roof covers their footprint.
+  // Children-only patches build no chimneys, so they must not replace them.
+  // Keep the caller's scope intact and return the expanded replacement owners.
+  patch = {...patch, owners: new Set([...patch.owners,
+    ...(patch.owners.size && !patch.childrenOnly ? (building.chimneys || []).map(chimney => chimney.id) : [])])};
   const args = [{...plan, buildings: [building]}, kit, tier,
     {...options, gutters: options.gutters ?? sliceForBuilding(resolveGutterPlacement(plan, options.timing), building.id),
       patch, openingWalls: patch.walls, openingChildren: patch.children}];
-  if (!options.slices) return generateTwin(...args);
+  if (!options.slices) return Object.assign(generateTwin(...args), {structureOwners: patch.owners});
   const {budget = 8, now = () => performance.now(),
     yieldFrame = () => new Promise(resolve => setTimeout(resolve, 0)),
     isCurrent = () => true, onSlice = null} = options.slices;
   const steps = generateTwinSteps(...args), model = steps.next().value;
+  model.structureOwners = patch.owners;
   // All generated objects stay detached. Discard releases owned resources and
   // preserves borrowed materials on rejection or cancellation.
   model.ready = (async () => {
@@ -1951,7 +1962,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           geo.setAttribute(name, new THREE.Float32BufferAttribute(values[name], attr.itemSize));
         return geo;
       };
-      const panel = (geo, material, ref = null, side = '', bakePart = '') => {
+      const panel = (geo, material, ref = null, side = '', bakePart = '', split = true) => {
+        if (split && !role && !profile.cutaway && profile.cladding && side === profile.cladding.side) {
+          const p = geo.attributes.position;
+          const mid = Array.from({length:p.count}, (_,i)=>p.getX(i)).reduce((a,b)=>a+b,0) / p.count;
+          const bands = splitCladdingFace(geo, profile.cladding.height_ft + (profile.bottom?.(mid) ?? 0));
+          geo.dispose();
+          bands.forEach((band, index) => { if (band) panel(band, index ? material : profile.cladding.material,
+            index ? ref : profile.cladding.ref, side, bakePart, false); });
+          return;
+        }
         separateGableContact(geo);
         if (!profile.cutaway) {
           const object = mesh(group, geo.applyMatrix4(matrix), material, null, null, ref, side);
@@ -2049,12 +2069,19 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const sign = profile.sign || Math.sign(z.dot(new THREE.Vector3((from[0] + to[0]) / 2 - center[0], 0, -(from[1] + to[1]) / 2 + center[1]))) || 1;
       const localBox = (u, v, w, h, d, material, faceOffset = 0, ref = null, part = '') => mesh(group,
         boxGeometry(w, h, d).translate(u, v, offset + faceOffset).applyMatrix4(matrix), material, null, null, ref, part);
-      if (!profile.cutaway && exterior && (profile.sidingAsset || materialKit.materials.siding?.asset) === 'board_and_batten' && !role) {
+      const upperBatten = (profile.sidingAsset || materialKit.materials.siding?.asset) === 'board_and_batten';
+      const lowerBatten = profile.cladding?.asset === 'board_and_batten';
+      if (!profile.cutaway && exterior && (upperBatten || lowerBatten) && !role) {
         for (let u = 0.5; u < length; u += 1) {
           let intervals = [[profile.bottom?.(u) ?? 0, Infinity]];
           holes.filter(h => u > h.u0 - 0.4 && u < h.u1 + 0.4).forEach(h => {
             intervals = intervals.flatMap(([a, c]) => [[a, Math.min(c, h.v0 - 0.35)], [Math.max(a, h.v1 + 0.35), c]].filter(([a, c]) => c - a > 0.1));
           });
+          const claddingTop = (profile.cladding?.height_ft ?? 0) + (profile.bottom?.(u) ?? 0);
+          if (profile.cladding) intervals = intervals.flatMap(([lo, hi]) => [
+            ...(lowerBatten ? [[lo, Math.min(hi, claddingTop)]] : []),
+            ...(upperBatten ? [[Math.max(lo, claddingTop), hi]] : [])
+          ].filter(([lo, hi]) => hi > lo));
           const edges = [Math.max(start, u - 0.07), ...cuts.filter(c => c > u - 0.07 && c < u + 0.07), Math.min(end, u + 0.07)];
           for (let i = 0; i + 1 < edges.length; i++) for (const [lo, hi] of intervals) {
             const a = edges[i], c = edges[i + 1], mid = (a + c) / 2;
@@ -2065,7 +2092,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             separateRoofContact(geo, a, c, top(a, mid), top(c, mid), offset + sign * (thickness / 2 + 0.045) - 0.045);
             geo.translate(0, 0, offset + sign * (thickness / 2 + 0.045) - 0.045);
             const side = sign > 0 ? 'right' : 'left';
-            panel(geo, profile.materials?.[side] || wallMat, profile.refs?.[side], side, 'batten');
+            const lower = profile.cladding && hi <= claddingTop;
+            panel(geo, lower ? profile.cladding.material : profile.materials?.[side] || wallMat,
+              lower ? profile.cladding.ref : profile.refs?.[side], side, 'batten', false);
           }
         }
       }
@@ -2076,6 +2105,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const width = h.u1 - h.u0, height = h.v1 - h.v0, cu = (h.u0 + h.u1) / 2, cv = (h.v0 + h.v1) / 2;
         const openingBox = (part, u, v, w, height, depth, faceOffset = 0) =>
           tagPart(localBox(u, v, w, height, depth, kindMat(part, h), faceOffset, kindRef(part, h), part), part);
+        if (exterior) for (const q of shutterBoxes(h, {high:tier === 'high',start:0,end:length,neighbours:holes}))
+          openingBox('shutter', q.u, q.v, q.w, q.h, q.d, sign * (thickness / 2 + .27));
         if (h.model) {
           // The hole above has already been cut using opening dimensions alone.
           const placeholder = localBox(cu, cv, width, height, Math.min(thickness, .08), kindMat('window_frame', h), 0, kindRef('window_frame', h), 'window_frame');
@@ -2458,7 +2489,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const role = outside ? 'siding' : 'interior_wall';
         return {role, ref:surfaceRef(role, l, w.faces?.[side], {room, roomRole:'wall'})};
       };
-      if (w.footprint || w.faces || l.materials || (b.rooms || []).some(r => r.level === w.level && r.wall_material)) {
+      const cladding = lowerCladding(w, l);
+      if (w.footprint || w.faces || l.materials || cladding || (b.rooms || []).some(r => r.level === w.level && r.wall_material)) {
         const left = sideRef('left'), right = sideRef('right'), role = w.exterior ? 'siding' : 'interior_wall';
         profile.materials = { body: mat(role, l), left: mat(left.role, l, left.ref), right: mat(right.role, l, right.ref) };
         profile.refs = {body:surfaceRef(role, l), left:left.ref, right:right.ref};
@@ -2468,6 +2500,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // wall whose inherited household finish has no board geometry.
       const sidingRef = sideRef(sign > 0 ? 'right' : 'left').ref;
       profile.sidingAsset = materialKitFor({siding:sidingRef}).materials.siding?.asset;
+      if (cladding) {
+        const ref = surfaceRef('siding', l, cladding.material);
+        profile.cladding = {height_ft:cladding.height_ft, side:sign > 0 ? 'right' : 'left', ref,
+          material:mat('siding', l, ref), asset:materialKitFor({siding:ref}).materials.siding?.asset};
+      }
       if (w.footprint?.length === 4) profile.footprint = w.footprint.map(p => {
         const x = p[0] - w.from[0], y = p[1] - w.from[1];
         return [x * dx + y * dy, x * dy - y * dx];
@@ -2976,7 +3013,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const frame = new THREE.Matrix4().makeBasis(new THREE.Vector3(tangent[0], 0, -tangent[1]),
           new THREE.Vector3(0, 1, 0), new THREE.Vector3(outward[0], 0, -outward[1]))
           .setPosition(origin[0], 0, -origin[1]);
-        const slope = (section.pitch || 0) / 12;
         for (let u = -width / 2 + .75; u < width / 2; u += 1.5) {
           const spans = [];
           for (let t = 0; t < positions.length; t += 9) {
@@ -2997,12 +3033,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const joined = [];
           for (const span of spans) {
             const last = joined.at(-1);
-            if (last && span[0][0] <= last[1][0]+1e-6) { if(span[1][0]>last[1][0])last[1]=span[1]; }
+            if (last && Math.abs(span[0][0]-last[1][0])<1e-6 && Math.abs(span[0][1]-last[1][1])<1e-6
+                 && Math.abs((span[1][1]-span[0][1])/(span[1][0]-span[0][0])-(last[1][1]-last[0][1])/(last[1][0]-last[0][0]))<1e-6) last[1]=span[1];
             else joined.push(span);
           }
           for (const [a,c] of joined) {
             const geometry = new THREE.BoxGeometry(.065,.08,c[0]-a[0]), p = geometry.attributes.position;
-            for(let i=0;i<p.count;i++)p.setY(i,p.getY(i)-slope*p.getZ(i));
+            const slope=(c[1]-a[1])/(c[0]-a[0]);
+            for(let i=0;i<p.count;i++)p.setY(i,p.getY(i)+slope*p.getZ(i));
             geometry.computeVertexNormals();
             geometry.translate(u,(a[1]+c[1])/2+.04,(a[0]+c[0])/2).applyMatrix4(frame);
             const finish = finishes.values().next().value;
@@ -5401,6 +5439,19 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       use(s, 'stair', `stair:${index}`);
       const l = levels[s.level] || first;
       for (const part of stairGeometry(s, l.elevation, boxGeometry)) tagPart(mesh(local[l.id], part.geometry, kindMat(part.kind, s), null, null, kindRef(part.kind, s), part.kind), part.kind);
+    }
+    for (const chimney of b.chimneys || []) {
+      if (patch ? !patch.owners.has(chimney.id) : !!openingWalls) continue;
+      use(chimney, 'chimney', chimney.id);
+      const role = 'porch_brick';
+      const ref = surfaceRef(role, null, chimney.material);
+      const a = (b.rotation || 0) * Math.PI / 180, [w,d] = chimney.size_ft || [3,3];
+      const bottom = Math.min(...[-1,1].flatMap(sx=>[-1,1].map(sy=>{
+        const x=chimney.at[0]+sx*w/2,y=chimney.at[1]+sy*d/2;
+        return groundAt(plan, position[0]+x*Math.cos(a)-y*Math.sin(a), position[1]+x*Math.sin(a)+y*Math.cos(a));
+      })))-base;
+      for (const geometry of chimneyGeometry(chimney, allSections, bottom, b))
+        tagPart(mesh(local.roof, geometry, mat(role, null, ref), null, null, ref, 'chimney'), 'chimney');
     }
     for (const opening of b.openings || []) {
       if (patch && !patch.walls.has(opening.wall)) continue;

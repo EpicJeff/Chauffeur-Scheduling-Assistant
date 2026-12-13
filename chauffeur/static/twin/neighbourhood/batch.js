@@ -2,6 +2,24 @@ import * as THREE from 'three';
 import { tint, houseGround, litWindows } from './houses.js';
 
 const FT=.3048;
+// Count near-ring usage, then fold the rarest finish into its slot's most
+// common finish. Aliases only affect materials; instance colours and geometry
+// remain intact. Stable ties make expanding the library deterministic.
+export function materialAliases(finishes,budget) {
+  const groups=new Map(),aliases=new Map();
+  for(const {slot,id,count=1} of finishes){if(!['cladding','roof'].includes(slot))continue;
+    if(!groups.has(slot))groups.set(slot,new Map());const rows=groups.get(slot);rows.set(id,(rows.get(id)||0)+count);}
+  const size=()=>[...groups.values()].reduce((n,g)=>n+g.size,0);
+  while(size()>Math.max(groups.size,budget)){
+    const candidates=[...groups].flatMap(([slot,rows])=>rows.size>1?[...rows].map(([id,count])=>({slot,id,count})):[])
+      .sort((a,b)=>a.count-b.count||a.slot.localeCompare(b.slot)||a.id.localeCompare(b.id));
+    if(!candidates.length)break;
+    const rare=candidates[0],rows=groups.get(rare.slot),common=[...rows].filter(([id])=>id!==rare.id).sort(([a,x],[b,y])=>y-x||a.localeCompare(b))[0][0];
+    aliases.set(JSON.stringify([rare.slot,rare.id]),common);rows.set(common,rows.get(common)+rare.count);rows.delete(rare.id);
+    for(const [key,id] of aliases)if(id===rare.id&&JSON.parse(key)[0]===rare.slot)aliases.set(key,common);
+  }
+  return aliases;
+}
 // Count sampler uniforms, even when multiple maps share the same texture.
 export function textureUnits(material) {
   return 3+Object.keys(material).filter(key=>/Map$|^map$/.test(key)&&material[key]?.isTexture).length;
@@ -44,7 +62,7 @@ function reflected(source) {
 
 // Owns batch buffers/textures AND the bake results. Materials remain owned by
 // view.js's existing material sweep. Geometry is copied by addGeometry.
-export function createTypeBatches({assign,records,height,materialFor,tag=o=>o}) {
+export function createTypeBatches({assign,records,height,materialFor,aliases=new Map(),tag=o=>o}) {
   const batches=new Map(),bakes=new Set(),meshes=[];let disposed=false;
   const byId=new Map(records.map(r=>[r.id,r]));
   const all=Object.entries(assign);
@@ -58,6 +76,7 @@ export function createTypeBatches({assign,records,height,materialFor,tag=o=>o}) 
       try {
         for(const glow of (glass?[false,true]:[false])){
           const descriptor={...baked.slots[key]};if(glow)descriptor.slot='glass-lit';
+          descriptor.id=aliases.get(JSON.stringify([descriptor.slot,descriptor.id]))||descriptor.id;
           const chosen=houses.filter(([id])=>!glow||lighting.get(id).length);
           if(!chosen.length)continue;
           const batchKey=JSON.stringify([descriptor.slot,descriptor.id]);
@@ -70,6 +89,10 @@ export function createTypeBatches({assign,records,height,materialFor,tag=o=>o}) 
             entry={mesh,colour:supplied.colour,vertices:0,indices:0};batches.set(batchKey,entry);meshes.push(mesh);
           }
           const {mesh}=entry,geometryIds=new Map();
+          // Collapsing finishes can put several pieces of one house into the
+          // same batch. Capacity must count those pieces, not just houses.
+          if(mesh.instanceCount+chosen.length>mesh.maxInstanceCount)
+            mesh.setInstanceCount(Math.max(mesh.maxInstanceCount*2,mesh.instanceCount+chosen.length));
           for(const mirror of new Set(chosen.map(([,f])=>f.mirror))){
             const base=windowed?.geometry||source,g=mirror?reflected(base):base;
             try{
@@ -86,7 +109,7 @@ export function createTypeBatches({assign,records,height,materialFor,tag=o=>o}) 
               new THREE.Vector3(f.scale[0]/FT,1/FT,f.scale[1]/FT));
             const geometryId=geometryIds.get(f.mirror),id=mesh.addInstance(geometryId);
             mesh.setMatrixAt(id,matrix);
-            const paletteKey=descriptor.slot==='roof'?'roof':['trim','door','garage'].includes(descriptor.slot)?'trim':'wall';
+            const paletteKey=descriptor.slot==='roof'?'roof':descriptor.slot==='door'&&f.palette.door?'door':['trim','door','garage'].includes(descriptor.slot)?'trim':'wall';
             const rgb=['glass','glass-lit'].includes(descriptor.slot)?[1,1,1]:tint(f.palette[paletteKey],entry.colour);
             const lit=lighting.get(house),mask=lit.reduce((mask,window,i)=>mask+(window+1)*128**i,0);
             mesh.setColorAt(id,glass?new THREE.Vector4(...rgb,mask):new THREE.Color().fromArray(rgb));

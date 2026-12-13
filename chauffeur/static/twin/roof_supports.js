@@ -112,7 +112,14 @@ function roofTopFallback(roof, x, y) {
   const span = roof.ridge === 'y' ? x1 - x0 : y1 - y0;
   const a = side(across[0]), b = side(across[1]);
   const rise = a + b > 1e-9 ? span * a * b / (a + b) : 0;
-  return Math.min(...sides.map(n => edgeVal[n]() + (ends.includes(n) && endKind(n) === 'clip' ? rise * 2 / 3 : 0)));
+  return Math.min(...sides.flatMap(n => {
+    const height=edgeVal[n]();
+    if(kind==='gable' && roof.gambrel && across.includes(n)) {
+      const upper=side(n),lower=roof.gambrel.lower_pitch/12;
+      if(upper>1e-9 && lower>1e-9)return [height+roof.gambrel.break_ft*(1-upper/lower),plate+(height-plate)*lower/upper];
+    }
+    return [height+(ends.includes(n) && endKind(n)==='clip'?rise*2/3:0)];
+  }));
 }
 
 function sliceBoundsAt(areaUW, u, wAt, defaultDepth) {

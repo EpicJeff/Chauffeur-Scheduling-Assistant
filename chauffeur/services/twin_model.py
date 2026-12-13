@@ -702,6 +702,12 @@ def normalize(model: dict, *, persist_t_splits=True, preserve_room_polygons=Fals
             building = migrated['buildings'][0]
             notes.extend(migration_notes)
         _pieces(building, notes)
+        from services.twin_house_pieces import validate_building, gambrel
+        validate_building(building)
+        from services.twin_model_roofs import to_sections
+        for roof in building.get('roofs', []):
+            for section in to_sections(roof):
+                gambrel(section)
         twin_plan._item_slots(building, notes)
         twin_plan._surface_slots(building, notes)
         twin_floors.derive_openings(building)

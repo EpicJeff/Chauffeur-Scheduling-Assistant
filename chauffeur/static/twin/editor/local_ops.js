@@ -1,4 +1,5 @@
 import { PORCH_FIREPLACE, fireplaceRef, porchFireplaceFrame, defaultFireplaceAt, porchFireplaceOverlapError } from '../porch_fireplaces.js';
+import { gambrelProblem } from '../house_pieces.js';
 import { doorRef, porchDoorFrame, defaultDoorAt, porchDoorOverlapError } from '../porch_doors.js';
 import { firstCentreOnEdge, centredPlacement } from '../porch_stairs.js';
 import { porchFoundation } from '../twin_porch_foundation.js';
@@ -90,7 +91,7 @@ export const roofPlate = (building, roof) => roof.plate ?? (building.roof?.secti
 
 function syncRoofChoices(b) {
   const choices = (b.roof?.sections || []).filter(s => s.src?.person && s.block && !s.dormer_of && Math.max(...s.rect.map((v, i) => Math.abs(v - s.block[i]))) <= 1)
-    .map(s => ({ ...Object.fromEntries(['kind', 'ridge', 'ends', 'pitch', 'plate', 'overhang', 'low_side', 'support', 'host', 'thickness_ft', 'fascia', 'gable_beam', 'gable_ends', 'roof_frame', 'materials', 'underside', 'wall_attachments', 'edges'].filter(k => k in s).map(k => [k, structuredClone(s[k])])), rect: structuredClone(s.block), src: { person: true } }));
+    .map(s => ({ ...Object.fromEntries(['kind', 'ridge', 'ends', 'pitch', 'plate', 'overhang', 'low_side', 'support', 'host', 'thickness_ft', 'fascia', 'gable_beam', 'gable_ends', 'gambrel', 'roof_frame', 'materials', 'underside', 'wall_attachments', 'edges'].filter(k => k in s).map(k => [k, structuredClone(s[k])])), rect: structuredClone(s.block), src: { person: true } }));
   if (choices.length) b.roof.choices = choices;
   else if (b.roof) delete b.roof.choices;
 }
@@ -766,6 +767,19 @@ function followLocalPosts(before, after) {
 
 function applyOne(plan, operation, mutable = false) {
   const copy = () => mutable ? plan : structuredClone(plan);
+  if (operation.op === 'update_chimney') {
+    const preview=copy(),b=preview.buildings.find(b=>b.id===operation.building),p=b?.chimneys?.find(p=>p.id===(operation.chimney??operation.id));
+    if(!p)return null;
+    // Position/material edits need the server's outline and Library validation.
+    // Refuse incomplete local approximations; the normal queue supplies them.
+    if('material' in operation)return null;
+    for(const k of ['at','size_ft','top_ft','cap'])if(k in operation)p[k]=structuredClone(operation[k]);
+    if(p.size_ft?.some(v=>!Number.isFinite(v)||v<1.5||v>8)||!Number.isFinite(p.top_ft??3)||(p.top_ft??3)<1||(p.top_ft??3)>10||typeof(p.cap??true)!=='boolean')return null;
+    if(!p.at?.every(Number.isFinite))return null;
+    const poly=buildingFootprint({...b,position:[0,0],rotation:0});
+    if(!inPolygon(poly,...p.at)&&Math.min(...poly.map((a,i)=>projectPost(p.at,a,poly[(i+1)%poly.length]).distance))>3)return null;
+    p.src={person:true};return {plan:preview,building:b.id,level:null,touched:null};
+  }
   if (operation.op === 'set_foundation') {
     const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
     if (!b) throw new LocalMissing('That building is missing.');
@@ -1217,7 +1231,7 @@ function applyOne(plan, operation, mutable = false) {
     return { plan: preview, building: b.id, level: jointLevels.length === 1 ? jointLevels[0] : null, touched };
   }
   if (operation.op === 'set') {
-    const ROOF_FIELDS = ['kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends'];
+    const ROOF_FIELDS = ['kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends', 'gambrel'];
     const field = operation.field, targetId = operation.id ?? operation.piece;
     if (!ROOF_FIELDS.includes(field)) return null;
     const preview = copy(), b = preview.buildings.find(b => b.id === operation.building);
@@ -1283,6 +1297,7 @@ function applyOne(plan, operation, mutable = false) {
     const oldPlate = section.plate, oldRoof = field === 'kind' ? structuredClone(section) : null;
     const closedEnds = Object.fromEntries(Object.entries(section.ends || {}).filter(([k]) => /^\d+$/.test(k)));
     section[field] = structuredClone(value);
+    if(field==='gambrel' && value===null)delete section.gambrel;
     if (field === 'ridge' && section.ends) {
       section.ends = Object.fromEntries(Object.entries(section.ends).filter(([k]) => !/^\d+$/.test(k))
         .map(([end, style]) => [`${value}${end.slice(-1)}`, style]));
@@ -1305,9 +1320,10 @@ function applyOne(plan, operation, mutable = false) {
         && gableEdgesOf(section) !== oldGableEdges
         && (b.openings || []).some(p => unitSections.has(p.section) && p.gable)) return null;
     if (Object.keys(closedEnds).length) section.ends = { ...(section.ends || {}), ...closedEnds };
+    if(gambrelProblem(section))return null;
     section.src = { ...section.src, person: true };
     if (syncRoof) {
-      for (const key of ['kind', 'pitch', 'ridge', 'pitch_source', 'plate', 'overhang', 'gable_ends']) {
+      for (const key of ['kind', 'pitch', 'ridge', 'pitch_source', 'plate', 'overhang', 'gable_ends', 'gambrel']) {
         if (key in section) syncRoof[key] = structuredClone(section[key]);
         else delete syncRoof[key];
       }

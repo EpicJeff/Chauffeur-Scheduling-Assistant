@@ -1,5 +1,21 @@
 import { active, report } from './api.js';
 
+// Scene placement shares the ordinary building-piece operation and undo path.
+// A wall hit (or a roof hit within a foot of it) snaps onto the outside outline.
+export function chimneyPlacement(surface) {
+  if(!surface || !['roof','wall'].includes(surface.kind) || surface.kind==='wall'&&!surface.piece.exterior)
+    throw new Error('Click a roof or an outside wall.');
+  const b=surface.building,p=surface.point.slice(0,2);
+  const near=(b.walls || []).filter(w=>w.exterior && w.state!=='ghost').map(w=>{
+    const d=w.to.map((v,i)=>v-w.from[i]),length2=d.reduce((s,v)=>s+v*v,0);
+    const t=Math.max(0,Math.min(1,d.reduce((s,v,i)=>s+v*(p[i]-w.from[i]),0)/(length2||1)));
+    const point=w.from.map((v,i)=>v+t*d[i]);
+    return {point,distance:Math.hypot(...point.map((v,i)=>v-p[i]))};
+  }).sort((a,b)=>a.distance-b.distance)[0];
+  const at=(near && (surface.kind==='wall'||near.distance<=1)?near.point:p).map(v=>Math.round(v*2)/2);
+  return {op:'add_chimney',building:b.id,at,size_ft:[3,3],top_ft:3,cap:true};
+}
+
 const el = id => document.getElementById(id);
 const copy = value => structuredClone(value);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);

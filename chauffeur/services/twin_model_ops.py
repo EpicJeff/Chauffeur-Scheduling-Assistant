@@ -7,6 +7,7 @@ from services import twin_model, twin_model_graph as graph
 from services import twin_model_hosts as hosts, twin_model_roofs as roofs
 from services.twin_model_supports import carry_fields, edge_pairs, normalize_host, normalize_support, is_supported
 from services import twin_porch_posts, twin_porch_stairs, twin_porch_sides, twin_porch_doors, twin_porch_fireplaces
+from services import twin_house_pieces
 from services.twin_terrain import intersects
 
 
@@ -991,7 +992,7 @@ def _mark_touched(building, previous, op):
                 _person(piece)
 
 
-MORE_OPS = twin_porch_posts.OPS + twin_porch_doors.OPS + twin_porch_fireplaces.OPS + twin_porch_stairs.OPS + twin_porch_sides.OPS + ('set_roof_support', 'move_roof', 'add_porch', 'set_room_kind', 'add_stair', 'update_stair', 'set_object', 'pin_mower_gps', 'clear_mower_gps', 'add_solar_zone', 'update_solar_zone', 'set_solar_source', 'add_equipment', 'add_opening', 'move_hosted', 'resize_opening', 'add_anchor', 'add_item',
+MORE_OPS = twin_house_pieces.OPS + twin_porch_posts.OPS + twin_porch_doors.OPS + twin_porch_fireplaces.OPS + twin_porch_stairs.OPS + twin_porch_sides.OPS + ('set_roof_support', 'move_roof', 'add_porch', 'set_room_kind', 'add_stair', 'update_stair', 'set_object', 'pin_mower_gps', 'clear_mower_gps', 'add_solar_zone', 'update_solar_zone', 'set_solar_source', 'add_equipment', 'add_opening', 'move_hosted', 'resize_opening', 'add_anchor', 'add_item',
             'draw_roof', 'roof_over', 'set_roof_edge', 'move_roof_edge', 'add_dormer',
             'move_dormer', 'add_level', 'move_building', 'rotate_building', 'set',
             'set_material', 'set_yard_look', 'move_posts_to_roof', 'accept_proposal', 'dismiss_proposal',
@@ -1397,7 +1398,7 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person', model=None):
         section = next(s for s in flat['roof']['sections'] if s['id'] == sections[0]['id'])
         twin_edit._set(kind, section, flat, op.get('field'), op.get('value'))
         updated = roofs.from_section(section)
-        for key in ('kind', 'pitch', 'ridge', 'low_side', 'pitch_source', 'plate', 'overhang', 'gable_ends'):
+        for key in ('kind', 'pitch', 'ridge', 'low_side', 'pitch_source', 'plate', 'overhang', 'gable_ends', 'gambrel'):
             if key in updated:
                 piece[key] = updated[key]
             else:
@@ -1419,6 +1420,9 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person', model=None):
     if checked is None:
         raise Refused('That piece is missing.')
     twin_edit._set(kind, checked, flat, op.get('field'), op.get('value'), ha_catalogue)
+    if kind == 'level' and op.get('field') == 'cladding_split':
+        piece['materials'] = deepcopy(checked.get('materials', {}))
+        return
     if op['field'] in checked:
         piece[op['field']] = deepcopy(checked[op['field']])
     else:
@@ -1431,6 +1435,8 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person', model=None):
     if kind == 'building' and op['field'] in ('position', 'rotation'):
         piece['position_from'] = 'person'
     if kind == 'opening':
+        if op['field'] == 'kind' and piece['kind'] != 'window':
+            piece.pop('shutters', None)
         _opening(building, piece)
 
 
@@ -1966,11 +1972,26 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         building['rotation'] = rotation
         building['position_from'] = 'person'
     elif kind == 'set':
+        removed_shutters = False
+        if op.get('field') == 'kind' and op.get('value') != 'window' and any(
+                p['id'] == op.get('id') and p.get('shutters') for p in building.get('openings', [])):
+            from services import twin_edit, twin_model_bridge
+            flat = twin_model_bridge.flatten({'buildings': [building]})
+            piece_kind, piece, flat_building, _ = twin_edit._find(flat, op.get('id'), building['id'])
+            removed_shutters = piece_kind == 'opening' and op.get('value') != 'window' and bool(piece.get('shutters'))
+            label = twin_edit._label(piece_kind, piece, flat_building)
         _set_field(building, op, ha_catalogue, actor=actor, model=model)
+        if removed_shutters:
+            return f"Set {label}'s kind to {twin_edit._value_words('kind', op['value'])} (shutters removed)."
     elif kind == 'set_material':
         _material(building, op)
     elif kind in ('accept_proposal', 'dismiss_proposal'):
         _proposal(building, op)
+    if kind == 'set' and op.get('field') in ('gambrel', 'cladding_split', 'shutters'):
+        from services import twin_edit, twin_model_bridge
+        flat = twin_model_bridge.flatten({'buildings': [building]})
+        piece_kind, piece, flat_building, _ = twin_edit._find(flat, op.get('id'), building['id'])
+        return twin_edit._detail_summary(piece_kind, piece, flat_building, op['field'], op.get('value')) + '.'
     if kind == 'set_roof_support':
         parts = []
         if any(k in op for k in ('support','at','host','thickness_ft','fascia')): parts.append('the roof supports')
@@ -2658,10 +2679,12 @@ def normalization_preserves_room_polygons(op):
     if isinstance(op, dict) and op.get('op') == 'batch':
         members = op.get('ops')
         return isinstance(members, list) and bool(members) and all(normalization_preserves_room_polygons(member) for member in members)
-    return preserves_room_geometry(op) or isinstance(op, dict) and op.get('op') in _ROOM_MOVES
+    return preserves_room_geometry(op) or isinstance(op, dict) and (op.get('op') in (*_ROOM_MOVES, *twin_house_pieces.OPS)
+        or op.get('op') == 'set' and op.get('field') in ('shutters', 'cladding_split', 'gambrel'))
 
 
 _BUILDING_LOCAL_OPS = frozenset((
+    *twin_house_pieces.OPS,
     'move_joint', 'move_joints', 'move_wall', 'move_room', 'split_wall',
     'add_wall', 'draw_room', 'split_room', 'move_hosted', 'resize_opening', 'add_opening',
     'set_room_kind', 'add_porch', *twin_porch_posts.OPS, *twin_porch_doors.OPS, *twin_porch_fireplaces.OPS, *twin_porch_stairs.OPS, *twin_porch_sides.OPS,
@@ -2823,6 +2846,8 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
         notes = []
     else:
         model, notes = twin_model.normalize(model, preserve_room_polygons=normalization_preserves_room_polygons(op), building_ids=normalization_buildings(op, model)) if _normalized is None else deepcopy(_normalized)
+    if kind in twin_house_pieces.OPS:
+        return model, twin_house_pieces.apply_op(model, op, actor)
     if kind in twin_porch_sides.OPS:
         return model, twin_porch_sides.apply_op(model, op, actor)
     if kind in twin_porch_fireplaces.OPS:

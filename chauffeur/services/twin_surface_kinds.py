@@ -5,6 +5,7 @@ KINDS = [
     {'kind': 'fascia', 'label': 'Fascia', 'scope': 'building', 'fallback': {'role': 'trim'}, 'item': None},
     {'kind': 'gutter', 'label': 'Gutters', 'scope': 'building', 'fallback': {'role': 'trim'}, 'item': None},
     {'kind': 'casing', 'label': 'Casing', 'scope': 'building', 'fallback': {'role': 'trim'}, 'item': 'opening'},
+    {'kind': 'shutter', 'label': 'Shutters', 'scope': 'building', 'fallback': {'role': 'trim'}, 'item': 'opening'},
     {'kind': 'window_frame', 'label': 'Window frames', 'scope': 'building', 'fallback': {'role': 'window_frame'}, 'item': 'opening'},
     {'kind': 'pane', 'label': 'Panes', 'scope': 'building', 'fallback': {'builtin': 'glass'}, 'item': 'opening'},
     {'kind': 'door', 'label': 'Doors', 'scope': 'building', 'fallback': {'role': 'door'}, 'item': 'opening'},
@@ -28,7 +29,7 @@ KINDS = [
 ]
 PANEL_ROLES = ['siding', 'interior_wall', 'floor']
 ITEM_PARTS = {
-    'opening': ('casing', 'window_frame', 'pane', 'door', 'garage_door'),
+    'opening': ('casing', 'shutter', 'window_frame', 'pane', 'door', 'garage_door'),
     'porch': ('column', 'screen'),
     'roof': ('support', 'underside'),
     'stair': ('stair_tread', 'stair_rail'),

@@ -626,6 +626,9 @@ def _parse_draft(kind, answer, v, context=None):
             'gutters': lambda x, p: v.fields(x, p, {}, {side: boolean for side in ('x0', 'x1', 'y0', 'y1')}),
             'downspouts': lambda x, p: v.fields(x, p, {}, {side: downspouts for side in ('x0', 'x1', 'y0', 'y1')}),
             'pitch_source': lambda x, p: v.choice(x, p, ('drawn', 'photos', 'person', 'card', 'default')),
+            'gambrel': lambda x, p: v.fields(x, p, {
+                'break_ft': lambda x, p: v.numeric(x, p, minimum=1, maximum=12),
+                'lower_pitch': lambda x, p: v.numeric(x, p, minimum=8, maximum=30)}),
             'pitches': lambda x, p: v.fields(x, p, {}, {
                 side: lambda x, p: v.numeric(x, p, maximum=24) for side in ('x0', 'x1', 'y0', 'y1')})})
         if out is None:

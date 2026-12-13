@@ -397,7 +397,7 @@ class FetchTests(unittest.TestCase):
         for obj,name,value in ((storage,'DB_PATH',str(Path(self.directory)/'db.json')),
             (hm,'lookup_context',('Fixture home','fixture-secret','fixture-key')),
             (hm.maps,'get_map_option',False),(hm.maps,'geocode_address',(40,-75)),
-            (storage,'get_cached_geocode',{'precision':'exact'}),(twin_store,'current',PLAN),
+            (storage,'get_cached_geocode',{'precision':'exact'}),(twin_store,'current',PLAN),(twin_store,'published',PLAN),
             (twin_site,'site',{'front_bearing_deg':180,'front_bearing_source':'map'})):
             self.stack.enter_context(patch.object(obj,name,return_value=value) if callable(getattr(obj,name)) else patch.object(obj,name,value))
         self.fetch=self.stack.enter_context(patch.object(hm,'fetch_raw',return_value=raw()))
@@ -554,6 +554,33 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(data['terrain'],[{'kind':'wood','rings':rings}])
         self.assertEqual(tn.compile_neighbourhood(data,PLAN,180,'map',[0,0])['status'],'ready')
 
+    def test_draft_only_lot_edit_is_not_live(self):
+        # Before the main house is authored, the lot centroid places the map.
+        published=copy.deepcopy(PLAN); published['buildings']=[]
+        with patch.object(twin_store,'published',return_value=published), patch.object(twin_store,'current',return_value=published):
+            tn.refresh(); self.wait(); live=tn.read()
+            draft=copy.deepcopy(published)
+            draft['site']['lot']=[[-180,-150],[80,-150],[80,170],[-180,170]]
+            with patch.object(twin_store,'current',return_value=draft):
+                self.assertEqual(tn.read()['stamp'],live['stamp'])
+                preview=tn.read(draft=True)
+                self.assertNotEqual(preview['stamp'],live['stamp'])
+                self.assertNotEqual(preview['roads'][0]['points'][0],live['roads'][0]['points'][0])
+                self.assertEqual(tn.read()['stamp'],live['stamp'])
+
+    def test_preview_route_uses_draft_only_for_parents(self):
+        tn.refresh(); self.wait()
+        storage.add_member({'id':'preview-parent','name':'Parent','role':'parent'})
+        headers={'X-Member-Token':storage.create_member_token('preview-parent',proof='password')}
+        client=TestClient(main.app); url='/api/house/twin/neighbourhood'
+        with patch.object(tn,'read',wraps=tn.read) as read:
+            self.assertEqual(client.get(url,headers=headers).status_code,200)
+            self.assertFalse(read.call_args.kwargs['draft'])
+            self.assertEqual(client.get(url+'?draft=1',headers=headers).status_code,200)
+            self.assertTrue(read.call_args.kwargs['draft'])
+        with patch.object(auth,'identify',return_value={'tier':auth.WALL}):
+            self.assertEqual(client.get(url+'?draft=1').status_code,403)
+
     def test_cache_inputs_single_flight_and_warm(self):
         compile_fn=tn.compile_neighbourhood
         with patch.object(tn,'compile_neighbourhood',wraps=compile_fn) as compile_mock:
@@ -563,7 +590,7 @@ class FetchTests(unittest.TestCase):
             plan=copy.deepcopy(PLAN)
             plan['items']=[{'name':'lamp','position':[70,80]}]
             plan['buildings'][0]['levels'][0]['rooms']=[{'name':'New room name'}]
-            with patch.object(twin_store,'current',return_value=plan):
+            with patch.object(twin_store,'published',return_value=plan):
                 self.assertIs(tn.read()['ground'],first['ground'])
                 self.assertEqual(tn.read()['stamp'],first['stamp'])
             self.assertEqual(compile_mock.call_count,1)
@@ -572,7 +599,7 @@ class FetchTests(unittest.TestCase):
                            lambda p:p['buildings'][0].__setitem__('rotation',91),
                            lambda p:p['buildings'][0].__setitem__('position',[11,20])):
                 p=copy.deepcopy(PLAN); mutate(p)
-                with patch.object(twin_store,'current',return_value=p): self.assertNotEqual(tn.read()['stamp'],first['stamp'])
+                with patch.object(twin_store,'published',return_value=p): self.assertNotEqual(tn.read()['stamp'],first['stamp'])
         tn._cache=None
         entered,release,second_started=threading.Event(),threading.Event(),threading.Event()
         results=[]; errors=[]
@@ -672,13 +699,13 @@ class FetchTests(unittest.TestCase):
         self.assertNotIn('status',tn._state(key,'Fixture home')); self.assertNotIn((path,key),tn._failures)
 
     def test_fetch_keep_refresh_failure_cooldown_revision_and_privacy(self):
-        before=main._house_twin_revision({}, None)['neighbourhood']
+        before=main._house_twin_revision({},None)['neighbourhood']
         tn.read(); self.wait(); out=tn.read(); self.assertEqual(out['status'],'ready')
-        self.assertNotEqual(before,main._house_twin_revision({}, None)['neighbourhood'])
+        self.assertNotEqual(before,main._house_twin_revision({},None)['neighbourhood'])
         self.assertEqual(self.fetch.call_count,1); tn.read(); self.assertEqual(self.fetch.call_count,1)
-        stamp=out['stamp']; revision=main._house_twin_revision({}, None)['neighbourhood']
+        stamp=out['stamp']; revision=main._house_twin_revision({},None)['neighbourhood']
         tn.save_shift({'shift_ft':[12,-5]}); self.assertNotEqual(stamp,tn.read()['stamp'])
-        self.assertNotEqual(revision,main._house_twin_revision({}, None)['neighbourhood'])
+        self.assertNotEqual(revision,main._house_twin_revision({},None)['neighbourhood'])
         self.fetch.side_effect=RuntimeError('fixture-secret provider url')
         tn.refresh(); self.wait(); self.assertEqual(tn.read()['status'],'ready')
         self.assertEqual(self.fetch.call_count,2)

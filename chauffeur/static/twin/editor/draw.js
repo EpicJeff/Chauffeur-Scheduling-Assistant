@@ -10,9 +10,10 @@ import { porchRect, porchHost } from './porch_snap.js';
 import { refuseSideDrawing } from './floor_draw_guard.js';
 import { itemOperation } from './library.js';
 import { mowerEntries } from '../live/mower_models.js';
+import { chimneyPlacement } from './place.js';
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-const drawingTools = ['draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock'];
+const drawingTools = ['add-chimney', 'draw-room', 'add-porch', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock'];
 
 export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal, onInteract, panel, surfaceAt, groundPoint, dock, cancelOtherDrawing }) {
   const el = id => document.getElementById(id), canvas = view.renderer3.domElement;
@@ -181,6 +182,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       'add-anchor': 'Click a wall or a room surface. Lights and fans go on its ceiling.' })[name]
       || `Click a wall where the ${name === 'add-door' ? 'door' : 'window'} goes. It starts 3 feet wide.`);
     if (name === 'add-porch') note('Drag out from an outside wall.');
+    if (name === 'add-chimney') note('Click a roof or an outside wall to place a chimney.');
     if (dock) {
       el('draw-options-title').textContent = el(`rail-${name}`).getAttribute('aria-label');
       el('draw-options-note').textContent = el('draw-note').textContent;
@@ -306,7 +308,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       }
       // A placement can already be saved and selectable while its scene rebuild
       // is still settling. Its selected handles must own the next gesture.
-      if (['add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking','add-mower','add-mower-dock'].includes(tool) && tools.handleAt?.(event)) {
+      if (['add-chimney','add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking','add-mower','add-mower-dock'].includes(tool) && tools.handleAt?.(event)) {
         cancel(); return false;
       }
       // Mowers use the actual surface/ground hit on release, independent of
@@ -357,7 +359,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
         }
       } else if (['draw-room', 'add-porch', 'draw-wall'].includes(tool)) click(p);
       else {
-        if(['add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking','add-mower','add-mower-dock'].includes(tool)){
+        if(['add-chimney','add-solar-zone','add-meter','add-electric-panel','add-charger','add-parking','add-mower','add-mower-dock'].includes(tool)){
           if(tool==='add-mower' || tool==='add-mower-dock'){
             const surface=surfaceAt?.(event);
             if(surface && (surface.kind!=='room' || surface.surface==='ceiling')){
@@ -382,6 +384,10 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
             enqueue(()=>save({op:'add_equipment',building:building.id,kind:'parking',host}).then(done()));return true;
           }
           const surface=surfaceAt?.(event,{skip:['room','porch_post','porch_stair','porch_door','porch_fireplace']});
+          if(tool==='add-chimney') {
+            if(!surface || !['roof','wall'].includes(surface.kind) || surface.kind==='wall'&&!surface.piece.exterior){note('Click a roof or an outside wall.');return true;}
+            enqueue(()=>save(chimneyPlacement(surface)).then(done()));return true;
+          }
           if(tool==='add-solar-zone'){
             if(surface?.kind!=='roof'){note('Click a roof plane.');return true;}
             const b=surface.building,roof=surface.piece.roof || surface.piece.id;

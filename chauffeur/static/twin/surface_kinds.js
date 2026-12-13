@@ -74,6 +74,13 @@ export const KINDS = [
     "item": "opening"
   },
   {
+    "kind": "shutter",
+    "label": "Shutters",
+    "scope": "building",
+    "fallback": {"role": "trim"},
+    "item": "opening"
+  },
+  {
     "kind": "window_frame",
     "label": "Window frames",
     "scope": "building",
@@ -251,6 +258,7 @@ export const ITEM_PARTS = {
   "roof": ["support", "underside"],
   "opening": [
     "casing",
+    "shutter",
     "window_frame",
     "pane",
     "door",

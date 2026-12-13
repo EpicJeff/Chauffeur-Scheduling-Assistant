@@ -98,10 +98,21 @@ export function planes(section) {
   const width = section.ridge === 'y' ? x1 - x0 : y1 - y0;
   const a = side(across[0]), b = side(across[1]);
   const rise = a + b > EPS ? width * a * b / (a + b) : 0;
-  return sides.map(name => {
+  return sides.flatMap(name => {
     const plane = edges[name]();
     if (ends.includes(name) && endKind(section, name) === 'clip') plane[2] += rise * 2 / 3;
-    return label(plane, name);
+    if (section.kind === 'gable' && section.gambrel && across.includes(name)) {
+      const lower = section.gambrel.lower_pitch / 12, upper = side(name);
+      if (!(upper > EPS && lower > EPS)) return [label(plane, name)];
+      const lowerPlane = plane.map((v, i) => i < 2 ? v * lower / upper : v);
+      const origin = name[0] === 'x' ? (name === 'x0' ? x0 : x1) : (name === 'y0' ? y0 : y1);
+      lowerPlane[2] = plate - (lowerPlane[0] || lowerPlane[1]) * origin;
+      // Both planes meet at break_ft / lower from the wall line. Their
+      // minimum is the convex profile, including signed-slope overhangs.
+      plane[2] += section.gambrel.break_ft * (1 - upper / lower);
+      return [label(plane, name), label(lowerPlane, name)];
+    }
+    return [label(plane, name)];
   });
 }
 
@@ -983,7 +994,7 @@ function rotatePlane(section, plane) {
     {side:{value:plane.side},edge:{value:plane.edge}});
 }
 
-function sectionFaces(section, index) {
+export function sectionFaces(section, index = 0) {
   if (section.roof_frame) return sectionFaces({...section,roof_frame:null},index).map(face=>
     ({...face,polygon:face.polygon.map(p=>roofPoint(section,p)),plane:rotatePlane(section,face.plane)}));
   const all = planes(section);
@@ -1023,7 +1034,12 @@ export function gableEnds(sections, index, floor = null) {
   for (const [i, end] of (alongX ? [x0, x1] : [y0, y1]).entries()) {
     if (endKind(section, `${alongX ? 'x' : 'y'}${i}`) === 'hip') continue;
     const xy = u => alongX ? [end, start + u] : [start + u, end];
-    let pieces = [[[0, plate], [width, plate], [apex, plate + apex * slope0]]];
+    // Start above every possible profile and clip by all planes below. This
+    // produces a pentagon for a gambrel and retains the floor-carry union.
+    const ceiling = Math.max(...planes(section).flatMap(p => [valueAt(p, ...xy(0)), valueAt(p, ...xy(width))]));
+    let pieces = section.gambrel
+      ? [[[0, plate], [width, plate], [width, ceiling], [0, ceiling]]]
+      : [[[0, plate], [width, plate], [apex, plate + apex * slope0]]];
     if (floor !== null) for (let j = 0; j < sections.length; j++) {
       if (j === index || isSupported(sections[j])) continue;
       const other = sections[j], rect = bounds(other);

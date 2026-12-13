@@ -10,13 +10,14 @@ from services.twin_model_supports import CHOICE_FIELDS, carry_fields, edge_pairs
 
 
 EDITABLE = {
-    'wall': ('height', 'thickness', 'exterior'),
-    'opening': ('width', 'sill', 'head', 'kind', 'panels', 'at'),
+    'wall': ('height', 'thickness', 'exterior', 'cladding_split'),
+    'opening': ('width', 'sill', 'head', 'kind', 'panels', 'at', 'shutters'),
     'room': ('name', 'ha_area', 'floor_offset_ft', 'flat_ceiling', 'porch_beam'),
     'porch': ('flat_ceiling', 'porch_beam'),
-    'roof': ('kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends', 'gable_ends'),
+    'roof': ('kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends', 'gable_ends', 'gambrel'),
+    'chimney': ('at', 'size_ft', 'top_ft', 'material', 'cap'),
     'building': ('name', 'position', 'rotation', 'base'),
-    'level': ('name', 'elevation', 'ceiling'),
+    'level': ('name', 'elevation', 'ceiling', 'cladding_split'),
 }
 _OPENING_KINDS = ('window', 'door', 'slider', 'bifold', 'passage', 'garage')
 
@@ -52,7 +53,7 @@ def _entries(plan):
         for name, kind in (('levels', 'level'), ('walls', 'wall'),
                            ('openings', 'opening'), ('rooms', 'room'),
                            ('stairs', 'stair'), ('fixtures', 'fixture'),
-                           ('lights', 'light')):
+                           ('lights', 'light'), ('chimneys', 'chimney')):
             for piece in building.get(name, []):
                 if name == 'lights' and piece.get('surface'):
                     continue  # The anchor below owns this read fixture's tombstone.
@@ -90,6 +91,8 @@ def _mark(piece):
 
 
 FIELD_LABELS = {
+    'gambrel': 'Gambrel', 'break_ft': 'Break height', 'lower_pitch': 'Lower pitch',
+    'cladding_split': 'Lower cladding', 'shutters': 'Shutters', 'top_ft': 'Height above roof',
     'sides': 'Porch sides', 'doors': 'Porch door', 'fireplaces': 'Porch fireplace',
     'ha_area': 'Home Assistant area', 'low_side': 'Low side', 'at': 'Distance along the wall',
     'sill': 'Height above floor', 'head': 'Top of opening', 'plate': 'Wall height under the roof',
@@ -181,7 +184,34 @@ def _ha_area(value, ha_catalogue=None):
 def _set(kind, piece, building, field, value, ha_catalogue=None):
     if kind not in EDITABLE or field not in EDITABLE[kind]:
         raise ValueError(f'Cannot set {field} on a {kind}.')
-    if field == 'ha_area':
+    if field in ('gambrel', 'cladding_split', 'shutters'):
+        from services import twin_house_pieces as details
+        if field == 'gambrel':
+            details.gambrel({**piece, field: value})
+        elif field == 'shutters':
+            details.shutters({**piece, field: value})
+        else:
+            # An explicit null opts out; the marker removes an override so the
+            # floor default applies again. Both use the ordinary set/history op.
+            if kind == 'wall' and value == {'inherit': True}:
+                if field not in piece:
+                    raise ValueError('Nothing changed')
+                piece.pop(field)
+                _mark(piece)
+                return
+            if kind == 'wall' and not piece.get('exterior') and value is not None:
+                raise ValueError('Lower cladding belongs to outside walls.')
+            value = details.cladding(value)
+            if kind == 'level':
+                if piece.get('materials', {}).get(field) == value and (value is not None or field not in piece.get('materials', {})):
+                    raise ValueError('Nothing changed')
+                if value is None:
+                    piece.get('materials', {}).pop(field, None)
+                else:
+                    piece.setdefault('materials', {})[field] = value
+                _mark(piece)
+                return
+    elif field == 'ha_area':
         value = _ha_area(value, ha_catalogue)
     elif field == 'floor_offset_ft':
         from services.twin_floors import offset_error
@@ -240,10 +270,12 @@ def _set(kind, piece, building, field, value, ha_catalogue=None):
         (field not in piece if value is True else piece.get(field) is False)
         if field in ('flat_ceiling', 'porch_beam') else piece.get(field, {} if field == 'gable_ends' else None) == value and field != 'ha_area'
     )
+    if kind == 'wall' and piece.get('exterior') and field == 'cladding_split' and field not in piece and value is None:
+        unchanged = False
     if unchanged:
         raise ValueError('Nothing changed')
     old_roof = deepcopy(piece) if kind == 'roof' and field == 'kind' else None
-    if field in ('flat_ceiling', 'porch_beam') and value is True or field == 'gable_ends' and not value:
+    if field in ('flat_ceiling', 'porch_beam') and value is True or field == 'gable_ends' and not value or field == 'gambrel' and value is None:
         piece.pop(field, None)
     else:
         piece[field] = deepcopy(value)
@@ -273,8 +305,14 @@ def _set(kind, piece, building, field, value, ha_catalogue=None):
                         and (value in ('shed', 'flat') or piece.get('ends', {}).get(end, value) == 'hip')):
                     raise ValueError('A window sits in that gable; move or delete it first.')
         if closed: piece['ends'] = {**piece.get('ends', {}), **closed}
+        from services.twin_house_pieces import gambrel
+        gambrel(piece)
         _choose_roof(building, piece)
     if kind == 'opening':
+        if field == 'kind' and value != 'window':
+            piece.pop('shutters', None)
+        from services.twin_house_pieces import shutters
+        shutters(piece)
         _opening_valid(building, piece)
     elif kind == 'wall':
         for opening in building['openings']:
@@ -422,7 +460,30 @@ def _register(plan, edit):
     return f'Lined up the drawing for {floor.get("name") or "the floor"}'
 
 
+def _detail_summary(kind, piece, building, field, value):
+    label = _label(kind, piece, building)
+    if field == 'gambrel':
+        label = label.removeprefix('the ')
+        return (f"Gambrel added to {label} (break {value['break_ft']:g} ft, lower pitch {value['lower_pitch']:g})"
+                if value else f'Gambrel removed from {label}')
+    if field == 'cladding_split' and kind == 'level' and value is None:
+        return f'{label.removeprefix("the ")} lower cladding default removed'
+    return f'{_value_words(field, value)} on {label}'
+
+
 def _value_words(field, value):
+    if field == 'cladding_split':
+        if value == {'inherit': True}:
+            return 'Lower cladding: floor default'
+        if value is None:
+            return 'No lower cladding'
+        material = value['material'].get('name') or value['material'].get('id', 'material').replace('_', ' ').replace('-', ' ').capitalize()
+        return f"Lower cladding: {material}, {value['height_ft']:g} ft"
+    if field == 'gambrel':
+        return (f"Gambrel on (break {value['break_ft']:g} ft, lower pitch {value['lower_pitch']:g})"
+                if value else 'Gambrel off')
+    if field == 'shutters':
+        return f"{value['style'].capitalize()} shutters" if value else 'No shutters'
     if field in ('ends', 'gable_ends'):
         sides = {'x0': 'left', 'x1': 'right', 'y0': 'front', 'y1': 'back'}
         styles = {'gable': 'gable', 'hip': 'hip', 'clip': 'clipped gable', 'closed': 'closed', 'pent': 'closed with roof across', 'open': 'open'}
@@ -544,10 +605,16 @@ def _apply_legacy(plan, edit, ha_catalogue=None):
         label = _label(kind, piece, building)
         if op == 'set':
             field = edit.get('field')
+            removed_shutters = kind == 'opening' and field == 'kind' and edit.get('value') != 'window' and bool(piece.get('shutters'))
             _set(kind, piece, building, field, edit.get('value'), ha_catalogue)
             field_label = FIELD_LABELS.get(field, field.capitalize()).lower()
-            value = piece.get(field, True) if field in ('flat_ceiling', 'porch_beam') else piece.get(field, {}) if field == 'gable_ends' else piece[field]
-            summary = f'Set {label}\'s {field_label} to {_value_words(field, value)}'
+            value = piece.get(field, True) if field in ('flat_ceiling', 'porch_beam') else piece.get(field, {}) if field == 'gable_ends' else piece.get('materials', {}).get(field) if field == 'cladding_split' and kind == 'level' else piece.get(field)
+            if field == 'cladding_split' and kind == 'wall' and field not in piece:
+                value = {'inherit': True}
+            summary = (_detail_summary(kind, piece, building, field, value) if field in ('gambrel', 'cladding_split', 'shutters')
+                       else f'Set {label}\'s {field_label} to {_value_words(field, value)}')
+            if removed_shutters:
+                summary += ' (shutters removed)'
         elif op == 'rotate':
             about = _point(edit['about'], 'about') if 'about' in edit else None
             fixed = twin_register.to_world(building, about) if about is not None else None
@@ -682,7 +749,7 @@ def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=N
                 translated['about'] = twin_register.to_world(flat_building, edit['about'])
             result, _ = ops.apply(model, translated, _normalized=_normalized, _batch_inplace=_batch_inplace)
             return result, summary
-        if op in ('add_wall', 'add_opening') or op == 'set' and kind != 'roof':
+        if op in ('add_wall', 'add_opening') or op == 'set' and (kind != 'roof' or edit.get('field') == 'gambrel'):
             result, _ = ops.apply(model, translated, ha_catalogue=ha_catalogue, _normalized=_normalized, _batch_inplace=_batch_inplace)
             return result, summary
         if op == 'delete' and kind in ('wall', 'room', 'opening', 'roof', 'porch'):

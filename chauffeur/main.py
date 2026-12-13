@@ -8098,9 +8098,10 @@ def house_twin_stage():
 
 
 @app.get('/api/house/twin/neighbourhood')
-def house_twin_neighbourhood():
+def house_twin_neighbourhood(request: Request, draft: bool = False):
     from services import twin_neighbourhood
-    return twin_neighbourhood.read()
+    _house_twin_check_preview(request, draft)
+    return twin_neighbourhood.read(draft=draft)
 
 
 @app.post('/api/house/twin/neighbourhood/refresh')
@@ -8113,16 +8114,18 @@ def refresh_house_twin_neighbourhood():
 
 
 @app.get('/api/house/twin/neighbourhood/style')
-def house_twin_neighbourhood_style():
+def house_twin_neighbourhood_style(request: Request, draft: bool = False):
     from services import twin_neighbourhood_style
-    return twin_neighbourhood_style.read()
+    _house_twin_check_preview(request, draft)
+    return twin_neighbourhood_style.read(draft=draft)
 
 
 @app.post('/api/house/twin/neighbourhood/style', status_code=202)
-def read_house_twin_neighbourhood_style(body: dict = Body(...)):
+def read_house_twin_neighbourhood_style(request: Request, body: dict = Body(...), draft: bool = False):
     from services import twin_neighbourhood_style
+    _house_twin_check_preview(request, draft)
     try:
-        return twin_neighbourhood_style.start(body.get('run'),body.get('renders'),body.get('cameras'))
+        return twin_neighbourhood_style.start(body.get('run'),body.get('renders'),body.get('cameras'),draft=draft)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     except RuntimeError:
