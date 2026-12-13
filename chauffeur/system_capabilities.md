@@ -1,6 +1,20 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1127 (2026-12-13).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1128 (2026-12-13).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1128 (2026-12-13, captured in Chrome on a 24-kit gallery, the demo street and the mix editor, NOT device-verified): 24 house styles, and the neighbourhood's style mix comes from the style read and can be edited by hand.**
+
+Design `docs/design/twin-neighbourhood.md` piece 1, plan tasks 22-23. This supersedes the v2.499.1127 entry's "only four kits" and "chosen by equal weight" gaps. Still to come in piece 1: the type-build worker (task 14) and the looks and cost pass (task 25).
+
+- **Kit library** (`static/twin/neighbourhood/kits/`). 24 kits, each with `source {era, notes}`: ranch, raised ranch, split-level, Cape Cod, colonial, Dutch colonial, brick Georgian, saltbox, craftsman, bungalow, foursquare, Tudor revival, minimal traditional, mid-century, modern farmhouse, folk farmhouse, neo-traditional, 1990s suburban, suburban garage, Spanish revival, prairie, shingle cottage, contemporary modern, pueblo. First use of flat, shed and saltbox roofs, projections, bays, side doors and split storeys.
+- **Massing inside the footprint box** (`kit.js`). Side wings and garages reach the street; front and back parts stand proud by up to 35% of the depth, sharing one strip per facade without overlapping; the main block keeps at least half the box on both axes. Side garages get doors.
+- **Generator** (twin generator, so hand-made houses get the same). Chimneys top out above any roof within 10 ft. Gambrels use lower planes of 18-30/12, break at 30% of the half span and hold a half storey above the plate of the storey below. A wrap porch roof joins on a hip at the corner. Chimneys search the whole wall face for a clear span and never land on the street facade.
+- **Style mix** (`services/twin_neighbourhood_style.py`). The style read returns a mix of 1-5 kits from the catalogue; without a model the plan's numbers pick a fallback mix. Weights are kept on 3 decimals, each at least 0.001, summing to 1. `PUT /api/house/twin/neighbourhood/style/mix` saves a parent's hand mix (up to 8 kits), which survives Re-read style and does not trigger a recompile. GET carries `mix`, `mix_source` (`hand`, `read` or `plan`) and `read_mix`. Bad or huge weights are refused with 422.
+- **Mix editor** (Settings > Neighbourhood). Each kit has a thumbnail (24 thumbnails, 128 x 96 webp, 33 KB in total), a percentage, and add/remove. The style read's suggestion is shown with **Use it**. If some kits fail to load, the editor still opens with the rest and says so.
+- **Cost.** Dense stress test with all 24 kits: High 220.7k triangles / 22 draws, Low 46.7k / 8.
+- **Known gaps.** Houses are still a main block with parts inside the map's footprint box. Real L- and T-shaped map outlines are reduced to their box, so many houses read as rectangles with parts added. Type builds still run on the main thread (task 14). Neighbours on the owner's plan come out dark, and the placeholder bare tree is poor.
+- **Demo:** shot `twin-neighbourhood-mix` (its own browser context), invented data.
+- **Tests:** `test_twin_neighbourhood_kit_js.py`, `test_twin_neighbourhood_types_js.py` (all 24 kits, distinctness, dense budgets), `test_twin_neighbourhood_style.py` (mix rules, hand mix, catalogue reads), `test_twin_neighbourhood_drawer_js.py`, `test_twin_neighbourhood_bake_js.py`, `test_twin_neighbourhood_view_js.py`.
 
 **v2.499.1127 (2026-12-13, captured in Chrome on the demo street and a four-kit capture, NOT device-verified): neighbours come from style kits, and the house editor gains gambrel roofs, chimneys, lower cladding and window shutters.**
 
