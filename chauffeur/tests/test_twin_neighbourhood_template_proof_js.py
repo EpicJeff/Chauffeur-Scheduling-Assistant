@@ -97,6 +97,17 @@ for(const delta of deltas)await test('fixed feature sizes and exact area '+delta
  const expected=area(foot)+delta[0]/sx.length*sx.reduce((n,x)=>n+span('x',x),0)+delta[1]/sy.length*sy.reduce((n,y)=>n+span('y',y),0)+delta[0]*delta[1]/sx.length/sy.length*sx.reduce((n,x)=>n+sy.filter(y=>inside([x,y])).length,0);
  close(area(moved),expected);
 });
+for(const [i,p]of variants.entries())await test('garage fronts flush with body '+deltas[i],()=>{
+ const c=p.buildings[0],wall=id=>c.walls.find(w=>w.id===id);
+ const double=wall('garage-w0'),single=wall('garage-single-level-w0'),body=wall('main-w0');
+ for(const w of [double,single,body])close(w.from[1],w.to[1]);
+ assert.ok(Math.abs(double.from[1]-body.from[1])<.05,'double garage and body share the front plane');
+ close(single.from[1]-double.from[1],1.5);
+ close(double.to[0],body.from[0]);
+ const rear=wall('garage-w2');close(rear.from[1]-double.from[1],23.1);
+ close(wall('garage-single-level-w2').from[1]-single.from[1],21.6);
+ assert.equal(T.outlineClass(T.templateFootprint({...template,plan:p})),'L');
+});
 await test('all editor fixture coordinates move, wall openings are remeasured',()=>{
  const p=T.stretchPlan(input.editor,{x:[15],y:[12]},[4,6]),c=p.buildings[0],before=input.editor.buildings[0];
  assert.deepEqual(c.rooms[0].polygon,T.stretchPoints(before.rooms[0].polygon,{x:[15],y:[12]},[4,6]));
@@ -128,10 +139,19 @@ for(const [i,p]of variants.entries())await test('ordinary buildTwin '+deltas[i],
   assert.ok(parts.some(d=>d.part==='porch-sides-lower'||d.bakePart==='porch-sides-lower'),'built real pickets');
   assert.ok(!parts.some(d=>d.ghost),'no invalid-host blue ghost boxes');
   assert.ok(!parts.some(d=>d.part==='porch-sides-screen'||d.bakePart==='porch-sides-screen'),'no screen panels');
+  // Below the raised body floor the shared partition's solid end closes the
+  // seam. It is intentionally classified as interior by the exterior baker,
+  // so prove this grade-to-plate closure against the actual rendered house.
+  t.root.updateMatrixWorld(true);
+  const front=p.buildings[0].walls.find(w=>w.id==='garage-w0'),ft=.3048;
+  for(const offset of [-.2,-.05,0,.05,.2])for(let z=.2;z<8.8;z+=.2){
+   const ray=new THREE.Raycaster(new THREE.Vector3((front.to[0]+offset)*ft,z*ft,-(front.to[1]-1)*ft),new THREE.Vector3(0,0,-1),0,1.5*ft);
+   assert.ok(ray.intersectObject(t.root,true).some(h=>!h.object.layers.isEnabled(31)),'rendered garage/body seam closed at '+offset+','+z);
+  }
  }finally{disposeBuiltTwin(t);}
 });
-for(const i of [0,5,6])await test('existing neighbourhood source bake quality '+deltas[i],async()=>{
- const p=variants[i],bake=await bakeType(p,input.kit,'high');
+for(const [i,p]of variants.entries())await test('existing neighbourhood source bake quality and garage junction '+deltas[i],async()=>{
+ const bake=await bakeType(p,input.kit,'high');
  try{
   // extractExterior stores world coordinates. The shared gate's sample plan
   // assumes base=0, so express its height references in that same frame.
@@ -140,6 +160,32 @@ for(const i of [0,5,6])await test('existing neighbourhood source bake quality '+
   for(const s of body.roof.sections)s.plate+=base;
   body.base=0;
   const errors=[];for(const check of [()=>quality(bake,'template'),()=>continuity(bake.source,world,'template'),()=>roofContinuity(bake.source,world,'template')])try{check();}catch(e){errors.push(e.message);}
+  // The shared gates sample every exterior wall and joined roof. Add dense
+  // rays either side of the front seam so their regular grids cannot miss a
+  // narrow gap between the garage jamb and the raised body wall. Match the
+  // shared gate's floor-to-plate range; the full build above also checks the
+  // below-floor solid partition cap which the exterior filter omits.
+  const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+  try{
+   const meshes=Object.values(bake.source).filter(g=>['cladding','walls','trim','foundation'].includes(g.userData.slot.slot)).map(g=>new THREE.Mesh(g,material));
+   const front=body.walls.find(w=>w.id==='garage-w0'),ft=.3048;
+   // Merged Float32 surfaces can round the exact shared vertex to opposite
+   // sides. Probe 0.0001 ft beside it; the full build also probes exact zero.
+   for(const offset of [-.2,-.05,.0001,.05,.2])for(let z=body.levels.find(l=>l.id==='main').elevation+.001;z<8.8;z+=.2){
+    const ray=new THREE.Raycaster(new THREE.Vector3((front.to[0]+offset)*ft,z*ft,-(front.to[1]-1)*ft),new THREE.Vector3(0,0,-1),0,1.5*ft);
+    assert.ok(ray.intersectObjects(meshes,false).length,'garage/body front seam closed at '+offset+','+z);
+   }
+   const roofs=Object.values(bake.source).filter(g=>g.userData.slot.slot==='roof').map(g=>new THREE.Mesh(g,material));
+   const sections=R.tuckedSections(R.mitredSections(R.joinedSections(body.roof.sections)),body.levels,body.roof.sections);
+   const garage=body.roof.sections.find(s=>s.id==='garage-double-roof');
+   for(const offset of [-.2,-.05,0,.05,.2])for(let j=1;j<40;j++){
+    const x=front.to[0]+offset,y=garage.rect[1]+(garage.rect[3]-garage.rect[1])*j/40,h=R.heightAt(sections,x,y);
+    assert.notEqual(h,null,'roof envelope reaches garage/body junction');
+    const hits=new THREE.Raycaster(new THREE.Vector3(x*ft,(h+2)*ft,-y*ft),new THREE.Vector3(0,-1,0),0,4*ft).intersectObjects(roofs,false);
+    assert.ok(hits.length,'garage/body roof seam closed at '+x+','+y);
+    assert.ok(Math.abs(hits[0].point.y/ft-h)<.4,'garage/body roof follows joined envelope');
+   }
+  }finally{material.dispose();}
   const ranges=Object.values(bake.source).flatMap(g=>g.userData.partRanges||[]);
   console.log('BAKE_DETAIL',JSON.stringify({delta:deltas[i],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),stats:bake.stats,fixtureParts:ranges.filter(r=>r.kind==='fixture').length,errors}));
   assert.deepEqual(errors,[]);
@@ -233,9 +279,15 @@ def main():
     print('ok Python normalize preserves every record and id')
     with tempfile.TemporaryDirectory(prefix='chauffeur_template_proof_') as scratch:
         generated = Path(scratch) / 'template.json'
+        for path in (ROOT / 'tests/fixtures').glob('neighbourhood_template_suburban_1990s_a*.house.json'):
+            (Path(scratch) / path.name).write_bytes(path.read_bytes())
         subprocess.run([sys.executable, str(ROOT / 'tools/neighbourhood_template.py'),
-                        str(TEMPLATE.with_suffix('.trace.json')), str(generated)], check=True)
+                        str(TEMPLATE.with_suffix('.trace.json')), str(generated),
+                        '--house-exports', scratch], check=True)
         assert json.loads(generated.read_text(encoding='utf-8')) == template
+        for path in Path(scratch).glob('*.house.json'):
+            assert json.loads(path.read_text(encoding='utf-8')) == json.loads(
+                (ROOT / 'tests/fixtures' / path.name).read_text(encoding='utf-8'))
     print('ok offline helper reproduces the committed template')
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))

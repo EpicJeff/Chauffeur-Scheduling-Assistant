@@ -49,7 +49,11 @@ def test_parser_accepts_the_views():
         check(C.VIEWS[name][0] == 'house', ('template building id', name))
     template = json.loads((Path(CHAUFFEUR) / 'tests/fixtures/neighbourhood_template_suburban_1990s_a.house.json').read_text(encoding='utf-8'))
     base = template['model']['buildings'][0]['base']
-    check(C.VIEWS['tpl-front'][1][2] + base == 5.5, 'template street view stays at world eye level')
+    for name in ('tpl-front', 'tpl-front-left', 'tpl-garage'):
+        check(C.VIEWS[name][1][2] + base == 5.5, 'template street view stays at world eye level')
+    garage = next(w for w in template['model']['buildings'][0]['walls'] if w['id'] == 'garage-w0')
+    check(abs(C.VIEWS['tpl-garage'][2][1] - garage['from'][1] - 9.2) < 1e-7,
+          'garage close-up follows the recessed face after recentering')
 
 
 def test_parser_rejects_an_unknown_view():

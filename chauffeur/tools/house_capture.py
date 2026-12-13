@@ -54,12 +54,13 @@ VIEWS = {
     'upper-ceiling-east': ('main-house', (25.0, 17.0, 16.5), (39.0, 27.0, 19.5)),
     'upper-ceiling-north': ('main-house', (39.0, 17.0, 16.0), (39.5, 34.0, 19.5)),
     'upper-ceiling-hall': ('main-house', (16.0, 33.0, 16.5), (39.0, 37.0, 19.5)),
-    # The template's raised foundation moves its local Z origin. Preserve the
-    # original world-space cameras, including the 5.5 ft street eye height.
-    'tpl-front': ('house', (3.0, -110.0, 5.5 - TEMPLATE_BASE_FT), (3.0, -9.0, 13.0 - TEMPLATE_BASE_FT)),
-    'tpl-front-left': ('house', (-30.0, -65.0, 5.5 - TEMPLATE_BASE_FT), (17.0, -11.0, 17.0 - TEMPLATE_BASE_FT)),
-    'tpl-garage': ('house', (-42.0, -70.0, 5.5 - TEMPLATE_BASE_FT), (-19.0, -11.0, 8.0 - TEMPLATE_BASE_FT)),
-    'tpl-rear-right': ('house', (95.0, 80.0, 30.0 - TEMPLATE_BASE_FT), (3.0, 5.0, 14.0 - TEMPLATE_BASE_FT)),
+    # The raised foundation and revised wall bounds move the local Z/Y
+    # origins. Preserve the source-frame cameras and 5.5 ft street eye height;
+    # aim the garage close-up 6 ft farther back with its translated roof.
+    'tpl-front': ('house', (3.0, -112.0, 5.5 - TEMPLATE_BASE_FT), (3.0, -11.0, 13.0 - TEMPLATE_BASE_FT)),
+    'tpl-front-left': ('house', (-30.0, -67.0, 5.5 - TEMPLATE_BASE_FT), (17.0, -13.0, 17.0 - TEMPLATE_BASE_FT)),
+    'tpl-garage': ('house', (-42.0, -72.0, 5.5 - TEMPLATE_BASE_FT), (-19.0, -7.0, 8.0 - TEMPLATE_BASE_FT)),
+    'tpl-rear-right': ('house', (95.0, 78.0, 30.0 - TEMPLATE_BASE_FT), (3.0, 3.0, 14.0 - TEMPLATE_BASE_FT)),
 }
 # Close-ups sit inside the orbit limits a viewer level sets; lift them for the shot.
 # The place markers (3D icons and their DOM labels) draw through walls; hide them too.

@@ -1,6 +1,6 @@
 """Compile a compact, attributed house trace into an ordinary template plan.
 
-python tools/neighbourhood_template.py INPUT.trace.json OUTPUT.json
+python tools/neighbourhood_template.py INPUT.trace.json OUTPUT.json [--house-exports DIR]
 Coordinates in the trace are feet from its front-left origin. No network, store,
 Library download, generated-house path or renderer-specific records are used.
 """
@@ -8,6 +8,7 @@ import argparse
 from copy import deepcopy
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -107,14 +108,49 @@ def compile_trace(trace):
                 optional=[], source=deepcopy(trace['source']), plan=plan)
 
 
+def refresh_house_exports(template, directory):
+    """Regenerate existing demo envelopes with the shipped JS stretch function."""
+    script = r"""
+import {readFileSync} from 'node:fs';
+import {registerHooks} from 'node:module';
+registerHooks({load(url,ctx,next){return url.startsWith('file:')&&url.endsWith('.js')
+ ? {...next(url,{...ctx,format:'module'}),format:'module'} : next(url,ctx);}});
+const {url,template:t}=JSON.parse(readFileSync(0,'utf8'));
+const {stretchPlan}=await import(url);
+console.log(JSON.stringify([0,-.2,.2].map(f=>stretchPlan(t.plan,t.stretch,[f*t.frontage_ft,0]))));
+"""
+    url = (Path(__file__).resolve().parents[1] / 'static/twin/neighbourhood/templates.js').as_uri()
+    result = subprocess.run(['node', '--input-type=module', '-e', script],
+                            input=json.dumps(dict(url=url, template=template)),
+                            capture_output=True, text=True, encoding='utf-8', check=True, timeout=30)
+    documents = []
+    for suffix, plan in zip(('', '_s080', '_s120'), json.loads(result.stdout)):
+        normalized, notes = normalize(plan)
+        if notes or normalized != plan:
+            raise ValueError('Stretched export needs repair: ' + '; '.join(notes))
+        path = directory / f'neighbourhood_template_{template["id"]}{suffix}.house.json'
+        document = json.loads(path.read_text(encoding='utf-8'))
+        document['model'] = plan
+        document['size'] = 0
+        for _ in range(4):
+            document['size'] = len(json.dumps(document, ensure_ascii=False, allow_nan=False).encode('utf-8'))
+        documents.append((path, document))
+    for path, document in documents:
+        path.write_text(json.dumps(document, indent=2, ensure_ascii=False)+'\n', encoding='utf-8')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--house-exports', type=Path,
+                        help='Refresh the three existing demo house envelopes in this directory (requires Node).')
     args = parser.parse_args()
     template = compile_trace(json.loads(args.input.read_text(encoding='utf-8')))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(template, indent=2, ensure_ascii=False)+'\n', encoding='utf-8')
+    if args.house_exports:
+        refresh_house_exports(template, args.house_exports)
 
 
 if __name__ == '__main__':

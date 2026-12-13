@@ -16,19 +16,15 @@
   "footprint": [
     [
       0,
-      1.5
+      7.5
     ],
     [
       12,
-      1.5
+      7.5
     ],
     [
       12,
-      0
-    ],
-    [
-      36.9,
-      0
+      6
     ],
     [
       36.9,
@@ -123,19 +119,15 @@
       "outline": [
         [
           0,
-          1.5
+          7.5
         ],
         [
           12,
-          1.5
+          7.5
         ],
         [
           12,
-          0
-        ],
-        [
-          36.9,
-          0
+          6
         ],
         [
           36.9,
@@ -398,7 +390,7 @@
       "kind": "gable",
       "rect": [
         0,
-        1.5,
+        7.5,
         12,
         29.1
       ],
@@ -414,7 +406,7 @@
       "kind": "gable",
       "rect": [
         12,
-        0,
+        6,
         36.9,
         29.1
       ],
@@ -630,14 +622,16 @@
     "Brick post pedestals have no ordinary editor record and are omitted. The 0.6 ft metal flue is omitted: ordinary chimneys require at least 1.5 ft width and depth and build square stacks. The small gable vent uses a window surrogate without louvres.",
     "The fixed base is +3.25 ft. One ground storey uses -3.25 ft room offsets for the two garage bays, keeping their slabs at grade while the ordinary building foundation fills below the body and bay.",
     "The porch uses the ordinary solid brick foundation; separate brick column pedestals are still omitted because columns have no pedestal record.",
-    "The bay pent low plate is 12.6 ft above grade: at 4/12 over its 2 ft projection it meets the upper wall at 13.267 ft. The upper single is centred at x=61.45 ft, between the cross bay and right pair; the panel door uses a dark brown surface tint."
+    "The bay pent low plate is 12.6 ft above grade: at 4/12 over its 2 ft projection it meets the upper wall at 13.267 ft. The upper single is centred at x=61.45 ft, between the cross bay and right pair; the panel door uses a dark brown surface tint.",
+    "Garage double face is y=6, flush with the body front wall from the photo; the single face is y=7.5, retaining its 1.5 ft step. The OSM front edge is the roof line, not the body wall. Garage rear walls stay y=29.1.",
+    "Garage roofs cover the shortened garages (rear stays at the OSM line y=29.1); at the traced 6/12 pitch and eave heights their ridges sit 1.5 ft lower than in the first trace."
   ],
   "wall_segments": {
     "garage-single-level-w1": [
       {
         "from": [
           12,
-          1.5
+          7.5
         ],
         "to": [
           12,
@@ -654,34 +648,23 @@
         ],
         "to": [
           12,
-          1.5
+          7.5
         ],
         "exterior": false
       },
       {
         "from": [
           12,
-          1.5
+          7.5
         ],
         "to": [
           12,
-          0
+          6
         ],
         "exterior": true
       }
     ],
     "garage-w1": [
-      {
-        "from": [
-          36.9,
-          0
-        ],
-        "to": [
-          36.9,
-          6
-        ],
-        "exterior": true
-      },
       {
         "from": [
           36.9,
@@ -739,11 +722,11 @@
       "outline": [
         [
           0,
-          1.5
+          7.5
         ],
         [
           12,
-          1.5
+          7.5
         ],
         [
           12,
@@ -762,11 +745,11 @@
       "outline": [
         [
           12,
-          0
+          6
         ],
         [
           36.9,
-          0
+          6
         ],
         [
           36.9,
@@ -865,11 +848,11 @@
       "polygon": [
         [
           0,
-          1.5
+          7.5
         ],
         [
           12,
-          1.5
+          7.5
         ],
         [
           12,
@@ -889,11 +872,11 @@
       "polygon": [
         [
           12,
-          0
+          6
         ],
         [
           36.9,
-          0
+          6
         ],
         [
           36.9,
