@@ -2,6 +2,7 @@
 import hashlib
 from pathlib import Path
 import subprocess
+import threading
 import traceback
 from unittest.mock import patch
 
@@ -205,6 +206,43 @@ def test_job_live_keeps_round_fixtures_after_draft_edit_without_ha_too():
             assert live['light_fixtures'][entity][0]['at'] == [10, 10, 1]
             assert live['light_fixtures_signatures'] != draft['light_fixtures_signatures']
             assert live['available'] is available
+
+
+def test_job_house_releases_store_locks_before_ha_calls():
+    from services import twin_ha
+
+    seed()
+    with Ctx() as c:
+        headers = {'X-Runner-Token': mint(c)}
+        response = c.client.post(QUEUE, headers=c.mum,
+                                 json={'round': ts.current_id(), 'key': KEY})
+        assert response.status_code == 200, response.text
+        catalogue = twin_ha.safe_catalogue
+        lock_checks = []
+
+        def checked_catalogue():
+            acquired = []
+
+            def probe():
+                for lock in (ts.LIFECYCLE, ts._LOCK):
+                    held = lock.acquire(blocking=False)
+                    acquired.append(held)
+                    if held:
+                        lock.release()
+
+            thread = threading.Thread(target=probe, daemon=True)
+            thread.start()
+            thread.join(timeout=5)
+            assert not thread.is_alive(), 'store lock probe did not finish'
+            lock_checks.append(acquired)
+            return catalogue()
+
+        with patch.object(twin_ha, 'safe_catalogue', side_effect=checked_catalogue) as call:
+            house = c.client.get(QUEUE + '/jobs/' + response.json()['id'] + '/house', headers=headers)
+        assert house.status_code == 200, house.text
+        call.assert_called_once()
+        assert lock_checks == [[True, True]], 'HA catalogue read held the lifecycle or store lock'
+        assert house.json()['live']['available'] is True
 
 
 def test_settings_hide_and_protect_runner_hash():

@@ -118,7 +118,13 @@ def test_idle_claim_does_not_write_and_presence_is_memory_only():
 
 
 def test_corrupt_queue_is_preserved_and_replaced():
-    for contents in ('{broken', '{}', '{"jobs": null}', '{"jobs": {}}', '[]'):
+    required = {'id', 'state', 'round', 'key', 'heartbeat', 'updated', 'created', 'cancel_requested'}
+    seed()
+    valid_job = add()
+    missing_keys = [json.dumps({'jobs': [{k: v for k, v in valid_job.items() if k != missing}]})
+                    for missing in sorted(required)]
+    for contents in ('{broken', '{}', '{"jobs": null}', '{"jobs": {}}', '[]',
+                     '{"jobs": [1]}', *missing_keys):
         seed()
         path = queue._path()
         path.parent.mkdir(parents=True, exist_ok=True)

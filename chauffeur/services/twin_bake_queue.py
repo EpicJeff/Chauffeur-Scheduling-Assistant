@@ -32,6 +32,9 @@ def _load():
         state = json.loads(_path().read_text(encoding='utf-8'))
         if not isinstance(state, dict) or not isinstance(state.get('jobs'), list):
             raise ValueError('Bake queue jobs must be a list.')
+        required = {'id', 'state', 'round', 'key', 'heartbeat', 'updated', 'created', 'cancel_requested'}
+        if any(not isinstance(job, dict) or not required.issubset(job) for job in state['jobs']):
+            raise ValueError('Bake queue jobs must be objects with all required fields.')
         return {'jobs': state['jobs']}
     except FileNotFoundError:
         return {'jobs': []}
@@ -144,10 +147,9 @@ def progress(job_id, runner, done, total, phase):
         state, now = _load(), _now()
         job = _claimed(state, job_id, runner)
         _seen(runner, now)
-        before = deepcopy(job)
         job.update(heartbeat=now, updated=now, progress={'done': done, 'total': total, 'phase': phase})
-        if job != before:
-            _save(state)
+        # Progress always persists the heartbeat that stale detection reads.
+        _save(state)
         return {'cancel': job['cancel_requested']}
 
 

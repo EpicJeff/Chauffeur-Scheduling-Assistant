@@ -7887,12 +7887,16 @@ def house_bake_queue_house(job_id: str, request: Request):
         round_id = job['round']
         model = _house_queue_call(twin_store._read_round, twin_store._state(), round_id)
         plan = twin_model_bridge.flatten(model)
-        return _house_fixture_response({'job': job, 'plan': plan, 'rounds': twin_store.rounds(),
-                'round': round_id, 'lighting': twin_store.round_lighting(round_id), 'draft': True,
-                'kit_id': 'modern_farmhouse', 'site': twin_site.site(),
-                'live': _house_live_payload(model, request),
-                'stage': twin_stage.read(plan, round_id=round_id),
-                'revision': _house_twin_revision(storage.get_settings(), round_id, draft=True)})
+        rounds = twin_store.rounds()
+        lighting = twin_store.round_lighting(round_id)
+        site = twin_site.site()
+        stage = twin_stage.read(plan, round_id=round_id)
+        revision = _house_twin_revision(storage.get_settings(), round_id, draft=True)
+    live = _house_live_payload(model, request)
+    return _house_fixture_response({'job': job, 'plan': plan, 'rounds': rounds,
+            'round': round_id, 'lighting': lighting, 'draft': True,
+            'kit_id': 'modern_farmhouse', 'site': site, 'live': live,
+            'stage': stage, 'revision': revision})
 
 
 @app.post('/api/house/bake-queue/jobs/{job_id}/progress')
