@@ -201,3 +201,62 @@ The plan audits each one first and reuses what exists.
 1. **Streets, houses and land.** Terrain, streets, the kit library, the vocabulary additions, the twin's style read as a kit mix with a hand-editable mix, and the twin-built near ring plus shells beyond. *Once it lands, the owner sees the real street with varied, characterful neighbours in styles that suit the house. The owner can change the style mix and can use the new roof kinds, chimneys, shutters and materials on their own house.*
 2. **Your neighbourhood from photos.** Street-style photo kits, per-house photo kits with the similarity check, and per-house edit cards. *Once it lands, the owner can photograph the houses on the street and see each one rebuilt recognisably in the twin.*
 3. **Woods, plants and birds.** Instanced preset trees and shrubs for front yards and near woods, seasons and birds (old piece 2 plus task 15).
+
+## Revision 5 (owner, 2026-12-13): houses as volumes, styles read from photos
+
+Adds to revision 4. The data, terrain, streets, type/bake/batch pipeline, budgets, the mix and the editor vocabulary stand.
+
+**Why.** The owner: "every house is a rectangle". In code, `types.js` passes only the map box (width by depth) to `houseFromKit`, and `carvedParts` keeps every part inside that box: the main block keeps at least 50% of each axis, and front and back strips are at most 35% of the depth. Only a 6-point map outline reaches the ell path. So the 24 styles are boxes with bits attached. The owner also asked whether the existing photo readers could build the styles. They can: `services/house_photo_structure.py` already reads a photo into front volumes (facade span, forward or recessed, storeys, ridge across or along, porches, gables, dormers) and then details (openings, finishes, palette).
+
+### Kit schema v2: a house is 1 to 4 volumes
+
+`KIT_VERSION = 2`. `main` and `parts` are replaced by `volumes`, and the rest of the kit (cladding, openings, features, palette) stays as it is.
+- **Volume.**
+  - `role`: main, wing, garage, ell, projection or connector (a breezeway).
+  - Its own `storeys`, `roof` (form, ridge, pitch, eave) and `floor_ft` (0, or about 4 for a split-level half level).
+  - Its place in a **composition frame**: the front width runs 0 to 1 left to right, and depth is in feet from the street face. Fields: `x` (range of the left edge), `width` (fraction range), `setback_ft` (range; negative means it stands forward of the main face), `depth` (fraction of the lot's footprint depth) and `chance`.
+- **Composition picks.** A kit lists 1 to 4 compositions, weighted. A composition is an ordered list of volumes. Examples:
+  - ranch with an end garage set 2 to 6 ft forward;
+  - cape with a breezeway and a garage set back;
+  - split-level with a two-storey block and a one-storey wing raised 4 ft;
+  - colonial with a side wing set back 4 to 10 ft;
+  - foursquare as a single cube (some styles really are boxes).
+- **Fit to the map, not to its box.** The map footprint is the truth for area, frontage and position. `houseFromKit(kit, outline, seed)` takes the real outline polygon:
+  - **Rectilinear L, T or U outlines** (up to 12 points after simplifying at 1 ft) are cut into rectangles. The largest is the main volume, and the kit's roles, storeys and roofs are assigned to the rest by size and side.
+  - **Rectangles and other shapes:** the composition is laid out and scaled so that its total area is within ±15% of the footprint and its frontage within ±10%. Volumes may leave the box by at most 8 ft or 20% of the depth, whichever is less, and never cross the lot line or another footprint. A check after placing rejects volumes that overlap one another (the task 22 S1 follow-up).
+- **Old kits.** A v1 kit converts on load: the main block plus its parts become one composition. That keeps hand-made and street kits valid.
+- **Hand path.** In the drawer's kit card, a composition shows as a small plan: volume rectangles with role, storeys and roof form, which can be edited, added and removed. A plan that a person edits by hand is never overwritten by a read.
+
+### Building it: one twin building, many volumes
+
+Each volume becomes its own roof section, at its own plate and level. The roof joins already shipped make the valleys where volumes meet. A `floor_ft` offset becomes a level elevation, and the plan task checks how levels are offset today before choosing between this and a second building. Garage doors go on the garage volume's street face, or on a side face when the composition says side entry. Porches attach to the face of the volume they name. Doors and windows are laid out per volume face. Budgets stay as in revision 3, and the type count stays at 16 High and 8 Low. A composition change counts as a new type signature.
+
+### Photo reader into kits
+
+`services/neighbourhood_kit_read.py` runs the existing two-stage reader, structure and then detail (`house_photo_structure.py`, same model pool, metered `neighbourhood-style`), and maps the result to kit v2:
+- each front volume, from facade span, forward or recessed, storeys and ridge, becomes a volume with its x and width;
+- depth comes from the map footprint, or the style's default for a street-style photo;
+- details become openings, cladding and palette.
+
+The code derives the kit; the model only observes, the same rule as `roof_observe`. Reads are recorded, so tests replay them without a model.
+- **Street style (piece 4 below).** Add 1 to 3 photos of a house typical of the area. The reader returns a kit with narrow ranges around what it saw, and the kit joins the mix with an edit card.
+- **Library from photos.** Each of the 24 library kits is re-read from 2 or 3 public-domain photos of that style. The sources are the Library of Congress HABS collection and Wikimedia Commons public-domain or CC0 photos, with each URL and licence recorded in the kit's `source`. The reads are merged into ranges and hand-checked in the gallery. Only the kits and their source links ship; the photos never enter the repo.
+
+### Pieces (replaces revision 4's pieces after "24 house styles and the style mix")
+
+4. **Houses with real shapes.**
+   - Kit v2 volumes, L, T and U map outlines used, the 24 kits rewritten as compositions, the composition editor, the geometry worker and cache (task 14), looks and cost.
+   - *Once it lands, the owner sees neighbours with stepped fronts, set-back garages, wings, ells and split levels that follow the map's footprints, and can edit a style's compositions.*
+5. **Styles from photos.**
+   - The photo reader into kits, "Add a street photo" in the drawer, and the 24 library kits re-read from public-domain photos.
+   - *Once it lands, the owner can photograph a typical house on the street and get a style that joins the mix, and the built-in styles are grounded in real houses.*
+6. **This house from photos.** Revision 4's per-house photo kits, the similarity check (blind match ≥ 80%) and per-house edit cards, all built on the reader from piece 5.
+7. **Woods, plants and birds.** As before.
+
+### Checks
+
+- Every check from revision 4 still applies.
+- Gallery sheets per kit show 3 seeds each, with the map outline drawn under each house.
+- A shape test confirms that no volume overlaps another, every volume is attached, and area and frontage are within tolerance.
+- The owner's house and the demo street are checked in the views the owner uses.
+- For piece 5: side-by-sides of a public-domain photo against its read kit, and a test that replays recorded reads.

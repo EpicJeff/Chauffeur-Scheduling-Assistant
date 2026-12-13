@@ -150,3 +150,62 @@ Server style read returns kit weights + palette hints; plan-only fallback mix; d
 ### Task 14 (carried): geometry worker and cache (Codex)
 ### Task 25: looks, cost and land piece 1 (manager)
 Demo house with real massing; looks on demo and the owner's house; capabilities; review; land.
+
+## Revision 5 (owner, 2026-12-13): volumes and photo-read styles
+
+Pieces 0 to 3 have landed: piece 0, "Starter style kits", and "24 house styles and the style mix". Task 25 is split into the closing tasks of pieces 4 and 5. Gemini is back on Sun 13 Dec at 22:13 for reviews and visual work; until then Claude reviews Codex work.
+
+### Task 26: kit v2 contract (manager)
+- **`kit.js`:**
+  - `KIT_VERSION 2`, `VOLUME_ROLES`, and the `volumes`/`compositions` schema in `kitProblems`;
+  - `upgradeKit(v1)` turns a v1 kit into one composition;
+  - `houseFromKit(kit, outline, seed)` takes the real outline;
+  - `outlineRects(outline)` cuts a rectilinear L, T or U outline (at most 12 points after 1 ft simplification) into rectangles;
+  - `fitComposition(comp, outline, key)` keeps area within ±15%, frontage within ±10% and a step-out of at most min(8 ft, 20% of depth);
+  - `volumeProblems(spec)` checks overlap after placing, attachment and tolerance.
+- **The spec** gains `volumes`, each with a rect, role, storeys, roof, `floor_ft` and `side_entry`.
+- **Audit:** how a level elevation offset works today (`twin_generator.js` levels), which decides whether `floor_ft` becomes a level elevation or a second building.
+- **Tests:** `tests/test_twin_neighbourhood_kit_js.py`, extended.
+
+### Task 27: volumes into twin plans (Codex)
+- **`types.js`:**
+  - passes `f.outline` to `houseFromKit`;
+  - `blocksFromSpec` and `specPlan` build one section per volume at its own plate and level, garage doors on the garage volume's street or side face, and porches on the face of the volume they name;
+  - the type signature includes the composition.
+- **Generator follow-ups from task 22:** S3 `>= .6D-.25` is superseded if the side-part threshold goes; N1 to N5.
+- **Tests:** `test_twin_neighbourhood_types_js.py`, the view and bake gates, the dense budgets (High 350k, Low 50k realistic).
+
+### Task 28: 24 kits as compositions, gallery (Codex + manager)
+- Each kit gets 1 to 4 compositions in its own idiom. Examples:
+  - ranch with an end garage stepped forward;
+  - cape with a breezeway;
+  - split-level with a raised wing;
+  - colonial with a set-back side wing.
+- A distinctness test.
+- I judge the gallery: 3 seeds each, with the map outline drawn.
+
+### Task 29: composition editor (Codex)
+- The drawer kit card shows each composition as a small plan.
+- Volume rows (role, storeys, roof form, setback, width) can be edited, added and removed, and are saved on the household's own copy of the kit.
+- Never overwritten by a read.
+
+### Task 14 (carried): geometry worker and cache (Codex)
+
+### Task 30: looks, cost and land piece 4 (manager)
+- Looks: the demo street and the owner's house, the wrap porch forced on, the map outline against the house, and the dark neighbours on the owner's plan.
+- The cost table and Low headroom.
+- A new capabilities entry with the bump.
+- Review, then `land --piece "Houses with real shapes"`.
+
+### Task 31: photo reader into kits (Codex)
+- `services/neighbourhood_kit_read.py`: structure and detail through `house_photo_structure.py`, then a code mapping to kit v2.
+- A route to add a street photo; the kit joins the mix with an edit card.
+- Recorded-read fixtures from public-domain images, and replay tests.
+- Metered as `neighbourhood-style`.
+
+### Task 32: library re-read from public-domain photos (manager + Codex)
+- 2 or 3 HABS or Commons public-domain or CC0 photos per style. Each URL and licence goes in the kit's `source`.
+- Reads are merged into ranges, then hand-checked in the gallery and side by side with the photos.
+- The photos are never committed.
+
+### Task 33: looks, cost and land piece 5 (manager)
