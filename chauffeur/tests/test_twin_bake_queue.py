@@ -144,6 +144,11 @@ def test_cancel_then_rebake_and_replace_pending_job():
         if pending:
             old = queue.get(second['id'])
             assert old['state'] == 'cancelled' and old['error'] == 'replaced'
+        else:
+            assert queue.get(first['id'])['error'] is None
+            result = queue.finish(first['id'], 'pc', False)
+            assert result['state'] == 'cancelled' and result['error'] is None
+            assert queue.get(first['id'])['error'] is None
 
 
 def test_idle_claim_does_not_write_and_presence_is_memory_only():

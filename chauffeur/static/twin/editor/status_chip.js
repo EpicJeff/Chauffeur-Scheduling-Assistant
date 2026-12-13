@@ -37,9 +37,9 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     publishGroup.hidden = !snapshot?.published;
     const differs = snapshot?.published?.matches === false;
     const bake = runtimeState();
-    const job = remote();
+    const job = pending ? null : remote();
     live.textContent = job ? job.cancel_requested ? 'Cancelling on the PC'
-      : job.state === 'queued' ? 'Queued on the PC'
+      : job.state === 'queued' ? queue.connected() ? 'Queued on the PC' : 'PC runner offline'
       : !job.progress?.total ? 'Starting on the PC'
       : `Publishing on the PC: baking ${job.progress?.done || 0} of ${job.progress?.total || 0}`
       : pending ? `Publishing: baking ${bake.done || 0} of ${bake.total || 0}` : differs ? 'Draft not live' : 'Live';
@@ -102,10 +102,16 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
       return;
     }
     if (!runtime?.start) { tell('Lighting bake is not available on this view.'); drawPublish(); return; }
+    await publishInTab(() => runtime.start());
+  });
+  // Shared by Publish and Bake taking over an offline queued publish job.
+  async function publishInTab(start) {
+    drop(); tell('');
+    const round = getSnapshot().current_round, bake = runtimeState();
     const intent = pending = {round, sawBaking: !!bake.baking};
     timer = setInterval(checkPending, 250); drawPublish();
     try {
-      const started = runtime.start();
+      const started = start();
       if (runtimeState().baking) intent.sawBaking = true;
       await started;
     }
@@ -115,9 +121,9 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     if (pending === intent && !runtimeState().baking && !runtimeState().retryAt) {
       drop(runtimeState().error || runtimeState().blocked || 'Lighting bake did not complete. Try Bake lighting.'); drawPublish();
     }
-  });
+  }
   cancel.addEventListener('click', async () => {
-    const job = remote();
+    const job = pending ? null : remote();
     if (job) {
       try { await queue.cancel(job.id); } catch (error) { tell(error.message); }
     } else { drop('Publish cancelled'); getRuntime?.()?.cancel?.(); }
@@ -157,5 +163,5 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     }
     drawPublish();
   });
-  return { update, bakeHost: relight, dispose() { disposed = true; stopQueue?.(); stopFinished?.(); drop(); clearTimeout(noticeTimer); } };
+  return { update, publishInTab, bakeHost: relight, dispose() { disposed = true; stopQueue?.(); stopFinished?.(); drop(); clearTimeout(noticeTimer); } };
 }

@@ -63,6 +63,41 @@ await regression('ready times out at three seconds and two failed polls disconne
  fail=false;await poll();assert.equal(q.connected(),true);fail=true;await poll();assert.equal(q.connected(),true);
  }finally{q.dispose();}
 });
+await regression('offline queued jobs are cancelled before tab fallback, with force preserved',async()=>{
+ for(const force of [false,true]){
+  let events=[],job={id:'offline',round:1,state:'queued',publish:false};
+  globalThis.fetch=async(u,i={})=>{
+   if(i.method==='POST'){events.push(u);assert.ok(u.endsWith('/jobs/offline/cancel'));return Response.json({...job,state:'cancelled'});}
+   return Response.json({runner:{connected:false},active:job,recent:[]});
+  };
+  const q=createBakeQueue();
+  try{
+   await q.ready();
+   await startEditorBake(q,{active:()=>true,state:()=>({}),start:()=>events.push('start'),now:()=>events.push('force')},()=>1,force);
+   assert.equal(q.active(),null);assert.equal(events.length,2);assert.equal(events[1],force?'force':'start');
+  }finally{q.dispose();}
+ }
+ let starts=0;
+ const q={connected:()=>false,active:()=>({id:'q',state:'queued'}),cancel:async()=>{throw Error('cancel failed');}};
+ await assert.rejects(()=>startEditorBake(q,{start:()=>starts++},()=>1),/cancel failed/);assert.equal(starts,0);
+});
+await regression('offline queued publish chip and fallback keep publish in the tab',async()=>{
+ let job={id:'offline-publish',round:1,state:'queued',publish:true},bake={},posts=[],events=[],release;
+ globalThis.fetch=async(u,i={})=>{
+  if(i.method==='POST'){events.push('cancel');return Response.json({...job,state:'cancelled',error:null});}
+  return Response.json({runner:{connected:false},active:job,recent:[]});
+ };
+ const q=createBakeQueue(),host=document.createElement('div');await q.ready();
+ const rt={active:()=>true,state:()=>bake,start:async()=>{events.push('start');bake={baking:true,done:1,total:3};await new Promise(r=>release=r);bake={complete:true,key:'ready',stale:[]};}};
+ const chip=createStatusChip(host,{queue:q,getSnapshot:()=>({current_round:1,published:{matches:false}}),getRuntime:()=>rt,post:async(...args)=>posts.push(args),refresh:async()=>{}});
+ try{
+  assert.match(host.textContent,/PC runner offline/);assert.doesNotMatch(host.textContent,/Queued on the PC/);
+  const fallback=startEditorBake(q,rt,()=>1,false,start=>chip.publishInTab(start));await flush();chip.update({});
+  assert.deepEqual(events,['cancel','start']);assert.match(host.textContent,/Publishing: baking 1 of 3/);
+  assert.doesNotMatch(host.textContent,/Publish cancelled/);release();await fallback;await flush();
+  assert.deepEqual(posts,[['publish',{round:1,key:'ready'}]]);
+ }finally{chip.dispose();q.dispose();}
+});
 await regression('server codes use shared plain messages',async()=>{
  for(const [code,message] of Object.entries({'skipped-draft-changed':'The draft changed while the PC baked. Publish again.','skipped-not-ready':'The PC bake was not ready to publish.','manifest-incomplete':'The PC bake did not finish every light.',replaced:'Replaced by a newer bake.'})){
   assert.equal(jobMessage({error:code}),message);assert.equal(jobMessage({publish_result:code}),message);
@@ -147,9 +182,40 @@ assert.equal(starts,2,'disconnected Publish starts the existing in-tab flow');as
 chip.dispose();assert.equal(listener,null);console.log('PASS PC Publish, progress, Cancel, completion and errors');process.exit(0);
 """
 
+STRIP = r"""
+await check('offline_queue_strip_and_tab_progress', async () => {
+ let connected=false,listener,job={id:'offline',round:1,state:'queued',progress:{done:0,total:4}};
+ const background={connected:()=>connected,active:()=>job,round:()=>1,
+   subscribe:fn=>{listener=fn;return()=>{};},onFinished:()=>()=>{},cancel:async()=>{},bake:async()=>{}};
+ const desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
+ try{
+  await until(()=>desk.controller.state().stale.length===4,'editor ready');
+  const output=desk.host.querySelectorAll('output')[0];
+  listener({});assert.equal(output.textContent,'PC runner offline');
+  connected=true;listener({});assert.equal(output.textContent,'Queued on the PC');
+  connected=false;listener({});assert.equal(output.textContent,'PC runner offline');
+  let release;
+  const original=desk.server.api;
+  // Hold the first lease while the tab's real controller reports progress.
+  desk.server.api=async(path,init)=>{
+   if(path.endsWith('/lease')&&!release)await new Promise(r=>release=r);
+   return original(path,init);
+  };
+  const baking=desk.controller.start();
+  await until(()=>!!release,'local bake started');listener({});
+  assert.match(output.textContent,/Baking lights 0 of 4/);
+  desk.controller.cancel();release();await baking;
+ }finally{desk.controller.stop();}
+});
+console.log(`${passed}/${ran} passed`);process.exit(passed===ran?0:1);
+"""
+
 if __name__ == '__main__':
     regression_code, regression_output = run_node(PRELUDE + REGRESSIONS, {'root': Path(__file__).resolve().parents[1].as_posix()})
     print(regression_output)
     code, output = run_node(PRELUDE + DRIVER, {'root': Path(__file__).resolve().parents[1].as_posix()})
     print(output)
-    raise SystemExit(code or regression_code)
+    import test_twin_bake_runtime_js as runtime_tests
+    runtime_tests.DRIVER = runtime_tests.DRIVER[:runtime_tests.DRIVER.index("await check('runner_expected_key")] + STRIP
+    strip_code = runtime_tests.run()
+    raise SystemExit(code or regression_code or strip_code)

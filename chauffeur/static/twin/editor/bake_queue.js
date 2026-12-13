@@ -106,10 +106,19 @@ export function createBakeQueue() {
   };
 }
 
-export async function startEditorBake(queue, runtime, getRound, force = false) {
+export async function startEditorBake(queue, runtime, getRound, force = false, publishInTab) {
   await queue.ready?.();
   if (queue.disposed?.()) return;
-  if (!queue.connected()) return force ? runtime.now() : runtime.start();
+  if (!queue.connected()) {
+    const job = queue.active?.(), round = getRound();
+    if (job?.state === 'queued') await queue.cancel(job.id);
+    if (queue.disposed?.()) return;
+    if (getRound() !== round || runtime.active?.() === false || runtime.state?.().blocked)
+      throw new Error('Edit made: press Bake again when the edits are saved.');
+    const start = () => force ? runtime.now() : runtime.start();
+    return job?.state === 'queued' && job.publish && job.round === round
+      ? publishInTab(start) : start();
+  }
   const round = getRound(), key = await runtime.key();
   // Atlas preparation can overlap a save or a controller replacement.
   if (getRound() !== round || runtime.active?.() === false || runtime.state?.().blocked)

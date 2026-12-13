@@ -37,12 +37,12 @@ $fileAcl.SetAccessRuleProtection($true, $false)
 $fileAcl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($user, 'FullControl', 'Allow')))
 Set-Acl -LiteralPath $configPath -AclObject $fileAcl
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'bake_runner.py') -Destination $launcher -Force
+& $python $launcher --check
+if ($LASTEXITCODE -ne 0) { throw 'The connection check failed. Check the URL and token.' }
 $action = New-ScheduledTaskAction -Execute $pythonw -Argument ('"' + $launcher + '"')
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName 'Chauffeur bake runner' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-& $python $launcher --check
-if ($LASTEXITCODE -ne 0) { throw 'The task is installed, but the connection check failed. Check the URL and token.' }
 Start-ScheduledTask -TaskName 'Chauffeur bake runner'
 Write-Host 'Chauffeur bake runner installed and started. It will also start at logon.'

@@ -1,22 +1,19 @@
-// This module has no eager viewer imports: credentials are stripped before any
+// This module has no eager viewer imports: launch codes are stripped before any
 // assets load, and the controller can run under Node with a fake bake adapter.
-export function credentials(location, history, storage) {
-  const url = new URL(location.href), token = url.searchParams.get('runner_token') || storage.getItem('chf.bake-runner.token') || '';
-  const runner = url.searchParams.get('runner') || 'pc';
-  if (token) storage.setItem('chf.bake-runner.token', token);
-  url.searchParams.delete('runner_token');
+export function credentials(location, history) {
+  const url = new URL(location.href), runner = url.searchParams.get('runner') || 'pc';
+  url.searchParams.delete('runner_code');
   history.replaceState(null, '', url.href);
-  return { token, runner };
+  return { runner };
 }
 
-export function runnerFetch({ token, base, href, fetch: request, on401 = () => {} }) {
+export function runnerFetch({ base, href, fetch: request, on401 = () => {} }) {
   const app = new URL(base, href);
   return async (path, init = {}) => {
     const isRequest = typeof Request !== 'undefined' && path instanceof Request;
     const url = new URL(isRequest ? path.url : path, app);
     const headers = new Headers(init.headers || (isRequest ? path.headers : undefined));
-    if (url.origin === app.origin && url.pathname.startsWith(app.pathname)) headers.set('X-Runner-Token', token);
-    const response = await request(isRequest ? path : url.href, { ...init, headers, credentials: 'omit' });
+    const response = await request(isRequest ? path : url.href, { ...init, headers, credentials: 'same-origin' });
     if (response.status === 401) {
       on401();
       throw Object.assign(new Error('Runner token refused'), { status: 401 });
@@ -152,6 +149,7 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
         try { await json(api, path + '/finish', { runner, ok, ...(error ? { error } : {}) }); break; }
         catch (failure) {
           if (failure.status === 401) throw failure;
+          if (failure.status === 409) break; // The job no longer belongs to this runner.
           status(String(failure.message || failure));
           const remaining = 300000 - Math.max(waited, now() - finishStarted);
           if (remaining <= 0) { saveError(failure); break; }
@@ -177,7 +175,7 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
   return { step, refuse };
 }
 
-// ImageLoader uses <img>, which cannot carry headers. Only this dedicated page
+// Only this dedicated page
 // bridges protected same-app images through authenticated fetch and blob URLs.
 // FileLoader, ImageBitmapLoader, HDR and atlas transport already use fetch.
 export function installImageAuth(THREE, api, appURL) {
@@ -204,12 +202,12 @@ export function installImageAuth(THREE, api, appURL) {
 export async function bootRunner() {
   const host = document.getElementById('runner-scene');
   const output = document.getElementById('runner-status');
-  const { token, runner: name } = credentials(location, history, sessionStorage);
+  const { runner: name } = credentials(location, history);
   let runner;
   const nativeFetch = globalThis.fetch.bind(globalThis), app = new URL(window.chfBase, location.href);
-  const request = runnerFetch({ token, base: window.chfBase, href: location.href, fetch: nativeFetch, on401: () => runner?.refuse() });
+  const request = runnerFetch({ base: window.chfBase, href: location.href, fetch: nativeFetch, on401: () => runner?.refuse() });
   // All viewer dependencies (including model loaders and atlas cache) inherit
-  // the header. API paths use base(); already-resolved fetch URLs stay resolved.
+  // the session cookie. API paths use base(); resolved fetch URLs stay resolved.
   globalThis.fetch = (input, init) => request(typeof input === 'string' ? new URL(input, location.href).href : input, init);
   const THREE = await import('three');
   installImageAuth(THREE, globalThis.fetch, app.href);

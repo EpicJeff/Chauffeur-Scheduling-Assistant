@@ -7,11 +7,9 @@
   <title>Chauffeur bake runner</title>
   <script>
     window.chfBase = location.pathname.endsWith('/') ? '../../../' : '../../';
-    // Strip the credential before loading any modules or dependent resources.
+    // Strip the one-time code before loading any modules or dependent resources.
     const runnerURL = new URL(location.href);
-    const runnerSecret = runnerURL.searchParams.get('runner_token');
-    if (runnerSecret) sessionStorage.setItem('chf.bake-runner.token', runnerSecret);
-    runnerURL.searchParams.delete('runner_token');
+    runnerURL.searchParams.delete('runner_code');
     history.replaceState(null, '', runnerURL.href);
     window.twinManifest = {{ twin_manifest | tojson }};
     window.twinObjectSchema = {{ twin_object_schema | tojson }};

@@ -57,7 +57,7 @@ export async function boot() {
   let buildGhosts = null, checks = null, houses = null, drawingStarted = false;
   const bakeQueue = createBakeQueue();
   const backgroundBake = {...bakeQueue, round: () => snapshot.current_round,
-    bake: (runtime, force) => startEditorBake(bakeQueue, runtime, () => snapshot.current_round, force)};
+    bake: (runtime, force) => startEditorBake(bakeQueue, runtime, () => snapshot.current_round, force, start => statusChip.publishInTab(start))};
   const statusChip = createStatusChip(el('editor-chip'), {
     queue: bakeQueue,
     getSnapshot: () => snapshot, getRuntime: () => view?.bake,

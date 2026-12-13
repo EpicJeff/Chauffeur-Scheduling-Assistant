@@ -507,6 +507,7 @@ RULES = [
     ('GET', '/api/house/bakes', PARENTS, None),
     ('GET', '/api/house/bake-queue', PARENTS, None),
     ('POST', '/api/house/bake-queue', PARENTS, None),
+    ('POST', '/api/house/bake-queue/launch-code', PARENTS, None),
     ('POST', '/api/house/bake-queue/claim', PARENTS, None),
     ('GET', '/api/house/bake-queue/jobs/{job_id}/house', PARENTS, None),
     ('POST', '/api/house/bake-queue/jobs/{job_id}/progress', PARENTS, None),
@@ -742,6 +743,7 @@ RULES = [
 RUNNER_ROUTES = frozenset({
     ('GET', '/house/twin/bake-runner'),
     ('GET', '/api/house/bake-queue'),
+    ('POST', '/api/house/bake-queue/launch-code'),
     ('POST', '/api/house/bake-queue/claim'),
     ('GET', '/api/house/bake-queue/jobs/{job_id}/house'),
     ('POST', '/api/house/bake-queue/jobs/{job_id}/progress'),
@@ -929,28 +931,19 @@ def identify(headers, query, *, method=None, path_template=None) -> dict:
     from services import storage
 
     runner = headers.get('x-runner-token')
-    page_cookies = []
-    if not runner and (method, path_template) == ('GET', '/house/twin/bake-runner'):
-        runner = query.get('runner_token')
-        if not runner:
-            # A sanitized runner URL must survive location.reload(). This
-            # session cookie is usable for this GET template only; API calls
-            # still require the explicit header and the scoped route table.
-            for part in headers.get('cookie', '').split(';'):
-                name, sep, value = part.strip().partition('=')
-                if sep and name == 'chf_bake_runner':
-                    page_cookies.append(value)
-    if runner or page_cookies:
+    code = query.get('runner_code') if (method, path_template) == ('GET', '/house/twin/bake-runner') else None
+    if runner or code is not None:
+        from services import runner_launch
         try:
             expected = (storage.get_settings() or {}).get('bake_runner_token_hash')
         except Exception:
             expected = None
-        digest = hashlib.sha256(str(runner).encode()).hexdigest() if runner else None
-        valid = expected and (hmac.compare_digest(digest, str(expected)) if runner else
-                             any(hmac.compare_digest(value.encode(), runner_page_cookie(str(expected)).encode())
-                                 for value in page_cookies))
-        if valid:
+        digest = hashlib.sha256(str(runner).encode()).hexdigest() if runner else runner_launch.resolve(code)
+        if expected and digest and hmac.compare_digest(str(digest), str(expected)):
             return {'tier': PARENT, 'member': None, 'runner': True}
+        # A bad or spent launch code must not be rescued by an older cookie.
+        if code is not None:
+            return {'tier': None, 'member': None}
 
     # VALIDATED, not merely present (fixed in S6). S1 returned the device tier
     # for anybody who sent the header at all, which would have made the header
@@ -993,6 +986,20 @@ def identify(headers, query, *, method=None, path_template=None) -> dict:
     person = _member_from(headers, query)
     if person:
         return person
+
+    # A member or device token wins over the ambient runner cookie. The
+    # scoped guard confines cookie-authenticated requests to RUNNER_ROUTES.
+    page_cookies = [value for part in headers.get('cookie', '').split(';')
+                    for name, sep, value in [part.strip().partition('=')]
+                    if sep and name == 'chf_bake_runner']
+    if page_cookies:
+        try:
+            expected = (storage.get_settings() or {}).get('bake_runner_token_hash')
+        except Exception:
+            expected = None
+        if expected and any(hmac.compare_digest(value.encode(), runner_page_cookie(str(expected)).encode())
+                            for value in page_cookies):
+            return {'tier': PARENT, 'member': None, 'runner': True}
 
     # The local-origin grace for Argyle (Decision 6). Dated, not permanent:
     # S7 gave the component a real service token, and `service_local_grace`

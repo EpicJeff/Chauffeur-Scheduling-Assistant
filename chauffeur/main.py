@@ -2223,21 +2223,31 @@ def house_twin_page(request: Request):
 @app.get('/house/twin/bake-runner')
 def house_twin_bake_runner_page(request: Request):
     """Scoped, standalone PC runner; authorization is enforced by the guard."""
-    from services import auth, twin_materials, twin_objects
+    import hmac
+    from services import auth, runner_launch, twin_materials, twin_objects
+    launch_hash = None
+    code = request.query_params.get('runner_code')
+    if code is not None:
+        who = auth.identify(request.headers, request.query_params, method='GET', path_template='/house/twin/bake-runner')
+        launch_hash = runner_launch.resolve(code, consume=True) if who.get('runner') else None
+        if not launch_hash:
+            raise HTTPException(status_code=401, detail='Runner token refused.')
     response = templates.TemplateResponse(request=request, name='house_twin_bake_runner.html',
                                       context={'twin_manifest': twin_materials.page_manifest(),
                                                'twin_object_schema': twin_objects.SCHEMA})
-    who = auth.identify(request.headers, request.query_params, method='GET', path_template='/house/twin/bake-runner')
-    token = request.headers.get('x-runner-token') or request.query_params.get('runner_token')
-    if who.get('runner') and token:
+    if code is None:
+        who = auth.identify(request.headers, request.query_params, method='GET', path_template='/house/twin/bake-runner')
+    if who.get('runner') and (code is not None or request.headers.get('x-runner-token')):
         try:
             stored_hash = (storage.get_settings() or {}).get('bake_runner_token_hash')
         except Exception:
             stored_hash = None
+        if launch_hash and (not stored_hash or not hmac.compare_digest(str(launch_hash), str(stored_hash))):
+            raise HTTPException(status_code=401, detail='Runner token refused.')
         if stored_hash:
             response.set_cookie('chf_bake_runner', auth.runner_page_cookie(str(stored_hash)), httponly=True, samesite='strict',
                                 secure=request.url.scheme == 'https' or request.headers.get('x-forwarded-proto', '').split(',')[0].strip().lower() == 'https',
-                                path=None)
+                                path=(request.scope.get('root_path', '').rstrip('/') + '/'))
     response.headers['Cache-Control'] = 'no-store'
     response.headers['Referrer-Policy'] = 'no-referrer'
     return response
@@ -7877,6 +7887,9 @@ def _house_queue_call(operation, *args):
 def _house_queue_actor(request, *, runner):
     from services import auth
     who = auth.identify(request.headers, request.query_params)
+    if runner and not who.get('runner') and (request.headers.get('x-runner-token') is not None
+            or 'chf_bake_runner=' in request.headers.get('cookie', '')):
+        raise HTTPException(status_code=401, detail='Runner token refused.')
     if who.get('tier') != auth.PARENT or bool(who.get('runner')) != runner:
         raise HTTPException(status_code=403, detail='Bake runner required.' if runner else 'Parent authorization required.')
     return who
@@ -7895,6 +7908,20 @@ def house_bake_queue_enqueue(request: Request, body: dict = Body(...)):
     return _house_queue_call(twin_bake_queue.enqueue, body.get('round'), body.get('key'),
                              body.get('publish', False), (who.get('member') or {}).get('id'),
                              body.get('force', False))
+
+
+@app.post('/api/house/bake-queue/launch-code')
+def house_bake_queue_launch_code(request: Request):
+    import hashlib
+    from services import auth, runner_launch
+    _house_queue_actor(request, runner=True)
+    token = request.headers.get('x-runner-token')
+    if not token:
+        raise HTTPException(status_code=401, detail='Runner token refused.')
+    # Revalidate the explicit header even if a valid cookie accompanied it.
+    if not auth.identify({'x-runner-token': token}, {}).get('runner'):
+        raise HTTPException(status_code=401, detail='Runner token refused.')
+    return {'code': runner_launch.issue(hashlib.sha256(token.encode()).hexdigest())}
 
 
 @app.post('/api/house/bake-queue/claim')

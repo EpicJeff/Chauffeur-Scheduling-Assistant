@@ -37,21 +37,26 @@ function harness(extra={}){
  lastError:extra.lastError,rememberError:s=>errors.push(s)});
  return {runner,events,delays,messages,errors,get counts(){return {reloads,disposed,cancelled,bakes};}};
 }
-await test('token stripped, retained through reload, runner default',()=>{
- const items=new Map(),storage={getItem:k=>items.get(k),setItem:(k,v)=>items.set(k,v)};
- let clean;const location={href:'https://host/ingress/id/house/twin/bake-runner?runner_token=secret&runner=desktop#x'};
- const c=credentials(location,{replaceState:(a,b,u)=>clean=u},storage);
- assert.equal(c.token,'secret');assert.equal(c.runner,'desktop');assert.ok(!clean.includes('runner_token'));assert.ok(clean.includes('runner=desktop'));
- assert.equal(credentials({href:clean},{replaceState(){}},storage).token,'secret');
- assert.equal(credentials({href:'https://host/house/twin/bake-runner'},{replaceState(){}},storage).runner,'pc');
+await test('one-time code stripped without storing a token; runner default',()=>{
+ let clean;const location={href:'https://host/ingress/id/house/twin/bake-runner?runner_code=once&runner=desktop#x'};
+ const c=credentials(location,{replaceState:(a,b,u)=>clean=u});
+ assert.deepEqual(c,{runner:'desktop'});assert.ok(!clean.includes('runner_code'));assert.ok(clean.includes('runner=desktop'));
+ assert.equal(credentials({href:clean},{replaceState(){}}).runner,'desktop');
+ assert.equal(credentials({href:'https://host/house/twin/bake-runner'},{replaceState(){}}).runner,'pc');
 });
-await test('all API methods and Request objects carry runner header, never cross origin',async()=>{
- const calls=[];const api=runnerFetch({token:'secret',base:'../../',href:'https://host/prefix/house/twin/bake-runner',fetch:async(u,i)=>{calls.push([u,i]);return response({});}});
+await test('API methods and Request objects use same-origin cookies without a runner header',async()=>{
+ const calls=[];const api=runnerFetch({base:'../../',href:'https://host/prefix/house/twin/bake-runner',fetch:async(u,i)=>{calls.push([u,i]);return response({});}});
  await api('api/house/bake-queue/claim',{method:'POST',headers:{'X-Bake-Owner':'lease'}});
- assert.equal(calls[0][0],'https://host/prefix/api/house/bake-queue/claim');assert.equal(calls[0][1].headers.get('X-Runner-Token'),'secret');assert.equal(calls[0][1].headers.get('X-Bake-Owner'),'lease');
+ assert.equal(calls[0][0],'https://host/prefix/api/house/bake-queue/claim');assert.equal(calls[0][1].headers.get('X-Bake-Owner'),'lease');
  await api(new Request('https://host/prefix/api/house/models',{headers:{Range:'bytes=0-4'}}));
  assert.equal(calls[1][1].headers.get('Range'),'bytes=0-4');
- await api('https://other.test/image');assert.equal(calls[2][1].headers.get('X-Runner-Token'),null);
+ await api('https://other.test/image');
+ for(const [,init] of calls){assert.equal(init.headers.get('X-Runner-Token'),null);assert.equal(init.credentials,'same-origin');}
+});
+await test('finish 409 is final without retry delay',async()=>{
+ const h=harness({finishStatus:()=>409});assert.equal(await h.runner.step(),'reload');
+ assert.equal(h.events.filter(e=>e[0].endsWith('/finish')).length,1);
+ assert.deepEqual(h.delays,[]);assert.equal(h.counts.reloads,1);assert.equal(h.counts.disposed,1);
 });
 await test('snapshot layout, twin and revision never hit network',async()=>{
  const api=snapshotAPI(()=>{throw Error('unexpected network');},house);
@@ -206,10 +211,10 @@ for(const force of [false,true]) await test(`production boot waits for house and
  const status={};globalThis.bootMounts=mounts;globalThis.bootDisposals=0;globalThis.bakeMounts=0;
  globalThis.forceRuns=0;globalThis.forceFinished=false;globalThis.neighbourReady=null;
  globalThis.window={chfBase:'../../'};globalThis.document={getElementById:id=>id==='runner-status'?status:{},createElement:()=>({getContext:()=>({RENDERER:1,getExtension:()=>null,getParameter:()=> 'ANGLE NVIDIA'})})};
- globalThis.location={href:base+'house/twin/bake-runner?runner_token=secret&runner=pc-test',reload(){reloads++;}};
+ globalThis.location={href:base+'house/twin/bake-runner?runner_code=once&runner=pc-test',reload(){reloads++;}};
  globalThis.history={replaceState(a,b,u){location.href=u;}};const items=new Map();globalThis.sessionStorage={getItem:k=>items.get(k),setItem:(k,v)=>items.set(k,v)};
  globalThis.fetch=async(u,i)=>{
-  if(i.headers)headers.push(i.headers.get('X-Runner-Token'));const p=String(u);urls.push(p);
+  assert.equal(i.credentials,'same-origin');if(i.headers)headers.push(i.headers.get('X-Runner-Token'));const p=String(u);urls.push(p);
   if(p.endsWith('/claim'))return response({job});if(p.endsWith('/house'))return response(house);
   if(p.endsWith('/kit/kit'))return response({manifest:{}});
   if(p.endsWith('/bakes/exact-key')){manifestReads.push(clock);if(force)assert.equal(globalThis.forceFinished,true,'must finish forced run before accepting old complete manifest');return response({complete:force||manifestReads.length===3});}return response({});
@@ -226,7 +231,7 @@ for(const force of [false,true]) await test(`production boot waits for house and
  assert.equal(globalThis.bootOptions.mode,'auto');assert.equal(globalThis.bootOptions.expectedKey,job.key);
  assert.equal(mounts[0].liveUpdates,false);
  assert.deepEqual(await (await globalThis.bootOptions.api('api/house/live?draft=1')).json(),house.live);
- assert.ok(headers.every(h=>h==='secret'));assert.ok(!location.href.includes('runner_token'));
+ assert.ok(headers.every(h=>h===null));assert.ok(!location.href.includes('runner_code'));assert.equal(items.has('chf.bake-runner.token'),false);
  assert.equal(globalThis.forceRuns,force?1:0);assert.deepEqual(manifestReads,force?[300]:[0,1000,2000]);
  assert.ok(urls.every(u=>!u.includes('api/house/live')&&!u.includes('api/house/twin/weather-state')&&!u.includes('api/stream')));
 });

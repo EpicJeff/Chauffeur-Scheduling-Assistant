@@ -40,11 +40,13 @@ class LauncherTests(unittest.TestCase):
 
     def test_exact_args(self):
         profile = Path('scratch/profile')
-        args = runner.chrome_args(Path('chrome.exe'), {'url': 'https://host/prefix/', 'token': 'a+b/c'}, profile, 'desktop')
+        args = runner.chrome_args(Path('chrome.exe'), {'url': 'https://host/prefix/', 'token': 'a+b/c'}, profile, 'desktop', 'once-code')
+        self.assertNotIn('a+b/c', ' '.join(args))
+        self.assertNotIn('a%2Bb%2Fc', ' '.join(args))
         self.assertEqual(args, ['chrome.exe', '--headless=new', '--use-angle=d3d11',
             '--enable-gpu-rasterization', '--ignore-gpu-blocklist', '--disable-background-timer-throttling',
             '--disable-renderer-backgrounding', '--no-first-run', '--user-data-dir=' + str(profile),
-            'https://host/prefix/house/twin/bake-runner?runner_token=a%2Bb%2Fc&runner=desktop'])
+            'https://host/prefix/house/twin/bake-runner?runner_code=once-code&runner=desktop'])
 
     def test_redacts_token(self):
         stream = io.StringIO()
@@ -58,17 +60,17 @@ class LauncherTests(unittest.TestCase):
     def test_backoff_and_once(self):
         self.assertEqual([runner.restart_delay(i) for i in range(8)], [10, 20, 40, 80, 160, 300, 300, 300])
         process = unittest.mock.Mock(); process.wait.return_value = 3
-        with patch.object(runner.subprocess, 'Popen', return_value=process) as start, patch.object(runner.time, 'sleep') as sleep, patch.object(runner, 'check', return_value=0), patch.object(runner, 'chrome_job'):
-            self.assertEqual(runner.supervise(['chrome'], logging.getLogger('test'), {}, once=True), 3)
+        with patch.object(runner.subprocess, 'Popen', return_value=process) as start, patch.object(runner.time, 'sleep') as sleep, patch.object(runner, 'launch_code', return_value=('one-code', 200)), patch.object(runner, 'chrome_job'):
+            self.assertEqual(runner.supervise(lambda code: ['chrome', code], logging.getLogger('test'), {}, once=True), 3)
             start.assert_called_once(); sleep.assert_not_called()
         sleeps = []
         def stop_after_delays(seconds):
             sleeps.append(seconds)
             if len(sleeps) == 8:
                 raise KeyboardInterrupt
-        with patch.object(runner.subprocess, 'Popen', return_value=process), patch.object(runner.time, 'monotonic', return_value=0), patch.object(runner.time, 'sleep', side_effect=stop_after_delays), patch.object(runner, 'check', return_value=0), patch.object(runner, 'chrome_job'):
+        with patch.object(runner.subprocess, 'Popen', return_value=process), patch.object(runner.time, 'monotonic', return_value=0), patch.object(runner.time, 'sleep', side_effect=stop_after_delays), patch.object(runner, 'launch_code', return_value=('one-code', 200)), patch.object(runner, 'chrome_job'):
             with self.assertRaises(KeyboardInterrupt):
-                runner.supervise(['chrome'], logging.getLogger('test'), {})
+                runner.supervise(lambda code: ['chrome', code], logging.getLogger('test'), {})
         self.assertEqual(sleeps, [10, 20, 40, 80, 160, 300, 300, 300])
 
     def test_job_object_assigned_and_closed_by_supervisor(self):
@@ -85,8 +87,8 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(pointer._obj.Basic.LimitFlags, 0x2000)
             return 1
         kernel.SetInformationJobObject.side_effect = limits
-        with patch.object(runner.os, 'name', 'nt'), patch.object(runner.ctypes, 'WinDLL', return_value=kernel, create=True), patch.object(runner.subprocess, 'Popen', return_value=process), patch.object(runner, 'check', return_value=0):
-            self.assertEqual(runner.supervise(['chrome'], Mock(), {}, once=True), 0)
+        with patch.object(runner.os, 'name', 'nt'), patch.object(runner.ctypes, 'WinDLL', return_value=kernel, create=True), patch.object(runner.subprocess, 'Popen', return_value=process), patch.object(runner, 'launch_code', return_value=('one-code', 200)):
+            self.assertEqual(runner.supervise(lambda code: ['chrome', code], Mock(), {}, once=True), 0)
         kernel.CreateJobObjectW.assert_called_once_with(None, None)
         kernel.AssignProcessToJobObject.assert_called_once_with(123, 456)
         kernel.CloseHandle.assert_called_once_with(123)
@@ -110,18 +112,18 @@ class LauncherTests(unittest.TestCase):
 
     def test_waits_for_app_before_each_launch(self):
         events = []
-        checks = iter([1, 1, 0, 1, 0])
+        checks = iter([(None, None), (None, 401), ('first-code', 200), (None, None), ('second-code', 200)])
         def check(*args):
             value = next(checks); events.append(('check', value)); return value
         def launch(*args, **kwargs):
-            events.append(('launch',))
-            if events.count(('launch',)) == 2:
+            events.append(('launch', args[0][-1]))
+            if len([e for e in events if e[0] == 'launch']) == 2:
                 raise KeyboardInterrupt
             return Mock(wait=lambda: 0)
-        with patch.object(runner, 'check', side_effect=check), patch.object(runner, 'chrome_job'), patch.object(runner.subprocess, 'Popen', side_effect=launch), patch.object(runner.time, 'sleep') as sleep, patch.object(runner.time, 'monotonic', return_value=0):
-            runner.supervise(['chrome'], Mock(), {})
-        self.assertEqual(events, [('check', 1), ('check', 1), ('check', 0), ('launch',), ('check', 1), ('check', 0), ('launch',)])
-        self.assertEqual([c.args[0] for c in sleep.call_args_list], [10, 20, 40, 80])
+        with patch.object(runner, 'launch_code', side_effect=check), patch.object(runner, 'chrome_job'), patch.object(runner.subprocess, 'Popen', side_effect=launch), patch.object(runner.time, 'sleep') as sleep, patch.object(runner.time, 'monotonic', return_value=0):
+            runner.supervise(lambda code: ['chrome', code], Mock(), {})
+        self.assertEqual(events, [('check', (None, None)), ('check', (None, 401)), ('check', ('first-code', 200)), ('launch', 'first-code'), ('check', (None, None)), ('check', ('second-code', 200)), ('launch', 'second-code')])
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [10, 60, 40, 80])
 
     def test_startup_cleanup_and_config_free_stop(self):
         directory = Path(tempfile.gettempdir()) / 'synthetic-runner'
@@ -155,6 +157,41 @@ class LauncherTests(unittest.TestCase):
                 server.shutdown(); thread.join()
 
 
+    def test_launch_code_post_and_failures(self):
+        class Handler(BaseHTTPRequestHandler):
+            code = 200
+            payload = {'code': 'a' * 32}
+            def do_POST(self):
+                self.server.seen = (self.path, self.headers.get('X-Runner-Token'))
+                self.send_response(self.code); self.end_headers()
+                self.wfile.write(json.dumps(self.payload).encode())
+            def log_message(self, *args):
+                pass
+        with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+            try:
+                config = {'url': f'http://127.0.0.1:{server.server_port}/prefix/', 'token': 'synthetic'}
+                self.assertEqual(runner.launch_code(config), ('a' * 32, 200))
+                self.assertEqual(server.seen, ('/prefix/api/house/bake-queue/launch-code', 'synthetic'))
+                Handler.payload = {'code': 'bad code'}
+                self.assertEqual(runner.launch_code(config), (None, 200))
+                Handler.code = 401
+                self.assertEqual(runner.launch_code(config), (None, 401))
+            finally:
+                server.shutdown(); thread.join()
+        with patch.object(runner, 'urlopen', side_effect=OSError('offline')):
+            self.assertEqual(runner.launch_code(config), (None, None))
+        with patch.object(runner, 'runner_request', return_value=(200, b'invalid JSON')):
+            self.assertEqual(runner.launch_code(config), (None, 200))
+
+    def test_install_checks_before_registration(self):
+        script = Path('tools/bake_runner/install.ps1').read_text(encoding='utf-8')
+        check = script.index('& $python $launcher --check')
+        refuse = script.index("throw 'The connection check failed. Check the URL and token.'")
+        self.assertLess(script.index('Copy-Item'), check)
+        self.assertLess(check, refuse)
+        self.assertLess(refuse, script.index('Register-ScheduledTask'))
+
     def test_startup_cleanup_failure_is_logged_and_supervision_continues(self):
         directory = Path(tempfile.gettempdir()) / 'synthetic-runner'
         config = {'url': 'http://host/', 'token': 'synthetic'}
@@ -176,8 +213,8 @@ class LauncherTests(unittest.TestCase):
     def test_job_containment_and_start_failures_have_distinct_logs(self):
         for containment in (False, True):
             process, logger = Mock(), Mock()
-            with patch.object(runner, 'check', return_value=0), patch.object(runner.subprocess, 'Popen', side_effect=None if containment else OSError('start failed'), return_value=process), patch.object(runner, 'chrome_job', side_effect=OSError('containment failed')):
-                self.assertEqual(runner.supervise(['chrome'], logger, {}, once=True), 1)
+            with patch.object(runner, 'launch_code', return_value=('one-code', 200)), patch.object(runner.subprocess, 'Popen', side_effect=None if containment else OSError('start failed'), return_value=process), patch.object(runner, 'chrome_job', side_effect=OSError('containment failed')):
+                self.assertEqual(runner.supervise(lambda code: ['chrome', code], logger, {}, once=True), 1)
             logger.error.assert_called_once_with('Could not contain Chrome in a job object' if containment else 'Chrome could not start')
             self.assertEqual(process.terminate.call_count, int(containment))
             self.assertEqual(process.wait.call_count, int(containment))

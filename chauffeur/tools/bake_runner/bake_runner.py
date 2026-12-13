@@ -50,10 +50,10 @@ def find_chrome(config, environ=None):
     raise FileNotFoundError('Chrome was not found; set chrome in config.json.')
 
 
-def chrome_args(chrome, config, profile, hostname):
+def chrome_args(chrome, config, profile, hostname, code):
     # This profile belongs only to the runner. Never reuse a person's Chrome
     # profile: its device identity could hide a revoked runner credential.
-    query = urlencode({'runner_token': config['token'], 'runner': hostname})
+    query = urlencode({'runner_code': code, 'runner': hostname})
     return [str(chrome), '--headless=new', '--use-angle=d3d11', '--enable-gpu-rasterization',
             '--ignore-gpu-blocklist', '--disable-background-timer-throttling',
             '--disable-renderer-backgrounding', '--no-first-run', '--user-data-dir=' + str(profile),
@@ -101,7 +101,7 @@ def profile_matches(command_line, profile):
 def stop_profile(profile):
     if os.name != 'nt':
         return
-    # Capture only in memory: command lines can contain the runner token.
+    # Capture only in memory: command lines can contain short-lived launch codes.
     result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
         "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"],
         capture_output=True, text=True, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -159,8 +159,12 @@ def chrome_job(process):
 def supervise(args, logger, config, once=False):
     attempt = 0
     while True:
-        while check(config, logger):
-            delay = restart_delay(attempt)
+        while True:
+            code, status = launch_code(config)
+            if code:
+                break
+            logger.info('Runner token refused' if status == 401 else 'Bake runner check failed: app unreachable or invalid response.')
+            delay = 60 if status == 401 else restart_delay(attempt)
             logger.info('Retrying app in %s seconds', delay)
             time.sleep(delay)
             attempt += 1
@@ -171,7 +175,7 @@ def supervise(args, logger, config, once=False):
         try:
             logger.info('Starting Chrome bake runner')
             # Chrome can print its startup URL on stderr; never retain it.
-            process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            process = subprocess.Popen(args(code), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             containing = True
             close_job = chrome_job(process)
             containing = False
@@ -201,22 +205,39 @@ def supervise(args, logger, config, once=False):
         attempt += 1
 
 
-def check(config, logger=None):
-    report = logger.info if logger else print
-    request = Request(urljoin(config['url'], 'api/house/bake-queue'), headers={'X-Runner-Token': config['token']})
+def runner_request(config, path, method='GET'):
+    request = Request(urljoin(config['url'], path), method=method,
+                      headers={'X-Runner-Token': config['token']})
     try:
         with urlopen(request, timeout=15) as response:
-            code = response.status
+            return response.status, response.read()
     except HTTPError as error:
         code = error.code
         error.close()
+        return code, b''
     except (OSError, URLError):
-        report('Bake runner check failed: app unreachable.')
-        return 1
+        return None, b''
+
+
+def launch_code(config):
+    status, body = runner_request(config, 'api/house/bake-queue/launch-code', 'POST')
+    if status == 200:
+        try:
+            code = json.loads(body).get('code')
+            if isinstance(code, str) and re.fullmatch(r'[A-Za-z0-9_-]{32}', code):
+                return code, status
+        except (ValueError, AttributeError):
+            pass
+    return None, status
+
+
+def check(config, logger=None):
+    report = logger.info if logger else print
+    code, _ = runner_request(config, 'api/house/bake-queue')
     if code == 200:
         report('Bake runner check: OK (HTTP 200).')
         return 0
-    report(f'Bake runner check failed: HTTP {code}.')
+    report(f'Bake runner check failed: HTTP {code}.' if code else 'Bake runner check failed: app unreachable.')
     return 1
 
 
@@ -239,7 +260,8 @@ def main(argv=None):
             stop_profile(directory / 'profile')
         except Exception:
             logger.error('Could not clean up an old runner Chrome')
-        command = chrome_args(find_chrome(config), config, directory / 'profile', socket.gethostname())
+        chrome = find_chrome(config)
+        command = lambda code: chrome_args(chrome, config, directory / 'profile', socket.gethostname(), code)
         return supervise(command, logger, config, once=args.once)
     except (ValueError, OSError, KeyError, subprocess.SubprocessError):
         # Do not print raw JSON/OS errors: they may contain config contents.
