@@ -126,7 +126,7 @@ await check('fix3_renewal_blips_only_abort_after_expiry_or_lost_lease',async()=>
    if(mode==='409')return new Response('',{status:409});
    if(mode==='other')return new Response('{"held":false}');
    if(mode==='expired')return new Response('',{status:503});
-   return new Response('{"held":true}');
+   return new Response('{"held":true,"continued":true}');
  };
  try{
    const value=await withBakeLease(api,'key','owner',()=>true,async check=>{
@@ -139,12 +139,12 @@ await check('fix3_renewal_blips_only_abort_after_expiry_or_lost_lease',async()=>
    mode='expired';renewCount=0;offset=0;
    await assert.rejects(withBakeLease(api,'key','owner',()=>true,async check=>{
      offset=40001;await check();assert.equal(renewCount,2,'overdue checkpoint re-acquires');
-     offset=110000;await check(); // transient failures still allow work inside grace
-     offset=120000;await check();return 'must not finish';
-   }),/HTTP 503/);
+     offset=49999;await check(); // transient errors are tolerated only below SAFE_MS
+     offset=50000;await check();return 'must not finish';
+   }),e=>e.status===409&&e.lapsed===true);
    mode='blips';renewCount=0;offset=0;
    assert.equal(await withBakeLease(api,'key','owner',()=>true,async check=>{
-     offset=40001;await check();await check();await check();
+     offset=40001;await check();offset=42001;await check();offset=46001;await check();
      assert.equal(renewCount,4,'overdue retries eventually renew');return 'finished';
    }),'finished');
    for(const fatal of ['401','409','other']){

@@ -431,7 +431,7 @@ def lease(key, owner, action):
         if held and held[0] != owner:
             return False, {'held': False, 'seconds': max(1, math.ceil(held[1] - now))}
         _LEASES[key] = (owner, now + LEASE_SECONDS)
-        return True, {'held': True, 'seconds': LEASE_SECONDS}
+        return True, {'held': True, 'seconds': LEASE_SECONDS, 'continued': held is not None}
 
 
 def read_manifest(key):

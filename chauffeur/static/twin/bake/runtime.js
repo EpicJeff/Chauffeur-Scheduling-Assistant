@@ -193,7 +193,16 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   let forceIntent = null, resumePending = false;
   const signOutMessage = 'Home Assistant signed this tab out. Open Chauffeur in Home Assistant (or use your usual app address), then press Resume.';
   const needsResume = () => allowed || canBake && !permissionChecked;
-  function clearRetry() { clearTimeout(retryTimer); retryTimer = null; retryAt = null; }
+  function clearRetry() { retryTimer = null; retryAt = null; }
+  function scheduleRetryTick() {
+    const token = {};
+    retryTimer = token;
+    sleep(1000).then(() => {
+      if (retryTimer !== token) return;
+      retryTimer = null;
+      retryTick();
+    });
+  }
   function clearFailure(source = null) {
     if (authPaused || layerOverflow || source && failureSource !== source) return;
     failure = ''; failureSource = null; errorReason = null;
@@ -208,7 +217,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       (retryBake ? run(false) : refresh()).catch(error => reportError(error, retryBake ? 'bake' : 'refresh'));
       return;
     }
-    showProgress(); retryTimer = setTimeout(retryTick, 1000);
+    showProgress(); scheduleRetryTick();
   }
   function reportError(error, source = 'refresh') {
     if (!valid()) return;
@@ -225,13 +234,13 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     else if (!manualWait && retryAttempts < 8) {
       const delay = [5000, 15000, 60000][retryAttempts] || 120000;
       retryAttempts++; retryAt = Date.now() + delay;
-      retryTimer = setTimeout(retryTick, 1000);
+      scheduleRetryTick();
     } else manualWait = true;
     console.error('House lighting bake failed:', error);
     showControls(); showProgress();
   }
   const onVisibility = () => {
-    if (retryAt !== null) { clearTimeout(retryTimer); retryTick(); }
+    if (retryAt !== null) { retryTimer = null; retryTick(); }
   };
   document.addEventListener?.('visibilitychange', onVisibility, { signal: halt.signal });
   const pageErrors = new Map(), etags = new Map(), present = new Set(), clones = [], textures = new Set();

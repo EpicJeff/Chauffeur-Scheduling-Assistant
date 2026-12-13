@@ -269,7 +269,7 @@ void main(){gl_FragColor = vec4(vec3(length(wp-source)/farPlane),1.0);}` });
     }
     const raw = new Uint16Array(size * size * 4);
     restore();
-    if (renderer.readRenderTargetPixelsAsync) await renderer.readRenderTargetPixelsAsync(target, 0, 0, size, size, raw);
+    if (!globalThis.document?.hidden && renderer.readRenderTargetPixelsAsync) await renderer.readRenderTargetPixelsAsync(target, 0, 0, size, size, raw);
     else renderer.readRenderTargetPixels(target, 0, 0, size, size, raw);
     const bytes = new Uint8Array(raw.length), irradiance = light.kind === 3 ? new Uint16Array(size * size) : null;
     for (let i = 0; i < raw.length; i++) {

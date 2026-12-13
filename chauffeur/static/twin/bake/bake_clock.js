@@ -1,19 +1,32 @@
 import { versioned } from './lightmap_material.js';
 
-let worker, attempted = false, nextId = 0;
+let worker, readyTimer, attempted = false, nextId = 0;
 const pending = new Map();
+function fail() {
+  clearTimeout(readyTimer);
+  worker?.terminate();
+  worker = null;
+  for (const task of pending.values()) {
+    task.timer = task.repeat ? setInterval(task.fn, task.ms) : setTimeout(task.fn, task.ms);
+  }
+  pending.clear();
+}
 function timerWorker() {
   if (!attempted) {
     attempted = true;
     try {
       worker = new Worker(versioned('./bake_clock_worker.js', import.meta.url), { type: 'module' });
-      worker.onmessage = ({ data: { id } }) => {
+      worker.onerror = worker.onmessageerror = fail;
+      worker.onmessage = ({ data }) => {
+        clearTimeout(readyTimer);
+        const id = data?.id;
         const task = pending.get(id);
         if (!task) return;
         if (!task.repeat) pending.delete(id);
         task.fn();
       };
-    } catch { worker = null; }
+      readyTimer = setTimeout(fail, 2000);
+    } catch { fail(); }
   }
   return worker;
 }
@@ -23,8 +36,8 @@ export function sleep(ms) {
   if (!w) return new Promise(resolve => setTimeout(resolve, ms));
   return new Promise(resolve => {
     const id = ++nextId;
-    pending.set(id, { fn: resolve });
-    w.postMessage({ kind: 'sleep', id, ms });
+    pending.set(id, { fn: resolve, ms });
+    try { w.postMessage({ kind: 'sleep', id, ms }); } catch { fail(); }
   });
 }
 
@@ -32,9 +45,14 @@ export function every(ms, fn) {
   const w = timerWorker();
   if (!w) { const timer = setInterval(fn, ms); return () => clearInterval(timer); }
   const id = ++nextId;
-  pending.set(id, { fn, repeat: true });
-  w.postMessage({ kind: 'every', id, ms });
-  return () => { pending.delete(id); w.postMessage({ kind: 'stop', id }); };
+  const task = { fn, repeat: true, ms, timer: null };
+  pending.set(id, task);
+  try { w.postMessage({ kind: 'every', id, ms }); } catch { fail(); }
+  return () => {
+    pending.delete(id);
+    if (worker === w) w.postMessage({ kind: 'stop', id });
+    else clearInterval(task.timer);
+  };
 }
 
 export function yieldTask() {

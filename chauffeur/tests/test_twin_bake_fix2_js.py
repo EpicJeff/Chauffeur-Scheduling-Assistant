@@ -34,7 +34,7 @@ await check('lease_age_uses_acquire_and_renew_send_times',async()=>{
  const api=async(path,init)=>{
    if(JSON.parse(init.body).action==='release')return new Response('{}');
    count++;if(delayedAcquire)clock=41000;else if(count>1)clock=55000;
-   return new Response('{"held":true}');
+   return new Response('{"held":true,"continued":true}');
  };
  try{
    await withBakeLease(api,'key','desk',()=>true,async()=>{worked=true;});
@@ -48,7 +48,7 @@ await check('lease_age_uses_acquire_and_renew_send_times',async()=>{
    assert.equal(count,3,'renewal age uses send time and re-acquires at sixty seconds');
  }finally{globalThis.setInterval=nativeSet;globalThis.clearInterval=nativeClear;Date.now=now;}
 });
-await check('failed_renewals_only_fail_after_three_lost_intervals',async()=>{
+await check('failed_renewals_fail_at_safe_boundary',async()=>{
  const nativeSet=setInterval,nativeClear=clearInterval,now=Date.now;let tick,clock=0,count=0;
  globalThis.setInterval=fn=>{tick=fn;return {};};globalThis.clearInterval=()=>{};Date.now=()=>clock;
  const api=async(path,init)=>JSON.parse(init.body).action==='release'||++count===1
@@ -57,8 +57,8 @@ await check('failed_renewals_only_fail_after_three_lost_intervals',async()=>{
    await assert.rejects(withBakeLease(api,'key','desk',()=>true,async check=>{
      clock=20000;tick();await check();clock=39999;await check();clock=40000;await check();
      assert.equal(count,3,'forty-second checkpoint re-acquires instead of expiring');
-     clock=119999;await check();clock=120000;await check();
-   }),/HTTP 503/);
+     clock=49999;await check();clock=50000;await check();
+   }),e=>e.status===409&&e.lapsed===true);
  }finally{globalThis.setInterval=nativeSet;globalThis.clearInterval=nativeClear;Date.now=now;}
 });
 await check('write_owner_and_conflict_abort_without_light_receipt',async()=>{
