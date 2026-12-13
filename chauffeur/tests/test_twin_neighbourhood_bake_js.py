@@ -166,6 +166,10 @@ const measurements=[];
 function wallCoverage(source,plan){
  const b=plan.buildings[0],ft=.3048,material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
  const meshes=Object.values(source).filter(g=>['cladding','trim','glass','door','garage'].includes(g.userData.slot.slot)).map(g=>new THREE.Mesh(g,material));
+ // A lower cross-gable can reach a higher wall storey. Exclude that storey's
+ // real apertures too; otherwise recessed glass is misreported as lost siding.
+ const apertures=b.openings.map(o=>{const w=b.walls.find(w=>w.id===o.wall),l=b.levels.find(l=>l.id===w.level),length=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
+  return {o,w,l,dx:(w.to[0]-w.from[0])/length,dy:(w.to[1]-w.from[1])/length};});
  let hits=0,total=0,gableHits=0,gableTotal=0;const missing=[];
  try{for(const w of b.walls.filter(w=>w.exterior)){
   const level=b.levels.find(l=>l.id===w.level),outline=level.outline;
@@ -182,7 +186,8 @@ function wallCoverage(source,plan){
   for(const {height,gable} of rows)for(let along=1;along<length;along+=1){
    const x=w.from[0]+dx*along,y=w.from[1]+dy*along;
    if(gable&&(R.heightAt([gable],x,y)??-Infinity)<=height+.1)continue;
-   if(b.openings.some(o=>o.wall===w.id&&Math.abs(along-o.at)<o.width/2+1e-6&&height>=level.elevation+o.sill&&height<=level.elevation+o.head))continue;
+   if(apertures.some(({o,w,l,dx,dy})=>Math.abs((x-w.from[0])*dy-(y-w.from[1])*dx)<1e-6
+    &&Math.abs((x-w.from[0])*dx+(y-w.from[1])*dy-o.at)<o.width/2+1e-6&&height>=l.elevation+o.sill&&height<=l.elevation+o.head))continue;
    const origin=new THREE.Vector3((w.from[0]+dx*along)*ft,height*ft,-(w.from[1]+dy*along)*ft).addScaledVector(outward,3*ft);
    // The outer skin sits half the .5 ft wall out from the centreline, so the
    // first surface must be 2.75 ft away: skins on the inner face (walls built
@@ -229,7 +234,7 @@ for(const type of kitFixtures()){
  const plan=typePlan(type),building=plan.buildings[0];openingChecks(building,type.id);
  const b=await bakeType(plan,kit,'high');checkReleased();quality(b,type.id);verify(()=>continuity(b.source,plan,type.id));
  assert.equal(tri(slotGeometry(b.source,'garage'))>0,building.openings.some(o=>o.kind==='garage'),type.id+' planned garage survives bake');
- if(type.spec.chimney)assert.ok(Object.values(b.slots).some(s=>s.slot==='cladding'&&s.id==='red_brick_03'),'chimney survives exterior extraction');
+ if(type.spec.chimney)assert.ok(Object.values(b.slots).some(s=>s.slot==='cladding'&&s.id===plan.buildings[0].chimneys[0].material.id),'chimney survives exterior extraction');
  verify(()=>roofContinuity(b.source,plan,type.id));measurements.push({style:'forced',tier:'high',type:type.id,kit:type.spec.kit,...b.stats});release(b);
 }
 for(const [style,{records}]of Object.entries(input.fixtures))for(const tier of ['high','low']){
@@ -257,7 +262,7 @@ console.log('MEASUREMENTS '+JSON.stringify(measurements));
 const kitTris=Object.fromEntries([...kits.keys()].map(id=>{
  const m=measurements.find(m=>m.kit===id&&m.tier==='high');return [id,{triangles:Object.values(m.triangles.source).reduce((a,b)=>a+b,0),build_ms:m.build_ms}];
 }));
-assert.equal(Object.keys(kitTris).length,4);console.log('KIT_TRIS '+JSON.stringify(kitTris));
+assert.equal(Object.keys(kitTris).length,24);console.log('KIT_TRIS '+JSON.stringify(kitTris));
 console.log('QUALITY_FAILURES '+JSON.stringify([...new Set(failures)]));
 assert.deepEqual([...new Set(failures)],[],'source quality gates');
 """
@@ -285,7 +290,7 @@ if __name__ == '__main__':
     # so this geometry benchmark needs neither a browser nor network/storage.
     manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
     kit['manifest'] = {key: {**value, 'files': {}} for key, value in manifest.items()}
-    code, out = run_node(DRIVER, dict(root=ROOT.as_posix(), fixtures=fixtures(), kit=kit), timeout=240)
+    code, out = run_node(DRIVER, dict(root=ROOT.as_posix(), fixtures=fixtures(), kit=kit), timeout=1200)
     print(out)
     hook_code, hook_out = hook_test()
     print(hook_out)

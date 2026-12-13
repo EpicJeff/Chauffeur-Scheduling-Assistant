@@ -1,7 +1,9 @@
 {
   "version": 1,
   "source": {
-    "kind": "library"
+    "kind": "library",
+    "era": "1990-present",
+    "notes": "Two-storey hip-roof main block with a prominent front garage."
   },
   "main": {
     "storeys": [

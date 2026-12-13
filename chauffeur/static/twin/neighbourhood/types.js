@@ -304,7 +304,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       ?[lowSide==='x1'?x1-.5:x0+.5,y0+.5+(width-1)*i/spans]:[x0+.5+(width-1)*i/spans,y0+.5],size:.5}));
     porches.push({id,name:'Front porch',level:'L0',polygon:rectangle(rect),floor:1,columns,stairs:[],gutter:false});
     if(kind!=='stoop'){const s={id:id+'-roof',roof:id+'-roof',level:'L0',kind:kind==='portico'?'gable':'shed',rect:copy(rect),ridge:(kind==='portico')!==!!axis?'y':'x',plate:8,pitch:kind==='portico'?4:2,low_side:lowSide,overhang:.5,porch:true,support:{kind:'post',count:0},gutters:{x0:false,x1:false,y0:false,y1:false}};
-      s.plate-=Math.max(0,ridgeHeight(s)-ridgeHeight(sections[0])+.5);sections.push(s);}
+      s.plate-=Math.max(0,ridgeHeight(s)-ridgeHeight(sections[0])+.5);sections.push(s);return s;}
   }
   for(const b of blocks.filter(b=>b.role==='porch'))porch(b.rect);
   if(spec.porch&&!blocks.some(b=>b.role==='porch')&&entry){
@@ -314,10 +314,21 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
     if(dx>.9){const [x0,y0,x1]=main.rect,depth=spec.porch.depth_ft,kind=spec.porch.kind,cx=a[0]+at;
       const width=kind==='stoop'?6:kind==='portico'?Math.min(8,e.length-1):kind==='shed'?(x1-x0)*2/3:x1-x0;
       const centre=['stoop','portico'].includes(kind)?cx:(x0+x1)/2;
-      porch([Math.max(a[0],centre-width/2),a[1]-depth,Math.min(e.b[0],centre+width/2),a[1]],kind);
+      const frontRoof=porch([Math.max(a[0],centre-width/2),a[1]-depth,Math.min(e.b[0],centre+width/2),a[1]],kind);
       if(kind==='wrap'){
-        porch([x0-depth,y0-depth,x0,y0],kind); // Continuous floor around the corner.
-        porch([x0-depth,y0,x0,y0+(main.rect[3]-y0)/2],kind,1,'x0');
+        const corner=porches.length;
+        const cornerRoof=porch([x0-depth,y0-depth,x0,y0],kind);
+        const sideRoof=porch([x0-depth,y0,x0,y0+(main.rect[3]-y0)/2],kind,1,'x0');
+        if(cornerRoof&&sideRoof&&porches.length===corner+2){
+          const frontLeg=frontRoof||cornerRoof;
+          if(frontRoof)sections.splice(sections.indexOf(cornerRoof),1); // Keep its floor/posts; the legs cover its roof.
+          // Both sheds extend over the corner. The ordinary outside-corner
+          // mitre keeps min(front plane, side plane), with one owner at ties.
+          // Shared low-edge plate/pitch makes the two runs meet on a hip.
+          frontLeg.rect[0]=x0-depth;sideRoof.rect[1]=y0-depth;
+          const plate=Math.min(frontLeg.plate,sideRoof.plate);
+          for(const roof of [frontLeg,sideRoof])Object.assign(roof,{plate,pitch:2,roof:'wrap-roof',roof_group:'wrap-roof'});
+        }
       }
     } else if(['stoop','portico'].includes(spec.porch.kind)){
       const {kind,depth_ft:depth}=spec.porch,width=Math.min(kind==='stoop'?6:8,e.length-1);

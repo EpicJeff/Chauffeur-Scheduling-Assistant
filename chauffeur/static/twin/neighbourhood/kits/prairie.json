@@ -1,0 +1,253 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "library",
+    "era": "1900-1925",
+    "notes": "Very low hip, expansive eaves, paired window bands and a lower side wing."
+  },
+  "main": {
+    "storeys": [
+      [
+        2,
+        1
+      ]
+    ],
+    "roof": {
+      "form": [
+        [
+          "hip",
+          1
+        ]
+      ],
+      "ridge": [
+        [
+          "along",
+          1
+        ]
+      ],
+      "pitch": [
+        3,
+        4
+      ],
+      "eave_ft": [
+        2.5,
+        4
+      ]
+    }
+  },
+  "parts": [
+    {
+      "role": "wing",
+      "chance": 1,
+      "side": [
+        [
+          "left",
+          1
+        ],
+        [
+          "right",
+          1
+        ]
+      ],
+      "width": [
+        0.35,
+        0.45
+      ],
+      "depth": [
+        0.65,
+        0.85
+      ],
+      "storeys": [
+        [
+          1,
+          1
+        ]
+      ],
+      "roof": {
+        "form": [
+          [
+            "hip",
+            1
+          ]
+        ],
+        "ridge": [
+          [
+            "along",
+            1
+          ]
+        ],
+        "pitch": [
+          3,
+          4
+        ],
+        "eave_ft": [
+          2,
+          3
+        ]
+      }
+    }
+  ],
+  "cladding": {
+    "lower": [
+      [
+        "stucco",
+        1
+      ],
+      [
+        "brick",
+        1
+      ]
+    ],
+    "upper": null,
+    "split": [
+      [
+        "none",
+        1
+      ]
+    ],
+    "front_only": 0
+  },
+  "roof_material": [
+    [
+      "asphalt_shingle",
+      1
+    ]
+  ],
+  "openings": {
+    "window": {
+      "width_ft": [
+        3,
+        4
+      ],
+      "height_ft": [
+        3,
+        4
+      ],
+      "spacing_ft": [
+        8,
+        11
+      ],
+      "grid": [
+        [
+          "prairie",
+          1
+        ]
+      ],
+      "shutters": 0,
+      "shutter_style": [
+        [
+          "louvred",
+          1
+        ],
+        [
+          "panel",
+          1
+        ]
+      ],
+      "paired": 0.95
+    },
+    "door": {
+      "place": [
+        [
+          "side",
+          1
+        ]
+      ],
+      "style": [
+        [
+          "glass",
+          1
+        ]
+      ]
+    },
+    "garage": {
+      "chance": 0,
+      "doors": [
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ]
+      ],
+      "width_ft": [
+        8,
+        9
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    }
+  },
+  "features": {
+    "chimney": {
+      "chance": 0,
+      "place": [
+        [
+          "end_wall",
+          1
+        ]
+      ],
+      "material": [
+        [
+          "brick",
+          1
+        ]
+      ]
+    },
+    "porch": {
+      "chance": 0.75,
+      "kind": [
+        [
+          "portico",
+          1
+        ]
+      ],
+      "depth_ft": [
+        4,
+        6
+      ]
+    },
+    "dormers": {
+      "chance": 0,
+      "count": [
+        2,
+        2
+      ],
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ]
+    }
+  },
+  "palette": {
+    "walls": [
+      "#c4b48e",
+      "#b9ac8e",
+      "#c9c2a6",
+      "#abaf9b"
+    ],
+    "trim": [
+      "#62543e",
+      "#514e3e"
+    ],
+    "door": [
+      "#53443c",
+      "#364b43"
+    ],
+    "roof": [
+      "#454544",
+      "#655d53"
+    ],
+    "jitter": 0.06
+  },
+  "id": "prairie",
+  "name": "Prairie"
+}

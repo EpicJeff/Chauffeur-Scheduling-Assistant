@@ -1,7 +1,9 @@
 {
   "version": 1,
   "source": {
-    "kind": "library"
+    "kind": "library",
+    "era": "1900-1940",
+    "notes": "Gambrel roof and lap siding with front dormers."
   },
   "main": {
     "storeys": [

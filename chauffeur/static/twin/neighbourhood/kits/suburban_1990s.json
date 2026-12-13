@@ -1,0 +1,249 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "library",
+    "era": "1985-2000",
+    "notes": "Two-storey vinyl-like lap siding with shuttered windows and a front gable two-door garage."
+  },
+  "main": {
+    "storeys": [
+      [
+        2,
+        1
+      ]
+    ],
+    "roof": {
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ],
+      "ridge": [
+        [
+          "along",
+          1
+        ]
+      ],
+      "pitch": [
+        5,
+        8
+      ],
+      "eave_ft": [
+        0.5,
+        1
+      ]
+    }
+  },
+  "parts": [
+    {
+      "role": "garage",
+      "chance": 1,
+      "side": [
+        [
+          "front-left",
+          1
+        ],
+        [
+          "front-right",
+          1
+        ]
+      ],
+      "width": [
+        0.6,
+        0.76
+      ],
+      "depth": [
+        0.5,
+        0.7
+      ],
+      "storeys": [
+        [
+          1,
+          1
+        ]
+      ],
+      "roof": {
+        "form": [
+          [
+            "gable",
+            1
+          ]
+        ],
+        "ridge": [
+          [
+            "across",
+            1
+          ]
+        ],
+        "pitch": [
+          5,
+          7
+        ],
+        "eave_ft": [
+          0.5,
+          1
+        ]
+      }
+    }
+  ],
+  "cladding": {
+    "lower": [
+      [
+        "lap_siding",
+        1
+      ]
+    ],
+    "upper": null,
+    "split": [
+      [
+        "none",
+        1
+      ]
+    ],
+    "front_only": 0
+  },
+  "roof_material": [
+    [
+      "asphalt_shingle",
+      1
+    ]
+  ],
+  "openings": {
+    "window": {
+      "width_ft": [
+        2.5,
+        3.25
+      ],
+      "height_ft": [
+        4,
+        5
+      ],
+      "spacing_ft": [
+        7,
+        10
+      ],
+      "grid": [
+        [
+          "top_only",
+          1
+        ]
+      ],
+      "shutters": 0.85,
+      "shutter_style": [
+        [
+          "louvred",
+          1
+        ],
+        [
+          "panel",
+          1
+        ]
+      ],
+      "paired": 0.1
+    },
+    "door": {
+      "place": [
+        [
+          "centre",
+          1
+        ]
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    },
+    "garage": {
+      "chance": 0,
+      "doors": [
+        [
+          2,
+          1
+        ]
+      ],
+      "width_ft": [
+        8,
+        9
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    }
+  },
+  "features": {
+    "chimney": {
+      "chance": 0,
+      "place": [
+        [
+          "end_wall",
+          1
+        ]
+      ],
+      "material": [
+        [
+          "brick",
+          1
+        ]
+      ]
+    },
+    "porch": {
+      "chance": 1,
+      "kind": [
+        [
+          "portico",
+          1
+        ],
+        [
+          "stoop",
+          1
+        ]
+      ],
+      "depth_ft": [
+        4,
+        6
+      ]
+    },
+    "dormers": {
+      "chance": 0,
+      "count": [
+        2,
+        2
+      ],
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ]
+    }
+  },
+  "palette": {
+    "walls": [
+      "#ccd3cf",
+      "#d8cfb9",
+      "#b7c4cc",
+      "#d7d5ca"
+    ],
+    "trim": [
+      "#f4efe4",
+      "#ddd9cc"
+    ],
+    "door": [
+      "#53443c",
+      "#364b43"
+    ],
+    "roof": [
+      "#454544",
+      "#655d53"
+    ],
+    "jitter": 0.06
+  },
+  "id": "suburban_1990s",
+  "name": "1990s suburban"
+}

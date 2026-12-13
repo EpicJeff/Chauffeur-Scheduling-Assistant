@@ -55,6 +55,19 @@ let failed = 0;
 const test = (name, fn) => { try { fn(); console.log('ok', name); } catch (e) { failed++; console.log('FAIL', name, e.message); } };
 const kit = input.kit, fp = {width_ft: 44, depth_ft: 30};
 
+test('all 24 library files validate and carry provenance', () => {
+  const directory = pathToFileURL(input.root + '/static/twin/neighbourhood/kits/');
+  const index = JSON.parse(readFileSync(new URL('index.json', directory), 'utf8'));
+  assert.equal(index.kits.length, 24); assert.equal(new Set(index.kits).size, 24);
+  assert.deepEqual(index.kits.slice(0, 4), ['ranch', 'dutch_colonial', 'craftsman', 'suburban_garage']);
+  for (const id of index.kits) {
+    const library = JSON.parse(readFileSync(new URL(id + '.json', directory), 'utf8'));
+    assert.equal(library.id, id); assert.deepEqual(k.kitProblems(library), [], id);
+    assert.equal(library.source.kind, 'library');
+    assert.ok(library.source.era?.trim(), id + ' era'); assert.ok(library.source.notes?.trim(), id + ' notes');
+  }
+});
+
 test('the sample kit validates', () => assert.deepEqual(k.kitProblems(kit), []));
 test('kit problems are named per part', () => {
   const cases = {

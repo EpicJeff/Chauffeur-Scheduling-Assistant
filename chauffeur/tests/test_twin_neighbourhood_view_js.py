@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = GEOMETRY.split('const data=fixture();')[0].replace(
     "if (spec === 'three')", "if (spec.startsWith('three/addons/')) return {url:pathToFileURL(input.root+'/static/vendor/three-r187/addons/'+spec.slice(13)).href,shortCircuit:true};\n    if (spec === 'three')") + r"""
 globalThis.window={chfBase:'../'};
+const libraryIds=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/kits/index.json','utf8')).kits;
+const libraryMix=libraryIds.map(kit=>({kit,weight:1})),kitLoads=libraryIds.length+1;
 const THREE=await import('three');
 // Observe the real mount's house slices without adding production telemetry.
 registerHooks({resolve(spec,ctx,next){
@@ -453,7 +455,7 @@ await check('kit failures retain shells; valid mix changes rebuild with one kit 
  let calls=0,payload={...d,mix:[{kit:'ranch',weight:1}]};
  const v=mount(null,{kit:input.kit,fetchData:async()=>payload,fetchKitJson:async url=>{calls++;return JSON.parse(readFileSync(url,'utf8'));}});assert.equal(await v.ready,true);
  const first=v.group.children.filter(o=>o.isBatchedMesh),before=calls;payload={...d,mix:[{kit:'dutch_colonial',weight:1}]};assert.equal(await v.reload(),true);
- assert.equal(calls,before);assert.equal(calls,5);assert.ok(first.every(o=>o._matricesTexture===null));assert.ok(v.group.children.some(o=>o.isBatchedMesh));v.dispose();
+ assert.equal(calls,before);assert.equal(calls,kitLoads);assert.ok(first.every(o=>o._matricesTexture===null));assert.ok(v.group.children.some(o=>o.isBatchedMesh));v.dispose();
 });
 await check('a type-selection error recovers without leaving a kit retry pending',async()=>{
  const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];let calls=0,attempts=0;
@@ -461,12 +463,12 @@ await check('a type-selection error recovers without leaving a kit retry pending
  globalThis.observeHouseTypes=()=>{if(++attempts===1)throw Error('transient type selection');};
  const v=mount(d,{kit:input.kit,fetchKitJson:async url=>{calls++;return JSON.parse(readFileSync(url,'utf8'));}});
  try{
-  assert.equal(await v.ready,true);assert.match(v.metrics.error,/transient type selection/);assert.equal(calls,5);
+  assert.equal(await v.ready,true);assert.match(v.metrics.error,/transient type selection/);assert.equal(calls,kitLoads);
   assert.equal(await v.setStage({...stage,radius:451}),true);assert.equal(v.metrics.error,undefined);
   assert.ok(v.group.children.some(o=>o.isBatchedMesh));assert.equal(attempts,2);
   const meshes=[...v.group.children];clock+=30001;
   assert.equal(await v.reload(),true);assert.equal(await v.setStage({...stage,radius:451}),true);
-  assert.equal(calls,5);assert.equal(attempts,2,'successful type selection clears retry state');
+  assert.equal(calls,kitLoads);assert.equal(attempts,2,'successful type selection clears retry state');
   assert.equal(v.group.children.length,meshes.length);
   v.group.children.forEach((o,i)=>assert.equal(o,meshes[i],'same-stamp refresh retains each mesh'));
  }finally{v.dispose();Date.now=now;delete globalThis.observeHouseTypes;}
@@ -481,7 +483,7 @@ await check('rejected kit index retries on a later refresh with the same stamp',
   const shells=[...v.group.children];assert.equal(await v.reload(),true);assert.equal(calls,1);
   assert.deepEqual(v.group.children,shells,'back-off keeps existing shells');
   clock+=30000;
-  assert.equal(await v.reload(),true);assert.equal(calls,6);assert.equal(v.metrics.error,undefined);
+  assert.equal(await v.reload(),true);assert.equal(calls,kitLoads+1);assert.equal(v.metrics.error,undefined);
   assert.ok(v.group.children.some(o=>o.isBatchedMesh),'retry replaces shells');
  }finally{v.dispose();Date.now=now;}
 });
@@ -508,9 +510,9 @@ await check('empty, partial and invalid kit files retry with 30-second back-off'
    clock+=29999;assert.equal(await v.reload(),true);assert.equal(calls,before);
    // A changed stage still builds without re-fetching during back-off.
    assert.equal(await v.setStage({...stage,radius:451}),true);assert.equal(calls,before);
-   clock+=1;assert.equal(await v.setStage({...stage,radius:451}),true);assert.equal(calls,before+(mode==='empty'?1:5),'persistent failure retries after 30 seconds');
+   clock+=1;assert.equal(await v.setStage({...stage,radius:451}),true);assert.equal(calls,before+(mode==='empty'?1:kitLoads),'persistent failure retries after 30 seconds');
    recovered=true;const failedCalls=calls;clock+=30000;
-   assert.equal(await v.reload(),true);assert.equal(calls,failedCalls+5);
+   assert.equal(await v.reload(),true);assert.equal(calls,failedCalls+kitLoads);
    assert.equal(v.metrics.error,undefined);assert.ok(v.group.children.some(o=>o.isBatchedMesh));
    const goodCalls=calls;clock+=30000;assert.equal(await v.reload(),true);assert.equal(calls,goodCalls,'success stays cached');
   }finally{v.dispose();}
@@ -524,7 +526,7 @@ await check('server mix preserves known weights and defaults only without valid 
   selected=null;const v=mount({...d,mix:supplied},{kit:input.kit});
   try{
    assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);assert.ok(selected?.types.length);
-   assert.deepEqual(selected.mix,expected||['ranch','dutch_colonial','craftsman','suburban_garage'].map(kit=>({kit,weight:1})));
+   assert.deepEqual(selected.mix,expected||libraryMix);
    assert.ok(selected.types.every(t=>selected.mix.some(e=>e.kit===t.spec.kit)));
   }finally{v.dispose();}
  }}finally{delete globalThis.observeHouseTypes;}
@@ -548,12 +550,14 @@ await check('dense typed budgets measured at every candidate distance on high an
  const {NEAR_FT,NEAR_MAX}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/view.js').href);
  const lotPlan={buildings:[],site:{lot:ring(-50,-75,100,150),grade_marks:[]}};
  const lotDistance=([x,y])=>Math.hypot(Math.max(-50-x,0,x-50),Math.max(-75-y,0,y-75));
- for(const tier of ['high','low']){
-  const data=tier==='low'?{...mixed,houses:[...mixed.houses].sort((a,b)=>Math.hypot(...a.local.origin)-Math.hypot(...b.local.origin)).slice(0,180)}:mixed;
+ for(const variant of ['default','all24'])for(const tier of ['high','low']){
+  const candidate=variant==='all24'?{...mixed,mix:libraryMix}:mixed;
+  const data=tier==='low'?{...candidate,houses:[...candidate.houses].sort((a,b)=>Math.hypot(...a.local.origin)-Math.hypot(...b.local.origin)).slice(0,180)}:candidate;
+  if(variant==='all24'){assert.equal(data.mix.length,24);assert.ok(data.mix.every(e=>e.weight===1));}
   const v=mount(data,{plan:lotPlan,tier,kit:input.kit});assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);
   const typed=v.group.children.filter(o=>o.isBatchedMesh),twins=new Set(typed.flatMap(o=>o.userData.instances.map(i=>i.house)));
   const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
-  const row={tier,nearCount:twins.size,houseTriangles:houses.reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0),houseDraws:houses.filter(o=>o.isBatchedMesh||o.geometry.drawRange.count>0).length,...v.counts()};
+  const row={variant,tier,nearCount:twins.size,houseTriangles:houses.reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0),houseDraws:houses.filter(o=>o.isBatchedMesh||o.geometry.drawRange.count>0).length,...v.counts()};
   console.log('LOT_DENSE_BUDGET '+JSON.stringify(row));
   if(tier==='high'){
    const candidates=[...new Set(houses.flatMap(o=>o.userData.shellRanges?.map(r=>r.house)||[]))]
