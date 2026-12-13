@@ -2230,10 +2230,14 @@ def house_twin_bake_runner_page(request: Request):
     who = auth.identify(request.headers, request.query_params, method='GET', path_template='/house/twin/bake-runner')
     token = request.headers.get('x-runner-token') or request.query_params.get('runner_token')
     if who.get('runner') and token:
-        stored_hash = (storage.get_settings() or {})['bake_runner_token_hash']
-        response.set_cookie('chf_bake_runner', auth.runner_page_cookie(stored_hash), httponly=True, samesite='strict',
-                            secure=request.url.scheme == 'https' or request.headers.get('x-forwarded-proto', '').lower() == 'https',
-                            path=None)
+        try:
+            stored_hash = (storage.get_settings() or {}).get('bake_runner_token_hash')
+        except Exception:
+            stored_hash = None
+        if stored_hash:
+            response.set_cookie('chf_bake_runner', auth.runner_page_cookie(str(stored_hash)), httponly=True, samesite='strict',
+                                secure=request.url.scheme == 'https' or request.headers.get('x-forwarded-proto', '').split(',')[0].strip().lower() == 'https',
+                                path=None)
     response.headers['Cache-Control'] = 'no-store'
     response.headers['Referrer-Policy'] = 'no-referrer'
     return response

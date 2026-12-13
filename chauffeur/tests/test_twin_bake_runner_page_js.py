@@ -14,7 +14,7 @@ const response = (v,status=200)=>new Response(JSON.stringify(v),{status});
 const job={id:'job1',round:7,key:'exact-key'};
 const house={plan:{buildings:[]},round:7,kit_id:'kit',live:{available:true,markers:[]},revision:{round:7},site:{},stage:{radius:50}};
 function harness(extra={}){
- let now=0,events=[],delays=[],messages=[],reloads=0,disposed=0,cancelled=0,bakes=0,progressCalls=0,finishCalls=0;
+ let now=0,events=[],delays=[],messages=[],errors=[],reloads=0,disposed=0,cancelled=0,bakes=0,progressCalls=0,finishCalls=0;
  const api=async(path,init={})=>{
   events.push([path,init.body && JSON.parse(init.body)]);
   if(extra.deny?.(path))throw Object.assign(new Error('refused'),{status:401});
@@ -33,8 +33,9 @@ function harness(extra={}){
   await progress({done:1,total:2,phase:'bake'},true);
   if(signal.aborted)return;
   await progress({done:2,total:2,phase:'complete'},true);
- },now:()=>now,sleep:async ms=>{delays.push(ms);now+=ms;},status:s=>messages.push(s),reload:()=>reloads++});
- return {runner,events,delays,messages,get counts(){return {reloads,disposed,cancelled,bakes};}};
+ },now:()=>now,sleep:async ms=>{delays.push(ms);now+=ms;},status:s=>messages.push(s),reload:()=>reloads++,
+ lastError:extra.lastError,rememberError:s=>errors.push(s)});
+ return {runner,events,delays,messages,errors,get counts(){return {reloads,disposed,cancelled,bakes};}};
 }
 await test('token stripped, retained through reload, runner default',()=>{
  const items=new Map(),storage={getItem:k=>items.get(k),setItem:(k,v)=>items.set(k,v)};
@@ -103,19 +104,30 @@ await test('single progress 503 recovers and finishes ok',async()=>{
 await test('three consecutive progress failures finish failed',async()=>{
  const h=harness({progressStatus:()=>503});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.counts.reloads,1);
 });
-await test('sixty seconds without heartbeat aborts even before three failures',async()=>{
- const native=globalThis.setInterval,clear=globalThis.clearInterval;let tick,now=0,finished,aborted=false;
- globalThis.setInterval=fn=>(tick=fn,1);globalThis.clearInterval=()=>{};
- const r=createRunner({runner:'pc',now:()=>now,status(){},reload(){},sleep:async()=>{},
-  api:async(p,i)=>{if(p.endsWith('/claim'))return response({job});if(p.endsWith('/house'))return response(house);if(p.endsWith('/finish'))finished=JSON.parse(i.body);return response({});},
-  mount:async()=>({view:{},dispose(){}}),bake:async(v,a,report,signal)=>{now=60000;tick();aborted=signal.aborted;}});
- try{await r.step();assert.equal(aborted,true);assert.equal(finished.ok,false);assert.match(finished.error,/60 seconds/);}
- finally{globalThis.setInterval=native;globalThis.clearInterval=clear;}
+await test('long stall attempts heartbeat before faulting; only a failed send faults',async()=>{
+ for(const fails of [false,true]){
+  const native=globalThis.setInterval,clear=globalThis.clearInterval;let tick,now=0,finished,aborted=false,attempts=0;
+  globalThis.setInterval=fn=>(tick=fn,1);globalThis.clearInterval=()=>{};
+  const r=createRunner({runner:'pc',now:()=>now,status(){},reload(){},sleep:async()=>{},
+   api:async(p,i)=>{if(p.endsWith('/claim'))return response({job});if(p.endsWith('/house'))return response(house);if(p.endsWith('/finish'))finished=JSON.parse(i.body);if(p.endsWith('/progress')){attempts++;return response({},fails&&now>=60000?503:200);}return response({});},
+   mount:async()=>({view:{},dispose(){}}),bake:async(v,a,report,signal)=>{
+    now=70000;assert.equal(signal.aborted,false);assert.equal(attempts,1);tick();
+    // Drain the timer's attempted heartbeat and its rejection handler.
+    try{await report({done:0,total:1,phase:'bake'});}catch{}
+    await Promise.resolve();aborted=signal.aborted;
+   }});
+  try{await r.step();assert.equal(attempts,2);assert.equal(aborted,fails);assert.equal(finished.ok,!fails);if(fails)assert.match(finished.error,/HTTP 503/);}
+  finally{globalThis.setInterval=native;globalThis.clearInterval=clear;}
+ }
 });
 await test('finish retries then reloads, including exhausted retry budget',async()=>{
  for(const status of [n=>n===1?503:200,()=>503]){
   const h=harness({finishStatus:status});await h.runner.step();assert.equal(h.counts.reloads,1);assert.equal(h.delays[0],10000);
   if(h.delays.length>1){assert.equal(h.delays.reduce((a,b)=>a+b,0),300000);assert.equal(h.delays[1],30000);}
+  if(h.delays.length===1){
+   assert.deepEqual(h.errors,[]);assert.ok(h.messages.some(s=>s.includes('HTTP 503')));
+   const reloaded=harness({idle:true,lastError:h.errors.at(-1)});await reloaded.runner.step();assert.equal(reloaded.messages[0],'idle');
+  }else{assert.equal(h.errors.length,1);assert.match(h.errors[0],/HTTP 503/);}
  }
 });
 await test('probe waits for 200 before exactly one reload; 401 uses sixty seconds',async()=>{
@@ -134,6 +146,21 @@ await test('software GPU never claims; hardware GPU is named in idle status',asy
  const h=harness({idle:true,renderer:'ANGLE NVIDIA D3D11'});await h.runner.step();assert.match(h.messages[0],/idle; ANGLE NVIDIA D3D11/);
  let released=0;
  assert.equal(gpuRenderer({createElement:()=>({getContext:()=>({getExtension:n=>n==='WEBGL_debug_renderer_info'?{UNMASKED_RENDERER_WEBGL:7}:{loseContext(){released++;}},getParameter:n=>{assert.equal(n,7);return 'NVIDIA';}})})}),'NVIDIA');assert.equal(released,1);
+});
+await test('WebGL2 unavailable uses an explicit status and never claims',async()=>{
+ const unavailable=gpuRenderer({createElement:()=>({getContext:()=>null})});assert.equal(unavailable,null);
+ let claims=0,messages=[],delays=[];
+ const r=createRunner({renderer:()=>unavailable,api:async()=>{claims++;},status:s=>messages.push(s),sleep:async ms=>delays.push(ms)});
+ await r.step();assert.equal(claims,0);assert.deepEqual(messages,['No GPU: WebGL2 unavailable']);assert.deepEqual(delays,[60000]);
+});
+await test('GPU probe retries software or unavailable and caches hardware for page lifetime',async()=>{
+ for(const initial of [null,'ANGLE SwiftShader']){
+  let probes=0,claims=0,messages=[],renderers=[initial,'ANGLE NVIDIA D3D11'];
+  const r=createRunner({renderer:()=>{probes++;return renderers.shift();},api:async()=>{claims++;return response({job:null});},status:s=>messages.push(s),sleep:async()=>{}});
+  await r.step();assert.equal(probes,1);assert.equal(claims,0);
+  await r.step();await r.step();assert.equal(probes,2);assert.equal(claims,2);
+  assert.deepEqual(messages.slice(1),['idle; ANGLE NVIDIA D3D11','idle; ANGLE NVIDIA D3D11']);
+ }
 });
 await test('house waits for late neighbourhood and then settled yard',async()=>{
  let ready,settled=0,done=false;

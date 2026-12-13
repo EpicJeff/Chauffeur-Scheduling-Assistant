@@ -929,7 +929,7 @@ def identify(headers, query, *, method=None, path_template=None) -> dict:
     from services import storage
 
     runner = headers.get('x-runner-token')
-    page_cookie = None
+    page_cookies = []
     if not runner and (method, path_template) == ('GET', '/house/twin/bake-runner'):
         runner = query.get('runner_token')
         if not runner:
@@ -939,16 +939,16 @@ def identify(headers, query, *, method=None, path_template=None) -> dict:
             for part in headers.get('cookie', '').split(';'):
                 name, sep, value = part.strip().partition('=')
                 if sep and name == 'chf_bake_runner':
-                    page_cookie = value
-                    break
-    if runner or page_cookie:
+                    page_cookies.append(value)
+    if runner or page_cookies:
         try:
             expected = (storage.get_settings() or {}).get('bake_runner_token_hash')
         except Exception:
             expected = None
         digest = hashlib.sha256(str(runner).encode()).hexdigest() if runner else None
         valid = expected and (hmac.compare_digest(digest, str(expected)) if runner else
-                             hmac.compare_digest(page_cookie.encode(), runner_page_cookie(str(expected)).encode()))
+                             any(hmac.compare_digest(value.encode(), runner_page_cookie(str(expected)).encode())
+                                 for value in page_cookies))
         if valid:
             return {'tier': PARENT, 'member': None, 'runner': True}
 

@@ -166,12 +166,15 @@ def supervise(args, logger, config, once=False):
             attempt += 1
         process = None
         close_job = None
+        containing = False
         started = time.monotonic()
         try:
             logger.info('Starting Chrome bake runner')
             # Chrome can print its startup URL on stderr; never retain it.
             process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            containing = True
             close_job = chrome_job(process)
+            containing = False
             code = process.wait()
             logger.info('Chrome exited with status %s', code)
         except OSError:
@@ -179,7 +182,7 @@ def supervise(args, logger, config, once=False):
                 process.terminate()
                 process.wait()
             code = 1
-            logger.error('Chrome could not start')
+            logger.error('Could not contain Chrome in a job object' if containing else 'Chrome could not start')
         except KeyboardInterrupt:
             if process is not None:
                 process.terminate()
@@ -232,7 +235,10 @@ def main(argv=None):
         if args.check:
             return check(config)
         logger = make_logger(directory, config['token'])
-        stop_profile(directory / 'profile')
+        try:
+            stop_profile(directory / 'profile')
+        except Exception:
+            logger.error('Could not clean up an old runner Chrome')
         command = chrome_args(find_chrome(config), config, directory / 'profile', socket.gethostname())
         return supervise(command, logger, config, once=args.once)
     except (ValueError, OSError, KeyError, subprocess.SubprocessError):

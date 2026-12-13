@@ -155,5 +155,33 @@ class LauncherTests(unittest.TestCase):
                 server.shutdown(); thread.join()
 
 
+    def test_startup_cleanup_failure_is_logged_and_supervision_continues(self):
+        directory = Path(tempfile.gettempdir()) / 'synthetic-runner'
+        config = {'url': 'http://host/', 'token': 'synthetic'}
+        for error in (OSError('CIM failed'), ValueError('bad JSON'), RuntimeError('unexpected')):
+            logger = Mock()
+            with patch.object(runner, 'home', return_value=directory), patch.object(runner, 'load_config', return_value=config), patch.object(runner, 'stop_profile', side_effect=error), patch.object(runner, 'find_chrome', return_value='chrome'), patch.object(runner, 'make_logger', return_value=logger), patch.object(runner, 'supervise', return_value=0) as supervise:
+                self.assertEqual(runner.main(['--once']), 0)
+            logger.error.assert_called_once_with('Could not clean up an old runner Chrome')
+            supervise.assert_called_once()
+
+    def test_explicit_stop_profile_failure_stays_nonzero(self):
+        directory = Path(tempfile.gettempdir()) / 'synthetic-runner'
+        for error in (OSError('CIM failed'), ValueError('bad JSON'), runner.subprocess.CalledProcessError(1, 'synthetic')):
+            with patch.object(runner, 'home', return_value=directory), patch.object(runner, 'stop_profile', side_effect=error), patch.object(runner, 'load_config') as load, patch.object(runner, 'supervise') as supervise:
+                self.assertEqual(runner.main(['--stop-profile']), 1)
+            load.assert_not_called()
+            supervise.assert_not_called()
+
+    def test_job_containment_and_start_failures_have_distinct_logs(self):
+        for containment in (False, True):
+            process, logger = Mock(), Mock()
+            with patch.object(runner, 'check', return_value=0), patch.object(runner.subprocess, 'Popen', side_effect=None if containment else OSError('start failed'), return_value=process), patch.object(runner, 'chrome_job', side_effect=OSError('containment failed')):
+                self.assertEqual(runner.supervise(['chrome'], logger, {}, once=True), 1)
+            logger.error.assert_called_once_with('Could not contain Chrome in a job object' if containment else 'Chrome could not start')
+            self.assertEqual(process.terminate.call_count, int(containment))
+            self.assertEqual(process.wait.call_count, int(containment))
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -213,13 +213,46 @@ def test_runner_reload_cookie_revokes_with_token_and_cannot_read_other_pages():
         assert c.client.get('/house/twin/bake-runner').status_code == 401
 
 
+def test_runner_page_survives_settings_revocation_or_read_failure():
+    seed()
+    with Ctx() as c:
+        token = mint(c)
+        who = auth.identify({'x-runner-token': token}, {}, method='GET',
+                            path_template='/house/twin/bake-runner')
+        assert who.get('runner') is True
+        for settings in ({}, None, {'bake_runner_token_hash': None}, RuntimeError('read failed')):
+            with patch.object(auth, 'identify', return_value=who), patch.object(storage, 'get_settings') as read:
+                if isinstance(settings, Exception):
+                    read.side_effect = settings
+                else:
+                    read.return_value = settings
+                page = c.client.get('/house/twin/bake-runner', params={'runner_token': token})
+            assert page.status_code == 200, page.text
+            assert 'chf_bake_runner' not in page.headers.get('set-cookie', '')
+
+
+def test_runner_accepts_valid_cookie_after_stale_raw_cookie():
+    seed()
+    with Ctx() as c:
+        token = mint(c)
+        derived = auth.runner_page_cookie(hashlib.sha256(token.encode()).hexdigest())
+        cookies = f'chf_bake_runner={token}; chf_bake_runner={derived}'
+        assert auth.identify({'cookie': cookies}, {}, method='GET',
+                             path_template='/house/twin/bake-runner').get('runner') is True
+        assert c.client.get('/house/twin/bake-runner', headers={'cookie': cookies}).status_code == 200
+        assert not auth.identify({'cookie': cookies}, {}, method='GET',
+                                 path_template=QUEUE).get('runner')
+
+
 def test_runner_cookie_secure_and_access_log_redaction():
     import main
     from starlette.requests import Request
     seed()
     with Ctx() as c:
         token = mint(c)
-        for scheme, forwarded, secure in [('http', '', False), ('https', '', True), ('http', 'https', True)]:
+        for scheme, forwarded, secure in [('http', '', False), ('https', '', True), ('http', 'https', True),
+                                           ('http', 'https, http', True), ('http', ' HTTPS , http', True),
+                                           ('http', 'http, https', False)]:
             request = Request({'type': 'http', 'method': 'GET', 'path': '/house/twin/bake-runner',
                                'scheme': scheme, 'server': ('testserver', 80),
                                'query_string': ('runner_token=' + token).encode(),

@@ -69,7 +69,7 @@ export async function probeThenReload({ location = globalThis.location, fetch = 
 
 export function gpuRenderer(document = globalThis.document) {
   const gl = document.createElement('canvas').getContext('webgl2');
-  if (!gl) return 'Microsoft Basic Render (WebGL2 unavailable)';
+  if (!gl) return null;
   try {
     const debug = gl.getExtension('WEBGL_debug_renderer_info');
     return String(gl.getParameter(debug ? debug.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
@@ -84,7 +84,7 @@ export async function waitForHouse(view, sleep = ms => new Promise(resolve => se
 
 export function createRunner({ api, runner, mount, bake, status, reload, now = Date.now, renderer = () => '',
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), lastError = '', rememberError = () => {} }) {
-  let refused = false, active = null;
+  let refused = false, active = null, hardwareRenderer = null;
   const saveError = error => { lastError = String(error.message || error).slice(0, 300); rememberError(lastError); return lastError; };
   function refuse() { refused = true; active?.abort(); status('Runner token refused'); }
   const assertAuth = () => { if (refused) throw Object.assign(new Error('Runner token refused'), { status: 401 }); };
@@ -92,10 +92,11 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
     let mounted = null, timer = null, fault = null, job = null;
     refused = false;
     try {
-      const gpu = renderer();
-      if (/SwiftShader|llvmpipe|Microsoft Basic Render|WARP/i.test(gpu)) {
-        status(`No GPU: ${gpu}`); await sleep(60000); return;
+      const gpu = hardwareRenderer ?? renderer();
+      if (gpu === null || /SwiftShader|llvmpipe|Microsoft Basic Render|WARP/i.test(gpu)) {
+        status(`No GPU: ${gpu === null ? 'WebGL2 unavailable' : gpu}`); await sleep(60000); return;
       }
+      if (gpu) hardwareRenderer = gpu;
       ({ job } = await json(api, 'api/house/bake-queue/claim', { runner }));
       if (!job) { status('idle' + (gpu ? `; ${gpu}` : '') + (lastError ? `; last error: ${lastError}` : '')); await sleep(10000); return; }
       active = new AbortController();
@@ -120,7 +121,7 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
         await report(current);
         // Heartbeats cover kit/model/atlas loading too, not just the GPU loop.
         timer = setInterval(() => {
-          if (now() - lastHeartbeat >= 60000) { fault = new Error('No successful heartbeat for 60 seconds'); active?.abort(); }
+          // A stalled main thread is not a failed heartbeat: try sending first.
           progress(current).catch(error => { fault = error; active?.abort(); });
         }, 2000);
         if (!active.signal.aborted) {
@@ -151,9 +152,9 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
         try { await json(api, path + '/finish', { runner, ok, ...(error ? { error } : {}) }); break; }
         catch (failure) {
           if (failure.status === 401) throw failure;
-          status(saveError(failure));
+          status(String(failure.message || failure));
           const remaining = 300000 - Math.max(waited, now() - finishStarted);
-          if (remaining <= 0) break;
+          if (remaining <= 0) { saveError(failure); break; }
           const delay = Math.min(waited ? 30000 : 10000, remaining);
           await sleep(delay); waited += delay;
         }
