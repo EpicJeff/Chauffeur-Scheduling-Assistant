@@ -7778,7 +7778,7 @@ def _house_fixture_response(payload):
     return result
 
 
-def _house_twin_revision(settings, round_id):
+def _house_twin_revision(settings, round_id, *, draft=False):
     import hashlib
     import json
     from services import twin_store, twin_site, twin_stage, storage
@@ -7786,7 +7786,8 @@ def _house_twin_revision(settings, round_id):
         return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:20]
     row = twin_store._state(settings)
     site = twin_site.site(lot=(row.get('place') or {}).get('lot', {}), settings=settings)
-    return {'round': round_id, 'kit_id': 'modern_farmhouse',
+    return {'round': round_id, 'bake': None if draft else twin_store.published_bake_key(),
+            'kit_id': 'modern_farmhouse',
             'site': fingerprint([row['generation'], row.get('place'), site]),
             'stage': fingerprint([storage.get_app_state(key) for key in
                                  (twin_stage.KEY, twin_stage.MIRROR_KEY, twin_stage.PROBE_CLOUD_KEY)])}
@@ -7798,7 +7799,7 @@ def house_twin_revision_api(request: Request, draft: bool = False):
     _house_twin_check_preview(request, draft)
     with twin_store._LOCK:
         round_id = twin_store.current_id() if draft else twin_store.published_id()
-        return _house_twin_revision(storage.get_settings(), round_id)
+        return _house_twin_revision(storage.get_settings(), round_id, draft=draft)
 
 
 def _house_twin_check_preview(request, draft):
@@ -7817,11 +7818,10 @@ def house_twin_api(request: Request, draft: bool = False):
         round_id = twin_store.current_id() if draft else twin_store.published_id()
         return _house_fixture_response({'plan': plan, 'rounds': twin_store.rounds(),
                 'round': round_id, 'lighting': twin_store.round_lighting(round_id),
-                'bake_key': twin_store.published_bake_key(),
-                **({'draft': True} if draft else {}),
+                **({'draft': True} if draft else {'bake_key': twin_store.published_bake_key()}),
                 'kit_id': 'modern_farmhouse', 'site': twin_site.site(),
                 'stage': twin_stage.read(plan if plan is not None else {}),
-                'revision': _house_twin_revision(storage.get_settings(), round_id)})
+                'revision': _house_twin_revision(storage.get_settings(), round_id, draft=draft)})
 
 
 @app.post('/api/house/twin/publish')
@@ -7839,16 +7839,23 @@ def house_twin_publish(body: dict = Body(default={})):
         if not any(r['id'] == round_id for r in twin_store.rounds()):
             raise HTTPException(status_code=404, detail='House round not found.')
         published_id = twin_store.published_id()
+        lighting = twin_store.round_lighting(round_id)
         if key is not None:
-            ready = twin_bakes.published_manifest_ok(key)
+            try:
+                manifest = twin_bakes.read_manifest(key)
+            except (OSError, ValueError):
+                manifest = None
+            ready = (isinstance(manifest, dict) and manifest.get('complete') is True
+                     and type(manifest.get('round')) is int and lighting is not None
+                     and lighting == twin_store.round_lighting(manifest['round']))
         else:
             key = twin_store.published_bake_key()
-            same_lighting = twin_store.round_lighting(round_id) == twin_store.round_lighting(published_id)
+            same_lighting = lighting is not None and lighting == twin_store.round_lighting(published_id)
             if key is None:
                 key = twin_bakes.key_for_round(round_id)
-                ready = key is not None or same_lighting
+                ready = key is not None or same_lighting or round_id == published_id
             else:
-                ready = same_lighting
+                ready = same_lighting or round_id == published_id
         if not ready:
             raise HTTPException(status_code=409, detail='Bake this house before publishing.')
         result = twin_store.publish(round_id, key)

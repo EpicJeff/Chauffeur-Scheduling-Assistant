@@ -1,18 +1,35 @@
 """Published house isolation, retention and authenticated HTTP contracts (offline)."""
 from copy import deepcopy
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import time
 import traceback
 from unittest.mock import patch
 
-from test_twin_ha_routes import Ctx, seed, ts
+from test_twin_ha_routes import Ctx, seed as seed_house, ts
 from services import storage, twin_bakes as bakes
 
 URL = '/api/house/twin'
 KEY = 'a' * 16
+_DATA = tempfile.TemporaryDirectory(prefix='twin_publish_')
+_SEEDS = 0
+
+
+def seed():
+    # Each simulated store has its own root, as persistent round caches require.
+    global _SEEDS
+    _SEEDS += 1
+    ts.DATA_DIR = str(Path(_DATA.name) / str(_SEEDS))
+    seed_house()
+    # Tests begin at upgrade, before the first published read.
+    row = storage.get_settings()['house_twin']
+    row.pop('published', None)
+    row.pop('published_key', None)
+    ts._save(row)
 
 
 def moved(x=333):
@@ -70,7 +87,7 @@ def test_validation_cache_and_notifications():
     with patch.object(ts, '_read_round', wraps=ts._read_round) as read:
         model, plan = ts.published_model(), ts.published()
         ts.published_model(); ts.published()
-        assert read.call_count == 1
+        assert read.call_count == 0, 'published snapshot survives the draft edit'
         model['buildings'].clear(); plan['buildings'].clear()
         assert ts.published_model()['buildings'] and ts.published()['buildings']
     calls = []
@@ -96,7 +113,7 @@ def test_history_reset_and_start_over():
     # Equal plans with unequal lighting evidence cannot claim a match.
     row = storage.get_settings()['house_twin']
     next(r for r in row['rounds'] if r['id'] == new)['lighting'] = 'different'
-    storage.patch_settings({'house_twin': row})
+    ts._save(row)
     assert not ts.draft_matches_published()
     ts.publish(first, KEY)
     ts.start_over()
@@ -148,6 +165,13 @@ def legacy_manifest(key, round_id, complete=True, age=100):
     manifest.write_text(json.dumps({'pages': 1, 'lights': {}, 'round': round_id,
                                     'complete': complete}), encoding='utf-8')
     when = time.time() - bakes.KEEP_RECENT_SECONDS - age
+    # Historical bake fixtures must postdate their referenced round as real
+    # bakes do. Keep the intended age/order for retention and newest-key tests.
+    row = storage.get_settings()['house_twin']
+    for record in row['rounds']:
+        if record['id'] == round_id and datetime.fromisoformat(record['created']).timestamp() > when:
+            record['created'] = datetime.fromtimestamp(when - 1, timezone.utc).isoformat()
+            ts._save(row)
     os.utime(manifest, (when, when))
     os.utime(path, (when, when))
     return path
@@ -375,6 +399,178 @@ def test_viewer_helpers_and_argyle_device_read_use_published():
                  patch.object(twin_objects, 'kind', return_value='mower'):
                 assert main._twin_mower('live-mower') == (live_model, 'lawn_mower.live')
                 assert objects.call_args.args[0] == live_model
+
+
+def test_start_over_rejects_manifest_from_colliding_old_round():
+    seed()
+    old_round = ts.current_id()
+    bakes.save_manifest(KEY, {'pages': 1, 'lights': {}, 'round': old_round,
+                              'complete': True}, 'test')
+    manifest = Path(ts.DATA_DIR) / 'bakes' / KEY / 'manifest.json'
+    os.utime(manifest, (1, 1))
+    model = ts.current_model()
+    lighting = ts.round_lighting(old_round)
+    ts.start_over()
+    for _ in range(old_round):
+        with ts._LOCK:
+            rebuilt = ts._append_round(ts._state(), deepcopy(model), 'build')
+    assert rebuilt == old_round and ts.round_lighting(rebuilt) == lighting
+    assert bakes.key_for_round(rebuilt) is None
+    assert ts.published_bake_key() is None
+    ts.publish(rebuilt, None)
+    assert ts.published_bake_key() is None
+
+
+def test_upgrade_append_preserves_pre_edit_display_without_published_read():
+    seed()
+    first = ts.current_id()
+    row = storage.get_settings()['house_twin']
+    row.pop('published', None)
+    row.pop('published_key', None)
+    storage.patch_settings({'house_twin': row})
+    draft = moved()
+    assert ts.published_id() == first != draft
+    assert ts.published_bake_key() is None
+
+
+def test_matching_uses_cached_refs_and_memo_across_reads_and_edits():
+    from services import twin_model_bridge
+    seed()
+    ts.published_id()
+    moved()
+    ts.reset_draft()  # Equal plans with different ids exercise the comparison.
+    assert ts.current_id() != ts.published_id()
+    with patch.object(twin_model_bridge, 'flatten', wraps=twin_model_bridge.flatten) as flatten, \
+         patch.object(ts, 'deepcopy', wraps=ts.deepcopy) as copy:
+        assert ts.draft_matches_published()
+        first_flatten_count, first_copy_count = flatten.call_count, copy.call_count
+        assert first_flatten_count == 2, 'flatten each plan once'
+        assert ts.draft_matches_published()
+        assert flatten.call_count == first_flatten_count
+        # State snapshots may copy the row; full cached plans must never be copied.
+        cached_plans = (ts._READ_PLAN, ts._PUBLISHED_READ_PLAN)
+        assert not any(call.args[0] is plan for call in copy.call_args_list for plan in cached_plans)
+        assert copy.call_count >= first_copy_count
+    restored_model = ts.current_model()
+    with patch.object(ts, '_read_round', wraps=ts._read_round) as read:
+        moved(888)
+        assert not ts.draft_matches_published()
+        ts.update_model(lambda _: deepcopy(restored_model))
+        assert ts.draft_matches_published()
+        assert not read.called, 'published cache survives draft writes'
+    with patch.object(ts, '_current_plan_ref', side_effect=AssertionError('memo missed')):
+        assert ts.draft_matches_published()
+
+
+def test_missing_key_scan_memo_and_manifest_save_invalidation():
+    seed()
+    first = ts.published_id()
+    ts.publish(first, None)
+    with patch.object(bakes, 'key_for_round', wraps=bakes.key_for_round) as scan:
+        assert ts.published_bake_key() is None
+        assert ts.published_bake_key() is None
+        assert scan.call_count == 1
+        bakes.save_manifest(KEY, {'pages': 1, 'lights': {}, 'round': first,
+                                  'complete': False}, 'test')
+        assert ts.published_bake_key() is None
+        assert scan.call_count == 2
+        assert ts.published_bake_key() is None
+        assert scan.call_count == 2
+        # Updating an existing manifest need not change the bakes directory mtime.
+        root = Path(ts.DATA_DIR) / 'bakes'
+        before = root.stat()
+        bakes.save_manifest(KEY, {'pages': 1, 'lights': {}, 'round': first,
+                                  'complete': True}, 'test')
+        os.utime(root, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert ts.published_bake_key() == KEY
+        assert scan.call_count == 3
+
+
+def test_missing_key_scan_retries_on_directory_and_store_changes():
+    seed()
+    first = ts.published_id()
+    ts.publish(first, None)
+    with patch.object(bakes, 'key_for_round', wraps=bakes.key_for_round) as scan:
+        assert ts.published_bake_key() is None
+        root = Path(ts.DATA_DIR) / 'bakes'
+        root.mkdir()
+        assert ts.published_bake_key() is None
+        assert scan.call_count == 2
+        moved()
+        assert ts.published_bake_key() is None
+        assert scan.call_count == 3
+
+
+def test_http_unknown_lighting_null_key_rejected_except_same_round():
+    seed()
+    first = ts.published_id()
+    draft = moved()
+    row = storage.get_settings()['house_twin']
+    for record in row['rounds']:
+        record.pop('lighting', None)
+    ts._save(row)
+    with Ctx() as c:
+        response = c.client.post(URL + '/publish', headers=c.mum,
+                                 json={'round': draft, 'key': None})
+        assert response.status_code == 409, response.text
+        assert response.json()['detail'] == 'Bake this house before publishing.'
+        response = c.client.post(URL + '/publish', headers=c.mum,
+                                 json={'round': first, 'key': None})
+        assert response.status_code == 200, response.text
+
+
+def test_http_revision_tracks_key_and_preview_omits_published_key():
+    seed()
+    first = ts.published_id()
+    with Ctx() as c, patch('services.twin_site.start_bearing_job'):
+        before = c.client.get(URL + '/revision', headers=c.panel).json()
+        assert 'bake' in before and before['bake'] is None
+        ts.publish(first, KEY)
+        after = c.client.get(URL + '/revision', headers=c.panel).json()
+        assert after['round'] == before['round'] and after['bake'] == KEY
+        live = c.client.get(URL, headers=c.panel).json()
+        assert live['bake_key'] == KEY and live['revision']['bake'] == KEY
+        moved()
+        preview = c.client.get(URL + '?draft=1', headers=c.mum).json()
+        assert 'bake_key' not in preview and preview['revision']['bake'] is None
+        revision = c.client.get(URL + '/revision?draft=1', headers=c.mum).json()
+        assert revision['bake'] is None
+
+
+def test_http_explicit_key_requires_known_matching_lighting():
+    seed()
+    first = ts.published_id()
+    draft = moved()
+    with Ctx() as c:
+        def publish():
+            return c.client.post(URL + '/publish', headers=c.mum,
+                                 json={'round': draft, 'key': KEY})
+        for manifest_round in (first, 999, None):
+            body = {'pages': 1, 'lights': {}, 'complete': True}
+            if manifest_round is not None:
+                body['round'] = manifest_round
+            bakes.save_manifest(KEY, body, 'test')
+            response = publish()
+            assert response.status_code == 409, (manifest_round, response.text)
+            assert response.json()['detail'] == 'Bake this house before publishing.'
+        bakes.save_manifest(KEY, {'pages': 1, 'lights': {}, 'round': draft,
+                                  'complete': True}, 'test')
+        row = storage.get_settings()['house_twin']
+        next(r for r in row['rounds'] if r['id'] == draft).pop('lighting', None)
+        ts._save(row)
+        assert publish().status_code == 409, 'unknown lighting is never evidence'
+
+
+def test_reset_matching_draft_keeps_round_and_history():
+    seed()
+    first = ts.published_id()
+    before = ts.rounds()
+    assert ts.reset_draft() == first and ts.rounds() == before
+    moved()
+    restored = ts.reset_draft()
+    assert restored != first and ts.draft_matches_published()
+    before = ts.rounds()
+    assert ts.reset_draft() == restored and ts.rounds() == before
 
 
 def main():

@@ -1,5 +1,6 @@
 """Atomic storage for the twin's baked light pages, grid chunks and manifests."""
 import hashlib
+from datetime import datetime
 import json
 import math
 import os
@@ -340,6 +341,7 @@ def save_manifest(key, body, owner):
         raise ValueError('Bake manifest exceeds 1 MiB.')
     with twin_store._LOCK:
         published = twin_store.published_bake_key()
+        twin_store.invalidate_bake_key_miss()
         with _LOCK:
             _write_lease(key, owner)
             _write(path, data)
@@ -420,7 +422,7 @@ def key_for_round(round_id) -> str | None:
         lighting = twin_store.round_lighting(round_id)
         if lighting is None:
             return None
-        round_lighting = {row['id']: row.get('lighting') for row in twin_store.rounds()}
+        records = {row['id']: row for row in twin_store.rounds()}
         root = Path(twin_store.DATA_DIR) / 'bakes'
         with _LOCK:
             if not root.is_dir():
@@ -436,8 +438,16 @@ def key_for_round(round_id) -> str | None:
                 except (OSError, ValueError):
                     continue
                 if (not isinstance(body, dict) or body.get('complete') is not True
-                        or type(body.get('round')) is not int
-                        or round_lighting.get(body['round']) != lighting):
+                        or type(body.get('round')) is not int):
+                    continue
+                record = records.get(body['round'])
+                if record is None or record.get('lighting') != lighting:
+                    continue
+                try:
+                    created = datetime.fromisoformat(record['created']).timestamp()
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue  # No trustworthy evidence that this bake belongs to this round.
+                if when / 1_000_000_000 < created:
                     continue
                 if latest is None or when > latest[0]:
                     latest = (when, path.name)

@@ -90,6 +90,9 @@ _PUBLISHED_READ_KEY = None
 _PUBLISHED_READ_MODEL = _PUBLISHED_READ_PLAN = None
 _READ_NORMALIZED = False
 _READ_EPOCH = 0
+_DRAFT_MATCH_KEY = None
+_DRAFT_MATCH = False
+_PUBLISHED_KEY_MISS = None
 build_running = lambda: False  # Task 8 supplies the build runner's predicate.
 stop_builds_for_start_over = lambda: None
 _KINDS = {'draft', 'director', 'hand', 'revert', 'build', 'edit', 'start_over', 'load'}
@@ -136,12 +139,11 @@ def _invalidate_reads():
     # Every store write funnels through _save, including metadata-only writes.
     # Callers hold the existing store lock; no lock scopes change for caching.
     global _READ_KEY, _READ_MODEL, _READ_PLAN, _READ_NORMALIZED, _READ_EPOCH
-    global _PUBLISHED_READ_KEY, _PUBLISHED_READ_MODEL, _PUBLISHED_READ_PLAN
     _READ_KEY = None
     _READ_MODEL = _READ_PLAN = None
     _READ_NORMALIZED = False
-    _PUBLISHED_READ_KEY = None
-    _PUBLISHED_READ_MODEL = _PUBLISHED_READ_PLAN = None
+    # Published round files are immutable. Their (root, generation, round) key
+    # keeps this cache valid across edits and metadata-only saves.
     _READ_EPOCH += 1
 
 
@@ -588,27 +590,37 @@ def _read_round(row, round_id):
 def current(*, model=None) -> dict | None:
     """Return the flat view; a locked caller may supply its current model snapshot."""
     with _LOCK:
-        global _READ_PLAN
-        if model is None:
-            model = current_model()
-        if model is None:
-            return None
-        if _READ_PLAN is None:
-            _READ_PLAN = twin_model_bridge.flatten(model)
-        return deepcopy(_READ_PLAN)
+        return deepcopy(_current_plan_ref(model=model))
+
+
+def _current_plan_ref(*, model=None):
+    """Internal cached view; caller holds _LOCK and must not mutate it."""
+    global _READ_PLAN
+    if model is None:
+        model = _current_model_ref()
+    if model is None:
+        return None
+    if _READ_PLAN is None:
+        _READ_PLAN = twin_model_bridge.flatten(model)
+    return _READ_PLAN
 
 
 @_edit_timed('read')
 def current_model(*, settings=None) -> dict | None:
     with _LOCK:
-        global _READ_KEY, _READ_MODEL, _READ_PLAN
-        row = _state(settings)
-        key = _read_key(row)
-        if key != _READ_KEY:
-            _READ_MODEL = _read_round(row, row['current']) if row['current'] is not None else None
-            _READ_PLAN = None
-            _READ_KEY = key
-        return deepcopy(_READ_MODEL)
+        return deepcopy(_current_model_ref(settings=settings))
+
+
+def _current_model_ref(*, settings=None):
+    """Internal cached model; caller holds _LOCK and must not mutate it."""
+    global _READ_KEY, _READ_MODEL, _READ_PLAN
+    row = _state(settings)
+    key = _read_key(row)
+    if key != _READ_KEY:
+        _READ_MODEL = _read_round(row, row['current']) if row['current'] is not None else None
+        _READ_PLAN = None
+        _READ_KEY = key
+    return _READ_MODEL
 
 
 def prime_reads(round_id, model, plan, normalized):
@@ -644,42 +656,72 @@ def published_id() -> int | None:
 
 def published_model() -> dict | None:
     with _LOCK:
-        global _PUBLISHED_READ_KEY, _PUBLISHED_READ_MODEL, _PUBLISHED_READ_PLAN
-        round_id = published_id()
-        row = _state()
+        return deepcopy(_published_model_ref())
+
+
+def _published_model_ref():
+    """Internal cached model; caller holds _LOCK and must not mutate it."""
+    global _PUBLISHED_READ_KEY, _PUBLISHED_READ_MODEL, _PUBLISHED_READ_PLAN
+    round_id = published_id()
+    row = _state()
+    key = (os.path.abspath(DATA_DIR), row['generation'], round_id)
+    if key != _PUBLISHED_READ_KEY:
         if round_id == row['current']:
-            return current_model()
-        key = (os.path.abspath(DATA_DIR), row['generation'], round_id)
-        if key != _PUBLISHED_READ_KEY:
+            _PUBLISHED_READ_MODEL = _current_model_ref()
+            _PUBLISHED_READ_PLAN = _READ_PLAN
+        else:
             _PUBLISHED_READ_MODEL = _read_round(row, round_id) if round_id is not None else None
             _PUBLISHED_READ_PLAN = None
-            _PUBLISHED_READ_KEY = key
-        return deepcopy(_PUBLISHED_READ_MODEL)
+        _PUBLISHED_READ_KEY = key
+    return _PUBLISHED_READ_MODEL
 
 
 def published() -> dict | None:
     with _LOCK:
-        global _PUBLISHED_READ_PLAN
-        round_id = published_id()
-        if round_id == _state()['current']:
-            return current()
-        model = published_model()
-        if model is None:
-            return None
-        if _PUBLISHED_READ_PLAN is None:
+        return deepcopy(_published_plan_ref())
+
+
+def _published_plan_ref():
+    """Internal cached view; caller holds _LOCK and must not mutate it."""
+    global _PUBLISHED_READ_PLAN
+    model = _published_model_ref()
+    if model is None:
+        return None
+    if _PUBLISHED_READ_PLAN is None:
+        if _PUBLISHED_READ_KEY == _read_key(_state()):
+            _PUBLISHED_READ_PLAN = _current_plan_ref()
+        else:
             _PUBLISHED_READ_PLAN = twin_model_bridge.flatten(model)
-        return deepcopy(_PUBLISHED_READ_PLAN)
+    return _PUBLISHED_READ_PLAN
+
+
+def invalidate_bake_key_miss():
+    """A manifest save may complete an existing directory without changing its mtime."""
+    global _PUBLISHED_KEY_MISS
+    with _LOCK:
+        _PUBLISHED_KEY_MISS = None
 
 
 def published_bake_key() -> str | None:
     from services import twin_bakes
     with _LOCK:
+        global _PUBLISHED_KEY_MISS
         row = _state()
         if row['published_key'] is None and row['published'] is not None:
+            root = Path(DATA_DIR) / 'bakes'
+            try:
+                modified = root.stat().st_mtime_ns
+            except OSError:
+                modified = None
+            memo = (os.path.abspath(DATA_DIR), row['generation'], row['published'], _READ_EPOCH, modified)
+            if memo == _PUBLISHED_KEY_MISS:
+                return None
             key = twin_bakes.key_for_round(row['published'])
             if key is not None:
                 row['published_key'] = key
                 _save(row)
+            else:
+                _PUBLISHED_KEY_MISS = memo
         return row['published_key']
 
 
@@ -701,13 +743,21 @@ def publish(round_id: int, key: str | None = None) -> dict:
 
 def draft_matches_published() -> bool:
     with _LOCK:
+        global _DRAFT_MATCH_KEY, _DRAFT_MATCH
         round_id = published_id()
-        draft_id = current_id()
+        row = _state()
+        draft_id = row['current']
+        memo = (_READ_EPOCH, round_id, draft_id)
+        if memo == _DRAFT_MATCH_KEY:
+            return _DRAFT_MATCH
         if round_id == draft_id:
-            return True
-        if round_lighting(round_id) != round_lighting(draft_id):
-            return False
-        return published() == current()
+            matches = True
+        else:
+            lighting = {r['id']: r.get('lighting') for r in row['rounds']}
+            matches = (lighting.get(round_id) == lighting.get(draft_id)
+                       and _published_plan_ref() == _current_plan_ref())
+        _DRAFT_MATCH_KEY, _DRAFT_MATCH = memo, matches
+        return matches
 
 
 def reset_draft() -> int:
@@ -715,6 +765,8 @@ def reset_draft() -> int:
         round_id = published_id()
         if round_id is None:
             raise ValueError('There is no published house.')
+        if draft_matches_published():
+            return current_id()
         return revert(round_id)
 
 
@@ -862,6 +914,8 @@ def _append_round(row, plan, kind, note='', cost=None, run=None, base=None, chan
         os.replace(temp_path, target)
         row['rounds'].append(record)
         if not stale:
+            if row['published'] is None and row['current'] is not None:
+                row['published'] = row['current']
             row['current'] = round_id
         if kind == 'load':
             atomic_json(round_state_path(round_id), house_state(row))
