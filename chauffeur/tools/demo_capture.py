@@ -97,6 +97,7 @@ REFERENCE_SLOPE_SHOTS = ('twin-reference-slope', 'twin-reference-slope-overview'
 OPT_IN_SHOTS += ('twin-grade-marks-close',) + REFERENCE_SLOPE_SHOTS
 OPT_IN_SHOTS += ('twin-publish-draft',)
 OPT_IN_SHOTS += ('config-bake-runner',)
+OPT_IN_SHOTS += ('twin-bake-runner',)
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -238,6 +239,7 @@ SURFACE_LABELS.update(dict(zip(ALPHA_STONE_STILLS, (
     'Grill island end faces: hidden doors behind the cutout stone'))))
 SURFACE_LABELS['twin-publish-draft'] = 'draft publish, preview and back to published controls'
 SURFACE_LABELS['config-bake-runner'] = 'bake runner token controls with an invented set-token status'
+SURFACE_LABELS['twin-bake-runner'] = 'dedicated PC bake runner idle status with an invented credential'
 SURFACE_LABELS['twin-grade-marks-close'] = 'lawn elevation relief at low sun'
 SURFACE_LABELS['twin-reference-slope'] = 'stepped lawn wall and raised pool patio from the lower lawn'
 SURFACE_LABELS['twin-reference-slope-overview'] = 'reference slope and pool patio overview'
@@ -372,6 +374,10 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   const twin = !!(view?.ready && view.plan?.buildings?.some(b => b.id === 'synth-house')
     && view.stats().triangles > 0 && seen('canvas'));
   let ready = false;
+  if (shot === 'twin-bake-runner') {
+    ready = path.endsWith('/house/twin/bake-runner') && seen('#runner-status')
+      && document.querySelector('#runner-status').textContent === 'idle';
+  }
   if (shot === 'config-bake-runner') {
     const row = document.querySelector('#bake-runner');
     ready = path.endsWith('/config') && visible(row?.querySelector('summary'));
@@ -1259,6 +1265,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-grade-marks', 'twin-grade-marks-close', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
         isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft',)
         isolated += ('config-bake-runner',)
+        isolated += ('twin-bake-runner',)
         isolated += ('twin-robot-mower',)
         isolated += ('twin-sound',)
         isolated += ('twin-mowing-zone-editor',)
@@ -2715,6 +2722,10 @@ def _capture_pages(served, data, token, out, shots):
                 page.locator('#pwa-profile [data-feature="argyle-home"]').click()
                 page.wait_for_selector('#pwa-home', state='hidden', timeout=READY_TIMEOUT)
         setup_page(desktop, 'family')
+        if 'twin-bake-runner' in shots:
+            from tools.demo_seed import DEMO_BAKE_RUNNER_TOKEN
+            goto_surface(desktop, 'twin-bake-runner', 'house/twin/bake-runner?runner=demo-pc&runner_token=' + DEMO_BAKE_RUNNER_TOKEN)
+            save(desktop, 'twin-bake-runner')
         if 'config-bake-runner' in shots:
             goto_surface(desktop, 'config-bake-runner', 'config#bake-runner')
             desktop.locator('#bake-runner summary').click()
@@ -4124,6 +4135,9 @@ def _run_worker(out, shots, now, guard):
         if 'config-bake-runner' in shots:
             from tools.demo_seed import seed_bake_runner_token
             seed_bake_runner_token()
+        if 'twin-bake-runner' in shots:
+            from tools.demo_seed import seed_bake_runner_page
+            seed_bake_runner_page()
         if 'twin-sloped-pad' in shots:
             from tools.demo_seed import seed_sloped_pad
             seed_sloped_pad()

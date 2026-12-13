@@ -2220,6 +2220,23 @@ def house_twin_page(request: Request):
                                                "twin_bake_parent": auth.identify(request.headers, request.query_params)['tier'] == auth.PARENT})
 
 
+@app.get('/house/twin/bake-runner')
+def house_twin_bake_runner_page(request: Request):
+    """Scoped, standalone PC runner; authorization is enforced by the guard."""
+    from services import auth, twin_materials, twin_objects
+    response = templates.TemplateResponse(request=request, name='house_twin_bake_runner.html',
+                                      context={'twin_manifest': twin_materials.page_manifest(),
+                                               'twin_object_schema': twin_objects.SCHEMA})
+    who = auth.identify(request.headers, request.query_params, method='GET', path_template='/house/twin/bake-runner')
+    token = request.headers.get('x-runner-token') or request.query_params.get('runner_token')
+    if who.get('runner') and token:
+        response.set_cookie('chf_bake_runner', token, httponly=True, samesite='strict',
+                            secure=request.url.scheme == 'https', path=request.url.path.rstrip('/'))
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
+
+
 @app.get("/house/editor")
 def house_editor_page(request: Request):
     from services import twin_materials, twin_objects, twin_site

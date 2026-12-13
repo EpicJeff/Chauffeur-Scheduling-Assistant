@@ -3650,7 +3650,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           } });
     }
     const host = document.getElementById('twin-controls');
-    mountBake(view, twin.root, { ...(typeof bake === 'object' ? bake : {}),
+    // Embeds may defer mounting the controller until they verify the exact key.
+    // The editor and viewer retain their existing controller and mode defaults.
+    (bake?.mount || mountBake)(view, twin.root, { ...(typeof bake === 'object' ? bake : {}),
       host: editor ? bake.host : host, mode: editor ? 'manual' : 'readonly', display: !editor,
       disabledReason: editor && state.unlit ? 'Switch from Unlit to bake lighting' : '', parent: host?.dataset.bakeParent === 'true' });
   }

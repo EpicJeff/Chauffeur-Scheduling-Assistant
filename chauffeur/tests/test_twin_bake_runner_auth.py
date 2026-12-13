@@ -163,6 +163,18 @@ def test_query_token_scope_and_identity_precedence():
         c.extra['service_local_grace'] = False
         token = mint(c)
         query = {'runner_token': token}
+        page = c.client.get('/house/twin/bake-runner', params=query)
+        assert page.status_code == 200, page.text
+        assert 'runner-status' in page.text and 'runner-scene' in page.text
+        assert token not in page.text
+        assert 'HttpOnly' in page.headers['set-cookie']
+        assert 'Path=/house/twin/bake-runner' in page.headers['set-cookie']
+        assert c.client.get('/house/twin/bake-runner').status_code == 200
+        # Cookie is a page-navigation credential only, never an API credential.
+        assert not auth.identify({'cookie': 'chf_bake_runner=' + token}, {}).get('runner')
+        assert auth.check_request('GET', '/api/house/bake-queue', {'cookie': 'chf_bake_runner=' + token}, {})['status'] == 401
+        c.client.cookies.clear()
+        assert c.client.get('/house/twin/bake-runner').status_code == 401
         assert c.client.get('/api/house/twin', params=query).status_code == 401
         assert auth.check_request('GET', '/house/twin/bake-runner', {}, query) is None
         assert not auth.identify({}, query, method='POST', path_template='/house/twin/bake-runner').get('runner')
@@ -173,6 +185,21 @@ def test_query_token_scope_and_identity_precedence():
             # Also exercise the real guard with the combined credentials.
             response = c.client.get('/api/house/live', headers=headers)
             assert response.status_code == 403, response.text
+
+
+def test_runner_reload_cookie_revokes_with_token_and_cannot_read_other_pages():
+    seed()
+    with Ctx() as c:
+        c.extra['service_local_grace'] = False
+        token = mint(c)
+        page = c.client.get('/house/twin/bake-runner', params={'runner_token': token})
+        assert page.status_code == 200
+        cookie = {'cookie': 'chf_bake_runner=' + token}
+        assert auth.identify(cookie, {}, method='GET', path_template='/house/twin/bake-runner').get('runner') is True
+        assert not auth.identify(cookie, {}, method='GET', path_template='/config').get('runner')
+        assert c.client.get('/house/twin/bake-runner').status_code == 200
+        mint(c)
+        assert c.client.get('/house/twin/bake-runner').status_code == 401
 
 
 def test_job_live_keeps_round_fixtures_after_draft_edit_without_ha_too():

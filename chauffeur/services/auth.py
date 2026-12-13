@@ -921,6 +921,17 @@ def identify(headers, query, *, method=None, path_template=None) -> dict:
     runner = headers.get('x-runner-token')
     if not runner and (method, path_template) == ('GET', '/house/twin/bake-runner'):
         runner = query.get('runner_token')
+        if not runner:
+            # A sanitized runner URL must survive location.reload(). This
+            # session cookie is usable for this GET template only; API calls
+            # still require the explicit header and the scoped route table.
+            from http.cookies import SimpleCookie, CookieError
+            try:
+                cookie = SimpleCookie()
+                cookie.load(headers.get('cookie', ''))
+                runner = cookie['chf_bake_runner'].value if 'chf_bake_runner' in cookie else None
+            except CookieError:
+                runner = None
     if runner:
         try:
             expected = (storage.get_settings() or {}).get('bake_runner_token_hash')

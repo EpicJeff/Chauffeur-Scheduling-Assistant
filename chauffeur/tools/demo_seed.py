@@ -308,6 +308,17 @@ def seed_bake_runner_token():
     storage.patch_settings({'bake_runner_token_hash': '0' * 64})
 
 
+DEMO_BAKE_RUNNER_TOKEN = 'invented-demo-bake-runner-only'
+
+
+def seed_bake_runner_page():
+    """An empty isolated queue for the dedicated runner's idle status shot."""
+    _require_demo_storage('demo bake runner page seed')
+    import hashlib
+    from services import storage
+    storage.patch_settings({'bake_runner_token_hash': hashlib.sha256(DEMO_BAKE_RUNNER_TOKEN.encode()).hexdigest()})
+
+
 def seed_publish_draft():
     """Invented cottage, published first, with an unpublished room-name edit."""
     _require_demo_storage('demo publish draft seed')

@@ -84,7 +84,7 @@ async function context(tier = 'high', sharedServer = null, placed = null, extra 
   const api = extra.api ? (path,init)=>extra.api(path,init,defaultApi) : defaultApi;
   const host = extra.host || document.getElementById('twin-controls');
   const controller = mountBake(view, out.root, { host, mode: extra.mode || 'auto', parent: extra.parent || false,
-    display: extra.display !== false, blocked: extra.blocked || (()=>''), disabledReason: extra.disabledReason || '', layout: job.layout, api, ...(extra.poll !== undefined ? { poll: extra.poll } : {}) });
+    display: extra.display !== false, blocked: extra.blocked || (()=>''), disabledReason: extra.disabledReason || '', layout: job.layout, api, ...(extra.poll !== undefined ? { poll: extra.poll } : {}), ...extra.runtime });
   return { view, controller, server, out, renderer, host };
 }
 let passed = 0, ran = 0, published = null;
@@ -95,6 +95,35 @@ async function check(name, fn) {
   try { await fn(); passed++; console.log('  ok   ' + name); }
   catch (error) { console.log('  FAIL ' + name + ' ' + error.stack); }
 }
+await check('runner_expected_key_refuses_before_any_bake_write', async () => {
+  const desk=await context('max',null,null,{poll:0,runtime:{expectedKey:'wrong-key'}});
+  try {
+    await until(()=>!!desk.controller.state().error,'mismatch surfaced');
+    assert.match(desk.controller.state().error,/key-mismatch:/);
+    assert.equal(desk.server.writes().length,0);
+    assert.equal(desk.renderer.log.renders,0);
+  } finally {desk.controller.stop();}
+});
+await check('runner_light_callback_can_cancel_before_the_next_light', async () => {
+  let desk,notified=[];
+  desk=await context('max',null,null,{poll:0,runtime:{onLight:async state=>{notified.push(state.done);desk.controller.cancel();}}});
+  try {
+    await until(()=>notified.length&&!desk.controller.state().baking,'callback cancellation');
+    assert.deepEqual(notified,[1]);assert.equal(desk.controller.state().done,1);
+  } finally {desk.controller.stop();}
+});
+await check('runner_empty_house_receipt_is_opt_in_and_default_auto_path_is_unchanged', async () => {
+  const defaultDesk=await context('max',null,[],{poll:0});
+  try {
+    await until(()=>defaultDesk.controller.state().key&&!defaultDesk.controller.state().blocked,'default mount');
+    assert.equal(defaultDesk.server.writes().length,0,'legacy automatic empty layout stays read-only');
+  } finally {defaultDesk.controller.stop();}
+  const desk=await context('max',null,[],{poll:0,runtime:{allowEmpty:true}});
+  try {
+    await until(()=>[...desk.server.manifests.values()].some(m=>m.complete===true)&&!desk.controller.state().baking,'empty receipt');
+    assert.deepEqual([...desk.server.manifests.values()][0].lights,{});
+  } finally {desk.controller.stop();}
+});
 await check('merged_array_layer_limit_keeps_lights_real_time_and_accepts_the_boundary', async () => {
   const limited = await context('high',null,null,{maxArrayLayers:1,poll:0});
   let count;

@@ -26,6 +26,21 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_bake_runner_page_seed_and_shot(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed
+        from services import storage
+        import hashlib
+        self.assertIn('twin-bake-runner', demo.OPT_IN_SHOTS)
+        self.assertIn('twin-bake-runner', demo.SURFACE_LABELS)
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-bake-runner'])
+            self.assertEqual([c.args[1] for c in worker.call_args_list], [['twin-overview'], ['twin-bake-runner']])
+        with patch.object(demo_seed, '_require_demo_storage') as guard, patch.object(storage, 'patch_settings') as save:
+            demo_seed.seed_bake_runner_page()
+            guard.assert_called_once()
+            save.assert_called_once_with({'bake_runner_token_hash': hashlib.sha256(demo_seed.DEMO_BAKE_RUNNER_TOKEN.encode()).hexdigest()})
+
     def test_publish_draft_seed_and_shot(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -3031,6 +3046,7 @@ try {
         inventory.extend(['twin-sound', 'twin-sound-wall'])
         inventory.extend(demo.FIREPLACE_MODEL_SHOTS)
         inventory.extend(demo.ALPHA_STONE_STILLS)
+        inventory.extend(['twin-publish-draft', 'config-bake-runner', 'twin-bake-runner'])
         inventory.append('twin-grade-marks-close')
         inventory.extend(demo.REFERENCE_SLOPE_SHOTS)
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)

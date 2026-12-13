@@ -151,6 +151,7 @@ export function formatBakeGridStatus(grid, modelStats = null) {
 }
 
 export function mountBake(view, root, { host, mode = 'manual', parent = false, display = true, disabledReason = '', blocked = () => '', controls = view.controls, layout: requestedLayout, poll: pollMs = 10000,
+  expectedKey = null, allowEmpty = false, onLight = null,
   api: request = (path, init) => fetch(base() + path, init) } = {}) {
   let retained = view.bake?.snapshot?.();
   // A fetch that rejects is the network being away, which the poll rides out in silence.
@@ -168,7 +169,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   // Only a parent's High or Max desk bakes (the lease is PARENTS: a child is refused, M4).
   const interactive = !query.has('panel') && !query.has('kiosk');
   const canBake = mode !== 'readonly' && !disabledReason && ['high', 'max'].includes(view.tier) && interactive;
-  const automatic = mode === 'auto'; // Explicit legacy harness mode; neither mounted page uses it.
+  const automatic = mode === 'auto'; // PC runner and GPU harness; the editor remains manual.
   const inspectOnly = mode === 'manual' && !display;
   let requested = automatic;
   const owner = [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
@@ -859,7 +860,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (!initialized) { await initialize(); if (recordsConfirmed) snapshot ??= records; }
     // Publish still needs a complete receipt for a drawn house with no lamps.
     // An empty editor keeps its existing no-atlas, no-write fast path.
-    if (!allowed || !valid() || !lightsConfirmed || (!lights.length && (!inspectOnly || !covered(root).length)) || !(atlas || pending || inspectOnly) || layerOverflow || authPaused || manualWait || !requested || blockReason) return;
+    if (!allowed || !valid() || !lightsConfirmed || (!lights.length && (!(inspectOnly || allowEmpty) || !covered(root).length)) || !(atlas || pending || inspectOnly) || layerOverflow || authPaused || manualWait || !requested || blockReason) return;
     if (running) { pendingForce ||= force; pendingRun ||= runningGeneration !== generation; return; }
     clearRetry();
     if (force) forceIntent = [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
@@ -931,6 +932,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         if (!id || !valid() || mine !== generation || input !== lightsKey) break;
         retryAttempts = 0; lapseStreak = 0;
         baked.push(id); progress = bakeProgress(); stale = await baker.staleLights(); showProgress();
+        if (onLight) {
+          await onLight(controller.state());
+          if (!valid() || mine !== generation || input !== lightsKey) break;
+        }
         // A repaired missing chunk can leave the manifest byte-for-byte equal.
         // Recheck existence after this person's step rather than keeping 404s.
         if (inspectOnly) manifestText = null;
@@ -1159,6 +1164,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         if (!valid()) return;
         text = await readManifest(pending.key);
       }
+      if (expectedKey && (pending?.key || atlas?.key) !== expectedKey)
+        throw new Error(`key-mismatch: ${pending?.key || atlas?.key}`);
       if (mode !== 'manual') allowed = canBake && await mayBake(api, `api/house/bakes/${pending?.key || atlas.key}`, owner);
       permissionChecked = true;
       if (!valid()) return;

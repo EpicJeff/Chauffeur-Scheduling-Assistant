@@ -117,6 +117,20 @@ DRIVER += r"""
   assert.equal(buildAtlas(er,editor.plan,layout).key,buildAtlas(vr,viewer.plan,layout).key);
  });
 } finally {editor.dispose();viewer.dispose();}
+await test('runner_deferred_mount_uses_viewer_source_and_keeps_default_modes',async()=>{
+ let captured=null;
+ const runner=await mountTwin(host(false),{plan:structuredClone(input.plan),kit:structuredClone(input.kit),tier:'max',bake:{mount:(view,root,options)=>{captured={view,root,options};}}});
+ const normal=await mountTwin(host(false),{plan:structuredClone(input.plan),kit:structuredClone(input.kit),tier:'max',bake:true});
+ try {
+  assert.equal(captured.view,runner);assert.equal(captured.options.mode,'readonly');
+  assert.equal(runner.bake,undefined,'deferred mount does not start a baker');
+  assert.ok(normal.bake,'default viewer still mounts its controller');
+  while(!runner.ready||!normal.ready||runner.yardSettling||normal.yardSettling)await new Promise(setImmediate);
+  const normalRoot=normal.scene.children.find(isBakeRoot);
+  const layout={room:{density:1,page:256,gutter:2}};
+  assert.equal(buildAtlas(captured.root,runner.bakePlan,layout).key,buildAtlas(normalRoot,normal.bakePlan,layout).key);
+ }finally{runner.dispose();normal.dispose();}
+});
 finish();
 """
 if __name__ == '__main__':
