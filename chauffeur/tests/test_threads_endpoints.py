@@ -287,6 +287,9 @@ def scenario_the_admin_page_can_work_without_a_member_identity():
     from services import auth as _auth
 
     orig = _auth.identify
+    orig_for = _auth.identify_for
+    # Handlers read identity through identify_for; send it to the stubs below.
+    _auth.identify_for = lambda request: _auth.identify({}, {})
     try:
         _auth.identify = lambda h, q: {'tier': _auth.SERVICE, 'member': None}
         res = main.create_thread(body={"title": "Fix the dishwasher not drying",
@@ -317,6 +320,7 @@ def scenario_the_admin_page_can_work_without_a_member_identity():
               "and so must an unauthenticated caller")
     finally:
         _auth.identify = orig
+        _auth.identify_for = orig_for
 
 
 def scenario_ha_ingress_is_the_admin_surface():

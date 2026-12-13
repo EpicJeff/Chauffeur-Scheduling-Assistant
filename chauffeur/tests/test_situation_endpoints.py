@@ -40,7 +40,7 @@ def _as(member_id):
     """Resolve the PWA's claimed member the way _acting_id does, without HTTP."""
     _auth.acting_member = lambda h, q, claimed=None: {'id': member_id} if member_id else {}
     _auth.impersonation_refused = lambda acting: False
-    _auth.identify = lambda h, q: {'tier': _auth.MEMBER if member_id else _auth.SERVICE, 'member': None}
+    _auth.identify = lambda h, q, **_: {'tier': _auth.MEMBER if member_id else _auth.SERVICE, 'member': None}
 
 
 def scenario_list_is_viewer_filtered():

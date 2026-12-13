@@ -1428,13 +1428,13 @@ class _AccessLogTokens(logging.Filter):
     service token rides their query string (nav's chfAuthUrl), and so does a
     hosted camera element's camera token. uvicorn logs every request line with
     its query; this blanks each token's value and keeps the rest of the line."""
-    _TOKEN = re.compile(r'((?:member_|device_|service_)?token=)[^&\s"]+')
+    _TOKEN = re.compile(r'((?:(?:member_|device_|service_|runner_)?token|runner_code)=)[^&\s"]+')
 
     def filter(self, record):
         try:
             if isinstance(record.args, tuple):
                 record.args = tuple(self._TOKEN.sub(r'\1-', a) if isinstance(a, str) else a for a in record.args)
-            elif isinstance(record.msg, str):
+            if isinstance(record.msg, str):
                 record.msg = self._TOKEN.sub(r'\1-', record.msg)
         except Exception:
             pass
@@ -2217,7 +2217,40 @@ def house_twin_page(request: Request):
     twin_site.start_bearing_job()
     return templates.TemplateResponse(request=request, name="house_twin.html",
                                       context={"twin_manifest": twin_materials.page_manifest(), "twin_object_schema": twin_objects.SCHEMA,
-                                               "twin_bake_parent": auth.identify(request.headers, request.query_params)['tier'] == auth.PARENT})
+                                               "twin_bake_parent": auth.identify_for(request)['tier'] == auth.PARENT})
+
+
+@app.get('/house/twin/bake-runner')
+def house_twin_bake_runner_page(request: Request):
+    """Scoped, standalone PC runner; authorization is enforced by the guard."""
+    import hmac
+    from services import auth, runner_launch, twin_materials, twin_objects
+    launch_hash = None
+    code = request.query_params.get('runner_code')
+    if code is not None:
+        who = auth.identify(request.headers, request.query_params, method='GET', path_template='/house/twin/bake-runner')
+        launch_hash = runner_launch.resolve(code, consume=True) if who.get('runner') else None
+        if not launch_hash:
+            raise HTTPException(status_code=401, detail='Runner token refused.')
+    response = templates.TemplateResponse(request=request, name='house_twin_bake_runner.html',
+                                      context={'twin_manifest': twin_materials.page_manifest(),
+                                               'twin_object_schema': twin_objects.SCHEMA})
+    if code is None:
+        who = auth.identify(request.headers, request.query_params, method='GET', path_template='/house/twin/bake-runner')
+    if who.get('runner') and (code is not None or request.headers.get('x-runner-token')):
+        try:
+            stored_hash = (storage.get_settings() or {}).get('bake_runner_token_hash')
+        except Exception:
+            stored_hash = None
+        if launch_hash and (not stored_hash or not hmac.compare_digest(str(launch_hash), str(stored_hash))):
+            raise HTTPException(status_code=401, detail='Runner token refused.')
+        if stored_hash:
+            response.set_cookie('chf_bake_runner', auth.runner_page_cookie(str(stored_hash)), httponly=True, samesite='strict',
+                                secure=request.url.scheme == 'https' or request.headers.get('x-forwarded-proto', '').split(',')[0].strip().lower() == 'https',
+                                path=(request.scope.get('root_path', '').rstrip('/') + '/'))
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
 
 
 @app.get("/house/editor")
@@ -6171,7 +6204,7 @@ def _is_admin_surface(request) -> bool:
     try:
         if _auth.ingress_is_admin(headers):
             return True
-        p = _auth.identify(headers, getattr(request, 'query_params', {}) or {})
+        p = _auth.identify_for(request)
     except Exception:
         return False
     return p.get('tier') == _auth.SERVICE
@@ -7805,7 +7838,7 @@ def house_twin_revision_api(request: Request, draft: bool = False):
 
 def _house_twin_check_preview(request, draft):
     from services import auth
-    if draft and auth.identify(request.headers, request.query_params)['tier'] != auth.PARENT:
+    if draft and auth.identify_for(request)['tier'] != auth.PARENT:
         raise HTTPException(status_code=403, detail='Only a parent can preview the draft.')
 
 
@@ -7827,46 +7860,122 @@ def house_twin_api(request: Request, draft: bool = False):
 
 @app.post('/api/house/twin/publish')
 def house_twin_publish(body: dict = Body(default={})):
-    from services import twin_bakes, twin_store
-    round_id, key = body.get('round'), body.get('key')
-    if type(round_id) is not int:
-        raise HTTPException(status_code=400, detail='Choose a house round.')
-    if key is not None:
-        try:
-            twin_bakes.check_key(key)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-    with twin_store.LIFECYCLE, twin_store._LOCK:
-        if not any(r['id'] == round_id for r in twin_store.rounds()):
-            raise HTTPException(status_code=404, detail='House round not found.')
-        published_id = twin_store.published_id()
-        lighting = twin_store.round_lighting(round_id)
-        if key is not None:
-            try:
-                manifest = twin_bakes.read_manifest(key)
-            except (OSError, ValueError):
-                manifest = None
-            ready = (isinstance(manifest, dict) and manifest.get('complete') is True
-                     and type(manifest.get('round')) is int and lighting is not None
-                     and lighting == twin_store.round_lighting(manifest['round']))
-        else:
-            key = twin_store.published_bake_key()
-            same_lighting = lighting is not None and lighting == twin_store.round_lighting(published_id)
-            if key is None:
-                key = twin_bakes.key_for_round(round_id)
-                ready = key is not None or same_lighting or round_id == published_id
-            else:
-                ready = same_lighting or round_id == published_id
-        if not ready:
-            raise HTTPException(status_code=409, detail='Bake this house before publishing.')
-        result = twin_store.publish(round_id, key)
-        return {**result, 'draft_matches': twin_store.draft_matches_published()}
+    from services import twin_publish
+    try:
+        return twin_publish.publish(body.get('round'), body.get('key'))
+    except twin_publish.PublishError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
 
 
 @app.post('/api/house/twin/draft/reset')
 def house_twin_draft_reset():
     from services import twin_store
     return {'round': _house_editor_call(twin_store.reset_draft)}
+
+
+def _house_queue_call(operation, *args):
+    try:
+        return operation(*args)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _house_queue_actor(request, *, runner):
+    from services import auth
+    who = auth.identify_for(request)
+    if runner and not who.get('runner') and (request.headers.get('x-runner-token') is not None
+            or auth.runner_cookies(request.headers)):
+        # A member can outrank a valid ambient cookie. Validate the runner
+        # proof alone to distinguish a refused token from the wrong actor.
+        proof = {key: request.headers.get(key, '') for key in ('x-runner-token', 'cookie')}
+        if not auth.identify(proof, {}).get('runner'):
+            raise HTTPException(status_code=401, detail='Runner token refused.')
+    if who.get('tier') != auth.PARENT or bool(who.get('runner')) != runner:
+        raise HTTPException(status_code=403, detail='Bake runner required.' if runner else 'Parent authorization required.')
+    return who
+
+
+@app.get('/api/house/bake-queue')
+def house_bake_queue_status():
+    from services import twin_bake_queue
+    return twin_bake_queue.status()
+
+
+@app.post('/api/house/bake-queue')
+def house_bake_queue_enqueue(request: Request, body: dict = Body(...)):
+    from services import twin_bake_queue
+    who = _house_queue_actor(request, runner=False)
+    return _house_queue_call(twin_bake_queue.enqueue, body.get('round'), body.get('key'),
+                             body.get('publish', False), (who.get('member') or {}).get('id'),
+                             body.get('force', False))
+
+
+@app.post('/api/house/bake-queue/launch-code')
+def house_bake_queue_launch_code(request: Request):
+    import hashlib
+    from services import auth, runner_launch
+    _house_queue_actor(request, runner=True)
+    token = request.headers.get('x-runner-token')
+    if not token:
+        raise HTTPException(status_code=401, detail='Runner token refused.')
+    # Revalidate the explicit header even if a valid cookie accompanied it.
+    if not auth.identify({'x-runner-token': token}, {}).get('runner'):
+        raise HTTPException(status_code=401, detail='Runner token refused.')
+    return {'code': runner_launch.issue(hashlib.sha256(token.encode()).hexdigest())}
+
+
+@app.post('/api/house/bake-queue/claim')
+def house_bake_queue_claim(request: Request, body: dict = Body(...)):
+    from services import twin_bake_queue
+    _house_queue_actor(request, runner=True)
+    return {'job': _house_queue_call(twin_bake_queue.claim, body.get('runner'))}
+
+
+@app.get('/api/house/bake-queue/jobs/{job_id}/house')
+def house_bake_queue_house(job_id: str, request: Request):
+    from services import twin_bake_queue, twin_store, twin_model_bridge, twin_site, twin_stage, storage
+    with twin_store.LIFECYCLE, twin_store._LOCK:
+        job = _house_queue_call(twin_bake_queue.get, job_id)
+        round_id = job['round']
+        model = _house_queue_call(twin_store._read_round, twin_store._state(), round_id)
+        plan = twin_model_bridge.flatten(model)
+        rounds = twin_store.rounds()
+        lighting = twin_store.round_lighting(round_id)
+        site = twin_site.site()
+        stage = twin_stage.read(plan, round_id=round_id)
+        revision = _house_twin_revision(storage.get_settings(), round_id, draft=True)
+    live = _house_live_payload(model, request)
+    return _house_fixture_response({'job': job, 'plan': plan, 'rounds': rounds,
+            'round': round_id, 'lighting': lighting, 'draft': True,
+            'kit_id': 'modern_farmhouse', 'site': site, 'live': live,
+            'stage': stage, 'revision': revision})
+
+
+@app.post('/api/house/bake-queue/jobs/{job_id}/progress')
+def house_bake_queue_progress(job_id: str, request: Request, body: dict = Body(...)):
+    from services import twin_bake_queue
+    _house_queue_actor(request, runner=True)
+    return _house_queue_call(twin_bake_queue.progress, job_id, body.get('runner'),
+                             body.get('done'), body.get('total'), body.get('phase'))
+
+
+@app.post('/api/house/bake-queue/jobs/{job_id}/finish')
+def house_bake_queue_finish(job_id: str, request: Request, body: dict = Body(...)):
+    from services import twin_bake_queue
+    _house_queue_actor(request, runner=True)
+    return _house_queue_call(twin_bake_queue.finish, job_id, body.get('runner'),
+                             body.get('ok'), body.get('error'))
+
+
+@app.post('/api/house/bake-queue/jobs/{job_id}/cancel')
+def house_bake_queue_cancel(job_id: str, request: Request):
+    from services import twin_bake_queue
+    _house_queue_actor(request, runner=False)
+    return _house_queue_call(twin_bake_queue.cancel, job_id)
 
 
 def _house_ha_context(settings=None, published=False):
@@ -7997,7 +8106,7 @@ def save_house_twin_light_looks(body: dict = Body(...)):
 @app.get('/api/house/twin/glance')
 def house_twin_glance(request: Request, panel_id: str | None = None):
     from services import auth, control_rules, twin_glance
-    parent = auth.identify(request.headers, request.query_params)['tier'] == auth.PARENT
+    parent = auth.identify_for(request)['tier'] == auth.PARENT
     panel = control_rules.panel_device(request.headers, request.query_params)
     if panel_id:
         if not parent:
@@ -8141,7 +8250,7 @@ def save_house_twin_glance(req: TwinGlanceRequest):
 def house_twin_energy(request: Request):
     from services import auth, twin_energy
     return {'mapping': twin_energy.read(), 'cars': twin_energy.household_cars(),
-            'can_edit': auth.identify(request.headers, request.query_params)['tier'] == auth.PARENT}
+            'can_edit': auth.identify_for(request)['tier'] == auth.PARENT}
 
 
 @app.put('/api/house/twin/energy')
@@ -8259,9 +8368,22 @@ def twin_mower_mow(object_id: str, request: Request, body: dict = Body(...), dra
 @app.get('/api/house/live')
 def house_live(request: Request, draft: bool = False):
     _house_twin_check_preview(request, draft)
+    model, catalogue = _house_ha_context(storage.get_settings() or {}, published=not draft)
+    return _house_live_payload(model, request, catalogue=catalogue)
+
+
+def _house_live_payload(model, request, *, catalogue=None):
+    """Build the live layout from the selected round, including its lamp positions."""
     from services import control_rules, ha_api, twin_ha, twin_model_hosts
     settings = storage.get_settings() or {}
-    model, catalogue = _house_ha_context(settings, published=not draft)
+    if catalogue is None:
+        from copy import deepcopy
+        model = deepcopy(model)
+        catalogue = twin_ha.safe_catalogue()
+        # Match _house_ha_context's read-only resolution of legacy area names.
+        for _, room in twin_ha._rooms(model):
+            if area := twin_ha.resolve_area(room.get('ha_area'), catalogue['areas']):
+                room['ha_area'] = area
     states = {row['entity_id']: row for row in ha_api.get_states()} if catalogue['available'] else {}
     # Each device as the house shows it: with its controls, or as separate entities; hidden
     # devices and entities are left out (Home Assistant is untouched).
@@ -12497,7 +12619,7 @@ def _gate_family_listing(request, what: str) -> None:
     from services import auth as _auth
     headers = getattr(request, 'headers', {}) or {}
     query = getattr(request, 'query_params', {}) or {}
-    who = _auth.identify(headers, query)
+    who = _auth.identify_for(request)
     if who.get('tier') is not None or _trusted_ground(request):
         return
     if _auth.enforcing():
@@ -12829,6 +12951,32 @@ def rotate_service_token(x_member_token: Optional[str] = Header(None)):
     current = storage.get_settings() or {}
     storage.update_settings({**current, 'service_token': token})
     return {"status": "ok", "service_token": token}
+
+
+@app.post('/api/account/runner-token')
+def rotate_runner_token(x_member_token: Optional[str] = Header(None)):
+    require_parent_token(x_member_token)
+    import hashlib
+    import secrets
+    token = secrets.token_urlsafe(32)
+    current = storage.get_settings() or {}
+    storage.update_settings({**current, 'bake_runner_token_hash': hashlib.sha256(token.encode()).hexdigest()})
+    return {'status': 'ok', 'runner_token': token}
+
+
+@app.delete('/api/account/runner-token')
+def revoke_runner_token(x_member_token: Optional[str] = Header(None)):
+    require_parent_token(x_member_token)
+    current = storage.get_settings() or {}
+    current.pop('bake_runner_token_hash', None)
+    storage.update_settings(current)
+    return {'status': 'ok'}
+
+
+@app.get('/api/account/runner-token')
+def runner_token_status(x_member_token: Optional[str] = Header(None)):
+    require_parent_token(x_member_token)
+    return {'set': bool((storage.get_settings() or {}).get('bake_runner_token_hash'))}
 
 
 @app.get("/api/account/devices")
@@ -23448,6 +23596,7 @@ def paid_fallback_switch(req: PaidFallbackSwitch, x_member_token: Optional[str] 
 def get_settings():
     settings = dict(storage.get_settings() or {})
     settings.pop('sketchfab_api_token', None)
+    settings['bake_runner_token_set'] = bool(settings.pop('bake_runner_token_hash', None))
     settings['standards_api_key_set'] = bool(settings.pop('standards_api_key', None))
     
     # Merge map options from options.json so UI reflects effective settings
@@ -23490,6 +23639,8 @@ def update_settings(settings: Settings, background_tasks: BackgroundTasks):
     # intake mailbox credentials on every config-page save.
     incoming = settings.model_dump(exclude_unset=True)
     incoming.pop('sketchfab_api_token', None)  # The dedicated token route is the only writer.
+    incoming.pop('bake_runner_token_hash', None)  # Only the runner token routes may write this.
+    incoming.pop('bake_runner_token_set', None)  # Read-only status, never a setting.
     current = storage.get_settings() or {}
     if 'school_state' in incoming:
         from services import standards

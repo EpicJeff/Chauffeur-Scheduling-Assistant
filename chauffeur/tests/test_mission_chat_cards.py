@@ -211,7 +211,7 @@ def scenario_the_hand_path_endpoint_takes_the_cards_option():
     from services import auth as _auth
     _auth.acting_member = lambda h, q, claimed=None: {'id': 'mom'}
     _auth.impersonation_refused = lambda acting: False
-    _auth.identify = lambda h, q: {'tier': _auth.MEMBER, 'member': None}
+    _auth.identify = lambda h, q, **_: {'tier': _auth.MEMBER, 'member': None}
     mid = _mission()
     ask = _release_ask(mid)
     card = _dm_messages()[-1]['card']

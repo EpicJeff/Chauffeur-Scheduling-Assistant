@@ -1,0 +1,263 @@
+// This module has no eager viewer imports: launch codes are stripped before any
+// assets load, and the controller can run under Node with a fake bake adapter.
+export function credentials(location, history) {
+  const url = new URL(location.href), runner = url.searchParams.get('runner') || 'pc';
+  url.searchParams.delete('runner_code');
+  history.replaceState(null, '', url.href);
+  return { runner };
+}
+
+export function runnerFetch({ base, href, fetch: request, on401 = () => {} }) {
+  const app = new URL(base, href);
+  return async (path, init = {}) => {
+    const isRequest = typeof Request !== 'undefined' && path instanceof Request;
+    const url = new URL(isRequest ? path.url : path, app);
+    const headers = new Headers(init.headers || (isRequest ? path.headers : undefined));
+    const response = await request(isRequest ? path : url.href, { ...init, headers, credentials: 'same-origin' });
+    if (response.status === 401) {
+      on401();
+      throw Object.assign(new Error('Runner token refused'), { status: 401 });
+    }
+    return response;
+  };
+}
+
+export function snapshotAPI(api, house) {
+  return (path, init = {}) => {
+    if (!init.method || init.method === 'GET') {
+      const name = String(path).split('?')[0];
+      const value = name === 'api/house/live' ? house.live : name === 'api/house/twin' ? house
+        : name === 'api/house/twin/revision' ? house.revision : undefined;
+      if (value !== undefined) return Promise.resolve(new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } }));
+    }
+    return api(path, init);
+  };
+}
+
+export function progressReporter(send, now = Date.now) {
+  let last = -Infinity, tail = Promise.resolve();
+  return (state, lightFinished = false) => {
+    if (!lightFinished && now() - last < 2000) return tail;
+    last = now();
+    tail = tail.catch(() => {}).then(() => send(state));
+    return tail;
+  };
+}
+
+async function json(api, path, body) {
+  const response = await api(path, { signal: AbortSignal.timeout(15000), ...(body === undefined ? {} :
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+  if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}: ${path}`), { status: response.status });
+  return response.json();
+}
+
+// Navigation failures must be retried from this live document, not a Chrome error page.
+export async function probeThenReload({ location = globalThis.location, fetch = globalThis.fetch,
+  status = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  for (;;) {
+    let code;
+    try { code = (await fetch(location.href, { cache: 'no-store', credentials: 'same-origin' })).status; }
+    catch (error) { code = error.status; }
+    if (code === 200) { location.reload(); return; }
+    status(code === 401 ? 'Runner token refused' : 'app unreachable' + (code ? ` (HTTP ${code})` : ''));
+    await sleep(code === 401 ? 60000 : 10000);
+  }
+}
+
+export function gpuRenderer(document = globalThis.document) {
+  const gl = document.createElement('canvas').getContext('webgl2');
+  if (!gl) return null;
+  try {
+    const debug = gl.getExtension('WEBGL_debug_renderer_info');
+    return String(gl.getParameter(debug ? debug.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+  } finally { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
+}
+
+export async function waitForHouse(view, sleep = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+  await view.neighbourhood?.ready;
+  while (!view.ready || view.yardSettling) await sleep(50);
+  if (view.yardError) throw view.yardError;
+}
+
+export function createRunner({ api, runner, mount, bake, status, reload, now = Date.now, renderer = () => '',
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), lastError = '', rememberError = () => {} }) {
+  let refused = false, active = null, hardwareRenderer = null;
+  const saveError = error => { lastError = String(error.message || error).slice(0, 300); rememberError(lastError); return lastError; };
+  function refuse() { refused = true; active?.abort(); status('Runner token refused'); }
+  const assertAuth = () => { if (refused) throw Object.assign(new Error('Runner token refused'), { status: 401 }); };
+  async function step() {
+    let mounted = null, timer = null, fault = null, job = null;
+    refused = false;
+    try {
+      const gpu = hardwareRenderer ?? renderer();
+      if (gpu === null || /SwiftShader|llvmpipe|Microsoft Basic Render|WARP/i.test(gpu)) {
+        status(`No GPU: ${gpu === null ? 'WebGL2 unavailable' : gpu}`); await sleep(60000); return;
+      }
+      if (gpu) hardwareRenderer = gpu;
+      ({ job } = await json(api, 'api/house/bake-queue/claim', { runner }));
+      if (!job) { status('idle' + (gpu ? `; ${gpu}` : '') + (lastError ? `; last error: ${lastError}` : '')); await sleep(10000); return; }
+      active = new AbortController();
+      const path = `api/house/bake-queue/jobs/${encodeURIComponent(job.id)}`;
+      let current = { done: 0, total: 0, phase: 'loading' };
+      let failures = 0, lastHeartbeat = now();
+      const progress = progressReporter(async state => {
+        assertAuth();
+        status(`Job ${job.id}, round ${job.round}: ${state.done}/${state.total} ${state.phase}`);
+        try {
+          const answer = await json(api, path + '/progress', { runner, ...state });
+          lastHeartbeat = now(); failures = 0;
+          if (answer.cancel) active.abort();
+        } catch (error) {
+          if (error.status === 401 || ++failures >= 3 || now() - lastHeartbeat >= 60000) throw error;
+        }
+      }, now);
+      const report = (state, finished = false) => { current = state; return progress(state, finished); };
+      let error = null, ok = false;
+      try {
+        const house = await json(api, path + '/house');
+        await report(current);
+        // Heartbeats cover kit/model/atlas loading too, not just the GPU loop.
+        timer = setInterval(() => {
+          // A stalled main thread is not a failed heartbeat: try sending first.
+          progress(current).catch(error => { fault = error; active?.abort(); });
+        }, 2000);
+        if (!active.signal.aborted) {
+          const snapshot = snapshotAPI(api, house);
+          mounted = await mount(house, snapshot);
+          assertAuth(); if (fault) throw fault;
+          if (!active.signal.aborted) {
+            current = { ...current, phase: 'bake' };
+            await bake(mounted.view, snapshot, report, active.signal, job.key, job.force === true);
+            assertAuth(); if (fault) throw fault;
+            ok = !active.signal.aborted;
+          }
+        }
+      } catch (failure) {
+        if (failure.status === 401) throw failure;
+        error = saveError(failure);
+      }
+      clearInterval(timer); timer = null;
+      try { await progress(current); } // Drain any in-flight heartbeat before finishing.
+      catch (failure) {
+        if (failure.status === 401) throw failure;
+        ok = false; error = saveError(failure);
+      }
+      assertAuth();
+      if (fault) { ok = false; error = saveError(fault); }
+      let waited = 0, finishStarted = now();
+      for (;;) {
+        try { await json(api, path + '/finish', { runner, ok, ...(error ? { error } : {}) }); break; }
+        catch (failure) {
+          if (failure.status === 401) throw failure;
+          if (failure.status === 409) break; // The job no longer belongs to this runner.
+          status(String(failure.message || failure));
+          const remaining = 300000 - Math.max(waited, now() - finishStarted);
+          if (remaining <= 0) { saveError(failure); break; }
+          const delay = Math.min(waited ? 30000 : 10000, remaining);
+          await sleep(delay); waited += delay;
+        }
+      }
+      if (error) status(`Job ${job.id}, round ${job.round}: ${error}`);
+      mounted?.dispose(); mounted = null; active = null;
+      await reload();
+      return 'reload';
+    } catch (error) {
+      active?.abort();
+      clearInterval(timer); timer = null; mounted?.dispose(); mounted = null;
+      if (error.status === 401 || refused) { refuse(); await sleep(60000); }
+      else {
+        status(saveError(error));
+        if (job) { await reload(); return 'reload'; }
+        await sleep(10000);
+      }
+    } finally { clearInterval(timer); mounted?.dispose(); active = null; }
+  }
+  return { step, refuse };
+}
+
+// Same-app images authenticate through the session cookie. Keep this bridge
+// through authenticated fetch and blob URLs for loaders that omit credentials.
+// FileLoader, ImageBitmapLoader, HDR and atlas transport already use fetch.
+export function installImageAuth(THREE, api, appURL) {
+  const original = THREE.ImageLoader.prototype.load, app = new URL(appURL);
+  THREE.ImageLoader.prototype.load = function (url, onLoad, onProgress, onError) {
+    const resolved = new URL(this.manager.resolveURL((this.path || '') + url), app);
+    if (resolved.origin !== app.origin || !resolved.pathname.startsWith(app.pathname + 'api/'))
+      return original.call(this, url, onLoad, onProgress, onError);
+    const image = document.createElementNS('http://www.w3.org/1999/xhtml', 'img');
+    const manager = this.manager;
+    manager.itemStart(url);
+    api(resolved.href).then(async response => {
+      if (!response.ok) throw new Error(`Image: HTTP ${response.status}`);
+      const blob = URL.createObjectURL(await response.blob());
+      image.onload = () => { URL.revokeObjectURL(blob); onLoad?.(image); manager.itemEnd(url); };
+      image.onerror = error => { URL.revokeObjectURL(blob); onError?.(error); manager.itemError(url); manager.itemEnd(url); };
+      image.src = blob;
+    }).catch(error => { onError?.(error); manager.itemError(url); manager.itemEnd(url); });
+    return image;
+  };
+  return () => { THREE.ImageLoader.prototype.load = original; };
+}
+
+export async function bootRunner() {
+  const host = document.getElementById('runner-scene');
+  const output = document.getElementById('runner-status');
+  const { runner: name } = credentials(location, history);
+  let runner;
+  const nativeFetch = globalThis.fetch.bind(globalThis), app = new URL(window.chfBase, location.href);
+  const request = runnerFetch({ base: window.chfBase, href: location.href, fetch: nativeFetch, on401: () => runner?.refuse() });
+  // All viewer dependencies (including model loaders and atlas cache) inherit
+  // the session cookie. API paths use base(); resolved fetch URLs stay resolved.
+  globalThis.fetch = (input, init) => request(typeof input === 'string' ? new URL(input, location.href).href : input, init);
+  const THREE = await import('three');
+  installImageAuth(THREE, globalThis.fetch, app.href);
+  const [{ mountTwin }, { mountBake }, { base }] = await Promise.all([
+    import('./twin_view.js'), import('./bake/runtime.js'), import('./twin_library.js')]);
+  const api = (path, init) => globalThis.fetch(base() + path, init);
+  let root;
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  runner = createRunner({ api, runner: name, status: text => { output.textContent = text; },
+    lastError: sessionStorage.getItem('chf.bake-runner.error') || '',
+    rememberError: text => sessionStorage.setItem('chf.bake-runner.error', text),
+    renderer: () => gpuRenderer(),
+    reload: () => probeThenReload({ fetch: nativeFetch, status: text => { output.textContent = text; } }),
+    mount: async (house, snapshot) => {
+      const kit = await json(snapshot, 'api/house/twin/kit/' + encodeURIComponent(house.kit_id));
+      const view = await mountTwin(host, { plan: house.plan, kit, round: house.round, site: house.site, stage: house.stage, tier: 'max',
+        liveUpdates: false, bake: { mount: (v, r) => { root = r; } } });
+      view.lighting = house.lighting;
+      return { view, dispose: () => view.dispose() };
+    },
+    bake: async (view, snapshot, report, signal, expectedKey, force) => {
+      await waitForHouse(view);
+      if (signal.aborted) return;
+      const controller = mountBake(view, root, { mode: 'auto', api: snapshot, poll: 0, allowEmpty: true, expectedKey,
+        onLight: state => report({ done: state.done, total: state.total, phase: 'bake' }, true) });
+      const cancel = () => controller.cancel();
+      signal.addEventListener('abort', cancel);
+      let lastManifest = -Infinity;
+      let forced = !force;
+      try {
+        while (!signal.aborted) {
+          const state = controller.state();
+          if (state.error) throw new Error(state.error);
+          if (state.blocked && !state.blocked.startsWith('Checking')) throw new Error(state.blocked);
+          await report({ done: state.done, total: state.total, phase: 'bake' });
+          if (signal.aborted) break;
+          if (!forced && state.key === expectedKey && !state.blocked && !state.baking && !state.paused && !state.retryAt) {
+            // now() resolves after the forced run; an old complete manifest is
+            // not evidence that this request has actually re-baked anything.
+            await controller.now(); forced = true; continue;
+          }
+          if (forced && state.key === expectedKey && !state.blocked && !state.baking && !state.stale.length && Date.now() - lastManifest >= 1000) {
+            lastManifest = Date.now();
+            const manifest = await json(snapshot, `api/house/bakes/${expectedKey}`);
+            if (manifest.complete === true) return;
+          }
+          await delay(100);
+        }
+      } finally { signal.removeEventListener('abort', cancel); controller.stop(); }
+    }
+  });
+  while (await runner.step() !== 'reload') { /* A reload ends this document's work. */ }
+}

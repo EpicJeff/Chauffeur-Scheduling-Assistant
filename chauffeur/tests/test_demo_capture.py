@@ -26,6 +26,65 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_runner_shot_exchanges_code_in_a_separate_context(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed
+        browser, context, served = Mock(), Mock(), Mock()
+        browser.new_context.return_value.__enter__ = Mock(return_value=context)
+        browser.new_context.return_value.__exit__ = Mock(return_value=False)
+        served.url.return_value = 'http://demo/api/house/bake-queue/launch-code'
+        context.request.post.return_value.json.return_value = {'code': 'demo-once-code'}
+        setup, navigate, save = Mock(), Mock(), Mock()
+        demo._capture_bake_runner(browser, served, setup, navigate, save)
+        context.request.post.assert_called_once_with(served.url.return_value,
+            headers={'X-Runner-Token': demo_seed.DEMO_BAKE_RUNNER_TOKEN})
+        navigate.assert_called_once_with(context.new_page.return_value, 'twin-bake-runner',
+            'house/twin/bake-runner?runner=demo-pc&runner_code=demo-once-code')
+        save.assert_called_once_with(context.new_page.return_value, 'twin-bake-runner')
+        browser.new_context.return_value.__exit__.assert_called_once()
+        # A refused code must still release the context, and never capture a shell.
+        context.request.post.return_value.ok = False
+        context.request.post.return_value.status = 401
+        navigate.reset_mock(); save.reset_mock()
+        with self.assertRaisesRegex(RuntimeError, 'HTTP 401'):
+            demo._capture_bake_runner(browser, served, setup, navigate, save)
+        navigate.assert_not_called(); save.assert_not_called()
+        self.assertEqual(browser.new_context.return_value.__exit__.call_count, 2)
+
+    def test_editor_pc_bake_seed_and_shot(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed
+        from services import twin_store
+        self.assertIn('twin-editor-pc-bake', demo.OPT_IN_SHOTS)
+        self.assertIn('twin-editor-pc-bake', demo.SURFACE_LABELS)
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-editor-pc-bake'])
+            self.assertEqual([c.args[1] for c in worker.call_args_list],
+                             [['twin-overview'], ['twin-editor-pc-bake']])
+        with patch.object(demo_seed, 'seed_publish_draft') as seed, patch.object(twin_store, 'current_id', return_value=12):
+            value = demo_seed.seed_editor_pc_bake()
+        seed.assert_called_once()
+        self.assertTrue(value['runner']['connected'])
+        self.assertEqual(value['active']['round'], 12)
+        self.assertEqual(value['active']['state'], 'running')
+        self.assertTrue(value['active']['publish'])
+        self.assertEqual(value['active']['progress'], {'done': 2, 'total': 6, 'phase': 'lights'})
+
+    def test_bake_runner_page_seed_and_shot(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed
+        from services import storage
+        import hashlib
+        self.assertIn('twin-bake-runner', demo.OPT_IN_SHOTS)
+        self.assertIn('twin-bake-runner', demo.SURFACE_LABELS)
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-bake-runner'])
+            self.assertEqual([c.args[1] for c in worker.call_args_list], [['twin-overview'], ['twin-bake-runner']])
+        with patch.object(demo_seed, '_require_demo_storage') as guard, patch.object(storage, 'patch_settings') as save:
+            demo_seed.seed_bake_runner_page()
+            guard.assert_called_once()
+            save.assert_called_once_with({'bake_runner_token_hash': hashlib.sha256(demo_seed.DEMO_BAKE_RUNNER_TOKEN.encode()).hexdigest()})
+
     def test_neighbourhood_shot_has_a_synthetic_local_map(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo
@@ -3060,7 +3119,7 @@ try {
         inventory.append('twin-neighbourhood-mix')
         inventory.extend(demo.FIREPLACE_MODEL_SHOTS)
         inventory.extend(demo.ALPHA_STONE_STILLS)
-        inventory.append('twin-publish-draft')
+        inventory.extend(['twin-publish-draft', 'twin-editor-pc-bake', 'config-bake-runner', 'twin-bake-runner'])
         inventory.append('twin-grade-marks-close')
         inventory.extend(demo.REFERENCE_SLOPE_SHOTS)
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)

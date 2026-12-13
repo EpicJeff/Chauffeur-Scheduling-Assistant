@@ -67,7 +67,7 @@ def scenario_the_admin_page_can_approve_without_a_member_identity():
     iid, pid = _insight_with_proposal()
     orig_identify, orig_execute = _auth.identify, _ca._execute
     try:
-        _auth.identify = lambda h, q: {'tier': _auth.SERVICE, 'member': None}
+        _auth.identify = lambda h, q, **_: {'tier': _auth.SERVICE, 'member': None}
         _ca._execute = lambda a, p, approver=None: {'status': 'success', 'message': 'done'}
         res = main.mind_act(iid, body={}, request=None)
         check(res.get('status') == 'success',
@@ -90,7 +90,7 @@ def scenario_admin_json_reports_what_was_held_back():
                           {'no_refs': 2, 'no_lever': 1})
     orig = _auth.identify
     try:
-        _auth.identify = lambda h, q: {'tier': _auth.SERVICE, 'member': None}
+        _auth.identify = lambda h, q, **_: {'tier': _auth.SERVICE, 'member': None}
         res = main.mind_admin(request=None)
     finally:
         _auth.identify = orig
@@ -107,7 +107,7 @@ def scenario_a_named_parent_is_not_overwritten_by_the_nomination():
     iid, pid = _insight_with_proposal()
     orig_identify, orig_execute = _auth.identify, _ca._execute
     try:
-        _auth.identify = lambda h, q: {'tier': _auth.SERVICE, 'member': None}
+        _auth.identify = lambda h, q, **_: {'tier': _auth.SERVICE, 'member': None}
         _ca._execute = lambda a, p, approver=None: {'status': 'success', 'message': 'done'}
         main.mind_act(iid, body={'member_id': 'dad'}, request=None)
         check(storage.get_action_proposal(pid)['approved_by_member_id'] == 'dad',
@@ -125,7 +125,7 @@ def scenario_an_enrolled_panel_still_cannot_approve():
     iid, pid = _insight_with_proposal()
     orig = _auth.identify
     try:
-        _auth.identify = lambda h, q: {'tier': _auth.DEVICE, 'device': {},
+        _auth.identify = lambda h, q, **_: {'tier': _auth.DEVICE, 'device': {},
                                        'member': None}
         try:
             main.mind_act(iid, body={}, request=None)
@@ -149,7 +149,7 @@ def scenario_no_parent_on_record_is_an_honest_refusal():
     iid, pid = _insight_with_proposal()
     orig = _auth.identify
     try:
-        _auth.identify = lambda h, q: {'tier': _auth.SERVICE, 'member': None}
+        _auth.identify = lambda h, q, **_: {'tier': _auth.SERVICE, 'member': None}
         try:
             main.mind_act(iid, body={}, request=None)
             check(False, "with no parent on record this must not silently approve")
@@ -172,7 +172,7 @@ def scenario_snooze_clamps_and_parks():
     from services import auth as _auth
     orig_identify = _auth.identify
     try:
-        _auth.identify = lambda h, q: {'tier': _auth.SERVICE, 'member': None}
+        _auth.identify = lambda h, q, **_: {'tier': _auth.SERVICE, 'member': None}
         # Test days=0 (clamped to 1)
         res = main.mind_snooze(iid, body={'days': 0}, request=None)
         check(res['days'] == 1, f"days=0 clamped to 1, got {res['days']}")
@@ -229,7 +229,7 @@ def scenario_step_approve_rides_the_chat_rail():
                    'proposal_json': {'proposal_id': pid, 'summary': 'S'}}]}})
     orig_identify, orig_execute = _auth.identify, _ca._execute
     try:
-        _auth.identify = lambda h, q: {'tier': _auth.SERVICE, 'member': None}
+        _auth.identify = lambda h, q, **_: {'tier': _auth.SERVICE, 'member': None}
         _ca._execute = lambda a, p, approver=None: {'status': 'success', 'message': 'done'}
         # Call the endpoint to approve the step
         res = main.mind_step_approve(iid, 's1', body={}, request=None)
@@ -319,7 +319,7 @@ def scenario_a_skipped_step_cannot_be_approved():
     orig_identify, orig_execute = _auth.identify, _ca._execute
     ran = []
     try:
-        _auth.identify = lambda h, q: {'tier': _auth.SERVICE, 'member': None}
+        _auth.identify = lambda h, q, **_: {'tier': _auth.SERVICE, 'member': None}
         _ca._execute = lambda a, p, approver=None: (ran.append(a) or
                                      {'status': 'success', 'message': 'done'})
         try:
@@ -343,7 +343,7 @@ def scenario_a_schedule_changing_step_approval_asks_for_a_resolve():
     orig_identify, orig_execute = _auth.identify, _ca._execute
     bg = _FakeBackground()
     try:
-        _auth.identify = lambda h, q: {'tier': _auth.SERVICE, 'member': None}
+        _auth.identify = lambda h, q, **_: {'tier': _auth.SERVICE, 'member': None}
         _ca._execute = lambda a, p, approver=None: {'status': 'success', 'message': 'done'}
         res = main.mind_step_approve(iid, 's1', body={}, request=None,
                                      background_tasks=bg)
@@ -364,7 +364,7 @@ def scenario_the_row_level_approval_asks_for_one_too():
     orig_identify, orig_execute = _auth.identify, _ca._execute
     bg = _FakeBackground()
     try:
-        _auth.identify = lambda h, q: {'tier': _auth.SERVICE, 'member': None}
+        _auth.identify = lambda h, q, **_: {'tier': _auth.SERVICE, 'member': None}
         _ca._execute = lambda a, p, approver=None: {'status': 'success', 'message': 'done'}
         main.mind_act(iid, body={}, request=None, background_tasks=bg)
         check(main.trigger_background_refresh in bg.tasks,

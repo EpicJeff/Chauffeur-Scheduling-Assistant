@@ -730,7 +730,7 @@ def scenario_endpoint_gates_and_serves():
     from services import auth as _auth
     orig = _auth.identify
     try:
-        _auth.identify = lambda h, q: {'tier': _auth.SERVICE, 'member': None}
+        _auth.identify = lambda h, q, **_: {'tier': _auth.SERVICE, 'member': None}
         res = main.study_state(request=None)
         check('furniture' in res and 'board' in res['furniture'],
               'admin surface gets the payload')
@@ -738,7 +738,7 @@ def scenario_endpoint_gates_and_serves():
         _auth.identify = orig
     # a child identity is refused by the same gate the mind endpoints use
     try:
-        _auth.identify = lambda h, q: {'tier': _auth.DEVICE, 'device': {}, 'member': None}
+        _auth.identify = lambda h, q, **_: {'tier': _auth.DEVICE, 'device': {}, 'member': None}
         try:
             main.study_state(request=None)
             check(False, 'a device tier must not read the study')

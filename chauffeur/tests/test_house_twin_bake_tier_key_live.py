@@ -53,6 +53,7 @@ def seed_owner(model):
     # drops effect/light fixtures. Use the connected-model write path instead.
     from services import twin_store
     twin_store.update_model(lambda _: deepcopy(model), kind='build')
+    twin_store.publish(twin_store.current_id())
     return twin_store.current()
 
 

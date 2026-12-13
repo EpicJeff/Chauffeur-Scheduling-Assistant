@@ -301,6 +301,24 @@ def seed_ortho_views():
     twin_store.update_model(lambda before: twin_model_bridge.assemble(demo_plan())[0], 'edit', note='demo orthographic views')
 
 
+def seed_bake_runner_token():
+    """A set-token status for the config shot, without a usable runner secret."""
+    _require_demo_storage('demo bake runner token seed')
+    from services import storage
+    storage.patch_settings({'bake_runner_token_hash': '0' * 64})
+
+
+DEMO_BAKE_RUNNER_TOKEN = 'invented-demo-bake-runner-only'
+
+
+def seed_bake_runner_page():
+    """An empty isolated queue for the dedicated runner's idle status shot."""
+    _require_demo_storage('demo bake runner page seed')
+    import hashlib
+    from services import storage
+    storage.patch_settings({'bake_runner_token_hash': hashlib.sha256(DEMO_BAKE_RUNNER_TOKEN.encode()).hexdigest()})
+
+
 def seed_publish_draft():
     """Invented cottage, published first, with an unpublished room-name edit."""
     _require_demo_storage('demo publish draft seed')
@@ -312,6 +330,21 @@ def seed_publish_draft():
         model['buildings'][0]['rooms'][0]['name'] = 'Draft sitting room'
         return model
     twin_store.update_model(rename, 'edit', note='demo unpublished room name')
+
+
+def seed_editor_pc_bake():
+    """Invented draft and fixed queue read for the editor's PC progress shot."""
+    seed_publish_draft()
+    from services import twin_store
+    return {
+        'runner': {'name': 'demo-pc', 'connected': True, 'last_seen': None},
+        'draft_round': twin_store.current_id(),
+        'active': {'id': 'demo-pc-bake', 'round': twin_store.current_id(),
+                   'key': 'a' * 16, 'publish': True, 'state': 'running',
+                   'progress': {'done': 2, 'total': 6, 'phase': 'lights'},
+                   'cancel_requested': False, 'error': None, 'publish_result': None},
+        'recent': [],
+    }
 
 
 def seed_view_modes():
