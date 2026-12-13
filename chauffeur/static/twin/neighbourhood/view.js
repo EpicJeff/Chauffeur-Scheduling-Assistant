@@ -5,13 +5,16 @@ import { validateNeighbourhood } from './contract.js';
 import { neighbourhoodHeight, terrainGeometry, forgetTerrain, roadGeometry, woodCards, TIER_LIMITS, COVER_COLOURS } from './geometry.js';
 
 import { houseParts } from './houses.js';
-import { houseTypes, typePlan } from './types.js';
+import { houseTypes, typePlan, housePosition } from './types.js';
+import { loadKits, defaultMix } from './kits.js';
+import { mixProblems } from './kit.js';
+import { withDraft } from '../draft_mode.js';
 import { bakeType } from './bake.js';
-import { createTypeBatches, textureUnits, installGlassWindows } from './batch.js';
+import { createTypeBatches, textureUnits, installGlassWindows, materialAliases } from './batch.js';
 
 export const NEAR_FT=100;
-// Mixed dense 100 x 150 ft lot: 315,328 house tris at 20; 356,478 at 24.
-export const NEAR_MAX=20;
+// Twelve individual near types leave four shared types within the High cap.
+export const NEAR_MAX=12;
 
 const FT = .3048;
 // One small canopy per page, shared by mounted views. Retire its GPU reference
@@ -139,14 +142,15 @@ function shrubGeometry() {
   geo.setIndex(indices);geo.computeBoundingSphere();return geo;
 }
 
-export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,nearFt=NEAR_FT,fetchProfile=async()=>null,
-  fetchData=()=>fetch(base()+'api/house/twin/neighbourhood').then(r=>r.json()),onChange=()=>{},
+export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,nearFt=NEAR_FT,
+  fetchData=()=>fetch(base()+withDraft('api/house/twin/neighbourhood')).then(r=>r.json()),fetchKitJson,onChange=()=>{},
   stageFor=null,isGestureActive=()=>false,getLawnMaterial=()=>null,materialFor=()=>({material:null,colour:null})}) {
   const group=tag(new THREE.Group());group.name='neighbourhood';group.scale.setScalar(FT);
   let stopped=false,epoch=0,fetchEpoch=0,timer=null,key=null,hidden=false,payload=null,texture=null;
   let settleStage=null,hiddenDepth=0,captureParent=null;
   const materials=new Map();
   let nightGlow=0,typeBatches=null,typesComplete=true;
+  let kitsPromise=null,loadedKits=null;
   let metrics={longestStepMs:0,firstViewMs:0,shellsMs:0};
   function houseMaterial(key) {
     if(!materials.has(key)) {
@@ -203,16 +207,6 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       if(!retired.has(value.material)){retired.add(value.material);value.material.dispose();}
     }
   }
-  // The persisted map has records plus a style stamp; the style endpoint owns
-  // the full profile. Records also provide a deterministic offline fallback.
-  function recordProfile(data) {
-    const records=data.houses,unique=values=>[...new Set(values)];
-    const w=records.flatMap(r=>r.openings).find(o=>o.kind==='window');
-    return {stamp:data.style?.stamp,cladding:unique(records.map(r=>r.finish.cladding)).slice(0,3).map(material=>({material,weight:1})),
-      roof_materials:unique(records.map(r=>r.finish.roof_material)).slice(0,2),wall_colours:unique(records.map(r=>r.finish.wall)).slice(0,5),
-      roof_colours:unique(records.map(r=>r.finish.roof)).slice(0,3),trim_colour:records[0]?.finish.trim,
-      window:w?{width_ft:w.width_ft,height_ft:w.height_ft,spacing_ft:8}:{},stoop:records.filter(r=>r.stoop).length/Math.max(1,records.length)};
-  }
   function swapShells(ids,reset=false) {
     for(const mesh of group.children.filter(o=>o.userData.shellRanges)) {
       const d=mesh.userData;if(reset)d.typed.clear();ids.forEach(id=>d.typed.add(id));
@@ -222,7 +216,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       d.activeShells=visible.map(r=>r.house);
     }
   }
-  let shellsKey=null,builtPayload=null;
+  let shellsKey=null,builtPayload=null,builtStyle=null;
   function release(objects,keep=[]) {
     const geometries=new Set(keep.map(o=>o.geometry)),keptMaterials=new Set([...keep.map(o=>o.material),...[...materials.values()].map(v=>v.material)]);
     for(const o of objects) {
@@ -253,14 +247,15 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     }
     return JSON.stringify([stage.centre,stage.radius,tier,rect,perimeter]);
   }
-  function buildKey(shells=shellKey()) {return JSON.stringify([shells,plan.site?.terraces,plan.site?.grade_marks,lawnColour(getLawnMaterial())]);}
+  const styleKey=data=>JSON.stringify([[...(loadedKits?.kits.keys()||[])],data?.mix??null,data?.seed??0]);
+  function buildKey(shells=shellKey(),data=payload) {return JSON.stringify([shells,plan.site?.terraces,plan.site?.grade_marks,lawnColour(getLawnMaterial()),styleKey(data)]);}
   async function build() {
     const started=performance.now(),version=++epoch,buildPlan=plan,buildStage={centre:[...stage.centre],radius:stage.radius},data=payload,rect=yardRect(buildPlan);
     if(stopped||!data)return false;
     if(!rect){const attached=!!group.parent;clear();if(attached)onChange(handle);return false;}
     const nextShellsKey=shellKey(),nextKey=buildKey(nextShellsKey);
     if(key===nextKey&&builtPayload===data&&group.parent&&typesComplete)return true;
-    const reuse=typesComplete&&builtPayload===data&&shellsKey===nextShellsKey
+    const reuse=typesComplete&&builtPayload===data&&shellsKey===nextShellsKey&&builtStyle===styleKey(data)
       ? group.children.filter(o=>o.name.startsWith('neighbourhood-house-')||['neighbourhood-shrubs','neighbourhood-woods'].includes(o.name)) : [];
     const local=tag(new THREE.Group());
     const measured={longestStepMs:0,firstViewMs:0,shellsMs:0};
@@ -335,23 +330,47 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       sweep();
       group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=data;
       measured.shellsMs=performance.now()-started;metrics=measured;
+      builtStyle=styleKey(data);
       typesComplete=!kit||tier==='low'||!!reuse.length||!records.length;
       onChange(handle); // Every house has a shell before any type starts.
       if(!typesComplete) {
-        let profile=data.profile;
-        if(!profile)try{const response=await fetchProfile();if(response?.profile?.stamp===data.style?.stamp)profile=response.profile;}catch{/* Record-derived fallback works offline. */}
-        if(!current())return false;
-        await wait();if(!current())return false;
-        profile??=recordProfile(data);
-        const selected=step(()=>houseTypes(records,profile,{tier,centre:opts.centre}));
         const distance=f=>distanceFromLot(f.position,opts.lotRect,opts.centre);
+        let selected;
+        try {
+          kitsPromise??=loadKits(fetchKitJson);
+          loadedKits=await kitsPromise;
+          if(!current())return false;
+          if(!loadedKits.kits.size)throw Error(loadedKits.problems.join('; ')||'No neighbourhood kits loaded.');
+          if(loadedKits.problems.length)measured.error=loadedKits.problems.join('; ');
+          const mix=mixProblems(data.mix,[...loadedKits.kits.keys()]).length?defaultMix(loadedKits.kits):data.mix;
+          await wait();if(!current())return false;
+          const recordDistance=r=>distance({position:housePosition(r)});
+          selected=step(()=>houseTypes(records,{kits:loadedKits.kits,mix,tier,distance:recordDistance,seed:data.seed??0,near:NEAR_MAX}));
+          key=buildKey(nextShellsKey,data);
+          builtStyle=styleKey(data);
+        } catch(error) {
+          if(!current())return false;
+          measured.error=String(error?.message||error);typesComplete=true;metrics=measured;onChange(handle);return true;
+        }
         const assign=Object.fromEntries(Object.entries(selected.assign).filter(([,f])=>distance(f)<=nearFt)
           .sort(([a,f],[b,g])=>distance(f)-distance(g)||a.localeCompare(b)).slice(0,NEAR_MAX));
-        const controller=createTypeBatches({assign,records,height:h,materialFor:typeMaterial,tag});typeBatches=controller;
+        const types=selected.types.filter(t=>Object.values(assign).some(f=>f.type===t.id));
+        const plans=new Map(types.map(t=>[t.id,typePlan(t)])),finishes=[];
+        for(const type of types){const b=plans.get(type.id).buildings[0],count=Object.values(assign).filter(f=>f.type===type.id).length;
+          const wallRefs=[b.materials.siding,...b.levels.map(l=>l.materials?.cladding_split?.material),
+            ...b.walls.map(w=>w.cladding_split?.material),...b.chimneys.map(c=>c.material)].filter(Boolean);
+          for(const id of new Set(wallRefs.map(r=>r.id)))finishes.push({slot:'cladding',id,count});
+          finishes.push({slot:'roof',id:b.materials.roof.id,count});
+        }
+        // Nine fixed type slots (trim, door, garage, two glass and porch
+        // finishes), plus the existing terrain/road/shell/plant draws.
+        const existing=group.children.filter(o=>o.isMesh&&(o.isInstancedMesh?o.count>0:o.geometry.drawRange.count>0)).length;
+        const aliases=materialAliases(finishes,30-existing-9);
+        const controller=createTypeBatches({assign,records,height:h,materialFor:typeMaterial,aliases,tag});typeBatches=controller;
         try {
-          for(const type of selected.types.filter(t=>Object.values(assign).some(f=>f.type===t.id))) {
+          for(const type of types) {
             await wait();if(!current())return false;
-            const start=performance.now(),baking=bakeType(typePlan(type,profile),kit,tier,{beforeExtract:async()=>{await wait();if(!current())throw Object.assign(new Error('Superseded'),{name:'AbortError'});}});
+            const start=performance.now(),baking=bakeType(plans.get(type.id),kit,tier,{beforeExtract:async()=>{await wait();if(!current())throw Object.assign(new Error('Superseded'),{name:'AbortError'});}});
             measured.longestStepMs=Math.max(measured.longestStepMs,performance.now()-start);
             const baked=await baking;
             measured.longestStepMs=Math.max(measured.longestStepMs,baked.stats.build_ms,baked.stats.extract_ms+(baked.stats.dispose_ms||0));
@@ -390,7 +409,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         ++epoch;clear();payload=null;onChange(handle);return false;
       }
       if(stageFor)stage=stageFor(data);
-      if((group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&key===buildKey()) {
+      if((group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&key===buildKey(shellKey(),data)) {
         payload=data;builtPayload=data;onChange(handle);return true;
       }
       payload=data;

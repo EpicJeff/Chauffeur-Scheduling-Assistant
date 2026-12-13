@@ -37,7 +37,7 @@ class StyleTests(unittest.TestCase):
         self.stack=ExitStack(); self.addCleanup(self.stack.close)
         directory=self.stack.enter_context(tempfile.TemporaryDirectory(prefix='style_test_'))
         for obj,name,value in ((storage,'DB_PATH',str(Path(directory)/'db.json')),
-                               (twin_store,'current',PLAN), (twin_store,'sources',[]),
+                               (twin_store,'current',PLAN),(twin_store,'published',PLAN), (twin_store,'sources',[]),
                                (storage,'get_settings',{}), (style.twin_library,'material_choices',CHOICES),
                                (tn,'_context',(None,None,None,'No map configured.')),
                                (style.model_pools,'credentials',('model','fake-key'))):
@@ -60,6 +60,12 @@ class StyleTests(unittest.TestCase):
         self.assertEqual(p['window'],{'width_ft':5,'height_ft':6,'spacing_ft':8,'grids':False})
         self.assertEqual(p['garage'],'front'); self.assertEqual(p['source'],'plan')
         self.assertEqual(p,style.plan_profile(copy.deepcopy(PLAN)))
+
+    def test_plan_fallback_reads_published_unless_preview(self):
+        draft=copy.deepcopy(PLAN); draft['materials']['siding']['color']='#112233'
+        with patch.object(twin_store,'current',return_value=draft):
+            self.assertEqual(style.read()['profile']['wall_colours'][0],'#abcdef')
+            self.assertEqual(style.read(draft=True)['profile']['wall_colours'][0],'#112233')
 
     def test_read_kept_only_for_valid_saved_profile(self):
         self.assertFalse(style.read()['kept'])
@@ -216,7 +222,7 @@ class StyleTests(unittest.TestCase):
         def slow(*a,**kw): entered.set(); release.wait(10); return self.answer
         self.call.side_effect=slow
         with patch.object(tn,'_context',return_value=(None,None,None,None)),patch.object(tn,'_state',return_value={}):
-            before=main._house_twin_revision({})['neighbourhood']
+            before=main._house_twin_revision({},None)['neighbourhood']
             try:
                 body=dict(run='run',renders=[self.png],cameras=['front'])
                 self.assertEqual(client.post(url,headers=headers,json=body).status_code,202)
@@ -226,7 +232,7 @@ class StyleTests(unittest.TestCase):
                 release.set()
                 if style._job: style._job.join(10)
             self.assertFalse(client.get(url,headers=headers).json()['running'])
-            self.assertNotEqual(before,main._house_twin_revision({})['neighbourhood'])
+            self.assertNotEqual(before,main._house_twin_revision({},None)['neighbourhood'])
 
 
 if __name__=='__main__': unittest.main(verbosity=2)

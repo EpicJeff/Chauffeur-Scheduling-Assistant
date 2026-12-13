@@ -3764,7 +3764,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return neighbourMaterials.get(key);
     };
     neighbourhood = mountNeighbourhood(scene, {plan,kit,tier,stage:stageForPlan(plan),
-      fetchProfile:()=>fetch(base()+'api/house/twin/neighbourhood/style').then(r=>r.json()),
       materialFor(id,role) {
         const m=materialSlot({id},role,kit,tier,neighbourMaterials,neighbourRole);
         // Swept neighbourhood materials must also leave the provider cache so

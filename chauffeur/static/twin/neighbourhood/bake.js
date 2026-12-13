@@ -5,7 +5,7 @@ import { disposeObject } from '../twin_library.js';
 
 // Closed role allowlist, shared with task 13. Unknown roles never become walls.
 const high = {
-  siding:'cladding', cladding:'cladding', roof:'roof', trim:'trim', fascia:'trim',
+  siding:'cladding', cladding:'cladding', chimney:'cladding', roof:'roof', trim:'trim', fascia:'trim',
   casing:'trim', window_frame:'trim', soffit:'trim', glass:'glass', pane:'glass',
   door:'door', garage_door:'garage', garage_hardware:'garage', base:'foundation',
   foundation:'foundation', foundation_wall:'foundation', foundation_cap:'foundation',
@@ -106,6 +106,15 @@ export function extractExterior(twin, plan, tier) {
         const merged=mergeGeometries(parts,false);
         if(!merged)throw new Error(`Cannot merge neighbour slot ${slot}.`);
         try{
+          // Canonical ridge intersections can leave opposite sides a few
+          // ulps apart. Remove only zero dust, retaining exact wall heights.
+          // A sub-millimetre roof margin covers Float32-rounded eave edges;
+          // mapped roofs cannot rely on seam strips to close those contacts.
+          const positions=merged.attributes.position;
+          for(let i=0;i<positions.array.length;i++){
+            if(Math.abs(positions.array[i])<1e-8)positions.array[i]=0;
+            if(parts[0].userData.slot.slot==='roof'&&i%3!==1)positions.array[i]*=1.0000002;
+          }
           result[slot]=mergeVertices(merged,1e-4);
           result[slot].userData.slot=parts[0].userData.slot;
           let start=0;

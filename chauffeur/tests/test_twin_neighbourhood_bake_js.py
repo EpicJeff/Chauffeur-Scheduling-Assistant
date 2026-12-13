@@ -137,7 +137,7 @@ for(const g of Object.values(panesSource))g.dispose();panes.traverse(o=>{o.geome
 
 
 // Count actual owned resources, including unattached materials and retained pick meshes.
-const fixture=input.fixtures.plan,types=houseTypes(fixture.records,fixture.profile,{tier:'low',seed:39}).types;
+const fixture=input.fixtures.plan,types=houseTypes(fixture.records,{kits,mix,tier:'low',seed:39}).types;
 const p=typePlan(types[0],fixture.profile),t=buildTwin(p,kit,'high',{viewing:true});await t.ready;
 const ordinary=structuredClone(p);delete ordinary.neighbourhoodType;
 assert.notEqual(buildingKey(p,p.buildings[0],kit,'high',{}),buildingKey(ordinary,ordinary.buildings[0],kit,'high',{}),'roof contact participates in building reuse');
@@ -151,25 +151,21 @@ const {disposeBuiltTwin}=await import(file('static/twin/neighbourhood/bake.js'))
 assert.equal(gDisposed,gs.size);assert.equal(mDisposed,ms.size);disposeBuiltTwin(t);assert.equal(gDisposed,gs.size);assert.equal(mDisposed,ms.size);
 console.log('ok built twin disposed exactly once',gs.size,'geometries',ms.size,'materials');
 const measurements=[];
-for(const type of massingFixtures().types){
- const plan=typePlan(type,massingFixtures().profile),building=plan.buildings[0];
- if(type.id.startsWith('garage-record:'))openingChecks(building,type.id);
- if(type.id.startsWith('shallow:'))for(const dormer of building.roof.sections.filter(s=>s.dormer_of)){
-  const main=building.roof.sections[0];assert.ok(ridgeHeight(dormer)<=ridgeHeight(main)-1+1e-6);
-  assert.ok(dormer.rect[3]<=(main.rect[1]+main.rect[3])/2+1e-6);
- }
+for(const type of kitFixtures()){
+ const plan=typePlan(type),building=plan.buildings[0];openingChecks(building,type.id);
  const b=await bakeType(plan,kit,'high');checkReleased();quality(b,type.id);verify(()=>continuity(b.source,plan,type.id));
- if(type.id.startsWith('garage-record:'))assert.equal(tri(slotGeometry(b.source,'garage'))>0,building.openings.some(o=>o.kind==='garage'),type.id+' planned garage survives bake');
- verify(()=>roofContinuity(b.source,plan,type.id));measurements.push({style:'forced',tier:'high',type:type.id,massing:type.massing,...b.stats});release(b);
+ assert.equal(tri(slotGeometry(b.source,'garage'))>0,building.openings.some(o=>o.kind==='garage'),type.id+' planned garage survives bake');
+ if(type.spec.chimney)assert.ok(Object.values(b.slots).some(s=>s.slot==='cladding'&&s.id==='red_brick_03'),'chimney survives exterior extraction');
+ verify(()=>roofContinuity(b.source,plan,type.id));measurements.push({style:'forced',tier:'high',type:type.id,kit:type.spec.kit,...b.stats});release(b);
 }
 for(const [style,{records,profile}]of Object.entries(input.fixtures))for(const tier of ['high','low']){
- const {types}=houseTypes(records,profile,{tier,centre:[0,0],seed:39});
+ const {types}=houseTypes(records,{kits,mix,tier,seed:39});
  for(const type of types){
   const plan=typePlan(type,profile),b=await bakeType(plan,kit,tier),label=`${style}/${tier}/${type.id}`;
   checkReleased();
   for(const [key,descriptor]of Object.entries(b.slots)){assert.ok(Object.values(SLOTS[tier]).includes(descriptor.slot));assert.ok(b.source[key]);}
   quality(b,label);verify(()=>continuity(b.source,plan,label+' source'));verify(()=>roofContinuity(b.source,plan,label+' source'));
-  measurements.push({style,tier,type:type.id,massing:type.massing,own:type.own,...b.stats});release(b);
+  measurements.push({style,tier,type:type.id,kit:type.spec.kit,own:type.own,...b.stats});release(b);
  }
  console.log('ok real buildTwin source',style,tier,types.length,'types');
 }
@@ -178,16 +174,16 @@ globalThis.abortAfterReady=new AbortController();await assert.rejects(bakeType(p
 let jobs=0;globalThis.Worker=class{constructor(){jobs++;throw Error('no LOD worker needed');}};
 const noWorker=await bakeType(p,kit,'low');checkReleased();assert.equal(jobs,0);quality(noWorker,'worker-free source');release(noWorker);delete globalThis.Worker;
 const garage=structuredClone(types[0]);garage.own=true;
-garage.record.openings=[{kind:'garage',edge:garage.record.front,at_ft:10,width_ft:9,height_ft:7,sill_ft:0,storey:0}];
+garage.spec.garage={doors:1,width_ft:9,style:'panel',part:null};
 const garageBake=await bakeType(typePlan(garage,fixture.profile),kit,'high');checkReleased();
 assert.ok(tri(slotGeometry(garageBake.source,'garage'))>0,'closed skinned garage is baked into the garage slot, despite its door fallback material');
 assert.equal(garageBake.lods,undefined);release(garageBake);
 console.log('ok actual bake resource counts, cancellation, no obsolete simplification worker');
 console.log('MEASUREMENTS '+JSON.stringify(measurements));
-const massingTris=Object.fromEntries([...new Set(measurements.map(m=>m.massing))].map(kind=>{
- const m=measurements.find(m=>m.massing===kind&&m.tier==='high');return [kind,{triangles:Object.values(m.triangles.source).reduce((a,b)=>a+b,0),build_ms:m.build_ms}];
+const kitTris=Object.fromEntries([...kits.keys()].map(id=>{
+ const m=measurements.find(m=>m.kit===id&&m.tier==='high');return [id,{triangles:Object.values(m.triangles.source).reduce((a,b)=>a+b,0),build_ms:m.build_ms}];
 }));
-assert.ok(Object.keys(massingTris).length>=4);console.log('MASSING_TRIS '+JSON.stringify(massingTris));
+assert.equal(Object.keys(kitTris).length,4);console.log('KIT_TRIS '+JSON.stringify(kitTris));
 console.log('QUALITY_FAILURES '+JSON.stringify([...new Set(failures)]));
 assert.deepEqual([...new Set(failures)],[],'source quality gates');
 """

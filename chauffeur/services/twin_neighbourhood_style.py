@@ -193,11 +193,11 @@ def profile(plan, persist=False):
         return saved
 
 
-def read():
+def read(*, draft=False):
     from services import twin_neighbourhood as tn
     saved = tn._load(tn._path('style'))
     valid = _valid(saved)
-    return {'profile':saved if valid else plan_profile(twin_store.current()),'running':_LOCK.locked(),
+    return {'profile':saved if valid else plan_profile(twin_store.current() if draft else twin_store.published()),'running':_LOCK.locked(),
             'kept':valid and not saved.get('pending',False)}
 
 
@@ -207,9 +207,9 @@ def validate(run, renders, cameras):
     if len(renders)>4: raise ValueError('Provide one to four PNG renders with matching camera labels.')
 
 
-def _perform(run, renders, cameras):
+def _perform(run, renders, cameras, *, draft=False):
     from services import twin_neighbourhood as tn
-    plan = twin_store.current(); usage = []
+    plan = twin_store.current() if draft else twin_store.published(); usage = []
     result = plan_profile(plan,'The style read could not finish; using the plan.')
     reason = 'The model cost allowance refused the style read; using the plan.'
     try:
@@ -259,7 +259,7 @@ def _perform(run, renders, cameras):
             state = tn._state(key,home) if key and not reason else {}
         if not reason and key and raw.get('key')==key and raw.get('raw_version')==tn.RAW_VERSION:
             site = tn.twin_site.site()
-            tn._compiled(raw,twin_store.current(),site['front_bearing_deg'],
+            tn._compiled(raw,twin_store.published(),site['front_bearing_deg'],
                          site['front_bearing_source'],state.get('shift_ft',[0,0]))
     except Exception:
         logger.warning('Neighbourhood compile warm after style read failed; the next map read can retry.')
@@ -267,21 +267,21 @@ def _perform(run, renders, cameras):
     return result
 
 
-def read_style(run, renders, cameras):
+def read_style(run, renders, cameras, *, draft=False):
     validate(run,renders,cameras)
-    if not _LOCK.acquire(blocking=False): return profile(twin_store.current())
+    if not _LOCK.acquire(blocking=False): return plan_profile(twin_store.current() if draft else twin_store.published())
     try:
-        return _perform(run,renders,cameras)
+        return _perform(run,renders,cameras,draft=draft)
     finally:
         _LOCK.release()
 
 
-def start(run, renders, cameras):
+def start(run, renders, cameras, *, draft=False):
     global _job
     validate(run,renders,cameras)
     if not _LOCK.acquire(blocking=False): raise RuntimeError('A style read is already running.')
     def work():
-        try: _perform(run,renders,cameras)
+        try: _perform(run,renders,cameras,draft=draft)
         except Exception: pass  # Disk failure must still release single-flight state.
         finally: _LOCK.release()
     try:

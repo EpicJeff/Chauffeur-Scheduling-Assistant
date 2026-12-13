@@ -1,0 +1,207 @@
+{
+  "version": 1,
+  "source": {
+    "kind": "library"
+  },
+  "main": {
+    "storeys": [
+      [
+        1.5,
+        2
+      ],
+      [
+        2,
+        1
+      ]
+    ],
+    "roof": {
+      "form": [
+        [
+          "gambrel",
+          1
+        ]
+      ],
+      "ridge": [
+        [
+          "along",
+          1
+        ]
+      ],
+      "pitch": [
+        4,
+        7
+      ],
+      "eave_ft": [
+        0.75,
+        1.5
+      ]
+    }
+  },
+  "parts": [],
+  "cladding": {
+    "lower": [
+      [
+        "lap_siding",
+        1
+      ]
+    ],
+    "upper": [
+      [
+        "lap_siding",
+        1
+      ]
+    ],
+    "split": [
+      [
+        "none",
+        1
+      ]
+    ],
+    "front_only": 0.4
+  },
+  "roof_material": [
+    [
+      "asphalt_shingle",
+      1
+    ]
+  ],
+  "openings": {
+    "window": {
+      "width_ft": [
+        2.5,
+        3.5
+      ],
+      "height_ft": [
+        4,
+        5
+      ],
+      "spacing_ft": [
+        8,
+        11
+      ],
+      "grid": [
+        [
+          "none",
+          1
+        ]
+      ],
+      "shutters": 0.85,
+      "shutter_style": [
+        [
+          "panel",
+          1
+        ],
+        [
+          "louvred",
+          1
+        ]
+      ],
+      "paired": 0.2
+    },
+    "door": {
+      "place": [
+        [
+          "centre",
+          2
+        ],
+        [
+          "offset",
+          1
+        ]
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    },
+    "garage": {
+      "chance": 0,
+      "doors": [
+        [
+          1,
+          1
+        ]
+      ],
+      "width_ft": [
+        8,
+        10
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    }
+  },
+  "features": {
+    "chimney": {
+      "chance": 1,
+      "place": [
+        [
+          "end_wall",
+          1
+        ]
+      ],
+      "material": [
+        [
+          "brick",
+          1
+        ]
+      ]
+    },
+    "porch": {
+      "chance": 0.7,
+      "kind": [
+        [
+          "stoop",
+          1
+        ]
+      ],
+      "depth_ft": [
+        4,
+        6
+      ]
+    },
+    "dormers": {
+      "chance": 0.9,
+      "count": [
+        1,
+        2
+      ],
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ]
+    }
+  },
+  "palette": {
+    "walls": [
+      "#c6c0ae",
+      "#acb4a3",
+      "#b7a992",
+      "#e0d9c8"
+    ],
+    "trim": [
+      "#f0eee6",
+      "#e0dbc9"
+    ],
+    "door": [
+      "#473e32",
+      "#45534c",
+      "#7b4032"
+    ],
+    "roof": [
+      "#3d4143",
+      "#534d45",
+      "#484e54"
+    ],
+    "jitter": 0.06
+  },
+  "id": "dutch_colonial",
+  "name": "Dutch colonial"
+}

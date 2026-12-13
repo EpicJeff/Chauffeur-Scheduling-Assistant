@@ -1,7 +1,8 @@
+import { withDraft } from '../draft_mode.js';
 import { base } from '../twin_library.js';
 
 const request=(path,init)=>fetch(base()+path,init);
-const path='api/house/twin/neighbourhood/style';
+const path=withDraft('api/house/twin/neighbourhood/style');
 const attempted=new WeakSet();
 export async function readStyle(view,neighbourhood,{api=request,cameras=['front','porch','rear','top']}={}) {
   const captures=await neighbourhood.hiddenFor(()=>view.capture(cameras,1024,640));
