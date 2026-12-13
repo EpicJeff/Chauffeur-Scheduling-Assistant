@@ -37,16 +37,18 @@ await check('lease_age_uses_acquire_and_renew_send_times',async()=>{
    return new Response('{"held":true}');
  };
  try{
-   await assert.rejects(withBakeLease(api,'key','desk',()=>true,async()=>{worked=true;}),/lease expired/);
-   assert.equal(worked,false,'an acquisition delayed beyond forty seconds cannot start work');
+   await withBakeLease(api,'key','desk',()=>true,async()=>{worked=true;});
+   assert.equal(worked,true,'a delayed acquisition re-acquires before starting work');
+   assert.equal(count,2,'delayed initial acquisition checked with server');
    delayedAcquire=false;clock=count=0;
-   await assert.rejects(withBakeLease(api,'key','desk',()=>true,async check=>{
+   await withBakeLease(api,'key','desk',()=>true,async check=>{
      clock=20000;tick();await check(); // response at 55s; renewal was sent at 20s
      clock=59000;await check();clock=60000;await check();
-   }),/lease expired/);
+   });
+   assert.equal(count,3,'renewal age uses send time and re-acquires at sixty seconds');
  }finally{globalThis.setInterval=nativeSet;globalThis.clearInterval=nativeClear;Date.now=now;}
 });
-await check('failed_renewals_lose_lease_at_forty_seconds',async()=>{
+await check('failed_renewals_only_fail_after_three_lost_intervals',async()=>{
  const nativeSet=setInterval,nativeClear=clearInterval,now=Date.now;let tick,clock=0,count=0;
  globalThis.setInterval=fn=>{tick=fn;return {};};globalThis.clearInterval=()=>{};Date.now=()=>clock;
  const api=async(path,init)=>JSON.parse(init.body).action==='release'||++count===1
@@ -54,6 +56,8 @@ await check('failed_renewals_lose_lease_at_forty_seconds',async()=>{
  try{
    await assert.rejects(withBakeLease(api,'key','desk',()=>true,async check=>{
      clock=20000;tick();await check();clock=39999;await check();clock=40000;await check();
+     assert.equal(count,3,'forty-second checkpoint re-acquires instead of expiring');
+     clock=119999;await check();clock=120000;await check();
    }),/HTTP 503/);
  }finally{globalThis.setInterval=nativeSet;globalThis.clearInterval=nativeClear;Date.now=now;}
 });

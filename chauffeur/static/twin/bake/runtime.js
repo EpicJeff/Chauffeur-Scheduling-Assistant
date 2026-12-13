@@ -20,8 +20,8 @@ import { keyInputs, sameKeyInputs } from './key_inputs.js';
 import { gridLayout, GRID_MASK_RULE } from './grid_layout.js';
 import { mountModelLighting } from './model_lighting.js';
 import { placedCopies, occluderHash, copyInputs, modelRecords } from './model_occluders.js';
+import { sleep, yieldTask } from './bake_clock.js';
 
-const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Every tier lays its atlas out at the desk's 8 texels/ft, so a wall that opens before
 // any bake polls the very key the desk will bake (I1).
 const options = density => ({ room: { density, page: 2048, gutter: 2 } });
@@ -190,7 +190,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   const presentGrids = new Set();
   let blockReason = blocked();
   let authPaused = false, manualWait = false, retryAt = null, retryTimer = null, retryAttempts = 0;
-  let hiddenSince = document.hidden ? Date.now() : null, forceIntent = null, resumePending = false;
+  let forceIntent = null, resumePending = false;
   const signOutMessage = 'Home Assistant signed this tab out. Open Chauffeur in Home Assistant (or use your usual app address), then press Resume.';
   const needsResume = () => allowed || canBake && !permissionChecked;
   function clearRetry() { clearTimeout(retryTimer); retryTimer = null; retryAt = null; }
@@ -202,10 +202,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   function retryTick() {
     if (!valid()) { clearRetry(); return; }
-    if (hiddenSince !== null && Date.now() - hiddenSince >= 60000) {
-      clearRetry(); manualWait = true; showProgress(); return;
-    }
-    if (Date.now() >= retryAt && !document.hidden) {
+    if (Date.now() >= retryAt) {
       clearRetry();
       const retryBake = allowed && requested && failureSource === 'bake';
       (retryBake ? run(false) : refresh()).catch(error => reportError(error, retryBake ? 'bake' : 'refresh'));
@@ -234,10 +231,6 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     showControls(); showProgress();
   }
   const onVisibility = () => {
-    if (hiddenSince !== null && Date.now() - hiddenSince >= 60000 && retryAt !== null) {
-      clearRetry(); manualWait = true; showProgress();
-    }
-    hiddenSince = document.hidden ? Date.now() : null;
     if (retryAt !== null) { clearTimeout(retryTimer); retryTick(); }
   };
   document.addEventListener?.('visibilitychange', onVisibility, { signal: halt.signal });
@@ -357,14 +350,13 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   async function idle() {
     while (valid() && (paused() || !view.ready || view.yardSettling || blockReason)) {
       if (running && blockReason) throw new Error(blockReason);
-      await wait(50);
+      await sleep(50);
     }
     if (!valid()) throw new Error('The bake round changed.');
     if (view.yardError) throw view.yardError;
-    await new Promise(resolve => {
-      if (globalThis.requestIdleCallback) requestIdleCallback(resolve, { timeout: 100 });
-      else requestAnimationFrame(resolve);
-    });
+    if (!document.hidden && globalThis.requestIdleCallback) {
+      await new Promise(resolve => requestIdleCallback(resolve, { timeout: 100 }));
+    } else await yieldTask();
     if (!valid()) throw new Error('The bake round changed.');
     if (paused()) return idle();
   }
@@ -1148,7 +1140,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   // The same poll retries incomplete mounts as well as finding later publications.
   const tick = async () => {
-    if (!valid()) return;
+    if (!valid() || disabledReason) return;
     // Offline: keep the last complete page and say nothing; the next poll tries again.
     try { if (!needsResume() || !(authPaused || manualWait)) await refresh(); }
     catch (error) { if (!offline.has(error)) reportError(error); }
