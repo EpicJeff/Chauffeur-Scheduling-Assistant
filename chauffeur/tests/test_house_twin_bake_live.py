@@ -303,8 +303,25 @@ def stored_manifest(key):
 
 
 def clear_bakes():
-    from services import twin_bakes
+    """No bake at all. prune() keeps the published round's bake, and a published round
+    with no key adopts any bake whose key matches its content, so every scenario's reset
+    house would keep the last scenario's bake: unpin the key, then delete the folders."""
+    import shutil
+    from pathlib import Path
+    from services import twin_bakes, twin_store
+    published = twin_store.published_id()
+    if published is not None:
+        twin_store.publish(published, None)
+    root = Path(twin_store.DATA_DIR) / 'bakes'
+    if root.is_dir():
+        for path in root.iterdir():
+            if path.is_symlink():
+                path.unlink()
+            elif path.is_dir():
+                shutil.rmtree(path)
+    twin_store.invalidate_bake_key_miss()
     twin_bakes.prune(set())
+    check(twin_store.published_bake_key() is None, 'no published bake survives clear_bakes')
 
 
 def ktx2_problem(data):
