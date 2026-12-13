@@ -6,14 +6,14 @@
 
 Design `docs/design/bake-publish-runner.md` (piece 1), plan `-plan.md` task 1.
 
-- **Clock** (`static/twin/bake/bake_clock.js`, `bake_clock_worker.js`). `sleep`, `every` and `yieldTask` run on one dedicated Worker, whose timers Chrome does not intensively throttle in hidden tabs; `yieldTask` is a MessageChannel round trip (never rAF or idle callbacks). If the worker errors, cannot post, or sends no ready message within 2 s, pending tasks re-arm on native timers and a console warning names the reason.
-- **Lease** (`bake_lock.js`). The heartbeat (20 s) runs on the worker clock. A late heartbeat is no longer fatal by itself. An overdue checkpoint re-acquires, and the server's acquire now answers `continued` (true only when the same owner's lease was still live). The step goes on only when the lease is proven continuous; otherwise, or once 50 s pass without a proven renewal, it throws a `lapsed` error before any write, so a stale step can never overwrite another desk's work. Renewal failures back off 2-10 s, and lease requests time out after 15 s.
+- **Clock** (`static/twin/bake/bake_clock.js`, `bake_clock_worker.js`). `sleep` and `every` run on one dedicated Worker, whose timers Chrome does not intensively throttle in hidden tabs; `yieldTask` is a page-side MessageChannel round trip (never rAF or idle callbacks). If the worker errors, cannot post, or sends no ready message within 2 s, pending tasks re-arm on native timers and a console warning names the reason.
+- **Lease** (`bake_lock.js`). The heartbeat (20 s) runs on the worker clock. A late heartbeat is no longer fatal by itself. An overdue checkpoint re-acquires, and the server's acquire now answers `continued` (true only when the same owner's lease was still live). The step goes on only when the lease is proven continuous; otherwise it throws before any write: a `lapsed` error when continuity is unproven or 50 s pass without a proven renewal, or 'Lost the bake lease' (counted backoff) when another desk holds it, so a stale step can never overwrite another desk's work. Renewal failures back off 2-10 s, and lease requests time out after 15 s.
 - **Runtime** (`runtime.js`, `bake_pass.js`).
   - A hidden tab no longer parks a bake after 60 s, and retries no longer wait for the tab to be visible.
   - Hidden GPU readback is synchronous (three's async readback polls a throttled timer).
-  - A lapse retries quietly after 5 s with "Lighting bake paused while this tab was asleep; resuming." Three lapses in a row fall back to the counted backoff (5/15/60/120 s, cap 8, then Resume). Each finished light resets both counters. A restarted bake skips finished lights.
-- **Live check** (harness house, 4 lights, tab hidden behind a foreground tab for 330 s before the press). Before: 0/4 after 20 min, "The bake lease expired". After: 4/4 in 91 s with no errors.
-- **Cost.** +0 draws, programs, texture units or passes. One small worker per editor page while it bakes.
+  - A lapse retries quietly after 5 s with "Lighting bake paused while this tab was asleep; resuming." After three quiet lapse retries in a row, further lapses use the counted backoff (5/15/60/120 s, cap 8, then Resume). Each finished light resets both counters. A restarted bake skips finished lights.
+- **Live check** (harness house, 4 lights, tab hidden behind a foreground tab for 330 s before the press). Before: 0/4 after 20 min, "The bake lease expired". After (release build): 4/4 in 103 s with no errors (polled every 15 s, so ±15 s).
+- **Cost.** +0 draws, programs, texture units or passes. One small worker per editor page, from its first bake or retry until the page closes.
 
 **v2.499.1123 (2026-12-11, captured in Chrome on a demo back lot, NOT device-verified): reference grade-change scene, and the elevation drawing Height is range-checked locally.**
 
