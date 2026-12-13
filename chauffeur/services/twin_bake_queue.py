@@ -104,9 +104,12 @@ def enqueue(round_id, key, publish, asked_by, force=False):
         state, now = _load(), _now()
         for job in state['jobs']:
             if (job['state'] in _UNFINISHED and not job['cancel_requested']
-                    and job['round'] == round_id and job['key'] == key
-                    # The runner reads force at claim: a running job cannot take it.
-                    and not (force and not job['force'] and job['state'] == 'running')):
+                    and job['round'] == round_id and job['key'] == key):
+                # The runner reads force at claim: a running job cannot take it,
+                # so its successor carries the publish it was asked for.
+                if force and not job['force'] and job['state'] == 'running':
+                    publish = publish or job['publish']
+                    continue
                 if publish and not job['publish'] or force and not job['force']:
                     job.update(publish=job['publish'] or publish, force=job['force'] or force, updated=now)
                     _save(state)
@@ -115,7 +118,7 @@ def enqueue(round_id, key, publish, asked_by, force=False):
             if job['state'] == 'queued':
                 job.update(state='cancelled', error='replaced', updated=now)
             elif job['state'] == 'running':
-                job.update(cancel_requested=True, updated=now)
+                job.update(cancel_requested=True, error='replaced', updated=now)
         job = {'id': secrets.token_hex(8), 'round': round_id, 'key': key,
                'publish': publish, 'force': force, 'state': 'queued',
                'progress': {'done': 0, 'total': 0, 'phase': 'queued'},

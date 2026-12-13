@@ -60,8 +60,27 @@ def test_force_onto_a_running_job_queues_a_new_forced_job():
     assert queue.claim('pc')['id'] == running['id']
     forced = queue.enqueue(ts.current_id(), KEY, False, None, True)
     assert forced['id'] != running['id'] and forced['state'] == 'queued' and forced['force'] is True
-    assert queue.get(running['id'])['cancel_requested'] is True
+    old = queue.get(running['id'])
+    assert old['cancel_requested'] is True and old['error'] == 'replaced'
     assert queue.enqueue(ts.current_id(), KEY, False, None, True)['id'] == forced['id']
+    assert queue.finish(running['id'], 'pc', True)['error'] == 'replaced'
+
+
+def test_force_onto_a_running_publish_keeps_the_publish():
+    seed()
+    running = add(publish=True)
+    assert queue.claim('pc')['id'] == running['id']
+    forced = queue.enqueue(ts.current_id(), KEY, False, None, True)
+    assert forced['id'] != running['id'] and forced['force'] is True and forced['publish'] is True
+    assert queue.get(running['id'])['cancel_requested'] is True
+
+
+def test_force_onto_a_running_forced_job_dedupes():
+    seed()
+    running = queue.enqueue(ts.current_id(), KEY, False, None, True)
+    assert queue.claim('pc')['id'] == running['id']
+    again = queue.enqueue(ts.current_id(), KEY, False, None, True)
+    assert again['id'] == running['id'] and again['cancel_requested'] is False
 
 
 def test_replacement_claim_and_cancel():
