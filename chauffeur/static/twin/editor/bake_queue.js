@@ -19,6 +19,7 @@ export function createBakeQueue() {
   let known = false, failures = 0, readyTimer = null, settleReady;
   const firstRead = new Promise(resolve => { settleReady = resolve; });
   const observed = new Set(), finished = new Set(), completions = new Set();
+  const fallbackCancellations = new Set();
   const listeners = new Set(), halt = new AbortController();
   const emit = () => {
     if (disposed) return;
@@ -99,7 +100,12 @@ export function createBakeQueue() {
     connected: () => value.runner?.connected === true,
     active: () => value.active,
     enqueue: (round, key, publish, force = false) => mutate('', {round, key, publish, force}, true),
-    cancel: id => mutate(`/jobs/${encodeURIComponent(id)}/cancel`, {}),
+    async cancel(id, {fallback = false} = {}) {
+      if (fallback) fallbackCancellations.add(id); // Before mutate emits completion.
+      try { return await mutate(`/jobs/${encodeURIComponent(id)}/cancel`, {}); }
+      catch (error) { if (fallback) fallbackCancellations.delete(id); throw error; }
+    },
+    cancelledForFallback: id => fallbackCancellations.has(id),
     subscribe(fn) { listeners.add(fn); fn(value); return () => listeners.delete(fn); },
     onFinished(fn) { completions.add(fn); return () => completions.delete(fn); },
     dispose() { disposed = true; clearTimeout(timer); clearTimeout(readyTimer); settleReady(); halt.abort(); listeners.clear(); completions.clear(); document.removeEventListener('visibilitychange', visible); },
@@ -111,10 +117,12 @@ export async function startEditorBake(queue, runtime, getRound, force = false, p
   if (queue.disposed?.()) return;
   if (!queue.connected()) {
     const job = queue.active?.(), round = getRound();
-    if (job?.state === 'queued') await queue.cancel(job.id);
-    if (queue.disposed?.()) return;
-    if (getRound() !== round || runtime.active?.() === false || runtime.state?.().blocked)
-      throw new Error('Edit made: press Bake again when the edits are saved.');
+    if (job?.state === 'queued') {
+      await queue.cancel(job.id, {fallback: true});
+      if (queue.disposed?.()) return;
+      if (getRound() !== round || runtime.active?.() === false || runtime.state?.().blocked)
+        throw new Error('Edit made: press Bake again when the edits are saved.');
+    }
     const start = () => force ? runtime.now() : runtime.start();
     return job?.state === 'queued' && job.publish && job.round === round
       ? publishInTab(start) : start();

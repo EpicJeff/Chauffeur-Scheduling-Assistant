@@ -192,10 +192,16 @@ def test_launch_code_cookie_scope_and_identity_precedence():
         assert token not in page.headers['set-cookie']
         assert c.client.get('/house/twin/bake-runner').status_code == 200
         assert c.client.post(QUEUE + '/claim', json={'runner': 'pc-test'}).status_code == 200
-        for enforce in (True, False):
-            c.extra['auth_enforce'] = enforce
-            for path in (QUEUE, '/api/settings'):
-                assert c.client.post(path, json={}).status_code == 403
+        who = auth.identify({'cookie': 'chf_bake_runner=' + derived}, {})
+        assert who['via'] == 'runner-cookie' and who.get('runner')
+        with patch('services.twin_site.start_bearing_job'):
+            shell = c.client.get('/house/twin')
+        assert shell.status_code == 200, shell.text
+        assert auth.check_request('GET', '/house/twin', {'cookie': 'chf_bake_runner=' + derived}, {}) is None
+        for path in (QUEUE, '/api/settings'):
+            assert c.client.post(path, json={}).status_code == 401
+        c.extra['auth_enforce'] = False
+        assert c.client.post(QUEUE, json={}).status_code == 403  # Handler also refuses in audit.
         c.extra['auth_enforce'] = True
         assert c.client.post(QUEUE + '/launch-code').status_code == 401  # Header required.
         for other in (c.panel, c.mum):
@@ -254,7 +260,7 @@ def test_runner_cookie_app_root_and_rotation():
             assert page.status_code == 200, page.text
             assert 'Path=/prefix/' in page.headers['set-cookie']
             assert client.post('api/house/bake-queue/claim', json={'runner': 'pc-test'}).status_code == 200
-            assert client.get('config').status_code == 403
+            assert client.get('config').status_code == 200
             outstanding = launch(c, token)
             mint(c)
             assert client.post('api/house/bake-queue/claim', json={'runner': 'pc-test'}).status_code == 401
@@ -290,6 +296,41 @@ def test_bad_runner_identity_in_audit_mode_returns_401():
             response = c.client.post(QUEUE + '/claim', headers=headers, json={'runner': 'pc-test'})
             assert response.status_code == 401, response.text
             assert response.json()['detail'] == 'Runner token refused.'
+
+
+def test_runner_actor_exact_cookie_names_and_valid_cookie_with_member():
+    seed()
+    with Ctx() as c:
+        c.extra.update(auth_enforce=False, service_local_grace=False)
+        token = mint(c)
+        derived = auth.runner_page_cookie(hashlib.sha256(token.encode()).hexdigest())
+        path = QUEUE + '/claim'
+        for cookie in ('xchf_bake_runner=bad', 'other=chf_bake_runner=bad'):
+            response = c.client.post(path, headers={'cookie': cookie}, json={'runner': 'pc-test'})
+            assert response.status_code == 403, response.text
+        for cookie, status in [('chf_bake_runner=bad', 401), ('chf_bake_runner=' + derived, 403)]:
+            response = c.client.post(path, headers={**c.mum, 'cookie': cookie}, json={'runner': 'pc-test'})
+            assert response.status_code == status, response.text
+
+
+def test_cookie_cannot_grant_parent_rights_in_handlers_even_in_audit():
+    from starlette.requests import Request
+    import main
+    seed()
+    with Ctx() as c:
+        c.extra.update(auth_enforce=False, service_local_grace=False)
+        token = mint(c)
+        cookie = 'chf_bake_runner=' + auth.runner_page_cookie(hashlib.sha256(token.encode()).hexdigest())
+        request = Request({'type': 'http', 'method': 'GET', 'path': '/house/twin',
+                           'query_string': b'', 'headers': [(b'cookie', cookie.encode())]})
+        assert auth.identify_for(request) == {'tier': None, 'member': None}
+        with patch('services.twin_site.start_bearing_job'):
+            response = main.house_twin_page(request)
+        assert response.context['twin_bake_parent'] is False
+        for method, path in [('POST', QUEUE), ('GET', '/api/house/twin/glance'),
+                             ('GET', '/api/house/twin/energy')]:
+            request.scope.update(method=method, path=path)
+            assert auth.identify_for(request)['tier'] is None
 
 
 def test_runner_page_survives_settings_revocation_or_read_failure():
@@ -339,12 +380,13 @@ def test_runner_cookie_secure_and_access_log_redaction():
             cookie = main.house_twin_bake_runner_page(request).headers['set-cookie']
             assert ('; Secure' in cookie) is secure, cookie
             assert 'Path=/' in cookie
-        for message, args in [('GET /house/twin/bake-runner?runner_token=synthetic&runner=pc', ()),
-                              ('%s', ('GET /house/twin/bake-runner?runner_token=synthetic&runner=pc',))]:
-            record = logging.LogRecord('test', logging.INFO, '', 1, message, args, None)
-            main._AccessLogTokens().filter(record)
-            assert 'runner_token=-&runner=pc' in record.getMessage()
-            assert 'synthetic' not in record.getMessage()
+        for key in ('runner_token', 'runner_code'):
+            url = f'GET /house/twin/bake-runner?{key}=synthetic&runner=pc'
+            for message, args in [(url, ()), ('%s', (url,))]:
+                record = logging.LogRecord('test', logging.INFO, '', 1, message, args, None)
+                main._AccessLogTokens().filter(record)
+                assert key + '=-&runner=pc' in record.getMessage()
+                assert 'synthetic' not in record.getMessage()
 
 
 def test_job_live_keeps_round_fixtures_after_draft_edit_without_ha_too():

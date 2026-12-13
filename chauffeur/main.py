@@ -1428,7 +1428,7 @@ class _AccessLogTokens(logging.Filter):
     service token rides their query string (nav's chfAuthUrl), and so does a
     hosted camera element's camera token. uvicorn logs every request line with
     its query; this blanks each token's value and keeps the rest of the line."""
-    _TOKEN = re.compile(r'((?:member_|device_|service_|runner_)?token=)[^&\s"]+')
+    _TOKEN = re.compile(r'((?:(?:member_|device_|service_|runner_)?token|runner_code)=)[^&\s"]+')
 
     def filter(self, record):
         try:
@@ -2217,7 +2217,7 @@ def house_twin_page(request: Request):
     twin_site.start_bearing_job()
     return templates.TemplateResponse(request=request, name="house_twin.html",
                                       context={"twin_manifest": twin_materials.page_manifest(), "twin_object_schema": twin_objects.SCHEMA,
-                                               "twin_bake_parent": auth.identify(request.headers, request.query_params)['tier'] == auth.PARENT})
+                                               "twin_bake_parent": auth.identify_for(request)['tier'] == auth.PARENT})
 
 
 @app.get('/house/twin/bake-runner')
@@ -6204,7 +6204,7 @@ def _is_admin_surface(request) -> bool:
     try:
         if _auth.ingress_is_admin(headers):
             return True
-        p = _auth.identify(headers, getattr(request, 'query_params', {}) or {})
+        p = _auth.identify_for(request)
     except Exception:
         return False
     return p.get('tier') == _auth.SERVICE
@@ -7838,7 +7838,7 @@ def house_twin_revision_api(request: Request, draft: bool = False):
 
 def _house_twin_check_preview(request, draft):
     from services import auth
-    if draft and auth.identify(request.headers, request.query_params)['tier'] != auth.PARENT:
+    if draft and auth.identify_for(request)['tier'] != auth.PARENT:
         raise HTTPException(status_code=403, detail='Only a parent can preview the draft.')
 
 
@@ -7886,10 +7886,14 @@ def _house_queue_call(operation, *args):
 
 def _house_queue_actor(request, *, runner):
     from services import auth
-    who = auth.identify(request.headers, request.query_params)
+    who = auth.identify_for(request)
     if runner and not who.get('runner') and (request.headers.get('x-runner-token') is not None
-            or 'chf_bake_runner=' in request.headers.get('cookie', '')):
-        raise HTTPException(status_code=401, detail='Runner token refused.')
+            or auth.runner_cookies(request.headers)):
+        # A member can outrank a valid ambient cookie. Validate the runner
+        # proof alone to distinguish a refused token from the wrong actor.
+        proof = {key: request.headers.get(key, '') for key in ('x-runner-token', 'cookie')}
+        if not auth.identify(proof, {}).get('runner'):
+            raise HTTPException(status_code=401, detail='Runner token refused.')
     if who.get('tier') != auth.PARENT or bool(who.get('runner')) != runner:
         raise HTTPException(status_code=403, detail='Bake runner required.' if runner else 'Parent authorization required.')
     return who
@@ -8102,7 +8106,7 @@ def save_house_twin_light_looks(body: dict = Body(...)):
 @app.get('/api/house/twin/glance')
 def house_twin_glance(request: Request, panel_id: str | None = None):
     from services import auth, control_rules, twin_glance
-    parent = auth.identify(request.headers, request.query_params)['tier'] == auth.PARENT
+    parent = auth.identify_for(request)['tier'] == auth.PARENT
     panel = control_rules.panel_device(request.headers, request.query_params)
     if panel_id:
         if not parent:
@@ -8236,7 +8240,7 @@ def save_house_twin_glance(req: TwinGlanceRequest):
 def house_twin_energy(request: Request):
     from services import auth, twin_energy
     return {'mapping': twin_energy.read(), 'cars': twin_energy.household_cars(),
-            'can_edit': auth.identify(request.headers, request.query_params)['tier'] == auth.PARENT}
+            'can_edit': auth.identify_for(request)['tier'] == auth.PARENT}
 
 
 @app.put('/api/house/twin/energy')
@@ -12605,7 +12609,7 @@ def _gate_family_listing(request, what: str) -> None:
     from services import auth as _auth
     headers = getattr(request, 'headers', {}) or {}
     query = getattr(request, 'query_params', {}) or {}
-    who = _auth.identify(headers, query)
+    who = _auth.identify_for(request)
     if who.get('tier') is not None or _trusted_ground(request):
         return
     if _auth.enforcing():

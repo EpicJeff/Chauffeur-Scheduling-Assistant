@@ -26,6 +26,31 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_runner_shot_exchanges_code_in_a_separate_context(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed
+        browser, context, served = Mock(), Mock(), Mock()
+        browser.new_context.return_value.__enter__ = Mock(return_value=context)
+        browser.new_context.return_value.__exit__ = Mock(return_value=False)
+        served.url.return_value = 'http://demo/api/house/bake-queue/launch-code'
+        context.request.post.return_value.json.return_value = {'code': 'demo-once-code'}
+        setup, navigate, save = Mock(), Mock(), Mock()
+        demo._capture_bake_runner(browser, served, setup, navigate, save)
+        context.request.post.assert_called_once_with(served.url.return_value,
+            headers={'X-Runner-Token': demo_seed.DEMO_BAKE_RUNNER_TOKEN})
+        navigate.assert_called_once_with(context.new_page.return_value, 'twin-bake-runner',
+            'house/twin/bake-runner?runner=demo-pc&runner_code=demo-once-code')
+        save.assert_called_once_with(context.new_page.return_value, 'twin-bake-runner')
+        browser.new_context.return_value.__exit__.assert_called_once()
+        # A refused code must still release the context, and never capture a shell.
+        context.request.post.return_value.ok = False
+        context.request.post.return_value.status = 401
+        navigate.reset_mock(); save.reset_mock()
+        with self.assertRaisesRegex(RuntimeError, 'HTTP 401'):
+            demo._capture_bake_runner(browser, served, setup, navigate, save)
+        navigate.assert_not_called(); save.assert_not_called()
+        self.assertEqual(browser.new_context.return_value.__exit__.call_count, 2)
+
     def test_editor_pc_bake_seed_and_shot(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo, demo_seed

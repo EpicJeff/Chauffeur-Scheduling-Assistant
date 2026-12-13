@@ -125,6 +125,15 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(events, [('check', (None, None)), ('check', (None, 401)), ('check', ('first-code', 200)), ('launch', 'first-code'), ('check', (None, None)), ('check', ('second-code', 200)), ('launch', 'second-code')])
         self.assertEqual([c.args[0] for c in sleep.call_args_list], [10, 60, 40, 80])
 
+    def test_launch_code_http_status_is_logged(self):
+        for status in (401, 404, 405, 500):
+            logger = Mock()
+            with patch.object(runner, 'launch_code', return_value=(None, status)), patch.object(runner.time, 'sleep', side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    runner.supervise(Mock(), logger, {})
+            logger.info.assert_any_call('Runner token refused (HTTP 401)' if status == 401 else
+                                       f'Bake runner check failed: HTTP {status}')
+
     def test_startup_cleanup_and_config_free_stop(self):
         directory = Path(tempfile.gettempdir()) / 'synthetic-runner'
         config = {'url': 'http://host/', 'token': 'synthetic'}

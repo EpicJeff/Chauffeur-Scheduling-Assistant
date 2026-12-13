@@ -73,13 +73,32 @@ await regression('offline queued jobs are cancelled before tab fallback, with fo
   const q=createBakeQueue();
   try{
    await q.ready();
+    q.onFinished(job=>assert.equal(q.cancelledForFallback(job.id),true));
    await startEditorBake(q,{active:()=>true,state:()=>({}),start:()=>events.push('start'),now:()=>events.push('force')},()=>1,force);
    assert.equal(q.active(),null);assert.equal(events.length,2);assert.equal(events[1],force?'force':'start');
+    assert.equal(q.cancelledForFallback(job.id),true);
   }finally{q.dispose();}
  }
  let starts=0;
  const q={connected:()=>false,active:()=>({id:'q',state:'queued'}),cancel:async()=>{throw Error('cancel failed');}};
  await assert.rejects(()=>startEditorBake(q,{start:()=>starts++},()=>1),/cancel failed/);assert.equal(starts,0);
+});
+await regression('no runner or queued job leaves blocked handling to the runtime',async()=>{
+ let starts=0;
+ const q={connected:()=>false,active:()=>null};
+ const blocked='Baking needs High or Max quality';
+ const rt={state:()=>({blocked}),start:()=>{starts++;throw Error(blocked);}};
+ await assert.rejects(()=>startEditorBake(q,rt,()=>1),error=>error.message===blocked&&!error.message.includes('Edit made'));
+ assert.equal(starts,1);
+});
+await regression('fallback rechecks edits only after cancellation and clears failed markers',async()=>{
+ let round=1,starts=0;
+ const q={connected:()=>false,active:()=>({id:'q',state:'queued'}),cancel:async()=>{round++;}};
+ await assert.rejects(()=>startEditorBake(q,{start:()=>starts++},()=>round),/Edit made/);assert.equal(starts,0);
+ globalThis.fetch=async(u,i={})=>i.method==='POST'?new Response('refused',{status:409}):Response.json({runner:{connected:false},active:{id:'q',state:'queued'},recent:[]});
+ const real=createBakeQueue();
+ try{await real.ready();await assert.rejects(()=>startEditorBake(real,{},()=>1),/409/);assert.equal(real.cancelledForFallback('q'),false);}
+ finally{real.dispose();}
 });
 await regression('offline queued publish chip and fallback keep publish in the tab',async()=>{
  let job={id:'offline-publish',round:1,state:'queued',publish:true},bake={},posts=[],events=[],release;
@@ -184,9 +203,10 @@ chip.dispose();assert.equal(listener,null);console.log('PASS PC Publish, progres
 
 STRIP = r"""
 await check('offline_queue_strip_and_tab_progress', async () => {
- let connected=false,listener,job={id:'offline',round:1,state:'queued',progress:{done:0,total:4}};
+ let connected=false,listener,finishedListener,job={id:'offline',round:1,state:'queued',progress:{done:0,total:4}};
  const background={connected:()=>connected,active:()=>job,round:()=>1,
-   subscribe:fn=>{listener=fn;return()=>{};},onFinished:()=>()=>{},cancel:async()=>{},bake:async()=>{}};
+   cancelledForFallback:id=>id==='offline',
+   subscribe:fn=>{listener=fn;return()=>{};},onFinished:fn=>{finishedListener=fn;return()=>{};},cancel:async()=>{},bake:async()=>{}};
  const desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
  try{
   await until(()=>desk.controller.state().stale.length===4,'editor ready');
@@ -204,6 +224,11 @@ await check('offline_queue_strip_and_tab_progress', async () => {
   const baking=desk.controller.start();
   await until(()=>!!release,'local bake started');listener({});
   assert.match(output.textContent,/Baking lights 0 of 4/);
+   job=null;finishedListener({id:'offline',state:'cancelled'});listener({});
+   assert.doesNotMatch(desk.host.textContent,/Cancelled on the PC/);
+   assert.match(output.textContent,/Baking lights 0 of 4/);
+   finishedListener({id:'other',state:'cancelled'});
+   assert.match(desk.host.textContent,/Cancelled on the PC/);
   desk.controller.cancel();release();await baking;
  }finally{desk.controller.stop();}
 });
@@ -216,6 +241,6 @@ if __name__ == '__main__':
     code, output = run_node(PRELUDE + DRIVER, {'root': Path(__file__).resolve().parents[1].as_posix()})
     print(output)
     import test_twin_bake_runtime_js as runtime_tests
-    runtime_tests.DRIVER = runtime_tests.DRIVER[:runtime_tests.DRIVER.index("await check('runner_expected_key")] + STRIP
+    runtime_tests.DRIVER = runtime_tests.RUNTIME_SETUP + STRIP
     strip_code = runtime_tests.run()
     raise SystemExit(code or regression_code or strip_code)

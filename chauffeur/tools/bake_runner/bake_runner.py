@@ -163,7 +163,9 @@ def supervise(args, logger, config, once=False):
             code, status = launch_code(config)
             if code:
                 break
-            logger.info('Runner token refused' if status == 401 else 'Bake runner check failed: app unreachable or invalid response.')
+            logger.info('Runner token refused (HTTP 401)' if status == 401 else
+                        f'Bake runner check failed: HTTP {status}' if status is not None else
+                        'Bake runner check failed: app unreachable or invalid response.')
             delay = 60 if status == 401 else restart_delay(attempt)
             logger.info('Retrying app in %s seconds', delay)
             time.sleep(delay)

@@ -384,7 +384,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   let ready = false;
   if (shot === 'twin-bake-runner') {
     ready = path.endsWith('/house/twin/bake-runner') && seen('#runner-status')
-      && document.querySelector('#runner-status').textContent === 'idle';
+      && document.querySelector('#runner-status').textContent.startsWith('idle');
   }
   if (shot === 'config-bake-runner') {
     const row = document.querySelector('#bake-runner');
@@ -2549,6 +2549,22 @@ def _capture_twin_daylight(desktop, shots, save, goto_surface, out, now):
         _capture_sky_orbit(desktop, save, goto_surface, out)
 
 
+def _capture_bake_runner(browser, served, setup_page, goto_surface, save):
+    from tools.demo_seed import DEMO_BAKE_RUNNER_TOKEN, DEMO_TIMEZONE
+    from urllib.parse import urlencode
+    with browser.new_context(viewport=dict(width=1600, height=900), device_scale_factor=1,
+            reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as context:
+        page = context.new_page()
+        setup_page(page, 'family')
+        response = context.request.post(served.url('api/house/bake-queue/launch-code'),
+                                        headers={'X-Runner-Token': DEMO_BAKE_RUNNER_TOKEN})
+        if not response.ok:
+            raise RuntimeError(f'twin-bake-runner: launch code refused (HTTP {response.status})')
+        query = urlencode({'runner': 'demo-pc', 'runner_code': response.json()['code']})
+        goto_surface(page, 'twin-bake-runner', 'house/twin/bake-runner?' + query)
+        save(page, 'twin-bake-runner')
+
+
 def _capture_pages(served, data, token, out, shots):
     from datetime import datetime, timezone
     import house_editor_model_harness as H
@@ -2743,9 +2759,7 @@ def _capture_pages(served, data, token, out, shots):
                 page.wait_for_selector('#pwa-home', state='hidden', timeout=READY_TIMEOUT)
         setup_page(desktop, 'family')
         if 'twin-bake-runner' in shots:
-            from tools.demo_seed import DEMO_BAKE_RUNNER_TOKEN
-            goto_surface(desktop, 'twin-bake-runner', 'house/twin/bake-runner?runner=demo-pc&runner_token=' + DEMO_BAKE_RUNNER_TOKEN)
-            save(desktop, 'twin-bake-runner')
+            _capture_bake_runner(desktop.context.browser, served, setup_page, goto_surface, save)
         if 'config-bake-runner' in shots:
             goto_surface(desktop, 'config-bake-runner', 'config#bake-runner')
             desktop.locator('#bake-runner summary').click()

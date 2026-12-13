@@ -175,8 +175,8 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
   return { step, refuse };
 }
 
-// Only this dedicated page
-// bridges protected same-app images through authenticated fetch and blob URLs.
+// Same-app images authenticate through the session cookie. Keep this bridge
+// through authenticated fetch and blob URLs for loaders that omit credentials.
 // FileLoader, ImageBitmapLoader, HDR and atlas transport already use fetch.
 export function installImageAuth(THREE, api, appURL) {
   const original = THREE.ImageLoader.prototype.load, app = new URL(appURL);

@@ -921,6 +921,28 @@ def runner_page_cookie(stored_hash):
     return hmac.new(stored_hash.encode(), b'bake-runner-page', 'sha256').hexdigest()
 
 
+def runner_cookies(headers):
+    return [value for part in headers.get('cookie', '').split(';')
+            for name, sep, value in [part.strip().partition('=')]
+            if sep and name == 'chf_bake_runner']
+
+
+def _route_identity(who, method, path_template):
+    if who.get('via') == 'runner-cookie' and (method, path_template) not in RUNNER_ROUTES:
+        return {'tier': None, 'member': None}
+    return who
+
+
+def identify_for(request):
+    """Apply the guard's cookie scope to identities used inside handlers too."""
+    scope = getattr(request, 'scope', {}) or {}
+    method = getattr(request, 'method', None)
+    path = getattr(scope.get('route'), 'path', scope.get('path'))
+    return _route_identity(identify(getattr(request, 'headers', {}) or {},
+                                   getattr(request, 'query_params', {}) or {},
+                                   method=method, path_template=path), method, path)
+
+
 def identify(headers, query, *, method=None, path_template=None) -> dict:
     """Best available identity for a request. S1 only OBSERVES this — nothing
     is enforced and nothing derives from it yet (S2 does that).
@@ -989,9 +1011,7 @@ def identify(headers, query, *, method=None, path_template=None) -> dict:
 
     # A member or device token wins over the ambient runner cookie. The
     # scoped guard confines cookie-authenticated requests to RUNNER_ROUTES.
-    page_cookies = [value for part in headers.get('cookie', '').split(';')
-                    for name, sep, value in [part.strip().partition('=')]
-                    if sep and name == 'chf_bake_runner']
+    page_cookies = runner_cookies(headers)
     if page_cookies:
         try:
             expected = (storage.get_settings() or {}).get('bake_runner_token_hash')
@@ -999,7 +1019,7 @@ def identify(headers, query, *, method=None, path_template=None) -> dict:
             expected = None
         if expected and any(hmac.compare_digest(value.encode(), runner_page_cookie(str(expected)).encode())
                             for value in page_cookies):
-            return {'tier': PARENT, 'member': None, 'runner': True}
+            return {'tier': PARENT, 'member': None, 'runner': True, 'via': 'runner-cookie'}
 
     # The local-origin grace for Argyle (Decision 6). Dated, not permanent:
     # S7 gave the component a real service token, and `service_local_grace`
@@ -1183,6 +1203,7 @@ def check_request(method: str, path_template: str, headers, query) -> Optional[d
     have said."""
     allowed = resolve(method, path_template)
     who = identify(headers, query, method=method, path_template=path_template)
+    who = _route_identity(who, method, path_template)
 
     if who.get('runner') and (method, path_template) not in RUNNER_ROUTES:
         return {'status': 403, 'needs': ['bake runner scope'], 'saw': PARENT}

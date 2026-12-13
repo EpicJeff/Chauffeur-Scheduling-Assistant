@@ -95,6 +95,11 @@ async function check(name, fn) {
   try { await fn(); passed++; console.log('  ok   ' + name); }
   catch (error) { console.log('  FAIL ' + name + ' ' + error.stack); }
 }
+"""
+
+# Shared setup for focused mounted-runtime checks in neighbouring scripts.
+RUNTIME_SETUP = DRIVER
+DRIVER += r"""
 await check('runner_expected_key_refuses_before_any_bake_write', async () => {
   const desk=await context('max',null,null,{poll:0,runtime:{expectedKey:'wrong-key'}});
   try {
