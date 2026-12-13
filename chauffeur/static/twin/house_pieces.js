@@ -45,6 +45,9 @@ export function chimneyTop(record, sections, building = {}) {
   const [x,y]=record.at, [w,d]=record.size_ft || [3,3];
   let highest = null, nearby = null;
   for (const s of sections) for (const face of sectionFaces(s, 0)) {
+    const reach=10+Math.max(w,d)/2;
+    if([0,1].some(axis=>Math.min(...face.polygon.map(p=>p[axis]))>[x,y][axis]+reach
+      ||Math.max(...face.polygon.map(p=>p[axis]))<[x,y][axis]-reach))continue;
     let p=face.polygon;
     for (const [axis,value,sign] of [[0,x-w/2,1],[0,x+w/2,-1],[1,y-d/2,1],[1,y+d/2,-1]]) p=clip(p,axis,value,sign);
     for (const [x,y] of p) {

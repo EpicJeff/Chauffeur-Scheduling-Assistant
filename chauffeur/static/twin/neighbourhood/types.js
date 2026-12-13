@@ -1,4 +1,4 @@
-import {houseFromKit, houseSpecProblems, kitForLot, WALL_FALLBACK, ROOF_FALLBACK} from './kit.js';
+import {houseFromKit, houseSpecProblems, carvedParts, kitForLot, WALL_FALLBACK, ROOF_FALLBACK} from './kit.js';
 // Pure neighbour types. Feet throughout; fit.rotation is radians in the plan
 // XY frame (Three uses a positive Y rotation). Plans are centred on their
 // front-aligned bounding box, with the street in -Y. Mirror negates local X.
@@ -190,7 +190,8 @@ export function houseTypes(records,{kits=new Map(),mix=[],tier='high',distance=n
 }
 
 function blocksFromSpec(spec,outline) {
-  const parts=copy(spec.parts).map((p,index)=>({...p,index})),ell=outline.length===6?ellRects(outline).sort((a,b)=>rectArea(b)-rectArea(a)):null;
+  let parts=copy(spec.parts).map((p,index)=>({...p,index}));
+  const ell=outline.length===6?ellRects(outline).sort((a,b)=>rectArea(b)-rectArea(a)):null;
   if(ell?.length===2){
     parts[0].rect=ell[0];
     const ts=triangles(outline);
@@ -199,21 +200,25 @@ function blocksFromSpec(spec,outline) {
       else {const r=parts[i].rect;parts[i].rect=ell.map(e=>[Math.max(r[0],e[0]),Math.max(r[1],e[1]),Math.min(r[2],e[2]),Math.min(r[3],e[3])])
         .filter(r=>r[2]>r[0]&&r[3]>r[1]).sort((a,b)=>rectArea(b)-rectArea(a))[0];}}
     parts.push({...copy(parts[0]),role:'ell',rect:ell[1]});
-  }
+  }else parts=carvedParts(parts);
   return parts.map((p,i)=>({...p,name:i?p.role:'main',
     count:Math.ceil(p.storeys),ceiling:9}));
 }
 function roofSection(block,index) {
   const r=block.roof,ridge=r.ridge==='along'?'x':'y',span=ridge==='x'?block.rect[3]-block.rect[1]:block.rect[2]-block.rect[0];
   const s={id:'r'+index,roof:'r'+index,level:'L'+(block.count-1),kind:['gambrel','saltbox'].includes(r.form)?'gable':r.form,
-    rect:copy(block.rect),ridge,plate:(block.count-1)*9+(block.storeys%1?4.5:9),pitch:r.pitch,overhang:r.eave_ft,
+    rect:copy(block.rect),ridge,plate:(block.count-1)*9+(block.storeys%1?(r.form==='gambrel'?0:4.5):9),pitch:r.pitch,overhang:r.eave_ft,
     gutters:{x0:false,x1:false,y0:false,y1:false}};
   if(r.form==='gambrel'){
-    s.pitch=Math.max(1,s.pitch);s.gambrel={break_ft:Math.max(1,Math.min(12,.4*span*s.pitch/24)),lower_pitch:Math.min(30,Math.max(8,s.pitch+4,2*s.pitch))};
+    s.pitch=Math.max(1,s.pitch);s.gambrel=gambrelFor(span,s.pitch);
   }
   if(r.form==='saltbox'){const sides=ridge==='x'?['y0','y1']:['x0','x1'];s.pitches={[sides[0]]:Math.max(1,r.pitch),[sides[1]]:Math.max(1,r.pitch*.5)};}
   if(s.kind==='shed')s.low_side=ridge==='x'?'y0':'x0';
   return s;
+}
+function gambrelFor(span,pitch){
+  const lower_pitch=Math.min(30,Math.max(18,3*pitch));
+  return {break_ft:Math.max(1,Math.min(12,.3*(span/2)*lower_pitch/12)),lower_pitch};
 }
 function ridgeHeight(s) {
   const span=s.ridge==='x'?s.rect[3]-s.rect[1]:s.rect[2]-s.rect[0];
@@ -231,7 +236,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
     const limit=ridgeHeight(sections[0])-.5;
     while(ridgeHeight(s)>limit&&s.pitch>1){s.pitch=Math.max(1,s.pitch-.25);
       if(s.gambrel){const span=s.ridge==='x'?s.rect[3]-s.rect[1]:s.rect[2]-s.rect[0];
-        s.gambrel={break_ft:Math.max(1,Math.min(12,.4*span*s.pitch/24)),lower_pitch:Math.min(30,Math.max(8,s.pitch+4,2*s.pitch))};}
+        s.gambrel=gambrelFor(span,s.pitch);}
       if(s.pitches)for(const side of Object.keys(s.pitches))s.pitches[side]=Math.max(1,s.pitches[side]-.25);}
     s.plate-=Math.max(0,ridgeHeight(s)-limit);
     // A lower wing may belong to an earlier full level after its ridge cap.
@@ -320,12 +325,18 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
         const cornerRoof=porch([x0-depth,y0-depth,x0,y0],kind);
         const sideRoof=porch([x0-depth,y0,x0,y0+(main.rect[3]-y0)/2],kind,1,'x0');
         if(cornerRoof&&sideRoof&&porches.length===corner+2){
-          const frontLeg=frontRoof||cornerRoof;
-          if(frontRoof)sections.splice(sections.indexOf(cornerRoof),1); // Keep its floor/posts; the legs cover its roof.
+          const joinsFront=frontRoof&&Math.abs(frontRoof.rect[0]-x0)<.01;
+          const frontLeg=joinsFront?frontRoof:cornerRoof;
+          if(joinsFront){
+            sections.splice(sections.indexOf(cornerRoof),1); // Keep its floor; the legs cover its roof.
+            const floor=porches[corner];
+            floor.columns=floor.columns.filter(c=>Math.hypot(c.at[0]-(x0-.5),c.at[1]-(y0-depth+.5))>.01);
+          }
           // Both sheds extend over the corner. The ordinary outside-corner
           // mitre keeps min(front plane, side plane), with one owner at ties.
           // Shared low-edge plate/pitch makes the two runs meet on a hip.
-          frontLeg.rect[0]=x0-depth;sideRoof.rect[1]=y0-depth;
+          frontLeg.rect[0]=x0-depth;
+          sideRoof.rect[1]=y0-depth;
           const plate=Math.min(frontLeg.plate,sideRoof.plate);
           for(const roof of [frontLeg,sideRoof])Object.assign(roof,{plate,pitch:2,roof:'wrap-roof',roof_group:'wrap-roof'});
         }
@@ -351,6 +362,12 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       const side={at:[x0-1,cy],axis:0};
       const candidates=ridge?(place==='end_wall'?[right,left,back]:[back,right,left])
         :(place==='end_wall'?[back,left,right]:[side,back,left,right]);
+      // Carving can put an ell or an entry at the old preferred point while
+      // leaving room farther along that same exterior face.
+      for(const face of [...candidates]){
+        const along=1-face.axis,lo=main.rect[along]+2,hi=main.rect[along+2]-2;
+        for(let value=lo;value<=hi;value+=2){const at=face.at.slice();at[along]=value;candidates.push({...face,at});}
+      }
       const obstacles=[...solid.map(b=>b.rect),...porches.map(p=>bounds(p.polygon)),...sections.filter(s=>s.porch).map(s=>s.rect)];
       // Across-ridge dormers sit on the x0 slope from its wall line; keep a
       // stack (plus 1 ft) out from in front of each one.

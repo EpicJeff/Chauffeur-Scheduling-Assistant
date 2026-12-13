@@ -44,6 +44,14 @@ function quality(b,label){
  }
 }
 const slotGeometry=(slots,slot)=>Object.values(slots).find(g=>g.userData.slot.slot===slot);
+// A gambrel enclosing a half storey begins at that storey's floor. Its
+// exterior skin ends at the roof at the OUTER face, not the wall centreline
+// (a steep lower slope makes those heights differ by more than .25 ft).
+function halfGambrelTop(sections,level,x,y){
+ if(!level.half)return Infinity;
+ // An L's copied half-storey roof can be ridge-capped onto the level below.
+ return R.heightAt(sections.filter(s=>s.gambrel&&s.plate<=level.elevation+.001),x,y)??Infinity;
+}
 function continuity(slots,plan,label){
  const building=plan.buildings[0],ft=.3048;
  const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
@@ -71,7 +79,8 @@ function continuity(slots,plan,label){
    const outward=new THREE.Vector3(sign*dy,0,sign*dx),inward=outward.clone().negate();
    const origin=new THREE.Vector3((a[0]+dx*along)*ft,0,-(a[1]+dy*along)*ft).addScaledVector(outward,.3);
    const x=a[0]+dx*along,y=a[1]+dy*along;
-   const top=Math.min(level.elevation+level.ceiling,R.lowestRoofAbove(sections,x,y,level.elevation)??Infinity),bottom=level.elevation;
+   const outerX=x+sign*dy*.25,outerY=y-sign*dx*.25;
+   const top=Math.min(level.elevation+level.ceiling,R.lowestRoofAbove(sections,x,y,level.elevation)??Infinity,halfGambrelTop(sections,level,outerX,outerY)),bottom=level.elevation;
    const heights=[bottom*ft,top*ft-.001,top*ft,...Array.from({length:Math.ceil((top-bottom)*ft/.1)},(_,i)=>bottom*ft+i*.1+.001),...building.levels.slice(1).flatMap(l=>[l.elevation-.79,l.elevation-.4,l.elevation-.01].map(y=>y*ft))].filter(y=>y>=bottom*ft&&y<=top*ft);
    for(const height of heights){origin.y=height;const ray=new THREE.Raycaster(origin,inward,0,.3+.5*ft+.05);
     // At intersecting lower roofs the sloped slab occupies the last .25 ft
@@ -165,6 +174,7 @@ const measurements=[];
 // Integer stations avoid the procedural battens at half-foot stations.
 function wallCoverage(source,plan){
  const b=plan.buildings[0],ft=.3048,material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const sections=R.tuckedSections(R.mitredSections(R.joinedSections(b.roof.sections)),b.levels,b.roof.sections);
  const meshes=Object.values(source).filter(g=>['cladding','trim','glass','door','garage'].includes(g.userData.slot.slot)).map(g=>new THREE.Mesh(g,material));
  // A lower cross-gable can reach a higher wall storey. Exclude that storey's
  // real apertures too; otherwise recessed glass is misreported as lost siding.
@@ -185,6 +195,7 @@ function wallCoverage(source,plan){
   }
   for(const {height,gable} of rows)for(let along=1;along<length;along+=1){
    const x=w.from[0]+dx*along,y=w.from[1]+dy*along;
+   if(height>halfGambrelTop(sections,level,x+sign*dy*w.thickness/2,y-sign*dx*w.thickness/2)+.001)continue;
    if(gable&&(R.heightAt([gable],x,y)??-Infinity)<=height+.1)continue;
    if(apertures.some(({o,w,l,dx,dy})=>Math.abs((x-w.from[0])*dy-(y-w.from[1])*dx)<1e-6
     &&Math.abs((x-w.from[0])*dx+(y-w.from[1])*dy-o.at)<o.width/2+1e-6&&height>=l.elevation+o.sill&&height<=l.elevation+o.head))continue;

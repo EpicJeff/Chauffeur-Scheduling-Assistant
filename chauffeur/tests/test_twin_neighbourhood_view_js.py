@@ -551,7 +551,7 @@ await check('dense typed budgets measured at every candidate distance on high an
  const lotPlan={buildings:[],site:{lot:ring(-50,-75,100,150),grade_marks:[]}};
  const lotDistance=([x,y])=>Math.hypot(Math.max(-50-x,0,x-50),Math.max(-75-y,0,y-75));
  for(const variant of ['default','all24'])for(const tier of ['high','low']){
-  const candidate=variant==='all24'?{...mixed,mix:libraryMix}:mixed;
+  const candidate=variant==='all24'?{...mixed,mix:libraryMix}:{...mixed,mix:libraryMix.slice(0,4)};
   const data=tier==='low'?{...candidate,houses:[...candidate.houses].sort((a,b)=>Math.hypot(...a.local.origin)-Math.hypot(...b.local.origin)).slice(0,180)}:candidate;
   if(variant==='all24'){assert.equal(data.mix.length,24);assert.ok(data.mix.every(e=>e.weight===1));}
   const v=mount(data,{plan:lotPlan,tier,kit:input.kit});assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);

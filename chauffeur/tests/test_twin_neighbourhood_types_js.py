@@ -54,6 +54,10 @@ function kitFixtures(){return [...kits.values()].map(k=>{
 });}
 const ridgeHeight=s=>{const span=s.ridge==='x'?s.rect[3]-s.rect[1]:s.rect[2]-s.rect[0];
  return s.plate+(s.kind==='flat'?0:s.gambrel?s.gambrel.break_ft+(span/2-s.gambrel.break_ft*12/s.gambrel.lower_pitch)*s.pitch/12:s.pitches?span*Object.values(s.pitches).reduce((a,b)=>a*b)/Object.values(s.pitches).reduce((a,b)=>a+b)/12:span*s.pitch/(s.kind==='shed'?12:24));};
+const rectArea=r=>(r[2]-r[0])*(r[3]-r[1]);
+const overlap=(a,b)=>Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0]))*Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
+const areaLoss=new Map();
+const stepped=new Set();
 function openingChecks(b,label){
  assert.equal(b.openings.filter(o=>o.kind==='door').length,1,label+' one door');
  for(const w of b.walls){const os=b.openings.filter(o=>o.wall===w.id).sort((a,b)=>a.at-b.at),len=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
@@ -109,6 +113,30 @@ for(const kit of kits.values()){
   for(const [width_ft,depth_ft] of [[28,24],[44,32],[64,44]]){
    const spec=houseFromKit(kit,{width_ft,depth_ft},'lot'+i),p=specPlan(spec),b=p.buildings[0],label=`${kit.id}/${width_ft}/${i}`;
    assert.deepEqual(houseSpecProblems(spec),[]);assert.deepEqual(p,specPlan(structuredClone(spec)));openingChecks(b,label);
+   const main=b.roof.sections[0],solids=b.roof.sections.filter(s=>!s.porch&&!s.dormer_of);
+   assert.ok(main.rect[2]-main.rect[0]>=width_ft*.5,label+' main width');
+   assert.ok(main.rect[3]-main.rect[1]>=depth_ft*.5,label+' main depth');
+   for(const s of solids.slice(1)){
+    assert.ok(overlap(main.rect,s.rect)<=.01*rectArea(s.rect),label+' visible solid part');
+    if(width_ft===44){stepped.add(kit.id);if(kit.id==='split_level')assert.ok(ridgeHeight(s)<main.plate+1,label+' low wing');}
+   }
+   assert.ok(!spec.garage||b.openings.some(o=>o.kind==='garage'),label+' garage spec has an opening');
+   const parts=spec.parts.slice(1).filter(p=>p.role!=='porch');
+   for(let a=0;a<parts.length;a++)for(let c=a+1;c<parts.length;c++)assert.ok(overlap(parts[a].rect,parts[c].rect)<=.01*Math.min(rectArea(parts[a].rect),rectArea(parts[c].rect)),label+' parts do not overlap');
+   if(['neo_traditional','suburban_1990s'].includes(kit.id))for(const part of spec.parts.filter(p=>p.side?.startsWith('front'))){
+    const s=solids.find(s=>s.rect[0]===part.rect[0]&&s.rect[2]===part.rect[2]);
+    if(s){assert.ok(s.rect[3]-s.rect[1]<=depth_ft*.35+1e-6,label+' capped projection depth');assert.ok(main.rect[1]-s.rect[1]>=s.rect[3]-s.rect[1]-1e-6,label+' projects forward');}
+   }
+   if(spec.parts.slice(1).some(p=>p.side?.startsWith('front')||p.side?.startsWith('back'))){
+    const loss=width_ft*depth_ft-solids.reduce((n,s)=>n+rectArea(s.rect),0),key=kit.id+'/'+width_ft;
+    const range=areaLoss.get(key)||[Infinity,-Infinity];areaLoss.set(key,[Math.min(range[0],loss),Math.max(range[1],loss)]);
+   }
+   if(kit.id==='dutch_colonial'){
+    assert.ok(main.gambrel.lower_pitch>=18,label+' steep gambrel');
+    const span=main.ridge==='x'?main.rect[3]-main.rect[1]:main.rect[2]-main.rect[0],run=main.gambrel.break_ft*12/main.gambrel.lower_pitch;
+    assert.ok(run/(span/2)>=.25&&run/(span/2)<=.35,label+' gambrel break run');
+    if(spec.parts[0].storeys===1.5)assert.equal(main.plate,9,label+' gambrel encloses half storey');
+   }
    assert.equal(b.chimneys.length,spec.chimney?1:0,label+' chimney retained');
    for(const c of b.chimneys){const roof=b.roof.sections.some(s=>c.at[0]>=s.rect[0]&&c.at[0]<=s.rect[2]&&c.at[1]>=s.rect[1]&&c.at[1]<=s.rect[3]);
     const wall=b.walls.some(w=>{const dx=w.to[0]-w.from[0],dy=w.to[1]-w.from[1],t=Math.max(0,Math.min(1,((c.at[0]-w.from[0])*dx+(c.at[1]-w.from[1])*dy)/(dx*dx+dy*dy)));return Math.hypot(c.at[0]-w.from[0]-t*dx,c.at[1]-w.from[1]-t*dy)<=3;});assert.ok(roof||wall,label+' attached chimney');}
@@ -139,6 +167,8 @@ for(const kit of kits.values()){
  }
  assert.ok(keys.size>=5);assert.ok(typeKeys.size>=5,kit.id+' structural type diversity');console.log('ok 50 seeds normalizer plans and 1200 forced wall chimneys',kit.id,typeKeys.size);
 }
+for(const id of ['split_level','prairie','pueblo','farmhouse','colonial','suburban_1990s','neo_traditional'])assert.ok(stepped.has(id),id+' stepped volume');
+console.log('AREA_LOSS '+JSON.stringify(Object.fromEntries(areaLoss)));
 const modes=new Map(),collisions=[];
 for(const kit of kits.values()){
  const counts=new Map();for(let i=0;i<20;i++){const s=houseFromKit(kit,{width_ft:44,depth_ft:32},'lot'+i);
@@ -248,6 +278,8 @@ for(const kind of ['stoop','shed','full_width','wrap','portico'])for(const place
   const s=structuredClone(base);s.parts=[s.parts[0]];s.garage=null;s.dormers=null;s.chimney=null;s.porch={kind:'wrap',depth_ft};
   const b=specPlan(s).buildings[0],raw=b.roof.sections.filter(s=>s.porch),joined=R.mitredSections(R.joinedSections(raw));
   const [x0,y0]=s.parts[0].rect;
+  const corner=b.porches.find(p=>p.polygon[0][0]===x0-depth_ft&&p.polygon[0][1]===y0-depth_ft);
+  assert.ok(!corner.columns.some(c=>Math.hypot(c.at[0]-(x0-.5),c.at[1]-(y0-depth_ft+.5))<.01),'joined wrap drops inner corner post');
   for(let i=1;i<20;i++){const t=depth_ft*i/20;
    for(const [a,c] of [[[x0-.001,y0-t],[x0+.001,y0-t]],[[x0-t,y0-.001],[x0-t,y0+.001]]]){
     const ha=R.heightAt(joined,...a),hc=R.heightAt(joined,...c);assert.notEqual(ha,null);assert.notEqual(hc,null);assert.ok(Math.abs(ha-hc)<.2,'continuous wrap seam');}
@@ -268,6 +300,14 @@ for(const kind of ['stoop','shed','full_width','wrap','portico'])for(const place
  for(let i=1;i<20;i++){const x=x0-6*i/20,a=R.heightAt(joined,x,y0-.001),c=R.heightAt(joined,x,y0+.001);
   assert.notEqual(a,null);assert.notEqual(c,null);assert.ok(Math.abs(a-c)<.2,'garage/wrap corner remains covered');}
  plans.push(p);
+ // A left garage leaves a front run that starts well away from the corner.
+ const short=structuredClone(base);short.parts=[short.parts[0],{...structuredClone(short.parts[0]),role:'garage',side:'front-left',rect:[-26,-18,-6,0],storeys:1}];
+ short.garage={part:1,doors:1,width_ft:10,style:'panel'};short.chimney=null;short.dormers=null;short.porch={kind:'wrap',depth_ft:6};
+ const partial=specPlan(short),pb=partial.buildings[0],main=pb.roof.sections[0],front=pb.roof.sections.find(s=>s.porch&&s.id==='porch0-roof');
+ assert.ok(front.rect[0]>main.rect[0]+.01,'partial front run keeps its start');
+ assert.equal(pb.roof.sections.filter(s=>s.porch).length,3,'separate corner roof retained');
+ const corner=pb.porches[1];assert.equal(corner.columns.length,2,'unjoined corner retains both posts');
+ plans.push(partial);
 }
 const expanded=new Map(Array.from({length:20},(_,i)=>{const id='future_'+i;return [id,{...structuredClone(kits.get('ranch')),id}];}));
 const dense=Array.from({length:60},(_,i)=>({...structuredClone(records[i%records.length]),id:'future-lot-'+i}));

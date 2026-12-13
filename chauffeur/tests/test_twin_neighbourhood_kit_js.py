@@ -69,6 +69,22 @@ test('all 24 library files validate and carry provenance', () => {
 });
 
 test('the sample kit validates', () => assert.deepEqual(k.kitProblems(kit), []));
+test('rectangle carving drops oversized strips and caps front/back depth', () => {
+  const main={role:'main',rect:[-22,-16,22,16]},part=(side,rect)=>({role:'wing',side,rect});
+  const original=[main,part('left',[-22,-16,2,16])];
+  assert.equal(k.carvedParts(original).length,1,'more than half the width is dropped');
+  assert.deepEqual(original[0].rect,[-22,-16,22,16],'input remains the map box');
+  const blocks=k.carvedParts([main,part('front',[-6,-16,6,8]),part('back',[-6,-8,6,16])]);
+  assert.equal(blocks.length,2,'opposing strips that leave less than half depth are dropped');
+  assert.deepEqual(blocks[0].rect,[-22,-4.800000000000001,22,16]);
+  assert.equal(blocks[1].rect[3]-blocks[1].rect[1],32*.35);
+});
+test('resolved specs reject overlapping solid parts', () => {
+  const s=k.houseFromKit(kit,fp,'overlap');s.parts=[s.parts[0]];s.garage=null;
+  const part={...structuredClone(s.parts[0]),role:'wing',side:'front-left',rect:[-22,-15,-8,-6]};
+  s.parts.push(part,{...part,side:'front',rect:[-18,-15,-4,-6]});
+  assert.deepEqual(k.houseSpecProblems(s),['parts overlap']);
+});
 test('kit problems are named per part', () => {
   const cases = {
     'version': x => { x.version = 2; },
