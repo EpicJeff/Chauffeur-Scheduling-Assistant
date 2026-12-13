@@ -1,41 +1,10 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1920-1960",
     "notes": "Compact steep side gable with two front dormers, shutters and an end-wall chimney."
   },
-  "main": {
-    "storeys": [
-      [
-        1.5,
-        1
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "gable",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "along",
-          1
-        ]
-      ],
-      "pitch": [
-        9,
-        12
-      ],
-      "eave_ft": [
-        0.25,
-        0.75
-      ]
-    }
-  },
-  "parts": [],
   "cladding": {
     "lower": [
       [
@@ -198,5 +167,214 @@
     "jitter": 0.06
   },
   "id": "cape_cod",
-  "name": "Cape Cod"
+  "name": "Cape Cod",
+  "compositions": [
+    {
+      "weight": 1,
+      "mirror": 0,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            1,
+            1
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              1.5,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              9,
+              12
+            ],
+            "eave_ft": [
+              0.25,
+              0.75
+            ]
+          }
+        }
+      ],
+      "back": []
+    },
+    {
+      "weight": 2,
+      "mirror": 0,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.6,
+            0.6
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              1.5,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              9,
+              12
+            ],
+            "eave_ft": [
+              0.25,
+              0.75
+            ]
+          }
+        },
+        {
+          "role": "connector",
+          "chance": 1,
+          "width": [
+            0.12,
+            0.12
+          ],
+          "setback_ft": [
+            4,
+            4
+          ],
+          "depth": [
+            0.9,
+            0.9
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              4,
+              5
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        },
+        {
+          "role": "garage",
+          "chance": 1,
+          "width": [
+            0.28,
+            0.28
+          ],
+          "setback_ft": [
+            4,
+            4
+          ],
+          "depth": [
+            0.9,
+            0.9
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              6,
+              8
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          },
+          "side_entry": 1
+        }
+      ],
+      "back": []
+    }
+  ]
 }

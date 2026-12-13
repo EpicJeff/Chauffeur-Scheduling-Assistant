@@ -1,45 +1,10 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1900-1935",
     "notes": "Low broad gable, deep eaves, an earthy porch front and a shed dormer."
   },
-  "main": {
-    "storeys": [
-      [
-        1,
-        1
-      ],
-      [
-        1.5,
-        1
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "gable",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "along",
-          1
-        ]
-      ],
-      "pitch": [
-        4,
-        6
-      ],
-      "eave_ft": [
-        1.5,
-        2.5
-      ]
-    }
-  },
-  "parts": [],
   "cladding": {
     "lower": [
       [
@@ -202,5 +167,114 @@
     "jitter": 0.06
   },
   "id": "bungalow",
-  "name": "Bungalow"
+  "name": "Bungalow",
+  "compositions": [
+    {
+      "weight": 1,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            1,
+            1
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            0.78,
+            0.78
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              4,
+              6
+            ],
+            "eave_ft": [
+              1.5,
+              2.5
+            ]
+          }
+        }
+      ],
+      "back": [
+        {
+          "role": "ell",
+          "chance": 1,
+          "width": [
+            0.45,
+            0.45
+          ],
+          "depth": [
+            0.35,
+            0.35
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              3,
+              5
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          },
+          "behind": 0,
+          "align": [
+            [
+              "left",
+              1
+            ]
+          ]
+        }
+      ]
+    }
+  ]
 }

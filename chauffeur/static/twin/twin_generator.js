@@ -49,7 +49,7 @@ import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
 import { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
-import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight } from './twin_roof.js';
+import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight, visibleRoofAt } from './twin_roof.js';
 export { FT } from './twin_light_math.js';
 export { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
 export const PICK_LAYER = 31;
@@ -1649,7 +1649,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         roofLayers = null;
       }
       // Wall-only contexts are useful cache hits even before a gable needs layers.
-      if (gableSections?.size && !roofLayers) {
+      if ((gableSections?.size || plan.neighbourhoodType) && !roofLayers) {
         floorCutters ||= roofFloorCutters(b);
         interior ||= roofInteriors(ordered, floorCutters);
         const cuts = sections.map(s => ordered.filter(l => l.elevation >= s.plate)
@@ -2270,11 +2270,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           return z > l.elevation + .5 && z < Math.min(...other.faces[f].lines.map(p => value(p, u))) - 1e-7;
         });
       })));
+      // A same-storey tuck can remove the lower slab beneath the taller
+      // roof's eave, beyond its authored rectangle. Neighbour skin must meet
+      // the surviving roof there, rather than stop at the removed lower one.
+      const retained = (row,u) => !plan.neighbourhoodType || membership.every(face=>
+        visibleRoofAt(roofLayers,sections.indexOf(row.s),at(u,face)));
       const query = (u, points = faces.map(face => at(u, face))) => {
         const result = heights(u, points);
         for (const row of lower) {
           if (u < row.interval[0] - 1e-8 || u > row.interval[1] + 1e-8
-              || membership.some(face => roofClippedAt(row.s, ...at(u, face)))) continue;
+              || membership.some(face => roofClippedAt(row.s, ...at(u, face))) || !retained(row,u)) continue;
           faces.forEach((face, f) => {
             const z = heightAt([row.s], ...points[f]);
             if (z !== null && z > l.elevation + .5 && (result[f] === null || z < result[f])) result[f] = z;
@@ -2293,7 +2298,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           if (value(p, u) > height) { best = p; height = value(p, u); }
         }
         for (const row of lower) if (u >= row.interval[0] && u <= row.interval[1]) {
-          if (membership.some(face => roofClippedAt(row.s, ...at(u, face)))) continue;
+          if (membership.some(face => roofClippedAt(row.s, ...at(u, face))) || !retained(row,u)) continue;
           const interval = row.faces[f].interval;
           if (!interval || u < interval[0] || u > interval[1]) continue;
           const p = row.faces[f].lines.reduce((a, c) => value(a, u) <= value(c, u) ? a : c), z = value(p, u);
@@ -2320,7 +2325,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const boundaries = lower.flatMap(row => row.interval);
       // The tuck may change membership on the inside face before it changes
       // the visible roof above the outside face. Split at those exact cuts.
-      for (const row of rows) for (const polygon of roofTuckPolygons(row.s)) for (const face of membership)
+      for (const row of rows) for (const polygon of [...roofTuckPolygons(row.s),
+        ...(plan.neighbourhoodType ? roofLayers.removed[sections.indexOf(row.s)] : [])]) for (const face of membership)
         for (let i = 0; i < polygon.length; i++) {
           const p = polygon[i], q = polygon[(i + 1) % polygon.length], a = at(0, face);
           const ex = q[0] - p[0], ey = q[1] - p[1], d = direction[0] * ey - direction[1] * ex;

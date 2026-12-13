@@ -1,88 +1,10 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1935-1955",
     "notes": "Small low side gable with a compact front-facing gable, tight eaves and plain stoop."
   },
-  "main": {
-    "storeys": [
-      [
-        1,
-        1
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "gable",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "along",
-          1
-        ]
-      ],
-      "pitch": [
-        4,
-        6
-      ],
-      "eave_ft": [
-        0.25,
-        0.5
-      ]
-    }
-  },
-  "parts": [
-    {
-      "role": "projection",
-      "chance": 1,
-      "side": [
-        [
-          "front-right",
-          1
-        ]
-      ],
-      "width": [
-        0.25,
-        0.32
-      ],
-      "depth": [
-        0.25,
-        0.4
-      ],
-      "storeys": [
-        [
-          1,
-          1
-        ]
-      ],
-      "roof": {
-        "form": [
-          [
-            "gable",
-            1
-          ]
-        ],
-        "ridge": [
-          [
-            "across",
-            1
-          ]
-        ],
-        "pitch": [
-          5,
-          7
-        ],
-        "eave_ft": [
-          0.5,
-          1
-        ]
-      }
-    }
-  ],
   "cladding": {
     "lower": [
       [
@@ -245,5 +167,110 @@
     "jitter": 0.06
   },
   "id": "minimal_traditional",
-  "name": "Minimal traditional"
+  "name": "Minimal traditional",
+  "compositions": [
+    {
+      "weight": 1,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.7,
+            0.7
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              4,
+              6
+            ],
+            "eave_ft": [
+              0.25,
+              0.5
+            ]
+          }
+        },
+        {
+          "role": "projection",
+          "chance": 1,
+          "width": [
+            0.3,
+            0.3
+          ],
+          "setback_ft": [
+            -6,
+            -2
+          ],
+          "depth": [
+            0.85,
+            0.85
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              5,
+              7
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        }
+      ],
+      "back": []
+    }
+  ]
 }

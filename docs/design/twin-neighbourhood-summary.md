@@ -1,29 +1,28 @@
-# The neighbourhood: revision 5 summary (for approval)
+# The neighbourhood: revision 6 summary (for approval)
 
-Full design: `docs/design/twin-neighbourhood.md`, section "Revision 5". Revisions 1 to 4 are approved, and pieces 0 to 3 have landed: streets and land, the starter kits, and the 24 styles with the mix.
+Full design: `docs/design/twin-neighbourhood.md`, section "Revision 6". Pieces 0 to 3 have landed: streets and land, the starter kits, and the 24 styles with the mix.
 
-**Problem.** Every house is still a rectangle. The generator gets only the map footprint's bounding box and keeps every part inside it, so each style is a box with bits attached.
+**Problem.** The styles still read as rectangles, there are no dormers, and the neighbourhood uses only a couple of the editor's features. The cause is that the neighbourhood has its own small house generator, and every editor feature would have to be rebuilt inside it. You asked why we don't use the house generator we already have. This revision does.
 
-**Kit v2: a house is 1 to 4 volumes.**
-- Volumes are main, wing, garage, ell, projection and breezeway.
-- Each volume has its own storeys, roof, ridge and floor offset (for split-levels).
-- Each sits at a real setback, forward of or behind the main face.
-- A style lists a few weighted compositions.
+**Every style becomes 3 to 5 real house plans.**
+- Each is an ordinary twin plan, the same thing you draw in the editor: walls, openings, roofs with dormers and cross gables, porches with their options, chimneys, garage doors, awnings, cladding splits, shutters.
+- Most are not rectangles. Each style has at most one plain box, and only boxy styles (foursquare, modern) get one. The rest have front offsets or bump-outs (bays, entry projections, garages forward or back) and a jog or ell at the back.
+- Dormer styles (Cape Cod, Dutch colonial, bungalow, craftsman, shingle cottage, Tudor, foursquare, saltbox) show dormers on most plans.
+- The style keeps its colours, materials and opening styles.
 
-**Fit to the real footprint.**
-- L, T and U map outlines are cut into their volumes.
-- On other footprints the composition is scaled to match the footprint's area and frontage. Volumes may step out up to 8 ft.
-- Old kits convert on load.
-- You can edit a style's compositions by hand in the drawer.
+**Fit to each lot.**
+- A plan is picked by the map footprint's shape and proportions, then turned to the street and mirrored.
+- Walls stretch at set lines rather than scaling, so doors, windows and dormers keep real sizes, within ±25% per axis. Area stays within 15% of the map footprint.
+- Each lot varies the plan, mirror, stretch, colours, materials and optional porch, dormers, shutters, chimney and awning.
 
-**Photos into styles.** The twin's existing photo reader already sees front volumes, storeys, ridges, porches and details. A new step maps its reading to a kit. The model only observes; the code derives the kit. Then:
-- "Add a street photo" creates a style that joins the mix;
-- the 24 built-in styles are re-read from public-domain photos (Library of Congress HABS and Wikimedia Commons). Only the kits and their source links ship.
+**Hand path.** Any style's plan opens in the twin editor with every tool. Saving keeps a household copy of the style; the built-in stays.
+
+**What goes.** The neighbourhood's own generator code (volumes, from tasks 27 and 28) is removed before landing. Hand-drawn houses stay exactly as they are.
 
 **Pieces.**
-4. **Houses with real shapes:** volumes, real L, T and U footprints, 24 styles as compositions, the composition editor, the geometry worker, looks and cost.
-5. **Styles from photos:** the reader, Add a street photo, and the library re-read from photos.
-6. **This house from photos:** per-house kits, the similarity check and edit cards.
+4. **Houses from real plans:** 24 styles × 3 to 5 plans, fit and stretch, Edit in the editor, background building, looks and cost.
+5. **Styles from photos:** the photo reader now writes plans.
+6. **This house from photos.**
 7. **Woods, plants and birds.**
 
-**Estimate.** About 14 h likely and 24 h worst on top of the current estimate.
+**Estimate.** About 18 h likely, 30 h worst, on top of what's built.

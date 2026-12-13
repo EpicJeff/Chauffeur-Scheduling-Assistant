@@ -1,92 +1,10 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1900-present",
     "notes": "Low flat stucco volumes, an offset wing, earth colours and small sparse windows."
   },
-  "main": {
-    "storeys": [
-      [
-        1,
-        1
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "flat",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "along",
-          1
-        ]
-      ],
-      "pitch": [
-        0,
-        0
-      ],
-      "eave_ft": [
-        0,
-        0.25
-      ]
-    }
-  },
-  "parts": [
-    {
-      "role": "wing",
-      "chance": 1,
-      "side": [
-        [
-          "left",
-          1
-        ],
-        [
-          "right",
-          1
-        ]
-      ],
-      "width": [
-        0.3,
-        0.45
-      ],
-      "depth": [
-        0.6,
-        0.75
-      ],
-      "storeys": [
-        [
-          1,
-          1
-        ]
-      ],
-      "roof": {
-        "form": [
-          [
-            "flat",
-            1
-          ]
-        ],
-        "ridge": [
-          [
-            "along",
-            1
-          ]
-        ],
-        "pitch": [
-          0,
-          0
-        ],
-        "eave_ft": [
-          0,
-          0.25
-        ]
-      }
-    }
-  ],
   "cladding": {
     "lower": [
       [
@@ -249,5 +167,158 @@
     "jitter": 0.06
   },
   "id": "pueblo",
-  "name": "Pueblo revival"
+  "name": "Pueblo revival",
+  "compositions": [
+    {
+      "weight": 1,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "wing",
+          "chance": 1,
+          "width": [
+            0.25,
+            0.25
+          ],
+          "setback_ft": [
+            -5,
+            -3
+          ],
+          "depth": [
+            0.9,
+            0.9
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "flat",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              0,
+              0
+            ],
+            "eave_ft": [
+              0,
+              0.25
+            ]
+          }
+        },
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.45,
+            0.45
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "flat",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              0,
+              0
+            ],
+            "eave_ft": [
+              0,
+              0.25
+            ]
+          }
+        },
+        {
+          "role": "wing",
+          "chance": 1,
+          "width": [
+            0.3,
+            0.3
+          ],
+          "setback_ft": [
+            3,
+            6
+          ],
+          "depth": [
+            0.9,
+            0.9
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "flat",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              0,
+              0
+            ],
+            "eave_ft": [
+              0,
+              0.25
+            ]
+          }
+        }
+      ],
+      "back": []
+    }
+  ]
 }

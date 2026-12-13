@@ -167,10 +167,62 @@ test('all 24 library files validate and carry provenance', () => {
   assert.deepEqual(index.kits.slice(0, 4), ['ranch', 'dutch_colonial', 'craftsman', 'suburban_garage']);
   for (const id of index.kits) {
     const library = JSON.parse(readFileSync(new URL(id + '.json', directory), 'utf8'));
-    assert.equal(library.id, id); assert.deepEqual(k.kitProblems(library), [], id);
+    assert.equal(library.id, id); assert.equal(library.version, 2, id + ' native v2'); assert.deepEqual(k.kitProblems(library), [], id);
     assert.equal(library.source.kind, 'library');
     assert.ok(library.source.era?.trim(), id + ' era'); assert.ok(library.source.notes?.trim(), id + ' notes');
   }
+});
+
+// Modal resolved massing, rather than JSON spelling, must distinguish the styles.
+// No allowed pairs: the library idioms can all be expressed distinctly in v2.
+const allowedStructurePairs = new Map();
+test('library massing is distinct across 60 resolved seeds and follows the style idioms',()=>{
+ const dir=pathToFileURL(input.root+'/static/twin/neighbourhood/kits/'),modes=new Map(),all=new Map();
+ for(const id of JSON.parse(readFileSync(new URL('index.json',dir))).kits){
+  const kit=JSON.parse(readFileSync(new URL(id+'.json',dir))),counts=new Map(),specs=[];
+  assert.equal(kit.version,2,id);assert.deepEqual(k.kitProblems(kit),[],id);
+  assert.ok(kit.compositions.some(c=>c.front.length+(c.back?.length||0)>=2)||id==='modern_box',id+' multi-volume option');
+  for(const c of kit.compositions)assert.equal(c.mirror,['cape_cod','colonial','georgian_brick','foursquare'].includes(id)?0:.5,id+' mirror');
+  for(let seed=0;seed<60;seed++){
+   const s=k.houseFromKit(kit,{width_ft:44,depth_ft:32},seed);specs.push(s);
+   assert.deepEqual(k.houseSpecProblems(s),[],id+'/'+seed);
+   const structure=JSON.stringify(s.parts.map(v=>[v.role,v.storeys,v.floor_ft>0,v.roof.form,Math.sign(v.rect[1]-s.parts[0].rect[1])]));
+   counts.set(structure,(counts.get(structure)||0)+1);
+  }
+  const mode=[...counts].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))[0][0];
+  for(const [other,structure]of modes)if(mode===structure)assert.ok(allowedStructurePairs.has([other,id].sort().join('/')),other+' and '+id+' share '+mode);
+  modes.set(id,mode);all.set(id,specs);
+ }
+ const every=(id,check)=>all.get(id).forEach((s,i)=>assert.ok(check(s,s.parts[0]),id+'/'+i+' idiom'));
+ const some=(id,check)=>assert.ok(all.get(id).some(s=>check(s,s.parts[0])),id+' variant');
+ const forward=(p,m)=>p.rect[1]<m.rect[1];
+ every('ranch',(s,m)=>m.storeys===1&&m.roof.ridge==='along');
+ some('ranch',(s,m)=>s.parts.some(v=>v.role==='garage'&&forward(v,m)));
+ some('ranch',(s,m)=>s.parts.some(v=>v.role==='garage'&&v.side_entry&&v.rect[1]===m.rect[1]));
+ every('raised_ranch',(s,m)=>m.floor_ft>=3&&s.parts.some(v=>v.role==='garage'&&v.floor_ft===0));
+ every('split_level',(s,m)=>m.storeys===2&&s.parts.some(v=>v.role==='wing'&&v.storeys===1&&v.floor_ft>=3));
+ every('cape_cod',(s,m)=>m.storeys===1.5);some('cape_cod',s=>s.parts.some(v=>v.role==='connector'));
+ every('colonial',(s,m)=>m.storeys===2&&s.parts.some(v=>v.role==='wing'&&v.storeys<=1.5&&v.rect[1]>m.rect[1]));
+ some('georgian_brick',(s,m)=>{const wings=s.parts.filter(v=>v.role==='wing');return wings.length===2&&wings.every(v=>v.storeys===1&&v.rect[1]>m.rect[1])&&wings[0].rect[2]<=m.rect[0]&&wings[1].rect[0]>=m.rect[2];});
+ every('dutch_colonial',(s,m)=>m.roof.form==='gambrel'&&m.roof.ridge==='along');
+ every('saltbox',(s,m)=>m.roof.form==='saltbox');some('saltbox',s=>s.parts.some(v=>v.role==='ell'&&v.place==='back'&&v.roof.form==='shed'));
+ every('farmhouse',(s,m)=>m.storeys===2&&s.parts.some(v=>v.role==='ell'&&[1,1.5].includes(v.storeys)));
+ every('contemporary_farmhouse',(s,m)=>m.storeys===2&&s.cladding.lower==='board_and_batten'&&s.parts.some(v=>['wing','garage'].includes(v.role)&&v.storeys===1&&v.rect[1]>m.rect[1]));
+ every('craftsman',(s,m)=>m.storeys===1.5&&m.roof.ridge==='across');
+ every('bungalow',(s,m)=>[1,1.5].includes(m.storeys)&&m.roof.ridge==='across');some('bungalow',s=>s.parts.some(v=>v.role==='ell'&&v.place==='back'));
+ every('foursquare',(s,m)=>m.storeys===2&&m.roof.form==='hip');
+ every('prairie',(s,m)=>m.storeys===2&&s.parts.filter(v=>v.role==='wing').length===2&&s.parts.every(v=>v.roof.form==='hip'&&v.roof.pitch<=4));
+ every('mid_century',(s,m)=>m.storeys===1&&s.parts.some(v=>v.role==='garage'&&v.rect[1]<=m.rect[1]));
+ every('minimal_traditional',(s,m)=>m.storeys===1&&s.parts.some(v=>v.role==='projection'&&forward(v,m)&&v.roof.ridge==='across'));
+ every('modern_box',(s,m)=>m.storeys===2&&['flat','shed'].includes(m.roof.form));
+ every('neo_traditional',(s,m)=>m.storeys===2&&s.parts.some(v=>v.role==='projection'&&forward(v,m)&&v.roof.ridge==='across')&&s.parts.some(v=>v.role==='garage'&&(forward(v,m)||v.side_entry)));
+ every('suburban_1990s',(s,m)=>m.storeys===2&&s.parts.some(v=>v.role==='garage'&&(forward(v,m)||v.side_entry)));
+ some('suburban_1990s',s=>s.garage?.doors===2);
+ every('suburban_garage',(s,m)=>s.parts.filter(v=>v.role==='garage').every(v=>forward(v,m)));some('suburban_garage',s=>s.parts.some(v=>v.role==='garage'));
+ every('pueblo',(s,m)=>s.parts.every(v=>v.roof.form==='flat')&&s.parts.some(v=>v.storeys!==m.storeys)&&s.parts.some(v=>forward(v,m))&&s.parts.some(v=>v.rect[1]>m.rect[1]));
+ every('spanish_revival',(s,m)=>m.storeys===1&&s.roof_material==='clay_tile'&&s.parts.some(v=>v.role==='wing'&&forward(v,m)));
+ every('shingle_cottage',(s,m)=>['gambrel','gable'].includes(m.roof.form)&&s.parts.some(v=>v.role==='wing'&&v.storeys!==m.storeys));
+ every('tudor_revival',(s,m)=>m.roof.pitch>=9&&s.parts.some(v=>v.role==='projection'&&forward(v,m)&&v.roof.ridge==='across'&&v.roof.pitch>=9));
 });
 
 test('the sample kit validates', () => assert.deepEqual(k.kitProblems(kit), []));

@@ -1,45 +1,10 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1900-1950",
     "notes": "Symmetric brick block with a hipped roof, central portico, six-over-six window specification and end chimney."
   },
-  "main": {
-    "storeys": [
-      [
-        2,
-        1
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "hip",
-          1
-        ],
-        [
-          "gable",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "along",
-          1
-        ]
-      ],
-      "pitch": [
-        5,
-        8
-      ],
-      "eave_ft": [
-        0.5,
-        1
-      ]
-    }
-  },
-  "parts": [],
   "cladding": {
     "lower": [
       [
@@ -198,5 +163,217 @@
     "jitter": 0.06
   },
   "id": "georgian_brick",
-  "name": "Brick Georgian"
+  "name": "Brick Georgian",
+  "compositions": [
+    {
+      "weight": 3,
+      "mirror": 0,
+      "front": [
+        {
+          "role": "wing",
+          "chance": 1,
+          "width": [
+            0.23,
+            0.23
+          ],
+          "setback_ft": [
+            4,
+            4
+          ],
+          "depth": [
+            0.85,
+            0.85
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "hip",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              5,
+              5
+            ],
+            "eave_ft": [
+              0.5,
+              0.5
+            ]
+          }
+        },
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.54,
+            0.54
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "hip",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              6,
+              8
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        },
+        {
+          "role": "wing",
+          "chance": 1,
+          "width": [
+            0.23,
+            0.23
+          ],
+          "setback_ft": [
+            4,
+            4
+          ],
+          "depth": [
+            0.85,
+            0.85
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "hip",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              5,
+              5
+            ],
+            "eave_ft": [
+              0.5,
+              0.5
+            ]
+          }
+        }
+      ],
+      "back": []
+    },
+    {
+      "weight": 1,
+      "mirror": 0,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            1,
+            1
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "hip",
+                1
+              ],
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              5,
+              8
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        }
+      ],
+      "back": []
+    }
+  ]
 }

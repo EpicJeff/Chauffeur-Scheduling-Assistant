@@ -1,92 +1,10 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1900-1940",
     "notes": "Pale lap-sided two-storey house with a rear ell, ridge chimney and generous wrap porch."
   },
-  "main": {
-    "storeys": [
-      [
-        2,
-        1
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "gable",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "along",
-          1
-        ]
-      ],
-      "pitch": [
-        7,
-        10
-      ],
-      "eave_ft": [
-        0.5,
-        1.25
-      ]
-    }
-  },
-  "parts": [
-    {
-      "role": "ell",
-      "chance": 1,
-      "side": [
-        [
-          "back-left",
-          1
-        ],
-        [
-          "back-right",
-          1
-        ]
-      ],
-      "width": [
-        0.4,
-        0.55
-      ],
-      "depth": [
-        0.45,
-        0.65
-      ],
-      "storeys": [
-        [
-          1,
-          1
-        ]
-      ],
-      "roof": {
-        "form": [
-          [
-            "gable",
-            1
-          ]
-        ],
-        "ridge": [
-          [
-            "across",
-            1
-          ]
-        ],
-        "pitch": [
-          6,
-          8
-        ],
-        "eave_ft": [
-          0.5,
-          1
-        ]
-      }
-    }
-  ],
   "cladding": {
     "lower": [
       [
@@ -245,5 +163,114 @@
     "jitter": 0.06
   },
   "id": "farmhouse",
-  "name": "Folk farmhouse"
+  "name": "Folk farmhouse",
+  "compositions": [
+    {
+      "weight": 1,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            1,
+            1
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            0.72,
+            0.72
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              7,
+              10
+            ],
+            "eave_ft": [
+              0.5,
+              1.25
+            ]
+          }
+        }
+      ],
+      "back": [
+        {
+          "role": "ell",
+          "chance": 1,
+          "width": [
+            0.65,
+            0.65
+          ],
+          "depth": [
+            0.4,
+            0.4
+          ],
+          "storeys": [
+            [
+              1.5,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              6,
+              8
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          },
+          "behind": 0,
+          "align": [
+            [
+              "left",
+              1
+            ]
+          ]
+        }
+      ]
+    }
+  ]
 }

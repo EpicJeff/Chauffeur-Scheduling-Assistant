@@ -17,7 +17,7 @@ registerHooks({resolve(spec,ctx,next){
  if(spec==='./types.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
   import {houseTypes as build,typePlan as plan} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
-  export function typePlan(type){if(globalThis.throwTypePlan)throw Error('invented plan failure');return plan(type);}
+  export function typePlan(type){if(globalThis.throwTypePlan?.(type))throw Error('invented plan failure');return plan(type);}
   export function houseTypes(records,options){const result=build(records,options);if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}`),shortCircuit:true};
  if(spec==='./bake.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   import {bakeType as bake} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/bake.js').href}';
@@ -524,7 +524,7 @@ await check('empty, partial and invalid kit files retry with 30-second back-off'
 });
 await check('plan errors retain usable shells and dropped spec counts reach metrics',async()=>{
  const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];
- globalThis.throwTypePlan=true;globalThis.injectDroppedSpecs=true;
+ globalThis.throwTypePlan=()=>true;globalThis.injectDroppedSpecs=true;
  const v=mount(d,{kit:input.kit});
  try{
   assert.equal(await v.ready,true);assert.equal(v.group.parent,scene);
@@ -532,6 +532,18 @@ await check('plan errors retain usable shells and dropped spec counts reach metr
   assert.ok(v.counts().triangles>0);assert.ok(v.group.children.some(o=>o.userData.shellRanges?.length));
   assert.ok(!v.group.children.some(o=>o.isBatchedMesh));
  }finally{delete globalThis.throwTypePlan;delete globalThis.injectDroppedSpecs;v.dispose();}
+});
+await check('one failing type retains only its shells while good types still batch',async()=>{
+ const d=fixture();d.houses=[house(0,-100,'gable',0,40,32),house(60,-100,'gable',0,40,32),house(-60,-100,'gable',0,40,32)];
+ let failedType,selected;globalThis.observeHouseTypes=(options,result)=>{selected=result;failedType=result.types[0].id;};
+ globalThis.throwTypePlan=type=>type.id===failedType;
+ const v=mount(d,{kit:input.kit});
+ try{
+  assert.equal(await v.ready,true);assert.match(v.metrics.error,/invented plan failure/);assert.ok(selected.types.length>=2);
+  const batched=new Set(v.group.children.filter(o=>o.isBatchedMesh).flatMap(o=>o.userData.instances.map(i=>i.house)));
+  for(const [id,fit]of Object.entries(selected.assign))assert.equal(batched.has(id),fit.type!==failedType,id+' isolated failure');
+  assert.ok(v.group.children.some(o=>o.userData.shellRanges?.length),'failed house shell retained');
+ }finally{delete globalThis.throwTypePlan;delete globalThis.observeHouseTypes;v.dispose();}
 });
 await check('server mix preserves known weights and defaults only without valid entries',async()=>{
  const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];

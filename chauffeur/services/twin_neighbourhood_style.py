@@ -83,7 +83,7 @@ def kit_catalogue():
             try:
                 kit = json.loads((_KIT_DIR / (identity+'.json')).read_text(encoding='utf-8'))
                 source = kit['source']
-                if (kit['id']!=identity or kit.get('version')!=1 or identity in seen
+                if (kit['id']!=identity or kit.get('version') not in (1,2) or identity in seen
                         or not isinstance(kit['name'],str) or not kit['name'].strip()
                         or not all(isinstance(source[k],str) for k in ('era','notes'))): raise ValueError()
                 rows.append({'id':identity,'name':kit['name'],'era':source['era'],'notes':source['notes']})

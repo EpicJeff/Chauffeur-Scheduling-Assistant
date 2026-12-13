@@ -371,8 +371,13 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         const types=selected.types.filter(t=>Object.values(assign).some(f=>f.type===t.id));
         let controller=null;
         try {
-          const plans=new Map(types.map(t=>[t.id,typePlan(t)])),finishes=[];
-          for(const type of types){const b=plans.get(type.id).buildings[0],count=Object.values(assign).filter(f=>f.type===type.id).length;
+          const plans=new Map(),finishes=[];
+          for(const type of types){
+            try {plans.set(type.id,typePlan(type));}
+            catch(error) {measured.error=String(error?.message||error);}
+          }
+          const planned=types.filter(t=>plans.has(t.id));
+          for(const type of planned){const b=plans.get(type.id).buildings[0],count=Object.values(assign).filter(f=>f.type===type.id).length;
             const wallRefs=[b.materials.siding,...b.levels.map(l=>l.materials?.cladding_split?.material),
               ...b.walls.map(w=>w.cladding_split?.material),...b.chimneys.map(c=>c.material)].filter(Boolean);
             for(const id of new Set(wallRefs.map(r=>r.id)))finishes.push({slot:'cladding',id,count});
@@ -383,7 +388,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           const existing=group.children.filter(o=>o.isMesh&&(o.isInstancedMesh?o.count>0:o.geometry.drawRange.count>0)).length;
           const aliases=materialAliases(finishes,30-existing-9);
           controller=createTypeBatches({assign,records,height:h,materialFor:typeMaterial,aliases,tag});typeBatches=controller;
-          for(const type of types) {
+          for(const type of planned) {
+            try {
             await wait();if(!current())return false;
             const start=performance.now(),baking=bakeType(plans.get(type.id),kit,tier,{beforeExtract:async()=>{await wait();if(!current())throw Object.assign(new Error('Superseded'),{name:'AbortError'});}});
             measured.longestStepMs=Math.max(measured.longestStepMs,performance.now()-start);
@@ -394,10 +400,14 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             const ids=step(()=>controller.add(type,baked));
             for(const mesh of controller.meshes)if(mesh.parent!==group)group.add(mesh);
             step(()=>swapShells(ids));group.updateMatrixWorld(true);onChange(handle);
+            } catch(error) {
+              if(!current())return false;
+              measured.error=String(error?.message||error);onChange(handle);
+            }
           }
           typesComplete=true;
         } catch(error) {
-          // A failed type leaves complete, usable shells for that type.
+          // Batch setup failure leaves complete, usable shells for every house.
           if(!current())return false;
           controller?.dispose();typeBatches=null;swapShells([],true);
           measured.error=String(error?.message||error);typesComplete=true;onChange(handle);

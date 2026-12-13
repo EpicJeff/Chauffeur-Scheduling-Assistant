@@ -1,41 +1,10 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1900-1940 revival",
     "notes": "Steep asymmetric saltbox roof above dark lap or shingle walls with a ridge chimney."
   },
-  "main": {
-    "storeys": [
-      [
-        2,
-        1
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "saltbox",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "along",
-          1
-        ]
-      ],
-      "pitch": [
-        9,
-        12
-      ],
-      "eave_ft": [
-        0.25,
-        0.75
-      ]
-    }
-  },
-  "parts": [],
   "cladding": {
     "lower": [
       [
@@ -198,5 +167,114 @@
     "jitter": 0.06
   },
   "id": "saltbox",
-  "name": "Saltbox"
+  "name": "Saltbox",
+  "compositions": [
+    {
+      "weight": 1,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            1,
+            1
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            0.75,
+            0.75
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "saltbox",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              9,
+              12
+            ],
+            "eave_ft": [
+              0.25,
+              0.75
+            ]
+          }
+        }
+      ],
+      "back": [
+        {
+          "role": "ell",
+          "chance": 1,
+          "width": [
+            0.65,
+            0.65
+          ],
+          "depth": [
+            0.4,
+            0.4
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "shed",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              3,
+              4
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          },
+          "behind": 0,
+          "align": [
+            [
+              "left",
+              1
+            ]
+          ]
+        }
+      ]
+    }
+  ]
 }

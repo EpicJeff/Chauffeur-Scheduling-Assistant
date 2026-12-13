@@ -1,92 +1,10 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1990-present",
     "notes": "Two-storey hip-roof main block with a prominent front garage."
   },
-  "main": {
-    "storeys": [
-      [
-        2,
-        1
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "hip",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "along",
-          1
-        ]
-      ],
-      "pitch": [
-        4,
-        7
-      ],
-      "eave_ft": [
-        0.75,
-        1.5
-      ]
-    }
-  },
-  "parts": [
-    {
-      "role": "garage",
-      "chance": 1,
-      "side": [
-        [
-          "front-left",
-          1
-        ],
-        [
-          "front-right",
-          1
-        ]
-      ],
-      "width": [
-        0.53,
-        0.68
-      ],
-      "depth": [
-        0.55,
-        0.7
-      ],
-      "storeys": [
-        [
-          1,
-          1
-        ]
-      ],
-      "roof": {
-        "form": [
-          [
-            "hip",
-            1
-          ]
-        ],
-        "ridge": [
-          [
-            "along",
-            1
-          ]
-        ],
-        "pitch": [
-          3,
-          5
-        ],
-        "eave_ft": [
-          0.75,
-          1.5
-        ]
-      }
-    }
-  ],
   "cladding": {
     "lower": [
       [
@@ -252,5 +170,110 @@
     "jitter": 0.06
   },
   "id": "suburban_garage",
-  "name": "Suburban garage"
+  "name": "Suburban garage",
+  "compositions": [
+    {
+      "weight": 1,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.43,
+            0.43
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "hip",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              4,
+              7
+            ],
+            "eave_ft": [
+              0.75,
+              1.5
+            ]
+          }
+        },
+        {
+          "role": "garage",
+          "chance": 1,
+          "width": [
+            0.57,
+            0.57
+          ],
+          "setback_ft": [
+            -8,
+            -6
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "hip",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              3,
+              5
+            ],
+            "eave_ft": [
+              0.75,
+              1.5
+            ]
+          }
+        }
+      ],
+      "back": []
+    }
+  ]
 }

@@ -102,8 +102,11 @@ regression('rotated non-integer L/T/U and survey noise through houseTypes/typePl
 regression('rectangle, T and U keep distinct types under clustering pressure',()=>{
  const k=upgradeKit(structuredClone(kits.get('ranch'))),v=k.compositions[0].front.find(v=>v.role==='main');
  v.storeys=[[1,1]];k.compositions=[{weight:1,mirror:0,front:[v],back:[]}];k.features.porch.chance=0;k.features.chimney.chance=0;
- const shapes=[[[-30,-20],[30,-20],[30,20],[-30,20]],...realShapes.slice(1)];
- const lots=Array.from({length:48},(_,i)=>({...structuredClone(input.fixtures.plan.records[0]),id:'kind-'+i,front:0,outline:shapes[i%3].map(([x,y])=>[x*(1+(i%4)*.1),y])}));
+ const raw=[[[-30,-20],[30,-20],[30,20],[-30,20]],...realShapes.slice(1)];
+ const area=p=>Math.abs(p.reduce((n,a,i)=>{const b=p[(i+1)%p.length];return n+a[0]*b[1]-a[1]*b[0];},0)/2);
+ const shapes=raw.map(p=>p.map(([x,y])=>[x*2400/area(p),y]));
+ shapes.forEach(p=>assert.ok(Math.abs(area(p)-2400)<1e-6));
+ const lots=Array.from({length:48},(_,i)=>({...structuredClone(input.fixtures.plan.records[0]),id:'kind-'+i,front:0,outline:shapes[i%3].map(([x,y])=>[x*(1+(i%4)*.1),y/(1+(i%4)*.1)])}));
  const result=houseTypes(lots,{kits:new Map([[k.id,k]]),mix:[{kit:k.id,weight:1}],near:0,tier:'low'});
  const sets=shapes.map((_,kind)=>new Set(lots.filter((_,i)=>i%3===kind).map(r=>result.assign[r.id].type)));
  for(const kind of [1,2])assert.ok([...sets[kind]].every(id=>!sets[0].has(id)),'concave lots never use rectangle type');
@@ -140,6 +143,15 @@ regression('ridge cap lowers a cramped raised wing to ground',()=>{
  const before=structuredClone(s),b=specPlan(s).buildings[0];assert.deepEqual(s,before,'spec is immutable');
  assert.ok(b.roof.sections[1].plate>=7);assert.ok(!b.levels.some(l=>l.elevation===4),'cramped raised floor removed');
 });
+regression('ridge cap measures the upper storey of a two-storey raised wing',()=>{
+ const s=houseFromKit(kits.get('ranch'),{width_ft:60,depth_ft:40},'two-storey-raised');
+ s.parts=[{...s.parts[0],rect:[-30,-20,10,20],storeys:2,floor_ft:0,roof:{form:'flat',ridge:'along',pitch:0,eave_ft:0}},
+  {...structuredClone(s.parts[0]),role:'wing',rect:[10,-20,30,20],storeys:2,floor_ft:6,roof:{form:'flat',ridge:'along',pitch:0,eave_ft:0}}];
+ s.garage=null;s.chimney=null;s.dormers=null;s.porch=null;
+ const before=structuredClone(s),b=specPlan(s).buildings[0];assert.deepEqual(s,before,'spec is immutable');
+ assert.ok(b.roof.sections[1].plate-9>=7,'upper storey has usable headroom');
+ assert.ok(!b.levels.some(l=>[6,15].includes(l.elevation)),'cramped raised floors removed');
+});
 regression('legacy main garage keeps an alternate entry on the main street face',()=>{
  const s=houseFromKit(kits.get('ranch'),{width_ft:60,depth_ft:40},'legacy-entry');
  s.parts=[{...s.parts[0],rect:[-30,-20,30,20],storeys:2,floor_ft:0},
@@ -149,9 +161,65 @@ regression('legacy main garage keeps an alternate entry on the main street face'
  assert.equal(b.openings.filter(o=>o.kind==='garage').length,1);
  assert.equal(w.from[1],w.to[1]);assert.ok(Math.abs(w.from[1]+20)<.3,'main front, never the forward wing');
 });
-assert.deepEqual(regressionErrors,[],'task 27 regression checks');
+const raisedEntryPlans=[];
+const {porchStairFootprint}=await import(file('static/twin/porch_stairs.js'));
+regression('raised ranch street entry and landing meet the raised main floor',()=>{
+ for(let seed=0;seed<20;seed++){
+  const spec=houseFromKit(kits.get('raised_ranch'),{width_ft:44,depth_ft:32},'raised-entry'+seed);
+  // A raised entrance also needs a landing when this seed has no porch.
+  if(seed%2===0)spec.porch=null;
+  const plan=specPlan(spec),b=plan.buildings[0],doors=b.openings.filter(o=>o.kind==='door');raisedEntryPlans.push(plan);
+  assert.equal(doors.length,1);const door=doors[0],wall=b.walls.find(w=>w.id===door.wall),level=b.levels.find(l=>l.id===wall.level);
+  assert.equal(level.elevation,spec.parts[0].floor_ft,'entry wall starts at the raised floor');
+  assert.equal(level.elevation+door.sill,spec.parts[0].floor_ft,'absolute entry sill equals main floor');
+  assert.equal(door.head-door.sill,7);assert.notEqual(wall.faces?.right?.id,'patio_concrete','entry never on foundation');
+  volumeChecks(spec,b,'raised entry/'+seed);
+  const length=Math.hypot(wall.to[0]-wall.from[0],wall.to[1]-wall.from[1]),x=wall.from[0]+(wall.to[0]-wall.from[0])*door.at/length;
+  const landing=b.porches.find(p=>p.floor===spec.parts[0].floor_ft&&p.polygon.some(v=>v[1]===spec.parts[0].rect[1])&&Math.min(...p.polygon.map(v=>v[0]))<=x-1.5&&Math.max(...p.polygon.map(v=>v[0]))>=x+1.5);
+  assert.ok(landing,'entry has a raised landing');assert.equal(landing.level,wall.level);assert.equal(landing.stairs.length,1,'steps reach grade');
+  const flight=porchStairFootprint(b,{...landing,kind:'porch'},landing.stairs[0],landing,0);
+  assert.ok(flight,'stairs attach to the landing');assert.ok(Math.max(...flight.map(v=>v[1]))<=Math.min(...landing.polygon.map(v=>v[1])),'stairs lead toward the street');
+ }
+});
+regression('split-level wing stays one wall run across unrelated roof breaks',()=>{
+ for(const seed of ['wall-0','wall-1','wall-2']){
+  const spec=houseFromKit(kits.get('split_level'),{width_ft:52,depth_ft:36},seed),b=specPlan(spec).buildings[0];
+  const wing=spec.parts.find(p=>p.role==='wing'),front=b.walls.filter(w=>Math.abs(w.from[1]-(wing.rect[1]+.25))<1e-6&&Math.abs(w.to[1]-w.from[1])<1e-6);
+  const wall=front.find(w=>Math.min(w.from[0],w.to[0])<(wing.rect[0]+wing.rect[2])/2&&Math.max(w.from[0],w.to[0])>(wing.rect[0]+wing.rect[2])/2&&b.levels.find(l=>l.id===w.level).elevation===wing.floor_ft);
+  assert.ok(wall,'raised wing has its own floor wall');assert.equal(wall.height,9,'garage roof cannot split the wing wall');
+  const x=wing.rect[0]<spec.parts[0].rect[0]?wing.rect[0]+.25:wing.rect[2]-.25;
+  const side=b.walls.find(w=>Math.abs(w.from[0]-x)<1e-6&&Math.abs(w.to[0]-x)<1e-6&&b.levels.find(l=>l.id===w.level).elevation===9);
+  assert.ok(side,'wing side becomes exposed above the garage');
+  const level=b.levels.find(l=>l.id===side.level);assert.equal(level.elevation+level.ceiling,wing.floor_ft+9,'wing band ends at its eave, not the main ceiling');
+ }
+});
+regression('pueblo sub-thickness rear return resolves to a flush joint',()=>{
+ const spec=houseFromKit(kits.get('pueblo'),{width_ft:52,depth_ft:36},'fixture'),before=structuredClone(spec),b=specPlan(spec).buildings[0];
+ assert.deepEqual(spec,before,'joint resolution does not mutate the spec');
+ for(const w of b.walls)assert.ok(Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1])>.5,'no unbuildable sliver return or remote-volume split');
+ const main=b.roof.sections[0],wing=b.roof.sections.find(s=>s.id==='r2');assert.equal(wing.rect[3],main.rect[3],'roof and wall joint agree');
+});
+// Exercise the actual generator: an ell knee wall must meet its cross-gable
+// at the half-storey plate, even beside a taller full-storey main block.
+{
+ const THREE=await import('three'),{bakeType}=await import(file('static/twin/neighbourhood/bake.js'));
+ const kit=JSON.parse(readFileSync(input.root+'/twin_kits/modern_farmhouse.json','utf8'));
+ const manifest=JSON.parse(readFileSync(input.root+'/twin_library/manifest.json','utf8'));
+ kit.manifest=Object.fromEntries(Object.entries(manifest).map(([id,value])=>[id,{...value,files:{}}]));
+ const spec=houseFromKit(kits.get('farmhouse'),{width_ft:52,depth_ft:36},'fixture'),plan=specPlan(spec),b=plan.buildings[0];
+ const baked=await bakeType(plan,kit,'high'),material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ try{regression('farmhouse ell closes at the half-storey plate beside the main',()=>{
+  const ell=spec.parts[1].rect,meshes=Object.values(baked.source).filter(g=>['cladding','walls','trim','roof'].includes(g.userData.slot.slot)).map(g=>new THREE.Mesh(g,material));
+  const x=ell[2],y=ell[1]+.5;
+  for(const height of [13.49,13.5,13.51,14,16]){
+   const ray=new THREE.Raycaster(new THREE.Vector3((x+1)*.3048,height*.3048,-y*.3048),new THREE.Vector3(-1,0,0),0,2*.3048);
+   assert.ok(ray.intersectObjects(meshes,false).length,'ell skin at '+height+' ft');
+  }
+ });}finally{material.dispose();baked.dispose();}
+}
+assert.deepEqual(regressionErrors,[],'task 27/28 regression checks');
 
-const plans=[];
+const plans=[...raisedEntryPlans];
 const chimneyOutlines=[
  [[-26,-18],[26,-18],[26,18],[-26,18]],
  [[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]],

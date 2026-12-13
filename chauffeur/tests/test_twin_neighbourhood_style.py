@@ -116,6 +116,18 @@ class StyleTests(unittest.TestCase):
                 (root/'index.json').write_text(json.dumps({'version':1,'kits':[]}))
                 self.assertEqual(style.kit_catalogue(),[])
 
+    def test_catalogue_accepts_kit_v2_and_rejects_unknown_versions(self):
+        with patch.object(style,'_catalogue_cache',None):
+            self.assertEqual(len(style.kit_catalogue()),24,'shipped v2 library is listed')
+        with tempfile.TemporaryDirectory(prefix='kit_versions_') as directory:
+            root=Path(directory)
+            (root/'index.json').write_text(json.dumps({'version':1,'kits':['a','b','c']}))
+            for identity,version in (('a',1),('b',2),('c',3)):
+                (root/(identity+'.json')).write_text(json.dumps({'id':identity,'name':identity,'version':version,
+                    'source':{'era':'1950','notes':'Invented'}}))
+            with patch.object(style,'_KIT_DIR',root),patch.object(style,'_catalogue_cache',None),patch.object(style,'_kit_warnings',set()),patch.object(style.logger,'warning'):
+                self.assertEqual([r['id'] for r in style.kit_catalogue()],['a','b'])
+
     def test_mix_validation_and_fallback_keeps_profile(self):
         ids=[r['id'] for r in style.kit_catalogue()]
         self.assertEqual(style.validate_mix([{'kit':ids[0],'weight':True}]),[])

@@ -951,7 +951,7 @@ function insideEdges(polygon) {
 // The visible mesh is immutable during a rebuild. Share its plan triangles
 // across step candidates instead of copying/scanning the whole mesh per probe.
 const visibleTriangles = new WeakMap();
-function visibleRoofAt(mesh, section, point) {
+export function visibleRoofAt(mesh, section, point) {
   let groups = visibleTriangles.get(mesh);
   if (!groups) {
     groups = new Map();

@@ -260,3 +260,47 @@ The code derives the kit; the model only observes, the same rule as `roof_observ
 - A shape test confirms that no volume overlaps another, every volume is attached, and area and frontage are within tolerance.
 - The owner's house and the demo street are checked in the views the owner uses.
 - For piece 5: side-by-sides of a public-domain photo against its read kit, and a test that replays recorded reads.
+
+## Revision 6 (owner, 2026-12-13): every style is a set of real house plans
+
+Supersedes revision 5's kit schema v2 (volume compositions), "Building it" and the composition editor. The data, terrain, streets, the type/bake/batch pipeline (revision 3), budgets, the mix, the editor vocabulary and the photo reader stand; the reader now writes plans (below).
+
+**Why.** The owner, after task 28: the 24 styles still read as rectangles, there are no dormers, and the neighbourhood uses one or two of the many features the editor builds. Root cause: `types.js specPlan` is a second, smaller house generator. Every editor feature (dormers, cross gables, bump-outs, porch options, awnings, stepped walls) has to be rebuilt inside it, so most never are. Volumes made it an L at best. The owner asked on 2026-12-13 why the existing house generator is not used; this revision uses it.
+
+### A style = its kit + 3 to 5 template plans
+
+- **Template plan.** An ordinary `chauffeur.twin.plan/2` plan with one building, exterior only: levels, walls, openings, roof sections (dormers and cross gables through the shipped roof joins), porches with their options, chimneys, garage doors, awnings, cladding split and shutters. It is exactly what a person could draw in the editor; `buildTwin` takes it with no special case.
+- **Template header.** Footprint class (rectangle, L, T, U), authored frontage and depth, the street face, **stretch lines** (where the plan may lengthen or shorten along each axis), and **optional elements** with chances (porch, dormers, shutters, chimney, awning, side entry).
+- **The kit keeps** palette, cladding and roof material picks, opening styles, era and notes. Its massing fields go.
+- **Footprint variety rule.** In each style at most one template may be a plain box, and only in styles that really are boxes (foursquare, modern box). Every other template has at least two front-plane offsets or a bump-out (bay box, entry projection, garage forward or back), and a jog or ell at the back. Dormer styles (Cape Cod, Dutch colonial, bungalow, craftsman, shingle cottage, Tudor, foursquare, saltbox) show dormers on most templates.
+- **Files.** `static/twin/neighbourhood/kits/<style>/plans/<n>.json`, listed in the kit. Codex authors them with a small offline helper that writes standard plan records. Each is validated by `services.twin_plan.normalize`, built by `buildTwin`, passed through the bake quality gate, and judged by me in the gallery.
+
+### Fit to the lot
+
+- Pick a template by the map outline's class and aspect, rotate it to the front, and mirror it when that fits better.
+- **Stretch, do not scale.** Walls move at the stretch lines, so doors, windows, dormers and porches keep their real sizes; windows along a stretched wall are re-spaced by the style's rhythm. Each axis stays within ±25% of the authored size; beyond that another template is picked. Area within ±15% of the map footprint.
+- The map footprint is the truth for area, frontage and position, not for its exact shape (map outlines are coarse). Houses never cross the lot line or another footprint.
+- Per lot: template, mirror, stretch, palette, materials, optional elements and opening styles. Next-door houses never share both template and palette (existing rule). Types stay at 16 High and 8 Low.
+
+### Hand path
+
+The drawer's style card lists its templates. **Edit in the editor** opens one as a scratch house in the twin editor with every tool. **Save** stores a household copy of the style, which wins over the built-in; the built-in is never changed. A plan edited by hand is never overwritten by a read.
+
+### What goes
+
+`specPlan`, the volume compositions, the union-wall height bands and the generator's `neighbourhoodType`-gated rules from tasks 27 and 28 are removed before the piece lands, once nothing reaches them. Hand-made houses stay byte-identical throughout (existing test).
+
+### Photo reader (piece 5)
+
+The two-stage reader's front volumes and details map to a template plan through the same offline helper, instead of to a composition. The model only observes; the code derives the plan.
+
+### Pieces (replaces revision 5's piece 4)
+
+4. **Houses from real plans.** Template format and helper, 24 styles × 3 to 5 templates, fit and stretch, Edit in the editor, retiring the volume path, the geometry worker and cache (task 14), looks and cost. *Once it lands, the owner sees neighbours with jogs, bump-outs, set-back garages, ells, dormers, cross gables and porches, built by the same generator as their own house, and can open any style's plan in the editor and change it.*
+5. Styles from photos, 6. This house from photos, 7. Woods, plants and birds: as revision 5, with the reader writing plans.
+
+### Checks
+
+- Gallery per style: every template at its authored size and stretched to ±25%, front three-quarter and top-down with the map outline.
+- Tests: the footprint variety rule per style; dormers present on dormer styles; stretch keeps opening sizes and re-spaces windows; fit area and lot-line rules; every template normalises and passes the bake quality gate; hand-made byte parity; budgets on the dense fixture (High under 450k triangles and 30 draws, Low under 80k and 15).
+- The owner's house and the demo street, in the views the owner uses.

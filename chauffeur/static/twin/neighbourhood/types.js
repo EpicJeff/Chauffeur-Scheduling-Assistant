@@ -178,7 +178,19 @@ export function houseTypes(records,{kits=new Map(),mix=[],tier='high',distance=n
 }
 
 function blocksFromSpec(spec) {
-  return copy(spec.parts).map((p,index)=>({...p,index,name:index?p.role:'main',count:Math.ceil(p.storeys),ceiling:9}));
+  const blocks=copy(spec.parts).map((p,index)=>({...p,index,name:index?p.role:'main',count:Math.ceil(p.storeys),ceiling:9}));
+  // Independent depth/setback rolls can leave a return thinner than its wall
+  // (Pueblo's rear wing can miss the main by .1 ft). Resolve these joints on
+  // the copied volumes, before both roofs and walls are made. Surveyed map
+  // partitions stay exact; the main and already attached volumes are anchors.
+  for(const [i,b] of blocks.entries())if(b.place!=='map')for(const a of blocks.slice(0,i))if(a.place!=='map'){
+    for(const axis of [0,1]){const other=1-axis;
+      const attached=[0,2].some(end=>Math.abs(a.rect[axis+end]-b.rect[axis+2-end])<1e-6)
+        &&Math.min(a.rect[other+2],b.rect[other+2])-Math.max(a.rect[other],b.rect[other])>0;
+      if(attached)for(const end of [0,2])if(Math.abs(a.rect[other+end]-b.rect[other+end])<.5)b.rect[other+end]=a.rect[other+end];
+    }
+  }
+  return blocks;
 }
 function roofSection(block,index) {
   const r=block.roof,ridge=r.ridge==='along'?'x':'y',span=ridge==='x'?block.rect[3]-block.rect[1]:block.rect[2]-block.rect[0];
@@ -220,7 +232,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
   };
   for(let i=1;i<sections.length;i++){
     capRidge(sections[i]);
-    if(blocks[i].floor_ft>0&&sections[i].plate-blocks[i].floor_ft<7){
+    if(blocks[i].floor_ft>0&&sections[i].plate-(blocks[i].floor_ft+(blocks[i].count-1)*9)<7){
       blocks[i].floor_ft=0;sections[i]=roofSection(blocks[i],i);capRidge(sections[i]);
     }
   }
@@ -249,17 +261,30 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       const end=p[(i+1)%p.length],len=Math.hypot(end[0]-start[0],end[1]-start[1]),dx=(end[0]-start[0])/len,dy=(end[1]-start[1])/len;
       const axis=Math.abs(dx)>.9?0:1,delta=end[axis]-start[axis],cuts=[0,1];
       for(const block of active)for(const value of [block.rect[axis],block.rect[axis+2]]){const t=(value-start[axis])/delta;if(t>1e-6&&t<1-1e-6)cuts.push(t);}
-      const ts=[...new Set(cuts)].sort((a,b)=>a-b);
+      const ts=[...new Set(cuts)].sort((a,b)=>a-b),spans=[],point=t=>start.map((n,k)=>n+(end[k]-n)*t);
+      // A remote volume's X/Y boundary is not a joint in this wall. Keep only
+      // ownership changes, so a disappearing volume cannot repartition the
+      // same physical wall at its roof line.
       ts.slice(1).forEach((t,j)=>{
-        const lo=ts[j],point=t=>start.map((n,k)=>n+(end[k]-n)*t),a=point(lo),b=point(t),length=len*(t-lo);
-        const mid=[(a[0]+b[0])/2-dy*.1,(a[1]+b[1])/2+dx*.1];
-        const owner=active.find(b=>inRect(b.rect,...mid))||main,original=shell.walls[i],front=dx>.9;
-        const lerp=(a,b,t)=>a.map((n,k)=>n+(b[k]-n)*t),fp=original.footprint,foundation=elevation<owner.floor_ft;
-        const from=lerp(original.from,original.to,lo),to=lerp(original.from,original.to,t),storey=Math.floor((elevation-owner.floor_ft)/9);
+        const lo=ts[j],mid=point((lo+t)/2);mid[0]-=dy*.1;mid[1]+=dx*.1;
+        const owner=active.find(b=>inRect(b.rect,...mid))||main,previous=spans.at(-1);
+        if(previous?.owner===owner)previous.t=t;else spans.push({lo,t,owner});
+      });
+      spans.forEach(({lo,t,owner})=>{
+        const a=point(lo),b=point(t),length=len*(t-lo),original=shell.walls[i],front=dx>.9;
+        const fp=original.footprint,foundation=elevation<owner.floor_ft;
+        // Slice at real plan stations, rather than scaling the mitred ends
+        // with the full edge length (which shifts a shared joint sideways).
+        const slice=(a,b,t)=>{if(t===0)return a;if(t===1)return b;
+          const v=point(t);v[1-axis]=a[1-axis];return v;};
+        const from=slice(original.from,original.to,lo),to=slice(original.from,original.to,t),storey=Math.floor((elevation-owner.floor_ft)/9);
         const previous=runs.find(e=>e.owner===owner&&e.storey===storey&&e.foundation===foundation&&Math.abs(e.elevation+e.wall.height-elevation)<.001&&
-          e.wall.from.every((n,k)=>Math.abs(n-from[k])<1e-6)&&e.wall.to.every((n,k)=>Math.abs(n-to[k])<1e-6));
+          ((e.wall.from.every((n,k)=>Math.abs(n-from[k])<1e-6)&&e.wall.to.every((n,k)=>Math.abs(n-to[k])<1e-6))||
+           // A lower neighbour changes the corner mitre at its roof line,
+           // but not the continuing owner's physical wall span.
+           (e.a.every((n,k)=>Math.abs(n-a[k])<1e-6)&&e.b.every((n,k)=>Math.abs(n-b[k])<1e-6))));
         if(previous){previous.wall.height+=ceiling;return;}
-        const wall={...original,from,to,footprint:[lerp(fp[0],fp[1],lo),lerp(fp[0],fp[1],t),lerp(fp[3],fp[2],t),lerp(fp[3],fp[2],lo)]};
+        const wall={...original,from,to,footprint:[slice(fp[0],fp[1],lo),slice(fp[0],fp[1],t),slice(fp[3],fp[2],t),slice(fp[3],fp[2],lo)]};
         if(foundation)wall.faces={left:{id:'patio_concrete'},right:{id:'patio_concrete'}};
         if(split&&spec.cladding.front_only)wall.cladding_split=!elevation&&front?copy(split):null;
         runs.push({a,b,length,dx,dy,owner,wall,front,placed:[],foundation,storey,elevation,outline:shell.level.outline});
@@ -273,7 +298,9 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       const connected=[remaining.shift()];let change=true;
       while(change){change=false;for(let i=0;i<remaining.length;i++)if(connected.some(a=>{
         const b=remaining[i],x=Math.min(a.rect[2],b.rect[2])-Math.max(a.rect[0],b.rect[0]),y=Math.min(a.rect[3],b.rect[3])-Math.max(a.rect[1],b.rect[1]);
-        return x>=-.001&&y>=-.001&&(x>.001||y>.001);
+        // A wall exposed above a lower garage still belongs to the raised
+        // wing's storey, not the taller main's ceiling and floor outline.
+        return (!elevation||a.floor_ft===b.floor_ft)&&x>=-.001&&y>=-.001&&(x>.001||y>.001);
       })){connected.push(remaining.splice(i--,1)[0]);change=true;}}
       groups.push(atHeight.filter(e=>connected.includes(e.owner)));
     }
@@ -288,12 +315,12 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
     for(const e of edges){Object.assign(e.wall,{id:`${id}:w${walls.length}`,level:id});walls.push(e.wall);}
     const storey=Math.floor(elevation/9);
     edgesByStorey.push({storey,edges});
-    if(!elevation){
-      groundEdges=edges;
+    if(!elevation||elevation===main.floor_ft){
+      if(!elevation)groundEdges=edges;
       const fronts=edges.filter(e=>e.front);
-      let doorEdge=fronts.find(e=>e.owner===main&&e.length>=5);
+      let doorEdge=fronts.find(e=>e.owner===main&&!e.foundation&&e.length>=5);
       // Placement changes the position within the main street face.
-      const g=spec.garage,garageBlock=g&&(g.part===null?main:blocks.find(b=>b.index===g.part));
+      const g=!elevation&&spec.garage,garageBlock=g&&(g.part===null?main:blocks.find(b=>b.index===g.part));
       if(g&&garageBlock){
         const width=g.doors*g.width_ft+(g.doors-1)*2;
         const away=garageBlock.rect[0]+garageBlock.rect[2]>=main.rect[0]+main.rect[2]?1:-1;
@@ -309,7 +336,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       if(doorEdge){
         const desired=doorEdge.length*(spec.door.place==='offset'?1/3:spec.door.place==='side'?.2:.5);
         const options=[desired,...Array.from({length:Math.ceil(doorEdge.length*2)},(_,i)=>2.25+i*.5)];
-        for(const e of [doorEdge,...edges.filter(e=>e!==doorEdge&&e.owner===main&&e.front).sort((a,b)=>Number(b.front)-Number(a.front)||b.length-a.length)]){
+        for(const e of [doorEdge,...edges.filter(e=>e!==doorEdge&&e.owner===main&&!e.foundation&&e.front).sort((a,b)=>Number(b.front)-Number(a.front)||b.length-a.length)]){
           const at=options.find(at=>reserve(e,'door',at,3,{style:spec.door.style}));if(at!==undefined){entry={e,at};break;}
         }
       }
@@ -330,16 +357,20 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
     const id='porch'+porches.length,width=axis?y1-y0:x1-x0,spans=Math.ceil((width-1)/10);
     const columns=kind==='stoop'?[]:Array.from({length:spans+1},(_,i)=>({at:axis
       ?[lowSide==='x1'?x1-.5:x0+.5,y0+.5+(width-1)*i/spans]:[x0+.5+(width-1)*i/spans,y0+.5],size:.5}));
-    porches.push({id,name:'Front porch',level:'L0',polygon:rectangle(rect),floor:1,columns,stairs:[],gutter:false});
-    if(kind!=='stoop'){const s={id:id+'-roof',roof:id+'-roof',level:'L0',kind:kind==='portico'?'gable':'shed',rect:copy(rect),ridge:(kind==='portico')!==!!axis?'y':'x',plate:8,pitch:kind==='portico'?4:2,low_side:lowSide,overhang:.5,porch:true,support:{kind:'post',count:0},gutters:{x0:false,x1:false,y0:false,y1:false}};
+    const floor=main.floor_ft||1,level=main.floor_ft?entry.e.wall.level:'L0';
+    const stairs=main.floor_ft&&porches.length===0?[{id:id+'-steps',at:[Math.max(x0+2,Math.min(x1-2,entry.e.a[0]+entry.at)),y0],width_ft:4,riser_in:7,tread_in:11}]:[];
+    porches.push({id,name:'Front porch',level,polygon:rectangle(rect),floor,columns,stairs,gutter:false});
+    if(kind!=='stoop'){const s={id:id+'-roof',roof:id+'-roof',level,kind:kind==='portico'?'gable':'shed',rect:copy(rect),ridge:(kind==='portico')!==!!axis?'y':'x',plate:main.floor_ft+8,pitch:kind==='portico'?4:2,low_side:lowSide,overhang:.5,porch:true,support:{kind:'post',count:0},gutters:{x0:false,x1:false,y0:false,y1:false}};
       s.plate-=Math.max(0,ridgeHeight(s)-ridgeHeight(sections[0])+.5);sections.push(s);return s;}
   }
-  if(spec.porch&&entry){
+  // An elevated entry always has a landing, even when the kit rolls no porch.
+  const entryPorch=spec.porch||(main.floor_ft?{kind:'stoop',depth_ft:4}:null);
+  if(entryPorch&&entry){
     const front=groundEdges.filter(e=>e.front&&e.owner===main).sort((a,b)=>Number(b.owner===main)-Number(a.owner===main)||b.length-a.length)[0];
     const placement=entry.e.front?entry:front?{e:front,at:front.length/2}:null;
     if(placement){
     const {e,at}=placement,{a,dx}=e;
-    if(dx>.9){const [x0,y0,x1]=main.rect,depth=spec.porch.depth_ft,kind=spec.porch.kind,cx=a[0]+at;
+    if(dx>.9){const [x0,y0,x1]=main.rect,depth=entryPorch.depth_ft,kind=entryPorch.kind,cx=a[0]+at;
       const width=kind==='stoop'?6:kind==='portico'?Math.min(8,e.length-1):kind==='shed'?(x1-x0)*2/3:x1-x0;
       const centre=['stoop','portico'].includes(kind)?cx:(x0+x1)/2;
       const frontRoof=porch([Math.max(a[0],centre-width/2),a[1]-depth,Math.min(e.b[0],centre+width/2),a[1]],kind);
@@ -366,8 +397,8 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
           for(const roof of [frontLeg,sideRoof])Object.assign(roof,{plate,pitch:2,roof:'wrap-roof',roof_group:'wrap-roof'});
         }
       }
-    } else if(['stoop','portico'].includes(spec.porch.kind)){
-      const {kind,depth_ft:depth}=spec.porch,width=Math.min(kind==='stoop'?6:8,e.length-1);
+    } else if(['stoop','portico'].includes(entryPorch.kind)){
+      const {kind,depth_ft:depth}=entryPorch,width=Math.min(kind==='stoop'?6:8,e.length-1);
       const centre=[e.a[0]+e.dx*at,e.a[1]+e.dy*at],out=e.dy>0?1:-1;
       const xs=[centre[0],centre[0]+out*depth],ys=[centre[1]-width/2,centre[1]+width/2];
       porch([Math.min(...xs),ys[0],Math.max(...xs),ys[1]],kind,1,out>0?'x1':'x0');

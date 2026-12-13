@@ -1,92 +1,10 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1900-1970",
     "notes": "Two-storey side gable with rhythmic shuttered windows, a central portico and an end chimney."
   },
-  "main": {
-    "storeys": [
-      [
-        2,
-        1
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "gable",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "along",
-          1
-        ]
-      ],
-      "pitch": [
-        6,
-        9
-      ],
-      "eave_ft": [
-        0.5,
-        1
-      ]
-    }
-  },
-  "parts": [
-    {
-      "role": "garage",
-      "chance": 0.25,
-      "side": [
-        [
-          "left",
-          1
-        ],
-        [
-          "right",
-          1
-        ]
-      ],
-      "width": [
-        0.32,
-        0.42
-      ],
-      "depth": [
-        0.6,
-        0.7
-      ],
-      "storeys": [
-        [
-          1,
-          1
-        ]
-      ],
-      "roof": {
-        "form": [
-          [
-            "gable",
-            1
-          ]
-        ],
-        "ridge": [
-          [
-            "along",
-            1
-          ]
-        ],
-        "pitch": [
-          4,
-          6
-        ],
-        "eave_ft": [
-          0.5,
-          1
-        ]
-      }
-    }
-  ],
   "cladding": {
     "lower": [
       [
@@ -245,5 +163,262 @@
     "jitter": 0.06
   },
   "id": "colonial",
-  "name": "Colonial"
+  "name": "Colonial",
+  "compositions": [
+    {
+      "weight": 3,
+      "mirror": 0,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.72,
+            0.72
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              6,
+              9
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        },
+        {
+          "role": "wing",
+          "chance": 1,
+          "width": [
+            0.28,
+            0.28
+          ],
+          "setback_ft": [
+            2,
+            8
+          ],
+          "depth": [
+            0.9,
+            0.9
+          ],
+          "storeys": [
+            [
+              1.5,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              5,
+              7
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        }
+      ],
+      "back": []
+    },
+    {
+      "weight": 1,
+      "mirror": 0,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.5,
+            0.5
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              6,
+              9
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        },
+        {
+          "role": "wing",
+          "chance": 1,
+          "width": [
+            0.2,
+            0.2
+          ],
+          "setback_ft": [
+            4,
+            4
+          ],
+          "depth": [
+            0.9,
+            0.9
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              5,
+              7
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        },
+        {
+          "role": "garage",
+          "chance": 1,
+          "width": [
+            0.3,
+            0.3
+          ],
+          "setback_ft": [
+            4,
+            4
+          ],
+          "depth": [
+            0.9,
+            0.9
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              5,
+              7
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          },
+          "side_entry": 1
+        }
+      ],
+      "back": []
+    }
+  ]
 }
