@@ -126,7 +126,7 @@ function openingPatchHasGhost(before, after, walls, gableSections = null, gableI
     || (b.anchors || []).some(a => walls.has(a.host?.wall) && a.state === 'ghost'));
 }
 
-export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, bake = true, site = {}, stage = null } = {}) {
+export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, bake = true, site = {}, stage = null, liveUpdates = true } = {}) {
   kit = kit || {};
   kit.manifest ||= manifest(kit);
   // Owner decision 2026-11-21 supersedes B15: the editor bakes on request;
@@ -3753,7 +3753,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   if (editor) view.editorCamera = mountEditorCamera(view, el);
   resize();
   try {
-    view.plantWatcher = watchPlantSpecies(view);
+    view.plantWatcher = watchPlantSpecies(view, { stream: liveUpdates });
     await view.plantWatcher.ready;
     if (disposed) return view;
     await view.rebuild(plan);
@@ -3807,7 +3807,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     if (compileFor) await renderer3.compileAsync(seasonTouches.group,camera,scene);
     view.ready = false;
     if (disposed) return view;
-    view.materialWatcher = watchMaterialCatalogue(view);
+    view.materialWatcher = watchMaterialCatalogue(view, { stream: liveUpdates });
     // Live pushes draw through this loop instead of rendering a second time.
     view.looping = true;
     let lastFrame = performance.now();
@@ -3884,7 +3884,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     if (new URLSearchParams(location.search).get('grid') === '1')
       view.gridDebug = mountGridDebug(view, view.bake?.models);
     view.ready = true;
-    weatherPoll=mountWeatherState({onChange:ground=>{
+    if (liveUpdates) weatherPoll=mountWeatherState({onChange:ground=>{
       groundWeather=ground;
       if(typeof ground.source.configured_entity==='string')weatherEntity=ground.source.configured_entity || null;
       updateTime(false,true);

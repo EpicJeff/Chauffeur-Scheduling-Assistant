@@ -5,6 +5,8 @@ if ($task) {
     Stop-ScheduledTask -TaskName 'Chauffeur bake runner' -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName 'Chauffeur bake runner' -Confirm:$false
 }
+& (Get-Command python -ErrorAction Stop).Source (Join-Path $PSScriptRoot 'bake_runner.py') --stop-profile
+if ($LASTEXITCODE -ne 0) { throw 'Could not stop the runner Chrome.' }
 if ($Purge) {
     $runnerHome = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'ChauffeurBakeRunner'))
     $expected = [IO.Path]::Combine([IO.Path]::GetFullPath($env:LOCALAPPDATA), 'ChauffeurBakeRunner')

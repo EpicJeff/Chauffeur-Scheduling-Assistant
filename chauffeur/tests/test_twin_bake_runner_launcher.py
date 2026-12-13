@@ -8,7 +8,7 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 
 spec = importlib.util.spec_from_file_location('bake_runner', Path('tools/bake_runner/bake_runner.py'))
 runner = importlib.util.module_from_spec(spec)
@@ -58,18 +58,82 @@ class LauncherTests(unittest.TestCase):
     def test_backoff_and_once(self):
         self.assertEqual([runner.restart_delay(i) for i in range(8)], [10, 20, 40, 80, 160, 300, 300, 300])
         process = unittest.mock.Mock(); process.wait.return_value = 3
-        with patch.object(runner.subprocess, 'Popen', return_value=process) as start, patch.object(runner.time, 'sleep') as sleep:
-            self.assertEqual(runner.supervise(['chrome'], logging.getLogger('test'), once=True), 3)
+        with patch.object(runner.subprocess, 'Popen', return_value=process) as start, patch.object(runner.time, 'sleep') as sleep, patch.object(runner, 'check', return_value=0), patch.object(runner, 'chrome_job'):
+            self.assertEqual(runner.supervise(['chrome'], logging.getLogger('test'), {}, once=True), 3)
             start.assert_called_once(); sleep.assert_not_called()
         sleeps = []
         def stop_after_delays(seconds):
             sleeps.append(seconds)
             if len(sleeps) == 8:
                 raise KeyboardInterrupt
-        with patch.object(runner.subprocess, 'Popen', return_value=process), patch.object(runner.time, 'monotonic', return_value=0), patch.object(runner.time, 'sleep', side_effect=stop_after_delays):
+        with patch.object(runner.subprocess, 'Popen', return_value=process), patch.object(runner.time, 'monotonic', return_value=0), patch.object(runner.time, 'sleep', side_effect=stop_after_delays), patch.object(runner, 'check', return_value=0), patch.object(runner, 'chrome_job'):
             with self.assertRaises(KeyboardInterrupt):
-                runner.supervise(['chrome'], logging.getLogger('test'))
+                runner.supervise(['chrome'], logging.getLogger('test'), {})
         self.assertEqual(sleeps, [10, 20, 40, 80, 160, 300, 300, 300])
+
+    def test_job_object_assigned_and_closed_by_supervisor(self):
+        kernel = Mock()
+        kernel.CreateJobObjectW.return_value = 123
+        process = Mock(_handle=456)
+        process.wait.return_value = 0
+        events = []
+        kernel.AssignProcessToJobObject.side_effect = lambda *a: events.append('assign') or 1
+        process.wait.side_effect = lambda: events.append('wait') or 0
+        def limits(handle, kind, pointer, size):
+            self.assertEqual(handle, 123)
+            self.assertEqual(kind, 9)
+            self.assertEqual(pointer._obj.Basic.LimitFlags, 0x2000)
+            return 1
+        kernel.SetInformationJobObject.side_effect = limits
+        with patch.object(runner.os, 'name', 'nt'), patch.object(runner.ctypes, 'WinDLL', return_value=kernel, create=True), patch.object(runner.subprocess, 'Popen', return_value=process), patch.object(runner, 'check', return_value=0):
+            self.assertEqual(runner.supervise(['chrome'], Mock(), {}, once=True), 0)
+        kernel.CreateJobObjectW.assert_called_once_with(None, None)
+        kernel.AssignProcessToJobObject.assert_called_once_with(123, 456)
+        kernel.CloseHandle.assert_called_once_with(123)
+        self.assertEqual(events, ['assign', 'wait'])
+
+    def test_exact_profile_filter_and_cleanup(self):
+        profile = r'C:\Users\test\Runner Home\profile'
+        for argument in ['"--user-data-dir=' + profile + '"', '--user-data-dir="' + profile + '"']:
+            self.assertTrue(runner.profile_matches('chrome.exe ' + argument + ' --headless', profile))
+        self.assertTrue(runner.profile_matches('chrome --user-data-dir=C:\\runner\\profile', r'c:\runner\profile'))
+        for line in ['chrome --user-data-dir="' + profile + '-other"',
+                     'chrome --other-user-data-dir="' + profile + '"',
+                     'chrome https://host/?--user-data-dir=' + profile, 'chrome --user-data-dir=C:\\other\\profile', None]:
+            self.assertFalse(runner.profile_matches(line, profile), line)
+        rows = [{'ProcessId': 11, 'CommandLine': 'chrome "--user-data-dir=' + profile + '"'},
+                {'ProcessId': 12, 'CommandLine': 'chrome "--user-data-dir=' + profile + '-other"'}]
+        with patch.object(runner.os, 'name', 'nt'), patch.object(runner.subprocess, 'CREATE_NO_WINDOW', 0, create=True), patch.object(runner.subprocess, 'run', side_effect=[Mock(stdout=json.dumps(rows)), Mock()]) as call:
+            runner.stop_profile(profile)
+        self.assertEqual(call.call_count, 2)
+        self.assertEqual(call.call_args.args[0], ['taskkill.exe', '/PID', '11', '/T', '/F'])
+
+    def test_waits_for_app_before_each_launch(self):
+        events = []
+        checks = iter([1, 1, 0, 1, 0])
+        def check(*args):
+            value = next(checks); events.append(('check', value)); return value
+        def launch(*args, **kwargs):
+            events.append(('launch',))
+            if events.count(('launch',)) == 2:
+                raise KeyboardInterrupt
+            return Mock(wait=lambda: 0)
+        with patch.object(runner, 'check', side_effect=check), patch.object(runner, 'chrome_job'), patch.object(runner.subprocess, 'Popen', side_effect=launch), patch.object(runner.time, 'sleep') as sleep, patch.object(runner.time, 'monotonic', return_value=0):
+            runner.supervise(['chrome'], Mock(), {})
+        self.assertEqual(events, [('check', 1), ('check', 1), ('check', 0), ('launch',), ('check', 1), ('check', 0), ('launch',)])
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [10, 20, 40, 80])
+
+    def test_startup_cleanup_and_config_free_stop(self):
+        directory = Path(tempfile.gettempdir()) / 'synthetic-runner'
+        config = {'url': 'http://host/', 'token': 'synthetic'}
+        with patch.object(runner, 'home', return_value=directory), patch.object(runner, 'load_config', return_value=config) as load, patch.object(runner, 'stop_profile') as stop, patch.object(runner, 'find_chrome', return_value='chrome'), patch.object(runner, 'make_logger'), patch.object(runner, 'supervise', return_value=0) as supervise:
+            self.assertEqual(runner.main(['--once']), 0)
+            stop.assert_called_once_with(directory / 'profile')
+            supervise.assert_called_once()
+            load.reset_mock(); stop.reset_mock()
+            self.assertEqual(runner.main(['--stop-profile']), 0)
+            stop.assert_called_once_with(directory / 'profile')
+            load.assert_not_called()
 
     def test_check_200_and_401(self):
         class Handler(BaseHTTPRequestHandler):

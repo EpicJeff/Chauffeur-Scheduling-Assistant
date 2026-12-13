@@ -7,32 +7,34 @@ import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
 import {pathToFileURL} from 'node:url';
 registerHooks({load(u,c,n){return u.endsWith('.js')?{...n(u,{...c,format:'module'}),format:'module'}:n(u,c);}});
-const {credentials, runnerFetch, snapshotAPI, progressReporter, createRunner, installImageAuth, bootRunner} = await import(pathToFileURL(process.cwd()+'/static/twin/bake_runner.js'));
+const {credentials, runnerFetch, snapshotAPI, progressReporter, createRunner, installImageAuth, bootRunner, probeThenReload, gpuRenderer, waitForHouse} = await import(pathToFileURL(process.cwd()+'/static/twin/bake_runner.js'));
 let passed=0,ran=0;
 async function test(name, fn){ran++;try{await fn();passed++;console.log('PASS '+name);}catch(e){console.error('FAIL '+name,e);}}
 const response = (v,status=200)=>new Response(JSON.stringify(v),{status});
 const job={id:'job1',round:7,key:'exact-key'};
 const house={plan:{buildings:[]},round:7,kit_id:'kit',live:{available:true,markers:[]},revision:{round:7},site:{},stage:{radius:50}};
 function harness(extra={}){
- let now=0,events=[],delays=[],messages=[],reloads=0,disposed=0,cancelled=0,bakes=0,refused=false;
+ let now=0,events=[],delays=[],messages=[],reloads=0,disposed=0,cancelled=0,bakes=0,progressCalls=0,finishCalls=0;
  const api=async(path,init={})=>{
   events.push([path,init.body && JSON.parse(init.body)]);
   if(extra.deny?.(path))throw Object.assign(new Error('refused'),{status:401});
   if(path.endsWith('/claim'))return response({job:extra.idle?null:job});
   if(path.endsWith('/house'))return response(house);
-  if(path.endsWith('/progress'))return response({cancel:!!extra.cancel});
+  if(path.endsWith('/progress'))return response({cancel:!!extra.cancel},extra.progressStatus?.(++progressCalls)||200);
+  if(path.endsWith('/finish'))return response({},extra.finishStatus?.(++finishCalls)||200);
   return response({});
  };
  const runner=createRunner({api,runner:'pc-test',mount:async(h,a)=>{
   assert.deepEqual(h,house);assert.equal((await a('api/house/live?draft=1')).status,200);
   return {view:{},dispose(){disposed++;}};
- },key:async()=>extra.key||job.key,bake:async(v,a,progress,signal)=>{
+ },renderer:()=>extra.renderer||'',bake:async(v,a,progress,signal)=>{
   bakes++;signal.addEventListener('abort',()=>cancelled++);
+  if(extra.key)throw new Error('key-mismatch: '+extra.key);
   await progress({done:1,total:2,phase:'bake'},true);
   if(signal.aborted)return;
   await progress({done:2,total:2,phase:'complete'},true);
- },now:()=>now,sleep:async ms=>{delays.push(ms);now+=ms;},status:s=>messages.push(s),reload:()=>reloads++,onRefused:()=>refused=true});
- return {runner,events,delays,messages,get counts(){return {reloads,disposed,cancelled,bakes,refused};}};
+ },now:()=>now,sleep:async ms=>{delays.push(ms);now+=ms;},status:s=>messages.push(s),reload:()=>reloads++});
+ return {runner,events,delays,messages,get counts(){return {reloads,disposed,cancelled,bakes};}};
 }
 await test('token stripped, retained through reload, runner default',()=>{
  const items=new Map(),storage={getItem:k=>items.get(k),setItem:(k,v)=>items.set(k,v)};
@@ -69,8 +71,8 @@ await test('claim, house, progress, finish then dispose and reload',async()=>{
  assert.deepEqual(h.events.map(e=>e[0].split('/').at(-1)),['claim','house','progress','progress','progress','finish']);
  assert.deepEqual(h.events.at(-1)[1],{runner:'pc-test',ok:true});assert.equal(h.counts.reloads,1);assert.equal(h.counts.disposed,1);
 });
-await test('mismatched key never starts baker',async()=>{
- const h=harness({key:'other-key'});await h.runner.step();assert.equal(h.counts.bakes,0);assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.events.at(-1)[1].error,'key-mismatch: other-key');
+await test('runtime key mismatch is reported unchanged',async()=>{
+ const h=harness({key:'other-key'});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.events.at(-1)[1].error,'key-mismatch: other-key');
 });
 await test('cancel response aborts bake and finishes false',async()=>{
  const h=harness({cancel:true});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.counts.bakes,0);
@@ -91,6 +93,55 @@ await test('progress heartbeat throttles, finished lights bypass throttle',async
  await p({done:0,total:4,phase:'bake'});now=1999;await p({done:0,total:4,phase:'bake'});assert.equal(calls.length,1);
  now=2000;await p({done:0,total:4,phase:'bake'});now=2001;await p({done:1,total:4,phase:'bake'},true);assert.equal(calls.length,3);
 });
+await test('progress queue resumes after rejection',async()=>{
+ let calls=0;const p=progressReporter(async()=>{if(++calls===1)throw Error('503');});
+ await assert.rejects(p({},true));await p({},true);assert.equal(calls,2);
+});
+await test('single progress 503 recovers and finishes ok',async()=>{
+ const h=harness({progressStatus:n=>n===1?503:200});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,true);assert.equal(h.counts.reloads,1);
+});
+await test('three consecutive progress failures finish failed',async()=>{
+ const h=harness({progressStatus:()=>503});await h.runner.step();assert.equal(h.events.at(-1)[1].ok,false);assert.equal(h.counts.reloads,1);
+});
+await test('sixty seconds without heartbeat aborts even before three failures',async()=>{
+ const native=globalThis.setInterval,clear=globalThis.clearInterval;let tick,now=0,finished,aborted=false;
+ globalThis.setInterval=fn=>(tick=fn,1);globalThis.clearInterval=()=>{};
+ const r=createRunner({runner:'pc',now:()=>now,status(){},reload(){},sleep:async()=>{},
+  api:async(p,i)=>{if(p.endsWith('/claim'))return response({job});if(p.endsWith('/house'))return response(house);if(p.endsWith('/finish'))finished=JSON.parse(i.body);return response({});},
+  mount:async()=>({view:{},dispose(){}}),bake:async(v,a,report,signal)=>{now=60000;tick();aborted=signal.aborted;}});
+ try{await r.step();assert.equal(aborted,true);assert.equal(finished.ok,false);assert.match(finished.error,/60 seconds/);}
+ finally{globalThis.setInterval=native;globalThis.clearInterval=clear;}
+});
+await test('finish retries then reloads, including exhausted retry budget',async()=>{
+ for(const status of [n=>n===1?503:200,()=>503]){
+  const h=harness({finishStatus:status});await h.runner.step();assert.equal(h.counts.reloads,1);assert.equal(h.delays[0],10000);
+  if(h.delays.length>1){assert.equal(h.delays.reduce((a,b)=>a+b,0),300000);assert.equal(h.delays[1],30000);}
+ }
+});
+await test('probe waits for 200 before exactly one reload; 401 uses sixty seconds',async()=>{
+ for(const code of [503,401]){
+  let reloads=0,calls=[],delays=[],messages=[],codes=[code,200];
+  const location={href:'https://host/house/twin/bake-runner?runner=pc',reload(){reloads++;}};
+  await probeThenReload({location,fetch:async(u,i)=>{calls.push([u,i]);return response({},codes.shift());},sleep:async ms=>delays.push(ms),status:s=>messages.push(s)});
+  assert.equal(reloads,1);assert.deepEqual(delays,[code===401?60000:10000]);assert.equal(calls[0][0],location.href);
+  assert.deepEqual(calls[0][1],{cache:'no-store',credentials:'same-origin'});if(code===401)assert.equal(messages[0],'Runner token refused');
+ }
+});
+await test('software GPU never claims; hardware GPU is named in idle status',async()=>{
+ for(const renderer of ['ANGLE SwiftShader','llvmpipe','Microsoft Basic Render Driver','ANGLE WARP']){
+  const h=harness({renderer});await h.runner.step();assert.equal(h.events.length,0);assert.deepEqual(h.delays,[60000]);assert.equal(h.messages[0],'No GPU: '+renderer);
+ }
+ const h=harness({idle:true,renderer:'ANGLE NVIDIA D3D11'});await h.runner.step();assert.match(h.messages[0],/idle; ANGLE NVIDIA D3D11/);
+ let released=0;
+ assert.equal(gpuRenderer({createElement:()=>({getContext:()=>({getExtension:n=>n==='WEBGL_debug_renderer_info'?{UNMASKED_RENDERER_WEBGL:7}:{loseContext(){released++;}},getParameter:n=>{assert.equal(n,7);return 'NVIDIA';}})})}),'NVIDIA');assert.equal(released,1);
+});
+await test('house waits for late neighbourhood and then settled yard',async()=>{
+ let ready,settled=0,done=false;
+ const view={ready:true,yardSettling:true,neighbourhood:{ready:new Promise(r=>ready=r)}};
+ const waiting=waitForHouse(view,async()=>{settled++;view.yardSettling=false;}).then(()=>done=true);
+ await Promise.resolve();assert.equal(done,false);assert.equal(settled,0);
+ ready();await waiting;assert.equal(done,true);assert.equal(settled,1);
+});
 await test('house-load and bake errors finish failed with trimmed errors',async()=>{
  for(const fail of ['house','bake']){
   let finished;
@@ -109,37 +160,60 @@ await test('image loader authenticates protected image before assigning blob',as
  const undo=installImageAuth({ImageLoader},async u=>{fetched=u;return new Response(new Blob(['pixels']));},'https://host/prefix/');
  try{await new Promise((resolve,reject)=>new ImageLoader().load('https://host/prefix/api/house/twin/materials/a/x.png',resolve,undefined,reject));assert.ok(fetched.includes('/api/house/'));assert.ok(loaded.startsWith('blob:'));}finally{undo();}
 });
-await test('production boot mounts the snapshot and finishes a complete manifest before reload',async()=>{
- let mounts=[],options,headers=[],reloads=0,disposals=0;
+await test('production boot waits for neighbourhood, mounts snapshot and probes before reload',async()=>{
+ let mounts=[],headers=[],urls=[],reloads=0,clock=0,manifestReads=[];
  const base='https://host/ingress/';
  registerHooks({load(u,c,n){
   const sources={
-   '/twin_view.js':`export async function mountTwin(host,options){globalThis.bootMounts.push(options);const view={ready:true,plan:options.plan};options.bake.mount(view,{});return Object.assign(view,{dispose(){globalThis.bootDisposals++;}});}`,
-   '/bake/runtime.js':`export function mountBake(view,root,options){globalThis.bootOptions=options;return {state:()=>({key:'exact-key',done:0,total:0,stale:[],blocked:'',baking:false}),cancel(){},stop(){}};}`,
-   '/bake/lightmap_material.js':`export async function loadAtlas(){return {key:'exact-key'};}`,
-   '/bake/key_inputs.js':`export const keyInputs=view=>({generator:'test'});`,
-   '/twin_library.js':`export const base=()=>globalThis.window.chfBase;`
+   '/twin_view.js':`export async function mountTwin(host,options){globalThis.bootMounts.push(options);const view={ready:true,plan:options.plan,neighbourhood:{ready:new Promise(r=>globalThis.neighbourReady=r)}};options.bake.mount(view,{});return Object.assign(view,{dispose(){globalThis.bootDisposals++;}});}`,
+   '/bake/runtime.js':`export function mountBake(view,root,options){globalThis.bootOptions=options;globalThis.bakeMounts++;return {state:()=>({key:'exact-key',done:0,total:0,stale:[],blocked:'',baking:false}),cancel(){},stop(){}};}`,
+   '/bake/lightmap_material.js':`throw Error('runner must not import loadAtlas pre-check');`,
+   '/bake/key_inputs.js':`throw Error('runner must not import keyInputs pre-check');`,
+   '/twin_library.js':`export const base=()=>globalThis.window.chfBase;export function refreshMaterials(){}`
   };
   if(u==='runner-test:three')return {format:'module',shortCircuit:true,source:'export class ImageLoader {load(){}}'};
   for(const [ending,source] of Object.entries(sources))if(u.endsWith(ending))return {format:'module',shortCircuit:true,source};
   return n(u,c);
  },resolve(s,c,n){if(s==='three')return {url:'runner-test:three',shortCircuit:true};return n(s,c);}});
- const status={};globalThis.bootMounts=mounts;globalThis.bootDisposals=0;
- globalThis.window={chfBase:'../../'};globalThis.document={getElementById:id=>id==='runner-status'?status:{}};
+ const status={};globalThis.bootMounts=mounts;globalThis.bootDisposals=0;globalThis.bakeMounts=0;
+ globalThis.window={chfBase:'../../'};globalThis.document={getElementById:id=>id==='runner-status'?status:{},createElement:()=>({getContext:()=>({RENDERER:1,getExtension:()=>null,getParameter:()=> 'ANGLE NVIDIA'})})};
  globalThis.location={href:base+'house/twin/bake-runner?runner_token=secret&runner=pc-test',reload(){reloads++;}};
  globalThis.history={replaceState(a,b,u){location.href=u;}};const items=new Map();globalThis.sessionStorage={getItem:k=>items.get(k),setItem:(k,v)=>items.set(k,v)};
  globalThis.fetch=async(u,i)=>{
-  headers.push(i.headers.get('X-Runner-Token'));const p=String(u);
+  if(i.headers)headers.push(i.headers.get('X-Runner-Token'));const p=String(u);urls.push(p);
   if(p.endsWith('/claim'))return response({job});if(p.endsWith('/house'))return response(house);
   if(p.endsWith('/kit/kit'))return response({manifest:{}});
-  if(p.endsWith('/bakes/exact-key'))return response({complete:true});return response({});
+  if(p.endsWith('/bakes/exact-key')){manifestReads.push(clock);return response({complete:manifestReads.length===3});}return response({});
  };
- await bootRunner();
+ const nativeNow=Date.now,nativeTimeout=globalThis.setTimeout;
+ Date.now=()=>clock;globalThis.setTimeout=(fn,ms)=>{clock+=ms;queueMicrotask(fn);return 0;};
+ try{
+  const boot=bootRunner();
+  while(!globalThis.neighbourReady)await new Promise(r=>setImmediate(r));
+  assert.equal(globalThis.bakeMounts,0);globalThis.neighbourReady();await boot;
+ }finally{Date.now=nativeNow;globalThis.setTimeout=nativeTimeout;}
  assert.equal(reloads,1);assert.equal(globalThis.bootDisposals,1);assert.equal(mounts[0].tier,'max');
  for(const name of ['plan','round','site','stage'])assert.deepEqual(mounts[0][name],house[name]);
  assert.equal(globalThis.bootOptions.mode,'auto');assert.equal(globalThis.bootOptions.expectedKey,job.key);
+ assert.equal(mounts[0].liveUpdates,false);
  assert.deepEqual(await (await globalThis.bootOptions.api('api/house/live?draft=1')).json(),house.live);
  assert.ok(headers.every(h=>h==='secret'));assert.ok(!location.href.includes('runner_token'));
+ assert.deepEqual(manifestReads,[0,1000,2000]);
+ assert.ok(urls.every(u=>!u.includes('api/house/live')&&!u.includes('api/house/twin/weather-state')&&!u.includes('api/stream')));
+});
+await test('real catalogue watchers skip streams on runner and retain defaults',async()=>{
+ const {watchMaterialCatalogue}=await import(pathToFileURL(process.cwd()+'/static/twin/material_watch.js'));
+ const {watchPlantSpecies}=await import(pathToFileURL(process.cwd()+'/static/twin/plant_watch.js'));
+ globalThis.window=Object.assign(new EventTarget(),{chfBase:'../../'});globalThis.document=new EventTarget();location.search='';
+ let streams=0;globalThis.EventSource=class{constructor(){streams++;}close(){}};
+ const api=async()=>response({revision:1,entries:{},species:{}});
+ for(const stream of [false,undefined]){
+  const view={materialManifest:{},refreshMaterials:async()=>{},refreshPlants:async()=>{},render(){}};
+  const options={api,...(stream===false?{stream}: {})};
+  const material=watchMaterialCatalogue(view,options),plants=watchPlantSpecies(view,options);
+  try{await material.check();await plants.ready;assert.equal(streams,stream===false?0:1);}
+  finally{material.stop();plants.stop();}
+ }
 });
 console.log(`${passed}/${ran} passed`);process.exitCode=passed===ran?0:1;
 '''

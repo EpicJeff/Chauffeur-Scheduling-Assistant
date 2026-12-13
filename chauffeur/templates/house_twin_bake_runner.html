@@ -53,8 +53,13 @@
   <output id="runner-status" role="status">Starting runner...</output>
   <div id="runner-scene" aria-hidden="true"></div>
   <script type="module">
-    import { bootRunner } from '{{ ("../../../" if request.url.path.endswith("/") else "../../") }}{{ "static/twin/bake_runner.js" | ver }}';
-    bootRunner().catch(() => { document.getElementById('runner-status').textContent = 'Could not start the bake runner'; });
+    import { bootRunner, probeThenReload } from '{{ ("../../../" if request.url.path.endswith("/") else "../../") }}{{ "static/twin/bake_runner.js" | ver }}';
+    const pageFetch = globalThis.fetch.bind(globalThis);
+    bootRunner().catch(() => {
+      document.getElementById('runner-status').textContent = 'Could not start the bake runner';
+      setTimeout(() => probeThenReload({ fetch: pageFetch,
+        status: text => { document.getElementById('runner-status').textContent = text; } }), 60000);
+    });
   </script>
 </body>
 </html>

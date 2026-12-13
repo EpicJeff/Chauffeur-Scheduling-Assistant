@@ -12,6 +12,8 @@ $pythonw = Join-Path (Split-Path $python) 'pythonw.exe'
 if (-not (Test-Path -LiteralPath $pythonw)) { $pythonw = $python }
 $launcher = Join-Path $runnerHome 'bake_runner.py'
 Stop-ScheduledTask -TaskName 'Chauffeur bake runner' -ErrorAction SilentlyContinue
+& $python (Join-Path $PSScriptRoot 'bake_runner.py') --stop-profile
+if ($LASTEXITCODE -ne 0) { throw 'Could not stop the previous runner Chrome.' }
 New-Item -ItemType Directory -Path $runnerHome -Force | Out-Null
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 # Lock the directory before writing the secret, including on reinstall.

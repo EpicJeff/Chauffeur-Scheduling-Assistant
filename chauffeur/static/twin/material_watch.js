@@ -1,11 +1,11 @@
 import { base, refreshMaterials } from './twin_library.js';
 import { shareServerStream } from './server_stream.js';
 
-export function watchMaterialCatalogue(view, { api = (path, init) => fetch(base() + path, init) } = {}) {
+export function watchMaterialCatalogue(view, { api = (path, init) => fetch(base() + path, init), stream = true } = {}) {
   const halt = new AbortController(), known = view.materialManifest;
   const revisions = new Map(Object.entries(known).filter(([, e]) => e.household).map(([id, e]) => [id, e.revision]));
   let revision = null, busy = null, rerun = false, timer = null;
-  const stopStream = shareServerStream();
+  const stopStream = stream ? shareServerStream() : () => {};
   function stop() {
     halt.abort(); clearInterval(timer); stopStream();
   }

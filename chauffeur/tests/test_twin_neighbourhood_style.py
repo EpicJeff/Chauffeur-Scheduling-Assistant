@@ -216,7 +216,7 @@ class StyleTests(unittest.TestCase):
         def slow(*a,**kw): entered.set(); release.wait(10); return self.answer
         self.call.side_effect=slow
         with patch.object(tn,'_context',return_value=(None,None,None,None)),patch.object(tn,'_state',return_value={}):
-            before=main._house_twin_revision({})['neighbourhood']
+            before=main._house_twin_revision({}, None)['neighbourhood']
             try:
                 body=dict(run='run',renders=[self.png],cameras=['front'])
                 self.assertEqual(client.post(url,headers=headers,json=body).status_code,202)
@@ -226,7 +226,7 @@ class StyleTests(unittest.TestCase):
                 release.set()
                 if style._job: style._job.join(10)
             self.assertFalse(client.get(url,headers=headers).json()['running'])
-            self.assertNotEqual(before,main._house_twin_revision({})['neighbourhood'])
+            self.assertNotEqual(before,main._house_twin_revision({}, None)['neighbourhood'])
 
 
 if __name__=='__main__': unittest.main(verbosity=2)

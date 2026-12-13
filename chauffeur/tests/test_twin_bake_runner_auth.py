@@ -1,5 +1,7 @@
 """Scoped runner credentials and bake queue endpoints, through the real app."""
 import hashlib
+import hmac
+import logging
 from pathlib import Path
 import subprocess
 import threading
@@ -73,6 +75,7 @@ def test_runner_scope_including_audit_and_page_query():
             ('GET', '/api/house/twin/rounds/{round_id}'),
             ('GET', '/api/house/twin/kit/{kit_id}'),
             ('GET', '/api/house/twin/stage'),
+            ('GET', '/api/house/twin/neighbourhood'),
             ('GET', '/api/house/twin/light-looks'),
             ('GET', '/api/house/twin/materials/manifest'),
             ('GET', '/api/house/twin/materials/{id}/{file:path}'),
@@ -98,7 +101,8 @@ def test_runner_scope_including_audit_and_page_query():
         assert expected == auth.RUNNER_ROUTES
         assert all(auth.resolve(m, p) is not None for m, p in expected)
         for path in ('/api/house/camera/camera.test', '/api/house/ha/link', '/api/house/live',
-                     '/api/house/editor/houses/fake/download', '/api/house/models/sources/fake'):
+                     '/api/house/editor/houses/fake/download', '/api/house/models/sources/fake',
+                     '/api/house/twin/neighbourhood/style'):
             for enforcing in (True, False):
                 c.extra['auth_enforce'] = enforcing
                 response = c.client.get(path, headers=headers)
@@ -168,7 +172,14 @@ def test_query_token_scope_and_identity_precedence():
         assert 'runner-status' in page.text and 'runner-scene' in page.text
         assert token not in page.text
         assert 'HttpOnly' in page.headers['set-cookie']
-        assert 'Path=/house/twin/bake-runner' in page.headers['set-cookie']
+        assert 'path=' not in page.headers['set-cookie'].lower()
+        stored_hash = hashlib.sha256(token.encode()).hexdigest()
+        derived = hmac.new(stored_hash.encode(), b'bake-runner-page', 'sha256').hexdigest()
+        assert 'chf_bake_runner=' + derived in page.headers['set-cookie']
+        assert token not in page.headers['set-cookie']
+        assert c.client.get(QUEUE, headers={'X-Runner-Token': derived}).status_code == 401
+        assert not auth.identify({'cookie': 'chf_bake_runner=' + token}, {}, method='GET',
+                                 path_template='/house/twin/bake-runner').get('runner')
         assert c.client.get('/house/twin/bake-runner').status_code == 200
         # Cookie is a page-navigation credential only, never an API credential.
         assert not auth.identify({'cookie': 'chf_bake_runner=' + token}, {}).get('runner')
@@ -194,12 +205,34 @@ def test_runner_reload_cookie_revokes_with_token_and_cannot_read_other_pages():
         token = mint(c)
         page = c.client.get('/house/twin/bake-runner', params={'runner_token': token})
         assert page.status_code == 200
-        cookie = {'cookie': 'chf_bake_runner=' + token}
+        cookie = {'cookie': 'bad cookie; chf_bake_runner=' + auth.runner_page_cookie(hashlib.sha256(token.encode()).hexdigest())}
         assert auth.identify(cookie, {}, method='GET', path_template='/house/twin/bake-runner').get('runner') is True
         assert not auth.identify(cookie, {}, method='GET', path_template='/config').get('runner')
         assert c.client.get('/house/twin/bake-runner').status_code == 200
         mint(c)
         assert c.client.get('/house/twin/bake-runner').status_code == 401
+
+
+def test_runner_cookie_secure_and_access_log_redaction():
+    import main
+    from starlette.requests import Request
+    seed()
+    with Ctx() as c:
+        token = mint(c)
+        for scheme, forwarded, secure in [('http', '', False), ('https', '', True), ('http', 'https', True)]:
+            request = Request({'type': 'http', 'method': 'GET', 'path': '/house/twin/bake-runner',
+                               'scheme': scheme, 'server': ('testserver', 80),
+                               'query_string': ('runner_token=' + token).encode(),
+                               'headers': [(b'x-forwarded-proto', forwarded.encode())]})
+            cookie = main.house_twin_bake_runner_page(request).headers['set-cookie']
+            assert ('; Secure' in cookie) is secure, cookie
+            assert 'path=' not in cookie.lower()
+        for message, args in [('GET /house/twin/bake-runner?runner_token=synthetic&runner=pc', ()),
+                              ('%s', ('GET /house/twin/bake-runner?runner_token=synthetic&runner=pc',))]:
+            record = logging.LogRecord('test', logging.INFO, '', 1, message, args, None)
+            main._AccessLogTokens().filter(record)
+            assert 'runner_token=-&runner=pc' in record.getMessage()
+            assert 'synthetic' not in record.getMessage()
 
 
 def test_job_live_keeps_round_fixtures_after_draft_edit_without_ha_too():

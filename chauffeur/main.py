@@ -1428,13 +1428,13 @@ class _AccessLogTokens(logging.Filter):
     service token rides their query string (nav's chfAuthUrl), and so does a
     hosted camera element's camera token. uvicorn logs every request line with
     its query; this blanks each token's value and keeps the rest of the line."""
-    _TOKEN = re.compile(r'((?:member_|device_|service_)?token=)[^&\s"]+')
+    _TOKEN = re.compile(r'((?:member_|device_|service_|runner_)?token=)[^&\s"]+')
 
     def filter(self, record):
         try:
             if isinstance(record.args, tuple):
                 record.args = tuple(self._TOKEN.sub(r'\1-', a) if isinstance(a, str) else a for a in record.args)
-            elif isinstance(record.msg, str):
+            if isinstance(record.msg, str):
                 record.msg = self._TOKEN.sub(r'\1-', record.msg)
         except Exception:
             pass
@@ -2230,8 +2230,10 @@ def house_twin_bake_runner_page(request: Request):
     who = auth.identify(request.headers, request.query_params, method='GET', path_template='/house/twin/bake-runner')
     token = request.headers.get('x-runner-token') or request.query_params.get('runner_token')
     if who.get('runner') and token:
-        response.set_cookie('chf_bake_runner', token, httponly=True, samesite='strict',
-                            secure=request.url.scheme == 'https', path=request.url.path.rstrip('/'))
+        stored_hash = (storage.get_settings() or {})['bake_runner_token_hash']
+        response.set_cookie('chf_bake_runner', auth.runner_page_cookie(stored_hash), httponly=True, samesite='strict',
+                            secure=request.url.scheme == 'https' or request.headers.get('x-forwarded-proto', '').lower() == 'https',
+                            path=None)
     response.headers['Cache-Control'] = 'no-store'
     response.headers['Referrer-Policy'] = 'no-referrer'
     return response

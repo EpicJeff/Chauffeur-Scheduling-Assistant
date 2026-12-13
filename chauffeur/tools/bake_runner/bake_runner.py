@@ -1,11 +1,14 @@
 """Run the GPU bake page in a dedicated Chrome profile (standard library only)."""
 import argparse
+import ctypes
 import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
+import ntpath
 from pathlib import Path
 import socket
+import re
 import subprocess
 import time
 from urllib.error import HTTPError, URLError
@@ -87,18 +90,94 @@ def restart_delay(attempt):
     return min(10 * 2 ** min(max(0, attempt), 5), 300)
 
 
-def supervise(args, logger, once=False):
+def profile_matches(command_line, profile):
+    """Match one whole Chrome argument, never a prefix of another profile."""
+    pattern = r'(?:^|\s)(?:"--user-data-dir=([^"]*)"|--user-data-dir=(?:"([^"]*)"|(\S+)))(?=\s|$)'
+    expected = ntpath.normcase(ntpath.normpath(str(profile)))
+    return any(ntpath.normcase(ntpath.normpath(next(v for v in match.groups() if v is not None))) == expected
+               for match in re.finditer(pattern, command_line or '', re.I))
+
+
+def stop_profile(profile):
+    if os.name != 'nt':
+        return
+    # Capture only in memory: command lines can contain the runner token.
+    result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+        "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"],
+        capture_output=True, text=True, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    rows = json.loads(result.stdout or '[]')
+    for row in rows if isinstance(rows, list) else [rows]:
+        if row and profile_matches(row.get('CommandLine'), profile):
+            subprocess.run(['taskkill.exe', '/PID', str(int(row['ProcessId'])), '/T', '/F'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def chrome_job(process):
+    """Closing this handle (including on launcher death) kills Chrome's tree."""
+    if os.name != 'nt':
+        return None
+    from ctypes import wintypes
+    class BasicLimits(ctypes.Structure):
+        _fields_ = [('ProcessTime', ctypes.c_longlong), ('JobTime', ctypes.c_longlong),
+                    ('LimitFlags', wintypes.DWORD), ('MinWorkingSet', ctypes.c_size_t),
+                    ('MaxWorkingSet', ctypes.c_size_t), ('ActiveProcessLimit', wintypes.DWORD),
+                    ('Affinity', ctypes.c_size_t), ('PriorityClass', wintypes.DWORD),
+                    ('SchedulingClass', wintypes.DWORD)]
+    class IOCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in
+                    ('ReadOps', 'WriteOps', 'OtherOps', 'ReadBytes', 'WriteBytes', 'OtherBytes')]
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [('Basic', BasicLimits), ('IO', IOCounters), ('ProcessMemory', ctypes.c_size_t),
+                    ('JobMemory', ctypes.c_size_t), ('PeakProcessMemory', ctypes.c_size_t),
+                    ('PeakJobMemory', ctypes.c_size_t)]
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.SetInformationJobObject.restype = wintypes.BOOL
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    handle = kernel.CreateJobObjectW(None, None)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        limits = ExtendedLimits()
+        limits.Basic.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel.SetInformationJobObject(handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not kernel.AssignProcessToJobObject(handle, int(process._handle)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    except Exception:
+        kernel.CloseHandle(handle)
+        raise
+    return lambda: kernel.CloseHandle(handle)
+
+
+def supervise(args, logger, config, once=False):
     attempt = 0
     while True:
+        while check(config, logger):
+            delay = restart_delay(attempt)
+            logger.info('Retrying app in %s seconds', delay)
+            time.sleep(delay)
+            attempt += 1
         process = None
+        close_job = None
         started = time.monotonic()
         try:
             logger.info('Starting Chrome bake runner')
             # Chrome can print its startup URL on stderr; never retain it.
             process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            close_job = chrome_job(process)
             code = process.wait()
             logger.info('Chrome exited with status %s', code)
         except OSError:
+            if process is not None:
+                process.terminate()
+                process.wait()
             code = 1
             logger.error('Chrome could not start')
         except KeyboardInterrupt:
@@ -106,6 +185,9 @@ def supervise(args, logger, once=False):
                 process.terminate()
                 process.wait()
             return 0
+        finally:
+            if close_job:
+                close_job()
         if once:
             return code
         if time.monotonic() - started >= 300:
@@ -116,7 +198,8 @@ def supervise(args, logger, once=False):
         attempt += 1
 
 
-def check(config):
+def check(config, logger=None):
+    report = logger.info if logger else print
     request = Request(urljoin(config['url'], 'api/house/bake-queue'), headers={'X-Runner-Token': config['token']})
     try:
         with urlopen(request, timeout=15) as response:
@@ -125,12 +208,12 @@ def check(config):
         code = error.code
         error.close()
     except (OSError, URLError):
-        print('Bake runner check failed: URL is unreachable.')
+        report('Bake runner check failed: app unreachable.')
         return 1
     if code == 200:
-        print('Bake runner check: OK (HTTP 200).')
+        report('Bake runner check: OK (HTTP 200).')
         return 0
-    print(f'Bake runner check failed: HTTP {code}.')
+    report(f'Bake runner check failed: HTTP {code}.')
     return 1
 
 
@@ -138,16 +221,21 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--once', action='store_true', help='Run one foreground Chrome session without restarting.')
     parser.add_argument('--check', action='store_true', help='Check the app URL and credential without starting Chrome.')
+    parser.add_argument('--stop-profile', action='store_true', help='Stop only Chrome using the runner profile, without reading config.')
     args = parser.parse_args(argv)
     try:
         directory = home()
+        if args.stop_profile:
+            stop_profile(directory / 'profile')
+            return 0
         config = load_config(directory / 'config.json')
         if args.check:
             return check(config)
         logger = make_logger(directory, config['token'])
+        stop_profile(directory / 'profile')
         command = chrome_args(find_chrome(config), config, directory / 'profile', socket.gethostname())
-        return supervise(command, logger, once=args.once)
-    except (ValueError, OSError, KeyError):
+        return supervise(command, logger, config, once=args.once)
+    except (ValueError, OSError, KeyError, subprocess.SubprocessError):
         # Do not print raw JSON/OS errors: they may contain config contents.
         print('Bake runner could not load its config or find Chrome. Check config.json and README.md.')
         return 1

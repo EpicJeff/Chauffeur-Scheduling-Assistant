@@ -672,13 +672,13 @@ class FetchTests(unittest.TestCase):
         self.assertNotIn('status',tn._state(key,'Fixture home')); self.assertNotIn((path,key),tn._failures)
 
     def test_fetch_keep_refresh_failure_cooldown_revision_and_privacy(self):
-        before=main._house_twin_revision({})['neighbourhood']
+        before=main._house_twin_revision({}, None)['neighbourhood']
         tn.read(); self.wait(); out=tn.read(); self.assertEqual(out['status'],'ready')
-        self.assertNotEqual(before,main._house_twin_revision({})['neighbourhood'])
+        self.assertNotEqual(before,main._house_twin_revision({}, None)['neighbourhood'])
         self.assertEqual(self.fetch.call_count,1); tn.read(); self.assertEqual(self.fetch.call_count,1)
-        stamp=out['stamp']; revision=main._house_twin_revision({})['neighbourhood']
+        stamp=out['stamp']; revision=main._house_twin_revision({}, None)['neighbourhood']
         tn.save_shift({'shift_ft':[12,-5]}); self.assertNotEqual(stamp,tn.read()['stamp'])
-        self.assertNotEqual(revision,main._house_twin_revision({})['neighbourhood'])
+        self.assertNotEqual(revision,main._house_twin_revision({}, None)['neighbourhood'])
         self.fetch.side_effect=RuntimeError('fixture-secret provider url')
         tn.refresh(); self.wait(); self.assertEqual(tn.read()['status'],'ready')
         self.assertEqual(self.fetch.call_count,2)

@@ -751,6 +751,7 @@ RUNNER_ROUTES = frozenset({
     ('GET', '/api/house/twin/rounds/{round_id}'),
     ('GET', '/api/house/twin/kit/{kit_id}'),
     ('GET', '/api/house/twin/stage'),
+    ('GET', '/api/house/twin/neighbourhood'),
     ('GET', '/api/house/twin/light-looks'),
     ('GET', '/api/house/twin/materials/manifest'),
     ('GET', '/api/house/twin/materials/{id}/{file:path}'),
@@ -914,6 +915,10 @@ def _member_from(headers, query) -> Optional[dict]:
     return {'tier': tier, 'member': member}
 
 
+def runner_page_cookie(stored_hash):
+    return hmac.new(stored_hash.encode(), b'bake-runner-page', 'sha256').hexdigest()
+
+
 def identify(headers, query, *, method=None, path_template=None) -> dict:
     """Best available identity for a request. S1 only OBSERVES this — nothing
     is enforced and nothing derives from it yet (S2 does that).
@@ -924,26 +929,27 @@ def identify(headers, query, *, method=None, path_template=None) -> dict:
     from services import storage
 
     runner = headers.get('x-runner-token')
+    page_cookie = None
     if not runner and (method, path_template) == ('GET', '/house/twin/bake-runner'):
         runner = query.get('runner_token')
         if not runner:
             # A sanitized runner URL must survive location.reload(). This
             # session cookie is usable for this GET template only; API calls
             # still require the explicit header and the scoped route table.
-            from http.cookies import SimpleCookie, CookieError
-            try:
-                cookie = SimpleCookie()
-                cookie.load(headers.get('cookie', ''))
-                runner = cookie['chf_bake_runner'].value if 'chf_bake_runner' in cookie else None
-            except CookieError:
-                runner = None
-    if runner:
+            for part in headers.get('cookie', '').split(';'):
+                name, sep, value = part.strip().partition('=')
+                if sep and name == 'chf_bake_runner':
+                    page_cookie = value
+                    break
+    if runner or page_cookie:
         try:
             expected = (storage.get_settings() or {}).get('bake_runner_token_hash')
         except Exception:
             expected = None
-        digest = hashlib.sha256(str(runner).encode()).hexdigest()
-        if expected and hmac.compare_digest(digest, str(expected)):
+        digest = hashlib.sha256(str(runner).encode()).hexdigest() if runner else None
+        valid = expected and (hmac.compare_digest(digest, str(expected)) if runner else
+                             hmac.compare_digest(page_cookie.encode(), runner_page_cookie(str(expected)).encode()))
+        if valid:
             return {'tier': PARENT, 'member': None, 'runner': True}
 
     # VALIDATED, not merely present (fixed in S6). S1 returned the device tier
