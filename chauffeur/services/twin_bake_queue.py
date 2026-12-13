@@ -117,7 +117,7 @@ def enqueue(round_id, key, publish, asked_by, force=False):
         for job in state['jobs']:
             if job['state'] == 'queued':
                 job.update(state='cancelled', error='replaced', updated=now)
-            elif job['state'] == 'running':
+            elif job['state'] == 'running' and not job['cancel_requested']:
                 job.update(cancel_requested=True, error='replaced', updated=now)
         job = {'id': secrets.token_hex(8), 'round': round_id, 'key': key,
                'publish': publish, 'force': force, 'state': 'queued',
