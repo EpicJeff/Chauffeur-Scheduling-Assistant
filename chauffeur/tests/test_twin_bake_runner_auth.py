@@ -46,7 +46,9 @@ def test_runner_scope_including_audit_and_page_query():
         token = mint(c)
         headers = {'X-Runner-Token': token}
         assert c.client.get('/api/house/twin?draft=1', headers=headers).status_code == 200
-        assert auth.identify({}, {'runner_token': token}).get('runner') is True
+        assert not auth.identify({}, {'runner_token': token}).get('runner')
+        assert auth.identify({}, {'runner_token': token}, method='GET',
+                             path_template='/house/twin/bake-runner').get('runner') is True
         assert auth.resolve('GET', '/house/twin/bake-runner') == auth.PARENTS
         assert auth.check_request('GET', '/house/twin/bake-runner', {}, {'runner_token': token}) is None
         for path in ('/api/house/twin/publish', '/api/house/twin/draft/reset', QUEUE,
@@ -58,8 +60,48 @@ def test_runner_scope_including_audit_and_page_query():
         for method in ('get', 'delete'):
             assert getattr(c.client, method)(TOKEN, headers=headers).status_code == 403
         assert auth.check_request('GET', '/unclassified', {'x-runner-token': token}, {})['status'] == 403
-        expected = {(m, p) for m, p, *_ in auth.RULES if m == 'GET' and p.startswith('/api/house/')}
-        assert expected <= auth.RUNNER_ROUTES
+        expected = {
+            ('GET', '/house/twin/bake-runner'),
+            ('GET', '/api/house/bake-queue'),
+            ('POST', '/api/house/bake-queue/claim'),
+            ('GET', '/api/house/bake-queue/jobs/{job_id}/house'),
+            ('POST', '/api/house/bake-queue/jobs/{job_id}/progress'),
+            ('POST', '/api/house/bake-queue/jobs/{job_id}/finish'),
+            ('GET', '/api/house/twin'),
+            ('GET', '/api/house/twin/revision'),
+            ('GET', '/api/house/twin/rounds/{round_id}'),
+            ('GET', '/api/house/twin/kit/{kit_id}'),
+            ('GET', '/api/house/twin/stage'),
+            ('GET', '/api/house/twin/light-looks'),
+            ('GET', '/api/house/twin/materials/manifest'),
+            ('GET', '/api/house/twin/materials/{id}/{file:path}'),
+            ('GET', '/api/house/twin/imports'),
+            ('GET', '/api/house/twin/imports/{asset_id}/{name:path}'),
+            ('GET', '/api/house/twin/library/{asset_id}/{name:path}'),
+            ('GET', '/api/house/twin/plants'),
+            ('GET', '/api/house/models'),
+            ('GET', '/api/house/models/{asset_id}'),
+            ('GET', '/api/house/facades'),
+            ('GET', '/api/house/neighborhood'),
+            ('GET', '/api/house/atlases/{key}'),
+            ('PUT', '/api/house/atlases/{key}'),
+            ('GET', '/api/house/bakes'),
+            ('GET', '/api/house/bakes/{key}'),
+            ('GET', '/api/house/bakes/{key}/{page}.png'),
+            ('GET', '/api/house/bakes/{key}/grid/{name}.bin'),
+            ('POST', '/api/house/bakes/{key}/lease'),
+            ('POST', '/api/house/bakes/{key}/{page}.png'),
+            ('POST', '/api/house/bakes/{key}/grid/{name}.bin'),
+            ('PUT', '/api/house/bakes/{key}'),
+        }
+        assert expected == auth.RUNNER_ROUTES
+        assert all(auth.resolve(m, p) is not None for m, p in expected)
+        for path in ('/api/house/camera/camera.test', '/api/house/ha/link', '/api/house/live',
+                     '/api/house/editor/houses/fake/download', '/api/house/models/sources/fake'):
+            for enforcing in (True, False):
+                c.extra['auth_enforce'] = enforcing
+                response = c.client.get(path, headers=headers)
+                assert response.status_code == 403, (path, enforcing, response.text)
         # StaticFiles is a public mount, independent of the page's query token.
         assert c.client.get('/static/twin/bake/bake_clock.js').status_code == 200
 
@@ -76,6 +118,7 @@ def test_http_queue_and_bake_uploads():
         assert job['asked_by'] == 'mum'
         original_plan = ts.current()
         base = QUEUE + '/jobs/' + job['id']
+        original_live = c.client.get('/api/house/live?draft=1', headers=c.mum).json()
         moved()
         house = c.client.get(base + '/house', headers=headers)
         assert house.status_code == 200, house.text
@@ -84,6 +127,10 @@ def test_http_queue_and_bake_uploads():
         assert house['plan'] == original_plan
         assert house['lighting'] == ts.round_lighting(job['round'])
         assert house['revision']['round'] == job['round']
+        assert c.client.get(base + '/house', headers=c.mum).json()['live'] == original_live
+        assert house['live']['rooms'] == original_live['rooms']
+        draft_live = c.client.get('/api/house/live?draft=1', headers=c.mum).json()
+        assert house['live']['rooms'] != draft_live['rooms']
         assert all(k in house for k in ('plan', 'round', 'lighting', 'kit_id', 'site', 'stage', 'revision', 'job'))
         for runner in ('', 'has space', 'x' * 65, None, 10):
             assert c.client.post(QUEUE + '/claim', headers=headers, json={'runner': runner}).status_code == 400
@@ -107,6 +154,75 @@ def test_http_queue_and_bake_uploads():
         assert result.status_code == 200, result.text
         assert result.json()['state'] == 'done' and result.json()['publish_result'] == 'skipped-draft-changed'
         assert c.client.get(QUEUE + '/jobs/missing/house', headers=headers).status_code == 404
+
+
+def test_query_token_scope_and_identity_precedence():
+    seed()
+    with Ctx() as c:
+        c.extra['service_local_grace'] = False
+        token = mint(c)
+        query = {'runner_token': token}
+        assert c.client.get('/api/house/twin', params=query).status_code == 401
+        assert auth.check_request('GET', '/house/twin/bake-runner', {}, query) is None
+        assert not auth.identify({}, query, method='POST', path_template='/house/twin/bake-runner').get('runner')
+        for other in (c.panel, c.mum):
+            headers = {k.lower(): v for k, v in other.items()}
+            headers['x-runner-token'] = token
+            assert auth.identify(headers, {}) == {'tier': auth.PARENT, 'member': None, 'runner': True}
+            # Also exercise the real guard with the combined credentials.
+            response = c.client.get('/api/house/live', headers=headers)
+            assert response.status_code == 403, response.text
+
+
+def test_job_live_keeps_round_fixtures_after_draft_edit_without_ha_too():
+    for available in (True, False):
+        seed()
+        entity = 'light.kitchen_ceiling'
+        fixture = {'id': 'fixture:00000000-0000-4000-8000-000000000001',
+                   'shape': 'point', 'ref': 'absolute', 'at': [10, 10, 1]}
+        def setup(model):
+            model['light_fixtures'] = {entity: [fixture]}
+            # Old rounds may still contain a display name instead of an HA area id.
+            model['buildings'][0]['rooms'][0]['ha_area'] = 'Kitchen'
+            return model
+        ts.update_model(setup)
+        with Ctx(available=available) as c:
+            headers = {'X-Runner-Token': mint(c)}
+            response = c.client.post(QUEUE, headers=c.mum,
+                                     json={'round': ts.current_id(), 'key': KEY})
+            assert response.status_code == 200, response.text
+            base = QUEUE + '/jobs/' + response.json()['id'] + '/house'
+            before = c.client.get('/api/house/live?draft=1', headers=c.mum).json()
+            changed = {**fixture, 'at': [20, 20, 3]}
+            ts.update_model(lambda model: {**model, 'light_fixtures': {entity: [changed]}})
+            response = c.client.get(base, headers=headers)
+            assert response.status_code == 200, response.text
+            live = response.json()['live']
+            draft = c.client.get('/api/house/live?draft=1', headers=c.mum).json()
+            for key in ('light_fixtures', 'light_fixtures_meta', 'light_fixtures_signatures'):
+                assert live[key] == before[key], key
+            assert live['rooms'] == before['rooms']
+            assert live['light_fixtures'][entity][0]['at'] == [10, 10, 1]
+            assert live['light_fixtures_signatures'] != draft['light_fixtures_signatures']
+            assert live['available'] is available
+
+
+def test_settings_hide_and_protect_runner_hash():
+    seed()
+    with Ctx() as c:
+        token = mint(c)
+        expected = hashlib.sha256(token.encode()).hexdigest()
+        response = c.client.get('/api/settings', headers=c.mum)
+        assert response.status_code == 200, response.text
+        assert 'bake_runner_token_hash' not in response.json()
+        assert response.json()['bake_runner_token_set'] is True
+        for incoming in ('forged-hash', ''):
+            response = c.client.post('/api/settings', headers=c.mum,
+                                     json={'bake_runner_token_hash': incoming})
+            assert response.status_code == 200, response.text
+            assert storage.get_settings()['bake_runner_token_hash'] == expected
+        assert c.client.delete(TOKEN, headers=c.mum).status_code == 200
+        assert c.client.get('/api/settings', headers=c.mum).json()['bake_runner_token_set'] is False
 
 
 def test_config_token_controls_execute():

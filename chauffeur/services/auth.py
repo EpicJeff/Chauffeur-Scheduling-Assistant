@@ -733,18 +733,41 @@ RULES = [
 ]
 
 # A runner's parent tier is deliberately limited, even during auth audit mode.
-# Compute reads from the table so future classified house reads work too.
-RUNNER_ROUTES = {(method, path) for method, path, *_ in RULES
-                 if method == 'GET' and path.startswith('/api/house/')} | {
-    ('POST', '/api/house/bakes/{key}/{page}.png'),
-    ('POST', '/api/house/bakes/{key}/grid/{name}.bin'),
-    ('POST', '/api/house/bakes/{key}/lease'),
-    ('PUT', '/api/house/bakes/{key}'),
+# New house reads join this scope only by review.
+RUNNER_ROUTES = frozenset({
+    ('GET', '/house/twin/bake-runner'),
+    ('GET', '/api/house/bake-queue'),
     ('POST', '/api/house/bake-queue/claim'),
+    ('GET', '/api/house/bake-queue/jobs/{job_id}/house'),
     ('POST', '/api/house/bake-queue/jobs/{job_id}/progress'),
     ('POST', '/api/house/bake-queue/jobs/{job_id}/finish'),
-    ('GET', '/house/twin/bake-runner'),
-}
+    ('GET', '/api/house/twin'),
+    ('GET', '/api/house/twin/revision'),
+    ('GET', '/api/house/twin/rounds/{round_id}'),
+    ('GET', '/api/house/twin/kit/{kit_id}'),
+    ('GET', '/api/house/twin/stage'),
+    ('GET', '/api/house/twin/light-looks'),
+    ('GET', '/api/house/twin/materials/manifest'),
+    ('GET', '/api/house/twin/materials/{id}/{file:path}'),
+    ('GET', '/api/house/twin/imports'),
+    ('GET', '/api/house/twin/imports/{asset_id}/{name:path}'),
+    ('GET', '/api/house/twin/library/{asset_id}/{name:path}'),
+    ('GET', '/api/house/twin/plants'),
+    ('GET', '/api/house/models'),
+    ('GET', '/api/house/models/{asset_id}'),
+    ('GET', '/api/house/facades'),
+    ('GET', '/api/house/neighborhood'),
+    ('GET', '/api/house/atlases/{key}'),
+    ('PUT', '/api/house/atlases/{key}'),
+    ('GET', '/api/house/bakes'),
+    ('GET', '/api/house/bakes/{key}'),
+    ('GET', '/api/house/bakes/{key}/{page}.png'),
+    ('GET', '/api/house/bakes/{key}/grid/{name}.bin'),
+    ('POST', '/api/house/bakes/{key}/lease'),
+    ('POST', '/api/house/bakes/{key}/{page}.png'),
+    ('POST', '/api/house/bakes/{key}/grid/{name}.bin'),
+    ('PUT', '/api/house/bakes/{key}'),
+})
 
 
 def _rule_matches(rule_method, rule_path, method, path):
@@ -886,7 +909,7 @@ def _member_from(headers, query) -> Optional[dict]:
     return {'tier': tier, 'member': member}
 
 
-def identify(headers, query) -> dict:
+def identify(headers, query, *, method=None, path_template=None) -> dict:
     """Best available identity for a request. S1 only OBSERVES this — nothing
     is enforced and nothing derives from it yet (S2 does that).
 
@@ -894,6 +917,18 @@ def identify(headers, query) -> dict:
     headers, so the SSE routes under /api/stream have no other way to carry a
     token."""
     from services import storage
+
+    runner = headers.get('x-runner-token')
+    if not runner and (method, path_template) == ('GET', '/house/twin/bake-runner'):
+        runner = query.get('runner_token')
+    if runner:
+        try:
+            expected = (storage.get_settings() or {}).get('bake_runner_token_hash')
+        except Exception:
+            expected = None
+        digest = hashlib.sha256(str(runner).encode()).hexdigest()
+        if expected and hmac.compare_digest(digest, str(expected)):
+            return {'tier': PARENT, 'member': None, 'runner': True}
 
     # VALIDATED, not merely present (fixed in S6). S1 returned the device tier
     # for anybody who sent the header at all, which would have made the header
@@ -923,16 +958,6 @@ def identify(headers, query) -> dict:
                 person['device'] = row
                 return person
             return {'tier': DEVICE, 'device': row, 'member': None}
-
-    runner = headers.get('x-runner-token') or query.get('runner_token')
-    if runner:
-        try:
-            expected = (storage.get_settings() or {}).get('bake_runner_token_hash')
-        except Exception:
-            expected = None
-        digest = hashlib.sha256(str(runner).encode()).hexdigest()
-        if expected and hmac.compare_digest(digest, str(expected)):
-            return {'tier': PARENT, 'member': None, 'runner': True}
 
     service = headers.get('x-service-token') or query.get('service_token')
     if service:
@@ -1128,7 +1153,7 @@ def check_request(method: str, path_template: str, headers, query) -> Optional[d
     In audit mode it always returns None, having written down what it would
     have said."""
     allowed = resolve(method, path_template)
-    who = identify(headers, query)
+    who = identify(headers, query, method=method, path_template=path_template)
 
     if who.get('runner') and (method, path_template) not in RUNNER_ROUTES:
         return {'status': 403, 'needs': ['bake runner scope'], 'saw': PARENT}

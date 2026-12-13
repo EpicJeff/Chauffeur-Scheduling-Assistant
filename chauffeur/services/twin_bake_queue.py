@@ -1,10 +1,11 @@
 """Single-runner bake queue, persisted beside the bake keys.
 
-Read on every operation so the disk is the only state to recover on restart.
+Read jobs on every operation; runner presence is transient and stays in memory.
 Lock order is lifecycle -> store -> queue -> bakes, matching publish/store reads.
 """
 from copy import deepcopy
 import json
+import logging
 import re
 import secrets
 import threading
@@ -14,6 +15,8 @@ from services import twin_bakes, twin_publish, twin_store
 
 _LOCK = threading.RLock()
 _UNFINISHED = {'queued', 'running'}
+_RUNNER = {'name': None, 'last_seen': None}
+_LOG = logging.getLogger(__name__)
 
 
 def _now():
@@ -21,14 +24,21 @@ def _now():
 
 
 def _path():
-    return twin_bakes._directory('0' * 16).parent / 'bake_queue.json'
+    return twin_bakes.root() / 'bake_queue.json'
 
 
 def _load():
     try:
-        return json.loads(_path().read_text(encoding='utf-8'))
+        state = json.loads(_path().read_text(encoding='utf-8'))
+        if not isinstance(state, dict) or not isinstance(state.get('jobs'), list):
+            raise ValueError('Bake queue jobs must be a list.')
+        return {'jobs': state['jobs']}
     except FileNotFoundError:
-        return {'jobs': [], 'runner': {'name': None, 'last_seen': None}}
+        return {'jobs': []}
+    except ValueError as exc:
+        _LOG.warning('Corrupt bake queue; preserving as bake_queue.json.bad: %s', exc)
+        _path().replace(_path().with_suffix('.json.bad'))
+        return {'jobs': []}
 
 
 def _save(state):
@@ -52,8 +62,8 @@ def check_runner(runner):
     return runner
 
 
-def _seen(state, runner, now):
-    state['runner'] = {'name': runner, 'last_seen': now}
+def _seen(runner, now):
+    _RUNNER.update(name=runner, last_seen=now)
 
 
 def _stale(state, now):
@@ -86,7 +96,8 @@ def enqueue(round_id, key, publish, asked_by):
             raise LookupError('House round not found.')
         state, now = _load(), _now()
         for job in state['jobs']:
-            if job['state'] in _UNFINISHED and job['round'] == round_id and job['key'] == key:
+            if (job['state'] in _UNFINISHED and not job['cancel_requested']
+                    and job['round'] == round_id and job['key'] == key):
                 if publish and not job['publish']:
                     job.update(publish=True, updated=now)
                     _save(state)
@@ -111,15 +122,17 @@ def claim(runner):
     check_runner(runner)
     with _LOCK:
         state, now = _load(), _now()
-        _seen(state, runner, now)
-        _stale(state, now)
+        _seen(runner, now)
+        changed = _stale(state, now)
         job = None
         if not any(j['state'] == 'running' for j in state['jobs']):
             queued = [j for j in state['jobs'] if j['state'] == 'queued']
             if queued:
                 job = min(queued, key=lambda j: j['created'])
                 job.update(state='running', claimed_by=runner, heartbeat=now, updated=now)
-        _save(state)
+                changed = True
+        if changed:
+            _save(state)
         return deepcopy(job)
 
 
@@ -130,9 +143,11 @@ def progress(job_id, runner, done, total, phase):
     with _LOCK:
         state, now = _load(), _now()
         job = _claimed(state, job_id, runner)
-        _seen(state, runner, now)
+        _seen(runner, now)
+        before = deepcopy(job)
         job.update(heartbeat=now, updated=now, progress={'done': done, 'total': total, 'phase': phase})
-        _save(state)
+        if job != before:
+            _save(state)
         return {'cancel': job['cancel_requested']}
 
 
@@ -142,7 +157,7 @@ def finish(job_id, runner, ok, error=None):
     with twin_store.LIFECYCLE, twin_store._LOCK, _LOCK:
         state, now = _load(), _now()
         job = _claimed(state, job_id, runner)
-        _seen(state, runner, now)
+        _seen(runner, now)
         job.update(updated=now, heartbeat=now)
         if job['cancel_requested']:
             job['state'] = 'cancelled'
@@ -196,7 +211,7 @@ def status():
         state, now = _load(), _now()
         if _stale(state, now):
             _save(state)
-        runner = state['runner']
+        runner = _RUNNER
         connected = runner['last_seen'] is not None and now - runner['last_seen'] <= 30
         active = next((j for j in state['jobs'] if j['state'] == 'running'), None)
         if active is None:

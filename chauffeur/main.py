@@ -7880,7 +7880,7 @@ def house_bake_queue_claim(request: Request, body: dict = Body(...)):
 
 
 @app.get('/api/house/bake-queue/jobs/{job_id}/house')
-def house_bake_queue_house(job_id: str):
+def house_bake_queue_house(job_id: str, request: Request):
     from services import twin_bake_queue, twin_store, twin_model_bridge, twin_site, twin_stage, storage
     with twin_store.LIFECYCLE, twin_store._LOCK:
         job = _house_queue_call(twin_bake_queue.get, job_id)
@@ -7890,6 +7890,7 @@ def house_bake_queue_house(job_id: str):
         return _house_fixture_response({'job': job, 'plan': plan, 'rounds': twin_store.rounds(),
                 'round': round_id, 'lighting': twin_store.round_lighting(round_id), 'draft': True,
                 'kit_id': 'modern_farmhouse', 'site': twin_site.site(),
+                'live': _house_live_payload(model, request),
                 'stage': twin_stage.read(plan, round_id=round_id),
                 'revision': _house_twin_revision(storage.get_settings(), round_id, draft=True)})
 
@@ -8251,9 +8252,22 @@ def twin_mower_mow(object_id: str, request: Request, body: dict = Body(...), dra
 @app.get('/api/house/live')
 def house_live(request: Request, draft: bool = False):
     _house_twin_check_preview(request, draft)
+    model, catalogue = _house_ha_context(storage.get_settings() or {}, published=not draft)
+    return _house_live_payload(model, request, catalogue=catalogue)
+
+
+def _house_live_payload(model, request, *, catalogue=None):
+    """Build the live layout from the selected round, including its lamp positions."""
     from services import control_rules, ha_api, twin_ha, twin_model_hosts
     settings = storage.get_settings() or {}
-    model, catalogue = _house_ha_context(settings, published=not draft)
+    if catalogue is None:
+        from copy import deepcopy
+        model = deepcopy(model)
+        catalogue = twin_ha.safe_catalogue()
+        # Match _house_ha_context's read-only resolution of legacy area names.
+        for _, room in twin_ha._rooms(model):
+            if area := twin_ha.resolve_area(room.get('ha_area'), catalogue['areas']):
+                room['ha_area'] = area
     states = {row['entity_id']: row for row in ha_api.get_states()} if catalogue['available'] else {}
     # Each device as the house shows it: with its controls, or as separate entities; hidden
     # devices and entities are left out (Home Assistant is untouched).
@@ -23466,6 +23480,7 @@ def paid_fallback_switch(req: PaidFallbackSwitch, x_member_token: Optional[str] 
 def get_settings():
     settings = dict(storage.get_settings() or {})
     settings.pop('sketchfab_api_token', None)
+    settings['bake_runner_token_set'] = bool(settings.pop('bake_runner_token_hash', None))
     settings['standards_api_key_set'] = bool(settings.pop('standards_api_key', None))
     
     # Merge map options from options.json so UI reflects effective settings
@@ -23508,6 +23523,8 @@ def update_settings(settings: Settings, background_tasks: BackgroundTasks):
     # intake mailbox credentials on every config-page save.
     incoming = settings.model_dump(exclude_unset=True)
     incoming.pop('sketchfab_api_token', None)  # The dedicated token route is the only writer.
+    incoming.pop('bake_runner_token_hash', None)  # Only the runner token routes may write this.
+    incoming.pop('bake_runner_token_set', None)  # Read-only status, never a setting.
     current = storage.get_settings() or {}
     if 'school_state' in incoming:
         from services import standards

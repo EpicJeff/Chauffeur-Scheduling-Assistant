@@ -1,5 +1,8 @@
 """Offline queue contracts; all persisted data lives in the system temp directory."""
 import importlib
+import json
+import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 import traceback
 from unittest.mock import patch
@@ -78,6 +81,59 @@ def test_stale_jobs_and_connected_window():
         assert queue.status()['recent'][0]['state'] == 'cancelled'
 
 
+def test_cancel_then_rebake_and_replace_pending_job():
+    for pending in (False, True):
+        seed()
+        first = add()
+        queue.claim('pc')
+        if pending:
+            second = add('b' * 16)
+        else:
+            queue.cancel(first['id'])
+        replacement = add()
+        assert replacement['id'] != first['id'] and replacement['state'] == 'queued'
+        assert queue.get(first['id'])['cancel_requested'] is True
+        assert queue.get(first['id'])['state'] == 'running'
+        if pending:
+            old = queue.get(second['id'])
+            assert old['state'] == 'cancelled' and old['error'] == 'replaced'
+
+
+def test_idle_claim_does_not_write_and_presence_is_memory_only():
+    seed()
+    assert queue.claim('pc') is None
+    assert not queue._path().exists()
+    job = add()
+    queue.cancel(job['id'])
+    path = queue._path()
+    os.utime(path, ns=(1000000000, 1000000000))
+    before = (path.stat().st_mtime_ns, path.read_bytes())
+    with patch.object(queue, '_now', return_value=100):
+        assert queue.claim('idle-pc') is None
+        assert (path.stat().st_mtime_ns, path.read_bytes()) == before
+        assert queue.status()['runner'] == {'name': 'idle-pc', 'last_seen': 100, 'connected': True}
+    assert 'runner' not in json.loads(path.read_text(encoding='utf-8'))
+    importlib.reload(queue)
+    assert queue.status()['runner'] == {'name': None, 'last_seen': None, 'connected': False}
+
+
+def test_corrupt_queue_is_preserved_and_replaced():
+    for contents in ('{broken', '{}', '{"jobs": null}', '{"jobs": {}}', '[]'):
+        seed()
+        path = queue._path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents, encoding='utf-8')
+        bad = path.with_suffix('.json.bad')
+        bad.write_text('older corrupt queue', encoding='utf-8')
+        with patch.object(queue._LOG, 'warning') as warning:
+            assert queue.status()['active'] is None
+        warning.assert_called_once()
+        assert bad.read_text(encoding='utf-8') == contents
+        assert not path.exists()
+        job = add()
+        assert queue.get(job['id'])['state'] == 'queued'
+
+
 def test_finish_validation_and_error():
     seed()
     job = add()
@@ -125,7 +181,7 @@ def test_persistence_and_history():
     queue.claim('pc')
     importlib.reload(queue)
     assert queue.status()['active']['id'] == job['id']
-    assert queue.status()['runner']['name'] == 'pc'
+    assert queue.status()['runner']['name'] is None  # Presence intentionally resets on restart.
     queue.finish(job['id'], 'pc', False, 'test')
     for i in range(15):
         with patch.object(queue, '_now', return_value=2000000000 + i):
@@ -144,6 +200,39 @@ def test_concurrent_claims_have_one_owner():
     with ThreadPoolExecutor(max_workers=4) as pool:
         claimed = list(pool.map(queue.claim, ('pc1', 'pc2', 'pc3', 'pc4')))
     assert [j['id'] for j in claimed if j is not None] == [job['id']]
+
+
+def test_finish_and_parent_publish_do_not_deadlock():
+    seed()
+    ts.published_id()
+    job = add(publish=True)
+    queue.claim('pc')
+    other_key = 'b' * 16
+    legacy_manifest(KEY, job['round'])
+    legacy_manifest(other_key, job['round'])
+    start = threading.Barrier(2)
+    results, errors = {}, []
+
+    def run(name, operation):
+        try:
+            start.wait(timeout=5)
+            results[name] = operation()
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=('finish', lambda: queue.finish(job['id'], 'pc', True)), daemon=True),
+               threading.Thread(target=run, args=('parent', lambda: twin_publish.publish(job['round'], other_key)), daemon=True)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+    assert not any(thread.is_alive() for thread in threads), 'publish lock order deadlocked'
+    assert not errors, errors
+    assert results['finish']['publish_result'] == 'published'
+    assert results['parent'] == {'published': job['round'], 'key': other_key, 'draft_matches': True}
+    assert ts.published_id() == job['round']
+    assert ts.published_bake_key() in (KEY, other_key)
+    assert ts.published() == ts.current()
 
 
 def run():
