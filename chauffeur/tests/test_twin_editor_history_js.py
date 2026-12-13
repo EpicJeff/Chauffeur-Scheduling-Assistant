@@ -43,6 +43,8 @@ export const createTimeline=()=>({sync(){},preview:()=>null});
 export const createPlace=()=>({sync(){},isOpen:()=>false});
 export const createBuildGhosts=()=>({clear(){},sync(){},settle(){},count:()=>0});
 export const createStatusChip=()=>({update(){}});
+export const createBakeQueue=()=>({connected:()=>false,dispose(){}});
+export const startEditorBake=()=>{};
 export const createSteps=()=>({render(){},open(){},close(){},activate(){}});
 export const createChecks=()=>({sync(){},dismiss(){}});
 export const mountHouses=options=>(globalThis.houseOptions=options,{sync(){}});

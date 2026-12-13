@@ -25,6 +25,7 @@ import { createFlags } from './flags.js';
 import { createDevicePlacement } from './device_placement.js';
 import { createBuildGhosts } from './build_ghosts.js';
 import { createStatusChip } from './status_chip.js';
+import { createBakeQueue, startEditorBake } from './bake_queue.js';
 import { createSteps } from './steps.js';
 import { createChecks } from './checks.js';
 import { createEditQueue } from './edit_queue.js';
@@ -54,7 +55,11 @@ export async function boot() {
   const gestureActive = () => !!(tools?.dragging?.() || lot?.dragging?.() || devices?.dragging?.()
     || terrain?.dragging?.() || library?.dragging?.());
   let buildGhosts = null, checks = null, houses = null, drawingStarted = false;
+  const bakeQueue = createBakeQueue();
+  const backgroundBake = {...bakeQueue, round: () => snapshot.current_round,
+    bake: (runtime, force) => startEditorBake(bakeQueue, runtime, () => snapshot.current_round, force)};
   const statusChip = createStatusChip(el('editor-chip'), {
+    queue: bakeQueue,
     getSnapshot: () => snapshot, getRuntime: () => view?.bake,
     post: (path, body) => path === 'draft/reset' ? (history?.perform ?? (fn => fn()))(async () => {
       const result = await request(path, 'POST', body, 'twin');
@@ -1053,7 +1058,7 @@ export async function boot() {
     cancelEditCheck();
     refreshPending.clear();
     refreshTopLevel = false;
-    polling.stop(); statusChip.dispose(); buildGhosts?.clear(); lifecycle.abort(); view?.dispose(); panel.dispose();
+    polling.stop(); statusChip.dispose(); bakeQueue.dispose(); buildGhosts?.clear(); lifecycle.abort(); view?.dispose(); panel.dispose();
     window.removeEventListener('editor-signed-out', signedOut);
     document.removeEventListener('visibilitychange', foreground);
     window.removeEventListener('focus', foreground);
@@ -1068,7 +1073,7 @@ export async function boot() {
     const kit = await request('kit/modern_farmhouse', 'GET', undefined, 'twin');
     houseKit = kit;
     view = await mountTwin(el('editor-scene'), { plan: emptyPlan(), kit, preserveCamera: true,
-      bake: { host: statusChip.bakeHost, blocked: () => previewing ? 'Back to now to bake'
+      bake: { host: statusChip.bakeHost, background: backgroundBake, blocked: () => previewing ? 'Back to now to bake'
         : queue.pending() ? 'Saving edits; bake when they land'
         : JSON.stringify(previewPlan()) !== JSON.stringify(shownPlan() || emptyPlan())
           ? 'Finish or cancel the preview to bake'

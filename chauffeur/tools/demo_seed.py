@@ -332,6 +332,21 @@ def seed_publish_draft():
     twin_store.update_model(rename, 'edit', note='demo unpublished room name')
 
 
+def seed_editor_pc_bake():
+    """Invented draft and fixed queue read for the editor's PC progress shot."""
+    seed_publish_draft()
+    from services import twin_store
+    return {
+        'runner': {'name': 'demo-pc', 'connected': True, 'last_seen': None},
+        'draft_round': twin_store.current_id(),
+        'active': {'id': 'demo-pc-bake', 'round': twin_store.current_id(),
+                   'key': 'a' * 16, 'publish': True, 'state': 'running',
+                   'progress': {'done': 2, 'total': 6, 'phase': 'lights'},
+                   'cancel_requested': False, 'error': None, 'publish_result': None},
+        'recent': [],
+    }
+
+
 def seed_view_modes():
     """Demo cottage with a synthetic tree and pool so every view mode exercises cutouts, water and glass."""
     _require_demo_storage('demo view modes seed')

@@ -104,6 +104,61 @@ await check('runner_expected_key_refuses_before_any_bake_write', async () => {
     assert.equal(desk.renderer.log.renders,0);
   } finally {desk.controller.stop();}
 });
+await check('manual_key_prepares_once_without_baking_and_start_uses_that_key', async () => {
+  // Keep this atlas cold even when an earlier test populated the shared cache.
+  const plan=structuredClone(job.plan);plan.buildings[0].walls[0].from[0]+=.1234567;
+  const desk=await context('high',null,null,{plan,mode:'manual',display:false,poll:0,host:new Node('div')});
+  try {
+    await until(()=>desk.controller.state().stale.length===4,'idle editor ready');
+    const before=desk.controller.state(),writes=desk.server.writes().length,renders=desk.renderer.log.renders;
+    const NativeWorker=globalThis.Worker;let atlases=0;
+    globalThis.Worker=class {constructor(url,opts){if(String(url).includes('atlas_worker'))atlases++;return new NativeWorker(url,opts);}};
+    let key;
+    try {key=await desk.controller.key();assert.equal(await desk.controller.key(),key);assert.equal(atlases,1);}
+    finally {globalThis.Worker=NativeWorker;}
+    assert.deepEqual(desk.controller.state(),before,'key lookup leaves bake state alone');
+    assert.equal(desk.server.writes().length,writes);assert.equal(desk.renderer.log.renders,renders);
+    await desk.controller.start();assert.equal(desk.controller.state().key,key);assert.equal(desk.controller.state().complete,true);
+  } finally {desk.controller.stop();}
+});
+await check('background_controls_follow_jobs_refresh_manifest_and_keep_edits_opt_in', async () => {
+  let job=null,listener,round=1,connected=false,cancelled=[],presses=0,refreshes=0;
+  const background={connected:()=>connected,active:()=>job,round:()=>round,
+    bake:async()=>presses++,cancel:async id=>cancelled.push(id),subscribe:fn=>{listener=fn;return()=>listener=null;}};
+  const desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
+  try {
+    await until(()=>desk.controller.state().stale.length===4,'editor ready');
+    const output=desk.host.querySelectorAll('output')[0],buttons=()=>desk.host.querySelectorAll('button');
+    assert.ok(desk.host.children[0].children.some(n=>!n.hidden&&n.textContent==='No background runner connected; baking in this tab.'));
+    connected=true;job={id:'pc',round:1,state:'queued',progress:{done:0,total:4}};listener({active:job,recent:[]});
+    assert.equal(output.textContent,'Queued on the PC');
+    buttons().find(b=>b.textContent==='Re-bake all lighting').dispatchEvent(new Event('click'));await sleep(20);assert.equal(presses,1);
+    job={...job,state:'running',progress:{done:2,total:4}};listener({active:job,recent:[]});assert.equal(output.textContent,'Baking on the PC: 2 of 4');
+    round=2;desk.controller.syncBlocked();assert.ok(desk.host.children[0].children.some(n=>!n.hidden&&n.textContent==='Edit made: the PC bake will be replaced on the next Bake'));
+    assert.equal(presses,1,'edits never enqueue');
+    buttons().find(b=>b.textContent==='Cancel').dispatchEvent(new Event('click'));await sleep(20);assert.deepEqual(cancelled,['pc']);
+    // A second desk stands in for the PC uploading its completed manifest.
+    const runner=await context('high',desk.server,null,{mode:'manual',display:false,poll:0});
+    try {await runner.controller.start();} finally {runner.controller.stop();}
+    const remoteWrites=desk.server.writes().length;
+    const native=desk.controller.refresh;desk.controller.refresh=async()=>{refreshes++;await native();};
+    const done={...job,state:'done'};job=null;listener({active:null,recent:[done]});
+    await until(()=>output.textContent.startsWith('Lighting is up to date'),'PC manifest refresh');
+    listener({active:null,recent:[done]});assert.equal(refreshes,1);
+    assert.equal(desk.server.writes().length,remoteWrites);assert.equal(desk.renderer.log.renders,0);
+    connected=false;listener({active:null,recent:[done]});
+    assert.ok(desk.host.children[0].children.some(n=>n.hidden&&n.textContent==='No background runner connected; baking in this tab.'));
+  } finally {desk.controller.stop();assert.equal(listener,null);}
+});
+await check('manual_key_rejects_saving_and_unknown_lamps', async () => {
+  for(const saving of [true,false]) {
+    const reason='Saving edits; bake when they land';
+    const desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),
+      runtime:{blocked:()=>saving?reason:''},api:(path,init,next)=>!saving&&path.startsWith('api/house/live')?Promise.resolve(Response.json({available:false,markers:[]})):next(path,init)});
+    try {await assert.rejects(()=>desk.controller.key(),saving?/Saving edits/:/lamps unknown/);assert.equal(desk.server.writes().length,0);}
+    finally {desk.controller.stop();}
+  }
+});
 await check('runner_light_callback_can_cancel_before_the_next_light', async () => {
   let desk,notified=[];
   desk=await context('max',null,null,{poll:0,runtime:{onLight:async state=>{notified.push(state.done);desk.controller.cancel();}}});

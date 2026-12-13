@@ -26,6 +26,25 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_editor_pc_bake_seed_and_shot(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed
+        from services import twin_store
+        self.assertIn('twin-editor-pc-bake', demo.OPT_IN_SHOTS)
+        self.assertIn('twin-editor-pc-bake', demo.SURFACE_LABELS)
+        with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+            demo.capture(out, ['twin-overview', 'twin-editor-pc-bake'])
+            self.assertEqual([c.args[1] for c in worker.call_args_list],
+                             [['twin-overview'], ['twin-editor-pc-bake']])
+        with patch.object(demo_seed, 'seed_publish_draft') as seed, patch.object(twin_store, 'current_id', return_value=12):
+            value = demo_seed.seed_editor_pc_bake()
+        seed.assert_called_once()
+        self.assertTrue(value['runner']['connected'])
+        self.assertEqual(value['active']['round'], 12)
+        self.assertEqual(value['active']['state'], 'running')
+        self.assertTrue(value['active']['publish'])
+        self.assertEqual(value['active']['progress'], {'done': 2, 'total': 6, 'phase': 'lights'})
+
     def test_bake_runner_page_seed_and_shot(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo, demo_seed
@@ -3062,7 +3081,7 @@ try {
         inventory.append('twin-neighbourhood')
         inventory.extend(demo.FIREPLACE_MODEL_SHOTS)
         inventory.extend(demo.ALPHA_STONE_STILLS)
-        inventory.extend(['twin-publish-draft', 'config-bake-runner', 'twin-bake-runner'])
+        inventory.extend(['twin-publish-draft', 'twin-editor-pc-bake', 'config-bake-runner', 'twin-bake-runner'])
         inventory.append('twin-grade-marks-close')
         inventory.extend(demo.REFERENCE_SLOPE_SHOTS)
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)

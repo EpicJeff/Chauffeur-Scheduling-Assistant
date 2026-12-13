@@ -97,6 +97,7 @@ OPT_IN_SHOTS += ('twin-alpha-stone',)
 REFERENCE_SLOPE_SHOTS = ('twin-reference-slope', 'twin-reference-slope-overview')
 OPT_IN_SHOTS += ('twin-grade-marks-close',) + REFERENCE_SLOPE_SHOTS
 OPT_IN_SHOTS += ('twin-publish-draft',)
+OPT_IN_SHOTS += ('twin-editor-pc-bake',)
 OPT_IN_SHOTS += ('config-bake-runner',)
 OPT_IN_SHOTS += ('twin-bake-runner',)
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
@@ -240,6 +241,7 @@ SURFACE_LABELS.update(dict(zip(ALPHA_STONE_STILLS, (
     'Grill islands: RGBA stone keeps the cutout path, RGB stone loads opaque',
     'Grill island end faces: hidden doors behind the cutout stone'))))
 SURFACE_LABELS['twin-publish-draft'] = 'draft publish, preview and back to published controls'
+SURFACE_LABELS['twin-editor-pc-bake'] = 'editor PC bake progress with Publish and Cancel'
 SURFACE_LABELS['config-bake-runner'] = 'bake runner token controls with an invented set-token status'
 SURFACE_LABELS['twin-bake-runner'] = 'dedicated PC bake runner idle status with an invented credential'
 SURFACE_LABELS['twin-grade-marks-close'] = 'lawn elevation relief at low sun'
@@ -604,6 +606,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
         && fresh.includes('object:synth-house:demo-twin-lamp')
         && view.state?.time === 'night' && view.levels?.snapshot?.()?.level === 'floor';
     }
+  }
+  if (shot === 'twin-editor-pc-bake') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final) ready = ready && seen('#twin-bake-controls')
+      && document.querySelector('#twin-bake-controls').textContent.includes('Baking on the PC: 2 of 6')
+      && document.querySelector('.editor-publish')?.textContent.includes('Publishing on the PC: baking 2 of 6');
   }
   if (shot === 'twin-publish-draft') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -1267,7 +1275,7 @@ def capture(out, shots, timeout=82, clip=False):
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
         isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-grade-marks', 'twin-grade-marks-close', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
-        isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft',)
+        isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft', 'twin-editor-pc-bake')
         isolated += ('config-bake-runner',)
         isolated += ('twin-bake-runner',)
         isolated += ('twin-robot-mower',)
@@ -2755,6 +2763,8 @@ def _capture_pages(served, data, token, out, shots):
             save(desktop, 'wall-board')
         _capture_twin_daylight(desktop, shots, save, goto_surface, out, now)
         editor_shots = [name for name in ('twin-publish-draft', 'twin-editor', 'twin-awning-editor', 'twin-awning-box-editor', 'twin-posts', 'twin-room-focus', 'twin-post-card', 'twin-pad-edge-focus', 'twin-sloped-pad', 'twin-grade-marks', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-porch-ends', 'path_widths', 'twin-porch-corners', 'twin-porch-stairs', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard') if name in shots]
+        if 'twin-editor-pc-bake' in shots:
+            editor_shots.append('twin-editor-pc-bake')
         if editor_shots or 'twin-downspout-hand' in shots:
             # The panel shell latches its flags in session storage. Keep the
             # editor's adult session separate while reusing the same browser
@@ -2768,6 +2778,8 @@ def _capture_pages(served, data, token, out, shots):
                     service_workers='block') as editor_context:
                 editor = editor_context.new_page()
                 setup_page(editor)
+                if 'twin-editor-pc-bake' in editor_shots:
+                    editor.route('**/api/house/bake-queue', lambda route: route.fulfill(json=data['editor_pc_bake']))
                 noon = now.replace(hour=12, tzinfo=timezone.utc).isoformat()
                 with _shot_stage(first_editor_shot, 'editor', timeout=TWIN_READY_TIMEOUT):
                     H.open_editor(editor, served, timeout=TWIN_READY_TIMEOUT)  # cold start on an empty profile
@@ -4148,6 +4160,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-publish-draft' in shots:
             from tools.demo_seed import seed_publish_draft
             seed_publish_draft()
+        if 'twin-editor-pc-bake' in shots:
+            from tools.demo_seed import seed_editor_pc_bake
+            data['editor_pc_bake'] = seed_editor_pc_bake()
         if 'config-bake-runner' in shots:
             from tools.demo_seed import seed_bake_runner_token
             seed_bake_runner_token()
