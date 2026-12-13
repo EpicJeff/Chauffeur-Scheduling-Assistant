@@ -763,6 +763,171 @@
             "wall": "upper-w2"
           },
           {
+            "kind": "door",
+            "at": 3.5,
+            "width": 3,
+            "sill": 0,
+            "head": 7,
+            "panels": 1,
+            "id": "derived-service-garage-single-level-w2",
+            "wall": "garage-single-level-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 7,
+            "split": "double_hung",
+            "at": 7.5,
+            "id": "derived-garage-single-level-w2-1",
+            "wall": "garage-single-level-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "slider",
+            "at": 9.25,
+            "width": 6,
+            "sill": 0,
+            "head": 6.666666666666667,
+            "panels": 2,
+            "id": "derived-patio-main-w8",
+            "wall": "main-w8",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 7,
+            "split": "double_hung",
+            "at": 15.899999999999999,
+            "id": "derived-main-w8-1",
+            "wall": "main-w8",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 7,
+            "split": "double_hung",
+            "at": 27.6,
+            "id": "derived-main-w8-2",
+            "wall": "main-w8",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 7,
+            "split": "double_hung",
+            "at": 10.75,
+            "id": "derived-garage-single-level-w3-1",
+            "wall": "garage-single-level-w3",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 7,
+            "split": "double_hung",
+            "at": 10.75,
+            "id": "derived-garage-w2-1",
+            "wall": "garage-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 7,
+            "split": "double_hung",
+            "at": 9.649999999999999,
+            "id": "derived-main-w7-1",
+            "wall": "main-w7",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 7,
+            "split": "double_hung",
+            "at": 21.35,
+            "id": "derived-main-w7-2",
+            "wall": "main-w7",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 7,
+            "split": "double_hung",
+            "at": 9.649999999999999,
+            "id": "derived-upper-w3-1",
+            "wall": "upper-w3",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 7,
+            "split": "double_hung",
+            "at": 21.35,
+            "id": "derived-upper-w3-2",
+            "wall": "upper-w3",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 7,
+            "split": "double_hung",
+            "at": 15.899999999999999,
+            "id": "derived-upper-w4-1",
+            "wall": "upper-w4",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 7,
+            "split": "double_hung",
+            "at": 27.6,
+            "id": "derived-upper-w4-2",
+            "wall": "upper-w4",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 7,
+            "split": "double_hung",
+            "at": 13.5,
+            "id": "derived-upper-w5-1",
+            "wall": "upper-w5",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 7,
+            "split": "double_hung",
+            "at": 25.5,
+            "id": "derived-upper-w5-2",
+            "wall": "upper-w5",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
             "id": "left-gable-vent",
             "section": "body-main",
             "gable": "front",
@@ -771,6 +936,17 @@
             "width": 1,
             "sill": 4,
             "head": 5
+          },
+          {
+            "id": "derived-left-gable-vent-rear",
+            "section": "body-main",
+            "gable": "rear",
+            "kind": "window",
+            "y": -2.2,
+            "width": 1,
+            "sill": 4,
+            "head": 5,
+            "why": "Derived by rule from front units; not photographic evidence."
           }
         ],
         "porches": [
@@ -1169,5 +1345,5 @@
     "page_roles": [],
     "registrations": []
   },
-  "size": 10699
+  "size": 14183
 }

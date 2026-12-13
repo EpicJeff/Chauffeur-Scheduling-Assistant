@@ -301,6 +301,8 @@ Approved by the owner in the chat with this addition. Every template is traced f
 
 Each candidate is scored against this list in the sources report, and the manager checks the score before tracing.
 
+**Sides the photo cannot show (owner, 2026-12-13): windows on every side.** Side and rear openings are derived by one rule (`derive_openings` in `tools/neighbourhood_template.py`): the front's own units per storey, the front's rhythm, stacked between storeys, corners 2 ft clear and roofs, porches and stretch lines 1 ft clear, at most one opening per 10 ft. The rear living area gets a 6 ft patio slider. Each exposed garage side or rear wall gets one small window, and one service door goes on a side away from the street. A gable vent is mirrored only where the front shows one. Shutters stay on the front. Every derived opening is flagged `derived: rule`, so it never counts as evidence. Line 2 above still governs everything the photo does show.
+
 ### Fit to the lot
 
 - Pick a template by the map outline's class and aspect, rotate it to the front, and mirror it when that fits better.

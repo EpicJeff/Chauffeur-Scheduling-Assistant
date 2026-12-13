@@ -108,6 +108,74 @@ for(const [i,p]of variants.entries())await test('garage fronts flush with body '
  close(wall('garage-single-level-w2').from[1]-single.from[1],21.6);
  assert.equal(T.outlineClass(T.templateFootprint({...template,plan:p})),'L');
 });
+
+await test('derived trace flags and unchanged front evidence',()=>{
+ assert.equal(typeof input.trace.derived_openings_rule,'string');
+ assert.ok(input.trace.derived_openings_rule.length>100);
+ const traced=Object.entries(input.trace.openings).flatMap(([wall,oo])=>oo.map(o=>({...o,wall}))).concat(input.trace.gable_openings);
+ const expected=[{"id":"garage-single","kind":"garage","at":6,"width":9,"sill":0,"head":7,"style":"raised","wall":"garage-single-level-w0"},{"id":"garage-double","kind":"garage","at":16,"width":16,"sill":0,"head":7,"style":"raised","wall":"garage-w0"},{"id":"bay-window-left","kind":"window","at":2.1,"width":3,"sill":2,"head":7,"split":"double_hung","wall":"main-w2"},{"id":"bay-window-right","kind":"window","at":5.9,"width":3,"sill":2,"head":7,"split":"double_hung","wall":"main-w2"},{"id":"front-door","kind":"door","at":11.6,"width":3,"sill":0,"head":7,"panels":1,"materials":{"door":{"id":"painted_trim","color":"#51443a"}},"wall":"main-w6"},{"id":"porch-window-left","kind":"window","at":17.1,"width":3,"sill":2,"head":7,"split":"double_hung","wall":"main-w6"},{"id":"porch-window-right","kind":"window","at":21.1,"width":3,"sill":2,"head":7,"split":"double_hung","wall":"main-w6"},{"id":"upper-cross-left","kind":"window","at":5,"width":3,"sill":2,"head":7,"shutters":{"style":"louvred"},"split":"double_hung","wall":"upper-w0"},{"id":"upper-cross-right","kind":"window","at":9,"width":3,"sill":2,"head":7,"shutters":{"style":"louvred"},"split":"double_hung","wall":"upper-w0"},{"id":"upper-single","kind":"window","at":9.55,"width":3,"sill":2,"head":7,"shutters":{"style":"louvred"},"split":"double_hung","wall":"upper-w2"},{"id":"upper-pair-left","kind":"window","at":17.1,"width":3,"sill":2,"head":7,"shutters":{"style":"louvred"},"split":"double_hung","wall":"upper-w2"},{"id":"upper-pair-right","kind":"window","at":21.1,"width":3,"sill":2,"head":7,"shutters":{"style":"louvred"},"split":"double_hung","wall":"upper-w2"}];
+ for(const before of expected){assert.deepEqual(traced.find(o=>o.id===before.id),before);assert.ok(!b.openings.find(o=>o.id===before.id).why);}
+ const added=traced.filter(o=>!expected.some(e=>e.id===o.id)&&o.id!=='left-gable-vent');
+ assert.ok(added.length>=10,'side/rear windows and doors exist');
+ for(const o of added){assert.equal(o.derived,'rule',o.id);assert.match(b.openings.find(e=>e.id===o.id).why,/derived.*rule/i);assert.ok(input.trace.estimates.some(e=>e.includes(o.id)&&/derived/i.test(e)),o.id+' estimate');}
+ assert.ok(b.openings.some(o=>o.kind==='slider'&&o.width===6&&Math.abs(o.head-20/3)<1e-7));
+ assert.equal(b.openings.filter(o=>o.id.startsWith('derived-service-')).length,1);
+ const vent=b.openings.find(o=>o.id==='derived-left-gable-vent-rear');assert.ok(vent);assert.equal(vent.gable,'rear');
+});
+const derived=o=>/^derived-/.test(o.id);
+const length=w=>Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
+const endpoints=(c,o)=>{const w=c.walls.find(w=>w.id===o.wall),p=openingPoint(c,o);return [-1,1].map(sign=>p.map((v,i)=>v+sign*o.width/2*(w.to[i]-w.from[i])/length(w)));};
+for(const [i,p]of variants.entries())await test('derived exterior coverage, clearances and stacking '+deltas[i],()=>{
+ const c=p.buildings[0],lines={x:template.stretch.x.map(v=>T.stretchValue(v,template.stretch.x,deltas[i][0])),y:template.stretch.y.map(v=>T.stretchValue(v,template.stretch.y,deltas[i][1]))};
+ for(const w of c.walls.filter(w=>w.exterior&&/^(main|upper)-/.test(w.id)&&length(w)>=6)){
+  const oo=c.openings.filter(o=>o.wall===w.id);
+  assert.ok(oo.length||/clearance/i.test(input.trace.derived_openings_skipped?.[w.id]||''),'opening or clearance reason on '+w.id);
+  if(!oo.length){
+   const original=b.walls.find(v=>v.id===w.id);
+   const shortest=Math.min(...variants.map(p=>length(p.buildings[0].walls.find(v=>v.id===w.id))));
+   assert.ok(shortest<7,'blank run really cannot fit front unit and corners: '+original.id);
+  }
+ }
+ for(const o of c.openings.filter(derived)){
+  assert.ok(!o.shutters,o.id+' shutters front only');
+  if(!o.wall)continue;
+  const w=c.walls.find(w=>w.id===o.wall),l=length(w),ends=endpoints(c,o);
+  assert.ok(w.exterior,o.id+' not shared');
+  const donor=b.openings.find(v=>v.id==='porch-window-left');
+  if(o.kind==='window')for(const k of ['width','sill','head','split','lites','materials'])assert.deepEqual(o[k],donor[k],o.id+' front unit '+k);
+  for(const porch of c.porches)for(const post of porch.columns){
+   const half=post.size/2+1;
+   assert.ok(Math.max(...ends.map(p=>p[0]))<=post.at[0]-half||Math.min(...ends.map(p=>p[0]))>=post.at[0]+half||Math.max(...ends.map(p=>p[1]))<=post.at[1]-half||Math.min(...ends.map(p=>p[1]))>=post.at[1]+half,o.id+' post clearance');
+  }
+  assert.ok(o.at-o.width/2>=2-1e-6&&o.at+o.width/2<=l-2+1e-6,o.id+' corner clearance');
+  for(const [axis,k]of [['x',0],['y',1]])for(const cut of lines[axis])assert.ok(Math.max(...ends.map(p=>p[k]))<=cut-1+1e-6||Math.min(...ends.map(p=>p[k]))>=cut+1-1e-6,o.id+' stretch clearance');
+  for(const other of c.openings.filter(v=>v.wall===w.id&&v.id!==o.id))assert.ok(Math.abs(o.at-other.at)>=(o.width+other.width)/2+1-1e-6,o.id+' opening gap');
+  const floor=c.rooms.find(r=>r.level===w.level&&r.id===w.id.replace(/-w.*/, '-floor'))?.floor_offset_ft||0;
+  const z=c.levels.find(v=>v.id===w.level).elevation+floor;
+  for(let j=0;j<=12;j++){
+   const at=ends[0].map((v,k)=>v+(ends[1][k]-v)*j/12);
+   for(const roof of c.roof.sections){
+    const r=roof.rect;if(at[0]<r[0]-1e-6||at[0]>r[2]+1e-6||at[1]<r[1]-1e-6||at[1]>r[3]+1e-6)continue;
+    const h=R.heightAt([roof],...at);if(h===null)continue;
+    assert.ok(h<=z+o.sill-1+1e-6||h>=z+o.head+1-1e-6,o.id+' roof contact '+roof.id);
+   }
+  }
+  if(w.level==='main'&&!w.id.startsWith('garage'))for(const roof of c.roof.sections.filter(r=>r.porch)){
+   const r=roof.rect;assert.ok(Math.max(...ends.map(p=>p[0]))<=r[0]-1+1e-6||Math.min(...ends.map(p=>p[0]))>=r[2]+1-1e-6||Math.max(...ends.map(p=>p[1]))<=r[1]-1+1e-6||Math.min(...ends.map(p=>p[1]))>=r[3]+1-1e-6,o.id+' porch clearance');
+  }
+ }
+ for(const w of c.walls.filter(w=>w.exterior)){
+  const oo=c.openings.filter(o=>o.wall===w.id&&derived(o));
+  if(!w.id.startsWith('garage'))assert.ok(oo.length<=Math.max(1,Math.floor(length(w)/10)),w.id+' density');
+  if(w.id.startsWith('garage')&&length(w)>=7&&!w.id.endsWith('-w0'))assert.equal(oo.filter(o=>o.kind==='window').length,1,w.id+' garage window');
+ }
+ // Where both storeys have derived windows on a shared plane, centres stack.
+ for(const w of c.walls.filter(w=>w.level==='main'&&w.exterior&&!w.id.startsWith('garage'))){
+  const up=c.walls.find(u=>u.level==='upper'&&u.exterior&&Math.abs(u.from[0]-w.from[0])<1e-6&&Math.abs(u.to[0]-w.to[0])<1e-6&&Math.abs(u.from[1]-w.from[1])<1e-6&&Math.abs(u.to[1]-w.to[1])<1e-6);
+  if(up)for(const o of c.openings.filter(o=>o.wall===w.id&&derived(o)&&o.kind==='window'))assert.ok(c.openings.some(v=>v.wall===up.id&&v.kind==='window'&&Math.abs(v.at-o.at)<1e-6),o.id+' stacks');
+ }
+});
+
 await test('all editor fixture coordinates move, wall openings are remeasured',()=>{
  const p=T.stretchPlan(input.editor,{x:[15],y:[12]},[4,6]),c=p.buildings[0],before=input.editor.buildings[0];
  assert.deepEqual(c.rooms[0].polygon,T.stretchPoints(before.rooms[0].polygon,{x:[15],y:[12]},[4,6]));
@@ -237,9 +305,30 @@ for(const [i,p]of input.captures.entries())await test('uploaded catalogue finish
   const upperOpenings=c.openings.filter(o=>o.wall==='upper-w2');
   const single=upperOpenings.find(o=>o.id==='upper-single'),pair=upperOpenings.find(o=>o.id==='upper-pair-left');
   assert.ok(pair.at-single.at-3-2*(1.5+.33)>.8,'wall gap between full-width shutters');
-  assert.ok(c.openings.every(o=>!o.wall||!['main-w7','main-w8','upper-w3','upper-w4'].includes(o.wall)),'unseen right and rear remain blank');
+  for(const before of variants[i].buildings[0].openings.filter(derived)){
+   const after=c.openings.find(o=>o.id===before.id);assert.ok(after,before.id+' survives upload');
+   for(const key of ['width','sill','head','kind','why'])assert.deepEqual(after[key],before[key]);
+   if(before.wall){
+    // The connected model splits main-w7 at the porch return and remaps its
+    // openings onto main-w7~2. Compare their real positions, not carrier ids.
+    const a=openingPoint(variants[i].buildings[0],before),d=openingPoint(c,after);
+    a.forEach((v,k)=>close(v,d[k]));
+   }
+   assert.ok(rows.some(({r})=>r.pieceId===before.id),before.id+' builds actual uploaded geometry');
+  }
  }finally{disposeBuiltTwin(out);}
 });
+
+await test('offline opening cost against the same house without derived records',async()=>{
+ const baseline=structuredClone(plan);baseline.buildings[0].openings=baseline.buildings[0].openings.filter(o=>!derived(o));
+ const metrics=[];
+ for(const p of [baseline,plan]){
+  const bake=await bakeType(p,input.kit,'high');
+  try{metrics.push({sourceDraws:Object.keys(bake.source).length,triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0)});}finally{bake.dispose();}
+ }
+ console.log('OPENING_COST '+JSON.stringify({before:metrics[0],after:metrics[1],drawChange:metrics[1].sourceDraws-metrics[0].sourceDraws,triangleChange:metrics[1].triangles-metrics[0].triangles}));
+});
+
 await test('uploaded catalogue texture maps attach to the correct surfaces',async()=>{
  const requested=[];
  globalThis.window={chfBase:'/'};
@@ -304,7 +393,7 @@ def main():
             document = twin_house_saves.download(saved['save']['id'])
             captures.append(flatten(document['model']))
     code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), template=template, kit=kit, catalogue=manifest,
-                                       editor=editor, captures=captures), timeout=240)
+                                       editor=editor, captures=captures, trace=json.loads(TEMPLATE.with_suffix('.trace.json').read_text(encoding='utf-8'))), timeout=240)
     for line in output.splitlines():
         if not line.startswith('STRETCHED_PLANS '):
             print(line)
