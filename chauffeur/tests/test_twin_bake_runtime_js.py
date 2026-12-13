@@ -39,6 +39,8 @@ class CodecWorker {
   terminate() {}
 }
 globalThis.Worker = class { constructor(url, options) {
+  // Timer-interception cases use the supported no-worker clock fallback.
+  if (String(url).includes('bake_clock_worker')) throw new Error('use timer fallback');
   return String(url).includes('codec_worker') ? new CodecWorker() : new FakeWorker(url, options);
 }};
 globalThis.indexedDB = fakeIndexedDB();
@@ -1140,7 +1142,7 @@ await check('heartbeat_401_stops_before_upload_and_resume_keeps_saved_light',asy
     assert.deepEqual(desk.controller.state().baked,['k1','k2','h1','c1']);
   }finally{observeEncode=null;desk?.controller.stop();globalThis.setInterval=nativeSet;globalThis.clearInterval=nativeClear;}
 });
-await check('retry_backoff_cap_and_hidden_timeout_wait_for_person',async()=>retryClock(async advance=>{
+await check('retry_backoff_cap_and_retries_continue_while_hidden',async()=>retryClock(async advance=>{
   const server=fakeServer();server.fail=(method,path)=>path.endsWith('/lease')&&server.calls.some(c=>c.path.endsWith('/lease'))?500:null;
   // Let the authorization check pass; only acquisition fails.
   const desk=await context('high',server,null,{poll:0,host:new Node('div'),api:(path,init,next)=>
@@ -1158,10 +1160,13 @@ await check('retry_backoff_cap_and_hidden_timeout_wait_for_person',async()=>retr
     server.fail=(method,path)=>path.endsWith('/lease')?500:null;await desk.controller.now();
     assert.ok(desk.controller.state().retryAt);
     document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));
+    server.fail=null;
     await advance(60001);
-    assert.equal(desk.controller.state().retryAt,null);assert.ok(desk.controller.state().paused);
+    await until(()=>desk.controller.state().done===4&&!desk.controller.state().baking,'hidden retry completes');
+    assert.equal(desk.controller.state().retryAt,null);assert.equal(desk.controller.state().paused,false);
+    assert.equal(desk.controller.state().error,null);
     document.hidden=false;document.dispatchEvent(new Event('visibilitychange'));
-    assert.equal(desk.controller.state().retryAt,null,'becoming visible does not auto-restart after timeout');
+    assert.equal(desk.controller.state().retryAt,null,'completed hidden retry stays complete');
   }finally{document.hidden=false;desk.controller.stop();}
 }));
 console.log(`${passed}/${ran} passed`); process.exit(passed === ran ? 0 : 1);

@@ -5,6 +5,7 @@ import { atlasMesh } from './atlas.js';
 import { bakeSamples, fillStrength } from './fixture_terms.js';
 import { chartReflectance } from './bindings.js';
 import { modelOccluderMeshes } from './model_occluder_meshes.js';
+import { yieldTask } from './bake_clock.js';
 
 const worldVertex = `varying vec3 wp;
 void main() { wp = (modelMatrix * vec4(position, 1.0)).xyz;
@@ -268,7 +269,7 @@ void main(){gl_FragColor = vec4(vec3(length(wp-source)/farPlane),1.0);}` });
     }
     const raw = new Uint16Array(size * size * 4);
     restore();
-    if (renderer.readRenderTargetPixelsAsync) await renderer.readRenderTargetPixelsAsync(target, 0, 0, size, size, raw);
+    if (!globalThis.document?.hidden && renderer.readRenderTargetPixelsAsync) await renderer.readRenderTargetPixelsAsync(target, 0, 0, size, size, raw);
     else renderer.readRenderTargetPixels(target, 0, 0, size, size, raw);
     const bytes = new Uint8Array(raw.length), irradiance = light.kind === 3 ? new Uint16Array(size * size) : null;
     for (let i = 0; i < raw.length; i++) {
@@ -298,7 +299,7 @@ void main(){gl_FragColor = vec4(vec3(length(wp-source)/farPlane),1.0);}` });
 // raster-written, non-zero receiver texels count, never padding or other lights.
 // Retain only R (two bytes per texel), not all four float channels, across pages.
 // Yield every 64 rows so scale selection/encoding cannot monopolise the desk.
-export async function encodeSumPages(pages, size, yieldWork = () => new Promise(resolve => setTimeout(resolve, 0))) {
+export async function encodeSumPages(pages, size, yieldWork = yieldTask) {
   const histogram = new Uint32Array(0x7c00);
   let count = 0, rows = 0;
   for (const {bytes, irradiance, charts} of pages) for (const c of charts) {

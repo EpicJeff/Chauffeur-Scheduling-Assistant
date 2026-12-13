@@ -684,6 +684,22 @@ def lease_url(key):
     return f'/api/house/bakes/{key}/lease'
 
 
+def test_lease_reports_continuity():
+    from services import twin_bakes
+    key = key_of(0x72)
+    clock = [1000.0]
+    with Ctx() as c, patch.object(twin_bakes, '_now', side_effect=lambda: clock[0]):
+        def acquire():
+            r = c.client.post(lease_url(key), json={'owner': 'desk-a', 'action': 'acquire'}, headers=c.mum)
+            check(r.status_code == 200, r.text)
+            return r.json()
+        check(acquire() == {'held': True, 'seconds': 60, 'continued': False}, 'first grant is fresh')
+        clock[0] += 59
+        check(acquire() == {'held': True, 'seconds': 60, 'continued': True}, 'live renewal is continued')
+        clock[0] += 60
+        check(acquire() == {'held': True, 'seconds': 60, 'continued': False}, 'expiry boundary is fresh')
+
+
 def test_lease_serialises_bakes_of_one_key():
     """Ruling B17: one server-side lease per bake key, PARENTS, 60 s, renewed while baking."""
     from services import twin_bakes
@@ -978,6 +994,7 @@ def test_grid_wildcard_if_none_match_uses_stat_without_opening_or_locking():
 
 
 TESTS = (
+    test_lease_reports_continuity,
     test_grid_routes_have_their_tiers,
     test_grid_roundtrip,
     test_grid_wildcard_if_none_match_uses_stat_without_opening_or_locking,

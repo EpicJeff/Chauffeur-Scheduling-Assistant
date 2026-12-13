@@ -189,9 +189,10 @@ function fakeServer({ leaseRequired = false } = {}) {
       if (body.action === 'check') return answer(200, JSON.stringify({ free: !lease.holder || lease.holder === body.owner }), 'application/json');
       if (body.action === 'release') { if (lease.holder === body.owner) lease.holder = null; return answer(200, '{"held":false}', 'application/json'); }
       if (lease.holder && lease.holder !== body.owner) { lease.refused++; return answer(409, '{"detail":"held"}', 'application/json'); }
+      const continued = lease.holder === body.owner;
       if (!lease.holder) lease.granted++;
       lease.holder = body.owner;
-      return answer(200, '{"held":true,"seconds":60}', 'application/json');
+      return answer(200, JSON.stringify({held:true,seconds:60,continued}), 'application/json');
     }
     const guard = () => {
       if (!leaseRequired || lease.holder && lease.holder === call.owner) return null;
