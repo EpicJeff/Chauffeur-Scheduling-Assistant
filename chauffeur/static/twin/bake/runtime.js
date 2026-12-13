@@ -223,20 +223,22 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (!valid()) return;
     // A poll must not replace a failed step's reason or restart its backoff.
     if (source === 'refresh' && failureSource === 'bake' && error?.status !== 401) return;
+    const lapsed = source === 'bake' && error?.lapsed === true;
     failureSource = source;
     errorReason = error?.message || String(error);
-    authPaused ||= needsResume() && error?.status === 401;
+    authPaused ||= !lapsed && needsResume() && error?.status === 401;
     clearRetry();
-    failure = authPaused ? signOutMessage : source === 'refresh' || !needsResume()
+    failure = authPaused ? signOutMessage : lapsed ? 'Lighting bake paused while this tab was asleep; resuming.' : source === 'refresh' || !needsResume()
       ? `Could not read baked lighting (${errorReason}).` : `Could not bake lighting (${errorReason}).`;
     if (authPaused) { manualWait = true; baker?.cancel(); pendingForce = pendingRun = false; }
     else if (!needsResume() || mode === 'manual' && source === 'refresh') { manualWait = false; }
+    else if (lapsed) { retryAt = Date.now() + 5000; scheduleRetryTick(); }
     else if (!manualWait && retryAttempts < 8) {
       const delay = [5000, 15000, 60000][retryAttempts] || 120000;
       retryAttempts++; retryAt = Date.now() + delay;
       scheduleRetryTick();
     } else manualWait = true;
-    console.error('House lighting bake failed:', error);
+    if (!lapsed) console.error('House lighting bake failed:', error);
     showControls(); showProgress();
   }
   const onVisibility = () => {
@@ -907,6 +909,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         const id = await baker.bakeNext();
         if (!baker.forcePending()) forceIntent = null;
         if (!id || !valid() || mine !== generation || input !== lightsKey) break;
+        retryAttempts = 0;
         baked.push(id); progress = bakeProgress(); stale = await baker.staleLights(); showProgress();
         // A repaired missing chunk can leave the manifest byte-for-byte equal.
         // Recheck existence after this person's step rather than keeping 404s.

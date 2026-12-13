@@ -9,9 +9,10 @@ DRIVER = DRIVER.replace("if (String(url).includes('bake_clock_worker')) throw ne
 DRIVER += R.DRIVER[R.DRIVER.index("async function retryClock"):R.DRIVER.index("const outputOf =")]
 DRIVER += r"""
 await check('clock_recovers_from_worker_errors_and_silent_load',async()=>{
- const saved={Worker,setTimeout,clearTimeout,setInterval,clearInterval};
+ const saved={Worker,setTimeout,clearTimeout,setInterval,clearInterval},warn=console.warn;
  try{
-  for(const mode of ['error','messageerror','silent']){
+  for(const mode of ['error','messageerror','silent','constructor','sleep post','every post']){
+   const warnings=[];console.warn=(...args)=>warnings.push(args);
    let worker,constructed=0,now=0,next=0;const timers=new Map();
    globalThis.setTimeout=(fn,ms)=>{const id=++next;timers.set(id,{fn,ms,at:now+ms});return id;};
    globalThis.setInterval=(fn,ms)=>{const id=++next;timers.set(id,{fn,ms,at:now+ms,repeat:true});return id;};
@@ -20,21 +21,28 @@ await check('clock_recovers_from_worker_errors_and_silent_load',async()=>{
     const due=[...timers].filter(([,t])=>t.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!due)break;
     const [id,t]=due;now=t.at;if(t.repeat)t.at+=t.ms;else timers.delete(id);t.fn();await Promise.resolve();
    }now=end;await Promise.resolve();};
-   globalThis.Worker=class {constructor(){constructed++;worker=this;}postMessage(){}terminate(){}};
+   globalThis.Worker=class {
+    constructor(){constructed++;worker=this;if(mode==='constructor')throw new Error('blocked');}
+    postMessage(data){if(mode===data.kind+' post')throw new Error('post failed');}
+    terminate(){}
+   };
    const clock=await import(file('static/twin/bake/bake_clock.js')+'?failure='+mode);
    let slept=false,ticks=0;const pending=clock.sleep(10).then(()=>slept=true),stop=clock.every(20,()=>ticks++);
    if(mode==='silent'){
     await advance(1999);assert.equal(slept,false);assert.equal(ticks,0);
     await advance(1);
-   }else{
+   }else if(['error','messageerror'].includes(mode)){
     const fail=worker[mode==='error'?'onerror':'onmessageerror'];assert.equal(typeof fail,'function');fail();
    }
    await advance(10);await pending;assert.equal(slept,true);
    await advance(50);assert.equal(ticks,3);stop();await advance(100);assert.equal(ticks,3,'stop cancels re-armed native timer');
    let later=false;const p=clock.sleep(5).then(()=>later=true);await advance(5);await p;
    assert.ok(later);assert.equal(constructed,1,'failed workers are never retried');assert.equal(timers.size,0);
+   if(worker.onerror){worker.onerror();worker.onmessageerror();}
+   assert.deepEqual(warnings,[['Bake timers fell back to the page clock:',
+    mode==='silent'?'no ready':mode.endsWith(' post')?'post failed':mode==='constructor'?'error':mode]],'one diagnostic per fallback');
   }
- }finally{Object.assign(globalThis,saved);}
+ }finally{Object.assign(globalThis,saved);console.warn=warn;}
 });
 await check('overdue_lease_continuity_and_failure_backoff',async()=>{
  const saved={setInterval,clearInterval},now=Date.now;let tick,clock,count,mode,writes;
@@ -110,8 +118,8 @@ await check('lapsed_runtime_retries_fresh_and_keeps_other_desks_receipt',async()
    return response;
   }});
   await until(()=>!!desk.controller.state().error&&!desk.controller.state().baking,'lease lapse becomes retryable failure',120000);
-  assert.ok(intervened);assert.equal(desk.controller.state().paused,false);assert.equal(desk.controller.state().retryAttempts,1);
-  assert.match(desk.controller.state().error,/lease lapsed/);assert.ok(desk.controller.state().retryAt);
+  assert.ok(intervened);assert.equal(desk.controller.state().paused,false);assert.equal(desk.controller.state().retryAttempts,0);
+  assert.match(outputOf(desk).textContent,/^Lighting bake paused while this tab was asleep; resuming\./);assert.ok(desk.controller.state().retryAt);
   assert.ok(WORKERS.some(w=>w.url.includes('bake_clock_worker')&&w.posted.some(p=>p.data.kind==='sleep'&&p.data.ms===1000)),
     'retry countdown sleeps through the timer worker');
   assert.equal(freshRead,false,'failed step did not silently reread and continue');
@@ -120,6 +128,75 @@ await check('lapsed_runtime_retries_fresh_and_keeps_other_desks_receipt',async()
   assert.deepEqual(server.manifests.get(ctx.atlas.key).lights.k1,saved,'other desk receipt survives');
   assert.deepEqual(desk.controller.state().baked,['k2','h1','c1']);
  }finally{desk?.controller.stop();document.hidden=false;}
+}));
+await check('more_than_eight_lapses_with_finished_lights_complete_automatically',async()=>retryClock(async advance=>{
+ const server=fakeServer({leaseRequired:true}),list=Array.from({length:10},(_,i)=>light('lapse'+i,job.kitchen,[6+i,6,9.8]));
+ let lapses=0,lastDone=-1,desk;
+ try{
+  desk=await context('high',server,list,{poll:0,host:new Node('div'),api:(path,init,next)=>{
+   const done=Object.keys([...server.manifests.values()][0]?.lights||{}).length;
+   if(path.endsWith('/lease')&&JSON.parse(init.body).action==='acquire'&&done!==lastDone){
+    lastDone=done;lapses++;throw Object.assign(new Error('lease lapsed'),{status:409,lapsed:true});
+   }
+   return next(path,init);
+  }});
+  for(let n=1;n<=10;n++){
+   await until(()=>lapses===n&&!desk.controller.state().baking&&desk.controller.state().retryAt!==null,'lapse '+n);
+   const state=desk.controller.state();assert.equal(state.done,n-1);assert.equal(state.paused,false);assert.equal(state.retryAttempts,0);
+   assert.match(outputOf(desk).textContent,/^Lighting bake paused while this tab was asleep; resuming\./);
+   assert.doesNotMatch(outputOf(desk).textContent,/Could not bake lighting|Press Resume/);
+   await advance(5000);
+  }
+  await until(()=>desk.controller.state().done===10&&!desk.controller.state().baking,'all ten lights finish');
+  assert.equal(desk.controller.state().retryAt,null);assert.equal(desk.controller.state().paused,false);
+  assert.equal(desk.controller.state().error,null);assert.deepEqual(desk.controller.state().baked,list.map(l=>l.device));
+ }finally{desk?.controller.stop();}
+}));
+await check('lapse_preserves_budget_and_progress_resets_it',async()=>retryClock(async advance=>{
+ const server=fakeServer({leaseRequired:true});let acquisitions=0,desk;
+ try{
+  desk=await context('high',server,null,{poll:0,host:new Node('div'),api:(path,init,next)=>{
+   if(path.endsWith('/lease')&&JSON.parse(init.body).action==='acquire'){
+    acquisitions++;
+    if(acquisitions<=2||acquisitions===5)throw new Error('offline');
+    // Even an anomalous 401 on a lapse must not become an auth pause.
+    if(acquisitions===3)throw Object.assign(new Error('lease lapsed'),{status:401,lapsed:true});
+   }
+   return next(path,init);
+  }});
+  for(const attempt of [1,2]){
+   await until(()=>!desk.controller.state().baking&&desk.controller.state().retryAttempts===attempt,'ordinary failure '+attempt);
+   await advance(attempt===1?5000:15000);
+  }
+  await until(()=>!desk.controller.state().baking&&acquisitions===3,'lapse with an existing budget');
+  assert.equal(desk.controller.state().retryAttempts,2);assert.equal(desk.controller.state().paused,false);
+  const left=desk.controller.state().retryAt-Date.now();assert.ok(left<=5000&&left>4000,'lapse uses five seconds');
+  assert.match(outputOf(desk).textContent,/^Lighting bake paused while this tab was asleep; resuming\./);
+  await advance(4000);assert.equal(acquisitions,3,'no early retry');
+  await advance(1000);
+  await until(()=>!desk.controller.state().baking&&acquisitions===5,'failure after a finished light');
+  assert.equal(desk.controller.state().done,1);assert.equal(desk.controller.state().retryAttempts,1,'finished light resets previous failures');
+  await advance(5000);await until(()=>desk.controller.state().done===4&&!desk.controller.state().baking,'recovered');
+ }finally{desk?.controller.stop();}
+}));
+await check('non_lapse_failures_keep_backoff_and_manual_cap',async()=>retryClock(async advance=>{
+ const server=fakeServer();let acquisitions=0,desk;
+ try{
+  desk=await context('high',server,null,{poll:0,host:new Node('div'),api:(path,init,next)=>{
+   if(path.endsWith('/lease')&&JSON.parse(init.body).action==='acquire'){acquisitions++;throw new Error('offline');}
+   return next(path,init);
+  }});
+  for(let attempt=1;attempt<=8;attempt++){
+   await until(()=>!desk.controller.state().baking&&desk.controller.state().retryAttempts===attempt,'failure '+attempt);
+   const delay=[5000,15000,60000][attempt-1]||120000,left=desk.controller.state().retryAt-Date.now();
+   assert.ok(left<=delay&&left>delay-2000);assert.equal(desk.controller.state().paused,false);
+   assert.match(outputOf(desk).textContent,/Could not bake lighting/);await advance(delay);
+  }
+  await until(()=>!desk.controller.state().baking&&acquisitions===9,'final failed attempt');
+  assert.equal(desk.controller.state().retryAt,null);assert.equal(desk.controller.state().retryAttempts,8);
+  assert.equal(desk.controller.state().paused,true);assert.match(outputOf(desk).textContent,/Press Resume/);
+  await advance(120000);assert.equal(acquisitions,9,'cap stops automatic retries');
+ }finally{desk?.controller.stop();}
 }));
 await check('clock_without_worker_or_failed_constructor',async()=>{
  const saved=globalThis.Worker;
