@@ -630,12 +630,14 @@ def current_id() -> int | None:
 
 def published_id() -> int | None:
     """Lazily preserve the upgrade's displayed house, through the normal save path."""
+    from services import twin_bakes
     with _LOCK:
         row = _state()
         if row['published'] is None or not any(r['id'] == row['published'] for r in row['rounds']):
             if row['current'] is None:
                 return None
             row['published'] = row['current']
+            row['published_key'] = twin_bakes.key_for_round(row['published'])
             _save(row)
         return row['published']
 
@@ -670,8 +672,15 @@ def published() -> dict | None:
 
 
 def published_bake_key() -> str | None:
+    from services import twin_bakes
     with _LOCK:
-        return _state()['published_key']
+        row = _state()
+        if row['published_key'] is None and row['published'] is not None:
+            key = twin_bakes.key_for_round(row['published'])
+            if key is not None:
+                row['published_key'] = key
+                _save(row)
+        return row['published_key']
 
 
 def publish(round_id: int, key: str | None = None) -> dict:

@@ -7842,8 +7842,13 @@ def house_twin_publish(body: dict = Body(default={})):
         if key is not None:
             ready = twin_bakes.published_manifest_ok(key)
         else:
-            ready = twin_store.round_lighting(round_id) == twin_store.round_lighting(published_id)
             key = twin_store.published_bake_key()
+            same_lighting = twin_store.round_lighting(round_id) == twin_store.round_lighting(published_id)
+            if key is None:
+                key = twin_bakes.key_for_round(round_id)
+                ready = key is not None or same_lighting
+            else:
+                ready = same_lighting
         if not ready:
             raise HTTPException(status_code=409, detail='Bake this house before publishing.')
         result = twin_store.publish(round_id, key)

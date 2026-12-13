@@ -141,6 +141,146 @@ def test_bake_retention_and_complete_manifest():
     assert len(list(root.iterdir())) == 2
 
 
+def legacy_manifest(key, round_id, complete=True, age=100):
+    path = Path(ts.DATA_DIR) / 'bakes' / key
+    path.mkdir(parents=True, exist_ok=True)
+    manifest = path / 'manifest.json'
+    manifest.write_text(json.dumps({'pages': 1, 'lights': {}, 'round': round_id,
+                                    'complete': complete}), encoding='utf-8')
+    when = time.time() - bakes.KEEP_RECENT_SECONDS - age
+    os.utime(manifest, (when, when))
+    os.utime(path, (when, when))
+    return path
+
+
+def test_upgrade_records_bake_and_two_draft_saves_keep_it():
+    seed()
+    first = ts.current_id()
+    live = legacy_manifest(KEY, first)
+    row = storage.get_settings()['house_twin']
+    row.pop('published', None)
+    row.pop('published_key', None)
+    storage.patch_settings({'house_twin': row})
+    with patch.object(ts, '_save', wraps=ts._save) as save:
+        assert ts.published_id() == first
+        assert save.call_count == 1
+        assert save.call_args.args[0]['published_key'] == KEY
+    assert storage.get_settings()['house_twin']['published_key'] == KEY
+    # Advancing the prune clock makes even the just-saved draft keys old enough
+    # to prune; the published bake must survive on its own protection.
+    with patch.object(bakes, '_now', return_value=time.time() + bakes.KEEP_RECENT_SECONDS + 100):
+        for x, key in ((444, 'b' * 16), (555, 'c' * 16)):
+            draft = moved(x)
+            bakes.save_manifest(key, {'pages': 1, 'lights': {}, 'round': draft,
+                                      'complete': True}, 'test')
+    assert live.is_dir() and bakes.read_manifest(KEY)['round'] == first
+
+
+def test_key_for_round_chooses_newest_complete_matching_lighting_only():
+    seed()
+    first = ts.current_id()
+    legacy_manifest(KEY, first, age=500)
+    def rename(model):
+        model['buildings'][0]['rooms'][0]['name'] = 'Same lighting'
+        return model
+    same = ts.update_model(rename)
+    assert same != first and ts.round_lighting(same) == ts.round_lighting(first)
+    newest = 'b' * 16
+    legacy_manifest(newest, same, age=400)
+    legacy_manifest('c' * 16, first, complete=False, age=300)
+    different = moved()
+    assert ts.round_lighting(different) != ts.round_lighting(first)
+    legacy_manifest('d' * 16, different, age=200)
+    legacy_manifest('e' * 16, 999, age=100)  # removed round
+    # The lookup may inspect manifests only, including when page bytes exist.
+    (Path(ts.DATA_DIR) / 'bakes' / newest / '0.png').write_bytes(b'page bytes')
+    read_bytes = Path.read_bytes
+    def manifest_only(path):
+        assert path.name == 'manifest.json', path
+        return read_bytes(path)
+    round_lighting, rounds = ts.round_lighting, ts.rounds
+    def before_bake_lock(fn):
+        def checked(*args, **kwargs):
+            assert not bakes._LOCK._is_owned(), 'store read while bake lock held'
+            return fn(*args, **kwargs)
+        return checked
+    with patch.object(Path, 'read_bytes', manifest_only), \
+         patch.object(ts, 'round_lighting', side_effect=before_bake_lock(round_lighting)), \
+         patch.object(ts, 'rounds', side_effect=before_bake_lock(rounds)):
+        assert bakes.key_for_round(first) == newest
+    assert bakes.key_for_round(999) is None
+    row = storage.get_settings()['house_twin']
+    next(r for r in row['rounds'] if r['id'] == first).pop('lighting', None)
+    storage.patch_settings({'house_twin': row})
+    assert bakes.key_for_round(first) is None
+
+
+def test_key_for_round_rejects_incomplete_and_different_lighting():
+    seed()
+    first = ts.current_id()
+    legacy_manifest(KEY, first, complete=False)
+    legacy_manifest('b' * 16, moved())
+    assert bakes.key_for_round(first) is None
+    ts.publish(first, None)
+    with patch.object(ts, '_save', wraps=ts._save) as save:
+        assert ts.published_bake_key() is None
+        assert not save.called, 'a missing bake is not persisted'
+
+
+def test_existing_null_published_key_repairs_before_either_prune():
+    for explicit_prune in (False, True):
+        seed()
+        first = ts.current_id()
+        ts.publish(first, None)
+        live = legacy_manifest(KEY, first, age=500)
+        legacy_manifest('b' * 16, moved(444), age=400)
+        legacy_manifest('c' * 16, moved(555), age=300)
+        lookup = bakes.key_for_round
+        def lookup_before_bake_lock(round_id):
+            assert ts._LOCK._is_owned(), 'repair must hold the store lock'
+            assert not bakes._LOCK._is_owned(), 'repair must precede the bake lock'
+            return lookup(round_id)
+        with patch.object(bakes, 'key_for_round', side_effect=lookup_before_bake_lock):
+            if explicit_prune:
+                bakes.prune(set())
+            else:
+                bakes.save_manifest('d' * 16, {'pages': 1, 'lights': {},
+                                             'round': ts.current_id(), 'complete': True}, 'test')
+        assert live.is_dir()
+        assert storage.get_settings()['house_twin']['published_key'] == KEY
+
+
+def test_http_null_publish_recovers_bake_or_preserves_unbaked_same_lighting():
+    for have_bake in (False, True):
+        seed()
+        first = ts.published_id()
+        with Ctx() as c, patch('services.twin_site.start_bearing_job'):
+            result = c.client.post(URL + '/publish', headers=c.mum,
+                                   json={'round': first, 'key': None})
+            assert result.status_code == 200 and result.json()['key'] is None
+            draft = moved()
+            if have_bake:
+                legacy_manifest(KEY, draft)
+            result = c.client.post(URL + '/publish', headers=c.mum,
+                                   json={'round': draft, 'key': None})
+            if have_bake:
+                assert result.status_code == 200, result.text
+                assert result.json()['key'] == KEY
+                assert ts.published_bake_key() == KEY
+            else:
+                assert result.status_code == 409, result.text
+                assert result.json()['detail'] == 'Bake this house before publishing.'
+                assert ts.published_id() == first
+    # An existing null key also repairs when publishing unchanged lighting.
+    seed()
+    first = ts.published_id()
+    legacy_manifest(KEY, first)
+    with Ctx() as c, patch('services.twin_site.start_bearing_job'):
+        result = c.client.post(URL + '/publish', headers=c.mum,
+                               json={'round': first, 'key': None})
+        assert result.status_code == 200 and result.json()['key'] == KEY
+
+
 def test_http_published_preview_and_live():
     seed()
     first, plan = ts.published_id(), ts.published()
