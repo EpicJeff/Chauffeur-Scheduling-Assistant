@@ -111,65 +111,33 @@
     },
     "door": {
       "id": "painted_trim",
-      "color": "#352b26"
+      "color": "#51443a"
     }
   },
   "levels": [
     {
-      "id": "garage-single-level",
-      "name": "Single garage bay",
-      "elevation": 0,
-      "ceiling": 8,
-      "outline": [
-        [
-          0,
-          1.5
-        ],
-        [
-          12,
-          1.5
-        ],
-        [
-          12,
-          29.1
-        ],
-        [
-          0,
-          29.1
-        ]
-      ]
-    },
-    {
-      "id": "garage",
-      "name": "Double garage bay",
-      "elevation": 0,
-      "ceiling": 9,
-      "outline": [
-        [
-          12,
-          0
-        ],
-        [
-          36.9,
-          0
-        ],
-        [
-          36.9,
-          29.1
-        ],
-        [
-          12,
-          29.1
-        ]
-      ]
-    },
-    {
       "id": "main",
       "name": "Raised main floor",
-      "elevation": 3.25,
+      "elevation": 0,
       "ceiling": 9,
       "outline": [
         [
+          0,
+          1.5
+        ],
+        [
+          12,
+          1.5
+        ],
+        [
+          12,
+          0
+        ],
+        [
+          36.9,
+          0
+        ],
+        [
           36.9,
           6
         ],
@@ -208,13 +176,21 @@
         [
           36.9,
           40.4
+        ],
+        [
+          36.9,
+          29.1
+        ],
+        [
+          0,
+          29.1
         ]
       ]
     },
     {
       "id": "upper",
       "name": "Upper floor",
-      "elevation": 13.25,
+      "elevation": 10,
       "ceiling": 8,
       "outline": [
         [
@@ -310,7 +286,14 @@
         "at": 11.6,
         "width": 3,
         "sill": 0,
-        "head": 7
+        "head": 7,
+        "panels": 1,
+        "materials": {
+          "door": {
+            "id": "painted_trim",
+            "color": "#51443a"
+          }
+        }
       },
       {
         "id": "porch-window-left",
@@ -361,7 +344,7 @@
       {
         "id": "upper-single",
         "kind": "window",
-        "at": 10.6,
+        "at": 9.55,
         "width": 3,
         "sill": 2,
         "head": 7,
@@ -411,7 +394,7 @@
   "roof_sections": [
     {
       "id": "garage-single-roof",
-      "level": "garage-single-level",
+      "level": "main",
       "kind": "gable",
       "rect": [
         0,
@@ -420,14 +403,14 @@
         29.1
       ],
       "ridge": "x",
-      "plate": 8,
+      "plate": 4.75,
       "pitch": 6,
       "overhang": 1,
       "pitch_source": "photos"
     },
     {
       "id": "garage-double-roof",
-      "level": "garage",
+      "level": "main",
       "kind": "gable",
       "rect": [
         12,
@@ -436,7 +419,7 @@
         29.1
       ],
       "ridge": "x",
-      "plate": 9,
+      "plate": 5.75,
       "pitch": 6,
       "overhang": 1,
       "pitch_source": "photos"
@@ -452,7 +435,7 @@
         40.4
       ],
       "ridge": "x",
-      "plate": 21.25,
+      "plate": 18.0,
       "pitch": 8,
       "overhang": 1,
       "pitch_source": "photos"
@@ -468,7 +451,7 @@
         24.2
       ],
       "ridge": "y",
-      "plate": 21.25,
+      "plate": 18.0,
       "pitch": 10,
       "overhang": 1,
       "pitch_source": "photos"
@@ -484,7 +467,7 @@
         6
       ],
       "low_side": "y0",
-      "plate": 11.5,
+      "plate": 9.35,
       "pitch": 4,
       "overhang": 0.5,
       "pitch_source": "photos"
@@ -500,7 +483,7 @@
         8
       ],
       "low_side": "y0",
-      "plate": 11,
+      "plate": 7.75,
       "pitch": 3.5,
       "overhang": 0.5,
       "pitch_source": "photos",
@@ -517,7 +500,7 @@
         12.3
       ],
       "low_side": "x1",
-      "plate": 11,
+      "plate": 7.75,
       "pitch": 3.5,
       "overhang": 0.5,
       "pitch_source": "photos",
@@ -527,7 +510,7 @@
   "porches": [
     {
       "id": "front-porch",
-      "floor": 3.25,
+      "floor": 0,
       "polygon": [
         [
           51.9,
@@ -624,7 +607,17 @@
           "tread_in": 11
         }
       ],
-      "level": "main"
+      "level": "main",
+      "foundation": {
+        "type": "solid",
+        "lip_in": 1,
+        "materials": {
+          "solid": {
+            "id": "red_brick_03",
+            "color": "#825344"
+          }
+        }
+      }
     }
   ],
   "fixtures": [],
@@ -634,7 +627,10 @@
     "A 1 ft inter-floor band puts upper floor at 13.25 ft; main ridge is 32.05 ft above grade, below the approximate 35 ft mapped maximum.",
     "Opening centres, white trim, shutters, overhangs, column centres and stair width are photo estimates.",
     "The stair at x=69 reaches the shared porch landing to the right of the door. Its 7 in risers produce six rises to the 3.25 ft floor.",
-    "Brick post pedestals have no ordinary editor record and are omitted. The 0.6 ft metal flue is omitted: ordinary chimneys require at least 1.5 ft width and depth and build square stacks. The small gable vent uses a window surrogate without louvres."
+    "Brick post pedestals have no ordinary editor record and are omitted. The 0.6 ft metal flue is omitted: ordinary chimneys require at least 1.5 ft width and depth and build square stacks. The small gable vent uses a window surrogate without louvres.",
+    "The fixed base is +3.25 ft. One ground storey uses -3.25 ft room offsets for the two garage bays, keeping their slabs at grade while the ordinary building foundation fills below the body and bay.",
+    "The porch uses the ordinary solid brick foundation; separate brick column pedestals are still omitted because columns have no pedestal record.",
+    "The bay pent low plate is 12.6 ft above grade: at 4/12 over its 2 ft projection it meets the upper wall at 13.267 ft. The upper single is centred at x=61.45 ft, between the cross bay and right pair; the panel door uses a dark brown surface tint."
   ],
   "wall_segments": {
     "garage-single-level-w1": [
@@ -722,5 +718,241 @@
         "exterior": false
       }
     ]
-  }
+  },
+  "base": 3.25,
+  "foundation": {
+    "mode": "fixed",
+    "offset_ft": 0,
+    "thickness_ft": 1,
+    "materials": {
+      "slab": {
+        "id": "red_brick_03",
+        "color": "#825344"
+      }
+    }
+  },
+  "wall_loops": [
+    {
+      "id": "garage-single-level",
+      "level": "main",
+      "height": 4.75,
+      "outline": [
+        [
+          0,
+          1.5
+        ],
+        [
+          12,
+          1.5
+        ],
+        [
+          12,
+          29.1
+        ],
+        [
+          0,
+          29.1
+        ]
+      ]
+    },
+    {
+      "id": "garage",
+      "level": "main",
+      "height": 5.75,
+      "outline": [
+        [
+          12,
+          0
+        ],
+        [
+          36.9,
+          0
+        ],
+        [
+          36.9,
+          29.1
+        ],
+        [
+          12,
+          29.1
+        ]
+      ]
+    },
+    {
+      "id": "main",
+      "level": "main",
+      "height": 9,
+      "outline": [
+        [
+          36.9,
+          6
+        ],
+        [
+          40.5,
+          6
+        ],
+        [
+          40.5,
+          4
+        ],
+        [
+          48.5,
+          4
+        ],
+        [
+          48.5,
+          6
+        ],
+        [
+          51.9,
+          6
+        ],
+        [
+          51.9,
+          8
+        ],
+        [
+          76.4,
+          8
+        ],
+        [
+          76.4,
+          40.4
+        ],
+        [
+          36.9,
+          40.4
+        ]
+      ]
+    },
+    {
+      "id": "upper",
+      "level": "upper",
+      "height": 8,
+      "outline": [
+        [
+          36.9,
+          6
+        ],
+        [
+          51.9,
+          6
+        ],
+        [
+          51.9,
+          8
+        ],
+        [
+          76.4,
+          8
+        ],
+        [
+          76.4,
+          40.4
+        ],
+        [
+          36.9,
+          40.4
+        ]
+      ]
+    }
+  ],
+  "rooms": [
+    {
+      "id": "garage-single-level-floor",
+      "name": "Single garage bay",
+      "level": "main",
+      "polygon": [
+        [
+          0,
+          1.5
+        ],
+        [
+          12,
+          1.5
+        ],
+        [
+          12,
+          29.1
+        ],
+        [
+          0,
+          29.1
+        ]
+      ],
+      "floor_offset_ft": -3.25
+    },
+    {
+      "id": "garage-floor",
+      "name": "Double garage bay",
+      "level": "main",
+      "polygon": [
+        [
+          12,
+          0
+        ],
+        [
+          36.9,
+          0
+        ],
+        [
+          36.9,
+          29.1
+        ],
+        [
+          12,
+          29.1
+        ]
+      ],
+      "floor_offset_ft": -3.25
+    },
+    {
+      "id": "main-floor",
+      "name": "Raised main floor",
+      "level": "main",
+      "polygon": [
+        [
+          36.9,
+          6
+        ],
+        [
+          40.5,
+          6
+        ],
+        [
+          40.5,
+          4
+        ],
+        [
+          48.5,
+          4
+        ],
+        [
+          48.5,
+          6
+        ],
+        [
+          51.9,
+          6
+        ],
+        [
+          51.9,
+          8
+        ],
+        [
+          76.4,
+          8
+        ],
+        [
+          76.4,
+          40.4
+        ],
+        [
+          36.9,
+          40.4
+        ]
+      ],
+      "floor_offset_ft": 0
+    }
+  ]
 }

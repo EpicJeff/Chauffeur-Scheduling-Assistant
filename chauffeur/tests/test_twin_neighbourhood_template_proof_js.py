@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -132,7 +133,13 @@ for(const [i,p]of variants.entries())await test('ordinary buildTwin '+deltas[i],
 for(const i of [0,5,6])await test('existing neighbourhood source bake quality '+deltas[i],async()=>{
  const p=variants[i],bake=await bakeType(p,input.kit,'high');
  try{
-  const errors=[];for(const check of [()=>quality(bake,'template'),()=>continuity(bake.source,p,'template'),()=>roofContinuity(bake.source,p,'template')])try{check();}catch(e){errors.push(e.message);}
+  // extractExterior stores world coordinates. The shared gate's sample plan
+  // assumes base=0, so express its height references in that same frame.
+  const world=structuredClone(p),body=world.buildings[0],base=body.base;
+  for(const l of body.levels)l.elevation+=base;
+  for(const s of body.roof.sections)s.plate+=base;
+  body.base=0;
+  const errors=[];for(const check of [()=>quality(bake,'template'),()=>continuity(bake.source,world,'template'),()=>roofContinuity(bake.source,world,'template')])try{check();}catch(e){errors.push(e.message);}
   const ranges=Object.values(bake.source).flatMap(g=>g.userData.partRanges||[]);
   console.log('BAKE_DETAIL',JSON.stringify({delta:deltas[i],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),stats:bake.stats,fixtureParts:ranges.filter(r=>r.kind==='fixture').length,errors}));
   assert.deepEqual(errors,[]);
@@ -148,6 +155,68 @@ for(const [i,p]of input.captures.entries())await test('real upload/flatten porch
   out.root.traverse(o=>{if(o.isMesh)assert.ok(!o.userData.ghost,'no blue ghost fixture panels in viewer');});
   assert.equal(p.buildings[0].porches[0].level,'main');
  }finally{disposeBuiltTwin(out);}
+});
+for(const [i,p]of input.captures.entries())await test('uploaded catalogue finishes and closed raised foundations '+i,async()=>{
+ const out=buildTwin(p,input.kit,'high',{viewing:true});await out.ready;
+ try {
+  out.root.updateMatrixWorld(true);
+  const rows=[];out.root.traverse(o=>{if(o.isMesh&&!Array.isArray(o.material))for(const r of o.userData.snapRanges||[o.userData])if(r.count!==0)rows.push({o,r});});
+  const finish=(id,asset,color)=>assert.ok(rows.some(({o,r})=>r.pieceId===id&&o.material.userData.bakeMaterialId===asset&&o.material.color.getHexString()===color),id+' carries '+asset);
+  finish('upper-w2','brown_planks_05','e1dcb8');finish('body-main','bitumen','34363a');
+  finish('garage-w0','red_brick_03','825344');finish('upper-cross-left','painted_trim','f5f4ed');
+  const c=p.buildings[0],main=c.levels.find(l=>l.id==='main');
+  close(c.base+main.elevation,3.25);assert.equal(c.foundation.mode,'fixed');
+  assert.equal(c.foundation.materials.slab.id,'red_brick_03');
+  assert.equal(c.porches[0].foundation.type,'solid');
+  assert.equal(c.porches[0].foundation.materials.solid.id,'red_brick_03');
+  // Real rays prove the stem under the bay/body and the porch closure reach
+  // grade. The garage threshold stays at grade instead of gaining a plinth.
+  const FT=.3048,ray=(x,y,z)=>new THREE.Raycaster(new THREE.Vector3(x*FT,z*FT,-y*FT),new THREE.Vector3(0,0,-1)).intersectObject(out.root,true).filter(h=>!h.object.layers.isEnabled(31));
+  const worldX=x=>T.stretchValue(x-38.2,template.stretch.x,[0,-.2,.2][i]*template.frontage_ft);
+  for(const [x,y,z]of [[38,-30,1.5],[44.5,-30,1.5],[73,-30,1.5]]){
+   const hit=ray(worldX(x),y,z)[0];assert.ok(hit,'closed foundation at '+x);assert.equal(hit.object.material.userData.bakeMaterialId,'red_brick_03');
+  }
+  for(const x of [6,25]){
+   const down=new THREE.Raycaster(new THREE.Vector3(worldX(x)*FT,2*FT,12*FT),new THREE.Vector3(0,-1,0));
+   const hit=down.intersectObject(out.root,true).find(h=>!h.object.layers.isEnabled(31));
+   assert.ok(hit,'garage floor exists');assert.ok(Math.abs(hit.point.y/FT)<.05,'garage slab stays at grade');
+  }
+  const door=c.openings.find(o=>o.id==='front-door'),at=openingPoint(c,door);
+  assert.equal(door.kind,'door');assert.equal(door.panels,1);assert.ok(!door.model);
+  const leaf=ray(at[0],at[1]-1,6.5).find(h=>h.object.material.name==='door');
+  assert.ok(leaf,'ordinary opaque panel leaf fills the front opening');assert.equal(leaf.object.material.transparent,false);
+  assert.equal(leaf.object.material.color.getHexString(),'51443a');
+  const roof=c.roof.sections.find(s=>s.id==='bay-pent'),upper=c.levels.find(l=>l.id==='upper');
+  assert.ok(R.heightAt([roof],(roof.rect[0]+roof.rect[2])/2,roof.rect[3])>=upper.elevation,'pent meets upper wall');
+  const upperOpenings=c.openings.filter(o=>o.wall==='upper-w2');
+  const single=upperOpenings.find(o=>o.id==='upper-single'),pair=upperOpenings.find(o=>o.id==='upper-pair-left');
+  assert.ok(pair.at-single.at-3-2*(1.5+.33)>.8,'wall gap between full-width shutters');
+  assert.ok(c.openings.every(o=>!o.wall||!['main-w7','main-w8','upper-w3','upper-w4'].includes(o.wall)),'unseen right and rear remain blank');
+ }finally{disposeBuiltTwin(out);}
+});
+await test('uploaded catalogue texture maps attach to the correct surfaces',async()=>{
+ const requested=[];
+ globalThis.window={chfBase:'/'};
+ const load=THREE.TextureLoader.prototype.load;
+ THREE.TextureLoader.prototype.load=function(url,done){
+  requested.push(url);const texture=new THREE.Texture({width:16,height:16});texture.name=url;
+  queueMicrotask(()=>done(texture));return texture;
+ };
+ const kit={...input.kit,manifest:input.catalogue};
+ const out=buildTwin(input.captures[0],kit,'high',{viewing:true});
+ try{
+  await out.ready;
+  await Promise.all([...out.materials.values()].map(m=>m.userData.ready));
+  const surfaces=[];out.root.traverse(o=>{if(o.isMesh&&!Array.isArray(o.material))surfaces.push(o);});
+  for(const [id,asset]of [['upper-w2','brown_planks_05'],['body-main','bitumen'],['garage-w0','red_brick_03']]){
+   const o=surfaces.find(o=>(o.userData.snapRanges||[o.userData]).some(r=>r.pieceId===id)&&o.material.userData.bakeMaterialId===asset);
+   assert.ok(o,id+' surface exists');assert.ok(o.material.map,asset+' diffuse map attached');
+   assert.ok(o.material.normalMap,asset+' normal map attached');
+   assert.ok(o.material.map.name.includes('/'+asset+'/'),asset+' uses its own catalogue URL');
+   assert.ok(!o.material.userData.assetFailed);
+  }
+  assert.ok(requested.some(url=>url.includes('/bitumen/bitumen_diff_')));
+ }finally{disposeBuiltTwin(out);THREE.TextureLoader.prototype.load=load;delete globalThis.window;}
 });
 console.log(`${count} proof checks passed; ${failures.length} failed`);
 console.log('STRETCHED_PLANS '+JSON.stringify(variants));
@@ -172,15 +241,18 @@ def main():
     manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
     kit['manifest'] = {k: {**v, 'files': {}} for k, v in manifest.items()}
     editor = json.loads((ROOT / 'tests/fixtures/twin_edit_house.plan.json').read_text(encoding='utf-8'))
-    from services.twin_house_saves import _normalize
+    from services import twin_house_saves, twin_store
     from services.twin_model_bridge import flatten
     captures = []
-    for suffix in ('', '_s080', '_s120'):
-        document = json.loads((ROOT / f'tests/fixtures/neighbourhood_template_suburban_1990s_a{suffix}.house.json').read_text(encoding='utf-8'))
-        model, _, notes = _normalize(document)
-        assert not notes, notes
-        captures.append(flatten(model))
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), template=template, kit=kit, editor=editor, captures=captures), timeout=240)
+    with tempfile.TemporaryDirectory(prefix='chauffeur_template_upload_') as scratch, patch.object(twin_store, 'DATA_DIR', scratch):
+        for suffix in ('', '_s080', '_s120'):
+            data = (ROOT / f'tests/fixtures/neighbourhood_template_suburban_1990s_a{suffix}.house.json').read_bytes()
+            saved = twin_house_saves.upload(data, None)
+            assert not saved['notes'], saved['notes']
+            document = twin_house_saves.download(saved['save']['id'])
+            captures.append(flatten(document['model']))
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), template=template, kit=kit, catalogue=manifest,
+                                       editor=editor, captures=captures), timeout=240)
     for line in output.splitlines():
         if not line.startswith('STRETCHED_PLANS '):
             print(line)

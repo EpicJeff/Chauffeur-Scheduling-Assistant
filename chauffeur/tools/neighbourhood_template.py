@@ -30,20 +30,28 @@ def compile_trace(trace):
         return point(r[:2]) + point(r[2:])
 
     b = dict(id='house', name='Demo suburban house', position=[0, 0], rotation=0,
-             base=0, footprint=polygon(footprint), materials=deepcopy(trace['materials']),
+             base=trace.get('base', 0), footprint=polygon(footprint), materials=deepcopy(trace['materials']),
              levels=[], walls=[], openings=[], porches=[], roof={'sections': [], 'extensions': []})
+    if 'foundation' in trace:
+        b['foundation'] = deepcopy(trace['foundation'])
     for level in trace['levels']:
         row = {k: deepcopy(v) for k, v in level.items() if k != 'outline'}
         row['outline'] = polygon(level['outline'])
         b['levels'].append(row)
-        for i, start in enumerate(level['outline']):
-            wid = f'{level["id"]}-w{i}'
-            wall = dict(id=wid, level=level['id'], **{'from': point(start)},
-                        to=point(level['outline'][(i+1) % len(level['outline'])]),
-                        height=level['ceiling'], thickness=.5, exterior=True)
+    # A raised house with a sunken garage has one ground-storey datum and
+    # ordinary room floor offsets. Wall loops retain the traced piece ids and
+    # each wing's plate height independently of that storey's full outline.
+    for loop in trace.get('wall_loops', trace['levels']):
+        for i, start in enumerate(loop['outline']):
+            wid = f'{loop["id"]}-w{i}'
+            wall = dict(id=wid, level=loop.get('level', loop['id']), **{'from': point(start)},
+                        to=point(loop['outline'][(i+1) % len(loop['outline'])]),
+                        height=loop.get('height', loop.get('ceiling')), thickness=.5, exterior=True)
             if wid in trace.get('cladding_split', {}):
                 wall['cladding_split'] = deepcopy(trace['cladding_split'][wid])
             b['walls'].append(wall)
+    b['rooms'] = [{**deepcopy(room), 'polygon': polygon(room['polygon'])}
+                  for room in trace.get('rooms', [])]
     # Shared garage/body partitions are ordinary interior walls. Short exposed
     # returns stay separate records rather than calling an entire carrier an
     # exterior surface behind its neighbour.

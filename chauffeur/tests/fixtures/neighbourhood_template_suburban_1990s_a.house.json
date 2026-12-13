@@ -8,7 +8,7 @@
   "thumbnail": null,
   "summary": {
     "building_count": 1,
-    "room_count": 0
+    "room_count": 3
   },
   "model": {
     "schema": "chauffeur.twin.plan/2",
@@ -23,7 +23,7 @@
           0
         ],
         "rotation": 0,
-        "base": 0,
+        "base": 3.25,
         "footprint": [
           [
             -38.2,
@@ -113,65 +113,33 @@
           },
           "door": {
             "id": "painted_trim",
-            "color": "#352b26"
+            "color": "#51443a"
           }
         },
         "levels": [
           {
-            "id": "garage-single-level",
-            "name": "Single garage bay",
-            "elevation": 0,
-            "ceiling": 8,
-            "outline": [
-              [
-                -38.2,
-                -18.7
-              ],
-              [
-                -26.2,
-                -18.7
-              ],
-              [
-                -26.2,
-                8.9
-              ],
-              [
-                -38.2,
-                8.9
-              ]
-            ]
-          },
-          {
-            "id": "garage",
-            "name": "Double garage bay",
-            "elevation": 0,
-            "ceiling": 9,
-            "outline": [
-              [
-                -26.2,
-                -20.2
-              ],
-              [
-                -1.3,
-                -20.2
-              ],
-              [
-                -1.3,
-                8.9
-              ],
-              [
-                -26.2,
-                8.9
-              ]
-            ]
-          },
-          {
             "id": "main",
             "name": "Raised main floor",
-            "elevation": 3.25,
+            "elevation": 0,
             "ceiling": 9,
             "outline": [
               [
+                -38.2,
+                -18.7
+              ],
+              [
+                -26.2,
+                -18.7
+              ],
+              [
+                -26.2,
+                -20.2
+              ],
+              [
+                -1.3,
+                -20.2
+              ],
+              [
                 -1.3,
                 -14.2
               ],
@@ -210,13 +178,21 @@
               [
                 -1.3,
                 20.2
+              ],
+              [
+                -1.3,
+                8.9
+              ],
+              [
+                -38.2,
+                8.9
               ]
             ]
           },
           {
             "id": "upper",
             "name": "Upper floor",
-            "elevation": 13.25,
+            "elevation": 10,
             "ceiling": 8,
             "outline": [
               [
@@ -249,7 +225,7 @@
         "walls": [
           {
             "id": "garage-single-level-w0",
-            "level": "garage-single-level",
+            "level": "main",
             "from": [
               -38.2,
               -18.7
@@ -258,7 +234,7 @@
               -26.2,
               -18.7
             ],
-            "height": 8,
+            "height": 4.75,
             "thickness": 0.5,
             "exterior": true,
             "cladding_split": {
@@ -271,7 +247,7 @@
           },
           {
             "id": "garage-single-level-w1",
-            "level": "garage-single-level",
+            "level": "main",
             "from": [
               -26.2,
               -18.7
@@ -280,13 +256,13 @@
               -26.2,
               8.9
             ],
-            "height": 8,
+            "height": 4.75,
             "thickness": 0.5,
             "exterior": false
           },
           {
             "id": "garage-single-level-w2",
-            "level": "garage-single-level",
+            "level": "main",
             "from": [
               -26.2,
               8.9
@@ -295,13 +271,13 @@
               -38.2,
               8.9
             ],
-            "height": 8,
+            "height": 4.75,
             "thickness": 0.5,
             "exterior": true
           },
           {
             "id": "garage-single-level-w3",
-            "level": "garage-single-level",
+            "level": "main",
             "from": [
               -38.2,
               8.9
@@ -310,13 +286,13 @@
               -38.2,
               -18.7
             ],
-            "height": 8,
+            "height": 4.75,
             "thickness": 0.5,
             "exterior": true
           },
           {
             "id": "garage-w0",
-            "level": "garage",
+            "level": "main",
             "from": [
               -26.2,
               -20.2
@@ -325,7 +301,7 @@
               -1.3,
               -20.2
             ],
-            "height": 9,
+            "height": 5.75,
             "thickness": 0.5,
             "exterior": true,
             "cladding_split": {
@@ -338,7 +314,7 @@
           },
           {
             "id": "garage-w1",
-            "level": "garage",
+            "level": "main",
             "from": [
               -1.3,
               -20.2
@@ -347,13 +323,13 @@
               -1.3,
               -14.2
             ],
-            "height": 9,
+            "height": 5.75,
             "thickness": 0.5,
             "exterior": true
           },
           {
             "id": "garage-w1-1",
-            "level": "garage",
+            "level": "main",
             "from": [
               -1.3,
               -14.2
@@ -362,13 +338,13 @@
               -1.3,
               8.9
             ],
-            "height": 9,
+            "height": 5.75,
             "thickness": 0.5,
             "exterior": false
           },
           {
             "id": "garage-w2",
-            "level": "garage",
+            "level": "main",
             "from": [
               -1.3,
               8.9
@@ -377,13 +353,13 @@
               -26.2,
               8.9
             ],
-            "height": 9,
+            "height": 5.75,
             "thickness": 0.5,
             "exterior": true
           },
           {
             "id": "garage-w3",
-            "level": "garage",
+            "level": "main",
             "from": [
               -26.2,
               8.9
@@ -392,13 +368,13 @@
               -26.2,
               -18.7
             ],
-            "height": 9,
+            "height": 5.75,
             "thickness": 0.5,
             "exterior": false
           },
           {
             "id": "garage-w3-1",
-            "level": "garage",
+            "level": "main",
             "from": [
               -26.2,
               -18.7
@@ -407,7 +383,7 @@
               -26.2,
               -20.2
             ],
-            "height": 9,
+            "height": 5.75,
             "thickness": 0.5,
             "exterior": true
           },
@@ -715,6 +691,13 @@
             "width": 3,
             "sill": 0,
             "head": 7,
+            "panels": 1,
+            "materials": {
+              "door": {
+                "id": "painted_trim",
+                "color": "#51443a"
+              }
+            },
             "wall": "main-w6"
           },
           {
@@ -766,7 +749,7 @@
           {
             "id": "upper-single",
             "kind": "window",
-            "at": 10.6,
+            "at": 9.55,
             "width": 3,
             "sill": 2,
             "head": 7,
@@ -816,7 +799,7 @@
         "porches": [
           {
             "id": "front-porch",
-            "floor": 3.25,
+            "floor": 0,
             "polygon": [
               [
                 13.7,
@@ -913,14 +896,31 @@
                 "tread_in": 11
               }
             ],
-            "level": "main"
+            "level": "main",
+            "foundation": {
+              "type": "solid",
+              "lip_in": 1,
+              "materials": {
+                "solid": {
+                  "id": "red_brick_03",
+                  "color": "#825344"
+                },
+                "posts": null,
+                "beams": null,
+                "skirt": null
+              },
+              "post_in": 6,
+              "post_shape": "square",
+              "spacing_ft": 8,
+              "skirt_inset_in": 0
+            }
           }
         ],
         "roof": {
           "sections": [
             {
               "id": "garage-single-roof",
-              "level": "garage-single-level",
+              "level": "main",
               "kind": "gable",
               "rect": [
                 -38.2,
@@ -929,14 +929,14 @@
                 8.9
               ],
               "ridge": "x",
-              "plate": 8,
+              "plate": 4.75,
               "pitch": 6,
               "overhang": 1,
               "pitch_source": "photos"
             },
             {
               "id": "garage-double-roof",
-              "level": "garage",
+              "level": "main",
               "kind": "gable",
               "rect": [
                 -26.2,
@@ -945,7 +945,7 @@
                 8.9
               ],
               "ridge": "x",
-              "plate": 9,
+              "plate": 5.75,
               "pitch": 6,
               "overhang": 1,
               "pitch_source": "photos"
@@ -961,7 +961,7 @@
                 20.2
               ],
               "ridge": "x",
-              "plate": 21.25,
+              "plate": 18,
               "pitch": 8,
               "overhang": 1,
               "pitch_source": "photos"
@@ -977,7 +977,7 @@
                 4
               ],
               "ridge": "y",
-              "plate": 21.25,
+              "plate": 18,
               "pitch": 10,
               "overhang": 1,
               "pitch_source": "photos"
@@ -993,7 +993,7 @@
                 -14.2
               ],
               "low_side": "y0",
-              "plate": 11.5,
+              "plate": 9.35,
               "pitch": 4,
               "overhang": 0.5,
               "pitch_source": "photos"
@@ -1009,7 +1009,7 @@
                 -12.2
               ],
               "low_side": "y0",
-              "plate": 11,
+              "plate": 7.75,
               "pitch": 3.5,
               "overhang": 0.5,
               "pitch_source": "photos",
@@ -1026,7 +1026,7 @@
                 -7.9
               ],
               "low_side": "x1",
-              "plate": 11,
+              "plate": 7.75,
               "pitch": 3.5,
               "overhang": 0.5,
               "pitch_source": "photos",
@@ -1035,13 +1035,116 @@
           ],
           "extensions": []
         },
-        "fixtures": [],
         "foundation": {
           "mode": "fixed",
           "offset_ft": 0,
-          "thickness_ft": 1
+          "thickness_ft": 1,
+          "materials": {
+            "slab": {
+              "id": "red_brick_03",
+              "color": "#825344"
+            }
+          }
         },
-        "rooms": [],
+        "rooms": [
+          {
+            "id": "garage-single-level-floor",
+            "name": "Single garage bay",
+            "level": "main",
+            "polygon": [
+              [
+                -38.2,
+                -18.7
+              ],
+              [
+                -26.2,
+                -18.7
+              ],
+              [
+                -26.2,
+                8.9
+              ],
+              [
+                -38.2,
+                8.9
+              ]
+            ],
+            "floor_offset_ft": -3.25
+          },
+          {
+            "id": "garage-floor",
+            "name": "Double garage bay",
+            "level": "main",
+            "polygon": [
+              [
+                -26.2,
+                -20.2
+              ],
+              [
+                -1.3,
+                -20.2
+              ],
+              [
+                -1.3,
+                8.9
+              ],
+              [
+                -26.2,
+                8.9
+              ]
+            ],
+            "floor_offset_ft": -3.25
+          },
+          {
+            "id": "main-floor",
+            "name": "Raised main floor",
+            "level": "main",
+            "polygon": [
+              [
+                -1.3,
+                -14.2
+              ],
+              [
+                2.3,
+                -14.2
+              ],
+              [
+                2.3,
+                -16.2
+              ],
+              [
+                10.3,
+                -16.2
+              ],
+              [
+                10.3,
+                -14.2
+              ],
+              [
+                13.7,
+                -14.2
+              ],
+              [
+                13.7,
+                -12.2
+              ],
+              [
+                38.2,
+                -12.2
+              ],
+              [
+                38.2,
+                20.2
+              ],
+              [
+                -1.3,
+                20.2
+              ]
+            ],
+            "floor_offset_ft": 0
+          }
+        ],
+        "fixtures": [],
         "stairs": [],
         "lights": []
       }
@@ -1089,5 +1192,5 @@
     "page_roles": [],
     "registrations": []
   },
-  "size": 10665
+  "size": 10865
 }

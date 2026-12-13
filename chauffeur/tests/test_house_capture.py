@@ -4,12 +4,16 @@ Run from chauffeur/: python tests/test_house_capture.py
 """
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
+from pathlib import Path
+from unittest.mock import patch
 
 CHAUFFEUR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(CHAUFFEUR, 'tools'))
+sys.path.insert(0, CHAUFFEUR)
 
 import house_capture as C  # noqa: E402
 
@@ -43,7 +47,9 @@ def test_parser_accepts_the_views():
     check(C.parse_args(['--house', 'h', '--out', 'o', '--views', ','.join(ALL)]).views == ALL, 'every named view parses')
     for name in ALL[-4:]:
         check(C.VIEWS[name][0] == 'house', ('template building id', name))
-    check(C.VIEWS['tpl-front'][1][2] == 5.5, 'template street view is at eye level')
+    template = json.loads((Path(CHAUFFEUR) / 'tests/fixtures/neighbourhood_template_suburban_1990s_a.house.json').read_text(encoding='utf-8'))
+    base = template['model']['buildings'][0]['base']
+    check(C.VIEWS['tpl-front'][1][2] + base == 5.5, 'template street view stays at world eye level')
 
 
 def test_parser_rejects_an_unknown_view():
@@ -79,8 +85,33 @@ def test_data_dir_is_fresh_scratch():
             os.rmdir(path)
 
 
+def test_capture_caches_catalogue_bytes_instead_of_test_textures():
+    from services import twin_library, twin_store
+    fetched = []
+
+    def catalogue(request, timeout):
+        fetched.append(request.full_url)
+        return io.BytesIO(('catalogue bytes for ' + request.full_url).encode())
+
+    with tempfile.TemporaryDirectory(prefix='chauffeur_capture_assets_') as scratch, \
+            patch.object(twin_store, 'DATA_DIR', scratch), \
+            patch.object(twin_library, '_urlopen'), patch.object(C, 'urlopen', catalogue):
+        C.capture_library(twin_library)
+        for mid in ('brown_planks_05', 'bitumen', 'red_brick_03'):
+            directory = Path(twin_library.ensure(mid))
+            files = twin_library.manifest()[mid]['files']
+            for filename, url in files.items():
+                check((directory / filename).read_bytes() == ('catalogue bytes for ' + url).encode(),
+                      ('capture preserves each actual catalogue file', mid, filename))
+            before = len(fetched)
+            twin_library.ensure(mid)
+            check(len(fetched) == before, 'ordinary cache avoids repeat downloads')
+        check(len(set(fetched)) == len(fetched) > 3, 'distinct catalogue assets were requested')
+
+
 if __name__ == '__main__':
-    tests = [test_parser_accepts_the_views, test_parser_rejects_an_unknown_view, test_data_dir_is_fresh_scratch]
+    tests = [test_parser_accepts_the_views, test_parser_rejects_an_unknown_view, test_data_dir_is_fresh_scratch,
+             test_capture_caches_catalogue_bytes_instead_of_test_textures]
     failed = []
     for fn in tests:
         try:

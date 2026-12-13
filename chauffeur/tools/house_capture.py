@@ -15,6 +15,10 @@ changed for 60 s on high (15 s on low; --settle overrides), and after each camer
 move it waits about 9 s. The clock is pinned (--clock) so before and after sets
 share the same sun.
 
+Library materials and models use their real catalogue files, cached only in the
+fresh TEMP data directory. Internet access is needed for the first downloads;
+the ordinary viewer fallback applies if a catalogue asset cannot be fetched.
+
 Writes <out>/<view>.png per view and <out>/cost.json: draws and triangles for one
 frame of the default overview (the whole frame, every pass, and the beauty pass
 alone), the shader program count once settled, and a forced page rebuild time
@@ -29,8 +33,10 @@ import os
 import sys
 import tempfile
 import time
+from urllib.request import urlopen
 
 CHAUFFEUR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TEMPLATE_BASE_FT = 3.25
 
 # name -> (building id, eye, target); None is the page's own opening view.
 VIEWS = {
@@ -48,11 +54,12 @@ VIEWS = {
     'upper-ceiling-east': ('main-house', (25.0, 17.0, 16.5), (39.0, 27.0, 19.5)),
     'upper-ceiling-north': ('main-house', (39.0, 17.0, 16.0), (39.5, 34.0, 19.5)),
     'upper-ceiling-hall': ('main-house', (16.0, 33.0, 16.5), (39.0, 37.0, 19.5)),
-    # Photo-traced suburban template; coordinates are centred wall-plan feet.
-    'tpl-front': ('house', (3.0, -110.0, 5.5), (3.0, -9.0, 13.0)),
-    'tpl-front-left': ('house', (-30.0, -65.0, 5.5), (17.0, -11.0, 17.0)),
-    'tpl-garage': ('house', (-42.0, -70.0, 5.5), (-19.0, -11.0, 8.0)),
-    'tpl-rear-right': ('house', (95.0, 80.0, 30.0), (3.0, 5.0, 14.0)),
+    # The template's raised foundation moves its local Z origin. Preserve the
+    # original world-space cameras, including the 5.5 ft street eye height.
+    'tpl-front': ('house', (3.0, -110.0, 5.5 - TEMPLATE_BASE_FT), (3.0, -9.0, 13.0 - TEMPLATE_BASE_FT)),
+    'tpl-front-left': ('house', (-30.0, -65.0, 5.5 - TEMPLATE_BASE_FT), (17.0, -11.0, 17.0 - TEMPLATE_BASE_FT)),
+    'tpl-garage': ('house', (-42.0, -70.0, 5.5 - TEMPLATE_BASE_FT), (-19.0, -11.0, 8.0 - TEMPLATE_BASE_FT)),
+    'tpl-rear-right': ('house', (95.0, 80.0, 30.0 - TEMPLATE_BASE_FT), (3.0, 5.0, 14.0 - TEMPLATE_BASE_FT)),
 }
 # Close-ups sit inside the orbit limits a viewer level sets; lift them for the shot.
 # The place markers (3D icons and their DOM labels) draw through walls; hide them too.
@@ -92,6 +99,16 @@ def parse_args(argv=None):
 def scratch_data_dir():
     """A fresh, empty data dir in the system temp folder; the environment's CHAUFFEUR_DATA_DIR is never used."""
     return tempfile.mkdtemp(prefix='chauffeur_house_capture_')
+
+
+def capture_library(library):
+    """Use catalogue bytes in the isolated cache, not the live-test beige JPEGs.
+
+    The shared test harness replaces the Library downloader for offline tests.
+    A visual proof must use the ordinary vetted Library URLs and failure path.
+    This still writes only into this capture's fresh TEMP data directory.
+    """
+    library._urlopen = urlopen
 
 
 def _ha_areas(node, found):
@@ -141,7 +158,7 @@ def main(argv=None):
 
     def seed():
         from services import storage, twin_house_saves, twin_library
-        twin_library._urlopen = H.p0view._stub_urlopen
+        capture_library(twin_library)
         storage.patch_settings({'auth_enforce': True})
         storage.add_member(dict(H.PARENT))
         storage.set_member_password(H.PARENT['id'], 'correct horse battery staple')
