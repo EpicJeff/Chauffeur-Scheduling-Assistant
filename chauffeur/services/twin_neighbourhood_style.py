@@ -53,7 +53,9 @@ def kit_catalogue():
     """Public kit metadata, cached until the index or one of its files changes."""
     global _catalogue_cache
     def mtime(path):
-        try: return (path.stat().st_mtime_ns,path.stat().st_size)
+        try:
+            stat = path.stat()
+            return (stat.st_mtime_ns,stat.st_size)
         except OSError: return None
     def warn(identity):
         if identity not in _kit_warnings:
@@ -95,25 +97,27 @@ def _normalise_mix(rows):
     if not rows: return []
     scale = max(r['weight'] for r in rows)
     total = sum(r['weight']/scale for r in rows)
-    result = [{'kit':r['kit'],'weight':round((r['weight']/scale)/total,3)} for r in rows]
-    if sum(r['weight'] for r in result)!=1:
-        result[-1]['weight'] = 1-sum(r['weight'] for r in result[:-1])
-    # Several rounded-up entries can otherwise give a tiny last entry a
-    # negative weight. Borrow the rounding excess from the largest entry.
-    if result[-1]['weight']<0:
+    result = [{'kit':r['kit'],'weight':max(.001,round((r['weight']/scale)/total,3))} for r in rows]
+    result[-1]['weight'] = round(1-sum(r['weight'] for r in result[:-1]),3)
+    # Keep every chosen kit, borrowing any rounding shortfall from the largest.
+    if result[-1]['weight']<.001:
         largest = max(result[:-1],key=lambda r:r['weight'])
-        largest['weight'] = round(largest['weight']+result[-1]['weight'],3)
-        result[-1]['weight'] = 1-sum(r['weight'] for r in result[:-1])
+        largest['weight'] = round(largest['weight']+result[-1]['weight']-.001,3)
+        result[-1]['weight'] = .001
     return result
 
 
-def validate_mix(value, maximum=5):
-    allowed = {r['id'] for r in kit_catalogue()}; seen = set(); rows = []
+def validate_mix(value, maximum=5, allowed=None):
+    if allowed is None: allowed = {r['id'] for r in kit_catalogue()}
+    seen = set(); rows = []
     for row in value if isinstance(value,list) else []:
         if not isinstance(row,dict): continue
         identity,weight = row.get('kit'),row.get('weight')
         if (not isinstance(identity,str) or identity not in allowed or identity in seen
-                or type(weight) not in (int,float) or not math.isfinite(weight) or weight<=0): continue
+                or type(weight) not in (int,float)): continue
+        try: weight = float(weight)
+        except (OverflowError,ValueError): continue
+        if not math.isfinite(weight) or weight<=0: continue
         seen.add(identity); rows.append({'kit':identity,'weight':weight})
         if len(rows)>=maximum: break
     return _normalise_mix(rows)
@@ -128,10 +132,11 @@ def _plan_shape(plan):
     return main,levels,sections,storeys,roof
 
 
-def plan_mix(plan):
+def plan_mix(plan, allowed=None):
     from shapely.geometry import Polygon
     main,levels,_,storeys,roof = _plan_shape(plan)
-    level = next((lv for lv in levels if lv.get('elevation')==0),next(iter(levels),{}))
+    level = min((lv for lv in levels if lv.get('elevation',-1)>=0),
+                key=lambda lv:lv['elevation'],default=next(iter(levels),{}))
     outline = level.get('outline') or []
     area = Polygon(outline).area if len(outline)>=3 else 0
     if storeys==1:
@@ -144,7 +149,7 @@ def plan_mix(plan):
     rows = [{'kit':k,'weight':w} for k,w in zip(ids,weights)]
     if any(o.get('kind') in ('garage','garage_door') for o in main.get('openings',[])):
         min(rows,key=lambda r:r['weight'])['kit'] = 'suburban_garage' if storeys==1 else 'suburban_1990s'
-    allowed = [r['id'] for r in kit_catalogue()]
+    if allowed is None: allowed = [r['id'] for r in kit_catalogue()]
     return _normalise_mix([r for r in rows if r['kit'] in allowed] or [{'kit':k,'weight':1} for k in allowed])
 
 
@@ -184,7 +189,7 @@ def _palette(values, fallback, minimum, maximum):
     return result
 
 
-def plan_profile(plan, reason=None):
+def plan_profile(plan, reason=None, *, allowed=None):
     """Build a fallback from this plan snapshot and the public kit catalogue."""
     plan = plan or {}; main,levels,sections,storeys,roof = _plan_shape(plan)
     pitches = [_number(s.get('pitch'),3,14,6) for s in sections if s.get('pitch') is not None]
@@ -203,7 +208,7 @@ def plan_profile(plan, reason=None):
     window = windows[0] if windows else {}
     head,sill = window.get('head',4.5),window.get('sill',0)
     height = head-sill if type(head) in (int,float) and type(sill) in (int,float) else 4.5
-    p = {'style':'plan','mix':plan_mix(plan),'storeys':{k:float(k==count) for k in ('1','1.5','2')},
+    p = {'style':'plan','mix':plan_mix(plan,allowed=allowed),'storeys':{k:float(k==count) for k in ('1','1.5','2')},
          'roof':roof_mix,'pitch':[min(pitches,default=6),max(pitches,default=6)],
          'overhang_ft':sum(overhangs)/len(overhangs) if overhangs else 1,
          'plate_ft':sum(plates)/len(plates) if plates else 9,
@@ -288,25 +293,27 @@ def _valid(saved):
 def profile(plan, persist=False):
     from services import twin_neighbourhood as tn
     with tn._lock:
-        saved = tn._load(tn._path('style'))
+        saved = dict(tn._load(tn._path('style')))
         if _valid(saved): return {k:v for k,v in saved.items() if k!='hand_mix'}
         if not persist: return plan_profile(plan)
         saved = plan_profile(plan,'Not read yet')
         saved['pending'] = True
-        previous = tn._load(tn._path('style'))
+        previous = dict(tn._load(tn._path('style')))
         tn._write(tn._path('style'),{**_stamp(saved),**({'hand_mix':previous['hand_mix']} if 'hand_mix' in previous else {})})
         return saved
 
 
 def read(*, draft=False):
     from services import twin_neighbourhood as tn
-    with tn._lock: saved = tn._load(tn._path('style'))
+    with tn._lock: saved = dict(tn._load(tn._path('style')))
     valid = _valid(saved)
+    allowed = [r['id'] for r in kit_catalogue()]
     plan = twin_store.current() if draft else twin_store.published()
-    p = {k:v for k,v in saved.items() if k!='hand_mix'} if valid else plan_profile(plan)
-    read_mix = validate_mix(p.get('mix'),len(kit_catalogue()) if p['source']=='plan' else 5) or plan_mix(plan)
-    hand = validate_mix(saved.get('hand_mix'),8)
-    source = p['source'] if p.get('mix') else 'plan'
+    p = {k:v for k,v in saved.items() if k!='hand_mix'} if valid else plan_profile(plan,allowed=allowed)
+    stored_mix = validate_mix(p.get('mix'),len(allowed) if p['source']=='plan' else 5,allowed=allowed)
+    read_mix = stored_mix or plan_mix(plan,allowed=allowed)
+    hand = validate_mix(saved.get('hand_mix'),8,allowed=allowed)
+    source = p['source'] if stored_mix else 'plan'
     return {'profile':p,'mix':hand or read_mix,'read_mix':read_mix,'mix_source':'hand' if hand else source,'running':_LOCK.locked(),
             'kept':valid and not saved.get('pending',False)}
 
@@ -318,7 +325,7 @@ def save_mix(body, *, draft=False):
     mix = validate_mix(body['mix'],8) if body['mix'] is not None else None
     if mix==[]: raise ValueError('Choose at least one known style with a positive weight.')
     with tn._lock:
-        saved = tn._load(tn._path('style'))
+        saved = dict(tn._load(tn._path('style')))
         if mix is None: saved.pop('hand_mix',None)
         else: saved['hand_mix'] = mix
         tn._write(tn._path('style'),saved)
@@ -375,7 +382,7 @@ def _perform(run, renders, cameras, *, draft=False):
         try: twin_cost.record('neighbourhood-style',usage,run)
         except Exception: pass
     with tn._lock:
-        saved = tn._load(tn._path('style'))
+        saved = dict(tn._load(tn._path('style')))
         tn._write(tn._path('style'),{**result,**({'hand_mix':saved['hand_mix']} if 'hand_mix' in saved else {})})
     # Warm the same placement that read() serves, before clients see its new
     # revision. This runs on the style worker; a failed warm leaves GET's retry.

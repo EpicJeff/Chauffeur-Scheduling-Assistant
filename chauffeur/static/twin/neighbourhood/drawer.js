@@ -9,6 +9,7 @@ export function mixText(mix,kits) {
     .map(row=>`${kits.get(row.kit)?.name||row.kit} ${Math.round(row.weight*100)}%`).join(' \u00b7 ');
 }
 const mixKey=mix=>JSON.stringify([...(mix||[])].sort((a,b)=>a.kit.localeCompare(b.kit)));
+const setText=(node,text)=>{if(node&&node.textContent!==text)node.textContent=text;};
 
 export function styleText(data) {
   if(data?.running)return 'Reading the house style\u2026';
@@ -42,9 +43,9 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
     if(add)add.disabled=disabled||!editing||editing.length>=8;
   }
   function renderMix() {
-    if(summary)summary.textContent=mixText(styleData?.mix,kits)+(styleData?.mix_source==='hand'?' (your mix)':'');
+    setText(summary,mixText(styleData?.mix,kits)+(styleData?.mix_source==='hand'?' (your mix)':''));
     const differs=styleData?.mix_source==='hand'&&mixKey(styleData.mix)!==mixKey(styleData.read_mix);
-    if(suggestion){suggestion.hidden=!differs;suggestion.textContent=differs?'The style read suggests: '+mixText(styleData.read_mix,kits):'';}
+    if(suggestion){suggestion.hidden=!differs;setText(suggestion,differs?'The style read suggests: '+mixText(styleData.read_mix,kits):'');}
     if(use)use.hidden=!differs;
     if(editor)editor.hidden=!editing;
     if(edit)edit.hidden=!!editing;
@@ -53,7 +54,10 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
     if(!section||stopped||!allowed)return;
     kitsPromise??=kitsLoader().then(result=>{
       if(!stopped){kits=result.kits;renderMix();}
-      if(result.problems?.length)throw Error('Some neighbourhood styles could not load.');
+      if(result.problems?.length){
+        if(!stopped&&message)message.textContent='Some neighbourhood styles could not load.';
+        if(!result.kits.size)throw Error('Some neighbourhood styles could not load.');
+      }
     }).catch(error=>{kitsPromise=null;if(!stopped&&message)message.textContent=error.message;throw error;});
     return kitsPromise;
   }
@@ -95,7 +99,7 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   function applyStyle(data) {
     if(stopped)return;
     styleData={...styleData,...data};styleRunning=!!data?.running;
-    if(styleLine)styleLine.textContent=styleText(styleCapturing?{running:true}:data);
+    setText(styleLine,styleText(styleCapturing?{running:true}:data));
     renderMix();controls();clearTimeout(stylePoll);
     if(section&&allowed&&data?.mix?.length&&!kits.size)ensureKits().catch(()=>{});
     if(styleRunning&&!styleCapturing&&allowed)stylePoll=setTimeout(reloadStyle,3000);
@@ -178,7 +182,11 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   listen(save,'click',()=>store('/shift',{shift_ft:[x?.value?.trim()?Number(x.value):null,y?.value?.trim()?Number(y.value):null]}));
   listen(reset,'click',()=>store('/shift',{shift_ft:[0,0]}));
   listen(window,'chf-settings-opened',event=>{if(event.detail?.tab==='twin'){reload();reloadStyle();}});
-  listen(document,'chf-twin-update',()=>{if(fetching)reload();reloadStyle();});
+  listen(document,'chf-twin-update',()=>{
+    if(fetching)reload();
+    const drawer=section?.closest('[data-settings-for][data-open]');
+    if(allowed&&drawer&&!section.closest('[hidden]')&&section.getClientRects().length)reloadStyle();
+  });
   listen(document,'twinneighbourhoodchange',controls);
   controls();return {reload,applyStyle,setStyleBusy,stop(){stopped=true;++version;++styleVersion;clearTimeout(poll);clearTimeout(stylePoll);events.abort();}};
 }

@@ -30,6 +30,21 @@ http=422;reply={detail:'Each shift must be between -200 and 200 feet.'};click(no
 http=200;reply={status:'ready',missing:[]};await drawer.reload();
 const mix=[{kit:'colonial',weight:.3},{kit:'ranch',weight:.7}],readMix=[{kit:'bungalow',weight:1}];
 drawer.applyStyle({profile:{style:'Ranch',source:'vision'},mix,mix_source:'hand',read_mix:readMix});
+// Twin revisions fetch style only when the parent settings section is visible.
+const settingsShell=document.createElement('div');settingsShell.setAttribute('data-settings-for','twin');
+document.body.append(settingsShell);settingsShell.append(node('settings'));settingsShell.hidden=true;
+node('settings').getClientRects=()=>[{width:400,height:600}];
+reply={profile:{style:'Ranch',source:'vision'},mix,mix_source:'hand',read_mix:readMix};
+const styleGets=()=>calls.filter(c=>Array.isArray(c)&&c[0].endsWith('/style')).length;
+const closedGets=styleGets();fire(document,'chf-twin-update');await new Promise(r=>setTimeout(r,0));
+assert.equal(styleGets(),closedGets,'closed drawer skips style GET');
+settingsShell.hidden=false;settingsShell.setAttribute('data-open','true');
+fire(document,'chf-twin-update');await new Promise(r=>setTimeout(r,0));
+assert.equal(styleGets(),closedGets+1,'open parent drawer gets style once');
+const originalText=Object.getOwnPropertyDescriptor(Element.prototype,'textContent');let textWrites=0;
+for(const id of ['mix-summary','mix-suggestion','style'])Object.defineProperty(node(id),'textContent',{
+ get(){return originalText.get.call(this);},set(value){textWrites++;originalText.set.call(this,value);},configurable:true});
+drawer.applyStyle(reply);drawer.applyStyle(reply);assert.equal(textWrites,0,'unchanged live text is not rewritten');
 click(node('mix-edit'));await new Promise(r=>setTimeout(r,0));
 assert.equal(node('mix-summary').textContent,'Ranch 70% \u00b7 Colonial 30% (your mix)');
 assert.equal(node('mix-rows').children.length,2);assert.match(node('mix-rows').textContent,/1900-2000/);
@@ -67,11 +82,25 @@ const preview=mountNeighbourhoodDrawer(view,{api,kitsLoader:async()=>({kits})});
 assert.ok(calls.at(-1)[0].endsWith('?draft=1'));preview.applyStyle({mix,mix_source:'hand',read_mix:readMix});await click(node('mix-use'));
 assert.ok(calls.at(-1)[0].endsWith('/style/mix?draft=1'));preview.stop();
 const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
+for(const partial of [true,false]){
+ node('mix-editor').hidden=true;
+ const limited=mountNeighbourhoodDrawer(view,{api,kitsLoader:async()=>{
+   if(!partial)throw Error('Styles unavailable.');
+   return {kits:new Map([['bungalow',kits.get('bungalow')]]),problems:['ranch missing']};
+ }});
+ limited.applyStyle({profile:{style:'Bungalow',source:'vision'},mix:readMix,read_mix:readMix});
+ await click(node('mix-edit'));await new Promise(r=>setTimeout(r,0));
+ assert.equal(node('mix-editor').hidden,!partial);
+ assert.match(node('message').textContent,partial?/Some neighbourhood styles/:/Styles unavailable/);
+ if(partial){assert.equal(node('mix-rows').children.length,1);assert.match(node('mix-rows').textContent,/Bungalow/);}
+ limited.stop();
+}
+const kitCount=JSON.parse(readFileSync(new URL(file('static/twin/neighbourhood/kits/index.json')),'utf8')).kits.length;
 const previousFetch=globalThis.fetch;let kitGets=0;
 globalThis.fetch=async url=>{kitGets++;return {ok:true,json:async()=>JSON.parse(readFileSync(url,'utf8'))};};
 try{
- const [a,b]=await Promise.all([loadKits(),loadKits()]);assert.equal(a,b);assert.equal(a.kits.size,24);
- await loadKits();assert.equal(kitGets,25,'view and drawer share one index and catalogue load');
+ const [a,b]=await Promise.all([loadKits(),loadKits()]);assert.equal(a,b);assert.equal(a.kits.size,kitCount);
+ await loadKits();assert.equal(kitGets,kitCount+1,'view and drawer share one index and catalogue load');
 }finally{globalThis.fetch=previousFetch;}
 console.log('PASS neighbourhood drawer');
 """
