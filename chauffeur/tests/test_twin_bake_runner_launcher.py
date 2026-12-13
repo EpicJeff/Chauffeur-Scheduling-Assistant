@@ -150,7 +150,7 @@ class LauncherTests(unittest.TestCase):
         class Handler(BaseHTTPRequestHandler):
             code = 200
             def do_GET(self):
-                self.server.seen = (self.path, self.headers.get('X-Runner-Token'))
+                self.server.seen = (self.path, self.headers.get('X-Runner-Token'), self.headers.get('User-Agent'))
                 self.send_response(self.code); self.end_headers()
             def log_message(self, *args):
                 pass
@@ -159,7 +159,7 @@ class LauncherTests(unittest.TestCase):
             try:
                 config = {'url': f'http://127.0.0.1:{server.server_port}/ingress/', 'token': 'synthetic'}
                 self.assertEqual(runner.check(config), 0)
-                self.assertEqual(server.seen, ('/ingress/api/house/bake-queue', 'synthetic'))
+                self.assertEqual(server.seen, ('/ingress/api/house/bake-queue', 'synthetic', 'ChauffeurBakeRunner/1.0'))
                 Handler.code = 401
                 self.assertEqual(runner.check(config), 1)
             finally:
@@ -171,7 +171,7 @@ class LauncherTests(unittest.TestCase):
             code = 200
             payload = {'code': 'a' * 32}
             def do_POST(self):
-                self.server.seen = (self.path, self.headers.get('X-Runner-Token'))
+                self.server.seen = (self.path, self.headers.get('X-Runner-Token'), self.headers.get('User-Agent'))
                 self.send_response(self.code); self.end_headers()
                 self.wfile.write(json.dumps(self.payload).encode())
             def log_message(self, *args):
@@ -181,7 +181,7 @@ class LauncherTests(unittest.TestCase):
             try:
                 config = {'url': f'http://127.0.0.1:{server.server_port}/prefix/', 'token': 'synthetic'}
                 self.assertEqual(runner.launch_code(config), ('a' * 32, 200))
-                self.assertEqual(server.seen, ('/prefix/api/house/bake-queue/launch-code', 'synthetic'))
+                self.assertEqual(server.seen, ('/prefix/api/house/bake-queue/launch-code', 'synthetic', 'ChauffeurBakeRunner/1.0'))
                 Handler.payload = {'code': 'bad code'}
                 self.assertEqual(runner.launch_code(config), (None, 200))
                 Handler.code = 401
