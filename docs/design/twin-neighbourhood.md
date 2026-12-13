@@ -287,6 +287,20 @@ Approved by the owner in the chat with this addition. Every template is traced f
 - A style with no usable modern source is flagged to the owner, never filled in by invention.
 - The gallery shows each template beside its source footprint and photo or elevation.
 
+### Proof first and the quality bar (owner, 2026-12-13)
+
+**One plan, end to end, before any more.** One 1990s suburban house is sourced, traced, opened in the editor as a normal house, rendered beside its photo, stretched to a smaller and a larger lot, and placed on the demo street. The owner judges it. Sourcing and tracing for the other styles start only after that.
+
+**A source is good only if it passes every line:**
+1. **Licence** allows tracing and shipping derived data (ODbL, PD, CC0, CC-BY, CC-BY-SA, US government work), and is recorded.
+2. **Evidence for every part.** A footprint with real detail (garage offset, jogs, bays, porch) and a photo of a whole front showing storeys, roof form, dormers, porch, garage and window rhythm. Nothing in the template is guessed; a part with no evidence is left out.
+3. **Consistent.** Footprint and photo agree on width, storeys and garage side, to within what the photo can show; dimensions are plausible for the era (frontage, depth, area, wall heights).
+4. **Typical, not odd.** A common house of its style and era, not a one-off or a heavily altered one.
+5. **Era** known to within a decade.
+6. **Exercises the style.** It carries the features the style is known for (for example dormers for a Cape Cod, a front garage for a 2000s two-storey).
+
+Each candidate is scored against this list in the sources report, and the manager checks the score before tracing.
+
 ### Fit to the lot
 
 - Pick a template by the map outline's class and aspect, rotate it to the front, and mirror it when that fits better.

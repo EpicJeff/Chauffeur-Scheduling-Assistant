@@ -1,0 +1,140 @@
+"""The template-plan contract (static/twin/neighbourhood/templates.js) under Node.
+
+Run from chauffeur/: python tests/test_twin_neighbourhood_templates_js.py
+"""
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from twin_editor_dom import run_node
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def template(outline, cls, tid='ell_1', stretch=None):
+    # An invented template: one ground level whose outline is the footprint.
+    xs, ys = [p[0] for p in outline], [p[1] for p in outline]
+    return {
+        'version': 1, 'id': tid, 'class': cls,
+        'frontage_ft': max(xs) - min(xs), 'depth_ft': max(ys) - min(ys),
+        'stretch': stretch or {'x': [0], 'y': [0]},
+        'optional': [{'id': 'porch', 'chance': 0.6, 'records': ['p0']}],
+        'source': {'kind': 'osm', 'url': 'https://www.openstreetmap.org/way/1', 'licence': 'ODbL', 'era': 1996,
+                   'note': 'invented fixture'},
+        'plan': {'schema': 'chauffeur.twin.plan/2', 'units': 'ft', 'materials': {}, 'site': {}, 'buildings': [{
+            'id': 'b', 'levels': [{'id': 'L0', 'elevation': 0, 'ceiling': 9, 'outline': outline}],
+            'walls': [], 'openings': [], 'porches': [{'id': 'p0'}]}]},
+    }
+
+
+RECT = [[-20, -15], [20, -15], [20, 15], [-20, 15]]
+# L: a 40 x 30 box with its front-right 14 x 10 corner set back.
+ELL = [[-20, -15], [6, -15], [6, -5], [20, -5], [20, 15], [-20, 15]]
+# T: a 40 ft bar at the back, a 16 ft stem to the street.
+TEE = [[-8, -15], [8, -15], [8, 0], [20, 0], [20, 15], [-20, 15], [-20, 0], [-8, 0]]
+# U: two 12 ft arms to the street, a 16 x 12 notch between them.
+YOU = [[-20, -15], [-8, -15], [-8, -3], [8, -3], [8, -15], [20, -15], [20, 15], [-20, 15]]
+
+DRIVER = r"""
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+const t = await import(pathToFileURL(input.root + '/static/twin/neighbourhood/templates.js').href);
+let failed = 0;
+const test = (name, fn) => { try { fn(); console.log('ok', name); } catch (e) { failed++; console.log('FAIL', name, e.message); } };
+const area = p => Math.abs(p.reduce((n,a,i)=>{const b=p[(i+1)%p.length];return n+a[0]*b[1]-a[1]*b[0];},0)/2);
+const S = input.shapes, T = input.templates;
+
+test('outline classes', () => {
+  assert.equal(t.outlineClass(S.rect), 'rectangle');
+  assert.equal(t.outlineClass(S.ell), 'L');
+  assert.equal(t.outlineClass(S.tee), 'T');
+  assert.equal(t.outlineClass(S.you), 'U');
+  // Reversed winding keeps the class.
+  assert.equal(t.outlineClass([...S.ell].reverse()), 'L');
+  assert.equal(t.outlineClass([[0,0],[10,0],[5,8]]), null);
+});
+
+test('valid templates pass', () => {
+  for (const x of Object.values(T)) assert.deepEqual(t.templateProblems(x), [], x.id);
+});
+
+test('problems name the bad field', () => {
+  const ell = T.ell, bad = (patch, want) => {
+    const x = structuredClone(ell); patch(x); assert.ok(t.templateProblems(x).some(p => p.startsWith(want)), want + ' ' + t.templateProblems(x));
+  };
+  bad(x => { x.version = 2; }, 'version');
+  bad(x => { x.class = 'rectangle'; }, 'class');
+  bad(x => { x.source.kind = 'zillow'; }, 'source');
+  bad(x => { x.source.url = 'http://x'; }, 'source');
+  bad(x => { x.source.era = 1700; }, 'source');
+  bad(x => { x.frontage_ft = 30; }, 'frontage_ft');
+  bad(x => { x.stretch.x = [19.5]; }, 'stretch.x');
+  bad(x => { x.stretch.y = []; }, 'stretch.y');
+  bad(x => { x.optional[0].records = ['nope']; }, 'optional');
+  bad(x => { x.optional[0].chance = 2; }, 'optional');
+  bad(x => { x.plan.buildings.push({}); }, 'plan');
+  bad(x => { x.plan.buildings[0].levels[0].outline = x.plan.buildings[0].levels[0].outline.map(([a,b]) => [a+3,b]); }, 'footprint centre');
+  // An owner-drawn template needs no URL.
+  const own = structuredClone(ell); own.source = {kind: 'owner', licence: 'household', era: 2024};
+  assert.deepEqual(t.templateProblems(own), []);
+});
+
+test('stretch shares the change across lines and keeps the centre', () => {
+  assert.equal(t.stretchValue(-20, [0], 8), -24);
+  assert.equal(t.stretchValue(20, [0], 8), 24);
+  assert.equal(t.stretchValue(-5, [-10, 10], 8), -5);  // between two lines: stays put
+  assert.equal(t.stretchValue(-5, [-10, 10], 8) - t.stretchValue(-8, [-10, 10], 8), 3, 'sizes between lines kept');
+  const p = t.stretchPoints(S.ell, {x: [0], y: [0]}, [8, -6]);
+  assert.deepEqual(p[0], [-24, -12]);
+  assert.deepEqual(p[4], [24, 12]);
+  assert.equal(p[1][0] - p[0][0], 34, 'the front run crossing the line takes the whole change');
+});
+
+test('pick prefers the class, honours limits, is deterministic', () => {
+  const all = Object.values(T);
+  const ell = t.pickTemplate(all, S.ell, 'lot-1');
+  assert.equal(ell.id, 'ell_1'); assert.ok(ell.classMatch); assert.deepEqual(ell.delta, [0, 0]);
+  // A 48 x 33 L stretches within ±25% and stays within the area tolerance.
+  const big = S.ell.map(([x,y]) => [x*1.2, y*1.1]), pick = t.pickTemplate(all, big, 'lot-2');
+  assert.equal(pick.id, 'ell_1'); assert.deepEqual(pick.delta.map(v => Math.round(v*100)/100), [8, 3]);
+  assert.ok(Math.abs(pick.areaError) <= t.AREA_TOLERANCE);
+  // Too big for every template: none.
+  assert.equal(t.pickTemplate(all, S.ell.map(([x,y]) => [x*1.4, y]), 'lot-3'), null);
+  // No class match: falls back to any class that fits, and says so.
+  const only = t.pickTemplate([T.rect], S.ell, 'lot-4');
+  assert.ok(only === null || only.classMatch === false);
+  // Deterministic and spread over equal fits.
+  const twins = [T.rect, {...structuredClone(T.rect), id: 'rect_2'}];
+  assert.equal(t.pickTemplate(twins, S.rect, 'k').id, t.pickTemplate(twins, S.rect, 'k').id);
+  const ids = new Set(Array.from({length: 40}, (_, i) => t.pickTemplate(twins, S.rect, 'k' + i).id));
+  assert.equal(ids.size, 2);
+});
+
+test('stretchPlan is the task 36 seam', () => {
+  assert.equal(typeof t.stretchPlan, 'function');
+});
+
+if (failed) { console.log(`${failed} failed`); process.exit(1); }
+console.log('all template contract tests passed');
+"""
+
+
+def main():
+    shapes = {'rect': RECT, 'ell': ELL, 'tee': TEE, 'you': YOU}
+    templates = {
+        'rect': template(RECT, 'rectangle', 'rect_1'),
+        'ell': template(ELL, 'L', 'ell_1'),
+        'tee': template(TEE, 'T', 'tee_1', {'x': [-14, 14], 'y': [-5]}),
+        'you': template(YOU, 'U', 'you_1', {'x': [-14, 14], 'y': [5]}),
+    }
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'shapes': shapes, 'templates': templates})
+    print(out)
+    if code is None:
+        return 0
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())

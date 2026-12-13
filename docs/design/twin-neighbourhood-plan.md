@@ -219,8 +219,17 @@ Tasks 28 and 29 are superseded (28's work is committed as 59c0232f and retired i
 - Audit first: which plan records a template needs (dormers, cross gables, porches and options, awnings, chimneys, garage doors, cladding split, shutters) and how each moves under a stretch.
 - Tests: `tests/test_twin_neighbourhood_templates_js.py`.
 
+**Proof first (owner, 2026-12-13).** Tasks 35 and 36 now prove one plan before any scaling: task 41 sources one 1990s suburban house against the quality bar, task 42 traces it and shows it in the editor, beside its photo, stretched and on the street. Task 35 (all styles) and the rest of 36 wait for the owner's verdict on task 42.
+
+### Task 41: one source, scored (Claude job)
+- 1990s suburban: up to 3 candidates (OSM footprint + Commons photo), each scored on the six lines of the quality bar; recommend one. Report only.
+
+### Task 42: one template end to end (Codex, then manager)
+- `stretchPlan` over every coordinate field; `tools/neighbourhood_template.py`; the chosen source traced as one template; the template opens in the editor through the normal house path; tests that it normalizes, bakes and stretches to 0.8x and 1.2x frontage without an opening, dormer, chimney or porch crossing a stretch line.
+- Manager: render beside the photo, at both stretches and on the demo street; `em.py show`; owner verdict.
+
 ### Task 35: sources (Claude job, then manager)
-- Per style, 3 to 5 sources meeting the era rule (at least 60% 1980 to today, about 25% 1960 to 1980, at most 15% older): OSM footprints from post-1980 subdivisions, Commons PD/CC0/CC-BY photos, US government designs; older from PD plan books and HABS. URL, licence and era each. Styles with no modern source flagged. Style list rebalanced (default weights; up to 4 modern styles added: transitional, builder craftsman revival, modern prairie, 2000s two-storey).
+- After task 42 is accepted. Per style, 3 to 5 sources meeting the era rule (at least 60% 1980 to today, about 25% 1960 to 1980, at most 15% older): OSM footprints from post-1980 subdivisions, Commons PD/CC0/CC-BY photos, US government designs; older from PD plan books and HABS. URL, licence and era each. Styles with no modern source flagged. Style list rebalanced (default weights; up to 4 modern styles added: transitional, builder craftsman revival, modern prairie, 2000s two-storey).
 - Output: `work/sources.json` (in the build folder), then the owner sees the era split.
 
 ### Task 36: template helper and first style end to end (Codex)
