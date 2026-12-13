@@ -209,7 +209,9 @@ def supervise(args, logger, config, once=False):
 
 def runner_request(config, path, method='GET'):
     request = Request(urljoin(config['url'], path), method=method,
-                      headers={'X-Runner-Token': config['token']})
+                      headers={'X-Runner-Token': config['token'],
+                               # Cloudflare (error 1010) refuses urllib's default agent.
+                               'User-Agent': 'ChauffeurBakeRunner/1.0'})
     try:
         with urlopen(request, timeout=15) as response:
             return response.status, response.read()

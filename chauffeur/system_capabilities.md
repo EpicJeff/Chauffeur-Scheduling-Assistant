@@ -1,6 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1129 (2026-12-13).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1130 (2026-12-13).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1130 (2026-12-13, unit-tested: launcher tests assert the header; NOT device-verified, live tunnel not checked): the PC bake runner's launcher sends its own User-Agent (`ChauffeurBakeRunner/1.0`) so the Cloudflare tunnel no longer refuses it with error 1010. Rerun install.ps1 after updating.**
 
 **v2.499.1129 (2026-12-13, live end-to-end in Chrome against the test house on the launch-code flow: Bake, Re-bake all with Cancel, Publish on the PC runner, and no-runner fallback in the tab; after the last cookie-scope fixes only the fallback was rerun live, the runner flows are unit-tested; NOT device-verified): PC bake runner. Lighting bakes and bake-then-publish run on the PC's GPU in a headless Chrome, so the editor tab does not have to stay open.**
 
