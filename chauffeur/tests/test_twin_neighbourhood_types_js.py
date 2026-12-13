@@ -93,6 +93,8 @@ function chimneyChecks(b,label){
   for(const rect of [...porchRects,...b.roof.sections.filter(s=>s.porch).map(s=>s.rect)]){
    assert.ok([0,1].some(k=>Math.min(box[k+2],rect[k+2])-Math.max(box[k],rect[k])<=.05),label+' chimney outside every porch footprint/section');
   }
+ if(axis===0&&c.at[0]<r[0])for(const d of b.roof.sections.filter(s=>s.dormer_of&&s.low_side==='x0'))
+  assert.ok(box[3]<=d.rect[1]-1+.05||box[1]>=d.rect[3]+1-.05,label+' chimney not in front of a dormer');
  for(const o of b.openings){
   const w=b.walls.find(w=>w.id===o.wall),len=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
   if(Math.abs(w.from[axis]-face)>.3||Math.abs(w.to[axis]-face)>.3)continue;
@@ -139,12 +141,22 @@ const faces=[
 for(const kit of kits.values())for(let seed=0;seed<50;seed++)for(const [shape,outline] of chimneyOutlines.entries())for(const ridge of ['along','across'])for(const [j,place] of ['end_wall','side_wall'].entries()){
  const s=houseFromKit(kit,{width_ft:shape===3?40:52,depth_ft:shape===3?20:36},'lot'+seed);
  s.parts=[{...s.parts[0],rect:shape===3?[-20,-10,20,10]:[-26,-18,26,18]}];s.parts[0].roof.ridge=ridge;s.chimney={place,material:'brick'};
- s.garage=null;s.porch=null;s.door.place='centre';
+ s.garage=null;s.porch=null;s.dormers=null;s.door.place='centre';
  const b=specPlan(s,{outline}).buildings[0],c=b.chimneys[0],r=b.roof.sections[0].rect;
  chimneyChecks(b,`face-order/${shape}/${ridge}/${place}`);
  const axis=c.size_ft[0]===2?0:1,face='xy'[axis]+(c.at[axis]<r[axis]?'0':'1');
  assert.equal(face,faces[shape][ridge][j],`chosen face/${shape}/${ridge}/${place}`);
  if(ridge==='across'&&place==='end_wall'&&face==='x0')assert.equal(c.at[1],r[1]+(r[3]-r[1])/3,'off-centre side fallback');
+}
+// Across-ridge dormers on the x0 slope push a side stack off that wall.
+for(const count of [1,2,3])for(const place of ['end_wall','side_wall']){
+ const s=houseFromKit(kits.get('ranch'),{width_ft:36,depth_ft:52},'dormers'+count);
+ s.parts=[{...s.parts[0],rect:[-18,-26,18,26],roof:{...s.parts[0].roof,ridge:'across'}}];
+ s.garage=null;s.porch=null;s.door.place='centre';s.dormers={count,form:'gable'};s.chimney={place,material:'brick'};
+ const b=specPlan(s).buildings[0];
+ assert.equal(b.roof.sections.filter(s=>s.dormer_of).length,count,'dormers built');
+ chimneyChecks(b,`dormers/${count}/${place}`);
+ if(place==='side_wall')assert.ok(count%2===0||b.chimneys[0].at[0]>-18,'centred side stack moves off a dormer');
 }
 // A wrap porch blocks the left fallback after the back gable is obstructed.
 {

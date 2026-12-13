@@ -333,7 +333,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
     if(place==='ridge')chimneys.push({at:ridge?[x0+(x1-x0)/3,cy]:[cx,y0+(y1-y0)/3],size_ft:[2.5,2]});
     else {
       // Street-facing y0 is never a candidate. Try the requested face, the
-      // opposite gable, then off-centre back/side positions, each just once.
+      // opposite gable, then the remaining non-street faces, each just once.
       const right={at:[x1+1,ridge?cy:y0+(y1-y0)/3],axis:0};
       const left={at:[x0-1,ridge?cy:y0+(y1-y0)/3],axis:0};
       const back={at:[ridge?x0+(x1-x0)/3:cx,y1+1],axis:1};
@@ -341,6 +341,9 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       const candidates=ridge?(place==='end_wall'?[right,left,back]:[back,right,left])
         :(place==='end_wall'?[back,left,right]:[side,back,left,right]);
       const obstacles=[...solid.map(b=>b.rect),...porches.map(p=>bounds(p.polygon)),...sections.filter(s=>s.porch).map(s=>s.rect)];
+      // Across-ridge dormers sit on the x0 slope from its wall line; keep a
+      // stack (plus 1 ft) out from in front of each one.
+      for(const d of dormerSpans(s))if(d.across)obstacles.push([d.rect[0]-3,d.rect[1]-1,d.rect[2],d.rect[3]+1]);
       for(const candidate of candidates){
         const {at,axis}=candidate,along=1-axis,size_ft=axis?[4,2]:[2,4];
         const box=[at[0]-size_ft[0]/2,at[1]-size_ft[1]/2,at[0]+size_ft[0]/2,at[1]+size_ft[1]/2];
@@ -354,7 +357,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
           const centre=w.from[along]+(w.to[along]-w.from[along])*o.at/length;
           return Math.abs(centre-at[along])<3+o.width/2+(o.kind==='door'?2:1);
         }))continue;
-        chimneyWall={axis,face:at[axis]<main.rect[axis]?main.rect[axis]:main.rect[axis+2],at};
+        chimneyWall={axis,face,at};
         chimneys.push({at,size_ft});break;
       }
     }
@@ -387,11 +390,18 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       for(const o of e.placed.filter(o=>o.kind==='window'))emit(e,o);
     }
   }
+  function dormerSpans(s){
+    if(!spec.dormers)return [];
+    const [x0,y0,x1,y1]=s.rect,across=s.ridge==='y',length=across?y1-y0:x1-x0,span=across?x1-x0:y1-y0;
+    const depth=span/2,width=Math.min(6,length/(spec.dormers.count+1)-2);
+    if(width<3||depth<3)return [];
+    return Array.from({length:spec.dormers.count},(_,i)=>{const c=(across?y0:x0)+length*(i+1)/(spec.dormers.count+1);
+      return {across,width,rect:across?[x0,c-width/2,x0+depth,c+width/2]:[c-width/2,y0,c+width/2,y0+depth]};});
+  }
   if(spec.dormers){
-    const s=sections[0],[x0,y0,x1,y1]=s.rect,across=s.ridge==='y',length=across?y1-y0:x1-x0,span=across?x1-x0:y1-y0;
-    const depth=span/2,width=Math.min(6,length/(spec.dormers.count+1)-2),pitch=Math.max(1,Math.min(6,(ridgeHeight(s)-s.plate-1)*24/Math.max(3,width)));
-    if(width>=3&&depth>=3)for(let i=0;i<spec.dormers.count;i++){
-      const c=(across?y0:x0)+length*(i+1)/(spec.dormers.count+1),rect=across?[x0,c-width/2,x0+depth,c+width/2]:[c-width/2,y0,c+width/2,y0+depth];
+    const s=sections[0],width=Math.min(6,(s.ridge==='y'?s.rect[3]-s.rect[1]:s.rect[2]-s.rect[0])/(spec.dormers.count+1)-2);
+    const pitch=Math.max(1,Math.min(6,(ridgeHeight(s)-s.plate-1)*24/Math.max(3,width)));
+    for(const [i,{across,rect}] of dormerSpans(s).entries()){
       const d={id:'d'+i,roof:s.roof,level:s.level,rect,ridge:across?'x':'y',kind:spec.dormers.form,plate:s.plate,pitch,low_side:across?'x0':'y0',overhang:.25,dormer_of:copy(s.rect),gutters:{x0:false,x1:false,y0:false,y1:false}};
       d.plate-=Math.max(0,ridgeHeight(d)-ridgeHeight(s)+1);sections.push(d);
     }
