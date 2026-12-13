@@ -1215,6 +1215,36 @@
                         </div>
                     </details>
 
+                    <details id="bake-runner" class="mb-6 bg-gray-900/50 rounded-xl border border-gray-700"
+                             @toggle="if ($event.target.open) loadRunnerTokenStatus()">
+                        <summary class="cursor-pointer px-4 py-3 font-semibold text-blue-200">Bake runner</summary>
+                        <div class="px-4 pb-4 space-y-3 text-sm">
+                            <p class="text-gray-400">Give the PC bake runner a token so it can bake the house in the background.</p>
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <button type="button" @click="rotateRunnerToken()" :disabled="runnerBusy"
+                                    class="bg-blue-700 hover:bg-blue-600 disabled:opacity-40 px-4 py-2 rounded font-semibold text-sm">
+                                    <span x-text="runnerTokenSet ? 'Generate a new token' : 'Generate a token'"></span>
+                                </button>
+                                <button type="button" @click="revokeRunnerToken()" x-show="runnerTokenSet" :disabled="runnerBusy"
+                                    class="bg-red-900/60 hover:bg-red-800 px-3 py-1 rounded text-xs">Revoke</button>
+                                <span class="text-xs px-2 py-1 rounded-full"
+                                      :class="runnerTokenSet ? 'bg-green-900/50 text-green-300' : 'bg-gray-700 text-gray-400'"
+                                      x-text="runnerTokenSet ? 'token set' : 'no token yet'"></span>
+                            </div>
+                            <p x-show="runnerTokenSet && !runnerToken" class="text-xs text-gray-500">
+                                A token is set. Generate a new one if you need it, which replaces the old one immediately.</p>
+                            <div x-show="runnerToken" class="p-3 bg-gray-900 rounded border border-gray-700">
+                                <p class="text-xs text-gray-400 mb-1">Copy this token into the PC bake runner setup. It is shown only now.</p>
+                                <div class="flex items-center gap-2">
+                                    <input type="text" :value="runnerToken" readonly
+                                        class="bg-gray-800 border border-gray-600 rounded p-2 text-xs text-gray-300 flex-1 font-mono">
+                                    <button type="button" @click="copyRunnerToken()"
+                                        class="bg-gray-700 hover:bg-gray-600 px-3 py-2 rounded text-xs">Copy</button>
+                                </div>
+                            </div>
+                        </div>
+                    </details>
+
                     {% include 'components/control_rules.html' %}
                     <details id="voice-identity" class="mb-6 bg-gray-900/50 rounded-xl border border-gray-700"
                              @toggle="if ($event.target.open) loadVoiceIdentity()">
@@ -2702,6 +2732,7 @@
                 deviceRoomBusy: {},
                 pairCode: '', pairLabel: '', pairFound: null,  // auth arc S6
                 serviceToken: '', serviceBusy: false,          // auth arc S7
+                runnerToken: '', runnerTokenSet: false, runnerBusy: false,
                 // This panel owns these keys and POSTs only these keys — the
                 // decentralisation rule. config.html otherwise keeps flat
                 // camelCase properties; a small object here keeps the auth
@@ -4313,6 +4344,7 @@
                     } catch (e) { this.voiceError = e.message; }
                 },
                 loadAuthSettings(data) {
+                    this.loadRunnerTokenStatus();
                     this.authSettings = {
                         smtp_use_intake: data.smtp_use_intake === true,
                         smtp_host: data.smtp_host || '',
@@ -4395,6 +4427,45 @@
                             })
                         });
                     } catch (e) { showGlobalAlert('Could not save that setting.'); }
+                },
+
+                async loadRunnerTokenStatus() {
+                    try {
+                        const r = await fetch('api/account/runner-token');
+                        if (r.ok) this.runnerTokenSet = !!(await r.json()).set;
+                    } catch (e) { /* can retry by reopening the row */ }
+                },
+                async rotateRunnerToken() {
+                    if (this.runnerTokenSet && !await promptConfirm('Replace the bake runner token',
+                        'The current token stops working immediately. Copy the new token into the PC runner setup to reconnect it.', 'Replace')) return;
+                    this.runnerBusy = true;
+                    try {
+                        const r = await fetch('api/account/runner-token', { method: 'POST' });
+                        const d = await r.json();
+                        if (!r.ok) { showGlobalAlert(d.detail || 'Could not generate a token.'); return; }
+                        this.runnerToken = d.runner_token;
+                        this.runnerTokenSet = true;
+                    } catch (e) { showGlobalAlert('Could not reach the server.'); }
+                    finally { this.runnerBusy = false; }
+                },
+                async revokeRunnerToken() {
+                    if (!await promptConfirm('Revoke the bake runner token',
+                        'The PC runner will disconnect until you give it a new token.', 'Revoke')) return;
+                    this.runnerBusy = true;
+                    try {
+                        const r = await fetch('api/account/runner-token', { method: 'DELETE' });
+                        const d = await r.json();
+                        if (!r.ok) { showGlobalAlert(d.detail || 'Could not revoke the token.'); return; }
+                        this.runnerToken = '';
+                        this.runnerTokenSet = false;
+                    } catch (e) { showGlobalAlert('Could not reach the server.'); }
+                    finally { this.runnerBusy = false; }
+                },
+                async copyRunnerToken() {
+                    try {
+                        await navigator.clipboard.writeText(this.runnerToken);
+                        showGlobalAlert('Token copied.');
+                    } catch (e) { showGlobalAlert('Copy failed — select the token and copy it by hand.'); }
                 },
 
                 // Argyle's credential (auth arc S7)

@@ -1,0 +1,159 @@
+"""Scoped runner credentials and bake queue endpoints, through the real app."""
+import hashlib
+from pathlib import Path
+import subprocess
+import traceback
+from unittest.mock import patch
+
+from test_twin_publish import seed, moved, ts, KEY
+from test_twin_ha_routes import Ctx
+from services import auth, storage
+
+QUEUE = '/api/house/bake-queue'
+TOKEN = '/api/account/runner-token'
+
+
+def mint(c):
+    response = c.client.post(TOKEN, headers=c.mum)
+    assert response.status_code == 200, response.text
+    return response.json()['runner_token']
+
+
+def test_token_lifecycle():
+    seed()
+    with Ctx() as c:
+        c.extra['service_local_grace'] = False
+        storage.patch_settings({'bake_runner_token_hash': None, 'queue_test_keep': 'kept'})
+        assert c.client.get(TOKEN, headers=c.mum).json() == {'set': False}
+        token = mint(c)
+        assert storage.get_settings()['bake_runner_token_hash'] == hashlib.sha256(token.encode()).hexdigest()
+        assert token not in str(storage.get_settings())
+        assert storage.get_settings()['queue_test_keep'] == 'kept'
+        assert c.client.get(TOKEN, headers=c.mum).json() == {'set': True}
+        headers = {'X-Runner-Token': token}
+        assert c.client.get(QUEUE, headers=headers).status_code == 200
+        mint(c)
+        assert c.client.get(QUEUE, headers=headers).status_code == 401
+        headers = {'X-Runner-Token': mint(c)}
+        assert c.client.delete(TOKEN, headers=c.mum).status_code == 200
+        assert 'bake_runner_token_hash' not in storage.get_settings()
+        assert c.client.get(QUEUE, headers=headers).status_code == 401
+
+
+def test_runner_scope_including_audit_and_page_query():
+    seed()
+    with Ctx() as c, patch('services.twin_site.start_bearing_job'):
+        token = mint(c)
+        headers = {'X-Runner-Token': token}
+        assert c.client.get('/api/house/twin?draft=1', headers=headers).status_code == 200
+        assert auth.identify({}, {'runner_token': token}).get('runner') is True
+        assert auth.resolve('GET', '/house/twin/bake-runner') == auth.PARENTS
+        assert auth.check_request('GET', '/house/twin/bake-runner', {}, {'runner_token': token}) is None
+        for path in ('/api/house/twin/publish', '/api/house/twin/draft/reset', QUEUE,
+                     QUEUE + '/jobs/fake/cancel', TOKEN, '/api/settings'):
+            for enforcing in (True, False):
+                c.extra['auth_enforce'] = enforcing
+                result = c.client.post(path, headers=headers, json={})
+                assert result.status_code == 403, (path, enforcing, result.text)
+        for method in ('get', 'delete'):
+            assert getattr(c.client, method)(TOKEN, headers=headers).status_code == 403
+        assert auth.check_request('GET', '/unclassified', {'x-runner-token': token}, {})['status'] == 403
+        expected = {(m, p) for m, p, *_ in auth.RULES if m == 'GET' and p.startswith('/api/house/')}
+        assert expected <= auth.RUNNER_ROUTES
+        # StaticFiles is a public mount, independent of the page's query token.
+        assert c.client.get('/static/twin/bake/bake_clock.js').status_code == 200
+
+
+def test_http_queue_and_bake_uploads():
+    seed()
+    with Ctx() as c, patch('services.twin_site.start_bearing_job'):
+        token = mint(c)
+        headers = {'X-Runner-Token': token, 'X-Bake-Owner': 'pc-test'}
+        assert c.client.post(QUEUE + '/claim', headers=c.mum, json={'runner': 'pc-test'}).status_code == 403
+        response = c.client.post(QUEUE, headers=c.mum, json={'round': ts.current_id(), 'key': KEY, 'publish': True})
+        assert response.status_code == 200, response.text
+        job = response.json()
+        assert job['asked_by'] == 'mum'
+        original_plan = ts.current()
+        base = QUEUE + '/jobs/' + job['id']
+        moved()
+        house = c.client.get(base + '/house', headers=headers)
+        assert house.status_code == 200, house.text
+        house = house.json()
+        assert house['round'] == job['round'] != ts.current_id()
+        assert house['plan'] == original_plan
+        assert house['lighting'] == ts.round_lighting(job['round'])
+        assert house['revision']['round'] == job['round']
+        assert all(k in house for k in ('plan', 'round', 'lighting', 'kit_id', 'site', 'stage', 'revision', 'job'))
+        for runner in ('', 'has space', 'x' * 65, None, 10):
+            assert c.client.post(QUEUE + '/claim', headers=headers, json={'runner': runner}).status_code == 400
+        result = c.client.post(QUEUE + '/claim', headers=headers, json={'runner': 'pc-test'})
+        assert result.status_code == 200 and result.json()['job']['id'] == job['id'], result.text
+        assert c.client.post(base + '/progress', headers=headers,
+                             json={'runner': 'other', 'done': 0, 'total': 1, 'phase': 'bake'}).status_code == 409
+        result = c.client.post(base + '/progress', headers=headers,
+                               json={'runner': 'pc-test', 'done': 1, 'total': 1, 'phase': 'bake'})
+        assert result.json() == {'cancel': False}, result.text
+        lease = c.client.post('/api/house/bakes/' + KEY + '/lease', headers=headers, json={'owner': 'pc-test'})
+        assert lease.status_code == 200, lease.text
+        # The bake service validates real PNG bytes; reuse its tiny valid fixture.
+        from test_twin_bakes import png
+        page = c.client.post('/api/house/bakes/' + KEY + '/0.png', headers=headers, content=png())
+        assert page.status_code == 200, page.text
+        manifest = c.client.put('/api/house/bakes/' + KEY, headers=headers,
+                                json={'pages': 1, 'lights': {}, 'round': job['round'], 'complete': True})
+        assert manifest.status_code == 200, manifest.text
+        result = c.client.post(base + '/finish', headers=headers, json={'runner': 'pc-test', 'ok': True})
+        assert result.status_code == 200, result.text
+        assert result.json()['state'] == 'done' and result.json()['publish_result'] == 'skipped-draft-changed'
+        assert c.client.get(QUEUE + '/jobs/missing/house', headers=headers).status_code == 404
+
+
+def test_config_token_controls_execute():
+    source = Path('templates/config.html').read_text(encoding='utf-8')
+    methods = source[source.index('async loadRunnerTokenStatus()'):source.index("// Argyle's credential (auth arc S7)")]
+    script = r'''
+const assert = require('node:assert/strict');
+let consent = true, fail = false, copied, calls = [];
+global.promptConfirm = async () => consent;
+global.showGlobalAlert = () => {};
+Object.defineProperty(globalThis, 'navigator', {value: {clipboard: {writeText: async t => {copied = t;}}}, configurable: true});
+global.fetch = async (path, options = {}) => {
+  calls.push([path, options.method || 'GET']);
+  return {ok: !fail, json: async () => ({set: true, runner_token: 'synthetic-test-token', detail: 'test error'})};
+};
+const app = {runnerToken: '', runnerTokenSet: false, runnerBusy: false, METHODS};
+(async () => {
+  await app.loadRunnerTokenStatus(); assert.equal(app.runnerTokenSet, true);
+  await app.rotateRunnerToken(); assert.equal(app.runnerToken, 'synthetic-test-token'); assert.equal(app.runnerBusy, false);
+  await app.copyRunnerToken(); assert.equal(copied, app.runnerToken);
+  consent = false; const count = calls.length;
+  await app.rotateRunnerToken(); await app.revokeRunnerToken(); assert.equal(calls.length, count);
+  consent = true; fail = true; await app.revokeRunnerToken(); assert.equal(app.runnerTokenSet, true); assert.equal(app.runnerBusy, false);
+  fail = false; await app.revokeRunnerToken(); assert.equal(app.runnerTokenSet, false); assert.equal(app.runnerToken, '');
+  assert.equal(calls.at(-1)[1], 'DELETE');
+})().catch(e => {console.error(e); process.exitCode = 1;});
+'''.replace('METHODS', methods)
+    result = subprocess.run(['node', '-'], input=script, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    with Ctx() as c:
+        response = c.client.get('/config', headers=c.mum)
+        assert response.status_code == 200 and 'id="bake-runner"' in response.text
+
+
+def run():
+    tests = [fn for name, fn in globals().items() if name.startswith('test_')]
+    failed = 0
+    for fn in tests:
+        try:
+            fn()
+            print('PASS', fn.__name__)
+        except Exception:
+            failed += 1
+            traceback.print_exc()
+    print(f'{len(tests) - failed}/{len(tests)} passed')
+    return bool(failed)
+
+
+if __name__ == '__main__':
+    raise SystemExit(run())

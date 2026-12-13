@@ -472,6 +472,9 @@ ENTRIES: List[dict] = [
        'The credential the Home Assistant integration presents. Paste it into '
        'the Chauffeur integration in HA after generating it.',
        page='config', anchor='people'),
+    _e('bake_runner_token_hash', 'integrations', 'Bake runner token',
+       'The hashed credential for the PC bake runner. Generate or revoke it beside Argyle\'s token.',
+       page='config', anchor='bake-runner', ui_marker='runnerTokenSet'),
     _e('service_local_grace', 'integrations', 'Trust local requests',
        'While on, anything reaching Chauffeur from your own network without a '
        'token is treated as Argyle. Turn it off once the Home Assistant '

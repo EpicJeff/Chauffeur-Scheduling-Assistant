@@ -33,6 +33,7 @@ Identity is resolved but NOT yet enforced or derived from — S2 makes the token
 the identity everywhere and stops trusting the client-asserted member id the
 PWA sends today.
 """
+import hashlib
 import hmac
 import time
 from typing import Optional
@@ -155,6 +156,9 @@ RULES = [
     (ANY, '/api/account/devices', PARENTS, None),
     (ANY, '/api/account/devices/*', PARENTS, None),
     ('POST', '/api/account/service-token', PARENTS, None),
+    ('GET', '/api/account/runner-token', PARENTS, None),
+    ('POST', '/api/account/runner-token', PARENTS, None),
+    ('DELETE', '/api/account/runner-token', PARENTS, None),
     ('POST', '/api/account/set-password', ANYONE, None),
     ('POST', '/api/account/login', ANYONE, None),
     ('POST', '/api/account/forgot', ANYONE, None),
@@ -271,6 +275,7 @@ RULES = [
     (ANY, '/drive_setup', ANYONE, None),
     (ANY, '/kitchen', ANYONE, None),
     (ANY, '/house', ANYONE, None),
+    ('GET', '/house/twin/bake-runner', PARENTS, None),
     (ANY, '/house/twin', ANYONE, None),
     (ANY, '/house/editor', ANYONE, None),
     (ANY, '/house/library', ANYONE, None),
@@ -495,6 +500,13 @@ RULES = [
     ('GET', '/api/house/atlases/{key}', WALL_OR_SERVICE, None),
     ('PUT', '/api/house/atlases/{key}', PARENTS, None),
     ('GET', '/api/house/bakes', PARENTS, None),
+    ('GET', '/api/house/bake-queue', PARENTS, None),
+    ('POST', '/api/house/bake-queue', PARENTS, None),
+    ('POST', '/api/house/bake-queue/claim', PARENTS, None),
+    ('GET', '/api/house/bake-queue/jobs/{job_id}/house', PARENTS, None),
+    ('POST', '/api/house/bake-queue/jobs/{job_id}/progress', PARENTS, None),
+    ('POST', '/api/house/bake-queue/jobs/{job_id}/finish', PARENTS, None),
+    ('POST', '/api/house/bake-queue/jobs/{job_id}/cancel', PARENTS, None),
     ('POST', '/api/house/bakes/{key}/{page}.png', PARENTS, None),
     ('GET', '/api/house/bakes/{key}/{page}.png', WALL_OR_SERVICE, None),
     ('POST', '/api/house/bakes/{key}/grid/{name}.bin', PARENTS, None),
@@ -720,6 +732,20 @@ RULES = [
     (ANY, '/api/sendspin/*', SIGNED_IN, 'music'),
 ]
 
+# A runner's parent tier is deliberately limited, even during auth audit mode.
+# Compute reads from the table so future classified house reads work too.
+RUNNER_ROUTES = {(method, path) for method, path, *_ in RULES
+                 if method == 'GET' and path.startswith('/api/house/')} | {
+    ('POST', '/api/house/bakes/{key}/{page}.png'),
+    ('POST', '/api/house/bakes/{key}/grid/{name}.bin'),
+    ('POST', '/api/house/bakes/{key}/lease'),
+    ('PUT', '/api/house/bakes/{key}'),
+    ('POST', '/api/house/bake-queue/claim'),
+    ('POST', '/api/house/bake-queue/jobs/{job_id}/progress'),
+    ('POST', '/api/house/bake-queue/jobs/{job_id}/finish'),
+    ('GET', '/house/twin/bake-runner'),
+}
+
 
 def _rule_matches(rule_method, rule_path, method, path):
     if rule_method != ANY and rule_method != method:
@@ -897,6 +923,16 @@ def identify(headers, query) -> dict:
                 person['device'] = row
                 return person
             return {'tier': DEVICE, 'device': row, 'member': None}
+
+    runner = headers.get('x-runner-token') or query.get('runner_token')
+    if runner:
+        try:
+            expected = (storage.get_settings() or {}).get('bake_runner_token_hash')
+        except Exception:
+            expected = None
+        digest = hashlib.sha256(str(runner).encode()).hexdigest()
+        if expected and hmac.compare_digest(digest, str(expected)):
+            return {'tier': PARENT, 'member': None, 'runner': True}
 
     service = headers.get('x-service-token') or query.get('service_token')
     if service:
@@ -1093,6 +1129,9 @@ def check_request(method: str, path_template: str, headers, query) -> Optional[d
     have said."""
     allowed = resolve(method, path_template)
     who = identify(headers, query)
+
+    if who.get('runner') and (method, path_template) not in RUNNER_ROUTES:
+        return {'status': 403, 'needs': ['bake runner scope'], 'saw': PARENT}
 
     if allowed is None:
         # Unclassified: the table is wrong. Record it loudly; never deny on it,

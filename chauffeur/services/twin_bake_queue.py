@@ -1,0 +1,208 @@
+"""Single-runner bake queue, persisted beside the bake keys.
+
+Read on every operation so the disk is the only state to recover on restart.
+Lock order is lifecycle -> store -> queue -> bakes, matching publish/store reads.
+"""
+from copy import deepcopy
+import json
+import re
+import secrets
+import threading
+import time
+
+from services import twin_bakes, twin_publish, twin_store
+
+_LOCK = threading.RLock()
+_UNFINISHED = {'queued', 'running'}
+
+
+def _now():
+    return time.time()
+
+
+def _path():
+    return twin_bakes._directory('0' * 16).parent / 'bake_queue.json'
+
+
+def _load():
+    try:
+        return json.loads(_path().read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {'jobs': [], 'runner': {'name': None, 'last_seen': None}}
+
+
+def _save(state):
+    unfinished = [j for j in state['jobs'] if j['state'] in _UNFINISHED]
+    finished = sorted((j for j in state['jobs'] if j['state'] not in _UNFINISHED),
+                      key=lambda j: j['updated'], reverse=True)[:10]
+    state['jobs'] = unfinished + finished
+    twin_store.atomic_json(_path(), state)
+
+
+def _job(state, job_id):
+    for job in state['jobs']:
+        if job['id'] == job_id:
+            return job
+    raise LookupError('Bake job not found.')
+
+
+def check_runner(runner):
+    if not isinstance(runner, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,64}', runner):
+        raise ValueError('Invalid bake runner name.')
+    return runner
+
+
+def _seen(state, runner, now):
+    state['runner'] = {'name': runner, 'last_seen': now}
+
+
+def _stale(state, now):
+    changed = False
+    for job in state['jobs']:
+        heartbeat = job['heartbeat']
+        if job['state'] == 'running' and (heartbeat is None or now - heartbeat >= 120):
+            job.update(state='cancelled' if job['cancel_requested'] else 'queued',
+                       claimed_by=None, heartbeat=None, updated=now)
+            changed = True
+    return changed
+
+
+def _claimed(state, job_id, runner):
+    check_runner(runner)
+    job = _job(state, job_id)
+    if job['state'] != 'running' or job['claimed_by'] != runner:
+        raise PermissionError('This runner has not claimed the bake job.')
+    return job
+
+
+def enqueue(round_id, key, publish, asked_by):
+    twin_bakes.check_key(key)
+    if type(round_id) is not int:
+        raise ValueError('Choose a house round.')
+    if type(publish) is not bool:
+        raise ValueError('Publish must be a boolean.')
+    with twin_store.LIFECYCLE, twin_store._LOCK, _LOCK:
+        if not any(r['id'] == round_id for r in twin_store.rounds()):
+            raise LookupError('House round not found.')
+        state, now = _load(), _now()
+        for job in state['jobs']:
+            if job['state'] in _UNFINISHED and job['round'] == round_id and job['key'] == key:
+                if publish and not job['publish']:
+                    job.update(publish=True, updated=now)
+                    _save(state)
+                return deepcopy(job)
+        for job in state['jobs']:
+            if job['state'] == 'queued':
+                job.update(state='cancelled', error='replaced', updated=now)
+            elif job['state'] == 'running':
+                job.update(cancel_requested=True, updated=now)
+        job = {'id': secrets.token_hex(8), 'round': round_id, 'key': key,
+               'publish': publish, 'state': 'queued',
+               'progress': {'done': 0, 'total': 0, 'phase': 'queued'},
+               'asked_by': asked_by, 'created': now, 'updated': now,
+               'claimed_by': None, 'heartbeat': None, 'cancel_requested': False,
+               'error': None, 'publish_result': None}
+        state['jobs'].insert(0, job)
+        _save(state)
+        return deepcopy(job)
+
+
+def claim(runner):
+    check_runner(runner)
+    with _LOCK:
+        state, now = _load(), _now()
+        _seen(state, runner, now)
+        _stale(state, now)
+        job = None
+        if not any(j['state'] == 'running' for j in state['jobs']):
+            queued = [j for j in state['jobs'] if j['state'] == 'queued']
+            if queued:
+                job = min(queued, key=lambda j: j['created'])
+                job.update(state='running', claimed_by=runner, heartbeat=now, updated=now)
+        _save(state)
+        return deepcopy(job)
+
+
+def progress(job_id, runner, done, total, phase):
+    if (type(done) is not int or type(total) is not int or not 0 <= done <= total
+            or not isinstance(phase, str) or len(phase) > 300):
+        raise ValueError('Invalid bake progress.')
+    with _LOCK:
+        state, now = _load(), _now()
+        job = _claimed(state, job_id, runner)
+        _seen(state, runner, now)
+        job.update(heartbeat=now, updated=now, progress={'done': done, 'total': total, 'phase': phase})
+        _save(state)
+        return {'cancel': job['cancel_requested']}
+
+
+def finish(job_id, runner, ok, error=None):
+    if type(ok) is not bool or (error is not None and not isinstance(error, str)):
+        raise ValueError('Invalid bake result.')
+    with twin_store.LIFECYCLE, twin_store._LOCK, _LOCK:
+        state, now = _load(), _now()
+        job = _claimed(state, job_id, runner)
+        _seen(state, runner, now)
+        job.update(updated=now, heartbeat=now)
+        if job['cancel_requested']:
+            job['state'] = 'cancelled'
+        elif not ok:
+            job.update(state='failed', error=error[:300] if error is not None else None)
+        else:
+            try:
+                manifest = twin_bakes.read_manifest(job['key'])
+            except (OSError, ValueError):
+                manifest = None
+            lighting = twin_store.round_lighting(job['round'])
+            ready = (isinstance(manifest, dict) and manifest.get('complete') is True
+                     and type(manifest.get('round')) is int and lighting is not None
+                     and lighting == twin_store.round_lighting(manifest['round']))
+            if not ready:
+                job.update(state='failed', error='manifest-incomplete')
+            else:
+                job['state'] = 'done'
+                if job['publish']:
+                    if twin_store.current_id() != job['round']:
+                        job['publish_result'] = 'skipped-draft-changed'
+                    else:
+                        try:
+                            twin_publish.publish(job['round'], job['key'])
+                            job['publish_result'] = 'published'
+                        except twin_publish.PublishError:
+                            job['publish_result'] = 'skipped-not-ready'
+        _save(state)
+        return deepcopy(job)
+
+
+def cancel(job_id):
+    with _LOCK:
+        state = _load()
+        job = _job(state, job_id)
+        if job['state'] == 'queued':
+            job.update(state='cancelled', updated=_now())
+        elif job['state'] == 'running':
+            job.update(cancel_requested=True, updated=_now())
+        _save(state)
+        return deepcopy(job)
+
+
+def get(job_id):
+    with _LOCK:
+        return deepcopy(_job(_load(), job_id))
+
+
+def status():
+    with twin_store._LOCK, _LOCK:
+        state, now = _load(), _now()
+        if _stale(state, now):
+            _save(state)
+        runner = state['runner']
+        connected = runner['last_seen'] is not None and now - runner['last_seen'] <= 30
+        active = next((j for j in state['jobs'] if j['state'] == 'running'), None)
+        if active is None:
+            queued = [j for j in state['jobs'] if j['state'] == 'queued']
+            active = min(queued, key=lambda j: j['created']) if queued else None
+        return deepcopy({'runner': {**runner, 'connected': connected}, 'active': active,
+                         'recent': sorted((j for j in state['jobs'] if j['state'] not in _UNFINISHED),
+                                          key=lambda j: j['updated'], reverse=True)[:10],
+                         'draft_round': twin_store.current_id()})

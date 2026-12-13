@@ -301,6 +301,13 @@ def seed_ortho_views():
     twin_store.update_model(lambda before: twin_model_bridge.assemble(demo_plan())[0], 'edit', note='demo orthographic views')
 
 
+def seed_bake_runner_token():
+    """A set-token status for the config shot, without a usable runner secret."""
+    _require_demo_storage('demo bake runner token seed')
+    from services import storage
+    storage.patch_settings({'bake_runner_token_hash': '0' * 64})
+
+
 def seed_publish_draft():
     """Invented cottage, published first, with an unpublished room-name edit."""
     _require_demo_storage('demo publish draft seed')

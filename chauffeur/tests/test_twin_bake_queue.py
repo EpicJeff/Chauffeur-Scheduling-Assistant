@@ -1,0 +1,164 @@
+"""Offline queue contracts; all persisted data lives in the system temp directory."""
+import importlib
+from concurrent.futures import ThreadPoolExecutor
+import traceback
+from unittest.mock import patch
+
+from test_twin_publish import seed, moved, legacy_manifest, ts, KEY
+from services import twin_bake_queue as queue, twin_publish
+
+
+def raises(error, fn, *args):
+    try:
+        fn(*args)
+    except error:
+        return
+    raise AssertionError(f'{error.__name__} not raised')
+
+
+def add(key=KEY, publish=False):
+    return queue.enqueue(ts.current_id(), key, publish, 'parent-test')
+
+
+def test_validation_and_deduplication():
+    seed()
+    raises(LookupError, queue.enqueue, 999, KEY, False, None)
+    for bad in ('1', True, None):
+        raises(ValueError, queue.enqueue, bad, KEY, False, None)
+    raises(ValueError, add, '../bad')
+    job = add()
+    assert add(publish=True)['id'] == job['id']
+    assert add()['publish'] is True
+    job['progress']['done'] = 999
+    assert queue.status()['active']['progress']['done'] == 0
+
+
+def test_replacement_claim_and_cancel():
+    seed()
+    first = add()
+    second = add('b' * 16)
+    old = queue.status()['recent'][0]
+    assert old['id'] == first['id'] and old['state'] == 'cancelled' and old['error'] == 'replaced'
+    assert queue.claim('pc')['id'] == second['id']
+    assert queue.claim('other') is None
+    third = add('c' * 16)
+    assert queue.status()['active']['id'] == second['id']
+    raises(PermissionError, queue.progress, second['id'], 'other', 1, 5, 'bake')
+    raises(PermissionError, queue.finish, second['id'], 'other', True)
+    assert queue.progress(second['id'], 'pc', 1, 5, 'bake') == {'cancel': True}
+    assert queue.finish(second['id'], 'pc', True)['state'] == 'cancelled'
+    assert queue.claim('other')['id'] == third['id']
+    assert queue.cancel(third['id'])['cancel_requested']
+    assert queue.finish(third['id'], 'other', False)['state'] == 'cancelled'
+    job = add()
+    assert queue.cancel(job['id'])['state'] == 'cancelled'
+    assert queue.cancel(job['id'])['state'] == 'cancelled'
+    raises(LookupError, queue.cancel, 'missing')
+
+
+def test_stale_jobs_and_connected_window():
+    seed()
+    with patch.object(queue, '_now', return_value=100):
+        job = add()
+        queue.claim('pc')
+        queue.progress(job['id'], 'pc', 2, 4, 'lights')
+        assert queue.status()['runner'] == {'connected': True, 'name': 'pc', 'last_seen': 100}
+    with patch.object(queue, '_now', return_value=131):
+        assert not queue.status()['runner']['connected']
+        assert queue.status()['active']['state'] == 'running'
+    with patch.object(queue, '_now', return_value=221):
+        current = queue.status()['active']
+        assert current['state'] == 'queued' and current['claimed_by'] is None
+        assert current['progress']['done'] == 2
+        assert queue.claim('new')['id'] == job['id']
+        queue.cancel(job['id'])
+    with patch.object(queue, '_now', return_value=342):
+        assert queue.claim('new') is None
+        assert queue.status()['active'] is None
+        assert queue.status()['recent'][0]['state'] == 'cancelled'
+
+
+def test_finish_validation_and_error():
+    seed()
+    job = add()
+    queue.claim('pc')
+    assert queue.finish(job['id'], 'pc', True)['error'] == 'manifest-incomplete'
+    job = add()
+    queue.claim('pc')
+    legacy_manifest(KEY, ts.current_id(), complete=False)
+    assert queue.finish(job['id'], 'pc', True)['state'] == 'failed'
+    job = add()
+    queue.claim('pc')
+    legacy_manifest(KEY, moved())
+    assert queue.finish(job['id'], 'pc', True)['error'] == 'manifest-incomplete'
+    job = add()
+    queue.claim('pc')
+    assert len(queue.finish(job['id'], 'pc', False, 'x' * 500)['error']) == 300
+    raises(PermissionError, queue.finish, job['id'], 'pc', True)
+
+
+def test_finish_publish_results():
+    for expected in ('published', 'skipped-draft-changed', 'skipped-not-ready'):
+        seed()
+        ts.published_id()
+        job = add(publish=True)
+        queue.claim('pc')
+        legacy_manifest(KEY, job['round'])
+        if expected == 'skipped-draft-changed':
+            moved()
+        original = twin_publish.publish
+        def publish(*args):
+            if expected == 'skipped-not-ready':
+                raise twin_publish.PublishError(409, 'not ready')
+            return original(*args)
+        with patch.object(twin_publish, 'publish', side_effect=publish) as call:
+            result = queue.finish(job['id'], 'pc', True)
+        assert result['state'] == 'done' and result['publish_result'] == expected, result
+        assert call.call_count == (expected != 'skipped-draft-changed')
+        if expected == 'published':
+            assert ts.published_bake_key() == KEY
+
+
+def test_persistence_and_history():
+    seed()
+    job = add()
+    queue.claim('pc')
+    importlib.reload(queue)
+    assert queue.status()['active']['id'] == job['id']
+    assert queue.status()['runner']['name'] == 'pc'
+    queue.finish(job['id'], 'pc', False, 'test')
+    for i in range(15):
+        with patch.object(queue, '_now', return_value=2000000000 + i):
+            job = add()
+            queue.cancel(job['id'])
+    importlib.reload(queue)
+    status = queue.status()
+    assert len(status['recent']) == 10
+    assert status['recent'][0]['id'] == job['id']
+    assert status['draft_round'] == ts.current_id()
+
+
+def test_concurrent_claims_have_one_owner():
+    seed()
+    job = add()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        claimed = list(pool.map(queue.claim, ('pc1', 'pc2', 'pc3', 'pc4')))
+    assert [j['id'] for j in claimed if j is not None] == [job['id']]
+
+
+def run():
+    tests = [fn for name, fn in globals().items() if name.startswith('test_')]
+    failed = 0
+    for fn in tests:
+        try:
+            fn()
+            print('PASS', fn.__name__)
+        except Exception:
+            failed += 1
+            traceback.print_exc()
+    print(f'{len(tests) - failed}/{len(tests)} passed')
+    return bool(failed)
+
+
+if __name__ == '__main__':
+    raise SystemExit(run())

@@ -7826,46 +7826,95 @@ def house_twin_api(request: Request, draft: bool = False):
 
 @app.post('/api/house/twin/publish')
 def house_twin_publish(body: dict = Body(default={})):
-    from services import twin_bakes, twin_store
-    round_id, key = body.get('round'), body.get('key')
-    if type(round_id) is not int:
-        raise HTTPException(status_code=400, detail='Choose a house round.')
-    if key is not None:
-        try:
-            twin_bakes.check_key(key)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
-    with twin_store.LIFECYCLE, twin_store._LOCK:
-        if not any(r['id'] == round_id for r in twin_store.rounds()):
-            raise HTTPException(status_code=404, detail='House round not found.')
-        published_id = twin_store.published_id()
-        lighting = twin_store.round_lighting(round_id)
-        if key is not None:
-            try:
-                manifest = twin_bakes.read_manifest(key)
-            except (OSError, ValueError):
-                manifest = None
-            ready = (isinstance(manifest, dict) and manifest.get('complete') is True
-                     and type(manifest.get('round')) is int and lighting is not None
-                     and lighting == twin_store.round_lighting(manifest['round']))
-        else:
-            key = twin_store.published_bake_key()
-            same_lighting = lighting is not None and lighting == twin_store.round_lighting(published_id)
-            if key is None:
-                key = twin_bakes.key_for_round(round_id)
-                ready = key is not None or same_lighting or round_id == published_id
-            else:
-                ready = same_lighting or round_id == published_id
-        if not ready:
-            raise HTTPException(status_code=409, detail='Bake this house before publishing.')
-        result = twin_store.publish(round_id, key)
-        return {**result, 'draft_matches': twin_store.draft_matches_published()}
+    from services import twin_publish
+    try:
+        return twin_publish.publish(body.get('round'), body.get('key'))
+    except twin_publish.PublishError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
 
 
 @app.post('/api/house/twin/draft/reset')
 def house_twin_draft_reset():
     from services import twin_store
     return {'round': _house_editor_call(twin_store.reset_draft)}
+
+
+def _house_queue_call(operation, *args):
+    try:
+        return operation(*args)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _house_queue_actor(request, *, runner):
+    from services import auth
+    who = auth.identify(request.headers, request.query_params)
+    if who.get('tier') != auth.PARENT or bool(who.get('runner')) != runner:
+        raise HTTPException(status_code=403, detail='Bake runner required.' if runner else 'Parent authorization required.')
+    return who
+
+
+@app.get('/api/house/bake-queue')
+def house_bake_queue_status():
+    from services import twin_bake_queue
+    return twin_bake_queue.status()
+
+
+@app.post('/api/house/bake-queue')
+def house_bake_queue_enqueue(request: Request, body: dict = Body(...)):
+    from services import twin_bake_queue
+    who = _house_queue_actor(request, runner=False)
+    return _house_queue_call(twin_bake_queue.enqueue, body.get('round'), body.get('key'),
+                             body.get('publish', False), (who.get('member') or {}).get('id'))
+
+
+@app.post('/api/house/bake-queue/claim')
+def house_bake_queue_claim(request: Request, body: dict = Body(...)):
+    from services import twin_bake_queue
+    _house_queue_actor(request, runner=True)
+    return {'job': _house_queue_call(twin_bake_queue.claim, body.get('runner'))}
+
+
+@app.get('/api/house/bake-queue/jobs/{job_id}/house')
+def house_bake_queue_house(job_id: str):
+    from services import twin_bake_queue, twin_store, twin_model_bridge, twin_site, twin_stage, storage
+    with twin_store.LIFECYCLE, twin_store._LOCK:
+        job = _house_queue_call(twin_bake_queue.get, job_id)
+        round_id = job['round']
+        model = _house_queue_call(twin_store._read_round, twin_store._state(), round_id)
+        plan = twin_model_bridge.flatten(model)
+        return _house_fixture_response({'job': job, 'plan': plan, 'rounds': twin_store.rounds(),
+                'round': round_id, 'lighting': twin_store.round_lighting(round_id), 'draft': True,
+                'kit_id': 'modern_farmhouse', 'site': twin_site.site(),
+                'stage': twin_stage.read(plan, round_id=round_id),
+                'revision': _house_twin_revision(storage.get_settings(), round_id, draft=True)})
+
+
+@app.post('/api/house/bake-queue/jobs/{job_id}/progress')
+def house_bake_queue_progress(job_id: str, request: Request, body: dict = Body(...)):
+    from services import twin_bake_queue
+    _house_queue_actor(request, runner=True)
+    return _house_queue_call(twin_bake_queue.progress, job_id, body.get('runner'),
+                             body.get('done'), body.get('total'), body.get('phase'))
+
+
+@app.post('/api/house/bake-queue/jobs/{job_id}/finish')
+def house_bake_queue_finish(job_id: str, request: Request, body: dict = Body(...)):
+    from services import twin_bake_queue
+    _house_queue_actor(request, runner=True)
+    return _house_queue_call(twin_bake_queue.finish, job_id, body.get('runner'),
+                             body.get('ok'), body.get('error'))
+
+
+@app.post('/api/house/bake-queue/jobs/{job_id}/cancel')
+def house_bake_queue_cancel(job_id: str, request: Request):
+    from services import twin_bake_queue
+    _house_queue_actor(request, runner=False)
+    return _house_queue_call(twin_bake_queue.cancel, job_id)
 
 
 def _house_ha_context(settings=None, published=False):
@@ -12772,6 +12821,32 @@ def rotate_service_token(x_member_token: Optional[str] = Header(None)):
     current = storage.get_settings() or {}
     storage.update_settings({**current, 'service_token': token})
     return {"status": "ok", "service_token": token}
+
+
+@app.post('/api/account/runner-token')
+def rotate_runner_token(x_member_token: Optional[str] = Header(None)):
+    require_parent_token(x_member_token)
+    import hashlib
+    import secrets
+    token = secrets.token_urlsafe(32)
+    current = storage.get_settings() or {}
+    storage.update_settings({**current, 'bake_runner_token_hash': hashlib.sha256(token.encode()).hexdigest()})
+    return {'status': 'ok', 'runner_token': token}
+
+
+@app.delete('/api/account/runner-token')
+def revoke_runner_token(x_member_token: Optional[str] = Header(None)):
+    require_parent_token(x_member_token)
+    current = storage.get_settings() or {}
+    current.pop('bake_runner_token_hash', None)
+    storage.update_settings(current)
+    return {'status': 'ok'}
+
+
+@app.get('/api/account/runner-token')
+def runner_token_status(x_member_token: Optional[str] = Header(None)):
+    require_parent_token(x_member_token)
+    return {'set': bool((storage.get_settings() or {}).get('bake_runner_token_hash'))}
 
 
 @app.get("/api/account/devices")
