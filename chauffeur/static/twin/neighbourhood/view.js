@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { base, copyMaterialParams } from '../twin_library.js';
-import { yardRect } from '../yard_bounds.js';
+import { yardRect, lotRect, distanceFromLot } from '../yard_bounds.js';
 import { validateNeighbourhood } from './contract.js';
 import { neighbourhoodHeight, terrainGeometry, forgetTerrain, roadGeometry, woodCards, TIER_LIMITS, COVER_COLOURS } from './geometry.js';
 
@@ -10,6 +10,8 @@ import { bakeType } from './bake.js';
 import { createTypeBatches, textureUnits, installGlassWindows } from './batch.js';
 
 export const NEAR_FT=100;
+// Mixed dense 100 x 150 ft lot: 315,328 house tris at 20; 356,478 at 24.
+export const NEAR_MAX=20;
 
 const FT = .3048;
 // One small canopy per page, shared by mounted views. Retire its GPU reference
@@ -265,7 +267,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     const step=fn=>{const start=performance.now();try{return fn();}finally{measured.longestStepMs=Math.max(measured.longestStepMs,performance.now()-start);}};
     let records=[];
     const current=()=>!stopped&&version===epoch&&data.stamp===payload?.stamp;
-    const opts={rect,centre:[buildStage.centre[0],-buildStage.centre[1]],radiusFt:buildStage.radius,tier,lawnColour:lawnColour(getLawnMaterial())};
+    const lot=lotRect(buildPlan);
+    // Match opts.centre / house positions: plan y becomes neighbourhood -y.
+    const opts={rect,lotRect:lot&&[lot[0],-lot[3],lot[2],-lot[1]],centre:[buildStage.centre[0],-buildStage.centre[1]],radiusFt:buildStage.radius,tier,lawnColour:lawnColour(getLawnMaterial())};
     // A new callable invalidates terrain's cache when authored grade changes.
     const h=neighbourhoodHeight(data,rect,edgeHeight);
     function add(geo,name) {const m=material(name==='roofs'?'roof':'neighbourhood-'+name),o=tag(new THREE.Mesh(geo,m));o.name='neighbourhood-'+name;local.add(o);return o;}
@@ -340,7 +344,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         await wait();if(!current())return false;
         profile??=recordProfile(data);
         const selected=step(()=>houseTypes(records,profile,{tier,centre:opts.centre}));
-        const assign=Object.fromEntries(Object.entries(selected.assign).filter(([,f])=>Math.hypot(f.position[0]-opts.centre[0],f.position[1]-opts.centre[1])<=nearFt));
+        const distance=f=>distanceFromLot(f.position,opts.lotRect,opts.centre);
+        const assign=Object.fromEntries(Object.entries(selected.assign).filter(([,f])=>distance(f)<=nearFt)
+          .sort(([a,f],[b,g])=>distance(f)-distance(g)||a.localeCompare(b)).slice(0,NEAR_MAX));
         const controller=createTypeBatches({assign,records,height:h,materialFor:typeMaterial,tag});typeBatches=controller;
         try {
           for(const type of selected.types.filter(t=>Object.values(assign).some(f=>f.type===t.id))) {

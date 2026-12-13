@@ -1,6 +1,7 @@
 // Compact scenery in feet. No renderer, DOM, randomness or saved-plan mutations.
 import { housePoint } from './contract.js';
 import { planes, sectionHeight } from '../twin_roof.js';
+import { distanceFromLot } from '../yard_bounds.js';
 
 const EPS=1e-7;
 const linear=n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4;
@@ -45,11 +46,16 @@ function face(part,points,uvs,c) {
   for(let i=1;i<points.length-1;i++)part.indices.push(start,start+i,start+i+1);
 }
 
-export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,tier='high',nearFt=200,lowOpeningsFt=300,colourFor=()=>null}={}) {
+// Lot-edge Low openings need a shorter reach now that yard-padding neighbours
+// are retained. Without a lot, preserve the legacy 300 ft centre cutoff.
+export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lotRect=null,tier='high',nearFt=200,lowOpeningsFt=lotRect?100:300,colourFor=()=>null}={}) {
   if(!rect)throw Error('Neighbourhood houses require rect');
   if(height.rect&&rect.some((v,i)=>v!==height.rect[i]))throw Error('rect option must match height.rect');
   centre??=[(rect[0]+rect[2])/2,(rect[1]+rect[3])/2];
   const radius=Math.max(0,Math.min(radiusFt,data.radius_ft)),high=tier!=='low';
+  // Terrain padding is a blend surface, not part of the owner's lot. Keep
+  // neighbours on that surface; only the actual lot excludes map houses.
+  const exclusion=lotRect||rect;
   const result={parts:new Map(),shrubs:{offsets:[],scales:[],rotations:[],colours:[]},trees:[],houses:0};
   // Internal replacement metadata is not part of the shell builder's value contract.
   Object.defineProperties(result,{ranges:{value:new Map()},records:{value:[]}});
@@ -64,11 +70,11 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,ti
       return [[x0-o,y0-o],[x1+o,y0-o],[x1+o,y1+o],[x0-o,y1+o]].map(p=>housePoint(h,p));
     });
     if(outline.some(p=>Math.hypot(p[0]-centre[0],p[1]-centre[1])+over>radius)||roofCorners.some(p=>Math.hypot(p[0]-centre[0],p[1]-centre[1])>radius)
-        ||mid[0]>rect[0]&&mid[0]<rect[2]&&mid[1]>rect[1]&&mid[1]<rect[3]){yield;continue;}
+        ||mid[0]>exclusion[0]&&mid[0]<exclusion[2]&&mid[1]>exclusion[1]&&mid[1]<exclusion[3]){yield;continue;}
     const starts=new Map([...result.parts].map(([key,p])=>[key,p.indices.length]));
     result.records.push(h);
-    // Build-time detail follows the stage centre, independently for each house.
-    const distance=Math.hypot(mid[0]-centre[0],mid[1]-centre[1]),detail=high&&distance<=nearFt;
+    // Detail follows the lot edge, falling back to the stage centre without a lot.
+    const distance=distanceFromLot(mid,lotRect,centre),detail=high&&distance<=nearFt;
     // Far high houses keep every opening (2 tris each) so backs never read blank;
     // only their trim borders, stoop and fine shell detail drop.
     const openings=h.openings.filter(op=>high||distance<=lowOpeningsFt&&op.edge===h.front);

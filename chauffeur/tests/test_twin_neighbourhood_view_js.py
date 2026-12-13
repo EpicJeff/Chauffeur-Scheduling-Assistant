@@ -349,7 +349,9 @@ await check('missing catalogue swatch never multiplies a dark library roof by an
  assert.ok(mesh.geometry.attributes.color.array.every(v=>Math.abs(v-1)<1e-5),'same dark finish is applied once');v.dispose();
 });
 await check('cool glass, dark doors and one warm window draw follow night updates without rebuilding',async()=>{
- const d=fixture();d.houses.forEach(h=>{h.openings=Array.from({length:8},(_,j)=>({kind:'window',edge:j%4,at_ft:5+Math.floor(j/4)*8,width_ft:3,height_ft:4,sill_ft:2,storey:0}));h.openings.push({kind:'door',edge:0,at_ft:22,width_ft:3,height_ft:7,sill_ft:0,storey:0});});
+ // Exercise lighting inside the Low opening reach on both tiers.
+ const d=fixture();d.houses=Array.from({length:20},(_,i)=>{const a=i*Math.PI/10;return house(100*Math.cos(a),100*Math.sin(a));});
+ d.houses.forEach(h=>{h.openings=Array.from({length:8},(_,j)=>({kind:'window',edge:j%4,at_ft:5+Math.floor(j/4)*8,width_ft:3,height_ft:4,sill_ft:2,storey:0}));h.openings.push({kind:'door',edge:0,at_ft:22,width_ft:3,height_ft:7,sill_ft:0,storey:0});});
  for(const tier of ['high','low']){
   const v=mount(d,{tier});assert.equal(await v.ready,true);
   const glass=v.group.getObjectByName('neighbourhood-house-opening'),lit=v.group.getObjectByName('neighbourhood-house-opening-lit');assert.ok(glass&&lit);
@@ -398,6 +400,26 @@ await check('typed near ring shows shells first, then swaps, and gestures stop e
  v.setNightGlow(2);for(const o of v.group.children.filter(o=>o.userData.slot==='glass-lit'))assert.equal(o.material.emissiveIntensity,2);
  v.dispose();assert.ok(v.group.children.length===0);v.dispose();delete globalThis.assertNoGesture;
 });
+await check('100 x 150 ft lot selects batched neighbours 40..90 ft beyond its edges',async()=>{
+ const p={buildings:[],site:{lot:ring(-50,-75,100,150),grade_marks:[]}};
+ const d=fixture();d.houses=[house(110,0),house(-140,0),house(0,115),house(0,-165),house(250,0)];
+ assert.ok(d.houses.every(h=>Math.hypot(...h.local.origin)>100));
+ const v=mount(d,{plan:p,kit:input.kit});assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);
+ const twins=new Set(v.group.children.filter(o=>o.isBatchedMesh).flatMap(o=>o.userData.instances.map(i=>i.house)));
+ assert.deepEqual([...twins].sort(),d.houses.slice(0,4).map(h=>h.id).sort());
+ for(const o of v.group.children.filter(o=>o.userData.activeShells)){
+  assert.ok(o.userData.activeShells.every(id=>id===d.houses[4].id),'typed neighbours replace their shells');
+ }
+ v.dispose();
+});
+await check('off-centre lot rectangle flips y into the neighbourhood frame',async()=>{
+ const p={buildings:[],site:{lot:ring(-50,20,100,150),grade_marks:[]}};
+ // Plan +y is neighbourhood -y: 55 ft past the top edge, versus 320 ft past the bottom.
+ const d=fixture();d.houses=[house(0,-225),house(0,300)];
+ const v=mount(d,{plan:p,stage:{centre:[0,0],radius:450},kit:input.kit});assert.equal(await v.ready,true);
+ const twins=new Set(v.group.children.filter(o=>o.isBatchedMesh).flatMap(o=>o.userData.instances.map(i=>i.house)));
+ assert.deepEqual([...twins],[d.houses[0].id]);v.dispose();
+});
 await check('batched library clones keep late maps, independent night glow, and exact material disposal',async()=>{
  const d=fixture();d.houses=Array.from({length:20},(_,i)=>{const a=i*Math.PI/10;return house(95*Math.cos(a),95*Math.sin(a),'gable',i*18,12,10);});
  const provider=catalogueFor(),sources=new Set();let payload=d;
@@ -436,6 +458,31 @@ await check('dense typed budgets measured at every candidate distance on high an
   return h;
  });
  const {houseTypes}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href);
+ const {NEAR_FT,NEAR_MAX}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/view.js').href);
+ const lotPlan={buildings:[],site:{lot:ring(-50,-75,100,150),grade_marks:[]}};
+ const lotDistance=([x,y])=>Math.hypot(Math.max(-50-x,0,x-50),Math.max(-75-y,0,y-75));
+ for(const tier of ['high','low']){
+  const v=mount(mixed,{plan:lotPlan,tier,kit:input.kit});assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);
+  const typed=v.group.children.filter(o=>o.isBatchedMesh),twins=new Set(typed.flatMap(o=>o.userData.instances.map(i=>i.house)));
+  const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
+  const row={tier,nearCount:twins.size,houseTriangles:houses.reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0),houseDraws:houses.filter(o=>o.isBatchedMesh||o.geometry.drawRange.count>0).length,...v.counts()};
+  console.log('LOT_DENSE_BUDGET '+JSON.stringify(row));
+  if(tier==='high'){
+   const candidates=[...new Set(houses.flatMap(o=>o.userData.shellRanges?.map(r=>r.house)||[]))]
+    .map(id=>mixed.houses.find(h=>h.id===id)).filter(h=>lotDistance(h.local.origin)<=NEAR_FT)
+    .sort((a,b)=>lotDistance(a.local.origin)-lotDistance(b.local.origin)||a.id.localeCompare(b.id));
+   assert.ok(candidates.length>NEAR_MAX,'fixture exercises the cap');assert.equal(twins.size,NEAR_MAX);
+   assert.deepEqual([...twins].sort(),candidates.slice(0,NEAR_MAX).map(h=>h.id).sort(),'closest lot-edge candidates win');
+   assert.ok(row.houseTriangles<=350000&&row.triangles<=450000&&row.draws<=30);
+  }else{
+   // Stress fixture (478 large mixed outlines): shells, terrain and roads alone measure ~86k with no openings.
+   // The Low budget proper (50k) is asserted on the standard dense fixture; this ceiling only catches regressions.
+   assert.equal(twins.size,0);assert.ok(row.houseTriangles<=70000&&row.draws<15&&row.triangles<90000);
+   const shells=mount(mixed,{plan:lotPlan,tier});assert.equal(await shells.ready,true);
+   assert.deepEqual(v.counts(),shells.counts(),'low tier stays on the same shell path with a kit');shells.dispose();
+  }
+  v.dispose();
+ }
  for(const [fixture,data]of [['small',d],['mixed',mixed]]){
  const profile=data.profile={stamp:data.style.stamp,cladding:[{material:'siding',weight:1}],roof_materials:['roof'],window:{width_ft:3,height_ft:4,spacing_ft:8},stoop:0};
  const selected=houseTypes(data.houses,profile,{tier:'high',centre:[0,0]}),byType=new Map(selected.types.map(t=>[t.id,t.massing]));
@@ -461,8 +508,7 @@ await check('dense typed budgets measured at every candidate distance on high an
   v.dispose();
  }
  }
- const passing=[80,100,120,150].filter(near=>results.filter(r=>r.tier==='high'&&r.nearFt===near).every(r=>r.houseTriangles<350000&&r.totalTriangles<450000&&r.draws<30));
- const {NEAR_FT}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/view.js').href);assert.equal(NEAR_FT,Math.max(...passing));
+ assert.equal(NEAR_FT,100,'lot-edge reach stays 100 ft; NEAR_MAX now bounds density');
  console.log('CHOSEN_NEAR_FT '+NEAR_FT);
  for(const fixture of ['small','mixed']){const chosen=results.find(r=>r.fixture===fixture&&r.tier==='high'&&r.nearFt===NEAR_FT);assert.ok(chosen.houseTriangles<350000&&chosen.totalTriangles<450000&&chosen.draws<30);assert.ok(chosen.twinHouses>12,'shared types used beyond nearest twelve');}
 });

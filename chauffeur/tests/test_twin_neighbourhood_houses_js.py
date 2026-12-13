@@ -8,18 +8,54 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = GEOMETRY.split('const data=fixture();')[0] + r"""
 const {houseParts,tint}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href);
 const {sectionHeight,planes}=await import(pathToFileURL(input.root+'/static/twin/twin_roof.js').href);
+const {lotRect,yardRect,distanceFromLot}=await import(pathToFileURL(input.root+'/static/twin/yard_bounds.js').href);
 function build(h,opts={},height=()=>3){const gen=houseParts({...fixture(),houses:h},height,{rect:[-10,-10,10,10],...opts});let step,yields=0;do{step=gen.next();if(!step.done)yields++;}while(!step.done);return {...step.value,yields};}
 const points=p=>Array.from({length:p.positions.length/3},(_,i)=>p.positions.slice(3*i,3*i+3));
 const triangles=out=>[...out.parts.values()].reduce((n,p)=>n+p.indices.length/3,0);
 const shell=out=>({...out,parts:new Map([...out.parts].filter(([k])=>!k.startsWith('opening')))});
 const openingTriangles=out=>['opening','opening-lit'].reduce((n,key)=>n+(out.parts.get(key)?.indices.length||0)/3,0);
 const distanceCentre=[40,-30];
+test('shared lot bounds omit grade reach; rectangle distance handles interior, corners and missing lot',()=>{
+ const p={site:{lot:ring(-50,20,100,150),grade_marks:[{blends:[120]}]}};
+ assert.deepEqual(lotRect(p),[-50,20,50,170]);assert.deepEqual(yardRect(p),[-170,-100,170,290]);
+ const r=lotRect(p),flipped=[r[0],-r[3],r[2],-r[1]];
+ assert.equal(distanceFromLot([0,-95],flipped,distanceCentre),0);
+ assert.equal(distanceFromLot([50,-170],flipped,distanceCentre),0);
+ assert.equal(distanceFromLot([80,-210],flipped,distanceCentre),50);
+ assert.equal(distanceFromLot([0,80],flipped,distanceCentre),100);
+ for(const p of [{},{site:{lot:[]}},{site:{lot:[[0,0],[1,1]]}}]){
+  assert.equal(lotRect(p),null);assert.equal(yardRect(p),null);
+  assert.equal(distanceFromLot([43,-26],lotRect(p),distanceCentre),5);
+ }
+});
 function distanceHouse(distance,kind='hip'){
  const h=house(distanceCentre[0]+distance,distanceCentre[1],kind,0,40,30);h.id='distance-house';h.front=2;
  h.openings=Array.from({length:8},(_,j)=>({kind:'window',edge:j%4,at_ft:5+Math.floor(j/4)*8,width_ft:3,height_ft:4,sill_ft:2,storey:0}));
  h.stoop={edge:2,at_ft:20,width_ft:6,depth_ft:4,height_ft:1};
  h.shrubs=[[h.local.origin[0],-50,2]];h.trees=[[h.local.origin[0],-60,20]];return h;
 }
+test('shell detail and low openings measure from the lot rectangle in the centre frame',()=>{
+ const lotRect=[-10,-105,90,45],opts={centre:distanceCentre,lotRect};
+ // The rectangle reaches 50 ft farther than the centre on the house's x axis.
+ const near=distanceHouse(250),far=distanceHouse(250.001);
+ assert.deepEqual(build([near],opts),build([near],{...opts,nearFt:1000}));
+ assert.deepEqual(shell(build([far],opts)),shell(build([far],{...opts,tier:'low'})));
+ assert.equal(openingTriangles(build([distanceHouse(150)],{...opts,tier:'low'})),4);
+ assert.equal(openingTriangles(build([distanceHouse(150.001)],{...opts,tier:'low'})),0);
+ const inside=distanceHouse(30);
+ assert.equal(build([inside],{...opts,nearFt:0}).houses,0,'the owner lot excludes map houses');
+ assert.equal(build([inside],{...opts,tier:'low',lowOpeningsFt:0}).houses,0);
+});
+test('lot excludes houses on both tiers, while terrain padding keeps its neighbours',()=>{
+ const lotRect=[-50,-170,50,-20],rect=[-100,-220,100,30];
+ const neighbours=[house(0,-210),house(0,20)],inside=house(0,-95);
+ for(const tier of ['high','low']){
+  const out=build([...neighbours,inside],{rect,lotRect,tier});
+  assert.equal(out.houses,2);assert.equal(out.yields,3);
+  assert.deepEqual(out.parts,build(neighbours,{rect,lotRect,tier}).parts);
+  assert.equal(build(neighbours,{rect,tier}).houses,0,'without a lot retain legacy rectangle culling');
+ }
+});
 test('high detail follows each outline centroid: 100 ft full, 260 ft low shell with every opening kept',()=>{
  const opts={tier:'high',centre:distanceCentre};
  for(const kind of ['gable','hip','flat']){
