@@ -1109,6 +1109,17 @@ def seed(today=None):
     return data, fake
 
 
+def neighbourhood_mix_demo():
+    """Invented kept style and hand mix for the drawer capture."""
+    from services import twin_neighbourhood_style as styles
+    profile=styles.plan_profile(None)
+    profile.update(style='Ranch',source='vision',mix=[{'kit':'ranch','weight':.7},{'kit':'minimal_traditional','weight':.3}])
+    styles._stamp(profile)
+    return dict(profile=profile,kept=True,running=False,mix_source='hand',
+                mix=[{'kit':'ranch','weight':.5},{'kit':'split_level','weight':.3},{'kit':'minimal_traditional','weight':.2}],
+                read_mix=profile['mix'])
+
+
 def neighbourhood_demo(style='plan'):
     """Invented local-feet map for captures; no address or external lookup.
 

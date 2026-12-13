@@ -452,10 +452,13 @@ await check('kit failures retain shells; valid mix changes rebuild with one kit 
  const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];
  const failed=mount(d,{kit:input.kit,fetchKitJson:async()=>{throw Error('offline kits');}});assert.equal(await failed.ready,true);
  assert.match(failed.metrics.error,/offline kits/);assert.ok(!failed.group.children.some(o=>o.isBatchedMesh));assert.ok(failed.counts().triangles>0);failed.dispose();
- let calls=0,payload={...d,mix:[{kit:'ranch',weight:1}]};
- const v=mount(null,{kit:input.kit,fetchData:async()=>payload,fetchKitJson:async url=>{calls++;return JSON.parse(readFileSync(url,'utf8'));}});assert.equal(await v.ready,true);
+ let calls=0,mapGets=0,payload={...d,mix:[{kit:'ranch',weight:1}]};
+ const selections=[];globalThis.observeHouseTypes=(options,result)=>selections.push(result.types.map(t=>t.spec.kit));
+ const v=mount(null,{kit:input.kit,fetchData:async()=>{mapGets++;return payload;},fetchKitJson:async url=>{calls++;return JSON.parse(readFileSync(url,'utf8'));}});assert.equal(await v.ready,true);
  const first=v.group.children.filter(o=>o.isBatchedMesh),before=calls;payload={...d,mix:[{kit:'dutch_colonial',weight:1}]};assert.equal(await v.reload(),true);
- assert.equal(calls,before);assert.equal(calls,kitLoads);assert.ok(first.every(o=>o._matricesTexture===null));assert.ok(v.group.children.some(o=>o.isBatchedMesh));v.dispose();
+ assert.equal(mapGets,2,'one neighbourhood GET per revision, no extra map requests');
+ assert.deepEqual(selections,[['ranch'],['dutch_colonial']],'same compiled stamp, changed mix rebuilds type selection');
+ assert.equal(calls,before);assert.equal(calls,kitLoads);assert.ok(first.every(o=>o._matricesTexture===null));assert.ok(v.group.children.some(o=>o.isBatchedMesh));v.dispose();delete globalThis.observeHouseTypes;
 });
 await check('a type-selection error recovers without leaving a kit retry pending',async()=>{
  const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];let calls=0,attempts=0;
