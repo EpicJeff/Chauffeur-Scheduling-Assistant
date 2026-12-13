@@ -16,7 +16,8 @@ import { plantSpeciesMap } from '../plant_species.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
 import { keepPlace } from './keep_place.js';
 import { drawSelectionCard, drawMaterialsList, sameSelectionSubject, selectionCardLayout } from './selection_card.js';
-import { feetInches, parseLength } from './selection_fields.js';
+import { feetInches, parseLength, selectionFields } from './selection_fields.js';
+import { drawHousePieceSlots } from './house_piece_fields.js';
 export { feetInches, parseLength } from './selection_fields.js';
 import { createEquipmentShelf } from './equipment_shelf.js';
 import { foundationShelf } from './foundation_shelf.js';
@@ -179,9 +180,11 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       ? JSON.stringify([record.piece.foundation, record.building.porches?.find(p => p.id === record.piece.id)?.sides, record.building.porches?.find(p => p.id === record.piece.id)?.screened, record.building.porches?.find(p => p.id === record.piece.id)?.doors, record.building.porches?.find(p => p.id === record.piece.id)?.fireplaces, record.kind === 'room' ? porchShelfOnGrade(getPlan(), record.building, record.piece) : null, canEdit()])
       : '';
     const cornerLayout = JSON.stringify(!!cornerHint);
+    const houseDetailsLayout = record && [record.piece.gambrel, record.piece.cladding_split,
+      record.piece.materials?.cladding_split, record.kind === 'chimney' ? record.piece : null];
     const garageLayout = record?.kind === 'opening' && record.piece.kind === 'garage'
       ? JSON.stringify([record.building.devices, haLink?.state()?.devices?.map(d => [d.device_id, d.kind, d.entity_id])]) : '';
-    const nextLayout = JSON.stringify([getSelection().room, members.map(ref => ref.slots), roomFeatures, record?.kind === 'yard_rooms' ? !!haLink?.state()?.available : null, record?.kind === 'building' ? `building:${JSON.stringify([record.piece.foundation, record.piece.materials, getPlan().materials, canEdit()])}` : record?.kind === 'roof' ? `${record.piece.kind}:${record.piece.ridge}:${JSON.stringify(flags)}` : record?.kind === 'porch_fireplace' ? JSON.stringify([record.porchId,record.piece.at,!!record.piece.mantel,!!record.piece.hearth,record.piece.model,record.piece.materials,record.piece.fire?.switch,record.room?.polygon,canEdit()]) : record?.kind === 'porch_door' ? JSON.stringify([record.porchId,record.piece.model,record.piece.materials,record.room?.polygon,canEdit()]) : record?.kind === 'porch_stair' ? JSON.stringify([record.porchId,!!record.piece.rail,record.piece.materials,record.piece.rail?.materials,record.room?.polygon,canEdit()]) : ['solar_zone', 'stair', 'porch_side'].includes(record?.kind)?JSON.stringify([record.piece, record.edge, record.porch?.stairs, record.porch?.doors, record.porch?.fireplaces, record.porch?.sides, canEdit()]):record?.kind==='anchor'?`${record.kind}:${record.piece.kind}`:record?.kind, materials, canEdit(), record && siteShapeKinds.includes(record.kind) ? [record.piece, canEdit()] : record && (isObject(record) || record.kind === 'opening') ? record.piece : null,
+    const nextLayout = JSON.stringify([houseDetailsLayout, getSelection().room, members.map(ref => ref.slots), roomFeatures, record?.kind === 'yard_rooms' ? !!haLink?.state()?.available : null, record?.kind === 'building' ? `building:${JSON.stringify([record.piece.foundation, record.piece.materials, getPlan().materials, canEdit()])}` : record?.kind === 'roof' ? `${record.piece.kind}:${record.piece.ridge}:${JSON.stringify(flags)}` : record?.kind === 'porch_fireplace' ? JSON.stringify([record.porchId,record.piece.at,!!record.piece.mantel,!!record.piece.hearth,record.piece.model,record.piece.materials,record.piece.fire?.switch,record.room?.polygon,canEdit()]) : record?.kind === 'porch_door' ? JSON.stringify([record.porchId,record.piece.model,record.piece.materials,record.room?.polygon,canEdit()]) : record?.kind === 'porch_stair' ? JSON.stringify([record.porchId,!!record.piece.rail,record.piece.materials,record.piece.rail?.materials,record.room?.polygon,canEdit()]) : ['solar_zone', 'stair', 'porch_side'].includes(record?.kind)?JSON.stringify([record.piece, record.edge, record.porch?.stairs, record.porch?.doors, record.porch?.fireplaces, record.porch?.sides, canEdit()]):record?.kind==='anchor'?`${record.kind}:${record.piece.kind}`:record?.kind, materials, canEdit(), record && siteShapeKinds.includes(record.kind) ? [record.piece, canEdit()] : record && (isObject(record) || record.kind === 'opening') ? record.piece : null,
       roof && [roof.edges, roof.support, roof.host, roof.thickness_ft, roof.fascia, roof.plate, roof.area, roof.roof_frame, roof.ends, roof.gable_ends, roof.underside, record.building.walls], record && [record.piece.gutter, record.building?.porches?.map(p => [p.id, p.gutter]), hasHostedTilt(record)]]);
     host.hidden = !record;
     const speciesName = record?.kind === 'planting' && record.piece.species
@@ -242,6 +245,34 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
       if (kind === 'porch_side') return;
     }
     if (kind === 'porch_post') drawPorchPostShelf(host, record, { getPlan, canEdit, queue, op, report, ownSlot, onSaved: () => draw() });
+    const detailSave = (field,value) => queue(async () => {
+      if(!canEdit())return;
+      await op(kind==='chimney'?{op:'update_chimney',building:building.id,chimney:piece.id,[field]:value}
+        :{op:'set',building:building.id,id:piece.id,field,value});
+      layout=null;draw();
+    });
+    drawHousePieceSlots(host,record,{library,canEdit,save:detailSave,ownSlot});
+    for(const field of selectionFields(getPlan(),[{kind,pieceId:piece.id,buildingId:building?.id}],{getModel,canEdit})
+      .filter(row=>row.key.startsWith('house.'))) {
+      const label=document.createElement('label');label.textContent=field.label;
+      const input=document.createElement(field.type==='select'?'select':'input');
+      if(field.type==='select')for(const c of field.choices){const o=document.createElement('option');o.value=c.value;o.textContent=c.label;input.append(o);}
+      else input.type=field.type==='checkbox'?'checkbox':'text';
+      input.value=field.value;input.checked=!!field.value;input.disabled=!canEdit();input.setAttribute('aria-label',field.label);
+      input.addEventListener('change',()=>{
+        let value;
+        try {value=field.parse(field.type==='checkbox'?input.checked:input.value);} catch(error){report(error);return;}
+        queue(async()=>{
+          if(!canEdit())return;
+          const current=selectionFields(getPlan(),[{kind,pieceId:piece.id,buildingId:building?.id}],{getModel,canEdit})
+            .find(row=>row.key===field.key);
+          const operations=current?await current.operations(value):[];
+          if(operations.length)await applyBatch(operations);
+          layout=null;draw();
+        }).catch(report);
+      });
+      label.append(input);host.append(label);
+    }
     if (selectionStore) drawMaterialsList(host, materialOptions(members));
     for (const material of materials) {
       const save = ref => queue(async () => {

@@ -118,6 +118,8 @@ def _metadata(piece, excluded):
 
 def from_section(section: dict) -> dict:
     """Convert a rectangular section without changing its drawn roof planes."""
+    # gambrel remains section metadata in both directions, as do material and
+    # support choices; the edge pitches describe only the upper slopes.
     roof = _metadata(section, {'rect', 'ends', 'pitches', 'low_side', 'dormer_of', 'plane_edges',
                                'gutters', 'downspouts'})
     if 'plane_edges' in section and 'plane_materials' in roof:

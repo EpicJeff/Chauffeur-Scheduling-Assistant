@@ -13,6 +13,7 @@ import { flatCeilingOn } from '../ceiling_slots.js';
 import { facingOptions } from './line_fixture_tool.js';
 import { facingNormal } from '../live/fixture_geometry.js';
 import { waterDriveFields } from './water_drive.js';
+import { housePieceFields } from './house_piece_fields.js';
 
 // Shared with the ordinary Properties card: set fields accept the same units.
 export function feetInches(value) {
@@ -121,6 +122,7 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
       return { op: 'set', building: building.id, [modern ? 'id' : 'piece']: piece.id, field, value };
     }
     const hosted = ['item', 'anchor'].includes(kind);
+    housePieceFields(record, add, set);
     if (canEdit() && hasHostedTilt(record))
       add('clear_tilt', 'Clear tilt', false, () => objectOperation(record, { pitch: 0, roll: 0 }), { type: 'action' });
     const effectiveKind = kind === 'dormer' && piece.rect ? 'roof' : kind;

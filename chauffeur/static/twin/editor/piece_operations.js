@@ -28,7 +28,7 @@ export function findPiece(plan, pieceId, buildingId) {
   const building = plan?.buildings.find(b => b.id === buildingId);
   if (!building) return null;
   if (building.id === pieceId) return { piece: building, building, kind: 'building' };
-  for (const [list, kind] of [['solar_zones', 'solar_zone'], ['levels', 'level'], ['walls', 'wall'], ['openings', 'opening'], ['rooms', 'room'], ['stairs', 'stair'], ['anchors', 'anchor'], ['items', 'item'], ['fixtures', 'fixture'], ['lights', 'light']]) {
+  for (const [list, kind] of [['chimneys', 'chimney'], ['solar_zones', 'solar_zone'], ['levels', 'level'], ['walls', 'wall'], ['openings', 'opening'], ['rooms', 'room'], ['stairs', 'stair'], ['anchors', 'anchor'], ['items', 'item'], ['fixtures', 'fixture'], ['lights', 'light']]) {
     const piece = building[list]?.find(p => p.id === pieceId);
     if (piece) return { piece, building, kind };
   }
@@ -71,6 +71,7 @@ export function deleteOperation(plan, ref, model = null) {
   if (!record && !bid) return { op: 'delete_site_item', list: ref.kind, id };
   if (!record) throw new Error(`Missing ${ref.kind}: ${id}`);
   const { kind, piece, building } = record;
+  if (kind === 'chimney') return {op:'delete_chimney', building:building.id, chimney:piece.id};
   if (kind === 'porch_door') return { op: 'delete_porch_door', building: building.id, porch: record.porchId, door: piece.id };
   if (kind === 'porch_fireplace') return { op: 'delete_porch_fireplace', building: building.id, porch: record.porchId, fireplace: piece.id };
   if (kind === 'porch_stair') return { op: 'delete_porch_stair', building: building.id, porch: record.porchId, stair: piece.id };

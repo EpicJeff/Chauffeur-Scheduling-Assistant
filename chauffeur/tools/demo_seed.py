@@ -905,6 +905,36 @@ def seed_pad_edge_focus():
     twin_store.update_model(place, 'edit', note='demo pad edge focus')
 
 
+def house_pieces_demo_model(details=True):
+    """An invented Dutch-colonial-shaped house, with all ordinary editor details."""
+    from services.twin_model_bridge import assemble
+    outline = [[0, 0], [40, 0], [40, 30], [0, 30]]
+    level = dict(id='pieces-floor', name='Main floor', elevation=0, ceiling=10, outline=outline)
+    section = dict(id='pieces-roof', kind='gable', ridge='x', pitch=6, plate=10,
+                   overhang=1, rect=[0, 0, 40, 30])
+    walls = [dict(id=f'pieces-wall-{i}', level=level['id'], **{'from': p}, to=outline[(i+1)%4],
+                  height=10, thickness=.5, exterior=True) for i, p in enumerate(outline)]
+    windows = [dict(id=f'pieces-window-{i}', wall='pieces-wall-0', kind='window', at=at,
+                    width=3, sill=2, head=7) for i, at in enumerate((8, 20, 32))]
+    building = dict(id='pieces-house', name='Demo house', position=[0, 0], rotation=0, base=0,
+                    levels=[level], walls=walls, rooms=[dict(id='pieces-room', name='Main room',
+                    level=level['id'], polygon=outline)], openings=windows,
+                    roof=dict(sections=[section], extensions=[]))
+    if details:
+        section['gambrel'] = dict(break_ft=4, lower_pitch=18)
+        level['materials'] = dict(cladding_split=dict(height_ft=3, material={'id': 'porch_brick'}))
+        building['chimneys'] = [dict(id='pieces-chimney', at=[33, 11], size_ft=[3, 3], top_ft=3, cap=True)]
+        for window in windows:
+            window['shutters'] = dict(style='louvred')
+    return assemble(dict(units='ft', buildings=[building], site={'lot': [[-15,-15],[55,-15],[55,45],[-15,45]]}))[0]
+
+
+def seed_house_pieces(details=True):
+    _require_demo_storage('demo house pieces seed')
+    from services import twin_store
+    twin_store.update_model(lambda before: house_pieces_demo_model(details), 'edit', note='demo house pieces')
+
+
 def seed_sloped_pad():
     """Invented patio and four edge treatments, only in its isolated worker."""
     from services import twin_store

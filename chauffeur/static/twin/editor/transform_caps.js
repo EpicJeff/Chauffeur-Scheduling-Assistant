@@ -1,4 +1,5 @@
 import { findPorchFireplace, porchFireplaceOverlapError } from '../porch_fireplaces.js';
+import { chimneyTop } from '../house_pieces.js';
 import { findPorchDoor, porchDoorFrame } from '../porch_doors.js';
 import { groupRecord, hosted, resolvedHost, transformOperations } from './group_transform.js';
 import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
@@ -74,6 +75,7 @@ const caps = (move, rotate = '', scale = '') => {
 function capsFor(r) {
   const p = r.piece;
   if (r.kind === 'building') return caps('xyz', 'z');
+  if (r.kind === 'chimney') return caps('xy');
   if (r.kind === 'room' || r.kind === 'roof') return caps('xyz');
   if (r.kind === 'wall') return caps('y');
   if (r.kind === 'opening') return caps('xz', '', 'x');
@@ -96,6 +98,10 @@ function capsFor(r) {
 export function transformRecord(plan, ref) {
   if (!plan || !ref) return null;
   const id = ref.pieceId ?? ref.id, bid = ref.buildingId ?? ref.building;
+  if(ref.kind==='chimney') {
+    const building=plan.buildings?.find(b=>b.id===bid),piece=building?.chimneys?.find(p=>p.id===id);
+    return piece?{kind:'chimney',building,piece,ref}:null;
+  }
   let r;
   if (ref.kind === 'building') {
     const piece = plan.buildings?.find(b => b.id === id);
@@ -134,6 +140,10 @@ export function transformOperation(plan, ref, delta) {
   const r = transformRecord(plan, ref), c = r && capsFor(r);
   if (!c) throw new Error('Choose a piece to transform.');
   if (!delta || Object.keys(delta).length !== 1) throw new Error('Choose one transform at a time.');
+  if(r.kind==='chimney') {
+    if(!Array.isArray(delta.move)||delta.move.length!==3||!delta.move.every(Number.isFinite)||delta.move[2])throw new Error('Move the chimney across the building.');
+    return {op:'update_chimney',building:r.building.id,chimney:r.piece.id,at:r.piece.at.map((v,i)=>v+delta.move[i])};
+  }
   if (['building', 'room', 'wall', 'opening', 'roof', 'porch_post', 'porch_stair', 'porch_door','porch_fireplace', 'stair'].includes(r.kind))
     return structureOperation(plan, r, c, delta);
   const p = r.piece, origin = transformOrigin(plan, r);
@@ -263,6 +273,7 @@ export function transformOperation(plan, ref, delta) {
 // old gizmo's centre() returned for the same piece.
 export function transformOrigin(plan, r) {
   const p = r.piece;
+  if(r.kind==='chimney')return [...p.at,chimneyTop(p,r.building.roof?.sections || []) ?? 0];
   if (r.kind === 'building') {
     const points = buildingFootprint(p), centre = [0, 1].map(i => (Math.min(...points.map(q => q[i])) + Math.max(...points.map(q => q[i]))) / 2);
     const a = (p.rotation || 0) * Math.PI / 180, pos = p.position || [0, 0];

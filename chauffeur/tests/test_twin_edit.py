@@ -74,13 +74,14 @@ def _seed():
 
 def scenario_editable_fields_are_pinned():
     check(twin_edit.EDITABLE == {
-        'wall': ('height', 'thickness', 'exterior'),
-        'opening': ('width', 'sill', 'head', 'kind', 'panels', 'at'),
-        'room': ('name', 'ha_area', 'floor_offset_ft', 'flat_ceiling'),
-        'porch': ('flat_ceiling',),
-        'roof': ('kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends'),
+        'wall': ('height', 'thickness', 'exterior', 'cladding_split'),
+        'opening': ('width', 'sill', 'head', 'kind', 'panels', 'at', 'shutters'),
+        'room': ('name', 'ha_area', 'floor_offset_ft', 'flat_ceiling', 'porch_beam'),
+        'porch': ('flat_ceiling', 'porch_beam'),
+        'roof': ('kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side', 'ends', 'gable_ends', 'gambrel'),
+        'chimney': ('at', 'size_ft', 'top_ft', 'material', 'cap'),
         'building': ('name', 'position', 'rotation', 'base'),
-        'level': ('name', 'elevation', 'ceiling')}, twin_edit.EDITABLE)
+        'level': ('name', 'elevation', 'ceiling', 'cladding_split')}, twin_edit.EDITABLE)
 
 
 def scenario_set_pitch_marks_the_person():
@@ -589,13 +590,85 @@ def scenario_looks_right_saves_flagged_roof_choice():
     check(len(_roof_choices(ts.current())) == 1, 'the confirmation is published')
 
 
+def scenario_house_details_validation_and_edits():
+    from services import twin_house_pieces as details
+    before = house()
+    b = before['buildings'][0]
+    roof = b['roof']['sections'][0]
+    roof['kind'] = 'gable'
+    op = dict(op='set', building=b['id'], piece=roof['id'], field='gambrel')
+    changed, _ = twin_edit.apply(before, {**op, 'value': {'break_ft': 3, 'lower_pitch': 24}})
+    check(piece(changed, roof['id'])['gambrel'] == {'break_ft': 3, 'lower_pitch': 24}, 'gambrel retained')
+    off, _ = twin_edit.apply(changed, {**op, 'value': None})
+    check('gambrel' not in piece(off, roof['id']), 'off removes field')
+    for value in ({'break_ft': 0, 'lower_pitch': 24}, {'break_ft': 13, 'lower_pitch': 24},
+                  {'break_ft': 3, 'lower_pitch': 31}, {'break_ft': 3, 'lower_pitch': roof['pitch']},
+                  {'break_ft': True, 'lower_pitch': 24}):
+        expect_value_error(lambda: twin_edit.apply(before, {**op, 'value': value}))
+    expect_value_error(lambda: details.gambrel({**roof, 'kind': 'hip', 'gambrel': {'break_ft': 3, 'lower_pitch': 24}}))
+    expect_value_error(lambda: details.gambrel({**roof, 'ends': {roof['ridge']+'0': 'hip'}, 'gambrel': {'break_ft': 3, 'lower_pitch': 24}}))
+    at = b['walls'][0]['from']
+    add = dict(op='add_chimney', building=b['id'], id='chimney:test', at=at, size_ft=[3, 3], top_ft=3)
+    added, _ = twin_edit.apply(before, add)
+    check(added['buildings'][0]['chimneys'][0]['id'] == add['id'], 'add')
+    edited, _ = twin_edit.apply(added, dict(op='update_chimney', building=b['id'], chimney=add['id'], cap=False, top_ft=5))
+    check(edited['buildings'][0]['chimneys'][0]['top_ft'] == 5, 'edit')
+    deleted, _ = twin_edit.apply(edited, dict(op='delete_chimney', building=b['id'], chimney=add['id']))
+    check(not deleted['buildings'][0]['chimneys'], 'delete')
+    for bad in ({'size_ft': [1, 3]}, {'top_ft': 11}, {'at': [9999, 9999]}, {'cap': 'yes'}):
+        expect_value_error(lambda: twin_edit.apply(before, {**add, **bad}))
+    expect_value_error(lambda: twin_edit.apply(added, add))
+    outside = next(w for w in b['walls'] if w['exterior'])
+    split = {'height_ft': 3, 'material': {'id': 'porch_brick'}}
+    wall_op = dict(op='set', building=b['id'], piece=outside['id'], field='cladding_split', value=split)
+    banded, _ = twin_edit.apply(before, wall_op)
+    check(piece(banded, outside['id'])['cladding_split'] == split, 'wall lower band')
+    level_op = {**wall_op, 'piece': b['levels'][0]['id']}
+    defaulted, _ = twin_edit.apply(before, level_op)
+    check(defaulted['buildings'][0]['levels'][0]['materials']['cladding_split'] == split, 'level default')
+    expect_value_error(lambda: twin_edit.apply(before, {**wall_op, 'value': {**split, 'height_ft': 31}}))
+    door = next(o for o in b['openings'] if o['kind'] != 'window')
+    expect_value_error(lambda: twin_edit.apply(before, dict(op='set', building=b['id'], piece=door['id'], field='shutters', value={'style': 'panel'})))
+
+
+def scenario_house_details_history_and_batch_undo():
+    _seed()
+    setup = house()
+    first_window = next(o for o in setup['buildings'][0]['openings'] if o['kind'] == 'window')
+    setup['buildings'][0]['openings'].extend([{**copy.deepcopy(first_window), 'id': 'detail-window-' + str(at), 'at': at} for at in (20, 30)])
+    ts.push_round(setup, 'build')
+    b = ts.current()['buildings'][0]
+    initial = ts.current_id()
+    add = dict(op='add_chimney', building=b['id'], id='chimney:history', at=b['walls'][0]['from'])
+    added = twin_edit.save(add, 'p1')['round']
+    edited = twin_edit.save(dict(op='update_chimney', building=b['id'], chimney=add['id'], top_ft=6, cap=False), 'p1')['round']
+    removed = twin_edit.save(dict(op='delete_chimney', building=b['id'], chimney=add['id']), 'p1')['round']
+    check(not ts.current()['buildings'][0]['chimneys'], 'saved delete')
+    ts.revert(edited)
+    check(ts.current()['buildings'][0]['chimneys'][0]['top_ft'] == 6, 'undo delete')
+    ts.revert(initial)
+    check(not ts.current()['buildings'][0].get('chimneys'), 'undo add')
+    ts.revert(added)
+    check(ts.current()['buildings'][0]['chimneys'][0]['id'] == add['id'], 'redo add')
+    windows = [o for o in ts.current()['buildings'][0]['openings'] if o['kind'] == 'window'][:3]
+    check(len(windows) == 3, 'three windows in fixture')
+    previous = ts.current_id()
+    result = twin_edit.save({'op': 'batch', 'ops': [dict(op='set', building=b['id'], piece=o['id'], field='shutters', value={'style': 'louvred'}) for o in windows]}, 'p1')
+    check(ts.current_id() == result['round'], 'one batch round')
+    check(all(piece(ts.current(), o['id'])['shutters']['style'] == 'louvred' for o in windows), 'all three set')
+    ts.revert(previous)
+    check(all(not piece(ts.current(), o['id']).get('shutters') for o in windows), 'one undo clears all three')
+
+
 if __name__ == '__main__':
     scenario_accept_invalid_door_names_kind_and_plain_reason()
     scenario_ridge_x_gable_moves_and_deletes()
     scenario_accept_out_of_span_window_refused()
     scenario_tombstone_matches_current_and_read_geometry()
     print('  ok ', scenario_tombstone_matches_current_and_read_geometry.__name__)
-    for fn in (scenario_editable_fields_are_pinned,
+    for fn in (scenario_house_details_validation_and_edits,
+               scenario_house_details_history_and_batch_undo,
+               scenario_editable_fields_are_pinned,
                scenario_set_pitch_marks_the_person,
                scenario_unknown_field_or_piece_is_refused,
                scenario_move_wall_and_room_and_section,

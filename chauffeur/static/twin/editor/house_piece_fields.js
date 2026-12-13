@@ -1,0 +1,46 @@
+import { defaultGambrel } from '../house_pieces.js';
+import { createSlotRow } from './slot_row.js';
+
+export function housePieceFields(record, add, set) {
+  const {piece:p, kind, building:b}=record;
+  const number=(key,label,value,save,min,max)=>add('house.'+key,label,value,save,{parse:input=>{
+    const n=Number(input);if(!String(input).trim()||!Number.isFinite(n)||n<min||n>max)throw new Error(`Choose a number from ${min} to ${max}.`);return n;
+  }});
+  if(kind==='roof' && p.kind==='gable' && p.rect) {
+    add('house.gambrel','Gambrel',!!p.gambrel,on=>set('gambrel',on?defaultGambrel(p):null),{type:'checkbox'});
+    if(p.gambrel) {
+      number('break_ft','Break height (ft)',p.gambrel.break_ft,v=>set('gambrel',{...p.gambrel,break_ft:v}),1,12);
+      number('lower_pitch','Lower pitch (/12)',p.gambrel.lower_pitch,v=>set('gambrel',{...p.gambrel,lower_pitch:v}),8,30);
+    }
+  }
+  if(kind==='opening' && p.kind==='window')add('house.shutters','Shutters',p.shutters?.style || 'none',
+    v=>set('shutters',v==='none'?null:{style:v}),{type:'select',choices:[['none','None'],['louvred','Louvred'],['panel','Panel']]});
+  if(kind==='chimney') {
+    const save=change=>({op:'update_chimney',building:b.id,chimney:p.id,...change});
+    for(const [i,label] of ['Width','Depth'].entries()) number('size'+i,label+' (ft)',p.size_ft?.[i]??3,v=>save({size_ft:(p.size_ft||[3,3]).map((n,j)=>j===i?v:n)}),1.5,8);
+    number('top_ft','Height above roof (ft)',p.top_ft??3,v=>save({top_ft:v}),1,10);
+    add('house.cap','Cap',p.cap!==false,v=>save({cap:v}),{type:'checkbox'});
+    for(const [i,label] of ['East','North'].entries())number('at'+i,label+' (ft)',p.at[i],v=>save({at:p.at.map((n,j)=>j===i?v:n)}),-1e5,1e5);
+  }
+  if(kind==='wall' && p.exterior || kind==='level') {
+    const split=kind==='level'?p.materials?.cladding_split:p.cladding_split;
+    if(split)number('cladding_height','Lower cladding height (ft)',split.height_ft,v=>set('cladding_split',{...split,height_ft:v}),.5,30);
+  }
+}
+
+// The ordinary card and all other material rows use this same slot builder.
+export function drawHousePieceSlots(host, record, {library, canEdit, save, ownSlot}) {
+  const {piece:p,kind}=record;
+  const lower=kind==='wall'&&p.exterior || kind==='level';
+  if(!lower && kind!=='chimney')return;
+  const split=kind==='level'?p.materials?.cladding_split:p.cladding_split;
+  const ref=lower?split?.material:p.material;
+  const row=createSlotRow({label:lower?'Lower cladding':'Material',library,readOnly:()=>!canEdit(),
+    current:()=>ref || null, detail:()=>ref?.id || (lower?'None':'Brick'), inherited:()=>!ref,
+    accepts:entry=>entry.kind==='material',
+    apply:entry=>save(lower?'cladding_split':'material',lower?{height_ft:split?.height_ft??3,material:{id:entry.id}}:{id:entry.id}),
+    clear:{enabled:()=>!!ref || lower&&kind==='wall'&&!!record.building.levels?.find(l=>l.id===p.level)?.materials?.cladding_split,
+      run:()=>save(lower?'cladding_split':'material',null)}
+  });
+  ownSlot(row);host.append(row.element);
+}
