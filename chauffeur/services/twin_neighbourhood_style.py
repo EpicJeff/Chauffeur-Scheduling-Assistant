@@ -269,7 +269,7 @@ def _perform(run, renders, cameras, *, draft=False):
 
 def read_style(run, renders, cameras, *, draft=False):
     validate(run,renders,cameras)
-    if not _LOCK.acquire(blocking=False): return plan_profile(twin_store.current() if draft else twin_store.published())
+    if not _LOCK.acquire(blocking=False): return profile(twin_store.current() if draft else twin_store.published())
     try:
         return _perform(run,renders,cameras,draft=draft)
     finally:

@@ -348,8 +348,11 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
   const chimneys=[];
   if(spec.chimney){const s=sections[0],[x0,y0,x1,y1]=main.rect,cx=(x0+x1)/2,cy=(y0+y1)/2,ridge=s.ridge==='x';
     const place=spec.chimney.place,at=place==='ridge'?(ridge?[x0+(x1-x0)/3,cy]:[cx,y0+(y1-y0)/3])
-      :place==='end_wall'?(ridge?[x1+1,cy]:[cx,y1+1]):(ridge?[cx,y0-1]:[x0-1,cy]);
-    chimneys.push({id:'chimney',at,size_ft:place==='ridge'?[2.5,2]:[4,2],top_ft:2.5,material:materialRef(spec.chimney.material,colours.wall),cap:true});
+      :place==='end_wall'?(ridge?[x1+1,cy]:[cx,y1+1]):(ridge?[x0+(x1-x0)/3,y1+1]:[x0-1,cy]);
+    // Wall stacks are 4 ft along the wall and 2 ft deep, flush outside it.
+    // The street is y0; an along-ridge side stack belongs on the back wall.
+    const xFace=place==='end_wall'?ridge:!ridge;
+    chimneys.push({id:'chimney',at,size_ft:place==='ridge'?[2.5,2]:xFace?[2,4]:[4,2],top_ft:2.5,material:materialRef(spec.chimney.material,colours.wall),cap:true});
   }
   return {schema:'chauffeur.twin.plan/2',units:'ft',materials:{},site:{},neighbourhoodType:{id:spec.kit},buildings:[{
     id:'neighbour',name:'Neighbour house',position:[0,0],rotation:0,base:0,levels,walls,openings,rooms:[],porches,chimneys,

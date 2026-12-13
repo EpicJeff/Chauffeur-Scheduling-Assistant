@@ -12,6 +12,10 @@ globalThis.window={chfBase:'../'};
 const THREE=await import('three');
 // Observe the real mount's house slices without adding production telemetry.
 registerHooks({resolve(spec,ctx,next){
+ if(spec==='./types.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
+  export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
+  import {houseTypes as build} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
+  export function houseTypes(records,options){const result=build(records,options);globalThis.observeHouseTypes?.(options,result);return result;}`),shortCircuit:true};
  if(spec==='./bake.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   import {bakeType as bake} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/bake.js').href}';
   export function bakeType(plan,kit,tier,options){globalThis.assertNoGesture?.('build');const guard=options.beforeExtract;return bake(plan,kit,tier,{...options,beforeExtract:async()=>{await guard();globalThis.assertNoGesture?.('extract');}});}`),shortCircuit:true};
@@ -450,6 +454,29 @@ await check('kit failures retain shells; valid mix changes rebuild with one kit 
  const v=mount(null,{kit:input.kit,fetchData:async()=>payload,fetchKitJson:async url=>{calls++;return JSON.parse(readFileSync(url,'utf8'));}});assert.equal(await v.ready,true);
  const first=v.group.children.filter(o=>o.isBatchedMesh),before=calls;payload={...d,mix:[{kit:'dutch_colonial',weight:1}]};assert.equal(await v.reload(),true);
  assert.equal(calls,before);assert.equal(calls,5);assert.ok(first.every(o=>o._matricesTexture===null));assert.ok(v.group.children.some(o=>o.isBatchedMesh));v.dispose();
+});
+await check('rejected kit index retries on a later refresh with the same stamp',async()=>{
+ const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];let calls=0;
+ const v=mount(d,{kit:input.kit,fetchKitJson:async url=>{if(++calls===1)throw Error('transient kit failure');return JSON.parse(readFileSync(url,'utf8'));}});
+ try{
+  assert.equal(await v.ready,true);assert.match(v.metrics.error,/transient kit failure/);
+  assert.ok(!v.group.children.some(o=>o.isBatchedMesh));
+  assert.equal(await v.reload(),true);assert.equal(calls,6);assert.equal(v.metrics.error,undefined);
+  assert.ok(v.group.children.some(o=>o.isBatchedMesh),'retry replaces shells');
+ }finally{v.dispose();}
+});
+await check('server mix preserves known weights and defaults only without valid entries',async()=>{
+ const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];
+ const known=[{kit:'ranch',weight:3},{kit:'dutch_colonial',weight:7}];
+ let selected;globalThis.observeHouseTypes=(options,result)=>{selected={mix:options.mix,types:result.types};};
+ try{for(const [supplied,expected]of [[[{kit:'future-kit',weight:100},...known],known],[[{kit:'future-kit',weight:1}],null],[[],null]]){
+  selected=null;const v=mount({...d,mix:supplied},{kit:input.kit});
+  try{
+   assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);assert.ok(selected?.types.length);
+   assert.deepEqual(selected.mix,expected||['ranch','dutch_colonial','craftsman','suburban_garage'].map(kit=>({kit,weight:1})));
+   assert.ok(selected.types.every(t=>selected.mix.some(e=>e.kit===t.spec.kit)));
+  }finally{v.dispose();}
+ }}finally{delete globalThis.observeHouseTypes;}
 });
 await check('dense typed budgets measured at every candidate distance on high and low',async()=>{
  const d=fixture();d.houses=Array.from({length:500},(_,i)=>house(-380+(i%25)*31,-320+Math.floor(i/25)*32,['gable','hip','flat'][i%3],0,20,14));

@@ -3,8 +3,7 @@ import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometr
 import { buildTwin, PICK_LAYER } from '../twin_generator.js';
 import { disposeObject } from '../twin_library.js';
 
-// Closed role allowlist, shared with task 13. Unresolved wall skins also
-// require a known exterior wall owner and a structural wall part below.
+// Closed role allowlist, shared with task 13.
 const high = {
   siding:'cladding', cladding:'cladding', chimney:'cladding', roof:'roof', trim:'trim', fascia:'trim',
   casing:'trim', window_frame:'trim', soffit:'trim', glass:'glass', pane:'glass',
@@ -62,8 +61,6 @@ export function extractExterior(twin, plan, tier) {
   // Synthetic callers may have a single unnamed building.
   const windows=new Set((plan.buildings||[]).flatMap(b=>(b.openings||[]).filter(o=>o.kind==='window').map(o=>o.id)));
   const insideIds=new Set((plan.buildings||[]).flatMap(b=>(b.walls||[]).filter(w=>!w.exterior).map(w=>w.id)));
-  const exterior=new Set((plan.buildings||[]).flatMap(b=>(b.walls||[]).filter(w=>w.exterior).map(w=>`${b.id}:${w.id}`)));
-  const exteriorIds=new Set((plan.buildings||[]).flatMap(b=>(b.walls||[]).filter(w=>w.exterior).map(w=>w.id)));
   twin.root.updateMatrixWorld(true);
   try{
     twin.root.traverse(o=>{
@@ -85,14 +82,7 @@ export function extractExterior(twin, plan, tier) {
           // (interior_wall) and floor finishes must still be excluded.
           if(part==='floor'&&material?.name!=='siding')continue;
           const bakePart=range.bakePart||o.userData.bakePart;
-          let role=Object.hasOwn(roles,part)?part:Object.hasOwn(roles,bakePart)?bakePart:material?.name;
-          // Library material names are not a reliable wall role. Only recover
-          // structural pieces of an explicitly exterior wall; interior faces,
-          // cut tops, ceilings and unrelated unknown objects stay excluded.
-          const wallOwner=exterior.has(`${range.buildingId}:${range.pieceId}`)||(!range.buildingId&&exteriorIds.has(range.pieceId));
-          if(!roles[role]&&range.kind==='wall'&&wallOwner&&
-            [part,bakePart].some(p=>['wall','body','left','right','cladding','siding','batten'].includes(p))&&
-            !['interior_wall','viewing_wall_top','ceiling'].includes(material?.userData.materialRole||material?.name))role='cladding';
+          const role=Object.hasOwn(roles,part)?part:Object.hasOwn(roles,bakePart)?bakePart:material?.name;
           const slot=roles[role];if(!slot)continue;
           const start=Math.max(range.start,group.start,o.geometry.drawRange.start),end=Math.min(range.start+range.count,group.start+group.count,total,o.geometry.drawRange.start+o.geometry.drawRange.count);
           if(end-start<3)continue;
@@ -119,7 +109,8 @@ export function extractExterior(twin, plan, tier) {
         try{
           // Canonical ridge intersections can leave opposite sides a few
           // ulps apart. Remove only zero dust, retaining exact wall heights.
-          // A sub-millimetre roof margin covers Float32-rounded eave edges;
+          // Deliberate Float32 contact fudge for the continuity check:
+          // a sub-millimetre roof margin covers rounded eave edges;
           // mapped roofs cannot rely on seam strips to close those contacts.
           const positions=merged.attributes.position;
           for(let i=0;i<positions.array.length;i++){

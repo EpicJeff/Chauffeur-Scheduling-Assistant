@@ -78,6 +78,22 @@ class StyleTests(unittest.TestCase):
         self.assertTrue(style.read()['kept'])
         self.assertEqual(style.read()['profile']['source'],'vision')
 
+    def test_locked_read_style_keeps_saved_profile_and_chooses_fallback_plan(self):
+        draft=copy.deepcopy(PLAN); draft['materials']['siding']['color']='#112233'
+        with patch.object(twin_store,'current',return_value=draft):
+            style._LOCK.acquire()
+            try:
+                self.assertEqual(style.read_style('locked',[self.png],['front']),style.plan_profile(PLAN))
+                self.assertEqual(style.read_style('locked',[self.png],['front'],draft=True),style.plan_profile(draft))
+                saved=style.profile_schema(self.answer,PLAN)
+                tn._write(tn._path('style'),saved)
+                for preview in (False,True):
+                    self.assertEqual(style.read_style('locked',[self.png],['front'],draft=preview),saved)
+                self.call.assert_not_called()
+                self.assertEqual(tn._load(tn._path('style')),saved)
+            finally:
+                style._LOCK.release()
+
     def test_clamps_weights_colours_and_material_roles(self):
         for value,expected in ((-100,(3,.5,7.5,2,3,4,0,0,0)), (100,(14,3,12,6,7,16,1,1,2))):
             a=copy.deepcopy(self.answer)

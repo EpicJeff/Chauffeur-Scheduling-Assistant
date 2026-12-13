@@ -72,6 +72,22 @@ for(const kit of kits.values()){
  assert.deepEqual(kitProblems(kit),[]);const keys=new Set();
  for(let i=0;i<50;i++){
   const spec=houseFromKit(kit,{width_ft:52,depth_ft:36},'lot'+i);assert.deepEqual(houseSpecProblems(spec),[]);
+  for(const ridge of ['along','across'])for(const place of ['end_wall','side_wall']){
+   const forced=structuredClone(spec);forced.parts[0].roof.ridge=ridge;forced.chimney={place,material:'brick'};
+   const b=specPlan(forced).buildings[0],main=b.roof.sections[0],c=b.chimneys[0],r=main.rect;
+   const box=[c.at[0]-c.size_ft[0]/2,c.at[1]-c.size_ft[1]/2,c.at[0]+c.size_ft[0]/2,c.at[1]+c.size_ft[1]/2];
+   const label=`${kit.id}/${i}/${ridge}/${place}`;
+   const overlap=[0,1].map(k=>Math.min(box[k+2],r[k+2])-Math.max(box[k],r[k]));
+   assert.ok(overlap.some(n=>n<=.05),label+' chimney outside main block');
+   const xFace=(place==='end_wall')===(main.ridge==='x'),axis=xFace?0:1,along=1-axis;
+   assert.equal(c.size_ft[axis],2,label+' 2 ft deep');assert.equal(c.size_ft[along],4,label+' 4 ft along wall');
+   assert.ok(Math.min(Math.abs(box[axis+2]-r[axis]),Math.abs(box[axis]-r[axis+2]))<=.1,label+' touches outer face');
+   assert.ok(box[along]>=r[along]-.05&&box[along+2]<=r[along+2]+.05,label+' attached along wall span');
+   if(place==='side_wall'){
+    assert.ok(xFace||Math.abs(box[1]-r[3])<=.1,label+' avoids street facade');
+    if(!xFace)assert.ok(Math.abs(c.at[0]-(r[0]+r[2])/2)>1,label+' off-centre back wall');
+   }
+  }
   for(const outline of [[[-26,-18],[26,-18],[26,18],[-26,18]],[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]]]){
    const p=specPlan(spec,{outline}),b=p.buildings[0];assert.deepEqual(p,specPlan(spec,{outline}));openingChecks(b,kit.id+'/'+i);
    if(outline.length===6)assert.equal(b.levels[0].outline.length,6,'L preserved');
@@ -82,7 +98,7 @@ for(const kit of kits.values()){
   }
   keys.add(JSON.stringify(spec));
  }
- assert.ok(keys.size>=5);console.log('ok 50 seeds normalizer plans',kit.id,keys.size);
+ assert.ok(keys.size>=5);console.log('ok 50 seeds normalizer plans and 200 forced wall chimneys',kit.id,keys.size);
 }
 const urls=[];const bad=await loadKits(async url=>{urls.push(url.href);if(url.pathname.endsWith('index.json'))return {version:1,kits:['second','bad','first']};if(url.pathname.endsWith('bad.json'))return {};return {...structuredClone(kits.values().next().value),id:url.pathname.endsWith('first.json')?'first':'second'};});
 assert.deepEqual([...bad.kits.keys()],['second','first']);assert.equal(bad.problems.length,1);assert.ok(urls.every(u=>u.startsWith(file('static/twin/neighbourhood/kits/'))));

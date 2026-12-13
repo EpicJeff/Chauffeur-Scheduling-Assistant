@@ -130,16 +130,15 @@ const ids=extractExterior({root:idsRoot},{},'high');assert.equal(Object.keys(ids
 assert.deepEqual(Object.values(ids).map(g=>g.userData.slot.id).sort(),['brick','plaster']);
 for(const g of Object.values(ids))g.dispose();idsRoot.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});
 console.log('ok library identities retained within cladding slot');
-// An exterior wall's topology survives arbitrary library material names.
-// Neither an interior wall nor a room/ceiling/yard may use that fallback.
+// Unknown material names do not recover structural wall faces by ownership.
+// This also fails closed when an interior face has a library material name.
 const semanticRoot=new THREE.Group(),semanticPlan={buildings:[{id:'b',walls:[{id:'outer',exterior:true},{id:'inner',exterior:false}]}]};
 for(const [pieceId,kind,part,bakePart]of [['outer','wall','wall','right'],['outer','wall',undefined,'left'],['outer','wall',undefined,'body'],['inner','wall','wall','right'],['outer','room','wall','right'],['outer','wall','ceiling','right'],['outer','yard','wall','right'],['unknown','wall','wall','right']]){
  const g=new THREE.BoxGeometry(),m=new THREE.MeshBasicMaterial({name:'library-brick'});m.userData.materialId='red_brick_03';
  const o=new THREE.Mesh(g,m);o.userData={buildingId:'b',pieceId,kind,part,bakePart};semanticRoot.add(o);
 }
 const semantic=extractExterior({root:semanticRoot},semanticPlan,'high');
-verify(()=>assert.equal(sum(semantic),36,'unresolved exterior wall body/side pieces survive without accepting interiors, ceilings, rooms or yard'));
-verify(()=>assert.ok(Object.values(semantic).every(g=>g.userData.slot.slot==='cladding'&&g.userData.slot.id==='red_brick_03'&&g.userData.partRanges.every(r=>r.kind==='wall_skin'))));
+assert.equal(sum(semantic),0,'unknown wall body/side roles stay excluded, including exterior owners');
 for(const g of Object.values(semantic))g.dispose();semanticRoot.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});
 const panes=new THREE.Group();for(const id of ['window','door']){const o=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial({name:'pane'}));o.userData={kind:'opening',pieceId:id};panes.add(o);}
 const panesSource=extractExterior({root:panes},{buildings:[{id:'b',openings:[{id:'window',kind:'window'},{id:'door',kind:'door'}]}]},'high');
@@ -149,7 +148,7 @@ for(const g of Object.values(panesSource))g.dispose();panes.traverse(o=>{o.geome
 
 // Count actual owned resources, including unattached materials and retained pick meshes.
 const fixture=input.fixtures.plan,types=houseTypes(fixture.records,{kits,mix,tier:'low',seed:39}).types;
-const p=typePlan(types[0],fixture.profile),t=buildTwin(p,kit,'high',{viewing:true});await t.ready;
+const p=typePlan(types[0]),t=buildTwin(p,kit,'high',{viewing:true});await t.ready;
 const ordinary=structuredClone(p);delete ordinary.neighbourhoodType;
 assert.notEqual(buildingKey(p,p.buildings[0],kit,'high',{}),buildingKey(ordinary,ordinary.buildings[0],kit,'high',{}),'roof contact participates in building reuse');
 let gDisposed=0,mDisposed=0;const gs=new Set(),ms=new Set();
@@ -167,53 +166,56 @@ const measurements=[];
 function wallCoverage(source,plan){
  const b=plan.buildings[0],ft=.3048,material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
  const meshes=Object.values(source).filter(g=>['cladding','trim','glass','door','garage'].includes(g.userData.slot.slot)).map(g=>new THREE.Mesh(g,material));
- let hits=0,total=0;const missing=[];
+ let hits=0,total=0,gableHits=0,gableTotal=0;const missing=[];
  try{for(const w of b.walls.filter(w=>w.exterior)){
   const level=b.levels.find(l=>l.id===w.level),outline=level.outline;
   const sign=Math.sign(outline.reduce((n,a,i)=>{const c=outline[(i+1)%outline.length];return n+a[0]*c[1]-a[1]*c[0];},0));
   const length=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]),dx=(w.to[0]-w.from[0])/length,dy=(w.to[1]-w.from[1])/length;
   const outward=new THREE.Vector3(sign*dy,0,sign*dx);
-  for(const height of [2,5,...(b.levels.length>1?[13]:[])].filter(h=>h>=level.elevation&&h<level.elevation+level.ceiling))for(let along=1;along<length;along+=1){
+  const rows=[2,5,...(b.levels.length>1?[13]:[])].filter(h=>h>=level.elevation&&h<level.elevation+level.ceiling).map(height=>({height}));
+  for(const section of b.roof.sections.filter(s=>s.kind==='gable'&&!s.dormer_of&&!s.porch&&s.level===w.level)){
+   const axis=section.ridge==='x'?0:1,r=section.rect;
+   if(![r[axis],r[axis+2]].some(end=>Math.abs(w.from[axis]-end)<.3&&Math.abs(w.to[axis]-end)<.3))continue;
+   const peak=R.heightAt([section],(r[0]+r[2])/2,(r[1]+r[3])/2);
+   rows.push({height:section.plate+(peak-section.plate)/3,gable:section});
+  }
+  for(const {height,gable} of rows)for(let along=1;along<length;along+=1){
+   const x=w.from[0]+dx*along,y=w.from[1]+dy*along;
+   if(gable&&(R.heightAt([gable],x,y)??-Infinity)<=height+.1)continue;
    if(b.openings.some(o=>o.wall===w.id&&Math.abs(along-o.at)<o.width/2+1e-6&&height>=level.elevation+o.sill&&height<=level.elevation+o.head))continue;
    const origin=new THREE.Vector3((w.from[0]+dx*along)*ft,height*ft,-(w.from[1]+dy*along)*ft).addScaledVector(outward,3*ft);
    // The outer skin sits half the .5 ft wall out from the centreline, so the
    // first surface must be 2.75 ft away: skins on the inner face (walls built
    // inside out) sit at 3.25 ft and fail here.
    const ray=new THREE.Raycaster(origin,outward.clone().negate(),1.5*ft,4.5*ft),first=ray.intersectObjects(meshes,false)[0];
-   total++;if(first&&first.distance<=2.85*ft)hits++;else missing.push(`${w.id}@${along},${height}:${first?(first.distance/ft).toFixed(2):'none'}`);
+   total++;if(gable)gableTotal++;
+   if(first&&first.distance<=2.85*ft){hits++;if(gable)gableHits++;}else missing.push(`${w.id}@${along},${height}:${first?(first.distance/ft).toFixed(2):'none'}`);
   }
  }}finally{material.dispose();}
- return {hits,total,ratio:hits/total,missing:missing.slice(0,8)};
+ return {hits,total,ratio:hits/total,gableHits,gableTotal,missing:missing.slice(0,8)};
 }
 const coverage=[];
-for(const starter of kits.values())for(const seed of ['wall-0','wall-1','wall-2'])for(const host of ['demo','board_and_batten']){
+for(const starter of kits.values())for(const seed of ['wall-0','wall-1','wall-2'])for(const host of ['demo','board_and_batten'])for(const shape of ['rectangle','L']){
  const type=kitFixtures().find(t=>t.spec.kit===starter.id);
  type.spec=houseFromKit(starter,{width_ft:52,depth_ft:36},seed);
+ if(shape==='L')type.record.outline=[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]];
  const plan=typePlan(type),hostKit=structuredClone(kit);
+ if(shape==='L'){
+  assert.equal(plan.buildings[0].levels[0].outline.length,6,'reflex corner retained');
+  assert.ok(plan.buildings[0].roof.sections.filter(s=>!s.porch&&!s.dormer_of).length>=2,'ellRects split gets wall rays');
+ }
  if(host==='board_and_batten')hostKit.materials.siding={asset:'board_and_batten',color:'#c3c6c2'};
- let emitted,libraryNames;
+ let emitted;
  const b=await bakeType(plan,hostKit,'high',{beforeExtract(){
   emitted=[];globalThis.bakedTwin.root.traverse(o=>{
    const ranges=o.userData.snapRanges||o.geometry?.userData.snapRanges||[];
    for(const r of ranges)if(r.kind==='wall')emitted.push({part:r.part,bakePart:r.bakePart,material:o.material?.name,id:o.material?.userData.materialId||o.material?.userData.bakeMaterialId});
   });
-  // Exercise the reported unresolved-name condition independently of the
-  // library loader: receiving roles must come from the wall's semantics.
-  const names=new Map();globalThis.bakedTwin.root.traverse(o=>{
-   for(const m of [].concat(o.material||[]))if(['siding','cladding'].includes(m.name)&&!names.has(m))names.set(m,m.name);
-  });
-  try{for(const m of names.keys())m.name=m.userData.materialId||m.userData.bakeMaterialId||'library-cladding';
-   libraryNames=extractExterior(globalThis.bakedTwin,plan,'high');
-  }finally{for(const [m,name]of names)m.name=name;}
  }});
  const parts=Object.values(b.source).map(g=>({slot:g.userData.slot,kinds:[...new Set(g.userData.partRanges.map(r=>r.kind))]}));
- const row={kit:starter.id,seed,host,...wallCoverage(b.source,plan),triangles:sum(b.source),parts,emitted:[...new Map(emitted.map(r=>[JSON.stringify(r),r])).values()]};
+ const row={kit:starter.id,seed,host,shape,...wallCoverage(b.source,plan),triangles:sum(b.source),parts,emitted:[...new Map(emitted.map(r=>[JSON.stringify(r),r])).values()]};
  coverage.push(row);console.log('WALL_COVERAGE '+JSON.stringify(row));
- verify(()=>assert.equal(row.hits,row.total,`${starter.id}/${seed}/${host}: wall coverage ${row.hits}/${row.total}, missing ${row.missing}`));
- const independent={kit:starter.id,seed,host,...wallCoverage(libraryNames,plan),triangles:sum(libraryNames)};
- console.log('LIBRARY_NAME_COVERAGE '+JSON.stringify(independent));
- verify(()=>assert.equal(independent.hits,independent.total,`${starter.id}/${seed}/${host}: unresolved-name coverage ${independent.hits}/${independent.total}`));
- for(const g of Object.values(libraryNames))g.dispose();
+ verify(()=>assert.equal(row.hits,row.total,`${starter.id}/${seed}/${host}/${shape}: wall coverage ${row.hits}/${row.total}, missing ${row.missing}`));
  const ids=Object.values(b.slots).filter(s=>s.slot==='cladding').map(s=>s.id);
  const building=plan.buildings[0],expected=new Set([building.materials.siding.id,...building.levels.flatMap(l=>l.materials?.cladding_split?[l.materials.cladding_split.material.id]:[])]);
  for(const id of expected)verify(()=>assert.ok(ids.includes(id),`${starter.id}/${seed}/${host}: missing cladding ${id}`));
@@ -221,6 +223,8 @@ for(const starter of kits.values())for(const seed of ['wall-0','wall-1','wall-2'
  release(b);
 }
 console.log('WALL_COVERAGE_TOTAL '+JSON.stringify({hits:coverage.reduce((n,r)=>n+r.hits,0),total:coverage.reduce((n,r)=>n+r.total,0)}));
+assert.ok(coverage.some(r=>r.gableTotal>0),'gable infill rows were sampled');
+assert.ok(coverage.filter(r=>r.shape==='L').every(r=>r.total>0),'L record walls were sampled');
 for(const type of kitFixtures()){
  const plan=typePlan(type),building=plan.buildings[0];openingChecks(building,type.id);
  const b=await bakeType(plan,kit,'high');checkReleased();quality(b,type.id);verify(()=>continuity(b.source,plan,type.id));
@@ -228,10 +232,10 @@ for(const type of kitFixtures()){
  if(type.spec.chimney)assert.ok(Object.values(b.slots).some(s=>s.slot==='cladding'&&s.id==='red_brick_03'),'chimney survives exterior extraction');
  verify(()=>roofContinuity(b.source,plan,type.id));measurements.push({style:'forced',tier:'high',type:type.id,kit:type.spec.kit,...b.stats});release(b);
 }
-for(const [style,{records,profile}]of Object.entries(input.fixtures))for(const tier of ['high','low']){
+for(const [style,{records}]of Object.entries(input.fixtures))for(const tier of ['high','low']){
  const {types}=houseTypes(records,{kits,mix,tier,seed:39});
  for(const type of types){
-  const plan=typePlan(type,profile),b=await bakeType(plan,kit,tier),label=`${style}/${tier}/${type.id}`;
+  const plan=typePlan(type),b=await bakeType(plan,kit,tier),label=`${style}/${tier}/${type.id}`;
   checkReleased();
   for(const [key,descriptor]of Object.entries(b.slots)){assert.ok(Object.values(SLOTS[tier]).includes(descriptor.slot));assert.ok(b.source[key]);}
   quality(b,label);verify(()=>continuity(b.source,plan,label+' source'));verify(()=>roofContinuity(b.source,plan,label+' source'));
@@ -245,7 +249,7 @@ let jobs=0;globalThis.Worker=class{constructor(){jobs++;throw Error('no LOD work
 const noWorker=await bakeType(p,kit,'low');checkReleased();assert.equal(jobs,0);quality(noWorker,'worker-free source');release(noWorker);delete globalThis.Worker;
 const garage=structuredClone(types[0]);garage.own=true;
 garage.spec.garage={doors:1,width_ft:9,style:'panel',part:null};
-const garageBake=await bakeType(typePlan(garage,fixture.profile),kit,'high');checkReleased();
+const garageBake=await bakeType(typePlan(garage),kit,'high');checkReleased();
 assert.ok(tri(slotGeometry(garageBake.source,'garage'))>0,'closed skinned garage is baked into the garage slot, despite its door fallback material');
 assert.equal(garageBake.lods,undefined);release(garageBake);
 console.log('ok actual bake resource counts, cancellation, no obsolete simplification worker');
