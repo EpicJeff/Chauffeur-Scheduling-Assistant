@@ -55,6 +55,85 @@ let failed = 0;
 const test = (name, fn) => { try { fn(); console.log('ok', name); } catch (e) { failed++; console.log('FAIL', name, e.message); } };
 const kit = input.kit, fp = {width_ft: 44, depth_ft: 30};
 
+
+const polyArea=p=>Math.abs(p.reduce((n,a,i)=>{const b=p[(i+1)%p.length];return n+a[0]*b[1]-a[1]*b[0];},0)/2);
+const ra=r=>(r[2]-r[0])*(r[3]-r[1]);
+const ov=(a,b)=>Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0]))*Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
+const attached=(a,b)=>((Math.abs(a[0]-b[2])<1e-6||Math.abs(a[2]-b[0])<1e-6)&&Math.min(a[3],b[3])-Math.max(a[1],b[1])>=4-1e-6)
+ ||((Math.abs(a[1]-b[3])<1e-6||Math.abs(a[3]-b[1])<1e-6)&&Math.min(a[2],b[2])-Math.max(a[0],b[0])>=4-1e-6);
+const shapes=[
+ [[-22,-15],[22,-15],[22,15],[-22,15]],
+ [[-30,-20],[30,-20],[30,0],[0,0],[0,20],[-30,20]],
+ [[-30,-20],[30,-20],[30,-5],[10,-5],[10,20],[-10,20],[-10,-5],[-30,-5]],
+ [[-30,-20],[-15,-20],[-15,5],[15,5],[15,-20],[30,-20],[30,20],[-30,20]]];
+test('outline partition: rectangles, L, T, U, dust, skew and vertex limit',()=>{
+ for(const [i,p] of shapes.entries()){
+  const rs=k.outlineRects(p);assert.ok(rs);assert.equal(rs.length,[1,2,2,3][i]);
+  if(!i)assert.deepEqual(rs,[[-22,-15,22,15]]);
+  assert.equal(ra(rs[0]),[1320,1200,900,900][i], 'largest rectangle first');
+  const inside=(x,y)=>{let yes=false;for(let a=0,b=p.length-1;a<p.length;b=a++)if((p[a][1]>y)!==(p[b][1]>y)&&x<(p[b][0]-p[a][0])*(y-p[a][1])/(p[b][1]-p[a][1])+p[a][0])yes=!yes;return yes;};
+  for(const r of rs)for(let x=r[0]+.5;x<r[2];x++)for(let y=r[1]+.5;y<r[3];y++)assert.ok(inside(x,y),'rectangle inside polygon');
+  assert.ok(Math.abs(rs.reduce((n,r)=>n+ra(r),0)-polyArea(p))<.01);
+  for(let a=0;a<rs.length;a++)for(let b=0;b<a;b++)assert.equal(ov(rs[a],rs[b]),0);
+ }
+ assert.deepEqual(k.outlineRects(shapes[1].map(([x,y])=>[x+Math.sin(Math.PI)*y,y-Math.sin(Math.PI)*x])),k.outlineRects(shapes[1]));
+ assert.deepEqual(k.outlineRects([[-22,-15],[0,-14],[22,-15],[22,15],[-22,15]]),[[-22,-15,22,15]], 'one-foot simplification is inclusive');
+ assert.equal(k.outlineRects([[-22,-15],[22,-11.15],[22,15],[-22,11.15]]),null);
+ assert.equal(k.outlineRects([[0,0],[50,0],[50,10],[40,10],[40,20],[30,20],[30,30],[20,30],[20,40],[10,40],[10,50],[0,50]]),null, 'partition needs five rectangles');
+ assert.equal(k.outlineRects([[0,0],[60,0],[60,10],[50,10],[50,20],[40,20],[40,30],[30,30],[30,40],[20,40],[20,50],[10,50],[10,60],[0,60]]),null);
+});
+test('200 seeds across every library kit and rectangle/L/T: validity, fit and attachment',()=>{
+ const dir=pathToFileURL(input.root+'/static/twin/neighbourhood/kits/');
+ for(const id of JSON.parse(readFileSync(new URL('index.json',dir))).kits){
+  const kit=k.upgradeKit(JSON.parse(readFileSync(new URL(id+'.json',dir))));
+  for(let seed=0;seed<200;seed++)for(const [shape,p] of shapes.slice(0,3).entries()){
+   const s=k.houseFromKit(kit,p,seed),label=id+'/'+seed+'/'+shape;
+   assert.deepEqual(s,k.houseFromKit(kit,p,seed));assert.deepEqual(k.houseSpecProblems(s),[],label);
+   assert.ok(s.parts.every(v=>v.storeys<=s.parts[0].storeys),label+' storeys never outgrow main');
+   for(let a=0;a<s.parts.length;a++)for(let b=0;b<a;b++)assert.ok(ov(s.parts[a].rect,s.parts[b].rect)<=.01,label+' overlap');
+   const reached=new Set([0]);let change=true;while(change){change=false;for(let i=1;i<s.parts.length;i++)if(!reached.has(i)&&[...reached].some(j=>attached(s.parts[i].rect,s.parts[j].rect))){reached.add(i);change=true;}}
+   assert.equal(reached.size,s.parts.length,label+' attached');
+   const total=s.parts.reduce((n,v)=>n+ra(v.rect),0),target=polyArea(p);
+   assert.ok(Math.abs(total-target)<=target*(shape?0.000001:k.AREA_TOLERANCE)+.01,label+' area '+total+'/'+target);
+   if(!shape)assert.ok(Math.abs(s.parts.filter(v=>v.place==='front').reduce((n,v)=>n+v.rect[2]-v.rect[0],0)-44)<=.5,label+' frontage');
+  }
+ }
+});
+test('invented v2 composition resolves forward garage, mirror, raised wing and back ell',()=>{
+ const v=k.upgradeKit(kit),roof=v.compositions[0].front[0].roof;
+ const volume=(role,width,depth,setback=0,floor=0)=>({role,chance:1,width:[width,width],depth:[depth,depth],setback_ft:[setback,setback],storeys:[[role==='main'?2:1,1]],floor_ft:[floor,floor],roof});
+ v.compositions=[{weight:1,mirror:0,front:[volume('garage',.3,1,-6),volume('main',.7,1)],back:[]}];
+ const a=k.houseFromKit(v,fp,'v2');assert.equal(a.parts[1].rect[1],-21);assert.equal(a.parts[1].role,'garage');
+ const shallow=k.houseFromKit(v,{width_ft:44,depth_ft:20},'v2');assert.equal(shallow.parts[1].rect[1],-14, 'depth-based forward clamp');
+ v.compositions[0].mirror=1;const b=k.houseFromKit(v,fp,'v2');assert.equal(b.mirror,true);
+ for(let i=0;i<a.parts.length;i++)assert.deepEqual(b.parts[i].rect,[-a.parts[i].rect[2],a.parts[i].rect[1],-a.parts[i].rect[0],a.parts[i].rect[3]]);
+ v.compositions=[{weight:1,mirror:0,front:[volume('main',.65,.65),volume('wing',.35,1,0,4)],back:[{...volume('ell',1,.3),behind:0,align:[['centre',1]]}]}];
+ const s=k.houseFromKit(v,fp,'raised');assert.equal(s.parts.find(v=>v.role==='wing').floor_ft,4);
+ assert.equal(s.parts.find(v=>v.place==='back').rect[1],s.parts[0].rect[3]);
+ for(const p of shapes.slice(1)){const s=k.houseFromKit(v,p,'map');assert.equal(s.parts.reduce((n,v)=>n+ra(v.rect),0),polyArea(p));}
+ assert.ok(k.houseFromKit(v,fp,'old-object'));
+});
+
+test('v2 composition weights and mirror use their stable seed keys',()=>{
+ const v=k.upgradeKit(kit),c=structuredClone(v.compositions[0]);c.front=c.front.filter(v=>v.role==='main');c.back=[];
+ v.compositions=[{...structuredClone(c),weight:1,mirror:.3},{...structuredClone(c),weight:3,mirror:.8}];
+ const counts=[0,0];for(let seed=0;seed<200;seed++){
+  const s=k.houseFromKit(v,fp,seed),key=seed+'|'+v.id+'|';
+  const index=k.choose([[0,1],[1,3]],key+'comp');assert.equal(s.composition,index);
+  assert.equal(s.mirror,k.roll(key+'mirror')<v.compositions[index].mirror);counts[index]++;
+ }
+ assert.ok(counts[1]>counts[0]*2,JSON.stringify(counts));
+});
+
+test('map front arms choose the nearest forward volume and mirror their roles',()=>{
+ const v=k.upgradeKit(kit),main=structuredClone(v.compositions[0].front[0]);main.width=[.4,.4];main.storeys=[[2,1]];
+ const arm=role=>({...structuredClone(main),role,width:[.3,.3],setback_ft:[-6,-6],storeys:[[1,1]]});
+ v.compositions=[{weight:1,mirror:0,front:[arm('wing'),main,arm('garage')],back:[]}];
+ const a=k.houseFromKit(v,shapes[3],'arms');assert.equal(a.parts.find(p=>p.rect[0]===-30&&p.rect[2]===-15).role,'wing');
+ assert.equal(a.parts.find(p=>p.rect[0]===15).role,'garage');
+ v.compositions[0].mirror=1;const b=k.houseFromKit(v,shapes[3],'arms');
+ assert.equal(b.parts.find(p=>p.rect[0]===-30&&p.rect[2]===-15).role,'garage');assert.equal(b.parts.find(p=>p.rect[0]===15).role,'wing');
+});
 test('all 24 library files validate and carry provenance', () => {
   const directory = pathToFileURL(input.root + '/static/twin/neighbourhood/kits/');
   const index = JSON.parse(readFileSync(new URL('index.json', directory), 'utf8'));
@@ -83,7 +162,7 @@ test('resolved specs reject overlapping solid parts', () => {
   const s=k.houseFromKit(kit,fp,'overlap');s.parts=[s.parts[0]];s.garage=null;
   const part={...structuredClone(s.parts[0]),role:'wing',side:'front-left',rect:[-22,-15,-8,-6]};
   s.parts.push(part,{...part,side:'front',rect:[-18,-15,-4,-6]});
-  assert.deepEqual(k.houseSpecProblems(s),['parts overlap']);
+  assert.ok(k.houseSpecProblems(s).includes('parts overlap'));
 });
 test('kit problems are named per part', () => {
   const cases = {
@@ -196,7 +275,7 @@ test('houseFromKit is deterministic per seed and valid', () => {
   assert.deepEqual(a, b);
   assert.deepEqual(Object.keys(a).sort(), [...k.HOUSE_SPEC_FIELDS].sort());
   assert.deepEqual(k.houseSpecProblems(a), []);
-  assert.equal(a.parts[0].role, 'main'); assert.deepEqual(a.parts[0].rect, [-22, -15, 22, 15]);
+  assert.equal(a.parts[0].role, 'main'); assert.equal(a.parts[0].rect[1], -15);
 });
 test('one kit yields many distinct houses, all valid and inside the footprint', () => {
   const seen = new Set(), roles = new Set(), extras = {garage: 0, chimney: 0, dormers: 0, shutters: 0};
@@ -204,7 +283,7 @@ test('one kit yields many distinct houses, all valid and inside the footprint', 
     const s = k.houseFromKit(kit, {width_ft: 36 + i % 20, depth_ft: 26 + i % 9}, 'lot-' + i);
     assert.deepEqual(k.houseSpecProblems(s), [], 'lot-' + i);
     assert.ok(s.parts.length <= 1 + k.MAX_PARTS);
-    const sides = s.parts.slice(1).map(p => p.side); assert.equal(new Set(sides).size, sides.length, 'one part per side');
+    assert.ok(s.parts.every(p=>['front','back','map'].includes(p.place)), 'volume places');
     for (const p of s.parts.slice(1)) {
       roles.add(p.role);
       assert.ok(p.storeys <= s.parts[0].storeys, 'a part never outgrows the main block');
@@ -220,7 +299,7 @@ test('one kit yields many distinct houses, all valid and inside the footprint', 
       s.windows.grid, !!s.chimney, !!s.dormers]));
   }
   assert.ok(seen.size >= 150, 'distinct houses ' + seen.size);
-  assert.deepEqual([...roles].sort(), ['ell', 'garage', 'porch']);
+  assert.deepEqual([...roles].sort(), ['ell', 'garage']);
   for (const [name, n] of Object.entries(extras)) assert.ok(n > 20 && n < 190, name + ' ' + n);
 });
 test('chance 0 and 1 are exact', () => {
@@ -259,6 +338,15 @@ test('colours jitter within the kit range', () => {
   const x = structuredClone(kit); x.palette.walls = ['#e8e4da']; x.palette.jitter = 0;
   assert.equal(k.houseFromKit(x, fp, 3).colours.wall, '#e8e4da');
 });
+
+test('resolved floor offsets, side entries and overlaps include the main',()=>{
+ const base=k.houseFromKit(kit,fp,'validation');
+ for(const change of [s=>s.parts[0].floor_ft=7,s=>s.parts[0].side_entry=true]){
+  const s=structuredClone(base);change(s);assert.ok(k.houseSpecProblems(s).includes('parts'));
+ }
+ const s=structuredClone(base);s.parts=[s.parts[0],{...structuredClone(s.parts[0]),role:'connector'}];s.garage=null;
+ assert.ok(k.houseSpecProblems(s).includes('parts overlap'));
+});
 test('spec problems are named', () => {
   const s = k.houseFromKit(kit, fp, 'lot-7');
   const cases = {
@@ -266,6 +354,7 @@ test('spec problems are named', () => {
     cladding: x => { x.cladding.upper = 'vinyl'; },
     windows: x => { x.windows.shutters = 'fake'; },
     colours: x => { x.colours.door = 'red'; },
+    garage: x => { x.garage={part:0,doors:1,width_ft:9,style:'panel'}; },
   };
   for (const [part, spoil] of Object.entries(cases)) {
     const x = structuredClone(s); spoil(x); assert.deepEqual(k.houseSpecProblems(x), [part], part);

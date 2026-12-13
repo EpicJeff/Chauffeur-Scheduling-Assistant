@@ -1620,6 +1620,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const lowered = childrenOnly || openingOnly ? [] : (b.rooms || []).filter(r => r.level === first.id && r.state !== 'ghost' && r.floor_offset_ft);
     const supportedGroups = new Map(), supportedLevels = new Map(), supportCuts = new Map();
     const storeyRoofs = new Map();
+    // A half-storey gambrel starts at its floor, rather than above it. Its
+    // owning walls follow that roof; a neighbouring lower gambrel does not.
+    const wallRoofInStorey = (s, l) => roofInStorey(s, l)
+      || (s.gambrel && s.level === l.id && Math.abs(s.plate - l.elevation) < .001);
     let floorCutters = null, interior = null, envelope = { gables: [], positions: new Float32Array(0) };
     let exclude = [], roofLayers = envelope, visibleRoof = envelope, roofGroups = [];
     let allEnvelope = envelope, allRoofLayers = envelope;
@@ -1657,7 +1661,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       allRoofLayers = roofLayers && { ...roofLayers, section: supportedSections.length
         ? Int32Array.from(roofLayers.section, i => sectionIndices[i]) : roofLayers.section };
       for (const l of neededLevels) {
-        const own = sections.filter(s => roofInStorey(s, l));
+        const own = sections.filter(s => wallRoofInStorey(s, l));
         let positions = storeyPositions.get(l.id);
         if (!positions) {
           yield 'storey-roof';
@@ -1735,7 +1739,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     allEnvelope = combinedRoof('visibleRoof'); allRoofLayers = combinedRoof('roofLayers');
     for (const l of ordered) {
       yield 'storey-roof';
-      const own = sections.filter(s => roofInStorey(s, l));
+      const own = sections.filter(s => wallRoofInStorey(s, l));
       storeyRoofs.set(l.id, { sections: own,
         ceilingSections: sections.filter(s => s.plate > l.elevation + .5),
         positions: new Float32Array([...roofEnvelope(own, { interior }).walled.positions, ...envelope.positions]),
@@ -2430,7 +2434,21 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         });
         return concave ? w.thickness : 0;
       };
-      const next = ordered[ordered.indexOf(l) + 1], above = next ? outlines.get(next.id) : [];
+      // A split-level floor elsewhere in this building does not interrupt
+      // this wall. Only the slab carried by a continuing exterior wall caps
+      // its skin; that upper wall's mitred strip supplies the siding rim.
+      const continuations = candidate => b.walls.filter(other => {
+        if (!other.exterior || other.level !== candidate.id || !other.footprint) return false;
+        const ox = other.to[0] - other.from[0], oy = other.to[1] - other.from[1], span = Math.hypot(ox, oy);
+        if (!span || Math.abs(dx * oy - dy * ox) / span > 1e-5) return false;
+        if (Math.abs((other.from[0] - w.from[0]) * dy - (other.from[1] - w.from[1]) * dx) > (w.thickness + other.thickness) / 2 + .001) return false;
+        const stations = [other.from, other.to].map(p => (p[0] - w.from[0]) * dx + (p[1] - w.from[1]) * dy).sort((a, b) => a - b);
+        return Math.min(length, stations[1]) - Math.max(0, stations[0]) > .001;
+      });
+      const next = w.exterior && w.footprint
+        ? ordered.find(candidate => candidate.elevation > l.elevation + .001 && continuations(candidate).length)
+        : ordered[ordered.indexOf(l) + 1];
+      const above = next ? w.exterior && w.footprint ? continuations(next).map(w => w.footprint) : outlines.get(next.id) : [];
       const storeyRoof = storeyRoofs.get(l.id);
       const at = (u, face) => [w.from[0] + dx * u + face[0], w.from[1] + dy * u + face[1]];
       const gables = sections.filter(s => ['gable', 'hip'].includes(s.kind)).flatMap(section => {

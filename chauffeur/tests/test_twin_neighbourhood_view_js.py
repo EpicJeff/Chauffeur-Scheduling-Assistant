@@ -568,7 +568,7 @@ await check('dense typed budgets measured at every candidate distance on high an
     .sort((a,b)=>lotDistance(a.local.origin)-lotDistance(b.local.origin)||a.id.localeCompare(b.id));
    assert.ok(candidates.length>NEAR_MAX,'fixture exercises the cap');assert.equal(twins.size,NEAR_MAX);
    assert.deepEqual([...twins].sort(),candidates.slice(0,NEAR_MAX).map(h=>h.id).sort(),'closest lot-edge candidates win');
-   assert.ok(row.houseTriangles<=350000&&row.triangles<=450000&&row.draws<=30);
+   assert.ok(row.houseTriangles<=350000&&row.houseDraws<=22&&row.triangles<=450000&&row.draws<=30);
   }else{
    assert.equal(twins.size,0);assert.ok(row.triangles<=50000&&row.draws<=15);
    const shells=mount(data,{plan:lotPlan,tier});assert.equal(await shells.ready,true);

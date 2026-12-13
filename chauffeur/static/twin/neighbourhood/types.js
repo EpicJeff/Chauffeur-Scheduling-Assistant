@@ -1,4 +1,4 @@
-import {houseFromKit, houseSpecProblems, carvedParts, kitForLot, WALL_FALLBACK, ROOF_FALLBACK} from './kit.js';
+import {houseFromKit, houseSpecProblems, kitForLot, WALL_FALLBACK, ROOF_FALLBACK} from './kit.js';
 // Pure neighbour types. Feet throughout; fit.rotation is radians in the plan
 // XY frame (Three uses a positive Y rotation). Plans are centred on their
 // front-aligned bounding box, with the street in -Y. Mirror negates local X.
@@ -76,14 +76,9 @@ export function palette(record, spec) {
 
 const rectangle=([x0,y0,x1,y1])=>[[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
 const inRect=(r,x,y)=>x>r[0]-1e-6&&x<r[2]+1e-6&&y>r[1]-1e-6&&y<r[3]+1e-6;
-function contains(p,x,y) {
-  let inside=false;
-  for(let i=0,j=p.length-1;i<p.length;j=i++)if((p[i][1]>y)!==(p[j][1]>y)&&x<(p[j][0]-p[i][0])*(y-p[i][1])/(p[j][1]-p[i][1])+p[i][0])inside=!inside;
-  return inside;
-}
 // Trace the exposed cell edges of a rectangle union. Shared edges cancel,
 // so the builder receives one exterior wall loop, never interior block walls.
-function unionOutline(rects) {
+function unionOutline(rects,all=false) {
   const xs=[...new Set(rects.flatMap(r=>[r[0],r[2]]))].sort((a,b)=>a-b),ys=[...new Set(rects.flatMap(r=>[r[1],r[3]]))].sort((a,b)=>a-b),edges=new Map();
   const key=p=>JSON.stringify(p);
   for(let i=0;i<xs.length-1;i++)for(let j=0;j<ys.length-1;j++){
@@ -91,24 +86,14 @@ function unionOutline(rects) {
     const p=rectangle([xs[i],ys[j],xs[i+1],ys[j+1]]);
     p.forEach((a,k)=>{const b=p[(k+1)%4],reverse=key([b,a]);if(edges.has(reverse))edges.delete(reverse);else edges.set(key([a,b]),[a,b]);});
   }
-  const next=new Map([...edges.values()].map(([a,b])=>[key(a),b])),start=[...edges.values()][0][0],p=[start];
-  for(let i=0;i<edges.size;i++){const v=next.get(key(p.at(-1)));if(!v||key(v)===key(start))break;p.push(v);}
-  return p.filter((v,i)=>Math.abs(cross(p[(i+p.length-1)%p.length],v,p[(i+1)%p.length]))>1e-6);
-}
-// The two maximal rectangles of an orthogonal L overlap at its elbow. This
-// is the bearing overlap needed by the twin's ordinary valley clipping.
-function ellRects(p) {
-  // Canonical front rotations can leave sin(PI) dust on an orthogonal L.
-  p=p.map(v=>v.map(n=>Math.round(n*1e6)/1e6));
-  const xs=[...new Set(p.map(v=>v[0]))].sort((a,b)=>a-b),ys=[...new Set(p.map(v=>v[1]))].sort((a,b)=>a-b),rects=[];
-  for(let a=0;a<xs.length-1;a++)for(let b=a+1;b<xs.length;b++)for(let c=0;c<ys.length-1;c++)for(let d=c+1;d<ys.length;d++){
-    let valid=true;
-    for(let i=a;i<b;i++)for(let j=c;j<d;j++)if(!contains(p,(xs[i]+xs[i+1])/2,(ys[j]+ys[j+1])/2))valid=false;
-    if(valid)rects.push([xs[a],ys[c],xs[b],ys[d]]);
+  const next=new Map([...edges.values()].map(([a,b])=>[key(a),b])),loops=[];
+  while(next.size){
+    const start=JSON.parse(next.keys().next().value),p=[start];
+    for(let i=0;i<=edges.size;i++){const k=key(p.at(-1)),v=next.get(k);next.delete(k);if(!v||key(v)===key(start))break;p.push(v);}
+    loops.push(p.filter((v,i)=>Math.abs(cross(p[(i+p.length-1)%p.length],v,p[(i+1)%p.length]))>1e-6));
   }
-  return rects.filter(r=>!rects.some(s=>s!==r&&r[0]>=s[0]&&r[1]>=s[1]&&r[2]<=s[2]&&r[3]<=s[3]));
+  return all?loops:loops[0];
 }
-
 function shellLevel(p,storey,plate=9) {
   const id='L'+storey;
   // The generator's upper-floor siding rims use the connected model's mitred
@@ -141,7 +126,7 @@ const materialRef=(key,color,roof=false)=>({id:KIT_MATERIALS[key]||KIT_MATERIALS
 const rectArea=r=>(r[2]-r[0])*(r[3]-r[1]);
 const outlineKind=p=>p.length===6?'L':'rectangle';
 function signature(r,s) {
-  return [s.kit,s.parts.map(p=>[p.role,p.side||'',p.storeys,p.roof?.form]),s.garage?.doors||0,s.porch?.kind||'',Math.floor(area(r.outline)/500)];
+  return [s.kit,s.composition,s.mirror,s.parts.map(p=>[p.role,p.storeys,p.floor_ft,p.roof?.form,p.place]),s.garage?.doors||0,s.porch?.kind||'',Math.floor(area(r.outline)/500)];
 }
 const median=rows=>[...rows].sort((a,b)=>area(a.record.outline)-area(b.record.outline)||a.record.id.localeCompare(b.record.id))[Math.floor(rows.length/2)];
 
@@ -150,9 +135,9 @@ export function houseTypes(records,{kits=new Map(),mix=[],tier='high',distance=n
   distance??=r=>Math.hypot(...frame(r).origin);
   if(!mix.length||!kits.size)return {types:[],assign:{}};
   const rows=[...records].sort((a,b)=>a.id.localeCompare(b.id)).flatMap(original=>{
-    const f=frame(original),box=bounds(f.outline),kit=kits.get(kitForLot(mix,`${seed}|${original.id}`));
+    const f=frame(original),kit=kits.get(kitForLot(mix,`${seed}|${original.id}`));
     if(!kit)return [];
-    const spec=houseFromKit(kit,{width_ft:box[2]-box[0],depth_ft:box[3]-box[1]},`${seed}|${original.id}`);
+    const spec=houseFromKit(kit,f.outline,`${seed}|${original.id}`);
     return spec?[{original,record:{...copy(original),outline:f.outline},spec}]:[];
   });
   // Preserve individual near houses even as more kits join the library.
@@ -168,6 +153,7 @@ export function houseTypes(records,{kits=new Map(),mix=[],tier='high',distance=n
       const a=median(clusters[i]),b=median(clusters[j]);
       const d=(a.spec.kit!==b.spec.kit?1e9:0)+Math.abs(area(a.record.outline)-area(b.record.outline))/500
         +(outlineKind(a.record.outline)!==outlineKind(b.record.outline)?100:0)
+        +(a.spec.composition!==b.spec.composition?50:0)
         +Math.abs(a.spec.parts[0].storeys-b.spec.parts[0].storeys)*20;
       if(d<best){best=d;pair=[j,i];}
     }
@@ -189,25 +175,13 @@ export function houseTypes(records,{kits=new Map(),mix=[],tier='high',distance=n
   return {types,assign};
 }
 
-function blocksFromSpec(spec,outline) {
-  let parts=copy(spec.parts).map((p,index)=>({...p,index}));
-  const ell=outline.length===6?ellRects(outline).sort((a,b)=>rectArea(b)-rectArea(a)):null;
-  if(ell?.length===2){
-    parts[0].rect=ell[0];
-    const ts=triangles(outline);
-    for(let i=parts.length-1;i>0;i--){const poly=rectangle(parts[i].rect),inside=ts.reduce((n,t)=>n+intersection(poly,t),0);
-      if(inside<rectArea(parts[i].rect)*.8)parts.splice(i,1);
-      else {const r=parts[i].rect;parts[i].rect=ell.map(e=>[Math.max(r[0],e[0]),Math.max(r[1],e[1]),Math.min(r[2],e[2]),Math.min(r[3],e[3])])
-        .filter(r=>r[2]>r[0]&&r[3]>r[1]).sort((a,b)=>rectArea(b)-rectArea(a))[0];}}
-    parts.push({...copy(parts[0]),role:'ell',rect:ell[1]});
-  }else parts=carvedParts(parts);
-  return parts.map((p,i)=>({...p,name:i?p.role:'main',
-    count:Math.ceil(p.storeys),ceiling:9}));
+function blocksFromSpec(spec) {
+  return copy(spec.parts).map((p,index)=>({...p,index,name:index?p.role:'main',count:Math.ceil(p.storeys),ceiling:9}));
 }
 function roofSection(block,index) {
   const r=block.roof,ridge=r.ridge==='along'?'x':'y',span=ridge==='x'?block.rect[3]-block.rect[1]:block.rect[2]-block.rect[0];
-  const s={id:'r'+index,roof:'r'+index,level:'L'+(block.count-1),kind:['gambrel','saltbox'].includes(r.form)?'gable':r.form,
-    rect:copy(block.rect),ridge,plate:(block.count-1)*9+(block.storeys%1?(r.form==='gambrel'?0:4.5):9),pitch:r.pitch,overhang:r.eave_ft,
+  const s={id:'r'+index,roof:'r'+index,level:block.floor_ft>0?`V${index}L${block.count-1}`:'L'+(block.count-1),kind:['gambrel','saltbox'].includes(r.form)?'gable':r.form,
+    rect:copy(block.rect),ridge,plate:block.floor_ft+(block.count-1)*9+(block.storeys%1?(r.form==='gambrel'?0:4.5):9),pitch:r.pitch,overhang:r.eave_ft,
     gutters:{x0:false,x1:false,y0:false,y1:false}};
   if(r.form==='gambrel'){
     s.pitch=Math.max(1,s.pitch);s.gambrel=gambrelFor(span,s.pitch);
@@ -230,7 +204,7 @@ function ridgeHeight(s) {
 
 export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
   const problems=houseSpecProblems(spec);if(problems.length)throw Error('Invalid house spec: '+problems.join(', '));
-  const blocks=blocksFromSpec(spec,outline),solid=blocks.filter(b=>b.role!=='porch'),main=solid[0];
+  const blocks=blocksFromSpec(spec),solid=blocks,main=solid[0];
   const levels=[],walls=[],openings=[],porches=[],sections=solid.map(roofSection);
   for(const s of sections.slice(1)){
     const limit=ridgeHeight(sections[0])-.5;
@@ -239,8 +213,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
         s.gambrel=gambrelFor(span,s.pitch);}
       if(s.pitches)for(const side of Object.keys(s.pitches))s.pitches[side]=Math.max(1,s.pitches[side]-.25);}
     s.plate-=Math.max(0,ridgeHeight(s)-limit);
-    // A lower wing may belong to an earlier full level after its ridge cap.
-    s.level='L'+Math.max(0,Math.min(Number(s.level.slice(1)),Math.floor((s.plate-.5)/9)));
+    // Level ownership is assigned after the physical elevation bands exist.
   }
   const colours=spec.colours,lower=materialRef(spec.cladding.lower,colours.wall),upper=materialRef(spec.cladding.upper,colours.wall);
   const split=spec.cladding.split==='none'?null:{height_ft:spec.cladding.split==='storey'?9:3,material:lower};
@@ -253,34 +226,70 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
     openings.push({...o,id:'o'+openings.length,wall:wall.id,at:o.at+shift,sill,head:sill+height});
   }
   let entry=null,groundEdges=[];
-  for(let storey=0;storey<Math.max(...solid.map(b=>b.count));storey++){
-    const active=solid.filter(b=>b.count>storey),p=unionOutline(active.map(b=>b.rect)),shell=shellLevel(p,storey);
-    const level=shell.level;level.ceiling=active.every(b=>b.storeys%1&&b.count-1===storey)?4.5:9;
-    if(active.every(b=>b.storeys%1&&b.count-1===storey))level.half=true;
-    if(!storey&&split)level.materials={cladding_split:copy(split)};
-    levels.push(level);walls.push(...shell.walls);
-    const edges=p.flatMap((start,i)=>{
+  // Trace the union in each physical height band. Merge a volume's vertical
+  // runs across other volumes' floor breaks, so an entry has a full-height
+  // wall and raised floors never create duplicate siding on the main block.
+  const top=b=>b.floor_ft+(b.count-1)*9+(b.storeys%1?4.5:9);
+  const cuts=[...new Set([0,...solid.flatMap(b=>[b.floor_ft,...Array.from({length:b.count},(_,k)=>b.floor_ft+k*9),top(b)])])].sort((a,b)=>a-b);
+  const runs=[];
+  for(let band=0;band<cuts.length-1;band++){
+    const elevation=cuts[band],ceiling=cuts[band+1]-elevation,active=solid.filter(b=>top(b)>elevation+.001);
+    if(!active.length)continue;
+    for(const p of unionOutline(active.map(b=>b.rect),true)){const shell=shellLevel(p,band,ceiling);
+    p.forEach((start,i)=>{
       const end=p[(i+1)%p.length],len=Math.hypot(end[0]-start[0],end[1]-start[1]),dx=(end[0]-start[0])/len,dy=(end[1]-start[1])/len;
       const axis=Math.abs(dx)>.9?0:1,delta=end[axis]-start[axis],cuts=[0,1];
       for(const block of active)for(const value of [block.rect[axis],block.rect[axis+2]]){const t=(value-start[axis])/delta;if(t>1e-6&&t<1-1e-6)cuts.push(t);}
       const ts=[...new Set(cuts)].sort((a,b)=>a-b);
-      return ts.slice(1).map((t,j)=>{
-        const point=t=>start.map((n,k)=>n+(end[k]-n)*t),a=point(ts[j]),b=point(t),length=len*(t-ts[j]);
+      ts.slice(1).forEach((t,j)=>{
+        const lo=ts[j],point=t=>start.map((n,k)=>n+(end[k]-n)*t),a=point(lo),b=point(t),length=len*(t-lo);
         const mid=[(a[0]+b[0])/2-dy*.1,(a[1]+b[1])/2+dx*.1];
-        const owner=[...active].reverse().find(b=>inRect(b.rect,...mid))||main,wall=shell.walls[i],front=dx>.9;
-        if(!storey&&split&&spec.cladding.front_only)wall.cladding_split=front?copy(split):null;
-        return {a,b,length,dx,dy,owner,wall,front,placed:[]};
+        const owner=active.find(b=>inRect(b.rect,...mid))||main,original=shell.walls[i],front=dx>.9;
+        const lerp=(a,b,t)=>a.map((n,k)=>n+(b[k]-n)*t),fp=original.footprint,foundation=elevation<owner.floor_ft;
+        const from=lerp(original.from,original.to,lo),to=lerp(original.from,original.to,t),storey=Math.floor((elevation-owner.floor_ft)/9);
+        const previous=runs.find(e=>e.owner===owner&&e.storey===storey&&e.foundation===foundation&&Math.abs(e.elevation+e.wall.height-elevation)<.001&&
+          e.wall.from.every((n,k)=>Math.abs(n-from[k])<1e-6)&&e.wall.to.every((n,k)=>Math.abs(n-to[k])<1e-6));
+        if(previous){previous.wall.height+=ceiling;return;}
+        const wall={...original,from,to,footprint:[lerp(fp[0],fp[1],lo),lerp(fp[0],fp[1],t),lerp(fp[3],fp[2],t),lerp(fp[3],fp[2],lo)]};
+        if(foundation)wall.faces={left:{id:'patio_concrete'},right:{id:'patio_concrete'}};
+        if(split&&spec.cladding.front_only)wall.cladding_split=!elevation&&front?copy(split):null;
+        runs.push({a,b,length,dx,dy,owner,wall,front,placed:[],foundation,storey,elevation,outline:shell.level.outline});
       });
     });
+  }
+  }
+  for(const elevation of [...new Set(runs.map(e=>e.elevation))].sort((a,b)=>a-b)){
+    const atHeight=runs.filter(e=>e.elevation===elevation),remaining=[...new Set(atHeight.map(e=>e.owner))],groups=[];
+    while(remaining.length){
+      const connected=[remaining.shift()];let change=true;
+      while(change){change=false;for(let i=0;i<remaining.length;i++)if(connected.some(a=>{
+        const b=remaining[i],x=Math.min(a.rect[2],b.rect[2])-Math.max(a.rect[0],b.rect[0]),y=Math.min(a.rect[3],b.rect[3])-Math.max(a.rect[1],b.rect[1]);
+        return x>=-.001&&y>=-.001&&(x>.001||y>.001);
+      })){connected.push(remaining.splice(i--,1)[0]);change=true;}}
+      groups.push(atHeight.filter(e=>connected.includes(e.owner)));
+    }
+    for(const edges of groups){
+    const owners=[...new Set(edges.map(e=>e.owner))],raised=owners.find(b=>b.floor_ft>0&&elevation>=b.floor_ft&&Math.abs((elevation-b.floor_ft)%9)<.001);
+    let id=raised?`V${raised.index}L${Math.round((elevation-raised.floor_ft)/9)}`:Math.abs(elevation%9)<.001?'L'+Math.round(elevation/9):'B'+elevation;
+    if(levels.some(l=>l.id===id))id=`V${owners[0].index}${id}`;
+    const level={id,name:'Level '+id,elevation,ceiling:Math.max(...edges.map(e=>e.wall.height)),outline:shellLevel(unionOutline(owners.map(b=>b.rect)),0).level.outline};
+    if(edges.every(e=>e.owner.storeys%1&&e.storey===e.owner.count-1))level.half=true;
+    if(!elevation&&split)level.materials={cladding_split:copy(split)};
+    levels.push(level);
+    for(const e of edges){Object.assign(e.wall,{id:`${id}:w${walls.length}`,level:id});walls.push(e.wall);}
+    const storey=Math.floor(elevation/9);
     edgesByStorey.push({storey,edges});
-    if(!storey){
+    if(!elevation){
       groundEdges=edges;
-      const fronts=edges.filter(e=>e.front),longest=es=>es.reduce((a,b)=>!a||b.length>a.length?b:a,null);
-      let doorEdge=(spec.door.place==='side'?edges.find(e=>Math.abs(e.dy)>.9&&e.owner===main&&e.length>=5):fronts.find(e=>e.owner===main&&e.length>=5))||longest(fronts)||longest(edges);
+      const fronts=edges.filter(e=>e.front);
+      let doorEdge=fronts.find(e=>e.owner===main&&e.length>=5);
+      // Placement changes the position within the main street face.
       const g=spec.garage,garageBlock=g&&(g.part===null?main:blocks.find(b=>b.index===g.part));
       if(g&&garageBlock){
         const width=g.doors*g.width_ft+(g.doors-1)*2;
-        const eligible=fronts.filter(e=>e.owner===garageBlock&&e.length>=width+4);
+        const away=garageBlock.rect[0]+garageBlock.rect[2]>=main.rect[0]+main.rect[2]?1:-1;
+        const sides=edges.filter(e=>e.owner===garageBlock&&Math.abs(e.dy)>.9&&Math.sign(e.dy)===away&&e.length>=width+4);
+        const eligible=(garageBlock.side_entry&&sides.length?sides:fronts.filter(e=>e.owner===garageBlock&&e.length>=width+4));
         let e=eligible.find(e=>e!==doorEdge)||eligible[0];
         if(e===doorEdge){const alternate=fronts.find(f=>f!==e&&f.length>=5)||edges.find(f=>Math.abs(f.dy)>.9&&f.length>=5);if(alternate)doorEdge=alternate;}
         if(e){let start=(e.length-width)/2;
@@ -289,21 +298,26 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
         }
       }
       if(doorEdge){
-        const desired=doorEdge.length*(spec.door.place==='offset'?1/3:.5);
+        const desired=doorEdge.length*(spec.door.place==='offset'?1/3:spec.door.place==='side'?.2:.5);
         const options=[desired,...Array.from({length:Math.ceil(doorEdge.length*2)},(_,i)=>2.25+i*.5)];
-        for(const e of [doorEdge,...edges.filter(e=>e!==doorEdge).sort((a,b)=>Number(b.front)-Number(a.front)||b.length-a.length)]){
+        for(const e of [doorEdge,...edges.filter(e=>e!==doorEdge&&e.owner===main&&e.front).sort((a,b)=>Number(b.front)-Number(a.front)||b.length-a.length)]){
           const at=options.find(at=>reserve(e,'door',at,3,{style:spec.door.style}));if(at!==undefined){entry={e,at};break;}
         }
       }
     }
     for(const e of edges)for(const o of e.placed)emit(e,o);
   }
-  // Porches share one builder, including authored porch parts. Skip a segment
+  }
+  // Porches attach only to the main street face. Skip a segment
   // if its plan overlaps a garage aperture on that same facade.
   function porch(rect,kind='shed',axis=0,lowSide='y0'){
     const [x0,y0,x1,y1]=rect;
     if(x1-x0<3||y1-y0<2)return;
-    if(openings.some(o=>{if(o.kind!=='garage')return false;const w=walls.find(w=>w.id===o.wall);const lo=w.from[0]+o.at-o.width/2;return x1>lo&&x0<lo+o.width&&y1>=w.from[1]-.5&&y0<=w.from[1];}))return;
+    if(openings.some(o=>{if(o.kind!=='garage')return false;
+      const w=walls.find(w=>w.id===o.wall),len=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]),dx=(w.to[0]-w.from[0])/len,dy=(w.to[1]-w.from[1])/len;
+      const cx=w.from[0]+dx*o.at,cy=w.from[1]+dy*o.at,hx=Math.abs(dx)*o.width/2+Math.abs(dy)*.5,hy=Math.abs(dy)*o.width/2+Math.abs(dx)*.5;
+      return x1>cx-hx&&x0<cx+hx&&y1>cy-hy&&y0<cy+hy;
+    }))return;
     const id='porch'+porches.length,width=axis?y1-y0:x1-x0,spans=Math.ceil((width-1)/10);
     const columns=kind==='stoop'?[]:Array.from({length:spans+1},(_,i)=>({at:axis
       ?[lowSide==='x1'?x1-.5:x0+.5,y0+.5+(width-1)*i/spans]:[x0+.5+(width-1)*i/spans,y0+.5],size:.5}));
@@ -311,31 +325,33 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
     if(kind!=='stoop'){const s={id:id+'-roof',roof:id+'-roof',level:'L0',kind:kind==='portico'?'gable':'shed',rect:copy(rect),ridge:(kind==='portico')!==!!axis?'y':'x',plate:8,pitch:kind==='portico'?4:2,low_side:lowSide,overhang:.5,porch:true,support:{kind:'post',count:0},gutters:{x0:false,x1:false,y0:false,y1:false}};
       s.plate-=Math.max(0,ridgeHeight(s)-ridgeHeight(sections[0])+.5);sections.push(s);return s;}
   }
-  for(const b of blocks.filter(b=>b.role==='porch'))porch(b.rect);
-  if(spec.porch&&!blocks.some(b=>b.role==='porch')&&entry){
-    const front=groundEdges.filter(e=>e.front).sort((a,b)=>Number(b.owner===main)-Number(a.owner===main)||b.length-a.length)[0];
-    const placement=!entry.e.front&&!['stoop','portico'].includes(spec.porch.kind)&&front?{e:front,at:front.length/2}:entry;
+  if(spec.porch&&entry){
+    const front=groundEdges.filter(e=>e.front&&e.owner===main).sort((a,b)=>Number(b.owner===main)-Number(a.owner===main)||b.length-a.length)[0];
+    const placement=entry.e.front?entry:front?{e:front,at:front.length/2}:null;
+    if(placement){
     const {e,at}=placement,{a,dx}=e;
     if(dx>.9){const [x0,y0,x1]=main.rect,depth=spec.porch.depth_ft,kind=spec.porch.kind,cx=a[0]+at;
       const width=kind==='stoop'?6:kind==='portico'?Math.min(8,e.length-1):kind==='shed'?(x1-x0)*2/3:x1-x0;
       const centre=['stoop','portico'].includes(kind)?cx:(x0+x1)/2;
       const frontRoof=porch([Math.max(a[0],centre-width/2),a[1]-depth,Math.min(e.b[0],centre+width/2),a[1]],kind);
-      if(kind==='wrap'){
+      const touches=side=>solid.slice(1).some(b=>Math.abs(b.rect[side==='left'?2:0]-(side==='left'?x0:x1))<.01&&Math.min(b.rect[3],main.rect[3])-Math.max(b.rect[1],y0)>0);
+      if(kind==='wrap'&&(!touches('left')||!touches('right'))){
+        const right=touches('left'),edge=right?x1:x0;
         const corner=porches.length;
-        const cornerRoof=porch([x0-depth,y0-depth,x0,y0],kind);
-        const sideRoof=porch([x0-depth,y0,x0,y0+(main.rect[3]-y0)/2],kind,1,'x0');
+        const cornerRoof=porch(right?[x1,y0-depth,x1+depth,y0]:[x0-depth,y0-depth,x0,y0],kind);
+        const sideRoof=porch(right?[x1,y0,x1+depth,y0+(main.rect[3]-y0)/2]:[x0-depth,y0,x0,y0+(main.rect[3]-y0)/2],kind,1,right?'x1':'x0');
         if(cornerRoof&&sideRoof&&porches.length===corner+2){
-          const joinsFront=frontRoof&&Math.abs(frontRoof.rect[0]-x0)<.01;
+          const joinsFront=frontRoof&&Math.abs(frontRoof.rect[right?2:0]-edge)<.01;
           const frontLeg=joinsFront?frontRoof:cornerRoof;
           if(joinsFront){
             sections.splice(sections.indexOf(cornerRoof),1); // Keep its floor; the legs cover its roof.
             const floor=porches[corner];
-            floor.columns=floor.columns.filter(c=>Math.hypot(c.at[0]-(x0-.5),c.at[1]-(y0-depth+.5))>.01);
+            floor.columns=floor.columns.filter(c=>Math.hypot(c.at[0]-(edge+(right?.5:-.5)),c.at[1]-(y0-depth+.5))>.01);
           }
           // Both sheds extend over the corner. The ordinary outside-corner
           // mitre keeps min(front plane, side plane), with one owner at ties.
           // Shared low-edge plate/pitch makes the two runs meet on a hip.
-          frontLeg.rect[0]=x0-depth;
+          frontLeg.rect[right?2:0]=edge+(right?depth:-depth);
           sideRoof.rect[1]=y0-depth;
           const plate=Math.min(frontLeg.plate,sideRoof.plate);
           for(const roof of [frontLeg,sideRoof])Object.assign(roof,{plate,pitch:2,roof:'wrap-roof',roof_group:'wrap-roof'});
@@ -348,6 +364,12 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       porch([Math.min(...xs),ys[0],Math.max(...xs),ys[1]],kind,1,out>0?'x1':'x0');
     }
   }
+  }
+  // Sections reference a real physical band after ridge caps, including offsets.
+  for(const [i,section] of sections.entries()){if(section.porch)continue;
+    const owned=runs.filter(e=>e.owner.index===i&&!e.foundation&&e.elevation<=section.plate+.001)
+      .sort((a,b)=>b.storey-a.storey||a.elevation-b.elevation);
+    section.level=owned[0]?.wall.level||levels[0].id;}
   const chimneys=[];
   let chimneyWall=null;
   if(spec.chimney){const s=sections[0],[x0,y0,x1,y1]=main.rect,cx=(x0+x1)/2,cy=(y0+y1)/2,ridge=s.ridge==='x';
@@ -362,7 +384,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       const side={at:[x0-1,cy],axis:0};
       const candidates=ridge?(place==='end_wall'?[right,left,back]:[back,right,left])
         :(place==='end_wall'?[back,left,right]:[side,back,left,right]);
-      // Carving can put an ell or an entry at the old preferred point while
+      // A volume can put an ell or an entry at the old preferred point while
       // leaving room farther along that same exterior face.
       for(const face of [...candidates]){
         const along=1-face.axis,lo=main.rect[along]+2,hi=main.rect[along+2]-2;
@@ -404,10 +426,10 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       }
     }
     for(const e of edges){
-      const {length,owner,front}=e,w=spec.windows;
-      const half=owner.storeys%1&&owner.count-1===storey;
+      const {length,owner,front}=e,w=spec.windows;if(e.foundation)continue;
+      const half=owner.storeys%1&&owner.count-1===e.storey;
       const width=w.width_ft,slot=w.paired?2*width+.5:width,spacing=Math.max(w.spacing_ft,slot+2)*(front?1:2);
-      if(!half){const n=Math.max(0,Math.floor((length-3-slot)/spacing)+1);
+      if(!half&&e.wall.height>=2.5+Math.min(w.height_ft,6)){const n=Math.max(0,Math.floor((length-3-slot)/spacing)+1);
         for(let i=0;i<n;i++){const at=length/2+(i-(n-1)/2)*spacing;
           if(at-slot/2<1.5||at+slot/2>length-1.5||e.placed.some(o=>Math.abs(o.at-at)<(o.width+slot)/2+1.5))continue;
           const ats=w.paired?[at-width/2-.25,at+width/2+.25]:[at];

@@ -49,8 +49,9 @@ const slotGeometry=(slots,slot)=>Object.values(slots).find(g=>g.userData.slot.sl
 // (a steep lower slope makes those heights differ by more than .25 ft).
 function halfGambrelTop(sections,level,x,y){
  if(!level.half)return Infinity;
- // An L's copied half-storey roof can be ridge-capped onto the level below.
- return R.heightAt(sections.filter(s=>s.gambrel&&s.plate<=level.elevation+.001),x,y)??Infinity;
+ // Only this half floor's own gambrel limits its skin; a lower neighbouring
+ // roof must not hide a hole in this volume's wall.
+ return R.heightAt(sections.filter(s=>s.gambrel&&s.level===level.id&&s.plate<=level.elevation+.001),x,y)??Infinity;
 }
 function continuity(slots,plan,label){
  const building=plan.buildings[0],ft=.3048;
@@ -62,12 +63,12 @@ function continuity(slots,plan,label){
  // regular 10 cm height samples from the foundation top to the top plate.
  try{for(const level of building.levels){
  const outline=level.outline,sign=Math.sign(outline.reduce((n,a,i)=>{const b=outline[(i+1)%outline.length];return n+a[0]*b[1]-a[1]*b[0];},0));
- for(let edge=0;edge<outline.length;edge++){
-  const a=outline[edge],b=outline[(edge+1)%outline.length],length=Math.hypot(b[0]-a[0],b[1]-a[1]),dx=(b[0]-a[0])/length,dy=(b[1]-a[1])/length;
+ for(const wall of building.walls.filter(w=>w.level===level.id&&w.exterior)){
+  const edge=wall.id,a=wall.from,b=wall.to,length=Math.hypot(b[0]-a[0],b[1]-a[1]),dx=(b[0]-a[0])/length,dy=(b[1]-a[1])/length;
   // Eight vertical wall piers per edge, distributed over the clear runs.
   // Deliberate door/window apertures are not missing wall skin.
   let runs=[[.1,length-.1]];
-  for(const o of building.openings.filter(o=>o.wall===`${level.id}:w${edge}`)){
+  for(const o of building.openings.filter(o=>o.wall===wall.id)){
    const wall=building.walls.find(w=>w.id===o.wall),at=o.at+(wall.from[0]-a[0])*dx+(wall.from[1]-a[1])*dy;
    const lo=at-o.width/2-.15,hi=at+o.width/2+.15;
    runs=runs.flatMap(([a,b])=>[[a,Math.min(b,lo)],[Math.max(a,hi),b]].filter(([a,b])=>b-a>.01));
@@ -80,7 +81,7 @@ function continuity(slots,plan,label){
    const origin=new THREE.Vector3((a[0]+dx*along)*ft,0,-(a[1]+dy*along)*ft).addScaledVector(outward,.3);
    const x=a[0]+dx*along,y=a[1]+dy*along;
    const outerX=x+sign*dy*.25,outerY=y-sign*dx*.25;
-   const top=Math.min(level.elevation+level.ceiling,R.lowestRoofAbove(sections,x,y,level.elevation)??Infinity,halfGambrelTop(sections,level,outerX,outerY)),bottom=level.elevation;
+   const top=Math.min(level.elevation+wall.height,R.lowestRoofAbove(sections,x,y,level.elevation)??Infinity,halfGambrelTop(sections,level,outerX,outerY)),bottom=level.elevation;
    const heights=[bottom*ft,top*ft-.001,top*ft,...Array.from({length:Math.ceil((top-bottom)*ft/.1)},(_,i)=>bottom*ft+i*.1+.001),...building.levels.slice(1).flatMap(l=>[l.elevation-.79,l.elevation-.4,l.elevation-.01].map(y=>y*ft))].filter(y=>y>=bottom*ft&&y<=top*ft);
    for(const height of heights){origin.y=height;const ray=new THREE.Raycaster(origin,inward,0,.3+.5*ft+.05);
     // At intersecting lower roofs the sloped slab occupies the last .25 ft
@@ -210,15 +211,33 @@ function wallCoverage(source,plan){
  }}finally{material.dispose();}
  return {hits,total,ratio:hits/total,gableHits,gableTotal,missing:missing.slice(0,8)};
 }
+
+{
+ const type=kitFixtures()[0],spec=type.spec;spec.width_ft=60;spec.depth_ft=40;
+ spec.parts=[{...spec.parts[0],rect:[-30,-20,10,20],storeys:2,floor_ft:0},
+ {...structuredClone(spec.parts[0]),role:'wing',place:'front',rect:[10,-20,30,20],storeys:1,floor_ft:4}];
+ spec.garage=null;spec.chimney=null;spec.dormers=null;spec.porch=null;
+ const plan=typePlan(type),building=plan.buildings[0],b=await bakeType(plan,kit,'high');
+ assert.ok(building.levels.some(l=>l.id==='V1L0'&&l.elevation===4));
+ verify(()=>continuity(b.source,plan,'raised wing'));verify(()=>roofContinuity(b.source,plan,'raised wing'));
+ const check=wallCoverage(b.source,plan);verify(()=>assert.equal(check.hits,check.total,'raised wing wall rays'));
+ // The raised wing's explicit concrete foundation reaches from grade to 4 ft.
+ const mat=new THREE.MeshBasicMaterial({side:THREE.DoubleSide}),meshes=Object.values(b.source).map(g=>new THREE.Mesh(g,mat));
+ for(const h of [.5,2,3.9,4.1,6]){
+  const ray=new THREE.Raycaster(new THREE.Vector3(33*.3048,h*.3048,0),new THREE.Vector3(-1,0,0),0,4*.3048);
+  assert.ok(ray.intersectObjects(meshes,false).length,'raised foundation/wall at '+h);
+ }
+ mat.dispose();release(b);console.log('ok split-level real bake, floor 4, foundation and wall rays');
+}
 const coverage=[];
 for(const starter of kits.values())for(const seed of ['wall-0','wall-1','wall-2'])for(const host of ['demo','board_and_batten'])for(const shape of ['rectangle','L']){
  const type=kitFixtures().find(t=>t.spec.kit===starter.id);
  type.spec=houseFromKit(starter,{width_ft:52,depth_ft:36},seed);
- if(shape==='L')type.record.outline=[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]];
+ if(shape==='L'){type.record.outline=[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]];type.spec=houseFromKit(starter,type.record.outline,seed);}
  const plan=typePlan(type),hostKit=structuredClone(kit);
  if(shape==='L'){
   assert.equal(plan.buildings[0].levels[0].outline.length,6,'reflex corner retained');
-  assert.ok(plan.buildings[0].roof.sections.filter(s=>!s.porch&&!s.dormer_of).length>=2,'ellRects split gets wall rays');
+  assert.ok(plan.buildings[0].roof.sections.filter(s=>!s.porch&&!s.dormer_of).length>=2,'map volumes get wall rays');
  }
  if(host==='board_and_batten')hostKit.materials.siding={asset:'board_and_batten',color:'#c3c6c2'};
  let emitted;
@@ -264,7 +283,8 @@ globalThis.abortAfterReady=new AbortController();await assert.rejects(bakeType(p
 let jobs=0;globalThis.Worker=class{constructor(){jobs++;throw Error('no LOD worker needed');}};
 const noWorker=await bakeType(p,kit,'low');checkReleased();assert.equal(jobs,0);quality(noWorker,'worker-free source');release(noWorker);delete globalThis.Worker;
 const garage=structuredClone(types[0]);garage.own=true;
-garage.spec.garage={doors:1,width_ft:9,style:'panel',part:null};
+garage.spec.parts=[{...garage.spec.parts[0],rect:[-26,-18,6,18],storeys:2},{...structuredClone(garage.spec.parts[0]),role:'garage',place:'front',rect:[6,-18,26,18],storeys:1,floor_ft:0,side_entry:false}];
+garage.spec.width_ft=52;garage.spec.depth_ft=36;garage.spec.garage={doors:1,width_ft:9,style:'panel',part:1};
 const garageBake=await bakeType(typePlan(garage),kit,'high');checkReleased();
 assert.ok(tri(slotGeometry(garageBake.source,'garage'))>0,'closed skinned garage is baked into the garage slot, despite its door fallback material');
 assert.equal(garageBake.lods,undefined);release(garageBake);
