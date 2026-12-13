@@ -352,6 +352,12 @@ def _roof(building, notes):
                     notes.append(f'Roof section {name}: dropped unknown pitch sides.')
             else:
                 notes.append(f'Roof section {name}: dropped invalid pitches.')
+        from services.twin_house_pieces import gambrel
+        try:
+            gambrel(section)
+        except ValueError as error:
+            section.pop('gambrel', None)
+            notes.append(f'Roof section {name}: dropped invalid gambrel. {error}')
         overhang = section.get('overhang', 1)
         if not _number(overhang) or not 0 <= overhang <= 4:
             overhang = max(0, min(4, overhang)) if _number(overhang) else 1
@@ -671,7 +677,11 @@ def _surface_slots(building, notes):
 
     for owner in [building, *building.get('levels', [])]:
         if 'materials' in owner:
+            has_split = isinstance(owner['materials'], dict) and 'cladding_split' in owner['materials']
+            split = owner['materials'].pop('cladding_split') if has_split else None
             owner['materials'] = clean_slots(owner['materials'], None, notes, owner.get('id', 'House'), validate_id=False)
+            if has_split:
+                owner['materials']['cladding_split'] = split
     for wall in building.get('walls', []):
         if 'faces' in wall:
             faces = clean_slots(wall['faces'], ('left', 'right'), notes, wall.get('id', 'Wall'), validate_id=False)
@@ -929,6 +939,8 @@ def normalize(raw: dict) -> tuple[dict, list[str]]:
             sections = _roof(building, notes)
         _rooms(building, levels, notes)
         _openings(building, walls, sections, notes)
+        from services.twin_house_pieces import validate_building
+        validate_building(building)
         _details(building, levels, notes)
         _item_slots(building, notes)
         _surface_slots(building, notes)

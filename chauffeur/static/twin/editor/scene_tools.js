@@ -602,7 +602,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
           return canEdit() && latest && op(objectOperation(latest, { [field]: !latest.piece[field] }));
         })));
     }
-    if (['wall', 'room', 'opening', 'item', 'anchor', 'porch_post', 'porch_stair', 'porch_door','porch_fireplace'].includes(record.kind) || !record.building)
+    if (['chimney', 'wall', 'room', 'opening', 'item', 'anchor', 'porch_post', 'porch_stair', 'porch_door','porch_fireplace'].includes(record.kind) || !record.building)
       result.push(action('Delete', () => cards.remove()));
     return [...result, ...visibilityActions(target.id, record.piece.device ? 'device' : record.piece.object_kind === 'lamp' ? 'fixture' : record.kind)];
   }
@@ -694,7 +694,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     cancelSplit();
     if (name !== 'select') haLink.cancelPlacement();
     tool = name; onInteract?.();
-    for (const id of ['select', 'move', 'rotate', 'scale', 'measure', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock']) el(`rail-${id}`)?.setAttribute('aria-pressed', String(id === name));
+    for (const id of ['select', 'move', 'rotate', 'scale', 'measure', 'draw-room', 'draw-wall', 'split-room', 'add-door', 'add-window', 'add-chimney', 'add-anchor', 'add-stair', 'add-solar-zone', 'add-meter', 'add-electric-panel', 'add-charger', 'add-parking', 'add-mower', 'add-mower-dock']) el(`rail-${id}`)?.setAttribute('aria-pressed', String(id === name));
     gizmo.draw(); handles.refresh();
     for (const source of delegate?.handleSources || []) source.draw?.();
     canvas.style.cursor = name === 'move' ? 'grab' : name === 'select' ? '' : 'crosshair';

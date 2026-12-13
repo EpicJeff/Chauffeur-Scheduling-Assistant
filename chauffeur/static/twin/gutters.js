@@ -499,7 +499,7 @@ function sampleAt(ctx,at){
       if(h>=at[1]-.005||h<=hit.height)continue;
       if(!best||h>best.height){
         const bounds=roofBounds(s);
-        const eaveZ=s.edges?.some(edge=>edge?.overhang_ft!==undefined)
+        const eaveZ=s.gambrel || s.edges?.some(edge=>edge?.overhang_ft!==undefined)
           ?Math.min(...[[bounds[0],bounds[1]],[bounds[2],bounds[1]],[bounds[2],bounds[3]],[bounds[0],bounds[3]]]
             .map(point=>sectionHeight(s,...point)))
           :s.plate-(s.overhang||0)*((s.pitch||0)/12);

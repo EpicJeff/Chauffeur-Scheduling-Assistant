@@ -1,0 +1,245 @@
+// Style kits: the one spec every neighbour house is built from (design
+// revision 4). A kit is plain JSON. Library kits live in ./kits/<id>.json; the
+// style read and photo reads produce the same shape. houseFromKit turns a kit
+// plus one map footprint and a seed into a resolved house spec that types.js
+// (task 24) turns into a twin plan. Feet throughout. The spec's frame is the
+// footprint's front-aligned bounding box centred on 0: x along the street,
+// the street at -y (front = y0), back = y1.
+//
+// Picks:   [[value, weight], ...], weights >= 0 with a positive sum.
+// Ranges:  [min, max] with min <= max.
+// Chances: a number in 0..1.
+// palette.jitter: the largest lightness change per colour, 0..0.2 (0.06 = 6%).
+export const KIT_VERSION = 1;
+export const KIT_SOURCES = ['library', 'street', 'house', 'plan'];
+export const ROOF_FORMS = ['gable', 'hip', 'shed', 'flat', 'gambrel', 'saltbox'];
+export const PART_ROLES = ['wing', 'garage', 'ell', 'projection', 'porch', 'bay', 'dormer'];
+// Where a part sits on the main block's bounding box.
+export const PART_SIDES = ['left', 'right', 'front', 'back', 'front-left', 'front-right', 'back-left', 'back-right'];
+// Kit material keys. types.js maps each to a library material id; a key whose
+// library entry is missing falls back to WALL_FALLBACK / ROOF_FALLBACK.
+export const WALL_MATERIALS = ['brick', 'stone', 'stucco', 'lap_siding', 'board_and_batten', 'shingle_siding', 'plaster'];
+export const ROOF_MATERIALS = ['asphalt_shingle', 'clay_tile', 'standing_seam', 'slate'];
+export const WALL_FALLBACK = 'plaster';
+export const ROOF_FALLBACK = 'standing_seam';
+export const SPLITS = ['none', 'sill', 'storey'];
+export const GRIDS = ['none', 'two_over_two', 'six_over_six', 'prairie', 'top_only'];
+export const SHUTTER_STYLES = ['louvred', 'panel'];
+export const DOOR_PLACES = ['centre', 'offset', 'side'];
+export const DOOR_STYLES = ['panel', 'glass', 'craftsman', 'flush'];
+export const GARAGE_STYLES = ['panel', 'carriage', 'flush'];
+export const CHIMNEY_PLACES = ['ridge', 'end_wall', 'side_wall'];
+export const PORCH_KINDS = ['stoop', 'shed', 'full_width', 'wrap', 'portico'];
+export const DORMER_FORMS = ['gable', 'shed', 'hip'];
+export const MAX_PARTS = 3;
+
+const finite = v => typeof v === 'number' && Number.isFinite(v);
+const hex = v => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
+const chance = v => finite(v) && v >= 0 && v <= 1;
+const range = (r, lo = 0, hi = Infinity) => Array.isArray(r) && r.length === 2 && r.every(finite)
+  && r[0] <= r[1] && r[0] >= lo && r[1] <= hi;
+const pick = (p, valid) => Array.isArray(p) && p.length > 0
+  && p.every(e => Array.isArray(e) && e.length === 2 && valid(e[0]) && finite(e[1]) && e[1] >= 0)
+  && p.reduce((n, e) => n + e[1], 0) > 0;
+const oneOf = list => v => list.includes(v);
+const storeys = v => [1, 1.5, 2, 2.5, 3].includes(v);
+
+function roofProblems(r, where, bad) {
+  if (!r || typeof r !== 'object') return bad(where + '.roof');
+  if (!pick(r.form, oneOf(ROOF_FORMS))) bad(where + '.roof.form');
+  if (!pick(r.ridge, oneOf(['along', 'across']))) bad(where + '.roof.ridge');
+  if (!range(r.pitch, 0, 24)) bad(where + '.roof.pitch');
+  if (!range(r.eave_ft, 0, 4)) bad(where + '.roof.eave_ft');
+}
+
+// The names of a kit's broken parts (empty when valid).
+export function kitProblems(kit) {
+  const errors = [], bad = m => errors.push(m);
+  if (!kit || typeof kit !== 'object') return ['not an object'];
+  if (kit.version !== KIT_VERSION) bad('version');
+  if (typeof kit.id !== 'string' || !/^[a-z0-9_-]{1,48}$/.test(kit.id)) bad('id');
+  if (typeof kit.name !== 'string' || !kit.name.trim() || kit.name.length > 60) bad('name');
+  if (!kit.source || !KIT_SOURCES.includes(kit.source.kind)) bad('source');
+  const m = kit.main;
+  if (!m || typeof m !== 'object') bad('main');
+  else {
+    if (!pick(m.storeys, storeys)) bad('main.storeys');
+    roofProblems(m.roof, 'main', bad);
+  }
+  if (!Array.isArray(kit.parts) || kit.parts.length > 8) bad('parts');
+  else kit.parts.forEach((p, i) => {
+    const w = 'parts.' + i;
+    if (!PART_ROLES.includes(p?.role)) return bad(w + '.role');
+    if (!chance(p.chance)) bad(w + '.chance');
+    if (!pick(p.side, oneOf(PART_SIDES))) bad(w + '.side');
+    // Fractions of the footprint's width (along the street) and depth.
+    if (!range(p.width, 0.05, 1) || !range(p.depth, 0.05, 1)) bad(w + '.size');
+    if (!pick(p.storeys, storeys)) bad(w + '.storeys');
+    if (p.role !== 'porch') roofProblems(p.roof, w, bad);
+  });
+  const c = kit.cladding;
+  if (!c || !pick(c.lower, oneOf(WALL_MATERIALS)) || !pick(c.split, oneOf(SPLITS))
+      || (c.upper !== null && !pick(c.upper, oneOf(WALL_MATERIALS))) || !chance(c.front_only)) bad('cladding');
+  if (!pick(kit.roof_material, oneOf(ROOF_MATERIALS))) bad('roof_material');
+  const o = kit.openings, win = o?.window, door = o?.door, gar = o?.garage;
+  if (!win || !range(win.width_ft, 1, 8) || !range(win.height_ft, 1, 8) || !range(win.spacing_ft, 3, 30)
+      || !pick(win.grid, oneOf(GRIDS)) || !chance(win.shutters) || !pick(win.shutter_style, oneOf(SHUTTER_STYLES))
+      || !chance(win.paired)) bad('openings.window');
+  if (!door || !pick(door.place, oneOf(DOOR_PLACES)) || !pick(door.style, oneOf(DOOR_STYLES))) bad('openings.door');
+  if (!gar || !chance(gar.chance) || !pick(gar.doors, v => [1, 2, 3].includes(v)) || !range(gar.width_ft, 8, 20)
+      || !pick(gar.style, oneOf(GARAGE_STYLES))) bad('openings.garage');
+  const f = kit.features, ch = f?.chimney, po = f?.porch, dm = f?.dormers;
+  if (!ch || !chance(ch.chance) || !pick(ch.place, oneOf(CHIMNEY_PLACES)) || !pick(ch.material, oneOf(WALL_MATERIALS))) bad('features.chimney');
+  if (!po || !chance(po.chance) || !pick(po.kind, oneOf(PORCH_KINDS)) || !range(po.depth_ft, 3, 12)) bad('features.porch');
+  if (!dm || !chance(dm.chance) || !range(dm.count, 1, 5) || !pick(dm.form, oneOf(DORMER_FORMS))) bad('features.dormers');
+  const pal = kit.palette;
+  if (!pal || !Array.isArray(pal.walls) || pal.walls.length < 1 || pal.walls.length > 6 || !pal.walls.every(hex)
+      || !['trim', 'door', 'roof'].every(k => Array.isArray(pal[k]) && pal[k].length >= 1 && pal[k].every(hex))
+      || !finite(pal.jitter) || pal.jitter < 0 || pal.jitter > 0.2) bad('palette');
+  return errors;
+}
+
+// A kit mix: [{kit: id, weight}] with weights > 0. ids must name known kits.
+export function mixProblems(mix, knownIds) {
+  if (!Array.isArray(mix) || !mix.length) return ['empty'];
+  const errors = [], seen = new Set();
+  mix.forEach((e, i) => {
+    if (!knownIds.includes(e?.kit)) errors.push('kit ' + i);
+    else if (seen.has(e.kit)) errors.push('duplicate ' + i);
+    seen.add(e?.kit);
+    if (!finite(e?.weight) || e.weight <= 0) errors.push('weight ' + i);
+  });
+  return errors;
+}
+
+// Deterministic 0..1 from a key: FNV-1a, then the murmur3 finaliser, because
+// plain FNV skews weighted picks over keys that differ only in their tail.
+export function roll(key) {
+  let h = 2166136261;
+  for (const c of String(key)) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
+  h ^= h >>> 16; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13; h = Math.imul(h, 0xc2b2ae35); h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+export function choose(p, key) {
+  let v = roll(key) * p.reduce((n, e) => n + e[1], 0);
+  for (const [value, weight] of p) if (weight > 0 && (v -= weight) < 0) return value;
+  return p.filter(e => e[1] > 0).at(-1)[0];
+}
+const within = ([a, b], key) => a + (b - a) * roll(key);
+const round = (v, step = 0.5) => Math.round(v / step) * step;
+
+// The kit a lot draws from a mix.
+export function kitForLot(mix, seed) {
+  return choose(mix.map(e => [e.kit, e.weight]), `${seed}|mix`);
+}
+
+function jitter(colour, amount, key) {
+  if (!amount) return colour.toLowerCase();
+  const k = 1 + (roll(key) * 2 - 1) * amount;
+  return '#' + [1, 3, 5].map(i => Math.max(0, Math.min(255, Math.round(parseInt(colour.slice(i, i + 2), 16) * k)))
+    .toString(16).padStart(2, '0')).join('');
+}
+
+function roofFor(spec, key) {
+  return {form: choose(spec.form, key + 'form'), ridge: choose(spec.ridge, key + 'ridge'),
+    pitch: round(within(spec.pitch, key + 'pitch')), eave_ft: round(within(spec.eave_ft, key + 'eave'), 0.25)};
+}
+
+// Part rect on the footprint box [x0, y0, x1, y1], the street at y0.
+function placePart(side, w, d, [x0, y0, x1, y1]) {
+  const left = side.includes('left'), right = side.includes('right');
+  const front = side.startsWith('front'), back = side.startsWith('back');
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const px = left ? [x0, x0 + w] : right ? [x1 - w, x1] : [cx - w / 2, cx + w / 2];
+  const py = front ? [y0, y0 + d] : back ? [y1 - d, y1] : [cy - d / 2, cy + d / 2];
+  return [px[0], py[0], px[1], py[1]];
+}
+
+// footprint: {width_ft, depth_ft} of the front-aligned bounding box.
+// Returns the resolved house spec (HOUSE_SPEC_FIELDS) or null for a footprint
+// too small to hold a house (under 12 x 12 ft).
+export function houseFromKit(kit, footprint, seed) {
+  const W = footprint.width_ft, D = footprint.depth_ft;
+  if (!(W >= 12 && D >= 12)) return null;
+  const key = `${seed}|${kit.id}|`;
+  const box = [-W / 2, -D / 2, W / 2, D / 2];
+  const main = {role: 'main', rect: box.slice(), storeys: choose(kit.main.storeys, key + 'storeys'),
+    roof: roofFor(kit.main.roof, key + 'main.')};
+  const parts = [], taken = new Set();
+  kit.parts.forEach((p, i) => {
+    if (parts.length >= MAX_PARTS || roll(key + 'part' + i) >= p.chance) return;
+    const side = choose(p.side, key + 'side' + i);
+    // One part per side, and a porch only on a front side.
+    if (taken.has(side) || (p.role === 'porch' && !side.startsWith('front'))) return;
+    const w = round(within(p.width, key + 'w' + i) * W), d = round(within(p.depth, key + 'd' + i) * D);
+    if (w < 6 || d < 4) return;
+    taken.add(side);
+    const rect = placePart(side, w, d, box);
+    parts.push({role: p.role, side, rect, storeys: Math.min(choose(p.storeys, key + 'ps' + i), main.storeys),
+      roof: p.role === 'porch' ? null : roofFor(p.roof, key + 'part' + i + '.')});
+  });
+  // Garage doors (width_ft each, 2 ft piers) sit in a garage part (garage.part
+  // indexes the spec's parts, main first), or in a
+  // main block wide enough to hold them; otherwise the house has none.
+  const g = kit.openings.garage, garagePart = parts.find(p => p.role === 'garage');
+  const doors = choose(g.doors, key + 'gdoors'), gw = round(within(g.width_ft, key + 'gwidth'));
+  const garage = (garagePart || roll(key + 'garage') < g.chance) && (garagePart
+    ? garagePart.rect[2] - garagePart.rect[0] : W) >= doors * gw + (doors + 1) * 2
+    ? {doors, width_ft: gw, style: choose(g.style, key + 'gstyle'), part: garagePart ? parts.indexOf(garagePart) + 1 : null}
+    : null;
+  const c = kit.cladding, lower = choose(c.lower, key + 'lower');
+  const split = choose(c.split, key + 'split');
+  const win = kit.openings.window, ch = kit.features.chimney, po = kit.features.porch, dm = kit.features.dormers;
+  const pal = kit.palette, colour = (list, role) => jitter(list[Math.floor(roll(key + role) * list.length)], pal.jitter, key + role + 'j');
+  return {
+    kit: kit.id, seed: String(seed), width_ft: W, depth_ft: D,
+    parts: [main, ...parts],
+    cladding: {lower, upper: split === 'none' || c.upper === null ? lower : choose(c.upper, key + 'upper'),
+      split, front_only: roll(key + 'front_only') < c.front_only},
+    roof_material: choose(kit.roof_material, key + 'roofmat'),
+    windows: {width_ft: round(within(win.width_ft, key + 'ww'), 0.25), height_ft: round(within(win.height_ft, key + 'wh'), 0.25),
+      spacing_ft: round(within(win.spacing_ft, key + 'wsp')), grid: choose(win.grid, key + 'grid'),
+      shutters: roll(key + 'shutters') < win.shutters ? choose(win.shutter_style, key + 'sstyle') : null,
+      paired: roll(key + 'paired') < win.paired},
+    door: {place: choose(kit.openings.door.place, key + 'dplace'), style: choose(kit.openings.door.style, key + 'dstyle')},
+    garage,
+    chimney: roll(key + 'chimney') < ch.chance ? {place: choose(ch.place, key + 'cplace'), material: choose(ch.material, key + 'cmat')} : null,
+    porch: !parts.some(p => p.role === 'porch') && roll(key + 'porch') < po.chance
+      ? {kind: choose(po.kind, key + 'pkind'), depth_ft: round(within(po.depth_ft, key + 'pdepth'))} : null,
+    dormers: main.storeys % 1 === 0.5 || roll(key + 'dormers') < dm.chance
+      ? {count: Math.round(within(dm.count, key + 'dcount')), form: choose(dm.form, key + 'dform')} : null,
+    colours: {wall: colour(pal.walls, 'wall'), trim: colour(pal.trim, 'trim'), door: colour(pal.door, 'door'), roof: colour(pal.roof, 'roof')},
+  };
+}
+
+export const HOUSE_SPEC_FIELDS = ['kit', 'seed', 'width_ft', 'depth_ft', 'parts', 'cladding', 'roof_material', 'windows',
+  'door', 'garage', 'chimney', 'porch', 'dormers', 'colours'];
+
+// The names of a resolved spec's broken parts. types.js asserts this before building.
+export function houseSpecProblems(s) {
+  const errors = [], bad = m => errors.push(m);
+  if (!s || typeof s !== 'object') return ['not an object'];
+  if (typeof s.kit !== 'string' || !(s.width_ft >= 12) || !(s.depth_ft >= 12)) bad('shape');
+  const box = [-s.width_ft / 2 - 1e-6, -s.depth_ft / 2 - 1e-6, s.width_ft / 2 + 1e-6, s.depth_ft / 2 + 1e-6];
+  if (!Array.isArray(s.parts) || !s.parts.length || s.parts[0].role !== 'main' || s.parts.length > MAX_PARTS + 1
+      || s.parts.some((p, i) => (i > 0 && !PART_ROLES.includes(p.role)) || !Array.isArray(p.rect) || !p.rect.every(finite)
+        || !(p.rect[2] > p.rect[0] && p.rect[3] > p.rect[1]) || p.rect[0] < box[0] || p.rect[1] < box[1]
+        || p.rect[2] > box[2] || p.rect[3] > box[3] || !storeys(p.storeys)
+        || (p.role === 'porch' ? p.roof !== null : !p.roof || !ROOF_FORMS.includes(p.roof.form)
+          || !['along', 'across'].includes(p.roof.ridge) || !(p.roof.pitch >= 0 && p.roof.pitch <= 24)))) bad('parts');
+  const c = s.cladding;
+  if (!c || !WALL_MATERIALS.includes(c.lower) || !WALL_MATERIALS.includes(c.upper) || !SPLITS.includes(c.split)
+      || typeof c.front_only !== 'boolean') bad('cladding');
+  if (!ROOF_MATERIALS.includes(s.roof_material)) bad('roof_material');
+  const w = s.windows;
+  if (!w || !(w.width_ft > 0) || !(w.height_ft > 0) || !(w.spacing_ft > 0) || !GRIDS.includes(w.grid)
+      || !(w.shutters === null || SHUTTER_STYLES.includes(w.shutters)) || typeof w.paired !== 'boolean') bad('windows');
+  if (!s.door || !DOOR_PLACES.includes(s.door.place) || !DOOR_STYLES.includes(s.door.style)) bad('door');
+  if (s.garage !== null && (!s.garage || ![1, 2, 3].includes(s.garage.doors) || !(s.garage.width_ft > 0)
+      || !GARAGE_STYLES.includes(s.garage.style) || !(s.garage.part === null || s.parts[s.garage.part]?.role === 'garage'))) bad('garage');
+  if (s.chimney !== null && (!CHIMNEY_PLACES.includes(s.chimney?.place) || !WALL_MATERIALS.includes(s.chimney.material))) bad('chimney');
+  if (s.porch !== null && (!PORCH_KINDS.includes(s.porch?.kind) || !(s.porch.depth_ft > 0))) bad('porch');
+  if (s.dormers !== null && (!(s.dormers?.count >= 1) || !DORMER_FORMS.includes(s.dormers.form))) bad('dormers');
+  if (!s.colours || !['wall', 'trim', 'door', 'roof'].every(k => hex(s.colours[k]))) bad('colours');
+  return errors;
+}

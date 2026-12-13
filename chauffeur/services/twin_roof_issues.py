@@ -34,10 +34,22 @@ def _planes(section):
     sides.extend(end for end in ends if _end_kind(section, end) != 'gable' and end not in sides)
     width = x1 - x0 if section.get('ridge') == 'y' else y1 - y0
     a, b = [slopes[side] for side in across]
-    rise = width * a * b / (a + b)
-    return [(edges[side][0], edges[side][1], edges[side][2] +
-             (rise * 2 / 3 if side in ends and _end_kind(section, side) == 'clip' else 0))
-            for side in sides]
+    rise = width * a * b / (a + b) if a + b > _EPS else 0
+    result = []
+    for side in sides:
+        x, y, c = edges[side]
+        if side in ends and _end_kind(section, side) == 'clip':
+            c += rise * 2 / 3
+        if section['kind'] == 'gable' and section.get('gambrel') and side in across:
+            lower, upper = section['gambrel']['lower_pitch'] / 12, slopes[side]
+            if upper > _EPS and lower > _EPS:
+                origin = {'x0': x0, 'x1': x1, 'y0': y0, 'y1': y1}[side]
+                lx, ly = x * lower / upper, y * lower / upper
+                result.extend([(x, y, c + section['gambrel']['break_ft'] * (1 - upper / lower)),
+                               (lx, ly, plate - (lx or ly) * origin)])
+                continue
+        result.append((x, y, c))
+    return result
 
 
 def _cut_length(wall, top, roofs):

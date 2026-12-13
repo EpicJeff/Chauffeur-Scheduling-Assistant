@@ -374,5 +374,50 @@
     "licence": "MIT",
     "files": {},
     "cost": {}
+  },
+  "bitumen": {
+    "kind": "material",
+    "source": "polyhaven",
+    "source_id": "bitumen",
+    "licence": "CC0",
+    "page": "https://polyhaven.com/a/bitumen",
+    "files": {
+      "bitumen_diff_1k.jpg": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/bitumen/bitumen_diff_1k.jpg",
+      "bitumen_nor_gl_1k.jpg": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/bitumen/bitumen_nor_gl_1k.jpg",
+      "bitumen_rough_1k.jpg": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/bitumen/bitumen_rough_1k.jpg"
+    },
+    "cost": {
+      "texture_px": 1024
+    }
+  },
+  "clay_roof_tiles": {
+    "kind": "material",
+    "source": "polyhaven",
+    "source_id": "clay_roof_tiles",
+    "licence": "CC0",
+    "page": "https://polyhaven.com/a/clay_roof_tiles",
+    "files": {
+      "clay_roof_tiles_diff_1k.jpg": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/clay_roof_tiles/clay_roof_tiles_diff_1k.jpg",
+      "clay_roof_tiles_nor_gl_1k.jpg": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/clay_roof_tiles/clay_roof_tiles_nor_gl_1k.jpg",
+      "clay_roof_tiles_rough_1k.jpg": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/clay_roof_tiles/clay_roof_tiles_rough_1k.jpg"
+    },
+    "cost": {
+      "texture_px": 1024
+    }
+  },
+  "brown_planks_05": {
+    "kind": "material",
+    "source": "polyhaven",
+    "source_id": "brown_planks_05",
+    "licence": "CC0",
+    "page": "https://polyhaven.com/a/brown_planks_05",
+    "files": {
+      "brown_planks_05_diff_1k.jpg": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/brown_planks_05/brown_planks_05_diff_1k.jpg",
+      "brown_planks_05_nor_gl_1k.jpg": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/brown_planks_05/brown_planks_05_nor_gl_1k.jpg",
+      "brown_planks_05_rough_1k.jpg": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/brown_planks_05/brown_planks_05_rough_1k.jpg"
+    },
+    "cost": {
+      "texture_px": 1024
+    }
   }
 }

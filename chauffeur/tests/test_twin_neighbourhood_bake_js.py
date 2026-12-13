@@ -130,6 +130,16 @@ const ids=extractExterior({root:idsRoot},{},'high');assert.equal(Object.keys(ids
 assert.deepEqual(Object.values(ids).map(g=>g.userData.slot.id).sort(),['brick','plaster']);
 for(const g of Object.values(ids))g.dispose();idsRoot.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});
 console.log('ok library identities retained within cladding slot');
+// Unknown material names do not recover structural wall faces by ownership.
+// This also fails closed when an interior face has a library material name.
+const semanticRoot=new THREE.Group(),semanticPlan={buildings:[{id:'b',walls:[{id:'outer',exterior:true},{id:'inner',exterior:false}]}]};
+for(const [pieceId,kind,part,bakePart]of [['outer','wall','wall','right'],['outer','wall',undefined,'left'],['outer','wall',undefined,'body'],['inner','wall','wall','right'],['outer','room','wall','right'],['outer','wall','ceiling','right'],['outer','yard','wall','right'],['unknown','wall','wall','right']]){
+ const g=new THREE.BoxGeometry(),m=new THREE.MeshBasicMaterial({name:'library-brick'});m.userData.materialId='red_brick_03';
+ const o=new THREE.Mesh(g,m);o.userData={buildingId:'b',pieceId,kind,part,bakePart};semanticRoot.add(o);
+}
+const semantic=extractExterior({root:semanticRoot},semanticPlan,'high');
+assert.equal(sum(semantic),0,'unknown wall body/side roles stay excluded, including exterior owners');
+for(const g of Object.values(semantic))g.dispose();semanticRoot.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});
 const panes=new THREE.Group();for(const id of ['window','door']){const o=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial({name:'pane'}));o.userData={kind:'opening',pieceId:id};panes.add(o);}
 const panesSource=extractExterior({root:panes},{buildings:[{id:'b',openings:[{id:'window',kind:'window'},{id:'door',kind:'door'}]}]},'high');
 assert.deepEqual(Object.values(panesSource)[0].userData.partRanges.map(r=>r.openingId),['window',undefined],'only actual windows may glow, never door glazing');
@@ -137,8 +147,8 @@ for(const g of Object.values(panesSource))g.dispose();panes.traverse(o=>{o.geome
 
 
 // Count actual owned resources, including unattached materials and retained pick meshes.
-const fixture=input.fixtures.plan,types=houseTypes(fixture.records,fixture.profile,{tier:'low',seed:39}).types;
-const p=typePlan(types[0],fixture.profile),t=buildTwin(p,kit,'high',{viewing:true});await t.ready;
+const fixture=input.fixtures.plan,types=houseTypes(fixture.records,{kits,mix,tier:'low',seed:39}).types;
+const p=typePlan(types[0]),t=buildTwin(p,kit,'high',{viewing:true});await t.ready;
 const ordinary=structuredClone(p);delete ordinary.neighbourhoodType;
 assert.notEqual(buildingKey(p,p.buildings[0],kit,'high',{}),buildingKey(ordinary,ordinary.buildings[0],kit,'high',{}),'roof contact participates in building reuse');
 let gDisposed=0,mDisposed=0;const gs=new Set(),ms=new Set();
@@ -151,25 +161,85 @@ const {disposeBuiltTwin}=await import(file('static/twin/neighbourhood/bake.js'))
 assert.equal(gDisposed,gs.size);assert.equal(mDisposed,ms.size);disposeBuiltTwin(t);assert.equal(gDisposed,gs.size);assert.equal(mDisposed,ms.size);
 console.log('ok built twin disposed exactly once',gs.size,'geometries',ms.size,'materials');
 const measurements=[];
-for(const type of massingFixtures().types){
- const plan=typePlan(type,massingFixtures().profile),building=plan.buildings[0];
- if(type.id.startsWith('garage-record:'))openingChecks(building,type.id);
- if(type.id.startsWith('shallow:'))for(const dormer of building.roof.sections.filter(s=>s.dormer_of)){
-  const main=building.roof.sections[0];assert.ok(ridgeHeight(dormer)<=ridgeHeight(main)-1+1e-6);
-  assert.ok(dormer.rect[3]<=(main.rect[1]+main.rect[3])/2+1e-6);
- }
- const b=await bakeType(plan,kit,'high');checkReleased();quality(b,type.id);verify(()=>continuity(b.source,plan,type.id));
- if(type.id.startsWith('garage-record:'))assert.equal(tri(slotGeometry(b.source,'garage'))>0,building.openings.some(o=>o.kind==='garage'),type.id+' planned garage survives bake');
- verify(()=>roofContinuity(b.source,plan,type.id));measurements.push({style:'forced',tier:'high',type:type.id,massing:type.massing,...b.stats});release(b);
+// Test the baked surfaces, not material names or the generator's unfiltered mesh.
+// Integer stations avoid the procedural battens at half-foot stations.
+function wallCoverage(source,plan){
+ const b=plan.buildings[0],ft=.3048,material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const meshes=Object.values(source).filter(g=>['cladding','trim','glass','door','garage'].includes(g.userData.slot.slot)).map(g=>new THREE.Mesh(g,material));
+ let hits=0,total=0,gableHits=0,gableTotal=0;const missing=[];
+ try{for(const w of b.walls.filter(w=>w.exterior)){
+  const level=b.levels.find(l=>l.id===w.level),outline=level.outline;
+  const sign=Math.sign(outline.reduce((n,a,i)=>{const c=outline[(i+1)%outline.length];return n+a[0]*c[1]-a[1]*c[0];},0));
+  const length=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]),dx=(w.to[0]-w.from[0])/length,dy=(w.to[1]-w.from[1])/length;
+  const outward=new THREE.Vector3(sign*dy,0,sign*dx);
+  const rows=[2,5,...(b.levels.length>1?[13]:[])].filter(h=>h>=level.elevation&&h<level.elevation+level.ceiling).map(height=>({height}));
+  for(const section of b.roof.sections.filter(s=>s.kind==='gable'&&!s.dormer_of&&!s.porch&&s.level===w.level)){
+   const axis=section.ridge==='x'?0:1,r=section.rect;
+   if(![r[axis],r[axis+2]].some(end=>Math.abs(w.from[axis]-end)<.3&&Math.abs(w.to[axis]-end)<.3))continue;
+   const peak=R.heightAt([section],(r[0]+r[2])/2,(r[1]+r[3])/2);
+   rows.push({height:section.plate+(peak-section.plate)/3,gable:section});
+  }
+  for(const {height,gable} of rows)for(let along=1;along<length;along+=1){
+   const x=w.from[0]+dx*along,y=w.from[1]+dy*along;
+   if(gable&&(R.heightAt([gable],x,y)??-Infinity)<=height+.1)continue;
+   if(b.openings.some(o=>o.wall===w.id&&Math.abs(along-o.at)<o.width/2+1e-6&&height>=level.elevation+o.sill&&height<=level.elevation+o.head))continue;
+   const origin=new THREE.Vector3((w.from[0]+dx*along)*ft,height*ft,-(w.from[1]+dy*along)*ft).addScaledVector(outward,3*ft);
+   // The outer skin sits half the .5 ft wall out from the centreline, so the
+   // first surface must be 2.75 ft away: skins on the inner face (walls built
+   // inside out) sit at 3.25 ft and fail here.
+   const ray=new THREE.Raycaster(origin,outward.clone().negate(),1.5*ft,4.5*ft),first=ray.intersectObjects(meshes,false)[0];
+   total++;if(gable)gableTotal++;
+   if(first&&first.distance<=2.85*ft){hits++;if(gable)gableHits++;}else missing.push(`${w.id}@${along},${height}:${first?(first.distance/ft).toFixed(2):'none'}`);
+  }
+ }}finally{material.dispose();}
+ return {hits,total,ratio:hits/total,gableHits,gableTotal,missing:missing.slice(0,8)};
 }
-for(const [style,{records,profile}]of Object.entries(input.fixtures))for(const tier of ['high','low']){
- const {types}=houseTypes(records,profile,{tier,centre:[0,0],seed:39});
+const coverage=[];
+for(const starter of kits.values())for(const seed of ['wall-0','wall-1','wall-2'])for(const host of ['demo','board_and_batten'])for(const shape of ['rectangle','L']){
+ const type=kitFixtures().find(t=>t.spec.kit===starter.id);
+ type.spec=houseFromKit(starter,{width_ft:52,depth_ft:36},seed);
+ if(shape==='L')type.record.outline=[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]];
+ const plan=typePlan(type),hostKit=structuredClone(kit);
+ if(shape==='L'){
+  assert.equal(plan.buildings[0].levels[0].outline.length,6,'reflex corner retained');
+  assert.ok(plan.buildings[0].roof.sections.filter(s=>!s.porch&&!s.dormer_of).length>=2,'ellRects split gets wall rays');
+ }
+ if(host==='board_and_batten')hostKit.materials.siding={asset:'board_and_batten',color:'#c3c6c2'};
+ let emitted;
+ const b=await bakeType(plan,hostKit,'high',{beforeExtract(){
+  emitted=[];globalThis.bakedTwin.root.traverse(o=>{
+   const ranges=o.userData.snapRanges||o.geometry?.userData.snapRanges||[];
+   for(const r of ranges)if(r.kind==='wall')emitted.push({part:r.part,bakePart:r.bakePart,material:o.material?.name,id:o.material?.userData.materialId||o.material?.userData.bakeMaterialId});
+  });
+ }});
+ const parts=Object.values(b.source).map(g=>({slot:g.userData.slot,kinds:[...new Set(g.userData.partRanges.map(r=>r.kind))]}));
+ const row={kit:starter.id,seed,host,shape,...wallCoverage(b.source,plan),triangles:sum(b.source),parts,emitted:[...new Map(emitted.map(r=>[JSON.stringify(r),r])).values()]};
+ coverage.push(row);console.log('WALL_COVERAGE '+JSON.stringify(row));
+ verify(()=>assert.equal(row.hits,row.total,`${starter.id}/${seed}/${host}/${shape}: wall coverage ${row.hits}/${row.total}, missing ${row.missing}`));
+ const ids=Object.values(b.slots).filter(s=>s.slot==='cladding').map(s=>s.id);
+ const building=plan.buildings[0],expected=new Set([building.materials.siding.id,...building.levels.flatMap(l=>l.materials?.cladding_split?[l.materials.cladding_split.material.id]:[])]);
+ for(const id of expected)verify(()=>assert.ok(ids.includes(id),`${starter.id}/${seed}/${host}: missing cladding ${id}`));
+ if(![type.spec.cladding.lower,type.spec.cladding.upper].includes('board_and_batten'))verify(()=>assert.ok(!parts.some(p=>p.kinds.includes('batten')),`${starter.id}/${seed}/${host}: inherited battens`));
+ release(b);
+}
+console.log('WALL_COVERAGE_TOTAL '+JSON.stringify({hits:coverage.reduce((n,r)=>n+r.hits,0),total:coverage.reduce((n,r)=>n+r.total,0)}));
+assert.ok(coverage.some(r=>r.gableTotal>0),'gable infill rows were sampled');
+assert.ok(coverage.filter(r=>r.shape==='L').every(r=>r.total>0),'L record walls were sampled');
+for(const type of kitFixtures()){
+ const plan=typePlan(type),building=plan.buildings[0];openingChecks(building,type.id);
+ const b=await bakeType(plan,kit,'high');checkReleased();quality(b,type.id);verify(()=>continuity(b.source,plan,type.id));
+ assert.equal(tri(slotGeometry(b.source,'garage'))>0,building.openings.some(o=>o.kind==='garage'),type.id+' planned garage survives bake');
+ if(type.spec.chimney)assert.ok(Object.values(b.slots).some(s=>s.slot==='cladding'&&s.id==='red_brick_03'),'chimney survives exterior extraction');
+ verify(()=>roofContinuity(b.source,plan,type.id));measurements.push({style:'forced',tier:'high',type:type.id,kit:type.spec.kit,...b.stats});release(b);
+}
+for(const [style,{records}]of Object.entries(input.fixtures))for(const tier of ['high','low']){
+ const {types}=houseTypes(records,{kits,mix,tier,seed:39});
  for(const type of types){
-  const plan=typePlan(type,profile),b=await bakeType(plan,kit,tier),label=`${style}/${tier}/${type.id}`;
+  const plan=typePlan(type),b=await bakeType(plan,kit,tier),label=`${style}/${tier}/${type.id}`;
   checkReleased();
   for(const [key,descriptor]of Object.entries(b.slots)){assert.ok(Object.values(SLOTS[tier]).includes(descriptor.slot));assert.ok(b.source[key]);}
   quality(b,label);verify(()=>continuity(b.source,plan,label+' source'));verify(()=>roofContinuity(b.source,plan,label+' source'));
-  measurements.push({style,tier,type:type.id,massing:type.massing,own:type.own,...b.stats});release(b);
+  measurements.push({style,tier,type:type.id,kit:type.spec.kit,own:type.own,...b.stats});release(b);
  }
  console.log('ok real buildTwin source',style,tier,types.length,'types');
 }
@@ -178,16 +248,16 @@ globalThis.abortAfterReady=new AbortController();await assert.rejects(bakeType(p
 let jobs=0;globalThis.Worker=class{constructor(){jobs++;throw Error('no LOD worker needed');}};
 const noWorker=await bakeType(p,kit,'low');checkReleased();assert.equal(jobs,0);quality(noWorker,'worker-free source');release(noWorker);delete globalThis.Worker;
 const garage=structuredClone(types[0]);garage.own=true;
-garage.record.openings=[{kind:'garage',edge:garage.record.front,at_ft:10,width_ft:9,height_ft:7,sill_ft:0,storey:0}];
-const garageBake=await bakeType(typePlan(garage,fixture.profile),kit,'high');checkReleased();
+garage.spec.garage={doors:1,width_ft:9,style:'panel',part:null};
+const garageBake=await bakeType(typePlan(garage),kit,'high');checkReleased();
 assert.ok(tri(slotGeometry(garageBake.source,'garage'))>0,'closed skinned garage is baked into the garage slot, despite its door fallback material');
 assert.equal(garageBake.lods,undefined);release(garageBake);
 console.log('ok actual bake resource counts, cancellation, no obsolete simplification worker');
 console.log('MEASUREMENTS '+JSON.stringify(measurements));
-const massingTris=Object.fromEntries([...new Set(measurements.map(m=>m.massing))].map(kind=>{
- const m=measurements.find(m=>m.massing===kind&&m.tier==='high');return [kind,{triangles:Object.values(m.triangles.source).reduce((a,b)=>a+b,0),build_ms:m.build_ms}];
+const kitTris=Object.fromEntries([...kits.keys()].map(id=>{
+ const m=measurements.find(m=>m.kit===id&&m.tier==='high');return [id,{triangles:Object.values(m.triangles.source).reduce((a,b)=>a+b,0),build_ms:m.build_ms}];
 }));
-assert.ok(Object.keys(massingTris).length>=4);console.log('MASSING_TRIS '+JSON.stringify(massingTris));
+assert.equal(Object.keys(kitTris).length,4);console.log('KIT_TRIS '+JSON.stringify(kitTris));
 console.log('QUALITY_FAILURES '+JSON.stringify([...new Set(failures)]));
 assert.deepEqual([...new Set(failures)],[],'source quality gates');
 """

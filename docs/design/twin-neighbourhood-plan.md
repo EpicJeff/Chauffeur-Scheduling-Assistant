@@ -114,6 +114,24 @@ Piece 0 lands first: task 18 (near ring from the lot edge, budget cap), then cap
 ### Task 19: vocabulary audit (manager)
 What the generator and editor already do for each vocabulary item (roof kinds, chimney, split cladding, shutters, materials); writes the exact file list for task 21.
 
+**Audit result (2026-12-13).**
+
+| Item | Today | Task 21 does |
+|---|---|---|
+| Gambrel | Missing. Roof height is already the *minimum of the section's planes* (`twin_roof.js` `planes`), and a gambrel profile is convex, so it is two extra planes per long side, not a new solver. | Section modifier `gambrel: {break_ft, lower_pitch}` on kind `gable` (the break is the height above plate where the steep lower slope meets `pitch`). It is not a new kind, so the ~20 `kind in ('gable','hip')` checks stay valid. `planes()` adds the lower planes; `gableEnds` builds a pentagon (min of planes) instead of a triangle; and the editor Roof card gets "Gambrel" with Break height and Lower pitch fields. |
+| Saltbox | Expressible today: a gable with per-side `pitches` (planes, editor `local_ops.js` 1290-1333, `transform_caps.js` 357), plus a rear one-storey block whose shed continues the long slope. | No new roof kind. Task 24 composes it. Task 21 adds a test that a gable with an asymmetric `pitches` and a matched rear shed meet without a step. |
+| Chimney | Missing. Porch fireplaces exist (`porch_fireplaces.js`) but have no stack. | New building piece `chimneys: [{id, at:[x,y], size_ft:[w,d], top_ft (above the highest roof under it), material, cap}]`, with server validation and edit fields (`services/twin_edit.py` field table, `twin_plan.py`), and generator geometry (box plus cap, one merged mesh per material; no roof cut, because the box is hidden inside). Editor add, select, edit and delete come from the place tool and the cards. |
+| Split cladding | Missing. Wall faces carry one outside material (`w.faces[side]` -> `surfaceRef`, `twin_generator.js` ~2452). `base` is the foundation slot, not a band. | Wall field `cladding_split: {height_ft, material}`: the lower band from the wall bottom to height_ft takes `material`, and the face material is used above it. A level-level default gives brick to the sill on every outside wall. Geometry splits the outside face quad at height_ft; openings cut both bands. Editor: a Wall card row "Lower cladding" (material plus height). |
+| Shutters | Missing (openings carry `width, sill, head, kind, panels, at`; `twin_edit.py` 14). | Opening field `shutters: null|{style:'louvred'|'panel'}`, using the `trim` slot colour unless the person overrides it. Geometry: two thin boxes beside the casing, merged per material. Editor: the Window card toggle and style. |
+| Asphalt shingle, clay tile, lap siding | Missing. The library (`twin_library/manifest.json`) has red brick, stacked stone, plaster, wood planks, and generated `standing_seam` / `board_and_batten`. | Add Poly Haven CC0 entries: one asphalt-shingle roofing texture, one clay roof tile and one painted lap-siding texture (1k, colour-map driven like brick). Pick the ids from polyhaven.com at job time and check the licence. They are reachable in Library > Materials, so a person can use them on their own house. |
+| Window grids | Not in the generator. | Out of piece 1 unless the gallery needs it; kits carry `grid` and builders ignore it until then. |
+
+**Files for task 21:**
+- `static/twin/twin_roof.js`, `static/twin/twin_generator.js`, `static/twin/editor/cards.js`, `static/twin/editor/local_ops.js`, `static/twin/editor/selection_fields.js`, `static/twin/editor/place.js`;
+- `services/twin_edit.py`, `services/twin_plan.py`, `services/twin_model_roofs.py` (carry `gambrel`), `services/twin_reads.py` (roof read keeps `gambrel`);
+- `twin_library/manifest.json`;
+- tests: `tests/test_twin_roof_gambrel_js.py`, `tests/test_twin_chimney_js.py`, `tests/test_twin_cladding_split_js.py`, `tests/test_twin_shutters_js.py`, plus server-edit cases in `tests/test_twin_edit.py`.
+
 ### Task 20: kit schema and contract (manager)
 `static/twin/neighbourhood/kit.js` contract: kit JSON shape, `kitProblems(kit)`, seeded `houseFromKit(kit, footprint, seed)` record shape; tests `tests/test_twin_neighbourhood_kit_js.py`.
 

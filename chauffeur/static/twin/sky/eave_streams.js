@@ -76,9 +76,13 @@ export function extractEaves(plan={},roofs=new Map(),kit={}) {
       const index=envelope.section[t],s=sections[index];
       if(!s||s.kind==='flat'||s.position&&s.why)continue;
       const localSection=s.roof_frame?{...s,roof_frame:null}:s;
-      const face=planes(localSection).find(p=>p.side===envelope.side[t]);
-      if(!face||Math.hypot(face[0],face[1])<EPS)continue;
       const triangle=[0,3,6].map(i=>{const p=Array.from(envelope.positions.slice(t*9+i,t*9+i+3));return s.roof_frame?roofPoint(s,p,true):p;});
+      // A gambrel's two faces share their side/edge labels. Use the plane
+      // actually carrying this triangle, including its steeper eave slope.
+      const centre=[0,1,2].map(i=>triangle.reduce((sum,p)=>sum+p[i],0)/3);
+      const face=planes(localSection).filter(p=>p.side===envelope.side[t])
+        .sort((a,b)=>Math.abs(a[0]*centre[0]+a[1]*centre[1]+a[2]-centre[2])-Math.abs(b[0]*centre[0]+b[1]*centre[1]+b[2]-centre[2]))[0];
+      if(!face||Math.hypot(face[0],face[1])<EPS)continue;
       for(let i=0;i<3;i++){
         const a=triangle[i],d=triangle[(i+1)%3];
         if(Math.abs(a[2]-d[2])>EPS)continue; // rakes / hips / valleys

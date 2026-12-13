@@ -34,6 +34,7 @@ function renderDifferences(a,b,path=''){
 function corpusFixture(){
  if(input.parityPlan)return input.parityPlan;
  const p=fixture(),b=p.buildings[0];
+ if(input.case==='update_chimney'||input.case?.startsWith('set_roof_pitch_chimney'))b.chimneys=[{id:'chimney',at:[4,4],size_ft:[3,3],top_ft:3}];
  b.joints=square(0,0).map((at,i)=>({id:'j'+i,level:'L1',at}));
  b.walls.forEach((w,i)=>w.joints=['j'+i,'j'+((i+1)%4)]);
  b.rooms[0].joints=b.joints.map(j=>j.id);
@@ -215,6 +216,7 @@ function corpusFixture(){
  return p;
 }
 const cases={
+ update_chimney:{op:'update_chimney',building:'a',chimney:'chimney',at:[5,4],top_ft:4,cap:false},
  move_building:{op:'move_building',building:'a',to:[2,3]},
  rotate_building:{op:'rotate_building',building:'a',rotation:30,about:[6,6]},
  move_roof:{op:'move_roof',building:'a',id:'roof',by:[1,2]},
@@ -243,6 +245,7 @@ const cases={
  set_gable_ends_edge_band:{op:'set',building:'a',id:'porch-roof',field:'gable_ends',value:{y1:'closed'}},
  set_closed_end_wall:{op:'set',building:'a',id:'end-source',field:'thickness',value:.8},
  set_roof_plate:{op:'set',building:'a',id:'roof',field:'plate',value:18},
+ set_roof_pitch_chimney:{op:'set',building:'a',id:'roof',field:'pitch',value:9},
  set_roof_pitch:{op:'set',building:'a',id:'roof',field:'pitch',value:9},
  set_roof_overhang:{op:'set',building:'a',id:'roof',field:'overhang',value:1.5},
  set_roof_kind:{op:'set',building:'a',id:'roof',field:'kind',value:'hip'},
@@ -338,6 +341,7 @@ const handled=[...readFileSync(input.root+'/static/twin/editor/local_ops.js','ut
 for(const op of [...handled,'batch'])assert.ok(Object.values(cases).some(c=>c.op===op),'missing corpus op '+op);
 // Explicit observations: changes here require reviewing the printed cold/live diffs.
 const expected={
+  "update_chimney":true,
   "add_porch_fireplace":true,"update_porch_fireplace_width":true,"update_porch_fireplace_placement":true,"update_porch_fireplace_fire":true,"update_porch_fireplace_model_none":true,"delete_porch_fireplace":true,
   "update_porch_fireplace_width_kept":true,"update_porch_fireplace_placement_kept":true,"update_porch_fireplace_fire_kept":true,"update_porch_fireplace_model_none_kept":true,
 
@@ -373,6 +377,8 @@ const expected={
   "set_closed_end_wall": true,
   "set_roof_plate": true,
   "set_roof_plate_kept": true,
+  "set_roof_pitch_chimney": true,
+  "set_roof_pitch_chimney_kept": true,
   "set_roof_pitch": true,
   "set_roof_pitch_kept": true,
   "set_roof_overhang": true,
@@ -571,6 +577,10 @@ for(const {id,operation,kept} of variants.filter(v=>v.id===input.case)){
    for(const s of b.roof.sections)if(s.id===operation.id)s[operation.field]=operation.value;
    local={plan:next,building:b.id,level:'L1',touched:{}};
   }else local=applyLocal(plan,operation);
+  if(operation.op==='update_chimney'){
+   assert.ok(input.answer,'chimney corpus has an authoritative answer');
+   assert.deepEqual(local.plan.buildings[0].chimneys,input.answer.buildings[0].chimneys,'local chimneys match server');
+  }
   if(operation.op==='update_porch_sides'){
    assert.ok(local,'porch sides operation previews locally');
    assert.ok(input.answer,'porch sides corpus has an authoritative server answer');
@@ -861,7 +871,7 @@ SERVER_WRAP = server_wrap()
 def run_case(case):
     started = time.perf_counter()
     payload = {'root': ROOT.as_posix(), 'case': case, 'serverWrap': SERVER_WRAP}
-    structure_case = case.removesuffix('_kept') in {'move_building', 'rotate_building', 'move_roof', 'move_roof_with_dormer', 'update_stair', 'set_building_base', 'set_room_floor_offset', 'place_device', 'set_foundation'}
+    structure_case = case.removesuffix('_kept') in {'update_chimney', 'move_building', 'rotate_building', 'move_roof', 'move_roof_with_dormer', 'update_stair', 'set_building_base', 'set_room_floor_offset', 'place_device', 'set_foundation'}
     pad_array_case = case.startswith(('update_pad_blend', 'update_pad_corner', 'update_pad_wall_top')) or case == 'update_pad_zero_rise' or 'grade_mark' in case
     if structure_case or pad_array_case or '_porch_sides' in case or '_porch_door' in case or '_porch_fireplace' in case or '_roof_extension' in case or '_roof_dormer' in case or 'set_roof_ridge_gable_window' in case or '_site_planting' in case:
         code, out = run_node(DRIVER, {**payload, 'prepare': True}, timeout=45)

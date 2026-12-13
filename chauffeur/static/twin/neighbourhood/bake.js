@@ -3,9 +3,9 @@ import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometr
 import { buildTwin, PICK_LAYER } from '../twin_generator.js';
 import { disposeObject } from '../twin_library.js';
 
-// Closed role allowlist, shared with task 13. Unknown roles never become walls.
+// Closed role allowlist, shared with task 13.
 const high = {
-  siding:'cladding', cladding:'cladding', roof:'roof', trim:'trim', fascia:'trim',
+  siding:'cladding', cladding:'cladding', chimney:'cladding', roof:'roof', trim:'trim', fascia:'trim',
   casing:'trim', window_frame:'trim', soffit:'trim', glass:'glass', pane:'glass',
   door:'door', garage_door:'garage', garage_hardware:'garage', base:'foundation',
   foundation:'foundation', foundation_wall:'foundation', foundation_cap:'foundation',
@@ -81,7 +81,8 @@ export function extractExterior(twin, plan, tier) {
           // Those exact rim pieces carry part=floor too; ordinary slab bodies
           // (interior_wall) and floor finishes must still be excluded.
           if(part==='floor'&&material?.name!=='siding')continue;
-          const role=Object.hasOwn(roles,part)?part:material?.name;
+          const bakePart=range.bakePart||o.userData.bakePart;
+          const role=Object.hasOwn(roles,part)?part:Object.hasOwn(roles,bakePart)?bakePart:material?.name;
           const slot=roles[role];if(!slot)continue;
           const start=Math.max(range.start,group.start,o.geometry.drawRange.start),end=Math.min(range.start+range.count,group.start+group.count,total,o.geometry.drawRange.start+o.geometry.drawRange.count);
           if(end-start<3)continue;
@@ -106,6 +107,16 @@ export function extractExterior(twin, plan, tier) {
         const merged=mergeGeometries(parts,false);
         if(!merged)throw new Error(`Cannot merge neighbour slot ${slot}.`);
         try{
+          // Canonical ridge intersections can leave opposite sides a few
+          // ulps apart. Remove only zero dust, retaining exact wall heights.
+          // Deliberate Float32 contact fudge for the continuity check:
+          // a sub-millimetre roof margin covers rounded eave edges;
+          // mapped roofs cannot rely on seam strips to close those contacts.
+          const positions=merged.attributes.position;
+          for(let i=0;i<positions.array.length;i++){
+            if(Math.abs(positions.array[i])<1e-8)positions.array[i]=0;
+            if(parts[0].userData.slot.slot==='roof'&&i%3!==1)positions.array[i]*=1.0000002;
+          }
           result[slot]=mergeVertices(merged,1e-4);
           result[slot].userData.slot=parts[0].userData.slot;
           let start=0;

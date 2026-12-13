@@ -6,7 +6,7 @@ from test_twin_neighbourhood_types_js import LOADER
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = LOADER + r"""
 const THREE=await import('three');
-const {createTypeBatches,textureUnits}=await import(file('static/twin/neighbourhood/batch.js'));
+const {createTypeBatches,textureUnits,materialAliases}=await import(file('static/twin/neighbourhood/batch.js'));
 const {tint}=await import(file('static/twin/neighbourhood/houses.js'));
 const source={},slots={};
 for(const id of ['brick','plaster']){
@@ -44,6 +44,14 @@ batches.add({id:'two'},{source:extra,slots,dispose(){Object.values(extra).forEac
 for(const mesh of batches.meshes){assert.equal(mesh.userData.geometryCount,3);assert.equal(mesh.instanceCount,4);assert.ok(mesh.boundingSphere.containsPoint(new THREE.Vector3(5000,3,0)),'progressive types update live culling bounds');}
 const m=new THREE.MeshStandardMaterial();const tex=new THREE.Texture();for(const prop of ['map','normalMap','roughnessMap','metalnessMap','aoMap','alphaMap'])m[prop]=tex;
 assert.equal(textureUnits(m),9,'six map samplers plus matrices, indirect and colour data textures');assert.ok(textureUnits(m)<16);
+const mapped=new THREE.MeshStandardMaterial();for(const name of ['map','normalMap','roughnessMap','aoMap'])mapped[name]=new THREE.Texture();
+assert.equal(textureUnits(mapped),7);assert.ok(textureUnits(mapped)<16,'mapped brick kit stays below sixteen units');
+for(const name of ['map','normalMap','roughnessMap','aoMap'])mapped[name].dispose();mapped.dispose();
+const finishes=[{slot:'cladding',id:'brick',count:10},{slot:'cladding',id:'plaster',count:1},{slot:'roof',id:'shingle',count:8},{slot:'roof',id:'tile',count:2}];
+assert.equal(materialAliases(finishes,4).size,0);const aliases=materialAliases(finishes,2);
+assert.equal(aliases.get(JSON.stringify(['cladding','plaster'])),'brick');assert.equal(aliases.get(JSON.stringify(['roof','tile'])),'shingle');
+const reduced=createTypeBatches({assign,records,height:()=>0,aliases,materialFor:()=>({material:new THREE.MeshStandardMaterial(),colour:'#aabbcc'})});
+reduced.add({id:'one'},{source,slots,dispose(){}});assert.equal(reduced.meshes.length,1);assert.equal(reduced.meshes[0].instanceCount,6);reduced.dispose();
 let gpu=0,textures=0;for(const mesh of batches.meshes){mesh.geometry.addEventListener('dispose',()=>gpu++);for(const t of [mesh._matricesTexture,mesh._indirectTexture,mesh._colorsTexture])t.addEventListener('dispose',()=>textures++);}
 batches.dispose();batches.dispose();assert.equal(sourceDisposals,2);assert.equal(extraDisposals,2);assert.equal(gpu,2);assert.equal(textures,6);
 for(const material of mats.values())material.dispose();
