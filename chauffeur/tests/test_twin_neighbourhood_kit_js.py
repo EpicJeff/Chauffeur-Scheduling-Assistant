@@ -87,7 +87,7 @@ test('resolved specs reject overlapping solid parts', () => {
 });
 test('kit problems are named per part', () => {
   const cases = {
-    'version': x => { x.version = 2; },
+    'version': x => { x.version = 3; },
     'id': x => { x.id = 'Cape Cod'; },
     'source': x => { x.source = {kind: 'web'}; },
     'main.storeys': x => { x.main.storeys = [[4, 1]]; },
@@ -110,6 +110,67 @@ test('kit problems are named per part', () => {
     const x = structuredClone(kit); spoil(x); assert.deepEqual(k.kitProblems(x), [part], part);
   }
   assert.deepEqual(k.kitProblems(null), ['not an object']);
+});
+test('v2 kits: the upgraded sample validates and keeps shared fields', () => {
+  const v2 = k.upgradeKit(kit);
+  assert.equal(v2.version, k.KIT_VERSION); assert.equal(v2.version, 2);
+  assert.deepEqual(k.kitProblems(v2), []);
+  assert.equal(kit.version, 1, 'upgrade copies'); assert.equal(k.upgradeKit(v2), v2, 'v2 passes through');
+  assert.ok(!('main' in v2) && !('parts' in v2));
+  const [c] = v2.compositions;
+  // Garage offered left or right -> one row beside the main, mirrored half the time.
+  assert.deepEqual(c.front.map(v => v.role), ['main', 'garage']); assert.equal(c.mirror, 0.5);
+  assert.deepEqual(c.front[1].setback_ft, [0, 0], 'a deep side garage stays on the main face');
+  assert.equal(c.front[1].side_entry, 0);
+  // The ell (back-left or back-right) sits behind the main; the porch part folds into features.
+  assert.deepEqual(c.back.map(v => [v.role, v.behind]), [['ell', 0]]);
+  assert.deepEqual(c.back[0].align, [['left', 1], ['right', 1]]);
+  assert.equal(v2.features.porch.chance, 0.4);
+  assert.deepEqual(v2.palette, kit.palette); assert.deepEqual(v2.openings, kit.openings);
+});
+test('v2 upgrade: front parts stand forward, shallow side parts set back, left-only stays left', () => {
+  const x = structuredClone(kit);
+  x.parts = [{...kit.parts[0], side: [['front-left', 1]], depth: [0.3, 0.4]},
+    {...kit.parts[2], role: 'wing', side: [['right', 1]], depth: [0.4, 0.5]}];
+  const c = k.upgradeKit(x).compositions[0];
+  assert.deepEqual(c.front.map(v => v.role), ['garage', 'main', 'wing']); assert.equal(c.mirror, 0);
+  assert.deepEqual(c.front[0].setback_ft, [-6, -2]); assert.deepEqual(c.front[2].setback_ft, [2, 6]);
+  assert.deepEqual(c.back, []);
+});
+test('v2 every library kit upgrades to a valid composition', () => {
+  const directory = pathToFileURL(input.root + '/static/twin/neighbourhood/kits/');
+  for (const id of JSON.parse(readFileSync(new URL('index.json', directory), 'utf8')).kits) {
+    const v2 = k.upgradeKit(JSON.parse(readFileSync(new URL(id + '.json', directory), 'utf8')));
+    assert.deepEqual(k.kitProblems(v2), [], id);
+  }
+});
+test('v2 composition problems are named per volume', () => {
+  const base = k.upgradeKit(kit);
+  const cases = {
+    'compositions': x => { x.compositions = []; },
+    'compositions.0.weight': x => { x.compositions[0].weight = 0; },
+    'compositions.0.mirror': x => { x.compositions[0].mirror = 2; },
+    'compositions.0.volumes': x => { x.compositions[0].back.push(...Array(2).fill(x.compositions[0].back[0])); },
+    'compositions.0.front.1.role': x => { x.compositions[0].front[1].role = 'tower'; },
+    'compositions.0.front.1.width': x => { x.compositions[0].front[1].width = [0, 0.4]; },
+    'compositions.0.front.1.setback_ft': x => { x.compositions[0].front[1].setback_ft = [-20, 0]; },
+    'compositions.0.front.1.depth': x => { x.compositions[0].front[1].depth = [0.5, 1.5]; },
+    'compositions.0.front.1.floor_ft': x => { x.compositions[0].front[1].floor_ft = [0, 8]; },
+    'compositions.0.front.1.side_entry': x => { x.compositions[0].front[1].side_entry = 1.5; },
+    'compositions.0.front.0.side_entry': x => { x.compositions[0].front[0].side_entry = 0.5; },
+    'compositions.0.back.0.align': x => { x.compositions[0].back[0].align = [['middle', 1]]; },
+    'compositions.0.back.0.behind': x => { x.compositions[0].back[0].behind = 5; },
+    'compositions.0.back.0.width': x => { x.compositions[0].back[0].width = [0.1, 0.5]; },
+    'compositions.0.main': x => { x.compositions[0].front[0].setback_ft = [-2, 0]; },
+    'compositions.0.front.1.roof.form': x => { x.compositions[0].front[1].roof.form = [['mansard', 1]]; },
+  };
+  for (const [part, spoil] of Object.entries(cases)) {
+    const x = structuredClone(base); spoil(x); assert.deepEqual(k.kitProblems(x), [part], part);
+  }
+  const two = structuredClone(base); two.compositions[0].front[1].role = 'main'; delete two.compositions[0].front[1].side_entry;
+  assert.deepEqual(k.kitProblems(two), ['compositions.0.main'], 'exactly one main');
+  const nomain = structuredClone(base); nomain.compositions[0].front[0].chance = 0.5;
+  assert.deepEqual(k.kitProblems(nomain), ['compositions.0.main'], 'the main always appears');
 });
 test('a porch part needs no roof; other parts do', () => {
   const x = structuredClone(kit); delete x.parts[1].roof; assert.deepEqual(k.kitProblems(x), []);

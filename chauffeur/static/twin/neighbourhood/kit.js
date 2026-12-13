@@ -10,7 +10,9 @@
 // Ranges:  [min, max] with min <= max.
 // Chances: a number in 0..1.
 // palette.jitter: the largest lightness change per colour, 0..0.2 (0.06 = 6%).
-export const KIT_VERSION = 1;
+// Version 2 (design revision 5) replaces main + parts with compositions of
+// volumes; version 1 kits still validate and upgradeKit turns them into v2.
+export const KIT_VERSION = 2;
 export const KIT_SOURCES = ['library', 'street', 'house', 'plan'];
 export const ROOF_FORMS = ['gable', 'hip', 'shed', 'flat', 'gambrel', 'saltbox'];
 export const PART_ROLES = ['wing', 'garage', 'ell', 'projection', 'porch', 'bay', 'dormer'];
@@ -32,6 +34,20 @@ export const CHIMNEY_PLACES = ['ridge', 'end_wall', 'side_wall'];
 export const PORCH_KINDS = ['stoop', 'shed', 'full_width', 'wrap', 'portico'];
 export const DORMER_FORMS = ['gable', 'shed', 'hip'];
 export const MAX_PARTS = 3;
+// Kit v2 volumes. A composition is a row of FRONT volumes left to right along
+// the street (relative widths, normalised to the frontage after the roll) plus
+// up to 2 BACK volumes, each attached behind one front volume. Volumes never
+// overlap by construction. Exactly one front volume is the main.
+export const VOLUME_ROLES = ['main', 'wing', 'garage', 'ell', 'projection', 'connector'];
+export const BACK_ALIGNS = ['left', 'right', 'centre'];
+export const MAX_VOLUMES = 4;
+export const MAX_COMPOSITIONS = 4;
+// How far a volume may stand forward of the main face or past the footprint's
+// back, in feet: min(STEP_OUT_FT, STEP_OUT_DEPTH * footprint depth).
+export const STEP_OUT_FT = 8;
+export const STEP_OUT_DEPTH = 0.2;
+// A fitted house keeps the footprint's area within this fraction.
+export const AREA_TOLERANCE = 0.15;
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 const hex = v => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
@@ -56,10 +72,63 @@ function roofProblems(r, where, bad) {
 export function kitProblems(kit) {
   const errors = [], bad = m => errors.push(m);
   if (!kit || typeof kit !== 'object') return ['not an object'];
-  if (kit.version !== KIT_VERSION) bad('version');
+  if (kit.version !== 1 && kit.version !== KIT_VERSION) bad('version');
   if (typeof kit.id !== 'string' || !/^[a-z0-9_-]{1,48}$/.test(kit.id)) bad('id');
   if (typeof kit.name !== 'string' || !kit.name.trim() || kit.name.length > 60) bad('name');
   if (!kit.source || !KIT_SOURCES.includes(kit.source.kind)) bad('source');
+  if (kit.version === KIT_VERSION) compositionProblems(kit.compositions, bad);
+  else v1Problems(kit, bad);
+  sharedProblems(kit, bad);
+  return errors;
+}
+
+// Kit v2 composition:
+// {weight > 0, mirror: chance (flip left/right per lot),
+//  front: [{role, chance (main: 1), width: [0.05..1] relative, setback_ft:
+//           [-16..40] behind the main face (main: [0, 0]; negative = forward),
+//           depth: [0.1..1] of the footprint depth, storeys, floor_ft: [0..6],
+//           roof, side_entry: chance (garage only, optional)}],
+//  back:  [{role, chance, behind: front index, align: pick of BACK_ALIGNS,
+//           width: [0.2..1] of that front volume, depth: [0.1..1], storeys,
+//           floor_ft, roof}]}   (back optional, at most 2; 4 volumes in all)
+function volumeProblems(v, where, bad, back) {
+  if (!v || typeof v !== 'object' || !VOLUME_ROLES.includes(v.role)) return bad(where + '.role');
+  if (!chance(v.chance)) bad(where + '.chance');
+  if (!range(v.depth, 0.1, 1)) bad(where + '.depth');
+  if (!pick(v.storeys, storeys)) bad(where + '.storeys');
+  if (!range(v.floor_ft ?? [0, 0], 0, 6)) bad(where + '.floor_ft');
+  roofProblems(v.roof, where, bad);
+  if (back) {
+    if (!pick(v.align, oneOf(BACK_ALIGNS))) bad(where + '.align');
+    if (!range(v.width, 0.2, 1)) bad(where + '.width');
+  } else {
+    if (!range(v.width, 0.05, 1)) bad(where + '.width');
+    if (!range(v.setback_ft, -16, 40)) bad(where + '.setback_ft');
+    if (v.side_entry !== undefined && (!chance(v.side_entry) || v.role !== 'garage')) bad(where + '.side_entry');
+  }
+}
+function compositionProblems(list, bad) {
+  if (!Array.isArray(list) || !list.length || list.length > MAX_COMPOSITIONS) return bad('compositions');
+  list.forEach((c, i) => {
+    const w = 'compositions.' + i;
+    if (!c || !finite(c.weight) || c.weight <= 0) bad(w + '.weight');
+    if (!chance(c?.mirror)) bad(w + '.mirror');
+    const front = c?.front, back = c?.back ?? [];
+    if (!Array.isArray(front) || !front.length || !Array.isArray(back) || back.length > 2
+        || front.length + back.length > MAX_VOLUMES) return bad(w + '.volumes');
+    front.forEach((v, j) => volumeProblems(v, w + '.front.' + j, bad, false));
+    back.forEach((v, j) => {
+      volumeProblems(v, w + '.back.' + j, bad, true);
+      if (!Number.isInteger(v?.behind) || !front[v.behind]) bad(w + '.back.' + j + '.behind');
+      if (v?.role === 'main') bad(w + '.back.' + j + '.role');
+    });
+    const mains = front.filter(v => v?.role === 'main');
+    if (mains.length !== 1 || mains[0].chance !== 1
+        || !(mains[0].setback_ft?.[0] === 0 && mains[0].setback_ft?.[1] === 0)) bad(w + '.main');
+  });
+}
+
+function v1Problems(kit, bad) {
   const m = kit.main;
   if (!m || typeof m !== 'object') bad('main');
   else {
@@ -77,6 +146,9 @@ export function kitProblems(kit) {
     if (!pick(p.storeys, storeys)) bad(w + '.storeys');
     if (p.role !== 'porch') roofProblems(p.roof, w, bad);
   });
+}
+
+function sharedProblems(kit, bad) {
   const c = kit.cladding;
   if (!c || !pick(c.lower, oneOf(WALL_MATERIALS)) || !pick(c.split, oneOf(SPLITS))
       || (c.upper !== null && !pick(c.upper, oneOf(WALL_MATERIALS))) || !chance(c.front_only)) bad('cladding');
@@ -96,7 +168,49 @@ export function kitProblems(kit) {
   if (!pal || !Array.isArray(pal.walls) || pal.walls.length < 1 || pal.walls.length > 6 || !pal.walls.every(hex)
       || !['trim', 'door', 'roof'].every(k => Array.isArray(pal[k]) && pal[k].length >= 1 && pal[k].every(hex))
       || !finite(pal.jitter) || pal.jitter < 0 || pal.jitter > 0.2) bad('palette');
-  return errors;
+}
+
+// A version 1 kit as one version 2 composition (a copy; other versions come
+// back unchanged). Side parts become front volumes beside the main (set back
+// 2-6 ft unless at least 0.6 deep), front parts stand forward (garage 2-6 ft,
+// others 3-8 ft), back parts become back volumes behind the main, and porch
+// parts fold into features.porch. Parts offered on both sides give mirror 0.5.
+export function upgradeKit(kit) {
+  if (!kit || kit.version !== 1) return kit;
+  const out = structuredClone(kit), parts = (kit.parts || []).slice(0, MAX_PARTS);
+  delete out.main; delete out.parts; out.version = KIT_VERSION;
+  const main = {role: 'main', chance: 1, width: [1, 1], setback_ft: [0, 0], depth: [1, 1],
+    storeys: kit.main.storeys, floor_ft: [0, 0], roof: kit.main.roof};
+  const left = [], right = [], back = [], floor = r => [Math.max(0.1, r[0]), Math.max(0.1, r[1])];
+  let either = false;
+  for (const p of parts) {
+    const sides = p.side.filter(e => e[1] > 0).map(e => e[0]);
+    if (p.role === 'porch') {
+      out.features.porch = {...out.features.porch, chance: Math.max(out.features.porch.chance, p.chance)};
+      continue;
+    }
+    const role = VOLUME_ROLES.includes(p.role) ? p.role : 'wing';
+    if (sides.some(x => x.startsWith('back'))) {
+      const align = [...new Set(sides.map(x => x.includes('left') ? 'left' : x.includes('right') ? 'right' : 'centre'))];
+      back.push({role, chance: p.chance, behind: 0, align: align.map(a => [a, 1]),
+        width: [Math.max(0.2, p.width[0]), Math.max(0.2, p.width[1])], depth: floor(p.depth),
+        storeys: p.storeys, floor_ft: [0, 0], roof: p.roof});
+      continue;
+    }
+    const isLeft = sides.some(x => x.includes('left')), isRight = sides.some(x => x.includes('right'));
+    either ||= isLeft && isRight;
+    const forward = sides.some(x => x.startsWith('front'));
+    const v = {role, chance: p.chance, width: p.width,
+      setback_ft: forward ? (role === 'garage' ? [-6, -2] : [-8, -3]) : p.depth[0] >= 0.6 ? [0, 0] : [2, 6],
+      depth: floor(p.depth), storeys: p.storeys, floor_ft: [0, 0], roof: p.roof};
+    if (role === 'garage') v.side_entry = 0;
+    (isLeft && !isRight ? left : right).push(v);
+  }
+  const front = [...left, main, ...right];
+  back.forEach(b => { b.behind = left.length; });
+  out.compositions = [{weight: 1, mirror: either ? 0.5 : 0, front,
+    back: back.slice(0, Math.max(0, MAX_VOLUMES - front.length))}];
+  return out;
 }
 
 // A kit mix: [{kit: id, weight}] with weights > 0. ids must name known kits.
