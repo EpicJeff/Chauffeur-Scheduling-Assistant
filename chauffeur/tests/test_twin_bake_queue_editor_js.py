@@ -43,6 +43,14 @@ await regression('unknown Publish waits and uses runner after first read',async(
  resolve(Response.json({runner:{connected:true},active:null,recent:[]}));await flush();assert.equal(posts[0].publish,true);assert.equal(starts,0);
  }finally{chip.dispose();q.dispose();}
 });
+await regression('connected Publish with no bake runtime says so',async()=>{
+ globalThis.fetch=async()=>Response.json({runner:{connected:true},active:null,recent:[]});
+ const q=createBakeQueue(),host=document.createElement('div');await flush();
+ const chip=createStatusChip(host,{queue:q,getSnapshot:()=>({current_round:1,lighting:'new',published:{matches:false,lighting:'old'}}),getRuntime:()=>undefined});
+ try{host.querySelectorAll('button').find(b=>b.textContent==='Publish').click();await flush();
+ assert.match(host.textContent,/Lighting bake is not available on this view\./);assert.doesNotMatch(host.textContent,/Cannot read/);
+ }finally{chip.dispose();q.dispose();}
+});
 await regression('ready times out at three seconds and two failed polls disconnect',async()=>{
  const native=setTimeout,clear=clearTimeout;let timers=new Map(),id=0,fail=false,resolve;
  globalThis.setTimeout=(fn,ms)=>{timers.set(++id,{fn,ms});return id;};globalThis.clearTimeout=id=>timers.delete(id);
@@ -123,7 +131,7 @@ const host=document.createElement('div');document.body.append(host);
 const chip=createStatusChip(host,{queue:remote,getSnapshot:()=>snapshot,getRuntime:()=>runtime,refresh:async()=>refreshes++,post:async(...args)=>instantPosts.push(args)});
 const button=label=>host.querySelectorAll('button').find(b=>b.textContent===label);
 button('Publish').click();await flush();assert.deepEqual(enqueues,[[2,'atlas-key',true]]);assert.equal(starts,1);
-assert.match(host.textContent,/Publishing on the PC: baking 0 of 3/);
+assert.match(host.textContent,/Queued on the PC/);
 job={...job,state:'running',progress:{done:2,total:3}};listener({active:job,recent:[]});assert.match(host.textContent,/baking 2 of 3/);
 button('Cancel').click();await flush();assert.deepEqual(cancels,['publish']);
 job={...job,state:'done',publish_result:'published'};listener({active:null,recent:[job]});finishedListener(job);await flush();assert.equal(refreshes,1);

@@ -54,6 +54,16 @@ def test_force_validation_upgrade_and_legacy_default():
     assert queue.enqueue(ts.current_id(), KEY, False, None, True)['force'] is True
 
 
+def test_force_onto_a_running_job_queues_a_new_forced_job():
+    seed()
+    running = add()
+    assert queue.claim('pc')['id'] == running['id']
+    forced = queue.enqueue(ts.current_id(), KEY, False, None, True)
+    assert forced['id'] != running['id'] and forced['state'] == 'queued' and forced['force'] is True
+    assert queue.get(running['id'])['cancel_requested'] is True
+    assert queue.enqueue(ts.current_id(), KEY, False, None, True)['id'] == forced['id']
+
+
 def test_replacement_claim_and_cancel():
     seed()
     first = add()

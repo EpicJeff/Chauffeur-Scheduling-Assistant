@@ -95,6 +95,7 @@ export function createBakeQueue() {
       }, 3000);
       return firstRead;
     },
+    disposed: () => disposed,
     connected: () => value.runner?.connected === true,
     active: () => value.active,
     enqueue: (round, key, publish, force = false) => mutate('', {round, key, publish, force}, true),
@@ -107,6 +108,7 @@ export function createBakeQueue() {
 
 export async function startEditorBake(queue, runtime, getRound, force = false) {
   await queue.ready?.();
+  if (queue.disposed?.()) return;
   if (!queue.connected()) return force ? runtime.now() : runtime.start();
   const round = getRound(), key = await runtime.key();
   // Atlas preparation can overlap a save or a controller replacement.

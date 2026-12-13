@@ -39,7 +39,8 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     const bake = runtimeState();
     const job = remote();
     live.textContent = job ? job.cancel_requested ? 'Cancelling on the PC'
-      : job.state === 'running' && !job.progress?.total ? 'Starting on the PC'
+      : job.state === 'queued' ? 'Queued on the PC'
+      : !job.progress?.total ? 'Starting on the PC'
       : `Publishing on the PC: baking ${job.progress?.done || 0} of ${job.progress?.total || 0}`
       : pending ? `Publishing: baking ${bake.done || 0} of ${bake.total || 0}` : differs ? 'Draft not live' : 'Live';
     publish.hidden = preview.hidden = back.hidden = !differs || !!pending || !!job;
@@ -81,7 +82,7 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
       try {
         await queue.ready();
         if (disposed) return;
-        if (getSnapshot().current_round !== round || runtime.active?.() === false)
+        if (getSnapshot().current_round !== round || runtime?.active?.() === false)
           throw new Error('Edit made: publish cancelled');
         if (runtimeState().blocked) throw new Error(runtimeState().blocked);
       } catch (error) { tell(error.message); return; }

@@ -1191,7 +1191,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     stopFinished = background.onFinished(job => {
       if (!valid()) return;
       if (job.state === 'done') controller.refresh().catch(error => { if (valid()) { queueError = error.message; showProgress(); } });
-      else { queueError = jobMessage(job); showProgress(); }
+      else if (!(job.error === 'replaced' && background.active())) { queueError = jobMessage(job); showProgress(); }
     });
   }
   function initialize() {

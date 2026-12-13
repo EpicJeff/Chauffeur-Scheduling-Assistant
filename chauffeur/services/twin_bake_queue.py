@@ -104,7 +104,9 @@ def enqueue(round_id, key, publish, asked_by, force=False):
         state, now = _load(), _now()
         for job in state['jobs']:
             if (job['state'] in _UNFINISHED and not job['cancel_requested']
-                    and job['round'] == round_id and job['key'] == key):
+                    and job['round'] == round_id and job['key'] == key
+                    # The runner reads force at claim: a running job cannot take it.
+                    and not (force and not job['force'] and job['state'] == 'running')):
                 if publish and not job['publish'] or force and not job['force']:
                     job.update(publish=job['publish'] or publish, force=job['force'] or force, updated=now)
                     _save(state)
