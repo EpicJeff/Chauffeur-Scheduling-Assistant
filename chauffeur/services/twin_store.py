@@ -86,6 +86,8 @@ LIFECYCLE = threading.RLock()
 _MASTER_LOCKS = weakref.WeakValueDictionary()  # Only active page readers retain locks.
 _READ_KEY = None
 _READ_MODEL = _READ_PLAN = None
+_PUBLISHED_READ_KEY = None
+_PUBLISHED_READ_MODEL = _PUBLISHED_READ_PLAN = None
 _READ_NORMALIZED = False
 _READ_EPOCH = 0
 build_running = lambda: False  # Task 8 supplies the build runner's predicate.
@@ -110,6 +112,8 @@ def _state(settings=None):
         settings = storage.get_settings()
     row = deepcopy(settings.get('house_twin') or {})
     row.setdefault('current', None)
+    row.setdefault('published', None)
+    row.setdefault('published_key', None)
     row.setdefault('generation', 0)
     for key in ('rounds', 'fixes', 'sources', 'page_roles', 'registrations', 'tombstones'):
         row.setdefault(key, [])
@@ -132,9 +136,12 @@ def _invalidate_reads():
     # Every store write funnels through _save, including metadata-only writes.
     # Callers hold the existing store lock; no lock scopes change for caching.
     global _READ_KEY, _READ_MODEL, _READ_PLAN, _READ_NORMALIZED, _READ_EPOCH
+    global _PUBLISHED_READ_KEY, _PUBLISHED_READ_MODEL, _PUBLISHED_READ_PLAN
     _READ_KEY = None
     _READ_MODEL = _READ_PLAN = None
     _READ_NORMALIZED = False
+    _PUBLISHED_READ_KEY = None
+    _PUBLISHED_READ_MODEL = _PUBLISHED_READ_PLAN = None
     _READ_EPOCH += 1
 
 
@@ -500,7 +507,8 @@ def start_over() -> None:
         if any(not target.resolve().is_relative_to(root) for target in targets):
             raise ValueError('Twin files must stay within the twin data directory.')
         # Invalidate late workers and clear pointers before any fallible deletion.
-        _save({'generation': next_generation, 'place': twin_place.empty_place()})
+        _save({'generation': next_generation, 'place': twin_place.empty_place(),
+               'published': None, 'published_key': None})
         (root / 'fixes.jsonl').unlink(missing_ok=True)
         for target in targets:
             if target.is_symlink():
@@ -620,6 +628,87 @@ def current_id() -> int | None:
         return _state()['current']
 
 
+def published_id() -> int | None:
+    """Lazily preserve the upgrade's displayed house, through the normal save path."""
+    with _LOCK:
+        row = _state()
+        if row['published'] is None or not any(r['id'] == row['published'] for r in row['rounds']):
+            if row['current'] is None:
+                return None
+            row['published'] = row['current']
+            _save(row)
+        return row['published']
+
+
+def published_model() -> dict | None:
+    with _LOCK:
+        global _PUBLISHED_READ_KEY, _PUBLISHED_READ_MODEL, _PUBLISHED_READ_PLAN
+        round_id = published_id()
+        row = _state()
+        if round_id == row['current']:
+            return current_model()
+        key = (os.path.abspath(DATA_DIR), row['generation'], round_id)
+        if key != _PUBLISHED_READ_KEY:
+            _PUBLISHED_READ_MODEL = _read_round(row, round_id) if round_id is not None else None
+            _PUBLISHED_READ_PLAN = None
+            _PUBLISHED_READ_KEY = key
+        return deepcopy(_PUBLISHED_READ_MODEL)
+
+
+def published() -> dict | None:
+    with _LOCK:
+        global _PUBLISHED_READ_PLAN
+        round_id = published_id()
+        if round_id == _state()['current']:
+            return current()
+        model = published_model()
+        if model is None:
+            return None
+        if _PUBLISHED_READ_PLAN is None:
+            _PUBLISHED_READ_PLAN = twin_model_bridge.flatten(model)
+        return deepcopy(_PUBLISHED_READ_PLAN)
+
+
+def published_bake_key() -> str | None:
+    with _LOCK:
+        return _state()['published_key']
+
+
+def publish(round_id: int, key: str | None = None) -> dict:
+    from services import twin_bakes
+    if type(round_id) is not int:
+        raise ValueError('Choose a house round.')
+    if key is not None:
+        twin_bakes.check_key(key)
+    with LIFECYCLE, _LOCK:
+        row = _state()
+        if not any(r['id'] == round_id for r in row['rounds']):
+            raise KeyError(round_id)
+        row['published'], row['published_key'] = round_id, key
+        _save(row)
+        notify_change()
+        return {'published': round_id, 'key': key}
+
+
+def draft_matches_published() -> bool:
+    with _LOCK:
+        round_id = published_id()
+        draft_id = current_id()
+        if round_id == draft_id:
+            return True
+        if round_lighting(round_id) != round_lighting(draft_id):
+            return False
+        return published() == current()
+
+
+def reset_draft() -> int:
+    with LIFECYCLE, _LOCK:
+        round_id = published_id()
+        if round_id is None:
+            raise ValueError('There is no published house.')
+        return revert(round_id)
+
+
 def rounds() -> list[dict]:
     with _LOCK:
         return _state()['rounds']
@@ -669,7 +758,7 @@ def _prune_history(row):
         return []
     older = row['rounds'][:-HISTORY_KEEP]
     anchor = next((r['id'] for r in reversed(older) if round_state_path(r['id']).is_file()), None)
-    dropped = [r for r in older if r['id'] not in (row['current'], anchor)]
+    dropped = [r for r in older if r['id'] not in (row['current'], row.get('published'), anchor)]
     ids = {r['id'] for r in dropped}
     row['rounds'] = [r for r in row['rounds'] if r['id'] not in ids]
     for record in dropped:

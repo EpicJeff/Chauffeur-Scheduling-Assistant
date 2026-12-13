@@ -10501,7 +10501,7 @@ def _house_design_room_devices(room) -> tuple[str, list]:
     area = twin_ha.resolve_area(room['ha_area'], catalogue['areas'])
     if area is None:
         return " This room's Home Assistant area is gone.", []
-    placed = twin_ha.placements(twin_store.current_model() or {'buildings': []})
+    placed = twin_ha.placements(twin_store.published_model() or {'buildings': []})
     devices = [{'device_id': d['device_id'], 'name': d['name'], 'kind': d['kind'],
                 'placed': d['device_id'] in placed}
                for d in catalogue['devices'] if d.get('area_id') == area

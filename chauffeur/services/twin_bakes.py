@@ -338,7 +338,7 @@ def save_manifest(key, body, owner):
     data = json.dumps(body, allow_nan=False).encode('utf-8')
     if len(data) > MAX_MANIFEST_BYTES:
         raise ValueError('Bake manifest exceeds 1 MiB.')
-    with _LOCK:
+    with twin_store._LOCK, _LOCK:
         _write_lease(key, owner)
         _write(path, data)
         _prune_older(key)
@@ -358,9 +358,10 @@ def _prune_older(current):
     the last few minutes is a bake in progress on some desk and is kept too."""
     _prune_atlases()
     root = Path(twin_store.DATA_DIR) / 'bakes'
+    published = twin_store.published_bake_key()
     others = []
     for path in root.iterdir():
-        if path.name == current or not path.is_dir() or path.is_symlink() or not _KEY.fullmatch(path.name):
+        if path.name in (current, published) or not path.is_dir() or path.is_symlink() or not _KEY.fullmatch(path.name):
             continue
         try:
             others.append((_touched(path), path))
@@ -440,9 +441,20 @@ def read_manifest(key):
         return json.loads(path.read_bytes())
 
 
+def published_manifest_ok(key) -> bool:
+    try:
+        manifest = read_manifest(key)
+    except (OSError, ValueError):
+        return False
+    return isinstance(manifest, dict) and manifest.get('complete') is True
+
+
 def prune(live_keys):
     live_keys = set(live_keys)
-    with _LOCK:
+    with twin_store._LOCK, _LOCK:
+        published = twin_store.published_bake_key()
+        if published is not None:
+            live_keys.add(published)
         _prune_atlases()
         root = Path(twin_store.DATA_DIR) / 'bakes'
         if not root.is_dir():

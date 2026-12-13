@@ -7778,7 +7778,7 @@ def _house_fixture_response(payload):
     return result
 
 
-def _house_twin_revision(settings):
+def _house_twin_revision(settings, round_id):
     import hashlib
     import json
     from services import twin_store, twin_site, twin_stage, storage
@@ -7786,36 +7786,79 @@ def _house_twin_revision(settings):
         return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:20]
     row = twin_store._state(settings)
     site = twin_site.site(lot=(row.get('place') or {}).get('lot', {}), settings=settings)
-    return {'round': row['current'], 'kit_id': 'modern_farmhouse',
+    return {'round': round_id, 'kit_id': 'modern_farmhouse',
             'site': fingerprint([row['generation'], row.get('place'), site]),
             'stage': fingerprint([storage.get_app_state(key) for key in
                                  (twin_stage.KEY, twin_stage.MIRROR_KEY, twin_stage.PROBE_CLOUD_KEY)])}
 
 
 @app.get('/api/house/twin/revision')
-def house_twin_revision_api():
+def house_twin_revision_api(request: Request, draft: bool = False):
     from services import twin_store, storage
+    _house_twin_check_preview(request, draft)
     with twin_store._LOCK:
-        return _house_twin_revision(storage.get_settings())
+        round_id = twin_store.current_id() if draft else twin_store.published_id()
+        return _house_twin_revision(storage.get_settings(), round_id)
+
+
+def _house_twin_check_preview(request, draft):
+    from services import auth
+    if draft and auth.identify(request.headers, request.query_params)['tier'] != auth.PARENT:
+        raise HTTPException(status_code=403, detail='Only a parent can preview the draft.')
 
 
 @app.get("/api/house/twin")
-def house_twin_api():
+def house_twin_api(request: Request, draft: bool = False):
     from services import twin_store, twin_site, twin_stage, storage
+    _house_twin_check_preview(request, draft)
     twin_site.start_bearing_job()
     with twin_store.LIFECYCLE, twin_store._LOCK:
-        plan = twin_store.current()
-        round_id = twin_store.current_id()
+        plan = twin_store.current() if draft else twin_store.published()
+        round_id = twin_store.current_id() if draft else twin_store.published_id()
         return _house_fixture_response({'plan': plan, 'rounds': twin_store.rounds(),
                 'round': round_id, 'lighting': twin_store.round_lighting(round_id),
+                'bake_key': twin_store.published_bake_key(),
+                **({'draft': True} if draft else {}),
                 'kit_id': 'modern_farmhouse', 'site': twin_site.site(),
-                'stage': twin_stage.read(plan),
-                'revision': _house_twin_revision(storage.get_settings())})
+                'stage': twin_stage.read(plan if plan is not None else {}),
+                'revision': _house_twin_revision(storage.get_settings(), round_id)})
 
 
-def _house_ha_context(settings=None):
+@app.post('/api/house/twin/publish')
+def house_twin_publish(body: dict = Body(default={})):
+    from services import twin_bakes, twin_store
+    round_id, key = body.get('round'), body.get('key')
+    if type(round_id) is not int:
+        raise HTTPException(status_code=400, detail='Choose a house round.')
+    if key is not None:
+        try:
+            twin_bakes.check_key(key)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    with twin_store.LIFECYCLE, twin_store._LOCK:
+        if not any(r['id'] == round_id for r in twin_store.rounds()):
+            raise HTTPException(status_code=404, detail='House round not found.')
+        published_id = twin_store.published_id()
+        if key is not None:
+            ready = twin_bakes.published_manifest_ok(key)
+        else:
+            ready = twin_store.round_lighting(round_id) == twin_store.round_lighting(published_id)
+            key = twin_store.published_bake_key()
+        if not ready:
+            raise HTTPException(status_code=409, detail='Bake this house before publishing.')
+        result = twin_store.publish(round_id, key)
+        return {**result, 'draft_matches': twin_store.draft_matches_published()}
+
+
+@app.post('/api/house/twin/draft/reset')
+def house_twin_draft_reset():
+    from services import twin_store
+    return {'round': _house_editor_call(twin_store.reset_draft)}
+
+
+def _house_ha_context(settings=None, published=False):
     from services import twin_ha, twin_store
-    model = twin_store.current_model(settings=settings) or {'buildings': []}
+    model = (twin_store.published_model() if published else twin_store.current_model(settings=settings)) or {'buildings': []}
     catalogue = twin_ha.safe_catalogue()
     # Resolve legacy area names on this read only; the model operations own writes.
     for _, room in twin_ha._rooms(model):
@@ -8044,7 +8087,7 @@ def save_house_twin_energy(body: dict = Body(...)):
 
 def _twin_mower(object_id):
     from services import twin_objects, twin_store
-    model = twin_store.current_model() or {}
+    model = twin_store.published_model() or {}
     mower = next((p for p in twin_objects.placed_objects(model)
                   if p.get('id') == object_id and twin_objects.kind(p) == 'mower' and p.get('state') != 'ghost'), None)
     if mower is None:
@@ -8145,7 +8188,7 @@ def twin_mower_mow(object_id: str, request: Request, body: dict = Body(...)):
 def house_live(request: Request):
     from services import control_rules, ha_api, twin_ha, twin_model_hosts
     settings = storage.get_settings() or {}
-    model, catalogue = _house_ha_context(settings)
+    model, catalogue = _house_ha_context(settings, published=True)
     states = {row['entity_id']: row for row in ha_api.get_states()} if catalogue['available'] else {}
     # Each device as the house shows it: with its controls, or as separate entities; hidden
     # devices and entities are left out (Home Assistant is untouched).
@@ -9825,6 +9868,8 @@ def house_editor_state(have_round: int | None = None):
                 'build': latest,
                 # Manual editor baking supersedes B15; retain the poll summary.
                 'bake': twin_bakes.status(current_round), 'current_round': current_round,
+                'published': {'round': twin_store.published_id(), 'key': twin_store.published_bake_key(),
+                              'matches': twin_store.draft_matches_published()},
                 'lighting': twin_store.round_lighting(current_round)})
 
 
@@ -13547,7 +13592,7 @@ def _house_stream_entities(area: str | None = None) -> set:
     silently never opened."""
     from services import twin_ha
     try:
-        model, catalogue = _house_ha_context(storage.get_settings() or {})
+        model, catalogue = _house_ha_context(storage.get_settings() or {}, published=True)
     except Exception as e:
         print(f"[house] stream entities failed: {e}")
         return set()
