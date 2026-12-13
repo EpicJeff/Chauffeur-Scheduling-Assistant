@@ -357,6 +357,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           await wait();if(!current())return false;
           const recordDistance=r=>distance({position:housePosition(r)});
           selected=step(()=>houseTypes(records,{kits:loadedKits.kits,mix,tier,distance:recordDistance,seed:data.seed??0,near:NEAR_MAX}));
+          measured.dropped_specs=selected.dropped_specs;
           kitsFailed=!!loadedKits.problems.length;
           key=buildKey(nextShellsKey,data);
           builtStyle=styleKey(data);
@@ -368,19 +369,20 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         const assign=Object.fromEntries(Object.entries(selected.assign).filter(([,f])=>distance(f)<=nearFt)
           .sort(([a,f],[b,g])=>distance(f)-distance(g)||a.localeCompare(b)).slice(0,NEAR_MAX));
         const types=selected.types.filter(t=>Object.values(assign).some(f=>f.type===t.id));
-        const plans=new Map(types.map(t=>[t.id,typePlan(t)])),finishes=[];
-        for(const type of types){const b=plans.get(type.id).buildings[0],count=Object.values(assign).filter(f=>f.type===type.id).length;
-          const wallRefs=[b.materials.siding,...b.levels.map(l=>l.materials?.cladding_split?.material),
-            ...b.walls.map(w=>w.cladding_split?.material),...b.chimneys.map(c=>c.material)].filter(Boolean);
-          for(const id of new Set(wallRefs.map(r=>r.id)))finishes.push({slot:'cladding',id,count});
-          finishes.push({slot:'roof',id:b.materials.roof.id,count});
-        }
-        // Nine fixed type slots (trim, door, garage, two glass and porch
-        // finishes), plus the existing terrain/road/shell/plant draws.
-        const existing=group.children.filter(o=>o.isMesh&&(o.isInstancedMesh?o.count>0:o.geometry.drawRange.count>0)).length;
-        const aliases=materialAliases(finishes,30-existing-9);
-        const controller=createTypeBatches({assign,records,height:h,materialFor:typeMaterial,aliases,tag});typeBatches=controller;
+        let controller=null;
         try {
+          const plans=new Map(types.map(t=>[t.id,typePlan(t)])),finishes=[];
+          for(const type of types){const b=plans.get(type.id).buildings[0],count=Object.values(assign).filter(f=>f.type===type.id).length;
+            const wallRefs=[b.materials.siding,...b.levels.map(l=>l.materials?.cladding_split?.material),
+              ...b.walls.map(w=>w.cladding_split?.material),...b.chimneys.map(c=>c.material)].filter(Boolean);
+            for(const id of new Set(wallRefs.map(r=>r.id)))finishes.push({slot:'cladding',id,count});
+            finishes.push({slot:'roof',id:b.materials.roof.id,count});
+          }
+          // Nine fixed type slots (trim, door, garage, two glass and porch
+          // finishes), plus the existing terrain/road/shell/plant draws.
+          const existing=group.children.filter(o=>o.isMesh&&(o.isInstancedMesh?o.count>0:o.geometry.drawRange.count>0)).length;
+          const aliases=materialAliases(finishes,30-existing-9);
+          controller=createTypeBatches({assign,records,height:h,materialFor:typeMaterial,aliases,tag});typeBatches=controller;
           for(const type of types) {
             await wait();if(!current())return false;
             const start=performance.now(),baking=bakeType(plans.get(type.id),kit,tier,{beforeExtract:async()=>{await wait();if(!current())throw Object.assign(new Error('Superseded'),{name:'AbortError'});}});
@@ -397,7 +399,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         } catch(error) {
           // A failed type leaves complete, usable shells for that type.
           if(!current())return false;
-          controller.dispose();typeBatches=null;swapShells([],true);
+          controller?.dispose();typeBatches=null;swapShells([],true);
           measured.error=String(error?.message||error);typesComplete=true;onChange(handle);
         }
       }

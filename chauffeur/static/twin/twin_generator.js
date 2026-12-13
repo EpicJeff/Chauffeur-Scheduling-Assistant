@@ -1623,7 +1623,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     // A half-storey gambrel starts at its floor, rather than above it. Its
     // owning walls follow that roof; a neighbouring lower gambrel does not.
     const wallRoofInStorey = (s, l) => roofInStorey(s, l)
-      || (s.gambrel && s.level === l.id && Math.abs(s.plate - l.elevation) < .001);
+      || (plan.neighbourhoodType && s.gambrel && s.level === l.id && Math.abs(s.plate - l.elevation) < .001);
     let floorCutters = null, interior = null, envelope = { gables: [], positions: new Float32Array(0) };
     let exclude = [], roofLayers = envelope, visibleRoof = envelope, roofGroups = [];
     let allEnvelope = envelope, allRoofLayers = envelope;
@@ -2434,21 +2434,22 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         });
         return concave ? w.thickness : 0;
       };
-      // A split-level floor elsewhere in this building does not interrupt
-      // this wall. Only the slab carried by a continuing exterior wall caps
-      // its skin; that upper wall's mitred strip supplies the siding rim.
+      // Neighbour volumes can have a raised floor elsewhere in the building;
+      // only their continuing walls supply this wall's slab and siding rim.
+      // Hand-made plans retain the next-level outline rule byte for byte.
       const continuations = candidate => b.walls.filter(other => {
-        if (!other.exterior || other.level !== candidate.id || !other.footprint) return false;
+        if (!other.exterior || other.state === 'ghost' || other.kind === 'separator' || other.level !== candidate.id || !other.footprint) return false;
         const ox = other.to[0] - other.from[0], oy = other.to[1] - other.from[1], span = Math.hypot(ox, oy);
         if (!span || Math.abs(dx * oy - dy * ox) / span > 1e-5) return false;
         if (Math.abs((other.from[0] - w.from[0]) * dy - (other.from[1] - w.from[1]) * dx) > (w.thickness + other.thickness) / 2 + .001) return false;
         const stations = [other.from, other.to].map(p => (p[0] - w.from[0]) * dx + (p[1] - w.from[1]) * dy).sort((a, b) => a - b);
         return Math.min(length, stations[1]) - Math.max(0, stations[0]) > .001;
       });
-      const next = w.exterior && w.footprint
+      const volumeWall = plan.neighbourhoodType && w.exterior && w.footprint;
+      const next = volumeWall
         ? ordered.find(candidate => candidate.elevation > l.elevation + .001 && continuations(candidate).length)
         : ordered[ordered.indexOf(l) + 1];
-      const above = next ? w.exterior && w.footprint ? continuations(next).map(w => w.footprint) : outlines.get(next.id) : [];
+      const above = next ? volumeWall ? continuations(next).map(w => w.footprint) : outlines.get(next.id) : [];
       const storeyRoof = storeyRoofs.get(l.id);
       const at = (u, face) => [w.from[0] + dx * u + face[0], w.from[1] + dy * u + face[1]];
       const gables = sections.filter(s => ['gable', 'hip'].includes(s.kind)).flatMap(section => {

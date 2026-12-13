@@ -1,4 +1,4 @@
-import {houseFromKit, houseSpecProblems, kitForLot, WALL_FALLBACK, ROOF_FALLBACK} from './kit.js';
+import {houseFromKit, houseSpecProblems, outlineRects, kitForLot, WALL_FALLBACK, ROOF_FALLBACK} from './kit.js';
 // Pure neighbour types. Feet throughout; fit.rotation is radians in the plan
 // XY frame (Three uses a positive Y rotation). Plans are centred on their
 // front-aligned bounding box, with the street in -Y. Mirror negates local X.
@@ -124,7 +124,7 @@ export const KIT_MATERIALS=Object.freeze({brick:'red_brick_03',stone:'stacked_st
   asphalt_shingle:'bitumen',clay_tile:'clay_roof_tiles',standing_seam:'standing_seam'});
 const materialRef=(key,color,roof=false)=>({id:KIT_MATERIALS[key]||KIT_MATERIALS[roof?ROOF_FALLBACK:WALL_FALLBACK],color});
 const rectArea=r=>(r[2]-r[0])*(r[3]-r[1]);
-const outlineKind=p=>p.length===6?'L':'rectangle';
+const outlineKind=p=>outlineRects(p)?.length??1;
 function signature(r,s) {
   return [s.kit,s.composition,s.mirror,s.parts.map(p=>[p.role,p.storeys,p.floor_ft,p.roof?.form,p.place]),s.garage?.doors||0,s.porch?.kind||'',Math.floor(area(r.outline)/500)];
 }
@@ -133,12 +133,14 @@ const median=rows=>[...rows].sort((a,b)=>area(a.record.outline)-area(b.record.ou
 export function houseTypes(records,{kits=new Map(),mix=[],tier='high',distance=null,seed=0,near=12}={}) {
   const cap=tier==='low'?8:16;
   distance??=r=>Math.hypot(...frame(r).origin);
-  if(!mix.length||!kits.size)return {types:[],assign:{}};
+  let dropped_specs=0;
+  if(!mix.length||!kits.size)return {types:[],assign:{},dropped_specs};
   const rows=[...records].sort((a,b)=>a.id.localeCompare(b.id)).flatMap(original=>{
     const f=frame(original),kit=kits.get(kitForLot(mix,`${seed}|${original.id}`));
     if(!kit)return [];
     const spec=houseFromKit(kit,f.outline,`${seed}|${original.id}`);
-    return spec?[{original,record:{...copy(original),outline:f.outline},spec}]:[];
+    if(spec&&houseSpecProblems(spec).length){dropped_specs++;return [];}
+    return spec?[{original,record:{...copy(original),outline:f.outline},spec,kind:outlineKind(f.outline)}]:[];
   });
   // Preserve individual near houses even as more kits join the library.
   // Overfull shared groups merge within a kit before crossing kit boundaries.
@@ -152,7 +154,7 @@ export function houseTypes(records,{kits=new Map(),mix=[],tier='high',distance=n
     for(let i=0;i<clusters.length;i++)for(let j=0;j<i;j++){
       const a=median(clusters[i]),b=median(clusters[j]);
       const d=(a.spec.kit!==b.spec.kit?1e9:0)+Math.abs(area(a.record.outline)-area(b.record.outline))/500
-        +(outlineKind(a.record.outline)!==outlineKind(b.record.outline)?100:0)
+        +(a.kind!==b.kind?100:0)
         +(a.spec.composition!==b.spec.composition?50:0)
         +Math.abs(a.spec.parts[0].storeys-b.spec.parts[0].storeys)*20;
       if(d<best){best=d;pair=[j,i];}
@@ -172,7 +174,7 @@ export function houseTypes(records,{kits=new Map(),mix=[],tier='high',distance=n
     taken.add(JSON.stringify(colors));used.set(fit.type,taken);
     assign[row.record.id]={...fit,position:frame(row.original).origin,palette:colors};
   }
-  return {types,assign};
+  return {types,assign,dropped_specs};
 }
 
 function blocksFromSpec(spec) {
@@ -202,11 +204,12 @@ function ridgeHeight(s) {
   return s.plate+span*s.pitch/(s.kind==='shed'?12:24);
 }
 
+// outline is accepted for callers; volumes come from spec.
 export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
   const problems=houseSpecProblems(spec);if(problems.length)throw Error('Invalid house spec: '+problems.join(', '));
   const blocks=blocksFromSpec(spec),solid=blocks,main=solid[0];
   const levels=[],walls=[],openings=[],porches=[],sections=solid.map(roofSection);
-  for(const s of sections.slice(1)){
+  const capRidge=s=>{
     const limit=ridgeHeight(sections[0])-.5;
     while(ridgeHeight(s)>limit&&s.pitch>1){s.pitch=Math.max(1,s.pitch-.25);
       if(s.gambrel){const span=s.ridge==='x'?s.rect[3]-s.rect[1]:s.rect[2]-s.rect[0];
@@ -214,6 +217,12 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       if(s.pitches)for(const side of Object.keys(s.pitches))s.pitches[side]=Math.max(1,s.pitches[side]-.25);}
     s.plate-=Math.max(0,ridgeHeight(s)-limit);
     // Level ownership is assigned after the physical elevation bands exist.
+  };
+  for(let i=1;i<sections.length;i++){
+    capRidge(sections[i]);
+    if(blocks[i].floor_ft>0&&sections[i].plate-blocks[i].floor_ft<7){
+      blocks[i].floor_ft=0;sections[i]=roofSection(blocks[i],i);capRidge(sections[i]);
+    }
   }
   const colours=spec.colours,lower=materialRef(spec.cladding.lower,colours.wall),upper=materialRef(spec.cladding.upper,colours.wall);
   const split=spec.cladding.split==='none'?null:{height_ft:spec.cladding.split==='storey'?9:3,material:lower};
@@ -291,7 +300,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
         const sides=edges.filter(e=>e.owner===garageBlock&&Math.abs(e.dy)>.9&&Math.sign(e.dy)===away&&e.length>=width+4);
         const eligible=(garageBlock.side_entry&&sides.length?sides:fronts.filter(e=>e.owner===garageBlock&&e.length>=width+4));
         let e=eligible.find(e=>e!==doorEdge)||eligible[0];
-        if(e===doorEdge){const alternate=fronts.find(f=>f!==e&&f.length>=5)||edges.find(f=>Math.abs(f.dy)>.9&&f.length>=5);if(alternate)doorEdge=alternate;}
+        if(e===doorEdge){const alternate=fronts.find(f=>f!==e&&f.owner===main&&f.front&&f.length>=5);if(alternate)doorEdge=alternate;}
         if(e){let start=(e.length-width)/2;
           if(e===doorEdge){if(e.length>=width+9){start=2;}else e=null;}
           if(e)for(let j=0;j<g.doors;j++)reserve(e,'garage',start+j*(g.width_ft+2)+g.width_ft/2,g.width_ft,{style:({panel:'raised',carriage:'carriage',flush:'flat'})[g.style]});

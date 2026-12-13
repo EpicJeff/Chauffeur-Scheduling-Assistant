@@ -15,7 +15,7 @@ const fixture=()=>({id:'b',base:0,position:[0,0],rotation:0,
  levels:[{id:'L1',elevation:0,ceiling:10,outline:rect(0,0,20,20)}],
  walls:[wall('bay',[5,0],[15,0])],rooms:[],openings:[],roofs:[],porches:[],stairs:[],fixtures:[],items:[],anchors:[],lights:[],
  roof:{sections:[roof('high',[0,.6,20,20]),roof('low',[5,0,15,8],{kind:'hip',plate:10,pitch:4,overhang:0})],flags:[],extensions:[]}});
-async function build(b,module=G){const out=module.buildTwin({buildings:[b],site:{},materials:{}},{materials:{}},'low',{});await out.ready;return out;}
+async function build(b,module=G,extra={}){const out=module.buildTwin({buildings:[b],site:{},materials:{},...extra},{materials:{}},'low',{});await out.ready;return out;}
 function triangles(out,ids,domain=null){const result=[];
  for(const id of ids)for(const o of out.pieces.get('b:'+id)||[]){
   if(!o.isMesh||o.layers.isEnabled(31))continue;
@@ -56,18 +56,57 @@ function surfaceTop(tris,x,y){const hits=[];
  }assert.ok(hits.length,'sample hits actual wall face');return Math.max(...hits);}
 // Both complete pre-change modules come from the named baseline commit.
 registerHooks({resolve(spec,ctx,next){
+ if(spec==='pre-volumes-generator')return {url:file('static/twin/twin_generator.js')+'?preVolumes',shortCircuit:true};
+ if(ctx.parentURL?.endsWith('?preVolumes')&&spec==='./twin_roof.js')return {url:file('static/twin/twin_roof.js')+'?preVolumes',shortCircuit:true};
  if(spec==='old-wall-generator')return {url:file('static/twin/twin_generator.js')+'?baseline',shortCircuit:true};
  if(ctx.parentURL?.endsWith('?baseline')&&spec==='./twin_roof.js')return {url:file('static/twin/twin_roof.js')+'?baseline',shortCircuit:true};
  return next(spec,ctx);},load(url,ctx,next){
- if(!url.endsWith('?baseline'))return next(url,ctx);
+ if(!url.endsWith('?baseline')&&!url.endsWith('?preVolumes'))return next(url,ctx);
  const name=url.includes('twin_generator.js')?'twin_generator.js':'twin_roof.js';
- return {format:'module',source:input.baseline[name],shortCircuit:true};}});
+ return {format:'module',source:(url.endsWith('?preVolumes')?input.preVolumes:input.baseline)[name],shortCircuit:true};}});
 const old=await import('old-wall-generator');
+const preVolumes=await import('pre-volumes-generator');
 function buffers(out,id){return (out.pieces.get('b:'+id)||[]).filter(o=>o.isMesh&&!o.layers.isEnabled(31)).map(o=>
  [...Object.entries(o.geometry.attributes),['index',o.geometry.index]].filter(([,a])=>a).map(([name,a])=>[name,Buffer.from(a.array.buffer,a.array.byteOffset,a.array.byteLength).toString('hex')]));}
 """
 
 DRIVER = SETUP + r"""
+for(const variant of ['stacked','thin-upper','thick-upper','cantilever','setback','wall-less','gambrel-flush','gambrel-inset'])
+await test('hand-made byte parity before task 27: '+variant,async()=>{
+ const b=fixture(),gambrel=variant.startsWith('gambrel');
+ const upper=variant==='cantilever'?rect(0,-2,20,18):variant==='setback'?rect(1,1,19,19):variant==='gambrel-inset'?rect(0,2,20,18):rect(0,0,20,20);
+ b.levels=[{id:'L1',elevation:0,ceiling:9,outline:rect(0,0,20,20)},
+  {id:'L2',elevation:9,ceiling:gambrel?5:9,outline:gambrel?rect(0,0,20,20):upper,...(gambrel?{half:true}:{})}];
+ const ring=(p,level,thickness,height)=>p.map((from,i)=>{
+  const to=p[(i+1)%p.length],dx=to[0]-from[0],dy=to[1]-from[1],len=Math.hypot(dx,dy),n=[-dy/len*thickness/2,dx/len*thickness/2];
+  return wall(level+'w'+i,from,to,{level,height,thickness,faces:{left:{},right:{}},
+   footprint:[from.map((v,k)=>v+n[k]),to.map((v,k)=>v+n[k]),to.map((v,k)=>v-n[k]),from.map((v,k)=>v-n[k])]});
+ });
+ b.walls=[...ring(b.levels[0].outline,'L1',.5,9),...(variant==='wall-less'?[]:ring(upper,'L2',variant==='thin-upper'?.35:variant==='thick-upper'?.7:.5,gambrel?5:9))];
+ b.roof.sections=[roof('top',[0,0,20,20],{level:'L2',plate:gambrel?9:18,pitch:6,overhang:0,
+  ...(gambrel?{gambrel:{break_ft:4,lower_pitch:18}}:{})})];
+ const out=await build(b),before=await build(b,preVolumes);
+ assert.ok(buffers(before,'floor:L2').length,'actual upper slab buffers compared');
+ assert.ok(buffers(before,'top').length,'actual roof and gable buffers compared');
+ const ids=[...b.walls.map(w=>w.id),...b.levels.map(l=>'floor:'+l.id),'top'];
+ for(const id of ids){
+  assert.deepEqual(buffers(out,id),buffers(before,id),variant+' '+id+' wall/slab/gable buffers');
+  const tops=o=>triangles(o,[id]).map(t=>Math.max(...t.map(p=>p[2])));
+  assert.deepEqual(tops(out),tops(before),variant+' '+id+' wall tops');
+ }
+ for(const built of [out,before])built.root.traverse(o=>{if(o.isMesh)o.geometry.dispose();});
+});
+await test('ghost and separator walls cannot continue a neighbourhood wall',async()=>{
+ const b=fixture();b.levels[0].ceiling=9;
+ b.levels.push({id:'L2',elevation:9,ceiling:9,outline:rect(0,0,20,20)});
+ const base=wall('base',[0,0],[20,0],{height:9,footprint:[[0,.25],[20,.25],[20,-.25],[0,-.25]]});
+ b.walls=[base];b.roof.sections=[roof('top',[0,0,20,20],{level:'L2',plate:18})];
+ const expected=buffers(await build(b,G,{neighbourhoodType:true}),'base');
+ for(const extra of [{state:'ghost'},{kind:'separator'}]){
+  b.walls=[base,{...structuredClone(base),id:'unused',level:'L2',...extra}];
+  assert.deepEqual(buffers(await build(b,G,{neighbourhoodType:true}),'base'),expected);
+ }
+});
 await test('bay wall takes its low hip instead of the higher overhanging gable',async()=>{
  const b=fixture(),out=await build(b),tris=triangles(out,['bay']);
  for(const x of [5.1,6.7,10,13.3,14.9])near(surfaceTop(tris,x,0),R.sectionHeight(b.roof.sections[1],x,0)-.08,'lower roof underside');
@@ -327,9 +366,12 @@ if __name__ == '__main__':
     baseline = {name: subprocess.check_output(
         ['git', 'show', f'89d9275d:chauffeur/static/twin/{name}'], cwd=ROOT,
         encoding='utf-8') for name in ('twin_generator.js', 'twin_roof.js')}
+    pre_volumes = {name: subprocess.check_output(
+        ['git', 'show', f'389e44f7^:chauffeur/static/twin/{name}'], cwd=ROOT,
+        encoding='utf-8') for name in ('twin_generator.js', 'twin_roof.js')}
     failed = 0
     for driver in (DRIVER, COST, TUCK_COST):
-        code, output = run_node(driver, {'root': ROOT.as_posix(), 'baseline': baseline}, timeout=240)
+        code, output = run_node(driver, {'root': ROOT.as_posix(), 'baseline': baseline, 'preVolumes': pre_volumes}, timeout=240)
         print(output)
         failed = failed or code
     if failed:

@@ -79,6 +79,78 @@ function openingChecks(b,label){
 
 DRIVER = LOADER + r"""
 
+const regressionErrors=[];
+function regression(name,fn){try{fn();console.log('ok regression',name);}catch(e){regressionErrors.push(name);console.log('FAIL regression',name,e.stack);}}
+const realShapes=[
+ [[-30,-20],[30,-20],[30,0],[0,0],[0,20],[-30,20]],
+ [[-30,-20],[30,-20],[30,-5],[10,-5],[10,20],[-10,20],[-10,-5],[-30,-5]],
+ [[-30,-20],[-15,-20],[-15,5],[15,5],[15,-20],[30,-20],[30,20],[-30,20]]];
+regression('rotated non-integer L/T/U and survey noise through houseTypes/typePlan',()=>{
+ const angle=.713,c=Math.cos(angle),s=Math.sin(angle);
+ const variants=[...realShapes.map(p=>p.map(([x,y])=>[x*51.711/60,y*1.01743])),
+  [[-30,-20],[0,-20],[0,-19.7],[30,-19.7],[30,0],[0,0],[0,20],[-30,20]],
+  realShapes[0].map(([x,y])=>[x+Math.tan(.3*Math.PI/180)*y,y])];
+ for(const [i,p] of variants.entries()){
+  const r={...structuredClone(input.fixtures.plan.records[0]),id:'real-'+i,front:0,
+   outline:p.map(([x,y])=>[Number((123.4567+x*c-y*s).toFixed(4)),Number((-98.7654+x*s+y*c).toFixed(4))])};
+  const result=houseTypes([r],{kits,mix,near:1});assert.equal(result.types.length,1);
+  const spec=result.types[0].spec;assert.deepEqual(houseSpecProblems(spec),[]);assert.ok(spec.parts.length>1);
+  assert.ok(typePlan(result.types[0]).buildings[0].walls.length);
+  assert.equal(result.dropped_specs,0);
+ }
+});
+regression('rectangle, T and U keep distinct types under clustering pressure',()=>{
+ const k=upgradeKit(structuredClone(kits.get('ranch'))),v=k.compositions[0].front.find(v=>v.role==='main');
+ v.storeys=[[1,1]];k.compositions=[{weight:1,mirror:0,front:[v],back:[]}];k.features.porch.chance=0;k.features.chimney.chance=0;
+ const shapes=[[[-30,-20],[30,-20],[30,20],[-30,20]],...realShapes.slice(1)];
+ const lots=Array.from({length:48},(_,i)=>({...structuredClone(input.fixtures.plan.records[0]),id:'kind-'+i,front:0,outline:shapes[i%3].map(([x,y])=>[x*(1+(i%4)*.1),y])}));
+ const result=houseTypes(lots,{kits:new Map([[k.id,k]]),mix:[{kit:k.id,weight:1}],near:0,tier:'low'});
+ const sets=shapes.map((_,kind)=>new Set(lots.filter((_,i)=>i%3===kind).map(r=>result.assign[r.id].type)));
+ for(const kind of [1,2])assert.ok([...sets[kind]].every(id=>!sets[0].has(id)),'concave lots never use rectangle type');
+});
+regression('invalid specs are dropped and counted without losing good houses',()=>{
+ const good=upgradeKit(structuredClone(kits.get('ranch'))),bad=structuredClone(good);bad.id='bad_spec';
+ bad.compositions.forEach(c=>c.front.forEach(v=>{v.floor_ft=[7,7];}));
+ const rows=Array.from({length:30},(_,i)=>({...structuredClone(input.fixtures.plan.records[0]),id:'drop-'+i,front:0,outline:[[-30,-20],[30,-20],[30,20],[-30,20]]}));
+ const goodOnly=houseTypes(rows,{kits:new Map([[good.id,good]]),mix:[{kit:good.id,weight:1}],near:0});
+ const allBad=houseTypes(rows,{kits:new Map([[bad.id,bad]]),mix:[{kit:bad.id,weight:1}],near:0});
+ assert.equal(goodOnly.dropped_specs,0);assert.equal(allBad.dropped_specs,rows.length);assert.deepEqual(allBad.types,[]);assert.deepEqual(allBad.assign,{});
+ const mixed=houseTypes(rows,{kits:new Map([[good.id,good],[bad.id,bad]]),mix:[{kit:good.id,weight:1},{kit:bad.id,weight:1}],near:0});
+ assert.ok(mixed.dropped_specs>0&&mixed.dropped_specs<rows.length);assert.equal(Object.keys(mixed.assign).length+mixed.dropped_specs,rows.length);
+ mixed.types.forEach(type=>assert.ok(typePlan(type).buildings.length));
+});
+regression('sandwiched side-entry garage requires usable street frontage',()=>{
+ const k=upgradeKit(structuredClone(kits.get('ranch'))),main=structuredClone(k.compositions[0].front.find(v=>v.role==='main'));
+ const volume=(role,width)=>({...structuredClone(main),role,chance:1,width:[width,width],depth:[1,1],setback_ft:[0,0],storeys:[[role==='main'?2:1,1]],floor_ft:[0,0],...(role==='garage'?{side_entry:1}:{})});
+ k.openings.garage={chance:1,doors:[[1,1]],width_ft:[10,10],style:[['panel',1]]};
+ for(const mirror of [0,1])for(const garageWidth of [.2,.35]){
+  k.compositions=[{weight:1,mirror,front:[volume('main',.45),volume('garage',garageWidth),volume('wing',.55-garageWidth)],back:[]}];
+  for(let seed=0;seed<5;seed++){
+   const spec=houseFromKit(k,{width_ft:60,depth_ft:40},seed),b=specPlan(spec).buildings[0];
+   assert.equal(!!spec.garage,garageWidth===.35,'away side blocked; street width decides');
+   assert.equal(b.openings.filter(o=>o.kind==='garage').length,spec.garage?.doors||0);
+  }
+ }
+});
+regression('ridge cap lowers a cramped raised wing to ground',()=>{
+ const s=houseFromKit(kits.get('ranch'),{width_ft:60,depth_ft:40},'low-main');
+ s.parts=[{...s.parts[0],rect:[-30,-20,10,20],storeys:1,floor_ft:0,roof:{form:'flat',ridge:'along',pitch:0,eave_ft:0}},
+  {...structuredClone(s.parts[0]),role:'wing',rect:[10,-20,30,20],storeys:1,floor_ft:4,roof:{form:'gable',ridge:'across',pitch:6,eave_ft:0}}];
+ s.garage=null;s.chimney=null;s.dormers=null;s.porch=null;
+ const before=structuredClone(s),b=specPlan(s).buildings[0];assert.deepEqual(s,before,'spec is immutable');
+ assert.ok(b.roof.sections[1].plate>=7);assert.ok(!b.levels.some(l=>l.elevation===4),'cramped raised floor removed');
+});
+regression('legacy main garage keeps an alternate entry on the main street face',()=>{
+ const s=houseFromKit(kits.get('ranch'),{width_ft:60,depth_ft:40},'legacy-entry');
+ s.parts=[{...s.parts[0],rect:[-30,-20,30,20],storeys:2,floor_ft:0},
+  {...structuredClone(s.parts[0]),role:'wing',rect:[-8,-26,8,-20],storeys:1,floor_ft:0}];
+ s.garage={part:null,doors:1,width_ft:10,style:'panel'};s.chimney=null;s.dormers=null;s.porch=null;
+ const b=specPlan(s).buildings[0],door=b.openings.find(o=>o.kind==='door'),w=b.walls.find(w=>w.id===door.wall);
+ assert.equal(b.openings.filter(o=>o.kind==='garage').length,1);
+ assert.equal(w.from[1],w.to[1]);assert.ok(Math.abs(w.from[1]+20)<.3,'main front, never the forward wing');
+});
+assert.deepEqual(regressionErrors,[],'task 27 regression checks');
+
 const plans=[];
 const chimneyOutlines=[
  [[-26,-18],[26,-18],[26,18],[-26,18]],
@@ -237,8 +309,8 @@ for(const tier of ['high','low']){
  const taken=new Set();for(const f of Object.values(a.assign)){const key=JSON.stringify([f.type,f.palette]);assert.ok(!taken.has(key));taken.add(key);assert.ok(f.scale.every(s=>s>=.9&&s<=1.1));}
  for(const t of a.types)plans.push(typePlan(t));
 }
-const tiny=structuredClone(records[0]);tiny.outline=[[0,0],[10,0],[10,10],[0,10]];tiny.front=0;assert.deepEqual(houseTypes([tiny],opts),{types:[],assign:{}});
-assert.deepEqual(houseTypes([],opts),{types:[],assign:{}});
+const tiny=structuredClone(records[0]);tiny.outline=[[0,0],[10,0],[10,10],[0,10]];tiny.front=0;assert.deepEqual(houseTypes([tiny],opts),{types:[],assign:{},dropped_specs:0});
+assert.deepEqual(houseTypes([],opts),{types:[],assign:{},dropped_specs:0});
 
 
 // Every roof form and half storey survives real normalization; outline option

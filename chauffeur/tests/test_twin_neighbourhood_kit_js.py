@@ -82,6 +82,32 @@ test('outline partition: rectangles, L, T, U, dust, skew and vertex limit',()=>{
  assert.equal(k.outlineRects([[0,0],[50,0],[50,10],[40,10],[40,20],[30,20],[30,30],[20,30],[20,40],[10,40],[10,50],[0,50]]),null, 'partition needs five rectangles');
  assert.equal(k.outlineRects([[0,0],[60,0],[60,10],[50,10],[50,20],[40,20],[40,30],[30,30],[30,40],[20,40],[20,50],[10,50],[10,60],[0,60]]),null);
 });
+test('real non-integer map lots: every library kit, five seeds, L/T/U, rotation, jog and tilt',()=>{
+ const centre=p=>{const xs=p.map(v=>v[0]),ys=p.map(v=>v[1]),x=(Math.min(...xs)+Math.max(...xs))/2,y=(Math.min(...ys)+Math.max(...ys))/2;return p.map(v=>[v[0]-x,v[1]-y]);};
+ const real=[];
+ for(const p of shapes.slice(1))for(const scale of [51.711/60,1.0137,.98423])real.push(centre(p.map(([x,y])=>[x*scale,y*1.01743])));
+ const angle=.713,c=Math.cos(angle),s=Math.sin(angle);
+ const rotated=shapes[1].map(([x,y])=>[Number((123.4567+x*c-y*s).toFixed(4)),Number((-98.7654+x*s+y*c).toFixed(4))]);
+ const a=rotated[0],b=rotated[1],theta=Math.atan2(b[1]-a[1],b[0]-a[0]);
+ real.push(centre(rotated.map(([x,y])=>[x*Math.cos(theta)+y*Math.sin(theta),-x*Math.sin(theta)+y*Math.cos(theta)])));
+ real.push(centre([[-30,-20],[0,-20],[0,-19.7],[30,-19.7],[30,0],[0,0],[0,20],[-30,20]]));
+ real.push(centre(shapes[1].map(([x,y])=>[x+Math.tan(.3*Math.PI/180)*y,y])));
+ const dir=pathToFileURL(input.root+'/static/twin/neighbourhood/kits/');
+ for(const id of JSON.parse(readFileSync(new URL('index.json',dir))).kits){
+  const kit=JSON.parse(readFileSync(new URL(id+'.json',dir)));
+  for(let seed=0;seed<5;seed++)for(const [i,p] of real.entries()){
+   const s=k.houseFromKit(kit,p,seed);assert.deepEqual(k.houseSpecProblems(s),[],id+'/'+seed+'/'+i);
+   const rs=k.outlineRects(p);assert.ok(rs?.length>1,'map partition exercised '+i);
+   const box=[Math.min(...p.map(v=>v[0])),Math.min(...p.map(v=>v[1])),Math.max(...p.map(v=>v[0])),Math.max(...p.map(v=>v[1]))];
+   for(const part of s.parts)for(const axis of [0,1])assert.ok(part.rect[axis]>=box[axis]&&part.rect[axis+2]<=box[axis+2]);
+   assert.deepEqual([Math.min(...s.parts.map(v=>v.rect[0])),Math.min(...s.parts.map(v=>v.rect[1])),Math.max(...s.parts.map(v=>v.rect[2])),Math.max(...s.parts.map(v=>v.rect[3]))],box,'raw extremes restored exactly');
+   for(const axis of [0,1]){
+    const seams=rects=>[...new Set(rects.flatMap(r=>[r[axis],r[axis+2]]))].sort((a,b)=>a-b).slice(1,-1);
+    assert.deepEqual(seams(s.parts.map(v=>v.rect)),seams(rs),'interior seams unchanged');
+   }
+  }
+ }
+});
 test('200 seeds across every library kit and rectangle/L/T: validity, fit and attachment',()=>{
  const dir=pathToFileURL(input.root+'/static/twin/neighbourhood/kits/');
  for(const id of JSON.parse(readFileSync(new URL('index.json',dir))).kits){

@@ -313,6 +313,8 @@ export function outlineRects(outline) {
     vertical.push(dx<dy);
   }
   // Accepted sub-half-degree survey noise shares one coordinate per edge.
+  // Union-find joins the endpoints of edges parallel to each axis.
+  // Averaging each connected group removes tilt without moving its seams apart.
   for(const axis of [0,1]){
     const groups=p.map((_,i)=>i),root=i=>groups[i]===i?i:(groups[i]=root(groups[i]));
     for(let i=0;i<p.length;i++)if(vertical[i]===(axis===0))groups[root(i)]=root((i+1)%p.length);
@@ -354,6 +356,12 @@ function volumesFor(kit,outline,key,box) {
   const partition=outlineRects(outline);
   let parts;
   if(partition?.length>1){
+    const extremes=[Math.min(...partition.map(r=>r[0])),Math.min(...partition.map(r=>r[1])),Math.max(...partition.map(r=>r[2])),Math.max(...partition.map(r=>r[3]))];
+    // Restore raw survey bounds after snapping; shared interior seams stay put.
+    for(const rect of partition)for(let i=0;i<4;i++){
+      const axis=i%2;
+      rect[i]=rect[i]===extremes[axis]?box[axis]:rect[i]===extremes[axis+2]?box[axis+2]:Math.max(box[axis],Math.min(box[axis+2],rect[i]));
+    }
     const mainRect=partition[0],main={...templates[mainIndex],place:'map',rect:mainRect};
     parts=[main];
     for(const rect of partition.slice(1)){
@@ -436,7 +444,10 @@ export function houseFromKit(kit, footprint, seed) {
   const doors=choose(g.doors,key+'gdoors'),gw=round(within(g.width_ft,key+'gwidth'));
   // Reserve the mitred wall's half-foot end allowance as well as its piers.
   const garageVolume=parts[garagePart],required=doors*gw+(doors+1)*2+.5;
-  const garage=garageVolume&&Math.max(garageVolume.rect[2]-garageVolume.rect[0],garageVolume.side_entry?garageVolume.rect[3]-garageVolume.rect[1]:0)>=required
+  const away=garageVolume&&(garageVolume.rect[0]+garageVolume.rect[2]>=main.rect[0]+main.rect[2]?2:0);
+  const sideClear=garageVolume&&!parts.some(p=>p!==garageVolume&&Math.abs(p.rect[2-away]-garageVolume.rect[away])<1e-6
+    &&Math.min(p.rect[3],garageVolume.rect[3])-Math.max(p.rect[1],garageVolume.rect[1])>1e-6);
+  const garage=garageVolume&&Math.max(garageVolume.rect[2]-garageVolume.rect[0],garageVolume.side_entry&&sideClear?garageVolume.rect[3]-garageVolume.rect[1]:0)>=required
     ? {doors,width_ft:gw,style:choose(g.style,key+'gstyle'),part:garagePart}:null;
   const c = kit.cladding, lower = choose(c.lower, key + 'lower');
   const split = choose(c.split, key + 'split');

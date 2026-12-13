@@ -16,8 +16,9 @@ const THREE=await import('three');
 registerHooks({resolve(spec,ctx,next){
  if(spec==='./types.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
-  import {houseTypes as build} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
-  export function houseTypes(records,options){const result=build(records,options);globalThis.observeHouseTypes?.(options,result);return result;}`),shortCircuit:true};
+  import {houseTypes as build,typePlan as plan} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
+  export function typePlan(type){if(globalThis.throwTypePlan)throw Error('invented plan failure');return plan(type);}
+  export function houseTypes(records,options){const result=build(records,options);if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}`),shortCircuit:true};
  if(spec==='./bake.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   import {bakeType as bake} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/bake.js').href}';
   export function bakeType(plan,kit,tier,options){globalThis.assertNoGesture?.('build');const guard=options.beforeExtract;return bake(plan,kit,tier,{...options,beforeExtract:async()=>{await guard();globalThis.assertNoGesture?.('extract');}});}`),shortCircuit:true};
@@ -520,6 +521,17 @@ await check('empty, partial and invalid kit files retry with 30-second back-off'
    const goodCalls=calls;clock+=30000;assert.equal(await v.reload(),true);assert.equal(calls,goodCalls,'success stays cached');
   }finally{v.dispose();}
  }}finally{Date.now=now;}
+});
+await check('plan errors retain usable shells and dropped spec counts reach metrics',async()=>{
+ const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];
+ globalThis.throwTypePlan=true;globalThis.injectDroppedSpecs=true;
+ const v=mount(d,{kit:input.kit});
+ try{
+  assert.equal(await v.ready,true);assert.equal(v.group.parent,scene);
+  assert.match(v.metrics.error,/invented plan failure/);assert.equal(v.metrics.dropped_specs,3);
+  assert.ok(v.counts().triangles>0);assert.ok(v.group.children.some(o=>o.userData.shellRanges?.length));
+  assert.ok(!v.group.children.some(o=>o.isBatchedMesh));
+ }finally{delete globalThis.throwTypePlan;delete globalThis.injectDroppedSpecs;v.dispose();}
 });
 await check('server mix preserves known weights and defaults only without valid entries',async()=>{
  const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];
