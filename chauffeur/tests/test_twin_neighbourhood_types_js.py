@@ -129,6 +129,18 @@ regression('template selection, stretched plan, optional records and material id
  assert.equal(Object.hasOwn(typePlan(type).neighbourhoodType,'volume'),false,'traced templates do not use volume geometry');
  assert.equal(result.template_lots,1);assert.equal(result.fallback_lots,0);
 });
+regression('neo traditional kit picks its attributed fixed-width plan',()=>{
+ const kit=kits.get('neo_traditional');assert.deepEqual(kit.templates,['neo_traditional_d']);
+ const templates=kit.templates.map(id=>JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json')));
+ const t=templates[0],lot=templateLot('neo',t.fit_outline??T.templateFootprint(t));
+ const result=houseTypes([lot],{kits,mix:[{kit:kit.id,weight:1}],templates:new Map([[kit.id,templates]]),seed:39,near:1});
+ const selected=result.types[0];assert.equal(selected.spec.template,t.id);assert.deepEqual(selected.spec.delta,[0,0]);
+ assert.equal(result.template_lots,1);assert.equal(result.fallback_lots,0);
+ assert.deepEqual(T.templateFootprint({...t,plan:typePlan(selected)}),T.templateFootprint(t));
+ const wider={...lot,id:'neo-wide',outline:lot.outline.map(([x,y])=>[x*1.05,y])};
+ const clamped=houseTypes([wider],{kits,mix:[{kit:kit.id,weight:1}],templates:new Map([[kit.id,templates]]),seed:39,near:1}).types[0];
+ assert.equal(clamped.spec.template,t.id);assert.equal(clamped.spec.delta[0],0);assert.doesNotThrow(()=>typePlan(clamped));
+});
 regression('template option rolls and palettes use the stable lot key',()=>{
  const t=structuredClone(templateA);t.optional=[{id:'entry',chance:.35,records:[t.plan.buildings[0].openings[0].id]}];
  const options={...templateOptions,templates:new Map([[suburban.id,[t]]])};
@@ -167,14 +179,14 @@ regression('template and volume mixing stays deterministic, capped and palette d
  }
 });
 regression('clamped plans stay centred on translated rotated footprints with parallel fronts',()=>{
- const foot=T.templateFootprint(templateA),size=[templateA.frontage_ft,templateA.depth_ft],limit=templateA.max_stretch;
+ const foot=T.templateFootprint(templateA),size=[templateA.frontage_ft,templateA.depth_ft],limits=[T.axisLimit(templateA,'x'),T.axisLimit(templateA,'y')];
  const close=(a,b,label)=>assert.ok(Math.abs(a-b)<1e-6,label+': '+a+' != '+b);
- for(const factors of [[1.5,1.5],[(1-limit)*.95,(1-limit)*.95],[1.5,.95]])for(const angle of [0,.51,Math.PI/2]){
+ for(const factors of [[1.5,1.5],limits.map(limit=>(1-limit)*.95),[1.5,.95]])for(const angle of [0,.51,Math.PI/2]){
   const c=Math.cos(angle),s=Math.sin(angle),origin=[123,-87];
   const lot=templateLot('clamped',foot.map(([x,y])=>{x*=factors[0];y*=factors[1];return [origin[0]+c*x-s*y,origin[1]+s*x+c*y];}));
   const result=houseTypes([lot],{...templateOptions,near:1}),type=result.types[0],fit=result.assign[lot.id];
   assert.equal(type.spec.template,templateA.id,'out-of-range lot uses the clamped plan');
-  type.spec.delta.forEach((d,k)=>close(d,Math.max(-limit,Math.min(limit,factors[k]-1))*size[k],'delta respects each axis limit'));
+  type.spec.delta.forEach((d,k)=>close(d,Math.max(-limits[k],Math.min(limits[k],factors[k]-1))*size[k],'delta respects each axis limit'));
   assert.equal(result.template_lots,1);assert.equal(result.fallback_lots,0);
   assert.equal(type.own,true);assert.deepEqual(fit.scale,[1,1],'own template keeps rigid features at authored size');
   assert.ok(fit.error>0,'clamped fit retains its overlap error');
@@ -280,8 +292,8 @@ regression('all templates and four kits stay homogeneous under High and Low caps
  }
 });
 regression('template-pair clustering merges different fit deltas',()=>{
-  const range=.9*templateA.max_stretch*templateA.frontage_ft;
-  const depthRange=.9*templateA.max_stretch*templateA.depth_ft;
+  const range=.9*T.axisLimit(templateA,'x')*templateA.frontage_ft;
+  const depthRange=.9*T.axisLimit(templateA,'y')*templateA.depth_ft;
  const lots=Array.from({length:12},(_,i)=>templateLot('delta-'+i,
    T.stretchPoints(T.templateFootprint(templateA),templateA,[-range+2*range*i/11,(i%2?1:-1)*depthRange]).map(([x,y])=>[x+i*150,y])));
  const groups=[];globalThis.observeTypeRows=(rows,own)=>groups.push({rows,own});let result;

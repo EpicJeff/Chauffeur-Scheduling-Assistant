@@ -61,6 +61,52 @@ test('valid templates pass', () => {
   for (const x of Object.values(T)) assert.deepEqual(t.templateProblems(x), [], x.id);
 });
 
+test('one fixed axis validates, fits with overflow, and only accepts zero delta', () => {
+  for (const fixed of ['x','y']) for (const elastic of [false,true]) {
+    const q=structuredClone(T.rect),i=fixed==='x'?0:1,free=i?'x':'y';
+    q.fixed_axes=[fixed];
+    if(elastic){delete q.stretch;q.elastic={[free]:[[-6,6]]};}
+    else delete q.stretch[fixed];
+    assert.deepEqual(t.templateProblems(q),[]);
+    assert.equal(t.axisLimit(q,fixed),0);assert.equal(t.axisLimit(q,free),.25);
+    assert.deepEqual(t.stretchPlan(q.plan,q,[0,0]),q.plan);
+    assert.equal(t.stretchValue(7,undefined,0),7);
+    assert.equal(t.stretchValue(7,[],0),7);
+    const d=[0,0];d[i]=1;
+    assert.throws(()=>t.stretchPlan(q.plan,q,d),/fixed|empty|stretch/i);
+    assert.throws(()=>t.stretchPoints([[0,0]],q,d),/fixed|empty|stretch/i);
+    const outline=S.rect.map(p=>p.map((v,k)=>v*(k===i?1.05:1)));
+    const pick=t.pickTemplate([q],outline,'fixed');
+    assert.equal(pick.delta[i],0);assert.equal(pick.clamped,true);
+    assert.ok(Math.abs(pick.overflow-.05)<1e-8);
+    assert.equal(t.pickTemplate([q],S.rect.map(p=>p.map((v,k)=>v*(k===i?.89:1))),'small'),null);
+    (q.elastic??q.stretch)[fixed]=elastic?[[-6,6]]:[0];
+    assert.ok(t.templateProblems(q).includes((elastic?'elastic.':'stretch.')+fixed));
+  }
+  for(const axes of [['x','y'],['z'],['x','x'],'x',null,42,{}]) {
+    const q={...structuredClone(T.rect),fixed_axes:axes};
+    assert.ok(t.templateProblems(q).includes('fixed_axes'));
+  }
+});
+
+test('fitting proxy validates containment, bounds, area and class without changing walls', () => {
+  const q=structuredClone(T.ell);
+  // Fill a 14 by 10 pocket: 1200 / 1060 < 1.15.
+  q.fit_outline=structuredClone(S.rect);q.class='rectangle';
+  assert.deepEqual(t.templateProblems(q),[]);
+  assert.deepEqual(t.stretchPlan(q.plan,q,[0,0]),q.plan);
+  assert.equal(t.pickTemplate([q],S.rect,'proxy').areaError,0);
+  const delta=[2,3],outline=t.stretchPoints(q.fit_outline,q,delta);
+  assert.ok(Math.abs(t.pickTemplate([q],outline,'proxy-fit').areaError)<1e-8);
+  const bad=(mutate,field)=>{const v=structuredClone(q);mutate(v);assert.ok(t.templateProblems(v).some(p=>p.includes(field)),JSON.stringify(t.templateProblems(v)));};
+  bad(v=>{v.fit_outline=structuredClone(S.ell);v.fit_outline[1][0]=0;v.fit_outline[2][0]=0;},'contain');
+  bad(v=>{v.plan.buildings[0].levels[0].outline=structuredClone(S.you);},'area');
+  bad(v=>{v.fit_outline=v.fit_outline.map(([x,y])=>[x*1.04,y]);},'bounds');
+  bad(v=>{v.class='L';},'class');
+  bad(v=>{v.fit_outline[0][0]+=1;},'fit_outline');
+  bad(v=>{v.fit_outline[0][0]+=.01;},'fit_outline');
+});
+
 test('optional records include nested roof sections and extensions', () => {
   const proof = JSON.parse(readFileSync(input.root + '/static/twin/neighbourhood/templates/suburban_1990s_a.json', 'utf8'));
   proof.optional = [{id:'garage-roof',chance:.5,records:['garage-single-roof']}];
@@ -121,7 +167,7 @@ test('two offset legs are an L; a centred side stem remains a T', () => {
 test('one secondary rear offset retains detailed T massing at every e fit', () => {
   const e = JSON.parse(readFileSync(input.root + '/static/twin/neighbourhood/templates/suburban_1990s_e.json', 'utf8'));
   for (const sx of [-1,0,1]) for (const sy of [-1,0,1]) {
-    const p=t.stretchPlan(e.plan,(e.elastic??e.stretch),[sx*e.max_stretch*e.frontage_ft,sy*e.max_stretch*e.depth_ft]);
+    const p=t.stretchPlan(e.plan,(e.elastic??e.stretch),[sx*t.axisLimit(e,'x')*e.frontage_ft,sy*t.axisLimit(e,'y')*e.depth_ft]);
     const outline=t.templateFootprint({...e,plan:p});
     assert.equal(t.outlineClass(outline),'T',`e fit ${sx},${sy}`);
     assert.equal(t.outlineClass([...outline].reverse()),'T',`reversed e fit ${sx},${sy}`);
@@ -401,12 +447,27 @@ def main():
     wall_zones = dict(x=[[-15, 15]], y=[[-10, 10]])
     wall_parity = [dict(wall=wall, zones=wall_zones, delta=d, expected=stretch_wall(wall, wall_zones, d))
                    for d in [[-10, -7.5], [0, 0], [10, 7.5]]]
+    for fixed in ('x', 'y'):
+        free = 'y' if fixed == 'x' else 'x'
+        fixed_zones = {free: wall_zones[free]}
+        for sign in (-1, 0, 1):
+            delta = [0, sign*5] if fixed == 'x' else [sign*5, 0]
+            wall_parity.append(dict(wall=wall, zones=fixed_zones, delta=delta,
+                                    expected=stretch_wall(wall, fixed_zones, delta)))
+    for empty in (None, []):
+        assert stretch_value(7, empty, 0) == 7
+        try:
+            stretch_value(7, empty, 1)
+            raise AssertionError('Python twin accepted nonzero fixed delta')
+        except ValueError:
+            pass
     try:
         stretch_value(0, [[-4, 4]], -8)
         raise AssertionError('Python twin accepted inversion')
     except ValueError:
         pass
     keyless_dormer_regression()
+    exposed_gable_regression()
     templates = {
         'rect': template(RECT, 'rectangle', 'rect_1'),
         'ell': template(ELL, 'L', 'ell_1'),
@@ -437,6 +498,29 @@ def keyless_dormer_regression():
     assert actual == named, 'Python keyless dormer must retain the named dormer clearance'
     assert [o['at'] for o in actual['main-w3']] == [7.5, 19.5]
     print('ok Python keyless dormer preserves fixed-rect opening clearance', flush=True)
+
+
+def exposed_gable_regression():
+    from copy import deepcopy
+    from tools.neighbourhood_template import derive_openings
+    outline = [[0, 0], [40, 0], [40, 60], [0, 60]]
+    section = dict(id='front', kind='gable', level='main', rect=[0, 0, 40, 30],
+                   ridge='y', plate=9, pitch=6)
+    trace = dict(id='gable-seam', footprint=outline,
+                 levels=[dict(id='main', elevation=0, ceiling=9, outline=outline)],
+                 fixed_axes=['x'], elastic=dict(y=[[1, 59]]), max_stretch=.1,
+                 estimates=[], porches=[], openings={}, roof_sections=[section],
+                 gable_openings=[dict(id='vent', section='front', gable='front', kind='window',
+                                      x=20, width=1, sill=6, head=7)])
+    exposed = derive_openings(trace)
+    assert [o['id'] for o in exposed['gable_openings']] == ['vent', 'derived-vent-rear']
+    joined = deepcopy(trace)
+    joined['roof_sections'].append(dict(section, id='rear', rect=[0, 30, 40, 60]))
+    result = derive_openings(joined)
+    assert [o['id'] for o in result['gable_openings']] == ['vent'], 'never mirror into an internal roof seam'
+    assert 'exposed' in result['derived_openings_skipped']['derived-vent-rear']
+    assert derive_openings(result) == result
+    print('ok mirrored gable units require an exposed matching end, including fixed axes', flush=True)
 
 
 if __name__ == '__main__':

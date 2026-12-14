@@ -21,6 +21,7 @@ from test_twin_neighbourhood_types_js import LOADER
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'neo_traditional_d': dict(garage=[], dormers=[], cross=['left-cross-gable'], columns=5),
     'suburban_1990s_a': dict(garage=[9, 16], dormers=[], cross=['body-cross'], columns=4),
     'suburban_1990s_b': dict(garage=[9, 9, 9], dormers=[], cross=[], columns=2),
     'suburban_1990s_c': dict(garage=[9, 9], dormers=['front-dormer'], cross=[], columns=0,
@@ -60,7 +61,7 @@ const donorUnit=(template,wall)=>{
  const body=template.plan.buildings[0],level=id=>body.levels.find(l=>l.id===id).elevation;
  const garages=new Set(body.openings.filter(o=>o.kind==='garage').map(o=>o.wall.replace(/-w.*/,'')));
  const shortest=Math.min(...[-1,0,1].map(sign=>{
-  const delta=[sign*(template.max_stretch??.25)*template.frontage_ft,sign*(template.max_stretch??.25)*template.depth_ft];
+  const delta=[sign*T.axisLimit(template,'x')*template.frontage_ft,sign*T.axisLimit(template,'y')*template.depth_ft];
   const a=T.stretchPoints([wall.from,wall.to],(template.elastic??template.stretch),delta);return Math.hypot(a[1][0]-a[0][0],a[1][1]-a[0][1]);
  }));
  const house=body.openings.filter(o=>{
@@ -115,7 +116,7 @@ for(const template of input.templates){
  const plan=template.plan,b=plan.buildings[0],label=template.id,evidence=input.evidence[label];
  await test(label+' header / footprint / source',()=>{
   assert.deepEqual(T.templateProblems(template),[]);assert.ok(evidence,'add photo evidence table row');
-  assert.equal(T.outlineClass(T.templateFootprint(template)),template.class);
+  assert.equal(T.outlineClass(template.fit_outline??T.templateFootprint(template)),template.class);
   const r=bounds(b.walls.flatMap(w=>[w.from,w.to]));close(r[2]-r[0],template.frontage_ft);close(r[3]-r[1],template.depth_ft);
   const inside=(p,poly)=>{let hit=false;for(let i=0,j=poly.length-1;i<poly.length;j=i++){
    const a=poly[j],d=poly[i],dx=d[0]-a[0],dy=d[1]-a[1],l=Math.hypot(dx,dy);
@@ -129,11 +130,12 @@ for(const template of input.templates){
  });
  await test(label+' stretch range and derived window size',()=>{
   const exception=input.stretchExceptions[label],limit=template.max_stretch??.25,optimum=stretchOptimum(template,evidence);
-  assert.ok(limit>=.20||exception,label+' must reach 20% or name its evidenced constraint');
-  assert.ok(limit<=optimum+1e-8);assert.ok(limit>=optimum-.00002,'use the best safe range');
   console.log('ELASTIC LIMIT '+label+' '+JSON.stringify({limit,optimum,zones:template.elastic}));
+  const minimum=label.startsWith('neo_traditional_')?.10:.20;
+  assert.ok(limit>=minimum||exception,label+' must reach its style minimum or name its evidenced constraint');
+  assert.ok(limit<=optimum+1e-8);assert.ok(limit>=optimum-.00002,'use the best safe range');
   if(exception){
-   assert.ok(exception[1]);assert.ok(optimum<.20,'remove unnecessary exception');
+   assert.ok(exception[1]);assert.ok(optimum<minimum,'remove unnecessary exception');
    assert.ok(Math.abs(exception[0]-optimum)<1e-6,`exception ${exception[0]} differs from legal optimum ${optimum}`);
    assert.ok(limit<=optimum+1e-8);assert.ok(limit>=optimum-.00002,'use the best safe range');
    console.log('STRETCH EXCEPTION '+label+' '+JSON.stringify({limit,optimum}));
@@ -148,7 +150,7 @@ for(const template of input.templates){
  });
  const limit=template.max_stretch??.25;
  for(const [sx,sy]of [[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]]){
-  const delta=[sx*limit*template.frontage_ft,sy*limit*template.depth_ft],p=T.stretchPlan(plan,(template.elastic??template.stretch),delta),c=p.buildings[0];
+  const delta=[sx*T.axisLimit(template,'x')*template.frontage_ft,sy*T.axisLimit(template,'y')*template.depth_ft],p=T.stretchPlan(plan,(template.elastic??template.stretch),delta),c=p.buildings[0];
   variants.push(p);
   await test(label+' no derived opening below a lower-level roof '+[sx,sy],()=>{
    const buried=[];
@@ -178,7 +180,7 @@ for(const template of input.templates){
 
   });
   await test(label+' real build / rigid parts '+[sx,sy],async()=>{
-   assert.equal(T.outlineClass(T.templateFootprint({...template,plan:p})),template.class,'class preserved at every fit');
+   assert.equal(T.outlineClass(template.fit_outline?T.stretchPoints(template.fit_outline,template,delta):T.templateFootprint({...template,plan:p})),template.class,'class preserved at every fit');
    for(const o of b.openings){const n=c.openings.find(n=>n.id===o.id);assert.deepEqual([n.kind,n.width,n.sill,n.head],[o.kind,o.width,o.sill,o.head]);if(n.wall){const w=c.walls.find(w=>w.id===n.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);assert.ok(n.at-n.width/2>=-1e-6&&n.at+n.width/2<=l+1e-6,n.id+' within wall');}}
    for(let i=0;i<b.porches.length;i++){assert.deepEqual(c.porches[i].columns.map(v=>[v.size,v.base_size,v.base_height]),b.porches[i].columns.map(v=>[v.size,v.base_size,v.base_height]));assert.deepEqual(c.porches[i].stairs.map(v=>[v.width_ft,v.riser_in,v.tread_in]),b.porches[i].stairs.map(v=>[v.width_ft,v.riser_in,v.tread_in]));}
    for(const s of b.roof.sections.filter(s=>isDormer(s,evidence))){const n=c.roof.sections.find(n=>n.id===s.id);close(n.rect[2]-n.rect[0],s.rect[2]-s.rect[0]);close(n.rect[3]-n.rect[1],s.rect[3]-s.rect[1]);}

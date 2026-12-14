@@ -341,5 +341,8 @@
       ],
       "back": []
     }
+  ],
+  "templates": [
+    "neo_traditional_d"
   ]
 }

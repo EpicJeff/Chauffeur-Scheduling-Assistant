@@ -94,7 +94,7 @@ const openingClearances=(before,after,id)=>{
  }
 };
 const isDormer=s=>!!s.dormer_of||/dormer/.test(s.roof_group||s.id||'');
-const rigidSections={suburban_1990s_a:['body-cross'],suburban_1990s_b:[],suburban_1990s_c:[],suburban_1990s_d:['nested-cross','entry-cross'],suburban_1990s_e:['upper-cross']};
+const rigidSections={neo_traditional_d:['left-cross-gable'],suburban_1990s_a:['body-cross'],suburban_1990s_b:[],suburban_1990s_c:[],suburban_1990s_d:['nested-cross','entry-cross'],suburban_1990s_e:['upper-cross']};
 const rigidDepths={suburban_1990s_b:['lower-front'],suburban_1990s_e:['living-cross']};
 const rectOf=points=>[0,1,0,1].map((k,i)=>(i<2?Math.min:Math.max)(...points.map(p=>p[k])));
 const postRect=c=>[...c.at.map(v=>v-c.size/2),...c.at.map(v=>v+c.size/2)];
@@ -107,14 +107,14 @@ const stairRect=(p,s)=>{
  return [...s.at.map((v,j)=>v-(j===k?s.width_ft/2:0)),...s.at.map((v,j)=>v+(j===k?s.width_ft/2:0))];
 };
 const protectedEdges=(body,zones,id)=>{
- const span=(lo,hi,k,label)=>{if(hi-lo<1e-6)return;for(const [a,b]of zones[k?'y':'x'])assert.ok(b<=lo+1e-6||a>=hi-1e-6,label+' span in zone '+[lo,hi]+' / '+[a,b]);};
+ const span=(lo,hi,k,label)=>{if(hi-lo<1e-6)return;for(const [a,b]of (zones[k?'y':'x']||[]))assert.ok(b<=lo+1e-6||a>=hi-1e-6,label+' span in zone '+[lo,hi]+' / '+[a,b]);};
  const rect=(r,label)=>{for(const k of [0,1])span(r[k],r[k+2],k,label);};
 
  for(const s of body.roof.sections){
   if(isDormer(s)||(rigidSections[id]||[]).includes(s.id))rect(s.rect,s.id);
   if((rigidDepths[id]||[]).includes(s.id))span(s.rect[1],s.rect[3],1,s.id);
   // Non-rigid roof edges still preserve junctions.
-  for(const k of [0,1])for(const v of [s.rect[k],s.rect[k+2]])for(const [a,b]of zones[k?'y':'x'])assert.ok(v<=a+1e-6||v>=b-1e-6,s.id+' edge in zone');
+  for(const k of [0,1])for(const v of [s.rect[k],s.rect[k+2]])for(const [a,b]of (zones[k?'y':'x']||[]))assert.ok(v<=a+1e-6||v>=b-1e-6,s.id+' edge in zone');
  }
  for(const p of body.porches){rect(rectOf(p.polygon),p.id);for(const c of p.columns||[])rect(postRect(c),p.id+' column');for(const s of p.stairs||[]){const poly=porchStairFootprint(body,p,s);assert.ok(poly,p.id+' stair attachment');rect(rectOf(poly),p.id+' stair');}}
  for(const c of body.chimneys||[])rect(c.rect||[...c.at.map((v,k)=>v-c.size_ft[k]/2),...c.at.map((v,k)=>v+c.size_ft[k]/2)],c.id);
@@ -234,8 +234,8 @@ const elasticOptimum=template=>{
  for(let i=0;i<40;i++){
   const s=(lo+hi)/2;
   try{
-   for(const [axis,size]of [['x',template.frontage_ft],['y',template.depth_ft]])assert.ok(s*size<template.elastic[axis].reduce((n,[a,b])=>n+b-a,0));
-   for(const x of [-1,0,1])for(const y of [-1,0,1])openingClearances(before,T.stretchPlan(template.plan,template,[x*s*template.frontage_ft,y*s*template.depth_ft]).buildings[0],template.id);
+   for(const [axis,size]of [['x',template.frontage_ft],['y',template.depth_ft]])if(T.axisLimit(template,axis)>0)assert.ok(s*size<(template.elastic[axis]||[]).reduce((n,[a,b])=>n+b-a,0));
+   for(const x of [-1,0,1])for(const y of [-1,0,1])openingClearances(before,T.stretchPlan(template.plan,template,[x*(template.fixed_axes?.includes('x')?0:s)*template.frontage_ft,y*(template.fixed_axes?.includes('y')?0:s)*template.depth_ft]).buildings[0],template.id);
    lo=s;
   }catch{hi=s;}
  }

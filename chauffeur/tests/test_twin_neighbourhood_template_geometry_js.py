@@ -32,6 +32,30 @@ for(const {id,plan}of input.houses){
   return h?.object.material.name==='siding'&&h.distance<1*ft&&worldNormal(h).dot(rayDir)<-.5;
  };
  try{
+ if(id==='neo_traditional_d'){
+  await test(id+' uploaded wall returns and upper bay retain outward cladding',()=>{
+   // The mudroom's middle has a rule-derived window; probe its clear pier.
+   for(const [x,y,z,dx,dy]of [[2,-.5,5,0,1],[2,-.5,14,0,1],[35.5,20.5,5,-1,0]])
+    assert.ok(wall([x-17.5,y-26.6,z],[dx,dy,0]),'closed traced wall '+[x,y,z]);
+  });
+  await test(id+' wrap roof keeps upward normals and one skin on both legs',()=>{
+   for(const [x,y]of [[27,7],[34,16],[33.4,8]]){
+    const hits=ray([x-17.5,y-26.6,100],[0,0,-1],150).filter(h=>h.object.material.name==='roof');
+    assert.ok(hits.length,'roof covers both porch legs');const top=hits[0];
+    assert.ok(worldNormal(top).y>.5,'top winds upward');
+    for(const i of [top.face.a,top.face.b,top.face.c])assert.ok(new THREE.Vector3().fromBufferAttribute(top.object.geometry.attributes.normal,i).transformDirection(top.object.matrixWorld).y>.5,'stored normal points up');
+    assert.equal(hits.filter(h=>Math.abs(h.distance-top.distance)<.001*ft).length,1,'no coincident top skins');
+   }
+  });
+  await test(id+' uploaded openings, vent, cross gable and all five columns have geometry',()=>{
+   const ranges=meshes.flatMap(o=>o.userData.snapRanges||o.geometry.userData.snapRanges||[o.userData]);
+   for(const o of b.openings)assert.ok(ranges.some(r=>r.pieceId===o.id),'built '+o.id);
+   assert.ok(ranges.some(r=>r.pieceId==='left-cross-gable'));
+   assert.equal(new Set(ranges.filter(r=>r.kind==='porch_post'&&r.part==='column').map(r=>r.pieceId)).size,5);
+   assert.ok(!b.openings.some(o=>o.id==='derived-front-gable-vent-rear'),'internal seam has no invented vent');
+  });
+  continue;
+ }
  await test(id+' roof patch winding, vertex normals and single top skin',()=>{
   const samples={b:[[2.2,-3.3]],c:[[8.1,23.1],[31.1,23.1]],e:[[17.1,3.1],[13.3,7.1]]}[id];
   for(const [x,y]of samples){
@@ -143,6 +167,14 @@ def main():
             model, _, notes = twin_house_saves._normalize(document)  # load() repeats this validation.
             assert not notes, notes
             houses.append(dict(id=label, plan=flatten(model)))
+        kit = json.loads((ROOT / 'static/twin/neighbourhood/kits/neo_traditional.json').read_text(encoding='utf-8'))
+        for tid in kit.get('templates', []):
+            data = (ROOT / f'tests/fixtures/neighbourhood_template_{tid}.house.json').read_bytes()
+            saved = twin_house_saves.upload(data, None)
+            assert not saved['notes'], saved['notes']
+            model, _, notes = twin_house_saves._normalize(twin_house_saves.download(saved['save']['id']))
+            assert not notes, notes
+            houses.append(dict(id=tid, plan=flatten(model)))
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     kit['manifest'] = {k: {**v, 'files': {}} for k, v in json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8')).items()}
     code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), houses=houses, kit=kit), timeout=180)
