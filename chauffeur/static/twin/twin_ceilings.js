@@ -194,15 +194,19 @@ function simplifyConvex(poly) {
   let changed = true;
   while (changed && pts.length >= 3) {
     changed = false;
-    const next = [];
     for (let i = 0; i < pts.length; i++) {
       const a = pts[(i + pts.length - 1) % pts.length], b = pts[i], c = pts[(i + 1) % pts.length];
       const len = Math.hypot(c[0] - a[0], c[1] - a[1]);
       const cross = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
-      if (len < 1e-8 || cross / len < 1e-8) { changed = true; continue; }
-      next.push(b);
+      if (len < 1e-8 || cross / len < 1e-8) {
+        // Recheck neighbours after each removal. Two nearly coincident
+        // corners can each look collinear against the other's old edge;
+        // removing both at once can erase a whole positive-area patch.
+        pts.splice(i, 1);
+        changed = true;
+        break;
+      }
     }
-    pts = next;
   }
   return pts.length >= 3 && polyArea(pts) > DEGEN_AREA ? pts : [];
 }
