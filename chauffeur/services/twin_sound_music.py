@@ -304,7 +304,8 @@ def listen(room, entity_id, twin_player_id):
             if twin_queue is None:
                 return last_status()
             twin_uri = ((twin_queue.get('current_item') or {}).get('media_item') or {}).get('uri')
-            if lease and twin_uri and twin_uri == lease.get('next') and twin_uri != uri:
+            if (lease and _state(twin_queue) == 'playing' and twin_uri
+                    and twin_uri == lease.get('next') and uri == lease.get('uri') and twin_uri != uri):
                 # Gapless playback can advance before the room reports it.
                 # Keep the old song's bookkeeping until the room catches up.
                 return answer(lease, status)
