@@ -204,17 +204,16 @@ await test('cancel during lazy load never starts a copy',async()=>{
 await test('mounted Music and Sound buttons stop copies and save the preference',async()=>{
  const {mountSound}=await import(file('static/twin/sound/mount.js'));
  const {PerspectiveCamera,Vector3}=await import('three');
- const root=document.createElement('fieldset');root.id='twin-sound';document.body.append(root);
- for(const [tag,id] of [['button','twin-sound-toggle'],['label','twin-sound-volume-label'],['input','twin-sound-volume'],
-  ['button','twin-sound-music'],['output','twin-sound-music-status']]){const el=document.createElement(tag);el.id=id;root.append(el);}
+ const root=document.createElement('fieldset');root.id='twin-modes';document.body.append(root);
  window.chfControlFetch=send;requests=[];P.writeSoundPrefs({on:false,volume:.7,music:true});
- const mount=mountSound({plan:{},tier:'low'}),toggle=root.querySelector('#twin-sound-toggle'),music=root.querySelector('#twin-sound-music');
+ const view={plan:{},tier:'low'},mount=mountSound(view),toggle=root.querySelector('[data-mode="sound"]');
+ const {modeControlSections}=await import(file('static/twin/live/modes.js'));
  const camera=new PerspectiveCamera(),target=new Vector3(0,4*.3048,0);camera.position.set(0,4*.3048,0);
  const frame={states:{'media_player.a':{state:'playing'}},stale:false,weather:{},camera,target,seconds:0,
   layout:{markers:[{entity_id:'media_player.a',room:'living',at:[0,0,4]}]}};
- try{await click(toggle);mount.update(frame);for(let i=0;i<30&&!requests.length;i++)await new Promise(r=>setTimeout(r,5));
+ try{await click(toggle);const [,music,status]=modeControlSections(view)[0].key.content;mount.update(frame);for(let i=0;i<30&&!requests.length;i++)await new Promise(r=>setTimeout(r,5));
   assert.ok(requests.at(-1)?.url.endsWith('/listen'));
-  assert.equal(root.querySelector('#twin-sound-music-status').textContent,'Test song · Test artist');
+  assert.equal(status.textContent,'Test song · Test artist');
   await click(music);assert.equal(P.readSoundPrefs().music,false);assert.ok(requests.at(-1).url.endsWith('/stop'));
   await click(music);mount.update(frame);await new Promise(r=>setTimeout(r,10));assert.ok(requests.at(-1).url.endsWith('/listen'));
   await click(toggle);assert.ok(requests.at(-1).url.endsWith('/stop'));assert.equal(mount.stats().enabled,false);

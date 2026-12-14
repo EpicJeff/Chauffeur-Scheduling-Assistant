@@ -4759,7 +4759,7 @@ with isolated_data():
         diagnostic = dict(stats=dict(enabled=True, voices=6, types=dict(mower=1, fan=1)))
         desktop.evaluate.side_effect = lambda code, *_args: dict(diagnostic) if code == '() => window.__twin.soundCaptureStats' else dict(probe)
         sound_toggle = Mock()
-        desktop.locator.side_effect = lambda selector: sound_toggle if selector == '#twin-sound-toggle' else Mock(is_visible=lambda: False)
+        desktop.locator.side_effect = lambda selector: sound_toggle if selector == '[data-mode="sound"]' else Mock(is_visible=lambda: False)
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(demo, '_wait_surface'), patch.object(demo, '_assert_surface'), \
              patch.object(demo, '_settle'), patch.object(demo, '_save_still') as save:
@@ -4815,10 +4815,12 @@ assert.deepEqual(render,{calls:8,triangles:42,programs:2});
         from twin_editor_dom import PRELUDE, run_node
         driver = PRELUDE + r'''
 location.pathname='/house/twin';
-for(const [tag,id] of [['canvas',''],['button','twin-sound-toggle'],['input','twin-sound-volume']]){
+for(const [tag,id] of [['canvas',''],['button','sound-mode'],['input','twin-sound-volume']]){
  const el=new Element(tag);el.id=id;document.body.append(el);
 }
-const toggle=document.querySelector('#twin-sound-toggle');toggle.setAttribute('aria-pressed','true');
+const toggle=document.querySelector('#sound-mode');toggle.dataset.mode='sound';toggle.setAttribute('aria-pressed','true');
+for(const id of ['twin-modes','twin-mode-key']){const el=new Element('div');el.id=id;document.body.append(el);}
+const section=new Element('section');section.dataset.modeKey='sound';document.querySelector('#twin-mode-key').append(section);
 const s={enabled:true,voices:5,types:{mower:1,fan:1}};
 window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}]},stats:()=>({triangles:42}),sound:{stats:()=>s}};
 const check=eval('('+input.check+')'),ready=eval('('+input.ready+')');
@@ -4832,6 +4834,8 @@ for(const shot of ['twin-sound','twin-sound-wall']){
  }
  toggle.setAttribute('aria-pressed','false');assert.equal(check(spec).ready,false);
  toggle.setAttribute('aria-pressed','true');
+ document.querySelector('#twin-mode-key').hidden=true;assert.equal(check(spec).ready,false);
+ document.querySelector('#twin-mode-key').hidden=false;
 }
 '''
         code, output = run_node(driver, dict(root=ROOT.as_posix(), check=demo.SURFACE_STATE, ready=demo.SOUND_READY))

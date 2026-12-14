@@ -452,10 +452,11 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && view.plan?.site?.furniture?.some(p => p.asset === 'builtin-mower');
   }
   if (shot === 'twin-sound' || shot === 'twin-sound-wall') {
-    ready = path.endsWith('/house/twin') && twin && seen('#twin-sound-toggle');
+    ready = path.endsWith('/house/twin') && twin && seen('[data-mode="sound"]');
     const s = view?.sound?.stats();
     if (final) ready = ready && s?.enabled && s.voices >= 5 && s.types?.mower >= 1 && s.types?.fan >= 1
-      && document.querySelector('#twin-sound-toggle')?.getAttribute('aria-pressed') === 'true'
+      && document.querySelector('[data-mode="sound"]')?.getAttribute('aria-pressed') === 'true'
+      && seen('#twin-modes') && seen('#twin-mode-key') && seen('[data-mode-key="sound"]')
       && seen('#twin-sound-volume');
   }
   if (shot === 'twin-neighbourhood') ready = path.endsWith('/house/twin') && twin
@@ -1745,7 +1746,7 @@ def _capture_sound(page, save, goto_surface, out, autoplay='gesture'):
             page.wait_for_function('() => !!window.__twin?.sound', timeout=READY_TIMEOUT)
             _settle(page, True)
             off = page.evaluate(SOUND_RENDER)
-            page.locator('#twin-sound-toggle').click()
+            page.locator('[data-mode="sound"]').click()
             try:
                 page.wait_for_function(SOUND_CONTEXT_RUNNING, timeout=READY_TIMEOUT)
             except Exception:

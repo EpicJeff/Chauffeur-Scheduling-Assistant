@@ -94,9 +94,9 @@ def scenario_escape_closes_and_returns_focus():
     with served.browser(launch_args=L.GPU_ARGS) as page:
         open_view(page, served)
         button = page.get_by_role('button', name='Legend', exact=True)
-        # Tab from the last mode (Mowing) reaches the native button; Enter/Space get their
+        # Tab from the last control (Sound) reaches the native button; Enter/Space get their
         # real browser activation rather than a synthetic click in a fake DOM.
-        page.get_by_role('button', name='Mowing', exact=True).focus()
+        page.get_by_role('button', name='Sound', exact=True).focus()
         page.keyboard.press('Tab')
         check(button.evaluate('(n) => document.activeElement === n'), 'Legend is in tab order')
         page.keyboard.press('Enter')
@@ -180,12 +180,42 @@ def scenario_card_clear_of_glance_bar():
                 L.no_errors(served)
 
 
+def scenario_sound_controls_in_legend():
+    served = setup()
+    if served is None:
+        return
+    for wall, width, height in ((True, 1920, 1080), (False, 390, 844)):
+        with served.browser(launch_args=L.GPU_ARGS) as page:
+            page.set_viewport_size({'width': width, 'height': height})
+            open_view(page, served, wall=wall)
+            page.evaluate('() => window.__twin.live.setModes([])')
+            sound = page.get_by_role('button', name='Sound', exact=True)
+            sound.click()
+            check(sound.get_attribute('aria-pressed') == 'true', 'Sound is pressed')
+            check(page.locator(CARD).is_visible(), 'Sound alone opens Legend')
+            section = page.locator('[data-mode-key="sound"]')
+            check(section.locator('h2').inner_text() == 'Sound', 'Sound section title')
+            for control in (sound, section.locator('#twin-sound-volume'), section.locator('#twin-sound-music')):
+                check(control.is_visible() and control.bounding_box()['height'] >= 44, 'Sound control is a touch target')
+            check(section.locator('#twin-sound-music-status').get_attribute('aria-live') == 'polite', 'music status stays live')
+            section.locator('#twin-sound-volume').evaluate("n => {n.value='0.3';n.dispatchEvent(new Event('input', {bubbles:true}));}")
+            check(page.evaluate("localStorage.getItem('chf.twin.soundVolume')") == '0.3', 'volume persists')
+            section.locator('#twin-sound-music').click()
+            check(section.locator('#twin-sound-music').get_attribute('aria-pressed') == 'false', 'music toggles')
+            shot(page, ('wall' if wall else 'phone') + '-sound-on.png')
+            sound.click()
+            check(section.count() == 0, 'Sound off removes its section')
+            check(page.locator(CARD).is_hidden(), 'Sound off closes empty Legend')
+            L.no_errors(served)
+
+
 SCENARIOS = [scenario_closed_by_default_no_legend_text,
              scenario_button_opens_card_with_three_sections,
              scenario_escape_closes_and_returns_focus,
              scenario_state_survives_reload,
              scenario_energy_check_reachable,
-             scenario_card_clear_of_glance_bar]
+             scenario_card_clear_of_glance_bar,
+             scenario_sound_controls_in_legend]
 
 if __name__ == '__main__':
     L.run(SCENARIOS)

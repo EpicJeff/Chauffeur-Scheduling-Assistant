@@ -2,20 +2,26 @@ import { Vector3 } from 'three';
 import { createSoundEngine } from './engine.js';
 import { readSoundPrefs, writeSoundPrefs } from './prefs.js';
 import { createMusicMirror } from './music.js';
+import { registerModeControl } from '../live/modes.js';
 
 // Viewer only. A remembered 'on' paints the control, but never unlocks audio
 // until a pointer, touch or keyboard event supplies an activating gesture.
 const GESTURES = ['pointerdown', 'pointerup', 'touchend', 'keydown'];
 export function mountSound(view) {
-  const root = document.getElementById('twin-sound');
-  if (!root) return null;
-  const toggle = root.querySelector('#twin-sound-toggle'), slider = root.querySelector('#twin-sound-volume');
-  const volumeLabel = root.querySelector('#twin-sound-volume-label');
-  if (!toggle || !slider || !volumeLabel) return null;
-  const musicToggle = root.querySelector('#twin-sound-music'), musicStatus = root.querySelector('#twin-sound-music-status');
+  if (!document.getElementById('twin-modes')) return null;
+  const volumeLabel = document.createElement('label'); volumeLabel.id = 'twin-sound-volume-label';
+  volumeLabel.textContent = 'Volume ';
+  const slider = document.createElement('input'); slider.id = 'twin-sound-volume'; slider.type = 'range';
+  slider.min = '0'; slider.max = '1'; slider.step = '0.01'; slider.setAttribute('aria-label', 'Sound volume');
+  volumeLabel.append(slider);
+  const musicToggle = document.createElement('button'); musicToggle.id = 'twin-sound-music'; musicToggle.type = 'button';
+  const musicStatus = document.createElement('output'); musicStatus.id = 'twin-sound-music-status';
+  musicStatus.setAttribute('role', 'status'); musicStatus.setAttribute('aria-live', 'polite'); musicStatus.hidden = true;
+  const content = [volumeLabel, musicToggle, musicStatus];
+  let control = null;
   const prefs = readSoundPrefs();
   const music = createMusicMirror({context: () => engine.context(),
-    onStatus(text) { if (musicStatus) { musicStatus.textContent = text; musicStatus.hidden = !text; } }});
+    onStatus(text) { musicStatus.textContent = text; musicStatus.hidden = !text; control?.update(); }});
   const engine = createSoundEngine({tier: view.tier, getPlan: () => view.plan, music});
   let stopped = false, active = false, generation = 0;
   let listening = false, keepOnClick = false, gestureEvent = null, toggleAttempted = false;
@@ -24,11 +30,11 @@ export function mountSound(view) {
   const frame = {listener};
   engine.setVolume(prefs.volume);
   function paint() {
-    toggle.setAttribute('aria-pressed', String(prefs.on));
     volumeLabel.hidden = !prefs.on;
     slider.value = String(prefs.volume);
     if (musicToggle) { musicToggle.hidden = !prefs.on; musicToggle.setAttribute('aria-pressed', String(prefs.music));
       musicToggle.textContent = prefs.music ? 'Music on' : 'Music off'; }
+    control?.update();
   }
   function forgetGesture() {
     for (const type of GESTURES) document.removeEventListener(type, firstGesture, true);
@@ -75,6 +81,7 @@ export function mountSound(view) {
     if (prefs.on) { toggleAttempted = true; watchGesture(); enable(); }
     else { toggleAttempted = false; forgetGesture(); active = false; music.setEnabled(false); engine.disable(); }
     writeSoundPrefs(prefs); paint();
+    if (prefs.on) control.showKey();
   }
   function volumeChanged() {
     prefs.volume = Math.max(0, Math.min(1, Number(slider.value) || 0));
@@ -85,8 +92,11 @@ export function mountSound(view) {
     prefs.music = !prefs.music; music.setEnabled(active && prefs.music); engine.setMusicEnabled(prefs.music);
     writeSoundPrefs(prefs); paint();
   }
-  musicToggle?.addEventListener('click', musicClicked);
-  toggle.addEventListener('click', clicked); slider.addEventListener('input', volumeChanged);
+  control = registerModeControl(view, {id: 'sound', label: 'Sound', icon: 'speaker',
+    pressed: () => prefs.on, toggle: clicked, key: () => ({content})});
+  const toggle = control.button;
+  musicToggle.addEventListener('click', musicClicked);
+  slider.addEventListener('input', volumeChanged);
   toggle.addEventListener('pointerdown', prepareToggle); toggle.addEventListener('keydown', prepareToggle);
   toggle.addEventListener('pointercancel', cancelToggle);
   if (prefs.on) watchGesture();
@@ -107,7 +117,7 @@ export function mountSound(view) {
     stop() {
       if (stopped) return;
       stopped = true; ++generation; forgetGesture();
-      toggle.removeEventListener('click', clicked); slider.removeEventListener('input', volumeChanged);
+      control.stop(); slider.removeEventListener('input', volumeChanged);
       toggle.removeEventListener('pointerdown', prepareToggle); toggle.removeEventListener('keydown', prepareToggle);
       toggle.removeEventListener('pointercancel', cancelToggle);
       musicToggle?.removeEventListener('click', musicClicked);
