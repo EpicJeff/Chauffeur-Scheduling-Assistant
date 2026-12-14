@@ -235,11 +235,14 @@ def listen(room, entity_id, twin_player_id):
                 uri = (item.get('media_item') or {}).get('uri') or item.get('uri') or ''
                 next_uri = _resolve({}, {'uri': uri}) if (
                     re.fullmatch(PROVIDER_URI, uri) or re.match(MA_URI, uri)) else None
+                if not next_uri:
+                    lease['next'] = None
+                    return
                 current = queue.get('current_item') or {}
                 current_uri = (current.get('media_item') or {}).get('uri') or current.get('uri') or ''
                 resolved_current = _resolve({}, {'uri': current_uri}) if (
                     re.fullmatch(PROVIDER_URI, current_uri) or re.match(MA_URI, current_uri)) else None
-                if not next_uri or next_uri in (resolved_current, current_uri, lease.get('uri')):
+                if next_uri in (resolved_current, current_uri, lease.get('uri')):
                     lease['next'] = None
                 elif next_uri != lease.get('next'):
                     if ma_api.command('player_queues/play_media', queue_id=twin,
@@ -348,7 +351,7 @@ def listen(room, entity_id, twin_player_id):
             started = False
             # Keep a refused song change retryable without tearing down a
             # previously playing lease. First starts retain refusal cleanup.
-            changing = bool(lease and lease.get('uri') and lease['uri'] != uri)
+            changing = bool(lease and lease.get('uri') and (lease['uri'] != uri or twin_ahead))
 
             def refused_start():
                 if changing:

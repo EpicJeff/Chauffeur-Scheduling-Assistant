@@ -13,7 +13,7 @@ Design `docs/design/twin-sound-mode-and-music-fix.md` (piece 2). Live checks on 
 - **Position jumps renew at once** (`static/twin/sound/music_sources.js`): a same-song room seek over 5 s renews the stream; normal HA position refreshes do not, even when the device clock is off from HA's.
 - **Music keeps its own voice** (`static/twin/sound/engine.js`): the external stream reserves one slot in the voice budget instead of competing with generated voices. When it is deselected (faded out of reach), `music.js` keeps the stream for a 30 s grace before asking for a stop; Music off or Sound off stops it at once.
 - **Status in view:** the music status scrolls into view in the Legend the first time it appears.
-- **Tests:** `test_twin_sound_music.py` (92), `test_twin_sound_music_js.py`, `test_twin_sound_engine_js.py`, `test_twin_sound_sources_js.py`, `test_twin_sound_mode_js.py`, `test_twin_sound_contract_js.py`, `test_twin_sound_page.py`.
+- **Tests:** `test_twin_sound_music.py` (93), `test_twin_sound_music_js.py`, `test_twin_sound_engine_js.py`, `test_twin_sound_sources_js.py`, `test_twin_sound_mode_js.py`, `test_twin_sound_contract_js.py`, `test_twin_sound_page.py`.
 - **Known, not fixed here:** after an MA connection error `ma_api` waits 60 s before probing again, so the twin can stay silent for a few seconds after MA comes back; one module lock serialises every twin's `listen`/`stop` and is held through the up-to-15 s start poll; the twin-to-room audible offset varies by about ±1.5 s per start (start positions are whole seconds).
 
 **v2.499.1132 (2026-12-14, node tests plus real-Chromium Legend scenarios on desk, wall and phone; NOT device-verified): Sound is a control in the twin's mode bar, and its settings live in the Legend.**
