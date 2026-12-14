@@ -867,7 +867,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   const soundMachines = [], soundStates = {};
   const soundArgs = {states: soundStates, stale: true, weather: null, camera, target: controls.target,
-    seconds: 0, layout: null, machines: soundMachines};
+    seconds: 0, layout: null, machines: soundMachines, level: null};
   let soundLive = null, soundLayoutDirty = false;
   const soundLayoutChanged = () => {soundLayoutDirty = true;};
   document.addEventListener('chf-house-layout-changed', soundLayoutChanged);

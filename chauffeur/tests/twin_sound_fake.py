@@ -1,4 +1,16 @@
 """Recording Web Audio fake: observe the engine through the public voice contract."""
+class TwinAvailability:
+    """MA players/get responses, including a delayed attach or a failed read."""
+    def __init__(self):
+        self.available = True
+        self.attach_at = None
+
+    def read(self, now):
+        if self.attach_at is not None and now >= self.attach_at:
+            self.available = True
+        return None if self.available is None else {'available': self.available}
+
+
 FAKE_AUDIO = r"""
 const contexts=[];
 const stored=new Map();globalThis.localStorage={getItem:k=>stored.get(k)??null,setItem:(k,v)=>stored.set(k,String(v)),clear:()=>stored.clear()};
