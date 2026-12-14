@@ -23,7 +23,7 @@ export { modeShows } from './mode_state.js';
 const registry = new Map();
 export function registerMode(mode) { registry.set(mode.id, mode); return mode; }
 export function modes() { return [...registry.values()]; }
-const MODE_ICONS = {all: 'layers', lights: 'lightbulb', climate: 'thermometer', energy: 'zap', security: 'shield', mowing: 'leaf'};
+const MODE_ICONS = {all: 'layers', lights: 'lightbulb', climate: 'thermometer', energy: 'zap', security: 'shield', mowing: 'grass'};
 
 // Device controls share the strip and Legend, never the visualization registry
 // or its storage. Per-view ownership survives live-layer retries/remounts.

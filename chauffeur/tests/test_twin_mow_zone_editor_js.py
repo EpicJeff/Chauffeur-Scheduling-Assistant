@@ -99,6 +99,29 @@ try {
  view.setSelection({selected:null,hover:null,room:null});
  assert.equal(lines[0].parent,null);console.log('ok thin editor outline and unchanged bake key');
 }finally{view.dispose();shell.remove();}
+// Both editor paths follow a slope even when the saved corners miss its edge.
+const {groundAt}=await import(file('static/twin/twin_ground.js'));
+const slopePoly=[[20,0],[30,0],[30,10],[20,10],[20,0]],padEdge=24.25;
+const slopePlan={buildings:[],materials:{},site:{
+ terraces:[{polygon:[[padEdge,-2],[28,-2],[28,12],[padEdge,12]],height:3}],
+ mow_zones:[{id:'mow',polygon:slopePoly}],yard_rooms:[{id:'yard',polygon:slopePoly}]}};
+const slopeShell=new Element();slopeShell.className='editor-shell';const slopeHost=new Element();slopeShell.append(slopeHost);document.body.append(slopeShell);
+const slopeView=await mountTwin(slopeHost,{plan:slopePlan,kit:{materials:{}},tier:'low',bake:false});
+try{
+ for(const [kind,id] of [['mow_zones','mow'],['yard_rooms','yard']])for(const hover of [false,true]){
+  const pick={kind,id,building:null};slopeView.setSelection({selected:hover?null:pick,hover:hover?pick:null,room:null});
+  const lines=[];slopeView.scene.traverse(o=>{if(o.isLine&&o.userData.pieceId===id&&o.userData.isHover===hover)lines.push(o);});
+  assert.equal(lines.length,1);const p=lines[0].geometry.attributes.position;assert.ok(p.count>5);
+  let crossing=false;
+  for(let i=0;i<p.count;i++){
+   assert.ok(Math.abs(p.getY(i)-(groundAt(slopeView.plan,p.getX(i),-p.getZ(i))+.06))<1e-4);
+   if(Math.abs(p.getX(i)-padEdge)<3e-6&&Math.abs(p.getZ(i))<1e-6)crossing=true;
+   if(i)assert.ok(Math.hypot(p.getX(i)-p.getX(i-1),p.getZ(i)-p.getZ(i-1))<=1.00001,'samples stay in edge order');
+  }
+  assert.ok(crossing);assert.deepEqual([p.getX(0),p.getY(0),p.getZ(0)],[p.getX(p.count-1),p.getY(p.count-1),p.getZ(p.count-1)]);
+ }
+ console.log('ok sloped mowing and yard selection and hover loops');
+}finally{slopeView.dispose();slopeShell.remove();}
 """, {'root': Path(__file__).resolve().parents[1].as_posix()})
     print(output)
     raise SystemExit(code)
