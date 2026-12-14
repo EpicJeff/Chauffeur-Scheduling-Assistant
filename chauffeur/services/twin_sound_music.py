@@ -310,7 +310,7 @@ def listen(room, entity_id, twin_player_id):
             twin_uri = ((twin_queue.get('current_item') or {}).get('media_item') or {}).get('uri')
             twin_item = twin_queue.get('current_item') or {}
             twin_duration = _number(twin_item.get('duration') or (twin_item.get('media_item') or {}).get('duration'))
-            if (lease and _state(twin_queue) == 'playing' and twin_uri == lease.get('uri')
+            if (lease and _state(twin_queue) == 'playing' and twin_uri and twin_uri == lease.get('uri')
                     and uri == lease.get('next') and uri != twin_uri and twin_duration > 0
                     and twin_duration - live_position(twin_queue, 'playing') <= 5):
                 # The room reached the boundary first. Let the queued song
