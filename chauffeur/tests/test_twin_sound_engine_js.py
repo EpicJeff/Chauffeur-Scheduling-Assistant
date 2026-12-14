@@ -31,6 +31,27 @@ await test('music gain and cutoff implement distance, walls and silence threshol
  assert.ok(Number.isFinite(musicGain(10,.5)),'openings count as half a wall');
 });
 const testMusic=()=>({selected:[],outputs:[],select(s){this.selected.push(s);},createVoice(ctx){const output=ctx.createGain();this.outputs.push(output);return {output,set(){},stop(){output.stopped=true;}};}});
+await test('stationary music schedules pan once across identical frames',async()=>{
+ const music=testMusic(),e=createSoundEngine({music,getPlan:()=>plan(0)});
+ const source={id:'music:room',type:'music',at:[20,0,4],t:1,size_ft:1};
+ try{await e.enable();update(e,{machines:[source]});const pan=music.outputs[0].out[0].out[0].out[0].pan;
+  assert.equal(pan.calls.length,1);near(pan.value,1);
+  contexts.at(-1).currentTime=.016;update(e,{machines:[source]});assert.equal(pan.calls.length,1,'unchanged pan adds no automation');
+ }finally{e.dispose();}
+});
+await test('moving listener retains the wall fade until its three-second window ends',async()=>{
+ const music=testMusic(),p=plan(0),e=createSoundEngine({music,getPlan:()=>p});
+ const source={id:'music:room',type:'music',at:[20,0,4],t:1,size_ft:1};
+ try{await e.enable();update(e,{machines:[source]});const ctx=contexts.at(-1),filter=music.outputs[0].out[0],gain=filter.out[0];
+  p.buildings=[{levels:[{id:'L',elevation:0,ceiling:8}],walls:[{id:'w',level:'L',from:[5,-5],to:[5,5]}]}];p.revision=1;
+  ctx.currentTime=1;update(e,{machines:[source]});near(gain.gain.calls.at(-1)[2],1);near(filter.frequency.calls.at(-1)[2],1);
+  const calls=gain.gain.calls.length;
+  ctx.currentTime=1.016;update(e,{machines:[source],listener:{...listener,position:[-.1*.3048,1.2192,0]}});
+  assert.equal(gain.gain.calls.length,calls+1);near(gain.gain.value,15/20.1*10**(-6/20));near(gain.gain.calls.at(-1)[2],1);
+  ctx.currentTime=4.016;update(e,{machines:[source],listener:{...listener,position:[-.2*.3048,1.2192,0]}});
+  assert.equal(gain.gain.calls.length,calls+2);near(gain.gain.value,15/20.2*10**(-6/20));near(gain.gain.calls.at(-1)[2],.3);
+ }finally{e.dispose();}
+});
 await test('music bypasses master/room/compressor, pans in listener world axes and ignores overview',async()=>{
  const music=testMusic(),p=plan(0),e=createSoundEngine({music,getPlan:()=>p});
  const source={id:'music:room',type:'music',at:[10,0,4],t:1,size_ft:1};
@@ -51,7 +72,7 @@ await test('music wall changes fade over 1s and silent distant rooms keep the sa
   p.buildings=[{levels:[{id:'L',elevation:0,ceiling:8}],walls:[{id:'w',level:'L',from:[5,-5],to:[5,5]}]}];p.revision=1;
   update(e,{machines:[source]});near(gain.gain.value,10**(-6/20));near(filter.frequency.value,4000);
   near(gain.gain.calls.at(-1)[2],1);near(filter.frequency.calls.at(-1)[2],1);
-  source.at=[30,0,4];update(e,{machines:[source]});near(gain.gain.value,.5*10**(-6/20));near(gain.gain.calls.at(-1)[2],.3);
+  ctx.currentTime=3.1;source.at=[30,0,4];update(e,{machines:[source]});near(gain.gain.value,.5*10**(-6/20));near(gain.gain.calls.at(-1)[2],.3);
   p.buildings[0].walls=Array.from({length:4},(_,i)=>({id:'w'+i,level:'L',from:[5+i,-5],to:[5+i,5]}));p.revision=2;source.at=[400,0,4];
   update(e,{machines:[source]});near(gain.gain.value,0);near(filter.frequency.value,1200);near(gain.gain.calls.at(-1)[2],1);
   ctx.currentTime=10;update(e,{machines:[source]});assert.equal(e.stats().types.music,1);assert.equal(music.outputs.length,1);assert.ok(!music.outputs[0].stopped);assert.equal(music.selected.at(-1),source);
@@ -379,11 +400,13 @@ finish();
 WIRING_DRIVER = COMMON + FAKE_AUDIO + r"""
 const {mountTwin}=await import(file('static/twin/twin_view.js'));
 const {mountSound}=await import(file('static/twin/sound/mount.js'));
+const {writeSoundPrefs}=await import(file('static/twin/sound/prefs.js'));
 await test('real frame hook updates sound once and preserves every scene resource',async()=>{
  const host=new Element(),p={units:'ft',materials:{},buildings:[],site:{lot:square(-20,-20,80)}};
  location.search='?test=1&tier=low';const view=await mountTwin(host,{plan:p,kit:kit(),tier:'low',bake:false});
  const root=document.createElement('fieldset');root.id='twin-modes';document.body.append(root);
  const resources=()=>{const rows=[];view.scene.traverse(o=>{if(o.isMesh)rows.push([o,o.geometry,o.material]);});return rows;};
+ writeSoundPrefs({on:false,env:true,envVolume:.5});
  const before=resources(),mounted=mountSound(view);let frames=0,received;
  view.sound={stats:()=>mounted.stats(),update(frame){frames++;received=frame;mounted.update(frame);},stop:()=>mounted.stop()};
  let clones=0;const layout={devices:[],markers:[]},machine={id:'mower:m',type:'mower',at:[0,0,0],t:1,size_ft:1};
@@ -392,7 +415,7 @@ await test('real frame hook updates sound once and preserves every scene resourc
  view.render();assert.equal(points,0,'mounted disabled sound does not build machine points');assert.equal(clones,0);
  click(root.querySelector('button'));await new Promise(r=>setTimeout(r,0));frames=0;view.render();
  assert.equal(frames,1,'one sound update per frame');assert.equal(received.camera,view.camera);assert.equal(received.target,view.controls.target);assert.equal(received.stale,false);
- assert.ok(mounted.stats().voices>0,'weather preview creates sound voices');assert.deepEqual(resources(),before,'sound adds no meshes, geometry or materials');
+ assert.ok(mounted.stats().types.rain>0,'weather preview creates rain voices');assert.deepEqual(resources(),before,'sound adds no meshes, geometry or materials');
  const args=received,rows=received.machines,count=clones;view.render();assert.equal(received,args);assert.equal(received.machines,rows);
  assert.equal(received.layout,layout);assert.equal(clones,count,'no defensive clone per frame');assert.equal(rows[0],machine);
  view.live={...view.live,layout:()=>{clones++;return {...layout};}};view.render();assert.equal(clones,count+1);

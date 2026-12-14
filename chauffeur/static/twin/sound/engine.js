@@ -257,12 +257,17 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
         row.voice.set(row.params, when);
         if (source.type === 'music') {
           const gain = musicGain(distance(position, source.at), walls), cutoff = musicCutoff(walls);
-          const ramp = row.walls !== null && row.walls !== walls ? 1 : RAMP;
-          // Preserve a wall transition's longer fade when the target is unchanged.
+          if (row.walls !== null && row.walls !== walls) row.wallFadeUntil = when + 3;
+          // Keep the longer wall fade while distance targets change during motion.
+          const ramp = when < (row.wallFadeUntil ?? 0) ? 1 : RAMP;
           if (row.musicGain !== gain || row.walls !== walls) row.gain.gain.setTargetAtTime(gain, when, ramp);
           if (row.musicCutoff !== cutoff || row.walls !== walls) row.filter.frequency.setTargetAtTime(cutoff, when, ramp);
           row.musicGain = gain; row.musicCutoff = cutoff; row.walls = walls;
-          if (row.panner) row.panner.pan.setTargetAtTime(musicPan(source.at, listener), when, LISTENER_RAMP);
+          const pan = musicPan(source.at, listener);
+          if (row.panner && row.pan !== pan) {
+            row.panner.pan.setTargetAtTime(pan, when, LISTENER_RAMP);
+            row.pan = pan;
+          }
           continue;
         }
         if (row.walls !== walls) {
