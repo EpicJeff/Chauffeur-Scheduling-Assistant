@@ -120,14 +120,14 @@ class Mirror(unittest.TestCase):
                   if c.startswith('player_queues/') and not c.endswith('/get')]
         self.assertEqual([c for c, _ in writes],
                          ['dont_stop_the_music', 'clear', 'play_media', 'play_index', 'play_media'])
-        self.assertEqual(writes[-1][1], dict(queue_id=TWIN, media='library://track/B', option='replace_next'))
+        self.assertEqual(writes[-1][1], dict(queue_id=TWIN, media='library://track/B', option='replace_next', timeout=5))
         self.assertEqual(self.twin['next_item']['media_item']['uri'], 'library://track/B')
         self.assertEqual(music._leases[TWIN]['next'], 'library://track/B')
         self.calls.clear(); self.listen()
         self.assertFalse(self.commands('play_media'))
         self.room_next('library://track/C'); self.listen()
         self.assertEqual(self.commands('play_media'),
-                         [dict(queue_id=TWIN, media='library://track/C', option='replace_next')])
+                         [dict(queue_id=TWIN, media='library://track/C', option='replace_next', timeout=5)])
         self.assertEqual(music._leases[TWIN]['next'], 'library://track/C')
         self.queue['next_item'] = None; self.calls.clear(); self.listen()
         self.assertFalse(self.commands('play_media'))
@@ -173,7 +173,7 @@ class Mirror(unittest.TestCase):
                 self.assertFalse(self.commands('stop'))
                 self.calls.clear(); self.listen()
                 self.assertEqual(self.commands('play_media'), [dict(queue_id=TWIN,
-                    media=self.queue['next_item']['media_item']['uri'], option='replace_next')])
+                    media=self.queue['next_item']['media_item']['uri'], option='replace_next', timeout=5)])
 
     def test_paused_renewal_updates_next_without_restarting_current(self):
         self.room_next(); self.listen()
@@ -182,7 +182,7 @@ class Mirror(unittest.TestCase):
         self.queue['state'] = 'paused'; self.calls.clear()
         self.assertEqual(self.listen()['state'], 'paused')
         self.assertEqual(self.commands('play_media'),
-                         [dict(queue_id=TWIN, media='library://track/C', option='replace_next')])
+                         [dict(queue_id=TWIN, media='library://track/C', option='replace_next', timeout=5)])
         self.assertEqual(len(self.commands('pause')), 1)
         for cmd in ['clear', 'play_index', 'seek', 'stop']:
             self.assertFalse(self.commands(cmd))
@@ -201,7 +201,7 @@ class Mirror(unittest.TestCase):
         self.assertFalse(self.commands('stop'))
         self.calls.clear(); self.listen()
         self.assertEqual(self.commands('play_media'),
-                         [dict(queue_id=TWIN, media='library://track/B', option='replace_next')])
+                         [dict(queue_id=TWIN, media='library://track/B', option='replace_next', timeout=5)])
 
     def test_natural_advance_does_not_restart_or_seek_and_remeasures_offset(self):
         self.room_next(); self.listen(); self.listen()
@@ -220,8 +220,105 @@ class Mirror(unittest.TestCase):
         self.twin['elapsed_time'] = 2; self.listen()
         self.assertAlmostEqual(music._leases[TWIN]['offset'], 2)
         self.assertEqual(self.commands('play_media'),
-                         [dict(queue_id=TWIN, media='library://track/C', option='replace_next')])
+                         [dict(queue_id=TWIN, media='library://track/C', option='replace_next', timeout=5)])
         self.assertFalse(self.commands('seek'))
+
+    def test_twin_ahead_of_room_waits_for_room_before_remeasuring(self):
+        self.player['current_media'].update(uri='library://track/A', duration=200)
+        self.room_next(); self.listen(); self.listen()
+        lease = music._leases[TWIN]
+        before = {key: lease[key] for key in ('uri', 'next', 'offset')}
+        self.now += 10
+        self.advance_twin()
+        self.player['current_media'].update(elapsed_time=198.5, elapsed_time_last_updated=self.now)
+        self.calls.clear()
+        self.assertEqual(self.listen()['state'], 'playing')
+        for cmd in ['clear', 'play_media', 'play_index', 'play', 'seek', 'stop']:
+            self.assertFalse(self.commands(cmd), cmd)
+        self.assertEqual({key: lease[key] for key in before}, before)
+        self.assertAlmostEqual(lease['until'], self.now + 60)
+        self.queue['current_item'] = copy.deepcopy(self.twin['current_item'])
+        self.room_next('library://track/C')
+        self.player['current_media'].update(uri='library://track/B', title='Song B',
+                                           elapsed_time=0, elapsed_time_last_updated=self.now)
+        self.assertEqual(self.listen()['title'], 'Song B')
+        self.assertEqual(lease['uri'], 'library://track/B')
+        self.assertIsNone(lease['next'])
+        self.assertIsNone(lease['offset'])
+        for cmd in ['clear', 'play_media', 'play_index', 'play', 'seek', 'stop']:
+            self.assertFalse(self.commands(cmd), cmd)
+        self.twin['elapsed_time'] = 2
+        self.listen()
+        self.assertAlmostEqual(lease['offset'], 2)
+        self.assertEqual([a['media'] for a in self.commands('play_media')], ['library://track/C'])
+        self.assertFalse(self.commands('seek'))
+
+    def test_paused_idle_twin_keeps_lease_without_queueing_next(self):
+        self.listen(); lease = music._leases[TWIN]
+        self.player['playback_state'] = 'paused'
+        self.twin.update(state='idle', current_item=None)
+        self.room_next(); self.queue['state'] = 'paused'
+        self.now += 10; self.calls.clear()
+        self.assertEqual(self.listen()['state'], 'paused')
+        self.assertIs(music._leases[TWIN], lease)
+        self.assertAlmostEqual(lease['until'], self.now + 60)
+        for cmd in ['play_media', 'play_index', 'play', 'pause', 'seek', 'stop']:
+            self.assertFalse(self.commands(cmd), cmd)
+
+    def test_paused_room_queue_failure_still_answers_and_renews(self):
+        self.listen(); lease = music._leases[TWIN]; original = self.command
+        self.player['playback_state'] = 'paused'
+        for error in [None, RuntimeError('offline')]:
+            with self.subTest(error=error):
+                self.twin['state'] = 'playing'
+                self.now += 10; self.calls.clear()
+                def fail(cmd, **args):
+                    if cmd == 'player_queues/get' and args['queue_id'] == ROOM:
+                        if error: raise error
+                        return None
+                    return original(cmd, **args)
+                with patch.object(ma_api, 'command', side_effect=fail):
+                    self.assertEqual(self.listen()['state'], 'paused')
+                self.assertAlmostEqual(lease['until'], self.now + 60)
+                self.assertEqual(len(self.commands('pause')), 1)
+                self.assertFalse(self.commands('play_media'))
+                self.assertFalse(self.commands('stop'))
+
+    def test_slow_next_item_does_not_inflate_start_latency(self):
+        self.room_next(); original = self.command; observations = []
+        def slow_next(cmd, **args):
+            if cmd == 'player_queues/play_media' and args.get('option') == 'replace_next':
+                observations.append((copy.deepcopy(music._leases[TWIN]), args))
+                self.now += 4
+            return original(cmd, **args)
+        with patch.object(ma_api, 'command', side_effect=slow_next):
+            self.assertEqual(self.listen()['state'], 'playing')
+        self.assertAlmostEqual(music._leases[TWIN]['latency'], self.delay)
+        self.assertEqual(len(observations), 1)
+        lease, args = observations[0]
+        self.assertAlmostEqual(lease['latency'], self.delay)
+        self.assertNotIn('starting', lease)
+        self.assertEqual(args.get('timeout'), 5)
+        self.assertEqual(self.twin['next_item']['media_item']['uri'], 'library://track/B')
+
+    def test_pending_start_does_not_queue_next_item(self):
+        self.room_next(); self.never_play = True
+        self.assertEqual(self.listen()['state'], 'pending')
+        self.assertEqual([a['option'] for a in self.commands('play_media')], ['add'])
+        self.assertIsNone(music._leases[TWIN]['next'])
+        self.assertFalse(self.commands('stop'))
+
+    def test_malformed_next_item_still_answers_and_renews(self):
+        self.listen(); lease = music._leases[TWIN]
+        for item in ['malformed', {'media_item': 'malformed'}]:
+            with self.subTest(item=item):
+                self.queue.update(state='playing', next_item=item)
+                self.player['current_media']['title'] = 'Updated title'
+                self.now += 10; self.calls.clear()
+                self.assertEqual(self.listen()['title'], 'Updated title')
+                self.assertAlmostEqual(lease['until'], self.now + 60)
+                self.assertFalse(self.commands('play_media'))
+                self.assertFalse(self.commands('stop'))
 
     def test_real_skip_requeues_next_even_when_next_uri_is_unchanged(self):
         self.room_next(); self.listen()
@@ -241,7 +338,7 @@ class Mirror(unittest.TestCase):
         self.assertFalse(self.commands('play_media'))
         self.listen()
         self.assertEqual(self.commands('play_media'),
-                         [dict(queue_id=TWIN, media='library://track/B', option='replace_next')])
+                         [dict(queue_id=TWIN, media='library://track/B', option='replace_next', timeout=5)])
         for cmd in ['clear', 'play_index', 'seek', 'stop']:
             self.assertFalse(self.commands(cmd))
 

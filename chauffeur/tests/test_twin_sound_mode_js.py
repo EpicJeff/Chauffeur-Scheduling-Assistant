@@ -102,7 +102,7 @@ check('music status scrolls only when hidden becomes shown, with optional scroll
   soundStatus('Song A');assert.deepEqual(scrolls,[{block:'nearest'}]);
   soundStatus('Song B');assert.equal(scrolls.length,1);
   soundStatus('');soundStatus('Song C');assert.equal(scrolls.length,2);
-  delete status.scrollIntoView;soundStatus('');assert.doesNotThrow(()=>soundStatus('Song D'));
+  status.scrollIntoView = undefined;soundStatus('');assert.doesNotThrow(()=>soundStatus('Song D'));
  }finally{sound.stop();t.cleanup();}
 });
 check('sound mounts before live modes; remembered on waits for gesture and does not open Legend',async()=>{
