@@ -267,7 +267,7 @@ def listen(room, entity_id, twin_player_id):
                 if lease:
                     lease['until'] = _monotonic() + 60
                     lease['status'] = status
-                    if status.get('reason') != 'reconnect':
+                    if status.get('state') == 'playing':
                         lease.pop('reconnect', None)
                 return reply(status, decision)
 
@@ -332,12 +332,17 @@ def listen(room, entity_id, twin_player_id):
                     queue = ma_api.command('player_queues/get', queue_id=twin)
                     if queue is None:
                         return last_status()
-                    if _state(queue) == 'playing' and ma_api.command('player_queues/pause', queue_id=twin) is None:
+                    pause_refused = (_state(queue) == 'playing'
+                                     and ma_api.command('player_queues/pause', queue_id=twin) is None)
+                    if pause_refused and _twin_available(twin) is not False:
                         return unavailable('refused')
                     if not lease and _state(queue) in ('playing', 'paused'):
                         lease = _leases[twin] = dict(uri=((queue.get('current_item') or {}).get('media_item') or {}).get('uri'),
                                                     room=room, latency=1.0, until=_monotonic() + 60)
                     if lease:
+                        if pause_refused:
+                            lease['reconnect'] = True
+                            return answer(lease, status)
                         disable_autofill(lease)
                         if _state(queue) in ('playing', 'paused'):
                             try:
@@ -404,7 +409,10 @@ def listen(room, entity_id, twin_player_id):
                 changing = bool(lease and lease.get('uri') and (lease['uri'] != uri or twin_ahead))
 
                 needs_start = not same or _state(twin_queue) not in ('playing', 'paused')
-                if (needs_start or _state(twin_queue) == 'paused') and available is False:
+                # A refused pause can leave a stale playing queue after MA has
+                # lost the twin. Its reconnect lease must wait on resume too.
+                if (needs_start or _state(twin_queue) == 'paused'
+                        or lease and lease.get('reconnect')) and available is False:
                     if not attach_waited:
                         return wait_needed
                     return reconnect(lease)

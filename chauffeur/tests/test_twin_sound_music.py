@@ -165,6 +165,84 @@ class Mirror(unittest.TestCase):
         self.player['playback_state'] = 'playing'
         self.calls.clear()
 
+    def refuse_pause(self, available):
+        def command(cmd, **args):
+            if cmd == 'player_queues/pause':
+                self.calls.append((cmd, args))
+                self.availability.available = available
+                return None
+            return self.command(cmd, **args)
+        return patch.object(ma_api, 'command', side_effect=command)
+
+    def test_refused_pause_unavailable_twin_stays_paused_and_expires_without_stop(self):
+        for leased in [False, True]:
+            with self.subTest(leased=leased):
+                music._leases.clear()
+                self.availability.available = True
+                self.player['playback_state'] = 'playing'
+                self.listen()
+                if not leased:
+                    music._leases.clear()
+                self.player['playback_state'] = 'paused'
+                self.calls.clear()
+                with self.refuse_pause(False), \
+                        patch.object(music, '_sleep', side_effect=self.sleep) as sleep, \
+                        self.assertLogs(music._log, level='DEBUG') as logs:
+                    self.assertEqual(self.listen(), dict(state='paused', title='Test song', artist='Test artist'))
+                    self.assertIn('decision=same', logs.output[-1])
+                    self.assertEqual(self.commands('pause'), [dict(queue_id=TWIN)])
+                    lease = music._leases[TWIN]
+                    self.assertTrue(lease['reconnect'])
+                    # A later paused answer must retain the abandoned-attachment flag.
+                    self.twin['state'] = 'paused'
+                    self.now += 10
+                    self.assertEqual(self.listen()['state'], 'paused')
+                    self.assertTrue(lease['reconnect'])
+                    sleep.assert_not_called()
+                self.assertFalse(self.commands('stop'))
+                self.now = lease['until'] + 1
+                music.expire_leases()
+                self.assertFalse(self.commands('stop'))
+                self.assertNotIn(TWIN, music._leases)
+
+    def test_refused_pause_unavailable_twin_resume_waits_then_reconnects(self):
+        self.listen()
+        self.player['playback_state'] = 'paused'
+        with self.refuse_pause(False):
+            self.assertEqual(self.listen()['state'], 'paused')
+        self.assertEqual(self.twin['state'], 'playing', 'refusal leaves a stale playing queue')
+        self.player['playback_state'] = 'playing'
+        self.calls.clear()
+        with patch.object(music, '_sleep', side_effect=self.sleep) as sleep:
+            self.assertEqual(self.listen(), {'state': 'pending', 'reason': 'reconnect'})
+        self.assertEqual(sleep.call_args_list, [unittest.mock.call(.25)] * 12)
+        self.assertFalse(self.commands('play'))
+        self.assertFalse(self.commands('play_media'))
+        self.assertFalse(self.commands('stop'))
+        self.assertTrue(music._leases[TWIN]['reconnect'])
+        # Once attached and playing again, normal lease cleanup must resume.
+        self.availability.available = True
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertNotIn('reconnect', music._leases[TWIN])
+        self.now += 61
+        music.expire_leases()
+        self.assertEqual(self.commands('stop'), [dict(queue_id=TWIN)])
+
+    def test_refused_pause_available_or_unknown_twin_still_stops(self):
+        for available in [True, None]:
+            with self.subTest(available=available):
+                self.availability.available = True
+                self.player['playback_state'] = 'playing'
+                self.listen()
+                self.player['playback_state'] = 'paused'
+                self.calls.clear()
+                with self.refuse_pause(available), \
+                        patch.object(music, '_sleep', side_effect=self.sleep) as sleep:
+                    self.assertEqual(self.listen(), {'state': 'unavailable', 'reason': 'refused'})
+                    sleep.assert_not_called()
+                self.assertEqual(self.commands('stop'), [dict(queue_id=TWIN)])
+                self.assertNotIn(TWIN, music._leases)
+
     def test_unavailable_paused_twin_resume_waits_then_reconnects_without_stop(self):
         self.pause_twin_then_resume_room()
         self.availability.available = False
