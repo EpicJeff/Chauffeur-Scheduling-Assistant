@@ -4,7 +4,7 @@ import sys
 from test_twin_editor_ortho_js import BASE_DRIVER, ROOT
 from twin_editor_dom import run_node
 
-DRIVER = BASE_DRIVER + r"""
+DRIVER = BASE_DRIVER.replace('const view=await mountTwin(', "location.search='?test=1&neighbourhood=1';\nconst view=await mountTwin(") + r"""
 const {EDITOR_LAYER,GIZMO_LAYER,VIEW_MODES,markEditorOverlay,markGizmoOverlay}=await import(file('static/twin/view_modes.js'));
 const {SOURCE_LAYER}=await import(file('static/twin/fixture_models.js'));
 const {PICK_LAYER}=await import(file('static/twin/twin_generator.js'));

@@ -427,6 +427,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       return new Promise(resolve=>{settleStage=resolve;timer=setTimeout(()=>{settleStage=null;build().then(resolve);},40);});
     },
     async reload() {
+      if(stopped)return false;
       const version=++fetchEpoch;clearTimeout(timer);settleStage?.(false);settleStage=null;
       let data;try {data=await fetchData();}catch {data=null;}
       if(stopped||version!==fetchEpoch)return false;

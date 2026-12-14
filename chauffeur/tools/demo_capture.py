@@ -3979,7 +3979,7 @@ def _capture_pages(served, data, token, out, shots):
                 route.fulfill(json=neighbourhood_demo())
             desktop.route(pattern, neighbourhood_route)
             try:
-                goto_surface(desktop, 'twin-neighbourhood', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+                goto_surface(desktop, 'twin-neighbourhood', 'house/twin?tier=high&test=1&panel=true&kiosk=true&neighbourhood=1')
                 desktop.wait_for_function('() => window.__twin?.neighbourhood?.group?.parent && window.__twin.stage.radius >= 450')
                 save(desktop, 'twin-neighbourhood', True)
             finally:
@@ -4000,7 +4000,7 @@ def _capture_pages(served, data, token, out, shots):
                 mix_page.route(pattern,mix_map_route)
                 mix_page.route(style_pattern,mix_style_route)
                 setup_page(mix_page,'family')
-                goto_surface(mix_page,'twin-neighbourhood-mix','house/twin?tier=low&test=1')
+                goto_surface(mix_page,'twin-neighbourhood-mix','house/twin?tier=low&test=1&neighbourhood=1')
                 mix_page.evaluate("() => window.chfOpenSettings('twin','twin-neighbourhood-settings')")
                 mix_page.wait_for_function("() => document.querySelector('#twin-neighbourhood-mix-summary')?.textContent.includes('(your mix)')")
                 mix_page.locator('#twin-neighbourhood-mix-edit').click()
