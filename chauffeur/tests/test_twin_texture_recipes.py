@@ -1,9 +1,11 @@
 """Authored PBR recipes: encoded output, periodicity and real cache publication."""
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -18,6 +20,53 @@ from services import twin_library, twin_materials, twin_texture_recipes as recip
 
 
 class RecipeTests(unittest.TestCase):
+    def test_authored_generation_serialized_cached_reads_independent(self):
+        from services import twin_store
+        manifest = twin_library.manifest()
+        authored = [mid for mid, entry in manifest.items() if entry['source'] == 'authored'][:4]
+        cached = next(mid for mid, entry in manifest.items() if entry['source'] != 'authored' and entry.get('files'))
+        barrier = threading.Barrier(len(authored))
+        entered, release = threading.Event(), threading.Event()
+        lock = threading.Lock()
+        active = peak = 0
+
+        def generate(asset_id, stage):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            entered.set()
+            try:
+                if not release.wait(5):
+                    raise RuntimeError('test did not release generation')
+                time.sleep(.05)  # Give competing cold requests time to overlap if unbounded.
+                (Path(stage) / 'generated.jpg').write_bytes(asset_id.encode())
+            finally:
+                with lock:
+                    active -= 1
+
+        def ensure(mid):
+            barrier.wait(timeout=5)
+            return twin_library.ensure(mid)
+
+        with tempfile.TemporaryDirectory(prefix='mat43-concurrent-') as scratch, \
+                patch.object(twin_store, 'DATA_DIR', scratch), \
+                patch.object(recipes, 'generate', side_effect=generate), \
+                patch.object(twin_library, '_urlopen', side_effect=AssertionError('network')), \
+                ThreadPoolExecutor(max_workers=len(authored)+1) as pool:
+            target = Path(scratch) / 'library' / cached
+            target.mkdir(parents=True)
+            futures = [pool.submit(ensure, mid) for mid in authored]
+            try:
+                self.assertTrue(entered.wait(5), 'a cold generation started')
+                self.assertEqual(Path(pool.submit(twin_library.ensure, cached).result(timeout=2)), target)
+                self.assertFalse(release.is_set(), 'cached read finished while generation was held')
+            finally:
+                release.set()
+            for mid, future in zip(authored, futures):
+                self.assertEqual((Path(future.result(timeout=5)) / 'generated.jpg').read_bytes(), mid.encode())
+            self.assertEqual(peak, 1, 'different authored ids share one generation slot')
+
     def test_encoded_maps(self):
         assets = {k: v for k, v in twin_library.manifest().items() if v['source'] == 'authored'}
         self.assertEqual(set(assets), set(recipes.RECIPES))

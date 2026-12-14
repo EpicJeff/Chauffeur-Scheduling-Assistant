@@ -8,7 +8,8 @@ import { porchFireplace } from '../porch_fireplaces.js';
 // generated receiving geometry changes (including changes outside atlas.js).
 export const ATLAS_VERSION = 'reach-atlas-13';
 export const ATLAS_WORKER_VERSION = 'atlas-worker-reach-13';
-export const BAKE_GENERATOR_VERSION = 'porch-framing-1';
+// Surviving-roof wall caps change receivers globally; rebake every house once.
+export const BAKE_GENERATOR_VERSION = 'wall-roof-cap-1';
 
 // The freshness fast path can reuse a persisted bake before hashing geometry.
 // Keep the current stamp for open porches; only screened/railed houses

@@ -688,9 +688,9 @@ await test('test_line_corner_generator_stamp_is_selective', async () => {
 });
 
 await test('test_generator_version_bumped', async () => {
-  // Yard clip order changes hardscape even on plain and stair-only houses.
+  // Surviving-roof wall caps require a rebake even on plain houses.
   // Gutter preferences and inactive pieces do not control the universal stamp.
-  assert.equal(BAKE_GENERATOR_VERSION, 'porch-framing-1');
+  assert.equal(BAKE_GENERATOR_VERSION, 'wall-roof-cap-1');
   assert.equal(keyInputs({plan:house()}).generator,BAKE_GENERATOR_VERSION);
   const stamp = building => keyInputs({plan:{buildings:[building]}}).generator;
   assert.equal(stamp({stairs:[{}]}),BAKE_GENERATOR_VERSION);
@@ -731,11 +731,11 @@ await test('test_generator_version_bumped', async () => {
   for (const building of [{porch:{}}, {porches:[{}]}, {porches_detail:[{}]},
     {rooms:[{kind:'porch'}]}, {roof:{sections:[{gable_ends:{x0:'closed'}}]}}]) {
     const posts = building.roof || building.rooms ? '' : '+porch-posts-1';
-    assert.equal(stamp(building),'porch-framing-1'+posts);
-    assert.equal(stamp({...building,stairs:[{}]}),'porch-framing-1'+posts);
+    assert.equal(stamp(building),BAKE_GENERATOR_VERSION+posts);
+    assert.equal(stamp({...building,stairs:[{}]}),BAKE_GENERATOR_VERSION+posts);
   }
   assert.equal(stamp({roof:{sections:[{gable_ends:{}}]}}),BAKE_GENERATOR_VERSION);
-  assert.equal(keyInputs({plan:input.plan}).generator,'porch-framing-1+porch-sides-1+porch-posts-1');
+  assert.equal(keyInputs({plan:input.plan}).generator,BAKE_GENERATOR_VERSION+'+porch-sides-1+porch-posts-1');
 });
 
 await test('test_two_building_garage_under_eave_pipe_and_pour_agree', async () => {

@@ -345,6 +345,7 @@ def compile_trace(trace):
     if notes:
         raise ValueError('Trace was repaired instead of accepted: ' + '; '.join(notes))
     return dict(version=1, id=trace['id'], **{'class': trace['class']},
+                **({'max_stretch': trace['max_stretch']} if 'max_stretch' in trace else {}),
                 frontage_ft=x1-x0, depth_ft=y1-y0,
                 stretch={k: [round(v-offset, 6) for v in trace['stretch'][k]]
                          for k, offset in [('x', cx), ('y', cy)]},

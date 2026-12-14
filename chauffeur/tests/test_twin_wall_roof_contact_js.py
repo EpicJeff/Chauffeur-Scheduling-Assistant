@@ -8,6 +8,7 @@ DRIVER = PRELUDE + r"""
 const THREE=await import('three');
 const {buildTwin}=await import(file('static/twin/twin_generator.js'));
 const {disposeBuiltTwin}=await import(file('static/twin/neighbourhood/bake.js'));
+const {keyInputs,sameKeyInputs,BAKE_GENERATOR_VERSION}=await import(file('static/twin/bake/key_inputs.js'));
 const rect=(x,y,X,Y)=>[[x,y],[X,y],[X,Y],[x,Y]];
 const b={id:'b',base:0,position:[0,0],rotation:0,
  levels:[{id:'garage',elevation:0,ceiling:9,outline:rect(0,0,20,29)},
@@ -31,6 +32,11 @@ for (const centred of [false,true]) {
  }
  const out=buildTwin(plan,{materials:{}},'high',{viewing:true});await out.ready;
  try {
+  const current=keyInputs({plan}),saved={...current,generator:'porch-framing-1'};
+  assert.equal(current.generator,BAKE_GENERATOR_VERSION);
+  assert.equal(current.generator,'wall-roof-cap-1');
+  assert.ok(sameKeyInputs(current,keyInputs({plan:structuredClone(plan)})),'unchanged plan has stable inputs');
+  assert.equal(sameKeyInputs(saved,current),false,'old saved bake must fail editor freshness without a plan edit');
   out.root.updateMatrixWorld(true);
   const meshes=[];out.root.traverse(o=>{if(o.isMesh&&!o.layers.isEnabled(31)&&!o.parent?.name.includes('Cut'))meshes.push(o);});
   const ray=(x,y,z,dx,dy)=>new THREE.Raycaster(new THREE.Vector3(x*ft,z*ft,-y*ft),new THREE.Vector3(dx,0,-dy),0,2*ft).intersectObjects(meshes,false);
@@ -51,6 +57,7 @@ for (const centred of [false,true]) {
     assert.ok(ray(19,y,z,1,0).length,`garage to gable carry hole at 20,${y},${z}`);
   }
   console.log('ok ordinary garage/body contact, '+(centred?'centred':'legacy')+' wall faces');
+  console.log('ok old saved wall-cap bake inputs are stale, '+(centred?'centred':'legacy')+' wall faces');
  } finally {disposeBuiltTwin(out);}
 }
 """

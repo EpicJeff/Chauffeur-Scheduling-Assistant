@@ -1,6 +1,7 @@
 {
   "id": "suburban_1990s_a",
   "class": "L",
+  "max_stretch": 0.2,
   "source": {
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/370800145",

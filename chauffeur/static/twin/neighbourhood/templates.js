@@ -100,6 +100,7 @@ export function templateProblems(t) {
   if (t.version !== TEMPLATE_VERSION) bad('version');
   if (typeof t.id !== 'string' || !/^[a-z0-9_-]{1,48}$/.test(t.id)) bad('id');
   if (!TEMPLATE_CLASSES.includes(t.class)) bad('class');
+  if ('max_stretch' in t && (!num(t.max_stretch) || t.max_stretch <= 0 || t.max_stretch > STRETCH_LIMIT)) bad('max_stretch');
   const s = t.source;
   if (!s || !SOURCE_KINDS.includes(s.kind) || typeof s.licence !== 'string' || !s.licence
     || (s.kind !== 'owner' && (typeof s.url !== 'string' || !/^https:\/\//.test(s.url)))
@@ -118,7 +119,9 @@ export function templateProblems(t) {
     if (!Array.isArray(lines) || lines.length < 1 || lines.length > 4 || !lines.every(num)
       || lines.some(v => v <= lo + 1 || v >= hi - 1) || new Set(lines).size !== lines.length) bad('stretch.' + axis);
   }
-  const ids = new Set(Object.values(plan.buildings[0]).filter(Array.isArray).flat().map(r => r?.id).filter(Boolean));
+  const building = plan.buildings[0];
+  const ids = new Set([...Object.values(building).filter(Array.isArray).flat(),
+    ...(building.roof?.sections || []), ...(building.roof?.extensions || [])].map(r => r?.id).filter(Boolean));
   if (!Array.isArray(t.optional) || t.optional.some(o => typeof o?.id !== 'string' || !num(o.chance) || o.chance < 0 || o.chance > 1
     || !Array.isArray(o.records) || !o.records.length || o.records.some(id => !ids.has(id)))) bad('optional');
   return errors;
@@ -137,13 +140,14 @@ export function stretchPoints(points, stretch, [dx, dy]) {
 }
 
 // Choose a template for a front-aligned map outline: same class first (any
-// class when none fits), stretch within ±25% per axis, stretched footprint
+// class when none fits), stretch within its limit (at most ±25%) per axis, stretched footprint
 // area within ±15% of the map's. Deterministic per key; null when none fits.
 export function pickTemplate(templates, outline, key) {
   const [x0, y0, x1, y1] = bounds(outline), want = [x1 - x0, y1 - y0], target = area(outline), cls = outlineClass(outline) || 'rectangle';
   const fits = templates.flatMap(t => {
     const delta = [want[0] - t.frontage_ft, want[1] - t.depth_ft];
-    if (delta.some((d, i) => Math.abs(d) > STRETCH_LIMIT * [t.frontage_ft, t.depth_ft][i] + EPS)) return [];
+    const limit = t.max_stretch ?? STRETCH_LIMIT;
+    if (delta.some((d, i) => Math.abs(d) > limit * [t.frontage_ft, t.depth_ft][i] + EPS)) return [];
     const stretched = area(stretchPoints(templateFootprint(t), t.stretch, delta));
     return Math.abs(stretched - target) <= AREA_TOLERANCE * target + EPS ? [{template: t, delta, stretched}] : [];
   });

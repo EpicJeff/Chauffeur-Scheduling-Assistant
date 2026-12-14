@@ -2,6 +2,7 @@
   "version": 1,
   "id": "suburban_1990s_a",
   "class": "L",
+  "max_stretch": 0.2,
   "frontage_ft": 76.4,
   "depth_ft": 36.4,
   "stretch": {

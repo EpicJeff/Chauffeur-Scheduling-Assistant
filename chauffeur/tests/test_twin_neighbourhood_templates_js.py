@@ -61,6 +61,34 @@ test('valid templates pass', () => {
   for (const x of Object.values(T)) assert.deepEqual(t.templateProblems(x), [], x.id);
 });
 
+test('optional records include nested roof sections and extensions', () => {
+  const proof = JSON.parse(readFileSync(input.root + '/static/twin/neighbourhood/templates/suburban_1990s_a.json', 'utf8'));
+  proof.optional = [{id:'garage-roof',chance:.5,records:['garage-single-roof']}];
+  assert.deepEqual(t.templateProblems(proof), []);
+  proof.plan.buildings[0].roof.extensions.push({id:'roof-extension',kind:'awning'});
+  proof.optional[0].records = ['roof-extension'];
+  assert.deepEqual(t.templateProblems(proof), []);
+  proof.optional[0].records = ['made-up-roof'];
+  assert.deepEqual(t.templateProblems(proof), ['optional']);
+});
+
+test('per-template stretch limit is optional and validated', () => {
+  const limited = {...structuredClone(T.rect), max_stretch:.2};
+  assert.deepEqual(t.templateProblems(limited), []);
+  const deeper = S.rect.map(([x,y])=>[x,y*1.22]);
+  assert.equal(t.pickTemplate([limited], deeper, 'deep'), null);
+  delete limited.max_stretch;
+  assert.equal(t.pickTemplate([limited], deeper, 'deep').id, T.rect.id);
+  for (const value of [0,-.1,.251,'0.2',null,NaN,Infinity]) {
+    limited.max_stretch = value;
+    assert.deepEqual(t.templateProblems(limited), ['max_stretch'], String(value));
+  }
+  limited.max_stretch = t.STRETCH_LIMIT;
+  assert.deepEqual(t.templateProblems(limited), []);
+  const proof = JSON.parse(readFileSync(input.root + '/static/twin/neighbourhood/templates/suburban_1990s_a.json', 'utf8'));
+  assert.equal(proof.max_stretch, .2);
+});
+
 test('gross massing ignores shallow bays and setbacks, retaining deep notches', () => {
   // L with a 1.5 ft garage setback, a 2 ft bay and a 2 ft entry jog.
   const ell = [[-20,-13.5],[-8,-13.5],[-8,-15],[6,-15],[6,-5],

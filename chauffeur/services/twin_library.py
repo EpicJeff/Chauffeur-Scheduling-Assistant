@@ -13,6 +13,7 @@ from services import twin_objects
 _ROOT = Path(__file__).resolve().parent.parent
 _LOCK = threading.Lock()
 _ASSET_LOCKS: dict[str, threading.Lock] = {}
+_AUTHORED_GENERATION = threading.Semaphore(1)
 _urlopen = urlopen
 # The size range a placed item may take, as a factor of the asset's own size.
 ITEM_SCALE = tuple(twin_objects.SCHEMA['common']['scale'][key] for key in ('min', 'max'))
@@ -102,7 +103,7 @@ def ensure(asset_id: str) -> str:
         return str(target)
     with _LOCK:
         asset_lock = _ASSET_LOCKS.setdefault(asset_id, threading.Lock())
-    # Sync routes run in worker threads: serialize only the same asset.
+    # Sync routes run in worker threads: serialize publication of the same asset.
     with asset_lock:
         if target.is_dir():
             return str(target)
@@ -113,7 +114,9 @@ def ensure(asset_id: str) -> str:
             try:
                 if asset.get('source') == 'authored':
                     from services.twin_texture_recipes import generate
-                    generate(asset_id, staged)
+                    # Recipe arrays are large; bound memory across distinct ids.
+                    with _AUTHORED_GENERATION:
+                        generate(asset_id, staged)
                 else:
                     for name, url in asset['files'].items():
                         destination = Path(staged) / name
