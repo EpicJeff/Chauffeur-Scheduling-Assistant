@@ -3,6 +3,7 @@ import copy
 import asyncio
 import unittest
 from unittest.mock import patch
+from twin_sound_fake import TwinAvailability
 from harness import check  # isolates data in TEMP before importing main
 from fastapi.testclient import TestClient
 import main
@@ -31,6 +32,7 @@ class Mirror(unittest.TestCase):
         self.refuse = False
         self.never_play = False
         self.twin_items = []
+        self.availability = TwinAvailability()
         music._leases.clear()
         music._provider_cache = (0, {})
         music._player_cache = (0, [])
@@ -59,7 +61,8 @@ class Mirror(unittest.TestCase):
             self.assertIn(cmd, ['players/get', 'player_queues/get'], 'room is read-only')
         elif target:
             self.assertEqual(target, TWIN, 'only a twin can be commanded')
-        if cmd == 'players/get': return copy.deepcopy(self.player)
+        if cmd == 'players/get':
+            return self.availability.read(self.now) if target == TWIN else copy.deepcopy(self.player)
         if cmd == 'providers': return self.providers
         if cmd == 'players/all': return self.ma_players
         if cmd == 'music/search': return self.search
@@ -112,6 +115,103 @@ class Mirror(unittest.TestCase):
     def plain_speaker(self, name='Pool Lounge'):
         patcher = patch.object(ha_api, 'get_state', return_value={'attributes': {'friendly_name': name}})
         patcher.start(); self.addCleanup(patcher.stop)
+
+    def test_unavailable_twin_waits_outside_lock_then_requests_reconnect(self):
+        self.availability.available = False
+        class RecordingLock:
+            held = False
+            def __enter__(lock): lock.held = True
+            def __exit__(lock, *args): lock.held = False
+        lock = RecordingLock()
+        sleeps = []
+        def sleep(seconds):
+            self.assertFalse(lock.held, 'attach polling must not block other leases')
+            sleeps.append(seconds)
+            self.sleep(seconds)
+        with patch.object(music, '_lock', lock), patch.object(music, '_sleep', side_effect=sleep):
+            with self.assertLogs(music._log, level='DEBUG') as logs:
+                self.assertEqual(self.listen(), {'state': 'pending', 'reason': 'reconnect'})
+        self.assertIn('decision=reconnect', logs.output[-1])
+        self.assertEqual(sleeps, [.25] * 12)
+        self.assertFalse(self.commands('play_media'))
+        self.assertFalse(self.commands('stop'))
+        self.assertGreater(music._leases[TWIN]['until'], self.now)
+        # An abandoned unavailable connection must not cause endless refused stops.
+        self.now += 61
+        music.expire_leases()
+        self.assertFalse(self.commands('stop'))
+
+    def test_fresh_twin_attach_waits_then_starts(self):
+        self.availability.available = False
+        self.availability.attach_at = self.now + .5
+        start = self.now
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertGreaterEqual(self.now - start, .5 + self.delay)
+        self.assertTrue(self.commands('play_media'))
+        self.assertFalse(self.commands('stop'))
+
+    def test_failed_availability_read_keeps_start_behavior(self):
+        self.availability.available = None
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertTrue(self.commands('play_media'))
+
+    def test_start_refusals_request_reconnect_only_when_twin_is_unavailable(self):
+        for changing in [False, True]:
+            for refused in ['play_media', 'play_index', 'clear']:
+                with self.subTest(changing=changing, refused=refused):
+                    music._leases.clear()
+                    self.availability.available = True
+                    self.twin = dict(state='idle')
+                    if changing:
+                        self.player['current_media']['uri'] = 'library://track/A'
+                        self.listen()
+                    elif refused == 'clear':
+                        # A failed clear only refuses when a queue item exists.
+                        self.twin['current_item'] = {'media_item': {'uri': 'library://track/old'}}
+                    self.player['current_media']['uri'] = 'library://track/new'
+                    original = self.command
+                    def refuse(cmd, **args):
+                        if cmd == 'player_queues/' + refused:
+                            self.calls.append((cmd, args))
+                            self.availability.available = False
+                            return None
+                        return original(cmd, **args)
+                    self.calls.clear()
+                    with patch.object(ma_api, 'command', side_effect=refuse):
+                        self.assertEqual(self.listen(), {'state': 'pending', 'reason': 'reconnect'})
+                    self.assertFalse(self.commands('stop'))
+                    self.assertGreater(music._leases[TWIN]['until'], self.now)
+
+    def test_available_refusal_retains_refused_status(self):
+        self.refuse = True
+        self.assertEqual(self.listen(), {'state': 'unavailable', 'reason': 'refused'})
+
+    def test_boundary_position_push_holds_last_status_then_seek_back_restarts(self):
+        lease = self.twin_ahead_at_boundary(position=199)
+        previous = dict(lease['status'])
+        self.player['current_media']['title'] = 'Delayed title push'
+        with self.assertLogs(music._log, level='DEBUG') as logs:
+            self.assertEqual(self.listen(), previous)
+        self.assertIn('decision=hold', logs.output[-1])
+        self.assertFalse(self.commands('play_media'))
+        self.now += 10
+        self.player['current_media'].update(elapsed_time=5, elapsed_time_last_updated=self.now)
+        self.assert_twin_ahead_restarts_room(lease)
+
+    def test_boundary_room_uri_alias_does_not_restart_queued_next_song(self):
+        for position in [198, 199, 201]:
+            with self.subTest(position=position):
+                lease = self.twin_ahead_at_boundary(position=position)
+                # MA can replace the old provider URI with its library identity
+                # before the room's title/position catches up to the twin.
+                self.queue['current_item'] = {'media_item': {'uri': 'library://track/old-alias'}}
+                self.assertEqual(self.listen(), lease['status'])
+                for cmd in ['clear', 'play_media', 'play_index', 'seek', 'stop']:
+                    self.assertFalse(self.commands(cmd), cmd)
+                self.now += 10
+                self.player['current_media'].update(elapsed_time=5, elapsed_time_last_updated=self.now)
+                self.listen()
+                self.assertEqual(self.commands('play_media')[0]['media'], 'library://track/old-alias')
 
     def test_radio_starts_once_without_seek_or_stop(self):
         self.room_next()

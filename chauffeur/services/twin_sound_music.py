@@ -184,6 +184,23 @@ def _stop(twin):
     return result
 
 
+def _twin_available(twin):
+    try:
+        player = ma_api.command('players/get', player_id=twin)
+        return player.get('available') if isinstance(player, dict) else None
+    except Exception:
+        return None  # A failed read is not evidence of a lost attachment.
+
+
+def _wait_for_attach(twin):
+    deadline = _monotonic() + 3
+    available = _twin_available(twin)
+    while available is False and _monotonic() < deadline:
+        _sleep(min(.25, deadline - _monotonic()))
+        available = _twin_available(twin)
+    return available
+
+
 def _log_decision(entity_id, room, twin, decision, stopped=False):
     log = _log.info if decision == 'stop:client' or (stopped and decision.startswith('stop:')) else _log.debug
     log('twin listen %s room=%s twin=%s decision=%s', entity_id, room,
@@ -208,6 +225,9 @@ def listen(room, entity_id, twin_player_id):
     except Exception:
         with _lock:
             return reply(_leases.get(twin, {}).get('status', {'state': 'pending'}), 'read_failed')
+    # The browser's socket can connect before MA attaches its player. Poll
+    # outside the lease lock so stop and other devices can still make progress.
+    available = _wait_for_attach(twin) if pid and not pid.startswith('chauffeur-twin-') and ma_api.token() else None
     with _lock:
         # Discovery may take time; recheck before touching any leased queue.
         if not ma_api.token():
@@ -242,7 +262,15 @@ def listen(room, entity_id, twin_player_id):
             if lease:
                 lease['until'] = _monotonic() + 60
                 lease['status'] = status
+                if status.get('reason') != 'reconnect':
+                    lease.pop('reconnect', None)
             return reply(status, decision)
+
+        def reconnect(lease):
+            if lease is None:
+                lease = _leases[twin] = dict(uri=None, room=room, latency=1.0)
+            lease['reconnect'] = True
+            return answer(lease, {'state': 'pending', 'reason': 'reconnect'}, 'reconnect')
 
         def queue_next(lease, queue, seekable):
             # Only direct MA/provider identities: never search metadata for a
@@ -330,6 +358,8 @@ def listen(room, entity_id, twin_player_id):
             uri = _resolve(queue, media)
             if not uri:
                 return unavailable('no_match')
+            if available is False:
+                return reconnect(lease)
             twin_queue = ma_api.command('player_queues/get', queue_id=twin)
             if twin_queue is None:
                 return last_status()
@@ -340,8 +370,9 @@ def listen(room, entity_id, twin_player_id):
             duration = _number(media.get('duration') or item.get('duration') or
                                (item.get('media_item') or {}).get('duration'))
             twin_ahead = bool(lease and twin_uri and twin_uri == lease.get('next') and twin_uri != uri)
-            wait_for_room = (twin_ahead and _state(twin_queue) == 'playing' and uri == lease.get('uri')
-                             and duration > 0 and duration - live_position(position, state) <= 5)
+            remaining = duration - live_position(position, state)
+            wait_for_room = (twin_ahead and _state(twin_queue) == 'playing' and duration > 0
+                             and (remaining <= 2 or uri == lease.get('uri') and remaining <= 5))
             if lease and not wait_for_room:
                 lease.pop('ahead_wait', None)
             if (lease and _state(twin_queue) == 'playing' and twin_uri and twin_uri == lease.get('uri')
@@ -359,7 +390,7 @@ def listen(room, entity_id, twin_player_id):
                 # or restarts the old song instead of following the twin.
                 waited_since = lease.setdefault('ahead_wait', _monotonic())
                 if _monotonic() - waited_since <= 6:
-                    return answer(lease, status, 'next')
+                    return answer(lease, lease.get('status', status), 'hold')
             if lease:
                 lease.pop('ahead_wait', None)
             same = twin_uri == uri or (lease and lease['uri'] == uri and not twin_ahead)
@@ -374,6 +405,8 @@ def listen(room, entity_id, twin_player_id):
             changing = bool(lease and lease.get('uri') and (lease['uri'] != uri or twin_ahead))
 
             def refused_start():
+                if _twin_available(twin) is False:
+                    return reconnect(lease)
                 if changing:
                     return answer(lease, dict(status, state='pending'), 'start')
                 return unavailable('refused')
@@ -386,8 +419,11 @@ def listen(room, entity_id, twin_player_id):
                 decision = 'start'
                 live = live_position(position, state)
                 if seekable:
-                    if ma_api.command('player_queues/clear', queue_id=twin) is None and twin_item:
-                        return refused_start()
+                    if ma_api.command('player_queues/clear', queue_id=twin) is None:
+                        if _twin_available(twin) is False:
+                            return reconnect(lease)
+                        if twin_item:
+                            return refused_start()
                 start = _monotonic()
                 if ma_api.command('player_queues/play_media', queue_id=twin, media=uri,
                                   option='add' if seekable else 'replace', timeout=5) is None:
@@ -461,6 +497,11 @@ def expire_leases():
             return
         for twin, lease in list(_leases.items()):
             if lease['until'] <= _monotonic():
+                if lease.get('reconnect'):
+                    # MA already lost this attachment; stop would be refused
+                    # forever. Abandoned reconnect leases need only be forgotten.
+                    _leases.pop(twin, None)
+                    continue
                 try:
                     _stop(twin)
                 except Exception:

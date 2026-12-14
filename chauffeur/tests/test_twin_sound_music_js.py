@@ -24,6 +24,102 @@ const send=async(url,options)=>{requests.push({url,body:JSON.parse(options.body)
 function make(){const ctx=new AudioContext();return {ctx,m:M.createMusicMirror({context:()=>ctx,send,logic:async()=>MusicLogic})};}
 const a={id:'music:a',room:'a',entity_id:'media_player.a',type:'music',at:[0,0,4],t:1,size_ft:1,version:1};
 const b={...a,id:'music:b',room:'b',entity_id:'media_player.b',at:[30,0,4]};
+
+// Drive the real controller's timers without wall-clock sleeps or network.
+function fakeClock(){
+ const original={setTimeout,clearTimeout,setInterval,clearInterval,now:Date.now};
+ let now=0,id=0;const timers=new Map(),delays=[];
+ globalThis.setTimeout=(fn,ms)=>{delays.push(ms);timers.set(++id,{fn,at:now+ms});return id;};
+ globalThis.setInterval=(fn,ms)=>{timers.set(++id,{fn,at:now+ms,interval:ms});return id;};
+ globalThis.clearTimeout=globalThis.clearInterval=id=>timers.delete(id);Date.now=()=>now;
+ const flush=async()=>{for(let i=0;i<80;i++)await Promise.resolve();};
+ return {delays,flush,async tick(ms){const end=now+ms;await flush();
+  while(true){const next=[...timers].filter(([,t])=>t.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;
+   const [id,t]=next;now=t.at;if(t.interval)t.at+=t.interval;else timers.delete(id);t.fn();await flush();
+  }now=end;await flush();},restore(){Object.assign(globalThis,{setTimeout:original.setTimeout,clearTimeout:original.clearTimeout,setInterval:original.setInterval,clearInterval:original.clearInterval});Date.now=original.now;}};
+}
+await test('reconnect rebuilds with 1/2/4 second backoff, caps at four, and renewal retries',async()=>{
+ const clock=fakeClock(),ctx=new AudioContext(),statuses=[];let calls=0,result={state:'pending',reason:'reconnect'};
+ players=[];
+ const m=M.createMusicMirror({context:()=>ctx,logic:async()=>MusicLogic,onStatus:text=>statuses.push(text),
+  send:async url=>({ok:true,json:async()=>{if(url.endsWith('/listen'))calls++;return result;}})});
+ try{m.setEnabled(true);m.select(a);await clock.flush();assert.equal(calls,1);assert.ok(players[0].closed);
+  assert.equal(statuses.at(-1),'Starting\u2026');await clock.tick(999);assert.equal(calls,1);
+  await clock.tick(1);assert.equal(calls,2);await clock.tick(1999);assert.equal(calls,2);
+  await clock.tick(1);assert.equal(calls,3);await clock.tick(3999);assert.equal(calls,3);
+  await clock.tick(1);assert.equal(calls,4);assert.equal(players.length,4);
+  assert.equal(statuses.at(-1),"Couldn't play this here");assert.deepEqual(clock.delays,[1000,2000,4000]);
+  await clock.tick(2999);assert.equal(calls,4);result={state:'playing'};
+  await clock.tick(1);assert.equal(calls,5);assert.equal(players.length,5);
+  result={state:'pending',reason:'reconnect'};m.select({...a,version:2});await clock.flush();
+  assert.equal(calls,6);await clock.tick(1000);assert.equal(calls,7,'new selection resets the cap');
+  result={state:'playing'};await clock.tick(2000);assert.equal(calls,8);
+ }finally{m.setEnabled(false);await clock.tick(4000);await m.dispose();clock.restore();}
+});
+await test('CLOSING socket rebuilds on renewal',async()=>{
+ const {m}=make();players=[];
+ try{m.setEnabled(true);await m.select(a);sockets.at(-1).readyState=2;await m.renew();
+  assert.equal(players.length,2);assert.ok(players[0].closed);
+ }finally{await m.dispose();}
+});
+await test('reconnect backoff cancels on selection change or hidden grace',async()=>{
+ const clock=fakeClock(),ctx=new AudioContext(),calls=[];let result={state:'pending',reason:'reconnect'};
+ const m=M.createMusicMirror({context:()=>ctx,logic:async()=>MusicLogic,
+  send:async(url,options)=>{calls.push({url,body:JSON.parse(options.body)});return {ok:true,json:async()=>result};}});
+ players=[];
+ try{m.setEnabled(true);m.select(a);await clock.flush();assert.equal(calls.length,1);
+  result={state:'playing'};m.select(b);await clock.flush();assert.equal(calls.length,2);
+  assert.equal(calls.at(-1).body.room,'b','a new room need not wait for the old backoff');
+  await clock.tick(1000);assert.equal(calls.length,2,'old backoff was cancelled');
+  result={state:'pending',reason:'reconnect'};m.renew();await clock.flush();assert.equal(calls.length,3);
+  document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));await clock.tick(4000);
+  assert.equal(calls.length,3);assert.equal(players.length,2,'hidden grace cannot rebuild');
+ }finally{document.hidden=false;await m.dispose();clock.restore();}
+});
+await test('stale reconnect reply cannot release a newly selected room',async()=>{
+ const clock=fakeClock(),ctx=new AudioContext();let reply,first=true;
+ const m=M.createMusicMirror({context:()=>ctx,logic:async()=>MusicLogic,
+  send:async()=>({ok:true,json:()=>first?(first=false,new Promise(resolve=>reply=resolve)):Promise.resolve({state:'playing'})})});
+ players=[];
+ try{m.setEnabled(true);m.select(a);await clock.flush();m.select(b);
+  reply({state:'pending',reason:'reconnect'});await clock.flush();
+  assert.equal(players.length,1);assert.ok(!players[0].closed);assert.equal(clock.delays.length,0);
+ }finally{await m.dispose();clock.restore();}
+});
+await test('watchdog rebuilds after eight silent seconds and only once per sixty seconds',async()=>{
+ const clock=fakeClock(),{m}=make();players=[];
+ try{m.setEnabled(true);await m.select(a);let p=players.at(-1);
+  p.isPlaying=false;p.scheduler={audioBufferQueue:[{}],scheduledSources:[{}]};
+  await clock.tick(7999);assert.equal(players.length,1);await clock.tick(1);assert.equal(players.length,2);
+  p=players.at(-1);p.isPlaying=true;p.scheduler={audioBufferQueue:[],scheduledSources:[]};
+  await clock.tick(59999);assert.equal(players.length,2);await clock.tick(1);assert.equal(players.length,3);
+ }finally{await m.dispose();clock.restore();}
+});
+await test('watchdog ignores healthy and unknown fields; stream start resets silence',async()=>{
+ const clock=fakeClock(),{m}=make();players=[];
+ try{m.setEnabled(true);await m.select(a);const p=players[0];
+  await clock.tick(20000);assert.equal(players.length,1,'older players without state fields stay untouched');
+  p.isPlaying=true;p.scheduler={audioBufferQueue:[{}],scheduledSources:[]};
+  await clock.tick(20000);assert.equal(players.length,1);
+  p.scheduler={audioBufferQueue:[],scheduledSources:[{}]};await clock.tick(20000);assert.equal(players.length,1);
+  p.isPlaying=false;p.scheduler.scheduledSources=[];await clock.tick(6000);assert.equal(players.length,1);
+  p.isPlaying=true;await clock.tick(2000);assert.equal(players.length,1,'Stream started gives a new song time');
+  await clock.tick(6000);assert.equal(players.length,1);await clock.tick(2000);assert.equal(players.length,2);
+ }finally{await m.dispose();clock.restore();}
+});
+await test('watchdog is cleared for hidden grace, deselection, disable and unload',async()=>{
+ for(const action of ['hidden','deselect','disable','unload']){
+  const clock=fakeClock(),{m}=make();players=[];
+  try{m.setEnabled(true);await m.select(a);const p=players[0];
+   p.isPlaying=false;p.scheduler={audioBufferQueue:[],scheduledSources:[]};await clock.tick(6000);
+   if(action==='hidden'){document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));}
+   if(action==='deselect')await m.select(null);
+   if(action==='disable')m.setEnabled(false);
+   if(action==='unload')fire(window,'pagehide');
+   await clock.tick(30000);assert.equal(players.length,1,action);
+  }finally{document.hidden=false;await m.dispose();clock.restore();}
+ }
+});
 await test('environment preferences are independent of Sound and legacy Music preference is ignored',()=>{
  stored.clear();stored.set('chf.twin.soundMusic','off');assert.deepEqual(P.readSoundPrefs(),{on:false,env:false,envVolume:.5});
  P.writeSoundPrefs({on:true,envVolume:.3,env:true});assert.deepEqual(P.readSoundPrefs(),{on:true,envVolume:.3,env:true});
@@ -40,6 +136,7 @@ await test('reason text is fixed and title/artist displayed',()=>{
  assert.equal(M.musicStatus({state:'playing',title:'Song',artist:'Artist'}),'Song · Artist');
  assert.equal(M.musicStatus({state:'pending',title:'T'}),'Starting… · T');
  assert.equal(M.musicStatus({state:'pending'}),'Starting…');
+ assert.equal(M.musicStatus({state:'unavailable',reason:'reconnect'}),'Starting…');
 });
 await test('deselection mutes now, stops once after thirty seconds and reselection cancels grace',async()=>{
  const set=globalThis.setTimeout,clear=globalThis.clearTimeout;let now=0,id=0;const timers=new Map();

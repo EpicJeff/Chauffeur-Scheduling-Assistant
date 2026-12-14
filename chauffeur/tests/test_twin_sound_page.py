@@ -41,6 +41,10 @@ if __name__ == '__main__':
     assert response.status_code == 200
     assert 'twin-sound' not in Tags(response.text).ids
     print('PASS editor has no sound controls')
+    view_source = (Path(__file__).resolve().parents[1] / 'static/twin/twin_view.js').read_text(encoding='utf-8')
+    sound_args = view_source.split('const soundArgs = {', 1)[1].split('};', 1)[0]
+    assert re.search(r'\blevel:\s*null\b', sound_args), 'soundArgs declares its shared view level'
+    print('PASS soundArgs declares level')
     if '--screenshots' in sys.argv:
         from playwright.sync_api import sync_playwright
         output = Path(sys.argv[sys.argv.index('--screenshots') + 1])

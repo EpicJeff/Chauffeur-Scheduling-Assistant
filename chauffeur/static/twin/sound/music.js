@@ -4,7 +4,7 @@ const PLAYER_KEY = 'chf.twin.musicPlayerId';
 const REASONS = Object.freeze({no_item: "TV sound can't be mirrored", no_match: 'No match for this track',
   not_ma: "This speaker isn't in Music Assistant", no_token: 'Needs the Music Assistant token', refused: "Couldn't play this here"});
 export function musicStatus(status = {}) {
-  if (status.state === 'pending') return ['Starting…', status.title].filter(Boolean).join(' · ');
+  if (status.state === 'pending' || status.reason === 'reconnect') return ['Starting…', status.title].filter(Boolean).join(' · ');
   return REASONS[status.reason] || [status.title, status.artist].filter(Boolean).join(' · ');
 }
 export function musicIdentity(logic, storage) {
@@ -24,6 +24,8 @@ export function createMusicMirror({context, onStatus = () => {},
   let player, socket, audio, identity, helpers, stream, streamNode, loading, warned = false, timer, beaconUrl;
   let lastRequested = false, epoch = 0, unloaded = false, wasEnabled = false;
   let notMaEntity = null, graceTimer = null;
+  let established = false, reconnectAttempts = 0, retryTimer, retryResolve, watchdog;
+  let lastWatchdogRebuild = -Infinity;
   const voices = new Set(), releases = new Map();
   const base = () => window.chfBase || '/';
   const permitted = () => enabled && !disposed && !document.hidden;
@@ -53,8 +55,44 @@ export function createMusicMirror({context, onStatus = () => {},
     } catch { streamNode?.disconnect(); streamNode = null; warn('[twin-music] MediaStream tap failed; music stays silent.'); }
   }
   const tapReady = () => tap(true);
+  function clearWatchdog() { clearInterval(watchdog); watchdog = null; }
+  function watchAudio(token) {
+    if (watchdog || !selected || !permitted() || graceTimer) return;
+    let silentSince = Date.now(), wasPlaying = player?.isPlaying;
+    watchdog = setInterval(() => {
+      if (token !== epoch || !selected || !permitted() || graceTimer) { clearWatchdog(); return; }
+      const playing = player?.isPlaying, scheduler = player?.scheduler;
+      const queued = scheduler?.audioBufferQueue?.length, scheduled = scheduler?.scheduledSources?.length;
+      if (typeof playing !== 'boolean' || typeof queued !== 'number' || typeof scheduled !== 'number') {
+        silentSince = null; return;
+      }
+      const now = Date.now(), started = playing && wasPlaying === false;
+      wasPlaying = playing;
+      if (started || playing && (queued > 0 || scheduled > 0)) {
+        silentSince = started ? now : null; return;
+      }
+      silentSince ??= now - 2000;
+      if (now - silentSince < 8000 || now - lastWatchdogRebuild < 60000) return;
+      lastWatchdogRebuild = now;
+      clearWatchdog();
+      void (async () => {
+        await releasePlayer();
+        if (token === epoch && selected && permitted() && !graceTimer) schedule();
+      })();
+    }, 2000);
+  }
+  function cancelRetry() {
+    clearTimeout(retryTimer); retryTimer = null;
+    retryResolve?.(); retryResolve = null;
+  }
+  function backoff(ms) {
+    return new Promise(resolve => {
+      retryResolve = resolve;
+      retryTimer = setTimeout(() => { retryTimer = null; retryResolve = null; resolve(); }, ms);
+    });
+  }
   async function ensurePlayer() {
-    if (socket?.readyState === 3) await releasePlayer();
+    if (!loading && established && socket && socket.readyState !== 1) await releasePlayer();
     if (player) return;
     if (loading) return loading;
     loading = (async () => {
@@ -84,6 +122,8 @@ export function createMusicMirror({context, onStatus = () => {},
           const timeout = setTimeout(() => finish(new Error('Audio connection timed out')), 5000);
           socket.addEventListener('open', open, {once: true}); socket.addEventListener('close', close, {once: true});
         });
+        if (socket.readyState !== 1) throw new Error('Audio connection closed');
+        established = true;
         player.setVolume?.(100);
         tap();
       } catch (error) { await releasePlayer(); throw error; }
@@ -91,6 +131,7 @@ export function createMusicMirror({context, onStatus = () => {},
     return loading;
   }
   async function releasePlayer() {
+    clearWatchdog(); established = false;
     try { await player?.disconnect?.(); } catch { /* Already disconnected. */ }
     socket?.close(); player = null; socket = null;
     streamNode?.disconnect(); streamNode = null; stream = null;
@@ -107,6 +148,7 @@ export function createMusicMirror({context, onStatus = () => {},
   function schedule() {
     pending = true;
     if (worker) return worker;
+    reconnectAttempts = 0;
     worker = (async () => {
       while (pending) {
         pending = false;
@@ -119,6 +161,21 @@ export function createMusicMirror({context, onStatus = () => {},
             const entityId = source.entity_id;
             const result = await post('listen', {room: source.room, entity_id: entityId, twin_player_id: identity.id});
             if (token === epoch && permitted()) {
+              if (result.reason === 'reconnect') {
+                status(result);
+                await releasePlayer();
+                if (token !== epoch || !permitted()) continue;
+                if (++reconnectAttempts >= 4) {
+                  pending = false;
+                  status({state: 'unavailable', reason: 'refused'});
+                  continue;
+                }
+                await backoff(1000 * 2 ** (reconnectAttempts - 1));
+                if (token === epoch && permitted()) pending = true;
+                continue;
+              }
+              if (result.state === 'playing') { reconnectAttempts = 0; watchAudio(token); }
+              else clearWatchdog();
               // Keep only an empty/idle reply from erasing this entity's
               // diagnosis. Renewals still discover integrations that recover.
               const empty = !result.reason && (result.state === 'idle' || !result.state && !result.title && !result.artist);
@@ -139,6 +196,7 @@ export function createMusicMirror({context, onStatus = () => {},
     return worker;
   }
   function clearSelection() {
+    clearWatchdog(); cancelRetry();
     clearTimeout(graceTimer); graceTimer = null;
     ++epoch; selected = null; selectedVersion = undefined; selectedEntity = undefined; notMaEntity = null;
     clearInterval(timer); timer = null; mute(); status({});
@@ -146,6 +204,7 @@ export function createMusicMirror({context, onStatus = () => {},
   }
   function visibility() {
     if (!document.hidden || (!selected && !lastRequested && !voices.size)) return;
+    clearWatchdog(); cancelRetry();
     if (!lastRequested) return clearSelection();
     // A quick tab switch keeps the leased copy; stop only if still hidden after the grace.
     mute(); graceTimer ??= setTimeout(() => { graceTimer = null; if (document.hidden) clearSelection(); else schedule(); }, 30000);
@@ -153,6 +212,7 @@ export function createMusicMirror({context, onStatus = () => {},
   function unload() {
     if (unloaded) return;
     unloaded = true;
+    clearWatchdog(); cancelRetry();
     wasEnabled = enabled;
     enabled = false; ++epoch; pending = false; clearInterval(timer); mute();
     clearTimeout(graceTimer); graceTimer = null;
@@ -197,6 +257,7 @@ export function createMusicMirror({context, onStatus = () => {},
       if (source) { clearTimeout(graceTimer); graceTimer = null; }
       if (selected?.id === source?.id && selectedVersion === source?.version && selectedEntity === source?.entity_id) return worker;
       if (notMaEntity !== source?.entity_id) notMaEntity = null;
+      clearWatchdog(); cancelRetry(); reconnectAttempts = 0;
       ++epoch; selected = source; selectedVersion = source?.version; selectedEntity = source?.entity_id;
       clearInterval(timer); timer = null;
       if (!source) {
