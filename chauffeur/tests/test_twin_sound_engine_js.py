@@ -96,16 +96,36 @@ await test('environment routing, toggle, clamp, indoor duck/filter and rain roof
  const frame={machines,weather:{precip:'rain',rate:1,windMps:10}};
  try{await e.enable();const ctx=contexts.at(-1);update(e,frame);assert.equal(e.stats().voices,1);assert.equal(e.stats().types.fan,1);
   const envFilter=ctx.nodes.find(n=>n.kind==='biquad'),envBus=ctx.nodes.find(n=>n.out.includes(envFilter));near(envBus.gain.value,0);e.setEnvironment(true);near(envBus.gain.value,.5);e.setEnvironment(false);
-  assert.equal(envFilter.type,'lowpass');assert.equal(envFilter.out[0],ctx.nodes[0]);
+  const envMaster=envFilter.out[0],master=ctx.nodes[0],compressor=ctx.nodes.find(n=>n.kind==='compressor');
+  assert.equal(envFilter.type,'lowpass');assert.notEqual(envMaster,master);assert.deepEqual(envMaster.out,[compressor]);near(envMaster.gain.value,.7);
   e.setEnvVolume(.4);e.setEnvironment(true);update(e,frame);near(envBus.gain.value,.4);near(envFilter.frequency.value,20000);
   for(const type of ['rain','wind','pool_surface']){assert.equal(e.stats().types[type],1);const voice=voiceRecords.filter(v=>v.type===type).at(-1);
    const gain=voice.output.out[0].out[0],dry=type==='pool_surface'?gain.out[0]:gain;assert.ok(dry.out.includes(envBus),type+' env routing');}
   p.buildings=[{levels:[{id:'L',elevation:0,ceiling:8}],rooms:[{level:'L',polygon:[[-2,-2],[2,-2],[2,2],[-2,2]]}]}];p.revision=1;
   update(e,frame);near(envBus.gain.value,.4*10**(-18/20));near(envFilter.frequency.value,700);assert.equal(voiceRecords.filter(v=>v.type==='rain').at(-1).params.at(-1).roof,1);
+  const fan=voiceRecords.filter(v=>v.type==='fan').at(-1),send=fan.output.out[0].out[0].out[0].out.find(n=>n.out.some(o=>o.kind==='convolver'));
+  for(const level of ['floor','house','building','floor','room',null,undefined]){
+   update(e,{...frame,level});const indoor=!['house','building'].includes(level);
+   near(envBus.gain.value,.4*(indoor?10**(-18/20):1));near(envFilter.frequency.value,indoor?700:20000);
+   assert.equal(voiceRecords.filter(v=>v.type==='rain').at(-1).params.at(-1).roof,indoor?1:0);
+   near(send.gain.value,indoor?.12:0);
+  }
+  update(e,{...frame,level:'house',cameraDistanceFt:400});near(master.gain.value,.7*.25);near(envBus.gain.value*envMaster.gain.value,.7*.4);
   update(e,{...frame,listener:{...listener,position:[10,1.2192,0]}});near(envBus.gain.value,.4);near(envFilter.frequency.value,20000);
   e.setEnvVolume(5);near(envBus.gain.value,1);e.setEnvVolume(-2);near(envBus.gain.value,0);e.setEnvVolume(.4);
   e.setEnvironment(false);near(envBus.gain.value,0);update(e,frame);assert.equal(e.stats().voices,1);assert.equal(e.stats().types.fan,1);
   for(const type of ['rain','wind','pool_surface'])assert.ok(voiceRecords.filter(v=>v.type===type).at(-1).output.stopped);
+ }finally{e.dispose();}
+});
+await test('environment fades off with devices, stays silent through setters, restores on enable and disconnects on dispose',async()=>{
+ const e=createSoundEngine({getPlan:()=>plan(0)});
+ try{e.setEnvironment(true);e.setEnvVolume(.4);await e.enable();update(e,{cameraDistanceFt:400});
+  const ctx=contexts.at(-1),envFilter=ctx.nodes.find(n=>n.kind==='biquad'),envMaster=envFilter.out[0],master=ctx.nodes[0];
+  near(envMaster.gain.value,.7);e.disable();near(master.gain.value,0);near(envMaster.gain.value,0);
+  assert.deepEqual(envMaster.gain.calls.at(-1),master.gain.calls.at(-1));
+  e.setEnvironment(true);e.setEnvVolume(.8);near(envMaster.gain.value,0);
+  await e.enable();near(envMaster.gain.value,.7);near(master.gain.value,.7*.25);
+  e.dispose();assert.deepEqual(envMaster.out,[]);assert.deepEqual(envFilter.out,[]);
  }finally{e.dispose();}
 });
 const gestureTypes=['pointerdown','pointerup','touchend','keydown'];
@@ -424,6 +444,22 @@ await test('real frame hook updates sound once and preserves every scene resourc
  click(root.querySelector('button'));const beforeOff=points;frames=0;view.render();
  assert.equal(points,beforeOff,'turning sound off stops machine point collection');assert.equal(frames,0);
  const ctx=contexts.at(-1);view.live=null;view.dispose();assert.equal(ctx.closed,1);root.remove();
+});
+await test('sound and weather share view levels, yard-room mapping and legacy fallbacks',async()=>{
+ const view=await mountTwin(new Element(),{plan:{units:'ft',materials:{},buildings:[],site:{lot:square(-20,-20,80)}},kit:kit(),tier:'low',bake:false});
+ const levels=view.levels,seen=[];let received;
+ const precipitation=view.precipitation.update,eaves=view.eaves.update;
+ view.precipitation.update=(...args)=>{seen.push(args[3].level);return precipitation(...args);};
+ view.eaves.update=(...args)=>{seen.push(args[2].level);return eaves(...args);};
+ view.sound={stats:()=>({enabled:true}),update:frame=>{received=frame.level;},stop(){}};
+ try{
+  for(const [snapshot,want] of [[{level:'house'},'house'],[{level:'building',building:'b'},'building'],[{level:'floor',building:'b'},'floor'],[{level:'room',building:'b'},'room'],[{level:'room',building:null},'house']]){
+   let reads=0;view.levels={draw(){},snapshot(){reads++;return snapshot;}};seen.length=0;view.render();
+   assert.equal(received,want);assert.deepEqual(seen,[want,want]);assert.equal(reads,1,'one snapshot shared per frame');
+  }
+  view.levels=null;
+  for(const [state,want] of [['ext','house'],['b:L','floor']]){view.state.view=state;seen.length=0;view.render();assert.equal(received,want);assert.deepEqual(seen,[want,want]);}
+ }finally{view.levels=levels;view.dispose();}
 });finish();
 """
 if __name__ == '__main__':
