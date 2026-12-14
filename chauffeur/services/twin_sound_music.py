@@ -3,6 +3,7 @@
 No HA service calls, grouping, volume writes or room playback commands belong
 here. The single maintenance loop in main expires copies abandoned by a page.
 """
+import logging
 import math
 import re
 import threading
@@ -18,6 +19,7 @@ _lock = threading.RLock()
 _leases = {}
 _provider_cache = (0, {})
 _player_cache = (0, [])
+_log = logging.getLogger(__name__)
 TWIN_ID = r'^chauffeur-twin-[A-Za-z0-9_-]+$'
 PROVIDER_URI = r'(spotify|apple_music|tidal|deezer):(?:track:)?([^:]+)'
 MA_URI = r'^(?:[\w-]+--[\w-]+|library)://'
@@ -190,7 +192,11 @@ def listen(room, entity_id, twin_player_id):
     # lock across discovery's registry/state/player-list reads.
     if not ma_api.token():
         return {'state': 'unavailable', 'reason': 'no_token'}
-    pid = _room_player_id(entity_id)
+    try:
+        pid = _room_player_id(entity_id)
+    except Exception:
+        with _lock:
+            return _leases.get(twin, {}).get('status', {'state': 'pending'})
     with _lock:
         # Discovery may take time; recheck before touching any leased queue.
         if not ma_api.token():
@@ -204,14 +210,55 @@ def listen(room, entity_id, twin_player_id):
                     _leases[twin]['until'] = 0
             return {'state': 'unavailable', 'reason': reason}
 
+        def last_status():
+            # Failed reads never renew or revoke a lease. Maintenance still
+            # expires an abandoned copy sixty seconds after its last answer.
+            return _leases.get(twin, {}).get('status', {'state': 'pending'})
+
+        def disable_autofill(lease):
+            if not lease.get('dstm'):
+                if ma_api.command('player_queues/dont_stop_the_music', queue_id=twin,
+                                  dont_stop_the_music_enabled=False) is not None:
+                    lease['dstm'] = True
+
+        def answer(lease, status):
+            if lease:
+                lease['until'] = _monotonic() + 60
+                lease['status'] = status
+            return status
+
+        def queue_next(lease, queue, seekable):
+            # Only direct MA/provider identities: never search metadata for a
+            # future song, which could queue the wrong recording.
+            try:
+                item = (queue.get('next_item') or {}) if seekable and _state(queue) in ('playing', 'paused') else {}
+                uri = (item.get('media_item') or {}).get('uri') or item.get('uri') or ''
+                next_uri = _resolve({}, {'uri': uri}) if (
+                    re.fullmatch(PROVIDER_URI, uri) or re.match(MA_URI, uri)) else None
+                if not next_uri:
+                    lease['next'] = None
+                    return
+                current = queue.get('current_item') or {}
+                current_uri = (current.get('media_item') or {}).get('uri') or current.get('uri') or ''
+                resolved_current = _resolve({}, {'uri': current_uri}) if (
+                    re.fullmatch(PROVIDER_URI, current_uri) or re.match(MA_URI, current_uri)) else None
+                if next_uri in (resolved_current, current_uri, lease.get('uri')):
+                    lease['next'] = None
+                elif next_uri != lease.get('next'):
+                    if ma_api.command('player_queues/play_media', queue_id=twin,
+                                      media=next_uri, option='replace_next', timeout=5) is not None:
+                        lease['next'] = next_uri
+            except Exception:
+                pass  # Best effort: preserve playback and retry next renewal.
+
         if not pid or pid.startswith('chauffeur-twin-'):
             return unavailable('not_ma')
         try:
             player = ma_api.command('players/get', player_id=pid)
             if not isinstance(player, dict):
-                return unavailable('refused')
+                return last_status()
             if not player:
-                # MA answers null for a player it does not know (removed or renamed).
+                # An explicit empty player is distinct from a failed read.
                 return unavailable('not_ma')
             state = _state(player)
             lease = _leases.get(twin)
@@ -226,16 +273,34 @@ def listen(room, entity_id, twin_player_id):
             artist = media.get('artist') or ''
             status = dict(state=state, title=title, artist=artist)
             if state == 'paused':
-                queue = ma_api.command('player_queues/get', queue_id=twin) or {}
+                if lease:
+                    lease.pop('boundary_wait', None)
+                    lease.pop('ahead_wait', None)
+                    lease.pop('starting', None)
+                queue = ma_api.command('player_queues/get', queue_id=twin)
+                if queue is None:
+                    return last_status()
                 if _state(queue) == 'playing' and ma_api.command('player_queues/pause', queue_id=twin) is None:
                     return unavailable('refused')
                 if not lease and _state(queue) in ('playing', 'paused'):
                     lease = _leases[twin] = dict(uri=((queue.get('current_item') or {}).get('media_item') or {}).get('uri'),
-                                                room=room, latency=1.0)
+                                                room=room, latency=1.0, until=_monotonic() + 60)
                 if lease:
-                    lease['until'] = _monotonic() + 60
-                return status
-            queue = ma_api.command('player_queues/get', queue_id=pid) or {}
+                    disable_autofill(lease)
+                    if _state(queue) in ('playing', 'paused'):
+                        try:
+                            room_queue = ma_api.command('player_queues/get', queue_id=pid)
+                            if isinstance(room_queue, dict):
+                                item = (room_queue.get('current_item') or {}) if _state(room_queue) in ('playing', 'paused') else {}
+                                duration = _number(media.get('duration') or item.get('duration') or
+                                                   (item.get('media_item') or {}).get('duration'))
+                                queue_next(lease, room_queue, duration > 0)
+                        except Exception:
+                            pass  # Next-item maintenance cannot prevent a paused answer.
+                return answer(lease, status)
+            queue = ma_api.command('player_queues/get', queue_id=pid)
+            if queue is None:
+                return last_status()
             queue_uri = ((queue.get('current_item') or {}).get('media_item') or {}).get('uri')
             # AirPlay may report an empty URI but full song metadata. Search
             # that item; TV/line-in URIs without metadata cannot be resolved.
@@ -246,43 +311,116 @@ def listen(room, entity_id, twin_player_id):
             uri = _resolve(queue, media)
             if not uri:
                 return unavailable('no_match')
-            twin_queue = ma_api.command('player_queues/get', queue_id=twin) or {}
+            twin_queue = ma_api.command('player_queues/get', queue_id=twin)
+            if twin_queue is None:
+                return last_status()
             twin_uri = ((twin_queue.get('current_item') or {}).get('media_item') or {}).get('uri')
-            same = twin_uri == uri or (lease and lease['uri'] == uri)
+            twin_item = twin_queue.get('current_item') or {}
+            twin_duration = _number(twin_item.get('duration') or (twin_item.get('media_item') or {}).get('duration'))
+            item = (queue.get('current_item') or {}) if _state(queue) in ('playing', 'paused') else {}
+            duration = _number(media.get('duration') or item.get('duration') or
+                               (item.get('media_item') or {}).get('duration'))
+            twin_ahead = bool(lease and twin_uri and twin_uri == lease.get('next') and twin_uri != uri)
+            wait_for_room = (twin_ahead and _state(twin_queue) == 'playing' and uri == lease.get('uri')
+                             and duration > 0 and duration - live_position(position, state) <= 5)
+            if lease and not wait_for_room:
+                lease.pop('ahead_wait', None)
+            if (lease and _state(twin_queue) == 'playing' and twin_uri and twin_uri == lease.get('uri')
+                    and uri == lease.get('next') and uri != twin_uri and twin_duration > 0
+                    and twin_duration - live_position(twin_queue, 'playing') <= 5):
+                # The room reached the boundary first. Let the queued song
+                # advance gaplessly, but restart if the twin remains stuck.
+                waited_since = lease.setdefault('boundary_wait', _monotonic())
+                if _monotonic() - waited_since <= 6:
+                    return answer(lease, status)
+            if lease:
+                lease.pop('boundary_wait', None)
+            if wait_for_room:
+                # Only wait near the room's boundary, and recover if it stalls
+                # or restarts the old song instead of following the twin.
+                waited_since = lease.setdefault('ahead_wait', _monotonic())
+                if _monotonic() - waited_since <= 6:
+                    return answer(lease, status)
+            if lease:
+                lease.pop('ahead_wait', None)
+            same = twin_uri == uri or (lease and lease['uri'] == uri and not twin_ahead)
+            advanced = bool(lease and twin_uri == uri and lease['uri'] != twin_uri
+                            and _state(twin_queue) in ('playing', 'paused'))
             latency = lease['latency'] if lease else 1.0
+            seekable = duration > 0
             started = False
-            # Lease before play, so a timeout/refusal is still stopped and retried.
-            lease = _leases[twin] = dict(uri=uri, room=room, until=_monotonic() + 60, latency=latency)
+            # Keep a refused song change retryable without tearing down a
+            # previously playing lease. First starts retain refusal cleanup.
+            changing = bool(lease and lease.get('uri') and (lease['uri'] != uri or twin_ahead))
+
+            def refused_start():
+                if changing:
+                    return answer(lease, dict(status, state='pending'))
+                return unavailable('refused')
+
+            # Lease before play, so refusals and abandoned starts can be cleaned up.
+            if lease is None:
+                lease = _leases[twin] = dict(uri=None, room=room, until=_monotonic() + 60, latency=latency)
+            disable_autofill(lease)
             if not same or _state(twin_queue) not in ('playing', 'paused'):
+                live = live_position(position, state)
+                if seekable:
+                    if ma_api.command('player_queues/clear', queue_id=twin) is None and twin_item:
+                        return refused_start()
                 start = _monotonic()
-                if ma_api.command('player_queues/play_media', queue_id=twin, media=uri, timeout=5) is None:
-                    return unavailable('refused')
-                deadline = start + 5
+                if ma_api.command('player_queues/play_media', queue_id=twin, media=uri,
+                                  option='add' if seekable else 'replace', timeout=5) is None:
+                    return refused_start()
+                if seekable and ma_api.command('player_queues/play_index', queue_id=twin, index=0,
+                                               seek_position=round(live + latency)) is None:
+                    return refused_start()
+                # The restart went through, so the queued next item is gone. Cleared
+                # only now so a refused restart still reads as twin-ahead and retries.
+                lease.update(uri=uri, room=room, offset=None, starting=start, next=None)
+                deadline = start + 15
                 while True:
                     twin_queue = ma_api.command('player_queues/get', queue_id=twin,
-                                                timeout=max(.1, deadline - _monotonic())) or {}
-                    if _monotonic() > deadline:
-                        return unavailable('refused')
+                                                timeout=max(.1, deadline - _monotonic()))
+                    if twin_queue is None:
+                        return last_status()
                     if _state(twin_queue) == 'playing':
-                        latency = max(0, min(3, _monotonic() - start))
-                        lease['latency'] = latency
                         started = True
                         break
-                    if _monotonic() >= deadline:
+                    remaining = deadline - _monotonic()
+                    if remaining <= 0:
+                        return answer(lease, dict(status, state='pending'))
+                    _sleep(min(.1, remaining))
+            else:
+                if advanced:
+                    lease['offset'] = None
+                    lease['next'] = None  # The twin consumed the previously queued item.
+                    # Leave this song change untouched; refill on its next renewal.
+                    started = True  # Measure on the next renewal; never seek at a song change.
+                if _state(twin_queue) == 'paused':
+                    if ma_api.command('player_queues/play', queue_id=twin) is None:
                         return unavailable('refused')
-                    _sleep(min(.1, deadline - _monotonic()))
-            elif _state(twin_queue) == 'paused':
-                if ma_api.command('player_queues/play', queue_id=twin) is None:
-                    return unavailable('refused')
-                started = True
+                    lease['offset'] = None
+                    started = True
+            if 'starting' in lease and _state(twin_queue) == 'playing':
+                lease['latency'] = max(0, min(3, _monotonic() - lease.pop('starting')))
+            if not advanced:
+                queue_next(lease, queue, seekable)
             live = live_position(position, state)
-            if started or abs(live_position(twin_queue, 'playing') - live) > 2:
-                if ma_api.command('player_queues/seek', queue_id=twin, position=round(live + latency)) is None:
-                    return unavailable('refused')
-            lease['until'] = _monotonic() + 60
-            return status
+            if not started:
+                offset = live_position(twin_queue, 'playing') - live
+                # A large first offset can be a room seek before renewal.
+                # Correct it instead of keeping the jump as the baseline.
+                if seekable and abs(offset - (lease.get('offset') or 0)) > 5:
+                    lease['offset'] = None
+                    if ma_api.command('player_queues/seek', queue_id=twin,
+                                      position=round(live + lease['latency'])) is None:
+                        _log.warning('Twin music drift seek refused')
+                elif lease.get('offset') is None:
+                    lease['offset'] = offset
+            lease.update(uri=uri, room=room)
+            return answer(lease, status)
         except Exception:
-            return unavailable('refused')
+            return last_status()
 
 
 def stop(twin_player_id):

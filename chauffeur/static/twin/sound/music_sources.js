@@ -4,7 +4,7 @@ import { resolveEmitters } from '../live/emitters.js';
 import { isIndoor } from './walls.js';
 
 const caches = new WeakMap();
-export function musicSources(plan, layout, states, stale, out, musicId = null) {
+export function musicSources(plan, layout, states, stale, out, musicId = null, now = Date.now) {
   if (!layout || stale) return;
   const revision = plan.revision ?? plan.rev;
   let cache = caches.get(plan);
@@ -21,7 +21,7 @@ export function musicSources(plan, layout, states, stale, out, musicId = null) {
       for (const id of entities) seen.add(id);
       const at = fixture ? fixture.at || [fixture.position[0] / .3048, -fixture.position[2] / .3048, fixture.position[1] / .3048]
         : markerLotPoint(plan, marker);
-      rows.push({entities, signature: null, source: {id: `music:${entities[0]}`, type: 'music', entity_id: entities[0],
+      rows.push({entities, signature: null, live: null, stamp: 0, source: {id: `music:${entities[0]}`, type: 'music', entity_id: entities[0],
         room: marker.room || marker.device_id || entities[0], at, indoor: isIndoor(plan, at), t: 1, size_ft: 1, version: 0}});
     }
     cache = {layout, revision, rows}; caches.set(plan, cache);
@@ -42,14 +42,21 @@ export function musicSources(plan, layout, states, stale, out, musicId = null) {
     if ((state?.state !== 'playing' && state?.state !== 'paused') || state.stale || state.reachable === false) continue;
     const a = state.attributes || {};
     if (row.source.entity_id !== entity) {
-      row.source.entity_id = entity; row.signature = null;
+      row.source.entity_id = entity; row.signature = null; row.live = null;
     }
     if (state.state === 'paused' && row.source.id !== musicId ||
         String(a.mass_player_id || '').startsWith('chauffeur-twin-') ||
         String(a.friendly_name || '').startsWith('Chauffeur twin')) continue;
-    // Item and playback changes renew immediately; position-only reports wait for the lease renewal.
+    // Compare live positions, so normal HA position refreshes never renew.
     const signature = [state.state, a.media_content_id, a.media_title, a.media_artist].join('|');
-    if (row.signature !== signature) { row.signature = signature; ++row.source.version; }
+    const stamp = now(), updated = Date.parse(a.media_position_updated_at);
+    const validPosition = state.state === 'playing' && typeof a.media_position === 'number' &&
+      Number.isFinite(a.media_position) && Number.isFinite(updated);
+    const live = validPosition ? a.media_position + (stamp - updated) / 1000 : null;
+    const jumped = live !== null && row.live !== null &&
+      Math.abs(live - row.live - (stamp - row.stamp) / 1000) > 5;
+    if (row.signature !== signature || jumped) { row.signature = signature; ++row.source.version; }
+    row.live = live; row.stamp = stamp;
     out.push(row.source);
   }
 }

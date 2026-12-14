@@ -1,6 +1,20 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1132 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1133 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1133 (2026-12-14, unit-tested and proved live in Chrome against the real Music Assistant with a silent stand-in room player; NOT device-verified or listened to on a panel or iOS): the twin's room music now starts, follows and keeps playing.**
+
+Design `docs/design/twin-sound-mode-and-music-fix.md` (piece 2). Live checks on the stand-in room: start 2.3-2.8 s, three natural song ends with 0.0 s twin-only silence, MA next back in about 2 s with no stop, radio within 2.2 s with no seek, a ±8 s room seek followed in 0.5-0.7 s.
+
+- **One positioned start** (`services/twin_sound_music.py`). A song start is `clear`, `play_media(add)` and `play_index` with the room's live position plus the measured start latency; radio and other unseekable items use `play_media(replace)` with no seek. A start waits up to 15 s and answers `pending` ("Starting…") meanwhile; playing beats the deadline.
+- **Failed reads and refused song changes do not stop the twin.** A failed MA read answers the last status; a refused song change (including a failed `clear` while the twin holds a song) stays pending and retries on the next renewal. The twin still stops when the room goes idle or has nothing MA can play (`not_ma`, `no_item`, `no_match`), when a first start or a pause/resume command is refused, when the lease expires, or when the page asks.
+- **Drift is offset-based.** The twin-to-room offset is measured on the first renewal after a start and re-measured after each song change; the twin seeks only when it drifts more than 5 s from that offset, never at a song change.
+- **Gapless song ends.** After a confirmed start the room's next item is queued on the twin (`replace_next`, 5 s timeout; direct MA/provider URIs only, never an item equal to the current one). When the room reaches the end first and the twin has 5 s or less left, the server waits (bounded 6 s) and the twin advances itself; when the twin advances first and the room has 5 s or less left, the server waits for the room (bounded 6 s). Otherwise, such as Previous or a seek back, the twin restarts on the room's song. Twin autofill (`dont_stop_the_music`) is turned off.
+- **Position jumps renew at once** (`static/twin/sound/music_sources.js`): a same-song room seek over 5 s renews the stream; normal HA position refreshes do not, even when the device clock is off from HA's.
+- **Music keeps its own voice** (`static/twin/sound/engine.js`): the external stream reserves one slot in the voice budget instead of competing with generated voices. When it is deselected (faded out of reach), `music.js` keeps the stream for a 30 s grace before asking for a stop; Music off or Sound off stops it at once.
+- **Status in view:** the music status scrolls into view in the Legend the first time it appears.
+- **Tests:** `test_twin_sound_music.py` (94), `test_twin_sound_music_js.py`, `test_twin_sound_engine_js.py`, `test_twin_sound_sources_js.py`, `test_twin_sound_mode_js.py`, `test_twin_sound_contract_js.py`, `test_twin_sound_page.py`.
+- **Known, not fixed here:** after an MA connection error `ma_api` waits 60 s before probing again, so the twin can stay silent for a few seconds after MA comes back; one module lock serialises every twin's `listen`/`stop` and is held through the up-to-15 s start poll; the twin-to-room audible offset varies by about ±1.5 s per start (start positions are whole seconds).
 
 **v2.499.1132 (2026-12-14, node tests plus real-Chromium Legend scenarios on desk, wall and phone; NOT device-verified): Sound is a control in the twin's mode bar, and its settings live in the Legend.**
 
