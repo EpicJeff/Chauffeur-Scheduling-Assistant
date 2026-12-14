@@ -29,9 +29,13 @@ export function templateFootprint(t) {
 // Rectangle, L, T or U describe gross massing: collapse steps shallower than
 // 3 ft, then drop points within 1 ft of a straight run. Inside corners: none, one, or
 // two. A U's two share the notch floor. Opposite-facing concavities describe
-// two offset legs (also L); a T's concavities face the same bar. null when
-// the outline is not rectilinear or has more corners.
+// two offset legs (also L); a T's concavities face the same bar. An otherwise
+// unclassified detailed outline gets one bounded secondary-offset retry.
 export function outlineClass(outline) {
+  return classifyOutline(outline);
+}
+function classifyOutline(outline) {
+  const shallow = 3;
   if (!Array.isArray(outline) || outline.length < 4 || !outline.every(point)) return null;
   const p = outline.map(v => [...v]);
   if (p.length > 1 && p[0].every((n, k) => Math.abs(n - p.at(-1)[k]) < EPS)) p.pop();
@@ -49,7 +53,7 @@ export function outlineClass(outline) {
     for (let i = 0; i < p.length; i++) {
       const [a,b,c,d] = [0,1,2,3].map(j => p[(i+j)%p.length]);
       const axis = Math.abs(a[0]-b[0]) < EPS ? 1 : 0, along = 1-axis;
-      if (Math.abs(a[axis]-b[axis]) >= 3-EPS || Math.abs(a[along]-b[along]) > EPS
+      if (Math.abs(a[axis]-b[axis]) >= shallow-EPS || Math.abs(a[along]-b[along]) > EPS
         || Math.abs(b[axis]-c[axis]) > EPS || Math.abs(c[along]-d[along]) > EPS
         || Math.abs(a[axis]-d[axis]) > EPS) continue;
       for (const j of [(i+1)%p.length,(i+2)%p.length].sort((a,b)=>b-a)) p.splice(j,1);
@@ -62,7 +66,7 @@ export function outlineClass(outline) {
       const depth = Math.abs(c[axis]-b[axis]);
       // Same-direction parallel runs form a shallow offset. Opposing runs
       // bound a notch's width, which says nothing about its depth.
-      if (depth >= 3-EPS || Math.abs(a[axis]-b[axis]) > EPS || Math.abs(c[axis]-d[axis]) > EPS
+      if (depth >= shallow-EPS || Math.abs(a[axis]-b[axis]) > EPS || Math.abs(c[axis]-d[axis]) > EPS
         || (b[along]-a[along])*(d[along]-c[along]) <= 0) continue;
       if (Math.abs(b[along]-a[along]) <= Math.abs(d[along]-c[along])) a[axis] = b[axis] = c[axis];
       else c[axis] = d[axis] = b[axis];
@@ -78,6 +82,10 @@ export function outlineClass(outline) {
       if (len && Math.abs((b[0]-a[0])*(v[1]-a[1]) - (b[1]-a[1])*(v[0]-a[0]))/len <= 1) { p.splice(i, 1); changed = true; break; }
     }
   }
+  return classifyCorners(p);
+}
+function classifyCorners(p, secondary = true) {
+  const shallow = 3;
   if (!outlineRects(p)) return null;
   const sign = Math.sign(signedArea(p)), inner = p.flatMap((v, i) => {
     const a = p[(i+p.length-1)%p.length], b = p[(i+1)%p.length];
@@ -85,7 +93,40 @@ export function outlineClass(outline) {
   });
   if (inner.length === 0) return 'rectangle';
   if (inner.length === 1) return 'L';
-  if (inner.length !== 2) return null;
+  if (inner.length !== 2) {
+    // Permit one secondary offset, never a notch or a series of offsets.
+    // The fixed feet bound also survives compression of the main massing.
+    if (!secondary || inner.length !== 3) return null;
+    const offsets = [], innerSet = new Set(inner);
+    for (let i=0; i<p.length; i++) {
+      // Neither shoulder of a notch is a secondary massing offset.
+      if ((innerSet.has((i+p.length-1)%p.length) && innerSet.has(i))
+        || (innerSet.has((i+1)%p.length) && innerSet.has((i+2)%p.length))) continue;
+      const a=p[(i+p.length-1)%p.length], b=p[i], c=p[(i+1)%p.length], d=p[(i+2)%p.length];
+      const axis=Math.abs(c[0]-b[0])<EPS?1:0, along=1-axis, depth=Math.abs(c[axis]-b[axis]);
+      if (depth < shallow-EPS || depth > 4+EPS || Math.abs(a[axis]-b[axis])>EPS
+        || Math.abs(c[axis]-d[axis])>EPS || (b[along]-a[along])*(d[along]-c[along])<=0) continue;
+      offsets.push({i,axis,along});
+    }
+    if (offsets.length !== 1) return null;
+    const {i,axis,along}=offsets[0], q=p.map(v=>[...v]);
+    const a=q[(i+q.length-1)%q.length], b=q[i], c=q[(i+1)%q.length], d=q[(i+2)%q.length];
+    if (Math.abs(b[along]-a[along])<=Math.abs(d[along]-c[along])) a[axis]=b[axis]=c[axis];
+    else c[axis]=d[axis]=b[axis];
+    q.splice(i,1);
+    // Only remove collinear vertices after this one collapse. Running the
+    // shallow-step pass again can erase a newly shortened notch shoulder.
+    for (let changed=true; changed && q.length>4;) {
+      changed=false;
+      for (let j=0; j<q.length; j++) {
+        const a=q[(j+q.length-1)%q.length], v=q[j], b=q[(j+1)%q.length];
+        if (Math.abs((v[0]-a[0])*(b[1]-v[1])-(v[1]-a[1])*(b[0]-v[0]))<EPS) {
+          q.splice(j,1); changed=true; break;
+        }
+      }
+    }
+    return classifyCorners(q, false);
+  }
   if (Math.abs(inner[0] - inner[1]) === 1 || Math.abs(inner[0] - inner[1]) === p.length - 1) return 'U';
   const facing = inner.map(i => {
     const v=p[i], a=p[(i+p.length-1)%p.length], b=p[(i+1)%p.length];
@@ -116,7 +157,11 @@ export function templateProblems(t) {
   if (outlineClass(foot) !== t.class) bad('class does not match footprint');
   for (const axis of ['x', 'y']) {
     const lines = t.stretch?.[axis], [lo, hi] = axis === 'x' ? [x0, x1] : [y0, y1];
-    if (!Array.isArray(lines) || lines.length < 1 || lines.length > 4 || !lines.every(num)
+    if ('elastic' in t) {
+      const zones = t.elastic?.[axis];
+      if (!validZones(zones) || zones.some(([a,b])=>a < lo+1-EPS || b > hi-1+EPS)) bad('elastic.'+axis);
+      else if (zones.reduce((n,[a,b])=>n+b-a,0) <= (t.max_stretch ?? STRETCH_LIMIT)*(hi-lo)+EPS) bad('elastic.'+axis);
+    } else if (!Array.isArray(lines) || lines.length < 1 || lines.length > 4 || !lines.every(num)
       || lines.some(v => v <= lo + 1 || v >= hi - 1) || new Set(lines).size !== lines.length) bad('stretch.' + axis);
   }
   const building = plan.buildings[0];
@@ -127,15 +172,23 @@ export function templateProblems(t) {
   return errors;
 }
 
-// One coordinate after stretching one axis: the total change is shared
-// equally by the lines, and a value moves by the share of every line it lies
-// beyond. Lines sit in blank wall (no opening, dormer, chimney, porch or roof
-// edge crosses them; stretchPlan's test checks this), so sizes never change.
+// Elastic intervals share delta by their lengths: the map is continuous and
+// linear inside each zone, with rigid translations outside. Numeric arrays
+// retain the legacy equal-share cut map exactly.
+const validZones = zones => Array.isArray(zones) && zones.length > 0 && zones.every((z,i)=>
+  point(z) && z[0] < z[1] && (!i || z[0] >= zones[i-1][1]));
+const mapping = spec => spec?.elastic ?? spec?.stretch ?? spec;
 export function stretchValue(v, lines, total) {
+  if (Array.isArray(lines[0])) {
+    const length = lines.reduce((n,[a,b])=>n+b-a,0);
+    if (total <= -length + EPS) throw new Error('stretchValue: elastic compression would collapse or invert a zone');
+    return v + total*lines.reduce((n,[a,b])=>n+Math.max(0,Math.min(v,b)-a),0)/length-total/2;
+  }
   const share = total / lines.length;
   return v + lines.reduce((n, line) => n + (v > line + EPS ? share : 0), 0) - total / 2;
 }
 export function stretchPoints(points, stretch, [dx, dy]) {
+  stretch = mapping(stretch);
   return points.map(([x, y]) => [stretchValue(x, stretch.x, dx), stretchValue(y, stretch.y, dy)]);
 }
 
@@ -148,7 +201,7 @@ export function pickTemplate(templates, outline, key) {
     const delta = [want[0] - t.frontage_ft, want[1] - t.depth_ft];
     const limit = t.max_stretch ?? STRETCH_LIMIT;
     if (delta.some((d, i) => Math.abs(d) > limit * [t.frontage_ft, t.depth_ft][i] + EPS)) return [];
-    const stretched = area(stretchPoints(templateFootprint(t), t.stretch, delta));
+    const stretched = area(stretchPoints(templateFootprint(t), t, delta));
     return Math.abs(stretched - target) <= AREA_TOLERANCE * target + EPS ? [{template: t, delta, stretched}] : [];
   });
   const same = fits.filter(f => f.template.class === cls), pool = same.length ? same : fits;
@@ -164,13 +217,27 @@ export function pickTemplate(templates, outline, key) {
 // dormer_of, porches and their columns and stairs, chimneys, fixtures, lights.
 // Unknown coordinate fields throw, so a new editor record is never left behind.
 export function stretchPlan(plan, stretch, delta) {
+  stretch = mapping(stretch);
+  const elastic = Array.isArray(stretch?.x?.[0]);
   if (plan?.schema !== 'chauffeur.twin.plan/2' || plan.buildings?.length !== 1
-    || !point(delta) || !['x','y'].every(k => Array.isArray(stretch?.[k]) && stretch[k].length && stretch[k].every(num))) {
-    throw new Error('stretchPlan: expected one plan/2 building, stretch lines and finite deltas');
+    || !point(delta) || !['x','y'].every(k => elastic ? validZones(stretch?.[k]) :
+      Array.isArray(stretch?.[k]) && stretch[k].length && stretch[k].every(num))) {
+    throw new Error('stretchPlan: expected one plan/2 building, stretch lines or elastic zones and finite deltas');
+  }
+  if (elastic && ['x','y'].some((k,i)=>delta[i] <= -stretch[k].reduce((n,[a,b])=>n+b-a,0)+EPS)) {
+    throw new Error('stretchPlan: elastic compression would collapse or invert a zone');
   }
   const move = p => stretchPoints([p], stretch, delta)[0];
   const axis = (v, k) => stretchValue(v, stretch[k], delta[k === 'x' ? 0 : 1]);
   const rect = r => [...move(r.slice(0, 2)), ...move(r.slice(2, 4))];
+  const fixedRect = (r, centre=[(r[0]+r[2])/2,(r[1]+r[3])/2]) => {
+    const p=move(centre);return r.map((v,k)=>v+p[k%2]-centre[k%2]);
+  };
+  const sections=plan.buildings[0].roof?.sections||[], dormerCentres=new Map();
+  if(elastic)for(const s of sections.filter(s=>s.dormer_of||/dormer/.test(s.roof_group||s.id||''))){
+    const key=s.roof_group||s.id,group=sections.filter(v=>(v.roof_group||v.id)===key);
+    if(key)dormerCentres.set(key,[0,1].map(k=>(Math.min(...group.map(v=>v.rect[k]))+Math.max(...group.map(v=>v.rect[k+2])))/2));
+  }
   // Explicit field vocabulary. Unknown data is inspected even for [0,0]: an
   // identity request must not hide a coordinate which a later fit would lose.
   // Non-coordinate metadata is opaque; dimensions/vectors keep their units.
@@ -209,8 +276,18 @@ export function stretchPlan(plan, stretch, delta) {
         }));
       }
       else if (pts.has(key) && point(v)) out[key] = move(v);
+      else if (elastic && context === 'walls' && key === 'footprint' && Array.isArray(v) && v.every(point)) {
+        out[key] = v.map(p=>{
+          const e = Math.hypot(...p.map((n,k)=>n-value.from[k])) <= Math.hypot(...p.map((n,k)=>n-value.to[k])) ? value.from : value.to;
+          return move(e).map((n,k)=>n+p[k]-e[k]);
+        });
+      }
       else if (polys.has(key) && Array.isArray(v) && v.every(point)) out[key] = v.map(move);
-      else if (rects.has(key) && Array.isArray(v) && v.length === 4 && v.every(num)) out[key] = rect(v);
+      else if (rects.has(key) && Array.isArray(v) && v.length === 4 && v.every(num)) {
+        const centre=dormerCentres.get(value.roof_group||value.id);
+        out[key] = elastic && key !== 'dormer_of' && (centre || value.dormer_of || ['chimneys','fixtures','lights','dormers'].includes(context))
+          ? fixedRect(v,centre) : rect(v);
+      }
       else if (['x','x0','x1','to_x'].includes(key) && num(v)) out[key] = axis(v,'x');
       else if (['y','y0','y1','to_y'].includes(key) && num(v)) out[key] = axis(v,'y');
       else if (key === 'at' && num(v) && context === 'openings') out[key] = v; // remeasure below

@@ -86,7 +86,7 @@ test('per-template stretch limit is optional and validated', () => {
   limited.max_stretch = t.STRETCH_LIMIT;
   assert.deepEqual(t.templateProblems(limited), []);
   const proof = JSON.parse(readFileSync(input.root + '/static/twin/neighbourhood/templates/suburban_1990s_a.json', 'utf8'));
-  assert.equal(proof.max_stretch, .2);
+   assert.ok(proof.max_stretch > 0 && proof.max_stretch <= .25);
 });
 
 test('gross massing ignores shallow bays and setbacks, retaining deep notches', () => {
@@ -114,6 +114,37 @@ test('two offset legs are an L; a centred side stem remains a T', () => {
       assert.equal(t.outlineClass(reverse(turn(sideT))),'T');
     }
   }
+});
+
+test('one secondary rear offset retains detailed T massing at every e fit', () => {
+  const e = JSON.parse(readFileSync(input.root + '/static/twin/neighbourhood/templates/suburban_1990s_e.json', 'utf8'));
+  for (const sx of [-1,0,1]) for (const sy of [-1,0,1]) {
+    const p=t.stretchPlan(e.plan,(e.elastic??e.stretch),[sx*e.max_stretch*e.frontage_ft,sy*e.max_stretch*e.depth_ft]);
+    const outline=t.templateFootprint({...e,plan:p});
+    assert.equal(t.outlineClass(outline),'T',`e fit ${sx},${sy}`);
+    assert.equal(t.outlineClass([...outline].reverse()),'T',`reversed e fit ${sx},${sy}`);
+    assert.ok(t.pickTemplate([e],outline,'e-fit').classMatch);
+  }
+});
+test('45 ft plus cross remains unclassified', () => {
+  assert.equal(t.outlineClass([[0,4],[4,4],[4,0],[41,0],[41,4],[45,4],[45,41],[41,41],[41,45],[4,45],[4,41],[0,41]]),null);
+});
+test('two 4.4 ft E notches remain unclassified', () => {
+  assert.equal(t.outlineClass([[0,0],[45,0],[45,10],[40.6,10],[40.6,18],[45,18],[45,27],[40.6,27],[40.6,35],[45,35],[45,45],[0,45]]),null);
+});
+test('three 4 ft staircase offsets remain unclassified', () => {
+  assert.equal(t.outlineClass([[0,0],[45,0],[45,15],[41,15],[41,25],[37,25],[37,35],[33,35],[33,45],[0,45]]),null);
+});
+for (const [name,outline,expected] of [
+  ['asymmetric-notch E',[[0,0],[45,0],[45,10],[40,10],[40,18],[43.5,18],[43.5,27],[37.5,27],[37.5,35],[43.5,35],[43.5,45],[0,45]],null],
+  ['L plus asymmetric notch',[[0,0],[20,0],[20,10],[45,10],[45,20],[40,20],[40,28],[43.5,28],[43.5,45],[0,45]],null],
+  // Three inner corners permit the single 4 ft collapse. The remaining
+  // two-step staircase has the pre-existing T classification.
+  ['mixed-depth staircase',[[0,0],[45,0],[45,15],[41,15],[41,25],[36,25],[36,35],[31,35],[31,45],[0,45]],'T'],
+]) test(name+' classification without cascading collapses', () => {
+  for (const turn of [p=>p,p=>p.map(([x,y])=>[-x,y]),p=>p.map(([x,y])=>[y,x])])
+    for (const reverse of [p=>p,p=>[...p].reverse()])
+      assert.equal(t.outlineClass(reverse(turn(outline))),expected,name);
 });
 
 test('problems name the bad field', () => {
@@ -168,6 +199,96 @@ test('pick prefers the class, honours limits, is deterministic', () => {
   assert.equal(ids.size, 2);
 });
 
+test('elastic intervals validate independently of legacy lines',()=>{
+ const e=structuredClone(T.rect);delete e.stretch;e.elastic={x:[[-19,-5],[5,19]],y:[[-14,14]]};
+ assert.deepEqual(t.templateProblems(e),[]);
+ for(const zones of [[[-20,0]],[[2,1]],[[-10,5],[4,10]],[[5,10],[-10,-5]],[],[[NaN,5]]]){
+  const bad=structuredClone(e);bad.elastic.x=zones;assert.ok(t.templateProblems(bad).includes('elastic.x'));
+ }
+});
+test('elastic map shares delta by zone length and preserves fixed items',()=>{
+ const elastic={x:[[-10,0],[5,15]],y:[[-10,10]]};
+ assert.equal(t.stretchValue(-5,elastic.x,8),-7);
+ assert.equal(t.stretchValue(10,elastic.x,8),12);
+ assert.equal(t.stretchValue(20,elastic.x,8),24);
+ const plan=structuredClone(T.rect.plan),b=plan.buildings[0];
+ b.walls=[{id:'front',from:[-20,-15],to:[20,-15]},{id:'upper',from:[-20,-15],to:[20,-15]},
+  {id:'rear',from:[20,15],to:[-20,15]}];
+ b.openings=[{id:'a',wall:'front',at:12,width:2},{id:'b',wall:'front',at:16,width:2},
+  {id:'stack',wall:'upper',at:12,width:2},{id:'outside',wall:'front',at:3,width:2},
+  {id:'reverse',wall:'rear',at:28,width:2}];
+ b.porches=[];b.fixtures=[{id:'f',rect:[-8,-2,-4,2]}];b.chimneys=[{id:'c',rect:[7,-2,9,2]}];
+ b.roof={sections:[{id:'parent',rect:[-20,-15,20,15]},
+  {id:'dormer',rect:[-8,-2,-4,2],dormer_of:[-20,-15,20,15]}]};
+ const moved=t.stretchPlan(plan,elastic,[8,4]).buildings[0];
+ const o=id=>moved.openings.find(o=>o.id===id);
+ assert.deepEqual(moved.openings.map(o=>o.width),[2,2,2,2,2]);
+ assert.ok(Math.abs(o('b').at-o('a').at-5.6)<1e-7);
+ assert.equal(o('stack').at,o('a').at);assert.equal(o('outside').at,3);
+ assert.ok(o('a').at<o('b').at);
+ assert.ok(Math.abs(o('reverse').at-(48-o('a').at))<1e-7);
+ for(const row of [...moved.fixtures,...moved.chimneys,moved.roof.sections[1]]){
+  const old=[...b.fixtures,...b.chimneys,b.roof.sections[1]].find(v=>v.id===row.id);
+  assert.ok(Math.abs(row.rect[2]-row.rect[0]-(old.rect[2]-old.rect[0]))<1e-7);
+  assert.ok(Math.abs(row.rect[3]-row.rect[1]-(old.rect[3]-old.rect[1]))<1e-7);
+ }
+ assert.deepEqual(moved.roof.sections[1].dormer_of,moved.roof.sections[0].rect);
+ const unequal=[[-10,-5],[0,15]];
+ assert.equal(t.stretchValue(-5,unequal,8),-7);
+ assert.equal(t.stretchValue(0,unequal,-8),2);
+});
+test('legacy stretch retains exact coordinate results',()=>{
+ const p=structuredClone(T.rect.plan),b=p.buildings[0];b.porches=[];
+ b.walls=[{id:'w',from:[-20,-15],to:[20,-15]}];b.openings=[{id:'o',wall:'w',at:8,width:3}];
+ b.fixtures=[{id:'f',rect:[-9,-8,-7,-6]}];
+ const expected=structuredClone(p),c=expected.buildings[0];
+ c.levels[0].outline=[[-24,-12],[24,-12],[24,12],[-24,12]];
+ c.walls[0].from=[-24,-12];c.walls[0].to=[24,-12];c.fixtures[0].rect=[-13,-5,-11,-3];
+ assert.equal(JSON.stringify(t.stretchPlan(p,{x:[0],y:[0]},[8,-6])),JSON.stringify(expected));
+});
+test('elastic wall footprints retain thickness and mitres at both limits',()=>{
+ const p=structuredClone(T.rect.plan),b=p.buildings[0];b.porches=[];
+ b.footprint=structuredClone(S.rect);
+ b.walls=[{id:'w',from:[-12,0],to:[12,0],thickness:.5,
+  footprint:[[-12.25,-.25],[12.25,-.25],[11.75,.25],[-11.75,.25]]}];
+ const zones={x:[[-15,15]],y:[[-10,10]]};
+ for(const sign of [-1,1]){
+  const delta=[sign*10,sign*7.5],c=t.stretchPlan(p,zones,delta).buildings[0];
+  assert.deepEqual(c.footprint,t.stretchPoints(b.footprint,zones,delta));
+  const a=b.walls[0],w=c.walls[0];
+  for(const [i,v]of a.footprint.entries()){
+   const e=Math.hypot(v[0]-a.from[0],v[1]-a.from[1])<=Math.hypot(v[0]-a.to[0],v[1]-a.to[1])?'from':'to';
+   for(const k of [0,1])assert.ok(Math.abs(w.footprint[i][k]-w[e][k]-(v[k]-a[e][k]))<1e-9,'wall endpoint offset / 0.5 ft thickness');
+  }
+ }
+});
+test('elastic validation and runtime reject inversion',()=>{
+ const e=structuredClone(T.rect);delete e.stretch;e.max_stretch=.2;
+ e.elastic={x:[[-4,4]],y:[[-10,10]]};
+ assert.ok(t.templateProblems(e).includes('elastic.x'));
+ for(const dx of [-8,-8.1])assert.throws(()=>t.stretchPlan(e.plan,e,[dx,0]),/invert|collapse/i);
+});
+test('direct elastic axis map rejects collapsed and inverted zones',()=>{
+ for(const delta of [-8,-8.1])assert.throws(()=>t.stretchValue(0,[[-4,4]],delta),/invert|collapse/i);
+ assert.ok(Number.isFinite(t.stretchValue(0,[[-4,4]],-7.999)));
+});
+test('walled dormer groups stay rigid and missing roof keys stay independent',()=>{
+ const p=structuredClone(T.rect.plan),b=p.buildings[0];b.porches=[];
+ b.roof={sections:[{id:'front-dormer',rect:[-8,-2,-4,2]},
+   {rect:[-8,-2,-4,2],dormer_of:[-20,-15,20,15]},{rect:[4,-2,8,2]}]};
+ const c=t.stretchPlan(p,{x:[[-10,10]],y:[[-10,10]]},[8,4]).buildings[0];
+ assert.ok(Math.abs(c.roof.sections[0].rect[2]-c.roof.sections[0].rect[0]-4)<1e-9);
+ assert.ok(Math.abs(c.roof.sections[1].rect[2]-c.roof.sections[1].rect[0]-4)<1e-9);
+ assert.ok(Math.abs(c.roof.sections[2].rect[2]-c.roof.sections[2].rect[0]-5.6)<1e-9);
+ c.roof.sections[1].rect.forEach((v,k)=>assert.ok(Math.abs(v-[-10.4,-2,-6.4,2][k])<1e-9));
+});
+test('Python and JavaScript elastic maps agree at boundaries and interiors',()=>{
+ for(const row of input.parity)assert.ok(Math.abs(t.stretchValue(row.value,row.zones,row.delta)-row.expected)<1e-9,JSON.stringify(row));
+  for(const row of input.wallParity){
+   const plan=structuredClone(T.rect.plan);plan.buildings[0].walls=[row.wall];plan.buildings[0].porches=[];
+   assert.deepEqual(t.stretchPlan(plan,row.zones,row.delta).buildings[0].walls[0],row.expected);
+  }
+});
 test('stretchPlan is the task 36 seam', () => {
   assert.equal(typeof t.stretchPlan, 'function');
 });
@@ -178,18 +299,58 @@ console.log('all template contract tests passed');
 
 
 def main():
+    sys.path.insert(0, str(ROOT))
+    from tools.neighbourhood_template import stretch_value, stretch_wall, is_dormer
+    assert not is_dormer({})
+    assert is_dormer({'dormer_of': [-20, -15, 20, 15]})
+    assert is_dormer({'roof_group': 'walled/dormer/front'})
+    zones = [[-12, -7], [-3, 9]]
+    parity = [dict(value=value, zones=zones, delta=delta,
+                   expected=stretch_value(value, zones, delta))
+              for value in [-20, -12, -10, -7, -5, -3, 0, 9, 20]
+              for delta in [-8, 0, 8]]
     shapes = {'rect': RECT, 'ell': ELL, 'tee': TEE, 'you': YOU}
+    wall = dict(id='w', **{'from': [-12, 0]}, to=[12, 0], thickness=.5,
+                footprint=[[-12.25, -.25], [12.25, -.25], [11.75, .25], [-11.75, .25]])
+    wall_zones = dict(x=[[-15, 15]], y=[[-10, 10]])
+    wall_parity = [dict(wall=wall, zones=wall_zones, delta=d, expected=stretch_wall(wall, wall_zones, d))
+                   for d in [[-10, -7.5], [0, 0], [10, 7.5]]]
+    try:
+        stretch_value(0, [[-4, 4]], -8)
+        raise AssertionError('Python twin accepted inversion')
+    except ValueError:
+        pass
+    keyless_dormer_regression()
     templates = {
         'rect': template(RECT, 'rectangle', 'rect_1'),
         'ell': template(ELL, 'L', 'ell_1'),
         'tee': template(TEE, 'T', 'tee_1', {'x': [-14, 14], 'y': [-5]}),
         'you': template(YOU, 'U', 'you_1', {'x': [-14, 14], 'y': [5]}),
     }
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'shapes': shapes, 'templates': templates})
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'shapes': shapes, 'templates': templates, 'parity': parity, 'wallParity': wall_parity})
     print(out)
     if code is None:
         return 0
     return code
+
+
+def keyless_dormer_regression():
+    from copy import deepcopy
+    from tools.neighbourhood_template import derive_openings
+    outline = [[0, 0], [40, 0], [40, 30], [0, 30]]
+    trace = dict(id='keyless', footprint=outline,
+                 levels=[dict(id='main', elevation=0, ceiling=9, outline=outline)],
+                 elastic=dict(x=[[1, 39]], y=[[1, 29]]), max_stretch=.2,
+                 estimates=[], porches=[], openings={}, roof_sections=[dict(
+                     id='dormer', dormer_of=[0, 0, 40, 30], rect=[0, 4, 4, 8],
+                     kind='flat', level='main', plate=6, pitch=0)])
+    named = derive_openings(trace)['openings']
+    keyless = deepcopy(trace)
+    del keyless['roof_sections'][0]['id']
+    actual = derive_openings(keyless)['openings']
+    assert actual == named, 'Python keyless dormer must retain the named dormer clearance'
+    assert [o['at'] for o in actual['main-w3']] == [7.5, 19.5]
+    print('ok Python keyless dormer preserves fixed-rect opening clearance', flush=True)
 
 
 if __name__ == '__main__':

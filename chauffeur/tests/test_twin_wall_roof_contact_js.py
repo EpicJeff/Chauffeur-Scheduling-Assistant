@@ -80,7 +80,8 @@ for (const sameLevel of [false,true,'derived']) for (const centred of [false,tru
 // A surviving same-level roof blocks slab fill only under its overhang.
 // Just outside either coverage edge the band must reach the slab, rather
 // than ramping down across a whole uniformly sampled wall segment.
-for (const porchEnd of [40,36,39]) for (const centred of [false,true]) {
+const coverageFailures=[];
+for (const porchEnd of [40,36,39.2,39]) for (const centred of [false,true]) {
  const body=structuredClone(b);
  body.levels=body.levels.filter(l=>l.id!=='garage');
  body.levels[0].outline=[[0,0],[20,0],[20,6],[40,6],[40,40],[20,40],[20,29],[0,29]];
@@ -94,13 +95,16 @@ for (const porchEnd of [40,36,39]) for (const centred of [false,true]) {
   const dx=w.to[0]-w.from[0],dy=w.to[1]-w.from[1],len=Math.hypot(dx,dy),n=[-dy/len*.25,dx/len*.25];
   w.footprint=[w.from.map((v,i)=>v+n[i]),w.to.map((v,i)=>v+n[i]),w.to.map((v,i)=>v-n[i]),w.from.map((v,i)=>v-n[i])];
  }
- // Exercise a connected wall's mitred end beyond its authored centreline.
- // Coverage ending at x=40 must keep that entire extension blocked too.
- if(porchEnd===39&&centred){
-  const w=body.walls.find(w=>w.id==='front-away');
-  w.footprint[1][0]+=.25;w.footprint[2][0]+=.25;
+ // Exercise both a connected mitre and a legacy concave-corner extension.
+ if(porchEnd>=39&&porchEnd<40){
+  if(centred){
+   const w=body.walls.find(w=>w.id==='front-away');
+   w.footprint[1][0]+=.25;w.footprint[2][0]+=.25;
+  }else body.walls.push({id:'concave-return',level:'main',from:[40,6],to:[40,4],height:9,thickness:.5,exterior:true});
   body.levels.find(l=>l.id==='upper').outline=rect(20,5,41,40);
  }
+ // The opening introduces a second wall cut just 5e-6 ft beyond coverage.
+ if(porchEnd===36)body.openings.push({id:'near-cut',wall:'front-away',at:37.000005-22-.25,width:.5,sill:1,head:2,kind:'window'});
  const plan={schema:'chauffeur.twin.plan/2',units:'ft',site:{},materials:{},buildings:[body]};
  const out=buildTwin(plan,{materials:{}},'high',{viewing:true});await out.ready;
  try {
@@ -115,11 +119,30 @@ for (const porchEnd of [40,36,39]) for (const centred of [false,true]) {
    assert.ok(ray(x,z).length,`slab coverage transition hole at ${x},6,${z}; porchEnd=${porchEnd}; centred=${centred}`);
   for(const x of [coverStart,...(coverEnd<40?[coverEnd]:[])])
    assert.equal(ray(x,slab-.01).length,0,`coverage-edge vertex must stay below the slab band at ${x}; centred=${centred}`);
-  if(porchEnd===39&&centred)
-   assert.equal(ray(40.1,slab-.01).length,0,'coverage at wall end must block slab fill on the corner extension');
+  if(porchEnd===39.2){
+   assert.equal(ray(40.1,slab-.01).length,0,'coverage inside the corner extension must block slab fill');
+   assert.ok(ray(40.21,slab-.01).length,'corner extension past actual coverage must fill');
+  }
+  if(porchEnd===39)
+   assert.ok(ray(40.1,slab-.01).length,'exact-edge coverage must leave the corner extension filled');
+  if(porchEnd===36){
+   const tops=[];
+   for(const mesh of meshes)for(const r of mesh.userData.snapRanges||[]){
+    if(r.pieceId!=='front-away'||r.kind!=='wall')continue;
+    const pos=mesh.geometry.attributes.position;
+    for(let i=r.start;i<r.start+r.count;i++){
+     const p=new THREE.Vector3().fromBufferAttribute(pos,i).applyMatrix4(mesh.matrixWorld);
+     if(Math.abs(p.x/ft-37.000005)<2e-6)tops.push(p.y/ft);
+    }
+   }
+   assert.ok(tops.length,'near-coincident opening cut reaches actual wall geometry');
+   assert.ok(Math.max(...tops)<slab-.05,'cuts 5e-6 ft apart must share the blocked slab-band height');
+  }
   console.log(`ok slab coverage steps, porchEnd=${porchEnd}, ${centred?'centred':'legacy'} wall faces`);
- } finally {disposeBuiltTwin(out);}
+ } catch(error){coverageFailures.push(`${porchEnd}/${centred}: ${error.message}`);console.log('FAIL coverage',coverageFailures.at(-1));}
+ finally {disposeBuiltTwin(out);}
 }
+assert.deepEqual(coverageFailures,[]);
 
 """
 

@@ -17,7 +17,7 @@ import { installOpeningPatch } from './opening_patch.js';
 import { structurePatch, groundStructureScope, structurePreview, unionStructureScopes, installPatchCover, structureGuttersCovered, structurePorchesCovered } from './structure_patch.js';
 import { span as editSpan } from './edit_timing.js';
 import { heightAt } from './twin_roof.js';
-import { groundAt, buildingGround, buildingBase } from './twin_ground.js';
+import { groundAt, groundSamples, buildingGround, buildingBase } from './twin_ground.js';
 import { buildYard, yardKey, yardMaterialKey, yardPartKeys } from './twin_yard.js';
 import { applyYardLook } from './yard_look.js';
 import { applyWaterLook } from './effects/water_surface.js';
@@ -58,6 +58,8 @@ import { createSeasonTouches } from './sky/season_touches.js';
 import { mountTimeScrub, mountNightBrightness } from './sky/time_scrub.js';
 import { defaultStage, mountStageSettings } from './stage_settings.js';
 import { mountNeighbourhood } from './neighbourhood/view.js';
+import { createNeighbourhoodSwitch } from './neighbourhood/switch.js';
+import { mountNeighbourhoodControl } from './neighbourhood/control.js';
 import { mountNeighbourhoodDrawer } from './neighbourhood/drawer.js';
 import { autoReadStyle } from './neighbourhood/style_read.js';
 import { mountWeatherSettings } from './weather_settings.js';
@@ -236,6 +238,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   scene.add(sun, sun.target, moon, moon.target, ambient);
   let yardGroup = null;
   let neighbourhood = null, neighbourhoodReady = false;
+  let neighbourhoodSwitch = null;
   const sky = createSky(renderer3, {tier, clouds}), environment = sky.environment;
   const stageHaze = installStageHaze(scene, sky);
   const cloudShadow = installCloudShadow(scene, clouds);
@@ -262,7 +265,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     cloudShadow.set({centre:value.centre.map(v => v*FT), radius:value.radius*FT});
     precipitation.setStage({centre:value.centre.map(v => v*FT), radius:value.radius*FT});
     seasonTouches.setStage({centre:value.centre.map(v => v*FT), radius:value.radius*FT});
-    neighbourhood?.setStage(value, {plan:nextPlan});
+    // A pending mount already uses stageFor(data). An old deferred yard must
+    // not replace that build with the off-stage radius before it attaches.
+    if(neighbourhoodReady || !neighbourhoodSwitch?.busy)neighbourhood?.setStage(
+      !neighbourhoodReady && neighbourhood?.data?.status==='ready'
+        ? stageForPlan(nextPlan,neighbourhood.data,true) : value, {plan:nextPlan});
   }
   syncStage(plan);
   scene.add(sky.object);
@@ -605,7 +612,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     }
     const yard = !buildingId && [...(plan.site?.yard_rooms || []), ...(plan.site?.mow_zones || [])].find(r => r.id === id);
     if (yard) {
-      const geometry = new THREE.BufferGeometry().setFromPoints([...yard.polygon, yard.polygon[0]].map(p =>
+      const points = yard.polygon.slice();
+      if (points.length > 1 && points[0][0] === points.at(-1)[0] && points[0][1] === points.at(-1)[1]) points.pop();
+      const loop = points.flatMap((a, i) => groundSamples(plan, a, points[(i + 1) % points.length])
+        .sort((p, q) => Math.hypot(p[0] - a[0], p[1] - a[1]) - Math.hypot(q[0] - a[0], q[1] - a[1])).slice(0, -1))
+        .filter((p, i, all) => !i || p[0] !== all[i - 1][0] || p[1] !== all[i - 1][1]);
+      if (loop.length > 1 && loop[0][0] === loop.at(-1)[0] && loop[0][1] === loop.at(-1)[1]) loop.pop();
+      const geometry = new THREE.BufferGeometry().setFromPoints([...loop, loop[0]].map(p =>
         new THREE.Vector3(p[0], groundAt(plan, ...p) + .06, -p[1])));
       const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ fog: false, color: accent, transparent: true, opacity: isHover ? .4 : .65, depthTest: false }));
       Object.assign(line.userData, { pieceId: id, kind: pick.kind === 'mow_zones' ? 'mow_zones' : 'yard_room' });
@@ -1180,6 +1193,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     hasGrassBlades() { const grass = yardGroup?.userData.grass; return grass ? grass.draws > 0 : undefined; },
     get stage() { return stageForPlan(plan); },
     get neighbourhood() { return neighbourhood; },
+    get neighbourhoodEnabled() { return neighbourhoodSwitch?.enabled || false; },
+    get neighbourhoodBusy() { return neighbourhoodSwitch?.busy || false; },
+    setNeighbourhoodEnabled(on) { return neighbourhoodSwitch?.setEnabled(on) || Promise.resolve(); },
+    subscribeNeighbourhood(listener) { return neighbourhoodSwitch?.subscribe(listener) || (() => {}); },
     reloadNeighbourhood() { return neighbourhood?.reload(); },
     get timeHour() {
       if (state.time === 'scrub') return state.previewHour;
@@ -3315,7 +3332,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       view.materialWatcher?.stop();
       view.plantWatcher?.stop();
       view.planWatcher?.stop();
-      view.neighbourhoodWatcher?.stop(); view.neighbourhoodDrawer?.stop(); neighbourhood?.dispose();
+      view.neighbourhoodControl?.stop();
+      void neighbourhoodSwitch?.stop(); view.neighbourhoodDrawer?.stop();
       for (const release of [...materialBindings.values()]) release();
       view.levels?.stop();
       clearInterval(timeTimer); clearTimeout(previewIdle);
@@ -3764,41 +3782,65 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     await view.rebuild(plan);
     // Independent of the house root: full rebuilds and bake copies cannot
     // adopt, merge, or dispose this distant scenery.
-    const neighbourMaterials=new Map();
-    const neighbourRole=r=>{
-      const key='role:'+r;
-      if(!neighbourMaterials.has(key))neighbourMaterials.set(key,kitMaterial(r,kit,tier));
-      return neighbourMaterials.get(key);
-    };
-    neighbourhood = mountNeighbourhood(scene, {plan,kit,tier,stage:stageForPlan(plan),
-      materialFor(id,role) {
-        const m=materialSlot({id},role,kit,tier,neighbourMaterials,neighbourRole);
-        // Swept neighbourhood materials must also leave the provider cache so
-        // switching back to a finish creates a fresh, live library instance.
-        m.addEventListener('dispose',()=>{
-          for(const [key,value] of neighbourMaterials)if(value===m)neighbourMaterials.delete(key);
-        });
-        const ref=kit.materials?.[id]||Object.values(kit.materials||{}).find(r=>(r.id||r.asset)===id);
-        return {material:m,colour:manifest(kit)[id]?.color||manifest(kit)[ref?.id||ref?.asset]?.color||ref?.color||null};
+    function neighbourhoodChanged(handle) {
+      if(disposed || handle!==neighbourhood)return;
+      handle?.setNightGlow(state.unlit?0:(timeLook?.windowGlow??0)*view.emitterGain);
+      neighbourhoodReady=!!(handle?.group.parent||handle?.capturing);
+      syncStage(plan);
+      // Existing part keys replace only terrain on a ready/gone transition.
+      if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan)}))deferYard(plan,revision);
+      handle?.setWireframe(['wireframe','clay'].includes(state.viewMode));
+      reflections.invalidateExclusions?.();
+      el.dispatchEvent(new CustomEvent('twinneighbourhoodchange',{detail:handle?.data??null,bubbles:true}));
+      if(handle)autoReadStyle(view,handle);
+      if(!view.looping)render();
+    }
+    const materialCaches = new WeakMap();
+    neighbourhoodSwitch = createNeighbourhoodSwitch({
+      mount() {
+        const neighbourMaterials=new Map();
+        const neighbourRole=r=>{
+          const key='role:'+r;
+          if(!neighbourMaterials.has(key))neighbourMaterials.set(key,kitMaterial(r,kit,tier));
+          return neighbourMaterials.get(key);
+        };
+        neighbourhood = mountNeighbourhood(scene, {plan,kit,tier,stage:stageForPlan(plan),
+          materialFor(id,role) {
+            const m=materialSlot({id},role,kit,tier,neighbourMaterials,neighbourRole);
+            // Swept neighbourhood materials must also leave the provider cache so
+            // switching back to a finish creates a fresh, live library instance.
+            m.addEventListener('dispose',()=>{
+              for(const [key,value] of neighbourMaterials)if(value===m)neighbourMaterials.delete(key);
+            });
+            const ref=kit.materials?.[id]||Object.values(kit.materials||{}).find(r=>(r.id||r.asset)===id);
+            return {material:m,colour:manifest(kit)[id]?.color||manifest(kit)[ref?.id||ref?.asset]?.color||ref?.color||null};
+          },
+          edgeHeight:(x,y)=>groundAt(plan,x,y),
+          getLawnMaterial:()=>[...(yardGroup?.userData.materials?.values()||[])].find(m=>m.name==='lawn'&&!m.userData.grassUniforms),
+          isGestureActive:()=>!!view.isGestureActive?.(),
+          stageFor(data) {return stageForPlan(plan,data,true);},
+          onChange:neighbourhoodChanged});
+        materialCaches.set(neighbourhood,neighbourMaterials);
+        if(editor)view.neighbourhoodWatcher=watchTwinPlan(view,{neighbourhoodOnly:true});
+        return neighbourhood;
       },
-      edgeHeight:(x,y)=>groundAt(plan,x,y),
-      getLawnMaterial:()=>[...(yardGroup?.userData.materials?.values()||[])].find(m=>m.name==='lawn'&&!m.userData.grassUniforms),
-      isGestureActive:()=>!!view.isGestureActive?.(),
-      stageFor(data) {return stageForPlan(plan,data,true);},
-      onChange(handle) {
-        if(disposed)return;
-        handle.setNightGlow(state.unlit?0:(timeLook?.windowGlow??0)*view.emitterGain);
-        neighbourhoodReady=!!(handle.group.parent||handle.capturing);
-        syncStage(plan);
-        // Existing part keys replace only terrain on a ready/gone transition.
-        if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan)}))deferYard(plan,revision);
-        handle.setWireframe(['wireframe','clay'].includes(state.viewMode));
-        reflections.invalidateExclusions?.();
-        el.dispatchEvent(new CustomEvent('twinneighbourhoodchange',{detail:handle.data,bubbles:true}));
-        autoReadStyle(view,handle);
-        if(!view.looping)render();
-      }});
-    if(editor)view.neighbourhoodWatcher=watchTwinPlan(view,{neighbourhoodOnly:true});
+      dispose(handle) {
+        view.neighbourhoodWatcher?.stop(); view.neighbourhoodWatcher=null;
+        handle.dispose();
+        // The provider may own source materials not retained by the final batch.
+        // Release those too, rather than keeping their programs across switches.
+        const cache=materialCaches.get(handle);
+        for(const material of new Set(cache?.values()))material.dispose();
+        cache?.clear(); materialCaches.delete(handle);
+        neighbourhood=null; neighbourhoodReady=false;
+      },
+      afterChange(handle) {
+        if(!handle)neighbourhoodChanged(null);
+        else if(!neighbourhoodReady && handle.data)syncStage(plan);
+      },
+    });
+    void neighbourhoodSwitch.ready.catch(error=>console.error('Neighbourhood could not mount',error));
+    if(editor)view.neighbourhoodControl=mountNeighbourhoodControl(view,{editor:true});
     // Keep the outline program referenced, so the first room selection and
     // reselecting after Clear never request a shader on the interaction frame.
     if (editor && compileFor) await view.compileModelMaterials(new THREE.Group().add(selectionWarm, selectionBoxWarm));
@@ -3952,9 +3994,10 @@ async function boot() {
     view.energySettings = mountEnergySettings(view);
     view.stageSettings = mountStageSettings(view);
     view.neighbourhoodDrawer = mountNeighbourhoodDrawer(view);
-    autoReadStyle(view,view.neighbourhood);
+    if (view.neighbourhoodEnabled) autoReadStyle(view,view.neighbourhood);
     view.weatherSettings = mountWeatherSettings(view);
     view.sound = mountSound(view);
+    view.neighbourhoodControl = mountNeighbourhoodControl(view);
     view.timeScrub = mountTimeScrub(view, document.getElementById('twin-time-scrub'));
     view.nightBrightnessControl = mountNightBrightness(view, document.getElementById('twin-night-brightness'));
     const keeper = keepLive(view, { api: (path, options) => fetch(base() + path, options) });

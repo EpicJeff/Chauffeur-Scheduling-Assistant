@@ -608,6 +608,52 @@ await test('sunken_room_keeps_level_ceiling_line', async () => {
   near(cs[0].geometry.boundingBox.max.y, 9, 1e-4);
 });
 
+await test('translated_wrap_porch_keeps_flat_ceiling_over_dense_deck_grid', async () => {
+  // Hand-made stepped house with an L-shaped deck and two mitred shed legs.
+  // The upper slab and cross gable subdivide the porch's support patches.
+  // Translation used to leave two almost coincident corners in one patch;
+  // polygon cleanup deleted both corners and the entire 4.3 sq ft patch.
+  for (const [dx, dy] of [[0, 0], [2.999846, -1.429246], [5.999692, 2.858492]]) {
+    const move = poly => poly.map(([x, y]) => [x + dx, y + dy]);
+    const rect = r => [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy];
+    const deck = move([[13.7, -22.2], [45.1, -22.2], [45.1, -9.9],
+      [38.2, -9.9], [38.2, -14.2], [13.7, -14.2]]);
+    const upper = move([[-1.3, -16.2], [13.7, -16.2], [13.7, -14.2],
+      [38.2, -14.2], [38.2, 18.2], [-1.3, 18.2]]);
+    const sheds = [
+      { id: 'front', kind: 'shed', rect: rect([13.7, -22.2, 45.1, -14.2]), low_side: 'y0', pitch: 3.5 },
+      { id: 'wrap', kind: 'shed', rect: rect([38.2, -22.2, 45.1, -9.9]), low_side: 'x1', pitch: 3.5 * 8 / 6.9 },
+    ].map(s => ({ ...s, level: 'L1', plate: 7.75, overhang: .5, porch: true,
+      roof_group: 'wrap', edges: [{}, { overhang_ft: .4312499999999995 }, {}, {}] }));
+    const p = simplePlan({
+      levels: [{ id: 'L1', elevation: 0, ceiling: 9, outline: move(square(0, -14.2, 38.2, 32.4)) },
+        { id: 'L2', elevation: 10, ceiling: 8, outline: upper }],
+      rooms: [{ id: 'upper', level: 'L2', polygon: upper, state: 'settled' },
+        { id: 'p1', kind: 'porch', level: 'L1', polygon: deck, state: 'settled' }],
+      porches: [{ id: 'p1', level: 'L1', polygon: deck, floor: 0, columns: [] }],
+      roofSections: [
+        { id: 'body', kind: 'gable', rect: rect([-1.3, -14.2, 38.2, 18.2]), ridge: 'x', pitch: 8 },
+        { id: 'cross', kind: 'gable', rect: rect([-1.3, -16.2, 13.7, 2]), ridge: 'y', pitch: 10 },
+      ].map(s => ({ ...s, level: 'L2', plate: 18, overhang: 1 })).concat(sheds),
+    });
+    const ceilings = ceilingMeshes(await build(p)).filter(o => o.userData.pieceId === 'p1');
+    let samples = 0;
+    for (let x = 13.7 + .19; x < 45.1; x += .61) for (let y = -22.2 + .17; y < -9.9; y += .59) {
+      if (y >= -14.2 && x <= 38.2) continue;
+      const hit = new THREE.Raycaster(new THREE.Vector3((x + dx) * .3048, 6 * .3048, -(y + dy) * .3048),
+        new THREE.Vector3(0, 1, 0), 0, 4 * .3048).intersectObjects(ceilings, false)[0];
+      assert.ok(hit, 'continuous flat porch ceiling at ' + [x + dx, y + dy]);
+      assert.ok(hit.face.normal.clone().transformDirection(hit.object.matrixWorld).y < -.99,
+        'porch ceiling faces downward');
+      near(hit.point.y / .3048, 7.4660927, 1e-4, 'one flat ceiling plane');
+      samples++;
+    }
+    assert.equal(samples, 812, 'dense grid covers both deck legs');
+    near(ceilings.flatMap(meshTris2D).reduce((sum, t) => sum + t.area, 0), 280.87, .001,
+      'complete deck area survives translation');
+  }
+});
+
 await test('porch_under_shed_roof_flat_at_plate_and_false_gives_underside_only', async () => {
   const porchPoly = [[4, -8], [16, -8], [16, 0], [4, 0]];
   const shed = { id: 'pr', roof: 'pr', kind: 'shed', low_side: 'y0', pitch: 3, plate: 8.5, overhang: 1, level: 'L1', rect: [4, -8, 16, 0] };

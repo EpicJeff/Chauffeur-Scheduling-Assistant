@@ -1,6 +1,26 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1133 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1135 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1135 (2026-12-14, node tests; demo before/after look in Chrome over a 2.5 ft sloped pad; NOT device-verified): mowing zones lie on the ground, and Mowing mode has a grass icon.**
+
+Design `docs/design/mowing-zones-on-ground.md`.
+
+- **Zones drape on the lawn's own lattice** (`static/twin/live/mow_zones.js`). The zone tint and a mower job's cut-coverage overlay are built with `terrainGeometry` (the lawn's 1 ft grid, 2 ft on low, split at pad edges and refined at grade marks) per zone at the view's tier, so they follow slopes, pads and grade marks wherever the corners are placed; corners no longer need snapping to pad points. Outlines sample each edge with `groundSamples` (every foot plus pad-edge crossings). Still one tint mesh, one outline object and one coverage mesh per job; no new materials, shaders or textures. Triangles grow to about 2 per sq ft on high (a 10x10 ft zone: 2 -> ~200).
+- **Editor selection and hover outlines** for mowing zones and yard rooms (`static/twin/twin_view.js`) follow the ground the same way.
+- **Grass icon.** The Mowing mode button draws our own grass tuft (`OWN_ICONS.grass` in `static/twin/live/glance_icons.js`, checked before the vendored Lucide set); the leaf stays for Tree / leaf tiles.
+- **Tests:** `test_twin_mow_zones_js.py`, `test_twin_modes_js.py`, `test_twin_mow_zone_editor_js.py`, `test_twin_yard_rooms_js.py`, `test_twin_glance_js.py`.
+- **Known, not fixed here:** the `twin-mowing-mode` and `twin-mowing-coverage` demo captures fail: their seeded mower and zones land on an unpublished draft round while the viewer reads the published one. A polygon whose points all coincide would throw in the editor outline loop.
+
+**v2.499.1134 (2026-12-14, node tests including a mounted-view switch check; manager look in Chrome; NOT device-verified): the neighbourhood is behind an on/off switch, off by default.**
+
+Design `docs/design/twin-neighbourhood.md` piece 3z, plan task 46; it also carries tasks 36-37 (neighbours built from traced 1990s suburban plans).
+
+- **Neighbourhood switch** (`static/twin/neighbourhood/switch.js`, `control.js`). A house button in the viewer's mode bar (beside Sound, also on wall panels) and a Neighbourhood row in the editor's view panel turn the streets and neighbour houses on or off. Off by default; remembered per device in `localStorage` `chf.twin.neighbourhood`. Not a visual mode: All and solo never change it.
+- **Off means nothing loads.** No fetch, no build, no style auto-read; the yard returns to its distant ground disc and the stage to its pre-neighbourhood radius. Turning it off disposes the group and its materials; repeated or rapid switching leaves one mount. `?neighbourhood=1|0` forces it for one page load without saving (test and capture harnesses use `=1`).
+- **Template neighbours** (when on). Five traced 1990s suburban plans (`static/twin/neighbourhood/templates/suburban_1990s_{a..e}.json`) are built by the house generator for lots of that style; elastic zones stretch blank wall runs while openings, porches, dormers, piers and columns keep their size (honest max stretch A 7.9%, B 12.8%, C 17.8%, D 11.4%, E 15.5%). Other lots keep the volume houses. Dense street: High 326,714 triangles / 23 draws, Low 57,019 / 8.
+- **Tests:** `test_twin_neighbourhood_switch_js.py`, `test_twin_neighbourhood_view_js.py`, `test_twin_neighbourhood_drawer_js.py`, `test_twin_neighbourhood_style_js.py`, `test_twin_sound_mode_js.py`, `test_twin_neighbourhood.py`, `test_twin_plan_watch_js.py`, `test_twin_neighbourhood_templates_js.py`, `test_twin_neighbourhood_template_set_js.py`, `test_twin_neighbourhood_template_bake_js.py`, `test_twin_neighbourhood_types_js.py`.
+- **Known gaps.** Neighbours that block the camera are not hidden yet; turn the neighbourhood off to see the house clear. `test_twin_editor_view_mode_js.py` has one failure already on main (a version-1 neighbourhood fixture).
 
 **v2.499.1133 (2026-12-14, unit-tested and proved live in Chrome against the real Music Assistant with a silent stand-in room player; NOT device-verified or listened to on a panel or iOS): the twin's room music now starts, follows and keeps playing.**
 
