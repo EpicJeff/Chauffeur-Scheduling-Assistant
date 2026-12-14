@@ -4780,6 +4780,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const fireboxMat = plain('firebox', '#161618', { roughness: 0.95 });
           const bAngle = (b.rotation || 0) * Math.PI / 180, bCos = Math.cos(bAngle), bSin = Math.sin(bAngle);
           const toWorldPlan = p => [position[0] + bCos * p[0] - bSin * p[1], position[1] + bSin * p[0] + bCos * p[1]];
+          const fpLevel = po.level || first.id;
+          const battenObstacles = [...(outlines.get(fpLevel) || []), ...b.walls
+            .filter(w => w.level === fpLevel && w.exterior && w.kind !== 'separator' && w.state !== 'ghost')
+            .map(w => {
+              if (w.footprint?.length >= 3) return w.footprint;
+              // Exterior wall lines are the outside face; thickness goes inward.
+              const { outward } = wallNormal(w);
+              const inner = p => p.map((v, i) => v - outward[i] * w.thickness);
+              return [w.from, w.to, inner(w.to), inner(w.from)];
+            })];
           for (const { fpIndex, fp, parsed, frame } of fireplaceFrames) {
             const side = roomSide(sideRoom, frame.edge);
             if (!side) continue;
@@ -5324,6 +5334,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               for (const { nx, nz, plane, triangles } of battenFaces.get(bucket)?.values() || []) {
                 const us = triangles.flatMap(t => t.map(p => p[0]));
                 const start = Math.min(...us), end = Math.max(...us);
+                // Probe just beyond the face centre in building-local plan feet.
+                // Upper must face into the porch; Outside backs/bump-out sides
+                // may face out, but neither slot may project into the house.
+                const mid = (start + end) / 2;
+                const probe = planPt(nx ? plane + nx * .1 : mid, nz ? plane + nz * .1 : mid);
+                if (bucket === upperParts && !contains(po.polygon, probe)
+                  || battenObstacles.some(poly => contains(poly, probe))) continue;
                 const basis = new THREE.Matrix4().makeBasis(
                   new THREE.Vector3(nz, 0, -nx), yVec, new THREE.Vector3(nx, 0, nz),
                 ).setPosition(nx ? plane : 0, 0, nz ? plane : 0);

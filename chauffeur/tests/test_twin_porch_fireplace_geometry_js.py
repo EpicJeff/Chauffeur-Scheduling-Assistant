@@ -286,6 +286,53 @@ function snapParts(out, partName) {
     if(id==='black_metal') assert.equal(slot(out,name).material.color.getHexString(),'1b1c1e');
   }
   console.log('PASS fireplace batten slot resolution: built-in, direct smooth/batten assets, asset-less alias, both slots');
+  // Upper must face open porch space. Outside backs and bump-out sides may
+  // face away from the porch, but no slot may grow strips into a house wall.
+  for (const [at, blocked] of [[[7,-8],1], [[21,-8],-1], [[14,-8],0], [[22,-7],1]]) {
+    const p=makePlan({porchRect:[6,-8,22,0],
+      fireplaces:[{at,placement:'inset',materials:{outside:{id:'fp_batten'},upper:{id:'fp_batten'}}}]});
+    const out=await build(p,{editableLevel:'b:L1'},battenKit);
+    const uv=localVertices(out,p,'upper');
+    for (const sign of [-1,1]) {
+      if(sign===blocked) assert.ok(uv.every(v=>sign*(v[0]-sign*3)<1e-4),`flush inset side at ${at} has no proud geometry (bounds ${JSON.stringify(boundsOf(uv))})`);
+      else checkStrips(uv,0,sign*3,sign,2,-2,'open inset side');
+    }
+    checkStrips(uv,2,0,1,6,-3,'inset Upper front stays open');
+    checkStrips(localVertices(out,p,'outside'),2,-2,-1,6,-3,'inset Outside back stays battened');
+    const smooth=structuredClone(p);
+    smooth.buildings[0].porches[0].fireplaces[0].materials={outside:{id:'fp_smooth'},upper:{id:'fp_smooth'}};
+    assert.equal(renderMeshes(out).length,renderMeshes(await build(smooth,{editableLevel:'b:L1'},battenKit)).length,'face exclusion adds no draws');
+  }
+  console.log('PASS fireplace battens: inset porch corners, centred edge, and perpendicular frame');
+  for (const placement of ['inset','bump_out']) for (const obstacle of ['outline','footprint','wall','other-level','other-building','interior','ghost']) {
+    const p=makePlan({porchRect:[6,-8,22,0],
+      fireplaces:[{at:[7,-8],placement,materials:{outside:{id:'fp_batten'},upper:{id:'fp_batten'}}}]});
+    const b=p.buildings[0];
+    if(obstacle==='outline') b.levels[0].outline=square(0,-12,6,12);
+    else {
+      const wall={id:'abutment',level:'L1',from:[6,-12],to:[6,0],height:9,thickness:.5,exterior:true,kind:'solid'};
+      if(obstacle==='footprint') wall.footprint=square(5.5,-12,6,0);
+      if(obstacle==='other-level') {
+        wall.level='L2'; b.levels.push({id:'L2',elevation:20,ceiling:9,outline:square(0,-12,6,12)});
+      }
+      if(obstacle==='interior') wall.exterior=false;
+      if(obstacle==='ghost') wall.state='ghost';
+      if(obstacle==='other-building') {
+        const other=structuredClone(b); other.id='other'; other.walls=[wall];
+        other.levels[0].outline=square(0,-12,6,12); other.rooms=[]; other.porches=[]; other.roof.sections=[];
+        p.buildings.push(other);
+      } else b.walls.push(wall);
+    }
+    const out=await build(p,{editableLevel:'b:L1'},battenKit);
+    const vs=localVertices(out,p,placement==='inset'?'upper':'outside');
+    const blocked=placement==='inset'||['outline','footprint','wall'].includes(obstacle);
+    if(blocked) assert.ok(vs.every(v=>v[0]<=3+1e-4),placement+' '+obstacle+': flush side has no proud geometry');
+    else checkStrips(vs,0,3,1,2,-2,placement+' '+obstacle+': unrelated wall leaves side open');
+    checkStrips(vs,0,-3,-1,2,-2,placement+' '+obstacle+': opposite side stays open');
+    checkStrips(localVertices(out,p,'upper'),2,0,1,6,-3,placement+' '+obstacle+': front stays open');
+    checkStrips(localVertices(out,p,'outside'),2,-2,-1,6,-3,placement+' '+obstacle+': back stays open');
+  }
+  console.log('PASS fireplace battens: house outline, wall footprint and exterior wall probes; building/level isolation');
   for (const width of [6,6.55]) for (const at of [[8,-8],[16,-4]]) {
     const options = {fireplaces:[{at,width_ft:width,depth_ft:2,materials:{outside:{id:'fp_smooth',color:'#aabbcc'},upper:{id:'fp_smooth'}}}]};
     const smoothPlan=makePlan(options);
