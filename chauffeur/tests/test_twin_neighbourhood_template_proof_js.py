@@ -67,6 +67,16 @@ const limit=template.max_stretch;
 const deltas=[[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]].map(([x,y])=>[x*limit*template.frontage_ft,y*limit*template.depth_ft]);
 const original=JSON.stringify(plan);
 const variants=[];
+const capturePlan=(source,spec,i)=>T.stretchPlan(source,spec,[[0,-1,1][i]*Math.min(.2,spec.max_stretch)*spec.frontage_ft,0]);
+await test('uploaded references cap exports at 20 percent when the proof limit is higher',()=>{
+ const outline=corners([-50,-40,50,40]);
+ const source={schema:'chauffeur.twin.plan/2',buildings:[{levels:[{outline}]}]};
+ const spec={max_stretch:.25,frontage_ft:100,elastic:{x:[[-40,40]],y:[[-30,30]]}};
+ for(const [i,width]of [100,80,120].entries()){
+  const r=bounds(capturePlan(source,spec,i).buildings[0].levels[0].outline);
+  close(r[2]-r[0],width);
+ }
+});
 for(const delta of deltas)await test('fixed feature sizes and exact area '+delta,()=>{
  const p=T.stretchPlan(plan,(template.elastic??template.stretch),delta),c=p.buildings[0];variants.push(p);
  assert.equal(JSON.stringify(plan),original);
@@ -374,13 +384,14 @@ for(const [i,p]of input.captures.entries())await test('uploaded catalogue finish
   const upperOpenings=c.openings.filter(o=>o.wall==='upper-w2');
   const single=upperOpenings.find(o=>o.id==='upper-single'),pair=upperOpenings.find(o=>o.id==='upper-pair-left');
   assert.ok(pair.at-single.at-3-2*(1.5+.33)>.8,'wall gap between full-width shutters');
-  for(const before of variants[i].buildings[0].openings.filter(derived)){
+  const reference=capturePlan(plan,template,i).buildings[0];
+  for(const before of reference.openings.filter(derived)){
    const after=c.openings.find(o=>o.id===before.id);assert.ok(after,before.id+' survives upload');
    for(const key of ['width','sill','head','kind','why'])assert.deepEqual(after[key],before[key]);
    if(before.wall){
     // The connected model splits main-w7 at the porch return and remaps its
     // openings onto main-w7~2. Compare their real positions, not carrier ids.
-    const a=openingPoint(variants[i].buildings[0],before),d=openingPoint(c,after);
+    const a=openingPoint(reference,before),d=openingPoint(c,after);
     a.forEach((v,k)=>close(v,d[k]));
    }
    assert.ok(rows.some(({r})=>r.pieceId===before.id),before.id+' builds actual uploaded geometry');

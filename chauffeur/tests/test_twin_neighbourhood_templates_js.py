@@ -268,13 +268,19 @@ test('elastic validation and runtime reject inversion',()=>{
  assert.ok(t.templateProblems(e).includes('elastic.x'));
  for(const dx of [-8,-8.1])assert.throws(()=>t.stretchPlan(e.plan,e,[dx,0]),/invert|collapse/i);
 });
+test('direct elastic axis map rejects collapsed and inverted zones',()=>{
+ for(const delta of [-8,-8.1])assert.throws(()=>t.stretchValue(0,[[-4,4]],delta),/invert|collapse/i);
+ assert.ok(Number.isFinite(t.stretchValue(0,[[-4,4]],-7.999)));
+});
 test('walled dormer groups stay rigid and missing roof keys stay independent',()=>{
  const p=structuredClone(T.rect.plan),b=p.buildings[0];b.porches=[];
  b.roof={sections:[{id:'front-dormer',rect:[-8,-2,-4,2]},
    {rect:[-8,-2,-4,2],dormer_of:[-20,-15,20,15]},{rect:[4,-2,8,2]}]};
  const c=t.stretchPlan(p,{x:[[-10,10]],y:[[-10,10]]},[8,4]).buildings[0];
  assert.ok(Math.abs(c.roof.sections[0].rect[2]-c.roof.sections[0].rect[0]-4)<1e-9);
- assert.equal(c.roof.sections[1].rect[2]-c.roof.sections[1].rect[0],5.6);
+ assert.ok(Math.abs(c.roof.sections[1].rect[2]-c.roof.sections[1].rect[0]-4)<1e-9);
+ assert.ok(Math.abs(c.roof.sections[2].rect[2]-c.roof.sections[2].rect[0]-5.6)<1e-9);
+ c.roof.sections[1].rect.forEach((v,k)=>assert.ok(Math.abs(v-[-10.4,-2,-6.4,2][k])<1e-9));
 });
 test('Python and JavaScript elastic maps agree at boundaries and interiors',()=>{
  for(const row of input.parity)assert.ok(Math.abs(t.stretchValue(row.value,row.zones,row.delta)-row.expected)<1e-9,JSON.stringify(row));
@@ -314,6 +320,7 @@ def main():
         raise AssertionError('Python twin accepted inversion')
     except ValueError:
         pass
+    keyless_dormer_regression()
     templates = {
         'rect': template(RECT, 'rectangle', 'rect_1'),
         'ell': template(ELL, 'L', 'ell_1'),
@@ -325,6 +332,25 @@ def main():
     if code is None:
         return 0
     return code
+
+
+def keyless_dormer_regression():
+    from copy import deepcopy
+    from tools.neighbourhood_template import derive_openings
+    outline = [[0, 0], [40, 0], [40, 30], [0, 30]]
+    trace = dict(id='keyless', footprint=outline,
+                 levels=[dict(id='main', elevation=0, ceiling=9, outline=outline)],
+                 elastic=dict(x=[[1, 39]], y=[[1, 29]]), max_stretch=.2,
+                 estimates=[], porches=[], openings={}, roof_sections=[dict(
+                     id='dormer', dormer_of=[0, 0, 40, 30], rect=[0, 4, 4, 8],
+                     kind='flat', level='main', plate=6, pitch=0)])
+    named = derive_openings(trace)['openings']
+    keyless = deepcopy(trace)
+    del keyless['roof_sections'][0]['id']
+    actual = derive_openings(keyless)['openings']
+    assert actual == named, 'Python keyless dormer must retain the named dormer clearance'
+    assert [o['at'] for o in actual['main-w3']] == [7.5, 19.5]
+    print('ok Python keyless dormer preserves fixed-rect opening clearance', flush=True)
 
 
 if __name__ == '__main__':

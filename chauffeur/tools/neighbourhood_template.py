@@ -189,9 +189,9 @@ def derive_openings(trace):
             for s in trace['roof_sections']:
                 rect = move(s['rect'][:2], delta)+move(s['rect'][2:], delta)
                 key = s.get('roof_group') or s.get('id')
-                if 'elastic' in trace and key and is_dormer(s):
+                if 'elastic' in trace and is_dormer(s):
                     group = [v for v in trace['roof_sections']
-                             if (v.get('roof_group') or v.get('id')) == key]
+                             if (v.get('roof_group') or v.get('id')) == key] if key else [s]
                     centre = [(min(v['rect'][k] for v in group)+max(v['rect'][k+2] for v in group))/2 for k in (0, 1)]
                     moved = move(centre, delta)
                     rect = [v+moved[k % 2]-centre[k % 2] for k, v in enumerate(s['rect'])]

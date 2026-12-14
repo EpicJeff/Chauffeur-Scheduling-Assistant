@@ -82,8 +82,8 @@ await test('full-span gates reject hairline splits in every protected feature',(
  const rect=[1,0,3,4];
  const cases=[
   {...body,porches:[{id:'porch',polygon:corners(rect),columns:[],stairs:[]}]},
-  {...body,porches:[{id:'porch',polygon:corners([0,0,4,4]),columns:[{at:[2,2],size:2}],stairs:[]}]},
-  {...body,porches:[{id:'porch',polygon:corners([0,0,4,4]),columns:[],stairs:[{at:[2,0],width_ft:2}]}]},
+  {...body,porches:[{id:'porch',polygon:corners([3,0,7,4]),columns:[{at:[2,2],size:2}],stairs:[]}]},
+  {...body,porches:[{id:'porch',polygon:corners([3,0,7,4]),floor:2,columns:[],stairs:[{at:[3,2],width_ft:2}]}]},
   {...body,roof:{sections:[{id:'hosted',rect,dormer_of:[0,0,4,4]}]}},
   {...body,roof:{sections:[{id:'walled/dormer/front',rect}]}},
   {...body,roof:{sections:[{id:'body-cross',rect}]}},
@@ -91,12 +91,13 @@ await test('full-span gates reject hairline splits in every protected feature',(
   {...body,walls:[{id:'pier',from:[1,0],to:[3,0]}]},
   {...body,walls:[{id:'step',from:[1.4,0],to:[2.1,0]}]}
  ];
- for(const b of cases)assert.throws(()=>protectedEdges(b,zones,'suburban_1990s_a'),/span in zone/);
- for(const b of cases){
+ const expected=i=>i===1?/column span in zone/:i===2?/stair span in zone/:/span in zone/;
+ for(const [i,b] of cases.entries())assert.throws(()=>protectedEdges(b,zones,'suburban_1990s_a'),expected(i));
+ for(const [i,b] of cases.entries()){
   const swapped=JSON.parse(JSON.stringify(b),(k,v)=>Array.isArray(v)&&v.length===2&&v.every(Number.isFinite)?[v[1],v[0]]:v);
   // Rect coordinate order needs its own axis swap.
   for(const s of swapped.roof.sections)for(const key of ['rect','dormer_of'])if(s[key]){const r=s[key];s[key]=[r[1],r[0],r[3],r[2]];}
-  assert.throws(()=>protectedEdges(swapped,{x:zones.y,y:zones.x},'suburban_1990s_a'),/span in zone/);
+  assert.throws(()=>protectedEdges(swapped,{x:zones.y,y:zones.x},'suburban_1990s_a'),expected(i));
  }
 });
 for(const fixture of input.donorFixtures)await test(fixture.id+' Python / JS donor agreement',()=>{

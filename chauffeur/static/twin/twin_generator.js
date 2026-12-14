@@ -2252,9 +2252,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     };
     // Restrict a line to the authored footprint (membership faces), or to the old
     // overhang coverage (one face). Work in the roof frame for rotated roofs.
-    const roofInterval = (s, w, faces, footprint, includePoint = false) => {
+    const roofInterval = (s, w, faces, footprint, includePoint = false,
+      low = 0, high = Math.hypot(w.to[0] - w.from[0], w.to[1] - w.from[1])) => {
       const bounds = wallRoofBounds.get(s), r = footprint ? bounds.authored : bounds.coverage;
-      let low = 0, high = Math.hypot(w.to[0] - w.from[0], w.to[1] - w.from[1]);
       for (const face of faces) {
         const a = roofPoint(s, w.from.map((v, i) => v + face[i]), true);
         const c = roofPoint(s, w.to.map((v, i) => v + face[i]), true);
@@ -2314,9 +2314,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const blocked = [];
       if (loweredSlabBand) {
         const intervals = storey.sections.filter(s => roofLevel(s)?.id === w.level && !respectsCuts(s))
-          .flatMap(s => faces.map(face => roofInterval(s, w, [face], false, true)).filter(Boolean))
-          // Coverage touching an authored endpoint also owns its corner extension.
-          .map(([a, c]) => [a <= 1e-8 ? start : a, c >= length - 1e-8 ? end : c])
+          .flatMap(s => faces.map(face => roofInterval(s, w, [face], false, true, start, end)).filter(Boolean))
           .sort((a, c) => a[0] - c[0]);
         for (const interval of intervals) {
           const last = blocked.at(-1);
@@ -2326,7 +2324,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       const releasedCover = covering.some(s => respectsCuts(s) && removed(s).length);
       const fillsSlabBand = u => !!plan.neighbourhoodType?.volume || (loweredSlabBand
-        ? !blocked.some(([a, c]) => u >= a - 1e-8 && u <= c + 1e-8) : releasedCover);
+        ? !blocked.some(([a, c]) => u >= a - 1e-5 && u <= c + 1e-5) : releasedCover);
       // Keep coverage-edge vertices low, but collapse the transition to a
       // 0.001 ft step outside coverage instead of a full sampling-segment ramp.
       const slabBoundaries = blocked.flatMap(([a, c]) => [Math.max(start, a - 1e-3), a, c, Math.min(end, c + 1e-3)])

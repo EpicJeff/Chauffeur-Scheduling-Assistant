@@ -181,6 +181,7 @@ const mapping = spec => spec?.elastic ?? spec?.stretch ?? spec;
 export function stretchValue(v, lines, total) {
   if (Array.isArray(lines[0])) {
     const length = lines.reduce((n,[a,b])=>n+b-a,0);
+    if (total <= -length + EPS) throw new Error('stretchValue: elastic compression would collapse or invert a zone');
     return v + total*lines.reduce((n,[a,b])=>n+Math.max(0,Math.min(v,b)-a),0)/length-total/2;
   }
   const share = total / lines.length;
@@ -284,7 +285,7 @@ export function stretchPlan(plan, stretch, delta) {
       else if (polys.has(key) && Array.isArray(v) && v.every(point)) out[key] = v.map(move);
       else if (rects.has(key) && Array.isArray(v) && v.length === 4 && v.every(num)) {
         const centre=dormerCentres.get(value.roof_group||value.id);
-        out[key] = elastic && key !== 'dormer_of' && (centre || ['chimneys','fixtures','lights','dormers'].includes(context))
+        out[key] = elastic && key !== 'dormer_of' && (centre || value.dormer_of || ['chimneys','fixtures','lights','dormers'].includes(context))
           ? fixedRect(v,centre) : rect(v);
       }
       else if (['x','x0','x1','to_x'].includes(key) && num(v)) out[key] = axis(v,'x');
