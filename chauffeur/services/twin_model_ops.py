@@ -1656,6 +1656,8 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         building['openings'].append(piece)
         noun = {'slider': 'sliding door', 'bifold': 'folding door', 'garage': 'garage door',
                 'passage': 'passage'}.get(op['kind'], op['kind'])
+        if piece['width'] > length + _EPS:
+            raise Refused(f'The {noun} does not fit on that wall there. Pick a longer stretch of wall.')
         try:
             _rehost(building, piece, piece, True)
         except Refused as exc:

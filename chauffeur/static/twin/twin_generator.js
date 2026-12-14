@@ -5,7 +5,7 @@ import { gradeMarkBounds } from './grade_marks.js';
 import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
 import { reflectionMaterial } from './reflection_probes.js';
-import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, objectShown, objectMaterialKey, objectLightFrame, syncObjectLight, expandKeepMaterials } from './objects.js';
+import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, normaliseModel, objectShown, objectMaterialKey, objectLightFrame, syncObjectLight, expandKeepMaterials } from './objects.js';
 // Plan -> geometry. Plan x/y map to world X/-Z; heights are world Y.
 // All geometry is in plan feet; only the returned root converts to metres.
 import * as THREE from 'three';
@@ -5622,7 +5622,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 const record = source.userData.modelRecord || {};
                 const size = record.size || source.userData.modelSize || source.levels?.[0]?.object?.userData?.modelSize;
                 const modelFrame = size && size !== record.size ? { ...record, size } : record;
-                const fitted = fitOpening(source, fbW, fbH, fbD);
+                // Fire anchors and back mounts use the full normalised copy
+                // frame, rather than the jamb-centred frame of wall openings.
+                const fitted = new THREE.Group(); fitted.add(normaliseModel(source));
                 const innerBox = new THREE.Box3().setFromObject(fitted.children[0]);
                 const copySize = innerBox.getSize(new THREE.Vector3()).toArray();
                 const placed = fireplaceModelPlacement(b, base, floor, frame, parsed, modelFrame, {
@@ -5635,6 +5637,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                   fitted.position.copy(placed.feetPosition);
                   target.fireplaceModelFrames.set(fpKey, { frame: modelFrame, transform: placed.world });
                 } else {
+                  const sx = fbW / copySize[0], sy = fbH / copySize[1];
+                  fitted.scale.set(sx, sy, Math.min(sx, sy, fbD / Math.max(.00001, copySize[2])));
                   fitted.position.set(0, fbBot, -fbD + (copySize[2] * fitted.scale.z) / 2);
                   fitted.applyMatrix4(fpMatrix);
                 }

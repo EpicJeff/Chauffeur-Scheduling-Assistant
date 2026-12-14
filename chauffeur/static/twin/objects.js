@@ -208,10 +208,11 @@ export function fitOpening(model, width, height, thickness) {
   if (!(size.x > 0 && size.y > 0)) throw new Error('The opening model needs width and height.');
   const sx = width / size.x, sy = height / size.y;
   const sz = (sx + sy) / 2;
-  const edge = size.x * .06, point = new THREE.Vector3();
-  let minZ = Infinity, maxZ = -Infinity;
-  // Authored child transforms matter: measure jamb vertices in the normalised
-  // model frame, excluding an open leaf/sash away from the two outer x edges.
+  const edge = size.x * .06, head = size.y * .06, point = new THREE.Vector3();
+  const strips = Array.from({ length: 3 }, () => ({ minZ: Infinity, maxZ: -Infinity }));
+  // A leaf hinged at a jamb can contaminate that strip. Measure each jamb and
+  // the head separately; the narrowest depth range best represents the frame.
+  // Include authored child transforms in the normalised model frame.
   const inverse = model.matrixWorld.clone().invert();
   model.traverse(object => {
     const positions = object.geometry?.attributes.position;
@@ -219,14 +220,18 @@ export function fitOpening(model, width, height, thickness) {
     const matrix = inverse.clone().multiply(object.matrixWorld);
     for (let i = 0; i < positions.count; i++) {
       point.fromBufferAttribute(positions, i).applyMatrix4(matrix);
-      if (point.x <= box.min.x + edge || point.x >= box.max.x - edge) {
-        minZ = Math.min(minZ, point.z); maxZ = Math.max(maxZ, point.z);
-      }
+      const inside = [point.x <= box.min.x + edge, point.x >= box.max.x - edge, point.y >= box.max.y - head];
+      strips.forEach((strip, j) => {
+        if (inside[j]) {
+          strip.minZ = Math.min(strip.minZ, point.z); strip.maxZ = Math.max(strip.maxZ, point.z);
+        }
+      });
     }
   });
-  // Keep the correction inside the scaled/mirrored wrapper: swing flips about
-  // the wall centre rather than moving the frame to the opposite wall face.
-  model.position.z -= Number.isFinite(minZ) ? (minZ + maxZ) / 2 : (box.min.z + box.max.z) / 2;
+  const frame = strips.filter(s => Number.isFinite(s.minZ)).sort((a, b) => (a.maxZ - a.minZ) - (b.maxZ - b.minZ))[0];
+  // normaliseModel returns an identity group, so this offset is in the same
+  // frame as the measurements, inside the scaled/mirrored placement wrapper.
+  model.position.z -= frame ? (frame.minZ + frame.maxZ) / 2 : (box.min.z + box.max.z) / 2;
   const wrapper = new THREE.Group(); wrapper.scale.set(sx, sy, sz); wrapper.add(model);
   return wrapper;
 }

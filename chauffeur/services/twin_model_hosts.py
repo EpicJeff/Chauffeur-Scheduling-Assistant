@@ -372,7 +372,7 @@ def follow(building, before: dict) -> list[str]:
                         # Preserve an opening deliberately placed at a wall end.
                         # Existing inset openings retain their carry clearance.
                         prior_opening = before.get('openings', {}).get(piece['id'])
-                        prior = _line(before, prior_opening) if prior_opening else None
+                        prior = _line(before, _host(prior_opening, True)) if prior_opening else None
                         if prior:
                             inset = min(prior_opening['at'] - width / 2,
                                         math.dist(*prior) - prior_opening['at'] - width / 2)

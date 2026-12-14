@@ -156,7 +156,12 @@ def scenario_openings_fit_short_walls():
                     changed, _ = twin_edit.apply(source, edit)
                     opening = changed['buildings'][0]['openings'][-1]
                     check(opening['width'] == min(default, length) and opening['at'] == length / 2, opening)
-                    expect_value_error(lambda: twin_edit.apply(source, {**edit, 'width': length + 1}))
+                    try:
+                        twin_edit.apply(source, {**edit, 'width': length + 1})
+                    except ValueError as exc:
+                        check(str(exc) == f'The {kind} does not fit on that wall there. Pick a longer stretch of wall.', str(exc))
+                    else:
+                        raise AssertionError('oversized explicit width must be refused')
         if length == 2:
             changed, _ = twin_edit.apply(model, {'op': 'add_opening', 'wall': wall['id'], 'kind': 'door', 'at': 1, 'width': 1})
             opening = changed['buildings'][0]['openings'][-1]

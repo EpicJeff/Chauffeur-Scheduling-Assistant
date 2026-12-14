@@ -488,7 +488,24 @@ def test_a_lost_piece_is_flagged_where_it_last_stood_never_at_the_origin():
     check(flag['level'] == 'L1' and flag['at'] != [0, 0] and close_pt(flag['at'], [25, 25]), flag)
 
 
+def test_gable_opening_preserves_end_clearance_on_roof_move():
+    for length in (2, 4, 5):
+        b = _box()
+        b['roofs'] = [{'id': 'roof', 'level': 'L1', 'plate': 9,
+                       'area': [[0, 0], [length, 0], [length, 10], [0, 10]],
+                       'edges': [{'setting': 'gable'} for _ in range(4)]}]
+        at = 1.25 if length == 5 else 1
+        b['openings'] = [{'id': 'w1', 'kind': 'window', 'gable': {'roof': 'roof', 'edge': 0},
+                          'at': at, 'width': 2, 'sill': 1, 'head': 4}]
+        before = hosts.snapshot(b)
+        b['roofs'][0]['area'] = [[x + 3, y + 2] for x, y in b['roofs'][0]['area']]
+        check(hosts.follow(b, before) == [], b)
+        check(close(b['openings'][0]['at'], at) and b['openings'][0].get('state') != 'ghost', b)
+        check(close_pt(hosts.world_point(b, hosts._host(b['openings'][0], True))[:2], [3 + at, 2]), b)
+
+
 TESTS = (
+    test_gable_opening_preserves_end_clearance_on_roof_move,
     test_full_width_opening_rehosts_and_follows_without_end_clearance,
     test_a_lost_piece_is_flagged_where_it_last_stood_never_at_the_origin,
     test_min_clear_is_half_a_foot,
