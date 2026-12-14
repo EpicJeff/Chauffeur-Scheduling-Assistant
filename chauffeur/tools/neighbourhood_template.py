@@ -5,6 +5,7 @@ Coordinates in the trace are feet from its front-left origin. No network, store,
 Library download, generated-house path or renderer-specific records are used.
 """
 import argparse
+from collections import Counter
 from copy import deepcopy
 import json
 from math import ceil, hypot
@@ -12,24 +13,63 @@ from pathlib import Path
 from statistics import median
 import subprocess
 import sys
+from uuid import NAMESPACE_URL, uuid5
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.twin_plan import normalize
 
 
 DERIVED_OPENINGS_RULE = (
-    'Derived by rule, not photographic evidence: reuse each storey\'s front window '
+    'Derived by rule, not photographic evidence: use the most common front window '
+    'unit (width, sill, head, split) on the same storey, excluding sidelights, '
+    'transoms, garage/non-front windows and widths under 2 ft; otherwise use the '
+    'house\'s most common eligible front unit, or a 3 ft by 4.5 ft unit if none '
+    'exists. Ties use the narrower single. Units wider than 4 ft or with multiple '
+    'panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its '
     'width, sill, head, grille and trim, with singles by default (pairs only on runs '
     'at least 14 ft); centre the front rhythm on eligible exterior runs, round its '
     'spacing up to respect one opening per 10 ft, and stack matching storeys. Keep '
     '2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings '
-    'and every stretch line at all nine 80/100/120 percent fits; record clearance '
-    'exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one smallest front '
-    'window per exposed garage side/rear and one 3 ft non-street service door; '
+    'and every stretch line at all nine minimum/authored/maximum fits allowed '
+    'by the template; record clearance '
+    'exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one '
+    'storey window per exposed garage side/rear and one 3 ft non-street service door; '
     'shared walls stay blank. Mirror an evidenced gable vent only onto a matching '
     'gable end. Shutters stay on the evidenced front only. Every addition is '
     'flagged derived=rule here and explained in the ordinary plan why field.'
 )
+
+
+def stretch_value(value, zones, delta):
+    """The runtime axis map, in the trace's source frame (legacy cuts too)."""
+    if isinstance(zones[0], (list, tuple)):
+        total = sum(b-a for a, b in zones)
+        if delta <= -total+1e-6:
+            raise ValueError('Elastic compression would collapse or invert a zone')
+        return value + delta*sum(max(0, min(value, b)-a) for a, b in zones)/total-delta/2
+    return value + sum(value > cut+1e-6 for cut in zones)*delta/len(zones)-delta/2
+
+
+def is_dormer(section):
+    return bool(section.get('dormer_of')) or 'dormer' in (section.get('roof_group') or section.get('id') or '')
+
+
+def stretch_wall(wall, zones, delta):
+    """Python twin of the runtime wall transform, retaining endpoint offsets."""
+    def move(point):
+        return [stretch_value(point[k], zones[axis], delta[k]) for k, axis in enumerate(('x', 'y'))]
+    moved = deepcopy(wall)
+    for key in ('from', 'to'):
+        moved[key] = move(wall[key])
+    if 'footprint' in wall:
+        if isinstance(zones['x'][0], (list, tuple)):
+            moved['footprint'] = []
+            for p in wall['footprint']:
+                endpoint = min(('from', 'to'), key=lambda key: hypot(*(p[k]-wall[key][k] for k in (0, 1))))
+                moved['footprint'].append([moved[endpoint][k]+p[k]-wall[endpoint][k] for k in (0, 1)])
+        else:
+            moved['footprint'] = [move(p) for p in wall['footprint']]
+    return moved
 
 
 def source_walls(trace):
@@ -41,9 +81,11 @@ def source_walls(trace):
             pieces = trace.get('wall_segments', {}).get(wid, [dict(
                 **{'from': start}, to=loop['outline'][(i+1) % len(loop['outline'])], exterior=True)])
             for j, piece in enumerate(pieces):
-                walls.append(dict(id=wid if j == 0 else f'{wid}-{j}',
+                piece_id = wid if j == 0 else f'{wid}-{j}'
+                walls.append(dict(id=piece_id,
                                   level=loop.get('level', loop['id']),
-                                  height=loop.get('height', loop.get('ceiling')),
+                                  height=trace.get('wall_heights', {}).get(piece_id,
+                                      trace.get('wall_heights', {}).get(wid, loop.get('height', loop.get('ceiling')))),
                                   **deepcopy(piece)))
     return walls
 
@@ -52,12 +94,15 @@ def derive_openings(trace):
     """Derive repeatable side/rear records, without altering front evidence.
 
     Traces use a street-facing minimum-Y front. Garage loops are identified by
-    their ordinary sunken room floors, rather than template-specific wall ids.
+    sunken room floors or evidenced garage doors, never template-specific ids.
     Candidate placements must survive all nine fits before they are accepted;
     the runtime stretch and the renderer need no knowledge of this rule.
     """
     trace = deepcopy(trace)
     trace['derived_openings_rule'] = DERIVED_OPENINGS_RULE
+    if 'elastic' in trace:
+        trace['derived_openings_rule'] = DERIVED_OPENINGS_RULE.replace(
+            'and every stretch line', 'at the re-spaced fixed-size apertures under the elastic map')
     openings = trace['openings'] = {w: [o for o in oo if o.get('derived') != 'rule']
                                    for w, oo in trace['openings'].items()}
     trace['gable_openings'] = [o for o in trace.get('gable_openings', []) if o.get('derived') != 'rule']
@@ -69,17 +114,22 @@ def derive_openings(trace):
               for loop in trace.get('wall_loops', trace['levels'])
               for r in trace.get('rooms', [])
               if r.get('floor_offset_ft', 0) < 0 and r['polygon'] == loop['outline']}
+    # A garage can share the main floor's grade. Its evidenced garage opening
+    # identifies the loop just as reliably as a negative room floor offset.
+    for wall, rows in openings.items():
+        if any(o['kind'] == 'garage' for o in rows):
+            garage.setdefault(wall.split('-w')[0], 0)
     is_garage = lambda w: w['id'].split('-w')[0] in garage
     floor = lambda w: garage.get(w['id'].split('-w')[0], 0) + levels[w['level']]['elevation']
     length = lambda w: hypot(w['to'][0]-w['from'][0], w['to'][1]-w['from'][1])
     wpoint = lambda w, at: [w['from'][k]+(w['to'][k]-w['from'][k])*at/length(w) for k in (0, 1)]
     width = max(p[0] for p in trace['footprint'])-min(p[0] for p in trace['footprint'])
     depth = max(p[1] for p in trace['footprint'])-min(p[1] for p in trace['footprint'])
-    deltas = [(x*width, y*depth) for x in (0, -.2, .2) for y in (0, -.2, .2)]
+    limit = trace.get('max_stretch', .25)
+    deltas = [(x*width, y*depth) for x in (0, -limit, limit) for y in (0, -limit, limit)]
 
     def move(p, delta):
-        return [p[k] + sum(p[k] > cut+1e-8 for cut in trace['stretch'][axis])
-                * delta[k]/len(trace['stretch'][axis])-delta[k]/2
+        return [stretch_value(p[k], trace.get('elastic', trace.get('stretch'))[axis], delta[k])
                 for k, axis in enumerate(('x', 'y'))]
 
     def roof_height(s, p, rect):
@@ -90,6 +140,8 @@ def derive_openings(trace):
         if s['kind'] == 'gable':
             k = 1 if s['ridge'] == 'x' else 0
             return plate + min(p[k]-rect[k], rect[k+2]-p[k])*pitch
+        if s['kind'] == 'hip':
+            return plate + min(p[0]-x0, x1-p[0], p[1]-y0, y1-p[1])*pitch
         if s['kind'] == 'shed':
             k = 0 if s['low_side'][0] == 'x' else 1
             distance = p[k]-rect[k] if s['low_side'][1] == '0' else rect[k+2]-p[k]
@@ -104,14 +156,20 @@ def derive_openings(trace):
         ends = [wpoint(w, o['at']+sign*o['width']/2) for sign in (-1, 1)]
         z = floor(w)
         for delta in deltas:
-            a, b = move(w['from'], delta), move(w['to'], delta)
-            ep = [move(p, delta) for p in ends]
+            moved_wall = stretch_wall(w, trace.get('elastic', trace.get('stretch')), delta)
+            a, b = moved_wall['from'], moved_wall['to']
             span = hypot(b[0]-a[0], b[1]-a[1])
+            if 'elastic' in trace:
+                mid = move(wpoint(w, o['at']), delta)
+                ep = [[mid[k]+sign*o['width']/2*(b[k]-a[k])/span for k in (0, 1)]
+                      for sign in (-1, 1)]
+            else:
+                ep = [move(p, delta) for p in ends]
             along = [sum((p[k]-a[k])*(b[k]-a[k]) for k in (0, 1))/span for p in ep]
             if min(along) < 2-1e-7 or max(along) > span-2+1e-7:
                 return False
             # A discrete feature is never stretched through a cut.
-            for k, axis in enumerate(('x', 'y')):
+            for k, axis in ([] if 'elastic' in trace else enumerate(('x', 'y'))):
                 for cut in trace['stretch'][axis]:
                     line = move([cut if j == k else 0 for j in (0, 1)], delta)[k]
                     if not (max(p[k] for p in ep) <= line-1+1e-7 or min(p[k] for p in ep) >= line+1-1e-7):
@@ -121,8 +179,22 @@ def derive_openings(trace):
                 mid = move(wpoint(w, o['at']), delta)
                 if hypot(mid[0]-centre[0], mid[1]-centre[1]) < (o['width']+other['width'])/2+1-1e-7:
                     return False
+            if 'elastic' in trace:
+                for chimney in trace.get('chimneys', []):
+                    centre = move(chimney['at'], delta)
+                    if all(min(p[k] for p in ep) < centre[k]+chimney['size_ft'][k]/2+1-1e-7 and
+                           max(p[k] for p in ep) > centre[k]-chimney['size_ft'][k]/2-1+1e-7
+                           for k in (0, 1)):
+                        return False
             for s in trace['roof_sections']:
                 rect = move(s['rect'][:2], delta)+move(s['rect'][2:], delta)
+                key = s.get('roof_group') or s.get('id')
+                if 'elastic' in trace and is_dormer(s):
+                    group = [v for v in trace['roof_sections']
+                             if (v.get('roof_group') or v.get('id')) == key] if key else [s]
+                    centre = [(min(v['rect'][k] for v in group)+max(v['rect'][k+2] for v in group))/2 for k in (0, 1)]
+                    moved = move(centre, delta)
+                    rect = [v+moved[k % 2]-centre[k % 2] for k, v in enumerate(s['rect'])]
                 # A ground-floor opening must be outside a porch roof's plan
                 # projection as well as clear of its vertical roof contact.
                 if s.get('porch') and w['level'] == trace['levels'][0]['id'] and not is_garage(w):
@@ -141,7 +213,10 @@ def derive_openings(trace):
                         continue
                     p = [ep[0][k]+(ep[1][k]-ep[0][k])*t for k in (0, 1)]
                     h = roof_height(s, p, rect)
-                    if h is not None and z+o['sill']-1+1e-7 < h < z+o['head']+1-1e-7:
+                    lower_level = levels[s['level']]['elevation'] < levels[w['level']]['elevation']
+                    # Below a lower storey's roof is enclosed attic, even
+                    # when that roof sits wholly above the opening's head.
+                    if h is not None and h > z+o['sill']-1+1e-7 and (lower_level or h < z+o['head']+1-1e-7):
                         return False
             for porch in trace['porches']:
                 for post in porch.get('columns', []):
@@ -156,21 +231,46 @@ def derive_openings(trace):
         openings.setdefault(w['id'], []).append(o)
         trace['estimates'].append(f'Derived opening {o["id"]} on {w["id"]}: rule, not photo evidence.')
 
+    def eligible(o, minimum):
+        return (o['kind'] == 'window' and o['width'] >= minimum
+                and not any(word in o['id'].lower() for word in ('sidelight', 'transom')))
+
+    def common(rows):
+        key = lambda o: (o['width'], o['sill'], o['head'], o.get('split'), o.get('panels', 1))
+        counts = Counter(key(o) for _, o in rows)
+        return min((o for _, o in rows), key=lambda o: (-counts[key(o)],
+                   o['width'] > 4 or o.get('panels', 1) > 1, o['width'],
+                   o['sill'], o['head'], o.get('split') or ''))
+
+    house_windows = [(w, o) for w in walls for o in openings.get(w['id'], [])
+                     if not is_garage(w) and w['from'][1] == w['to'][1]
+                     and w['from'][0] < w['to'][0] and eligible(o, 2)]
     units, rhythms = {}, {}
     for level in levels:
-        front = [(w, o) for w in walls if w['level'] == level and not is_garage(w)
-                 and w['from'][1] == w['to'][1] and w['from'][0] < w['to'][0]
-                 for o in openings.get(w['id'], []) if o['kind'] == 'window']
-        if not front:
-            raise ValueError('Derivation requires a front window unit on '+level)
-        original = min((o for _, o in front), key=lambda o: o['width'])
-        units[level] = {k: deepcopy(v) for k, v in original.items()
-                        if k not in ('id', 'at', 'shutters', 'why', 'derived')}
+        # Separate wall volumes at the same elevation belong to one storey.
+        front = [(w, o) for w in walls
+                 if levels[w['level']]['elevation'] == levels[level]['elevation']
+                 and not is_garage(w) and w['from'][1] == w['to'][1]
+                 and w['from'][0] < w['to'][0]
+                 for o in openings.get(w['id'], []) if eligible(o, 2)]
+        units[level] = front
+        original = (common(front) if front else common(house_windows) if house_windows else
+                    dict(kind='window', width=3, sill=3, head=7.5, panels=1))
         gaps = [abs(a['at']-b['at']) for w in walls
                 for a, b in zip(sorted([o for fw, o in front if fw['id'] == w['id']], key=lambda o: o['at']),
                                 sorted([o for fw, o in front if fw['id'] == w['id']], key=lambda o: o['at'])[1:])]
         rhythms[level] = median(gaps) if gaps else original['width']+1
-    smallest = min(units.values(), key=lambda o: (o['width'], o['head']-o['sill']))
+
+    def unit(w):
+        shortest = min(hypot(*(move(w['to'], d)[k]-move(w['from'], d)[k] for k in (0, 1)))
+                       for d in deltas)
+        allowed = lambda o: shortest >= 14-1e-7 or (o['width'] <= 4 and o.get('panels', 1) <= 1)
+        front = [(v, o) for v, o in units[w['level']] if allowed(o)]
+        house = [(v, o) for v, o in house_windows if allowed(o)]
+        original = common(front or house) if front or house else dict(
+            kind='window', width=3, sill=3, head=7.5, panels=1)
+        return {k: deepcopy(v) for k, v in original.items()
+                if k not in ('id', 'at', 'shutters', 'why', 'derived')}
 
     def candidates(w, target):
         return sorted([i/4 for i in range(ceil(length(w)*4)+1)], key=lambda x: (abs(x-target), x))
@@ -178,7 +278,8 @@ def derive_openings(trace):
     # One service door on an exposed non-street garage wall, before placing
     # that wall's window, so both retain full corner and mutual clearances.
     garage_rears = [w for w in walls if is_garage(w) and w['exterior'] and
-                    w['from'][1] == w['to'][1] and not openings.get(w['id']) and length(w) >= 7]
+                    not (w['from'][1] == w['to'][1] and w['from'][0] < w['to'][0])
+                    and not openings.get(w['id']) and length(w) >= 7]
     service = False
     for w in sorted(garage_rears, key=length):
         for at in candidates(w, 3.5):
@@ -186,7 +287,7 @@ def derive_openings(trace):
             if not fits(w, o):
                 continue
             openings.setdefault(w['id'], []).append(o)
-            possible = any(fits(w, dict(smallest, at=p)) for p in candidates(w, length(w)/2))
+            possible = any(fits(w, dict(unit(w), at=p)) for p in candidates(w, length(w)/2))
             openings[w['id']].pop()
             if possible:
                 add(w, o, 'service-'+w['id']); service = True; break
@@ -230,16 +331,20 @@ def derive_openings(trace):
             spacing = ceil(10/rhythm)*rhythm
             for centre in candidates(w, length(w)/2):
                 ats = [centre+(j-(n-1)/2)*spacing for j in range(n)]
-                if all(fits(v, dict(smallest if is_garage(v) else units[v['level']], at=at))
-                       for v in group for at in ats):
+                if all(fits(v, dict(unit(v), at=at))
+                       for v in group for at in ats) and all(
+                           hypot(*(move(wpoint(v, a), d)[k]-move(wpoint(v, b), d)[k] for k in (0, 1)))
+                           >= unit(v)['width']+1-1e-7
+                           for v in group for i, a in enumerate(ats) for b in ats[i+1:] for d in deltas):
                     chosen = ats; break
             if chosen:
                 break
         for v in group:
             for i, at in enumerate(chosen):
-                add(v, dict(smallest if is_garage(v) else units[v['level']], at=at), f'{v["id"]}-{i+1}')
+                add(v, dict(unit(v), at=at), f'{v["id"]}-{i+1}')
             if not chosen:
-                skipped[v['id']] = (f'Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch '
+                mechanism = 'elastic zones/roof/porch' if 'elastic' in trace else 'stretch/roof/porch'
+                skipped[v['id']] = (f'Clearance: no front unit fits 2 ft corners, 1 ft {mechanism} '
                                      f'clearance at all nine fits (shortest run {min_length:.2f} ft).')
 
     for vent in list(trace['gable_openings']):
@@ -287,7 +392,7 @@ def compile_trace(trace):
             wid = f'{loop["id"]}-w{i}'
             wall = dict(id=wid, level=loop.get('level', loop['id']), **{'from': point(start)},
                         to=point(loop['outline'][(i+1) % len(loop['outline'])]),
-                        height=loop.get('height', loop.get('ceiling')), thickness=.5, exterior=True)
+                        height=trace.get('wall_heights', {}).get(wid, loop.get('height', loop.get('ceiling'))), thickness=.5, exterior=True)
             if wid in trace.get('cladding_split', {}):
                 wall['cladding_split'] = deepcopy(trace['cladding_split'][wid])
             b['walls'].append(wall)
@@ -305,6 +410,25 @@ def compile_trace(trace):
                                 'from': point(piece['from']), 'to': point(piece['to']),
                                 'exterior': piece['exterior']})
         b['walls'][index:index+1] = replacement
+    for wall in b['walls']:
+        if wall['id'] in trace.get('wall_heights', {}):
+            wall['height'] = trace['wall_heights'][wall['id']]
+        if not wall['exterior']:
+            wall.pop('cladding_split', None)
+        elif wall['id'] in trace.get('cladding_split', {}):
+            wall['cladding_split'] = deepcopy(trace['cladding_split'][wall['id']])
+    if trace.get('wall_footprints'):
+        # The connected editor's own mitres and slab-rim carriers; these are
+        # standard plan fields, not a second renderer geometry path.
+        from services.twin_model_graph import footprints
+        for level in b['levels']:
+            walls = [w for w in b['walls'] if w['level'] == level['id']]
+            points = sorted({tuple(w[k]) for w in walls for k in ('from', 'to')})
+            ids = {p: str(i) for i, p in enumerate(points)}
+            joined = [{**w, 'joints': [ids[tuple(w[k])] for k in ('from', 'to')]} for w in walls]
+            faces = footprints({ids[p]: list(p) for p in points}, joined)
+            for wall in walls:
+                wall['footprint'] = faces[wall['id']]
     for wall, openings in trace['openings'].items():
         b['openings'].extend({**deepcopy(o), 'wall': wall} for o in openings)
     for s in trace['roof_sections']:
@@ -344,38 +468,62 @@ def compile_trace(trace):
     plan, notes = normalize(dict(schema='chauffeur.twin.plan/2', units='ft', materials={}, site={}, buildings=[b]))
     if notes:
         raise ValueError('Trace was repaired instead of accepted: ' + '; '.join(notes))
-    return dict(version=1, id=trace['id'], **{'class': trace['class']},
+    mapping = ({'elastic': {k: [[round(a-offset, 6), round(b-offset, 6)] for a, b in trace['elastic'][k]]
+                           for k, offset in [('x', cx), ('y', cy)]}} if 'elastic' in trace else {})
+    return dict(version=1, id=trace['id'], **{'class': trace['class']}, **mapping,
                 **({'max_stretch': trace['max_stretch']} if 'max_stretch' in trace else {}),
                 frontage_ft=x1-x0, depth_ft=y1-y0,
-                stretch={k: [round(v-offset, 6) for v in trace['stretch'][k]]
-                         for k, offset in [('x', cx), ('y', cy)]},
+                **({'stretch': {k: [round(v-offset, 6) for v in trace['stretch'][k]]
+                                for k, offset in [('x', cx), ('y', cy)]}} if 'stretch' in trace else {}),
                 optional=[], source=deepcopy(trace['source']), plan=plan)
 
 
 def refresh_house_exports(template, directory):
-    """Regenerate existing demo envelopes with the shipped JS stretch function."""
+    """Export every authored house; retain the proof's three demo sizes."""
+    directory.mkdir(parents=True, exist_ok=True)
+    # Keep the historic proof filenames, with honest dimensions and labels
+    # when protecting rigid parts lowers the legal fit range below 20%.
+    fit_limit = min(.2, template.get('max_stretch', .25))
+    fits = [0, -fit_limit, fit_limit] if template['id'] == 'suburban_1990s_a' else [0]
     script = r"""
 import {readFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
 registerHooks({load(url,ctx,next){return url.startsWith('file:')&&url.endsWith('.js')
  ? {...next(url,{...ctx,format:'module'}),format:'module'} : next(url,ctx);}});
-const {url,template:t}=JSON.parse(readFileSync(0,'utf8'));
+const {url,template:t,fits}=JSON.parse(readFileSync(0,'utf8'));
 const {stretchPlan}=await import(url);
-console.log(JSON.stringify([0,-.2,.2].map(f=>stretchPlan(t.plan,t.stretch,[f*t.frontage_ft,0]))));
+console.log(JSON.stringify(fits.map(f=>stretchPlan(t.plan,t,[f*t.frontage_ft,0]))));
 """
     url = (Path(__file__).resolve().parents[1] / 'static/twin/neighbourhood/templates.js').as_uri()
     result = subprocess.run(['node', '--input-type=module', '-e', script],
-                            input=json.dumps(dict(url=url, template=template)),
+                            input=json.dumps(dict(url=url, template=template, fits=fits)),
                             capture_output=True, text=True, encoding='utf-8', check=True, timeout=30)
     documents = []
-    for suffix, plan in zip(('', '_s080', '_s120'), json.loads(result.stdout)):
+    for suffix, fit, plan in zip(('', '_s080', '_s120'), fits, json.loads(result.stdout)):
         normalized, notes = normalize(plan)
         if notes or normalized != plan:
             raise ValueError('Stretched export needs repair: ' + '; '.join(notes))
         path = directory / f'neighbourhood_template_{template["id"]}{suffix}.house.json'
-        document = json.loads(path.read_text(encoding='utf-8'))
+        document = (json.loads(path.read_text(encoding='utf-8')) if path.exists() else dict(
+            format='chauffeur-house', format_version=1,
+            id=uuid5(NAMESPACE_URL, 'chauffeur-demo:'+template['id']+suffix).hex,
+            name=f'Demo template {template["id"]} ' + {'': '100%', '_s080': '80%', '_s120': '120%'}[suffix],
+            created_at='2026-12-14T00:00:00Z', created_by=None, thumbnail=None,
+            summary=dict(building_count=len(plan['buildings']),
+                         room_count=sum(len(b.get('rooms', [])) for b in plan['buildings']))))
         document['model'] = plan
+        document['name'] = f'Demo template {template["id"]} {(1+fit)*100:.3f}%'
+        body = plan['buildings'][0]
+        roof = max(body['roof']['sections'],
+                   key=lambda s: (s['rect'][2]-s['rect'][0])*(s['rect'][3]-s['rect'][1]))
         document['size'] = 0
+        document.setdefault('state', dict(
+            place=dict(buildings=[dict(id=body['id'], name=body['name'], kind='main_house',
+                shell=dict(storeys=len({l['elevation'] for l in body['levels']}),
+                           wall_height=body['levels'][0]['ceiling'], roof=roof['kind'],
+                           pitch=roof['pitch'], door_side='front'))],
+                lot=dict(front_bearing_deg=180), photo_tags={}),
+            sources=[], page_roles=[], registrations=[]))
         for _ in range(4):
             document['size'] = len(json.dumps(document, ensure_ascii=False, allow_nan=False).encode('utf-8'))
         documents.append((path, document))
@@ -388,7 +536,7 @@ def main():
     parser.add_argument('input', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--house-exports', type=Path,
-                        help='Refresh the three existing demo house envelopes in this directory (requires Node).')
+                        help='Export authored demo houses (and the proof\'s three sizes) here; requires Node.')
     parser.add_argument('--derive-openings', action='store_true',
                         help='Apply the side/rear rule and refresh its attributed source trace too.')
     args = parser.parse_args()

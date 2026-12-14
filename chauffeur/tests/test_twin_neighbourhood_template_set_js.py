@@ -1,0 +1,389 @@
+"""Every attributed template: normalize, real build, rigid details and bake gates.
+
+Plain script; Node and Python scratch are confined to TEMP.
+"""
+import json
+from copy import deepcopy
+from pathlib import Path
+import sys
+import tempfile
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from services.twin_plan import normalize
+from tools.neighbourhood_template import compile_trace, derive_openings, stretch_value
+from twin_editor_dom import run_node
+from twin_template_elastic import CHECKS
+from test_twin_neighbourhood_template_proof_js import GATES
+from test_twin_neighbourhood_types_js import LOADER
+
+# Photo evidence, deliberately independent of the trace compiler. Cross gables
+# are named because a main street-facing gable is not itself a cross gable.
+EVIDENCE = {
+    'suburban_1990s_a': dict(garage=[9, 16], dormers=[], cross=['body-cross'], columns=4),
+    'suburban_1990s_b': dict(garage=[9, 9, 9], dormers=[], cross=[], columns=2),
+    'suburban_1990s_c': dict(garage=[9, 9], dormers=['front-dormer'], cross=[], columns=0,
+                           piers=['main-w2', 'main-w6']),
+    'suburban_1990s_d': dict(garage=[9, 16], dormers=[], cross=['nested-cross', 'entry-cross'], columns=0),
+    # The broad lower living roof is a continuous primary run. Its blank right
+    # wall can lengthen; the upper attached gable and portico remain rigid.
+    'suburban_1990s_e': dict(garage=[10], dormers=[], cross=['living-cross', 'upper-cross'], columns=2),
+}
+
+# Evidenced limits of the authored elastic zones: garage runs and tight front
+# units stay fixed. The independent optimizer below recomputes the safe range.
+STRETCH_EXCEPTIONS = {
+    'suburban_1990s_a': (.0785340445, 'garage-w0 / garage-double: 2 ft start corner; body-cross and wrap porch rigid'),
+    'suburban_1990s_b': (.1281856298, 'garage-w0 / garage-1 / garage-2: 1 ft gap; porch and corner columns rigid'),
+    'suburban_1990s_c': (.1777231092, 'main-w0 / wing-front: 2 ft start corner; both brick piers and walled dormer rigid'),
+    'suburban_1990s_d': (.1138059894, 'main-w0 / wing-pair: 2 ft start corner; entry and nested gable depths rigid'),
+    'suburban_1990s_e': (.1548207010, 'upper-w0 / upper-small-left: 2 ft start corner; upper-cross, portico and side step rigid'),
+}
+
+DRIVER = LOADER.split('const {houseTypes', 1)[0] + r"""
+const THREE=await import('three');
+const R=await import(file('static/twin/twin_roof.js'));
+const {buildTwin}=await import(file('static/twin/twin_generator.js'));
+const {bakeType,SLOTS,disposeBuiltTwin}=await import(file('static/twin/neighbourhood/bake.js'));
+const T=await import(file('static/twin/neighbourhood/templates.js'));
+const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
+""" + GATES + CHECKS + r"""
+let passed=0,failed=0;const variants=[];
+const test=async(name,fn)=>{try{await fn();passed++;console.log('ok '+name);}catch(e){failed++;console.log('FAIL '+name+' '+e.stack);}};
+const bounds=pp=>[Math.min(...pp.map(p=>p[0])),Math.min(...pp.map(p=>p[1])),Math.max(...pp.map(p=>p[0])),Math.max(...pp.map(p=>p[1]))];
+const corners=r=>[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
+const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
+const wallLength=w=>Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
+const stretchOptimum=template=>elasticOptimum(template);
+const donorUnit=(template,wall)=>{
+ const body=template.plan.buildings[0],level=id=>body.levels.find(l=>l.id===id).elevation;
+ const garages=new Set(body.openings.filter(o=>o.kind==='garage').map(o=>o.wall.replace(/-w.*/,'')));
+ const shortest=Math.min(...[-1,0,1].map(sign=>{
+  const delta=[sign*(template.max_stretch??.25)*template.frontage_ft,sign*(template.max_stretch??.25)*template.depth_ft];
+  const a=T.stretchPoints([wall.from,wall.to],(template.elastic??template.stretch),delta);return Math.hypot(a[1][0]-a[0][0],a[1][1]-a[0][1]);
+ }));
+ const house=body.openings.filter(o=>{
+  if(!o.wall||o.id.startsWith('derived-')||o.kind!=='window'||o.width<2||/sidelight|transom/i.test(o.id))return false;
+  const w=body.walls.find(w=>w.id===o.wall);
+  return !garages.has(w.id.replace(/-w.*/,''))&&w.from[1]===w.to[1]&&w.from[0]<w.to[0]
+    &&(shortest>=14-1e-7||o.width<=4&&(o.panels??1)<=1);
+ });
+ const front=house.filter(o=>level(body.walls.find(w=>w.id===o.wall).level)===level(wall.level));
+ const rows=front.length?front:house,key=o=>JSON.stringify([o.width,o.sill,o.head,o.split??null,o.panels??1]),counts=new Map();
+ for(const o of rows)counts.set(key(o),(counts.get(key(o))||0)+1);
+ const pair=o=>o.width>4||(o.panels??1)>1;
+ return [...rows].sort((a,b)=>counts.get(key(b))-counts.get(key(a))||Number(pair(a))-Number(pair(b))||a.width-b.width||a.sill-b.sill||a.head-b.head||String(a.split??'').localeCompare(String(b.split??'')))[0]
+  ||{width:3,sill:3,head:7.5,panels:1};
+};
+await test('full-span gates reject hairline splits in every protected feature',()=>{
+ const body={roof:{sections:[]},porches:[],chimneys:[],walls:[],openings:[]};
+ const zones={x:[[1.01,1.99],[2.01,2.99]],y:[[10,12]]};
+ const rect=[1,0,3,4];
+ const cases=[
+  {...body,porches:[{id:'porch',polygon:corners(rect),columns:[],stairs:[]}]},
+  {...body,porches:[{id:'porch',polygon:corners([3,0,7,4]),columns:[{at:[2,2],size:2}],stairs:[]}]},
+  {...body,porches:[{id:'porch',polygon:corners([3,0,7,4]),floor:2,columns:[],stairs:[{at:[3,2],width_ft:2}]}]},
+  {...body,roof:{sections:[{id:'hosted',rect,dormer_of:[0,0,4,4]}]}},
+  {...body,roof:{sections:[{id:'walled/dormer/front',rect}]}},
+  {...body,roof:{sections:[{id:'body-cross',rect}]}},
+  {...body,chimneys:[{id:'stack',at:[2,2],size_ft:[2,4]}]},
+  {...body,walls:[{id:'pier',from:[1,0],to:[3,0]}]},
+  {...body,walls:[{id:'step',from:[1.4,0],to:[2.1,0]}]}
+ ];
+ const expected=i=>i===1?/column span in zone/:i===2?/stair span in zone/:/span in zone/;
+ for(const [i,b] of cases.entries())assert.throws(()=>protectedEdges(b,zones,'suburban_1990s_a'),expected(i));
+ for(const [i,b] of cases.entries()){
+  const swapped=JSON.parse(JSON.stringify(b),(k,v)=>Array.isArray(v)&&v.length===2&&v.every(Number.isFinite)?[v[1],v[0]]:v);
+  // Rect coordinate order needs its own axis swap.
+  for(const s of swapped.roof.sections)for(const key of ['rect','dormer_of'])if(s[key]){const r=s[key];s[key]=[r[1],r[0],r[3],r[2]];}
+  assert.throws(()=>protectedEdges(swapped,{x:zones.y,y:zones.x},'suburban_1990s_a'),expected(i));
+ }
+});
+for(const fixture of input.donorFixtures)await test(fixture.id+' Python / JS donor agreement',()=>{
+ const body=fixture.template.plan.buildings[0],windows=body.openings.filter(o=>o.id.startsWith('derived-')&&o.kind==='window');
+ assert.ok(windows.length);
+ for(const o of windows){
+  const w=body.walls.find(w=>w.id===o.wall),donor=donorUnit(fixture.template,w);
+  const signature=o=>[o.width,o.sill,o.head,o.split??null,o.panels??1];
+  if(fixture.id==='synthetic-default')assert.equal(donor.split,undefined,'synthetic split is absent');
+  assert.deepEqual(signature(o),fixture.expected,o.id+' compiler donor');
+  assert.deepEqual(signature(donor),fixture.expected,o.id+' set-gate donor');
+ }
+});
+for(const template of input.templates){
+ const plan=template.plan,b=plan.buildings[0],label=template.id,evidence=input.evidence[label];
+ await test(label+' header / footprint / source',()=>{
+  assert.deepEqual(T.templateProblems(template),[]);assert.ok(evidence,'add photo evidence table row');
+  assert.equal(T.outlineClass(T.templateFootprint(template)),template.class);
+  const r=bounds(b.walls.flatMap(w=>[w.from,w.to]));close(r[2]-r[0],template.frontage_ft);close(r[3]-r[1],template.depth_ft);
+  const inside=(p,poly)=>{let hit=false;for(let i=0,j=poly.length-1;i<poly.length;j=i++){
+   const a=poly[j],d=poly[i],dx=d[0]-a[0],dy=d[1]-a[1],l=Math.hypot(dx,dy);
+   if(l&&Math.abs((p[0]-a[0])*dy-(p[1]-a[1])*dx)<1e-6&&((p[0]-a[0])*dx+(p[1]-a[1])*dy)>=-1e-6&&((p[0]-d[0])*dx+(p[1]-d[1])*dy)<=1e-6)return true;
+   if((a[1]>p[1])!==(d[1]>p[1])&&p[0]<(d[0]-a[0])*(p[1]-a[1])/(d[1]-a[1])+a[0])hit=!hit;
+  }return hit;};
+  for(const w of b.walls)for(const p of [w.from,w.to])assert.ok(inside(p,b.levels.find(l=>l.id===w.level).outline),w.id+' agrees with level outline');
+  const s=template.source;assert.match(s.url,/^https:\/\//);assert.ok(s.licence&&s.note&&Number.isInteger(s.era));
+  assert.match(s.photo.url,/^https:\/\//);assert.ok(s.photo.licence&&s.photo.author);
+  assert.deepEqual(T.stretchPlan(plan,(template.elastic??template.stretch),[0,0]),plan);
+ });
+ await test(label+' stretch range and derived window size',()=>{
+  const exception=input.stretchExceptions[label],limit=template.max_stretch??.25,optimum=stretchOptimum(template,evidence);
+  assert.ok(limit>=.20||exception,label+' must reach 20% or name its evidenced constraint');
+  assert.ok(limit<=optimum+1e-8);assert.ok(limit>=optimum-.00002,'use the best safe range');
+  console.log('ELASTIC LIMIT '+label+' '+JSON.stringify({limit,optimum,zones:template.elastic}));
+  if(exception){
+   assert.ok(exception[1]);assert.ok(optimum<.20,'remove unnecessary exception');
+   assert.ok(Math.abs(exception[0]-optimum)<1e-6,`exception ${exception[0]} differs from legal optimum ${optimum}`);
+   assert.ok(limit<=optimum+1e-8);assert.ok(limit>=optimum-.00002,'use the best safe range');
+   console.log('STRETCH EXCEPTION '+label+' '+JSON.stringify({limit,optimum}));
+  }
+  for(const o of b.openings)if(o.id.startsWith('derived-')&&o.kind==='window'&&o.wall){
+   const w=b.walls.find(w=>w.id===o.wall),donor=donorUnit(template,w);
+   assert.deepEqual([o.width,o.sill,o.head,o.split,o.panels??1],[donor.width,donor.sill,donor.head,donor.split,donor.panels??1],o.id+' storey donor unit');
+  }
+ });
+ await test(label+' authored cuts clear details and breaks',()=>{
+   protectedEdges(b,template.elastic,label);
+ });
+ const limit=template.max_stretch??.25;
+ for(const [sx,sy]of [[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]]){
+  const delta=[sx*limit*template.frontage_ft,sy*limit*template.depth_ft],p=T.stretchPlan(plan,(template.elastic??template.stretch),delta),c=p.buildings[0];
+  variants.push(p);
+  await test(label+' no derived opening below a lower-level roof '+[sx,sy],()=>{
+   const buried=[];
+   for(const o of c.openings.filter(o=>o.id.startsWith('derived-'))){
+    const w=c.walls.find(w=>w.id===o.wall),host=c.roof.sections.find(s=>s.id===o.section);
+    const level=c.levels.find(l=>l.id===(w||host).level),sill=(w?level.elevation:host.plate)+o.sill;
+    const ends=w?[-1,1].map(sign=>w.from.map((v,k)=>v+(w.to[k]-v)*(o.at+sign*o.width/2)/wallLength(w)))
+     :[-1,1].map(sign=>{const k=host.ridge==='x'?1:0,p=host.rect.slice(0,2);p[1-k]=host.rect[1-k+(o.gable==='rear'?2:0)];p[k]=o[k?'y':'x']+sign*o.width/2;return p;});
+    for(const s of c.roof.sections.filter(s=>c.levels.find(l=>l.id===s.level).elevation<level.elevation)){
+     const samples=Array.from({length:17},(_,j)=>j/16);
+     for(const k of [0,1])if(Math.abs(ends[1][k]-ends[0][k])>1e-7)
+      for(const v of [s.rect[k],(s.rect[k]+s.rect[k+2])/2,s.rect[k+2]])samples.push((v-ends[0][k])/(ends[1][k]-ends[0][k]));
+     if(samples.filter(t=>t>=0&&t<=1).some(t=>{
+      const point=ends[0].map((v,k)=>v+(ends[1][k]-v)*t);
+      if(point.some((v,k)=>v<s.rect[k]-1e-7||v>s.rect[k+2]+1e-7))return false;
+      const h=R.heightAt([{...s,overhang:0}],...point);
+      return h!==null&&h>sill-1+1e-7;
+     }))buried.push(o.id+' under '+s.id);
+    }
+   }
+   assert.deepEqual(buried,[],'buried derived openings: '+buried.join(', '));
+  });
+  // A retains its existing proof-specific clearance gate. Check its gable
+  // openings here too, including the rear end, at every fit.
+  await test(label+' fitted cuts clear '+(label==='suburban_1990s_a'?'gable openings ':'details and breaks ')+[sx,sy],()=>{
+    openingClearances(b,c,label);
+
+  });
+  await test(label+' real build / rigid parts '+[sx,sy],async()=>{
+   assert.equal(T.outlineClass(T.templateFootprint({...template,plan:p})),template.class,'class preserved at every fit');
+   for(const o of b.openings){const n=c.openings.find(n=>n.id===o.id);assert.deepEqual([n.kind,n.width,n.sill,n.head],[o.kind,o.width,o.sill,o.head]);if(n.wall){const w=c.walls.find(w=>w.id===n.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);assert.ok(n.at-n.width/2>=-1e-6&&n.at+n.width/2<=l+1e-6,n.id+' within wall');}}
+   for(let i=0;i<b.porches.length;i++){assert.deepEqual(c.porches[i].columns.map(v=>[v.size,v.base_size,v.base_height]),b.porches[i].columns.map(v=>[v.size,v.base_size,v.base_height]));assert.deepEqual(c.porches[i].stairs.map(v=>[v.width_ft,v.riser_in,v.tread_in]),b.porches[i].stairs.map(v=>[v.width_ft,v.riser_in,v.tread_in]));}
+   for(const s of b.roof.sections.filter(s=>isDormer(s,evidence))){const n=c.roof.sections.find(n=>n.id===s.id);close(n.rect[2]-n.rect[0],s.rect[2]-s.rect[0]);close(n.rect[3]-n.rect[1],s.rect[3]-s.rect[1]);}
+   for(const chimney of b.chimneys||[]){const n=c.chimneys.find(n=>n.id===chimney.id);assert.deepEqual(n.size_ft,chimney.size_ft);assert.equal(n.top_ft,chimney.top_ft);}
+   const out=buildTwin(p,input.kit,'high',{viewing:true});
+   try{await out.ready;assert.deepEqual(out.errors||[],[]);const rows=[];out.root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;for(let p=o;p;p=p.parent)if(p.visible===false)return;rows.push(...(o.userData.snapRanges||o.geometry.userData.snapRanges||[o.userData]));});
+    for(const o of c.openings)assert.ok(rows.some(r=>r.pieceId===o.id),o.id+' actual geometry');
+    const doors=c.openings.filter(o=>o.kind==='garage');assert.deepEqual(doors.map(o=>o.width).sort((a,b)=>a-b),evidence.garage);
+    assert.deepEqual([...new Set(c.roof.sections.filter(s=>isDormer(s,evidence)).map(s=>s.roof_group||s.id))].sort(),[...evidence.dormers].sort());
+    assert.deepEqual(c.roof.sections.filter(s=>/cross/.test(s.id)).map(s=>s.id).sort(),[...evidence.cross].sort());
+    for(const s of c.roof.sections.filter(s=>isDormer(s,evidence)||evidence.cross.includes(s.id)))assert.ok(rows.some(r=>r.pieceId===s.id),s.id+' actual roof geometry');
+    assert.equal(c.porches.reduce((n,p)=>n+p.columns.length,0),evidence.columns);
+    assert.equal(new Set(rows.filter(r=>r.kind==='porch_post'&&r.part==='column').map(r=>r.pieceId)).size,evidence.columns,'built column geometry');
+     for(const id of evidence.piers||[]){assert.ok(rows.some(r=>r.pieceId===id),id+' built brick pier');assert.equal(c.walls.find(w=>w.id===id).cladding_split.material.id,'brick_red');close(wallLength(c.walls.find(w=>w.id===id)),2);}
+    if(c.porches.some(p=>p.stairs.length))assert.ok(rows.some(r=>/stair/.test(r.kind||'')||/stair/.test(r.part||r.bakePart||'')),'built stair geometry');
+   }finally{disposeBuiltTwin(out);}
+  });
+  if(sx===sy)await test(label+' bake quality / walls / roofs '+[sx,sy],async()=>{
+   const bake=await bakeType(p,input.kit,'high');
+   try{const world=structuredClone(p),body=world.buildings[0],base=body.base||0;
+    // Bake stores world metres as Float32. Probe a floor on that same plane,
+    // rather than a fraction of a micrometre below an upward-rounded floor.
+    for(const l of body.levels)l.elevation=Math.fround((l.elevation+base)*.3048)/.3048;
+    for(const s of body.roof.sections)s.plate+=base;body.base=0;
+    console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(bake.source).length}));
+    quality(bake,label);continuity(bake.source,world,label);roofContinuity(bake.source,world,label);
+   }finally{bake.dispose();}
+  });
+ }
+}
+console.log(`${passed} template-set checks passed; ${failed} failed`);
+console.log('PLANS '+JSON.stringify(variants));if(failed)process.exitCode=1;
+"""
+
+
+def window_unit_regressions():
+    trace = json.loads((ROOT / 'static/twin/neighbourhood/templates/suburban_1990s_a.trace.json').read_text(encoding='utf-8'))
+
+    def windows(t, level):
+        result = derive_openings(t)
+        rows = [o for wall, oo in result['openings'].items() if wall.startswith(level+'-w')
+                for o in oo if o.get('derived') == 'rule' and o['kind'] == 'window']
+        assert rows, level+' needs derived windows to exercise donor selection'
+        return {(o['width'], o['sill'], o['head'], o.get('split')) for o in rows}
+
+    # A narrower eligible front unit must not beat the more frequent width.
+    changed = deepcopy(trace)
+    changed['openings']['main-w2'][0]['width'] = 2
+    assert windows(changed, 'main') == {(3, 2, 7, 'double_hung')}
+    # Wide sidelights/transoms are excluded too, even when their width wins.
+    changed = deepcopy(trace)
+    for row, label in zip(changed['openings']['main-w2'], ('wide-sidelight', 'wide-transom')):
+        row.update(id=label, width=4)
+    assert windows(changed, 'main') == {(3, 2, 7, 'double_hung')}
+    # No eligible front unit on this storey: reuse the house's qualifying unit.
+    changed = deepcopy(trace)
+    for wall, rows in changed['openings'].items():
+        if wall.startswith('upper-'):
+            for row in rows:
+                if row.get('derived') != 'rule' and row['kind'] == 'window':
+                    row['width'] = 1.5
+    assert windows(changed, 'upper') == {(3, 2, 7, 'double_hung')}
+    # The house fallback has the same 2 ft floor as the storey selection.
+    for width in (2.0, 2.25, 2.49):
+        gap = deepcopy(changed)
+        for wall, rows in gap['openings'].items():
+            if wall.startswith('main-'):
+                for row in rows:
+                    if row.get('derived') != 'rule' and row['kind'] == 'window':
+                        row.update(width=width, sill=2.25, head=6.75, split='fixed')
+        assert windows(gap, 'upper') == {(width, 2.25, 6.75, 'fixed')}
+    # Width alone must not combine three different units into one majority.
+    tuples = deepcopy(trace)
+    front = [o for wall, rows in tuples['openings'].items() if wall in ('main-w2', 'main-w6')
+             for o in rows if o.get('derived') != 'rule' and o['kind'] == 'window']
+    for o, width, head in zip(front, (3, 3, 3, 2.5), (6, 6.5, 7, 7)):
+        o.update(width=width, head=head)
+    assert windows(tuples, 'main') == {(2.5, 2, 7, 'double_hung')}
+    # No qualifying house window: a real 3 x 4.5 ft default, with its own height.
+    for rows in changed['openings'].values():
+        for row in rows:
+            if row.get('derived') != 'rule' and row['kind'] == 'window':
+                row['width'] = 1.5
+    changed['openings']['upper-w1'] = [dict(id='side-unit', kind='window', at=5,
+                                          width=2.25, sill=2, head=7, split='fixed')]
+    changed['openings']['garage-w0'].append(dict(id='garage-unit', kind='window', at=5,
+                                               width=2.25, sill=2, head=7, split='fixed'))
+    assert windows(changed, 'main') == {(3, 3, 7.5, None)}
+    print('ok 8 window donor frequency / tuples / exclusions / 2.0-2.49 ft fallback / default regressions', flush=True)
+
+
+def donor_fixtures():
+    # Both side runs remain 27 ft or longer, so pairs are eligible. Keep
+    # dimensions equal in the majority case to test panels in the count key.
+    outline = [[0, 0], [40, 0], [40, 30], [0, 30]]
+    def unit(width=4, panels=1, split='fixed'):
+        return dict(kind='window', width=width, sill=2, head=7, panels=panels, split=split)
+    cases = [
+        ('synthetic-default', [], [3, 3, 7.5, None, 1]),
+        ('single-before-narrower-pair', [unit(3.5, 2), unit()], [4, 2, 7, 'fixed', 1]),
+        ('panels-separate-frequency', [unit(3.5, 2), unit(3.5), unit(4), unit(4)], [4, 2, 7, 'fixed', 1]),
+        ('null-split-tie', [unit(split=None), unit(split='fixed')], [4, 2, 7, None, 1]),
+    ]
+    for name, donors, expected in cases:
+        trace = dict(id=name, **{'class': 'rectangle'}, source={}, materials={},
+                     footprint=outline, levels=[dict(id='main', elevation=0, ceiling=9, outline=outline)],
+                     stretch=dict(x=[20], y=[15]), max_stretch=.1, estimates=[],
+                     roof_sections=[], porches=[], openings={'main-w0': [
+                         dict(o, id=f'front-{i}', at=5+i*8) for i, o in enumerate(donors)]})
+        derived = derive_openings(trace)
+        yield dict(id=name, expected=expected, template=compile_trace(derived))
+
+
+def donor_fixture_regressions():
+    fixtures = list(donor_fixtures())
+    for fixture in fixtures:
+        windows = [o for o in fixture['template']['plan']['buildings'][0]['openings']
+                   if o['id'].startswith('derived-') and o['kind'] == 'window']
+        assert windows, fixture['id']
+        for o in windows:
+            assert [o['width'], o['sill'], o['head'], o.get('split'), o.get('panels', 1)] == fixture['expected'], (fixture['id'], o)
+    print('ok 4 synthetic default / single-first / panel identity / null split regressions', flush=True)
+    return fixtures
+
+
+def batch_clearance_regression():
+    outline = [[0, 0], [60, 0], [60, 30], [0, 30]]
+    trace = dict(id='batch-clearance', **{'class': 'rectangle'}, source={}, materials={},
+                 footprint=outline, levels=[dict(id='main', elevation=0, ceiling=9, outline=outline)],
+                 elastic=dict(x=[[1, 59]], y=[[10, 20]]), max_stretch=.2, estimates=[],
+                 roof_sections=[], porches=[], openings={'main-w0': [
+                     dict(id=f'front-{i}', kind='window', at=8+i*10, width=4, sill=2, head=7)
+                     for i in range(2)]})
+    result = derive_openings(trace)
+    for wid in ('main-w1', 'main-w3'):
+        rows = result['openings'][wid]
+        assert len(rows) == 2, (wid, rows)
+        for delta in (-6, 0, 6):
+            centres = sorted(stretch_value(o['at'], trace['elastic']['y'], delta) for o in rows)
+            assert centres[1]-centres[0] >= 5-1e-7, (wid, delta, centres)
+    print('ok same-batch openings retain 1 ft separation at compression and expansion', flush=True)
+
+
+def main():
+    batch_clearance_regression()
+    window_unit_regressions()
+    donor_rows = donor_fixture_regressions()
+    paths = sorted((ROOT / 'static/twin/neighbourhood/templates').glob('*.json'))
+    templates = [json.loads(p.read_text(encoding='utf-8')) for p in paths if not p.name.endswith('.trace.json')]
+    assert set(EVIDENCE) <= {t['id'] for t in templates}, 'four new traced templates are required'
+    assert set(STRETCH_EXCEPTIONS) <= {t['id'] for t in templates}, 'remove stale stretch exceptions'
+    compiled = {}
+    for t in templates:
+        assert normalize(t['plan']) == (t['plan'], []), t['id']
+        trace_path = ROOT / f'static/twin/neighbourhood/templates/{t["id"]}.trace.json'
+        trace = json.loads(trace_path.read_text(encoding='utf-8'))
+        compiled[t['id']] = compile_trace(trace)
+        assert compiled[t['id']] == t, f'{t["id"]}: offline compiler must reproduce the template'
+        derived = derive_openings(trace)
+        assert derived == trace, f'{t["id"]}: persisted derived trace must be current'
+        for wall, rows in trace['openings'].items():
+            evidenced = [o for o in rows if o.get('derived') != 'rule']
+            assert [o for o in derived['openings'][wall] if o.get('derived') != 'rule'] == evidenced
+        assert all(o.get('derived') == 'rule' for rows in derived['openings'].values()
+                   for o in rows if o['id'].startswith('derived-'))
+    from services import twin_house_saves, twin_store
+    from services.twin_model_bridge import flatten
+    from tools.neighbourhood_template import refresh_house_exports
+    exports = 0
+    with tempfile.TemporaryDirectory(prefix='chauffeur_template_set_') as scratch, patch.object(twin_store, 'DATA_DIR', scratch):
+        for t in templates:
+            # Use the compiler CLI's exact serializer and platform newlines.
+            path = Path(scratch) / f'{t["id"]}.json'
+            path.write_text(json.dumps(compiled[t['id']], indent=2, ensure_ascii=False)+'\n', encoding='utf-8')
+            assert path.read_bytes() == (ROOT / 'static/twin/neighbourhood/templates' / path.name).read_bytes(), path.name+' compiled byte parity'
+        for path in (ROOT / 'tests/fixtures').glob('neighbourhood_template_suburban_1990s_a*.house.json'):
+            (Path(scratch) / path.name).write_bytes(path.read_bytes())
+        for t in templates:
+            refresh_house_exports(t, Path(scratch))
+        for path in sorted(Path(scratch).glob('*.house.json')):
+            document = json.loads(path.read_text(encoding='utf-8'))
+            assert path.read_bytes() == (ROOT / 'tests/fixtures' / path.name).read_bytes(), path.name+' fresh export byte parity'
+            saved = twin_house_saves.upload(path.read_bytes(), None)
+            assert not saved['notes'], (path.name, saved['notes'])
+            uploaded = flatten(twin_house_saves.download(saved['save']['id'])['model'])
+            openings = lambda p: [(o['id'], o['kind'], o['width'], o['sill'], o['head'])
+                                  for b in p['buildings'] for o in b['openings']]
+            assert openings(uploaded) == openings(document['model']), path.name
+            exports += 1
+    print(f'ok {exports} demo house exports reproduce and pass upload/download validation', flush=True)
+    kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
+    manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
+    kit['manifest'] = {k: {**v, 'files': {}} for k, v in manifest.items()}
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), templates=templates, kit=kit, evidence=EVIDENCE,
+                                       stretchExceptions=STRETCH_EXCEPTIONS, donorFixtures=donor_rows), timeout=900)
+    for line in output.splitlines():
+        if not line.startswith('PLANS '):
+            print(line)
+    assert code is not None, 'Node is required'
+    plans = json.loads(next(line[6:] for line in output.splitlines() if line.startswith('PLANS ')))
+    for p in plans:
+        assert normalize(p) == (p, []), p['buildings'][0]['id']
+    print(f'ok {len(templates)} authored and {len(plans)} stretched plans preserve all normalized records and ids')
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())

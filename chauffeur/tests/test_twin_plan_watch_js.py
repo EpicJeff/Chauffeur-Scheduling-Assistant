@@ -150,6 +150,7 @@ await planWatcher.check();await flush();planWatcher.stop();
 assert.equal(mounted.round,101);assert.equal(bakeStarts.at(-1).round,101,'rebuild starts bake on the new round');assert.equal(bakeStarts.at(-1).lighting,'saved-lighting');
 mounted.dispose();
 // Ready map startup adopts one final-radius build and swaps the yard key once.
+location.search='?test=1&neighbourhood=1';
 const originalFetch=globalThis.fetch,cacheMap=structuredClone(input.map);
 cacheMap.houses.forEach(h=>{h.outline=h.outline.map(([x,y])=>[x+100,y]);h.local.origin[0]+=100;});
 let mapReads=0,shownMap=cacheMap;

@@ -96,15 +96,23 @@ await test('hand-made byte parity before task 27: '+variant,async()=>{
  }
  for(const built of [out,before])built.root.traverse(o=>{if(o.isMesh)o.geometry.dispose();});
 });
+await test('neighbourhood volume flag invalidates the building key',async()=>{
+ const b=fixture(),plan={buildings:[b],site:{},materials:{},neighbourhoodType:{id:'test'}};
+ const templateKey=G.buildingKey(plan,b,{materials:{}},'low');
+ plan.neighbourhoodType.volume=true;
+ assert.notEqual(G.buildingKey(plan,b,{materials:{}},'low'),templateKey,'volume geometry needs a distinct cache key');
+});
 await test('ghost and separator walls cannot continue a neighbourhood wall',async()=>{
  const b=fixture();b.levels[0].ceiling=9;
  b.levels.push({id:'L2',elevation:9,ceiling:9,outline:rect(0,0,20,20)});
  const base=wall('base',[0,0],[20,0],{height:9,footprint:[[0,.25],[20,.25],[20,-.25],[0,-.25]]});
  b.walls=[base];b.roof.sections=[roof('top',[0,0,20,20],{level:'L2',plate:18})];
- const expected=buffers(await build(b,G,{neighbourhoodType:true}),'base');
+ const out=await build(b,G,{neighbourhoodType:{id:'test',volume:true}});
+ near(surfaceTop(triangles(out,['base']),10,.25),9,'volume branch reaches full wall height');
+ const expected=buffers(out,'base');
  for(const extra of [{state:'ghost'},{kind:'separator'}]){
   b.walls=[base,{...structuredClone(base),id:'unused',level:'L2',...extra}];
-  assert.deepEqual(buffers(await build(b,G,{neighbourhoodType:true}),'base'),expected);
+  assert.deepEqual(buffers(await build(b,G,{neighbourhoodType:{id:'test',volume:true}}),'base'),expected);
  }
 });
 await test('bay wall takes its low hip instead of the higher overhanging gable',async()=>{

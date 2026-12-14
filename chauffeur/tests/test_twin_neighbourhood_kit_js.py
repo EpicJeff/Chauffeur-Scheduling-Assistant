@@ -54,6 +54,13 @@ const k = await import(pathToFileURL(input.root + '/static/twin/neighbourhood/ki
 let failed = 0;
 const test = (name, fn) => { try { fn(); console.log('ok', name); } catch (e) { failed++; console.log('FAIL', name, e.message); } };
 const kit = input.kit, fp = {width_ft: 44, depth_ft: 30};
+test('optional template ids: one to eight safe unique names',()=>{
+ for(const templates of [['a'],['a','b-2','c_3'],Array.from({length:8},(_,i)=>'t'+i),['x'.repeat(48)]])
+  assert.deepEqual(k.kitProblems({...kit,templates}),[]);
+ for(const templates of [null,'a',[],['a','a'],['../a'],['A'],[''],['x'.repeat(49)],[1],Array(9).fill(0).map((_,i)=>'t'+i)])
+  assert.ok(k.kitProblems({...kit,templates}).includes('templates'),JSON.stringify(templates));
+ assert.deepEqual(k.kitProblems(kit),[]);
+});
 
 
 const polyArea=p=>Math.abs(p.reduce((n,a,i)=>{const b=p[(i+1)%p.length];return n+a[0]*b[1]-a[1]*b[0];},0)/2);
