@@ -1,6 +1,12 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1137 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1138 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1138 (2026-12-14, node tests, NOT device-verified; one rebake for houses with a porch fireplace): a porch fireplace whose Outside or Upper material is board and batten gets real battens.**
+
+- Same profile as walls: 0.14 ft wide, 0.09 ft proud, 1 ft centres, following sloped roof-cell tops and stopping at the firebox, mantel and hearth. They merge into the existing slot meshes: no new draws or materials (about +192 triangles for a 6 ft fireplace).
+- Bake key gains `+fireplace-battens-1` only when a settled porch fireplace exists (`static/twin/bake/key_inputs.js`).
+- Design `docs/design/fireplace-battens.md`. Tests: `test_twin_porch_fireplace_geometry_js.py`, `test_twin_gutter_geometry_js.py`. Nothing a person could do before was removed.
 
 **v2.499.1137 (2026-12-14, unit-tested; the cause and the fix were reproduced live in Chrome against the owner's real Sonos room, read-only; NOT device-verified or listened to): the twin's room music no longer stops and restarts on a quick tab switch.**
 
