@@ -144,7 +144,12 @@ export function createMusicMirror({context, onStatus = () => {},
     clearInterval(timer); timer = null; mute(); status({});
     return schedule();
   }
-  function visibility() { if (document.hidden) clearSelection(); }
+  function visibility() {
+    if (!document.hidden || (!selected && !lastRequested && !voices.size)) return;
+    if (!lastRequested) return clearSelection();
+    // A quick tab switch keeps the leased copy; stop only if still hidden after the grace.
+    mute(); graceTimer ??= setTimeout(() => { graceTimer = null; if (document.hidden) clearSelection(); else schedule(); }, 30000);
+  }
   function unload() {
     if (unloaded) return;
     unloaded = true;
