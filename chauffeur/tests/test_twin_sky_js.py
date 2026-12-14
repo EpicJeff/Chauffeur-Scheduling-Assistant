@@ -218,6 +218,11 @@ await test('high tier throttles only the sun and invalidates its shadow on rebui
     sun.shadow.needsUpdate=false;
     high.setClock('2026-06-21T12:00:00Z'); high.setClock('2026-06-22T00:00:00Z');
     assert.equal(sun.shadow.needsUpdate,false);
+    high.setClock('2026-06-21T16:00:00Z',{shadows:true});
+    assert.equal(sun.shadow.needsUpdate,true,'a capture pinning the clock draws the sun shadow for that clock');
+    sun.shadow.needsUpdate=false;
+    high.setClock('2026-06-21T16:00:30Z');
+    assert.equal(sun.shadow.needsUpdate,false,'the pinned redraw restarts the minute gate');
     high.setView(high.levelKeys()[0]); assert.equal(sun.shadow.needsUpdate,true,'cutaway removes roof shadows');
     sun.shadow.needsUpdate=false;
     high.showLevels([]); assert.equal(sun.shadow.needsUpdate,true,'level visibility invalidates shadow casters');

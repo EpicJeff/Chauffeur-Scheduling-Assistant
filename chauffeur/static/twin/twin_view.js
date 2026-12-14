@@ -3694,9 +3694,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     weatherPreviewDeadline: () => weatherPreview.deadline,
     seasonPreviewDeadline: () => seasonPreview.deadline,
     expireTimePreview,
-    setClock(isoString) {
+    // A plain call stands in for the wall clock, so the sun shadow keeps its
+    // once-a-minute redraw. A capture pinning the sun passes shadows:true: the
+    // map otherwise stays drawn for the page's real time (after dark, the roofs).
+    setClock(isoString, { shadows = false } = {}) {
       if (isoString !== null && !Number.isFinite(Date.parse(isoString))) throw new Error('Give an ISO clock time or null.');
-      clock = isoString; updateTime(false, true);
+      clock = isoString;
+      if (shadows) lastShadowUpdate = -Infinity;
+      updateTime(false, true);
     },
     cameraState() { return { position: camera.position.toArray(), target: controls.target.toArray() }; },
     // Retain the late-sky/test hook; the atmosphere now owns the fixed environment.

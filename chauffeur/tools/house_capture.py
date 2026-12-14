@@ -13,7 +13,9 @@ at 1600 x 1000 with ?tier=<tier>&test=1, signed in as a parent.
 Before any picture the tool waits until renderer.info.programs.length has not
 changed for 60 s on high (15 s on low; --settle overrides), and after each camera
 move it waits about 9 s. The clock is pinned (--clock) so before and after sets
-share the same sun.
+share the same sun, and the sun's shadow map is redrawn for that clock at once
+(the viewer otherwise redraws it at most once a minute, so a short capture kept
+the shadows of the page's real time; after dark that blacked out the roofs).
 
 Library materials and models use their real catalogue files, cached only in the
 fresh TEMP data directory. Internet access is needed for the first downloads;
@@ -71,6 +73,8 @@ HIDE_MARKERS_CSS = '.twin-level-targets { display: none !important; }'
 SETTLE_SECONDS = {'high': 60.0, 'low': 15.0}
 MOVE_WAIT_SECONDS = 9.0
 DEFAULT_CLOCK = '2026-10-01T17:00:00Z'
+# Pins the sky, the sun and the sun's shadow map to the capture clock.
+PIN_CLOCK_JS = '(iso) => window.__twin.setClock(iso, {shadows: true})'
 VIEWPORT = {'width': 1600, 'height': 1000}
 # Headless Chrome needs the GPU asked for; D3D11 is the ANGLE backend the owner's Chrome uses.
 GPU_ARGS = ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist']
@@ -193,7 +197,7 @@ def main(argv=None):
                 print('  page errors:', H.unexpected(errors)[:10])
                 raise
             cost['ready_s'] = round(time.time() - opened, 1)
-            page.evaluate('(iso) => window.__twin.setClock(iso)', args.clock)
+            page.evaluate(PIN_CLOCK_JS, args.clock)
             programs, waited = _wait_programs(page, settle_for)
             cost.update(programs=programs, settle_s=waited, gpu=page.evaluate('() => window.__twin.renderer || null'))
             H.settle(page, 3)

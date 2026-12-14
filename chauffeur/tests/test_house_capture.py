@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -113,9 +114,20 @@ def test_capture_caches_catalogue_bytes_instead_of_test_textures():
         check(len(set(fetched)) == len(fetched) > 3, 'distinct catalogue assets were requested')
 
 
+def test_clock_pin_redraws_the_sun_shadow():
+    # The viewer redraws the sun shadow at most once a minute; a capture pinning
+    # the clock must ask for it now, or the map keeps the real time's sun.
+    script = ('let calls=null; globalThis.window={__twin:{setClock:(...a)=>{calls=a;}}};\n'
+              f'({C.PIN_CLOCK_JS})({json.dumps(C.DEFAULT_CLOCK)});\n'
+              'console.log(JSON.stringify(calls));\n')
+    run = subprocess.run(['node', '-'], input=script, capture_output=True, text=True, timeout=60)
+    check(run.returncode == 0, ('the pin script runs', run.stderr))
+    check(json.loads(run.stdout) == [C.DEFAULT_CLOCK, {'shadows': True}], ('clock and sun shadow pinned', run.stdout))
+
+
 if __name__ == '__main__':
     tests = [test_parser_accepts_the_views, test_parser_rejects_an_unknown_view, test_data_dir_is_fresh_scratch,
-             test_capture_caches_catalogue_bytes_instead_of_test_textures]
+             test_capture_caches_catalogue_bytes_instead_of_test_textures, test_clock_pin_redraws_the_sun_shadow]
     failed = []
     for fn in tests:
         try:
