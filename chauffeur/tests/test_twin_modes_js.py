@@ -11,6 +11,16 @@ const {mergeStatic}=await import(file('static/twin/twin_generator.js'));
 const ids=['lights','climate','energy','security','mowing'];
 const checks=[],check=(name,fn)=>checks.push([name,fn]);
 const button=id=>document.querySelector(`[data-mode="${id}"]`);
+check('mowing mode renders our grass tuft through the shared icon builder',async()=>{
+ const {OWN_ICONS}=await import(file('static/twin/live/glance_icons.js'));
+ const t=await rig({devices:[]});try{
+  const svg=button('mowing').querySelector('svg');
+  assert.equal(svg.getAttribute('data-glance-icon'),'mode-mowing');
+  assert.ok(OWN_ICONS?.grass?.length);
+  assert.deepEqual([...svg.children].map(n=>[n.localName,{d:n.getAttribute('d')}]),OWN_ICONS.grass);
+  assert.equal(svg.getAttribute('fill'),'none');
+ }finally{t.cleanup();}
+});
 const event=(node,type,init={})=>node.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,...init}));
 const devices=[
  {device_id:'lamp',name:'Lamp',kind:'light',entity_id:'light.a',state:'on',attributes:{brightness:255}},

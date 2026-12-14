@@ -1,16 +1,25 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1135 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1136 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1135 (2026-12-14, node tests; manager look in Chrome on the demo street with suburban-sized lots, High and Low; NOT device-verified): 1990s suburban neighbours use the real plan that fits each lot best.**
+**v2.499.1136 (2026-12-14, node tests; manager look in Chrome on the demo street with suburban-sized lots, High and Low; NOT device-verified): 1990s suburban neighbours use the real plan that fits each lot best.**
 
 Design `docs/design/twin-neighbourhood.md` piece 4a "1990s suburban houses from real plans" ("Best fit, no growing"), plan tasks 44-45.
 
-- **Best fit per lot** (`static/twin/neighbourhood/templates.js` `pickTemplate`). Every template of the lot's style is ranked: least stretch beyond its own limit first (too small a lot counts double), then same footprint class (rectangle, L, T, U), then stretch plus area error, then id. Each axis is clamped to the plan's own max stretch, so a plan never stretches past its limit and never grows extra parts. A lot more than 10% below a plan's compression limit cannot take it. The pick no longer depends on a per-lot roll: the same lot size always gets the same plan.
+- **Best fit per lot** (`static/twin/neighbourhood/templates.js` `pickTemplate`). Every template of the lot's style is ranked: least stretch beyond its own limit first (too small a lot counts double), then same footprint class (rectangle, L, T, U), then stretch plus area error, then id. Each axis is clamped to the plan's own max stretch, so a plan never stretches past its limit and never grows extra parts. A lot more than 10% below a plan's compression limit cannot take it. The pick no longer depends on a per-lot roll: the same lot footprint always gets the same plan.
 - **Near houses keep their size** (`types.js` `fitHouse`). The nearest (own) template houses take no extra instance scale, so doors, windows, piers and columns stay true; shared distant types keep the ±10% fit scale.
 - **Cost.** Dense suburban street: 366 template lots / 83 fallback (was 271 / 178); High 337,322 triangles / 23 draws, Low 57,019 / 8. Demo street with suburban-sized lots: 16 of 16 lots from real plans; the neighbourhood adds 20 draws / 33k triangles on High and 7 / 9k on Low.
 - **Tests:** `test_twin_neighbourhood_templates_js.py`, `test_twin_neighbourhood_types_js.py`, `test_twin_neighbourhood_view_js.py`, `test_twin_neighbourhood_template_proof_js.py`, `test_twin_gutter_geometry_js.py` (household geometry unchanged).
 - **Known gaps.** Lots much smaller than the 1990s plans (the stock demo street) still get volume houses. Shaded north-facing low roofs read very dark (renderer-wide ambient, not this change).
+**v2.499.1135 (2026-12-14, node tests; demo before/after look in Chrome over a 2.5 ft sloped pad; NOT device-verified): mowing zones lie on the ground, and Mowing mode has a grass icon.**
+
+Design `docs/design/mowing-zones-on-ground.md`.
+
+- **Zones drape on the lawn's own lattice** (`static/twin/live/mow_zones.js`). The zone tint and a mower job's cut-coverage overlay are built with `terrainGeometry` (the lawn's 1 ft grid, 2 ft on low, split at pad edges and refined at grade marks) per zone at the view's tier, so they follow slopes, pads and grade marks wherever the corners are placed; corners no longer need snapping to pad points. Outlines sample each edge with `groundSamples` (every foot plus pad-edge crossings). Still one tint mesh, one outline object and one coverage mesh per job; no new materials, shaders or textures. Triangles grow to about 2 per sq ft on high (a 10x10 ft zone: 2 -> ~200).
+- **Editor selection and hover outlines** for mowing zones and yard rooms (`static/twin/twin_view.js`) follow the ground the same way.
+- **Grass icon.** The Mowing mode button draws our own grass tuft (`OWN_ICONS.grass` in `static/twin/live/glance_icons.js`, checked before the vendored Lucide set); the leaf stays for Tree / leaf tiles.
+- **Tests:** `test_twin_mow_zones_js.py`, `test_twin_modes_js.py`, `test_twin_mow_zone_editor_js.py`, `test_twin_yard_rooms_js.py`, `test_twin_glance_js.py`.
+- **Known, not fixed here:** the `twin-mowing-mode` and `twin-mowing-coverage` demo captures fail: their seeded mower and zones land on an unpublished draft round while the viewer reads the published one. A polygon whose points all coincide would throw in the editor outline loop.
 
 **v2.499.1134 (2026-12-14, node tests including a mounted-view switch check; manager look in Chrome; NOT device-verified): the neighbourhood is behind an on/off switch, off by default.**
 
