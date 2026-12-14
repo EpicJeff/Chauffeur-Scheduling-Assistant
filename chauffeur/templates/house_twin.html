@@ -308,7 +308,7 @@
     #twin-mode-key h2 svg { width:16px; height:16px; flex:none; }
     #twin-mode-key #twin-sound-volume-label { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--twinTextDim); font-weight:400; }
     #twin-mode-key #twin-sound-volume { width:100px; min-height:44px; accent-color:var(--twinSelected); }
-    #twin-mode-key #twin-sound-music[aria-pressed="true"] { background:var(--twinSelected); color:var(--twinSelectedText); }
+    #twin-mode-key #twin-sound-env[aria-pressed="true"] { background:var(--twinSelected); color:var(--twinSelectedText); }
     #twin-mode-key #twin-sound-music-status { display:block; margin-top:7px; color:var(--twinTextDim); overflow-wrap:anywhere; }
     #twin-mode-key #twin-sound-music-status[hidden] { display:none; }
     @media (max-width:480px) {
@@ -394,7 +394,7 @@
     /* Energy uses the glance drawer's captioned pickers and 44px buttons. */
     #twin-energy-settings label { display:block; margin:12px 0; }
     #twin-energy-settings select, #twin-energy-settings input:not([type=checkbox]) { display:block; width:100%; padding:10px; border:1px solid var(--twinBorder); border-radius:8px; background:var(--twinGlassStrong); backdrop-filter:blur(16px); color:var(--twinText); }
-    #twin-energy-settings button, #twin-mode-key #twin-sound-music { min-height:44px; padding:8px 12px; border:1px solid var(--twinBorder); border-radius:8px; color:var(--twinText); background:var(--twinHover); }
+    #twin-energy-settings button, #twin-mode-key #twin-sound-env { min-height:44px; padding:8px 12px; border:1px solid var(--twinBorder); border-radius:8px; color:var(--twinText); background:var(--twinHover); }
     #twin-energy-settings button:disabled { opacity:.4; }
     #twin-energy-settings fieldset { margin:12px 0; padding:10px; border:1px solid var(--twinBorder); border-radius:8px; }
     /* Energy check reuses the energy drawer's fieldsets; the legend reads the same rows. */

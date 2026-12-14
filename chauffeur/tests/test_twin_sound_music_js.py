@@ -24,10 +24,10 @@ const send=async(url,options)=>{requests.push({url,body:JSON.parse(options.body)
 function make(){const ctx=new AudioContext();return {ctx,m:M.createMusicMirror({context:()=>ctx,send,logic:async()=>MusicLogic})};}
 const a={id:'music:a',room:'a',entity_id:'media_player.a',type:'music',at:[0,0,4],t:1,size_ft:1,version:1};
 const b={...a,id:'music:b',room:'b',entity_id:'media_player.b',at:[30,0,4]};
-await test('music preferences default on, load and save independently of Sound',()=>{
- stored.clear();assert.equal(P.readSoundPrefs().music,true);P.writeSoundPrefs({on:true,volume:.3,music:false});
- assert.deepEqual(P.readSoundPrefs(),{on:true,volume:.3,music:false});
- assert.equal(stored.get('chf.twin.soundMusic'),'off');
+await test('environment preferences are independent of Sound and legacy Music preference is ignored',()=>{
+ stored.clear();stored.set('chf.twin.soundMusic','off');assert.deepEqual(P.readSoundPrefs(),{on:false,env:false,envVolume:.5});
+ P.writeSoundPrefs({on:true,envVolume:.3,env:true});assert.deepEqual(P.readSoundPrefs(),{on:true,envVolume:.3,env:true});
+ assert.equal(stored.get('chf.twin.soundMusic'),'off');assert.equal(stored.get('chf.twin.soundEnv'),'on');
 });
 await test('stable identity reuses one id per device',()=>{
  stored.clear();const first=M.musicIdentity(MusicLogic);const second=M.musicIdentity(MusicLogic);
@@ -283,7 +283,7 @@ await test('a nearer paused room never takes selection, while a selected room ho
    update(e,{layout,states});await m.settled();assert.equal(e.stats().types.music,1);
    assert.equal(requests.at(-1).body.entity_id,'media_player.b');}
   assert.equal(requests.length,3);assert.ok(requests.every(r=>r.url.endsWith('/listen')));
-  e.setMusicEnabled(false);e.setMusicEnabled(true);states['media_player.b'].state='paused';
+  e.disable();await e.enable();states['media_player.b'].state='paused';
   update(e,{layout,states});await m.settled();assert.equal(e.stats().types.music,0,'a cleared selection cannot be taken by a paused room');
  }finally{e.dispose();await m.dispose();}
 });
@@ -293,21 +293,21 @@ await test('cancel during lazy load never starts a copy',async()=>{
  const pending=m.select(a);m.setEnabled(false);resolve(MusicLogic);await pending;await m.settled();
  assert.equal(requests.filter(r=>r.url.endsWith('/listen')).length,0);await m.dispose();
 });
-await test('mounted Music and Sound buttons stop copies and save the preference',async()=>{
+await test('mounted Sound always plays music; Environment toggles never stop it',async()=>{
  const {mountSound}=await import(file('static/twin/sound/mount.js'));
  const {PerspectiveCamera,Vector3}=await import('three');
  const root=document.createElement('fieldset');root.id='twin-modes';document.body.append(root);
- window.chfControlFetch=send;requests=[];P.writeSoundPrefs({on:false,volume:.7,music:true});
+ window.chfControlFetch=send;requests=[];P.writeSoundPrefs({on:false,envVolume:.5,env:false});
  const view={plan:{},tier:'low'},mount=mountSound(view),toggle=root.querySelector('[data-mode="sound"]');
  const {modeControlSections}=await import(file('static/twin/live/modes.js'));
  const camera=new PerspectiveCamera(),target=new Vector3(0,4*.3048,0);camera.position.set(0,4*.3048,0);
  const frame={states:{'media_player.a':{state:'playing'}},stale:false,weather:{},camera,target,seconds:0,
   layout:{markers:[{entity_id:'media_player.a',room:'living',at:[0,0,4]}]}};
- try{await click(toggle);const [,music,status]=modeControlSections(view)[0].key.content;mount.update(frame);for(let i=0;i<30&&!requests.length;i++)await new Promise(r=>setTimeout(r,5));
+ try{await click(toggle);const [env,,status]=modeControlSections(view)[0].key.content;mount.update(frame);for(let i=0;i<30&&!requests.length;i++)await new Promise(r=>setTimeout(r,5));
   assert.ok(requests.at(-1)?.url.endsWith('/listen'));
   assert.equal(status.textContent,'Test song · Test artist');
-  await click(music);assert.equal(P.readSoundPrefs().music,false);assert.ok(requests.at(-1).url.endsWith('/stop'));
-  await click(music);mount.update(frame);await new Promise(r=>setTimeout(r,10));assert.ok(requests.at(-1).url.endsWith('/listen'));
+  await click(env);assert.equal(P.readSoundPrefs().env,true);assert.equal(requests.filter(r=>r.url.endsWith('/stop')).length,0);
+  await click(env);assert.equal(P.readSoundPrefs().env,false);mount.update(frame);await new Promise(r=>setTimeout(r,10));assert.ok(requests.at(-1).url.endsWith('/listen'));
   await click(toggle);assert.ok(requests.at(-1).url.endsWith('/stop'));assert.equal(mount.stats().enabled,false);
  }finally{mount.stop();root.remove();delete window.chfControlFetch;}
 });
@@ -378,14 +378,14 @@ await test('a fixture on the second media entity supplies the whole device posit
  const rows=[];musicSources({},layout,{'media_player.a':{state:'playing'}},false,rows);
  assert.equal(rows.length,1);assert.deepEqual(rows[0].at,[9,8,7]);
 });
-await test('engine picks only loudest music in the common budget and hands over with wall/distance panning',async()=>{
+await test('engine picks one music room in the reserved slot and hands over with stereo panning',async()=>{
  const selections=[],voices=[];const music={select:s=>selections.push(s),createVoice(ctx,s){const output=ctx.createGain();const v={output,set(){},stop(){v.stopped=true;}};voices.push(v);return v;}};
- const e=createSoundEngine({music,getPlan:()=>({})});await e.enable();e.setMusicEnabled(true);
+ const e=createSoundEngine({music,getPlan:()=>({})});await e.enable();
  update(e,{machines:[a,b]});assert.equal(e.stats().types.music,1);assert.equal(selections.at(-1).id,a.id);
  const first=voices[0];e.context().currentTime=4;update(e,{machines:[a,b],listener:{...listener,position:[30*.3048,1.2192,0]}});
  assert.equal(selections.at(-1).id,b.id);assert.ok(first.stopped);assert.equal(e.stats().types.music,1);
- const ctx=e.context(),pan=ctx.nodes.filter(n=>n.kind==='panner').at(-1);near(pan.refDistance,6*.3048);near(pan.positionX.value,30*.3048);
- e.setMusicEnabled(false);update(e,{machines:[a,b]});assert.equal(e.stats().types.music,0);assert.equal(selections.at(-1),null);
+ const ctx=e.context(),pan=ctx.nodes.filter(n=>n.kind==='stereo').at(-1);near(pan.pan.value,0);assert.equal(ctx.nodes.filter(n=>n.kind==='panner').length,0);
+ e.disable();update(e,{machines:[a,b]});assert.equal(e.stats().types.music,0);assert.equal(selections.at(-1),null);
  e.disable();e.dispose();
 });
 await test('walls can make the farther room win, and music retains its reserved slot',async()=>{

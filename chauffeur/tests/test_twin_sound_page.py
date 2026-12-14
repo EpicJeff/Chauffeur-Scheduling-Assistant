@@ -86,7 +86,7 @@ if __name__ == '__main__':
                 slider = page.locator('#twin-sound-volume')
                 assert slider.is_visible()
                 assert slider.bounding_box()['height'] >= 44
-                assert page.locator('#twin-sound-music').bounding_box()['height'] >= 44
+                assert page.locator('#twin-sound-env').bounding_box()['height'] >= 44
                 page.screenshot(path=str(output / f'sound-{name}-on.png'))
                 page.evaluate('() => {window.__soundTest.sound.stop();window.__soundTest.live.stop()}')
                 print('PASS dark ' + name + ' sound control layout')

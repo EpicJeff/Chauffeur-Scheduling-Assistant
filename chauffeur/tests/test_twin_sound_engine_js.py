@@ -14,7 +14,7 @@ registerHooks({resolve(spec,ctx,next){if(spec==='./voices.js'&&ctx.parentURL?.en
  export function createVoice(ctx,type,{seed}){const output=ctx.createGain();output.kind='voice';
  const record={type,seed,params:[],output};globalThis.voiceRecords.push(record);
  return {output,set(params,when){record.params.push({...params,when});},stop(){output.stopped=true;}};}`),shortCircuit:true};return next(spec,ctx);}});
-const {createSoundEngine}=await import(file('static/twin/sound/engine.js'));
+const {createSoundEngine,musicGain,musicCutoff}=await import(file('static/twin/sound/engine.js'));
 const P=await import(file('static/twin/sound/prefs.js'));
 await test('music reserves one high-tier slot among twenty louder generated voices',async()=>{
  const selected=[],music={select:s=>selected.push(s),createVoice(ctx){return {output:ctx.createGain(),set(){},stop(){}};}};
@@ -25,12 +25,74 @@ await test('music reserves one high-tier slot among twenty louder generated voic
   update(e);assert.equal(e.stats().types.music,0);assert.equal(e.stats().types.fountain,12);
  }finally{e.dispose();}
 });
+await test('music gain and cutoff implement distance, walls and silence threshold',()=>{
+ for(const [ft,walls,want] of [[10,0,1],[30,0,.5],[10,1,10**(-6/20)],[10,2,10**(-12/20)],[10,3,.1],[10,4,0],[400,2,0]])near(musicGain(ft,walls),want);
+ for(const [walls,hz] of [[0,20000],[1,4000],[2,2000],[3,1200],[4,1200]])near(musicCutoff(walls),hz);
+ assert.ok(Number.isFinite(musicGain(10,.5)),'openings count as half a wall');
+});
+const testMusic=()=>({selected:[],outputs:[],select(s){this.selected.push(s);},createVoice(ctx){const output=ctx.createGain();this.outputs.push(output);return {output,set(){},stop(){output.stopped=true;}};}});
+await test('music bypasses master/room/compressor, pans in listener world axes and ignores overview',async()=>{
+ const music=testMusic(),p=plan(0),e=createSoundEngine({music,getPlan:()=>p});
+ const source={id:'music:room',type:'music',at:[10,0,4],t:1,size_ft:1};
+ try{await e.enable();const ctx=contexts.at(-1);update(e,{machines:[source]});
+  const filter=music.outputs[0].out[0],gain=filter.out[0],pan=gain.out[0],bus=pan.out[0];
+  assert.equal(filter.kind,'biquad');assert.equal(pan.kind,'stereo');assert.deepEqual(bus.out,[ctx.destination]);near(bus.gain.value,1);
+  assert.equal(ctx.nodes.filter(n=>n.kind==='panner').length,0);assert.equal(gain.out.length,1);assert.equal(pan.out.length,1);
+  near(gain.gain.value,1);near(filter.frequency.value,20000);near(pan.pan.value,1);near(pan.pan.calls.at(-1)[2],.03);
+  update(e,{machines:[source],cameraDistanceFt:400,listener:{...listener,forward:[0,0,1]}});near(gain.gain.value,1);near(pan.pan.value,-1);assert.equal(gain.gain.calls.length,1,'turning never changes the gain target');near(ctx.nodes.find(n=>n.kind==='gain').gain.value,.175);
+  source.at=[0,0,4];update(e,{machines:[source]});near(pan.pan.value,0);
+  source.at=[0,10,4];update(e,{machines:[source],listener:{...listener,forward:[1,0,0]}});near(pan.pan.value,-1);
+ }finally{e.dispose();}
+});
+await test('music wall changes fade over 1s and silent distant rooms keep the same voice',async()=>{
+ const music=testMusic(),p=plan(0),e=createSoundEngine({music,getPlan:()=>p});
+ const source={id:'music:room',type:'music',at:[10,0,4],t:1,size_ft:1};
+ try{await e.enable();update(e,{machines:[source]});const ctx=contexts.at(-1),filter=music.outputs[0].out[0],gain=filter.out[0];
+  p.buildings=[{levels:[{id:'L',elevation:0,ceiling:8}],walls:[{id:'w',level:'L',from:[5,-5],to:[5,5]}]}];p.revision=1;
+  update(e,{machines:[source]});near(gain.gain.value,10**(-6/20));near(filter.frequency.value,4000);
+  near(gain.gain.calls.at(-1)[2],1);near(filter.frequency.calls.at(-1)[2],1);
+  source.at=[30,0,4];update(e,{machines:[source]});near(gain.gain.value,.5*10**(-6/20));near(gain.gain.calls.at(-1)[2],.3);
+  p.buildings[0].walls=Array.from({length:4},(_,i)=>({id:'w'+i,level:'L',from:[5+i,-5],to:[5+i,5]}));p.revision=2;source.at=[400,0,4];
+  update(e,{machines:[source]});near(gain.gain.value,0);near(filter.frequency.value,1200);near(gain.gain.calls.at(-1)[2],1);
+  ctx.currentTime=10;update(e,{machines:[source]});assert.equal(e.stats().types.music,1);assert.equal(music.outputs.length,1);assert.ok(!music.outputs[0].stopped);assert.equal(music.selected.at(-1),source);
+ }finally{e.dispose();}
+});
+await test('music holds a present silent room for four seconds, then permits handover',async()=>{
+ const music=testMusic(),e=createSoundEngine({music,getPlan:()=>plan(0)});
+ const a={id:'music:a',type:'music',at:[40000,0,4],t:1},b={...a,id:'music:b',at:[0,0,4]};
+ try{await e.enable();update(e,{machines:[a]});const ctx=contexts.at(-1);ctx.currentTime=2;update(e,{machines:[a,b]});assert.equal(music.selected.at(-1).id,a.id);
+  ctx.currentTime=5;update(e,{machines:[a,b]});assert.equal(music.selected.at(-1).id,b.id);assert.equal(e.stats().types.music,1);
+ }finally{e.dispose();}
+});
+await test('music without StereoPanner connects gain to destination bus directly',async()=>{
+ const create=AudioContext.prototype.createStereoPanner;AudioContext.prototype.createStereoPanner=undefined;
+ const music=testMusic(),e=createSoundEngine({music,getPlan:()=>plan(0)});
+ try{await e.enable();update(e,{machines:[{id:'music:a',type:'music',at:[0,0,4],t:1}]});assert.deepEqual(music.outputs[0].out[0].out[0].out[0].out,[contexts.at(-1).destination]);}
+ finally{e.dispose();AudioContext.prototype.createStereoPanner=create;}
+});
+await test('environment routing, toggle, clamp, indoor duck/filter and rain roof leave devices intact',async()=>{
+ const p=plan(0),e=createSoundEngine({getPlan:()=>p});const machines=[{id:'device',type:'fan',at:[0,0,4],t:1},{id:'surface',type:'pool_surface',at:[0,0,0],t:1}];
+ const frame={machines,weather:{precip:'rain',rate:1,windMps:10}};
+ try{await e.enable();const ctx=contexts.at(-1);update(e,frame);assert.equal(e.stats().voices,1);assert.equal(e.stats().types.fan,1);
+  const envFilter=ctx.nodes.find(n=>n.kind==='biquad'),envBus=ctx.nodes.find(n=>n.out.includes(envFilter));near(envBus.gain.value,0);e.setEnvironment(true);near(envBus.gain.value,.5);e.setEnvironment(false);
+  assert.equal(envFilter.type,'lowpass');assert.equal(envFilter.out[0],ctx.nodes[0]);
+  e.setEnvVolume(.4);e.setEnvironment(true);update(e,frame);near(envBus.gain.value,.4);near(envFilter.frequency.value,20000);
+  for(const type of ['rain','wind','pool_surface']){assert.equal(e.stats().types[type],1);const voice=voiceRecords.filter(v=>v.type===type).at(-1);
+   const gain=voice.output.out[0].out[0],dry=type==='pool_surface'?gain.out[0]:gain;assert.ok(dry.out.includes(envBus),type+' env routing');}
+  p.buildings=[{levels:[{id:'L',elevation:0,ceiling:8}],rooms:[{level:'L',polygon:[[-2,-2],[2,-2],[2,2],[-2,2]]}]}];p.revision=1;
+  update(e,frame);near(envBus.gain.value,.4*10**(-18/20));near(envFilter.frequency.value,700);assert.equal(voiceRecords.filter(v=>v.type==='rain').at(-1).params.at(-1).roof,1);
+  update(e,{...frame,listener:{...listener,position:[10,1.2192,0]}});near(envBus.gain.value,.4);near(envFilter.frequency.value,20000);
+  e.setEnvVolume(5);near(envBus.gain.value,1);e.setEnvVolume(-2);near(envBus.gain.value,0);e.setEnvVolume(.4);
+  e.setEnvironment(false);near(envBus.gain.value,0);update(e,frame);assert.equal(e.stats().voices,1);assert.equal(e.stats().types.fan,1);
+  for(const type of ['rain','wind','pool_surface'])assert.ok(voiceRecords.filter(v=>v.type===type).at(-1).output.stopped);
+ }finally{e.dispose();}
+});
 const gestureTypes=['pointerdown','pointerup','touchend','keydown'];
 async function soundControl(){
  const {mountSound}=await import(file('static/twin/sound/mount.js'));
  const root=document.createElement('fieldset');root.id='twin-modes';document.body.append(root);
  const added=[],add=document.addEventListener;document.addEventListener=function(type,fn,options){added.push({type,options});return add.call(this,type,fn,options);};
- P.writeSoundPrefs({on:true,volume:.4});let mount;
+ P.writeSoundPrefs({on:true,envVolume:.4});let mount;
  try{mount=mountSound({plan:plan(1),tier:'low'});}finally{document.addEventListener=add;}
  const listening=type=>(document._listeners[type]||[]).filter(row=>row.fn.name==='firstGesture').length;
  return {mount,added,listening,toggle:root.querySelector('button'),close(){mount.stop();root.remove();}};
@@ -82,7 +144,7 @@ await test('only plan revisions prune occlusion entries older than the previous 
 await test('retiring HVAC leaves the routing gain to the voice release',async()=>{
  const p=plan(0),e=createSoundEngine({getPlan:()=>p});try{await e.enable();
   update(e,{machines:[{id:'h',type:'hvac',at:[0,0,4],t:1}]});
-  const filter=contexts.at(-1).nodes.find(n=>n.kind==='biquad'),gain=filter.out[0],calls=gain.gain.calls.length;
+  const filter=contexts.at(-1).nodes.filter(n=>n.kind==='biquad').at(-1),gain=filter.out[0],calls=gain.gain.calls.length;
   update(e);assert.equal(e.stats().voices,0);assert.equal(gain.gain.calls.length,calls);near(gain.gain.value,.2);
  }finally{e.dispose();}
 });
@@ -115,7 +177,7 @@ await test('layout and machine rows reach the shared 12/8 voice budget',async()=
 });
 await test('distance ease 150 to 400 ft and gain/filter ramps use .3 seconds',async()=>{
  const e=createSoundEngine({getPlan:()=>plan(1)});await e.enable();const ctx=contexts.at(-1),master=ctx.nodes.find(n=>n.kind==='gain');
- e.setVolume(.7);for(const [distance,factor] of [[0,1],[150,1],[275,.625],[400,.25],[900,.25]]){update(e,{cameraDistanceFt:distance});near(master.gain.value,.7*factor);}
+ for(const [distance,factor] of [[0,1],[150,1],[275,.625],[400,.25],[900,.25]]){update(e,{cameraDistanceFt:distance});near(master.gain.value,.7*factor);}
  for(const n of ctx.nodes)for(const key of ['frequency','gain'])if(n[key]?.calls)for(const call of n[key].calls)assert.equal(call[2],.3);
  e.dispose();
 });
@@ -131,20 +193,19 @@ await test('new panner starts at its source; later moves ramp and listener follo
   p.effect_fixtures[0].at=[30,12,6];p.revision=1;update(e,{listener:moved});near(pan.positionX.value,30*.3048);assert.equal(pan.positionX.calls.at(-1)[2],.3);
  }finally{e.dispose();}
 });
-await test('zero volume does not schedule master automation every frame',async()=>{
- const p=plan(0),e=createSoundEngine({getPlan:()=>p});try{e.setVolume(0);await e.enable();update(e);
+await test('environment volume leaves master settled; overview changes device master only',async()=>{
+ const e=createSoundEngine({getPlan:()=>plan(0)});try{e.setEnvVolume(0);await e.enable();update(e);
   const master=contexts.at(-1).nodes.find(n=>n.kind==='gain'),count=master.gain.calls.length;
   for(let i=0;i<100;i++)update(e);assert.equal(master.gain.calls.length,count);
-  e.setVolume(0);assert.equal(master.gain.calls.length,count,'unchanged volume stays settled');
-  update(e,{cameraDistanceFt:400});assert.equal(master.gain.calls.length,count,'zero times overview stays zero');
-  e.setVolume(.5);assert.equal(master.gain.calls.length,count+1);near(master.gain.value,.125);
+  e.setEnvVolume(1);assert.equal(master.gain.calls.length,count);near(master.gain.value,.7);
+  update(e,{cameraDistanceFt:400});assert.equal(master.gain.calls.length,count+1);near(master.gain.value,.175);
  }finally{e.dispose();}
 });
 await test('a reused mutable mower point moves its panner and refreshes walls at a fixed listener',async()=>{
  const p=plan(0);p.buildings=[{levels:[{id:'L',elevation:0,ceiling:8}],walls:[{level:'L',from:[5,-5],to:[5,5]}]}];
  const machine={id:'mower:m',type:'mower',at:[2,0,4],t:1,size_ft:1,indoor:false};
  const e=createSoundEngine({getPlan:()=>p});try{await e.enable();update(e,{machines:[machine]});
-  const ctx=contexts.at(-1),pan=ctx.nodes.find(n=>n.kind==='panner'),filter=ctx.nodes.find(n=>n.kind==='biquad');
+  const ctx=contexts.at(-1),pan=ctx.nodes.find(n=>n.kind==='panner'),filter=ctx.nodes.filter(n=>n.kind==='biquad').at(-1);
   near(pan.positionX.value,2*.3048);near(filter.out[0].gain.value,.4);
   machine.at[0]=8;update(e,{machines:[machine]});near(pan.positionX.value,8*.3048);near(filter.out[0].gain.value,.2);
   assert.equal(pan.positionX.calls.at(-1)[2],.3);
@@ -162,7 +223,7 @@ await test('disable keeps dry routing for 1500ms; re-enable releases old rows be
  globalThis.setTimeout=(fn,ms)=>{const id=++serial;pending.set(id,{fn,ms});return id;};globalThis.clearTimeout=id=>pending.delete(id);
  try{
   const before=ctx.suspended;e.disable();assert.equal(ctx.suspended,before,'fade runs while context is live');near(master.gain.calls.at(-1)[0],0);assert.equal(master.gain.calls.at(-1)[2],.3);
-  const routing=ctx.nodes.filter(n=>['panner','biquad'].includes(n.kind));
+  const routing=ctx.nodes.filter(n=>['panner','biquad'].includes(n.kind)&&n!==ctx.nodes.find(n=>n.kind==='biquad'));
   assert.ok(routing.every(n=>n.out.length>0),'dry routing stays connected for release');
   assert.ok(ctx.nodes.filter(n=>n.kind==='voice').every(n=>n.stopped),'voice stop is delegated to its own contract');
   assert.equal(pending.size,2);assert.ok([...pending.values()].every(t=>t.ms===1500));
@@ -171,7 +232,7 @@ await test('disable keeps dry routing for 1500ms; re-enable releases old rows be
   update(e);assert.equal(e.stats().voices,1);assert.ok(ctx.nodes.filter(n=>n.kind==='voice').some(n=>!n.stopped));
   first.fn();assert.equal(ctx.suspended,before,'stale callback cannot suspend enabled context');
   e.disable();for(const {fn} of [...pending.values()])fn();pending.clear();assert.equal(ctx.suspended,before+1);
-  assert.ok(ctx.nodes.filter(n=>['panner','biquad'].includes(n.kind)).every(n=>n.out.length===0),'release timer disconnects routing');
+  assert.ok(routing.every(n=>n.out.length===0),'release timer disconnects routing');
   await e.enable();e.disable();assert.ok(pending.size);e.dispose();assert.equal(pending.size,0,'dispose clears the timer');
  }finally{e.dispose();globalThis.setTimeout=set;globalThis.clearTimeout=clear;}
 });
@@ -194,12 +255,12 @@ await test('half openings, multiple walls and three-wall lowpass floor',async()=
  const p=plan(1);p.effect_fixtures[0].at=[20,3,4];p.buildings=[{levels:[{id:'L',elevation:0,ceiling:8}],walls:[],openings:[]}];
  const e=createSoundEngine({getPlan:()=>p});await e.enable();const ctx=contexts.at(-1),l={...listener,position:[0,4*.3048,-3*.3048]};
  for(const n of [.5,2,3,5]){const b=p.buildings[0];b.walls=Array.from({length:Math.ceil(n)},(_,i)=>({id:'w'+i,level:'L',from:[2+i,0],to:[2+i,10]}));b.openings=n===.5?[{wall:'w0',at:2,width:2,sill:0,head:7}]:[];p.revision=n;update(e,{listener:l});
-  const filter=ctx.nodes.find(n=>n.kind==='biquad');near(filter.out[0].gain.value,.5*.5**n);near(filter.frequency.value,20000*(600/20000)**(Math.min(n,3)/3));
+  const filter=ctx.nodes.filter(n=>n.kind==='biquad').at(-1);near(filter.out[0].gain.value,.5*.5**n);near(filter.frequency.value,20000*(600/20000)**(Math.min(n,3)/3));
  }e.dispose();
 });
 await test('hidden suspends, visible resumes only when enabled, rain roof and disposal',async()=>{
  let p=plan(0);p.buildings=[{levels:[{id:'L',elevation:0,ceiling:8}],rooms:[{level:'L',polygon:[[-5,-5],[5,-5],[5,5],[-5,5]]}]}];
- const e=createSoundEngine({getPlan:()=>p});await e.enable();const ctx=contexts.at(-1);update(e,{weather:{precip:'rain',rate:1}});assert.equal(e.stats().voices,1);assert.equal(ctx.nodes.filter(n=>n.kind==='panner').length,0);
+ const e=createSoundEngine({getPlan:()=>p});e.setEnvironment(true);await e.enable();const ctx=contexts.at(-1);update(e,{weather:{precip:'rain',rate:1}});assert.equal(e.stats().voices,1);assert.equal(ctx.nodes.filter(n=>n.kind==='panner').length,0);
  assert.equal(voiceRecords.at(-1).params.at(-1).roof,1);
  document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));assert.ok(ctx.suspended>0);const resumed=ctx.resumed;
  document.hidden=false;document.dispatchEvent(new Event('visibilitychange'));assert.equal(ctx.resumed,resumed+1);e.disable();const off=ctx.resumed;document.dispatchEvent(new Event('visibilitychange'));assert.equal(ctx.resumed,off);e.dispose();
@@ -214,14 +275,14 @@ await test('budget chooses estimated audibility and stops the displaced voice',a
 await test('mount remembers on but starts only at a gesture, toggles and persists volume',async()=>{
  const {mountSound}=await import(file('static/twin/sound/mount.js'));
  const root=document.createElement('fieldset');root.id='twin-modes';document.body.append(root);
- P.writeSoundPrefs({on:true,volume:.4});const before=contexts.length,view={plan:plan(1),tier:'low'},mount=mountSound(view);
+ P.writeSoundPrefs({on:true,envVolume:.4});const before=contexts.length,view={plan:plan(1),tier:'low'},mount=mountSound(view);
  const {modeControlSections}=await import(file('static/twin/live/modes.js'));
- const label=modeControlSections(view)[0].key.content[0],volume=label.querySelector('input'),toggle=root.querySelector('[data-mode="sound"]');
+ const label=modeControlSections(view)[0].key.content[1],volume=label.querySelector('input'),toggle=root.querySelector('[data-mode="sound"]');
  assert.equal(contexts.length,before);assert.equal(toggle.getAttribute('aria-pressed'),'true');assert.equal(label.hidden,false);
  fire(document,'pointerdown');assert.equal(contexts.length,before+1);await new Promise(r=>setTimeout(r,0));
  const THREE=await import('three'),camera=new THREE.PerspectiveCamera();camera.position.set(0,4,0);const target=new THREE.Vector3(0,4,0);
  mount.update({states:{},stale:false,weather:{},camera,target,seconds:0});assert.equal(mount.stats().voices,1);
- volume.value='.2';fire(volume,'input');near(P.readSoundPrefs().volume,.2);click(toggle);assert.equal(mount.stats().enabled,false);assert.equal(label.hidden,true);
+ volume.value='.2';fire(volume,'input');near(P.readSoundPrefs().envVolume,.2);click(toggle);assert.equal(mount.stats().enabled,false);assert.equal(label.hidden,true);
  const count=contexts.at(-1).nodes.length;mount.update({});assert.equal(contexts.at(-1).nodes.length,count);
  click(toggle);await new Promise(r=>setTimeout(r,0));assert.equal(mount.stats().enabled,true);assert.equal(contexts.length,before+1);
  mount.stop();assert.equal(contexts.at(-1).closed,1);root.remove();
@@ -294,11 +355,19 @@ await test('cancelled toggle pointer clears its keep-on click before an assistiv
   await click(c.toggle);assert.equal(P.readSoundPrefs().on,false);assert.equal(c.mount.stats().enabled,false);
  }finally{c.close();}
 });
-await test('preferences default off/.7, clamp, round-trip, invalid and denied storage',()=>{
- localStorage.clear();assert.deepEqual(P.readSoundPrefs(),{on:false,volume:.7,music:true});P.writeSoundPrefs({on:true,volume:.4});assert.deepEqual(P.readSoundPrefs(),{on:true,volume:.4,music:true});
- assert.equal(localStorage.getItem('chf.twin.sound'),'on');assert.equal(localStorage.getItem('chf.twin.soundMusic'),'on');
- P.writeSoundPrefs({on:false,volume:5});assert.deepEqual(P.readSoundPrefs(),{on:false,volume:1,music:true});localStorage.setItem('chf.twin.soundVolume','bad');near(P.readSoundPrefs().volume,.7);
- const storage={getItem(){throw Error('denied');},setItem(){throw Error('denied');}};assert.deepEqual(P.readSoundPrefs(storage),{on:false,volume:.7,music:true});P.writeSoundPrefs({on:true,volume:1},storage);
+await test('preferences default off/off/.5, clamp, round-trip, blank, invalid and denied storage',()=>{
+ localStorage.clear();assert.deepEqual(P.readSoundPrefs(),{on:false,env:false,envVolume:.5});
+ localStorage.setItem('chf.twin.soundMusic','off');localStorage.setItem('chf.twin.soundVolume','1');
+ assert.deepEqual(P.readSoundPrefs(),{on:false,env:false,envVolume:.5});
+ P.writeSoundPrefs({on:true,env:true,envVolume:.4});assert.deepEqual(P.readSoundPrefs(),{on:true,env:true,envVolume:.4});
+ assert.equal(localStorage.getItem('chf.twin.sound'),'on');assert.equal(localStorage.getItem('chf.twin.soundEnv'),'on');
+ assert.equal(localStorage.getItem('chf.twin.soundMusic'),'off');assert.equal(localStorage.getItem('chf.twin.soundVolume'),'1');
+ for(const [raw,want] of [['bad',.5],['',.5],['  ',.5],['Infinity',.5],['-2',0],['2',1]]){
+  localStorage.setItem('chf.twin.soundEnvVolume',raw);near(P.readSoundPrefs().envVolume,want);
+ }
+ for(const [raw,want] of [[5,1],[-2,0],['bad',.5]]){P.writeSoundPrefs({on:false,env:false,envVolume:raw});near(P.readSoundPrefs().envVolume,want);}
+ const storage={getItem(){throw Error('denied');},setItem(){throw Error('denied');}};
+ assert.deepEqual(P.readSoundPrefs(storage),{on:false,env:false,envVolume:.5});P.writeSoundPrefs({on:true,env:true,envVolume:1},storage);
 });
 await test('demo-sized cached updates main-thread measurement',async()=>{
  const p=plan(40);p.buildings=Array.from({length:3},(_,k)=>({id:'b'+k,position:[k*30,30],levels:[{id:'L',elevation:0,ceiling:9}],walls:Array.from({length:20},(_,i)=>({id:'w'+i,level:'L',from:[i,0],to:[i,20]})),rooms:[{level:'L',polygon:[[0,0],[25,0],[25,20],[0,20]]}]}));
