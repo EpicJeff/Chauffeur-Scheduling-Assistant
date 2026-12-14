@@ -6,6 +6,21 @@ from twin_editor_dom import PRELUDE, run_node
 DRIVER = PRELUDE + r"""
 const {soundSources}=await import(file('static/twin/sound/sources.js'));
 const {musicSources}=await import(file('static/twin/sound/music_sources.js'));
+await test('music position refreshes tolerate a browser clock ten seconds behind HA',()=>{
+ const p={},layout={markers:[{entity_id:'media_player.song',at:[0,0,4]}]};let now=100000;
+ const a={media_title:'Song',media_position:20,media_position_updated_at:new Date(now+10000).toISOString()};
+ const states={'media_player.song':{state:'playing',attributes:a}};
+ const read=()=>{const rows=[];musicSources(p,layout,states,false,rows,null,()=>now);return rows[0].version;};
+ const version=read();
+ for(let i=0;i<2;i++){
+  for(let second=0;second<9;second++){now+=1000;assert.equal(read(),version,'between refreshes');}
+  now+=1000;a.media_position+=10;a.media_position_updated_at=new Date(now+10000).toISOString();
+  assert.equal(read(),version,'routine ten second refresh');
+ }
+ now+=1000;a.media_position+=9;a.media_position_updated_at=new Date(now+10000).toISOString();
+ assert.equal(read(),version+1,'a real eight second forward jump still renews');
+ assert.equal(read(),version+1,'one renewal per jump');
+});
 await test('music position jumps renew, normal extrapolation and missing fields do not',()=>{
  const p={},layout={markers:[{entity_id:'media_player.song',at:[0,0,4]}]};let now=100000;
  const a={media_title:'Song',media_position:20,media_position_updated_at:new Date(now).toISOString()};

@@ -52,7 +52,7 @@ export function musicSources(plan, layout, states, stale, out, musicId = null, n
     const stamp = now(), updated = Date.parse(a.media_position_updated_at);
     const validPosition = state.state === 'playing' && typeof a.media_position === 'number' &&
       Number.isFinite(a.media_position) && Number.isFinite(updated);
-    const live = validPosition ? a.media_position + Math.max(0, (stamp - updated) / 1000) : null;
+    const live = validPosition ? a.media_position + (stamp - updated) / 1000 : null;
     const jumped = live !== null && row.live !== null &&
       Math.abs(live - row.live - (stamp - row.stamp) / 1000) > 5;
     if (row.signature !== signature || jumped) { row.signature = signature; ++row.source.version; }

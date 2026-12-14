@@ -236,8 +236,10 @@ def listen(room, entity_id, twin_player_id):
                 next_uri = _resolve({}, {'uri': uri}) if (
                     re.fullmatch(PROVIDER_URI, uri) or re.match(MA_URI, uri)) else None
                 current = queue.get('current_item') or {}
-                current_uri = (current.get('media_item') or {}).get('uri') or current.get('uri')
-                if not next_uri or next_uri == current_uri:
+                current_uri = (current.get('media_item') or {}).get('uri') or current.get('uri') or ''
+                resolved_current = _resolve({}, {'uri': current_uri}) if (
+                    re.fullmatch(PROVIDER_URI, current_uri) or re.match(MA_URI, current_uri)) else None
+                if not next_uri or next_uri in (resolved_current, current_uri, lease.get('uri')):
                     lease['next'] = None
                 elif next_uri != lease.get('next'):
                     if ma_api.command('player_queues/play_media', queue_id=twin,
@@ -270,6 +272,8 @@ def listen(room, entity_id, twin_player_id):
             if state == 'paused':
                 if lease:
                     lease.pop('boundary_wait', None)
+                    lease.pop('ahead_wait', None)
+                    lease.pop('starting', None)
                 queue = ma_api.command('player_queues/get', queue_id=twin)
                 if queue is None:
                     return last_status()
@@ -310,6 +314,14 @@ def listen(room, entity_id, twin_player_id):
             twin_uri = ((twin_queue.get('current_item') or {}).get('media_item') or {}).get('uri')
             twin_item = twin_queue.get('current_item') or {}
             twin_duration = _number(twin_item.get('duration') or (twin_item.get('media_item') or {}).get('duration'))
+            item = (queue.get('current_item') or {}) if _state(queue) in ('playing', 'paused') else {}
+            duration = _number(media.get('duration') or item.get('duration') or
+                               (item.get('media_item') or {}).get('duration'))
+            twin_ahead = bool(lease and twin_uri and twin_uri == lease.get('next') and twin_uri != uri)
+            wait_for_room = (twin_ahead and _state(twin_queue) == 'playing' and uri == lease.get('uri')
+                             and duration > 0 and duration - live_position(position, state) <= 5)
+            if lease and not wait_for_room:
+                lease.pop('ahead_wait', None)
             if (lease and _state(twin_queue) == 'playing' and twin_uri and twin_uri == lease.get('uri')
                     and uri == lease.get('next') and uri != twin_uri and twin_duration > 0
                     and twin_duration - live_position(twin_queue, 'playing') <= 5):
@@ -320,17 +332,18 @@ def listen(room, entity_id, twin_player_id):
                     return answer(lease, status)
             if lease:
                 lease.pop('boundary_wait', None)
-            if (lease and _state(twin_queue) == 'playing' and twin_uri
-                    and twin_uri == lease.get('next') and uri == lease.get('uri') and twin_uri != uri):
-                # Gapless playback can advance before the room reports it.
-                # Keep the old song's bookkeeping until the room catches up.
-                return answer(lease, status)
-            same = twin_uri == uri or (lease and lease['uri'] == uri)
-            advanced = bool(lease and twin_uri == uri and lease['uri'] != twin_uri)
+            if wait_for_room:
+                # Only wait near the room's boundary, and recover if it stalls
+                # or restarts the old song instead of following the twin.
+                waited_since = lease.setdefault('ahead_wait', _monotonic())
+                if _monotonic() - waited_since <= 6:
+                    return answer(lease, status)
+            if lease:
+                lease.pop('ahead_wait', None)
+            same = twin_uri == uri or (lease and lease['uri'] == uri and not twin_ahead)
+            advanced = bool(lease and twin_uri == uri and lease['uri'] != twin_uri
+                            and _state(twin_queue) in ('playing', 'paused'))
             latency = lease['latency'] if lease else 1.0
-            item = (queue.get('current_item') or {}) if _state(queue) in ('playing', 'paused') else {}
-            duration = _number(media.get('duration') or item.get('duration') or
-                               (item.get('media_item') or {}).get('duration'))
             seekable = duration > 0
             started = False
             # Keep a refused song change retryable without tearing down a
@@ -349,7 +362,8 @@ def listen(room, entity_id, twin_player_id):
             if not same or _state(twin_queue) not in ('playing', 'paused'):
                 live = live_position(position, state)
                 if seekable:
-                    ma_api.command('player_queues/clear', queue_id=twin)
+                    if ma_api.command('player_queues/clear', queue_id=twin) is None and twin_item:
+                        return refused_start()
                 lease['next'] = None  # clear/replace invalidates the queued next item
                 start = _monotonic()
                 if ma_api.command('player_queues/play_media', queue_id=twin, media=uri,
