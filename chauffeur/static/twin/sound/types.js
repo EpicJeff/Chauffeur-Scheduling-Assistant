@@ -6,9 +6,10 @@
 // indoor: true = always fed to the room impulse send.
 // level: the type's gain at t = 1 before distance, walls and master volume.
 export const SOUND_TYPES = Object.freeze({
-  music: {ref_ft: 6, positional: true, indoor: false, level: .7, external: true},
+  // Music is unit gain in its room; the engine uses gentle musicGain/musicCutoff, not panner roll-off.
+  music: {ref_ft: 6, positional: true, indoor: false, level: 1, external: true},
   pump: {ref_ft: 8, positional: true, indoor: false, level: .35},
-  pool_surface: {ref_ft: 15, positional: true, indoor: false, level: .3},
+  pool_surface: {environment: true, ref_ft: 15, positional: true, indoor: false, level: .3},
   waterfall: {ref_ft: 10, positional: true, indoor: false, level: .8},
   sheer: {ref_ft: 10, positional: true, indoor: false, level: .6},
   fountain: {ref_ft: 8, positional: true, indoor: false, level: .5},
@@ -23,8 +24,8 @@ export const SOUND_TYPES = Object.freeze({
   garage_door: {ref_ft: 6, positional: true, indoor: false, level: .45},
   fan: {ref_ft: 4, positional: true, indoor: true, level: .18},
   hvac: {ref_ft: 5, positional: true, indoor: true, level: .2},
-  rain: {ref_ft: 0, positional: false, indoor: false, level: .6},
-  wind: {ref_ft: 0, positional: false, indoor: false, level: .45},
+  rain: {environment: true, ref_ft: 0, positional: false, indoor: false, level: .6},
+  wind: {environment: true, ref_ft: 0, positional: false, indoor: false, level: .45},
 });
 
 // Voice contract, implemented by voices.js `createVoice(ctx, type, {seed})`:

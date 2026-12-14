@@ -17,6 +17,7 @@ class AudioContext {
  createPeriodicWave(real,imag){return {real,imag};}
  createDynamicsCompressor(){return this.node('compressor');}
  createConvolver(){return this.node('convolver');}
+ createStereoPanner(){return this.node('stereo',{pan:param(0)});}
  createPanner(){return this.node('panner',{positionX:param(0),positionY:param(0),positionZ:param(0)});}
  createBuffer(channels,length,rate){const rows=Array.from({length:channels},()=>new Float32Array(length));return {length,sampleRate:rate,getChannelData:i=>rows[i]};}
  resume(){this.resumed++;this.state='running';return Promise.resolve();}suspend(){this.suspended++;this.state='suspended';return Promise.resolve();}close(){this.closed++;this.state='closed';return Promise.resolve();}

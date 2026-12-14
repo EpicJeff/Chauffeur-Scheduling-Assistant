@@ -1,18 +1,19 @@
-// Device-only sound preferences.
-const volumeOf = value => Number.isFinite(Number(value)) ? Math.max(0, Math.min(1, Number(value))) : .7;
+// Device-only Sound and environment preferences.
+const volumeOf = value => value == null || String(value).trim() === '' || !Number.isFinite(Number(value))
+  ? .5 : Math.max(0, Math.min(1, Number(value)));
 export function readSoundPrefs(storage) {
   try {
     storage ??= globalThis.localStorage;
-    const raw = storage?.getItem('chf.twin.soundVolume');
-    return {on: storage?.getItem('chf.twin.sound') === 'on', volume: raw == null || raw.trim() === '' ? .7 : volumeOf(raw),
-      music: storage?.getItem('chf.twin.soundMusic') !== 'off'};
-  } catch { return {on: false, volume: .7, music: true}; }
+    return {on: storage?.getItem('chf.twin.sound') === 'on',
+      env: storage?.getItem('chf.twin.soundEnv') === 'on',
+      envVolume: volumeOf(storage?.getItem('chf.twin.soundEnvVolume'))};
+  } catch { return {on: false, env: false, envVolume: .5}; }
 }
-export function writeSoundPrefs({on, volume, music = true}, storage) {
+export function writeSoundPrefs({on, env, envVolume}, storage) {
   try {
     storage ??= globalThis.localStorage;
     storage?.setItem('chf.twin.sound', on ? 'on' : 'off');
-    storage?.setItem('chf.twin.soundVolume', String(volumeOf(volume)));
-    storage?.setItem('chf.twin.soundMusic', music ? 'on' : 'off');
+    storage?.setItem('chf.twin.soundEnv', env ? 'on' : 'off');
+    storage?.setItem('chf.twin.soundEnvVolume', String(volumeOf(envVolume)));
   } catch { /* Private browsing may deny device storage; the current tab works. */ }
 }

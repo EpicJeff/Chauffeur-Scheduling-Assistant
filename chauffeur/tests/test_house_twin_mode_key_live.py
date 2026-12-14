@@ -195,13 +195,13 @@ def scenario_sound_controls_in_legend():
             check(page.locator(CARD).is_visible(), 'Sound alone opens Legend')
             section = page.locator('[data-mode-key="sound"]')
             check(section.locator('h2').inner_text() == 'Sound', 'Sound section title')
-            for control in (sound, section.locator('#twin-sound-volume'), section.locator('#twin-sound-music')):
+            for control in (sound, section.locator('#twin-sound-volume'), section.locator('#twin-sound-env')):
                 check(control.is_visible() and control.bounding_box()['height'] >= 44, 'Sound control is a touch target')
             check(section.locator('#twin-sound-music-status').get_attribute('aria-live') == 'polite', 'music status stays live')
             section.locator('#twin-sound-volume').evaluate("n => {n.value='0.3';n.dispatchEvent(new Event('input', {bubbles:true}));}")
-            check(page.evaluate("localStorage.getItem('chf.twin.soundVolume')") == '0.3', 'volume persists')
-            section.locator('#twin-sound-music').click()
-            check(section.locator('#twin-sound-music').get_attribute('aria-pressed') == 'false', 'music toggles')
+            check(page.evaluate("localStorage.getItem('chf.twin.soundEnvVolume')") == '0.3', 'environment volume persists')
+            section.locator('#twin-sound-env').click()
+            check(section.locator('#twin-sound-env').get_attribute('aria-pressed') == 'true', 'environment toggles')
             shot(page, ('wall' if wall else 'phone') + '-sound-on.png')
             sound.click()
             check(section.count() == 0, 'Sound off removes its section')
