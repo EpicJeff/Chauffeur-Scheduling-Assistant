@@ -28,7 +28,10 @@ export function mountModeKey(strip, {getSections, storage} = {}) {
     card.style.top = `${top}px`;
     const glance = document.getElementById('twin-glance-home');
     const glanceRect = glance?.getBoundingClientRect();
-    const bottom = glanceRect?.height ? Math.min(window.innerHeight, glanceRect.top) : window.innerHeight;
+    let bottom = glanceRect?.height ? Math.min(window.innerHeight, glanceRect.top) : window.innerHeight;
+    const chat = document.getElementById('chat-overlay-container');
+    const chatRect = chat?.getBoundingClientRect();
+    if (!chat?.hidden && chatRect?.height && chatRect.top > top) bottom = Math.min(bottom, chatRect.top);
     card.style.setProperty('--twin-key-space', `${Math.max(0, bottom - top - 12)}px`);
   }
   function show(value, persist = true) {
