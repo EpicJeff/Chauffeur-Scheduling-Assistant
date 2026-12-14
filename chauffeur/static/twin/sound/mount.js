@@ -21,7 +21,11 @@ export function mountSound(view) {
   let control = null;
   const prefs = readSoundPrefs();
   const music = createMusicMirror({context: () => engine.context(),
-    onStatus(text) { musicStatus.textContent = text; musicStatus.hidden = !text; control?.update(); }});
+    onStatus(text) {
+      const wasHidden = musicStatus.hidden;
+      musicStatus.textContent = text; musicStatus.hidden = !text; control?.update();
+      if (wasHidden && text) musicStatus.scrollIntoView?.({block: 'nearest'});
+    }});
   const engine = createSoundEngine({tier: view.tier, getPlan: () => view.plan, music});
   let stopped = false, active = false, generation = 0;
   let listening = false, keepOnClick = false, gestureEvent = null, toggleAttempted = false;

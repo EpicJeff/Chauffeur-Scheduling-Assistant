@@ -4,6 +4,7 @@ const PLAYER_KEY = 'chf.twin.musicPlayerId';
 const REASONS = Object.freeze({no_item: "TV sound can't be mirrored", no_match: 'No match for this track',
   not_ma: "This speaker isn't in Music Assistant", no_token: 'Needs the Music Assistant token', refused: "Couldn't play this here"});
 export function musicStatus(status = {}) {
+  if (status.state === 'pending') return ['Starting…', status.title].filter(Boolean).join(' · ');
   return REASONS[status.reason] || [status.title, status.artist].filter(Boolean).join(' · ');
 }
 export function musicIdentity(logic, storage) {
@@ -22,7 +23,7 @@ export function createMusicMirror({context, onStatus = () => {},
   let enabled = false, disposed = false, selected = null, selectedVersion, selectedEntity, pending = false, worker = null;
   let player, socket, audio, identity, helpers, stream, streamNode, loading, warned = false, timer, beaconUrl;
   let lastRequested = false, epoch = 0, unloaded = false, wasEnabled = false;
-  let notMaEntity = null;
+  let notMaEntity = null, graceTimer = null;
   const voices = new Set(), releases = new Map();
   const base = () => window.chfBase || '/';
   const permitted = () => enabled && !disposed && !document.hidden;
@@ -99,7 +100,7 @@ export function createMusicMirror({context, onStatus = () => {},
   async function post(path, body) {
     const response = await send(base() + 'api/house/sound/' + path, {method: 'POST',
       headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
-      signal: globalThis.AbortSignal?.timeout?.(15000)});
+      signal: globalThis.AbortSignal?.timeout?.(30000)});
     if (!response.ok) throw new Error('Music request refused');
     return response.json();
   }
@@ -127,7 +128,7 @@ export function createMusicMirror({context, onStatus = () => {},
               }
               tap(true);
             }
-          } else if (identity && lastRequested) {
+          } else if (identity && lastRequested && !graceTimer) {
             await post('stop', {twin_player_id: identity.id}); lastRequested = false;
           }
         } catch {
@@ -138,6 +139,7 @@ export function createMusicMirror({context, onStatus = () => {},
     return worker;
   }
   function clearSelection() {
+    clearTimeout(graceTimer); graceTimer = null;
     ++epoch; selected = null; selectedVersion = undefined; selectedEntity = undefined; notMaEntity = null;
     clearInterval(timer); timer = null; mute(); status({});
     return schedule();
@@ -148,6 +150,7 @@ export function createMusicMirror({context, onStatus = () => {},
     unloaded = true;
     wasEnabled = enabled;
     enabled = false; ++epoch; pending = false; clearInterval(timer); mute();
+    clearTimeout(graceTimer); graceTimer = null;
     if (identity && lastRequested && beaconUrl) navigator.sendBeacon?.(beaconUrl,
       new Blob([JSON.stringify({twin_player_id: identity.id})], {type: 'application/json'}));
     lastRequested = false; selected = null; selectedVersion = undefined; selectedEntity = undefined; notMaEntity = null;
@@ -186,11 +189,18 @@ export function createMusicMirror({context, onStatus = () => {},
     },
     select(source) {
       if (!permitted()) source = null;
+      if (source) { clearTimeout(graceTimer); graceTimer = null; }
       if (selected?.id === source?.id && selectedVersion === source?.version && selectedEntity === source?.entity_id) return worker;
       if (notMaEntity !== source?.entity_id) notMaEntity = null;
       ++epoch; selected = source; selectedVersion = source?.version; selectedEntity = source?.entity_id;
       clearInterval(timer); timer = null;
-      if (!source) { mute(); status({}); }
+      if (!source) {
+        mute(); status({});
+        if (permitted()) {
+          graceTimer ??= setTimeout(() => { graceTimer = null; schedule(); }, 30000);
+          return worker;
+        }
+      }
       else timer = setInterval(() => mirror.renew(), 10000);
       return schedule();
     },

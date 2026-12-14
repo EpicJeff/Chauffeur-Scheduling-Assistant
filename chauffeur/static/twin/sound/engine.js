@@ -117,7 +117,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
     disable() {
       enabled = false;
       musicId = null;
-      music?.select(null);
+      if (music?.stop) music.stop(); else music?.select(null);
       cancelSuspend();
       if (ctx) {
         for (const row of voices.values()) retire(row);
@@ -134,7 +134,10 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
     },
     running() { return ctx?.state === 'running'; },
     context() { return ctx ?? null; },
-    setMusicEnabled(value) { musicEnabled = !!value; if (!musicEnabled) { musicId = null; music?.select(null); } },
+    setMusicEnabled(value) {
+      musicEnabled = !!value;
+      if (!musicEnabled) { musicId = null; if (music?.stop) music.stop(); else music?.select(null); }
+    },
     setVolume(value) {
       volume = clamp(value);
       if (ctx && enabled) applyMaster();
@@ -183,23 +186,23 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
       }
       candidates.sort(rankCandidates);
       // Hold an audible room for at least four seconds before a room handover.
-      // Its actual audible rank still competes against generated voices.
       const heldMusic = musicId && when - musicSince < 4
         ? candidates.find(c => c.source.id === musicId && c.audible > .001) : null;
-      // Exactly one external stream competes with every generated voice for
-      // the same budget, after the same distance and wall attenuation.
-      let count = 0, musicPicked = false;
+      // Reserve the external stream's slot; generated voices retain their rank.
+      let count = 0, pickedMusic = null;
       for (let i = 0; i < candidates.length; i++) {
         const candidate = candidates[i];
         if (candidate.source.type === 'music') {
-          if (!musicEnabled || !music || musicPicked || candidate.audible <= .001 ||
+          if (!musicEnabled || !music || pickedMusic || candidate.audible <= .001 ||
               heldMusic && candidate !== heldMusic) continue;
-          musicPicked = true;
+          pickedMusic = candidate;
+          continue;
         }
         candidates[count++] = candidate;
       }
       candidates.length = count;
-      const selected = Math.min(budget, count);
+      let selected = Math.min(budget - (pickedMusic ? 1 : 0), count);
+      if (pickedMusic) candidates[selected++] = pickedMusic;
       keep.clear();
       for (let i = 0; i < selected; i++) keep.add(candidates[i].source.id);
       for (const [id, row] of voices) if (!keep.has(id)) { retire(row); voices.delete(id); }

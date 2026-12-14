@@ -38,6 +38,28 @@ await test('reason text is fixed and title/artist displayed',()=>{
  for(const [reason,text] of Object.entries({no_item:"TV sound can't be mirrored",no_match:'No match for this track',not_ma:"This speaker isn't in Music Assistant",no_token:'Needs the Music Assistant token',refused:"Couldn't play this here"}))
   assert.equal(M.musicStatus({state:'unavailable',reason}),text);
  assert.equal(M.musicStatus({state:'playing',title:'Song',artist:'Artist'}),'Song · Artist');
+ assert.equal(M.musicStatus({state:'pending',title:'T'}),'Starting… · T');
+ assert.equal(M.musicStatus({state:'pending'}),'Starting…');
+});
+await test('deselection mutes now, stops once after thirty seconds and reselection cancels grace',async()=>{
+ const set=globalThis.setTimeout,clear=globalThis.clearTimeout;let now=0,id=0;const timers=new Map();
+ globalThis.setTimeout=(fn,ms)=>{timers.set(++id,{fn,at:now+ms,ms});return id;};globalThis.clearTimeout=id=>timers.delete(id);
+ const advance=async ms=>{now+=ms;for(const [id,t] of [...timers])if(t.at<=now){timers.delete(id);t.fn();}await m.settled();};
+ const {ctx,m}=make();requests=[];
+ try{m.setEnabled(true);const voice=m.createVoice(ctx,a);await m.select(a);voice.set({t:1});
+  await m.select(null);assert.equal(voice.output.gain.value,0,'deselected voice muted');assert.ok(requests.at(-1).url.endsWith('/listen'));
+  await advance(29999);assert.equal(requests.filter(r=>r.url.endsWith('/stop')).length,0);
+  await m.select(a);assert.equal(timers.size,0,'reselection clears timer');assert.ok(requests.at(-1).url.endsWith('/listen'));
+  await advance(1);assert.equal(requests.filter(r=>r.url.endsWith('/stop')).length,0);
+  await m.select(null);await advance(29999);await m.select(null);
+  assert.equal([...timers.values()].filter(t=>t.ms===30000).length,1,'repeated frames keep one original timer');
+  await advance(1);assert.equal(requests.filter(r=>r.url.endsWith('/stop')).length,1);
+  await advance(30000);assert.equal(requests.filter(r=>r.url.endsWith('/stop')).length,1);
+  await m.select(a);await m.select(null);document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));await m.settled();
+  assert.equal(requests.filter(r=>r.url.endsWith('/stop')).length,2);assert.equal(timers.size,0,'hidden clears timer');
+  document.hidden=false;await m.select(a);await m.select(null);m.setEnabled(false);await m.settled();
+  assert.equal(requests.filter(r=>r.url.endsWith('/stop')).length,3);assert.equal(timers.size,0,'disabled clears timer');
+ }finally{document.hidden=false;await m.dispose();globalThis.setTimeout=set;globalThis.clearTimeout=clear;}
 });
 await test('not_ma retains status on empty/idle renewals while every renewal and version change posts',async()=>{
  const ctx=new AudioContext(),statuses=[],calls=[];let result={state:'unavailable',reason:'not_ma'};
@@ -296,14 +318,14 @@ await test('engine picks only loudest music in the common budget and hands over 
  e.setMusicEnabled(false);update(e,{machines:[a,b]});assert.equal(e.stats().types.music,0);assert.equal(selections.at(-1),null);
  e.disable();e.dispose();
 });
-await test('walls can make the farther room win, and generated voices can displace music from the budget',async()=>{
+await test('walls can make the farther room win, and music retains its reserved slot',async()=>{
  const selected=[],music={select:s=>selected.push(s),createVoice(ctx){return {output:ctx.createGain(),set(){},stop(){}};}};
  const p={buildings:[{id:'house',position:[0,0],levels:[{id:'L',elevation:0,ceiling:9}],
   walls:[{id:'wall',level:'L',from:[5,-20],to:[5,20]}],rooms:[]}]};
  const nearRoom={...a,at:[10,0,4]},farRoom={...b,at:[0,14,4]};const e=createSoundEngine({music,getPlan:()=>p});
  try{await e.enable();update(e,{machines:[nearRoom,farRoom]});assert.equal(selected.at(-1).id,farRoom.id);
   const loud=Array.from({length:12},(_,i)=>({id:'waterfall:'+i,type:'waterfall',at:[0,0,4],t:1,size_ft:1}));
-  update(e,{machines:[...loud,nearRoom,farRoom]});assert.equal(selected.at(-1),null);assert.equal(e.stats().types.music,0);
+  update(e,{machines:[...loud,nearRoom,farRoom]});assert.equal(selected.at(-1).id,farRoom.id);assert.equal(e.stats().types.music,1);
  }finally{e.dispose();}
 });
 await test('orbiting two music rooms respects four-second dwell for twenty seconds',async()=>{
