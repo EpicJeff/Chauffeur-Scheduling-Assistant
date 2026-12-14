@@ -116,6 +116,30 @@ check('test_card_position_clears_glance_and_reflows',()=>{
   assert.equal(key.card.style.getPropertyValue('--twin-key-space'),`${glanceTop-top-74}px`);
  }}finally{[window.innerWidth,window.innerHeight]=original;key.stop();strip.remove();glance.remove();}
 });
+check('test_card_position_clears_visible_chat_bar',()=>{
+ const strip=document.createElement('fieldset'),glance=document.createElement('div'),chat=document.createElement('div');
+ glance.id='twin-glance-home';chat.id='chat-overlay-container';document.body.append(strip,glance);
+ const original=[window.innerWidth,window.innerHeight],top=268,glanceTop=800,chatTop=758;
+ const key=mountModeKey(strip,{getSections:()=>[{id:'a',name:'A',key:{note:'Legend'}}],storage:null});
+ try{
+  window.innerWidth=390;window.innerHeight=844;strip._rect={left:36,top:top-62,width:318,height:54};
+  glance._rect={top:glanceTop,height:28};key.card._rect={width:220};
+  const space=()=>{key.show(true);return key.card.style.getPropertyValue('--twin-key-space');};
+  assert.equal(space(),`${glanceTop-top-12}px`,'missing chat bar preserves glance clearance');
+  document.body.append(chat);chat._rect={top:chatTop,height:62};
+  assert.equal(space(),`${chatTop-top-12}px`,'visible chat bar above glance limits space');
+  chat._rect.height=0;
+  assert.equal(space(),`${glanceTop-top-12}px`,'zero-height chat bar preserves glance clearance');
+  chat._rect.height=62;chat.hidden=true;
+  assert.equal(space(),`${glanceTop-top-12}px`,'hidden chat bar does not limit space');
+  chat.hidden=false;chat._rect.top=top;
+  assert.equal(space(),`${glanceTop-top-12}px`,'chat bar at card top does not limit space');
+  chat._rect.top=top-10;
+  assert.equal(space(),`${glanceTop-top-12}px`,'chat bar above card does not limit space');
+  chat._rect.top=820;
+  assert.equal(space(),`${glanceTop-top-12}px`,'lower chat bar retains glance clearance');
+ }finally{[window.innerWidth,window.innerHeight]=original;key.stop();strip.remove();glance.remove();chat.remove();}
+});
 check('test_energy_content_inside_energy_section',async()=>{
  const t=await rig({devices:[]});try{
   t.live.setModes(['climate','energy','security']);const card=document.getElementById('twin-mode-key');click(document.getElementById('twin-mode-key-button'));
