@@ -171,6 +171,7 @@
     "jitter": 0.06
   },
   "id": "suburban_1990s",
+  "templates": ["suburban_1990s_a", "suburban_1990s_b", "suburban_1990s_c", "suburban_1990s_d", "suburban_1990s_e"],
   "name": "1990s suburban",
   "compositions": [
     {

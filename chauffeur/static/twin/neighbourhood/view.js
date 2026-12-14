@@ -356,8 +356,10 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           const mix=validMix.length?validMix:defaultMix(loadedKits.kits);
           await wait();if(!current())return false;
           const recordDistance=r=>distance({position:housePosition(r)});
-          selected=step(()=>houseTypes(records,{kits:loadedKits.kits,mix,tier,distance:recordDistance,seed:data.seed??0,near:NEAR_MAX}));
+          selected=step(()=>houseTypes(records,{kits:loadedKits.kits,templates:loadedKits.templates,mix,tier,distance:recordDistance,seed:data.seed??0,near:NEAR_MAX}));
           measured.dropped_specs=selected.dropped_specs;
+          measured.template_lots=selected.template_lots;
+          measured.fallback_lots=selected.fallback_lots;
           kitsFailed=!!loadedKits.problems.length;
           key=buildKey(nextShellsKey,data);
           builtStyle=styleKey(data);
@@ -379,7 +381,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           const planned=types.filter(t=>plans.has(t.id));
           for(const type of planned){const b=plans.get(type.id).buildings[0],count=Object.values(assign).filter(f=>f.type===type.id).length;
             const wallRefs=[b.materials.siding,...b.levels.map(l=>l.materials?.cladding_split?.material),
-              ...b.walls.map(w=>w.cladding_split?.material),...b.chimneys.map(c=>c.material)].filter(Boolean);
+              ...b.walls.map(w=>w.cladding_split?.material),...(b.chimneys||[]).map(c=>c.material)].filter(Boolean);
             for(const id of new Set(wallRefs.map(r=>r.id)))finishes.push({slot:'cladding',id,count});
             finishes.push({slot:'roof',id:b.materials.roof.id,count});
           }

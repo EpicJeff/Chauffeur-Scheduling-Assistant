@@ -1,4 +1,5 @@
-import {houseFromKit, houseSpecProblems, outlineRects, kitForLot, WALL_FALLBACK, ROOF_FALLBACK} from './kit.js';
+import {houseFromKit, houseSpecProblems, outlineRects, kitForLot, kitColours, roll, WALL_FALLBACK, ROOF_FALLBACK} from './kit.js';
+import {pickTemplate, templateFootprint, stretchPoints, stretchPlan} from './templates.js';
 // Pure neighbour types. Feet throughout; fit.rotation is radians in the plan
 // XY frame (Three uses a positive Y rotation). Plans are centred on their
 // front-aligned bounding box, with the street in -Y. Mirror negates local X.
@@ -134,18 +135,27 @@ export const materialRef=(key,color,roof=false)=>{
 const rectArea=r=>(r[2]-r[0])*(r[3]-r[1]);
 const outlineKind=p=>outlineRects(p)?.length??1;
 function signature(r,s) {
+  if(s.template)return [s.kit,'template',s.template,...s.delta.map(d=>Math.round(d/2)),s.optional];
   return [s.kit,s.composition,s.mirror,s.parts.map(p=>[p.role,p.storeys,p.floor_ft,p.roof?.form,p.place]),s.garage?.doors||0,s.porch?.kind||'',Math.floor(area(r.outline)/500)];
 }
 const median=rows=>[...rows].sort((a,b)=>area(a.record.outline)-area(b.record.outline)||a.record.id.localeCompare(b.record.id))[Math.floor(rows.length/2)];
 
-export function houseTypes(records,{kits=new Map(),mix=[],tier='high',distance=null,seed=0,near=12}={}) {
+export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],tier='high',distance=null,seed=0,near=12}={}) {
   const cap=tier==='low'?8:16;
   distance??=r=>Math.hypot(...frame(r).origin);
   let dropped_specs=0;
-  if(!mix.length||!kits.size)return {types:[],assign:{},dropped_specs};
+  let template_lots=0,fallback_lots=0;
+  if(!mix.length||!kits.size)return {types:[],assign:{},dropped_specs,template_lots,fallback_lots};
   const rows=[...records].sort((a,b)=>a.id.localeCompare(b.id)).flatMap(original=>{
     const f=frame(original),kit=kits.get(kitForLot(mix,`${seed}|${original.id}`));
     if(!kit)return [];
+    const key=`${seed}|${original.id}`,list=templates.get(kit.id)||[],pick=list.length?pickTemplate(list,f.outline,key):null;
+    if(pick){
+      const template=list.find(t=>t.id===pick.id),outline=stretchPoints(templateFootprint(template),template.stretch,pick.delta);
+      const spec={kit:kit.id,template:pick.id,delta:pick.delta,
+        optional:template.optional.filter(o=>roll(`${key}|opt|${o.id}`)<o.chance).map(o=>o.id),colours:kitColours(kit,key)};
+      return [{original,record:{...copy(original),outline},spec,template,kind:outlineKind(outline)}];
+    }
     const spec=houseFromKit(kit,f.outline,`${seed}|${original.id}`);
     if(spec&&houseSpecProblems(spec).length){dropped_specs++;return [];}
     return spec?[{original,record:{...copy(original),outline:f.outline},spec,kind:outlineKind(f.outline)}]:[];
@@ -161,28 +171,33 @@ export function houseTypes(records,{kits=new Map(),mix=[],tier='high',distance=n
     let pair=[0,1],best=Infinity;
     for(let i=0;i<clusters.length;i++)for(let j=0;j<i;j++){
       const a=median(clusters[i]),b=median(clusters[j]);
-      const d=(a.spec.kit!==b.spec.kit?1e9:0)+Math.abs(area(a.record.outline)-area(b.record.outline))/500
-        +(a.kind!==b.kind?100:0)
-        +(a.spec.composition!==b.spec.composition?50:0)
-        +Math.abs(a.spec.parts[0].storeys-b.spec.parts[0].storeys)*20;
+      const templateDistance=a.spec.template||b.spec.template
+        ? !a.spec.template||!b.spec.template?500:a.spec.template!==b.spec.template?200:Math.hypot(...a.spec.delta.map((d,k)=>d-b.spec.delta[k]))
+        : 0;
+      const d=(a.spec.kit!==b.spec.kit?1e9:0)+(a.spec.template||b.spec.template?templateDistance
+        : Math.abs(area(a.record.outline)-area(b.record.outline))/500+(a.kind!==b.kind?100:0)
+          +(a.spec.composition!==b.spec.composition?50:0)+Math.abs(a.spec.parts[0].storeys-b.spec.parts[0].storeys)*20);
       if(d<best){best=d;pair=[j,i];}
     }
     clusters[pair[0]].push(...clusters[pair[1]]);clusters.splice(pair[1],1);
   }
-  const make=(group,own)=>{const row=median(group);return {id:(own?'own:':'type:')+row.record.id,
-    key:JSON.stringify([signature(row.record,row.spec),row.spec]),own,record:row.record,spec:row.spec};};
+  const make=(group,own)=>{const row=median(group),type={id:(own?'own:':'type:')+row.record.id,
+    key:JSON.stringify([signature(row.record,row.spec),row.spec]),own,record:row.record,spec:row.spec};
+    if(row.template)Object.defineProperty(type,'template',{value:row.template});return type;};
   const types=[...nearest.map(r=>make([r],true)),...clusters.map(rs=>make(rs,false))],assign={},used=new Map();
   for(const row of rows){
     const candidates=own.has(row.record.id)?types.filter(t=>t.own&&t.record.id===row.record.id)
       :types.filter(t=>!t.own&&t.spec.kit===row.spec.kit);
-    const fit=fitHouse(row.original,candidates.length?candidates:types.filter(t=>!t.own));if(!fit)continue;
+    const matching=candidates.filter(t=>t.spec.template===row.spec.template);
+    const fit=fitHouse(row.original,matching.length?matching:candidates.length?candidates:types.filter(t=>!t.own));if(!fit)continue;
     const colors=palette(row.original,row.spec);
     const taken=used.get(fit.type)||new Set(),base=parseInt(colors.wall.slice(1),16);let nonce=0;
     while(taken.has(JSON.stringify(colors)))colors.wall='#'+((base+(++nonce))&0xffffff).toString(16).padStart(6,'0');
     taken.add(JSON.stringify(colors));used.set(fit.type,taken);
     assign[row.record.id]={...fit,position:frame(row.original).origin,palette:colors};
+    if(row.spec.template)template_lots++;else fallback_lots++;
   }
-  return {types,assign,dropped_specs};
+  return {types,assign,dropped_specs,template_lots,fallback_lots};
 }
 
 function blocksFromSpec(spec) {
@@ -511,6 +526,22 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
 }
 
 export function typePlan(type) {
-  const plan=specPlan(type.spec,{outline:type.record.outline});
+  let plan;
+  if(type.spec.template){
+    const template=type.template,kept=new Set(type.spec.optional);
+    const removed=new Set(template.optional.filter(o=>!kept.has(o.id)).flatMap(o=>o.records));
+    // Optional groups name ordinary plan record ids, including nested roof
+    // sections, porch columns and openings. Preserve all other plan fields.
+    const prune=value=>{
+      if(Array.isArray(value))return value.filter(r=>!r||typeof r!=='object'||!removed.has(r.id)).map(prune);
+      if(value&&typeof value==='object')for(const key of Object.keys(value))value[key]=prune(value[key]);
+      return value;
+    };
+    plan=prune(stretchPlan(template.plan,template.stretch,type.spec.delta));
+    const materials=plan.buildings[0].materials;
+    for(const [role,colour]of Object.entries({siding:'wall',trim:'trim',door:'door',roof:'roof'})){
+      const ref=materials[role];ref.color=UNTINTED_MATERIALS.includes(ref.id)?'#ffffff':type.spec.colours[colour];
+    }
+  }else plan=specPlan(type.spec,{outline:type.record.outline});
   plan.neighbourhoodType={id:type.id,own:!!type.own};plan.buildings[0].id=type.id;return plan;
 }

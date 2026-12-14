@@ -10,7 +10,7 @@ DRIVER = GEOMETRY.split('const data=fixture();')[0].replace(
     "if (spec === 'three')", "if (spec.startsWith('three/addons/')) return {url:pathToFileURL(input.root+'/static/vendor/three-r187/addons/'+spec.slice(13)).href,shortCircuit:true};\n    if (spec === 'three')") + r"""
 globalThis.window={chfBase:'../'};
 const libraryIds=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/kits/index.json','utf8')).kits;
-const libraryMix=libraryIds.map(kit=>({kit,weight:1})),kitLoads=libraryIds.length+1;
+const libraryMix=libraryIds.map(kit=>({kit,weight:1})),kitLoads=libraryIds.length+1+5;
 const THREE=await import('three');
 // Observe the real mount's house slices without adding production telemetry.
 registerHooks({resolve(spec,ctx,next){
@@ -46,6 +46,21 @@ const {materialSlot,kitMaterial}=await import(pathToFileURL(input.root+'/static/
 function catalogueFor(){const cache=new Map(),role=r=>{const key='role:'+r;if(!cache.has(key))cache.set(key,kitMaterial(r,input.kit,'high'));return cache.get(key);};return (id,r)=>({material:materialSlot({id},r,input.kit,'high',cache,role),colour:input.kit.manifest[id]?.color||null});}
 const mount=(data=fixture(),options={})=>mountNeighbourhood(scene,{fetchKitJson:async url=>JSON.parse(readFileSync(url,'utf8')),plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});
 async function check(name,fn){try{await fn();passed++;console.log('ok',name);}catch(e){failed++;console.log('FAIL',name,e.stack);}}
+await check('template loader reaches real view selection and metrics; errors retain the kit',async()=>{
+ const t=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/suburban_1990s_a.json'));
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,t.frontage_ft,t.depth_ft)];
+ d.houses[0].outline=t.plan.buildings[0].footprint.map(([x,y])=>[x,y-100]);
+ let observed;globalThis.observeHouseTypes=(options,result)=>observed={options,result};
+ const v=mount(d,{kit:input.kit});
+ try{
+  assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);
+  assert.ok(observed.options.templates instanceof Map);assert.equal(observed.result.types[0].spec.template,t.id);
+  assert.equal(v.metrics.template_lots,1);assert.equal(v.metrics.fallback_lots,0);
+ }finally{v.dispose();delete globalThis.observeHouseTypes;}
+ const bad=mount(d,{kit:input.kit,fetchKitJson:async url=>{if(url.pathname.endsWith('/templates/suburban_1990s_a.json'))throw Error('missing template');return JSON.parse(readFileSync(url,'utf8'));}});
+ try{assert.equal(await bad.ready,true);assert.match(bad.metrics.error,/suburban_1990s\/suburban_1990s_a: missing template/);assert.ok(bad.group.children.some(o=>o.isBatchedMesh));}
+ finally{bad.dispose();}
+});
 await check('ready mount, merged indexed houses, lighting flags, tags and disposal',async()=>{
  const v=mount();assert.equal(v.group.parent,null,'mount returns before fetch/build');
  assert.equal(await v.ready,true);assert.equal(v.group.parent,scene);assert.equal(v.group.children.length,6);
@@ -577,15 +592,29 @@ await check('dense typed budgets measured at every candidate distance on high an
  const {NEAR_FT,NEAR_MAX}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/view.js').href);
  const lotPlan={buildings:[],site:{lot:ring(-50,-75,100,150),grade_marks:[]}};
  const lotDistance=([x,y])=>Math.hypot(Math.max(-50-x,0,x-50),Math.max(-75-y,0,y-75));
- for(const variant of ['default','all24'])for(const tier of ['high','low']){
-  const candidate=variant==='all24'?{...mixed,mix:libraryMix}:{...mixed,mix:libraryMix.slice(0,4)};
+ const templates='abcde'.split('').map(c=>JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/suburban_1990s_'+c+'.json')));
+ const suburban={...mixed,stamp:'dense-suburban',mix:[{kit:'suburban_1990s',weight:.85},{kit:'ranch',weight:.15}],houses:mixed.houses.map((h,i)=>{
+  if(i%4===0)return h;
+  const t=templates[i%5],[x,y]=h.local.origin;
+  return {...h,outline:(t.plan.buildings[0].footprint||t.plan.buildings[0].levels[0].outline).map(([u,v])=>[x+u,y+v]),front:0};
+ })};
+ for(const variant of ['default','all24','suburban'])for(const tier of ['high','low']){
+  const candidate=variant==='suburban'?suburban:variant==='all24'?{...mixed,mix:libraryMix}:{...mixed,mix:libraryMix.slice(0,4)};
   const data=tier==='low'?{...candidate,houses:[...candidate.houses].sort((a,b)=>Math.hypot(...a.local.origin)-Math.hypot(...b.local.origin)).slice(0,180)}:candidate;
   if(variant==='all24'){assert.equal(data.mix.length,24);assert.ok(data.mix.every(e=>e.weight===1));}
+  let selected;globalThis.observeHouseTypes=(options,result)=>selected=result;
   const v=mount(data,{plan:lotPlan,tier,kit:input.kit});assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);
+  delete globalThis.observeHouseTypes;
   const typed=v.group.children.filter(o=>o.isBatchedMesh),twins=new Set(typed.flatMap(o=>o.userData.instances.map(i=>i.house)));
   const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
-  const row={variant,tier,nearCount:twins.size,houseTriangles:houses.reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0),houseDraws:houses.filter(o=>o.isBatchedMesh||o.geometry.drawRange.count>0).length,...v.counts()};
+  const row={variant,tier,nearCount:twins.size,template_lots:v.metrics.template_lots,fallback_lots:v.metrics.fallback_lots,houseTriangles:houses.reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0),houseDraws:houses.filter(o=>o.isBatchedMesh||o.geometry.drawRange.count>0).length,...v.counts()};
+  row.nearTemplateCount=[...twins].filter(id=>selected.types.find(t=>t.id===selected.assign[id].type).spec.template).length;
+  row.nearFallbackCount=twins.size-row.nearTemplateCount;
   console.log('LOT_DENSE_BUDGET '+JSON.stringify(row));
+  if(variant==='suburban'&&tier==='high'){
+   assert.ok(row.template_lots>0&&row.fallback_lots>0);
+   assert.equal(row.template_lots+row.fallback_lots,Object.keys(selected.assign).length);
+  }
   assert.ok(row.draws<=(tier==='high'?22:8),'dense all-kit street retains its draw budget');
   if(tier==='high'){
    const candidates=[...new Set(houses.flatMap(o=>o.userData.shellRanges?.map(r=>r.house)||[]))]

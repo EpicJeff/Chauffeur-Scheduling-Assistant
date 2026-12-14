@@ -94,6 +94,95 @@ DRIVER = LOADER + r"""
 
 const regressionErrors=[];
 function regression(name,fn){try{fn();console.log('ok regression',name);}catch(e){regressionErrors.push(name);console.log('FAIL regression',name,e.stack);}}
+const T=await import(file('static/twin/neighbourhood/templates.js'));
+const K=await import(file('static/twin/neighbourhood/kit.js'));
+const templateA=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/suburban_1990s_a.json'));
+const suburban=kits.get('suburban_1990s'),templateMap=new Map([[suburban.id,[templateA]]]);
+const templateOptions={kits,mix:[{kit:suburban.id,weight:1}],templates:templateMap,seed:39,near:0};
+const templateLot=(id,p=T.templateFootprint(templateA))=>({...structuredClone(input.fixtures.plan.records[0]),id,outline:structuredClone(p),front:0});
+regression('template selection, stretched plan, optional records and material ids',()=>{
+ const t=structuredClone(templateA),b=t.plan.buildings[0];
+ // Synthetic options exercise top-level and nested roof records, even though the
+ // five authored houses currently keep all their evidenced details.
+ (b.chimneys??=[]).push({id:'optional-chimney',at:[-30,0],size_ft:[2,2],top_ft:2.5});
+ t.optional=[{id:'remove',chance:0,records:[b.walls[0].id,...b.openings.filter(o=>o.wall===b.walls[0].id).map(o=>o.id),b.porches[0].id,b.roof.sections.at(-1).id,'optional-chimney']},
+  {id:'keep',chance:1,records:[b.openings[1].id]}];
+ b.materials.trim.id='brick_red';
+ const sourcePlan=structuredClone(t.plan);
+ const p=T.stretchPoints(T.templateFootprint(t),t.stretch,[2,-2]);
+ const result=houseTypes([templateLot('template',p)],{...templateOptions,templates:new Map([[suburban.id,[t]]])});
+ const type=result.types[0];assert.equal(type.spec.template,t.id);assert.deepEqual(type.spec.delta,[2,-2]);assert.deepEqual(type.spec.optional,['keep']);
+ assert.deepEqual(type.record.outline,p);assert.equal(type.key.includes('buildings'),false,'template reference stays out of key JSON');
+ const expected=T.stretchPlan(t.plan,t.stretch,[2,-2]),eb=expected.buildings[0],remove=new Set(t.optional[0].records);
+ for(const key of ['walls','openings','porches','chimneys'])eb[key]=eb[key].filter(r=>!remove.has(r.id));eb.roof.sections=eb.roof.sections.filter(r=>!remove.has(r.id));
+ for(const [role,c]of Object.entries({siding:'wall',trim:'trim',door:'door',roof:'roof'}))eb.materials[role].color=UNTINTED_MATERIALS.includes(eb.materials[role].id)?'#ffffff':type.spec.colours[c];
+ expected.neighbourhoodType={id:type.id,own:false};eb.id=type.id;
+ assert.deepEqual(typePlan(type),expected);assert.deepEqual(t.plan,sourcePlan,'source plan never mutated');
+ assert.equal(result.template_lots,1);assert.equal(result.fallback_lots,0);
+});
+regression('template option rolls and palettes use the stable lot key',()=>{
+ const t=structuredClone(templateA);t.optional=[{id:'entry',chance:.35,records:[t.plan.buildings[0].openings[0].id]}];
+ const options={...templateOptions,templates:new Map([[suburban.id,[t]]])};
+ const seen=new Set();
+ for(let seed=0;seed<20;seed++){
+  const type=houseTypes([templateLot('optional')],{...options,seed}).types[0],key=`${seed}|optional`;
+  const optional=K.roll(`${key}|opt|entry`)<.35?['entry']:[];seen.add(optional.length);
+  assert.deepEqual(type.spec.optional,optional);assert.deepEqual(type.spec.colours,houseFromKit(suburban,T.templateFootprint(t),key).colours);
+  assert.deepEqual(JSON.parse(type.key)[0],[suburban.id,'template',t.id,0,0,optional]);
+ }
+ assert.equal(seen.size,2);
+});
+regression('template fit rejection retains the original volume spec bytes',()=>{
+ const result=houseTypes([templateLot('fallback',[[-15,-12],[15,-12],[15,12],[-15,12]])],templateOptions);
+ assert.equal(result.types[0].spec.template,undefined);
+ assert.equal(result.template_lots,0);assert.equal(result.fallback_lots,1);
+ globalThis.fallbackSpec=result.types[0].spec;
+});
+regression('template and volume mixing stays deterministic, capped and palette distinct',()=>{
+ const lots=Array.from({length:36},(_,i)=>templateLot('street-'+String(i).padStart(2,'0'),
+  (i%2?T.templateFootprint(templateA):[[-15,-12],[15,-12],[15,12],[-15,12]]).map(([x,y])=>[x+i*30,y])));
+ for(const tier of ['high','low']){
+  const opts={...templateOptions,tier},result=houseTypes(lots,opts);
+  assert.deepEqual(result,houseTypes([...lots].reverse(),opts));assert.ok(result.types.length<=(tier==='high'?16:8));
+  assert.ok(result.types.some(t=>t.spec.template));assert.ok(result.types.some(t=>!t.spec.template));
+  assert.equal(result.template_lots,18);assert.equal(result.fallback_lots,18);
+  assert.equal(result.template_lots+result.fallback_lots,Object.keys(result.assign).length);
+  for(let i=0;i<lots.length;i++)for(let j=0;j<i;j++)if(Math.abs(i-j)*30<40){
+   const a=result.assign[lots[i].id],b=result.assign[lots[j].id];assert.notEqual(JSON.stringify([a.type,a.palette]),JSON.stringify([b.type,b.palette]));
+  }
+ }
+});
+regression('kitColours preserves the old inline palette for fifty seeds',()=>{
+ const jitter=(c,amount,key)=>{if(!amount)return c.toLowerCase();const f=1+(K.roll(key)*2-1)*amount;return '#'+[1,3,5].map(i=>Math.max(0,Math.min(255,Math.round(parseInt(c.slice(i,i+2),16)*f))).toString(16).padStart(2,'0')).join('');};
+ for(let seed=0;seed<50;seed++){
+  const key=`${seed}|${suburban.id}|`,p=suburban.palette,old={};
+  for(const [role,list]of Object.entries({wall:p.walls,trim:p.trim,door:p.door,roof:p.roof}))old[role]=jitter(list[Math.floor(K.roll(key+role)*list.length)],p.jitter,key+role+'j');
+  assert.deepEqual(K.kitColours(suburban,seed),old);assert.deepEqual(houseFromKit(suburban,{width_ft:52,depth_ft:36},seed).colours,old);
+ }
+});
+{
+ const {createHash}=await import('node:crypto');
+ if(globalThis.fallbackSpec)assert.equal(createHash('sha256').update(JSON.stringify(globalThis.fallbackSpec)).digest('hex'),'2774b647a9ace57e3599731e9f5b52bd68b7d1699c561a2bf030e94884d3b546');
+}
+// Loader errors are isolated to a template; a usable kit remains available.
+{
+ const k={...structuredClone(suburban),templates:['z_good','a_good','broken','missing','mismatch']};
+ const loaded=await loadKits(async url=>{
+  if(url.pathname.endsWith('/index.json'))return {version:1,kits:[k.id]};
+  if(url.pathname.includes('/kits/'))return k;
+  const id=url.pathname.split('/').at(-1).slice(0,-5);
+  if(id==='missing')throw Error('not found');if(id==='broken')return {};
+  return {...structuredClone(templateA),id:id==='mismatch'?'other':id};
+ });
+ regression('template loader isolates invalid, missing and mismatched files and sorts ids',()=>{
+  assert.equal(loaded.kits.get(k.id),k);assert.ok(loaded.templates instanceof Map);
+  assert.deepEqual(loaded.templates.get(k.id).map(t=>t.id),['a_good','z_good']);
+  assert.equal(loaded.problems.length,3);
+  for(const id of ['broken','missing','mismatch'])assert.ok(loaded.problems.some(p=>p.startsWith(k.id+'/'+id+': ')));
+  assert.match(loaded.problems.find(p=>p.includes('/mismatch:')),/id does not match/);
+  assert.deepEqual(k.templates,['z_good','a_good','broken','missing','mismatch']);
+ });
+}
 const realShapes=[
  [[-30,-20],[30,-20],[30,0],[0,0],[0,20],[-30,20]],
  [[-30,-20],[30,-20],[30,-5],[10,-5],[10,20],[-10,20],[-10,-5],[-30,-5]],
@@ -390,8 +479,8 @@ for(const tier of ['high','low']){
  const taken=new Set();for(const f of Object.values(a.assign)){const key=JSON.stringify([f.type,f.palette]);assert.ok(!taken.has(key));taken.add(key);assert.ok(f.scale.every(s=>s>=.9&&s<=1.1));}
  for(const t of a.types)plans.push(typePlan(t));
 }
-const tiny=structuredClone(records[0]);tiny.outline=[[0,0],[10,0],[10,10],[0,10]];tiny.front=0;assert.deepEqual(houseTypes([tiny],opts),{types:[],assign:{},dropped_specs:0});
-assert.deepEqual(houseTypes([],opts),{types:[],assign:{},dropped_specs:0});
+const tiny=structuredClone(records[0]);tiny.outline=[[0,0],[10,0],[10,10],[0,10]];tiny.front=0;assert.deepEqual(houseTypes([tiny],opts),{types:[],assign:{},dropped_specs:0,template_lots:0,fallback_lots:0});
+assert.deepEqual(houseTypes([],opts),{types:[],assign:{},dropped_specs:0,template_lots:0,fallback_lots:0});
 
 
 // Every roof form and half storey survives real normalization; outline option
