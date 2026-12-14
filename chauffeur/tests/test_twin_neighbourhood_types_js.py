@@ -41,7 +41,15 @@ registerHooks({resolve(spec,ctx,next){
  if(spec==='three')return {url:file('static/vendor/three-r187/three.module.js'),shortCircuit:true};
  if(spec.startsWith('three/addons/'))return {url:file('static/vendor/three-r187/addons/'+spec.slice(13)),shortCircuit:true};
  return next(spec,ctx);
-},load(url,ctx,next){return url.startsWith('file:')&&url.endsWith('.js')?{...next(url,{...ctx,format:'module'}),format:'module'}:next(url,ctx);}});
+},load(url,ctx,next){
+ const loaded=url.startsWith('file:')&&url.endsWith('.js')?{...next(url,{...ctx,format:'module'}),format:'module'}:next(url,ctx);
+ // Observe cluster membership at type construction without production telemetry.
+ if(url.endsWith('/neighbourhood/types.js')){
+  const source=String(loaded.source),marker='const make=(group,own)=>{';assert.ok(source.includes(marker));
+  return {...loaded,source:source.replace(marker,marker+'globalThis.observeTypeRows?.(group,own);')};
+ }
+ return loaded;
+}});
 const {houseTypes,typePlan,specPlan,fitHouse,palette}=await import(file('static/twin/neighbourhood/types.js'));
 const {isDormerOf}=await import(file('static/twin/twin_roof.js'));
 const {houseFromKit,kitProblems,houseSpecProblems,upgradeKit}=await import(file('static/twin/neighbourhood/kit.js'));
@@ -154,6 +162,79 @@ regression('template and volume mixing stays deterministic, capped and palette d
   for(let i=0;i<lots.length;i++)for(let j=0;j<i;j++)if(Math.abs(i-j)*30<40){
    const a=result.assign[lots[i].id],b=result.assign[lots[j].id];assert.notEqual(JSON.stringify([a.type,a.palette]),JSON.stringify([b.type,b.palette]));
   }
+ }
+});
+regression('all templates and four kits stay homogeneous under High and Low caps',()=>{
+ const allTemplates=suburban.templates.map(id=>JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json')));
+ assert.equal(allTemplates.length,5,'fixture covers all five authored suburban templates');
+ const mix=[suburban.id,'ranch','colonial','bungalow'].map(kit=>({kit,weight:1}));
+ const options={...templateOptions,mix,templates:new Map([[suburban.id,allTemplates]])};
+ const lots=[],expected=new Map();let serial=0;
+ function add(kit,template,count){
+  for(let n=0;n<count;n++){
+   let selected,lot;
+   for(let attempt=0;attempt<10000;attempt++){
+    const id='cap-'+String(serial++).padStart(5,'0');
+    if(K.kitForLot(mix,`${options.seed}|${id}`)!==kit)continue;
+    const p=template?T.templateFootprint(template):[[-15,-12],[15,-12],[15,12],[-15,12]];
+    lot=templateLot(id,p.map(([x,y])=>[x+lots.length*100,y]));
+    selected=houseTypes([lot],{...options,near:0}).types[0];
+    if(selected&&selected.spec.template===template?.id)break;
+    selected=null;
+   }
+   assert.ok(selected,'fixture can select '+kit+'/'+template?.id);
+   expected.set(lot.id,selected.spec);lots.push(lot);
+  }
+ }
+ // Twelve own houses include all templates; nine shared kit/template classes
+ // exceed Low's eight slots and High's four remaining slots.
+ for(let i=0;i<12;i++)add(suburban.id,allTemplates[i%allTemplates.length],1);
+ for(const t of allTemplates)add(suburban.id,t,3);
+ add(suburban.id,null,1);
+ for(const kit of ['ranch','colonial','bungalow'])add(kit,null,4);
+ const order=new Map(lots.map((lot,i)=>[lot.id,i]));
+ for(const [tier,near]of [['high',12],['low',0]]){
+  const groups=[];globalThis.observeTypeRows=(rows,own)=>groups.push({rows,own});
+  let result;
+  try{result=houseTypes(lots,{...options,tier,near,distance:r=>order.get(r.id)});}
+  finally{delete globalThis.observeTypeRows;}
+  assert.equal(result.types.length,tier==='high'?16:8);
+  assert.equal(result.types.filter(t=>t.own).length,near);
+  assert.equal(Object.keys(result.assign).length,lots.length,'evicted rows still get assignments');
+  for(const {rows}of groups)for(const row of rows){
+   assert.equal(row.spec.kit,rows[0].spec.kit,'one kit per cluster');
+   assert.equal(row.spec.template,rows[0].spec.template,'one template (or volume) per cluster');
+  }
+  for(const type of result.types.filter(t=>t.own)){
+   assert.equal(type.spec.template,expected.get(type.record.id).template);
+   assert.ok(type.spec.template,'near fixture includes traced templates');
+   assert.equal(Object.getOwnPropertyDescriptor(type,'template').enumerable,false);
+   assert.equal(type.template.id,type.spec.template);
+   assert.equal(Object.hasOwn(typePlan(type).neighbourhoodType,'volume'),false);
+  }
+  const byId=new Map(result.types.map(t=>[t.id,t]));
+  const assignedTemplateCount=Object.values(result.assign).filter(f=>byId.get(f.type).spec.template).length;
+  assert.equal(result.template_lots,assignedTemplateCount,'counter follows assigned types');
+  assert.equal(result.fallback_lots,lots.length-assignedTemplateCount);
+  for(const lot of lots){
+   const assigned=byId.get(result.assign[lot.id].type),spec=expected.get(lot.id);
+   if(assigned.own)continue;
+   const sameKit=result.types.filter(t=>!t.own&&t.spec.kit===spec.kit);
+   const exact=sameKit.filter(t=>t.spec.template===spec.template);
+   const sameClass=sameKit.filter(t=>!!t.spec.template===!!spec.template);
+   const preferred=exact.length?exact:sameClass.length?sameClass:sameKit.length?sameKit:result.types.filter(t=>!t.own);
+   assert.ok(preferred.includes(assigned),'assignment follows kit, template, then class preference');
+  }
+  assert.deepEqual(result,houseTypes([...lots].reverse(),{...options,tier,near,distance:r=>order.get(r.id)}));
+ }
+});
+regression('template recolouring tolerates missing material roles and materials',()=>{
+ for(const missing of ['trim','door','materials']){
+  const t=structuredClone(templateA);
+  if(missing==='materials')delete t.plan.buildings[0].materials;else delete t.plan.buildings[0].materials[missing];
+  const original=structuredClone(t.plan);
+  const type=houseTypes([templateLot('missing-'+missing)],{...templateOptions,templates:new Map([[suburban.id,[t]]])}).types[0];
+  assert.equal(type.spec.template,t.id);assert.doesNotThrow(()=>typePlan(type));assert.deepEqual(t.plan,original);
  }
 });
 regression('kitColours preserves the old inline palette for fifty seeds',()=>{

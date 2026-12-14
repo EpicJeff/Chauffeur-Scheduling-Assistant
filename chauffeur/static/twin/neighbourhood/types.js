@@ -161,41 +161,48 @@ export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],ti
     return spec?[{original,record:{...copy(original),outline:f.outline},spec,kind:outlineKind(f.outline)}]:[];
   });
   // Preserve individual near houses even as more kits join the library.
-  // Overfull shared groups merge within a kit before crossing kit boundaries.
+  // Shared clusters merge only within one kit and template (undefined = volume).
   const nearest=tier==='low'?[]:[...rows].sort((a,b)=>distance(a.original)-distance(b.original)||a.record.id.localeCompare(b.record.id))
     .slice(0,Math.max(0,Math.min(near,rows.length,cap-(rows.length>near?1:0))));
   const own=new Set(nearest.map(r=>r.record.id)),groups=new Map();
   for(const row of rows.filter(r=>!own.has(r.record.id))){const key=JSON.stringify(signature(row.record,row.spec));if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
   const clusters=[...groups.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([,v])=>v);
   while(clusters.length>cap-nearest.length){
-    let pair=[0,1],best=Infinity;
+    let pair=null,best=Infinity;
     for(let i=0;i<clusters.length;i++)for(let j=0;j<i;j++){
       const a=median(clusters[i]),b=median(clusters[j]);
-      const templateDistance=a.spec.template||b.spec.template
-        ? !a.spec.template||!b.spec.template?500:a.spec.template!==b.spec.template?200:Math.hypot(...a.spec.delta.map((d,k)=>d-b.spec.delta[k]))
-        : 0;
-      const d=(a.spec.kit!==b.spec.kit?1e9:0)+(a.spec.template||b.spec.template?templateDistance
+      if(a.spec.kit!==b.spec.kit||a.spec.template!==b.spec.template)continue;
+      const d=a.spec.template?Math.hypot(...a.spec.delta.map((d,k)=>d-b.spec.delta[k]))
         : Math.abs(area(a.record.outline)-area(b.record.outline))/500+(a.kind!==b.kind?100:0)
-          +(a.spec.composition!==b.spec.composition?50:0)+Math.abs(a.spec.parts[0].storeys-b.spec.parts[0].storeys)*20);
+          +(a.spec.composition!==b.spec.composition?50:0)+Math.abs(a.spec.parts[0].storeys-b.spec.parts[0].storeys)*20;
       if(d<best){best=d;pair=[j,i];}
     }
-    clusters[pair[0]].push(...clusters[pair[1]]);clusters.splice(pair[1],1);
+    if(pair){clusters[pair[0]].push(...clusters[pair[1]]);clusters.splice(pair[1],1);}
+    else{
+      // Evict a whole cluster; its rows still receive fits below.
+      let victim=0;
+      for(let i=1;i<clusters.length;i++)if(clusters[i].length<clusters[victim].length||
+        (clusters[i].length===clusters[victim].length&&median(clusters[i]).record.id.localeCompare(median(clusters[victim]).record.id)<0))victim=i;
+      clusters.splice(victim,1);
+    }
   }
   const make=(group,own)=>{const row=median(group),type={id:(own?'own:':'type:')+row.record.id,
     key:JSON.stringify([signature(row.record,row.spec),row.spec]),own,record:row.record,spec:row.spec};
     if(row.template)Object.defineProperty(type,'template',{value:row.template});return type;};
-  const types=[...nearest.map(r=>make([r],true)),...clusters.map(rs=>make(rs,false))],assign={},used=new Map();
+  const types=[...nearest.map(r=>make([r],true)),...clusters.map(rs=>make(rs,false))],assign={},used=new Map(),typeById=new Map(types.map(t=>[t.id,t]));
   for(const row of rows){
     const candidates=own.has(row.record.id)?types.filter(t=>t.own&&t.record.id===row.record.id)
       :types.filter(t=>!t.own&&t.spec.kit===row.spec.kit);
     const matching=candidates.filter(t=>t.spec.template===row.spec.template);
-    const fit=fitHouse(row.original,matching.length?matching:candidates.length?candidates:types.filter(t=>!t.own));if(!fit)continue;
+    const sameClass=candidates.filter(t=>!!t.spec.template===!!row.spec.template);
+    const fit=fitHouse(row.original,matching.length?matching:sameClass.length?sameClass:candidates.length?candidates:types.filter(t=>!t.own));if(!fit)continue;
     const colors=palette(row.original,row.spec);
     const taken=used.get(fit.type)||new Set(),base=parseInt(colors.wall.slice(1),16);let nonce=0;
     while(taken.has(JSON.stringify(colors)))colors.wall='#'+((base+(++nonce))&0xffffff).toString(16).padStart(6,'0');
     taken.add(JSON.stringify(colors));used.set(fit.type,taken);
     assign[row.record.id]={...fit,position:frame(row.original).origin,palette:colors};
-    if(row.spec.template)template_lots++;else fallback_lots++;
+    // Lot counters describe the assigned type, including fits after eviction.
+    if(typeById.get(fit.type).spec.template)template_lots++;else fallback_lots++;
   }
   return {types,assign,dropped_specs,template_lots,fallback_lots};
 }
@@ -538,9 +545,9 @@ export function typePlan(type) {
       return value;
     };
     plan=prune(stretchPlan(template.plan,template.stretch,type.spec.delta));
-    const materials=plan.buildings[0].materials;
+    const materials=plan.buildings[0].materials||{};
     for(const [role,colour]of Object.entries({siding:'wall',trim:'trim',door:'door',roof:'roof'})){
-      const ref=materials[role];ref.color=UNTINTED_MATERIALS.includes(ref.id)?'#ffffff':type.spec.colours[colour];
+      const ref=materials[role];if(ref)ref.color=UNTINTED_MATERIALS.includes(ref.id)?'#ffffff':type.spec.colours[colour];
     }
   }else plan=specPlan(type.spec,{outline:type.record.outline});
   plan.neighbourhoodType={id:type.id,own:!!type.own,...(type.spec.template?{}:{volume:true})};plan.buildings[0].id=type.id;return plan;

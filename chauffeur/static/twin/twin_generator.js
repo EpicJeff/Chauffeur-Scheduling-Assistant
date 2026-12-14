@@ -716,6 +716,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   const fixedParts = [b, finishes, grade, tier, viewing, showAnchors,
     editableLevel?.startsWith(b.id + ':') ? editableLevel : null, editorObjects && !!editableLevel];
   if (plan.neighbourhoodType) fixedParts.push('neighbour-roof-contact');
+  if (plan.neighbourhoodType?.volume) fixedParts.push('neighbour-volume');
   const glowParts = [...(b.items || []).map(i => [i.id, hostedGlowParts(plan,{kind:'item',id:i.id,building:b.id},glowPartsByHost)])].filter(([,g])=>g.length);
   for (const opening of b.openings || []) {
     const glow = hostedGlowParts(plan,{kind:'opening',id:opening.id,building:b.id},glowPartsByHost);

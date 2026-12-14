@@ -10,7 +10,8 @@ DRIVER = GEOMETRY.split('const data=fixture();')[0].replace(
     "if (spec === 'three')", "if (spec.startsWith('three/addons/')) return {url:pathToFileURL(input.root+'/static/vendor/three-r187/addons/'+spec.slice(13)).href,shortCircuit:true};\n    if (spec === 'three')") + r"""
 globalThis.window={chfBase:'../'};
 const libraryIds=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/kits/index.json','utf8')).kits;
-const libraryMix=libraryIds.map(kit=>({kit,weight:1})),kitLoads=libraryIds.length+1+5;
+const templateLoads=libraryIds.reduce((n,id)=>n+(JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/kits/'+id+'.json','utf8')).templates?.length||0),0);
+const libraryMix=libraryIds.map(kit=>({kit,weight:1})),kitLoads=libraryIds.length+1+templateLoads;
 const THREE=await import('three');
 // Observe the real mount's house slices without adding production telemetry.
 registerHooks({resolve(spec,ctx,next){
@@ -530,7 +531,7 @@ await check('empty, partial and invalid kit files retry with 30-second back-off'
    // A changed stage still builds without re-fetching during back-off.
    assert.equal(await v.setStage({...stage,radius:451}),true);assert.equal(calls,before);
    clock+=1;assert.equal(await v.setStage({...stage,radius:451}),true);// With every kit failing there are no template requests.
-   assert.equal(calls,before+(mode==='empty'?1:mode==='all'?kitLoads-5:kitLoads),'persistent failure retries after 30 seconds');
+   assert.equal(calls,before+(mode==='empty'?1:mode==='all'?kitLoads-templateLoads:kitLoads),'persistent failure retries after 30 seconds');
    recovered=true;const failedCalls=calls;clock+=30000;
    assert.equal(await v.reload(),true);assert.equal(calls,failedCalls+kitLoads);
    assert.equal(v.metrics.error,undefined);assert.ok(v.group.children.some(o=>o.isBatchedMesh));
@@ -616,8 +617,9 @@ await check('dense typed budgets measured at every candidate distance on high an
    assert.ok(row.template_lots>0&&row.fallback_lots>0);
    assert.equal(row.template_lots+row.fallback_lots,Object.keys(selected.assign).length);
   }
-  // Volume streets keep their measured caps; the template street (more distinct
-  // near types) is held to the design budget: High 450k/30, Low 80k/15.
+  // Volume streets keep their measured caps. Template foundation/porch materials
+  // add High draws; template outlines in shells add Low triangles. The template
+  // street uses the design budget: High 450k/30, Low 80k/15.
   if(variant!=='suburban')assert.ok(row.draws<=(tier==='high'?22:8),'dense all-kit street retains its draw budget');
   if(tier==='high'){
    const candidates=[...new Set(houses.flatMap(o=>o.userData.shellRanges?.map(r=>r.house)||[]))]
