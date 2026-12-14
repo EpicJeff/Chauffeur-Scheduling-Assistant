@@ -22,9 +22,12 @@ export function createNeighbourhoodSwitch({storage = () => globalThis.localStora
     const token = ++generation;
     cancel?.(); cancel = null;
     enabled = on; busy = true;
-    if (persist && !forced) try {
-      (typeof storage === 'function' ? storage() : storage)?.setItem(NEIGHBOURHOOD_KEY, on ? 'on' : 'off');
-    } catch { /* The control still works without storage. */ }
+    const save = value => {
+      if (persist && !forced) try {
+        (typeof storage === 'function' ? storage() : storage)?.setItem(NEIGHBOURHOOD_KEY, value ? 'on' : 'off');
+      } catch { /* The control still works without storage. */ }
+    };
+    save(on);
     notify();
     try {
       if (!on) {
@@ -38,16 +41,18 @@ export function createNeighbourhoodSwitch({storage = () => globalThis.localStora
       const mounted = handle;
       const cancelled = new Promise(resolve => { cancel = resolve; });
       flight = Promise.race([Promise.resolve(mounted.ready), cancelled]).then(() => {
-        if (token === generation) afterChange(mounted);
+        if (token === generation) { busy = false; afterChange(mounted); }
       }).catch(error => {
         if (token !== generation) return;
         handle = null; enabled = false; dispose(mounted); afterChange(null);
+        save(false); flight = Promise.resolve();
         throw error;
       }).finally(() => {
         if (token === generation) { busy = false; cancel = null; notify(); }
       });
     } catch (error) {
-      enabled = false; busy = false; notify(); flight = Promise.reject(error);
+      enabled = false; busy = false; save(false); flight = Promise.resolve(); notify();
+      return Promise.reject(error);
     }
     return flight;
   }

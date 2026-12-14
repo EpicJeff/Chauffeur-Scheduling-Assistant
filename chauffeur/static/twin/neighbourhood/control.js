@@ -30,6 +30,5 @@ export function mountNeighbourhoodControl(view, {editor = false} = {}) {
     button = control.button;
   }
   const unsubscribe = view.subscribeNeighbourhood(paint);
-  paint();
   return {stop() { unsubscribe(); if (control) control.stop(); else button.removeEventListener('click', toggle); }};
 }

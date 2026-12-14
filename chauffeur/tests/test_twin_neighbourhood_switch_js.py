@@ -50,9 +50,17 @@ await check('query forces initial state and never writes device storage, includi
   const s=storage(saved),t=rig(s,search);await t.sw.ready;assert.equal(t.sw.enabled,on);assert.equal(t.mounts,on?1:0);await t.sw.setEnabled(!on);await t.sw.setEnabled(on);assert.deepEqual(s.writes,[]);await t.sw.stop();
  }
 });
-await check('failed mount clears busy and supports a fresh retry; private writes stay usable',async()=>{
- let calls=0;const sw=createNeighbourhoodSwitch({storage:()=>({getItem(){return null;},setItem(){throw Error('private');}}),mount(){if(!calls++)throw Error('mount failed');return {ready:Promise.resolve(),dispose(){}};}});
- await sw.ready;await assert.rejects(sw.setEnabled(true),/mount failed/);assert.equal(sw.busy,false);assert.equal(sw.enabled,false);await sw.setEnabled(true);assert.equal(sw.enabled,true);await sw.stop();
+for(const asynchronous of [false,true])await check(`failed ${asynchronous?'async':'sync'} mount rolls back storage and leaves off/stop usable`,async()=>{
+ const s=storage();let disposals=0;
+ const sw=createNeighbourhoodSwitch({storage:()=>s,mount(){if(!asynchronous)throw Error('mount failed');return {ready:Promise.reject(Error('mount failed')),dispose(){disposals++;}};}});
+ await sw.ready;await assert.rejects(sw.setEnabled(true),/mount failed/);
+ assert.equal(sw.busy,false);assert.equal(sw.enabled,false);
+ await sw.setEnabled(false);await sw.stop();
+ assert.notEqual(s.getItem(NEIGHBOURHOOD_KEY),'on');assert.equal(disposals,asynchronous?1:0);
+});
+await check('private writes stay usable through on and off',async()=>{
+ const sw=createNeighbourhoodSwitch({storage:()=>({getItem(){return null;},setItem(){throw Error('private');}}),mount:()=>({ready:Promise.resolve(),dispose(){}})});
+ await sw.ready;await sw.setEnabled(true);assert.equal(sw.enabled,true);await sw.stop();
 });
 console.log(`${passed}/${passed+failed} passed`);if(failed)process.exit(1);
 """
@@ -62,6 +70,14 @@ const stored=new Map();globalThis.localStorage=window.localStorage={getItem:k=>s
 const {mountNeighbourhoodControl}=await import(file('static/twin/neighbourhood/control.js'));
 const {createNeighbourhoodSwitch}=await import(file('static/twin/neighbourhood/switch.js'));
 const checks=[],check=(n,f)=>checks.push([n,f]);
+check('viewer and wall stylesheet dims disabled controls and excludes disabled hover',()=>{
+ const html=readFileSync(root+'/templates/house_twin.html','utf8');
+ const disabled=html.match(/#twin-controls button:disabled\s*\{([^}]+)\}/)?.[1]||'';
+ assert.match(disabled,/opacity:\s*\.5\s*;/,'busy controls are visibly dimmed');
+ assert.match(disabled,/cursor:\s*default\s*;/);
+ assert.ok(!html.includes('#twin-controls button:hover,'),'disabled controls get no hover highlight');
+ assert.ok(!html.includes('#twin-modes button:hover .twin-mode-tip'),'disabled controls get no hover tooltip');
+});
 check('viewer and wall strip control uses house icon, busy state and Legend',async()=>{
  for(const wall of [false,true]){
   localStorage.clear();if(wall)document.documentElement.setAttribute('data-twin-wall','');
@@ -83,8 +99,9 @@ check('editor toggle shares the state and is disabled while mounting',async()=>{
  const button=document.createElement('button');button.dataset.editorNeighbourhood='';document.body.append(button);
  let finish;const sw=createNeighbourhoodSwitch({storage:()=>localStorage,search:'?neighbourhood=0',mount:()=>({ready:new Promise(r=>finish=r),dispose(){}})});await sw.ready;
  const view={get neighbourhoodEnabled(){return sw.enabled;},get neighbourhoodBusy(){return sw.busy;},setNeighbourhoodEnabled:v=>sw.setEnabled(v),subscribeNeighbourhood:fn=>sw.subscribe(fn)};
+ let paints=0;const setAttribute=button.setAttribute.bind(button);button.setAttribute=(k,v)=>{if(k==='aria-busy')paints++;setAttribute(k,v);};
  const control=mountNeighbourhoodControl(view,{editor:true});
- try{assert.equal(button.getAttribute('aria-pressed'),'false');button.click();assert.equal(button.disabled,true);assert.equal(button.textContent,'Turning on…');finish();await wait(5);assert.equal(button.disabled,false);assert.equal(button.textContent,'On');assert.equal(button.getAttribute('aria-pressed'),'true');button.click();await wait(5);assert.equal(sw.enabled,false);assert.equal(button.textContent,'Off');}
+ try{assert.equal(paints,1,'initial subscription paints once');assert.equal(button.getAttribute('aria-pressed'),'false');button.click();assert.equal(button.disabled,true);assert.equal(button.textContent,'Turning on…');finish();await wait(5);assert.equal(button.disabled,false);assert.equal(button.textContent,'On');assert.equal(button.getAttribute('aria-pressed'),'true');button.click();await wait(5);assert.equal(sw.enabled,false);assert.equal(button.textContent,'Off');}
  finally{control.stop();await sw.stop();button.remove();}
 });
 let failed=0;for(const[n,f]of checks)try{await f();console.log('PASS '+n);}catch(e){failed++;console.log('FAIL '+n+' '+e.stack);}
@@ -115,6 +132,58 @@ try {
  const mounting=view.setNeighbourhoodEnabled(false);await mounting;
  console.log('PASS mounted view default, repeated switch, stage fallback and material eviction');
 } finally {view.dispose();globalThis.fetch=originalFetch;}
+
+const until=async(predicate,message)=>{
+ const end=performance.now()+5000;
+ while(!predicate()&&performance.now()<end)await new Promise(r=>setTimeout(r,10));
+ assert.ok(predicate(),message);
+};
+let failures=0;
+async function check(name,fn){try{await fn();console.log('PASS '+name);}catch(error){failures++;console.log('FAIL '+name+' '+error.stack);}}
+await check('early exposed view accepts a safe neighbourhood subscription',async()=>{
+ let exposed,subscription,error;
+ Object.defineProperty(window,'__twin',{configurable:true,get:()=>exposed,set(v){exposed=v;try{subscription=v.subscribeNeighbourhood(()=>{});}catch(e){error=e;}}});
+ const v=await mountTwin(new Element(),{plan:input.plan,kit:{materials:{}},tier:'low',bake:false,liveUpdates:false});
+ try{assert.equal(error,undefined);assert.equal(typeof subscription,'function');subscription();}
+ finally{v.dispose();Object.defineProperty(window,'__twin',{configurable:true,writable:true,value:exposed});}
+});
+for(const restore of [false,true])await check(restore?'lot removed then restored reattaches neighbourhood':'editor empty mount then real plan recovers at neighbourhood radius',async()=>{
+ const savedSearch=location.search,savedFetch=globalThis.fetch;
+ location.search='?test=1&neighbourhood=1';
+ globalThis.fetch=async url=>String(url).endsWith('api/house/twin/neighbourhood')?Response.json(input.map):originalFetch(url);
+ const host=new Element();host.className='editor-shell';
+ const empty={buildings:[],site:{}};
+ const v=await mountTwin(host,{plan:restore?input.plan:empty,kit:{materials:{}},tier:'low',bake:false,liveUpdates:false});
+ try{
+  await v.setNeighbourhoodEnabled(true);
+  if(restore){
+   assert.equal(v.neighbourhood.group.parent,v.scene);
+   await v.rebuild(empty);await until(()=>!v.neighbourhood.group.parent,'removing the lot detaches neighbourhood');
+  }else assert.equal(v.neighbourhood.group.parent,null);
+  await v.rebuild(input.plan);
+  await until(()=>v.neighbourhood.group.parent===v.scene,'restored lot attaches neighbourhood');
+  assert.equal(v.stage.radius,defaultStage(input.plan,input.map).radius);
+  assert.equal(v.scene.children.filter(o=>o.name==='neighbourhood').length,1);
+ }finally{v.dispose();location.search=savedSearch;globalThis.fetch=savedFetch;}
+});
+await check('editor real plan arriving during empty mount recovers after settling',async()=>{
+ const savedSearch=location.search,savedFetch=globalThis.fetch;let release;
+ const gate=new Promise(r=>release=r);location.search='?test=1&neighbourhood=1';
+ globalThis.fetch=async url=>{if(String(url).endsWith('api/house/twin/neighbourhood')){await gate;return Response.json(input.map);}return originalFetch(url);};
+ const host=new Element();host.className='editor-shell';
+ const v=await mountTwin(host,{plan:{buildings:[],site:{}},kit:{materials:{}},tier:'low',bake:false,liveUpdates:false});
+ try{
+  assert.equal(v.neighbourhoodBusy,true);
+  // Run between the empty handle becoming ready and the switch settling. The
+  // ready payload exists, so recovery must run after the busy mount finishes.
+  const rebuilt=v.neighbourhood.ready.then(()=>{assert.equal(v.neighbourhoodBusy,true);return v.rebuild(input.plan);});
+  release();await rebuilt;await v.setNeighbourhoodEnabled(true);
+  await until(()=>v.neighbourhood.group.parent===v.scene,'settled mount recovers the latest plan');
+  assert.equal(v.stage.radius,defaultStage(input.plan,input.map).radius);
+  assert.equal(v.scene.children.filter(o=>o.name==='neighbourhood').length,1);
+ }finally{release();v.dispose();location.search=savedSearch;globalThis.fetch=savedFetch;}
+});
+if(failures)process.exit(1);
 """
 
 if __name__ == '__main__':

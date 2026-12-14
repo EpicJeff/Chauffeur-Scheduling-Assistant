@@ -267,7 +267,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     seasonTouches.setStage({centre:value.centre.map(v => v*FT), radius:value.radius*FT});
     // A pending mount already uses stageFor(data). An old deferred yard must
     // not replace that build with the off-stage radius before it attaches.
-    if(neighbourhoodReady || !neighbourhood?.data)neighbourhood?.setStage(value, {plan:nextPlan});
+    if(neighbourhoodReady || !neighbourhoodSwitch?.busy)neighbourhood?.setStage(
+      !neighbourhoodReady && neighbourhood?.data?.status==='ready'
+        ? stageForPlan(nextPlan,neighbourhood.data,true) : value, {plan:nextPlan});
   }
   syncStage(plan);
   scene.add(sky.object);
@@ -1188,7 +1190,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     get neighbourhoodEnabled() { return neighbourhoodSwitch?.enabled || false; },
     get neighbourhoodBusy() { return neighbourhoodSwitch?.busy || false; },
     setNeighbourhoodEnabled(on) { return neighbourhoodSwitch?.setEnabled(on) || Promise.resolve(); },
-    subscribeNeighbourhood(listener) { return neighbourhoodSwitch.subscribe(listener); },
+    subscribeNeighbourhood(listener) { return neighbourhoodSwitch?.subscribe(listener) || (() => {}); },
     reloadNeighbourhood() { return neighbourhood?.reload(); },
     get timeHour() {
       if (state.time === 'scrub') return state.previewHour;
@@ -3826,7 +3828,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         cache?.clear(); materialCaches.delete(handle);
         neighbourhood=null; neighbourhoodReady=false;
       },
-      afterChange(handle) { if(!handle)neighbourhoodChanged(null); },
+      afterChange(handle) {
+        if(!handle)neighbourhoodChanged(null);
+        else if(!neighbourhoodReady && handle.data)syncStage(plan);
+      },
     });
     void neighbourhoodSwitch.ready.catch(error=>console.error('Neighbourhood could not mount',error));
     if(editor)view.neighbourhoodControl=mountNeighbourhoodControl(view,{editor:true});
