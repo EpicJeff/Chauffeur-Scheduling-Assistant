@@ -204,7 +204,7 @@ export function pickTemplate(templates, outline, key) {
     const overflow = need.reduce((n, v) => n + Math.max(0, Math.abs(v) - limit), 0);
     // Clamp in feet to preserve exact in-range deltas without a divide/multiply round trip.
     const delta = size.map((s, i) => Math.max(-limit * s, Math.min(limit * s, want[i] - s)));
-    const oversized = need.some(v => v < -limit), classMatch = t.class === cls;
+    const oversized = need.some(v => v < -limit - EPS), classMatch = t.class === cls;
     const areaError = area(stretchPoints(templateFootprint(t), t, delta)) / target - 1;
     return [{id: t.id, delta, classMatch, areaError, clamped: overflow > EPS, overflow,
       rank: [overflow + (oversized ? overflow : 0), classMatch ? 0 : 1,

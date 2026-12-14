@@ -250,6 +250,27 @@ test('undersized beats oversized at equal overflow before class preference', () 
   assert.ok(Math.abs(pick.overflow-.05)<1e-6); assert.deepEqual(pick.delta,[10,0]);
   assert.ok(Math.abs(t.pickTemplate([large],rectangle(52,40),'oversized').overflow-.05)<1e-6);
 });
+test('compression limit rounding does not double overflow on the other axis', () => {
+  const boundary=sized('boundary',48,30,.2),undersized=sized('undersized',38.4/1.35,39,.2);
+  const outline=rectangle(38.4,39);
+  assert.ok(Math.abs(t.pickTemplate([undersized],outline,'other').overflow-.15)<1e-9);
+  // The boundary plan pays its plain .10 overflow, so it beats .15, not .20.
+  for(const plans of [[boundary,undersized],[undersized,boundary]]){
+    const pick=t.pickTemplate(plans,outline,'boundary');
+    assert.equal(pick.id,boundary.id);assert.ok(Math.abs(pick.overflow-.1)<1e-9);
+  }
+});
+test('compression within tolerance lets class decide against zero overflow', () => {
+  const same=sized('same',48,30,.2),width=48*(1-.2-6e-7);
+  const wrong=sized('wrong',width,30,.2);wrong.class='L';
+  const outline=rectangle(width,30);
+  assert.equal(t.pickTemplate([wrong],outline,'wrong').overflow,0);
+  for(const plans of [[same,wrong],[wrong,same]]){
+    const pick=t.pickTemplate(plans,outline,'epsilon');
+    assert.equal(pick.id,same.id);assert.equal(pick.classMatch,true);assert.equal(pick.clamped,false);
+    assert.ok(Math.abs(pick.overflow-6e-7)<1e-9);
+  }
+});
 test('in-range fit beats clamped class match and uses class before stretch', () => {
   const mismatch=sized('mismatch',50,30); mismatch.class='L';
   assert.equal(t.pickTemplate([sized('rectangle',40,30),mismatch],rectangle(52,30),'range').id,mismatch.id);
