@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1134 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1135 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1135 (2026-12-14, node tests; demo before/after look in Chrome over a 2.5 ft sloped pad; NOT device-verified): mowing zones lie on the ground, and Mowing mode has a grass icon.**
+
+Design `docs/design/mowing-zones-on-ground.md`.
+
+- **Zones drape on the lawn's own lattice** (`static/twin/live/mow_zones.js`). The zone tint and a mower job's cut-coverage overlay are built with `terrainGeometry` (the lawn's 1 ft grid, 2 ft on low, split at pad edges and refined at grade marks) per zone at the view's tier, so they follow slopes, pads and grade marks wherever the corners are placed; corners no longer need snapping to pad points. Outlines sample each edge with `groundSamples` (every foot plus pad-edge crossings). Still one tint mesh, one outline object and one coverage mesh per job; no new materials, shaders or textures. Triangles grow to about 2 per sq ft on high (a 10x10 ft zone: 2 -> ~200).
+- **Editor selection and hover outlines** for mowing zones and yard rooms (`static/twin/twin_view.js`) follow the ground the same way.
+- **Grass icon.** The Mowing mode button draws our own grass tuft (`OWN_ICONS.grass` in `static/twin/live/glance_icons.js`, checked before the vendored Lucide set); the leaf stays for Tree / leaf tiles.
+- **Tests:** `test_twin_mow_zones_js.py`, `test_twin_modes_js.py`, `test_twin_mow_zone_editor_js.py`, `test_twin_yard_rooms_js.py`, `test_twin_glance_js.py`.
+- **Known, not fixed here:** the `twin-mowing-mode` and `twin-mowing-coverage` demo captures fail: their seeded mower and zones land on an unpublished draft round while the viewer reads the published one. A polygon whose points all coincide would throw in the editor outline loop.
 
 **v2.499.1134 (2026-12-14, node tests including a mounted-view switch check; manager look in Chrome; NOT device-verified): the neighbourhood is behind an on/off switch, off by default.**
 
