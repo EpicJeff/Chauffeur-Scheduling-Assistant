@@ -116,6 +116,71 @@ class Mirror(unittest.TestCase):
         patcher = patch.object(ha_api, 'get_state', return_value={'attributes': {'friendly_name': name}})
         patcher.start(); self.addCleanup(patcher.stop)
 
+    def test_empty_twin_record_requests_reconnect_without_starting(self):
+        with patch.object(self.availability, 'read', return_value={}):
+            self.assertEqual(self.listen(), {'state': 'pending', 'reason': 'reconnect'})
+        self.assertFalse(self.commands('play_media'))
+        self.assertFalse(self.commands('stop'))
+
+    def test_empty_twin_record_can_attach_before_start(self):
+        start = self.now
+        with patch.object(self.availability, 'read', side_effect=lambda now:
+                          {} if now < start + .5 else {'available': True}):
+            self.assertEqual(self.listen()['state'], 'playing')
+        self.assertGreaterEqual(self.now - start, .5 + self.delay)
+        self.assertTrue(self.commands('play_media'))
+
+    def test_nonstarting_paths_do_not_wait_for_unavailable_twin(self):
+        for state, media, expected in [
+                ('paused', MEDIA, {'state': 'paused'}),
+                ('idle', MEDIA, {'state': 'idle'}),
+                ('playing', {}, {'reason': 'no_item'}),
+                ('playing', {'uri': 'line-in', 'title': 'Unmatched'}, {'reason': 'no_match'})]:
+            with self.subTest(state=state, expected=expected):
+                music._leases.clear()
+                self.player.update(playback_state=state, current_media=copy.deepcopy(media))
+                self.availability.available = False
+                self.calls.clear()
+                with patch.object(music, '_sleep', side_effect=self.sleep) as sleep:
+                    result = self.listen()
+                    self.assertEqual({key: result.get(key) for key in expected}, expected)
+                    sleep.assert_not_called()
+                self.assertEqual(sum(cmd == 'players/get' and args.get('player_id') == TWIN
+                                     for cmd, args in self.calls), 1)
+
+    def test_same_track_does_not_wait_for_unavailable_twin(self):
+        self.listen()
+        self.availability.available = False
+        self.calls.clear()
+        with patch.object(music, '_sleep', side_effect=self.sleep) as sleep:
+            self.assertEqual(self.listen()['state'], 'playing')
+            sleep.assert_not_called()
+        self.assertFalse(self.commands('play_media'))
+
+    def test_attach_wait_revalidates_room_before_start(self):
+        self.availability.available = False
+        def sleep(seconds):
+            self.sleep(seconds)
+            self.availability.available = True
+            self.player['playback_state'] = 'paused'
+        with patch.object(music, '_sleep', side_effect=sleep):
+            self.assertEqual(self.listen()['state'], 'paused')
+        self.assertFalse(self.commands('play_media'))
+
+    def test_refused_clear_reads_availability_only_once_after_refusal(self):
+        self.twin['current_item'] = {'media_item': {'uri': 'library://track/old'}}
+        original = self.command
+        def refuse(cmd, **args):
+            if cmd == 'player_queues/clear':
+                self.calls.append((cmd, args))
+                return None
+            return original(cmd, **args)
+        with patch.object(ma_api, 'command', side_effect=refuse):
+            self.assertEqual(self.listen()['reason'], 'refused')
+        clear_index = next(i for i, (cmd, _) in enumerate(self.calls) if cmd == 'player_queues/clear')
+        self.assertEqual(sum(cmd == 'players/get' and args.get('player_id') == TWIN
+                             for cmd, args in self.calls[clear_index + 1:]), 1)
+
     def test_unavailable_twin_waits_outside_lock_then_requests_reconnect(self):
         self.availability.available = False
         class RecordingLock:

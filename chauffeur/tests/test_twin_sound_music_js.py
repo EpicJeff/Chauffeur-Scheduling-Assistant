@@ -86,6 +86,60 @@ await test('stale reconnect reply cannot release a newly selected room',async()=
   assert.equal(players.length,1);assert.ok(!players[0].closed);assert.equal(clock.delays.length,0);
  }finally{await m.dispose();clock.restore();}
 });
+await test('watchdog rebuild serializes a room handover while disconnect is pending',async()=>{
+ const clock=fakeClock(),{m}=make();players=[];requests=[];let finish;
+ try{m.setEnabled(true);await m.select(a);const old=players[0],oldSocket=sockets.at(-1);
+  old.isPlaying=false;old.scheduler={audioBufferQueue:[],scheduledSources:[]};
+  old.disconnect=()=>new Promise(resolve=>finish=()=>{old.closed=true;resolve();});
+  await clock.tick(8000);assert.ok(finish,'watchdog began a rebuild');
+  m.select(b);await clock.flush();
+  assert.equal(requests.filter(r=>r.body.room==='b').length,0,'handover waits for teardown');
+  finish();await clock.flush();await m.settled();
+  assert.equal(players.length,2);assert.ok(old.closed);assert.ok(oldSocket.closed);
+  assert.ok(!players.at(-1).closed);assert.ok(!sockets.at(-1).closed);
+  assert.equal(requests.at(-1).body.room,'b');
+  await m.renew();assert.equal(players.length,2,'the new player stays installed');
+ }finally{finish?.();await clock.flush();await m.dispose();clock.restore();}
+});
+await test('release snapshots cannot clear a player built while disconnect awaits',async()=>{
+ // Expose only lifecycle seams on this module instance to exercise overlapping
+ // release/build directly; all lifecycle code still runs from the real source.
+ const source=readFileSync(new URL(file('static/twin/sound/music.js')),'utf8');
+ const lifecycle=await import(data(source.replace('return mirror;',
+  'return Object.assign(mirror, {releasePlayer, ensurePlayer});')));
+ const ctx=new AudioContext(),m=lifecycle.createMusicMirror({context:()=>ctx,send,logic:async()=>MusicLogic});
+ players=[];let finish,release;
+ try{m.setEnabled(true);const voice=m.createVoice(ctx,a);await m.select(a);
+  const old=players[0],oldSocket=sockets.at(-1),oldAudio=old.opts.audioElement;
+  old.disconnect=()=>new Promise(resolve=>finish=()=>{old.closed=true;resolve();});
+  release=m.releasePlayer();await m.ensurePlayer();
+  assert.equal(players.length,2,'release detaches handles before awaiting disconnect');
+  const fresh=players.at(-1),freshSocket=sockets.at(-1),freshAudio=fresh.opts.audioElement;
+  finish();await release;
+  assert.ok(oldSocket.closed);assert.equal(oldAudio.parentElement,null);
+  assert.ok(!freshSocket.closed);assert.ok(!fresh.closed);assert.ok(freshAudio.parentElement);
+  assert.ok(ctx.nodes.filter(n=>n.kind==='stream').at(-1).out.includes(voice.output));
+  await m.renew();assert.equal(players.length,2,'late cleanup retains the fresh player');
+ }finally{finish?.();await release;await m.dispose();}
+});
+await test('watchdog observes false isPlaying without a scheduler for eight seconds',async()=>{
+ const clock=fakeClock(),{m}=make();players=[];
+ try{m.setEnabled(true);await m.select(a);players[0].isPlaying=false;
+  await clock.tick(7999);assert.equal(players.length,1);
+  await clock.tick(1);assert.equal(players.length,2);
+ }finally{await m.dispose();clock.restore();}
+});
+await test('watchdog requires eight observed seconds after healthy audio becomes silent',async()=>{
+ const clock=fakeClock(),{m}=make();players=[];
+ try{m.setEnabled(true);await m.select(a);const p=players[0];
+  p.isPlaying=true;p.scheduler={audioBufferQueue:[{}],scheduledSources:[]};
+  await clock.tick(2000);p.isPlaying=false;
+  await clock.tick(7999);assert.equal(players.length,1,'six seconds of samples is too early');
+  await clock.tick(1);assert.equal(players.length,1,'only six observed seconds at the 10 s sample');
+  await clock.tick(1999);assert.equal(players.length,1);
+  await clock.tick(1);assert.equal(players.length,2);
+ }finally{await m.dispose();clock.restore();}
+});
 await test('watchdog rebuilds after eight silent seconds and only once per sixty seconds',async()=>{
  const clock=fakeClock(),{m}=make();players=[];
  try{m.setEnabled(true);await m.select(a);let p=players.at(-1);
@@ -102,7 +156,7 @@ await test('watchdog ignores healthy and unknown fields; stream start resets sil
   p.isPlaying=true;p.scheduler={audioBufferQueue:[{}],scheduledSources:[]};
   await clock.tick(20000);assert.equal(players.length,1);
   p.scheduler={audioBufferQueue:[],scheduledSources:[{}]};await clock.tick(20000);assert.equal(players.length,1);
-  p.isPlaying=false;p.scheduler.scheduledSources=[];await clock.tick(6000);assert.equal(players.length,1);
+  p.isPlaying=false;p.scheduler.scheduledSources=[];await clock.tick(8000);assert.equal(players.length,1,'only six seconds observed since the first silent sample');
   p.isPlaying=true;await clock.tick(2000);assert.equal(players.length,1,'Stream started gives a new song time');
   await clock.tick(6000);assert.equal(players.length,1);await clock.tick(2000);assert.equal(players.length,2);
  }finally{await m.dispose();clock.restore();}
