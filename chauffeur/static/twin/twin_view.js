@@ -871,6 +871,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let soundLive = null, soundLayoutDirty = false;
   const soundLayoutChanged = () => {soundLayoutDirty = true;};
   document.addEventListener('chf-house-layout-changed', soundLayoutChanged);
+  function viewLevel() {
+    const snapshot = view.levels?.snapshot();
+    // Yard rooms orbit outdoors with every roof in view.
+    return snapshot ? (snapshot.level === 'room' && snapshot.building == null ? 'house' : snapshot.level ?? null)
+      : (state.view === 'ext' ? 'house' : 'floor');
+  }
   function render() {
     if (!disposed && twin && selectionStyle?.room && selectionPiecesRevision !== twin.pieces.revision) { paintSelection(); return; }
     if (disposed) return;
@@ -902,6 +908,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // Effect water is unlit: it follows the sun down to a night floor.
     if (twin?.effects) twin.effects.update(view.live?.peek?.() || {}, view.live?.stale?.() ?? true, performance.now() / 1000,
       .18 + .82 * Math.min(1, (timeLook?.sunClear ?? 3) / 3));
+    const weatherLevel = viewLevel();
     if (view.sound?.stats().enabled) {
       if (soundLive !== view.live || soundLayoutDirty) {
         soundLive = view.live; soundLayoutDirty = false;
@@ -913,6 +920,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (doors) for (const row of doors) soundMachines.push(row);
       soundArgs.states = view.live?.peek?.() || soundStates; soundArgs.stale = view.live?.stale?.() ?? true;
       soundArgs.weather = view.weather; soundArgs.seconds = performance.now() / 1000;
+      soundArgs.level = weatherLevel;
       view.sound.update(soundArgs);
     }
     yardGroup?.userData.water?.update(twin?.effects?.fixtures || [], performance.now() / 1000, {
@@ -935,11 +943,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     }
     splashSunDirection.copy(sun.position).sub(sun.target.position).normalize();
     splashSunColour.copy(sun.color).multiplyScalar(sun.intensity);
-    // A focused yard room is outdoors with every roof in view (levels.js never
-    // cuts the house for it), so weather treats it like the whole-house view.
-    const levelSnap=view.levels?.snapshot();
-    const weatherLevel=levelSnap ? (levelSnap.level==='room'&&levelSnap.building==null ? 'house' : levelSnap.level)
-      : (state.view==='ext'?'house':'floor');
     precipitation.update(performance.now()/1000,view.weather,camera,{target:controls.target,bearing:site.front_bearing_deg ?? 180,
       level:weatherLevel,unlit:hideWeatherFx || orthoEditing,colour:timeLook?.skyColor,
       light:leafLight(),sunDirection:splashSunDirection,sunColour:splashSunColour,

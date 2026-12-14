@@ -5,6 +5,7 @@ from twin_sound_fake import FAKE_AUDIO
 
 DRIVER = FAKE_AUDIO + r"""
 window.localStorage=localStorage;
+registerHooks({load(url,ctx,next){const result=next(url,ctx);if(url===file('static/twin/sound/engine.js'))return {...result,source:String(result.source).replace('update(frame) {','update(frame) { globalThis.soundFrame = {...frame};')};return result;}});
 registerHooks({resolve(spec,ctx,next){
  if(spec==='./music.js'&&ctx.parentURL?.endsWith('/sound/mount.js'))return {
   url:'data:text/javascript,'+encodeURIComponent(`export function createMusicMirror({onStatus}){
@@ -20,6 +21,15 @@ const button=id=>document.querySelector(`[data-mode="${id}"]`);
 const section=()=>document.querySelector('[data-mode-key="sound"]');
 check('no mode bar means no sound mount',()=>{
  assert.equal(mountSound({}),null);
+});
+check('mount forwards each view level and clears omitted levels to null',async()=>{
+ localStorage.clear();writeSoundPrefs({on:false,env:false});
+ const t=await rig({devices:[]}),sound=mountSound(t.view);
+ try{await press(button('sound'));
+  for(const level of ['house','building','floor','room',null,undefined]){
+   sound.update({camera:t.view.camera,target:t.view.controls.target,level});assert.equal(soundFrame.level,level??null);
+  }
+ }finally{sound.stop();t.cleanup();}
 });
 check('live stops before sound: remove owned strips and retain static strips',async()=>{
  for(const staticStrip of [false,true]){
