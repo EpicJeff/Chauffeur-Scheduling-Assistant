@@ -367,7 +367,6 @@ def listen(room, entity_id, twin_player_id):
                 if seekable:
                     if ma_api.command('player_queues/clear', queue_id=twin) is None and twin_item:
                         return refused_start()
-                lease['next'] = None  # clear/replace invalidates the queued next item
                 start = _monotonic()
                 if ma_api.command('player_queues/play_media', queue_id=twin, media=uri,
                                   option='add' if seekable else 'replace', timeout=5) is None:
@@ -375,7 +374,9 @@ def listen(room, entity_id, twin_player_id):
                 if seekable and ma_api.command('player_queues/play_index', queue_id=twin, index=0,
                                                seek_position=round(live + latency)) is None:
                     return refused_start()
-                lease.update(uri=uri, room=room, offset=None, starting=start)
+                # The restart went through, so the queued next item is gone. Cleared
+                # only now so a refused restart still reads as twin-ahead and retries.
+                lease.update(uri=uri, room=room, offset=None, starting=start, next=None)
                 deadline = start + 15
                 while True:
                     twin_queue = ma_api.command('player_queues/get', queue_id=twin,

@@ -312,6 +312,23 @@ class Mirror(unittest.TestCase):
         self.calls.clear()
         self.assert_twin_ahead_restarts_room(lease)
 
+    def test_twin_ahead_room_jumps_back_failed_play_media_stays_pending(self):
+        lease = self.twin_ahead_at_boundary(position=5)
+        lease['ahead_wait'] = self.now - 1
+        original = self.command
+        def fail_play(cmd, **args):
+            if cmd == 'player_queues/play_media':
+                self.calls.append((cmd, args)); return None
+            return original(cmd, **args)
+        with patch.object(ma_api, 'command', side_effect=fail_play):
+            self.assertEqual(self.listen()['state'], 'pending')
+        self.assertIs(music._leases.get(TWIN), lease)
+        self.assertEqual(lease['next'], 'library://track/B')
+        for cmd in ['play_index', 'stop']:
+            self.assertFalse(self.commands(cmd), cmd)
+        self.calls.clear()
+        self.assert_twin_ahead_restarts_room(lease)
+
     def test_twin_ahead_near_end_waits_without_commands(self):
         lease = self.twin_ahead_at_boundary()
         self.assertEqual(self.listen()['state'], 'playing')
