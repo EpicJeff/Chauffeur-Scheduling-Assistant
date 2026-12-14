@@ -100,12 +100,25 @@ class Mirror(unittest.TestCase):
         for command in ['clear', 'play_index', 'seek', 'stop']:
             self.assertFalse(self.commands(command))
 
+    def test_idle_room_queue_duration_does_not_make_radio_seekable(self):
+        self.queue = dict(state='idle', current_item={'duration': 240,
+                          'media_item': {'uri': 'library://track/stale', 'duration': 240}})
+        self.player['current_media'].update(uri='library://radio/demo', duration=None)
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(self.commands('play_media'),
+                         [dict(queue_id=TWIN, media='library://radio/demo', option='replace', timeout=5)])
+        self.listen(); self.twin['elapsed_time'] += 50; self.listen()
+        for command in ['clear', 'play_index', 'seek', 'stop']:
+            self.assertFalse(self.commands(command))
+
     def test_seekable_start_and_song_change_use_one_positioned_start(self):
         for duration_source in ['media', 'item', 'media_item']:
             with self.subTest(duration_source=duration_source):
                 self.player['current_media']['duration'] = 298 if duration_source == 'media' else None
-                self.queue = dict(state='idle', current_item={duration_source: {'duration': 298}}
-                                  if duration_source == 'media_item' else {'duration': 298})
+                self.queue = dict(state='playing' if duration_source != 'media' else 'idle',
+                                  current_item=None if duration_source == 'media' else
+                                  {'media_item': {'duration': 298}} if duration_source == 'media_item'
+                                  else {'duration': 298})
                 self.player['current_media']['uri'] = 'library://track/' + duration_source
                 live = music.live_position({**self.player, **self.player['current_media']}, 'playing')
                 latency = music._leases.get(TWIN, {}).get('latency', 1.)
@@ -120,6 +133,57 @@ class Mirror(unittest.TestCase):
                                                                           seek_position=round(live + latency))])
                 self.assertFalse(self.commands('seek')); self.assertFalse(self.commands('stop'))
                 self.assertIsNone(music._leases[TWIN]['offset'])
+
+    def test_song_change_start_exception_retries_new_song(self):
+        status = self.listen(); previous = music._leases[TWIN]['uri']
+        until = music._leases[TWIN]['until']
+        self.player['current_media'].update(uri='library://track/B', title='Song B')
+        original = self.command
+        def fail(cmd, **args):
+            if cmd == 'player_queues/play_media': raise RuntimeError('offline')
+            return original(cmd, **args)
+        with patch.object(ma_api, 'command', side_effect=fail):
+            self.assertEqual(self.listen(), status)
+        self.assertEqual(music._leases[TWIN]['uri'], previous)
+        self.assertEqual(music._leases[TWIN]['until'], until)
+        self.assertEqual(self.twin['current_item']['media_item']['uri'], previous)
+        self.assertFalse(self.commands('stop'))
+        self.assertEqual(self.listen()['title'], 'Song B')
+        self.assertEqual(self.commands('play_media')[-1]['media'], 'library://track/B')
+        self.assertEqual(len(self.commands('play_media')), 2)
+
+    def test_song_change_refused_play_and_failed_stop_retry_new_song(self):
+        self.listen(); previous = music._leases[TWIN]['uri']
+        self.player['current_media'].update(uri='library://track/B', title='Song B')
+        original = self.command
+        def refuse(cmd, **args):
+            if cmd in ('player_queues/play_media', 'player_queues/stop'):
+                self.calls.append((cmd, args))
+                return None
+            return original(cmd, **args)
+        with patch.object(ma_api, 'command', side_effect=refuse):
+            self.assertEqual(self.listen()['reason'], 'refused')
+        self.assertEqual(music._leases[TWIN]['until'], 0)
+        self.assertEqual(music._leases[TWIN]['uri'], previous)
+        self.assertEqual(self.twin['current_item']['media_item']['uri'], previous)
+        self.assertEqual(self.listen()['title'], 'Song B')
+        self.assertEqual([args['media'] for args in self.commands('play_media')],
+                         [previous, 'library://track/B', 'library://track/B'])
+        self.assertEqual(len(self.commands('stop')), 1)
+        self.assertGreater(music._leases[TWIN]['until'], self.now)
+
+    def test_new_lease_has_no_uri_until_positioned_start_succeeds(self):
+        original = self.command
+        def fail(cmd, **args):
+            if cmd == 'player_queues/play_index': raise RuntimeError('offline')
+            return original(cmd, **args)
+        with patch.object(ma_api, 'command', side_effect=fail):
+            self.assertEqual(self.listen(), {'state': 'pending'})
+        self.assertIsNone(music._leases[TWIN]['uri'])
+        self.assertNotIn('starting', music._leases[TWIN])
+        self.assertFalse(self.commands('stop'))
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(len(self.commands('play_media')), 2)
 
     def test_failed_reads_or_exceptions_preserve_status_and_expiry(self):
         status = self.listen(); until = music._leases[TWIN]['until']
@@ -221,15 +285,39 @@ class Mirror(unittest.TestCase):
         self.assertFalse(self.commands('stop'))
 
     def test_play_command_taking_over_fifteen_seconds_returns_pending(self):
-        self.delay = 16
+        self.delay = 16; self.never_play = True
         self.assertEqual(self.listen()['state'], 'pending')
         self.assertIn(TWIN, music._leases)
         self.assertFalse(self.commands('stop'))
 
+    def test_playing_read_after_fifteen_seconds_returns_playing(self):
+        self.delay = 16
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertIn(TWIN, music._leases)
+        self.assertFalse(self.commands('stop'))
+
+    def test_first_renewal_seeks_large_offset_but_stores_small_offset(self):
+        for offset in (8, 1):
+            with self.subTest(offset=offset):
+                music._leases.clear(); self.twin['state'] = 'idle'; self.calls.clear()
+                self.listen()
+                live = music.live_position(self.player['current_media'], 'playing')
+                self.twin.update(elapsed_time=live + offset, elapsed_time_last_updated=self.now)
+                self.assertIsNone(music._leases[TWIN]['offset'])
+                self.assertEqual(self.listen()['state'], 'playing')
+                if offset == 8:
+                    self.assertEqual(self.commands('seek'),
+                                     [dict(queue_id=TWIN, position=round(live + music._leases[TWIN]['latency']))])
+                    self.assertIsNone(music._leases[TWIN]['offset'])
+                else:
+                    self.assertFalse(self.commands('seek'))
+                    self.assertAlmostEqual(music._leases[TWIN]['offset'], offset)
+                self.assertFalse(self.commands('stop'))
+
     def test_offset_baseline_drift_and_refused_seek(self):
-        self.listen(); self.twin['elapsed_time'] += 20
-        self.listen(); self.assertFalse(self.commands('seek'), 'first renewal measures only')
-        baseline = music._leases[TWIN]['offset']
+        self.listen(); self.twin['elapsed_time'] += 1
+        self.listen(); self.assertFalse(self.commands('seek'), 'small first-renewal offset measures only')
+        self.assertIsNotNone(music._leases[TWIN]['offset'])
         self.twin['elapsed_time'] += 4
         self.listen(); self.assertFalse(self.commands('seek'))
         self.twin['elapsed_time'] += 2
@@ -241,9 +329,13 @@ class Mirror(unittest.TestCase):
             self.assertEqual(len(seeks), 1)
         self.assertIsNone(music._leases[TWIN]['offset'])
         self.assertFalse(self.commands('stop'))
-        self.listen(); self.assertNotEqual(music._leases[TWIN]['offset'], baseline)
-        self.twin['elapsed_time'] += 6; self.listen()
+        self.listen()  # Retry the refused correction; do not adopt the large offset.
         self.assertEqual(len(self.commands('seek')), 1)
+        self.assertIsNone(music._leases[TWIN]['offset'])
+        self.listen(); self.assertLessEqual(abs(music._leases[TWIN]['offset']), 5)
+        self.assertEqual(len(self.commands('seek')), 1)
+        self.twin['elapsed_time'] += 6; self.listen()
+        self.assertEqual(len(self.commands('seek')), 2)
         self.assertIsNone(music._leases[TWIN]['offset'])
 
     def test_autofill_disabled_once_and_retried_after_none(self):

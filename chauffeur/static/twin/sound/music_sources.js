@@ -21,7 +21,7 @@ export function musicSources(plan, layout, states, stale, out, musicId = null, n
       for (const id of entities) seen.add(id);
       const at = fixture ? fixture.at || [fixture.position[0] / .3048, -fixture.position[2] / .3048, fixture.position[1] / .3048]
         : markerLotPoint(plan, marker);
-      rows.push({entities, signature: null, source: {id: `music:${entities[0]}`, type: 'music', entity_id: entities[0],
+      rows.push({entities, signature: null, live: null, stamp: 0, source: {id: `music:${entities[0]}`, type: 'music', entity_id: entities[0],
         room: marker.room || marker.device_id || entities[0], at, indoor: isIndoor(plan, at), t: 1, size_ft: 1, version: 0}});
     }
     cache = {layout, revision, rows}; caches.set(plan, cache);
@@ -42,7 +42,7 @@ export function musicSources(plan, layout, states, stale, out, musicId = null, n
     if ((state?.state !== 'playing' && state?.state !== 'paused') || state.stale || state.reachable === false) continue;
     const a = state.attributes || {};
     if (row.source.entity_id !== entity) {
-      row.source.entity_id = entity; row.signature = null; row.position = null;
+      row.source.entity_id = entity; row.signature = null; row.live = null;
     }
     if (state.state === 'paused' && row.source.id !== musicId ||
         String(a.mass_player_id || '').startsWith('chauffeur-twin-') ||
@@ -53,10 +53,10 @@ export function musicSources(plan, layout, states, stale, out, musicId = null, n
     const validPosition = state.state === 'playing' && typeof a.media_position === 'number' &&
       Number.isFinite(a.media_position) && Number.isFinite(updated);
     const live = validPosition ? a.media_position + Math.max(0, (stamp - updated) / 1000) : null;
-    const jumped = live !== null && row.position &&
-      Math.abs(live - row.position.live - (stamp - row.position.stamp) / 1000) > 5;
+    const jumped = live !== null && row.live !== null &&
+      Math.abs(live - row.live - (stamp - row.stamp) / 1000) > 5;
     if (row.signature !== signature || jumped) { row.signature = signature; ++row.source.version; }
-    row.position = live !== null ? {live, stamp} : null;
+    row.live = live; row.stamp = stamp;
     out.push(row.source);
   }
 }
