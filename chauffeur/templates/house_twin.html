@@ -259,7 +259,7 @@
        into Argyle and tap-to-talk there. */
     html[data-twin-wall] #top-nav-bar,
     html[data-twin-wall] #twin-tier, html[data-twin-wall] #twin-hud,
-    html[data-twin-wall] #twin-controls > fieldset:not(#twin-modes):not(#twin-preview-controls):not(#twin-sound) { display:none !important; }
+    html[data-twin-wall] #twin-controls > fieldset:not(#twin-modes):not(#twin-preview-controls) { display:none !important; }
     html[data-twin-wall] #twin-controls { top:16px; }
     html[data-twin-wall] .twin-device-sheet, html[data-twin-wall] .twin-car-sheet { top:86px; max-height:calc(100dvh - 112px - var(--panel-shelf-h, 0px)); }
     #twin-path { position:fixed; left:16px; top:86px; z-index:47; display:flex; align-items:center; max-width:calc(45vw - 32px); overflow-x:auto; border:1px solid var(--twinBorder); border-radius:16px; padding:2px 8px; background:var(--twinGlass); backdrop-filter:blur(16px); color:var(--twinText); white-space:nowrap; font:400 13px system-ui; }
@@ -275,8 +275,6 @@
     #twin-time-preview button[aria-pressed=true] { color:var(--twinSelectedText); background:var(--twinSelected); }
     #twin-time-preview label { display:block; margin:12px 0; }
     #twin-time-scrub, #twin-night-brightness { display:block; width:100%; min-height:44px; accent-color:var(--twinSelected); }
-    #twin-sound-volume-label { align-self:center; color:var(--twinTextDim); font-weight:400; }
-    #twin-sound-volume { width:100px; min-height:44px; vertical-align:middle; accent-color:var(--twinSelected); }
     #twin-time-scrub-value, #twin-night-brightness-value { color:var(--twinTextDim); font-size:12px; }
     html[data-twin-idle] #twin-path, html[data-twin-idle] .twin-level-targets { visibility:hidden; }
     @media (max-width:800px) { #twin-path { max-width:calc(100vw - 32px); } #twin-controls { top:142px; right:16px; max-width:calc(100vw - 32px); } html[data-twin-wall] #twin-controls { top:72px; } }
@@ -306,6 +304,15 @@
     #twin-mode-key [data-mode-key] + [data-mode-key] { margin-top:12px; padding-top:12px; border-top:1px solid var(--twinBorder); }
     #twin-mode-key h2 { display:flex; align-items:center; gap:7px; margin:0 0 7px; font:600 12.5px/1.4 system-ui; }
     #twin-mode-key h2 svg { width:16px; height:16px; flex:none; }
+    #twin-mode-key #twin-sound-volume-label { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--twinTextDim); font-weight:400; }
+    #twin-mode-key #twin-sound-volume { width:100px; min-height:44px; accent-color:var(--twinSelected); }
+    #twin-mode-key #twin-sound-music[aria-pressed="true"] { background:var(--twinSelected); color:var(--twinSelectedText); }
+    #twin-mode-key #twin-sound-music-status { display:block; margin-top:7px; color:var(--twinTextDim); }
+    #twin-mode-key #twin-sound-music-status[hidden] { display:none; }
+    @media (max-width:480px) {
+      #twin-controls #twin-modes { box-sizing:border-box; min-width:0; max-width:calc(100vw - 16px); gap:2px; overflow-x:auto; }
+      #twin-modes button, #twin-modes #twin-mode-key-button { min-width:44px; width:44px; flex-shrink:0; padding:6px 10px; }
+    }
     .twin-key-row { display:flex; align-items:center; gap:8px; margin:5px 0; }
     .twin-key-swatch { display:inline-flex; align-items:center; justify-content:center; flex:none; width:12px; height:12px; border-radius:3px; }
     .twin-key-swatch[data-key-cone] { font-size:18px; }
@@ -385,7 +392,7 @@
     /* Energy uses the glance drawer's captioned pickers and 44px buttons. */
     #twin-energy-settings label { display:block; margin:12px 0; }
     #twin-energy-settings select, #twin-energy-settings input:not([type=checkbox]) { display:block; width:100%; padding:10px; border:1px solid var(--twinBorder); border-radius:8px; background:var(--twinGlassStrong); backdrop-filter:blur(16px); color:var(--twinText); }
-    #twin-energy-settings button { min-height:44px; padding:8px 12px; border:1px solid var(--twinBorder); border-radius:8px; color:var(--twinText); background:var(--twinHover); }
+    #twin-energy-settings button, #twin-mode-key #twin-sound-music { min-height:44px; padding:8px 12px; border:1px solid var(--twinBorder); border-radius:8px; color:var(--twinText); background:var(--twinHover); }
     #twin-energy-settings button:disabled { opacity:.4; }
     #twin-energy-settings fieldset { margin:12px 0; padding:10px; border:1px solid var(--twinBorder); border-radius:8px; }
     /* Energy check reuses the energy drawer's fieldsets; the legend reads the same rows. */
@@ -412,12 +419,7 @@
     {% if request.query_params.get('draft') == '1' %}
     <output id="twin-preview-badge" role="status">Preview: not live</output>
     {% endif %}
-    <fieldset id="twin-sound"><legend>Sound</legend>
-      <button id="twin-sound-toggle" type="button" aria-pressed="false" aria-label="Sound">&#128264; Sound</button>
-      <label id="twin-sound-volume-label" hidden>Volume <input id="twin-sound-volume" type="range" min="0" max="1" step="0.01" value="0.7" aria-label="Sound volume"></label>
-      <button id="twin-sound-music" type="button" aria-pressed="true" hidden>Music on</button>
-      <output id="twin-sound-music-status" role="status" aria-live="polite" hidden></output>
-    </fieldset>
+    <fieldset id="twin-modes"><legend>Show</legend></fieldset>
     {% if request.query_params.get('panel') != 'true' and request.query_params.get('kiosk') != 'true' %}
     <a id="twin-edit" href="{{ _up }}house/editor">Edit the house</a>
     <fieldset><legend>House settings</legend><button id="twin-settings-gear" type="button" hidden aria-label="House settings">⚙ Settings</button></fieldset>

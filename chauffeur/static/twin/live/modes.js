@@ -25,6 +25,56 @@ export function registerMode(mode) { registry.set(mode.id, mode); return mode; }
 export function modes() { return [...registry.values()]; }
 const MODE_ICONS = {all: 'layers', lights: 'lightbulb', climate: 'thermometer', energy: 'zap', security: 'shield', mowing: 'leaf'};
 
+// Device controls share the strip and Legend, never the visualization registry
+// or its storage. Per-view ownership survives live-layer retries/remounts.
+const controlStates = new WeakMap();
+function controlState(view) {
+  if (!controlStates.has(view)) controlStates.set(view, {controls: new Map(), key: null, visualSections: null});
+  return controlStates.get(view);
+}
+export function modeControlSections(view) {
+  return [...controlState(view).controls.values()].filter(control => control.pressed()).map(control => ({
+    id: control.id, icon: control.icon, name: control.label, key: control.key?.(),
+  }));
+}
+function controlKey(view, strip) {
+  const state = controlState(view);
+  // Sound is usable before (or without) HA. The live layer adds its sections
+  // later, without replacing the open card or the controls inside it.
+  state.key ||= mountModeKey(strip, {getSections: () => [
+    ...(state.visualSections?.() || []), ...modeControlSections(view),
+  ]});
+  return state.key;
+}
+export function registerModeControl(view, control) {
+  const strip = document.getElementById('twin-modes');
+  if (!strip) return null;
+  const state = controlState(view), button = document.createElement('button');
+  button.type = 'button'; button.dataset.mode = control.id; button.dataset.modeControl = '';
+  button.setAttribute('aria-label', control.label); button.title = control.label;
+  button.append(svgIcon(control.icon, 'currentColor', 'mode-' + control.id));
+  const tip = document.createElement('span'); tip.className = 'twin-mode-tip'; tip.textContent = control.label; tip.hidden = true;
+  button.append(tip);
+  button.addEventListener('click', control.toggle);
+  strip.insertBefore(button, state.key?.button || null);
+  state.controls.set(control.id, control);
+  controlKey(view, strip);
+  function update() {
+    button.setAttribute('aria-pressed', String(control.pressed()));
+    state.key?.update();
+  }
+  update();
+  return {button, update, showKey() {
+    state.key?.show(true, false);
+    state.key?.card.querySelector(`[data-mode-key="${control.id}"]`)?.scrollIntoView?.({block: 'nearest'});
+  },
+    stop() {
+      button.removeEventListener('click', control.toggle); button.remove();
+      state.controls.delete(control.id); state.key?.update();
+      if (!state.controls.size && !state.visualSections) { state.key?.stop(); state.key = null; }
+    }};
+}
+
 // All is every visualization at once: lit rooms, active HVAC, energy ribbons, security
 // emphasis and camera cones (user, 2026-11-12). It is registered first so its icon leads.
 registerMode({id: 'all', label: 'All', icon: 'layers'});
@@ -50,8 +100,11 @@ export function mountModes(view, live) {
   const ids = modes().map(mode => mode.id).filter(id => id !== 'all');
   let enabled = readModes(ids);
   const timers = new Set();
-  const strip = document.createElement('fieldset'); strip.id = 'twin-modes';
-  const legend = document.createElement('legend'); legend.textContent = 'Show'; strip.append(legend);
+  const existingStrip = document.getElementById('twin-modes');
+  const strip = existingStrip || document.createElement('fieldset'); strip.id = 'twin-modes';
+  if (!strip.querySelector('legend')) {
+    const legend = document.createElement('legend'); legend.textContent = 'Show'; strip.prepend(legend);
+  }
   const buttons = new Map();
   for (const mode of modes()) {
     const button = document.createElement('button'); button.type = 'button';
@@ -91,9 +144,10 @@ export function mountModes(view, live) {
       if (event.shiftKey && mode.id !== 'all') live.setMode(mode.id);
       else live.toggleMode(mode.id);
     });
-    strip.append(button); buttons.set(mode.id, button);
+    strip.insertBefore(button, strip.querySelector('[data-mode-control]')); buttons.set(mode.id, button);
   }
-  (document.getElementById('twin-mode-bar') || document.getElementById('twin-controls')).append(strip);
+  const stripHost = document.getElementById('twin-mode-bar') || document.getElementById('twin-controls');
+  if (strip.parentElement !== stripHost) stripHost.append(strip);
   const climateLabels = document.createElement('div'); climateLabels.className = 'twin-mode-labels twin-climate-labels';
   document.body.append(climateLabels);
   let lastKey = '', revision = 0, effectLampKey = '';
@@ -109,11 +163,14 @@ export function mountModes(view, live) {
   const overlays = new THREE.Group(); overlays.userData.twinMode = 'modes'; view.scene.add(overlays);
   const context = {view, live, warm, overlays, modeIds: ids, lighting(on) { view.setLiveLamps?.(on); rig.show(on); }};
   for (const definition of modes()) if (definition.mount) effects.set(definition.id, definition.mount(context));
-  const modeKey = mountModeKey(strip, {getSections: () => modes().filter(mode => enabled.has(mode.id)).map(mode => ({
+  const controls = controlState(view);
+  const visualSections = () => modes().filter(mode => enabled.has(mode.id)).map(mode => ({
     id: mode.id, icon: mode.icon || MODE_ICONS[mode.id], name: mode.label,
     key: mode.id === 'lights' ? {items: [], note: rig.overflow() ? 'Some lights are shown as glow only on this tier' : ''}
       : effects.get(mode.id)?.key?.() || mode.key?.(),
-  }))});
+  }));
+  controls.visualSections = visualSections;
+  const modeKey = controlKey(view, strip); modeKey.update();
   for (const id of enabled) registry.get(id)?.enter?.(context);
   context.lighting(enabled.has('lights'));
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -552,7 +609,13 @@ export function mountModes(view, live) {
         material.userData.fireEmbers.levels.value.fill(0); material.emissiveIntensity = 0;
       }
       for (const lamp of lamps) if (lamp.baked) view.bake?.light(lamp.emitter && !lamp.emitter.legacy ? lamp.emitter.entity_id : lamp.marker.device_id, lamp.rgb, 0);
-      unsubscribe(); modeKey.stop(); strip.remove(); climateLabels.remove();
+      unsubscribe();
+      if (controls.visualSections === visualSections) controls.visualSections = null;
+      if (controls.controls.size) modeKey.update();
+      else { modeKey.stop(); if (controls.key === modeKey) controls.key = null; }
+      for (const button of buttons.values()) button.remove();
+      if (!existingStrip && !controls.controls.size) strip.remove();
+      climateLabels.remove();
       view.scene.removeEventListener('twinfixturemodelsrebuilt', fixtureRebuilt);
       for (const id of enabled) registry.get(id)?.leave?.(context);
       rig.stop();

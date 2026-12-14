@@ -1,0 +1,91 @@
+"""Sound is a device control beside visual modes, with persistent Legend nodes."""
+import sys
+from twin_live_node_rig import run
+from twin_sound_fake import FAKE_AUDIO
+
+DRIVER = FAKE_AUDIO + r"""
+window.localStorage=localStorage;
+registerHooks({resolve(spec,ctx,next){
+ if(spec==='./music.js'&&ctx.parentURL?.endsWith('/sound/mount.js'))return {
+  url:'data:text/javascript,'+encodeURIComponent(`export function createMusicMirror({onStatus}){
+   globalThis.soundStatus=onStatus;return {setEnabled(){},dispose(){},update(){},select(){},stop(){}};}`),shortCircuit:true};
+ return next(spec,ctx);
+}});
+const {mountSound}=await import(file('static/twin/sound/mount.js'));
+const {writeSoundPrefs,readSoundPrefs}=await import(file('static/twin/sound/prefs.js'));
+const {LEGEND_STORAGE_KEY}=await import(file('static/twin/live/mode_key.js'));
+const {MODE_STORAGE_KEY}=await import(file('static/twin/live/mode_state.js'));
+const checks=[],check=(name,fn)=>checks.push([name,fn]);
+const button=id=>document.querySelector(`[data-mode="${id}"]`);
+const section=()=>document.querySelector('[data-mode-key="sound"]');
+check('no mode bar means no sound mount',()=>{
+ assert.equal(mountSound({}),null);
+});
+check('Sound follows visual buttons and stays outside All, solo, storage and names',async()=>{
+ localStorage.clear();writeSoundPrefs({on:false,volume:.4,music:true});
+ const t=await rig({devices:[]});const sound=mountSound(t.view);
+ try{
+  const strip=document.getElementById('twin-modes'),s=button('sound');assert.ok(s);
+  assert.equal(s.getAttribute('aria-label'),'Sound');assert.ok(s.querySelector('svg'));
+  assert.deepEqual([...strip.querySelectorAll('[data-mode]')].map(n=>n.dataset.mode),['all','lights','climate','energy','security','mowing','sound']);
+  for(const on of [false,true]){
+   if(readSoundPrefs().on!==on)await press(s);
+   for(const change of [()=>t.live.toggleMode('all'),()=>t.live.setMode('lights'),()=>t.live.setModes(['climate','security'])]){
+    change();assert.equal(readSoundPrefs().on,on);assert.equal(s.getAttribute('aria-pressed'),String(on));
+   }
+   await press(button('climate')); // shift/hold/right-click retain their visual-only handlers
+   for(const event of [new MouseEvent('click',{bubbles:true,shiftKey:true}),new MouseEvent('contextmenu',{bubbles:true,cancelable:true}),
+     new KeyboardEvent('keydown',{bubbles:true,key:'Enter',shiftKey:true})]){
+    button('lights').dispatchEvent(event);assert.equal(readSoundPrefs().on,on);
+   }
+   button('lights').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));await wait(550);
+   button('lights').dispatchEvent(new PointerEvent('pointerup',{bubbles:true}));assert.equal(readSoundPrefs().on,on);
+   t.live.setMode('all');assert.equal(button('all').getAttribute('aria-pressed'),'true');assert.equal(t.live.mode,'all');
+   t.live.setModes([]);assert.equal(button('all').getAttribute('aria-pressed'),'false');
+   assert.ok(!JSON.parse(localStorage.getItem(MODE_STORAGE_KEY)).includes('sound'));
+  }
+ }finally{sound?.stop();t.cleanup();}
+});
+check('Sound alone opens Legend once, keeps controls/listeners on status refresh, and disappears off',async()=>{
+ localStorage.clear();writeSoundPrefs({on:false,volume:.4,music:true});localStorage.setItem(LEGEND_STORAGE_KEY,'false');
+ const t=await rig({devices:[]});const sound=mountSound(t.view);
+ try{
+  t.live.setModes([]);assert.equal(section(),null);const before=contexts.length;
+  await press(button('sound'));assert.equal(contexts.length,before+1);
+  const card=document.getElementById('twin-mode-key'),keyButton=document.getElementById('twin-mode-key-button');
+  assert.equal(card.hidden,false);assert.equal(keyButton.hidden,false);assert.equal(section().querySelector('h2').textContent,'Sound');
+  const slider=section().querySelector('#twin-sound-volume'),music=section().querySelector('#twin-sound-music');
+  assert.ok(slider);assert.ok(music);assert.ok(section().querySelector('#twin-sound-music-status'));
+  assert.equal(localStorage.getItem(LEGEND_STORAGE_KEY),'false','automatic show does not persist');
+  slider.value='.25';slider.dispatchEvent(new Event('input'));assert.equal(readSoundPrefs().volume,.25);
+  await press(music);assert.equal(readSoundPrefs().music,false);
+  await press(keyButton);assert.equal(card.hidden,true);soundStatus('Song · Artist');
+  assert.equal(card.hidden,true,'status refresh does not reopen Legend');assert.equal(section().querySelector('#twin-sound-volume'),slider);
+  assert.equal(section().querySelector('output').textContent,'Song · Artist');
+  assert.equal(section().querySelector('output').getAttribute('aria-live'),'polite');
+  await press(button('sound'));assert.equal(section(),null);assert.equal(keyButton.hidden,true);
+  await press(button('sound'));assert.equal(section().querySelector('#twin-sound-volume'),slider);assert.equal(card.hidden,false);
+  t.live.setModes(['security','climate']);assert.deepEqual([...card.querySelectorAll('[data-mode-key]')].map(n=>n.dataset.modeKey),['climate','security','sound']);
+  t.live.stop();t.live=await liveModule.mountLive(t.view,{api:t.api});
+  assert.equal(document.querySelectorAll('[data-mode="sound"]').length,1);assert.equal(section().querySelector('#twin-sound-volume'),slider);
+ }finally{sound?.stop();t.cleanup();}
+});
+check('sound mounts before live modes; remembered on waits for gesture and does not open Legend',async()=>{
+ localStorage.clear();writeSoundPrefs({on:true,volume:.6,music:true});localStorage.setItem(LEGEND_STORAGE_KEY,'false');
+ const t=await rig({devices:[]});t.live.stop();
+ const strip=document.createElement('fieldset');strip.id='twin-modes';document.getElementById('twin-controls').append(strip);
+ const before=contexts.length,sound=mountSound(t.view);
+ try{
+  assert.equal(button('sound').getAttribute('aria-pressed'),'true');assert.equal(contexts.length,before);
+  assert.ok(section(),'settings are reachable before the live layer mounts');
+  t.live=await liveModule.mountLive(t.view,{api:t.api});t.live.setModes([]);
+  assert.ok(section());assert.equal(document.getElementById('twin-mode-key').hidden,true);assert.equal(contexts.length,before);
+  await press(button('sound'));assert.equal(readSoundPrefs().on,true);assert.equal(contexts.length,before+1);
+ }finally{sound.stop();t.cleanup();strip.remove();}
+});
+let failed=0;for(const[n,f]of checks)try{await f();console.log('PASS '+n);}catch(e){failed++;console.log('FAIL '+n+' '+e.stack);}
+assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);process.exit(failed?1:0);
+"""
+
+if __name__ == '__main__':
+    sys.exit(run(DRIVER))

@@ -19,12 +19,11 @@ const P=await import(file('static/twin/sound/prefs.js'));
 const gestureTypes=['pointerdown','pointerup','touchend','keydown'];
 async function soundControl(){
  const {mountSound}=await import(file('static/twin/sound/mount.js'));
- const root=document.createElement('fieldset');root.id='twin-sound';document.body.append(root);
- for(const [tag,id] of [['button','twin-sound-toggle'],['label','twin-sound-volume-label'],['input','twin-sound-volume']]){const el=document.createElement(tag);el.id=id;root.append(el);}
+ const root=document.createElement('fieldset');root.id='twin-modes';document.body.append(root);
  const added=[],add=document.addEventListener;document.addEventListener=function(type,fn,options){added.push({type,options});return add.call(this,type,fn,options);};
  P.writeSoundPrefs({on:true,volume:.4});let mount;
  try{mount=mountSound({plan:plan(1),tier:'low'});}finally{document.addEventListener=add;}
- const listening=type=>(document._listeners[type]||[]).length;
+ const listening=type=>(document._listeners[type]||[]).filter(row=>row.fn.name==='firstGesture').length;
  return {mount,added,listening,toggle:root.querySelector('button'),close(){mount.stop();root.remove();}};
 }
 await test('disabled construction and update allocate no Web Audio or read the plan',()=>{
@@ -205,10 +204,10 @@ await test('budget chooses estimated audibility and stops the displaced voice',a
 });
 await test('mount remembers on but starts only at a gesture, toggles and persists volume',async()=>{
  const {mountSound}=await import(file('static/twin/sound/mount.js'));
- const root=document.createElement('fieldset');root.id='twin-sound';document.body.append(root);
- for(const [tag,id] of [['button','twin-sound-toggle'],['label','twin-sound-volume-label'],['input','twin-sound-volume']]){const el=document.createElement(tag);el.id=id;root.append(el);}
- const toggle=root.querySelector('button'),volume=root.querySelector('input'),label=root.querySelector('label');
- P.writeSoundPrefs({on:true,volume:.4});const before=contexts.length,mount=mountSound({plan:plan(1),tier:'low'});
+ const root=document.createElement('fieldset');root.id='twin-modes';document.body.append(root);
+ P.writeSoundPrefs({on:true,volume:.4});const before=contexts.length,view={plan:plan(1),tier:'low'},mount=mountSound(view);
+ const {modeControlSections}=await import(file('static/twin/live/modes.js'));
+ const label=modeControlSections(view)[0].key.content[0],volume=label.querySelector('input'),toggle=root.querySelector('[data-mode="sound"]');
  assert.equal(contexts.length,before);assert.equal(toggle.getAttribute('aria-pressed'),'true');assert.equal(label.hidden,false);
  fire(document,'pointerdown');assert.equal(contexts.length,before+1);await new Promise(r=>setTimeout(r,0));
  const THREE=await import('three'),camera=new THREE.PerspectiveCamera();camera.position.set(0,4,0);const target=new THREE.Vector3(0,4,0);
@@ -305,8 +304,7 @@ const {mountSound}=await import(file('static/twin/sound/mount.js'));
 await test('real frame hook updates sound once and preserves every scene resource',async()=>{
  const host=new Element(),p={units:'ft',materials:{},buildings:[],site:{lot:square(-20,-20,80)}};
  location.search='?test=1&tier=low';const view=await mountTwin(host,{plan:p,kit:kit(),tier:'low',bake:false});
- const root=document.createElement('fieldset');root.id='twin-sound';document.body.append(root);
- for(const [tag,id] of [['button','twin-sound-toggle'],['label','twin-sound-volume-label'],['input','twin-sound-volume']]){const el=document.createElement(tag);el.id=id;root.append(el);}
+ const root=document.createElement('fieldset');root.id='twin-modes';document.body.append(root);
  const resources=()=>{const rows=[];view.scene.traverse(o=>{if(o.isMesh)rows.push([o,o.geometry,o.material]);});return rows;};
  const before=resources(),mounted=mountSound(view);let frames=0,received;
  view.sound={stats:()=>mounted.stats(),update(frame){frames++;received=frame;mounted.update(frame);},stop:()=>mounted.stop()};

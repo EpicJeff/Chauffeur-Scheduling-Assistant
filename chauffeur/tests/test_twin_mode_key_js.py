@@ -95,6 +95,15 @@ check('test_open_state_persists',()=>{
  key.stop();key=mountModeKey(strip,{...options,storage:{getItem(){throw Error('blocked');},setItem(){throw Error('quota');}}});
  click(key.button);assert.equal(key.card.hidden,false);key.close();key.stop();strip.remove();
 });
+check('saved open preference waits for delayed sections without storage writes',()=>{
+ const data=new Map([[LEGEND_STORAGE_KEY,'true']]),writes=[];
+ const strip=document.createElement('fieldset');document.body.append(strip);let rows=[];
+ const key=mountModeKey(strip,{getSections:()=>rows,storage:{getItem:k=>data.get(k),setItem:(...v)=>writes.push(v)}});
+ assert.equal(key.card.hidden,true);key.update();assert.equal(key.card.hidden,true);
+ rows=[{id:'sound',name:'Sound',key:{note:'Volume'}}];key.update();assert.equal(key.card.hidden,false);
+ rows=[];key.update();assert.equal(key.card.hidden,true);assert.deepEqual(writes,[]);
+ key.stop();strip.remove();
+});
 check('test_card_position_clears_glance_and_reflows',()=>{
  const strip=document.createElement('fieldset'),glance=document.createElement('div');glance.id='twin-glance-home';document.body.append(strip,glance);
  const original=[window.innerWidth,window.innerHeight];

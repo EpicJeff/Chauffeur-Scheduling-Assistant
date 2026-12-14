@@ -127,7 +127,9 @@ class Text {
 class Element {
   constructor(tag = 'div') {
     this.nodeType = 1; this.localName = String(tag).toLowerCase(); this.tagName = this.localName.toUpperCase();
-    this.childNodes = []; this.parentElement = null; this.style = {}; this.dataset = {}; this._attrs = {};
+    this.childNodes = []; this.parentElement = null;
+    this.style = {setProperty(k,v){this[k]=String(v);},getPropertyValue(k){return this[k]||'';}};
+    this.dataset = {}; this._attrs = {};
     this._listeners = {}; this.hidden = false; this.disabled = false; this.value = ''; this.checked = false;
     this.clientWidth = 1440; this.clientHeight = 900; this.offsetWidth = 300; this.offsetHeight = 200;
     this.scrollTop = 0; this.open = false;
