@@ -135,6 +135,17 @@ test('two 4.4 ft E notches remain unclassified', () => {
 test('three 4 ft staircase offsets remain unclassified', () => {
   assert.equal(t.outlineClass([[0,0],[45,0],[45,15],[41,15],[41,25],[37,25],[37,35],[33,35],[33,45],[0,45]]),null);
 });
+for (const [name,outline,expected] of [
+  ['asymmetric-notch E',[[0,0],[45,0],[45,10],[40,10],[40,18],[43.5,18],[43.5,27],[37.5,27],[37.5,35],[43.5,35],[43.5,45],[0,45]],null],
+  ['L plus asymmetric notch',[[0,0],[20,0],[20,10],[45,10],[45,20],[40,20],[40,28],[43.5,28],[43.5,45],[0,45]],null],
+  // Three inner corners permit the single 4 ft collapse. The remaining
+  // two-step staircase has the pre-existing T classification.
+  ['mixed-depth staircase',[[0,0],[45,0],[45,15],[41,15],[41,25],[36,25],[36,35],[31,35],[31,45],[0,45]],'T'],
+]) test(name+' classification without cascading collapses', () => {
+  for (const turn of [p=>p,p=>p.map(([x,y])=>[-x,y]),p=>p.map(([x,y])=>[y,x])])
+    for (const reverse of [p=>p,p=>[...p].reverse()])
+      assert.equal(t.outlineClass(reverse(turn(outline))),expected,name);
+});
 
 test('problems name the bad field', () => {
   const ell = T.ell, bad = (patch, want) => {

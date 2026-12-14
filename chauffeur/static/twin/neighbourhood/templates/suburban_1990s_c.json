@@ -1522,41 +1522,8 @@
             "head": 4,
             "split": "fixed",
             "at": 8.5,
-            "id": "derived-rearupper-w0-1",
-            "wall": "rearupper-w0",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 4,
-            "sill": 1.5,
-            "head": 4,
-            "split": "fixed",
-            "at": 8.5,
             "id": "derived-rearupper-w2-1",
             "wall": "rearupper-w2",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 4,
-            "sill": 1.5,
-            "head": 4,
-            "split": "fixed",
-            "at": 7.0,
-            "id": "derived-dormer-high-w1-1",
-            "wall": "dormer-high-w1",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 4,
-            "sill": 1.5,
-            "head": 4,
-            "split": "fixed",
-            "at": 5.5,
-            "id": "derived-dormer-high-w2-1",
-            "wall": "dormer-high-w2",
             "why": "Derived by rule from front units; not photographic evidence."
           }
         ],

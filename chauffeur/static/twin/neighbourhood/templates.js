@@ -34,7 +34,7 @@ export function templateFootprint(t) {
 export function outlineClass(outline) {
   return classifyOutline(outline);
 }
-function classifyOutline(outline, secondary = true) {
+function classifyOutline(outline) {
   const shallow = 3;
   if (!Array.isArray(outline) || outline.length < 4 || !outline.every(point)) return null;
   const p = outline.map(v => [...v]);
@@ -82,6 +82,10 @@ function classifyOutline(outline, secondary = true) {
       if (len && Math.abs((b[0]-a[0])*(v[1]-a[1]) - (b[1]-a[1])*(v[0]-a[0]))/len <= 1) { p.splice(i, 1); changed = true; break; }
     }
   }
+  return classifyCorners(p);
+}
+function classifyCorners(p, secondary = true) {
+  const shallow = 3;
   if (!outlineRects(p)) return null;
   const sign = Math.sign(signedArea(p)), inner = p.flatMap((v, i) => {
     const a = p[(i+p.length-1)%p.length], b = p[(i+1)%p.length];
@@ -92,9 +96,12 @@ function classifyOutline(outline, secondary = true) {
   if (inner.length !== 2) {
     // Permit one secondary offset, never a notch or a series of offsets.
     // The fixed feet bound also survives compression of the main massing.
-    if (!secondary) return null;
-    const offsets = [];
+    if (!secondary || inner.length !== 3) return null;
+    const offsets = [], innerSet = new Set(inner);
     for (let i=0; i<p.length; i++) {
+      // Neither shoulder of a notch is a secondary massing offset.
+      if ((innerSet.has((i+p.length-1)%p.length) && innerSet.has(i))
+        || (innerSet.has((i+1)%p.length) && innerSet.has((i+2)%p.length))) continue;
       const a=p[(i+p.length-1)%p.length], b=p[i], c=p[(i+1)%p.length], d=p[(i+2)%p.length];
       const axis=Math.abs(c[0]-b[0])<EPS?1:0, along=1-axis, depth=Math.abs(c[axis]-b[axis]);
       if (depth < shallow-EPS || depth > 4+EPS || Math.abs(a[axis]-b[axis])>EPS
@@ -107,7 +114,18 @@ function classifyOutline(outline, secondary = true) {
     if (Math.abs(b[along]-a[along])<=Math.abs(d[along]-c[along])) a[axis]=b[axis]=c[axis];
     else c[axis]=d[axis]=b[axis];
     q.splice(i,1);
-    return classifyOutline(q, false);
+    // Only remove collinear vertices after this one collapse. Running the
+    // shallow-step pass again can erase a newly shortened notch shoulder.
+    for (let changed=true; changed && q.length>4;) {
+      changed=false;
+      for (let j=0; j<q.length; j++) {
+        const a=q[(j+q.length-1)%q.length], v=q[j], b=q[(j+1)%q.length];
+        if (Math.abs((v[0]-a[0])*(b[1]-v[1])-(v[1]-a[1])*(b[0]-v[0]))<EPS) {
+          q.splice(j,1); changed=true; break;
+        }
+      }
+    }
+    return classifyCorners(q, false);
   }
   if (Math.abs(inner[0] - inner[1]) === 1 || Math.abs(inner[0] - inner[1]) === p.length - 1) return 'U';
   const facing = inner.map(i => {

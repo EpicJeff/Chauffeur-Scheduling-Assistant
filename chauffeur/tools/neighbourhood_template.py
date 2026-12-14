@@ -159,7 +159,10 @@ def derive_openings(trace):
                         continue
                     p = [ep[0][k]+(ep[1][k]-ep[0][k])*t for k in (0, 1)]
                     h = roof_height(s, p, rect)
-                    if h is not None and z+o['sill']-1+1e-7 < h < z+o['head']+1-1e-7:
+                    lower_level = levels[s['level']]['elevation'] < levels[w['level']]['elevation']
+                    # Below a lower storey's roof is enclosed attic, even
+                    # when that roof sits wholly above the opening's head.
+                    if h is not None and h > z+o['sill']-1+1e-7 and (lower_level or h < z+o['head']+1-1e-7):
                         return False
             for porch in trace['porches']:
                 for post in porch.get('columns', []):
@@ -179,10 +182,11 @@ def derive_openings(trace):
                 and not any(word in o['id'].lower() for word in ('sidelight', 'transom')))
 
     def common(rows):
-        key = lambda o: (o['width'], o['sill'], o['head'], o.get('split'))
+        key = lambda o: (o['width'], o['sill'], o['head'], o.get('split'), o.get('panels', 1))
         counts = Counter(key(o) for _, o in rows)
-        return min((o for _, o in rows), key=lambda o: (-counts[key(o)], o['width'],
-                   o['sill'], o['head'], o.get('split', '')))
+        return min((o for _, o in rows), key=lambda o: (-counts[key(o)],
+                   o['width'] > 4 or o.get('panels', 1) > 1, o['width'],
+                   o['sill'], o['head'], o.get('split') or ''))
 
     house_windows = [(w, o) for w in walls for o in openings.get(w['id'], [])
                      if not is_garage(w) and w['from'][1] == w['to'][1]

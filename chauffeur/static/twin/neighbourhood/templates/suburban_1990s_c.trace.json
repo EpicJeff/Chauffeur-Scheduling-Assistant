@@ -766,18 +766,7 @@
         "derived": "rule"
       }
     ],
-    "rearupper-w0": [
-      {
-        "kind": "window",
-        "width": 4,
-        "sill": 1.5,
-        "head": 4,
-        "split": "fixed",
-        "at": 8.5,
-        "id": "derived-rearupper-w0-1",
-        "derived": "rule"
-      }
-    ],
+    "rearupper-w0": [],
     "rearupper-w2": [
       {
         "kind": "window",
@@ -790,30 +779,8 @@
         "derived": "rule"
       }
     ],
-    "dormer-high-w1": [
-      {
-        "kind": "window",
-        "width": 4,
-        "sill": 1.5,
-        "head": 4,
-        "split": "fixed",
-        "at": 7.0,
-        "id": "derived-dormer-high-w1-1",
-        "derived": "rule"
-      }
-    ],
-    "dormer-high-w2": [
-      {
-        "kind": "window",
-        "width": 4,
-        "sill": 1.5,
-        "head": 4,
-        "split": "fixed",
-        "at": 5.5,
-        "id": "derived-dormer-high-w2-1",
-        "derived": "rule"
-      }
-    ]
+    "dormer-high-w1": [],
+    "dormer-high-w2": []
   },
   "roof_sections": [
     {
@@ -924,9 +891,6 @@
     "Derived opening derived-main-w11-1 on main-w11: rule, not photo evidence.",
     "Derived opening derived-main-w11-2 on main-w11: rule, not photo evidence.",
     "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence.",
-    "Derived opening derived-dormer-high-w1-1 on dormer-high-w1: rule, not photo evidence.",
-    "Derived opening derived-dormer-high-w2-1 on dormer-high-w2: rule, not photo evidence.",
-    "Derived opening derived-rearupper-w0-1 on rearupper-w0: rule, not photo evidence.",
     "Derived opening derived-rearupper-w2-1 on rearupper-w2: rule, not photo evidence."
   ],
   "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings and every stretch line at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
@@ -942,6 +906,9 @@
     "garage-w3-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "dormer-low-w2": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "dormer-low-w3": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 18.00 ft).",
+    "dormer-high-w1": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 13.00 ft).",
+    "dormer-high-w2": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 11.00 ft).",
+    "rearupper-w0": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 17.00 ft).",
     "rearupper-w1": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 11.00 ft).",
     "rearupper-w3": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 11.00 ft)."
   },

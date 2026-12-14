@@ -78,7 +78,7 @@ for(const {id,plan}of input.houses){
    assert.equal(partition.length,1,'one shared interior partition');assert.equal(partition[0].exterior,false);
    const cheek=b.walls.filter(w=>w.from[0]===5.5&&w.to[0]===5.5&&w.exterior&&w.level==='dormer');
    assert.equal(cheek.length,1,'no obsolete y14.5 cheek split');
-   for(const x of [-10,-8,-6,-4,-2,0,2,4])
+   for(const x of [-10,-8,-6,-4,-2,0,2,2.5])
     assert.ok(wall([x,-.9,21],[0,-1,0]),`rear siding missing at ${x},21`);
   });
   await test('c uploaded dormer has both exterior cheeks above the parent slope',()=>{

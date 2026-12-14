@@ -111,11 +111,23 @@ const donorUnit=(template,wall)=>{
     &&(shortest>=14-1e-7||o.width<=4&&(o.panels??1)<=1);
  });
  const front=house.filter(o=>level(body.walls.find(w=>w.id===o.wall).level)===level(wall.level));
- const rows=front.length?front:house,key=o=>JSON.stringify([o.width,o.sill,o.head,o.split??null]),counts=new Map();
+ const rows=front.length?front:house,key=o=>JSON.stringify([o.width,o.sill,o.head,o.split??null,o.panels??1]),counts=new Map();
  for(const o of rows)counts.set(key(o),(counts.get(key(o))||0)+1);
- return [...rows].sort((a,b)=>counts.get(key(b))-counts.get(key(a))||a.width-b.width||a.sill-b.sill||a.head-b.head||String(a.split??'').localeCompare(String(b.split??'')))[0]
-  ||{width:3,sill:3,head:7.5,split:'single'};
+ const pair=o=>o.width>4||(o.panels??1)>1;
+ return [...rows].sort((a,b)=>counts.get(key(b))-counts.get(key(a))||Number(pair(a))-Number(pair(b))||a.width-b.width||a.sill-b.sill||a.head-b.head||String(a.split??'').localeCompare(String(b.split??'')))[0]
+  ||{width:3,sill:3,head:7.5,panels:1};
 };
+for(const fixture of input.donorFixtures)await test(fixture.id+' Python / JS donor agreement',()=>{
+ const body=fixture.template.plan.buildings[0],windows=body.openings.filter(o=>o.id.startsWith('derived-')&&o.kind==='window');
+ assert.ok(windows.length);
+ for(const o of windows){
+  const w=body.walls.find(w=>w.id===o.wall),donor=donorUnit(fixture.template,w);
+  const signature=o=>[o.width,o.sill,o.head,o.split??null,o.panels??1];
+  if(fixture.id==='synthetic-default')assert.equal(donor.split,undefined,'synthetic split is absent');
+  assert.deepEqual(signature(o),fixture.expected,o.id+' compiler donor');
+  assert.deepEqual(signature(donor),fixture.expected,o.id+' set-gate donor');
+ }
+});
 for(const template of input.templates){
  const plan=template.plan,b=plan.buildings[0],label=template.id,evidence=input.evidence[label];
  await test(label+' header / footprint / source',()=>{
@@ -143,7 +155,7 @@ for(const template of input.templates){
   }
   for(const o of b.openings)if(o.id.startsWith('derived-')&&o.kind==='window'&&o.wall){
    const w=b.walls.find(w=>w.id===o.wall),donor=donorUnit(template,w);
-   assert.deepEqual([o.width,o.sill,o.head,o.split],[donor.width,donor.sill,donor.head,donor.split],o.id+' storey donor unit');
+   assert.deepEqual([o.width,o.sill,o.head,o.split,o.panels??1],[donor.width,donor.sill,donor.head,donor.split,donor.panels??1],o.id+' storey donor unit');
   }
  });
  await test(label+' authored cuts clear details and breaks',()=>{
@@ -153,6 +165,27 @@ for(const template of input.templates){
  for(const [sx,sy]of [[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]]){
   const delta=[sx*limit*template.frontage_ft,sy*limit*template.depth_ft],p=T.stretchPlan(plan,template.stretch,delta),c=p.buildings[0];
   variants.push(p);
+  await test(label+' no derived opening below a lower-level roof '+[sx,sy],()=>{
+   const buried=[];
+   for(const o of c.openings.filter(o=>o.id.startsWith('derived-'))){
+    const w=c.walls.find(w=>w.id===o.wall),host=c.roof.sections.find(s=>s.id===o.section);
+    const level=c.levels.find(l=>l.id===(w||host).level),sill=(w?level.elevation:host.plate)+o.sill;
+    const ends=w?[-1,1].map(sign=>w.from.map((v,k)=>v+(w.to[k]-v)*(o.at+sign*o.width/2)/wallLength(w)))
+     :[-1,1].map(sign=>{const k=host.ridge==='x'?1:0,p=host.rect.slice(0,2);p[1-k]=host.rect[1-k+(o.gable==='rear'?2:0)];p[k]=o[k?'y':'x']+sign*o.width/2;return p;});
+    for(const s of c.roof.sections.filter(s=>c.levels.find(l=>l.id===s.level).elevation<level.elevation)){
+     const samples=Array.from({length:17},(_,j)=>j/16);
+     for(const k of [0,1])if(Math.abs(ends[1][k]-ends[0][k])>1e-7)
+      for(const v of [s.rect[k],(s.rect[k]+s.rect[k+2])/2,s.rect[k+2]])samples.push((v-ends[0][k])/(ends[1][k]-ends[0][k]));
+     if(samples.filter(t=>t>=0&&t<=1).some(t=>{
+      const point=ends[0].map((v,k)=>v+(ends[1][k]-v)*t);
+      if(point.some((v,k)=>v<s.rect[k]-1e-7||v>s.rect[k+2]+1e-7))return false;
+      const h=R.heightAt([{...s,overhang:0}],...point);
+      return h!==null&&h>sill-1+1e-7;
+     }))buried.push(o.id+' under '+s.id);
+    }
+   }
+   assert.deepEqual(buried,[],'buried derived openings: '+buried.join(', '));
+  });
   // A retains its existing proof-specific clearance gate. Check its gable
   // openings here too, including the rear end, at every fit.
   await test(label+' fitted cuts clear '+(label==='suburban_1990s_a'?'gable openings ':'details and breaks ')+[sx,sy],()=>{
@@ -252,8 +285,43 @@ def window_unit_regressions():
     print('ok 8 window donor frequency / tuples / exclusions / 2.0-2.49 ft fallback / default regressions', flush=True)
 
 
+def donor_fixtures():
+    # Both side runs remain 27 ft or longer, so pairs are eligible. Keep
+    # dimensions equal in the majority case to test panels in the count key.
+    outline = [[0, 0], [40, 0], [40, 30], [0, 30]]
+    def unit(width=4, panels=1, split='fixed'):
+        return dict(kind='window', width=width, sill=2, head=7, panels=panels, split=split)
+    cases = [
+        ('synthetic-default', [], [3, 3, 7.5, None, 1]),
+        ('single-before-narrower-pair', [unit(3.5, 2), unit()], [4, 2, 7, 'fixed', 1]),
+        ('panels-separate-frequency', [unit(3.5, 2), unit(3.5), unit(4), unit(4)], [4, 2, 7, 'fixed', 1]),
+        ('null-split-tie', [unit(split=None), unit(split='fixed')], [4, 2, 7, None, 1]),
+    ]
+    for name, donors, expected in cases:
+        trace = dict(id=name, **{'class': 'rectangle'}, source={}, materials={},
+                     footprint=outline, levels=[dict(id='main', elevation=0, ceiling=9, outline=outline)],
+                     stretch=dict(x=[20], y=[15]), max_stretch=.1, estimates=[],
+                     roof_sections=[], porches=[], openings={'main-w0': [
+                         dict(o, id=f'front-{i}', at=5+i*8) for i, o in enumerate(donors)]})
+        derived = derive_openings(trace)
+        yield dict(id=name, expected=expected, template=compile_trace(derived))
+
+
+def donor_fixture_regressions():
+    fixtures = list(donor_fixtures())
+    for fixture in fixtures:
+        windows = [o for o in fixture['template']['plan']['buildings'][0]['openings']
+                   if o['id'].startswith('derived-') and o['kind'] == 'window']
+        assert windows, fixture['id']
+        for o in windows:
+            assert [o['width'], o['sill'], o['head'], o.get('split'), o.get('panels', 1)] == fixture['expected'], (fixture['id'], o)
+    print('ok 4 synthetic default / single-first / panel identity / null split regressions', flush=True)
+    return fixtures
+
+
 def main():
     window_unit_regressions()
+    donor_rows = donor_fixture_regressions()
     paths = sorted((ROOT / 'static/twin/neighbourhood/templates').glob('*.json'))
     templates = [json.loads(p.read_text(encoding='utf-8')) for p in paths if not p.name.endswith('.trace.json')]
     assert set(EVIDENCE) <= {t['id'] for t in templates}, 'four new traced templates are required'
@@ -301,7 +369,7 @@ def main():
     manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
     kit['manifest'] = {k: {**v, 'files': {}} for k, v in manifest.items()}
     code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), templates=templates, kit=kit, evidence=EVIDENCE,
-                                       stretchExceptions=STRETCH_EXCEPTIONS), timeout=900)
+                                       stretchExceptions=STRETCH_EXCEPTIONS, donorFixtures=donor_rows), timeout=900)
     for line in output.splitlines():
         if not line.startswith('PLANS '):
             print(line)
