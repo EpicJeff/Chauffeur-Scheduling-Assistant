@@ -77,7 +77,8 @@ await test('slot_census_counts_inherited_wall_faces_and_single_door_parts',async
   const expected=walls.flatMap(r=>materialLines({kind:'wall',piece:tb.walls.find(w=>w.id===r.pieceId),building:tb},testPlan,kit)).filter(line=>line.current.id==='painted_siding').length;
   assert.ok(expected>0);assert.equal(inventory.find(row=>row.id==='painted_siding').count,expected);
   const d=tb.openings.find(o=>o.id===door.id);d.materials={door:{id:'wood_floor'},casing:{id:'trim'},window_frame:{id:'black_metal'}};
-  assert.equal(materialsInSelection(testPlan,[doorRef],kit).length,3);
+  const doorMaterials=materialsInSelection(testPlan,[doorRef],kit);
+  assert.equal(doorMaterials.length,4);assert.ok(doorMaterials.some(row=>row.id==='satin_nickel'));
   selection.set([doorRef]);const list=host.querySelector('[aria-label="Materials in selection"]');assert.ok(list);
   assert.ok(host.children.indexOf(list)<host.children.indexOf(host.querySelector('[data-library-slot="Door"]')));
 });

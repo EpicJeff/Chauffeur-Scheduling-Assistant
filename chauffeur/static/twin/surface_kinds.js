@@ -8,6 +8,7 @@ export const BUILTIN_LOOKS = {
   chain_link: { color: '#9da5a8', opacity: 1, roughness: 0.45, metalness: 0.65, alphaTest: 0.5, doubleSide: true },
   // Powder coat is a paint film over the metal, so it shades as a dielectric.
   black_metal: { color: '#1b1c1e', opacity: 1, roughness: 0.42, metalness: 0 },
+  satin_nickel: { color: '#b8b6b0', opacity: 1, roughness: 0.35, metalness: 1 },
 };
 
 export const builtinAlphaMode = id => BUILTIN_LOOKS[id].alphaTest > 0 ? 'cutout' : BUILTIN_LOOKS[id].transparent ? 'blend' : 'opaque';
@@ -105,6 +106,13 @@ export const KINDS = [
     "fallback": {
       "role": "door"
     },
+    "item": "opening"
+  },
+  {
+    "kind": "door_hardware",
+    "label": "Door hardware",
+    "scope": "building",
+    "fallback": { "builtin": "satin_nickel" },
     "item": "opening"
   },
   {
@@ -262,6 +270,7 @@ export const ITEM_PARTS = {
     "window_frame",
     "pane",
     "door",
+    "door_hardware",
     "garage_door"
   ],
   "porch": [

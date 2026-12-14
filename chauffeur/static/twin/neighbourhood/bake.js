@@ -7,7 +7,7 @@ import { disposeObject } from '../twin_library.js';
 const high = {
   siding:'cladding', cladding:'cladding', chimney:'cladding', roof:'roof', trim:'trim', fascia:'trim',
   casing:'trim', window_frame:'trim', soffit:'trim', glass:'glass', pane:'glass',
-  door:'door', garage_door:'garage', garage_hardware:'garage', base:'foundation',
+  door:'door', door_hardware:'trim', garage_door:'garage', garage_hardware:'garage', base:'foundation',
   foundation:'foundation', foundation_wall:'foundation', foundation_cap:'foundation',
   patio_concrete:'porch', porch_floor:'porch', porch_ceiling:'porch',
   porch_post:'porch', porch_beam:'porch', railing:'porch', lattice:'porch', screen:'porch',

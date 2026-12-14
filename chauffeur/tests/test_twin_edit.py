@@ -169,6 +169,37 @@ def scenario_openings_fit_short_walls():
             check(changed['buildings'][0]['openings'][-1]['width'] == 2, 'resize reaches both wall ends')
 
 
+def scenario_door_style_schema_validation():
+    from services import twin_model_bridge as bridge, twin_objects
+    styles = ['six_panel', 'two_panel', 'three_panel', 'four_panel', 'five_panel',
+              'flush', 'full_lite', 'half_lite', 'fifteen_lite', 'louvered']
+    check(twin_objects.SCHEMA['opening']['door_style']['choices'] == styles, 'style order')
+    plan = house()
+    building = plan['buildings'][0]
+    wall = building['walls'][0]
+    base, _ = twin_edit.apply(plan, {'op': 'add_opening', 'id': 'styled-door',
+        'building': building['id'], 'wall': wall['id'], 'at': 3, 'kind': 'door', 'door_style': 'two_panel'})
+    check(piece(base, 'styled-door')['door_style'] == 'two_panel', 'add accepts style')
+    model, _ = bridge.assemble(base)
+    for source in (base, model):
+        for style in styles:
+            for edit in ({'op': 'set', 'field': 'door_style', 'value': style},
+                         {'op': 'set_object', 'properties': {'door_style': style}}):
+                changed, _ = twin_edit.apply(source, {**edit, 'building': building['id'], 'id': 'styled-door'})
+                check(piece(changed, 'styled-door')['door_style'] == style, style)
+        for value in ('unknown', None, [], 12):
+            for edit in ({'op': 'set', 'field': 'door_style', 'value': value},
+                         {'op': 'set_object', 'properties': {'door_style': value}}):
+                expect_value_error(lambda: twin_edit.apply(source, {**edit, 'building': building['id'], 'id': 'styled-door'}))
+    candidate = {'kind': 'window'}
+    try:
+        twin_objects.update(candidate, {'door_style': 'flush'}, opening=True)
+    except ValueError as exc:
+        check(str(exc) == 'Door style belongs to a door.', str(exc))
+    else:
+        raise AssertionError('door style on a window must be refused')
+
+
 def scenario_registration_moves_every_piece_from_that_sheet():
     before = house()
     old = tr.make(0.05, origin_px=(100, 100))
@@ -818,6 +849,7 @@ if __name__ == '__main__':
                scenario_rotate_building_and_accept_ghosts,
                scenario_add_wall_and_opening,
                scenario_openings_fit_short_walls,
+               scenario_door_style_schema_validation,
                scenario_registration_moves_every_piece_from_that_sheet,
                scenario_save_logs_fixes_and_a_plain_summary,
                scenario_delete_leaves_a_tombstone,
