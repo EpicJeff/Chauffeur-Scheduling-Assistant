@@ -24,7 +24,7 @@ const b={id:'b',base:0,position:[0,0],rotation:0,
   {id:'cross',level:'upper',kind:'gable',rect:[20,6,35,24],ridge:'y',plate:21.25,pitch:10,overhang:1}
  ],extensions:[]}};
 const ft=.3048;
-for (const sameLevel of [false,true]) for (const centred of [false,true]) {
+for (const sameLevel of [false,true,'derived']) for (const centred of [false,true]) {
  const plan={schema:'chauffeur.twin.plan/2',units:'ft',site:{},materials:{},buildings:[structuredClone(b)]};
  // The proof house keeps its lowered garage on the main level rather than
  // borrowing a roof from a separate level; its raised body still meets an
@@ -34,6 +34,7 @@ for (const sameLevel of [false,true]) for (const centred of [false,true]) {
   body.levels=body.levels.filter(l=>l.id!=='garage');
   body.levels[0].outline=[[0,0],[20,0],[20,6],[40,6],[40,40],[20,40],[20,29],[0,29]];
   body.roof.sections[0].level='main';
+  if(sameLevel==='derived')delete body.roof.sections[0].level;
   body.rooms=[{id:'sunken-garage',level:'main',polygon:rect(0,0,20,29),floor_offset_ft:-3.25}];
   body.walls[0].to=[22,6];
   body.walls.push({...body.walls[0],id:'front-away',from:[22,6],to:[40,6]});
@@ -71,7 +72,7 @@ for (const sameLevel of [false,true]) for (const centred of [false,true]) {
    for(const z of samples)
     assert.ok(ray(19,y,z,1,0).length,`garage to gable carry hole at 20,${y},${z}`);
   }
-  console.log('ok ordinary garage/body contact, '+(sameLevel?'same-level lowered roof, ':'borrowed roof, ')+(centred?'centred':'legacy')+' wall faces');
+  console.log('ok ordinary garage/body contact, '+(sameLevel==='derived'?'derived-level lowered roof, ':sameLevel?'same-level lowered roof, ':'borrowed roof, ')+(centred?'centred':'legacy')+' wall faces');
   console.log('ok old saved wall-cap bake inputs are stale, '+(centred?'centred':'legacy')+' wall faces');
  } finally {disposeBuiltTwin(out);}
 }
