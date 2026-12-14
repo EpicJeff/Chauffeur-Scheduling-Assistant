@@ -1,107 +1,41 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1950-1980",
     "notes": "Low roof, broad single-storey block and attached front garage."
   },
-  "main": {
-    "storeys": [
-      [
-        1,
-        1
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "hip",
-          1
-        ],
-        [
-          "gable",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "along",
-          1
-        ]
-      ],
-      "pitch": [
-        3,
-        5
-      ],
-      "eave_ft": [
-        0.75,
-        1.5
-      ]
-    }
-  },
-  "parts": [
-    {
-      "role": "garage",
-      "chance": 1,
-      "side": [
-        [
-          "front-left",
-          1
-        ],
-        [
-          "front-right",
-          1
-        ]
-      ],
-      "width": [
-        0.32,
-        0.46
-      ],
-      "depth": [
-        0.65,
-        0.85
-      ],
-      "storeys": [
-        [
-          1,
-          1
-        ]
-      ],
-      "roof": {
-        "form": [
-          [
-            "gable",
-            1
-          ]
-        ],
-        "ridge": [
-          [
-            "along",
-            1
-          ]
-        ],
-        "pitch": [
-          3,
-          4
-        ],
-        "eave_ft": [
-          0.75,
-          1.5
-        ]
-      }
-    }
-  ],
   "cladding": {
     "lower": [
       [
         "brick",
         1
+      ],
+      [
+        "brick_brown",
+        0.65
+      ],
+      [
+        "brick_buff",
+        0.55
+      ],
+      [
+        "painted_brick",
+        0.2
       ]
     ],
     "upper": [
       [
         "lap_siding",
         1
+      ],
+      [
+        "lap_siding_smooth",
+        0.7
+      ],
+      [
+        "dutch_lap",
+        0.6
       ]
     ],
     "split": [
@@ -206,6 +140,10 @@
         [
           "brick",
           1
+        ],
+        [
+          "brick_brown",
+          0.5
         ]
       ]
     },
@@ -260,5 +198,222 @@
     "jitter": 0.06
   },
   "id": "ranch",
-  "name": "Ranch"
+  "name": "Ranch",
+  "compositions": [
+    {
+      "weight": 3,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.68,
+            0.68
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            0.78,
+            0.78
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "hip",
+                1
+              ],
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              3,
+              5
+            ],
+            "eave_ft": [
+              0.75,
+              1.5
+            ]
+          }
+        },
+        {
+          "role": "garage",
+          "chance": 1,
+          "width": [
+            0.32,
+            0.32
+          ],
+          "setback_ft": [
+            -6,
+            -2
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              3,
+              4
+            ],
+            "eave_ft": [
+              0.75,
+              1.5
+            ]
+          }
+        }
+      ],
+      "back": []
+    },
+    {
+      "weight": 1,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.68,
+            0.68
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            0.78,
+            0.78
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "hip",
+                1
+              ],
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              3,
+              5
+            ],
+            "eave_ft": [
+              0.75,
+              1.5
+            ]
+          }
+        },
+        {
+          "role": "garage",
+          "chance": 1,
+          "width": [
+            0.32,
+            0.32
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              3,
+              4
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          },
+          "side_entry": 1
+        }
+      ],
+      "back": []
+    }
+  ]
 }

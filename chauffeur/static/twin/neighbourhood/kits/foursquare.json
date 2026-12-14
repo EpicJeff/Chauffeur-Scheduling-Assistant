@@ -1,46 +1,19 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1900-1930",
     "notes": "Two full storeys, broad hip roof, single hip dormer and full-width porch."
   },
-  "main": {
-    "storeys": [
-      [
-        2,
-        1
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "hip",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "along",
-          1
-        ]
-      ],
-      "pitch": [
-        4,
-        6
-      ],
-      "eave_ft": [
-        1.5,
-        2.5
-      ]
-    }
-  },
-  "parts": [],
   "cladding": {
     "lower": [
       [
         "lap_siding",
         1
+      ],
+      [
+        "lap_siding_smooth",
+        0.7
       ]
     ],
     "upper": null,
@@ -56,6 +29,10 @@
     [
       "asphalt_shingle",
       1
+    ],
+    [
+      "three_tab",
+      0.4
     ]
   ],
   "openings": {
@@ -142,6 +119,10 @@
         [
           "brick",
           1
+        ],
+        [
+          "brick_brown",
+          0.5
         ]
       ]
     },
@@ -194,5 +175,114 @@
     "jitter": 0.06
   },
   "id": "foursquare",
-  "name": "American foursquare"
+  "name": "American foursquare",
+  "compositions": [
+    {
+      "weight": 1,
+      "mirror": 0,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            1,
+            1
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            0.78,
+            0.78
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "hip",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              4,
+              6
+            ],
+            "eave_ft": [
+              1.5,
+              2.5
+            ]
+          }
+        }
+      ],
+      "back": [
+        {
+          "role": "ell",
+          "chance": 1,
+          "width": [
+            0.55,
+            0.55
+          ],
+          "depth": [
+            0.35,
+            0.35
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "hip",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              4,
+              6
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          },
+          "behind": 0,
+          "align": [
+            [
+              "left",
+              1
+            ]
+          ]
+        }
+      ]
+    }
+  ]
 }

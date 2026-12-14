@@ -17,7 +17,7 @@ for(const change of ['atlas version','generator version','material alpha','mater
    const key=d.controller.state().key,m=d.server.manifests.get(key),v={round:42};
    assert.ok(m.keyInputs);assert.match(output(d).textContent,/^Lighting is up to date · Grid \d+ points, \d+ KB$/);
    if(change==='atlas version')m.keyInputs.atlas='reach-atlas-11';
-   if(change==='generator version')m.keyInputs.generator='before-drip-line';
+   if(change==='generator version')m.keyInputs.generator='porch-framing-1';
    if(change==='material alpha')v.materialManifest={library:{revision:1,params:{alpha_mode:'cutout'}}};
    if(change==='material reach')v.materialManifest={library:{revision:2,params:{tint:'#112233'}}};
    if(change==='stage')v.stage={centre:[0,0],radius:400};

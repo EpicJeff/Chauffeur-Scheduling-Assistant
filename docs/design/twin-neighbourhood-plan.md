@@ -150,3 +150,104 @@ Server style read returns kit weights + palette hints; plan-only fallback mix; d
 ### Task 14 (carried): geometry worker and cache (Codex)
 ### Task 25: looks, cost and land piece 1 (manager)
 Demo house with real massing; looks on demo and the owner's house; capabilities; review; land.
+
+## Revision 5 (owner, 2026-12-13): volumes and photo-read styles
+
+Pieces 0 to 3 have landed: piece 0, "Starter style kits", and "24 house styles and the style mix". Task 25 is split into the closing tasks of pieces 4 and 5. Gemini is back on Sun 13 Dec at 22:13 for reviews and visual work; until then Claude reviews Codex work.
+
+### Task 26: kit v2 contract (manager)
+- **`kit.js`:**
+  - `KIT_VERSION 2`, `VOLUME_ROLES`, and the `volumes`/`compositions` schema in `kitProblems`;
+  - `upgradeKit(v1)` turns a v1 kit into one composition;
+  - `houseFromKit(kit, outline, seed)` takes the real outline;
+  - `outlineRects(outline)` cuts a rectilinear L, T or U outline (at most 12 points after 1 ft simplification) into rectangles;
+  - `fitComposition(comp, outline, key)` keeps area within ±15%, frontage within ±10% and a step-out of at most min(8 ft, 20% of depth);
+  - `volumeProblems(spec)` checks overlap after placing, attachment and tolerance.
+- **The spec** gains `volumes`, each with a rect, role, storeys, roof, `floor_ft` and `side_entry`.
+- **Audit:** how a level elevation offset works today (`twin_generator.js` levels), which decides whether `floor_ft` becomes a level elevation or a second building.
+- **Tests:** `tests/test_twin_neighbourhood_kit_js.py`, extended.
+
+### Task 27: volumes into twin plans (Codex)
+- **`types.js`:**
+  - passes `f.outline` to `houseFromKit`;
+  - `blocksFromSpec` and `specPlan` build one section per volume at its own plate and level, garage doors on the garage volume's street or side face, and porches on the face of the volume they name;
+  - the type signature includes the composition.
+- **Generator follow-ups from task 22:** S3 `>= .6D-.25` is superseded if the side-part threshold goes; N1 to N5.
+- **Tests:** `test_twin_neighbourhood_types_js.py`, the view and bake gates, the dense budgets (High 350k, Low 50k realistic).
+
+### Task 28: 24 kits as compositions, gallery (Codex + manager)
+- Each kit gets 1 to 4 compositions in its own idiom. Examples:
+  - ranch with an end garage stepped forward;
+  - cape with a breezeway;
+  - split-level with a raised wing;
+  - colonial with a set-back side wing.
+- A distinctness test.
+- I judge the gallery: 3 seeds each, with the map outline drawn.
+
+### Task 29: composition editor (Codex)
+- The drawer kit card shows each composition as a small plan.
+- Volume rows (role, storeys, roof form, setback, width) can be edited, added and removed, and are saved on the household's own copy of the kit.
+- Never overwritten by a read.
+
+### Task 14 (carried): geometry worker and cache (Codex)
+
+### Task 30: looks, cost and land piece 4 (manager)
+- Looks: the demo street and the owner's house, the wrap porch forced on, the map outline against the house, and the dark neighbours on the owner's plan.
+- The cost table and Low headroom.
+- A new capabilities entry with the bump.
+- Review, then `land --piece "Houses with real shapes"`.
+
+### Task 31: photo reader into kits (Codex)
+- `services/neighbourhood_kit_read.py`: structure and detail through `house_photo_structure.py`, then a code mapping to kit v2.
+- A route to add a street photo; the kit joins the mix with an edit card.
+- Recorded-read fixtures from public-domain images, and replay tests.
+- Metered as `neighbourhood-style`.
+
+### Task 32: library re-read from public-domain photos (manager + Codex)
+- 2 or 3 HABS or Commons public-domain or CC0 photos per style. Each URL and licence goes in the kit's `source`.
+- Reads are merged into ranges, then hand-checked in the gallery and side by side with the photos.
+- The photos are never committed.
+
+### Task 33: looks, cost and land piece 5 (manager)
+
+## Revision 6 (owner, 2026-12-13): styles as traced template plans
+
+Tasks 28 and 29 are superseded (28's work is committed as 59c0232f and retired in task 39). Task 30 becomes task 40. Pieces 5 to 7 keep tasks 31 to 33 and 15, with the reader writing template plans.
+
+### Task 34: template contract (manager)
+- `static/twin/neighbourhood/templates.js`: the template header schema (`class`, `frontage_ft`, `depth_ft`, `street_face`, `stretch: {x: [ft...], y: [ft...]}`, `optional: [{id, chance, elements}]`, `source: {kind, url, licence, era, note}`), `templateProblems`, `stretchPlan(plan, header, sx, sy)` (walls, openings, roof sections, porches and chimneys move at stretch lines; openings keep sizes; windows re-spaced; ±25%), `pickTemplate(templates, outline, key)` (class, aspect, area ±15%).
+- Audit first: which plan records a template needs (dormers, cross gables, porches and options, awnings, chimneys, garage doors, cladding split, shutters) and how each moves under a stretch.
+- Tests: `tests/test_twin_neighbourhood_templates_js.py`.
+
+**Proof first (owner, 2026-12-13).** Tasks 35 and 36 now prove one plan before any scaling: task 41 sources one 1990s suburban house against the quality bar, task 42 traces it and shows it in the editor, beside its photo, stretched and on the street. Task 35 (all styles) and the rest of 36 wait for the owner's verdict on task 42.
+
+### Task 41: one source, scored (Claude job)
+- 1990s suburban: up to 3 candidates (OSM footprint + Commons photo), each scored on the six lines of the quality bar; recommend one. Report only.
+
+### Task 42: one template end to end (Codex, then manager)
+- `stretchPlan` over every coordinate field; `tools/neighbourhood_template.py`; the chosen source traced as one template; the template opens in the editor through the normal house path; tests that it normalizes, bakes and stretches to 0.8x and 1.2x frontage without an opening, dormer, chimney or porch crossing a stretch line.
+- Manager: render beside the photo, at both stretches and on the demo street; `em.py show`; owner verdict.
+
+### Task 35: sources (Claude job, then manager)
+- After task 42 is accepted. Per style, 3 to 5 sources meeting the era rule (at least 60% 1980 to today, about 25% 1960 to 1980, at most 15% older): OSM footprints from post-1980 subdivisions, Commons PD/CC0/CC-BY photos, US government designs; older from PD plan books and HABS. URL, licence and era each. Styles with no modern source flagged. Style list rebalanced (default weights; up to 4 modern styles added: transitional, builder craftsman revival, modern prairie, 2000s two-storey).
+- Output: `work/sources.json` (in the build folder), then the owner sees the era split.
+
+### Task 36: template helper and first style end to end (Codex)
+- `tools/neighbourhood_template.py`: writes standard plan records from a traced description (footprint polygon, levels, roof sections and dormers, openings per wall, porch, chimney, garage), validated by `services.twin_plan.normalize`.
+- First style: 1990s suburban, 3 templates from task 35 sources. Gallery beside sources (manager).
+
+### Task 37: neighbours built from templates (Codex)
+- `types.js`: `houseTypes` picks templates through the kit, stretches, applies optional elements and palette; `specPlan` no longer reached. Bake and view unchanged.
+- Tests: types, bake quality gate on every template, view budgets, hand-made parity.
+
+### Task 38: author all styles (Codex, batches of 6 styles; manager gallery per batch)
+- Footprint variety and dormer tests per style.
+
+### Task 39: Edit in the editor, and retire the volume path (Codex)
+- Audit how the editor loads a document; the style card's "Edit in the editor" opens a template as a scratch house; Save writes a household copy of the style.
+- Remove `specPlan`, compositions, union-wall bands and the `neighbourhoodType` generator gates; hand-made parity.
+
+### Task 14 (carried): geometry worker and cache (Codex)
+
+### Task 40: looks, cost and land piece 4 (manager)
+- Demo street and the owner's house in the owner's views; cost table; Low headroom; new capabilities entry with the bump; review; `land --piece "Houses from real plans"`.

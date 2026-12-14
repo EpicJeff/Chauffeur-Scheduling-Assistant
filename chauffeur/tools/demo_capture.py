@@ -1570,7 +1570,7 @@ def _capture_sky_orbit(page, save, goto_surface, out):
              ('twin-sky-orbit-lookup', 'ground', math.radians(70)))
     goto_surface(page, 'twin-sky-orbit', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
     with _shot_stage('twin-sky-orbit', 'high summer sun'):
-        page.evaluate('(iso) => window.__twin.setClock(iso)', SKY_ORBIT_CLOCK)
+        page.evaluate('(iso) => window.__twin.setClock(iso, {shadows: true})', SKY_ORBIT_CLOCK)
     # Program cost of the new reach alone: the old lowest orbit (.46 pi) first, then the ground.
     for label, polar in (('settled-default', math.pi * .36), ('old-limit', math.pi * .46), ('ground-first', 'ground')):
         with _shot_stage('twin-sky-orbit', 'sky orbit program probe'):
@@ -1582,7 +1582,7 @@ def _capture_sky_orbit(page, save, goto_surface, out):
         save(page, still, True)
     goto_surface(page, 'twin-sky-orbit', 'house/twin?tier=low&test=1&panel=true&kiosk=true')
     with _shot_stage('twin-sky-orbit', 'high summer sun, low tier'):
-        page.evaluate('(iso) => window.__twin.setClock(iso)', SKY_ORBIT_CLOCK)
+        page.evaluate('(iso) => window.__twin.setClock(iso, {shadows: true})', SKY_ORBIT_CLOCK)
     for still, polar, tilt in poses:
         with _shot_stage(still, 'sky orbit pose, low tier'):
             stats = page.evaluate(SKY_ORBIT_POSE, dict(polar=polar, tilt=tilt))
@@ -1642,7 +1642,7 @@ def _capture_first_person(page, save, goto_surface, out):
     for tier in ('high', 'low'):
         goto_surface(page, 'twin-first-person', f'house/twin?tier={tier}&test=1&panel=true&kiosk=true')
         with _shot_stage('twin-first-person', f'noon, {tier} tier'):
-            page.evaluate('(iso) => window.__twin.setClock(iso)', SKY_ORBIT_CLOCK)
+            page.evaluate('(iso) => window.__twin.setClock(iso, {shadows: true})', SKY_ORBIT_CLOCK)
         for still, room, at in (('twin-first-person-overview', None, None), *FIRST_PERSON_POSES):
             with _shot_stage(still, f'first person pose, {tier} tier'):
                 stats = page.evaluate(FIRST_PERSON_POSE, dict(room=room, at=at))
@@ -1695,7 +1695,7 @@ def _capture_robot_mower(page, save, goto_surface, out, iso):
     goto_surface(page, 'twin-robot-mower', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
     cost = {}
     with _shot_stage('twin-robot-mower', 'mower and dock daylight cost and framing'):
-        page.evaluate('(iso) => window.__twin.setClock(iso)', iso)
+        page.evaluate('(iso) => window.__twin.setClock(iso, {shadows: true})', iso)
         cost['default'] = page.evaluate(ROBOT_MOWER_COST, False)
         if cost['default'].get('mower_nodes', 0) < 2:
             raise RuntimeError('robot mower cost probe found no mower and dock nodes')
@@ -2480,7 +2480,7 @@ def _capture_twin_daylight(desktop, shots, save, goto_surface, out, now):
         name = next(n for n in ('twin-overview', 'twin-gutters', 'twin-awning-garden', 'twin-eave-streams') if n in shots)
         goto_surface(desktop, name, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
         with _shot_stage(name, 'twin daylight'):
-            desktop.evaluate('(iso) => window.__twin.setClock(iso)', now.replace(hour=12, tzinfo=timezone.utc).isoformat())
+            desktop.evaluate('(iso) => window.__twin.setClock(iso, {shadows: true})', now.replace(hour=12, tzinfo=timezone.utc).isoformat())
         if 'twin-overview' in shots:
             with _shot_stage('twin-overview', 'overview framing'):
                 desktop.evaluate('(pose) => window.__twin.setCameraState(pose)', OVERVIEW_CAMERA)
@@ -3392,7 +3392,7 @@ def _capture_pages(served, data, token, out, shots):
                     setup_page(page)
                     goto_surface(page, 'twin-plant-species', f'house/twin?tier={tier}&test=1&panel=true&kiosk=true')
                     # Mid-July (12:00 UTC is morning local), so the deciduous species is in leaf.
-                    page.evaluate('(iso) => window.__twin.setClock(iso)', now.replace(month=7, day=15, hour=12, tzinfo=timezone.utc).isoformat())
+                    page.evaluate('(iso) => window.__twin.setClock(iso, {shadows: true})', now.replace(month=7, day=15, hour=12, tzinfo=timezone.utc).isoformat())
                     for frame, pose in (('overview', OVERVIEW_CAMERA), ('close', PLANT_SPECIES_CLOSE_CAMERA)):
                         still = f'twin-plant-species-{tier}-{frame}'
                         with _shot_stage('twin-plant-species', still):

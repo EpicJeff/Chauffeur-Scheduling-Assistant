@@ -1,97 +1,19 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1985-2000",
     "notes": "Two-storey vinyl-like lap siding with shuttered windows and a front gable two-door garage."
   },
-  "main": {
-    "storeys": [
-      [
-        2,
-        1
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "gable",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "along",
-          1
-        ]
-      ],
-      "pitch": [
-        5,
-        8
-      ],
-      "eave_ft": [
-        0.5,
-        1
-      ]
-    }
-  },
-  "parts": [
-    {
-      "role": "garage",
-      "chance": 1,
-      "side": [
-        [
-          "front-left",
-          1
-        ],
-        [
-          "front-right",
-          1
-        ]
-      ],
-      "width": [
-        0.6,
-        0.76
-      ],
-      "depth": [
-        0.5,
-        0.7
-      ],
-      "storeys": [
-        [
-          1,
-          1
-        ]
-      ],
-      "roof": {
-        "form": [
-          [
-            "gable",
-            1
-          ]
-        ],
-        "ridge": [
-          [
-            "across",
-            1
-          ]
-        ],
-        "pitch": [
-          5,
-          7
-        ],
-        "eave_ft": [
-          0.5,
-          1
-        ]
-      }
-    }
-  ],
   "cladding": {
     "lower": [
       [
         "lap_siding",
         1
+      ],
+      [
+        "dutch_lap",
+        0.6
       ]
     ],
     "upper": null,
@@ -189,6 +111,10 @@
         [
           "brick",
           1
+        ],
+        [
+          "brick_brown",
+          0.5
         ]
       ]
     },
@@ -245,5 +171,214 @@
     "jitter": 0.06
   },
   "id": "suburban_1990s",
-  "name": "1990s suburban"
+  "name": "1990s suburban",
+  "compositions": [
+    {
+      "weight": 3,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.43,
+            0.43
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              5,
+              8
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        },
+        {
+          "role": "garage",
+          "chance": 1,
+          "width": [
+            0.57,
+            0.57
+          ],
+          "setback_ft": [
+            -8,
+            -4
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              5,
+              7
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        }
+      ],
+      "back": []
+    },
+    {
+      "weight": 1,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.43,
+            0.43
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              5,
+              8
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        },
+        {
+          "role": "garage",
+          "chance": 1,
+          "width": [
+            0.57,
+            0.57
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              5,
+              7
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          },
+          "side_entry": 1
+        }
+      ],
+      "back": []
+    }
+  ]
 }

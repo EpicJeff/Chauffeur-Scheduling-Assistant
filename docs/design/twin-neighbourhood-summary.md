@@ -1,30 +1,30 @@
-# The neighbourhood: revision 4 summary (for approval)
+# The neighbourhood: revision 6 summary (for approval)
 
-Full design: `docs/design/twin-neighbourhood.md`, section "Revision 4".
+Full design: `docs/design/twin-neighbourhood.md`, section "Revision 6". Pieces 0 to 3 have landed: streets and land, the starter kits, and the 24 styles with the mix.
 
-**Problem.** Houses generated with no reference lack variety and character. The generator's vocabulary is thin: 6 massing shapes, 4 roof kinds, metal roofs only, no shingle or lap siding.
+**Problem.** The styles still read as rectangles, there are no dormers, and the neighbourhood uses only a couple of the editor's features. The cause is that the neighbourhood has its own small house generator, and every editor feature would have to be rebuilt inside it. You asked why we don't use the house generator we already have. This revision does.
 
-**One spec, the style kit.** Massing parts, roof form and pitch per part, cladding per facade and storey, openings per facade, chimney, porch, garage, palette, with seeded ranges. Every house is built from a kit.
+**Every style becomes 3 to 5 real house plans.**
+- Each is an ordinary twin plan, the same thing you draw in the editor: walls, openings, roofs with dormers and cross gables, porches with their options, chimneys, garage doors, awnings, cladding splits, shutters.
+- Most are not rectangles. Each style has at most one plain box, and only boxy styles (foursquare, modern) get one. The rest have front offsets or bump-outs (bays, entry projections, garages forward or back) and a jog or ell at the back.
+- Dormer styles (Cape Cod, Dutch colonial, bungalow, craftsman, shingle cottage, Tudor, foursquare, saltbox) show dormers on most plans.
+- The style keeps its colours, materials and opening styles.
 
-**Three sources of kits.**
-1. **Built-in library.** About 24 North American styles: ranch, split-level, Cape Cod, colonial, Dutch colonial, saltbox, craftsman, foursquare, Tudor, mid-century, farmhouse, suburban and others. Authored once from public-domain photos; kits only ship.
-2. **Your twin's style read.** It now picks a weighted mix of library kits. The mix shows in the drawer and you can edit it by hand.
-3. **Your photos.**
-   - Add a typical house as a new street style.
-   - Or attach 1 to 3 photos to a specific neighbour. That house is then built from its own photo-read kit, on its real footprint, at full detail.
-   - A similarity check renders it from the photo's viewpoint and corrects it (up to 2 rounds). The gate: blind photo-matching at 80% or better.
-   - Every kit and photo house has a hand edit card.
-   - Photos stay on this PC, apart from the vision call.
+**Traced from real houses, mostly modern (your rule).** At least 60% of the plans come from 1980 to today, about 25% from 1960 to 1980, and at most 15% from earlier. Modern ones combine real map footprints from recent subdivisions with open-licence street photos, plus published government designs. Builder plans are copyrighted, so they are not copied. Older ones come from public-domain plan books and Library of Congress drawings. Each plan records its source, and the gallery shows it beside that source.
 
-**Generator additions.** Gambrel and saltbox roofs, chimneys, split cladding per wall (for example brick to the sill), shutters, and shingle, tile and lap-siding materials. Each is a normal editor piece you can use on your own house too.
+**Fit to each lot.**
+- A plan is picked by the map footprint's shape and proportions, then turned to the street and mirrored.
+- Walls stretch at set lines rather than scaling, so doors, windows and dormers keep real sizes, within ±25% per axis. Area stays within 15% of the map footprint.
+- Each lot varies the plan, mirror, stretch, colours, materials and optional porch, dormers, shutters, chimney and awning.
 
-**Checks.**
-- I build it against your real house and describe it in words; no pictures, because shown pictures use demo data only.
-- A new, more complex demo house for the pictures I post.
-- A gallery of every kit.
-- The cost budget as before.
+**Hand path.** Any style's plan opens in the twin editor with every tool. Saving keeps a household copy of the style; the built-in stays.
+
+**What goes.** The neighbourhood's own generator code (volumes, from tasks 27 and 28) is removed before landing. Hand-drawn houses stay exactly as they are.
 
 **Pieces.**
-1. **Streets, houses and land:** the library, the generator additions, and the twin-picked mix.
-2. **Your neighbourhood from photos.**
-3. **Woods, plants and birds.**
+4. **Houses from real plans:** 24 styles × 3 to 5 plans, fit and stretch, Edit in the editor, background building, looks and cost.
+5. **Styles from photos:** the photo reader now writes plans.
+6. **This house from photos.**
+7. **Woods, plants and birds.**
+
+**Estimate.** About 18 h likely, 30 h worst, on top of what's built.

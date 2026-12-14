@@ -1,45 +1,10 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1900-1935",
     "notes": "Deep front gable, masonry base and broad porch with craftsman entry."
   },
-  "main": {
-    "storeys": [
-      [
-        1,
-        1
-      ],
-      [
-        1.5,
-        2
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "gable",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "across",
-          1
-        ]
-      ],
-      "pitch": [
-        5,
-        8
-      ],
-      "eave_ft": [
-        0.75,
-        1.5
-      ]
-    }
-  },
-  "parts": [],
   "cladding": {
     "lower": [
       [
@@ -55,6 +20,10 @@
       [
         "shingle_siding",
         1
+      ],
+      [
+        "lap_siding_smooth",
+        0.7
       ]
     ],
     "split": [
@@ -73,6 +42,14 @@
     [
       "asphalt_shingle",
       1
+    ],
+    [
+      "three_tab",
+      0.4
+    ],
+    [
+      "cedar_shake",
+      0.2
     ]
   ],
   "openings": {
@@ -159,6 +136,10 @@
         [
           "brick",
           1
+        ],
+        [
+          "brick_brown",
+          0.5
         ]
       ]
     },
@@ -217,5 +198,114 @@
     "jitter": 0.06
   },
   "id": "craftsman",
-  "name": "Craftsman"
+  "name": "Craftsman",
+  "compositions": [
+    {
+      "weight": 1,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            1,
+            1
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            0.75,
+            0.75
+          ],
+          "storeys": [
+            [
+              1.5,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              5,
+              8
+            ],
+            "eave_ft": [
+              0.75,
+              1.5
+            ]
+          }
+        }
+      ],
+      "back": [
+        {
+          "role": "ell",
+          "chance": 1,
+          "width": [
+            0.55,
+            0.55
+          ],
+          "depth": [
+            0.4,
+            0.4
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              4,
+              6
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          },
+          "behind": 0,
+          "align": [
+            [
+              "left",
+              1
+            ]
+          ]
+        }
+      ]
+    }
+  ]
 }

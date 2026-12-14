@@ -1,4 +1,4 @@
-"""Vetted twin assets and style kits, with an atomic fetch-once disk cache."""
+"""Vetted twin assets and style kits, with an atomic generate/fetch-once cache."""
 import json
 import os
 from pathlib import Path
@@ -13,6 +13,7 @@ from services import twin_objects
 _ROOT = Path(__file__).resolve().parent.parent
 _LOCK = threading.Lock()
 _ASSET_LOCKS: dict[str, threading.Lock] = {}
+_AUTHORED_GENERATION = threading.Semaphore(1)
 _urlopen = urlopen
 # The size range a placed item may take, as a factor of the asset's own size.
 ITEM_SCALE = tuple(twin_objects.SCHEMA['common']['scale'][key] for key in ('min', 'max'))
@@ -87,19 +88,22 @@ def normalize_material_slot(value, *, validate_id=True):
 
 
 def ensure(asset_id: str) -> str:
-    """Return the complete asset directory; failed downloads publish nothing."""
+    """Return the complete asset directory; failed generation/download publishes nothing."""
     from services import twin_store
     assets = manifest()
     asset = assets[asset_id]
     library = Path(twin_store.DATA_DIR) / 'library'
-    target = library / asset_id
+    # Authored images are immutable per recipe revision. Keep earlier cache
+    # directories intact while a new revision is generated/published atomically.
+    revision = asset.get('recipe_revision', 0) if asset.get('source') == 'authored' else 0
+    target = library / (f'{asset_id}-r{revision}' if revision else asset_id)
     # Published directories are complete (atomic rename below). Cached reads
     # never wait for an unrelated asset's download or even the lock registry.
     if target.is_dir():
         return str(target)
     with _LOCK:
         asset_lock = _ASSET_LOCKS.setdefault(asset_id, threading.Lock())
-    # Sync routes run in worker threads: serialize only the same asset.
+    # Sync routes run in worker threads: serialize publication of the same asset.
     with asset_lock:
         if target.is_dir():
             return str(target)
@@ -108,12 +112,18 @@ def ensure(asset_id: str) -> str:
             staged = library / f'.{asset_id}-{uuid.uuid4().hex}.tmp'
             staged.mkdir()
             try:
-                for name, url in asset['files'].items():
-                    destination = Path(staged) / name
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    request = Request(url, headers={'User-Agent': 'Chauffeur-Twin/1.0'})
-                    with _urlopen(request, timeout=15) as response:
-                        destination.write_bytes(response.read())
+                if asset.get('source') == 'authored':
+                    from services.twin_texture_recipes import generate
+                    # Recipe arrays are large; bound memory across distinct ids.
+                    with _AUTHORED_GENERATION:
+                        generate(asset_id, staged)
+                else:
+                    for name, url in asset['files'].items():
+                        destination = Path(staged) / name
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        request = Request(url, headers={'User-Agent': 'Chauffeur-Twin/1.0'})
+                        with _urlopen(request, timeout=15) as response:
+                            destination.write_bytes(response.read())
                 # Same-filesystem rename exposes all files together, including
                 # the textures/ directory referenced by a model's glTF.
                 os.rename(staged, target)

@@ -49,7 +49,7 @@ import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
 import { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
-import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight } from './twin_roof.js';
+import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight, visibleRoofAt } from './twin_roof.js';
 export { FT } from './twin_light_math.js';
 export { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
 export const PICK_LAYER = 31;
@@ -1620,6 +1620,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const lowered = childrenOnly || openingOnly ? [] : (b.rooms || []).filter(r => r.level === first.id && r.state !== 'ghost' && r.floor_offset_ft);
     const supportedGroups = new Map(), supportedLevels = new Map(), supportCuts = new Map();
     const storeyRoofs = new Map();
+    // A half-storey gambrel starts at its floor, rather than above it. Its
+    // owning walls follow that roof; a neighbouring lower gambrel does not.
+    const wallRoofInStorey = (s, l) => roofInStorey(s, l)
+      || (plan.neighbourhoodType && s.gambrel && s.level === l.id && Math.abs(s.plate - l.elevation) < .001);
     let floorCutters = null, interior = null, envelope = { gables: [], positions: new Float32Array(0) };
     let exclude = [], roofLayers = envelope, visibleRoof = envelope, roofGroups = [];
     let allEnvelope = envelope, allRoofLayers = envelope;
@@ -1645,7 +1649,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         roofLayers = null;
       }
       // Wall-only contexts are useful cache hits even before a gable needs layers.
-      if (gableSections?.size && !roofLayers) {
+      if (!roofLayers) {
         floorCutters ||= roofFloorCutters(b);
         interior ||= roofInteriors(ordered, floorCutters);
         const cuts = sections.map(s => ordered.filter(l => l.elevation >= s.plate)
@@ -1657,7 +1661,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       allRoofLayers = roofLayers && { ...roofLayers, section: supportedSections.length
         ? Int32Array.from(roofLayers.section, i => sectionIndices[i]) : roofLayers.section };
       for (const l of neededLevels) {
-        const own = sections.filter(s => roofInStorey(s, l));
+        const own = sections.filter(s => wallRoofInStorey(s, l));
         let positions = storeyPositions.get(l.id);
         if (!positions) {
           yield 'storey-roof';
@@ -1735,7 +1739,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     allEnvelope = combinedRoof('visibleRoof'); allRoofLayers = combinedRoof('roofLayers');
     for (const l of ordered) {
       yield 'storey-roof';
-      const own = sections.filter(s => roofInStorey(s, l));
+      const own = sections.filter(s => wallRoofInStorey(s, l));
       storeyRoofs.set(l.id, { sections: own,
         ceilingSections: sections.filter(s => s.plate > l.elevation + .5),
         positions: new Float32Array([...roofEnvelope(own, { interior }).walled.positions, ...envelope.positions]),
@@ -1802,7 +1806,31 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       model.traverse(object => { if (object.isMesh) mesh(group, object.geometry, object.material, object); });
     };
     const roofHeight = (x, y) => heightAt(sections, x, y) ?? Infinity;
-    const roofGeometry = (positions, verticalUvs = false) => {
+    // Plan-space normal (z up), clockwise eave tangent and true uphill feet.
+    // Share a frame across coplanar triangles, including separate finish slots;
+    // a triangulation diagonal must never restart a course at its own low point.
+    const roofUvPlanes = positions => {
+      const planes = [];
+      for (let i = 0; i < positions.length; i += 9) {
+        const a = positions.slice(i + 3, i + 6).map((v, k) => v - positions[i + k]);
+        const b = positions.slice(i + 6, i + 9).map((v, k) => v - positions[i + k]);
+        const raw = [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+        const len = Math.hypot(...raw);
+        if (len < 2e-8) continue;
+        const n = raw.map(v => v / len), h = Math.hypot(n[0], n[1]);
+        if (n[2] <= .02 || h < Math.sin(2 * Math.PI / 180)) continue;
+        const offset = n.reduce((sum, v, k) => sum + v * positions[i + k], 0);
+        let plane = planes.find(p => Math.hypot(...p.n.map((v, k) => v - n[k])) < 1e-5 && Math.abs(p.offset - offset) < 1e-4);
+        if (!plane) {
+          plane = { n, offset, dx: n[0]/h, dy: n[1]/h, minV: Infinity };
+          planes.push(plane);
+        }
+        for (let j = i; j < i + 9; j += 3)
+          plane.minV = Math.min(plane.minV, -(positions[j]*plane.dx + positions[j+1]*plane.dy) / plane.n[2]);
+      }
+      return planes;
+    };
+    const roofGeometry = (positions, verticalUvs = false, planes = null) => {
       // Clipping can repeat an endpoint, or collapse a tiny sliver when stored
       // as Float32. Reject it in the same precision used by the final mesh.
       const triangles = [];
@@ -1831,6 +1859,22 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         for (let j = i; j < i + 9; j += 3) {
           uv[j / 3 * 2] = (positions[j] * run[0] + positions[j + 1] * run[1]) / len;
           uv[j / 3 * 2 + 1] = positions[j + 2];
+        }
+      }
+      else {
+        planes ||= roofUvPlanes(positions);
+        for (let i = 0; i < positions.length; i += 9) {
+          // All three vertices must lie on the plane. This also keeps vertical
+          // fascia and downward-facing undersides on their existing UV path.
+          const a = positions.slice(i+3, i+6).map((v,k) => v-positions[i+k]);
+          const b = positions.slice(i+6, i+9).map((v,k) => v-positions[i+k]);
+          if (a[0]*b[1]-a[1]*b[0] <= 0) continue;
+          const plane = planes.find(p => [0,3,6].every(j => Math.abs(p.n.reduce((s,v,k) => s+v*positions[i+j+k],0)-p.offset) < 1e-4));
+          if (!plane) continue;
+          for (let j = i; j < i + 9; j += 3) {
+            uv[j/3*2] = positions[j]*plane.dy - positions[j+1]*plane.dx;
+            uv[j/3*2+1] = -(positions[j]*plane.dx + positions[j+1]*plane.dy)/plane.n[2] - plane.minV;
+          }
         }
       }
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(mapped, 3));
@@ -2200,14 +2244,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       activeSurface = wallSurface;
     }
     const opening = (o, at = o.at) => ({ ...o, u0: at - o.width / 2, u1: at + o.width / 2, v0: o.sill, v1: o.head });
-    const wallRoofQueries = new Map(), sectionPlanes = new Map();
+    const wallRoofQueries = new Map(), sectionPlanes = new Map(), wallRoofCuts = new Map(), loweredRoomRoofs = new Map();
     const roofPlanes = s => {
       if (!sectionPlanes.has(s)) sectionPlanes.set(s, planes(s));
       return sectionPlanes.get(s);
     };
     // Restrict a line to the authored footprint (membership faces), or to the old
     // overhang coverage (one face). Work in the roof frame for rotated roofs.
-    const roofInterval = (s, w, faces, footprint) => {
+    const roofInterval = (s, w, faces, footprint, includePoint = false) => {
       const bounds = wallRoofBounds.get(s), r = footprint ? bounds.authored : bounds.coverage;
       let low = 0, high = Math.hypot(w.to[0] - w.from[0], w.to[1] - w.from[1]);
       for (const face of faces) {
@@ -2223,10 +2267,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           }
         }
       }
-      return high > low + 1e-8 ? [low, high] : null;
+      return high > low + 1e-8 || (includePoint && high >= low - 1e-8) ? [low, high] : null;
     };
-    const wallRoofQuery = w => {
+    const wallRoofQuery = (w, start, end) => {
       if (wallRoofQueries.has(w)) return wallRoofQueries.get(w);
+      start ??= 0; end ??= Math.hypot(w.to[0] - w.from[0], w.to[1] - w.from[1]);
       const l = levels[w.level], storey = storeyRoofs.get(w.level), { outward } = wallNormal(w);
       const faces = w.exterior && !w.footprint ? [[0, 0], outward.map(v => -v * w.thickness)]
         : [-.5, .5].map(f => outward.map(v => v * w.thickness * f));
@@ -2237,10 +2282,56 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const length = Math.hypot(w.to[0] - w.from[0], w.to[1] - w.from[1]);
       const direction = w.to.map((v, i) => (v - w.from[i]) / length);
       const at = (u, face) => w.from.map((v, i) => v + direction[i] * u + face[i]);
-      const heights = (u, points = faces.map(face => at(u, face))) => points.map(p => heightAt(storey.sections, ...p));
+      const overLoweredRoom = s => {
+        if (!loweredRoomRoofs.has(s)) {
+          const r = wallRoofBounds.get(s).authored;
+          const footprint = [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]].map(p => roofPoint(s, p));
+          loweredRoomRoofs.set(s, (b.rooms || []).some(room => room.state !== 'ghost'
+            && room.level === roofLevel(s)?.id && room.floor_offset_ft < 0 && polygonsOverlap(footprint, room.polygon)));
+        }
+        return loweredRoomRoofs.get(s);
+      };
+      // A cut borrowed or lowered-room roof releases wall caps; on a lowered-room
+      // level, a sample fills to the next slab only if neither wall face lies in
+      // the roof-frame overhang coverage of an unreleased same-level walled roof.
+      const respectsCuts = s => plan.neighbourhoodType || (s.level && s.level !== w.level) || overLoweredRoom(s);
+      const removed = s => {
+        if (!respectsCuts(s)) return [];
+        if (wallRoofCuts.has(s)) return wallRoofCuts.get(s);
+        const above = ordered.filter(l => l.elevation > s.plate + 1e-8);
+        if (above.length) floorCutters ||= roofFloorCutters(b);
+        const cuts = [...roofLayers.removed[sections.indexOf(s)], ...above.flatMap(l => floorCutters.get(l.id))];
+        wallRoofCuts.set(s,cuts); return cuts;
+      };
+      const survives = (s, p) => !removed(s).length || visibleRoofAt(roofLayers, sections.indexOf(s), p);
+      const heights = (u, points = faces.map(face => at(u, face))) => {
+        const active = storey.sections.filter(s => membership.every(face => survives(s, at(u, face))));
+        return points.map(p => heightAt(active, ...p));
+      };
+      const loweredSlabBand = storey.sections.some(s => overLoweredRoom(s) && removed(s).length);
       const covering = storey.sections.filter(s => faces.some(face => roofInterval(s, w, [face], false)));
-      if (covering.length <= 1) {
-        const result = { heights, positions: storey.positions, boundaries: [], splits: null };
+      const blocked = [];
+      if (loweredSlabBand) {
+        const intervals = storey.sections.filter(s => roofLevel(s)?.id === w.level && !respectsCuts(s))
+          .flatMap(s => faces.map(face => roofInterval(s, w, [face], false, true)).filter(Boolean))
+          // Coverage touching an authored endpoint also owns its corner extension.
+          .map(([a, c]) => [a <= 1e-8 ? start : a, c >= length - 1e-8 ? end : c])
+          .sort((a, c) => a[0] - c[0]);
+        for (const interval of intervals) {
+          const last = blocked.at(-1);
+          if (last && interval[0] <= last[1] + 1e-8) last[1] = Math.max(last[1], interval[1]);
+          else blocked.push([...interval]);
+        }
+      }
+      const releasedCover = covering.some(s => respectsCuts(s) && removed(s).length);
+      const fillsSlabBand = u => !!plan.neighbourhoodType || (loweredSlabBand
+        ? !blocked.some(([a, c]) => u >= a - 1e-8 && u <= c + 1e-8) : releasedCover);
+      // Keep coverage-edge vertices low, but collapse the transition to a
+      // 0.001 ft step outside coverage instead of a full sampling-segment ramp.
+      const slabBoundaries = blocked.flatMap(([a, c]) => [Math.max(start, a - 1e-3), a, c, Math.min(end, c + 1e-3)])
+        .filter(u => u >= start && u <= end);
+      if (covering.length <= 1 && !covering.some(s => removed(s).length)) {
+        const result = { heights, positions: storey.positions, boundaries: slabBoundaries, splits: null, fillsSlabBand };
         wallRoofQueries.set(w, result); return result;
       }
       const line = (p, face) => [p[0] * direction[0] + p[1] * direction[1],
@@ -2266,11 +2357,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           return z > l.elevation + .5 && z < Math.min(...other.faces[f].lines.map(p => value(p, u))) - 1e-7;
         });
       })));
+      // A same-storey tuck can remove the lower slab beneath the taller
+      // roof's eave, beyond its authored rectangle. Wall skin must meet
+      // the surviving roof there, rather than stop at the removed lower one.
+      const retained = (row,u) => !respectsCuts(row.s) || membership.every(face=>
+        visibleRoofAt(roofLayers,sections.indexOf(row.s),at(u,face)));
       const query = (u, points = faces.map(face => at(u, face))) => {
         const result = heights(u, points);
         for (const row of lower) {
           if (u < row.interval[0] - 1e-8 || u > row.interval[1] + 1e-8
-              || membership.some(face => roofClippedAt(row.s, ...at(u, face)))) continue;
+              || membership.some(face => roofClippedAt(row.s, ...at(u, face))) || !retained(row,u)) continue;
           faces.forEach((face, f) => {
             const z = heightAt([row.s], ...points[f]);
             if (z !== null && z > l.elevation + .5 && (result[f] === null || z < result[f])) result[f] = z;
@@ -2289,7 +2385,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           if (value(p, u) > height) { best = p; height = value(p, u); }
         }
         for (const row of lower) if (u >= row.interval[0] && u <= row.interval[1]) {
-          if (membership.some(face => roofClippedAt(row.s, ...at(u, face)))) continue;
+          if (membership.some(face => roofClippedAt(row.s, ...at(u, face))) || !retained(row,u)) continue;
           const interval = row.faces[f].interval;
           if (!interval || u < interval[0] || u > interval[1]) continue;
           const p = row.faces[f].lines.reduce((a, c) => value(a, u) <= value(c, u) ? a : c), z = value(p, u);
@@ -2313,10 +2409,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (!storey.sectionPositions.has(s)) storey.sectionPositions.set(s, roofEnvelope([s]).walled.positions);
         return Array.from(storey.sectionPositions.get(s));
       })]) : storey.positions;
-      const boundaries = lower.flatMap(row => row.interval);
+      const boundaries = [...lower.flatMap(row => row.interval), ...slabBoundaries];
       // The tuck may change membership on the inside face before it changes
       // the visible roof above the outside face. Split at those exact cuts.
-      for (const row of rows) for (const polygon of roofTuckPolygons(row.s)) for (const face of membership)
+      for (const row of rows) for (const polygon of [...roofTuckPolygons(row.s),
+        ...removed(row.s)]) for (const face of membership)
         for (let i = 0; i < polygon.length; i++) {
           const p = polygon[i], q = polygon[(i + 1) % polygon.length], a = at(0, face);
           const ex = q[0] - p[0], ey = q[1] - p[1], d = direction[0] * ey - direction[1] * ex;
@@ -2325,7 +2422,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const t = ((p[0] - a[0]) * direction[1] - (p[1] - a[1]) * direction[0]) / d;
           if (u > 0 && u < length && t >= 0 && t <= 1) boundaries.push(u);
         }
-      const result = { heights: lower.length ? query : heights, positions, boundaries, splits: lower.length ? splits : null };
+      const result = { heights: lower.length ? query : heights, positions, boundaries, splits: lower.length ? splits : null, fillsSlabBand };
       wallRoofQueries.set(w, result); return result;
     };
     // Null means no aligned wall; intervals are the spans it leaves for fill.
@@ -2430,9 +2527,33 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         });
         return concave ? w.thickness : 0;
       };
-      const next = ordered[ordered.indexOf(l) + 1], above = next ? outlines.get(next.id) : [];
+      // Neighbour volumes can have a raised floor elsewhere in the building;
+      // only their continuing walls supply this wall's slab and siding rim.
+      // Hand-made plans retain the next-level outline rule byte for byte.
+      const continuations = candidate => b.walls.filter(other => {
+        if (!other.exterior || other.state === 'ghost' || other.kind === 'separator' || other.level !== candidate.id || !other.footprint) return false;
+        const ox = other.to[0] - other.from[0], oy = other.to[1] - other.from[1], span = Math.hypot(ox, oy);
+        if (!span || Math.abs(dx * oy - dy * ox) / span > 1e-5) return false;
+        if (Math.abs((other.from[0] - w.from[0]) * dy - (other.from[1] - w.from[1]) * dx) > (w.thickness + other.thickness) / 2 + .001) return false;
+        const stations = [other.from, other.to].map(p => (p[0] - w.from[0]) * dx + (p[1] - w.from[1]) * dy).sort((a, b) => a - b);
+        return Math.min(length, stations[1]) - Math.max(0, stations[0]) > .001;
+      });
+      const volumeWall = plan.neighbourhoodType && w.exterior && w.footprint;
+      const next = volumeWall
+        ? ordered.find(candidate => candidate.elevation > l.elevation + .001 && continuations(candidate).length)
+        : ordered[ordered.indexOf(l) + 1];
+      const above = next ? volumeWall ? continuations(next).map(w => w.footprint) : outlines.get(next.id) : [];
       const storeyRoof = storeyRoofs.get(l.id);
       const at = (u, face) => [w.from[0] + dx * u + face[0], w.from[1] + dy * u + face[1]];
+      const footprint = w.footprint?.length === 4 ? w.footprint.map(p => {
+        const x = p[0] - w.from[0], y = p[1] - w.from[1];
+        return [x * dx + y * dy, x * dy - y * dx];
+      }) : null;
+      const extendStart = extension(w.from), extendEnd = extension(w.to);
+      const start = footprint ? Math.min(...footprint.map(p => p[0])) : -extendStart;
+      const end = footprint ? Math.max(...footprint.map(p => p[0])) : length + extendEnd;
+      // Query with the wall's full span before ownsGable reuses the cached result.
+      const roofQuery = wallRoofQuery(w, start, end);
       const gables = sections.filter(s => ['gable', 'hip'].includes(s.kind)).flatMap(section => {
         const axis = section.ridge === 'y' ? 1 : 0;
         return [section.rect[axis], section.rect[axis + 2]].flatMap((end, i) => {
@@ -2441,7 +2562,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           return released === null ? [] : [{ section, end, axis, released }];
         });
       });
-      const roofQuery = wallRoofQuery(w);
       // A baked neighbour is a continuous exterior skin. The ordinary twin's
       // roof clearance would leave a visible slit at its eave after extraction.
       const roofGap = plan.neighbourhoodType ? 0 : .08;
@@ -2450,23 +2570,28 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         // Stay on this side of a discontinuity, including a section rect's
         // boundary, without moving the actual wall vertices off that boundary.
         const sample = u + Math.sign(toward - u) * Math.min(1e-6, Math.abs(toward - u) / 2);
+        const station = `${u}:${sample}`;
         // Panel faces, trim and roof contacts repeatedly ask for the same
         // exact station in this immutable wall context.
-        if (wallLimits.has(sample)) return wallLimits.get(sample);
+        if (wallLimits.has(station)) return wallLimits.get(station);
         const points = faces.map(face => at(sample, face));
         const heights = roofQuery.heights(sample, points);
-        const roof = heights[0] === null ? [w.height]
+        const cap = next && points.some(p => above.some(poly => contains(poly, p))) ? next.elevation - 0.8 - l.elevation : Infinity;
+        // Fill the slab band only after a removed roof has released this
+        // wall. Uncovered authored walls keep their hand-set height.
+        // Test the actual vertex too: a one-sided sample just outside a roof
+        // must not raise its shared boundary vertex through that roof's edge.
+        const roof = heights[0] === null ? [roofQuery.fillsSlabBand(u) && Number.isFinite(cap) ? Math.max(w.height, cap) : w.height]
           : heights.filter(h => h !== null).map(h => h - l.elevation - roofGap);
         // R9: even an otherwise uncovered knee wall cannot pierce the visible
         // roof. Apply the all-section envelope cap after R5's storey rule.
         const visible = points.map(p => heightAt(sections, ...p)).filter(h => h !== null)
           .map(h => h - l.elevation - roofGap);
-        const cap = next && points.some(p => above.some(poly => contains(poly, p))) ? next.elevation - 0.8 - l.elevation : Infinity;
         const rooms = !w.exterior && points.map(p => roomAt(b, l.id, p));
         const ceilings = rooms && rooms.every(r => r && flatCeilingOn(r))
           ? points.map(p => Math.min(l.ceiling, (heightAt(storeyRoof.ceilingSections, ...p) ?? Infinity) - l.elevation - ROOF_THICKNESS - .02)) : [];
         const result = [...roof, ...visible, cap, ...ceilings];
-        wallLimits.set(sample, result);
+        wallLimits.set(station, result);
         return result;
       };
       const top = (u, toward = u) => Math.max(0, Math.min(...limits(u, toward)));
@@ -2476,7 +2601,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         offset: w.footprint ? 0 : w.exterior ? -sign * w.thickness / 2 : 0, sign,
         slabCap: next ? next.elevation - 0.8 : NaN,
         slabOutlines: above,
-        extendStart: extension(w.from), extendEnd: extension(w.to), faces, limits,
+        extendStart, extendEnd, faces, limits,
         positions: roofQuery.positions, roofSplits: roofQuery.splits, roofBoundaries: roofQuery.boundaries,
         edges: [...above, ...(!w.exterior ? (b.rooms || []).filter(r => r.level === l.id && r.state !== 'ghost' && flatCeilingOn(r)).map(r => r.polygon || []) : [])]
           .flatMap(poly => poly.map((p, i) => [p, poly[(i + 1) % poly.length]])), panels: [] };
@@ -2505,10 +2630,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         profile.cladding = {height_ft:cladding.height_ft, side:sign > 0 ? 'right' : 'left', ref,
           material:mat('siding', l, ref), asset:materialKitFor({siding:ref}).materials.siding?.asset};
       }
-      if (w.footprint?.length === 4) profile.footprint = w.footprint.map(p => {
-        const x = p[0] - w.from[0], y = p[1] - w.from[1];
-        return [x * dx + y * dy, x * dy - y * dx];
-      });
+      if (footprint) profile.footprint = footprint;
       const holes = (b.openings || []).filter(o => o.wall === w.id).map(o => {
         const reference = openingFloor(b, w, o.at);
         return opening({ ...o, step_down_ft: reference.step_down_ft,
@@ -2766,6 +2888,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         positions: Array.from(roofLayers.positions, (v, i) => i % 3 === 2 ? v - boxThickness : v),
       });
     }
+    const roofTopUvPlanes = roofUvPlanes(roofLayers.positions);
     for (let index = 0; index < sections.length; index++) {
       yield 'roof-section';
       const section = sections[index], positions = [];
@@ -2820,7 +2943,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const finish=finishes.values().next().value;
         mesh(roofGroup,geometry,finish.material,null,null,finish.ref,planePart(finish.edge));
       } else for (const finish of finishes.values()) if (finish.positions.length)
-        mesh(roofGroup, roofGeometry(finish.positions), finish.material, null, null, finish.ref, planePart(finish.edge));
+        mesh(roofGroup, roofGeometry(finish.positions, false, roofTopUvPlanes), finish.material, null, null, finish.ref, planePart(finish.edge));
       const authored = authoredSections[indices[index]], block = authored.block || authored.rect;
       // Editor only: the live house view and wall panels never show the check marker (user,
       // 2026-11-14: "no idea why it shows on the panel").

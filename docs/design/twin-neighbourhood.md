@@ -201,3 +201,134 @@ The plan audits each one first and reuses what exists.
 1. **Streets, houses and land.** Terrain, streets, the kit library, the vocabulary additions, the twin's style read as a kit mix with a hand-editable mix, and the twin-built near ring plus shells beyond. *Once it lands, the owner sees the real street with varied, characterful neighbours in styles that suit the house. The owner can change the style mix and can use the new roof kinds, chimneys, shutters and materials on their own house.*
 2. **Your neighbourhood from photos.** Street-style photo kits, per-house photo kits with the similarity check, and per-house edit cards. *Once it lands, the owner can photograph the houses on the street and see each one rebuilt recognisably in the twin.*
 3. **Woods, plants and birds.** Instanced preset trees and shrubs for front yards and near woods, seasons and birds (old piece 2 plus task 15).
+
+## Revision 5 (owner, 2026-12-13): houses as volumes, styles read from photos
+
+Adds to revision 4. The data, terrain, streets, type/bake/batch pipeline, budgets, the mix and the editor vocabulary stand.
+
+**Why.** The owner: "every house is a rectangle". In code, `types.js` passes only the map box (width by depth) to `houseFromKit`, and `carvedParts` keeps every part inside that box: the main block keeps at least 50% of each axis, and front and back strips are at most 35% of the depth. Only a 6-point map outline reaches the ell path. So the 24 styles are boxes with bits attached. The owner also asked whether the existing photo readers could build the styles. They can: `services/house_photo_structure.py` already reads a photo into front volumes (facade span, forward or recessed, storeys, ridge across or along, porches, gables, dormers) and then details (openings, finishes, palette).
+
+### Kit schema v2: a house is 1 to 4 volumes
+
+`KIT_VERSION = 2`. `main` and `parts` are replaced by `volumes`, and the rest of the kit (cladding, openings, features, palette) stays as it is.
+- **Volume.**
+  - `role`: main, wing, garage, ell, projection or connector (a breezeway).
+  - Its own `storeys`, `roof` (form, ridge, pitch, eave) and `floor_ft` (0, or about 4 for a split-level half level).
+  - Its place in a **composition frame**: the front width runs 0 to 1 left to right, and depth is in feet from the street face. Fields: `x` (range of the left edge), `width` (fraction range), `setback_ft` (range; negative means it stands forward of the main face), `depth` (fraction of the lot's footprint depth) and `chance`.
+- **Composition picks.** A kit lists 1 to 4 compositions, weighted. A composition is an ordered list of volumes. Examples:
+  - ranch with an end garage set 2 to 6 ft forward;
+  - cape with a breezeway and a garage set back;
+  - split-level with a two-storey block and a one-storey wing raised 4 ft;
+  - colonial with a side wing set back 4 to 10 ft;
+  - foursquare as a single cube (some styles really are boxes).
+- **Fit to the map, not to its box.** The map footprint is the truth for area, frontage and position. `houseFromKit(kit, outline, seed)` takes the real outline polygon:
+  - **Rectilinear L, T or U outlines** (up to 12 points after simplifying at 1 ft) are cut into rectangles. The largest is the main volume, and the kit's roles, storeys and roofs are assigned to the rest by size and side.
+  - **Rectangles and other shapes:** the composition is laid out and scaled so that its total area is within ±15% of the footprint and its frontage within ±10%. Volumes may leave the box by at most 8 ft or 20% of the depth, whichever is less, and never cross the lot line or another footprint. A check after placing rejects volumes that overlap one another (the task 22 S1 follow-up).
+- **Old kits.** A v1 kit converts on load: the main block plus its parts become one composition. That keeps hand-made and street kits valid.
+- **Hand path.** In the drawer's kit card, a composition shows as a small plan: volume rectangles with role, storeys and roof form, which can be edited, added and removed. A plan that a person edits by hand is never overwritten by a read.
+
+### Building it: one twin building, many volumes
+
+Each volume becomes its own roof section, at its own plate and level. The roof joins already shipped make the valleys where volumes meet. A `floor_ft` offset becomes a level elevation, and the plan task checks how levels are offset today before choosing between this and a second building. Garage doors go on the garage volume's street face, or on a side face when the composition says side entry. Porches attach to the face of the volume they name. Doors and windows are laid out per volume face. Budgets stay as in revision 3, and the type count stays at 16 High and 8 Low. A composition change counts as a new type signature.
+
+### Photo reader into kits
+
+`services/neighbourhood_kit_read.py` runs the existing two-stage reader, structure and then detail (`house_photo_structure.py`, same model pool, metered `neighbourhood-style`), and maps the result to kit v2:
+- each front volume, from facade span, forward or recessed, storeys and ridge, becomes a volume with its x and width;
+- depth comes from the map footprint, or the style's default for a street-style photo;
+- details become openings, cladding and palette.
+
+The code derives the kit; the model only observes, the same rule as `roof_observe`. Reads are recorded, so tests replay them without a model.
+- **Street style (piece 4 below).** Add 1 to 3 photos of a house typical of the area. The reader returns a kit with narrow ranges around what it saw, and the kit joins the mix with an edit card.
+- **Library from photos.** Each of the 24 library kits is re-read from 2 or 3 public-domain photos of that style. The sources are the Library of Congress HABS collection and Wikimedia Commons public-domain or CC0 photos, with each URL and licence recorded in the kit's `source`. The reads are merged into ranges and hand-checked in the gallery. Only the kits and their source links ship; the photos never enter the repo.
+
+### Pieces (replaces revision 4's pieces after "24 house styles and the style mix")
+
+4. **Houses with real shapes.**
+   - Kit v2 volumes, L, T and U map outlines used, the 24 kits rewritten as compositions, the composition editor, the geometry worker and cache (task 14), looks and cost.
+   - *Once it lands, the owner sees neighbours with stepped fronts, set-back garages, wings, ells and split levels that follow the map's footprints, and can edit a style's compositions.*
+5. **Styles from photos.**
+   - The photo reader into kits, "Add a street photo" in the drawer, and the 24 library kits re-read from public-domain photos.
+   - *Once it lands, the owner can photograph a typical house on the street and get a style that joins the mix, and the built-in styles are grounded in real houses.*
+6. **This house from photos.** Revision 4's per-house photo kits, the similarity check (blind match ≥ 80%) and per-house edit cards, all built on the reader from piece 5.
+7. **Woods, plants and birds.** As before.
+
+### Checks
+
+- Every check from revision 4 still applies.
+- Gallery sheets per kit show 3 seeds each, with the map outline drawn under each house.
+- A shape test confirms that no volume overlaps another, every volume is attached, and area and frontage are within tolerance.
+- The owner's house and the demo street are checked in the views the owner uses.
+- For piece 5: side-by-sides of a public-domain photo against its read kit, and a test that replays recorded reads.
+
+## Revision 6 (owner, 2026-12-13): every style is a set of real house plans
+
+Supersedes revision 5's kit schema v2 (volume compositions), "Building it" and the composition editor. The data, terrain, streets, the type/bake/batch pipeline (revision 3), budgets, the mix, the editor vocabulary and the photo reader stand; the reader now writes plans (below).
+
+**Why.** The owner, after task 28: the 24 styles still read as rectangles, there are no dormers, and the neighbourhood uses one or two of the many features the editor builds. Root cause: `types.js specPlan` is a second, smaller house generator. Every editor feature (dormers, cross gables, bump-outs, porch options, awnings, stepped walls) has to be rebuilt inside it, so most never are. Volumes made it an L at best. The owner asked on 2026-12-13 why the existing house generator is not used; this revision uses it.
+
+### A style = its kit + 3 to 5 template plans
+
+- **Template plan.** An ordinary `chauffeur.twin.plan/2` plan with one building, exterior only: levels, walls, openings, roof sections (dormers and cross gables through the shipped roof joins), porches with their options, chimneys, garage doors, awnings, cladding split and shutters. It is exactly what a person could draw in the editor; `buildTwin` takes it with no special case.
+- **Template header.** Footprint class (rectangle, L, T, U), authored frontage and depth, the street face, **stretch lines** (where the plan may lengthen or shorten along each axis), and **optional elements** with chances (porch, dormers, shutters, chimney, awning, side entry).
+- **The kit keeps** palette, cladding and roof material picks, opening styles, era and notes. Its massing fields go.
+- **Footprint variety rule.** In each style at most one template may be a plain box, and only in styles that really are boxes (foursquare, modern box). Every other template has at least two front-plane offsets or a bump-out (bay box, entry projection, garage forward or back), and a jog or ell at the back. Dormer styles (Cape Cod, Dutch colonial, bungalow, craftsman, shingle cottage, Tudor, foursquare, saltbox) show dormers on most templates.
+- **Files.** `static/twin/neighbourhood/kits/<style>/plans/<n>.json`, listed in the kit. Codex authors them with a small offline helper that writes standard plan records. Each is validated by `services.twin_plan.normalize`, built by `buildTwin`, passed through the bake quality gate, and judged by me in the gallery.
+
+### Sources and eras (owner, 2026-12-13)
+
+Approved by the owner in the chat with this addition. Every template is traced from a real house, never invented, and records its source in its header (`source: {kind, url, licence, era, note}`).
+- **Era mix (owner rule).** Mostly modern: at least 60% of all templates from 1980 to today, about 25% from 1960 to 1980, and at most 15% older. The style list is rebalanced to match: the built-in mix and the 24 styles lean to what is built now (1980s to 2000s suburban, neo-traditional, transitional, builder craftsman revival, contemporary farmhouse, modern prairie, modern box). Older styles keep 1 to 2 templates each and a lower default weight.
+- **Modern sources.** Builder plans are copyrighted architectural works and are never copied. Modern templates combine:
+  - real footprints from OpenStreetMap building outlines in post-1980 subdivisions, traced at survey quality (ODbL, attributed);
+  - elevations read from public-domain, CC0 or CC-BY street photos (Wikimedia Commons; attributed);
+  - US government designs where published (for example DOE Zero Energy Ready and Solar Decathlon houses).
+- **Older sources.** Public-domain mail-order plan books (1908 to 1940), Library of Congress HABS measured drawings, and post-war small-house plan books.
+- A style with no usable modern source is flagged to the owner, never filled in by invention.
+- The gallery shows each template beside its source footprint and photo or elevation.
+
+### Proof first and the quality bar (owner, 2026-12-13)
+
+**One plan, end to end, before any more.** One 1990s suburban house is sourced, traced, opened in the editor as a normal house, rendered beside its photo, stretched to a smaller and a larger lot, and placed on the demo street. The owner judges it. Sourcing and tracing for the other styles start only after that.
+
+**A source is good only if it passes every line:**
+1. **Licence** allows tracing and shipping derived data (ODbL, PD, CC0, CC-BY, CC-BY-SA, US government work), and is recorded.
+2. **Evidence for every part.** A footprint with real detail (garage offset, jogs, bays, porch) and a photo of a whole front showing storeys, roof form, dormers, porch, garage and window rhythm. Nothing in the template is guessed; a part with no evidence is left out.
+3. **Consistent.** Footprint and photo agree on width, storeys and garage side, to within what the photo can show; dimensions are plausible for the era (frontage, depth, area, wall heights).
+4. **Typical, not odd.** A common house of its style and era, not a one-off or a heavily altered one.
+5. **Era** known to within a decade.
+6. **Exercises the style.** It carries the features the style is known for (for example dormers for a Cape Cod, a front garage for a 2000s two-storey).
+
+Each candidate is scored against this list in the sources report, and the manager checks the score before tracing.
+
+**Sides the photo cannot show (owner, 2026-12-13): windows on every side.** Side and rear openings are derived by one rule (`derive_openings` in `tools/neighbourhood_template.py`): the front's own units per storey, the front's rhythm, stacked between storeys, corners 2 ft clear and roofs, porches and stretch lines 1 ft clear, at most one opening per 10 ft. The rear living area gets a 6 ft patio slider. Each exposed garage side or rear wall gets one small window, and one service door goes on a side away from the street. A gable vent is mirrored only where the front shows one. Shutters stay on the front. Every derived opening is flagged `derived: rule`, so it never counts as evidence. Line 2 above still governs everything the photo does show.
+
+### Fit to the lot
+
+- Pick a template by the map outline's class and aspect, rotate it to the front, and mirror it when that fits better.
+- **Stretch, do not scale.** Walls move at the stretch lines, so doors, windows, dormers and porches keep their real sizes; windows along a stretched wall are re-spaced by the style's rhythm. Each axis stays within ±25% of the authored size; beyond that another template is picked. Area within ±15% of the map footprint.
+- The map footprint is the truth for area, frontage and position, not for its exact shape (map outlines are coarse). Houses never cross the lot line or another footprint.
+- Per lot: template, mirror, stretch, palette, materials, optional elements and opening styles. Next-door houses never share both template and palette (existing rule). Types stay at 16 High and 8 Low.
+
+### Hand path
+
+The drawer's style card lists its templates. **Edit in the editor** opens one as a scratch house in the twin editor with every tool. **Save** stores a household copy of the style, which wins over the built-in; the built-in is never changed. A plan edited by hand is never overwritten by a read.
+
+### What goes
+
+`specPlan`, the volume compositions, the union-wall height bands and the generator's `neighbourhoodType`-gated rules from tasks 27 and 28 are removed before the piece lands, once nothing reaches them. Hand-made houses stay byte-identical throughout (existing test).
+
+### Photo reader (piece 5)
+
+The two-stage reader's front volumes and details map to a template plan through the same offline helper, instead of to a composition. The model only observes; the code derives the plan.
+
+### Pieces (replaces revision 5's piece 4)
+
+4. **Houses from real plans.** Template format and helper, 24 styles × 3 to 5 templates, fit and stretch, Edit in the editor, retiring the volume path, the geometry worker and cache (task 14), looks and cost. *Once it lands, the owner sees neighbours with jogs, bump-outs, set-back garages, ells, dormers, cross gables and porches, built by the same generator as their own house, and can open any style's plan in the editor and change it.*
+5. Styles from photos, 6. This house from photos, 7. Woods, plants and birds: as revision 5, with the reader writing plans.
+
+### Checks
+
+- Gallery per style: every template at its authored size and stretched to ±25%, front three-quarter and top-down with the map outline.
+- Tests: the footprint variety rule per style; dormers present on dormer styles; stretch keeps opening sizes and re-spaces windows; fit area and lot-line rules; every template normalises and passes the bake quality gate; hand-made byte parity; budgets on the dense fixture (High under 450k triangles and 30 draws, Low under 80k and 15).
+- The owner's house and the demo street, in the views the owner uses.

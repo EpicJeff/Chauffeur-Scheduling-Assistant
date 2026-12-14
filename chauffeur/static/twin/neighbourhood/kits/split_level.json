@@ -1,103 +1,41 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1950-1985",
     "notes": "A two-storey block gabled to the street beside a one-storey wing, with mixed masonry and siding."
   },
-  "main": {
-    "storeys": [
-      [
-        2,
-        1
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "gable",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "across",
-          1
-        ]
-      ],
-      "pitch": [
-        3,
-        5
-      ],
-      "eave_ft": [
-        0.5,
-        1
-      ]
-    }
-  },
-  "parts": [
-    {
-      "role": "wing",
-      "chance": 1,
-      "side": [
-        [
-          "left",
-          1
-        ],
-        [
-          "right",
-          1
-        ]
-      ],
-      "width": [
-        0.36,
-        0.46
-      ],
-      "depth": [
-        0.75,
-        0.95
-      ],
-      "storeys": [
-        [
-          1,
-          1
-        ]
-      ],
-      "roof": {
-        "form": [
-          [
-            "gable",
-            1
-          ]
-        ],
-        "ridge": [
-          [
-            "along",
-            1
-          ]
-        ],
-        "pitch": [
-          3,
-          4
-        ],
-        "eave_ft": [
-          0.5,
-          1
-        ]
-      }
-    }
-  ],
   "cladding": {
     "lower": [
       [
         "brick",
         1
+      ],
+      [
+        "brick_brown",
+        0.65
+      ],
+      [
+        "brick_buff",
+        0.55
+      ],
+      [
+        "painted_brick",
+        0.2
       ]
     ],
     "upper": [
       [
         "lap_siding",
         1
+      ],
+      [
+        "lap_siding_smooth",
+        0.7
+      ],
+      [
+        "dutch_lap",
+        0.6
       ]
     ],
     "split": [
@@ -198,6 +136,10 @@
         [
           "brick",
           1
+        ],
+        [
+          "brick_brown",
+          0.5
         ]
       ]
     },
@@ -250,5 +192,159 @@
     "jitter": 0.06
   },
   "id": "split_level",
-  "name": "Split-level"
+  "name": "Split-level",
+  "compositions": [
+    {
+      "weight": 1,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.4,
+            0.4
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              3,
+              5
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        },
+        {
+          "role": "wing",
+          "chance": 1,
+          "width": [
+            0.3,
+            0.3
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            0.9,
+            0.9
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            3,
+            4.5
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              3,
+              4
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        },
+        {
+          "role": "garage",
+          "chance": 1,
+          "width": [
+            0.3,
+            0.3
+          ],
+          "setback_ft": [
+            -2,
+            0
+          ],
+          "depth": [
+            0.9,
+            0.9
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "flat",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              0,
+              0
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          },
+          "side_entry": 1
+        }
+      ],
+      "back": []
+    }
+  ]
 }

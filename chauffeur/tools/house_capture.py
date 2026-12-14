@@ -13,7 +13,13 @@ at 1600 x 1000 with ?tier=<tier>&test=1, signed in as a parent.
 Before any picture the tool waits until renderer.info.programs.length has not
 changed for 60 s on high (15 s on low; --settle overrides), and after each camera
 move it waits about 9 s. The clock is pinned (--clock) so before and after sets
-share the same sun.
+share the same sun, and the sun's shadow map is redrawn for that clock at once
+(the viewer otherwise redraws it at most once a minute, so a short capture kept
+the shadows of the page's real time; after dark that blacked out the roofs).
+
+Library materials and models use their real catalogue files, cached only in the
+fresh TEMP data directory. Internet access is needed for the first downloads;
+the ordinary viewer fallback applies if a catalogue asset cannot be fetched.
 
 Writes <out>/<view>.png per view and <out>/cost.json: draws and triangles for one
 frame of the default overview (the whole frame, every pass, and the beauty pass
@@ -29,8 +35,10 @@ import os
 import sys
 import tempfile
 import time
+from urllib.request import urlopen
 
 CHAUFFEUR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TEMPLATE_BASE_FT = 3.25
 
 # name -> (building id, eye, target); None is the page's own opening view.
 VIEWS = {
@@ -48,6 +56,13 @@ VIEWS = {
     'upper-ceiling-east': ('main-house', (25.0, 17.0, 16.5), (39.0, 27.0, 19.5)),
     'upper-ceiling-north': ('main-house', (39.0, 17.0, 16.0), (39.5, 34.0, 19.5)),
     'upper-ceiling-hall': ('main-house', (16.0, 33.0, 16.5), (39.0, 37.0, 19.5)),
+    # The raised foundation and revised wall bounds move the local Z/Y
+    # origins. Preserve the source-frame cameras and 5.5 ft street eye height;
+    # aim the garage close-up 6 ft farther back with its translated roof.
+    'tpl-front': ('house', (3.0, -112.0, 5.5 - TEMPLATE_BASE_FT), (3.0, -11.0, 13.0 - TEMPLATE_BASE_FT)),
+    'tpl-front-left': ('house', (-30.0, -67.0, 5.5 - TEMPLATE_BASE_FT), (17.0, -13.0, 17.0 - TEMPLATE_BASE_FT)),
+    'tpl-garage': ('house', (-42.0, -72.0, 5.5 - TEMPLATE_BASE_FT), (-19.0, -7.0, 8.0 - TEMPLATE_BASE_FT)),
+    'tpl-rear-right': ('house', (95.0, 78.0, 30.0 - TEMPLATE_BASE_FT), (3.0, 3.0, 14.0 - TEMPLATE_BASE_FT)),
 }
 # Close-ups sit inside the orbit limits a viewer level sets; lift them for the shot.
 # The place markers (3D icons and their DOM labels) draw through walls; hide them too.
@@ -58,6 +73,8 @@ HIDE_MARKERS_CSS = '.twin-level-targets { display: none !important; }'
 SETTLE_SECONDS = {'high': 60.0, 'low': 15.0}
 MOVE_WAIT_SECONDS = 9.0
 DEFAULT_CLOCK = '2026-10-01T17:00:00Z'
+# Pins the sky, the sun and the sun's shadow map to the capture clock.
+PIN_CLOCK_JS = '(iso) => window.__twin.setClock(iso, {shadows: true})'
 VIEWPORT = {'width': 1600, 'height': 1000}
 # Headless Chrome needs the GPU asked for; D3D11 is the ANGLE backend the owner's Chrome uses.
 GPU_ARGS = ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist']
@@ -87,6 +104,16 @@ def parse_args(argv=None):
 def scratch_data_dir():
     """A fresh, empty data dir in the system temp folder; the environment's CHAUFFEUR_DATA_DIR is never used."""
     return tempfile.mkdtemp(prefix='chauffeur_house_capture_')
+
+
+def capture_library(library):
+    """Use catalogue bytes in the isolated cache, not the live-test beige JPEGs.
+
+    The shared test harness replaces the Library downloader for offline tests.
+    A visual proof must use the ordinary vetted Library URLs and failure path.
+    This still writes only into this capture's fresh TEMP data directory.
+    """
+    library._urlopen = urlopen
 
 
 def _ha_areas(node, found):
@@ -136,7 +163,7 @@ def main(argv=None):
 
     def seed():
         from services import storage, twin_house_saves, twin_library
-        twin_library._urlopen = H.p0view._stub_urlopen
+        capture_library(twin_library)
         storage.patch_settings({'auth_enforce': True})
         storage.add_member(dict(H.PARENT))
         storage.set_member_password(H.PARENT['id'], 'correct horse battery staple')
@@ -170,7 +197,7 @@ def main(argv=None):
                 print('  page errors:', H.unexpected(errors)[:10])
                 raise
             cost['ready_s'] = round(time.time() - opened, 1)
-            page.evaluate('(iso) => window.__twin.setClock(iso)', args.clock)
+            page.evaluate(PIN_CLOCK_JS, args.clock)
             programs, waited = _wait_programs(page, settle_for)
             cost.update(programs=programs, settle_s=waited, gpu=page.evaluate('() => window.__twin.renderer || null'))
             H.settle(page, 3)

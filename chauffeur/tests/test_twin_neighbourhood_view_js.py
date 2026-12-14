@@ -16,8 +16,9 @@ const THREE=await import('three');
 registerHooks({resolve(spec,ctx,next){
  if(spec==='./types.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
-  import {houseTypes as build} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
-  export function houseTypes(records,options){const result=build(records,options);globalThis.observeHouseTypes?.(options,result);return result;}`),shortCircuit:true};
+  import {houseTypes as build,typePlan as plan} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
+  export function typePlan(type){if(globalThis.throwTypePlan?.(type))throw Error('invented plan failure');return plan(type);}
+  export function houseTypes(records,options){const result=build(records,options);if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}`),shortCircuit:true};
  if(spec==='./bake.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   import {bakeType as bake} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/bake.js').href}';
   export function bakeType(plan,kit,tier,options){globalThis.assertNoGesture?.('build');const guard=options.beforeExtract;return bake(plan,kit,tier,{...options,beforeExtract:async()=>{await guard();globalThis.assertNoGesture?.('extract');}});}`),shortCircuit:true};
@@ -521,6 +522,29 @@ await check('empty, partial and invalid kit files retry with 30-second back-off'
   }finally{v.dispose();}
  }}finally{Date.now=now;}
 });
+await check('plan errors retain usable shells and dropped spec counts reach metrics',async()=>{
+ const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];
+ globalThis.throwTypePlan=()=>true;globalThis.injectDroppedSpecs=true;
+ const v=mount(d,{kit:input.kit});
+ try{
+  assert.equal(await v.ready,true);assert.equal(v.group.parent,scene);
+  assert.match(v.metrics.error,/invented plan failure/);assert.equal(v.metrics.dropped_specs,3);
+  assert.ok(v.counts().triangles>0);assert.ok(v.group.children.some(o=>o.userData.shellRanges?.length));
+  assert.ok(!v.group.children.some(o=>o.isBatchedMesh));
+ }finally{delete globalThis.throwTypePlan;delete globalThis.injectDroppedSpecs;v.dispose();}
+});
+await check('one failing type retains only its shells while good types still batch',async()=>{
+ const d=fixture();d.houses=[house(0,-100,'gable',0,40,32),house(60,-100,'gable',0,40,32),house(-60,-100,'gable',0,40,32)];
+ let failedType,selected;globalThis.observeHouseTypes=(options,result)=>{selected=result;failedType=result.types[0].id;};
+ globalThis.throwTypePlan=type=>type.id===failedType;
+ const v=mount(d,{kit:input.kit});
+ try{
+  assert.equal(await v.ready,true);assert.match(v.metrics.error,/invented plan failure/);assert.ok(selected.types.length>=2);
+  const batched=new Set(v.group.children.filter(o=>o.isBatchedMesh).flatMap(o=>o.userData.instances.map(i=>i.house)));
+  for(const [id,fit]of Object.entries(selected.assign))assert.equal(batched.has(id),fit.type!==failedType,id+' isolated failure');
+  assert.ok(v.group.children.some(o=>o.userData.shellRanges?.length),'failed house shell retained');
+ }finally{delete globalThis.throwTypePlan;delete globalThis.observeHouseTypes;v.dispose();}
+});
 await check('server mix preserves known weights and defaults only without valid entries',async()=>{
  const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];
  const known=[{kit:'ranch',weight:3},{kit:'dutch_colonial',weight:7}];
@@ -562,13 +586,14 @@ await check('dense typed budgets measured at every candidate distance on high an
   const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
   const row={variant,tier,nearCount:twins.size,houseTriangles:houses.reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0),houseDraws:houses.filter(o=>o.isBatchedMesh||o.geometry.drawRange.count>0).length,...v.counts()};
   console.log('LOT_DENSE_BUDGET '+JSON.stringify(row));
+  assert.ok(row.draws<=(tier==='high'?22:8),'dense all-kit street retains its draw budget');
   if(tier==='high'){
    const candidates=[...new Set(houses.flatMap(o=>o.userData.shellRanges?.map(r=>r.house)||[]))]
     .map(id=>mixed.houses.find(h=>h.id===id)).filter(h=>lotDistance(h.local.origin)<=NEAR_FT)
     .sort((a,b)=>lotDistance(a.local.origin)-lotDistance(b.local.origin)||a.id.localeCompare(b.id));
    assert.ok(candidates.length>NEAR_MAX,'fixture exercises the cap');assert.equal(twins.size,NEAR_MAX);
    assert.deepEqual([...twins].sort(),candidates.slice(0,NEAR_MAX).map(h=>h.id).sort(),'closest lot-edge candidates win');
-   assert.ok(row.houseTriangles<=350000&&row.triangles<=450000&&row.draws<=30);
+   assert.ok(row.houseTriangles<=350000&&row.houseDraws<=22&&row.triangles<=450000&&row.draws<=30);
   }else{
    assert.equal(twins.size,0);assert.ok(row.triangles<=50000&&row.draws<=15);
    const shells=mount(data,{plan:lotPlan,tier});assert.equal(await shells.ready,true);

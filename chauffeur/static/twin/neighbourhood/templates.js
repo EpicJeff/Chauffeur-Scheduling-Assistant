@@ -1,0 +1,249 @@
+import {outlineRects, roll} from './kit.js';
+// Template plans (design revision 6). A style is its kit (palette, materials,
+// opening styles) plus 3 to 5 ordinary chauffeur.twin.plan/2 plans traced
+// from real houses. The neighbourhood only picks, stretches, mirrors and
+// recolours them; buildTwin takes the plan with no special case.
+// Frame: feet, street face y0 (the street is -Y), footprint centred on 0,0.
+
+export const TEMPLATE_VERSION = 1;
+export const TEMPLATE_CLASSES = ['rectangle', 'L', 'T', 'U'];
+export const SOURCE_KINDS = ['osm', 'commons', 'government', 'plan_book', 'habs', 'owner'];
+export const STRETCH_LIMIT = .25;   // each axis within ±25% of the authored size
+export const AREA_TOLERANCE = .15;  // stretched footprint within ±15% of the map's
+const EPS = 1e-6;
+
+const signedArea = p => p.reduce((a, v, i) => a + v[0]*p[(i+1)%p.length][1] - v[1]*p[(i+1)%p.length][0], 0)/2;
+const area = p => Math.abs(signedArea(p));
+const bounds = p => [Math.min(...p.map(v=>v[0])), Math.min(...p.map(v=>v[1])), Math.max(...p.map(v=>v[0])), Math.max(...p.map(v=>v[1]))];
+const num = v => typeof v === 'number' && Number.isFinite(v);
+const point = v => Array.isArray(v) && v.length === 2 && v.every(num);
+
+// A split-level house can carry its complete wall footprint explicitly;
+// otherwise use the ground level's outline as before. Never use the roof or
+// porch perimeter for frontage, area or fitting.
+export function templateFootprint(t) {
+  const b = t?.plan?.buildings?.[0], level = b?.levels?.find(l => Math.abs(l.elevation||0) < EPS) || b?.levels?.[0];
+  return b?.footprint || level?.outline || null;
+}
+
+// Rectangle, L, T or U describe gross massing: collapse steps shallower than
+// 3 ft, then drop points within 1 ft of a straight run. Inside corners: none, one, or
+// two. A U's two share the notch floor. Opposite-facing concavities describe
+// two offset legs (also L); a T's concavities face the same bar. null when
+// the outline is not rectilinear or has more corners.
+export function outlineClass(outline) {
+  if (!Array.isArray(outline) || outline.length < 4 || !outline.every(point)) return null;
+  const p = outline.map(v => [...v]);
+  if (p.length > 1 && p[0].every((n, k) => Math.abs(n - p.at(-1)[k]) < EPS)) p.pop();
+  for (let changed = true; changed && p.length > 4;) {
+    changed = false;
+    for (let i = 0; i < p.length; i++) {
+      const a=p[(i+p.length-1)%p.length], v=p[i], b=p[(i+1)%p.length];
+      if (Math.abs((v[0]-a[0])*(b[1]-v[1])-(v[1]-a[1])*(b[0]-v[0])) < EPS) {
+        p.splice(i,1); changed=true; break;
+      }
+    }
+    if (changed) continue;
+    // Remove complete bays/notches first: otherwise their two shallow
+    // shoulders could be accumulated into a deeper, artificial step.
+    for (let i = 0; i < p.length; i++) {
+      const [a,b,c,d] = [0,1,2,3].map(j => p[(i+j)%p.length]);
+      const axis = Math.abs(a[0]-b[0]) < EPS ? 1 : 0, along = 1-axis;
+      if (Math.abs(a[axis]-b[axis]) >= 3-EPS || Math.abs(a[along]-b[along]) > EPS
+        || Math.abs(b[axis]-c[axis]) > EPS || Math.abs(c[along]-d[along]) > EPS
+        || Math.abs(a[axis]-d[axis]) > EPS) continue;
+      for (const j of [(i+1)%p.length,(i+2)%p.length].sort((a,b)=>b-a)) p.splice(j,1);
+      changed = true; break;
+    }
+    if (changed) continue;
+    for (let i = 0; i < p.length; i++) {
+      const a = p[(i+p.length-1)%p.length], b = p[i], c = p[(i+1)%p.length], d = p[(i+2)%p.length];
+      const axis = Math.abs(c[0]-b[0]) < EPS ? 1 : 0, along = 1-axis;
+      const depth = Math.abs(c[axis]-b[axis]);
+      // Same-direction parallel runs form a shallow offset. Opposing runs
+      // bound a notch's width, which says nothing about its depth.
+      if (depth >= 3-EPS || Math.abs(a[axis]-b[axis]) > EPS || Math.abs(c[axis]-d[axis]) > EPS
+        || (b[along]-a[along])*(d[along]-c[along]) <= 0) continue;
+      if (Math.abs(b[along]-a[along]) <= Math.abs(d[along]-c[along])) a[axis] = b[axis] = c[axis];
+      else c[axis] = d[axis] = b[axis];
+      // The contracted connector now has coincident ends. Its neighbours
+      // remain axis aligned, including at the wrap around the first vertex.
+      p.splice(i,1); changed = true; break;
+    }
+  }
+  for (let changed = true; changed && p.length > 4;) {
+    changed = false;
+    for (let i = 0; i < p.length; i++) {
+      const a = p[(i+p.length-1)%p.length], v = p[i], b = p[(i+1)%p.length], len = Math.hypot(b[0]-a[0], b[1]-a[1]);
+      if (len && Math.abs((b[0]-a[0])*(v[1]-a[1]) - (b[1]-a[1])*(v[0]-a[0]))/len <= 1) { p.splice(i, 1); changed = true; break; }
+    }
+  }
+  if (!outlineRects(p)) return null;
+  const sign = Math.sign(signedArea(p)), inner = p.flatMap((v, i) => {
+    const a = p[(i+p.length-1)%p.length], b = p[(i+1)%p.length];
+    return sign*((v[0]-a[0])*(b[1]-v[1]) - (v[1]-a[1])*(b[0]-v[0])) < 0 ? [i] : [];
+  });
+  if (inner.length === 0) return 'rectangle';
+  if (inner.length === 1) return 'L';
+  if (inner.length !== 2) return null;
+  if (Math.abs(inner[0] - inner[1]) === 1 || Math.abs(inner[0] - inner[1]) === p.length - 1) return 'U';
+  const facing = inner.map(i => {
+    const v=p[i], a=p[(i+p.length-1)%p.length], b=p[(i+1)%p.length];
+    return v.map((n,k)=>Math.sign(a[k]-n)+Math.sign(b[k]-n));
+  });
+  return facing[0].every((v,k)=>v === -facing[1][k]) ? 'L' : 'T';
+}
+
+export function templateProblems(t) {
+  const errors = [], bad = m => errors.push(m);
+  if (!t || typeof t !== 'object') return ['template'];
+  if (t.version !== TEMPLATE_VERSION) bad('version');
+  if (typeof t.id !== 'string' || !/^[a-z0-9_-]{1,48}$/.test(t.id)) bad('id');
+  if (!TEMPLATE_CLASSES.includes(t.class)) bad('class');
+  if ('max_stretch' in t && (!num(t.max_stretch) || t.max_stretch <= 0 || t.max_stretch > STRETCH_LIMIT)) bad('max_stretch');
+  const s = t.source;
+  if (!s || !SOURCE_KINDS.includes(s.kind) || typeof s.licence !== 'string' || !s.licence
+    || (s.kind !== 'owner' && (typeof s.url !== 'string' || !/^https:\/\//.test(s.url)))
+    || !Number.isInteger(s.era) || s.era < 1880 || s.era > 2035) bad('source');
+  const plan = t.plan;
+  if (plan?.schema !== 'chauffeur.twin.plan/2' || plan.units !== 'ft' || plan.buildings?.length !== 1) bad('plan');
+  const foot = templateFootprint(t);
+  if (!Array.isArray(foot) || foot.length < 4 || !foot.every(point)) { bad('footprint'); return errors; }
+  const [x0, y0, x1, y1] = bounds(foot);
+  if (Math.abs(x0 + x1) > .5 || Math.abs(y0 + y1) > .5) bad('footprint centre');
+  if (!num(t.frontage_ft) || Math.abs(t.frontage_ft - (x1 - x0)) > .5) bad('frontage_ft');
+  if (!num(t.depth_ft) || Math.abs(t.depth_ft - (y1 - y0)) > .5) bad('depth_ft');
+  if (outlineClass(foot) !== t.class) bad('class does not match footprint');
+  for (const axis of ['x', 'y']) {
+    const lines = t.stretch?.[axis], [lo, hi] = axis === 'x' ? [x0, x1] : [y0, y1];
+    if (!Array.isArray(lines) || lines.length < 1 || lines.length > 4 || !lines.every(num)
+      || lines.some(v => v <= lo + 1 || v >= hi - 1) || new Set(lines).size !== lines.length) bad('stretch.' + axis);
+  }
+  const building = plan.buildings[0];
+  const ids = new Set([...Object.values(building).filter(Array.isArray).flat(),
+    ...(building.roof?.sections || []), ...(building.roof?.extensions || [])].map(r => r?.id).filter(Boolean));
+  if (!Array.isArray(t.optional) || t.optional.some(o => typeof o?.id !== 'string' || !num(o.chance) || o.chance < 0 || o.chance > 1
+    || !Array.isArray(o.records) || !o.records.length || o.records.some(id => !ids.has(id)))) bad('optional');
+  return errors;
+}
+
+// One coordinate after stretching one axis: the total change is shared
+// equally by the lines, and a value moves by the share of every line it lies
+// beyond. Lines sit in blank wall (no opening, dormer, chimney, porch or roof
+// edge crosses them; stretchPlan's test checks this), so sizes never change.
+export function stretchValue(v, lines, total) {
+  const share = total / lines.length;
+  return v + lines.reduce((n, line) => n + (v > line + EPS ? share : 0), 0) - total / 2;
+}
+export function stretchPoints(points, stretch, [dx, dy]) {
+  return points.map(([x, y]) => [stretchValue(x, stretch.x, dx), stretchValue(y, stretch.y, dy)]);
+}
+
+// Choose a template for a front-aligned map outline: same class first (any
+// class when none fits), stretch within its limit (at most ±25%) per axis, stretched footprint
+// area within ±15% of the map's. Deterministic per key; null when none fits.
+export function pickTemplate(templates, outline, key) {
+  const [x0, y0, x1, y1] = bounds(outline), want = [x1 - x0, y1 - y0], target = area(outline), cls = outlineClass(outline) || 'rectangle';
+  const fits = templates.flatMap(t => {
+    const delta = [want[0] - t.frontage_ft, want[1] - t.depth_ft];
+    const limit = t.max_stretch ?? STRETCH_LIMIT;
+    if (delta.some((d, i) => Math.abs(d) > limit * [t.frontage_ft, t.depth_ft][i] + EPS)) return [];
+    const stretched = area(stretchPoints(templateFootprint(t), t.stretch, delta));
+    return Math.abs(stretched - target) <= AREA_TOLERANCE * target + EPS ? [{template: t, delta, stretched}] : [];
+  });
+  const same = fits.filter(f => f.template.class === cls), pool = same.length ? same : fits;
+  if (!pool.length) return null;
+  pool.sort((a, b) => a.template.id.localeCompare(b.template.id));
+  const f = pool[Math.floor(roll(`${key}|template`) * pool.length)];
+  return {id: f.template.id, delta: f.delta, classMatch: f.template.class === cls, areaError: f.stretched / target - 1};
+}
+
+// stretchPlan(plan, stretch, [dx, dy]) -> a new plan with every coordinate of
+// the one building stretched (task 36). Walls, footprints, level outlines,
+// opening `at` re-measured from the moved wall start, roof section rects and
+// dormer_of, porches and their columns and stairs, chimneys, fixtures, lights.
+// Unknown coordinate fields throw, so a new editor record is never left behind.
+export function stretchPlan(plan, stretch, delta) {
+  if (plan?.schema !== 'chauffeur.twin.plan/2' || plan.buildings?.length !== 1
+    || !point(delta) || !['x','y'].every(k => Array.isArray(stretch?.[k]) && stretch[k].length && stretch[k].every(num))) {
+    throw new Error('stretchPlan: expected one plan/2 building, stretch lines and finite deltas');
+  }
+  const move = p => stretchPoints([p], stretch, delta)[0];
+  const axis = (v, k) => stretchValue(v, stretch[k], delta[k === 'x' ? 0 : 1]);
+  const rect = r => [...move(r.slice(0, 2)), ...move(r.slice(2, 4))];
+  // Explicit field vocabulary. Unknown data is inspected even for [0,0]: an
+  // identity request must not hide a coordinate which a later fit would lose.
+  // Non-coordinate metadata is opaque; dimensions/vectors keep their units.
+  const opaque = new Set(['src','materials','material','faces','plane_materials','cladding_split',
+    'foundation','shutters','style','styles','gambrel','pitches','ends','gutters','downspouts',
+    'gutter_ack','plane_edges','flags','choices','confidence','why','name','id','state',
+    'kind','level','wall','section','roof','roof_group','device','entity','room','gable',
+    'exterior','thickness','height','width','depth','length','size','size_ft','base_size','base_height',
+    'top_ft','cap','floor','floor_offset_ft','elevation','ceiling','half','base','rotation',
+    'pitch','plate','overhang','overhang_ft','pitch_source','ridge','low_side','sill','head','screened',
+    'flat_ceiling','porch_beam','gutter','porch','rail','railing','rail_height','risers','rise_to',
+    'width_ft','riser_in','tread_in','rail_height_ft','rail_style','rail_sides','z0','z','scale',
+    'surface','power','intensity','color','distance','decay','angle','penumbra','offset','offset_ft',
+    'normal','direction','up','uv','type','asset','closed','edge','side','fraction','at_fraction',
+    'lower','rail_in','floor','wall_offset','inset_ft','spacing_ft','count','roll','scale_axes',
+    'mirror_x','mirror_y','tint','casts_shadow','visible_in','model_materials','object_kind',
+    'hinge','swing','lites','split','panels','thickness_ft','fascia','gable_beam','gable_ends',
+    'underside','wall_attachments','setting','open','eave','brackets','part','text','piece']);
+  const pts = new Set(['from','to','at','position','point','centre','center','origin']);
+  const polys = new Set(['footprint','outline','polygon','points','polyline','skip','area']);
+  const rects = new Set(['rect','block_rect','dormer_of']);
+  const collections = new Set(['levels','walls','openings','rooms','stairs','porches','columns',
+    'chimneys','fixtures','lights','items','anchors','sections','extensions','roofs','dormers',
+    'joints','edges','sides','porches_detail','host','support']);
+  function walk(value, path, context) {
+    if (!value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map((v,i)=>walk(v,`${path}[${i}]`,context));
+    const out = {};
+    for (const [key,v] of Object.entries(value)) {
+      const where = `${path}.${key}`;
+      if (key === 'position' && context === 'building') out[key] = structuredClone(v);
+      else if (key === 'at' && context === 'support' && v && typeof v === 'object' && !Array.isArray(v)) {
+        out[key] = Object.fromEntries(Object.entries(v).map(([id,p])=>{
+          if (!point(p)) throw new Error(`stretchPlan: unknown coordinate ${where}.${id}`);
+          return [id,move(p)];
+        }));
+      }
+      else if (pts.has(key) && point(v)) out[key] = move(v);
+      else if (polys.has(key) && Array.isArray(v) && v.every(point)) out[key] = v.map(move);
+      else if (rects.has(key) && Array.isArray(v) && v.length === 4 && v.every(num)) out[key] = rect(v);
+      else if (['x','x0','x1','to_x'].includes(key) && num(v)) out[key] = axis(v,'x');
+      else if (['y','y0','y1','to_y'].includes(key) && num(v)) out[key] = axis(v,'y');
+      else if (key === 'at' && num(v) && context === 'openings') out[key] = v; // remeasure below
+      else if (key === 'roof_frame') {
+        // A rotated local roof rect cannot be stretched on world X/Y and
+        // remain a rect in that frame. Refuse it rather than silently drift.
+        if (!v || v.angle !== 0 || !point(v.origin) || Object.keys(v).some(k=>!['angle','origin'].includes(k))) {
+          throw new Error(`stretchPlan: unsupported coordinate frame ${where}`);
+        }
+        out[key] = {angle:0,origin:move(v.origin)};
+      }
+      else if (key === 'roof' && context === 'building') out[key] = walk(v,where,'roof');
+      else if (key === 'porch' && context === 'building' && v && typeof v === 'object') out[key] = walk(v,where,'porches');
+      else if (key === 'flags' || key === 'choices') out[key] = walk(v,where,key);
+      else if (collections.has(key)) out[key] = walk(v,where,key);
+      else if (opaque.has(key)) out[key] = structuredClone(v);
+      else throw new Error(`stretchPlan: unknown field ${where}`);
+    }
+    return out;
+  }
+  const result = structuredClone(plan), old = plan.buildings[0];
+  const b = result.buildings[0] = walk(old,'building','building');
+  if (delta.every(v=>v === 0)) return structuredClone(plan);
+  for (const opening of b.openings || []) {
+    if (!opening.wall) continue;
+    const before = old.openings.find(o=>o.id === opening.id);
+    const w = old.walls.find(w=>w.id === opening.wall), moved = b.walls.find(w=>w.id === opening.wall);
+    if (!w || !moved) throw new Error(`stretchPlan: unknown opening wall ${opening.wall}`);
+    const length = Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
+    const p = move(w.from.map((v,k)=>v+(w.to[k]-v)*before.at/length));
+    const dx = moved.to[0]-moved.from[0], dy = moved.to[1]-moved.from[1], nextLength = Math.hypot(dx,dy);
+    if (!nextLength) throw new Error('stretchPlan: collapsed wall');
+    opening.at = ((p[0]-moved.from[0])*dx+(p[1]-moved.from[1])*dy)/nextLength;
+  }
+  return result;
+}

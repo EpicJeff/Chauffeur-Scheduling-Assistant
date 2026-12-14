@@ -1,145 +1,37 @@
 {
-  "version": 1,
+  "version": 2,
   "source": {
     "kind": "library",
     "era": "1995-2015",
     "notes": "Hip main roof, front cross gable, brick facade accents and a broad two- or three-door garage."
   },
-  "main": {
-    "storeys": [
-      [
-        2,
-        1
-      ]
-    ],
-    "roof": {
-      "form": [
-        [
-          "hip",
-          1
-        ]
-      ],
-      "ridge": [
-        [
-          "along",
-          1
-        ]
-      ],
-      "pitch": [
-        6,
-        9
-      ],
-      "eave_ft": [
-        0.5,
-        1
-      ]
-    }
-  },
-  "parts": [
-    {
-      "role": "garage",
-      "chance": 1,
-      "side": [
-        [
-          "front-right",
-          1
-        ]
-      ],
-      "width": [
-        0.58,
-        0.7
-      ],
-      "depth": [
-        0.5,
-        0.7
-      ],
-      "storeys": [
-        [
-          1,
-          1
-        ]
-      ],
-      "roof": {
-        "form": [
-          [
-            "gable",
-            1
-          ]
-        ],
-        "ridge": [
-          [
-            "across",
-            1
-          ]
-        ],
-        "pitch": [
-          5,
-          8
-        ],
-        "eave_ft": [
-          0.5,
-          1
-        ]
-      }
-    },
-    {
-      "role": "projection",
-      "chance": 1,
-      "side": [
-        [
-          "front-left",
-          1
-        ]
-      ],
-      "width": [
-        0.2,
-        0.28
-      ],
-      "depth": [
-        0.3,
-        0.45
-      ],
-      "storeys": [
-        [
-          2,
-          1
-        ]
-      ],
-      "roof": {
-        "form": [
-          [
-            "gable",
-            1
-          ]
-        ],
-        "ridge": [
-          [
-            "across",
-            1
-          ]
-        ],
-        "pitch": [
-          8,
-          10
-        ],
-        "eave_ft": [
-          0.5,
-          1
-        ]
-      }
-    }
-  ],
   "cladding": {
     "lower": [
       [
         "brick",
         1
+      ],
+      [
+        "brick_brown",
+        0.65
+      ],
+      [
+        "brick_buff",
+        0.55
+      ],
+      [
+        "painted_brick",
+        0.2
       ]
     ],
     "upper": [
       [
         "lap_siding",
         1
+      ],
+      [
+        "dutch_lap",
+        0.6
       ]
     ],
     "split": [
@@ -240,6 +132,10 @@
         [
           "brick",
           1
+        ],
+        [
+          "brick_brown",
+          0.5
         ]
       ]
     },
@@ -292,5 +188,158 @@
     "jitter": 0.06
   },
   "id": "neo_traditional",
-  "name": "2000s neo-traditional"
+  "name": "2000s neo-traditional",
+  "compositions": [
+    {
+      "weight": 1,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "projection",
+          "chance": 1,
+          "width": [
+            0.2,
+            0.2
+          ],
+          "setback_ft": [
+            -5,
+            -3
+          ],
+          "depth": [
+            0.9,
+            0.9
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              8,
+              10
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        },
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.27,
+            0.27
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "hip",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              6,
+              9
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        },
+        {
+          "role": "garage",
+          "chance": 1,
+          "width": [
+            0.53,
+            0.53
+          ],
+          "setback_ft": [
+            -6,
+            -4
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              5,
+              8
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        }
+      ],
+      "back": []
+    }
+  ]
 }

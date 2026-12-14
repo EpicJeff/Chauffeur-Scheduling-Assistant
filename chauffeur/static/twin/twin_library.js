@@ -10,8 +10,8 @@ import { DEFAULT_LOD_PERCENT, resolvePart, fixScale, fixTurnRadians, boxUvFeet, 
 import { builtInModel, mowerKind, mowerRecord } from './live/mower_models.js';
 
 export const base = () => window.chfBase ?? '../';
-export function libUrl(assetId, name) {
-  const url = base() + (assetId.startsWith('import-') ? 'api/house/twin/imports/' : 'api/house/twin/library/') + encodeURIComponent(assetId) + '/' + name.split('/').map(encodeURIComponent).join('/');
+export function libUrl(assetId, name, revision = 0) {
+  const url = base() + (assetId.startsWith('import-') ? 'api/house/twin/imports/' : 'api/house/twin/library/') + encodeURIComponent(assetId) + '/' + name.split('/').map(encodeURIComponent).join('/') + (revision ? `?v=${revision}` : '');
   return window.chfAuthUrl ? window.chfAuthUrl(url) : url;
 }
 
@@ -496,8 +496,13 @@ export function kitMaterial(role, kit, tier) {
   });
   material.userData.alphaMode = alphaModeOf(asset, ref);
   material.userData.bakeMaterialId = id || role;
-  // The kit's maps repeat every 4 ft (8 for lawn); see the repeat set below.
-  material.userData.tileFt = role === 'lawn' ? [8, 8] : [4, 4];
+  // Authored tiles retain their real dimensions; legacy kit maps keep 4 ft
+  // (8 for lawn). The generator and neighbourhood bake both use feet UVs.
+  material.userData.tileFt = asset?.params?.tile_ft || (role === 'lawn' ? [8, 8] : [4, 4]);
+  material.userData.tintable = asset?.tintable !== false;
+  if (asset?.source === 'authored') {
+    material.roughness = 1; material.metalness = 0;
+  }
   if (ref.pattern === 'lattice') {
     material.alphaMap = latticeTexture(); material.alphaTest = .5; material.side = THREE.DoubleSide;
     // r187 WebGLShadowMap caches depth/distance variants by this material's
@@ -529,7 +534,7 @@ export function kitMaterial(role, kit, tier) {
     if (!name) continue;
     pending.push(new Promise(resolve => {
       completions.add(resolve);
-      const url = libUrl(id, name);
+      const url = libUrl(id, name, asset.recipe_revision);
       loadTexture(url).then(source => {
         if (!source) {
           if (!disposed) material.userData.assetFailed = true;
@@ -538,11 +543,12 @@ export function kitMaterial(role, kit, tier) {
         else if (!failed) {
           const texture = source.clone(); textures.add(texture);
           texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-          texture.repeat.setScalar(1 / (role === 'lawn' ? 8 : 4)); // generator UVs are in feet
+          const tile = material.userData.tileFt; // generator UVs are in feet
+          texture.repeat.set(1 / tile[0], 1 / tile[1]);
           texture.anisotropy = tier === 'low' ? 1 : 4;
           if (property === 'map') texture.colorSpace = THREE.SRGBColorSpace;
           material[property] = texture;
-          if (property === 'map') material.color.set(role === 'granite' ? ref.color || '#3b3d40' : ref.tint ? ref.color || '#ffffff' : '#ffffff');
+          if (property === 'map') material.color.set(role === 'granite' ? ref.color || '#3b3d40' : ref.tint || asset.source === 'authored' ? ref.color || '#ffffff' : '#ffffff');
           material.needsUpdate = true;
           if (!disposed) material.dispatchEvent({ type: 'texturesattached' });
         }
@@ -587,7 +593,8 @@ export function materialSlot(value, defaultRole, kit, tier, cache, roleMaterial)
     return cache.get(key);
   }
   const role = named ? value.id : Object.keys(refs).find(key => refs[key].asset === value.id);
-  const ref = named || (role && refs[role]) || { asset: value.id, color: '#b8b0a4' };
+  const ref = named || (role && refs[role]) || { asset: value.id,
+    color: known[value.id]?.params?.tint || '#b8b0a4' };
   const key = JSON.stringify(['material-slot', value.id, value.color || null, named || null]);
   if (!cache.has(key)) {
     const material = (!value.color || value.color === ref.color) && role ? roleMaterial(role)
