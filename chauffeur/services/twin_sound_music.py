@@ -309,9 +309,10 @@ def listen(room, entity_id, twin_player_id):
                     if _state(twin_queue) == 'playing':
                         started = True
                         break
-                    if _monotonic() >= deadline:
+                    remaining = deadline - _monotonic()
+                    if remaining <= 0:
                         return answer(lease, dict(status, state='pending'))
-                    _sleep(min(.1, deadline - _monotonic()))
+                    _sleep(min(.1, remaining))
             elif _state(twin_queue) == 'paused':
                 if ma_api.command('player_queues/play', queue_id=twin) is None:
                     return unavailable('refused')
