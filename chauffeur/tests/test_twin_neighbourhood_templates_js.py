@@ -468,6 +468,7 @@ def main():
         pass
     keyless_dormer_regression()
     exposed_gable_regression()
+    service_door_skip_regression()
     templates = {
         'rect': template(RECT, 'rectangle', 'rect_1'),
         'ell': template(ELL, 'L', 'ell_1'),
@@ -521,6 +522,27 @@ def exposed_gable_regression():
     assert 'exposed' in result['derived_openings_skipped']['derived-vent-rear']
     assert derive_openings(result) == result
     print('ok mirrored gable units require an exposed matching end, including fixed axes', flush=True)
+
+
+def service_door_skip_regression():
+    from tools.neighbourhood_template import derive_openings, compile_trace
+    outline = [[0, 0], [40, 0], [40, 40], [0, 40]]
+    trace = dict(id='no-service-carrier', **{'class': 'rectangle'}, source={}, materials={}, footprint=outline,
+                 levels=[dict(id='main', elevation=0, ceiling=9, outline=outline)],
+                 wall_loops=[dict(id='main', level='main', ceiling=9, outline=outline),
+                             dict(id='garage', level='main', ceiling=9, outline=[[30, 10], [40, 10], [40, 16], [30, 16]])],
+                 fixed_axes=['x'], elastic=dict(y=[[20, 38]]), max_stretch=.1,
+                 estimates=[], porches=[], roof_sections=[],
+                 openings={'garage-w0': [dict(id='garage-door', kind='garage', at=5, width=9, sill=0, head=7)],
+                           'garage-w2': [dict(id='rear-evidence', kind='window', at=5, width=3, sill=3, head=7)]})
+    result = derive_openings(trace)
+    assert not any(o['id'].startswith('derived-service-') for rows in result['openings'].values() for o in rows)
+    assert result['openings']['garage-w0'] == trace['openings']['garage-w0']
+    assert result['openings']['garage-w2'] == trace['openings']['garage-w2']
+    assert 'No clear non-street garage wall' in result['derived_openings_skipped']['service-door']
+    assert compile_trace(result)['derived_openings_skipped'] == result['derived_openings_skipped']
+    assert derive_openings(result) == result
+    print('ok missing garage service carrier skips the convenience opening with a reason', flush=True)
 
 
 if __name__ == '__main__':

@@ -129,17 +129,24 @@ regression('template selection, stretched plan, optional records and material id
  assert.equal(Object.hasOwn(typePlan(type).neighbourhoodType,'volume'),false,'traced templates do not use volume geometry');
  assert.equal(result.template_lots,1);assert.equal(result.fallback_lots,0);
 });
-regression('neo traditional kit picks its attributed fixed-width plan',()=>{
- const kit=kits.get('neo_traditional');assert.deepEqual(kit.templates,['neo_traditional_d']);
+regression('neo traditional kit picks each attributed plan and clamps fixed widths',()=>{
+ const kit=kits.get('neo_traditional');assert.deepEqual(kit.templates,['neo_traditional_a','neo_traditional_b','neo_traditional_c','neo_traditional_d']);
  const templates=kit.templates.map(id=>JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json')));
- const t=templates[0],lot=templateLot('neo',t.fit_outline??T.templateFootprint(t));
+ for(const t of templates){
+ const lot=templateLot('neo',t.fit_outline??T.templateFootprint(t));
  const result=houseTypes([lot],{kits,mix:[{kit:kit.id,weight:1}],templates:new Map([[kit.id,templates]]),seed:39,near:1});
- const selected=result.types[0];assert.equal(selected.spec.template,t.id);assert.deepEqual(selected.spec.delta,[0,0]);
+ const selected=result.types[0];assert.equal(selected.spec.template,t.id);
+ if(t.id==='neo_traditional_d')assert.deepEqual(selected.spec.delta,[0,0]);
+ else assert.ok(selected.spec.delta.every(v=>Math.abs(v)<1e-9),'authored dimensions, within coordinate rounding');
  assert.equal(result.template_lots,1);assert.equal(result.fallback_lots,0);
- assert.deepEqual(T.templateFootprint({...t,plan:typePlan(selected)}),T.templateFootprint(t));
+ const actual=T.templateFootprint({...t,plan:typePlan(selected)}),expected=T.templateFootprint(t);
+ if(t.id==='neo_traditional_d')assert.deepEqual(actual,expected);
+ else {assert.equal(actual.length,expected.length);for(const [i,p]of actual.entries())for(const k of [0,1])assert.ok(Math.abs(p[k]-expected[i][k])<1e-9);}
+ if(!t.fixed_axes?.includes('x'))continue;
  const wider={...lot,id:'neo-wide',outline:lot.outline.map(([x,y])=>[x*1.05,y])};
- const clamped=houseTypes([wider],{kits,mix:[{kit:kit.id,weight:1}],templates:new Map([[kit.id,templates]]),seed:39,near:1}).types[0];
+ const clamped=houseTypes([wider],{kits,mix:[{kit:kit.id,weight:1}],templates:new Map([[kit.id,[t]]]),seed:39,near:1}).types[0];
  assert.equal(clamped.spec.template,t.id);assert.equal(clamped.spec.delta[0],0);assert.doesNotThrow(()=>typePlan(clamped));
+ }
 });
 regression('template option rolls and palettes use the stable lot key',()=>{
  const t=structuredClone(templateA);t.optional=[{id:'entry',chance:.35,records:[t.plan.buildings[0].openings[0].id]}];

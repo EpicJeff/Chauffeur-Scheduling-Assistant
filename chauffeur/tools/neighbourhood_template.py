@@ -302,7 +302,7 @@ def derive_openings(trace):
         if service:
             break
     if garage and not service:
-        raise ValueError('No clear non-street garage wall for a service door')
+        skipped['service-door'] = 'No clear non-street garage wall for a service door; derived convenience opening omitted.'
 
     # The rear wall is the yard side, opposite the source frame's street.
     body = [w for w in walls if not is_garage(w) and w['exterior']]
@@ -505,6 +505,8 @@ def compile_trace(trace):
     mapping = ({'elastic': {k: [[round(a-offset, 6), round(b-offset, 6)] for a, b in trace['elastic'].get(k, [])]
                            for k, offset in [('x', cx), ('y', cy)]}} if 'elastic' in trace else {})
     return dict(version=1, id=trace['id'], **{'class': trace['class']}, **mapping,
+                **({'derived_openings_skipped': deepcopy(trace['derived_openings_skipped'])}
+                   if 'service-door' in trace.get('derived_openings_skipped', {}) else {}),
                 **({'max_stretch': trace['max_stretch']} if 'max_stretch' in trace else {}),
                 frontage_ft=x1-x0, depth_ft=y1-y0,
                 **({'fixed_axes': deepcopy(trace['fixed_axes'])} if 'fixed_axes' in trace else {}),

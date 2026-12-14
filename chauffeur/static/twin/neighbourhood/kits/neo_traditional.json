@@ -343,6 +343,9 @@
     }
   ],
   "templates": [
+    "neo_traditional_a",
+    "neo_traditional_b",
+    "neo_traditional_c",
     "neo_traditional_d"
   ]
 }

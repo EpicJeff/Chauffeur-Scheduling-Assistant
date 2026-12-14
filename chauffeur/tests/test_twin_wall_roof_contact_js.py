@@ -45,9 +45,9 @@ for (const sameLevel of [false,true,'derived']) for (const centred of [false,tru
  }
  const out=buildTwin(plan,{materials:{}},'high',{viewing:true});await out.ready;
  try {
-  const current=keyInputs({plan}),saved={...current,generator:'porch-framing-1'};
+  const current=keyInputs({plan}),saved={...current,generator:'wall-roof-cap-1'};
   assert.equal(current.generator,BAKE_GENERATOR_VERSION);
-  assert.equal(current.generator,'wall-roof-cap-1');
+  assert.equal(current.generator,'wall-roof-cap-2');
   assert.ok(sameKeyInputs(current,keyInputs({plan:structuredClone(plan)})),'unchanged plan has stable inputs');
   assert.equal(sameKeyInputs(saved,current),false,'old saved bake must fail editor freshness without a plan edit');
   out.root.updateMatrixWorld(true);

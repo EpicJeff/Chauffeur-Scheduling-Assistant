@@ -290,7 +290,8 @@ export function tuckedSections(sections, levels, authored = sections) {
     sections.forEach((other, j) => {
       if (i === j || !boundsOverlap(rects[i], rects[j]) || isDormerOf(other, section)) return;
       const dormerClip = isDormerOf(section, other);
-      if (!dormerClip && (!memberships[i] || sameRoof(section, other) || memberships[i] !== memberships[j])) return;
+      if (!dormerClip && (!memberships[i] || sameRoof(section, other)
+        || memberships[i].elevation !== memberships[j]?.elevation)) return;
       const outline = dormerClip ? null : rectangle(authored[j].rect).map(p => roofPoint(authored[j], p));
       for (const face of getFaces(section)) for (const upper of getFaces(other)) {
         const delta = difference(upper.plane, face.plane);

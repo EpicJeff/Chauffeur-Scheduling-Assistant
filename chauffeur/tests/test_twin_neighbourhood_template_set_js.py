@@ -21,6 +21,9 @@ from test_twin_neighbourhood_types_js import LOADER
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'neo_traditional_a': dict(garage=[9, 16], dormers=[], cross=['front-cross'], columns=1),
+    'neo_traditional_b': dict(garage=[], dormers=['front-dormer'], cross=[], columns=3),
+    'neo_traditional_c': dict(garage=[], dormers=['right-dormer'], cross=[], columns=4),
     'neo_traditional_d': dict(garage=[], dormers=[], cross=['left-cross-gable'], columns=5),
     'suburban_1990s_a': dict(garage=[9, 16], dormers=[], cross=['body-cross'], columns=4),
     'suburban_1990s_b': dict(garage=[9, 9, 9], dormers=[], cross=[], columns=2),
@@ -35,6 +38,8 @@ EVIDENCE = {
 # Evidenced limits of the authored elastic zones: garage runs and tight front
 # units stay fixed. The independent optimizer below recomputes the safe range.
 STRETCH_EXCEPTIONS = {
+    'neo_traditional_a': (.0617854986, 'main-w0 / left-front: 2 ft start corner; recessed entry porch and front cross stay rigid'),
+    'neo_traditional_b': (.0113480559, 'side-attic: 1 ft parent-roof clearance on compression; fixed porch/dormer frontage and 11.5 ft knee plate'),
     'suburban_1990s_a': (.0785340445, 'garage-w0 / garage-double: 2 ft start corner; body-cross and wrap porch rigid'),
     'suburban_1990s_b': (.1281856298, 'garage-w0 / garage-1 / garage-2: 1 ft gap; porch and corner columns rigid'),
     'suburban_1990s_c': (.1777231092, 'main-w0 / wing-front: 2 ft start corner; both brick piers and walled dormer rigid'),

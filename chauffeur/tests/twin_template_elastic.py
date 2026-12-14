@@ -94,7 +94,7 @@ const openingClearances=(before,after,id)=>{
  }
 };
 const isDormer=s=>!!s.dormer_of||/dormer/.test(s.roof_group||s.id||'');
-const rigidSections={neo_traditional_d:['left-cross-gable'],suburban_1990s_a:['body-cross'],suburban_1990s_b:[],suburban_1990s_c:[],suburban_1990s_d:['nested-cross','entry-cross'],suburban_1990s_e:['upper-cross']};
+const rigidSections={neo_traditional_a:['front-cross'],neo_traditional_d:['left-cross-gable'],suburban_1990s_a:['body-cross'],suburban_1990s_b:[],suburban_1990s_c:[],suburban_1990s_d:['nested-cross','entry-cross'],suburban_1990s_e:['upper-cross']};
 const rigidDepths={suburban_1990s_b:['lower-front'],suburban_1990s_e:['living-cross']};
 const rectOf=points=>[0,1,0,1].map((k,i)=>(i<2?Math.min:Math.max)(...points.map(p=>p[k])));
 const postRect=c=>[...c.at.map(v=>v-c.size/2),...c.at.map(v=>v+c.size/2)];
