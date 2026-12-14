@@ -1644,15 +1644,7 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         if extra:
             twin_objects.update(piece, extra, opening=True, new_copy=True)
         if 'panels' in op:
-            from services.twin_edit import _number as opening_number
-            opening_number(op['panels'], 'panels', positive=True)
-            if type(op['panels']) is not int:
-                raise Refused('panels must be a positive integer.')
-            piece['panels'] = op['panels']
-        if 'glass' in op:
-            if op['glass'] not in ('none', 'half'):
-                raise Refused('Choose none or half door glass.')
-            piece['glass'] = op['glass']
+            piece['panels'] = twin_objects.opening_panels(piece, op['panels'])
         building['openings'].append(piece)
         noun = {'slider': 'sliding door', 'bifold': 'folding door', 'garage': 'garage door',
                 'passage': 'passage'}.get(op['kind'], op['kind'])

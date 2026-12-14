@@ -4,6 +4,11 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 export const DOOR_STYLES = Object.freeze(['six_panel', 'two_panel', 'three_panel', 'four_panel',
   'five_panel', 'flush', 'full_lite', 'half_lite', 'fifteen_lite', 'louvered']);
 
+export function leafHinges(leaves, hinge = 'left') {
+  const firstLeft = leaves % 2 === 0 || hinge !== 'right';
+  return Array.from({ length: leaves }, (_, i) => (i % 2 === 0) === firstLeft ? 'left' : 'right');
+}
+
 // Leaf-local feet: bottom at y=0, centre plane z=0. Geometry is closed on
 // both faces and merged by receiving part, ready for the building batch.
 export function buildDoorLeaf({ width, height, style = 'six_panel', exterior = true,

@@ -9,6 +9,50 @@ const glazed=s=>['full_lite','half_lite','fifteen_lite'].includes(s);
 const material=part=>new THREE.MeshStandardMaterial({name:part});
 const make=(opts={})=>D.buildDoorLeaf({width:3,height:6.67,material,...opts});
 const tris=g=>g.children.reduce((n,o)=>n+(o.geometry.index?.count??o.geometry.attributes.position.count)/3,0);
+await test('leaf_hinges_table',()=>{
+ for(const hinge of ['left','right'])for(let n=1;n<=4;n++){
+  const expected=n===1?[hinge]:n===2?['left','right']:n===4?['left','right','left','right']:
+   hinge==='left'?['left','right','left']:['right','left','right'];
+  assert.deepEqual(D.leafHinges(n,hinge),expected);
+ }
+ assert.deepEqual(D.leafHinges(1),['left']);
+});
+await test('generator_leaves_meet_widths_hardware_astragals_and_cost',async()=>{
+ for(const tier of ['high','medium','low'])for(const n of [1,2,3,4,7])for(const hinge of ['left','right']){
+  const p=fixture(),b=p.buildings[0];p.buildings=[b];
+  b.openings=[{id:'door',wall:'L1w0',kind:'door',at:10,width:6,sill:0,head:7,panels:n,hinge,swing:'out',door_style:'six_panel',state:'settled'}];
+  const out=G.buildTwin(p,kit(),tier);await out.ready;
+  const parts=out.pickObjects.get('a:door').userData.partObjects.map(p=>p.object);
+  const bounds=o=>{o.geometry.computeBoundingBox();return o.geometry.boundingBox;};
+  const doors=parts.filter(o=>o.userData.part==='door');
+  const strips=doors.filter(o=>Math.abs(bounds(o).max.x-bounds(o).min.x-1.5/12)<1e-5);
+  const leaves=doors.filter(o=>!strips.includes(o)),count=Math.min(n,4),hinges=D.leafHinges(count,hinge);
+  assert.equal(leaves.length,count);assert.equal(strips.length,tier==='low'?0:Math.floor(count/2));
+  leaves.sort((a,b)=>bounds(a).min.x-bounds(b).min.x);
+  assert.ok(Math.abs(leaves.reduce((sum,o)=>sum+bounds(o).max.x-bounds(o).min.x,0)-(6-.16))<1e-5);
+  for(let i=0;i<count;i++){
+   const box=bounds(leaves[i]);assert.ok(Math.abs(box.min.x-(10-(6-.16)/2+i*(6-.16)/count))<1e-5);
+   assert.ok(Math.abs((box.min.z+box.max.z)/2)<1e-5,'closed and centred');
+  }
+  for(const strip of strips){const box=bounds(strip),x=(box.min.x+box.max.x)/2;
+   assert.ok(hinges.some((h,i)=>h==='left'&&hinges[i+1]==='right'&&Math.abs(x-(10-(6-.16)/2+(i+1)*(6-.16)/count))<1e-5));
+   assert.ok(Math.abs(box.max.z-(1.75/24+.25/12))<1e-5);assert.ok(Math.abs(box.min.z+(1.75/24+.25/12))<1e-5);
+   assert.ok(Math.abs(box.max.y-box.min.y-(7-.08))<1e-5);
+  }
+  const hardware=parts.filter(o=>o.userData.part==='door_hardware');assert.equal(hardware.length,tier==='low'?0:count);
+  hardware.sort((a,b)=>bounds(a).min.x-bounds(b).min.x);
+  for(let i=0;i<hardware.length;i++){
+   const pos=hardware[i].geometry.attributes.position,xs=[];let front=false,back=false;
+   for(let j=0;j<pos.count;j++)if(Math.abs(pos.getY(j)-(bounds(leaves[i]).min.y+3))<.15){xs.push(pos.getX(j));front ||= pos.getZ(j)>1.75/24;back ||= pos.getZ(j)<-1.75/24;}
+   const centre=10-(6-.16)/2+(i+.5)*(6-.16)/count;
+   assert.ok(xs.length&&xs.every(x=>hinges[i]==='left'?x>centre:x<centre));assert.ok(front&&back);
+  }
+  const triangles=parts.filter(o=>['door','door_hardware'].includes(o.userData.part)).reduce((sum,o)=>sum+o.geometry.index.count/3,0);
+  if(hinge==='left'&&n<=4)console.log(`LEAF_TRIANGLES six_panel ${tier} ${n} ${triangles}`);
+  if(n===2)assert.ok(triangles<=2*{high:700,medium:200,low:30}[tier]+100,`${tier}: ${triangles}`);
+  assert.equal(b.openings[0].swing,'out');assert.equal(b.openings[0].panels,n);
+ }
+});
 assert.deepEqual(D.DOOR_STYLES,styles);
 for(const style of styles)for(const tier of ['high','medium','low'])for(const width of [3,1.5]){
  await test(`geometry:${style}:${tier}:${width}`,()=>{

@@ -40,7 +40,7 @@ import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cu
 import { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
 import { ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
-import { buildDoorLeaf } from './door_leaf.js';
+import { buildDoorLeaf, leafHinges } from './door_leaf.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { fireplaceModelPlacement, fireplaceOpeningBase } from './effects/fireplace_fixtures.js';
 import { buildFixtureModels } from './fixture_models.js';
@@ -2212,14 +2212,25 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         for (const v of [h.v0, h.v1]) openingBox('window_frame', cu, v, width, fw, 0.22);
         if (exterior) for (const v of [h.v0, h.v1]) if (v > 0.01) openingBox('casing', cu, v + (v === h.v0 ? -0.18 : 0.18), width + 0.66, 0.33, 0.12, sign * (thickness / 2 + 0.06));
         if (h.kind === 'door') {
-          const door = buildDoorLeaf({ width: width - fw, height: height - fw / 2,
-            style: h.door_style || (h.glass === 'half' ? 'half_lite' : 'six_panel'),
-            exterior, tier, hingeLeft: h.hinge !== 'right', material: part => kindMat(part, h) });
-          const placement = matrix.clone().multiply(new THREE.Matrix4().makeTranslation(cu, h.v0, 0));
-          for (const object of door.children) {
-            const part = object.userData.part;
-            tagPart(mesh(group, bakeMatrix(object.geometry, placement), kindMat(part, h), null, null,
-              kindRef(part, h), part), part);
+          const leaves = Math.max(1, Math.min(4, Math.trunc(Number(h.panels)) || 1));
+          const leafWidth = (width - fw) / leaves, leafHeight = height - fw / 2;
+          const hinges = leafHinges(leaves, h.hinge);
+          for (let i = 0; i < leaves; i++) {
+            const centre = cu - (width - fw) / 2 + (i + .5) * leafWidth;
+            const door = buildDoorLeaf({ width: leafWidth, height: leafHeight,
+              style: h.door_style || (h.glass === 'half' ? 'half_lite' : 'six_panel'),
+              exterior, tier, hingeLeft: hinges[i] === 'left', material: part => kindMat(part, h) });
+            const placement = matrix.clone().multiply(new THREE.Matrix4().makeTranslation(centre, h.v0, 0));
+            for (const object of door.children) {
+              const part = object.userData.part;
+              tagPart(mesh(group, bakeMatrix(object.geometry, placement), kindMat(part, h), null, null,
+                kindRef(part, h), part), part);
+            }
+            if (tier !== 'low' && hinges[i] === 'left' && hinges[i + 1] === 'right') {
+              const depth = (exterior ? 1.75 : 1.375) / 12;
+              openingBox('door', centre + leafWidth / 2, h.v0 + leafHeight / 2,
+                1.5 / 12, leafHeight, depth + 2 * .25 / 12, -offset);
+            }
           }
         } else if (h.kind === 'garage') {
           if (profile.cutaway) continue;

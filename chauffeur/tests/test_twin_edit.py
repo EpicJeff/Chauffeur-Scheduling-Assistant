@@ -169,6 +169,72 @@ def scenario_openings_fit_short_walls():
             check(changed['buildings'][0]['openings'][-1]['width'] == 2, 'resize reaches both wall ends')
 
 
+def scenario_door_leaves_and_legacy_glass():
+    from services import twin_model_bridge as bridge, twin_objects
+    base = house()
+    building = base['buildings'][0]
+    building['openings'] = []
+    for kind in ('door', 'window'):
+        base, _ = twin_edit.apply(base, {'op': 'add_opening', 'id': 'leaves-test-' + kind,
+            'building': building['id'], 'wall': building['walls'][0]['id'], 'at': 3 if kind == 'door' else 8, 'kind': kind})
+    building = base['buildings'][0]
+    door = piece(base, 'leaves-test-door')
+    window = piece(base, 'leaves-test-window')
+    door['glass'] = 'half'
+    door.pop('door_style', None)
+    model, _ = bridge.assemble(base)
+    for source in (base, model):
+        for identity in ('piece', 'id'):
+            for pid, value in ((door['id'], 4), (window['id'], 6)):
+                changed, _ = twin_edit.apply(source, {'op': 'set', identity: pid, 'building': building['id'], 'field': 'panels', 'value': value})
+                check(piece(changed, pid)['panels'] == value, 'leaf/unit edit')
+            try:
+                twin_edit.apply(source, {'op': 'set', identity: door['id'], 'building': building['id'], 'field': 'panels', 'value': 5})
+            except ValueError as exc:
+                check(str(exc) == 'A door has 1 to 4 leaves.', str(exc))
+            else:
+                raise AssertionError('five leaves must be refused')
+        for edit in ({'op': 'set', 'field': 'door_style', 'value': 'flush'},
+                     {'op': 'set_object', 'properties': {'door_style': 'flush'}}):
+            changed, _ = twin_edit.apply(source, {**edit, 'id': door['id'], 'building': building['id']})
+            check(piece(changed, door['id'])['door_style'] == 'flush' and 'glass' not in piece(changed, door['id']), 'style clears legacy glass')
+        for pid, value in ((door['id'], 4), (window['id'], 6)):
+            changed, _ = twin_edit.apply(source, {'op': 'set_object', 'id': pid, 'building': building['id'], 'properties': {'panels': value}})
+            check(piece(changed, pid)['panels'] == value, 'set_object leaf/unit edit')
+        for edit in ({'op': 'set_object', 'id': door['id'], 'properties': {'panels': 5}},
+                     {'op': 'add_opening', 'wall': building['walls'][0]['id'], 'kind': 'door', 'at': 20, 'panels': 5},
+                     {'op': 'add_opening', 'id': 'five-leaves', 'wall': building['walls'][0]['id'], 'kind': 'door', 'at': 20, 'panels': 5}):
+            try:
+                twin_edit.apply(source, {**edit, 'building': building['id']})
+            except ValueError as exc:
+                check(str(exc) == 'A door has 1 to 4 leaves.', str(exc))
+            else:
+                raise AssertionError('five leaves must be refused on every write path')
+    for kind in ('door', 'window'):
+        candidate = {'kind': kind}
+        if kind == 'door':
+            try:
+                twin_objects.update(candidate, {'panels': 5}, opening=True)
+            except ValueError as exc:
+                check(str(exc) == 'A door has 1 to 4 leaves.', str(exc))
+            else:
+                raise AssertionError('native five leaves must be refused')
+        else:
+            twin_objects.update(candidate, {'panels': 6}, opening=True)
+            check(candidate['panels'] == 6, 'native windows retain unlimited units')
+    old = copy.deepcopy(base)
+    piece(old, door['id'])['panels'] = 7
+    check(piece(tp.normalize(old)[0], door['id'])['panels'] == 7, 'old saved counts still load')
+    _seed()
+    ts.push_round(base, 'build')
+    previous, count = ts.current_id(), len(ts.rounds())
+    twin_edit.save({'op': 'set_object', 'building': building['id'], 'id': door['id'], 'properties': {'door_style': 'half_lite'}}, 'p1')
+    check(len(ts.rounds()) == count + 1 and 'glass' not in piece(ts.current(), door['id']), 'one style edit clears legacy glass')
+    ts.revert(previous)
+    restored = piece(ts.current(), door['id'])
+    check(restored.get('glass') == 'half' and 'door_style' not in restored, 'one undo restores legacy glass')
+
+
 def scenario_door_style_schema_validation():
     from services import twin_model_bridge as bridge, twin_objects
     styles = ['six_panel', 'two_panel', 'three_panel', 'four_panel', 'five_panel',
@@ -850,6 +916,7 @@ if __name__ == '__main__':
                scenario_add_wall_and_opening,
                scenario_openings_fit_short_walls,
                scenario_door_style_schema_validation,
+               scenario_door_leaves_and_legacy_glass,
                scenario_registration_moves_every_piece_from_that_sheet,
                scenario_save_logs_fixes_and_a_plain_summary,
                scenario_delete_leaves_a_tombstone,
