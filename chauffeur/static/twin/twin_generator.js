@@ -4794,6 +4794,21 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               frame.face[0] + xVec.x * lx + zVec.x * lz,
               frame.face[1] - xVec.z * lx - zVec.z * lz,
             ];
+            const battenFaces = new Map();
+            // Collect only the body's outward perimeter faces, in its local frame.
+            // Roof-cell seams and horizontal caps must never grow battens.
+            const collectBattenFace = (bucket, p, n, i) => {
+              if (bucket !== outsideParts && bucket !== upperParts) return;
+              const nx = Math.round(n.getX(i)), nz = Math.round(n.getZ(i));
+              if (Math.abs(n.getY(i)) > 1e-4 || Math.abs(nx) + Math.abs(nz) !== 1) return;
+              const axis = nx ? 0 : 2, plane = nx ? nx * halfW : nz < 0 ? -D : 0;
+              const points = [i, i + 1, i + 2].map(j => [p.getX(j), p.getY(j), p.getZ(j)]);
+              if (!points.every(v => Math.abs(v[axis] - plane) < 1e-4)) return;
+              if (!battenFaces.has(bucket)) battenFaces.set(bucket, new Map());
+              const faces = battenFaces.get(bucket), key = `${nx}:${nz}`;
+              if (!faces.has(key)) faces.set(key, { nx, nz, plane, triangles: [] });
+              faces.get(key).triangles.push(points.map(v => [v[nx ? 2 : 0], v[1]]));
+            };
             // Route before transforming: normals and coordinates are still in the
             // fireplace frame. Keep every triangle's winding, UVs and flat normal.
             const routeFpGeometry = (g, bucket, router) => {
@@ -4808,6 +4823,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               for (let i = 0; i < p.count; i += 3) {
                 const target = router(n.getX(i), n.getY(i), n.getZ(i),
                   p.getX(i), p.getY(i), p.getZ(i)) || bucket;
+                collectBattenFace(target, p, n, i);
                 if (!groups.has(target)) groups.set(target, { pos: [], norm: [], uv: [] });
                 const row = groups.get(target);
                 for (let j = i; j < i + 3; j++) {
@@ -5301,6 +5317,105 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const hearthRef = parsed.materials.hearth
               ? surfaceRef(fpSurroundRole, null, parsed.materials.hearth)
               : surroundRef;
+
+            const addFpBattens = (bucket, slotRef) => {
+              const asset = materialKitFor({ siding: slotRef }).materials.siding?.asset
+                || materialKit.materials.siding?.asset;
+              if (asset !== 'board_and_batten') return;
+              for (const { nx, nz, plane, triangles } of battenFaces.get(bucket)?.values() || []) {
+                const us = triangles.flatMap(t => t.map(p => p[0]));
+                const start = Math.min(...us), end = Math.max(...us);
+                const basis = new THREE.Matrix4().makeBasis(
+                  new THREE.Vector3(nz, 0, -nx), yVec, new THREE.Vector3(nx, 0, nz),
+                ).setPosition(nx ? plane : 0, 0, nz ? plane : 0);
+                // A vertical slice through the routed triangles supplies the exact
+                // lower/upper envelope, including roof ridges and slope breaks.
+                const extent = (rows, u) => {
+                  const ys = [];
+                  for (const t of rows) for (let j = 0; j < 3; j++) {
+                    const a = t[j], b = t[(j + 1) % 3];
+                    if (Math.abs(a[0] - u) < 1e-5) ys.push(a[1]);
+                    if (Math.abs(b[0] - a[0]) > 1e-8 && u >= Math.min(a[0], b[0]) - 1e-5 && u <= Math.max(a[0], b[0]) + 1e-5) {
+                      const f = Math.max(0, Math.min(1, (u - a[0]) / (b[0] - a[0])));
+                      ys.push(a[1] + f * (b[1] - a[1]));
+                    }
+                  }
+                  return [Math.min(...ys), Math.max(...ys)];
+                };
+                for (let centre = start + .5; centre + .07 <= end + 1e-5; centre += 1) {
+                  const left = centre - .07, right = centre + .07;
+                  // Between triangle vertices the envelope is linear. Evaluate
+                  // each interval using its own triangles so a roof step cannot
+                  // pull its neighbour's batten above that neighbour's top.
+                  const knots = [...new Set([left, right, ...us.filter(u => u > left + 1e-5 && u < right - 1e-5)])].sort((a, b) => a - b);
+                  const profiles = [];
+                  let profile = null;
+                  for (let k = 0; k + 1 < knots.length; k++) {
+                    const a = knots[k], b = knots[k + 1], mid = (a + b) / 2;
+                    const rows = triangles.filter(t => Math.min(...t.map(p => p[0])) <= mid && Math.max(...t.map(p => p[0])) >= mid);
+                    if (!rows.length) { profile = null; continue; }
+                    const lo = extent(rows, a), hi = extent(rows, b);
+                    // Keep disconnected Upper patches and roof steps separate;
+                    // an envelope must not bridge a missing section of face.
+                    if (!profile || Math.abs(profile.lower.at(-1)[1] - lo[0]) > 1e-4
+                      || Math.abs(profile.upper.at(-1)[1] - lo[1]) > 1e-4 || lo[1] - lo[0] <= 1e-5) {
+                      profile = { lower: [], upper: [] };
+                      profiles.push(profile);
+                    }
+                    profile.lower.push([a, lo[0]], [b, hi[0]]);
+                    profile.upper.push([a, lo[1]], [b, hi[1]]);
+                  }
+                  if (!profiles.length) continue;
+                  // Remove coincident and straight-line points introduced by box
+                  // bands and triangulation: a rectangular strip stays 12 tris.
+                  const simplify = points => {
+                    const out = [];
+                    for (const p of points) {
+                      if (out.length && Math.hypot(p[0] - out.at(-1)[0], p[1] - out.at(-1)[1]) < 1e-5) continue;
+                      while (out.length > 1) {
+                        const a = out.at(-2), b = out.at(-1);
+                        if (Math.abs((b[0] - a[0]) * (p[1] - b[1]) - (b[1] - a[1]) * (p[0] - b[0])) > 1e-5) break;
+                        out.pop();
+                      }
+                      out.push(p);
+                    }
+                    return out;
+                  };
+                  let polygons = profiles.map(({ lower, upper }) => [...simplify(lower), ...simplify(upper).reverse()]);
+                  // The porch-facing Upper normally starts above all of these;
+                  // subtract their bands too when an authored mantel is higher.
+                  if (nz > 0) {
+                    const bands = [];
+                    if (hasFirebox && left < fbW / 2 && right > -fbW / 2) bands.push([fbBot, fbTop]);
+                    if (parsed.mantel) {
+                      const top = floor + parsed.mantel.height_in / 12;
+                      bands.push([top - parsed.mantel.thick_in / 12, top]);
+                    }
+                    if (parsed.hearth && left < fbW / 2 + PORCH_FIREPLACE.hearthOverhangFt && right > -fbW / 2 - PORCH_FIREPLACE.hearthOverhangFt)
+                      bands.push([floor, floor + Math.max(1.5, parsed.hearth.raise_in) / 12]);
+                    for (const [bot, top] of bands) polygons = polygons.flatMap(poly => [
+                      clipPolyHalfPlane(poly, 0, 1, bot), clipPolyHalfPlane(poly, 0, -1, -top),
+                    ]).filter(poly => poly.length >= 3 && polyArea2D(poly) > 1e-6);
+                  }
+                  for (const poly of polygons) {
+                    if (polyArea2D(poly) < 1e-6) continue;
+                    const shape = new THREE.Shape(poly.map(p => new THREE.Vector2((nz || -nx) * p[0], p[1])));
+                    const g = new THREE.ExtrudeGeometry(shape, { depth: .09, bevelEnabled: false, steps: 1, curveSegments: 1 });
+                    g.applyMatrix4(basis);
+                    const p = g.attributes.position, n = g.attributes.normal, uv = g.attributes.uv;
+                    for (let i = 0; i < p.count; i++) {
+                      if (Math.abs(n.getX(i)) > .5) uv.setXY(i, p.getZ(i), p.getY(i));
+                      else if (Math.abs(n.getY(i)) > .5) uv.setXY(i, p.getX(i), p.getZ(i));
+                      else uv.setXY(i, p.getX(i), p.getY(i));
+                    }
+                    g.applyMatrix4(fpMatrix);
+                    bucket.push(g);
+                  }
+                }
+              }
+            };
+            addFpBattens(outsideParts, outsideRef);
+            addFpBattens(upperParts, upperRef);
 
             const emitFp = (parts, finish, matRef, bakePart) => {
               const geometry = mergeParts(parts);

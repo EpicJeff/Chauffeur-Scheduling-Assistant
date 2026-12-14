@@ -601,6 +601,8 @@ Design `docs/design/argyle-live-check.md` (piece 1 of 2: "Argyle live check"); p
 
 **v2.499.1080 (2026-12-09, browser-checked in Chromium on demo data, NOT device-verified; one rebake for houses with a porch fireplace or porch posts): porch fireplaces get an Outside material for the faces outside the porch (default: the house siding), and porch foundation posts and beams are separate meshes with their own Posts and Beam materials and real-world UVs.** Design `docs/design/porch-fireplace-foundation-fixes.md`. The bump-out roof sides report did not reproduce and the owner now sees them; no change there. Nothing a person could do before was removed.
 
+- **v2.499.1137 (2026-12-14, NOT device-verified): fireplace battens.** Board-and-batten Outside and Upper vertical faces get real 0.14 ft wide, 0.09 ft proud battens on 1 ft centres, following their roof-cell tops in the existing slot meshes; houses with a settled porch fireplace rebake lighting once (`+fireplace-battens-1`).
+
 **v2.499.1079 (2026-12-09, browser-checked in Chromium on demo data at 390 wide, NOT device-verified; real-model eval not run): waiting work greets you when you come back. A plan waiting on you leads Argyle home with Looks good on the row, a search that finished while you were away leads your next open once, and a reply that says a board is started or ready without the tool call that backs it is sent back once to do it or reword.**
 
 Design `docs/design/argyle-cards-fit.md` (piece 2 of 2: "Waiting when you come back"); plan `docs/design/argyle-cards-fit-plan.md` Tasks 7-10. Nothing a person could do before was removed.
