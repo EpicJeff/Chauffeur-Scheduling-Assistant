@@ -563,6 +563,16 @@ export function kitMaterial(role, kit, tier) {
   return material;
 }
 
+// Geometry details must use the same asset as the rendered slot. Built-in looks
+// and household materials do not use the library's geometric siding recipes.
+export function materialSlotAsset(value, defaultRole, kit) {
+  const refs = kit.materials || {};
+  if (!value) return refs[defaultRole]?.asset;
+  const id = value.id || defaultRole;
+  if (Object.hasOwn(BUILTIN_LOOKS, id) || manifest(kit)[id]?.household) return undefined;
+  return refs[id] ? refs[id].asset : id;
+}
+
 // Feature slots share the scene's role cache, including across rebuilds and yard.
 // Household instances retain their receiving role; built-in aliases keep their
 // original path and appearance, including the kit's special shader behaviour.
@@ -592,8 +602,9 @@ export function materialSlot(value, defaultRole, kit, tier, cache, roleMaterial)
       { ...kit, materials: { ...refs, [defaultRole]: ref } }, tier));
     return cache.get(key);
   }
-  const role = named ? value.id : Object.keys(refs).find(key => refs[key].asset === value.id);
-  const ref = named || (role && refs[role]) || { asset: value.id,
+  const asset = materialSlotAsset(value, defaultRole, kit);
+  const role = named ? value.id : Object.keys(refs).find(key => refs[key].asset === asset);
+  const ref = named || (role && refs[role]) || { asset,
     color: known[value.id]?.params?.tint || '#b8b0a4' };
   const key = JSON.stringify(['material-slot', value.id, value.color || null, named || null]);
   if (!cache.has(key)) {
