@@ -86,7 +86,7 @@ test('per-template stretch limit is optional and validated', () => {
   limited.max_stretch = t.STRETCH_LIMIT;
   assert.deepEqual(t.templateProblems(limited), []);
   const proof = JSON.parse(readFileSync(input.root + '/static/twin/neighbourhood/templates/suburban_1990s_a.json', 'utf8'));
-  assert.equal(proof.max_stretch, .2);
+  assert.ok(proof.max_stretch >= .2 && proof.max_stretch <= .25);
 });
 
 test('gross massing ignores shallow bays and setbacks, retaining deep notches', () => {
@@ -119,7 +119,7 @@ test('two offset legs are an L; a centred side stem remains a T', () => {
 test('one secondary rear offset retains detailed T massing at every e fit', () => {
   const e = JSON.parse(readFileSync(input.root + '/static/twin/neighbourhood/templates/suburban_1990s_e.json', 'utf8'));
   for (const sx of [-1,0,1]) for (const sy of [-1,0,1]) {
-    const p=t.stretchPlan(e.plan,e.stretch,[sx*e.max_stretch*e.frontage_ft,sy*e.max_stretch*e.depth_ft]);
+    const p=t.stretchPlan(e.plan,(e.elastic??e.stretch),[sx*e.max_stretch*e.frontage_ft,sy*e.max_stretch*e.depth_ft]);
     const outline=t.templateFootprint({...e,plan:p});
     assert.equal(t.outlineClass(outline),'T',`e fit ${sx},${sy}`);
     assert.equal(t.outlineClass([...outline].reverse()),'T',`reversed e fit ${sx},${sy}`);
@@ -199,6 +199,56 @@ test('pick prefers the class, honours limits, is deterministic', () => {
   assert.equal(ids.size, 2);
 });
 
+test('elastic intervals validate independently of legacy lines',()=>{
+ const e=structuredClone(T.rect);delete e.stretch;e.elastic={x:[[-19,-5],[5,19]],y:[[-14,14]]};
+ assert.deepEqual(t.templateProblems(e),[]);
+ for(const zones of [[[-20,0]],[[2,1]],[[-10,5],[4,10]],[[5,10],[-10,-5]],[],[[NaN,5]]]){
+  const bad=structuredClone(e);bad.elastic.x=zones;assert.ok(t.templateProblems(bad).includes('elastic.x'));
+ }
+});
+test('elastic map shares delta by zone length and preserves fixed items',()=>{
+ const elastic={x:[[-10,0],[5,15]],y:[[-10,10]]};
+ assert.equal(t.stretchValue(-5,elastic.x,8),-7);
+ assert.equal(t.stretchValue(10,elastic.x,8),12);
+ assert.equal(t.stretchValue(20,elastic.x,8),24);
+ const plan=structuredClone(T.rect.plan),b=plan.buildings[0];
+ b.walls=[{id:'front',from:[-20,-15],to:[20,-15]},{id:'upper',from:[-20,-15],to:[20,-15]},
+  {id:'rear',from:[20,15],to:[-20,15]}];
+ b.openings=[{id:'a',wall:'front',at:12,width:2},{id:'b',wall:'front',at:16,width:2},
+  {id:'stack',wall:'upper',at:12,width:2},{id:'outside',wall:'front',at:3,width:2},
+  {id:'reverse',wall:'rear',at:28,width:2}];
+ b.porches=[];b.fixtures=[{id:'f',rect:[-8,-2,-4,2]}];b.chimneys=[{id:'c',rect:[7,-2,9,2]}];
+ b.roof={sections:[{id:'parent',rect:[-20,-15,20,15]},
+  {id:'dormer',rect:[-8,-2,-4,2],dormer_of:[-20,-15,20,15]}]};
+ const moved=t.stretchPlan(plan,elastic,[8,4]).buildings[0];
+ const o=id=>moved.openings.find(o=>o.id===id);
+ assert.deepEqual(moved.openings.map(o=>o.width),[2,2,2,2,2]);
+ assert.ok(Math.abs(o('b').at-o('a').at-5.6)<1e-7);
+ assert.equal(o('stack').at,o('a').at);assert.equal(o('outside').at,3);
+ assert.ok(o('a').at<o('b').at);
+ assert.ok(Math.abs(o('reverse').at-(48-o('a').at))<1e-7);
+ for(const row of [...moved.fixtures,...moved.chimneys,moved.roof.sections[1]]){
+  const old=[...b.fixtures,...b.chimneys,b.roof.sections[1]].find(v=>v.id===row.id);
+  assert.ok(Math.abs(row.rect[2]-row.rect[0]-(old.rect[2]-old.rect[0]))<1e-7);
+  assert.ok(Math.abs(row.rect[3]-row.rect[1]-(old.rect[3]-old.rect[1]))<1e-7);
+ }
+ assert.deepEqual(moved.roof.sections[1].dormer_of,moved.roof.sections[0].rect);
+ const unequal=[[-10,-5],[0,15]];
+ assert.equal(t.stretchValue(-5,unequal,8),-7);
+ assert.equal(t.stretchValue(0,unequal,-8),2);
+});
+test('legacy stretch retains exact coordinate results',()=>{
+ const p=structuredClone(T.rect.plan),b=p.buildings[0];b.porches=[];
+ b.walls=[{id:'w',from:[-20,-15],to:[20,-15]}];b.openings=[{id:'o',wall:'w',at:8,width:3}];
+ b.fixtures=[{id:'f',rect:[-9,-8,-7,-6]}];
+ const expected=structuredClone(p),c=expected.buildings[0];
+ c.levels[0].outline=[[-24,-12],[24,-12],[24,12],[-24,12]];
+ c.walls[0].from=[-24,-12];c.walls[0].to=[24,-12];c.fixtures[0].rect=[-13,-5,-11,-3];
+ assert.equal(JSON.stringify(t.stretchPlan(p,{x:[0],y:[0]},[8,-6])),JSON.stringify(expected));
+});
+test('Python and JavaScript elastic maps agree at boundaries and interiors',()=>{
+ for(const row of input.parity)assert.ok(Math.abs(t.stretchValue(row.value,row.zones,row.delta)-row.expected)<1e-9,JSON.stringify(row));
+});
 test('stretchPlan is the task 36 seam', () => {
   assert.equal(typeof t.stretchPlan, 'function');
 });
@@ -209,6 +259,13 @@ console.log('all template contract tests passed');
 
 
 def main():
+    sys.path.insert(0, str(ROOT))
+    from tools.neighbourhood_template import stretch_value
+    zones = [[-12, -7], [-3, 9]]
+    parity = [dict(value=value, zones=zones, delta=delta,
+                   expected=stretch_value(value, zones, delta))
+              for value in [-20, -12, -10, -7, -5, -3, 0, 9, 20]
+              for delta in [-8, 0, 8]]
     shapes = {'rect': RECT, 'ell': ELL, 'tee': TEE, 'you': YOU}
     templates = {
         'rect': template(RECT, 'rectangle', 'rect_1'),
@@ -216,7 +273,7 @@ def main():
         'tee': template(TEE, 'T', 'tee_1', {'x': [-14, 14], 'y': [-5]}),
         'you': template(YOU, 'U', 'you_1', {'x': [-14, 14], 'y': [5]}),
     }
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'shapes': shapes, 'templates': templates})
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'shapes': shapes, 'templates': templates, 'parity': parity})
     print(out)
     if code is None:
         return 0

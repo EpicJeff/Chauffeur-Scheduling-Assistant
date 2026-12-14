@@ -157,7 +157,10 @@ export function templateProblems(t) {
   if (outlineClass(foot) !== t.class) bad('class does not match footprint');
   for (const axis of ['x', 'y']) {
     const lines = t.stretch?.[axis], [lo, hi] = axis === 'x' ? [x0, x1] : [y0, y1];
-    if (!Array.isArray(lines) || lines.length < 1 || lines.length > 4 || !lines.every(num)
+    if ('elastic' in t) {
+      const zones = t.elastic?.[axis];
+      if (!validZones(zones) || zones.some(([a,b])=>a < lo+1-EPS || b > hi-1+EPS)) bad('elastic.'+axis);
+    } else if (!Array.isArray(lines) || lines.length < 1 || lines.length > 4 || !lines.every(num)
       || lines.some(v => v <= lo + 1 || v >= hi - 1) || new Set(lines).size !== lines.length) bad('stretch.' + axis);
   }
   const building = plan.buildings[0];
@@ -168,15 +171,22 @@ export function templateProblems(t) {
   return errors;
 }
 
-// One coordinate after stretching one axis: the total change is shared
-// equally by the lines, and a value moves by the share of every line it lies
-// beyond. Lines sit in blank wall (no opening, dormer, chimney, porch or roof
-// edge crosses them; stretchPlan's test checks this), so sizes never change.
+// Elastic intervals share delta by their lengths: the map is continuous and
+// linear inside each zone, with rigid translations outside. Numeric arrays
+// retain the legacy equal-share cut map exactly.
+const validZones = zones => Array.isArray(zones) && zones.length > 0 && zones.every((z,i)=>
+  point(z) && z[0] < z[1] && (!i || z[0] >= zones[i-1][1]));
+const mapping = spec => spec?.elastic ?? spec?.stretch ?? spec;
 export function stretchValue(v, lines, total) {
+  if (Array.isArray(lines[0])) {
+    const length = lines.reduce((n,[a,b])=>n+b-a,0);
+    return v + total*lines.reduce((n,[a,b])=>n+Math.max(0,Math.min(v,b)-a),0)/length-total/2;
+  }
   const share = total / lines.length;
   return v + lines.reduce((n, line) => n + (v > line + EPS ? share : 0), 0) - total / 2;
 }
 export function stretchPoints(points, stretch, [dx, dy]) {
+  stretch = mapping(stretch);
   return points.map(([x, y]) => [stretchValue(x, stretch.x, dx), stretchValue(y, stretch.y, dy)]);
 }
 
@@ -189,7 +199,7 @@ export function pickTemplate(templates, outline, key) {
     const delta = [want[0] - t.frontage_ft, want[1] - t.depth_ft];
     const limit = t.max_stretch ?? STRETCH_LIMIT;
     if (delta.some((d, i) => Math.abs(d) > limit * [t.frontage_ft, t.depth_ft][i] + EPS)) return [];
-    const stretched = area(stretchPoints(templateFootprint(t), t.stretch, delta));
+    const stretched = area(stretchPoints(templateFootprint(t), t, delta));
     return Math.abs(stretched - target) <= AREA_TOLERANCE * target + EPS ? [{template: t, delta, stretched}] : [];
   });
   const same = fits.filter(f => f.template.class === cls), pool = same.length ? same : fits;
@@ -205,13 +215,24 @@ export function pickTemplate(templates, outline, key) {
 // dormer_of, porches and their columns and stairs, chimneys, fixtures, lights.
 // Unknown coordinate fields throw, so a new editor record is never left behind.
 export function stretchPlan(plan, stretch, delta) {
+  stretch = mapping(stretch);
+  const elastic = Array.isArray(stretch?.x?.[0]);
   if (plan?.schema !== 'chauffeur.twin.plan/2' || plan.buildings?.length !== 1
-    || !point(delta) || !['x','y'].every(k => Array.isArray(stretch?.[k]) && stretch[k].length && stretch[k].every(num))) {
-    throw new Error('stretchPlan: expected one plan/2 building, stretch lines and finite deltas');
+    || !point(delta) || !['x','y'].every(k => elastic ? validZones(stretch?.[k]) :
+      Array.isArray(stretch?.[k]) && stretch[k].length && stretch[k].every(num))) {
+    throw new Error('stretchPlan: expected one plan/2 building, stretch lines or elastic zones and finite deltas');
   }
   const move = p => stretchPoints([p], stretch, delta)[0];
   const axis = (v, k) => stretchValue(v, stretch[k], delta[k === 'x' ? 0 : 1]);
   const rect = r => [...move(r.slice(0, 2)), ...move(r.slice(2, 4))];
+  const fixedRect = (r, centre=[(r[0]+r[2])/2,(r[1]+r[3])/2]) => {
+    const p=move(centre);return r.map((v,k)=>v+p[k%2]-centre[k%2]);
+  };
+  const sections=plan.buildings[0].roof?.sections||[], dormerCentres=new Map();
+  if(elastic)for(const s of sections.filter(s=>s.dormer_of)){
+    const key=s.roof_group||s.id,group=sections.filter(v=>(v.roof_group||v.id)===key);
+    dormerCentres.set(key,[0,1].map(k=>(Math.min(...group.map(v=>v.rect[k]))+Math.max(...group.map(v=>v.rect[k+2])))/2));
+  }
   // Explicit field vocabulary. Unknown data is inspected even for [0,0]: an
   // identity request must not hide a coordinate which a later fit would lose.
   // Non-coordinate metadata is opaque; dimensions/vectors keep their units.
@@ -251,7 +272,11 @@ export function stretchPlan(plan, stretch, delta) {
       }
       else if (pts.has(key) && point(v)) out[key] = move(v);
       else if (polys.has(key) && Array.isArray(v) && v.every(point)) out[key] = v.map(move);
-      else if (rects.has(key) && Array.isArray(v) && v.length === 4 && v.every(num)) out[key] = rect(v);
+      else if (rects.has(key) && Array.isArray(v) && v.length === 4 && v.every(num)) {
+        const centre=dormerCentres.get(value.roof_group||value.id);
+        out[key] = elastic && key !== 'dormer_of' && (centre || ['chimneys','fixtures','lights','dormers'].includes(context))
+          ? fixedRect(v,centre) : rect(v);
+      }
       else if (['x','x0','x1','to_x'].includes(key) && num(v)) out[key] = axis(v,'x');
       else if (['y','y0','y1','to_y'].includes(key) && num(v)) out[key] = axis(v,'y');
       else if (key === 'at' && num(v) && context === 'openings') out[key] = v; // remeasure below

@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 from services.twin_plan import normalize
 from tools.neighbourhood_template import compile_trace, derive_openings
 from twin_editor_dom import run_node
+from twin_template_elastic import CHECKS
 from test_twin_neighbourhood_template_proof_js import GATES
 from test_twin_neighbourhood_types_js import LOADER
 
@@ -31,15 +32,11 @@ EVIDENCE = {
                            continuous=['living-cross']),
 }
 
-# Starts empty for new templates. These verified exceptions are constrained by
-# photo apertures/structural breaks, never derived records (report.md has the
-# interval calculation). With 1 to 4 equal-share lines, these are the best X
-# compression fractions retaining 1 ft on both sides of each blank run.
+# Evidenced limits of the authored elastic zones: garage runs and tight front
+# units stay fixed. The independent optimizer below recomputes the safe range.
 STRETCH_EXCEPTIONS = {
-    'suburban_1990s_b': (2.625 / 72.2, 'junction-chimney / living-pair; sidelight-right / porch column'),
-    'suburban_1990s_c': ((22 / 3) / 65, 'left corner / wing-front; wing-front / wing return'),
-    'suburban_1990s_d': (6 / 53.6, 'left corner / wing-pair; wing-pair / entry-cross'),
-    'suburban_1990s_e': (5.1 / 44.6, 'upper left corner / upper-small-left; living-narrow-right / upper-cross'),
+    'suburban_1990s_d': (.1138059515, 'main-w0: corner / wing-pair; both garage door runs fixed'),
+    'suburban_1990s_e': (.1719170368, 'main-w0: living-narrow-right / corner; upper front pair and portico fixed'),
 }
 
 DRIVER = LOADER.split('const {houseTypes', 1)[0] + r"""
@@ -49,7 +46,7 @@ const {buildTwin}=await import(file('static/twin/twin_generator.js'));
 const {bakeType,SLOTS,disposeBuiltTwin}=await import(file('static/twin/neighbourhood/bake.js'));
 const T=await import(file('static/twin/neighbourhood/templates.js'));
 const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
-""" + GATES + r"""
+""" + GATES + CHECKS + r"""
 let passed=0,failed=0;const variants=[];
 const test=async(name,fn)=>{try{await fn();passed++;console.log('ok '+name);}catch(e){failed++;console.log('FAIL '+name+' '+e.stack);}};
 const bounds=pp=>[Math.min(...pp.map(p=>p[0])),Math.min(...pp.map(p=>p[1])),Math.max(...pp.map(p=>p[0])),Math.max(...pp.map(p=>p[1]))];
@@ -57,52 +54,13 @@ const corners=r=>[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
 const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
 const isDormer=(s,evidence)=>s.dormer_of||/dormer/.test(s.roof_group||s.id)||evidence.dormers.includes(s.roof_group||s.id);
 const wallLength=w=>Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
-const features=(body,evidence,evidencedOnly=false)=>{
- const rows=[],add=(pp,radius=0,kind='detail')=>rows.push({r:bounds(pp),radius,kind});
- for(const w of body.walls){add([w.from]);add([w.to]);}
- for(const o of body.openings){
-  if(evidencedOnly&&o.id.startsWith('derived-'))continue;
-  if(o.wall){const w=body.walls.find(w=>w.id===o.wall),l=wallLength(w);add([-1,1].map(sign=>w.from.map((v,k)=>v+(w.to[k]-v)*(o.at+sign*o.width/2)/l)));}
-  else{const s=body.roof.sections.find(s=>s.id===o.section),k=s.ridge==='x'?1:0,p=[s.rect[0],s.rect[1]];p[1-k]=s.rect[1-k+(o.gable==='rear'?2:0)];p[k]=o[k?'y':'x'];add([-1,1].map(sign=>p.map((v,i)=>v+(i===k?sign*o.width/2:0))),0,'gable-opening');}
- }
- for(const s of body.roof.sections){for(const p of corners(s.rect))add([p]);if(isDormer(s,evidence)||/cross|bay/.test(s.id)&&!evidence.continuous?.includes(s.id))add(corners(s.rect));}
- for(const p of body.porches){for(const v of p.polygon)add([v]);for(const c of p.columns)add([c.at],Math.max(c.size,c.base_size||0)/2);for(const s of p.stairs)add([[s.at[0]-s.width_ft/2,s.at[1]-6],[s.at[0]+s.width_ft/2,s.at[1]]]);}
- for(const c of body.chimneys||[])add([c.at.map((v,k)=>v-c.size_ft[k]/2),c.at.map((v,k)=>v+c.size_ft[k]/2)]);
- for(const f of body.fixtures||[])if(f.rect)add(corners(f.rect));
- return rows;
-};
-const checkCuts=(body,lines,evidence,gablesOnly=false)=>{
- for(const {r,radius,kind}of features(body,evidence).filter(r=>!gablesOnly||r.kind==='gable-opening'))for(const [axis,k]of [['x',0],['y',1]])for(const line of lines[axis])
-  assert.ok(r[k+2]+radius<=line-1+1e-6||r[k]-radius>=line+1-1e-6,`feature ${r} radius ${radius} at ${axis}=${line}`);
-};
-// Independent blank-run optimization: distribute 1..4 equal-share cuts among
-// every legal interval. Each occupied interval has budget (blank length - 2).
-const stretchOptimum=(template,evidence)=>{
- const foot=bounds(T.templateFootprint(template)),rows=features(template.plan.buildings[0],evidence,true);
- return Math.min(...[0,1].map(k=>{
-  const blocked=rows.map(({r,radius})=>[Math.max(foot[k],r[k]-radius-1),Math.min(foot[k+2],r[k+2]+radius+1)])
-   .filter(([lo,hi])=>lo<=hi).sort((a,b)=>a[0]-b[0]);
-  let cursor=foot[k];const budgets=[];
-  for(const [lo,hi]of blocked){if(lo>cursor)budgets.push(lo-cursor);cursor=Math.max(cursor,hi);}
-  if(cursor<foot[k+2])budgets.push(foot[k+2]-cursor);
-  const legal=budgets.filter(v=>v>1e-7);let best=0;
-  for(let total=1;total<=4;total++){
-   const allocate=(i,left,share)=>{
-    if(!left){best=Math.max(best,total*share);return;}
-    if(i===legal.length)return;
-    for(let n=0;n<=left;n++)allocate(i+1,left-n,n?Math.min(share,legal[i]/n):share);
-   };
-   allocate(0,total,Infinity);
-  }
-  return best/(foot[k+2]-foot[k]);
- }));
-};
+const stretchOptimum=template=>elasticOptimum(template);
 const donorUnit=(template,wall)=>{
  const body=template.plan.buildings[0],level=id=>body.levels.find(l=>l.id===id).elevation;
  const garages=new Set(body.openings.filter(o=>o.kind==='garage').map(o=>o.wall.replace(/-w.*/,'')));
  const shortest=Math.min(...[-1,0,1].map(sign=>{
   const delta=[sign*(template.max_stretch??.25)*template.frontage_ft,sign*(template.max_stretch??.25)*template.depth_ft];
-  const a=T.stretchPoints([wall.from,wall.to],template.stretch,delta);return Math.hypot(a[1][0]-a[0][0],a[1][1]-a[0][1]);
+  const a=T.stretchPoints([wall.from,wall.to],(template.elastic??template.stretch),delta);return Math.hypot(a[1][0]-a[0][0],a[1][1]-a[0][1]);
  }));
  const house=body.openings.filter(o=>{
   if(!o.wall||o.id.startsWith('derived-')||o.kind!=='window'||o.width<2||/sidelight|transom/i.test(o.id))return false;
@@ -142,13 +100,15 @@ for(const template of input.templates){
   for(const w of b.walls)for(const p of [w.from,w.to])assert.ok(inside(p,b.levels.find(l=>l.id===w.level).outline),w.id+' agrees with level outline');
   const s=template.source;assert.match(s.url,/^https:\/\//);assert.ok(s.licence&&s.note&&Number.isInteger(s.era));
   assert.match(s.photo.url,/^https:\/\//);assert.ok(s.photo.licence&&s.photo.author);
-  assert.deepEqual(T.stretchPlan(plan,template.stretch,[0,0]),plan);
+  assert.deepEqual(T.stretchPlan(plan,(template.elastic??template.stretch),[0,0]),plan);
  });
  await test(label+' stretch range and derived window size',()=>{
   const exception=input.stretchExceptions[label],limit=template.max_stretch??.25,optimum=stretchOptimum(template,evidence);
-  assert.ok(limit>=.15||exception,label+' must reach 15% or name its evidenced constraint');
+  assert.ok(limit>=.20||exception,label+' must reach 20% or name its evidenced constraint');
+  assert.ok(limit<=optimum+1e-8);assert.ok(limit>=optimum-.00002,'use the best safe range');
+  console.log('ELASTIC LIMIT '+label+' '+JSON.stringify({limit,optimum,zones:template.elastic}));
   if(exception){
-   assert.ok(exception[1]);assert.ok(optimum<.15,'remove unnecessary exception');
+   assert.ok(exception[1]);assert.ok(optimum<.20,'remove unnecessary exception');
    assert.ok(Math.abs(exception[0]-optimum)<1e-6,`exception ${exception[0]} differs from legal optimum ${optimum}`);
    assert.ok(limit<=optimum+1e-8);assert.ok(limit>=optimum-.00002,'use the best safe range');
    console.log('STRETCH EXCEPTION '+label+' '+JSON.stringify({limit,optimum}));
@@ -159,11 +119,11 @@ for(const template of input.templates){
   }
  });
  await test(label+' authored cuts clear details and breaks',()=>{
-  checkCuts(b,template.stretch,evidence);
+  protectedEdges(b,template.elastic);
  });
  const limit=template.max_stretch??.25;
  for(const [sx,sy]of [[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]]){
-  const delta=[sx*limit*template.frontage_ft,sy*limit*template.depth_ft],p=T.stretchPlan(plan,template.stretch,delta),c=p.buildings[0];
+  const delta=[sx*limit*template.frontage_ft,sy*limit*template.depth_ft],p=T.stretchPlan(plan,(template.elastic??template.stretch),delta),c=p.buildings[0];
   variants.push(p);
   await test(label+' no derived opening below a lower-level roof '+[sx,sy],()=>{
    const buried=[];
@@ -189,14 +149,14 @@ for(const template of input.templates){
   // A retains its existing proof-specific clearance gate. Check its gable
   // openings here too, including the rear end, at every fit.
   await test(label+' fitted cuts clear '+(label==='suburban_1990s_a'?'gable openings ':'details and breaks ')+[sx,sy],()=>{
-   const lines={x:template.stretch.x.map(v=>T.stretchValue(v,template.stretch.x,delta[0])),y:template.stretch.y.map(v=>T.stretchValue(v,template.stretch.y,delta[1]))};
-   checkCuts(c,lines,evidence,label==='suburban_1990s_a');
+   openingClearances(b,c);
+
   });
   await test(label+' real build / rigid parts '+[sx,sy],async()=>{
    assert.equal(T.outlineClass(T.templateFootprint({...template,plan:p})),template.class,'class preserved at every fit');
    for(const o of b.openings){const n=c.openings.find(n=>n.id===o.id);assert.deepEqual([n.kind,n.width,n.sill,n.head],[o.kind,o.width,o.sill,o.head]);if(n.wall){const w=c.walls.find(w=>w.id===n.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);assert.ok(n.at-n.width/2>=-1e-6&&n.at+n.width/2<=l+1e-6,n.id+' within wall');}}
    for(let i=0;i<b.porches.length;i++){assert.deepEqual(c.porches[i].columns.map(v=>[v.size,v.base_size,v.base_height]),b.porches[i].columns.map(v=>[v.size,v.base_size,v.base_height]));assert.deepEqual(c.porches[i].stairs.map(v=>[v.width_ft,v.riser_in,v.tread_in]),b.porches[i].stairs.map(v=>[v.width_ft,v.riser_in,v.tread_in]));}
-   for(const s of b.roof.sections.filter(s=>isDormer(s,evidence)||/cross|bay/.test(s.id)&&!evidence.continuous?.includes(s.id))){const n=c.roof.sections.find(n=>n.id===s.id);close(n.rect[2]-n.rect[0],s.rect[2]-s.rect[0]);close(n.rect[3]-n.rect[1],s.rect[3]-s.rect[1]);}
+   for(const s of b.roof.sections.filter(s=>isDormer(s,evidence))){const n=c.roof.sections.find(n=>n.id===s.id);close(n.rect[2]-n.rect[0],s.rect[2]-s.rect[0]);close(n.rect[3]-n.rect[1],s.rect[3]-s.rect[1]);}
    for(const chimney of b.chimneys||[]){const n=c.chimneys.find(n=>n.id===chimney.id);assert.deepEqual(n.size_ft,chimney.size_ft);assert.equal(n.top_ft,chimney.top_ft);}
    const out=buildTwin(p,input.kit,'high',{viewing:true});
    try{await out.ready;assert.deepEqual(out.errors||[],[]);const rows=[];out.root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;for(let p=o;p;p=p.parent)if(p.visible===false)return;rows.push(...(o.userData.snapRanges||o.geometry.userData.snapRanges||[o.userData]));});

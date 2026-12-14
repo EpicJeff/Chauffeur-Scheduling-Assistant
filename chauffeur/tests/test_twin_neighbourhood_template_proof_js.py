@@ -12,6 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from twin_editor_dom import run_node
+from twin_template_elastic import CHECKS
 from services.twin_plan import normalize
 
 TEMPLATE = ROOT / 'static/twin/neighbourhood/templates/suburban_1990s_a.json'
@@ -39,8 +40,7 @@ const area=p=>Math.abs(p.reduce((n,a,i)=>{const c=p[(i+1)%p.length];return n+a[0
 const openingPoint=(b,o)=>{const w=b.walls.find(w=>w.id===o.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);return w.from.map((v,i)=>v+(w.to[i]-v)*o.at/l);};
 const bounds=p=>[Math.min(...p.map(p=>p[0])),Math.min(...p.map(p=>p[1])),Math.max(...p.map(p=>p[0])),Math.max(...p.map(p=>p[1]))];
 const corners=r=>[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
-const clearPoint=(p,radius=0)=>{for(const [axis,k]of [['x',0],['y',1]])for(const line of template.stretch[axis])assert.ok(Math.abs(p[k]-line)>=radius+1-1e-7,`feature ${p} near ${axis}=${line}`);};
-const discrete=p=>{const r=bounds(p);for(const [axis,k]of [['x',0],['y',1]])for(const line of template.stretch[axis])assert.ok(r[k+2]<=line-1+1e-7||r[k]>=line+1-1e-7,`discrete feature ${r} crosses ${axis}=${line}`);};
+""" + CHECKS + r"""
 await test('template header and class',()=>{
  assert.equal(template.class,'L');assert.deepEqual(T.templateProblems(template),[]);
 });
@@ -48,7 +48,7 @@ await test('wall bounds and ordinary schema',()=>{
  const r=bounds(b.walls.flatMap(w=>[w.from,w.to]));close(template.frontage_ft,r[2]-r[0]);close(template.depth_ft,r[3]-r[1]);
  assert.equal(plan.schema,'chauffeur.twin.plan/2');assert.equal(plan.neighbourhoodType,undefined);
 });
-await test('zero stretch is the exact identity',()=>assert.deepEqual(T.stretchPlan(plan,template.stretch,[0,0]),plan));
+await test('zero stretch is the exact identity',()=>assert.deepEqual(T.stretchPlan(plan,(template.elastic??template.stretch),[0,0]),plan));
 await test('porch uses white square pickets with no fixture substitutes',()=>{
  assert.deepEqual(b.fixtures,[]);
  assert.deepEqual(b.chimneys||[],[],'ordinary chimney minimum is too large for the small metal flue');
@@ -56,45 +56,34 @@ await test('porch uses white square pickets with no fixture substitutes',()=>{
  assert.equal(porch.sides.type,'railing');assert.equal(porch.sides.lower,'pickets');
  for(const slot of ['frame','lower'])assert.deepEqual(porch.sides.materials[slot],b.materials.trim);
 });
-await test('stretch lines clear discrete features and structural breaks',()=>{
- for(const w of b.walls){clearPoint(w.from);clearPoint(w.to);}
- for(const o of b.openings){
-  if(o.wall){const w=b.walls.find(w=>w.id===o.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]),p=openingPoint(b,o);discrete([-1,1].map(s=>p.map((v,i)=>v+s*o.width/2*(w.to[i]-w.from[i])/l)));}
-  else {const s=b.roof.sections.find(s=>s.id===o.section),k=s.ridge==='x'?1:0,p=[s.rect[0],s.rect[1]];p[k]=o[k?'y':'x'];discrete([-1,1].map(sign=>p.map((v,i)=>v+(i===k?sign*o.width/2:0))));}
- }
- for(const s of b.roof.sections){
-  // Boundary lines, step ends and gable/eave ends stay clear. Continuous
-  // main/garage sections may cross a line. Attached roofs stay rigid.
-  for(const p of corners(s.rect))clearPoint(p);
-  if(s.dormer_of||s.id.includes('cross')||s.id.includes('bay'))discrete(corners(s.rect));
- }
- for(const p of b.porches){for(const v of p.polygon)clearPoint(v);for(const c of p.columns)clearPoint(c.at,Math.max(c.size,c.base_size||0)/2);for(const s of p.stairs)discrete([[s.at[0]-s.width_ft/2,s.at[1]-6],[s.at[0]+s.width_ft/2,s.at[1]]]);}
- for(const c of b.chimneys||[])discrete([c.at.map((v,i)=>v-c.size_ft[i]/2),c.at.map((v,i)=>v+c.size_ft[i]/2)]);
- for(const f of b.fixtures||[])if(f.rect)discrete(corners(f.rect));
-});
+await test('elastic zones clear protected edges',()=>protectedEdges(b,template.elastic));
 await test('unknown coordinate field fails closed, without mutating input',()=>{
  const p=structuredClone(plan);p.buildings[0].walls[0].future_point=[1,2];
- assert.throws(()=>T.stretchPlan(p,template.stretch,[1,1]),/unknown/i);
+ assert.throws(()=>T.stretchPlan(p,(template.elastic??template.stretch),[1,1]),/unknown/i);
  const q=structuredClone(plan);q.buildings[0].walls[0].future_x=2;
- assert.throws(()=>T.stretchPlan(q,template.stretch,[0,0]),/unknown/i);
+ assert.throws(()=>T.stretchPlan(q,(template.elastic??template.stretch),[0,0]),/unknown/i);
 });
 const deltas=[[0,0],[-.2*template.frontage_ft,0],[.2*template.frontage_ft,0],[0,-.2*template.depth_ft],[0,.2*template.depth_ft],[-.2*template.frontage_ft,-.2*template.depth_ft],[.2*template.frontage_ft,.2*template.depth_ft],[-.2*template.frontage_ft,.2*template.depth_ft],[.2*template.frontage_ft,-.2*template.depth_ft]];
 const original=JSON.stringify(plan);
 const variants=[];
 for(const delta of deltas)await test('fixed feature sizes and exact area '+delta,()=>{
- const p=T.stretchPlan(plan,template.stretch,delta),c=p.buildings[0];variants.push(p);
+ const p=T.stretchPlan(plan,(template.elastic??template.stretch),delta),c=p.buildings[0];variants.push(p);
  assert.equal(JSON.stringify(plan),original);
  for(const o of b.openings){const n=c.openings.find(n=>n.id===o.id);assert.deepEqual([n.width,n.sill,n.head],[o.width,o.sill,o.head]);if(o.wall){const w=c.walls.find(w=>w.id===n.wall),len=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);assert.ok(n.at-n.width/2>=-1e-7&&n.at+n.width/2<=len+1e-7,o.id+' fits moved wall');}}
  for(let i=0;i<b.porches.length;i++){const a=b.porches[i],d=c.porches[i];assert.deepEqual(d.columns.map(c=>[c.size,c.base_size,c.base_height]),a.columns.map(c=>[c.size,c.base_size,c.base_height]));assert.deepEqual(d.stairs.map(s=>[s.width_ft,s.riser_in,s.tread_in]),a.stairs.map(s=>[s.width_ft,s.riser_in,s.tread_in]));}
  for(let i=0;i<b.roof.sections.length;i++)assert.equal(c.roof.sections[i].pitch,b.roof.sections[i].pitch);
  for(let i=0;i<b.fixtures.length;i++){const a=b.fixtures[i],n=c.fixtures[i];close(n.rect[2]-n.rect[0],a.rect[2]-a.rect[0]);close(n.rect[3]-n.rect[1],a.rect[3]-a.rect[1]);assert.equal(n.height,a.height);}
  const foot=T.templateFootprint(template),moved=T.templateFootprint({...template,plan:p});
- // Independent strip-area calculation: added full-axis strips plus the
- // intersection term for every x/y cut lying inside the wall footprint.
+ // Independently integrate the map Jacobian on a grid split at footprint
+ // vertices and zone boundaries. Each occupied cell has constant scale.
  const inside=([x,y])=>{let hit=false;for(let i=0,j=foot.length-1;i<foot.length;j=i++){const a=foot[i],d=foot[j];if((a[1]>y)!==(d[1]>y)&&x<(d[0]-a[0])*(y-a[1])/(d[1]-a[1])+a[0])hit=!hit;}return hit;};
- const span=(axis,line)=>{const k=axis==='x'?0:1,kn=1-k,inter=[];for(let i=0;i<foot.length;i++){const a=foot[i],d=foot[(i+1)%foot.length];if((a[k]>line)!==(d[k]>line))inter.push(a[kn]+(d[kn]-a[kn])*(line-a[k])/(d[k]-a[k]));}inter.sort((a,b)=>a-b);return inter.reduce((n,v,i)=>n+(i%2?v:-v),0);};
- const sx=template.stretch.x,sy=template.stretch.y;
- const expected=area(foot)+delta[0]/sx.length*sx.reduce((n,x)=>n+span('x',x),0)+delta[1]/sy.length*sy.reduce((n,y)=>n+span('y',y),0)+delta[0]*delta[1]/sx.length/sy.length*sx.reduce((n,x)=>n+sy.filter(y=>inside([x,y])).length,0);
+ const sx=template.elastic.x,sy=template.elastic.y;
+ const xs=[...new Set([...foot.map(p=>p[0]),...sx.flat()])].sort((a,b)=>a-b),ys=[...new Set([...foot.map(p=>p[1]),...sy.flat()])].sort((a,b)=>a-b);
+ const lx=sx.reduce((n,[a,b])=>n+b-a,0),ly=sy.reduce((n,[a,b])=>n+b-a,0);let expected=0;
+ for(let i=1;i<xs.length;i++)for(let j=1;j<ys.length;j++){
+  const x=(xs[i-1]+xs[i])/2,y=(ys[j-1]+ys[j])/2;if(!inside([x,y]))continue;
+  expected+=(xs[i]-xs[i-1])*(ys[j]-ys[j-1])*(1+(sx.some(([a,b])=>a<x&&x<b)?delta[0]/lx:0))*(1+(sy.some(([a,b])=>a<y&&y<b)?delta[1]/ly:0));
+ }
  close(area(moved),expected);
 });
 for(const [i,p]of variants.entries())await test('garage fronts flush with body '+deltas[i],()=>{
@@ -104,8 +93,8 @@ for(const [i,p]of variants.entries())await test('garage fronts flush with body '
  assert.ok(Math.abs(double.from[1]-body.from[1])<.05,'double garage and body share the front plane');
  close(single.from[1]-double.from[1],1.5);
  close(double.to[0],body.from[0]);
- const rear=wall('garage-w2');close(rear.from[1]-double.from[1],23.1);
- close(wall('garage-single-level-w2').from[1]-single.from[1],21.6);
+ const rear=wall('garage-w2');close(rear.from[1]-double.from[1],T.stretchValue(29.1-22.2,template.elastic.y,deltas[i][1])-T.stretchValue(6-22.2,template.elastic.y,deltas[i][1]));
+ close(wall('garage-single-level-w2').from[1]-single.from[1],T.stretchValue(29.1-22.2,template.elastic.y,deltas[i][1])-T.stretchValue(7.5-22.2,template.elastic.y,deltas[i][1]));
  assert.equal(T.outlineClass(T.templateFootprint({...template,plan:p})),'L');
 });
 
@@ -126,7 +115,8 @@ const derived=o=>/^derived-/.test(o.id);
 const length=w=>Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
 const endpoints=(c,o)=>{const w=c.walls.find(w=>w.id===o.wall),p=openingPoint(c,o);return [-1,1].map(sign=>p.map((v,i)=>v+sign*o.width/2*(w.to[i]-w.from[i])/length(w)));};
 for(const [i,p]of variants.entries())await test('derived exterior coverage, clearances and stacking '+deltas[i],()=>{
- const c=p.buildings[0],lines={x:template.stretch.x.map(v=>T.stretchValue(v,template.stretch.x,deltas[i][0])),y:template.stretch.y.map(v=>T.stretchValue(v,template.stretch.y,deltas[i][1]))};
+ openingClearances(b,p.buildings[0]);
+ const c=p.buildings[0];
  for(const w of c.walls.filter(w=>w.exterior&&/^(main|upper)-/.test(w.id)&&length(w)>=6)){
   const oo=c.openings.filter(o=>o.wall===w.id);
   assert.ok(oo.length||/clearance/i.test(input.trace.derived_openings_skipped?.[w.id]||''),'opening or clearance reason on '+w.id);
@@ -148,7 +138,6 @@ for(const [i,p]of variants.entries())await test('derived exterior coverage, clea
    assert.ok(Math.max(...ends.map(p=>p[0]))<=post.at[0]-half||Math.min(...ends.map(p=>p[0]))>=post.at[0]+half||Math.max(...ends.map(p=>p[1]))<=post.at[1]-half||Math.min(...ends.map(p=>p[1]))>=post.at[1]+half,o.id+' post clearance');
   }
   assert.ok(o.at-o.width/2>=2-1e-6&&o.at+o.width/2<=l-2+1e-6,o.id+' corner clearance');
-  for(const [axis,k]of [['x',0],['y',1]])for(const cut of lines[axis])assert.ok(Math.max(...ends.map(p=>p[k]))<=cut-1+1e-6||Math.min(...ends.map(p=>p[k]))>=cut+1-1e-6,o.id+' stretch clearance');
   for(const other of c.openings.filter(v=>v.wall===w.id&&v.id!==o.id))assert.ok(Math.abs(o.at-other.at)>=(o.width+other.width)/2+1-1e-6,o.id+' opening gap');
   const floor=c.rooms.find(r=>r.level===w.level&&r.id===w.id.replace(/-w.*/, '-floor'))?.floor_offset_ft||0;
   const z=c.levels.find(v=>v.id===w.level).elevation+floor;
@@ -186,11 +175,11 @@ await test('all editor fixture coordinates move, wall openings are remeasured',(
  assert.deepEqual(c.position,before.position,'world placement stays fixed');
  const extra=structuredClone(plan),e=extra.buildings[0];
  e.fixtures=[{id:'f',rect:[-40,-18,-38,-16],level:'garage',height:2}];e.lights=[{id:'l',at:[-39,-17],level:'garage'}];e.chimneys=[{id:'c',at:[-39,-17],size_ft:[2,2]}];e.roof.sections[0].dormer_of=[-40,-18,-38,-16];
- const m=T.stretchPlan(extra,template.stretch,[4,6]).buildings[0];assert.deepEqual(m.fixtures[0].rect,[-42,-21,-40,-19]);assert.deepEqual(m.lights[0].at,[-41,-20]);assert.deepEqual(m.chimneys[0].size_ft,[2,2]);assert.deepEqual(m.roof.sections[0].dormer_of,[-42,-21,-40,-19]);
+ const m=T.stretchPlan(extra,(template.elastic??template.stretch),[4,6]).buildings[0];assert.deepEqual(m.fixtures[0].rect,[-42,-21,-40,-19]);assert.deepEqual(m.lights[0].at,[-41,-20]);assert.deepEqual(m.chimneys[0].size_ft,[2,2]);assert.deepEqual(m.roof.sections[0].dormer_of,[-42,-21,-40,-19]);
  e.roof.sections[0].support={kind:'post',at:{'0':[-39,-17]},size_ft:.5};
- assert.deepEqual(T.stretchPlan(extra,template.stretch,[4,6]).buildings[0].roof.sections[0].support.at,{'0':[-41,-20]});
+ assert.deepEqual(T.stretchPlan(extra,(template.elastic??template.stretch),[4,6]).buildings[0].roof.sections[0].support.at,{'0':[-41,-20]});
  e.roof.sections[0].roof_frame={origin:[0,0],angle:.5};
- assert.throws(()=>T.stretchPlan(extra,template.stretch,[4,6]),/unsupported coordinate frame/);
+ assert.throws(()=>T.stretchPlan(extra,(template.elastic??template.stretch),[4,6]),/unsupported coordinate frame/);
 });
 // Inspect the real first visible face, including material-batched ownership.
 // A double-sided beadboard back face must never pass as roofing from above.
@@ -365,7 +354,7 @@ for(const [i,p]of input.captures.entries())await test('uploaded catalogue finish
   // Real rays prove the stem under the bay/body and the porch closure reach
   // grade. The garage threshold stays at grade instead of gaining a plinth.
   const FT=.3048,ray=(x,y,z)=>new THREE.Raycaster(new THREE.Vector3(x*FT,z*FT,-y*FT),new THREE.Vector3(0,0,-1)).intersectObject(out.root,true).filter(h=>!h.object.layers.isEnabled(31));
-  const worldX=x=>T.stretchValue(x-38.2,template.stretch.x,[0,-.2,.2][i]*template.frontage_ft);
+  const worldX=x=>T.stretchValue(x-38.2,(template.elastic??template.stretch).x,[0,-.2,.2][i]*template.frontage_ft);
   for(const [x,y,z]of [[38,-30,1.5],[44.5,-30,1.5],[73,-30,1.5]]){
    const hit=ray(worldX(x),y,z)[0];assert.ok(hit,'closed foundation at '+x);assert.equal(hit.object.material.userData.bakeMaterialId,'brick_red');
   }

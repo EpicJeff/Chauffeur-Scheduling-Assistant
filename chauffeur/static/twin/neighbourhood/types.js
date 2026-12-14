@@ -151,7 +151,7 @@ export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],ti
     if(!kit)return [];
     const key=`${seed}|${original.id}`,list=templates.get(kit.id)||[],pick=list.length?pickTemplate(list,f.outline,key):null;
     if(pick){
-      const template=list.find(t=>t.id===pick.id),outline=stretchPoints(templateFootprint(template),template.stretch,pick.delta);
+      const template=list.find(t=>t.id===pick.id),outline=stretchPoints(templateFootprint(template),template,pick.delta);
       const spec={kit:kit.id,template:pick.id,delta:pick.delta,
         optional:template.optional.filter(o=>roll(`${key}|opt|${o.id}`)<o.chance).map(o=>o.id),colours:kitColours(kit,key)};
       return [{original,record:{...copy(original),outline},spec,template,kind:outlineKind(outline)}];
@@ -544,7 +544,7 @@ export function typePlan(type) {
       if(value&&typeof value==='object')for(const key of Object.keys(value))value[key]=prune(value[key]);
       return value;
     };
-    plan=prune(stretchPlan(template.plan,template.stretch,type.spec.delta));
+    plan=prune(stretchPlan(template.plan,template,type.spec.delta));
     const materials=plan.buildings[0].materials||{};
     for(const [role,colour]of Object.entries({siding:'wall',trim:'trim',door:'door',roof:'roof'})){
       const ref=materials[role];if(ref)ref.color=UNTINTED_MATERIALS.includes(ref.id)?'#ffffff':type.spec.colours[colour];

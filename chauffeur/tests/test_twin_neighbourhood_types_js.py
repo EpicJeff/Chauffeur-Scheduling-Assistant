@@ -117,11 +117,11 @@ regression('template selection, stretched plan, optional records and material id
   {id:'keep',chance:1,records:[b.openings[1].id]}];
  b.materials.trim.id='brick_red';
  const sourcePlan=structuredClone(t.plan);
- const p=T.stretchPoints(T.templateFootprint(t),t.stretch,[2,-2]);
+ const p=T.stretchPoints(T.templateFootprint(t),(t.elastic??t.stretch),[2,-2]);
  const result=houseTypes([templateLot('template',p)],{...templateOptions,templates:new Map([[suburban.id,[t]]])});
  const type=result.types[0];assert.equal(type.spec.template,t.id);assert.deepEqual(type.spec.delta,[2,-2]);assert.deepEqual(type.spec.optional,['keep']);
  assert.deepEqual(type.record.outline,p);assert.equal(type.key.includes('buildings'),false,'template reference stays out of key JSON');
- const expected=T.stretchPlan(t.plan,t.stretch,[2,-2]),eb=expected.buildings[0],remove=new Set(t.optional[0].records);
+ const expected=T.stretchPlan(t.plan,(t.elastic??t.stretch),[2,-2]),eb=expected.buildings[0],remove=new Set(t.optional[0].records);
  for(const key of ['walls','openings','porches','chimneys'])eb[key]=eb[key].filter(r=>!remove.has(r.id));eb.roof.sections=eb.roof.sections.filter(r=>!remove.has(r.id));
  for(const [role,c]of Object.entries({siding:'wall',trim:'trim',door:'door',roof:'roof'}))eb.materials[role].color=UNTINTED_MATERIALS.includes(eb.materials[role].id)?'#ffffff':type.spec.colours[c];
  expected.neighbourhoodType={id:type.id,own:false};eb.id=type.id;
@@ -198,6 +198,7 @@ regression('all templates and four kits stay homogeneous under High and Low caps
   let result;
   try{result=houseTypes(lots,{...options,tier,near,distance:r=>order.get(r.id)});}
   finally{delete globalThis.observeTypeRows;}
+  assert.equal(groups.length,result.types.length,'cluster hook observes every constructed type');
   assert.equal(result.types.length,tier==='high'?16:8);
   assert.equal(result.types.filter(t=>t.own).length,near);
   assert.equal(Object.keys(result.assign).length,lots.length,'evicted rows still get assignments');
@@ -227,6 +228,18 @@ regression('all templates and four kits stay homogeneous under High and Low caps
   }
   assert.deepEqual(result,houseTypes([...lots].reverse(),{...options,tier,near,distance:r=>order.get(r.id)}));
  }
+});
+regression('template-pair clustering merges different fit deltas',()=>{
+ const lots=Array.from({length:12},(_,i)=>templateLot('delta-'+i,
+  T.stretchPoints(T.templateFootprint(templateA),templateA,[-11+2*i,0]).map(([x,y])=>[x+i*150,y])));
+ const groups=[];globalThis.observeTypeRows=(rows,own)=>groups.push({rows,own});let result;
+ try{result=houseTypes(lots,{...templateOptions,tier:'low'});}
+ finally{delete globalThis.observeTypeRows;}
+ assert.equal(groups.length,result.types.length);assert.equal(result.types.length,8);
+ assert.equal(result.template_lots,12);assert.equal(result.fallback_lots,0);
+ assert.ok(groups.some(({rows})=>new Set(rows.map(r=>JSON.stringify(r.spec.delta))).size>1),'different deltas reach the template-pair merge');
+ for(const {rows}of groups)assert.ok(rows.every(r=>r.spec.template===templateA.id));
+ assert.deepEqual(result,houseTypes([...lots].reverse(),{...templateOptions,tier:'low'}));
 });
 regression('template recolouring tolerates missing material roles and materials',()=>{
  for(const missing of ['trim','door','materials']){

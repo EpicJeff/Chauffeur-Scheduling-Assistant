@@ -40,6 +40,14 @@ DERIVED_OPENINGS_RULE = (
 )
 
 
+def stretch_value(value, zones, delta):
+    """The runtime axis map, in the trace's source frame (legacy cuts too)."""
+    if isinstance(zones[0], (list, tuple)):
+        total = sum(b-a for a, b in zones)
+        return value + delta*sum(max(0, min(value, b)-a) for a, b in zones)/total-delta/2
+    return value + sum(value > cut+1e-6 for cut in zones)*delta/len(zones)-delta/2
+
+
 def source_walls(trace):
     """Ordinary wall carriers in the trace's feet/source frame."""
     walls = []
@@ -68,6 +76,9 @@ def derive_openings(trace):
     """
     trace = deepcopy(trace)
     trace['derived_openings_rule'] = DERIVED_OPENINGS_RULE
+    if 'elastic' in trace:
+        trace['derived_openings_rule'] = DERIVED_OPENINGS_RULE.replace(
+            'and every stretch line', 'at the re-spaced fixed-size apertures under the elastic map')
     openings = trace['openings'] = {w: [o for o in oo if o.get('derived') != 'rule']
                                    for w, oo in trace['openings'].items()}
     trace['gable_openings'] = [o for o in trace.get('gable_openings', []) if o.get('derived') != 'rule']
@@ -94,8 +105,7 @@ def derive_openings(trace):
     deltas = [(x*width, y*depth) for x in (0, -limit, limit) for y in (0, -limit, limit)]
 
     def move(p, delta):
-        return [p[k] + sum(p[k] > cut+1e-8 for cut in trace['stretch'][axis])
-                * delta[k]/len(trace['stretch'][axis])-delta[k]/2
+        return [stretch_value(p[k], trace.get('elastic', trace.get('stretch'))[axis], delta[k])
                 for k, axis in enumerate(('x', 'y'))]
 
     def roof_height(s, p, rect):
@@ -123,13 +133,18 @@ def derive_openings(trace):
         z = floor(w)
         for delta in deltas:
             a, b = move(w['from'], delta), move(w['to'], delta)
-            ep = [move(p, delta) for p in ends]
             span = hypot(b[0]-a[0], b[1]-a[1])
+            if 'elastic' in trace:
+                mid = move(wpoint(w, o['at']), delta)
+                ep = [[mid[k]+sign*o['width']/2*(b[k]-a[k])/span for k in (0, 1)]
+                      for sign in (-1, 1)]
+            else:
+                ep = [move(p, delta) for p in ends]
             along = [sum((p[k]-a[k])*(b[k]-a[k]) for k in (0, 1))/span for p in ep]
             if min(along) < 2-1e-7 or max(along) > span-2+1e-7:
                 return False
             # A discrete feature is never stretched through a cut.
-            for k, axis in enumerate(('x', 'y')):
+            for k, axis in ([] if 'elastic' in trace else enumerate(('x', 'y'))):
                 for cut in trace['stretch'][axis]:
                     line = move([cut if j == k else 0 for j in (0, 1)], delta)[k]
                     if not (max(p[k] for p in ep) <= line-1+1e-7 or min(p[k] for p in ep) >= line+1-1e-7):
@@ -139,8 +154,21 @@ def derive_openings(trace):
                 mid = move(wpoint(w, o['at']), delta)
                 if hypot(mid[0]-centre[0], mid[1]-centre[1]) < (o['width']+other['width'])/2+1-1e-7:
                     return False
+            if 'elastic' in trace:
+                for chimney in trace.get('chimneys', []):
+                    centre = move(chimney['at'], delta)
+                    if all(min(p[k] for p in ep) < centre[k]+chimney['size_ft'][k]/2+1-1e-7 and
+                           max(p[k] for p in ep) > centre[k]-chimney['size_ft'][k]/2-1+1e-7
+                           for k in (0, 1)):
+                        return False
             for s in trace['roof_sections']:
                 rect = move(s['rect'][:2], delta)+move(s['rect'][2:], delta)
+                if 'elastic' in trace and (s.get('dormer_of') or 'dormer' in s.get('roof_group', s['id'])):
+                    group = [v for v in trace['roof_sections']
+                             if v.get('roof_group', v['id']) == s.get('roof_group', s['id'])]
+                    centre = [(min(v['rect'][k] for v in group)+max(v['rect'][k+2] for v in group))/2 for k in (0, 1)]
+                    moved = move(centre, delta)
+                    rect = [v+moved[k % 2]-centre[k % 2] for k, v in enumerate(s['rect'])]
                 # A ground-floor opening must be outside a porch roof's plan
                 # projection as well as clear of its vertical roof contact.
                 if s.get('porch') and w['level'] == trace['levels'][0]['id'] and not is_garage(w):
@@ -410,11 +438,13 @@ def compile_trace(trace):
     plan, notes = normalize(dict(schema='chauffeur.twin.plan/2', units='ft', materials={}, site={}, buildings=[b]))
     if notes:
         raise ValueError('Trace was repaired instead of accepted: ' + '; '.join(notes))
-    return dict(version=1, id=trace['id'], **{'class': trace['class']},
+    mapping = ({'elastic': {k: [[round(a-offset, 6), round(b-offset, 6)] for a, b in trace['elastic'][k]]
+                           for k, offset in [('x', cx), ('y', cy)]}} if 'elastic' in trace else {})
+    return dict(version=1, id=trace['id'], **{'class': trace['class']}, **mapping,
                 **({'max_stretch': trace['max_stretch']} if 'max_stretch' in trace else {}),
                 frontage_ft=x1-x0, depth_ft=y1-y0,
-                stretch={k: [round(v-offset, 6) for v in trace['stretch'][k]]
-                         for k, offset in [('x', cx), ('y', cy)]},
+                **({'stretch': {k: [round(v-offset, 6) for v in trace['stretch'][k]]
+                                for k, offset in [('x', cx), ('y', cy)]}} if 'stretch' in trace else {}),
                 optional=[], source=deepcopy(trace['source']), plan=plan)
 
 
@@ -429,7 +459,7 @@ registerHooks({load(url,ctx,next){return url.startsWith('file:')&&url.endsWith('
  ? {...next(url,{...ctx,format:'module'}),format:'module'} : next(url,ctx);}});
 const {url,template:t,fits}=JSON.parse(readFileSync(0,'utf8'));
 const {stretchPlan}=await import(url);
-console.log(JSON.stringify(fits.map(f=>stretchPlan(t.plan,t.stretch,[f*t.frontage_ft,0]))));
+console.log(JSON.stringify(fits.map(f=>stretchPlan(t.plan,t,[f*t.frontage_ft,0]))));
 """
     url = (Path(__file__).resolve().parents[1] / 'static/twin/neighbourhood/templates.js').as_uri()
     result = subprocess.run(['node', '--input-type=module', '-e', script],

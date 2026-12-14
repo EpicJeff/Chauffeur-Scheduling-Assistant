@@ -1624,7 +1624,7 @@
             "sill": 1,
             "head": 8,
             "split": "double_hung",
-            "at": 5.5,
+            "at": 4.5,
             "id": "derived-main-w5-1",
             "wall": "main-w5",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1635,14 +1635,14 @@
             "sill": 1,
             "head": 8,
             "split": "double_hung",
-            "at": 8.25,
+            "at": 7,
             "id": "derived-main-w11-1",
             "wall": "main-w11",
             "why": "Derived by rule from front units; not photographic evidence."
           },
           {
             "kind": "door",
-            "at": 3.5,
+            "at": 4.5,
             "width": 3,
             "sill": 0,
             "head": 7,
@@ -1668,7 +1668,7 @@
             "sill": 5,
             "head": 8,
             "split": "double_hung",
-            "at": 7.75,
+            "at": 9,
             "id": "derived-upper-w3-1",
             "wall": "upper-w3",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1679,7 +1679,7 @@
             "sill": 5,
             "head": 8,
             "split": "double_hung",
-            "at": 8.25,
+            "at": 7,
             "id": "derived-upper-w9-1",
             "wall": "upper-w9",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -2052,7 +2052,7 @@
       }
     }
   },
-  "size": 15786,
+  "size": 15777,
   "state": {
     "place": {
       "buildings": [

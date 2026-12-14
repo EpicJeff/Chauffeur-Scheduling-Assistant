@@ -2,7 +2,49 @@
   "version": 1,
   "id": "suburban_1990s_d",
   "class": "T",
-  "max_stretch": 0.11193,
+  "elastic": {
+    "x": [
+      [
+        -24.3,
+        -20.3
+      ],
+      [
+        -16.805,
+        -12.805
+      ],
+      [
+        14.696667,
+        14.763333
+      ],
+      [
+        25.241667,
+        25.308333
+      ]
+    ],
+    "y": [
+      [
+        -25.99,
+        -15.01
+      ],
+      [
+        -14.99,
+        -13.01
+      ],
+      [
+        -12.99,
+        -2.51
+      ],
+      [
+        -2.49,
+        17.89
+      ],
+      [
+        17.91,
+        26.0
+      ]
+    ]
+  },
+  "max_stretch": 0.1138,
   "frontage_ft": 53.6,
   "depth_ft": 54,
   "stretch": {
@@ -1381,7 +1423,7 @@
           },
           {
             "kind": "door",
-            "at": 3.5,
+            "at": 3.75,
             "width": 3,
             "sill": 0,
             "head": 7,
@@ -1396,7 +1438,7 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 7.5,
+            "at": 7.75,
             "id": "derived-garage-single-w2-1",
             "wall": "garage-single-w2",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1418,7 +1460,7 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 9.75,
+            "at": 7.75,
             "id": "derived-main-w3-1",
             "wall": "main-w3",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1429,7 +1471,7 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 23.75,
+            "at": 21.75,
             "id": "derived-main-w3-2",
             "wall": "main-w3",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1440,7 +1482,7 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 5.0,
+            "at": 12.0,
             "id": "derived-main-w6-1",
             "wall": "main-w6",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1451,7 +1493,7 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 33.0,
+            "at": 8.5,
             "id": "derived-main-w7-1",
             "wall": "main-w7",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1462,7 +1504,29 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 12.0,
+            "at": 22.5,
+            "id": "derived-main-w7-2",
+            "wall": "main-w7",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 6,
+            "sill": 2,
+            "head": 6.5,
+            "split": "double_hung",
+            "at": 36.5,
+            "id": "derived-main-w7-3",
+            "wall": "main-w7",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 6,
+            "sill": 2,
+            "head": 6.5,
+            "split": "double_hung",
+            "at": 12.25,
             "id": "derived-garage-single-w1-1",
             "wall": "garage-single-w1",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1473,7 +1537,7 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 8.75,
+            "at": 8.5,
             "id": "derived-upper-w5-1",
             "wall": "upper-w5",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1484,7 +1548,7 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 20.75,
+            "at": 20.5,
             "id": "derived-upper-w5-2",
             "wall": "upper-w5",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1495,7 +1559,7 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 32.75,
+            "at": 32.5,
             "id": "derived-upper-w5-3",
             "wall": "upper-w5",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1506,7 +1570,7 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 44.75,
+            "at": 44.5,
             "id": "derived-upper-w5-4",
             "wall": "upper-w5",
             "why": "Derived by rule from front units; not photographic evidence."

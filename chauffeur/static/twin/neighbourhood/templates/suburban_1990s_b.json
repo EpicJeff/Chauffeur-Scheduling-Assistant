@@ -2,7 +2,69 @@
   "version": 1,
   "id": "suburban_1990s_b",
   "class": "L",
-  "max_stretch": 0.03635,
+  "elastic": {
+    "x": [
+      [
+        -25.6,
+        -23.6
+      ],
+      [
+        -14.1,
+        -12.1
+      ],
+      [
+        0.645,
+        5.645
+      ],
+      [
+        14.91,
+        17.65
+      ],
+      [
+        22.15,
+        27.89
+      ],
+      [
+        27.91,
+        30.65
+      ],
+      [
+        33.825,
+        34.425
+      ]
+    ],
+    "y": [
+      [
+        -20.8,
+        -17.81
+      ],
+      [
+        -17.79,
+        -15.81
+      ],
+      [
+        -15.79,
+        -7.81
+      ],
+      [
+        -7.79,
+        -6.8
+      ],
+      [
+        -4.8,
+        6.2
+      ],
+      [
+        8.2,
+        9.89
+      ],
+      [
+        9.91,
+        20.8
+      ]
+    ]
+  },
+  "max_stretch": 0.21627,
   "frontage_ft": 72.2,
   "depth_ft": 43.6,
   "stretch": {
@@ -573,7 +635,7 @@
           },
           {
             "kind": "slider",
-            "at": 16.5,
+            "at": 12.5,
             "width": 6,
             "sill": 0,
             "head": 6.666666666666667,
@@ -588,25 +650,14 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 5.0,
+            "at": 21.5,
             "id": "derived-main-w2-1",
             "wall": "main-w2",
             "why": "Derived by rule from front units; not photographic evidence."
           },
           {
-            "kind": "window",
-            "width": 3.5,
-            "sill": 2,
-            "head": 6.5,
-            "split": "double_hung",
-            "at": 30.0,
-            "id": "derived-main-w2-2",
-            "wall": "main-w2",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
             "kind": "door",
-            "at": 3.5,
+            "at": 4.25,
             "width": 3,
             "sill": 0,
             "head": 7,
@@ -621,7 +672,7 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 16.5,
+            "at": 15.75,
             "id": "derived-garage-w3-1",
             "wall": "garage-w3",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -676,19 +727,8 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 5.0,
+            "at": 21.5,
             "id": "derived-upper-w6-1",
-            "wall": "upper-w6",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 3.5,
-            "sill": 2,
-            "head": 6.5,
-            "split": "double_hung",
-            "at": 30.0,
-            "id": "derived-upper-w6-2",
             "wall": "upper-w6",
             "why": "Derived by rule from front units; not photographic evidence."
           },
@@ -709,7 +749,7 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 5.25,
+            "at": 9.25,
             "id": "derived-upper-w7-1",
             "wall": "upper-w7",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -720,19 +760,8 @@
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 18.75,
+            "at": 22.75,
             "id": "derived-upper-w7-2",
-            "wall": "upper-w7",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 3.5,
-            "sill": 2,
-            "head": 6.5,
-            "split": "double_hung",
-            "at": 32.25,
-            "id": "derived-upper-w7-3",
             "wall": "upper-w7",
             "why": "Derived by rule from front units; not photographic evidence."
           }

@@ -1,7 +1,7 @@
 {
   "id": "suburban_1990s_a",
   "class": "L",
-  "max_stretch": 0.2,
+  "max_stretch": 0.21115,
   "source": {
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/370800145",
@@ -396,7 +396,7 @@
     "main-w8": [
       {
         "kind": "slider",
-        "at": 9.25,
+        "at": 13.25,
         "width": 6,
         "sill": 0,
         "head": 6.666666666666667,
@@ -410,18 +410,8 @@
         "sill": 2,
         "head": 7,
         "split": "double_hung",
-        "at": 15.899999999999999,
+        "at": 26.0,
         "id": "derived-main-w8-1",
-        "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 3,
-        "sill": 2,
-        "head": 7,
-        "split": "double_hung",
-        "at": 27.6,
-        "id": "derived-main-w8-2",
         "derived": "rule"
       }
     ],
@@ -444,7 +434,7 @@
         "sill": 2,
         "head": 7,
         "split": "double_hung",
-        "at": 10.75,
+        "at": 12.5,
         "id": "derived-garage-w2-1",
         "derived": "rule"
       }
@@ -456,7 +446,7 @@
         "sill": 2,
         "head": 7,
         "split": "double_hung",
-        "at": 9.649999999999999,
+        "at": 10.399999999999999,
         "id": "derived-main-w7-1",
         "derived": "rule"
       },
@@ -466,7 +456,7 @@
         "sill": 2,
         "head": 7,
         "split": "double_hung",
-        "at": 21.35,
+        "at": 22.1,
         "id": "derived-main-w7-2",
         "derived": "rule"
       }
@@ -478,7 +468,7 @@
         "sill": 2,
         "head": 7,
         "split": "double_hung",
-        "at": 9.649999999999999,
+        "at": 10.399999999999999,
         "id": "derived-upper-w3-1",
         "derived": "rule"
       },
@@ -488,7 +478,7 @@
         "sill": 2,
         "head": 7,
         "split": "double_hung",
-        "at": 21.35,
+        "at": 22.1,
         "id": "derived-upper-w3-2",
         "derived": "rule"
       }
@@ -500,18 +490,8 @@
         "sill": 2,
         "head": 7,
         "split": "double_hung",
-        "at": 15.899999999999999,
+        "at": 26.0,
         "id": "derived-upper-w4-1",
-        "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 3,
-        "sill": 2,
-        "head": 7,
-        "split": "double_hung",
-        "at": 27.6,
-        "id": "derived-upper-w4-2",
         "derived": "rule"
       }
     ],
@@ -522,7 +502,7 @@
         "sill": 2,
         "head": 7,
         "split": "double_hung",
-        "at": 13.5,
+        "at": 14.0,
         "id": "derived-upper-w5-1",
         "derived": "rule"
       },
@@ -532,8 +512,20 @@
         "sill": 2,
         "head": 7,
         "split": "double_hung",
-        "at": 25.5,
+        "at": 26.0,
         "id": "derived-upper-w5-2",
+        "derived": "rule"
+      }
+    ],
+    "main-w9": [
+      {
+        "kind": "window",
+        "width": 3,
+        "sill": 2,
+        "head": 7,
+        "split": "double_hung",
+        "at": 5.75,
+        "id": "derived-main-w9-1",
         "derived": "rule"
       }
     ]
@@ -835,9 +827,8 @@
     "Derived opening derived-upper-w3-1 on upper-w3: rule, not photo evidence.",
     "Derived opening derived-upper-w3-2 on upper-w3: rule, not photo evidence.",
     "Derived opening derived-main-w8-1 on main-w8: rule, not photo evidence.",
-    "Derived opening derived-main-w8-2 on main-w8: rule, not photo evidence.",
     "Derived opening derived-upper-w4-1 on upper-w4: rule, not photo evidence.",
-    "Derived opening derived-upper-w4-2 on upper-w4: rule, not photo evidence.",
+    "Derived opening derived-main-w9-1 on main-w9: rule, not photo evidence.",
     "Derived opening derived-upper-w5-1 on upper-w5: rule, not photo evidence.",
     "Derived opening derived-upper-w5-2 on upper-w5: rule, not photo evidence.",
     "Derived opening derived-left-gable-vent-rear: mirrored evidenced gable unit by rule, not photo evidence."
@@ -1154,7 +1145,7 @@
       "floor_offset_ft": 0
     }
   ],
-  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings and every stretch line at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
+  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
   "derived_openings_skipped": {
     "garage-w3-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "main-w0": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
@@ -1162,7 +1153,44 @@
     "main-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "main-w4": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "main-w5": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "main-w9": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 4.02 ft).",
     "upper-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
+  },
+  "elastic": {
+    "x": [
+      [
+        12.01,
+        20.0
+      ],
+      [
+        37.7,
+        39.7
+      ],
+      [
+        48.533333,
+        51.866667
+      ],
+      [
+        52.646667,
+        60.713333
+      ],
+      [
+        62.415,
+        62.535
+      ]
+    ],
+    "y": [
+      [
+        12.31,
+        24.19
+      ],
+      [
+        24.21,
+        29.09
+      ],
+      [
+        29.11,
+        39.4
+      ]
+    ]
   }
 }
