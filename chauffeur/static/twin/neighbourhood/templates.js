@@ -1,4 +1,4 @@
-import {outlineRects, roll} from './kit.js';
+import {outlineRects} from './kit.js';
 // Template plans (design revision 6). A style is its kit (palette, materials,
 // opening styles) plus 3 to 5 ordinary chauffeur.twin.plan/2 plans traced
 // from real houses. The neighbourhood only picks, stretches, mirrors and
@@ -9,7 +9,7 @@ export const TEMPLATE_VERSION = 1;
 export const TEMPLATE_CLASSES = ['rectangle', 'L', 'T', 'U'];
 export const SOURCE_KINDS = ['osm', 'commons', 'government', 'plan_book', 'habs', 'owner'];
 export const STRETCH_LIMIT = .25;   // each axis within ±25% of the authored size
-export const AREA_TOLERANCE = .15;  // stretched footprint within ±15% of the map's
+export const AREA_TOLERANCE = .15;  // legacy tolerance retained for importing consumers
 const EPS = 1e-6;
 
 const signedArea = p => p.reduce((a, v, i) => a + v[0]*p[(i+1)%p.length][1] - v[1]*p[(i+1)%p.length][0], 0)/2;
@@ -192,23 +192,34 @@ export function stretchPoints(points, stretch, [dx, dy]) {
   return points.map(([x, y]) => [stretchValue(x, stretch.x, dx), stretchValue(y, stretch.y, dy)]);
 }
 
-// Choose a template for a front-aligned map outline: same class first (any
-// class when none fits), stretch within its limit (at most ±25%) per axis, stretched footprint
-// area within ±15% of the map's. Deterministic per key; null when none fits.
+// Best fit for a front-aligned outline: rank overflow (oversized counts twice),
+// then class, stretch plus area error, and id; clamp each axis to its own limit.
+// Exclude only lots over 10% below compression limits; null if all are excluded.
 export function pickTemplate(templates, outline, key) {
   const [x0, y0, x1, y1] = bounds(outline), want = [x1 - x0, y1 - y0], target = area(outline), cls = outlineClass(outline) || 'rectangle';
   const fits = templates.flatMap(t => {
-    const delta = [want[0] - t.frontage_ft, want[1] - t.depth_ft];
-    const limit = t.max_stretch ?? STRETCH_LIMIT;
-    if (delta.some((d, i) => Math.abs(d) > limit * [t.frontage_ft, t.depth_ft][i] + EPS)) return [];
-    const stretched = area(stretchPoints(templateFootprint(t), t, delta));
-    return Math.abs(stretched - target) <= AREA_TOLERANCE * target + EPS ? [{template: t, delta, stretched}] : [];
+    const size = [t.frontage_ft, t.depth_ft], limit = t.max_stretch ?? STRETCH_LIMIT;
+    if (size.some((s, i) => want[i] < (1 - limit) * s * .9)) return [];
+    const need = size.map((s, i) => (want[i] - s) / s);
+    const overflow = need.reduce((n, v) => n + Math.max(0, Math.abs(v) - limit), 0);
+    // Clamp in feet to preserve exact in-range deltas without a divide/multiply round trip.
+    const delta = size.map((s, i) => Math.max(-limit * s, Math.min(limit * s, want[i] - s)));
+    const oversized = need.some(v => v < -limit), classMatch = t.class === cls;
+    const areaError = area(stretchPoints(templateFootprint(t), t, delta)) / target - 1;
+    return [{id: t.id, delta, classMatch, areaError, clamped: overflow > EPS, overflow,
+      rank: [overflow + (oversized ? overflow : 0), classMatch ? 0 : 1,
+        Math.max(...need.map(Math.abs)) + Math.abs(areaError)]}];
   });
-  const same = fits.filter(f => f.template.class === cls), pool = same.length ? same : fits;
-  if (!pool.length) return null;
-  pool.sort((a, b) => a.template.id.localeCompare(b.template.id));
-  const f = pool[Math.floor(roll(`${key}|template`) * pool.length)];
-  return {id: f.template.id, delta: f.delta, classMatch: f.template.class === cls, areaError: f.stretched / target - 1};
+  fits.sort((a, b) => {
+    for (let i = 0; i < 3; i++) {
+      const difference = a.rank[i] - b.rank[i];
+      if (Math.abs(difference) > (i === 1 ? 0 : EPS)) return difference;
+    }
+    return a.id.localeCompare(b.id);
+  });
+  if (!fits.length) return null;
+  const {rank, ...pick} = fits[0];
+  return pick;
 }
 
 // stretchPlan(plan, stretch, [dx, dy]) -> a new plan with every coordinate of
