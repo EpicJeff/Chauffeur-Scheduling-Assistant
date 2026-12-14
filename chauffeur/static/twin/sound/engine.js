@@ -51,9 +51,10 @@ function seedOf(id) {
 
 export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music = null} = {}) {
   const low = tier === 'low', budget = low ? 8 : 12;
-  let ctx, master, compressor, room, envBus, envFilter, musicBus, modules, loading, disposed = false, enabled = false;
+  let ctx, master, compressor, room, envBus, envFilter, envMaster, musicBus, modules, loading, disposed = false, enabled = false;
   let envOn = false, envVolume = .5, envTarget = null, envCutoff = null;
   let sourceCount = 0, mainMs = 0, overview = 1, lastPlan, lastRevision, wallListener, listenerIndoor = false, listenerValid = false;
+  let lastLevel = null;
   const lastListener = {position: [0, 0, 0], forward: [0, 0, 0], up: [0, 0, 0]};
   let masterTarget = null, suspendTimer = null;
   const voices = new Map(), drivers = new Map(), occlusion = new Map(), retiring = new Map();
@@ -74,6 +75,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
   function applyMaster(force = false) {
     const value = DEVICE_LEVEL * overview;
     if (force || value !== masterTarget) { target(master.gain, value, ctx.currentTime); masterTarget = value; }
+    if (force) target(envMaster.gain, DEVICE_LEVEL, ctx.currentTime);
   }
   function applyEnvironment() {
     const value = envOn ? envVolume * (listenerIndoor ? 10 ** (-18 / 20) : 1) : 0;
@@ -137,7 +139,9 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
           master.connect(compressor).connect(ctx.destination);
           envBus = ctx.createGain(); envBus.gain.value = 0;
           envFilter = ctx.createBiquadFilter(); envFilter.type = 'lowpass';
-          envBus.connect(envFilter).connect(master);
+          // Environment keeps the near-camera device level at every zoom.
+          envMaster = ctx.createGain(); envMaster.gain.value = 0;
+          envBus.connect(envFilter).connect(envMaster).connect(compressor);
           musicBus = ctx.createGain(); musicBus.gain.value = 1; musicBus.connect(ctx.destination);
           room = ctx.createConvolver(); room.buffer = impulse(ctx); room.connect(master);
           globalThis.document?.addEventListener('visibilitychange', visibility);
@@ -162,6 +166,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
       if (ctx) {
         for (const row of voices.values()) retire(row);
         target(master.gain, 0, ctx.currentTime);
+        target(envMaster.gain, 0, ctx.currentTime);
         masterTarget = null;
         suspendTimer = setTimeout(() => {
           suspendTimer = null;
@@ -185,7 +190,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
     update(frame) {
       if (!enabled || !modules || disposed || globalThis.document?.hidden) return;
       const started = performance.now(), when = ctx.currentTime;
-      const {states = {}, stale = true, weather = {}, listener, cameraDistanceFt = 0, seconds = 0} = frame;
+      const {states = {}, stale = true, weather = {}, listener, level = null, cameraDistanceFt = 0, seconds = 0} = frame;
       if (!listener?.position) return;
       const plan = getPlan() || {}, position = lot(listener.position), revision = plan.revision ?? plan.rev ?? null;
       const changed = lastPlan !== plan || lastRevision !== revision;
@@ -193,9 +198,14 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
         // Keep the previous generation; prune absent sources only on plan changes.
         occlusion.forEach(pruneOcclusion);
       }
-      if (changed || !wallListener || distance(wallListener, position) > 1) {
-        ++occlusionGeneration; wallListener = position; listenerIndoor = modules.isIndoor(plan, position);
+      const listenerChanged = changed || !wallListener || distance(wallListener, position) > 1;
+      if (listenerChanged) {
+        ++occlusionGeneration; wallListener = position;
         lastPlan = plan; lastRevision = revision;
+      }
+      if (listenerChanged || level !== lastLevel) {
+        listenerIndoor = level !== 'house' && level !== 'building' && modules.isIndoor(plan, position);
+        lastLevel = level;
       }
       sourceArgs.seconds = seconds; sourceArgs.layout = frame.layout; sourceArgs.machines = frame.machines;
       sourceArgs.musicId = musicId;
@@ -322,7 +332,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
       cancelSuspend();
       globalThis.document?.removeEventListener('visibilitychange', visibility);
       releaseRetiring();
-      if (ctx) { room.disconnect(); envBus.disconnect(); envFilter.disconnect(); musicBus.disconnect(); master.disconnect(); compressor.disconnect(); silenceRejection(ctx.close()); }
+      if (ctx) { room.disconnect(); envBus.disconnect(); envFilter.disconnect(); envMaster.disconnect(); musicBus.disconnect(); master.disconnect(); compressor.disconnect(); silenceRejection(ctx.close()); }
     },
   };
   return engine;

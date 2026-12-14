@@ -106,13 +106,13 @@ export function mountSound(view) {
   if (prefs.on) watchGesture();
   paint();
   return {
-    update({states, stale, weather, camera, target, seconds, layout, machines}) {
+    update({states, stale, weather, camera, target, seconds, layout, machines, level = null}) {
       if (!active || stopped) return;
       camera.getWorldDirection(forward);
       up.set(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
       target.toArray(listener.position); forward.toArray(listener.forward); up.toArray(listener.up);
       frame.states = states; frame.stale = stale; frame.weather = weather; frame.seconds = seconds;
-      frame.layout = layout; frame.machines = machines;
+      frame.layout = layout; frame.machines = machines; frame.level = level;
       frame.cameraDistanceFt = camera.position.distanceTo(target) / .3048;
       engine.update(frame);
     },
