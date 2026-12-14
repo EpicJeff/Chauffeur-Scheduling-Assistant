@@ -2269,8 +2269,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       return high > low + 1e-8 || (includePoint && high >= low - 1e-8) ? [low, high] : null;
     };
-    const wallRoofQuery = w => {
+    const wallRoofQuery = (w, start, end) => {
       if (wallRoofQueries.has(w)) return wallRoofQueries.get(w);
+      start ??= 0; end ??= Math.hypot(w.to[0] - w.from[0], w.to[1] - w.from[1]);
       const l = levels[w.level], storey = storeyRoofs.get(w.level), { outward } = wallNormal(w);
       const faces = w.exterior && !w.footprint ? [[0, 0], outward.map(v => -v * w.thickness)]
         : [-.5, .5].map(f => outward.map(v => v * w.thickness * f));
@@ -2313,6 +2314,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if (loweredSlabBand) {
         const intervals = storey.sections.filter(s => roofLevel(s)?.id === w.level && !respectsCuts(s))
           .flatMap(s => faces.map(face => roofInterval(s, w, [face], false, true)).filter(Boolean))
+          // Coverage touching an authored endpoint also owns its corner extension.
+          .map(([a, c]) => [a <= 1e-8 ? start : a, c >= length - 1e-8 ? end : c])
           .sort((a, c) => a[0] - c[0]);
         for (const interval of intervals) {
           const last = blocked.at(-1);
@@ -2323,7 +2326,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const releasedCover = covering.some(s => respectsCuts(s) && removed(s).length);
       const fillsSlabBand = u => !!plan.neighbourhoodType || (loweredSlabBand
         ? !blocked.some(([a, c]) => u >= a - 1e-8 && u <= c + 1e-8) : releasedCover);
-      const slabBoundaries = blocked.flat().filter(u => u > 0 && u < length);
+      // Keep coverage-edge vertices low, but collapse the transition to a
+      // 0.001 ft step outside coverage instead of a full sampling-segment ramp.
+      const slabBoundaries = blocked.flatMap(([a, c]) => [Math.max(start, a - 1e-3), a, c, Math.min(end, c + 1e-3)])
+        .filter(u => u >= start && u <= end);
       if (covering.length <= 1 && !covering.some(s => removed(s).length)) {
         const result = { heights, positions: storey.positions, boundaries: slabBoundaries, splits: null, fillsSlabBand };
         wallRoofQueries.set(w, result); return result;
@@ -2539,6 +2545,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const above = next ? volumeWall ? continuations(next).map(w => w.footprint) : outlines.get(next.id) : [];
       const storeyRoof = storeyRoofs.get(l.id);
       const at = (u, face) => [w.from[0] + dx * u + face[0], w.from[1] + dy * u + face[1]];
+      const footprint = w.footprint?.length === 4 ? w.footprint.map(p => {
+        const x = p[0] - w.from[0], y = p[1] - w.from[1];
+        return [x * dx + y * dy, x * dy - y * dx];
+      }) : null;
+      const extendStart = extension(w.from), extendEnd = extension(w.to);
+      const start = footprint ? Math.min(...footprint.map(p => p[0])) : -extendStart;
+      const end = footprint ? Math.max(...footprint.map(p => p[0])) : length + extendEnd;
+      // Query with the wall's full span before ownsGable reuses the cached result.
+      const roofQuery = wallRoofQuery(w, start, end);
       const gables = sections.filter(s => ['gable', 'hip'].includes(s.kind)).flatMap(section => {
         const axis = section.ridge === 'y' ? 1 : 0;
         return [section.rect[axis], section.rect[axis + 2]].flatMap((end, i) => {
@@ -2547,7 +2562,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           return released === null ? [] : [{ section, end, axis, released }];
         });
       });
-      const roofQuery = wallRoofQuery(w);
       // A baked neighbour is a continuous exterior skin. The ordinary twin's
       // roof clearance would leave a visible slit at its eave after extraction.
       const roofGap = plan.neighbourhoodType ? 0 : .08;
@@ -2587,7 +2601,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         offset: w.footprint ? 0 : w.exterior ? -sign * w.thickness / 2 : 0, sign,
         slabCap: next ? next.elevation - 0.8 : NaN,
         slabOutlines: above,
-        extendStart: extension(w.from), extendEnd: extension(w.to), faces, limits,
+        extendStart, extendEnd, faces, limits,
         positions: roofQuery.positions, roofSplits: roofQuery.splits, roofBoundaries: roofQuery.boundaries,
         edges: [...above, ...(!w.exterior ? (b.rooms || []).filter(r => r.level === l.id && r.state !== 'ghost' && flatCeilingOn(r)).map(r => r.polygon || []) : [])]
           .flatMap(poly => poly.map((p, i) => [p, poly[(i + 1) % poly.length]])), panels: [] };
@@ -2616,10 +2630,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         profile.cladding = {height_ft:cladding.height_ft, side:sign > 0 ? 'right' : 'left', ref,
           material:mat('siding', l, ref), asset:materialKitFor({siding:ref}).materials.siding?.asset};
       }
-      if (w.footprint?.length === 4) profile.footprint = w.footprint.map(p => {
-        const x = p[0] - w.from[0], y = p[1] - w.from[1];
-        return [x * dx + y * dy, x * dy - y * dx];
-      });
+      if (footprint) profile.footprint = footprint;
       const holes = (b.openings || []).filter(o => o.wall === w.id).map(o => {
         const reference = openingFloor(b, w, o.at);
         return opening({ ...o, step_down_ft: reference.step_down_ft,

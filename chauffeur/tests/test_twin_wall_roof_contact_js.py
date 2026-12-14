@@ -76,6 +76,51 @@ for (const sameLevel of [false,true,'derived']) for (const centred of [false,tru
   console.log('ok old saved wall-cap bake inputs are stale, '+(centred?'centred':'legacy')+' wall faces');
  } finally {disposeBuiltTwin(out);}
 }
+
+// A surviving same-level roof blocks slab fill only under its overhang.
+// Just outside either coverage edge the band must reach the slab, rather
+// than ramping down across a whole uniformly sampled wall segment.
+for (const porchEnd of [40,36,39]) for (const centred of [false,true]) {
+ const body=structuredClone(b);
+ body.levels=body.levels.filter(l=>l.id!=='garage');
+ body.levels[0].outline=[[0,0],[20,0],[20,6],[40,6],[40,40],[20,40],[20,29],[0,29]];
+ body.roof.sections[0].level='main';
+ body.rooms=[{id:'sunken-garage',level:'main',polygon:rect(0,0,20,29),floor_offset_ft:-3.25}];
+ body.walls[0].to=[22,6];body.walls[0].height=7;
+ body.walls.push({...body.walls[0],id:'front-away',from:[22,6],to:[40,6]});
+ const porch={id:'porch-roof',level:'main',kind:'gable',rect:[32,1,porchEnd,6],ridge:'x',plate:10.25,pitch:4,overhang:1};
+ body.roof.sections.push(porch);
+ if(centred)for(const w of body.walls){
+  const dx=w.to[0]-w.from[0],dy=w.to[1]-w.from[1],len=Math.hypot(dx,dy),n=[-dy/len*.25,dx/len*.25];
+  w.footprint=[w.from.map((v,i)=>v+n[i]),w.to.map((v,i)=>v+n[i]),w.to.map((v,i)=>v-n[i]),w.from.map((v,i)=>v-n[i])];
+ }
+ // Exercise a connected wall's mitred end beyond its authored centreline.
+ // Coverage ending at x=40 must keep that entire extension blocked too.
+ if(porchEnd===39&&centred){
+  const w=body.walls.find(w=>w.id==='front-away');
+  w.footprint[1][0]+=.25;w.footprint[2][0]+=.25;
+  body.levels.find(l=>l.id==='upper').outline=rect(20,5,41,40);
+ }
+ const plan={schema:'chauffeur.twin.plan/2',units:'ft',site:{},materials:{},buildings:[body]};
+ const out=buildTwin(plan,{materials:{}},'high',{viewing:true});await out.ready;
+ try {
+  out.root.updateMatrixWorld(true);
+  const meshes=[];out.root.traverse(o=>{if(o.isMesh&&!o.layers.isEnabled(31)&&!o.parent?.name.includes('Cut'))meshes.push(o);});
+  const ray=(x,z)=>new THREE.Raycaster(new THREE.Vector3(x*ft,z*ft,-5.2*ft),new THREE.Vector3(0,0,-1),0,1.5*ft).intersectObjects(meshes,false);
+  const coverStart=porch.rect[0]-porch.overhang,coverEnd=porch.rect[2]+porch.overhang;
+  const xs=[coverStart-.5,coverStart-.25,coverStart-.1];
+  if(coverEnd<40)xs.push(coverEnd+.1,coverEnd+.25,coverEnd+.5);
+  const slab=body.levels.find(l=>l.id==='upper').elevation-.8;
+  for(const x of xs)for(const z of [slab-.05,slab-.01])
+   assert.ok(ray(x,z).length,`slab coverage transition hole at ${x},6,${z}; porchEnd=${porchEnd}; centred=${centred}`);
+  for(const x of [coverStart,...(coverEnd<40?[coverEnd]:[])])
+   assert.equal(ray(x,slab-.01).length,0,`coverage-edge vertex must stay below the slab band at ${x}; centred=${centred}`);
+  if(porchEnd===39&&centred)
+   assert.equal(ray(40.1,slab-.01).length,0,'coverage at wall end must block slab fill on the corner extension');
+  console.log(`ok slab coverage steps, porchEnd=${porchEnd}, ${centred?'centred':'legacy'} wall faces`);
+ } finally {disposeBuiltTwin(out);}
+}
+
 """
 
 if __name__ == '__main__':
