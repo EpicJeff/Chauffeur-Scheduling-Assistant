@@ -1,7 +1,17 @@
 import { LUCIDE } from '../../vendor/lucide/icons.js';
 import { twinOpen, twinCyan, twinLight, twinHeat, twinAttention, twinDevice } from '../palette.js';
 
-// Semantic ids are stored with tiles. Geometry stays in the licensed vendor.
+// Original stroke drawings, separate from the licensed vendor geometry.
+export const OWN_ICONS = {grass: [
+  ['path', {d: 'M3 20h18'}],
+  ['path', {d: 'M7 20Q7 14 3 11'}],
+  ['path', {d: 'M10 20Q11 11 7 5'}],
+  ['path', {d: 'M12 20Q12 9 15 3'}],
+  ['path', {d: 'M15 20Q15 12 20 8'}],
+  ['path', {d: 'M18 20Q18 16 22 14'}],
+]};
+
+// Semantic ids are stored with tiles.
 export const GLANCE_ICONS = Object.fromEntries([
   ['solar', 'sun', twinLight, 'Solar'], ['house', 'house', twinDevice, 'House'],
   ['battery', 'battery', '#86dca0', 'Battery'], ['battery-charging', 'battery-charging', '#a3e635', 'Battery charging'],
@@ -45,7 +55,7 @@ export function svgIcon(shape, color = '#d1d9e6', id = shape) {
   for (const [key, value] of Object.entries({viewBox: '0 0 24 24', width: '24', height: '24', fill: 'none',
     stroke: color, 'stroke-width': '1.75', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false'})) svg.setAttribute(key, value);
   svg.dataset.glanceIcon = id;
-  for (const [tag, attrs] of LUCIDE[shape] || LUCIDE.cloud) {
+  for (const [tag, attrs] of OWN_ICONS[shape] || LUCIDE[shape] || LUCIDE.cloud) {
     const node = document.createElementNS(ns, tag);
     for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
     svg.append(node);

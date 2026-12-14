@@ -17,7 +17,7 @@ import { installOpeningPatch } from './opening_patch.js';
 import { structurePatch, groundStructureScope, structurePreview, unionStructureScopes, installPatchCover, structureGuttersCovered, structurePorchesCovered } from './structure_patch.js';
 import { span as editSpan } from './edit_timing.js';
 import { heightAt } from './twin_roof.js';
-import { groundAt, buildingGround, buildingBase } from './twin_ground.js';
+import { groundAt, groundSamples, buildingGround, buildingBase } from './twin_ground.js';
 import { buildYard, yardKey, yardMaterialKey, yardPartKeys } from './twin_yard.js';
 import { applyYardLook } from './yard_look.js';
 import { applyWaterLook } from './effects/water_surface.js';
@@ -605,7 +605,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     }
     const yard = !buildingId && [...(plan.site?.yard_rooms || []), ...(plan.site?.mow_zones || [])].find(r => r.id === id);
     if (yard) {
-      const geometry = new THREE.BufferGeometry().setFromPoints([...yard.polygon, yard.polygon[0]].map(p =>
+      const points = yard.polygon.slice();
+      if (points.length > 1 && points[0][0] === points.at(-1)[0] && points[0][1] === points.at(-1)[1]) points.pop();
+      const loop = points.flatMap((a, i) => groundSamples(plan, a, points[(i + 1) % points.length])
+        .sort((p, q) => Math.hypot(p[0] - a[0], p[1] - a[1]) - Math.hypot(q[0] - a[0], q[1] - a[1])).slice(0, -1))
+        .filter((p, i, all) => !i || p[0] !== all[i - 1][0] || p[1] !== all[i - 1][1]);
+      if (loop.length > 1 && loop[0][0] === loop.at(-1)[0] && loop[0][1] === loop.at(-1)[1]) loop.pop();
+      const geometry = new THREE.BufferGeometry().setFromPoints([...loop, loop[0]].map(p =>
         new THREE.Vector3(p[0], groundAt(plan, ...p) + .06, -p[1])));
       const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ fog: false, color: accent, transparent: true, opacity: isHover ? .4 : .65, depthTest: false }));
       Object.assign(line.userData, { pieceId: id, kind: pick.kind === 'mow_zones' ? 'mow_zones' : 'yard_room' });

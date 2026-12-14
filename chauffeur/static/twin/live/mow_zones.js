@@ -1,7 +1,8 @@
 import { withDraft } from '../draft_mode.js';
 import * as THREE from 'three';
 import { base } from '../twin_library.js';
-import { groundAt } from '../twin_ground.js';
+import { groundAt, groundSamples } from '../twin_ground.js';
+import { terrainGeometry } from '../twin_terrain_mesh.js';
 import { modeShows, isAllModes } from './mode_state.js';
 import { mowerSupports } from './controls/lawn_mower_features.js';
 import { coverageBounds, createCoverage, zoneMask, capsuleTouchesPolygon } from './mow_coverage.js';
@@ -23,6 +24,14 @@ export const ZONE_COLOR = '#72b58a', SELECTED_COLOR = '#c6ff9a';
 const mowerObjects = plan => [...(plan.site?.furniture || []), ...(plan.site?.planting || []),
   ...(plan.buildings || []).flatMap(b => b.items || [])].filter(o => o.object_kind === 'mower');
 export const hasMowing = plan => !!plan.site?.mow_zones?.length;
+
+// Use the lawn's lattice and tier; merged overlays keep one draw each.
+function zoneSurface(view, points, lift) {
+  const terrain=terrainGeometry(view.plan,points,view.tier ?? 'high',{offset:lift/FT});
+  const geometry=terrain.index?terrain.toNonIndexed():terrain;
+  if(geometry!==terrain)terrain.dispose();
+  return geometry.scale(FT,FT,FT);
+}
 
 // Area centroid, ignoring a repeated closing vertex. Concave polygons keep their
 // actual triangulation for picking; labels never determine the hit area.
@@ -64,10 +73,14 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     for(const zone of chosen){
       const points=zone.polygon.slice();
       if(points.length>1 && points[0][0]===points.at(-1)[0] && points[0][1]===points.at(-1)[1])points.pop();
-      for(const face of THREE.ShapeUtils.triangulateShape(points.map(p=>new THREE.Vector2(...p)),[]))for(const i of face){
-        const [x,y]=points[i];positions.push(x*FT,groundAt(view.plan,x,y)*FT+LIFT+.006,-y*FT);
+      if(points.length<3)continue;
+      const surface=zoneSurface(view,points,LIFT+.006),vertices=surface.attributes.position;
+      for(let i=0;i<vertices.count;i++){
+        const x=vertices.getX(i)/FT,y=-vertices.getZ(i)/FT;
+        positions.push(vertices.getX(i),vertices.getY(i),vertices.getZ(i));
         uv.push((x-b.minX)/(b.maxX-b.minX),(y-b.minY)/(b.maxY-b.minY));
       }
+      surface.dispose();
     }
     const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
     geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
@@ -306,11 +319,19 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
       const points=zone.polygon.map(p=>[...p]);
       if(points.length>1 && points[0][0]===points.at(-1)[0] && points[0][1]===points.at(-1)[1])points.pop();
       if(points.length<3)continue;
-      for(const face of THREE.ShapeUtils.triangulateShape(points.map(p=>new THREE.Vector2(...p)),[])) {
-        faceZones.push(zone.id);
-        for(const i of face){triangles.push(...vertex(points[i]));tintZones.push(zone.id);}
+      const surface=zoneSurface(view,points,LIFT),vertices=surface.attributes.position;
+      for(let i=0;i<vertices.count;i++) {
+        triangles.push(vertices.getX(i),vertices.getY(i),vertices.getZ(i));tintZones.push(zone.id);
+        if(i%3===0)faceZones.push(zone.id);
       }
-      points.forEach((p,i)=>{edges.push(...vertex(p),...vertex(points[(i+1)%points.length]));edgeZones.push(zone.id,zone.id);});
+      surface.dispose();
+      points.forEach((a,i)=>{
+        const samples=groundSamples(view.plan,a,points[(i+1)%points.length])
+          .sort((p,q)=>Math.hypot(p[0]-a[0],p[1]-a[1])-Math.hypot(q[0]-a[0],q[1]-a[1]));
+        for(let j=1;j<samples.length;j++){
+          edges.push(...vertex(samples[j-1]),...vertex(samples[j]));edgeZones.push(zone.id,zone.id);
+        }
+      });
       const at=centroid(points), label=element('span',zone.name || 'Mowing zone',labels);
       // Labels pass pointers through, including to a device or mower beneath.
       label.dataset.mowingZone=zone.id;
@@ -464,5 +485,5 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     stop(){stopped=true;events.abort();clearGeometry();clearJobs();siteCut?.dispose();sheet?.remove();selected.clear();areas.clear();}};
 }
 export function registerMowing(registerMode) {
-  registerMode({id:'mowing',label:'Mowing',icon:'leaf',foreground:row=>['mower','lawn_mower'].includes(row.kind) || row.entity_id?.startsWith('lawn_mower.'),mount:mountMowing});
+  registerMode({id:'mowing',label:'Mowing',icon:'grass',foreground:row=>['mower','lawn_mower'].includes(row.kind) || row.entity_id?.startsWith('lawn_mower.'),mount:mountMowing});
 }

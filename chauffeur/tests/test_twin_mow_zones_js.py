@@ -4,13 +4,15 @@ from twin_live_node_rig import run
 DRIVER = r"""
 const {mountMowing,registerMowing,hasMowing}=await import(file('static/twin/live/mow_zones.js'));
 const {mowCutUniforms}=await import(file('static/twin/live/mow_cut.js'));
+const {groundAt}=await import(file('static/twin/twin_ground.js'));
+const {terrainGeometry}=await import(file('static/twin/twin_terrain_mesh.js'));
 const zeroCut=mowCutUniforms.mowCut.value;
 function sitePixel(x,y,channel=0){
  const tex=mowCutUniforms.mowCut.value,[minX,minY,invX,invY]=mowCutUniforms.mowCutXform.value.toArray();
  return tex.image.data[2*(Math.floor((y-minY)*invY*tex.image.height)*tex.image.width+Math.floor((x-minX)*invX*tex.image.width))+channel];
 }
 let definition;registerMowing(m=>definition=m);
-assert.equal(definition.id,'mowing');assert.ok(definition.foreground({kind:'lawn_mower'}));
+assert.equal(definition.id,'mowing');assert.equal(definition.icon,'grass');assert.ok(definition.foreground({kind:'lawn_mower'}));
 const checks=[],check=(n,f)=>checks.push([n,f]);
 const {modes}=await import(file('static/twin/live/modes.js'));
 async function fixture(count=3,modeIds=modes().map(m=>m.id).filter(id=>id!=='all')){
@@ -234,7 +236,9 @@ check('site repaint merges remaining mower history and live strokes in time orde
 check('two merged draws, draped vertices, face map and colour-only selection',async()=>{
  const t=await fixture();try{
  const objects=t.effect.warmObjects();assert.equal(objects.length,2);const tint=objects.find(o=>o.isMesh),lines=objects.find(o=>o.isLineSegments);
- assert.ok(lines);assert.equal(tint.geometry.attributes.position.count,18);assert.deepEqual(tint.userData.zoneTriangles,['z0','z0','z1','z1','z2','z2']);
+ assert.ok(lines);assert.equal(tint.geometry.attributes.position.count,1800);
+ assert.deepEqual(tint.userData.zoneTriangles,['z0','z1','z2'].flatMap(id=>Array(200).fill(id)));
+ assert.equal(tint.userData.zoneTriangles.length,tint.geometry.attributes.position.count/3);
  assert.equal(tint.material.depthWrite,false);assert.equal(tint.material.vertexColors,true);assert.equal(tint.material.map,null);
  assert.equal(tint.material.forceSinglePass,true,'transparent DoubleSide must remain one draw');
  const geometry=tint.geometry,colors=geometry.attributes.color.array.slice();await t.choose(0);
@@ -253,6 +257,44 @@ check('two merged draws, draped vertices, face map and colour-only selection',as
  t.pointer('pointerdown',[700,500]);t.pointer('pointermove',[720,500]);t.pointer('pointerup',[700,500]);
  assert.equal(t.sheet().hidden,true,'orbit drags do not become selection taps');
  }finally{t.dispose();}
+});
+check('sloped zones and coverage share the lawn lattice and sampled outlines',async()=>{
+ for(const tier of [undefined,'high','low']){
+ const t=await fixture(2);try{
+ const FT=.3048,LIFT=.015,padEdge=4.25;
+ t.view.tier=tier;
+ t.view.plan.site.terraces=[{polygon:[[padEdge,-2],[20,-2],[20,12],[padEdge,12]],height:3}];
+ t.job={start:'slope',end:null,areas:['area0','area1'],runs:[]};
+ t.host.dispatchEvent(new CustomEvent('twinrebuilt'));await wait(0);
+ const objects=t.effect.warmObjects(),tint=objects.find(o=>o.isMesh&&!o.userData.mowCoverage);
+ const lines=objects.find(o=>o.isLineSegments),coverage=objects.filter(o=>o.userData.mowCoverage);
+ assert.equal(objects.length,3);assert.equal(coverage.length,1);
+ const count=g=>(g.index?.count ?? g.attributes.position.count)/3;
+ const expected=t.view.plan.site.mow_zones.map(zone=>{
+  const g=terrainGeometry(t.view.plan,zone.polygon.slice(0,-1),tier??'high');const n=count(g);g.dispose();return n;
+ });
+ assert.deepEqual(tint.userData.zoneTriangles,expected.flatMap((n,i)=>Array(n).fill('z'+i)));
+ assert.equal(tint.userData.zoneTriangles.length,count(tint.geometry));
+ assert.equal(tint.userData.zoneVertices.length,tint.geometry.attributes.position.count);
+ tint.userData.zoneVertices.forEach((id,i)=>assert.equal(id,tint.userData.zoneTriangles[Math.floor(i/3)]));
+ function onGround(mesh,lift){
+  const p=mesh.geometry.attributes.position;
+  for(let i=0;i<p.count;i++)assert.ok(Math.abs(p.getY(i)-(groundAt(t.view.plan,p.getX(i)/FT,-p.getZ(i)/FT)*FT+lift))<1e-4,'vertex follows local ground');
+  return Array.from({length:p.count},(_,i)=>[p.getX(i)/FT,-p.getZ(i)/FT]);
+ }
+ const fillPoints=onGround(tint,LIFT);assert.ok(fillPoints.length>8);
+ assert.ok(fillPoints.some(([x,y])=>Math.abs(x-padEdge)<1e-6&&y>0&&y<10),'interior pad-edge vertices');
+ const edgePoints=onGround(lines,LIFT);
+ for(const y of [0,10])assert.ok(edgePoints.some(([x,yy])=>Math.abs(x-padEdge)<2e-6&&Math.abs(yy-y)<1e-6),'outline samples the pad crossing');
+ // Consecutive pairs run forwards along each edge, including inserted crossings.
+ for(let i=0;i<edgePoints.length;i+=2){const [a,b]=edgePoints.slice(i,i+2);assert.ok(Math.hypot(b[0]-a[0],b[1]-a[1])<=1.00001);}
+ const coveredPoints=onGround(coverage[0],LIFT+.006);
+ assert.equal(count(coverage[0].geometry),expected.reduce((a,b)=>a+b,0));
+ assert.ok(coveredPoints.some(([x,y])=>Math.abs(x-padEdge)<1e-6&&y>0&&y<10));
+ for(const value of coverage[0].geometry.attributes.uv.array)assert.ok(value>=0&&value<=1,'coverage UV within bounds');
+ console.log('triangles sloped '+(tier??'fallback')+': before 2+2, after '+expected.join('+')+', coverage '+count(coverage[0].geometry));
+ }finally{t.dispose();}
+ }
 });
 check('visible disabled reasons and grouping',async()=>{
  for(const reason of ['offline','unsupported','unlinked']){const t=await fixture();try{
@@ -349,7 +391,12 @@ check('ground draping, concave triangles and warm-up through real modes',async()
  t.view.plan.site.mow_zones[0].polygon=[[0,0],[10,0],[10,4],[4,4],[4,10],[0,10]];
  t.view.plan.site.terraces=[{polygon:[[-1,-1],[11,-1],[11,11],[-1,11]],height:3,blend:0}];
  t.host.dispatchEvent(new CustomEvent('twinyardrebuilt'));const tint=t.effect.warmObjects().find(o=>o.isMesh);
- assert.equal(tint.userData.zoneTriangles.length,4);
+ assert.equal(tint.userData.zoneTriangles.length,128);
+ const p=tint.geometry.attributes.position;
+ for(let i=0;i<p.count;i+=3){
+  const x=(p.getX(i)+p.getX(i+1)+p.getX(i+2))/(3*.3048),y=-(p.getZ(i)+p.getZ(i+1)+p.getZ(i+2))/(3*.3048);
+  assert.ok(x<=4+1e-6||y<=4+1e-6,'triangles stay outside the concave cutout');
+ }
  for(let i=0;i<tint.geometry.attributes.position.count;i++)assert.ok(Math.abs(tint.geometry.attributes.position.getY(i)-(3*.3048+.015))<1e-6);
  t.effect.stop();t.view.tier='high';const warmed=new Set();let compiles=0;
  t.view.renderer3.compileAsync=async(scene)=>{compiles++;scene.traverse(o=>{if(o.userData.twinMode==='mowing'){assert.equal(o.visible,true);warmed.add(o);}});};
@@ -369,7 +416,7 @@ check('job coverage fetch, draped single draw, progress, live gaps, throttle and
  const meshes=()=>t.effect.warmObjects().filter(o=>o.userData.mowCoverage);
  assert.equal(meshes().length,1);let mesh=meshes()[0],texture=mesh.material.uniforms.mask.value;
  assert.equal(t.jobUrl,'/ingress/demo/api/house/twin/mowers/m/job');
- assert.equal(mesh.geometry.attributes.position.count,6);assert.equal(texture.format,THREE.RGFormat);
+ assert.equal(mesh.geometry.attributes.position.count,600);assert.equal(texture.format,THREE.RGFormat);
  assert.equal(texture.internalFormat,'RG8');assert.equal(texture.image.data.length,1024*1024*2);assert.equal(texture.minFilter,THREE.LinearFilter);assert.equal(texture.generateMipmaps,false);
  assert.equal(texture.flipY,false);assert.ok(texture.image.data.some(v=>v===255));assert.equal(t.progress.get('m'),63);
  assert.deepEqual(Object.keys(mesh.material.uniforms),['mask'],'only one texture uniform');

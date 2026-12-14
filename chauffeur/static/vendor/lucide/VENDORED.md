@@ -1,5 +1,7 @@
 # Lucide static subset
 
+`grass` is our own drawing in `twin/live/glance_icons.js`, not a vendored Lucide icon.
+
 Version: 0.468.0 (pinned release).
 Source: https://github.com/lucide-icons/lucide/tree/0.468.0/icons
 License: ISC; upstream LICENSE is included verbatim (including the Feather copyright notice).
