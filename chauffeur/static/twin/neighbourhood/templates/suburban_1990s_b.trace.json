@@ -1,7 +1,7 @@
 {
   "id": "suburban_1990s_b",
   "class": "L",
-  "max_stretch": 0.21627,
+  "max_stretch": 0.12818,
   "source": {
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/370800343",
@@ -436,8 +436,18 @@
         "sill": 2,
         "head": 6.5,
         "split": "double_hung",
-        "at": 21.5,
+        "at": 4.5,
         "id": "derived-main-w2-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 3.5,
+        "sill": 2,
+        "head": 6.5,
+        "split": "double_hung",
+        "at": 29.5,
+        "id": "derived-main-w2-2",
         "derived": "rule"
       }
     ],
@@ -445,7 +455,7 @@
     "garage-w3": [
       {
         "kind": "door",
-        "at": 4.25,
+        "at": 4.0,
         "width": 3,
         "sill": 0,
         "head": 7,
@@ -515,8 +525,18 @@
         "sill": 2,
         "head": 6.5,
         "split": "double_hung",
-        "at": 21.5,
+        "at": 4.5,
         "id": "derived-upper-w6-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 3.5,
+        "sill": 2,
+        "head": 6.5,
+        "split": "double_hung",
+        "at": 29.5,
+        "id": "derived-upper-w6-2",
         "derived": "rule"
       }
     ],
@@ -539,7 +559,7 @@
         "sill": 2,
         "head": 6.5,
         "split": "double_hung",
-        "at": 9.25,
+        "at": 5.25,
         "id": "derived-upper-w7-1",
         "derived": "rule"
       },
@@ -549,8 +569,18 @@
         "sill": 2,
         "head": 6.5,
         "split": "double_hung",
-        "at": 22.75,
+        "at": 18.75,
         "id": "derived-upper-w7-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 3.5,
+        "sill": 2,
+        "head": 6.5,
+        "split": "double_hung",
+        "at": 32.25,
+        "id": "derived-upper-w7-3",
         "derived": "rule"
       }
     ]
@@ -731,7 +761,7 @@
     "Concrete flat-shake tile uses nearest authored cedar_shake_roof; segmental garage heads use rectangular raised-panel doors. No basement or unseen additions.",
     "Sidelights use fixed window records. Brick columns use ordinary square columns; no masonry arch is representable.",
     "No raised main floor or steps are evidenced; grade is flat in the plan, omitting the photographed street slope.",
-    "max_stretch 0.03635: source x cuts 37.5, 38.375, 59.75 share compression across blank strips between junction-chimney x36.5 and living-pair x40.25, and sidelight-right x58.75 and porch column x62. Two cuts in the first strip and one in the second permit at most 2.625/72.2 with 1 ft clearance at every fit. Source y cuts 18.1, 32.8 clear chimney/roof ends and could accommodate 20%; the shared scalar is X-limited. Evidenced apertures and breaks remain fixed; derived openings are regenerated after cuts.",
+    "Elastic zones: max_stretch 0.12818, rounded down from the independently recomputed legal limit. Binding constraint: garage-w0 / garage-1 / garage-2: 1 ft opening gap; entry porch and corner columns stay anchored, lower-front depth fixed. Zones occupy blank runs only; photo-evidenced openings are unchanged. Derived openings are regenerated and checked at all nine fits.",
     "Derived opening derived-service-garage-w3 on garage-w3: rule, not photo evidence.",
     "Derived opening derived-patio-main-w2 on main-w2: rule, not photo evidence.",
     "Derived opening derived-garage-w2-1 on garage-w2: rule, not photo evidence.",
@@ -741,16 +771,19 @@
     "Derived opening derived-upper-w5-1 on upper-w5: rule, not photo evidence.",
     "Derived opening derived-upper-w5-2 on upper-w5: rule, not photo evidence.",
     "Derived opening derived-main-w2-1 on main-w2: rule, not photo evidence.",
+    "Derived opening derived-main-w2-2 on main-w2: rule, not photo evidence.",
     "Derived opening derived-upper-w6-1 on upper-w6: rule, not photo evidence.",
+    "Derived opening derived-upper-w6-2 on upper-w6: rule, not photo evidence.",
     "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
     "Derived opening derived-upper-w7-1 on upper-w7: rule, not photo evidence.",
-    "Derived opening derived-upper-w7-2 on upper-w7: rule, not photo evidence."
+    "Derived opening derived-upper-w7-2 on upper-w7: rule, not photo evidence.",
+    "Derived opening derived-upper-w7-3 on upper-w7: rule, not photo evidence."
   ],
   "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
   "gable_openings": [],
   "derived_openings_skipped": {
-    "garage-w1": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 4.75 ft).",
-    "upper-w0": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 3.75 ft).",
+    "garage-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 6.00 ft).",
+    "upper-w0": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 3.75 ft).",
     "upper-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "upper-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
   },
@@ -769,14 +802,6 @@
         41.745
       ],
       [
-        51.01,
-        53.75
-      ],
-      [
-        58.25,
-        63.99
-      ],
-      [
         64.01,
         66.75
       ],
@@ -786,14 +811,6 @@
       ]
     ],
     "y": [
-      [
-        1.0,
-        3.99
-      ],
-      [
-        4.01,
-        5.99
-      ],
       [
         6.01,
         13.99

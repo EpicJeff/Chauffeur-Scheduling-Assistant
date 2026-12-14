@@ -2,7 +2,7 @@
   "format": "chauffeur-house",
   "format_version": 1,
   "id": "76670289de9a5e36ba8d0efafb8987ad",
-  "name": "Demo template suburban_1990s_e 100%",
+  "name": "Demo template suburban_1990s_e 100.000%",
   "created_at": "2026-12-14T00:00:00Z",
   "created_by": null,
   "thumbnail": null,
@@ -1624,17 +1624,6 @@
             "sill": 1,
             "head": 8,
             "split": "double_hung",
-            "at": 4.5,
-            "id": "derived-main-w5-1",
-            "wall": "main-w5",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 2,
-            "sill": 1,
-            "head": 8,
-            "split": "double_hung",
             "at": 7,
             "id": "derived-main-w11-1",
             "wall": "main-w11",
@@ -1642,7 +1631,7 @@
           },
           {
             "kind": "door",
-            "at": 4.5,
+            "at": 3.5,
             "width": 3,
             "sill": 0,
             "head": 7,
@@ -2052,7 +2041,7 @@
       }
     }
   },
-  "size": 15777,
+  "size": 15575,
   "state": {
     "place": {
       "buildings": [

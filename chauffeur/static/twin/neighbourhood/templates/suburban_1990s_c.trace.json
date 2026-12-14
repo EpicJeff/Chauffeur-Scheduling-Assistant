@@ -1,7 +1,7 @@
 {
   "id": "suburban_1990s_c",
   "class": "U",
-  "max_stretch": 0.20233,
+  "max_stretch": 0.17772,
   "source": {
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/349950475",
@@ -898,11 +898,11 @@
     "Front window centres, chimney footprint, 1 ft overhangs, garage depth, recessed door/sidelight centres and trim colours are estimates from the photo. Wing front and return tall panes are ordinary fixed windows. Wing return is 4 ft deep and its 3 ft pane is centred 2 ft along it.",
     "Garage carriage doors approximate the photographed arched glazing with rectangular heads. Brick arch surrounds and decorative lanterns cannot be faithfully expressed as the available ordinary records and are omitted; no fake chimney or fixture substitutes.",
     "Rear upper level has no photo-evidenced opening; its derived units reuse the evidenced dormer at the same elevation. All hidden openings are rule-derived.",
-    "max_stretch 0.11281: source x cuts 3.9, 5.7333333333, 7.5666666667, 14.4 share the blank strips x2.9..10.4 and x13.4..17.3. Three equal-share cuts in the first strip and one in the second permit 4 * min(5.5/3, 1.9) / 65 = 11.28205%, rounded down to retain 1 ft clearance at every fit. Source y cuts 29, 35 precede rearupper y44 and do not limit the shared scalar. Dormer and pier evidence stays rigid; derived openings are regenerated after cuts.",
     "The entry piers are ordinary brick-clad exterior wall returns, not porch posts; their 2 ft width and 4.5 ft recess depth are photo estimates. Rear wing plate is 8 ft and main plate9 ft, split into separate wall carriers. Connected-editor wall footprints close the slab rims.",
     "Main and wing hips are partitions of the same ordinary body-roof owner. Keeping their shared owner preserves the joined lower edge rather than tucking it as a separate overlaid roof.",
     "The front dormer is one continuous shed at y8, plate16 across x22..38, with an exterior cheek at each end. It uses an ordinary walled roof volume: hosted dormer records describe cross gables and would change this shed on house upload. The two front window carriers retain their evidenced aperture dimensions.",
     "The shed right cheek remains exterior through y21, where it meets the parent front slope; its obsolete y14.5 split is removed. The exposed rear span at y26 is exterior. The two front carriers share one interior partition at x27.",
+    "Elastic zones: max_stretch 0.17772, rounded down from the independently recomputed legal limit. Binding constraint: main-w0 / wing-front start corner: 2 ft; both 2 ft brick piers and the complete walled dormer stay rigid. Zones occupy blank runs only; photo-evidenced openings are unchanged. Derived openings are regenerated and checked at all nine fits.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-patio-main-w10 on main-w10: rule, not photo evidence.",
     "Derived opening derived-main-w9-1 on main-w9: rule, not photo evidence.",
@@ -927,12 +927,12 @@
     "main-w13": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "garage-w3-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "dormer-low-w2": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "dormer-low-w3": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 18.00 ft).",
-    "dormer-high-w1": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 13.00 ft).",
-    "dormer-high-w2": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 11.00 ft).",
-    "rearupper-w0": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 15.00 ft).",
-    "rearupper-w1": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 11.00 ft).",
-    "rearupper-w3": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 11.00 ft)."
+    "dormer-low-w3": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 18.00 ft).",
+    "dormer-high-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 13.00 ft).",
+    "dormer-high-w2": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 11.00 ft).",
+    "rearupper-w0": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 15.00 ft).",
+    "rearupper-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 11.00 ft).",
+    "rearupper-w3": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 11.00 ft)."
   },
   "wall_heights": {
     "main-w0": 8,
@@ -956,10 +956,6 @@
       [
         19.3,
         21.99
-      ],
-      [
-        39.0,
-        41.0
       ],
       [
         51.75,

@@ -1,7 +1,7 @@
 {
   "id": "suburban_1990s_e",
   "class": "T",
-  "max_stretch": 0.17191,
+  "max_stretch": 0.15482,
   "base": 1,
   "wall_footprints": true,
   "foundation": {
@@ -759,18 +759,7 @@
         "derived": "rule"
       }
     ],
-    "main-w5": [
-      {
-        "kind": "window",
-        "width": 2,
-        "sill": 1,
-        "head": 8,
-        "split": "double_hung",
-        "at": 4.5,
-        "id": "derived-main-w5-1",
-        "derived": "rule"
-      }
-    ],
+    "main-w5": [],
     "upper-w5": [],
     "main-w11": [
       {
@@ -788,7 +777,7 @@
     "garage-w1": [
       {
         "kind": "door",
-        "at": 4.5,
+        "at": 3.5,
         "width": 3,
         "sill": 0,
         "head": 7,
@@ -1074,14 +1063,13 @@
     "Main8/12, living8/12, upper cross10/12, portico10/12, garage hip5/12. Upper datum10, eave18, porticoeave9 (aligned to ground plate) and garageplate8 are relative to the raised floor. Rear roof segmentation and flat bump cap are necessary footprint-based continuations, not evidence of hidden additions.",
     "Window centres, side window wall segment and height, portico column centres/size0.9, roof depths6.7/15/4, 1 ft overhang and chase1.5 ft square are photo estimates. Main roof metal flue and small vents are omitted: ordinary chimneys cannot express their narrow round form.",
     "Portico tapered columns use nearest ordinary square posts. Stone pedestals and knee braces have no matching ordinary records and are omitted. Gable board-and-batten uses the nearest authored lap material; no invented batten geometry. Garage corner stone is approximated by nearest authored brown brick; neutral foundation paint is an estimate, with no stone invented across the body.",
-    "max_stretch 0.11434: source x cuts 2.6, 19.05 sit between upper corner x1.5 and upper-small-left x6.25, and living-narrow-right x18.05 and rigid upper-cross x22.6. At most 5.1/44.6 is possible with two equal shares and 1 ft clearance at every fit. Source y cuts 25, 32.2 follow the side-bump and garage ends and could accommodate 20%; the shared scalar is X-limited. Upper cross and portico stay rigid; derived openings are regenerated after cuts.",
     "The upper front is estimated 1 ft behind the ground entry wall, so the portico roof meets that wall without penetrating the upper floor. The 3.9 ft secondary rear offset is retained; gross class T uses the bounded detailed-outline fallback, with all 3 ft simple notches retaining their old class.",
     "The broad lower gable ends on the upper front wall outer face y6.75, without a rear overhang through that wall; entry-facing eaves of both lower roofs stop at their adjoining taller walls.",
     "The outline-only left side bump receives a neutral flat cap at the upper plate, rather than an uphill shed that would grow into the main roof. Its roof form is a construction estimate; no visible fireplace/chimney is claimed by that bump.",
     "The side-gable roof partitions meet at x13.9 and x33.9: left y7..38, middle y7..41.9, right y7..40. Overlapping rectangles with the same right rake erased both copies of the coplanar front gable infill. These adjacent ordinary runs retain the stepped roof heights and close that end without an invented wall.",
+    "Elastic zones: max_stretch 0.15482, rounded down from the independently recomputed legal limit. Binding constraint: upper-w0 / upper-small-left start corner: 2 ft; upper-cross, portico, column spans, side-bump step and living-cross/wall contact gap stay rigid. Zones occupy blank runs only; photo-evidenced openings are unchanged. Derived openings are regenerated and checked at all nine fits.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-patio-main-w8 on main-w8: rule, not photo evidence.",
-    "Derived opening derived-main-w5-1 on main-w5: rule, not photo evidence.",
     "Derived opening derived-main-w11-1 on main-w11: rule, not photo evidence.",
     "Derived opening derived-upper-w9-1 on upper-w9: rule, not photo evidence.",
     "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence.",
@@ -1091,21 +1079,22 @@
   "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
   "gable_openings": [],
   "derived_openings_skipped": {
-    "main-w1": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 5.20 ft).",
+    "main-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 6.00 ft).",
+    "main-w5": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 6.04 ft).",
     "main-w6": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "main-w7": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "main-w8": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 15.45 ft).",
-    "upper-w6": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 15.45 ft).",
+    "main-w8": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 15.85 ft).",
+    "upper-w6": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 15.85 ft).",
     "main-w9": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "main-w10": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 9.65 ft).",
-    "upper-w8": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 9.65 ft).",
+    "main-w10": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 9.65 ft).",
+    "upper-w8": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 9.65 ft).",
     "main-w12": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "main-w13": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 10.33 ft).",
-    "upper-w11": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 10.33 ft).",
+    "main-w13": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 11.99 ft).",
+    "upper-w11": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 11.99 ft).",
     "main-w14": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "garage-w0-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "garage-w3-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "upper-w1": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 12.30 ft).",
+    "upper-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 15.00 ft).",
     "upper-w2": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "upper-w4": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "upper-w5": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
@@ -1126,59 +1115,15 @@
   "elastic": {
     "x": [
       [
-        1.0,
-        1.49
-      ],
-      [
         2.671667,
         6.338333
       ],
       [
         17.05,
         22.59
-      ],
-      [
-        23.336667,
-        23.863333
       ]
     ],
     "y": [
-      [
-        1.0,
-        1.99
-      ],
-      [
-        2.666667,
-        3.343333
-      ],
-      [
-        4.0,
-        4.49
-      ],
-      [
-        4.51,
-        5.99
-      ],
-      [
-        6.01,
-        6.69
-      ],
-      [
-        6.71,
-        6.99
-      ],
-      [
-        7.598333,
-        10.601667
-      ],
-      [
-        11.21,
-        17.25
-      ],
-      [
-        18.75,
-        21.99
-      ],
       [
         22.01,
         23.99

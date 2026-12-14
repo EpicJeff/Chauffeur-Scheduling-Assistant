@@ -44,8 +44,32 @@ def stretch_value(value, zones, delta):
     """The runtime axis map, in the trace's source frame (legacy cuts too)."""
     if isinstance(zones[0], (list, tuple)):
         total = sum(b-a for a, b in zones)
+        if delta <= -total+1e-6:
+            raise ValueError('Elastic compression would collapse or invert a zone')
         return value + delta*sum(max(0, min(value, b)-a) for a, b in zones)/total-delta/2
     return value + sum(value > cut+1e-6 for cut in zones)*delta/len(zones)-delta/2
+
+
+def is_dormer(section):
+    return bool(section.get('dormer_of')) or 'dormer' in (section.get('roof_group') or section.get('id') or '')
+
+
+def stretch_wall(wall, zones, delta):
+    """Python twin of the runtime wall transform, retaining endpoint offsets."""
+    def move(point):
+        return [stretch_value(point[k], zones[axis], delta[k]) for k, axis in enumerate(('x', 'y'))]
+    moved = deepcopy(wall)
+    for key in ('from', 'to'):
+        moved[key] = move(wall[key])
+    if 'footprint' in wall:
+        if isinstance(zones['x'][0], (list, tuple)):
+            moved['footprint'] = []
+            for p in wall['footprint']:
+                endpoint = min(('from', 'to'), key=lambda key: hypot(*(p[k]-wall[key][k] for k in (0, 1))))
+                moved['footprint'].append([moved[endpoint][k]+p[k]-wall[endpoint][k] for k in (0, 1)])
+        else:
+            moved['footprint'] = [move(p) for p in wall['footprint']]
+    return moved
 
 
 def source_walls(trace):
@@ -132,7 +156,8 @@ def derive_openings(trace):
         ends = [wpoint(w, o['at']+sign*o['width']/2) for sign in (-1, 1)]
         z = floor(w)
         for delta in deltas:
-            a, b = move(w['from'], delta), move(w['to'], delta)
+            moved_wall = stretch_wall(w, trace.get('elastic', trace.get('stretch')), delta)
+            a, b = moved_wall['from'], moved_wall['to']
             span = hypot(b[0]-a[0], b[1]-a[1])
             if 'elastic' in trace:
                 mid = move(wpoint(w, o['at']), delta)
@@ -163,9 +188,10 @@ def derive_openings(trace):
                         return False
             for s in trace['roof_sections']:
                 rect = move(s['rect'][:2], delta)+move(s['rect'][2:], delta)
-                if 'elastic' in trace and (s.get('dormer_of') or 'dormer' in s.get('roof_group', s['id'])):
+                key = s.get('roof_group') or s.get('id')
+                if 'elastic' in trace and key and is_dormer(s):
                     group = [v for v in trace['roof_sections']
-                             if v.get('roof_group', v['id']) == s.get('roof_group', s['id'])]
+                             if (v.get('roof_group') or v.get('id')) == key]
                     centre = [(min(v['rect'][k] for v in group)+max(v['rect'][k+2] for v in group))/2 for k in (0, 1)]
                     moved = move(centre, delta)
                     rect = [v+moved[k % 2]-centre[k % 2] for k, v in enumerate(s['rect'])]
@@ -306,7 +332,10 @@ def derive_openings(trace):
             for centre in candidates(w, length(w)/2):
                 ats = [centre+(j-(n-1)/2)*spacing for j in range(n)]
                 if all(fits(v, dict(unit(v), at=at))
-                       for v in group for at in ats):
+                       for v in group for at in ats) and all(
+                           hypot(*(move(wpoint(v, a), d)[k]-move(wpoint(v, b), d)[k] for k in (0, 1)))
+                           >= unit(v)['width']+1-1e-7
+                           for v in group for i, a in enumerate(ats) for b in ats[i+1:] for d in deltas):
                     chosen = ats; break
             if chosen:
                 break
@@ -314,7 +343,8 @@ def derive_openings(trace):
             for i, at in enumerate(chosen):
                 add(v, dict(unit(v), at=at), f'{v["id"]}-{i+1}')
             if not chosen:
-                skipped[v['id']] = (f'Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch '
+                mechanism = 'elastic zones/roof/porch' if 'elastic' in trace else 'stretch/roof/porch'
+                skipped[v['id']] = (f'Clearance: no front unit fits 2 ft corners, 1 ft {mechanism} '
                                      f'clearance at all nine fits (shortest run {min_length:.2f} ft).')
 
     for vent in list(trace['gable_openings']):
@@ -451,7 +481,10 @@ def compile_trace(trace):
 def refresh_house_exports(template, directory):
     """Export every authored house; retain the proof's three demo sizes."""
     directory.mkdir(parents=True, exist_ok=True)
-    fits = [0, -.2, .2] if template['id'] == 'suburban_1990s_a' else [0]
+    # Keep the historic proof filenames, with honest dimensions and labels
+    # when protecting rigid parts lowers the legal fit range below 20%.
+    fit_limit = min(.2, template.get('max_stretch', .25))
+    fits = [0, -fit_limit, fit_limit] if template['id'] == 'suburban_1990s_a' else [0]
     script = r"""
 import {readFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
@@ -466,7 +499,7 @@ console.log(JSON.stringify(fits.map(f=>stretchPlan(t.plan,t,[f*t.frontage_ft,0])
                             input=json.dumps(dict(url=url, template=template, fits=fits)),
                             capture_output=True, text=True, encoding='utf-8', check=True, timeout=30)
     documents = []
-    for suffix, plan in zip(('', '_s080', '_s120'), json.loads(result.stdout)):
+    for suffix, fit, plan in zip(('', '_s080', '_s120'), fits, json.loads(result.stdout)):
         normalized, notes = normalize(plan)
         if notes or normalized != plan:
             raise ValueError('Stretched export needs repair: ' + '; '.join(notes))
@@ -479,6 +512,7 @@ console.log(JSON.stringify(fits.map(f=>stretchPlan(t.plan,t,[f*t.frontage_ft,0])
             summary=dict(building_count=len(plan['buildings']),
                          room_count=sum(len(b.get('rooms', [])) for b in plan['buildings']))))
         document['model'] = plan
+        document['name'] = f'Demo template {template["id"]} {(1+fit)*100:.3f}%'
         body = plan['buildings'][0]
         roof = max(body['roof']['sections'],
                    key=lambda s: (s['rect'][2]-s['rect'][0])*(s['rect'][3]-s['rect'][1]))

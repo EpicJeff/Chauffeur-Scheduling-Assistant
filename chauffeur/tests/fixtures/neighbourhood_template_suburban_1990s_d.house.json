@@ -2,7 +2,7 @@
   "format": "chauffeur-house",
   "format_version": 1,
   "id": "6a35278ddf8d599cb9ea28f2e5f29f52",
-  "name": "Demo template suburban_1990s_d 100%",
+  "name": "Demo template suburban_1990s_d 100.000%",
   "created_at": "2026-12-14T00:00:00Z",
   "created_by": null,
   "thumbnail": null,
@@ -1937,7 +1937,7 @@
       }
     }
   },
-  "size": 17452,
+  "size": 17456,
   "state": {
     "place": {
       "buildings": [

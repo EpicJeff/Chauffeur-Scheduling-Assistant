@@ -56,14 +56,15 @@ await test('porch uses white square pickets with no fixture substitutes',()=>{
  assert.equal(porch.sides.type,'railing');assert.equal(porch.sides.lower,'pickets');
  for(const slot of ['frame','lower'])assert.deepEqual(porch.sides.materials[slot],b.materials.trim);
 });
-await test('elastic zones clear protected edges',()=>protectedEdges(b,template.elastic));
+await test('elastic zones clear protected edges',()=>protectedEdges(b,template.elastic,template.id));
 await test('unknown coordinate field fails closed, without mutating input',()=>{
  const p=structuredClone(plan);p.buildings[0].walls[0].future_point=[1,2];
  assert.throws(()=>T.stretchPlan(p,(template.elastic??template.stretch),[1,1]),/unknown/i);
  const q=structuredClone(plan);q.buildings[0].walls[0].future_x=2;
  assert.throws(()=>T.stretchPlan(q,(template.elastic??template.stretch),[0,0]),/unknown/i);
 });
-const deltas=[[0,0],[-.2*template.frontage_ft,0],[.2*template.frontage_ft,0],[0,-.2*template.depth_ft],[0,.2*template.depth_ft],[-.2*template.frontage_ft,-.2*template.depth_ft],[.2*template.frontage_ft,.2*template.depth_ft],[-.2*template.frontage_ft,.2*template.depth_ft],[.2*template.frontage_ft,-.2*template.depth_ft]];
+const limit=template.max_stretch;
+const deltas=[[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]].map(([x,y])=>[x*limit*template.frontage_ft,y*limit*template.depth_ft]);
 const original=JSON.stringify(plan);
 const variants=[];
 for(const delta of deltas)await test('fixed feature sizes and exact area '+delta,()=>{
@@ -115,7 +116,7 @@ const derived=o=>/^derived-/.test(o.id);
 const length=w=>Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
 const endpoints=(c,o)=>{const w=c.walls.find(w=>w.id===o.wall),p=openingPoint(c,o);return [-1,1].map(sign=>p.map((v,i)=>v+sign*o.width/2*(w.to[i]-w.from[i])/length(w)));};
 for(const [i,p]of variants.entries())await test('derived exterior coverage, clearances and stacking '+deltas[i],()=>{
- openingClearances(b,p.buildings[0]);
+  openingClearances(b,p.buildings[0],template.id);
  const c=p.buildings[0];
  for(const w of c.walls.filter(w=>w.exterior&&/^(main|upper)-/.test(w.id)&&length(w)>=6)){
   const oo=c.openings.filter(o=>o.wall===w.id);
@@ -354,7 +355,7 @@ for(const [i,p]of input.captures.entries())await test('uploaded catalogue finish
   // Real rays prove the stem under the bay/body and the porch closure reach
   // grade. The garage threshold stays at grade instead of gaining a plinth.
   const FT=.3048,ray=(x,y,z)=>new THREE.Raycaster(new THREE.Vector3(x*FT,z*FT,-y*FT),new THREE.Vector3(0,0,-1)).intersectObject(out.root,true).filter(h=>!h.object.layers.isEnabled(31));
-  const worldX=x=>T.stretchValue(x-38.2,(template.elastic??template.stretch).x,[0,-.2,.2][i]*template.frontage_ft);
+   const worldX=x=>T.stretchValue(x-38.2,(template.elastic??template.stretch).x,[0,-Math.min(.2,limit),Math.min(.2,limit)][i]*template.frontage_ft);
   for(const [x,y,z]of [[38,-30,1.5],[44.5,-30,1.5],[73,-30,1.5]]){
    const hit=ray(worldX(x),y,z)[0];assert.ok(hit,'closed foundation at '+x);assert.equal(hit.object.material.userData.bakeMaterialId,'brick_red');
   }
@@ -423,6 +424,7 @@ await test('uploaded catalogue texture maps attach to the correct surfaces',asyn
 });
 console.log(`${count} proof checks passed; ${failures.length} failed`);
 console.log('STRETCHED_PLANS '+JSON.stringify(variants));
+console.log('EXPORT_PLANS '+JSON.stringify([0,-Math.min(.2,limit),Math.min(.2,limit)].map(s=>T.stretchPlan(plan,template,[s*template.frontage_ft,0]))));
 if(failures.length)process.exitCode=1;
 """
 
@@ -463,7 +465,7 @@ def main():
     code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), template=template, kit=kit, catalogue=manifest,
                                        editor=editor, captures=captures, trace=json.loads(TEMPLATE.with_suffix('.trace.json').read_text(encoding='utf-8'))), timeout=480)
     for line in output.splitlines():
-        if not line.startswith('STRETCHED_PLANS '):
+        if not line.startswith(('STRETCHED_PLANS ', 'EXPORT_PLANS ')):
             print(line)
     if code is None:
         raise RuntimeError('Node is required for this proof')
@@ -473,9 +475,12 @@ def main():
         assert not notes, notes
         assert normalized == plan
     from services.twin_house_saves import _normalize
-    for suffix, plan in [('', plans[0]), ('_s080', plans[1]), ('_s120', plans[2])]:
+    exports = json.loads(next(line.removeprefix('EXPORT_PLANS ') for line in output.splitlines() if line.startswith('EXPORT_PLANS ')))
+    for suffix, plan in zip(('', '_s080', '_s120'), exports):
         path = ROOT / f'tests/fixtures/neighbourhood_template_suburban_1990s_a{suffix}.house.json'
         document = json.loads(path.read_text(encoding='utf-8'))
+        # The named 80/120 exports remain separate from proof probes at the
+        # template's actual limit.
         assert document['model'] == plan
         _normalize(document)  # Same pure validator used by house_capture upload.
     print('ok 9 stretched plans normalize and 3 house exports pass upload validation')

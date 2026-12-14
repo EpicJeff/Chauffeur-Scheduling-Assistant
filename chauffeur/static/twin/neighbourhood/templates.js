@@ -160,6 +160,7 @@ export function templateProblems(t) {
     if ('elastic' in t) {
       const zones = t.elastic?.[axis];
       if (!validZones(zones) || zones.some(([a,b])=>a < lo+1-EPS || b > hi-1+EPS)) bad('elastic.'+axis);
+      else if (zones.reduce((n,[a,b])=>n+b-a,0) <= (t.max_stretch ?? STRETCH_LIMIT)*(hi-lo)+EPS) bad('elastic.'+axis);
     } else if (!Array.isArray(lines) || lines.length < 1 || lines.length > 4 || !lines.every(num)
       || lines.some(v => v <= lo + 1 || v >= hi - 1) || new Set(lines).size !== lines.length) bad('stretch.' + axis);
   }
@@ -222,6 +223,9 @@ export function stretchPlan(plan, stretch, delta) {
       Array.isArray(stretch?.[k]) && stretch[k].length && stretch[k].every(num))) {
     throw new Error('stretchPlan: expected one plan/2 building, stretch lines or elastic zones and finite deltas');
   }
+  if (elastic && ['x','y'].some((k,i)=>delta[i] <= -stretch[k].reduce((n,[a,b])=>n+b-a,0)+EPS)) {
+    throw new Error('stretchPlan: elastic compression would collapse or invert a zone');
+  }
   const move = p => stretchPoints([p], stretch, delta)[0];
   const axis = (v, k) => stretchValue(v, stretch[k], delta[k === 'x' ? 0 : 1]);
   const rect = r => [...move(r.slice(0, 2)), ...move(r.slice(2, 4))];
@@ -229,9 +233,9 @@ export function stretchPlan(plan, stretch, delta) {
     const p=move(centre);return r.map((v,k)=>v+p[k%2]-centre[k%2]);
   };
   const sections=plan.buildings[0].roof?.sections||[], dormerCentres=new Map();
-  if(elastic)for(const s of sections.filter(s=>s.dormer_of)){
+  if(elastic)for(const s of sections.filter(s=>s.dormer_of||/dormer/.test(s.roof_group||s.id||''))){
     const key=s.roof_group||s.id,group=sections.filter(v=>(v.roof_group||v.id)===key);
-    dormerCentres.set(key,[0,1].map(k=>(Math.min(...group.map(v=>v.rect[k]))+Math.max(...group.map(v=>v.rect[k+2])))/2));
+    if(key)dormerCentres.set(key,[0,1].map(k=>(Math.min(...group.map(v=>v.rect[k]))+Math.max(...group.map(v=>v.rect[k+2])))/2));
   }
   // Explicit field vocabulary. Unknown data is inspected even for [0,0]: an
   // identity request must not hide a coordinate which a later fit would lose.
@@ -271,6 +275,12 @@ export function stretchPlan(plan, stretch, delta) {
         }));
       }
       else if (pts.has(key) && point(v)) out[key] = move(v);
+      else if (elastic && context === 'walls' && key === 'footprint' && Array.isArray(v) && v.every(point)) {
+        out[key] = v.map(p=>{
+          const e = Math.hypot(...p.map((n,k)=>n-value.from[k])) <= Math.hypot(...p.map((n,k)=>n-value.to[k])) ? value.from : value.to;
+          return move(e).map((n,k)=>n+p[k]-e[k]);
+        });
+      }
       else if (polys.has(key) && Array.isArray(v) && v.every(point)) out[key] = v.map(move);
       else if (rects.has(key) && Array.isArray(v) && v.length === 4 && v.every(num)) {
         const centre=dormerCentres.get(value.roof_group||value.id);

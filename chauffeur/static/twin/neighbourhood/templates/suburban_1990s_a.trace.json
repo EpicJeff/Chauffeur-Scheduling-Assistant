@@ -1,7 +1,7 @@
 {
   "id": "suburban_1990s_a",
   "class": "L",
-  "max_stretch": 0.21115,
+  "max_stretch": 0.07853,
   "source": {
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/370800145",
@@ -410,8 +410,18 @@
         "sill": 2,
         "head": 7,
         "split": "double_hung",
-        "at": 26.0,
+        "at": 18.9,
         "id": "derived-main-w8-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 3,
+        "sill": 2,
+        "head": 7,
+        "split": "double_hung",
+        "at": 30.6,
+        "id": "derived-main-w8-2",
         "derived": "rule"
       }
     ],
@@ -490,8 +500,18 @@
         "sill": 2,
         "head": 7,
         "split": "double_hung",
-        "at": 26.0,
+        "at": 18.9,
         "id": "derived-upper-w4-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 3,
+        "sill": 2,
+        "head": 7,
+        "split": "double_hung",
+        "at": 30.6,
+        "id": "derived-upper-w4-2",
         "derived": "rule"
       }
     ],
@@ -502,7 +522,7 @@
         "sill": 2,
         "head": 7,
         "split": "double_hung",
-        "at": 14.0,
+        "at": 5.25,
         "id": "derived-upper-w5-1",
         "derived": "rule"
       },
@@ -512,8 +532,18 @@
         "sill": 2,
         "head": 7,
         "split": "double_hung",
-        "at": 26.0,
+        "at": 17.25,
         "id": "derived-upper-w5-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 3,
+        "sill": 2,
+        "head": 7,
+        "split": "double_hung",
+        "at": 29.25,
+        "id": "derived-upper-w5-3",
         "derived": "rule"
       }
     ],
@@ -806,7 +836,7 @@
   "fixtures": [],
   "estimates": [
     "The OSM perimeter is a roof outline. Wall front is y=6 at the cross gable, y=8 at the entry, y=4 at the 8 ft box bay; porch is separate.",
-    "Single bay is 12 ft wide and set back 1.5 ft. Double door is centred 28 ft from the left. These centres leave blank garage wall for a cut.",
+    "Single bay is 12 ft wide and set back 1.5 ft. Double door is centred 28 ft from the left. These centres leave blank garage wall for an elastic zone.",
     "A 1 ft inter-floor band puts upper floor at 13.25 ft; main ridge is 32.05 ft above grade, below the approximate 35 ft mapped maximum.",
     "Opening centres, white trim, shutters, overhangs, column centres and stair width are photo estimates.",
     "The stair at x=69 reaches the shared porch landing to the right of the door. Its 7 in risers produce six rises to the 3.25 ft floor.",
@@ -817,6 +847,8 @@
     "Garage double face is y=6, flush with the body front wall from the photo; the single face is y=7.5, retaining its 1.5 ft step. The OSM front edge is the roof line, not the body wall. Garage rear walls stay y=29.1.",
     "Garage roofs cover the shortened garages (rear stays at the OSM line y=29.1); at the traced 6/12 pitch and eave heights their ridges sit 1.5 ft lower than in the first trace.",
     "The wrap porch uses the editor standard grouped overlapping shed legs: front depth 8 ft at 3.5/12 and side depth 6.9 ft at 4.057971/12 share the inside wall height. Matching eave drop uses 0.43125 ft on both right edges and 0.5 ft elsewhere; the rear rake is closed to the body wall. The unphotographed rear closure is a construction estimate, not photo evidence.",
+    "Elastic zones: max_stretch 0.07853, rounded down from the independently recomputed legal limit. Binding constraint: garage-w0 / garage-double start corner: 2 ft; body-cross and wrap porch stay rigid on both axes. Zones occupy blank runs only; photo-evidenced openings are unchanged. Derived openings are regenerated and checked at all nine fits.",
+    "The historic s080/s120 house export filenames now demonstrate the legal compressed/expanded limits; their displayed size labels match the actual fit, rather than claiming an unsafe 20 percent fit.",
     "Derived opening derived-service-garage-single-level-w2 on garage-single-level-w2: rule, not photo evidence.",
     "Derived opening derived-patio-main-w8 on main-w8: rule, not photo evidence.",
     "Derived opening derived-garage-single-level-w2-1 on garage-single-level-w2: rule, not photo evidence.",
@@ -827,10 +859,13 @@
     "Derived opening derived-upper-w3-1 on upper-w3: rule, not photo evidence.",
     "Derived opening derived-upper-w3-2 on upper-w3: rule, not photo evidence.",
     "Derived opening derived-main-w8-1 on main-w8: rule, not photo evidence.",
+    "Derived opening derived-main-w8-2 on main-w8: rule, not photo evidence.",
     "Derived opening derived-upper-w4-1 on upper-w4: rule, not photo evidence.",
+    "Derived opening derived-upper-w4-2 on upper-w4: rule, not photo evidence.",
     "Derived opening derived-main-w9-1 on main-w9: rule, not photo evidence.",
     "Derived opening derived-upper-w5-1 on upper-w5: rule, not photo evidence.",
     "Derived opening derived-upper-w5-2 on upper-w5: rule, not photo evidence.",
+    "Derived opening derived-upper-w5-3 on upper-w5: rule, not photo evidence.",
     "Derived opening derived-left-gable-vent-rear: mirrored evidenced gable unit by rule, not photo evidence."
   ],
   "wall_segments": {
@@ -1160,29 +1195,9 @@
       [
         12.01,
         20.0
-      ],
-      [
-        37.7,
-        39.7
-      ],
-      [
-        48.533333,
-        51.866667
-      ],
-      [
-        52.646667,
-        60.713333
-      ],
-      [
-        62.415,
-        62.535
       ]
     ],
     "y": [
-      [
-        12.31,
-        24.19
-      ],
       [
         24.21,
         29.09

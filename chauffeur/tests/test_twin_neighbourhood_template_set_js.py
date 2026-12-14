@@ -12,7 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from services.twin_plan import normalize
-from tools.neighbourhood_template import compile_trace, derive_openings
+from tools.neighbourhood_template import compile_trace, derive_openings, stretch_value
 from twin_editor_dom import run_node
 from twin_template_elastic import CHECKS
 from test_twin_neighbourhood_template_proof_js import GATES
@@ -28,15 +28,17 @@ EVIDENCE = {
     'suburban_1990s_d': dict(garage=[9, 16], dormers=[], cross=['nested-cross', 'entry-cross'], columns=0),
     # The broad lower living roof is a continuous primary run. Its blank right
     # wall can lengthen; the upper attached gable and portico remain rigid.
-    'suburban_1990s_e': dict(garage=[10], dormers=[], cross=['living-cross', 'upper-cross'], columns=2,
-                           continuous=['living-cross']),
+    'suburban_1990s_e': dict(garage=[10], dormers=[], cross=['living-cross', 'upper-cross'], columns=2),
 }
 
 # Evidenced limits of the authored elastic zones: garage runs and tight front
 # units stay fixed. The independent optimizer below recomputes the safe range.
 STRETCH_EXCEPTIONS = {
-    'suburban_1990s_d': (.1138059515, 'main-w0: corner / wing-pair; both garage door runs fixed'),
-    'suburban_1990s_e': (.1719170368, 'main-w0: living-narrow-right / corner; upper front pair and portico fixed'),
+    'suburban_1990s_a': (.0785340445, 'garage-w0 / garage-double: 2 ft start corner; body-cross and wrap porch rigid'),
+    'suburban_1990s_b': (.1281856298, 'garage-w0 / garage-1 / garage-2: 1 ft gap; porch and corner columns rigid'),
+    'suburban_1990s_c': (.1777231092, 'main-w0 / wing-front: 2 ft start corner; both brick piers and walled dormer rigid'),
+    'suburban_1990s_d': (.1138059894, 'main-w0 / wing-pair: 2 ft start corner; entry and nested gable depths rigid'),
+    'suburban_1990s_e': (.1548207010, 'upper-w0 / upper-small-left: 2 ft start corner; upper-cross, portico and side step rigid'),
 }
 
 DRIVER = LOADER.split('const {houseTypes', 1)[0] + r"""
@@ -52,7 +54,6 @@ const test=async(name,fn)=>{try{await fn();passed++;console.log('ok '+name);}cat
 const bounds=pp=>[Math.min(...pp.map(p=>p[0])),Math.min(...pp.map(p=>p[1])),Math.max(...pp.map(p=>p[0])),Math.max(...pp.map(p=>p[1]))];
 const corners=r=>[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
 const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
-const isDormer=(s,evidence)=>s.dormer_of||/dormer/.test(s.roof_group||s.id)||evidence.dormers.includes(s.roof_group||s.id);
 const wallLength=w=>Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
 const stretchOptimum=template=>elasticOptimum(template);
 const donorUnit=(template,wall)=>{
@@ -75,6 +76,29 @@ const donorUnit=(template,wall)=>{
  return [...rows].sort((a,b)=>counts.get(key(b))-counts.get(key(a))||Number(pair(a))-Number(pair(b))||a.width-b.width||a.sill-b.sill||a.head-b.head||String(a.split??'').localeCompare(String(b.split??'')))[0]
   ||{width:3,sill:3,head:7.5,panels:1};
 };
+await test('full-span gates reject hairline splits in every protected feature',()=>{
+ const body={roof:{sections:[]},porches:[],chimneys:[],walls:[],openings:[]};
+ const zones={x:[[1.01,1.99],[2.01,2.99]],y:[[10,12]]};
+ const rect=[1,0,3,4];
+ const cases=[
+  {...body,porches:[{id:'porch',polygon:corners(rect),columns:[],stairs:[]}]},
+  {...body,porches:[{id:'porch',polygon:corners([0,0,4,4]),columns:[{at:[2,2],size:2}],stairs:[]}]},
+  {...body,porches:[{id:'porch',polygon:corners([0,0,4,4]),columns:[],stairs:[{at:[2,0],width_ft:2}]}]},
+  {...body,roof:{sections:[{id:'hosted',rect,dormer_of:[0,0,4,4]}]}},
+  {...body,roof:{sections:[{id:'walled/dormer/front',rect}]}},
+  {...body,roof:{sections:[{id:'body-cross',rect}]}},
+  {...body,chimneys:[{id:'stack',at:[2,2],size_ft:[2,4]}]},
+  {...body,walls:[{id:'pier',from:[1,0],to:[3,0]}]},
+  {...body,walls:[{id:'step',from:[1.4,0],to:[2.1,0]}]}
+ ];
+ for(const b of cases)assert.throws(()=>protectedEdges(b,zones,'suburban_1990s_a'),/span in zone/);
+ for(const b of cases){
+  const swapped=JSON.parse(JSON.stringify(b),(k,v)=>Array.isArray(v)&&v.length===2&&v.every(Number.isFinite)?[v[1],v[0]]:v);
+  // Rect coordinate order needs its own axis swap.
+  for(const s of swapped.roof.sections)for(const key of ['rect','dormer_of'])if(s[key]){const r=s[key];s[key]=[r[1],r[0],r[3],r[2]];}
+  assert.throws(()=>protectedEdges(swapped,{x:zones.y,y:zones.x},'suburban_1990s_a'),/span in zone/);
+ }
+});
 for(const fixture of input.donorFixtures)await test(fixture.id+' Python / JS donor agreement',()=>{
  const body=fixture.template.plan.buildings[0],windows=body.openings.filter(o=>o.id.startsWith('derived-')&&o.kind==='window');
  assert.ok(windows.length);
@@ -119,7 +143,7 @@ for(const template of input.templates){
   }
  });
  await test(label+' authored cuts clear details and breaks',()=>{
-  protectedEdges(b,template.elastic);
+   protectedEdges(b,template.elastic,label);
  });
  const limit=template.max_stretch??.25;
  for(const [sx,sy]of [[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]]){
@@ -149,7 +173,7 @@ for(const template of input.templates){
   // A retains its existing proof-specific clearance gate. Check its gable
   // openings here too, including the rear end, at every fit.
   await test(label+' fitted cuts clear '+(label==='suburban_1990s_a'?'gable openings ':'details and breaks ')+[sx,sy],()=>{
-   openingClearances(b,c);
+    openingClearances(b,c,label);
 
   });
   await test(label+' real build / rigid parts '+[sx,sy],async()=>{
@@ -167,7 +191,7 @@ for(const template of input.templates){
     for(const s of c.roof.sections.filter(s=>isDormer(s,evidence)||evidence.cross.includes(s.id)))assert.ok(rows.some(r=>r.pieceId===s.id),s.id+' actual roof geometry');
     assert.equal(c.porches.reduce((n,p)=>n+p.columns.length,0),evidence.columns);
     assert.equal(new Set(rows.filter(r=>r.kind==='porch_post'&&r.part==='column').map(r=>r.pieceId)).size,evidence.columns,'built column geometry');
-    for(const id of evidence.piers||[]){assert.ok(rows.some(r=>r.pieceId===id),id+' built brick pier');assert.equal(c.walls.find(w=>w.id===id).cladding_split.material.id,'brick_red');}
+     for(const id of evidence.piers||[]){assert.ok(rows.some(r=>r.pieceId===id),id+' built brick pier');assert.equal(c.walls.find(w=>w.id===id).cladding_split.material.id,'brick_red');close(wallLength(c.walls.find(w=>w.id===id)),2);}
     if(c.porches.some(p=>p.stairs.length))assert.ok(rows.some(r=>/stair/.test(r.kind||'')||/stair/.test(r.part||r.bakePart||'')),'built stair geometry');
    }finally{disposeBuiltTwin(out);}
   });
@@ -279,7 +303,26 @@ def donor_fixture_regressions():
     return fixtures
 
 
+def batch_clearance_regression():
+    outline = [[0, 0], [60, 0], [60, 30], [0, 30]]
+    trace = dict(id='batch-clearance', **{'class': 'rectangle'}, source={}, materials={},
+                 footprint=outline, levels=[dict(id='main', elevation=0, ceiling=9, outline=outline)],
+                 elastic=dict(x=[[1, 59]], y=[[10, 20]]), max_stretch=.2, estimates=[],
+                 roof_sections=[], porches=[], openings={'main-w0': [
+                     dict(id=f'front-{i}', kind='window', at=8+i*10, width=4, sill=2, head=7)
+                     for i in range(2)]})
+    result = derive_openings(trace)
+    for wid in ('main-w1', 'main-w3'):
+        rows = result['openings'][wid]
+        assert len(rows) == 2, (wid, rows)
+        for delta in (-6, 0, 6):
+            centres = sorted(stretch_value(o['at'], trace['elastic']['y'], delta) for o in rows)
+            assert centres[1]-centres[0] >= 5-1e-7, (wid, delta, centres)
+    print('ok same-batch openings retain 1 ft separation at compression and expansion', flush=True)
+
+
 def main():
+    batch_clearance_regression()
     window_unit_regressions()
     donor_rows = donor_fixture_regressions()
     paths = sorted((ROOT / 'static/twin/neighbourhood/templates').glob('*.json'))

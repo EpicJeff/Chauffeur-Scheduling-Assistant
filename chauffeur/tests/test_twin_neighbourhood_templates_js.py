@@ -86,7 +86,7 @@ test('per-template stretch limit is optional and validated', () => {
   limited.max_stretch = t.STRETCH_LIMIT;
   assert.deepEqual(t.templateProblems(limited), []);
   const proof = JSON.parse(readFileSync(input.root + '/static/twin/neighbourhood/templates/suburban_1990s_a.json', 'utf8'));
-  assert.ok(proof.max_stretch >= .2 && proof.max_stretch <= .25);
+   assert.ok(proof.max_stretch > 0 && proof.max_stretch <= .25);
 });
 
 test('gross massing ignores shallow bays and setbacks, retaining deep notches', () => {
@@ -246,8 +246,42 @@ test('legacy stretch retains exact coordinate results',()=>{
  c.walls[0].from=[-24,-12];c.walls[0].to=[24,-12];c.fixtures[0].rect=[-13,-5,-11,-3];
  assert.equal(JSON.stringify(t.stretchPlan(p,{x:[0],y:[0]},[8,-6])),JSON.stringify(expected));
 });
+test('elastic wall footprints retain thickness and mitres at both limits',()=>{
+ const p=structuredClone(T.rect.plan),b=p.buildings[0];b.porches=[];
+ b.footprint=structuredClone(S.rect);
+ b.walls=[{id:'w',from:[-12,0],to:[12,0],thickness:.5,
+  footprint:[[-12.25,-.25],[12.25,-.25],[11.75,.25],[-11.75,.25]]}];
+ const zones={x:[[-15,15]],y:[[-10,10]]};
+ for(const sign of [-1,1]){
+  const delta=[sign*10,sign*7.5],c=t.stretchPlan(p,zones,delta).buildings[0];
+  assert.deepEqual(c.footprint,t.stretchPoints(b.footprint,zones,delta));
+  const a=b.walls[0],w=c.walls[0];
+  for(const [i,v]of a.footprint.entries()){
+   const e=Math.hypot(v[0]-a.from[0],v[1]-a.from[1])<=Math.hypot(v[0]-a.to[0],v[1]-a.to[1])?'from':'to';
+   for(const k of [0,1])assert.ok(Math.abs(w.footprint[i][k]-w[e][k]-(v[k]-a[e][k]))<1e-9,'wall endpoint offset / 0.5 ft thickness');
+  }
+ }
+});
+test('elastic validation and runtime reject inversion',()=>{
+ const e=structuredClone(T.rect);delete e.stretch;e.max_stretch=.2;
+ e.elastic={x:[[-4,4]],y:[[-10,10]]};
+ assert.ok(t.templateProblems(e).includes('elastic.x'));
+ for(const dx of [-8,-8.1])assert.throws(()=>t.stretchPlan(e.plan,e,[dx,0]),/invert|collapse/i);
+});
+test('walled dormer groups stay rigid and missing roof keys stay independent',()=>{
+ const p=structuredClone(T.rect.plan),b=p.buildings[0];b.porches=[];
+ b.roof={sections:[{id:'front-dormer',rect:[-8,-2,-4,2]},
+   {rect:[-8,-2,-4,2],dormer_of:[-20,-15,20,15]},{rect:[4,-2,8,2]}]};
+ const c=t.stretchPlan(p,{x:[[-10,10]],y:[[-10,10]]},[8,4]).buildings[0];
+ assert.ok(Math.abs(c.roof.sections[0].rect[2]-c.roof.sections[0].rect[0]-4)<1e-9);
+ assert.equal(c.roof.sections[1].rect[2]-c.roof.sections[1].rect[0],5.6);
+});
 test('Python and JavaScript elastic maps agree at boundaries and interiors',()=>{
  for(const row of input.parity)assert.ok(Math.abs(t.stretchValue(row.value,row.zones,row.delta)-row.expected)<1e-9,JSON.stringify(row));
+  for(const row of input.wallParity){
+   const plan=structuredClone(T.rect.plan);plan.buildings[0].walls=[row.wall];plan.buildings[0].porches=[];
+   assert.deepEqual(t.stretchPlan(plan,row.zones,row.delta).buildings[0].walls[0],row.expected);
+  }
 });
 test('stretchPlan is the task 36 seam', () => {
   assert.equal(typeof t.stretchPlan, 'function');
@@ -260,20 +294,33 @@ console.log('all template contract tests passed');
 
 def main():
     sys.path.insert(0, str(ROOT))
-    from tools.neighbourhood_template import stretch_value
+    from tools.neighbourhood_template import stretch_value, stretch_wall, is_dormer
+    assert not is_dormer({})
+    assert is_dormer({'dormer_of': [-20, -15, 20, 15]})
+    assert is_dormer({'roof_group': 'walled/dormer/front'})
     zones = [[-12, -7], [-3, 9]]
     parity = [dict(value=value, zones=zones, delta=delta,
                    expected=stretch_value(value, zones, delta))
               for value in [-20, -12, -10, -7, -5, -3, 0, 9, 20]
               for delta in [-8, 0, 8]]
     shapes = {'rect': RECT, 'ell': ELL, 'tee': TEE, 'you': YOU}
+    wall = dict(id='w', **{'from': [-12, 0]}, to=[12, 0], thickness=.5,
+                footprint=[[-12.25, -.25], [12.25, -.25], [11.75, .25], [-11.75, .25]])
+    wall_zones = dict(x=[[-15, 15]], y=[[-10, 10]])
+    wall_parity = [dict(wall=wall, zones=wall_zones, delta=d, expected=stretch_wall(wall, wall_zones, d))
+                   for d in [[-10, -7.5], [0, 0], [10, 7.5]]]
+    try:
+        stretch_value(0, [[-4, 4]], -8)
+        raise AssertionError('Python twin accepted inversion')
+    except ValueError:
+        pass
     templates = {
         'rect': template(RECT, 'rectangle', 'rect_1'),
         'ell': template(ELL, 'L', 'ell_1'),
         'tee': template(TEE, 'T', 'tee_1', {'x': [-14, 14], 'y': [-5]}),
         'you': template(YOU, 'U', 'you_1', {'x': [-14, 14], 'y': [5]}),
     }
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'shapes': shapes, 'templates': templates, 'parity': parity})
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'shapes': shapes, 'templates': templates, 'parity': parity, 'wallParity': wall_parity})
     print(out)
     if code is None:
         return 0

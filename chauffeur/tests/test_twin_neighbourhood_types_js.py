@@ -230,8 +230,10 @@ regression('all templates and four kits stay homogeneous under High and Low caps
  }
 });
 regression('template-pair clustering merges different fit deltas',()=>{
+  const range=.9*templateA.max_stretch*templateA.frontage_ft;
+  const depthRange=.9*templateA.max_stretch*templateA.depth_ft;
  const lots=Array.from({length:12},(_,i)=>templateLot('delta-'+i,
-  T.stretchPoints(T.templateFootprint(templateA),templateA,[-11+2*i,0]).map(([x,y])=>[x+i*150,y])));
+   T.stretchPoints(T.templateFootprint(templateA),templateA,[-range+2*range*i/11,(i%2?1:-1)*depthRange]).map(([x,y])=>[x+i*150,y])));
  const groups=[];globalThis.observeTypeRows=(rows,own)=>groups.push({rows,own});let result;
  try{result=houseTypes(lots,{...templateOptions,tier:'low'});}
  finally{delete globalThis.observeTypeRows;}
