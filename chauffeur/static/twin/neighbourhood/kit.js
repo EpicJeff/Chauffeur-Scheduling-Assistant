@@ -75,6 +75,9 @@ export function kitProblems(kit) {
   if (kit.version !== 1 && kit.version !== KIT_VERSION) bad('version');
   if (typeof kit.id !== 'string' || !/^[a-z0-9_-]{1,48}$/.test(kit.id)) bad('id');
   if (typeof kit.name !== 'string' || !kit.name.trim() || kit.name.length > 60) bad('name');
+  if (kit.templates !== undefined && (!Array.isArray(kit.templates) || kit.templates.length < 1 || kit.templates.length > 8
+      || kit.templates.some(id => typeof id !== 'string' || !/^[a-z0-9_-]{1,48}$/.test(id))
+      || new Set(kit.templates).size !== kit.templates.length)) bad('templates');
   if (!kit.source || !KIT_SOURCES.includes(kit.source.kind)) bad('source');
   if (kit.version === KIT_VERSION) compositionProblems(kit.compositions, bad);
   else v1Problems(kit, bad);
@@ -252,6 +255,13 @@ function jitter(colour, amount, key) {
   const k = 1 + (roll(key) * 2 - 1) * amount;
   return '#' + [1, 3, 5].map(i => Math.max(0, Math.min(255, Math.round(parseInt(colour.slice(i, i + 2), 16) * k)))
     .toString(16).padStart(2, '0')).join('');
+}
+
+// The same per-lot palette for template plans and volume specs.
+export function kitColours(kit, seed) {
+  const key = `${seed}|${kit.id}|`;
+  const pal = kit.palette, colour = (list, role) => jitter(list[Math.floor(roll(key + role) * list.length)], pal.jitter, key + role + 'j');
+  return {wall: colour(pal.walls, 'wall'), trim: colour(pal.trim, 'trim'), door: colour(pal.door, 'door'), roof: colour(pal.roof, 'roof')};
 }
 
 function roofFor(spec, key) {
@@ -452,7 +462,6 @@ export function houseFromKit(kit, footprint, seed) {
   const c = kit.cladding, lower = choose(c.lower, key + 'lower');
   const split = choose(c.split, key + 'split');
   const win = kit.openings.window, ch = kit.features.chimney, po = kit.features.porch, dm = kit.features.dormers;
-  const pal = kit.palette, colour = (list, role) => jitter(list[Math.floor(roll(key + role) * list.length)], pal.jitter, key + role + 'j');
   return {
     kit: kit.id, seed: String(seed), width_ft: W, depth_ft: D,
     parts, composition, mirror,
@@ -470,7 +479,7 @@ export function houseFromKit(kit, footprint, seed) {
       ? {kind: choose(po.kind, key + 'pkind'), depth_ft: round(within(po.depth_ft, key + 'pdepth'))} : null,
     dormers: main.storeys % 1 === 0.5 || roll(key + 'dormers') < dm.chance
       ? {count: Math.round(within(dm.count, key + 'dcount')), form: choose(dm.form, key + 'dform')} : null,
-    colours: {wall: colour(pal.walls, 'wall'), trim: colour(pal.trim, 'trim'), door: colour(pal.door, 'door'), roof: colour(pal.roof, 'roof')},
+    colours: kitColours(kit, seed),
   };
 }
 

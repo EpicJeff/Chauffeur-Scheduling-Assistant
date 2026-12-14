@@ -87,8 +87,9 @@
     #twin-controls legend { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
     #twin-controls button { border:1px solid transparent; border-radius:999px; padding:6px 11px; min-height:44px; background:transparent; color:inherit; font:inherit; cursor:pointer; }
     #twin-controls button[aria-pressed="true"] { background:var(--twinSelected); color:var(--twinSelectedText); border-color:var(--twinBorder); }
-    #twin-controls button:hover, #twin-controls button:focus-visible { background:var(--twinHover); outline:2px solid var(--twinSelected); outline-offset:2px; }
-    #twin-controls button[aria-pressed="true"]:is(:hover, :focus-visible) { background:var(--twinSelected); color:var(--twinSelectedText); }
+    #twin-controls button:hover:not(:disabled), #twin-controls button:focus-visible { background:var(--twinHover); outline:2px solid var(--twinSelected); outline-offset:2px; }
+    #twin-controls button[aria-pressed="true"]:is(:hover:not(:disabled), :focus-visible) { background:var(--twinSelected); color:var(--twinSelectedText); }
+    #twin-controls button:disabled { opacity:.5; cursor:default; }
     #twin-bake-status { pointer-events:auto; flex-basis:100%; max-width:fit-content; font-weight:400; white-space:normal; overflow-wrap:anywhere; }
     #twin-bake-status a { color:inherit; }
     /* A floor holding something that wants attention (an unlocked lock, an open door) wears the
@@ -285,7 +286,7 @@
     #twin-modes button { position:relative; min-width:48px; padding:6px 12px; display:inline-flex; align-items:center; justify-content:center; }
     #twin-modes button svg { width:22px; height:22px; flex:none; }
     .twin-mode-tip { position:fixed; top:calc(100% + 8px); left:50%; transform:translateX(-50%); width:260px; max-width:calc(100vw - 32px); white-space:normal; padding:4px 10px; border-radius:8px; border:1px solid var(--twinBorder); background:var(--twinGlassStrong); color:var(--twinText); font:500 12px system-ui; pointer-events:none; }
-    #twin-modes button:hover .twin-mode-tip { display:block !important; }
+    #twin-modes button:hover:not(:disabled) .twin-mode-tip { display:block !important; }
     @media (max-width:800px) { #twin-controls #twin-modes { top:206px; } html[data-twin-wall] #twin-controls #twin-modes { top:72px; } }
     [hidden] { display:none !important; }
     #twin-glance-home { position:fixed; bottom:max(calc(var(--panel-shelf-h, 0px) + 16px), var(--twin-glance-clearance, 0px)); left:50%; transform:translateX(-50%); width:max-content; max-width:calc(100% - 32px); z-index:46; pointer-events:none; }

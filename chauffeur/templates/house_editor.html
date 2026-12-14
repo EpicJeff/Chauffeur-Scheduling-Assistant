@@ -159,6 +159,10 @@
         {% endfor %}</div>
         <p id="editor-mode-help">Lit is full light; Unlit is fastest; Wireframe and Lit wireframe show edges; Clay shows shape and shadows.</p>
       </div>
+      <div class="editor-camera-row" role="group" aria-label="Neighbourhood">
+        <span>Neighbourhood</span>
+        <div><button type="button" data-editor-neighbourhood aria-pressed="false">Off</button></div>
+      </div>
       <div id="editor-lighting" role="group" aria-label="Lighting" aria-describedby="editor-lighting-help">
         <span>Lighting</span>
         <div>{% for mode, label in [('day', 'Day'), ('night', 'Night'), ('now', 'Now'), ('live', 'Live weather')] %}

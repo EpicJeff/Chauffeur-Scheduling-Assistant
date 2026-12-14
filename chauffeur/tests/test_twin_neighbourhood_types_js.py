@@ -41,7 +41,15 @@ registerHooks({resolve(spec,ctx,next){
  if(spec==='three')return {url:file('static/vendor/three-r187/three.module.js'),shortCircuit:true};
  if(spec.startsWith('three/addons/'))return {url:file('static/vendor/three-r187/addons/'+spec.slice(13)),shortCircuit:true};
  return next(spec,ctx);
-},load(url,ctx,next){return url.startsWith('file:')&&url.endsWith('.js')?{...next(url,{...ctx,format:'module'}),format:'module'}:next(url,ctx);}});
+},load(url,ctx,next){
+ const loaded=url.startsWith('file:')&&url.endsWith('.js')?{...next(url,{...ctx,format:'module'}),format:'module'}:next(url,ctx);
+ // Observe cluster membership at type construction without production telemetry.
+ if(url.endsWith('/neighbourhood/types.js')){
+  const source=String(loaded.source),marker='const make=(group,own)=>{';assert.ok(source.includes(marker));
+  return {...loaded,source:source.replace(marker,marker+'globalThis.observeTypeRows?.(group,own);')};
+ }
+ return loaded;
+}});
 const {houseTypes,typePlan,specPlan,fitHouse,palette}=await import(file('static/twin/neighbourhood/types.js'));
 const {isDormerOf}=await import(file('static/twin/twin_roof.js'));
 const {houseFromKit,kitProblems,houseSpecProblems,upgradeKit}=await import(file('static/twin/neighbourhood/kit.js'));
@@ -94,6 +102,187 @@ DRIVER = LOADER + r"""
 
 const regressionErrors=[];
 function regression(name,fn){try{fn();console.log('ok regression',name);}catch(e){regressionErrors.push(name);console.log('FAIL regression',name,e.stack);}}
+const T=await import(file('static/twin/neighbourhood/templates.js'));
+const K=await import(file('static/twin/neighbourhood/kit.js'));
+const templateA=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/suburban_1990s_a.json'));
+const suburban=kits.get('suburban_1990s'),templateMap=new Map([[suburban.id,[templateA]]]);
+const templateOptions={kits,mix:[{kit:suburban.id,weight:1}],templates:templateMap,seed:39,near:0};
+const templateLot=(id,p=T.templateFootprint(templateA))=>({...structuredClone(input.fixtures.plan.records[0]),id,outline:structuredClone(p),front:0});
+regression('template selection, stretched plan, optional records and material ids',()=>{
+ const t=structuredClone(templateA),b=t.plan.buildings[0];
+ // Synthetic options exercise top-level and nested roof records, even though the
+ // five authored houses currently keep all their evidenced details.
+ (b.chimneys??=[]).push({id:'optional-chimney',at:[-30,0],size_ft:[2,2],top_ft:2.5});
+ t.optional=[{id:'remove',chance:0,records:[b.walls[0].id,...b.openings.filter(o=>o.wall===b.walls[0].id).map(o=>o.id),b.porches[0].id,b.roof.sections.at(-1).id,'optional-chimney']},
+  {id:'keep',chance:1,records:[b.openings[1].id]}];
+ b.materials.trim.id='brick_red';
+ const sourcePlan=structuredClone(t.plan);
+ const p=T.stretchPoints(T.templateFootprint(t),(t.elastic??t.stretch),[2,-2]);
+ const result=houseTypes([templateLot('template',p)],{...templateOptions,templates:new Map([[suburban.id,[t]]])});
+ const type=result.types[0];assert.equal(type.spec.template,t.id);assert.deepEqual(type.spec.delta,[2,-2]);assert.deepEqual(type.spec.optional,['keep']);
+ assert.deepEqual(type.record.outline,p);assert.equal(type.key.includes('buildings'),false,'template reference stays out of key JSON');
+ const expected=T.stretchPlan(t.plan,(t.elastic??t.stretch),[2,-2]),eb=expected.buildings[0],remove=new Set(t.optional[0].records);
+ for(const key of ['walls','openings','porches','chimneys'])eb[key]=eb[key].filter(r=>!remove.has(r.id));eb.roof.sections=eb.roof.sections.filter(r=>!remove.has(r.id));
+ for(const [role,c]of Object.entries({siding:'wall',trim:'trim',door:'door',roof:'roof'}))eb.materials[role].color=UNTINTED_MATERIALS.includes(eb.materials[role].id)?'#ffffff':type.spec.colours[c];
+ expected.neighbourhoodType={id:type.id,own:false};eb.id=type.id;
+ assert.deepEqual(typePlan(type),expected);assert.deepEqual(t.plan,sourcePlan,'source plan never mutated');
+ assert.equal(Object.hasOwn(typePlan(type).neighbourhoodType,'volume'),false,'traced templates do not use volume geometry');
+ assert.equal(result.template_lots,1);assert.equal(result.fallback_lots,0);
+});
+regression('template option rolls and palettes use the stable lot key',()=>{
+ const t=structuredClone(templateA);t.optional=[{id:'entry',chance:.35,records:[t.plan.buildings[0].openings[0].id]}];
+ const options={...templateOptions,templates:new Map([[suburban.id,[t]]])};
+ const seen=new Set();
+ for(let seed=0;seed<20;seed++){
+  const type=houseTypes([templateLot('optional')],{...options,seed}).types[0],key=`${seed}|optional`;
+  const optional=K.roll(`${key}|opt|entry`)<.35?['entry']:[];seen.add(optional.length);
+  assert.deepEqual(type.spec.optional,optional);assert.deepEqual(type.spec.colours,houseFromKit(suburban,T.templateFootprint(t),key).colours);
+  assert.deepEqual(JSON.parse(type.key)[0],[suburban.id,'template',t.id,0,0,optional]);
+ }
+ assert.equal(seen.size,2);
+});
+regression('template fit rejection retains the original volume spec bytes',()=>{
+ const result=houseTypes([templateLot('fallback',[[-15,-12],[15,-12],[15,12],[-15,12]])],templateOptions);
+ assert.equal(result.types[0].spec.template,undefined);
+ const type=result.types[0];
+ assert.deepEqual(typePlan({...type,own:true}).neighbourhoodType,{id:type.id,own:true,volume:true},'volume fallback keeps its geometry marker');
+ assert.deepEqual(specPlan(type.spec).neighbourhoodType,{id:type.spec.kit,volume:true},'direct volume plans keep their geometry marker');
+ assert.equal(result.template_lots,0);assert.equal(result.fallback_lots,1);
+ globalThis.fallbackSpec=result.types[0].spec;
+});
+regression('template and volume mixing stays deterministic, capped and palette distinct',()=>{
+ const lots=Array.from({length:36},(_,i)=>templateLot('street-'+String(i).padStart(2,'0'),
+  (i%2?T.templateFootprint(templateA):[[-15,-12],[15,-12],[15,12],[-15,12]]).map(([x,y])=>[x+i*30,y])));
+ for(const tier of ['high','low']){
+  const opts={...templateOptions,tier},result=houseTypes(lots,opts);
+  assert.deepEqual(result,houseTypes([...lots].reverse(),opts));assert.ok(result.types.length<=(tier==='high'?16:8));
+  assert.ok(result.types.some(t=>t.spec.template));assert.ok(result.types.some(t=>!t.spec.template));
+  assert.equal(result.template_lots,18);assert.equal(result.fallback_lots,18);
+  assert.equal(result.template_lots+result.fallback_lots,Object.keys(result.assign).length);
+  for(let i=0;i<lots.length;i++)for(let j=0;j<i;j++)if(Math.abs(i-j)*30<40){
+   const a=result.assign[lots[i].id],b=result.assign[lots[j].id];assert.notEqual(JSON.stringify([a.type,a.palette]),JSON.stringify([b.type,b.palette]));
+  }
+ }
+});
+regression('all templates and four kits stay homogeneous under High and Low caps',()=>{
+ const allTemplates=suburban.templates.map(id=>JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json')));
+ assert.equal(allTemplates.length,5,'fixture covers all five authored suburban templates');
+ const mix=[suburban.id,'ranch','colonial','bungalow'].map(kit=>({kit,weight:1}));
+ const options={...templateOptions,mix,templates:new Map([[suburban.id,allTemplates]])};
+ const lots=[],expected=new Map();let serial=0;
+ function add(kit,template,count){
+  for(let n=0;n<count;n++){
+   let selected,lot;
+   for(let attempt=0;attempt<10000;attempt++){
+    const id='cap-'+String(serial++).padStart(5,'0');
+    if(K.kitForLot(mix,`${options.seed}|${id}`)!==kit)continue;
+    const p=template?T.templateFootprint(template):[[-15,-12],[15,-12],[15,12],[-15,12]];
+    lot=templateLot(id,p.map(([x,y])=>[x+lots.length*100,y]));
+    selected=houseTypes([lot],{...options,near:0}).types[0];
+    if(selected&&selected.spec.template===template?.id)break;
+    selected=null;
+   }
+   assert.ok(selected,'fixture can select '+kit+'/'+template?.id);
+   expected.set(lot.id,selected.spec);lots.push(lot);
+  }
+ }
+ // Twelve own houses include all templates; nine shared kit/template classes
+ // exceed Low's eight slots and High's four remaining slots.
+ for(let i=0;i<12;i++)add(suburban.id,allTemplates[i%allTemplates.length],1);
+ for(const t of allTemplates)add(suburban.id,t,3);
+ add(suburban.id,null,1);
+ for(const kit of ['ranch','colonial','bungalow'])add(kit,null,4);
+ const order=new Map(lots.map((lot,i)=>[lot.id,i]));
+ for(const [tier,near]of [['high',12],['low',0]]){
+  const groups=[];globalThis.observeTypeRows=(rows,own)=>groups.push({rows,own});
+  let result;
+  try{result=houseTypes(lots,{...options,tier,near,distance:r=>order.get(r.id)});}
+  finally{delete globalThis.observeTypeRows;}
+  assert.equal(groups.length,result.types.length,'cluster hook observes every constructed type');
+  assert.equal(result.types.length,tier==='high'?16:8);
+  assert.equal(result.types.filter(t=>t.own).length,near);
+  assert.equal(Object.keys(result.assign).length,lots.length,'evicted rows still get assignments');
+  for(const {rows}of groups)for(const row of rows){
+   assert.equal(row.spec.kit,rows[0].spec.kit,'one kit per cluster');
+   assert.equal(row.spec.template,rows[0].spec.template,'one template (or volume) per cluster');
+  }
+  for(const type of result.types.filter(t=>t.own)){
+   assert.equal(type.spec.template,expected.get(type.record.id).template);
+   assert.ok(type.spec.template,'near fixture includes traced templates');
+   assert.equal(Object.getOwnPropertyDescriptor(type,'template').enumerable,false);
+   assert.equal(type.template.id,type.spec.template);
+   assert.equal(Object.hasOwn(typePlan(type).neighbourhoodType,'volume'),false);
+  }
+  const byId=new Map(result.types.map(t=>[t.id,t]));
+  const assignedTemplateCount=Object.values(result.assign).filter(f=>byId.get(f.type).spec.template).length;
+  assert.equal(result.template_lots,assignedTemplateCount,'counter follows assigned types');
+  assert.equal(result.fallback_lots,lots.length-assignedTemplateCount);
+  for(const lot of lots){
+   const assigned=byId.get(result.assign[lot.id].type),spec=expected.get(lot.id);
+   if(assigned.own)continue;
+   const sameKit=result.types.filter(t=>!t.own&&t.spec.kit===spec.kit);
+   const exact=sameKit.filter(t=>t.spec.template===spec.template);
+   const sameClass=sameKit.filter(t=>!!t.spec.template===!!spec.template);
+   const preferred=exact.length?exact:sameClass.length?sameClass:sameKit.length?sameKit:result.types.filter(t=>!t.own);
+   assert.ok(preferred.includes(assigned),'assignment follows kit, template, then class preference');
+  }
+  assert.deepEqual(result,houseTypes([...lots].reverse(),{...options,tier,near,distance:r=>order.get(r.id)}));
+ }
+});
+regression('template-pair clustering merges different fit deltas',()=>{
+  const range=.9*templateA.max_stretch*templateA.frontage_ft;
+  const depthRange=.9*templateA.max_stretch*templateA.depth_ft;
+ const lots=Array.from({length:12},(_,i)=>templateLot('delta-'+i,
+   T.stretchPoints(T.templateFootprint(templateA),templateA,[-range+2*range*i/11,(i%2?1:-1)*depthRange]).map(([x,y])=>[x+i*150,y])));
+ const groups=[];globalThis.observeTypeRows=(rows,own)=>groups.push({rows,own});let result;
+ try{result=houseTypes(lots,{...templateOptions,tier:'low'});}
+ finally{delete globalThis.observeTypeRows;}
+ assert.equal(groups.length,result.types.length);assert.equal(result.types.length,8);
+ assert.equal(result.template_lots,12);assert.equal(result.fallback_lots,0);
+ assert.ok(groups.some(({rows})=>new Set(rows.map(r=>JSON.stringify(r.spec.delta))).size>1),'different deltas reach the template-pair merge');
+ for(const {rows}of groups)assert.ok(rows.every(r=>r.spec.template===templateA.id));
+ assert.deepEqual(result,houseTypes([...lots].reverse(),{...templateOptions,tier:'low'}));
+});
+regression('template recolouring tolerates missing material roles and materials',()=>{
+ for(const missing of ['trim','door','materials']){
+  const t=structuredClone(templateA);
+  if(missing==='materials')delete t.plan.buildings[0].materials;else delete t.plan.buildings[0].materials[missing];
+  const original=structuredClone(t.plan);
+  const type=houseTypes([templateLot('missing-'+missing)],{...templateOptions,templates:new Map([[suburban.id,[t]]])}).types[0];
+  assert.equal(type.spec.template,t.id);assert.doesNotThrow(()=>typePlan(type));assert.deepEqual(t.plan,original);
+ }
+});
+regression('kitColours preserves the old inline palette for fifty seeds',()=>{
+ const jitter=(c,amount,key)=>{if(!amount)return c.toLowerCase();const f=1+(K.roll(key)*2-1)*amount;return '#'+[1,3,5].map(i=>Math.max(0,Math.min(255,Math.round(parseInt(c.slice(i,i+2),16)*f))).toString(16).padStart(2,'0')).join('');};
+ for(let seed=0;seed<50;seed++){
+  const key=`${seed}|${suburban.id}|`,p=suburban.palette,old={};
+  for(const [role,list]of Object.entries({wall:p.walls,trim:p.trim,door:p.door,roof:p.roof}))old[role]=jitter(list[Math.floor(K.roll(key+role)*list.length)],p.jitter,key+role+'j');
+  assert.deepEqual(K.kitColours(suburban,seed),old);assert.deepEqual(houseFromKit(suburban,{width_ft:52,depth_ft:36},seed).colours,old);
+ }
+});
+{
+ const {createHash}=await import('node:crypto');
+ if(globalThis.fallbackSpec)assert.equal(createHash('sha256').update(JSON.stringify(globalThis.fallbackSpec)).digest('hex'),'2774b647a9ace57e3599731e9f5b52bd68b7d1699c561a2bf030e94884d3b546');
+}
+// Loader errors are isolated to a template; a usable kit remains available.
+{
+ const k={...structuredClone(suburban),templates:['z_good','a_good','broken','missing','mismatch']};
+ const loaded=await loadKits(async url=>{
+  if(url.pathname.endsWith('/index.json'))return {version:1,kits:[k.id]};
+  if(url.pathname.includes('/kits/'))return k;
+  const id=url.pathname.split('/').at(-1).slice(0,-5);
+  if(id==='missing')throw Error('not found');if(id==='broken')return {};
+  return {...structuredClone(templateA),id:id==='mismatch'?'other':id};
+ });
+ regression('template loader isolates invalid, missing and mismatched files and sorts ids',()=>{
+  assert.equal(loaded.kits.get(k.id),k);assert.ok(loaded.templates instanceof Map);
+  assert.deepEqual(loaded.templates.get(k.id).map(t=>t.id),['a_good','z_good']);
+  assert.equal(loaded.problems.length,3);
+  for(const id of ['broken','missing','mismatch'])assert.ok(loaded.problems.some(p=>p.startsWith(k.id+'/'+id+': ')));
+  assert.match(loaded.problems.find(p=>p.includes('/mismatch:')),/id does not match/);
+  assert.deepEqual(k.templates,['z_good','a_good','broken','missing','mismatch']);
+ });
+}
 const realShapes=[
  [[-30,-20],[30,-20],[30,0],[0,0],[0,20],[-30,20]],
  [[-30,-20],[30,-20],[30,-5],[10,-5],[10,20],[-10,20],[-10,-5],[-30,-5]],
@@ -390,8 +579,8 @@ for(const tier of ['high','low']){
  const taken=new Set();for(const f of Object.values(a.assign)){const key=JSON.stringify([f.type,f.palette]);assert.ok(!taken.has(key));taken.add(key);assert.ok(f.scale.every(s=>s>=.9&&s<=1.1));}
  for(const t of a.types)plans.push(typePlan(t));
 }
-const tiny=structuredClone(records[0]);tiny.outline=[[0,0],[10,0],[10,10],[0,10]];tiny.front=0;assert.deepEqual(houseTypes([tiny],opts),{types:[],assign:{},dropped_specs:0});
-assert.deepEqual(houseTypes([],opts),{types:[],assign:{},dropped_specs:0});
+const tiny=structuredClone(records[0]);tiny.outline=[[0,0],[10,0],[10,10],[0,10]];tiny.front=0;assert.deepEqual(houseTypes([tiny],opts),{types:[],assign:{},dropped_specs:0,template_lots:0,fallback_lots:0});
+assert.deepEqual(houseTypes([],opts),{types:[],assign:{},dropped_specs:0,template_lots:0,fallback_lots:0});
 
 
 // Every roof form and half storey survives real normalization; outline option

@@ -95,12 +95,14 @@ for(const partial of [true,false]){
  if(partial){assert.equal(node('mix-rows').children.length,1);assert.match(node('mix-rows').textContent,/Bungalow/);}
  limited.stop();
 }
-const kitCount=JSON.parse(readFileSync(new URL(file('static/twin/neighbourhood/kits/index.json')),'utf8')).kits.length;
+const kitIds=JSON.parse(readFileSync(new URL(file('static/twin/neighbourhood/kits/index.json')),'utf8')).kits;
+const kitCount=kitIds.length,templateCount=kitIds.reduce((n,id)=>n+(JSON.parse(readFileSync(new URL(file('static/twin/neighbourhood/kits/'+id+'.json')),'utf8')).templates?.length||0),0);
 const previousFetch=globalThis.fetch;let kitGets=0;
 globalThis.fetch=async url=>{kitGets++;return {ok:true,json:async()=>JSON.parse(readFileSync(url,'utf8'))};};
 try{
  const [a,b]=await Promise.all([loadKits(),loadKits()]);assert.equal(a,b);assert.equal(a.kits.size,kitCount);
- await loadKits();assert.equal(kitGets,kitCount+1,'view and drawer share one index and catalogue load');
+ assert.equal([...a.templates.values()].reduce((n,ts)=>n+ts.length,0),templateCount);
+ await loadKits();assert.equal(kitGets,kitCount+templateCount+1,'view and drawer share one index and catalogue load');
 }finally{globalThis.fetch=previousFetch;}
 console.log('PASS neighbourhood drawer');
 """
