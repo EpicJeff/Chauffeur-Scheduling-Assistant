@@ -1,6 +1,13 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1135 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1136 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1136 (2026-12-14, unit-tested; the cause and the fix were reproduced live in Chrome against the owner's real Sonos room, read-only; NOT device-verified or listened to): the twin's room music no longer stops and restarts on a quick tab switch.**
+
+- **Hidden page** (`static/twin/sound/music.js` `visibility()`). A hidden page mutes the music at once and arms the same 30 s grace as a lost selection; the twin copy is stopped only if the page is still hidden when it ends. Returning with the same song makes no call. Page unload (beacon), Sound off, `stop` and `dispose` still stop at once. This was the 4-6 s stop/restart cycle on Sonos rooms.
+- **One unresolved read** (`services/twin_sound_music.py` `listen`). A playing lease survives its first `not_ma` read (no player id, a twin id or an empty player) and returns its last status; a second consecutive one stops it, and any resolved read resets the count. An idle room still stops at once.
+- **Decision log.** Every listen logs `twin listen <entity> room=<room> twin=<8 chars> decision=<start|seek|same|next|hold:not_ma|read_failed|stop:<reason>>`; the stop endpoint logs `stop:client`. Stops log at INFO, the rest at DEBUG.
+- **Tests:** `test_twin_sound_music_js.py`, `test_twin_sound_music.py`.
 
 **v2.499.1135 (2026-12-14, node tests; demo before/after look in Chrome over a 2.5 ft sloped pad; NOT device-verified): mowing zones lie on the ground, and Mowing mode has a grass icon.**
 
