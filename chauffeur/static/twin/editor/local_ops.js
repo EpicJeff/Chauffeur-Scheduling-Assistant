@@ -484,7 +484,7 @@ function followLocalStructure(before, after) {
         at=Math.hypot(...db)<=EPS?at+length-oldLength:at*length/oldLength;
       let clearance=MIN_CLEAR;
       if (list==='openings') {
-        const priorOpening=old.openings?.find(p=>p.id===piece.id);
+        const priorOpening=old.openings?.find(p=>p.id===piece.id && p.state!=='ghost');
         if (priorOpening) {
           const inset=Math.min(priorOpening.at-(piece.width||0)/2,oldLength-priorOpening.at-(piece.width||0)/2);
           if (inset>=-EPS) clearance=Math.max(0,Math.min(MIN_CLEAR,inset));
