@@ -68,8 +68,23 @@ def scenario_manifest_is_licensed_and_complete():
         check(e['licence'] in ('CC0', 'MIT'), (aid, e['licence']))
         if e['kind'] == 'geometry':
             continue      # drawn by the generator (siding battens, standing seams); no files
-        check(e['source'] and e['source_id'] and e.get('page', '').startswith('http'), (aid, e))
-        check(e['files'] and all(u.startswith('https://') for u in e['files'].values()), (aid, e['files']))
+        if e['source'] == 'authored':
+            from services.twin_texture_recipes import RECIPES
+            check(e['kind'] == 'material' and aid in RECIPES, (aid, 'known material recipe'))
+            check(e['licence'] == 'MIT', (aid, e['licence']))
+            revision = e.get('recipe_revision')
+            check(type(revision) is int and revision >= 1, (aid, 'recipe_revision'))
+            check(isinstance(e.get('name'), str) and e['name'].strip(), (aid, 'name'))
+            tile = e.get('params', {}).get('tile_ft')
+            check(isinstance(tile, list) and len(tile) == 2
+                  and all(type(v) in (int, float) and v > 0 for v in tile), (aid, 'tile_ft'))
+            # generate() writes these three maps; their URLs are null until ensure().
+            names = {f'{aid}_{suffix}_1k.jpg' for suffix in ('diff', 'nor_gl', 'rough')}
+            check(set(e['files']) == names and all(v is None for v in e['files'].values()),
+                  (aid, e['files']))
+        else:
+            check(e['source'] and e['source_id'] and e.get('page', '').startswith('http'), (aid, e))
+            check(e['files'] and all(u.startswith('https://') for u in e['files'].values()), (aid, e['files']))
         check('cost' in e, (aid, 'cost'))
     kinds = {e['kind'] for e in m.values()}
     check({'material', 'model', 'hdri'} <= kinds, kinds)

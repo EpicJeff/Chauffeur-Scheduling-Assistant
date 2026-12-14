@@ -24,8 +24,20 @@ const b={id:'b',base:0,position:[0,0],rotation:0,
   {id:'cross',level:'upper',kind:'gable',rect:[20,6,35,24],ridge:'y',plate:21.25,pitch:10,overhang:1}
  ],extensions:[]}};
 const ft=.3048;
-for (const centred of [false,true]) {
+for (const sameLevel of [false,true]) for (const centred of [false,true]) {
  const plan={schema:'chauffeur.twin.plan/2',units:'ft',site:{},materials:{},buildings:[structuredClone(b)]};
+ // The proof house keeps its lowered garage on the main level rather than
+ // borrowing a roof from a separate level; its raised body still meets an
+ // occupied upper floor and must fill the wall and slab bands.
+ if(sameLevel){
+  const body=plan.buildings[0];
+  body.levels=body.levels.filter(l=>l.id!=='garage');
+  body.levels[0].outline=[[0,0],[20,0],[20,6],[40,6],[40,40],[20,40],[20,29],[0,29]];
+  body.roof.sections[0].level='main';
+  body.rooms=[{id:'sunken-garage',level:'main',polygon:rect(0,0,20,29),floor_offset_ft:-3.25}];
+  body.walls[0].to=[22,6];
+  body.walls.push({...body.walls[0],id:'front-away',from:[22,6],to:[40,6]});
+ }
  if(centred)for(const w of plan.buildings[0].walls){
   const dx=w.to[0]-w.from[0],dy=w.to[1]-w.from[1],len=Math.hypot(dx,dy),n=[-dy/len*.25,dx/len*.25];
   w.footprint=[w.from.map((v,i)=>v+n[i]),w.to.map((v,i)=>v+n[i]),w.to.map((v,i)=>v-n[i]),w.from.map((v,i)=>v-n[i])];
@@ -42,6 +54,9 @@ for (const centred of [false,true]) {
   const ray=(x,y,z,dx,dy)=>new THREE.Raycaster(new THREE.Vector3(x*ft,z*ft,-y*ft),new THREE.Vector3(dx,0,-dy),0,2*ft).intersectObjects(meshes,false);
   for(const x of [20.31,20.55,20.8,20.99,21.01,21.1,22])for(const z of [11.8,12,12.2,12.4])
    assert.ok(ray(x,5,z,0,1).length,`front wall hole at ${x},6,${z}; centred=${centred}`);
+  // The same slab band continues on walls beyond the garage's overhang.
+  if(sameLevel)for(const z of [12.2,12.4])
+   assert.ok(ray(30,5,z,0,1).length,`uncovered body wall/slab hole at 30,6,${z}`);
   for(const y of [10,14,18,22,26])for(const z of [16,18,20])
    assert.ok(ray(19,y,z,1,0).length,`upper gable wall hole at 20,${y},${z}`);
   // The connected wall footprints also own the slab's exterior rim. Legacy
@@ -56,7 +71,7 @@ for (const centred of [false,true]) {
    for(const z of samples)
     assert.ok(ray(19,y,z,1,0).length,`garage to gable carry hole at 20,${y},${z}`);
   }
-  console.log('ok ordinary garage/body contact, '+(centred?'centred':'legacy')+' wall faces');
+  console.log('ok ordinary garage/body contact, '+(sameLevel?'same-level lowered roof, ':'borrowed roof, ')+(centred?'centred':'legacy')+' wall faces');
   console.log('ok old saved wall-cap bake inputs are stale, '+(centred?'centred':'legacy')+' wall faces');
  } finally {disposeBuiltTwin(out);}
 }
