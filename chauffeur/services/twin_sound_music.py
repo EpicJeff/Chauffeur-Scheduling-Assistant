@@ -235,7 +235,9 @@ def listen(room, entity_id, twin_player_id):
                 uri = (item.get('media_item') or {}).get('uri') or item.get('uri') or ''
                 next_uri = _resolve({}, {'uri': uri}) if (
                     re.fullmatch(PROVIDER_URI, uri) or re.match(MA_URI, uri)) else None
-                if not next_uri:
+                current = queue.get('current_item') or {}
+                current_uri = (current.get('media_item') or {}).get('uri') or current.get('uri')
+                if not next_uri or next_uri == current_uri:
                     lease['next'] = None
                 elif next_uri != lease.get('next'):
                     if ma_api.command('player_queues/play_media', queue_id=twin,
@@ -266,6 +268,8 @@ def listen(room, entity_id, twin_player_id):
             artist = media.get('artist') or ''
             status = dict(state=state, title=title, artist=artist)
             if state == 'paused':
+                if lease:
+                    lease.pop('boundary_wait', None)
                 queue = ma_api.command('player_queues/get', queue_id=twin)
                 if queue is None:
                     return last_status()
@@ -304,6 +308,18 @@ def listen(room, entity_id, twin_player_id):
             if twin_queue is None:
                 return last_status()
             twin_uri = ((twin_queue.get('current_item') or {}).get('media_item') or {}).get('uri')
+            twin_item = twin_queue.get('current_item') or {}
+            twin_duration = _number(twin_item.get('duration') or (twin_item.get('media_item') or {}).get('duration'))
+            if (lease and _state(twin_queue) == 'playing' and twin_uri == lease.get('uri')
+                    and uri == lease.get('next') and uri != twin_uri and twin_duration > 0
+                    and twin_duration - live_position(twin_queue, 'playing') <= 5):
+                # The room reached the boundary first. Let the queued song
+                # advance gaplessly, but restart if the twin remains stuck.
+                waited_since = lease.setdefault('boundary_wait', _monotonic())
+                if _monotonic() - waited_since <= 6:
+                    return answer(lease, status)
+            if lease:
+                lease.pop('boundary_wait', None)
             if (lease and _state(twin_queue) == 'playing' and twin_uri
                     and twin_uri == lease.get('next') and uri == lease.get('uri') and twin_uri != uri):
                 # Gapless playback can advance before the room reports it.

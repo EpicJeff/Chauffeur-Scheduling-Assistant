@@ -254,6 +254,107 @@ class Mirror(unittest.TestCase):
         self.assertEqual([a['media'] for a in self.commands('play_media')], ['library://track/C'])
         self.assertFalse(self.commands('seek'))
 
+    def room_ahead_at_boundary(self, remaining=.3, state='playing', duration_source='item'):
+        self.player['current_media'].update(uri='library://track/A', duration=151)
+        self.room_next(); self.listen(); self.listen()
+        lease = music._leases[TWIN]
+        self.twin.update(state=state, elapsed_time=151 - remaining,
+                         elapsed_time_last_updated=self.now)
+        item = self.twin['current_item']
+        (item if duration_source == 'item' else item['media_item'])['duration'] = 151
+        self.queue['current_item'] = copy.deepcopy(self.twin['next_item'])
+        self.room_next('library://track/C')
+        self.player['current_media'].update(uri='library://track/B', title='Song B',
+                                           elapsed_time=0, elapsed_time_last_updated=self.now)
+        self.calls.clear()
+        return lease
+
+    def assert_room_ahead_waits_then_advances(self, source):
+        lease = self.room_ahead_at_boundary(duration_source=source)
+        before = {key: lease[key] for key in ('uri', 'next', 'offset')}
+        self.now += .1
+        self.assertEqual(self.listen()['title'], 'Song B')
+        self.assertEqual({key: lease[key] for key in before}, before)
+        self.assertEqual(lease['boundary_wait'], self.now)
+        self.assertAlmostEqual(lease['until'], self.now + 60)
+        self.assertTrue(all(c in ('players/get', 'player_queues/get') for c, _ in self.calls))
+        self.advance_twin()
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(lease['uri'], 'library://track/B')
+        self.assertIsNone(lease['next'])
+        self.assertIsNone(lease['offset'])
+        self.assertNotIn('boundary_wait', lease)
+        self.assertTrue(all(c in ('players/get', 'player_queues/get') for c, _ in self.calls))
+        self.twin['elapsed_time'] = 2
+        self.listen()
+        self.assertAlmostEqual(lease['offset'], 1.9)
+        self.assertEqual([a['media'] for a in self.commands('play_media')], ['library://track/C'])
+        self.assertFalse(self.commands('seek'))
+
+    def test_room_ahead_waits_for_twin_then_advances_without_commands(self):
+        self.assert_room_ahead_waits_then_advances('item')
+
+    def test_room_ahead_uses_media_item_duration_to_wait(self):
+        self.assert_room_ahead_waits_then_advances('media_item')
+
+    def assert_boundary_restart(self, lease):
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(self.commands('clear'), [dict(queue_id=TWIN)])
+        self.assertEqual(self.commands('play_media')[0],
+                         dict(queue_id=TWIN, media='library://track/B', option='add', timeout=5))
+        self.assertEqual(len(self.commands('play_index')), 1)
+        self.assertEqual(lease['uri'], 'library://track/B')
+        self.assertNotIn('boundary_wait', lease)
+
+    def test_room_ahead_with_twenty_seconds_left_restarts_and_clears_wait(self):
+        lease = self.room_ahead_at_boundary(remaining=20)
+        lease['boundary_wait'] = self.now - 1  # A previous boundary wait no longer applies.
+        self.assert_boundary_restart(lease)
+
+    def test_room_ahead_boundary_stall_restarts_after_six_seconds(self):
+        lease = self.room_ahead_at_boundary()
+        self.listen()
+        self.assertFalse(self.commands('clear'))
+        first_wait = lease['boundary_wait']
+        self.now += 6
+        self.twin['elapsed_time_last_updated'] = self.now  # Queue remains stuck at 150.7.
+        self.listen()
+        self.assertFalse(self.commands('clear'))
+        self.assertEqual(lease['boundary_wait'], first_wait)
+        self.now += 1
+        self.twin['elapsed_time_last_updated'] = self.now
+        self.assert_boundary_restart(lease)
+
+    def test_room_ahead_paused_twin_restarts_and_clears_wait(self):
+        lease = self.room_ahead_at_boundary(state='paused')
+        lease['boundary_wait'] = self.now - 1
+        self.assert_boundary_restart(lease)
+
+    def test_room_ahead_idle_twin_restarts_and_clears_wait(self):
+        lease = self.room_ahead_at_boundary(state='idle')
+        lease['boundary_wait'] = self.now - 1
+        self.assert_boundary_restart(lease)
+
+    def test_room_ahead_without_twin_duration_restarts_and_clears_wait(self):
+        lease = self.room_ahead_at_boundary()
+        self.twin['current_item'].pop('duration')
+        lease['boundary_wait'] = self.now - 1
+        self.assert_boundary_restart(lease)
+
+    def assert_stale_next_item_is_skipped(self, current):
+        self.player['current_media']['uri'] = 'library://track/12'
+        self.queue['current_item'] = current
+        self.room_next('library://track/12')
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertFalse(any(a['option'] == 'replace_next' for a in self.commands('play_media')))
+        self.assertIsNone(music._leases[TWIN]['next'])
+
+    def test_stale_next_item_equal_to_room_current_is_skipped(self):
+        self.assert_stale_next_item_is_skipped({'media_item': {'uri': 'library://track/12'}})
+
+    def test_stale_next_item_equal_to_room_current_uri_fallback_is_skipped(self):
+        self.assert_stale_next_item_is_skipped({'uri': 'library://track/12'})
+
     def test_twin_ahead_of_room_restarts_when_room_skips_to_third_song(self):
         self.player['current_media'].update(uri='library://track/A', duration=200)
         self.room_next(); self.listen(); self.listen()
@@ -371,7 +472,7 @@ class Mirror(unittest.TestCase):
         self.assertEqual(len(self.commands('play_index')), 1)
         self.assertFalse(self.commands('stop'))
 
-    def test_natural_advance_requeues_repeated_next_uri_after_consuming_it(self):
+    def test_natural_advance_skips_stale_next_then_queues_distinct_item(self):
         self.room_next(); self.listen(); self.advance_twin()
         self.queue['current_item'] = copy.deepcopy(self.twin['current_item'])
         self.player['current_media'].update(uri='library://track/B', elapsed_time=0,
@@ -379,8 +480,11 @@ class Mirror(unittest.TestCase):
         self.calls.clear(); self.listen()
         self.assertFalse(self.commands('play_media'))
         self.listen()
+        self.assertFalse(self.commands('play_media'))
+        self.assertIsNone(music._leases[TWIN]['next'])
+        self.room_next('library://track/C'); self.listen()
         self.assertEqual(self.commands('play_media'),
-                         [dict(queue_id=TWIN, media='library://track/B', option='replace_next', timeout=5)])
+                         [dict(queue_id=TWIN, media='library://track/C', option='replace_next', timeout=5)])
         for cmd in ['clear', 'play_index', 'seek', 'stop']:
             self.assertFalse(self.commands(cmd))
 
