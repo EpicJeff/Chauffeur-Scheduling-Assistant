@@ -194,10 +194,14 @@ class Mirror(unittest.TestCase):
                     lease = music._leases[TWIN]
                     self.assertTrue(lease['reconnect'])
                     # A later paused answer must retain the abandoned-attachment flag.
-                    self.twin['state'] = 'paused'
+                    self.assertEqual(self.twin['state'], 'playing', 'refusal leaves a stale playing queue')
+                    self.calls.clear()
                     self.now += 10
                     self.assertEqual(self.listen()['state'], 'paused')
                     self.assertTrue(lease['reconnect'])
+                    self.assertFalse(self.commands('pause'))
+                    self.assertEqual(sum(cmd == 'players/get' and args.get('player_id') == TWIN
+                                         for cmd, args in self.calls), 1)
                     sleep.assert_not_called()
                 self.assertFalse(self.commands('stop'))
                 self.now = lease['until'] + 1
@@ -225,6 +229,66 @@ class Mirror(unittest.TestCase):
         self.assertEqual(self.listen()['state'], 'playing')
         self.assertNotIn('reconnect', music._leases[TWIN])
         self.now += 61
+        music.expire_leases()
+        self.assertEqual(self.commands('stop'), [dict(queue_id=TWIN)])
+
+    def test_refused_pause_boundary_resume_waits_then_reconnects(self):
+        for setup in [self.room_ahead_at_boundary, self.twin_ahead_at_boundary]:
+            with self.subTest(boundary=setup.__name__):
+                self.availability.available = True
+                self.player['playback_state'] = 'playing'
+                music._leases.clear()
+                lease = setup()
+                self.player['playback_state'] = 'paused'
+                with self.refuse_pause(False):
+                    self.assertEqual(self.listen()['state'], 'paused')
+                self.assertEqual(self.twin['state'], 'playing')
+                self.assertTrue(lease['reconnect'])
+                self.player['playback_state'] = 'playing'
+                self.calls.clear()
+                with patch.object(music, '_sleep', side_effect=self.sleep) as sleep, \
+                        self.assertLogs(music._log, level='DEBUG') as logs:
+                    self.assertEqual(self.listen(), {'state': 'pending', 'reason': 'reconnect'})
+                self.assertEqual(sleep.call_args_list, [unittest.mock.call(.25)] * 12)
+                self.assertEqual([r.getMessage().split('decision=')[-1] for r in logs.records], ['reconnect'])
+                self.assertNotIn('boundary_wait', lease)
+                self.assertNotIn('ahead_wait', lease)
+                self.assertTrue(lease['reconnect'])
+                self.assertFalse(self.commands('play_media'))
+                self.assertFalse(self.commands('stop'))
+                self.now = lease['until'] + 1
+                music.expire_leases()
+                self.assertFalse(self.commands('stop'))
+                self.assertNotIn(TWIN, music._leases)
+
+    def test_refused_pause_boundary_resume_attaches_during_wait_then_starts(self):
+        lease = self.room_ahead_at_boundary()
+        self.player['playback_state'] = 'paused'
+        with self.refuse_pause(False):
+            self.assertEqual(self.listen()['state'], 'paused')
+        self.assertTrue(lease['reconnect'])
+        self.player['playback_state'] = 'playing'
+        self.availability.attach_at = self.now + .5
+        self.calls.clear()
+
+        def attach(seconds):
+            self.sleep(seconds)
+            if self.now >= self.availability.attach_at:
+                # A rebuilt player attaches with an idle queue.
+                self.twin['state'] = 'idle'
+
+        with patch.object(music, '_sleep', side_effect=attach) as sleep, \
+                self.assertLogs(music._log, level='DEBUG') as logs:
+            self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(sleep.call_args_list, [unittest.mock.call(.25)] * 2)
+        self.assertEqual([r.getMessage().split('decision=')[-1] for r in logs.records], ['start'])
+        self.assertEqual(self.commands('clear'), [dict(queue_id=TWIN)])
+        self.assertEqual(self.commands('play_media')[0],
+                         dict(queue_id=TWIN, media='library://track/B', option='add', timeout=5))
+        self.assertEqual(len(self.commands('play_index')), 1)
+        self.assertNotIn('reconnect', lease)
+        self.assertFalse(self.commands('stop'))
+        self.now = lease['until'] + 1
         music.expire_leases()
         self.assertEqual(self.commands('stop'), [dict(queue_id=TWIN)])
 

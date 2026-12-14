@@ -267,7 +267,7 @@ def listen(room, entity_id, twin_player_id):
                 if lease:
                     lease['until'] = _monotonic() + 60
                     lease['status'] = status
-                    if status.get('state') == 'playing':
+                    if status.get('state') == 'playing' and available is not False:
                         lease.pop('reconnect', None)
                 return reply(status, decision)
 
@@ -329,6 +329,8 @@ def listen(room, entity_id, twin_player_id):
                         lease.pop('boundary_wait', None)
                         lease.pop('ahead_wait', None)
                         lease.pop('starting', None)
+                        if lease.get('reconnect') and available is False:
+                            return answer(lease, status)
                     queue = ma_api.command('player_queues/get', queue_id=twin)
                     if queue is None:
                         return last_status()
@@ -379,9 +381,12 @@ def listen(room, entity_id, twin_player_id):
                                    (item.get('media_item') or {}).get('duration'))
                 twin_ahead = bool(lease and twin_uri and twin_uri == lease.get('next') and twin_uri != uri)
                 remaining = duration - live_position(position, state)
-                wait_for_room = (twin_ahead and _state(twin_queue) == 'playing' and duration > 0
+                # A refused pause leaves a stale playing queue. Neither boundary
+                # hold can stand in for attachment when that twin is still lost.
+                reconnect_needed = bool(lease and lease.get('reconnect') and available is False)
+                wait_for_room = (not reconnect_needed and twin_ahead and _state(twin_queue) == 'playing' and duration > 0
                                  and (remaining <= 2 or uri == lease.get('uri') and remaining <= 5))
-                if (lease and _state(twin_queue) == 'playing' and twin_uri and twin_uri == lease.get('uri')
+                if (not reconnect_needed and lease and _state(twin_queue) == 'playing' and twin_uri and twin_uri == lease.get('uri')
                         and uri == lease.get('next') and uri != twin_uri and twin_duration > 0
                         and twin_duration - live_position(twin_queue, 'playing') <= 5):
                     # The room reached the boundary first. Let the queued song
