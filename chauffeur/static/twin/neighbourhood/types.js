@@ -58,7 +58,8 @@ export function fitHouse(record, types) {
     for(const mirror of [false,true]){
       // For front-aligned orthogonal outlines, overlap is piecewise bilinear
       // between vertex alignments, so an optimum lies on these scale breaks.
-      const candidates=axis=>[...new Set([initial[axis],.9,1,1.1,...p.flatMap(v=>q.map(w=>v[axis]/(w[axis]*(axis===0&&mirror?-1:1)))).filter(v=>Number.isFinite(v)&&v>=.9&&v<=1.1)])];
+      // Own template plans have already stretched; keep their rigid details unscaled.
+      const candidates=axis=>type.own&&type.spec.template?[1]:[...new Set([initial[axis],.9,1,1.1,...p.flatMap(v=>q.map(w=>v[axis]/(w[axis]*(axis===0&&mirror?-1:1)))).filter(v=>Number.isFinite(v)&&v>=.9&&v<=1.1)])];
       for(const sx of candidates(0))for(const sy of candidates(1)){
       const scale=[sx,sy];
       const shape=q.map(([x,y])=>[x*scale[0]*(mirror?-1:1),y*scale[1]]),ts=triangles(shape);
