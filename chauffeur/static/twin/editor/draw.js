@@ -258,9 +258,10 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
       const chosen = spot ? { building: host, target: spot } : target && { building, target };
       if (!chosen) { note(`Click a wall where the ${kind} goes.`); return; }
       const { length } = chosen.target;
-      if (length < 3) { window.showGlobalAlert(`That wall is too short for a 3 foot ${kind}.`); return; }
-      const operation = { op: 'add_opening', building: chosen.building.id, wall: chosen.target.wall.id, kind, width: 3,
-        at: length < 4 ? length / 2 : Math.max(2, Math.min(length - 2, chosen.target.at)) };
+      if (length < .5) { window.showGlobalAlert('Choose a wall at least 0.5 ft long.'); return; }
+      const width = Math.min(3, length);
+      const operation = { op: 'add_opening', building: chosen.building.id, wall: chosen.target.wall.id, kind, width,
+        at: Math.max(width / 2, Math.min(length - width / 2, chosen.target.at)) };
       save(operation).then(done()).catch(report);
     }
   }

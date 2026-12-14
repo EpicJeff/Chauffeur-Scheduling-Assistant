@@ -2148,8 +2148,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (h.kind === 'passage') continue;
         use({ ...h, state: wallPiece.ghost ? 'ghost' : h.state }, 'opening', `opening:${h.wall || h.section}:${h.u0}`);
         const width = h.u1 - h.u0, height = h.v1 - h.v0, cu = (h.u0 + h.u1) / 2, cv = (h.v0 + h.v1) / 2;
-        const openingBox = (part, u, v, w, height, depth, faceOffset = 0) =>
-          tagPart(localBox(u, v, w, height, depth, kindMat(part, h), faceOffset, kindRef(part, h), part), part);
+        const openingBox = (part, u, v, w, height, depth, faceOffset = 0) => {
+          if (part === 'casing') {
+            const lo = Math.max(0, u - w / 2), hi = Math.min(length, u + w / 2);
+            if (hi - lo < .0001) return;
+            u = (lo + hi) / 2; w = hi - lo;
+          }
+          return tagPart(localBox(u, v, w, height, depth, kindMat(part, h), faceOffset, kindRef(part, h), part), part);
+        };
         if (exterior) for (const q of shutterBoxes(h, {high:tier === 'high',start:0,end:length,neighbours:holes}))
           openingBox('shutter', q.u, q.v, q.w, q.h, q.d, sign * (thickness / 2 + .27));
         if (h.model) {

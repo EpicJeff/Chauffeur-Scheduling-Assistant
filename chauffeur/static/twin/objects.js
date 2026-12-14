@@ -207,7 +207,26 @@ export function fitOpening(model, width, height, thickness) {
   const box = new THREE.Box3().setFromObject(model), size = box.getSize(new THREE.Vector3());
   if (!(size.x > 0 && size.y > 0)) throw new Error('The opening model needs width and height.');
   const sx = width / size.x, sy = height / size.y;
-  const sz = Math.min(sx, sy, thickness / Math.max(.00001, size.z));
+  const sz = (sx + sy) / 2;
+  const edge = size.x * .06, point = new THREE.Vector3();
+  let minZ = Infinity, maxZ = -Infinity;
+  // Authored child transforms matter: measure jamb vertices in the normalised
+  // model frame, excluding an open leaf/sash away from the two outer x edges.
+  const inverse = model.matrixWorld.clone().invert();
+  model.traverse(object => {
+    const positions = object.geometry?.attributes.position;
+    if (!positions) return;
+    const matrix = inverse.clone().multiply(object.matrixWorld);
+    for (let i = 0; i < positions.count; i++) {
+      point.fromBufferAttribute(positions, i).applyMatrix4(matrix);
+      if (point.x <= box.min.x + edge || point.x >= box.max.x - edge) {
+        minZ = Math.min(minZ, point.z); maxZ = Math.max(maxZ, point.z);
+      }
+    }
+  });
+  // Keep the correction inside the scaled/mirrored wrapper: swing flips about
+  // the wall centre rather than moving the frame to the opposite wall face.
+  model.position.z -= Number.isFinite(minZ) ? (minZ + maxZ) / 2 : (box.min.z + box.max.z) / 2;
   const wrapper = new THREE.Group(); wrapper.scale.set(sx, sy, sz); wrapper.add(model);
   return wrapper;
 }

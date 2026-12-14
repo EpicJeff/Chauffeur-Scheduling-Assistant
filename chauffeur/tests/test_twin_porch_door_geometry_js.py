@@ -167,6 +167,39 @@ function renderMeshes(out) {
   return list;
 }
 
+// Full-span wall holes are not polygon holes: doors touch floor and both ends.
+for (const exterior of [false, true]) for (const kind of ['door', 'window', 'passage']) {
+  const plan = makePlan({floor:0}), b = plan.buildings[0];
+  b.walls = [{id:'short', level:'L1', from:[0,0], to:[2,0], height:9, thickness:.33, exterior}];
+  b.rooms = []; b.porches = []; b.roof = {sections:[]};
+  b.openings = [{id:'full', wall:'short', kind, width:2, at:1, sill:kind === 'window' ? 2 : 0, head:7}];
+  const out = await build(plan, {editableLevel:'b:L1'});
+  out.root.traverse(o => {
+    const pos = o.geometry?.attributes.position;
+    if (pos) for (const n of pos.array) assert.ok(Number.isFinite(n), 'all mesh positions finite');
+  });
+  const wallParts = out.pieces.get('b:short') || [];
+  assert.ok(wallParts.length, 'header above opening exists');
+  for (const object of wallParts) {
+    const box = new THREE.Box3().setFromBufferAttribute(object.geometry.attributes.position);
+    assert.ok(box.max.x - box.min.x > 1e-5, 'no zero-width wall slivers');
+    assert.ok(box.min.y >= (kind === 'window' ? 0 : 7) - 1e-4, 'door/passage removes wall below header');
+    for (const range of object.userData.snapRanges || []) {
+      const p = object.geometry.attributes.position;
+      let lo = Infinity, hi = -Infinity;
+      for (let i = range.start; i < range.start + range.count; i++) {lo = Math.min(lo, p.getX(i)); hi = Math.max(hi, p.getX(i));}
+      assert.ok(hi - lo > 1e-5, 'each batched wall piece has positive width');
+    }
+  }
+  const casing = (out.pickObjects.get('b:full')?.userData.partObjects || []).filter(p => p.object.userData.part === 'casing');
+  if (exterior && kind !== 'passage') assert.ok(casing.length, 'exterior casing exists');
+  for (const {object} of casing) {
+    const box = new THREE.Box3().setFromBufferAttribute(object.geometry.attributes.position);
+    assert.ok(box.min.x >= -1e-5 && box.max.x <= 2 + 1e-5, 'casing clipped to wall ends');
+  }
+}
+console.log('PASS full 2 ft wall openings: finite geometry, no wall slivers, clipped casing');
+
 function triangleCount(out) {
   let n = 0;
   for (const o of renderMeshes(out)) {

@@ -584,10 +584,11 @@ def _apply_legacy(plan, edit, ha_catalogue=None):
         kind = edit.get('kind')
         if kind not in _OPENING_KINDS:
             raise ValueError('Invalid opening kind.')
+        default_width = min(4 if kind == 'window' else 3, math.dist(wall['from'], wall['to']))
         added = ('opening', _new_id(result, building, 'opening'), building['id'])
         piece = {'id': added[1], 'wall': wall['id'], 'kind': kind,
                  'at': _number(edit.get('at'), 'at', minimum=0),
-                 'width': _number(edit.get('width'), 'width', positive=True),
+                 'width': _number(edit.get('width', default_width), 'width', positive=True),
                  'sill': min(2, wall['height'] / 3) if kind == 'window' else 0,
                  'head': min(7, wall['height']), 'state': 'settled', 'src': {'person': True}}
         name = {'slider': 'sliding door', 'bifold': 'folding door', 'garage': 'garage door', 'passage': 'passage'}.get(kind, kind)
@@ -716,8 +717,6 @@ def apply_model(model, edit, validated=None, ha_catalogue=None, *, _normalized=N
 
     flat = bridge.flatten(model)
     checked = deepcopy(edit)
-    if op == 'add_opening':
-        checked.setdefault('width', 3)
     legacy, summary = validated[:2] if validated is not None else _apply_legacy(flat, checked, ha_catalogue)
     comparison = validated[2] if validated is not None else flat
     scope = edit.get('building')
@@ -934,8 +933,6 @@ def apply(plan, edit):
     if edit.get('op') in ('move', 'rotate', 'registration', 'accept', 'add_wall', 'add_opening') or (
             edit.get('op') in ('set', 'delete') and 'piece' in edit):
         checked = deepcopy(edit)
-        if checked.get('op') == 'add_opening':
-            checked.setdefault('width', 3)
         legacy = (*_apply_legacy(plan, checked), plan)
     model, _ = bridge.assemble(plan)
     result, summary = apply_model(model, edit, validated=legacy)

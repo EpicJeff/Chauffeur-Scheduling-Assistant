@@ -173,7 +173,7 @@ def _available(geometry, host, gable=False):
     return True
 
 
-def _at(host, old_line, new_line, width):
+def _at(host, old_line, new_line, width, clearance=MIN_CLEAR):
     a, b = new_line
     length = math.dist(a, b)
     at = host['at']
@@ -187,8 +187,10 @@ def _at(host, old_line, new_line, width):
             at += length - old_length
         else:
             at *= length / old_length
-    lo, hi = MIN_CLEAR + width / 2, length - MIN_CLEAR - width / 2
+    lo, hi = clearance + width / 2, length - clearance - width / 2
     if lo > hi + _EPS:
+        if clearance == 0:
+            raise ValueError('The opening is outside the wall span.')
         raise ValueError('The hosted piece does not fit with half a foot clear on each side.')
     return max(lo, min(hi, at))
 
@@ -364,7 +366,19 @@ def follow(building, before: dict) -> list[str]:
             if line is not None:
                 try:
                     old_line = None if id(host) in carried else _line(before, host)
-                    at = _at(host, old_line, line, piece.get('width', 0))
+                    width = piece.get('width', 0)
+                    clearance = MIN_CLEAR
+                    if opening:
+                        # Preserve an opening deliberately placed at a wall end.
+                        # Existing inset openings retain their carry clearance.
+                        prior_opening = before.get('openings', {}).get(piece['id'])
+                        prior = _line(before, prior_opening) if prior_opening else None
+                        if prior:
+                            inset = min(prior_opening['at'] - width / 2,
+                                        math.dist(*prior) - prior_opening['at'] - width / 2)
+                            if inset >= -_EPS:
+                                clearance = max(0, min(MIN_CLEAR, inset))
+                    at = _at(host, old_line, line, width, clearance)
                 except ValueError:
                     _lost(building, piece, host, before, notes, fits=False)
                     continue
@@ -393,7 +407,7 @@ def rehost(building, piece_id, host: dict) -> None:
         _point(geometry, host)
         line = _line(geometry, host)
         if line is not None:
-            host['at'] = _at(host, None, line, piece.get('width', 0))
+            host['at'] = _at(host, None, line, piece.get('width', 0), 0 if opening else MIN_CLEAR)
         if opening:
             piece.pop('wall', None)
             piece.pop('gable', None)

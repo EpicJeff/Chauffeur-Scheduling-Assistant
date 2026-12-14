@@ -136,6 +136,34 @@ def scenario_add_wall_and_opening():
     check(any(o['wall'] == wid and o['kind'] == 'door' for o in plan['buildings'][0]['openings']), 'door added')
 
 
+def scenario_openings_fit_short_walls():
+    from services import twin_model_bridge as bridge
+    for length in (2, 1.5, .5, .3, 6):
+        plan = house()
+        wall = plan['buildings'][0]['walls'][0]
+        wall['to'] = [wall['from'][0] + length, wall['from'][1]]
+        plan['buildings'][0]['openings'] = []
+        model, _ = bridge.assemble(plan)
+        for source in (plan, model):
+            for kind, default in (('door', 3), ('window', 4)):
+                # Explicit identity takes the native-op path, as imported models do.
+                for extra in ({}, {'id': 'short-opening'}):
+                    edit = {'op': 'add_opening', 'wall': wall['id'], 'building': plan['buildings'][0]['id'],
+                            'kind': kind, 'at': length / 2, **extra}
+                    if length < .5:
+                        expect_value_error(lambda: twin_edit.apply(source, edit))
+                        continue
+                    changed, _ = twin_edit.apply(source, edit)
+                    opening = changed['buildings'][0]['openings'][-1]
+                    check(opening['width'] == min(default, length) and opening['at'] == length / 2, opening)
+                    expect_value_error(lambda: twin_edit.apply(source, {**edit, 'width': length + 1}))
+        if length == 2:
+            changed, _ = twin_edit.apply(model, {'op': 'add_opening', 'wall': wall['id'], 'kind': 'door', 'at': 1, 'width': 1})
+            opening = changed['buildings'][0]['openings'][-1]
+            changed, _ = twin_edit.apply(changed, {'op': 'resize_opening', 'id': opening['id'], 'building': changed['buildings'][0]['id'], 'width': 2, 'at': 1})
+            check(changed['buildings'][0]['openings'][-1]['width'] == 2, 'resize reaches both wall ends')
+
+
 def scenario_registration_moves_every_piece_from_that_sheet():
     before = house()
     old = tr.make(0.05, origin_px=(100, 100))
@@ -784,6 +812,7 @@ if __name__ == '__main__':
                scenario_move_slides_an_opening_along_its_wall,
                scenario_rotate_building_and_accept_ghosts,
                scenario_add_wall_and_opening,
+               scenario_openings_fit_short_walls,
                scenario_registration_moves_every_piece_from_that_sheet,
                scenario_save_logs_fixes_and_a_plain_summary,
                scenario_delete_leaves_a_tombstone,
