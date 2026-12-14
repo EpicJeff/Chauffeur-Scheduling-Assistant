@@ -2,15 +2,18 @@
   "version": 1,
   "id": "suburban_1990s_c",
   "class": "U",
-  "max_stretch": 0.015,
+  "max_stretch": 0.08769,
   "frontage_ft": 65,
   "depth_ft": 55,
   "stretch": {
     "x": [
-      -17.2
+      -28.6,
+      -25.0,
+      -18.1
     ],
     "y": [
-      2.0
+      1.5,
+      7.5
     ]
   },
   "optional": [],
@@ -1499,8 +1502,8 @@
           },
           {
             "kind": "window",
-            "width": 1,
-            "sill": 0,
+            "width": 3,
+            "sill": 1,
             "head": 7,
             "split": "fixed",
             "at": 11.5,
@@ -1521,111 +1524,67 @@
           },
           {
             "kind": "window",
-            "width": 1,
-            "sill": 0,
+            "width": 3,
+            "sill": 1,
             "head": 7,
             "split": "fixed",
-            "at": 11.3,
+            "at": 10.5,
             "id": "derived-main-w10-1",
             "wall": "main-w10",
             "why": "Derived by rule from front units; not photographic evidence."
           },
           {
             "kind": "window",
-            "width": 1,
-            "sill": 0,
+            "width": 3,
+            "sill": 1,
             "head": 7,
             "split": "fixed",
-            "at": 23.75,
+            "at": 22.5,
             "id": "derived-main-w10-2",
             "wall": "main-w10",
             "why": "Derived by rule from front units; not photographic evidence."
           },
           {
             "kind": "window",
-            "width": 1,
-            "sill": 0,
+            "width": 3,
+            "sill": 1,
             "head": 7,
             "split": "fixed",
-            "at": 36.2,
+            "at": 34.5,
             "id": "derived-main-w10-3",
             "wall": "main-w10",
             "why": "Derived by rule from front units; not photographic evidence."
           },
           {
             "kind": "window",
-            "width": 1,
-            "sill": 0,
+            "width": 3,
+            "sill": 1,
             "head": 7,
             "split": "fixed",
-            "at": 7.775,
+            "at": 14.0,
             "id": "derived-main-w9-1",
             "wall": "main-w9",
             "why": "Derived by rule from front units; not photographic evidence."
           },
           {
             "kind": "window",
-            "width": 1,
-            "sill": 0,
+            "width": 3,
+            "sill": 1,
             "head": 7,
             "split": "fixed",
-            "at": 20.225,
-            "id": "derived-main-w9-2",
-            "wall": "main-w9",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 1,
-            "sill": 0,
-            "head": 7,
-            "split": "fixed",
-            "at": 8.75,
-            "id": "derived-main-w10-1-1",
-            "wall": "main-w10-1",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 1,
-            "sill": 0,
-            "head": 7,
-            "split": "fixed",
-            "at": 7.075000000000003,
+            "at": 28.5,
             "id": "derived-main-w11-1",
             "wall": "main-w11",
             "why": "Derived by rule from front units; not photographic evidence."
           },
           {
             "kind": "window",
-            "width": 1,
-            "sill": 0,
+            "width": 3,
+            "sill": 1,
             "head": 7,
             "split": "fixed",
-            "at": 19.525,
+            "at": 40.5,
             "id": "derived-main-w11-2",
-            "wall": "main-w11",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 1,
-            "sill": 0,
-            "head": 7,
-            "split": "fixed",
-            "at": 31.975,
-            "id": "derived-main-w11-3",
-            "wall": "main-w11",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 1,
-            "sill": 0,
-            "head": 7,
-            "split": "fixed",
-            "at": 44.425,
-            "id": "derived-main-w11-4",
             "wall": "main-w11",
             "why": "Derived by rule from front units; not photographic evidence."
           },

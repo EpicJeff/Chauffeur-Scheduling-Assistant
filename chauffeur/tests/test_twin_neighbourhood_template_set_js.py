@@ -3,8 +3,11 @@
 Plain script; Node and Python scratch are confined to TEMP.
 """
 import json
+from copy import deepcopy
 from pathlib import Path
 import sys
+import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -26,6 +29,17 @@ EVIDENCE = {
     # wall can lengthen; the upper attached gable and portico remain rigid.
     'suburban_1990s_e': dict(garage=[10], dormers=[], cross=['living-cross', 'upper-cross'], columns=2,
                            continuous=['living-cross']),
+}
+
+# Starts empty for new templates. These verified exceptions are constrained by
+# photo apertures/structural breaks, never derived records (report.md has the
+# interval calculation). With 2 or 3 equal-share lines, these are the best X
+# compression fractions retaining 1 ft on both sides of each blank run.
+STRETCH_EXCEPTIONS = {
+    'suburban_1990s_b': (2.625 / 72.2, 'junction-chimney / living-pair; sidelight-right / porch column'),
+    'suburban_1990s_c': (5.7 / 65, 'left corner / wing-front; wing-front / wing return'),
+    'suburban_1990s_d': (6 / 53.6, 'left corner / wing-pair; wing-pair / entry-cross'),
+    'suburban_1990s_e': (5.1 / 44.6, 'upper left corner / upper-small-left; living-narrow-right / upper-cross'),
 }
 
 DRIVER = LOADER.split('const {houseTypes', 1)[0] + r"""
@@ -57,6 +71,14 @@ for(const template of input.templates){
   assert.match(s.photo.url,/^https:\/\//);assert.ok(s.photo.licence&&s.photo.author);
   assert.deepEqual(T.stretchPlan(plan,template.stretch,[0,0]),plan);
  });
+ await test(label+' stretch range and derived window size',()=>{
+  const exception=input.stretchExceptions[label];
+  assert.ok(template.max_stretch>=.15||exception,label+' must reach 15% or name its evidenced constraint');
+  if(exception){assert.ok(exception[1]);assert.ok(template.max_stretch<=exception[0]+1e-8);assert.ok(template.max_stretch>=exception[0]-.00002,'use the best safe range');console.log('STRETCH EXCEPTION '+label+' '+JSON.stringify(exception));}
+  // The proof's 1.5 ft gable vent is a mirrored vent using a window surrogate;
+  // the front-window donor rule applies to wall windows, not that vent.
+  for(const o of b.openings)if(o.id.startsWith('derived-')&&o.kind==='window'&&o.wall)assert.ok(o.width>=2,o.id+' derived width >= 2 ft');
+ });
  await test(label+' authored cuts clear details and breaks',()=>{
   const clear=(pp,radius=0)=>{const r=bounds(pp);for(const [axis,k]of [['x',0],['y',1]])for(const line of template.stretch[axis])assert.ok(r[k+2]+radius<=line-1+1e-7||r[k]-radius>=line+1-1e-7,`feature ${r} radius ${radius} at ${axis}=${line}`);};
   for(const w of b.walls){clear([w.from]);clear([w.to]);}
@@ -73,6 +95,16 @@ for(const template of input.templates){
  for(const [sx,sy]of [[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]]){
   const delta=[sx*limit*template.frontage_ft,sy*limit*template.depth_ft],p=T.stretchPlan(plan,template.stretch,delta),c=p.buildings[0];
   variants.push(p);
+  if(label!=='suburban_1990s_a')await test(label+' fitted cuts clear details and breaks '+[sx,sy],()=>{
+   const lines={x:template.stretch.x.map(v=>T.stretchValue(v,template.stretch.x,delta[0])),y:template.stretch.y.map(v=>T.stretchValue(v,template.stretch.y,delta[1]))};
+   const clear=(pp,radius=0)=>{const r=bounds(pp);for(const [axis,k]of [['x',0],['y',1]])for(const line of lines[axis])assert.ok(r[k+2]+radius<=line-1+1e-6||r[k]-radius>=line+1-1e-6,`feature ${r} radius ${radius} at ${axis}=${line}`);};
+   for(const w of c.walls){clear([w.from]);clear([w.to]);}
+   for(const o of c.openings)if(o.wall){const w=c.walls.find(w=>w.id===o.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);clear([-1,1].map(sign=>w.from.map((v,k)=>v+(w.to[k]-v)*(o.at+sign*o.width/2)/l)));}
+   for(const s of c.roof.sections){for(const p of corners(s.rect))clear([p]);if(s.dormer_of||/cross|bay/.test(s.id)&&!evidence.continuous?.includes(s.id))clear(corners(s.rect));}
+   for(const p of c.porches){for(const v of p.polygon)clear([v]);for(const col of p.columns)clear([col.at],Math.max(col.size,col.base_size||0)/2);for(const s of p.stairs)clear([[s.at[0]-s.width_ft/2,s.at[1]-6],[s.at[0]+s.width_ft/2,s.at[1]]]);}
+   for(const chimney of c.chimneys||[])clear([chimney.at.map((v,k)=>v-chimney.size_ft[k]/2),chimney.at.map((v,k)=>v+chimney.size_ft[k]/2)]);
+   for(const f of c.fixtures||[])if(f.rect)clear(corners(f.rect));
+  });
   await test(label+' real build / rigid parts '+[sx,sy],async()=>{
    for(const o of b.openings){const n=c.openings.find(n=>n.id===o.id);assert.deepEqual([n.kind,n.width,n.sill,n.head],[o.kind,o.width,o.sill,o.head]);if(n.wall){const w=c.walls.find(w=>w.id===n.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);assert.ok(n.at-n.width/2>=-1e-6&&n.at+n.width/2<=l+1e-6,n.id+' within wall');}}
    for(let i=0;i<b.porches.length;i++){assert.deepEqual(c.porches[i].columns.map(v=>[v.size,v.base_size,v.base_height]),b.porches[i].columns.map(v=>[v.size,v.base_size,v.base_height]));assert.deepEqual(c.porches[i].stairs.map(v=>[v.width_ft,v.riser_in,v.tread_in]),b.porches[i].stairs.map(v=>[v.width_ft,v.riser_in,v.tread_in]));}
@@ -109,10 +141,48 @@ console.log('PLANS '+JSON.stringify(variants));if(failed)process.exitCode=1;
 """
 
 
+def window_unit_regressions():
+    trace = json.loads((ROOT / 'static/twin/neighbourhood/templates/suburban_1990s_a.trace.json').read_text(encoding='utf-8'))
+
+    def windows(t, level):
+        result = derive_openings(t)
+        rows = [o for wall, oo in result['openings'].items() if wall.startswith(level+'-w')
+                for o in oo if o.get('derived') == 'rule' and o['kind'] == 'window']
+        assert rows, level+' needs derived windows to exercise donor selection'
+        return {(o['width'], o['sill'], o['head']) for o in rows}
+
+    # A narrower eligible front unit must not beat the more frequent width.
+    changed = deepcopy(trace)
+    changed['openings']['main-w2'][0]['width'] = 2
+    assert windows(changed, 'main') == {(3, 2, 7)}
+    # Wide sidelights/transoms are excluded too, even when their width wins.
+    changed = deepcopy(trace)
+    for row, label in zip(changed['openings']['main-w2'], ('wide-sidelight', 'wide-transom')):
+        row.update(id=label, width=4)
+    assert windows(changed, 'main') == {(3, 2, 7)}
+    # No eligible front unit on this storey: reuse the house's qualifying unit.
+    changed = deepcopy(trace)
+    for wall, rows in changed['openings'].items():
+        if wall.startswith('upper-'):
+            for row in rows:
+                if row.get('derived') != 'rule' and row['kind'] == 'window':
+                    row['width'] = 1.5
+    assert windows(changed, 'upper') == {(3, 2, 7)}
+    # No qualifying house window: a real 3 x 4.5 ft default, with its own height.
+    for rows in changed['openings'].values():
+        for row in rows:
+            if row.get('derived') != 'rule' and row['kind'] == 'window':
+                row['width'] = 1.5
+    assert windows(changed, 'main') == {(3, 3, 7.5)}
+    print('ok 4 window donor frequency / exclusions / house fallback / default regressions', flush=True)
+
+
 def main():
+    window_unit_regressions()
     paths = sorted((ROOT / 'static/twin/neighbourhood/templates').glob('*.json'))
     templates = [json.loads(p.read_text(encoding='utf-8')) for p in paths if not p.name.endswith('.trace.json')]
     assert set(EVIDENCE) <= {t['id'] for t in templates}, 'four new traced templates are required'
+    assert set(STRETCH_EXCEPTIONS) <= {t['id'] for t in templates}, 'remove stale stretch exceptions'
     for t in templates:
         assert normalize(t['plan']) == (t['plan'], []), t['id']
         trace_path = ROOT / f'static/twin/neighbourhood/templates/{t["id"]}.trace.json'
@@ -124,10 +194,31 @@ def main():
             assert [o for o in derived['openings'][wall] if o.get('derived') != 'rule'] == evidenced
         assert all(o.get('derived') == 'rule' for rows in derived['openings'].values()
                    for o in rows if o['id'].startswith('derived-'))
+    from services import twin_house_saves, twin_store
+    from services.twin_model_bridge import flatten
+    from tools.neighbourhood_template import refresh_house_exports
+    exports = 0
+    with tempfile.TemporaryDirectory(prefix='chauffeur_template_set_') as scratch, patch.object(twin_store, 'DATA_DIR', scratch):
+        for path in (ROOT / 'tests/fixtures').glob('neighbourhood_template_suburban_1990s_a*.house.json'):
+            (Path(scratch) / path.name).write_bytes(path.read_bytes())
+        for t in templates:
+            refresh_house_exports(t, Path(scratch))
+        for path in sorted(Path(scratch).glob('*.house.json')):
+            document = json.loads(path.read_text(encoding='utf-8'))
+            assert document == json.loads((ROOT / 'tests/fixtures' / path.name).read_text(encoding='utf-8')), path.name
+            saved = twin_house_saves.upload(path.read_bytes(), None)
+            assert not saved['notes'], (path.name, saved['notes'])
+            uploaded = flatten(twin_house_saves.download(saved['save']['id'])['model'])
+            openings = lambda p: [(o['id'], o['kind'], o['width'], o['sill'], o['head'])
+                                  for b in p['buildings'] for o in b['openings']]
+            assert openings(uploaded) == openings(document['model']), path.name
+            exports += 1
+    print(f'ok {exports} demo house exports reproduce and pass upload/download validation', flush=True)
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
     kit['manifest'] = {k: {**v, 'files': {}} for k, v in manifest.items()}
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), templates=templates, kit=kit, evidence=EVIDENCE), timeout=900)
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), templates=templates, kit=kit, evidence=EVIDENCE,
+                                       stretchExceptions=STRETCH_EXCEPTIONS), timeout=900)
     for line in output.splitlines():
         if not line.startswith('PLANS '):
             print(line)

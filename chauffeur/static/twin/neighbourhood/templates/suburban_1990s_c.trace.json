@@ -1,7 +1,7 @@
 {
   "id": "suburban_1990s_c",
   "class": "U",
-  "max_stretch": 0.015,
+  "max_stretch": 0.08769,
   "source": {
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/349950475",
@@ -66,10 +66,13 @@
   ],
   "stretch": {
     "x": [
-      15.3
+      3.9,
+      7.5,
+      14.4
     ],
     "y": [
-      29.5
+      29,
+      35
     ]
   },
   "materials": {
@@ -707,8 +710,8 @@
       },
       {
         "kind": "window",
-        "width": 1,
-        "sill": 0,
+        "width": 3,
+        "sill": 1,
         "head": 7,
         "split": "fixed",
         "at": 11.5,
@@ -729,31 +732,31 @@
       },
       {
         "kind": "window",
-        "width": 1,
-        "sill": 0,
+        "width": 3,
+        "sill": 1,
         "head": 7,
         "split": "fixed",
-        "at": 11.3,
+        "at": 10.5,
         "id": "derived-main-w10-1",
         "derived": "rule"
       },
       {
         "kind": "window",
-        "width": 1,
-        "sill": 0,
+        "width": 3,
+        "sill": 1,
         "head": 7,
         "split": "fixed",
-        "at": 23.75,
+        "at": 22.5,
         "id": "derived-main-w10-2",
         "derived": "rule"
       },
       {
         "kind": "window",
-        "width": 1,
-        "sill": 0,
+        "width": 3,
+        "sill": 1,
         "head": 7,
         "split": "fixed",
-        "at": 36.2,
+        "at": 34.5,
         "id": "derived-main-w10-3",
         "derived": "rule"
       }
@@ -761,76 +764,35 @@
     "main-w9": [
       {
         "kind": "window",
-        "width": 1,
-        "sill": 0,
+        "width": 3,
+        "sill": 1,
         "head": 7,
         "split": "fixed",
-        "at": 7.775,
+        "at": 14.0,
         "id": "derived-main-w9-1",
         "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 1,
-        "sill": 0,
-        "head": 7,
-        "split": "fixed",
-        "at": 20.225,
-        "id": "derived-main-w9-2",
-        "derived": "rule"
       }
     ],
-    "main-w10-1": [
-      {
-        "kind": "window",
-        "width": 1,
-        "sill": 0,
-        "head": 7,
-        "split": "fixed",
-        "at": 8.75,
-        "id": "derived-main-w10-1-1",
-        "derived": "rule"
-      }
-    ],
+    "main-w10-1": [],
     "main-w11": [
       {
         "kind": "window",
-        "width": 1,
-        "sill": 0,
+        "width": 3,
+        "sill": 1,
         "head": 7,
         "split": "fixed",
-        "at": 7.075000000000003,
+        "at": 28.5,
         "id": "derived-main-w11-1",
         "derived": "rule"
       },
       {
         "kind": "window",
-        "width": 1,
-        "sill": 0,
+        "width": 3,
+        "sill": 1,
         "head": 7,
         "split": "fixed",
-        "at": 19.525,
+        "at": 40.5,
         "id": "derived-main-w11-2",
-        "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 1,
-        "sill": 0,
-        "head": 7,
-        "split": "fixed",
-        "at": 31.975,
-        "id": "derived-main-w11-3",
-        "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 1,
-        "sill": 0,
-        "head": 7,
-        "split": "fixed",
-        "at": 44.425,
-        "id": "derived-main-w11-4",
         "derived": "rule"
       }
     ],
@@ -984,32 +946,29 @@
     "Front window centres, chimney footprint, 1 ft overhangs, garage depth, recessed door/sidelight centres and trim colours are estimates from the photo. Wing front and return tall panes are ordinary fixed windows. Wing return is 4 ft deep and its 3 ft pane is centred 2 ft along it.",
     "Garage carriage doors approximate the photographed arched glazing with rectangular heads. Brick arch surrounds and decorative lanterns cannot be faithfully expressed as the available ordinary records and are omitted; no fake chimney or fixture substitutes.",
     "Rear upper level has no photo-evidenced opening; its derived units reuse the evidenced dormer at the same elevation. All hidden openings are rule-derived.",
-    "max_stretch 0.015: x15.3 lies in the blank wing-front strip between its front pane and right return. At 1.5% compression the right return still clears the moved cut by 1.025 ft. y29.5 is between the garage rear at27 and rear upper box at44; dormer and piers remain rigid.",
+    "max_stretch 0.08769: source x cuts 3.9, 7.5, 14.4 share the blank strips from the left jog x2.9 to wing-front x10.4 and from its right edge x13.4 to wing-return x17.3. Two cuts in the first strip and one in the second permit at most 5.7/65 with 1 ft clearance at every fit. Source y cuts 29, 35 both precede rearupper y44, preserving its depth and parent-hip contact; they could accommodate 20%, but the shared scalar is X-limited. All dormer/pier evidence stays rigid; derived openings are regenerated after cuts.",
     "The entry piers are ordinary brick-clad exterior wall returns, not porch posts; their 2 ft width and 4.5 ft recess depth are photo estimates. Rear wing plate is 8 ft and main plate9 ft, split into separate wall carriers. Connected-editor wall footprints close the slab rims.",
+    "Main and wing hips are partitions of the same ordinary body-roof owner. Keeping their shared owner preserves the joined lower edge rather than tucking it as a separate overlaid roof.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-patio-main-w10 on main-w10: rule, not photo evidence.",
     "Derived opening derived-main-w9-1 on main-w9: rule, not photo evidence.",
-    "Derived opening derived-main-w9-2 on main-w9: rule, not photo evidence.",
     "Derived opening derived-main-w10-1 on main-w10: rule, not photo evidence.",
     "Derived opening derived-main-w10-2 on main-w10: rule, not photo evidence.",
     "Derived opening derived-main-w10-3 on main-w10: rule, not photo evidence.",
-    "Derived opening derived-main-w10-1-1 on main-w10-1: rule, not photo evidence.",
     "Derived opening derived-main-w11-1 on main-w11: rule, not photo evidence.",
     "Derived opening derived-main-w11-2 on main-w11: rule, not photo evidence.",
-    "Derived opening derived-main-w11-3 on main-w11: rule, not photo evidence.",
-    "Derived opening derived-main-w11-4 on main-w11: rule, not photo evidence.",
     "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-rearupper-w0-1 on rearupper-w0: rule, not photo evidence.",
-    "Derived opening derived-rearupper-w2-1 on rearupper-w2: rule, not photo evidence.",
-    "Main and wing hips are partitions of the same ordinary body-roof owner. Keeping their shared owner preserves the joined lower edge rather than tucking it as a separate overlaid roof."
+    "Derived opening derived-rearupper-w2-1 on rearupper-w2: rule, not photo evidence."
   ],
-  "derived_openings_rule": "Derived by rule, not photographic evidence: reuse each storey's front window width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings and every stretch line at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one smallest front window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
+  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window width on the same storey, excluding sidelights, transoms and widths under 2 ft; otherwise use the house's most common window at least 2.5 ft wide, or a 3 ft by 4.5 ft unit if none exists. Ties use the first evidenced unit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings and every stretch line at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
   "gable_openings": [],
   "derived_openings_skipped": {
     "main-w2": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "main-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "main-w5": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "main-w6": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "main-w10-1": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 11.60 ft).",
     "main-w12": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "main-w13": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "garage-w3-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",

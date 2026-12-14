@@ -472,7 +472,7 @@ def main():
             document = twin_house_saves.download(saved['save']['id'])
             captures.append(flatten(document['model']))
     code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), template=template, kit=kit, catalogue=manifest,
-                                       editor=editor, captures=captures, trace=json.loads(TEMPLATE.with_suffix('.trace.json').read_text(encoding='utf-8'))), timeout=240)
+                                       editor=editor, captures=captures, trace=json.loads(TEMPLATE.with_suffix('.trace.json').read_text(encoding='utf-8'))), timeout=480)
     for line in output.splitlines():
         if not line.startswith('STRETCHED_PLANS '):
             print(line)

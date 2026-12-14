@@ -2,15 +2,17 @@
   "version": 1,
   "id": "suburban_1990s_e",
   "class": "T",
-  "max_stretch": 0.02,
+  "max_stretch": 0.11434,
   "frontage_ft": 44.6,
   "depth_ft": 41.9,
   "stretch": {
     "x": [
-      -2.3
+      -19.7,
+      -3.25
     ],
     "y": [
-      5.55
+      4.05,
+      11.25
     ]
   },
   "optional": [],
@@ -1613,23 +1615,12 @@
             "wall": "main-w15"
           },
           {
-            "kind": "door",
-            "at": 3.5,
-            "width": 3,
-            "sill": 0,
-            "head": 7,
-            "panels": 1,
-            "id": "derived-service-garage-w2",
-            "wall": "garage-w2",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
             "kind": "window",
-            "width": 1,
-            "sill": 0,
-            "head": 7,
-            "split": "fixed",
-            "at": 6.5,
+            "width": 2,
+            "sill": 1,
+            "head": 8,
+            "split": "double_hung",
+            "at": 4.75,
             "id": "derived-garage-w2-1",
             "wall": "garage-w2",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1647,32 +1638,43 @@
           },
           {
             "kind": "window",
-            "width": 1,
-            "sill": 0,
-            "head": 7,
-            "split": "fixed",
-            "at": 4.5,
+            "width": 2,
+            "sill": 1,
+            "head": 8,
+            "split": "double_hung",
+            "at": 5.5,
             "id": "derived-main-w5-1",
             "wall": "main-w5",
             "why": "Derived by rule from front units; not photographic evidence."
           },
           {
             "kind": "window",
-            "width": 1,
-            "sill": 0,
-            "head": 7,
-            "split": "fixed",
-            "at": 7.0,
+            "width": 2,
+            "sill": 1,
+            "head": 8,
+            "split": "double_hung",
+            "at": 8.25,
             "id": "derived-main-w11-1",
             "wall": "main-w11",
             "why": "Derived by rule from front units; not photographic evidence."
           },
           {
-            "kind": "window",
-            "width": 1,
+            "kind": "door",
+            "at": 3.5,
+            "width": 3,
             "sill": 0,
             "head": 7,
-            "split": "fixed",
+            "panels": 1,
+            "id": "derived-service-garage-w1",
+            "wall": "garage-w1",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 2,
+            "sill": 1,
+            "head": 8,
+            "split": "double_hung",
             "at": 13.25,
             "id": "derived-garage-w1-1",
             "wall": "garage-w1",
@@ -1684,7 +1686,7 @@
             "sill": 5,
             "head": 8,
             "split": "double_hung",
-            "at": 9.0,
+            "at": 7.75,
             "id": "derived-upper-w3-1",
             "wall": "upper-w3",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1695,7 +1697,7 @@
             "sill": 5,
             "head": 8,
             "split": "double_hung",
-            "at": 7.0,
+            "at": 8.25,
             "id": "derived-upper-w9-1",
             "wall": "upper-w9",
             "why": "Derived by rule from front units; not photographic evidence."

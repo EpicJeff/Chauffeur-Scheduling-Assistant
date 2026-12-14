@@ -5,6 +5,7 @@ Coordinates in the trace are feet from its front-left origin. No network, store,
 Library download, generated-house path or renderer-specific records are used.
 """
 import argparse
+from collections import Counter
 from copy import deepcopy
 import json
 from math import ceil, hypot
@@ -12,21 +13,25 @@ from pathlib import Path
 from statistics import median
 import subprocess
 import sys
+from uuid import NAMESPACE_URL, uuid5
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.twin_plan import normalize
 
 
 DERIVED_OPENINGS_RULE = (
-    'Derived by rule, not photographic evidence: reuse each storey\'s front window '
+    'Derived by rule, not photographic evidence: use the most common front window '
+    'width on the same storey, excluding sidelights, transoms and widths under 2 ft; '
+    'otherwise use the house\'s most common window at least 2.5 ft wide, or a 3 ft '
+    'by 4.5 ft unit if none exists. Ties use the first evidenced unit. Reuse its '
     'width, sill, head, grille and trim, with singles by default (pairs only on runs '
     'at least 14 ft); centre the front rhythm on eligible exterior runs, round its '
     'spacing up to respect one opening per 10 ft, and stack matching storeys. Keep '
     '2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings '
     'and every stretch line at all nine minimum/authored/maximum fits allowed '
     'by the template; record clearance '
-    'exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one smallest front '
-    'window per exposed garage side/rear and one 3 ft non-street service door; '
+    'exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one '
+    'storey window per exposed garage side/rear and one 3 ft non-street service door; '
     'shared walls stay blank. Mirror an evidenced gable vent only onto a matching '
     'gable end. Shutters stay on the evidenced front only. Every addition is '
     'flagged derived=rule here and explained in the ordinary plan why field.'
@@ -167,30 +172,32 @@ def derive_openings(trace):
         openings.setdefault(w['id'], []).append(o)
         trace['estimates'].append(f'Derived opening {o["id"]} on {w["id"]}: rule, not photo evidence.')
 
+    def eligible(o, minimum):
+        return (o['kind'] == 'window' and o['width'] >= minimum
+                and not any(word in o['id'].lower() for word in ('sidelight', 'transom')))
+
+    def common(rows):
+        counts = Counter(o['width'] for _, o in rows)
+        return max(rows, key=lambda row: counts[row[1]['width']])[1]
+
+    house_windows = [(w, o) for w in walls for o in openings.get(w['id'], [])
+                     if eligible(o, 2.5)]
     units, rhythms = {}, {}
     for level in levels:
-        front = [(w, o) for w in walls if w['level'] == level and not is_garage(w)
-                 and w['from'][1] == w['to'][1] and w['from'][0] < w['to'][0]
-                 for o in openings.get(w['id'], []) if o['kind'] == 'window']
-        if not front:
-            # Two disjoint upper volumes can be recorded as separate levels
-            # at one elevation. The evidenced dormer supplies that storey's
-            # unit for an otherwise unphotographed rear upper box.
-            front = [(w, o) for w in walls
-                     if levels[w['level']]['elevation'] == levels[level]['elevation']
-                     and not is_garage(w) and w['from'][1] == w['to'][1]
-                     and w['from'][0] < w['to'][0]
-                     for o in openings.get(w['id'], []) if o['kind'] == 'window']
-        if not front:
-            raise ValueError('Derivation requires a front window unit on '+level)
-        original = min((o for _, o in front), key=lambda o: o['width'])
+        # Separate wall volumes at the same elevation belong to one storey.
+        front = [(w, o) for w in walls
+                 if levels[w['level']]['elevation'] == levels[level]['elevation']
+                 and not is_garage(w) and w['from'][1] == w['to'][1]
+                 and w['from'][0] < w['to'][0]
+                 for o in openings.get(w['id'], []) if eligible(o, 2)]
+        original = (common(front) if front else common(house_windows) if house_windows else
+                    dict(kind='window', width=3, sill=3, head=7.5, panels=1))
         units[level] = {k: deepcopy(v) for k, v in original.items()
                         if k not in ('id', 'at', 'shutters', 'why', 'derived')}
         gaps = [abs(a['at']-b['at']) for w in walls
                 for a, b in zip(sorted([o for fw, o in front if fw['id'] == w['id']], key=lambda o: o['at']),
                                 sorted([o for fw, o in front if fw['id'] == w['id']], key=lambda o: o['at'])[1:])]
         rhythms[level] = median(gaps) if gaps else original['width']+1
-    smallest = min(units.values(), key=lambda o: (o['width'], o['head']-o['sill']))
 
     def candidates(w, target):
         return sorted([i/4 for i in range(ceil(length(w)*4)+1)], key=lambda x: (abs(x-target), x))
@@ -207,7 +214,7 @@ def derive_openings(trace):
             if not fits(w, o):
                 continue
             openings.setdefault(w['id'], []).append(o)
-            possible = any(fits(w, dict(smallest, at=p)) for p in candidates(w, length(w)/2))
+            possible = any(fits(w, dict(units[w['level']], at=p)) for p in candidates(w, length(w)/2))
             openings[w['id']].pop()
             if possible:
                 add(w, o, 'service-'+w['id']); service = True; break
@@ -251,14 +258,14 @@ def derive_openings(trace):
             spacing = ceil(10/rhythm)*rhythm
             for centre in candidates(w, length(w)/2):
                 ats = [centre+(j-(n-1)/2)*spacing for j in range(n)]
-                if all(fits(v, dict(smallest if is_garage(v) else units[v['level']], at=at))
+                if all(fits(v, dict(units[v['level']], at=at))
                        for v in group for at in ats):
                     chosen = ats; break
             if chosen:
                 break
         for v in group:
             for i, at in enumerate(chosen):
-                add(v, dict(smallest if is_garage(v) else units[v['level']], at=at), f'{v["id"]}-{i+1}')
+                add(v, dict(units[v['level']], at=at), f'{v["id"]}-{i+1}')
             if not chosen:
                 skipped[v['id']] = (f'Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch '
                                      f'clearance at all nine fits (shortest run {min_length:.2f} ft).')
@@ -393,19 +400,21 @@ def compile_trace(trace):
 
 
 def refresh_house_exports(template, directory):
-    """Regenerate existing demo envelopes with the shipped JS stretch function."""
+    """Export every authored house; retain the proof's three demo sizes."""
+    directory.mkdir(parents=True, exist_ok=True)
+    fits = [0, -.2, .2] if template['id'] == 'suburban_1990s_a' else [0]
     script = r"""
 import {readFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
 registerHooks({load(url,ctx,next){return url.startsWith('file:')&&url.endsWith('.js')
  ? {...next(url,{...ctx,format:'module'}),format:'module'} : next(url,ctx);}});
-const {url,template:t}=JSON.parse(readFileSync(0,'utf8'));
+const {url,template:t,fits}=JSON.parse(readFileSync(0,'utf8'));
 const {stretchPlan}=await import(url);
-console.log(JSON.stringify([0,-.2,.2].map(f=>stretchPlan(t.plan,t.stretch,[f*t.frontage_ft,0]))));
+console.log(JSON.stringify(fits.map(f=>stretchPlan(t.plan,t.stretch,[f*t.frontage_ft,0]))));
 """
     url = (Path(__file__).resolve().parents[1] / 'static/twin/neighbourhood/templates.js').as_uri()
     result = subprocess.run(['node', '--input-type=module', '-e', script],
-                            input=json.dumps(dict(url=url, template=template)),
+                            input=json.dumps(dict(url=url, template=template, fits=fits)),
                             capture_output=True, text=True, encoding='utf-8', check=True, timeout=30)
     documents = []
     for suffix, plan in zip(('', '_s080', '_s120'), json.loads(result.stdout)):
@@ -413,8 +422,24 @@ console.log(JSON.stringify([0,-.2,.2].map(f=>stretchPlan(t.plan,t.stretch,[f*t.f
         if notes or normalized != plan:
             raise ValueError('Stretched export needs repair: ' + '; '.join(notes))
         path = directory / f'neighbourhood_template_{template["id"]}{suffix}.house.json'
-        document = json.loads(path.read_text(encoding='utf-8'))
+        document = (json.loads(path.read_text(encoding='utf-8')) if path.exists() else dict(
+            format='chauffeur-house', format_version=1,
+            id=uuid5(NAMESPACE_URL, 'chauffeur-demo:'+template['id']+suffix).hex,
+            name=f'Demo template {template["id"]} ' + {'': '100%', '_s080': '80%', '_s120': '120%'}[suffix],
+            created_at='2026-12-14T00:00:00Z', created_by=None, thumbnail=None,
+            summary=dict(building_count=len(plan['buildings']),
+                         room_count=sum(len(b.get('rooms', [])) for b in plan['buildings']))))
         document['model'] = plan
+        body = plan['buildings'][0]
+        roof = max(body['roof']['sections'],
+                   key=lambda s: (s['rect'][2]-s['rect'][0])*(s['rect'][3]-s['rect'][1]))
+        document.setdefault('state', dict(
+            place=dict(buildings=[dict(id=body['id'], name=body['name'], kind='main_house',
+                shell=dict(storeys=len({l['elevation'] for l in body['levels']}),
+                           wall_height=body['levels'][0]['ceiling'], roof=roof['kind'],
+                           pitch=roof['pitch'], door_side='front'))],
+                lot=dict(front_bearing_deg=180), photo_tags={}),
+            sources=[], page_roles=[], registrations=[]))
         document['size'] = 0
         for _ in range(4):
             document['size'] = len(json.dumps(document, ensure_ascii=False, allow_nan=False).encode('utf-8'))
@@ -428,7 +453,7 @@ def main():
     parser.add_argument('input', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--house-exports', type=Path,
-                        help='Refresh the three existing demo house envelopes in this directory (requires Node).')
+                        help='Export authored demo houses (and the proof\'s three sizes) here; requires Node.')
     parser.add_argument('--derive-openings', action='store_true',
                         help='Apply the side/rear rule and refresh its attributed source trace too.')
     args = parser.parse_args()

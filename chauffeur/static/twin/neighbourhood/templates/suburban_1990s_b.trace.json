@@ -1,7 +1,7 @@
 {
   "id": "suburban_1990s_b",
   "class": "L",
-  "max_stretch": 0.04,
+  "max_stretch": 0.03635,
   "source": {
     "kind": "osm",
     "url": "https://www.openstreetmap.org/way/370800343",
@@ -50,10 +50,13 @@
   ],
   "stretch": {
     "x": [
-      38
+      37.5,
+      38.375,
+      59.75
     ],
     "y": [
-      21
+      18.1,
+      32.8
     ]
   },
   "materials": {
@@ -407,10 +410,10 @@
     "garage-w2": [
       {
         "kind": "window",
-        "width": 1,
-        "sill": 0,
-        "head": 7,
-        "split": "fixed",
+        "width": 5.5,
+        "sill": 2,
+        "head": 6.5,
+        "split": "double_hung",
         "at": 17.25,
         "id": "derived-garage-w2-1",
         "derived": "rule"
@@ -419,7 +422,7 @@
     "main-w2": [
       {
         "kind": "slider",
-        "at": 12.5,
+        "at": 16.5,
         "width": 6,
         "sill": 0,
         "head": 6.666666666666667,
@@ -429,37 +432,16 @@
       },
       {
         "kind": "window",
-        "width": 1,
-        "sill": 0,
-        "head": 7,
-        "split": "fixed",
-        "at": 8.0,
+        "width": 5.5,
+        "sill": 2,
+        "head": 6.5,
+        "split": "double_hung",
+        "at": 23.25,
         "id": "derived-main-w2-1",
         "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 1,
-        "sill": 0,
-        "head": 7,
-        "split": "fixed",
-        "at": 27.5,
-        "id": "derived-main-w2-2",
-        "derived": "rule"
       }
     ],
-    "garage-w1": [
-      {
-        "kind": "window",
-        "width": 1,
-        "sill": 0,
-        "head": 7,
-        "split": "fixed",
-        "at": 3.0,
-        "id": "derived-garage-w1-1",
-        "derived": "rule"
-      }
-    ],
+    "garage-w1": [],
     "garage-w3": [
       {
         "kind": "door",
@@ -473,11 +455,11 @@
       },
       {
         "kind": "window",
-        "width": 1,
-        "sill": 0,
-        "head": 7,
-        "split": "fixed",
-        "at": 15.75,
+        "width": 5.5,
+        "sill": 2,
+        "head": 6.5,
+        "split": "double_hung",
+        "at": 17.5,
         "id": "derived-garage-w3-1",
         "derived": "rule"
       }
@@ -485,21 +467,21 @@
     "main-w1": [
       {
         "kind": "window",
-        "width": 1,
-        "sill": 0,
-        "head": 7,
-        "split": "fixed",
-        "at": 9.0,
+        "width": 5.5,
+        "sill": 2,
+        "head": 6.5,
+        "split": "double_hung",
+        "at": 6.75,
         "id": "derived-main-w1-1",
         "derived": "rule"
       },
       {
         "kind": "window",
-        "width": 1,
-        "sill": 0,
-        "head": 7,
-        "split": "fixed",
-        "at": 28.5,
+        "width": 5.5,
+        "sill": 2,
+        "head": 6.5,
+        "split": "double_hung",
+        "at": 31.75,
         "id": "derived-main-w1-2",
         "derived": "rule"
       }
@@ -507,21 +489,21 @@
     "upper-w5": [
       {
         "kind": "window",
-        "width": 3.5,
+        "width": 6,
         "sill": 2,
         "head": 6.5,
         "split": "double_hung",
-        "at": 9.0,
+        "at": 6.75,
         "id": "derived-upper-w5-1",
         "derived": "rule"
       },
       {
         "kind": "window",
-        "width": 3.5,
+        "width": 6,
         "sill": 2,
         "head": 6.5,
         "split": "double_hung",
-        "at": 28.5,
+        "at": 31.75,
         "id": "derived-upper-w5-2",
         "derived": "rule"
       }
@@ -529,32 +511,22 @@
     "upper-w6": [
       {
         "kind": "window",
-        "width": 3.5,
+        "width": 6,
         "sill": 2,
         "head": 6.5,
         "split": "double_hung",
-        "at": 8.0,
+        "at": 23.25,
         "id": "derived-upper-w6-1",
-        "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 3.5,
-        "sill": 2,
-        "head": 6.5,
-        "split": "double_hung",
-        "at": 27.5,
-        "id": "derived-upper-w6-2",
         "derived": "rule"
       }
     ],
     "main-w3": [
       {
         "kind": "window",
-        "width": 1,
-        "sill": 0,
-        "head": 7,
-        "split": "fixed",
+        "width": 5.5,
+        "sill": 2,
+        "head": 6.5,
+        "split": "double_hung",
         "at": 6.0,
         "id": "derived-main-w3-1",
         "derived": "rule"
@@ -563,32 +535,22 @@
     "upper-w7": [
       {
         "kind": "window",
-        "width": 3.5,
+        "width": 6,
         "sill": 2,
         "head": 6.5,
         "split": "double_hung",
-        "at": 4.5,
+        "at": 15.5,
         "id": "derived-upper-w7-1",
         "derived": "rule"
       },
       {
         "kind": "window",
-        "width": 3.5,
+        "width": 6,
         "sill": 2,
         "head": 6.5,
         "split": "double_hung",
-        "at": 18.0,
+        "at": 29.5,
         "id": "derived-upper-w7-2",
-        "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 3.5,
-        "sill": 2,
-        "head": 6.5,
-        "split": "double_hung",
-        "at": 31.5,
-        "id": "derived-upper-w7-3",
         "derived": "rule"
       }
     ]
@@ -769,10 +731,9 @@
     "Concrete flat-shake tile uses nearest authored cedar_shake_roof; segmental garage heads use rectangular raised-panel doors. No basement or unseen additions.",
     "Sidelights use fixed window records. Brick columns use ordinary square columns; no masonry arch is representable.",
     "No raised main floor or steps are evidenced; grade is flat in the plan, omitting the photographed street slope.",
-    "max_stretch 0.04: x=38 occupies the short blank run between garage and living windows/upper hip; y=21 crosses only continuous side walls and main/garage roof runs. The narrow front gap limits x compression.",
+    "max_stretch 0.03635: source x cuts 37.5, 38.375, 59.75 share compression across blank strips between junction-chimney x36.5 and living-pair x40.25, and sidelight-right x58.75 and porch column x62. Two cuts in the first strip and one in the second permit at most 2.625/72.2 with 1 ft clearance at every fit. Source y cuts 18.1, 32.8 clear chimney/roof ends and could accommodate 20%; the shared scalar is X-limited. Evidenced apertures and breaks remain fixed; derived openings are regenerated after cuts.",
     "Derived opening derived-service-garage-w3 on garage-w3: rule, not photo evidence.",
     "Derived opening derived-patio-main-w2 on main-w2: rule, not photo evidence.",
-    "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-garage-w2-1 on garage-w2: rule, not photo evidence.",
     "Derived opening derived-garage-w3-1 on garage-w3: rule, not photo evidence.",
     "Derived opening derived-main-w1-1 on main-w1: rule, not photo evidence.",
@@ -780,18 +741,16 @@
     "Derived opening derived-upper-w5-1 on upper-w5: rule, not photo evidence.",
     "Derived opening derived-upper-w5-2 on upper-w5: rule, not photo evidence.",
     "Derived opening derived-main-w2-1 on main-w2: rule, not photo evidence.",
-    "Derived opening derived-main-w2-2 on main-w2: rule, not photo evidence.",
     "Derived opening derived-upper-w6-1 on upper-w6: rule, not photo evidence.",
-    "Derived opening derived-upper-w6-2 on upper-w6: rule, not photo evidence.",
     "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
     "Derived opening derived-upper-w7-1 on upper-w7: rule, not photo evidence.",
-    "Derived opening derived-upper-w7-2 on upper-w7: rule, not photo evidence.",
-    "Derived opening derived-upper-w7-3 on upper-w7: rule, not photo evidence."
+    "Derived opening derived-upper-w7-2 on upper-w7: rule, not photo evidence."
   ],
-  "derived_openings_rule": "Derived by rule, not photographic evidence: reuse each storey's front window width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings and every stretch line at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one smallest front window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
+  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window width on the same storey, excluding sidelights, transoms and widths under 2 ft; otherwise use the house's most common window at least 2.5 ft wide, or a 3 ft by 4.5 ft unit if none exists. Ties use the first evidenced unit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings and every stretch line at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
   "gable_openings": [],
   "derived_openings_skipped": {
-    "upper-w0": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 4.61 ft).",
+    "garage-w1": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 6.00 ft).",
+    "upper-w0": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 5.75 ft).",
     "upper-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "upper-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
   }
