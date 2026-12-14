@@ -21,6 +21,27 @@ const section=()=>document.querySelector('[data-mode-key="sound"]');
 check('no mode bar means no sound mount',()=>{
  assert.equal(mountSound({}),null);
 });
+check('live stops before sound: remove owned strips and retain static strips',async()=>{
+ for(const staticStrip of [false,true]){
+  localStorage.clear();writeSoundPrefs({on:false,volume:.4,music:true});
+  let strip;
+  if(staticStrip){
+   strip=document.createElement('fieldset');strip.id='twin-modes';document.getElementById('twin-controls').append(strip);
+  }
+  const t=await rig({devices:[]}),sound=mountSound(t.view);
+  strip=document.getElementById('twin-modes');
+  try{
+   await press(button('sound'));assert.ok(section());
+   t.live.stop();
+   assert.equal(document.getElementById('twin-modes'),strip,'sound keeps the strip until its own stop');
+   assert.ok(button('sound'));assert.ok(section());
+   sound.stop();
+   assert.equal(document.getElementById('twin-modes'),staticStrip?strip:null);
+   assert.equal(document.getElementById('twin-mode-key'),null);
+   assert.equal(strip.querySelector('button'),null);
+  }finally{sound?.stop();t.cleanup();strip.remove();}
+ }
+});
 check('Sound follows visual buttons and stays outside All, solo, storage and names',async()=>{
  localStorage.clear();writeSoundPrefs({on:false,volume:.4,music:true});
  const t=await rig({devices:[]});const sound=mountSound(t.view);

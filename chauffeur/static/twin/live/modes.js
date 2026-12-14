@@ -29,7 +29,7 @@ const MODE_ICONS = {all: 'layers', lights: 'lightbulb', climate: 'thermometer', 
 // or its storage. Per-view ownership survives live-layer retries/remounts.
 const controlStates = new WeakMap();
 function controlState(view) {
-  if (!controlStates.has(view)) controlStates.set(view, {controls: new Map(), key: null, visualSections: null});
+  if (!controlStates.has(view)) controlStates.set(view, {controls: new Map(), key: null, visualSections: null, ownsStrip: false});
   return controlStates.get(view);
 }
 export function modeControlSections(view) {
@@ -71,7 +71,10 @@ export function registerModeControl(view, control) {
     stop() {
       button.removeEventListener('click', control.toggle); button.remove();
       state.controls.delete(control.id); state.key?.update();
-      if (!state.controls.size && !state.visualSections) { state.key?.stop(); state.key = null; }
+      if (!state.controls.size && !state.visualSections) {
+        state.key?.stop(); state.key = null;
+        if (state.ownsStrip) { strip.remove(); state.ownsStrip = false; }
+      }
     }};
 }
 
@@ -103,7 +106,7 @@ export function mountModes(view, live) {
   const existingStrip = document.getElementById('twin-modes');
   const strip = existingStrip || document.createElement('fieldset'); strip.id = 'twin-modes';
   if (!strip.querySelector('legend')) {
-    const legend = document.createElement('legend'); legend.textContent = 'Show'; strip.prepend(legend);
+    const legend = document.createElement('legend'); legend.textContent = 'Show'; strip.insertBefore(legend, strip.firstChild || null);
   }
   const buttons = new Map();
   for (const mode of modes()) {
@@ -164,6 +167,7 @@ export function mountModes(view, live) {
   const context = {view, live, warm, overlays, modeIds: ids, lighting(on) { view.setLiveLamps?.(on); rig.show(on); }};
   for (const definition of modes()) if (definition.mount) effects.set(definition.id, definition.mount(context));
   const controls = controlState(view);
+  controls.ownsStrip ||= !existingStrip;
   const visualSections = () => modes().filter(mode => enabled.has(mode.id)).map(mode => ({
     id: mode.id, icon: mode.icon || MODE_ICONS[mode.id], name: mode.label,
     key: mode.id === 'lights' ? {items: [], note: rig.overflow() ? 'Some lights are shown as glow only on this tier' : ''}
@@ -614,7 +618,9 @@ export function mountModes(view, live) {
       if (controls.controls.size) modeKey.update();
       else { modeKey.stop(); if (controls.key === modeKey) controls.key = null; }
       for (const button of buttons.values()) button.remove();
-      if (!existingStrip && !controls.controls.size) strip.remove();
+      if (controls.ownsStrip && !controls.controls.size && !controls.visualSections) {
+        strip.remove(); controls.ownsStrip = false;
+      }
       climateLabels.remove();
       view.scene.removeEventListener('twinfixturemodelsrebuilt', fixtureRebuilt);
       for (const id of enabled) registry.get(id)?.leave?.(context);

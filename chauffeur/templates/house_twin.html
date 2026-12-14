@@ -280,6 +280,7 @@
     @media (max-width:800px) { #twin-path { max-width:calc(100vw - 32px); } #twin-controls { top:142px; right:16px; max-width:calc(100vw - 32px); } html[data-twin-wall] #twin-controls { top:72px; } }
     /* Shared mode toggles, centred at the top; hold or Shift+Enter solos a mode. */
     #twin-controls #twin-modes { position:fixed; left:50%; top:86px; transform:translateX(-50%); z-index:47; flex-wrap:nowrap; }
+    #twin-controls #twin-modes:not(:has(button)) { display:none; }
     html[data-twin-wall] #twin-controls #twin-modes { top:16px; }
     #twin-modes button { position:relative; min-width:48px; padding:6px 12px; display:inline-flex; align-items:center; justify-content:center; }
     #twin-modes button svg { width:22px; height:22px; flex:none; }
@@ -307,7 +308,7 @@
     #twin-mode-key #twin-sound-volume-label { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--twinTextDim); font-weight:400; }
     #twin-mode-key #twin-sound-volume { width:100px; min-height:44px; accent-color:var(--twinSelected); }
     #twin-mode-key #twin-sound-music[aria-pressed="true"] { background:var(--twinSelected); color:var(--twinSelectedText); }
-    #twin-mode-key #twin-sound-music-status { display:block; margin-top:7px; color:var(--twinTextDim); }
+    #twin-mode-key #twin-sound-music-status { display:block; margin-top:7px; color:var(--twinTextDim); overflow-wrap:anywhere; }
     #twin-mode-key #twin-sound-music-status[hidden] { display:none; }
     @media (max-width:480px) {
       #twin-controls #twin-modes { box-sizing:border-box; min-width:0; max-width:calc(100vw - 16px); gap:2px; overflow-x:auto; }
