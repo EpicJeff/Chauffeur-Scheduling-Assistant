@@ -29,9 +29,12 @@ export function templateFootprint(t) {
 // Rectangle, L, T or U describe gross massing: collapse steps shallower than
 // 3 ft, then drop points within 1 ft of a straight run. Inside corners: none, one, or
 // two. A U's two share the notch floor. Opposite-facing concavities describe
-// two offset legs (also L); a T's concavities face the same bar. null when
-// the outline is not rectilinear or has more corners.
+// two offset legs (also L); a T's concavities face the same bar. An otherwise
+// unclassified detailed outline gets one bounded secondary-offset retry.
 export function outlineClass(outline) {
+  return classifyOutline(outline);
+}
+function classifyOutline(outline, shallow = 3, expanded = false) {
   if (!Array.isArray(outline) || outline.length < 4 || !outline.every(point)) return null;
   const p = outline.map(v => [...v]);
   if (p.length > 1 && p[0].every((n, k) => Math.abs(n - p.at(-1)[k]) < EPS)) p.pop();
@@ -49,7 +52,7 @@ export function outlineClass(outline) {
     for (let i = 0; i < p.length; i++) {
       const [a,b,c,d] = [0,1,2,3].map(j => p[(i+j)%p.length]);
       const axis = Math.abs(a[0]-b[0]) < EPS ? 1 : 0, along = 1-axis;
-      if (Math.abs(a[axis]-b[axis]) >= 3-EPS || Math.abs(a[along]-b[along]) > EPS
+      if (Math.abs(a[axis]-b[axis]) >= shallow-EPS || Math.abs(a[along]-b[along]) > EPS
         || Math.abs(b[axis]-c[axis]) > EPS || Math.abs(c[along]-d[along]) > EPS
         || Math.abs(a[axis]-d[axis]) > EPS) continue;
       for (const j of [(i+1)%p.length,(i+2)%p.length].sort((a,b)=>b-a)) p.splice(j,1);
@@ -62,7 +65,7 @@ export function outlineClass(outline) {
       const depth = Math.abs(c[axis]-b[axis]);
       // Same-direction parallel runs form a shallow offset. Opposing runs
       // bound a notch's width, which says nothing about its depth.
-      if (depth >= 3-EPS || Math.abs(a[axis]-b[axis]) > EPS || Math.abs(c[axis]-d[axis]) > EPS
+      if (depth >= shallow-EPS || Math.abs(a[axis]-b[axis]) > EPS || Math.abs(c[axis]-d[axis]) > EPS
         || (b[along]-a[along])*(d[along]-c[along]) <= 0) continue;
       if (Math.abs(b[along]-a[along]) <= Math.abs(d[along]-c[along])) a[axis] = b[axis] = c[axis];
       else c[axis] = d[axis] = b[axis];
@@ -85,7 +88,13 @@ export function outlineClass(outline) {
   });
   if (inner.length === 0) return 'rectangle';
   if (inner.length === 1) return 'L';
-  if (inner.length !== 2) return null;
+  if (inner.length !== 2) {
+    // Detailed real outlines can add one modest rear offset to otherwise
+    // ordinary massing. Retry only an unclassifiable outline, and only with
+    // a small relative tolerance. Already classified 3 ft notches survive.
+    const r = bounds(outline), tolerance = Math.min(4.5, .1*Math.min(r[2]-r[0], r[3]-r[1]));
+    return !expanded && tolerance > shallow ? classifyOutline(outline, tolerance, true) : null;
+  }
   if (Math.abs(inner[0] - inner[1]) === 1 || Math.abs(inner[0] - inner[1]) === p.length - 1) return 'U';
   const facing = inner.map(i => {
     const v=p[i], a=p[(i+p.length-1)%p.length], b=p[(i+1)%p.length];

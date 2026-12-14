@@ -283,6 +283,7 @@ Approved by the owner in the chat with this addition. Every template is traced f
   - real footprints from OpenStreetMap building outlines in post-1980 subdivisions, traced at survey quality (ODbL, attributed);
   - elevations read from public-domain, CC0 or CC-BY street photos (Wikimedia Commons; attributed);
   - US government designs where published (for example DOE Zero Energy Ready and Solar Decathlon houses).
+  - **Widened for post-2000 houses (owner, 2026-12-13).** Commons has almost no whole-front photos of 2000-2020 tract houses, and newer OSM outlines are often plain boxes. So photos may also come from Flickr (CC-BY or CC0 only) and US government case studies, and outlines from open county or regional footprint layers (licence recorded). Where no single house has both, a photo and an outline of the same plan in the same tract may be paired; the match is argued in the sources report and the template's `source.note` says "matched, not same house". Every other line of the quality bar stands. If this still falls short, the owner may supply street photos.
 - **Older sources.** Public-domain mail-order plan books (1908 to 1940), Library of Congress HABS measured drawings, and post-war small-house plan books.
 - A style with no usable modern source is flagged to the owner, never filled in by invention.
 - The gallery shows each template beside its source footprint and photo or elevation.

@@ -23,7 +23,8 @@ DERIVED_OPENINGS_RULE = (
     'at least 14 ft); centre the front rhythm on eligible exterior runs, round its '
     'spacing up to respect one opening per 10 ft, and stack matching storeys. Keep '
     '2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings '
-    'and every stretch line at all nine 80/100/120 percent fits; record clearance '
+    'and every stretch line at all nine minimum/authored/maximum fits allowed '
+    'by the template; record clearance '
     'exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one smallest front '
     'window per exposed garage side/rear and one 3 ft non-street service door; '
     'shared walls stay blank. Mirror an evidenced gable vent only onto a matching '
@@ -41,9 +42,11 @@ def source_walls(trace):
             pieces = trace.get('wall_segments', {}).get(wid, [dict(
                 **{'from': start}, to=loop['outline'][(i+1) % len(loop['outline'])], exterior=True)])
             for j, piece in enumerate(pieces):
-                walls.append(dict(id=wid if j == 0 else f'{wid}-{j}',
+                piece_id = wid if j == 0 else f'{wid}-{j}'
+                walls.append(dict(id=piece_id,
                                   level=loop.get('level', loop['id']),
-                                  height=loop.get('height', loop.get('ceiling')),
+                                  height=trace.get('wall_heights', {}).get(piece_id,
+                                      trace.get('wall_heights', {}).get(wid, loop.get('height', loop.get('ceiling')))),
                                   **deepcopy(piece)))
     return walls
 
@@ -52,7 +55,7 @@ def derive_openings(trace):
     """Derive repeatable side/rear records, without altering front evidence.
 
     Traces use a street-facing minimum-Y front. Garage loops are identified by
-    their ordinary sunken room floors, rather than template-specific wall ids.
+    sunken room floors or evidenced garage doors, never template-specific ids.
     Candidate placements must survive all nine fits before they are accepted;
     the runtime stretch and the renderer need no knowledge of this rule.
     """
@@ -69,13 +72,19 @@ def derive_openings(trace):
               for loop in trace.get('wall_loops', trace['levels'])
               for r in trace.get('rooms', [])
               if r.get('floor_offset_ft', 0) < 0 and r['polygon'] == loop['outline']}
+    # A garage can share the main floor's grade. Its evidenced garage opening
+    # identifies the loop just as reliably as a negative room floor offset.
+    for wall, rows in openings.items():
+        if any(o['kind'] == 'garage' for o in rows):
+            garage.setdefault(wall.split('-w')[0], 0)
     is_garage = lambda w: w['id'].split('-w')[0] in garage
     floor = lambda w: garage.get(w['id'].split('-w')[0], 0) + levels[w['level']]['elevation']
     length = lambda w: hypot(w['to'][0]-w['from'][0], w['to'][1]-w['from'][1])
     wpoint = lambda w, at: [w['from'][k]+(w['to'][k]-w['from'][k])*at/length(w) for k in (0, 1)]
     width = max(p[0] for p in trace['footprint'])-min(p[0] for p in trace['footprint'])
     depth = max(p[1] for p in trace['footprint'])-min(p[1] for p in trace['footprint'])
-    deltas = [(x*width, y*depth) for x in (0, -.2, .2) for y in (0, -.2, .2)]
+    limit = trace.get('max_stretch', .25)
+    deltas = [(x*width, y*depth) for x in (0, -limit, limit) for y in (0, -limit, limit)]
 
     def move(p, delta):
         return [p[k] + sum(p[k] > cut+1e-8 for cut in trace['stretch'][axis])
@@ -90,6 +99,8 @@ def derive_openings(trace):
         if s['kind'] == 'gable':
             k = 1 if s['ridge'] == 'x' else 0
             return plate + min(p[k]-rect[k], rect[k+2]-p[k])*pitch
+        if s['kind'] == 'hip':
+            return plate + min(p[0]-x0, x1-p[0], p[1]-y0, y1-p[1])*pitch
         if s['kind'] == 'shed':
             k = 0 if s['low_side'][0] == 'x' else 1
             distance = p[k]-rect[k] if s['low_side'][1] == '0' else rect[k+2]-p[k]
@@ -162,6 +173,15 @@ def derive_openings(trace):
                  and w['from'][1] == w['to'][1] and w['from'][0] < w['to'][0]
                  for o in openings.get(w['id'], []) if o['kind'] == 'window']
         if not front:
+            # Two disjoint upper volumes can be recorded as separate levels
+            # at one elevation. The evidenced dormer supplies that storey's
+            # unit for an otherwise unphotographed rear upper box.
+            front = [(w, o) for w in walls
+                     if levels[w['level']]['elevation'] == levels[level]['elevation']
+                     and not is_garage(w) and w['from'][1] == w['to'][1]
+                     and w['from'][0] < w['to'][0]
+                     for o in openings.get(w['id'], []) if o['kind'] == 'window']
+        if not front:
             raise ValueError('Derivation requires a front window unit on '+level)
         original = min((o for _, o in front), key=lambda o: o['width'])
         units[level] = {k: deepcopy(v) for k, v in original.items()
@@ -178,7 +198,8 @@ def derive_openings(trace):
     # One service door on an exposed non-street garage wall, before placing
     # that wall's window, so both retain full corner and mutual clearances.
     garage_rears = [w for w in walls if is_garage(w) and w['exterior'] and
-                    w['from'][1] == w['to'][1] and not openings.get(w['id']) and length(w) >= 7]
+                    not (w['from'][1] == w['to'][1] and w['from'][0] < w['to'][0])
+                    and not openings.get(w['id']) and length(w) >= 7]
     service = False
     for w in sorted(garage_rears, key=length):
         for at in candidates(w, 3.5):
@@ -287,7 +308,7 @@ def compile_trace(trace):
             wid = f'{loop["id"]}-w{i}'
             wall = dict(id=wid, level=loop.get('level', loop['id']), **{'from': point(start)},
                         to=point(loop['outline'][(i+1) % len(loop['outline'])]),
-                        height=loop.get('height', loop.get('ceiling')), thickness=.5, exterior=True)
+                        height=trace.get('wall_heights', {}).get(wid, loop.get('height', loop.get('ceiling'))), thickness=.5, exterior=True)
             if wid in trace.get('cladding_split', {}):
                 wall['cladding_split'] = deepcopy(trace['cladding_split'][wid])
             b['walls'].append(wall)
@@ -305,6 +326,25 @@ def compile_trace(trace):
                                 'from': point(piece['from']), 'to': point(piece['to']),
                                 'exterior': piece['exterior']})
         b['walls'][index:index+1] = replacement
+    for wall in b['walls']:
+        if wall['id'] in trace.get('wall_heights', {}):
+            wall['height'] = trace['wall_heights'][wall['id']]
+        if not wall['exterior']:
+            wall.pop('cladding_split', None)
+        elif wall['id'] in trace.get('cladding_split', {}):
+            wall['cladding_split'] = deepcopy(trace['cladding_split'][wall['id']])
+    if trace.get('wall_footprints'):
+        # The connected editor's own mitres and slab-rim carriers; these are
+        # standard plan fields, not a second renderer geometry path.
+        from services.twin_model_graph import footprints
+        for level in b['levels']:
+            walls = [w for w in b['walls'] if w['level'] == level['id']]
+            points = sorted({tuple(w[k]) for w in walls for k in ('from', 'to')})
+            ids = {p: str(i) for i, p in enumerate(points)}
+            joined = [{**w, 'joints': [ids[tuple(w[k])] for k in ('from', 'to')]} for w in walls]
+            faces = footprints({ids[p]: list(p) for p in points}, joined)
+            for wall in walls:
+                wall['footprint'] = faces[wall['id']]
     for wall, openings in trace['openings'].items():
         b['openings'].extend({**deepcopy(o), 'wall': wall} for o in openings)
     for s in trace['roof_sections']:
