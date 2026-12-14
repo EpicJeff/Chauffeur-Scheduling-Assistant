@@ -91,6 +91,20 @@ check('Sound alone opens Legend once, keeps controls/listeners on status refresh
   assert.equal(document.querySelectorAll('[data-mode="sound"]').length,1);assert.equal(section().querySelector('#twin-sound-volume'),slider);
  }finally{sound?.stop();t.cleanup();}
 });
+check('music status scrolls only when hidden becomes shown, with optional scroll API',async()=>{
+ localStorage.clear();writeSoundPrefs({on:false,volume:.4,music:true});
+ const t=await rig({devices:[]}),sound=mountSound(t.view);
+ try{
+  await press(button('sound'));
+  const status=section().querySelector('output'),scrolls=[];
+  status.scrollIntoView=options=>{assert.equal(status.hidden,false);scrolls.push(options);};
+  soundStatus('');assert.deepEqual(scrolls,[]);
+  soundStatus('Song A');assert.deepEqual(scrolls,[{block:'nearest'}]);
+  soundStatus('Song B');assert.equal(scrolls.length,1);
+  soundStatus('');soundStatus('Song C');assert.equal(scrolls.length,2);
+  delete status.scrollIntoView;soundStatus('');assert.doesNotThrow(()=>soundStatus('Song D'));
+ }finally{sound.stop();t.cleanup();}
+});
 check('sound mounts before live modes; remembered on waits for gesture and does not open Legend',async()=>{
  localStorage.clear();writeSoundPrefs({on:true,volume:.6,music:true});localStorage.setItem(LEGEND_STORAGE_KEY,'false');
  const t=await rig({devices:[]});t.live.stop();
