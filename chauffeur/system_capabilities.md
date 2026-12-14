@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1134 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1135 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1135 (2026-12-14, node tests; manager look in Chrome on the demo street with suburban-sized lots, High and Low; NOT device-verified): 1990s suburban neighbours use the real plan that fits each lot best.**
+
+Design `docs/design/twin-neighbourhood.md` piece 4a "1990s suburban houses from real plans" ("Best fit, no growing"), plan tasks 44-45.
+
+- **Best fit per lot** (`static/twin/neighbourhood/templates.js` `pickTemplate`). Every template of the lot's style is ranked: least stretch beyond its own limit first (too small a lot counts double), then same footprint class (rectangle, L, T, U), then stretch plus area error, then id. Each axis is clamped to the plan's own max stretch, so a plan never stretches past its limit and never grows extra parts. A lot more than 10% below a plan's compression limit cannot take it. The pick no longer depends on a per-lot roll: the same lot size always gets the same plan.
+- **Near houses keep their size** (`types.js` `fitHouse`). The nearest (own) template houses take no extra instance scale, so doors, windows, piers and columns stay true; shared distant types keep the ±10% fit scale.
+- **Cost.** Dense suburban street: 366 template lots / 83 fallback (was 271 / 178); High 337,322 triangles / 23 draws, Low 57,019 / 8. Demo street with suburban-sized lots: 16 of 16 lots from real plans; the neighbourhood adds 20 draws / 33k triangles on High and 7 / 9k on Low.
+- **Tests:** `test_twin_neighbourhood_templates_js.py`, `test_twin_neighbourhood_types_js.py`, `test_twin_neighbourhood_view_js.py`, `test_twin_neighbourhood_template_proof_js.py`, `test_twin_gutter_geometry_js.py` (household geometry unchanged).
+- **Known gaps.** Lots much smaller than the 1990s plans (the stock demo street) still get volume houses. Shaded north-facing low roofs read very dark (renderer-wide ambient, not this change).
 
 **v2.499.1134 (2026-12-14, node tests including a mounted-view switch check; manager look in Chrome; NOT device-verified): the neighbourhood is behind an on/off switch, off by default.**
 
