@@ -10,7 +10,7 @@ import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, objectShown,
 // All geometry is in plan feet; only the returned root converts to metres.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { applyPartMaterials, modelMaterialKit, modelMaterialInputs, kitMaterial, materialSlot, materialKey, loadModel, disposeObject, cacheModelMaterials, currentMaterial, manifest, modelAssetKey, offsetSurfaceUvs, offsetSurfaceUvParts, alphaModeOf, copyMaterialParams } from './twin_library.js';
+import { applyPartMaterials, modelMaterialKit, modelMaterialInputs, kitMaterial, materialSlot, materialSlotAsset, materialKey, loadModel, disposeObject, cacheModelMaterials, currentMaterial, manifest, modelAssetKey, offsetSurfaceUvs, offsetSurfaceUvParts, alphaModeOf, copyMaterialParams } from './twin_library.js';
 import { postRef } from './porch_posts.js';
 import { porchRoofEdges, porchRoofFrame, rakeSides, alignedEndWall, framingLineAt, framingCornerAt, BEAM_WIDTH, BEAM_DEPTH } from './porch_beams.js';
 import { porchStairFrame, roomSide, stairRef } from './porch_stairs.js';
@@ -5319,8 +5319,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               : surroundRef;
 
             const addFpBattens = (bucket, slotRef) => {
-              const asset = materialKitFor({ siding: slotRef }).materials.siding?.asset
-                || materialKit.materials.siding?.asset;
+              const asset = materialSlotAsset(slotRef, 'siding', materialKit);
               if (asset !== 'board_and_batten') return;
               for (const { nx, nz, plane, triangles } of battenFaces.get(bucket)?.values() || []) {
                 const us = triangles.flatMap(t => t.map(p => p[0]));
@@ -5332,8 +5331,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 // lower/upper envelope, including roof ridges and slope breaks.
                 const extent = (rows, u) => {
                   const ys = [];
-                  for (const t of rows) for (let j = 0; j < 3; j++) {
-                    const a = t[j], b = t[(j + 1) % 3];
+                  for (const t of rows) for (let j = 0; j < t.length; j++) {
+                    const a = t[j], b = t[(j + 1) % t.length];
                     if (Math.abs(a[0] - u) < 1e-5) ys.push(a[1]);
                     if (Math.abs(b[0] - a[0]) > 1e-8 && u >= Math.min(a[0], b[0]) - 1e-5 && u <= Math.max(a[0], b[0]) + 1e-5) {
                       const f = Math.max(0, Math.min(1, (u - a[0]) / (b[0] - a[0])));
@@ -5344,26 +5343,60 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 };
                 for (let centre = start + .5; centre + .07 <= end + 1e-5; centre += 1) {
                   const left = centre - .07, right = centre + .07;
+                  // Subtract horizontal bands from each convex interval before
+                  // joining its profile: a roof valley can leave separate tips.
+                  const bands = [];
+                  if (nz > 0) {
+                    if (hasFirebox && left < fbW / 2 && right > -fbW / 2) bands.push([fbBot, fbTop]);
+                    if (parsed.mantel) {
+                      const top = floor + parsed.mantel.height_in / 12;
+                      bands.push([top - parsed.mantel.thick_in / 12, top]);
+                    }
+                    if (parsed.hearth && left < fbW / 2 + PORCH_FIREPLACE.hearthOverhangFt && right > -fbW / 2 - PORCH_FIREPLACE.hearthOverhangFt)
+                      bands.push([floor, floor + Math.max(1.5, parsed.hearth.raise_in) / 12]);
+                  }
+                  let ranges = [[-Infinity, Infinity]];
+                  for (const [bot, top] of bands) ranges = ranges.flatMap(([lo, hi]) =>
+                    top <= lo || bot >= hi ? [[lo, hi]] : [
+                      ...(bot > lo ? [[lo, bot]] : []), ...(top < hi ? [[top, hi]] : []),
+                    ]);
                   // Between triangle vertices the envelope is linear. Evaluate
                   // each interval using its own triangles so a roof step cannot
                   // pull its neighbour's batten above that neighbour's top.
                   const knots = [...new Set([left, right, ...us.filter(u => u > left + 1e-5 && u < right - 1e-5)])].sort((a, b) => a - b);
                   const profiles = [];
-                  let profile = null;
+                  let activeProfiles = new Map();
                   for (let k = 0; k + 1 < knots.length; k++) {
                     const a = knots[k], b = knots[k + 1], mid = (a + b) / 2;
                     const rows = triangles.filter(t => Math.min(...t.map(p => p[0])) <= mid && Math.max(...t.map(p => p[0])) >= mid);
-                    if (!rows.length) { profile = null; continue; }
+                    const previous = activeProfiles;
+                    activeProfiles = new Map();
+                    if (!rows.length) continue;
                     const lo = extent(rows, a), hi = extent(rows, b);
-                    // Keep disconnected Upper patches and roof steps separate;
-                    // an envelope must not bridge a missing section of face.
-                    if (!profile || Math.abs(profile.lower.at(-1)[1] - lo[0]) > 1e-4
-                      || Math.abs(profile.upper.at(-1)[1] - lo[1]) > 1e-4 || lo[1] - lo[0] <= 1e-5) {
-                      profile = { lower: [], upper: [] };
-                      profiles.push(profile);
+                    for (let r = 0; r < ranges.length; r++) {
+                      const [bot, top] = ranges[r];
+                      let poly = [[a, lo[0]], [b, hi[0]], [b, hi[1]], [a, lo[1]]];
+                      if (Number.isFinite(bot)) poly = clipPolyHalfPlane(poly, 0, -1, -bot);
+                      if (Number.isFinite(top)) poly = clipPolyHalfPlane(poly, 0, 1, top);
+                      if (poly.length < 3 || polyArea2D(poly) < 1e-6) continue;
+                      const xs = [...new Set(poly.map(p => p[0]))].sort((x, y) => x - y);
+                      const lower = [], upper = [];
+                      for (const u of xs) {
+                        const [low, high] = extent([poly], u);
+                        lower.push([u, low]); upper.push([u, high]);
+                      }
+                      // Join only across a shared vertical edge with positive
+                      // height, never across a gap, roof step or touching tip.
+                      let profile = previous.get(r);
+                      if (!profile || Math.abs(profile.lower.at(-1)[0] - lower[0][0]) > 1e-5
+                        || Math.abs(profile.lower.at(-1)[1] - lower[0][1]) > 1e-4
+                        || Math.abs(profile.upper.at(-1)[1] - upper[0][1]) > 1e-4 || upper[0][1] - lower[0][1] <= 1e-5) {
+                        profile = { lower: [], upper: [] };
+                        profiles.push(profile);
+                      }
+                      profile.lower.push(...lower); profile.upper.push(...upper);
+                      activeProfiles.set(r, profile);
                     }
-                    profile.lower.push([a, lo[0]], [b, hi[0]]);
-                    profile.upper.push([a, lo[1]], [b, hi[1]]);
                   }
                   if (!profiles.length) continue;
                   // Remove coincident and straight-line points introduced by box
@@ -5381,22 +5414,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                     }
                     return out;
                   };
-                  let polygons = profiles.map(({ lower, upper }) => [...simplify(lower), ...simplify(upper).reverse()]);
-                  // The porch-facing Upper normally starts above all of these;
-                  // subtract their bands too when an authored mantel is higher.
-                  if (nz > 0) {
-                    const bands = [];
-                    if (hasFirebox && left < fbW / 2 && right > -fbW / 2) bands.push([fbBot, fbTop]);
-                    if (parsed.mantel) {
-                      const top = floor + parsed.mantel.height_in / 12;
-                      bands.push([top - parsed.mantel.thick_in / 12, top]);
-                    }
-                    if (parsed.hearth && left < fbW / 2 + PORCH_FIREPLACE.hearthOverhangFt && right > -fbW / 2 - PORCH_FIREPLACE.hearthOverhangFt)
-                      bands.push([floor, floor + Math.max(1.5, parsed.hearth.raise_in) / 12]);
-                    for (const [bot, top] of bands) polygons = polygons.flatMap(poly => [
-                      clipPolyHalfPlane(poly, 0, 1, bot), clipPolyHalfPlane(poly, 0, -1, -top),
-                    ]).filter(poly => poly.length >= 3 && polyArea2D(poly) > 1e-6);
-                  }
+                  const polygons = profiles.map(({ lower, upper }) => [...simplify(lower), ...simplify(upper).reverse()]);
                   for (const poly of polygons) {
                     if (polyArea2D(poly) < 1e-6) continue;
                     const shape = new THREE.Shape(poly.map(p => new THREE.Vector2((nz || -nx) * p[0], p[1])));
@@ -5414,8 +5432,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 }
               }
             };
-            addFpBattens(outsideParts, outsideRef);
-            addFpBattens(upperParts, upperRef);
+            addFpBattens(outsideParts, parsed.materials.outside);
+            addFpBattens(upperParts, parsed.materials.upper);
 
             const emitFp = (parts, finish, matRef, bakePart) => {
               const geometry = mergeParts(parts);

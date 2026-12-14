@@ -242,6 +242,50 @@ function snapParts(out, partName) {
     edges.forEach((u,i)=>near(u,centres[Math.floor(i/2)]+(i%2?.07:-.07),1e-4,label+' pitch/width'));
     return proud;
   }
+  function checkOutwardNormals(out, plan, name, faces) {
+    const vs=localVertices(out,plan,name), g=slot(out,name).geometry;
+    const b=plan.buildings[0], f=porchFireplaceFrame(b,b.rooms[0],b.porches[0].fireplaces[0]);
+    const z=new THREE.Vector3(f.inward[0],0,-f.inward[1]);
+    const x=new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0),z);
+    for (const [axis,plane,sign] of faces) {
+      const outward=(axis===0?x:z).clone().multiplyScalar(sign);
+      let count=0;
+      for(let i=0;i<vs.length;i+=3) {
+        if(!vs.slice(i,i+3).every(v=>nearOk(v[axis],plane+sign*.09))) continue;
+        const p=g.attributes.position, n=g.attributes.normal;
+        const a=new THREE.Vector3().fromBufferAttribute(p,i);
+        const b=new THREE.Vector3().fromBufferAttribute(p,i+1);
+        const c=new THREE.Vector3().fromBufferAttribute(p,i+2);
+        const cross=b.sub(a).cross(c.sub(a)).normalize();
+        for(let j=0;j<3;j++) {
+          const normal=new THREE.Vector3().fromBufferAttribute(n,i+j);
+          near(normal.length(),1,1e-4,'unit batten normal');
+          near(cross.dot(normal),1,1e-4,'batten winding agrees with normal');
+          near(normal.dot(outward),1,1e-4,name+' batten normal points away from body');
+        }
+        count++;
+      }
+      assert.ok(count>0,name+' proud face checked for outward normals');
+    }
+  }
+  // Explicit slots must follow the rendered material, even in a manifest-less
+  // kit. Only an unset slot may inherit the house's board-and-batten siding.
+  battenKit.materials.fp_color_only={color:'#aabbcc'};
+  for (const name of ['outside','upper']) for (const [house,id,expected] of [
+    ['fp_batten','black_metal',false],
+    ['fp_batten','white_plaster_02',false],
+    ['fp_batten','fp_color_only',false],
+    ['fp_smooth','board_and_batten',true],
+  ]) {
+    const p=makePlan({fireplaces:[{at:[8,-8],materials:{[name]:{id}}}]});
+    p.buildings[0].materials.siding={id:house};
+    const out=await build(p,{editableLevel:'b:L1'},battenKit);
+    const vs=localVertices(out,p,name), plane=name==='outside'?-2:0, sign=name==='outside'?-1:1;
+    if(expected) checkStrips(vs,2,plane,sign,6,-3,name+' direct asset override');
+    else assert.ok(vs.every(v=>sign*(v[2]-plane)<1e-4),name+' '+id+' override has no battens');
+    if(id==='black_metal') assert.equal(slot(out,name).material.color.getHexString(),'1b1c1e');
+  }
+  console.log('PASS fireplace batten slot resolution: built-in, direct smooth/batten assets, asset-less alias, both slots');
   for (const width of [6,6.55]) for (const at of [[8,-8],[16,-4]]) {
     const options = {fireplaces:[{at,width_ft:width,depth_ft:2,materials:{outside:{id:'fp_smooth',color:'#aabbcc'},upper:{id:'fp_smooth'}}}]};
     const smoothPlan=makePlan(options);
@@ -254,6 +298,7 @@ function snapParts(out, partName) {
     assert.ok(sv.every(v=>v[2]>=-2-1e-4),'smooth Outside has no proud vertices');
     assert.equal(tris(slot(smooth,'outside')),10,'smooth Outside keeps its pre-change triangle count');
     const proud=checkStrips(bv,2,-2,-1,width,-width/2,'inset back');
+    checkOutwardNormals(batten,battenPlan,'outside',[[2,-2,-1]]);
     assert.ok(proud.every(v=>v[1]>=3-1e-4),'inset strips start at floor');
     assert.equal(parts(batten).length,parts(smooth).length,'no extra fireplace meshes');
     assert.equal(renderMeshes(batten).length,renderMeshes(smooth).length,'no extra editable draws');
@@ -279,6 +324,8 @@ function snapParts(out, partName) {
     checkStrips(uv,2,0,1,6,-3,placement+' upper front');
     const bottom=placement==='bump_out'?3-POST_SLAB_FT-PORCH_BEAM_FT:3;
     if (placement==='bump_out') for (const sign of [-1,1]) checkStrips(ov,0,sign*3,sign,3,-3,'bump-out side');
+    checkOutwardNormals(out,p,'outside',[[2,-3,-1],...(placement==='bump_out'?[[0,-3,-1],[0,3,1]]:[])]);
+    checkOutwardNormals(out,p,'upper',[[2,0,1]]);
     // Project every added vertex back onto the original body and intersect its
     // vertical triangles. Batten tops/bottoms must stay within that face's own
     // roof-cell profile, including the shed/porch roof slope break.
@@ -323,6 +370,34 @@ function snapParts(out, partName) {
       near(Math.max(...atU.map(v=>v[1])),14.75-Math.abs(u-.5)*.5,1e-4,'batten follows both sides of gable ridge');
     }
   }
+  // Two shed cells meet in a concave valley through the high mantel's top.
+  // The strip at local x=.5 must leave two separate triangular tips above it.
+  const valleyPlan=makePlan({flatCeiling:false,porchBeam:false,
+    fireplaces:[{at:[8.5,-8],width_ft:6,depth_ft:2,mantel:{height_in:72,thick_in:8}}]});
+  valleyPlan.buildings[0].roof.sections=[
+    {id:'left',roof:'left',level:'L1',kind:'shed',rect:[0,-8,8,0],plate:9.24,pitch:6,low_side:'x1',overhang:0},
+    {id:'right',roof:'right',level:'L1',kind:'shed',rect:[8,-8,16,0],plate:9.24,pitch:6,low_side:'x0',overhang:0},
+  ];
+  const valleyOut=await build(valleyPlan,{editableLevel:'b:L1'});
+  const valleyVs=localVertices(valleyOut,valleyPlan,'upper');
+  let leftTips=0,rightTips=0,tipArea=0;
+  for(let i=0;i<valleyVs.length;i+=3) {
+    const t=valleyVs.slice(i,i+3);
+    if(!t.every(v=>v[2]>=-1e-4&&v[2]<=.09+1e-4&&v[0]>=.43-1e-4&&v[0]<=.57+1e-4)
+      ||!t.some(v=>v[2]>.08)) continue;
+    if(t.every(v=>v[1]<=9-8/12+1e-4)) continue; // Separate strip below the mantel.
+    assert.ok(t.every(v=>v[1]>=9-1e-4),'valley tips stay above mantel');
+    assert.ok(t.every(v=>v[0]<=.48+1e-4)||t.every(v=>v[0]>=.52-1e-4),'no triangle bridges the missing valley');
+    for(const v of t) assert.ok(v[1]<=8.99+Math.abs(v[0]-.5)*.5+1e-4,'tip follows valley roof');
+    if(!t.every(v=>nearOk(v[2],.09))) continue;
+    if(t.every(v=>v[0]<.5)) leftTips++;
+    if(t.every(v=>v[0]>.5)) rightTips++;
+    tipArea+=Math.abs((t[1][0]-t[0][0])*(t[2][1]-t[0][1])-(t[2][0]-t[0][0])*(t[1][1]-t[0][1]))/2;
+  }
+  assert.ok(leftTips&&rightTips,'both disconnected tips survive mantel subtraction');
+  near(tipArea,2*.05*.025/2,1e-5,'two valley tips retain exactly their area');
+  checkOutwardNormals(valleyOut,valleyPlan,'upper',[[2,0,1]]);
+  console.log('PASS concave fireplace valley through mantel: separate tips, exact area, roof bounds and outward normals');
   const mantelPlan=makePlan({fireplaces:[{at:[8,-8],mantel:{height_in:72,thick_in:8},hearth:{raise_in:18}}]});
   const mantelOut=await build(mantelPlan,{editableLevel:'b:L1'});
   const upperVs=localVertices(mantelOut,mantelPlan,'upper');
