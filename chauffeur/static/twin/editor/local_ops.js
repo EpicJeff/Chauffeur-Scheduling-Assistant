@@ -482,7 +482,15 @@ function followLocalStructure(before, after) {
       let at=host.at;
       if (Math.hypot(...delta(da,db))>EPS && Math.hypot(...da)>EPS)
         at=Math.hypot(...db)<=EPS?at+length-oldLength:at*length/oldLength;
-      const lo=MIN_CLEAR+(piece.width||0)/2,hi=length-lo;
+      let clearance=MIN_CLEAR;
+      if (list==='openings') {
+        const priorOpening=old.openings?.find(p=>p.id===piece.id && p.state!=='ghost');
+        if (priorOpening) {
+          const inset=Math.min(priorOpening.at-(piece.width||0)/2,oldLength-priorOpening.at-(piece.width||0)/2);
+          if (inset>=-EPS) clearance=Math.max(0,Math.min(MIN_CLEAR,inset));
+        }
+      }
+      const lo=clearance+(piece.width||0)/2,hi=length-lo;
       if (lo>hi+EPS) return null;
       if (Number.isFinite(at)) host.at=Math.max(lo,Math.min(hi,at));
     }

@@ -26,6 +26,19 @@ const ceilingSurface = { building, piece: room, kind: 'room', surface: 'ceiling'
 const floorSurface = { building, piece: room, kind: 'room', surface: 'floor', point: [6, 5, 1] };
 const roofSurface = { building, piece: roof, kind: 'roof', point: [6, 0, 10] };
 
+await test('opening_models_fit_short_walls_and_clamp_at_both_ends', () => {
+  for (const length of [.3, .5, 1.5, 2, 6]) for (const kind of ['door', 'window']) {
+    for (const x of [-1, length / 2, length + 1]) {
+      const surface = {...wallSurface, piece: {...wall, to: [length, 0]}, point: [x, 0, 1]};
+      const item = {id: 'import-' + 'd'.repeat(32), kind};
+      if (length < .5) { assert.throws(() => itemOperation(surface, item), /at least 0.5/); continue; }
+      const op = itemOperation(surface, item), width = Math.min(kind === 'door' ? 3 : 4, length);
+      assert.equal(op.width, width);
+      assert.equal(op.at, Math.max(width / 2, Math.min(length - width / 2, x)));
+    }
+  }
+});
+
 await test('lamp_drop_on_wall_makes_hosted_add_item', () => {
   const op = itemOperation(wallSurface, lamp, [20, 20]);
   assert.deepEqual(op, {

@@ -588,9 +588,10 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
       for (const kind of ['door', 'window']) result.push(action(`Add ${kind} here`, () => {
         const spot = wallPoint({ building: target.building, wall: target.id }, target, target);
         if (!spot) return;
-        if (spot.length < 3) { window.showGlobalAlert(`That wall is too short for a 3 foot ${kind}.`); return; }
-        return cards.queue(() => canEdit() && op({ op: 'add_opening', building: target.building, wall: target.id, kind, width: 3,
-          at: spot.length < 4 ? spot.length / 2 : Math.max(2, Math.min(spot.length - 2, spot.at)) }));
+        if (spot.length < .5) { window.showGlobalAlert('Choose a wall at least 0.5 ft long.'); return; }
+        const width = Math.min(3, spot.length);
+        return cards.queue(() => canEdit() && op({ op: 'add_opening', building: target.building, wall: target.id, kind, width,
+          at: Math.max(width / 2, Math.min(spot.length - width / 2, spot.at)) }));
       }));
     } else if (record.kind === 'room') result.push(action('Split room', () => el('rail-split-room').click()));
     else if (!record.building && (isObject(record) || siteShapeKinds.includes(record.kind))) {

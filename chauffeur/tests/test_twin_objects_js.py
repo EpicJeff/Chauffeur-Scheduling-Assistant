@@ -31,7 +31,54 @@ assert.equal(objects.suggestKind([1.4,1,.1]),'window');
 assert.equal(objects.suggestKind([1,1,1]),'furniture');
 const fitted = objects.fitOpening(normal,4,7,.25);
 const fitBox = new THREE.Box3().setFromObject(fitted), dimensions = fitBox.getSize(new THREE.Vector3());
-near(dimensions.x,4);near(dimensions.y,7);assert.ok(dimensions.z<=.250001);near(fitBox.min.y,0);
+near(dimensions.x,4);near(dimensions.y,7);near(dimensions.z,.2*((4/2+7/2)/2));near(fitBox.min.y,0);
+// A leaf hinged at a thin jamb contaminates that strip; with two open sashes
+// both jamb strips are contaminated and the head must locate the wall plane.
+for (const bifold of [false, true]) for (const swing of [1, -1]) for (const turned of [false, true]) {
+  const source = new THREE.Group(), frame = [];
+  source.position.set(3, 4, 5);
+  if (turned) { source.rotation.y = Math.PI; source.scale.set(1.25, .8, 1.5); }
+  for (const x of [-.43, .43]) {
+    const jamb = new THREE.Mesh(new THREE.BoxGeometry(.04, 2, .1));
+    jamb.position.set(x, 1, 0); source.add(jamb); frame.push(jamb);
+  }
+  const head = new THREE.Mesh(new THREE.BoxGeometry(.9, .04, .1));
+  head.position.set(0, 1.98, 0); source.add(head); frame.push(head);
+  for (const x of bifold ? [-.41, .41] : [-.41]) {
+    const leaf = new THREE.Mesh(new THREE.BoxGeometry(.8, 1.84, .04));
+    leaf.rotation.y = -Math.PI / 2; leaf.position.set(x, .94, .4); source.add(leaf);
+  }
+  const fitted = objects.fitOpening(source, 3, 7, .33);
+  fitted.scale.z *= swing; fitted.updateMatrixWorld(true);
+  const frameBox = new THREE.Box3();
+  frame.forEach(mesh => frameBox.union(new THREE.Box3().setFromObject(mesh)));
+  assert.ok(Math.abs(frameBox.getCenter(new THREE.Vector3()).z) < .001,
+    `thin-jamb ${bifold ? 'bifold' : 'door'} frame centred within 1 mm; swing=${swing}, transformed=${turned}`);
+}
+console.log('ok thin jamb, outward bifold head, mirrored swing and transformed source centring');
+// Jambs locate the wall plane even when an open leaf dominates the depth.
+for (const swing of [1, -1]) {
+  const source = new THREE.Group(), authored = new THREE.Group();
+  authored.position.set(3, 4, 5); source.add(authored);
+  const jambs = [-.475, .475].map(x => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(.05, 2, .1));
+    mesh.position.set(x, 1, 0); authored.add(mesh); return mesh;
+  });
+  const leaf = new THREE.Mesh(new THREE.BoxGeometry(.8, 1.9, .04));
+  leaf.rotation.y = -Math.PI/2; leaf.position.set(-.35, 1, .4); authored.add(leaf);
+  const open = objects.fitOpening(source, 3, 7, .33);
+  open.scale.z *= swing; open.updateMatrixWorld(true);
+  const frameBox = new THREE.Box3(); jambs.forEach(j => frameBox.union(new THREE.Box3().setFromObject(j)));
+  assert.ok(Math.abs(frameBox.getCenter(new THREE.Vector3()).z) < .001, 'jamb slab centred within 1 mm, including mirrored swing');
+  const leafBox = new THREE.Box3().setFromObject(leaf), openBox = new THREE.Box3().setFromObject(open);
+  assert.ok(Math.max(Math.abs(leafBox.min.z), Math.abs(leafBox.max.z)) > .33/2, 'leaf reaches past wall face');
+  near(openBox.getSize(new THREE.Vector3()).z, .85*((3+7/2)/2));
+  near(openBox.getSize(new THREE.Vector3()).x, 3); near(openBox.min.y, 0);
+}
+const flatModel = new THREE.Mesh(new THREE.BoxGeometry(1, 2, .1));
+const flatFit = new THREE.Box3().setFromObject(objects.fitOpening(flatModel, 3, 7, .33));
+near(flatFit.getSize(new THREE.Vector3()).x, 3); near(flatFit.getSize(new THREE.Vector3()).y, 7);
+near(flatFit.min.y, 0); near(flatFit.min.z + flatFit.max.z, 0);
 assert.deepEqual(Object.keys(objects.propertyFields({object_kind:'lamp'})).sort(),[...Object.keys(window.twinObjectSchema.common),...Object.keys(window.twinObjectSchema.kinds.lamp)].sort());
 assert.deepEqual(objects.propertyValue({},'visible_in'),['viewer','editor']);
 const shared = new THREE.MeshStandardMaterial({color:'#ffffff'}), chair = new THREE.Mesh(new THREE.BoxGeometry(1,1,1),shared);

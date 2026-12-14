@@ -5,7 +5,7 @@ import { gradeMarkBounds } from './grade_marks.js';
 import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
 import { reflectionMaterial } from './reflection_probes.js';
-import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, objectShown, objectMaterialKey, objectLightFrame, syncObjectLight, expandKeepMaterials } from './objects.js';
+import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, normaliseModel, objectShown, objectMaterialKey, objectLightFrame, syncObjectLight, expandKeepMaterials } from './objects.js';
 // Plan -> geometry. Plan x/y map to world X/-Z; heights are world Y.
 // All geometry is in plan feet; only the returned root converts to metres.
 import * as THREE from 'three';
@@ -1635,7 +1635,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     ]);
     if (openingOnly) {
       const ctxKey = roofContextKey();
-      const neededLevels = ordered.filter(l => (b.walls || []).some(w => openingWalls.has(w.id) && w.level === l.id));
+      const neededLevels = ordered.filter(l => (b.walls || []).some(w => openingWalls.has(w.id) && w.level === l.id)
+        || (gableSections?.size && (b.walls || []).some(w => w.level === l.id && w.state !== 'ghost' && w.kind !== 'separator')
+          && sections.some(s => gableSections.has(s.id) && (l.id === ordered.at(-1).id || (roofLevel(s) || first).id === l.id))));
       const storeyPositions = new Map();
       const cachedContext = openingRoofContext?.key === ctxKey ? openingRoofContext : null;
       if (cachedContext) {
@@ -2151,8 +2153,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (h.kind === 'passage') continue;
         use({ ...h, state: wallPiece.ghost ? 'ghost' : h.state }, 'opening', `opening:${h.wall || h.section}:${h.u0}`);
         const width = h.u1 - h.u0, height = h.v1 - h.v0, cu = (h.u0 + h.u1) / 2, cv = (h.v0 + h.v1) / 2;
-        const openingBox = (part, u, v, w, height, depth, faceOffset = 0) =>
-          tagPart(localBox(u, v, w, height, depth, kindMat(part, h), faceOffset, kindRef(part, h), part), part);
+        const openingBox = (part, u, v, w, height, depth, faceOffset = 0) => {
+          if (part === 'casing') {
+            const lo = Math.max(0, u - w / 2), hi = Math.min(length, u + w / 2);
+            if (hi - lo < .0001) return;
+            u = (lo + hi) / 2; w = hi - lo;
+          }
+          return tagPart(localBox(u, v, w, height, depth, kindMat(part, h), faceOffset, kindRef(part, h), part), part);
+        };
         if (exterior) for (const q of shutterBoxes(h, {high:tier === 'high',start:0,end:length,neighbours:holes}))
           openingBox('shutter', q.u, q.v, q.w, q.h, q.d, sign * (thickness / 2 + .27));
         if (h.model) {
@@ -2441,20 +2449,49 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     // Null means no aligned wall; intervals are the spans it leaves for fill.
     const ownsGable = (w, section, end) => {
       const axis = section.ridge === 'y' ? 1 : 0, other = 1 - axis;
-      const aligned = w.kind !== 'separator' && w.state !== 'ghost' && w.level === ordered.at(-1).id &&
-        Math.abs(w.from[axis] - end) < 1e-4 && Math.abs(w.to[axis] - end) < 1e-4 &&
-        Math.max(w.from[other], w.to[other]) > section.rect[other] && Math.min(w.from[other], w.to[other]) < section.rect[other + 2];
+      const l = levels[w.level];
+      const endSign = end === section.rect[axis] ? -1 : 1;
+      const onEnd = Math.abs(w.from[axis] - end) < 1e-4 && Math.abs(w.to[axis] - end) < 1e-4;
+      const onOuterFace = !onEnd && w.exterior && w.footprint && Math.abs(w.from[axis] - w.to[axis]) < 1e-4 && (() => {
+        const { outward } = wallNormal(w);
+        return outward[axis] * endSign > 0.99 && Math.abs(w.from[axis] + outward[axis] * w.thickness / 2 - end) < 1e-4;
+      })();
+      const aligned = l && w.kind !== 'separator' && w.state !== 'ghost'
+        && (w.level === ordered.at(-1).id || roofLevel(section)?.id === w.level)
+        && (onEnd || onOuterFace)
+        && Math.max(w.from[other], w.to[other]) > section.rect[other] && Math.min(w.from[other], w.to[other]) < section.rect[other + 2];
       if (!aligned) return null;
-      const l = levels[w.level], own = storeyRoofs.get(w.level).sections;
+      const own = storeyRoofs.get(w.level).sections;
       const low = Math.max(section.rect[other], Math.min(w.from[other], w.to[other]));
       const high = Math.min(section.rect[other + 2], Math.max(w.from[other], w.to[other]));
       const query = wallRoofQuery(w), direction = Math.sign(w.to[other] - w.from[other]);
       const released = [[section.rect[other], low], [high, section.rect[other + 2]]].filter(([a, c]) => c > a);
-      if (!query.splits && own.includes(section)) return released;
+      const next = ordered[ordered.indexOf(l) + 1];
+      const above = next ? outlines.get(next.id) || [] : [];
+      const { outward } = wallNormal(w);
+      const wallFaces = w.footprint ? [-0.5, 0.5].map(f => outward.map(v => v * w.thickness * f))
+        : w.exterior ? [[0, 0], outward.map(v => -v * w.thickness)]
+        : [-0.5, 0.5].map(f => outward.map(v => v * w.thickness * f));
+      const hasUpperCap = above.length > 0 && above.some(poly => {
+        const xs = poly.map(p => p[axis]), os = poly.map(p => p[other]), pad = w.thickness + 1e-4;
+        return Math.max(...xs) >= w.from[axis] - pad && Math.min(...xs) <= w.from[axis] + pad
+          && Math.max(...os) >= low - pad && Math.min(...os) <= high + pad;
+      });
+      if (!query.splits && own.includes(section) && !hasUpperCap) return released;
       // Every roof plane and footprint boundary partitions this line into
       // linear spans. Test both faces: a wall capped by a lower roof cannot
       // suppress the siding above that roof at the upper gable end.
       const cuts = [low, high, ...query.boundaries.map(u => w.from[other] + direction * u)];
+      if (hasUpperCap) for (const poly of above) for (let i = 0; i < poly.length; i++) {
+        const p = poly[i], q = poly[(i + 1) % poly.length];
+        for (const face of wallFaces) {
+          const lineAxis = w.from[axis] + face[axis];
+          const dp = p[axis] - lineAxis, dq = q[axis] - lineAxis;
+          if ((dp <= 0) !== (dq <= 0) && Math.abs(dp - dq) > 1e-10)
+            cuts.push(p[other] + (q[other] - p[other]) * dp / (dp - dq));
+          else if (Math.abs(dp) <= 1e-10 && Math.abs(dq) <= 1e-10) cuts.push(p[other], q[other]);
+        }
+      }
       for (const s of new Set([...own, section])) {
         const bounds = roofBounds(s); cuts.push(bounds[other], bounds[other + 2], s.rect[other], s.rect[other + 2]);
         const ps = planes(s);
@@ -2471,11 +2508,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         });
         spans = [...new Set([...spans, ...extra])].sort((a, b) => a - b);
       }
+      const capAt = u => {
+        if (!hasUpperCap) return Infinity;
+        const pts = wallFaces.map(face => axis ? [u + face[0], w.from[1] + face[1]] : [w.from[0] + face[0], u + face[1]]);
+        return pts.some(p => above.some(poly => contains(poly, p))) ? next.elevation - 0.8 : Infinity;
+      };
       for (let i = 1; i < spans.length; i++) {
         const a = spans[i - 1], c = spans[i], mid = (a + c) / 2;
         const gap = u => {
           const heights = query.heights((u - w.from[other]) * direction);
-          const top = heights[0] === null ? l.elevation + w.height + .08 : Math.min(...heights.filter(h => h !== null));
+          const top = Math.min(capAt(u), heights[0] === null ? l.elevation + w.height + .08 : Math.min(...heights.filter(h => h !== null)));
           return top - (heightAt([section], ...(axis ? [u, end] : [end, u])) ?? top);
         };
         const epsilon = Math.min(1e-6, (c - a) / 4), ga = gap(a + epsilon), gc = gap(c - epsilon);
@@ -2486,6 +2528,155 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         } else if (gap(mid) < -1e-5) released.push([a, c]);
       }
       return released;
+    };
+    // An exterior wall on the gable's storey already owns its face and openings:
+    // - Flush with the gable end (onEnd or onOuterFace): owns up to its actual
+    //   top even when the gable's plate sits near the storey floor (low-plate
+    //   gables excluded from storeyRoofs).
+    // - Inset behind the gable end: owns only below section.plate so projecting
+    //   gable triangles above the plate stay closed.
+    const clipGableBelowPlate = (section, axis, end, positions) => {
+      if (!positions.length) return positions;
+      const other = 1 - axis, endSign = end === section.rect[axis] ? -1 : 1;
+      let minZ = Infinity, minU = Infinity, maxU = -Infinity;
+      for (let i = 0; i < positions.length; i += 3) {
+        if (positions[i + 2] < minZ) minZ = positions[i + 2];
+        if (positions[i + other] < minU) minU = positions[i + other];
+        if (positions[i + other] > maxU) maxU = positions[i + other];
+      }
+      const targetLevel = (roofLevel(section) || first).id;
+      const roofGap = plan.neighbourhoodType ? 0 : .08;
+      const cutters = [];
+      let maxClipZ = -Infinity;
+      for (const w of b.walls) {
+        if (!w.exterior || w.kind === 'separator' || w.state === 'ghost' || w.level !== targetLevel) continue;
+        if (Math.abs(w.from[axis] - w.to[axis]) > 1e-4) continue;
+        if (endSign * (w.from[axis] - end) > 1e-4) continue;
+        if (w.from[axis] < section.rect[axis] - 1e-4 || w.from[axis] > section.rect[axis + 2] + 1e-4) continue;
+        const { outward } = wallNormal(w);
+        if (outward[axis] * endSign < 0.99) continue;
+        const onEnd = Math.abs(w.from[axis] - end) < 1e-4;
+        const onOuterFace = !onEnd && w.footprint && Math.abs(w.from[axis] + outward[axis] * w.thickness / 2 - end) < 1e-4;
+        const flush = onEnd || onOuterFace;
+        if (!flush && minZ >= section.plate - 1e-5) continue;
+        const lo = Math.max(section.rect[other], Math.min(w.from[other], w.to[other]), minU);
+        const hi = Math.min(section.rect[other + 2], Math.max(w.from[other], w.to[other]), maxU);
+        if (hi <= lo + 1e-5) continue;
+        const l = levels[w.level]; if (!l) continue;
+        const direction = Math.sign(w.to[other] - w.from[other]);
+        const query = storeyRoofs.has(w.level) ? wallRoofQuery(w) : null;
+        const next = ordered[ordered.indexOf(l) + 1];
+        const above = next ? outlines.get(next.id) || [] : [];
+        const wallFaces = w.footprint ? [-0.5, 0.5].map(f => outward.map(v => v * w.thickness * f))
+          : [[0, 0], outward.map(v => -v * w.thickness)];
+        const hasUpperCap = above.length > 0 && above.some(poly => {
+          const xs = poly.map(p => p[axis]), os = poly.map(p => p[other]), pad = w.thickness + 1e-4;
+          return Math.max(...xs) >= w.from[axis] - pad && Math.min(...xs) <= w.from[axis] + pad
+            && Math.max(...os) >= lo - pad && Math.min(...os) <= hi + pad;
+        });
+        const cuts = query ? [lo, hi, ...query.boundaries.map(u => w.from[other] + direction * u)] : [lo, hi];
+        if (hasUpperCap) for (const poly of above) for (let i = 0; i < poly.length; i++) {
+          const p = poly[i], q = poly[(i + 1) % poly.length];
+          for (const face of wallFaces) {
+            const lineAxis = w.from[axis] + face[axis];
+            const dp = p[axis] - lineAxis, dq = q[axis] - lineAxis;
+            if ((dp <= 0) !== (dq <= 0) && Math.abs(dp - dq) > 1e-10)
+              cuts.push(p[other] + (q[other] - p[other]) * dp / (dp - dq));
+            else if (Math.abs(dp) <= 1e-10 && Math.abs(dq) <= 1e-10) cuts.push(p[other], q[other]);
+          }
+        }
+        // Split at roof bounds, plane kinks, and flat-ceiling intersections along
+        // both faces so every span has a linear wall top without step interpolation.
+        const pad = w.thickness + 1e-4;
+        const flatTargets = [l.elevation + w.height, section.plate];
+        if (hasUpperCap) flatTargets.push(next.elevation - 0.8);
+        for (const s of sections) {
+          const bounds = roofBounds(s);
+          if (bounds[axis + 2] < w.from[axis] - pad || bounds[axis] > w.from[axis] + pad) continue;
+          if (bounds[other + 2] < lo - 1e-4 || bounds[other] > hi + 1e-4) continue;
+          cuts.push(bounds[other], bounds[other + 2], s.rect[other], s.rect[other + 2]);
+          const ps = planes(s);
+          for (const face of wallFaces) {
+            const lineAxis = w.from[axis] + face[axis];
+            for (let j = 0; j < ps.length; j++) {
+              const pj = ps[j];
+              if (Math.abs(pj[other]) > 1e-8) {
+                for (const tz of flatTargets) cuts.push((tz + roofGap - pj[axis] * lineAxis - pj[2]) / pj[other]);
+              }
+              for (let k = j + 1; k < ps.length; k++) {
+                const slope = pj[other] - ps[k][other];
+                if (Math.abs(slope) > 1e-8) cuts.push(-((pj[axis] - ps[k][axis]) * lineAxis + pj[2] - ps[k][2]) / slope);
+              }
+            }
+          }
+        }
+        let spans = [...new Set(cuts.filter(u => u >= lo - 1e-6 && u <= hi + 1e-6).map(u => Math.max(lo, Math.min(hi, u))))].sort((a, c) => a - c);
+        if (query?.splits) {
+          const extra = spans.slice(1).flatMap((c, i) => {
+            const a = (spans[i] - w.from[other]) * direction, z = (c - w.from[other]) * direction;
+            return query.splits(Math.min(a, z), Math.max(a, z)).map(u => w.from[other] + direction * u);
+          });
+          spans = [...new Set([...spans, ...extra.filter(u => u > lo + 1e-6 && u < hi - 1e-6)])].sort((a, c) => a - c);
+        }
+        const capAt = u => {
+          if (!hasUpperCap) return Infinity;
+          const pts = wallFaces.map(face => axis ? [u + face[0], w.from[1] + face[1]] : [w.from[0] + face[0], u + face[1]]);
+          return pts.some(p => above.some(poly => contains(poly, p))) ? next.elevation - 0.8 : Infinity;
+        };
+        const topAt = u => {
+          const pts = wallFaces.map(face => axis ? [u + face[0], w.from[1] + face[1]] : [w.from[0] + face[0], u + face[1]]);
+          const hs = query ? query.heights((u - w.from[other]) * direction, pts) : [null];
+          const cap = capAt(u);
+          const raw = hs[0] === null
+            ? (query?.fillsSlabBand((u - w.from[other]) * direction) && Number.isFinite(cap)
+              ? Math.max(l.elevation + w.height, cap) : l.elevation + w.height)
+            : Math.min(...hs.filter(h => h !== null)) - roofGap;
+          const visible = pts.map(p => heightAt(sections, ...p)).filter(h => h !== null);
+          const vis = visible.length ? Math.min(...visible) - roofGap : Infinity;
+          const wallTop = Math.min(raw, vis, cap);
+          return flush ? wallTop : Math.min(section.plate, wallTop);
+        };
+        const emitSpan = (a, c, depth = 0) => {
+          if (c - a <= 1e-5) return;
+          const eps = Math.min(1e-5, (c - a) / 4);
+          const ca = capAt(a + eps), cc = capAt(c - eps);
+          // Never interpolate across a slab-cap discontinuity.
+          if (ca !== cc) {
+            if (depth < 24 && c - a > 1e-4) {
+              const mid = (a + c) / 2;
+              emitSpan(a, mid, depth + 1);
+              emitSpan(mid, c, depth + 1);
+            }
+            return;
+          }
+          const za = topAt(a + eps), zc = topAt(c - eps);
+          if (Math.max(za, zc) <= l.elevation + 1e-5) return;
+          const hiZ = Math.max(za, zc);
+          if (hiZ > maxClipZ) maxClipZ = hiZ;
+          cutters.push([[a, l.elevation], [c, l.elevation], [c, Math.max(l.elevation, zc)], [a, Math.max(l.elevation, za)]]);
+        };
+        for (let i = 1; i < spans.length; i++) emitSpan(spans[i - 1], spans[i]);
+      }
+      if (!cutters.length) return positions;
+      const out = [];
+      for (let i = 0; i < positions.length; i += 9) {
+        const tri3 = [0, 3, 6].map(k => positions.slice(i + k, i + k + 3));
+        if (tri3.every(p => p[2] >= maxClipZ - 1e-5)) {
+          out.push(...positions.slice(i, i + 9));
+          continue;
+        }
+        const tri2 = tri3.map(p => [p[other], p[2]]);
+        for (const poly of roofTrianglePieces(tri2, cutters))
+          for (let j = 1; j + 1 < poly.length; j++) for (const [u, v] of [poly[0], poly[j], poly[j + 1]]) {
+            const w0 = 1 - u - v;
+            out.push(
+              w0 * tri3[0][0] + u * tri3[1][0] + v * tri3[2][0],
+              w0 * tri3[0][1] + u * tri3[1][1] + v * tri3[2][1],
+              w0 * tri3[0][2] + u * tri3[1][2] + v * tri3[2][2],
+            );
+          }
+      }
+      return out;
     };
     const gableContacts = new Map();
     const crossingGables = w => sections.flatMap((section, index) => {
@@ -2502,9 +2693,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             (w.from[axis] - end) * (w.to[axis] - end) >= -1e-8) return [];
         if (!gableContacts.has(section)) gableContacts.set(section,
           gableEnds(sections, index, (roofLevel(section) || first).elevation + .5));
-        const positions = gableContacts.get(section), polygons = [];
+        const rawEnd = [];
+        const allPositions = gableContacts.get(section);
+        for (let j = 0; j < allPositions.length; j += 9) {
+          if ([0, 3, 6].every(k => Math.abs(allPositions[j + k + axis] - end) < 1e-5))
+            rawEnd.push(...allPositions.slice(j, j + 9));
+        }
+        const positions = clipGableBelowPlate(section, axis, end, rawEnd), polygons = [];
         for (let j = 0; j < positions.length; j += 9) {
-          if (![0, 3, 6].every(k => Math.abs(positions[j + k + axis] - end) < 1e-5)) continue;
           const poly = [0, 3, 6].map(k => [positions[j + k + other], positions[j + k + 2]]);
           if ((poly[1][0] - poly[0][0]) * (poly[2][1] - poly[0][1]) -
               (poly[1][1] - poly[0][1]) * (poly[2][0] - poly[0][0]) < 0) poly.reverse();
@@ -2713,7 +2909,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         if (!released.length) continue;
         carry ??= gableContacts.get(section) ?? gableEnds(sections, gable.section, (roofLevel(section) || first).elevation + .5);
-        const endPositions = [];
+        const rawEndPositions = [];
         for (let i = 0; i < carry.length; i += 9) if (Math.abs(carry[i + axis] - end) < 1e-4) {
           for (const [low, high] of released) {
             let polygon = [0, 3, 6].map(j => carry.slice(i + j, i + j + 3));
@@ -2726,9 +2922,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               }
               polygon = clipped;
             }
-            for (let j = 1; j + 1 < polygon.length; j++) endPositions.push(...polygon[0], ...polygon[j], ...polygon[j + 1]);
+            for (let j = 1; j + 1 < polygon.length; j++) rawEndPositions.push(...polygon[0], ...polygon[j], ...polygon[j + 1]);
           }
         }
+        const endPositions = clipGableBelowPlate(section, axis, end, rawEndPositions);
         if (!endPositions.length) continue;
         const front = end === (alongX ? x0 : y0);
         // Retain P0's gable plate and corner trim on the supporting floor.
@@ -5643,9 +5840,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 const record = source.userData.modelRecord || {};
                 const size = record.size || source.userData.modelSize || source.levels?.[0]?.object?.userData?.modelSize;
                 const modelFrame = size && size !== record.size ? { ...record, size } : record;
-                const fitted = fitOpening(source, fbW, fbH, fbD);
+                // Fire anchors and back mounts use the full normalised copy
+                // frame, rather than the jamb-centred frame of wall openings.
+                const fitted = new THREE.Group(); fitted.add(normaliseModel(source));
                 const innerBox = new THREE.Box3().setFromObject(fitted.children[0]);
                 const copySize = innerBox.getSize(new THREE.Vector3()).toArray();
+                if (!(copySize[0] > 0 && copySize[1] > 0)) throw new Error('The opening model needs width and height.');
                 const placed = fireplaceModelPlacement(b, base, floor, frame, parsed, modelFrame, {
                   fbHeightFt: fbH,
                   copySizeMeters: copySize,
@@ -5656,6 +5856,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                   fitted.position.copy(placed.feetPosition);
                   target.fireplaceModelFrames.set(fpKey, { frame: modelFrame, transform: placed.world });
                 } else {
+                  const sx = fbW / copySize[0], sy = fbH / copySize[1];
+                  fitted.scale.set(sx, sy, Math.min(sx, sy, fbD / Math.max(.00001, copySize[2])));
                   fitted.position.set(0, fbBot, -fbD + (copySize[2] * fitted.scale.z) / 2);
                   fitted.applyMatrix4(fpMatrix);
                 }

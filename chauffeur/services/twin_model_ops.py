@@ -1627,9 +1627,16 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         wall = _find(building, 'walls', op.get('wall'))
         if op.get('kind') not in _OPENING_KINDS or wall.get('kind') == 'separator':
             raise Refused('Choose an opening kind and a solid wall.')
+        line = hosts._line(hosts.snapshot(building), {'wall': wall['id']})
+        if line is None:
+            raise Refused('Choose a solid wall.')
+        length = math.dist(*line)
+        if length < .5:
+            raise Refused('Choose a wall at least 0.5 ft long.')
+        default_width = min(4 if op['kind'] == 'window' else 3, length)
         height = wall.get('height', _find(building, 'levels', wall['level'])['ceiling'])
         piece = {'id': _create_id(building, 'opening', op), 'wall': wall['id'], 'kind': op['kind'],
-                 'at': _number(op.get('at')), 'width': _positive(op.get('width', 3)),
+                 'at': _number(op.get('at')), 'width': _positive(op.get('width', default_width)),
                  'sill': _number(op.get('sill', min(2, height / 3) if op['kind'] == 'window' else 0)),
                  'head': _positive(op.get('head', min(7, height))), 'state': 'settled'}
         from services import twin_objects
@@ -1649,6 +1656,8 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
         building['openings'].append(piece)
         noun = {'slider': 'sliding door', 'bifold': 'folding door', 'garage': 'garage door',
                 'passage': 'passage'}.get(op['kind'], op['kind'])
+        if piece['width'] > length + _EPS:
+            raise Refused(f'The {noun} does not fit on that wall there. Pick a longer stretch of wall.')
         try:
             _rehost(building, piece, piece, True)
         except Refused as exc:

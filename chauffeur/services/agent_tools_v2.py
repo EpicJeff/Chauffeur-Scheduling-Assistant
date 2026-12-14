@@ -8339,7 +8339,7 @@ class HouseDesignTool(BaseModel):
         "Alt-click/delete of a porch corner joint merges its two open sides. "
         "draw_room (level, polygon:[[x,y],...], name?); split_room (room, from:[x,y], to:[x,y]); "
         "add_stair (level, from, to, width?=3, to_level|rise_to, style? solid|open, ceiling? flat|sloped, rail? none|left|right|both), update_stair (id, same optional fields; risers derived, pitch 20..45 degrees); "
-        "add_opening (wall, kind, at, width?=3, sill?, head?); "
+        "add_opening (wall, kind, at, width? defaults to 3 ft (4 for a window) or the wall length if shorter, sill?, head?); "
         "move_hosted (id, host?, at?, z?, offset?); resize_opening (id, width?, sill?, head?, at?); "
         "add_anchor (kind, host); add_item (asset, host, rotation?, scale?, object_kind?); "
         "set_object (building,id or list:planting|furniture,id, properties:{pitch?,rotation?,roll?,...}); pitch and roll are degrees, free objects only; send all three orientation values together for a tilt. Hosted legacy tilt can be cleared with pitch:0,roll:0 before changing surfaces; same-surface moves keep working. "
