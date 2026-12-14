@@ -62,6 +62,37 @@ await test('deselection mutes now, stops once after thirty seconds and reselecti
   assert.equal(requests.filter(r=>r.url.endsWith('/stop')).length,3);assert.equal(timers.size,0,'disabled clears timer');
  }finally{document.hidden=false;await m.dispose();globalThis.setTimeout=set;globalThis.clearTimeout=clear;}
 });
+await test('hide during the first connection listens immediately on return without a renewal',async()=>{
+ const original=MusicLogic.loadSendspin,set=globalThis.setTimeout,clear=globalThis.clearTimeout;
+ let connected,id=0;const timers=new Map();
+ globalThis.setTimeout=(fn,ms)=>{timers.set(++id,{fn,ms});return id;};globalThis.clearTimeout=id=>timers.delete(id);
+ MusicLogic.loadSendspin=async()=>class{
+  constructor(opts){this.opts=opts;}
+  async connect(){await new Promise(resolve=>connected=resolve);this.opts.audioElement.srcObject=new MediaStream();}
+  disconnect(){}
+ };
+ const {ctx,m}=make();requests=[];
+ try{m.setEnabled(true);m.createVoice(ctx,a);const starting=m.select(a);
+  for(let i=0;i<20&&!connected;i++)await Promise.resolve();
+  assert.ok(connected);assert.equal(requests.length,0,'first listen has not gone out');
+  document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));connected();await starting;
+  assert.equal(requests.length,0);
+  document.hidden=false;document.dispatchEvent(new Event('visibilitychange'));await m.select(a);
+  assert.equal(requests.length,1,'return listens immediately without waiting for the ten-second renewal');
+  assert.ok(requests[0].url.endsWith('/listen'));assert.equal(timers.size,0);
+ }finally{connected?.();document.hidden=false;await m.dispose();MusicLogic.loadSendspin=original;globalThis.setTimeout=set;globalThis.clearTimeout=clear;}
+});
+await test('Sound off hide for thirty seconds has no timer or status callback',async()=>{
+ const set=globalThis.setTimeout,clear=globalThis.clearTimeout;let id=0;const timers=new Map(),statuses=[];
+ globalThis.setTimeout=(fn,ms)=>{timers.set(++id,{fn,ms});return id;};globalThis.clearTimeout=id=>timers.delete(id);
+ const ctx=new AudioContext(),m=M.createMusicMirror({context:()=>ctx,send,logic:async()=>MusicLogic,onStatus:(...args)=>statuses.push(args)});
+ requests=[];
+ try{document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(timers.size,0,'nothing to keep means no grace timer');
+  for(const [id,t] of [...timers])if(t.ms<=30000){timers.delete(id);t.fn();}
+  await m.settled();assert.deepEqual(statuses,[]);assert.deepEqual(requests,[]);
+ }finally{document.hidden=false;await m.dispose();globalThis.setTimeout=set;globalThis.clearTimeout=clear;}
+});
 await test('short hides keep the lease, restore gain and follow a changed song on return',async()=>{
  const set=globalThis.setTimeout,clear=globalThis.clearTimeout;let now=0,id=0;const timers=new Map();
  globalThis.setTimeout=(fn,ms)=>{timers.set(++id,{fn,at:now+ms});return id;};globalThis.clearTimeout=id=>timers.delete(id);
@@ -170,7 +201,8 @@ await test('handover uses the same player, ramps both paths and stops on Music/S
  assert.equal(players.length,1);assert.equal(requests.at(-1).body.room,'b');
  assert.ok(first.output.gain.calls.some(c=>c[0]===0&&c[2]===.3));assert.ok(second.output.gain.calls.some(c=>c[0]===1&&c[2]===.3));
  m.setEnabled(false);await m.settled();assert.ok(requests.at(-1).url.endsWith('/stop'));
- m.setEnabled(true);await m.select(a);document.hidden=true;fire(document,'visibilitychange');await m.settled();
+ m.setEnabled(true);await m.select(a);second.set({t:1});assert.equal(second.output.gain.value,1);
+ document.hidden=true;fire(document,'visibilitychange');await m.settled();
  assert.ok(requests.at(-1).url.endsWith('/listen'));assert.equal(second.output.gain.value,0);document.hidden=false;fire(document,'visibilitychange');
  await m.select(a);await m.stop();assert.ok(requests.at(-1).url.endsWith('/stop'));
  await m.select(a);fire(window,'pagehide');assert.ok(beacons.at(-1)[0].includes('/stop?device_token='));

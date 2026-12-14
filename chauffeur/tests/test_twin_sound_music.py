@@ -1228,6 +1228,16 @@ class Mirror(unittest.TestCase):
         self.assertEqual(self.listen(), {'state': 'idle'})
         self.assertEqual(len(self.commands('stop')), 1)
 
+    def test_different_not_ma_room_stops_playing_lease_immediately(self):
+        self.listen()
+        self.assertEqual(music._leases[TWIN]['room'], 'living')
+        self.calls.clear()
+        with patch.object(music, '_room_player_id', return_value=None):
+            self.assertEqual(self.listen(room='den', entity_id='media_player.den'),
+                             {'state': 'unavailable', 'reason': 'not_ma'})
+        self.assertEqual(self.commands('stop'), [dict(queue_id=TWIN)])
+        self.assertNotIn(TWIN, music._leases)
+
     def test_not_ma_without_lease_never_sends_ma_commands(self):
         with patch.object(music, '_room_player_id', return_value=None):
             self.assertEqual(self.listen(), {'state': 'unavailable', 'reason': 'not_ma'})
@@ -1252,8 +1262,23 @@ class Mirror(unittest.TestCase):
                          ['start', 'same', 'hold:not_ma', 'stop:client', 'start', 'stop:idle'])
         self.assertEqual([r.levelname for r in logs.records], ['DEBUG'] * 3 + ['INFO', 'DEBUG', 'INFO'])
         for record in logs.records:
-            self.assertIn('room=living twin=' + TWIN[:8] + ' decision=', record.getMessage())
+            self.assertIn('room=living twin=test-dev decision=', record.getMessage())
             self.assertNotIn(TWIN, record.getMessage())
+
+    def test_unleased_unavailable_and_idle_log_debug_but_leased_idle_logs_info(self):
+        with self.assertLogs(music._log, level='DEBUG') as logs:
+            with patch.object(music, '_room_player_id', return_value=None):
+                self.assertEqual(self.listen(), {'state': 'unavailable', 'reason': 'not_ma'})
+            self.player['playback_state'] = 'idle'
+            self.assertEqual(self.listen(), {'state': 'idle'})
+            self.player['playback_state'] = 'playing'
+            self.listen()
+            self.player['playback_state'] = 'idle'
+            self.assertEqual(self.listen(), {'state': 'idle'})
+        self.assertEqual([r.getMessage().split('decision=')[-1] for r in logs.records],
+                         ['stop:not_ma', 'stop:idle', 'start', 'stop:idle'])
+        self.assertEqual([r.levelname for r in logs.records], ['DEBUG'] * 3 + ['INFO'])
+        self.assertEqual(self.commands('stop'), [dict(queue_id=TWIN)])
 
     def test_tv_and_line_in_nonempty_uri_without_title_have_no_item(self):
         for uri in ['x-sonos-htastream:RINCON_X:spdif', 'x-rincon-stream:RINCON_X']:

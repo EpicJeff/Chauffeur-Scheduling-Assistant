@@ -184,9 +184,10 @@ def _stop(twin):
     return result
 
 
-def _log_decision(entity_id, room, twin, decision):
-    log = _log.info if decision.startswith('stop:') else _log.debug
-    log('twin listen %s room=%s twin=%s decision=%s', entity_id, room, twin[:8], decision)
+def _log_decision(entity_id, room, twin, decision, stopped=False):
+    log = _log.info if decision == 'stop:client' or (stopped and decision.startswith('stop:')) else _log.debug
+    log('twin listen %s room=%s twin=%s decision=%s', entity_id, room,
+        twin.removeprefix('chauffeur-twin-')[:8], decision)
 
 
 def listen(room, entity_id, twin_player_id):
@@ -194,8 +195,8 @@ def listen(room, entity_id, twin_player_id):
     if not re.fullmatch(TWIN_ID, twin):
         raise ValueError('Invalid twin player id')
 
-    def reply(status, decision):
-        _log_decision(entity_id, room, twin, decision)
+    def reply(status, decision, stopped=False):
+        _log_decision(entity_id, room, twin, decision, stopped=stopped)
         return status
 
     # Check before HA lookup and every MA operation, without holding the lease
@@ -214,7 +215,8 @@ def listen(room, entity_id, twin_player_id):
 
         def unavailable(reason):
             lease = _leases.get(twin)
-            if reason == 'not_ma' and lease and lease.get('status', {}).get('state') == 'playing':
+            if (reason == 'not_ma' and lease and lease.get('room') == room
+                    and lease.get('status', {}).get('state') == 'playing'):
                 lease['not_ma'] = lease.get('not_ma', 0) + 1
                 if lease['not_ma'] == 1:
                     return last_status('hold:not_ma')
@@ -223,7 +225,7 @@ def listen(room, entity_id, twin_player_id):
                     _stop(twin)
                 except Exception:
                     _leases[twin]['until'] = 0
-            return reply({'state': 'unavailable', 'reason': reason}, 'stop:' + reason)
+            return reply({'state': 'unavailable', 'reason': reason}, 'stop:' + reason, stopped=bool(lease))
 
         def last_status(decision='read_failed'):
             # Failed reads never renew or revoke a lease. Maintenance still
@@ -282,7 +284,7 @@ def listen(room, entity_id, twin_player_id):
             if state not in ('playing', 'paused'):
                 if lease:
                     _stop(twin)
-                return reply({'state': 'idle'}, 'stop:idle')
+                return reply({'state': 'idle'}, 'stop:idle', stopped=bool(lease))
             media = player.get('current_media') or {}
             # Some MA versions put elapsed fields on the player, others on media.
             position = {**player, **media}
