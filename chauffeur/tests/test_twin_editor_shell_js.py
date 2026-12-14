@@ -425,6 +425,23 @@ await test('real Houses and Your place entry points share the dialog host; setup
  const placeNode=el('place-view');el('place-close').click();assert.equal(dialogs.current(),null);assert.equal(el('place-view'),placeNode);
  abort.abort();canvas.remove();
 });
+await test('context menu openings fit short walls and clamp to both wall ends',async()=>{
+ const {createSceneTools}=await import(file('static/twin/editor/scene_tools.js')),{mountDialogs}=await import(file('static/twin/editor/dialog.js'));
+ globalThis.ResizeObserver=class {observe(){}disconnect(){}unobserve(){}};
+ const abort=new AbortController();mountDialogs({signal:abort.signal});const {view,canvas}=dockRig(),plan=samplePlan(),ops=[],alerts=[];
+ const wall=plan.buildings[0].walls[0],previousAlert=window.showGlobalAlert;window.showGlobalAlert=s=>alerts.push(s);
+ let hit;view.pickAll=()=>[hit];view.setSelection=()=>{};view.setRoom=()=>{};view.setEditableLevel=async()=>{};
+ createSceneTools({view,getPlan:()=>plan,getModel:()=>plan,getKit:()=>({}),getSheets:()=>({}),op:async o=>ops.push(o),edit:async()=>{},canEdit:()=>true,signal:abort.signal,panel:{clearSelection(){}}});
+ try {
+  for(const length of [.3,.5,1.5,2,6]) for(const kind of ['door','window']) for(const end of [0,length]) {
+   wall.to=[length,0];hit={kind:'wall',id:'wall',building:'b',point:[end*.3048,1,0],distance:1};
+   const count=ops.length;canvas.dispatchEvent(new MouseEvent('contextmenu',{clientX:333,clientY:222,bubbles:true,cancelable:true}));
+   await press(el('editor-context-menu').querySelectorAll('button').find(b=>b.textContent===`Add ${kind} here`));
+   if(length<.5){assert.equal(ops.length,count);assert.match(alerts.at(-1),/at least 0.5/);}
+   else {const width=Math.min(3,length);assert.equal(ops.at(-1).width,width);assert.equal(ops.at(-1).at,end===0?width/2:length-width/2);}
+  }
+ } finally {abort.abort();canvas.remove();window.showGlobalAlert=previousAlert;}
+});
 await test('canvas context menu preserves selection until action; wall split uses hit point; yard object actions reuse transforms',async()=>{
  const {createSceneTools}=await import(file('static/twin/editor/scene_tools.js'));
  const {mountDialogs,openDialog}=await import(file('static/twin/editor/dialog.js'));
@@ -701,6 +718,23 @@ await test('empty-house terrain refresh during Draw it myself tolerates the miss
  assert.equal(armed,'draw-wall');assert.equal(el('rail-draw-wall').getAttribute('aria-pressed'),'true');
  assert.match(el('draw-note').textContent,/Click wall corners/);assert.equal(el('draw-tools').hidden,false);
  assert.deepEqual(ops,[]);draw.cancel();abort.abort();dock.dispose();
+});
+await test('draw tools fit short-wall doors and windows and clamp to wall ends',async()=>{
+ const {createDock}=await import(file('static/twin/editor/dock.js')),{createDraw}=await import(file('static/twin/editor/draw.js'));
+ const dock=createDock({host:el('editor-dock')}),abort=new AbortController(),{view,canvas}=dockRig(),plan=samplePlan(),ops=[],alerts=[];
+ const building=plan.buildings[0],wall=building.walls[0],previousAlert=window.showGlobalAlert;
+ window.showGlobalAlert=s=>alerts.push(s);
+ const tools={select(){},setTool(){},selection:()=>({}),floor:()=>({key:'b:L1',building,level:building.levels[0]})};
+ const draw=createDraw({dock,view,tools,getPlan:()=>plan,op:async o=>ops.push(o),gesture:fn=>fn(),canEdit:()=>true,signal:abort.signal,panel:{message(){}}});
+ try {
+  for(const length of [.3,.5,1.5,2,6]) for(const kind of ['door','window']) for(const end of [0,length]) {
+   wall.to=[length,0];await press(el('rail-add-'+kind));
+   const count=ops.length,event={clientX:end,clientY:0,pointerId:1};
+   assert.equal(draw.pointerDown(event),true);draw.pointerUp(event,false);await wait(5);
+   if(length<.5){assert.equal(ops.length,count);assert.match(alerts.at(-1),/at least 0.5/);draw.cancel();}
+   else {const width=Math.min(3,length);assert.equal(ops.at(-1).width,width);assert.equal(ops.at(-1).at,end===0?width/2:length-width/2);}
+  }
+ } finally {draw.cancel();abort.abort();dock.dispose();canvas.remove();window.showGlobalAlert=previousAlert;}
 });
 await test('draw, stair, roof and device placement options take Properties and cancel cleanly',async()=>{
  const {createDock}=await import(file('static/twin/editor/dock.js')),{createDraw}=await import(file('static/twin/editor/draw.js')),

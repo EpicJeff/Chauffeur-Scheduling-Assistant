@@ -31,9 +31,11 @@ const { gutterRuns } = await import(file('static/twin/gutters.js'));
 const { atlasMesh, prepareReceivers } = await import(file('static/twin/bake/atlas.js'));
 
 // Build a minimal real glTF JSON firebox insert (1.0 m x 0.8 m x 0.4 m) centred in X/Z, bottom at Y=0.
-function makeFireboxGltf() {
-  const bodyGeo = new THREE.BoxGeometry(1.0, 0.8, 0.4).translate(0, 0.4, 0).toNonIndexed();
-  const pos = new Float32Array(bodyGeo.attributes.position.array);
+function makeFireboxGltf(flanged = false) {
+  const bodyGeo = new THREE.BoxGeometry(flanged ? .8 : 1.0, 0.8, 0.4).translate(0, 0.4, 0).toNonIndexed();
+  const flange = flanged ? new THREE.PlaneGeometry(1, .8).translate(0, .4, .2).toNonIndexed() : null;
+  const pos = new Float32Array([...bodyGeo.attributes.position.array, ...(flange?.attributes.position.array || [])]);
+  flange?.dispose();
   const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < pos.length; i += 3) for (let c = 0; c < 3; c++) {
     mn[c] = Math.min(mn[c], pos[i + c]); mx[c] = Math.max(mx[c], pos[i + c]);
@@ -61,6 +63,7 @@ globalThis.ProgressEvent ||= class ProgressEvent extends Event {
   constructor(type, init = {}) { super(type, init); Object.assign(this, init); }
 };
 const fireboxGltfText = JSON.stringify(makeFireboxGltf());
+const flangedFireboxGltfText = JSON.stringify(makeFireboxGltf(true));
 const deferredFetches = new Map();
 const origFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
@@ -71,6 +74,9 @@ globalThis.fetch = async (url, init) => {
       await gate.promise;
       return new Response(fireboxGltfText, { status: 200, headers: { 'content-type': 'model/gltf+json' } });
     }
+  }
+  if (s.includes('firebox-model-flanged')) {
+    return new Response(flangedFireboxGltfText, { status: 200, headers: { 'content-type': 'model/gltf+json' } });
   }
   if (s.includes('firebox-model')) {
     return new Response(fireboxGltfText, { status: 200, headers: { 'content-type': 'model/gltf+json' } });
@@ -1027,6 +1033,22 @@ console.log('PASS Outside face routing for inset/bump-out, both side frames, box
     near(row.position[2], 3 + 0.15 * (2.5 / 0.8), 1e-3, 'model fire anchor Z matches fitted model height');
     near(row.position[0], 8, 1e-3, 'model fire anchor centred at x=8');
     assert.ok(row.position[1] < -6 && row.position[1] > -6 - 16 / 12, `model fire anchor Y inside firebox recess (${row.position[1]})`);
+
+    // An asymmetric front flange must not move the copy frame or detach its fire.
+    kit.manifest['firebox-model-flanged'] = {
+      ...kit.manifest['firebox-model-with-fire'], files: {'firebox-model-flanged.gltf': {}},
+    };
+    const flangedOut = await build(makePlan({floor:3,
+      fireplaces:[{at:[8,-8],model:'firebox-model-flanged',fire:{on:true}}]}), {editableLevel:'b:L1'});
+    const flangedMesh = fireplacePartObjects(flangedOut).find(o => o.material.name === 'model-firebox-body');
+    assert.ok(flangedMesh, 'asymmetric front-flanged firebox loads');
+    const flangedBounds = boundsOf(vertsOf(flangedMesh.geometry));
+    near(flangedBounds.minY, mb.minY, 1e-3, 'flanged firebox back keeps original back-wall alignment');
+    near(flangedBounds.maxY, mb.maxY, 1e-3, 'flanged firebox front keeps original depth');
+    const flangedRow = flangedOut.effects.fixtures[0];
+    row.position.forEach((v,i) => near(flangedRow.position[i], v, 1e-3, 'flanged fire row keeps original copy transform'));
+    near(flangedRow.position[1], (flangedBounds.minY + flangedBounds.maxY)/2, 1e-3, 'fire anchor stays aligned with mesh logs plane');
+    console.log('PASS asymmetric front-flanged firebox back-wall and anchored fire-row alignment');
 
     // 6c. Late model load: installs once after deadline, installs nothing after dispose.
     const nativeSetTimeout = globalThis.setTimeout;

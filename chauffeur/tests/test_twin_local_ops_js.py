@@ -10,6 +10,21 @@ sys.path.insert(0, str(ROOT))
 
 DRIVER = r"""
 const {LocalMissing, moveGesture, movePreview, applyLocal, moveProblem} = await import(file('static/twin/editor/local_ops.js'));
+for (const [length, at] of [[4, 1], [2, 1], [5, 1.25], [5, 2]]) {
+  const source = {version:3, buildings:[{id:'short',
+    levels:[{id:'L',elevation:0,ceiling:9,outline:[[0,0],[length,0],[length,5],[0,5]]}],
+    joints:[{id:'a',level:'L',at:[0,0]},{id:'z',level:'L',at:[length,0]}],
+    walls:[{id:'w',level:'L',joints:['a','z'],from:[0,0],to:[length,0],kind:'solid',thickness:.5}],
+    rooms:[],openings:[{id:'door',wall:'w',at,width:2,sill:0,head:7,kind:'door'}],
+    anchors:[],items:[],devices:[],roofs:[{id:'roof',level:'L',plate:9}]}]};
+  const saved = structuredClone(source);
+  const result = applyLocal(source, {op:'move_wall',building:'short',wall:'w',by:[0,1]});
+  assert.ok(result, `a 2 ft door on a ${length} ft wall still previews`);
+  assert.equal(result.plan.buildings[0].openings[0].at, at, 'rigid move preserves opening end clearance');
+  assert.deepEqual(result.plan.buildings[0].walls[0].from, [0,1]);
+  assert.deepEqual(source,saved,'opening preview is pure');
+}
+console.log('ok short-wall full-width, flush and inset openings preserve clearance in rigid move previews');
 const invalidPadPlan={buildings:[],site:{terraces:[{id:'slope',height:1,polygon:[[0,0],[4,0],[4,4],[0,4]]}]}};
 for(const arrays of [{rise_ft:[1]},{blends:[0,0,0,51]}])
  assert.throws(()=>applyLocal(invalidPadPlan,{op:'update_pad',id:'slope',...arrays}),LocalMissing,'invalid pad arrays quietly fall back to server');

@@ -207,7 +207,31 @@ export function fitOpening(model, width, height, thickness) {
   const box = new THREE.Box3().setFromObject(model), size = box.getSize(new THREE.Vector3());
   if (!(size.x > 0 && size.y > 0)) throw new Error('The opening model needs width and height.');
   const sx = width / size.x, sy = height / size.y;
-  const sz = Math.min(sx, sy, thickness / Math.max(.00001, size.z));
+  const sz = (sx + sy) / 2;
+  const edge = size.x * .06, head = size.y * .06, point = new THREE.Vector3();
+  const strips = Array.from({ length: 3 }, () => ({ minZ: Infinity, maxZ: -Infinity }));
+  // A leaf hinged at a jamb can contaminate that strip. Measure each jamb and
+  // the head separately; the narrowest depth range best represents the frame.
+  // Include authored child transforms in the normalised model frame.
+  const inverse = model.matrixWorld.clone().invert();
+  model.traverse(object => {
+    const positions = object.geometry?.attributes.position;
+    if (!positions) return;
+    const matrix = inverse.clone().multiply(object.matrixWorld);
+    for (let i = 0; i < positions.count; i++) {
+      point.fromBufferAttribute(positions, i).applyMatrix4(matrix);
+      const inside = [point.x <= box.min.x + edge, point.x >= box.max.x - edge, point.y >= box.max.y - head];
+      strips.forEach((strip, j) => {
+        if (inside[j]) {
+          strip.minZ = Math.min(strip.minZ, point.z); strip.maxZ = Math.max(strip.maxZ, point.z);
+        }
+      });
+    }
+  });
+  const frame = strips.filter(s => Number.isFinite(s.minZ)).sort((a, b) => (a.maxZ - a.minZ) - (b.maxZ - b.minZ))[0];
+  // normaliseModel returns an identity group, so this offset is in the same
+  // frame as the measurements, inside the scaled/mirrored placement wrapper.
+  model.position.z -= frame ? (frame.minZ + frame.maxZ) / 2 : (box.min.z + box.max.z) / 2;
   const wrapper = new THREE.Group(); wrapper.scale.set(sx, sy, sz); wrapper.add(model);
   return wrapper;
 }

@@ -278,9 +278,11 @@ export function itemOperation(surface, item, ground) {
     if (['door', 'window'].includes(item.kind)) {
       if (surface?.kind !== 'wall') throw new Error('Drop doors and windows onto a wall.');
       const wall = surface.piece, d = wall.to.map((v, i) => v - wall.from[i]), length = Math.hypot(...d);
+      if (length < .5) throw new Error('Choose a wall at least 0.5 ft long.');
+      const width = Math.min(item.kind === 'door' ? 3 : 4, length);
       const at = surface.point.slice(0, 2).reduce((n, v, i) => n + (v - wall.from[i]) * d[i] / length, 0);
       return { op: 'add_opening', building: surface.building.id, wall: wall.id, kind: item.kind, model: item.id,
-        at, width: item.kind === 'door' ? 3 : 4, sill: item.kind === 'door' ? 0 : 3, head: 7 };
+        at: Math.max(width / 2, Math.min(length - width / 2, at)), width, sill: item.kind === 'door' ? 0 : 3, head: 7 };
     }
     if (item.kind === 'plant' || !surface) {
       if (!ground) throw new Error('Drop this model onto the ground.');

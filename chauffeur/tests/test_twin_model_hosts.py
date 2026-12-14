@@ -17,7 +17,8 @@ Rules pinned here:
   moved by the same vector keeps `at`; both moved differently keeps the
   fraction along the wall.
 - Then it is clamped so that at +/- width/2 lies in [MIN_CLEAR, length -
-  MIN_CLEAR].
+  MIN_CLEAR]. An opening explicitly placed closer to an end preserves that
+  clearance when carried; explicit opening rehosting allows the wall ends.
 - Floor and ceiling items keep u, v as fractions of the room's bounding box.
 - An item whose host is gone becomes state 'ghost' and is flagged
   `This {kind} lost its wall; place it again.` (`lost its surface` for a
@@ -221,6 +222,26 @@ def test_light_centred_in_a_room_stays_centred_when_the_room_grows():
     check(item['host'].get('floor') == 'r1' and close(item['host']['u'], 0.25), item)
     check(close_pt(hosts.world_point(b, item['host']), [3.5, 5, 0]),
           hosts.world_point(b, item['host']))
+
+
+def test_full_width_opening_rehosts_and_follows_without_end_clearance():
+    b = _box()
+    _move_joints(b, {'j2': [2, 0], 'j3': [2, 10]})
+    b['openings'].append(_door('full', 's', 1, width=2))
+    hosts.rehost(b, 'full', {'wall': 's', 'at': 1})
+    before = hosts.snapshot(b)
+    _move_joints(b, {'j1': [1, 1], 'j2': [3, 1]})
+    hosts.follow(b, before)
+    door = _opening(b, 'full')
+    check(door.get('state') != 'ghost' and close(door['at'], 1), door)
+    # Ordinary hosted objects still need their half-foot clearance.
+    b['items'].append({'id': 'wide', 'width': 2, 'host': {'wall': 's', 'at': 1, 'z': 1}})
+    try:
+        hosts.rehost(b, 'wide', {'wall': 's', 'at': 1, 'z': 1})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('other hosted items retain clearance')
 
 
 def test_shrinking_wall_clamps_the_door_onto_it():
@@ -467,7 +488,25 @@ def test_a_lost_piece_is_flagged_where_it_last_stood_never_at_the_origin():
     check(flag['level'] == 'L1' and flag['at'] != [0, 0] and close_pt(flag['at'], [25, 25]), flag)
 
 
+def test_gable_opening_preserves_end_clearance_on_roof_move():
+    for length in (2, 4, 5):
+        b = _box()
+        b['roofs'] = [{'id': 'roof', 'level': 'L1', 'plate': 9,
+                       'area': [[0, 0], [length, 0], [length, 10], [0, 10]],
+                       'edges': [{'setting': 'gable'} for _ in range(4)]}]
+        at = 1.25 if length == 5 else 1
+        b['openings'] = [{'id': 'w1', 'kind': 'window', 'gable': {'roof': 'roof', 'edge': 0},
+                          'at': at, 'width': 2, 'sill': 1, 'head': 4}]
+        before = hosts.snapshot(b)
+        b['roofs'][0]['area'] = [[x + 3, y + 2] for x, y in b['roofs'][0]['area']]
+        check(hosts.follow(b, before) == [], b)
+        check(close(b['openings'][0]['at'], at) and b['openings'][0].get('state') != 'ghost', b)
+        check(close_pt(hosts.world_point(b, hosts._host(b['openings'][0], True))[:2], [3 + at, 2]), b)
+
+
 TESTS = (
+    test_gable_opening_preserves_end_clearance_on_roof_move,
+    test_full_width_opening_rehosts_and_follows_without_end_clearance,
     test_a_lost_piece_is_flagged_where_it_last_stood_never_at_the_origin,
     test_min_clear_is_half_a_foot,
     test_door_keeps_distance_from_the_fixed_end,
