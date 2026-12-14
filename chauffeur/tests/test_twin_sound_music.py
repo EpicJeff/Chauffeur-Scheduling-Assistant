@@ -157,6 +157,83 @@ class Mirror(unittest.TestCase):
             sleep.assert_not_called()
         self.assertFalse(self.commands('play_media'))
 
+    def pause_twin_then_resume_room(self):
+        self.listen()
+        self.player['playback_state'] = 'paused'
+        self.assertEqual(self.listen()['state'], 'paused')
+        self.assertEqual(self.twin['state'], 'paused')
+        self.player['playback_state'] = 'playing'
+        self.calls.clear()
+
+    def test_unavailable_paused_twin_resume_waits_then_reconnects_without_stop(self):
+        self.pause_twin_then_resume_room()
+        self.availability.available = False
+        original = self.command
+        def refuse_play(cmd, **args):
+            if cmd == 'player_queues/play':
+                self.calls.append((cmd, args))
+                return None
+            return original(cmd, **args)
+        with patch.object(ma_api, 'command', side_effect=refuse_play), \
+                patch.object(music, '_sleep', side_effect=self.sleep) as sleep:
+            self.assertEqual(self.listen(), {'state': 'pending', 'reason': 'reconnect'})
+        self.assertEqual(sleep.call_count, 12)
+        self.assertFalse(self.commands('play'))
+        self.assertFalse(self.commands('stop'))
+        self.assertTrue(music._leases[TWIN]['reconnect'])
+
+    def test_unavailable_paused_twin_attaches_during_wait_then_resumes(self):
+        self.pause_twin_then_resume_room()
+        self.availability.available = False
+        self.availability.attach_at = self.now + .5
+        with patch.object(music, '_sleep', side_effect=self.sleep) as sleep:
+            self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(self.commands('play'), [dict(queue_id=TWIN)])
+        self.assertFalse(self.commands('play_media'))
+        self.assertFalse(self.commands('stop'))
+
+    def test_resume_play_refusal_reconnects_only_when_attachment_is_lost(self):
+        for available in [False, True, None]:
+            with self.subTest(available=available):
+                self.availability.available = True
+                self.pause_twin_then_resume_room()
+                original = self.command
+                def refuse_play(cmd, **args):
+                    if cmd == 'player_queues/play':
+                        self.calls.append((cmd, args))
+                        self.availability.available = available
+                        return None
+                    return original(cmd, **args)
+                with patch.object(ma_api, 'command', side_effect=refuse_play):
+                    expected = ({'state': 'pending', 'reason': 'reconnect'} if available is False
+                                else {'state': 'unavailable', 'reason': 'refused'})
+                    self.assertEqual(self.listen(), expected)
+                self.assertEqual(bool(self.commands('stop')), available is not False)
+
+    def test_expired_boundary_wait_survives_attach_retry(self):
+        for key, setup in [('ahead_wait', self.twin_ahead_at_boundary),
+                           ('boundary_wait', self.room_ahead_at_boundary)]:
+            with self.subTest(key=key):
+                self.availability.available = True
+                self.availability.attach_at = None
+                music._leases.clear()
+                self.player = dict(playback_state='playing', current_media=copy.deepcopy(MEDIA))
+                self.queue = dict(state='idle', current_item=None)
+                self.twin = dict(state='idle', elapsed_time=0, elapsed_time_last_updated=self.now)
+                self.twin_items = []
+                lease = setup()
+                self.listen()
+                self.assertIn(key, lease)
+                self.now += 7
+                self.availability.available = False
+                self.availability.attach_at = self.now + .5
+                self.calls.clear()
+                self.assertEqual(self.listen()['state'], 'playing')
+                self.assertTrue(self.commands('clear'), 'expired wait must not restart after attach')
+                self.assertTrue(self.commands('play_media'))
+                self.assertNotIn(key, lease)
+
     def test_attach_wait_revalidates_room_before_start(self):
         self.availability.available = False
         def sleep(seconds):

@@ -257,12 +257,11 @@ export function createMusicMirror({context, onStatus = () => {},
       if (!enabled) clearSelection();
     },
     select(source) {
-      rebuildRequested = false;
       if (!permitted()) source = null;
       if (source) { clearTimeout(graceTimer); graceTimer = null; }
       if (selected?.id === source?.id && selectedVersion === source?.version && selectedEntity === source?.entity_id) return worker;
       if (notMaEntity !== source?.entity_id) notMaEntity = null;
-      clearWatchdog(); cancelRetry(); reconnectAttempts = 0;
+      clearWatchdog(); cancelRetry(); reconnectAttempts = 0; rebuildRequested = false;
       ++epoch; selected = source; selectedVersion = source?.version; selectedEntity = source?.entity_id;
       clearInterval(timer); timer = null;
       if (!source) {

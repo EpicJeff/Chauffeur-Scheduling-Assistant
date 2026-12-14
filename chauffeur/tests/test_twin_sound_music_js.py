@@ -86,6 +86,23 @@ await test('stale reconnect reply cannot release a newly selected room',async()=
   assert.equal(players.length,1);assert.ok(!players[0].closed);assert.equal(clock.delays.length,0);
  }finally{await m.dispose();clock.restore();}
 });
+await test('unchanged selection preserves watchdog rebuild queued during renewal',async()=>{
+ const clock=fakeClock(),ctx=new AudioContext();let reply,listens=0;
+ const m=M.createMusicMirror({context:()=>ctx,logic:async()=>MusicLogic,
+  send:async url=>({ok:true,json:()=>url.endsWith('/listen')&&++listens===2?
+   new Promise(resolve=>reply=resolve):Promise.resolve({state:'playing'})})});
+ players=[];
+ try{m.setEnabled(true);await m.select(a);const old=players[0],oldSocket=sockets.at(-1);
+  old.isPlaying=false;await clock.tick(6000);
+  const renewal=m.renew();await clock.flush();assert.ok(reply,'renewal is in flight');
+  await clock.tick(2000);assert.equal(players.length,1,'rebuild waits for the worker');
+  m.select({...a});await clock.flush();
+  reply({state:'playing'});await renewal;await m.settled();
+  assert.equal(players.length,2,'unchanged render frame must preserve queued rebuild');
+  assert.ok(old.closed);assert.ok(oldSocket.closed);assert.ok(!players.at(-1).closed);
+  assert.equal(listens,3,'rebuilt player renews the selected room');
+ }finally{reply?.({state:'playing'});await m.settled();await m.dispose();clock.restore();}
+});
 await test('watchdog rebuild serializes a room handover while disconnect is pending',async()=>{
  const clock=fakeClock(),{m}=make();players=[];requests=[];let finish;
  try{m.setEnabled(true);await m.select(a);const old=players[0],oldSocket=sockets.at(-1);

@@ -376,8 +376,6 @@ def listen(room, entity_id, twin_player_id):
                 remaining = duration - live_position(position, state)
                 wait_for_room = (twin_ahead and _state(twin_queue) == 'playing' and duration > 0
                                  and (remaining <= 2 or uri == lease.get('uri') and remaining <= 5))
-                if lease and not wait_for_room:
-                    lease.pop('ahead_wait', None)
                 if (lease and _state(twin_queue) == 'playing' and twin_uri and twin_uri == lease.get('uri')
                         and uri == lease.get('next') and uri != twin_uri and twin_duration > 0
                         and twin_duration - live_position(twin_queue, 'playing') <= 5):
@@ -385,17 +383,15 @@ def listen(room, entity_id, twin_player_id):
                     # advance gaplessly, but restart if the twin remains stuck.
                     waited_since = lease.setdefault('boundary_wait', _monotonic())
                     if _monotonic() - waited_since <= 6:
+                        lease.pop('ahead_wait', None)
                         return answer(lease, status, 'next')
-                if lease:
-                    lease.pop('boundary_wait', None)
                 if wait_for_room:
                     # Only wait near the room's boundary, and recover if it stalls
                     # or restarts the old song instead of following the twin.
                     waited_since = lease.setdefault('ahead_wait', _monotonic())
                     if _monotonic() - waited_since <= 6:
+                        lease.pop('boundary_wait', None)
                         return answer(lease, lease.get('status', status), 'hold')
-                if lease:
-                    lease.pop('ahead_wait', None)
                 same = twin_uri == uri or (lease and lease['uri'] == uri and not twin_ahead)
                 advanced = bool(lease and twin_uri == uri and lease['uri'] != twin_uri
                                 and _state(twin_queue) in ('playing', 'paused'))
@@ -408,10 +404,15 @@ def listen(room, entity_id, twin_player_id):
                 changing = bool(lease and lease.get('uri') and (lease['uri'] != uri or twin_ahead))
 
                 needs_start = not same or _state(twin_queue) not in ('playing', 'paused')
-                if needs_start and available is False:
+                if (needs_start or _state(twin_queue) == 'paused') and available is False:
                     if not attach_waited:
                         return wait_needed
                     return reconnect(lease)
+                if lease:
+                    # Preserve expired holds until the attach retry has passed;
+                    # revalidation must not start another six-second wait.
+                    lease.pop('boundary_wait', None)
+                    lease.pop('ahead_wait', None)
 
                 def refused_start(known_available):
                     if known_available is False:
@@ -463,6 +464,8 @@ def listen(room, entity_id, twin_player_id):
                         started = True  # Measure on the next renewal; never seek at a song change.
                     if _state(twin_queue) == 'paused':
                         if ma_api.command('player_queues/play', queue_id=twin) is None:
+                            if _twin_available(twin) is False:
+                                return reconnect(lease)
                             return unavailable('refused')
                         lease['offset'] = None
                         started = True
