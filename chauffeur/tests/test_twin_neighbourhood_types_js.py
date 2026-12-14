@@ -142,6 +142,7 @@ regression('template option rolls and palettes use the stable lot key',()=>{
  assert.equal(seen.size,2);
 });
 regression('template fit rejection retains the original volume spec bytes',()=>{
+ // This 30 x 24 ft lot is over 10% below A's compression limit, so still falls back.
  const result=houseTypes([templateLot('fallback',[[-15,-12],[15,-12],[15,12],[-15,12]])],templateOptions);
  assert.equal(result.types[0].spec.template,undefined);
  const type=result.types[0];
@@ -151,6 +152,7 @@ regression('template fit rejection retains the original volume spec bytes',()=>{
  globalThis.fallbackSpec=result.types[0].spec;
 });
 regression('template and volume mixing stays deterministic, capped and palette distinct',()=>{
+ // The 18 tiny lots remain excluded; the 18 authored-size lots still take A.
  const lots=Array.from({length:36},(_,i)=>templateLot('street-'+String(i).padStart(2,'0'),
   (i%2?T.templateFootprint(templateA):[[-15,-12],[15,-12],[15,12],[-15,12]]).map(([x,y])=>[x+i*30,y])));
  for(const tier of ['high','low']){
@@ -162,6 +164,33 @@ regression('template and volume mixing stays deterministic, capped and palette d
   for(let i=0;i<lots.length;i++)for(let j=0;j<i;j++)if(Math.abs(i-j)*30<40){
    const a=result.assign[lots[i].id],b=result.assign[lots[j].id];assert.notEqual(JSON.stringify([a.type,a.palette]),JSON.stringify([b.type,b.palette]));
   }
+ }
+});
+regression('clamped plans stay centred on translated rotated footprints with parallel fronts',()=>{
+ const foot=T.templateFootprint(templateA),size=[templateA.frontage_ft,templateA.depth_ft],limit=templateA.max_stretch;
+ const close=(a,b,label)=>assert.ok(Math.abs(a-b)<1e-6,label+': '+a+' != '+b);
+ for(const factors of [[1.5,1.5],[(1-limit)*.95,(1-limit)*.95],[1.5,.95]])for(const angle of [0,.51,Math.PI/2]){
+  const c=Math.cos(angle),s=Math.sin(angle),origin=[123,-87];
+  const lot=templateLot('clamped',foot.map(([x,y])=>{x*=factors[0];y*=factors[1];return [origin[0]+c*x-s*y,origin[1]+s*x+c*y];}));
+  const result=houseTypes([lot],{...templateOptions,near:1}),type=result.types[0],fit=result.assign[lot.id];
+  assert.equal(type.spec.template,templateA.id,'out-of-range lot uses the clamped plan');
+  type.spec.delta.forEach((d,k)=>close(d,Math.max(-limit,Math.min(limit,factors[k]-1))*size[k],'delta respects each axis limit'));
+  assert.equal(result.template_lots,1);assert.equal(result.fallback_lots,0);
+  assert.equal(type.own,true);assert.deepEqual(fit.scale,[1,1],'own template keeps rigid features at authored size');
+  assert.ok(fit.error>0,'clamped fit retains its overlap error');
+  const outline=type.record.outline;
+  for(let k=0;k<2;k++){
+   close((Math.min(...outline.map(p=>p[k]))+Math.max(...outline.map(p=>p[k])))/2,0,'local centre');
+   close(fit.position[k],origin[k],'map footprint centre');
+  }
+  close(fit.rotation,angle,'street alignment');
+  // The instance's scale and optional X mirror preserve the centred footprint.
+  const fc=Math.cos(fit.rotation),fs=Math.sin(fit.rotation);
+  const world=outline.map(([x,y])=>{x*=fit.scale[0]*(fit.mirror?-1:1);y*=fit.scale[1];return [fit.position[0]+fc*x-fs*y,fit.position[1]+fs*x+fc*y];});
+  const aligned=world.map(([x,y])=>[c*(x-origin[0])+s*(y-origin[1]),-s*(x-origin[0])+c*(y-origin[1])]);
+  for(let k=0;k<2;k++)close((Math.min(...aligned.map(p=>p[k]))+Math.max(...aligned.map(p=>p[k])))/2,0,'placed centre in street frame');
+  const front=world[1].map((n,k)=>n-world[0][k]),street=lot.outline[1].map((n,k)=>n-lot.outline[0][k]);
+  close((front[0]*street[1]-front[1]*street[0])/(Math.hypot(...front)*Math.hypot(...street)),0,'placed front remains parallel to map street face');
  }
 });
 regression('all templates and four kits stay homogeneous under High and Low caps',()=>{

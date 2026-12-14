@@ -614,7 +614,10 @@ await check('dense typed budgets measured at every candidate distance on high an
   row.nearFallbackCount=twins.size-row.nearTemplateCount;
   console.log('LOT_DENSE_BUDGET '+JSON.stringify(row));
   if(variant==='suburban'&&tier==='high'){
+   // Ranch has no templates, so fallback lots still exist. Oversized suburban
+   // footprints now take clamped plans instead of the old volume fallback.
    assert.ok(row.template_lots>0&&row.fallback_lots>0);
+   assert.ok(row.template_lots>271,'clamped suburban lots increase template coverage');
    assert.equal(row.template_lots+row.fallback_lots,Object.keys(selected.assign).length);
   }
   // Volume streets keep their measured caps. Template foundation/porch materials

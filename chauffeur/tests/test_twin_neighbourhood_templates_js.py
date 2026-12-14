@@ -76,7 +76,9 @@ test('per-template stretch limit is optional and validated', () => {
   const limited = {...structuredClone(T.rect), max_stretch:.2};
   assert.deepEqual(t.templateProblems(limited), []);
   const deeper = S.rect.map(([x,y])=>[x,y*1.22]);
-  assert.equal(t.pickTemplate([limited], deeper, 'deep'), null);
+  const clamped = t.pickTemplate([limited], deeper, 'deep');
+  assert.equal(clamped.id, limited.id); assert.equal(clamped.clamped, true);
+  assert.deepEqual(clamped.delta, [0, .2*limited.depth_ft]);
   delete limited.max_stretch;
   assert.equal(t.pickTemplate([limited], deeper, 'deep').id, T.rect.id);
   for (const value of [0,-.1,.251,'0.2',null,NaN,Infinity]) {
@@ -187,16 +189,100 @@ test('pick prefers the class, honours limits, is deterministic', () => {
   const big = S.ell.map(([x,y]) => [x*1.2, y*1.1]), pick = t.pickTemplate(all, big, 'lot-2');
   assert.equal(pick.id, 'ell_1'); assert.deepEqual(pick.delta.map(v => Math.round(v*100)/100), [8, 3]);
   assert.ok(Math.abs(pick.areaError) <= t.AREA_TOLERANCE);
-  // Too big for every template: none.
-  assert.equal(t.pickTemplate(all, S.ell.map(([x,y]) => [x*1.4, y]), 'lot-3'), null);
+  // Too big for every template: use the closest plan at its stretch limit.
+  const clamped = t.pickTemplate(all, S.ell.map(([x,y]) => [x*1.4, y]), 'lot-3');
+  assert.equal(clamped.id, 'ell_1'); assert.equal(clamped.clamped, true);
+  assert.deepEqual(clamped.delta, [t.STRETCH_LIMIT*T.ell.frontage_ft, 0]);
+});
+test('area error ranks a mismatched class instead of filtering it', () => {
   // No class match: falls back to any class that fits, and says so.
-  const only = t.pickTemplate([T.rect], S.ell, 'lot-4');
-  assert.ok(only === null || only.classMatch === false);
-  // Deterministic and spread over equal fits.
+  const only = t.pickTemplate([T.rect], S.you, 'lot-4');
+  assert.equal(only.classMatch, false);
+  assert.ok(Math.abs(only.areaError) > t.AREA_TOLERANCE, 'area error no longer rejects a plan');
+});
+test('equal fits choose the same id for every key', () => {
+  // The id tie break wins for every key, regardless of input order.
   const twins = [T.rect, {...structuredClone(T.rect), id: 'rect_2'}];
   assert.equal(t.pickTemplate(twins, S.rect, 'k').id, t.pickTemplate(twins, S.rect, 'k').id);
   const ids = new Set(Array.from({length: 40}, (_, i) => t.pickTemplate(twins, S.rect, 'k' + i).id));
-  assert.equal(ids.size, 2);
+  assert.deepEqual([...ids], ['rect_1']);
+  assert.equal(t.pickTemplate([...twins].reverse(), S.rect, 'different').id, 'rect_1');
+});
+
+const rectangle = (width, depth) => [[-width/2,-depth/2],[width/2,-depth/2],[width/2,depth/2],[-width/2,depth/2]];
+const sized = (id, width, depth, limit=.25) => {
+  const plan = structuredClone(T.rect);
+  plan.id=id; plan.frontage_ft=width; plan.depth_ft=depth; plan.max_stretch=limit;
+  plan.plan.buildings[0].levels[0].outline=rectangle(width,depth);
+  return plan;
+};
+test('best fit picks large plans for large lots and small plans for small lots', () => {
+  const plans=[sized('small',40,30),sized('large',50,37.5)];
+  for (const [width,depth,id] of [[49,37,'large'],[41,31,'small']]) {
+    for (let key=0;key<40;key++) assert.equal(t.pickTemplate(plans,rectangle(width,depth),key).id,id);
+  }
+});
+test('bigger than every plan picks the largest at its positive limits', () => {
+  const plans=[sized('small',40,30),sized('large',50,40)];
+  const pick=t.pickTemplate(plans,rectangle(80,70),'huge');
+  assert.equal(pick.id,'large'); assert.equal(pick.clamped,true);
+  assert.deepEqual(pick.delta,[12.5,10]);
+  assert.ok(Math.abs(pick.overflow-(.6-.25+.75-.25))<1e-6);
+  // No axis is oversized: positive need pays overflow once, as ranking below checks.
+  assert.ok(pick.delta.every(v=>v>0));
+  assert.ok(Math.abs(pick.areaError-(62.5*50/(80*70)-1))<1e-6);
+});
+test('only footprints more than ten percent below compression limits are excluded', () => {
+  const plans=[sized('small',40,30),sized('large',50,40)];
+  assert.equal(t.pickTemplate(plans,rectangle(20,15),'half'),null);
+  const pick=t.pickTemplate(plans,rectangle(30*.95,22.5*.95),'slightly-small');
+  assert.equal(pick.id,'small'); assert.equal(pick.clamped,true);
+  assert.deepEqual(pick.delta,[-10,-7.5]);
+  assert.equal(t.pickTemplate(plans,rectangle(30*.9,22.5*.9),'boundary').id,'small');
+  assert.equal(t.pickTemplate(plans,rectangle(30*.9-.001,30),'one-axis'),null);
+});
+test('undersized beats oversized at equal overflow before class preference', () => {
+  const small=sized('undersized',40,40),large=sized('oversized',520/7,40);
+  small.class='L'; // Force a class mismatch to prove overflow ranks first.
+  // 52/40-1-.25 == 1-52/(520/7)-.25 == .05; oversized pays twice.
+  const pick=t.pickTemplate([large,small],rectangle(52,40),'equal');
+  assert.equal(pick.id,small.id); assert.equal(pick.classMatch,false);
+  assert.ok(Math.abs(pick.overflow-.05)<1e-6); assert.deepEqual(pick.delta,[10,0]);
+  assert.ok(Math.abs(t.pickTemplate([large],rectangle(52,40),'oversized').overflow-.05)<1e-6);
+});
+test('compression limit rounding does not double overflow on the other axis', () => {
+  const boundary=sized('boundary',48,30,.2),undersized=sized('undersized',38.4/1.35,39,.2);
+  const outline=rectangle(38.4,39);
+  assert.ok(Math.abs(t.pickTemplate([undersized],outline,'other').overflow-.15)<1e-9);
+  // The boundary plan pays its plain .10 overflow, so it beats .15, not .20.
+  for(const plans of [[boundary,undersized],[undersized,boundary]]){
+    const pick=t.pickTemplate(plans,outline,'boundary');
+    assert.equal(pick.id,boundary.id);assert.ok(Math.abs(pick.overflow-.1)<1e-9);
+  }
+});
+test('compression within tolerance lets class decide against zero overflow', () => {
+  const same=sized('same',48,30,.2),width=48*(1-.2-6e-7);
+  const wrong=sized('wrong',width,30,.2);wrong.class='L';
+  const outline=rectangle(width,30);
+  assert.equal(t.pickTemplate([wrong],outline,'wrong').overflow,0);
+  for(const plans of [[same,wrong],[wrong,same]]){
+    const pick=t.pickTemplate(plans,outline,'epsilon');
+    assert.equal(pick.id,same.id);assert.equal(pick.classMatch,true);assert.equal(pick.clamped,false);
+    assert.ok(Math.abs(pick.overflow-6e-7)<1e-9);
+  }
+});
+test('in-range fit beats clamped class match and uses class before stretch', () => {
+  const mismatch=sized('mismatch',50,30); mismatch.class='L';
+  assert.equal(t.pickTemplate([sized('rectangle',40,30),mismatch],rectangle(52,30),'range').id,mismatch.id);
+  assert.equal(t.pickTemplate([sized('rectangle',40,30),mismatch],rectangle(49,30),'class').id,'rectangle');
+});
+test('rank tolerances use id ties for overflow and stretch within one millionth', () => {
+  const a=sized('a',40,30),b=sized('b',40.0000001,30);
+  for (const width of [40.0000001,60]) {
+    assert.equal(t.pickTemplate([b,a],rectangle(width,30),'epsilon').id,'a');
+  }
+  const c=sized('c',40.01,30);
+  assert.equal(t.pickTemplate([a,c],rectangle(60,30),'distinct').id,'c');
 });
 
 test('elastic intervals validate independently of legacy lines',()=>{
