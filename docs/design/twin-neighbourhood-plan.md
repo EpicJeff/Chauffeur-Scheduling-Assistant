@@ -251,3 +251,18 @@ Tasks 28 and 29 are superseded (28's work is committed as 59c0232f and retired i
 
 ### Task 40: looks, cost and land piece 4 (manager)
 - Demo street and the owner's house in the owner's views; cost table; Low headroom; new capabilities entry with the bump; review; `land --piece "Houses from real plans"`.
+
+## Revision 7 (owner, 2026-12-14): best fit, land the suburban plans
+
+Garage bays are dropped: no grown parts. Each lot takes the best-fitting plan (design, "Best fit, no growing").
+
+### Task 44: best-fit picker (Codex)
+- `templates.js` `pickTemplate`: deterministic best fit; the area gate becomes a ranking term; clamped stretch when no plan reaches the footprint; `null` only for footprints too small for every plan. Return `clamped` and `overflow`.
+- `types.js`: counters unchanged; tests in templates, types and view.
+
+### Task 45: looks, cost and land piece 4a (manager)
+- Demo street and the owner's house, High and Low; cost table; capabilities entry and bump; review; `land --piece "1990s suburban houses from real plans"`.
+
+### Task 46: Neighbourhood switch (Codex, ships first)
+- Off by default, per device (`chf.twin.neighbourhood`); viewer strip button and editor view-panel row; off never mounts or fetches; on/off repeatable; `?neighbourhood=1|0` test override. Test `tests/test_twin_neighbourhood_switch_js.py`.
+- Then the manager: live look on/off in viewer, editor and wall panel; capabilities entry and bump; review; `land --piece "Neighbourhood switch"` (carries the reviewed template work, tasks 36-37).

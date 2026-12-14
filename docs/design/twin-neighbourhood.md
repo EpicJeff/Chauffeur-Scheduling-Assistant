@@ -308,7 +308,8 @@ Each candidate is scored against this list in the sources report, and the manage
 ### Fit to the lot
 
 - Pick a template by the map outline's class and aspect, rotate it to the front, and mirror it when that fits better.
-- **Stretch, do not scale.** Walls move at the stretch lines, so doors, windows, dormers and porches keep their real sizes; windows along a stretched wall are re-spaced by the style's rhythm. Each axis stays within ±25% of the authored size; beyond that another template is picked. Area within ±15% of the map footprint.
+- **Stretch, do not scale.** Walls move at the stretch lines, so doors, windows, dormers and porches keep their real sizes; windows along a stretched wall are re-spaced by the style's rhythm. Each axis stays within the template's own limit (at most ±25%).
+- **Best fit, no growing (owner, 2026-12-14).** Each lot takes the style's plan that fits its footprint best: large plans for large lots, small plans for small ones. Ranked by how far the footprint lies outside the plan's stretch range, then by class match, then by the stretch needed. When no plan reaches the footprint, the closest one is used, stretched only to its limit and centred on the footprint; an undersized plan is preferred to an oversized one. Only a footprint more than 10% smaller per axis than every plan at its limit keeps the volume path. No added garage bays or other grown parts.
 - The map footprint is the truth for area, frontage and position, not for its exact shape (map outlines are coarse). Houses never cross the lot line or another footprint.
 - Per lot: template, mirror, stretch, palette, materials, optional elements and opening styles. Next-door houses never share both template and palette (existing rule). Types stay at 16 High and 8 Low.
 
@@ -326,6 +327,8 @@ The two-stage reader's front volumes and details map to a template plan through 
 
 ### Pieces (replaces revision 5's piece 4)
 
+3z. **Neighbourhood switch** (owner, 2026-12-14, ships first). A **Neighbourhood** button in the viewer's mode strip (beside Sound) and in the editor's view panel turns the whole neighbourhood on or off. Off by default, remembered per device. Off means nothing is fetched or built and the yard returns to its old distant ground and stage radius; on mounts it as today. Wall panels follow the same rule. *Once it lands, the house is clear by default and anyone can turn the street on when they want it.* Hiding neighbours that block the camera comes later.
+4a. **1990s suburban houses from real plans** (2026-12-14). The five traced 1990s suburban plans, best-fit picking, and looks and cost. *Once it lands, every 1990s suburban neighbour is one of five real plans, sized to its lot, built by the same generator as the owner's house; other styles keep the volume houses until their plans land.*
 4. **Houses from real plans.** Template format and helper, 24 styles × 3 to 5 templates, fit and stretch, Edit in the editor, retiring the volume path, the geometry worker and cache (task 14), looks and cost. *Once it lands, the owner sees neighbours with jogs, bump-outs, set-back garages, ells, dormers, cross gables and porches, built by the same generator as their own house, and can open any style's plan in the editor and change it.*
 5. Styles from photos, 6. This house from photos, 7. Woods, plants and birds: as revision 5, with the reader writing plans.
 
