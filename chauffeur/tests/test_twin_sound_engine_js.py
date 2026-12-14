@@ -414,6 +414,17 @@ await test('demo-sized cached updates main-thread measurement',async()=>{
  const p=plan(40);p.buildings=Array.from({length:3},(_,k)=>({id:'b'+k,position:[k*30,30],levels:[{id:'L',elevation:0,ceiling:9}],walls:Array.from({length:20},(_,i)=>({id:'w'+i,level:'L',from:[i,0],to:[i,20]})),rooms:[{level:'L',polygon:[[0,0],[25,0],[25,20],[0,20]]}]}));
  const e=createSoundEngine({getPlan:()=>p});await e.enable();for(let i=0;i<100;i++)update(e,{seconds:i/60});let sum=0,max=0;for(let i=0;i<1000;i++){update(e,{seconds:(i+100)/60});sum+=e.stats().mainMs;max=Math.max(max,e.stats().mainMs);}console.log('SOUND_BENCH',JSON.stringify({sources:e.stats().sources,voices:e.stats().voices,frames:1000,meanMs:sum/1000,maxMs:max}));e.dispose();
 });
+
+await test('disable clears level cache and reapplying a level recomputes room sound',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const source=readFileSync(new URL(file('static/twin/sound/engine.js')),'utf8');
+ assert.match(source.split('disable() {')[1].split('running()')[0],/lastLevel\s*=\s*null/);
+ const e=createSoundEngine({getPlan:()=>plan(1)});try{
+  await e.enable();update(e,{level:'house'});const ctx=e.context(),before=ctx.nodes.length;
+  e.disable();await e.enable();update(e,{level:'house'});
+  assert.ok(ctx.nodes.length>before,'same level is applied to fresh voices after disable');
+ }finally{e.dispose();}
+});
 finish();
 """
 

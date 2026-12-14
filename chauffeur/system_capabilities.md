@@ -1,6 +1,14 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1140 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1141 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1141 (2026-12-14, node + server tests and a live severed-connection rig on real MA; NOT device-verified or listened to on a Sonos room): twin music recovers when Music Assistant loses the twin, without a page reload.**
+
+- **Cause.** The twin's Sendspin leg (page -> relay -> MA) could die while the page's WebSocket stayed open. MA kept the twin `available`/`playing` for about 3 min (silent), then dropped it; every start and stop was refused, and the page only rebuilt on `readyState === 3`, so music started or changed on the room never reached an open twin until a reload.
+- **Server** (`services/twin_sound_music.py` `listen()`). One non-blocking `players/get` read per listen (`_twin_available`: failed read = unknown, `{}` = unavailable). Only when a start or resume is actually needed does it wait up to 3 s for an attach, with the lease lock released, then re-run the attempt; still unavailable answers `{state: pending, reason: reconnect}` with no stop. A refused `clear`/`play_media`/`play_index`/`play`/`pause` on an unavailable twin answers the same way (a refused pause answers `paused`). Reconnect leases are forgotten at expiry instead of retrying refused stops. Paused, idle and already-playing renewals never wait.
+- **Page** (`static/twin/sound/music.js`). A `reconnect` reply releases the Sendspin player and rebuilds it, retrying after 1, 2 and 4 s (4 listens), then shows "Couldn't play this here" until the next renewal or selection gives a fresh cap. A socket that is no longer OPEN after it was established is rebuilt. A watchdog after a `playing` reply rebuilds through the worker after 8 s of observed silence (`!player.isPlaying`, or empty Sendspin buffer and source queues), at most once a minute; hide, grace, selection change and unload cancel it.
+- **Song boundary.** When the twin has already advanced to the pre-queued next song and the room is within 2 s of its end, a stale room position holds (`hold`, bounded 6 s) instead of restarting the old song.
+- **Live rig** (own twin, real MA and Sendspin, relay leg cut): silent window recovered 9.0 s after the audio ran dry; after MA dropped the twin, audible 1.8 s after the `reconnect` reply; paused replies 26-59 ms. Not rerun on a real Sonos room (MA's Spotify provider was down).
 
 **v2.499.1140 (2026-12-14, node tests; NOT device-verified or listened to): the overview is outdoors for sound. At the whole-property and building views rain and wind play at the Environment volume with no indoor duck or lowpass, and they no longer fade as the camera zooms out; floor and room views keep the indoor test.**
 

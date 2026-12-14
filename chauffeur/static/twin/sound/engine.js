@@ -160,6 +160,7 @@ export function createSoundEngine({tier = 'medium', getPlan = () => ({}), music 
     },
     disable() {
       enabled = false;
+      lastLevel = null;
       musicId = null;
       if (music?.stop) music.stop(); else music?.select(null);
       cancelSuspend();
