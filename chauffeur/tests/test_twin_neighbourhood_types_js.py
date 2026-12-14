@@ -118,6 +118,7 @@ regression('template selection, stretched plan, optional records and material id
  for(const [role,c]of Object.entries({siding:'wall',trim:'trim',door:'door',roof:'roof'}))eb.materials[role].color=UNTINTED_MATERIALS.includes(eb.materials[role].id)?'#ffffff':type.spec.colours[c];
  expected.neighbourhoodType={id:type.id,own:false};eb.id=type.id;
  assert.deepEqual(typePlan(type),expected);assert.deepEqual(t.plan,sourcePlan,'source plan never mutated');
+ assert.equal(Object.hasOwn(typePlan(type).neighbourhoodType,'volume'),false,'traced templates do not use volume geometry');
  assert.equal(result.template_lots,1);assert.equal(result.fallback_lots,0);
 });
 regression('template option rolls and palettes use the stable lot key',()=>{
@@ -135,6 +136,9 @@ regression('template option rolls and palettes use the stable lot key',()=>{
 regression('template fit rejection retains the original volume spec bytes',()=>{
  const result=houseTypes([templateLot('fallback',[[-15,-12],[15,-12],[15,12],[-15,12]])],templateOptions);
  assert.equal(result.types[0].spec.template,undefined);
+ const type=result.types[0];
+ assert.deepEqual(typePlan({...type,own:true}).neighbourhoodType,{id:type.id,own:true,volume:true},'volume fallback keeps its geometry marker');
+ assert.deepEqual(specPlan(type.spec).neighbourhoodType,{id:type.spec.kit,volume:true},'direct volume plans keep their geometry marker');
  assert.equal(result.template_lots,0);assert.equal(result.fallback_lots,1);
  globalThis.fallbackSpec=result.types[0].spec;
 });

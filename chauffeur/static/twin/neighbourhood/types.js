@@ -519,7 +519,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       d.plate-=Math.max(0,ridgeHeight(d)-ridgeHeight(s)+1);sections.push(d);
     }
   }
-  return {schema:'chauffeur.twin.plan/2',units:'ft',materials:{},site:{},neighbourhoodType:{id:spec.kit},buildings:[{
+  return {schema:'chauffeur.twin.plan/2',units:'ft',materials:{},site:{},neighbourhoodType:{id:spec.kit,volume:true},buildings:[{
     id:'neighbour',name:'Neighbour house',position:[0,0],rotation:0,base:0,levels,walls,openings,rooms:[],porches,chimneys,
     roof:{sections,extensions:[]},roofs:[],materials:{siding:upper,roof:materialRef(spec.roof_material,colours.roof,true),
       trim:{id:'painted_trim',color:colours.trim},door:{id:'painted_trim',color:colours.door}},furniture:[],lights:[]}]};
@@ -543,5 +543,5 @@ export function typePlan(type) {
       const ref=materials[role];ref.color=UNTINTED_MATERIALS.includes(ref.id)?'#ffffff':type.spec.colours[colour];
     }
   }else plan=specPlan(type.spec,{outline:type.record.outline});
-  plan.neighbourhoodType={id:type.id,own:!!type.own};plan.buildings[0].id=type.id;return plan;
+  plan.neighbourhoodType={id:type.id,own:!!type.own,...(type.spec.template?{}:{volume:true})};plan.buildings[0].id=type.id;return plan;
 }

@@ -1623,7 +1623,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     // A half-storey gambrel starts at its floor, rather than above it. Its
     // owning walls follow that roof; a neighbouring lower gambrel does not.
     const wallRoofInStorey = (s, l) => roofInStorey(s, l)
-      || (plan.neighbourhoodType && s.gambrel && s.level === l.id && Math.abs(s.plate - l.elevation) < .001);
+      || (plan.neighbourhoodType?.volume && s.gambrel && s.level === l.id && Math.abs(s.plate - l.elevation) < .001);
     let floorCutters = null, interior = null, envelope = { gables: [], positions: new Float32Array(0) };
     let exclude = [], roofLayers = envelope, visibleRoof = envelope, roofGroups = [];
     let allEnvelope = envelope, allRoofLayers = envelope;
@@ -2294,7 +2294,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // A cut borrowed or lowered-room roof releases wall caps; on a lowered-room
       // level, a sample fills to the next slab only if neither wall face lies in
       // the roof-frame overhang coverage of an unreleased same-level walled roof.
-      const respectsCuts = s => plan.neighbourhoodType || (s.level && s.level !== w.level) || overLoweredRoom(s);
+      const respectsCuts = s => plan.neighbourhoodType?.volume || (s.level && s.level !== w.level) || overLoweredRoom(s);
       const removed = s => {
         if (!respectsCuts(s)) return [];
         if (wallRoofCuts.has(s)) return wallRoofCuts.get(s);
@@ -2324,7 +2324,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
       }
       const releasedCover = covering.some(s => respectsCuts(s) && removed(s).length);
-      const fillsSlabBand = u => !!plan.neighbourhoodType || (loweredSlabBand
+      const fillsSlabBand = u => !!plan.neighbourhoodType?.volume || (loweredSlabBand
         ? !blocked.some(([a, c]) => u >= a - 1e-8 && u <= c + 1e-8) : releasedCover);
       // Keep coverage-edge vertices low, but collapse the transition to a
       // 0.001 ft step outside coverage instead of a full sampling-segment ramp.
@@ -2538,7 +2538,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const stations = [other.from, other.to].map(p => (p[0] - w.from[0]) * dx + (p[1] - w.from[1]) * dy).sort((a, b) => a - b);
         return Math.min(length, stations[1]) - Math.max(0, stations[0]) > .001;
       });
-      const volumeWall = plan.neighbourhoodType && w.exterior && w.footprint;
+      const volumeWall = plan.neighbourhoodType?.volume && w.exterior && w.footprint;
       const next = volumeWall
         ? ordered.find(candidate => candidate.elevation > l.elevation + .001 && continuations(candidate).length)
         : ordered[ordered.indexOf(l) + 1];

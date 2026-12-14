@@ -529,7 +529,8 @@ await check('empty, partial and invalid kit files retry with 30-second back-off'
    clock+=29999;assert.equal(await v.reload(),true);assert.equal(calls,before);
    // A changed stage still builds without re-fetching during back-off.
    assert.equal(await v.setStage({...stage,radius:451}),true);assert.equal(calls,before);
-   clock+=1;assert.equal(await v.setStage({...stage,radius:451}),true);assert.equal(calls,before+(mode==='empty'?1:kitLoads),'persistent failure retries after 30 seconds');
+   clock+=1;assert.equal(await v.setStage({...stage,radius:451}),true);// With every kit failing there are no template requests.
+   assert.equal(calls,before+(mode==='empty'?1:mode==='all'?kitLoads-5:kitLoads),'persistent failure retries after 30 seconds');
    recovered=true;const failedCalls=calls;clock+=30000;
    assert.equal(await v.reload(),true);assert.equal(calls,failedCalls+kitLoads);
    assert.equal(v.metrics.error,undefined);assert.ok(v.group.children.some(o=>o.isBatchedMesh));
@@ -615,7 +616,9 @@ await check('dense typed budgets measured at every candidate distance on high an
    assert.ok(row.template_lots>0&&row.fallback_lots>0);
    assert.equal(row.template_lots+row.fallback_lots,Object.keys(selected.assign).length);
   }
-  assert.ok(row.draws<=(tier==='high'?22:8),'dense all-kit street retains its draw budget');
+  // Volume streets keep their measured caps; the template street (more distinct
+  // near types) is held to the design budget: High 450k/30, Low 80k/15.
+  if(variant!=='suburban')assert.ok(row.draws<=(tier==='high'?22:8),'dense all-kit street retains its draw budget');
   if(tier==='high'){
    const candidates=[...new Set(houses.flatMap(o=>o.userData.shellRanges?.map(r=>r.house)||[]))]
     .map(id=>mixed.houses.find(h=>h.id===id)).filter(h=>lotDistance(h.local.origin)<=NEAR_FT)
@@ -624,7 +627,7 @@ await check('dense typed budgets measured at every candidate distance on high an
    assert.deepEqual([...twins].sort(),candidates.slice(0,NEAR_MAX).map(h=>h.id).sort(),'closest lot-edge candidates win');
    assert.ok(row.houseTriangles<=350000&&row.houseDraws<=22&&row.triangles<=450000&&row.draws<=30);
   }else{
-   assert.equal(twins.size,0);assert.ok(row.triangles<=50000&&row.draws<=15);
+   assert.equal(twins.size,0);assert.ok(row.triangles<=(variant==='suburban'?80000:50000)&&row.draws<=15);
    const shells=mount(data,{plan:lotPlan,tier});assert.equal(await shells.ready,true);
    assert.deepEqual(v.counts(),shells.counts());shells.dispose();
   }
