@@ -66,8 +66,12 @@ class Mirror(unittest.TestCase):
         if cmd == 'player_queues/play_media':
             if self.refuse: return None
             self.now += self.delay
-            self.twin.update(state='idle' if self.never_play else 'playing',
+            self.twin.update(state='idle' if self.never_play or args.get('option') == 'add' else 'playing',
                              current_item={'media_item': {'uri': args['media']}})
+        if cmd == 'player_queues/play_index':
+            if self.refuse: return None
+            self.twin.update(state='idle' if self.never_play else 'playing',
+                             elapsed_time=args['seek_position'], elapsed_time_last_updated=self.now)
         if cmd == 'player_queues/seek':
             self.twin.update(elapsed_time=args['position'], elapsed_time_last_updated=self.now)
         if cmd == 'player_queues/pause': self.twin['state'] = 'paused'
@@ -87,6 +91,173 @@ class Mirror(unittest.TestCase):
     def plain_speaker(self, name='Pool Lounge'):
         patcher = patch.object(ha_api, 'get_state', return_value={'attributes': {'friendly_name': name}})
         patcher.start(); self.addCleanup(patcher.stop)
+
+    def test_radio_starts_once_without_seek_or_stop(self):
+        self.player['current_media'].update(uri='library://radio/demo', duration=None)
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(self.commands('play_media')[-1]['option'], 'replace')
+        self.listen(); self.twin['elapsed_time'] += 50; self.listen()
+        for command in ['clear', 'play_index', 'seek', 'stop']:
+            self.assertFalse(self.commands(command))
+
+    def test_seekable_start_and_song_change_use_one_positioned_start(self):
+        for duration_source in ['media', 'item', 'media_item']:
+            with self.subTest(duration_source=duration_source):
+                self.player['current_media']['duration'] = 298 if duration_source == 'media' else None
+                self.queue = dict(state='idle', current_item={duration_source: {'duration': 298}}
+                                  if duration_source == 'media_item' else {'duration': 298})
+                self.player['current_media']['uri'] = 'library://track/' + duration_source
+                live = music.live_position({**self.player, **self.player['current_media']}, 'playing')
+                latency = music._leases.get(TWIN, {}).get('latency', 1.)
+                self.calls.clear()
+                self.assertEqual(self.listen()['state'], 'playing')
+                writes = [(c, a) for c, a in self.calls if c.startswith('player_queues/') and c != 'player_queues/get']
+                self.assertEqual([c.rsplit('/', 1)[1] for c, a in writes if 'dont_stop' not in c],
+                                 ['clear', 'play_media', 'play_index'])
+                self.assertEqual(self.commands('clear'), [{'queue_id': TWIN}])
+                self.assertEqual(self.commands('play_media')[-1]['option'], 'add')
+                self.assertEqual(self.commands('play_index'), [dict(queue_id=TWIN, index=0,
+                                                                          seek_position=round(live + latency))])
+                self.assertFalse(self.commands('seek')); self.assertFalse(self.commands('stop'))
+                self.assertIsNone(music._leases[TWIN]['offset'])
+
+    def test_failed_reads_or_exceptions_preserve_status_and_expiry(self):
+        status = self.listen(); until = music._leases[TWIN]['until']
+        original = self.command
+        for failed in ['players/get', 'room', 'twin', 'exception']:
+            def fail(cmd, **args):
+                if failed == 'exception': raise RuntimeError('offline')
+                if cmd == failed or cmd == 'player_queues/get' and args['queue_id'] == (
+                        ROOM if failed == 'room' else TWIN): return None
+                return original(cmd, **args)
+            with self.subTest(failed=failed), patch.object(ma_api, 'command', side_effect=fail):
+                self.now += 10
+                self.assertEqual(self.listen(), status)
+                self.assertEqual(music._leases[TWIN]['until'], until)
+                self.assertFalse(self.commands('stop'))
+        self.now = until + .1; music.expire_leases()
+        self.assertEqual(len(self.commands('stop')), 1)
+
+    def test_failed_poll_preserves_expiry_and_last_status_during_song_change(self):
+        status = self.listen(); until = music._leases[TWIN]['until']
+        self.player['current_media']['uri'] = 'library://track/next'
+        self.now += 10; original = self.command; reads = 0
+        def fail_poll(cmd, **args):
+            nonlocal reads
+            if cmd == 'player_queues/get' and args['queue_id'] == TWIN:
+                reads += 1
+                if reads > 1: return None
+            return original(cmd, **args)
+        with patch.object(ma_api, 'command', side_effect=fail_poll):
+            self.assertEqual(self.listen(), status)
+        self.assertEqual(music._leases[TWIN]['until'], until)
+        self.assertFalse(self.commands('stop'))
+
+    def test_discovery_exception_preserves_playing_lease(self):
+        status = self.listen(); until = music._leases[TWIN]['until']; self.now += 10
+        with patch.object(music, '_room_player_id', side_effect=RuntimeError('offline')):
+            self.assertEqual(self.listen(), status)
+        self.assertEqual(music._leases[TWIN]['until'], until)
+        self.assertFalse(self.commands('stop'))
+
+    def test_paused_adoption_autofill_exception_still_has_an_expiring_lease(self):
+        self.player['playback_state'] = 'paused'; self.twin['state'] = 'paused'
+        original = self.command
+        def fail(cmd, **args):
+            if cmd == 'player_queues/dont_stop_the_music': raise RuntimeError('offline')
+            return original(cmd, **args)
+        with patch.object(ma_api, 'command', side_effect=fail):
+            self.assertEqual(self.listen(), {'state': 'pending'})
+        self.now += 61; music.expire_leases()
+        self.assertEqual(len(self.commands('stop')), 1)
+
+    def test_failed_first_read_returns_pending_without_lease(self):
+        with patch.object(ma_api, 'command', return_value=None):
+            self.assertEqual(self.listen(), {'state': 'pending'})
+        self.assertNotIn(TWIN, music._leases)
+
+    def test_paused_read_failure_does_not_extend_or_stop(self):
+        status = self.listen(); until = music._leases[TWIN]['until']
+        self.player['playback_state'] = 'paused'; self.now += 10
+        original = self.command
+        with patch.object(ma_api, 'command', side_effect=lambda cmd, **args:
+                          None if cmd == 'player_queues/get' else original(cmd, **args)):
+            self.assertEqual(self.listen(), status)
+        self.assertEqual(music._leases[TWIN]['until'], until)
+        self.assertFalse(self.commands('stop'))
+
+    def test_play_refusals_stop_but_clear_failure_does_not(self):
+        original = self.command
+        for refused in ['play_media', 'play_index']:
+            with self.subTest(refused=refused):
+                with patch.object(ma_api, 'command', side_effect=lambda cmd, **args:
+                                  None if cmd == 'player_queues/' + refused else original(cmd, **args)):
+                    self.assertEqual(self.listen()['reason'], 'refused')
+                self.assertNotIn(TWIN, music._leases)
+        self.assertEqual(len(self.commands('stop')), 2)
+        with patch.object(ma_api, 'command', side_effect=lambda cmd, **args:
+                          None if cmd == 'player_queues/clear' else original(cmd, **args)):
+            self.assertEqual(self.listen()['state'], 'playing')
+
+    def test_slow_start_is_pending_and_later_playing_does_not_restart(self):
+        self.never_play = True; start = self.now
+        self.assertEqual(self.listen(), dict(state='pending', title='Test song', artist='Test artist'))
+        self.assertGreaterEqual(self.now - start, 15)
+        self.assertAlmostEqual(music._leases[TWIN]['until'], self.now + 60)
+        self.assertFalse(self.commands('stop'))
+        self.twin['state'] = 'playing'
+        self.assertEqual(self.listen()['state'], 'playing')
+        self.assertEqual(len(self.commands('play_media')), 1)
+
+    def test_start_reports_playing_after_more_than_five_but_under_fifteen_seconds(self):
+        self.never_play = True
+        original = self.sleep; start = self.now
+        def sleep(seconds):
+            original(seconds)
+            if self.now - start >= 9: self.twin['state'] = 'playing'
+        with patch.object(music, '_sleep', side_effect=sleep):
+            self.assertEqual(self.listen()['state'], 'playing')
+        self.assertGreaterEqual(self.now - start, 9)
+        self.assertFalse(self.commands('stop'))
+
+    def test_play_command_taking_over_fifteen_seconds_returns_pending(self):
+        self.delay = 16
+        self.assertEqual(self.listen()['state'], 'pending')
+        self.assertIn(TWIN, music._leases)
+        self.assertFalse(self.commands('stop'))
+
+    def test_offset_baseline_drift_and_refused_seek(self):
+        self.listen(); self.twin['elapsed_time'] += 20
+        self.listen(); self.assertFalse(self.commands('seek'), 'first renewal measures only')
+        baseline = music._leases[TWIN]['offset']
+        self.twin['elapsed_time'] += 4
+        self.listen(); self.assertFalse(self.commands('seek'))
+        self.twin['elapsed_time'] += 2
+        original = self.command
+        with patch.object(ma_api, 'command', side_effect=lambda cmd, **args:
+                          None if cmd == 'player_queues/seek' else original(cmd, **args)) as command:
+            self.assertEqual(self.listen()['state'], 'playing')
+            seeks = [c for c in command.call_args_list if c.args == ('player_queues/seek',)]
+            self.assertEqual(len(seeks), 1)
+        self.assertIsNone(music._leases[TWIN]['offset'])
+        self.assertFalse(self.commands('stop'))
+        self.listen(); self.assertNotEqual(music._leases[TWIN]['offset'], baseline)
+        self.twin['elapsed_time'] += 6; self.listen()
+        self.assertEqual(len(self.commands('seek')), 1)
+        self.assertIsNone(music._leases[TWIN]['offset'])
+
+    def test_autofill_disabled_once_and_retried_after_none(self):
+        original = self.command
+        with patch.object(ma_api, 'command', side_effect=lambda cmd, **args:
+                          None if cmd == 'player_queues/dont_stop_the_music' else original(cmd, **args)):
+            self.listen()
+        self.assertFalse(music._leases[TWIN].get('dstm'))
+        self.calls.clear(); self.listen(); self.listen()
+        self.assertEqual(self.commands('dont_stop_the_music'),
+                         [dict(queue_id=TWIN, dont_stop_the_music_enabled=False)])
+        self.assertTrue(music._leases[TWIN]['dstm'])
+        music.stop(TWIN); self.listen()
+        self.assertEqual(len(self.commands('dont_stop_the_music')), 2)
 
     def test_plain_sonos_resolves_sibling_and_deduplicates_ma_match(self):
         self.plain_speaker('  POOL   Lounge ')
@@ -159,14 +330,15 @@ class Mirror(unittest.TestCase):
     def test_provider_mapping_live_position_latency_and_idempotence(self):
         self.assertEqual(self.listen(), dict(state='playing', title='Test song', artist='Test artist'))
         self.assertEqual(self.commands('play_media')[0]['media'], 'spotify--Demo1234://track/4demoTrackId0000000001')
-        self.assertEqual(self.commands('seek')[0]['position'], 13)  # round(10 + 1 + .86 + .86)
+        self.assertEqual(self.commands('play_index')[0]['seek_position'], 12)  # live 11 + stored latency 1
+        self.assertFalse(self.commands('seek'))
         self.assertAlmostEqual(music._leases[TWIN]['latency'], .86)
         self.listen(); self.assertEqual(len(self.commands('play_media')), 1)
-        self.assertEqual(len(self.commands('seek')), 1)
+        self.assertEqual(len(self.commands('seek')), 0)
         self.twin['elapsed_time'] = music.live_position(self.player['current_media'], 'playing', self.now) + 2
-        self.listen(); self.assertEqual(len(self.commands('seek')), 1, 'exactly two seconds does not re-seek')
+        self.listen(); self.assertEqual(len(self.commands('seek')), 0, 'small drift does not re-seek')
         self.twin['elapsed_time'] = 40
-        self.listen(); self.assertEqual(len(self.commands('seek')), 2)
+        self.listen(); self.assertEqual(len(self.commands('seek')), 1)
         self.assertEqual(sum(c == 'providers' for c, _ in self.calls), 1)
         self.player['current_media']['uri'] = 'spotify:track:next'
         self.listen(); self.assertEqual(len(self.commands('play_media')), 2)
@@ -338,10 +510,10 @@ class Mirror(unittest.TestCase):
         self.now += 10
         self.listen()
         self.assertEqual(len(self.commands('play_media')), 1)
-        self.assertEqual(len(self.commands('seek')), 1)
-        self.twin['elapsed_time'] += 5
+        self.assertEqual(len(self.commands('seek')), 0)
+        self.twin['elapsed_time'] += 6
         self.listen()
-        self.assertEqual(len(self.commands('seek')), 2)
+        self.assertEqual(len(self.commands('seek')), 1)
         self.twin['state'] = 'idle'
         self.listen()
         self.assertEqual(len(self.commands('play_media')), 2)
@@ -431,8 +603,8 @@ class Mirror(unittest.TestCase):
         self.refuse = True
         self.assertEqual(self.listen()['reason'], 'refused')
         self.refuse = False; self.never_play = True
-        self.assertEqual(self.listen()['reason'], 'refused')
-        self.assertGreaterEqual(self.now, 1006)
+        self.assertEqual(self.listen()['state'], 'pending')
+        self.assertGreaterEqual(self.now, 1016)
 
     def test_clock_and_latency_bounds(self):
         self.assertEqual(music.live_position(MEDIA, 'paused', now=1010), 10)
@@ -454,7 +626,7 @@ class Mirror(unittest.TestCase):
         self.assertFalse(self.commands('play_media')); self.assertFalse(self.commands('seek'))
         self.assertIn(TWIN, music._leases)
 
-    def test_failed_stop_is_retried_by_lease_worker_and_late_play_is_refused(self):
+    def test_failed_stop_is_retried_by_lease_worker_and_late_play_is_allowed(self):
         self.listen()
         original = self.command
         def refuse_stop(cmd, **args):
@@ -464,7 +636,7 @@ class Mirror(unittest.TestCase):
         self.assertEqual(music._leases[TWIN]['until'], 0)
         music.expire_leases(); self.assertNotIn(TWIN, music._leases)
         self.delay = 6
-        self.assertEqual(self.listen()['reason'], 'refused')
+        self.assertEqual(self.listen()['state'], 'playing')
 
     def test_main_maintenance_loop_actually_expires_the_copy(self):
         self.listen(); self.now += 61

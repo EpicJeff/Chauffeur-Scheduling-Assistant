@@ -16,6 +16,15 @@ registerHooks({resolve(spec,ctx,next){if(spec==='./voices.js'&&ctx.parentURL?.en
  return {output,set(params,when){record.params.push({...params,when});},stop(){output.stopped=true;}};}`),shortCircuit:true};return next(spec,ctx);}});
 const {createSoundEngine}=await import(file('static/twin/sound/engine.js'));
 const P=await import(file('static/twin/sound/prefs.js'));
+await test('music reserves one high-tier slot among twenty louder generated voices',async()=>{
+ const selected=[],music={select:s=>selected.push(s),createVoice(ctx){return {output:ctx.createGain(),set(){},stop(){}};}};
+ const p=plan(20),source={id:'music:test',type:'music',entity_id:'media_player.test',at:[20,0,4],t:1,size_ft:1};
+ const e=createSoundEngine({tier:'high',music,getPlan:()=>p});
+ try{await e.enable();update(e,{machines:[source]});assert.equal(selected.at(-1)?.id,source.id);
+  assert.equal(e.stats().types.music,1);assert.equal(e.stats().types.fountain,11);assert.equal(e.stats().voices,12);
+  update(e);assert.equal(e.stats().types.music,0);assert.equal(e.stats().types.fountain,12);
+ }finally{e.dispose();}
+});
 const gestureTypes=['pointerdown','pointerup','touchend','keydown'];
 async function soundControl(){
  const {mountSound}=await import(file('static/twin/sound/mount.js'));

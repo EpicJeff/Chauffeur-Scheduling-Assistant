@@ -5,6 +5,21 @@ from twin_editor_dom import PRELUDE, run_node
 
 DRIVER = PRELUDE + r"""
 const {soundSources}=await import(file('static/twin/sound/sources.js'));
+const {musicSources}=await import(file('static/twin/sound/music_sources.js'));
+await test('music position jumps renew, normal extrapolation and missing fields do not',()=>{
+ const p={},layout={markers:[{entity_id:'media_player.song',at:[0,0,4]}]};let now=100000;
+ const a={media_title:'Song',media_position:20,media_position_updated_at:new Date(now).toISOString()};
+ const states={'media_player.song':{state:'playing',attributes:a}};
+ const read=()=>{const rows=[];musicSources(p,layout,states,false,rows,null,()=>now);return rows[0].version;};
+ const version=read();now+=2000;assert.equal(read(),version);
+ a.media_position=22;a.media_position_updated_at=new Date(now).toISOString();assert.equal(read(),version);
+ now+=1000;a.media_position=33;a.media_position_updated_at=new Date(now).toISOString();assert.equal(read(),version+1);
+ assert.equal(read(),version+1,'one jump produces one renewal');
+ now+=1000;a.media_position=24;a.media_position_updated_at=new Date(now).toISOString();assert.equal(read(),version+2,'backwards jump');
+ delete a.media_position;now+=1000;assert.equal(read(),version+2);
+ a.media_position=1000;delete a.media_position_updated_at;assert.equal(read(),version+2);
+ a.media_position_updated_at='invalid';assert.equal(read(),version+2);
+});
 const square=(x,y,n)=>[[x,y],[x+n,y],[x+n,y+n],[x,y+n]];
 const sources=(p,states={},stale=false,weather={},options={})=>soundSources(p,states,stale,weather,{seconds:0,low:true,drivers:new Map(),...options});
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
