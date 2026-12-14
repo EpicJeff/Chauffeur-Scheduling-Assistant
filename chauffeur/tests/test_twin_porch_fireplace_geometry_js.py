@@ -147,8 +147,8 @@ function makePlan({
   return { units: 'ft', materials: {}, buildings: [b], site: { terraces: [] } };
 }
 
-async function build(plan, opts = {}) {
-  const out = buildTwin(plan, kit, 'low', opts);
+async function build(plan, opts = {}, buildKit = kit) {
+  const out = buildTwin(plan, buildKit, 'low', opts);
   await out.ready;
   return out;
 }
@@ -206,6 +206,274 @@ function snapParts(out, partName) {
     }
   }
   return rows;
+}
+
+// Real battens share the existing slot meshes; measurements below are in the
+// fireplace frame, independently of the generator's face/profile builder.
+{
+  const { keyInputs } = await import(file('static/twin/bake/key_inputs.js'));
+  const battenKit = structuredClone(kit);
+  battenKit.materials.fp_batten = {asset:'board_and_batten', color:'#c3c6c2'};
+  battenKit.materials.fp_smooth = {asset:'white_plaster_02', color:'#c3c6c2'};
+  const tris = o => (o.geometry.index?.count ?? o.geometry.attributes.position.count) / 3;
+  const parts = out => fireplacePartObjects(out);
+  const slot = (out, name) => parts(out).find(o => o.userData.bakePart === 'porch-fireplace-' + name);
+  function localVertices(out, plan, name) {
+    const b = plan.buildings[0], fp = b.porches[0].fireplaces[0];
+    const f = porchFireplaceFrame(b, b.rooms[0], fp);
+    const z = new THREE.Vector3(f.inward[0],0,-f.inward[1]);
+    const x = new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0),z);
+    const origin = new THREE.Vector3(f.face[0],0,-f.face[1]);
+    const p = slot(out,name).geometry.attributes.position;
+    return Array.from({length:p.count},(_,i) => {
+      const v = new THREE.Vector3().fromBufferAttribute(p,i).sub(origin);
+      return [v.dot(x),v.y,v.dot(z)];
+    });
+  }
+  function checkStrips(vs, axis, plane, sign, width, start, label) {
+    const proud = vs.filter(v => sign * (v[axis]-plane) > .08);
+    assert.ok(proud.length, label + ': proud geometry exists');
+    for (const v of proud) near(sign*(v[axis]-plane),.09,1e-4,label+' depth');
+    const along = axis === 2 ? 0 : 2;
+    const edges = [...new Set(proud.map(v => +v[along].toFixed(4)))].sort((a,b)=>a-b);
+    const centres = [];
+    for (let c=.5; c+.07<=width+1e-5; c+=1) centres.push(start+c);
+    assert.equal(edges.length,centres.length*2,label+' full strip count');
+    edges.forEach((u,i)=>near(u,centres[Math.floor(i/2)]+(i%2?.07:-.07),1e-4,label+' pitch/width'));
+    return proud;
+  }
+  function checkOutwardNormals(out, plan, name, faces) {
+    const vs=localVertices(out,plan,name), g=slot(out,name).geometry;
+    const b=plan.buildings[0], f=porchFireplaceFrame(b,b.rooms[0],b.porches[0].fireplaces[0]);
+    const z=new THREE.Vector3(f.inward[0],0,-f.inward[1]);
+    const x=new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0),z);
+    for (const [axis,plane,sign] of faces) {
+      const outward=(axis===0?x:z).clone().multiplyScalar(sign);
+      let count=0;
+      for(let i=0;i<vs.length;i+=3) {
+        if(!vs.slice(i,i+3).every(v=>nearOk(v[axis],plane+sign*.09))) continue;
+        const p=g.attributes.position, n=g.attributes.normal;
+        const a=new THREE.Vector3().fromBufferAttribute(p,i);
+        const b=new THREE.Vector3().fromBufferAttribute(p,i+1);
+        const c=new THREE.Vector3().fromBufferAttribute(p,i+2);
+        const cross=b.sub(a).cross(c.sub(a)).normalize();
+        for(let j=0;j<3;j++) {
+          const normal=new THREE.Vector3().fromBufferAttribute(n,i+j);
+          near(normal.length(),1,1e-4,'unit batten normal');
+          near(cross.dot(normal),1,1e-4,'batten winding agrees with normal');
+          near(normal.dot(outward),1,1e-4,name+' batten normal points away from body');
+        }
+        count++;
+      }
+      assert.ok(count>0,name+' proud face checked for outward normals');
+    }
+  }
+  // Explicit slots must follow the rendered material, even in a manifest-less
+  // kit. Only an unset slot may inherit the house's board-and-batten siding.
+  battenKit.materials.fp_color_only={color:'#aabbcc'};
+  for (const name of ['outside','upper']) for (const [house,id,expected] of [
+    ['fp_batten','black_metal',false],
+    ['fp_batten','white_plaster_02',false],
+    ['fp_batten','fp_color_only',false],
+    ['fp_smooth','board_and_batten',true],
+  ]) {
+    const p=makePlan({fireplaces:[{at:[8,-8],materials:{[name]:{id}}}]});
+    p.buildings[0].materials.siding={id:house};
+    const out=await build(p,{editableLevel:'b:L1'},battenKit);
+    const vs=localVertices(out,p,name), plane=name==='outside'?-2:0, sign=name==='outside'?-1:1;
+    if(expected) checkStrips(vs,2,plane,sign,6,-3,name+' direct asset override');
+    else assert.ok(vs.every(v=>sign*(v[2]-plane)<1e-4),name+' '+id+' override has no battens');
+    if(id==='black_metal') assert.equal(slot(out,name).material.color.getHexString(),'1b1c1e');
+  }
+  console.log('PASS fireplace batten slot resolution: built-in, direct smooth/batten assets, asset-less alias, both slots');
+  // Upper must face open porch space. Outside backs and bump-out sides may
+  // face away from the porch, but no slot may grow strips into a house wall.
+  for (const [at, blocked] of [[[7,-8],1], [[21,-8],-1], [[14,-8],0], [[22,-7],1]]) {
+    const p=makePlan({porchRect:[6,-8,22,0],
+      fireplaces:[{at,placement:'inset',materials:{outside:{id:'fp_batten'},upper:{id:'fp_batten'}}}]});
+    const out=await build(p,{editableLevel:'b:L1'},battenKit);
+    const uv=localVertices(out,p,'upper');
+    for (const sign of [-1,1]) {
+      if(sign===blocked) assert.ok(uv.every(v=>sign*(v[0]-sign*3)<1e-4),`flush inset side at ${at} has no proud geometry (bounds ${JSON.stringify(boundsOf(uv))})`);
+      else checkStrips(uv,0,sign*3,sign,2,-2,'open inset side');
+    }
+    checkStrips(uv,2,0,1,6,-3,'inset Upper front stays open');
+    checkStrips(localVertices(out,p,'outside'),2,-2,-1,6,-3,'inset Outside back stays battened');
+    const smooth=structuredClone(p);
+    smooth.buildings[0].porches[0].fireplaces[0].materials={outside:{id:'fp_smooth'},upper:{id:'fp_smooth'}};
+    assert.equal(renderMeshes(out).length,renderMeshes(await build(smooth,{editableLevel:'b:L1'},battenKit)).length,'face exclusion adds no draws');
+  }
+  console.log('PASS fireplace battens: inset porch corners, centred edge, and perpendicular frame');
+  for (const placement of ['inset','bump_out']) for (const obstacle of ['outline','footprint','wall','other-level','other-building','interior','ghost']) {
+    const p=makePlan({porchRect:[6,-8,22,0],
+      fireplaces:[{at:[7,-8],placement,materials:{outside:{id:'fp_batten'},upper:{id:'fp_batten'}}}]});
+    const b=p.buildings[0];
+    if(obstacle==='outline') b.levels[0].outline=square(0,-12,6,12);
+    else {
+      const wall={id:'abutment',level:'L1',from:[6,-12],to:[6,0],height:9,thickness:.5,exterior:true,kind:'solid'};
+      if(obstacle==='footprint') wall.footprint=square(5.5,-12,6,0);
+      if(obstacle==='other-level') {
+        wall.level='L2'; b.levels.push({id:'L2',elevation:20,ceiling:9,outline:square(0,-12,6,12)});
+      }
+      if(obstacle==='interior') wall.exterior=false;
+      if(obstacle==='ghost') wall.state='ghost';
+      if(obstacle==='other-building') {
+        const other=structuredClone(b); other.id='other'; other.walls=[wall];
+        other.levels[0].outline=square(0,-12,6,12); other.rooms=[]; other.porches=[]; other.roof.sections=[];
+        p.buildings.push(other);
+      } else b.walls.push(wall);
+    }
+    const out=await build(p,{editableLevel:'b:L1'},battenKit);
+    const vs=localVertices(out,p,placement==='inset'?'upper':'outside');
+    const blocked=placement==='inset'||['outline','footprint','wall'].includes(obstacle);
+    if(blocked) assert.ok(vs.every(v=>v[0]<=3+1e-4),placement+' '+obstacle+': flush side has no proud geometry');
+    else checkStrips(vs,0,3,1,2,-2,placement+' '+obstacle+': unrelated wall leaves side open');
+    checkStrips(vs,0,-3,-1,2,-2,placement+' '+obstacle+': opposite side stays open');
+    checkStrips(localVertices(out,p,'upper'),2,0,1,6,-3,placement+' '+obstacle+': front stays open');
+    checkStrips(localVertices(out,p,'outside'),2,-2,-1,6,-3,placement+' '+obstacle+': back stays open');
+  }
+  console.log('PASS fireplace battens: house outline, wall footprint and exterior wall probes; building/level isolation');
+  for (const width of [6,6.55]) for (const at of [[8,-8],[16,-4]]) {
+    const options = {fireplaces:[{at,width_ft:width,depth_ft:2,materials:{outside:{id:'fp_smooth',color:'#aabbcc'},upper:{id:'fp_smooth'}}}]};
+    const smoothPlan=makePlan(options);
+    smoothPlan.buildings[0].materials.siding={id:'fp_smooth'};
+    const battenPlan=structuredClone(smoothPlan);
+    battenPlan.buildings[0].porches[0].fireplaces[0].materials.outside={id:'fp_batten',color:'#aabbcc'};
+    const smooth=await build(smoothPlan,{editableLevel:'b:L1'},battenKit);
+    const batten=await build(battenPlan,{editableLevel:'b:L1'},battenKit);
+    const sv=localVertices(smooth,smoothPlan,'outside'), bv=localVertices(batten,battenPlan,'outside');
+    assert.ok(sv.every(v=>v[2]>=-2-1e-4),'smooth Outside has no proud vertices');
+    assert.equal(tris(slot(smooth,'outside')),10,'smooth Outside keeps its pre-change triangle count');
+    const proud=checkStrips(bv,2,-2,-1,width,-width/2,'inset back');
+    checkOutwardNormals(batten,battenPlan,'outside',[[2,-2,-1]]);
+    assert.ok(proud.every(v=>v[1]>=3-1e-4),'inset strips start at floor');
+    assert.equal(parts(batten).length,parts(smooth).length,'no extra fireplace meshes');
+    assert.equal(renderMeshes(batten).length,renderMeshes(smooth).length,'no extra editable draws');
+    assert.equal(new Set(parts(batten).map(o=>o.material)).size,new Set(parts(smooth).map(o=>o.material)).size,'no extra fireplace materials');
+    const smoothMerged=await build(smoothPlan,{},battenKit), battenMerged=await build(battenPlan,{},battenKit);
+    // Keep both slots distinct in this comparison, as they were before battens.
+    assert.equal(renderMeshes(battenMerged).length,renderMeshes(smoothMerged).length,'no extra merged draws');
+    const added=tris(slot(batten,'outside'))-tris(slot(smooth,'outside'));
+    assert.equal(added,Math.floor(width+.43)*12,'12 triangles per rectangular strip');
+    console.log(`PASS fireplace battens inset width=${width} at=${at}: Outside +${added} triangles, unchanged draws/materials`);
+  }
+  for (const placement of ['inset','bump_out']) {
+    const p=makePlan({foundation:{type:'posts'},flatCeiling:false,porchBeam:false,
+      roofKind:'shed',roofPitch:4,roofPlate:11,roofOverhang:1,
+      fireplaces:[{at:[8,-8],placement,width_ft:6,depth_ft:3,materials:{outside:{id:'fp_batten'},upper:{id:'fp_batten'}}}]});
+    p.buildings[0].materials.siding={id:'fp_smooth'};
+    const smoothPlan=structuredClone(p);
+    smoothPlan.buildings[0].porches[0].fireplaces[0].materials={outside:{id:'fp_smooth'},upper:{id:'fp_smooth'}};
+    const smooth=await build(smoothPlan,{editableLevel:'b:L1'},battenKit);
+    const out=await build(p,{editableLevel:'b:L1'},battenKit);
+    const ov=localVertices(out,p,'outside'), uv=localVertices(out,p,'upper');
+    checkStrips(ov,2,-3,-1,6,-3,placement+' back');
+    checkStrips(uv,2,0,1,6,-3,placement+' upper front');
+    const bottom=placement==='bump_out'?3-POST_SLAB_FT-PORCH_BEAM_FT:3;
+    if (placement==='bump_out') for (const sign of [-1,1]) checkStrips(ov,0,sign*3,sign,3,-3,'bump-out side');
+    checkOutwardNormals(out,p,'outside',[[2,-3,-1],...(placement==='bump_out'?[[0,-3,-1],[0,3,1]]:[])]);
+    checkOutwardNormals(out,p,'upper',[[2,0,1]]);
+    // Project every added vertex back onto the original body and intersect its
+    // vertical triangles. Batten tops/bottoms must stay within that face's own
+    // roof-cell profile, including the shed/porch roof slope break.
+    for (const name of ['outside','upper']) {
+      const smoothObj=slot(smooth,name), g=smoothObj.geometry;
+      const original=localVertices(smooth,smoothPlan,name);
+      for (const v of localVertices(out,p,name)) {
+        let axis,plane;
+        if (v[2]<-3-1e-4) {axis=2;plane=-3;}
+        else if (v[2]>1e-4) {axis=2;plane=0;}
+        else if (Math.abs(v[0])>3+1e-4) {axis=0;plane=Math.sign(v[0])*3;}
+        else continue;
+        assert.ok(v[1]>=bottom-1e-4,'no batten below cantilever/floor bottom');
+        if(name==='upper') assert.ok(v[1]>=7.5-1e-4,'Upper battens stay above surround, opening and mantel');
+        const along=axis===2?0:2, ys=[];
+        for(let i=0;i<(g.index?.count??original.length);i+=3) {
+          const t=[0,1,2].map(j=>original[g.index?g.index.getX(i+j):i+j]);
+          if(!t.every(q=>nearOk(q[axis],plane))) continue;
+          for(let j=0;j<3;j++) {
+            const a=t[j],b=t[(j+1)%3];
+            if(nearOk(a[along],v[along])) ys.push(a[1]);
+            if((a[along]-v[along])*(b[along]-v[along])<0) ys.push(a[1]+(b[1]-a[1])*(v[along]-a[along])/(b[along]-a[along]));
+          }
+        }
+        assert.ok(ys.length,placement+' batten projects onto its routed body face');
+        assert.ok(v[1]<=Math.max(...ys)+1e-4,placement+' batten never exceeds sloped top');
+        assert.ok(v[1]>=Math.min(...ys)-1e-4,placement+' batten never dips below face bottom');
+      }
+    }
+    console.log('PASS fireplace battens '+placement+': Upper front, side faces, sloped roof-cell tops, cantilever bottom');
+  }
+  // A batten straddling a gable ridge needs a peak inside its width, rather
+  // than a flat or single-slope top interpolated only from its two edges.
+  const ridgePlan=makePlan({flatCeiling:false,porchBeam:false,roofKind:'gable',roofPitch:6,roofPlate:11,
+    fireplaces:[{at:[8.5,-8],width_ft:6,depth_ft:2}]});
+  const ridgeOut=await build(ridgePlan,{editableLevel:'b:L1'});
+  for (const [name,plane,sign] of [['outside',-2,-1],['upper',0,1]]) {
+    const proud=localVertices(ridgeOut,ridgePlan,name).filter(v=>sign*(v[2]-plane)>.08);
+    for (const u of [.43,.5,.57]) {
+      const atU=proud.filter(v=>nearOk(v[0],u));
+      assert.ok(atU.length,'ridge-crossing strip retains its roof profile knot');
+      near(Math.max(...atU.map(v=>v[1])),14.75-Math.abs(u-.5)*.5,1e-4,'batten follows both sides of gable ridge');
+    }
+  }
+  // Two shed cells meet in a concave valley through the high mantel's top.
+  // The strip at local x=.5 must leave two separate triangular tips above it.
+  const valleyPlan=makePlan({flatCeiling:false,porchBeam:false,
+    fireplaces:[{at:[8.5,-8],width_ft:6,depth_ft:2,mantel:{height_in:72,thick_in:8}}]});
+  valleyPlan.buildings[0].roof.sections=[
+    {id:'left',roof:'left',level:'L1',kind:'shed',rect:[0,-8,8,0],plate:9.24,pitch:6,low_side:'x1',overhang:0},
+    {id:'right',roof:'right',level:'L1',kind:'shed',rect:[8,-8,16,0],plate:9.24,pitch:6,low_side:'x0',overhang:0},
+  ];
+  const valleyOut=await build(valleyPlan,{editableLevel:'b:L1'});
+  const valleyVs=localVertices(valleyOut,valleyPlan,'upper');
+  let leftTips=0,rightTips=0,tipArea=0;
+  for(let i=0;i<valleyVs.length;i+=3) {
+    const t=valleyVs.slice(i,i+3);
+    if(!t.every(v=>v[2]>=-1e-4&&v[2]<=.09+1e-4&&v[0]>=.43-1e-4&&v[0]<=.57+1e-4)
+      ||!t.some(v=>v[2]>.08)) continue;
+    if(t.every(v=>v[1]<=9-8/12+1e-4)) continue; // Separate strip below the mantel.
+    assert.ok(t.every(v=>v[1]>=9-1e-4),'valley tips stay above mantel');
+    assert.ok(t.every(v=>v[0]<=.48+1e-4)||t.every(v=>v[0]>=.52-1e-4),'no triangle bridges the missing valley');
+    for(const v of t) assert.ok(v[1]<=8.99+Math.abs(v[0]-.5)*.5+1e-4,'tip follows valley roof');
+    if(!t.every(v=>nearOk(v[2],.09))) continue;
+    if(t.every(v=>v[0]<.5)) leftTips++;
+    if(t.every(v=>v[0]>.5)) rightTips++;
+    tipArea+=Math.abs((t[1][0]-t[0][0])*(t[2][1]-t[0][1])-(t[2][0]-t[0][0])*(t[1][1]-t[0][1]))/2;
+  }
+  assert.ok(leftTips&&rightTips,'both disconnected tips survive mantel subtraction');
+  near(tipArea,2*.05*.025/2,1e-5,'two valley tips retain exactly their area');
+  checkOutwardNormals(valleyOut,valleyPlan,'upper',[[2,0,1]]);
+  console.log('PASS concave fireplace valley through mantel: separate tips, exact area, roof bounds and outward normals');
+  const mantelPlan=makePlan({fireplaces:[{at:[8,-8],mantel:{height_in:72,thick_in:8},hearth:{raise_in:18}}]});
+  const mantelOut=await build(mantelPlan,{editableLevel:'b:L1'});
+  const upperVs=localVertices(mantelOut,mantelPlan,'upper');
+  const ug=slot(mantelOut,'upper').geometry;
+  for(let i=0;i<upperVs.length;i+=3) {
+    const t=upperVs.slice(i,i+3);
+    const mid=t.reduce((q,v)=>q.map((a,k)=>a+v[k]/3),[0,0,0]);
+    if(mid[2]>1e-4) assert.ok(mid[1]<=9-8/12+1e-4||mid[1]>=9-1e-4,'Upper battens leave the authored high mantel clear');
+    const n=ug.attributes.normal, uv=ug.attributes.uv;
+    const a=new THREE.Vector3().fromBufferAttribute(ug.attributes.position,i);
+    const b=new THREE.Vector3().fromBufferAttribute(ug.attributes.position,i+1);
+    const c=new THREE.Vector3().fromBufferAttribute(ug.attributes.position,i+2);
+    const normal=new THREE.Vector3().fromBufferAttribute(n,i);
+    near(normal.length(),1,1e-4,'unit flat normal');
+    near(new THREE.Vector3().subVectors(b,a).cross(new THREE.Vector3().subVectors(c,a)).normalize().dot(normal),1,1e-4,'triangle winding agrees with normal');
+    if(t.every(v=>nearOk(v[2],.09))) for(let j=0;j<3;j++) {
+      near(uv.getX(i+j),t[j][0],1e-4,'front batten U in local feet');
+      near(uv.getY(i+j),t[j][1],1e-4,'front batten V in local feet');
+    }
+  }
+  const inherited=makePlan({fireplaces:[{at:[8,-8]}]});
+  const inheritedOut=await build(inherited,{editableLevel:'b:L1'});
+  checkStrips(localVertices(inheritedOut,inherited,'outside'),2,-2,-1,6,-3,'inherited siding');
+  assert.ok(keyInputs({plan:inherited}).generator.includes('+fireplace-battens-1'));
+  assert.ok(!keyInputs({plan:makePlan()}).generator.includes('+fireplace-battens-1'));
+  for(const state of ['ghost','proposal']) {
+    const inactive=structuredClone(inherited);inactive.buildings[0].porches[0].state=state;
+    assert.ok(!keyInputs({plan:inactive}).generator.includes('+fireplace-battens-1'));
+  }
 }
 
 // The invented demo fireplace, inset and bumped out, lines every visible recess
@@ -425,10 +693,10 @@ console.log('PASS Outside face routing for inset/bump-out, both side frames, box
   const ceilingZ = Math.max(...frontBeam.verts.map(v => v[2]));
 
   // Upper continues from surroundTop to ceiling/beam top (flatCeilingZ).
-  near(ub.minX, 5, 1e-4, 'upper minX');
-  near(ub.maxX, 11, 1e-4, 'upper maxX');
+  near(ub.minX, 5 - .09, 1e-4, 'upper minX includes side battens');
+  near(ub.maxX, 11 + .09, 1e-4, 'upper maxX includes side battens');
   near(ub.minY, -8, 1e-4, 'upper minY');
-  near(ub.maxY, -6, 1e-4, 'upper maxY');
+  near(ub.maxY, -6 + .09, 1e-4, 'upper maxY includes front battens');
   near(ub.minZ, 7.5, 1e-4, 'upper starts at surroundTop');
   near(ub.maxZ, ceilingZ, 1e-4, 'upper meets porch ceiling bottom');
 
@@ -520,7 +788,10 @@ console.log('PASS Outside face routing for inset/bump-out, both side frames, box
   const uPos = upperObj.geometry.attributes.position, uNorm = upperObj.geometry.attributes.normal;
   let flatTopTris = 0;
   for (let i = 0; i < uPos.count; i += 3) {
-    if (uNorm.getY(i) > 0.99) flatTopTris++;
+    const cx = (uPos.getX(i) + uPos.getX(i+1) + uPos.getX(i+2)) / 3;
+    const cy = -(uPos.getZ(i) + uPos.getZ(i+1) + uPos.getZ(i+2)) / 3;
+    // Batten end caps sit proud of the body; the body must still have no cap.
+    if (uNorm.getY(i) > 0.99 && cx >= 5 && cx <= 11 && cy >= -11 && cy <= -8) flatTopTris++;
   }
   assert.equal(flatTopTris, 0, `bump-out upper must have no upward-facing flat cap, got ${flatTopTris} tris`);
 
@@ -810,7 +1081,14 @@ console.log('PASS Outside face routing for inset/bump-out, both side frames, box
   const fpOwnTris = fireplacePartObjects(fpOut).reduce((s, o) => s + (o.geometry.index?.count ?? o.geometry.attributes.position.count) / 3, 0);
   const fpFullTris = fireplacePartObjects(fpFullOut).reduce((s, o) => s + (o.geometry.index?.count ?? o.geometry.attributes.position.count) / 3, 0);
   assert.ok(d1 - d0 <= 2, `default fireplace draw budget <= +2, got +${d1 - d0} (${d0}->${d1})`);
-  assert.ok(fpOwnTris <= 180, `default fireplace triangles ~150, got ${fpOwnTris}`);
+  const smoothPlan = makePlan({
+    sides: { type: 'screened', rail_in: 36, lower: 'pickets' },
+    fireplaces: [{at:[8,-8],materials:{outside:{id:'porch_brick'},upper:{id:'porch_brick'}}}],
+  });
+  const smoothOut = await build(smoothPlan, {editableLevel:'b:L1'});
+  const smoothTris = fireplacePartObjects(smoothOut).reduce((n,o)=>n+(o.geometry.index?.count??o.geometry.attributes.position.count)/3,0);
+  assert.ok(smoothTris <= 180, `smooth fireplace retains original triangle budget, got ${smoothTris}`);
+  assert.equal(fpOwnTris, smoothTris + 192, '6 back + 6 front + 2 strips on each inset side add 192 triangles');
   console.log(`PASS draw budget: base=${d0} draws, default fp=${d1} (+${d1 - d0} draws, ${fpOwnTris} fp tris, net ${t1 - t0} tris), mantel+hearth=${d2} (+${d2 - d0} draws, ${fpFullTris} fp tris)`);
 }
 
@@ -1379,7 +1657,9 @@ console.log('PASS Outside face routing for inset/bump-out, both side frames, box
   // No upward-facing flat face on the body top.
   const guNorm = gUpper.geometry.attributes.normal;
   for (let i = 0; i < guNorm.count; i += 3) {
-    assert.ok(guNorm.getY(i) <= 0.99, 'gable bump-out body has no upward-facing flat cap');
+    const p = gUpper.geometry.attributes.position;
+    const cy = -(p.getZ(i) + p.getZ(i+1) + p.getZ(i+2)) / 3;
+    assert.ok(guNorm.getY(i) <= 0.99 || cy > -8 + 1e-4, 'gable bump-out body has no flat cap; only proud batten ends do');
   }
   // Enclosed foundation framingBottom = 3 - 4/12 - 8/12 = 2.0 ft; solid foundation framingBottom = 3 - 0.25 = 2.75 ft.
   for (const o of gParts) {
@@ -1507,14 +1787,16 @@ console.log('PASS Outside face routing for inset/bump-out, both side frames, box
   });
   const insetEdit = await build(insetPlan, { editableLevel: 'b:L1' });
   const insetMerged = await build(insetPlan);
-  for (const out of [insetEdit, insetMerged]) assert.equal(shapeDigest(out),
-    'c19909bef1ab906be96d0100a837074c14053202cc180fa4eecba28382e39d02', 'pre-Outside inset shape and framing preserved');
-  const bumpShapePlan = structuredClone(insetPlan);
+  const smoothShapePlan = structuredClone(insetPlan);
+  smoothShapePlan.buildings[0].porches[0].fireplaces[0].materials = {outside:{id:'porch_brick'},upper:{id:'porch_brick'}};
+  for (const opts of [{editableLevel:'b:L1'}, {}]) assert.equal(shapeDigest(await build(smoothShapePlan, opts)),
+    'c19909bef1ab906be96d0100a837074c14053202cc180fa4eecba28382e39d02', 'smooth inset keeps pre-batten shape and framing');
+  const bumpShapePlan = structuredClone(smoothShapePlan);
   bumpShapePlan.buildings[0].porches[0].fireplaces[0].placement = 'bump_out';
   for (const opts of [{editableLevel:'b:L1'}, {}]) assert.equal(shapeDigest(await build(bumpShapePlan, opts)),
     '8f82a33976260ed3f15c544b291c8e26abd3f54cf836343539636419fcb1661e', 'pre-Outside bump-out shape and framing preserved');
-  assert.equal(geometryDigest(insetEdit), 'c26d8bdbc2fee84a38c0d4ca303d6d23216d6812ff9ed238beb9825bc3c87031', 'inset editable Outside and firebox finish baseline');
-  assert.equal(geometryDigest(insetMerged), 'e090f242ec5454684914725b4e1299c089e16ab15cac056ee3c878af11a6e2e5', 'inset merged Outside and firebox finish baseline');
+  assert.equal(geometryDigest(insetEdit), '151d7b2e6455df7d1563b81f8be532595fb081caf3a213753de704ba83a9f734', 'inset editable battens, Outside and firebox finish baseline');
+  assert.equal(geometryDigest(insetMerged), '09cd26cee3c59038ffcd0c09a639c0e210031d9f1eef789f0ec81dc9fb1cef46', 'inset merged battens, Outside and firebox finish baseline');
 
   // 13g. Draw/triangle budget for bump-out: <= +1 draw over base roof+fireplace (expect +0 in merged mode).
   const baseNoFp = await build(noFpPlan);
