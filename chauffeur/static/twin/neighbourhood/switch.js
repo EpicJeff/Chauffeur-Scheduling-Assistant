@@ -44,8 +44,8 @@ export function createNeighbourhoodSwitch({storage = () => globalThis.localStora
         if (token === generation) { busy = false; afterChange(mounted); }
       }).catch(error => {
         if (token !== generation) return;
-        handle = null; enabled = false; dispose(mounted); afterChange(null);
-        save(false); flight = Promise.resolve();
+        handle = null; enabled = false; flight = Promise.resolve(); save(false);
+        dispose(mounted); afterChange(null);
         throw error;
       }).finally(() => {
         if (token === generation) { busy = false; cancel = null; notify(); }

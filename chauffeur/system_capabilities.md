@@ -18,6 +18,7 @@ Design `docs/design/twin-neighbourhood.md` piece 4a "1990s suburban houses from 
 - **Cost.** Dense suburban street: 366 template lots / 83 fallback (was 271 / 178); High 337,322 triangles / 23 draws, Low 57,019 / 8. Demo street with suburban-sized lots: 16 of 16 lots from real plans; the neighbourhood adds 20 draws / 33k triangles on High and 7 / 9k on Low.
 - **Tests:** `test_twin_neighbourhood_templates_js.py`, `test_twin_neighbourhood_types_js.py`, `test_twin_neighbourhood_view_js.py`, `test_twin_neighbourhood_template_proof_js.py`, `test_twin_gutter_geometry_js.py` (household geometry unchanged).
 - **Known gaps.** Lots much smaller than the 1990s plans (the stock demo street) still get volume houses. Shaded north-facing low roofs read very dark (renderer-wide ambient, not this change).
+
 **v2.499.1135 (2026-12-14, node tests; demo before/after look in Chrome over a 2.5 ft sloped pad; NOT device-verified): mowing zones lie on the ground, and Mowing mode has a grass icon.**
 
 Design `docs/design/mowing-zones-on-ground.md`.

@@ -193,6 +193,27 @@ regression('clamped plans stay centred on translated rotated footprints with par
   close((front[0]*street[1]-front[1]*street[0])/(Math.hypot(...front)*Math.hypot(...street)),0,'placed front remains parallel to map street face');
  }
 });
+regression('shared clamped template still scales to fit its lot',()=>{
+ const lot=templateLot('shared-clamped',T.templateFootprint(templateA).map(([x,y])=>[x*1.5,y*1.5]));
+ const result=houseTypes([lot],templateOptions),type=result.types[0],fit=result.assign[lot.id];
+ assert.equal(type.own,false);assert.equal(type.spec.template,templateA.id);
+ assert.notDeepEqual(fit.scale,[1,1],'shared templates retain their instance fit scale');
+ assert.ok(fit.scale.every(s=>s>1&&s<=1.1));
+});
+regression('mirrored own clamped template keeps its mirror and authored scale',()=>{
+ const lot=templateLot('own-clamped',T.templateFootprint(templateA).map(([x,y])=>[x*1.5,y*1.5]));
+ const result=houseTypes([lot],{...templateOptions,near:1}),type=result.types[0];
+ assert.equal(type.own,true);assert.equal(type.spec.template,templateA.id);
+ const mirrored={...lot,outline:lot.outline.map(([x,y])=>[-x,y])};
+ const fit=fitHouse(mirrored,[type]);
+ assert.equal(fit.mirror,true);assert.deepEqual(fit.scale,[1,1]);
+});
+regression('own fit without a spec retains ordinary instance scaling',()=>{
+ const lot=templateLot('no-spec',T.templateFootprint(templateA).map(([x,y])=>[x*1.5,y*1.5]));
+ const type={id:'no-spec',own:true,record:templateLot('type')};
+ const fit=fitHouse(lot,[type]);
+ assert.notDeepEqual(fit.scale,[1,1]);assert.ok(fit.scale.every(s=>s>1&&s<=1.1));
+});
 regression('all templates and four kits stay homogeneous under High and Low caps',()=>{
  const allTemplates=suburban.templates.map(id=>JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json')));
  assert.equal(allTemplates.length,5,'fixture covers all five authored suburban templates');

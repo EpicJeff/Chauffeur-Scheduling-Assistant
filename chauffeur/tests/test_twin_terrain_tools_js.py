@@ -70,7 +70,16 @@ const tools=createSceneTools({view,getPlan:()=>plan,getModel:()=>plan,getKit:()=
 library=createLibrary({view,kit,getPlan:()=>plan,tools,op,canEdit:()=>writable,signal:abort.signal});
 const slotListeners=new Set();let slotSelection=null;
 const slotLibrary={selected:()=>slotSelection,onSelect:fn=>{slotListeners.add(fn);return()=>slotListeners.delete(fn);},reveal:async()=>{}};
-const terrain=createTerrainTools({view,tools,library:slotLibrary,getPlan:()=>plan,op,canEdit:()=>writable,signal:abort.signal});
+let terrainPlan=plan;
+const terrain=createTerrainTools({view,tools,library:slotLibrary,getPlan:()=>terrainPlan,op,canEdit:()=>writable,signal:abort.signal});
+try{
+ for(const pending of [null,{}]){
+  terrainPlan=pending;
+  assert.doesNotThrow(()=>view.controls.dispatchEvent({type:'change'}),'camera/ground updates before the site loads are safe');
+  assert.deepEqual(terrain.handles(),[],'no ground handles before the site loads');
+ }
+}finally{terrainPlan=plan;}
+console.log('PASS camera/ground path before the plan or site loads');
 terrain.show();const card=descendants(shell).find(n=>n.id==='terrain-card');
 let fieldHost=card;
 const click=text=>{const b=descendants(card).find(n=>n.textContent===text);assert.ok(b,text);b.dispatchEvent(new Event('click'));};

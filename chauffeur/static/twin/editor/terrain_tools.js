@@ -119,6 +119,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
   }
   let markGround = new WeakMap(), groundMarks, groundPads, groundMarkObjects = [], groundPadObjects = [];
   function markGroundCache(plan) {
+    if (!plan?.site) return;
     const marks = plan.site?.grade_marks, pads = plan.site?.terraces;
     // Ground depends on all marks and the ordered pad stack, never the camera.
     // Edits/drag previews replace arrays or records; compare both identities so
@@ -155,6 +156,7 @@ export function createTerrainTools({ view, tools, getPlan, op, canEdit, signal, 
       }
     }
     const plan = getPlan(), cache = markGroundCache(plan);
+    if (!cache) return;
     if (!card.hidden) for (const mark of plan.site?.grade_marks || []) {
       if (view.isPieceHidden?.({ id: mark.id, kind: 'grade_marks' })) continue;
       let sampled = cache.get(mark);
