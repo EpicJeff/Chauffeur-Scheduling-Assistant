@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1131 (2026-12-13).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1132 (2026-12-14).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1132 (2026-12-14, node tests plus real-Chromium Legend scenarios on desk, wall and phone; NOT device-verified): Sound is a control in the twin's mode bar, and its settings live in the Legend.**
+
+Design `docs/design/twin-sound-mode-and-music-fix.md` (piece 1).
+
+- **Sound in the mode bar.** A speaker button after the visual modes turns sound on or off for this device (still off by default; the tap is the audio unlock gesture; a remembered "on" still waits for the first gesture). The corner Sound control is gone.
+- **Not a visual mode.** All, solo (hold, right-click, Shift) and `setModes` never change Sound, and it is not stored with the mode selection. A wall panel cannot start sound by pressing All.
+- **Mode settings in the Legend.** `registerModeControl(view, control)` in `static/twin/live/modes.js` adds a device control to the mode bar whose Legend section can hold live controls (`key.content`, adopted without rebuilding). Sound's section holds Volume, Music on/off and the music status; it appears while sound is on and the Legend opens on it when sound is turned on. The Legend applies its saved open state only once it has a section.
+- **Tests:** `test_twin_sound_mode_js.py`, `test_twin_mode_key_js.py`, `test_house_twin_mode_key_live.py`, `test_twin_sound_page.py`, `test_twin_sound_engine_js.py`, `test_twin_sound_music_js.py`, `test_twin_sound_contract_js.py`, `test_twin_modes_js.py`, `test_demo_capture.py` (two failures that are already on main: inventory list, demo fan marker).
 
 **v2.499.1131 (2026-12-13, captured in Chrome on the traced proof house and a CPU-lit sheet of all twelve materials; NOT device-verified): better siding, roof and brick materials, and roof textures that follow each slope.**
 

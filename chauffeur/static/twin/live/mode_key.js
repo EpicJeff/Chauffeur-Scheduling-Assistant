@@ -13,7 +13,7 @@ export function mountModeKey(strip, {getSections, storage} = {}) {
   const card = document.createElement('div'); card.id = 'twin-mode-key'; card.hidden = true;
   card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', 'Legend');
   strip.append(button); strip.parentElement.append(card);
-  let open = false;
+  let open = false, hadSections = false;
   try {
     if (storage === undefined) storage = window.localStorage;
     open = storage?.getItem(LEGEND_STORAGE_KEY) === 'true';
@@ -95,9 +95,15 @@ export function mountModeKey(strip, {getSections, storage} = {}) {
       if (card.children[index] !== section.node) card.insertBefore(section.node, card.children[index] || null);
     }
     button.hidden = !rows.length;
-    show(rows.length ? open : false, !rows.length && open);
+    // Device controls can mount before the live providers. Wait for the first
+    // real section before applying the saved open preference.
+    if (!rows.length && !hadSections) {
+      button.setAttribute('aria-expanded', 'false'); return;
+    }
+    hadSections ||= !!rows.length;
+    show(rows.length ? open : false, false);
   }
   update();
-  return {update, close, button, card,
+  return {update, show, close, button, card,
     stop() { events.abort(); observer?.disconnect(); card.remove(); button.remove(); sections.clear(); }};
 }
