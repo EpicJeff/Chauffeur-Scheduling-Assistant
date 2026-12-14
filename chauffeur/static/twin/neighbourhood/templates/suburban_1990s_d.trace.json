@@ -697,12 +697,22 @@
     ],
     "garage-single-w2": [
       {
+        "kind": "door",
+        "at": 3.5,
+        "width": 3,
+        "sill": 0,
+        "head": 7,
+        "panels": 1,
+        "id": "derived-service-garage-single-w2",
+        "derived": "rule"
+      },
+      {
         "kind": "window",
-        "width": 6,
+        "width": 3,
         "sill": 2,
         "head": 6.5,
         "split": "double_hung",
-        "at": 6.5,
+        "at": 7.5,
         "id": "derived-garage-single-w2-1",
         "derived": "rule"
       }
@@ -766,16 +776,6 @@
       }
     ],
     "garage-single-w1": [
-      {
-        "kind": "door",
-        "at": 3.5,
-        "width": 3,
-        "sill": 0,
-        "head": 7,
-        "panels": 1,
-        "id": "derived-service-garage-single-w1",
-        "derived": "rule"
-      },
       {
         "kind": "window",
         "width": 6,
@@ -892,8 +892,30 @@
         "split": "fixed"
       }
     ],
-    "main-w5": [],
-    "upper-w7": []
+    "main-w5": [
+      {
+        "kind": "window",
+        "width": 3,
+        "sill": 2,
+        "head": 6.5,
+        "split": "double_hung",
+        "at": 4.5,
+        "id": "derived-main-w5-1",
+        "derived": "rule"
+      }
+    ],
+    "upper-w7": [
+      {
+        "kind": "window",
+        "width": 3,
+        "sill": 2,
+        "head": 6.5,
+        "split": "double_hung",
+        "at": 4.5,
+        "id": "derived-upper-w7-1",
+        "derived": "rule"
+      }
+    ]
   },
   "roof_sections": [
     {
@@ -1112,10 +1134,12 @@
     "Front window/door centres, sidelight, 1 ft overhangs, 4 ft stair width and 6 in risers, brick wainscot height3 ft and colours are photo estimates. No unseen dormer/chimney.",
     "Arched tower and wing transoms/segmental trim use rectangular fixed or double-hung glazing, without invented arches. Brick cheek-wall shape has no ordinary stoop record and is omitted. Tower brick uses its ordinary level siding material.",
     "max_stretch 0.11193: source x cuts 1.0001, 12 sit between the left corner x0, fixed wing-pair x5..11 and rigid entry tower x16. At most 6/53.6 is possible with two equal shares and 1 ft clearance; the first cut must also be strictly over 1 ft inside the footprint. Source y cuts 16, 27 lie beyond the tower and garage ends and could accommodate 20%; the shared scalar is X-limited. Evidenced features stay fixed; derived openings are regenerated after cuts.",
-    "Derived opening derived-service-garage-single-w1 on garage-single-w1: rule, not photo evidence.",
+    "Derived opening derived-service-garage-single-w2 on garage-single-w2: rule, not photo evidence.",
     "Derived opening derived-patio-main-w4 on main-w4: rule, not photo evidence.",
     "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
     "Derived opening derived-main-w3-2 on main-w3: rule, not photo evidence.",
+    "Derived opening derived-main-w5-1 on main-w5: rule, not photo evidence.",
+    "Derived opening derived-upper-w7-1 on upper-w7: rule, not photo evidence.",
     "Derived opening derived-main-w6-1 on main-w6: rule, not photo evidence.",
     "Derived opening derived-main-w7-1 on main-w7: rule, not photo evidence.",
     "Derived opening derived-garage-single-w1-1 on garage-single-w1: rule, not photo evidence.",
@@ -1129,13 +1153,11 @@
     "Derived opening derived-upper-w9-3 on upper-w9: rule, not photo evidence.",
     "Derived opening derived-entryupper-w3-1 on entryupper-w3: rule, not photo evidence."
   ],
-  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window width on the same storey, excluding sidelights, transoms and widths under 2 ft; otherwise use the house's most common window at least 2.5 ft wide, or a 3 ft by 4.5 ft unit if none exists. Ties use the first evidenced unit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings and every stretch line at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
+  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings and every stretch line at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
   "gable_openings": [],
   "derived_openings_skipped": {
     "main-w4": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 16.40 ft).",
     "upper-w6": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 16.40 ft).",
-    "main-w5": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 9.10 ft).",
-    "upper-w7": "Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch clearance at all nine fits (shortest run 9.10 ft).",
     "upper-w0": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "upper-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "upper-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",

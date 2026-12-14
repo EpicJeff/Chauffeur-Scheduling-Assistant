@@ -116,6 +116,26 @@ test('two offset legs are an L; a centred side stem remains a T', () => {
   }
 });
 
+test('one secondary rear offset retains detailed T massing at every e fit', () => {
+  const e = JSON.parse(readFileSync(input.root + '/static/twin/neighbourhood/templates/suburban_1990s_e.json', 'utf8'));
+  for (const sx of [-1,0,1]) for (const sy of [-1,0,1]) {
+    const p=t.stretchPlan(e.plan,e.stretch,[sx*e.max_stretch*e.frontage_ft,sy*e.max_stretch*e.depth_ft]);
+    const outline=t.templateFootprint({...e,plan:p});
+    assert.equal(t.outlineClass(outline),'T',`e fit ${sx},${sy}`);
+    assert.equal(t.outlineClass([...outline].reverse()),'T',`reversed e fit ${sx},${sy}`);
+    assert.ok(t.pickTemplate([e],outline,'e-fit').classMatch);
+  }
+});
+test('45 ft plus cross remains unclassified', () => {
+  assert.equal(t.outlineClass([[0,4],[4,4],[4,0],[41,0],[41,4],[45,4],[45,41],[41,41],[41,45],[4,45],[4,41],[0,41]]),null);
+});
+test('two 4.4 ft E notches remain unclassified', () => {
+  assert.equal(t.outlineClass([[0,0],[45,0],[45,10],[40.6,10],[40.6,18],[45,18],[45,27],[40.6,27],[40.6,35],[45,35],[45,45],[0,45]]),null);
+});
+test('three 4 ft staircase offsets remain unclassified', () => {
+  assert.equal(t.outlineClass([[0,0],[45,0],[45,15],[41,15],[41,25],[37,25],[37,35],[33,35],[33,45],[0,45]]),null);
+});
+
 test('problems name the bad field', () => {
   const ell = T.ell, bad = (patch, want) => {
     const x = structuredClone(ell); patch(x); assert.ok(t.templateProblems(x).some(p => p.startsWith(want)), want + ' ' + t.templateProblems(x));

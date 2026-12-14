@@ -26,15 +26,19 @@ for(const {id,plan}of input.houses){
  const b=plan.buildings[0],out=buildTwin(plan,input.kit,'high',{viewing:true});await out.ready;out.root.updateMatrixWorld(true);
  const meshes=[];out.root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;for(let q=o;q;q=q.parent)if(!q.visible)return;meshes.push(o);});
  const ray=(pos,dir,far=2)=>new THREE.Raycaster(new THREE.Vector3(pos[0]*ft,(pos[2]+b.base)*ft,-pos[1]*ft),new THREE.Vector3(dir[0],dir[2],-dir[1]),0,far*ft).intersectObjects(meshes,false);
- const wall=(pos,dir)=>ray(pos,dir).some(h=>h.object.material.name==='siding'&&h.distance<1*ft);
+ const worldNormal=h=>h.face.normal.clone().transformDirection(h.object.matrixWorld);
+ const wall=(pos,dir)=>{
+  const h=ray(pos,dir)[0],rayDir=new THREE.Vector3(dir[0],dir[2],-dir[1]).normalize();
+  return h?.object.material.name==='siding'&&h.distance<1*ft&&worldNormal(h).dot(rayDir)<-.5;
+ };
  try{
  await test(id+' roof patch winding, vertex normals and single top skin',()=>{
   const samples={b:[[2.2,-3.3]],c:[[8.1,23.1],[31.1,23.1]],e:[[17.1,3.1],[13.3,7.1]]}[id];
   for(const [x,y]of samples){
    const hits=ray([x,y,100],[0,0,-1],150).filter(h=>h.object.material.name==='roof');
    assert.ok(hits.length,'roof skin exists');const top=hits[0];
-   assert.ok(top.face.normal.y>.5,'top triangle winds upward');
-   assert.ok(top.object.geometry.attributes.normal.getY(top.face.a)>.5,'stored normal points up');
+   assert.ok(worldNormal(top).y>.5,'top triangle winds upward');
+   for(const i of [top.face.a,top.face.b,top.face.c])assert.ok(new THREE.Vector3().fromBufferAttribute(top.object.geometry.attributes.normal,i).transformDirection(top.object.matrixWorld).y>.5,'stored normal points up');
    assert.equal(hits.filter(h=>Math.abs(h.distance-top.distance)<.001*ft).length,1,'no coincident top skins');
   }
  });
@@ -47,7 +51,7 @@ for(const {id,plan}of input.houses){
   const blockers=hour=>{
    const sun=sunPosition(new Date(`2026-06-15T${String(hour).padStart(2,'0')}:00:00-04:00`),40,-75);
    const dir=new THREE.Vector3(...modelDirection(sun.azimuth,sun.altitude,180));
-   assert.ok(top.face.normal.dot(dir)>0,'patch faces the sun at both clocks');
+   assert.ok(worldNormal(top).dot(dir)>0,'patch faces the sun at both clocks');
    return new THREE.Raycaster(top.point.clone().add(new THREE.Vector3(0,.01,0)),dir,0,100*ft)
     .intersectObjects(meshes,false).filter(h=>!h.object.material.transparent);
   };
@@ -62,8 +66,20 @@ for(const {id,plan}of input.houses){
    const roofs=b.roof.sections.filter(s=>s.roof_group==='front-dormer');
    assert.equal(roofs.length,1);const s=roofs[0];assert.equal(s.kind,'shed');assert.equal(s.low_side,'y0');
    assert.deepEqual(s.rect,[-10.5,-19.5,5.5,-1.5]);
-   for(const x of [-10,-9,-7,-5.3,-4,0,4,5])for(const z of [10.9,15.8])
-    assert.ok(wall([x,-20.2,z],[0,1,0]),`front skin missing at ${x},${z}`);
+   // Start beneath the overhang, ahead of the outer wall at y=-19.75.
+   for(const z of [10.9,15.8]){
+    // At the upper band, x=-4..4 is the triple window's head casing.
+    const xs=z===10.9?[-10,-9,-7,-5.3,-4,0,4,5]:[-10,-9,-7,-5.3,5];
+    for(const x of xs)assert.ok(wall([x,-19.9,z],[0,1,0]),`front skin missing at ${x},${z}`);
+   }
+  });
+  await test('c uploaded dormer has siding on the exposed rear wall at y26',()=>{
+   const partition=b.walls.filter(w=>w.from[0]===-5.5&&w.to[0]===-5.5&&w.level==='dormer');
+   assert.equal(partition.length,1,'one shared interior partition');assert.equal(partition[0].exterior,false);
+   const cheek=b.walls.filter(w=>w.from[0]===5.5&&w.to[0]===5.5&&w.exterior&&w.level==='dormer');
+   assert.equal(cheek.length,1,'no obsolete y14.5 cheek split');
+   for(const x of [-10,-8,-6,-4,-2,0,2,4])
+    assert.ok(wall([x,-.9,21],[0,-1,0]),`rear siding missing at ${x},21`);
   });
   await test('c uploaded dormer has both exterior cheeks above the parent slope',()=>{
    for(const [x,dx]of [[-11.1,1],[6.1,-1]])for(const y of [-19,-18,-16])
@@ -93,6 +109,16 @@ for(const {id,plan}of input.houses){
      const c=[0,1,2].map(k=>weights.reduce((sum,w,n)=>sum+w*vs[j+n*3+k],0)),dir=[0,0,0];
      // Ordinary houses reserve .08 ft below the roof for the fascia clearance.
      if(R.heightAt([s],c[0],c[1])-c[2]<.1)continue;
+     // Probe solid cladding, outside real apertures and their .2 ft casing.
+     // Window trim is correctly the first visible hit near a window head.
+     if(b.openings.some(o=>{
+      if(!o.wall)return false;
+      const w=b.walls.find(w=>w.id===o.wall),dx=w.to[0]-w.from[0],dy=w.to[1]-w.from[1],l=Math.hypot(dx,dy);
+      const along=((c[0]-w.from[0])*dx+(c[1]-w.from[1])*dy)/l;
+      const across=Math.abs((c[0]-w.from[0])*dy-(c[1]-w.from[1])*dx)/l;
+      const floor=b.levels.find(v=>v.id===w.level).elevation;
+      return across<.3&&Math.abs(along-o.at)<o.width/2+.2&&c[2]>floor+o.sill-.2&&c[2]<floor+o.head+.2;
+     }))continue;
      dir[axis]=Math.abs(c[axis]-s.rect[axis])<1e-5?1:-1;
      assert.ok(wall(c.map((v,k)=>v-dir[k]*.5),dir),`${s.id} infill missing at ${c}`);checked++;
     }

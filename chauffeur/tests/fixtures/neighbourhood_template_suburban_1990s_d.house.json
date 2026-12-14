@@ -1362,12 +1362,23 @@
             "wall": "entryupper-w0"
           },
           {
+            "kind": "door",
+            "at": 3.5,
+            "width": 3,
+            "sill": 0,
+            "head": 7,
+            "panels": 1,
+            "id": "derived-service-garage-single-w2",
+            "wall": "garage-single-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
             "kind": "window",
-            "width": 6,
+            "width": 3,
             "sill": 2,
             "head": 6.5,
             "split": "double_hung",
-            "at": 6.5,
+            "at": 7.5,
             "id": "derived-garage-single-w2-1",
             "wall": "garage-single-w2",
             "why": "Derived by rule from front units; not photographic evidence."
@@ -1425,17 +1436,6 @@
             "at": 33,
             "id": "derived-main-w7-1",
             "wall": "main-w7",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "door",
-            "at": 3.5,
-            "width": 3,
-            "sill": 0,
-            "head": 7,
-            "panels": 1,
-            "id": "derived-service-garage-single-w1",
-            "wall": "garage-single-w1",
             "why": "Derived by rule from front units; not photographic evidence."
           },
           {
@@ -1555,6 +1555,28 @@
             "head": 7,
             "split": "fixed",
             "wall": "main-w0-1"
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 6.5,
+            "split": "double_hung",
+            "at": 4.5,
+            "id": "derived-main-w5-1",
+            "wall": "main-w5",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 3,
+            "sill": 2,
+            "head": 6.5,
+            "split": "double_hung",
+            "at": 4.5,
+            "id": "derived-upper-w7-1",
+            "wall": "upper-w7",
+            "why": "Derived by rule from front units; not photographic evidence."
           }
         ],
         "porches": [
@@ -1893,7 +1915,7 @@
       }
     }
   },
-  "size": 16613,
+  "size": 17031,
   "state": {
     "place": {
       "buildings": [

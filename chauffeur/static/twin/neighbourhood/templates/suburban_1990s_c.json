@@ -2,13 +2,14 @@
   "version": 1,
   "id": "suburban_1990s_c",
   "class": "U",
-  "max_stretch": 0.08769,
+  "max_stretch": 0.11281,
   "frontage_ft": 65,
   "depth_ft": 55,
   "stretch": {
     "x": [
       -28.6,
-      -25.0,
+      -26.766667,
+      -24.933333,
       -18.1
     ],
     "y": [
@@ -997,7 +998,7 @@
             ],
             "height": 6,
             "thickness": 0.5,
-            "exterior": false,
+            "exterior": true,
             "footprint": [
               [
                 -5.5,
@@ -1092,7 +1093,7 @@
             ],
             "to": [
               5.5,
-              -13.0
+              -6.5
             ],
             "height": 6,
             "thickness": 0.5,
@@ -1104,11 +1105,11 @@
               ],
               [
                 5.25,
-                -13.0
+                -6.5
               ],
               [
                 5.75,
-                -13.0
+                -6.5
               ],
               [
                 5.75,
@@ -1118,39 +1119,6 @@
           },
           {
             "id": "dormer-high-w1-1",
-            "level": "dormer",
-            "from": [
-              5.5,
-              -13.0
-            ],
-            "to": [
-              5.5,
-              -6.5
-            ],
-            "height": 6,
-            "thickness": 0.5,
-            "exterior": true,
-            "footprint": [
-              [
-                5.25,
-                -13.0
-              ],
-              [
-                5.25,
-                -6.5
-              ],
-              [
-                5.75,
-                -6.5
-              ],
-              [
-                5.75,
-                -13.0
-              ]
-            ]
-          },
-          {
-            "id": "dormer-high-w1-2",
             "level": "dormer",
             "from": [
               5.5,
@@ -1195,7 +1163,7 @@
             ],
             "height": 6,
             "thickness": 0.5,
-            "exterior": false,
+            "exterior": true,
             "footprint": [
               [
                 5.25,
@@ -1212,39 +1180,6 @@
               [
                 5.75,
                 -1.25
-              ]
-            ]
-          },
-          {
-            "id": "dormer-high-w3",
-            "level": "dormer",
-            "from": [
-              -5.5,
-              -1.5
-            ],
-            "to": [
-              -5.5,
-              -19.5
-            ],
-            "height": 6,
-            "thickness": 0.5,
-            "exterior": false,
-            "footprint": [
-              [
-                -5.25,
-                -1.75
-              ],
-              [
-                -5.25,
-                -19.25
-              ],
-              [
-                -5.75,
-                -19.25
-              ],
-              [
-                -5.75,
-                -1.75
               ]
             ]
           },
@@ -1600,6 +1535,28 @@
             "at": 8.5,
             "id": "derived-rearupper-w2-1",
             "wall": "rearupper-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 4,
+            "sill": 1.5,
+            "head": 4,
+            "split": "fixed",
+            "at": 7.0,
+            "id": "derived-dormer-high-w1-1",
+            "wall": "dormer-high-w1",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 4,
+            "sill": 1.5,
+            "head": 4,
+            "split": "fixed",
+            "at": 5.5,
+            "id": "derived-dormer-high-w2-1",
+            "wall": "dormer-high-w2",
             "why": "Derived by rule from front units; not photographic evidence."
           }
         ],

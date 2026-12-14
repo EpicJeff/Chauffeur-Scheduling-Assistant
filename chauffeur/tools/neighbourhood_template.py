@@ -21,9 +21,11 @@ from services.twin_plan import normalize
 
 DERIVED_OPENINGS_RULE = (
     'Derived by rule, not photographic evidence: use the most common front window '
-    'width on the same storey, excluding sidelights, transoms and widths under 2 ft; '
-    'otherwise use the house\'s most common window at least 2.5 ft wide, or a 3 ft '
-    'by 4.5 ft unit if none exists. Ties use the first evidenced unit. Reuse its '
+    'unit (width, sill, head, split) on the same storey, excluding sidelights, '
+    'transoms, garage/non-front windows and widths under 2 ft; otherwise use the '
+    'house\'s most common eligible front unit, or a 3 ft by 4.5 ft unit if none '
+    'exists. Ties use the narrower single. Units wider than 4 ft or with multiple '
+    'panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its '
     'width, sill, head, grille and trim, with singles by default (pairs only on runs '
     'at least 14 ft); centre the front rhythm on eligible exterior runs, round its '
     'spacing up to respect one opening per 10 ft, and stack matching storeys. Keep '
@@ -177,11 +179,14 @@ def derive_openings(trace):
                 and not any(word in o['id'].lower() for word in ('sidelight', 'transom')))
 
     def common(rows):
-        counts = Counter(o['width'] for _, o in rows)
-        return max(rows, key=lambda row: counts[row[1]['width']])[1]
+        key = lambda o: (o['width'], o['sill'], o['head'], o.get('split'))
+        counts = Counter(key(o) for _, o in rows)
+        return min((o for _, o in rows), key=lambda o: (-counts[key(o)], o['width'],
+                   o['sill'], o['head'], o.get('split', '')))
 
     house_windows = [(w, o) for w in walls for o in openings.get(w['id'], [])
-                     if eligible(o, 2.5)]
+                     if not is_garage(w) and w['from'][1] == w['to'][1]
+                     and w['from'][0] < w['to'][0] and eligible(o, 2)]
     units, rhythms = {}, {}
     for level in levels:
         # Separate wall volumes at the same elevation belong to one storey.
@@ -190,14 +195,24 @@ def derive_openings(trace):
                  and not is_garage(w) and w['from'][1] == w['to'][1]
                  and w['from'][0] < w['to'][0]
                  for o in openings.get(w['id'], []) if eligible(o, 2)]
+        units[level] = front
         original = (common(front) if front else common(house_windows) if house_windows else
                     dict(kind='window', width=3, sill=3, head=7.5, panels=1))
-        units[level] = {k: deepcopy(v) for k, v in original.items()
-                        if k not in ('id', 'at', 'shutters', 'why', 'derived')}
         gaps = [abs(a['at']-b['at']) for w in walls
                 for a, b in zip(sorted([o for fw, o in front if fw['id'] == w['id']], key=lambda o: o['at']),
                                 sorted([o for fw, o in front if fw['id'] == w['id']], key=lambda o: o['at'])[1:])]
         rhythms[level] = median(gaps) if gaps else original['width']+1
+
+    def unit(w):
+        shortest = min(hypot(*(move(w['to'], d)[k]-move(w['from'], d)[k] for k in (0, 1)))
+                       for d in deltas)
+        allowed = lambda o: shortest >= 14-1e-7 or (o['width'] <= 4 and o.get('panels', 1) <= 1)
+        front = [(v, o) for v, o in units[w['level']] if allowed(o)]
+        house = [(v, o) for v, o in house_windows if allowed(o)]
+        original = common(front or house) if front or house else dict(
+            kind='window', width=3, sill=3, head=7.5, panels=1)
+        return {k: deepcopy(v) for k, v in original.items()
+                if k not in ('id', 'at', 'shutters', 'why', 'derived')}
 
     def candidates(w, target):
         return sorted([i/4 for i in range(ceil(length(w)*4)+1)], key=lambda x: (abs(x-target), x))
@@ -214,7 +229,7 @@ def derive_openings(trace):
             if not fits(w, o):
                 continue
             openings.setdefault(w['id'], []).append(o)
-            possible = any(fits(w, dict(units[w['level']], at=p)) for p in candidates(w, length(w)/2))
+            possible = any(fits(w, dict(unit(w), at=p)) for p in candidates(w, length(w)/2))
             openings[w['id']].pop()
             if possible:
                 add(w, o, 'service-'+w['id']); service = True; break
@@ -258,14 +273,14 @@ def derive_openings(trace):
             spacing = ceil(10/rhythm)*rhythm
             for centre in candidates(w, length(w)/2):
                 ats = [centre+(j-(n-1)/2)*spacing for j in range(n)]
-                if all(fits(v, dict(units[v['level']], at=at))
+                if all(fits(v, dict(unit(v), at=at))
                        for v in group for at in ats):
                     chosen = ats; break
             if chosen:
                 break
         for v in group:
             for i, at in enumerate(chosen):
-                add(v, dict(units[v['level']], at=at), f'{v["id"]}-{i+1}')
+                add(v, dict(unit(v), at=at), f'{v["id"]}-{i+1}')
             if not chosen:
                 skipped[v['id']] = (f'Clearance: no front unit fits 2 ft corners, 1 ft stretch/roof/porch '
                                      f'clearance at all nine fits (shortest run {min_length:.2f} ft).')
@@ -433,6 +448,7 @@ console.log(JSON.stringify(fits.map(f=>stretchPlan(t.plan,t.stretch,[f*t.frontag
         body = plan['buildings'][0]
         roof = max(body['roof']['sections'],
                    key=lambda s: (s['rect'][2]-s['rect'][0])*(s['rect'][3]-s['rect'][1]))
+        document['size'] = 0
         document.setdefault('state', dict(
             place=dict(buildings=[dict(id=body['id'], name=body['name'], kind='main_house',
                 shell=dict(storeys=len({l['elevation'] for l in body['levels']}),
@@ -440,7 +456,6 @@ console.log(JSON.stringify(fits.map(f=>stretchPlan(t.plan,t.stretch,[f*t.frontag
                            pitch=roof['pitch'], door_side='front'))],
                 lot=dict(front_bearing_deg=180), photo_tags={}),
             sources=[], page_roles=[], registrations=[]))
-        document['size'] = 0
         for _ in range(4):
             document['size'] = len(json.dumps(document, ensure_ascii=False, allow_nan=False).encode('utf-8'))
         documents.append((path, document))

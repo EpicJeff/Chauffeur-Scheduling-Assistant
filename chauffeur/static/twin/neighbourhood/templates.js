@@ -34,7 +34,8 @@ export function templateFootprint(t) {
 export function outlineClass(outline) {
   return classifyOutline(outline);
 }
-function classifyOutline(outline, shallow = 3, expanded = false) {
+function classifyOutline(outline, secondary = true) {
+  const shallow = 3;
   if (!Array.isArray(outline) || outline.length < 4 || !outline.every(point)) return null;
   const p = outline.map(v => [...v]);
   if (p.length > 1 && p[0].every((n, k) => Math.abs(n - p.at(-1)[k]) < EPS)) p.pop();
@@ -89,11 +90,24 @@ function classifyOutline(outline, shallow = 3, expanded = false) {
   if (inner.length === 0) return 'rectangle';
   if (inner.length === 1) return 'L';
   if (inner.length !== 2) {
-    // Detailed real outlines can add one modest rear offset to otherwise
-    // ordinary massing. Retry only an unclassifiable outline, and only with
-    // a small relative tolerance. Already classified 3 ft notches survive.
-    const r = bounds(outline), tolerance = Math.min(4.5, .1*Math.min(r[2]-r[0], r[3]-r[1]));
-    return !expanded && tolerance > shallow ? classifyOutline(outline, tolerance, true) : null;
+    // Permit one secondary offset, never a notch or a series of offsets.
+    // The fixed feet bound also survives compression of the main massing.
+    if (!secondary) return null;
+    const offsets = [];
+    for (let i=0; i<p.length; i++) {
+      const a=p[(i+p.length-1)%p.length], b=p[i], c=p[(i+1)%p.length], d=p[(i+2)%p.length];
+      const axis=Math.abs(c[0]-b[0])<EPS?1:0, along=1-axis, depth=Math.abs(c[axis]-b[axis]);
+      if (depth < shallow-EPS || depth > 4+EPS || Math.abs(a[axis]-b[axis])>EPS
+        || Math.abs(c[axis]-d[axis])>EPS || (b[along]-a[along])*(d[along]-c[along])<=0) continue;
+      offsets.push({i,axis,along});
+    }
+    if (offsets.length !== 1) return null;
+    const {i,axis,along}=offsets[0], q=p.map(v=>[...v]);
+    const a=q[(i+q.length-1)%q.length], b=q[i], c=q[(i+1)%q.length], d=q[(i+2)%q.length];
+    if (Math.abs(b[along]-a[along])<=Math.abs(d[along]-c[along])) a[axis]=b[axis]=c[axis];
+    else c[axis]=d[axis]=b[axis];
+    q.splice(i,1);
+    return classifyOutline(q, false);
   }
   if (Math.abs(inner[0] - inner[1]) === 1 || Math.abs(inner[0] - inner[1]) === p.length - 1) return 'U';
   const facing = inner.map(i => {
