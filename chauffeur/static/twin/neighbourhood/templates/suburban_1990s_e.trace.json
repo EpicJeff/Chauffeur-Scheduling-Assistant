@@ -841,7 +841,7 @@
       "rect": [
         1.5,
         7,
-        35.3,
+        13.9,
         38
       ],
       "ridge": "x",
@@ -985,7 +985,7 @@
       "level": "upper",
       "kind": "gable",
       "rect": [
-        13.9,
+        33.9,
         7,
         35.3,
         40
@@ -1070,7 +1070,7 @@
   "estimates": [
     "OSM skew up to0.8 ft regularized to orthogonal runs while retaining shallow left bump and stepped rear. Entry wall y6 is behind portico eave, garage facey4.5, living fronty0. Garage x32.6..44.6 leaves8 ft for entry/portico.",
     "Ground floor +1 ft follows the source estimate; garage floor offset -1 keeps garage at grade. Portico floor is at grade (floor=-1 relative to base). No approach stairs are visible, so none is invented.",
-    "Upper front wall y7, with 14 ft gable x22.6..36.6 with its front roof edge at y4.5 through a 2.5 ft eave, wall y7; the upper garage-left overhang is photo-estimated. Main side gable is two overlapping rectangular runs following rear jogs; narrow side bump uses a short shed. Upper gable projection stops with its supporting walls at y22; a third overlapping side-gable rectangle follows the right rear step to y40.",
+    "Upper front wall y7, with 14 ft gable x22.6..36.6 with its front roof edge at y4.5 through a 2.5 ft eave, wall y7; the upper garage-left overhang is photo-estimated. Main side gable uses adjacent rectangular runs following rear jogs; narrow side bump uses a short shed. Upper gable projection stops with its supporting walls at y22; the rightmost side-gable strip follows the right rear step to y40.",
     "Main8/12, living8/12, upper cross10/12, portico10/12, garage hip5/12. Upper datum10, eave18, porticoeave9 (aligned to ground plate) and garageplate8 are relative to the raised floor. Rear roof segmentation and flat bump cap are necessary footprint-based continuations, not evidence of hidden additions.",
     "Window centres, side window wall segment and height, portico column centres/size0.9, roof depths6.7/15/4, 1 ft overhang and chase1.5 ft square are photo estimates. Main roof metal flue and small vents are omitted: ordinary chimneys cannot express their narrow round form.",
     "Portico tapered columns use nearest ordinary square posts. Stone pedestals and knee braces have no matching ordinary records and are omitted. Gable board-and-batten uses the nearest authored lap material; no invented batten geometry. Garage corner stone is approximated by nearest authored brown brick; neutral foundation paint is an estimate, with no stone invented across the body.",
@@ -1085,7 +1085,8 @@
     "Derived opening derived-upper-w9-1 on upper-w9: rule, not photo evidence.",
     "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-garage-w2-1 on garage-w2: rule, not photo evidence.",
-    "Derived opening derived-upper-w3-1 on upper-w3: rule, not photo evidence."
+    "Derived opening derived-upper-w3-1 on upper-w3: rule, not photo evidence.",
+    "The side-gable roof partitions meet at x13.9 and x33.9: left y7..38, middle y7..41.9, right y7..40. Overlapping rectangles with the same right rake erased both copies of the coplanar front gable infill. These adjacent ordinary runs retain the stepped roof heights and close that end without an invented wall."
   ],
   "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window width on the same storey, excluding sidelights, transoms and widths under 2 ft; otherwise use the house's most common window at least 2.5 ft wide, or a 3 ft by 4.5 ft unit if none exists. Ties use the first evidenced unit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings and every stretch line at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
   "gable_openings": [],

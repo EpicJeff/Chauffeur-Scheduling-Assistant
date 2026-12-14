@@ -86,7 +86,7 @@ for(const template of input.templates){
    if(o.wall){const w=b.walls.find(w=>w.id===o.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);clear([-1,1].map(sign=>w.from.map((v,k)=>v+(w.to[k]-v)*(o.at+sign*o.width/2)/l)));}
    else{const s=b.roof.sections.find(s=>s.id===o.section),k=s.ridge==='x'?1:0,p=[s.rect[0],s.rect[1]];p[k]=o[k?'y':'x'];clear([-1,1].map(sign=>p.map((v,i)=>v+(i===k?sign*o.width/2:0))));}
   }
-  for(const s of b.roof.sections){for(const p of corners(s.rect))clear([p]);if(s.dormer_of||/cross|bay/.test(s.id)&&!evidence.continuous?.includes(s.id))clear(corners(s.rect));}
+  for(const s of b.roof.sections){for(const p of corners(s.rect))clear([p]);if(s.dormer_of||evidence.dormers.includes(s.roof_group||s.id)||/cross|bay/.test(s.id)&&!evidence.continuous?.includes(s.id))clear(corners(s.rect));}
   for(const p of b.porches){for(const v of p.polygon)clear([v]);for(const c of p.columns)clear([c.at],Math.max(c.size,c.base_size||0)/2);for(const s of p.stairs)clear([[s.at[0]-s.width_ft/2,s.at[1]-6],[s.at[0]+s.width_ft/2,s.at[1]]]);}
   for(const c of b.chimneys||[])clear([c.at.map((v,k)=>v-c.size_ft[k]/2),c.at.map((v,k)=>v+c.size_ft[k]/2)]);
   for(const f of b.fixtures||[])if(f.rect)clear(corners(f.rect));
@@ -100,7 +100,7 @@ for(const template of input.templates){
    const clear=(pp,radius=0)=>{const r=bounds(pp);for(const [axis,k]of [['x',0],['y',1]])for(const line of lines[axis])assert.ok(r[k+2]+radius<=line-1+1e-6||r[k]-radius>=line+1-1e-6,`feature ${r} radius ${radius} at ${axis}=${line}`);};
    for(const w of c.walls){clear([w.from]);clear([w.to]);}
    for(const o of c.openings)if(o.wall){const w=c.walls.find(w=>w.id===o.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);clear([-1,1].map(sign=>w.from.map((v,k)=>v+(w.to[k]-v)*(o.at+sign*o.width/2)/l)));}
-   for(const s of c.roof.sections){for(const p of corners(s.rect))clear([p]);if(s.dormer_of||/cross|bay/.test(s.id)&&!evidence.continuous?.includes(s.id))clear(corners(s.rect));}
+   for(const s of c.roof.sections){for(const p of corners(s.rect))clear([p]);if(s.dormer_of||evidence.dormers.includes(s.roof_group||s.id)||/cross|bay/.test(s.id)&&!evidence.continuous?.includes(s.id))clear(corners(s.rect));}
    for(const p of c.porches){for(const v of p.polygon)clear([v]);for(const col of p.columns)clear([col.at],Math.max(col.size,col.base_size||0)/2);for(const s of p.stairs)clear([[s.at[0]-s.width_ft/2,s.at[1]-6],[s.at[0]+s.width_ft/2,s.at[1]]]);}
    for(const chimney of c.chimneys||[])clear([chimney.at.map((v,k)=>v-chimney.size_ft[k]/2),chimney.at.map((v,k)=>v+chimney.size_ft[k]/2)]);
    for(const f of c.fixtures||[])if(f.rect)clear(corners(f.rect));
@@ -108,15 +108,15 @@ for(const template of input.templates){
   await test(label+' real build / rigid parts '+[sx,sy],async()=>{
    for(const o of b.openings){const n=c.openings.find(n=>n.id===o.id);assert.deepEqual([n.kind,n.width,n.sill,n.head],[o.kind,o.width,o.sill,o.head]);if(n.wall){const w=c.walls.find(w=>w.id===n.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);assert.ok(n.at-n.width/2>=-1e-6&&n.at+n.width/2<=l+1e-6,n.id+' within wall');}}
    for(let i=0;i<b.porches.length;i++){assert.deepEqual(c.porches[i].columns.map(v=>[v.size,v.base_size,v.base_height]),b.porches[i].columns.map(v=>[v.size,v.base_size,v.base_height]));assert.deepEqual(c.porches[i].stairs.map(v=>[v.width_ft,v.riser_in,v.tread_in]),b.porches[i].stairs.map(v=>[v.width_ft,v.riser_in,v.tread_in]));}
-   for(const s of b.roof.sections.filter(s=>s.dormer_of||/cross|bay/.test(s.id)&&!evidence.continuous?.includes(s.id))){const n=c.roof.sections.find(n=>n.id===s.id);close(n.rect[2]-n.rect[0],s.rect[2]-s.rect[0]);close(n.rect[3]-n.rect[1],s.rect[3]-s.rect[1]);}
+   for(const s of b.roof.sections.filter(s=>s.dormer_of||evidence.dormers.includes(s.roof_group||s.id)||/cross|bay/.test(s.id)&&!evidence.continuous?.includes(s.id))){const n=c.roof.sections.find(n=>n.id===s.id);close(n.rect[2]-n.rect[0],s.rect[2]-s.rect[0]);close(n.rect[3]-n.rect[1],s.rect[3]-s.rect[1]);}
    for(const chimney of b.chimneys||[]){const n=c.chimneys.find(n=>n.id===chimney.id);assert.deepEqual(n.size_ft,chimney.size_ft);assert.equal(n.top_ft,chimney.top_ft);}
    const out=buildTwin(p,input.kit,'high',{viewing:true});
    try{await out.ready;assert.deepEqual(out.errors||[],[]);const rows=[];out.root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;for(let p=o;p;p=p.parent)if(p.visible===false)return;rows.push(...(o.userData.snapRanges||o.geometry.userData.snapRanges||[o.userData]));});
     for(const o of c.openings)assert.ok(rows.some(r=>r.pieceId===o.id),o.id+' actual geometry');
     const doors=c.openings.filter(o=>o.kind==='garage');assert.deepEqual(doors.map(o=>o.width).sort((a,b)=>a-b),evidence.garage);
-    assert.deepEqual([...new Set(c.roof.sections.filter(s=>s.dormer_of).map(s=>s.roof_group||s.id))].sort(),evidence.dormers);
+    assert.deepEqual([...new Set(c.roof.sections.filter(s=>s.dormer_of||evidence.dormers.includes(s.roof_group||s.id)).map(s=>s.roof_group||s.id))].sort(),evidence.dormers);
     assert.deepEqual(c.roof.sections.filter(s=>/cross/.test(s.id)).map(s=>s.id).sort(),[...evidence.cross].sort());
-    for(const s of c.roof.sections.filter(s=>s.dormer_of||evidence.cross.includes(s.id)))assert.ok(rows.some(r=>r.pieceId===s.id),s.id+' actual roof geometry');
+    for(const s of c.roof.sections.filter(s=>s.dormer_of||evidence.dormers.includes(s.roof_group||s.id)||evidence.cross.includes(s.id)))assert.ok(rows.some(r=>r.pieceId===s.id),s.id+' actual roof geometry');
     assert.equal(c.porches.reduce((n,p)=>n+p.columns.length,0),evidence.columns);
     assert.equal(new Set(rows.filter(r=>r.kind==='porch_post'&&r.part==='column').map(r=>r.pieceId)).size,evidence.columns,'built column geometry');
     for(const id of evidence.piers||[]){assert.ok(rows.some(r=>r.pieceId===id),id+' built brick pier');assert.equal(c.walls.find(w=>w.id===id).cladding_split.material.id,'brick_red');}

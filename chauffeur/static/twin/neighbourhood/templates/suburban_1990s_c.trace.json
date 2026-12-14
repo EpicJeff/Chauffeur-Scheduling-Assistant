@@ -163,14 +163,6 @@
       "outline": [
         [
           22,
-          10
-        ],
-        [
-          27,
-          10
-        ],
-        [
-          27,
           8
         ],
         [
@@ -302,15 +294,15 @@
     {
       "id": "dormer-low",
       "level": "dormer",
-      "height": 4.5,
+      "height": 6,
       "outline": [
         [
           22,
-          10
+          8
         ],
         [
           27,
-          10
+          8
         ],
         [
           27,
@@ -411,7 +403,7 @@
       {
         "from": [
           27,
-          10
+          8
         ],
         "to": [
           27,
@@ -428,20 +420,9 @@
         ],
         "to": [
           27,
-          10
-        ],
-        "exterior": false
-      },
-      {
-        "from": [
-          27,
-          10
-        ],
-        "to": [
-          27,
           8
         ],
-        "exterior": true
+        "exterior": false
       }
     ],
     "dormer-low-w2": [
@@ -465,9 +446,9 @@
         ],
         "to": [
           22,
-          10
+          8
         ],
-        "exterior": false
+        "exterior": true
       }
     ],
     "dormer-high-w1": [
@@ -486,6 +467,17 @@
         "from": [
           38,
           14.5
+        ],
+        "to": [
+          38,
+          21
+        ],
+        "exterior": true
+      },
+      {
+        "from": [
+          38,
+          21
         ],
         "to": [
           38,
@@ -857,49 +849,20 @@
       "roof": "body-roof"
     },
     {
-      "id": "front-dormer-low",
+      "id": "front-dormer",
       "level": "dormer",
-      "kind": "hip",
+      "kind": "shed",
       "rect": [
         22,
-        10,
-        27,
-        26
-      ],
-      "ridge": "x",
-      "plate": 14.5,
-      "pitch": 4,
-      "overhang": 1,
-      "pitch_source": "photos",
-      "dormer_of": [
-        17.3,
-        4,
-        65,
-        55
-      ],
-      "roof_group": "front-dormer"
-    },
-    {
-      "id": "front-dormer-high",
-      "level": "dormer",
-      "kind": "hip",
-      "rect": [
-        27,
         8,
         38,
         26
       ],
-      "ridge": "x",
+      "low_side": "y0",
       "plate": 16,
       "pitch": 4,
       "overhang": 1,
       "pitch_source": "photos",
-      "dormer_of": [
-        17.3,
-        4,
-        65,
-        55
-      ],
       "roof_group": "front-dormer"
     },
     {
@@ -942,7 +905,6 @@
   "estimates": [
     "OSM coordinates orthogonalized by up to 0.1 ft (65.1 to 65 ft); the shallow left corner notch remains; brick entry piers are 2 ft front strips at y4 with ordinary wall returns to y8.5. Main entry wall is y8.5, 4.5 ft behind the roof eave. Garage is x41..65, y4..27; rear is living space, not an invented deep garage.",
     "Main eave 9 ft, wing 8 ft. Half-storey and rear upper datum 10 ft are photo estimates; rear upper box x45..62, y44..55 only approximates its visible extent.",
-    "The single stepped front dormer assembly uses two joined hip sections: a 5 ft lower left leg and an 11 ft higher right leg, with 4 ft and 8 ft glazing. Positions y10 and y8, depths, 4/12 top pitches and plate heights 14.5/16 ft are photo estimates. Buried rear/left cheeks are interior; the visible right cheek stops at the parent roof contact y14.5.",
     "Front window centres, chimney footprint, 1 ft overhangs, garage depth, recessed door/sidelight centres and trim colours are estimates from the photo. Wing front and return tall panes are ordinary fixed windows. Wing return is 4 ft deep and its 3 ft pane is centred 2 ft along it.",
     "Garage carriage doors approximate the photographed arched glazing with rectangular heads. Brick arch surrounds and decorative lanterns cannot be faithfully expressed as the available ordinary records and are omitted; no fake chimney or fixture substitutes.",
     "Rear upper level has no photo-evidenced opening; its derived units reuse the evidenced dormer at the same elevation. All hidden openings are rule-derived.",
@@ -959,7 +921,9 @@
     "Derived opening derived-main-w11-2 on main-w11: rule, not photo evidence.",
     "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-rearupper-w0-1 on rearupper-w0: rule, not photo evidence.",
-    "Derived opening derived-rearupper-w2-1 on rearupper-w2: rule, not photo evidence."
+    "Derived opening derived-rearupper-w2-1 on rearupper-w2: rule, not photo evidence.",
+    "The front dormer is one continuous shed at y8, plate16 across x22..38, with an exterior cheek at each end. It uses an ordinary walled roof volume: hosted dormer records describe cross gables and would change this shed on house upload. The two front window carriers retain their evidenced aperture dimensions.",
+    "The shed right cheek remains exposed to y21, where its rising roof meets the parent front slope; the old hip contact y14.5 is only a wall carrier joint, not the end of exterior cladding."
   ],
   "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window width on the same storey, excluding sidelights, transoms and widths under 2 ft; otherwise use the house's most common window at least 2.5 ft wide, or a 3 ft by 4.5 ft unit if none exists. Ties use the first evidenced unit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings and every stretch line at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
   "gable_openings": [],
