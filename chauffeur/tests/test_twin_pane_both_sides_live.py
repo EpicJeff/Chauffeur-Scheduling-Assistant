@@ -189,12 +189,57 @@ def _demo_plan(room_wall_mat_id, room_ceil_mat_id, cladding_mat_id):
         },
         'porches': [], 'stairs': [], 'fixtures': [], 'items': [], 'anchors': [], 'lights': [],
     }
+
+    # Building 3: L2 low-plate bonus-room gable where section.plate sits near
+    # L2.elevation (<= elevation + 0.5, so excluded from L2 storeyRoofs) and a
+    # flush 0.33 ft solid exterior end wall stops at w.height (9 ft) below the
+    # gable peak, matching the east-end arrangement.
+    b3_l1_outline = _rect(0, 0, 24, 30)
+    b3_l2_outline = _rect(0, 4, 24, 26)
+    b3_walls = [
+        _centred_wall('wall:b3-l1-s', 'L1', [0, 0], [24, 0], 10, 0.5, True),
+        _centred_wall('wall:b3-l1-e', 'L1', [24, 0], [24, 30], 10, 0.5, True),
+        _centred_wall('wall:b3-l1-n', 'L1', [24, 30], [0, 30], 10, 0.5, True),
+        _centred_wall('wall:b3-l1-w', 'L1', [0, 30], [0, 0], 10, 0.5, True),
+        _centred_wall('wall:b3-l2-s', 'L2', [0, 4], [24, 4], 4.5, 0.33, True),
+        _centred_wall('wall:b3-l2-east', 'L2', [24, 4], [24, 26], 9, 0.33, True),
+        _centred_wall('wall:b3-l2-n', 'L2', [24, 26], [0, 26], 7, 0.33, True),
+        _centred_wall('wall:b3-l2-w', 'L2', [0, 26], [0, 4], 9, 0.33, True),
+    ]
+    b3 = {
+        'id': 'demo-low-plate',
+        'name': 'Demo Low Plate Gable',
+        'base': 0,
+        'position': [0, 40],
+        'rotation': 0,
+        'materials': {},
+        'levels': [
+            {'id': 'L1', 'name': 'Ground', 'elevation': 0, 'ceiling': 10, 'outline': b3_l1_outline},
+            {'id': 'L2', 'name': 'Upper', 'elevation': 11, 'ceiling': 9, 'outline': b3_l2_outline},
+        ],
+        'walls': b3_walls,
+        'rooms': [
+            {'id': 'room:b3-l2', 'name': 'Bonus', 'level': 'L2', 'polygon': b3_l2_outline,
+             'wall_material': {'id': room_wall_mat_id}},
+        ],
+        'openings': [
+            {'id': 'opening:b3-l2-east-1', 'wall': 'wall:b3-l2-east', 'kind': 'window', 'at': 7.0, 'width': 4.0, 'sill': 2.0, 'head': 7.5},
+            {'id': 'opening:b3-l2-east-2', 'wall': 'wall:b3-l2-east', 'kind': 'window', 'at': 15.0, 'width': 4.0, 'sill': 2.0, 'head': 7.5},
+        ],
+        'roof': {
+            'sections': [
+                {'id': 'roof:b3-l2-bonus', 'level': 'L2', 'kind': 'gable', 'ridge': 'x', 'rect': [0, 0, 24, 30], 'plate': 11.1, 'pitch': 10, 'overhang': 1},
+            ],
+            'extensions': [],
+        },
+        'porches': [], 'stairs': [], 'fixtures': [], 'items': [], 'anchors': [], 'lights': [],
+    }
     return {
         'schema': 'chauffeur.twin.plan/2',
         'units': 'ft',
-        'site': {'lot': _rect(-15, -15, 90, 45)},
+        'site': {'lot': _rect(-15, -15, 90, 85)},
         'materials': {},
-        'buildings': [b1, b2],
+        'buildings': [b1, b2, b3],
     }
 
 
@@ -209,6 +254,8 @@ CASES = [
     ('l2_gable_jog', 'demo-house', 'opening:l2-jog-win'),
     ('l2_two_storey_back', 'demo-two-storey', 'opening:b2-l2-back'),
     ('l2_two_storey_jog', 'demo-two-storey', 'opening:b2-l2-jog'),
+    ('l2_low_plate_gable', 'demo-low-plate', 'opening:b3-l2-east-1'),
+    ('l2_low_plate_gable_2', 'demo-low-plate', 'opening:b3-l2-east-2'),
 ]
 
 

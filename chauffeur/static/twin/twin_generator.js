@@ -2515,17 +2515,25 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       return released;
     };
-    // Below a gable's plate, an exterior wall on that storey standing at or
-    // behind the gable end already owns the face and its openings. Never drop
-    // carried gable siding down in front of it.
+    // An exterior wall on the gable's storey already owns its face and openings:
+    // - Flush with the gable end (onEnd or onOuterFace): owns up to its actual
+    //   top even when the gable's plate sits near the storey floor (low-plate
+    //   gables excluded from storeyRoofs).
+    // - Inset behind the gable end: owns only below section.plate so projecting
+    //   gable triangles above the plate stay closed.
     const clipGableBelowPlate = (section, axis, end, positions) => {
       if (!positions.length) return positions;
-      let hasBelowPlate = false;
-      for (let i = 2; i < positions.length; i += 3) if (positions[i] < section.plate - 1e-5) { hasBelowPlate = true; break; }
-      if (!hasBelowPlate) return positions;
       const other = 1 - axis, endSign = end === section.rect[axis] ? -1 : 1;
+      let minZ = Infinity, minU = Infinity, maxU = -Infinity;
+      for (let i = 0; i < positions.length; i += 3) {
+        if (positions[i + 2] < minZ) minZ = positions[i + 2];
+        if (positions[i + other] < minU) minU = positions[i + other];
+        if (positions[i + other] > maxU) maxU = positions[i + other];
+      }
       const targetLevel = (roofLevel(section) || first).id;
+      const roofGap = plan.neighbourhoodType ? 0 : .08;
       const cutters = [];
+      let maxClipZ = -Infinity;
       for (const w of b.walls) {
         if (!w.exterior || w.kind === 'separator' || w.state === 'ghost' || w.level !== targetLevel) continue;
         if (Math.abs(w.from[axis] - w.to[axis]) > 1e-4) continue;
@@ -2533,13 +2541,61 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (w.from[axis] < section.rect[axis] - 1e-4 || w.from[axis] > section.rect[axis + 2] + 1e-4) continue;
         const { outward } = wallNormal(w);
         if (outward[axis] * endSign < 0.99) continue;
-        const lo = Math.max(section.rect[other], Math.min(w.from[other], w.to[other]));
-        const hi = Math.min(section.rect[other + 2], Math.max(w.from[other], w.to[other]));
+        const onEnd = Math.abs(w.from[axis] - end) < 1e-4;
+        const onOuterFace = !onEnd && w.footprint && Math.abs(w.from[axis] + outward[axis] * w.thickness / 2 - end) < 1e-4;
+        const flush = onEnd || onOuterFace;
+        if (!flush && minZ >= section.plate - 1e-5) continue;
+        const lo = Math.max(section.rect[other], Math.min(w.from[other], w.to[other]), minU);
+        const hi = Math.min(section.rect[other + 2], Math.max(w.from[other], w.to[other]), maxU);
         if (hi <= lo + 1e-5) continue;
         const l = levels[w.level]; if (!l) continue;
         const direction = Math.sign(w.to[other] - w.from[other]);
         const query = storeyRoofs.has(w.level) ? wallRoofQuery(w) : null;
+        const next = ordered[ordered.indexOf(l) + 1];
+        const above = next ? outlines.get(next.id) || [] : [];
+        const wallFaces = w.footprint ? [-0.5, 0.5].map(f => outward.map(v => v * w.thickness * f))
+          : [[0, 0], outward.map(v => -v * w.thickness)];
+        const hasUpperCap = above.length > 0 && above.some(poly => {
+          const xs = poly.map(p => p[axis]), os = poly.map(p => p[other]), pad = w.thickness + 1e-4;
+          return Math.max(...xs) >= w.from[axis] - pad && Math.min(...xs) <= w.from[axis] + pad
+            && Math.max(...os) >= lo - pad && Math.min(...os) <= hi + pad;
+        });
         const cuts = query ? [lo, hi, ...query.boundaries.map(u => w.from[other] + direction * u)] : [lo, hi];
+        if (hasUpperCap) for (const poly of above) for (let i = 0; i < poly.length; i++) {
+          const p = poly[i], q = poly[(i + 1) % poly.length];
+          for (const face of wallFaces) {
+            const lineAxis = w.from[axis] + face[axis];
+            const dp = p[axis] - lineAxis, dq = q[axis] - lineAxis;
+            if ((dp <= 0) !== (dq <= 0) && Math.abs(dp - dq) > 1e-10)
+              cuts.push(p[other] + (q[other] - p[other]) * dp / (dp - dq));
+            else if (Math.abs(dp) <= 1e-10 && Math.abs(dq) <= 1e-10) cuts.push(p[other], q[other]);
+          }
+        }
+        // Split at roof bounds, plane kinks, and flat-ceiling intersections along
+        // both faces so every span has a linear wall top without step interpolation.
+        const pad = w.thickness + 1e-4;
+        const flatTargets = [l.elevation + w.height, section.plate];
+        if (hasUpperCap) flatTargets.push(next.elevation - 0.8);
+        for (const s of sections) {
+          const bounds = roofBounds(s);
+          if (bounds[axis + 2] < w.from[axis] - pad || bounds[axis] > w.from[axis] + pad) continue;
+          if (bounds[other + 2] < lo - 1e-4 || bounds[other] > hi + 1e-4) continue;
+          cuts.push(bounds[other], bounds[other + 2], s.rect[other], s.rect[other + 2]);
+          const ps = planes(s);
+          for (const face of wallFaces) {
+            const lineAxis = w.from[axis] + face[axis];
+            for (let j = 0; j < ps.length; j++) {
+              const pj = ps[j];
+              if (Math.abs(pj[other]) > 1e-8) {
+                for (const tz of flatTargets) cuts.push((tz + roofGap - pj[axis] * lineAxis - pj[2]) / pj[other]);
+              }
+              for (let k = j + 1; k < ps.length; k++) {
+                const slope = pj[other] - ps[k][other];
+                if (Math.abs(slope) > 1e-8) cuts.push(-((pj[axis] - ps[k][axis]) * lineAxis + pj[2] - ps[k][2]) / slope);
+              }
+            }
+          }
+        }
         let spans = [...new Set(cuts.filter(u => u >= lo - 1e-6 && u <= hi + 1e-6).map(u => Math.max(lo, Math.min(hi, u))))].sort((a, c) => a - c);
         if (query?.splits) {
           const extra = spans.slice(1).flatMap((c, i) => {
@@ -2548,34 +2604,50 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           });
           spans = [...new Set([...spans, ...extra.filter(u => u > lo + 1e-6 && u < hi - 1e-6)])].sort((a, c) => a - c);
         }
-        const next = ordered[ordered.indexOf(l) + 1];
-        const above = next ? outlines.get(next.id) || [] : [];
-        const wallFaces = w.footprint ? [-0.5, 0.5].map(f => outward.map(v => v * w.thickness * f))
-          : [[0, 0], outward.map(v => -v * w.thickness)];
-        const topAt = u => {
-          const hs = query ? query.heights((u - w.from[other]) * direction) : [null];
-          const raw = hs[0] === null ? l.elevation + w.height : Math.min(...hs.filter(h => h !== null));
-          let cap = Infinity;
-          if (above.length) {
-            const pts = wallFaces.map(face => axis ? [u + face[0], w.from[1] + face[1]] : [w.from[0] + face[0], u + face[1]]);
-            if (pts.some(p => above.some(poly => contains(poly, p)))) cap = next.elevation - 0.8;
-          }
-          return Math.min(section.plate, raw, cap);
+        const capAt = u => {
+          if (!hasUpperCap) return Infinity;
+          const pts = wallFaces.map(face => axis ? [u + face[0], w.from[1] + face[1]] : [w.from[0] + face[0], u + face[1]]);
+          return pts.some(p => above.some(poly => contains(poly, p))) ? next.elevation - 0.8 : Infinity;
         };
-        for (let i = 1; i < spans.length; i++) {
-          const a = spans[i - 1], c = spans[i];
-          if (c - a <= 1e-5) continue;
+        const topAt = u => {
+          const pts = wallFaces.map(face => axis ? [u + face[0], w.from[1] + face[1]] : [w.from[0] + face[0], u + face[1]]);
+          const hs = query ? query.heights((u - w.from[other]) * direction, pts) : [null];
+          const cap = capAt(u);
+          const raw = hs[0] === null
+            ? (query?.fillsSlabBand((u - w.from[other]) * direction) && Number.isFinite(cap)
+              ? Math.max(l.elevation + w.height, cap) : l.elevation + w.height)
+            : Math.min(...hs.filter(h => h !== null)) - roofGap;
+          const visible = pts.map(p => heightAt(sections, ...p)).filter(h => h !== null);
+          const vis = visible.length ? Math.min(...visible) - roofGap : Infinity;
+          const wallTop = Math.min(raw, vis, cap);
+          return flush ? wallTop : Math.min(section.plate, wallTop);
+        };
+        const emitSpan = (a, c, depth = 0) => {
+          if (c - a <= 1e-5) return;
           const eps = Math.min(1e-5, (c - a) / 4);
+          const ca = capAt(a + eps), cc = capAt(c - eps);
+          // Never interpolate across a slab-cap discontinuity.
+          if (ca !== cc) {
+            if (depth < 24 && c - a > 1e-4) {
+              const mid = (a + c) / 2;
+              emitSpan(a, mid, depth + 1);
+              emitSpan(mid, c, depth + 1);
+            }
+            return;
+          }
           const za = topAt(a + eps), zc = topAt(c - eps);
-          if (Math.max(za, zc) <= l.elevation + 1e-5) continue;
+          if (Math.max(za, zc) <= l.elevation + 1e-5) return;
+          const hiZ = Math.max(za, zc);
+          if (hiZ > maxClipZ) maxClipZ = hiZ;
           cutters.push([[a, l.elevation], [c, l.elevation], [c, Math.max(l.elevation, zc)], [a, Math.max(l.elevation, za)]]);
-        }
+        };
+        for (let i = 1; i < spans.length; i++) emitSpan(spans[i - 1], spans[i]);
       }
       if (!cutters.length) return positions;
       const out = [];
       for (let i = 0; i < positions.length; i += 9) {
         const tri3 = [0, 3, 6].map(k => positions.slice(i + k, i + k + 3));
-        if (tri3.every(p => p[2] >= section.plate - 1e-5)) {
+        if (tri3.every(p => p[2] >= maxClipZ - 1e-5)) {
           out.push(...positions.slice(i, i + 9));
           continue;
         }
