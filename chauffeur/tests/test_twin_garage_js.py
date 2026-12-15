@@ -296,7 +296,11 @@ await test('card_selects_and_single_ops_and_device_hint',async()=>{
   assert.equal(operations.length,field==='style'?1:2);assert.deepEqual(operations.at(-1),{op:'set_object',building:b.id,id:garage.id,properties:{[field]:value}});
  }
  const labels=host.querySelector('[aria-label="Door style"]').children.map(o=>o.textContent);assert.deepEqual(labels,['Raised panel','Flat panel','Carriage','Full view glass']);
- for(const kind of ['window','door','slider','passage']){const card=draw({...garage,kind});assert.equal(card.querySelector('[aria-label="Door style"]'),null);assert.equal(card.querySelector('[aria-label="Windows"]'),null);assert.equal(card.querySelector('[aria-label="Home Assistant"]'),null);}
+ for(const kind of ['window','slider','passage']){const card=draw({...garage,kind});assert.equal(card.querySelector('[aria-label="Door style"]'),null);assert.equal(card.querySelector('[aria-label="Windows"]'),null);assert.equal(card.querySelector('[aria-label="Home Assistant"]'),null);}
+ const doorCard=draw({...garage,kind:'door'}),doorStyle=doorCard.querySelector('[aria-label="Door style"]');
+ assert.ok(doorStyle);assert.equal(doorStyle.value,'six_panel');
+ doorStyle.value='two_panel';fire(doorStyle,'change');await flush();
+ assert.deepEqual(operations.at(-1),{op:'set_object',building:b.id,id:garage.id,properties:{door_style:'two_panel'}});
  b.devices=[{device:'g',host:{opening:garage.id}}];
  const linked=draw(garage,[{device_id:'g',kind:'garage',entity_id:'cover.g'}]);
  assert.equal(linked.querySelector('[aria-live="polite"]').textContent,'Follows cover.g (placed on this door)');

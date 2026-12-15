@@ -40,6 +40,7 @@ import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cu
 import { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
 import { ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
+import { buildDoorLeaf, leafHinges } from './door_leaf.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { fireplaceModelPlacement, fireplaceOpeningBase } from './effects/fireplace_fixtures.js';
 import { buildFixtureModels } from './fixture_models.js';
@@ -547,6 +548,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   if (b.walls?.length) { roles.add('siding'); roles.add('interior_wall'); }
   if (b.roof?.sections?.length) for (const r of ['roof', 'siding', 'trim', 'porch_ceiling']) roles.add(r);
   if (b.openings?.length) for (const r of ['window_frame', 'trim', 'door']) roles.add(r);
+  if (tier !== 'low' && b.openings?.some(o => o.kind === 'door' && !o.model)) roles.add('door_hardware');
   if (b.chimneys?.length) roles.add('porch_brick');
   if (b.stairs?.length) roles.add('porch_ceiling');
   const porches = allPorches(b);
@@ -1505,7 +1507,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       if (!slot) {
         if (fallback.role) return mat(fallback.role, kind === 'garage_door' ? level : null);
-        if (fallback.builtin) return fallback.builtin === 'screen' ? screen : glass;
+        if (fallback.builtin) return fallback.builtin === 'screen' ? screen
+          : fallback.builtin === 'glass' ? glass
+          : plain(kind, BUILTIN_LOOKS[fallback.builtin].color, BUILTIN_LOOKS[fallback.builtin]);
         if (kind === 'ceiling') return kit.materials?.ceiling ? mat('ceiling', level) : plain('ceiling', '#f4f4f2');
         if (kind === 'cabinet') return plain('cabinet', '#3a4a52');
         return plain('ceramic', '#f4f4f2');
@@ -2211,11 +2215,27 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         for (const v of [h.v0, h.v1]) openingBox('window_frame', cu, v, width, fw, 0.22);
         if (exterior) for (const v of [h.v0, h.v1]) if (v > 0.01) openingBox('casing', cu, v + (v === h.v0 ? -0.18 : 0.18), width + 0.66, 0.33, 0.12, sign * (thickness / 2 + 0.06));
         if (h.kind === 'door') {
-          if (h.glass === 'half') {
-            openingBox('door', cu, h.v0 + height / 4, width - fw, height / 2, 0.15);
-            openingBox('pane', cu, h.v0 + height * 0.75, width - fw, height / 2 - fw, 0.025);
-            openingBox('window_frame', cu, cv, width, fw, 0.22);
-          } else openingBox('door', cu, cv, width - fw, height - fw, 0.15);
+          const leaves = Math.max(1, Math.min(4, Math.trunc(Number(h.panels)) || 1));
+          const leafWidth = (width - fw) / leaves, leafHeight = height - fw / 2;
+          const hinges = leafHinges(leaves, h.hinge);
+          for (let i = 0; i < leaves; i++) {
+            const centre = cu - (width - fw) / 2 + (i + .5) * leafWidth;
+            const door = buildDoorLeaf({ width: leafWidth, height: leafHeight,
+              style: h.door_style || (h.glass === 'half' ? 'half_lite' : 'six_panel'),
+              exterior, tier, hingeLeft: hinges[i] === 'left', material: part => kindMat(part, h) });
+            const placement = matrix.clone().multiply(new THREE.Matrix4().makeTranslation(centre, h.v0, offset));
+            for (const object of door.children) {
+              const part = object.userData.part;
+              tagPart(mesh(group, bakeMatrix(object.geometry, placement), kindMat(part, h), null, null,
+                kindRef(part, h), part), part);
+            }
+            if (tier !== 'low' && hinges[i] === 'left' && hinges[i + 1] === 'right') {
+              const depth = (exterior ? 1.75 : 1.375) / 12;
+              const astragal = openingBox('door', centre + leafWidth / 2, h.v0 + leafHeight / 2,
+                1.5 / 12, leafHeight, depth + 2 * .25 / 12);
+              astragal.geometry.userData.bakeExcluded = true;
+            }
+          }
         } else if (h.kind === 'garage') {
           if (profile.cutaway) continue;
           // The floor's shared body owns the door in both full and cut views.

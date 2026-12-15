@@ -121,7 +121,7 @@ await test('household_draw_calls_do_not_increase_after_building_reuse',async()=>
   // this fixture has 7 visible ceiling batches (traverseVisible structure count);
   // capabilities' +8 is the separate live owner-house renderer measurement.
   // with every flat_ceiling false the v2.499.885 viewer/editor counts (73/44) return.
-  assert.deepEqual(next.buildingsReused,['pool-house']);assert.equal(calls(next.root),before);assert.equal(before,viewing?80:51,'v2.499.1037 baseline structure submissions: v2.499.885 plus 7 household ceiling draws');
+  assert.deepEqual(next.buildingsReused,['pool-house']);assert.equal(calls(next.root),before);assert.equal(before,viewing?84:53,'hardware adds one batch per building in editor, two wall variants in viewer');
   console.log(`  household ${viewing?'viewer':'editor'} structure: ${before} -> ${calls(next.root)} calls`);
  }
 });

@@ -9,6 +9,7 @@ KINDS = [
     {'kind': 'window_frame', 'label': 'Window frames', 'scope': 'building', 'fallback': {'role': 'window_frame'}, 'item': 'opening'},
     {'kind': 'pane', 'label': 'Panes', 'scope': 'building', 'fallback': {'builtin': 'glass'}, 'item': 'opening'},
     {'kind': 'door', 'label': 'Doors', 'scope': 'building', 'fallback': {'role': 'door'}, 'item': 'opening'},
+    {'kind': 'door_hardware', 'label': 'Door hardware', 'scope': 'building', 'fallback': {'builtin': 'satin_nickel'}, 'item': 'opening'},
     {'kind': 'garage_door', 'label': 'Garage door', 'scope': 'building', 'fallback': {'role': 'door'}, 'item': 'opening'},
     {'kind': 'support', 'label': 'Supports', 'scope': 'building', 'fallback': {'role': 'trim'}, 'item': 'roof'},
     {'kind': 'underside', 'label': 'Ceiling underneath', 'scope': 'building', 'fallback': {'role': 'porch_ceiling'}, 'item': 'roof'},
@@ -29,7 +30,7 @@ KINDS = [
 ]
 PANEL_ROLES = ['siding', 'interior_wall', 'floor']
 ITEM_PARTS = {
-    'opening': ('casing', 'shutter', 'window_frame', 'pane', 'door', 'garage_door'),
+    'opening': ('casing', 'shutter', 'window_frame', 'pane', 'door', 'door_hardware', 'garage_door'),
     'porch': ('column', 'screen'),
     'roof': ('support', 'underside'),
     'stair': ('stair_tread', 'stair_rail'),
@@ -43,8 +44,9 @@ BUILTIN_LOOKS = {
     'chain_link': {'color': '#9da5a8', 'opacity': 1, 'roughness': 0.45, 'metalness': 0.65, 'alphaTest': 0.5, 'doubleSide': True},
     # Powder coat is a paint film over the metal, so it shades as a dielectric.
     'black_metal': {'color': '#1b1c1e', 'opacity': 1, 'roughness': 0.42, 'metalness': 0},
+    'satin_nickel': {'color': '#b8b6b0', 'opacity': 1, 'roughness': 0.35, 'metalness': 1},
 }
-BUILTIN_NAMES = {'chain_link': 'Chain link', 'black_metal': 'Black metal'}
+BUILTIN_NAMES = {'chain_link': 'Chain link', 'black_metal': 'Black metal', 'satin_nickel': 'Satin nickel'}
 
 
 def builtin_alpha_mode(look):

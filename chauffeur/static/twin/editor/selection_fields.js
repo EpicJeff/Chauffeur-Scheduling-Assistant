@@ -31,6 +31,15 @@ export function parseLength(text) {
   return value;
 }
 
+export const openingPanelsLabel = piece => ({ door: 'Leaves', window: 'Units' })[piece.kind];
+export function parseOpeningPanels(input, piece) {
+  const value = Number(input), door = piece.kind === 'door';
+  if (!String(input).trim() || !Number.isInteger(value) || value < 1 || door && value > 4)
+    throw new Error(door ? 'Use a whole number of leaves, 1 to 4.' : piece.kind === 'window'
+      ? 'Use a whole number of units, at least 1.' : 'Use a whole number of panels, at least 1.');
+  return value;
+}
+
 const ordinaryFields = {
   wall: ['length', 'height', 'thickness', 'exterior'], opening: ['width', 'sill', 'head', 'kind', 'panels', 'at'],
   room: ['name', 'kind', 'floor_offset_ft', 'flat_ceiling', 'porch_beam'], porch: ['flat_ceiling', 'porch_beam'], roof: ['kind', 'pitch', 'plate', 'overhang', 'ridge', 'low_side'],
@@ -136,14 +145,14 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
         : field === 'kind' && kind === 'room' ? piece.kind || 'room' : hosted && ['rotation', 'scale'].includes(field) ? piece[field] ?? (field === 'scale' ? 1 : 0) : piece[field] ?? (field === 'floor_offset_ft' ? 0 : '');
       const choices = field === 'kind' ? (kind === 'room' ? ['room', 'porch'] : effectiveKind === 'roof' ? ['hip', 'gable', 'shed', 'flat'] : ['window', 'door', 'slider', 'bifold', 'passage', 'garage'])
         : field === 'ridge' ? ['x', 'y'] : field === 'low_side' ? ['x0', 'x1', 'y0', 'y1'] : null;
-      const label = kind === 'room' && field === 'kind' ? 'Type' : field === 'base' && kind === 'building' ? 'Fixed base above lot datum'
-        : hosted && ({ rotation: 'Turn', scale: 'Size' })[field] || getFieldLabels()[field] || labels[field] || title(field);
+      const label = kind === 'opening' && field === 'panels' && openingPanelsLabel(piece) || (kind === 'room' && field === 'kind' ? 'Type' : field === 'base' && kind === 'building' ? 'Fixed base above lot datum'
+        : hosted && ({ rotation: 'Turn', scale: 'Size' })[field] || getFieldLabels()[field] || labels[field] || title(field));
       const parse = ['exterior', 'flat_ceiling', 'porch_beam'].includes(field) ? v => !!v : lengths.has(field) ? parseLength
         : field === 'position' ? input => { const value = String(input).split(',').map(parseLength); if (value.length !== 2) throw new Error('Use two distances, separated by a comma.'); return value; }
           : ['pitch', 'rotation', 'panels', 'scale'].includes(field) ? input => {
+            if (field === 'panels') return parseOpeningPanels(input, piece);
             let value = numeric(String(input).replace(/[°%]/g, ''));
             if (field === 'scale') value /= 100;
-            if (field === 'panels' && (!Number.isInteger(value) || value < 1)) throw new Error('Use a whole number of panels, at least 1.');
             return value;
           } : String;
       const format = hosted && ['rotation', 'scale'].includes(field) ? v => String(field === 'scale' ? Math.round(v * 100) : Math.round(v * 100) / 100)
@@ -173,6 +182,7 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
       const s = schema();
       const specs = kind === 'opening' ? s.opening : { object_kind: { type: 'choice', choices: Object.keys(s.kinds), default: kind === 'planting' ? 'plant' : 'furniture' }, ...propertyFields(piece, kind) };
       for (const [field, spec] of Object.entries(specs)) {
+        if (kind === 'opening' && field === 'glass') continue;
         if (spec.type === 'object' || spec.free && piece.host || spec.type !== 'object_ref' && spec.kind && spec.kind !== piece.kind || field === 'model' || kind === 'item' && ['scale', 'rotation'].includes(field)) continue;
         if (spec.readonly) {
           add(field, spec.label || title(field), piece[field] ?? spec.default, () => [],
@@ -185,7 +195,9 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
           : spec.type === 'axes' ? input => String(input).split(',').map(numeric)
             : spec.type === 'visibility' ? input => String(input).split(',').map(value => value.trim()).filter(Boolean)
               : ['color', 'light', 'lawn_mower', 'object_ref'].includes(spec.type) ? input => String(input) || null : String;
-        add(field, spec.label || objectLabels[field] || title(field), piece[field] ?? spec.default,
+        const value = kind === 'opening' && field === 'door_style' && !piece.door_style && piece.glass === 'half'
+          ? 'half_lite' : piece[field] ?? spec.default;
+        add(field, spec.label || objectLabels[field] || title(field), value,
           next => objectOperation(record, { [field]: next }), { type: ['choice', 'object_ref'].includes(spec.type) ? 'select' : spec.type === 'boolean' ? 'checkbox' : ['number', 'angle'].includes(spec.type) ? 'number' : 'text',
             choices: spec.type === 'object_ref' ? objectReferenceChoices(plan, spec.kind) : spec.choices?.map(value => [value, spec.labels?.[value] || value]),
             entityDomains: spec.type === 'lawn_mower' ? ['lawn_mower'] : undefined,

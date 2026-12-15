@@ -293,7 +293,7 @@ async function house() {
   await out.ready; out.root.updateMatrixWorld(true);
   return out.root;
 }
-const covered = root => { const list = []; root.traverse(o => { if (o.isMesh && o.userData.merged && !o.layers.isEnabled(31) && !Array.isArray(o.material) && !o.material.transparent && o.material.name !== 'fixture') list.push(o); }); return list; };
+const covered = root => { const list = []; root.traverse(o => { if (o.isMesh && o.userData.merged && !o.layers.isEnabled(31) && !Array.isArray(o.material) && !o.material.transparent && o.material.name !== 'fixture' && !o.geometry.userData.bakeExcluded) list.push(o); }); return list; };
 const ATTRS = ['position', 'uv2', 'uv3', 'lmRoom', 'lmSkyPage', 'lmLightPage'];
 function sameAttributes(a, b, why) {
   const ma = covered(a), mb = covered(b);

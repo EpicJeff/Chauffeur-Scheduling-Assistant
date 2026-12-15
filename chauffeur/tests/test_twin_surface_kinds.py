@@ -20,7 +20,7 @@ console.log(JSON.stringify({KINDS,PANEL_ROLES,ITEM_PARTS,BUILTIN_LOOKS}));
     assert code == 0, output
     expected = {key: getattr(surfaces, key) for key in ('KINDS', 'PANEL_ROLES', 'ITEM_PARTS', 'BUILTIN_LOOKS')}
     assert json.loads(output) == json.loads(json.dumps(expected))
-    assert [r['kind'] for r in surfaces.KINDS] == ['trim', 'fascia', 'gutter', 'casing', 'window_frame', 'pane', 'door', 'garage_door',
+    assert [r['kind'] for r in surfaces.KINDS] == ['trim', 'fascia', 'gutter', 'casing', 'shutter', 'window_frame', 'pane', 'door', 'door_hardware', 'garage_door',
         'support', 'underside', 'column', 'screen', 'soffit', 'base', 'stair_tread', 'stair_rail', 'ceiling', 'roof', 'cabinet',
         'counter', 'shower_tile', 'shower_glass', 'lawn', 'water']
 
@@ -52,8 +52,8 @@ def test_catalogue_lists_code_builtins_read_only():
         kit_assets = [ref['asset'] for ref in twin_library.kit('modern_farmhouse')['materials'].values()]
         expected_ids = list(dict.fromkeys([*manifest_ids, *kit_assets, *surfaces.BUILTIN_LOOKS]))
         assert [row['id'] for row in builtins] == expected_ids
-        assert [r['id'] for r in builtins[-5:]] == ['glass', 'screen', 'water', 'chain_link', 'black_metal']
-        assert [r['id'] for r in twin_library.material_choices()][-5:] == ['glass', 'screen', 'water', 'chain_link', 'black_metal']
+        assert [r['id'] for r in builtins[-6:]] == ['glass', 'screen', 'water', 'chain_link', 'black_metal', 'satin_nickel']
+        assert [r['id'] for r in twin_library.material_choices()][-6:] == ['glass', 'screen', 'water', 'chain_link', 'black_metal', 'satin_nickel']
         kit_id = builtins[0]['id']
         for method, payload in (('patch', {'name': 'No'}), ('delete', None)):
             def call(mid):
@@ -67,7 +67,7 @@ def test_catalogue_lists_code_builtins_read_only():
                 row = next(r for r in builtins if r['id'] == mid)
                 assert row['source'] == 'builtin' and row['revision'] == 0
                 assert call(mid).status_code == expected
-                assert materials.get(mid)['params']['alpha_mode'] == {'chain_link': 'cutout', 'black_metal': 'opaque'}.get(mid, 'blend')
+                assert materials.get(mid)['params']['alpha_mode'] == {'chain_link': 'cutout', 'black_metal': 'opaque', 'satin_nickel': 'opaque'}.get(mid, 'blend')
 
 
 def test_black_metal_is_an_opaque_named_look_and_copies_as_one():
@@ -82,6 +82,20 @@ def test_black_metal_is_an_opaque_named_look_and_copies_as_one():
         assert response.status_code == 200, response.text
         copied = materials.get(response.json()['id'])
         assert copied['params'] == params and copied['maps'] == {} and copied['name'] == 'Black metal copy'
+
+
+def test_satin_nickel_is_an_opaque_metal_and_copies_as_one():
+    seed()
+    source = materials.get('satin_nickel')
+    assert source['name'] == 'Satin nickel' and source['maps'] == {}
+    params = source['params']
+    assert (params['tint'], params['alpha_mode'], params['opacity'], params['roughness'], params['metalness']) == (
+        '#b8b6b0', 'opaque', 1, .35, 1)
+    with Ctx() as c:
+        response = c.client.post(f'{API}/satin_nickel/duplicate', headers=c.mum)
+        assert response.status_code == 200, response.text
+        copied = materials.get(response.json()['id'])
+        assert copied['params'] == params and copied['maps'] == {} and copied['name'] == 'Satin nickel copy'
 
 
 def test_chain_link_copy_keeps_the_generated_cutout():

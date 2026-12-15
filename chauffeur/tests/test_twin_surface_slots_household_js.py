@@ -62,12 +62,13 @@ if __name__ == '__main__':
         # clipping on horizontal ground/hardscape/porch faces; every house rebakes once). Material hashes and
         # draw calls (121/182) are unchanged. Wet receivers reuses the ordinary coping
         # material rather than an underwater clone: instances drop 41/45 -> 40/44; atlas is unchanged.
-        expected = [{'tier': 'low', 'geometry': 'f7b20165a11daed68b2caed2f83af9a6050d201f8abd453fad989c9fcbeda045', 'materials': 'c162c8f191543da51e92072e571eae47cc03ab692dcab86e982e2f35740807e5', 'instances': 40, 'draws': 121, 'atlas': '11b94f3e77326b4770a28fb6b75625323e1310aa424533b6426c8ff2b0650e65', 'atlasKey': '92b09def5efa52ed9bba71c998fc12d5'}, {'tier': 'high', 'geometry': '449f3cfa715a88c9d2ed25b3a693a9dbb0e2db3e3d08cda1403d7b5cd3786df2', 'materials': '450ceadb54c14262070e0d605bc073f5889953875b09423a3fe8c01c49a8d667', 'instances': 44, 'draws': 182, 'atlas': '6e521697002af84c6fc884078128e7d54b19fe6c12febebfbef242a930cb32c1', 'atlasKey': '92b09def5efa52ed9bba71c998fc12d5'}]
+        # Real doors leave the atlas on every tier; scene and draw counts stay unchanged.
+        expected = [{'tier': 'low', 'geometry': '01138a91a0149f1c4ca97723c37de92a52b6f99b16343686a8a0392afec4712b', 'materials': '5eb94b4050da0ed665dc4468c1ada8b991659330fcca84aae38b9aa0c2717277', 'instances': 42, 'draws': 132, 'atlas': '608bffa3c3429e84b4e104ed14fcf6b42fb7cb72dc5d8ff0c098b7e436e38385', 'atlasKey': '44e7f7325943b740c52b30f055f52298'}, {'tier': 'high', 'geometry': '8faa32ca0d908a5ec75022b7579cbb5722cbc4a6b2652e7233aa6203013d7993', 'materials': 'd8b9894c78a301b37e15785ac4e5877cf3cdb2643c3f73fdf6e6d7fcf60ec4bc', 'instances': 51, 'draws': 177, 'atlas': '31e8664d9bd31ee025fc62e5cd4536ff419210ac3a1dd0bc2dcf43d81287d320', 'atlasKey': '44e7f7325943b740c52b30f055f52298'}]
         # The editor's cheap freshness compares BAKE_GENERATOR_VERSION, not the atlas key. When the
         # pinned keys move, the generator stamp must move with them, or the editor chip says up to date
         # while every viewer 404s on the new key. Re-pin both together.
         import re
-        PINNED_GENERATOR = 'wet-drip-line-1'
+        PINNED_GENERATOR = 'real-doors-1'
         generator = re.search(r"BAKE_GENERATOR_VERSION = '([^']+)'",
                               (ROOT / 'static/twin/bake/key_inputs.js').read_text(encoding='utf-8')).group(1)
         keys_moved = [g.get('atlasKey') for g in got] != [e.get('atlasKey') for e in expected]

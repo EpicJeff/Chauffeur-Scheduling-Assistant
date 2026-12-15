@@ -137,16 +137,39 @@ def validate(field, value, spec):
     return deepcopy(value)
 
 
+def opening_panels(piece, value):
+    if piece.get('kind') == 'door' and (type(value) is not int or not 1 <= value <= 4):
+        raise ValueError('A door has 1 to 4 leaves.')
+    if type(value) is not int or not 1 <= value <= 100000:
+        raise ValueError('panels must be a positive integer.')
+    return value
+
+
 def update(piece, changes, collection=None, *, opening=False, new_copy=False, site=None, plan=None):
     if not isinstance(changes, dict) or not changes:
         raise ValueError('Choose object properties to change.')
     candidate = deepcopy(piece)
+    if opening and 'kind' in changes:
+        from services.twin_edit import _OPENING_KINDS
+        if changes['kind'] not in _OPENING_KINDS:
+            raise ValueError('Invalid kind.')
+        candidate['kind'] = changes['kind']
+        # Validate the resulting door, including a count repaired in this same
+        # edit, independently of property order. Old saved doors still load.
+        opening_panels(candidate, changes.get('panels', candidate.get('panels', 1)))
+        if candidate['kind'] != 'window':
+            candidate.pop('shutters', None)
     if 'object_kind' in changes:
         if not isinstance(changes['object_kind'], str) or changes['object_kind'] not in SCHEMA['kinds']:
             raise ValueError('Choose an object kind.')
         candidate['object_kind'] = changes['object_kind']
     schema = SCHEMA['opening'] if opening else fields(candidate, collection)
     for field, value in changes.items():
+        if opening and field == 'kind':
+            continue
+        if opening and field == 'panels':
+            candidate[field] = opening_panels(candidate, value)
+            continue
         if field == 'object_kind' and not opening:
             continue
         if field == 'asset' and not opening and kind(candidate, collection) in ('mower', 'mower_dock'):
@@ -160,7 +183,7 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
             raise ValueError(f'Unknown property: {field}.')
         if opening and (spec_kind := schema[field].get('kind')):
             if candidate.get('kind') != spec_kind:
-                raise ValueError(f"{schema[field]['label']} belongs to a garage door.")
+                raise ValueError(f"{schema[field]['label']} belongs to a {'garage door' if spec_kind == 'garage' else spec_kind}.")
         if field in ('pitch', 'roll') and candidate.get('host') and value != 0:
             raise ValueError('Pitch and roll belong to free objects.')
         candidate[field] = validate(field, value, schema[field])
@@ -173,6 +196,8 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
             candidate.pop(field, None)
         if field == 'rotation':
             candidate[field] %= 360
+    if opening and candidate.get('kind') == 'door' and 'door_style' in changes:
+        candidate.pop('glass', None)
     if 'species' in changes and candidate.get('species') is not None:
         from services import twin_plants
         candidate['preset'] = twin_plants.get(candidate['species'])['base']

@@ -47,7 +47,7 @@ for (const sameLevel of [false,true,'derived']) for (const centred of [false,tru
  try {
   const current=keyInputs({plan}),saved={...current,generator:'wall-roof-cap-1'};
   assert.equal(current.generator,BAKE_GENERATOR_VERSION);
-  assert.equal(current.generator,'gable-plate-wall-cap-1');
+  assert.equal(current.generator,'doors-wall-cap-1');
   assert.ok(sameKeyInputs(current,keyInputs({plan:structuredClone(plan)})),'unchanged plan has stable inputs');
   assert.equal(sameKeyInputs(saved,current),false,'old saved bake must fail editor freshness without a plan edit');
   out.root.updateMatrixWorld(true);

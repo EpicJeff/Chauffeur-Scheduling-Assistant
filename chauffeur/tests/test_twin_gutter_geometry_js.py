@@ -690,7 +690,7 @@ await test('test_line_corner_generator_stamp_is_selective', async () => {
 await test('test_generator_version_bumped', async () => {
   // Surviving-roof wall caps require a rebake even on plain houses.
   // Gutter preferences and inactive pieces do not control the universal stamp.
-  assert.equal(BAKE_GENERATOR_VERSION, 'gable-plate-wall-cap-1');
+  assert.equal(BAKE_GENERATOR_VERSION, 'doors-wall-cap-1');
   assert.equal(keyInputs({plan:house()}).generator,BAKE_GENERATOR_VERSION);
   const stamp = building => keyInputs({plan:{buildings:[building]}}).generator;
   assert.equal(stamp({stairs:[{}]}),BAKE_GENERATOR_VERSION);

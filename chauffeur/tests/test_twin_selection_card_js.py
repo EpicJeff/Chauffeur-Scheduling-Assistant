@@ -46,6 +46,24 @@ cards=createCards({getPlan:()=>plan,getModel:()=>input.model,getKit:()=>kit,getL
   removeSelection:async()=>{},haLink:{draw(){},state:()=>({available:false})}});
 const settle=async()=>{await new Promise(r=>setTimeout(r,0));await cards.queue(async()=>{});await new Promise(r=>setTimeout(r,0));};
 const payloads=[];
+await test('opening_leaves_units_and_legacy_glass_fields',async()=>{
+  const saved=structuredClone(door);delete door.door_style;door.glass='half';
+  for(const [r,label,error] of [[doorRef,'Leaves','Use a whole number of leaves, 1 to 4.'],[windows[0],'Units','Use a whole number of units, at least 1.']]){
+    const fields=selectionFields(plan,[r],{getModel:()=>input.model}),panels=fields.find(f=>f.key==='panels');
+    assert.equal(panels.label,label);assert.throws(()=>panels.parse('1.5'),{message:error});assert.throws(()=>panels.parse(''),{message:error});
+    if(label==='Leaves')assert.throws(()=>panels.parse('5'),{message:error});else assert.equal(panels.parse('6'),6);
+    selection.set([r]);assert.ok([...host.querySelectorAll('label')].some(n=>n.textContent===label));
+    if(label==='Leaves'){
+      assert.equal(fields.find(f=>f.key==='door_style').value,'half_lite');assert.ok(!fields.some(f=>f.key==='glass'));
+      const control=[...host.querySelectorAll('select')].find(n=>n.closest('label')?.textContent.startsWith('Door style'));
+      assert.equal(control.value,'half_lite');assert.ok(!host.textContent.includes('Door glass'));
+      control.value='flush';const count=saves.length;await fire(control,'change');await settle();assert.equal(saves.length,count+1);
+      assert.equal(saves.at(-1).properties.door_style,'flush');
+    }
+  }
+  Object.keys(door).forEach(k=>delete door[k]);Object.assign(door,saved);
+  saves.length=0;
+});
 await test('household_summary_narrows_removes_and_marks_immovable_without_edits',async()=>{
   const room=ref('room',b.rooms[0].id,bid),light=ref('light_fixture','test:light');
   selection.set([...walls,...trees,windows[0],room,light]);
@@ -77,7 +95,8 @@ await test('slot_census_counts_inherited_wall_faces_and_single_door_parts',async
   const expected=walls.flatMap(r=>materialLines({kind:'wall',piece:tb.walls.find(w=>w.id===r.pieceId),building:tb},testPlan,kit)).filter(line=>line.current.id==='painted_siding').length;
   assert.ok(expected>0);assert.equal(inventory.find(row=>row.id==='painted_siding').count,expected);
   const d=tb.openings.find(o=>o.id===door.id);d.materials={door:{id:'wood_floor'},casing:{id:'trim'},window_frame:{id:'black_metal'}};
-  assert.equal(materialsInSelection(testPlan,[doorRef],kit).length,3);
+  const doorMaterials=materialsInSelection(testPlan,[doorRef],kit);
+  assert.equal(doorMaterials.length,4);assert.ok(doorMaterials.some(row=>row.id==='satin_nickel'));
   selection.set([doorRef]);const list=host.querySelector('[aria-label="Materials in selection"]');assert.ok(list);
   assert.ok(host.children.indexOf(list)<host.children.indexOf(host.querySelector('[data-library-slot="Door"]')));
 });

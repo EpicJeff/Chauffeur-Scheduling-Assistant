@@ -81,6 +81,7 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   }
   const fields = kind === 'opening' ? s.opening : { object_kind: { type: 'choice', choices: Object.keys(s.kinds), default: kind === 'planting' ? 'plant' : 'furniture' }, ...propertyFields(piece, kind) };
   for (const [field, spec] of Object.entries(fields)) {
+    if (kind === 'opening' && field === 'glass') continue;
     if (['object', 'ha_entity'].includes(spec.type) || spec.free && piece.host || spec.type !== 'object_ref' && spec.kind && spec.kind !== piece.kind || field === 'model' || kind === 'item' && ['scale', 'rotation'].includes(field)) continue;
     const label = document.createElement('label'); label.textContent = spec.label || labels[field] || field[0].toUpperCase() + field.slice(1);
     if (spec.readonly) {
@@ -98,7 +99,8 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
       const option = document.createElement('option'); option.value = value; option.textContent = name; input.append(option);
     }
     if (spec.choices) for (const value of spec.choices) { const option = document.createElement('option'); option.value = value; option.textContent = spec.labels?.[value] || value; input.append(option); }
-    const value = piece[field] ?? spec.default;
+    const value = kind === 'opening' && field === 'door_style' && !piece.door_style && piece.glass === 'half'
+      ? 'half_lite' : piece[field] ?? spec.default;
     if (spec.type === 'boolean') { input.type = 'checkbox'; input.checked = !!value; }
     else {
       if (!spec.choices && spec.type !== 'object_ref') input.type = ['number', 'angle'].includes(spec.type) ? 'number' : 'text';
