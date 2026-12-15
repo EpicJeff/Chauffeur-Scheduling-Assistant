@@ -73,7 +73,7 @@ export function yardSurfaceTopAt(plan, x, y) {
     // Whole stones may extend beyond a narrow centreline strip. Include their
     // diagonal before rejecting, without generating a distant paver layout.
     const reach = Math.max(h.width ?? 3, ...(h.widths || []).map(w => w ?? h.width ?? 3))
-      + (settings ? Math.hypot(settings.length_in, settings.width_in) / 12 : 0) + PATH_CURB_WIDTH_FT;
+      + (settings ? Math.hypot(settings.length_in, settings.width_in) / 12 : 0) + (h.edging === 'curb' ? 2 * PATH_CURB_WIDTH_FT : 0);
     if (!withinBounds(pathCentreline(h), x, y, reach)) continue;
     const polys = pathSurfacePolygons(h), layout = yardPaverLayout(h);
     if (!layout) {

@@ -2,7 +2,7 @@
 // candela for point/spot, cd/m² for area/line (three's RectAreaLight convention).
 // No DOM, scene objects, state mutation or bake dependency in this resolver.
 import { roomFloor } from '../twin_floors.js';
-import { FT, LAMP_HEIGHT, lightRange } from '../twin_light_math.js';
+import { FT, LAMP_HEIGHT, lightRange, GROUND_LENS_CLEARANCE_FT } from '../twin_light_math.js';
 import { groundAt, buildingGround, edgeDistance } from '../twin_ground.js';
 import { yardSurfaceTopAt } from '../yard_surface.js';
 import { pathOutline } from '../path_shapes.js';
@@ -14,7 +14,6 @@ import { allEffectFixtures } from '../effects/fireplace_fixtures.js';
 import { modelLightSources } from '../model_anchors.js';
 
 export const DEFAULT_OUTPUT_LM = 503;
-export const GROUND_LENS_CLEARANCE_FT = .15;
 const pieces = value => Array.isArray(value) ? value : value ? [value] : [];
 const length = path => path.slice(1).reduce((sum, p, i) => sum + Math.hypot(...p.map((v, k) => v - path[i][k])), 0);
 const spanOf = room => room?.polygon?.length ? Math.max(...[0, 1].map(k =>

@@ -9,7 +9,7 @@ const THREE=await import(three);
 const {buildYard,yardPartKeys}=await import(file('static/twin/twin_yard.js'));
 const {paverLayout,paverEstimate,PAVER_DEFAULTS}=await import(file('static/twin/paver_layout.js'));
 const {paverGeometry}=await import(file('static/twin/paver_geometry.js'));
-const {pathPresets,pathSurfacePolygons}=await import(file('static/twin/path_shapes.js'));
+const {pathPresets,pathSurfacePolygons,pathBoundaries}=await import(file('static/twin/path_shapes.js'));
 const {terrainSlabGeometry}=await import(file('static/twin/twin_terrain_mesh.js'));
 const {atlasMesh}=await import(file('static/twin/bake/atlas.js'));
 const {groundAt}=await import(file('static/twin/twin_ground.js'));
@@ -19,6 +19,13 @@ const plan=h=>({buildings:[],site:{hardscape:[h]}});
 const meshes=async(h,p=plan(h))=>(await buildYard(p,kit,'low')).group.children.filter(o=>o.userData.yardPart==='hardscape');
 const triangles=g=>(g.index?.count||g.attributes.position.count)/3;
 assert.deepEqual(pathPresets.paver.pavers,PAVER_DEFAULTS);
+{
+ const angle=32.5*Math.PI/180,x=20*Math.cos(angle),y=20*Math.sin(angle);
+ const h={kind:'path',points:[[x,-y],[0,0],[x,y]],width:4,edging:'curb',elevation:.4};
+ const tip=pathBoundaries(h,.5).left[1];
+ assert.ok(tip[0]<-4.5,'65 degree mitre extends beyond the old path rejection margin');
+ assert.ok(Math.abs(yardSurfaceTopAt(plan(h),...tip)-.95)<1e-8,'outer curb tip resolves to the elevated curb top');
+}
 {
  const h={...path,points:[[0,0],[10,0],[20,0]],width:4,widths:[4,4,10],width_blend:'straight',edging:'curb'};
  const curbs=(await meshes(h)).filter(o=>o.material.name==='patio_concrete');

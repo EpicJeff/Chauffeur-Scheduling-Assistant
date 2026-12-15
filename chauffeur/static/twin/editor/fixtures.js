@@ -626,7 +626,7 @@ export function createFixtureEditor({ view, tools, library, getPlan, op, canEdit
   }
   function aim(entity_id, f) {
     if (!canEdit()) return;
-    startAim(absolute(f, f.at), absolute(f, f.aim), f.cone_deg ?? 90, value => {
+    startAim(resolveFixture(f, getPlan()).at, absolute(f, f.aim), f.cone_deg ?? 90, value => {
       const p = value.aim; return op({ op: 'update_light_fixture', entity_id, id: f.id,
         change: { aim: [p[0], p[1], p[2] - height(f, p)], cone_deg: value.cone_deg } });
     });

@@ -317,6 +317,27 @@ await test('floor_drop_move_and_wall_aim_keep_raw_lot_coordinates',async()=>{
  e.move('light.a',saved);s.library.surfaceAt=()=>null;e.pointerDown(evt(40));await e.pointerUp(evt(40));
  assert.deepEqual(s.sent.at(-1).change.at,[40,10,0]);assert.equal(s.sent.at(-1).change.ref,'ground');s.signal.abort();
 });
+await test('ground_aim_preview_starts_at_displayed_fixture_and_keeps_saved_target',async()=>{
+ const {createFixtureEditor}=await modules(),s=setup();
+ const f={...fixture,ref:'ground',at:[10,10,0],offset_ft:.2};
+ s.plan.light_fixtures['light.a']=[f];
+ s.plan.site.beds=[{polygon:[[0,0],[30,0],[30,30],[0,30]],elevation:.5}];
+ const e=createFixtureEditor({...s,signal:s.signal.signal});
+ try{
+  e.aim('light.a',f);
+  const root=s.view.scene.getObjectByName('editor-light-fixtures');
+  const preview=root.children.find(c=>c.children.some(o=>o.userData.aimHandle));
+  const line=preview.children.find(c=>c.isGroup).children[0],positions=line.geometry.attributes.position;
+  const origin=new THREE.Vector3().fromBufferAttribute(positions,2);
+  assert.ok(origin.distanceTo(new THREE.Vector3(10*.3048,.77*.3048,-10*.3048))<1e-6,'cone starts at the lifted fixture');
+  const target=preview.children.find(c=>c.userData.aimHandle);
+  assert.deepEqual(target.position.toArray(),[20*.3048,0,-10*.3048]);
+  const slider=document.getElementById('device-tools').querySelector('input[type="range"]');
+  slider.value='55';await fire(slider,'input');await fire(slider,'change');
+  assert.deepEqual(s.sent.at(-1).change,{aim:f.aim,cone_deg:55});
+  assert.deepEqual(f.at,[10,10,0]);assert.deepEqual(f.aim,[20,10,0]);
+ }finally{s.signal.abort();}
+});
 await test('cancelled_drag_failed_save_and_slider_are_single_edits',async()=>{
  const {createFixtureEditor}=await modules(),s=setup(),e=createFixtureEditor({...s,signal:s.signal.signal});
  e.aim('light.a',fixture);e.pointerDown(evt(10));e.pointerMove(evt(20));await e.pointerUp(evt(20),true);assert.equal(s.sent.length,0);

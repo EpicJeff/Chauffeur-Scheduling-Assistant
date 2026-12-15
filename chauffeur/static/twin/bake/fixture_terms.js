@@ -1,9 +1,8 @@
 import * as THREE from '../../vendor/three-r187/three.module.js';
-import { FT, CANDELA } from '../twin_light_math.js';
+import { FT, CANDELA, GROUND_LENS_CLEARANCE_FT } from '../twin_light_math.js';
 import { fixturePoint, fixtureRotation, linePieces, MAX_LINE_PIECES } from '../live/fixture_geometry.js';
 import { lightSource } from './reach.js';
 import { TIERS } from '../twin_tiers.js';
-import { GROUND_LENS_CLEARANCE_FT } from '../live/emitters.js';
 
 export const kindOf = emitters => emitters.length > 1 || (emitters[0].shape === 'line' && linePieces(emitters[0]).length > MAX_LINE_PIECES) ? 3 : emitters[0].shape === 'spot' ? 1
   : ['line', 'area'].includes(emitters[0].shape) ? 2 : 0;
