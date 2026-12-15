@@ -95,6 +95,32 @@ class ModelTests(unittest.TestCase):
         return weather.advance_season(record, sample('rainy' if rain else 'sunny', temp), now,
                                       grass, lat, usable)
 
+    def test_december_grass_switches_and_weather_targets(self):
+        now = datetime(2026, 12, 14, 12, tzinfo=timezone.utc).timestamp()
+        hour = int(now // 3600)
+        step = 1 / (14 * 24)
+        cases = [
+            # name, previous type, new type, temp, old target/dormancy, target/dormancy
+            ('cool to warm mild', 'cool', 'warm', 11, 0, 0, 1, 1),
+            ('cold without frost', 'warm', 'warm', 8, 0, 0, 1, step),
+            ('warm green up', 'warm', 'warm', 20, 1, 1, 0, 1 - step),
+            ('warm latch', 'warm', 'warm', 15, 1, 1, 1, 1),
+            ('legacy record', None, 'warm', 11, 0, 0, 1, 1),
+            ('cool unchanged', 'cool', 'cool', 11, .3, .3, 0, .3 - step),
+        ]
+        for name, old_type, grass, temp, old_target, old_dormancy, target, dormancy in cases:
+            with self.subTest(name=name):
+                record = {'temperature_hours': [[h, temp] for h in range(hour - 95, hour + 1)],
+                          'rain_hours': [], 'frost_cycle': None, 'lawn_target': old_target,
+                          'lawn_dormancy': old_dormancy, 'season_updated': now - 3600}
+                if old_type is not None:
+                    record['grass_type'] = old_type
+                self.assertTrue(weather._valid_season(record, now), 'legacy records remain valid')
+                result = weather.advance_season(record, sample(temperature=temp), now, grass, 38, True)
+                self.assertEqual(result['lawn_target'], target)
+                self.assertAlmostEqual(result['lawn_dormancy'], dormancy)
+                self.assertEqual(result['grass_type'], grass)
+
     def test_hourly_history_average_bounds_missing_and_old_records(self):
         start = datetime(2026, 6, 1, tzinfo=timezone.utc).timestamp()
         record = None
@@ -201,9 +227,10 @@ class ModelTests(unittest.TestCase):
             boundary = datetime(2026, month, 1, tzinfo=timezone.utc).timestamp()
             record = self.season(None, boundary - 3600, 0, 'warm', lat)
             self.assertIsNotNone(record['frost_cycle'])
-            record = self.season(record, boundary, 10, 'warm', lat)
+            # 11 C sits between the warm thresholds: only a frost this cycle turns it dormant.
+            record = self.season(record, boundary, 11, 'warm', lat)
             self.assertIsNone(record['frost_cycle'], 'last autumn frost cannot trigger this autumn')
-            for hour in range(1, 100): record = self.season(record, boundary + hour * 3600, 10, 'warm', lat)
+            for hour in range(1, 100): record = self.season(record, boundary + hour * 3600, 11, 'warm', lat)
             self.assertEqual(record['lawn_target'], 0)
             record = self.season(record, boundary + 100 * 3600, 0, 'warm', lat)
             self.assertEqual(record['lawn_target'], 1)

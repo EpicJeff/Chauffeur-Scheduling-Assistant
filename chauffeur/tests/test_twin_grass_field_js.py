@@ -140,10 +140,40 @@ test('blocks_cover_every_visible_clump', () => {
   assert.equal(F.levelBlocks(layout, 0, {x: 50, y: 50, lift: 0}, () => false).length, 0);
 });
 
+test('blocks_cover_true_root_distances_across_ground_heights', () => {
+  const layout = F.fieldLayout({box: {x0: -80, y0: -80, x1: 80, y1: 80},
+    density: 300, bladesPerClump: 5, tier: 'high', near: 16, far: 360});
+  const lo = 0, hi = 6, salt = 9;
+  for (const camY of [60, 120, 250, -60, 3]) {
+    const cam = {x: 13, y: -7, lift: Math.max(0, camY - hi, lo - camY),
+      liftMax: Math.max(Math.abs(camY - lo), Math.abs(camY - hi))};
+    const covered = layout.levels.map((ring, L) => {
+      const list = F.levelBlocks(layout, L, cam), set = new Set();
+      for (let i = 0; i < list.length; i += 2) set.add(list[i] + ',' + list[i + 1]);
+      return set;
+    });
+    let checked = 0;
+    for (let ix = 0; ix < layout.cells[0]; ix++) for (let iy = 0; iy < layout.cells[1]; iy++) {
+      const [x, y] = F.cellRoot(layout, ix, iy, salt);
+      const rootY = lo + ((ix * 17 + iy * 31) % 101) / 100 * (hi - lo);
+      const d = Math.hypot(x - cam.x, y - cam.y, camY - rootY);
+      if (F.clumpScale(F.cellSeed(ix, iy, salt), d, layout.near, layout.far) <= 0) continue;
+      const ring = layout.levels.find(r => F.ringOwns(r, d) && F.inLevel(ix, iy, r.level));
+      assert.ok(ring, `owner for ${ix},${iy} at ${d}`);
+      const span = F.BLOCK_CELLS * ring.stride;
+      const key = Math.floor(ix / span) * span + ',' + Math.floor(iy / span) * span;
+      assert.ok(covered[ring.level].has(key), `height ${camY} root ${rootY} cell ${ix},${iy} d ${d} level ${ring.level}`);
+      checked++;
+    }
+    assert.ok(checked > 100, `height ${camY}: ${checked} live cells checked`);
+  }
+});
+
 test('levelBlocks_typed_out_matches_array_form_across_cameras_and_levels', () => {
   const layout = F.fieldLayout({box: {x0: -50, y0: -50, x1: 150, y1: 150}, density: 600, bladesPerClump: 5, tier: 'high'});
   const cameras = [
     {x: 50, y: 50, lift: 5},
+    {x: 50, y: 50, lift: 10, liftMax: 40},
     {x: -40, y: 140, lift: 0},
     {x: 50, y: 50, lift: 40},
     {x: 10, y: 20, lift: 90},

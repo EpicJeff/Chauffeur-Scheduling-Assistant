@@ -289,14 +289,14 @@ function rasterGroundRange(raster) {
 }
 
 // Guaranteed upper bound on the blocks level L can emit at any camera position.
+// Sloped ground can eliminate the inner skip hole, so reserve the full disk.
 function ringMaxBlocks(layout, levelIndex) {
   const level = layout.levels[levelIndex];
   const span = BLOCK_CELLS * level.stride;
   const lotCap = Math.max(1, Math.ceil(layout.cells[0] / span) * Math.ceil(layout.cells[1] / span));
   const diag = level.block * Math.SQRT2;
   const rOut = level.outer + diag;
-  const rIn = level.inner > 0 ? Math.max(0, level.inner - diag) : 0;
-  const ringAreaCap = Math.ceil(Math.PI * (rOut * rOut - rIn * rIn) / (level.block * level.block)) + 4;
+  const ringAreaCap = Math.ceil(Math.PI * rOut * rOut / (level.block * level.block)) + 4;
   return Math.max(1, Math.min(lotCap, ringAreaCap));
 }
 
@@ -1139,7 +1139,7 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
   const projScreen = new THREE.Matrix4();
   const frustum = new THREE.Frustum();
   const blockBox = new THREE.Box3();
-  const camPlan = { x: (box.x0 + box.x1) * .5, y: (box.y0 + box.y1) * .5, lift: 0 };
+  const camPlan = { x: (box.x0 + box.x1) * .5, y: (box.y0 + box.y1) * .5, lift: 0, liftMax: 0 };
   let blockScratch = new Int32Array(Math.max(1, ...levels.map(t => t.geometry.attributes.grassBlock.count)) * 2);
   let currentLevelPad = 0;
   const alwaysInView = () => true;
@@ -1393,7 +1393,10 @@ function buildGrassFieldHost(plan, kit, tier, source, raster, joints, { cover = 
         camLocal.copy(cameraPosition).applyMatrix4(invWorld);
         camPlan.x = camLocal.x;
         camPlan.y = -camLocal.z;
-        camPlan.lift = Math.max(0, camLocal.y - groundRange.max);
+        // Roots sit .04 ft below sampled ground, in the same local frame.
+        const lo = groundRange.min - .04, hi = groundRange.max - .04, y = camLocal.y;
+        camPlan.lift = Math.max(0, y - hi, lo - y);
+        camPlan.liftMax = Math.max(Math.abs(y - lo), Math.abs(y - hi));
         if (camera.projectionMatrix && camera.matrixWorldInverse) {
           if (typeof camera.updateMatrixWorld === 'function') camera.updateMatrixWorld();
           projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
