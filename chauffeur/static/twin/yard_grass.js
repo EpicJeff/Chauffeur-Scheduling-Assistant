@@ -289,14 +289,14 @@ function rasterGroundRange(raster) {
 }
 
 // Guaranteed upper bound on the blocks level L can emit at any camera position.
+// Sloped ground can eliminate the inner skip hole, so reserve the full disk.
 function ringMaxBlocks(layout, levelIndex) {
   const level = layout.levels[levelIndex];
   const span = BLOCK_CELLS * level.stride;
   const lotCap = Math.max(1, Math.ceil(layout.cells[0] / span) * Math.ceil(layout.cells[1] / span));
   const diag = level.block * Math.SQRT2;
   const rOut = level.outer + diag;
-  const rIn = level.inner > 0 ? Math.max(0, level.inner - diag) : 0;
-  const ringAreaCap = Math.ceil(Math.PI * (rOut * rOut - rIn * rIn) / (level.block * level.block)) + 4;
+  const ringAreaCap = Math.ceil(Math.PI * rOut * rOut / (level.block * level.block)) + 4;
   return Math.max(1, Math.min(lotCap, ringAreaCap));
 }
 

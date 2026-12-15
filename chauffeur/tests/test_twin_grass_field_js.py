@@ -173,6 +173,7 @@ test('levelBlocks_typed_out_matches_array_form_across_cameras_and_levels', () =>
   const layout = F.fieldLayout({box: {x0: -50, y0: -50, x1: 150, y1: 150}, density: 600, bladesPerClump: 5, tier: 'high'});
   const cameras = [
     {x: 50, y: 50, lift: 5},
+    {x: 50, y: 50, lift: 10, liftMax: 40},
     {x: -40, y: 140, lift: 0},
     {x: 50, y: 50, lift: 40},
     {x: 10, y: 20, lift: 90},
