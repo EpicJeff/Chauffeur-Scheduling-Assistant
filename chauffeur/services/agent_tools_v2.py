@@ -8342,6 +8342,7 @@ class HouseDesignTool(BaseModel):
         "add_opening (wall, kind, at, width? defaults to 3 ft (4 for a window) or the wall length if shorter, sill?, head?); "
         "move_hosted (id, host?, at?, z?, offset?); resize_opening (id, width?, sill?, head?, at?); "
         "set_object/update on a door accepts door_style (six_panel|two_panel|three_panel|four_panel|five_panel|flush|full_lite|half_lite|fifteen_lite|louvered) and panels = leaves 1-4 (2 = double door meeting in the centre); on a window panels = units side by side. "
+        "on a window window_type (double_hung|single_hung|casement|slider|awning|fixed|picture), grille (none|colonial|prairie|top_only), grille_rows/grille_cols 0-12 (0 = auto). "
         "add_anchor (kind, host); add_item (asset, host, rotation?, scale?, object_kind?); "
         "set_object (building,id or list:planting|furniture,id, properties:{pitch?,rotation?,roll?,...}); pitch and roll are degrees, free objects only; send all three orientation values together for a tilt. Hosted legacy tilt can be cleared with pitch:0,roll:0 before changing surfaces; same-surface moves keep working. "
         "place_device (device id from describe of a linked room, anchor or building+host, offset?, "

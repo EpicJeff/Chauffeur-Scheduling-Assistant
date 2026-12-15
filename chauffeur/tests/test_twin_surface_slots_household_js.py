@@ -62,13 +62,14 @@ if __name__ == '__main__':
         # clipping on horizontal ground/hardscape/porch faces; every house rebakes once). Material hashes and
         # draw calls (121/182) are unchanged. Wet receivers reuses the ordinary coping
         # material rather than an underwater clone: instances drop 41/45 -> 40/44; atlas is unchanged.
-        # Real doors leave the atlas on every tier; scene and draw counts stay unchanged.
-        expected = [{'tier': 'low', 'geometry': '01138a91a0149f1c4ca97723c37de92a52b6f99b16343686a8a0392afec4712b', 'materials': '5eb94b4050da0ed665dc4468c1ada8b991659330fcca84aae38b9aa0c2717277', 'instances': 42, 'draws': 132, 'atlas': '608bffa3c3429e84b4e104ed14fcf6b42fb7cb72dc5d8ff0c098b7e436e38385', 'atlasKey': '44e7f7325943b740c52b30f055f52298'}, {'tier': 'high', 'geometry': '8faa32ca0d908a5ec75022b7579cbb5722cbc4a6b2652e7233aa6203013d7993', 'materials': 'd8b9894c78a301b37e15785ac4e5877cf3cdb2643c3f73fdf6e6d7fcf60ec4bc', 'instances': 51, 'draws': 177, 'atlas': '31e8664d9bd31ee025fc62e5cd4536ff419210ac3a1dd0bc2dcf43d81287d320', 'atlasKey': '44e7f7325943b740c52b30f055f52298'}]
+        # Real doors and every opening window_frame leave the atlas on every tier; draws stay unchanged.
+        # Meeting-rail caps and narrower sash tracks change geometry only; atlas, materials and draws stay pinned.
+        expected = [{'tier': 'low', 'geometry': '10bb929216c2c40bc39673d18147b25e1dc6d8bec0f4abc4f711595ba2577d18', 'materials': '5eb94b4050da0ed665dc4468c1ada8b991659330fcca84aae38b9aa0c2717277', 'instances': 42, 'draws': 132, 'atlas': 'f3eae2c4d411434b041f2339e5418d3b0545e461a413dfc0649c35d95b099d7b', 'atlasKey': '84e5821892f70e24b885b642b3f93ba0'}, {'tier': 'high', 'geometry': '93927d43866488aaa5f16609faeef0455d2a9442edb2ed1663a7c8e006c4438f', 'materials': 'd8b9894c78a301b37e15785ac4e5877cf3cdb2643c3f73fdf6e6d7fcf60ec4bc', 'instances': 51, 'draws': 177, 'atlas': '8f7172b2a1b574d9852c7f579daa55cf81d38d0ef6305c0427326aa603a67fa4', 'atlasKey': '84e5821892f70e24b885b642b3f93ba0'}]
         # The editor's cheap freshness compares BAKE_GENERATOR_VERSION, not the atlas key. When the
         # pinned keys move, the generator stamp must move with them, or the editor chip says up to date
         # while every viewer 404s on the new key. Re-pin both together.
         import re
-        PINNED_GENERATOR = 'real-doors-1'
+        PINNED_GENERATOR = 'real-windows-1'
         generator = re.search(r"BAKE_GENERATOR_VERSION = '([^']+)'",
                               (ROOT / 'static/twin/bake/key_inputs.js').read_text(encoding='utf-8')).group(1)
         keys_moved = [g.get('atlasKey') for g in got] != [e.get('atlasKey') for e in expected]

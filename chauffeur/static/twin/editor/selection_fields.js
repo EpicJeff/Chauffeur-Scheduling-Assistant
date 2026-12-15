@@ -191,7 +191,11 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
                 : 'Link a dock, then it pins itself the next time it docks with the house view open.') : undefined});
           continue;
         }
-        const parse = spec.type === 'boolean' ? v => !!v : ['number', 'angle'].includes(spec.type) ? numeric
+        const parse = spec.type === 'boolean' ? v => !!v : spec.type === 'number' && spec.integer ? input => {
+          const value = bounded(input, spec.min, spec.max);
+          if (!Number.isInteger(value)) throw new Error(`Use a whole number from ${spec.min} to ${spec.max}${spec.hint ? ` (${spec.hint})` : ''}.`);
+          return value;
+        } : ['number', 'angle'].includes(spec.type) ? numeric
           : spec.type === 'axes' ? input => String(input).split(',').map(numeric)
             : spec.type === 'visibility' ? input => String(input).split(',').map(value => value.trim()).filter(Boolean)
               : ['color', 'light', 'lawn_mower', 'object_ref'].includes(spec.type) ? input => String(input) || null : String;
@@ -202,7 +206,8 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
             choices: spec.type === 'object_ref' ? objectReferenceChoices(plan, spec.kind) : spec.choices?.map(value => [value, spec.labels?.[value] || value]),
             entityDomains: spec.type === 'lawn_mower' ? ['lawn_mower'] : undefined,
             placeholder: spec.type === 'lawn_mower' ? 'lawn_mower.robot' : undefined,
-            group: spec.advanced ? 'Advanced' : undefined, parse });
+            group: spec.advanced ? 'Advanced' : undefined,
+            ...(spec.integer ? { min: spec.min, max: spec.max, step: 1 } : {}), parse });
       }
       if (kind !== 'opening') {
         const coordinates = piece.host ? Object.keys(piece.host).filter(key => typeof piece.host[key] === 'number') : piece.at ? ['x', 'y'] : [];

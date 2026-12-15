@@ -45,7 +45,7 @@ cards=createCards({getPlan:()=>plan,getModel:()=>input.model,getKit:()=>kit,getL
   edit:async op=>saves.push(op),op:async op=>saves.push(op),applyBatch:async ops=>saves.push({op:'batch',ops}),
   removeSelection:async()=>{},haLink:{draw(){},state:()=>({available:false})}});
 const settle=async()=>{await new Promise(r=>setTimeout(r,0));await cards.queue(async()=>{});await new Promise(r=>setTimeout(r,0));};
-const payloads=[];
+const payloads=[],windowPayloads=[];
 await test('opening_leaves_units_and_legacy_glass_fields',async()=>{
   const saved=structuredClone(door);delete door.door_style;door.glass='half';
   for(const [r,label,error] of [[doorRef,'Leaves','Use a whole number of leaves, 1 to 4.'],[windows[0],'Units','Use a whole number of units, at least 1.']]){
@@ -62,6 +62,33 @@ await test('opening_leaves_units_and_legacy_glass_fields',async()=>{
     }
   }
   Object.keys(door).forEach(k=>delete door[k]);Object.assign(door,saved);
+  saves.length=0;
+});
+await test('window_controls_use_shared_schema_and_save_window_properties',async()=>{
+  const fields=selectionFields(plan,[windows[0]],{getModel:()=>input.model});
+  for(const key of ['window_type','grille','grille_rows','grille_cols'])assert.ok(fields.some(f=>f.key===key),key);
+  const count=fields.find(f=>f.key==='grille_rows');assert.equal(count.value,0);assert.equal(count.parse('12'),12);
+  for(const invalid of ['13','-1','1.5',''])assert.throws(()=>count.parse(invalid));
+  assert.throws(()=>count.parse('1.5'),{message:'Use a whole number from 0 to 12 (0 = automatic).'});
+  const spec=window.twinObjectSchema.opening.grille_rows;
+  try{
+    for(const hint of [undefined,'Custom hint']){
+      window.twinObjectSchema.opening.grille_rows={...spec,hint};
+      const integer=selectionFields(plan,[windows[0]],{getModel:()=>input.model}).find(f=>f.key==='grille_rows');
+      assert.throws(()=>integer.parse('1.5'),{message:`Use a whole number from 0 to 12${hint?' (Custom hint)':''}.`});
+    }
+  }finally{window.twinObjectSchema.opening.grille_rows=spec;}
+  const doorFields=selectionFields(plan,[doorRef],{getModel:()=>input.model});
+  assert.ok(!doorFields.some(f=>['window_type','grille','grille_rows','grille_cols'].includes(f.key)));
+  selection.set([windows[0]]);
+  for(const [label,value] of [['Window type','casement'],['Grilles','colonial'],['Grille rows','3'],['Grille columns','2']]){
+    const control=[...host.querySelectorAll('select,input')].find(n=>n.getAttribute('aria-label')===label);
+    assert.ok(control,label);control.value=value;
+    if(label.startsWith('Grille ')){assert.equal(control.step,'1');assert.equal(String(control.min),'0');assert.equal(String(control.max),'12');}
+    const before=saves.length;await fire(control,'change');await settle();assert.equal(saves.length,before+1);
+    assert.ok(saves.at(-1).properties||saves.at(-1).ops?.[0]?.properties);
+    windowPayloads.push(saves.at(-1));
+  }
   saves.length=0;
 });
 await test('household_summary_narrows_removes_and_marks_immovable_without_edits',async()=>{
@@ -309,6 +336,7 @@ await test('fix9_readable_summary_unknown_kinds_and_keyboard_menu_anchor',async(
     await fire(opener,'click',{clientX:0,clientY:0,detail:0});assert.equal(menu.style.left,'140px');assert.equal(menu.style.top,'240px');
   }finally{rig.card.dispose();}
 });
+payloads.push({op:'batch',ops:windowPayloads});
 console.log('PAYLOADS '+JSON.stringify(payloads));finish();
 """
 

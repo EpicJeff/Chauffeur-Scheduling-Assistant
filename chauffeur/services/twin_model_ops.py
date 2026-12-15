@@ -1436,7 +1436,8 @@ def _set_field(building, op, ha_catalogue=None, *, actor='person', model=None):
         piece['position_from'] = 'person'
     if kind == 'opening':
         if op['field'] == 'kind' and piece['kind'] != 'window':
-            piece.pop('shutters', None)
+            for field in ('shutters', 'window_type', 'grille', 'grille_rows', 'grille_cols'):
+                piece.pop(field, None)
         _opening(building, piece)
 
 
