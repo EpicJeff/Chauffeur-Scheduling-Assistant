@@ -3,6 +3,7 @@
 // --cost --baseline <rev>: five-run medians, including the 52-wall large house.
 import {createHash} from 'node:crypto';
 import {planes, sectionHeight, sectionFaces} from '../static/twin/twin_roof.js';
+import {roofPoint} from '../static/twin/roof_supports.js';
 
 export const rect = (x,y,X,Y) => [[x,y],[X,y],[X,Y],[x,Y]];
 export function fixtures() {
@@ -68,7 +69,7 @@ export function fixtures() {
   fireplace.porches[0].fireplaces=[{at:[4,0],placement:'inset',width_ft:6,depth_ft:2}];houses.push(fireplace);
   const boundary=structuredClone(houses[0]);boundary.id='grid-boundary';boundary.walls=[];boundary.porches=[];boundary.roof.sections=[{id:'boundary',kind:'flat',rect:[16,0,32,16],plate:10,overhang:0,level:'L1'}];houses.push(boundary);
   houses.push(...conservationFixtures());
-  houses.push(skirtFixture(), cornerSkirtFixture(), ...endJunctionFixtures());
+  houses.push(skirtFixture(), cornerSkirtFixture(), ...endJunctionFixtures(), overhangJunctionFixture());
   return houses;
 }
 
@@ -83,6 +84,19 @@ export function endJunctionFixtures() {
         {id:'main',roof:'main',kind:'gable',rect:[0,0,31,20],ridge:'x',plate:10,pitch:11,overhang:1.5,level:'L1'},
         {id:'lower',roof:'lower',kind,rect:[29.5,0,40,20],ridge:'x',low_side:'x1',plate:10,pitch:3,overhang:1,level:'L1'}]}};
   });
+}
+
+// The lower bearing rectangle only touches the gable end lines. Its roof
+// overhang crosses them, and the entire contact is below the lower top even
+// though the main rake rises above that plane farther uphill.
+export function overhangJunctionFixture() {
+  const b=structuredClone(endJunctionFixtures()[0]);b.id='overhang-junction';
+  const outline=rect(0,0,28,18);b.levels[0].outline=outline;
+  b.walls=outline.map((from,i)=>({...b.walls[i],from,to:outline[(i+1)%4],height:9}));
+  b.levels[0].ceiling=9;
+  Object.assign(b.roof.sections[0],{rect:[0,0,28,18],ridge:'y',plate:9,pitch:10});
+  Object.assign(b.roof.sections[1],{rect:[26.5,0,37,18],plate:9,pitch:3});
+  return b;
 }
 
 export function skirtFixture() {
@@ -158,6 +172,50 @@ export const triangleArea=([a,b,c])=>{
   const u=b.map((v,k)=>v-a[k]),v=c.map((v,k)=>v-a[k]);
   return Math.hypot(u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0])/2;
 };
+
+// Count triangles with positive area below the lower top in either main
+// gable overhang. Clip triangle interiors, rather than relying on vertices
+// or a sampling grid which can miss a narrow crossing trim triangle.
+export function buriedRakeTriangles(out,b,mainId,lowerId,extendToRake=false) {
+  const ss=out.roofSurfaces.get(b.id).sections;
+  const main=ss.find(s=>s.id===mainId),lower=ss.find(s=>s.id===lowerId);
+  const axis=main.ridge==='y'?1:0,faces=sectionFaces(lower),byMaterial={};
+  const clip=(poly,distance)=>{
+    const result=[];
+    for(let i=0;i<poly.length;i++){
+      const a=poly[i],c=poly[(i+1)%poly.length],da=distance(a),dc=distance(c);
+      if(da>=0)result.push(a);
+      if((da<0)!==(dc<0))result.push(a.map((v,k)=>v+da/(da-dc)*(c[k]-v)));
+    }
+    return result;
+  };
+  for(const row of triangles(out,b).filter(r=>r.pieceId===mainId&&['roof','fascia','soffit','trim','porch_ceiling'].includes(r.material))){
+    let buried=false;
+    for(const end of [0,1])for(const face of faces){
+      let poly=clip(row.tri,p=>(end?1:-1)*(roofPoint(main,p,true)[axis]-main.rect[axis+end*2])-.0001);
+      let footprint=face.polygon;
+      if(extendToRake){
+        const points=footprint.map(p=>roofPoint(main,p,true)),along=points.map(p=>p[1-axis]);
+        const at=(u,v)=>roofPoint(main,axis===0?[v,u]:[u,v]);
+        // A generous outer bound also covers the board's proud finish. The
+        // across-rake span still comes from the lower roof's real footprint.
+        const wall=main.rect[axis+end*2],outer=wall+(end?1:-1)*((main.overhang||0)+.1);
+        let lo=Math.min(...along),hi=Math.max(...along);
+        const across=1-axis,mid=(main.rect[across]+main.rect[across+2])/2;
+        if(lo<=main.rect[across+2]&&hi>=main.rect[across+2])lo=Math.min(lo,mid);
+        if(lo<=main.rect[across]&&hi>=main.rect[across])hi=Math.max(hi,mid);
+        footprint=[at(lo,wall),at(hi,wall),at(hi,outer),at(lo,outer)];
+      }
+      const winding=Math.sign(footprint.reduce((sum,a,i)=>{const c=footprint[(i+1)%footprint.length];return sum+a[0]*c[1]-c[0]*a[1];},0));
+      footprint.forEach((a,i)=>{const c=footprint[(i+1)%footprint.length];poly=clip(poly,p=>winding*((c[0]-a[0])*(p[1]-a[1])-(c[1]-a[1])*(p[0]-a[0])));});
+      poly=clip(poly,p=>face.plane[0]*p[0]+face.plane[1]*p[1]+face.plane[2]-p[2]-.002);
+      const area=poly.slice(1,-1).reduce((sum,p,i)=>sum+triangleArea([poly[0],p,poly[i+2]]),0);
+      if(area>1e-7)buried=true;
+    }
+    if(buried)byMaterial[row.material]=(byMaterial[row.material]||0)+1;
+  }
+  return {triangles:Object.values(byMaterial).reduce((sum,n)=>sum+n,0),byMaterial};
+}
 export function pieceAreas(out,b,wallsOnly=true) {
   const areas=new Map();
   for(const r of triangles(out,b))if(!wallsOnly||r.kind==='wall')areas.set(r.pieceId,(areas.get(r.pieceId)||0)+triangleArea(r.tri));

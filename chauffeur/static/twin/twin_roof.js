@@ -1,6 +1,6 @@
 // Roof geometry in plan feet, with z up. No renderer or browser dependencies.
 import { isSupported, roofPoint } from './roof_supports.js';
-import { ROOF_THICKNESS } from './trim_dims.js';
+import { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
 
 const EPS = 1e-9;
 const AREA_EPS = 1e-10;
@@ -650,7 +650,10 @@ export function gableRakeClipFaces(section, others, facesFor = sectionFaces) {
   for (const other of others) {
     if (other===section || isDormerOf(other,section) || isDormerOf(section,other)
         || !boundsOverlap(ownBounds,bounds(other))) continue;
-    const approach=rectangle(roofSource(other).rect).map(p=>roofPoint(other,p));
+    // A lower roof can end on this bearing line while its overhang crosses
+    // it. Test the authored roof footprint, including per-edge overhangs.
+    const source=roofSource(other);
+    const approach=rectangle(bounds({...source,roof_frame:null})).map(p=>roofPoint(source,p));
     const local=approach.map(p=>roofPoint(section,p,true));
     for (const end of [0,1]) {
       if (!['gable','clip'].includes(endKind(section,`${'xy'[axis]}${end}`))) continue;
@@ -663,13 +666,47 @@ export function gableRakeClipFaces(section, others, facesFor = sectionFaces) {
       for (const face of facesFor(other)) {
         const polygon=clip(face.polygon,outside);
         if (polygon.length) contact.push({plane:face.plane,section:other,polygon});
+        // The main rake can project farther than the approaching roof. Carry
+        // the top at the wall across that rake strip, including proud fascia,
+        // so a triangle of soffit cannot remain alongside the lower roof.
+        const faceLocal=face.polygon.map(p=>roofPoint(section,p,true)),hits=[];
+        for (let i=0;i<faceLocal.length;i++) {
+          const a=faceLocal[i],b=faceLocal[(i+1)%faceLocal.length];
+          const da=a[axis]-wall,db=b[axis]-wall;
+          if (Math.abs(da)<=EPS) hits.push(a[1-axis]);
+          if ((da<0)!==(db<0)) hits.push(a[1-axis]+da/(da-db)*(b[1-axis]-a[1-axis]));
+        }
+        if (hits.length>=2 && Math.max(...hits)-Math.min(...hits)>EPS) {
+          const outer=bounds({...section,roof_frame:null})[axis+end*2]+sign*FASCIA.proudFt;
+          const at=(u,v)=>roofPoint(section,axis===0?[v,u]:[u,v]);
+          let lo=Math.min(...hits),hi=Math.max(...hits);
+          // At an eave approach the join grows the lower skin to the upper
+          // slab's underside. Its top plane must also cut the rake board and
+          // soffit just uphill of that skin edge. Continue through the
+          // contacted flank up to its ridge; the 3D height clip preserves
+          // everything above the lower plane. Never continue onto the
+          // opposite flank or beyond a partial contact along the end wall.
+          const across=1-axis;
+          for (const side of [0,1]) {
+            const bearing=section.rect[across+side*2];
+            if (!(lo<=bearing+EPS && hi>=bearing-EPS)) continue;
+            const flank=sectionFaces(section).filter(f=>f.side===`${'xy'[across]}${side}`)
+              .flatMap(f=>f.polygon.map(p=>roofPoint(section,p,true)[across]));
+            if (flank.length) { lo=Math.min(lo,...flank);hi=Math.max(hi,...flank); }
+          }
+          const strip=[at(lo,wall),at(hi,wall),at(hi,outer),at(lo,outer)];
+          if (area(strip)<0) strip.reverse();
+          if (sign*(outer-wall)>EPS) contact.push({plane:face.plane,section:other,polygon:strip});
+        }
       }
       // This is the higher gable's rake. A lower gable approaching an upper
       // eave must retain its mounting strip beneath that eave.
       const perimeter=rectangle(bounds({...section,roof_frame:null})).map(p=>roofPoint(section,p));
       const hasUpperRake=contact.some(face=>{
-        let above=face.polygon;
-        for (const edge of insideEdges(perimeter)) above=clip(above,edge);
+        // The contact may cover only the bottom of the rake, all below the
+        // lower roof. Classify the upper rake over its whole end strip: it
+        // can rise above the approaching plane farther toward its ridge.
+        let above=clip(perimeter,outside);
         for (const plane of planes(section)) {
           const line=difference(plane,face.plane);line[2]-=.05;
           above=clip(above,line);

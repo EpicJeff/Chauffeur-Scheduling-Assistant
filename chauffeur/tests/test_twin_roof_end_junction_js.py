@@ -105,6 +105,40 @@ for(const fixture of P.endJunctionFixtures())for(const variant of ['base','upper
  }
 }
 assert.deepEqual(failures,[]);
+// Bearing lines can coincide while the lower overhang crosses both gable
+// ends. Exercise actual shell/trim/soffit buffers, also in rotated roof frames.
+const {roofPoint}=await import(file('static/twin/roof_supports.js'));
+for(const angle of [0,.31]){
+ const b=P.overhangJunctionFixture();
+ if(angle){
+  const frame={angle,origin:[0,0]};
+  for(const s of b.roof.sections)s.roof_frame=frame;
+  const turn=p=>roofPoint({roof_frame:frame},p);
+  b.levels[0].outline=b.levels[0].outline.map(turn);
+  for(const w of b.walls){w.from=turn(w.from);w.to=turn(w.to);}
+ }
+ const out=await build(b),ss=out.roofSurfaces.get(b.id).sections;
+ const main=ss.find(s=>s.id==='main'),lower=ss.find(s=>s.id==='lower');
+ const contactFaces=R.gableRakeClipFaces(main,[lower]).length;
+ const buried=P.buriedRakeTriangles(out,b,'main','lower',true);
+ console.log(JSON.stringify({fixture:b.id,angle,contactFaces,...buried}));
+ failures.push(...(contactFaces?[]:['overhang-only contact rejected']),...(buried.triangles?['buried main rake/trim/soffit triangles: '+buried.triangles]:[]));
+ assert.equal(P.throughRoofHits(out,b).length,0,'overhang junction keeps through-roof invariant');
+ const rows=P.triangles(out,b).map(r=>({...r,tri:r.tri.map(p=>roofPoint(main,p,true))}));
+ const skin=rows.filter(r=>r.pieceId==='lower'&&r.material==='roof'),siding=rows.filter(r=>r.material==='siding');
+ for(let x=28.05;x<36.95;x+=.23){
+  const top=R.sectionHeight({...lower,roof_frame:null},x,0);
+  for(const y of [0,18])assert.ok(covered(siding,1,y,x,9+(top-9)*.5),'lower shed end triangle stays closed');
+  for(const y of [-.8,18.8])assert.ok(roofHit(skin,x,y,top),'lower roof stays continuous beyond main eave');
+ }
+ const next=structuredClone(b);next.roof.sections[1].pitch=4;
+ const {structurePatch}=await import(file('static/twin/structure_patch.js'));
+ const scope=structurePatch(b,next);
+ const patch=G.buildStructurePatch({buildings:[next],site:{},materials:{}},next,scope,{materials:{}},'low',{viewing:true});await patch.ready;
+ const cold=await build(next);
+ for(const id of scope.owners)assert.deepEqual(P.pieceTriangleBuffers(patch,next,id),P.pieceTriangleBuffers(cold,next,id),'overhang patch matches full build');
+}
+assert.deepEqual(failures,[]);
 """
 
 if __name__ == '__main__':
