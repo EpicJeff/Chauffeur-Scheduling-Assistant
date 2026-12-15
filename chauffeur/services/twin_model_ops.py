@@ -3026,18 +3026,28 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
             raise Refused(error)
         return model, 'Changed the foundation.' if kind == 'set_foundation' else 'Changed the terrace pad.'
     if kind in ('pin_cleaner_map', 'clear_cleaner_map'):
-        from services import twin_objects
+        from services import twin_objects, cleaner_floors
         matches = [p for p in twin_objects.placed_objects(model) if p.get('id') == op.get('id')]
         if not isinstance(op.get('id'), str) or len(matches) != 1:
             raise Refused('Choose an existing robot vacuum or mop.')
         piece = matches[0]
         if twin_objects.kind(piece) not in twin_objects.CLEANER_KINDS:
             raise Refused('That object is not a robot vacuum or mop.')
+        docks = cleaner_floors.robot_docks(model, piece)
+        if 'dock' in op:
+            target = op['dock']
+            if not any(d['dock'] == target for d in docks):
+                raise Refused('Choose a dock linked to this robot.')
+        else:
+            target = next((d['dock'] for d in docks if d['home']), docks[0]['dock'] if docks else None)
+        if not target:
+            raise Refused('Link a dock to this robot first.')
+        piece = next(p for p in twin_objects.placed_objects(model) if p.get('id') == target)
         if kind == 'pin_cleaner_map' and op.get('auto') is True and piece.get('map_anchor'):
             return model, 'The robot position is already pinned.'
         try:
             piece['map_anchor'] = (twin_objects.validate('map_anchor', {'x': op.get('x'), 'y': op.get('y')},
-                                  twin_objects.SCHEMA['kinds']['robot_vacuum']['map_anchor'])
+                                  twin_objects.SCHEMA['kinds']['cleaner_dock']['map_anchor'])
                                   if kind == 'pin_cleaner_map' else None)
         except ValueError as exc:
             raise Refused('Use finite map coordinates for the robot position.') from exc

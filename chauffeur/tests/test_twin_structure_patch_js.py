@@ -1023,6 +1023,19 @@ await test('site_grade_under_supported_roof_outside_house_patches_its_supports',
   const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
  }finally{v.dispose();}
 });
+await test('viewing_rebase_moves_mobile_cleaner_domain',async()=>{
+ const p=corpusFixture();p.site.terraces.push({id:'under-mobile',polygon:square(-6,-6,24),height:0,blend:0});
+ p.buildings[0].items.push({id:'mobile',object_kind:'robot_vacuum',asset:'builtin-robot-vacuum',host:{floor:p.buildings[0].rooms[0].id,u:.5,v:.5},state:'settled'});
+ const v=await mountTwin(new Element(),{plan:p,kit,tier:'low',bake:false});
+ try{
+  const domain=parityBuilt.buildings.get('a').domains.cleaners[0];assert.ok(domain.children.length);
+  const before=domain.position.y;domain.updateMatrix();domain.matrixAutoUpdate=false;
+  const next=structuredClone(p);next.site.terraces.find(t=>t.id==='under-mobile').height=1;
+  assert.equal((await v.settle(next)).path,'patch');await idle(v);
+  assert.equal(domain.position.y,before+1);assert.equal(domain.matrix.elements[13],before+1);
+  assert.ok(domain.parent);assert.ok(domain.children.length);
+ }finally{v.dispose();}
+});
 finish();
 """
 

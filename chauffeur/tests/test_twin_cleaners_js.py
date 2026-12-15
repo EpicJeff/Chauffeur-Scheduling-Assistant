@@ -8,6 +8,138 @@ registerHooks({load(url,ctx,next){
  return result;
 }});
 const {mountCleaners}=await import(file('static/twin/live/cleaners.js'));
+for(const dockKind of ['none','missing','detached']){
+ const h=await rig({devices:[]});h.live.stop();let c;
+ try{
+  const b=h.view.plan.buildings[0];b.rooms[0].level='L1';
+  b.items=[{id:'v',object_kind:'robot_vacuum',host:{floor:'r',u:0,v:0}}];
+  if(dockKind!=='none'){b.items[0].dock='d';b.items.push({id:'d',object_kind:'cleaner_dock',host:{floor:'r',u:0,v:0}});}
+  const robot=new THREE.Group(),level=new THREE.Group(),ancestor=new THREE.Group(),dock=new THREE.Group();
+  robot.userData.pieceId='v';dock.userData.pieceId='d';h.view.scene.add(robot,ancestor);ancestor.add(level);
+  h.view.groups={levels:{'b:L1':level}};
+  if(dockKind==='detached')level.add(dock);
+  c=mountCleaners({view:h.view,live:{layout:()=>({available:false}),peek:()=>({}),stale:()=>true}});
+  c.draw(new Set(['cleaning']));
+  if(dockKind==='detached'){dock.removeFromParent();c.draw(new Set(['cleaning']));}
+  for(const masked of [level,ancestor]){
+   masked.visible=false;c.draw(new Set(['cleaning']));assert.equal(robot.visible,false,dockKind);
+   assert.equal(document.querySelector('[data-cleaner-label="v"]').hidden,true);
+   masked.visible=true;c.draw(new Set(['cleaning']));assert.equal(robot.visible,true,dockKind);
+  }
+ }finally{c?.stop();h.cleanup();}
+}
+{
+ const h=await rig({devices:[]});h.live.stop();let c,gets=0;
+ try{
+  const b=h.view.plan.buildings[0];b.rooms[0].level='L1';
+  b.items=[{id:'v',object_kind:'robot_vacuum',dock:'d',host:{floor:'r',u:0,v:0}},
+   {id:'d',object_kind:'cleaner_dock',host:{floor:'r',u:0,v:0}}];
+  const robot=new THREE.Group();robot.userData.pieceId='v';h.view.scene.add(robot);
+  c=mountCleaners({view:h.view,live:{layout:()=>({available:true}),peek:()=>({}),stale:()=>false},
+   request:async()=>{gets++;return {ha:true,rooms:[],floor:{dock:'d',by:'home'}};}});
+  c.draw(new Set(['cleaning']));await wait(0);const before=gets;
+  b.items.push({id:'new-dock',object_kind:'cleaner_dock',robot:'v',level:'L2',at:[0,0]});
+  h.host.dispatchEvent(new Event('twinrebuilt'));c.draw(new Set(['cleaning']));await wait(0);
+  assert.equal(gets,before+1,'adding a dock alone reloads floor/rooms');
+  b.items.pop();h.host.dispatchEvent(new Event('twinrebuilt'));c.draw(new Set(['cleaning']));await wait(0);
+  assert.equal(gets,before+2,'removing a dock alone reloads floor/rooms');
+  delete b.items[1].host;b.items[1].level='L2';b.items[1].at=[0,0];
+  h.host.dispatchEvent(new Event('twinrebuilt'));c.draw(new Set(['cleaning']));await wait(0);
+  assert.equal(gets,before+3,'moving the same dock to another floor reloads floor/rooms');
+  const dock=b.items.pop();h.view.plan.buildings.push({id:'other',levels:[{id:'L2'}],items:[dock]});
+  h.host.dispatchEvent(new Event('twinrebuilt'));c.draw(new Set(['cleaning']));await wait(0);
+  assert.equal(gets,before+4,'moving the same dock to another building reloads floor/rooms');
+ }finally{c?.stop();h.cleanup();}
+}
+for(const activeFloor of ['upstairs','site']){
+ const h=await rig({devices:[]});h.live.stop();let c;
+ try{
+  const b=h.view.plan.buildings[0];b.rooms[0].level='L1';
+  b.levels=[{id:'L1'},{id:'L2'}];b.rooms.push({id:'upper',level:'L2',polygon:[[0,0],[20,0],[20,20],[0,20]]});
+  b.items=[{id:'v',object_kind:'robot_vacuum',dock:'home',host:{floor:'r',u:0,v:0}},
+   {id:'home',object_kind:'cleaner_dock',host:{floor:'r',u:0,v:0}}];
+  const dock={id:'active',object_kind:'cleaner_dock',robot:'v',host:{floor:'upper',u:0,v:0}};
+  if(activeFloor==='site'){delete dock.host;dock.at=[0,0];h.view.plan.site={furniture:[dock]};}else b.items.push(dock);
+  const robot=new THREE.Group(),lower=new THREE.Group(),upper=new THREE.Group(),site=new THREE.Group(),ancestor=new THREE.Group();
+  robot.userData.pieceId='v';h.view.scene.add(robot,lower,ancestor);ancestor.add(upper,site);
+  h.view.groups={levels:{'b:L1':lower,'b:L2':upper},site};
+  c=mountCleaners({view:h.view,live:{layout:()=>({available:true}),peek:()=>({}),stale:()=>false},
+   request:async()=>({ha:true,rooms:[],floor:{dock:'active',by:'picked'}})});
+  c.draw(new Set(['cleaning']));await wait(0);c.draw(new Set(['cleaning']));
+  lower.visible=false;c.draw(new Set(['cleaning']));assert.equal(robot.visible,true,activeFloor+' ignores authored floor mask');
+  const active=activeFloor==='site'?site:upper;
+  for(const masked of [active,ancestor]){
+   masked.visible=false;c.draw(new Set(['cleaning']));assert.equal(robot.visible,false,activeFloor+' follows active dock floor');
+   assert.equal(document.querySelector('[data-cleaner-label="v"]').hidden,true);
+   masked.visible=true;c.draw(new Set(['cleaning']));assert.equal(robot.visible,true);
+  }
+ }finally{c?.stop();h.cleanup();}
+}
+// Two-floor correction is a household control, and each dock owns its frame.
+const floorsRig=await rig({devices:[]});floorsRig.live.stop();
+try{
+ const b=floorsRig.view.plan.buildings[0];b.rooms[0].level='L1';
+ b.levels=[{id:'L1',name:'Ground'},{id:'L2',name:'Upstairs'}];
+ b.rooms.push({id:'upper',level:'L2',polygon:[[0,0],[20,0],[20,20],[0,20]]});
+ b.items=[{id:'v',object_kind:'robot_vacuum',vacuum_entity:'vacuum.v',dock:'home',host:{floor:'r',u:0,v:0},map_anchor:{x:999,y:999}},
+  {id:'first',object_kind:'cleaner_dock',robot:'v',host:{floor:'r',u:0,v:0}},
+  {id:'home',object_kind:'cleaner_dock',host:{floor:'r',u:0,v:0},map_anchor:{x:0,y:0},map_rotation_deg:0,map_mirror:false},
+  {id:'upperdock',object_kind:'cleaner_dock',robot:'v',host:{floor:'upper',u:0,v:0},map_anchor:{x:10,y:0},map_rotation_deg:0,map_mirror:false}];
+ const {robotDocks}=await import(file('static/twin/live/cleaners.js'));
+ assert.deepEqual(robotDocks(floorsRig.view.plan,b.items[0]).map(d=>d.dock),['home','upperdock']);
+ const labelsPlan=structuredClone(floorsRig.view.plan);labelsPlan.buildings[0].name='House';
+ labelsPlan.site={furniture:[{id:'outside',object_kind:'cleaner_dock',robot:'v'},{object_kind:'cleaner_dock'}]};
+ labelsPlan.buildings[0].items.push({object_kind:'cleaner_dock',robot:'v'});
+ assert.equal(robotDocks(labelsPlan,b.items[0]).at(-1).label,'Outside');
+ assert.ok(robotDocks(labelsPlan,b.items[0])[0].label.startsWith('House'));
+ assert.deepEqual(robotDocks(labelsPlan,{}),[]);assert.deepEqual(robotDocks(labelsPlan,{id:'',dock:''}),[]);
+ const robot=new THREE.Group(),home=new THREE.Group(),upper=new THREE.Group(),level=new THREE.Group();
+ robot.userData.pieceId='v';home.userData.pieceId='home';upper.userData.pieceId='upperdock';
+ floorsRig.view.scene.add(robot,home,level);level.add(upper);upper.position.y=3;
+ const parent=robot.parent,time=Date.now(),at=new Date(time-2000).toISOString();
+ let picked='upperdock',online=true,editable=false,fail=false,posts=[],edits=[];
+ let snapshot={'vacuum.v':{state:'cleaning'},'device_tracker.p':{attributes:{x_mm:11000,y_mm:0},last_updated:new Date(time).toISOString()}};
+ const live={layout:()=>({available:true,can_edit_house:editable,cleaner_sources:{v:{position:{entity:'device_tracker.p',x:['x_mm'],y:['y_mm'],unit_m:.001,mirror:false}}}}),peek:()=>snapshot,stale:()=>!online};
+ const request=async(path,body)=>{
+  if(body){posts.push({path,body});if(fail)throw Error('Floor refused');picked=body.dock;return {floor:{dock:picked}};}
+  if(path.includes('/path'))return {points:[[time-3000,0,0],[time-1000,10,0],[time,11,0]]};
+  return {ha:true,rooms:[{building:'b',room:'r'},{building:'b',room:'upper'}],floor:{dock:picked,since:at,by:'picked'}};
+ };
+ let c=mountCleaners({view:floorsRig.view,live,request,now:()=>time,edit:async op=>edits.push(op)});
+ try{
+  c.draw(new Set(['cleaning']));c.open('v');await wait(0);c.draw(new Set(['cleaning']));
+  assert.equal(robot.parent,parent);assert.equal(robot.getWorldPosition(new THREE.Vector3()).y,3);
+  assert.equal(c.pose('v').tracking,true);assert.ok(c.pose('v').x<10,'upper calibration used instead of robot legacy anchor');
+  const line=floorsRig.view.scene.children.find(n=>n.userData.cleanerPath==='v');assert.equal(line.geometry.drawRange.count,2,'path excludes fixes before arrival');
+  let card=document.querySelector('[data-cleaner-card="v"]');
+  assert.equal(card.querySelectorAll('[data-cleaner-floor]').length,2);
+  assert.equal(card.querySelector('[data-cleaner-floor="upperdock"]').getAttribute('aria-pressed'),'true');
+  assert.ok(card.querySelector('[aria-label="It\'s on"]'));
+  await press(card.querySelector('[data-cleaner-floor="home"]'));await wait(0);c.draw(new Set(['cleaning']));
+  assert.deepEqual(posts.at(-1).body,{dock:'home'});assert.ok(posts.at(-1).path.endsWith('/floor'));
+  assert.equal(card.querySelector('[data-cleaner-floor="home"]').getAttribute('aria-pressed'),'true');
+  assert.equal(robot.getWorldPosition(new THREE.Vector3()).y,0,'rooms reload switches the floor');
+  picked='upperdock';c.open('v');await wait(0);c.draw(new Set(['cleaning']));
+  level.visible=false;c.draw(new Set(['cleaning']));assert.equal(robot.visible,false);assert.equal(line.visible,false);assert.equal(document.querySelector('[data-cleaner-label="v"]').hidden,true);
+  level.visible=true;c.draw(new Set(['cleaning']));assert.equal(robot.visible,true);assert.equal(robot.parent,parent);
+  online=false;c.update(new Set(['cleaning']));c.draw(new Set(['cleaning']));
+  assert.ok(Math.abs(robot.getWorldPosition(new THREE.Vector3()).y-.04)<1e-6,'offline parks at Home with dock lift');
+  assert.ok(card.querySelectorAll('[data-cleaner-floor]').every(n=>n.disabled));
+  online=true;c.open('v');await wait(0);fail=true;await press(card.querySelector('[data-cleaner-floor="home"]'));await wait(0);
+  assert.ok(card.textContent.includes('Floor refused'));assert.ok(card.querySelectorAll('[data-cleaner-floor]').every(n=>!n.disabled));
+ }finally{c.stop();}
+ // Editing operations use the current dock id and its building.
+ editable=true;picked='upperdock';fail=false;
+ c=mountCleaners({view:floorsRig.view,live,request,now:()=>time,edit:async op=>edits.push(op)});
+ try{
+  c.draw(new Set(['cleaning']));c.open('v');await wait(0);c.draw(new Set(['cleaning']));
+  let card=document.querySelector('[data-cleaner-card="v"]'),button=text=>card.querySelectorAll('button').find(n=>n.textContent===text);
+  await press(button('Flip map'));await wait(0);assert.equal(edits.at(-1).id,'upperdock');assert.equal(edits.at(-1).building,'b');
+  snapshot={...snapshot,'vacuum.v':{state:'docked',last_changed:new Date(time-180000).toISOString()}};c.update(new Set(['cleaning']));await wait(0);
+  await press(button('Pin to dock'));await wait(0);assert.equal(edits.at(-1).dock,'upperdock');assert.equal(edits.at(-1).id,'v');
+ }finally{c.stop();}
+ assert.deepEqual(domErrors,[]);console.log('ok multiple floors, manual control, dock calibration, path cutoff, hidden dock and offline Home');
+}finally{floorsRig.cleanup();}
 const t=await rig({devices:[],layoutExtra:{cleaner_sources:{v:{vacuum:'vacuum.demo',battery:'sensor.battery'}}},extraStates:{'vacuum.demo':{state:'docked',attributes:{supported_features:20}},'sensor.battery':{state:'83'}}});
 let controller;
 try{
@@ -31,6 +163,7 @@ try{
  assert.ok(card.querySelector('[data-care-warn]'));assert.equal(timers.size,0,'docked has no refresh timer');
  const button=text=>[...card.querySelectorAll('button')].find(n=>n.textContent===text);
  assert.ok(button('Pause'));assert.ok(button('Dock'));await press(button('Kitchen'));await press(button('Hall'));
+ assert.equal(card.querySelectorAll('[data-cleaner-floor]').length,0,'one floor needs no picker');
  await press(button('Clean 2 rooms next'));
  assert.deepEqual(requests.find(r=>r.path.includes('/clean') && !r.path.includes('/rooms')).body,{rooms:[['b','r'],['b','h']]});
  await press(button('Pause'));assert.deepEqual(requests.filter(r=>r.path==='api/ha/card/service').at(-1),{path:'api/ha/card/service',body:{domain:'vacuum',service:'pause',data:{entity_id:'vacuum.demo'}}});
@@ -55,7 +188,7 @@ const mappedRig=await rig({devices:[],extraStates:{'vacuum.map':{state:'docked'}
 try{
  const b=mappedRig.view.plan.buildings[0];b.rooms[0].level='L1';
  b.rooms.push({id:'miss',name:'Laundry',level:'L1',polygon:[[20,0],[30,0],[30,10],[20,10]]});
- b.items=[{id:'mapbot',object_kind:'robot_vacuum',vacuum_entity:'vacuum.map',map_rotation_deg:0,skip_rooms:['r'],host:{floor:'r',u:.5,v:.5}}];
+ b.items=[{id:'mapbot',object_kind:'robot_vacuum',vacuum_entity:'vacuum.map',dock:'mapdock',skip_rooms:['r'],host:{floor:'r',u:.5,v:.5}},{id:'mapdock',object_kind:'cleaner_dock',map_rotation_deg:0,host:{floor:'r',u:.5,v:.5}}];
  const node=new THREE.Group();node.userData.pieceId='mapbot';mappedRig.view.scene.add(node);
  const why="Not on this robot's map. Map it in Home Assistant.";
  let rooms=[{building:'other',room:'r',name:'Other building'},{building:'b',room:'upper',name:'Upstairs'}];
@@ -262,8 +395,9 @@ try {
    const p=center.clone().project(r.camera);await r.tapAt([(p.x+1)*700,(1-p.y)*500]);
    assert.ok(document.querySelector('[data-cleaner-card="v"]'),'visible mesh owns moved robot tap');
    c.close();c.draw(new Set(['cleaning']));
-   const proxy=model.pickObjects.get('b:v');assert.ok(proxy);
-   const authoredPoint=new THREE.Box3().setFromObject(proxy).getCenter(new THREE.Vector3()).project(r.camera);
+   assert.equal(model.pickObjects.has('b:v'),false,'mobile cleaners have no authored static pick proxy');
+   const bounds=model.pieceBounds.get('b:v');
+   const authoredPoint=bounds.box.clone().applyMatrix4(bounds.group.matrixWorld).getCenter(new THREE.Vector3()).project(r.camera);
    const authoredPixel=[(authoredPoint.x+1)*700,(1-authoredPoint.y)*500];
    const proxyRay=new THREE.Raycaster();proxyRay.layers.enableAll();
    r.view.pickAll=(x,y)=>{
@@ -274,7 +408,7 @@ try {
    };
    // Like the viewer's floorSlabDist pass, prefer an item over the room's enclosing box.
    r.view.pick=(x,y,options)=>{const hits=r.view.pickAll(x,y).filter(h=>!options?.skipIds?.includes(h.id));return hits.find(h=>h.kind==='item') || hits[0];};
-   assert.equal(r.view.pick(...authoredPixel).id,'v','tap hits the actual authored robot proxy');
+   assert.notEqual(r.view.pick(...authoredPixel)?.id,'v','hidden mobile robot cannot block the room pick');
    await r.tapAt(authoredPixel);
    assert.ok(document.querySelector('[data-cleaner-room][aria-pressed="true"]'),'authored proxy area selects the real floor below');
    c.stop();c=null;
@@ -291,7 +425,7 @@ try {
 const v=await rig({devices:[],layoutExtra:{can_edit_house:true,cleaner_sources:{v:{position:{entity:'device_tracker.p',x:['x_mm'],y:['y_mm'],unit_m:.001,mirror:false}}}},extraStates:{'vacuum.v':{state:'docked',last_changed:new Date(Date.now()-180000).toISOString()},'device_tracker.p':{attributes:{x_mm:0,y_mm:0},last_updated:new Date().toISOString()}}});
 let moving;
 try{
- const b=v.view.plan.buildings[0];b.items=[{id:'v',object_kind:'robot_vacuum',vacuum_entity:'vacuum.v',dock:'d',map_anchor:{x:0,y:0},map_rotation_deg:170,host:{floor:'r',u:.1,v:.1}}, {id:'d',object_kind:'cleaner_dock',asset:'builtin-cleaner-dock',host:{floor:'r',u:.5,v:.5}}];
+ const b=v.view.plan.buildings[0];b.items=[{id:'v',object_kind:'robot_vacuum',vacuum_entity:'vacuum.v',dock:'d',host:{floor:'r',u:.1,v:.1}}, {id:'d',object_kind:'cleaner_dock',asset:'builtin-cleaner-dock',map_anchor:{x:0,y:0},map_rotation_deg:170,host:{floor:'r',u:.5,v:.5}}];
  const robot=new THREE.Group(),dock=new THREE.Group();robot.userData.pieceId='v';dock.userData.pieceId='d';dock.position.y=4;v.view.scene.add(robot,dock);
  let time=Date.now(),edits=[],pathCalls=0;const timers=new Map();let n=0;
  const request=async path=>{if(path.includes('/path')){pathCalls++;return {points:[]};}return {ha:true,supported:true,rooms:[{building:'b',room:'r',name:'Room',state:'not_yet'}]};};
@@ -342,7 +476,7 @@ try{
 
  moving.stop();moving=null;assert.ok(!line.parent);
  // Automatic pin attempts survive failed saves, and a child cannot pin.
- delete b.items[0].map_anchor;delete b.items[0].map_rotation_deg;edits=[];
+ delete b.items[1].map_anchor;delete b.items[1].map_rotation_deg;edits=[];
  moving=mountCleaners({view:v.view,live:v.live,now:()=>time,request,edit:async op=>{edits.push(op);throw new Error('retry by hand');},schedule:(fn,ms)=>{timers.set(++n,{fn,ms});return n;},cancel:id=>timers.delete(id)});
  moving.update(new Set());await wait(0);moving.update(new Set());await wait(0);assert.equal(edits.length,1);assert.equal(edits[0].op,'pin_cleaner_map');assert.equal(edits[0].auto,true);
  moving.open('v');await wait(0);card=document.querySelector('[data-cleaner-card="v"]');assert.ok(card.textContent.includes('Position not fixed yet'));
@@ -359,20 +493,22 @@ try{
 }finally{moving?.stop();v.cleanup();}
 
 // Hosted level resolution, mirror controls, frame invalidation and ordered paths.
-for(const hostKind of ['floor','ceiling','wall','roof']){
+for(const hostKind of ['floor','ceiling','wall','roof','site']){
  const h=await rig({devices:[],layoutExtra:{can_edit_house:true,cleaner_sources:{v:{position:{entity:'device_tracker.h',x:['x_mm'],y:['y_mm'],unit_m:.001,mirror:null}}}}});h.live.stop();let c;
  try{
   const b=h.view.plan.buildings[0];b.rooms[0].level='L1';b.rooms[0].polygon=[[0,0],[20,0],[20,20],[0,20]];
   b.walls=[{id:'w',level:'L1',from:[0,0],to:[20,0]}];b.roofs=[{id:'roof',level:'L1',area:[[0,0],[20,0],[20,20],[0,20]]}];
   const dockHost=hostKind==='wall'?{wall:'w',at:0,z:0}:hostKind==='roof'?{roof:'roof',edge:0,at:0}:{[hostKind]:'r',u:0,v:0};
-  b.items=[{id:'v',object_kind:'robot_vacuum',vacuum_entity:'vacuum.h',dock:'d',map_anchor:{x:0,y:0},map_rotation_deg:0,host:{floor:'r',u:0,v:0}},{id:'d',object_kind:'cleaner_dock',host:dockHost}];
+  b.items=[{id:'v',object_kind:'robot_vacuum',vacuum_entity:'vacuum.h',dock:'d',host:{floor:'r',u:0,v:0}},{id:'d',object_kind:'cleaner_dock',map_anchor:{x:0,y:0},map_rotation_deg:0,host:dockHost}];
+  if(hostKind==='site'){const d=b.items.pop();delete d.host;d.at=[0,0];h.view.plan.site={furniture:[d]};delete b.rooms[0].level;}
   const robot=new THREE.Group(),dock=new THREE.Group();robot.userData.pieceId='v';dock.userData.pieceId='d';h.view.scene.add(robot,dock);
   let time=Date.now(),history=[],fail=false,pending=[],edits=[];
   let snapshot={'vacuum.h':{state:'cleaning'},'device_tracker.h':{attributes:{x_mm:0,y_mm:0},last_updated:new Date(time).toISOString()}};
   const layout={available:true,can_edit_house:true,cleaner_sources:h.layout.cleaner_sources};
   const live={layout:()=>layout,peek:()=>snapshot,stale:()=>false};
   const request=async path=>{if(path.includes('/path')){if(fail)throw Error('Path offline');return {points:history};}return {ha:true,rooms:[{building:'b',room:'r',name:'Room',state:'not_yet'}]};};
-  const edit=async op=>{edits.push(op);if(op.properties)Object.assign(b.items[0],op.properties);h.host.dispatchEvent(new Event('twinrebuilt'));return {};};
+  const calibration=hostKind==='site'?h.view.plan.site.furniture[0]:b.items[1];
+  const edit=async op=>{edits.push(op);if(op.properties)Object.assign(calibration,op.properties);h.host.dispatchEvent(new Event('twinrebuilt'));return {};};
   c=mountCleaners({view:h.view,live,now:()=>time,request,edit,schedule:fn=>{pending.push(fn);return fn;},cancel:fn=>pending=pending.filter(f=>f!==fn)});
   const mode=new Set(['cleaning']);c.draw(mode);await wait(0);c.open('v');await wait(0);c.draw(mode);
   assert.equal(robot.getWorldPosition(new THREE.Vector3()).y,0,'moving height excludes generic dock lift');
@@ -396,8 +532,11 @@ for(const hostKind of ['floor','ceiling','wall','roof']){
   h.view.pick=()=>({kind:'room',building:'b',id:'r',surface:'floor',point:origin.toArray()});await h.tapAt([100,100]);assert.equal(edits.length,saved);
   h.view.pick=()=>({kind:'room',building:'b',id:'r',surface:'floor',point:[origin.x+2,0,origin.z]});await h.tapAt([100,100]);await wait(0);assert.equal(edits.length,saved+1,hostKind+' accepts same-level floor fix');
   assert.equal(edits.at(-1).properties.map_mirror,false);
+  assert.equal(edits.at(-1).id,'d');
+  if(hostKind==='site'){assert.equal(edits.at(-1).list,'furniture');assert.ok(!('building' in edits.at(-1)));
+   assert.ok(edits.filter(op=>op.properties?.map_mirror!=null).every(op=>op.list==='furniture'&&!('building' in op)));}
   // No grid creation or append is allowed while rotation is a guess.
-  b.items[0].map_rotation_deg=null;h.host.dispatchEvent(new Event('twinrebuilt'));const builds=coverageBuilds,appends=coverageAppends;c.draw(mode);await wait(0);
+  calibration.map_rotation_deg=null;h.host.dispatchEvent(new Event('twinrebuilt'));const builds=coverageBuilds,appends=coverageAppends;c.draw(mode);await wait(0);
   time+=1000;snapshot={...snapshot,'device_tracker.h':{attributes:{x_mm:3000,y_mm:0},last_updated:new Date(time).toISOString()}};c.draw(mode);
   assert.equal(coverageBuilds,builds);assert.equal(coverageAppends,appends);
   const line=h.view.scene.children.find(o=>o.userData.cleanerPath==='v');

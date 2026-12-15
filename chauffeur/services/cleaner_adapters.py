@@ -83,11 +83,53 @@ class Generic:
     def current_area(self, vacuum_eid, states, registry):
         return None
 
+    def current_area_at(self, vacuum_eid, states, registry):
+        return None
+
+    def last_map(self, vacuum_eid, states, registry):
+        return None
+
+    def position_map(self, vacuum_eid, states, registry):
+        return None
+
     def care(self, vacuum_eid, states, registry):
         return []
 
 
 class RoombaPlus(Generic):
+    def last_map(self, vacuum_eid, states, registry):
+        latest = None
+        for key, state in self._sensors(vacuum_eid, states, registry):
+            pmap = (state.get('attributes') or {}).get('pmap_id')
+            if key != 'region_last_cleaned' or not isinstance(pmap, str) or not pmap:
+                continue
+            stamp = None
+            for at in (state.get('state'), state.get('last_changed')):
+                try:
+                    candidate = datetime.fromisoformat((at or '').replace('Z', '+00:00'))
+                    if candidate.tzinfo is not None:
+                        stamp = candidate
+                        break
+                except (TypeError, ValueError):
+                    pass
+            if stamp is None:
+                continue
+            if latest is None or stamp > latest[0]:
+                latest = (stamp, pmap, at)
+        return (latest[1], latest[2]) if latest else None
+
+    def position_map(self, vacuum_eid, states, registry):
+        source = self.position_source(vacuum_eid, states, registry)
+        state = _states(states).get(source['entity'], {}) if source else {}
+        pmap = (state.get('attributes') or {}).get('pmap_id')
+        return (pmap, state.get('last_updated')) if isinstance(pmap, str) and pmap else None
+
+    def current_area_at(self, vacuum_eid, states, registry):
+        for key, state in self._sensors(vacuum_eid, states, registry):
+            if key == 'current_room' and self.current_area(vacuum_eid, states, registry):
+                return state.get('last_changed')
+        return None
+
     def position_source(self, vacuum_eid, states, registry):
         # The task-1 contract records x_mm/y_mm on the robot's tracker.
         # No left-handed convention is recorded, so do not invent an axis flip.
