@@ -675,13 +675,21 @@ export function undersideGeometry(roof, ctx) {
       const t0 = breaks[k], t1 = breaks[k + 1];
       const A = [dP[0] + t0 * (dQ[0] - dP[0]), dP[1] + t0 * (dQ[1] - dP[1])];
       const B = [dP[0] + t1 * (dQ[0] - dP[0]), dP[1] + t1 * (dQ[1] - dP[1])];
-      const zA = slabBotLocal(A[0], A[1]), zB = slabBotLocal(B[0], B[1]);
-      emitVerticalStrip(builder, A, B, endBottomZ, zA, zB, t0 * len, t1 * len);
+      // A closed gable can project past the end of its landing wall. Keep
+      // its vertical skirt within that wall's run, including the back copy.
+      const worldA=roofPoint(roof,A),worldB=roofPoint(roof,B);
+      const runs=ctx.skirtRuns?.(worldA,worldB,endBottomZ,rotateDir(roof,outN2)) ?? [[0,1]];
+      for(const [u,v] of runs) {
+      const a=A.map((x,j)=>x+u*(B[j]-x)),b=A.map((x,j)=>x+v*(B[j]-x));
+      const zA = slabBotLocal(a[0], a[1]), zB = slabBotLocal(b[0], b[1]);
+      const start=(t0+u*(t1-t0))*len,end=(t0+v*(t1-t0))*len;
+      emitVerticalStrip(builder, a, b, endBottomZ, zA, zB, start, end);
       // Exposed underside: inward-facing copy offset 0.01 ft inward
       if (!hasFlat) {
-        const iA = [A[0] - outN2[0] * BACK_OFFSET_FT, A[1] - outN2[1] * BACK_OFFSET_FT];
-        const iB = [B[0] - outN2[0] * BACK_OFFSET_FT, B[1] - outN2[1] * BACK_OFFSET_FT];
-        emitVerticalStrip(builder, iB, iA, endBottomZ, zB, zA, t1 * len, t0 * len);
+        const iA = [a[0] - outN2[0] * BACK_OFFSET_FT, a[1] - outN2[1] * BACK_OFFSET_FT];
+        const iB = [b[0] - outN2[0] * BACK_OFFSET_FT, b[1] - outN2[1] * BACK_OFFSET_FT];
+        emitVerticalStrip(builder, iB, iA, endBottomZ, zB, zA, end, start);
+      }
       }
     }
     // Corner seal where a non-shed closed end meets a proud fascia front drop
