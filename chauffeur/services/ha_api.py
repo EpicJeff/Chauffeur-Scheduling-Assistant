@@ -356,6 +356,30 @@ def get_position_history(entity_id, start_iso, end_iso=None):
     return rows
 
 
+_attribute_history_cache = {}
+
+
+def get_attribute_history(entity_id: str, since: str, ttl: float = 30) -> list:
+    """Full attribute snapshots, including changes without a state transition."""
+    key, now = (entity_id, since), time.time()
+    with _cache_lock:
+        held = _attribute_history_cache.get(key)
+        if held and now - held[0] < ttl:
+            return held[1]
+    data = _request('GET', f'/history/period/{since}', params={
+        'filter_entity_id': entity_id, 'significant_changes_only': '0',
+    })
+    rows = [point for series in data or [] for point in series or [] if isinstance(point, dict)]
+    with _cache_lock:
+        if data is not None:
+            _attribute_history_cache[key] = (now, rows)
+            if len(_attribute_history_cache) > 40:
+                _attribute_history_cache.pop(next(iter(_attribute_history_cache)), None)
+        elif held:
+            return held[1]
+    return rows
+
+
 def get_history(entity_id: str, hours: int = 24, ttl: float = _HISTORY_TTL) -> list:
     """[(datetime, state_string)] for one entity over the last `hours`.
 

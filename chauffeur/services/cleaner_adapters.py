@@ -26,7 +26,37 @@ def _mapping(eid, registry):
     return value if isinstance(value, dict) else None
 
 
+def position_reading(source, state):
+    """Read the sniffed attribute paths, in metres; reject strings and booleans."""
+    values = []
+    for axis in ('x', 'y'):
+        value = (state or {}).get('attributes') or {}
+        for key in source[axis]:
+            value = value.get(key) if isinstance(value, dict) else None
+        if type(value) not in (int, float) or not math.isfinite(value):
+            return None
+        value *= source['unit_m']
+        if not math.isfinite(value):
+            return None
+        values.append(value)
+    return values
+
+
 class Generic:
+    def position_source(self, vacuum_eid, states, registry):
+        by_id, device = _states(states), _robot(vacuum_eid, registry).get('device_id')
+        order = {'device_tracker': 0, 'sensor': 1, 'camera': 2}
+        others = [r['entity_id'] for r in registry or [] if device and r.get('device_id') == device
+                  and r.get('entity_id') and r['entity_id'] != vacuum_eid and not r.get('disabled_by')]
+        others.sort(key=lambda eid: order.get(eid.partition('.')[0], 3))
+        for eid in [vacuum_eid, *others]:
+            for x, y in [(['x_mm'], ['y_mm']), *[([key, 'x'], [key, 'y']) for key in
+                                                    ('vacuum_position', 'position', 'robot_position')]]:
+                source = dict(entity=eid, x=x, y=y, unit_m=.001, mirror=False)
+                if position_reading(source, by_id.get(eid)) is not None:
+                    return source
+        return None
+
     def clean_support(self, vacuum_eid, states, registry):
         features = ((_states(states).get(vacuum_eid) or {}).get('attributes') or {}).get('supported_features', 0)
         supported = type(features) is int and bool(features & CLEAN_AREA)
@@ -58,6 +88,18 @@ class Generic:
 
 
 class RoombaPlus(Generic):
+    def position_source(self, vacuum_eid, states, registry):
+        # The task-1 contract records x_mm/y_mm on the robot's tracker.
+        # No left-handed convention is recorded, so do not invent an axis flip.
+        device, by_id = _robot(vacuum_eid, registry).get('device_id'), _states(states)
+        for row in registry or []:
+            eid = row.get('entity_id') or ''
+            if device and row.get('device_id') == device and eid.startswith('device_tracker.') and not row.get('disabled_by'):
+                source = dict(entity=eid, x=['x_mm'], y=['y_mm'], unit_m=.001, mirror=False)
+                if position_reading(source, by_id.get(eid)) is not None:
+                    return source
+        return super().position_source(vacuum_eid, states, registry)
+
     def _sensors(self, eid, states, registry):
         robot, by_id = _robot(eid, registry), _states(states)
         device, uid = robot.get('device_id'), robot.get('unique_id')

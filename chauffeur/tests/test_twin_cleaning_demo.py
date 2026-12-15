@@ -69,6 +69,63 @@ try {
             assert info['done'] == 2 and info['of'] == 3, info
             assert sorted(r['state'] for r in info['rooms']) == ['done', 'done', 'now'], info
         assert not fake.calls
+        assert 'twin-cleaning-live' in demo.OPT_IN_SHOTS
+        assert 'twin-cleaning-live' in demo.SURFACE_LABELS
+        fake.devices.clear(); fake.states.clear(); fake.areas.clear()
+        seed.seed_cleaning_live(fake)
+        from services import twin_store, ha_api
+        from services.twin_model_bridge import flatten
+        import main
+        from fastapi.testclient import TestClient
+        from services import storage
+        from unittest.mock import patch
+        model = twin_store.current_model()
+        headers = {'X-Member-Token': storage.create_member_token('avery')}
+        with fixed_clock(seed.demo_morning()), patch.object(twin_store, 'published_model', return_value=model):
+            client = TestClient(main.app)
+            path = client.get('/api/house/twin/cleaners/demo-cleaner-vacuum/path', headers=headers).json()
+            rooms = client.get('/api/house/twin/cleaners/demo-cleaner-vacuum/rooms', headers=headers).json()
+        assert len(path['points']) == 14, path
+        assert not any(r['state'] == 'done' for r in rooms['rooms']), rooms
+        from services import twin_ha
+        source = twin_ha.cleaner_sources(model, {'available': True, 'devices': []}, ha_api.get_states())['demo-cleaner-vacuum']['position']
+        live_driver = r"""
+const {buildTwin,mergeStatic}=await import(file('static/twin/twin_generator.js'));
+const {mountCleaners}=await import(file('static/twin/live/cleaners.js'));
+const t=await rig({devices:[]});t.live.stop();let c;
+try{
+ const model=buildTwin(config.plan,{materials:{}},'low',{viewing:true});await model.ready;mergeStatic(model.root);
+ t.view.plan=config.plan;t.view.scene.clear();t.view.scene.add(model.root);
+ const live={layout:()=>({available:true,cleaner_sources:{'demo-cleaner-vacuum':{position:config.source}}}),peek:()=>config.states,stale:()=>false};
+ c=mountCleaners({view:t.view,live,now:()=>Date.parse(config.now),request:async path=>path.includes('/path')?config.path:config.rooms});
+ c.draw(new Set(['cleaning']));await wait(0);c.draw(new Set(['cleaning']));
+ const pose=c.pose('demo-cleaner-vacuum');assert.equal(pose.tracking,true);assert.ok(Math.abs(pose.x-22)<.01 && Math.abs(pose.y-12)<.01,JSON.stringify(pose));
+ assert.ok(c.room({building:'synth-house',room:'clean-kitchen'}).label.includes('cleaned '),'Kitchen done from path');
+ assert.ok(c.room({building:'synth-house',room:'clean-hall'}).label.includes('not yet'));
+ c.open('demo-cleaner-vacuum');await wait(0);assert.ok(document.querySelector('[data-cleaner-card]').textContent.includes('1 of 3 rooms done today'));
+ const line=t.view.scene.children.find(o=>o.userData.cleanerPath);assert.ok(line.visible);assert.equal(line.geometry.drawRange.count,14);
+ // Use r187's real shader-key calculator; this is CPU proof, not a GPU count.
+ registerHooks({load(url,ctx,next){if(url.endsWith('three.module.js?cleaner-keys'))return {format:'module',shortCircuit:true,source:readFileSync(new URL(url),'utf8')+'\nexport {WebGLPrograms};'};return next(url,ctx);}});
+ const {WebGLPrograms}=await import(file('static/vendor/three-r187/three.module.js')+'?cleaner-keys');
+ const renderer={outputColorSpace:THREE.SRGBColorSpace,state:{buffers:{depth:{getReversed:()=>false}}},getRenderTarget:()=>null,shadowMap:{enabled:false},toneMapping:THREE.NoToneMapping};
+ const clipping={numPlanes:0,numIntersection:0},programs=WebGLPrograms(renderer,{get:()=>null},{has:()=>false},{precision:'highp',getMaxPrecision:()=> 'highp'},{},clipping);
+ const names=['sun','directional','point','spot','spotLightMap','rectArea','hemi','sunShadowMap','directionalShadowMap','pointShadowMap','spotShadowMap'];
+ const lights=Object.fromEntries(names.map(k=>[k,[]]));lights.numSpotLightShadowsWithMaps=0;lights.numLightProbes=0;
+ const shader=o=>programs.getProgramCacheKey(programs.getParameters(o.material,lights,[],t.view.scene,o,[]));
+ const outline=new THREE.Line(new THREE.BufferGeometry().setAttribute('position',new THREE.BufferAttribute(new Float32Array(6),3)),new THREE.LineBasicMaterial({fog:false,color:0x52ccff,transparent:true,depthTest:false}));
+ assert.equal(shader(line),shader(outline),'path reuses the existing twin outline program');
+ const collect=()=>{const keys=new Set([shader(outline)]);let draws=0;t.view.scene.traverseVisible(o=>{if(o.geometry && o.material && o.geometry.drawRange.count>0){draws++;if(!Array.isArray(o.material))keys.add(shader(o));}});return {keys:keys.size,draws};};
+ line.visible=false;const before=collect();line.visible=true;const after=collect();assert.equal(after.keys,before.keys);assert.equal(after.draws,before.draws+1);
+ console.log('CPU Cleaning fixture: keys '+before.keys+' -> '+after.keys+', draws '+before.draws+' -> '+after.draws+' (outline program warmed)');outline.geometry.dispose();outline.material.dispose();
+
+
+ const robot=t.view.plan.buildings[0].items.find(o=>o.id==='demo-cleaner-vacuum');robot.map_rotation_deg=null;t.host.dispatchEvent(new Event('twinrebuilt'));c.draw(new Set(['cleaning']));
+ assert.ok(c.room({building:'synth-house',room:'clean-kitchen'}).label.includes('not yet'),'guessed rotation never marks a room done');
+ console.log('ok live demo endpoint, robot pose, floor path, fixed-only coverage card and labels');
+}finally{c?.stop();t.cleanup();}
+"""
+        assert run(live_driver, {'plan':flatten(model), 'path':path, 'rooms':rooms, 'source':source,
+                                'states':{s['entity_id']:s for s in ha_api.get_states()}, 'now':seed.demo_morning().isoformat()}) == 0
     finally:
         fake.uninstall()
 print('ok cleaning demo seed and actual rooms endpoint')
@@ -101,4 +158,19 @@ await wait(0);labels=[{textContent:'Kitchen · cleaned 7:42'},{textContent:'Hall
 assert.equal(loaded(),true);assert.equal(surface({shot:'twin-cleaning-mode',final:true}).ready,true);
 console.log('ok executed initial/final cleaning capture readiness and async room predicate');
 """
-raise SystemExit(run(driver, {'surface': demo.SURFACE_STATE, 'loaded': loaded_wait.args[0].value}))
+
+live_shot = next(n for n in ast.walk(capture) if isinstance(n, ast.If) and isinstance(n.test, ast.Compare)
+                 and isinstance(n.test.left, ast.Constant) and n.test.left.value == 'twin-cleaning-live')
+live_waits = [n.args[0].value for n in ast.walk(live_shot) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+              and n.func.attr == 'wait_for_function' and n.args and isinstance(n.args[0], ast.Constant)]
+pose_wait = next(s for s in live_waits if 'pathLoaded' in s)
+driver += r"""
+const poseReady=eval('('+config.poseWait+')');let pose={tracking:true,pathLoaded:false,points:14,x:22,y:12};
+window.__twin.cleaners={pose:()=>pose};window.__twin.scene={traverse:fn=>fn({visible:true,userData:{cleanerPath:'demo-cleaner-vacuum'},geometry:{drawRange:{count:14}}})};
+labels=[{textContent:'Kitchen \u00b7 cleaned 7:42'}];
+assert.equal(poseReady(),false);assert.equal(surface({shot:'twin-cleaning-live',final:true}).ready,false);
+pose.pathLoaded=true;assert.equal(poseReady(),true);assert.equal(surface({shot:'twin-cleaning-live',final:true}).ready,true);
+pose.x=0;assert.equal(poseReady(),false,'capture waits for actual robot pose');
+console.log('ok live shot waits for robot pose, path and coverage label');
+"""
+raise SystemExit(run(driver, {'surface': demo.SURFACE_STATE, 'loaded': loaded_wait.args[0].value, 'poseWait':pose_wait}))

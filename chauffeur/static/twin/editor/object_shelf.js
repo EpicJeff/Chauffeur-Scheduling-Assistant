@@ -96,7 +96,7 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
     const label = document.createElement('label'); label.textContent = spec.label || labels[field] || field[0].toUpperCase() + field.slice(1);
     if (spec.readonly) {
       const text = document.createElement('output'); text.setAttribute('aria-label', label.textContent);
-      text.textContent = piece[field] ? 'Pinned' : 'Not pinned'; label.append(text); section.append(label);
+      text.textContent = field === 'map_rotation_deg' ? (piece[field] == null ? 'Not fixed' : 'Fixed') : piece[field] ? 'Pinned' : 'Not pinned'; label.append(text); section.append(label);
       if (field === 'gps_anchor' && !piece.gps_anchor && piece.mower_entity) {
         const hint = document.createElement('p'); hint.textContent = piece.dock ? 'Pins itself the next time it docks with the house view open.'
           : 'Link a dock, then it pins itself the next time it docks with the house view open.'; section.append(hint);

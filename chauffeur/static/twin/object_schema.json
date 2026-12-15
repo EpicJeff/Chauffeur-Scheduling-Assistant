@@ -35,12 +35,16 @@
     "robot_vacuum": {
       "vacuum_entity": {"type":"vacuum", "label":"Linked HA robot", "default":null},
       "dock": {"type":"object_ref", "kind":"cleaner_dock", "label":"Dock", "default":null},
-      "skip_rooms": {"type":"room_list", "label":"Rooms it skips", "default":[]}
+      "skip_rooms": {"type":"room_list", "label":"Rooms it skips", "default":[]},
+      "map_anchor": {"type":"map_anchor", "label":"Map anchor", "default":null, "readonly":true},
+      "map_rotation_deg": {"type":"number", "label":"Position rotation", "min":-180, "max":180, "default":null, "nullable":true, "readonly":true}
     },
     "robot_mop": {
       "vacuum_entity": {"type":"vacuum", "label":"Linked HA robot", "default":null},
       "dock": {"type":"object_ref", "kind":"cleaner_dock", "label":"Dock", "default":null},
-      "skip_rooms": {"type":"room_list", "label":"Rooms it skips", "default":[]}
+      "skip_rooms": {"type":"room_list", "label":"Rooms it skips", "default":[]},
+      "map_anchor": {"type":"map_anchor", "label":"Map anchor", "default":null, "readonly":true},
+      "map_rotation_deg": {"type":"number", "label":"Position rotation", "min":-180, "max":180, "default":null, "nullable":true, "readonly":true}
     },
     "cleaner_dock": {},
     "other": {}

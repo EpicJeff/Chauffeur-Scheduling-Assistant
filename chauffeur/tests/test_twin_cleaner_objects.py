@@ -32,6 +32,25 @@ class CleanerObjects(unittest.TestCase):
     def piece(self, model=None):
         return next(p for p in (model or twin_store.current_model())['buildings'][0]['items'] if p['id'] == self.robot)
 
+    def test_map_pin_clear_auto_and_validation(self):
+        self.assertIsNone(twin_objects.defaults(self.piece())['map_rotation_deg'])
+        for kind in ('pin_cleaner_map', 'clear_cleaner_map'):
+            twin_edit.save(dict(op=kind, id=self.robot, x=1.5, y=-2), 'test-parent')
+            self.assertEqual(self.piece()['map_anchor'], {'x': 1.5, 'y': -2} if kind.startswith('pin') else None)
+            self.assertTrue(self.piece()['src']['person'])
+        twin_edit.save(dict(op='pin_cleaner_map', id=self.robot, x=0, y=0), 'test-parent')
+        twin_edit.save(dict(op='pin_cleaner_map', id=self.robot, x=9, y=9, auto=True), 'test-parent')
+        self.assertEqual(self.piece()['map_anchor'], {'x': 0, 'y': 0})
+        for x in (None, True, '1', float('nan'), float('inf')):
+            with self.assertRaises(ValueError):
+                twin_edit.save(dict(op='pin_cleaner_map', id=self.robot, x=x, y=0), 'test-parent')
+        for angle in (-181, 181, True, float('inf')):
+            with self.assertRaises(ValueError):
+                twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.robot,
+                                    properties={'map_rotation_deg': angle}), 'test-parent')
+        with self.assertRaises(ValueError):
+            twin_edit.save(dict(op='pin_cleaner_map', id=self.dock, x=0, y=0), 'test-parent')
+
     def test_defaults_fields_dock_delete_and_undo(self):
         self.assertEqual(twin_objects.defaults(self.piece())['skip_rooms'], [])
         saved = twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.robot,

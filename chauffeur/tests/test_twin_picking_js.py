@@ -87,6 +87,10 @@ await test('pick_all_lists_stacked_pieces',async()=>{
   assert.equal('distance' in chosen,false,'legacy pick shape is unchanged');
   assert.ok(v.pickAll(...pixel,{skip:['wall']}).every(h=>h.kind!=='wall'));
   assert.equal(v.pick(...pixel,{skip:['wall']})?.id,'room');
+  assert.equal(v.pick(...pixel,{skipIds:['wall']})?.id,'room','skipIds retains refined floor picking');
+  assert.equal(v.pick(...pixel,{skipIds:['pick:wall']})?.id,'room','building-scoped identity also skips');
+  assert.ok(v.pickAll(...pixel,{skipIds:['wall']}).every(h=>h.id!=='wall'));
+  assert.equal(v.pick(...pixel,{skipIds:['room']})?.id,'wall');
   assert.deepEqual(v.pickAll(-1,450),[]);assert.deepEqual(v.pickAll(1440,450),[]);assert.deepEqual(v.pickAll(720,900),[]);
  }finally{v.dispose();}
 });

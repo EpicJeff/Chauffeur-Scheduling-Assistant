@@ -24,6 +24,28 @@ for eid, key, suffix, value, attrs in [
 
 
 class CleanerAdapters(unittest.TestCase):
+    def test_position_shapes_order_finite_and_device_boundary(self):
+        adapter = cleaner_adapters.Generic()
+        rows = REGISTRY + [dict(entity_id=e, device_id=d) for e, d in
+            [('sensor.pose', 'robot'), ('camera.pose', 'robot'), ('device_tracker.pose', 'robot'), ('device_tracker.other', 'other')]]
+        shapes = [({'x_mm': 10, 'y_mm': 20}, ['x_mm'], ['y_mm'])] + [
+            ({key: {'x': 10, 'y': 20}}, [key, 'x'], [key, 'y']) for key in ('vacuum_position', 'position', 'robot_position')]
+        for attrs, x, y in shapes:
+            states = [dict(entity_id=e, attributes=attrs) for e in ('sensor.pose', 'camera.pose', 'device_tracker.pose', 'device_tracker.other')]
+            source = adapter.position_source(EID, states, rows)
+            self.assertEqual(source, dict(entity='device_tracker.pose', x=x, y=y, unit_m=.001, mirror=False))
+            states.append(dict(entity_id=EID, attributes=attrs))
+            self.assertEqual(adapter.position_source(EID, states, rows)['entity'], EID)
+        attrs = dict(x_mm=1, y_mm=2, position={'x': 3, 'y': 4})
+        self.assertEqual(adapter.position_source(EID, {EID: dict(attributes=attrs)}, rows)['x'], ['x_mm'])
+        for bad in (None, '3', True, float('nan'), float('inf')):
+            self.assertIsNone(adapter.position_source(EID, {EID: dict(attributes={'x_mm': bad, 'y_mm': 2})}, rows))
+        self.assertIsNone(adapter.position_source(EID, {'device_tracker.other': dict(attributes=attrs)}, rows))
+        self.assertEqual(cleaner_adapters.RoombaPlus().position_source(EID,
+            {'device_tracker.pose': dict(attributes=attrs)}, rows)['mirror'], False)
+        self.assertEqual(cleaner_adapters.RoombaPlus().position_source(EID,
+            {EID: dict(attributes=attrs), 'device_tracker.pose': dict(attributes=attrs)}, rows)['entity'], 'device_tracker.pose')
+
     def test_generic_bit_mapping_order_and_unknown(self):
         adapter = cleaner_adapters.Generic()
         self.assertEqual(adapter.clean_support(EID, STATES, REGISTRY), dict(supported=True, reason=None, areas=['studio', 'hall']))

@@ -8427,6 +8427,50 @@ def twin_cleaner_rooms(object_id: str, request: Request, draft: bool = False):
                 care=care, done=sum(r['state'] == 'done' for r in rooms), of=len(rooms))
 
 
+@app.get('/api/house/twin/cleaners/{object_id}/path')
+def twin_cleaner_path(object_id: str, request: Request, draft: bool = False):
+    _house_twin_check_preview(request, draft)
+    from services import ha_api, cleaner_adapters
+    from datetime import datetime as DateTime
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    import math
+    _, robot = _twin_cleaner(object_id, draft=draft)
+    zone = (storage.get_settings() or {}).get('timezone') or os.environ.get('TZ')
+    try:
+        now = datetime.now(ZoneInfo(zone)) if zone else datetime.now().astimezone()
+    except (ValueError, ZoneInfoNotFoundError):
+        now = datetime.now().astimezone()
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    available = ha_api.is_available()
+    result = dict(ha=available, points=[], since=midnight.isoformat())
+    eid = robot.get('vacuum_entity')
+    if not available or not eid:
+        return result
+    registry, states = ha_api.get_entity_registry(), ha_api.get_states()
+    source = cleaner_adapters.adapter_for(eid, registry).position_source(eid, states, registry)
+    if not source:
+        return result
+    points = []
+    for row in ha_api.get_attribute_history(source['entity'], result['since'], ttl=30) or []:
+        xy = cleaner_adapters.position_reading(source, row)
+        try:
+            stamp = DateTime.fromisoformat((row.get('last_updated') or row.get('last_changed') or '').replace('Z', '+00:00'))
+            if stamp.tzinfo is None or not midnight <= stamp <= now or xy is None:
+                continue
+        except (TypeError, ValueError):
+            continue
+        points.append([stamp.timestamp()*1000, *xy])
+    points.sort(key=lambda p: p[0])
+    kept = []
+    for point in points:
+        if not kept or math.hypot(point[1]-kept[-1][1], point[2]-kept[-1][2]) >= .05:
+            kept.append(point)
+    if len(kept) > 4000:
+        kept = [kept[round(i*(len(kept)-1)/3999)] for i in range(4000)]
+    result['points'] = kept
+    return result
+
+
 @app.post('/api/house/twin/cleaners/{object_id}/clean')
 def twin_cleaner_clean(object_id: str, request: Request, body: dict = Body(...), draft: bool = False):
     _house_twin_check_preview(request, draft)

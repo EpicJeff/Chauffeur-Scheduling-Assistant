@@ -6,7 +6,7 @@ export const roomTint = state => ({done:cleanedToday,now:cleaningNow}[state] || 
 export function roomSummary(infos, building, room) {
   const entries=[...infos.values()].flatMap(info=>(info.rooms || []).filter(r=>r.building===building && r.room===room));
   const timestamp=r=>{const t=Date.parse(r.at);return Number.isFinite(t) ? t : -Infinity;};
-  return entries.find(r=>r.state==='now') || entries.filter(r=>r.state==='done').sort((a,b)=>timestamp(b)-timestamp(a))[0] || entries[0] || null;
+  return entries.find(r=>r.state==='now') || entries.filter(r=>r.state==='done').sort((a,b)=>(timestamp(a)===timestamp(b)?0:timestamp(b)-timestamp(a)))[0] || entries[0] || null;
 }
 export function roomLabel(room) {
   const name=room.name || 'Room';
@@ -49,3 +49,8 @@ export function disabledReason(info,picked) {
   return '';
 }
 export const supports = (state,bit) => (Number(state?.attributes?.supported_features) & bit) !== 0;
+
+export function mergePathDone(rooms, coverage, threshold=.6, at) {
+  return rooms.map(room=>room.state==='not_yet' && (coverage[roomKey(room)] || 0)>=threshold
+    ? {...room,state:'done',at} : room);
+}
