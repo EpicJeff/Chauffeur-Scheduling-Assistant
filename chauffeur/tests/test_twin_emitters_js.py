@@ -41,6 +41,32 @@ const states = {'light.test':{state:'on',attributes:{}}};
 const resolve = (rows,meta) => resolveEmitters(layout(rows,meta),states,plan);
 const checks=[];const check=(name,fn)=>checks.push([name,fn]);
 
+check('ground_lenses_clear_yard_slabs_without_moving_aim_or_saved_offsets',()=>{
+  const square=[[0,0],[10,0],[10,10],[0,10]], at=[5,5,0], aim=[6,6,0];
+  const cases=[
+    [{beds:[{polygon:square}]},at,.27],
+    [{hardscape:[{polygon:square}]},at,.45],
+    [{edges:[{polygon:square}]},[0,5,0],.21],
+    [{hardscape:[{kind:'path',points:[[0,5],[10,5]],width:4,pavers:{}}]},at,1/12+.15],
+    [{},at,0],
+    [{beds:[{polygon:square}],pool:{polygon:square}},[5,5,-2],-2],
+    [{beds:[{polygon:square}]},[5,5,1],1],
+  ];
+  for(const [site,source,z] of cases)for(const shape of ['point','spot']){
+    const f=fixture('ground',shape,{ref:'ground',at:source,aim}), before=JSON.stringify(f);
+    const r=mod.resolveFixture(f,{site,buildings:[]});close(r.at[2],z);
+    assert.deepEqual(r.aim,aim);assert.equal(JSON.stringify(f),before);
+  }
+  const p={site:{beds:[{polygon:square}]},buildings:[]};
+  for(const extra of [{fire_pit:true},{type:'fire'},{snap:{host:{kind:'hardscape',id:'h'}}},{shape:'model'}]){
+    close(mod.resolveFixture(fixture('excluded','point',{ref:'ground',at,...extra}),p).at[2],0);
+  }
+  const f=fixture('bed','spot',{ref:'ground',at,aim}), l=layout([f]);
+  const bare=resolveEmitters(l,states,{site:{},buildings:[]}), raised=resolveEmitters(l,states,p);
+  assert.notEqual(emitterSignature(bare),emitterSignature(raised));
+  near(raised[0].position,[5*.3048,.27*.3048,-5*.3048]);
+});
+
 check('legacy_floor_and_ceiling_match_old_rules',()=>{
   const snapshot=JSON.parse(readFileSync(new URL(file('tests/fixtures/twin_emitters_legacy.json'))));
   const out=resolveEmitters({markers:snapshot.markers},{},snapshot.plan);
@@ -258,6 +284,20 @@ if REAL_LIGHTS_DRIVER.count(_LIVE_SPLIT) != 1:
     raise AssertionError('test_twin_real_lights_js.DRIVER changed: cannot find its first check to reuse the fake view')
 LIVE_DRIVER = REAL_LIGHTS_DRIVER.split(_LIVE_SPLIT)[0] + r"""
 const {layoutKey,keepLive}=await import(file('static/twin/live/live.js'));
+check('ground_spot_live_light_and_glow_share_resolved_height',async()=>{
+  const saved=structuredClone(layout),view=makeView('low');
+  layout.light_fixtures={'light.a1':[{id:'fixture:ground',shape:'spot',ref:'ground',at:[5,5,0],aim:[6,5,4]}]};
+  view.plan.site={beds:[{polygon:[[0,0],[10,0],[10,10],[0,10]]}]};
+  const live=await mountLive(view,{api});assert.ok(live);
+  try{
+    live.setMode('lights');live.draw();
+    const source=live.lights().find(l=>l.fixture_id==='fixture:ground');assert.ok(source?.real);
+    assert.ok(Math.abs(source.at[2]-.27)<1e-9);
+    const actual=allLights(view).find(l=>l.isSpotLight&&l.intensity>0);assert.ok(actual);
+    assert.ok(Math.abs(actual.position.y-.27*FT)<1e-9);
+    const glow=bulb(view,'a1').find(shown);assert.ok(glow);assert.ok(Math.abs(glow.position.y-actual.position.y)<1e-9);
+  }finally{live.stop();for(const k of Object.keys(layout))delete layout[k];Object.assign(layout,saved);}
+});
 check('auto_placed_light_with_position_reaches_live_pool',async()=>{
   const saved=structuredClone(layout);
   layout.markers.find(m=>m.device_id==='a1').placed=false;

@@ -4,7 +4,7 @@ import { hostPoint } from '../twin_hosts.js';
 import { groundAt, buildingGround, edgeDistance } from '../twin_ground.js';
 import { contains } from '../twin_generator.js';
 import { objectOperation, siteRecord, siteShapeKinds, sitePoints, sitePieces } from '../objects.js';
-import { fixtureReference } from '../live/emitters.js';
+import { fixtureReference, resolveFixture } from '../live/emitters.js';
 import { shapeCentre, transformShape, shapeOperation } from './site_shapes.js';
 import { HANDLE_HIT_PX, DRAG_THRESHOLD_PX } from './picking.js';
 import { snapValue } from './snap.js';
@@ -115,7 +115,8 @@ export function createGizmo({ getPlan, getSelection, getMembers = () => [], isPi
       return [p.at[0], p.at[1], z];
     }
     if (r.roof) return [...roofPoint(p, [0, 1].map(i => p.area.reduce((n, q) => n+q[i], 0)/p.area.length)), p.plate];
-    if (r.fixture) return [p.at[0], p.at[1], p.at[2] + fixtureReference(plan, p, p.at) + (p.offset_ft || 0)];
+    if (r.fixture) return ['point', 'spot'].includes(p.shape) ? resolveFixture(p, plan).at
+      : [p.at[0], p.at[1], p.at[2] + fixtureReference(plan, p, p.at) + (p.offset_ft || 0)];
     if (r.building) { const at = hostPoint(r.building, p.host, p.offset || 0); at[2] += p.elevation || 0; return at; }
     const at = r.shape ? shapeCentre(p) : p.at;
     return [...at, groundAt(plan, ...at) + (p.elevation || 0)];
