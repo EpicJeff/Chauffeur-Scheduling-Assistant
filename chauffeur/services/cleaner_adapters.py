@@ -5,6 +5,7 @@ Roomba+ region_last_cleaned sensors carry pmap_id/region_id, not an HA
 area; resolve through that mapping, never the sensor's room/device label.
 """
 from datetime import datetime
+import math
 
 CLEAN_AREA = 16384
 UNSUPPORTED = "This robot's integration can't clean by room."
@@ -126,8 +127,10 @@ class RoombaPlus(Generic):
             raw = state['state']
             value = raw
             try:
-                warn = float(raw) <= 20
-                value = f'{raw}%'
+                number = float(raw)
+                warn = math.isfinite(number) and number <= 20
+                if math.isfinite(number):
+                    value = f'{raw}%'
             except (ValueError, TypeError):
                 warn = False
             out.append(dict(label='Tank', value=value, warn=warn))

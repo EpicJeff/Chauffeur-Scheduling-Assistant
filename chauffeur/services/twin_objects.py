@@ -238,8 +238,10 @@ def _rows(owner, name):
 
 
 def _room_ids(plan):
-    return {r.get('id') for b in _rows(plan, 'buildings') for r in _rows(b, 'rooms')} | {
-        r.get('id') for r in _rows(plan.get('site'), 'yard_rooms')}
+    if not isinstance(plan, dict):
+        return set()
+    rooms = [r for b in _rows(plan, 'buildings') for r in _rows(b, 'rooms')] + _rows(plan.get('site'), 'yard_rooms')
+    return {r['id'] for r in rooms if isinstance(r.get('id'), str)}
 
 
 def placed_objects(plan):

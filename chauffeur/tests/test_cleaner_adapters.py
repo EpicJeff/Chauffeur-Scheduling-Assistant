@@ -85,7 +85,7 @@ class CleanerAdapters(unittest.TestCase):
 
     def test_tank_percent_only_for_numeric_values(self):
         adapter = cleaner_adapters.RoombaPlus()
-        for raw, value, warn in [('empty', 'empty', False), ('15', '15%', True), ('75.5', '75.5%', False)]:
+        for raw, value, warn in [('empty', 'empty', False), ('15', '15%', True), ('75.5', '75.5%', False), ('nan', 'nan', False), ('inf', 'inf', False), ('-inf', '-inf', False)]:
             with self.subTest(raw=raw):
                 states = deepcopy(STATES); states[-1]['state'] = raw
                 self.assertEqual(adapter.care(EID, states, REGISTRY)[-1], dict(label='Tank', value=value, warn=warn))

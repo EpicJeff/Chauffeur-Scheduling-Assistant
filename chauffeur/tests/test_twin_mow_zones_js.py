@@ -325,7 +325,7 @@ check('All draws zones but preserves scene taps; Mowing arms selection',async()=
  const t=await fixture();try{
  let sceneTaps=0;const sceneTap=e=>{if(!e.defaultPrevented)sceneTaps++;};t.canvas=t.view.renderer3.domElement;
  t.canvas.addEventListener('pointerup',sceneTap);
- for(const mode of ['all',new Set(['lights','climate','energy','security','mowing'])]){
+ for(const mode of ['all',new Set(modes().map(m=>m.id).filter(id=>id!=='all'))]){
  t.effect.update(mode);await t.choose(0);assert.ok(!t.sheet() || t.sheet().hidden);
  assert.ok(t.effect.warmObjects().every(o=>o.visible));
  }

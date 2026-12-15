@@ -180,8 +180,8 @@ await test('built-in mower tiles select with a procedural thumbnail and no impor
 await test('Items equipment row invokes the mower and dock rail tools',async()=>{
  await click(panel.querySelector('[data-library-tab="items"]'));await wait();
  const equipment=grid.querySelectorAll('[data-equipment]');
- assert.deepEqual(equipment.map(n=>n.getAttribute('aria-label')),['Meter','Electric panel','Charger','Parking spot','Robot mower','Mower dock']);
- for(const tool of ['add-mower','add-mower-dock']){
+ assert.deepEqual(equipment.map(n=>n.getAttribute('aria-label')),['Meter','Electric panel','Charger','Parking spot','Robot mower','Mower dock','Robot vacuum','Robot mop','Cleaner dock']);
+ for(const tool of ['add-mower','add-mower-dock','add-robot-vacuum','add-robot-mop','add-cleaner-dock']){
   const {icon}=await import(file('static/twin/editor/icons.js'));
   assert.equal(grid.querySelector(`[data-equipment="${tool}"]`).querySelector('svg path').getAttribute('d'),icon(tool).querySelector('path').getAttribute('d'),'Items row uses the Equipment glyph');
   const rail=document.createElement('button');rail.id='rail-'+tool;document.body.append(rail);
@@ -350,7 +350,7 @@ assert.ok(Math.abs(Math.min(...ys)+added.host.v*(Math.max(...ys)-Math.min(...ys)
 await browse('materials');await browse('items');assert.equal(fetches,1);
 ok('floor drop posts a hosted item with room fractions; browsing reuses its catalog');
 const equipment=doc.getElementById('library-entries').children.filter(n=>n.dataset.equipment);
-assert.deepEqual(equipment.map(n=>n.getAttribute('aria-label')),['Meter','Electric panel','Charger','Parking spot','Robot mower','Mower dock']);
+assert.deepEqual(equipment.map(n=>n.getAttribute('aria-label')),['Meter','Electric panel','Charger','Parking spot','Robot mower','Mower dock','Robot vacuum','Robot mop','Cleaner dock']);
 assert.ok(equipment.every(n=>n.children.some(c=>c.tag==='svg')));
 let pickedEquipment=null;doc.getElementById('rail-add-charger').addEventListener('click',()=>{pickedEquipment='charger';});
 doc.getElementById('rail-add-mower').addEventListener('click',()=>{pickedEquipment='mower';});

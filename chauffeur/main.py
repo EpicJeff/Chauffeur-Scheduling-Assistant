@@ -8459,7 +8459,7 @@ def twin_cleaner_clean(object_id: str, request: Request, body: dict = Body(...),
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     targets = [eid]
     for _, _, data in calls:
-        value = data.get('entity_id', [])
+        value = data.get('entity_id') or []
         targets.extend([value] if isinstance(value, str) else value)
     control_rules.guard(request, list(dict.fromkeys(targets)))
     started = datetime.now().astimezone().isoformat()

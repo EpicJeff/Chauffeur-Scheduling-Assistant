@@ -203,7 +203,7 @@ def cleaner_sources(model, catalogue, states=None):
         states = {s['entity_id']: s for s in states}
     for source in out.values():
         eid = source['vacuum']
-        device = next((d for d in catalogue.get('devices', []) if eid and
+        device = next((d for d in (catalogue.get('devices') or []) if eid and
                        (d.get('entity_id') == eid or eid in (d.get('entities') or []))), None)
         if device:
             source['battery'] = next((e for e in (device.get('entities') or [device.get('entity_id')]) if e and e.startswith('sensor.')

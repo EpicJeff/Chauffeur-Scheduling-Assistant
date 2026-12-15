@@ -17,6 +17,7 @@ import { isEnergyEntity, houseTempUnit } from './glance.js';
 import { mappedEntities } from './energy_mapping.js';
 import { mountCars } from './cars.js';
 import { mountMowers } from './mowers.js';
+import { hasCleaners } from './cleaners.js';
 import { hasMowing } from './mow_zones.js';
 import { animateCamera as easeCamera, deviceAtLevel, LEVEL_TUNING } from '../levels.js';
 
@@ -74,6 +75,7 @@ export const layoutKey = (layout, plan = {}) => JSON.stringify([
   layout?.camera_views,
   layout?.climate_zones,
   layout?.mower_sources,
+  layout?.cleaner_sources,
   layout?.can_edit_house,
   (layout?.devices || []).map(d => [d.device_id, d.host]),
   (layout?.rooms || []).map(r => [r.building, r.room, r.level, r.yard, r.state, r.area_id, r.name, r.lights, r.polygon_world]),
@@ -138,7 +140,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   if (!layout?.available) {
     const hasFire = allEffectFixtures(view.plan).some(f => f.type === 'fire' && !f.orphaned)
       || !!view.effects?.fixtures?.some(r => r.fixture?.type === 'fire' && !r.fixture?.orphaned);
-    if (!hasFire && !hasMowing(view.plan)) return null;
+    if (!hasFire && !hasMowing(view.plan) && !hasCleaners(view.plan)) return null;
     // Keep authored effects and mowing zones viewable without HA. No poll or
     // stream is needed here; keepLive retries the normal layout later.
     const empty = {available: false, markers: [], devices: [], rooms: []};
@@ -684,7 +686,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   // Older saved rows omit Drive's fuel/range bindings. Accept those pushes
   // even when the entity had no reading in the initial state response.
   const energyEntities = () => [...mappedEntities(view.energySources?.mapping), ...mappedEntities({cars:view.energySources?.cars})];
-  const mowerEntities = () => Object.values(layout.mower_sources || {}).flatMap(sources => Object.values(sources)).filter(Boolean);
+  const robotEntities = () => [...Object.values(layout.mower_sources || {}), ...Object.values(layout.cleaner_sources || {})].flatMap(sources => Object.values(sources)).filter(Boolean);
   const waterEntities = () => waterDrives(view.plan).flatMap(({drive}) => [drive.entity, drive.sensor]).filter(Boolean);
   let waterStreamKey = JSON.stringify([...new Set(waterEntities())].sort());
   const syncWaterStream = () => {
@@ -695,7 +697,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   };
   function subscribeStates() {
     if (!subscribed || stopped || stream || typeof EventSource !== 'function') return;
-    const entities = new Set([...Object.keys(states), ...(live.glanceEntities || []), ...energyEntities(), ...mowerEntities(), ...waterEntities(), ...rows.map(row => row.entity_id), ...devices.flatMap(row => row.entities || [row.entity_id]),
+    const entities = new Set([...Object.keys(states), ...(live.glanceEntities || []), ...energyEntities(), ...robotEntities(), ...waterEntities(), ...rows.map(row => row.entity_id), ...devices.flatMap(row => row.entities || [row.entity_id]),
       ...Object.keys(layout.light_fixtures || {}), ...(layout.rooms || []).flatMap(room => room.lights || [])].filter(Boolean));
     if (!entities.size) return;
     try {

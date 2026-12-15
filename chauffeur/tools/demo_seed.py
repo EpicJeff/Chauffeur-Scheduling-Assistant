@@ -32,6 +32,7 @@ INVENTED_TEXT = frozenset((
     'Lounge speaker', 'Lounge speaker Crossfade', 'Lounge speaker Loudness', 'Demo Morning', 'The Invented Band',
     'Cloud room temperature', 'Cloud room', 'Demo ground', 'Demo cottage', 'Demo hip wing', 'Garden awning', 'Porch camera',
     'Demo sofa', 'Demo coffee table', 'Demo armchair', 'Demo floor lamp', 'Demo garden bench', 'Demo teak', 'Demo grill island RGB', 'Demo grill island RGBA', 'Stone', 'Cabinet', 'Counter', 'Demo garage sensor', 'Demo Weeping Maple',
+    'Kitchen', 'Family room', 'Hall', 'Pebble vacuum', 'Cloud mop', 'Pebble vacuum dock', 'Cloud mop dock',
     'Seat', 'Frame', 'Cushion', 'Glass', 'Clover rover', 'Clover rover dock', 'Demo ceiling fan',
     'Demo lighting pack', 'Wall sconce', 'Table lamp', 'Side table', 'Planter',
     'Demo TV', 'Body', 'Screen', 'Demo wall sconce', 'Demo twin lamp', 'Brass', 'Shade', 'Mount', 'Bulb', 'Lower bulb', 'Upper bulb',
@@ -605,6 +606,70 @@ def seed_sound(fake, *, capture_time=None):
         fake.devices.append(dict(id='demo-sound-fan', name='Demo ceiling fan', area_id='demo-living',
                                  entities=[(fan, 'on', attrs)]))
     fake.states[fan] = dict(entity_id=fan, state='on', attributes=attrs)
+
+
+def seed_cleaning_mode(fake, *, capture_time=None):
+    """Three invented ground-floor rooms and two parked robots; no real HA."""
+    _require_demo_storage('demo cleaning mode seed')
+    from services import ha_api, twin_store
+    from services.twin_model_bridge import assemble
+    plan = demo_plan()
+    building = plan['buildings'][0]
+    outline = [[0, 0], [30, 0], [30, 20], [0, 20]]
+    names = [('kitchen', 'Kitchen', [[0, 0], [15, 0], [15, 10], [0, 10]]),
+             ('family', 'Family room', [[15, 0], [30, 0], [30, 20], [15, 20]]),
+             ('hall', 'Hall', [[0, 10], [15, 10], [15, 20], [0, 20]])]
+    building.update(levels=[dict(id='L1', name='Ground', elevation=0, ceiling=9, outline=outline)],
+        rooms=[dict(id='clean-'+key, name=name, level='L1', ha_area='demo-clean-'+key, polygon=polygon)
+               for key, name, polygon in names],
+        walls=[dict(id='clean-wall-'+str(i), level='L1', **{'from':point, 'to':outline[(i+1)%4]},
+                    height=9, thickness=.5, exterior=True, state='settled') for i, point in enumerate(outline)],
+        openings=[], stairs=[], porches=[], roofs=[], roof={'sections': [], 'extensions': []})
+    plan['buildings'] = [building]
+    model = assemble(plan)[0]
+    owner = model['buildings'][0]
+    owner['items'] = []
+    for i, (key, kind, name) in enumerate([('vacuum', 'robot_vacuum', 'Pebble vacuum'), ('mop', 'robot_mop', 'Cloud mop')]):
+        dock = 'demo-cleaner-dock-'+key
+        owner['items'].extend([
+            dict(id=dock, name=name+' dock', object_kind='cleaner_dock', asset='builtin-cleaner-dock',
+                 host={'floor':'clean-hall', 'u':.25+i*.5, 'v':.8}, rotation=0),
+            dict(id='demo-cleaner-'+key, name=name, object_kind=kind, asset='builtin-'+kind.replace('_','-'),
+                 host={'floor':'clean-hall', 'u':.25+i*.5, 'v':.5}, rotation=0, dock=dock,
+                 vacuum_entity='vacuum.demo_cleaner_'+key, skip_rooms=[])])
+    twin_store.update_model(lambda before: model, 'edit', note='demo cleaning mode')
+    for key, name, _ in names:
+        fake.areas.append(dict(area_id='demo-clean-'+key, name=name, floor_id='demo-ground'))
+    stamp = ((capture_time or demo_morning())-dt.timedelta(minutes=30)).isoformat()
+    for key, name, state, battery in [('vacuum', 'Pebble vacuum', 'cleaning', '83'), ('mop', 'Cloud mop', 'docked', '95')]:
+        eid = 'vacuum.demo_cleaner_'+key
+        entities = [(eid, state, {'supported_features':16384+4+16}),
+                    ('sensor.demo_cleaner_'+key+'_battery', battery, {'device_class':'battery'})]
+        if key == 'vacuum':
+            entities.extend([('sensor.demo_cleaner_current', 'Family room', {'area_id':'demo-clean-family'}),
+                ('sensor.demo_cleaner_last_kitchen', stamp, {'region_id':'kitchen', 'pmap_id':'demo'}),
+                ('sensor.demo_cleaner_last_hall', stamp, {'region_id':'hall', 'pmap_id':'demo'}),
+                ('binary_sensor.demo_cleaner_bin', 'off', {})])
+        fake.devices.append(dict(id='demo-cleaner-device-'+key, name=name, area_id='demo-clean-hall', entities=entities))
+        for entity, value, attrs in entities:
+            fake.states[entity] = dict(entity_id=entity, state=value, attributes={'friendly_name':name, **attrs})
+    registry = ha_api.get_entity_registry
+    fake.orig.setdefault('get_entity_registry', registry)
+    def cleaner_registry(ttl=300):
+        rows = registry(ttl)
+        for row in rows:
+            if row['entity_id'].startswith('vacuum.demo_cleaner_'):
+                row.update(platform='roomba_plus', options={'vacuum': {'area_mapping': {
+                    'demo-clean-'+key: ['demo_'+key] for key, _, _ in names}}})
+            key = {'sensor.demo_cleaner_current':'current_room', 'sensor.demo_cleaner_last_kitchen':'region_last_cleaned',
+                   'sensor.demo_cleaner_last_hall':'region_last_cleaned', 'binary_sensor.demo_cleaner_bin':'bin_full'}.get(row['entity_id'])
+            if key:
+                row.update(platform='roomba_plus', translation_key=key)
+        return rows
+    ha_api.get_entity_registry = cleaner_registry
+    history = ha_api.get_history
+    fake.orig.setdefault('get_history', history)
+    ha_api.get_history = lambda eid, *args, **kw: [] if eid.startswith('vacuum.demo_cleaner_') else history(eid, *args, **kw)
 
 
 def seed_mowing_mode(fake):

@@ -126,6 +126,15 @@ class CleanerAPI(unittest.TestCase):
             self.assertEqual(guard.call_args.args[1], [EID, 'switch.helper', 'script.helper'])
         self.call.assert_not_called(); self.record.assert_not_called()
 
+    def test_null_adapter_targets_and_null_catalogue_devices(self):
+        calls = [('vacuum', 'clean_area', {'entity_id': None})]
+        with patch.object(cleaner_adapters.RoombaPlus, 'clean', return_value=calls), patch.object(control_rules, 'guard') as guard:
+            self.assertEqual(self.post([['home', 'hall']]).status_code, 200)
+            self.assertEqual(guard.call_args.args[1], [EID])
+        for devices in (None, []):
+            self.assertEqual(twin_ha.cleaner_sources(self.model, {'available': True, 'devices': devices}, {})['robot'],
+                             {'vacuum': EID, 'battery': None})
+
     def test_sources_tolerate_missing_entity_lists_and_entries(self):
         states = {'sensor.battery': dict(attributes={'device_class': 'battery'})}
         for entities in (None, [None], [None, EID, 'sensor.battery']):
