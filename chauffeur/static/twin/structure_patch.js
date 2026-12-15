@@ -8,6 +8,7 @@ import { doorRef } from './porch_doors.js';
 import { fireplaceRef } from './porch_fireplaces.js';
 import { roofInStorey, joinedSections } from './twin_roof.js';
 import { porchGutterSections } from './twin_generator.js';
+import { stairOpening } from './twin_ceilings.js';
 
 export function unionStructureScopes(...scopes) {
   const present = scopes.filter(Boolean);
@@ -35,6 +36,60 @@ const bounds = points => points?.length ? [0, 1].map(axis => [
   Math.min(...points.map(p => p[axis])), Math.max(...points.map(p => p[axis])),
 ]) : null;
 const overlaps = (a, b, pad = 0) => a && b && a.every(([lo, hi], axis) => lo <= b[axis][1] + pad && hi >= b[axis][0] - pad);
+// Clip in the opening's own frame, so a rotated stair cannot pick up a
+// distant upper wall through an oversized world-axis bounding rectangle.
+function nearOpening(opening, points, pad) {
+  if (!points?.length || points.some(p => !p)) return false;
+  const a = opening[0], b = opening[1], size = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const x = (b[0] - a[0]) / size, y = (b[1] - a[1]) / size;
+  const local = p => [(p[0] - a[0]) * x + (p[1] - a[1]) * y, -(p[0] - a[0]) * y + (p[1] - a[1]) * x];
+  const box = bounds(opening.map(local)).map(([lo, hi]) => [lo - pad, hi + pad]);
+  const poly = points.map(local);
+  for (let i = 0; i < poly.length - (poly.length === 2 ? 1 : 0); i++) {
+    const p = poly[i], q = poly[(i + 1) % poly.length];
+    let lo = 0, hi = 1;
+    for (let axis = 0; axis < 2; axis++) {
+      const delta = q[axis] - p[axis], [min, max] = box[axis];
+      if (Math.abs(delta) < 1e-10) { if (p[axis] < min || p[axis] > max) hi = -1; }
+      else { const t0 = (min - p[axis]) / delta, t1 = (max - p[axis]) / delta;
+        lo = Math.max(lo, Math.min(t0, t1)); hi = Math.min(hi, Math.max(t0, t1)); }
+    }
+    if (lo <= hi + 1e-9) return true;
+  }
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const p = poly[i], q = poly[j];
+    if ((p[1] > 0) !== (q[1] > 0) && 0 < (q[0] - p[0]) * -p[1] / (q[1] - p[1]) + p[0]) inside = !inside;
+  }
+  return points.length > 2 && inside;
+}
+// Auto railings read near-parallel walls on any storey. Clip the wall segment
+// to the flight's expanded plan rectangle, in flight coordinates (rotation
+// must not turn a distant wall into a dependency through world-axis bounds).
+function railingReadsWall(b, stair, wall) {
+  if (!stair.from || !stair.to || !wall.from || !wall.to || ['ghost', 'proposal'].includes(wall.state) || wall.kind === 'separator') return false;
+  const level = b.levels.find(l => l.id === wall.level);
+  if (!level || ['ghost', 'proposal'].includes(level.state)) return false;
+  const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], length = Math.hypot(dx, dy);
+  const wx = wall.to[0] - wall.from[0], wy = wall.to[1] - wall.from[1], size = Math.hypot(wx, wy);
+  if (!(length > 0 && size > 0 && stair.risers > 0)
+      || Math.abs((wx * dx + wy * dy) / (size * length)) < Math.cos(Math.PI / 18) - 1e-10) return false;
+  const local = p => [((p[0] - stair.from[0]) * dx + (p[1] - stair.from[1]) * dy) / length,
+    (-(p[0] - stair.from[0]) * dy + (p[1] - stair.from[1]) * dx) / length];
+  const a = local(wall.from), z = local(wall.to), pad = (wall.thickness || 0) / 2 + 4 / 12;
+  const box = [[-pad, length + pad], [-stair.width / 2 - pad, stair.width / 2 + pad]];
+  let lo = 0, hi = 1;
+  for (let axis = 0; axis < 2; axis++) {
+    const delta = z[axis] - a[axis], [min, max] = box[axis];
+    if (Math.abs(delta) < 1e-10) { if (a[axis] < min - 1e-9 || a[axis] > max + 1e-9) return false; }
+    else {
+      const first = (min - a[axis]) / delta, last = (max - a[axis]) / delta;
+      lo = Math.max(lo, Math.min(first, last)); hi = Math.min(hi, Math.max(first, last));
+      if (lo > hi + 1e-9) return false;
+    }
+  }
+  return true;
+}
 const validSection = s => !!s.id && s.rect?.length === 4 && s.rect.every(Number.isFinite) && Number.isFinite(s.plate);
 const sectionBounds = s => !validSection(s) ? null : bounds((s.area || [[s.rect[0], s.rect[1]], [s.rect[2], s.rect[1]],
   [s.rect[2], s.rect[3]], [s.rect[0], s.rect[3]]]).map(p => roofPoint(s, p)));
@@ -429,7 +484,21 @@ export function structurePatch(before, after, stretched = null) {
     const touchesRoof = (explicitRoofEdit || roofGeometryChanged) && stair.from && stair.to
       && (b.roof?.sections || []).some(s => roofs.has(s.id)
         && overlaps(bounds([stair.from, stair.to]), sectionReadBounds(b, s), (stair.width || 3) / 2 + 1 + maxOverhang(s)));
-    if (!touchesStorey && !touchesRoof) continue;
+    const touchesRailing = stair.railing && [stair.railing.left ?? 'auto', stair.railing.right ?? 'auto'].includes('auto')
+      && (b.walls || []).some(w => walls.has(w.id) && railingReadsWall(b, stair, w));
+    const guardUpper = stair.railing?.guard === true && stair.from && stair.to
+      && b.levels.find(l => l.elevation === stair.rise_to && !['ghost', 'proposal'].includes(l.state));
+    const opening = guardUpper && stairOpening(stair, 0, {start: lower.elevation, elevation: guardUpper.elevation});
+    const touchesGuard = opening?.length && (
+      (b.walls || []).some(w => {
+        if (!walls.has(w.id) || ['ghost', 'proposal'].includes(w.state) || w.kind === 'separator') return false;
+        const level = b.levels.find(l => l.id === w.level), height = guardUpper.elevation + 3;
+        return level && !['ghost', 'proposal'].includes(level.state) && level.elevation <= height
+          && height <= level.elevation + (w.height || level.ceiling || 8)
+          && nearOpening(opening, [w.from, w.to], (w.thickness || 0) / 2 + 4 / 12);
+      })
+      || (b.rooms || []).some(r => rooms.has(r.id) && r.level === guardUpper.id && nearOpening(opening, r.polygon, .5)));
+    if (!touchesStorey && !touchesRoof && !touchesRailing && !touchesGuard) continue;
     owners.add(stair.id || `stair:${index}`);
     affected.add(lower.id);
     for (const id of affected) if (id != null) { levels.add(id); owners.add(`floor:${id}`); }

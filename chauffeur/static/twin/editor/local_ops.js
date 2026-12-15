@@ -116,6 +116,14 @@ export function stairProblem(building, stair, previous = null) {
   if (rise < run * Math.tan(20 * Math.PI / 180) - EPS) return 'Make the stair shorter (minimum pitch is 20 degrees).';
   if (!['solid', 'closed', 'open'].includes(Object.hasOwn(stair, 'style') ? stair.style : 'solid')) return 'Choose solid, closed or open stairs.';
   if (!['full', 'headroom'].includes(Object.hasOwn(stair, 'opening') ? stair.opening : 'full')) return 'Choose a full or head-clearance opening.';
+  if (Object.hasOwn(stair, 'railing') && stair.railing !== null) {
+    const r = stair.railing;
+    if (!r || typeof r !== 'object' || Array.isArray(r)
+      || Object.keys(r).some(k => !['look', 'left', 'right', 'guard'].includes(k))
+      || Object.hasOwn(r, 'look') && !['posts', 'wood_spindles', 'metal_spindles', 'knee_wall'].includes(r.look)
+      || ['left', 'right'].some(k => Object.hasOwn(r, k) && !['auto', 'wall', 'open', 'none'].includes(r[k]))
+      || Object.hasOwn(r, 'guard') && typeof r.guard !== 'boolean') return 'Choose a railing look and sides.';
+  }
   const flights = [...(building.stairs || []).filter(s => s.id !== stair.id), stair];
   for (const [rule, message] of [['solid', 'Use closed or open for a stair above another flight.'], ['foot', 'The foot of this stair is over the opening below.']]) {
     for (const flight of flights) for (const other of flights) {
