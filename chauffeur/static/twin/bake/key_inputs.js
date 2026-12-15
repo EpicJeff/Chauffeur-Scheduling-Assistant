@@ -8,8 +8,8 @@ import { porchFireplace } from '../porch_fireplaces.js';
 // generated receiving geometry changes (including changes outside atlas.js).
 export const ATLAS_VERSION = 'reach-atlas-13';
 export const ATLAS_WORKER_VERSION = 'atlas-worker-reach-13';
-// Below-plate and low-plate gable clipping changes receiving/occluding geometry; rebake once.
-export const BAKE_GENERATOR_VERSION = 'gable-below-plate-1';
+// Door leaves left the lightmap atlas for model grid lighting; rebake once.
+export const BAKE_GENERATOR_VERSION = 'real-doors-1';
 
 // The freshness fast path can reuse a persisted bake before hashing geometry.
 // Keep the current stamp for open porches; only screened/railed houses

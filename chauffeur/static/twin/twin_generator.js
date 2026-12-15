@@ -2228,8 +2228,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             }
             if (tier !== 'low' && hinges[i] === 'left' && hinges[i + 1] === 'right') {
               const depth = (exterior ? 1.75 : 1.375) / 12;
-              openingBox('door', centre + leafWidth / 2, h.v0 + leafHeight / 2,
+              const astragal = openingBox('door', centre + leafWidth / 2, h.v0 + leafHeight / 2,
                 1.5 / 12, leafHeight, depth + 2 * .25 / 12);
+              astragal.geometry.userData.bakeExcluded = true;
             }
           }
         } else if (h.kind === 'garage') {

@@ -155,6 +155,8 @@ export function buildDoorLeaf({ width, height, style = 'six_panel', exterior = t
   }
   for (const [part, geometries] of parts) {
     const geometry = mergeGeometries(geometries);
+    // Tier-dependent leaves and hardware use the model lighting grid.
+    geometry.userData.bakeExcluded = true;
     geometries.forEach(g => g.dispose());
     const mesh = new THREE.Mesh(geometry, material(part));
     mesh.userData.part = part;

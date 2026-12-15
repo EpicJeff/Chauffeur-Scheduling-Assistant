@@ -16,6 +16,52 @@ const styles=['six_panel','two_panel','three_panel','four_panel','five_panel','f
 const glazed=s=>['full_lite','half_lite','fifteen_lite'].includes(s);
 const material=part=>new THREE.MeshStandardMaterial({name:part});
 const make=(opts={})=>D.buildDoorLeaf({width:3,height:6.67,material,...opts});
+await test('all_door_geometries_use_model_lighting_on_every_tier',()=>{
+ for(const style of styles)for(const tier of ['high','medium','low'])for(const exterior of [true,false]){
+  const door=make({style,tier,exterior});
+  assert.ok(door.children.length);
+  for(const mesh of door.children)assert.equal(mesh.geometry.userData.bakeExcluded,true,`${style} ${tier} ${exterior} ${mesh.userData.part}`);
+ }
+});
+await test('merged_doors_leave_atlas_keep_frames_and_receive_grid_lighting',async()=>{
+ const {gridLayout}=await import(file('static/twin/bake/grid_layout.js'));
+ const {encodeGridChunk}=await import(file('static/twin/bake/grid_chunk.js'));
+ const {mountModelLighting}=await import(file('static/twin/bake/model_lighting.js'));
+ const {modelOccluderMeshes}=await import(file('static/twin/bake/model_occluder_meshes.js'));
+ const keys=[];
+ for(const tier of ['high','medium','low']){
+  const p=fixture(),b=p.buildings[0];p.buildings=[b];
+  b.openings=[{id:'single',level:'L1',wall:'L1w0',kind:'door',at:6,width:3,sill:0,head:7,door_style:'six_panel',state:'settled'},
+   {id:'double',level:'L1',wall:'L1w0',kind:'door',at:16,width:6,sill:0,head:7,panels:2,door_style:'six_panel',state:'settled'}];
+  const out=G.buildTwin(p,kit(),tier,{viewing:true});await out.ready;out.root.updateMatrixWorld(true);
+  const doors=meshes(out).filter(o=>['door','door_hardware'].includes(o.material.name));
+  assert.ok(doors.length);assert.ok(doors.every(o=>o.userData.merged));
+  for(const o of doors){assert.equal(o.geometry.userData.bakeExcluded,true);assert.equal(A.atlasMesh(o),false);}
+  const receivers=meshes(out).filter(A.atlasMesh);
+  for(const part of ['window_frame','casing'])assert.ok(receivers.some(o=>
+   o.userData.snapRanges?.some(r=>['single','double'].includes(r.pieceId)&&r.part===part)),`${part} stays a receiver`);
+  assert.ok(receivers.every(o=>![].concat(o.material).some(m=>['door','door_hardware'].includes(m.name))));
+  const counts=doors.map(o=>o.geometry.attributes.position.count);
+  keys.push(A.buildAtlas(out.root,p,layout).key);
+  assert.deepEqual(doors.map(o=>o.geometry.attributes.position.count),counts,'atlas binding preserves every door vertex');
+  const occluders=modelOccluderMeshes(out.root,p,new THREE.Vector3(3,2,3),100);
+  for(const id of ['single','double'])assert.ok(occluders.some(o=>
+   o.userData.modelCopyId===`opening:a:${id}`&&o.userData.part==='door'),'door leaves still occlude the bake');
+  const grid=gridLayout(p),lamp={device:'door-lamp',absolute:true,at:[10,2,6],range:30};
+  const bytes=await encodeGridChunk({layoutHash:grid.hash,device:lamp.device,emitters:1,
+   indices:Uint32Array.from({length:grid.count},(_,i)=>i),values:new Uint8Array(grid.count).fill(254)});
+  const scene=new THREE.Scene();scene.add(out.root);
+  const lighting=mountModelLighting({scene,plan:p,renderer3:{domElement:{parentElement:new EventTarget()}},render(){}},
+   {manifest:{key:keys.at(-1),lights:{[lamp.device]:{grid:'chunk',gridLayout:grid.hash,fill:[.2]}}},layout:grid,
+    fresh:[lamp.device],tints:new Map(),lights:[lamp],api:async()=>new Response(bytes)});
+  await lighting.update([lamp.device]);
+  for(const o of doors){const indices=o.geometry.attributes.mvBrick;
+   assert.ok(indices,`${tier} ${o.material.name} accepted by model lighting`);
+   assert.ok(indices.array.every(i=>i>0),`${tier} all door vertices receive grid lighting`);}
+  lighting.stop();
+ }
+ assert.equal(new Set(keys).size,1,`door atlas keys differ: ${keys.join(', ')}`);
+});
 const tris=g=>g.children.reduce((n,o)=>n+(o.geometry.index?.count??o.geometry.attributes.position.count)/3,0);
 const primitives=opts=>{const rows=[];globalThis.captureDoorParts=(part,gs)=>gs.forEach(g=>{
  g.computeBoundingBox();rows.push({part,type:g.type,parameters:g.parameters,box:g.boundingBox.clone(),geometry:g.clone()});

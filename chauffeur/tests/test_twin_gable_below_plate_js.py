@@ -177,10 +177,10 @@ await test('low-plate L2 flush gable wall clears windows while keeping upper att
 });
 
 await test('bake generator version advances and invalidates wall-roof-cap-1 manifests', () => {
-  assert.equal(BAKE_GENERATOR_VERSION, 'gable-below-plate-1');
+  assert.equal(BAKE_GENERATOR_VERSION, 'real-doors-1');
   const plan = { schema: 'chauffeur.twin.plan/2', units: 'ft', site: {}, materials: {}, buildings: [lowPlateGableBuilding()] };
   const current = keyInputs({ plan });
-  assert.equal(current.generator, 'gable-below-plate-1');
+  assert.equal(current.generator, 'real-doors-1');
   const oldManifest = { ...current, generator: 'wall-roof-cap-1' };
   assert.equal(sameKeyInputs(oldManifest, current), false, 'old wall-roof-cap-1 manifest must read stale');
   assert.equal(sameKeyInputs(current, keyInputs({ plan: structuredClone(plan) })), true, 'identical plan stays fresh');
