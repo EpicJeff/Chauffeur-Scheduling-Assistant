@@ -1561,7 +1561,7 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
             else:
                 if reason := stair_path_shape_problem(op['path']):
                     raise Refused(reason)
-                path = deepcopy(op['path'])
+                path = [_point(p) for p in op['path']]
                 piece['from'], piece['to'] = path[0], path[-1]
                 if len(path) >= 3:
                     piece['path'] = path

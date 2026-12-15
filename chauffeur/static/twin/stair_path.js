@@ -38,6 +38,7 @@ function strip(stair) {
 }
 
 export function stairPolygonOverlap(a,b) {
+  if (!a || a.length<3 || !b || b.length<3) return 0;
   let poly=b;
   for (let i=0;i<a.length;i++) {
     const p=a[i],q=a[(i+1)%a.length], dist=r=>(q[1]-p[1])*(r[0]-p[0])-(q[0]-p[0])*(r[1]-p[1]);
@@ -55,8 +56,11 @@ export function stairPolygonOverlap(a,b) {
 function resolve(stair,start) {
   const path=stair.path;
   if (path!=null) { const problem=stairPathShapeProblem(path); if (problem) return [null,problem]; }
+  const rise=stair.rise_to-start;
+  if (rise<=0) return [null,'The stair must reach above its starting level.'];
+  const n=stair.risers>0?stair.risers:Math.ceil(rise/(7.5/12));
   if (path==null || path.length<3) return [{flights:[{leg:0,from:stair.from,to:stair.to,length:distance(stair.from,stair.to),
-    risers:stair.risers,base:start,top:stair.rise_to}],landings:[]},null];
+    risers:n,base:start,top:stair.rise_to}],landings:[]},null];
   const half=stair.width/2,legs=[];
   for (let i=0;i<path.length-1;i++) {
     const a=path[i],b=path[i+1],size=distance(a,b),dir=a.map((v,k)=>(b[k]-v)/size);
@@ -64,7 +68,8 @@ function resolve(stair,start) {
     if (length< -1e-6 || ((i===0 || i===path.length-2) && length<=1e-6)) return [null,SHORT];
     legs.push({leg:i,from:a.map((v,k)=>v+dir[k]*first),to:b.map((v,k)=>v-dir[k]*last),length,dir});
   }
-  const flights=legs.filter(l=>l.length>1e-6).map(({dir,...f})=>f), n=stair.risers;
+  if (legs.some((l,i)=>i && l.length<=1e-6 && legs[i-1].length<=1e-6)) return [null,SHORT];
+  const flights=legs.filter(l=>l.length>1e-6).map(({dir,...f})=>f);
   if (n<flights.length) return [null,RISERS];
   const total=flights.reduce((n,f)=>n+f.length,0),targets=flights.map(f=>n*f.length/total);
   const shares=targets.map(t=>Math.max(1,Math.floor(t+1e-9))), sum=()=>shares.reduce((a,b)=>a+b,0);

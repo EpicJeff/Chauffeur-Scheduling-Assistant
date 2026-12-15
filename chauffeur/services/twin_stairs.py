@@ -54,6 +54,8 @@ def move_stair_path(stair, a, b):
 
 def _path_overlap(a, b):
     """Area of two clockwise convex footprints, mirrored without THREE in JS."""
+    if len(a) < 3 or len(b) < 3:
+        return 0
     poly = b
     for i, p in enumerate(a):
         q = a[(i+1) % len(a)]
@@ -78,9 +80,15 @@ def _stair_path(stair, start):
         problem = stair_path_shape_problem(path)
         if problem:
             return None, problem
+    rise = stair['rise_to'] - start
+    if rise <= 0:
+        return None, 'The stair must reach above its starting level.'
+    n = stair.get('risers') or 0
+    if n <= 0:
+        n = math.ceil(rise / (7.5 / 12))
     if path is None or len(path) < 3:
         return {'flights': [{'leg': 0, 'from': stair['from'], 'to': stair['to'],
-                            'length': _path_distance(stair['from'], stair['to']), 'risers': stair['risers'],
+                            'length': _path_distance(stair['from'], stair['to']), 'risers': n,
                             'base': start, 'top': stair['rise_to']}], 'landings': []}, None
     half, legs = stair['width']/2, []
     for i, (a, b) in enumerate(zip(path, path[1:])):
@@ -92,8 +100,9 @@ def _stair_path(stair, start):
             return None, PATH_SHORT
         legs.append({'leg': i, 'from': [a[k]+direction[k]*first for k in (0, 1)],
                      'to': [b[k]-direction[k]*last for k in (0, 1)], 'length': length, 'dir': direction})
+    if any(a['length'] <= 1e-6 and b['length'] <= 1e-6 for a, b in zip(legs, legs[1:])):
+        return None, PATH_SHORT
     flights = [{k:v for k,v in leg.items() if k != 'dir'} for leg in legs if leg['length'] > 1e-6]
-    n = stair['risers']
     if n < len(flights):
         return None, PATH_RISERS
     total = sum(f['length'] for f in flights)
@@ -204,7 +213,7 @@ def pair_blocked(building, stair, other, rule):
     start, below = levels.get(stair['level']), levels.get(other['level'])
     if start is None or below is None or not below < start <= other['rise_to']:
         return False
-    holes = (stair_footprint(other, below) if other.get('path') else
+    holes = (stair_footprint(other, below) if len(other.get('path') or ()) >= 3 else
              [stair_opening(other, cut={'start': below, 'elevation': start})])
     if not any(holes):
         return False

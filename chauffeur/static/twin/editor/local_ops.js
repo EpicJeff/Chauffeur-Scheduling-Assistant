@@ -111,12 +111,16 @@ const cross = (a, b) => a[0] * b[1] - a[1] * b[0];
 // checks its footprint against real walls before the gizmo draws it there.
 export function stairProblem(building, stair, previous = null) {
   const level = building.levels.find(l => l.id === stair.level), start = level?.elevation || 0;
-  const rise = stair.rise_to - start, d = delta(stair.to, stair.from), run = Math.hypot(...d);
+  const rise = stair.rise_to - start;
   if (rise <= 0) return 'The stair must reach above its starting level.';
+  stair = { ...stair, risers: Math.ceil(rise / (7.5 / 12)) };
   if (stair.path != null) {
     const problem = stairPathProblem(stair, start);
     if (problem) return problem;
-  } else {
+  }
+  if (!(stair.path?.length >= 3)) {
+    if (stair.path?.length === 2) stair = { ...stair, from: stair.path[0], to: stair.path[1] };
+    const run = Math.hypot(...delta(stair.to, stair.from));
     if (rise > run + EPS) return 'Make the stair longer (maximum pitch is 45 degrees).';
     if (rise < run * Math.tan(20 * Math.PI / 180) - EPS) return 'Make the stair shorter (minimum pitch is 20 degrees).';
   }
@@ -160,7 +164,7 @@ function stairPairBlocked(building, stair, other, rule) {
   if (stair.id === other.id || [stair, other].some(s => ['ghost', 'proposal'].includes(s.state))) return false;
   const start = building.levels.find(l => l.id === stair.level)?.elevation, below = building.levels.find(l => l.id === other.level)?.elevation;
   if (!(below < start && start <= other.rise_to)) return false;
-  const holes = other.path ? stairFootprint(other, below) : [stairOpening(other, 0, { start: below, elevation: start })];
+  const holes = other.path?.length >= 3 ? stairFootprint(other, below) : [stairOpening(other, 0, { start: below, elevation: start })];
   if (rule === 'solid') return (stair.style || 'solid') === 'solid'
     && stairFootprint(stair, start).some(poly => holes.some(hole => stairPolygonOverlap(poly, hole) > 1e-6));
   const flight = stairFlights(stair, start)?.flights[0];
