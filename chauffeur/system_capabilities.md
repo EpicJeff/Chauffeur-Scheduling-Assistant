@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1148 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1149 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1149 (2026-12-15, node + server tests and Chrome looks on an invented three-storey demo, NOT device-verified; no rebake for existing stairs): more options for stairs, piece 1. Closed stairs, floor openings cut only for head clearance, and flights stacked directly above each other.**
+
+Design `docs/design/stair-options.md`; plan `docs/design/stair-options-plan.md` Tasks 1-3.
+
+- **Closed style** (`static/twin/twin_stairs.js`). `style: closed` beside `solid` and `open`: treads with a 1 in nosing, risers, two stringers clipped between the lower floor and the upper floor, and a finished underside (ceiling role). Treads and risers sit between the stringers, no coplanar faces. New material slot `stair_riser` (`surface_kinds.js`, House Materials "Porch and stairs", falls back to trim). New stairs drawn in the editor default to closed; stored stairs keep their style.
+- **Opening above** (`stair.opening`: `full` | `headroom`; absent = full, stored only when `headroom`). Headroom cuts each floor the flight passes through from where the nosing line plus 6 ft 8 in meets that slab's underside: `u0 = (elevation - 0.8 - 80/12 - start - step) / pitch - nosing` (`twin_ceilings.js` `stairNosingLine`/`stairOpening`, mirrored in `services/twin_stairs.py`). The floor stays under the rest of the flight; room ceilings below are cut at the next floor's elevation so they meet the slab hole; a sloped soffit starts at the trimmed edge. New stairs default to headroom.
+- **Head clearance** (`twin_stairs.js` `headClearance`). The stair card (shelf and selection card) shows the lowest clear height over the flight, to the slabs above (room `floor_offset_ft` included) or a flight above; under 6 ft 8 in it is a warning, not a refusal; nothing above reads "Unobstructed".
+- **Stacked flights.** A flight may sit directly over another on the storey below. Server (`services/twin_model_ops.py` via `twin_stairs.py`) and local mirror (`editor/local_ops.js`) refuse a flight whose foot lands in the lower flight's opening, or whose body overlaps a solid lower flight; unchanged legacy pairs are exempt. A lower flight's stairwell ceiling never covers or cuts through the flight above.
+- **Agent.** `house_design` stair fields document `style closed|solid|open` and `opening full|headroom` (schema did not grow).
+- **Cost.** A closed 15-riser flight is 33 parts, 404 triangles; treads, risers and stringers merge into the level's existing batches (+0 draws when batched, +1 if no trim batch exists), underside joins the ceiling batch. Headroom openings only change slab cut polygons. No new programs, samplers or passes. Building and bake keys change only for closed or headroom stairs, so existing houses do not rebake.
+- **Demo shots** (opt-in) `twin-stairs-stacked` (closed, headroom) and `twin-stairs-stacked-before` (solid, full openings): an invented three-storey box with the front wall left off.
+- **Tests:** `test_twin_stairs_js.py`, `test_twin_stairwell_ceilings_js.py`, `test_twin_stair_editor_js.py`, `test_twin_stair_ceiling_field.py`, `test_twin_stairs.py`, `test_twin_house_materials_panel_js.py`, `test_twin_building_reuse_js.py`, `test_twin_surface_kinds.py`, `test_demo_capture.py`.
 
 **v2.499.1148 (2026-12-15, server + node tests and Chrome looks on an invented demo cottage, NOT device-verified or tried on a real robot; the owner's robots have no HA map yet): robot cleaners serve the rooms on their Home Assistant map.**
 

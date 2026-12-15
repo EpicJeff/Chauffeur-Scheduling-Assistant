@@ -3148,6 +3148,8 @@ try {
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
         inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-window-types')
+        at = inventory.index('twin-porch-screened')
+        inventory[at:at] = ['twin-stairs-stacked', 'twin-stairs-stacked-before']
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-robot-mower')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-zone-editor')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-cleaning-map')
