@@ -57,7 +57,7 @@ try {
         assert {r['name'] for r in rooms} == {'Kitchen', 'Family room', 'Hall'}
         adapter = cleaner_adapters.adapter_for(vacuum['vacuum_entity'], ha_api.get_entity_registry())
         assert adapter.clean_support(vacuum['vacuum_entity'], ha_api.get_states(), ha_api.get_entity_registry())['supported']
-        assert set(adapter.last_cleaned(vacuum['vacuum_entity'], ha_api.get_states(), ha_api.get_entity_registry())) == {'demo-clean-kitchen', 'demo-clean-hall'}
+        assert set(adapter.last_cleaned(vacuum['vacuum_entity'], ha_api.get_states(), ha_api.get_entity_registry())) == {'demo-clean-kitchen'}
         assert adapter.current_area(vacuum['vacuum_entity'], ha_api.get_states(), ha_api.get_entity_registry()) == 'demo-clean-family'
         from fastapi.testclient import TestClient
         from services import storage
@@ -66,8 +66,8 @@ try {
             response = TestClient(main.app).get('/api/house/twin/cleaners/demo-cleaner-vacuum/rooms', headers=headers)
             assert response.status_code == 200, response.text
             info = response.json()
-            assert info['done'] == 2 and info['of'] == 3, info
-            assert sorted(r['state'] for r in info['rooms']) == ['done', 'done', 'now'], info
+            assert info['done'] == 1 and info['of'] == 2, info
+            assert sorted(r['state'] for r in info['rooms']) == ['done', 'now'], info
         assert not fake.calls
         assert 'twin-cleaning-live' in demo.OPT_IN_SHOTS
         assert 'twin-cleaning-live' in demo.SURFACE_LABELS
@@ -87,7 +87,8 @@ try {
             rooms = client.get('/api/house/twin/cleaners/demo-cleaner-vacuum/rooms', headers=headers).json()
         assert len(path['points']) == 15, path
         robot = next(p for p in model['buildings'][0]['items'] if p['id'] == 'demo-cleaner-vacuum')
-        assert all(abs(a-b) < 1e-9 for a,b in zip(path['points'][0][1:], [robot['map_anchor']['x'], robot['map_anchor']['y']]))
+        dock = next(p for p in model['buildings'][0]['items'] if p['id'] == robot['dock'])
+        assert all(abs(a-b) < 1e-9 for a,b in zip(path['points'][0][1:], [dock['map_anchor']['x'], dock['map_anchor']['y']]))
         live_state = next(s for s in ha_api.get_states() if s['entity_id'] == 'device_tracker.demo_cleaner_pose')
         assert path['points'][-1][1:] == [live_state['attributes'][axis] * .001 for axis in ('x_mm', 'y_mm')]
         assert not any(r['state'] == 'done' for r in rooms['rooms']), rooms
@@ -105,8 +106,8 @@ try{
  c.draw(new Set(['cleaning']));await wait(0);c.draw(new Set(['cleaning']));
  const pose=c.pose('demo-cleaner-vacuum');assert.equal(pose.tracking,true);assert.ok(Math.abs(pose.x-22)<.01 && Math.abs(pose.y-12)<.01,JSON.stringify(pose));
  assert.ok(c.room({building:'synth-house',room:'clean-kitchen'}).label.includes('cleaned '),'Kitchen done from path');
- assert.ok(c.room({building:'synth-house',room:'clean-hall'}).label.includes('not yet'));
- c.open('demo-cleaner-vacuum');await wait(0);assert.ok(document.querySelector('[data-cleaner-card]').textContent.includes('1 of 3 rooms done today'));
+ assert.equal(c.room({building:'synth-house',room:'clean-hall'}),null,'unmapped Hall has no cleaning tint');
+ c.open('demo-cleaner-vacuum');await wait(0);assert.ok(document.querySelector('[data-cleaner-card]').textContent.includes('1 of 2 rooms done today'));
  const line=t.view.scene.children.find(o=>o.userData.cleanerPath);assert.ok(line.visible);assert.equal(line.geometry.drawRange.count,15);
  const tail=line.geometry.attributes.position,tailIndex=line.geometry.drawRange.count-1;
  assert.ok(Math.abs(tail.getX(tailIndex)/FT-pose.x)<1e-5 && Math.abs(-tail.getZ(tailIndex)/FT-pose.y)<1e-5,'history/live line ends at robot');
@@ -125,13 +126,55 @@ try{
  console.log('CPU viewer Cleaning fixture: keys '+before.keys.size+' -> '+after.keys.size+', draws '+before.draws+' -> '+after.draws+'; upfront warmed keys '+warmed.size+' -> '+new Set([...warmed,...after.keys]).size+' (no editor outline seed)');
 
 
- const robot=t.view.plan.buildings[0].items.find(o=>o.id==='demo-cleaner-vacuum');robot.map_rotation_deg=null;t.host.dispatchEvent(new Event('twinrebuilt'));c.draw(new Set(['cleaning']));
+ const dock=t.view.plan.buildings[0].items.find(o=>o.id==='demo-cleaner-dock-vacuum');dock.map_rotation_deg=null;t.host.dispatchEvent(new Event('twinrebuilt'));c.draw(new Set(['cleaning']));
  assert.ok(c.room({building:'synth-house',room:'clean-kitchen'}).label.includes('not yet'),'guessed rotation never marks a room done');
  console.log('ok live demo endpoint, robot pose, floor path, fixed-only coverage card and labels');
 }finally{c?.stop();t.cleanup();}
 """
         assert run(live_driver, {'plan':flatten(model), 'path':path, 'rooms':rooms, 'source':source,
                                 'states':{s['entity_id']:s for s in ha_api.get_states()}, 'now':seed.demo_morning().isoformat()}) == 0
+        assert 'twin-cleaning-upstairs' in demo.OPT_IN_SHOTS
+        assert 'twin-cleaning-upstairs' in demo.SURFACE_LABELS
+        fake.devices.clear(); fake.states.clear(); fake.areas.clear()
+        seed.seed_cleaning_upstairs(fake)
+        model = twin_store.current_model()
+        robot = next(p for p in twin_objects.placed_objects(model) if p['id'] == 'demo-cleaner-vacuum')
+        from services import cleaner_floors
+        docks = cleaner_floors.robot_docks(model, robot)
+        assert len(docks) == 2
+        assert all('map_anchor' in p for p in twin_objects.placed_objects(model) if p['id'] in {d['dock'] for d in docks})
+        assert 'map_anchor' not in robot
+        with fixed_clock(seed.demo_morning()), patch.object(twin_store, 'published_model', return_value=model):
+            body = TestClient(main.app).get('/api/house/twin/cleaners/demo-cleaner-vacuum/rooms', headers=headers).json()
+        assert body['floor']['dock'] == 'demo-cleaner-dock-upstairs', body
+        assert body['floor']['by'] == 'room'
+        registry, states = ha_api.get_entity_registry(), ha_api.get_states()
+        assert cleaner_adapters.adapter_for(robot['vacuum_entity'], registry).last_map(robot['vacuum_entity'], states, registry)[0] == 'demo2'
+        assert {'clean-study','clean-landing'} <= {r['room'] for r in body['rooms']}
+        upstairs_driver = r"""
+const {buildTwin,mergeStatic}=await import(file('static/twin/twin_generator.js'));
+const {mountCleaners}=await import(file('static/twin/live/cleaners.js'));
+const t=await rig({devices:[]});t.live.stop();let c;
+try{
+ const model=buildTwin(config.plan,{materials:{}},'low',{viewing:true});await model.ready;mergeStatic(model.root);
+ t.view.plan=config.plan;t.view.scene.clear();t.view.scene.add(model.root);
+ const nodes={};model.root.traverse(o=>{if(o.userData.twinRobot)nodes[o.userData.pieceId]=o;});
+ const robot=nodes['demo-cleaner-vacuum'],dock=nodes['demo-cleaner-dock-upstairs'],parent=robot.parent;
+ const live={layout:()=>({available:true,cleaner_sources:{'demo-cleaner-vacuum':{position:config.source}}}),peek:()=>config.states,stale:()=>false};
+ c=mountCleaners({view:t.view,live,now:()=>Date.parse(config.now),request:async path=>path.includes('/path')?{points:[]}:config.rooms});
+ c.draw(new Set(['cleaning']));await wait(0);c.draw(new Set(['cleaning']));
+ model.groups.levels['synth-house:L1'].visible=false;c.draw(new Set(['cleaning']));
+ for(let n=robot;n;n=n.parent)assert.ok(n.visible,'upstairs robot must survive authored downstairs floor hiding');
+ assert.equal(robot.parent,parent,'floor switches never reparent a robot');
+ assert.ok(Math.abs(robot.getWorldPosition(new THREE.Vector3()).y-dock.getWorldPosition(new THREE.Vector3()).y)<1e-6);
+ model.groups.levels['synth-house:L2'].visible=false;c.draw(new Set(['cleaning']));assert.equal(robot.visible,false);
+ model.groups.levels['synth-house:L2'].visible=true;c.draw(new Set(['cleaning']));assert.equal(robot.visible,true);
+ console.log('ok generated upstairs robot follows dock visibility without reparenting');
+}finally{c?.stop();t.cleanup();}
+"""
+        source = cleaner_adapters.adapter_for(robot['vacuum_entity'], registry).position_source(robot['vacuum_entity'], states, registry)
+        assert run(upstairs_driver, {'plan': flatten(model), 'rooms': body, 'source': source,
+                                    'states': {s['entity_id']: s for s in states}, 'now': seed.demo_morning().isoformat()}) == 0
     finally:
         fake.uninstall()
 print('ok cleaning demo seed and actual rooms endpoint')
@@ -140,8 +183,8 @@ print('ok cleaning demo seed and actual rooms endpoint')
 import ast
 tree = ast.parse(Path(demo.__file__).read_text(encoding='utf-8'))
 capture = next(n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == '_capture_pages')
-shot = next(n for n in ast.walk(capture) if isinstance(n, ast.If) and isinstance(n.test, ast.Compare)
-            and isinstance(n.test.left, ast.Constant) and n.test.left.value == 'twin-cleaning-mode')
+shot = next(n for n in ast.walk(capture) if isinstance(n, ast.For) and isinstance(n.iter, ast.Tuple)
+            and any(isinstance(v, ast.Constant) and v.value == 'twin-cleaning-mode' for v in n.iter.elts))
 waits = [n for n in ast.walk(shot) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
          and n.func.attr == 'wait_for_function' and n.args and isinstance(n.args[0], ast.Constant)]
 loaded_wait = next(n for n in waits if 'cleaned ' in n.args[0].value)
@@ -160,7 +203,7 @@ window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}]},stats:()=>({tria
 assert.equal(surface({shot:'twin-cleaning-mode'}).ready,true,'initial ready does not depend on its previous false value');
 assert.equal(loaded(),false,'synthetic room chips are not readiness');
 assert.equal(surface({shot:'twin-cleaning-mode',final:true}).ready,false);
-await wait(0);labels=[{textContent:'Kitchen · cleaned 7:42'},{textContent:'Hall · cleaned 7:42'},{textContent:'Family room · cleaning now'}];
+await wait(0);labels=[{textContent:'Kitchen \u00b7 cleaned 7:42'},{textContent:'Family room \u00b7 cleaning now'}];
 assert.equal(loaded(),true);assert.equal(surface({shot:'twin-cleaning-mode',final:true}).ready,true);
 console.log('ok executed initial/final cleaning capture readiness and async room predicate');
 """

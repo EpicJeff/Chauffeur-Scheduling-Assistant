@@ -23,18 +23,30 @@ export const hasHostedTilt = record => !!(record && ['item', 'anchor'].includes(
 export const objectKind = (piece, collection) => piece.object_kind || (collection === 'planting' || ['tree', 'shrub'].includes(piece.kind) ? 'plant' : 'furniture');
 export const objectReferenceChoices = (plan, kind) => [
   ['', 'None'], ...[...['planting', 'furniture'].flatMap(name => plan?.site?.[name] || []),
-    ...(plan?.buildings || []).flatMap(b => b.items || [])]
-    .filter(piece => piece.id && piece.object_kind === kind && piece.state !== 'ghost')
+    ...(plan?.buildings || []).flatMap(b => [...b.items || [], ...b.anchors || []])]
+    .filter(piece => piece.id && (Array.isArray(kind) ? kind : [kind]).includes(piece.object_kind) && piece.state !== 'ghost')
     .map(piece => [piece.id, piece.name || piece.id])];
+export function objectPinHint(plan, piece, field) {
+  if (field === 'map_anchor' && piece.object_kind === 'cleaner_dock' && !piece.map_anchor) {
+    const robots = [...(plan?.site?.furniture || []), ...(plan?.buildings || []).flatMap(b => [...b.items || [], ...b.anchors || []])]
+      .filter(p => p.id && p.state !== 'ghost' && ['robot_vacuum', 'robot_mop'].includes(p.object_kind));
+    const linked = robots.filter(p => piece.robot && p.id === piece.robot || piece.id && p.dock === piece.id);
+    if (linked.some(p => p.vacuum_entity)) return 'Pins itself the next time it docks with the house view open.';
+    if (!linked.length) return 'Link a robot, then it pins itself when it docks.';
+  }
+  if (field === 'gps_anchor' && !piece.gps_anchor && piece.mower_entity)
+    return piece.dock ? 'Pins itself the next time it docks with the house view open.'
+      : 'Link a dock, then it pins itself the next time it docks with the house view open.';
+}
 export function propertyFields(piece, collection) {
   const s = schema();
   const fields = { ...s.common, ...s.kinds[objectKind(piece, collection)], ...(collection === 'planting' ? s.kinds.plant : {}) };
   if (!(collection === 'planting' && piece.preset && !piece.asset?.startsWith('import-'))) {
     delete fields.height; delete fields.seed;
   }
-  if (['robot_vacuum','robot_mop'].includes(objectKind(piece, collection))) {
+  if (['robot_vacuum','robot_mop','cleaner_dock'].includes(objectKind(piece, collection))) {
     const first = {};
-    for (const key of ['name', 'vacuum_entity', 'dock']) if (key in fields) first[key] = fields[key];
+    for (const key of ['name', 'vacuum_entity', 'dock', 'robot', 'map_anchor', 'map_rotation_deg', 'map_mirror']) if (key in fields) first[key] = fields[key];
     return { ...first, ...fields };
   }
   return fields;

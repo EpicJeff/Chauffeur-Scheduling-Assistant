@@ -759,7 +759,7 @@ const registries = ['pieces', 'pieceBounds', 'pickObjects', 'roofSurfaces'];
 export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   opts.glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.scale.setScalar(FT);
-  const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), levels: {} };
+  const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), cleaners: new THREE.Group(), levels: {} };
   for (const [name, group] of Object.entries(groups)) if (group.isGroup) { group.name = name; root.add(group); }
   groups.gableCut.visible = false;
   const fireplaceModelFrames = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map();
@@ -819,7 +819,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     const reuseMaterials = old && !old.model.degraded && old.finishes === inputs.finishes ? old.model.materials : opts.reuseMaterials;
     const entry = { id: b.id, key, inputs: inputs.fixed, finishes: inputs.finishes,
       model: reuse ? old.model : generateTwin({ ...plan, buildings: [b] }, kit, tier, { ...bOpts, reuseMaterials }) };
-    entry.domains = reuse ? old.domains : Object.fromEntries(['roof', 'gableFull', 'gableCut', 'lights'].map(name => [name, [...entry.model.groups[name].children]]));
+    entry.domains = reuse ? old.domains : Object.fromEntries(['roof', 'gableFull', 'gableCut', 'lights', 'cleaners'].map(name => [name, [...entry.model.groups[name].children]]));
     next.buildings.set(b.id, entry); (reuse ? reused : rebuilt).push(b.id);
     // References are safe to copy now; scene ownership stays untouched until
     // twin_view's asynchronous work and revision check have both completed.
@@ -1421,7 +1421,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   const root = new THREE.Group(); root.scale.setScalar(FT);
   const pieces = new BuildingRegistry(), pieceBounds = new BuildingRegistry(), pickObjects = new BuildingRegistry(), roofSurfaces = new BuildingRegistry(), mergeGroups = [], ghostBatches = [];
   const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), fireplaceModelFrames = new Map(), pendingFireplaceModels = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map(), porchesWithSides = new Set();
-  const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), levels: {} };
+  const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), cleaners: new THREE.Group(), levels: {} };
   for (const [id, group] of Object.entries(groups)) if (group.isGroup) { group.name = id; root.add(group); }
   const materialKitFor = refs => materialKitWithRefs(kit, refs);
   const materials = material(() => new Map([...(reuseMaterials || [])].filter(([, m]) => currentMaterial(m, manifest(kit)))));
@@ -1567,7 +1567,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const base = buildingBase(plan, b);
     const levelKey = id => `${b.id}:${id}`;
     // Every independently switchable domain gets the same rigid placement.
-    for (const id of ['roof', 'gableFull', 'gableCut', 'lights', ...b.levels.map(l => l.id)]) {
+    for (const id of ['roof', 'gableFull', 'gableCut', 'lights', 'cleaners', ...b.levels.map(l => l.id)]) {
       const key = levelKey(id);
       if (levels[id] && !groups.levels[key]) {
         groups.levels[key] = new THREE.Group(); groups.levels[key].name = key; root.add(groups.levels[key]);
@@ -1579,7 +1579,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       g.rotation.y = (b.rotation || 0) * Math.PI / 180;
       g.userData.buildingId = b.id; g.userData.levelKey = levels[id] ? key : null;
       (groups[id] || groups.levels[key]).add(g);
-      if (id !== 'lights') mergeGroups.push(g);
+      if (!['lights', 'cleaners'].includes(id)) mergeGroups.push(g);
     }
     ordered.forEach(l => { levelElevations[levelKey(l.id)] = base + l.elevation; });
     const wallFull = {}, wallCut = {};
@@ -6173,7 +6173,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (box.isEmpty() || pieceBounds.has(key)) continue;
         pieceBounds.set(key, { box: box.clone(), group, data });
         // Foundation ownership supports patch replacement; it adds no new pick.
-        if (data.kind === 'foundation') continue;
+        if (data.kind === 'foundation' || viewing && group === local.cleaners) continue;
         const size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
         const wall = b.walls.find(w => w.id === data.pieceId);
         let geometry, outlinePositions;
@@ -6268,6 +6268,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     });
     for (const [key, { data }] of records) if (data.ghost) ghostBatches.push(batchGhost(root, pieces.get(key), ghost, ghostEdges));
     const models = new Map(), lateItems = new Map(), itemGroups = new Map();
+    const cleanerGroup = local.cleaners;
     const jobs = (b.items || []).filter(item => (!patch || patch.children.has(item.id)) && item.asset && objectShown(item, showAnchors || !!editableLevel)).map(async item => {
       const asset = item.asset.replace(/^polyhaven:/, '');
       let point, source;
@@ -6291,8 +6292,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const proxy = pickObjects.get(key);
         if (proxy) { proxy.removeFromParent(); proxy.geometry.dispose(); pickObjects.delete(key); }
         for (const object of pieces.get(key) || []) {
-          const parent = object.parent; object.removeFromParent(); object.geometry?.dispose();
-          if (parent && parent !== holder && !parent.children.length) parent.removeFromParent();
+          let parent = object.parent; object.removeFromParent(); object.geometry?.dispose();
+          while (parent && parent !== holder && parent !== cleanerGroup
+              && parent !== itemGroups.get(level.id) && parent !== local[level.id] && !parent.children.length) {
+            const ancestor = parent.parent; parent.removeFromParent(); parent = ancestor;
+          }
         }
         if (ghostUpdate) { ghostBatches.splice(ghostBatches.indexOf(ghostUpdate), 1); ghostUpdate = null; }
         holder.clear(); holder.removeFromParent();
@@ -6300,7 +6304,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (!itemGroups.has(level.id)) {
           const group = new THREE.Group(); local[level.id].add(group); itemGroups.set(level.id, group);
         }
-        const group = source && !late ? itemGroups.get(level.id) : holder;
+        // A cleaner can travel to another storey/building. Give it a stable
+        // building frame outside the authored level's visibility mask from
+        // the start; the live controller follows its current dock's mask.
+        const mobileCleaner = source && viewing && item.state !== 'ghost'
+          && ['robot_vacuum', 'robot_mop'].includes(item.object_kind);
+        const group = mobileCleaner ? cleanerGroup : source && !late ? itemGroups.get(level.id) : holder;
         if (group === holder) local[level.id].add(holder);
         if (source) {
           const model = source;
