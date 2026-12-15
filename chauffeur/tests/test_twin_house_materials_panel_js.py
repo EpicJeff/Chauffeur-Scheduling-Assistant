@@ -44,6 +44,55 @@ await test('grass_choice_load_save_refusal_read_only_and_disposal',async()=>{
  fail=false;editable=false;const before=calls.length;await fire(choice,'change');assert.equal(calls.length,before);
  editable=true;owned.forEach(row=>row.dispose());await fire(choice,'change');assert.equal(calls.length,before);
 });
+await test('lawn_species_picks_save_grass_type_but_load_and_sliders_do_not',async()=>{
+ const {plan,building}=make(),host=document.createElement('div'),calls=[],errors=[],owned=[];
+ let fail=false;
+ houseMaterialsShelf(host,building,{getPlan:()=>plan,getKit:()=>({}),library,ownSlot:row=>owned.push(row),
+  canEdit:()=>true,op:async o=>{if(o.op==='set_yard_look')plan.site.look={lawn:o.values};},
+  report:e=>errors.push(e.message),settingsRequest:async(path,method,body,area)=>{
+   calls.push({path,method,body,area});if(method==='PUT'&&fail)throw Error('Species grass refused');
+   return {lawn:{grass_type:'cool'}};
+  }});
+ const settle=()=>new Promise(r=>setTimeout(r,0));
+ const puts=()=>calls.filter(c=>c.method==='PUT');
+ try {
+  await settle();assert.equal(puts().length,0,'loading must not save grass type');
+  const card=host.querySelector('[data-yard-look="lawn"]'),choice=host.querySelector('[name="lawn_grass_type"]');
+  await click(byText(card,'Zoysia'));await settle();
+  assert.deepEqual(puts(),[{path:'weather-sources',method:'PUT',body:{lawn_grass_type:'warm'},area:'twin'}]);
+  assert.equal(choice.value,'warm');assert.equal(choice.disabled,false);
+  await click(byText(card,'Bermuda'));await settle();assert.equal(puts().length,1,'same type skips save');
+  const slider=card.querySelector('[name="lawn_cut"]');slider.value='.4';await fire(slider,'input');await fire(slider,'change');await settle();
+  assert.equal(puts().length,1,'slider must not save grass type');
+  await click(byText(card,'Kentucky bluegrass'));await settle();
+  assert.equal(puts().length,2);assert.deepEqual(puts().at(-1).body,{lawn_grass_type:'cool'});assert.equal(choice.value,'cool');
+  choice.value='warm';await fire(choice,'change');await settle();assert.equal(choice.value,'warm','manual override stays usable');
+  fail=true;await click(byText(card,'Kentucky bluegrass'));await settle();
+  assert.equal(choice.value,'warm','failed species save restores saved manual override');
+  assert.deepEqual(errors,['Species grass refused']);assert.match(textOf(host),/Could not save lawn grass type/);
+ } finally { owned.forEach(row=>row.dispose()); }
+});
+await test('lawn_species_pick_waits_for_pending_manual_grass_save',async()=>{
+ const {plan,building}=make(),host=document.createElement('div'),puts=[],owned=[];
+ let release;
+ houseMaterialsShelf(host,building,{getPlan:()=>plan,getKit:()=>({}),library,ownSlot:row=>owned.push(row),
+  canEdit:()=>true,op:async()=>{},settingsRequest:async(path,method,body)=>{
+   if(method==='PUT'){
+    puts.push(body);
+    if(puts.length===1)await new Promise(r=>{release=r;});
+   }
+   return {lawn:{grass_type:'cool'}};
+  }});
+ const settle=()=>new Promise(r=>setTimeout(r,0));
+ try {
+  await settle();const choice=host.querySelector('[name="lawn_grass_type"]');
+  choice.value='warm';const manual=fire(choice,'change');await settle();assert.ok(release);
+  const species=click(byText(host.querySelector('[data-yard-look="lawn"]'),'Kentucky bluegrass'));
+  await settle();release();await manual;await species;await settle();
+  assert.deepEqual(puts,[{lawn_grass_type:'warm'},{lawn_grass_type:'cool'}]);
+  assert.equal(choice.value,'cool');assert.equal(choice.disabled,false);
+ } finally { release?.();owned.forEach(row=>row.dispose()); }
+});
 await test('panel_lists_every_kind_once',()=>{
  const {host}=make(),slots=host.querySelectorAll('[data-material-slot]');
  assert.equal(slots.length,PANEL_ROLES.length+KINDS.length+7);

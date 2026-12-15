@@ -24,6 +24,7 @@ export const SPECIES_WIDTH_MM = {
   kentucky_bluegrass: 3, perennial_ryegrass: 3, fine_fescue: 1, tall_fescue: 6,
   bermuda: 2, zoysia: 3, st_augustine: 9, centipede: 4,
 };
+export const WARM_SEASON_SPECIES = ['bermuda', 'zoysia', 'st_augustine', 'centipede'];
 // Radii per tier (plan feet): full density inside `near`, no blades past `far`.
 // The tier never caps near density.
 export const FIELD_TIERS = {
@@ -172,8 +173,9 @@ export const ringOwns = (ring, distance) => distance >= ring.inner && distance <
 // Whether level L walks this cell at all.
 export const inLevel = (ix, iy, level) => cellLevel(ix, iy) >= level;
 
-// Visible blocks of one level. cam: {x, y} plan feet and `lift`, the camera's
-// height above the highest lawn ground (0 when below it). inView(x0, y0, x1, y1)
+// Visible blocks of one level. cam: {x, y} plan feet, `lift`, the smallest
+// camera-to-root vertical offset for outer reach, and optional `liftMax`, the
+// largest offset for inner skips (defaults to lift). inView(x0, y0, x1, y1)
 // is the caller's frustum test on the block's plan rectangle. When `out`
 // (Int32Array or Float32Array) is given, writes [ix0, iy0, ...] pairs into it
 // and returns the pair count without allocating; otherwise returns a new array.
@@ -184,7 +186,8 @@ export function levelBlocks(layout, level, cam, inView = () => true, out = null)
   const res = typed ? null : [];
   const maxPairs = typed ? (out.length >> 1) : 0;
   let count = 0;
-  const lift2 = Math.max(0, cam.lift || 0) ** 2;
+  const lift = Math.max(0, cam.lift || 0), lift2 = lift ** 2;
+  const liftMax2 = Math.max(lift, cam.liftMax ?? lift) ** 2;
   if (lift2 >= outer * outer) return typed ? 0 : res;
   const reach = Math.sqrt(outer * outer - lift2);
   const bx0 = Math.max(0, Math.floor((cam.x - reach - origin[0]) / block)), bx1 = Math.min(Math.ceil(cells[0] / span) - 1, Math.floor((cam.x + reach - origin[0]) / block));
@@ -196,7 +199,7 @@ export function levelBlocks(layout, level, cam, inView = () => true, out = null)
     if (near2 >= outer * outer) continue;
     // Farthest corner inside the inner radius: every cell belongs to a finer level.
     const fx = Math.max(cam.x - x0, x1 - cam.x), fy = Math.max(cam.y - y0, y1 - cam.y);
-    if (inner && fx * fx + fy * fy + lift2 < inner * inner) continue;
+    if (inner && fx * fx + fy * fy + liftMax2 < inner * inner) continue;
     if (!inView(x0, y0, x1, y1)) continue;
     if (typed) {
       if (count < maxPairs) {

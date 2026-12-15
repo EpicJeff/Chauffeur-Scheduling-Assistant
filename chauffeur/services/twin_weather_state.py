@@ -234,13 +234,16 @@ def season_payload(record, grass_type, usable):
 
 
 def advance_season(record, forcing, now, grass_type, latitude, usable):
-    """Bounded hourly observations and a rate-limited lawn, in the ground row.
+    """Bounded hourly observations and lawn dormancy, in the ground row.
 
     One last observation per UTC hour (rain is any rain in that hour). Do not
     invent overnight history or fill outages. Missing/corrupt/old extensions
     start with the calendar even when the slice 3 ground fields are valid.
+    A grass-type switch (including legacy records) jumps to its new target;
+    weather changes within the same type move at the two-week pace.
     """
     valid = _valid_season(record, now)
+    switched = not valid or record.get('grass_type') != grass_type
     hour = int(now // 3600)
     temps = {h: t for h, t in record['temperature_hours'] if hour - 239 <= h <= hour} if valid else {}
     rain = {h for h in record['rain_hours'] if hour - 239 <= h <= hour} if valid else set()
@@ -257,20 +260,22 @@ def advance_season(record, forcing, now, grass_type, latitude, usable):
     if usable and len(temps) >= 72:
         avg = sum(temps.values()) / len(temps)
         if grass_type == 'warm':
-            # Warm grass has a green/dormant latch. A newly selected warm
-            # lawn must not inherit cool grass's .3/.6 stress target.
-            target = 1. if valid and record['lawn_target'] == 1 else 0.
+            # Between thresholds keep the last warm target, or the calendar
+            # for a newly selected warm lawn. Sustained cold needs no frost.
+            if not switched:
+                target = record['lawn_target']
             if avg > 18.3:
                 target = 0.
-            elif avg < 12.8 and frost == cycle:
+            elif avg < 10 or avg < 12.8 and frost == cycle:
                 target = 1.
         else:
             target = .6 if avg >= 29.4 and len(rain) < 6 else .3 if avg < 0 else 0.
-    dormancy = record['lawn_dormancy'] if valid else target
-    step = (now - record['season_updated']) / (14 * 86400) if valid else 0.
+    dormancy = target if switched else record['lawn_dormancy']
+    step = (now - record['season_updated']) / (14 * 86400) if not switched else 0.
     dormancy += max(-step, min(step, target - dormancy))
     return {'temperature_hours': sorted([h, t] for h, t in temps.items()), 'rain_hours': sorted(rain),
-            'frost_cycle': frost, 'lawn_target': target, 'lawn_dormancy': dormancy, 'season_updated': now}
+            'frost_cycle': frost, 'lawn_target': target, 'lawn_dormancy': dormancy,
+            'season_updated': now, 'grass_type': grass_type}
 
 
 def _temperature(value, unit):

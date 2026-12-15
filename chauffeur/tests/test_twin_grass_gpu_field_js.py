@@ -189,6 +189,68 @@ await test('build_creates_one_level_mesh_per_ring_with_divisor_256_and_one_lawn_
   }
 });
 
+await test('sloped_yard_full_disk_blocks_and_placed_clumps_are_not_truncated', () => {
+  const plan = {units: 'ft', buildings: [], site: {
+    lot: square(0, 0, 120),
+    terraces: [{id: 'slope', polygon: square(0, 0, 120), height: 0,
+      rise_ft: [0, 15, 15, 0], blend: 0}],
+    look: {lawn: {type: 'st_augustine'}},
+  }};
+  const src = lawnMat(), field = B.buildGrass(plan, kit(), 'high', src);
+  try {
+    assert.equal(field.bladesPerClump, 9, 'default width adds canopy coverage blades');
+    assert.equal(F.lawnDensity({}), 600);
+    assert.equal(field.groundRange.min, 0);
+    assert.ok(field.groundRange.max > 14.9 && field.groundRange.max <= 15);
+    field.mesh.scale.setScalar(FT);
+    field.mesh.updateMatrixWorld(true);
+    const camera = new THREE.OrthographicCamera(-80 * FT, 80 * FT, 80 * FT, -80 * FT, .1, 500);
+    camera.position.set(60 * FT, 24 * FT, -60 * FT);
+    camera.up.set(0, 0, -1);
+    camera.lookAt(60 * FT, 0, -60 * FT);
+    camera.updateMatrixWorld(true);
+    camera.updateProjectionMatrix();
+    // The initial buffers reserve the smallest species clump (3 blades).
+    // Also exercise the density slider, whose capacity uses the live 9-blade layout.
+    for (const density of [600, 1800]) {
+      if (density !== 600) {
+        plan.site.look.lawn.blades_per_sqft = density;
+        L.applyYardLook(field.mesh, plan);
+      }
+      field.update(1, null, 180, camera);
+
+      const camLocal = camera.position.clone().applyMatrix4(field.mesh.matrixWorld.clone().invert());
+      const lo = field.groundRange.min - .04, hi = field.groundRange.max - .04;
+      const camPlan = {x: camLocal.x, y: -camLocal.z,
+        lift: Math.max(0, camLocal.y - hi, lo - camLocal.y),
+        liftMax: Math.max(Math.abs(camLocal.y - lo), Math.abs(camLocal.y - hi))};
+      assert.ok(camPlan.lift < field.layout.levels[1].inner);
+      assert.ok(camPlan.liftMax >= field.layout.levels[1].inner, 'level 1 has no inner skip hole');
+      const frustum = new THREE.Frustum().setFromProjectionMatrix(
+        new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      const box = new THREE.Box3(), cellsPerBlock = F.BLOCK_CELLS ** 2;
+      let placed = 0;
+      const expectedBlocks = field.levels.map((mesh, lv) => {
+        const pad = field.blockPad(lv);
+        const inView = (x0, y0, x1, y1) => {
+          box.min.set(x0 - pad, lo, -y1 - pad);
+          box.max.set(x1 + pad, hi + field.clumpHeight, -y0 + pad);
+          box.applyMatrix4(field.mesh.matrixWorld);
+          return frustum.intersectsBox(box);
+        };
+        placed += F.levelBlocks(field.layout, lv, camPlan, () => true).length / 2 * cellsPerBlock;
+        return F.levelBlocks(field.layout, lv, camPlan, inView).length / 2;
+      });
+      assert.equal(field.placedClumps(), placed, `density ${density}: placedClumps includes every unculled block`);
+      assert.deepEqual(field.levels.map(mesh => mesh.count / cellsPerBlock), expectedBlocks,
+        `density ${density}: every level uploads every visible block`);
+    }
+  } finally {
+    disposeObject(field.mesh);
+    src.dispose();
+  }
+});
+
 await test('update_fills_blocks_matching_levelBlocks_and_has_no_allocation_growth_over_100_updates', () => {
   const plan = make(), src = lawnMat();
   const field = B.buildGrass(plan, kit(), 'high', src);
@@ -205,7 +267,7 @@ await test('update_fills_blocks_matching_levelBlocks_and_has_no_allocation_growt
 
     const inv = field.mesh.matrixWorld.clone().invert();
     const camLocal = camera.position.clone().applyMatrix4(inv);
-    const camPlan = {x: camLocal.x, y: -camLocal.z, lift: Math.max(0, camLocal.y - field.groundRange.max)};
+    const camPlan = {x: camLocal.x, y: -camLocal.z, lift: Math.max(0, camLocal.y - field.groundRange.max + 0.04, field.groundRange.min - 0.04 - camLocal.y), liftMax: Math.max(Math.abs(camLocal.y - field.groundRange.min + 0.04), Math.abs(camLocal.y - field.groundRange.max + 0.04))};
     const frustum = new THREE.Frustum().setFromProjectionMatrix(
       new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
     );
@@ -504,7 +566,7 @@ await test('block_culling_covers_deformed_blades_for_ortho_top_camera_with_and_w
       );
       const inv = field.mesh.matrixWorld.clone().invert();
       const camLocal = cam.position.clone().applyMatrix4(inv);
-      const camPlan = {x: camLocal.x, y: -camLocal.z, lift: Math.max(0, camLocal.y - field.groundRange.max)};
+      const camPlan = {x: camLocal.x, y: -camLocal.z, lift: Math.max(0, camLocal.y - field.groundRange.max + 0.04, field.groundRange.min - 0.04 - camLocal.y), liftMax: Math.max(Math.abs(camLocal.y - field.groundRange.min + 0.04), Math.abs(camLocal.y - field.groundRange.max + 0.04))};
 
       let missed = 0;
       let checkedBlocks = 0;
