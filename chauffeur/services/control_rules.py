@@ -585,11 +585,11 @@ def check(who: Who, entity_ids: Iterable[str], settings: dict | None = None, *, 
         return Decision(False, None, (), 'Home Assistant could not answer that request.')
 
 
-def guard(request, entity_ids: Iterable[str]) -> None:
+def guard(request, entity_ids: Iterable[str], *, states: dict | None = None) -> None:
     """Consume identity only for an action, returning the shared HTTP refusal."""
     from fastapi import HTTPException
 
-    decision = check(who_from_request(request.headers, request.query_params), entity_ids)
+    decision = check(who_from_request(request.headers, request.query_params), entity_ids, states=states)
     if not decision.allowed:
         raise HTTPException(status_code=403, detail={
             'message': decision.message, 'needs': decision.needs, 'kinds': decision.kinds,
