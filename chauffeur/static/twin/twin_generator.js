@@ -369,33 +369,43 @@ function clipRoofGeometry(geometry, covers, options) {
   const clipper = createSectionClipper(covers, options);
   if (!clipper) return geometry;
   const attrs = Object.entries(geometry.attributes), p = geometry.attributes.position;
-  const indices = geometry.index?.array || Array.from({length:p.count}, (_,i)=>i);
-  const cuts=new Map();
-  for (let t=0;t<indices.length;t+=3) {
-    const tri=[0,1,2].map(k=>{const i=indices[t+k];return [p.getX(i),-p.getZ(i),p.getY(i)];});
-    const cut=clipper(...tri);
-    if(cut!==null)cuts.set(t,cut);
+  const indices = geometry.index?.array, count = indices?.length ?? p.count;
+  const cuts = new Array(count / 3), tri = [new Float64Array(3), new Float64Array(3), new Float64Array(3)];
+  let changed = false, vertexCount = 0;
+  for (let t = 0; t < count; t += 3) {
+    for (let k = 0; k < 3; k++) {
+      const i = indices ? indices[t+k] : t+k, v = tri[k];
+      v[0] = p.getX(i); v[1] = -p.getZ(i); v[2] = p.getY(i);
+    }
+    const cut = clipper(tri[0], tri[1], tri[2]);
+    if (cut === null) { vertexCount += 3; continue; }
+    changed = true;
+    const vertices = [];
+    for (const poly of cut) for (let j = 1; j + 1 < poly.length; j++) {
+      const a = poly[0], b = poly[j], c = poly[j+1];
+      if (Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])) < 2e-10) continue;
+      vertices.push(a, b, c);
+    }
+    cuts[t/3] = vertices; vertexCount += vertices.length;
   }
-  if(!cuts.size)return geometry;
-  const output = Object.fromEntries(attrs.map(([name])=>[name,[]]));
-  for (let t=0;t<indices.length;t+=3) {
-    const ids=[indices[t],indices[t+1],indices[t+2]], cut=cuts.get(t);
-    if(!cut){
-      for(const i of ids)for(const [name,attr] of attrs)for(let k=0;k<attr.itemSize;k++)output[name].push(attr.getComponent(i,k));
-      continue;
+  if (!changed) return geometry;
+  // The output size is known. Write attributes once into their final buffers.
+  for (const [name, attr] of attrs) {
+    const size = attr.itemSize, output = new Float32Array(vertexCount * size);
+    const read = attr.normalized ? (i,k) => attr.getComponent(i,k) : (i,k) => attr.array[i*size+k];
+    let cursor = 0;
+    for (let t = 0; t < count; t += 3) {
+      const a = indices ? indices[t] : t, b = indices ? indices[t+1] : t+1, c = indices ? indices[t+2] : t+2;
+      const cut = cuts[t/3];
+      if (cut === undefined) {
+        for (let j = 0; j < 3; j++) for (let k = 0; k < size; k++) output[cursor++] = read(j===0?a:j===1?b:c,k);
+      } else for (const [u,v] of cut) for (let k = 0; k < size; k++)
+        output[cursor++] = (1-u-v)*read(a,k)+u*read(b,k)+v*read(c,k);
     }
-    for (const poly of cut) for (let j=1;j+1<poly.length;j++) {
-      const [a,b,c]=[poly[0],poly[j],poly[j+1]];
-      if (Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]))<2e-10) continue;
-      for (const [u,v] of [a,b,c]) for (const [name,attr] of attrs) for (let k=0;k<attr.itemSize;k++)
-        output[name].push((1-u-v)*attr.getComponent(ids[0],k)+u*attr.getComponent(ids[1],k)+v*attr.getComponent(ids[2],k));
-    }
+    geometry.setAttribute(name,new THREE.Float32BufferAttribute(output,size,attr.normalized));
   }
   geometry.setIndex(null);
-  // Each caller supplies one material. Extrusion/box groups refer to the old
-  // index layout and must not become extra draws after triangle subdivision.
   geometry.clearGroups();
-  for (const [name,attr] of attrs) geometry.setAttribute(name,new THREE.Float32BufferAttribute(output[name],attr.itemSize,attr.normalized));
   geometry.boundingBox=null;geometry.boundingSphere=null;
   return geometry;
 }
@@ -1897,6 +1907,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       return faces.length?clipRoofGeometry(geometry,covers,{...options,faces}):geometry;
     };
+    const supportedCoverSections = allSections.filter(isSupported);
     const records = new Map(), wallProfiles = new Map(), porchColumnBounds = new Map(), roomCoverBounds = new Map();
     const setProxyCover = (proxy, cover, box) => {
       if (cover.equals(box)) { delete proxy.userData.coverPositions; return; }
@@ -1920,12 +1931,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             : parents ? (roofLevel(activeSurface)?.elevation ?? first.elevation)
             : (activeSurface?.floor ?? levels[activeSurface?.level]?.elevation ?? first.elevation);
           const candidates = parents ? allSections.filter(s=>s!==(wallRoofContext?.surface || activeSurface) && !dormerParentsBySection?.get(s)) : allSections;
-          const forceSupport=new Set(parents || []);
+          const forceSupport=parents ? new Set(parents) : null;
           clipToRoofs(geometry,candidates,{baseZ,forceSupport});
           // Ordinary walls already use the all-section envelope in limits(),
           // including gable carry/contact ownership. Keep those fitted buffers.
           const unfitted=wallRoofContext?.fitted
-            ? candidates.filter(isSupported) : candidates;
+            ? (parents ? candidates.filter(isSupported) : supportedCoverSections) : candidates;
           if (!parents) clipToRoofs(geometry,unfitted,{keep:'below',baseZ,
             thickness:wall?.08:ROOF_THICKNESS,tuck:wall?0:.05,
             wallSpan:wallRoofContext?.span});
@@ -2109,7 +2120,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         span:{from:[from[0]+(profile.offset||0)*(to[1]-from[1])/length,
           from[1]-(profile.offset||0)*(to[0]-from[0])/length],
           normal:[-(to[1]-from[1])/length,(to[0]-from[0])/length],half:thickness/2},
-        topZ:elevation+Math.max(top(0),top(length/2),top(length)),
         parents:dormerParentsBySection?.get(activeSurface)};
       const ghostOpenings = holes.filter(h => h.state === 'ghost');
       holes = holes.filter(h => h.state !== 'ghost');
@@ -2204,9 +2214,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           parts[normal.getY(i) > .9 ? 'top' : 'side'].push(i, i + 1, i + 2);
         for (const [face, indices] of Object.entries(parts)) if (indices.length) {
           const part = new THREE.BufferGeometry();
-          for (const [name, attr] of Object.entries(geo.attributes))
-            part.setAttribute(name, new THREE.Float32BufferAttribute(indices.flatMap(i =>
-              Array.from({ length: attr.itemSize }, (_, c) => attr.getComponent(i, c))), attr.itemSize));
+          for (const [name, attr] of Object.entries(geo.attributes)) {
+            const size = attr.itemSize, values = new Float32Array(indices.length * size);
+            let cursor = 0;
+            for (const i of indices) for (let k = 0; k < size; k++)
+              values[cursor++] = attr.normalized ? attr.getComponent(i,k) : attr.array[i*size+k];
+            part.setAttribute(name, new THREE.Float32BufferAttribute(values, size));
+          }
           mesh(group, part.applyMatrix4(matrix), face === 'top'
             ? plain('viewing_wall_top', '#a6a59b') : material, null, null, face === 'top' ? {} : ref, side || face);
         }
@@ -3530,7 +3544,28 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           return direction > 0 ? poly : poly.reverse();
         });
       });
-      const rawSteps = supported ? [] : stepFaces(sections, { section: index, exclude, wallCover, visible: roofLayers });
+      const skirtRunsAt = (index, axis, sign) => {
+        const s = sections[index], along = 1 - axis, level = roofLevel(s);
+        if (!['gable', 'hip'].includes(s.kind)) return null;
+        const polys = outlines.get(level?.id) || [];
+        if (!polys.length) return null;
+        // Sample just inside the bearing wall to disambiguate outline vertices.
+        const line = s.rect[axis + (sign > 0 ? 2 : 0)] - sign * 1e-7;
+        const runs = [];
+        for (const poly of polys) {
+          const cuts = [];
+          for (let i = 0; i < poly.length; i++) {
+            const a = poly[i], b = poly[(i + 1) % poly.length];
+            if ((a[axis] > line) !== (b[axis] > line))
+              cuts.push(a[along] + (line - a[axis]) / (b[axis] - a[axis]) * (b[along] - a[along]));
+          }
+          cuts.sort((a,b) => a-b);
+          for (let i = 0; i + 1 < cuts.length; i += 2) runs.push([cuts[i], cuts[i+1]]);
+        }
+        return runs;
+      };
+      const rawSteps = supported ? [] : stepFaces(sections, { section: index, exclude, wallCover,
+        skirtRuns: skirtRunsAt, visible: roofLayers });
       const steps = dormerParents ? clipTrianglesAboveSections(rawSteps, dormerParents) : rawSteps;
       if (steps.length) mesh(roofGroup, roofGeometry(steps), mat('siding'));
       // Clip standing seams to each face triangle, running down its gradient.

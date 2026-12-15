@@ -39,7 +39,7 @@ if(!input.plan){
   keep:'below',baseZ:0,thickness:.08,tuck:0,wallSpan:{from:[0,0],normal:[1,0],half:.25}});
  assert.equal(clip([0,1,0],[0,9,20],[0,9,0]),null,'abutting roof cannot clip a wall without spanning its thickness');
 }
-const houses=input.plan?.buildings||P.fixtures();let failed=0;
+const houses=input.plan?.buildings||(input.fixture?P.fixtures().filter(b=>b.id===input.fixture):P.fixtures());let failed=0;
 if(input.cost){
  const {disposeObject}=await import(file('static/twin/twin_library.js'));
  const batches=out=>{const r={};out.root.traverse(o=>{if(o.isMesh&&!o.layers.isEnabled(31)&&(o.geometry.index?.count??o.geometry.attributes.position.count))r[o.material?.name]=(r[o.material?.name]||0)+1;});return r;};
@@ -80,6 +80,17 @@ for(const b of houses){
   const budget={gable:[12,7],hip:[10,7],shed:[10,7],valley:[13,7],screens:[9,7],flush:[10,7],mid:[10,7],'hip-dormer':[10,7],'upper-wall':[13,9]}[b.id];
   const measured=P.cost(out,ms);if(budget)assert.ok(measured.draws<=budget[0]&&measured.materials<=budget[1],'clipping stays in existing draw/material budgets');
   const rows=P.triangles(out,b);
+  if(b.id==='corner-skirt'){
+   const before=B.buildTwin({buildings:[b],site:{},materials:{}},{materials:{}},'low',{viewing:true});await before.ready;
+   const siding=o=>P.triangles(o,b).filter(r=>r.kind==='roof'&&r.pieceId==='upper'&&r.material==='siding');
+   const boxArea=(o,x0,x1)=>P.areaInBox(siding(o),[x0,13.329,10.6],[x1,13.331,19.51]);
+   const oldOutside=boxArea(before,37.0001,38.01),outside=boxArea(out,37.0001,38.01);
+   const oldInside=boxArea(before,14.33,36.9999),inside=boxArea(out,14.33,36.9999);
+   console.log(JSON.stringify({cornerSkirt:{oldOutside,outside,oldInside,inside}}));
+   assert.ok(oldOutside>.1,'exact wall-free corner reproduces hanging skirt');
+   assert.ok(outside<1e-5,'own storey outline excludes rake-overhang skirt');
+   assert.ok(oldInside>.1&&Math.abs(inside-oldInside)<oldInside*.01,'inside skirt area conserved within 1%');
+  }
   if(b.id==='underside-skirt'){
    const siding=rows.filter(r=>r.kind==='roof'&&r.material==='siding');
    const area=P.areaInBox(siding,[37.5,12.9,10.6],[38.1,13.999,19.5]);
@@ -130,6 +141,8 @@ if __name__ == '__main__':
     payload = {'root': ROOT.as_posix(), 'diagnostic': '--diagnostic' in sys.argv,
                'areaDiff': '--area-diff' in sys.argv, 'cost': '--cost' in sys.argv or '--cost-large' in sys.argv,
                'costLarge': '--cost-large' in sys.argv, 'starting': starting}
+    if '--fixture' in sys.argv:
+        payload['fixture'] = sys.argv[sys.argv.index('--fixture') + 1]
     if '--house' in sys.argv:
         path = Path(sys.argv[sys.argv.index('--house') + 1])
         sys.path.insert(0, str(ROOT))

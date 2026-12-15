@@ -37,7 +37,7 @@ export function fixtures() {
   upper.roof.sections.push({...upper.roof.sections[0],id:'upper-roof',roof:'upper-roof',plate:20,level:'L2'});
   upper.chimneys=[{id:'chimney',at:[10,8],size_ft:[2,2],top_ft:3}];houses.push(upper);
   houses.push(...conservationFixtures());
-  houses.push(skirtFixture());
+  houses.push(skirtFixture(), cornerSkirtFixture());
   return houses;
 }
 
@@ -52,6 +52,18 @@ export function skirtFixture() {
   // The assembly's minimum underside then lands near the lower storey.
   b.roof.sections=[b.roof.sections[2],b.roof.sections[1],b.roof.sections[0]].map(s=>({...s,roof:'upper',support:{kind:'brace',count:0}}));
   b.roofs=[{...b.roof.sections[2],area:rect(14,14,37,53),ends:{'1':'closed','3':'closed'},underside:{kind:'exposed'}}];
+  return b;
+}
+
+export function cornerSkirtFixture() {
+  const b={...conservationFixtures()[0],id:'corner-skirt',walls:[],rooms:[],roof:{sections:[]}};
+  b.levels=[
+    {id:'L1',elevation:0,ceiling:10,outline:[[14.33,14.33],[22.67,14.33],[37,14.33],[37,1],[43,1],[43,0],[53,0],[53,1],[59,1],[59,23],[59,53],[14.33,53]]},
+    {id:'L2',elevation:11.08,ceiling:9,outline:[[14.33,14.33],[22.67,14.33],[37,14.33],[37,20.33],[41,20.33],[41,1],[55,1],[55,20.33],[59,20.33],[59,44],[37,44],[37,53],[14.33,53]]},
+    {id:'L3',elevation:20,ceiling:9,outline:rect(14.33,14.33,37,53)}];
+  b.roof.sections=[
+    {id:'upper',roof:'upper',kind:'gable',ridge:'x',rect:[14.33,14.33,37,53],plate:20.08,pitch:7,overhang:1,level:'L2',gutters:{y0:true,y1:true}},
+    {id:'lower',roof:'lower',kind:'gable',ridge:'y',rect:[37,1,59,28.08],plate:10.08,pitch:12,overhang:1,level:'L1'}];
   return b;
 }
 
