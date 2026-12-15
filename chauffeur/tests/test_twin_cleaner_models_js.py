@@ -21,7 +21,16 @@ for(const [id,kind,size] of [['builtin-robot-vacuum','robot_vacuum',[.34,.09,.34
  console.log(kind+': '+triangles+' triangles, 1 draw');
 }
 const park=dockPark(cleanerRecord('builtin-cleaner-dock'));
-assert.deepEqual(park,{at:[0,0,-.42],turn_deg:180});
+assert.deepEqual(park,{at:[0,0,-.42],turn_deg:0});
+const {dockPose}=await import(file('static/twin/live/robot_pose.js'));
+for(const yaw of [0,73,180]){
+ const pose=dockPose({object:{},at:[2,3],yaw},cleanerRecord('builtin-cleaner-dock'));
+ const mop=builtInCleaner('robot_mop');mop.position.set(pose.at[0]*FT,0,-pose.at[1]*FT);mop.rotation.y=pose.yaw*Math.PI/180;
+ mop.updateMatrixWorld(true);
+ const front=new THREE.Vector3(0,0,-1).transformDirection(mop.matrixWorld);
+ const away=mop.position.clone().sub(new THREE.Vector3(2*FT,0,-3*FT)).normalize();
+ assert.ok(front.dot(away)>.999999,'parked mop front points away from dock at yaw '+yaw);
+}
 assert.ok(park.at[2]+.17 < -.23,'entire parked robot is off the ramp');
 const dock=builtInCleaner('cleaner_dock').children[0].geometry.attributes.position;
 const baseVertices=Array.from({length:36},(_,i)=>new THREE.Vector3().fromBufferAttribute(dock,i));

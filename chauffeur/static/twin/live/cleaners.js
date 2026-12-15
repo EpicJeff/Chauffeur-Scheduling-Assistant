@@ -236,9 +236,9 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,sc
     // The nearest visible scene model owns the tap. Walls block robots behind them.
     const nearest=raycaster.intersectObjects(view.scene.children,true).find(h=>{for(let n=h.object;n;n=n.parent)if(!n.visible || n.userData.pickProxy || n.userData.twinMode)return false;return !h.object.isSprite && !h.object.isLine && !h.object.userData.lightWash;});
     if(nearest){for(let n=nearest.object;n;n=n.parent)if(rows.has(n.userData.pieceId)){e.preventDefault();open(n.userData.pieceId);return;}}
-    const hit=view.pick?.(e.clientX,e.clientY),id=hit?.id || hit?.piece?.id;
+    let hit=view.pick?.(e.clientX,e.clientY);
     // Robot proxies stay at their authored pose. Only visible meshes own robot taps.
-    if(rows.has(id))return;
+    if(rows.has(hit?.id || hit?.piece?.id))hit=view.pickAll?.(e.clientX,e.clientY)?.find(h=>!rows.has(h.id || h.piece?.id)) || null;
     if(live?.hitMarker?.(e))return;
     if(selecting && hit?.kind==='room' && hit.surface!=='ceiling'){
       const building=typeof hit.building==='object'?hit.building.id:hit.building,room=hit.id || hit.piece?.id;

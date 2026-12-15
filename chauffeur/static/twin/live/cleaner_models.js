@@ -11,7 +11,7 @@ export const cleanerRecord = id => {
   const entry = cleanerEntries.find(e => e.id === id);
   return entry ? {...entry,revision:1,parts:[],parts_version:1,
     size:entry.object_kind === 'robot_vacuum' ? [.34,.09,.34] : entry.object_kind === 'robot_mop' ? [.27,.085,.27] : [.30,.15,.30],
-    ...(entry.object_kind === 'cleaner_dock' ? {park:{at:[0,0,-.42],turn_deg:180}} : {})} : null;
+    ...(entry.object_kind === 'cleaner_dock' ? {park:{at:[0,0,-.42],turn_deg:0}} : {})} : null;
 };
 const geometries = new Map();
 function geometry(kind) {

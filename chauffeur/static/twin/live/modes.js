@@ -330,7 +330,8 @@ export function mountModes(view, live) {
     const centre = planRoom.polygon.reduce((sum, p) => [sum[0] + p[0], sum[1] + p[1]], [0, 0]).map(v => v / planRoom.polygon.length);
     const point = new THREE.Vector3(centre[0], roomFloor(level, planRoom) + .1, -centre[1]);
     if (room.yard) point.y += groundAt(view.plan, ...centre);
-    group.add(mesh); view.scene.add(group); floors.push({ room, mesh, group, parent, label, point });
+    group.add(mesh); view.scene.add(group); floors.push({ room, mesh, group, parent, label, point,
+      cardKey: JSON.stringify([room.building, room.room]) });
   }
   // Compile Lights mode's shader programs now, with the pool, bulbs and washes
   // shown, so the first tap on Lights does
@@ -511,9 +512,10 @@ export function mountModes(view, live) {
         const rect = view.renderer3.domElement.getBoundingClientRect();
         floor.label.hidden = p.z < -1 || p.z > 1;
         floor.label.textContent = label;
-        floor.label.style.left = `${rect.left + (p.x + 1) * rect.width / 2}px`;
-        // Room cards are 62px tall; leave space below their lower edge.
-        floor.label.style.top = `${rect.top + (1 - p.y) * rect.height / 2 + (label === cleaningLabel ? 56 : 0)}px`;
+        const card = label === cleaningLabel && live.roomCardPlacement?.(floor.cardKey);
+        floor.label.style.left = `${card ? card.x : rect.left + (p.x + 1) * rect.width / 2}px`;
+        floor.label.style.top = `${card ? card.bottom + 8 : rect.top + (1 - p.y) * rect.height / 2}px`;
+        floor.label.style.transform = card ? 'translate(-50%, 0)' : 'translate(-50%, -50%)';
       }
     }
     // Breathing only changes shown wash materials; lamp selection and bake stay cached.
@@ -574,7 +576,7 @@ export function mountModes(view, live) {
       const glow = realLighting ? (overflow.length ? overflow.reduce((sum, lamp) => sum + lamp.intensity, 0) / overflow.length : 0) : legacy?.glow || 0;
       const active = ['heat', 'cool'].includes(floor.climate?.action);
       const tint = enabled.has('climate') && (active || enabled.size === 1 && floor.climate?.action === 'idle');
-      const cleaningTint = floor.cleaning?.tint;
+      const cleaningTint = isAllModes(enabled, ids) && tint ? null : floor.cleaning?.tint;
       group.visible = parent.visible && (!!cleaningTint || tint || enabled.has('lights') && glow > 0);
       mesh.material.opacity = cleaningTint ? .22 : tint ? active ? washOpacity() : .35 : glow * .85;
       if (!cleaningTint && tint && active && group.visible) breathing.push(floor);

@@ -45,7 +45,9 @@ try{
 }finally{controller?.stop();t.cleanup();}
 
 // The actual modes and HTTP client share the already-created washes and labels.
-const u=await rig({devices:[{device_id:'thermo',entity_id:'climate.k',kind:'climate',name:'Thermostat',state:'heat',attributes:{current_temperature:68,temperature:71,hvac_action:'heating'}}]});u.live.stop();
+const u=await rig({devices:[
+ {device_id:'thermo',entity_id:'climate.k',kind:'climate',name:'Thermostat',state:'heat',attributes:{current_temperature:68,temperature:71,hvac_action:'heating'}},
+ {device_id:'smoke',entity_id:'binary_sensor.smoke',kind:'sensor',name:'Smoke alarm',at:[-20,-5,2],state:'on',attributes:{device_class:'smoke'}}]});u.live.stop();
 try {
  const b=u.view.plan.buildings[0];b.rooms[0].name='Kitchen';
  b.items=[{id:'v',object_kind:'robot_vacuum',asset:'builtin-robot-vacuum',name:'Vacuum',vacuum_entity:'vacuum.demo',host:{floor:'r',u:.5,v:.5}}];
@@ -57,24 +59,44 @@ try {
  const api=async(url,opts)=>{calls.push({url,opts});return {ok:!opts?.body,json:async()=>opts?.body ? {detail:'The robot is busy.'} : info};};
  globalThis.fetch=window.chfControlFetch=api;
  u.layout.cleaner_sources={v:{vacuum:'vacuum.demo',battery:'sensor.charge'}};
+ u.view.levels={snapshot:()=>({level:'floor',building:'b',floor:'L1'}),tap:()=>{}};
+ u.layout.rooms[0].polygon_world=b.rooms[0].polygon;
  u.live=await liveModule.mountLive(u.view,{api:u.api});
  assert.ok(document.querySelector('[data-mode="cleaning"]'));
  assert.ok(stream);stream.onmessage({data:JSON.stringify({entity_id:'sensor.charge',state:{state:'87',attributes:{}}})});await wait(0);
  assert.equal(u.live.peek()['sensor.charge'].state,'87');
  u.live.setMode('all');await wait(0);u.view.render();
  assert.ok(document.querySelector('.twin-climate-labels').textContent.includes('Heating'),'All keeps the climate label');
+ const washes=[];u.view.scene.traverse(o=>{if(o.userData.lightWash)washes.push(o);});
+ assert.equal(washes.length,1);const geometry=washes[0].geometry,material=washes[0].material;
+ const {climateColors}=await import(file('static/twin/live/climate.js'));
+ const heat=new THREE.Color().setRGB(...climateColors.heat.map(v=>v/255),THREE.SRGBColorSpace);
+ assert.equal(material.color.getHexString(),heat.getHexString(),'All keeps the active Climate wash');
+ const clock=performance.now;let frame=0;performance.now=()=>frame;
+ try{u.view.render();assert.equal(material.opacity,.65);frame=750;u.view.render();assert.equal(material.opacity,.8,'All Climate wash keeps breathing');}
+ finally{performance.now=clock;}
  assert.ok(!document.querySelector('[data-cleaning-bar]') || document.querySelector('[data-cleaning-bar]').hidden,'All has no Cleaning bar');
  let allPrevented;const observeAll=e=>{allPrevented=e.defaultPrevented;};u.canvas.addEventListener('pointerup',observeAll);
  await u.tapAt([100,100]);assert.equal(allPrevented,false,'All preserves ordinary room navigation');
  u.canvas.removeEventListener('pointerup',observeAll);
  u.live.setMode('cleaning');await wait(0);u.view.render();
- const washes=[];u.view.scene.traverse(o=>{if(o.userData.lightWash)washes.push(o);});
- assert.equal(washes.length,1);const geometry=washes[0].geometry,material=washes[0].material;
  assert.equal(material.color.getHexString(),'80a895');assert.equal(material.opacity,.22);assert.ok(washes[0].parent.visible);
  assert.ok(document.querySelector('.twin-climate-labels').textContent.includes('Kitchen'));
  const label=document.querySelector('.twin-climate-labels span'),wash=washes[0];
  const roomPoint=new THREE.Vector3(0,.1,-5);wash.parent.localToWorld(roomPoint).project(u.camera);
- assert.ok(Math.abs(parseFloat(label.style.top)-((1-roomPoint.y)*500+56))<1e-6,'cleaning label clears the 62px room card');
+ const roomCard=document.querySelector('[data-room-card]');assert.ok(roomCard && !roomCard.hidden);
+ assert.ok(Math.abs(parseFloat(roomCard.style.top)-(1-roomPoint.y)*500)>20,'device card is off the room centroid');
+ assert.equal(parseFloat(label.style.top),parseFloat(roomCard.style.top)+31+8,'label starts 8px below actual card bottom');
+ assert.equal(label.style.transform,'translate(-50%, 0)');
+ // Move the marker: the same frame must use the newly placed card bottom.
+ const marker=u.sprite('smoke');assert.ok(marker);
+ marker.position.z-=3;u.camera.position.z+=1;u.camera.lookAt(0,0,0);u.view.render();
+ assert.equal(parseFloat(label.style.top),parseFloat(roomCard.style.top)+31+8,'label follows card placement without a frame delay');
+ u.view.levels.snapshot=()=>({level:'room',building:'b',floor:'L1',room:'r'});u.view.render();
+ assert.ok(roomCard.hidden);
+ const centred=wash.parent.localToWorld(new THREE.Vector3(0,.1,-5)).project(u.camera);
+ assert.ok(Math.abs(parseFloat(label.style.top)-(1-centred.y)*500)<1e-6,'without a room card label is centred');
+ assert.equal(label.style.transform,'translate(-50%, -50%)');
  let prevented=false;const up=e=>{prevented=e.defaultPrevented;};u.canvas.addEventListener('pointerup',up);
  await u.tapAt([100,100]);assert.ok(prevented);assert.ok(document.querySelector('[data-cleaner-room][aria-pressed="true"]'));
  u.canvas.removeEventListener('pointerup',up);
@@ -147,6 +169,15 @@ try {
  m.view.pick=()=>({kind:'room',building:'b',id:'skipped'});
  let prevented;const observer=e=>{prevented=e.defaultPrevented;};m.canvas.addEventListener('pointerup',observer);
  await m.tapAt([100,100]);assert.equal(prevented,false,'skipped floor tap is not consumed');
+ // An authored proxy hit must resolve the floor below the moved robot.
+ m.view.pick=()=>({kind:'item',building:'b',id:'a'});
+ m.view.pickAll=()=>[{kind:'item',building:'b',id:'a'},{kind:'room',building:'b',id:'r'}];
+ multi.close();await m.tapAt([100,100]);
+ assert.equal(prevented,true,'stale proxy falls through to room selection');
+ assert.ok(document.querySelector('[data-cleaner-room][aria-pressed="true"]'));
+ assert.ok(document.querySelector('[data-cleaner-card="a"]'));
+ m.view.pickAll=()=>[{kind:'item',building:'b',id:'a'},{kind:'ground'}];
+ await m.tapAt([100,100]);assert.ok(document.querySelector('[data-cleaner-card="a"]').hidden,'stale proxy falls through to close over ground');
  m.canvas.removeEventListener('pointerup',observer);
  assert.deepEqual(domErrors,[]);console.log('ok mode gating, unions, robot switching, timers and allocation-free stable frames');
 }finally{multi?.stop();m.cleanup();}
@@ -198,6 +229,22 @@ try {
    await r.tapAt([10,10]);assert.equal(document.querySelector('[data-cleaner-card]'),null);
    const p=center.clone().project(r.camera);await r.tapAt([(p.x+1)*700,(1-p.y)*500]);
    assert.ok(document.querySelector('[data-cleaner-card="v"]'),'visible mesh owns moved robot tap');
+   c.close();c.draw(new Set(['cleaning']));
+   const proxy=model.pickObjects.get('b:v');assert.ok(proxy);
+   const authoredPoint=new THREE.Box3().setFromObject(proxy).getCenter(new THREE.Vector3()).project(r.camera);
+   const authoredPixel=[(authoredPoint.x+1)*700,(1-authoredPoint.y)*500];
+   const proxyRay=new THREE.Raycaster();proxyRay.layers.enableAll();
+   r.view.pickAll=(x,y)=>{
+    proxyRay.setFromCamera(new THREE.Vector2(x/700-1,1-y/500),r.camera);
+    return proxyRay.intersectObjects([...model.pickObjects.values()],false).map(hit=>{
+     const d=hit.object.userData;return {kind:d.kind,building:d.buildingId,id:d.pieceId};
+    });
+   };
+   // Like the viewer's floorSlabDist pass, prefer an item over the room's enclosing box.
+   r.view.pick=(x,y)=>{const hits=r.view.pickAll(x,y);return hits.find(h=>h.kind==='item') || hits[0];};
+   assert.equal(r.view.pick(...authoredPixel).id,'v','tap hits the actual authored robot proxy');
+   await r.tapAt(authoredPixel);
+   assert.ok(document.querySelector('[data-cleaner-room][aria-pressed="true"]'),'authored proxy area selects the real floor below');
    c.stop();c=null;
    b.items[1].state='ghost';r.host.dispatchEvent(new Event('twinrebuilt'));
    c=mountCleaners({view:r.view,live:{layout:()=>({available:false}),peek:()=>({}),stale:()=>true}});

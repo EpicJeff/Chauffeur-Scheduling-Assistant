@@ -639,7 +639,7 @@ def seed_cleaning_mode(fake, *, capture_time=None):
         dock = 'demo-cleaner-dock-'+key
         owner['items'].extend([
             dict(id=dock, name=name+' dock', object_kind='cleaner_dock', asset='builtin-cleaner-dock',
-                 host={'floor':'clean-hall', 'u':.25+i*.5, 'v':.8}, rotation=0),
+                 host={'floor':'clean-hall', 'u':.25+i*.5, 'v':.92}, rotation=180),
             dict(id='demo-cleaner-'+key, name=name, object_kind=kind, asset='builtin-'+kind.replace('_','-'),
                  host={'floor':'clean-hall', 'u':.25+i*.5, 'v':.5}, rotation=0, dock=dock,
                  vacuum_entity='vacuum.demo_cleaner_'+key, skip_rooms=[])])

@@ -445,9 +445,8 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   }
   function draw() {
     if (stopped) return;
-    modes?.draw();
     const camera = view.camera, rect = canvas.getBoundingClientRect(); camera.updateMatrixWorld(true);
-    if (!changed(camera, rect)) return;
+    if (!changed(camera, rect)) { modes?.draw(); return; }
     const signature = [...camera.matrixWorld.elements, ...camera.projectionMatrix.elements].join('|');
     if (signature !== cameraSignature) { closeFan(); cameraSignature = signature; }
     const visibleCards = new Set();
@@ -608,9 +607,12 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
         visibleCards.add(item.key);
         const node = item.card.node;
         node.style.width = `${item.w}px`; node.style.left = `${rect.left + item.x}px`; node.style.top = `${rect.top + item.y}px`;
+        item.card.placement = {x: rect.left + item.x, bottom: rect.top + item.y + item.h / 2};
       }
     }
     cards?.display(visibleCards);
+    // Cleaning labels use this frame's final room-card placement.
+    modes?.draw();
     root.updateMatrixWorld(true);
     ring?.draw();
   }
@@ -772,6 +774,10 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   }
   const live = {
     refresh, draw, control, openRoom, stop, hitMarker,
+    roomCardPlacement(key) {
+      const card = cards?.get(key);
+      return card && !card.node.hidden ? card.placement : null;
+    },
     looks: () => looks,
     looksRevision: () => looksRevision,
     lightLooks: {

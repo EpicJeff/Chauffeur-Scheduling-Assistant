@@ -24,6 +24,8 @@ assert.equal(C.roomRobot(new Map([['a',info]]),'other','k','a'),null);
 const union=new Map([['a',{rooms:[{...kitchen,state:'not_yet'}]}],['b',info]]);
 assert.equal(C.roomSummary(union,'b','k').state,'done');
 assert.equal(C.roomSummary(union,'b','h').state,'not_yet');
+const badStamp=new Map([['a',{rooms:[{...kitchen,at:'bad'}]}],['b',info]]);
+assert.equal(C.roomSummary(badStamp,'b','k').at,kitchen.at,'valid timestamp wins across robots');
 union.set('c',{rooms:[{...kitchen,state:'now'}]});
 assert.equal(C.roomSummary(union,'b','k').state,'now');
 assert.equal(C.roomSummary(union,'upstairs','k'),null);
