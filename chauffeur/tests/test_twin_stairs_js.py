@@ -8,8 +8,8 @@ from twin_solid_normals import NORMAL_CHECKS
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRELUDE + NORMAL_CHECKS + r"""
 const THREE=await import(three);
-const {buildTwin,buildingKey,boxGeometry,polygon,stairHoles}=await import(file('static/twin/twin_generator.js'));
-const {stairGeometry,doorwaySteps,headClearance}=await import(file('static/twin/twin_stairs.js'));
+const {buildTwin,buildStructurePatch,buildingKey,boxGeometry,polygon,stairHoles}=await import(file('static/twin/twin_generator.js'));
+const {stairGeometry,railingStretches,doorwaySteps,headClearance}=await import(file('static/twin/twin_stairs.js'));
 const {stairOpening,HEADROOM_FT,FLOOR_SLAB_FT}=await import(file('static/twin/twin_ceilings.js'));
 const {buildAtlas}=await import(file('static/twin/bake/atlas.js'));
 const {authoredGeometry}=await import(file('static/twin/bake/geometry_key.js'));
@@ -349,7 +349,151 @@ for(const [p,x,expected] of [[plan,15.5,true],[edited,15.5,false]]){
  const ray=new THREE.Raycaster(new THREE.Vector3(x*.3048,12*.3048,-5*.3048),new THREE.Vector3(0,-1,0));
  assert.equal(ray.intersectObjects(floor,false).length>0,expected,'edited stair arrival cuts actual floor');
 }
-console.log('Passed: legacy attribute bytes, open treads/stringers, pitched rails, outward normals, lower-side derived steps/window skip, edited floor hole and tier-stable bake invalidation');
+// Auto sides are plan-space geometry, including walls on other storeys.
+const rf={id:'railed',level:'L1',from:[0,0],to:[15,0],width:3,rise_to:9,risers:15,style:'closed',rail:'both',
+ railing:{look:'wood_spindles',left:'auto',right:'auto',guard:true}};
+const rb={levels:[{id:'L1',elevation:0,ceiling:20},{id:'L2',elevation:12,ceiling:9}],openings:[],
+ walls:[{id:'left',level:'L1',from:[0,1.5],to:[15,1.5],thickness:.5},
+ {id:'right',level:'L1',from:[0,-1.5],to:[7,-1.5],thickness:.5}]};
+assert.deepEqual(railingStretches(rb,rf).left,[{u0:0,u1:14,kind:'wall'}]);
+const right=railingStretches(rb,rf).right;
+assert.deepEqual(right.map(s=>s.kind),['wall','open']);assert.ok(Math.abs(right[0].u1-7)<=.25);
+near(right[0].u1,right[1].u0);near(right[1].u1,14);
+const wallCases=[
+ [{...rb.walls[0],level:'L2'},'open'],
+ [{...rb.walls[0],from:[0,1.5],to:[0,15]},'open'],
+ [{...rb.walls[0],to:[.75,1.5]},'open'],
+ ...['ghost','proposal'].map(state=>[{...rb.walls[0],state},'open']),
+ [{...rb.walls[0],kind:'separator'},'open'],
+ [{...rb.walls[0],from:[0,3],to:[15,3]},'open'],
+ [{...rb.walls[0],height:2},'open'],
+ [{...rb.walls[0],from:[15,1.5],to:[0,1.5]},'wall'],
+];
+for(const [wall,kind] of wallCases)assert.deepEqual(railingStretches({...rb,walls:[wall]},rf).left,[{u0:0,u1:14,kind}]);
+const door={id:'door',wall:'left',at:6,width:3,sill:0,head:12};
+assert.deepEqual(railingStretches({...rb,openings:[door]},rf).left.map(s=>s.kind),['wall','open','wall']);
+assert.deepEqual(railingStretches({...rb,openings:[{...door,state:'ghost'}]},rf).left.map(s=>s.kind),['wall']);
+assert.deepEqual(railingStretches({...rb,openings:[{...door,head:2}]},rf).left.map(s=>s.kind),['wall']);
+for(const mode of ['wall','open','none'])assert.deepEqual(railingStretches(rb,{...rf,railing:{...rf.railing,left:mode}}).left,
+ mode==='none'?[]:[{u0:0,u1:14,kind:mode}]);
+assert.deepEqual(railingStretches(null,rf),{left:[{u0:0,u1:14,kind:'open'}],right:[{u0:0,u1:14,kind:'open'}]});
+const upperWall={...rb.walls[0],level:'L2'};
+const upperSides=railingStretches({...rb,levels:[rb.levels[0],{...rb.levels[1],elevation:9}],walls:[upperWall]},rf).left;
+assert.deepEqual(upperSides.map(s=>s.kind),['open','wall'],'an upper-storey wall counts where it covers rail height');
+for(const degrees of [9,11]){
+ const radians=degrees*Math.PI/180,wall={...rb.walls[0],to:[15*Math.cos(radians),1.5+15*Math.sin(radians)]};
+ const kinds=railingStretches({...rb,walls:[wall]},rf).left.map(s=>s.kind);
+ assert.equal(kinds.includes('wall'),degrees===9,'parallel tolerance is ten degrees');
+}
+// Preserve intervals under arbitrary rotation and level elevation.
+const rotatedR=structuredClone(rb),rotateR=p=>[8+p[0]*Math.cos(.7)-p[1]*Math.sin(.7),3+p[0]*Math.sin(.7)+p[1]*Math.cos(.7)];
+rotatedR.levels.forEach(l=>l.elevation+=4);rotatedR.walls.forEach(w=>{w.from=rotateR(w.from);w.to=rotateR(w.to);});
+assert.deepEqual(railingStretches(rotatedR,{...rf,from:rotateR(rf.from),to:rotateR(rf.to),rise_to:13}),railingStretches(rb,rf));
+const rKinds=['stair_rail','stair_baluster','stair_newel','stair_knee_wall'];
+const rParts=s=>stairGeometry(s,0,boxGeometry,rb).filter(p=>rKinds.includes(p.kind));
+const rVertices=g=>Array.from({length:g.attributes.position.count},(_,i)=>new THREE.Vector3().fromBufferAttribute(g.attributes.position,i));
+const costs={};
+for(const look of ['posts','wood_spindles','metal_spindles','knee_wall']){
+ const s={...rf,railing:{...rf.railing,look,left:'wall',right:'open'}},parts=rParts(s);
+ assert.equal(new Set(parts.map(p=>p.kind)).size,parts.length,'one merged part per kind');
+ assert.ok(parts.length>=2);assert.ok(parts.length<=3);
+ for(const p of parts){
+  assert.equal(p.geometry.index,null);assert.deepEqual(Object.keys(p.geometry.attributes).sort(),['normal','position','uv']);
+  assert.ok(Object.values(p.geometry.attributes).every(a=>[...a.array].every(Number.isFinite)));
+  assert.equal(p.part,{stair_rail:'handrail',stair_baluster:'baluster',stair_newel:'newel',stair_knee_wall:'knee_wall'}[p.kind]);
+  assert.equal(p.role,{stair_rail:'porch_ceiling',stair_baluster:'trim',stair_newel:'porch_ceiling',stair_knee_wall:'interior_wall'}[p.kind]);
+ }
+ const rail=parts.find(p=>p.kind==='stair_rail'),vs=rVertices(rail.geometry);
+ assert.ok(vs.every(p=>p.y-(.6+.6*p.x+3)<.01),'rail tops never exceed 36 inches');
+ for(const sign of [-1,1])near(Math.max(...vs.filter(p=>Math.sign(-p.z)===sign).map(p=>p.y-.6-.6*p.x)),3);
+ const baluster=parts.find(p=>p.kind==='stair_baluster');
+ if(baluster){
+  assert.ok(rVertices(baluster.geometry).every(p=>Math.abs(p.z)<=1.5-.125+1e-5),'balusters inside closed stringers');
+  // One box/cylinder per spindle; all bases actually stand on their own tread.
+  const stride=36,vertices=rVertices(baluster.geometry);
+  const count=vertices.length/stride;
+  if(look!=='posts'){
+   assert.equal(count,14*(look==='wood_spindles'?2:3));
+   for(let i=0;i<count;i++){
+    const piece=vertices.slice(i*stride,(i+1)*stride),u=(Math.min(...piece.map(p=>p.x))+Math.max(...piece.map(p=>p.x)))/2;
+    near(Math.min(...piece.map(p=>p.y)),.6*(Math.floor(u)+1));
+    assert.ok(piece.every(p=>p.y<=.6+.6*u+3-2.25/12+1e-5));
+   }
+  }
+ }
+ const knee=parts.find(p=>p.kind==='stair_knee_wall');
+ if(knee){
+  assert.equal(trianglesOf(knee.geometry).length,12,'closed six-face knee wall');
+  knee.geometry.computeBoundingBox();const centre=knee.geometry.boundingBox.getCenter(new THREE.Vector3());
+  for(const t of trianglesOf(knee.geometry))assert.ok(t.normal.dot(t.centre.clone().sub(centre))>1e-7,'knee wall outward');
+  const pos=knee.geometry.attributes.position,uv=knee.geometry.attributes.uv;
+  for(let i=0;i<pos.count;i+=3)for(const [a,b] of [[0,1],[1,2],[2,0]])near(
+   Math.hypot(uv.getX(i+a)-uv.getX(i+b),uv.getY(i+a)-uv.getY(i+b)),
+   new THREE.Vector3().fromBufferAttribute(pos,i+a).distanceTo(new THREE.Vector3().fromBufferAttribute(pos,i+b)));
+ }
+ costs[look]={parts:parts.length,triangles:parts.reduce((n,p)=>n+trianglesOf(p.geometry).length,0),
+  kinds:Object.fromEntries(parts.map(p=>[p.kind,trianglesOf(p.geometry).length]))};
+ if(look==='wood_spindles')assert.ok(costs[look].triangles<=700,'15-riser wood railing triangle budget');
+}
+console.log('Railing costs, 15-riser closed, wall/open sides: '+JSON.stringify(costs));
+const transition=rParts({...rf,railing:{...rf.railing,left:'open',right:'auto'}}).find(p=>p.kind==='stair_newel');
+const nv=rVertices(transition.geometry);
+assert.equal(nv.length,144,'full newel and half newel, each with a cap');
+const extent=(vs,key)=>Math.max(...vs.map(p=>p[key]))-Math.min(...vs.map(p=>p[key]));
+const [fullStem,fullCap,halfStem,halfCap]=[0,36,72,108].map(i=>nv.slice(i,i+36));
+near(extent(fullStem,'x'),3.5/12);near(extent(fullStem,'z'),3.5/12);
+near(extent(fullCap,'x'),5/12);near(extent(fullCap,'z'),5/12);near(extent(fullCap,'y'),1.5/12);
+near(extent(halfStem,'x'),3.5/12);near(extent(halfStem,'z'),1.75/12);
+near(Math.max(...fullCap.map(p=>p.y)),.6+3+4/12);
+near((Math.min(...halfStem.map(p=>p.x))+Math.max(...halfStem.map(p=>p.x)))/2,right[0].u1);
+near(Math.max(...halfStem.map(p=>p.z)),1.5,'half newel flat face on the side line');
+near(Math.max(...halfCap.map(p=>p.z)),1.5,'half cap is flush at the wall too');
+const transitions=rParts({...rf,railing:{...rf.railing,left:'open',right:'auto'}}).find(p=>p.kind==='stair_baluster');
+const tv=rVertices(transitions.geometry);
+for(let i=0;i<tv.length;i+=36){
+ const piece=tv.slice(i,i+36),u=(Math.min(...piece.map(p=>p.x))+Math.max(...piece.map(p=>p.x)))/2;
+ if(piece[0].z<0)assert.ok(u>=2/12,'no spindle through bottom newel');
+ else assert.ok(Math.abs(u-right[0].u1)>=2/12,'no spindle through half newel');
+}
+// Railing opt-in never changes a closed flight's already-shipped body.
+const closedBody=stairGeometry({...rf,railing:undefined,rail:'none'},0,boxGeometry);
+const newBody=stairGeometry(rf,0,boxGeometry,rb).filter(p=>!rKinds.includes(p.kind));
+assert.equal(closedBody.length,newBody.length);
+for(let i=0;i<closedBody.length;i++)for(const key of Object.keys(closedBody[i].geometry.attributes))
+ assert.deepEqual(newBody[i].geometry.attributes[key].array,closedBody[i].geometry.attributes[key].array,'closed body attribute bytes');
+for(const style of ['solid','open','closed']){
+ const parts=rParts({...rf,style});
+ assert.equal(new Set(parts.map(p=>p.kind)).size,parts.length,'including open-flight structural rails');
+}
+// Actual generator must pass wall context and patch dependent stairs.
+const rp=structuredClone(plan),rpb=rp.buildings[0];
+rpb.walls=[{...rb.walls[0],id:'side',height:20,from:[2,5.5],to:[17,5.5]}];rpb.openings=[];
+rpb.stairs=[{...rf,from:[2,4],to:[17,4],railing:{...rf.railing,right:'none'}}];
+const rt=await make(rp);
+assert.ok(rt.pieces.get('b:railed').some(o=>o.isMesh&&o.userData.snapRanges?.some(r=>r.part==='stair_rail')));
+assert.ok(!rt.pieces.get('b:railed').some(o=>o.userData.snapRanges?.some(r=>r.part==='stair_baluster')),'real wall suppresses spindles');
+const patch={owners:new Set(['side']),walls:new Set(['side']),children:new Set(),rooms:new Set(),floors:new Set(),roofs:new Set(),porches:new Set()};
+const patched=buildStructurePatch(rp,rpb,patch,input.kit,'low');await patched.ready;
+assert.ok(patched.structureOwners.has('railed'),'wall patch includes auto stair');
+assert.deepEqual([...patch.owners],['side'],'caller scope is not mutated');
+assert.ok(patched.pieces.get('b:railed')?.some(o=>o.isMesh),'patch builds actual stair meshes');
+const childPatch=buildStructurePatch(rp,rpb,{...patch,childrenOnly:true},input.kit,'low');await childPatch.ready;
+assert.ok(!childPatch.structureOwners.has('railed'),'children-only patch preserves existing stair');
+rpb.materials={trim:{id:'trim',color:'#123456'},porch_ceiling:{id:'porch_ceiling',color:'#234567'},interior_wall:{id:'interior_wall',color:'#345678'}};
+for(const look of ['wood_spindles','metal_spindles','knee_wall']){
+ rpb.stairs[0].railing={...rf.railing,look,left:'wall',right:'open'};
+ const generated=await make(rp),meshes=generated.pieces.get('b:railed').filter(o=>o.isMesh&&!o.layers.isEnabled(31));
+ const has=(kind,color)=>meshes.some(o=>o.material.color.getHexString()===color&&o.userData.snapRanges?.some(r=>r.part===kind));
+ assert.ok(has('stair_rail','234567'),'real generator resolves rail fallback');
+ if(look==='knee_wall')assert.ok(has('stair_knee_wall','345678'),'knee wall uses interior wall');
+ else {assert.ok(has('stair_baluster','123456'),'balusters use trim');assert.ok(has('stair_newel','234567'),'newels use porch ceiling');}
+ rpb.stairs[0].materials={stair_rail:{id:'trim',color:'#456789'},stair_baluster:{id:'trim',color:'#56789a'},stair_newel:{id:'trim',color:'#6789ab'},stair_knee_wall:{id:'trim',color:'#789abc'}};
+ const own=await make(rp),ownMeshes=own.pieces.get('b:railed').filter(o=>o.isMesh&&!o.layers.isEnabled(31));
+ for(const kind of look==='knee_wall'?['stair_rail','stair_knee_wall']:['stair_rail','stair_baluster','stair_newel'])
+  assert.ok(ownMeshes.some(o=>o.material.color.getHexString()===rpb.stairs[0].materials[kind].color.slice(1)&&o.userData.snapRanges?.some(r=>r.part===kind)),kind+' item material override');
+ delete rpb.stairs[0].materials;
+}
+console.log('Passed: legacy bytes, closed body, headroom and stack, auto railing stretches, four merged looks, spindle bases/counts, normals/UVs, triangle budget, wall context and structure patch');
 """
 
 

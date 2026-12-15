@@ -180,7 +180,9 @@ export function materialLines(record, plan, kit) {
       : piece.kind === 'garage' ? ['garage_door', ...(piece.style === 'full_view' || piece.lites === 'top' ? ['pane'] : []), 'window_frame', 'casing'] : piece.kind === 'passage' ? [] : ['window_frame', 'casing', 'pane'];
     return parts.filter(part => ITEM_PARTS.opening.includes(part)).map(part => itemLine(part));
   }
-  if (kind === 'stair') return ITEM_PARTS.stair.filter(part => (part !== 'stair_riser' || piece.style === 'closed')
+  // Keep the existing rows until the railing shelf/material controls are added.
+  if (kind === 'stair') return ['stair_tread', 'stair_riser', 'stair_rail'].filter(part => ITEM_PARTS.stair.includes(part)
+    && (part !== 'stair_riser' || piece.style === 'closed')
     && (part !== 'stair_rail' || (piece.rail || 'none') !== 'none' || piece.style === 'open')).map(part => itemLine(part));
   if (['item', 'fixture'].includes(kind) && piece.rect) return (['counter', 'vanity'].includes(piece.kind) ? ['cabinet', 'counter']
     : piece.kind === 'shower' ? ['shower_tile', 'shower_glass'] : []).filter(part => ITEM_PARTS.fixture.includes(part)).map(part => itemLine(part, piece, 'item'));

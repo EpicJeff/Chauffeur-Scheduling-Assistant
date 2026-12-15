@@ -11,6 +11,49 @@ from test_twin_model_ops_more import _house, _b, _people, _client, _enforced
 from services import twin_model, twin_plan, twin_model_bridge as bridge, twin_model_ops as ops, twin_store
 
 
+def railing_rules():
+    model = _house(2)
+    _b(model)['levels'][1]['elevation'] = 9
+    bid = _b(model)['id']
+    add = {'op': 'add_stair', 'building': bid, 'level': 'L1', 'from': [1, 2], 'to': [13, 2], 'to_level': 'L2'}
+    defaults = {'look': 'wood_spindles', 'left': 'auto', 'right': 'auto', 'guard': True}
+    changed = ops.apply(model, add)[0]
+    stair = _b(changed)['stairs'][0]
+    assert stair['railing'] == defaults and stair['rail'] == 'both'
+    update = {'op': 'update_stair', 'building': bid, 'id': stair['id']}
+    invalid = [False, True, 0, '', [], 'posts', {'look': 'glass'}, {'left': 'both'},
+               {'right': None}, {'guard': 1}, {'guard': 'true'}, {'extra': 'wall'},
+               {'look': []}, {'left': {}}, {'right': False}]
+    for operation, source in ((add, model), (update, changed)):
+        for value in invalid:
+            before = copy.deepcopy(source)
+            try:
+                ops.apply(source, {**operation, 'railing': value})
+            except ops.Refused as exc:
+                assert str(exc) == 'Choose a railing look and sides.', str(exc)
+            else:
+                raise AssertionError(f'Accepted invalid railing {value!r}')
+            assert source == before
+        for value in ({}, {'look': 'posts'}, {'left': 'wall', 'right': 'none', 'guard': False},
+                      {'look': 'metal_spindles', 'left': 'open'}, {'look': 'knee_wall'}):
+            result = ops.apply(source, {**operation, 'railing': value})[0]
+            assert _b(result)['stairs'][0]['railing'] == {**defaults, **value}
+        removed = ops.apply(source, {**operation, 'railing': None})[0]
+        assert 'railing' not in _b(removed)['stairs'][0]
+    for value in invalid + [None]:
+        raw = bridge.flatten(changed)
+        _b(raw)['stairs'][0]['railing'] = value
+        normalized, notes = twin_plan.normalize(raw)
+        assert 'railing' not in _b(normalized)['stairs'][0]
+        assert f'Dropped invalid stair railing on {stair["id"]}; expected look and sides.' in notes
+    raw = bridge.flatten(changed)
+    _b(raw)['stairs'][0]['railing'] = {'right': 'wall'}
+    normalized, _ = twin_plan.normalize(raw)
+    assert _b(normalized)['stairs'][0]['railing'] == {**defaults, 'right': 'wall'}
+    assert _b(bridge.assemble(bridge.flatten(changed))[0])['stairs'][0]['railing'] == defaults
+    print('PASS railing defaults, immutable validation, sanitiser and bridge')
+
+
 def stacking_and_parity():
     from services.twin_stairs import stair_opening
     from twin_editor_dom import PRELUDE, run_node
@@ -104,6 +147,7 @@ console.log('PASS Python/JS hole parity and stacking validation mirror');
 
 
 def run():
+    railing_rules()
     stacking_and_parity()
     model = _house(2)
     _b(model)['levels'][1]['elevation'] = 9
@@ -176,6 +220,15 @@ def run():
         added = twin_store.current_id()
         persisted = _b(twin_store.current_model())['stairs'][0]
         assert persisted['style'] == 'closed'
+        defaults = {'look': 'wood_spindles', 'left': 'auto', 'right': 'auto', 'guard': True}
+        assert persisted['railing'] == defaults
+        for value in ({'look': 'metal_spindles', 'guard': False}, None):
+            response = client.post('/api/house/editor/op', headers=tokens['parent'], json={'op': {
+                **update, 'id': persisted['id'], 'railing': value}})
+            assert response.status_code == 200, response.text
+            saved = _b(twin_store.current_model())['stairs'][0]
+            assert saved.get('railing') == ({**defaults, **value} if value is not None else None)
+        print('PASS railing HTTP defaults, update and null removal')
         change = {**update, 'id': persisted['id'], 'width': 4, 'style': 'open'}
         response = client.post('/api/house/editor/op', headers=tokens['parent'], json={'op': change})
         assert response.status_code == 200, response.text
@@ -192,7 +245,7 @@ def run():
         assert not _b(twin_store.current_model())['stairs']
     from services.agent_tools_v2 import TOOL_SCHEMAS
     schema = TOOL_SCHEMAS['house_design']
-    assert len(json.dumps(schema)) <= 13036, 'Task 2 must not grow the serialized schema'
+    assert len(json.dumps(schema)) <= 13036 + len(', railing? {look, left, right, guard}'), 'Only the Task 4 railing clause may grow the schema'
     assert all(word in schema['properties']['edit']['description'] for word in ('add_stair', 'update_stair', 'to_level', 'rail?'))
     assert len(json.dumps(schema)) <= 6000
     print(f'Passed: immutable add/update validation, pitch boundaries/messages, derived risers, legacy defaults, bridge, HTTP, delete, undo/redo; schema {len(json.dumps(schema))}/5600')

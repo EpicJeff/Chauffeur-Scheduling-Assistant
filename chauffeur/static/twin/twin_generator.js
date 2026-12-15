@@ -1349,11 +1349,13 @@ export function buildOpeningPatch(plan, building, walls, kit, tier, options = {}
 // A structural patch uses the cold wall, floor, ceiling and scoped roof builders.
 // Complete read context remains available for mitres, roof joins and supports.
 export function buildStructurePatch(plan, building, patch, kit, tier, options = {}) {
-  // Chimneys also read wall/level heights when no roof covers their footprint.
-  // Children-only patches build no chimneys, so they must not replace them.
+  // Chimneys read wall/level heights; auto railings read walls and openings.
+  // Children-only patches must preserve these dependent structural owners.
   // Keep the caller's scope intact and return the expanded replacement owners.
   patch = {...patch, owners: new Set([...patch.owners,
-    ...(patch.owners.size && !patch.childrenOnly ? (building.chimneys || []).map(chimney => chimney.id) : [])])};
+    ...(patch.owners.size && !patch.childrenOnly ? (building.chimneys || []).map(chimney => chimney.id) : []),
+    ...(patch.owners.size && !patch.childrenOnly ? (building.stairs || []).flatMap((s, i) =>
+      s.railing && [s.railing.left ?? 'auto', s.railing.right ?? 'auto'].includes('auto') ? [s.id || `stair:${i}`] : []) : [])])};
   const args = [{...plan, buildings: [building]}, kit, tier,
     {...options, gutters: options.gutters ?? sliceForBuilding(resolveGutterPlacement(plan, options.timing), building.id),
       patch, openingWalls: patch.walls, openingChildren: patch.children}];
@@ -5968,7 +5970,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if (patch && !patch.owners.has(s.id || `stair:${index}`)) continue;
       use(s, 'stair', `stair:${index}`);
       const l = levels[s.level] || first;
-      for (const part of stairGeometry(s, l.elevation, boxGeometry)) tagPart(mesh(local[l.id], part.geometry, kindMat(part.kind, s), null, null, kindRef(part.kind, s), part.kind), part.kind);
+      for (const part of stairGeometry(s, l.elevation, boxGeometry, b)) tagPart(mesh(local[l.id], part.geometry, kindMat(part.kind, s), null, null, kindRef(part.kind, s), part.kind), part.kind);
     }
     for (const chimney of b.chimneys || []) {
       if (patch ? !patch.owners.has(chimney.id) : !!openingWalls) continue;

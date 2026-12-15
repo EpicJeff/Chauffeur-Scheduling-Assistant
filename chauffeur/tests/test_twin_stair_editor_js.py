@@ -46,7 +46,7 @@ field('Style').value='open';await fire(field('Style'),'change');await settle();
 field('Ceiling').value='sloped';await fire(field('Ceiling'),'change');await settle();
 await clickPoint(2,4);assert.equal(calls.length,0);
 await clickPoint(14,4);assert.equal(calls.length,1);
-assert.deepEqual(calls[0],{op:'add_stair',building:'b',level:'L1',width:3,to_level:'L2',style:'open',opening:'headroom',ceiling:'sloped',rail:'both',from:[2,4],to:[14,4]});
+assert.deepEqual(calls[0],{op:'add_stair',building:'b',level:'L1',width:3,to_level:'L2',style:'open',opening:'headroom',ceiling:'sloped',rail:'both',railing:{look:'wood_spindles',left:'auto',right:'auto',guard:true},from:[2,4],to:[14,4]});
 cards.draw({pieceId:'s',buildingId:'b'});
 assert.ok(card.querySelector('[aria-label="Head clearance"]').textContent.includes('ft'));
 assert.ok(card.querySelector('[aria-label="Head clearance"]').classList.contains('editor-warning'),'low clearance warning');
@@ -83,6 +83,10 @@ assert.deepEqual(styleRow.choices.map(c=>c.value),['closed','solid','open']);
 assert.deepEqual(styleRow.operations(styleRow.parse('closed')),[{op:'update_stair',building:'b',id:'s',style:'closed'}]);
 const {stairProblem}=await import(file('static/twin/editor/local_ops.js'));
 const valid={...b.stairs[0],from:[2,4],to:[14,4],rise_to:9};
+for(const railing of [{},{look:'posts'},{look:'wood_spindles',left:'wall',right:'none',guard:false},{look:'metal_spindles'},{look:'knee_wall'},null])
+ assert.equal(stairProblem(b,{...valid,railing}),null);
+for(const railing of [false,true,0,'',[],'posts',{look:'glass'},{left:'both'},{right:null},{guard:1},{guard:'true'},{extra:'wall'},{look:[]},{left:{}},{right:false},undefined])
+ assert.equal(stairProblem(b,{...valid,railing}),'Choose a railing look and sides.');
 for(const style of ['closed','solid','open'])assert.equal(stairProblem(b,{...valid,style}),null);
 for(const style of ['spiral',null,'',true])assert.equal(stairProblem(b,{...valid,style}),'Choose solid, closed or open stairs.');
 assert.equal(stairProblem(b,{...valid,style:undefined}),'Choose solid, closed or open stairs.');

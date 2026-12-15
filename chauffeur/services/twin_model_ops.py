@@ -1545,10 +1545,12 @@ def _proposal(building, op):
 def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
     kind = op['op']
     if kind in ('add_stair', 'update_stair'):
+        from services.twin_stairs import RAILING_DEFAULTS, stair_railing
         adding = kind == 'add_stair'
-        piece = ({'id': _id(building, 'stair'), 'width': 3, 'style': 'closed', 'opening': 'headroom', 'rail': 'both'}
+        piece = ({'id': _id(building, 'stair'), 'width': 3, 'style': 'closed', 'opening': 'headroom', 'rail': 'both',
+                  'railing': dict(RAILING_DEFAULTS)}
                  if adding else _find(building, 'stairs', op.get('id')))
-        for field in ('level', 'from', 'to', 'width', 'to_level', 'rise_to', 'style', 'rail', 'ceiling', 'opening'):
+        for field in ('level', 'from', 'to', 'width', 'to_level', 'rise_to', 'style', 'rail', 'ceiling', 'opening', 'railing'):
             if field in op:
                 piece[field] = deepcopy(op[field])
         level = _find(building, 'levels', piece.get('level'))
@@ -1583,6 +1585,14 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
             raise Refused('Choose a full or head-clearance opening.')
         if piece.get('opening') == 'full':
             piece.pop('opening')
+        if 'railing' in piece:
+            if piece['railing'] is None:
+                piece.pop('railing')
+            else:
+                try:
+                    piece['railing'] = stair_railing(piece['railing'])
+                except ValueError as exc:
+                    raise Refused(str(exc)) from exc
         piece['risers'] = math.ceil(rise / (7.5 / 12))
         piece['state'] = 'settled'
         if adding:
