@@ -51,6 +51,35 @@ function legacyStairGeometry(s, elevation, box) {
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-5,`${a} != ${b}`);
 const square=(a,b,c,d)=>[[a,b],[c,b],[c,d],[a,d]];
 const stair={id:'stairs',level:'L1',from:[2,4],to:[14,4],width:3,rise_to:9,risers:15};
+// Clip coplanar triangles in an orthonormal face frame; joined, opposite-facing
+// internal contact faces are intentional. Co-facing overlaps cause z-fighting.
+function coplanarOverlap(a,b){
+ if(a.normal.dot(b.normal)<1-1e-8||!b.vertices.every(v=>Math.abs(a.normal.dot(v.clone().sub(a.vertices[0])))<=1e-4))return 0;
+ const origin=a.vertices[0],u=a.vertices[1].clone().sub(origin).normalize(),v=new THREE.Vector3().crossVectors(a.normal,u);
+ const project=p=>{const d=p.clone().sub(origin);return [d.dot(u),d.dot(v)];};
+ const clip=a.vertices.map(project);let poly=b.vertices.map(project);
+ for(let i=0;i<3&&poly.length;i++){
+  const p=clip[i],q=clip[(i+1)%3],distance=r=>(q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]);
+  const next=[];
+  for(let j=0;j<poly.length;j++){
+   const x=poly[j],y=poly[(j+1)%poly.length],dx=distance(x),dy=distance(y);
+   if(dx>=0)next.push(x);
+   if((dx>=0)!==(dy>=0)){const t=dx/(dx-dy);next.push(x.map((n,k)=>n+t*(y[k]-n)));}
+  }
+  poly=next;
+ }
+ return Math.abs(poly.reduce((sum,p,i)=>{const q=poly[(i+1)%poly.length];return sum+p[0]*q[1]-p[1]*q[0];},0))/2;
+}
+function noCoplanarOverlap(parts){
+ const faces=parts.map(p=>trianglesOf(p.geometry));
+ for(let i=0;i<parts.length;i++)for(let j=i+1;j<parts.length;j++)for(const a of faces[i])for(const b of faces[j])
+  assert.ok(coplanarOverlap(a,b)<=1e-6,`${parts[i].part}/${parts[j].part}: overlapping coplanar exposed faces`);
+}
+// Prove the overlap check rejects positive area and accepts edge-only contact.
+const face=points=>trianglesOf(new THREE.BufferGeometry().setFromPoints(points.map(p=>new THREE.Vector3(...p))))[0];
+const probe=face([[0,0,0],[2,0,0],[0,2,0]]);
+near(coplanarOverlap(probe,probe),2);
+near(coplanarOverlap(probe,face([[2,0,0],[2,2,0],[0,2,0]])),0);
 // Compare every attribute byte with the pre-feature loop, including arbitrary rotation.
 for(const s of [stair,{...stair,from:[1.3,4.7],to:[12.55,15.125]}]){
  const parts=stairGeometry(s,0,boxGeometry);assert.equal(parts.length,s.risers);
@@ -94,9 +123,10 @@ for(const elevation of [0,7])for(const [from,to] of [[[2,4],[14,4]],[[12.55,15.1
   near(tread.u[0],i*run-nosing);near(tread.u[1],(i+1)*run);near(tread.z[1],step*(i+1));near(tread.z[1]-tread.z[0],1/12);
   near(riser.u[0]-tread.u[0],nosing);near(riser.u[1]-riser.u[0],1/16);
   near(riser.z[0],step*i);near(riser.z[1],tread.z[0]);near(riser.side[1]-riser.side[0],s.width-2/8);
-  near(tread.side[1]-tread.side[0],s.width);
+  near(tread.side[1]-tread.side[0],s.width-2/8);
  }
  for(const p of parts){
+  assert.ok(vertices(p).every(v=>v.z<=9+1e-5),'closed body ends at upper floor');
   assert.equal(p.kind,p.part==='tread'?'stair_tread':p.part==='underside'?'ceiling':'stair_riser');
   assert.equal(p.role,p.part==='tread'?'floor':p.part==='underside'?'ceiling':'trim');
   p.geometry.computeBoundingBox();const centre=p.geometry.boundingBox.getCenter(new THREE.Vector3());
@@ -114,18 +144,22 @@ for(const elevation of [0,7])for(const [from,to] of [[[2,4],[14,4]],[[12.55,15.1
   for(const v of vertices(p)){
    assert.ok(v.z>=-1e-5&&v.u>=-1e-5&&v.u<=length+1e-5,'stringer clipped at foot/head');
    const offset=(v.z-nosingHeight(v.u))/norm;
-   assert.ok(Math.abs(offset-2/12)<1e-5||Math.abs(offset+11/12)<1e-5||Math.abs(v.z)<1e-5,'stringer pitch band');
+   assert.ok(Math.abs(offset-2/12)<1e-5||Math.abs(offset+11/12)<1e-5||Math.abs(v.z)<1e-5||Math.abs(v.z-9)<1e-5,'stringer pitch band clipped at both floors');
   }
  }
  const soffit=count('underside')[0],sv=vertices(soffit),under=bounds(soffit);
- near(under.z[0],0);near(under.u[1],length);near(under.z[1],9);near(under.side[1]-under.side[0],s.width);
+ near(under.z[0],0);near(under.u[1],length);near(under.z[1],9-1/12);near(under.side[1]-under.side[0],s.width-2/8);
  const floorMeet=((11/12)*norm-step)/pitch-nosing;near(under.u[0],floorMeet);
  for(const v of sv)assert.ok(Math.abs((nosingHeight(v.u)-v.z)/norm-11/12)<.01||Math.abs(v.z)<1e-5||Math.abs(v.u-length)<1e-5,'underside 11 inches square to nosings or floor/head');
  assert.equal(trianglesOf(soffit.geometry).length,4,'only sloped underside and vertical head closure');
+ noCoplanarOverlap(parts);
  const holeRay=new THREE.Raycaster(new THREE.Vector3(from[0]+dx*.8,elevation+.05,-from[1]-dy*.8),new THREE.Vector3(0,-1,0));
  assert.equal(holeRay.intersectObjects(parts.map(p=>new THREE.Mesh(p.geometry,new THREE.MeshBasicMaterial({side:THREE.DoubleSide}))),false).length,0,'hollow below underside');
  if(elevation===0&&from[0]===2)console.log('Closed 15-riser flight (no rails): '+JSON.stringify(Object.fromEntries(['tread','riser','stringer','underside'].map(part=>[part,{parts:count(part).length,triangles:count(part).reduce((n,p)=>n+trianglesOf(p.geometry).length,0)}]))));
 }
+const shortClosed=stairGeometry({...stair,to:[2.7,4],rise_to:.5,risers:1,style:'closed',rail:'none'},0,boxGeometry);
+assert.ok(!shortClosed.some(p=>p.part==='underside'),'no empty underside for a sunken-room step');
+assert.ok(shortClosed.every(p=>p.geometry.attributes.position.count>0),'every closed part has faces');
 const closedRails=stairGeometry({...stair,style:'closed',rail:'both'},0,boxGeometry).filter(p=>p.kind==='stair_rail');
 const oldRails=legacyStairGeometry({...stair,style:'solid',rail:'both'},0,boxGeometry).filter(p=>p.kind==='stair_rail');
 assert.equal(closedRails.length,oldRails.length);
@@ -189,6 +223,29 @@ const closedTwin=await make(closedPlan);
 const closedMeshes=closedTwin.pieces.get('b:stairs').filter(o=>o.isMesh&&!o.layers.isEnabled(31));
 assert.ok(closedMeshes.some(o=>o.material.name==='ceiling'&&o.material.color.getHexString()==='123456'),'underside uses building ceiling');
 assert.ok(closedMeshes.some(o=>o.material.name==='trim'&&o.material.color.getHexString()==='654321'),'risers and stringers use trim fallback');
+const riserMeshes=closedMeshes.filter(o=>o.userData.snapRanges?.some(r=>r.part==='stair_riser'));
+assert.equal(riserMeshes.length,1,'risers and stringers merge into one mesh');
+assert.equal(riserMeshes[0].userData.snapRanges.filter(r=>r.part==='stair_riser').length,17,'15 risers and 2 stringers retain snap ranges');
+assert.ok(riserMeshes[0].userData.merged);assert.equal(riserMeshes[0].geometry.index,null);
+const upperClosedPlan=structuredClone(closedPlan),ub=upperClosedPlan.buildings[0];
+ub.levels.push({...ub.levels[1],id:'L3',elevation:18});
+ub.rooms.push({id:'top',level:'L3',polygon:outline});
+ub.stairs=[{...stair,style:'closed',rail:'none',level:'L2',rise_to:18}];
+const upperClosedTwin=await make(upperClosedPlan),ceilingMeshes=[];
+upperClosedTwin.groups.levels['b:L2'].traverse(o=>{if(o.isMesh&&o.userData.part==='ceiling')ceilingMeshes.push(o);});
+assert.equal(ceilingMeshes.length,1,'L2 underside shares the L2 ceiling bucket');
+const ceilingRanges=ceilingMeshes[0].userData.snapRanges;
+assert.ok(ceilingRanges.some(r=>r.pieceId==='stairs'),'upper flight underside in ceiling batch');
+assert.ok(ceilingRanges.some(r=>r.pieceId!=='stairs'),'room ceiling in same batch');
+for(const [t,p] of [[closedTwin,closedPlan],[upperClosedTwin,upperClosedPlan]]){
+ const baked=buildAtlas(t.root,p,{room:{density:1,page:512}});assert.ok(baked.key,'closed plan builds an atlas');
+ const meshes=t.pieces.get('b:stairs').filter(o=>o.isMesh&&!o.layers.isEnabled(31));
+ assert.ok(meshes.length);
+ for(const mesh of meshes)for(const name of ['uv3','lmRoom','lmLightPage']){
+  const attr=mesh.geometry.attributes[name];assert.ok(attr,`${name} on stair mesh`);
+  assert.equal(attr.count,mesh.geometry.attributes.position.count);assert.ok([...attr.array].every(Number.isFinite));
+ }
+}
 cb.stairs[0].materials={stair_riser:{id:'trim',color:'#abcdef'}};
 const ownTwin=await make(closedPlan);
 assert.ok(ownTwin.pieces.get('b:stairs').some(o=>o.isMesh&&o.material.name==='trim'&&o.material.color.getHexString()==='abcdef'),'stair riser override resolves through kindMat');

@@ -552,6 +552,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   if (tier !== 'low' && b.openings?.some(o => o.kind === 'door' && !o.model)) roles.add('door_hardware');
   if (b.chimneys?.length) roles.add('porch_brick');
   if (b.stairs?.length) roles.add('porch_ceiling');
+  if (b.stairs?.some(s => s.style === 'closed')) { roles.add('trim'); roles.add('ceiling'); }
   const porches = allPorches(b);
   const porchStairs = porches.flatMap(p => p.stairs || []);
   if (porches.length) for (const r of ['base', 'trim', 'lattice', 'patio_concrete', 'porch_ceiling']) roles.add(r);

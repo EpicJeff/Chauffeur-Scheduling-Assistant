@@ -8338,7 +8338,7 @@ class HouseDesignTool(BaseModel):
         "split_wall (wall, at, to?:[x,y] pulls the new corner out); add_wall (level, from:[x,y], to:[x,y], kind?, exterior?); "
         "Alt-click/delete of a porch corner joint merges its two open sides. "
         "draw_room (level, polygon:[[x,y],...], name?); split_room (room, from:[x,y], to:[x,y]); "
-        "add_stair (level, from, to, width?=3, to_level|rise_to, style? solid|open, ceiling? flat|sloped, rail? none|left|right|both), update_stair (id, same optional fields; risers derived, pitch 20..45 degrees); "
+        "add_stair (level, from, to, width?=3, to_level|rise_to, style? closed|solid|open, ceiling? flat|sloped, rail? none|left|right|both), update_stair (id, same optional fields; auto risers, pitch 20..45 deg); "
         "add_opening (wall, kind, at, width? defaults to 3 ft (4 for a window) or the wall length if shorter, sill?, head?); "
         "move_hosted (id, host?, at?, z?, offset?); resize_opening (id, width?, sill?, head?, at?); "
         "set_object/update on a door accepts door_style (six_panel|two_panel|three_panel|four_panel|five_panel|flush|full_lite|half_lite|fifteen_lite|louvered) and panels = leaves 1-4 (2 = double door meeting in the centre); on a window panels = units side by side. "

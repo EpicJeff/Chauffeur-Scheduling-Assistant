@@ -17,7 +17,7 @@ export function stairGeometry(s, elevation, box) {
   if (s.style === 'closed') {
     const tread = 1 / 12, nosing = 1 / 12, riser = 1 / 16, stringer = 1 / 8;
     for (let i = 0; i < s.risers; i++) {
-      parts.push({ part: 'tread', kind: 'stair_tread', role: 'floor', geometry: box(run + nosing, tread, s.width).rotateY(angle)
+      parts.push({ part: 'tread', kind: 'stair_tread', role: 'floor', geometry: box(run + nosing, tread, s.width - 2 * stringer).rotateY(angle)
         .translate(...point(run * (i + .5) - nosing / 2, 0, step * (i + 1) - tread / 2).toArray()) });
       const height = step - tread;
       parts.push({ part: 'riser', kind: 'stair_riser', role: 'trim', geometry: box(riser, height, s.width - 2 * stringer).rotateY(angle)
@@ -50,11 +50,17 @@ export function stairGeometry(s, elevation, box) {
       };
     };
     const band = [[0, bottom(0)], [length, bottom(length)], [length, top(length)], [0, top(0)]];
-    const section = [];
-    for (let i = 0; i < band.length; i++) {
-      const a = band[i], b = band[(i + 1) % band.length];
-      if (a[1] >= 0) section.push(a);
-      if ((a[1] >= 0) !== (b[1] >= 0)) section.push([a[0] + (b[0] - a[0]) * -a[1] / (b[1] - a[1]), 0]);
+    let section = band;
+    // Clip the skirt between both floors, keeping a horizontal top at the head.
+    for (const [height, sign] of [[0, 1], [rise, -1]]) {
+      const clipped = [];
+      for (let i = 0; i < section.length; i++) {
+        const a = section[i], b = section[(i + 1) % section.length];
+        const aIn = sign * (a[1] - height) >= 0, bIn = sign * (b[1] - height) >= 0;
+        if (aIn) clipped.push(a);
+        if (aIn !== bIn) clipped.push([a[0] + (b[0] - a[0]) * (height - a[1]) / (b[1] - a[1]), height]);
+      }
+      section = clipped;
     }
     for (const side of [-1, 1]) {
       const lo = side < 0 ? -s.width / 2 : s.width / 2 - stringer, hi = lo + stringer;
@@ -66,12 +72,13 @@ export function stairGeometry(s, elevation, box) {
       }
       parts.push({ part: 'stringer', kind: 'stair_riser', role: 'trim', geometry: skin.geometry() });
     }
-    const start = Math.max(0, -bottom(0) / pitch), underside = surface(), half = s.width / 2;
+    const start = Math.max(0, -bottom(0) / pitch), underside = surface(), half = s.width / 2 - stringer;
     if (start < length) {
       underside.face([point(start, -half, bottom(start)), point(start, half, bottom(start)), point(length, half, bottom(length)), point(length, -half, bottom(length))]);
-      underside.face([point(length, -half, bottom(length)), point(length, half, bottom(length)), point(length, half, rise), point(length, -half, rise)]);
+      if (rise - tread > bottom(length))
+        underside.face([point(length, -half, bottom(length)), point(length, half, bottom(length)), point(length, half, rise - tread), point(length, -half, rise - tread)]);
+      parts.push({ part: 'underside', kind: 'ceiling', role: 'ceiling', geometry: underside.geometry() });
     }
-    parts.push({ part: 'underside', kind: 'ceiling', role: 'ceiling', geometry: underside.geometry() });
   }
   const beam = (a, b, width, depth, part, role) => {
     const direction = b.clone().sub(a), geometry = box(width, direction.length(), depth);
