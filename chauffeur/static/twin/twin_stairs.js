@@ -3,6 +3,108 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { wallRooms, roomAt, roomFloor, openingFloor } from './twin_floors.js';
 import { FLOOR_SLAB_FT, stairOpening, stairNosingLine } from './twin_ceilings.js';
 import { cutPolygons } from './pool_features.js';
+import { stairFlights } from './stair_path.js';
+
+// Convex faces with orthonormal UV axes measured in feet.
+function stairSurface() {
+  const positions = [], uvs = [];
+  return {
+    face(vertices) {
+      if (vertices.length < 3) return;
+      const origin = vertices[0], u = vertices[1].clone().sub(origin).normalize();
+      const normal = new THREE.Vector3().crossVectors(u, vertices[2].clone().sub(origin)).normalize();
+      if (normal.lengthSq() < 1e-12) return;
+      const v = new THREE.Vector3().crossVectors(normal, u);
+      for (let i = 1; i < vertices.length - 1; i++) for (const p of [origin, vertices[i], vertices[i + 1]]) {
+        positions.push(...p.toArray());
+        const delta = p.clone().sub(origin); uvs.push(delta.dot(u), delta.dot(v));
+      }
+    },
+    geometry() {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      g.computeVertexNormals(); return g;
+    },
+  };
+}
+
+function pathStairGeometry(s, elevation, box, building) {
+  const resolved = stairFlights(s, elevation);
+  if (!resolved) return [];
+  const { flights, landings } = resolved, step = (s.rise_to - elevation) / s.risers, parts = [];
+  const bottomAt = (f, u) => {
+    const rise = f.top - f.base, pitch = rise / f.length;
+    return f.base + step + pitch * (u + 1 / 12) - 11 / 12 * Math.hypot(1, pitch);
+  };
+  const joins = landings.map(l => {
+    const incoming = flights.find(f => f.leg === l.legs[0]), outgoing = flights.find(f => f.leg === l.legs[1]);
+    const bottom = Math.max(elevation, Math.min(bottomAt(incoming, incoming.length), bottomAt(outgoing, 0)));
+    return { ...l, incoming, outgoing, bottom };
+  });
+  for (const [i, f] of flights.entries()) {
+    const head = joins.find(l => l.incoming === f), foot = joins.find(l => l.outgoing === f);
+    const sub = { ...s, path: null, from: f.from, to: f.to, risers: f.risers, rise_to: f.top,
+      ...(s.railing ? { railing: { ...s.railing, guard: i === flights.length - 1 && s.railing.guard } } : {}) };
+    parts.push(...straightStairGeometry(sub, f.base, box, building,
+      { head: head?.bottom, foot: foot?.bottom }));
+  }
+  for (const l of joins) {
+    const p = l.polygon, a = p[0], b = p[1], d = p[3];
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1]), width = Math.hypot(d[0] - a[0], d[1] - a[1]);
+    const centre = p[0].map((v, i) => (v + p[2][i]) / 2), angle = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    const thickness = s.style === 'solid' ? l.top - elevation : s.style === 'open' ? Math.min(.15, step / 3) : 1 / 12;
+    const at = (q, height) => new THREE.Vector3(q[0], height, -q[1]);
+    if (s.style !== 'closed') {
+      parts.push({ part: 'landing', kind: 'stair_tread', role: 'floor', geometry: box(length, thickness, width).rotateY(angle)
+        .translate(centre[0], l.top - thickness / 2, -centre[1]) });
+    } else {
+      // The slab has no exterior edge faces: the skirt spans the entire platform
+      // depth there. At flight joins the slab's thin edge closes its top only.
+      const slab = stairSurface(), skirt = stairSurface(), underside = stairSurface();
+      slab.face([...p].reverse().map(q => at(q, l.top)));
+      slab.face(p.map(q => at(q, l.top - thickness)));
+      underside.face(p.map(q => at(q, l.bottom)));
+      for (let i = 0; i < p.length; i++) {
+        const a = p[i], b = p[(i + 1) % p.length], size = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        const axis = a.map((v,k) => (b[k]-v)/size), along = q => (q[0]-a[0])*axis[0]+(q[1]-a[1])*axis[1];
+        const intervals = [];
+        for (const [f, q] of [[l.incoming, l.incoming.to], [l.outgoing, l.outgoing.from]]) {
+          if (Math.abs((q[0]-a[0])*axis[1]-(q[1]-a[1])*axis[0]) > 1e-6) continue;
+          const t = along(q);
+          if (t >= -1e-6 && t <= size+1e-6) intervals.push([Math.max(0,t-s.width/2), Math.min(size,t+s.width/2)]);
+        }
+        const edge = (surface, lo, hi, bottom, top) => {
+          if (hi-lo < 1e-9 || top-bottom < 1e-9) return;
+          const x = a.map((v,k) => v+axis[k]*lo), y = a.map((v,k) => v+axis[k]*hi);
+          surface.face([at(x,top), at(y,top), at(y,bottom), at(x,bottom)]);
+        };
+        let cursor = 0;
+        for (const [lo, hi] of intervals.sort((a,b) => a[0]-b[0])) {
+          edge(skirt, cursor, lo, l.bottom, l.top);
+          edge(slab, lo, hi, l.top-thickness, l.top);
+          cursor = Math.max(cursor,hi);
+        }
+        edge(skirt,cursor,size,l.bottom,l.top);
+      }
+      parts.push({ part: 'landing', kind: 'stair_tread', role: 'floor', geometry: slab.geometry() },
+        { part: 'underside', kind: 'ceiling', role: 'ceiling', geometry: underside.geometry() },
+        { part: 'stringer', kind: 'stair_riser', role: 'trim', geometry: skirt.geometry() });
+    }
+    if (s.style === 'open') for (const q of p) {
+      // Inset along the landing's own axes, including rotated plans.
+      const towards = [b[0]-a[0],b[1]-a[1]].map(v => v/length), across = [d[0]-a[0],d[1]-a[1]].map(v => v/width);
+      const u = (q[0]-centre[0])*towards[0]+(q[1]-centre[1])*towards[1];
+      const v = (q[0]-centre[0])*across[0]+(q[1]-centre[1])*across[1];
+      const x = q[0]-Math.sign(u)*towards[0]*.125-Math.sign(v)*across[0]*.125;
+      const y = q[1]-Math.sign(u)*towards[1]*.125-Math.sign(v)*across[1]*.125;
+      const height = l.top-thickness-elevation;
+      if (height > 0) parts.push({ part:'post',kind:'stair_rail',role:'porch_ceiling',geometry:box(.25,height,.25).rotateY(angle)
+        .translate(x,elevation+height/2,-y) });
+    }
+  }
+  return parts;
+}
 
 // Shared by flight and upstairs guard samples, including opening height tests.
 function edgeWallTest(building, a, b) {
@@ -375,6 +477,11 @@ export function headClearance(building, stair) {
 
 // Closed boxes with the generator's physical UVs. Feet, building-local X/-Z.
 export function stairGeometry(s, elevation, box, building = null) {
+  if (s.path?.length >= 3) return pathStairGeometry(s, elevation, box, building);
+  return straightStairGeometry(s, elevation, box, building);
+}
+
+function straightStairGeometry(s, elevation, box, building = null, joins = null) {
   const dx = s.to[0] - s.from[0], dy = s.to[1] - s.from[1], length = Math.hypot(dx, dy), angle = Math.atan2(dy, dx);
   const rise = s.rise_to - elevation, run = length / s.risers, step = rise / s.risers, parts = [];
   if (!(length > 0 && rise > 0 && s.risers > 0)) return parts;
@@ -424,7 +531,8 @@ export function stairGeometry(s, elevation, box, building = null) {
     const band = [[0, bottom(0)], [length, bottom(length)], [length, top(length)], [0, top(0)]];
     let section = band;
     // Clip the skirt between both floors, keeping a horizontal top at the head.
-    for (const [height, sign] of [[0, 1], [rise, -1]]) {
+    const floor = joins?.foot != null ? joins.foot - elevation : 0;
+    for (const [height, sign] of [[floor, 1], [rise, -1]]) {
       const clipped = [];
       const push = p => { if (!clipped.length || Math.hypot(p[0] - clipped.at(-1)[0], p[1] - clipped.at(-1)[1]) > 1e-9) clipped.push(p); };
       for (let i = 0; i < section.length; i++) {
@@ -442,16 +550,27 @@ export function stairGeometry(s, elevation, box, building = null) {
       const skin = surface(); skin.face(outer); skin.face([...inner].reverse());
       for (let i = 0; i < section.length; i++) {
         const j = (i + 1) % section.length;
+        if (joins?.head != null && Math.abs(section[i][0]-length)<1e-9 && Math.abs(section[j][0]-length)<1e-9) continue;
         skin.face([outer[i], inner[i], inner[j], outer[j]]);
       }
       parts.push({ part: 'stringer', kind: 'stair_riser', role: 'trim', geometry: skin.geometry() });
     }
-    const start = Math.max(0, -bottom(0) / pitch), underside = surface(), half = s.width / 2 - stringer;
+    const start = Math.max(0, (floor-bottom(0)) / pitch), underside = surface(), half = s.width / 2 - stringer;
     if (start < length) {
       underside.face([point(start, -half, bottom(start)), point(start, half, bottom(start)), point(length, half, bottom(length)), point(length, -half, bottom(length))]);
-      if (rise - tread > bottom(length))
+      if (joins?.head == null && rise - tread > bottom(length))
         underside.face([point(length, -half, bottom(length)), point(length, half, bottom(length)), point(length, half, rise - tread), point(length, -half, rise - tread)]);
       parts.push({ part: 'underside', kind: 'ceiling', role: 'ceiling', geometry: underside.geometry() });
+    }
+    if (joins) {
+      const seal = stairSurface();
+      if (joins.head != null && bottom(length) > joins.head-elevation+1e-9)
+        seal.face([point(length,-s.width/2,bottom(length)),point(length,s.width/2,bottom(length)),point(length,s.width/2,joins.head-elevation),point(length,-s.width/2,joins.head-elevation)]);
+      if (joins.foot != null && bottom(0) > floor+1e-9)
+        seal.face([point(0,s.width/2,bottom(0)),point(0,-s.width/2,bottom(0)),point(0,-s.width/2,floor),point(0,s.width/2,floor)]);
+      const geometry = seal.geometry();
+      if (geometry.attributes.position.count) parts.push({part:'underside',kind:'ceiling',role:'ceiling',geometry});
+      else geometry.dispose();
     }
   }
   const beam = (a, b, width, depth, part, role) => {

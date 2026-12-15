@@ -624,6 +624,18 @@ def _details(building, levels, notes):
         for index, item in enumerate(_items(building, name, notes)):
             valid = isinstance(item, dict)
             if valid and name == 'stairs':
+                if 'path' in item:
+                    from services.twin_stairs import stair_path_shape_problem
+                    path = item['path']
+                    if path is None:
+                        item.pop('path')
+                    elif stair_path_shape_problem(path):
+                        item.pop('path')
+                        notes.append(f'Dropped invalid stair path on {item.get("id", index)}; expected 3 to 5 points with 90 degree turns.')
+                    else:
+                        item['from'], item['to'] = list(path[0]), list(path[-1])
+                        if len(path) == 2:
+                            item.pop('path')
                 if 'railing' in item:
                     from services.twin_stairs import stair_railing
                     try:
