@@ -5,8 +5,8 @@ import { hostPoint, freeObjectPoint } from '../twin_hosts.js';
 import { cleanerRecord } from './cleaner_models.js';
 import { twinAttention } from '../palette.js';
 import { dockPose } from './robot_pose.js';
-import { modeShows } from './mode_state.js';
-import { roomKey, roomLabel, roomTint, statusLine, doneLine, roomRobot, toggleRoom, cleanLabel, disabledReason, supports } from './cleaning_rooms.js';
+import { modeShows, isAllModes } from './mode_state.js';
+import { roomKey, roomLabel, roomTint, roomSummary, statusLine, doneLine, roomRobot, toggleRoom, cleanLabel, disabledReason, supports } from './cleaning_rooms.js';
 
 const FT=.3048,RAD=Math.PI/180,OFFLINE='Home Assistant is not connected.';
 export const cleanerObjects = plan => (plan?.buildings || []).flatMap(b=>(b.items || []).filter(o=>['robot_vacuum','robot_mop'].includes(o.object_kind) && o.state!=='ghost'));
@@ -14,20 +14,22 @@ export const hasCleaners = plan => cleanerObjects(plan).length>0;
 const element=(tag,text,parent)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;parent?.append(n);return n;};
 async function requestAPI(path,body,signal) {
   const response=await (body && window.chfControlFetch || fetch)(base() + path,{...(body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {}),signal});
-  const data=await response.json();
+  const data=await response.json().catch(()=>({}));
   if(!response.ok)throw new Error(typeof data.detail==='string' ? data.detail : data.detail?.message || 'The robot could not finish that request.');
   return data;
 }
 
 // This controller owns parked poses, the card and room data. Modes reuse its
 // snapshot on their existing floor meshes/label layer; no overlay geometry.
-export function mountCleaners({view,live=view.live,request=requestAPI,schedule=(fn,ms)=>setTimeout(fn,ms),cancel=id=>clearTimeout(id)}) {
+export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,schedule=(fn,ms)=>setTimeout(fn,ms),cancel=id=>clearTimeout(id)}) {
   const events=new AbortController(),options={signal:events.signal},rows=new Map(),infos=new Map(),picks=new Map();
   const canvas=view.renderer3.domElement,host=canvas.parentElement,layout=live?.layout?.() || {};
   const point=new THREE.Vector3(),screen=new THREE.Vector3(),quat=new THREE.Quaternion();
   const raycaster=new THREE.Raycaster(),pointer=new THREE.Vector2();
   const cameraMatrix=new THREE.Matrix4(),projectionMatrix=new THREE.Matrix4();
+  const modelBounds=new THREE.Box3(),corner=new THREE.Vector3();
   let projectionDirty=true,bounds=null;
+  let selecting=false,lastMode;
   let stopped=false,enabled=false,selected=null,opened=false,lastPlan=null,nodesDirty=true,revision=0,down=null,cardKey='',barKey='';
   let sheet=null,bar=null,labels=null;
   const connected=()=>!!live && layout.available!==false && !live?.stale?.();
@@ -80,7 +82,9 @@ export function mountCleaners({view,live=view.live,request=requestAPI,schedule=(
       let row=rows.get(object.id);
       if(!row){row={timer:null};rows.set(object.id,row);}
       const changed=JSON.stringify(row.object)!==JSON.stringify(object) || row.building!==entry.building;
-      Object.assign(row,entry);row.dock=objects.get(object.dock);
+      Object.assign(row,entry);
+      const dock=objects.get(object.dock);
+      row.dock=dock?.object.object_kind==='cleaner_dock' && dock.object.state!=='ghost' ? dock : null;
       findNode(row);if(row.dock)findNode(row.dock);park(row);
       if(!infos.has(object.id) || changed)infos.set(object.id,synthetic(row));
       if(changed && active(row))void load(row);
@@ -110,13 +114,15 @@ export function mountCleaners({view,live=view.live,request=requestAPI,schedule=(
   function open(id) {
     if(nodesDirty || lastPlan!==view.plan)rebuild();
     const row=rows.get(id);if(!row)return;
-    selected=id;opened=true;row.error='';revision++;cardKey=barKey='';void load(row);syncTimer(row);paintCard();paintBar();
+    selected=id;opened=true;row.error='';revision++;cardKey=barKey='';void load(row);
+    for(const r of rows.values())syncTimer(r);
+    paintCard();paintBar();view.render?.();
   }
   function pickRoom(building,room) {
     const id=roomRobot(infos,building,room,selected);if(!id)return;
     const entry=infos.get(id)?.rooms?.find(r=>r.building===building && r.room===room);if(!entry)return;
-    picks.set(id,toggleRoom(picks.get(id) || [],entry));selected=id;
-    if(!opened){open(id);}else {cardKey=barKey='';paintCard();paintBar();}
+    picks.set(id,toggleRoom(picks.get(id) || [],entry));
+    if(!opened || selected!==id){open(id);}else {cardKey=barKey='';paintCard();paintBar();view.render?.();}
   }
   async function send(row,service) {
     const id=row.object.id,info=infos.get(id),picked=picks.get(id) || [];
@@ -135,7 +141,8 @@ export function mountCleaners({view,live=view.live,request=requestAPI,schedule=(
   function paintCard() {
     const row=rows.get(selected);if(!opened || !row){if(sheet)sheet.hidden=true;return;}
     const info=infos.get(selected),picked=picks.get(selected) || [],battery=states()[layout.cleaner_sources?.[selected]?.battery];
-    const key=JSON.stringify([selected,info,picked,row.state,battery,row.busy,row.error,connected()]);if(key===cardKey)return;cardKey=key;
+    const key=[selected,info,picked,row.state,battery,row.busy,row.error,connected()];
+    if(Array.isArray(cardKey) && key.every((v,i)=>v===cardKey[i]))return;cardKey=key;
     if(!sheet){sheet=element('aside');sheet.className='twin-car-sheet';sheet.setAttribute('role','dialog');document.body.append(sheet);}
     sheet.hidden=false;sheet.dataset.cleanerCard=selected;sheet.setAttribute('aria-label',row.object.name || 'Robot cleaner');sheet.replaceChildren();
     if(rows.size>1)robotButtons(sheet);
@@ -160,7 +167,7 @@ export function mountCleaners({view,live=view.live,request=requestAPI,schedule=(
     button('Close',close);
   }
   function paintBar() {
-    if(!enabled || !rows.size || opened){if(bar)bar.hidden=true;return;}
+    if(!selecting || !rows.size || opened){if(bar)bar.hidden=true;return;}
     const key=JSON.stringify([selected,[...rows].map(([id,r])=>[id,r.object.name])]);if(key===barKey && bar && !bar.hidden)return;barKey=key;
     if(!bar){bar=element('aside');bar.className='twin-car-sheet';bar.dataset.cleaningBar='';bar.setAttribute('aria-label','Cleaning');Object.assign(bar.style,{top:'auto',bottom:'calc(16px + var(--panel-shelf-h, 0px) + env(safe-area-inset-bottom, 0px))'});document.body.append(bar);}
     bar.hidden=false;bar.replaceChildren();element('h2','Cleaning',bar);
@@ -173,11 +180,13 @@ export function mountCleaners({view,live=view.live,request=requestAPI,schedule=(
   }
   function update(mode) {
     if(stopped)return;
+    lastMode=mode;
     if(nodesDirty || lastPlan!==view.plan)rebuild();
     const next=modeShows(mode,'cleaning'),enter=next && !enabled;enabled=next;
+    selecting=enabled && mode!=='all' && (!Array.isArray(modeIds) || !isAllModes(mode,modeIds));
     for(const row of rows.values()){
       const state=states()[row.object.vacuum_entity];
-      const signature=JSON.stringify(state),changed=signature!==row.stateKey;row.state=state;row.stateKey=signature;
+      const changed=state?.state!==row.vacuumState;row.state=state;row.vacuumState=state?.state;
       const online=connected(),reconnected=online && row.online===false;row.online=online;
       if(!online && infos.get(row.object.id)?.ha!==false){infos.set(row.object.id,synthetic(row));revision++;}
       if(active(row) && (enter || changed || reconnected))void load(row);
@@ -186,7 +195,7 @@ export function mountCleaners({view,live=view.live,request=requestAPI,schedule=(
     paintBar();paintCard();
   }
   function draw(mode) {
-    update(mode);
+    if(mode!==lastMode || nodesDirty || lastPlan!==view.plan)update(mode);
     if(!rows.size)return;
     if(!labels){labels=element('div');labels.className='twin-car-labels twin-mower-labels';document.body.append(labels);}
     view.camera.updateMatrixWorld(true);
@@ -196,14 +205,23 @@ export function mountCleaners({view,live=view.live,request=requestAPI,schedule=(
       // A level rebuild can detach a node without replacing the whole plan.
       if(row.node && !row.node.parent){nodesDirty=true;continue;}
       const created=!row.label;
-      if(created){row.label=element('button',undefined,labels);row.label.type='button';row.label.dataset.cleanerLabel=id;Object.assign(row.label.style,{position:'fixed',pointerEvents:'auto',transform:'translate(-50%, -50%)',minHeight:'44px'});row.label.addEventListener('click',e=>{e.stopPropagation();open(id);});}
-      const text=`${row.object.name || 'Robot cleaner'} \u00b7 ${statusLine(row.object.object_kind,row.state,infos.get(id)?.rooms)}`;
+      if(created){row.label=element('button',undefined,labels);row.label.type='button';row.label.dataset.cleanerLabel=id;Object.assign(row.label.style,{position:'fixed',pointerEvents:'auto',transform:'translate(-50%, -100%)',minHeight:'44px'});row.label.addEventListener('click',e=>{e.stopPropagation();open(id);});}
+      const text=`${row.object.name || 'Robot cleaner'} \u00b7 ${statusLine(row.object.object_kind,row.state)}`;
       if(row.label.textContent!==text)row.label.textContent=text;
       let shown=!!row.node;for(let n=row.node;n;n=n.parent)if(!n.visible)shown=false;
       if(projectChanged || created){
         if(row.node)row.node.getWorldPosition(screen);else screen.set(row.at[0]*FT,0,-row.at[1]*FT);
         screen.y+=.3;screen.project(view.camera);row.offscreen=screen.z < -1 || screen.z > 1;
-        row.label.style.left=`${bounds.left+(screen.x+1)*bounds.width/2}px`;row.label.style.top=`${bounds.top+(1-screen.y)*bounds.height/2}px`;
+        let top=bounds.top+(1-screen.y)*bounds.height/2;
+        // Anchor the label's bottom above every projected model corner, even
+        // with a near top-down camera or a custom replacement asset.
+        if(row.node){
+          modelBounds.setFromObject(row.node);
+          if(!modelBounds.isEmpty())for(const x of [modelBounds.min.x,modelBounds.max.x])for(const y of [modelBounds.min.y,modelBounds.max.y])for(const z of [modelBounds.min.z,modelBounds.max.z]){
+            corner.set(x,y,z).project(view.camera);top=Math.min(top,bounds.top+(1-corner.y)*bounds.height/2);
+          }
+        }
+        row.label.style.left=`${bounds.left+(screen.x+1)*bounds.width/2}px`;row.label.style.top=`${top-8}px`;
       }
       const hidden=!shown || row.offscreen;if(row.label.hidden!==hidden)row.label.hidden=hidden;
     }
@@ -213,27 +231,30 @@ export function mountCleaners({view,live=view.live,request=requestAPI,schedule=(
   for(const type of ['pointercancel','lostpointercapture'])canvas.addEventListener(type,()=>{down=null;},options);
   canvas.addEventListener('pointerup',e=>{
     const start=down;down=null;if(e.defaultPrevented || !start || start[3] || start[2]!==e.pointerId || Math.hypot(e.clientX-start[0],e.clientY-start[1])>6)return;
-    const hit=view.pick?.(e.clientX,e.clientY),id=hit?.id || hit?.piece?.id;
-    if(rows.has(id)){e.preventDefault();open(id);return;}
     const rect=canvas.getBoundingClientRect();pointer.set((e.clientX-rect.left)/rect.width*2-1,1-(e.clientY-rect.top)/rect.height*2);
     view.camera.updateMatrixWorld(true);view.scene.updateMatrixWorld(true);raycaster.setFromCamera(pointer,view.camera);
     // The nearest visible scene model owns the tap. Walls block robots behind them.
     const nearest=raycaster.intersectObjects(view.scene.children,true).find(h=>{for(let n=h.object;n;n=n.parent)if(!n.visible || n.userData.pickProxy || n.userData.twinMode)return false;return !h.object.isSprite && !h.object.isLine && !h.object.userData.lightWash;});
     if(nearest){for(let n=nearest.object;n;n=n.parent)if(rows.has(n.userData.pieceId)){e.preventDefault();open(n.userData.pieceId);return;}}
+    const hit=view.pick?.(e.clientX,e.clientY),id=hit?.id || hit?.piece?.id;
+    // Robot proxies stay at their authored pose. Only visible meshes own robot taps.
+    if(rows.has(id))return;
     if(live?.hitMarker?.(e))return;
-    if(enabled && hit?.kind==='room' && hit.surface!=='ceiling'){e.preventDefault();pickRoom(typeof hit.building==='object'?hit.building.id:hit.building,hit.id || hit.piece?.id);return;}
-    if(opened && (!hit || ['room','terrain','ground','pad','hardscape','bed','edge'].includes(hit.kind))){e.preventDefault();close();}
+    if(selecting && hit?.kind==='room' && hit.surface!=='ceiling'){
+      const building=typeof hit.building==='object'?hit.building.id:hit.building,room=hit.id || hit.piece?.id;
+      if(roomRobot(infos,building,room,selected)){e.preventDefault();pickRoom(building,room);return;}
+    }
+    if(opened && (!hit || ['room','terrain','ground','pad','hardscape','bed','edge'].includes(hit.kind))){if(hit?.kind!=='room')e.preventDefault();close();}
   },{...options,capture:true});
   document.addEventListener('keydown',e=>{if(e.key==='Escape')close();},options);
   window.addEventListener('resize',()=>{projectionDirty=true;},options);
   const rebuilt=()=>{nodesDirty=true;};
   for(const name of ['twinrebuilt','twinlevelrebuilt'])host?.addEventListener(name,rebuilt,options);
-  const unsubscribe=live?.subscribe?.(()=>update(enabled ? new Set(['cleaning']) : new Set()));
   const controller={draw,update,open,close,pickRoom,get revision(){return revision;},room(room){
-    const id=roomRobot(infos,room.building,room.room,selected),info=infos.get(id),entry=info?.rooms?.find(r=>r.building===room.building && r.room===room.room);
-    return entry ? {label:roomLabel(entry),tint:roomTint(entry.state)} : room.yard ? null : {label:roomLabel({...room,state:'not_yet'}),tint:null};
+    const entry=room.yard ? null : roomSummary(infos,room.building,room.room);
+    return entry ? {label:roomLabel(entry),tint:roomTint(entry.state)} : null;
   },key:()=>hasCleaners(view.plan)?{items:[{swatch:roomTint('done'),label:'Cleaned today'},{swatch:roomTint('now'),label:'Cleaning now'}],note:'Rooms without a tint have not been cleaned today.'}:null,
-    stop(){if(stopped)return;stopped=true;events.abort();unsubscribe?.();close();for(const row of rows.values()){if(row.timer!=null)cancel(row.timer);restore(row);}rows.clear();infos.clear();picks.clear();sheet?.remove();bar?.remove();labels?.remove();if(view.cleaners===controller)delete view.cleaners;}};
+    stop(){if(stopped)return;stopped=true;events.abort();close();for(const row of rows.values()){if(row.timer!=null)cancel(row.timer);restore(row);}rows.clear();infos.clear();picks.clear();sheet?.remove();bar?.remove();labels?.remove();if(view.cleaners===controller)delete view.cleaners;}};
   view.cleaners=controller;rebuild();return controller;
 }
 export function registerCleaning(registerMode) {

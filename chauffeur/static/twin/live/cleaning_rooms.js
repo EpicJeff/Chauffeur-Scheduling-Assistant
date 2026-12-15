@@ -2,6 +2,11 @@ import { cleanedToday, cleaningNow } from '../palette.js';
 
 export const roomKey = room => JSON.stringify([room.building,room.room]);
 export const roomTint = state => ({done:cleanedToday,now:cleaningNow}[state] || null);
+// Floor summaries combine all serving robots; card routing stays per robot.
+export function roomSummary(infos, building, room) {
+  const entries=[...infos.values()].flatMap(info=>(info.rooms || []).filter(r=>r.building===building && r.room===room));
+  return entries.find(r=>r.state==='now') || entries.filter(r=>r.state==='done').sort((a,b)=>new Date(b.at || 0)-new Date(a.at || 0))[0] || entries[0] || null;
+}
 export function roomLabel(room) {
   const name=room.name || 'Room';
   if(room.state === 'now')return `${name} \u00b7 cleaning now`;

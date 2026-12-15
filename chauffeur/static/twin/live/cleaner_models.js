@@ -11,7 +11,7 @@ export const cleanerRecord = id => {
   const entry = cleanerEntries.find(e => e.id === id);
   return entry ? {...entry,revision:1,parts:[],parts_version:1,
     size:entry.object_kind === 'robot_vacuum' ? [.34,.09,.34] : entry.object_kind === 'robot_mop' ? [.27,.085,.27] : [.30,.15,.30],
-    ...(entry.object_kind === 'cleaner_dock' ? {park:{at:[0,.012,-.20],turn_deg:180}} : {})} : null;
+    ...(entry.object_kind === 'cleaner_dock' ? {park:{at:[0,0,-.42],turn_deg:180}} : {})} : null;
 };
 const geometries = new Map();
 function geometry(kind) {
@@ -27,9 +27,9 @@ function geometry(kind) {
   const box=(w,h,d,c,x,y,z)=>add(new THREE.BoxGeometry(w,h,d),c,x,y,z);
   const disc=(r,h,c,y,segments=20)=>add(new THREE.CylinderGeometry(r,r,h,segments),c,0,y,0);
   if(kind === 'robot_vacuum') {
-    disc(.17,.032,'#343e46',.016); // bumper band
+    disc(.17,.032,'#c2cdcf',.016); // light bumper band
     disc(.164,.05,'#64737c',.057);
-    disc(.055,.008,'#263137',.086,16); // top button
+    disc(.055,.008,'#dce4e4',.086,16); // top accent
   } else if(kind === 'robot_mop') {
     // Square front (-Z), semicircular rear. Extrusion is Y-up after rotation.
     const shell=(height,color,y)=>{
@@ -38,10 +38,10 @@ function geometry(kind) {
       const g=new THREE.ExtrudeGeometry(shape,{depth:height,bevelEnabled:false,curveSegments:10,steps:1});
       g.rotateX(-Math.PI/2);g.rotateY(Math.PI);add(g,color,0,y,0);
     };
-    shell(.025,'#65727a',0);shell(.052,'#dce4e4',.025);
-    box(.045,.008,.028,'#566971',0,.081,-.04);
+    shell(.025,'#b9c8cb',0);shell(.052,'#dce4e4',.025);
+    box(.045,.008,.028,'#f0f4f2',0,.081,-.04);
   } else {
-    box(.30,.012,.30,'#52626b',0,.006,-.08);
+    box(.30,.012,.26,'#52626b',0,.006,-.06);
     box(.30,.138,.10,'#a9b7bc',0,.081,.02); // back plate
     box(.12,.045,.006,'#263137',0,.07,-.033);
     const ramp=new THREE.BufferGeometry();

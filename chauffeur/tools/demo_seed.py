@@ -625,6 +625,12 @@ def seed_cleaning_mode(fake, *, capture_time=None):
         walls=[dict(id='clean-wall-'+str(i), level='L1', **{'from':point, 'to':outline[(i+1)%4]},
                     height=9, thickness=.5, exterior=True, state='settled') for i, point in enumerate(outline)],
         openings=[], stairs=[], porches=[], roofs=[], roof={'sections': [], 'extensions': []})
+    # Doorway gaps keep the three spaces connected without erasing their walls.
+    building['walls'].extend(dict(id='clean-interior-'+str(i), level='L1',
+        **{'from':start, 'to':end}, height=9, thickness=.35,
+        exterior=False, state='settled') for i, (start, end) in enumerate([
+            ([15, 0], [15, 7]), ([15, 10], [15, 17]),
+            ([0, 10], [6, 10]), ([9, 10], [15, 10])]))
     plan['buildings'] = [building]
     model = assemble(plan)[0]
     owner = model['buildings'][0]
@@ -637,7 +643,7 @@ def seed_cleaning_mode(fake, *, capture_time=None):
             dict(id='demo-cleaner-'+key, name=name, object_kind=kind, asset='builtin-'+kind.replace('_','-'),
                  host={'floor':'clean-hall', 'u':.25+i*.5, 'v':.5}, rotation=0, dock=dock,
                  vacuum_entity='vacuum.demo_cleaner_'+key, skip_rooms=[])])
-    twin_store.update_model(lambda before: model, 'edit', note='demo cleaning mode')
+    twin_store.publish(twin_store.update_model(lambda before: model, 'edit', note='demo cleaning mode'))
     for key, name, _ in names:
         fake.areas.append(dict(area_id='demo-clean-'+key, name=name, floor_id='demo-ground'))
     stamp = ((capture_time or demo_morning())-dt.timedelta(minutes=30)).isoformat()

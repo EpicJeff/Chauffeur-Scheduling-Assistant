@@ -486,7 +486,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && document.querySelector('#piece-card [aria-label="Area"]')?.value === 'switch.demo_clover_front';
   }
   if (shot === 'twin-cleaning-mode') {
-    ready = ready && !!window.__twin?.live && !!window.__twin?.cleaners;
+    ready = path.endsWith('/house/twin') && twin && !!view?.live && !!view?.cleaners;
     if (final) ready = ready && seen('[data-cleaner-card="demo-cleaner-vacuum"]')
       && document.querySelector('[data-mode="cleaning"]')?.getAttribute('aria-pressed') === 'true'
       && document.querySelectorAll('[data-cleaner-card] [data-cleaner-room][aria-pressed="true"]').length === 2
@@ -3895,6 +3895,11 @@ def _capture_pages(served, data, token, out, shots):
               v.cleaners.open('demo-cleaner-vacuum');
             }""")
             desktop.wait_for_selector('[data-cleaner-card="demo-cleaner-vacuum"] [data-cleaner-room]', timeout=READY_TIMEOUT)
+            desktop.wait_for_function("""() => {
+              const labels=[...document.querySelectorAll('.twin-climate-labels span')];
+              return labels.filter(n=>n.textContent.includes('cleaned ')).length === 2
+                && labels.some(n=>n.textContent.includes('cleaning now'));
+            }""", timeout=READY_TIMEOUT)
             desktop.locator('[data-cleaner-card] [data-cleaner-room]').filter(has_text='Kitchen').click()
             desktop.locator('[data-cleaner-card] [data-cleaner-room]').filter(has_text='Hall').click()
             _assert_surface(desktop, 'twin-cleaning-mode', final=True)

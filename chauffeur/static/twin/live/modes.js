@@ -17,7 +17,7 @@ import { registerMowing } from './mow_zones.js';
 import { svgIcon } from './glance_icons.js';
 import { garageLink, garageTarget, garageDriver } from '../garage_door.js';
 import { worldToLot } from '../model_anchors.js';
-import { modeShows, modeName, readModes, saveModes } from './mode_state.js';
+import { modeShows, modeName, readModes, saveModes, isAllModes } from './mode_state.js';
 import { mountModeKey } from './mode_key.js';
 export { modeShows } from './mode_state.js';
 
@@ -500,7 +500,9 @@ export function mountModes(view, live) {
     // Labels follow the camera, including the idle orbit; their floors are reused.
     for (const floor of floors) {
       floor.cleaning = enabled.has('cleaning') ? effects.get('cleaning')?.room(floor.room) : null;
-      const label = floor.cleaning?.label || (enabled.has('climate') && floor.climate?.label);
+      const climateLabel = enabled.has('climate') && floor.climate?.label;
+      const cleaningLabel = floor.cleaning?.label;
+      const label = isAllModes(enabled, ids) ? climateLabel || cleaningLabel : cleaningLabel || climateLabel;
       const show = floor.parent.visible && !!label;
       floor.label.hidden = !show;
       if (show) {
@@ -510,7 +512,8 @@ export function mountModes(view, live) {
         floor.label.hidden = p.z < -1 || p.z > 1;
         floor.label.textContent = label;
         floor.label.style.left = `${rect.left + (p.x + 1) * rect.width / 2}px`;
-        floor.label.style.top = `${rect.top + (1 - p.y) * rect.height / 2}px`;
+        // Room cards are 62px tall; leave space below their lower edge.
+        floor.label.style.top = `${rect.top + (1 - p.y) * rect.height / 2 + (label === cleaningLabel ? 56 : 0)}px`;
       }
     }
     // Breathing only changes shown wash materials; lamp selection and bake stay cached.
@@ -573,7 +576,7 @@ export function mountModes(view, live) {
       const tint = enabled.has('climate') && (active || enabled.size === 1 && floor.climate?.action === 'idle');
       const cleaningTint = floor.cleaning?.tint;
       group.visible = parent.visible && (!!cleaningTint || tint || enabled.has('lights') && glow > 0);
-      mesh.material.opacity = cleaningTint ? .42 : tint ? active ? washOpacity() : .35 : glow * .85;
+      mesh.material.opacity = cleaningTint ? .22 : tint ? active ? washOpacity() : .35 : glow * .85;
       if (!cleaningTint && tint && active && group.visible) breathing.push(floor);
       const rgb = tint ? climateColors[floor.climate.action] : (realLighting ? overflow[0]?.rgb : legacy?.rgb) || [255, 241, 201];
       if (cleaningTint) mesh.material.color.set(cleaningTint);

@@ -928,7 +928,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
           model.traverse(object => {
             Object.assign(object.userData, {pieceId:f.id, kind:(site.planting || []).includes(f) ? 'planting' : 'furniture', visibilityKind: f.object_kind === 'lamp' ? 'fixture' : undefined});
           });
-          if (viewing && f.object_kind === 'mower') model.userData.twinMower = true;
+          if (viewing && f.object_kind === 'mower') Object.assign(model.userData, {twinRobot: true, twinMower: true});
           if (late) { model.userData.yardPart = 'furniture'; root.add(model); mergeStatic(model); writeWeatherOpen(model, skyCover, root.parent ? 1 : FT); }
           return model;
         };

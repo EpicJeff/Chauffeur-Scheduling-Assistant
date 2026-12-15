@@ -14,6 +14,10 @@ with demo.isolated_data():
         from services import twin_store, twin_objects, ha_api, cleaner_adapters
         import main
         model = twin_store.current_model()
+        published = twin_store.published_model()
+        assert published == model, 'viewer must receive the cleaning house, not the stock house'
+        interior = [w for w in model['buildings'][0]['walls'] if not w.get('exterior')]
+        assert len(interior) >= 4, 'interior walls distinguish the three rooms'
         robots = [o for o in twin_objects.placed_objects(model) if o.get('object_kind') in twin_objects.CLEANER_KINDS]
         assert len(robots) == 2 and all(o['dock'] for o in robots)
         vacuum = next(o for o in robots if o['object_kind'] == 'robot_vacuum')
@@ -36,3 +40,34 @@ with demo.isolated_data():
     finally:
         fake.uninstall()
 print('ok cleaning demo seed and actual rooms endpoint')
+
+# Execute the readiness predicate and the capture's actual async-room wait.
+import ast
+from twin_live_node_rig import run
+tree = ast.parse(Path(demo.__file__).read_text(encoding='utf-8'))
+capture = next(n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == '_capture_pages')
+shot = next(n for n in ast.walk(capture) if isinstance(n, ast.If) and isinstance(n.test, ast.Compare)
+            and isinstance(n.test.left, ast.Constant) and n.test.left.value == 'twin-cleaning-mode')
+waits = [n for n in ast.walk(shot) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+         and n.func.attr == 'wait_for_function' and n.args and isinstance(n.args[0], ast.Constant)]
+loaded_wait = next(n for n in waits if 'cleaned ' in n.args[0].value)
+clicks = [n for n in ast.walk(shot) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == 'click']
+assert all(loaded_wait.lineno < n.lineno for n in clicks), 'await /rooms before selecting chips'
+driver = r"""
+const surface=eval('('+config.surface+')'),loaded=eval('('+config.loaded+')');
+const canvas={getClientRects:()=>[{}],style:{}};
+const card={...canvas};
+let labels=[];
+document.querySelector=selector=>selector==='canvas' ? canvas : selector==='[data-cleaner-card="demo-cleaner-vacuum"]' ? card
+ : selector==='[data-mode="cleaning"]' ? {getAttribute:()=> 'true'} : null;
+document.querySelectorAll=selector=>selector==='.twin-climate-labels span' ? labels
+ : selector.includes('[aria-pressed="true"]') ? [{},{}] : [];
+window.__twin={ready:true,plan:{buildings:[{id:'synth-house'}]},stats:()=>({triangles:500}),live:{},cleaners:{}};
+assert.equal(surface({shot:'twin-cleaning-mode'}).ready,true,'initial ready does not depend on its previous false value');
+assert.equal(loaded(),false,'synthetic room chips are not readiness');
+assert.equal(surface({shot:'twin-cleaning-mode',final:true}).ready,false);
+await wait(0);labels=[{textContent:'Kitchen · cleaned 7:42'},{textContent:'Hall · cleaned 7:42'},{textContent:'Family room · cleaning now'}];
+assert.equal(loaded(),true);assert.equal(surface({shot:'twin-cleaning-mode',final:true}).ready,true);
+console.log('ok executed initial/final cleaning capture readiness and async room predicate');
+"""
+raise SystemExit(run(driver, {'surface': demo.SURFACE_STATE, 'loaded': loaded_wait.args[0].value}))

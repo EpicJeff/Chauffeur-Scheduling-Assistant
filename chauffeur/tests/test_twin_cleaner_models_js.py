@@ -20,7 +20,18 @@ for(const [id,kind,size] of [['builtin-robot-vacuum','robot_vacuum',[.34,.09,.34
  let retired=0;mesh.geometry.addEventListener('dispose',()=>retired++);disposeObject(loaded);assert.equal(retired,0);
  console.log(kind+': '+triangles+' triangles, 1 draw');
 }
-assert.deepEqual(dockPark(cleanerRecord('builtin-cleaner-dock')),{at:[0,.012,-.20],turn_deg:180});
+const park=dockPark(cleanerRecord('builtin-cleaner-dock'));
+assert.deepEqual(park,{at:[0,0,-.42],turn_deg:180});
+assert.ok(park.at[2]+.17 < -.23,'entire parked robot is off the ramp');
+const dock=builtInCleaner('cleaner_dock').children[0].geometry.attributes.position;
+const baseVertices=Array.from({length:36},(_,i)=>new THREE.Vector3().fromBufferAttribute(dock,i));
+assert.ok(baseVertices.every(v=>v.z>=-.190001),'base ends where entry ramp starts');
+for(const kind of ['robot_vacuum','robot_mop']){
+ const g=builtInCleaner(kind).children[0].geometry,c=g.attributes.color,p=g.attributes.position;
+ const luminance=i=>.2126*c.getX(i)+.7152*c.getY(i)+.0722*c.getZ(i);
+ assert.ok(Array.from({length:p.count},(_,i)=>i).some(i=>p.getY(i)<.033 && luminance(i)>.45),'light bumper '+kind);
+ assert.ok(Array.from({length:p.count},(_,i)=>i).some(i=>p.getY(i)>.08 && luminance(i)>.65),'light top '+kind);
+}
 assert.equal(cleanerRecord('unknown'),null);
 """
 if __name__ == '__main__': raise SystemExit(run(DRIVER))
