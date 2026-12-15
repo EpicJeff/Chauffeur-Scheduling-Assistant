@@ -636,6 +636,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   if (b.chimneys?.length) roles.add('porch_brick');
   if (b.stairs?.length) roles.add('porch_ceiling');
   if (b.stairs?.some(s => s.style === 'closed')) { roles.add('trim'); roles.add('ceiling'); }
+  if (b.stairs?.some(s => s.railing)) { roles.add('trim'); roles.add('interior_wall'); }
   const porches = allPorches(b);
   const porchStairs = porches.flatMap(p => p.stairs || []);
   if (porches.length) for (const r of ['base', 'trim', 'lattice', 'patio_concrete', 'porch_ceiling']) roles.add(r);
@@ -1431,8 +1432,9 @@ export function buildOpeningPatch(plan, building, walls, kit, tier, options = {}
 // A structural patch uses the cold wall, floor, ceiling and scoped roof builders.
 // Complete read context remains available for mitres, roof joins and supports.
 export function buildStructurePatch(plan, building, patch, kit, tier, options = {}) {
-  // Chimneys also read wall/level heights when no roof covers their footprint.
-  // Children-only patches build no chimneys, so they must not replace them.
+  // Chimneys read wall/level heights. Stair dependencies and their ceiling
+  // context are collected together by structurePatch.
+  // Children-only patches must preserve these dependent structural owners.
   // Keep the caller's scope intact and return the expanded replacement owners.
   patch = {...patch, owners: new Set([...patch.owners,
     ...(patch.owners.size && !patch.childrenOnly ? (building.chimneys || []).map(chimney => chimney.id) : [])])};
@@ -6254,7 +6256,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if (patch && !patch.owners.has(s.id || `stair:${index}`)) continue;
       use(s, 'stair', `stair:${index}`);
       const l = levels[s.level] || first;
-      for (const part of stairGeometry(s, l.elevation, boxGeometry)) tagPart(mesh(local[l.id], part.geometry, kindMat(part.kind, s), null, null, kindRef(part.kind, s), part.kind), part.kind);
+      for (const part of stairGeometry(s, l.elevation, boxGeometry, b)) tagPart(mesh(local[l.id], part.geometry, kindMat(part.kind, s), null, null, kindRef(part.kind, s), part.kind), part.kind);
     }
     for (const chimney of b.chimneys || []) {
       if (patch ? !patch.owners.has(chimney.id) : !!openingWalls) continue;

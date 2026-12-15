@@ -20,6 +20,9 @@ KINDS = [
     {'kind': 'stair_tread', 'label': 'Stair treads', 'scope': 'building', 'fallback': {'role': 'floor'}, 'item': 'stair'},
     {'kind': 'stair_riser', 'label': 'Stair risers', 'scope': 'building', 'fallback': {'role': 'trim'}, 'item': 'stair'},
     {'kind': 'stair_rail', 'label': 'Stair rails', 'scope': 'building', 'fallback': {'role': 'porch_ceiling'}, 'item': 'stair'},
+    {'kind': 'stair_baluster', 'label': 'Stair balusters', 'scope': 'building', 'fallback': {'role': 'trim'}, 'item': 'stair'},
+    {'kind': 'stair_newel', 'label': 'Stair newels', 'scope': 'building', 'fallback': {'role': 'porch_ceiling'}, 'item': 'stair'},
+    {'kind': 'stair_knee_wall', 'label': 'Stair knee walls', 'scope': 'building', 'fallback': {'role': 'interior_wall'}, 'item': 'stair'},
     {'kind': 'ceiling', 'label': 'Ceilings', 'scope': 'building', 'fallback': {'look': 'ceiling'}, 'item': 'room'},
     {'kind': 'roof', 'label': 'Roof', 'scope': 'building', 'fallback': {'role': 'roof'}, 'item': 'roof'},
     {'kind': 'cabinet', 'label': 'Cabinets', 'scope': 'building', 'fallback': {'look': 'cabinet'}, 'item': 'fixture'},
@@ -34,7 +37,7 @@ ITEM_PARTS = {
     'opening': ('casing', 'shutter', 'window_frame', 'pane', 'door', 'door_hardware', 'garage_door'),
     'porch': ('column', 'screen'),
     'roof': ('support', 'underside'),
-    'stair': ('stair_tread', 'stair_riser', 'stair_rail'),
+    'stair': ('stair_tread', 'stair_riser', 'stair_rail', 'stair_baluster', 'stair_newel', 'stair_knee_wall'),
     'fixture': ('cabinet', 'counter', 'shower_tile', 'shower_glass'),
     'pool': ('water',), 'spa': ('water',),
 }

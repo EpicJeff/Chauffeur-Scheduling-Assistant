@@ -1,7 +1,304 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { wallRooms, roomAt, roomFloor, openingFloor } from './twin_floors.js';
 import { FLOOR_SLAB_FT, stairOpening, stairNosingLine } from './twin_ceilings.js';
 import { cutPolygons } from './pool_features.js';
+
+// Shared by flight and upstairs guard samples, including opening height tests.
+function edgeWallTest(building, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy), levels = building?.levels || [];
+  const walls = (building?.walls || []).flatMap(wall => {
+    if (['ghost', 'proposal'].includes(wall.state) || wall.kind === 'separator' || !wall.from || !wall.to) return [];
+    const wx = wall.to[0] - wall.from[0], wy = wall.to[1] - wall.from[1], size = Math.hypot(wx, wy);
+    if (!size || Math.abs((wx * dx + wy * dy) / (size * length)) < Math.cos(Math.PI / 18) - 1e-10) return [];
+    const level = levels.find(l => l.id === wall.level);
+    if (!level || ['ghost', 'proposal'].includes(level.state)) return [];
+    return [{wall, size, x: wx / size, y: wy / size, bottom: level.elevation,
+      top: level.elevation + (wall.height || level.ceiling || 8),
+      openings: (building.openings || []).filter(o => o.wall === wall.id && !['ghost', 'proposal'].includes(o.state))}];
+  });
+  return (px, py, height) => walls.some(({wall, size, x, y, bottom, top, openings}) => {
+    const rx = px - wall.from[0], ry = py - wall.from[1], along = rx * x + ry * y;
+    if (along < -1e-9 || along > size + 1e-9 || Math.abs(rx * y - ry * x) > (wall.thickness || 0) / 2 + 4 / 12 + 1e-9
+      || height < bottom || height > top) return false;
+    return !openings.some(o => Math.abs(along - o.at) <= o.width / 2 + 1e-9 && o.sill <= height - bottom && height - bottom <= o.head);
+  });
+}
+
+// Pure plan-space classification: side +1 is left while walking upstairs.
+export function railingStretches(building, stair) {
+  if (!stair.from || !stair.to) return {left: [], right: []};
+  const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], length = Math.hypot(dx, dy);
+  if (!(length > 0 && stair.risers > 0)) return {left: [], right: []};
+  const end = length - length / stair.risers, levels = building?.levels || [];
+  const start = levels.find(l => l.id === stair.level)?.elevation || 0;
+  const rise = stair.rise_to - start, step = rise / stair.risers;
+  const wallAt = edgeWallTest(building, stair.from, stair.to);
+  const classify = (side, mode) => {
+    if (mode === 'none' || !(end > 0)) return [];
+    if (mode !== 'auto' || !building) return [{u0: 0, u1: end, kind: mode === 'wall' ? 'wall' : 'open'}];
+    const samples = [];
+    for (let u = 0; u < end; u += 1 / 4) samples.push(u);
+    samples.push(end);
+    const kinds = samples.map(u => {
+      const px = stair.from[0] + dx / length * u - dy / length * side * stair.width / 2;
+      const py = stair.from[1] + dy / length * u + dx / length * side * stair.width / 2;
+      const height = start + step + rise * u / length + 3;
+      return wallAt(px, py, height) ? 'wall' : 'open';
+    });
+    const runs = [];
+    for (let i = 0; i < samples.length; i++) {
+      const u0 = i ? (samples[i - 1] + samples[i]) / 2 : 0;
+      const u1 = i === samples.length - 1 ? end : (samples[i] + samples[i + 1]) / 2;
+      if (runs.at(-1)?.kind === kinds[i]) runs.at(-1).u1 = u1;
+      else runs.push({u0, u1, kind: kinds[i]});
+    }
+    const merged = [];
+    for (const run of runs) {
+      if (run.kind === 'wall' && run.u1 - run.u0 < 1) run.kind = 'open';
+      if (merged.at(-1)?.kind === run.kind) merged.at(-1).u1 = run.u1;
+      else merged.push(run);
+    }
+    return merged;
+  };
+  return {left: classify(1, stair.railing?.left ?? 'auto'), right: classify(-1, stair.railing?.right ?? 'auto')};
+}
+
+function guardLevel(building, stair) {
+  return building?.levels?.find(l => l.elevation === stair.rise_to && !['ghost', 'proposal'].includes(l.state));
+}
+
+export function guardStretches(building, stair) {
+  const upper = guardLevel(building, stair);
+  if (stair.railing?.guard !== true || !upper || !stair.from || !stair.to) return [];
+  const start = building.levels.find(l => l.id === stair.level)?.elevation || 0;
+  const hole = stairOpening(stair, 0, {start, elevation: upper.elevation});
+  if (hole.length !== 4) return [];
+  const rooms = (building.rooms || []).filter(r => r.level === upper.id && r.state !== 'ghost');
+  const floorBuilding = rooms.length ? building : {...building, rooms: [{level: upper.id, polygon: upper.outline}]};
+  return [['left', 0, 1], ['right', 2, 3], ['foot', 3, 0]].map(([edge, i, j]) => {
+    const a = hole[i], b = hole[j], dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
+    const wallAt = edgeWallTest(building, a, b), samples = [], stretches = [];
+    for (let t = 0; t < length; t += .25) samples.push(t);
+    samples.push(length);
+    samples.forEach((t, index) => {
+      const x = a[0] + dx / length * t, y = a[1] + dy / length * t;
+      if (wallAt(x, y, upper.elevation + 3) || !roomAt(floorBuilding, upper.id, [x - dy / length * .5, y + dx / length * .5])) return;
+      const t0 = index ? (samples[index - 1] + t) / 2 : 0;
+      const t1 = index === samples.length - 1 ? length : (t + samples[index + 1]) / 2;
+      if (Math.abs((stretches.at(-1)?.t1 ?? -1) - t0) < 1e-9) stretches.at(-1).t1 = t1;
+      else stretches.push({t0, t1});
+    });
+    return {edge, a, b, stretches: stretches.filter(s => s.t1 - s.t0 >= 1 - 1e-9)};
+  });
+}
+
+// Each kind leaves as one plain, non-indexed geometry. Body geometry and the
+// legacy rail loop below retain their original construction and attribute bytes.
+function addRailing(parts, s, box, building, point, length, run, step, rise) {
+  const groups = new Map(), pitch = rise / length, end = length - run, look = s.railing.look || 'wood_spindles';
+  let framePoint = point, frameAngle = Math.atan2(s.to[1] - s.from[1], s.to[0] - s.from[0]);
+  const z = u => step + pitch * Math.min(u, end);
+  const tread = u => step * (Math.min(s.risers - 1, Math.max(0, Math.floor(u / run + 1e-9))) + 1);
+  const add = (kind, geometry) => {
+    if (!groups.has(kind)) groups.set(kind, []);
+    const plain = geometry.index ? geometry.toNonIndexed() : geometry;
+    if (plain !== geometry) geometry.dispose();
+    for (const name of Object.keys(plain.attributes)) if (!['position', 'normal', 'uv'].includes(name)) plain.deleteAttribute(name);
+    groups.get(kind).push(plain);
+  };
+  // Open-flight stringers share the old rail kind. Include them in that bucket
+  // when using the new path, while keeping their actual geometry unchanged.
+  for (let i = parts.length - 1; i >= 0; i--) if (parts[i].kind === 'stair_rail') add('stair_rail', parts.splice(i, 1)[0].geometry);
+  const cube = (kind, u, across, bottom, top, along, width, openEnds = false) => {
+    if (!(top > bottom)) return;
+    const geometry = box(along, top - bottom, width);
+    // Guard baluster ends are buried in the slab/rail, like the uncapped
+    // metal cylinders. Keep their four visible faces within the stair budget.
+    if (openEnds) {
+      const indices = geometry.index ? [...geometry.index.array] : Array.from({length: geometry.attributes.position.count}, (_, i) => i);
+      geometry.setIndex(indices.filter(i => Math.abs(geometry.attributes.normal.getY(i)) < .5));
+    }
+    add(kind, geometry.rotateY(frameAngle)
+      .translate(...framePoint(u, across, (top + bottom) / 2).toArray()));
+  };
+  const round = (kind, a, b, radius, segments) => {
+    const axis = b.clone().sub(a), size = axis.length();
+    if (!(size > 1e-9)) return;
+    axis.divideScalar(size);
+    // Put a radial vertex on the upward pitch normal, so the actual rail top
+    // follows the specified height even when the flight is rotated in plan.
+    const radial = new THREE.Vector3(0, 1, 0).addScaledVector(axis, -axis.y);
+    if (radial.lengthSq() < 1e-9) radial.set(0, 0, 1);
+    radial.normalize();
+    const tangent = new THREE.Vector3().crossVectors(axis, radial);
+    const geometry = new THREE.CylinderGeometry(radius, radius, size, segments, 1, true);
+    const uv = geometry.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 2 * Math.PI * radius, uv.getY(i) * size);
+    geometry.applyMatrix4(new THREE.Matrix4().makeBasis(tangent, axis, radial));
+    geometry.translate(...a.clone().add(b).multiplyScalar(.5).toArray()); add(kind, geometry);
+  };
+  // Closed raked prism with physical UVs on each face. The top and bottom
+  // are vertical height functions, rather than a rotated box's overhangs.
+  const raked = (kind, u0, u1, across, width, bottom, top, mitres = [0, 0]) => {
+    const corner = (u, side, height, slope) => {
+      const along = u + slope * side * width / 2;
+      return framePoint(along, across + side * width / 2, height(along));
+    };
+    const vertices = [corner(u0, -1, bottom, mitres[0]), corner(u1, -1, bottom, mitres[1]),
+      corner(u1, -1, top, mitres[1]), corner(u0, -1, top, mitres[0]),
+      corner(u0, 1, bottom, mitres[0]), corner(u1, 1, bottom, mitres[1]),
+      corner(u1, 1, top, mitres[1]), corner(u0, 1, top, mitres[0])];
+    const positions = [], uvs = [];
+    for (const indices of [[0, 1, 2, 3], [7, 6, 5, 4], [0, 4, 5, 1], [3, 2, 6, 7], [0, 3, 7, 4], [1, 5, 6, 2]]) {
+      const face = indices.map(i => vertices[i]), origin = face[0], u = face[1].clone().sub(origin).normalize();
+      const normal = new THREE.Vector3().crossVectors(u, face[2].clone().sub(origin)).normalize();
+      const v = new THREE.Vector3().crossVectors(normal, u);
+      for (const i of [0, 1, 2, 0, 2, 3]) {
+        const p = face[i], delta = p.clone().sub(origin); positions.push(...p.toArray()); uvs.push(delta.dot(u), delta.dot(v));
+      }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2)); geometry.computeVertexNormals(); add(kind, geometry);
+  };
+  for (const [name, stretches] of Object.entries(railingStretches(building, s))) {
+    const side = name === 'left' ? 1 : -1;
+    const balusterWidth = look === 'posts' ? .12 : look === 'metal_spindles' ? .5 / 12 : look === 'knee_wall' ? 4.5 / 12 : 1.75 / 12;
+    const railHeight = look === 'posts' ? .16 : look === 'knee_wall' ? 1.5 / 12 : 2.25 / 12;
+    const railWidth = look === 'posts' ? .16 : look === 'knee_wall' ? 6 / 12 : 2.5 / 12;
+    // Keep the widest part inside the flight and clear of closed stringers.
+    const inset = Math.max(look === 'posts' ? .08 : 1.75 / 12, balusterWidth / 2, railWidth / 2,
+      s.style === 'closed' ? 1 / 8 + Math.max(balusterWidth, railWidth) / 2 + 1 / 96 : 0);
+    const across = side * (s.width / 2 - inset);
+    for (const [index, stretch] of stretches.entries()) {
+      const {u0, u1, kind} = stretch;
+      if (kind === 'wall') {
+        const radius = .75 / 12, railAcross = side * (s.width / 2 - 3.5 / 12);
+        const centre = u => z(u) + 3 - radius * Math.hypot(1, pitch);
+        round('stair_rail', point(u0, railAcross, centre(u0)), point(u1, railAcross, centre(u1)), radius, 8);
+        for (const u of [u0, u1]) round('stair_rail', point(u, railAcross, centre(u)),
+          point(u, side * s.width / 2, centre(u)), radius, 8);
+        const gaps = Math.ceil((u1 - u0) / 4);
+        for (let i = 0; i <= gaps; i++) {
+          const u = u0 + (u1 - u0) * i / gaps, top = centre(u) - radius;
+          cube('stair_rail', u, side * (s.width / 2 - 1.5 / 12), top - 2.5 / 12, top, .75 / 12, 3 / 12);
+        }
+        continue;
+      }
+      if (look === 'knee_wall') {
+        raked('stair_rail', u0, u1, across, railWidth, u => z(u) + 3 - railHeight, u => z(u) + 3);
+        raked('stair_knee_wall', u0, u1, across, 4.5 / 12, u => Math.max(0, z(u) - step), u => z(u) + 3 - railHeight);
+        continue;
+      }
+      const newels = [];
+      if (look !== 'posts') {
+        // The full cap's front face starts at the first riser; the stem rests
+        // on the floor rather than floating at the first tread height.
+        if (u0 === 0) newels.push({u: 5 / 24, foot: u0, half: false});
+        else if (stretches[index - 1]?.kind === 'wall') newels.push({u: u0, half: true});
+        if (stretches[index + 1]?.kind === 'wall') newels.push({u: u1, half: true});
+        else if (s.railing.guard === true && guardLevel(building, s) && u1 === end)
+          newels.push({u: Math.min(length - 5 / 24, end + 5 / 24), head: true, half: false});
+        for (const {u, foot = u, half} of newels) {
+          const width = half ? Math.max(1.75 / 12, railWidth) : 3.5 / 12;
+          const capWidth = half ? Math.max(2.5 / 12, width) : 5 / 12;
+          const offset = Math.max(inset, (s.style === 'closed' ? 1 / 8 + 1 / 96 : 0) + capWidth / 2);
+          const at = side * (s.width / 2 - offset), top = z(foot) + 3 + 4 / 12;
+          cube('stair_newel', u, at, foot === 0 ? 0 : tread(u), top - 1.5 / 12, 3.5 / 12, width);
+          cube('stair_newel', u, at, top - 1.5 / 12, top, 5 / 12, capWidth);
+        }
+      }
+      raked('stair_rail', newels.find(n => n.foot === 0)?.u ?? u0, newels.find(n => n.head)?.u ?? u1, across, railWidth,
+        u => z(u) + 3 - railHeight, u => z(u) + 3);
+      const spindle = u => {
+        if (newels.some(n => Math.abs(n.u - u) < 3.5 / 24 + balusterWidth / 2 - 1e-9)) return;
+        const bottom = tread(u), top = z(u) + 3 - railHeight;
+        if (look === 'metal_spindles') round('stair_baluster', point(u, across, bottom), point(u, across, top), .25 / 12, 6);
+        else cube('stair_baluster', u, across, bottom, top, balusterWidth, balusterWidth);
+      };
+      if (look === 'posts') {
+        const gaps = Math.max(1, Math.ceil((u1 - u0) / 4));
+        for (let i = 0; i <= gaps; i++) spindle(u0 + (u1 - u0) * i / gaps);
+      } else for (let i = 0; i < s.risers; i++) for (const fraction of look === 'metal_spindles' ? [1 / 6, 1 / 2, 5 / 6] : [1 / 4, 3 / 4]) {
+        const u = run * (i + fraction);
+        if (u >= u0 && u <= u1) spindle(u);
+      }
+    }
+  }
+  // Level guards use the same primitives and buckets as the flight. Clockwise
+  // opening edges put their outward normal on the left of each edge frame.
+  const upper = guardLevel(building, s), elevation = point(0, 0, 0).y;
+  const guardEdges = guardStretches(building, s).map(edge => {
+    const dx = edge.b[0] - edge.a[0], dy = edge.b[1] - edge.a[1], size = Math.hypot(dx, dy);
+    return {...edge, dx: dx / size, dy: dy / size, size};
+  });
+  const endpoints = guardEdges.flatMap(edge => edge.stretches.flatMap(stretch => [stretch.t0, stretch.t1].map(t => ({
+    edge, t, p: [edge.a[0] + edge.dx * t, edge.a[1] + edge.dy * t],
+  }))));
+  const matching = end => endpoints.filter(other => other !== end && other.edge !== end.edge
+    && Math.hypot(other.p[0] - end.p[0], other.p[1] - end.p[1]) < 1e-7);
+  const balusterWidth = look === 'posts' ? .12 : look === 'metal_spindles' ? .5 / 12 : look === 'knee_wall' ? 4.5 / 12 : 1.75 / 12;
+  const railHeight = look === 'posts' ? .16 : look === 'knee_wall' ? 1.5 / 12 : 2.25 / 12;
+  const railWidth = look === 'posts' ? .16 : look === 'knee_wall' ? 6 / 12 : 2.5 / 12;
+  // Wide rails/caps must also stay on the slab, including the metal-spindle look.
+  const offset = Math.max(balusterWidth / 2 + .5 / 12, railWidth / 2 + .01,
+    look === 'wood_spindles' || look === 'metal_spindles' ? 5 / 24 + .01 : 0);
+  const emittedNewels = new Set();
+  const emittedPosts = new Set();
+  for (const edge of guardEdges) {
+    const wallAt = edgeWallTest(building, edge.a, edge.b);
+    frameAngle = Math.atan2(edge.dy, edge.dx);
+    framePoint = (t, across, z) => new THREE.Vector3(edge.a[0] + edge.dx * t - edge.dy * across,
+      elevation + z, -edge.a[1] - edge.dy * t - edge.dx * across);
+    const floor = upper.elevation - elevation;
+    const edgeEnds = endpoints.filter(e => e.edge === edge);
+    for (const stretch of edge.stretches) {
+      const ends = [stretch.t0, stretch.t1].map(t => edgeEnds.find(e => e.t === t));
+      // Mitred joins share one edge instead of overlapping coplanar top faces.
+      const mitres = ends.map((e, i) => matching(e).length ? (i ? 1 : -1) : 0);
+      const [t0, t1] = ends.map((e, i) => e.t + mitres[i] * offset);
+      raked('stair_rail', t0, t1, offset, railWidth, () => floor + 3 - railHeight, () => floor + 3, mitres);
+      if (look === 'knee_wall') {
+        raked('stair_knee_wall', ends[0].t + mitres[0] * offset, ends[1].t + mitres[1] * offset,
+          offset, balusterWidth, () => floor, () => floor + 3 - railHeight, mitres);
+        continue;
+      }
+      const newelTs = ends.map((e, i) => e.t + mitres[i] * offset);
+      if (look !== 'posts') for (const [i, e] of ends.entries()) {
+        if (emittedNewels.has(e)) continue;
+        const joins = matching(e);
+        for (const endpoint of [e, ...joins]) emittedNewels.add(endpoint);
+        const beyond = e.t + (e.t === stretch.t0 ? -.25 : .25);
+        const half = !joins.length && wallAt(edge.a[0] + edge.dx * beyond, edge.a[1] + edge.dy * beyond, upper.elevation + 3);
+        const width = half ? Math.max(1.75 / 12, railWidth) : 3.5 / 12;
+        const capWidth = half ? Math.max(2.5 / 12, width) : 5 / 12;
+        const t = newelTs[i];
+        const top = floor + 3 + 4 / 12;
+        cube('stair_newel', t, offset, floor, top - 1.5 / 12, 3.5 / 12, width);
+        cube('stair_newel', t, offset, top - 1.5 / 12, top, 5 / 12, capWidth);
+      }
+      const gaps = Math.max(1, Math.ceil((t1 - t0) / (look === 'posts' ? 4 : look === 'metal_spindles' ? 4 / 12 : 5.5 / 12)));
+      for (let i = 0; i <= gaps; i++) {
+        const t = t0 + (t1 - t0) * i / gaps;
+        if (look === 'posts' && (i === 0 || i === gaps)) {
+          const e = ends[i === 0 ? 0 : 1];
+          if (emittedPosts.has(e)) continue;
+          for (const endpoint of [e, ...matching(e)]) emittedPosts.add(endpoint);
+        }
+        if (look !== 'posts' && newelTs.some(at => Math.abs(at - t) < 3.5 / 24 + balusterWidth / 2)) continue;
+        if (look === 'metal_spindles') round('stair_baluster', framePoint(t, offset, floor), framePoint(t, offset, floor + 3 - railHeight), .25 / 12, 6);
+        else cube('stair_baluster', t, offset, floor, floor + 3 - railHeight, balusterWidth, balusterWidth, true);
+      }
+    }
+  }
+  const meta = {stair_rail: ['handrail', 'porch_ceiling'], stair_baluster: ['baluster', 'trim'],
+    stair_newel: ['newel', 'porch_ceiling'], stair_knee_wall: ['knee_wall', 'interior_wall']};
+  for (const [kind, geometries] of groups) {
+    const geometry = mergeGeometries(geometries); geometries.forEach(g => g.dispose());
+    const [part, role] = meta[kind]; parts.push({part, role, kind, geometry});
+  }
+}
 
 // Minimise the vertical separation of planes on their actual shared domains.
 // Splitting at slab holes and tread edges avoids a sampling interval hiding a
@@ -77,7 +374,7 @@ export function headClearance(building, stair) {
 }
 
 // Closed boxes with the generator's physical UVs. Feet, building-local X/-Z.
-export function stairGeometry(s, elevation, box) {
+export function stairGeometry(s, elevation, box, building = null) {
   const dx = s.to[0] - s.from[0], dy = s.to[1] - s.from[1], length = Math.hypot(dx, dy), angle = Math.atan2(dy, dx);
   const rise = s.rise_to - elevation, run = length / s.risers, step = rise / s.risers, parts = [];
   if (!(length > 0 && rise > 0 && s.risers > 0)) return parts;
@@ -166,6 +463,10 @@ export function stairGeometry(s, elevation, box) {
   if (open) for (const side of [-1, 1]) {
     const across = side * (s.width / 2 - .2);
     beam(point(0, across, -.2), point(length, across, rise - .2), .18, .25, 'stringer', 'porch_ceiling');
+  }
+  if (s.railing) {
+    addRailing(parts, s, box, building, point, length, run, step, rise);
+    return parts;
   }
   const sides = { none: [], left: [1], right: [-1], both: [-1, 1] }[s.rail || 'none'] || [];
   for (const side of sides) {

@@ -5,6 +5,22 @@ FLOOR_SLAB_FT = 0.8
 HEADROOM_FT = 80 / 12
 SOLID_ABOVE = 'Use closed or open for a stair above another flight.'
 FOOT_OVER = 'The foot of this stair is over the opening below.'
+RAILING_DEFAULTS = {'look': 'wood_spindles', 'left': 'auto', 'right': 'auto', 'guard': True}
+RAILING_MESSAGE = 'Choose a railing look and sides.'
+
+
+def stair_railing(value):
+    """Validate a whole railing value, filling only omitted keys."""
+    if not isinstance(value, dict) or value.keys() - RAILING_DEFAULTS.keys():
+        raise ValueError(RAILING_MESSAGE)
+    railing = {**RAILING_DEFAULTS, **value}
+    if (not isinstance(railing['look'], str)
+            or railing['look'] not in ('posts', 'wood_spindles', 'metal_spindles', 'knee_wall')
+            or any(not isinstance(railing[side], str) or railing[side] not in ('auto', 'wall', 'open', 'none')
+                   for side in ('left', 'right'))
+            or type(railing['guard']) is not bool):
+        raise ValueError(RAILING_MESSAGE)
+    return railing
 
 
 def stair_opening(stair, inset=0, cut=None):

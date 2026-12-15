@@ -192,6 +192,27 @@ export const KINDS = [
     "item": "stair"
   },
   {
+    "kind": "stair_baluster",
+    "label": "Stair balusters",
+    "scope": "building",
+    "fallback": { "role": "trim" },
+    "item": "stair"
+  },
+  {
+    "kind": "stair_newel",
+    "label": "Stair newels",
+    "scope": "building",
+    "fallback": { "role": "porch_ceiling" },
+    "item": "stair"
+  },
+  {
+    "kind": "stair_knee_wall",
+    "label": "Stair knee walls",
+    "scope": "building",
+    "fallback": { "role": "interior_wall" },
+    "item": "stair"
+  },
+  {
     "kind": "ceiling",
     "label": "Ceilings",
     "scope": "building",
@@ -289,7 +310,10 @@ export const ITEM_PARTS = {
   "stair": [
     "stair_tread",
     "stair_riser",
-    "stair_rail"
+    "stair_rail",
+    "stair_baluster",
+    "stair_newel",
+    "stair_knee_wall"
   ],
   "fixture": [
     "cabinet",
