@@ -1,6 +1,14 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1147 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1148 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1148 (2026-12-15, server + node tests and Chrome looks on an invented demo cottage, NOT device-verified or tried on a real robot; the owner's robots have no HA map yet): robot cleaners serve the rooms on their Home Assistant map.**
+
+- **Served rooms** (`main.py` `_twin_cleaner_rooms`, `GET /api/house/twin/cleaners/{id}/rooms`, `POST .../clean`). When the robot's HA entity has `options.vacuum.area_mapping` (read through the adapter's `clean_support` areas), it serves every non-ghost twin room, on any building or floor, whose resolved `ha_area` is in that list (plan order). HA's mapping is the name mapping; there is no Chauffeur mapping UI. Without a mapping or with HA offline it serves its dock's floor, as before. The rooms response adds `unmapped`: dock-floor rooms not served, each with why ("Link this room to a Home Assistant area." or "Not on this robot's map. Map it in Home Assistant."). Clean refuses a room outside the served set. One HA registry/states read per request; `control_rules.guard` takes those states.
+- **Skip list retired** (`services/twin_objects.py`, `twin_store.py`, `twin_plan.py`, `twin_fixtures.py`). `skip_rooms` is gone from the schema and is dropped silently from stored robots on load and on object or whole-plan saves.
+- **Robot card** (`static/twin/object_schema.json`, `objects.js` `propertyFields`, `editor/selection_card.js`, `editor/selection_fields.js`, `editor/object_shelf.js`). `dock` reads "Home dock"; on robot vacuums and mops the Linked HA robot and Home dock come right after the name, before the other properties and model slots (only keys the schema has are hoisted).
+- **Cleaning mode** (`static/twin/live/cleaners.js`). Floor tint and labels follow all the robot's served rooms; path coverage and the rotation fit use the served rooms on the robot's level. The robot card shows one hint line "Not on its map: ..." with the first room's reason as its title.
+- **Demo shots** `twin-cleaning-map` (Kitchen and Family room served, Hall unmapped) and `twin-robot-card` (editor card, link and Home dock first).
 
 **v2.499.1147 (2026-12-15, node + server tests and Chrome looks on an invented demo cottage, NOT device-verified or tried on a real robot): robot vacuums and mops, piece 2. Robots move across their floor while they clean, today's path shows in Cleaning mode, and a room counts done once the path covered most of it.**
 

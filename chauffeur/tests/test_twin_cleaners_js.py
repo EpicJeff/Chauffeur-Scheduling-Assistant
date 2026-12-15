@@ -1,10 +1,10 @@
 """Exercise cleaner scene, cards, requests and lifetime in the live Node rig."""
 from twin_live_node_rig import run
 DRIVER = r"""
-globalThis.coverageBuilds=0;globalThis.coverageAppends=0;
+globalThis.coverageRooms=[];globalThis.coverageBuilds=0;globalThis.coverageAppends=0;
 registerHooks({load(url,ctx,next){
  const result=next(url,ctx);
- if(url.endsWith('/cleaner_track.js'))return {...result,source:String(result.source).replace("if(!Number.isFinite(cellFt)","globalThis.coverageBuilds++;if(!Number.isFinite(cellFt)").replace('for(const b of points){','globalThis.coverageAppends+=points.length;for(const b of points){')};
+ if(url.endsWith('/cleaner_track.js'))return {...result,source:String(result.source).replace("export function createRoomCoverage(rooms, radiusFt=.55, cellFt=1) {", "export function createRoomCoverage(rooms, radiusFt=.55, cellFt=1) {globalThis.coverageRooms.push(rooms);").replace("if(!Number.isFinite(cellFt)","globalThis.coverageBuilds++;if(!Number.isFinite(cellFt)").replace('for(const b of points){','globalThis.coverageAppends+=points.length;for(const b of points){')};
  return result;
 }});
 const {mountCleaners}=await import(file('static/twin/live/cleaners.js'));
@@ -49,6 +49,30 @@ try{
  const source=readFileSync(root+'/static/twin/live/cleaners.js','utf8');assert.ok(source.includes('base() + path'));assert.ok(!source.includes("fetch('/api"));
  assert.deepEqual(domErrors,[]);console.log('ok cleaner lifecycle, parking, controls and requests');
 }finally{controller?.stop();t.cleanup();}
+
+// The served set scopes floor geometry by building and room, and the hint is one line.
+const mappedRig=await rig({devices:[],extraStates:{'vacuum.map':{state:'docked'}}});
+try{
+ const b=mappedRig.view.plan.buildings[0];b.rooms[0].level='L1';
+ b.rooms.push({id:'miss',name:'Laundry',level:'L1',polygon:[[20,0],[30,0],[30,10],[20,10]]});
+ b.items=[{id:'mapbot',object_kind:'robot_vacuum',vacuum_entity:'vacuum.map',map_rotation_deg:0,skip_rooms:['r'],host:{floor:'r',u:.5,v:.5}}];
+ const node=new THREE.Group();node.userData.pieceId='mapbot';mappedRig.view.scene.add(node);
+ const why="Not on this robot's map. Map it in Home Assistant.";
+ let rooms=[{building:'other',room:'r',name:'Other building'},{building:'b',room:'upper',name:'Upstairs'}];
+ const mapped=mountCleaners({view:mappedRig.view,live:mappedRig.live,request:async()=>({ha:true,rooms,unmapped:[{building:'b',room:'miss',name:'Laundry',why}]})});
+ try{
+  mapped.open('mapbot');await wait(0);
+  assert.deepEqual(coverageRooms.at(-1),[],'same room id in another building and upper floor are excluded');
+  let card=document.querySelector('[data-cleaner-card="mapbot"]');
+  const hints=card.querySelectorAll('p').filter(n=>n.textContent.startsWith('Not on its map:'));
+  assert.equal(hints.length,1);assert.equal(hints[0].textContent,'Not on its map: Laundry');assert.equal(hints[0].title,why);
+  rooms=[{building:'b',room:'r',name:'Kitchen'}];mapped.open('mapbot');await wait(0);
+  assert.deepEqual(coverageRooms.at(-1).map(r=>r.room),['r'],'served room on this level supplies coverage');
+  mappedRig.live.stale=()=>true;mapped.update(new Set());
+  assert.deepEqual(coverageRooms.at(-1).map(r=>r.room),['r','miss'],'offline uses all dock-floor rooms despite stale skip list');
+  card=document.querySelector('[data-cleaner-card="mapbot"]');assert.ok(!card.textContent.includes('Not on its map:'));
+ }finally{mapped.stop();}
+}finally{mappedRig.cleanup();}
 
 // The actual modes and HTTP client share the already-created washes and labels.
 const u=await rig({devices:[
@@ -395,4 +419,11 @@ for(const hostKind of ['floor','ceiling','wall','roof']){
 }
 
 """
-if __name__ == '__main__': raise SystemExit(run(DRIVER))
+if __name__ == '__main__':
+    import twin_live_node_rig
+    # live.js imports the cleaner modules, so install instrumentation before
+    # that import rather than after the rig has already cached those modules.
+    start = DRIVER.index('const {mountCleaners}')
+    twin_live_node_rig.PRELUDE = twin_live_node_rig.PRELUDE.replace(
+        'const liveModule =', DRIVER[:start] + '\nconst liveModule =')
+    raise SystemExit(run(DRIVER[start:]))

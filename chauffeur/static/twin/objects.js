@@ -32,6 +32,11 @@ export function propertyFields(piece, collection) {
   if (!(collection === 'planting' && piece.preset && !piece.asset?.startsWith('import-'))) {
     delete fields.height; delete fields.seed;
   }
+  if (['robot_vacuum','robot_mop'].includes(objectKind(piece, collection))) {
+    const first = {};
+    for (const key of ['name', 'vacuum_entity', 'dock']) if (key in fields) first[key] = fields[key];
+    return { ...first, ...fields };
+  }
   return fields;
 }
 export const propertyValue = (piece, field, collection) => piece[field] ?? propertyFields(piece, collection)[field]?.default;

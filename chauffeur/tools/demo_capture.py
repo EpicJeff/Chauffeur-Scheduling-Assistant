@@ -78,7 +78,7 @@ OPT_IN_SHOTS += ('twin-editor-light-preview',)
 OPT_IN_SHOTS += ('twin-robot-mower',)
 OPT_IN_SHOTS += ('twin-mowing-zone-editor',)
 OPT_IN_SHOTS += ('twin-mowing-mode',)
-OPT_IN_SHOTS += ('twin-cleaning-mode', 'twin-cleaning-live')
+OPT_IN_SHOTS += ('twin-cleaning-mode', 'twin-cleaning-map', 'twin-cleaning-live', 'twin-robot-card')
 OPT_IN_SHOTS += ('twin-mowing-coverage',)
 OPT_IN_SHOTS += ('twin-mower-equipment-editor',)
 OPT_IN_SHOTS += ('twin-camera-live', 'twin-security-cameras')
@@ -185,7 +185,9 @@ SURFACE_LABELS['twin-window-types'] = 'Window types, three full-height units and
 SURFACE_LABELS['twin-robot-mower'] = 'Robot mower mowing the lawn beside its dock'
 SURFACE_LABELS['twin-mowing-zone-editor'] = 'Mowing zone outline with mower and map area pickers'
 SURFACE_LABELS['twin-cleaning-live'] = 'A fixed vacuum mid-room with the path for today and a room done by coverage'
+SURFACE_LABELS['twin-cleaning-map'] = 'Robot map serves Kitchen and Family room, with Hall shown as unmapped'
 SURFACE_LABELS['twin-cleaning-mode'] = 'Cleaning room washes with vacuum card and two picked rooms'
+SURFACE_LABELS['twin-robot-card'] = 'Robot card: Linked HA robot and Home dock first'
 SURFACE_LABELS['twin-mowing-mode'] = 'Mowing mode with a selected lawn zone and mower controls'
 SURFACE_LABELS['twin-mowing-coverage'] = 'Mowing job with half the front lawn cut and a progress label'
 SURFACE_LABELS['twin-mower-equipment-editor'] = 'Mower and dock Equipment tools beside the unpinned mower GPS hint'
@@ -470,6 +472,19 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     && (!final || seen('#twin-neighbourhood-mix-editor')
       && document.querySelectorAll('#twin-neighbourhood-mix-rows input').length === 3
       && seen('#twin-neighbourhood-mix-use'));
+  if (shot === 'twin-robot-card') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final) {
+      const fields = [...document.querySelectorAll('#piece-card input,#piece-card select,#piece-card output,#piece-card [data-library-slot]')]
+        .filter(visible).map(n => n.getAttribute('aria-label') || n.dataset.librarySlot)
+        .filter(label => !['Name', 'Object kind'].includes(label));
+      ready = ready && seen('#piece-card [aria-label="Linked HA robot"]')
+        && seen('#piece-card [aria-label="Home dock"]')
+        && document.querySelector('#piece-card [aria-label="Linked HA robot"]')?.value === 'vacuum.demo_cleaner_vacuum'
+        && document.querySelector('#piece-card [aria-label="Home dock"]')?.value === 'demo-cleaner-dock-vacuum'
+        && fields[0] === 'Linked HA robot' && fields[1] === 'Home dock';
+    }
+  }
   if (shot === 'twin-mower-equipment-editor') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
     if (final) ready = ready && seen('#rail-add-mower') && seen('#rail-add-mower-dock')
@@ -497,12 +512,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       ready = ready && drawn;
     }
   }
-  if (shot === 'twin-cleaning-mode') {
+  if (['twin-cleaning-mode','twin-cleaning-map'].includes(shot)) {
     ready = path.endsWith('/house/twin') && twin && !!view?.live && !!view?.cleaners;
     if (final) ready = ready && seen('[data-cleaner-card="demo-cleaner-vacuum"]')
       && document.querySelector('[data-mode="cleaning"]')?.getAttribute('aria-pressed') === 'true'
       && document.querySelectorAll('[data-cleaner-card] [data-cleaner-room][aria-pressed="true"]').length === 2
-      && [...document.querySelectorAll('.twin-climate-labels span')].filter(n => n.textContent.includes('cleaned ')).length === 2
+      && [...document.querySelectorAll('.twin-climate-labels span')].filter(n => n.textContent.includes('cleaned ')).length === 1
       && [...document.querySelectorAll('.twin-climate-labels span')].some(n => n.textContent.includes('cleaning now'));
   }
   if (shot === 'twin-mowing-mode') {
@@ -1326,7 +1341,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated += ('twin-sound',)
         isolated += ('twin-mowing-zone-editor',)
         isolated += ('twin-mowing-mode',)
-        isolated += ('twin-cleaning-mode', 'twin-cleaning-live')
+        isolated += ('twin-cleaning-mode', 'twin-cleaning-map', 'twin-cleaning-live', 'twin-robot-card')
         isolated += ('twin-mowing-coverage',)
         isolated += ('twin-mower-equipment-editor',)
         isolated += FIRE_SHOTS
@@ -3913,8 +3928,10 @@ def _capture_pages(served, data, token, out, shots):
             }""", timeout=READY_TIMEOUT)
             _assert_surface(desktop, 'twin-cleaning-live', final=True)
             save(desktop, 'twin-cleaning-live', True)
-        if 'twin-cleaning-mode' in shots:
-            goto_surface(desktop, 'twin-cleaning-mode', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+        for cleaning_shot in ('twin-cleaning-mode', 'twin-cleaning-map'):
+            if cleaning_shot not in shots:
+                continue
+            goto_surface(desktop, cleaning_shot, 'house/twin?tier=high&test=1&panel=true&kiosk=true')
             desktop.wait_for_function('() => !!window.__twin?.cleaners && !!window.__twin?.live', timeout=READY_TIMEOUT)
             desktop.evaluate("""() => {
               const v=window.__twin;v.setView('ext');v.live.setMode('cleaning');
@@ -3928,13 +3945,14 @@ def _capture_pages(served, data, token, out, shots):
             desktop.wait_for_selector('[data-cleaner-card="demo-cleaner-vacuum"] [data-cleaner-room]', timeout=READY_TIMEOUT)
             desktop.wait_for_function("""() => {
               const labels=[...document.querySelectorAll('.twin-climate-labels span')];
-              return labels.filter(n=>n.textContent.includes('cleaned ')).length === 2
+              return labels.filter(n=>n.textContent.includes('cleaned ')).length === 1
                 && labels.some(n=>n.textContent.includes('cleaning now'));
             }""", timeout=READY_TIMEOUT)
             desktop.locator('[data-cleaner-card] [data-cleaner-room]').filter(has_text='Kitchen').click()
-            desktop.locator('[data-cleaner-card] [data-cleaner-room]').filter(has_text='Hall').click()
-            _assert_surface(desktop, 'twin-cleaning-mode', final=True)
-            save(desktop, 'twin-cleaning-mode', True)
+            desktop.locator('[data-cleaner-card] [data-cleaner-room]').filter(has_text='Family room').click()
+            desktop.wait_for_function("() => [...document.querySelectorAll('[data-cleaner-card] p')].some(n=>n.textContent === 'Not on its map: Hall')", timeout=READY_TIMEOUT)
+            _assert_surface(desktop, cleaning_shot, final=True)
+            save(desktop, cleaning_shot, True)
         if 'twin-mowing-mode' in shots:
             goto_surface(desktop, 'twin-mowing-mode', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
             # The live layer mounts after the twin is ready.
@@ -3966,6 +3984,18 @@ def _capture_pages(served, data, token, out, shots):
             desktop.wait_for_selector('[data-mowing-bar]:not([hidden])')
             _assert_surface(desktop, 'twin-mowing-mode', final=True)
             save(desktop, 'twin-mowing-mode', True)
+        if 'twin-robot-card' in shots:
+            navigate(desktop, served, 'twin-robot-card', 'house/editor?tier=low&test=1')
+            if desktop.locator('#editor-dialog #place-view').is_visible():
+                desktop.locator('#place-close').click()
+            desktop.evaluate("""() => {
+              window.__twin.setView('ext');
+              const building = window.__twin.plan.buildings.find(b => b.items?.some(p => p.id === 'demo-cleaner-vacuum'));
+              window.__editor.clickPiece('demo-cleaner-vacuum', building.id);
+            }""")
+            desktop.wait_for_selector('#piece-card [aria-label="Linked HA robot"]')
+            _assert_surface(desktop, 'twin-robot-card', final=True)
+            save(desktop, 'twin-robot-card', True)
         if 'twin-mower-equipment-editor' in shots:
             navigate(desktop, served, 'twin-mower-equipment-editor', 'house/editor?tier=low&test=1')
             if desktop.locator('#editor-dialog #place-view').is_visible():
@@ -4272,7 +4302,7 @@ def _run_worker(out, shots, now, guard):
         if 'twin-mowing-mode' in shots:
             from tools.demo_seed import seed_mowing_mode
             seed_mowing_mode(fake)
-        if 'twin-cleaning-mode' in shots:
+        if any(shot in shots for shot in ('twin-cleaning-mode', 'twin-cleaning-map', 'twin-robot-card')):
             from tools.demo_seed import seed_cleaning_mode
             seed_cleaning_mode(fake, capture_time=now)
         if 'twin-cleaning-live' in shots:

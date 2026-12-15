@@ -8376,30 +8376,63 @@ def _twin_cleaner(object_id, *, draft=False):
 
 
 def _twin_cleaner_rooms(model, robot, *, available):
-    from services import ha_api, twin_ha, twin_objects
-    rooms = twin_objects.cleaner_rooms(model, robot)
+    from services import ha_api, twin_ha, twin_objects, cleaner_adapters
+    floor_rooms = twin_objects.cleaner_rooms(model, robot)
+    context = {}
+    mapped = None
+    areas = []
     if available:
         areas = ha_api.get_area_registry() or []
-        for room in rooms:
+        eid = robot.get('vacuum_entity')
+        if eid:
+            registry, states = ha_api.get_entity_registry(), ha_api.get_states()
+            adapter = cleaner_adapters.adapter_for(eid, registry)
+            support = adapter.clean_support(eid, states, registry)
+            mapped = support['areas']
+            context = dict(registry=registry, states=states, adapter=adapter, support=support)
+
+    def resolve(room):
+        if available:
             resolved = twin_ha.resolve_area(room['area_id'], areas)
             room['area_id'] = resolved if areas else (resolved or room['area_id'])
-    return rooms
+        return room
+
+    floor_rooms = [resolve(room) for room in floor_rooms]
+    if not isinstance(mapped, list):
+        return floor_rooms, [], context
+    rooms = []
+    for building in model.get('buildings', []):
+        # Keep level order even when the authored room records are interleaved.
+        levels = list(dict.fromkeys([level['id'] for level in building.get('levels', [])]
+                                   + [room.get('level') for room in building.get('rooms', [])]))
+        for level in levels:
+            for room in building.get('rooms', []):
+                if room.get('level') != level or room.get('state') == 'ghost':
+                    continue
+                row = resolve(dict(building=building['id'], room=room['id'],
+                                   name=room.get('name', ''), area_id=room.get('ha_area')))
+                if row['area_id'] in mapped:
+                    rooms.append(row)
+    served = {(room['building'], room['room']) for room in rooms}
+    unmapped = [dict(building=room['building'], room=room['room'], name=room['name'],
+                     why=("Not on this robot's map. Map it in Home Assistant." if room['area_id']
+                          else 'Link this room to a Home Assistant area.'))
+                for room in floor_rooms if (room['building'], room['room']) not in served]
+    return rooms, unmapped, context
 
 
 @app.get('/api/house/twin/cleaners/{object_id}/rooms')
 def twin_cleaner_rooms(object_id: str, request: Request, draft: bool = False):
     _house_twin_check_preview(request, draft)
-    from services import ha_api, cleaner_adapters, cleaner_runs
+    from services import ha_api, cleaner_runs
     model, robot = _twin_cleaner(object_id, draft=draft)
     eid = robot.get('vacuum_entity')
     available = ha_api.is_available()
-    rooms = _twin_cleaner_rooms(model, robot, available=available)
+    rooms, unmapped, context = _twin_cleaner_rooms(model, robot, available=available)
     reason = (None if eid else 'Link this robot to a Home Assistant vacuum.') if available else 'Home Assistant is not connected.'
     support, progress, care = dict(supported=False, reason=reason, areas=None), {}, []
     if available and eid:
-        registry, states = ha_api.get_entity_registry(), ha_api.get_states()
-        adapter = cleaner_adapters.adapter_for(eid, registry)
-        support = adapter.clean_support(eid, states, registry)
+        registry, states, adapter, support = (context[key] for key in ('registry', 'states', 'adapter', 'support'))
         from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
         zone = (storage.get_settings() or {}).get('timezone') or os.environ.get('TZ')
         try:
@@ -8424,7 +8457,7 @@ def twin_cleaner_rooms(object_id: str, request: Request, draft: bool = False):
         room.update(progress.get(room['area_id'], dict(state='not_yet', at=None)))
         room.update(can_clean=why is None, why=why)
     return dict(ha=available, supported=support['supported'], reason=support['reason'], rooms=rooms,
-                care=care, done=sum(r['state'] == 'done' for r in rooms), of=len(rooms))
+                unmapped=unmapped, care=care, done=sum(r['state'] == 'done' for r in rooms), of=len(rooms))
 
 
 @app.get('/api/house/twin/cleaners/{object_id}/path')
@@ -8474,7 +8507,7 @@ def twin_cleaner_path(object_id: str, request: Request, draft: bool = False):
 @app.post('/api/house/twin/cleaners/{object_id}/clean')
 def twin_cleaner_clean(object_id: str, request: Request, body: dict = Body(...), draft: bool = False):
     _house_twin_check_preview(request, draft)
-    from services import ha_api, cleaner_adapters, cleaner_runs, control_rules
+    from services import ha_api, cleaner_runs, control_rules
     model, robot = _twin_cleaner(object_id, draft=draft)
     if not ha_api.is_available():
         raise HTTPException(status_code=503, detail='Home Assistant is not connected.')
@@ -8485,7 +8518,8 @@ def twin_cleaner_clean(object_id: str, request: Request, body: dict = Body(...),
     if (not isinstance(selection, list) or not selection or any(not isinstance(r, list) or len(r) != 2
             or any(not isinstance(value, str) or not value for value in r) for r in selection)):
         raise HTTPException(status_code=400, detail='Choose one or more rooms to clean.')
-    served = {(r['building'], r['room']): r for r in _twin_cleaner_rooms(model, robot, available=True)}
+    rooms, _, context = _twin_cleaner_rooms(model, robot, available=True)
+    served = {(r['building'], r['room']): r for r in rooms}
     areas = []
     for pair in selection:
         room = served.get(tuple(pair))
@@ -8495,8 +8529,7 @@ def twin_cleaner_clean(object_id: str, request: Request, body: dict = Body(...),
             raise HTTPException(status_code=400, detail='Link every selected room to a Home Assistant area.')
         if room['area_id'] not in areas:
             areas.append(room['area_id'])
-    registry, states = ha_api.get_entity_registry(), ha_api.get_states()
-    adapter = cleaner_adapters.adapter_for(eid, registry)
+    registry, states, adapter = (context[key] for key in ('registry', 'states', 'adapter'))
     try:
         calls = adapter.clean(eid, areas, states, registry)
     except ValueError as exc:
@@ -8505,7 +8538,8 @@ def twin_cleaner_clean(object_id: str, request: Request, body: dict = Body(...),
     for _, _, data in calls:
         value = data.get('entity_id') or []
         targets.extend([value] if isinstance(value, str) else value)
-    control_rules.guard(request, list(dict.fromkeys(targets)))
+    control_rules.guard(request, list(dict.fromkeys(targets)),
+                        states={state['entity_id']: state for state in states})
     started = datetime.now().astimezone().isoformat()
     for domain, service, data in calls:
         try:
