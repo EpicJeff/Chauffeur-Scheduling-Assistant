@@ -10,6 +10,79 @@ from test_cleaner_adapters import EID, REGISTRY, STATES
 
 
 class CleanerAPI(unittest.TestCase):
+    def test_floor_map_position_unlinked_none_and_draft(self):
+        home = self.model['buildings'][0]
+        home['items'].append(dict(id='up-dock', object_kind='cleaner_dock', robot='robot', host={'floor': 'upper'}))
+        registry = deepcopy(REGISTRY)
+        registry[0]['options']['vacuum']['area_mapping']['upper'] = ['rid_pmapB/1']
+        registry.append(dict(entity_id='device_tracker.pose', device_id='robot', platform='roomba_plus'))
+        states = deepcopy(STATES)
+        states[3]['state'] = 'unknown'
+        states[1].update(last_changed='2026-12-15T10:00:00Z', attributes={'pmap_id': 'pmapB'})
+        states.append(dict(entity_id='device_tracker.pose', last_updated='2026-12-15T11:00:00Z',
+                           attributes={'x_mm': 1, 'y_mm': 2, 'pmap_id': 'pmapB'}))
+        storage.set_app_state('twin_cleaner_floors', {})
+        with patch.object(ha_api, 'get_entity_registry', return_value=registry), patch.object(ha_api, 'get_states', return_value=states):
+            floor = self.client.get(self.url+'rooms', headers=self.headers).json()['floor']
+            self.assertEqual((floor['dock'], floor['by']), ('up-dock', 'map'))
+            states[1]['state'] = 'unavailable'
+            self.assertEqual(self.client.get(self.url+'rooms', headers=self.headers).json()['floor']['by'], 'position')
+            with patch.object(twin_store, 'published_model', return_value={}):
+                self.assertEqual(self.client.post(self.url+'floor', json={'dock': 'dock'}, headers=self.headers).status_code, 400)
+                response = self.client.post(self.url+'floor?draft=true', json={'dock': 'dock'}, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+        home['items'][0]['vacuum_entity'] = None
+        floor = self.client.get(self.url+'rooms', headers=self.headers).json()['floor']
+        self.assertEqual((floor['dock'], floor['by'], floor['since']), ('dock', 'home', None))
+        home['items'][0]['dock'] = None
+        home['items'] = home['items'][:1]
+        self.assertIsNone(self.client.get(self.url+'rooms', headers=self.headers).json()['floor'])
+
+    def test_floor_signal_pick_guard_offline_and_all_dock_rooms(self):
+        home = self.model['buildings'][0]
+        home['items'].append(dict(id='up-dock', object_kind='cleaner_dock', robot='robot', host={'floor': 'upper'}))
+        registry = deepcopy(REGISTRY)
+        registry[0]['options']['vacuum']['area_mapping']['upper'] = ['pmapB_1']
+        states = deepcopy(STATES)
+        states[3]['attributes']['area_id'] = 'upper'
+        states[3]['last_changed'] = '2026-12-15T10:00:00Z'
+        storage.set_app_state('twin_cleaner_floors', {})
+        with patch.object(ha_api, 'get_entity_registry', return_value=registry) as rr, \
+             patch.object(ha_api, 'get_states', return_value=states) as rs:
+            body = self.client.get(self.url+'rooms', headers=self.headers).json()
+            self.assertEqual(body['floor']['dock'], 'up-dock')
+            self.assertEqual(body['floor']['by'], 'room')
+            self.assertEqual(len(body['floor']['docks']), 2)
+            self.assertEqual((rr.call_count, rs.call_count), (1, 1))
+            self.assertEqual(storage.get_app_state('twin_cleaner_floors', {})['robot']['by'], 'seen')
+            with patch.object(storage, 'set_app_state', wraps=storage.set_app_state) as write:
+                for _ in range(2):
+                    self.assertEqual(self.client.get(self.url+'rooms', headers=self.headers).json()['floor'], body['floor'])
+                write.assert_not_called()
+            with patch.object(control_rules, 'guard') as guard:
+                response = self.client.post(self.url+'floor', json={'dock': 'dock'}, headers=self.headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()['floor']['dock'], 'dock')
+                self.assertEqual(guard.call_args.args[1], [EID])
+            self.assertEqual(storage.get_app_state('twin_cleaner_floors', {})['robot']['by'], 'picked')
+            self.assertEqual(self.client.get(self.url+'rooms', headers=self.headers).json()['floor']['by'], 'picked')
+            for dock in ('foreign', None, ['dock']):
+                response = self.client.post(self.url+'floor', json={'dock': dock}, headers=self.headers)
+                self.assertEqual(response.status_code, 400, response.text)
+                self.assertEqual(response.json()['detail'], 'Choose a dock linked to this robot.')
+            with patch.object(control_rules, 'guard', side_effect=main.HTTPException(403, 'Not allowed.')):
+                self.assertEqual(self.client.post(self.url+'floor', json={'dock': 'dock'}, headers=self.headers).status_code, 403)
+        with patch.object(ha_api, 'is_available', return_value=False):
+            body = self.client.get(self.url+'rooms', headers=self.headers).json()
+            self.assertEqual(body['floor']['dock'], 'dock')
+            self.assertEqual(body['floor']['by'], 'home')
+            self.assertIn('upper', [r['room'] for r in body['rooms']])
+        registry[0].pop('options')
+        with patch.object(ha_api, 'get_entity_registry', return_value=registry):
+            self.assertIn('upper', [r['room'] for r in self.client.get(self.url+'rooms', headers=self.headers).json()['rooms']])
+        self.assertEqual(auth.resolve('POST', '/api/house/twin/cleaners/{object_id}/floor'), auth.WALL)
+        self.call.assert_not_called()
+
     def setUp(self):
         storage.add_member(dict(id='cleaner-parent', name='Test parent', role='parent'))
         self.headers = {'X-Member-Token': storage.create_member_token('cleaner-parent')}

@@ -44,6 +44,7 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
     if (domains) {
       const match = domainGroups.get(JSON.stringify([group.name, group.userData.viewingWalls ?? null]));
       if (match) return match.group;
+      if (destinations.has(group)) return destinations.get(group);
       return targetGroup(group.parent);
     }
     if (destinations.has(group)) return destinations.get(group);
@@ -51,9 +52,17 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
     const level = group.userData.levelKey;
     return model.groups.levels[level]?.children.find(g => g.userData.levelKey === level);
   };
+  // Retained models register their leaf meshes, but their wrapper owns the
+  // authored transform and live robot identity. Keep that subtree intact.
+  const retainedRoot = (object, source) => {
+    if (object.userData.snapRanges) return object;
+    const group = source.pieceBounds.get(`${object.userData.buildingId}:${object.userData.pieceId}`)?.group;
+    for (let root = object; root?.parent; root = root.parent) if (root.parent === group) return root;
+    return object;
+  };
   const additions = new Map(), loose = [];
   const patchGroups = domains
-    ? new Set([...patch.pieces.values()].flat().map(o => o.parent))
+    ? new Set([...patch.pieces.values()].flat().map(o => retainedRoot(o, patch).parent))
     : new Set([...patch.pieceBounds.values()].map(r => r.group));
   for (const group of patchGroups) {
     const destination = targetGroup(group);
@@ -76,9 +85,16 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
       } else loose.push([object, destination]);
     }
   }
+  const removed = new Set(), disposedRoots = new Set();
+  // Resolve roots before detaching any of their registered leaf meshes.
+  const roots = new Map([...objects].map(o => [o, retainedRoot(o, model)]));
   for (const object of objects) {
     const geometry = object.geometry, ranges = object.userData.snapRanges;
-    if (!ranges) { object.removeFromParent(); disposeObject(object, {keepMaterials}); continue; }
+    if (!ranges) {
+      const root = roots.get(object); removed.add(object);
+      if (!disposedRoots.has(root)) { root.removeFromParent(); disposeObject(root, {keepMaterials}); disposedRoots.add(root); }
+      continue;
+    }
     const kept = ranges.filter(r => !owners.has(`${r.buildingId}:${r.pieceId}`));
     const fresh = additions.get(object) || [];
     const chunks = [...kept.map(range => ({geometry, range})), ...fresh.flatMap(o =>
@@ -173,7 +189,7 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
     } else if (model.pieces.has(key)) model.pieces.get(key).length = 0;
     else model.pieces.set(key, []);
   }
-  const live = new Set([...objects].filter(o => o.parent));
+  const live = new Set([...objects].filter(o => o.parent && !removed.has(o)));
   for (const [object] of loose) object.traverse(o => { if (o.isMesh || o.isLine) live.add(o); });
   for (const object of live) {
     const keys = object.userData.snapRanges?.map(r => `${r.buildingId}:${r.pieceId}`)

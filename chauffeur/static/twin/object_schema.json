@@ -34,19 +34,18 @@
     "mower_dock": {},
     "robot_vacuum": {
       "vacuum_entity": {"type":"vacuum", "label":"Linked HA robot", "default":null},
-      "dock": {"type":"object_ref", "kind":"cleaner_dock", "label":"Home dock", "default":null},
-      "map_anchor": {"type":"map_anchor", "label":"Map anchor", "default":null, "readonly":true},
-      "map_rotation_deg": {"type":"number", "label":"Position rotation", "min":-180, "max":180, "default":null, "nullable":true, "readonly":true},
-      "map_mirror": {"type":"boolean", "label":"Flip map left/right", "default":null, "nullable":true, "shelf":false}
+      "dock": {"type":"object_ref", "kind":"cleaner_dock", "label":"Home dock", "default":null}
     },
     "robot_mop": {
       "vacuum_entity": {"type":"vacuum", "label":"Linked HA robot", "default":null},
-      "dock": {"type":"object_ref", "kind":"cleaner_dock", "label":"Home dock", "default":null},
+      "dock": {"type":"object_ref", "kind":"cleaner_dock", "label":"Home dock", "default":null}
+    },
+    "cleaner_dock": {
+      "robot": {"type":"object_ref", "kind":["robot_vacuum","robot_mop"], "label":"Robot", "default":null},
       "map_anchor": {"type":"map_anchor", "label":"Map anchor", "default":null, "readonly":true},
       "map_rotation_deg": {"type":"number", "label":"Position rotation", "min":-180, "max":180, "default":null, "nullable":true, "readonly":true},
       "map_mirror": {"type":"boolean", "label":"Flip map left/right", "default":null, "nullable":true, "shelf":false}
     },
-    "cleaner_dock": {},
     "other": {}
   },
   "opening": {

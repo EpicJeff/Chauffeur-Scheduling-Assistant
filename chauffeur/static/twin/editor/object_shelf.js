@@ -1,4 +1,4 @@
-import { schema, propertyFields, objectOperation, hasHostedTilt, objectReferenceChoices } from '../objects.js';
+import { schema, propertyFields, objectOperation, hasHostedTilt, objectReferenceChoices, objectPinHint } from '../objects.js';
 import { libUrl, modelRecord } from '../twin_library.js';
 import { request } from './api.js';
 import { createSlotRow, idleLibrary } from './slot_row.js';
@@ -58,7 +58,7 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   const advanced = document.createElement('details'), summary = document.createElement('summary'); summary.textContent = 'Advanced'; advanced.append(summary);
   advanced.dataset.keepPlace = 'advanced';
   const save = properties => queue(() => canEdit() && op(objectOperation(record, properties))).catch(report);
-  const robot = ['robot_vacuum','robot_mop'].includes(piece.object_kind);
+  const robot = ['robot_vacuum','robot_mop','cleaner_dock'].includes(piece.object_kind);
   const placement = robot ? document.createElement('div') : section;
   drawClearTilt(placement, record, { canEdit, queue, op, report, getRecord });
   const s = schema();
@@ -91,9 +91,9 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
     if (spec.readonly) {
       const text = document.createElement('output'); text.setAttribute('aria-label', label.textContent);
       text.textContent = field === 'map_rotation_deg' ? (piece[field] == null ? 'Not fixed' : 'Fixed') : piece[field] ? 'Pinned' : 'Not pinned'; label.append(text); section.append(label);
-      if ((field === 'gps_anchor' && !piece.gps_anchor && piece.mower_entity) || (field === 'map_anchor' && !piece.map_anchor && piece.vacuum_entity)) {
-        const hint = document.createElement('p'); hint.textContent = piece.dock ? 'Pins itself the next time it docks with the house view open.'
-          : 'Link a dock, then it pins itself the next time it docks with the house view open.'; section.append(hint);
+      const pinHint = objectPinHint(getPlan(), piece, field);
+      if (pinHint) {
+        const hint = document.createElement('p'); hint.textContent = pinHint; section.append(hint);
       }
       continue;
     }
