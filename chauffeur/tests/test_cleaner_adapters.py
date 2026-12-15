@@ -74,5 +74,21 @@ class CleanerAdapters(unittest.TestCase):
              patch.object(ha_api, 'ws_command', return_value=REGISTRY):
             self.assertEqual(ha_api.get_entity_registry()[0]['options'], REGISTRY[0]['options'])
 
+    def test_empty_map_id_uses_unambiguous_prime_mapping(self):
+        states = deepcopy(STATES)
+        states[2]['attributes']['pmap_id'] = ''
+        adapter = cleaner_adapters.RoombaPlus()
+        self.assertEqual(adapter.last_cleaned(EID, states, REGISTRY)['hall'], states[2]['state'])
+        rows = deepcopy(REGISTRY)
+        rows[0]['options']['vacuum']['area_mapping']['other_floor'] = ['rid_other/8']
+        self.assertNotIn('hall', adapter.last_cleaned(EID, states, rows))
+
+    def test_tank_percent_only_for_numeric_values(self):
+        adapter = cleaner_adapters.RoombaPlus()
+        for raw, value, warn in [('empty', 'empty', False), ('15', '15%', True), ('75.5', '75.5%', False)]:
+            with self.subTest(raw=raw):
+                states = deepcopy(STATES); states[-1]['state'] = raw
+                self.assertEqual(adapter.care(EID, states, REGISTRY)[-1], dict(label='Tank', value=value, warn=warn))
+
 
 if __name__ == '__main__': unittest.main()

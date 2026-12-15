@@ -5,7 +5,7 @@ from unittest.mock import patch
 from harness import check  # noqa: F401
 from fastapi.testclient import TestClient
 import main
-from services import ha_api, twin_store, storage, control_rules, cleaner_runs, twin_ha, auth
+from services import ha_api, twin_store, storage, control_rules, cleaner_runs, cleaner_adapters, twin_ha, auth
 from test_cleaner_adapters import EID, REGISTRY, STATES
 
 
@@ -25,7 +25,7 @@ class CleanerAPI(unittest.TestCase):
             site={'yard_rooms': [dict(id='yard', level='lower', ha_area='yard')]})
         for name in ['current_model', 'published_model']:
             p = patch.object(twin_store, name, return_value=self.model); p.start(); self.addCleanup(p.stop)
-        for name, value in [('is_available', True), ('get_states', STATES), ('get_entity_registry', REGISTRY), ('get_history', [])]:
+        for name, value in [('is_available', True), ('get_states', STATES), ('get_entity_registry', REGISTRY), ('get_history', []), ('get_area_registry', [])]:
             p = patch.object(ha_api, name, return_value=value); p.start(); self.addCleanup(p.stop)
         self.call = patch.object(ha_api, 'call_service', return_value=[]).start()
         self.record = patch.object(cleaner_runs, 'record_start').start()
@@ -79,6 +79,60 @@ class CleanerAPI(unittest.TestCase):
         self.model['buildings'][0]['items'][0]['dock'] = None
         response = self.client.get(self.url + 'rooms?draft=true', headers=self.headers)
         self.assertEqual([r['room'] for r in response.json()['rooms']], ['upper'])
+
+    def test_legacy_area_name_resolves_for_support_progress_and_clean(self):
+        self.model['buildings'][0]['rooms'][0]['ha_area'] = 'Studio'
+        now = main.datetime.fromisoformat('2026-12-14T15:00:00-05:00')
+        class Clock:
+            @staticmethod
+            def now(zone=None): return now
+        registry = [dict(area_id='studio', name='Studio'), dict(area_id='hall', name='Hall')]
+        with patch.object(ha_api, 'get_area_registry', return_value=registry), patch.object(main, 'datetime', Clock):
+            response = self.client.get(self.url + 'rooms', headers=self.headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            room = response.json()['rooms'][0]
+            self.assertEqual(room['area_id'], 'studio')
+            self.assertTrue(room['can_clean'])
+            self.assertEqual(room['state'], 'done')
+            self.assertEqual(room['at'], STATES[1]['state'])
+            states = deepcopy(STATES); states[0]['state'] = 'cleaning'
+            with patch.object(ha_api, 'get_states', return_value=states):
+                self.assertEqual(self.client.get(self.url + 'rooms', headers=self.headers).json()['rooms'][0]['state'], 'now')
+            response = self.post([['home', 'studio']])
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(self.call.call_args.args[2]['cleaning_area_id'], ['studio'])
+            self.assertEqual(self.record.call_args.args[1], ['studio'])
+        self.assertEqual(self.model['buildings'][0]['rooms'][0]['ha_area'], 'Studio')
+        # Keep authored ids when an unavailable/empty registry cannot resolve them.
+        with patch.object(ha_api, 'get_area_registry', return_value=[]):
+            response = self.post([['home', 'hall']])
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(self.call.call_args.args[2]['cleaning_area_id'], ['hall'])
+
+    def test_guard_covers_entire_adapter_plan_before_any_calls(self):
+        calls = [('switch', 'turn_on', {'entity_id': 'switch.helper'}),
+                 ('vacuum', 'clean_area', {'entity_id': [EID, 'switch.helper', 'script.helper']})]
+        def authorize(request, targets):
+            self.assertEqual(targets, [EID, 'switch.helper', 'script.helper'])
+            self.call.assert_not_called()
+        with patch.object(cleaner_adapters.RoombaPlus, 'clean', return_value=calls), \
+             patch.object(control_rules, 'guard', side_effect=authorize):
+            self.assertEqual(self.post([['home', 'hall']]).status_code, 200)
+            self.assertEqual(self.call.call_count, 2)
+        self.call.reset_mock(); self.record.reset_mock()
+        with patch.object(cleaner_adapters.RoombaPlus, 'clean', return_value=calls), \
+             patch.object(control_rules, 'guard', side_effect=main.HTTPException(403, 'Not allowed.')) as guard:
+            self.assertEqual(self.post([['home', 'hall']]).status_code, 403)
+            self.assertEqual(guard.call_args.args[1], [EID, 'switch.helper', 'script.helper'])
+        self.call.assert_not_called(); self.record.assert_not_called()
+
+    def test_sources_tolerate_missing_entity_lists_and_entries(self):
+        states = {'sensor.battery': dict(attributes={'device_class': 'battery'})}
+        for entities in (None, [None], [None, EID, 'sensor.battery']):
+            with self.subTest(entities=entities):
+                catalogue = dict(available=True, devices=[dict(entity_id=EID, entities=entities)])
+                source = twin_ha.cleaner_sources(self.model, catalogue, states)['robot']
+                self.assertEqual(source, dict(vacuum=EID, battery='sensor.battery' if entities and 'sensor.battery' in entities else None))
 
     def test_sources_live_and_stream_without_assigned_area(self):
         catalogue = dict(available=True, areas=[], floors=[], devices=[dict(device_id='robot', entity_id=EID,

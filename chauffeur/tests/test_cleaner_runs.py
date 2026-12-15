@@ -37,6 +37,19 @@ class CleanerRuns(unittest.TestCase):
         rows = [(stamp(9), 'cleaning'), (stamp(9, 10), 'paused'), (stamp(9, 15), 'cleaning'), (stamp(9, 30), 'docked')]
         self.assertEqual(cleaner_runs.rooms_today(EID, rows, ['hall'], NOW)['hall']['state'], 'done')
 
+    def test_terminal_updates_before_cleaning_preserve_recorded_targets(self):
+        cleaner_runs.record_start(EID, ['studio', 'hall'], stamp(9))
+        for waiting in ('docked', 'idle'):
+            with self.subTest(waiting=waiting):
+                rows = [(stamp(9, 1), waiting), (stamp(9, 2), 'cleaning')]
+                result = cleaner_runs.rooms_today(EID, rows, ['studio', 'hall', 'other'], NOW)
+                self.assertEqual([result[a]['state'] for a in ('studio', 'hall', 'other')], ['now', 'now', 'not_yet'])
+                rows.append((stamp(9, 5), 'docked'))
+                result = cleaner_runs.rooms_today(EID, rows, ['studio', 'hall', 'other'], NOW)
+                for area in ('studio', 'hall'):
+                    self.assertEqual(result[area], dict(state='done', at=stamp(9, 5)))
+                self.assertEqual(result['other']['state'], 'not_yet')
+
     def test_adapter_times_win_and_now_is_only_while_cleaning(self):
         cleaner_runs.record_start(EID, ['studio', 'hall'], stamp(9))
         rows = [(stamp(9), 'cleaning'), (stamp(9, 30), 'docked'), (stamp(14), 'cleaning')]

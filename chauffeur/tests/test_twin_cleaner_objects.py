@@ -68,5 +68,31 @@ class CleanerObjects(unittest.TestCase):
         twin_edit.save(dict(op='delete_site_item', list='furniture', id=self.dock + '-site'), 'test-parent')
         self.assertIsNone(self.piece()['dock'])
 
+    def test_malformed_containers_and_whole_save(self):
+        before = twin_store.current_model()
+        self.piece(before)['skip_rooms'] = [self.room]
+        for malformed in ('rooms_null', 'rooms_rows', 'site_null', 'site_rows', 'buildings_null', 'buildings_rows'):
+            with self.subTest(malformed=malformed):
+                model = deepcopy(before)
+                if malformed == 'rooms_null': model['buildings'][0]['rooms'] = None
+                if malformed == 'rooms_rows': model['buildings'][0]['rooms'] = [None, 1, 'bad']
+                if malformed == 'site_null': model['site'] = None
+                if malformed == 'site_rows': model['site'] = {'yard_rooms': [None, 1], 'mow_zones': [None]}
+                if malformed == 'buildings_null': model['buildings'] = None
+                if malformed == 'buildings_rows': model['buildings'].extend([None, 1])
+                for normalize in (twin_model.normalize, twin_plan.normalize):
+                    try:
+                        normalize(model)
+                    except ValueError:
+                        pass
+                cleared = deepcopy(model)
+                twin_objects.clear_deleted_docks(before, cleared)
+                twin_objects.validate_plan_mowers(cleared)
+                if malformed == 'rooms_null':
+                    try:
+                        twin_store.save_hand_edit(model, 'Malformed rooms regression')
+                    except ValueError:
+                        pass
+
 
 if __name__ == '__main__': unittest.main()

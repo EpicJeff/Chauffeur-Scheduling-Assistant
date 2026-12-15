@@ -51,8 +51,8 @@ def rooms_today(eid, history, served_areas, now, *, last_cleaned=None, current_a
                        and (previous_end is None or t > previous_end)]
             if matches:
                 targets = matches[-1][1]
-        elif state in ('idle', 'docked', 'returning', 'error'):
-            if opened is not None and state != 'error' and midnight <= at <= now:
+        elif state in ('idle', 'docked', 'returning', 'error') and opened is not None:
+            if state != 'error' and midnight <= at <= now:
                 areas = targets if targets is not None else (out if at - opened >= timedelta(minutes=20) else [])
                 for area in areas:
                     if area in out:

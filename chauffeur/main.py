@@ -8375,14 +8375,25 @@ def _twin_cleaner(object_id, *, draft=False):
     return model, robot
 
 
+def _twin_cleaner_rooms(model, robot, *, available):
+    from services import ha_api, twin_ha, twin_objects
+    rooms = twin_objects.cleaner_rooms(model, robot)
+    if available:
+        areas = ha_api.get_area_registry() or []
+        for room in rooms:
+            resolved = twin_ha.resolve_area(room['area_id'], areas)
+            room['area_id'] = resolved if areas else (resolved or room['area_id'])
+    return rooms
+
+
 @app.get('/api/house/twin/cleaners/{object_id}/rooms')
 def twin_cleaner_rooms(object_id: str, request: Request, draft: bool = False):
     _house_twin_check_preview(request, draft)
-    from services import ha_api, twin_objects, cleaner_adapters, cleaner_runs
+    from services import ha_api, cleaner_adapters, cleaner_runs
     model, robot = _twin_cleaner(object_id, draft=draft)
-    rooms = twin_objects.cleaner_rooms(model, robot)
     eid = robot.get('vacuum_entity')
     available = ha_api.is_available()
+    rooms = _twin_cleaner_rooms(model, robot, available=available)
     reason = (None if eid else 'Link this robot to a Home Assistant vacuum.') if available else 'Home Assistant is not connected.'
     support, progress, care = dict(supported=False, reason=reason, areas=None), {}, []
     if available and eid:
@@ -8419,7 +8430,7 @@ def twin_cleaner_rooms(object_id: str, request: Request, draft: bool = False):
 @app.post('/api/house/twin/cleaners/{object_id}/clean')
 def twin_cleaner_clean(object_id: str, request: Request, body: dict = Body(...), draft: bool = False):
     _house_twin_check_preview(request, draft)
-    from services import ha_api, twin_objects, cleaner_adapters, cleaner_runs, control_rules
+    from services import ha_api, cleaner_adapters, cleaner_runs, control_rules
     model, robot = _twin_cleaner(object_id, draft=draft)
     if not ha_api.is_available():
         raise HTTPException(status_code=503, detail='Home Assistant is not connected.')
@@ -8430,7 +8441,7 @@ def twin_cleaner_clean(object_id: str, request: Request, body: dict = Body(...),
     if (not isinstance(selection, list) or not selection or any(not isinstance(r, list) or len(r) != 2
             or any(not isinstance(value, str) or not value for value in r) for r in selection)):
         raise HTTPException(status_code=400, detail='Choose one or more rooms to clean.')
-    served = {(r['building'], r['room']): r for r in twin_objects.cleaner_rooms(model, robot)}
+    served = {(r['building'], r['room']): r for r in _twin_cleaner_rooms(model, robot, available=True)}
     areas = []
     for pair in selection:
         room = served.get(tuple(pair))
@@ -8446,7 +8457,11 @@ def twin_cleaner_clean(object_id: str, request: Request, body: dict = Body(...),
         calls = adapter.clean(eid, areas, states, registry)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    control_rules.guard(request, [eid])
+    targets = [eid]
+    for _, _, data in calls:
+        value = data.get('entity_id', [])
+        targets.extend([value] if isinstance(value, str) else value)
+    control_rules.guard(request, list(dict.fromkeys(targets)))
     started = datetime.now().astimezone().isoformat()
     for domain, service, data in calls:
         try:

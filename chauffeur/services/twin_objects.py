@@ -232,24 +232,30 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
     piece.update(candidate)
 
 
+def _rows(owner, name):
+    value = owner.get(name) if isinstance(owner, dict) else None
+    return [p for p in value if isinstance(p, dict)] if isinstance(value, list) else []
+
+
+def _room_ids(plan):
+    return {r.get('id') for b in _rows(plan, 'buildings') for r in _rows(b, 'rooms')} | {
+        r.get('id') for r in _rows(plan.get('site'), 'yard_rooms')}
+
+
 def placed_objects(plan):
     """The same object owners as the library and editor, including hosted items."""
-    def rows(owner, name):
-        value = owner.get(name)
-        return [p for p in value if isinstance(p, dict)] if isinstance(value, list) else []
-
-    for building in rows(plan or {}, 'buildings'):
+    for building in _rows(plan, 'buildings'):
         for name in ('items', 'anchors'):
-            yield from (p for p in rows(building, name) if not p.get('device'))
+            yield from (p for p in _rows(building, name) if not p.get('device'))
     site = (plan or {}).get('site')
     for name in ('planting', 'furniture'):
-        yield from rows(site if isinstance(site, dict) else {}, name)
+        yield from _rows(site, name)
 
 
 def clear_deleted_docks(before, after):
     removed_mowers = {p.get('id') for p in placed_objects(before) if kind(p) == 'mower'} - {
         p.get('id') for p in placed_objects(after) if kind(p) == 'mower'}
-    for zone in after.get('site', {}).get('mow_zones', []):
+    for zone in _rows(after.get('site'), 'mow_zones'):
         if zone.get('mower') in removed_mowers:
             zone.update(mower=None, area=None)
     removed = {p.get('id') for p in placed_objects(before) if kind(p) == 'mower_dock'} - {
@@ -265,10 +271,7 @@ def clear_deleted_docks(before, after):
     # Deleting/merging a skipped room must remain possible. Only references
     # to rooms actually removed by this edit are cleared; bad new ids still
     # fail validation, including on whole-plan saves.
-    def room_ids(plan):
-        return {r.get('id') for b in plan.get('buildings', []) for r in b.get('rooms', [])} | {
-            r.get('id') for r in plan.get('site', {}).get('yard_rooms', [])}
-    removed_rooms = room_ids(before) - room_ids(after)
+    removed_rooms = _room_ids(before) - _room_ids(after)
     if removed_rooms:
         for piece in placed_objects(after):
             if kind(piece) in CLEANER_KINDS and isinstance(piece.get('skip_rooms'), list):
@@ -276,8 +279,7 @@ def clear_deleted_docks(before, after):
 
 
 def validate_rooms(room_ids, plan):
-    known = {r.get('id') for b in plan.get('buildings', []) for r in b.get('rooms', [])}
-    known.update(r.get('id') for r in plan.get('site', {}).get('yard_rooms', []))
+    known = _room_ids(plan)
     if any(identity not in known for identity in room_ids):
         raise ValueError('Choose rooms that exist in this house.')
 
@@ -285,7 +287,7 @@ def validate_rooms(room_ids, plan):
 def validate_plan_mowers(plan):
     """Whole-plan saves obey mower and cleaner rules before normalization."""
     from services import twin_site_shapes
-    for zone in plan.get('site', {}).get('mow_zones', []):
+    for zone in _rows(plan.get('site'), 'mow_zones'):
         twin_site_shapes.validate('mow_zones', zone)
         twin_site_shapes.validate_mower_link(zone, plan)
     for piece in placed_objects(plan):

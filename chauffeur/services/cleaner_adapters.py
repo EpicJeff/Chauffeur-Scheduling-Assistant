@@ -85,7 +85,7 @@ class RoombaPlus(Generic):
             if rid is None:
                 continue
             rid = str(rid)
-            if pmap is not None:
+            if pmap:
                 candidates = {f'{pmap}_{rid}', f'rid_{pmap}/{rid}'}
                 areas = {a for a, segments in mapping.items() if isinstance(segments, list) and candidates.intersection(segments)}
             else:
@@ -124,11 +124,13 @@ class RoombaPlus(Generic):
             out.append(dict(label='Pad', value=raw.replace('_', ' ').capitalize(), warn=raw in ('no_pad', 'no_plate')))
         if state := values.get('mop_tank_level') or values.get('tank_level'):
             raw = state['state']
+            value = raw
             try:
                 warn = float(raw) <= 20
+                value = f'{raw}%'
             except (ValueError, TypeError):
                 warn = False
-            out.append(dict(label='Tank', value=f'{raw}%', warn=warn))
+            out.append(dict(label='Tank', value=value, warn=warn))
         return out
 
 
