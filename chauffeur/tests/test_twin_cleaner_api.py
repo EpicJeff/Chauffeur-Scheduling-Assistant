@@ -65,6 +65,8 @@ class CleanerAPI(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual([p[1] for p in response.json()['points']], [0, .05])
             self.assertEqual(read.call_args.args[:2], ('device_tracker.pose', midnight.isoformat()))
+            history[:] = [row(now+timedelta(seconds=s), s*1000) for s in (1, 60, 61, 600)]
+            self.assertEqual([p[1] for p in self.client.get(self.url+'path', headers=self.headers).json()['points']], [1, 60])
             history[:] = [row(midnight+timedelta(seconds=i), i*100) for i in range(8001)]
             points = self.client.get(self.url+'path', headers=self.headers).json()['points']
             self.assertEqual(len(points), 4000)
@@ -188,6 +190,18 @@ class CleanerAPI(unittest.TestCase):
                 catalogue = dict(available=True, devices=[dict(entity_id=EID, entities=entities)])
                 source = twin_ha.cleaner_sources(self.model, catalogue, states)['robot']
                 self.assertEqual(source, dict(vacuum=EID, battery='sensor.battery' if entities and 'sensor.battery' in entities else None, position=None))
+
+    def test_sources_registry_failure_and_unlinked_robot(self):
+        from services import twin_objects
+        with patch.object(ha_api, 'get_entity_registry', side_effect=RuntimeError('offline')):
+            self.assertIsNone(twin_ha.cleaner_sources(self.model, {'available': True}, {})['robot']['position'])
+        model = deepcopy(self.model)
+        for p in model['buildings'][0]['items']:
+            if p.get('object_kind') in twin_objects.CLEANER_KINDS:
+                p['vacuum_entity'] = None
+        with patch.object(cleaner_adapters, 'adapter_for', side_effect=AssertionError('must not sniff')):
+            sources = twin_ha.cleaner_sources(model, {'available': True}, {})
+            self.assertTrue(all(s['position'] is None for s in sources.values()))
 
     def test_sources_live_and_stream_without_assigned_area(self):
         catalogue = dict(available=True, areas=[], floors=[], devices=[dict(device_id='robot', entity_id=EID,

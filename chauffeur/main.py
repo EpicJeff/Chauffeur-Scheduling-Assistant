@@ -8455,7 +8455,7 @@ def twin_cleaner_path(object_id: str, request: Request, draft: bool = False):
         xy = cleaner_adapters.position_reading(source, row)
         try:
             stamp = DateTime.fromisoformat((row.get('last_updated') or row.get('last_changed') or '').replace('Z', '+00:00'))
-            if stamp.tzinfo is None or not midnight <= stamp <= now or xy is None:
+            if stamp.tzinfo is None or not midnight <= stamp <= now + timedelta(seconds=60) or xy is None:
                 continue
         except (TypeError, ValueError):
             continue

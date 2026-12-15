@@ -485,6 +485,16 @@ check('cleaning label uses visible room card when centroid is clipped',async()=>
   t.view.levels.snapshot=()=>({level:'room',building:'b',floor:'L1',room:'r'});t.view.render();assert.equal(label.hidden,true,'without card the clip test still applies');
  }finally{globalThis.fetch=oldFetch;t.cleanup();}
 });
+check('viewer warms cleaner path before history or visibility',async()=>{
+ const t=await rig({devices:[]});let seen=0;const oldFetch=globalThis.fetch;
+ try{
+  t.live.stop();t.view.tier='low';t.view.plan.buildings[0].items=[{id:'v',object_kind:'robot_vacuum',host:{floor:'r',u:.5,v:.5}}];
+  globalThis.fetch=async()=>({ok:true,json:async()=>({ha:true,rooms:[]})});
+  t.view.renderer3.compileAsync=async scene=>scene.traverseVisible(o=>{if(o.userData.cleanerPath==='v'){seen++;assert.equal(o.geometry.drawRange.count,0,'warms before any path points exist');}});
+  t.live=await liveModule.mountLive(t.view,{api:t.api});assert.ok(seen>0,'actual modes warm hook compiles path');
+  const path=t.view.cleaners.warmObjects()[0];assert.equal(path.visible,false,'warm restores hidden path');
+ }finally{globalThis.fetch=oldFetch;t.cleanup();}
+});
 let failed=0;for(const[n,f]of checks)try{await f();console.log('  ok '+n);}catch(e){failed++;console.log('  FAIL '+n+' '+e.stack);}
 assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);console.log(`${checks.length-failed}/${checks.length} mode checks passed`);process.exit(failed?1:0);
 """

@@ -182,6 +182,7 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
       const s = schema();
       const specs = kind === 'opening' ? s.opening : { object_kind: { type: 'choice', choices: Object.keys(s.kinds), default: kind === 'planting' ? 'plant' : 'furniture' }, ...propertyFields(piece, kind) };
       for (const [field, spec] of Object.entries(specs)) {
+        if(spec.shelf===false)continue;
         if (kind === 'opening' && field === 'glass') continue;
         if (spec.type === 'object' || spec.free && piece.host || spec.type !== 'object_ref' && spec.kind && spec.kind !== piece.kind || field === 'model' || kind === 'item' && ['scale', 'rotation'].includes(field)) continue;
         if (spec.type === 'room_list') {
@@ -193,8 +194,8 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
         }
         if (spec.readonly) {
           add(field, spec.label || title(field), piece[field] ?? spec.default, () => [],
-            {type:'readonly', format: value => value ? 'Pinned' : 'Not pinned',
-              hint: field === 'gps_anchor' && !piece.gps_anchor && piece.mower_entity ? (piece.dock ? 'Pins itself the next time it docks with the house view open.'
+            {type:'readonly', format: value => field==='map_rotation_deg' ? (value==null?'Not fixed':'Fixed') : value ? 'Pinned' : 'Not pinned',
+              hint: (field === 'gps_anchor' && !piece.gps_anchor && piece.mower_entity || field === 'map_anchor' && !piece.map_anchor && piece.vacuum_entity) ? (piece.dock ? 'Pins itself the next time it docks with the house view open.'
                 : 'Link a dock, then it pins itself the next time it docks with the house view open.') : undefined});
           continue;
         }

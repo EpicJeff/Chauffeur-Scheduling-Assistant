@@ -34,6 +34,20 @@ class CleanerObjects(unittest.TestCase):
 
     def test_map_pin_clear_auto_and_validation(self):
         self.assertIsNone(twin_objects.defaults(self.piece())['map_rotation_deg'])
+        self.assertIsNone(twin_objects.defaults(self.piece())['map_mirror'])
+        for value in (True, False, None):
+            twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.robot,
+                                properties={'map_rotation_deg': 37, 'map_mirror': value}), 'test-parent')
+            twin_edit.save(dict(op='pin_cleaner_map', id=self.robot, x=1, y=2), 'test-parent')
+            self.assertEqual(self.piece()['map_rotation_deg'], 37)
+            self.assertIs(self.piece()['map_mirror'], value)
+        twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.robot, properties={'map_mirror': True}), 'test-parent')
+        twin_edit.save(dict(op='clear_cleaner_map', id=self.robot), 'test-parent')
+        self.assertIsNone(self.piece()['map_rotation_deg'])
+        self.assertIsNone(self.piece()['map_mirror'])
+        for value in (0, 1, 'false', [], {}):
+            with self.assertRaises(ValueError):
+                twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.robot, properties={'map_mirror': value}), 'test-parent')
         for kind in ('pin_cleaner_map', 'clear_cleaner_map'):
             twin_edit.save(dict(op=kind, id=self.robot, x=1.5, y=-2), 'test-parent')
             self.assertEqual(self.piece()['map_anchor'], {'x': 1.5, 'y': -2} if kind.startswith('pin') else None)

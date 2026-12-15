@@ -33,7 +33,7 @@ class CleanerAdapters(unittest.TestCase):
         for attrs, x, y in shapes:
             states = [dict(entity_id=e, attributes=attrs) for e in ('sensor.pose', 'camera.pose', 'device_tracker.pose', 'device_tracker.other')]
             source = adapter.position_source(EID, states, rows)
-            self.assertEqual(source, dict(entity='device_tracker.pose', x=x, y=y, unit_m=.001, mirror=False))
+            self.assertEqual(source, dict(entity='device_tracker.pose', x=x, y=y, unit_m=.001, mirror=None))
             states.append(dict(entity_id=EID, attributes=attrs))
             self.assertEqual(adapter.position_source(EID, states, rows)['entity'], EID)
         attrs = dict(x_mm=1, y_mm=2, position={'x': 3, 'y': 4})
@@ -42,7 +42,7 @@ class CleanerAdapters(unittest.TestCase):
             self.assertIsNone(adapter.position_source(EID, {EID: dict(attributes={'x_mm': bad, 'y_mm': 2})}, rows))
         self.assertIsNone(adapter.position_source(EID, {'device_tracker.other': dict(attributes=attrs)}, rows))
         self.assertEqual(cleaner_adapters.RoombaPlus().position_source(EID,
-            {'device_tracker.pose': dict(attributes=attrs)}, rows)['mirror'], False)
+            {'device_tracker.pose': dict(attributes=attrs)}, rows)['mirror'], None)
         self.assertEqual(cleaner_adapters.RoombaPlus().position_source(EID,
             {EID: dict(attributes=attrs), 'device_tracker.pose': dict(attributes=attrs)}, rows)['entity'], 'device_tracker.pose')
 
@@ -64,6 +64,14 @@ class CleanerAdapters(unittest.TestCase):
         self.assertEqual(adapter.care(EID, STATES, REGISTRY), [])
         empty = deepcopy(REGISTRY); empty[0]['options']['vacuum']['area_mapping'] = {}
         self.assertEqual(adapter.clean_support(EID, STATES, empty)['areas'], [])
+
+    def test_roomba_tracker_null_fallback_is_enabled_and_same_device(self):
+        rows = REGISTRY + [dict(entity_id='device_tracker.' + name, platform='roomba_plus', device_id=device, disabled_by=disabled)
+            for name, device, disabled in [('other', 'other', None), ('disabled', 'robot', 'user'), ('ready', 'robot', None)]]
+        source = cleaner_adapters.RoombaPlus().position_source(EID, {}, rows)
+        self.assertEqual(source, dict(entity='device_tracker.ready', x=['x_mm'], y=['y_mm'], unit_m=.001, mirror=None))
+        self.assertIsNone(cleaner_adapters.position_reading(source, {'attributes': {'x_mm': None, 'y_mm': None}}))
+        self.assertIsNone(cleaner_adapters.Generic().position_source(EID, {}, rows))
 
     def test_roomba_renames_unique_ids_and_device_boundaries(self):
         adapter = cleaner_adapters.adapter_for(EID, REGISTRY)

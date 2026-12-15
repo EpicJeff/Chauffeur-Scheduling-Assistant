@@ -3027,8 +3027,9 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
                                   if kind == 'pin_cleaner_map' else None)
         except ValueError as exc:
             raise Refused('Use finite map coordinates for the robot position.') from exc
-        # A changed origin invalidates the previous one-tap rotation fix.
-        piece['map_rotation_deg'] = None
+        if kind == 'clear_cleaner_map':
+            piece['map_rotation_deg'] = None
+            piece['map_mirror'] = None
         if actor == 'person':
             piece.setdefault('src', {})['person'] = True
         return model, 'Pinned the robot position.' if kind == 'pin_cleaner_map' else 'Cleared the robot position pin.'

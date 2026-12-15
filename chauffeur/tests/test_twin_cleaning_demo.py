@@ -85,7 +85,11 @@ try {
             client = TestClient(main.app)
             path = client.get('/api/house/twin/cleaners/demo-cleaner-vacuum/path', headers=headers).json()
             rooms = client.get('/api/house/twin/cleaners/demo-cleaner-vacuum/rooms', headers=headers).json()
-        assert len(path['points']) == 14, path
+        assert len(path['points']) == 15, path
+        robot = next(p for p in model['buildings'][0]['items'] if p['id'] == 'demo-cleaner-vacuum')
+        assert all(abs(a-b) < 1e-9 for a,b in zip(path['points'][0][1:], [robot['map_anchor']['x'], robot['map_anchor']['y']]))
+        live_state = next(s for s in ha_api.get_states() if s['entity_id'] == 'device_tracker.demo_cleaner_pose')
+        assert path['points'][-1][1:] == [live_state['attributes'][axis] * .001 for axis in ('x_mm', 'y_mm')]
         assert not any(r['state'] == 'done' for r in rooms['rooms']), rooms
         from services import twin_ha
         source = twin_ha.cleaner_sources(model, {'available': True, 'devices': []}, ha_api.get_states())['demo-cleaner-vacuum']['position']
@@ -103,7 +107,9 @@ try{
  assert.ok(c.room({building:'synth-house',room:'clean-kitchen'}).label.includes('cleaned '),'Kitchen done from path');
  assert.ok(c.room({building:'synth-house',room:'clean-hall'}).label.includes('not yet'));
  c.open('demo-cleaner-vacuum');await wait(0);assert.ok(document.querySelector('[data-cleaner-card]').textContent.includes('1 of 3 rooms done today'));
- const line=t.view.scene.children.find(o=>o.userData.cleanerPath);assert.ok(line.visible);assert.equal(line.geometry.drawRange.count,14);
+ const line=t.view.scene.children.find(o=>o.userData.cleanerPath);assert.ok(line.visible);assert.equal(line.geometry.drawRange.count,15);
+ const tail=line.geometry.attributes.position,tailIndex=line.geometry.drawRange.count-1;
+ assert.ok(Math.abs(tail.getX(tailIndex)/FT-pose.x)<1e-5 && Math.abs(-tail.getZ(tailIndex)/FT-pose.y)<1e-5,'history/live line ends at robot');
  // Use r187's real shader-key calculator; this is CPU proof, not a GPU count.
  registerHooks({load(url,ctx,next){if(url.endsWith('three.module.js?cleaner-keys'))return {format:'module',shortCircuit:true,source:readFileSync(new URL(url),'utf8')+'\nexport {WebGLPrograms};'};return next(url,ctx);}});
  const {WebGLPrograms}=await import(file('static/vendor/three-r187/three.module.js')+'?cleaner-keys');
@@ -112,11 +118,11 @@ try{
  const names=['sun','directional','point','spot','spotLightMap','rectArea','hemi','sunShadowMap','directionalShadowMap','pointShadowMap','spotShadowMap'];
  const lights=Object.fromEntries(names.map(k=>[k,[]]));lights.numSpotLightShadowsWithMaps=0;lights.numLightProbes=0;
  const shader=o=>programs.getProgramCacheKey(programs.getParameters(o.material,lights,[],t.view.scene,o,[]));
- const outline=new THREE.Line(new THREE.BufferGeometry().setAttribute('position',new THREE.BufferAttribute(new Float32Array(6),3)),new THREE.LineBasicMaterial({fog:false,color:0x52ccff,transparent:true,depthTest:false}));
- assert.equal(shader(line),shader(outline),'path reuses the existing twin outline program');
- const collect=()=>{const keys=new Set([shader(outline)]);let draws=0;t.view.scene.traverseVisible(o=>{if(o.geometry && o.material && o.geometry.drawRange.count>0){draws++;if(!Array.isArray(o.material))keys.add(shader(o));}});return {keys:keys.size,draws};};
- line.visible=false;const before=collect();line.visible=true;const after=collect();assert.equal(after.keys,before.keys);assert.equal(after.draws,before.draws+1);
- console.log('CPU Cleaning fixture: keys '+before.keys+' -> '+after.keys+', draws '+before.draws+' -> '+after.draws+' (outline program warmed)');outline.geometry.dispose();outline.material.dispose();
+ const collect=()=>{const keys=new Set();let draws=0;t.view.scene.traverseVisible(o=>{if(o.geometry && o.material && o.geometry.drawRange.count>0){draws++;if(!Array.isArray(o.material))keys.add(shader(o));}});return {keys,draws};};
+ line.visible=false;const before=collect();line.visible=true;const after=collect();assert.equal(after.keys.size,before.keys.size+1);assert.equal(after.draws,before.draws+1);
+ const warmed=new Set(before.keys);for(const o of c.warmObjects())warmed.add(shader(o));
+ assert.ok(after.keys.values().every(key=>warmed.has(key)),'viewer warm hook compiles the path before it is shown');
+ console.log('CPU viewer Cleaning fixture: keys '+before.keys.size+' -> '+after.keys.size+', draws '+before.draws+' -> '+after.draws+'; upfront warmed keys '+warmed.size+' -> '+new Set([...warmed,...after.keys]).size+' (no editor outline seed)');
 
 
  const robot=t.view.plan.buildings[0].items.find(o=>o.id==='demo-cleaner-vacuum');robot.map_rotation_deg=null;t.host.dispatchEvent(new Event('twinrebuilt'));c.draw(new Set(['cleaning']));

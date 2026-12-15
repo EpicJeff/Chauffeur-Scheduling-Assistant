@@ -202,10 +202,14 @@ def cleaner_sources(model, catalogue, states=None):
     elif not isinstance(states, dict):
         states = {s['entity_id']: s for s in states}
     from services import cleaner_adapters
-    registry = ha_api.get_entity_registry() or []
+    try:
+        registry = ha_api.get_entity_registry() or []
+    except Exception:
+        registry = []
     for source in out.values():
         eid = source['vacuum']
-        source['position'] = cleaner_adapters.adapter_for(eid, registry).position_source(eid, states, registry)
+        if eid:
+            source['position'] = cleaner_adapters.adapter_for(eid, registry).position_source(eid, states, registry)
         device = next((d for d in (catalogue.get('devices') or []) if eid and
                        (d.get('entity_id') == eid or eid in (d.get('entities') or []))), None)
         if device:

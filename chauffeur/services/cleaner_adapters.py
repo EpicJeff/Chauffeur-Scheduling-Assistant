@@ -52,7 +52,7 @@ class Generic:
         for eid in [vacuum_eid, *others]:
             for x, y in [(['x_mm'], ['y_mm']), *[([key, 'x'], [key, 'y']) for key in
                                                     ('vacuum_position', 'position', 'robot_position')]]:
-                source = dict(entity=eid, x=x, y=y, unit_m=.001, mirror=False)
+                source = dict(entity=eid, x=x, y=y, unit_m=.001, mirror=None)
                 if position_reading(source, by_id.get(eid)) is not None:
                     return source
         return None
@@ -92,13 +92,16 @@ class RoombaPlus(Generic):
         # The task-1 contract records x_mm/y_mm on the robot's tracker.
         # No left-handed convention is recorded, so do not invent an axis flip.
         device, by_id = _robot(vacuum_eid, registry).get('device_id'), _states(states)
+        fallback = None
         for row in registry or []:
             eid = row.get('entity_id') or ''
             if device and row.get('device_id') == device and eid.startswith('device_tracker.') and not row.get('disabled_by'):
-                source = dict(entity=eid, x=['x_mm'], y=['y_mm'], unit_m=.001, mirror=False)
+                source = dict(entity=eid, x=['x_mm'], y=['y_mm'], unit_m=.001, mirror=None)
                 if position_reading(source, by_id.get(eid)) is not None:
                     return source
-        return super().position_source(vacuum_eid, states, registry)
+                if row.get('platform') == 'roomba_plus' and fallback is None:
+                    fallback = source
+        return fallback or super().position_source(vacuum_eid, states, registry)
 
     def _sensors(self, eid, states, registry):
         robot, by_id = _robot(eid, registry), _states(states)

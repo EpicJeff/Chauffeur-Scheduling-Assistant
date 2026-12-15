@@ -82,6 +82,7 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   }
   const fields = kind === 'opening' ? s.opening : { object_kind: { type: 'choice', choices: Object.keys(s.kinds), default: kind === 'planting' ? 'plant' : 'furniture' }, ...propertyFields(piece, kind) };
   for (const [field, spec] of Object.entries(fields)) {
+    if(spec.shelf===false)continue;
     if (kind === 'opening' && field === 'glass') continue;
     if (['object', 'ha_entity'].includes(spec.type) || spec.free && piece.host || spec.type !== 'object_ref' && spec.kind && spec.kind !== piece.kind || field === 'model' || kind === 'item' && ['scale', 'rotation'].includes(field)) continue;
     if (spec.type === 'room_list') {
@@ -97,7 +98,7 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
     if (spec.readonly) {
       const text = document.createElement('output'); text.setAttribute('aria-label', label.textContent);
       text.textContent = field === 'map_rotation_deg' ? (piece[field] == null ? 'Not fixed' : 'Fixed') : piece[field] ? 'Pinned' : 'Not pinned'; label.append(text); section.append(label);
-      if (field === 'gps_anchor' && !piece.gps_anchor && piece.mower_entity) {
+      if ((field === 'gps_anchor' && !piece.gps_anchor && piece.mower_entity) || (field === 'map_anchor' && !piece.map_anchor && piece.vacuum_entity)) {
         const hint = document.createElement('p'); hint.textContent = piece.dock ? 'Pins itself the next time it docks with the house view open.'
           : 'Link a dock, then it pins itself the next time it docks with the house view open.'; section.append(hint);
       }

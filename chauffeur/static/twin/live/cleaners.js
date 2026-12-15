@@ -15,6 +15,8 @@ const FT=.3048,RAD=Math.PI/180,AUTO_PIN_SETTLE_MS=120000,OFFLINE='Home Assistant
 const dayKey=time=>{const d=new Date(time);return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;};
 const midnightAfter=time=>{const d=new Date(time);d.setHours(24,0,0,0);return d.getTime();};
 const wrap=deg=>((deg+180)%360+360)%360-180;
+const hostedRoom=(building,object)=>building?.rooms?.find(r=>r.id===(object.host?.floor ?? object.host?.ceiling));
+const hostedLevel=(building,object)=>hostedRoom(building,object)?.level ?? building?.walls?.find(w=>w.id===object.host?.wall)?.level ?? building?.roofs?.find(r=>r.id===object.host?.roof)?.level ?? object.level;
 const positionReading=(source,state)=>{
   if(!source)return null;
   const get=path=>path.reduce((v,k)=>v?.[k],state?.attributes);
@@ -49,11 +51,12 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
   let sheet=null,bar=null,labels=null;
   const connected=()=>!!live && layout.available!==false && !live?.stale?.();
   const emptyStates=Object.freeze({});
+  const emptyPicks=Object.freeze([]);
   const states=()=>layout.available===false ? emptyStates : live?.peek?.() || emptyStates;
   function synthetic(row) {
     const building=view.plan.buildings?.find(b=>b.id===(row.dock?.building || row.building));
     const object=row.dock?.object || row.object;
-    const level=building?.rooms?.find(r=>r.id===object.host?.floor)?.level || object.level;
+    const level=hostedLevel(building,object);
     const offline=!connected(),reason=offline ? OFFLINE : 'Loading rooms...';
     const rooms=(building?.rooms || []).filter(r=>r.level===level && r.state!=='ghost' && !(row.object.skip_rooms || []).includes(r.id)).map(r=>({building:building.id,room:r.id,name:r.name || 'Room',state:'not_yet',at:null,can_clean:false,why:reason}));
     return {ha:!offline,supported:false,reason,rooms,care:[],done:0,of:rooms.length};
@@ -95,20 +98,26 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     row.park=row.dock && dockPose(row.dock,cleanerRecord(row.dock.object.asset) || cachedModelRecord(row.dock.object.asset));
     const owner=view.plan.buildings.find(b=>b.id===(row.dock?.building || row.building));
     const object=row.dock?.object || row.object;
-    const dockRoom=owner?.rooms?.find(r=>r.id===object.host?.floor);
-    row.level=dockRoom?.level || object.level;
+    const dockRoom=hostedRoom(owner,object);
+    row.level=hostedLevel(owner,object);
     row.floorBaseY=row.floorY-((dockRoom?.floor_offset_ft || 0)+(object.elevation || 0))*FT;
     const a=(owner?.rotation || 0)*RAD,c=Math.cos(a),d=Math.sin(a),at=owner?.position || [0,0];
     row.rooms=(owner?.rooms || []).filter(r=>r.level===row.level && r.state!=='ghost' && !(row.object.skip_rooms || []).includes(r.id)).map(r=>({building:owner.id,room:r.id,polygon:(r.polygon || []).map(([x,y])=>[at[0]+x*c-y*d,at[1]+x*d+y*c])}));
   }
   function applyCoverage(row) {
     const info=row.serverInfo;if(!info)return;
-    const rooms=row.object.map_rotation_deg!=null && row.coverage ? mergePathDone(info.rooms || [],row.coverage.shares(),.6,row.pathAt) : info.rooms || [];
-    infos.set(row.object.id,{...info,rooms,done:rooms.filter(r=>r.state==='done').length});revision++;cardKey='';
+    const previous=infos.get(row.object.id);
+    const rooms=row.object.map_rotation_deg!=null && row.coverage ? mergePathDone(info.rooms || [],row.coverage.shares(),.6,row.pathAt).map(r=>{
+      const prior=previous?.rooms?.find(p=>p.building===r.building && p.room===r.room);
+      return r.state==='done' && prior?.state==='done' && info.rooms?.find(p=>p.building===r.building && p.room===r.room)?.state==='not_yet' ? {...r,at:prior.at} : r;
+    }) : info.rooms || [];
+    const next={...info,rooms,done:rooms.filter(r=>r.state==='done').length};
+    if(JSON.stringify(previous)===JSON.stringify(next))return;
+    infos.set(row.object.id,next);revision++;cardKey='';
   }
   function pathLine(row) {
     if(row.line)return;
-    // Same untextured LineBasic program as twin outlines; one shared material.
+    // One shared untextured line material, included in the viewer's warm pass.
     pathMaterial ||= new THREE.LineBasicMaterial({color:cleanedToday,transparent:true,opacity:.25,depthWrite:false,fog:false});
     row.capacity=256;row.count=0;
     row.geometry=new THREE.BufferGeometry();
@@ -125,22 +134,39 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
       row.geometry.setAttribute('position',new THREE.BufferAttribute(array,3).setUsage(THREE.DynamicDrawUsage));
     }
     const attribute=row.geometry.attributes.position,i=row.count++;
-    attribute.setXYZ(i,p.x*FT,(row.floorY || 0)+.02*FT,-p.y*FT);attribute.needsUpdate=true;row.geometry.setDrawRange(0,row.count);
+    attribute.setXYZ(i,p.x*FT,(row.floorY || 0)+.02*FT,-p.y*FT);attribute.needsUpdate=true;row.tailDirty=true;row.geometry.setDrawRange(0,row.count);
+  }
+  function pathFrame(row) {
+    const mirror=row.object.map_mirror ?? row.source?.mirror;
+    const guess=row.object.map_anchor && row.park && (row.object.map_rotation_deg==null || mirror==null) ? guessRotation(row.path || [],row.rooms,row.object.map_anchor,row.park.at,mirror) : {deg:0,mirror:false};
+    row.rotation=row.object.map_rotation_deg ?? guess.deg;row.mirror=mirror ?? guess.mirror;
+    return JSON.stringify([row.object.map_anchor,row.rotation,row.mirror,row.park?.at,row.floorY,row.rooms]);
+  }
+  function appendPoint(row,fix) {
+    const p=mapToPlan(fix,row.object.map_anchor,row.park.at,row.rotation,row.mirror);appendLine(row,p);row.coverage?.append([p]);
+  }
+  function restoreTail(row,fix) {
+    if(!fix || !row.count)return;
+    const p=mapToPlan(fix,row.object.map_anchor,row.park.at,row.rotation,row.mirror);
+    row.geometry.attributes.position.setXYZ(row.count-1,p.x*FT,row.floorY+.02*FT,-p.y*FT);
   }
   function rebuildPath(row) {
-    row.rotation=row.object.map_rotation_deg ?? (row.object.map_anchor && row.park ? guessRotation(row.path || [],row.rooms,row.object.map_anchor,row.park.at,row.source?.mirror).deg : 0);
-    row.coverage=createRoomCoverage(row.rooms || []);row.count=0;row.geometry?.setDrawRange(0,0);
+    row.frame=pathFrame(row);
+    row.coverage=row.object.map_rotation_deg!=null ? createRoomCoverage(row.rooms || []) : null;row.count=0;row.geometry?.setDrawRange(0,0);
     if(row.object.map_anchor && row.park)for(const fix of row.path || []){
-      const p=mapToPlan(fix,row.object.map_anchor,row.park.at,row.rotation,row.source?.mirror);appendLine(row,p);row.coverage.append([p]);
+      appendPoint(row,fix);
     }
     row.fixKey=null;row.track=null;row.x=row.y=row.heading=undefined;applyCoverage(row);
   }
   function appendFix(row,fix) {
     const last=row.path.at(-1);
     if(last && (fix.t<last.t || Math.hypot(fix.x-last.x,fix.y-last.y)<.05))return;
+    // A displayed tail follows the glide; restore its measured point before
+    // extending the same ordered history/live sequence.
+    restoreTail(row,last);
+    (row.liveFixes ||= []).push(fix);
     row.path.push(fix);row.pathAt=new Date(fix.t).toISOString();
-    const p=mapToPlan(fix,row.object.map_anchor,row.park.at,row.rotation,row.source.mirror);
-    appendLine(row,p);row.coverage.append([p]);applyCoverage(row);
+    appendPoint(row,fix);applyCoverage(row);
   }
   async function loadPath(row) {
     if(stopped || !connected() || !row.source)return;
@@ -149,13 +175,16 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     try{
       const data=await request(withDraft(`api/house/twin/cleaners/${encodeURIComponent(row.object.id)}/path`),undefined,events.signal);
       if(stopped || rows.get(row.object.id)!==row || requestedDay!==day)return;
-      // Retain live fixes that arrived after the cached history's last point.
-      const history=(data.points || []).map(([t,x,y])=>({t,x,y})),last=history.at(-1)?.t ?? -Infinity;
-      const recent=row.path.filter(p=>p.t>last);
+      const previous=row.path,byTime=new Map((row.liveFixes || []).map(p=>[p.t,p]));
+      for(const [t,x,y] of data.points || [])byTime.set(t,{t,x,y});
       row.path=[];
-      for(const p of [...history,...recent]){const previous=row.path.at(-1);if(!previous || Math.hypot(p.x-previous.x,p.y-previous.y)>=.05)row.path.push(p);}
+      for(const p of [...byTime.values()].sort((a,b)=>a.t-b.t)){const last=row.path.at(-1);if(!last || Math.hypot(p.x-last.x,p.y-last.y)>=.05)row.path.push(p);}
       row.pathAt=row.path.length?new Date(row.path.at(-1).t).toISOString():null;
-      rebuildPath(row);motion(row);placeMoving(row,now());row.pathLoaded=true;row.poseChanged=true;cardKey='';paintCard();view.render?.();
+      const frame=pathFrame(row),prefix=previous.length<=row.path.length && previous.every((p,i)=>p.t===row.path[i].t && p.x===row.path[i].x && p.y===row.path[i].y);
+      if(frame!==row.frame || !prefix)rebuildPath(row);
+      else if(row.object.map_anchor && row.park){if(row.path.length>previous.length)restoreTail(row,previous.at(-1));for(const p of row.path.slice(previous.length))appendPoint(row,p);applyCoverage(row);}
+      const hadError=!!row.error;row.error='';if(hadError)cardKey='';
+      motion(row);placeMoving(row,now());row.pathLoaded=true;row.poseChanged=true;paintCard();view.render?.();
     }catch(error){if(!stopped){row.error=error.message || 'Could not load the path for today.';cardKey='';paintCard();}}
     finally{row.pathLoading=false;if(row.pathReload && !stopped && rows.get(row.object.id)===row){row.pathReload=false;void loadPath(row);}}
   }
@@ -193,7 +222,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     if(!wasTracking || !row.track){row.track=createTrack({minStepFt:.2,ageInitialFix:false});row.fixKey=null;row.acceptedTime=-Infinity;}
     if(positionState!==row.fixKey){
       row.fixKey=positionState;
-      const p=mapToPlan(reading,row.object.map_anchor,row.park.at,row.rotation,row.source.mirror),t=Date.parse(positionState.last_updated);
+      const p=mapToPlan(reading,row.object.map_anchor,row.park.at,row.rotation,row.mirror),t=Date.parse(positionState.last_updated);
       if(Number.isFinite(t) && t>=row.acceptedTime){
         row.acceptedTime=t;row.track.push({...p,t},row.lastReceipt);row.observed=p;row.hasFix=true;
         if(dayKey(t)===day)appendFix(row,{...reading,t});
@@ -203,10 +232,14 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
   function placeMoving(row,time) {
     if(!row.tracking || !row.track || !row.node || !row.inverse)return;
     const pose=row.track.pose(time),stale=pose.stale && row.state?.state==='cleaning';
+    if(row.count && (row.tailDirty || row.tailX!==pose.x || row.tailY!==pose.y)){
+      const attribute=row.geometry.attributes.position;attribute.setXYZ(row.count-1,pose.x*FT,row.floorY+.02*FT,-pose.y*FT);attribute.needsUpdate=true;
+      row.tailDirty=false;row.tailX=pose.x;row.tailY=pose.y;
+    }
     if(row.stale!==stale){row.stale=stale;cardKey='';paintCard();}
     if(row.x===pose.x && row.y===pose.y && row.heading===pose.heading)return;
     row.x=pose.x;row.y=pose.y;row.heading=pose.heading;row.poseChanged=true;
-    point.set(pose.x*FT,row.floorY+(row.park?.lift || 0),-pose.y*FT).applyMatrix4(row.inverse);
+    point.set(pose.x*FT,row.floorY,-pose.y*FT).applyMatrix4(row.inverse);
     row.node.position.copy(point);row.node.rotation.y=pose.heading*RAD-row.parentYaw;
     row.node.updateMatrix();row.node.updateWorldMatrix(false,true);
   }
@@ -248,16 +281,17 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
       if(stopped || rows.get(row.object.id)!==row)return;
       row.serverInfo=data;applyCoverage(row);row.error='';
       const allowed=new Set((data.rooms || []).map(roomKey));
-      picks.set(row.object.id,(picks.get(row.object.id) || []).filter(pair=>allowed.has(JSON.stringify(pair))));
+      const picked=picks.get(row.object.id);
+      if(picked?.some(pair=>!allowed.has(JSON.stringify(pair))))picks.set(row.object.id,picked.filter(pair=>allowed.has(JSON.stringify(pair))));
     } catch(error) {if(!stopped)row.error=error.message || 'Could not load rooms.';}
     finally {
       row.loading=false;
-      if(!stopped){revision++;paintCard();paintBar();view.render?.();if(row.reload){row.reload=false;void load(row);}}
+      if(!stopped){paintCard();paintBar();view.render?.();if(row.reload){row.reload=false;void load(row);}}
     }
   }
   function close() {fixing=null;opened=false;cardKey='';if(sheet){sheet.hidden=true;sheet.replaceChildren();}for(const row of rows.values())syncTimer(row);paintBar();}
   function open(id) {
-    if(nodesDirty || lastPlan!==view.plan)rebuild();
+    if(nodesDirty || lastPlan!==view.plan)update(lastMode);
     const row=rows.get(id);if(!row)return;
     fixing=null;selected=id;opened=true;row.error='';revision++;cardKey=barKey='';void load(row);
     for(const r of rows.values())syncTimer(r);
@@ -285,8 +319,8 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
   }
   function paintCard() {
     const row=rows.get(selected);if(!opened || !row){if(sheet)sheet.hidden=true;return;}
-    const info=infos.get(selected),picked=picks.get(selected) || [],battery=states()[layout.cleaner_sources?.[selected]?.battery];
-    const key=[selected,info,picked,row.state,battery,row.busy,row.error,connected(),row.stale,row.tracking,!!row.reading,fixing,row.object.map_anchor,row.object.map_rotation_deg];
+    const info=infos.get(selected),picked=picks.get(selected) || emptyPicks,battery=states()[layout.cleaner_sources?.[selected]?.battery];
+    const key=[selected,info,picked,row.state?.state,row.state?.attributes?.supported_features,battery?.state,row.busy,row.error,connected(),row.stale,row.tracking,!!row.reading,fixing,row.object.map_anchor,row.object.map_rotation_deg,row.object.map_mirror];
     if(Array.isArray(cardKey) && key.every((v,i)=>v===cardKey[i]))return;cardKey=key;
     if(!sheet){sheet=element('aside');sheet.className='twin-car-sheet';sheet.setAttribute('role','dialog');document.body.append(sheet);}
     sheet.hidden=false;sheet.dataset.cleanerCard=selected;sheet.setAttribute('aria-label',row.object.name || 'Robot cleaner');sheet.replaceChildren();
@@ -294,7 +328,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     element('h2',row.object.name || (row.object.object_kind==='robot_mop' ? 'Robot mop' : 'Robot vacuum'),sheet);
     element('p',statusLine(row.object.object_kind,row.state,info?.rooms),sheet);element('p',doneLine(info),sheet);
     if(row.stale)element('p','Position stale',sheet);
-    if(row.source && row.object.map_rotation_deg==null)element('p','Position not fixed yet',sheet);
+    if(row.source && (row.object.map_rotation_deg==null || row.object.map_mirror==null && row.source.mirror==null))element('p','Position not fixed yet',sheet);
     const charge=Number(battery?.state),numeric=battery?.state!=null && String(battery.state).trim()!=='' && Number.isFinite(charge);
     element('p',`Battery: ${numeric ? charge+'%' : '\u2014'}`,sheet);
     for(const care of info?.care || []){const line=element('p',`${care.label}: ${care.value}`,sheet);if(care.warn){line.dataset.careWarn='';line.style.color=twinAttention;line.style.fontWeight='700';}}
@@ -312,6 +346,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     for(const [bit,label,service]of [[4,'Pause','pause'],[16,'Dock','return_to_base']])if(supports(row.state,bit))button(label,()=>void send(row,service),!connected());
     if(layout.can_edit_house){
       button('Pin to dock',()=>void save(row,{op:'pin_cleaner_map',id:row.object.id,...row.reading}),!connected() || row.state?.state!=='docked' || !row.reading || !row.dock);
+      button('Flip map',()=>void save(row,{op:'set_object',building:row.building,id:row.object.id,properties:{map_mirror:!row.mirror,map_rotation_deg:row.object.map_rotation_deg ?? null}}),!row.object.map_anchor);
       button(fixing===selected?'Cancel':'Fix position',()=>{fixing=fixing===selected?null:selected;cardKey='';paintCard();},!connected() || !row.tracking || !row.object.map_anchor);
       if(fixing===selected)element('p','Tap where the robot is on the floor. Escape cancels.',sheet);
     }
@@ -350,7 +385,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     paintBar();paintCard();
   }
   function draw(mode) {
-    if(now()>=midnight){day=dayKey(now());midnight=midnightAfter(now());for(const row of rows.values()){row.path=[];row.pathAt=null;rebuildPath(row);row.pathLoaded=false;void load(row);void loadPath(row);}}
+    if(now()>=midnight){day=dayKey(now());midnight=midnightAfter(now());for(const row of rows.values()){row.path=[];row.liveFixes=[];row.pathAt=null;rebuildPath(row);row.pathLoaded=false;void load(row);void loadPath(row);}}
     if(mode!==lastMode || nodesDirty || lastPlan!==view.plan || lastStates!==states())update(mode);
     if(!rows.size)return;
     if(!labels){labels=element('div');labels.className='twin-car-labels twin-mower-labels';document.body.append(labels);}
@@ -362,7 +397,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
       // A level rebuild can detach a node without replacing the whole plan.
       if(row.node && !row.node.parent){nodesDirty=true;continue;}
       placeMoving(row,now());
-      if(row.line){let shown=enabled && !!row.object.map_anchor;for(let n=row.dock?.node || row.node;n;n=n.parent)if(!n.visible)shown=false;row.line.visible=shown;}
+      if(row.line){let shown=enabled && !!row.object.map_anchor && row.count>=2;for(let n=row.dock?.node || row.node;n;n=n.parent)if(!n.visible)shown=false;row.line.visible=shown;}
       const created=!row.label;
       if(created){row.label=element('button',undefined,labels);row.label.type='button';row.label.dataset.cleanerLabel=id;Object.assign(row.label.style,{position:'fixed',pointerEvents:'auto',transform:'translate(-50%, -100%)',minHeight:'44px'});row.label.addEventListener('click',e=>{e.stopPropagation();open(id);});}
       const text=`${row.object.name || 'Robot cleaner'} \u00b7 ${statusLine(row.object.object_kind,row.state)}${row.stale?' \u00b7 Position stale':''}`;
@@ -399,7 +434,8 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
         const room=view.plan.buildings.find(b=>b.id===building)?.rooms?.find(r=>r.id===(hit.id || hit.pieceId));
         if(building===(row.dock?.building || row.building) && room?.level===row.level && Math.abs(hit.point[1]-(row.floorBaseY+(room.floor_offset_ft || 0)*FT))<.05){
           const actual={x:hit.point[0]/FT,y:-hit.point[2]/FT},deg=wrap(row.rotation+bearingFix(row.observed,actual,row.park.at));
-          fixing=null;void save(row,{op:'set_object',building:row.building,id:row.object.id,properties:{map_rotation_deg:deg}});
+          if(Math.hypot(row.observed.x-row.park.at[0],row.observed.y-row.park.at[1])<1 || Math.hypot(actual.x-row.park.at[0],actual.y-row.park.at[1])<1){row.error='Move the robot away from its dock before fixing its position.';cardKey='';paintCard();return;}
+          fixing=null;void save(row,{op:'set_object',building:row.building,id:row.object.id,properties:{map_rotation_deg:deg,map_mirror:!!row.mirror}});
         }
       }
       return;
@@ -423,7 +459,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
   window.addEventListener('resize',()=>{projectionDirty=true;},options);
   const rebuilt=()=>{nodesDirty=true;};
   for(const name of ['twinrebuilt','twinlevelrebuilt'])host?.addEventListener(name,rebuilt,options);
-  const controller={draw,update,open,close,pickRoom,pose(id){const r=rows.get(id);return r?{tracking:!!r.tracking,x:r.x,y:r.y,points:r.count || 0,pathLoaded:!!r.pathLoaded}:null;},get revision(){return revision;},room(room){
+  const controller={draw,update,open,close,pickRoom,warmObjects(){for(const row of rows.values())pathLine(row);return [...rows.values()].map(r=>r.line);},pose(id){const r=rows.get(id);return r?{tracking:!!r.tracking,x:r.x,y:r.y,points:r.count || 0,pathLoaded:!!r.pathLoaded}:null;},get revision(){return revision;},room(room){
     const entry=room.yard ? null : roomSummary(infos,room.building,room.room);
     return entry ? {label:roomLabel(entry),tint:roomTint(entry.state)} : null;
   },key:()=>hasCleaners(view.plan)?{items:[{swatch:roomTint('done'),label:'Cleaned today'},{swatch:roomTint('now'),label:'Cleaning now'}],note:'Rooms without a tint have not been cleaned today.'}:null,
