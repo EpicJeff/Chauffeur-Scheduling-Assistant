@@ -524,6 +524,27 @@ def stacked_stairs_demo_model(before=False):
     return assemble(plan)[0]
 
 
+def railings_demo_model(before=False):
+    """Invented two-storey box, front wall left off as a section, with one flight beside a
+    half-length partition. Before shows today's post rail on both sides; after, a wood
+    spindle railing that reads the wall, a balustrade where it stops, and the upstairs guard."""
+    model = stacked_stairs_demo_model()
+    from services.twin_model_bridge import assemble, flatten
+    plan = flatten(model)
+    building = plan['buildings'][0]
+    building['levels'] = building['levels'][:2]
+    building['rooms'] = [r for r in building['rooms'] if r['level'] != 'L3']
+    building['walls'] = [w for w in building['walls'] if w['level'] != 'L3']
+    building['walls'].append(dict(id='L1-rail-partition', level='L1', **{'from': [2, 5.75], 'to': [9, 5.75]},
+                                  height=10, thickness=.5, state='settled'))
+    stair = building['stairs'][0]
+    building['stairs'] = [stair]
+    if not before:
+        stair['railing'] = {'look': 'wood_spindles', 'left': 'auto', 'right': 'auto', 'guard': True}
+    building['roof']['sections'][0].update(level='L2', plate=19)
+    return assemble(plan)[0]
+
+
 def first_person_demo_model():
     """Invented two-storey house for viewer navigation: Living and Storage joined by a
     passage, the front door to the yard, and a stair up to a Loft over the whole floor."""
@@ -569,6 +590,12 @@ def seed_stacked_stairs(before=False):
     _require_demo_storage('demo stacked stairs seed')
     from services import twin_store
     twin_store.update_model(lambda _: stacked_stairs_demo_model(before), 'edit', note='demo stacked stairs')
+
+
+def seed_stair_railings(before=False):
+    _require_demo_storage('demo stair railings seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: railings_demo_model(before), 'edit', note='demo stair railings')
 
 
 def seed_water_drive(fake):

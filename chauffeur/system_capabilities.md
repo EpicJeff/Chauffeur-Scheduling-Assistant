@@ -1,6 +1,20 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1152 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1153 (2026-12-15).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1153 (2026-12-15, node + server tests and Chrome looks on an invented two-storey demo, NOT device-verified; existing stairs keep their old rails until edited): more options for stairs, piece 2. Railings that read the walls, four looks, and a guard around the opening upstairs.**
+
+Design `docs/design/stair-options.md`; plan `docs/design/stair-options-plan.md` Tasks 4-6.
+
+- **Model** (`stair.railing`: `{look: posts|wood_spindles|metal_spindles|knee_wall, left/right: auto|wall|open|none, guard: bool}`). Absent = the legacy `rail` field draws exactly as before; `railing: null` removes all rails. New stairs default to wood spindles, both sides auto, guard on. The first railing change on a legacy stair writes the whole `railing`, mapping `rail` to open/none sides with the posts look and guard off.
+- **Auto sides** (`static/twin/twin_stairs.js` `railingStretches`). Each side is sampled every 3 in: a wall (non-ghost, non-proposal, spanning handrail height) within the side line gives a wall handrail on brackets; elsewhere a balustrade. Stretches under 1 ft merge into their neighbour. Newels at the foot, at each wall-to-open change (half newels against the wall) and at the head when a guard meets the flight, seated on the top tread.
+- **Guard** (`guardStretches`). On the upper floor, around the long and foot edges of the opening (never the head), offset onto the slab, only where the floor beyond is a room and no wall stands; rail, balusters and newels share one centreline, mitred at corners, one newel or post per corner.
+- **Looks and materials.** Kinds `stair_baluster` (trim default), `stair_newel`, `stair_knee_wall` (interior wall default) beside `stair_rail`; each kind merges into one part per stair. Material rows appear only for parts the stair has.
+- **Stair card** (`editor/stair_shelf.js`, `editor/cards.js`). Rows Railing, Left side, Right side (Auto shows what it found, e.g. "Auto: wall, then open") and Guard upstairs; walls and openings changes refresh the Auto text.
+- **Patches** (`static/twin/structure_patch.js`). A wall edit beside a flight with an auto side, or any wall/room edit at guard height near the opening on any level, rebuilds the stair; installed patches match cold builds. Known limit: an opening-only edit does not refresh auto railings until the next structural edit.
+- **Cost.** 15-riser closed flight, one open side, three-edge guard: wood spindles 1,100 triangles / 3 parts (budget 1,200); posts 188 / 2; metal spindles 1,884 / 3; knee wall 96 / 2. No new materials, shaders or textures. Nit left: on flights steeper than 45 degrees the top flight spindle can poke 0.2 in above the rail.
+- **Demo shots** (opt-in) `twin-stairs-railings`, `twin-stairs-railings-close` (wood spindles, wall handrail along a half-length partition, guard) and `twin-stairs-railings-before` (legacy posts): an invented two-storey box with the front wall left off.
+- **Tests:** `test_twin_stairs_js.py`, `test_twin_structure_patch_js.py`, `test_twin_stair_editor_js.py`, `test_twin_item_slot_rows_js.py`, `test_twin_house_materials_panel_js.py`, `test_twin_surface_kinds.py`, `test_demo_capture.py`.
 
 **v2.499.1152 (2026-12-15, node tests on 23 invented fixtures and Chrome looks on an invented house and the owner's house, NOT device-verified): roofs clip what is under them.**
 
