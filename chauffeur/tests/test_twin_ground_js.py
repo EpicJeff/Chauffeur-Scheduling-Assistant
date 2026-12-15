@@ -39,6 +39,29 @@ for(const {pads,samples} of JSON.parse(readFileSync(process.argv[2])).terrainCas
   });
 }
 const rect = [[0,0],[10,0],[10,10],[0,10]];
+{
+ const {yardSurfaceTopAt}=await import(file('static/twin/yard_surface.js'));
+ const {BED_SLAB_TOP_FT}=await import(file('static/twin/yard_surface_constants.js'));
+ const p={buildings:[],site:{beds:[{id:'raised-bed',polygon:rect,elevation:.7}],
+   terraces:[{polygon:rect,height:2,blend:0}]}};
+ const yard=await buildYard(p,kit,'low');
+ const mesh=yard.group.children.find(m=>m.userData.snapRanges?.some(r=>r.kind==='bed'));
+ assert.ok(mesh,'real bed mesh built');
+ const a=mesh.geometry.attributes.position;
+ const top=Math.max(...Array.from({length:a.count},(_,i)=>a.getY(i)));
+ near(yardSurfaceTopAt(p,5,5),top);near(top,2+.7+BED_SLAB_TOP_FT);
+ assert.equal(yardSurfaceTopAt(p,20,20),null);
+ const q={site:{beds:[{polygon:rect,elevation:.2}],hardscape:[{polygon:rect,elevation:.5}],edges:[{polygon:rect,elevation:1}]}};
+ near(yardSurfaceTopAt(q,5,5),.8,'highest overlapping solid wins');
+ near(yardSurfaceTopAt(q,0,5),1.06,'edge strip rises only at its border');
+ q.site={edges:[{polygon:rect}]};assert.equal(yardSurfaceTopAt(q,5,5),null,'edge interior is not a slab');
+ q.site={pool:{polygon:rect}};assert.equal(yardSurfaceTopAt(q,5,5),null,'water is not a yard surface');
+ q.site.hardscape=[{polygon:[[-2,-2],[12,-2],[12,12],[-2,12]]}];
+ assert.equal(yardSurfaceTopAt(q,5,5),null,'paving pool cutout stays open');
+ q.site={hardscape:[{kind:'path',points:[[0,5],[10,5]],width:4,edging:'curb',elevation:.3}]};
+ near(yardSurfaceTopAt(q,5,7.25),.85,'curb shares mesh height and footprint');
+ console.log('Passed: yard surface top agrees with elevated bed mesh on raised terrain');
+}
 for(const outline of [rect,[...rect].reverse(),[[0,0],[10,0],[10,4],[4,4],[4,10],[0,10]],[[0,10],[4,10],[4,4],[10,4],[10,0],[0,0]]]){
  const hole=[[1,1],[2,1],[2,2],[1,2]];
  for(const holes of [[],[hole],[hole.slice().reverse()]]){

@@ -82,6 +82,8 @@ import { yardRect } from './yard_bounds.js';
 import { span as editSpan } from './edit_timing.js';
 import { terrainGeometry, terrainSlabGeometry, drapeGeometry, tintGrade } from './twin_terrain_mesh.js';
 import { pathBoundaries, pathSurfacePolygons } from './path_shapes.js';
+import { BED_SLAB_TOP_FT, EDGE_SLAB_TOP_FT, EDGE_STRIP_WIDTH_FT, HARDSCAPE_SLAB_TOP_FT, PATH_CURB_TOP_FT, PATH_CURB_WIDTH_FT, PAVER_JOINT_TOP_FT } from './yard_surface_constants.js';
+import { yardPavingHoles } from './yard_surface.js';
 import { paverSettings } from './paver_layout.js';
 import { yardPaverLayout } from './paver_path.js';
 import { paverGeometry } from './paver_geometry.js';
@@ -89,7 +91,7 @@ import { firePitRings, firePitOptions, roundPit, buildFirePit, fireFlameMaterial
 import { porchFoundationRole } from './twin_porch_foundation.js';
 import { retainingWallGeometry, retainingWallRole } from './twin_retaining_wall.js';
 import { buildFence } from './fence_geometry.js';
-import { buildPadEdge, stairTopLift, HARDSCAPE_SLAB_TOP_FT } from './pad_edge_geometry.js';
+import { buildPadEdge, stairTopLift } from './pad_edge_geometry.js';
 import { buildPoolFeatures, cutSurface, offsetOutline, outlineNormal, waterlineMaterial, WATERLINE_BELOW } from './pool_features.js';
 import { waterBodies, rippleSources, updateRipples, updateChop } from './effects/water_ripples.js';
 import { surfaceMaterial, updateWaterLook } from './effects/water_surface.js';
@@ -535,13 +537,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
   const padAt = (x, y) => visibilityPads.find(({unit}) => groundAt(unit, x, y) > 0)?.pad;
   // A spa is a hole in paving only where it reaches into that paving. A spa inside the pool is
   // not: its hole would stand a ring of slab edge on the pool wall, in the same plane as the tile.
-  const spasIn = poly => spas.filter(spa => {
-    const centre = spa[0].map((_, k) => spa.reduce((s, p) => s + p[k], 0) / spa.length);
-    return spa.flatMap((p, i) => [p, p.map((v, k) => (v + spa[(i + 1) % spa.length][k]) / 2)]).some(p => {
-      const l = Math.hypot(centre[0] - p[0], centre[1] - p[1]) || 1, q = p.map((v, k) => v + (centre[k] - v) * .05 / l);
-      return inside(q, poly) && !(pool && inside(q, pool));
-    });
-  });
+  const spasIn = poly => yardPavingHoles(site, poly);
   const builders = {
     terrain: async group => {
       const stopTerrain = part('terrain');
@@ -658,7 +654,7 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             if (joint === 'gravel' || joint === 'sand') {
               const fill = h.materials?.joint ? mat(joint === 'gravel' ? 'base' : 'paver_sand', h.materials.joint)
                 : joint === 'gravel' ? mat('base') : plain('paver_sand', '#cdb994', {roughness:.95});
-              for (const poly of pathSurfacePolygons(h)) surfaceMesh(group, surface(poly, e, e+.5/12), fill, seedOf(h, 'joint'), owner, yardRef(joint === 'gravel' ? 'base' : 'paver_sand',h.materials?.joint), 'joint');
+              for (const poly of pathSurfacePolygons(h)) surfaceMesh(group, surface(poly, e, e+PAVER_JOINT_TOP_FT), fill, seedOf(h, 'joint'), owner, yardRef(joint === 'gravel' ? 'base' : 'paver_sand',h.materials?.joint), 'joint');
             }
           } else {
             // Swept pieces retain user-drawn crossings without even/odd cancellation.
@@ -669,19 +665,19 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
             }
           }
           if (h.edging === 'curb') {
-            const inner = pathBoundaries(h), outer = pathBoundaries(h, .5);
+            const inner = pathBoundaries(h), outer = pathBoundaries(h, PATH_CURB_WIDTH_FT);
             const curbBase = mat('patio_concrete', h.materials?.edging);
             for (const side of ['left', 'right']) for (let i = 1; i < inner[side].length; i++) {
               const poly = [inner[side][i - 1], inner[side][i], outer[side][i], outer[side][i - 1]];
               // Both offsets have the same mitre/bevel topology.
-              const geo = surface(poly, .3 + (h.elevation || 0), .55 + (h.elevation || 0), spasIn(poly));
+              const geo = surface(poly, HARDSCAPE_SLAB_TOP_FT + (h.elevation || 0), PATH_CURB_TOP_FT + (h.elevation || 0), spasIn(poly));
               const curb = surfaceMesh(group, geo, groundMat(curbBase, geo), seedOf(h, 'curb', side), owner, yardRef('patio_concrete',h.materials?.edging), 'curb:'+side);
               curb.geometry.userData.pathCurb = true;
             }
           }
           continue;
         }
-        const holes = [...(pool && pool.every(p => inside(p, h.polygon)) ? [pool] : []), ...spasIn(h.polygon)];
+        const holes = yardPavingHoles(site, h.polygon, true);
         const geo = surface(h.polygon, h.elevation || 0, HARDSCAPE_SLAB_TOP_FT + (h.elevation || 0), holes);
         surfaceMesh(group, geo, groundMat(mat(role, h.materials?.surface), geo), seedOf(h), owner, yardRef(role,h.materials?.surface), 'surface');
       }
@@ -689,13 +685,13 @@ export async function buildYard(plan, kit, tier, { viewing = false, materials = 
       const stopBeds = part('hardscape');
       for (const bed of site.beds || []) if (bed.polygon?.length >= 3) {
         const role = kit.materials?.[bed.material] ? bed.material : 'mulch';
-        surfaceMesh(group, surface(bed.polygon, bed.elevation || 0, .12 + (bed.elevation || 0)), mat(role, bed.materials?.fill), seedOf(bed), {kind:'bed', pieceId:bed.id}, yardRef(role,bed.materials?.fill), 'fill');
+        surfaceMesh(group, surface(bed.polygon, bed.elevation || 0, BED_SLAB_TOP_FT + (bed.elevation || 0)), mat(role, bed.materials?.fill), seedOf(bed), {kind:'bed', pieceId:bed.id}, yardRef(role,bed.materials?.fill), 'fill');
       }
       for (const edge of site.edges || []) if (edge.polygon?.length >= 3) {
         // Edge planting remains a closed border. Give its ground strip the same
         // authored finish on every tier; High also keeps the existing grass blades.
-        for (const poly of pathSurfacePolygons({ points: [...edge.polygon, edge.polygon[0]], width: .5 }))
-          surfaceMesh(group, surface(poly, edge.elevation || 0, .06 + (edge.elevation || 0)), mat(kit.materials?.[edge.material] ? edge.material : 'lawn', edge.materials?.strip), seedOf(edge), {kind:'edge', pieceId:edge.id}, yardRef(kit.materials?.[edge.material] ? edge.material : 'lawn',edge.materials?.strip), 'strip');
+        for (const poly of pathSurfacePolygons({ points: [...edge.polygon, edge.polygon[0]], width: EDGE_STRIP_WIDTH_FT }))
+          surfaceMesh(group, surface(poly, edge.elevation || 0, EDGE_SLAB_TOP_FT + (edge.elevation || 0)), mat(kit.materials?.[edge.material] ? edge.material : 'lawn', edge.materials?.strip), seedOf(edge), {kind:'edge', pieceId:edge.id}, yardRef(kit.materials?.[edge.material] ? edge.material : 'lawn',edge.materials?.strip), 'strip');
       }
       stopBeds();
     },

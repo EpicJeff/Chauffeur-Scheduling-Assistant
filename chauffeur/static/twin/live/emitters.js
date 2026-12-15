@@ -4,6 +4,7 @@
 import { roomFloor } from '../twin_floors.js';
 import { FT, LAMP_HEIGHT, lightRange } from '../twin_light_math.js';
 import { groundAt, buildingGround, edgeDistance } from '../twin_ground.js';
+import { yardSurfaceTopAt } from '../yard_surface.js';
 import { pathOutline } from '../path_shapes.js';
 import { firePitOptions, firePitLayout, gasTableLayout } from '../fire_pits.js';
 import { lightIntensity } from './real_lights.js';
@@ -13,6 +14,7 @@ import { allEffectFixtures } from '../effects/fireplace_fixtures.js';
 import { modelLightSources } from '../model_anchors.js';
 
 export const DEFAULT_OUTPUT_LM = 503;
+export const GROUND_LENS_CLEARANCE_FT = .15;
 const pieces = value => Array.isArray(value) ? value : value ? [value] : [];
 const length = path => path.slice(1).reduce((sum, p, i) => sum + Math.hypot(...p.map((v, k) => v - path[i][k])), 0);
 const spanOf = room => room?.polygon?.length ? Math.max(...[0, 1].map(k =>
@@ -135,6 +137,11 @@ export function resolveFixture(fixture, plan) {
   if (f.at) f.at = lift(f.at);
   if (f.aim) f.aim = lift(f.aim);
   if (f.path) f.path = f.path.map(lift);
+  if (f.ref === 'ground' && ['point', 'spot'].includes(f.shape) && f.at && !f.snap && !f.fire_pit && !f.type) {
+    const [x, y, z] = f.at, top = yardSurfaceTopAt(plan, x, y);
+    if (top !== null && z >= groundAt(plan, x, y) - .01 && z < top + GROUND_LENS_CLEARANCE_FT)
+      f.at[2] = top + GROUND_LENS_CLEARANCE_FT;
+  }
   if (f.shape === 'line' || f.shape === 'area') {
     f.facing ??= 'down';
     const normal = hostNormal(f, plan);

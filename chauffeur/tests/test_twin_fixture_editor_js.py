@@ -21,6 +21,21 @@ function setup(){
   op:async o=>{sent.push(o);},getPlan:()=>plan,prepare(){},tools:{setTool(){},select(){},selection:()=>({}),haLink:{state:()=>({devices:[]})}}};
 }
 const THREE=await import('three');
+await test('ground_fixture_mesh_and_preview_follow_yard_surface_edits',async()=>{
+ const {createFixtureEditor}=await modules(),s=setup();
+ Object.assign(s.plan.light_fixtures['light.a'][0],{ref:'ground',at:[10,10,0],aim:[20,10,0]});
+ s.plan.site.beds=[{polygon:[[0,0],[30,0],[30,30],[0,30]]}];
+ const e=createFixtureEditor({...s,signal:s.signal.signal});e.refresh();
+ const mesh=()=>s.view.scene.getObjectByName('editor-light-fixtures').children.find(m=>m.userData.fixtureId===fixture.id);
+ assert.ok(Math.abs(mesh().position.y-.27*.3048)<1e-8);
+ const preview=structuredClone(s.plan);preview.light_fixtures['light.a'][0].at[0]=12;
+ e.preview(preview);assert.ok(Math.abs(mesh().position.y-.27*.3048)<1e-8);
+ s.plan.site.beds[0].elevation=.5;e.refresh();assert.ok(Math.abs(mesh().position.y-.77*.3048)<1e-8);
+ s.plan.site.beds=[];s.plan.site.hardscape=[{polygon:[[0,0],[30,0],[30,30],[0,30]]}];e.refresh();
+ assert.ok(Math.abs(mesh().position.y-.45*.3048)<1e-8);
+ s.plan.site.pool={polygon:[[5,5],[15,5],[15,15],[5,15]]};e.refresh();assert.equal(mesh().position.y,0);
+ assert.equal(s.plan.light_fixtures['light.a'][0].at[2],0);s.signal.abort();
+});
 await test('preview toggle only for light fixtures, tracks switch and quota without saving',async()=>{
  const {fixtureCard}=await modules(),s=setup();let enabled=false,notify=()=>{};
  const preview={on:()=>enabled,set(id,on){assert.equal(id,fixture.id);enabled=on;notify();},overflow:()=>enabled?[fixture.id]:[],onChange(fn){notify=fn;return()=>{};}};

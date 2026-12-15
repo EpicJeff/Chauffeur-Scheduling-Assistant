@@ -9,7 +9,8 @@ import { paverSettings } from './paver_layout.js';
 import { yardPaverLayout } from './paver_path.js';
 import { PAVER_TOP_FT } from './paver_geometry.js';
 
-export const HARDSCAPE_SLAB_TOP_FT = 0.3;
+import { HARDSCAPE_SLAB_TOP_FT } from './yard_surface_constants.js';
+export { HARDSCAPE_SLAB_TOP_FT } from './yard_surface_constants.js';
 const STAIR_TOUCH_FT = 0.25;
 const STAIR_PAD_TOL_FT = 0.05;
 const STAIR_MAX_IN = 36;

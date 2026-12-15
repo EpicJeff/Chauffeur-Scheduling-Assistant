@@ -7,7 +7,9 @@ import { paverSettings } from './paver_layout.js';
 // edge to edge (owner, 2026-11-18); a cut stone shows its share of that tile.
 // `lay: 'ground'` tilts each stone onto the ground under its corners; 'level'
 // sets it flat at the ground under its centre.
-export const PAVER_TOP_FT = 1 / 12;
+import { PAVER_TOP_FT } from './yard_surface_constants.js';
+export { PAVER_TOP_FT } from './yard_surface_constants.js';
+import { paverProfile } from './paver_profile.js';
 
 export function paverGeometry(plan, path, layout, tileFt = [4, 4]) {
   const positions = [], uvs = [], level = paverSettings(path)?.lay === 'level', lift = path.elevation || 0;
@@ -15,13 +17,7 @@ export function paverGeometry(plan, path, layout, tileFt = [4, 4]) {
     const poly = p.polygon, n = poly.length, flat = groundAt(plan, ...p.centre);
     const ground = q => (level ? flat : groundAt(plan, ...q)) + lift;
     // Offset each convex edge inward; clipped pavers retain their actual outline.
-    const centre = poly.reduce((a, q) => a.map((v, k) => v + q[k]/n), [0, 0]);
-    const normals = poly.map((a, i) => { const b = poly[(i+1)%n], d = Math.hypot(b[0]-a[0], b[1]-a[1]); return [(a[1]-b[1])/d, (b[0]-a[0])/d]; });
-    const bevel = Math.min(.25/12, ...normals.map((v, i) => (v[0]*(centre[0]-poly[i][0])+v[1]*(centre[1]-poly[i][1]))/3));
-    const inset = poly.map((a, i) => {
-      const u = normals[(i+n-1)%n], v = normals[i], d = 1 + u[0]*v[0] + u[1]*v[1];
-      return a.map((x, k) => x + bevel*(u[k]+v[k])/Math.max(1e-8, d));
-    });
+    const {bevel, inset} = paverProfile(poly);
     // Stone-local 0..1 across the whole (uncut) stone, scaled to one tile.
     const c = Math.cos(p.angle), s = Math.sin(p.angle), [length, width] = p.size || [1, 1];
     const tileUv = q => {

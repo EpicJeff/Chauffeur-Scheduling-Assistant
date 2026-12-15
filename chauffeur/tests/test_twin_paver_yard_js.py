@@ -13,6 +13,7 @@ const {pathPresets,pathSurfacePolygons}=await import(file('static/twin/path_shap
 const {terrainSlabGeometry}=await import(file('static/twin/twin_terrain_mesh.js'));
 const {atlasMesh}=await import(file('static/twin/bake/atlas.js'));
 const {groundAt}=await import(file('static/twin/twin_ground.js'));
+const {yardSurfaceTopAt}=await import(file('static/twin/yard_surface.js'));
 const path={id:'walk',kind:'path',points:[[2,5],[14,5]],width:5,material:'paving',pavers:{...PAVER_DEFAULTS}};
 const plan=h=>({buildings:[],site:{hardscape:[h]}});
 const meshes=async(h,p=plan(h))=>(await buildYard(p,kit,'low')).group.children.filter(o=>o.userData.yardPart==='hardscape');
@@ -68,6 +69,23 @@ for(const elevation of [0,1]){
  assert.ok(Math.abs(Math.min(...ys)-(-2+elevation-2/12))<1e-6);
 }
 const old={...path};delete old.pavers;
+// Query the same bevelled top triangles as the real mesh, including level
+// stones over sloped grade. A grass joint is not a solid slab.
+for(const lay of ['ground','level']){
+ const h={...path,elevation:.4,pavers:{...path.pavers,lay,joint:'grass',gap_in:6}};
+ const p=plan(h);p.site.terraces=[{polygon:[[0,7],[20,7],[20,20],[0,20]],height:-2,blend:6}];
+ const geo=paverGeometry(p,h,paverLayout(h)),a=geo.attributes.position;
+ const mesh=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));mesh.updateMatrixWorld(true);
+ for(const triangle of [0,1,4,5,8,9]){
+   const centre=new THREE.Vector3();for(let j=0;j<3;j++)centre.add(new THREE.Vector3().fromBufferAttribute(a,triangle*3+j).multiplyScalar(1/3));
+   const ray=new THREE.Raycaster(new THREE.Vector3(centre.x,10,centre.z),new THREE.Vector3(0,-1,0));
+   const hit=ray.intersectObject(mesh)[0];assert.ok(hit);
+   const actual=yardSurfaceTopAt(p,centre.x,-centre.z);
+   assert.ok(actual!==null&&Math.abs(actual-hit.point.y)<1e-5,`${lay} triangle ${triangle}: ${actual} != mesh ${hit.point.y} at ${centre.toArray()} stone ${JSON.stringify(paverLayout(h).pavers[0])}`);
+ }
+ const plain=plan({...h,pavers:{...h.pavers,lay:'ground'}});
+ assert.equal(yardSurfaceTopAt(plain,3.25,5),null,'gap between 2 ft stones is bare grass');
+}
 const slab=await meshes(old),expected=pathSurfacePolygons(old).map(p=>terrainSlabGeometry(plan(old),p,'low',0,.3));
 assert.equal(slab.length,1);assert.equal(triangles(slab[0].geometry),expected.reduce((n,g)=>n+triangles(g),0));assert.ok(atlasMesh(slab[0]));
 const refused={...path,points:[[0,0],[13.75,0],[13.75,13.75]],smooth:true,width:5,pavers:{...path.pavers,length_in:2,width_in:2,gap_in:0}};
