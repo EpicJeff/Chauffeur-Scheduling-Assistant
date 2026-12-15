@@ -1,3 +1,15 @@
+import { headClearance } from '../twin_stairs.js';
+import { HEADROOM_FT } from '../twin_ceilings.js';
+
+export function stairClearanceField(building, stair) {
+  const value = stair.from && stair.to ? headClearance(building, stair) : Infinity;
+  return { value, warning: value < HEADROOM_FT - 1e-7, format: height => {
+    if (!Number.isFinite(height)) return 'Unobstructed';
+    const inches = Math.round(height * 12);
+    return `${Math.floor(inches / 12)} ft ${inches % 12} in`;
+  } };
+}
+
 // Same plain label/select fields as porch_foundation_shelf; shared by Add and selection.
 export function stairShelf(host, stair, building, { canEdit, change, report }) {
   const section = document.createElement('section'); host.append(section);
@@ -8,6 +20,7 @@ export function stairShelf(host, stair, building, { canEdit, change, report }) {
     ['width', 'Width (ft)', null, stair.width ?? 3],
     ['to_level', 'To level', [...(!target ? [['', `Height ${stair.rise_to} ft`]] : []), ...targets.map(l => [l.id, l.name || l.id])], target],
     ['style', 'Style', ['closed', 'solid', 'open'], stair.style || 'solid'],
+    ['opening', 'Opening above', [['headroom', 'Head clearance'], ['full', 'Full length']], stair.opening || 'full'],
     ['ceiling', 'Ceiling', ['flat', 'sloped'], stair.ceiling || 'flat'],
     ['rail', 'Rails', ['none', 'left', 'right', 'both'], stair.rail || 'none'],
   ]) {
@@ -27,5 +40,10 @@ export function stairShelf(host, stair, building, { canEdit, change, report }) {
       if (field === 'to_level' && !value) return;
       Promise.resolve().then(() => canEdit() && change(field, value)).catch(report);
     });
+  }
+  if (stair.from && stair.to) {
+    const field = stairClearanceField(building, stair), label = document.createElement('label'), output = document.createElement('output');
+    label.textContent = 'Head clearance'; output.setAttribute('aria-label', 'Head clearance'); output.textContent = field.format(field.value);
+    output.classList.toggle('editor-warning', field.warning); label.append(output); section.append(label);
   }
 }

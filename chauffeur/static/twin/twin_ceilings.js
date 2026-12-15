@@ -6,6 +6,8 @@ export { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
 const DEGEN_AREA = 1e-9;
 const HEIGHT_EPS = 1e-5;
 const BOUNDS_EPS = 1e-4; // Bounds culling tolerance only; never expand a roof footprint.
+export const FLOOR_SLAB_FT = 0.8;
+export const HEADROOM_FT = 80 / 12;
 
 function signedArea(poly) {
   let sum = 0;
@@ -19,11 +21,14 @@ function signedArea(poly) {
 const polyArea = poly => Math.abs(signedArea(poly));
 
 // Plan x/y/z feet, like flatCeilingPatches. The opening has clockwise winding.
-export function stairOpening(stair, inset = 0) {
+export function stairOpening(stair, inset = 0, cut = null) {
   const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], run = Math.hypot(dx, dy);
-  if (!(run > 2 * inset && stair.width > 2 * inset)) return [];
+  const rise = cut ? stair.rise_to - cut.start : 0;
+  const u0 = stair.opening === 'headroom' && cut && rise > 0
+    ? Math.max(0, Math.min(run, (cut.elevation - FLOOR_SLAB_FT - HEADROOM_FT - cut.start) / rise * run)) : 0;
+  if (!(run - u0 > 2 * inset && stair.width > 2 * inset)) return [];
   const nx = -dy / run * (stair.width / 2 - inset), ny = dx / run * (stair.width / 2 - inset);
-  const from = [stair.from[0] + dx / run * inset, stair.from[1] + dy / run * inset];
+  const from = [stair.from[0] + dx / run * (u0 + inset), stair.from[1] + dy / run * (u0 + inset)];
   const to = [stair.to[0] - dx / run * inset, stair.to[1] - dy / run * inset];
   return [[from[0] + nx, from[1] + ny], [to[0] + nx, to[1] + ny],
     [to[0] - nx, to[1] - ny], [from[0] - nx, from[1] - ny]];
@@ -58,15 +63,20 @@ export function stairHoleEdges(polygon, slabBottom, floorTop) {
 
 // Straight soffit and the two long sides plus foot. Endpoint ceiling lines
 // are authoritative; equal storey ceiling heights give constant headroom.
-export function stairwellSoffit(stair, lowerCeiling, upperCeiling, floorTop, { preparedCaps = [], floorZ = -Infinity, closureInset = 0 } = {}) {
-  const soffit = [], sides = [], foot = [], polygon = stairOpening(stair);
+export function stairwellSoffit(stair, lowerCeiling, upperCeiling, floorTop, { preparedCaps = [], floorZ = -Infinity, closureInset = 0, polygon = stairOpening(stair) } = {}) {
+  const soffit = [], sides = [], foot = [];
   if (!polygon.length || ![lowerCeiling, upperCeiling, floorTop].every(Number.isFinite)) return { soffit, sides, foot };
   // Keep the soffit across the full opening, but seat shaft faces just inside
   // the slab's hole walls, like the cut-edge finish, to avoid coplanar faces.
-  const closingPolygon = closureInset ? stairOpening(stair, closureInset) : polygon;
-  const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], run2 = dx * dx + dy * dy;
+  const footPoint = polygon[0].map((v, i) => (v + polygon[3][i]) / 2);
+  // Preserve the authored endpoints exactly for legacy/full openings.
+  const from = Math.hypot(footPoint[0] - stair.from[0], footPoint[1] - stair.from[1]) < 1e-10 ? stair.from : footPoint;
+  const to = stair.to;
+  const trimmed = { ...stair, from, to };
+  const closingPolygon = closureInset ? stairOpening(trimmed, closureInset) : polygon;
+  const dx = to[0] - from[0], dy = to[1] - from[1], run2 = dx * dx + dy * dy;
   const height = p => lowerCeiling + (upperCeiling - lowerCeiling)
-    * ((p[0] - stair.from[0]) * dx + (p[1] - stair.from[1]) * dy) / run2;
+    * ((p[0] - from[0]) * dx + (p[1] - from[1]) * dy) / run2;
   const close = (output, a, b, top, base) => {
     const da = top(a) - base(a), db = top(b) - base(b);
     // A raised head floor can cross the soffit near the foot. The cut edge

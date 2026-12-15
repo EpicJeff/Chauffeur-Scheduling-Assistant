@@ -9,7 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRELUDE + NORMAL_CHECKS + r"""
 const THREE=await import(three);
 const {buildTwin,boxGeometry,polygon,stairHoles}=await import(file('static/twin/twin_generator.js'));
-const {stairGeometry,doorwaySteps}=await import(file('static/twin/twin_stairs.js'));
+const {stairGeometry,doorwaySteps,headClearance}=await import(file('static/twin/twin_stairs.js'));
+const {stairOpening,HEADROOM_FT,FLOOR_SLAB_FT}=await import(file('static/twin/twin_ceilings.js'));
 const {buildAtlas}=await import(file('static/twin/bake/atlas.js'));
 const {authoredGeometry}=await import(file('static/twin/bake/geometry_key.js'));
 function legacyStairGeometry(s, elevation, box) {
@@ -160,6 +161,27 @@ for(const elevation of [0,7])for(const [from,to] of [[[2,4],[14,4]],[[12.55,15.1
 const shortClosed=stairGeometry({...stair,to:[2.7,4],rise_to:.5,risers:1,style:'closed',rail:'none'},0,boxGeometry);
 assert.ok(!shortClosed.some(p=>p.part==='underside'),'no empty underside for a sunken-room step');
 assert.ok(shortClosed.every(p=>p.geometry.attributes.position.count>0),'every closed part has faces');
+for(const s of [
+ {...stair,from:[0,0],to:[13/18,0],rise_to:13/24,risers:1},
+ {...stair,from:[0,0],to:[(1+2*Math.SQRT2)/6,0],rise_to:(1+2*Math.SQRT2)/6,risers:2},
+ {...stair,to:[2.7,4],rise_to:.5,risers:1},
+]){
+ const parts=stairGeometry({...s,style:'closed',rail:'none'},0,boxGeometry);
+ for(const p of parts){
+  const pos=p.geometry.attributes.position,uv=p.geometry.attributes.uv,normal=p.geometry.attributes.normal,ix=p.geometry.index;
+  p.geometry.computeBoundingBox();const centre=p.geometry.boundingBox.getCenter(new THREE.Vector3());
+  for(let i=0;i<normal.count;i++)assert.ok(new THREE.Vector3().fromBufferAttribute(normal,i).length()>.99,'nonzero normal');
+  for(const t of trianglesOf(p.geometry)){
+   assert.ok(t.vertices[1].clone().sub(t.vertices[0]).cross(t.vertices[2].clone().sub(t.vertices[0])).length()>1e-9,'positive triangle area');
+   assert.ok(t.normal.dot(t.centre.clone().sub(centre))>1e-9,p.part+' outward normal');
+  }
+  for(let i=0;i<(ix?.count??pos.count);i+=3)for(const [a,b] of [[0,1],[1,2],[2,0]]){
+   const ia=ix?ix.getX(i+a):i+a,ib=ix?ix.getX(i+b):i+b;
+   near(Math.hypot(uv.getX(ia)-uv.getX(ib),uv.getY(ia)-uv.getY(ib)),new THREE.Vector3().fromBufferAttribute(pos,ia).distanceTo(new THREE.Vector3().fromBufferAttribute(pos,ib)));
+  }
+ }
+ noCoplanarOverlap(parts);
+}
 const closedRails=stairGeometry({...stair,style:'closed',rail:'both'},0,boxGeometry).filter(p=>p.kind==='stair_rail');
 const oldRails=legacyStairGeometry({...stair,style:'solid',rail:'both'},0,boxGeometry).filter(p=>p.kind==='stair_rail');
 assert.equal(closedRails.length,oldRails.length);
@@ -214,6 +236,41 @@ assert.equal(stairHoles(b,b.levels[0]).length,0);
 const highStair={...stair,level:'L2',rise_to:18};
 assert.equal(stairHoles({...b,stairs:[highStair]},b.levels[1]).length,0,'starting floor never gets a hole');
 const make=async(p,tier='low')=>{const twin=buildTwin(p,input.kit,tier,{editableLevel:'b:L1'});await twin.ready;twin.root.updateMatrixWorld(true);return twin;};
+const stackPlan=structuredClone(plan),sb=stackPlan.buildings[0];
+sb.walls=[];sb.openings=[];sb.rooms=[{id:'lower',level:'L1',polygon:outline},{id:'upper',level:'L2',polygon:outline},{id:'top',level:'L3',polygon:outline}];
+sb.levels.push({...sb.levels[1],id:'L3',elevation:18});
+const lowerFlight={...stair,style:'closed',opening:'headroom',rail:'none'};
+const upperFlight={...lowerFlight,id:'upperFlight',level:'L2',rise_to:18};
+sb.stairs=[lowerFlight,upperFlight];
+const u0=(9-FLOOR_SLAB_FT-HEADROOM_FT)/9*12;
+near(stairHoles(sb,{elevation:9})[0][0][0],2+u0);
+assert.deepEqual(stairOpening(stair,0,{start:0,elevation:9}),stairOpening(stair),'legacy full unchanged');
+// Slab clearance ends at the trimmed edge; the closed nosing line includes its tread/nosing offsets.
+const nosingOffset=9/15+(9/12)/12;
+near(headClearance({...sb,levels:sb.levels.slice(0,2),stairs:[lowerFlight]},lowerFlight),HEADROOM_FT-nosingOffset);
+assert.equal(headClearance({...sb,levels:[sb.levels[0]],stairs:[lowerFlight]},lowerFlight),Infinity);
+const expectedUnder=9-11/12*Math.hypot(1,9/12);
+// Full opening removes the limiting slab, leaving the upper flight as the obstruction.
+const fullLower={...lowerFlight,opening:'full'};
+const flightOnly={...sb,levels:sb.levels.map(l=>({...l,outline:[]})),rooms:[]};
+near(headClearance({...flightOnly,stairs:[fullLower,upperFlight]},fullLower),expectedUnder);
+near(headClearance(sb,lowerFlight),HEADROOM_FT-nosingOffset,'slab remains the limiting clearance of this headroom stack');
+near(headClearance({...flightOnly,stairs:[fullLower,{...upperFlight,style:'solid'}]},fullLower),0);
+near(headClearance({...flightOnly,stairs:[fullLower,{...upperFlight,style:'open'}]},fullLower),9-.15-nosingOffset);
+assert.equal(headClearance({...flightOnly,stairs:[fullLower,{...upperFlight,state:'ghost'}]},fullLower),Infinity);
+assert.equal(headClearance({...flightOnly,stairs:[fullLower,{...upperFlight,from:[2,14],to:[14,14]}]},fullLower),Infinity,'nonoverlapping stair is not overhead');
+near(headClearance({...sb,levels:sb.levels.slice(0,2),stairs:[fullLower]},fullLower),9-FLOOR_SLAB_FT-nosingOffset,'closed nosing overhang is included');
+const oneNosing={...lowerFlight,from:[0,0],to:[13/18,0],rise_to:13/24,risers:1};
+near(headClearance({...sb,levels:sb.levels.map(l=>({...l,outline:square(-5,-5,30,20)})),rooms:[],stairs:[oneNosing]},oneNosing),9-FLOOR_SLAB_FT-13/24,'one riser is a line, not an empty polygon');
+const rotatedStack=structuredClone(sb),turn=p=>[30+p[0]*Math.cos(.37)-p[1]*Math.sin(.37),-8+p[0]*Math.sin(.37)+p[1]*Math.cos(.37)];
+for(const l of rotatedStack.levels){l.outline=l.outline.map(turn);l.elevation+=5;}
+for(const r of rotatedStack.rooms)r.polygon=r.polygon.map(turn);
+for(const s of rotatedStack.stairs){s.from=turn(s.from);s.to=turn(s.to);s.rise_to+=5;}
+near(headClearance(rotatedStack,rotatedStack.stairs[0]),headClearance(sb,lowerFlight),'rotation and elevation preserve clearance');
+const stackedTwin=await make(stackPlan);
+const stackFloor=stackedTwin.pieces.get('b:upper').filter(o=>o.isMesh&&!o.layers.isEnabled(31)&&o.material.name==='floor');
+const floorHit=x=>new THREE.Raycaster(new THREE.Vector3(x*.3048,9.1*.3048,-4*.3048),new THREE.Vector3(0,-1,0),0,.2*.3048).intersectObjects(stackFloor,false).length>0;
+assert.ok(floorHit(2.2),'real L2 floor beneath upper foot');assert.ok(!floorHit(2+u0+.2),'trimmed L2 hole past headroom boundary');
 
 // Exercise actual generator material routing, not just kind names on raw parts.
 const closedPlan=structuredClone(plan),cb=closedPlan.buildings[0];

@@ -1546,9 +1546,9 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
     kind = op['op']
     if kind in ('add_stair', 'update_stair'):
         adding = kind == 'add_stair'
-        piece = ({'id': _id(building, 'stair'), 'width': 3, 'style': 'closed', 'rail': 'both'}
+        piece = ({'id': _id(building, 'stair'), 'width': 3, 'style': 'closed', 'opening': 'headroom', 'rail': 'both'}
                  if adding else _find(building, 'stairs', op.get('id')))
-        for field in ('level', 'from', 'to', 'width', 'to_level', 'rise_to', 'style', 'rail', 'ceiling'):
+        for field in ('level', 'from', 'to', 'width', 'to_level', 'rise_to', 'style', 'rail', 'ceiling', 'opening'):
             if field in op:
                 piece[field] = deepcopy(op[field])
         level = _find(building, 'levels', piece.get('level'))
@@ -1579,6 +1579,10 @@ def _more(building, op, ha_catalogue=None, *, model=None, actor='person'):
             raise Refused('Choose a flat or sloped stair ceiling.')
         if piece.get('ceiling') == 'flat':
             piece.pop('ceiling')
+        if piece.get('opening', 'full') not in ('full', 'headroom'):
+            raise Refused('Choose a full or head-clearance opening.')
+        if piece.get('opening') == 'full':
+            piece.pop('opening')
         piece['risers'] = math.ceil(rise / (7.5 / 12))
         piece['state'] = 'settled'
         if adding:
@@ -3374,6 +3378,9 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
     twin_model.filter_checked_flags(building)
     from services import twin_floors
     twin_floors.derive_openings(building)
+    from services.twin_stairs import stacking_problem
+    if reason := stacking_problem(building, previous):
+        raise Refused(reason)
     if actor == 'person':
         _mark_touched(building, previous, op)
     if kind == 'set' and op.get('field') == 'ha_area':

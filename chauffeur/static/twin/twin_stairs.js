@@ -1,5 +1,80 @@
 import * as THREE from 'three';
 import { wallRooms, roomAt, roomFloor, openingFloor } from './twin_floors.js';
+import { FLOOR_SLAB_FT, stairOpening } from './twin_ceilings.js';
+import { cutPolygons } from './pool_features.js';
+
+// Minimise the vertical separation of planes on their actual shared domains.
+// Splitting at slab holes and tread edges avoids a sampling interval hiding a
+// narrow obstruction. Coordinates here are plan feet, independent of the tier.
+export function headClearance(building, stair) {
+  const start = building.levels.find(l => l.id === stair.level)?.elevation;
+  const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], run = Math.hypot(dx, dy);
+  const rise = stair.rise_to - start;
+  if (!(run > 0 && rise > 0 && stair.risers > 0)) return Infinity;
+  const pitch = rise / run, stepRun = run / stair.risers, step = rise / stair.risers;
+  const along = p => ((p[0] - stair.from[0]) * dx + (p[1] - stair.from[1]) * dy) / run;
+  const nosing = stair.style === 'closed' ? 1 / 12 : 0;
+  const height = p => start + step + pitch * (along(p) + nosing);
+  const across = p => (-(p[0] - stair.from[0]) * dy + (p[1] - stair.from[1]) * dx) / run;
+  const first = -nosing, last = run - stepRun - nosing;
+  const half = stair.width / 2 - (stair.style === 'closed' ? 1 / 8 : 0);
+  // Retain line intersections too: a one-riser flight has just one nosing.
+  const clip = (poly, distance) => poly.flatMap((p, i) => {
+    const q = poly[(i + 1) % poly.length], a = distance(p), b = distance(q), points = a >= -1e-10 ? [p] : [];
+    if (a * b < 0) points.push(p.map((v, j) => v + (q[j] - v) * a / (a - b)));
+    return points;
+  });
+  const area = poly => Math.abs(poly.reduce((sum, p, i) => {
+    const q = poly[(i + 1) % poly.length]; return sum + p[0] * q[1] - p[1] * q[0];
+  }, 0)) / 2;
+  let lowest = Infinity;
+  const measure = (polygon, overhead, holes = []) => {
+    if (polygon.length < 3) return;
+    for (let part of cutPolygons(polygon, holes)) {
+      for (const distance of [p => along(p) - first, p => last - along(p), p => across(p) + half, p => half - across(p)]) {
+        if (!part.length) break;
+        part = clip(part, distance);
+      }
+      if (!part.length) continue;
+      if (last - first > 1e-9 && area(part) < 1e-10) continue;
+      // A cut boundary is not overhead floor, including for a single nosing.
+      if (last - first <= 1e-9 && holes.some(hole => part.every(p => hole.every((a, i) => {
+        const b = hole[(i + 1) % hole.length]; return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) <= 1e-9;
+      })))) continue;
+      const gaps = part.map(p => overhead(p) - height(p)), hi = Math.max(...gaps), lo = Math.min(...gaps);
+      if (hi >= -1e-8) lowest = Math.min(lowest, Math.max(0, lo));
+    }
+  };
+  for (const level of building.levels) {
+    if (['ghost', 'proposal'].includes(level.state) || level.elevation <= start) continue;
+    const hole = level.elevation <= stair.rise_to ? stairOpening(stair, 0, { start, elevation: level.elevation }) : [];
+    const rooms = (building.rooms || []).filter(r => r.level === level.id && !['ghost', 'proposal'].includes(r.state));
+    const outlines = rooms.length ? rooms.map(r => r.polygon) : level.outline?.length ? [level.outline] : [];
+    for (const poly of outlines) if (poly?.length >= 3) measure(poly, () => level.elevation - FLOOR_SLAB_FT, hole.length ? [hole] : []);
+  }
+  for (const other of building.stairs || []) {
+    if (other === stair || other.id && other.id === stair.id || ['ghost', 'proposal'].includes(other.state)) continue;
+    const base = building.levels.find(l => l.id === other.level)?.elevation;
+    if (!Number.isFinite(base)) continue;
+    const ox = other.to[0] - other.from[0], oy = other.to[1] - other.from[1], length = Math.hypot(ox, oy), up = other.rise_to - base;
+    if (!(length > 0 && up > 0 && other.risers > 0)) continue;
+    const u = p => ((p[0] - other.from[0]) * ox + (p[1] - other.from[1]) * oy) / length;
+    if (other.style === 'closed') {
+      const slope = up / length, bottom = p => base + up / other.risers + slope * (u(p) + 1 / 12) - 11 / 12 * Math.hypot(1, slope);
+      // The finished underside starts where the pitch band meets its floor.
+      const foot = Math.max(0, (base - bottom(other.from)) / slope);
+      const poly = foot < length ? stairOpening({ ...other, from: other.from.map((v, i) => v + [ox, oy][i] / length * foot) }) : [];
+      measure(poly, bottom);
+    } else if (other.style === 'open') {
+      const treadRun = length / other.risers, step = up / other.risers, thick = Math.min(.15, step / 3);
+      for (let i = 0; i < other.risers; i++) {
+        const at = t => other.from.map((v, k) => v + [ox, oy][k] / length * t);
+        measure(stairOpening({ ...other, from: at(i * treadRun), to: at((i + 1) * treadRun) }), () => base + step * (i + 1) - thick);
+      }
+    } else measure(stairOpening(other), () => base);
+  }
+  return lowest;
+}
 
 // Closed boxes with the generator's physical UVs. Feet, building-local X/-Z.
 export function stairGeometry(s, elevation, box) {
@@ -54,12 +129,14 @@ export function stairGeometry(s, elevation, box) {
     // Clip the skirt between both floors, keeping a horizontal top at the head.
     for (const [height, sign] of [[0, 1], [rise, -1]]) {
       const clipped = [];
+      const push = p => { if (!clipped.length || Math.hypot(p[0] - clipped.at(-1)[0], p[1] - clipped.at(-1)[1]) > 1e-9) clipped.push(p); };
       for (let i = 0; i < section.length; i++) {
         const a = section[i], b = section[(i + 1) % section.length];
         const aIn = sign * (a[1] - height) >= 0, bIn = sign * (b[1] - height) >= 0;
-        if (aIn) clipped.push(a);
-        if (aIn !== bIn) clipped.push([a[0] + (b[0] - a[0]) * (height - a[1]) / (b[1] - a[1]), height]);
+        if (aIn) push(a);
+        if (aIn !== bIn) push([a[0] + (b[0] - a[0]) * (height - a[1]) / (b[1] - a[1]), height]);
       }
+      if (clipped.length > 1 && Math.hypot(clipped[0][0] - clipped.at(-1)[0], clipped[0][1] - clipped.at(-1)[1]) <= 1e-9) clipped.pop();
       section = clipped;
     }
     for (const side of [-1, 1]) {

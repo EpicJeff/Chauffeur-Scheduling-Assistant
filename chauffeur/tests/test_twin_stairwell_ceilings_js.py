@@ -86,9 +86,50 @@ globalThis.__stairRoofProbe=(b,roof,sections)=>drawnRoofs.set(b.id,tris(Array.fr
 }).filter(Boolean));
 registerHooks({resolve(spec,ctx,next){return spec==='stair-roof-probe'?{url:file('static/twin/twin_generator.js')+'?stair-roof-probe',shortCircuit:true}:next(spec,ctx);},
  load(url,ctx,next){if(!url.endsWith('?stair-roof-probe'))return next(url,ctx);const r=next(url.split('?')[0],ctx);
- const anchor="    const allEnvelope = combinedRoof('visibleRoof'), allRoofLayers = combinedRoof('roofLayers');";assert.ok(r.source.includes(anchor));
+ const anchor="    allEnvelope = combinedRoof('visibleRoof'); allRoofLayers = combinedRoof('roofLayers');";assert.ok(r.source.includes(anchor));
  return {...r,source:r.source.replace(anchor,anchor+'\n    globalThis.__stairRoofProbe(b,allRoofLayers,allSections);')};}});
 const probe=await import('stair-roof-probe');
+await test('headroom_holes_and_trimmed_soffit_in_two_and_three_storeys',async()=>{
+ const {HEADROOM_FT,FLOOR_SLAB_FT}=await import(file('static/twin/twin_ceilings.js'));
+ const p=fixtureStair(),b=p.buildings[0],s=b.stairs[0];s.opening='headroom';s.style='closed';
+ b.rooms[1].polygon=square(0,0,20);
+ const u0=(9-FLOOR_SLAB_FT-HEADROOM_FT)/9*12,cut={start:0,elevation:9},trim=stairOpening(s,0,cut);
+ near(trim[0][0],2+u0);near(trim[1][0],14);
+ assert.deepEqual(stairOpening({...s,opening:'full'},0,cut),hole);
+ const legacy=fixtureStair(),explicitFull=structuredClone(legacy);explicitFull.buildings[0].stairs[0].opening='full';
+ assert.deepEqual(signature(await build(legacy)),signature(await build(explicitFull)),'explicit full preserves all legacy generated geometry');
+ assert.deepEqual(stairOpening(s),hole,'no cut retains the legacy rectangle');
+ const inset=stairOpening(s,.01,cut);near(inset[0][0],trim[0][0]+.01);near(inset[0][1],5.49);
+ const soffit=stairwellSoffit(s,9,18,9,{polygon:trim});
+ near(area(soffit.soffit),(12-u0)*3);
+ for(const v of tris(soffit.soffit).flat())near(v[2],9+9*(v[0]-2-u0)/(12-u0));
+ for(const stack of [false,true]){
+  if(stack){b.levels.push({id:'L3',elevation:18,ceiling:9,outline:square(0,0,20)});b.rooms.push({id:'r3',level:'L3',polygon:square(0,0,20)});
+   b.stairs.push({...s,id:'upperFlight',level:'L2',to_level:'L3',rise_to:18});b.roof.sections[0].plate=27;b.roof.sections[0].level='L3';}
+  const out=await build(p),floor=[];
+  out.root.traverse(o=>{if(o.isMesh&&!o.layers.isEnabled(31)&&o.material.name==='floor'&&o.userData.snapRanges?.some(r=>r.pieceId==='r2'))floor.push(o);});
+  const hit=x=>new THREE.Raycaster(new THREE.Vector3(x*.3048,9.1*.3048,-4*.3048),new THREE.Vector3(0,-1,0),0,.2*.3048).intersectObjects(floor,false).length>0;
+  out.root.updateMatrixWorld(true);assert.ok(hit(2.2),'L2 foot retains floor');assert.ok(!hit(2+u0+.2),'only trimmed flight cuts L2');
+ }
+});
+await test('each_crossed_floor_uses_its_own_trim_and_generated_sloped_soffit_starts_there',async()=>{
+ const p=fixtureStair(),b=p.buildings[0],s=b.stairs[0];
+ b.levels.push({id:'L3',elevation:18,ceiling:9,outline:square(0,0,40)});
+ for(const l of b.levels)l.outline=square(0,0,40);
+ for(const r of b.rooms)r.polygon=square(0,0,40);
+ b.rooms.push({id:'r3',level:'L3',polygon:square(0,0,40)});
+ Object.assign(s,{opening:'headroom',ceiling:'sloped',to:[26,4],rise_to:18,to_level:'L3',risers:29});
+ b.roof.sections=[];
+ const out=await build(p),faces=tris(positionsFor(out,s.id,b.id));
+ for(const elevation of [9,18]){
+  const opening=stairOpening(s,.01,{start:0,elevation});
+  assert.ok(faces.some(t=>t.every(v=>Math.abs(v[0]-opening[0][0])<1e-4)&&t.some(v=>Math.abs(v[2]-elevation)<1e-4)),`cut finish at level ${elevation}'s trimmed foot`);
+ }
+ const trim=stairOpening(s,0,{start:0,elevation:18}),u0=trim[0][0];
+ const sloping=faces.filter(t=>area(t.flat())>1e-8&&t.some(v=>v[2]>18+.01));
+ assert.ok(sloping.length);
+ for(const v of sloping.flat()){assert.ok(v[0]>=u0-1e-4);near(v[2],9+18*(v[0]-u0)/(26-u0));}
+});
 function containsTriangle(p,t){const signs=t.map((a,i)=>{const b=t[(i+1)%3];return (b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0]);});return signs.every(v=>v>=-1e-5)||signs.every(v=>v<=1e-5);}
 function aboveRoof(out,b,s){let max=0,checked=0;const roofs=drawnRoofs.get(b.id);
  for(const t of tris(positionsFor(out,s.id,b.id)))for(const p of [...t,...t.map((a,i)=>a.map((v,j)=>(v+t[(i+1)%3][j])/2)),[0,1,2].map(j=>t.reduce((sum,p)=>sum+p[j],0)/3)]){

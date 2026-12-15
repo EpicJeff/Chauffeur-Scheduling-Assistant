@@ -624,6 +624,11 @@ def _details(building, levels, notes):
         for index, item in enumerate(_items(building, name, notes)):
             valid = isinstance(item, dict)
             if valid and name == 'stairs':
+                if 'opening' in item and item['opening'] not in ('full', 'headroom'):
+                    item.pop('opening')
+                    notes.append(f'Dropped invalid stair opening on {item.get("id", index)}; expected full or headroom.')
+                if item.get('opening') == 'full':
+                    item.pop('opening')
                 if 'ceiling' in item and item['ceiling'] not in ('flat', 'sloped'):
                     item.pop('ceiling')
                     notes.append(f'Dropped invalid stair ceiling on {item.get("id", index)}; expected flat or sloped.')
