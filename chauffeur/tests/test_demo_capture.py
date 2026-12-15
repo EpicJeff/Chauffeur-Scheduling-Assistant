@@ -1711,6 +1711,27 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
             with self.assertRaises(RuntimeError):
                 demo_seed.seed_stacked_stairs()
 
+    def test_stair_railings_seed_and_isolated_capture(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_seed, demo_capture as demo
+        from services.twin_model_bridge import flatten
+        for before in (False, True):
+            building = flatten(demo_seed.railings_demo_model(before))['buildings'][0]
+            [stair] = building['stairs']
+            self.assertEqual((stair['level'], stair['to_level'], stair['style'], stair['opening']), ('L1', 'L2', 'closed', 'headroom'))
+            self.assertIn('L1-rail-partition', [w['id'] for w in building['walls']])
+            if before: self.assertNotIn('railing', stair)
+            else: self.assertEqual(stair['railing'], {'look': 'wood_spindles', 'left': 'auto', 'right': 'auto', 'guard': True})
+        for shot in ('twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before'):
+            self.assertIn(shot, demo.OPT_IN_SHOTS)
+            self.assertIn(shot, demo.SURFACE_LABELS)
+            with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+                demo.capture(out, ['twin-overview', shot])
+                self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], [shot]])
+        with patch.object(demo_seed, '_require_demo_storage', side_effect=RuntimeError('not demo')):
+            with self.assertRaises(RuntimeError):
+                demo_seed.seed_stair_railings()
+
     def test_porch_stairs_seed_matches_read_normalization(self):
         from copy import deepcopy
         sys.path.insert(0, str(ROOT))
@@ -3169,7 +3190,7 @@ try {
         inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-window-types')
         at = inventory.index('twin-porch-screened')
-        inventory[at:at] = ['twin-stairs-stacked', 'twin-stairs-stacked-before']
+        inventory[at:at] = ['twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before']
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-robot-mower')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-zone-editor')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-cleaning-map')
