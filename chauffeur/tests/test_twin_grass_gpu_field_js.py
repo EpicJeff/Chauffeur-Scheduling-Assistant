@@ -205,7 +205,7 @@ await test('update_fills_blocks_matching_levelBlocks_and_has_no_allocation_growt
 
     const inv = field.mesh.matrixWorld.clone().invert();
     const camLocal = camera.position.clone().applyMatrix4(inv);
-    const camPlan = {x: camLocal.x, y: -camLocal.z, lift: Math.max(0, camLocal.y - field.groundRange.max)};
+    const camPlan = {x: camLocal.x, y: -camLocal.z, lift: Math.max(0, camLocal.y - field.groundRange.max + 0.04, field.groundRange.min - 0.04 - camLocal.y), liftMax: Math.max(Math.abs(camLocal.y - field.groundRange.min + 0.04), Math.abs(camLocal.y - field.groundRange.max + 0.04))};
     const frustum = new THREE.Frustum().setFromProjectionMatrix(
       new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
     );
@@ -504,7 +504,7 @@ await test('block_culling_covers_deformed_blades_for_ortho_top_camera_with_and_w
       );
       const inv = field.mesh.matrixWorld.clone().invert();
       const camLocal = cam.position.clone().applyMatrix4(inv);
-      const camPlan = {x: camLocal.x, y: -camLocal.z, lift: Math.max(0, camLocal.y - field.groundRange.max)};
+      const camPlan = {x: camLocal.x, y: -camLocal.z, lift: Math.max(0, camLocal.y - field.groundRange.max + 0.04, field.groundRange.min - 0.04 - camLocal.y), liftMax: Math.max(Math.abs(camLocal.y - field.groundRange.min + 0.04), Math.abs(camLocal.y - field.groundRange.max + 0.04))};
 
       let missed = 0;
       let checkedBlocks = 0;
