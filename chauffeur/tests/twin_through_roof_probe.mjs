@@ -64,10 +64,25 @@ export function fixtures() {
   const consumed=structuredClone(houses[0]);consumed.id='consumed-post';consumed.walls=[];
   consumed.roof.sections=[{...consumed.roof.sections[0],kind:'flat',plate:.1,pitch:0}];
   consumed.porches[0].columns=[{id:'consumed',at:[5,5],size:1}];houses.push(consumed);
+  const fireplace=structuredClone(houses[0]);fireplace.id='fireplace-post';fireplace.walls=[];
+  fireplace.porches[0].fireplaces=[{at:[4,0],placement:'inset',width_ft:6,depth_ft:2}];houses.push(fireplace);
   const boundary=structuredClone(houses[0]);boundary.id='grid-boundary';boundary.walls=[];boundary.porches=[];boundary.roof.sections=[{id:'boundary',kind:'flat',rect:[16,0,32,16],plate:10,overhang:0,level:'L1'}];houses.push(boundary);
   houses.push(...conservationFixtures());
-  houses.push(skirtFixture(), cornerSkirtFixture());
+  houses.push(skirtFixture(), cornerSkirtFixture(), ...endJunctionFixtures());
   return houses;
+}
+
+export function endJunctionFixtures() {
+  return ['shed','gable','hip'].map(kind=>{
+    const outline=rect(0,0,31,20);
+    return {id:'pool-junction'+(kind==='shed'?'':'-'+kind),base:0,position:[0,0],rotation:0,
+      levels:[{id:'L1',elevation:0,ceiling:10,outline}],
+      walls:outline.map((from,i)=>({id:'w'+i,level:'L1',from,to:outline[(i+1)%4],height:10,thickness:.5,exterior:true})),
+      rooms:[],openings:[],roofs:[],porches:[],stairs:[],fixtures:[],items:[],anchors:[],lights:[],
+      roof:{sections:[
+        {id:'main',roof:'main',kind:'gable',rect:[0,0,31,20],ridge:'x',plate:10,pitch:11,overhang:1.5,level:'L1'},
+        {id:'lower',roof:'lower',kind,rect:[29.5,0,40,20],ridge:'x',low_side:'x1',plate:10,pitch:3,overhang:1,level:'L1'}]}};
+  });
 }
 
 export function skirtFixture() {
@@ -150,6 +165,10 @@ export function pieceAreas(out,b,wallsOnly=true) {
 }
 
 export function wallBuffers(out,b,id) {
+  return pieceBuffers(out,b,id,'wall');
+}
+
+export function pieceBuffers(out,b,id,kind) {
   const rows=[],seen=new Set();
   for(const objects of out.pieces.values())for(const o of objects){
     if(seen.has(o)||!o.isMesh||o.layers.isEnabled(31))continue;seen.add(o);
@@ -158,7 +177,7 @@ export function wallBuffers(out,b,id) {
     if(cutaway)continue;
     const g=o.geometry,ii=g.index?.array||Array.from({length:g.attributes.position.count},(_,i)=>i);
     for(const r of o.userData.snapRanges||[{...o.userData,start:0,count:ii.length}]){
-      if(r.kind!=='wall'||r.pieceId!==id||r.buildingId!==b.id)continue;
+      if(r.kind!==kind||r.pieceId!==id||r.buildingId!==b.id)continue;
       const attrs=Object.entries(g.attributes).map(([name,a])=>[name,Buffer.from(new Float32Array(Array.from(ii.slice(r.start,r.start+r.count)).flatMap(i=>Array.from({length:a.itemSize},(_,k)=>a.getComponent(i,k)))).buffer).toString('hex')]);
       rows.push([o.material?.name,r.bakePart||'',attrs]);
     }
@@ -169,15 +188,19 @@ export function wallBuffers(out,b,id) {
 // Compare patches independent of batch ordering, retaining position/normal/UV
 // values and triangle winding within each material and part.
 export function wallTriangleBuffers(out,b,id) {
+  return pieceTriangleBuffers(out,b,id,'wall',1e5);
+}
+
+export function pieceTriangleBuffers(out,b,id,kind,precision=null) {
   const rows=[],seen=new Set();
   for(const objects of out.pieces.values())for(const o of objects){
     if(seen.has(o)||!o.isMesh||o.layers.isEnabled(31))continue;seen.add(o);
     const g=o.geometry,ii=g.index?.array||Array.from({length:g.attributes.position.count},(_,i)=>i);
     for(const r of o.userData.snapRanges||[{...o.userData,start:0,count:ii.length}]){
-      if(r.kind!=='wall'||r.pieceId!==id||r.buildingId!==b.id)continue;
+      if((kind&&r.kind!==kind)||r.pieceId!==id||r.buildingId!==b.id)continue;
       for(let t=r.start;t<r.start+r.count;t+=3)rows.push(JSON.stringify([o.material?.name,r.bakePart||'',
         ['position','normal','uv'].map(name=>Array.from(ii.slice(t,t+3)).flatMap(i=>
-          Array.from({length:g.attributes[name].itemSize},(_,k)=>Math.round(g.attributes[name].getComponent(i,k)*1e5))))]));
+          Array.from({length:g.attributes[name].itemSize},(_,k)=>precision?Math.round(g.attributes[name].getComponent(i,k)*precision):g.attributes[name].getComponent(i,k))))]));
     }
   }
   return rows.sort();
@@ -272,7 +295,7 @@ export function throughRoofHits(out,b) {
         const mid=wall.from.map((v,k)=>(v+wall.to[k])/2+n[k]*.1);
         const offset=wall.exterior&&!wall.footprint?(inside(mid)?half:-half):0;
         const centre=[p[0]+(offset-dist)*n[0],p[1]+(offset-dist)*n[1]];
-        if([-1,1].some(sign=>sectionHeight(s,centre[0]+sign*half*n[0],centre[1]+sign*half*n[1])===null))continue;
+        if([-1,1].some(sign=>!drawnAt(s,centre[0]+sign*half*n[0],centre[1]+sign*half*n[1])))continue;
       }
       const error=support?z-p[2]:p[2]-(z-(wall?.08:.25-.05));
       if(error>2e-3){hits.push({piece:pieceId,kind,roof:s.id,mode:support?'above':'below',at:p,error});break;}

@@ -637,7 +637,49 @@ export function roofSolids(sections, { cutters = sections, interior = () => [], 
     if (others.length) candidates.set(section, others);
   }
   // Preserve the old geometry and skip all join/face work for unrelated roofs.
-  return roofMesh(sections, { ...options, join: candidates.size ? { candidates, interior, thickness, sameRoof } : null });
+  return roofMesh(sections, { ...options, rakeCutters: cutters, join: candidates.size ? { candidates, interior, thickness, sameRoof } : null });
+}
+
+/** Lower roofs approaching a gable wall own the space below their tops on
+ * its outside. Restrict the cut to that end's overhang, never the house skin
+ * inside the wall. Use surviving faces when called from the generator. */
+export function gableRakeClipFaces(section, others, facesFor = sectionFaces) {
+  if (!['gable','hip'].includes(section.kind)) return [];
+  const axis=section.ridge==='y'?1:0, result=[];
+  const ownBounds=bounds(section);
+  for (const other of others) {
+    if (other===section || isDormerOf(other,section) || isDormerOf(section,other)
+        || !boundsOverlap(ownBounds,bounds(other))) continue;
+    const approach=rectangle(roofSource(other).rect).map(p=>roofPoint(other,p));
+    const local=approach.map(p=>roofPoint(section,p,true));
+    for (const end of [0,1]) {
+      if (!['gable','clip'].includes(endKind(section,`${'xy'[axis]}${end}`))) continue;
+      const wall=section.rect[axis+end*2], sign=end?1:-1;
+      const distances=local.map(p=>sign*(p[axis]-wall));
+      if (!distances.some(d=>d>EPS) || !distances.some(d=>d<=EPS)) continue;
+      const line=[0,0,0];line[axis]=sign;line[2]=-sign*wall;
+      const outside=section.roof_frame?rotatePlane(section,line):line;
+      const contact=[];
+      for (const face of facesFor(other)) {
+        const polygon=clip(face.polygon,outside);
+        if (polygon.length) contact.push({plane:face.plane,section:other,polygon});
+      }
+      // This is the higher gable's rake. A lower gable approaching an upper
+      // eave must retain its mounting strip beneath that eave.
+      const perimeter=rectangle(bounds({...section,roof_frame:null})).map(p=>roofPoint(section,p));
+      const hasUpperRake=contact.some(face=>{
+        let above=face.polygon;
+        for (const edge of insideEdges(perimeter)) above=clip(above,edge);
+        for (const plane of planes(section)) {
+          const line=difference(plane,face.plane);line[2]-=.05;
+          above=clip(above,line);
+        }
+        return above.length>0;
+      });
+      if (hasUpperRake) result.push(...contact);
+    }
+  }
+  return result;
 }
 
 /** Positive spans where an approach crosses a finite exterior bearing wall.
@@ -718,7 +760,7 @@ function roofWallApproaches(section, cutterSection, occupied) {
   return {approach, strips};
 }
 
-function solidPieces(face, section, pieces, faces, { interior, thickness, sameRoof, wallApproaches }, removed) {
+function solidPieces(face, section, pieces, faces, { interior, thickness, sameRoof, wallApproaches, rakeApproaches }, removed) {
   const rect = polygonBounds(face.polygon);
   for (const other of faces) {
     const cutterSection = other.owner;
@@ -783,8 +825,15 @@ function solidPieces(face, section, pieces, faces, { interior, thickness, sameRo
       if (occupied.length) pieces = pieces.flatMap(piece => subtract(piece, occupied, removed));
     }
     // Wall-hung awnings keep their connection under the house eave outside walls.
-    if (slab.length && !(isSupported(section) && !isSupported(cutterSection)))
-      pieces = pieces.flatMap(piece => subtract(piece, slab, removed));
+    if (slab.length && !(isSupported(section) && !isSupported(cutterSection))) {
+      // At a gable-end junction the approaching lower skin stays continuous
+      // outside the wall. The higher rake is cut to it, rather than biting a
+      // slab-thickness V into the lower roof at their surface intersection.
+      let slabs=[slab];
+      for (const contact of rakeApproaches(cutterSection,section))
+        slabs=slabs.flatMap(piece=>subtract(piece,contact.polygon));
+      for (const cut of slabs) pieces=pieces.flatMap(piece=>subtract(piece,cut,removed));
+    }
     if (!pieces.length) break;
   }
   return pieces;
@@ -843,6 +892,7 @@ export function createSectionClipper(covers, { thickness = null, keep = 'above',
       if (!spanLines) {
         spanLines = insideEdges(rectangle(bounds).map(p=>roofPoint(f.section,p))).map(line => {
           const len=Math.hypot(line[0],line[1]);
+          if (len <= EPS) return [0,0,0];
           const n=wallSpan.normal, dot=(line[0]*n[0]+line[1]*n[1])/len;
           return [line[0]/len-dot*n[0],line[1]/len-dot*n[1],
             line[2]/len+dot*(wallSpan.from[0]*n[0]+wallSpan.from[1]*n[1])-Math.abs(dot)*wallSpan.half];
@@ -1236,6 +1286,46 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
   const rects = sections.map(bounds), allPlanes = sections.map(planes), positions = [];
   sections.forEach((section, index) => {
     if (only !== null && only !== index) return;
+    // A shed meeting a gable wall also needs its two triangular end fills.
+    // Their extent comes from the surviving skin at the bearing line, so the
+    // high edge dies at the house wall and no skirt grows at an overhang corner.
+    if (section.kind==='shed' && visible && sections.some(other=>
+        other!==section && gableRakeClipFaces(other,[section]).length)) {
+      const axis=section.low_side[0]==='x'?1:0, along=1-axis;
+      for (const sign of [-1,1]) {
+        const end=section.rect[axis+(sign>0?2:0)], runs=[];
+        for (let t=0;t<visible.section.length;t++) if (visible.section[t]===index) {
+          const tri=[0,3,6].map(k=>roofPoint(section,
+            Array.from(visible.positions.slice(t*9+k,t*9+k+3)),true));
+          const hits=[];
+          for (let i=0;i<3;i++) {
+            const a=tri[i],b=tri[(i+1)%3],da=a[axis]-end,db=b[axis]-end;
+            if (Math.abs(da)<1e-6) hits.push(a[along]);
+            if ((da<0)!==(db<0)) hits.push(a[along]+da/(da-db)*(b[along]-a[along]));
+          }
+          if (hits.length>=2) {
+            const lo=Math.max(section.rect[along],Math.min(...hits)),hi=Math.min(section.rect[along+2],Math.max(...hits));
+            if (hi>lo+EPS) runs.push([lo,hi]);
+          }
+        }
+        runs.sort((a,b)=>a[0]-b[0]);const merged=[];
+        for (const run of runs) {
+          const last=merged.at(-1);
+          if (last && run[0]<=last[1]+1e-6) last[1]=Math.max(last[1],run[1]);
+          else merged.push(run.slice());
+        }
+        const xy=u=>roofPoint(section,axis===0?[end,u]:[u,end]);
+        const top=u=>Math.min(...allPlanes[index].map(p=>valueAt(p,...xy(u))));
+        for (const [a,b] of merged) {
+          const poly=clip([[a,section.plate],[b,section.plate],[b,top(b)],[a,top(a)]],[0,1,-section.plate]);
+          const local=[];triangulate(poly,([u,z])=>[...xy(u),z],local);
+          const reverse=axis===0?sign<0:sign>0;
+          for (let t=0;t<local.length;t+=9) positions.push(...local.slice(t,t+3),
+            ...local.slice(t+(reverse?6:3),t+(reverse?9:6)),
+            ...local.slice(t+(reverse?3:6),t+(reverse?6:9)));
+        }
+      }
+    }
     const rect = rects[index];
     for (let axis = 0; axis < 2; axis++) for (const sign of [-1, 1]) {
       // Rake ends are closed at the wall line by gableEnds, beneath their
@@ -1322,7 +1412,7 @@ export function stepFaces(sections, { section: only = null, exclude = [], wallCo
 
 /** Upper envelope and gable ends; optionally retain lower roofs. Per-section
  * convex exclusions cut retained lower pieces, or every piece with cutAll. */
-export function roofMesh(sections, { retainLower = false, exclude = [], materialKey = null, cutAll = false, join = null } = {}) {
+export function roofMesh(sections, { retainLower = false, exclude = [], materialKey = null, cutAll = false, join = null, rakeCutters = sections } = {}) {
   const solidFaces = new Map(), removed = sections.map(() => []), mitreRemoved = sections.map(() => []);
   // A removed upper plane must not hide the surviving lower half of a hip.
   const cutFaces = (section, index, mitreRemoved) => sectionFaces(section, index).flatMap(face => {
@@ -1332,9 +1422,10 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
     return pieces.map(polygon => ({...face, polygon, bounds: polygonBounds(polygon)}));
   });
   const faces = sections.flatMap((s,i) => cutFaces(s,i,mitreRemoved[i]));
+  const rakeFaces = sections.map(s=>gableRakeClipFaces(s,rakeCutters));
   if (join) {
     const bySection = new Map(sections.map((s, i) => [s, faces.filter(f => f.section === i)]));
-    const interiors = new Map(), wallApproachPairs = new Map();
+    const interiors = new Map(), wallApproachPairs = new Map(), rakeApproachPairs = new Map();
     const interior = join.interior;
     join = {...join, interior: section => {
       if (!interiors.has(section)) interiors.set(section, interior(section));
@@ -1346,6 +1437,12 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
       if (!pairs.has(cutterSection)) pairs.set(cutterSection,
         roofWallApproaches(section, cutterSection, join.interior(cutterSection)));
       return pairs.get(cutterSection);
+    };
+    join.rakeApproaches = (section, other) => {
+      if (!rakeApproachPairs.has(section)) rakeApproachPairs.set(section,new Map());
+      const pairs=rakeApproachPairs.get(section);
+      if (!pairs.has(other)) pairs.set(other,gableRakeClipFaces(section,[other]));
+      return pairs.get(other);
     };
     for (const [section, candidates] of join.candidates) solidFaces.set(section, candidates.flatMap(other => {
       if (!bySection.has(other)) bySection.set(other, cutFaces(other, 0));
@@ -1425,6 +1522,10 @@ export function roofMesh(sections, { retainLower = false, exclude = [], material
     }
     const candidates = solidFaces.get(sections[face.section]);
     if (candidates) pieces = solidPieces(face, sections[face.section], pieces, candidates, join, removed[face.section]);
+    for (const other of rakeFaces[face.section]) {
+      const cutter=clip(other.polygon,difference(other.plane,face.plane));
+      if (cutter.length) pieces=pieces.flatMap(piece=>subtract(piece,cutter,removed[face.section]));
+    }
     // Preserve legacy tuck ordering/buffers; only mitres must precede the
     // upper envelope. Only non-mitre cuts remove area beneath this roof.
     for (const row of tuckCuts.get(sections[face.section])?.rows || []) if (!row.line)

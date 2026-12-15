@@ -51,7 +51,7 @@ import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
 import { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
-import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight, visibleRoofAt, roofsOver } from './twin_roof.js';
+import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight, visibleRoofAt, roofsOver, gableRakeClipFaces } from './twin_roof.js';
 export { FT } from './twin_light_math.js';
 export { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
 export const PICK_LAYER = 31;
@@ -1774,6 +1774,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           positions:new Float32Array(rows.flatMap(r=>Array.from(r.mesh.positions))),
           section:new Int32Array(rows.flatMap(r=>Array.from(r.mesh.section,i=>r.indices[i]))),
         } : roofLayers;
+        if (cachedContext) cachedContext.allRoofLayers = allRoofLayers;
       }
       for (const l of neededLevels) {
         const own = sections.filter(s => wallRoofInStorey(s, l));
@@ -1948,10 +1949,17 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       geometry.dispose(); expanded.dispose();
     };
     const use = (piece, kind, fallback) => { activeSurface = piece; activePiece = { pieceId: piece.id || fallback, kind, visibilityKind: piece.device ? 'device' : piece.object_kind === 'lamp' ? 'fixture' : undefined, buildingId: b.id, ghost: piece.state === 'ghost' }; };
+    const rakeClipFaces = new Map(allSections.map(s=>[s,gableRakeClipFaces(s,allSections,
+      other=>roofClipFaces.get(other)||[])]));
     // seed: a random-offset origin shared by several pieces (one per level for floors).
     const mesh = (group, geometry, material, retained = null, seed = null, ref = null, part = '') => {
       const data = activePiece || { pieceId: 'structure', kind: 'building', buildingId: b.id };
       const key = `${b.id}:${data.pieceId}`;
+      // Fascia and soffit inherit the shared trim/porch-ceiling material names.
+      if (!retained && data.kind==='roof' && ['roof','fascia','soffit','trim','porch_ceiling'].includes(material.name)) {
+        const faces=rakeClipFaces.get(activeSurface);
+        if (faces?.length) clipRoofGeometry(geometry,allSections,{faces,tuck:0});
+      }
       if (!retained && geometry.attributes.position?.count) {
         const wall = wallRoofContext?.surface || (data.kind === 'wall' && activeSurface);
         const parents = wallRoofContext?.parents || dormerParentsBySection?.get(activeSurface);
@@ -4551,7 +4559,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (!full.attributes.position.count) { full.dispose(); return {geometry:null,fullBox:null}; }
         full.computeBoundingBox();const fullBox=full.boundingBox.clone();
         if (!fpList.length) return { geometry:full, fullBox };
-        const finish = geometry => ({geometry:geometry ? clipToRoofs(geometry,covers,{keep:'below',thickness:ROOF_THICKNESS}) : null,fullBox});
+        const finish = geometry => {
+          if (geometry) {
+            clipToRoofs(geometry,covers,{keep:'below',thickness:ROOF_THICKNESS});
+            if (!geometry.attributes.position.count) { geometry.dispose(); geometry=null; }
+          }
+          return {geometry,fullBox};
+        };
         let pieces2D = [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]];
         let overlapped = false;
         for (const { frame } of fpList) {
