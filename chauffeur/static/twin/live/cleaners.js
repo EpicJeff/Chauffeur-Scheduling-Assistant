@@ -150,8 +150,8 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     const p=mapToPlan(fix,row.object.map_anchor,row.park.at,row.rotation,row.mirror);
     row.geometry.attributes.position.setXYZ(row.count-1,p.x*FT,row.floorY+.02*FT,-p.y*FT);
   }
-  function rebuildPath(row) {
-    row.frame=pathFrame(row);
+  function rebuildPath(row,frame=pathFrame(row)) {
+    row.frame=frame;
     row.coverage=row.object.map_rotation_deg!=null ? createRoomCoverage(row.rooms || []) : null;row.count=0;row.geometry?.setDrawRange(0,0);
     if(row.object.map_anchor && row.park)for(const fix of row.path || []){
       appendPoint(row,fix);
@@ -181,7 +181,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
       for(const p of [...byTime.values()].sort((a,b)=>a.t-b.t)){const last=row.path.at(-1);if(!last || Math.hypot(p.x-last.x,p.y-last.y)>=.05)row.path.push(p);}
       row.pathAt=row.path.length?new Date(row.path.at(-1).t).toISOString():null;
       const frame=pathFrame(row),prefix=previous.length<=row.path.length && previous.every((p,i)=>p.t===row.path[i].t && p.x===row.path[i].x && p.y===row.path[i].y);
-      if(frame!==row.frame || !prefix)rebuildPath(row);
+      if(frame!==row.frame || !prefix)rebuildPath(row,frame);
       else if(row.object.map_anchor && row.park){if(row.path.length>previous.length)restoreTail(row,previous.at(-1));for(const p of row.path.slice(previous.length))appendPoint(row,p);applyCoverage(row);}
       const hadError=!!row.error;row.error='';if(hadError)cardKey='';
       motion(row);placeMoving(row,now());row.pathLoaded=true;row.poseChanged=true;paintCard();view.render?.();
@@ -190,7 +190,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
   }
   async function save(row,operation) {
     if(row.busy || !layout.can_edit_house)return;
-    row.busy=true;cardKey='';paintCard();
+    row.busy=true;row.error='';cardKey='';paintCard();
     try{
       const result=await edit(operation);if(stopped)return;
       if(result?.plan)await view.rebuild(result.plan);
@@ -347,7 +347,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     if(layout.can_edit_house){
       button('Pin to dock',()=>void save(row,{op:'pin_cleaner_map',id:row.object.id,...row.reading}),!connected() || row.state?.state!=='docked' || !row.reading || !row.dock);
       button('Flip map',()=>void save(row,{op:'set_object',building:row.building,id:row.object.id,properties:{map_mirror:!row.mirror,map_rotation_deg:row.object.map_rotation_deg ?? null}}),!row.object.map_anchor);
-      button(fixing===selected?'Cancel':'Fix position',()=>{fixing=fixing===selected?null:selected;cardKey='';paintCard();},!connected() || !row.tracking || !row.object.map_anchor);
+      button(fixing===selected?'Cancel':'Fix position',()=>{fixing=fixing===selected?null:selected;row.error='';cardKey='';paintCard();},!connected() || !row.tracking || !row.object.map_anchor);
       if(fixing===selected)element('p','Tap where the robot is on the floor. Escape cancels.',sheet);
     }
     if(row.error){const error=element('p',row.error,sheet);error.setAttribute('role','status');}
@@ -455,7 +455,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     }
     if(opened && (!hit || ['room','terrain','ground','pad','hardscape','bed','edge'].includes(hit.kind))){if(hit?.kind!=='room')e.preventDefault();close();}
   },{...options,capture:true});
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(fixing){fixing=null;cardKey='';paintCard();}else close();}},options);
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(fixing){const row=rows.get(fixing);if(row)row.error='';fixing=null;cardKey='';paintCard();}else close();}},options);
   window.addEventListener('resize',()=>{projectionDirty=true;},options);
   const rebuilt=()=>{nodesDirty=true;};
   for(const name of ['twinrebuilt','twinlevelrebuilt'])host?.addEventListener(name,rebuilt,options);
