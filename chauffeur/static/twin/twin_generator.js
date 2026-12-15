@@ -41,6 +41,7 @@ import { flatCeilingOn, vaultedCeilingSlot } from './ceiling_slots.js';
 import { ceilingPatches, flatCeilingPatches, prepareCeilingCaps, lowestSupportHeight, polygonsOverlap, stairOpening, stairHoleEdges, stairwellSoffit, verticalFaces, withoutCeilingFaces } from './twin_ceilings.js';
 import { buildGarageDoor } from './garage_door.js';
 import { buildDoorLeaf, leafHinges } from './door_leaf.js';
+import { buildWindowUnit } from './window_unit.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { fireplaceModelPlacement, fireplaceOpeningBase } from './effects/fireplace_fixtures.js';
 import { buildFixtureModels } from './fixture_models.js';
@@ -2250,6 +2251,23 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           door.updateWorldMatrix(true, true);
           for (const object of door.children) tagPart(mesh(group, object.geometry, object.material, object, null,
             kindRef(object.userData.part, h), object.userData.part), object.userData.part);
+        } else if (h.kind === 'window') {
+          const units = Math.max(1, Math.trunc(Number(h.panels)) || 1);
+          for (let i = 1; i < units; i++) openingBox('window_frame', h.u0 + width * i / units, cv, fw, height, 0.22);
+          for (let i = 0; i < units; i++) {
+            const centre = h.u0 + width * (i + .5) / units;
+            const unit = buildWindowUnit({ width: width / units - fw, height: height - fw,
+              type: h.window_type || 'double_hung', grille: h.grille,
+              grilleRows: h.grille_rows, grilleCols: h.grille_cols, tier,
+              material: part => kindMat(part, h) });
+            const placement = matrix.clone().multiply(new THREE.Matrix4().makeTranslation(centre, h.v0 + fw / 2, offset))
+              .multiply(new THREE.Matrix4().makeScale(1, 1, sign));
+            for (const object of unit.children) {
+              const part = object.userData.part;
+              tagPart(mesh(group, bakeMatrix(object.geometry, placement), kindMat(part, h), null, null,
+                kindRef(part, h), part), part);
+            }
+          }
         } else {
           for (let i = 1; i < (h.panels || 1); i++) openingBox('window_frame', h.u0 + width * i / h.panels, cv, fw, height, 0.22);
           if (h.split === 'double_hung') openingBox('window_frame', cu, cv, width, fw, 0.22);

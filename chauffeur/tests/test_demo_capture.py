@@ -26,6 +26,19 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_real_window_demo_seed_and_shot(self):
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed
+        from services.twin_model_bridge import flatten
+        self.assertIn('twin-window-types', demo.ALL_SHOTS)
+        self.assertIn('twin-window-types', demo.SURFACE_LABELS)
+        model = flatten(demo_seed.house_pieces_demo_model(details=False, real_windows=True))
+        windows = model['buildings'][0]['openings']
+        self.assertEqual([w['window_type'] for w in windows], ['double_hung', 'casement', 'slider'])
+        self.assertEqual([w['grille'] for w in windows], ['colonial', 'prairie', 'top_only'])
+        self.assertEqual(windows[0]['panels'], 3)
+        self.assertEqual(windows[0]['width'], 9)
+
     def test_runner_shot_exchanges_code_in_a_separate_context(self):
         sys.path.insert(0, str(ROOT))
         from tools import demo_capture as demo, demo_seed
@@ -3091,6 +3104,7 @@ try {
         inventory.insert(inventory.index('twin-garage-link'), 'twin-water-drive')
         inventory.insert(inventory.index('path_widths_overview'), 'twin-porch-ends')
         inventory.extend(['study-test-eve', 'study-test-eve-school', 'study-standards', 'study-standards-unit', 'usage-privacy', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left', 'twin-scene-search', 'twin-slow-frame-guard', *demo.VIEW_MODE_STILLS, 'twin-gizmo', *demo.GIZMO_STILLS])
+        inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-window-types')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-robot-mower')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-zone-editor')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-mode')

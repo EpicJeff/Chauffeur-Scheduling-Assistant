@@ -938,7 +938,7 @@ def seed_pad_edge_focus():
     twin_store.update_model(place, 'edit', note='demo pad edge focus')
 
 
-def house_pieces_demo_model(details=True):
+def house_pieces_demo_model(details=True, real_windows=False):
     """An invented Dutch-colonial-shaped house, with all ordinary editor details."""
     from services.twin_model_bridge import assemble
     outline = [[0, 0], [40, 0], [40, 30], [0, 30]]
@@ -949,6 +949,10 @@ def house_pieces_demo_model(details=True):
                   height=10, thickness=.5, exterior=True) for i, p in enumerate(outline)]
     windows = [dict(id=f'pieces-window-{i}', wall='pieces-wall-0', kind='window', at=at,
                     width=3, sill=2, head=7) for i, at in enumerate((8, 20, 32))]
+    if real_windows:
+        for window, window_type, grille in zip(windows, ('double_hung', 'casement', 'slider'), ('colonial', 'prairie', 'top_only')):
+            window.update(window_type=window_type, grille=grille, grille_rows=0, grille_cols=0)
+        windows[0].update(width=9, panels=3)
     building = dict(id='pieces-house', name='Demo house', position=[0, 0], rotation=0, base=0,
                     levels=[level], walls=walls, rooms=[dict(id='pieces-room', name='Main room',
                     level=level['id'], polygon=outline)], openings=windows,
@@ -962,10 +966,10 @@ def house_pieces_demo_model(details=True):
     return assemble(dict(units='ft', buildings=[building], site={'lot': [[-15,-15],[55,-15],[55,45],[-15,45]]}))[0]
 
 
-def seed_house_pieces(details=True):
+def seed_house_pieces(details=True, real_windows=False):
     _require_demo_storage('demo house pieces seed')
     from services import twin_store
-    twin_store.update_model(lambda before: house_pieces_demo_model(details), 'edit', note='demo house pieces')
+    twin_store.update_model(lambda before: house_pieces_demo_model(details, real_windows), 'edit', note='demo house pieces')
 
 
 def seed_sloped_pad():

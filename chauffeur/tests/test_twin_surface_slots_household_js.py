@@ -68,7 +68,7 @@ if __name__ == '__main__':
         # pinned keys move, the generator stamp must move with them, or the editor chip says up to date
         # while every viewer 404s on the new key. Re-pin both together.
         import re
-        PINNED_GENERATOR = 'real-doors-1'
+        PINNED_GENERATOR = 'real-windows-1'
         generator = re.search(r"BAKE_GENERATOR_VERSION = '([^']+)'",
                               (ROOT / 'static/twin/bake/key_inputs.js').read_text(encoding='utf-8')).group(1)
         keys_moved = [g.get('atlasKey') for g in got] != [e.get('atlasKey') for e in expected]
