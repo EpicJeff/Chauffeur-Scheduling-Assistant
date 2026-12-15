@@ -105,6 +105,22 @@ const shared=drawSelectionCard(sharedHost,{refs,getPlan:()=>plan,getKit:()=>({})
 assert.equal(sharedHost.querySelector('[aria-label="Opening above"]').value,'headroom');
 assert.equal(sharedHost.querySelector('[aria-label="Opening above"]').disabled,true);
 assert.ok(sharedHost.querySelector('[aria-label="Head clearance"]').classList.contains('editor-warning'));
+// Exercise both non-warning readouts in the real shelf and selection cards.
+const savedStair=structuredClone(b.stairs[0]),savedLevels=b.levels;
+Object.assign(b.stairs[0],{from:[2,4],to:[14,4],width:3,style:'closed',opening:'headroom',rise_to:9,risers:15});
+b.levels=b.levels.map(l=>l.id==='L3'?{...l,elevation:18}:l);
+for(const [levels,expected] of [[b.levels,'6 ft 8 in'],[[b.levels[0]],'Unobstructed']]){
+ b.levels=levels;cards.draw({pieceId:'s',buildingId:'b'});
+ const shelfClearance=field('Head clearance');
+ assert.equal(shelfClearance.textContent,expected);assert.equal(shelfClearance.classList.contains('editor-warning'),false);
+ const host=document.createElement('section');document.body.append(host);
+ drawSelectionCard(host,{refs,getPlan:()=>plan,getKit:()=>({}),
+  selectionStore:{members:()=>refs,kinds:()=>new Map([['stair',refs]]),clear(){},set(){},narrow(){}},
+  canEdit:()=>false,ownSlot(){},applyBatch:assert.fail,report:assert.fail,onSaved(){},removeSelection(){}});
+ const selectionClearance=host.querySelector('[aria-label="Head clearance"]');
+ assert.equal(selectionClearance.textContent,expected);assert.equal(selectionClearance.classList.contains('editor-warning'),false);
+}
+b.levels=savedLevels;Object.assign(b.stairs[0],savedStair);
 delete b.stairs[0].opening;cards.draw({pieceId:'s',buildingId:'b'});
 assert.equal(field('Opening above').value,'full');
 assert.equal(selectionFields(plan,[{kind:'stair',id:'s',building:'b'}]).find(r=>r.key==='opening').value,'full');

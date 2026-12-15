@@ -3780,6 +3780,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
     };
     const porchFlatCeilings = new Map();
+    const ceilingStairHoles = (level, flatZ = level.elevation + level.ceiling) => {
+      const nextLevel = ordered.find(l => l.elevation > level.elevation);
+      // A flight reaching the next floor shares that slab's opening, even
+      // when a plenum separates the room ceiling from the floor above.
+      return (b.stairs || []).flatMap(s => stairHoles({ ...b, stairs: [s] }, {
+        elevation: nextLevel && s.rise_to >= nextLevel.elevation ? nextLevel.elevation : flatZ,
+      }));
+    };
     const drawFlatCeiling = (piece, pieceKind, fallbackId, level, floorZ, isPorch, captureOnly = false) => {
       const supports = ceilingSlabs.filter(s => s.level.elevation > level.elevation && s.elevation > floorZ)
         .sort((a, c) => a.elevation - c.elevation);
@@ -3803,9 +3811,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const lowestRoof = lowestSupportHeight(piece.polygon, roofSupports, [], floorZ);
         if (Number.isFinite(lowestRoof)) flatZ = Math.min(levelLine, lowestRoof);
       }
-      const nextLevel = ordered.find(l => l.elevation > level.elevation);
-      const stairZ = nextLevel && nextLevel.elevation < flatZ ? nextLevel.elevation : flatZ;
-      const cuts = stairHoles(b, { elevation: stairZ }).filter(h => h.every(p => contains(piece.polygon, p)));
+      const cuts = ceilingStairHoles(level, flatZ).filter(h => h.every(p => contains(piece.polygon, p)));
       for (const cover of unownedFlatCovers) {
         if (cover.poly.length >= 3) cuts.push(cover.poly);
       }
@@ -4159,7 +4165,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         // just inside the opening so it hides those faces without z-fighting.
         draw(local[cutLevel.id], stairHoleEdges(stairOpening(stair, .01, cut), floor - FLOOR_SLAB_FT, floor));
       }
-      if (stair.ceiling === 'sloped' && underUpper) {
+      const stacked = underUpper && (b.stairs || []).some(s => s.level === upper.id
+        && !['ghost', 'proposal'].includes(s.state) && polygonsOverlap(stairOpening(s), opening));
+      // The upper flight owns its volume and underside. Keep slab cut edges,
+      // but never run this flight's soffit or shaft closures through that one.
+      if (stair.ceiling === 'sloped' && underUpper && !stacked) {
         const roof = roofUndersideFor(upper, true, true);
         if (!ceilingCaps.has(roof)) ceilingCaps.set(roof, prepareCeilingCaps(roof));
         const { soffit, sides, foot } = stairwellSoffit(stair, lower.elevation + lower.ceiling,
@@ -4175,8 +4185,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (!ceilingCaps.has(roof)) ceilingCaps.set(roof, prepareCeilingCaps(roof));
         for (const [group, patch] of flatCeilingPatches({ polygon: opening }, supports,
           underUpper ? upper.elevation + upper.ceiling : 1e9, {
-            cuts: underUpper ? (roomCeilingCoverage.get(upper.id) || [])
-              .filter(c => boundsOverlap(c.bounds, openingBounds)).map(c => c.polygon) : [],
+            cuts: underUpper ? [...ceilingStairHoles(upper), ...(roomCeilingCoverage.get(upper.id) || [])
+              .filter(c => boundsOverlap(c.bounds, openingBounds)).map(c => c.polygon)] : [],
             fallbackGroup: local.roof, requireSupport: underUpper ? hasRoofOverLevel(upper) : true,
             floorZ: stair.rise_to, preparedCaps: ceilingCaps.get(roof),
           })) draw(group, patch);

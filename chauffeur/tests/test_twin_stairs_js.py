@@ -8,7 +8,7 @@ from twin_solid_normals import NORMAL_CHECKS
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRELUDE + NORMAL_CHECKS + r"""
 const THREE=await import(three);
-const {buildTwin,boxGeometry,polygon,stairHoles}=await import(file('static/twin/twin_generator.js'));
+const {buildTwin,buildingKey,boxGeometry,polygon,stairHoles}=await import(file('static/twin/twin_generator.js'));
 const {stairGeometry,doorwaySteps,headClearance}=await import(file('static/twin/twin_stairs.js'));
 const {stairOpening,HEADROOM_FT,FLOOR_SLAB_FT}=await import(file('static/twin/twin_ceilings.js'));
 const {buildAtlas}=await import(file('static/twin/bake/atlas.js'));
@@ -260,6 +260,8 @@ assert.equal(headClearance({...sb,levels:[sb.levels[0]],stairs:[lowerFlight]},lo
 const expectedUnder=9-11/12*Math.hypot(1,9/12);
 // Full opening removes the limiting slab, leaving the upper flight as the obstruction.
 const fullLower={...lowerFlight,opening:'full'};
+const sunkenAbove={...sb,levels:sb.levels.slice(0,2),rooms:[{id:'sunken',level:'L2',polygon:outline,floor_offset_ft:-.5}],stairs:[fullLower]};
+near(headClearance(sunkenAbove,fullLower),9-.5-FLOOR_SLAB_FT-nosingOffset,'sunken overhead slab lowers clearance');
 const flightOnly={...sb,levels:sb.levels.map(l=>({...l,outline:[]})),rooms:[]};
 near(headClearance({...flightOnly,stairs:[fullLower,upperFlight]},fullLower),expectedUnder);
 near(headClearance(sb,lowerFlight),HEADROOM_FT,'slab remains the limiting clearance of this headroom stack');
@@ -323,6 +325,12 @@ const windowTwin=await make(windowPlan);
 assert.equal((windowTwin.pieces.get('b:door')||[]).filter(o=>o.isMesh&&!o.layers.isEnabled(31)&&o.material.name==='floor').length,0,'generator draws no window steps');
 const key=p=>authoredGeometry(p);
 assert.notEqual(key(plan),key(edited));
+const headroomOnly=structuredClone(plan);headroomOnly.buildings[0].stairs[0].opening='headroom';
+const fullOnly=structuredClone(headroomOnly);fullOnly.buildings[0].stairs[0].opening='full';
+for(const [before,after] of [[plan,headroomOnly],[headroomOnly,fullOnly]]){
+ assert.notEqual(buildingKey(before,before.buildings[0],input.kit,'low'),buildingKey(after,after.buildings[0],input.kit,'low'),'opening-only edit invalidates building reuse');
+ assert.notEqual(key(before),key(after),'opening-only edit invalidates authored bake geometry');
+}
 const offset=structuredClone(plan);offset.buildings[0].rooms[1].floor_offset_ft=0;
 assert.notEqual(key(plan),key(offset));
 const atlas=(t,p)=>buildAtlas(t.root,p,{room:{density:1,page:512}}).key;

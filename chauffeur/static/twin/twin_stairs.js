@@ -47,8 +47,10 @@ export function headClearance(building, stair) {
     if (['ghost', 'proposal'].includes(level.state) || level.elevation <= start) continue;
     const hole = level.elevation <= stair.rise_to ? stairOpening(stair, 0, { start, elevation: level.elevation }) : [];
     const rooms = (building.rooms || []).filter(r => r.level === level.id && !['ghost', 'proposal'].includes(r.state));
-    const outlines = rooms.length ? rooms.map(r => r.polygon) : level.outline?.length ? [level.outline] : [];
-    for (const poly of outlines) if (poly?.length >= 3) measure(poly, () => level.elevation - FLOOR_SLAB_FT, hole.length ? [hole] : []);
+    const slabs = rooms.length ? rooms.map(r => ({ polygon: r.polygon, offset: r.floor_offset_ft || 0 }))
+      : level.outline?.length ? [{ polygon: level.outline, offset: 0 }] : [];
+    for (const slab of slabs) if (slab.polygon?.length >= 3)
+      measure(slab.polygon, () => level.elevation + slab.offset - FLOOR_SLAB_FT, hole.length ? [hole] : []);
   }
   for (const other of building.stairs || []) {
     if (other === stair || other.id && other.id === stair.id || ['ghost', 'proposal'].includes(other.state)) continue;

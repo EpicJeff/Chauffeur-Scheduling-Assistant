@@ -89,6 +89,55 @@ registerHooks({resolve(spec,ctx,next){return spec==='stair-roof-probe'?{url:file
  const anchor="    allEnvelope = combinedRoof('visibleRoof'); allRoofLayers = combinedRoof('roofLayers');";assert.ok(r.source.includes(anchor));
  return {...r,source:r.source.replace(anchor,anchor+'\n    globalThis.__stairRoofProbe(b,allRoofLayers,allSections);')};}});
 const probe=await import('stair-roof-probe');
+for(const ceiling of ['flat','sloped'])await test(`stacked_${ceiling}_leaves_upper_flight_volume_open`,async()=>{
+ const p=fixtureStair(),b=p.buildings[0],s=b.stairs[0];
+ Object.assign(s,{style:'closed',opening:'headroom',ceiling,rail:'none'});
+ b.levels.push({id:'L3',elevation:18,ceiling:9,outline:square(0,0,20)});
+ for(const r of b.rooms)r.polygon=square(0,0,20);
+ b.rooms.push({id:'r3',level:'L3',polygon:square(0,0,20)});
+ b.stairs.push({...s,id:'upperFlight',level:'L2',to_level:'L3',rise_to:18});
+ b.roof.sections[0].plate=27;b.roof.sections[0].level='L3';
+ const out=await build(p),ray=new THREE.Raycaster(new THREE.Vector3(10*.3048,15.5*.3048,-4*.3048),new THREE.Vector3(0,1,0));
+ const hits=ray.intersectObjects(rendered(out),false).filter(h=>h.object.userData.snapRanges?.some(r=>
+  r.pieceId===s.id&&r.kind==='stair'&&h.faceIndex*3>=r.start&&h.faceIndex*3<r.start+r.count));
+ assert.equal(hits.length,0,'upward ray on upper flight must not hit the lower flight');
+ // Clip actual ceiling/shaft triangles against the upper flight's open volume.
+ // This catches a crossing face even when its centroid lies outside the flight.
+ const clip=(poly,axis,bound,sign)=>poly.flatMap((v,i)=>{
+  const w=poly[(i+1)%poly.length],a=sign*(v[axis]-bound),c=sign*(w[axis]-bound),points=a>=0?[v]:[];
+  if(a*c<0)points.push(v.map((x,j)=>x+(w[j]-x)*a/(a-c)));return points;
+ });
+ const faces=tris(positionsFor(out,s.id,b.id));
+ assert.ok(faces.some(t=>t.every(v=>v[2]>=8.2-1e-4&&v[2]<=9+1e-4)&&area3D(t.flat())>1e-8),
+  'lower flight retains the L2 slab cut-edge finish');
+ for(const t of faces){
+  let poly=t;
+  for(const [axis,lo,hi] of [[0,2,14],[1,2.5,5.5],[2,9,18]]){
+   poly=clip(poly,axis,lo+1e-4,1);poly=clip(poly,axis,hi-1e-4,-1);
+  }
+  const clipped=poly.slice(1,-1).flatMap((v,i)=>[poly[0],v,poly[i+2]]).flat();
+  assert.ok(area3D(clipped)<1e-8,'lower ceiling/shaft must not cross upper flight volume');
+ }
+});
+for(const elevation of [10,11])await test(`room_ceiling_cut_matches_next_slab_at_${elevation}`,async()=>{
+ const p=fixtureStair(),b=p.buildings[0],s=b.stairs[0];
+ Object.assign(s,{style:'closed',opening:'headroom',rise_to:elevation});
+ b.levels[1].elevation=elevation;b.rooms[1].polygon=square(0,0,20);
+ b.roof.sections[0].plate=elevation+9;
+ const out=await build(p),ceilings=rendered(out).filter(o=>o.userData.part==='ceiling');
+ const roomHit=x=>new THREE.Raycaster(new THREE.Vector3(x*.3048,8*.3048,-4*.3048),new THREE.Vector3(0,1,0))
+  .intersectObjects(ceilings,false).find(h=>h.object.userData.snapRanges?.some(r=>r.pieceId==='r1'&&h.faceIndex*3>=r.start&&h.faceIndex*3<r.start+r.count));
+ for(const x of [3.71,4.11]){const hit=roomHit(x);assert.ok(hit,`room ceiling retained at x=${x}`);near(hit.point.y/.3048,9);}
+ const edge=stairOpening(s,0,{start:0,elevation})[0][0];
+ const cutVertices=tris(positionsFor(out,'r1',b.id,'room')).flat().filter(v=>v[0]>2&&v[0]<14.01&&v[1]>=2.5-1e-5&&v[1]<=5.5+1e-5);
+ near(Math.min(...cutVertices.map(v=>v[0])),edge);
+ const floors=piece(out,'r2').filter(o=>o.material.name==='floor');
+ const floorHit=x=>new THREE.Raycaster(new THREE.Vector3(x*.3048,(elevation+.1)*.3048,-4*.3048),new THREE.Vector3(0,-1,0),0,.2*.3048).intersectObjects(floors,false).length>0;
+ for(const [x,expected] of [[edge-.02,true],[edge+.02,false]]){
+  assert.equal(!!roomHit(x),expected,'room ceiling agrees with slab cut edge');
+  assert.equal(floorHit(x),expected,'actual upper slab agrees with ceiling edge');
+ }
+});
 await test('headroom_holes_and_trimmed_soffit_in_two_and_three_storeys',async()=>{
  const {HEADROOM_FT,FLOOR_SLAB_FT}=await import(file('static/twin/twin_ceilings.js'));
  const p=fixtureStair(),b=p.buildings[0],s=b.stairs[0];s.opening='headroom';s.style='closed';
