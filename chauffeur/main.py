@@ -8376,8 +8376,9 @@ def _twin_cleaner(object_id, *, draft=False):
 
 
 def _twin_cleaner_rooms(model, robot, *, available):
-    from services import ha_api, twin_ha, twin_objects, cleaner_adapters
-    floor_rooms = twin_objects.cleaner_rooms(model, robot)
+    from services import ha_api, twin_ha, twin_objects, cleaner_adapters, cleaner_floors
+    docks = cleaner_floors.robot_docks(model, robot)
+    floor_rooms = (cleaner_floors.floor_rooms(model, docks) if docks else twin_objects.cleaner_rooms(model, robot))
     context = {}
     mapped = None
     areas = []
@@ -8389,7 +8390,7 @@ def _twin_cleaner_rooms(model, robot, *, available):
             adapter = cleaner_adapters.adapter_for(eid, registry)
             support = adapter.clean_support(eid, states, registry)
             mapped = support['areas']
-            context = dict(registry=registry, states=states, adapter=adapter, support=support)
+            context = dict(registry=registry, states=states, adapter=adapter, support=support, areas=areas)
 
     def resolve(room):
         if available:
@@ -8419,6 +8420,35 @@ def _twin_cleaner_rooms(model, robot, *, available):
                           else 'Link this room to a Home Assistant area.'))
                 for room in floor_rooms if (room['building'], room['room']) not in served]
     return rooms, unmapped, context
+
+
+def _twin_cleaner_floor(model, robot, context):
+    from services import cleaner_floors, cleaner_adapters, twin_ha
+    docks = cleaner_floors.robot_docks(model, robot)
+    if not docks:
+        return None
+    if not context:
+        return dict(dock=next((d['dock'] for d in docks if d['home']), docks[0]['dock']),
+                    by='home', since=None, docks=docks)
+    eid = robot.get('vacuum_entity')
+    adapter, states, registry = (context[k] for k in ('adapter', 'states', 'registry'))
+    def resolve(area):
+        resolved = twin_ha.resolve_area(area, context['areas'])
+        return resolved if context['areas'] else resolved or area
+    maps = cleaner_floors.dock_maps(model, docks, cleaner_adapters._mapping(eid, registry), resolve)
+    area = adapter.current_area(eid, states, registry)
+    room_dock = next((d['dock'] for d in docks if area and any(
+        resolve(r['area_id']) == area for r in cleaner_floors.floor_rooms(model, [d]))), None)
+    signals = dict(room=(room_dock, adapter.current_area_at(eid, states, registry)) if room_dock else None,
+                   map=adapter.last_map(eid, states, registry), position=adapter.position_map(eid, states, registry))
+    with storage.db_lock:
+        memories = copy.deepcopy(storage.get_app_state('twin_cleaner_floors', {}))
+        memory = dict(memories.get(robot['id']) or {})
+        floor = cleaner_floors.resolve_floor(docks, maps, signals, memory)
+        if memory != memories.get(robot['id'], {}):
+            memories[robot['id']] = memory
+            storage.set_app_state('twin_cleaner_floors', memories)
+    return {**floor, 'docks': docks}
 
 
 @app.get('/api/house/twin/cleaners/{object_id}/rooms')
@@ -8457,7 +8487,32 @@ def twin_cleaner_rooms(object_id: str, request: Request, draft: bool = False):
         room.update(progress.get(room['area_id'], dict(state='not_yet', at=None)))
         room.update(can_clean=why is None, why=why)
     return dict(ha=available, supported=support['supported'], reason=support['reason'], rooms=rooms,
-                unmapped=unmapped, care=care, done=sum(r['state'] == 'done' for r in rooms), of=len(rooms))
+                unmapped=unmapped, care=care, done=sum(r['state'] == 'done' for r in rooms), of=len(rooms),
+                floor=_twin_cleaner_floor(model, robot, context))
+
+
+@app.post('/api/house/twin/cleaners/{object_id}/floor')
+def twin_cleaner_floor(object_id: str, request: Request, body: dict = Body(...), draft: bool = False):
+    _house_twin_check_preview(request, draft)
+    from services import ha_api, cleaner_floors, control_rules
+    model, robot = _twin_cleaner(object_id, draft=draft)
+    if not ha_api.is_available():
+        raise HTTPException(status_code=503, detail='Home Assistant is not connected.')
+    eid = robot.get('vacuum_entity')
+    if not eid:
+        raise HTTPException(status_code=400, detail='Link this robot to a Home Assistant vacuum.')
+    docks = cleaner_floors.robot_docks(model, robot)
+    dock = body.get('dock')
+    if not any(d['dock'] == dock for d in docks):
+        raise HTTPException(status_code=400, detail='Choose a dock linked to this robot.')
+    states = ha_api.get_states()
+    control_rules.guard(request, [eid], states={s['entity_id']: s for s in states})
+    with storage.db_lock:
+        at = datetime.now().astimezone().isoformat()
+        memories = copy.deepcopy(storage.get_app_state('twin_cleaner_floors', {}))
+        memories[object_id] = dict(dock=dock, at=at, by='picked')
+        storage.set_app_state('twin_cleaner_floors', memories)
+    return dict(floor=dict(dock=dock, by='picked', since=at, docks=docks))
 
 
 @app.get('/api/house/twin/cleaners/{object_id}/path')

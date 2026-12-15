@@ -532,6 +532,7 @@ RULES = [
     ('GET', '/api/house/twin/cleaners/{object_id}/rooms', WALL, None),
     ('GET', '/api/house/twin/cleaners/{object_id}/path', WALL, None),
     ('POST', '/api/house/twin/cleaners/{object_id}/clean', WALL, None),
+    ('POST', '/api/house/twin/cleaners/{object_id}/floor', WALL, None),
     ('GET', '/api/house/camera/{entity_id}', WALL_OR_SERVICE, None),
     ('GET', '/api/house/camera/{entity_id}/webrtc/config', WALL_OR_SERVICE, None),
     ('POST', '/api/house/camera/{entity_id}/webrtc', WALL_OR_SERVICE, None),

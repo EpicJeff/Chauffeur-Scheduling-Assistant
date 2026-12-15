@@ -15,21 +15,45 @@ for(const entry of cleanerEntries){
 const {selectionFields}=await import(file('static/twin/editor/selection_fields.js'));
 const fields=selectionFields(plan,[{kind:'item',pieceId:'v',buildingId:'b'}]);
 assert.ok(!fields.some(f=>f.key==='map_mirror'),'mirror has a card control, not a shelf field');
-assert.ok(fields.find(f=>f.key==='map_anchor').hint.includes('Link a dock'));
+assert.ok(!fields.some(f=>['map_anchor','map_rotation_deg','map_mirror'].includes(f.key)));
 assert.deepEqual(fields.find(f=>f.key==='vacuum_entity').entityDomains,['vacuum']);
 assert.equal(fields.find(f=>f.key==='vacuum_entity').parse(''),null);
 for(const kind of ['robot_vacuum','robot_mop']){
  const specs=window.twinObjectSchema.kinds[kind];assert.ok(!('skip_rooms' in specs));
  assert.equal(specs.dock.label,'Home dock');assert.deepEqual(Object.keys(specs).slice(0,2),['vacuum_entity','dock']);
 }
+const dockSpecs=window.twinObjectSchema.kinds.cleaner_dock;
+assert.deepEqual(Object.keys(dockSpecs),['robot','map_anchor','map_rotation_deg','map_mirror']);
+assert.deepEqual(dockSpecs.robot.kind,['robot_vacuum','robot_mop']);
+const dockFields=selectionFields(plan,[{kind:'item',pieceId:'d',buildingId:'b'}]);
+assert.deepEqual(dockFields.filter(f=>!['name','object_kind'].includes(f.key)).slice(0,3).map(f=>f.key),['robot','map_anchor','map_rotation_deg']);
+assert.deepEqual(dockFields.find(f=>f.key==='robot').choices.map(c=>c.value),['','v']);
+for(const kind of ['robot_vacuum','robot_mop'])for(const key of ['map_anchor','map_rotation_deg','map_mirror'])assert.ok(!(key in window.twinObjectSchema.kinds[kind]));
 assert.deepEqual(fields.filter(f=>!['name','object_kind'].includes(f.key)).slice(0,2).map(f=>f.key),['vacuum_entity','dock']);
 assert.ok(!fields.some(f=>f.key.startsWith('skip_rooms')));
 const {drawObjectShelf}=await import(file('static/twin/editor/object_shelf.js'));
 const host=document.createElement('div'),saved=[];let pending=Promise.resolve();
 globalThis.fetch=async()=>({ok:true,json:async()=>[]});
 drawObjectShelf(host,{kind:'item',piece:robot,building:plan.buildings[0]},{getPlan:()=>plan,canEdit:()=>true,queue:fn=>pending=pending.then(fn),op:async op=>saved.push(op),report:e=>{throw e;}});
+const dock=plan.buildings[0].items[1];
+for(const link of ['none','explicit','home','unlinked-ha','pinned']){
+ delete dock.robot;delete dock.map_anchor;delete robot.dock;robot.vacuum_entity='vacuum.v';
+ if(link==='explicit'||link==='unlinked-ha'||link==='pinned')dock.robot=robot.id;
+ if(link==='home')robot.dock=dock.id;
+ if(link==='unlinked-ha')delete robot.vacuum_entity;
+ if(link==='pinned')dock.map_anchor={x:1,y:2};
+ const expected=link==='none'?'Link a robot, then it pins itself when it docks.':
+  ['explicit','home'].includes(link)?'Pins itself the next time it docks with the house view open.':undefined;
+ assert.equal(selectionFields(plan,[{kind:'item',pieceId:'d',buildingId:'b'}]).find(f=>f.key==='map_anchor').hint,expected);
+ const shelf=document.createElement('div');
+ drawObjectShelf(shelf,{kind:'item',piece:dock,building:plan.buildings[0]},
+  {getPlan:()=>plan,canEdit:()=>true,queue:fn=>pending=pending.then(fn),op:async()=>{},report:e=>{throw e;}});
+ assert.equal(shelf.textContent.includes('pins itself')||shelf.textContent.includes('Pins itself'),!!expected);
+ if(expected)assert.ok(shelf.textContent.includes(expected));
+}
+delete dock.map_anchor;delete dock.robot;robot.vacuum_entity='vacuum.v';
 assert.equal(host.querySelector('[aria-label="Flip map left/right"]'),null);
-assert.ok(host.textContent.includes('Link a dock, then it pins itself'));
+assert.ok(!host.textContent.includes('Map anchor'));
 const shelfOrder=host.querySelectorAll('input,select,output,[data-library-slot]').map(n=>n.getAttribute('aria-label') || n.dataset.librarySlot).filter(n=>!['Object kind','Name'].includes(n));
 assert.deepEqual(shelfOrder.slice(0,2),['Linked HA robot','Home dock']);
 assert.equal(host.querySelector('[aria-label="Kitchen"]'),null);assert.ok(host.querySelector('[data-library-slot="Model"]'));

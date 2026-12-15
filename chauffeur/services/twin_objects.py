@@ -205,10 +205,10 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
             raise ValueError('Pitch and roll belong to free objects.')
         candidate[field] = validate(field, value, schema[field])
         if schema[field]['type'] == 'object_ref' and value is not None:
-            if not any(p.get('id') == value and kind(p) == schema[field]['kind']
+            if not any(p.get('id') == value and kind(p) in ref_kinds(schema[field])
                        and p.get('state') != 'ghost'
                        for p in placed_objects(plan if plan is not None else {'site': site or {}})):
-                raise ValueError('Choose a ' + schema[field]['kind'].replace('_', ' ') + ' on this site.')
+                raise ValueError(ref_error(schema[field]))
         if field in ('mirror_x', 'mirror_y') and not value:
             candidate.pop(field, None)
         if field == 'rotation':
@@ -251,6 +251,11 @@ def placed_objects(plan):
 
 
 def clear_deleted_docks(before, after):
+    removed_robots = {p.get('id') for p in placed_objects(before) if kind(p) in CLEANER_KINDS} - {
+        p.get('id') for p in placed_objects(after) if kind(p) in CLEANER_KINDS}
+    for piece in placed_objects(after):
+        if kind(piece) == 'cleaner_dock' and piece.get('robot') in removed_robots:
+            piece['robot'] = None
     removed_mowers = {p.get('id') for p in placed_objects(before) if kind(p) == 'mower'} - {
         p.get('id') for p in placed_objects(after) if kind(p) == 'mower'}
     for zone in _rows(after.get('site'), 'mow_zones'):
@@ -269,11 +274,32 @@ def clear_deleted_docks(before, after):
 
 
 def drop_legacy_cleaner_fields(plan):
-    """Retired manual room selections have no effect, including on old rounds."""
+    """Migrate old robot calibration once, including historical round loads."""
+    docks = {p['id']: p for p in placed_objects(plan) if kind(p) == 'cleaner_dock' and p.get('id')}
     for piece in placed_objects(plan):
         if kind(piece) in CLEANER_KINDS:
             piece.pop('skip_rooms', None)
+            dock = docks.get(piece['dock']) if piece.get('dock') else None
+            if dock is not None:
+                if not dock.get('robot') and piece.get('state') != 'ghost':
+                    dock['robot'] = piece.get('id')
+                if (piece.get('state') != 'ghost' and not dock.get('map_anchor')
+                        and any(piece.get(key) is not None for key in CLEANER_MAP_FIELDS)):
+                    dock.update({key: piece[key] for key in CLEANER_MAP_FIELDS if piece.get(key) is not None})
+            for key in CLEANER_MAP_FIELDS:
+                piece.pop(key, None)
     return plan
+
+
+CLEANER_MAP_FIELDS = ('map_anchor', 'map_rotation_deg', 'map_mirror')
+
+
+def ref_kinds(spec):
+    return spec['kind'] if isinstance(spec['kind'], list) else [spec['kind']]
+
+
+def ref_error(spec):
+    return 'Choose a ' + ' or '.join(k.replace('_', ' ') for k in ref_kinds(spec)) + ' on this site.'
 
 
 def validate_plan_mowers(plan):
@@ -285,16 +311,16 @@ def validate_plan_mowers(plan):
         twin_site_shapes.validate_mower_link(zone, plan)
     for piece in placed_objects(plan):
         validate_builtin(piece)
-        if kind(piece) not in ('mower', *CLEANER_KINDS):
+        if kind(piece) not in ('mower', 'cleaner_dock', *CLEANER_KINDS):
             continue
         for field, spec in SCHEMA['kinds'][kind(piece)].items():
             if field in piece:
                 value = validate(field, piece[field], spec)
                 if spec['type'] == 'object_ref' and value is not None:
-                    if not any(p.get('id') == value and kind(p) == spec['kind']
+                    if not any(p.get('id') == value and kind(p) in ref_kinds(spec)
                                and p.get('state') != 'ghost'
                                for p in placed_objects(plan)):
-                        raise ValueError('Choose a ' + spec['kind'].replace('_', ' ') + ' on this site.')
+                        raise ValueError(ref_error(spec))
 
 
 def cleaner_rooms(plan, robot):
