@@ -688,7 +688,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   // Older saved rows omit Drive's fuel/range bindings. Accept those pushes
   // even when the entity had no reading in the initial state response.
   const energyEntities = () => [...mappedEntities(view.energySources?.mapping), ...mappedEntities({cars:view.energySources?.cars})];
-  const robotEntities = () => [...Object.values(layout.mower_sources || {}), ...Object.values(layout.cleaner_sources || {})].flatMap(sources => Object.values(sources)).filter(Boolean);
+  const robotEntities = () => [...Object.values(layout.mower_sources || {}), ...Object.values(layout.cleaner_sources || {})].flatMap(sources => Object.values(sources).map(value=>typeof value==='string' ? value : value?.entity)).filter(Boolean);
   const waterEntities = () => waterDrives(view.plan).flatMap(({drive}) => [drive.entity, drive.sensor]).filter(Boolean);
   let waterStreamKey = JSON.stringify([...new Set(waterEntities())].sort());
   const syncWaterStream = () => {

@@ -1,6 +1,12 @@
 """Exercise cleaner scene, cards, requests and lifetime in the live Node rig."""
 from twin_live_node_rig import run
 DRIVER = r"""
+globalThis.coverageBuilds=0;globalThis.coverageAppends=0;
+registerHooks({load(url,ctx,next){
+ const result=next(url,ctx);
+ if(url.endsWith('/cleaner_track.js'))return {...result,source:String(result.source).replace("if(!Number.isFinite(cellFt)","globalThis.coverageBuilds++;if(!Number.isFinite(cellFt)").replace('for(const b of points){','globalThis.coverageAppends+=points.length;for(const b of points){')};
+ return result;
+}});
 const {mountCleaners}=await import(file('static/twin/live/cleaners.js'));
 const t=await rig({devices:[],layoutExtra:{cleaner_sources:{v:{vacuum:'vacuum.demo',battery:'sensor.battery'}}},extraStates:{'vacuum.demo':{state:'docked',attributes:{supported_features:20}},'sensor.battery':{state:'83'}}});
 let controller;
@@ -58,13 +64,15 @@ try {
  window.chfBase='/ingress/demo/';
  const api=async(url,opts)=>{calls.push({url,opts});return {ok:!opts?.body,json:async()=>opts?.body ? {detail:'The robot is busy.'} : info};};
  globalThis.fetch=window.chfControlFetch=api;
- u.layout.cleaner_sources={v:{vacuum:'vacuum.demo',battery:'sensor.charge'}};
+ u.layout.cleaner_sources={v:{vacuum:'vacuum.demo',battery:'sensor.charge',position:{entity:'device_tracker.hidden_pose',x:['x_mm'],y:['y_mm'],unit_m:.001,mirror:null}}};
  u.view.levels={snapshot:()=>({level:'floor',building:'b',floor:'L1'}),tap:()=>{}};
  u.layout.rooms[0].polygon_world=b.rooms[0].polygon;
  u.live=await liveModule.mountLive(u.view,{api:u.api});
  assert.ok(document.querySelector('[data-mode="cleaning"]'));
  assert.ok(stream);stream.onmessage({data:JSON.stringify({entity_id:'sensor.charge',state:{state:'87',attributes:{}}})});await wait(0);
  assert.equal(u.live.peek()['sensor.charge'].state,'87');
+ stream.onmessage({data:JSON.stringify({entity_id:'device_tracker.hidden_pose',state:{state:'not_home',attributes:{x_mm:1,y_mm:2}}})});await wait(0);
+ assert.equal(u.live.peek()['device_tracker.hidden_pose'].attributes.x_mm,1,'descriptor entity absent from devices and first snapshot accepts SSE');
  u.live.setMode('all');await wait(0);u.view.render();
  assert.ok(document.querySelector('.twin-climate-labels').textContent.includes('Heating'),'All keeps the climate label');
  const washes=[];u.view.scene.traverse(o=>{if(o.userData.lightWash)washes.push(o);});
@@ -170,13 +178,13 @@ try {
  let prevented;const observer=e=>{prevented=e.defaultPrevented;};m.canvas.addEventListener('pointerup',observer);
  await m.tapAt([100,100]);assert.equal(prevented,false,'skipped floor tap is not consumed');
  // An authored proxy hit must resolve the floor below the moved robot.
- m.view.pick=()=>({kind:'item',building:'b',id:'a'});
+ m.view.pick=(x,y,options)=>options?.skipIds?.includes('a')?{kind:'room',building:'b',id:'r'}:{kind:'item',building:'b',id:'a'};
  m.view.pickAll=()=>[{kind:'item',building:'b',id:'a'},{kind:'room',building:'b',id:'r'}];
  multi.close();await m.tapAt([100,100]);
  assert.equal(prevented,true,'stale proxy falls through to room selection');
  assert.ok(document.querySelector('[data-cleaner-room][aria-pressed="true"]'));
  assert.ok(document.querySelector('[data-cleaner-card="a"]'));
- m.view.pickAll=()=>[{kind:'item',building:'b',id:'a'},{kind:'ground'}];
+ m.view.pick=(x,y,options)=>options?.skipIds?.includes('a')?{kind:'ground'}:{kind:'item',building:'b',id:'a'};
  await m.tapAt([100,100]);assert.ok(document.querySelector('[data-cleaner-card="a"]').hidden,'stale proxy falls through to close over ground');
  m.canvas.removeEventListener('pointerup',observer);
  assert.deepEqual(domErrors,[]);console.log('ok mode gating, unions, robot switching, timers and allocation-free stable frames');
@@ -241,7 +249,7 @@ try {
     });
    };
    // Like the viewer's floorSlabDist pass, prefer an item over the room's enclosing box.
-   r.view.pick=(x,y)=>{const hits=r.view.pickAll(x,y);return hits.find(h=>h.kind==='item') || hits[0];};
+   r.view.pick=(x,y,options)=>{const hits=r.view.pickAll(x,y).filter(h=>!options?.skipIds?.includes(h.id));return hits.find(h=>h.kind==='item') || hits[0];};
    assert.equal(r.view.pick(...authoredPixel).id,'v','tap hits the actual authored robot proxy');
    await r.tapAt(authoredPixel);
    assert.ok(document.querySelector('[data-cleaner-room][aria-pressed="true"]'),'authored proxy area selects the real floor below');
@@ -254,5 +262,137 @@ try {
   }finally{c?.stop();r.cleanup();}
  }
 }finally{GLTFLoader.prototype.loadAsync=originalLoad;}
+
+// Position controller: live movement, fixed/guessed coverage, pin and floor fix.
+const v=await rig({devices:[],layoutExtra:{can_edit_house:true,cleaner_sources:{v:{position:{entity:'device_tracker.p',x:['x_mm'],y:['y_mm'],unit_m:.001,mirror:false}}}},extraStates:{'vacuum.v':{state:'docked',last_changed:new Date(Date.now()-180000).toISOString()},'device_tracker.p':{attributes:{x_mm:0,y_mm:0},last_updated:new Date().toISOString()}}});
+let moving;
+try{
+ const b=v.view.plan.buildings[0];b.items=[{id:'v',object_kind:'robot_vacuum',vacuum_entity:'vacuum.v',dock:'d',map_anchor:{x:0,y:0},map_rotation_deg:170,host:{floor:'r',u:.1,v:.1}}, {id:'d',object_kind:'cleaner_dock',asset:'builtin-cleaner-dock',host:{floor:'r',u:.5,v:.5}}];
+ const robot=new THREE.Group(),dock=new THREE.Group();robot.userData.pieceId='v';dock.userData.pieceId='d';dock.position.y=4;v.view.scene.add(robot,dock);
+ let time=Date.now(),edits=[],pathCalls=0;const timers=new Map();let n=0;
+ const request=async path=>{if(path.includes('/path')){pathCalls++;return {points:[]};}return {ha:true,supported:true,rooms:[{building:'b',room:'r',name:'Room',state:'not_yet'}]};};
+ moving=mountCleaners({view:v.view,live:v.live,now:()=>time,request,edit:async op=>{edits.push(op);return {};},schedule:(fn,ms)=>{timers.set(++n,{fn,ms});return n;},cancel:id=>timers.delete(id)});
+ moving.draw(new Set());await wait(0);assert.ok(pathCalls>0,'fetches path on mount even with mode off');
+ const park=robot.getWorldPosition(new THREE.Vector3()).clone();
+ v.states['vacuum.v']={state:'cleaning'};v.states['device_tracker.p']={attributes:{x_mm:1000,y_mm:0},last_updated:new Date(time).toISOString()};await v.live.refresh();moving.update(new Set());moving.draw(new Set());await wait(0);
+ assert.equal(moving.pose('v').tracking,true);assert.ok(Math.abs(robot.getWorldPosition(new THREE.Vector3()).y-4)<1e-6,'tracking uses floor, never terrain');
+ const first=robot.getWorldPosition(new THREE.Vector3()).clone();time+=1000;
+ v.states['device_tracker.p']={attributes:{x_mm:2000,y_mm:0},last_updated:new Date(time).toISOString()};await v.live.refresh();moving.update(new Set());moving.draw(new Set());time+=500;moving.draw(new Set());
+ const halfway=robot.getWorldPosition(new THREE.Vector3());assert.ok(Math.abs(halfway.x-(first.x+Math.cos(170*Math.PI/180)*.5))<1e-5,'glides half the metre step');
+ const heading=robot.rotation.y,bufferBefore= v.view.scene.children.find(o=>o.userData.cleanerPath==='v').geometry.attributes.position.array,buildsBefore=coverageBuilds;
+ const tick=[...timers.entries()].find(([,t])=>t.ms===60000);timers.delete(tick[0]);tick[1].fn();await wait(0);moving.draw(new Set());
+ assert.ok(robot.getWorldPosition(new THREE.Vector3()).distanceTo(halfway)<1e-6,'60s reload preserves in-flight glide');assert.equal(robot.rotation.y,heading,'60s reload preserves heading');
+ assert.equal(coverageBuilds,buildsBefore,'unchanged reload never rebuilds coverage');
+ assert.equal(v.view.scene.children.find(o=>o.userData.cleanerPath==='v').geometry.attributes.position.array,bufferBefore);
+ time+=500;moving.draw(new Set());
+ const line=v.view.scene.children.find(o=>o.userData.cleanerPath==='v');assert.ok(line);assert.equal(line.visible,false);
+ moving.draw(new Set(['cleaning']));assert.equal(line.visible,true);assert.ok(line.geometry.drawRange.count>0);
+ moving.open('v');await wait(0);let card=document.querySelector('[data-cleaner-card="v"]');
+ const button=text=>[...card.querySelectorAll('button')].find(n=>n.textContent===text);
+ assert.ok(button('Fix position'));assert.ok(!button('Fix position').disabled);
+ const revisionBefore=moving.revision,chipBefore=card.querySelector('[data-cleaner-room]');
+ time+=1000;v.states['device_tracker.p']={attributes:{x_mm:2050,y_mm:0},last_updated:new Date(time).toISOString()};await v.live.refresh();moving.update(new Set(['cleaning']));moving.draw(new Set(['cleaning']));
+ assert.equal(moving.revision,revisionBefore,'position-only fix leaves revision intact');assert.equal(card.querySelector('[data-cleaner-room]'),chipBefore,'position-only fix preserves card DOM');
+ const observed=robot.getWorldPosition(new THREE.Vector3()),origin={x:park.x/FT,y:-park.z/FT};
+ const dx=observed.x/FT-origin.x,dy=-observed.z/FT-origin.y;
+ let wrong=true;v.view.pick=(x,y,options)=>{if(options)assert.ok(options.skipIds.includes('v'));return {kind:'room',building:'b',id:'r',part:'floor',point:[(origin.x-dy)*FT,wrong?8:4,-(origin.y+dx)*FT]};};
+ await press(button('Fix position'));await v.tapAt([100,100]);assert.equal(edits.length,0,'upper floor tap refused');
+ wrong=false;await v.tapAt([100,100]);await wait(0);assert.equal(edits.at(-1).op,'set_object');assert.ok(Math.abs(edits.at(-1).properties.map_rotation_deg+100)<1e-5,'170+90 wraps to -100');assert.equal(edits.at(-1).properties.map_mirror,false);
+ const initialBuffer=line.geometry.attributes.position.array;
+ for(let i=0;i<260;i++){time+=1000;v.states['device_tracker.p']={attributes:{x_mm:2100+i*100,y_mm:0},last_updated:new Date(time).toISOString()};await v.live.refresh();moving.update(new Set(['cleaning']));moving.draw(new Set(['cleaning']));if(i===0)assert.equal(line.geometry.attributes.position.array,initialBuffer,'append reuses buffer while capacity remains');}
+ assert.equal(line.geometry.attributes.position.count,512,'full buffer doubles once');assert.ok(line.geometry.drawRange.count>256);
+ moving.draw(new Set(['cleaning']));time+=120001;moving.draw(new Set(['cleaning']));card=document.querySelector('[data-cleaner-card="v"]');assert.ok(card.textContent.includes('Position stale'));
+ v.states['vacuum.v']={state:'paused'};await v.live.refresh();moving.update(new Set(['cleaning']));await wait(0);moving.draw(new Set(['cleaning']));
+ card=document.querySelector('[data-cleaner-card="v"]');
+ v.states['vacuum.v']={state:'cleaning'};await v.live.refresh();moving.update(new Set(['cleaning']));await wait(0);moving.draw(new Set(['cleaning']));
+ assert.ok(card.textContent.includes('Position stale'),'history reload never refreshes an old live fix');
+ v.states['vacuum.v']={state:'docked',last_changed:new Date(time-180000).toISOString()};await v.live.refresh();moving.update(new Set());moving.draw(new Set());assert.equal(moving.pose('v').tracking,false);assert.ok(robot.getWorldPosition(new THREE.Vector3()).distanceTo(park)<1e-5);
+ const parkedMode=new Set();moving.draw(parkedMode);
+ const label=document.querySelector('[data-cleaner-label="v"]'),style=label.style;let writes=0,transforms=0;
+ label.style=new Proxy(style,{set(target,key,value){writes++;target[key]=value;return true;}});
+ const updateMatrix=robot.updateMatrix;robot.updateMatrix=function(){transforms++;return updateMatrix.call(this);};
+ for(let i=0;i<120;i++)moving.draw(parkedMode);
+ assert.equal(writes,0,'parked stable frames never project labels or write DOM styles');assert.equal(transforms,0,'parked stable frames do not place the model again');
+ robot.updateMatrix=updateMatrix;label.style=style;
+ const nextDay=new Date(time);nextDay.setHours(24,0,0,1);time=nextDay.getTime();moving.draw(parkedMode);await wait(0);assert.equal(line.geometry.drawRange.count,0,'path clears at local midnight');
+
+ moving.stop();moving=null;assert.ok(!line.parent);
+ // Automatic pin attempts survive failed saves, and a child cannot pin.
+ delete b.items[0].map_anchor;delete b.items[0].map_rotation_deg;edits=[];
+ moving=mountCleaners({view:v.view,live:v.live,now:()=>time,request,edit:async op=>{edits.push(op);throw new Error('retry by hand');},schedule:(fn,ms)=>{timers.set(++n,{fn,ms});return n;},cancel:id=>timers.delete(id)});
+ moving.update(new Set());await wait(0);moving.update(new Set());await wait(0);assert.equal(edits.length,1);assert.equal(edits[0].op,'pin_cleaner_map');assert.equal(edits[0].auto,true);
+ moving.open('v');await wait(0);card=document.querySelector('[data-cleaner-card="v"]');assert.ok(card.textContent.includes('Position not fixed yet'));
+
+ moving.stop();moving=null;
+ // A parent waits for an older pre-dock position to settle; read-only viewers never pin.
+ const child={layout:()=>({...v.live.layout(),can_edit_house:false}),peek:()=>v.live.peek(),stale:()=>false};edits=[];
+ moving=mountCleaners({view:v.view,live:child,now:()=>time,request,edit:async op=>edits.push(op)});moving.update(new Set());await wait(0);moving.open('v');await wait(0);
+ card=document.querySelector('[data-cleaner-card="v"]');assert.equal([...card.querySelectorAll('button')].some(n=>['Pin to dock','Flip map','Fix position'].includes(n.textContent)),false);assert.equal(edits.length,0);moving.stop();moving=null;
+ v.states['vacuum.v']={state:'docked',last_changed:new Date(time).toISOString()};v.states['device_tracker.p']={attributes:{x_mm:0,y_mm:0},last_updated:new Date(time-5000).toISOString()};await v.live.refresh();timers.clear();
+ moving=mountCleaners({view:v.view,live:v.live,now:()=>time,request,edit:async op=>{edits.push(op);throw new Error('keep failed attempt');},schedule:(fn,ms)=>{timers.set(++n,{fn,ms});return n;},cancel:id=>timers.delete(id)});
+ moving.update(new Set());await wait(0);assert.equal(edits.length,0);const settle=[...timers.values()].find(t=>t.ms===120000);assert.ok(settle);time+=120001;timers.clear();settle.fn();await wait(0);moving.update(new Set());assert.equal(edits.length,1);
+ assert.deepEqual(domErrors,[]);console.log('ok live glide, floor height, buffer growth, mode, stale, midnight, parent settle pin and wrapped fix');
+}finally{moving?.stop();v.cleanup();}
+
+// Hosted level resolution, mirror controls, frame invalidation and ordered paths.
+for(const hostKind of ['floor','ceiling','wall','roof']){
+ const h=await rig({devices:[],layoutExtra:{can_edit_house:true,cleaner_sources:{v:{position:{entity:'device_tracker.h',x:['x_mm'],y:['y_mm'],unit_m:.001,mirror:null}}}}});h.live.stop();let c;
+ try{
+  const b=h.view.plan.buildings[0];b.rooms[0].level='L1';b.rooms[0].polygon=[[0,0],[20,0],[20,20],[0,20]];
+  b.walls=[{id:'w',level:'L1',from:[0,0],to:[20,0]}];b.roofs=[{id:'roof',level:'L1',area:[[0,0],[20,0],[20,20],[0,20]]}];
+  const dockHost=hostKind==='wall'?{wall:'w',at:0,z:0}:hostKind==='roof'?{roof:'roof',edge:0,at:0}:{[hostKind]:'r',u:0,v:0};
+  b.items=[{id:'v',object_kind:'robot_vacuum',vacuum_entity:'vacuum.h',dock:'d',map_anchor:{x:0,y:0},map_rotation_deg:0,host:{floor:'r',u:0,v:0}},{id:'d',object_kind:'cleaner_dock',host:dockHost}];
+  const robot=new THREE.Group(),dock=new THREE.Group();robot.userData.pieceId='v';dock.userData.pieceId='d';h.view.scene.add(robot,dock);
+  let time=Date.now(),history=[],fail=false,pending=[],edits=[];
+  let snapshot={'vacuum.h':{state:'cleaning'},'device_tracker.h':{attributes:{x_mm:0,y_mm:0},last_updated:new Date(time).toISOString()}};
+  const layout={available:true,can_edit_house:true,cleaner_sources:h.layout.cleaner_sources};
+  const live={layout:()=>layout,peek:()=>snapshot,stale:()=>false};
+  const request=async path=>{if(path.includes('/path')){if(fail)throw Error('Path offline');return {points:history};}return {ha:true,rooms:[{building:'b',room:'r',name:'Room',state:'not_yet'}]};};
+  const edit=async op=>{edits.push(op);if(op.properties)Object.assign(b.items[0],op.properties);h.host.dispatchEvent(new Event('twinrebuilt'));return {};};
+  c=mountCleaners({view:h.view,live,now:()=>time,request,edit,schedule:fn=>{pending.push(fn);return fn;},cancel:fn=>pending=pending.filter(f=>f!==fn)});
+  const mode=new Set(['cleaning']);c.draw(mode);await wait(0);c.open('v');await wait(0);c.draw(mode);
+  assert.equal(robot.getWorldPosition(new THREE.Vector3()).y,0,'moving height excludes generic dock lift');
+  const initialLine=h.view.scene.children.find(o=>o.userData.cleanerPath==='v'),version=initialLine.geometry.attributes.position.version;
+  assert.equal(initialLine.geometry.drawRange.count,1);assert.equal(initialLine.visible,false,'one-point line is hidden');
+  for(let i=0;i<120;i++)c.draw(mode);assert.equal(initialLine.geometry.attributes.position.version,version,'stationary tracking does not upload the path again');
+  const card=document.querySelector('[data-cleaner-card="v"]'),button=text=>[...card.querySelectorAll('button')].find(n=>n.textContent===text);
+  assert.ok(card.textContent.includes('Position not fixed yet'),'guessed mirror remains unfixed');assert.ok(!button('Flip map').disabled);
+  assert.equal(c.room({building:'b',room:'r'}).label,'Room \u00b7 not yet',hostKind+' serves its hosted level');
+  await press(button('Flip map'));await wait(0);assert.deepEqual(edits.at(-1).properties,{map_mirror:true,map_rotation_deg:0});
+  await press(button('Flip map'));await wait(0);assert.deepEqual(edits.at(-1).properties,{map_mirror:false,map_rotation_deg:0});
+  // Rebuild followed by open immediately resumes tracking, before a new poll.
+  h.host.dispatchEvent(new Event('twinlevelrebuilt'));c.open('v');assert.equal(c.pose('v').tracking,true);
+  await wait(0);await press(button('Fix position'));
+  const origin=robot.getWorldPosition(new THREE.Vector3());
+  h.view.pick=()=>({kind:'room',building:'b',id:'r',surface:'floor',point:[origin.x+2,0,origin.z]});
+  const saved=edits.length;await h.tapAt([100,100]);assert.equal(edits.length,saved,'observed position at dock refuses calibration');
+  assert.ok(card.textContent.includes('Move the robot away from its dock before fixing its position.'));assert.ok(button('Cancel'),'refusal stays in fixing mode');
+  // Move away; a tap at the dock still refuses, then a valid tap succeeds.
+  time+=1000;snapshot={...snapshot,'device_tracker.h':{attributes:{x_mm:2000,y_mm:0},last_updated:new Date(time).toISOString()}};c.draw(mode);time+=1000;c.draw(mode);
+  h.view.pick=()=>({kind:'room',building:'b',id:'r',surface:'floor',point:origin.toArray()});await h.tapAt([100,100]);assert.equal(edits.length,saved);
+  h.view.pick=()=>({kind:'room',building:'b',id:'r',surface:'floor',point:[origin.x+2,0,origin.z]});await h.tapAt([100,100]);await wait(0);assert.equal(edits.length,saved+1,hostKind+' accepts same-level floor fix');
+  assert.equal(edits.at(-1).properties.map_mirror,false);
+  // No grid creation or append is allowed while rotation is a guess.
+  b.items[0].map_rotation_deg=null;h.host.dispatchEvent(new Event('twinrebuilt'));const builds=coverageBuilds,appends=coverageAppends;c.draw(mode);await wait(0);
+  time+=1000;snapshot={...snapshot,'device_tracker.h':{attributes:{x_mm:3000,y_mm:0},last_updated:new Date(time).toISOString()}};c.draw(mode);
+  assert.equal(coverageBuilds,builds);assert.equal(coverageAppends,appends);
+  const line=h.view.scene.children.find(o=>o.userData.cleanerPath==='v');
+  const assertTail=()=>{const pose=c.pose('v'),attr=line.geometry.attributes.position,i=line.geometry.drawRange.count-1;assert.ok(Math.abs(attr.getX(i)/FT-pose.x)<1e-5 && Math.abs(-attr.getZ(i)/FT-pose.y)<1e-5,'tail follows glided robot');};
+  c.draw(mode);assertTail();time+=500;c.draw(mode);assertTail();
+  // History can arrive after live fixes; merge by time and preserve the live tail.
+  const refresh=async()=>{const fn=pending.shift();assert.ok(fn);fn();await wait(0);c.draw(mode);};
+  history=[[time-3500,0,0],[time-2500,1,0],[time-1500,2,0]];await refresh();assert.equal(line.geometry.drawRange.count,4);assertTail();
+  const attr=line.geometry.attributes.position;assert.ok(attr.getX(1)>attr.getX(0),'history points ordered before live tail');
+  fail=true;await refresh();assert.ok(card.textContent.includes('Path offline'));
+  fail=false;await refresh();assert.ok(!card.textContent.includes('Path offline'),'successful path read clears stale error');
+  history[1][1]=1.5;await refresh();assert.ok(Math.abs(line.geometry.attributes.position.getX(1)-1.5)<1e-5,'changed earlier history rebuilds geometry');
+  const currentBuilds=coverageBuilds,currentBuffer=line.geometry.attributes.position.array;
+  history.push([time+500,4,0]);await refresh();assert.equal(line.geometry.drawRange.count,5);assertTail();assert.equal(line.geometry.attributes.position.array,currentBuffer);assert.equal(coverageBuilds,currentBuilds,'tail-only history appends without frame rebuild');
+  // Empty and one-point paths are never visible draws.
+  const nextDay=new Date(time);nextDay.setHours(24,0,0,1);time=nextDay.getTime();history=[];c.draw(mode);await wait(0);c.draw(mode);assert.equal(line.visible,false);
+  assert.deepEqual(domErrors,[]);console.log('ok hosted '+hostKind+', mirror, dock refusal, rebuild/open, coverage gating, ordered live tail and errors');
+ }finally{c?.stop();h.cleanup();}
+}
+
 """
 if __name__ == '__main__': raise SystemExit(run(DRIVER))

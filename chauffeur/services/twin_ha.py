@@ -189,7 +189,7 @@ def mower_sources(model, catalogue, *, states=None):
 def cleaner_sources(model, catalogue, states=None):
     """Authored vacuum links and same-device battery sensors, also offline."""
     from services import twin_objects
-    out = {p['id']: dict(vacuum=p.get('vacuum_entity'), battery=None)
+    out = {p['id']: dict(vacuum=p.get('vacuum_entity'), battery=None, position=None)
            for p in twin_objects.placed_objects(model)
            if twin_objects.kind(p) in twin_objects.CLEANER_KINDS and p.get('state') != 'ghost'}
     if not out or not catalogue or not catalogue.get('available'):
@@ -201,8 +201,15 @@ def cleaner_sources(model, catalogue, states=None):
             states = {}
     elif not isinstance(states, dict):
         states = {s['entity_id']: s for s in states}
+    from services import cleaner_adapters
+    try:
+        registry = ha_api.get_entity_registry() or []
+    except Exception:
+        registry = []
     for source in out.values():
         eid = source['vacuum']
+        if eid:
+            source['position'] = cleaner_adapters.adapter_for(eid, registry).position_source(eid, states, registry)
         device = next((d for d in (catalogue.get('devices') or []) if eid and
                        (d.get('entity_id') == eid or eid in (d.get('entities') or []))), None)
         if device:

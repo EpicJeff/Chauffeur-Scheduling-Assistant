@@ -42,6 +42,12 @@ assert.equal(C.disabledReason(info,picked),'');
 assert.equal(C.disabledReason({...info,rooms:[{...kitchen,can_clean:false,why:'Link the room.'},hall]},picked),'Link the room.');
 assert.equal(C.disabledReason(info,[['b','gone']]),'This robot does not serve that room.');
 assert.ok(C.supports({attributes:{supported_features:20}},4));assert.ok(C.supports({attributes:{supported_features:20}},16));assert.ok(!C.supports({},4));
+const merged=C.mergePathDone([{building:'b',room:'x',state:'not_yet'},{building:'b',room:'y',state:'now'},{building:'b',room:'z',state:'done',at:'server'}],{'["b","x"]':.6,'["b","y"]':1,'["b","z"]':1},.6,'path');
+assert.equal(merged[0].state,'done');assert.equal(merged[0].at,'path');assert.equal(merged[1].state,'now');assert.equal(merged[2].at,'server');
+const sort=Array.prototype.sort;
+try{Array.prototype.sort=function(compare){if(this.length===2 && this[0].at==='bad')assert.equal(compare(this[0],this[1]),0);return sort.call(this,compare);};
+ C.roomSummary(new Map([['x',{rooms:[{...kitchen,at:'bad'},{...kitchen,at:'bad'}]}]]),'b','k');
+}finally{Array.prototype.sort=sort;}
 console.log('ok cleaning room logic');
 """
 if __name__ == '__main__': raise SystemExit(run(DRIVER))

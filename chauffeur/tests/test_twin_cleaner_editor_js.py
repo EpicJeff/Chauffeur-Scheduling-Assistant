@@ -5,7 +5,7 @@ window.twinObjectSchema=JSON.parse(readFileSync(root+'/static/twin/object_schema
 const {cleanerEntries}=await import(file('static/twin/live/cleaner_models.js'));
 const {itemOperation}=await import(file('static/twin/editor/library.js'));
 const room={id:'r',name:'Kitchen',level:'l',polygon:[[0,0],[10,0],[10,10],[0,10]]};
-const robot={id:'v',object_kind:'robot_vacuum',asset:'builtin-robot-vacuum',host:{floor:'r',u:.5,v:.5},skip_rooms:['up']};
+const robot={id:'v',object_kind:'robot_vacuum',asset:'builtin-robot-vacuum',vacuum_entity:'vacuum.v',host:{floor:'r',u:.5,v:.5},skip_rooms:['up']};
 const plan={buildings:[{id:'b',rooms:[room,{id:'up',name:'Study',level:'upper'}],items:[robot,{id:'d',object_kind:'cleaner_dock',name:'Home'}]}],site:{}};
 for(const entry of cleanerEntries){
  const op=itemOperation({building:plan.buildings[0],piece:room,kind:'room',point:[5,5,0],surface:'floor'},entry);
@@ -14,6 +14,8 @@ for(const entry of cleanerEntries){
 }
 const {selectionFields}=await import(file('static/twin/editor/selection_fields.js'));
 const fields=selectionFields(plan,[{kind:'item',pieceId:'v',buildingId:'b'}]);
+assert.ok(!fields.some(f=>f.key==='map_mirror'),'mirror has a card control, not a shelf field');
+assert.ok(fields.find(f=>f.key==='map_anchor').hint.includes('Link a dock'));
 assert.deepEqual(fields.find(f=>f.key==='vacuum_entity').entityDomains,['vacuum']);
 assert.equal(fields.find(f=>f.key==='vacuum_entity').parse(''),null);
 const skips=fields.filter(f=>f.key.startsWith('skip_rooms.'));assert.equal(skips.length,2);
@@ -23,6 +25,8 @@ const {drawObjectShelf}=await import(file('static/twin/editor/object_shelf.js'))
 const host=document.createElement('div'),saved=[];let pending=Promise.resolve();
 globalThis.fetch=async()=>({ok:true,json:async()=>[]});
 drawObjectShelf(host,{kind:'item',piece:robot,building:plan.buildings[0]},{getPlan:()=>plan,canEdit:()=>true,queue:fn=>pending=pending.then(fn),op:async op=>saved.push(op),report:e=>{throw e;}});
+assert.equal(host.querySelector('[aria-label="Flip map left/right"]'),null);
+assert.ok(host.textContent.includes('Link a dock, then it pins itself'));
 const checkbox=host.querySelector('[aria-label="Kitchen"]');assert.equal(checkbox.type,'checkbox');checkbox.checked=true;checkbox.dispatchEvent(new Event('change'));await pending;
 assert.deepEqual(saved.pop().properties,{skip_rooms:['up','r']});assert.ok(host.querySelector('[data-library-slot="Model"]'));
 for(const tool of ['add-robot-vacuum','add-robot-mop','add-cleaner-dock'])for(const path of ['static/twin/editor/draw.js','static/twin/editor/library.js','static/twin/editor/icons.js','static/twin/editor/scene_tools.js'])assert.ok(readFileSync(root+'/'+path,'utf8').includes(tool),tool+' '+path);

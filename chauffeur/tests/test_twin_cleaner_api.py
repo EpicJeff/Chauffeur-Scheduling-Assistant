@@ -32,6 +32,54 @@ class CleanerAPI(unittest.TestCase):
         self.addCleanup(patch.stopall)
         self.url = '/api/house/twin/cleaners/robot/'
 
+    def test_attribute_history_cache_keeps_attributes_and_retries_failures(self):
+        rows = [[dict(last_updated='2026-12-14T10:00:00Z', attributes={'x_mm':1, 'y_mm':2})]]
+        with patch.object(ha_api, '_attribute_history_cache', {}), patch.object(ha_api, '_request', return_value=rows) as request:
+            value = ha_api.get_attribute_history('device_tracker.pose', '2026-12-14T00:00:00Z')
+            self.assertEqual(value, rows[0])
+            self.assertNotIn('no_attributes', request.call_args.kwargs['params'])
+            self.assertNotIn('minimal_response', request.call_args.kwargs['params'])
+            self.assertEqual(request.call_args.kwargs['params']['significant_changes_only'], '0')
+            ha_api.get_attribute_history('device_tracker.pose', '2026-12-14T00:00:00Z')
+            self.assertEqual(request.call_count, 1)
+        with patch.object(ha_api, '_attribute_history_cache', {}), patch.object(ha_api, '_request', return_value=None) as request:
+            for _ in range(2): self.assertEqual(ha_api.get_attribute_history('device_tracker.pose', 'today'), [])
+            self.assertEqual(request.call_count, 2)
+
+    def test_path_today_distance_even_thinning_and_auth(self):
+        from datetime import datetime, timedelta
+        now = datetime.fromisoformat('2026-12-14T15:00:00-05:00')
+        class Clock:
+            @staticmethod
+            def now(zone=None): return now
+        registry = REGISTRY + [dict(entity_id='device_tracker.pose', device_id='robot')]
+        states = STATES + [dict(entity_id='device_tracker.pose', attributes={'x_mm': 0, 'y_mm': 0})]
+        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        def row(t, x): return dict(last_updated=t.isoformat(), attributes={'x_mm': x, 'y_mm': 0})
+        history = [row(midnight-timedelta(seconds=1), -1000), row(midnight, 0), row(midnight+timedelta(seconds=1), 49),
+                   row(midnight+timedelta(seconds=2), 50), row(midnight+timedelta(seconds=3), float('nan'))]
+        with patch.object(main, 'datetime', Clock), patch.object(ha_api, 'get_states', return_value=states), \
+             patch.object(ha_api, 'get_entity_registry', return_value=registry), \
+             patch.object(ha_api, 'get_attribute_history', return_value=history) as read:
+            response = self.client.get(self.url+'path', headers=self.headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual([p[1] for p in response.json()['points']], [0, .05])
+            self.assertEqual(read.call_args.args[:2], ('device_tracker.pose', midnight.isoformat()))
+            history[:] = [row(now+timedelta(seconds=s), s*1000) for s in (1, 60, 61, 600)]
+            self.assertEqual([p[1] for p in self.client.get(self.url+'path', headers=self.headers).json()['points']], [1, 60])
+            history[:] = [row(midnight+timedelta(seconds=i), i*100) for i in range(8001)]
+            points = self.client.get(self.url+'path', headers=self.headers).json()['points']
+            self.assertEqual(len(points), 4000)
+            self.assertEqual((points[0][1], points[-1][1]), (0, 800))
+            self.assertTrue(all(0.1 <= b[1]-a[1] <= .31 for a,b in zip(points, points[1:])))
+        with patch.object(ha_api, 'is_available', return_value=False):
+            self.assertEqual(self.client.get(self.url+'path', headers=self.headers).json()['points'], [])
+        self.assertEqual(self.client.get(self.url+'path', headers=self.headers).json()['points'], [])
+        self.assertEqual(auth.resolve('GET', '/api/house/twin/cleaners/{object_id}/path'), auth.WALL)
+        with patch.object(twin_store, 'published_model', return_value={}):
+            self.assertEqual(self.client.get(self.url+'path', headers=self.headers).status_code, 400)
+            self.assertEqual(self.client.get(self.url+'path?draft=true', headers=self.headers).status_code, 200)
+
     def post(self, rooms): return self.client.post(self.url + 'clean', headers=self.headers, json={'rooms': rooms})
 
     def test_rooms_online_offline_and_served_level(self):
@@ -133,7 +181,7 @@ class CleanerAPI(unittest.TestCase):
             self.assertEqual(guard.call_args.args[1], [EID])
         for devices in (None, []):
             self.assertEqual(twin_ha.cleaner_sources(self.model, {'available': True, 'devices': devices}, {})['robot'],
-                             {'vacuum': EID, 'battery': None})
+                             {'vacuum': EID, 'battery': None, 'position': None})
 
     def test_sources_tolerate_missing_entity_lists_and_entries(self):
         states = {'sensor.battery': dict(attributes={'device_class': 'battery'})}
@@ -141,17 +189,29 @@ class CleanerAPI(unittest.TestCase):
             with self.subTest(entities=entities):
                 catalogue = dict(available=True, devices=[dict(entity_id=EID, entities=entities)])
                 source = twin_ha.cleaner_sources(self.model, catalogue, states)['robot']
-                self.assertEqual(source, dict(vacuum=EID, battery='sensor.battery' if entities and 'sensor.battery' in entities else None))
+                self.assertEqual(source, dict(vacuum=EID, battery='sensor.battery' if entities and 'sensor.battery' in entities else None, position=None))
+
+    def test_sources_registry_failure_and_unlinked_robot(self):
+        from services import twin_objects
+        with patch.object(ha_api, 'get_entity_registry', side_effect=RuntimeError('offline')):
+            self.assertIsNone(twin_ha.cleaner_sources(self.model, {'available': True}, {})['robot']['position'])
+        model = deepcopy(self.model)
+        for p in model['buildings'][0]['items']:
+            if p.get('object_kind') in twin_objects.CLEANER_KINDS:
+                p['vacuum_entity'] = None
+        with patch.object(cleaner_adapters, 'adapter_for', side_effect=AssertionError('must not sniff')):
+            sources = twin_ha.cleaner_sources(model, {'available': True}, {})
+            self.assertTrue(all(s['position'] is None for s in sources.values()))
 
     def test_sources_live_and_stream_without_assigned_area(self):
         catalogue = dict(available=True, areas=[], floors=[], devices=[dict(device_id='robot', entity_id=EID,
                          entities=[EID, 'sensor.battery'], area_id=None, name='Robot')])
         states = STATES + [dict(entity_id='sensor.battery', state='85', attributes={'device_class': 'battery'})]
-        self.assertEqual(twin_ha.cleaner_sources(self.model, None)['robot'], dict(vacuum=EID, battery=None))
+        self.assertEqual(twin_ha.cleaner_sources(self.model, None)['robot'], dict(vacuum=EID, battery=None, position=None))
         with patch.object(main, '_house_ha_context', return_value=(self.model, catalogue)), patch.object(ha_api, 'get_states', return_value=states):
             response = self.client.get('/api/house/live', headers=self.headers)
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(response.json()['cleaner_sources']['robot'], dict(vacuum=EID, battery='sensor.battery'))
+            self.assertEqual(response.json()['cleaner_sources']['robot'], dict(vacuum=EID, battery='sensor.battery', position=None))
             self.assertTrue(any(d['entity_id'] == EID for d in response.json()['devices']))
         with patch.object(main, '_house_ha_context', return_value=(self.model, catalogue)), patch.object(ha_api, 'get_states', side_effect=AssertionError('must not fetch')):
             self.assertTrue({EID, 'sensor.battery'} <= main._house_stream_entities())
