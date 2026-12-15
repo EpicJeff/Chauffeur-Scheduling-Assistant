@@ -136,7 +136,7 @@ def validate(field, value, spec):
             raise ValueError(f"Choose a size from {round(spec['min'] * 100)}% to {round(spec['max'] * 100)}%.")
         name = spec.get('label', field.replace('_', ' ')).lower()
         raise ValueError(f"Choose a {name} from {spec['min']} to {spec['max']}." if 'min' in spec else f'Choose a valid {name}.')
-    return deepcopy(value)
+    return int(value) if t == 'number' and spec.get('integer') else deepcopy(value)
 
 
 def opening_panels(piece, value):

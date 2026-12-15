@@ -35,7 +35,7 @@ class DemoCaptureTests(unittest.TestCase):
         model = flatten(demo_seed.house_pieces_demo_model(details=False, real_windows=True))
         windows = model['buildings'][0]['openings']
         self.assertEqual([w['window_type'] for w in windows], ['double_hung', 'casement', 'slider'])
-        self.assertEqual([w['grille'] for w in windows], ['colonial', 'prairie', 'top_only'])
+        self.assertEqual([w['grille'] for w in windows], ['top_only', 'prairie', 'colonial'])
         self.assertEqual(windows[0]['panels'], 3)
         self.assertEqual(windows[0]['width'], 9)
 

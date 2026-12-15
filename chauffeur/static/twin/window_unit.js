@@ -7,7 +7,7 @@ export const GRILLES = ['none', 'colonial', 'prairie', 'top_only'];
 // Unit-local feet: bottom y=0, centred on x, exterior toward +z. Only the
 // panes enter the receiver atlas; the frame parts use the model lighting grid.
 export function buildWindowUnit({ width, height, type = 'double_hung', grille = 'none',
-  grilleRows = null, grilleCols = null, depth = 1.375 / 12, tier = 'high', material }) {
+  grilleRows = null, grilleCols = null, depth = 1.25 / 12, tier = 'high', material }) {
   if (!WINDOW_TYPES.includes(type)) type = 'double_hung';
   if (!GRILLES.includes(grille)) grille = 'none';
   const group = new THREE.Group(), parts = new Map();
@@ -19,18 +19,19 @@ export function buildWindowUnit({ width, height, type = 'double_hung', grille = 
   const box = (part, x, y, w, h, d, z, joined = null, strip = false, face = 1) => {
     if (!(w > 0 && h > 0 && d > 0)) return;
     const g = new THREE.BoxGeometry(w, h, d), indices = Array.from(g.index.array);
-    // Stile ends meet the outer frame; rails and grille spans meet stiles.
+    // Remove only ends hidden by joins. Hung meeting stiles and slider
+    // meeting rail ends retain their caps on the overlapping sash tracks.
     // BoxGeometry groups: +/-x, +/-y, +/-z. Keep UVs/normals unchanged.
+    const hidden = { x: [0, 1], 'x+': [0], 'x-': [1], y: [2, 3], 'y+': [2], 'y-': [3] }[joined] || [];
     g.setIndex(strip ? indices.slice(face > 0 ? 24 : 30, face > 0 ? 30 : 36)
-      : joined === 'x' ? indices.slice(12)
-        : joined === 'y' ? [...indices.slice(0, 12), ...indices.slice(24)] : indices);
+      : indices.filter((_, i) => !hidden.includes(Math.floor(i / 6))));
     add(part, g, x, y, z);
   };
-  const frame = (x, y, w, h, z, left, right, bottom, top, d = depth) => {
+  const frame = (x, y, w, h, z, left, right, bottom, top, d = depth, joinedX = 'x', joinedY = 'y') => {
     for (const [sx, stile] of [[-1, left], [1, right]])
-      box('window_frame', x + sx * (w - stile) / 2, y + h / 2, stile, h, d, z, 'y');
-    box('window_frame', x + (left - right) / 2, y + bottom / 2, w - left - right, bottom, d, z, 'x');
-    box('window_frame', x + (left - right) / 2, y + h - top / 2, w - left - right, top, d, z, 'x');
+      box('window_frame', x + sx * (w - stile) / 2, y + h / 2, stile, h, d, z, joinedY);
+    box('window_frame', x + (left - right) / 2, y + bottom / 2, w - left - right, bottom, d, z, joinedX);
+    box('window_frame', x + (left - right) / 2, y + h - top / 2, w - left - right, top, d, z, joinedX);
   };
   const lites = (value, size) => Math.max(1, Math.trunc(Number(value)) || Math.round(size / (10 / 12)));
   const glass = (x, y, w, h, z, upper = false) => {
@@ -59,21 +60,21 @@ export function buildWindowUnit({ width, height, type = 'double_hung', grille = 
     }
   };
   const sash = (x, y, w, h, z, { left = 2.25 / 12, right = 2.25 / 12,
-    bottom = 2.25 / 12, top = 2.25 / 12, upper = false } = {}) => {
+    bottom = 2.25 / 12, top = 2.25 / 12, upper = false, joinedX = 'x', joinedY = 'y' } = {}) => {
     left = Math.min(left, w / 4); right = Math.min(right, w / 4);
     bottom = Math.min(bottom, h / 4); top = Math.min(top, h / 4);
-    frame(x, y, w, h, z, left, right, bottom, top);
+    frame(x, y, w, h, z, left, right, bottom, top, depth, joinedX, joinedY);
     glass(x + (left - right) / 2, y + bottom, w - left - right, h - bottom - top, z, upper);
   };
-  const setback = .75 / 12, overlap = Math.min(1 / 12, height / 8, width / 8);
+  const setback = .65 / 12, overlap = Math.min(1 / 12, height / 8, width / 8);
   if (type === 'double_hung' || type === 'single_hung') {
     const h = height / 2 + overlap;
-    sash(0, 0, width, h, -setback, { top: 1.5 / 12 });
-    sash(0, height - h, width, h, setback, { bottom: 1.5 / 12, upper: true });
+    sash(0, 0, width, h, -setback, { top: 1.5 / 12, joinedY: 'y-' });
+    sash(0, height - h, width, h, setback, { bottom: 1.5 / 12, upper: true, joinedY: 'y+' });
   } else if (type === 'slider') {
     const w = width / 2 + overlap;
-    sash(-(width - w) / 2, 0, w, height, setback, { right: 1.5 / 12 });
-    sash((width - w) / 2, 0, w, height, -setback, { left: 1.5 / 12 });
+    sash(-(width - w) / 2, 0, w, height, setback, { right: 1.5 / 12, joinedX: 'x-' });
+    sash((width - w) / 2, 0, w, height, -setback, { left: 1.5 / 12, joinedX: 'x+' });
   } else if (type === 'fixed' || type === 'picture') {
     const stop = Math.min((type === 'picture' ? .5 : .75) / 12, width / 4, height / 4);
     const stopDepth = .5 / 12;

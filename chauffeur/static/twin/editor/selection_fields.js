@@ -193,7 +193,7 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
         }
         const parse = spec.type === 'boolean' ? v => !!v : spec.type === 'number' && spec.integer ? input => {
           const value = bounded(input, spec.min, spec.max);
-          if (!Number.isInteger(value)) throw new Error(`Use a whole number from ${spec.min} to ${spec.max} (0 = automatic).`);
+          if (!Number.isInteger(value)) throw new Error(`Use a whole number from ${spec.min} to ${spec.max}${spec.hint ? ` (${spec.hint})` : ''}.`);
           return value;
         } : ['number', 'angle'].includes(spec.type) ? numeric
           : spec.type === 'axes' ? input => String(input).split(',').map(numeric)

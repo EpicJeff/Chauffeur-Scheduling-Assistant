@@ -69,6 +69,15 @@ await test('window_controls_use_shared_schema_and_save_window_properties',async(
   for(const key of ['window_type','grille','grille_rows','grille_cols'])assert.ok(fields.some(f=>f.key===key),key);
   const count=fields.find(f=>f.key==='grille_rows');assert.equal(count.value,0);assert.equal(count.parse('12'),12);
   for(const invalid of ['13','-1','1.5',''])assert.throws(()=>count.parse(invalid));
+  assert.throws(()=>count.parse('1.5'),{message:'Use a whole number from 0 to 12 (0 = automatic).'});
+  const spec=window.twinObjectSchema.opening.grille_rows;
+  try{
+    for(const hint of [undefined,'Custom hint']){
+      window.twinObjectSchema.opening.grille_rows={...spec,hint};
+      const integer=selectionFields(plan,[windows[0]],{getModel:()=>input.model}).find(f=>f.key==='grille_rows');
+      assert.throws(()=>integer.parse('1.5'),{message:`Use a whole number from 0 to 12${hint?' (Custom hint)':''}.`});
+    }
+  }finally{window.twinObjectSchema.opening.grille_rows=spec;}
   const doorFields=selectionFields(plan,[doorRef],{getModel:()=>input.model});
   assert.ok(!doorFields.some(f=>['window_type','grille','grille_rows','grille_cols'].includes(f.key)));
   selection.set([windows[0]]);

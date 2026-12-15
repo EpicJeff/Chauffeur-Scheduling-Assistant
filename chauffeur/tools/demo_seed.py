@@ -950,7 +950,7 @@ def house_pieces_demo_model(details=True, real_windows=False):
     windows = [dict(id=f'pieces-window-{i}', wall='pieces-wall-0', kind='window', at=at,
                     width=3, sill=2, head=7) for i, at in enumerate((8, 20, 32))]
     if real_windows:
-        for window, window_type, grille in zip(windows, ('double_hung', 'casement', 'slider'), ('colonial', 'prairie', 'top_only')):
+        for window, window_type, grille in zip(windows, ('double_hung', 'casement', 'slider'), ('top_only', 'prairie', 'colonial')):
             window.update(window_type=window_type, grille=grille, grille_rows=0, grille_cols=0)
         windows[0].update(width=9, panels=3)
     building = dict(id='pieces-house', name='Demo house', position=[0, 0], rotation=0, base=0,

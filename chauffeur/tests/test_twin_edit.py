@@ -313,6 +313,10 @@ def scenario_window_properties_validation_and_kind_change():
         candidate = copy.deepcopy(window)
         twin_objects.update(candidate, {field: value}, opening=True)
         check(candidate[field] == value, field)
+    for field in ('grille_rows', 'grille_cols'):
+        candidate = copy.deepcopy(window)
+        twin_objects.update(candidate, {field: 2.0}, opening=True)
+        check(candidate[field] == 2 and type(candidate[field]) is int, 'whole-number float stored as int')
     for changes in ({'grille_rows': 13}, {'grille_cols': -1}, {'grille_rows': 1.5},
                     {'grille_rows': True}, {'window_type': 'unknown'}, {'grille': 'unknown'}):
         candidate = copy.deepcopy(window)

@@ -33,7 +33,9 @@ for(const type of types)for(const grille of grilles)for(const tier of tiers){
   assert.ok(g.isGroup);assert.equal(g.children.length,2);assert.equal(new Set(g.children.map(o=>o.userData.part)).size,2);
   assert.equal(ps.length,['double_hung','single_hung','slider'].includes(type)?2:1);
   for(const o of g.children){assert.ok(['window_frame','pane'].includes(o.userData.part));assert.equal(o.material.name,o.userData.part);
-   assert.ok([...o.geometry.attributes.position.array].every(Number.isFinite));assert.equal(!!o.geometry.userData.bakeExcluded,o.userData.part==='window_frame');}
+   const vertices=o.geometry.attributes.position;
+   assert.ok([...vertices.array].every(Number.isFinite));assert.equal(!!o.geometry.userData.bakeExcluded,o.userData.part==='window_frame');
+   for(let i=0;i<vertices.count;i++)assert.ok(Math.abs(vertices.getZ(i))<=.11,`${type}:${grille}:${tier} depth ${vertices.getZ(i)}`);}
   for(const p of ps)near(size(p.box).z,.025);
   assert.deepEqual(paneHashes({type,grille,tier}),paneHashes({type,tier:'high'}));
   if(tier==='low')assert.equal(bars({type,grille,tier}).length,0);
@@ -44,11 +46,14 @@ for(const type of types)for(const grille of grilles)for(const tier of tiers){
 }
 await test('sash_dimensions_offsets_stops_and_fallbacks',()=>{
  const hung=panes({});hung.sort((a,b)=>centre(a.box).y-centre(b.box).y);
- near(centre(hung[0].box).z,-.75/12);near(centre(hung[1].box).z,.75/12);
+ near(centre(hung[0].box).z,-.65/12);near(centre(hung[1].box).z,.65/12);
  near(size(hung[0].box).x,3-2*2.25/12);near(hung[0].box.min.y,2.25/12);
  near(hung[1].box.max.y,5-2.25/12);
  const slider=panes({type:'slider'}).sort((a,b)=>centre(a.box).x-centre(b.box).x);
- near(centre(slider[0].box).z,.75/12);near(centre(slider[1].box).z,-.75/12);
+ near(centre(slider[0].box).z,.65/12);near(centre(slider[1].box).z,-.65/12);
+ const tracks=rows({type:'slider'}).filter(r=>r.part==='window_frame');
+ assert.ok(Math.min(...tracks.filter(r=>centre(r.box).z>0).map(r=>r.box.min.z))>
+  Math.max(...tracks.filter(r=>centre(r.box).z<0).map(r=>r.box.max.z)));
  near(size(panes({type:'awning'})[0].box).y,5-3/12-2.25/12);
  for(const [type,stop] of [['fixed',.75/12],['picture',.5/12]]){
   near(size(panes({type})[0].box).x,3-2*stop);assert.equal(rows({type}).filter(r=>r.part==='window_frame').length,8);
@@ -56,6 +61,29 @@ await test('sash_dimensions_offsets_stops_and_fallbacks',()=>{
  assert.deepEqual(paneHashes({type:'unknown'}),paneHashes({}));
  assert.equal(triangles(make({grille:'unknown'})),triangles(make()));
 });
+// Count indexed faces, not unused BoxGeometry vertices left after removing caps.
+const endTriangles=(row,axis,direction)=>{
+ const g=row.geometry,p=g.attributes.position,n=g.attributes.normal,edge=row.box[direction>0?'max':'min'][['x','y','z'][axis]];let count=0;
+ for(let i=0;i<g.index.count;i+=3){const ids=[0,1,2].map(j=>g.index.getX(i+j));
+  if(ids.every(id=>Math.abs(p.getComponent(id,axis)-edge)<1e-5&&n.getComponent(id,axis)*direction>.99))count++;
+ }return count;
+};
+for(const type of ['double_hung','single_hung','slider'])for(const tier of tiers)
+ await test(`meeting_member_ends_capped:${type}:${tier}`,()=>{
+  const members=rows({type,tier}).filter(r=>r.part==='window_frame');let checked=0;
+  for(const row of members){const s=size(row.box);
+   // Stiles span the sash height, rails span the clear width between stiles.
+   const axis=s.y>s.x?1:0,coord=axis===1?'y':'x',outer=axis===1?[0,5]:[-1.5,1.5];
+   for(const direction of [-1,1]){
+    const edge=row.box[direction>0?'max':'min'][coord];
+    if(Math.abs(edge-outer[direction>0?1:0])<1e-5)continue;
+    // Rail ends joined to a stile on the outer jamb side remain hidden.
+    if(axis===0&&(type!=='slider'||direction!==Math.sign(-centre(row.box).x)))continue;
+    assert.equal(endTriangles(row,axis,direction),2,`${type} ${coord}${direction} at ${edge}`);checked++;
+   }
+  }
+  assert.equal(checked,4);
+ });
 await test('colonial_auto_explicit_prairie_and_top_sash_grilles',()=>{
  const ps=panes({});
  for(const p of ps){const s=size(p.box);assert.equal(Math.round(s.x/(10/12)),3);assert.equal(Math.round(s.y/(10/12)),3);}
@@ -78,6 +106,33 @@ const windowPlan=(extra={})=>{const p=fixture(),b=p.buildings[0];p.buildings=[b]
  b.openings=[{id:'units',wall:'L1w0',kind:'window',at:10,width:9,sill:2,head:7,panels:3,state:'settled',...extra}];return p;};
 const generate=async(p,tier='high',module=G)=>{const out=module.buildTwin(p,kit(),tier);await out.ready;out.root.updateMatrixWorld(true);return out;};
 const parts=out=>out.pickObjects.get('a:units').userData.partObjects.map(p=>p.object);
+await test('reversed_wall_keeps_upper_sash_exterior_and_outward_winding',async()=>{
+ const p=windowPlan({panels:1,width:3}),wall=p.buildings[0].walls.find(w=>w.id==='L1w0');
+ [wall.from,wall.to]=[wall.to,wall.from];
+ // The front wall's exterior is world +z, opposite its reversed local +z: sign=-1.
+ const localZ=new THREE.Vector3(wall.to[0]-wall.from[0],0,wall.from[1]-wall.to[1]).normalize()
+  .cross(new THREE.Vector3(0,1,0));
+ assert.equal(Math.sign(localZ.z),-1);
+ const objects=parts(await generate(p)),pane=objects.find(o=>o.userData.part==='pane');
+ const g=pane.geometry,pos=g.attributes.position,upper=[],lower=[];
+ g.computeBoundingBox();const meeting=centre(g.boundingBox).y;
+ const jamb=objects.find(o=>{o.geometry.computeBoundingBox();return o.userData.part==='window_frame'&&Math.abs(size(o.geometry.boundingBox).z-.22)<1e-5;});
+ const trackCentre=centre(jamb.geometry.boundingBox).z;
+ for(let i=0;i<pos.count;i++)(pos.getY(i)>meeting?upper:lower).push(pos.getZ(i));
+ assert.ok(upper.length&&lower.length);
+ near((Math.min(...upper)+Math.max(...upper))/2,trackCentre+.65/12);
+ near((Math.min(...lower)+Math.max(...lower))/2,trackCentre-.65/12);
+ for(const o of objects.filter(o=>['pane','window_frame'].includes(o.userData.part))){
+  const g=o.geometry,p=g.attributes.position,n=g.attributes.normal;
+  for(let i=0;i<g.index.count;i+=3){const ids=[0,1,2].map(j=>g.index.getX(i+j)),vs=ids.map(id=>new THREE.Vector3().fromBufferAttribute(p,id));
+   const cross=vs[1].clone().sub(vs[0]).cross(vs[2].clone().sub(vs[0])).normalize();
+   for(const id of ids)assert.ok(cross.dot(new THREE.Vector3().fromBufferAttribute(n,id))>.99,'inverted triangle');
+   // On each pane's z faces, normals point away from its own track centre.
+   if(o===pane&&Math.abs(n.getZ(ids[0]))>.99){const cy=vs.reduce((s,v)=>s+v.y,0)/3,cz=trackCentre+(cy>meeting?.65/12:-.65/12);
+    assert.ok((vs[0].z-cz)*n.getZ(ids[0])>0,'inward pane face');}
+  }
+ }
+});
 await test('generator_units_full_height_mullions_no_cap_and_legacy_default',async()=>{
  for(const n of [3,7])for(const type of types){
   const out=await generate(windowPlan({panels:n,window_type:type})),objects=parts(out);
