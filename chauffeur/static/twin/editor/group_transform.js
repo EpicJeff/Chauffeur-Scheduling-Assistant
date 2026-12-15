@@ -7,7 +7,7 @@ import { openingFloor } from '../twin_floors.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
 import { contains } from '../twin_generator.js';
 import { sitePieces, sitePoints, objectOperation } from '../objects.js';
-import { fixtureReference } from '../live/emitters.js';
+import { fixtureReference, resolveFixture } from '../live/emitters.js';
 import { transformShape, shapeCentre, shapeOperation } from './site_shapes.js';
 import { findPost } from '../porch_posts.js';
 
@@ -95,7 +95,8 @@ export function groupTransform(plan, refs, tool, { boxes = [], isPickable = () =
     let values;
     if (box) values = [[box.min.x / FT, -box.max.z / FT, box.min.y / FT], [box.max.x / FT, -box.min.z / FT, box.max.y / FT]];
     else values = points(r).map(p => {
-      const at = toWorld(r, p), height = r.fixture ? (p[2] || 0) + fixtureReference(plan, r.piece, p) + (r.piece.offset_ft || 0)
+      const at = toWorld(r, p), height = r.fixture ? (['point', 'spot'].includes(r.piece.shape) ? resolveFixture(r.piece, plan).at[2]
+        : (p[2] || 0) + fixtureReference(plan, r.piece, p) + (r.piece.offset_ft || 0))
         : r.building ? (p[2] || 0) + (r.building.base || 0) + buildingGround(plan, r.building) : groundAt(plan, ...at);
       return [...at, height];
     });
@@ -228,6 +229,7 @@ export function transformOperations(g, { by = [0, 0], angle = 0, factor = 1 } = 
 function pose(r, plan) {
   const p = r.piece;
   if (r.fixture) {
+    if (['point', 'spot'].includes(p.shape)) return resolveFixture(p, plan).at;
     const at = p.path?.[0] || p.at;
     return [at[0], at[1], at[2] + fixtureReference(plan, p, at) + (p.offset_ft || 0)];
   }

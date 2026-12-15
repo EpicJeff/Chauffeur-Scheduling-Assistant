@@ -1,5 +1,6 @@
 // Pure lamp geometry shared by the live rig and the atlas module worker.
 export const FT = 0.3048;
+export const GROUND_LENS_CLEARANCE_FT = .15;
 // Candela at full brightness. A ceiling light 10 ft up leaves the floor under it
 // bright but not clipped at night exposure, and the far corner lit.
 export const CANDELA = 40;
