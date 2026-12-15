@@ -168,7 +168,7 @@ export function materialLines(record, plan, kit) {
     const colour = part === 'cabinet' ? item.body : part === 'counter' ? item.top : null;
     const parent = fallback.role ? resolveSurfaceMaterial(plan, {role:fallback.role, building,
       level:part === 'garage_door' ? itemLevel : null, kit}) : null;
-    const labels = { window_frame: 'Frame', pane: 'Pane', door: 'Door', door_hardware: 'Hardware', screen: 'Screen', stair_tread: 'Treads', stair_riser: 'Risers', stair_rail: 'Rail', counter: 'Counter' };
+    const labels = { window_frame: 'Frame', pane: 'Pane', door: 'Door', door_hardware: 'Hardware', screen: 'Screen', stair_tread: 'Treads', stair_riser: 'Risers', stair_rail: 'Rail', stair_baluster: 'Balusters', stair_newel: 'Newels', stair_knee_wall: 'Knee wall', counter: 'Counter' };
     const target = { [targetKind]: item.id, part };
     return line(labels[part] || row.label, part, item.materials?.[part], target, null,
       { kind: targetKind, piece: item, target, label: `${item.name || item.kind || targetKind} ${labels[part] || row.label}` },
@@ -180,7 +180,13 @@ export function materialLines(record, plan, kit) {
       : piece.kind === 'garage' ? ['garage_door', ...(piece.style === 'full_view' || piece.lites === 'top' ? ['pane'] : []), 'window_frame', 'casing'] : piece.kind === 'passage' ? [] : ['window_frame', 'casing', 'pane'];
     return parts.filter(part => ITEM_PARTS.opening.includes(part)).map(part => itemLine(part));
   }
-  // Keep the existing rows until the railing shelf/material controls are added.
+  if (kind === 'stair' && piece.railing) {
+    const railing = piece.railing, look = railing.look || 'wood_spindles';
+    return ['stair_tread', ...(piece.style === 'closed' ? ['stair_riser'] : []),
+      ...((railing.left ?? 'auto') !== 'none' || (railing.right ?? 'auto') !== 'none' || railing.guard || piece.style === 'open' ? ['stair_rail'] : []),
+      ...(look === 'knee_wall' ? ['stair_knee_wall'] : ['stair_baluster', ...(look !== 'posts' ? ['stair_newel'] : [])])]
+      .filter(part => ITEM_PARTS.stair.includes(part)).map(part => itemLine(part));
+  }
   if (kind === 'stair') return ['stair_tread', 'stair_riser', 'stair_rail'].filter(part => ITEM_PARTS.stair.includes(part)
     && (part !== 'stair_riser' || piece.style === 'closed')
     && (part !== 'stair_rail' || (piece.rail || 'none') !== 'none' || piece.style === 'open')).map(part => itemLine(part));

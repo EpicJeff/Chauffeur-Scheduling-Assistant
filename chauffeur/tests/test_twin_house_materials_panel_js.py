@@ -93,6 +93,13 @@ await test('lawn_species_pick_waits_for_pending_manual_grass_save',async()=>{
   assert.equal(choice.value,'cool');assert.equal(choice.disabled,false);
  } finally { release?.();owned.forEach(row=>row.dispose()); }
 });
+await test('panel_lists_new_stair_kinds_once',()=>{
+ const {host}=make();
+ for(const kind of ['stair_baluster','stair_newel','stair_knee_wall']){
+  const label=KINDS.find(r=>r.kind===kind || r.id===kind)?.label;
+  assert.ok(label,kind+' registered');assert.equal(host.querySelectorAll('[data-material-slot]').filter(n=>n.dataset.materialSlot===label).length,1,kind);
+ }
+});
 await test('panel_lists_every_kind_once',()=>{
  const {host}=make(),slots=host.querySelectorAll('[data-material-slot]');
  assert.equal(slots.length,PANEL_ROLES.length+KINDS.length+7);

@@ -16,6 +16,16 @@ const modelImports=['door','window'].map(kind=>({kind,id:'import-'+kind,name:'Im
 globalThis.fetch=async url=>new Response(JSON.stringify(String(url).includes('/models/')?{id:String(url).split('/').at(-1),revision:1,parts:[],parts_version:1}:String(url).endsWith('/imports')?modelImports:String(url).endsWith('/materials')?{materials:[material]}:{materials:[],items:[],imports:[]}));
 const wait=async()=>{await new Promise(r=>setTimeout(r,20));};
 const lines=(kind,piece)=>L.materialLines({kind,piece,building:b},p,k);
+await test('railing_material_rows_per_look_and_legacy',()=>{
+ for(const [look,extra] of [['posts',['stair_baluster']],['wood_spindles',['stair_baluster','stair_newel']],['metal_spindles',['stair_baluster','stair_newel']],['knee_wall',['stair_knee_wall']]]){
+  const stair={...b.stairs[0],style:'closed',railing:{look,left:'none',right:'none',guard:true}};
+  const actual=lines('stair',stair);
+  assert.deepEqual(actual.map(l=>l.target.part),['stair_tread','stair_riser','stair_rail',...extra]);
+  for(const [part,label] of [['stair_baluster','Balusters'],['stair_newel','Newels'],['stair_knee_wall','Knee wall']])if(extra.includes(part))assert.equal(actual.find(l=>l.target.part===part).label,label);
+ }
+ const bare={...b.stairs[0],style:'closed',railing:{look:'wood_spindles',left:'none',right:'none',guard:false}};
+ assert.ok(!lines('stair',bare).some(l=>l.target.part==='stair_rail'));
+});
 await test('lines_per_item_type',async()=>{
  const window=b.openings[0],door=b.openings.find(o=>o.id==='door'),porch={id:'porch',kind:'porch',level:'L1',polygon:square(0,-8,16,8)};
  b.rooms.push(porch);b.porches[0].screened=true;

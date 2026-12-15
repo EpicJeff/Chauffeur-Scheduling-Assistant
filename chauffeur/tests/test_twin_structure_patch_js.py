@@ -257,6 +257,31 @@ function stairFixture(ceiling){
  b.rooms.find(r=>r.id==='upper').polygon=[[0,0],[12,0],[12,12],[0,12],[0,5],[8,5],[8,3],[0,3]];
  return p;
 }
+await test('upstairs_guard_wall_and_room_patch_equal_cold',async()=>{
+ for(const edit of ['wall-away','wall-near','room-floor']){
+  const p=stairFixture('flat'),b=p.buildings[0];b.roof.sections=[];
+  b.stairs[0].railing={look:'wood_spindles',left:'open',right:'none',guard:true};
+  b.rooms.find(r=>r.id==='upper').polygon=square(0,0,12);
+  b.walls.push({id:'guard-side',level:'L2',from:[2,5],to:[8,5],height:9,thickness:.5,state:'settled'});
+  if(edit==='wall-near')b.walls.at(-1).from[1]=b.walls.at(-1).to[1]=20;
+  const after=structuredClone(p),next=after.buildings[0];
+  if(edit==='room-floor')next.rooms.find(r=>r.id==='upper').polygon=[[0,0],[12,0],[12,4.8],[0,4.8]];
+  else next.walls.at(-1).from[1]=next.walls.at(-1).to[1]=edit==='wall-away'?20:5;
+  const scope=structurePatch(b,next);assert.equal(scope.fallback,null);assert.ok(scope.owners.has('stairs'),edit);
+  const v=await mount(p);
+  try{
+   assert.equal((await v.settle(after)).path,'patch');await idle(v);
+   const parity=await v.verifyParity();assert.equal(parity.ok,true,JSON.stringify(parity.diffs));
+   await check(v,new Set([...scope.owners].map(id=>'a:'+id)));
+  }finally{v.dispose();}
+ }
+});
+await test('incomplete_stair_has_no_auto_wall_dependency',()=>{
+ const b=stairFixture('flat').buildings[0];b.roof.sections=[];
+ b.stairs[0].railing={left:'auto',right:'none',guard:true};delete b.stairs[0].from;
+ const next=structuredClone(b);next.walls[0].thickness=.6;
+ assert.doesNotThrow(()=>structurePatch(b,next));
+});
 await test('auto_railing_wall_patch_keeps_upper_ceiling_cold_parity',async()=>{
  const p=stairFixture('flat'),b=p.buildings[0];b.roof.sections=[];
  b.stairs[0].railing={look:'wood_spindles',left:'auto',right:'none'};

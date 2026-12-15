@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRELUDE + NORMAL_CHECKS + r"""
 const THREE=await import(three);
 const {buildTwin,buildStructurePatch,buildingKey,boxGeometry,polygon,stairHoles}=await import(file('static/twin/twin_generator.js'));
-const {stairGeometry,railingStretches,doorwaySteps,headClearance}=await import(file('static/twin/twin_stairs.js'));
+const {stairGeometry,railingStretches,guardStretches,doorwaySteps,headClearance}=await import(file('static/twin/twin_stairs.js'));
 const {structurePatch}=await import(file('static/twin/structure_patch.js'));
 const {stairOpening,HEADROOM_FT,FLOOR_SLAB_FT}=await import(file('static/twin/twin_ceilings.js'));
 const {buildAtlas}=await import(file('static/twin/bake/atlas.js'));
@@ -352,7 +352,7 @@ for(const [p,x,expected] of [[plan,15.5,true],[edited,15.5,false]]){
 }
 // Auto sides are plan-space geometry, including walls on other storeys.
 const rf={id:'railed',level:'L1',from:[0,0],to:[15,0],width:3,rise_to:9,risers:15,style:'closed',rail:'both',
- railing:{look:'wood_spindles',left:'auto',right:'auto',guard:true}};
+ railing:{look:'wood_spindles',left:'auto',right:'auto',guard:false}};
 const rb={levels:[{id:'L1',elevation:0,ceiling:20},{id:'L2',elevation:12,ceiling:9}],openings:[],
  walls:[{id:'left',level:'L1',from:[0,1.5],to:[15,1.5],thickness:.5},
  {id:'right',level:'L1',from:[0,-1.5],to:[7,-1.5],thickness:.5}]};
@@ -400,6 +400,69 @@ assert.deepEqual(railingStretches(rotatedR,{...rf,from:rotateR(rf.from),to:rotat
 const rKinds=['stair_rail','stair_baluster','stair_newel','stair_knee_wall'];
 const rParts=s=>stairGeometry(s,0,boxGeometry,rb).filter(p=>rKinds.includes(p.kind));
 const rVertices=g=>Array.from({length:g.attributes.position.count},(_,i)=>new THREE.Vector3().fromBufferAttribute(g.attributes.position,i));
+// Upstairs guards read the opening, walls at guard height and real outside floor.
+const gs={...rf,railing:{look:'wood_spindles',left:'open',right:'none',guard:true}};
+const gb={levels:[{id:'L1',elevation:0},{id:'L2',elevation:9,ceiling:9,outline:square(-5,-5,20,5)}],
+ rooms:[{id:'landing',level:'L2',polygon:square(-5,-5,20,5)}],walls:[],openings:[]};
+const edges=guardStretches(gb,gs);
+assert.deepEqual(edges.map(e=>[e.edge,e.stretches]),[
+ ['left',[{t0:0,t1:15}]],['right',[{t0:0,t1:15}]],['foot',[{t0:0,t1:3}]]]);
+assert.deepEqual(guardStretches(gb,{...gs,railing:{...gs.railing,guard:false}}),[]);
+assert.deepEqual(guardStretches({...gb,levels:[gb.levels[0]]},gs),[]);
+for(const state of ['ghost','proposal'])assert.deepEqual(guardStretches({...gb,levels:[gb.levels[0],{...gb.levels[1],state}]},gs),[]);
+const gw={id:'guard-wall',level:'L2',from:[0,1.5],to:[15,1.5],height:9,thickness:.5};
+assert.deepEqual(guardStretches({...gb,walls:[gw]},gs)[0].stretches,[]);
+const gd={id:'guard-door',wall:gw.id,at:7,width:3,sill:0,head:7};
+assert.deepEqual(guardStretches({...gb,walls:[gw],openings:[gd]},gs)[0].stretches,[{t0:5.375,t1:8.625}]);
+assert.deepEqual(guardStretches({...gb,walls:[gw],openings:[{...gd,head:2}]},gs)[0].stretches,[]);
+assert.deepEqual(guardStretches({...gb,rooms:[{...gb.rooms[0],polygon:square(-5,-5,20,1.5)}]},gs)[0].stretches,[]);
+assert.deepEqual(guardStretches({...gb,rooms:[]},gs),edges,'no-room outline fallback');
+assert.deepEqual(guardStretches({...gb,rooms:[],levels:[gb.levels[0],{...gb.levels[1],outline:undefined}]},gs).map(e=>e.stretches),[[],[],[]]);
+assert.deepEqual(guardStretches({...gb,walls:[{...gw,from:[.5,1.5]}]},gs)[0].stretches,[],'drop short guard runs');
+const halfGuard=stairGeometry({...gs,railing:{...gs.railing,left:'none'}},0,boxGeometry,{...gb,walls:[gw],openings:[gd]}).find(p=>p.kind==='stair_newel');
+const halfGuardV=rVertices(halfGuard.geometry);
+for(const i of [0,72])near(Math.max(...halfGuardV.slice(i,i+36).map(v=>v.z))-Math.min(...halfGuardV.slice(i,i+36).map(v=>v.z)),2.5/12);
+// Full/headroom openings, elevated storeys and arbitrary plan rotations use
+// the same outward frame. Guard-only geometry cannot sneak over the hole.
+for(const opening of ['full','headroom'])for(const angle of [0,.71])for(const base of [0,7])for(const look of ['posts','wood_spindles','metal_spindles','knee_wall']){
+ const c=Math.cos(angle),sn=Math.sin(angle),rotate=p=>[5+p[0]*c-p[1]*sn,8+p[0]*sn+p[1]*c];
+ const building=structuredClone(gb);building.levels.forEach(l=>{l.elevation+=base;if(l.outline)l.outline=l.outline.map(rotate);});building.rooms.forEach(r=>r.polygon=r.polygon.map(rotate));
+ const s={...gs,opening,from:rotate(gs.from),to:rotate(gs.to),rise_to:gs.rise_to+base,railing:{look,left:'none',right:'none',guard:true}};
+ const hole=stairOpening({...gs,opening},0,{start:0,elevation:9}),foot=hole[0][0];
+ const parts=stairGeometry(s,base,boxGeometry,building).filter(p=>rKinds.includes(p.kind));
+ const local=v=>[(v.x-5)*c+(-v.z-8)*sn,-(v.x-5)*sn+(-v.z-8)*c];
+ for(const p of parts)for(const v of rVertices(p.geometry)){
+  const [x,y]=local(v);assert.ok(!(x>foot+.01&&x<14.99&&y>-1.49&&y<1.49),look+' rotated guard on slab');
+  assert.ok(v.y>=base+9-1e-5);assert.ok(Number.isFinite(v.x+v.y+v.z));
+ }
+ const rail=parts.find(p=>p.kind==='stair_rail');assert.equal(rail.geometry.attributes.position.count,108,'three rails, never a head rail');
+ near(Math.max(...rVertices(rail.geometry).map(v=>v.y)),base+12);
+}
+const guardCosts={};
+for(const look of ['posts','wood_spindles','metal_spindles','knee_wall']){
+ const only={...gs,railing:{look,left:'none',right:'none',guard:true}};
+ const parts=stairGeometry(only,0,boxGeometry,gb).filter(p=>rKinds.includes(p.kind));
+ assert.equal(new Set(parts.map(p=>p.kind)).size,parts.length);assert.ok(parts.length<=4);
+ for(const p of parts)for(const v of rVertices(p.geometry)){
+  assert.ok(v.y>=9-1e-5,'guard rests on upper floor');
+  assert.ok(!(v.x>.01&&v.x<14.99&&-v.z>-1.49&&-v.z<1.49),look+' every guard vertex on slab');
+ }
+ near(Math.max(...rVertices(parts.find(p=>p.kind==='stair_rail').geometry).map(v=>v.y)),12);
+ const railFaces=trianglesOf(parts.find(p=>p.kind==='stair_rail').geometry).filter(t=>t.vertices.every(v=>Math.abs(v.y-12)<1e-5));
+ for(let i=0;i<railFaces.length;i++)for(let j=i+1;j<railFaces.length;j++)assert.ok(coplanarOverlap(railFaces[i],railFaces[j])<=1e-6,'guard corner rails meet without overlapping top faces');
+ const newel=parts.find(p=>p.kind==='stair_newel');
+ if(newel){assert.equal(newel.geometry.attributes.position.count/72,4,'shared corners counted once');near(Math.max(...rVertices(newel.geometry).map(v=>v.y)),12+4/12);}
+ const withFlight=stairGeometry({...gs,railing:{...gs.railing,look}},0,boxGeometry,gb).filter(p=>rKinds.includes(p.kind));
+ guardCosts[look]={parts:withFlight.length,triangles:withFlight.reduce((n,p)=>n+trianglesOf(p.geometry).length,0)};
+ if(look==='wood_spindles'){
+  assert.ok(guardCosts[look].triangles<=1200,'flight plus full guard budget');
+  const nv=rVertices(withFlight.find(p=>p.kind==='stair_newel').geometry);
+  assert.equal(nv.length/72,6,'bottom, flight head and four guard newels');
+  const noGuard=stairGeometry({...gs,railing:{...gs.railing,guard:false}},0,boxGeometry,gb);
+  assert.ok(rVertices(noGuard.find(p=>p.kind==='stair_rail').geometry).every(v=>v.x>=5/24-1e-5),'bottom handrail dies into newel centre');
+ }
+}
+console.log('Guard costs, 15-riser closed, one open side, three-edge guard: '+JSON.stringify(guardCosts));
 // Exercise every look/style at the float cliff and after a plan rotation.
 for(const style of ['solid','closed','open'])for(const look of ['posts','wood_spindles','metal_spindles','knee_wall'])
 for(const angle of [0,Math.PI/6]){
