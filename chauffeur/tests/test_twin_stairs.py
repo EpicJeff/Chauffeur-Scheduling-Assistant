@@ -75,12 +75,22 @@ def stacking_and_parity():
     for opening in (None, 'full', 'headroom'):
         for a, b in (([1, 2], [25, 2]), ([8, -2], [-4, 16])):
             for start, elevation in ((0, 9), (0, 18), (9, 18), (0, 99), (0, 1)):
-                for inset in (0, .01, 2):
-                    stair = {'from': a, 'to': b, 'width': 3, 'rise_to': 18}
-                    if opening:
-                        stair['opening'] = opening
-                    cut = {'start': start, 'elevation': elevation}
-                    parity.append({'stair': stair, 'inset': inset, 'cut': cut, 'expected': stair_opening(stair, inset, cut)})
+                for style in ('closed', 'solid'):
+                    for risers in (15, 29):
+                        for inset in (0, .01, 2):
+                            stair = {'from': a, 'to': b, 'width': 3, 'rise_to': 18, 'style': style, 'risers': risers}
+                            if opening:
+                                stair['opening'] = opening
+                            cut = {'start': start, 'elevation': elevation}
+                            expected = stair_opening(stair, inset, cut)
+                            if opening == 'headroom' and expected:
+                                run = math.dist(a, b)
+                                pitch, step = (18 - start) / run, (18 - start) / risers
+                                nosing = 1 / 12 if style == 'closed' else 0
+                                u0 = max(0, min(run, (elevation - .8 - 80 / 12 - start - step) / pitch - nosing))
+                                along = sum((expected[0][i] - a[i]) * (b[i] - a[i]) for i in (0, 1)) / run
+                                assert math.isclose(along, u0 + inset, abs_tol=1e-10), (style, risers, along, u0)
+                            parity.append({'stair': stair, 'inset': inset, 'cut': cut, 'expected': expected})
     code, output = run_node(PRELUDE + r'''
 const {stairOpening}=await import(file('static/twin/twin_ceilings.js'));
 const {stairProblem}=await import(file('static/twin/editor/local_ops.js'));

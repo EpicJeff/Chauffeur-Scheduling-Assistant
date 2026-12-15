@@ -242,19 +242,27 @@ sb.levels.push({...sb.levels[1],id:'L3',elevation:18});
 const lowerFlight={...stair,style:'closed',opening:'headroom',rail:'none'};
 const upperFlight={...lowerFlight,id:'upperFlight',level:'L2',rise_to:18};
 sb.stairs=[lowerFlight,upperFlight];
-const u0=(9-FLOOR_SLAB_FT-HEADROOM_FT)/9*12;
+// The trimmed slab must meet the actual nosing line at a tight 80 inches.
+for(const style of ['closed','solid'])for(const risers of [15,18]){
+ const flight={...lowerFlight,style,risers};
+ const clearance=headClearance({...sb,levels:sb.levels.slice(0,2),stairs:[flight]},flight);
+ assert.ok(clearance>=HEADROOM_FT-1e-6,`${style}/${risers}: ${clearance} ft below 80 inches`);
+ assert.ok(Math.abs(clearance-HEADROOM_FT)<=1/12,`${style}/${risers}: trim over-cut`);
+ console.log(`Headroom ${style}/${risers}: ${clearance} ft (${clearance*12} inches)`);
+}
+const u0=(9-FLOOR_SLAB_FT-HEADROOM_FT-9/15)/(9/12)-1/12;
 near(stairHoles(sb,{elevation:9})[0][0][0],2+u0);
 assert.deepEqual(stairOpening(stair,0,{start:0,elevation:9}),stairOpening(stair),'legacy full unchanged');
 // Slab clearance ends at the trimmed edge; the closed nosing line includes its tread/nosing offsets.
 const nosingOffset=9/15+(9/12)/12;
-near(headClearance({...sb,levels:sb.levels.slice(0,2),stairs:[lowerFlight]},lowerFlight),HEADROOM_FT-nosingOffset);
+near(headClearance({...sb,levels:sb.levels.slice(0,2),stairs:[lowerFlight]},lowerFlight),HEADROOM_FT);
 assert.equal(headClearance({...sb,levels:[sb.levels[0]],stairs:[lowerFlight]},lowerFlight),Infinity);
 const expectedUnder=9-11/12*Math.hypot(1,9/12);
 // Full opening removes the limiting slab, leaving the upper flight as the obstruction.
 const fullLower={...lowerFlight,opening:'full'};
 const flightOnly={...sb,levels:sb.levels.map(l=>({...l,outline:[]})),rooms:[]};
 near(headClearance({...flightOnly,stairs:[fullLower,upperFlight]},fullLower),expectedUnder);
-near(headClearance(sb,lowerFlight),HEADROOM_FT-nosingOffset,'slab remains the limiting clearance of this headroom stack');
+near(headClearance(sb,lowerFlight),HEADROOM_FT,'slab remains the limiting clearance of this headroom stack');
 near(headClearance({...flightOnly,stairs:[fullLower,{...upperFlight,style:'solid'}]},fullLower),0);
 near(headClearance({...flightOnly,stairs:[fullLower,{...upperFlight,style:'open'}]},fullLower),9-.15-nosingOffset);
 assert.equal(headClearance({...flightOnly,stairs:[fullLower,{...upperFlight,state:'ghost'}]},fullLower),Infinity);

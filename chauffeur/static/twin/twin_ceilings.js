@@ -20,12 +20,22 @@ function signedArea(poly) {
 
 const polyArea = poly => Math.abs(signedArea(poly));
 
+// height(u) = start + step + pitch * (u + nosing), in plan feet.
+export function stairNosingLine(stair, start, run) {
+  const rise = stair.rise_to - start;
+  return { rise, pitch: rise / run, stepRun: run / stair.risers, step: rise / stair.risers,
+    nosing: stair.style === 'closed' ? 1 / 12 : 0 };
+}
+
 // Plan x/y/z feet, like flatCeilingPatches. The opening has clockwise winding.
 export function stairOpening(stair, inset = 0, cut = null) {
   const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], run = Math.hypot(dx, dy);
-  const rise = cut ? stair.rise_to - cut.start : 0;
-  const u0 = stair.opening === 'headroom' && cut && rise > 0
-    ? Math.max(0, Math.min(run, (cut.elevation - FLOOR_SLAB_FT - HEADROOM_FT - cut.start) / rise * run)) : 0;
+  let u0 = 0;
+  if (stair.opening === 'headroom' && cut) {
+    const { rise, pitch, step, nosing } = stairNosingLine(stair, cut.start, run);
+    if (run > 0 && rise > 0 && stair.risers > 0)
+      u0 = Math.max(0, Math.min(run, (cut.elevation - FLOOR_SLAB_FT - HEADROOM_FT - cut.start - step) / pitch - nosing));
+  }
   if (!(run - u0 > 2 * inset && stair.width > 2 * inset)) return [];
   const nx = -dy / run * (stair.width / 2 - inset), ny = dx / run * (stair.width / 2 - inset);
   const from = [stair.from[0] + dx / run * (u0 + inset), stair.from[1] + dy / run * (u0 + inset)];

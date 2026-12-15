@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { wallRooms, roomAt, roomFloor, openingFloor } from './twin_floors.js';
-import { FLOOR_SLAB_FT, stairOpening } from './twin_ceilings.js';
+import { FLOOR_SLAB_FT, stairOpening, stairNosingLine } from './twin_ceilings.js';
 import { cutPolygons } from './pool_features.js';
 
 // Minimise the vertical separation of planes on their actual shared domains.
@@ -9,11 +9,9 @@ import { cutPolygons } from './pool_features.js';
 export function headClearance(building, stair) {
   const start = building.levels.find(l => l.id === stair.level)?.elevation;
   const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], run = Math.hypot(dx, dy);
-  const rise = stair.rise_to - start;
+  const { rise, pitch, stepRun, step, nosing } = stairNosingLine(stair, start, run);
   if (!(run > 0 && rise > 0 && stair.risers > 0)) return Infinity;
-  const pitch = rise / run, stepRun = run / stair.risers, step = rise / stair.risers;
   const along = p => ((p[0] - stair.from[0]) * dx + (p[1] - stair.from[1]) * dy) / run;
-  const nosing = stair.style === 'closed' ? 1 / 12 : 0;
   const height = p => start + step + pitch * (along(p) + nosing);
   const across = p => (-(p[0] - stair.from[0]) * dy + (p[1] - stair.from[1]) * dx) / run;
   const first = -nosing, last = run - stepRun - nosing;

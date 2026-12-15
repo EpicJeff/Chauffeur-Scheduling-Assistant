@@ -11,8 +11,11 @@ def stair_opening(stair, inset=0, cut=None):
     dx, dy = (stair['to'][i] - stair['from'][i] for i in (0, 1))
     run = math.hypot(dx, dy)
     rise = stair['rise_to'] - cut['start'] if cut else 0
-    u0 = (max(0, min(run, (cut['elevation'] - FLOOR_SLAB_FT - HEADROOM_FT - cut['start']) / rise * run))
-          if stair.get('opening') == 'headroom' and cut and rise > 0 else 0)
+    u0 = 0
+    if stair.get('opening') == 'headroom' and cut and run > 0 and rise > 0 and stair.get('risers', 0) > 0:
+        step, pitch = rise / stair['risers'], rise / run
+        nosing = 1 / 12 if stair.get('style') == 'closed' else 0
+        u0 = max(0, min(run, (cut['elevation'] - FLOOR_SLAB_FT - HEADROOM_FT - cut['start'] - step) / pitch - nosing))
     if not (run - u0 > 2 * inset and stair['width'] > 2 * inset):
         return []
     nx, ny = -dy / run * (stair['width'] / 2 - inset), dx / run * (stair['width'] / 2 - inset)

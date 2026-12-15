@@ -93,7 +93,7 @@ await test('headroom_holes_and_trimmed_soffit_in_two_and_three_storeys',async()=
  const {HEADROOM_FT,FLOOR_SLAB_FT}=await import(file('static/twin/twin_ceilings.js'));
  const p=fixtureStair(),b=p.buildings[0],s=b.stairs[0];s.opening='headroom';s.style='closed';
  b.rooms[1].polygon=square(0,0,20);
- const u0=(9-FLOOR_SLAB_FT-HEADROOM_FT)/9*12,cut={start:0,elevation:9},trim=stairOpening(s,0,cut);
+ const u0=(9-FLOOR_SLAB_FT-HEADROOM_FT-9/15)/(9/12)-1/12,cut={start:0,elevation:9},trim=stairOpening(s,0,cut);
  near(trim[0][0],2+u0);near(trim[1][0],14);
  assert.deepEqual(stairOpening({...s,opening:'full'},0,cut),hole);
  const legacy=fixtureStair(),explicitFull=structuredClone(legacy);explicitFull.buildings[0].stairs[0].opening='full';
