@@ -829,7 +829,7 @@ def _anchor_geometry(value):
     ignored = {'materials', 'material', 'tint', 'color', 'colour', 'name', 'label',
                'src', 'source', 'confidence', 'visible_in', 'casts_shadow', 'light_entity',
                'mower_entity', 'dock', 'deck_width_m', 'gps_anchor', 'bearing_fix_deg',
-               'vacuum_entity', 'skip_rooms',
+               'vacuum_entity',
                'emissive', 'emissive_color', 'slots', 'finishes', 'faces',
                'floor_material', 'ceiling_material', 'wall_material', 'ha_area'}
     if isinstance(value, dict):

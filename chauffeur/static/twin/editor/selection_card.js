@@ -136,7 +136,9 @@ export function drawSelectionCard(host, options) {
   button('Close', () => selectionStore.clear(), host).setAttribute('aria-label', 'Close piece card');
   const line = document.createElement('div'); line.dataset.selectionSummary = ''; host.append(line);
   const materialsHost = document.createElement('div'), fieldHost = document.createElement('div'), slotHost = document.createElement('div');
-  host.append(materialsHost, fieldHost, slotHost);
+  const robot = data.records.length && data.records.every(record => ['robot_vacuum','robot_mop'].includes(record?.piece.object_kind));
+  if (robot) host.append(fieldHost, materialsHost, slotHost);
+  else host.append(materialsHost, fieldHost, slotHost);
   const fieldStates = new Map(), materialRows = [];
   const ownMaterial = row => materialRows.push(row);
   const disposeMaterials = () => { for (const row of materialRows.splice(0)) row.dispose(); };

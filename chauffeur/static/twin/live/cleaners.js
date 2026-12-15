@@ -58,8 +58,8 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     const object=row.dock?.object || row.object;
     const level=hostedLevel(building,object);
     const offline=!connected(),reason=offline ? OFFLINE : 'Loading rooms...';
-    const rooms=(building?.rooms || []).filter(r=>r.level===level && r.state!=='ghost' && !(row.object.skip_rooms || []).includes(r.id)).map(r=>({building:building.id,room:r.id,name:r.name || 'Room',state:'not_yet',at:null,can_clean:false,why:reason}));
-    return {ha:!offline,supported:false,reason,rooms,care:[],done:0,of:rooms.length};
+    const rooms=(building?.rooms || []).filter(r=>r.level===level && r.state!=='ghost').map(r=>({building:building.id,room:r.id,name:r.name || 'Room',state:'not_yet',at:null,can_clean:false,why:reason}));
+    return {ha:!offline,supported:false,reason,rooms,unmapped:[],care:[],done:0,of:rooms.length};
   }
   const active=row=>enabled || opened && selected===row.object.id;
   function syncTimer(row) {
@@ -102,7 +102,12 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     row.level=hostedLevel(owner,object);
     row.floorBaseY=row.floorY-((dockRoom?.floor_offset_ft || 0)+(object.elevation || 0))*FT;
     const a=(owner?.rotation || 0)*RAD,c=Math.cos(a),d=Math.sin(a),at=owner?.position || [0,0];
-    row.rooms=(owner?.rooms || []).filter(r=>r.level===row.level && r.state!=='ghost' && !(row.object.skip_rooms || []).includes(r.id)).map(r=>({building:owner.id,room:r.id,polygon:(r.polygon || []).map(([x,y])=>[at[0]+x*c-y*d,at[1]+x*d+y*c])}));
+    row.rooms=(owner?.rooms || []).filter(r=>r.level===row.level && r.state!=='ghost' && (!row.serverInfo || (row.serverInfo.rooms || []).some(served=>served.building===owner.id && served.room===r.id))).map(r=>({building:owner.id,room:r.id,polygon:(r.polygon || []).map(([x,y])=>[at[0]+x*c-y*d,at[1]+x*d+y*c])}));
+  }
+  function setInfo(row, info) {
+    row.serverInfo=info;floorFrame(row);
+    const frame=pathFrame(row);
+    if(frame!==row.frame)rebuildPath(row,frame);else applyCoverage(row);
   }
   function applyCoverage(row) {
     const info=row.serverInfo;if(!info)return;
@@ -264,7 +269,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
       findNode(row);if(row.dock)findNode(row.dock);park(row);floorFrame(row);
       row.source=layout.cleaner_sources?.[object.id]?.position;rebuildPath(row);
       if(row.source && !row.pathLoaded)void loadPath(row);
-      if(!infos.has(object.id) || changed){row.serverInfo=synthetic(row);applyCoverage(row);}
+      if(!infos.has(object.id) || changed){setInfo(row,synthetic(row));}
       if(changed && active(row))void load(row);
     }
     for(const [id,row]of rows)if(!present.has(id)){restore(row);if(row.timer!=null)cancel(row.timer);row.label?.remove();if(row.settleTimer!=null)cancel(row.settleTimer);disposePath(row);rows.delete(id);infos.delete(id);picks.delete(id);}
@@ -274,12 +279,12 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
   async function load(row) {
     if(stopped || !rows.has(row.object.id))return;
     if(row.loading){row.reload=true;return;}
-    if(!connected()){row.serverInfo=synthetic(row);applyCoverage(row);paintCard();return;}
+    if(!connected()){setInfo(row,synthetic(row));paintCard();return;}
     row.loading=true;
     try {
       const data=await request(withDraft(`api/house/twin/cleaners/${encodeURIComponent(row.object.id)}/rooms`),undefined,events.signal);
       if(stopped || rows.get(row.object.id)!==row)return;
-      row.serverInfo=data;applyCoverage(row);row.error='';
+      setInfo(row,data);row.error='';
       const allowed=new Set((data.rooms || []).map(roomKey));
       const picked=picks.get(row.object.id);
       if(picked?.some(pair=>!allowed.has(JSON.stringify(pair))))picks.set(row.object.id,picked.filter(pair=>allowed.has(JSON.stringify(pair))));
@@ -339,6 +344,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
       chip.title=room.why || roomLabel(room);chip.disabled=!!row.busy;
       chip.addEventListener('click',()=>pickRoom(room.building,room.room));
     }
+    if(info?.unmapped?.length){const hint=element('p',`Not on its map: ${info.unmapped.map(r=>r.name || 'Room').join(', ')}`,sheet);hint.title=info.unmapped[0].why || '';}
     const reason=!connected() ? OFFLINE : disabledReason(info,picked);if(reason)element('p',reason,sheet);
     const actions=element('div',undefined,sheet);actions.className='twin-device-actions';
     const button=(label,action,disabled=false)=>{const n=element('button',label,actions);n.type='button';n.disabled=disabled || !!row.busy;n.addEventListener('click',action);return n;};
@@ -375,7 +381,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
       const state=states()[row.object.vacuum_entity];
       const changed=state?.state!==row.vacuumState;row.state=state;row.vacuumState=state?.state;
       const online=connected(),reconnected=online && row.online===false;row.online=online;
-      if(!online && infos.get(row.object.id)?.ha!==false){row.serverInfo=synthetic(row);applyCoverage(row);}
+      if(!online && infos.get(row.object.id)?.ha!==false){setInfo(row,synthetic(row));}
       if(active(row) && (enter || changed || reconnected))void load(row);
       if(row.source && (changed || reconnected))void loadPath(row);
       motion(row);
