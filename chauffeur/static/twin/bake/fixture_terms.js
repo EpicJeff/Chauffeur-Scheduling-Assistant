@@ -1,5 +1,5 @@
 import * as THREE from '../../vendor/three-r187/three.module.js';
-import { FT, CANDELA } from '../twin_light_math.js';
+import { FT, CANDELA, GROUND_LENS_CLEARANCE_FT } from '../twin_light_math.js';
 import { fixturePoint, fixtureRotation, linePieces, MAX_LINE_PIECES } from '../live/fixture_geometry.js';
 import { lightSource } from './reach.js';
 import { TIERS } from '../twin_tiers.js';
@@ -32,8 +32,8 @@ export function exactRects(lights, tier) {
     .slice(0, (TIERS[tier] || TIERS.low).bakedRects).map(l => l.device));
 }
 const jitter = (source, range, cd, emitter) => Array.from({length: 16}, (_, i) => {
-  const z = 1 - 2 * (i + .5) / 16, a = i * 2.3999632297, radius = Math.sqrt(1 - z * z) * .15 * FT;
-  return {source: source.clone().add(new THREE.Vector3(Math.cos(a) * radius, z * .15 * FT, Math.sin(a) * radius)),
+  const z = 1 - 2 * (i + .5) / 16, a = i * 2.3999632297, radius = Math.sqrt(1 - z * z) * GROUND_LENS_CLEARANCE_FT * FT;
+  return {source: source.clone().add(new THREE.Vector3(Math.cos(a) * radius, z * GROUND_LENS_CLEARANCE_FT * FT, Math.sin(a) * radius)),
     origin: source, range, cd, weight: 1 / 16, emitter, normal: new THREE.Vector3(), axis: new THREE.Vector3(), outer: -1, inner: -1};
 });
 // source is supplied by reach.js for legacy lamps, preserving its exact arithmetic.
