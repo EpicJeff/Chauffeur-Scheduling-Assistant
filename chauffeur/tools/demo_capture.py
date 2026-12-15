@@ -78,6 +78,7 @@ OPT_IN_SHOTS += ('twin-editor-light-preview',)
 OPT_IN_SHOTS += ('twin-robot-mower',)
 OPT_IN_SHOTS += ('twin-mowing-zone-editor',)
 OPT_IN_SHOTS += ('twin-mowing-mode',)
+OPT_IN_SHOTS += ('twin-cleaning-mode',)
 OPT_IN_SHOTS += ('twin-mowing-coverage',)
 OPT_IN_SHOTS += ('twin-mower-equipment-editor',)
 OPT_IN_SHOTS += ('twin-camera-live', 'twin-security-cameras')
@@ -183,6 +184,7 @@ SURFACE_LABELS.update({'twin-house-pieces': 'gambrel, chimney, shutters and lowe
 SURFACE_LABELS['twin-window-types'] = 'Window types, three full-height units and grilles'
 SURFACE_LABELS['twin-robot-mower'] = 'Robot mower mowing the lawn beside its dock'
 SURFACE_LABELS['twin-mowing-zone-editor'] = 'Mowing zone outline with mower and map area pickers'
+SURFACE_LABELS['twin-cleaning-mode'] = 'Cleaning room washes with vacuum card and two picked rooms'
 SURFACE_LABELS['twin-mowing-mode'] = 'Mowing mode with a selected lawn zone and mower controls'
 SURFACE_LABELS['twin-mowing-coverage'] = 'Mowing job with half the front lawn cut and a progress label'
 SURFACE_LABELS['twin-mower-equipment-editor'] = 'Mower and dock Equipment tools beside the unpinned mower GPS hint'
@@ -482,6 +484,14 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('#piece-card [aria-label="Mower"]')
       && seen('#piece-card [aria-label="Area"]')
       && document.querySelector('#piece-card [aria-label="Area"]')?.value === 'switch.demo_clover_front';
+  }
+  if (shot === 'twin-cleaning-mode') {
+    ready = path.endsWith('/house/twin') && twin && !!view?.live && !!view?.cleaners;
+    if (final) ready = ready && seen('[data-cleaner-card="demo-cleaner-vacuum"]')
+      && document.querySelector('[data-mode="cleaning"]')?.getAttribute('aria-pressed') === 'true'
+      && document.querySelectorAll('[data-cleaner-card] [data-cleaner-room][aria-pressed="true"]').length === 2
+      && [...document.querySelectorAll('.twin-climate-labels span')].filter(n => n.textContent.includes('cleaned ')).length === 2
+      && [...document.querySelectorAll('.twin-climate-labels span')].some(n => n.textContent.includes('cleaning now'));
   }
   if (shot === 'twin-mowing-mode') {
     ready = path.endsWith('/house/twin') && twin;
@@ -1304,6 +1314,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated += ('twin-sound',)
         isolated += ('twin-mowing-zone-editor',)
         isolated += ('twin-mowing-mode',)
+        isolated += ('twin-cleaning-mode',)
         isolated += ('twin-mowing-coverage',)
         isolated += ('twin-mower-equipment-editor',)
         isolated += FIRE_SHOTS
@@ -3871,6 +3882,28 @@ def _capture_pages(served, data, token, out, shots):
             }""", timeout=READY_TIMEOUT)
             _assert_surface(desktop, 'twin-mowing-coverage', final=True)
             save(desktop, 'twin-mowing-coverage', True)
+        if 'twin-cleaning-mode' in shots:
+            goto_surface(desktop, 'twin-cleaning-mode', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+            desktop.wait_for_function('() => !!window.__twin?.cleaners && !!window.__twin?.live', timeout=READY_TIMEOUT)
+            desktop.evaluate("""() => {
+              const v=window.__twin;v.setView('ext');v.live.setMode('cleaning');
+              v.controls.minDistance=.2;
+            }""")
+            _ready_evaluate(desktop, MOWING_CAMERA_SETTLE)
+            desktop.evaluate("""() => {
+              const v=window.__twin;v.setCameraState({position:[6,12,5],target:[4.5,.1,-3]});v.render();
+              v.cleaners.open('demo-cleaner-vacuum');
+            }""")
+            desktop.wait_for_selector('[data-cleaner-card="demo-cleaner-vacuum"] [data-cleaner-room]', timeout=READY_TIMEOUT)
+            desktop.wait_for_function("""() => {
+              const labels=[...document.querySelectorAll('.twin-climate-labels span')];
+              return labels.filter(n=>n.textContent.includes('cleaned ')).length === 2
+                && labels.some(n=>n.textContent.includes('cleaning now'));
+            }""", timeout=READY_TIMEOUT)
+            desktop.locator('[data-cleaner-card] [data-cleaner-room]').filter(has_text='Kitchen').click()
+            desktop.locator('[data-cleaner-card] [data-cleaner-room]').filter(has_text='Hall').click()
+            _assert_surface(desktop, 'twin-cleaning-mode', final=True)
+            save(desktop, 'twin-cleaning-mode', True)
         if 'twin-mowing-mode' in shots:
             goto_surface(desktop, 'twin-mowing-mode', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
             # The live layer mounts after the twin is ready.
@@ -4208,6 +4241,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-mowing-mode' in shots:
             from tools.demo_seed import seed_mowing_mode
             seed_mowing_mode(fake)
+        if 'twin-cleaning-mode' in shots:
+            from tools.demo_seed import seed_cleaning_mode
+            seed_cleaning_mode(fake, capture_time=now)
         if 'twin-mowing-coverage' in shots:
             from tools.demo_seed import seed_mowing_coverage
             seed_mowing_coverage(fake)

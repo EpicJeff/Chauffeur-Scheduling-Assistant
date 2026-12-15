@@ -988,6 +988,17 @@ def test_stepped_neighbour_detaches_at_absolute_points_without_moving_pad_frame(
         assert (left[0] == right[0]) == (top == 'follow')
 
 
+def test_cleaner_configuration_does_not_reshape_fixture_host():
+    from services.twin_fixtures import _anchor_geometry
+    before = {'items': [{'id': 'robot', 'object_kind': 'robot_vacuum',
+                         'host': {'floor': 'studio'}, 'vacuum_entity': None, 'skip_rooms': []}]}
+    after = copy.deepcopy(before)
+    after['items'][0].update(vacuum_entity='vacuum.test_robot', skip_rooms=['hall'])
+    assert _anchor_geometry(before) == _anchor_geometry(after)
+    after['items'][0]['host']['floor'] = 'hall'
+    assert _anchor_geometry(before) != _anchor_geometry(after)
+
+
 if __name__ == '__main__':
     tests = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     passed = 0

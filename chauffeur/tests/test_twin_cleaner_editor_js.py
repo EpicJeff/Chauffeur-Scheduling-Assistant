@@ -1,0 +1,61 @@
+"""Cleaner placement and schema field hand paths, using the editor's real builders."""
+from twin_live_node_rig import run
+DRIVER = r"""
+window.twinObjectSchema=JSON.parse(readFileSync(root+'/static/twin/object_schema.json'));
+const {cleanerEntries}=await import(file('static/twin/live/cleaner_models.js'));
+const {itemOperation}=await import(file('static/twin/editor/library.js'));
+const room={id:'r',name:'Kitchen',level:'l',polygon:[[0,0],[10,0],[10,10],[0,10]]};
+const robot={id:'v',object_kind:'robot_vacuum',asset:'builtin-robot-vacuum',host:{floor:'r',u:.5,v:.5},skip_rooms:['up']};
+const plan={buildings:[{id:'b',rooms:[room,{id:'up',name:'Study',level:'upper'}],items:[robot,{id:'d',object_kind:'cleaner_dock',name:'Home'}]}],site:{}};
+for(const entry of cleanerEntries){
+ const op=itemOperation({building:plan.buildings[0],piece:room,kind:'room',point:[5,5,0],surface:'floor'},entry);
+ assert.equal(op.op,'add_item');assert.equal(op.object_kind,entry.object_kind);assert.deepEqual(op.host,{floor:'r',u:.5,v:.5});
+ for(const surface of [null,{kind:'wall'},{kind:'room',surface:'ceiling'},{kind:'room',surface:'wall'}])assert.throws(()=>itemOperation(surface,entry,[1,2]),/floor/);
+}
+const {selectionFields}=await import(file('static/twin/editor/selection_fields.js'));
+const fields=selectionFields(plan,[{kind:'item',pieceId:'v',buildingId:'b'}]);
+assert.deepEqual(fields.find(f=>f.key==='vacuum_entity').entityDomains,['vacuum']);
+assert.equal(fields.find(f=>f.key==='vacuum_entity').parse(''),null);
+const skips=fields.filter(f=>f.key.startsWith('skip_rooms.'));assert.equal(skips.length,2);
+assert.deepEqual(skips.map(f=>[f.label,f.type,f.value]),[['Kitchen','checkbox',false],['Study','checkbox',true]]);
+assert.deepEqual(skips[0].operations(true)[0].properties,{skip_rooms:['up','r']});
+const {drawObjectShelf}=await import(file('static/twin/editor/object_shelf.js'));
+const host=document.createElement('div'),saved=[];let pending=Promise.resolve();
+globalThis.fetch=async()=>({ok:true,json:async()=>[]});
+drawObjectShelf(host,{kind:'item',piece:robot,building:plan.buildings[0]},{getPlan:()=>plan,canEdit:()=>true,queue:fn=>pending=pending.then(fn),op:async op=>saved.push(op),report:e=>{throw e;}});
+const checkbox=host.querySelector('[aria-label="Kitchen"]');assert.equal(checkbox.type,'checkbox');checkbox.checked=true;checkbox.dispatchEvent(new Event('change'));await pending;
+assert.deepEqual(saved.pop().properties,{skip_rooms:['up','r']});assert.ok(host.querySelector('[data-library-slot="Model"]'));
+for(const tool of ['add-robot-vacuum','add-robot-mop','add-cleaner-dock'])for(const path of ['static/twin/editor/draw.js','static/twin/editor/library.js','static/twin/editor/icons.js','static/twin/editor/scene_tools.js'])assert.ok(readFileSync(root+'/'+path,'utf8').includes(tool),tool+' '+path);
+
+const {drawSelectionCard}=await import(file('static/twin/editor/selection_card.js'));
+const {createSelection}=await import(file('static/twin/editor/selection.js'));
+const refs=[{kind:'item',pieceId:'v',buildingId:'b'}],selectionStore=createSelection();selectionStore.set(refs);
+const scene=document.createElement('div');scene.id='editor-scene';scene.className='editor-shell';document.body.append(scene);
+const current=document.createElement('div');document.body.append(current);
+drawSelectionCard(current,{refs,getPlan:()=>plan,getKit:()=>({}),selectionStore,canEdit:()=>true,ownSlot:()=>{},queue:fn=>pending=pending.then(fn),applyBatch:async ops=>saved.push(...ops),report:e=>{throw e;},onSaved:()=>{},removeSelection:()=>{}});
+assert.ok(current.querySelector('[data-library-slot="Model"]'));
+const study=current.querySelector('[aria-label="Study"]');assert.ok(study.checked);study.checked=false;study.dispatchEvent(new Event('change'));await pending;await wait(0);
+assert.deepEqual(saved.pop().properties,{skip_rooms:[]});
+// Execute the actual add-tool handlers and refusal path, not just the placement helper.
+const {createDraw}=await import(file('static/twin/editor/draw.js'));
+const drawSource=readFileSync(root+'/static/twin/editor/draw.js','utf8');
+const names=[...drawSource.match(/const drawingTools = \[([^\]]+)\]/)[1].matchAll(/'([^']+)'/g)].map(m=>m[1]);
+for(const id of [...names.map(n=>'rail-'+n),'rail-delete','rail-add-level','draw-cancel','draw-note','draw-tools','editor-drag-outline']){
+ const node=document.createElement('button');node.id=id;document.body.append(node);
+}
+const abort=new AbortController(),canvas=document.createElement('canvas'),placed=[];
+let floor={building:plan.buildings[0],level:{id:'l'},key:'b:l'},surface=null;
+const view={renderer3:{domElement:canvas},controls:{enabled:true},state:{},screenOfFloor:()=>[0,0]};
+const tools={floor:()=>floor,setTool:()=>{},selection:()=>[],select:()=>{}};
+const draw=createDraw({view,tools,getPlan:()=>plan,op:async op=>placed.push(op),gesture:fn=>fn(),canEdit:()=>true,signal:abort.signal,panel:{message:()=>{}},surfaceAt:()=>surface,groundPoint:()=>[5,5]});
+for(const [tool,kind]of [['add-robot-vacuum','robot_vacuum'],['add-robot-mop','robot_mop'],['add-cleaner-dock','cleaner_dock']]){
+ await press(document.getElementById('rail-'+tool));
+ assert.equal(document.getElementById('draw-note').textContent,`Click a floor to place the ${kind.replaceAll('_',' ')}.`);
+ const event=new PointerEvent('pointerdown',{pointerId:9,clientX:10,clientY:10});
+ surface=null;draw.pointerDown(event);draw.pointerUp(event,false);await wait(0);assert.equal(placed.length,0,'ground is refused');
+ surface={kind:'room',surface:'floor',building:plan.buildings[0],piece:room,point:[5,5,0]};
+ draw.pointerDown(event);draw.pointerUp(event,false);await wait(0);assert.equal(placed.pop().object_kind,kind);
+}
+abort.abort();assert.deepEqual(domErrors,[]);console.log('ok cleaner placement handlers and both room checkbox field paths');
+"""
+if __name__ == '__main__': raise SystemExit(run(DRIVER))

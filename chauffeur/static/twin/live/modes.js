@@ -12,11 +12,12 @@ import { fireFlicker, firePhase } from '../effects/fire_flicker.js';
 import { registerClimate, resolveClimateZones, climateRoomKey, climateColors } from './climate.js';
 import { registerEnergy } from './energy.js';
 import { registerSecurity } from './security.js';
+import { registerCleaning, hasCleaners } from './cleaners.js';
 import { registerMowing } from './mow_zones.js';
 import { svgIcon } from './glance_icons.js';
 import { garageLink, garageTarget, garageDriver } from '../garage_door.js';
 import { worldToLot } from '../model_anchors.js';
-import { modeShows, modeName, readModes, saveModes } from './mode_state.js';
+import { modeShows, modeName, readModes, saveModes, isAllModes } from './mode_state.js';
 import { mountModeKey } from './mode_key.js';
 export { modeShows } from './mode_state.js';
 
@@ -88,6 +89,7 @@ registerClimate(registerMode);
 registerEnergy(registerMode);
 registerSecurity(registerMode);
 registerMowing(registerMode);
+registerCleaning(registerMode);
 
 export function roomStates(rooms, states) {
   return rooms.filter(room => room.area_id).map(room => {
@@ -100,7 +102,8 @@ export function roomStates(rooms, states) {
 
 export function mountModes(view, live) {
   // Mode icons, centred at the top: the viewer's only controls besides the path chip (spec).
-  const ids = modes().map(mode => mode.id).filter(id => id !== 'all');
+  const availableModes = modes().filter(mode => !mode.available || mode.available(view.plan));
+  const ids = availableModes.map(mode => mode.id).filter(id => id !== 'all');
   let enabled = readModes(ids);
   const timers = new Set();
   const existingStrip = document.getElementById('twin-modes');
@@ -109,7 +112,7 @@ export function mountModes(view, live) {
     const legend = document.createElement('legend'); legend.textContent = 'Show'; strip.insertBefore(legend, strip.firstChild || null);
   }
   const buttons = new Map();
-  for (const mode of modes()) {
+  for (const mode of availableModes) {
     const button = document.createElement('button'); button.type = 'button';
     button.setAttribute('aria-label', mode.label); button.dataset.mode = mode.id;
     const description = mode.id === 'all' ? 'Toggle all modes on or off.'
@@ -165,10 +168,10 @@ export function mountModes(view, live) {
   const effects = new Map();
   const overlays = new THREE.Group(); overlays.userData.twinMode = 'modes'; view.scene.add(overlays);
   const context = {view, live, warm, overlays, modeIds: ids, lighting(on) { view.setLiveLamps?.(on); rig.show(on); }};
-  for (const definition of modes()) if (definition.mount) effects.set(definition.id, definition.mount(context));
+  for (const definition of availableModes) if (definition.mount) effects.set(definition.id, definition.mount(context));
   const controls = controlState(view);
   controls.ownsStrip ||= !existingStrip;
-  const visualSections = () => modes().filter(mode => enabled.has(mode.id)).map(mode => ({
+  const visualSections = () => availableModes.filter(mode => enabled.has(mode.id)).map(mode => ({
     id: mode.id, icon: mode.icon || MODE_ICONS[mode.id], name: mode.label,
     key: mode.id === 'lights' ? {items: [], note: rig.overflow() ? 'Some lights are shown as glow only on this tier' : ''}
       : effects.get(mode.id)?.key?.() || mode.key?.(),
@@ -298,7 +301,9 @@ export function mountModes(view, live) {
   }
   // Use the generator's slab shape, stair holes and building transform. Overlaying the
   // floor keeps shared/merged house materials intact and costs one draw per room.
-  for (const room of layout.rooms.filter(room => room.state !== 'ghost')) {
+  const floorRooms = layout.available === false && hasCleaners(view.plan)
+    ? (view.plan.buildings || []).flatMap(b => (b.rooms || []).map(r => ({building:b.id,room:r.id,level:r.level,name:r.name,state:r.state,lights:[]}))) : layout.rooms;
+  for (const room of floorRooms.filter(room => room.state !== 'ghost')) {
     const building = view.plan.buildings.find(b => b.id === room.building);
     const planRoom = room.yard ? view.plan.site?.yard_rooms?.find(r => r.id === room.room) : building?.rooms?.find(r => r.id === room.room);
     const level = room.yard ? {elevation: 0} : building?.levels.find(l => l.id === room.level);
@@ -325,7 +330,8 @@ export function mountModes(view, live) {
     const centre = planRoom.polygon.reduce((sum, p) => [sum[0] + p[0], sum[1] + p[1]], [0, 0]).map(v => v / planRoom.polygon.length);
     const point = new THREE.Vector3(centre[0], roomFloor(level, planRoom) + .1, -centre[1]);
     if (room.yard) point.y += groundAt(view.plan, ...centre);
-    group.add(mesh); view.scene.add(group); floors.push({ room, mesh, group, parent, label, point });
+    group.add(mesh); view.scene.add(group); floors.push({ room, mesh, group, parent, label, point,
+      cardKey: JSON.stringify([room.building, room.room]) });
   }
   // Compile Lights mode's shader programs now, with the pool, bulbs and washes
   // shown, so the first tap on Lights does
@@ -486,24 +492,30 @@ export function mountModes(view, live) {
     for (const flame of flames) flame.material.uniforms.time.value = seconds;
     for (const mesh of smoke) mesh.material.uniforms.time.value = seconds;
     for (const material of emberMaterials) material.userData.fireEmbers.time.value = seconds;
-    climateLabels.hidden = !enabled.has('climate');
+    climateLabels.hidden = !enabled.has('climate') && !enabled.has('cleaning');
     for (const effect of effects.values()) effect.draw?.(enabled);
     const target = view.controls?.target;
-    const key = [revision, target?.x, target?.y, target?.z,
+    const key = [revision, effects.get('cleaning')?.revision, target?.x, target?.y, target?.z,
       ...floors.map(floor => floor.parent.visible),
       ...lamps.map(lamp => view.groups.levels[`${lamp.marker.building}:${lamp.marker.level}`]?.visible !== false)].join('|');
     // Labels follow the camera, including the idle orbit; their floors are reused.
     for (const floor of floors) {
-      const show = enabled.has('climate') && floor.parent.visible && !!floor.climate?.label;
+      floor.cleaning = enabled.has('cleaning') ? effects.get('cleaning')?.room(floor.room) : null;
+      const climateLabel = enabled.has('climate') && floor.climate?.label;
+      const cleaningLabel = floor.cleaning?.label;
+      const label = isAllModes(enabled, ids) ? climateLabel || cleaningLabel : cleaningLabel || climateLabel;
+      const show = floor.parent.visible && !!label;
       floor.label.hidden = !show;
       if (show) {
         floor.group.updateMatrixWorld(true); view.camera.updateMatrixWorld(true);
         const p = floor.group.localToWorld(floor.point.clone()).project(view.camera);
         const rect = view.renderer3.domElement.getBoundingClientRect();
         floor.label.hidden = p.z < -1 || p.z > 1;
-        floor.label.textContent = floor.climate.label;
-        floor.label.style.left = `${rect.left + (p.x + 1) * rect.width / 2}px`;
-        floor.label.style.top = `${rect.top + (1 - p.y) * rect.height / 2}px`;
+        floor.label.textContent = label;
+        const card = label === cleaningLabel && live.roomCardPlacement?.(floor.cardKey);
+        floor.label.style.left = `${card ? card.x : rect.left + (p.x + 1) * rect.width / 2}px`;
+        floor.label.style.top = `${card ? card.bottom + 8 : rect.top + (1 - p.y) * rect.height / 2}px`;
+        floor.label.style.transform = card ? 'translate(-50%, 0)' : 'translate(-50%, -50%)';
       }
     }
     // Breathing only changes shown wash materials; lamp selection and bake stay cached.
@@ -564,11 +576,13 @@ export function mountModes(view, live) {
       const glow = realLighting ? (overflow.length ? overflow.reduce((sum, lamp) => sum + lamp.intensity, 0) / overflow.length : 0) : legacy?.glow || 0;
       const active = ['heat', 'cool'].includes(floor.climate?.action);
       const tint = enabled.has('climate') && (active || enabled.size === 1 && floor.climate?.action === 'idle');
-      group.visible = parent.visible && (tint || enabled.has('lights') && glow > 0);
-      mesh.material.opacity = tint ? active ? washOpacity() : .35 : glow * .85;
-      if (tint && active && group.visible) breathing.push(floor);
+      const cleaningTint = isAllModes(enabled, ids) && tint ? null : floor.cleaning?.tint;
+      group.visible = parent.visible && (!!cleaningTint || tint || enabled.has('lights') && glow > 0);
+      mesh.material.opacity = cleaningTint ? .22 : tint ? active ? washOpacity() : .35 : glow * .85;
+      if (!cleaningTint && tint && active && group.visible) breathing.push(floor);
       const rgb = tint ? climateColors[floor.climate.action] : (realLighting ? overflow[0]?.rgb : legacy?.rgb) || [255, 241, 201];
-      mesh.material.color.setRGB(...rgb.map(value => value / 255), THREE.SRGBColorSpace);
+      if (cleaningTint) mesh.material.color.set(cleaningTint);
+      else mesh.material.color.setRGB(...rgb.map(value => value / 255), THREE.SRGBColorSpace);
     }
   }
   const fixtureRebuilt = () => { bindFixtureMaterials(); update(); view.render?.(); };

@@ -17,6 +17,7 @@ import { isEnergyEntity, houseTempUnit } from './glance.js';
 import { mappedEntities } from './energy_mapping.js';
 import { mountCars } from './cars.js';
 import { mountMowers } from './mowers.js';
+import { hasCleaners } from './cleaners.js';
 import { hasMowing } from './mow_zones.js';
 import { animateCamera as easeCamera, deviceAtLevel, LEVEL_TUNING } from '../levels.js';
 
@@ -74,6 +75,7 @@ export const layoutKey = (layout, plan = {}) => JSON.stringify([
   layout?.camera_views,
   layout?.climate_zones,
   layout?.mower_sources,
+  layout?.cleaner_sources,
   layout?.can_edit_house,
   (layout?.devices || []).map(d => [d.device_id, d.host]),
   (layout?.rooms || []).map(r => [r.building, r.room, r.level, r.yard, r.state, r.area_id, r.name, r.lights, r.polygon_world]),
@@ -138,7 +140,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   if (!layout?.available) {
     const hasFire = allEffectFixtures(view.plan).some(f => f.type === 'fire' && !f.orphaned)
       || !!view.effects?.fixtures?.some(r => r.fixture?.type === 'fire' && !r.fixture?.orphaned);
-    if (!hasFire && !hasMowing(view.plan)) return null;
+    if (!hasFire && !hasMowing(view.plan) && !hasCleaners(view.plan)) return null;
     // Keep authored effects and mowing zones viewable without HA. No poll or
     // stream is needed here; keepLive retries the normal layout later.
     const empty = {available: false, markers: [], devices: [], rooms: []};
@@ -443,9 +445,8 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   }
   function draw() {
     if (stopped) return;
-    modes?.draw();
     const camera = view.camera, rect = canvas.getBoundingClientRect(); camera.updateMatrixWorld(true);
-    if (!changed(camera, rect)) return;
+    if (!changed(camera, rect)) { modes?.draw(); return; }
     const signature = [...camera.matrixWorld.elements, ...camera.projectionMatrix.elements].join('|');
     if (signature !== cameraSignature) { closeFan(); cameraSignature = signature; }
     const visibleCards = new Set();
@@ -606,9 +607,12 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
         visibleCards.add(item.key);
         const node = item.card.node;
         node.style.width = `${item.w}px`; node.style.left = `${rect.left + item.x}px`; node.style.top = `${rect.top + item.y}px`;
+        item.card.placement = {x: rect.left + item.x, bottom: rect.top + item.y + item.h / 2};
       }
     }
     cards?.display(visibleCards);
+    // Cleaning labels use this frame's final room-card placement.
+    modes?.draw();
     root.updateMatrixWorld(true);
     ring?.draw();
   }
@@ -684,7 +688,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   // Older saved rows omit Drive's fuel/range bindings. Accept those pushes
   // even when the entity had no reading in the initial state response.
   const energyEntities = () => [...mappedEntities(view.energySources?.mapping), ...mappedEntities({cars:view.energySources?.cars})];
-  const mowerEntities = () => Object.values(layout.mower_sources || {}).flatMap(sources => Object.values(sources)).filter(Boolean);
+  const robotEntities = () => [...Object.values(layout.mower_sources || {}), ...Object.values(layout.cleaner_sources || {})].flatMap(sources => Object.values(sources)).filter(Boolean);
   const waterEntities = () => waterDrives(view.plan).flatMap(({drive}) => [drive.entity, drive.sensor]).filter(Boolean);
   let waterStreamKey = JSON.stringify([...new Set(waterEntities())].sort());
   const syncWaterStream = () => {
@@ -695,7 +699,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   };
   function subscribeStates() {
     if (!subscribed || stopped || stream || typeof EventSource !== 'function') return;
-    const entities = new Set([...Object.keys(states), ...(live.glanceEntities || []), ...energyEntities(), ...mowerEntities(), ...waterEntities(), ...rows.map(row => row.entity_id), ...devices.flatMap(row => row.entities || [row.entity_id]),
+    const entities = new Set([...Object.keys(states), ...(live.glanceEntities || []), ...energyEntities(), ...robotEntities(), ...waterEntities(), ...rows.map(row => row.entity_id), ...devices.flatMap(row => row.entities || [row.entity_id]),
       ...Object.keys(layout.light_fixtures || {}), ...(layout.rooms || []).flatMap(room => room.lights || [])].filter(Boolean));
     if (!entities.size) return;
     try {
@@ -770,6 +774,10 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   }
   const live = {
     refresh, draw, control, openRoom, stop, hitMarker,
+    roomCardPlacement(key) {
+      const card = cards?.get(key);
+      return card && !card.node.hidden ? card.placement : null;
+    },
     looks: () => looks,
     looksRevision: () => looksRevision,
     lightLooks: {

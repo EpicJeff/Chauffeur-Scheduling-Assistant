@@ -44,6 +44,9 @@ export function climateModeColor(mode) {
 
 export const climateHeat = [240, 120, 40];
 export const climateCool = [65, 143, 232];
+export const cleanedToday = '#80a895';
+export const cleaningNow = '#829fb8';
+
 export const climateIdle = [145, 153, 151];
 
 export function markerOnColor(kind, state = {}, look, entityId = '') {

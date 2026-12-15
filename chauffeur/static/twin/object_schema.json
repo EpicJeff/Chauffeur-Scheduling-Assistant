@@ -32,6 +32,17 @@
       "bearing_fix_deg": {"type":"angle", "label":"Rotation fix (degrees)", "default":0, "advanced":true}
     },
     "mower_dock": {},
+    "robot_vacuum": {
+      "vacuum_entity": {"type":"vacuum", "label":"Linked HA robot", "default":null},
+      "dock": {"type":"object_ref", "kind":"cleaner_dock", "label":"Dock", "default":null},
+      "skip_rooms": {"type":"room_list", "label":"Rooms it skips", "default":[]}
+    },
+    "robot_mop": {
+      "vacuum_entity": {"type":"vacuum", "label":"Linked HA robot", "default":null},
+      "dock": {"type":"object_ref", "kind":"cleaner_dock", "label":"Dock", "default":null},
+      "skip_rooms": {"type":"room_list", "label":"Rooms it skips", "default":[]}
+    },
+    "cleaner_dock": {},
     "other": {}
   },
   "opening": {

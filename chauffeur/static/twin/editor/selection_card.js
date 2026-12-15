@@ -296,7 +296,7 @@ export function drawSelectionCard(host, options) {
           set: uv => patch({ uv }), clear: () => patch({ uv: undefined }) } });
       ownMaterial(row); slotHost.append(row.element);
     }
-    if (data.records.length && data.records.every(record => record && ['mower','mower_dock'].includes(record.piece.object_kind)
+    if (data.records.length && data.records.every(record => record && ['mower','mower_dock','robot_vacuum','robot_mop','cleaner_dock'].includes(record.piece.object_kind)
       && record.piece.object_kind === data.records[0].piece.object_kind)) {
       drawMowerModelSlot(slotHost, data.records[0], {library, ownSlot:ownMaterial, canEdit, queue:runQueue, report, getKit,
         getRecord:()=>owners[0].buildingId ? findPiece(getPlan(),owners[0].pieceId,owners[0].buildingId) : siteRecord(getPlan(),owners[0].pieceId),

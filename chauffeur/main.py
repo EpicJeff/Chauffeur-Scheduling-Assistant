@@ -8365,6 +8365,115 @@ def twin_mower_mow(object_id: str, request: Request, body: dict = Body(...), dra
     return {'ok': True, 'areas': [names[key] for key in keys]}
 
 
+def _twin_cleaner(object_id, *, draft=False):
+    from services import twin_objects, twin_store
+    model = (twin_store.current_model() if draft else twin_store.published_model()) or {}
+    robot = next((p for p in twin_objects.placed_objects(model) if p.get('id') == object_id
+                  and twin_objects.kind(p) in twin_objects.CLEANER_KINDS and p.get('state') != 'ghost'), None)
+    if robot is None:
+        raise HTTPException(status_code=400, detail='Choose a robot vacuum or mop in this house.')
+    return model, robot
+
+
+def _twin_cleaner_rooms(model, robot, *, available):
+    from services import ha_api, twin_ha, twin_objects
+    rooms = twin_objects.cleaner_rooms(model, robot)
+    if available:
+        areas = ha_api.get_area_registry() or []
+        for room in rooms:
+            resolved = twin_ha.resolve_area(room['area_id'], areas)
+            room['area_id'] = resolved if areas else (resolved or room['area_id'])
+    return rooms
+
+
+@app.get('/api/house/twin/cleaners/{object_id}/rooms')
+def twin_cleaner_rooms(object_id: str, request: Request, draft: bool = False):
+    _house_twin_check_preview(request, draft)
+    from services import ha_api, cleaner_adapters, cleaner_runs
+    model, robot = _twin_cleaner(object_id, draft=draft)
+    eid = robot.get('vacuum_entity')
+    available = ha_api.is_available()
+    rooms = _twin_cleaner_rooms(model, robot, available=available)
+    reason = (None if eid else 'Link this robot to a Home Assistant vacuum.') if available else 'Home Assistant is not connected.'
+    support, progress, care = dict(supported=False, reason=reason, areas=None), {}, []
+    if available and eid:
+        registry, states = ha_api.get_entity_registry(), ha_api.get_states()
+        adapter = cleaner_adapters.adapter_for(eid, registry)
+        support = adapter.clean_support(eid, states, registry)
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        zone = (storage.get_settings() or {}).get('timezone') or os.environ.get('TZ')
+        try:
+            now = datetime.now(ZoneInfo(zone)) if zone else datetime.now().astimezone()
+        except (ValueError, ZoneInfoNotFoundError):
+            now = datetime.now().astimezone()
+        history = list(ha_api.get_history(eid, hours=48, ttl=30) or [])
+        # A current state closes the gap after a cached history read; it
+        # must not reset the start of an already open run.
+        state = next((s for s in states if s.get('entity_id') == eid), None)
+        history.append(((state or {}).get('last_changed') or now.isoformat(), (state or {}).get('state', 'unknown')))
+        progress = cleaner_runs.rooms_today(eid, history, [r['area_id'] for r in rooms], now,
+                                            last_cleaned=adapter.last_cleaned(eid, states, registry),
+                                            current_area=adapter.current_area(eid, states, registry))
+        care = adapter.care(eid, states, registry)
+    for room in rooms:
+        why = support['reason']
+        if not why and not room['area_id']:
+            why = 'Link this room to a Home Assistant area.'
+        if not why and support['areas'] is not None and room['area_id'] not in support['areas']:
+            why = 'This room is not mapped for this robot.'
+        room.update(progress.get(room['area_id'], dict(state='not_yet', at=None)))
+        room.update(can_clean=why is None, why=why)
+    return dict(ha=available, supported=support['supported'], reason=support['reason'], rooms=rooms,
+                care=care, done=sum(r['state'] == 'done' for r in rooms), of=len(rooms))
+
+
+@app.post('/api/house/twin/cleaners/{object_id}/clean')
+def twin_cleaner_clean(object_id: str, request: Request, body: dict = Body(...), draft: bool = False):
+    _house_twin_check_preview(request, draft)
+    from services import ha_api, cleaner_adapters, cleaner_runs, control_rules
+    model, robot = _twin_cleaner(object_id, draft=draft)
+    if not ha_api.is_available():
+        raise HTTPException(status_code=503, detail='Home Assistant is not connected.')
+    eid = robot.get('vacuum_entity')
+    if not eid:
+        raise HTTPException(status_code=400, detail='Link this robot to a Home Assistant vacuum.')
+    selection = body.get('rooms')
+    if (not isinstance(selection, list) or not selection or any(not isinstance(r, list) or len(r) != 2
+            or any(not isinstance(value, str) or not value for value in r) for r in selection)):
+        raise HTTPException(status_code=400, detail='Choose one or more rooms to clean.')
+    served = {(r['building'], r['room']): r for r in _twin_cleaner_rooms(model, robot, available=True)}
+    areas = []
+    for pair in selection:
+        room = served.get(tuple(pair))
+        if room is None:
+            raise HTTPException(status_code=400, detail='Every selected room must be served by this robot.')
+        if not room['area_id']:
+            raise HTTPException(status_code=400, detail='Link every selected room to a Home Assistant area.')
+        if room['area_id'] not in areas:
+            areas.append(room['area_id'])
+    registry, states = ha_api.get_entity_registry(), ha_api.get_states()
+    adapter = cleaner_adapters.adapter_for(eid, registry)
+    try:
+        calls = adapter.clean(eid, areas, states, registry)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    targets = [eid]
+    for _, _, data in calls:
+        value = data.get('entity_id') or []
+        targets.extend([value] if isinstance(value, str) else value)
+    control_rules.guard(request, list(dict.fromkeys(targets)))
+    started = datetime.now().astimezone().isoformat()
+    for domain, service, data in calls:
+        try:
+            result = ha_api.call_service(domain, service, data)
+        except Exception:
+            result = None
+        if result is None:
+            raise HTTPException(status_code=502, detail='Home Assistant refused that cleaning request.')
+    cleaner_runs.record_start(eid, areas, started)
+    return dict(ok=True, areas=areas)
+
+
 @app.get('/api/house/live')
 def house_live(request: Request, draft: bool = False):
     _house_twin_check_preview(request, draft)
@@ -8388,6 +8497,7 @@ def _house_live_payload(model, request, *, catalogue=None):
     # Each device as the house shows it: with its controls, or as separate entities; hidden
     # devices and entities are left out (Home Assistant is untouched).
     mower_sources = twin_ha.mower_sources(model, catalogue, states=states)
+    cleaner_sources = twin_ha.cleaner_sources(model, catalogue, states=states)
     from services import twin_display
     catalogue = twin_display.catalogue(model, catalogue, states)
     buildings = {b['id']: b for b in model['buildings']}
@@ -8415,13 +8525,15 @@ def _house_live_payload(model, request, *, catalogue=None):
         rooms.append(row)
     areas = {a['area_id'] for a in catalogue['areas']}
     linked_mowers = {source['mower'] for source in mower_sources.values() if source['mower']}
+    linked_cleaners = {source['vacuum'] for source in cleaner_sources.values() if source['vacuum']}
     for device in catalogue['devices'] if catalogue['available'] else []:
         device_id = device['device_id']
         placement = placed.get(device_id)
         yard_room = (placement or {}).get('host', {}).get('yard_room')
         yard_linked = yard_room in yard_areas
         mower_linked = bool(linked_mowers.intersection(device.get('entities') or [device['entity_id']]))
-        if device.get('area_id') not in areas and not yard_linked and not mower_linked:
+        cleaner_linked = bool(linked_cleaners.intersection(device.get('entities') or [device['entity_id']]))
+        if device.get('area_id') not in areas and not yard_linked and not mower_linked and not cleaner_linked:
             continue
         # Area membership is independent of a person's chosen marker position.
         devices.append({**device, 'offered': control_rules.offered(
@@ -8526,6 +8638,7 @@ def _house_live_payload(model, request, *, catalogue=None):
     return {**twin_fixtures.live_layout(model), **twin_effect_fixtures.live_layout(model),
             'available': catalogue['available'], 'rooms': rooms, 'markers': markers, 'devices': devices,
             'mower_sources': mower_sources,
+            'cleaner_sources': cleaner_sources,
             'can_edit_house': getattr(who, 'role', None) == 'parent'}
 
 
@@ -13841,6 +13954,8 @@ def _house_stream_entities(area: str | None = None, *, draft=False) -> set:
         from services import twin_objects
         mowers = {p['mower_entity'] for p in twin_objects.placed_objects(model)
                   if twin_objects.kind(p) == 'mower' and p.get('mower_entity') and p.get('state') != 'ghost'}
+        mowers.update(p['vacuum_entity'] for p in twin_objects.placed_objects(model)
+                      if twin_objects.kind(p) in twin_objects.CLEANER_KINDS and p.get('vacuum_entity') and p.get('state') != 'ghost')
         ids.update(mowers)
         for device in catalogue.get('devices') or []:
             if device.get('entity_id') in mowers or mowers.intersection(device.get('entities') or []):
