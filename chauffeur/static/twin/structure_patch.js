@@ -518,7 +518,12 @@ export function structurePatch(before, after, stretched = null) {
   // replaces the porch's now independently drawn slab.
   for (const b of [before, after]) for (const po of endPorches(b)) {
     const id = porchId(b, po);
-    const box = bounds([...(po.polygon || []), ...(po.columns || []).map(c => c.at)]);
+    // A post reads every roof face over its square, including when its centre
+    // is outside the eave. Read old AND new squares on roof edits as well.
+    const box = bounds([...(po.polygon || []), ...(po.columns || []).flatMap(c => {
+      const h=(c.size || 0)/2;
+      return [[c.at[0]-h,c.at[1]-h],[c.at[0]+h,c.at[1]+h]];
+    })]);
     const matched = (b.rooms || []).some(r => rooms.has(r.id) && r.kind === 'porch'
       && (r.id === po.id || overlaps(bounds(r.polygon), box, .6)));
     if (porches.has(id) || matched || (b.walls || []).some(w => walls.has(w.id) && overlaps(bounds([w.from, w.to]), box, (w.thickness || .5) + .6))
