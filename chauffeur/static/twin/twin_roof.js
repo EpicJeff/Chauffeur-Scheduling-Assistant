@@ -815,13 +815,13 @@ export function roofValleyEdge(section, a, b, sections, inset = 0) {
 /** Build a reusable clipper that removes 3D triangle regions below any covering
  * section's top surface, or inside its slab when thickness is supplied
  * (building-local plan feet). Returns null if unchanged, or surviving (u, v) polygons. */
-export function createSectionClipper(covers, { thickness = null } = {}) {
+export function createSectionClipper(covers, { thickness = null, keep = 'above', tuck = .05, faces = null, solid = false } = {}) {
   if (!covers?.length) return null;
-  const coverFaces = covers.flatMap(s => sectionFaces(s, 0).map(f => ({
+  const coverFaces = (faces || covers.flatMap(s => solid ? solidClipFaces(s) : sectionFaces(s))).map(f => ({
     ...f,
     bounds: polygonBounds(f.polygon),
     edges: insideEdges(f.polygon).map(line => [line, Math.hypot(line[0], line[1])]),
-  })));
+  }));
   if (!coverFaces.length) return null;
   const allBounds = [
     Math.min(...coverFaces.map(f => f.bounds[0])), Math.min(...coverFaces.map(f => f.bounds[1])),
@@ -837,9 +837,12 @@ export function createSectionClipper(covers, { thickness = null } = {}) {
     let clipped = false;
     for (const face of coverFaces) {
       if (!overlapTol(tb, face.bounds)) continue;
-      const ea = valueAt(face.plane, a[0], a[1]) - a[2];
-      const eb = valueAt(face.plane, b[0], b[1]) - b[2];
-      const ec = valueAt(face.plane, c[0], c[1]) - c[2];
+      // Positive means the region to REMOVE. Both solid directions use this
+      // same barycentric face walk, including vertical/zero-plan-area faces.
+      const distance = p => keep === 'below'
+        ? p[2] - valueAt(face.plane, p[0], p[1]) + (thickness ?? ROOF_THICKNESS) - tuck
+        : valueAt(face.plane, p[0], p[1]) - p[2];
+      const ea = distance(a), eb = distance(b), ec = distance(c);
       if (ea <= 1e-6 && eb <= 1e-6 && ec <= 1e-6) continue;
       let below = [[0, 0], [1, 0], [0, 1]];
       for (const [line, edgeLen] of face.edges) {
@@ -849,7 +852,7 @@ export function createSectionClipper(covers, { thickness = null } = {}) {
         if (Math.hypot(lu, lv) < EPS) {
           if (lc < -1e-6 * edgeLen) { below = []; break; }
         } else {
-          below = clip(below, [lu, lv, lc + 1e-7 * edgeLen]);
+          below = clip(below, [lu, lv, lc + (solid || faces ? 1e-5 : 1e-7) * edgeLen]);
           if (!below.length) break;
         }
       }
@@ -861,7 +864,7 @@ export function createSectionClipper(covers, { thickness = null } = {}) {
         below = clip(below, [pu, pv, ea]);
       }
       // Decorative trim can pass under a slab, but must not intersect its solid.
-      if (below.length && thickness !== null) below = clip(below, [-pu, -pv, thickness - ea]);
+      if (below.length && thickness !== null && keep !== 'below') below = clip(below, [-pu, -pv, thickness - ea]);
       if (below.length) {
         clipped = true;
         pieces = pieces.flatMap(piece => subtract(piece, below));
@@ -876,6 +879,56 @@ export function createSectionClipper(covers, { thickness = null } = {}) {
  * nothing remains below any covering section's top surface. Preserves winding. */
 export function clipTrianglesAboveSections(positions, covers) {
   return clipSectionTriangles(positions, covers);
+}
+
+/** Roof solids cap supported geometry at their underside, not one sample. */
+export function clipTrianglesBelowRoofs(positions, covers, { thickness = ROOF_THICKNESS, tuck = .05 } = {}) {
+  return clipSectionTriangles(positions, covers, { keep: 'below', thickness, tuck, solid:true });
+}
+
+export function clipTrianglesAboveRoofTops(positions, supports) {
+  return clipSectionTriangles(positions, supports, { solid:true });
+}
+
+function solidClipFaces(section) {
+  return sectionFaces(section).flatMap(face => {
+    let pieces=[face.polygon];
+    for (const row of tuckCuts.get(section)?.rows || []) {
+      const cut=row.line ? clip(row.polygon,row.line) : row.polygon;
+      pieces=pieces.flatMap(p=>subtract(p,cut));
+    }
+    return pieces.map(polygon=>({...face,polygon}));
+  });
+}
+
+// Test the actual overlap with each face rather than the piece's centre (or
+// just an AABB). This also handles rotated supported roofs and narrow eaves.
+function footprintHeights(section, footprint) {
+  if (!footprint?.length) return [];
+  if (typeof footprint[0] === 'number') footprint=rectangle(footprint);
+  const box = polygonBounds(footprint);
+  // Siding and trim can be vertical faces with a line as their plan bounds.
+  // Give only those zero-width axes a query tolerance, never discard them.
+  if (Math.abs(area(footprint)) <= AREA_EPS) footprint=rectangle([
+    box[0]-1e-6,box[1]-1e-6,box[2]+1e-6,box[3]+1e-6]);
+  if (!boundsOverlap(box, bounds(section))) return [];
+  const edges = insideEdges(area(footprint) < 0 ? [...footprint].reverse() : footprint);
+  return solidClipFaces(section).flatMap(face => {
+    let polygon = face.polygon;
+    for (const line of edges) polygon = clip(polygon, line);
+    return polygon.map(p => valueAt(face.plane, ...p));
+  });
+}
+
+/** Covers start above the base; a lower storey's slope is a support instead. */
+export function roofsOver(sections, footprint, baseZ) {
+  return sections.filter(s => s.plate - ROOF_THICKNESS > baseZ + EPS
+    && footprintHeights(s, footprint).some(z => z - ROOF_THICKNESS > baseZ + EPS));
+}
+
+export function roofsUnder(sections, footprint, baseZ, topZ) {
+  return sections.filter(s => s.plate - ROOF_THICKNESS <= baseZ + EPS
+    && footprintHeights(s, footprint).some(z => z <= topZ + EPS));
 }
 
 /** Painted roof trim may pass below another roof, but never through its slab. */

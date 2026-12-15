@@ -51,7 +51,7 @@ import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
 import { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
-import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight, visibleRoofAt } from './twin_roof.js';
+import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight, visibleRoofAt, roofsOver, roofsUnder } from './twin_roof.js';
 export { FT } from './twin_light_math.js';
 export { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
 export const PICK_LAYER = 31;
@@ -112,7 +112,7 @@ export function roofOutlinePositions(slab, parts) {
 }
 export function mergeStatic(group, { perPiece = false } = {}) {
   group.updateMatrixWorld(true);
-  const inverse = group.matrixWorld.clone().invert(), buckets = new Map();
+  const inverse = group.matrixWorld.clone().invert(), buckets = new Map(), empty = [];
   group.traverse(o => {
     // Independently faded viewing domains must never merge into their parent.
     for (let p = o.parent; p && p !== group; p = p.parent)
@@ -125,7 +125,8 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     try {
       g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
       const count = g.attributes.position.count;
-      if (g.attributes.position.itemSize !== 3 || !count || count % 3) { g.dispose(); return; }
+      if (!count) { empty.push(o); g.dispose(); return; }
+      if (g.attributes.position.itemSize !== 3 || count % 3) { g.dispose(); return; }
       // Every mesh on fire logs / fire log ends / fire embers materials must carry emberData.
       for (const key of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'reflectionBodyCentre', 'seasonLeaf', 'weatherOpen', 'emberData'].includes(key)) g.deleteAttribute(key);
       if (!g.attributes.weatherOpen) g.setAttribute('weatherOpen', new THREE.Float32BufferAttribute(new Float32Array(count).fill(1), 1));
@@ -164,6 +165,14 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     } catch { g?.dispose(); } // An odd optional model stays independently drawn.
   });
   const old = new Set();
+  // A solid clip can consume a complete trim/panel. Keep its recorded domain
+  // bounds, but do not retain an empty scene mesh or material batch receiver.
+  for (const object of empty) {
+    object.removeFromParent();old.add(object.geometry);
+    for (const list of [object.userData.pieceObjects,...object.userData.pieceObjectLists || []]) {
+      const i=list?.indexOf(object) ?? -1;if(i>=0)list.splice(i,1);
+    }
+  }
   for (const entries of buckets.values()) {
     // A lone ceiling already costs one draw. Keep its geometry (including
     // signed zero and bake metadata) so batching cannot churn its atlas key.
@@ -352,6 +361,41 @@ function trimRoofPart(geometry, cutters, sections) {
   for (const [name,attribute] of attributes)
     geometry.setAttribute(name,new THREE.Float32BufferAttribute(output[name],attribute.itemSize,attribute.normalized));
   return geometry;
+}
+
+// Use the roof module's face walk and interpolate every existing attribute.
+// Geometry stays in its current batch; untouched geometry keeps its indices.
+function clipRoofGeometry(geometry, covers, options) {
+  const clipper = createSectionClipper(covers, options);
+  if (!clipper) return geometry;
+  const attrs = Object.entries(geometry.attributes), p = geometry.attributes.position;
+  const indices = geometry.index?.array || Array.from({length:p.count}, (_,i)=>i);
+  const output = Object.fromEntries(attrs.map(([name])=>[name,[]]));let changed=false;
+  for (let t=0;t<indices.length;t+=3) {
+    const ids = Array.from(indices.slice(t,t+3));
+    const tri = ids.map(i=>[p.getX(i),-p.getZ(i),p.getY(i)]);
+    const cut = clipper(...tri);
+    if (cut !== null) changed=true;
+    for (const poly of cut ?? [[[0,0],[1,0],[0,1]]]) for (let j=1;j+1<poly.length;j++) {
+      const [a,b,c]=[poly[0],poly[j],poly[j+1]];
+      if (Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]))<2e-10) continue;
+      for (const [u,v] of [a,b,c]) for (const [name,attr] of attrs) for (let k=0;k<attr.itemSize;k++)
+        output[name].push((1-u-v)*attr.getComponent(ids[0],k)+u*attr.getComponent(ids[1],k)+v*attr.getComponent(ids[2],k));
+    }
+  }
+  if (!changed) return geometry;
+  geometry.setIndex(null);
+  // Each caller supplies one material. Extrusion/box groups refer to the old
+  // index layout and must not become extra draws after triangle subdivision.
+  geometry.clearGroups();
+  for (const [name,attr] of attrs) geometry.setAttribute(name,new THREE.Float32BufferAttribute(output[name],attr.itemSize,attr.normalized));
+  geometry.boundingBox=null;geometry.boundingSphere=null;
+  return geometry;
+}
+
+function geometryFootprint(geometry) {
+  geometry.computeBoundingBox();const {min,max}=geometry.boundingBox;
+  return [[min.x,-max.z],[max.x,-max.z],[max.x,-min.z],[min.x,-min.z]];
 }
 
 // Only joined sections need T-junction repair. Query nearby plan-space cells
@@ -1756,7 +1800,34 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     openingRoofContexts.set(b.id, { key: roofContextKey(), envelope, roofLayers,
       storeyPositions: new Map([...storeyRoofs].map(([lid, entry]) => [lid, entry.positions])) });
     }
-    let activePiece = null, activeSurface = null;
+    let activePiece = null, activeSurface = null, wallRoofContext = null;
+    // These are the surviving slab faces after joins, tucks and occupied-floor
+    // cuts. A removed lower roof must never cap a wall through an upper room.
+    const roofClipFaces = new Map(allSections.map(s=>[s,[]]));
+    for (let t=0;t<(allRoofLayers.section?.length || 0);t++) {
+      const section=allSections[allRoofLayers.section[t]], ps=planes(section);
+      const tri=[0,3,6].map(k=>Array.from(allRoofLayers.positions.slice(t*9+k,t*9+k+3)));
+      const plane=ps.reduce((best,p)=> {
+        const error=q=>Math.max(...tri.map(v=>Math.abs(q[0]*v[0]+q[1]*v[1]+q[2]-v[2])));
+        return error(p)<error(best)?p:best;
+      });
+      roofClipFaces.get(section).push({polygon:tri.map(v=>v.slice(0,2)),plane});
+    }
+    const clipToRoofs = (geometry,covers,options={}) => {
+      if (!covers.length) return geometry;
+      geometry.computeBoundingBox();const {min,max}=geometry.boundingBox;
+      const faces=covers.flatMap(s=>roofClipFaces.get(s) || []).filter(f=>
+        Math.min(...f.polygon.map(p=>p[0]))<=max.x+1e-6 && Math.max(...f.polygon.map(p=>p[0]))>=min.x-1e-6
+        && Math.min(...f.polygon.map(p=>p[1]))<=-min.z+1e-6 && Math.max(...f.polygon.map(p=>p[1]))>=-max.z-1e-6);
+      return clipRoofGeometry(geometry,covers,{...options,faces});
+    };
+    const roofBase = new Map(allSections.map(s=> {
+      const level=roofLevel(s) || first, r=roofBounds(s);
+      const footprint=[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
+      const offsets=(b.rooms || []).filter(room=>room.level===level.id && room.state!=='ghost'
+        && room.floor_offset_ft<0 && polygonsOverlap(footprint,room.polygon)).map(room=>room.floor_offset_ft);
+      return [s,level.elevation+Math.min(0,...offsets)];
+    }));
     const records = new Map(), wallProfiles = new Map(), porchColumnBounds = new Map(), roomCoverBounds = new Map();
     const setProxyCover = (proxy, cover, box) => {
       if (cover.equals(box)) { delete proxy.userData.coverPositions; return; }
@@ -1771,6 +1842,25 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const mesh = (group, geometry, material, retained = null, seed = null, ref = null, part = '') => {
       const data = activePiece || { pieceId: 'structure', kind: 'building', buildingId: b.id };
       const key = `${b.id}:${data.pieceId}`;
+      if (!retained && geometry.attributes.position?.count) {
+        const wall = wallRoofContext?.surface || (data.kind === 'wall' && activeSurface);
+        const parents = wallRoofContext?.parents || dormerParentsBySection?.get(activeSurface);
+        const porchFrame = part === 'porch-beam' || part.startsWith('porch-sides-');
+        if (wall || parents || porchFrame) {
+          const footprint = geometryFootprint(geometry);
+          const baseZ = wallRoofContext ? wallRoofContext.baseZ : wall ? (levels[wall.level]?.elevation ?? first.elevation)
+            : parents ? (roofLevel(activeSurface)?.elevation ?? first.elevation)
+            : (activeSurface?.floor ?? levels[activeSurface?.level]?.elevation ?? first.elevation);
+          const candidates = parents ? allSections.filter(s=>s!==(wallRoofContext?.surface || activeSurface) && !dormerParentsBySection?.get(s)) : allSections;
+          // A split-level or sunken-room roof belongs to the lower occupied
+          // floor even when its slope rises above this wall's floor line.
+          const lowerStorey = wall ? candidates.filter(s=>roofBase.get(s)<baseZ-1e-5
+            && roofsUnder([s],footprint,Math.max(baseZ,s.plate),Infinity).length) : [];
+          const supports = [...new Set([...(parents || []), ...lowerStorey, ...roofsUnder(candidates,footprint,baseZ,wallRoofContext?.topZ ?? geometry.boundingBox.max.y)])];
+          if (supports.length) clipToRoofs(geometry,supports);
+          if (!parents) clipToRoofs(geometry,roofsOver(candidates.filter(s=>!supports.includes(s)),footprint,baseZ),{keep:'below',thickness:ROOF_THICKNESS});
+        }
+      }
       // A random-offset material shifts this piece's base uv by its own seed, before batching.
       if ((!retained || ref?.uv) && !data.ghost && activePiece && !geometry.userData.modelPartOverride) {
         const uv = (ref || surfaceRef(material.name, levels[activeSurface?.level])).uv;
@@ -1944,6 +2034,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     function wall(group, from, to, elevation, thickness, top, holes, exterior, role = null, clipRoof = true, profile = {}) {
       const { matrix, length, z } = wallBasis(from, to, elevation);
       if (!length) return;
+      const previousRoofContext=wallRoofContext;
+      wallRoofContext={surface:activeSurface,baseZ:elevation,
+        topZ:elevation+Math.max(top(0),top(length/2),top(length)),
+        parents:dormerParentsBySection?.get(activeSurface)};
       const ghostOpenings = holes.filter(h => h.state === 'ghost');
       holes = holes.filter(h => h.state !== 'ghost');
       const start = profile.footprint ? Math.min(...profile.footprint.map(p => p[0])) : -(profile.extendStart || 0);
@@ -2293,6 +2387,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       activePiece = wallPiece;
       activeSurface = wallSurface;
+      wallRoofContext=previousRoofContext;
     }
     const opening = (o, at = o.at) => ({ ...o, u0: at - o.width / 2, u1: at + o.width / 2, v0: o.sill, v1: o.head });
     const wallRoofQueries = new Map(), sectionPlanes = new Map(), wallRoofCuts = new Map(), loweredRoomRoofs = new Map();
@@ -4261,12 +4356,25 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       };
       const fireplaceFrames = fireplaceFramesFor(po);
       const columnResult = (c, fpList = fireplaceFrames) => {
-        const top = topAt(...c.at);
-        if (solid && top <= floor) return { geometry: null, fullBox: null };
         const h = c.size / 2;
         const x0 = c.at[0] - h, x1 = c.at[0] + h, y0 = c.at[1] - h, y1 = c.at[1] + h;
-        const fullBox = new THREE.Box3(new THREE.Vector3(x0, floor, -y1), new THREE.Vector3(x1, top, -y0));
-        if (!fpList.length) return { geometry: boxRect(x0, y0, x1, y1, floor, top), fullBox };
+        const footprint = [[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
+        const covers = roofsOver(allSections,footprint,floor);
+        // Query the entire square, including a ridge/hip inside it and a
+        // partial eave overlap whose post centre is outside the roof.
+        const heights=covers.flatMap(s=>(roofClipFaces.get(s) || []).flatMap(face=> {
+          let poly=face.polygon;
+          for(const [nx,ny,d] of [[1,0,x1],[-1,0,-x0],[0,1,y1],[0,-1,-y0]]) poly=clipPolyHalfPlane(poly,nx,ny,d);
+          return poly.map(([x,y])=>face.plane[0]*x+face.plane[1]*y+face.plane[2]);
+        }));
+        const safeTop = heights.length ? Math.max(...heights) : topAt(...c.at);
+        const top = safeTop;
+        if (solid && top <= floor) return { geometry: null, fullBox: null };
+        const full = clipToRoofs(boxRect(x0,y0,x1,y1,floor,top),covers,{keep:'below',thickness:ROOF_THICKNESS});
+        full.computeBoundingBox();const fullBox=full.boundingBox.clone();
+        if (!fpList.length) return { geometry:full, fullBox };
+        full.dispose();
+        const finish = geometry => ({geometry:geometry ? clipToRoofs(geometry,covers,{keep:'below',thickness:ROOF_THICKNESS}) : null,fullBox});
         let pieces2D = [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]];
         let overlapped = false;
         for (const { frame } of fpList) {
@@ -4302,7 +4410,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           pieces2D = nextPieces;
           if (!pieces2D.length) break;
         }
-        if (!overlapped) return { geometry: boxRect(x0, y0, x1, y1, floor, top), fullBox };
+        if (!overlapped) return finish(boxRect(x0, y0, x1, y1, floor, top));
         if (!pieces2D.length) return { geometry: null, fullBox };
         const extruded = pieces2D.map(poly => {
           const g = polygon(poly, floor, top);
@@ -4310,7 +4418,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         });
         const merged = extruded.length === 1 ? extruded[0] : mergeGeometries(extruded);
         if (extruded.length > 1) for (const g of extruded) g.dispose();
-        return { geometry: merged, fullBox };
+        return finish(merged);
       };
       const columnGeometry = (c, fpList = fireplaceFrames) => columnResult(c, fpList).geometry;
       const sideBays = next => {
