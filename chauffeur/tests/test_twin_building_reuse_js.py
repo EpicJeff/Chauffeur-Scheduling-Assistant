@@ -28,6 +28,33 @@ const makeBuilding=(id,x)=>({id,name:id,position:[x,0],rotation:0,base:0,
  roofs:[],stairs:[],anchors:[],items:[],fixtures:[],lights:[]});
 const fixture=()=>({buildings:[makeBuilding('a',0),makeBuilding('b',40)],materials:{},site:{terraces:[]}});
 const kit={materials:Object.fromEntries(['floor','patio_concrete','siding','interior_wall','roof','trim','window_frame','door','porch_ceiling','base','lattice','counter','stainless'].map(role=>[role,{asset:role,color:'#bbccee'}])),manifest:{}};
+await test('closed_stair_finish_keys_and_legacy_key_bytes',async()=>{
+ const {createHash}=await import('node:crypto');
+ // Fingerprints captured before the closed-stair role fix, with no other
+ // trim/ceiling consumers to accidentally mask a missing stair dependency.
+ const legacyKeys=['379511c982a4ede797f5cf2e25ea6e98cd75b6071797ea664b2926bd1b3449b3',
+  '0feabb8ed04e699a1c24eb124b37c25cc07b0fe6beb25df55ad8d0b5313f17b8',
+  '3491413a2d94a884a03928c93f72a18f10d94b82faaff98838e1334dbc917c89'];
+ for(const [i,style] of [undefined,'solid','open','closed'].entries()){
+  const p=fixture(),b=p.buildings[0];p.buildings=[b];b.walls=[];b.openings=[];b.rooms=[];b.roof={sections:[]};
+  b.stairs=[{id:'stairs',level:'L1',from:[0,0],to:[12,0],width:3,rise_to:9,risers:15,...(style?{style}:{})}];
+  const before=buildingKey(p,b,kit,'low');
+  if(style!=='closed')assert.equal(createHash('sha256').update(before).digest('hex'),legacyKeys[i],'legacy key bytes unchanged');
+  for(const role of ['trim','ceiling']){
+   const changed=structuredClone(p);changed.materials[role]={id:role,color:'#123456'};
+   const after=buildingKey(changed,changed.buildings[0],kit,'low');
+   if(style==='closed')assert.notEqual(after,before,role+' change invalidates closed flight');
+   else assert.equal(after,before,role+' stays irrelevant to legacy flight');
+   if(style==='closed'){
+    const k=structuredClone(kit);k.materials[role]={asset:role,color:'#abcdef'};
+    assert.notEqual(buildingKey(p,b,k,'low'),before,role+' kit finish invalidates closed flight');
+    const revision=structuredClone(k),beforeRevision=buildingKey(p,b,revision,'low');
+    revision.manifest[role]={household:true,revision:2};
+    assert.notEqual(buildingKey(p,b,revision,'low'),beforeRevision,role+' household revision invalidates closed flight');
+   }
+  }
+ }
+});
 async function build(plan=fixture(),opts={}){const twin=buildTwin(plan,kit,'low',opts);await twin.ready;return twin;}
 const domains=(twin,id)=>[...Object.values(twin.groups.levels).filter(g=>g.userData.buildingId===id),
  ...['roof','gableFull','gableCut','lights'].flatMap(n=>twin.groups[n].children.filter(g=>g.userData.buildingId===id))];

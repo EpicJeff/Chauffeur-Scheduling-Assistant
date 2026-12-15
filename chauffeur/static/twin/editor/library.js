@@ -168,7 +168,7 @@ export function materialLines(record, plan, kit) {
     const colour = part === 'cabinet' ? item.body : part === 'counter' ? item.top : null;
     const parent = fallback.role ? resolveSurfaceMaterial(plan, {role:fallback.role, building,
       level:part === 'garage_door' ? itemLevel : null, kit}) : null;
-    const labels = { window_frame: 'Frame', pane: 'Pane', door: 'Door', door_hardware: 'Hardware', screen: 'Screen', stair_tread: 'Treads', stair_rail: 'Rail', counter: 'Counter' };
+    const labels = { window_frame: 'Frame', pane: 'Pane', door: 'Door', door_hardware: 'Hardware', screen: 'Screen', stair_tread: 'Treads', stair_riser: 'Risers', stair_rail: 'Rail', counter: 'Counter' };
     const target = { [targetKind]: item.id, part };
     return line(labels[part] || row.label, part, item.materials?.[part], target, null,
       { kind: targetKind, piece: item, target, label: `${item.name || item.kind || targetKind} ${labels[part] || row.label}` },
@@ -180,7 +180,8 @@ export function materialLines(record, plan, kit) {
       : piece.kind === 'garage' ? ['garage_door', ...(piece.style === 'full_view' || piece.lites === 'top' ? ['pane'] : []), 'window_frame', 'casing'] : piece.kind === 'passage' ? [] : ['window_frame', 'casing', 'pane'];
     return parts.filter(part => ITEM_PARTS.opening.includes(part)).map(part => itemLine(part));
   }
-  if (kind === 'stair') return ITEM_PARTS.stair.filter(part => part !== 'stair_rail' || (piece.rail || 'none') !== 'none' || piece.style === 'open').map(part => itemLine(part));
+  if (kind === 'stair') return ITEM_PARTS.stair.filter(part => (part !== 'stair_riser' || piece.style === 'closed')
+    && (part !== 'stair_rail' || (piece.rail || 'none') !== 'none' || piece.style === 'open')).map(part => itemLine(part));
   if (['item', 'fixture'].includes(kind) && piece.rect) return (['counter', 'vanity'].includes(piece.kind) ? ['cabinet', 'counter']
     : piece.kind === 'shower' ? ['shower_tile', 'shower_glass'] : []).filter(part => ITEM_PARTS.fixture.includes(part)).map(part => itemLine(part, piece, 'item'));
   const porch = kind === 'room' && piece.kind === 'porch'

@@ -13,6 +13,7 @@ const errors=[],calls=[];window.showGlobalAlert=message=>errors.push(message);
 const b={id:'b',position:[0,0],rotation:0,base:0,
  levels:[{id:'L1',elevation:0,ceiling:9},{id:'L2',elevation:9,ceiling:9},{id:'L3',elevation:10,ceiling:9}],
  rooms:[],walls:[],joints:[],openings:[],anchors:[],items:[],stairs:[]};
+for(const l of b.levels)l.outline=[[-10,-10],[30,-10],[30,30],[-10,30]];
 const plan={buildings:[b],site:{}};let writable=true,selected={kind:'stair',id:'s',building:'b',level:'L1'};
 const canvas=document.createElement('canvas');document.body.append(canvas);
 const camera=new THREE.PerspectiveCamera(50,1440/900,.01,1000);
@@ -36,14 +37,20 @@ const cards=createCards({getPlan:()=>plan,getLabel:()=> 'Stair',canEdit:()=>writ
 await fire(document.getElementById('rail-add-stair'),'click');await settle();
 cards.draw(null);assert.equal(card.hidden,false,'selection polling preserves the Add stair card');
 assert.equal(card.hidden,false);assert.equal(field('Rails').value,'both');
+assert.equal(field('Style').value,'closed','new stair draft defaults to closed');
+assert.equal(field('Opening above').value,'headroom');
+assert.deepEqual(field('Opening above').querySelectorAll('option').map(o=>[o.value,o.textContent]),[['headroom','Head clearance'],['full','Full length']]);
+assert.deepEqual(field('Style').querySelectorAll('option').map(o=>[o.value,o.textContent]),[['closed','Closed'],['solid','Solid'],['open','Open']]);
 assert.equal(field('Ceiling').value,'flat');
 field('Style').value='open';await fire(field('Style'),'change');await settle();
 field('Ceiling').value='sloped';await fire(field('Ceiling'),'change');await settle();
 await clickPoint(2,4);assert.equal(calls.length,0);
 await clickPoint(14,4);assert.equal(calls.length,1);
-assert.deepEqual(calls[0],{op:'add_stair',building:'b',level:'L1',width:3,to_level:'L2',style:'open',ceiling:'sloped',rail:'both',from:[2,4],to:[14,4]});
+assert.deepEqual(calls[0],{op:'add_stair',building:'b',level:'L1',width:3,to_level:'L2',style:'open',opening:'headroom',ceiling:'sloped',rail:'both',from:[2,4],to:[14,4]});
 cards.draw({pieceId:'s',buildingId:'b'});
-for(const [title,value,key] of [['Width (ft)','4','width'],['To level','L3','to_level'],['Style','solid','style'],['Ceiling','sloped','ceiling'],['Ceiling','flat','ceiling'],['Rails','left','rail']]){
+assert.ok(card.querySelector('[aria-label="Head clearance"]').textContent.includes('ft'));
+assert.ok(card.querySelector('[aria-label="Head clearance"]').classList.contains('editor-warning'),'low clearance warning');
+for(const [title,value,key] of [['Width (ft)','4','width'],['To level','L3','to_level'],['Style','closed','style'],['Style','solid','style'],['Ceiling','sloped','ceiling'],['Ceiling','flat','ceiling'],['Rails','left','rail']]){
  const before=calls.length;field(title).value=value;await fire(field(title),'change');await settle();await cards.queue(async()=>{});
  assert.equal(calls.length,before+1);assert.deepEqual(calls.at(-1),{op:'update_stair',building:'b',id:'s',[key]:key==='width'?4:value});
 }
@@ -71,7 +78,52 @@ field('Style').value='open';await fire(field('Style'),'change');await settle();a
 await fire(document.getElementById('rail-add-stair'),'click');await settle();assert.equal(draw.pointerDown({clientX:20,clientY:20,pointerId:1}),false);
 assert.deepEqual(errors,[]);
 const {selectionFields}=await import(file('static/twin/editor/selection_fields.js'));
+const styleRow=selectionFields(plan,[{kind:'stair',id:'s',building:'b'}]).find(r=>r.key==='style');
+assert.deepEqual(styleRow.choices.map(c=>c.value),['closed','solid','open']);
+assert.deepEqual(styleRow.operations(styleRow.parse('closed')),[{op:'update_stair',building:'b',id:'s',style:'closed'}]);
+const {stairProblem}=await import(file('static/twin/editor/local_ops.js'));
+const valid={...b.stairs[0],from:[2,4],to:[14,4],rise_to:9};
+for(const style of ['closed','solid','open'])assert.equal(stairProblem(b,{...valid,style}),null);
+for(const style of ['spiral',null,'',true])assert.equal(stairProblem(b,{...valid,style}),'Choose solid, closed or open stairs.');
+assert.equal(stairProblem(b,{...valid,style:undefined}),'Choose solid, closed or open stairs.');
+const legacy={...valid};delete legacy.style;assert.equal(stairProblem(b,legacy),null);
+for(const opening of ['full','headroom'])assert.equal(stairProblem(b,{...valid,opening}),null);
+for(const opening of [null,'',true,'partial'])assert.equal(stairProblem(b,{...valid,opening}),'Choose a full or head-clearance opening.');
 const ceilingRow=selectionFields(plan,[{kind:'stair',id:'s',building:'b'}]).find(r=>r.key==='ceiling');
+const openingRow=selectionFields(plan,[{kind:'stair',id:'s',building:'b'}]).find(r=>r.key==='opening');
+assert.equal(openingRow.label,'Opening above');assert.equal(openingRow.value,'headroom');
+assert.deepEqual(openingRow.choices.map(c=>c.value),['headroom','full']);
+assert.deepEqual(openingRow.operations(openingRow.parse('full')),[{op:'update_stair',building:'b',id:'s',opening:'full'}]);
+const clearanceRow=selectionFields(plan,[{kind:'stair',id:'s',building:'b'}]).find(r=>r.key==='head_clearance');
+assert.equal(clearanceRow.type,'readonly');assert.ok(clearanceRow.display.includes('ft'));assert.equal(clearanceRow.warning,true);
+const {drawSelectionCard}=await import(file('static/twin/editor/selection_card.js'));
+const sharedHost=document.createElement('section');document.body.append(sharedHost);
+const refs=[{kind:'stair',pieceId:'s',buildingId:'b'}];
+const shared=drawSelectionCard(sharedHost,{refs,getPlan:()=>plan,getKit:()=>({}),
+ selectionStore:{members:()=>refs,kinds:()=>new Map([['stair',refs]]),clear(){},set(){},narrow(){}},
+ canEdit:()=>false,ownSlot(){},applyBatch:assert.fail,report:assert.fail,onSaved(){},removeSelection(){}});
+assert.equal(sharedHost.querySelector('[aria-label="Opening above"]').value,'headroom');
+assert.equal(sharedHost.querySelector('[aria-label="Opening above"]').disabled,true);
+assert.ok(sharedHost.querySelector('[aria-label="Head clearance"]').classList.contains('editor-warning'));
+// Exercise both non-warning readouts in the real shelf and selection cards.
+const savedStair=structuredClone(b.stairs[0]),savedLevels=b.levels;
+Object.assign(b.stairs[0],{from:[2,4],to:[14,4],width:3,style:'closed',opening:'headroom',rise_to:9,risers:15});
+b.levels=b.levels.map(l=>l.id==='L3'?{...l,elevation:18}:l);
+for(const [levels,expected] of [[b.levels,'6 ft 8 in'],[[b.levels[0]],'Unobstructed']]){
+ b.levels=levels;cards.draw({pieceId:'s',buildingId:'b'});
+ const shelfClearance=field('Head clearance');
+ assert.equal(shelfClearance.textContent,expected);assert.equal(shelfClearance.classList.contains('editor-warning'),false);
+ const host=document.createElement('section');document.body.append(host);
+ drawSelectionCard(host,{refs,getPlan:()=>plan,getKit:()=>({}),
+  selectionStore:{members:()=>refs,kinds:()=>new Map([['stair',refs]]),clear(){},set(){},narrow(){}},
+  canEdit:()=>false,ownSlot(){},applyBatch:assert.fail,report:assert.fail,onSaved(){},removeSelection(){}});
+ const selectionClearance=host.querySelector('[aria-label="Head clearance"]');
+ assert.equal(selectionClearance.textContent,expected);assert.equal(selectionClearance.classList.contains('editor-warning'),false);
+}
+b.levels=savedLevels;Object.assign(b.stairs[0],savedStair);
+delete b.stairs[0].opening;cards.draw({pieceId:'s',buildingId:'b'});
+assert.equal(field('Opening above').value,'full');
+assert.equal(selectionFields(plan,[{kind:'stair',id:'s',building:'b'}]).find(r=>r.key==='opening').value,'full');
 assert.equal(ceilingRow.type,'select');assert.equal(ceilingRow.value,'flat');
 assert.deepEqual(ceilingRow.choices.map(c=>c.value),['flat','sloped']);
 assert.deepEqual(ceilingRow.operations(ceilingRow.parse('sloped')),[{op:'update_stair',building:'b',id:'s',ceiling:'sloped'}]);

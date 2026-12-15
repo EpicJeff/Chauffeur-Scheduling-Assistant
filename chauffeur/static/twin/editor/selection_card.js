@@ -155,6 +155,7 @@ export function drawSelectionCard(host, options) {
     const { input } = state;
     if (field.type === 'readonly') {
       input.textContent = field.display;
+      input.classList.toggle('editor-warning', !!field.warning);
       if (field.hint !== undefined && !state.hint) {
         state.hint = document.createElement('p'); state.label.after(state.hint);
       }
