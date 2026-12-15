@@ -1,6 +1,6 @@
 import { gableEndValue } from '../porch_beams.js';
 import { findPiece } from './piece_operations.js';
-import { schema, propertyFields, objectOperation, hasHostedTilt, objectReferenceChoices, siteShapeKinds, sitePieces, sitePoints } from '../objects.js';
+import { schema, propertyFields, objectOperation, hasHostedTilt, objectReferenceChoices, objectPinHint, siteShapeKinds, sitePieces, sitePoints } from '../objects.js';
 import { shapeCentre, shapeSize, transformShape, shapeOperation } from './site_shapes.js';
 import { pathHasWidths } from '../path_shapes.js';
 import { paverSettings, PAVER_DEFAULTS } from '../paver_layout.js';
@@ -188,8 +188,7 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
         if (spec.readonly) {
           add(field, spec.label || title(field), piece[field] ?? spec.default, () => [],
             {type:'readonly', format: value => field==='map_rotation_deg' ? (value==null?'Not fixed':'Fixed') : value ? 'Pinned' : 'Not pinned',
-              hint: (field === 'gps_anchor' && !piece.gps_anchor && piece.mower_entity || field === 'map_anchor' && !piece.map_anchor && piece.vacuum_entity) ? (piece.dock ? 'Pins itself the next time it docks with the house view open.'
-                : 'Link a dock, then it pins itself the next time it docks with the house view open.') : undefined});
+              hint: objectPinHint(plan, piece, field)});
           continue;
         }
         const parse = spec.type === 'boolean' ? v => !!v : spec.type === 'number' && spec.integer ? input => {

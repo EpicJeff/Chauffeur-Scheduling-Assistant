@@ -33,13 +33,26 @@ class CleanerAdapters(unittest.TestCase):
         states.append(dict(entity_id='device_tracker.pose', last_updated='2026-12-14T13:00:00Z',
                            attributes={'pmap_id': 'pmapC', 'x_mm': 0, 'y_mm': 0}))
         adapter = cleaner_adapters.RoombaPlus()
-        self.assertEqual(adapter.last_map(EID, states, rows), ('pmapB', states[2]['last_changed']))
+        self.assertEqual(adapter.last_map(EID, states, rows), ('pmapB', states[2]['state']))
         self.assertEqual(adapter.position_map(EID, states, rows), ('pmapC', states[-1]['last_updated']))
         self.assertEqual(adapter.current_area_at(EID, states, rows), states[3]['last_changed'])
         states[2]['state'] = 'unavailable'
-        self.assertEqual(adapter.last_map(EID, states, rows), ('map_a', states[1]['last_changed']))
+        self.assertEqual(adapter.last_map(EID, states, rows), ('map_a', states[1]['state']))
         for name in ('last_map', 'position_map', 'current_area_at'):
             self.assertIsNone(getattr(cleaner_adapters.Generic(), name)(EID, states, rows))
+
+    def test_last_map_uses_cleaned_time_across_ha_restart(self):
+        states = deepcopy(STATES)
+        states[1].update(state='2026-12-14T12:00:00Z', last_changed='2026-12-15T10:00:01Z')
+        states[2].update(state='2026-12-14T11:00:00Z', last_changed='2026-12-15T10:00:02Z',
+                         attributes={'pmap_id': 'older-map'})
+        adapter = cleaner_adapters.RoombaPlus()
+        self.assertEqual(adapter.last_map(EID, states, REGISTRY), ('map_a', states[1]['state']))
+        for invalid in ('not-a-time', '2026-12-14T11:00:00'):
+            states[2]['state'] = invalid
+            self.assertEqual(adapter.last_map(EID, states, REGISTRY), ('older-map', states[2]['last_changed']))
+        states[2]['last_changed'] = 'invalid'
+        self.assertEqual(adapter.last_map(EID, states, REGISTRY), ('map_a', states[1]['state']))
 
     def test_position_shapes_order_finite_and_device_boundary(self):
         adapter = cleaner_adapters.Generic()

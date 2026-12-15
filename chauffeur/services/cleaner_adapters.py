@@ -103,12 +103,16 @@ class RoombaPlus(Generic):
             pmap = (state.get('attributes') or {}).get('pmap_id')
             if key != 'region_last_cleaned' or not isinstance(pmap, str) or not pmap:
                 continue
-            at = state.get('last_changed')
-            try:
-                stamp = datetime.fromisoformat((at or '').replace('Z', '+00:00'))
-                if stamp.tzinfo is None:
-                    continue
-            except (TypeError, ValueError):
+            stamp = None
+            for at in (state.get('state'), state.get('last_changed')):
+                try:
+                    candidate = datetime.fromisoformat((at or '').replace('Z', '+00:00'))
+                    if candidate.tzinfo is not None:
+                        stamp = candidate
+                        break
+                except (TypeError, ValueError):
+                    pass
+            if stamp is None:
                 continue
             if latest is None or stamp > latest[0]:
                 latest = (stamp, pmap, at)

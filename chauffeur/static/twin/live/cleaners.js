@@ -29,7 +29,7 @@ export const hasCleaners = plan => cleanerObjects(plan).length>0;
 export function robotDocks(plan, robot) {
   const floors=new Map(),names=new Map((plan?.buildings || []).map(b=>[b.id,b.name || b.id]));
   const add=(object,building,level,label)=>{
-    if(object.object_kind!=='cleaner_dock' || object.state==='ghost' || !(object.robot===robot.id || object.id===robot.dock))return;
+    if(object.object_kind!=='cleaner_dock' || object.state==='ghost' || !object.id || !(robot.id && object.robot===robot.id || robot.dock && object.id===robot.dock))return;
     const key=JSON.stringify([building,level]),home=object.id===robot.dock;
     if(!floors.has(key) || home)floors.set(key,{dock:object.id,building,level,home,label});
   };
@@ -39,7 +39,7 @@ export function robotDocks(plan, robot) {
   }
   for(const o of plan?.site?.furniture || [])add(o,null,null,'Outside');
   const docks=[...floors.values()];
-  if(new Set(docks.map(d=>d.building)).size>1)for(const d of docks)d.label=`${names.get(d.building) || 'Outside'} · ${d.label}`;
+  if(new Set(docks.map(d=>d.building)).size>1)for(const d of docks)if(d.building)d.label=`${names.get(d.building) || 'Outside'} · ${d.label}`;
   return docks;
 }
 const element=(tag,text,parent)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;parent?.append(n);return n;};
@@ -291,9 +291,11 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
       const entry=objects.get(object.id);if(!entry)continue;present.add(object.id);
       let row=rows.get(object.id);
       if(!row){row={timer:null,path:[],pathAt:null};rows.set(object.id,row);}
-      const changed=JSON.stringify(row.object)!==JSON.stringify(object) || row.building!==entry.building;
+      const docks=robotDocks(view.plan,object);
+      const changed=JSON.stringify(row.object)!==JSON.stringify(object) || row.building!==entry.building
+        || JSON.stringify(row.docks?.map(d=>d.dock))!==JSON.stringify(docks.map(d=>d.dock));
       Object.assign(row,entry);
-      row.docks=robotDocks(view.plan,object).map(d=>({...objects.get(d.dock),...d})).filter(d=>d.object);
+      row.docks=docks.map(d=>({...objects.get(d.dock),...d})).filter(d=>d.object);
       row.dock=row.docks.find(d=>d.object.id===row.serverInfo?.floor?.dock) || row.docks.find(d=>d.home) || row.docks[0] || null;
       findNode(row);for(const dock of row.docks)findNode(dock);park(row);floorFrame(row);
       row.source=layout.cleaner_sources?.[object.id]?.position;rebuildPath(row);
@@ -399,7 +401,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     for(const [bit,label,service]of [[4,'Pause','pause'],[16,'Dock','return_to_base']])if(supports(row.state,bit))button(label,()=>void send(row,service),!connected());
     if(layout.can_edit_house){
       button('Pin to dock',()=>void save(row,{op:'pin_cleaner_map',id:row.object.id,dock:row.dock.object.id,...row.reading}),!connected() || row.state?.state!=='docked' || !row.reading || !row.dock);
-      button('Flip map',()=>void save(row,{op:'set_object',building:row.dock.building,id:row.dock.object.id,properties:{map_mirror:!row.mirror,map_rotation_deg:row.dock?.object.map_rotation_deg ?? null}}),!row.dock?.object.map_anchor);
+      button('Flip map',()=>void save(row,{op:'set_object',...(row.dock.building ? {building:row.dock.building} : {list:'furniture'}),id:row.dock.object.id,properties:{map_mirror:!row.mirror,map_rotation_deg:row.dock?.object.map_rotation_deg ?? null}}),!row.dock?.object.map_anchor);
       button(fixing===selected?'Cancel':'Fix position',()=>{fixing=fixing===selected?null:selected;row.error='';cardKey='';paintCard();},!connected() || !row.tracking || !row.dock?.object.map_anchor);
       if(fixing===selected)element('p','Tap where the robot is on the floor. Escape cancels.',sheet);
     }
@@ -448,8 +450,9 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     for(const row of rows.values()){
       const id=row.object.id;
       // A level rebuild can detach a node without replacing the whole plan.
-      if(row.node && !row.node.parent){nodesDirty=true;continue;}
-      let dockShown=true;for(let n=row.dock?.node;n;n=n.parent)if(!n.visible)dockShown=false;
+      if(row.node && !row.node.parent || row.dock?.node && !row.dock.node.parent){nodesDirty=true;row.label && (row.label.hidden=true);if(row.line)row.line.visible=false;continue;}
+      const floorNode=row.dock?.node || view.groups?.levels?.[`${row.building}:${hostedLevel(view.plan.buildings?.find(b=>b.id===row.building),row.object)}`];
+      let dockShown=true;for(let n=floorNode;n;n=n.parent)if(!n.visible)dockShown=false;
       if(row.node){
         if(!dockShown && !row.dockHidden){row.ownVisible=row.node.visible;row.dockHidden=true;row.node.visible=false;}
         else if(dockShown && row.dockHidden){row.node.visible=row.ownVisible;row.dockHidden=false;}
@@ -493,7 +496,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
         if(building===(row.dock?.building || row.building) && room?.level===row.level && Math.abs(hit.point[1]-(row.floorBaseY+(room.floor_offset_ft || 0)*FT))<.05){
           const actual={x:hit.point[0]/FT,y:-hit.point[2]/FT},deg=wrap(row.rotation+bearingFix(row.observed,actual,row.park.at));
           if(Math.hypot(row.observed.x-row.park.at[0],row.observed.y-row.park.at[1])<1 || Math.hypot(actual.x-row.park.at[0],actual.y-row.park.at[1])<1){row.error='Move the robot away from its dock before fixing its position.';cardKey='';paintCard();return;}
-          fixing=null;void save(row,{op:'set_object',building:row.dock.building,id:row.dock.object.id,properties:{map_rotation_deg:deg,map_mirror:!!row.mirror}});
+          fixing=null;void save(row,{op:'set_object',...(row.dock.building ? {building:row.dock.building} : {list:'furniture'}),id:row.dock.object.id,properties:{map_rotation_deg:deg,map_mirror:!!row.mirror}});
         }
       }
       return;

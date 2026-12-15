@@ -8,12 +8,16 @@ from services import twin_objects
 
 
 def robot_docks(plan, robot):
+    def linked(dock):
+        return bool(dock.get('id') and ((robot.get('id') and dock.get('robot') == robot['id'])
+                                       or (robot.get('dock') and dock['id'] == robot['dock'])))
+
     candidates = []
     for building in twin_objects._rows(plan, 'buildings'):
         for collection in ('items', 'anchors'):
             for dock in twin_objects._rows(building, collection):
                 if (twin_objects.kind(dock) != 'cleaner_dock' or dock.get('state') == 'ghost'
-                        or not (dock.get('robot') == robot.get('id') or dock.get('id') == robot.get('dock'))):
+                        or not linked(dock)):
                     continue
                 level = dock.get('level')
                 host = dock.get('host') or {}
@@ -30,7 +34,7 @@ def robot_docks(plan, robot):
     # Site docks remain valid calibration targets but have no indoor rooms.
     for dock in twin_objects._rows(plan.get('site'), 'furniture'):
         if (twin_objects.kind(dock) == 'cleaner_dock' and dock.get('state') != 'ghost'
-                and (dock.get('robot') == robot.get('id') or dock.get('id') == robot.get('dock'))):
+                and linked(dock)):
             candidates.append(dict(dock=dock['id'], building=None, level=None,
                                    home=dock['id'] == robot.get('dock'), label='Outside'))
     selected = {}
@@ -42,7 +46,8 @@ def robot_docks(plan, robot):
     if len({d['building'] for d in docks}) > 1:
         names = {b['id']: b.get('name') or b['id'] for b in twin_objects._rows(plan, 'buildings')}
         for dock in docks:
-            dock['label'] = f"{names.get(dock['building'], 'Outside')} · {dock['label']}"
+            if dock['building']:
+                dock['label'] = f"{names.get(dock['building'], dock['building'])} · {dock['label']}"
     return docks
 
 

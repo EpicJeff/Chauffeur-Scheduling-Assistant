@@ -37,6 +37,16 @@ class Floors(unittest.TestCase):
         self.robot['dock'] = None
         self.assertEqual(floors.robot_docks(self.plan, self.robot)[0]['dock'], 'first')
 
+    def test_site_label_and_missing_reference_ids(self):
+        self.plan['site'] = {'furniture': [{'id': 'outside', 'object_kind': 'cleaner_dock', 'robot': 'v'},
+                                         {'object_kind': 'cleaner_dock'}]}
+        self.plan['buildings'][0]['items'].append({'object_kind': 'cleaner_dock', 'robot': 'v'})
+        docks = floors.robot_docks(self.plan, self.robot)
+        self.assertEqual(docks[-1]['label'], 'Outside')
+        self.assertEqual(docks[0]['label'], 'House \u00b7 Downstairs')
+        self.assertEqual(floors.robot_docks(self.plan, {}), [])
+        self.assertEqual(floors.robot_docks(self.plan, {'id': '', 'dock': ''}), [])
+
     def test_maps_formats_generic_and_last_underscore(self):
         maps = floors.dock_maps(self.plan, self.docks,
             {'a': ['rid_pmapA/7', 'map_with_under_8', 'rid_9'], 'z': ['rid_10', 'plain']}, lambda area: area)

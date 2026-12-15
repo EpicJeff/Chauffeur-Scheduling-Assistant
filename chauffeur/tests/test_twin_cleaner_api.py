@@ -55,6 +55,10 @@ class CleanerAPI(unittest.TestCase):
             self.assertEqual(len(body['floor']['docks']), 2)
             self.assertEqual((rr.call_count, rs.call_count), (1, 1))
             self.assertEqual(storage.get_app_state('twin_cleaner_floors', {})['robot']['by'], 'seen')
+            with patch.object(storage, 'set_app_state', wraps=storage.set_app_state) as write:
+                for _ in range(2):
+                    self.assertEqual(self.client.get(self.url+'rooms', headers=self.headers).json()['floor'], body['floor'])
+                write.assert_not_called()
             with patch.object(control_rules, 'guard') as guard:
                 response = self.client.post(self.url+'floor', json={'dock': 'dock'}, headers=self.headers)
                 self.assertEqual(response.status_code, 200, response.text)

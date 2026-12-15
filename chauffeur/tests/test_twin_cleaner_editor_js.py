@@ -35,6 +35,23 @@ const {drawObjectShelf}=await import(file('static/twin/editor/object_shelf.js'))
 const host=document.createElement('div'),saved=[];let pending=Promise.resolve();
 globalThis.fetch=async()=>({ok:true,json:async()=>[]});
 drawObjectShelf(host,{kind:'item',piece:robot,building:plan.buildings[0]},{getPlan:()=>plan,canEdit:()=>true,queue:fn=>pending=pending.then(fn),op:async op=>saved.push(op),report:e=>{throw e;}});
+const dock=plan.buildings[0].items[1];
+for(const link of ['none','explicit','home','unlinked-ha','pinned']){
+ delete dock.robot;delete dock.map_anchor;delete robot.dock;robot.vacuum_entity='vacuum.v';
+ if(link==='explicit'||link==='unlinked-ha'||link==='pinned')dock.robot=robot.id;
+ if(link==='home')robot.dock=dock.id;
+ if(link==='unlinked-ha')delete robot.vacuum_entity;
+ if(link==='pinned')dock.map_anchor={x:1,y:2};
+ const expected=link==='none'?'Link a robot, then it pins itself when it docks.':
+  ['explicit','home'].includes(link)?'Pins itself the next time it docks with the house view open.':undefined;
+ assert.equal(selectionFields(plan,[{kind:'item',pieceId:'d',buildingId:'b'}]).find(f=>f.key==='map_anchor').hint,expected);
+ const shelf=document.createElement('div');
+ drawObjectShelf(shelf,{kind:'item',piece:dock,building:plan.buildings[0]},
+  {getPlan:()=>plan,canEdit:()=>true,queue:fn=>pending=pending.then(fn),op:async()=>{},report:e=>{throw e;}});
+ assert.equal(shelf.textContent.includes('pins itself')||shelf.textContent.includes('Pins itself'),!!expected);
+ if(expected)assert.ok(shelf.textContent.includes(expected));
+}
+delete dock.map_anchor;delete dock.robot;robot.vacuum_entity='vacuum.v';
 assert.equal(host.querySelector('[aria-label="Flip map left/right"]'),null);
 assert.ok(!host.textContent.includes('Map anchor'));
 const shelfOrder=host.querySelectorAll('input,select,output,[data-library-slot]').map(n=>n.getAttribute('aria-label') || n.dataset.librarySlot).filter(n=>!['Object kind','Name'].includes(n));

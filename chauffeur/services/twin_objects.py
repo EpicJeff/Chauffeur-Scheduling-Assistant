@@ -275,16 +275,17 @@ def clear_deleted_docks(before, after):
 
 def drop_legacy_cleaner_fields(plan):
     """Migrate old robot calibration once, including historical round loads."""
-    docks = {p.get('id'): p for p in placed_objects(plan) if kind(p) == 'cleaner_dock'}
+    docks = {p['id']: p for p in placed_objects(plan) if kind(p) == 'cleaner_dock' and p.get('id')}
     for piece in placed_objects(plan):
         if kind(piece) in CLEANER_KINDS:
             piece.pop('skip_rooms', None)
-            dock = docks.get(piece.get('dock'))
+            dock = docks.get(piece['dock']) if piece.get('dock') else None
             if dock is not None:
                 if not dock.get('robot') and piece.get('state') != 'ghost':
                     dock['robot'] = piece.get('id')
-                if not dock.get('map_anchor') and any(key in piece for key in CLEANER_MAP_FIELDS):
-                    dock.update({key: piece.get(key) for key in CLEANER_MAP_FIELDS})
+                if (piece.get('state') != 'ghost' and not dock.get('map_anchor')
+                        and any(piece.get(key) is not None for key in CLEANER_MAP_FIELDS)):
+                    dock.update({key: piece[key] for key in CLEANER_MAP_FIELDS if piece.get(key) is not None})
             for key in CLEANER_MAP_FIELDS:
                 piece.pop(key, None)
     return plan

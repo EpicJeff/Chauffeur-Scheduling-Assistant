@@ -62,6 +62,26 @@ class CleanerObjects(unittest.TestCase):
         twin_objects.drop_legacy_cleaner_fields(model)
         self.assertTrue(all(k not in self.piece(model) for k in ('map_anchor', 'map_rotation_deg', 'map_mirror')))
 
+    def test_migration_preserves_dock_fields_and_ignores_missing_ids_and_ghosts(self):
+        for ghost in (False, True):
+            for calibration in ({'map_anchor': None, 'map_rotation_deg': None, 'map_mirror': None},
+                                {'map_anchor': {'x': 2, 'y': 3}, 'map_rotation_deg': None, 'map_mirror': None}):
+                robot = dict(id='v', object_kind='robot_vacuum', dock='d', **calibration)
+                if ghost:
+                    robot['state'] = 'ghost'
+                dock = dict(id='d', object_kind='cleaner_dock', map_rotation_deg=30, map_mirror=True)
+                plan = {'buildings': [{'items': [robot, dock]}]}
+                twin_objects.drop_legacy_cleaner_fields(plan)
+                self.assertEqual(dock['map_rotation_deg'], 30)
+                self.assertIs(dock['map_mirror'], True)
+                self.assertEqual(dock.get('map_anchor'), None if ghost else calibration['map_anchor'])
+                self.assertTrue(all(k not in robot for k in twin_objects.CLEANER_MAP_FIELDS))
+        for identity in (None, ''):
+            dock = dict(id=identity, object_kind='cleaner_dock')
+            robot = dict(id='v', object_kind='robot_vacuum', map_anchor={'x': 1, 'y': 2})
+            twin_objects.drop_legacy_cleaner_fields({'buildings': [{'items': [robot, dock]}]})
+            self.assertEqual(dock, dict(id=identity, object_kind='cleaner_dock'))
+
     def test_dock_robot_ref_and_deletion(self):
         twin_edit.save(dict(op='add_item', building=self.building['id'], id='mower', object_kind='mower',
                             asset='builtin-mower', host={'floor': self.room, 'u': .5, 'v': .5}), 'test-parent')
