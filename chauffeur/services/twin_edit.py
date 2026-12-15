@@ -312,7 +312,8 @@ def _set(kind, piece, building, field, value, ha_catalogue=None):
             from services.twin_objects import opening_panels
             opening_panels(piece, piece['panels'])
         if field == 'kind' and value != 'window':
-            piece.pop('shutters', None)
+            for window_field in ('shutters', 'window_type', 'grille', 'grille_rows', 'grille_cols'):
+                piece.pop(window_field, None)
         from services.twin_house_pieces import shutters
         shutters(piece)
         _opening_valid(building, piece)

@@ -304,7 +304,7 @@ export function stretchPlan(plan, stretch, delta) {
     'normal','direction','up','uv','type','asset','closed','edge','side','fraction','at_fraction',
     'lower','rail_in','floor','wall_offset','inset_ft','spacing_ft','count','roll','scale_axes',
     'mirror_x','mirror_y','tint','casts_shadow','visible_in','model_materials','object_kind',
-    'hinge','swing','lites','split','panels','thickness_ft','fascia','gable_beam','gable_ends',
+    'hinge','swing','lites','split','panels','window_type','grille','grille_rows','grille_cols','thickness_ft','fascia','gable_beam','gable_ends',
     'underside','wall_attachments','setting','open','eave','brackets','part','text','piece']);
   const pts = new Set(['from','to','at','position','point','centre','center','origin']);
   const polys = new Set(['footprint','outline','polygon','points','polyline','skip','area']);

@@ -304,6 +304,51 @@ def scenario_set_object_window_to_door_leaf_limit():
     check(candidate['panels'] == 7, 'legacy saved counts are not newly rejected')
 
 
+def scenario_window_properties_validation_and_kind_change():
+    from services import twin_objects
+    window = {'kind': 'window', 'window_type': 'casement', 'grille': 'colonial',
+              'grille_rows': 2, 'grille_cols': 3}
+    for field, value in [('window_type', 'slider'), ('grille', 'prairie'),
+                         ('grille_rows', 0), ('grille_cols', 12)]:
+        candidate = copy.deepcopy(window)
+        twin_objects.update(candidate, {field: value}, opening=True)
+        check(candidate[field] == value, field)
+    for field in ('grille_rows', 'grille_cols'):
+        candidate = copy.deepcopy(window)
+        twin_objects.update(candidate, {field: 2.0}, opening=True)
+        check(candidate[field] == 2 and type(candidate[field]) is int, 'whole-number float stored as int')
+    for changes in ({'grille_rows': 13}, {'grille_cols': -1}, {'grille_rows': 1.5},
+                    {'grille_rows': True}, {'window_type': 'unknown'}, {'grille': 'unknown'}):
+        candidate = copy.deepcopy(window)
+        try:
+            twin_objects.update(candidate, changes, opening=True)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('invalid window property accepted')
+        check(candidate == window, 'refused edit is atomic')
+    for field in ('window_type', 'grille', 'grille_rows', 'grille_cols'):
+        try:
+            twin_objects.update({'kind': 'door'}, {field: window[field]}, opening=True)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('window property accepted on door')
+    candidate = copy.deepcopy(window)
+    twin_objects.update(candidate, {'kind': 'door'}, opening=True)
+    check(candidate == {'kind': 'door'}, 'kind switch drops all window fields')
+    base = house()
+    building = base['buildings'][0]
+    original = next(o for o in building['openings'] if o['kind'] == 'window')
+    original.update(window)
+    original['panels'] = 1
+    for edit in ({'op': 'set', 'field': 'kind', 'value': 'door'},
+                 {'op': 'set_object', 'properties': {'kind': 'door'}}):
+        changed, _ = twin_edit.apply(base, {**edit, 'building': building['id'], 'id': original['id']})
+        actual = piece(changed, original['id'])
+        check(all(f not in actual for f in window if f != 'kind'), 'both edit paths drop window fields')
+
+
 def scenario_door_style_schema_validation():
     from services import twin_model_bridge as bridge, twin_objects
     styles = ['six_panel', 'two_panel', 'three_panel', 'four_panel', 'five_panel',
@@ -984,6 +1029,7 @@ if __name__ == '__main__':
                scenario_rotate_building_and_accept_ghosts,
                scenario_add_wall_and_opening,
                scenario_openings_fit_short_walls,
+               scenario_window_properties_validation_and_kind_change,
                scenario_door_style_schema_validation,
                scenario_door_leaves_and_legacy_glass,
                scenario_flat_window_to_door_leaf_limit,

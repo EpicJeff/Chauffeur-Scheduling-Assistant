@@ -173,6 +173,7 @@ export function drawSelectionCard(host, options) {
         state.mixed.hidden = !field.mixed;
       } else {
         input.type = field.mixed ? 'text' : field.type || 'text';
+        if (field.step != null) { input.step = String(field.step); input.min = String(field.min); input.max = String(field.max); }
         input.value = field.mixed ? '' : field.format(field.value); input.placeholder = field.mixed ? 'Mixed' : (field.placeholder ?? '');
       }
       state.baseline = raw(input);

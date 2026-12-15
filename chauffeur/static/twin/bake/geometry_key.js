@@ -37,7 +37,10 @@ export function authoredGeometry(plan) {
     if (!value || typeof value !== 'object') return value;
     // flatten() mirrors person-owned active roof sections into legacy choices.
     // Assigning a finish can grow that UI list without changing any surface.
-    return Object.fromEntries(Object.keys(value).sort().filter(k => !(context === 'columns' && k === 'id') && !renderMetadata.has(k) &&
+    // Window grilles are model-grid-lit adornments. Their geometry never
+    // enters this atlas; changing the grid must not invalidate its receivers.
+    const windowGrille = k => context === 'openings' && value.kind === 'window' && ['grille', 'grille_rows', 'grille_cols'].includes(k);
+    return Object.fromEntries(Object.keys(value).sort().filter(k => !windowGrille(k) && !(context === 'columns' && k === 'id') && !renderMetadata.has(k) &&
       !(k === 'choices' && Array.isArray(value.sections)))
       .map(k => [k, canonical(value[k], k)]));
   };

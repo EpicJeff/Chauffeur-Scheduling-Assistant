@@ -75,7 +75,9 @@ def validate(field, value, spec):
     if t == 'text':
         valid = isinstance(value, str) and len(value) <= spec['max']
     elif t == 'number':
-        valid = number(value) and spec['min'] <= value <= spec['max'] and (not spec.get('positive') or value > 0)
+        valid = (number(value) and spec['min'] <= value <= spec['max']
+                 and (not spec.get('positive') or value > 0)
+                 and (not spec.get('integer') or value == int(value)))
     elif t == 'angle':
         valid = number(value)
     elif t == 'axes':
@@ -134,7 +136,7 @@ def validate(field, value, spec):
             raise ValueError(f"Choose a size from {round(spec['min'] * 100)}% to {round(spec['max'] * 100)}%.")
         name = spec.get('label', field.replace('_', ' ')).lower()
         raise ValueError(f"Choose a {name} from {spec['min']} to {spec['max']}." if 'min' in spec else f'Choose a valid {name}.')
-    return deepcopy(value)
+    return int(value) if t == 'number' and spec.get('integer') else deepcopy(value)
 
 
 def opening_panels(piece, value):
@@ -158,7 +160,8 @@ def update(piece, changes, collection=None, *, opening=False, new_copy=False, si
         # edit, independently of property order. Old saved doors still load.
         opening_panels(candidate, changes.get('panels', candidate.get('panels', 1)))
         if candidate['kind'] != 'window':
-            candidate.pop('shutters', None)
+            for field in ('shutters', 'window_type', 'grille', 'grille_rows', 'grille_cols'):
+                candidate.pop(field, None)
     if 'object_kind' in changes:
         if not isinstance(changes['object_kind'], str) or changes['object_kind'] not in SCHEMA['kinds']:
             raise ValueError('Choose an object kind.')

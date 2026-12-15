@@ -5,6 +5,22 @@ DRIVER = PRELUDE + SETUP + r"""
 const THREE = await import('three');
 const { BAKE_GENERATOR_VERSION, keyInputs, sameKeyInputs } = await import(file('static/twin/bake/key_inputs.js'));
 const FT = 0.3048;
+const { buildWindowUnit } = await import(file('static/twin/window_unit.js'));
+
+function lowerGlassElevation(building, openingId) {
+  const opening = building.openings.find(o => o.id === openingId);
+  const wall = building.walls.find(w => w.id === opening.wall);
+  const level = building.levels.find(l => l.id === wall.level);
+  const fw = 0.16;
+  const unit = buildWindowUnit({ width: opening.width - fw, height: opening.head - opening.sill - fw,
+    material: () => new THREE.MeshStandardMaterial() });
+  const positions = unit.children.find(o => o.userData.part === 'pane').geometry.attributes.position;
+  const lower = [];
+  for (let i = 0; i < positions.count; i++) if (positions.getZ(i) < 0) lower.push(positions.getY(i));
+  const y = level.elevation + opening.sill + fw / 2 + (Math.min(...lower) + Math.max(...lower)) / 2;
+  unit.children.forEach(o => { o.geometry.dispose(); o.material.dispose(); });
+  return y;
+}
 
 function centredWall(id, level, p0, p1, height, thickness = 0.5, exterior = true) {
   const dx = p1[0] - p0[0], dy = p1[1] - p0[1], len = Math.hypot(dx, dy);
@@ -131,7 +147,8 @@ function castRay(meshes, fromFt, toFt) {
 }
 
 await test('partial upper-slab cap keeps gableFull siding above the capped wall band', async () => {
-  const { meshes } = await buildHigh(twoStoreyPartialCapBuilding());
+  const building = twoStoreyPartialCapBuilding();
+  const { meshes } = await buildHigh(building);
   const hits = castRay(meshes, [12.6, 3, 18.1], [12.6, 9, 18.1]);
   assert.ok(hits.length > 0, 'ray (12.6,3,18.1)->(12.6,9,18.1) must not pass through a hole');
   assert.equal(hits[0].material, 'siding', `expected siding first hit, got ${JSON.stringify(hits)}`);
@@ -149,7 +166,8 @@ await test('partial upper-slab cap keeps gableFull siding above the capped wall 
       `missing gableFull backing behind slab band at x=${x}, z=17.5: ${JSON.stringify(slabBand)}`);
   }
   // Inset jogged window remains clear from both sides, and cantilevered gable above plate stays closed.
-  for (const [from, to, side] of [[[5.07, 4, 16.05], [5.07, 9, 16.05], 'outside'], [[5.07, 9, 16.05], [5.07, 4, 16.05], 'inside']]) {
+  const glassZ = lowerGlassElevation(building, 'opening:b2-l2-jog'); // Sample the lower sash glass centre, clear of its meeting rail.
+  for (const [from, to, side] of [[[5.07, 4, glassZ], [5.07, 9, glassZ], 'outside'], [[5.07, 9, glassZ], [5.07, 4, glassZ], 'inside']]) {
     const h = castRay(meshes, from, to);
     assert.ok(h.length >= 1 && h.every(x => x.material === 'glass'),
       `jog window ${side} must hit glass only, got ${JSON.stringify(h)}`);
@@ -160,9 +178,11 @@ await test('partial upper-slab cap keeps gableFull siding above the capped wall 
 });
 
 await test('low-plate L2 flush gable wall clears windows while keeping upper attic siding', async () => {
-  const { meshes } = await buildHigh(lowPlateGableBuilding());
+  const building = lowPlateGableBuilding();
+  const { meshes } = await buildHigh(building);
   for (const [label, y] of [['win-1', 11.07], ['win-2', 19.07]]) {
-    for (const [from, to, side] of [[[27, y, 15.8], [21, y, 15.8], 'outside'], [[21, y, 15.8], [27, y, 15.8], 'inside']]) {
+    const glassZ = lowerGlassElevation(building, `opening:lp-${label}`); // Sample the lower sash glass centre, clear of its meeting rail.
+    for (const [from, to, side] of [[[27, y, glassZ], [21, y, glassZ], 'outside'], [[21, y, glassZ], [27, y, glassZ], 'inside']]) {
       const h = castRay(meshes, from, to);
       assert.ok(h.length >= 1 && h.every(x => x.material === 'glass'),
         `${label} ${side} must hit glass only, got ${JSON.stringify(h)}`);
@@ -177,10 +197,10 @@ await test('low-plate L2 flush gable wall clears windows while keeping upper att
 });
 
 await test('bake generator version advances and invalidates wall-roof-cap-1 manifests', () => {
-  assert.equal(BAKE_GENERATOR_VERSION, 'doors-wall-cap-1');
+  assert.equal(BAKE_GENERATOR_VERSION, 'windows-wall-cap-1');
   const plan = { schema: 'chauffeur.twin.plan/2', units: 'ft', site: {}, materials: {}, buildings: [lowPlateGableBuilding()] };
   const current = keyInputs({ plan });
-  assert.equal(current.generator, 'doors-wall-cap-1');
+  assert.equal(current.generator, 'windows-wall-cap-1');
   const oldManifest = { ...current, generator: 'wall-roof-cap-1' };
   assert.equal(sameKeyInputs(oldManifest, current), false, 'old wall-roof-cap-1 manifest must read stale');
   assert.equal(sameKeyInputs(current, keyInputs({ plan: structuredClone(plan) })), true, 'identical plan stays fresh');

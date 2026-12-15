@@ -105,7 +105,7 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
     else {
       if (!spec.choices && spec.type !== 'object_ref') input.type = ['number', 'angle'].includes(spec.type) ? 'number' : 'text';
       input.value = Array.isArray(value) ? value.join(', ') : value ?? '';
-      if (input.type === 'number') { input.step = 'any'; input.min = spec.min ?? -360; input.max = spec.max ?? 360; }
+      if (input.type === 'number') { input.step = spec.integer ? '1' : 'any'; input.min = spec.min ?? -360; input.max = spec.max ?? 360; }
     }
     input.disabled = !canEdit();
     input.addEventListener('change', () => {
