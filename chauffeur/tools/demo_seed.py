@@ -501,8 +501,8 @@ def stairwell_demo_model():
 
 def stacked_stairs_demo_model(before=False):
     """Invented three-storey box, front wall left off as a section, with two flights stacked
-    in one stairwell. Before shows
-    today's solid flights with full-length openings; after, closed flights cut only for headroom."""
+    in one stairwell. Before shows today's solid flights with full-length openings; after,
+    closed flights cut only for headroom."""
     from services.twin_model_bridge import assemble
     plan = synthetic_plan()
     building = plan['buildings'][0]

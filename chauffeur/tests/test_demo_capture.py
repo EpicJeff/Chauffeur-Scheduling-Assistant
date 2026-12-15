@@ -1691,6 +1691,26 @@ assert.equal(ready('twin-gizmo-tilt-overview'), true);
             self.assertEqual([call.args[1] for call in worker.call_args_list],
                              [['twin-overview'], ['twin-stairwell-ceiling']])
 
+    def test_stacked_stairs_seed_and_isolated_capture(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from tools import demo_seed, demo_capture as demo
+        from services.twin_model_bridge import flatten
+        for before, look in ((False, {'style': 'closed', 'opening': 'headroom'}), (True, {'style': 'solid'})):
+            stairs = flatten(demo_seed.stacked_stairs_demo_model(before))['buildings'][0]['stairs']
+            self.assertEqual([(s['level'], s['to_level']) for s in stairs], [('L1', 'L2'), ('L2', 'L3')])
+            for stair in stairs:
+                self.assertEqual({key: stair.get(key) for key in look}, look)
+                if before: self.assertNotEqual(stair.get('opening'), 'headroom')
+        for shot in ('twin-stairs-stacked', 'twin-stairs-stacked-before'):
+            self.assertIn(shot, demo.OPT_IN_SHOTS)
+            self.assertIn(shot, demo.SURFACE_LABELS)
+            with tempfile.TemporaryDirectory() as out, patch.object(demo, '_capture_staged') as worker:
+                demo.capture(out, ['twin-overview', shot])
+                self.assertEqual([call.args[1] for call in worker.call_args_list], [['twin-overview'], [shot]])
+        with patch.object(demo_seed, '_require_demo_storage', side_effect=RuntimeError('not demo')):
+            with self.assertRaises(RuntimeError):
+                demo_seed.seed_stacked_stairs()
+
     def test_porch_stairs_seed_matches_read_normalization(self):
         from copy import deepcopy
         sys.path.insert(0, str(ROOT))
