@@ -35,6 +35,33 @@ const bounds = points => points?.length ? [0, 1].map(axis => [
   Math.min(...points.map(p => p[axis])), Math.max(...points.map(p => p[axis])),
 ]) : null;
 const overlaps = (a, b, pad = 0) => a && b && a.every(([lo, hi], axis) => lo <= b[axis][1] + pad && hi >= b[axis][0] - pad);
+// Auto railings read near-parallel walls on any storey. Clip the wall segment
+// to the flight's expanded plan rectangle, in flight coordinates (rotation
+// must not turn a distant wall into a dependency through world-axis bounds).
+function railingReadsWall(b, stair, wall) {
+  if (!wall.from || !wall.to || ['ghost', 'proposal'].includes(wall.state) || wall.kind === 'separator') return false;
+  const level = b.levels.find(l => l.id === wall.level);
+  if (!level || ['ghost', 'proposal'].includes(level.state)) return false;
+  const dx = stair.to[0] - stair.from[0], dy = stair.to[1] - stair.from[1], length = Math.hypot(dx, dy);
+  const wx = wall.to[0] - wall.from[0], wy = wall.to[1] - wall.from[1], size = Math.hypot(wx, wy);
+  if (!(length > 0 && size > 0 && stair.risers > 0)
+      || Math.abs((wx * dx + wy * dy) / (size * length)) < Math.cos(Math.PI / 18) - 1e-10) return false;
+  const local = p => [((p[0] - stair.from[0]) * dx + (p[1] - stair.from[1]) * dy) / length,
+    (-(p[0] - stair.from[0]) * dy + (p[1] - stair.from[1]) * dx) / length];
+  const a = local(wall.from), z = local(wall.to), pad = (wall.thickness || 0) / 2 + 4 / 12;
+  const box = [[-pad, length + pad], [-stair.width / 2 - pad, stair.width / 2 + pad]];
+  let lo = 0, hi = 1;
+  for (let axis = 0; axis < 2; axis++) {
+    const delta = z[axis] - a[axis], [min, max] = box[axis];
+    if (Math.abs(delta) < 1e-10) { if (a[axis] < min - 1e-9 || a[axis] > max + 1e-9) return false; }
+    else {
+      const first = (min - a[axis]) / delta, last = (max - a[axis]) / delta;
+      lo = Math.max(lo, Math.min(first, last)); hi = Math.min(hi, Math.max(first, last));
+      if (lo > hi + 1e-9) return false;
+    }
+  }
+  return true;
+}
 const validSection = s => !!s.id && s.rect?.length === 4 && s.rect.every(Number.isFinite) && Number.isFinite(s.plate);
 const sectionBounds = s => !validSection(s) ? null : bounds((s.area || [[s.rect[0], s.rect[1]], [s.rect[2], s.rect[1]],
   [s.rect[2], s.rect[3]], [s.rect[0], s.rect[3]]]).map(p => roofPoint(s, p)));
@@ -429,7 +456,9 @@ export function structurePatch(before, after, stretched = null) {
     const touchesRoof = (explicitRoofEdit || roofGeometryChanged) && stair.from && stair.to
       && (b.roof?.sections || []).some(s => roofs.has(s.id)
         && overlaps(bounds([stair.from, stair.to]), sectionReadBounds(b, s), (stair.width || 3) / 2 + 1 + maxOverhang(s)));
-    if (!touchesStorey && !touchesRoof) continue;
+    const touchesRailing = stair.railing && [stair.railing.left ?? 'auto', stair.railing.right ?? 'auto'].includes('auto')
+      && (b.walls || []).some(w => walls.has(w.id) && railingReadsWall(b, stair, w));
+    if (!touchesStorey && !touchesRoof && !touchesRailing) continue;
     owners.add(stair.id || `stair:${index}`);
     affected.add(lower.id);
     for (const id of affected) if (id != null) { levels.add(id); owners.add(`floor:${id}`); }

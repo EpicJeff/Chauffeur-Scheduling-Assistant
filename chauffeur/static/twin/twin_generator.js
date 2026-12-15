@@ -554,6 +554,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   if (b.chimneys?.length) roles.add('porch_brick');
   if (b.stairs?.length) roles.add('porch_ceiling');
   if (b.stairs?.some(s => s.style === 'closed')) { roles.add('trim'); roles.add('ceiling'); }
+  if (b.stairs?.some(s => s.railing)) { roles.add('trim'); roles.add('interior_wall'); }
   const porches = allPorches(b);
   const porchStairs = porches.flatMap(p => p.stairs || []);
   if (porches.length) for (const r of ['base', 'trim', 'lattice', 'patio_concrete', 'porch_ceiling']) roles.add(r);
@@ -1349,13 +1350,12 @@ export function buildOpeningPatch(plan, building, walls, kit, tier, options = {}
 // A structural patch uses the cold wall, floor, ceiling and scoped roof builders.
 // Complete read context remains available for mitres, roof joins and supports.
 export function buildStructurePatch(plan, building, patch, kit, tier, options = {}) {
-  // Chimneys read wall/level heights; auto railings read walls and openings.
+  // Chimneys read wall/level heights. Stair dependencies and their ceiling
+  // context are collected together by structurePatch.
   // Children-only patches must preserve these dependent structural owners.
   // Keep the caller's scope intact and return the expanded replacement owners.
   patch = {...patch, owners: new Set([...patch.owners,
-    ...(patch.owners.size && !patch.childrenOnly ? (building.chimneys || []).map(chimney => chimney.id) : []),
-    ...(patch.owners.size && !patch.childrenOnly ? (building.stairs || []).flatMap((s, i) =>
-      s.railing && [s.railing.left ?? 'auto', s.railing.right ?? 'auto'].includes('auto') ? [s.id || `stair:${i}`] : []) : [])])};
+    ...(patch.owners.size && !patch.childrenOnly ? (building.chimneys || []).map(chimney => chimney.id) : [])])};
   const args = [{...plan, buildings: [building]}, kit, tier,
     {...options, gutters: options.gutters ?? sliceForBuilding(resolveGutterPlacement(plan, options.timing), building.id),
       patch, openingWalls: patch.walls, openingChildren: patch.children}];

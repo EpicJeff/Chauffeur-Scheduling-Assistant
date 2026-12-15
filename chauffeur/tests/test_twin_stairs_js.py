@@ -10,6 +10,7 @@ DRIVER = PRELUDE + NORMAL_CHECKS + r"""
 const THREE=await import(three);
 const {buildTwin,buildStructurePatch,buildingKey,boxGeometry,polygon,stairHoles}=await import(file('static/twin/twin_generator.js'));
 const {stairGeometry,railingStretches,doorwaySteps,headClearance}=await import(file('static/twin/twin_stairs.js'));
+const {structurePatch}=await import(file('static/twin/structure_patch.js'));
 const {stairOpening,HEADROOM_FT,FLOOR_SLAB_FT}=await import(file('static/twin/twin_ceilings.js'));
 const {buildAtlas}=await import(file('static/twin/bake/atlas.js'));
 const {authoredGeometry}=await import(file('static/twin/bake/geometry_key.js'));
@@ -373,6 +374,13 @@ for(const [wall,kind] of wallCases)assert.deepEqual(railingStretches({...rb,wall
 const door={id:'door',wall:'left',at:6,width:3,sill:0,head:12};
 assert.deepEqual(railingStretches({...rb,openings:[door]},rf).left.map(s=>s.kind),['wall','open','wall']);
 assert.deepEqual(railingStretches({...rb,openings:[{...door,state:'ghost'}]},rf).left.map(s=>s.kind),['wall']);
+assert.deepEqual(railingStretches({...rb,openings:[{...door,state:'proposal'}]},rf).left.map(s=>s.kind),['wall']);
+const doorRuns=[{u0:0,u1:4.375,kind:'wall'},{u0:4.375,u1:7.625,kind:'open'},{u0:7.625,u1:14,kind:'wall'}];
+assert.deepEqual(railingStretches({...rb,openings:[door]},rf).left,doorRuns);
+assert.deepEqual(railingStretches({...rb,walls:[{...rb.walls[0],from:[15,1.5],to:[0,1.5]}],
+ openings:[{...door,at:9}]},rf).left,doorRuns,'reversed wall opening keeps physical stretch bounds');
+for(const invalid of [{to:rf.from},{risers:0},{risers:-1}])
+ assert.deepEqual(railingStretches(rb,{...rf,...invalid}),{left:[],right:[]});
 assert.deepEqual(railingStretches({...rb,openings:[{...door,head:2}]},rf).left.map(s=>s.kind),['wall']);
 for(const mode of ['wall','open','none'])assert.deepEqual(railingStretches(rb,{...rf,railing:{...rf.railing,left:mode}}).left,
  mode==='none'?[]:[{u0:0,u1:14,kind:mode}]);
@@ -392,6 +400,42 @@ assert.deepEqual(railingStretches(rotatedR,{...rf,from:rotateR(rf.from),to:rotat
 const rKinds=['stair_rail','stair_baluster','stair_newel','stair_knee_wall'];
 const rParts=s=>stairGeometry(s,0,boxGeometry,rb).filter(p=>rKinds.includes(p.kind));
 const rVertices=g=>Array.from({length:g.attributes.position.count},(_,i)=>new THREE.Vector3().fromBufferAttribute(g.attributes.position,i));
+// Exercise every look/style at the float cliff and after a plan rotation.
+for(const style of ['solid','closed','open'])for(const look of ['posts','wood_spindles','metal_spindles','knee_wall'])
+for(const angle of [0,Math.PI/6]){
+ const length=12,cos=Math.cos(angle),sin=Math.sin(angle),from=[2,3];
+ const s={...rf,style,from,to:[from[0]+length*cos,from[1]+length*sin],
+  railing:{look,left:'wall',right:'open'}};
+ const local=v=>({u:(v.x-from[0])*cos+(-v.z-from[1])*sin,
+  side:-(v.x-from[0])*sin+(-v.z-from[1])*cos,z:v.y});
+ const parts=rParts(s),label=`${style}/${look}/${angle}`;
+ for(const p of parts){
+  assert.ok(Object.values(p.geometry.attributes).every(a=>[...a.array].every(Number.isFinite)),label+' finite attributes');
+  for(const v of rVertices(p.geometry).map(local))assert.ok(Math.abs(v.side)<=s.width/2+1e-5,label+' within side lines');
+ }
+ // Open stringers share the handrail bucket; their vertices are below the rail.
+ const rail=rVertices(parts.find(p=>p.kind==='stair_rail').geometry).map(local);
+ for(const side of [-1,1])near(Math.max(...rail.filter(v=>Math.sign(v.side)===side).map(v=>v.z-.6-.75*v.u)),3);
+ if(look==='posts'){
+  const posts=rVertices(parts.find(p=>p.kind==='stair_baluster').geometry).map(local);
+  near(Math.min(...posts.slice(-36).map(v=>v.z)),9,'last post stands on top tread');
+ }
+ if(look==='wood_spindles'||look==='metal_spindles'){
+  const nv=rVertices(parts.find(p=>p.kind==='stair_newel').geometry).map(local);
+  near(Math.min(...nv.map(v=>v.z)),0,'bottom newel stands on floor');
+  assert.ok(nv.every(v=>v.u>=-1e-5),'bottom newel fully over flight');
+ }
+}
+// An open, wall-free legacy flight must keep its key; railing finishes must invalidate it.
+const keyPlan={...plan,buildings:[{id:'rail-key',levels:[{id:'L1',elevation:0,ceiling:9}],
+ rooms:[],walls:[],openings:[],stairs:[{...rf,style:'open',railing:undefined}]}]},keyB=keyPlan.buildings[0];
+for(const role of ['trim','interior_wall']){
+ const changedKit=structuredClone(input.kit);changedKit.materials[role]={...changedKit.materials[role],color:'#019283'};
+ assert.equal(buildingKey(keyPlan,keyB,input.kit,'low'),buildingKey(keyPlan,keyB,changedKit,'low'),'legacy key omits unused '+role);
+ keyB.stairs[0].railing={...rf.railing,look:'wood_spindles'};
+ assert.notEqual(buildingKey(keyPlan,keyB,input.kit,'low'),buildingKey(keyPlan,keyB,changedKit,'low'),'railing key reads '+role);
+ delete keyB.stairs[0].railing;
+}
 const costs={};
 for(const look of ['posts','wood_spindles','metal_spindles','knee_wall']){
  const s={...rf,railing:{...rf.railing,look,left:'wall',right:'open'}},parts=rParts(s);
@@ -413,7 +457,7 @@ for(const look of ['posts','wood_spindles','metal_spindles','knee_wall']){
   const stride=36,vertices=rVertices(baluster.geometry);
   const count=vertices.length/stride;
   if(look!=='posts'){
-   assert.equal(count,14*(look==='wood_spindles'?2:3));
+   assert.equal(count,14*(look==='wood_spindles'?2:3)-1,'one spindle omitted where the floor-supported newel now stands');
    for(let i=0;i<count;i++){
     const piece=vertices.slice(i*stride,(i+1)*stride),u=(Math.min(...piece.map(p=>p.x))+Math.max(...piece.map(p=>p.x)))/2;
     near(Math.min(...piece.map(p=>p.y)),.6*(Math.floor(u)+1));
@@ -443,17 +487,20 @@ const extent=(vs,key)=>Math.max(...vs.map(p=>p[key]))-Math.min(...vs.map(p=>p[ke
 const [fullStem,fullCap,halfStem,halfCap]=[0,36,72,108].map(i=>nv.slice(i,i+36));
 near(extent(fullStem,'x'),3.5/12);near(extent(fullStem,'z'),3.5/12);
 near(extent(fullCap,'x'),5/12);near(extent(fullCap,'z'),5/12);near(extent(fullCap,'y'),1.5/12);
-near(extent(halfStem,'x'),3.5/12);near(extent(halfStem,'z'),1.75/12);
+near(extent(halfStem,'x'),3.5/12);near(extent(halfStem,'z'),2.5/12);
 near(Math.max(...fullCap.map(p=>p.y)),.6+3+4/12);
 near((Math.min(...halfStem.map(p=>p.x))+Math.max(...halfStem.map(p=>p.x)))/2,right[0].u1);
-near(Math.max(...halfStem.map(p=>p.z)),1.5,'half newel flat face on the side line');
-near(Math.max(...halfCap.map(p=>p.z)),1.5,'half cap is flush at the wall too');
+assert.ok(Math.max(...halfStem.map(p=>p.z))<1.5-1/8-1e-5,'half newel inside stringer inner face');
+assert.ok(Math.max(...halfCap.map(p=>p.z))<1.5-1/8-1e-5,'half cap inside stringer inner face');
+const halfCentre=(Math.min(...halfStem.map(p=>p.z))+Math.max(...halfStem.map(p=>p.z)))/2;
+near(halfCentre,1.5-(1/8+(2.5/12)/2+1/96),'half newel aligns with the rail');
+assert.ok(Math.min(...halfCap.map(p=>p.z))<=halfCentre-1.25/12+1e-5,'cap covers full rail width');
 const transitions=rParts({...rf,railing:{...rf.railing,left:'open',right:'auto'}}).find(p=>p.kind==='stair_baluster');
 const tv=rVertices(transitions.geometry);
 for(let i=0;i<tv.length;i+=36){
  const piece=tv.slice(i,i+36),u=(Math.min(...piece.map(p=>p.x))+Math.max(...piece.map(p=>p.x)))/2;
- if(piece[0].z<0)assert.ok(u>=2/12,'no spindle through bottom newel');
- else assert.ok(Math.abs(u-right[0].u1)>=2/12,'no spindle through half newel');
+ const newelU=piece[0].z<0?5/24:right[0].u1;
+ assert.ok(Math.abs(u-newelU)>=3.5/24+1.75/24-1e-5,'spindle clears newel plus its own half width');
 }
 // Railing opt-in never changes a closed flight's already-shipped body.
 const closedBody=stairGeometry({...rf,railing:undefined,rail:'none'},0,boxGeometry);
@@ -472,13 +519,24 @@ rpb.stairs=[{...rf,from:[2,4],to:[17,4],railing:{...rf.railing,right:'none'}}];
 const rt=await make(rp);
 assert.ok(rt.pieces.get('b:railed').some(o=>o.isMesh&&o.userData.snapRanges?.some(r=>r.part==='stair_rail')));
 assert.ok(!rt.pieces.get('b:railed').some(o=>o.userData.snapRanges?.some(r=>r.part==='stair_baluster')),'real wall suppresses spindles');
-const patch={owners:new Set(['side']),walls:new Set(['side']),children:new Set(),rooms:new Set(),floors:new Set(),roofs:new Set(),porches:new Set()};
+const oldRpb=structuredClone(rpb);oldRpb.walls[0].thickness=.6;
+const patch=structurePatch(oldRpb,rpb),callerOwners=[...patch.owners];
 const patched=buildStructurePatch(rp,rpb,patch,input.kit,'low');await patched.ready;
 assert.ok(patched.structureOwners.has('railed'),'wall patch includes auto stair');
-assert.deepEqual([...patch.owners],['side'],'caller scope is not mutated');
+assert.deepEqual([...patch.owners],callerOwners,'caller scope is not mutated');
 assert.ok(patched.pieces.get('b:railed')?.some(o=>o.isMesh),'patch builds actual stair meshes');
-const childPatch=buildStructurePatch(rp,rpb,{...patch,childrenOnly:true},input.kit,'low');await childPatch.ready;
+const childPatch=buildStructurePatch(rp,rpb,{...patch,owners:new Set(['side']),childrenOnly:true},input.kit,'low');await childPatch.ready;
 assert.ok(!childPatch.structureOwners.has('railed'),'children-only patch preserves existing stair');
+for(const look of ['posts','wood_spindles','metal_spindles','knee_wall']){
+ rpb.stairs[0].railing={look,left:'wall',right:'open'};
+ const generated=await make(rp),atlas=buildAtlas(generated.root,rp,{room:{density:1,page:512}});
+ assert.ok(atlas.key,look+' builds atlas');
+ const meshes=generated.pieces.get('b:railed').filter(o=>o.isMesh&&!o.layers.isEnabled(31));assert.ok(meshes.length);
+ for(const mesh of meshes)for(const name of ['uv3','lmRoom','lmLightPage']){
+  const attr=mesh.geometry.attributes[name];assert.ok(attr,look+' '+name);
+  assert.equal(attr.count,mesh.geometry.attributes.position.count);assert.ok([...attr.array].every(Number.isFinite));
+ }
+}
 rpb.materials={trim:{id:'trim',color:'#123456'},porch_ceiling:{id:'porch_ceiling',color:'#234567'},interior_wall:{id:'interior_wall',color:'#345678'}};
 for(const look of ['wood_spindles','metal_spindles','knee_wall']){
  rpb.stairs[0].railing={...rf.railing,look,left:'wall',right:'open'};
