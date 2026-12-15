@@ -642,8 +642,10 @@ export function roofSolids(sections, { cutters = sections, interior = () => [], 
 
 /** Lower roofs approaching a gable wall own the space below their tops on
  * its outside. Restrict the cut to that end's overhang, never the house skin
- * inside the wall. Use surviving faces when called from the generator. */
-export function gableRakeClipFaces(section, others, facesFor = sectionFaces) {
+ * inside the wall. The underside-only interior variant follows the overlap
+ * through the slab so an open cut cannot reveal uncut soffit farther inside.
+ * Use surviving faces when called from the generator. */
+export function gableRakeClipFaces(section, others, facesFor = sectionFaces, interior = false) {
   if (!['gable','hip'].includes(section.kind)) return [];
   const axis=section.ridge==='y'?1:0, result=[];
   const ownBounds=bounds(section);
@@ -694,7 +696,11 @@ export function gableRakeClipFaces(section, others, facesFor = sectionFaces) {
               .flatMap(f=>f.polygon.map(p=>roofPoint(section,p,true)[across]));
             if (flank.length) { lo=Math.min(lo,...flank);hi=Math.max(hi,...flank); }
           }
-          const strip=[at(lo,wall),at(hi,wall),at(hi,outer),at(lo,outer)];
+          // The same slab cut continues through the overlapping interior.
+          // Otherwise views under its open high edge see the uncut interior
+          // soffit through the rake, even though the outside strip is clear.
+          const inner=interior?(end?Math.min(wall,...local.map(p=>p[axis])):Math.max(wall,...local.map(p=>p[axis]))):wall;
+          const strip=[at(lo,inner),at(hi,inner),at(hi,outer),at(lo,outer)];
           if (area(strip)<0) strip.reverse();
           if (sign*(outer-wall)>EPS) contact.push({plane:face.plane,section:other,polygon:strip});
         }
@@ -717,6 +723,35 @@ export function gableRakeClipFaces(section, others, facesFor = sectionFaces) {
     }
   }
   return result;
+}
+
+/** Close the cut through a rake slab on the approaching roof's top plane.
+ * The top and underside meet that plane at different places: clipping their
+ * triangles alone leaves an open wedge through which the interior soffit shows. */
+export function gableRakeCaps(section, others, thickness = ROOF_THICKNESS, facesFor = sectionFaces) {
+  const contacts=gableRakeClipFaces(section,others,facesFor,true),positions=[],emitted=[];
+  for (const contact of contacts) for (const face of sectionFaces(section)) {
+    let polygon=face.polygon;
+    for (const line of insideEdges(contact.polygon)) polygon=clip(polygon,line);
+    polygon=clip(polygon,difference(face.plane,contact.plane));
+    const bottom=difference(contact.plane,face.plane);bottom[2]+=thickness;
+    polygon=clip(polygon,bottom);
+    if (!polygon.length) continue;
+    let pieces=[polygon];
+    // The approaching skin already closes its own part of this plane.
+    // Cap only the remaining opening, avoiding coplanar trim over roofing.
+    for (const cover of facesFor(contact.section)) if (samePlane(cover.plane,contact.plane))
+      pieces=pieces.flatMap(p=>subtract(p,cover.polygon));
+    for (const previous of emitted) if (samePlane(previous.plane,contact.plane))
+      pieces=pieces.flatMap(p=>subtract(p,previous.polygon));
+    for (const piece of pieces) {
+      emitted.push({plane:contact.plane,polygon:piece});
+      const cap=[];triangulate(piece,p=>[...p,valueAt(contact.plane,...p)],cap);
+      // The retained solid is above this cut: its closing face looks down.
+      for (let i=0;i<cap.length;i+=9) positions.push(...cap.slice(i,i+3),...cap.slice(i+6,i+9),...cap.slice(i+3,i+6));
+    }
+  }
+  return positions;
 }
 
 /** Positive spans where an approach crosses a finite exterior bearing wall.

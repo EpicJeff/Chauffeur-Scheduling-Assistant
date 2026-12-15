@@ -139,6 +139,53 @@ for(const angle of [0,.31]){
  for(const id of scope.owners)assert.deepEqual(P.pieceTriangleBuffers(patch,next,id),P.pieceTriangleBuffers(cold,next,id),'overhang patch matches full build');
 }
 assert.deepEqual(failures,[]);
+// Camera probes catch geometry seen through the cut, rather than only
+// triangles whose plan projection lies in an outside strip.
+for(const angle of [0,.31]){
+ const b=P.visibilityJunctionFixture();
+ if(angle){const frame={angle,origin:[0,0]};
+  for(const s of b.roof.sections)s.roof_frame=frame;
+  const turn=p=>roofPoint({roof_frame:frame},p);
+  b.levels[0].outline=b.levels[0].outline.map(turn);
+  for(const w of b.walls){w.from=turn(w.from);w.to=turn(w.to);}
+ }
+ const out=await build(b),views=P.junctionVisibility(out,b,'main','lower',{resolution:90});
+ console.log(JSON.stringify({fixture:b.id,angle,views}));
+ for(const [side,v] of views.entries()){
+  if(v.buried)failures.push(`visible main soffit/trim below porch top, side ${side}: ${v.buried}`);
+  if(v.gaps)failures.push(`open slab cut / sky rays, side ${side}: ${v.gaps}`);
+  assert.ok(v.solid>1000&&v.closureRays>10,'camera and closure probes exercise drawn junction');
+ }
+ // A fascia band must taper to the porch plane, including the last inches
+ // before the two top surfaces meet. A pre-shortened top edge leaves a step.
+ const ss=out.roofSurfaces.get(b.id).sections,main=ss.find(s=>s.id==='main'),lower=ss.find(s=>s.id==='lower');
+ const rows=P.drawnTriangles(out,b).filter(r=>r.pieceId==='main'&&r.material==='trim')
+  .map(r=>({...r,tri:r.tri.map(p=>{const q=roofPoint(main,p,true);return [q[0],q[1],p[2]];})}));
+ const mp=R.planes({...main,roof_frame:null}).find(p=>p.side==='x1'),lp=R.planes({...lower,roof_frame:null})[0];
+ const meet=(lp[2]-mp[2])/(mp[0]-lp[0]);let steps=0,shortened=0;
+ for(const end of [-2,20]){
+  const points=[-.04,-.2].map(clearance=>{const x=meet-clearance/(lp[0]-mp[0]);return roofPoint(main,[x,end,mp[0]*x+mp[2]]);});
+  const runs=G.fasciaEdgeRuns(main,...points,1,end<0?-1:1,[{...lower}],R.gableRakeClipFaces(main,[lower]));
+  if(runs.length!==1||runs[0].some((p,j)=>p.some((v,k)=>Math.abs(v-points[j][k])>1e-6)))shortened++;
+ }
+ if(shortened)failures.push('fascia top pre-shortened before sloped cut: '+shortened);
+ console.log(JSON.stringify({fixture:b.id,angle,preShortenedFasciaRuns:shortened}));
+ for(const end of [-2.01,20.01])for(const clearance of [.04,.1,.2]){
+  const x=meet-clearance/(lp[0]-mp[0]),z=lp[0]*x+lp[2]+.015;
+  if(!covered(rows,1,end,x,z))steps++;
+ }
+ console.log(JSON.stringify({fixture:b.id,angle,fasciaStepMisses:steps}));
+ if(steps)failures.push('square-cut fascia step misses: '+steps);
+ assert.equal(P.throughRoofHits(out,b).length,0,'visible junction preserves through-roof rule');
+ const next=structuredClone(b);next.roof.sections[1].pitch=4;
+ const {structurePatch}=await import(file('static/twin/structure_patch.js'));
+ const scope=structurePatch(b,next);
+ const patch=G.buildStructurePatch({buildings:[next],site:{},materials:{}},next,scope,{materials:{}},'low',{viewing:true});await patch.ready;
+ const cold=await build(next);
+ for(const id of scope.owners)assert.deepEqual(P.pieceTriangleBuffers(patch,next,id),P.pieceTriangleBuffers(cold,next,id),'visible junction patch matches full build');
+}
+assert.deepEqual(failures,[]);
+
 """
 
 if __name__ == '__main__':

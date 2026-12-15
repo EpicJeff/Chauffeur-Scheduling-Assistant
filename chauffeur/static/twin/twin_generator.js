@@ -51,14 +51,17 @@ import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
 import { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
-import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight, visibleRoofAt, roofsOver, gableRakeClipFaces } from './twin_roof.js';
+import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight, visibleRoofAt, roofsOver, gableRakeClipFaces, gableRakeCaps } from './twin_roof.js';
 export { FT } from './twin_light_math.js';
 export { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
 export const PICK_LAYER = 31;
 
 // Split a flush perimeter edge where a sloped cover clears the fascia band.
 // Clear runs keep their original tessellation and use the later slab clip.
-export function fasciaEdgeRuns(section, a, c, axis, sign, covers) {
+export function fasciaEdgeRuns(section, a, c, axis, sign, covers, rakeFaces = []) {
+  // A rake junction needs the entire board before its sloped plane cut.
+  // Shortening the top edge first produces a square step through the board.
+  if (axis===(section.ridge==='y'?1:0) && rakeFaces.length) return [[a,c]];
   const outsidePoint = p => {
     const q = section.roof_frame ? roofPoint(section, p, true) : p.slice();
     q[axis] += sign * 1e-4;
@@ -1953,13 +1956,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const use = (piece, kind, fallback) => { activeSurface = piece; activePiece = { pieceId: piece.id || fallback, kind, visibilityKind: piece.device ? 'device' : piece.object_kind === 'lamp' ? 'fixture' : undefined, buildingId: b.id, ghost: piece.state === 'ghost' }; };
     const rakeClipFaces = new Map(allSections.map(s=>[s,gableRakeClipFaces(s,allSections,
       other=>roofClipFaces.get(other)||[])]));
+    const rakeInteriorClipFaces = new Map(allSections.map(s=>[s,gableRakeClipFaces(s,allSections,
+      other=>roofClipFaces.get(other)||[],true)]));
     // seed: a random-offset origin shared by several pieces (one per level for floors).
     const mesh = (group, geometry, material, retained = null, seed = null, ref = null, part = '') => {
       const data = activePiece || { pieceId: 'structure', kind: 'building', buildingId: b.id };
       const key = `${b.id}:${data.pieceId}`;
       // Fascia and soffit inherit the shared trim/porch-ceiling material names.
       if (!retained && data.kind==='roof' && ['roof','fascia','soffit','trim','porch_ceiling'].includes(material.name)) {
-        const faces=rakeClipFaces.get(activeSurface);
+        const faces=(['soffit','porch_ceiling'].includes(material.name)?rakeInteriorClipFaces:rakeClipFaces).get(activeSurface);
         if (faces?.length) clipRoofGeometry(geometry,allSections,{faces,tuck:0});
       }
       if (!retained && geometry.attributes.position?.count) {
@@ -3536,7 +3541,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 ? roofPoint(section,roofPoint(section,p,true).map((v,i)=>i===axis?v+sign*FASCIA.proudFt:v))
                 : p.map((v, i) => i === axis ? v + sign * FASCIA.proudFt : v);
               if (supported) band(proud(a), proud(c), trim, FASCIA.depthFt);
-              else for (const [p, q] of fasciaEdgeRuns(section, a, c, axis, sign, trimCovers))
+              else for (const [p, q] of fasciaEdgeRuns(section, a, c, axis, sign, trimCovers, rakeClipFaces.get(activeSurface)))
                 trimRuns.push([proud(p), proud(q)]);
             }
           }
@@ -3572,6 +3577,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const fascia = mesh(roofGroup, roofGeometry(drawnTrim), kindMat('fascia', section), null, null, kindRef('fascia', section));
         if (plan.neighbourhoodType) fascia.userData.bakePart = 'fascia';
       }
+      const rakeCaps=gableRakeCaps(section,allSections,thickness,other=>roofClipFaces.get(other)||[]);
+      if (rakeCaps.length) mesh(roofGroup,roofGeometry(rakeCaps),kindMat('fascia',section),null,null,kindRef('fascia',section));
       const wallCover = (index, axis, sign, end) => supportingWalls.flatMap(({ w, l, outward, dx, dy, panels }) => {
         const s = sections[index], along = 1 - axis;
         if (!(l.elevation + 0.5 < s.plate && s.plate <= l.elevation + l.ceiling + 2) ||
@@ -6421,7 +6428,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       row.group.remove(row.slot);
       if (!positions.length) continue;
       activeSurface = row.surface; activePiece = row.piece;
-      mesh(row.group, roofGeometry(positions), row.material, null, null, row.ref, row.part);
+      const geometry=roofGeometry(positions),rakeFaces=rakeInteriorClipFaces.get(activeSurface);
+      if (rakeFaces?.length) clipRoofGeometry(geometry,allSections,{faces:rakeFaces,tuck:0});
+      mesh(row.group, geometry, row.material, null, null, row.ref, row.part);
       row.group.children.splice(order, 0, row.group.children.pop());
     }
     yield 'records';

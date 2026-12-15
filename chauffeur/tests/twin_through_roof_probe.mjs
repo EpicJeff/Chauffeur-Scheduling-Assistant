@@ -2,7 +2,8 @@
 // --house <export> [--area-diff --baseline <rev>]: hits and per-piece areas.
 // --cost --baseline <rev>: five-run medians, including the 52-wall large house.
 import {createHash} from 'node:crypto';
-import {planes, sectionHeight, sectionFaces} from '../static/twin/twin_roof.js';
+import {Vector3,Matrix4} from 'three';
+import {planes, sectionHeight, sectionFaces, roofBounds as roofBoundsForProbe} from '../static/twin/twin_roof.js';
 import {roofPoint} from '../static/twin/roof_supports.js';
 
 export const rect = (x,y,X,Y) => [[x,y],[X,y],[X,Y],[x,Y]];
@@ -69,7 +70,7 @@ export function fixtures() {
   fireplace.porches[0].fireplaces=[{at:[4,0],placement:'inset',width_ft:6,depth_ft:2}];houses.push(fireplace);
   const boundary=structuredClone(houses[0]);boundary.id='grid-boundary';boundary.walls=[];boundary.porches=[];boundary.roof.sections=[{id:'boundary',kind:'flat',rect:[16,0,32,16],plate:10,overhang:0,level:'L1'}];houses.push(boundary);
   houses.push(...conservationFixtures());
-  houses.push(skirtFixture(), cornerSkirtFixture(), ...endJunctionFixtures(), overhangJunctionFixture());
+  houses.push(skirtFixture(), cornerSkirtFixture(), ...endJunctionFixtures(), overhangJunctionFixture(), visibilityJunctionFixture());
   return houses;
 }
 
@@ -96,6 +97,17 @@ export function overhangJunctionFixture() {
   b.levels[0].ceiling=9;
   Object.assign(b.roof.sections[0],{rect:[0,0,28,18],ridge:'y',plate:9,pitch:10});
   Object.assign(b.roof.sections[1],{rect:[26.5,0,37,18],plate:9,pitch:3});
+  return b;
+}
+
+// A low approaching roof leaves a cut through the main slab beside its
+// high edge. Long rakes expose the interior soffit through that cut.
+export function visibilityJunctionFixture() {
+  const b=overhangJunctionFixture();b.id='visible-junction';
+  b.roof.sections[0].overhang=2;
+  b.roof.sections[1].plate=8;
+  b.roof.sections[1].overhang=2.5;
+  b.walls=[];
   return b;
 }
 
@@ -379,4 +391,102 @@ if(process.argv[1]?.replaceAll('\\','/').endsWith('/twin_through_roof_probe.mjs'
   const {fileURLToPath}=await import('node:url');
   const r=spawnSync('python',[fileURLToPath(new URL('./test_twin_roof_through_js.py',import.meta.url)),...process.argv.slice(2)],{stdio:'inherit'});
   process.exit(r.status??1);
+}
+
+
+// Orthographic close views from outside both gable ends, slightly below the
+// eave, looking along the wall. Intersect the drawn triangles (not roof domains)
+// and retain only the nearest opaque hit, including geometry inside the wall.
+export function junctionVisibility(out,b,mainId,lowerId,{resolution=90}={}) {
+  const ss=out.roofSurfaces.get(b.id).sections;
+  const main=ss.find(s=>s.id===mainId),lower=ss.find(s=>s.id===lowerId);
+  const axis=main.ridge==='y'?1:0,across=1-axis;
+  const rows=drawnTriangles(out,b).filter(r=>!['glass','screen','ghost'].includes(r.material));
+  const local=p=>{const q=roofPoint(main,p,true);return [q[0],q[1],p[2]];};
+  const ts=rows.map(r=>({...r,tri:r.tri.map(local)}));
+  const dot=(a,b)=>a.reduce((s,v,k)=>s+v*b[k],0);
+  const sub=(a,b)=>a.map((v,k)=>v-b[k]);
+  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  const cast=(origin,d,candidates)=>{
+    let nearest=Infinity,hit=null;
+    for(const row of candidates){const [a,b,c]=row.tri,e=sub(b,a),f=sub(c,a),h=cross(d,f),det=dot(e,h);
+      if(Math.abs(det)<1e-9||(row.side===0&&det<0)||(row.side===1&&det>0))continue;
+      const q=sub(origin,a),u=dot(q,h)/det;if(u<0||u>1)continue;
+      const k=cross(q,e),v=dot(d,k)/det;if(v<0||u+v>1)continue;
+      const t=dot(f,k)/det;if(t<0||t>=nearest)continue;
+      nearest=t;hit={row,t,p:origin.map((v,k)=>v+t*d[k])};
+    }
+    return hit;
+  };
+  const at=(u,v,z)=>axis===0?[v,u,z]:[u,v,z];
+  const planeAt=(s,p)=>{const q=roofPoint(main,p);return Math.min(...planes(s).map(pl=>pl[0]*q[0]+pl[1]*q[1]+pl[2]));};
+  const centre=(main.rect[across]+main.rect[across+2])/2;
+  const lowerCentre=roofPoint(main,roofPoint(lower,[(lower.rect[0]+lower.rect[2])/2,(lower.rect[1]+lower.rect[3])/2]),true)[across];
+  const side=lowerCentre>centre?1:-1;
+  const views=[];
+  for(const end of [0,1]){
+    const wall=main.rect[axis+end*2],sign=end?1:-1;
+    // Locate the intersection using the planes, then inspect both its uphill
+    // and downhill sides. This box deliberately extends inside the wall line.
+    const perimeter=roofBoundsForProbe({...main,roof_frame:null}),outerEdge=perimeter[across+(side>0?2:0)];
+    let lo=Math.min(centre,outerEdge),hi=Math.max(centre,outerEdge);
+    for(let i=0;i<45;i++){const m=(lo+hi)/2,p=at(m,wall,0),delta=planeAt(main,p)-planeAt(lower,p);if((delta>0)===(side>0))lo=m;else hi=m;}
+    const meet=(lo+hi)/2,counts={buried:0,gaps:0,solid:0,byMaterial:{}};
+    const d=at(side*.35,-sign,.07),distance=10+(main.overhang||0);
+    const mid=at(meet,wall,0),midTop=planeAt(lower,mid);
+    const candidates=ts.filter(r=>Math.max(...r.tri.map(p=>p[across]))>=meet-7
+      &&Math.min(...r.tri.map(p=>p[across]))<=meet+7
+      &&Math.max(...r.tri.map(p=>p[2]))>=midTop-3
+      &&Math.min(...r.tri.map(p=>p[2]))<=midTop+3);
+    for(let i=0;i<resolution;i++)for(let j=0;j<resolution;j++){
+      const u=meet-1.5+(i+.37)/resolution*3,p=at(u,wall,0);
+      const top=planeAt(lower,p),z=top-.7+(j+.41)/resolution*1.4;
+      const target=at(u,wall,z),origin=target.map((v,k)=>v-d[k]*distance),hit=cast(origin,d,candidates);
+      if(hit){counts.solid++;
+        const h=planeAt(lower,hit.p);
+        if(hit.row.pieceId===mainId&&['roof','trim','fascia','soffit','porch_ceiling'].includes(hit.row.material)&&hit.p[2]<h-.002){counts.buried++;counts.byMaterial[hit.row.material]=(counts.byMaterial[hit.row.material]||0)+1;}
+      }
+      // The target is inside the expected opaque gable above the porch skin.
+      // Only no-hit rays are sky/void; fascia/siding/skin are all valid closure.
+      if(z>top+.008&&z<planeAt(main,p)-.008&&!hit)counts.gaps++;
+    }
+    // Rays at the cut's expected closing plane distinguish an opaque cap
+    // from a hole looking into the roof cavity (even if a far backface hides
+    // the sky). Probe the slab-thickness wedge across the rake overhang.
+    let closureRays=0;
+    const outward=roofBoundsForProbe({...main,roof_frame:null})[axis+end*2];
+    for(let i=0;i<resolution;i++)for(let j=0;j<12;j++){
+      const u=meet-1.5+(i+.37)/resolution*3;
+      const v=wall+(outward-wall)*(j+.43)/12,p=at(u,v,0);
+      const low=planeAt(lower,p),high=planeAt(main,p);
+      if(high-low<.012||high-low>.238)continue;
+      const target=at(u,v,low),origin=target.map((v,k)=>v-d[k]*distance),hit=cast(origin,d,candidates);
+      closureRays++;
+      if(!hit||hit.t>distance+.015)counts.gaps++;
+    }
+    counts.closureRays=closureRays;
+    views.push(counts);
+  }
+  return views;
+}
+
+
+// Follow live scene nodes and their transforms, excluding hidden cutaway
+// alternatives and stale piece-registry references after material batching.
+export function drawnTriangles(out,b) {
+  out.root.updateMatrixWorld(true);
+  const rows=[],point=new Vector3();
+  out.root.traverse(o=>{
+    if(!o.isMesh||o.layers.isEnabled(31))return;
+    let building=null;
+    for(let a=o;a;a=a.parent){if(!a.visible)return;if(a.userData.buildingId===b.id&&a.isGroup)building=a;}
+    if(!building)return;
+    const matrix=new Matrix4().copy(building.matrixWorld).invert().multiply(o.matrixWorld);
+    const g=o.geometry,p=g.attributes.position,ii=g.index?.array||Array.from({length:p.count},(_,i)=>i);
+    for(const r of o.userData.snapRanges||[{...o.userData,start:0,count:ii.length}]){
+      if(r.buildingId&&r.buildingId!==b.id)continue;
+      for(let i=r.start;i<r.start+r.count;i+=3)rows.push({...r,material:o.material?.name,side:o.material?.side??0,tri:Array.from(ii.slice(i,i+3),j=>{point.fromBufferAttribute(p,j).applyMatrix4(matrix);return [point.x,-point.z,point.y];})});
+    }
+  });
+  return rows;
 }
