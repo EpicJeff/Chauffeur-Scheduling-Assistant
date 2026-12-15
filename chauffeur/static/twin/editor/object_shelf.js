@@ -58,7 +58,7 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   const advanced = document.createElement('details'), summary = document.createElement('summary'); summary.textContent = 'Advanced'; advanced.append(summary);
   advanced.dataset.keepPlace = 'advanced';
   const save = properties => queue(() => canEdit() && op(objectOperation(record, properties))).catch(report);
-  const robot = ['robot_vacuum','robot_mop'].includes(piece.object_kind);
+  const robot = ['robot_vacuum','robot_mop','cleaner_dock'].includes(piece.object_kind);
   const placement = robot ? document.createElement('div') : section;
   drawClearTilt(placement, record, { canEdit, queue, op, report, getRecord });
   const s = schema();

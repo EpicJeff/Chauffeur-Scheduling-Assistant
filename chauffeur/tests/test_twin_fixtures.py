@@ -991,9 +991,11 @@ def test_stepped_neighbour_detaches_at_absolute_points_without_moving_pad_frame(
 def test_cleaner_configuration_does_not_reshape_fixture_host():
     from services.twin_fixtures import _anchor_geometry
     before = {'items': [{'id': 'robot', 'object_kind': 'robot_vacuum',
-                         'host': {'floor': 'studio'}, 'vacuum_entity': None, 'dock': None}]}
+                         'host': {'floor': 'studio'}, 'vacuum_entity': None, 'dock': None},
+                        {'id': 'home-dock', 'object_kind': 'cleaner_dock', 'host': {'floor': 'studio'}}]}
     after = copy.deepcopy(before)
     after['items'][0].update(vacuum_entity='vacuum.test_robot', dock='home-dock')
+    after['items'][1].update(robot='robot', map_anchor={'x': 1, 'y': 2}, map_rotation_deg=34, map_mirror=True)
     assert _anchor_geometry(before) == _anchor_geometry(after)
     after['items'][0]['host']['floor'] = 'hall'
     assert _anchor_geometry(before) != _anchor_geometry(after)

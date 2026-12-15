@@ -26,6 +26,22 @@ const positionReading=(source,state)=>{
 };
 export const cleanerObjects = plan => (plan?.buildings || []).flatMap(b=>(b.items || []).filter(o=>['robot_vacuum','robot_mop'].includes(o.object_kind) && o.state!=='ghost'));
 export const hasCleaners = plan => cleanerObjects(plan).length>0;
+export function robotDocks(plan, robot) {
+  const floors=new Map(),names=new Map((plan?.buildings || []).map(b=>[b.id,b.name || b.id]));
+  const add=(object,building,level,label)=>{
+    if(object.object_kind!=='cleaner_dock' || object.state==='ghost' || !(object.robot===robot.id || object.id===robot.dock))return;
+    const key=JSON.stringify([building,level]),home=object.id===robot.dock;
+    if(!floors.has(key) || home)floors.set(key,{dock:object.id,building,level,home,label});
+  };
+  for(const b of plan?.buildings || [])for(const o of [...b.items || [],...b.anchors || []]){
+    const level=hostedLevel(b,o),i=Math.max(0,(b.levels || []).findIndex(l=>l.id===level));
+    add(o,b.id,level,b.levels?.[i]?.name || `Level ${i+1}`);
+  }
+  for(const o of plan?.site?.furniture || [])add(o,null,null,'Outside');
+  const docks=[...floors.values()];
+  if(new Set(docks.map(d=>d.building)).size>1)for(const d of docks)d.label=`${names.get(d.building) || 'Outside'} · ${d.label}`;
+  return docks;
+}
 const element=(tag,text,parent)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;parent?.append(n);return n;};
 async function requestAPI(path,body,signal) {
   const response=await (body && window.chfControlFetch || fetch)(base() + path,{...(body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {}),signal});
@@ -54,20 +70,20 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
   const emptyPicks=Object.freeze([]);
   const states=()=>layout.available===false ? emptyStates : live?.peek?.() || emptyStates;
   function synthetic(row) {
-    const building=view.plan.buildings?.find(b=>b.id===(row.dock?.building || row.building));
-    const object=row.dock?.object || row.object;
-    const level=hostedLevel(building,object);
     const offline=!connected(),reason=offline ? OFFLINE : 'Loading rooms...';
-    const rooms=(building?.rooms || []).filter(r=>r.level===level && r.state!=='ghost').map(r=>({building:building.id,room:r.id,name:r.name || 'Room',state:'not_yet',at:null,can_clean:false,why:reason}));
-    return {ha:!offline,supported:false,reason,rooms,unmapped:[],care:[],done:0,of:rooms.length};
+    const docks=row.docks?.length ? row.docks : [{building:row.building,level:hostedLevel(view.plan.buildings?.find(b=>b.id===row.building),row.object)}];
+    const rooms=(view.plan.buildings || []).flatMap(b=>(b.rooms || []).filter(r=>docks.some(d=>d.building===b.id && d.level===r.level) && r.state!=='ghost').map(r=>({building:b.id,room:r.id,name:r.name || 'Room',state:'not_yet',at:null,can_clean:false,why:reason})));
+    const home=row.docks?.find(d=>d.home) || row.docks?.[0];
+    return {ha:!offline,supported:false,reason,rooms,unmapped:[],care:[],done:0,of:rooms.length,floor:home?{dock:home.object.id,by:'home',since:null}:null};
   }
   const active=row=>enabled || opened && selected===row.object.id;
   function syncTimer(row) {
-    const should=!stopped && (active(row) || !!row.source) && connected() && row.state?.state==='cleaning';
+    const should=!stopped && (active(row) || !!row.source || row.docks?.length>1) && connected() && row.state?.state==='cleaning';
     if(!should && row.timer!=null){cancel(row.timer);row.timer=null;}
-    if(should && row.timer==null)row.timer=schedule(()=>{row.timer=null;if(!stopped){if(active(row))void load(row);void loadPath(row);syncTimer(row);}},60000);
+    if(should && row.timer==null)row.timer=schedule(()=>{row.timer=null;if(!stopped){if(active(row) || row.docks?.length>1)void load(row);void loadPath(row);syncTimer(row);}},60000);
   }
   function restore(row) {
+    if(row.dockHidden && row.node){row.node.visible=row.ownVisible;row.dockHidden=false;}
     if(row.node && row.authored){row.node.position.copy(row.authored);row.node.rotation.y=row.authoredYaw;row.node.updateMatrix();row.node.updateWorldMatrix(false,true);}
   }
   function findNode(row) {
@@ -104,15 +120,25 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     const a=(owner?.rotation || 0)*RAD,c=Math.cos(a),d=Math.sin(a),at=owner?.position || [0,0];
     row.rooms=(owner?.rooms || []).filter(r=>r.level===row.level && r.state!=='ghost' && (!row.serverInfo || (row.serverInfo.rooms || []).some(served=>served.building===owner.id && served.room===r.id))).map(r=>({building:owner.id,room:r.id,polygon:(r.polygon || []).map(([x,y])=>[at[0]+x*c-y*d,at[1]+x*d+y*c])}));
   }
-  function setInfo(row, info) {
-    row.serverInfo=info;floorFrame(row);
+  function setInfo(row, info, floorLoaded=false) {
+    row.floorLoaded=floorLoaded;
+    row.serverInfo=info;row.floor=info.floor;
+    const dock=row.docks?.find(d=>d.object.id===info.floor?.dock) || row.docks?.find(d=>d.home) || row.docks?.[0] || null;
+    const changed=row.dock?.object.id!==dock?.object.id;
+    row.dock=dock;
+    if(changed){fixing=null;park(row);}
+    floorFrame(row);
     const frame=pathFrame(row);
-    if(frame!==row.frame)rebuildPath(row,frame);else applyCoverage(row);
+    const frameChanged=frame!==row.frame;
+    if(frameChanged)rebuildPath(row,frame);else applyCoverage(row);
+    if(changed || frameChanged){motion(row);placeMoving(row,now());cardKey='';}
   }
+  const onFloor=(row,fix)=>row.docks?.length<2 || !row.floor?.since || fix.t>=Date.parse(row.floor.since);
+  const floorPath=row=>(row.path || []).filter(fix=>onFloor(row,fix));
   function applyCoverage(row) {
     const info=row.serverInfo;if(!info)return;
     const previous=infos.get(row.object.id);
-    const rooms=row.object.map_rotation_deg!=null && row.coverage ? mergePathDone(info.rooms || [],row.coverage.shares(),.6,row.pathAt).map(r=>{
+    const rooms=row.dock?.object.map_rotation_deg!=null && row.coverage ? mergePathDone(info.rooms || [],row.coverage.shares(),.6,row.pathAt).map(r=>{
       const prior=previous?.rooms?.find(p=>p.building===r.building && p.room===r.room);
       return r.state==='done' && prior?.state==='done' && info.rooms?.find(p=>p.building===r.building && p.room===r.room)?.state==='not_yet' ? {...r,at:prior.at} : r;
     }) : info.rooms || [];
@@ -142,23 +168,24 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     attribute.setXYZ(i,p.x*FT,(row.floorY || 0)+.02*FT,-p.y*FT);attribute.needsUpdate=true;row.tailDirty=true;row.geometry.setDrawRange(0,row.count);
   }
   function pathFrame(row) {
-    const mirror=row.object.map_mirror ?? row.source?.mirror;
-    const guess=row.object.map_anchor && row.park && (row.object.map_rotation_deg==null || mirror==null) ? guessRotation(row.path || [],row.rooms,row.object.map_anchor,row.park.at,mirror) : {deg:0,mirror:false};
-    row.rotation=row.object.map_rotation_deg ?? guess.deg;row.mirror=mirror ?? guess.mirror;
-    return JSON.stringify([row.object.map_anchor,row.rotation,row.mirror,row.park?.at,row.floorY,row.rooms]);
+    const mirror=row.dock?.object.map_mirror ?? row.source?.mirror;
+    const guess=row.dock?.object.map_anchor && row.park && (row.dock?.object.map_rotation_deg==null || mirror==null) ? guessRotation(floorPath(row),row.rooms,row.dock?.object.map_anchor,row.park.at,mirror) : {deg:0,mirror:false};
+    row.rotation=row.dock?.object.map_rotation_deg ?? guess.deg;row.mirror=mirror ?? guess.mirror;
+    return JSON.stringify([row.dock?.object.id,row.floor?.since,row.dock?.object.map_anchor,row.rotation,row.mirror,row.park?.at,row.floorY,row.rooms]);
   }
   function appendPoint(row,fix) {
-    const p=mapToPlan(fix,row.object.map_anchor,row.park.at,row.rotation,row.mirror);appendLine(row,p);row.coverage?.append([p]);
+    if(!onFloor(row,fix))return;
+    const p=mapToPlan(fix,row.dock?.object.map_anchor,row.park.at,row.rotation,row.mirror);appendLine(row,p);row.coverage?.append([p]);
   }
   function restoreTail(row,fix) {
-    if(!fix || !row.count)return;
-    const p=mapToPlan(fix,row.object.map_anchor,row.park.at,row.rotation,row.mirror);
+    if(!fix || !onFloor(row,fix) || !row.count)return;
+    const p=mapToPlan(fix,row.dock?.object.map_anchor,row.park.at,row.rotation,row.mirror);
     row.geometry.attributes.position.setXYZ(row.count-1,p.x*FT,row.floorY+.02*FT,-p.y*FT);
   }
   function rebuildPath(row,frame=pathFrame(row)) {
     row.frame=frame;
-    row.coverage=row.object.map_rotation_deg!=null ? createRoomCoverage(row.rooms || []) : null;row.count=0;row.geometry?.setDrawRange(0,0);
-    if(row.object.map_anchor && row.park)for(const fix of row.path || []){
+    row.coverage=row.dock?.object.map_rotation_deg!=null ? createRoomCoverage(row.rooms || []) : null;row.count=0;row.geometry?.setDrawRange(0,0);
+    if(row.dock?.object.map_anchor && row.park)for(const fix of row.path || []){
       appendPoint(row,fix);
     }
     row.fixKey=null;row.track=null;row.x=row.y=row.heading=undefined;applyCoverage(row);
@@ -187,7 +214,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
       row.pathAt=row.path.length?new Date(row.path.at(-1).t).toISOString():null;
       const frame=pathFrame(row),prefix=previous.length<=row.path.length && previous.every((p,i)=>p.t===row.path[i].t && p.x===row.path[i].x && p.y===row.path[i].y);
       if(frame!==row.frame || !prefix)rebuildPath(row,frame);
-      else if(row.object.map_anchor && row.park){if(row.path.length>previous.length)restoreTail(row,previous.at(-1));for(const p of row.path.slice(previous.length))appendPoint(row,p);applyCoverage(row);}
+      else if(row.dock?.object.map_anchor && row.park){if(row.path.length>previous.length)restoreTail(row,previous.at(-1));for(const p of row.path.slice(previous.length))appendPoint(row,p);applyCoverage(row);}
       const hadError=!!row.error;row.error='';if(hadError)cardKey='';
       motion(row);placeMoving(row,now());row.pathLoaded=true;row.poseChanged=true;paintCard();view.render?.();
     }catch(error){if(!stopped){row.error=error.message || 'Could not load the path for today.';cardKey='';paintCard();}}
@@ -204,14 +231,15 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     finally{row.busy=false;if(!stopped){cardKey='';update(lastMode);view.render?.();}}
   }
   function autoPin(row) {
-    if(!layout.can_edit_house || !connected() || row.busy || row.state?.state!=='docked' || !row.reading || !row.dock || row.object.map_anchor)return;
+    if(!layout.can_edit_house || !connected() || row.busy || row.state?.state!=='docked' || !row.reading || !row.dock || row.dock?.object.map_anchor)return;
+    if(row.docks.length>1 && (!row.floorLoaded || !onFloor(row,{t:Date.parse(row.positionState?.last_updated)})))return;
     const stamp=Date.parse(row.positionState?.last_updated),docked=Date.parse(row.state?.last_changed),key=`${row.object.id}|${row.dock.object.id}`;
     if(!Number.isFinite(stamp) || !Number.isFinite(docked) || attemptedPins.has(key))return;
     const wait=docked+AUTO_PIN_SETTLE_MS-now();
     if(stamp<docked && wait>0){
       if(row.settleTimer==null)row.settleTimer=schedule(()=>{row.settleTimer=null;if(!stopped)autoPin(row);},Math.min(wait,AUTO_PIN_SETTLE_MS));
     }else{
-      attemptedPins.add(key);void save(row,{op:'pin_cleaner_map',id:row.object.id,auto:true,...row.reading});
+      attemptedPins.add(key);void save(row,{op:'pin_cleaner_map',id:row.object.id,dock:row.dock.object.id,auto:true,...row.reading});
     }
   }
   function motion(row) {
@@ -221,13 +249,13 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     if(reading && Number.isFinite(stamp) && stamp>(row.lastStamp ?? -Infinity)){
       row.lastReceipt=row.hasFix?now():Math.min(now(),stamp);row.lastStamp=stamp;row.hasFix=true;
     }
-    const tracking=connected() && !!row.source && !!reading && !!row.object.map_anchor && !!row.park && Number.isFinite(Date.parse(positionState?.last_updated)) && row.state?.state!=='docked';
+    const tracking=connected() && !!row.source && !!reading && !!row.dock?.object.map_anchor && !!row.park && Number.isFinite(Date.parse(positionState?.last_updated)) && row.state?.state!=='docked' && onFloor(row,{t:stamp});
     if(!tracking){if(row.tracking)park(row);row.tracking=false;row.stale=false;if(reading)row.hasFix=true;return;}
     const wasTracking=row.tracking;row.tracking=true;
     if(!wasTracking || !row.track){row.track=createTrack({minStepFt:.2,ageInitialFix:false});row.fixKey=null;row.acceptedTime=-Infinity;}
     if(positionState!==row.fixKey){
       row.fixKey=positionState;
-      const p=mapToPlan(reading,row.object.map_anchor,row.park.at,row.rotation,row.mirror),t=Date.parse(positionState.last_updated);
+      const p=mapToPlan(reading,row.dock?.object.map_anchor,row.park.at,row.rotation,row.mirror),t=Date.parse(positionState.last_updated);
       if(Number.isFinite(t) && t>=row.acceptedTime){
         row.acceptedTime=t;row.track.push({...p,t},row.lastReceipt);row.observed=p;row.hasFix=true;
         if(dayKey(t)===day)appendFix(row,{...reading,t});
@@ -252,11 +280,12 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
   function rebuild() {
     lastPlan=view.plan;nodesDirty=false;projectionDirty=true;
     const objects=new Map();
-    for(const b of view.plan.buildings || [])for(const object of b.items || []) {
+    for(const b of view.plan.buildings || [])for(const object of [...b.items || [],...b.anchors || []]) {
       let at;try{at=object.host ? hostPoint(b,object.host,object.offset || 0) : freeObjectPoint(b,object);}catch{continue;}
       const a=(b.rotation || 0)*RAD;
       objects.set(object.id,{object,building:b.id,at:[(b.position?.[0] || 0)+at[0]*Math.cos(a)-at[1]*Math.sin(a),(b.position?.[1] || 0)+at[0]*Math.sin(a)+at[1]*Math.cos(a)],yaw:(object.rotation || 0)+(b.rotation || 0)});
     }
+    for(const object of view.plan.site?.furniture || [])if(object.at)objects.set(object.id,{object,building:null,at:object.at,yaw:object.rotation || 0});
     const present=new Set();
     for(const object of cleanerObjects(view.plan)) {
       const entry=objects.get(object.id);if(!entry)continue;present.add(object.id);
@@ -264,13 +293,13 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
       if(!row){row={timer:null,path:[],pathAt:null};rows.set(object.id,row);}
       const changed=JSON.stringify(row.object)!==JSON.stringify(object) || row.building!==entry.building;
       Object.assign(row,entry);
-      const dock=objects.get(object.dock);
-      row.dock=dock?.object.object_kind==='cleaner_dock' && dock.object.state!=='ghost' ? dock : null;
-      findNode(row);if(row.dock)findNode(row.dock);park(row);floorFrame(row);
+      row.docks=robotDocks(view.plan,object).map(d=>({...objects.get(d.dock),...d})).filter(d=>d.object);
+      row.dock=row.docks.find(d=>d.object.id===row.serverInfo?.floor?.dock) || row.docks.find(d=>d.home) || row.docks[0] || null;
+      findNode(row);for(const dock of row.docks)findNode(dock);park(row);floorFrame(row);
       row.source=layout.cleaner_sources?.[object.id]?.position;rebuildPath(row);
       if(row.source && !row.pathLoaded)void loadPath(row);
       if(!infos.has(object.id) || changed){setInfo(row,synthetic(row));}
-      if(changed && active(row))void load(row);
+      if(changed && (active(row) || row.docks.length>1))void load(row);
     }
     for(const [id,row]of rows)if(!present.has(id)){restore(row);if(row.timer!=null)cancel(row.timer);row.label?.remove();if(row.settleTimer!=null)cancel(row.settleTimer);disposePath(row);rows.delete(id);infos.delete(id);picks.delete(id);}
     if(!rows.has(selected)){selected=rows.keys().next().value || null;opened=false;}
@@ -284,7 +313,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     try {
       const data=await request(withDraft(`api/house/twin/cleaners/${encodeURIComponent(row.object.id)}/rooms`),undefined,events.signal);
       if(stopped || rows.get(row.object.id)!==row)return;
-      setInfo(row,data);row.error='';
+      setInfo(row,connected()?data:synthetic(row),connected());row.error='';
       const allowed=new Set((data.rooms || []).map(roomKey));
       const picked=picks.get(row.object.id);
       if(picked?.some(pair=>!allowed.has(JSON.stringify(pair))))picks.set(row.object.id,picked.filter(pair=>allowed.has(JSON.stringify(pair))));
@@ -322,18 +351,36 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     } catch(error){if(!stopped)row.error=error.message || 'The robot could not finish that request.';}
     finally{row.busy=false;if(!stopped){cardKey='';paintCard();}}
   }
+  async function pickFloor(row,dock) {
+    if(row.busy || !connected())return;
+    row.busy=true;row.error='';cardKey='';paintCard();
+    try{
+      await request(withDraft(`api/house/twin/cleaners/${encodeURIComponent(row.object.id)}/floor`),{dock},events.signal);
+      if(!stopped)await load(row);
+    }catch(error){if(!stopped)row.error=error.message || 'Could not change the robot floor.';}
+    finally{row.busy=false;if(!stopped){cardKey='';paintCard();view.render?.();}}
+  }
   function paintCard() {
     const row=rows.get(selected);if(!opened || !row){if(sheet)sheet.hidden=true;return;}
     const info=infos.get(selected),picked=picks.get(selected) || emptyPicks,battery=states()[layout.cleaner_sources?.[selected]?.battery];
-    const key=[selected,info,picked,row.state?.state,row.state?.attributes?.supported_features,battery?.state,row.busy,row.error,connected(),row.stale,row.tracking,!!row.reading,fixing,row.object.map_anchor,row.object.map_rotation_deg,row.object.map_mirror];
+    const key=[selected,info,picked,row.state?.state,row.state?.attributes?.supported_features,battery?.state,row.busy,row.error,connected(),row.stale,row.tracking,!!row.reading,fixing,row.dock?.object.id,row.dock?.object.map_anchor,row.dock?.object.map_rotation_deg,row.dock?.object.map_mirror];
     if(Array.isArray(cardKey) && key.every((v,i)=>v===cardKey[i]))return;cardKey=key;
     if(!sheet){sheet=element('aside');sheet.className='twin-car-sheet';sheet.setAttribute('role','dialog');document.body.append(sheet);}
     sheet.hidden=false;sheet.dataset.cleanerCard=selected;sheet.setAttribute('aria-label',row.object.name || 'Robot cleaner');sheet.replaceChildren();
     if(rows.size>1)robotButtons(sheet);
     element('h2',row.object.name || (row.object.object_kind==='robot_mop' ? 'Robot mop' : 'Robot vacuum'),sheet);
+    if(row.docks.length>1){
+      element('p',"It's on",sheet);
+      const floors=element('div',undefined,sheet);floors.className='twin-device-actions';floors.setAttribute('role','group');floors.setAttribute('aria-label',"It's on");
+      for(const dock of row.docks){
+        const button=element('button',dock.label,floors);button.type='button';button.dataset.cleanerFloor=dock.object.id;
+        button.setAttribute('aria-pressed',String(dock.object.id===row.dock?.object.id));button.disabled=!connected() || !!row.busy;
+        button.addEventListener('click',()=>void pickFloor(row,dock.object.id));
+      }
+    }
     element('p',statusLine(row.object.object_kind,row.state,info?.rooms),sheet);element('p',doneLine(info),sheet);
     if(row.stale)element('p','Position stale',sheet);
-    if(row.source && (row.object.map_rotation_deg==null || row.object.map_mirror==null && row.source.mirror==null))element('p','Position not fixed yet',sheet);
+    if(row.source && (row.dock?.object.map_rotation_deg==null || row.dock?.object.map_mirror==null && row.source.mirror==null))element('p','Position not fixed yet',sheet);
     const charge=Number(battery?.state),numeric=battery?.state!=null && String(battery.state).trim()!=='' && Number.isFinite(charge);
     element('p',`Battery: ${numeric ? charge+'%' : '\u2014'}`,sheet);
     for(const care of info?.care || []){const line=element('p',`${care.label}: ${care.value}`,sheet);if(care.warn){line.dataset.careWarn='';line.style.color=twinAttention;line.style.fontWeight='700';}}
@@ -351,9 +398,9 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     button(cleanLabel(picked,info?.rooms),()=>void send(row,'clean'),!!reason);
     for(const [bit,label,service]of [[4,'Pause','pause'],[16,'Dock','return_to_base']])if(supports(row.state,bit))button(label,()=>void send(row,service),!connected());
     if(layout.can_edit_house){
-      button('Pin to dock',()=>void save(row,{op:'pin_cleaner_map',id:row.object.id,...row.reading}),!connected() || row.state?.state!=='docked' || !row.reading || !row.dock);
-      button('Flip map',()=>void save(row,{op:'set_object',building:row.building,id:row.object.id,properties:{map_mirror:!row.mirror,map_rotation_deg:row.object.map_rotation_deg ?? null}}),!row.object.map_anchor);
-      button(fixing===selected?'Cancel':'Fix position',()=>{fixing=fixing===selected?null:selected;row.error='';cardKey='';paintCard();},!connected() || !row.tracking || !row.object.map_anchor);
+      button('Pin to dock',()=>void save(row,{op:'pin_cleaner_map',id:row.object.id,dock:row.dock.object.id,...row.reading}),!connected() || row.state?.state!=='docked' || !row.reading || !row.dock);
+      button('Flip map',()=>void save(row,{op:'set_object',building:row.dock.building,id:row.dock.object.id,properties:{map_mirror:!row.mirror,map_rotation_deg:row.dock?.object.map_rotation_deg ?? null}}),!row.dock?.object.map_anchor);
+      button(fixing===selected?'Cancel':'Fix position',()=>{fixing=fixing===selected?null:selected;row.error='';cardKey='';paintCard();},!connected() || !row.tracking || !row.dock?.object.map_anchor);
       if(fixing===selected)element('p','Tap where the robot is on the floor. Escape cancels.',sheet);
     }
     if(row.error){const error=element('p',row.error,sheet);error.setAttribute('role','status');}
@@ -382,7 +429,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
       const changed=state?.state!==row.vacuumState;row.state=state;row.vacuumState=state?.state;
       const online=connected(),reconnected=online && row.online===false;row.online=online;
       if(!online && infos.get(row.object.id)?.ha!==false){setInfo(row,synthetic(row));}
-      if(active(row) && (enter || changed || reconnected))void load(row);
+      if((active(row) || row.docks.length>1) && (enter || changed || reconnected))void load(row);
       if(row.source && (changed || reconnected))void loadPath(row);
       motion(row);
       if(fixing===row.object.id && !row.tracking){fixing=null;cardKey='';}
@@ -402,8 +449,13 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
       const id=row.object.id;
       // A level rebuild can detach a node without replacing the whole plan.
       if(row.node && !row.node.parent){nodesDirty=true;continue;}
+      let dockShown=true;for(let n=row.dock?.node;n;n=n.parent)if(!n.visible)dockShown=false;
+      if(row.node){
+        if(!dockShown && !row.dockHidden){row.ownVisible=row.node.visible;row.dockHidden=true;row.node.visible=false;}
+        else if(dockShown && row.dockHidden){row.node.visible=row.ownVisible;row.dockHidden=false;}
+      }
       placeMoving(row,now());
-      if(row.line){let shown=enabled && !!row.object.map_anchor && row.count>=2;for(let n=row.dock?.node || row.node;n;n=n.parent)if(!n.visible)shown=false;row.line.visible=shown;}
+      if(row.line){let shown=enabled && !!row.dock?.object.map_anchor && row.count>=2;for(let n=row.dock?.node || row.node;n;n=n.parent)if(!n.visible)shown=false;row.line.visible=shown;}
       const created=!row.label;
       if(created){row.label=element('button',undefined,labels);row.label.type='button';row.label.dataset.cleanerLabel=id;Object.assign(row.label.style,{position:'fixed',pointerEvents:'auto',transform:'translate(-50%, -100%)',minHeight:'44px'});row.label.addEventListener('click',e=>{e.stopPropagation();open(id);});}
       const text=`${row.object.name || 'Robot cleaner'} \u00b7 ${statusLine(row.object.object_kind,row.state)}${row.stale?' \u00b7 Position stale':''}`;
@@ -441,7 +493,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
         if(building===(row.dock?.building || row.building) && room?.level===row.level && Math.abs(hit.point[1]-(row.floorBaseY+(room.floor_offset_ft || 0)*FT))<.05){
           const actual={x:hit.point[0]/FT,y:-hit.point[2]/FT},deg=wrap(row.rotation+bearingFix(row.observed,actual,row.park.at));
           if(Math.hypot(row.observed.x-row.park.at[0],row.observed.y-row.park.at[1])<1 || Math.hypot(actual.x-row.park.at[0],actual.y-row.park.at[1])<1){row.error='Move the robot away from its dock before fixing its position.';cardKey='';paintCard();return;}
-          fixing=null;void save(row,{op:'set_object',building:row.building,id:row.object.id,properties:{map_rotation_deg:deg,map_mirror:!!row.mirror}});
+          fixing=null;void save(row,{op:'set_object',building:row.dock.building,id:row.dock.object.id,properties:{map_rotation_deg:deg,map_mirror:!!row.mirror}});
         }
       }
       return;

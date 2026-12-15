@@ -281,8 +281,8 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
     }
     if (siteShapeKinds.includes(kind) || ['ledge', 'steps', 'spa', 'terraces'].includes(kind)) shapeFields(record, add, plan);
     if (['light_fixture', 'effect_fixture'].includes(kind)) fixtureFields(record, add);
-    if (['robot_vacuum','robot_mop'].includes(piece.object_kind)) {
-      const first=['object_kind','name','vacuum_entity','dock'];
+    if (['robot_vacuum','robot_mop','cleaner_dock'].includes(piece.object_kind)) {
+      const first=['object_kind','name','vacuum_entity','dock','robot','map_anchor','map_rotation_deg'];
       return new Map([...first.filter(key=>rows.has(key)).map(key=>[key,rows.get(key)]),...Array.from(rows).filter(([key])=>!first.includes(key))]);
     }
     return rows;

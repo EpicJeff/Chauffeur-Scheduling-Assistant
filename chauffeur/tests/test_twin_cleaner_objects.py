@@ -32,35 +32,114 @@ class CleanerObjects(unittest.TestCase):
     def piece(self, model=None):
         return next(p for p in (model or twin_store.current_model())['buildings'][0]['items'] if p['id'] == self.robot)
 
+    def dock_piece(self, model=None, identity=None):
+        return next(p for p in (model or twin_store.current_model())['buildings'][0]['items'] if p['id'] == (identity or self.dock))
+
+    def test_calibration_migration_load_save_idempotent_and_orphan(self):
+        model = twin_store.current_model()
+        self.piece(model).update(dock=self.dock, map_anchor={'x': 3, 'y': 4}, map_rotation_deg=17, map_mirror=True)
+        for normalize in (twin_model.normalize, twin_plan.normalize):
+            migrated = normalize(deepcopy(model))[0]
+            self.assertEqual(self.dock_piece(migrated)['robot'], self.robot)
+            self.assertEqual(self.dock_piece(migrated)['map_anchor'], {'x': 3, 'y': 4})
+            self.assertEqual(self.dock_piece(migrated)['map_rotation_deg'], 17)
+            self.assertTrue(self.dock_piece(migrated)['map_mirror'])
+            self.assertNotIn('map_anchor', self.piece(migrated))
+            again = deepcopy(migrated); twin_objects.drop_legacy_cleaner_fields(again)
+            self.assertEqual(again, migrated)
+        path = Path(twin_store.DATA_DIR) / 'rounds' / '998.json'
+        path.write_text(json.dumps(model), encoding='utf-8')
+        loaded = twin_store._read_round({'rounds': [{'id': 998}]}, 998)
+        self.assertEqual(self.dock_piece(loaded)['map_anchor'], {'x': 3, 'y': 4})
+        calibrated = deepcopy(model)
+        self.dock_piece(calibrated).update(robot='mop-' + self._testMethodName,
+                                          map_anchor={'x': 9, 'y': 8}, map_rotation_deg=45, map_mirror=False)
+        twin_objects.drop_legacy_cleaner_fields(calibrated)
+        self.assertEqual(self.dock_piece(calibrated)['map_anchor'], {'x': 9, 'y': 8})
+        self.assertEqual(self.dock_piece(calibrated)['map_rotation_deg'], 45)
+        self.assertEqual(self.dock_piece(calibrated)['robot'], 'mop-' + self._testMethodName)
+        self.piece(model)['dock'] = None
+        twin_objects.drop_legacy_cleaner_fields(model)
+        self.assertTrue(all(k not in self.piece(model) for k in ('map_anchor', 'map_rotation_deg', 'map_mirror')))
+
+    def test_dock_robot_ref_and_deletion(self):
+        twin_edit.save(dict(op='add_item', building=self.building['id'], id='mower', object_kind='mower',
+                            asset='builtin-mower', host={'floor': self.room, 'u': .5, 'v': .5}), 'test-parent')
+        for identity in (self.robot, 'mop-' + self._testMethodName):
+            twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.dock,
+                                properties={'robot': identity}), 'test-parent')
+        before = twin_store.current_model()
+        self.dock_piece(before)['robot'] = self.robot
+        after = deepcopy(before)
+        after['buildings'][0]['items'] = [p for p in after['buildings'][0]['items'] if p['id'] != self.robot]
+        twin_objects.clear_deleted_docks(before, after)
+        self.assertIsNone(self.dock_piece(after)['robot'])
+        for identity in (self.dock, 'missing', 'mower'):
+            with self.assertRaisesRegex(ValueError, 'robot vacuum or robot mop'):
+                twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.dock,
+                                    properties={'robot': identity}), 'test-parent')
+            for normalize in (twin_model.normalize, twin_plan.normalize):
+                bad = deepcopy(before); self.dock_piece(bad)['robot'] = identity
+                with self.assertRaises(ValueError): normalize(bad)
+
+    def test_named_dock_pin_clear_and_foreign_refusal(self):
+        model = twin_store.current_model()
+        building = model['buildings'][0]
+        building['levels'].append({**building['levels'][0], 'id': 'upper', 'name': 'Upstairs', 'elevation': 10})
+        upper_room = {**building['rooms'][0], 'id': 'upper-room', 'level': 'upper'}
+        building['rooms'].append(upper_room)
+        for identity, robot, room in [('up-dock', self.robot, 'upper-room'), ('foreign', None, self.room)]:
+            building['items'].append(dict(id=identity, object_kind='cleaner_dock', asset='builtin-cleaner-dock',
+                                          robot=robot, host={'floor': room, 'u': .5, 'v': .5}))
+        self.piece(model)['dock'] = self.dock
+        twin_store.save_hand_edit(model, 'Two-floor regression')
+        # Operations execute the real save path; the upper dock is not Home.
+        twin_edit.save(dict(op='pin_cleaner_map', id=self.robot, dock='up-dock', x=7, y=8), 'test-parent')
+        self.assertEqual(self.dock_piece(identity='up-dock')['map_anchor'], {'x': 7, 'y': 8})
+        self.assertIsNone(self.dock_piece().get('map_anchor'))
+        previous = twin_store._state()['current']
+        twin_edit.save(dict(op='pin_cleaner_map', id=self.robot, dock='up-dock', x=9, y=9, auto=True), 'test-parent')
+        self.assertEqual(twin_store._state()['current'], previous, 'auto no-op creates no round')
+        twin_edit.save(dict(op='clear_cleaner_map', id=self.robot, dock='up-dock'), 'test-parent')
+        self.assertIsNone(self.dock_piece(identity='up-dock')['map_anchor'])
+        for op in ('pin_cleaner_map', 'clear_cleaner_map'):
+            with self.assertRaisesRegex(ValueError, 'Choose a dock linked to this robot'):
+                twin_edit.save(dict(op=op, id=self.robot, dock='foreign', x=0, y=0), 'test-parent')
+        twin_edit.save(dict(op='delete', building=self.building['id'], id=self.robot), 'test-parent')
+        self.assertIsNone(self.dock_piece(identity='up-dock')['robot'])
+
     def test_map_pin_clear_auto_and_validation(self):
-        self.assertIsNone(twin_objects.defaults(self.piece())['map_rotation_deg'])
-        self.assertIsNone(twin_objects.defaults(self.piece())['map_mirror'])
+        with self.assertRaisesRegex(ValueError, 'Link a dock'):
+            twin_edit.save(dict(op='pin_cleaner_map', id=self.robot, x=0, y=0), 'test-parent')
+        twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.robot, properties={'dock': self.dock}), 'test-parent')
+        self.assertIsNone(twin_objects.defaults(self.dock_piece())['map_rotation_deg'])
+        self.assertIsNone(twin_objects.defaults(self.dock_piece())['map_mirror'])
         for value in (True, False, None):
-            twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.robot,
+            twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.dock,
                                 properties={'map_rotation_deg': 37, 'map_mirror': value}), 'test-parent')
             twin_edit.save(dict(op='pin_cleaner_map', id=self.robot, x=1, y=2), 'test-parent')
-            self.assertEqual(self.piece()['map_rotation_deg'], 37)
-            self.assertIs(self.piece()['map_mirror'], value)
-        twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.robot, properties={'map_mirror': True}), 'test-parent')
+            self.assertEqual(self.dock_piece()['map_rotation_deg'], 37)
+            self.assertIs(self.dock_piece()['map_mirror'], value)
+        twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.dock, properties={'map_mirror': True}), 'test-parent')
         twin_edit.save(dict(op='clear_cleaner_map', id=self.robot), 'test-parent')
-        self.assertIsNone(self.piece()['map_rotation_deg'])
-        self.assertIsNone(self.piece()['map_mirror'])
+        self.assertIsNone(self.dock_piece()['map_rotation_deg'])
+        self.assertIsNone(self.dock_piece()['map_mirror'])
         for value in (0, 1, 'false', [], {}):
             with self.assertRaises(ValueError):
-                twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.robot, properties={'map_mirror': value}), 'test-parent')
+                twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.dock, properties={'map_mirror': value}), 'test-parent')
         for kind in ('pin_cleaner_map', 'clear_cleaner_map'):
             twin_edit.save(dict(op=kind, id=self.robot, x=1.5, y=-2), 'test-parent')
-            self.assertEqual(self.piece()['map_anchor'], {'x': 1.5, 'y': -2} if kind.startswith('pin') else None)
-            self.assertTrue(self.piece()['src']['person'])
+            self.assertEqual(self.dock_piece()['map_anchor'], {'x': 1.5, 'y': -2} if kind.startswith('pin') else None)
+            self.assertTrue(self.dock_piece()['src']['person'])
         twin_edit.save(dict(op='pin_cleaner_map', id=self.robot, x=0, y=0), 'test-parent')
         twin_edit.save(dict(op='pin_cleaner_map', id=self.robot, x=9, y=9, auto=True), 'test-parent')
-        self.assertEqual(self.piece()['map_anchor'], {'x': 0, 'y': 0})
+        self.assertEqual(self.dock_piece()['map_anchor'], {'x': 0, 'y': 0})
         for x in (None, True, '1', float('nan'), float('inf')):
             with self.assertRaises(ValueError):
                 twin_edit.save(dict(op='pin_cleaner_map', id=self.robot, x=x, y=0), 'test-parent')
         for angle in (-181, 181, True, float('inf')):
             with self.assertRaises(ValueError):
-                twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.robot,
+                twin_edit.save(dict(op='set_object', building=self.building['id'], id=self.dock,
                                     properties={'map_rotation_deg': angle}), 'test-parent')
         with self.assertRaises(ValueError):
             twin_edit.save(dict(op='pin_cleaner_map', id=self.dock, x=0, y=0), 'test-parent')

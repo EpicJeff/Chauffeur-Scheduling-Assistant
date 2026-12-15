@@ -639,7 +639,7 @@ def seed_cleaning_mode(fake, *, capture_time=None):
         dock = 'demo-cleaner-dock-'+key
         owner['items'].extend([
             dict(id=dock, name=name+' dock', object_kind='cleaner_dock', asset='builtin-cleaner-dock',
-                 host={'floor':'clean-hall', 'u':.25+i*.5, 'v':.92}, rotation=180),
+                 robot='demo-cleaner-'+key, host={'floor':'clean-hall', 'u':.25+i*.5, 'v':.92}, rotation=180),
             dict(id='demo-cleaner-'+key, name=name, object_kind=kind, asset='builtin-'+kind.replace('_','-'),
                  host={'floor':'clean-hall', 'u':.25+i*.5, 'v':.5}, rotation=0, dock=dock,
                  vacuum_entity='vacuum.demo_cleaner_'+key)])
@@ -689,7 +689,8 @@ def seed_cleaning_live(fake, *, capture_time=None):
     # Built-in dock at (3.75, 19.2), yaw 180, park .42m into Hall.
     # Convert the designed plan feet directly to the right-handed metre map.
     dock_at = [3.75, 19.2-.42/.3048]
-    vacuum.update(map_anchor={'x':dock_at[0]*.3048, 'y':dock_at[1]*.3048}, map_rotation_deg=0, map_mirror=False)
+    dock = next(p for p in building['items'] if p['id'] == vacuum['dock'])
+    dock.update(map_anchor={'x':dock_at[0]*.3048, 'y':dock_at[1]*.3048}, map_rotation_deg=0, map_mirror=False)
     twin_store.publish(twin_store.update_model(lambda before: model, 'edit', note='demo live cleaning path'))
     # Kitchen serpentine, then through the doorway to Family room.
     plan_points = [dock_at]
@@ -708,6 +709,54 @@ def seed_cleaning_live(fake, *, capture_time=None):
         fake.states[sensor]['state'] = 'unknown'
     old = ha_api.get_attribute_history
     fake.orig.setdefault('get_attribute_history', old)
+    ha_api.get_attribute_history = lambda entity, since, ttl=30: points if entity == eid else old(entity, since, ttl)
+
+
+def seed_cleaning_upstairs(fake, *, capture_time=None):
+    """One invented robot, two floors and independent map calibration."""
+    seed_cleaning_live(fake, capture_time=capture_time)
+    from services import ha_api, twin_store
+    from services.twin_model_bridge import flatten, assemble
+    now = capture_time or demo_morning()
+    plan = flatten(twin_store.current_model())
+    building = plan['buildings'][0]
+    outline = [[0, 0], [30, 0], [30, 20], [0, 20]]
+    building['levels'].append(dict(id='L2', name='Upstairs', elevation=10, ceiling=9, outline=outline))
+    building['rooms'].extend([
+        dict(id='clean-study', name='Study', level='L2', ha_area='demo-clean-study', polygon=[[0,0],[15,0],[15,20],[0,20]]),
+        dict(id='clean-landing', name='Landing', level='L2', ha_area='demo-clean-landing', polygon=[[15,0],[30,0],[30,20],[15,20]])])
+    building['walls'].extend(dict(id='clean-up-wall-'+str(i), level='L2',
+        **{'from':p, 'to':outline[(i+1)%4]}, height=9, thickness=.5, exterior=True, state='settled') for i,p in enumerate(outline))
+    building['walls'].append(dict(id='clean-up-interior', level='L2',
+        **{'from':[15,0], 'to':[15,15]}, height=9, thickness=.35, exterior=False, state='settled'))
+    building['items'].append(dict(id='demo-cleaner-dock-upstairs', name='Upstairs dock',
+        object_kind='cleaner_dock', asset='builtin-cleaner-dock', robot='demo-cleaner-vacuum',
+        host={'floor':'clean-landing', 'u':.25, 'v':.92}, rotation=180,
+        map_anchor={'x':0,'y':0}, map_rotation_deg=0, map_mirror=False))
+    model = assemble(plan)[0]
+    twin_store.publish(twin_store.update_model(lambda before: model, 'edit', note='demo upstairs cleaning'))
+    for key,name in [('study','Study'),('landing','Landing')]:
+        fake.areas.append(dict(area_id='demo-clean-'+key, name=name, floor_id='demo-upper'))
+    registry = ha_api.get_entity_registry
+    def upstairs_registry(ttl=300):
+        rows = registry(ttl)
+        for row in rows:
+            if row['entity_id'] == 'vacuum.demo_cleaner_vacuum':
+                row['options']['vacuum']['area_mapping'].update({
+                    'demo-clean-study':['demo2_study'], 'demo-clean-landing':['rid_demo2/landing']})
+        return rows
+    ha_api.get_entity_registry = upstairs_registry
+    arrival = (now-dt.timedelta(minutes=15)).isoformat()
+    fake.states['sensor.demo_cleaner_current'].update(state='Landing', last_changed=arrival,
+        attributes={'area_id':'demo-clean-landing'})
+    fake.states['sensor.demo_cleaner_last_kitchen'].update(state=arrival, last_changed=arrival,
+        attributes={'region_id':'study','pmap_id':'demo2'})
+    points = [dict(last_updated=(now-dt.timedelta(minutes=10-i*2)).isoformat(),
+        attributes={'x_mm':x*304.8,'y_mm':y*304.8,'pmap_id':'demo2'})
+        for i,(x,y) in enumerate([(0,0),(-3,0),(-6,-3),(-8,-6),(-6,-8),(0,-6)])]
+    eid = 'device_tracker.demo_cleaner_pose'
+    fake.states[eid].update(last_updated=now.isoformat(), attributes=points[-1]['attributes'])
+    old = ha_api.get_attribute_history
     ha_api.get_attribute_history = lambda entity, since, ttl=30: points if entity == eid else old(entity, since, ttl)
 
 

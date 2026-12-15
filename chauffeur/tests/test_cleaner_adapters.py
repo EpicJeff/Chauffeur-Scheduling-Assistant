@@ -24,6 +24,23 @@ for eid, key, suffix, value, attrs in [
 
 
 class CleanerAdapters(unittest.TestCase):
+    def test_floor_signals_times_newest_map_and_generic(self):
+        states = deepcopy(STATES)
+        states[1]['last_changed'] = '2026-12-14T11:00:00Z'
+        states[2].update(last_changed='2026-12-14T12:00:00Z', attributes={'pmap_id': 'pmapB'})
+        states[3]['last_changed'] = '2026-12-14T12:30:00Z'
+        rows = REGISTRY + [dict(entity_id='device_tracker.pose', device_id='robot', platform='roomba_plus')]
+        states.append(dict(entity_id='device_tracker.pose', last_updated='2026-12-14T13:00:00Z',
+                           attributes={'pmap_id': 'pmapC', 'x_mm': 0, 'y_mm': 0}))
+        adapter = cleaner_adapters.RoombaPlus()
+        self.assertEqual(adapter.last_map(EID, states, rows), ('pmapB', states[2]['last_changed']))
+        self.assertEqual(adapter.position_map(EID, states, rows), ('pmapC', states[-1]['last_updated']))
+        self.assertEqual(adapter.current_area_at(EID, states, rows), states[3]['last_changed'])
+        states[2]['state'] = 'unavailable'
+        self.assertEqual(adapter.last_map(EID, states, rows), ('map_a', states[1]['last_changed']))
+        for name in ('last_map', 'position_map', 'current_area_at'):
+            self.assertIsNone(getattr(cleaner_adapters.Generic(), name)(EID, states, rows))
+
     def test_position_shapes_order_finite_and_device_boundary(self):
         adapter = cleaner_adapters.Generic()
         rows = REGISTRY + [dict(entity_id=e, device_id=d) for e, d in

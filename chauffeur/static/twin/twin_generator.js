@@ -6227,6 +6227,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     });
     for (const [key, { data }] of records) if (data.ghost) ghostBatches.push(batchGhost(root, pieces.get(key), ghost, ghostEdges));
     const models = new Map(), lateItems = new Map(), itemGroups = new Map();
+    let cleanerGroup = null;
     const jobs = (b.items || []).filter(item => (!patch || patch.children.has(item.id)) && item.asset && objectShown(item, showAnchors || !!editableLevel)).map(async item => {
       const asset = item.asset.replace(/^polyhaven:/, '');
       let point, source;
@@ -6259,7 +6260,19 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         if (!itemGroups.has(level.id)) {
           const group = new THREE.Group(); local[level.id].add(group); itemGroups.set(level.id, group);
         }
-        const group = source && !late ? itemGroups.get(level.id) : holder;
+        // A cleaner can travel to another storey/building. Give it a stable
+        // building frame outside the authored level's visibility mask from
+        // the start; the live controller follows its current dock's mask.
+        const mobileCleaner = source && viewing && item.state !== 'ghost'
+          && ['robot_vacuum', 'robot_mop'].includes(item.object_kind);
+        if (mobileCleaner && !cleanerGroup) {
+          cleanerGroup = new THREE.Group();
+          cleanerGroup.position.copy(local[level.id].position);
+          cleanerGroup.quaternion.copy(local[level.id].quaternion);
+          cleanerGroup.userData.buildingId = b.id;
+          cleanerGroup.name = b.id + ':cleaners';root.add(cleanerGroup);
+        }
+        const group = mobileCleaner ? cleanerGroup : source && !late ? itemGroups.get(level.id) : holder;
         if (group === holder) local[level.id].add(holder);
         if (source) {
           const model = source;
