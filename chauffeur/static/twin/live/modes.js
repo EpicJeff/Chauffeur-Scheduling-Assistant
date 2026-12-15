@@ -510,9 +510,9 @@ export function mountModes(view, live) {
         floor.group.updateMatrixWorld(true); view.camera.updateMatrixWorld(true);
         const p = floor.group.localToWorld(floor.point.clone()).project(view.camera);
         const rect = view.renderer3.domElement.getBoundingClientRect();
-        floor.label.hidden = p.z < -1 || p.z > 1;
         floor.label.textContent = label;
         const card = label === cleaningLabel && live.roomCardPlacement?.(floor.cardKey);
+        floor.label.hidden = !card && (p.z < -1 || p.z > 1);
         floor.label.style.left = `${card ? card.x : rect.left + (p.x + 1) * rect.width / 2}px`;
         floor.label.style.top = `${card ? card.bottom + 8 : rect.top + (1 - p.y) * rect.height / 2}px`;
         floor.label.style.transform = card ? 'translate(-50%, 0)' : 'translate(-50%, -50%)';

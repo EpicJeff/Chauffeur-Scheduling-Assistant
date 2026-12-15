@@ -73,6 +73,8 @@ def validate_plan_model_materials(plan):
 
 def validate(field, value, spec):
     number = lambda v: type(v) in (int, float) and math.isfinite(v)
+    if value is None and spec.get('nullable'):
+        return None
     t = spec['type']
     valid = False
     if t == 'text':
@@ -103,6 +105,9 @@ def validate(field, value, spec):
             value = list(dict.fromkeys(value))
     elif t == 'object_ref':
         valid = value is None or isinstance(value, str) and bool(value.strip())
+    elif t == 'map_anchor':
+        valid = value is None or (isinstance(value, dict) and set(value) == {'x', 'y'}
+            and number(value['x']) and number(value['y']))
     elif t == 'gps_anchor':
         valid = value is None or (isinstance(value, dict) and set(value) == {'lat', 'lon'}
             and number(value['lat']) and -90 <= value['lat'] <= 90

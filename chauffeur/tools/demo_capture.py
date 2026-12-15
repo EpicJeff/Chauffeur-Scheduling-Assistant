@@ -78,7 +78,7 @@ OPT_IN_SHOTS += ('twin-editor-light-preview',)
 OPT_IN_SHOTS += ('twin-robot-mower',)
 OPT_IN_SHOTS += ('twin-mowing-zone-editor',)
 OPT_IN_SHOTS += ('twin-mowing-mode',)
-OPT_IN_SHOTS += ('twin-cleaning-mode',)
+OPT_IN_SHOTS += ('twin-cleaning-mode', 'twin-cleaning-live')
 OPT_IN_SHOTS += ('twin-mowing-coverage',)
 OPT_IN_SHOTS += ('twin-mower-equipment-editor',)
 OPT_IN_SHOTS += ('twin-camera-live', 'twin-security-cameras')
@@ -184,6 +184,7 @@ SURFACE_LABELS.update({'twin-house-pieces': 'gambrel, chimney, shutters and lowe
 SURFACE_LABELS['twin-window-types'] = 'Window types, three full-height units and grilles'
 SURFACE_LABELS['twin-robot-mower'] = 'Robot mower mowing the lawn beside its dock'
 SURFACE_LABELS['twin-mowing-zone-editor'] = 'Mowing zone outline with mower and map area pickers'
+SURFACE_LABELS['twin-cleaning-live'] = 'A fixed vacuum mid-room with the path for today and a room done by coverage'
 SURFACE_LABELS['twin-cleaning-mode'] = 'Cleaning room washes with vacuum card and two picked rooms'
 SURFACE_LABELS['twin-mowing-mode'] = 'Mowing mode with a selected lawn zone and mower controls'
 SURFACE_LABELS['twin-mowing-coverage'] = 'Mowing job with half the front lawn cut and a progress label'
@@ -484,6 +485,17 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('#piece-card [aria-label="Mower"]')
       && seen('#piece-card [aria-label="Area"]')
       && document.querySelector('#piece-card [aria-label="Area"]')?.value === 'switch.demo_clover_front';
+  }
+  if (shot === 'twin-cleaning-live') {
+    ready = path.endsWith('/house/twin') && twin && !!view?.live && !!view?.cleaners;
+    if (final) {
+      const pose=view.cleaners.pose('demo-cleaner-vacuum');
+      ready = ready && pose?.tracking && pose.pathLoaded && pose.points >= 14
+        && seen('[data-cleaner-card="demo-cleaner-vacuum"]')
+        && [...document.querySelectorAll('.twin-climate-labels span')].some(n=>n.textContent.includes('Kitchen \u00b7 cleaned '));
+      let drawn=false;view.scene.traverse(o=>{if(o.userData.cleanerPath==='demo-cleaner-vacuum' && o.visible && o.geometry.drawRange.count>=14)drawn=true;});
+      ready = ready && drawn;
+    }
   }
   if (shot === 'twin-cleaning-mode') {
     ready = path.endsWith('/house/twin') && twin && !!view?.live && !!view?.cleaners;
@@ -1314,7 +1326,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated += ('twin-sound',)
         isolated += ('twin-mowing-zone-editor',)
         isolated += ('twin-mowing-mode',)
-        isolated += ('twin-cleaning-mode',)
+        isolated += ('twin-cleaning-mode', 'twin-cleaning-live')
         isolated += ('twin-mowing-coverage',)
         isolated += ('twin-mower-equipment-editor',)
         isolated += FIRE_SHOTS
@@ -3882,6 +3894,25 @@ def _capture_pages(served, data, token, out, shots):
             }""", timeout=READY_TIMEOUT)
             _assert_surface(desktop, 'twin-mowing-coverage', final=True)
             save(desktop, 'twin-mowing-coverage', True)
+        if 'twin-cleaning-live' in shots:
+            goto_surface(desktop, 'twin-cleaning-live', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
+            desktop.wait_for_function('() => !!window.__twin?.cleaners && !!window.__twin?.live', timeout=READY_TIMEOUT)
+            desktop.evaluate("""() => {
+              const v=window.__twin;v.setView('ext');v.live.setMode('cleaning');v.controls.minDistance=.2;
+            }""")
+            _ready_evaluate(desktop, MOWING_CAMERA_SETTLE)
+            desktop.evaluate("""() => {
+              const v=window.__twin;v.setCameraState({position:[6,12,5],target:[4.5,.1,-3]});
+              v.cleaners.open('demo-cleaner-vacuum');v.render();
+            }""")
+            desktop.wait_for_function("""() => {
+              const v=window.__twin,p=v?.cleaners?.pose('demo-cleaner-vacuum');
+              return p?.tracking && p.pathLoaded && p.points>=14
+                && Math.abs(p.x-22)<.05 && Math.abs(p.y-12)<.05
+                && [...document.querySelectorAll('.twin-climate-labels span')].some(n=>n.textContent.includes('Kitchen \u00b7 cleaned '));
+            }""", timeout=READY_TIMEOUT)
+            _assert_surface(desktop, 'twin-cleaning-live', final=True)
+            save(desktop, 'twin-cleaning-live', True)
         if 'twin-cleaning-mode' in shots:
             goto_surface(desktop, 'twin-cleaning-mode', 'house/twin?tier=high&test=1&panel=true&kiosk=true')
             desktop.wait_for_function('() => !!window.__twin?.cleaners && !!window.__twin?.live', timeout=READY_TIMEOUT)
@@ -4244,6 +4275,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-cleaning-mode' in shots:
             from tools.demo_seed import seed_cleaning_mode
             seed_cleaning_mode(fake, capture_time=now)
+        if 'twin-cleaning-live' in shots:
+            from tools.demo_seed import seed_cleaning_live
+            seed_cleaning_live(fake, capture_time=now)
         if 'twin-mowing-coverage' in shots:
             from tools.demo_seed import seed_mowing_coverage
             seed_mowing_coverage(fake)

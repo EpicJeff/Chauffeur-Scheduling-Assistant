@@ -739,7 +739,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const bounds = twin.pieceBounds.get(pieceKey(id, buildingId));
     return bounds ? bounds.box.clone().applyMatrix4(bounds.group.matrixWorld) : null;
   }
-  function pickIntersections(clientX, clientY, { skip = [], water = false } = {}) {
+  function pickIntersections(clientX, clientY, { skip = [], skipIds = [], water = false } = {}) {
     if (!twin) return { hits: [], waterHits: [] };
     const rect = renderer3.domElement.getBoundingClientRect();
     if (clientX < rect.left || clientX >= rect.right || clientY < rect.top || clientY >= rect.bottom) return { hits: [], waterHits: [] };
@@ -759,7 +759,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     });
     const hits = raycaster.intersectObjects(candidates, false).filter(hit => {
       const { kind, buildingId, pieceId } = hit.object.userData;
-      if (skip.includes(kind) || ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(kind) && skip.includes('room')) return false;
+      if (skipIds.includes(pieceId) || skipIds.includes(`${buildingId}:${pieceId}`) || skip.includes(kind) || ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(kind) && skip.includes('room')) return false;
       if (viewing && hit.point.y > viewing.cutAt(hit.object) + .02) return false;
       if (kind !== 'room') return true;
       const room = plan.buildings.find(b => b.id === buildingId)?.rooms?.find(r => r.id === pieceId);
@@ -1552,8 +1552,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         return [{ kind, id: pieceId, building: buildingId, pieceId, buildingId, level, distance: hit.distance, part, ...(parentPieceId ? {parentPieceId} : {}), point: hit.point.toArray() }];
       });
     },
-    pick(clientX, clientY, { skip = [], water = false } = {}) {
-      const { hits, waterHits } = pickIntersections(clientX, clientY, { skip, water });
+    pick(clientX, clientY, { skip = [], skipIds = [], water = false } = {}) {
+      const { hits, waterHits } = pickIntersections(clientX, clientY, { skip, skipIds, water });
       const wall = ['top', 'ortho-top'].includes(state.camera) && hits[0]?.object.userData.kind !== 'roof'
         && hits.find(h => h.object.userData.kind === 'wall');
       const post = hits.find(h => ['porch_post','porch_stair','porch_door','porch_fireplace'].includes(h.object.userData.kind));

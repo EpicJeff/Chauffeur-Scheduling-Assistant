@@ -103,10 +103,10 @@ def _batch_preflight(model, members):
                 raise Refused('Choose an operation.')
             if scope is not None and (not isinstance(scope, str) or scope not in buildings):
                 raise Refused('That building is missing.')
-            if kind in ('pin_mower_gps', 'clear_mower_gps'):
+            if kind in ('pin_mower_gps', 'clear_mower_gps', 'pin_cleaner_map', 'clear_cleaner_map'):
                 from services import twin_objects
                 if not any(p.get('id') == member.get('id') for p in twin_objects.placed_objects(model)):
-                    raise Refused('Choose an existing mower object.')
+                    raise Refused('Choose an existing robot vacuum or mop.' if 'cleaner' in kind else 'Choose an existing mower object.')
                 continue
             if kind in twin_porch_sides.OPS:
                 if (scope, member.get('porch')) not in porch_conversions:
@@ -992,7 +992,7 @@ def _mark_touched(building, previous, op):
                 _person(piece)
 
 
-MORE_OPS = twin_house_pieces.OPS + twin_porch_posts.OPS + twin_porch_doors.OPS + twin_porch_fireplaces.OPS + twin_porch_stairs.OPS + twin_porch_sides.OPS + ('set_roof_support', 'move_roof', 'add_porch', 'set_room_kind', 'add_stair', 'update_stair', 'set_object', 'pin_mower_gps', 'clear_mower_gps', 'add_solar_zone', 'update_solar_zone', 'set_solar_source', 'add_equipment', 'add_opening', 'move_hosted', 'resize_opening', 'add_anchor', 'add_item',
+MORE_OPS = twin_house_pieces.OPS + twin_porch_posts.OPS + twin_porch_doors.OPS + twin_porch_fireplaces.OPS + twin_porch_stairs.OPS + twin_porch_sides.OPS + ('set_roof_support', 'move_roof', 'add_porch', 'set_room_kind', 'add_stair', 'update_stair', 'set_object', 'pin_cleaner_map', 'clear_cleaner_map', 'pin_mower_gps', 'clear_mower_gps', 'add_solar_zone', 'update_solar_zone', 'set_solar_source', 'add_equipment', 'add_opening', 'move_hosted', 'resize_opening', 'add_anchor', 'add_item',
             'draw_roof', 'roof_over', 'set_roof_edge', 'move_roof_edge', 'add_dormer',
             'move_dormer', 'add_level', 'move_building', 'rotate_building', 'set',
             'set_material', 'set_yard_look', 'move_posts_to_roof', 'accept_proposal', 'dismiss_proposal',
@@ -3011,6 +3011,28 @@ def _apply(model, op: dict, actor: str = 'person', *, ha_catalogue=None, _normal
         if error:
             raise Refused(error)
         return model, 'Changed the foundation.' if kind == 'set_foundation' else 'Changed the terrace pad.'
+    if kind in ('pin_cleaner_map', 'clear_cleaner_map'):
+        from services import twin_objects
+        matches = [p for p in twin_objects.placed_objects(model) if p.get('id') == op.get('id')]
+        if not isinstance(op.get('id'), str) or len(matches) != 1:
+            raise Refused('Choose an existing robot vacuum or mop.')
+        piece = matches[0]
+        if twin_objects.kind(piece) not in twin_objects.CLEANER_KINDS:
+            raise Refused('That object is not a robot vacuum or mop.')
+        if kind == 'pin_cleaner_map' and op.get('auto') is True and piece.get('map_anchor'):
+            return model, 'The robot position is already pinned.'
+        try:
+            piece['map_anchor'] = (twin_objects.validate('map_anchor', {'x': op.get('x'), 'y': op.get('y')},
+                                  twin_objects.SCHEMA['kinds']['robot_vacuum']['map_anchor'])
+                                  if kind == 'pin_cleaner_map' else None)
+        except ValueError as exc:
+            raise Refused('Use finite map coordinates for the robot position.') from exc
+        if kind == 'clear_cleaner_map':
+            piece['map_rotation_deg'] = None
+            piece['map_mirror'] = None
+        if actor == 'person':
+            piece.setdefault('src', {})['person'] = True
+        return model, 'Pinned the robot position.' if kind == 'pin_cleaner_map' else 'Cleared the robot position pin.'
     if kind in ('pin_mower_gps', 'clear_mower_gps'):
         from services import twin_objects
         matches = [p for p in twin_objects.placed_objects(model) if p.get('id') == op.get('id')]

@@ -678,6 +678,39 @@ def seed_cleaning_mode(fake, *, capture_time=None):
     ha_api.get_history = lambda eid, *args, **kw: [] if eid.startswith('vacuum.demo_cleaner_') else history(eid, *args, **kw)
 
 
+def seed_cleaning_live(fake, *, capture_time=None):
+    """A fixed vacuum and a part-day path; Kitchen is done by coverage alone."""
+    seed_cleaning_mode(fake, capture_time=capture_time)
+    from services import ha_api, twin_store
+    now = capture_time or demo_morning()
+    model = twin_store.current_model()
+    building = model['buildings'][0]
+    vacuum = next(p for p in building['items'] if p['id'] == 'demo-cleaner-vacuum')
+    # Built-in dock at (3.75, 19.2), yaw 180, park .42m into Hall.
+    # Convert the designed plan feet directly to the right-handed metre map.
+    dock_at = [3.75, 19.2-.42/.3048]
+    vacuum.update(map_anchor={'x':dock_at[0]*.3048, 'y':dock_at[1]*.3048}, map_rotation_deg=0, map_mirror=False)
+    twin_store.publish(twin_store.update_model(lambda before: model, 'edit', note='demo live cleaning path'))
+    # Kitchen serpentine, then through the doorway to Family room.
+    plan_points = [dock_at]
+    for i in range(5):
+        y = 1+i*2
+        plan_points.extend([(1 if i%2==0 else 14, y), (14 if i%2==0 else 1, y)])
+    plan_points.extend([(10, 8), (15, 8), (22, 8), (22, 12)])
+    points = [dict(last_updated=(now-dt.timedelta(minutes=2*(len(plan_points)-1-i))).isoformat(),
+                   attributes={'x_mm':x*304.8, 'y_mm':y*304.8}) for i, (x, y) in enumerate(plan_points)]
+    eid = 'device_tracker.demo_cleaner_pose'
+    device = next(d for d in fake.devices if d['id'] == 'demo-cleaner-device-vacuum')
+    attrs = points[-1]['attributes']
+    device['entities'].append((eid, 'not_home', attrs))
+    fake.states[eid] = dict(entity_id=eid, state='not_home', last_updated=now.isoformat(), attributes=attrs)
+    for sensor in ('sensor.demo_cleaner_last_kitchen', 'sensor.demo_cleaner_last_hall'):
+        fake.states[sensor]['state'] = 'unknown'
+    old = ha_api.get_attribute_history
+    fake.orig.setdefault('get_attribute_history', old)
+    ha_api.get_attribute_history = lambda entity, since, ttl=30: points if entity == eid else old(entity, since, ttl)
+
+
 def seed_mowing_mode(fake):
     """Viewer selection shot shares the editor's invented Mammotion map."""
     seed_mow_zones(fake)

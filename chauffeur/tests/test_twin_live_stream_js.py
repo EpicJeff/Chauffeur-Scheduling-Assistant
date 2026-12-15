@@ -142,12 +142,12 @@ const DEVICES = [
   {device_id:'lamp', name:'Counter lamp', entity_id:'light.counter_lamp', kind:'light', state:'off', attributes:{}},
 ];
 
-async function mount({emptyStates=false, openings=[]} = {}) {
+async function mount({emptyStates=false, openings=[], cleaner_sources={}} = {}) {
   ticks = []; sources.length = 0; escaped.length = 0;
   const states = emptyStates ? {} : Object.fromEntries(DEVICES.map(d => [d.entity_id, {entity_id:d.entity_id, state:d.state, attributes:{...d.attributes}}]));
   const devices = DEVICES.map(d => ({device_id:d.device_id, name:d.name, entity_id:d.entity_id, entities:[d.entity_id],
     kind:d.kind, offered:true, area_id:'kitchen'}));
-  const layout = {available:true,
+  const layout = {available:true,cleaner_sources,
     rooms:[{building:'b', room:'r', level:'L1', name:'Kitchen', area_id:'kitchen', lights:['light.counter_lamp']}],
     devices, markers:devices.map((d, i) => ({...d, building:'b', level:'L1', room:'r', at:[i * 3, 1, 2], placed:true}))};
   const t = {states, requests:[], calls:[], alerts:[]};
@@ -187,6 +187,19 @@ const roomCard = () => {
 
 const checks = [];
 const check = (name, fn) => checks.push([name, fn]);
+
+check('robot_position_descriptor_entity_push_without_initial_state_or_device', async () => {
+  const t = await mount({emptyStates:true,cleaner_sources:{v:{vacuum:'vacuum.hidden',position:{entity:'device_tracker.hidden',x:['x_mm'],y:['y_mm'],unit_m:.001,mirror:null}}}});
+  try {
+    const es=sources.at(-1),polls=statePolls(t).length;
+    es.emit({entity_id:'device_tracker.hidden',state:{state:'not_home',attributes:{x_mm:1000,y_mm:2000}}});
+    es.emit({entity_id:'device_tracker.unrelated',state:{state:'not_home',attributes:{x_mm:9,y_mm:9}}});
+    await wait(60);
+    assert.equal(t.live.state('device_tracker.hidden').attributes.x_mm,1000);
+    assert.equal(t.live.state('device_tracker.unrelated'),undefined);
+    assert.equal(statePolls(t).length,polls);assert.deepEqual(escaped,[]);
+  } finally {t.cleanup();}
+});
 
 check('picked_garage_pushes_survive_a_missed_initial_poll_and_later_picks', async () => {
   const t = await mount({emptyStates:true, openings:[
