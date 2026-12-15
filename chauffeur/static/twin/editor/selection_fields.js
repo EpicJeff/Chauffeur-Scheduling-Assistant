@@ -14,6 +14,7 @@ import { facingOptions } from './line_fixture_tool.js';
 import { facingNormal } from '../live/fixture_geometry.js';
 import { waterDriveFields } from './water_drive.js';
 import { housePieceFields } from './house_piece_fields.js';
+import { stairClearanceField } from './stair_shelf.js';
 
 // Shared with the ordinary Properties card: set fields accept the same units.
 export function feetInches(value) {
@@ -103,7 +104,7 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
       if (!choices.length) continue;
     }
     const value = first.value, mixed = members.some(member => !same(member.value, value));
-    result.push({ ...first, key, value, mixed, choices, display: mixed ? 'Mixed' : first.format(value),
+    result.push({ ...first, key, value, mixed, choices, warning: members.some(member => member.warning), display: mixed ? 'Mixed' : first.format(value),
       operations: next => {
         const changed = members.filter(member => !same(member.value, next));
         if (!changed.some(member => member.asyncOperation)) return changed.flatMap(member => member.operation(next));
@@ -262,11 +263,14 @@ export function selectionFields(plan, refs, { getModel = () => null, getFieldLab
       const targets = building.levels.filter(level => level.elevation > from.elevation).sort((a, b) => a.elevation - b.elevation);
       for (const [field, label, value, choices] of [['width', 'Width (ft)', piece.width ?? 3, null],
         ['to_level', 'To level', piece.to_level || targets.find(level => level.elevation === piece.rise_to)?.id || '', targets.map(level => [level.id, level.name || level.id])],
-        ['style', 'Style', piece.style || 'solid', ['solid', 'open']],
+        ['style', 'Style', piece.style || 'solid', ['closed', 'solid', 'open']],
+        ['opening', 'Opening above', piece.opening || 'full', [['headroom', 'Head clearance'], ['full', 'Full length']]],
         ['ceiling', 'Ceiling', piece.ceiling || 'flat', ['flat', 'sloped']], ['rail', 'Rails', piece.rail || 'none', ['none', 'left', 'right', 'both']]]) {
         add(field, label, value, next => ({ op: 'update_stair', building: building.id, id: piece.id, [field]: next }),
           { type: choices ? 'select' : 'number', choices, parse: choices ? String : value => bounded(value, 2, 8) });
       }
+      const clearance = stairClearanceField(building, piece);
+      add('head_clearance', 'Head clearance', clearance.value, () => [], { type: 'readonly', ...clearance });
     }
     if (kind === 'porch_post') {
       add('size', 'Size (ft)', piece.size ?? POST_SIZE.fallback,
