@@ -499,6 +499,31 @@ def stairwell_demo_model():
     return assemble(plan)[0]
 
 
+def stacked_stairs_demo_model(before=False):
+    """Invented three-storey box, front wall left off as a section, with two flights stacked
+    in one stairwell. Before shows today's solid flights with full-length openings; after,
+    closed flights cut only for headroom."""
+    from services.twin_model_bridge import assemble
+    plan = synthetic_plan()
+    building = plan['buildings'][0]
+    outline = [[0, 0], [20, 0], [20, 20], [0, 20]]
+    levels = [('L1', 'Ground', 0), ('L2', 'Upper', 10), ('L3', 'Attic', 20)]
+    building.update(
+        levels=[dict(id=lid, name=name, elevation=z, ceiling=9, outline=outline) for lid, name, z in levels],
+        rooms=[dict(id=f'stack-{lid}', name=name, level=lid, polygon=outline) for lid, name, _ in levels],
+        walls=[dict(id=f'{lid}-stackwall-{i}', level=lid, **{'from': point, 'to': outline[(i + 1) % 4]},
+                    height=10, thickness=.5, exterior=True, state='settled')
+               for lid, _, _ in levels for i, point in enumerate(outline) if i],
+        stairs=[dict(id=f'demo-stack-{n}', level=lid, to_level=up, **{'from': [2, 4], 'to': [16, 4]},
+                     width=3, rise_to=rise, risers=16, rail='both', state='settled',
+                     **({'style': 'solid'} if before else {'style': 'closed', 'opening': 'headroom'}))
+                for n, (lid, up, rise) in enumerate((('L1', 'L2', 10), ('L2', 'L3', 20)), 1)],
+        openings=[], porches=[], roofs=[],
+        roof={'sections': [dict(id='stack-roof', kind='gable', level='L3', rect=[0, 0, 20, 20],
+                                plate=29, pitch=6, ridge='y', overhang=1)], 'extensions': []})
+    return assemble(plan)[0]
+
+
 def first_person_demo_model():
     """Invented two-storey house for viewer navigation: Living and Storage joined by a
     passage, the front door to the yard, and a stair up to a Loft over the whole floor."""
@@ -538,6 +563,12 @@ def seed_stairwell_ceiling():
     _require_demo_storage('demo stairwell ceiling seed')
     from services import twin_store
     twin_store.update_model(lambda before: stairwell_demo_model(), 'edit', note='demo stairwell ceiling choice')
+
+
+def seed_stacked_stairs(before=False):
+    _require_demo_storage('demo stacked stairs seed')
+    from services import twin_store
+    twin_store.update_model(lambda _: stacked_stairs_demo_model(before), 'edit', note='demo stacked stairs')
 
 
 def seed_water_drive(fake):

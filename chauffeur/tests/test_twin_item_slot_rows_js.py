@@ -22,7 +22,10 @@ await test('lines_per_item_type',async()=>{
  const cases=[['opening',window,['window_frame','casing','pane'],'opening'],['opening',door,['door','casing','window_frame','pane'],'opening'],
   ['opening',{...door,glass:'none'},['door','casing','window_frame'],'opening'],['opening',b.openings.find(o=>o.id==='garage'),['garage_door','window_frame','casing'],'opening'],
   ['room',porch,['column','screen'],'porch'],['stair',{...b.stairs[0],style:'solid',rail:'none'},['stair_tread'],'stair'],
-  ['stair',b.stairs[0],['stair_tread','stair_rail'],'stair'],['item',b.fixtures[0],['cabinet','counter'],'item'],
+  ['stair',b.stairs[0],['stair_tread','stair_rail'],'stair'],
+  ['stair',{...b.stairs[0],style:'closed',rail:'none'},['stair_tread','stair_riser'],'stair'],
+  ['stair',{...b.stairs[0],style:'closed',rail:'both'},['stair_tread','stair_riser','stair_rail'],'stair'],
+  ['stair',{...b.stairs[0],style:'open',rail:'none'},['stair_tread','stair_rail'],'stair'],['item',b.fixtures[0],['cabinet','counter'],'item'],
   ['item',b.fixtures[2],['shower_tile','shower_glass'],'item']];
  for(const [kind,piece,expected,target] of cases){
   const actual=lines(kind,piece).filter(l=>l.target?.part);assert.deepEqual(actual.map(l=>l.target.part),expected,kind+' '+piece.id);
@@ -31,6 +34,7 @@ await test('lines_per_item_type',async()=>{
  }
  b.porches[0].screened=false;assert.deepEqual(lines('room',porch).filter(l=>l.target?.part).map(l=>l.target.part),['column']);
  b.porches[0].screened=true;
+ assert.equal(lines('stair',{...b.stairs[0],style:'closed'}).find(l=>l.target.part==='stair_riser').label,'Risers');
 });
 await test('inherited_label_names_the_source',async()=>{
  const {readMaterialNames}=await import(file('static/twin/editor/material_catalog.js'));await readMaterialNames();
@@ -44,6 +48,22 @@ const library=L.createLibrary({view,kit:k,getPlan:()=>p,tools:{selection:()=>({}
 const cards=createCards({getPlan:()=>p,getKit:()=>k,getLabel:()=>'',canEdit:()=>writable,select(){},op:async operation=>operations.push(operation),
  edit:async()=>{},library,pickMaterial:library.pick,haLink:{draw(){},state:()=>({available:false})}});
 const card=document.getElementById('piece-card');
+await test('closed_stair_risers_row_and_material_assignment',async()=>{
+ const stair=b.stairs[0],saved=structuredClone(stair);
+ try {
+  for(const [style,rail,expected] of [['closed','none',['Treads','Risers']],['closed','both',['Treads','Risers','Rail']],
+   ['solid','none',['Treads']],['open','none',['Treads','Rail']]]){
+   Object.assign(stair,{style,rail});assert.deepEqual(lines('stair',stair).map(l=>l.label),expected);
+  }
+  Object.assign(stair,{style:'closed',rail:'none'});cards.draw({pieceId:stair.id,buildingId:b.id});
+  library.select({kind:'material',...material});await wait();
+  const row=card.querySelector('[data-library-slot="Risers"]');assert.ok(row);
+  click(row.querySelector('[data-slot-use]'));await wait();
+  assert.deepEqual(operations.at(-1),{op:'set_material',building:b.id,target:{stair:stair.id,part:'stair_riser'},material:{id:'choice'}});
+  click(row.querySelector('[data-slot-clear]'));await wait();
+  assert.deepEqual(operations.at(-1),{op:'set_material',building:b.id,target:{stair:stair.id,part:'stair_riser'},material:null});
+ } finally {for(const key of Object.keys(stair))delete stair[key];Object.assign(stair,saved);}
+});
 await test('selected_and_clear_send_the_item_target',async()=>{
  b.openings[0].materials={pane:{id:'blend'}};cards.draw({pieceId:'window',buildingId:'a'});
  library.select({kind:'material',...material});await wait();

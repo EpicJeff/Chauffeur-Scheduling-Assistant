@@ -17,6 +17,7 @@ import { openingFloor } from '../twin_floors.js';
 import { padSlopeError } from '../pad_surface.js';
 import { gradeMarkError, gradeMarkBounds } from '../grade_marks.js';
 import { buildingFootprint, inPolygon, segmentIntersection } from '../twin_ground.js';
+import { stairOpening, polygonsOverlap } from '../twin_ceilings.js';
 
 const pointBox = points => points?.length ? {
   x0: Math.min(...points.map(p => p[0])), x1: Math.max(...points.map(p => p[0])),
@@ -113,6 +114,19 @@ export function stairProblem(building, stair, previous = null) {
   if (rise <= 0) return 'The stair must reach above its starting level.';
   if (rise > run + EPS) return 'Make the stair longer (maximum pitch is 45 degrees).';
   if (rise < run * Math.tan(20 * Math.PI / 180) - EPS) return 'Make the stair shorter (minimum pitch is 20 degrees).';
+  if (!['solid', 'closed', 'open'].includes(Object.hasOwn(stair, 'style') ? stair.style : 'solid')) return 'Choose solid, closed or open stairs.';
+  if (!['full', 'headroom'].includes(Object.hasOwn(stair, 'opening') ? stair.opening : 'full')) return 'Choose a full or head-clearance opening.';
+  const flights = [...(building.stairs || []).filter(s => s.id !== stair.id), stair];
+  for (const [rule, message] of [['solid', 'Use closed or open for a stair above another flight.'], ['foot', 'The foot of this stair is over the opening below.']]) {
+    for (const flight of flights) for (const other of flights) {
+      if (!stairPairBlocked(building, flight, other, rule)) continue;
+      const oldFlight = previous?.stairs?.find(s => s.id === flight.id), oldOther = previous?.stairs?.find(s => s.id === other.id);
+      if (oldFlight && oldOther && stairGeometryKey(building, flight) === stairGeometryKey(previous, oldFlight)
+        && stairGeometryKey(building, other) === stairGeometryKey(previous, oldOther)
+        && stairPairBlocked(previous, oldFlight, oldOther, rule)) continue;
+      return message;
+    }
+  }
   for (const wall of building.walls || []) {
     if (wall.level !== stair.level || ['ghost', 'proposal'].includes(wall.state) || wall.kind === 'separator') continue;
     if (!stairWallBlocked(building, stair, wall)) continue;
@@ -121,6 +135,23 @@ export function stairProblem(building, stair, previous = null) {
     return 'The stairs would run into a wall.';
   }
   return null;
+}
+
+function stairGeometryKey(building, stair) {
+  return JSON.stringify([stair.level, stair.from, stair.to, stair.width, stair.rise_to, stair.risers,
+    stair.style ?? 'solid', stair.opening ?? 'full', stair.state ?? 'settled', building.levels.find(l => l.id === stair.level)?.elevation]);
+}
+
+function stairPairBlocked(building, stair, other, rule) {
+  if (stair.id === other.id || [stair, other].some(s => ['ghost', 'proposal'].includes(s.state))) return false;
+  const start = building.levels.find(l => l.id === stair.level)?.elevation, below = building.levels.find(l => l.id === other.level)?.elevation;
+  if (!(below < start && start <= other.rise_to)) return false;
+  const hole = stairOpening(other, 0, { start: below, elevation: start });
+  if (!hole.length) return false;
+  if (rule === 'solid') return (stair.style || 'solid') === 'solid' && polygonsOverlap(stairOpening(stair), hole);
+  const n = stair.risers || Math.ceil((stair.rise_to - start) / (7.5 / 12));
+  const to = stair.from.map((v, i) => v + (stair.to[i] - v) / n);
+  return polygonsOverlap(stairOpening({ ...stair, to }), hole);
 }
 
 function stairWallBlocked(building, stair, wall) {
