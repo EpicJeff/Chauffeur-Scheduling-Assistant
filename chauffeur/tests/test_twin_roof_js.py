@@ -435,6 +435,9 @@ def test_solid_roof_clipping(js):
     check(js.call('roofsOver', [[s], footprint, 12])[0] == [], 'roof below base is not cover')
     check(js.call('roofsUnder', [[s], footprint, 10, 18])[0] == [s], 'lower roof supports upper wall')
     check(js.call('roofsUnder', [[s], footprint, 0, 18])[0] == [], 'roof overhead is not support')
+    slope_footprint = [[2, 3], [3, 3], [3, 7], [2, 7]]
+    check(js.call('roofsOver', [[s], slope_footprint, 10.5])[0] == [s], 'slope above base covers even when its plate is below base')
+    check(js.call('roofsUnder', [[s], slope_footprint, 10.5, 18])[0] == [], 'plate below base cannot make an overhead slope a support')
     tri = [2, -.2, 0, 3, -.2, 12, 3, .8, 12]
     below = js.call('clipTrianglesBelowRoofs', [tri, [s]])[0]
     above = js.call('clipTrianglesAboveRoofTops', [tri, [s]])[0]

@@ -1,4 +1,7 @@
 // Offline through-roof diagnostic. Only invented fixtures are stored here.
+// --house <export> [--area-diff]: hits and per-wall starting/current area.
+// --cost: five-run median builds, including the 52-wall/8-section large house.
+import {createHash} from 'node:crypto';
 import {planes, sectionHeight, sectionFaces} from '../static/twin/twin_roof.js';
 
 export const rect = (x,y,X,Y) => [[x,y],[X,y],[X,Y],[x,Y]];
@@ -33,7 +36,111 @@ export function fixtures() {
   upper.walls=[{id:'upper',level:'L2',from:[3,4],to:[17,4],height:8,thickness:.5,exterior:true}];
   upper.roof.sections.push({...upper.roof.sections[0],id:'upper-roof',roof:'upper-roof',plate:20,level:'L2'});
   upper.chimneys=[{id:'chimney',at:[10,8],size_ft:[2,2],top_ft:3}];houses.push(upper);
+  houses.push(...conservationFixtures());
+  houses.push(skirtFixture());
   return houses;
+}
+
+export function skirtFixture() {
+  const b={...conservationFixtures()[0],id:'underside-skirt',walls:[],rooms:[],roof:{sections:[]}};
+  b.levels=[{id:'L1',elevation:0,ceiling:10},{id:'L2',elevation:11,ceiling:9},{id:'L3',elevation:20,ceiling:9}].map(l=>({...l,outline:rect(14,14,37,53)}));
+  for(const l of b.levels.slice(0,2))l.outline.forEach((from,i)=>b.walls.push({id:l.id+'-w'+i,from,to:l.outline[(i+1)%4],level:l.id,height:l.ceiling,thickness:.5,exterior:true}));
+  b.roof.sections=[{id:'upper',roof:'upper',kind:'gable',ridge:'x',rect:[14,14,37,53],plate:20,pitch:7,overhang:1,level:'L2'},
+    {id:'d',roof:'upper',kind:'gable',ridge:'y',rect:[25,14,36.83,34],plate:20,pitch:10,overhang:1,level:'L2',dormer_of:[14,14,37,53]},
+    {id:'lower',roof:'lower',kind:'shed',rect:[17.5,7.3,37,13.9],low_side:'y0',plate:10,pitch:3,overhang:.5,level:'L1'}];
+  // One assembly may contain the lower slope as well as its upper gable.
+  // The assembly's minimum underside then lands near the lower storey.
+  b.roof.sections=[b.roof.sections[2],b.roof.sections[1],b.roof.sections[0]].map(s=>({...s,roof:'upper',support:{kind:'brace',count:0}}));
+  b.roofs=[{...b.roof.sections[2],area:rect(14,14,37,53),ends:{'1':'closed','3':'closed'},underside:{kind:'exposed'}}];
+  return b;
+}
+
+export function conservationFixtures() {
+  const house=id=>({id,base:0,position:[0,0],rotation:0,
+    levels:[{id:'L1',elevation:0,ceiling:10,outline:rect(0,0,24,20)},
+      {id:'L2',elevation:11,ceiling:9,outline:rect(0,0,24,20)}],
+    walls:[],rooms:[],openings:[],roofs:[],roof:{sections:[]},porches:[],stairs:[],fixtures:[],items:[],anchors:[],lights:[]});
+  const walls=(b,level,height)=>{
+    const poly=b.levels.find(l=>l.id===level).outline;
+    poly.forEach((from,i)=>b.walls.push({id:level+'-w'+i,level,from,to:poly[(i+1)%4],height,thickness:.5,exterior:true}));
+    b.walls.push({id:level+'-inside',level,from:[2,10],to:[22,10],height,thickness:.5,exterior:false});
+  };
+  const lean=house('area-lean-to');walls(lean,'L1',21);walls(lean,'L2',9);
+  lean.roof.sections=[{id:'porch',roof:'porch',kind:'shed',rect:[0,-8,24,0],low_side:'y0',plate:8,pitch:3,overhang:.5,level:'L1'},
+    {id:'main',roof:'main',kind:'gable',rect:[0,0,24,20],ridge:'x',plate:21,pitch:7,overhang:1,level:'L2'}];
+  const wrap=house('area-wrap');walls(wrap,'L1',10);
+  wrap.roof.sections=[{id:'front',kind:'shed',rect:[-6,-6,30,0],low_side:'y0',plate:10,pitch:3,overhang:.5,level:'L1'},
+    {id:'side',kind:'shed',rect:[-6,0,0,20],low_side:'x0',plate:10,pitch:3,overhang:.5,level:'L1'},
+    {id:'main',kind:'gable',rect:[0,0,24,20],ridge:'x',plate:20,pitch:7,overhang:1,level:'L2'}];
+  const attic=house('area-attic');walls(attic,'L1',10);walls(attic,'L2',18);
+  attic.walls.push({id:'knee',level:'L2',from:[2,2],to:[22,2],height:4,thickness:.5,exterior:false});
+  attic.roof.sections=[{id:'main',kind:'gable',rect:[0,0,24,20],ridge:'x',plate:20,pitch:10,overhang:1,level:'L2'}];
+  const pool=house('area-pool');walls(pool,'L1',10);walls(pool,'L2',9);
+  pool.roof.sections=[{id:'main',kind:'gable',rect:[0,0,24,20],ridge:'x',plate:20,pitch:7,overhang:1,level:'L2'}];
+  for(const b of [attic,pool])for(const l of b.levels)for(let i=0;i<2;i++)b.rooms.push({id:l.id+'-room-'+i,level:l.id,
+    polygon:rect(0,i*10,24,i*10+10),kind:'room',flat_ceiling:b===pool||l.id==='L1'});
+  return [lean,wrap,attic,pool];
+}
+
+export function largeFixture() {
+  const b={...conservationFixtures()[0],id:'large-cost',walls:[],rooms:[],porches:[],roofs:[],roof:{sections:[]}};
+  b.levels=[{id:'L1',elevation:0,ceiling:10,outline:rect(0,0,80,60)},
+    {id:'L2',elevation:11,ceiling:9,outline:rect(12,4,20,18)}];
+  const outline=b.levels[0].outline;
+  outline.forEach((a,j)=>{const c=outline[(j+1)%4];for(let i=0;i<10;i++)b.walls.push({id:'wall-'+j+'-'+i,level:'L1',from:a.map((v,k)=>v+i/10*(c[k]-v)),to:a.map((v,k)=>v+(i+1)/10*(c[k]-v)),height:10,thickness:.5,exterior:true});});
+  for(let i=1;i<=12;i++)b.walls.push({id:'inside-'+i,level:'L1',from:[i*6,2],to:[i*6,58],height:10,thickness:.5,exterior:false});
+  for(let x=0;x<2;x++)for(let y=0;y<2;y++)b.roof.sections.push({id:'main-'+x+y,roof:'main-'+x+y,kind:'gable',ridge:'x',rect:[x*40,y*30,x*40+40,y*30+30],plate:10.08,pitch:7,overhang:1,level:'L1'});
+  b.roof.sections.push({id:'front',kind:'shed',rect:[0,-8,80,0],plate:8,pitch:3,overhang:.5,low_side:'y0',level:'L1'},
+    {id:'side',kind:'shed',rect:[-8,0,0,60],plate:8,pitch:3,overhang:.5,low_side:'x0',level:'L1'},
+    {id:'wing',kind:'hip',rect:[80,20,100,40],plate:10.08,pitch:7,overhang:1,level:'L1'},
+    {id:'d',roof:'main-00',kind:'gable',ridge:'y',rect:[12,4,20,18],plate:18,pitch:9,overhang:1,level:'L2',dormer_of:[0,0,40,30]});
+  for(const [id,poly] of [['front',rect(0,-8,80,0)],['side',rect(-8,0,0,60)]])b.porches.push({id,level:'L1',floor:0,polygon:poly,columns:poly.map((at,i)=>({id:id+'-post-'+i,at,size:1}))});
+  return b;
+}
+
+export const triangleArea=([a,b,c])=>{
+  const u=b.map((v,k)=>v-a[k]),v=c.map((v,k)=>v-a[k]);
+  return Math.hypot(u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0])/2;
+};
+export function pieceAreas(out,b,wallsOnly=true) {
+  const areas=new Map();
+  for(const r of triangles(out,b))if(!wallsOnly||r.kind==='wall')areas.set(r.pieceId,(areas.get(r.pieceId)||0)+triangleArea(r.tri));
+  return areas;
+}
+
+export function wallBuffers(out,b,id) {
+  const rows=[],seen=new Set();
+  for(const objects of out.pieces.values())for(const o of objects){
+    if(seen.has(o)||!o.isMesh||o.layers.isEnabled(31))continue;seen.add(o);
+    let ancestor=o,cutaway=false;
+    while(ancestor){if(ancestor.userData.viewingWalls==='cut')cutaway=true;ancestor=ancestor.parent;}
+    if(cutaway)continue;
+    const g=o.geometry,ii=g.index?.array||Array.from({length:g.attributes.position.count},(_,i)=>i);
+    for(const r of o.userData.snapRanges||[{...o.userData,start:0,count:ii.length}]){
+      if(r.kind!=='wall'||r.pieceId!==id||r.buildingId!==b.id)continue;
+      const attrs=Object.entries(g.attributes).map(([name,a])=>[name,Buffer.from(new Float32Array(Array.from(ii.slice(r.start,r.start+r.count)).flatMap(i=>Array.from({length:a.itemSize},(_,k)=>a.getComponent(i,k)))).buffer).toString('hex')]);
+      rows.push([o.material?.name,r.bakePart||'',attrs]);
+    }
+  }
+  return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+}
+
+export function areaInBox(rows,min,max) {
+  let area=0;
+  for(const {tri} of rows){
+    let poly=tri;
+    for(let k=0;k<3;k++)for(const sign of [-1,1]){
+      const edge=sign===1?min[k]:max[k],out=[];
+      for(let i=0;i<poly.length;i++){
+        const a=poly[i],b=poly[(i+1)%poly.length],da=sign*(a[k]-edge),db=sign*(b[k]-edge);
+        if(da>=0)out.push(a);
+        if((da<0)!==(db<0))out.push(a.map((v,j)=>v+da/(da-db)*(b[j]-v)));
+      }
+      poly=out;
+    }
+    for(let i=1;i+1<poly.length;i++)area+=triangleArea([poly[0],poly[i],poly[i+1]]);
+  }
+  return area;
 }
 
 export function triangles(out,b) {
@@ -59,7 +166,7 @@ export function throughRoofHits(out,b) {
     const det=(c[1]-e[1])*(a[0]-e[0])+(e[0]-c[0])*(a[1]-e[1]);if(Math.abs(det)<1e-9)return false;
     const u=((c[1]-e[1])*(x-e[0])+(e[0]-c[0])*(y-e[1]))/det;
     const v=((e[1]-a[1])*(x-e[0])+(a[0]-e[0])*(y-e[1]))/det;
-    return u>=-1e-6&&v>=-1e-6&&u+v<=1+1e-6;
+    return u>=-1e-9&&v>=-1e-9&&u+v<=1+1e-9;
   });
   // Sample vertices, edges and triangle interiors. For nonvertical triangles,
   // these are vertical ray intersections, in addition to the roof-face grid.
@@ -67,8 +174,9 @@ export function throughRoofHits(out,b) {
     const {tri,kind,pieceId}=row,wall=b.walls?.find(w=>w.id===pieceId),d=ss.find(s=>s.id===pieceId&&s.dormer_of);
     const isPorch=kind==='porch_post'||kind==='porch'&&(/porch-beam|porch-sides/.test(row.bakePart||'' )||row.part==='porch_sides');
     const isDormer=d&&(/siding|trim/.test(row.material||'')||/gable/.test(row.bakePart||''));
-    if(!wall&&!isPorch&&!isDormer)continue;
-    const base=wall?levels.get(wall.level).elevation:isDormer?levels.get(d.level).elevation:0;
+    const skirt=kind==='roof'&&row.material==='siding'&&!isDormer;
+    if(!wall&&!isPorch&&!isDormer&&!skirt)continue;
+    const base=wall?levels.get(wall.level).elevation:isDormer?d.plate:0;
     const candidates=ss.filter(s=>s!==d&&(!d||s.id!==d.id));
     const samples=[];
     for(let u=0;u<=4;u++)for(let v=0;v<=4-u;v++)samples.push([0,1,2].map(k=>tri[0][k]+u/4*(tri[1][k]-tri[0][k])+v/4*(tri[2][k]-tri[0][k])));
@@ -89,10 +197,26 @@ export function throughRoofHits(out,b) {
     for(const sample of samples)for(const s of candidates){
       const p=sample.map((v,k)=>v*.9999+centre[k]*.0001);
       const z=sectionHeight(s,p[0],p[1]);if(z===null||!drawnAt(s,p[0],p[1]))continue;
+      // A vertical face exactly on a surviving slab perimeter is a contact.
+      if(wall&&[[1e-4,0],[-1e-4,0],[0,1e-4],[0,-1e-4]].some(([x,y])=>!drawnAt(s,p[0]+x,p[1]+y)))continue;
       // A face below the wall base supports it. Dormer parents are supports
       // even where the slope climbs above the floor.
-      const support=!!isDormer||!!wall&&s.plate-.25<=base;
-      const error=support?z-p[2]:p[2]-(z-.25+.05);
+      const parent=isDormer&&d.dormer_of?.every((v,k)=>v===s.rect[k]);
+      const bearing=isDormer?Math.max(base,...ss.filter(q=>d.dormer_of?.every((v,k)=>v===q.rect[k])).map(q=>Math.min(...planes(q).map(pl=>pl[0]*p[0]+pl[1]*p[1]+pl[2]))))
+        :skirt?Math.max(...tri.map(v=>v[2])):base;
+      const support=!!parent||bearing>=z-.05;
+      if(skirt&&s.id===pieceId)continue;
+      if(wall&&!support){
+        const dx=wall.to[0]-wall.from[0],dy=wall.to[1]-wall.from[1],len=Math.hypot(dx,dy),n=[-dy/len,dx/len];
+        const dist=(p[0]-wall.from[0])*n[0]+(p[1]-wall.from[1])*n[1];
+        const half=(wall.thickness||.5)/2,poly=levels.get(wall.level)?.outline||[];
+        const inside=q=>{let hit=false;for(let i=0,j=poly.length-1;i<poly.length;j=i++){const a=poly[i],b=poly[j];if((a[1]>q[1])!==(b[1]>q[1])&&q[0]<(b[0]-a[0])*(q[1]-a[1])/(b[1]-a[1])+a[0])hit=!hit;}return hit;};
+        const mid=wall.from.map((v,k)=>(v+wall.to[k])/2+n[k]*.1);
+        const offset=wall.exterior&&!wall.footprint?(inside(mid)?half:-half):0;
+        const centre=[p[0]+(offset-dist)*n[0],p[1]+(offset-dist)*n[1]];
+        if([-1,1].some(sign=>sectionHeight(s,centre[0]+sign*half*n[0],centre[1]+sign*half*n[1])===null))continue;
+      }
+      const error=support?z-p[2]:p[2]-(z-(wall?.08:.25-.05));
       if(error>2e-3){hits.push({piece:pieceId,kind,roof:s.id,mode:support?'above':'below',at:p,error});break;}
     }
   }

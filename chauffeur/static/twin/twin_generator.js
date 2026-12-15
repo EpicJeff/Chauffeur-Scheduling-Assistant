@@ -51,7 +51,7 @@ import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
 import { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
-import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight, visibleRoofAt, roofsOver, roofsUnder } from './twin_roof.js';
+import { clipTrianglesOutsideSlabs, lowestRoofAbove, sectionHeight, visibleRoofAt, roofsOver } from './twin_roof.js';
 export { FT } from './twin_light_math.js';
 export { ROOF_THICKNESS, FASCIA } from './trim_dims.js';
 export const PICK_LAYER = 31;
@@ -370,20 +370,27 @@ function clipRoofGeometry(geometry, covers, options) {
   if (!clipper) return geometry;
   const attrs = Object.entries(geometry.attributes), p = geometry.attributes.position;
   const indices = geometry.index?.array || Array.from({length:p.count}, (_,i)=>i);
-  const output = Object.fromEntries(attrs.map(([name])=>[name,[]]));let changed=false;
+  const cuts=new Map();
   for (let t=0;t<indices.length;t+=3) {
-    const ids = Array.from(indices.slice(t,t+3));
-    const tri = ids.map(i=>[p.getX(i),-p.getZ(i),p.getY(i)]);
-    const cut = clipper(...tri);
-    if (cut !== null) changed=true;
-    for (const poly of cut ?? [[[0,0],[1,0],[0,1]]]) for (let j=1;j+1<poly.length;j++) {
+    const tri=[0,1,2].map(k=>{const i=indices[t+k];return [p.getX(i),-p.getZ(i),p.getY(i)];});
+    const cut=clipper(...tri);
+    if(cut!==null)cuts.set(t,cut);
+  }
+  if(!cuts.size)return geometry;
+  const output = Object.fromEntries(attrs.map(([name])=>[name,[]]));
+  for (let t=0;t<indices.length;t+=3) {
+    const ids=[indices[t],indices[t+1],indices[t+2]], cut=cuts.get(t);
+    if(!cut){
+      for(const i of ids)for(const [name,attr] of attrs)for(let k=0;k<attr.itemSize;k++)output[name].push(attr.getComponent(i,k));
+      continue;
+    }
+    for (const poly of cut) for (let j=1;j+1<poly.length;j++) {
       const [a,b,c]=[poly[0],poly[j],poly[j+1]];
       if (Math.abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]))<2e-10) continue;
       for (const [u,v] of [a,b,c]) for (const [name,attr] of attrs) for (let k=0;k<attr.itemSize;k++)
         output[name].push((1-u-v)*attr.getComponent(ids[0],k)+u*attr.getComponent(ids[1],k)+v*attr.getComponent(ids[2],k));
     }
   }
-  if (!changed) return geometry;
   geometry.setIndex(null);
   // Each caller supplies one material. Extrusion/box groups refer to the old
   // index layout and must not become extra draws after triangle subdivision.
@@ -393,9 +400,29 @@ function clipRoofGeometry(geometry, covers, options) {
   return geometry;
 }
 
-function geometryFootprint(geometry) {
-  geometry.computeBoundingBox();const {min,max}=geometry.boundingBox;
-  return [[min.x,-max.z],[max.x,-max.z],[max.x,-min.z],[min.x,-min.z]];
+// Remove tessellation diagonals from the clipping index, without bridging a
+// cut or a concave boundary. The shared roof face walk still owns all clipping.
+function mergeRoofClipFaces(faces) {
+  const near=(a,b)=>Math.abs(a[0]-b[0])<1e-6&&Math.abs(a[1]-b[1])<1e-6;
+  const cross=(a,b,c)=>(b[0]-a[0])*(c[1]-b[1])-(b[1]-a[1])*(c[0]-b[0]);
+  for(let i=0;i<faces.length;i++)for(let j=i+1;j<faces.length;j++) {
+    if(faces[i].plane!==faces[j].plane)continue;
+    const a=faces[i].polygon,b=faces[j].polygon;let merged=null;
+    for(let u=0;u<a.length&&!merged;u++)for(let v=0;v<b.length&&!merged;v++) {
+      if(!near(a[u],b[(v+1)%b.length])||!near(a[(u+1)%a.length],b[v]))continue;
+      const poly=Array.from({length:a.length},(_,k)=>a[(u+1+k)%a.length]);
+      for(let k=1;k<b.length-1;k++)poly.push(b[(v+1+k)%b.length]);
+      let positive=false,negative=false;
+      for(let k=0;k<poly.length;k++){
+        const z=cross(poly[k],poly[(k+1)%poly.length],poly[(k+2)%poly.length]);
+        positive ||= z>1e-7;negative ||= z< -1e-7;
+      }
+      if(positive&&negative)continue;
+      merged=poly.filter((p,k)=>Math.abs(cross(poly[(k+poly.length-1)%poly.length],p,poly[(k+1)%poly.length]))>1e-8);
+    }
+    if(merged?.length>=3){faces[i]={...faces[i],polygon:merged};faces.splice(j,1);j=i;}
+  }
+  return faces;
 }
 
 // Only joined sections need T-junction repair. Query nearby plan-space cells
@@ -1803,31 +1830,73 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     let activePiece = null, activeSurface = null, wallRoofContext = null;
     // These are the surviving slab faces after joins, tucks and occupied-floor
     // cuts. A removed lower roof must never cap a wall through an upper room.
+    const roofFaceCells = new Map(), roofFaceSize = 16;
+    let roofFaceMinZ=Infinity;
     const roofClipFaces = new Map(allSections.map(s=>[s,[]]));
+    const sectionPlanes = new Map(allSections.map(s=>[s,planes(s)]));
     for (let t=0;t<(allRoofLayers.section?.length || 0);t++) {
-      const section=allSections[allRoofLayers.section[t]], ps=planes(section);
+      const section=allSections[allRoofLayers.section[t]], ps=sectionPlanes.get(section);
       const tri=[0,3,6].map(k=>Array.from(allRoofLayers.positions.slice(t*9+k,t*9+k+3)));
-      const plane=ps.reduce((best,p)=> {
-        const error=q=>Math.max(...tri.map(v=>Math.abs(q[0]*v[0]+q[1]*v[1]+q[2]-v[2])));
-        return error(p)<error(best)?p:best;
-      });
-      roofClipFaces.get(section).push({polygon:tri.map(v=>v.slice(0,2)),plane});
+      const error=p=>Math.max(...tri.map(v=>Math.abs(p[0]*v[0]+p[1]*v[1]+p[2]-v[2])));
+      const plane=ps.reduce((best,p)=>error(p)<error(best)?p:best);
+      const bounds=[Math.min(...tri.map(p=>p[0])),Math.min(...tri.map(p=>p[1])),
+        Math.max(...tri.map(p=>p[0])),Math.max(...tri.map(p=>p[1]))];
+      const face={section,polygon:tri.map(v=>v.slice(0,2)),plane,bounds,
+        minZ:Math.min(...tri.map(p=>p[2])),maxZ:Math.max(...tri.map(p=>p[2]))};
+      roofFaceMinZ=Math.min(roofFaceMinZ,face.minZ);
+      roofClipFaces.get(section).push(face);
+    }
+    for(const [section,raw] of roofClipFaces) {
+      const faces=mergeRoofClipFaces(raw);roofClipFaces.set(section,faces);
+      for(const face of faces) {
+        const p=face.polygon;
+        face.bounds=[Math.min(...p.map(v=>v[0])),Math.min(...p.map(v=>v[1])),Math.max(...p.map(v=>v[0])),Math.max(...p.map(v=>v[1]))];
+        const z=p.map(v=>face.plane[0]*v[0]+face.plane[1]*v[1]+face.plane[2]);
+        face.minZ=Math.min(...z);face.maxZ=Math.max(...z);
+        face.edges=p.map((v,i)=>{const q=p[(i+1)%p.length],line=[v[1]-q[1],q[0]-v[0],q[1]*v[0]-q[0]*v[1]];return [line,Math.hypot(line[0],line[1])];});
+        const bounds=face.bounds;
+        for(let x=Math.floor(bounds[0]/roofFaceSize);x<=Math.floor(bounds[2]/roofFaceSize);x++)
+        for(let y=Math.floor(bounds[1]/roofFaceSize);y<=Math.floor(bounds[3]/roofFaceSize);y++) {
+          const key=x+','+y;
+          if(!roofFaceCells.has(key))roofFaceCells.set(key,[]);
+          roofFaceCells.get(key).push(face);
+        }
+      }
     }
     const clipToRoofs = (geometry,covers,options={}) => {
-      if (!covers.length) return geometry;
-      geometry.computeBoundingBox();const {min,max}=geometry.boundingBox;
-      const faces=covers.flatMap(s=>roofClipFaces.get(s) || []).filter(f=>
-        Math.min(...f.polygon.map(p=>p[0]))<=max.x+1e-6 && Math.max(...f.polygon.map(p=>p[0]))>=min.x-1e-6
-        && Math.min(...f.polygon.map(p=>p[1]))<=-min.z+1e-6 && Math.max(...f.polygon.map(p=>p[1]))>=-max.z-1e-6);
-      return clipRoofGeometry(geometry,covers,{...options,faces});
+      if (!covers.length || !geometry.attributes.position.count) return geometry;
+      if(options.keep!=='below'&&options.baseZ!=null&&!options.forceSupport?.size
+        && options.baseZ+.05<roofFaceMinZ)return geometry;
+      if(!geometry.boundingBox)geometry.computeBoundingBox();const {min,max}=geometry.boundingBox;
+      const nearby=new Set(),selected=new Set(covers), faces=[];
+      for(let x=Math.floor(min.x/roofFaceSize);x<=Math.floor(max.x/roofFaceSize);x++)
+      for(let y=Math.floor(-max.z/roofFaceSize);y<=Math.floor(-min.z/roofFaceSize);y++)
+        for(const f of roofFaceCells.get(x+','+y)||[])nearby.add(f);
+      const below=options.keep==='below', depth=(options.thickness??ROOF_THICKNESS)-(options.tuck??.05);
+      const p=geometry.attributes.position;
+      for(const f of nearby) {
+        if(!selected.has(f.section)||f.bounds[0]>max.x+1e-6||f.bounds[2]<min.x-1e-6
+          ||f.bounds[1]>-min.z+1e-6||f.bounds[3]<-max.z-1e-6)continue;
+        const forced=options.forceSupport?.has(f.section);
+        if(options.baseZ!=null&&!forced&&(below?f.maxZ<=options.baseZ+.05:f.minZ>options.baseZ+.05))continue;
+        if(below?max.y<=f.minZ-depth+1e-6:min.y>=f.maxZ-1e-6)continue;
+        if(f.edges.some(([p,n])=>p[0]*(p[0]>=0?max.x:min.x)
+          +p[1]*(p[1]>=0?-min.z:-max.z)+p[2]<-1e-6*n))continue;
+        const pl=f.plane;
+        const low=pl[0]*(pl[0]>=0?min.x:max.x)+pl[1]*(pl[1]>=0?-max.z:-min.z)+pl[2];
+        const high=pl[0]*(pl[0]>=0?max.x:min.x)+pl[1]*(pl[1]>=0?-min.z:-max.z)+pl[2];
+        if(below?max.y<=low-depth+1e-6:min.y>=high-1e-6)continue;
+        // Existing wall fitting is often exact on a slope. Prove it against
+        // the plane before constructing a clipper or allocating output buffers.
+        let crosses=false;
+        for(let i=0;i<p.count;i++) {
+          const z=f.plane[0]*p.getX(i)-f.plane[1]*p.getZ(i)+f.plane[2];
+          if(below?p.getY(i)>z-depth+1e-6:p.getY(i)<z-1e-6){crosses=true;break;}
+        }
+        if(crosses)faces.push(f);
+      }
+      return faces.length?clipRoofGeometry(geometry,covers,{...options,faces}):geometry;
     };
-    const roofBase = new Map(allSections.map(s=> {
-      const level=roofLevel(s) || first, r=roofBounds(s);
-      const footprint=[[r[0],r[1]],[r[2],r[1]],[r[2],r[3]],[r[0],r[3]]];
-      const offsets=(b.rooms || []).filter(room=>room.level===level.id && room.state!=='ghost'
-        && room.floor_offset_ft<0 && polygonsOverlap(footprint,room.polygon)).map(room=>room.floor_offset_ft);
-      return [s,level.elevation+Math.min(0,...offsets)];
-    }));
     const records = new Map(), wallProfiles = new Map(), porchColumnBounds = new Map(), roomCoverBounds = new Map();
     const setProxyCover = (proxy, cover, box) => {
       if (cover.equals(box)) { delete proxy.userData.coverPositions; return; }
@@ -1847,18 +1916,19 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const parents = wallRoofContext?.parents || dormerParentsBySection?.get(activeSurface);
         const porchFrame = part === 'porch-beam' || part.startsWith('porch-sides-');
         if (wall || parents || porchFrame) {
-          const footprint = geometryFootprint(geometry);
           const baseZ = wallRoofContext ? wallRoofContext.baseZ : wall ? (levels[wall.level]?.elevation ?? first.elevation)
             : parents ? (roofLevel(activeSurface)?.elevation ?? first.elevation)
             : (activeSurface?.floor ?? levels[activeSurface?.level]?.elevation ?? first.elevation);
           const candidates = parents ? allSections.filter(s=>s!==(wallRoofContext?.surface || activeSurface) && !dormerParentsBySection?.get(s)) : allSections;
-          // A split-level or sunken-room roof belongs to the lower occupied
-          // floor even when its slope rises above this wall's floor line.
-          const lowerStorey = wall ? candidates.filter(s=>roofBase.get(s)<baseZ-1e-5
-            && roofsUnder([s],footprint,Math.max(baseZ,s.plate),Infinity).length) : [];
-          const supports = [...new Set([...(parents || []), ...lowerStorey, ...roofsUnder(candidates,footprint,baseZ,wallRoofContext?.topZ ?? geometry.boundingBox.max.y)])];
-          if (supports.length) clipToRoofs(geometry,supports);
-          if (!parents) clipToRoofs(geometry,roofsOver(candidates.filter(s=>!supports.includes(s)),footprint,baseZ),{keep:'below',thickness:ROOF_THICKNESS});
+          const forceSupport=new Set(parents || []);
+          clipToRoofs(geometry,candidates,{baseZ,forceSupport});
+          // Ordinary walls already use the all-section envelope in limits(),
+          // including gable carry/contact ownership. Keep those fitted buffers.
+          const unfitted=wallRoofContext?.fitted
+            ? candidates.filter(isSupported) : candidates;
+          if (!parents) clipToRoofs(geometry,unfitted,{keep:'below',baseZ,
+            thickness:wall?.08:ROOF_THICKNESS,tuck:wall?0:.05,
+            wallSpan:wallRoofContext?.span});
         }
       }
       // A random-offset material shifts this piece's base uv by its own seed, before batching.
@@ -2035,7 +2105,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const { matrix, length, z } = wallBasis(from, to, elevation);
       if (!length) return;
       const previousRoofContext=wallRoofContext;
-      wallRoofContext={surface:activeSurface,baseZ:elevation,
+      wallRoofContext={surface:activeSurface,baseZ:elevation,fitted:clipRoof&&!!profile.limits,
+        span:{from:[from[0]+(profile.offset||0)*(to[1]-from[1])/length,
+          from[1]-(profile.offset||0)*(to[0]-from[0])/length],
+          normal:[-(to[1]-from[1])/length,(to[0]-from[0])/length],half:thickness/2},
         topZ:elevation+Math.max(top(0),top(length/2),top(length)),
         parents:dormerParentsBySection?.get(activeSurface)};
       const ghostOpenings = holes.filter(h => h.state === 'ghost');
@@ -3594,15 +3667,41 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             .filter(po => porchOwnsCover(po, coverPoly, prepared.ceilingZ))
             .map(po => po.polygon)
           : [];
+        const skirtRuns = (a,c,bottom,out) => {
+          const length=Math.hypot(c[0]-a[0],c[1]-a[1]);
+          if(length<1e-6)return [];
+          const dir=c.map((v,i)=>(v-a[i])/length), runs=[];
+          let landing=-Infinity;
+          for(const {w,l,dx,dy} of supportingWalls) {
+            if(!w.exterior||l.elevation>bottom+.05||l.elevation+l.ceiling+2<bottom
+              ||Math.abs(dx*out[0]+dy*out[1])>.01)continue;
+            const distance=Math.abs((w.from[0]-a[0])*out[0]+(w.from[1]-a[1])*out[1]);
+            if(distance>(section.overhang??0)+(w.thickness||.5)+.05)continue;
+            const ts=[w.from,w.to].map(p=>((p[0]-a[0])*dir[0]+(p[1]-a[1])*dir[1])/length);
+            if(l.elevation>landing+.05){runs.length=0;landing=l.elevation;}
+            if(l.elevation<landing-.05)continue;
+            const lo=Math.max(0,Math.min(...ts)),hi=Math.min(1,Math.max(...ts));
+            if(hi>lo+1e-6)runs.push([lo,hi]);
+          }
+          if(landing===-Infinity)return null;
+          runs.sort((a,b)=>a[0]-b[0]);const merged=[];
+          for(const r of runs){const last=merged.at(-1);if(last&&r[0]<=last[1]+1e-6)last[1]=Math.max(last[1],r[1]);else merged.push(r);}
+          return merged;
+        };
         const underParts = prepared ? undersideGeometry(underShape, {
           THREE, groundAt: supportGroundAt, wallTopAt: supportWallTopAt,
           slabBottomAt: rawSlabBottomAt, wallFaceAt: supportWallFaceAt,
+          skirtRuns,
           cuts: exclude.flat(), downwardCuts: porchDownwardCuts, recordEdges: record.edges, sidingIsBatten, _prepared: prepared,
         }) : [];
         const ceilingMitres = roofCeilingMitreCuts(sections, supportedAuthored);
         for (const part of underParts) {
           if (part.slot === 'underside' && ceilingMitres.length) trimRoofPart(part.geometry, ceilingMitres, sections);
           if (removed.length) trimRoofPart(part.geometry, removed, sections);
+          if(part.slot==='siding'&&['gable','hip'].includes(underShape.kind)&&part.geometry.attributes.position.count) {
+            part.geometry.computeBoundingBox();
+            clipToRoofs(part.geometry,allSections.filter(s=>s!==section),{baseZ:part.geometry.boundingBox.max.y});
+          }
           if (!part.geometry.attributes.position.count) { part.geometry.dispose(); continue; }
           let partRef, partMat;
           if (part.slot === 'underside') {

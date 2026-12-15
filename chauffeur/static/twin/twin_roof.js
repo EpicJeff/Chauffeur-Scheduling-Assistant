@@ -815,12 +815,12 @@ export function roofValleyEdge(section, a, b, sections, inset = 0) {
 /** Build a reusable clipper that removes 3D triangle regions below any covering
  * section's top surface, or inside its slab when thickness is supplied
  * (building-local plan feet). Returns null if unchanged, or surviving (u, v) polygons. */
-export function createSectionClipper(covers, { thickness = null, keep = 'above', tuck = .05, faces = null, solid = false } = {}) {
+export function createSectionClipper(covers, { thickness = null, keep = 'above', tuck = .05, faces = null, solid = false, baseZ = null, forceSupport = null, wallSpan = null } = {}) {
   if (!covers?.length) return null;
   const coverFaces = (faces || covers.flatMap(s => solid ? solidClipFaces(s) : sectionFaces(s))).map(f => ({
     ...f,
-    bounds: polygonBounds(f.polygon),
-    edges: insideEdges(f.polygon).map(line => [line, Math.hypot(line[0], line[1])]),
+    bounds: f.bounds || polygonBounds(f.polygon),
+    edges: f.edges || insideEdges(f.polygon).map(line => [line, Math.hypot(line[0], line[1])]),
   }));
   if (!coverFaces.length) return null;
   const allBounds = [
@@ -854,6 +854,31 @@ export function createSectionClipper(covers, { thickness = null, keep = 'above',
         } else {
           below = clip(below, [lu, lv, lc + (solid || faces ? 1e-5 : 1e-7) * edgeLen]);
           if (!below.length) break;
+        }
+      }
+      if (!below.length) continue;
+      // Classification belongs to the point, not the section's plate or storey.
+      // Parent dormers already have a fitted, sloping bearing line.
+      if (baseZ !== null && !forceSupport?.has(face.section)) {
+        const pl = face.plane, sign = keep === 'below' ? 1 : -1;
+        const line = [sign*(pl[0]*(b[0]-a[0])+pl[1]*(b[1]-a[1])),
+          sign*(pl[0]*(c[0]-a[0])+pl[1]*(c[1]-a[1])),
+          sign*(valueAt(pl,a[0],a[1])-baseZ-.05)];
+        below = clip(below,line);
+      }
+      // An abutting tuck must span BOTH sides of the wall before it can cap it.
+      if (below.length && wallSpan && keep === 'below') {
+        const s=face.section, outline=rectangle(bounds(s.roof_frame?{...s,roof_frame:null}:s)).map(p=>roofPoint(s,p));
+        for(const line of insideEdges(outline)) {
+          const n=wallSpan.normal, from=wallSpan.from;
+          const projected=p=>{
+            const d=(p[0]-from[0])*n[0]+(p[1]-from[1])*n[1];
+            return valueAt(line,p[0]-d*n[0],p[1]-d*n[1])
+              -Math.abs(line[0]*n[0]+line[1]*n[1])*wallSpan.half;
+          };
+          const va=projected(a);
+          below=clip(below,[projected(b)-va,projected(c)-va,va]);
+          if(!below.length)break;
         }
       }
       if (!below.length) continue;
@@ -922,13 +947,11 @@ function footprintHeights(section, footprint) {
 
 /** Covers start above the base; a lower storey's slope is a support instead. */
 export function roofsOver(sections, footprint, baseZ) {
-  return sections.filter(s => s.plate - ROOF_THICKNESS > baseZ + EPS
-    && footprintHeights(s, footprint).some(z => z - ROOF_THICKNESS > baseZ + EPS));
+  return sections.filter(s => footprintHeights(s, footprint).some(z => z > baseZ + .05));
 }
 
 export function roofsUnder(sections, footprint, baseZ, topZ) {
-  return sections.filter(s => s.plate - ROOF_THICKNESS <= baseZ + EPS
-    && footprintHeights(s, footprint).some(z => z <= topZ + EPS));
+  return sections.filter(s => footprintHeights(s, footprint).some(z => z <= baseZ + .05 && z <= topZ + EPS));
 }
 
 /** Painted roof trim may pass below another roof, but never through its slab. */
